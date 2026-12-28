@@ -89,6 +89,39 @@ class SlabKernelTest(unittest.TestCase):
         self.assertEqual(len(got[0]) if got else 0, 16 * n, "the box's segments: 4 quads each")
 
 
+    # a closed loop of deck (no end on the ground: roads.deck_heights knows no height for it) beside normal bridges
+    def test_part_without_heights_is_left_out(self):
+        import roads
+        a = np.linspace(0.0, 2 * np.pi, 25)
+        ring = np.c_[np.cos(a), np.sin(a)] * 30.0
+        ring[-1] = ring[0]
+        halves = [ring[:13], ring[12:]]
+        ends = lambda p: np.zeros(len(p))       # noqa: E731
+        for loop in ([ring], halves):
+            for z in roads.deck_heights(loop, ends):
+                self.assertTrue(np.isnan(z).all(), "the loop's heights")
+        loop = [(xy, z, 8.0) for xy, z in zip(halves, roads.deck_heights(halves, ends))]
+        gx, gy = geotiles.tile_of(LAT, LON, geotiles.BRIDGE_Z)
+        tile = geotiles.geobox(gx, gy, geotiles.BRIDGE_Z)
+        good = self.parts(tile.frame)
+        x0, y0, _, _ = tile.box
+        for kw in (dict(owners=(tile.frame, geotiles.FAR_Z, geotiles.BRIDGE_Z, gx, gy)), dict(box=(-500, -500, 500, 500))):
+            self.assertEqual(buildings.bridge_slabs(loop, (x0, y0), **kw), {})
+            want = buildings.bridge_slabs(good, (x0, y0), **kw)
+            got = buildings.bridge_slabs([loop[0], *good[:5], loop[1], *good[5:]], (x0, y0), **kw)
+            self.assertTrue(want)
+            self.assertEqual(sorted(got, key=str), sorted(want, key=str))
+            with tempfile.TemporaryDirectory() as d:
+                for k in want:
+                    for i in (0, 1, 2, 3, 5):
+                        self.assertEqual(np.asarray(got[k][i]).tobytes(), np.asarray(want[k][i]).tobytes())
+                    files = []
+                    for name, m in (("got", got[k]), ("want", want[k])):
+                        buildings.write(os.path.join(d, name + ".cdae"), m)     # (NaN: ValueError here before)
+                        files.append(Path(d, name + ".cdae").read_bytes())
+                    self.assertEqual(files[0], files[1])
+
+
 class Loop:
     def __init__(self):
         self.futs = []

@@ -8554,7 +8554,9 @@ def bridge_slabs(parts, origin, box=None, owners=None):
     import fast
     import roadmesh
     parts = [(np.asarray(xy, np.float64)[:, :2], np.asarray(z, np.float64), float(w)) for xy, z, w in parts]
-    parts = [p for p in parts if len(p[0]) >= 2]
+    # (a part without heights, a closed loop with no end on the ground (roads.deck_heights: NaN), is left out as the road
+    # tiles leave it out: its NaN failed the whole square in write, the good bridges beside it too, GitHub #2263)
+    parts = [p for p in parts if len(p[0]) >= 2 and np.isfinite(p[1]).all()]
     if not parts:
         return {}
     fast.require(FAR_NEED, "bridge_slabs")
