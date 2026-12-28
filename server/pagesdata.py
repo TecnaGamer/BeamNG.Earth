@@ -445,7 +445,7 @@ class Manifest:
         # is not kept under keys that do not name it; False for a dataset whose "none" is in the keys (osmyears)
         self.fault_none = True
         # Pages read whatever build it serves (Manifest.fetch): a dataset whose files are kept without a build and in no
-        # key (lod2roofs' static roofs), where the build check would only drop data
+        # key (lod2roofs' rev 1 folders), where the build check would only drop data
         self.any_build = False
         self._pages_seen = (-1e18, None, None)      # (monotonic s, Pages' build, its Last-Modified): Manifest.fetch
 

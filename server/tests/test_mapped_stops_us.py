@@ -13,6 +13,7 @@ secrossings.nodes reads the mapped nodes; furniture.junction_controls decides th
 furniture.junction_props places the props and navgraph._signals the AI's stop points.
 """
 import json
+import os
 import sys
 import unittest
 from pathlib import Path
@@ -616,6 +617,26 @@ class MappedStopSplitWayTest(unittest.TestCase):
         whole = self._scene(cross=(25.0, -45.0))
         cut = [r for r in whole if float(r[2][:, 0].max()) <= 25.0 and r[0] not in ("n25.0", "s25.0")]
         self.assertEqual(self._both(cut), ([], []), "the street ends 25 m east: not told, not the junction 45 m west")
+
+    def test_the_scale_check_has_the_same_rule(self):
+        """tools/mapped_stops_scale.py's own copy of the rule names the same arm (without it, its expected answer had both
+        approaches, and the right sign counted as one missing)."""
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("mapped_stops_scale_t", os.path.join(
+            os.path.dirname(os.path.abspath(__file__)), "..", "..", "tools", "mapped_stops_scale.py"))
+        tool = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(tool)
+        for cross, want in (((25.0,), [-1.0]), ((-25.0,), [1.0]), ((25.0, -45.0), [-1.0]), ((25.0, -25.0), []),
+                            ((150.0,), [])):
+            for drive in (False, True):
+                with self.subTest(cross=cross, drive=drive):
+                    junctions = furniture._arms(self._scene(cross=cross, drive=drive))
+                    v = next(a for a in junctions.values() if len(a) == 2 and abs(a[0][3][0]) < 0.1)
+                    got, _geom = tool.expected_map(v, [("n", 0.3, 0.0, 1.0, 0, 0)], tool._short_link_check(junctions),
+                                                   tool._toward_rule(junctions))
+                    self.assertEqual([float(a[2][0]) for a in v if id(a) in got], want)
+                    to = furniture._toward_check(junctions)(v)
+                    self.assertEqual([] if to is None else [float(to[2][0])], want)
 
     def test_a_direction_tag_still_decides(self):
         roads_list = self._scene()

@@ -565,8 +565,9 @@ optional hello field; the protocol stays 4), so ask `has()` after the app connec
 640 x 420 and writes it as a JPEG under the game's `/temp/beamngEarth/photos/`, so a UI app shows it by its path
 (the game's UI browser may not fetch anything from the internet itself).
 
-**Off until the player allows it.** Each lookup sends the place's position and name to Wikimedia Commons, and its
-position to Mapillary, so photos only come once the player turns on **Settings > Interface > Photos of places for
+**Off until the player allows it.** Each lookup sends the place's position to Wikimedia Commons, and to
+Mapillary with a token (the name is not sent: the app compares it with the titles Commons answers with, on the player's
+computer), so photos only come once the player turns on **Settings > Interface > Photos of places for
 add-ons** (`addonPhotos`, off by default). Until then `placePhotos` returns `nil, api.PHOTOS_OFF` (a sentence naming
 that setting) and nothing is sent; `api.placePhotosAllowed()` says whether it is on, so an add-on can tell the player
 where to turn it on. `has('placePhotos')` does not depend on the setting, only on the connected app. The app reads the

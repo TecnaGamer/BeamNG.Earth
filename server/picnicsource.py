@@ -26,6 +26,7 @@ URL = "https://data.openstreetmap.us/layercake/pois.parquet"
 PATH = "osm/pois.parquet"
 VERSION_TTL_S = 7 * 86400
 RETRY_S = 3600
+DOWN_S = 600                # s a failed read answers for every cell; then the file is asked again
 COLUMNS = ("id", "leisure", "amenity", "tourism")
 TABLES = {"picnic_table"}
 SITES = {"picnic_site"}
@@ -50,6 +51,8 @@ WIDE_MARKS = (MARKS + " OR lower(leisure) = 'firepit' OR (lower(amenity) = 'shel
 class Source:
     """Picnic features of a map cell, from the pinned Layercake POIs version."""
     wide = False                # (__init__: the local points of interest's rows too)
+    clock = staticmethod(time.monotonic)
+    _down_at = None             # (when a read failed last, by clock)
 
     def __init__(self, reader, fetcher, url=URL, wide=None):
         """wide: with the local points of interest's columns and rows (WIDE_COLUMNS; None: as localpoi.enabled())."""
@@ -67,13 +70,23 @@ class Source:
         self._ready = {}            # (z, x, y) -> Features read (cells(wait=False))
         self._threads = {}          # (z, x, y) -> its background read
 
+    def _failed(self):
+        self._down_at = self.clock()
+        self._down = True
+
+    def _is_down(self):
+        """Did a read fail less than DOWN_S ago? (One failure left the rest of the server's run without tables.)"""
+        return self._down and (self._down_at is None or self.clock() - self._down_at < DOWN_S)
+
     def cells(self, keys, kind="demand", wait=True, pending=None):
         """Features of the picnic rows in these map cells (an empty list when the file cannot be read). wait=False (a
         road tile): only cells already read in this process; the others are read in the background, for the tile's
         next build (a first visit's road tiles waited for this file's ~26 MB, 2026-11-03: minutes on a slow line).
         pending (a list, wait=False): the keys whose read is still running are appended (tq532: the tile is not kept,
         picnic.pending_fault); one whose read ended without features (failed, the file down) is not pending, but for the
-        wide rows: a published cell never has them, so a tile without them is not kept either."""
+        wide rows: a published cell never has them, so a tile without them is not kept either. For the others the tile
+        is kept only until the file is asked again (DOWN_S after the failure, revisit.expires): not without its tables
+        for good, and not built again and again meanwhile (a player offline for hours)."""
         found = []
         for key in keys or ():
             if wait:
@@ -86,8 +99,13 @@ class Source:
                     # (alive first: the read sets _ready before its thread ends, so a read found ended has its answer)
                     running = t is not None and t.is_alive()
                     feats = self._ready.get(k)
-                    if feats is None and (running or self.wide) and pending is not None:
-                        pending.append(key)
+                    if feats is None and pending is not None:
+                        if running or self.wide:
+                            pending.append(key)
+                        elif self._down and self._down_at is not None:
+                            import revisit
+                            left = max(0.0, DOWN_S - (self.clock() - self._down_at))
+                            revisit.expires(time.time() + left, here=True)
             if feats is not None and len(feats):
                 found.append(feats)
         return found
@@ -100,17 +118,25 @@ class Source:
                 self._later(key)
 
     def _later(self, key):
-        """The background read of cell key (started once): its thread, or None (the file is down)."""
+        """The background read of cell key (started once; again DOWN_S after a failure): its thread, or None (the file
+        is down)."""
         k = (key.z, key.x, key.y)
         with self._lock:
             t = self._threads.get(k)
-            if t is not None:           # (begun before the file went down: still its own, running or ended; tq532)
-                return t
-            if self._down:
+            down = self._is_down()
+            again = self._down and not down and k not in self._ready    # (it may have failed: DOWN_S is over)
+            if t is not None and (t.is_alive() or not again):
+                return t                # (begun before the file went down: still its own, running or ended; tq532)
+            if down:
                 return None
 
             def run():
-                feats = self._cell(key, "demand")
+                try:
+                    feats = self._cell(key, "demand")
+                except Exception as ex:     # (the file changed twice while it was read)
+                    self._failed()
+                    log.warning("picnic tables: OSM pois failed (%s: %s)", type(ex).__name__, ex)
+                    return
                 if feats is not None:
                     self._ready[k] = feats
             t = self._threads[k] = threading.Thread(target=run, name="picnic-osm", daemon=True)
@@ -122,13 +148,13 @@ class Source:
         got = None if self.wide else cip.side_json(cip.any_reader(), "f:picnic", key)
         if got is not None:             # (the cell's rows as the builder read them: CIP on)
             return features_of([(int(fid), le, am, to, bytes.fromhex(g)) for fid, le, am, to, g in got])
-        if self._down:
+        if self._is_down():
             return None
         for attempt in (0, 1):
             try:
                 etag, remote = self._version(kind)
             except Exception as ex:
-                self._down = True
+                self._failed()
                 log.warning("picnic tables: OSM pois unavailable (%s: %s)", type(ex).__name__, ex)
                 return None
             cached = self._cells.get((etag, key.z, key.x, key.y))
@@ -147,7 +173,7 @@ class Source:
                 self._forget()
                 continue
             except Exception as ex:
-                self._down = True
+                self._failed()
                 log.warning("picnic tables: OSM pois failed (%s: %s)", type(ex).__name__, ex)
                 return None
             self._cells[(etag, key.z, key.x, key.y)] = feats
