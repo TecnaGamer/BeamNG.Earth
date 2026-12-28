@@ -14042,7 +14042,8 @@ def _roads_at_tubes(tunnels, parts, keys, cells, frame, box):
     if k in kept:
         return kept[k]
     with revisit.scope() as read:
-        got = _streets_over(tunnels, parts, cells, frame, box), _roads_beside(tunnels, parts, cells, frame, box)
+        into = {}
+        got = _streets_over(tunnels, parts, cells, frame, into), _roads_beside(tunnels, parts, cells, frame, box, into)
         if any(c is None for c in cells):
             revisit.fault()
     if read.complete:
@@ -14052,14 +14053,15 @@ def _roads_at_tubes(tunnels, parts, keys, cells, frame, box):
     return got
 
 
-def _roads_beside(tunnels, parts, cells, frame, box):
+def _roads_beside(tunnels, parts, cells, frame, box, into):
     """[(xy, half width)] of the roads in the open at the tunnels' level near a box: their open parts and approaches."""
     opened = tunnels.open_parts(cells, box) if getattr(tunnels, "open_parts", None) is not None else []
     out = [(np.asarray(xy, np.float64)[:, :2], spec.width / 2) for _fid, spec, xy, _z, _lon in opened if len(xy) >= 2]
-    return out + [(xy, spec.width / 2) for _fid, spec, xy in _roads_near(tunnels, parts, cells, frame, approaches=True)]
+    near = _roads_near(tunnels, parts, cells, frame, approaches=True, into=into)
+    return out + [(xy, spec.width / 2) for _fid, spec, xy in near]
 
 
-def _streets_over(tunnels, parts, cells, frame, box):
+def _streets_over(tunnels, parts, cells, frame, into):
     """The streets that run over the tunnel parts near a box, as earthfast.hold_streets_over_tubes takes them (their
     runs with the ground's height at the middle, then the tubes), or None: the trench a motorway's portal is graded in
     reached under the edge of a street over it, and its sidewalk hung down into the tube (Fort McHenry's west mouth).
@@ -14090,7 +14092,7 @@ def _streets_over(tunnels, parts, cells, frame, box):
              np.asarray(mouth, f64))
     fast.require(0, "street_runs_over_tubes")
     runs, widths = [], []
-    for _fid, spec, xy in _roads_near(tunnels, parts, cells, frame):
+    for _fid, spec, xy in _roads_near(tunnels, parts, cells, frame, into=into):
         # (a sidewalk or not: the blocks do not know the tiles' measured widths and town streets)
         w = spec.width / 2 + (0.0 if limited_access(spec) else SIDEWALK["w"]) + STREET_OVER_EDGE_M
         got = fast._ef.street_runs_over_tubes(np.ascontiguousarray(xy, f64), float(w), STREET_OVER_STEP_M, *tubes)
@@ -14227,11 +14229,12 @@ def _own_stretch(feats, ring):
     return [p for p in clip_polyline(ring, lon0, lat0, lon1, lat1) if len(p) >= 2]
 
 
-def _roads_near(tunnels, parts, cells, frame, box=None, approaches=False):
+def _roads_near(tunnels, parts, cells, frame, box=None, approaches=False, into=None):
     """[(fid, spec, xy)] of the ground roads in these cells within NEAR_M of the tunnel parts (box: of that box) that run
     into no tunnel (_runs_into_tunnel): the streets over or beside them. approaches: those that do instead. Each road's
     answer is its own, whichever parts and cells are asked with it, and each stretch of it is the copy's of the cell it
-    lies in (_own_stretch)."""
+    lies in (_own_stretch). into ({}): which of them run into a tunnel, kept for the other question about the same parts
+    and cells (_roads_at_tubes: both within one revisit.scope, which holds the faults of either)."""
     if box is None:
         lines = [np.asarray(p[2], np.float64)[:, :2] for p in parts if len(p[2])]
         if not lines:
@@ -14239,21 +14242,24 @@ def _roads_near(tunnels, parts, cells, frame, box=None, approaches=False):
         lo, hi = np.min([v.min(axis=0) for v in lines], axis=0), np.max([v.max(axis=0) for v in lines], axis=0)
     else:
         lo, hi = np.array(box[:2], np.float64), np.array(box[2:], np.float64)
-    out = []
-    for feats in cells:
+    out, into = [], {} if into is None else into
+    for c, feats in enumerate(cells):
         if feats is None or len(feats) == 0:
             continue
-        for i, sp in enumerate(road_specs(feats)):
-            if sp is None or sp.kind not in BUILT:
-                continue
-            for ring in ground_parts(feats, i):
-                xy = np.c_[mapgeom.enu_xy(feats, frame, ring)]
-                if len(xy) < 2 or (xy.max(axis=0) < lo - NEAR_M).any() or (xy.min(axis=0) > hi + NEAR_M).any():
-                    continue
-                own = _own_stretch(feats, ring)
-                if own and _runs_into_tunnel(tunnels.cell_fn, ring) == approaches:
-                    out += [(str(feats.ids[i]), sp, xy if p is ring else np.c_[mapgeom.enu_xy(feats, frame, p)])
-                            for p in own]
+        rows = [(i, sp, ring) for i, sp in enumerate(road_specs(feats)) if sp is not None and sp.kind in BUILT
+                for ring in ground_parts(feats, i) if len(ring) >= 2]
+        if not rows:
+            continue
+        # (every road of the cell by its box in one native call: a tile asks for the few by its tunnels)
+        e0, e1, n0, n1 = mapgeom.enu_bounds(feats, frame, [ring for _i, _sp, ring in rows]).T
+        far = (e1 < lo[0] - NEAR_M) | (n1 < lo[1] - NEAR_M) | (e0 > hi[0] + NEAR_M) | (n0 > hi[1] + NEAR_M)
+        for k in np.flatnonzero(~far).tolist():
+            i, sp, ring = rows[k]
+            own = _own_stretch(feats, ring)
+            if own and (c, k) not in into:
+                into[c, k] = _runs_into_tunnel(tunnels.cell_fn, ring)
+            if own and into[c, k] == approaches:
+                out += [(str(feats.ids[i]), sp, np.c_[mapgeom.enu_xy(feats, frame, p)]) for p in own]
     return out
 
 
