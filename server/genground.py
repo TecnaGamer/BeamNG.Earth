@@ -188,14 +188,17 @@ _fields_last = []           # [(key, x0, top, rows, cols, {name: array})]
 
 
 def clear_memory():
-    """The last square's fields (~56 MB at 1,024 texels) and the far tiles' squares (38-50 MB) let go
-    (budget.register_shed: the workers' list and the server's own, on its mem-table thread while builds run: a build
-    keeps the arrays it was given). The next ask makes the same ones again: pure in their keys' inputs (one block
-    computes all its fields, a far square is ~0.3-0.6 s); a square made short of something is asked again sooner."""
+    """The last square's fields (~56 MB at 1,024 texels) and the far tiles' squares made more than FAR_SHED_S ago (up
+    to 50 MB) let go (budget.register_shed: the workers' list and the server's own, on its mem-table thread while builds
+    run: a build keeps the arrays it was given). The next ask makes the same ones again: pure in their keys' inputs (one
+    block computes all its fields). A far square is ~0.4 CPU-s, so the newest, which the next tiles share, stay; an idle
+    worker's (budget.IDLE_SHED_S) are all older."""
     with _FIELDS_LOCK:
         _fields_last.clear()
+    old = _now() - FAR_SHED_S
     with _far_lock:
-        _far_sq.clear()
+        for k in [k for k, v in _far_sq.items() if v[0] < old]:
+            del _far_sq[k]
 
 
 def _fields_rect(frame, x0, top, t, rows, cols, surface):
@@ -1667,6 +1670,7 @@ FADE_NEAR_M = 1.0               # a mip texel this fine or finer: all forest flo
 FADE_FAR_M = 2.0                # ... this coarse or coarser: the canopy's colour (the plain photo's L2 on: 2 m)
 FAR_SQ_MAX = 32
 FAR_RETRY_S = 60.0
+FAR_SHED_S = 120.0              # a memory shed keeps the squares made since (clear_memory)
 _far_sq = {}                    # key -> (time, complete, rgb (n, n, 3), used, pending markers)
 _far_lock = threading.Lock()
 _far_tl = threading.local()     # .on: inside render_far (tree_floor neither waits for nor asks for trees)

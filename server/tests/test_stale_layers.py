@@ -209,11 +209,13 @@ class RegisteredTest(unittest.TestCase):
 
 
 class GenGroundClearTest(unittest.TestCase):
-    """genground.clear_memory: both memos emptied, what is asked next the same bits."""
+    """genground.clear_memory: the fields and the older far squares let go, what is asked next the same bits."""
 
     def setUp(self):
+        gg._far_sq.clear()
         gg.clear_memory()
         self.addCleanup(gg.clear_memory)
+        self.addCleanup(gg._far_sq.clear)
         p = mock.patch.object(gg, "ON", True)
         p.start()
         self.addCleanup(p.stop)
@@ -236,6 +238,10 @@ class GenGroundClearTest(unittest.TestCase):
         want, used = gg.render_far(im, self.frame, 768.0, 768.0, 512.0, 256, None, None)
         self.assertEqual(len(gg._far_sq), 4)
         gg.clear_memory()
+        self.assertEqual(len(gg._far_sq), 4)        # (new ones stay: the next tiles share them)
+        now = gg._now()
+        with mock.patch.object(gg, "_now", lambda: now + gg.FAR_SHED_S + 5.0):
+            gg.clear_memory()
         self.assertEqual(gg._far_sq, {})
         got, used2 = gg.render_far(im, self.frame, 768.0, 768.0, 512.0, 256, None, None)
         self.assertEqual((got.dtype, got.tobytes(), used2), (want.dtype, want.tobytes(), used))
@@ -261,6 +267,9 @@ class GenGroundClearTest(unittest.TestCase):
             while not stop.is_set():
                 gg.clear_memory()
                 time.sleep(0.001)
+        p = mock.patch.object(gg, "FAR_SHED_S", -1.0)       # (every far square goes)
+        p.start()
+        self.addCleanup(p.stop)
         c, ts = threading.Thread(target=clear), [threading.Thread(target=build) for _ in range(3)]
         for t in [c] + ts:
             t.start()
