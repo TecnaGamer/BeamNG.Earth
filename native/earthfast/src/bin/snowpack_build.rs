@@ -77,10 +77,10 @@
 //! k0), then the forcing records from `start` to H0 + hours + 6; then halo seed points (ci, cj, z_cell, depth mm)
 //! outside the shard. catch = H0 - start. Warm: catch 0..=168 (a gap of up to 7 days, caught up from archived
 //! cycles' f001 - f006 records) and the carry's hour == start. Cold (no carry): catch == 240, each row seeded
-//! Ground::seed(seed_at(profile, z), 0), bins NONE, clean roads; the profile is snowfield::seed_profile of (z_cell,
-//! first record F_DEPTH) of the cells within Chebyshev ring 3 (longitude wraps). During catch-up the evaluations use
-//! this build's observations. A carry cell whose rows differ is matched by row k (new rows start with no snow); such
-//! cells and missing ones are counted and fail the shard when over 1 % of its cells.
+//! Ground::seed(seed_at(profile, z), 0), its roads snow::seed_roads of the same, bins NONE; the profile is
+//! snowfield::seed_profile of (z_cell, first record F_DEPTH) of the cells within Chebyshev ring 3 (longitude wraps).
+//! During catch-up the evaluations use this build's observations. A carry cell whose rows differ is matched by row k (new
+//! rows start with no snow); such cells and missing ones are counted and fail the shard when over 1 % of its cells.
 //!
 //! Shard: S = the state entering hour 0, T = the rows of evaluations catch .. catch + hours, F = the records
 //! catch .. catch + hours + 6. A cell is present when T has cover, S has snow (ground swe, bin > 0, road
@@ -189,9 +189,9 @@ const CLOCK_ODD_MAX: usize = 2;
 pub const ADAPTER_VERSION_TODO: u32 = 0;
 const ZSTD_LEVEL: i32 = 6;
 
-const GOLD_SNOW: u64 = 0x5A87_CA25_8B49_FD33;
+const GOLD_SNOW: u64 = 0x8801_C1B4_79E5_369D;
 const GOLD_SNOWFIELD: u64 = 16_759_692_160_481_620_274;
-const GOLD_SNOWPACK: u64 = 17_160_671_842_202_790_613;
+const GOLD_SNOWPACK: u64 = 17_234_208_721_855_901_314;
 
 type Rec = [i32; NF];
 
@@ -945,8 +945,8 @@ fn init_rows(inp: &Input, c: &InCell, init: Option<&CarryCell>, cold: bool)
         let z = k * BAND_M;
         let site = band_site(z, c.z_cell as i32, lat_e2);
         let seed = profile.as_ref().map_or(0, |p| snowfield::seed_at(p, z as i64));
-        let mut rr = RowRun { k, site, g: [Ground::seed(seed, 0); 3], roads: [Road::default(); ROADS],
-                              ring: [0; HIST], ring_sum: 0 };
+        let mut rr = RowRun { k, site, g: [Ground::seed(seed, 0); 3],
+                              roads: snow::seed_roads(seed, 0, c.regime as i64), ring: [0; HIST], ring_sum: 0 };
         if let (Some(cc), false) = (init, cold) {
             let j = k - cc.k_lo as i32;
             if j >= 0 && (j as usize) < cc.rows.len() {
@@ -2057,7 +2057,7 @@ mod j2b_tests {
                                                            snowfield::seed_at(&prof, z as i64));
                     assert_eq!(s.ground, g, "build {b} cell {k} S ground row {i}");
                     let site = band_site(z, z_cell as i32, lat_e2);
-                    let mut roads = [Road::default(); ROADS];
+                    let mut roads = snow::seed_roads(snowfield::seed_at(&prof, z as i64), 0, regime as i64);
                     for r in 0..h0g {
                         snowpack::step_roads(&mut roads, &recs, r, &site, regime as i64);
                     }

@@ -27,7 +27,9 @@ ICY = ("ice", "black_ice", "wet_ice", "frost")
 # snow.rs selftest(seed 1, 10,000 records): Linux (rustc, the .so) and Windows (the same file cross-built, run under
 # Wine) gave this number (~/bnge-tests/winter/w1/snowdet/build_win.sh); a kernel change that is meant to change the
 # state changes it too: run the harness on both, then update it here
-SELFTEST_1_10000 = 0x5A87CA258B49FD33   # (656: the road water film cap, evaporation, black ice from 0.05 mm: grip pass 2; #1641: frost and ice sublimate below 0 degC)
+SELFTEST_1_10000 = 0x8801C1B479E5369D   # (656: the road water film cap, evaporation, black ice from 0.05 mm: grip pass 2; #1641: frost and ice sublimate below 0 degC,
+                                        # wet roads are salted before a freeze, brine takes the dew as water, an ice storm
+                                        # beats the salt, unplowed roads start under the window's lying snow)
 
 NATIVE = getattr(fast._ef, "VERSION", 0) >= snow.NATIVE if fast._ef is not None else False
 
@@ -295,6 +297,19 @@ class ServiceTest(unittest.TestCase):
         self.assertTrue(all(r[0] in ("dry", "damp", "wet") and r[3] in ("dry", "damp", "wet")
                             for r in m["roads"] + m["bridges"]), m["roads"])
         self.assertEqual((m["bands"], m["lake"], m["ground"][0], m["ground"][1]), ([], [], 0, 0))
+        # snow lying from before the window: winter's unplowed streets are under it, the water film knows none of it
+        recs = snow.records(RESPONSES["minneapolis"])[0][:24].copy()
+        recs[:, snow.F["F_T2M"]] = recs[:, snow.F["F_TSURF"]] = -600
+        recs[:, snow.F["F_PRECIP"]] = recs[:, snow.F["F_SNOWWE"]] = 0
+        conds = {}
+        for depth in (0, 400):
+            recs[0, snow.F["F_DEPTH"]] = depth
+            for winter in (False, True):
+                m = snow.message(recs, 23, 0, 45.0, -93.0, 250, 250, 2, winter=winter)
+                conds[depth, winter] = [r[0] for r in m["roads"] + m["bridges"]]
+        self.assertEqual(conds[400, False], conds[0, False])
+        self.assertIn(conds[400, True][4], ("loose", "packed"))
+        self.assertEqual(int(recs[0, snow.F["F_DEPTH"]]), 400)      # (the caller's records untouched)
         w = snow.Service(fetch=f, mode="real", clock=lambda: now[0], winter=True)
         self.assertTrue(w.get(46.79, 9.84, 1560)["winter"])
         self.assertEqual(f.window, snow.WINDOW_WINTER)

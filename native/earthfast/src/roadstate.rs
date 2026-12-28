@@ -104,17 +104,17 @@ fn replay(f: &[i32], upto: usize, site: Site, regime: i64) -> (KeyOut, KeyOut) {
     let hours: Vec<_> = f.chunks_exact(NF).map(|row| snow::downscale(row, &site)).collect();
     let depth = f.get(snow::F_DEPTH).copied().filter(|d| *d != MISSING).unwrap_or(0);
     let mut ground = snow::Ground::seed(depth as i64, (site.z - site.z_cell) as i64);
-    let mut roads = [snow::Road::default(); 2 * CLASSES];
+    let mut roads = snow::seed_roads(depth as i64, (site.z - site.z_cell) as i64, regime);
     let mut current = KeyOut { levels: [0; NL], wet: 0, bin: -1 };
     let mut previous = current;
     for (i, h) in hours.iter().enumerate().take(upto.saturating_add(1)) {
         previous = current;
         ground.step(h, false, snow::radiation_index(site.aspect, site.lat_e2, h.month));
-        let ahead = hours[i + 1..].iter().take(6).any(|future| future.snow > 0);
+        let treat = snow::look_ahead(h, hours[i + 1..].iter().copied(), regime, &roads);
         let rows: [RoadOut; 2 * CLASSES] = std::array::from_fn(|k| {
             let class = k % CLASSES;
             let bridge = k >= CLASSES;
-            roads[k].step(h, class, bridge, regime, ahead);
+            roads[k].step(h, class, bridge, regime, treat[k]);
             let veh = snow::AADT[class] * snow::DAY_CURVE[h.hour as usize] / 1000;
             roads[k].out(snow::pavement(h, veh, bridge))
         });
@@ -521,6 +521,23 @@ mod tests {
         assert!(below.wet >= 10, "{:?}", below);
         // the same key twice: the same result (pure); with its own levels as prev: stable
         assert_eq!(replay(&f, upto - 1, at(band(300)), 2).1, replay(&f, upto, at(band(300)), 2).0);
+    }
+
+    #[test]
+    fn snow_from_before_the_window_lies_on_the_unplowed_streets() {
+        // ten dry days at -6 degC in M2: under 40 cm at the window's start the service roads' paint is hidden and the
+        // plowed streets are as they are over bare ground
+        let levels = |depth: i32| {
+            let f: Vec<i32> = (0..240).flat_map(|i| {
+                let mut r = [MISSING; NF];
+                (r[snow::F_T2M], r[snow::F_HOUR], r[snow::F_MONTH], r[snow::F_DEPTH]) = (-600, i % 24, 1, depth);
+                r
+            }).collect();
+            replay(&f, 239, Site { z: 300, z_cell: 300, lat_e2: 4500, ..Site::default() }, 2).1.levels
+        };
+        let (bare, lying) = (levels(0), levels(400));
+        assert_eq!((bare[P_PAINT + 4], lying[P_PAINT + 4]), (0, 3));
+        assert_eq!(bare[P_PAINT..P_PAINT + 4], lying[P_PAINT..P_PAINT + 4]);
     }
 
     #[test]
