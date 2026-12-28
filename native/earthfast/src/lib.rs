@@ -7,6 +7,7 @@
 #![deny(clippy::disallowed_methods, clippy::disallowed_types, clippy::iter_over_hash_type)]
 mod cliffcuts;
 mod powerplants;
+mod cellgrid;
 mod mapcells;
 mod cliffsurface;
 mod cliffappearance;
@@ -23,6 +24,7 @@ mod deckpieces;
 mod cliffstrips;
 mod clifftransition;
 use crate::dm::Dm;
+mod companion;
 mod dm;
 mod roadsysbind;
 mod roadareas;
@@ -50,15 +52,20 @@ mod reach;
 mod devraster;
 mod roofs;
 mod onewayjoin;
+mod osmtile;
 mod osmrows;
 mod textcol;
+mod pages;
 mod osmjoin;
 mod lanesjoin;
+mod worldprops;
 mod domes;
 mod roofphoto;
+mod pins;
 mod gravity;
 mod polyproject;
 mod lanesections;
+mod manifest;
 mod s3url;
 mod netfetch;
 mod countrymap;
@@ -84,6 +91,7 @@ mod pitches;
 mod ambience;
 mod snow; // winter W1 (BNE_WINTER): the hourly integer snow kernel (server/snow.py)
 mod gradeguard;
+mod turbines;
 mod power;
 mod underpass;
 mod coarseease;
@@ -123,11 +131,13 @@ mod deautobahn;
 mod speedsigns;
 mod roadsigns;
 mod townsigns_de;
+mod cacheindex;
 mod dirsigns;
 mod dirsigns_face;
 mod cachemap;
 mod abutfill;
 mod areacover;
+mod geo_frame;
 mod geotiles;
 mod chaingraph;
 mod geocontent;
@@ -138,6 +148,7 @@ mod roadz;
 mod nvdb_marks;
 mod fartex;
 mod photojpeg;
+mod missindex;
 mod leafon;
 mod phenology;
 mod snowfield; // local weather S1 (BNE_LOCAL_WEATHER=snowfield): band tables on the absolute 150 m grid, fused with snowobs
@@ -204,6 +215,7 @@ mod hedgerows;
 mod nycmassing;
 mod rooftop;
 mod bldmesh;
+mod placedetails;
 mod specs;
 mod gsrows;
 mod places;
@@ -222,6 +234,7 @@ mod roadtone;
 mod railbeds;
 mod railprof;
 mod raildrawn;
+mod tagindex;
 mod railindex;
 mod railnode;
 mod stationzone;
@@ -264,6 +277,7 @@ mod shelterfit;
 mod tilecuts;
 mod bldclear;
 mod modelfit;
+mod tilepacks;
 mod bnwt;
 mod cip;
 mod quality;
@@ -6786,6 +6800,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(dirsigns_face::dirsign_set_fonts, m)?)?;
     m.add_function(wrap_pyfunction!(dirsigns_face::dirsign_face, m)?)?;
     m.add_function(wrap_pyfunction!(dirsigns_face::dirsign_town_face, m)?)?;
+    manifest::register(m)?;
     m.add_function(wrap_pyfunction!(island_ring_rays, m)?)?;
     m.add_function(wrap_pyfunction!(island_band_ring, m)?)?;
     m.add_function(wrap_pyfunction!(island_band_fit, m)?)?;
@@ -6846,6 +6861,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(ambience::audio_biome, m)?)?;
     m.add_function(wrap_pyfunction!(ambience::sound_boxes, m)?)?;
     m.add_function(wrap_pyfunction!(ambience::shore_lines, m)?)?;
+    turbines::register(m)?;
     m.add_function(wrap_pyfunction!(power::power_line_layout, m)?)?;
     m.add_function(wrap_pyfunction!(lamps::lamp_stations, m)?)?;
     m.add_function(wrap_pyfunction!(decks::deck_beside, m)?)?;
@@ -7011,6 +7027,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(deautobahn::autobahn_columns, m)?)?;
     m.add_function(wrap_pyfunction!(roadsigns::road_sign_place, m)?)?;
     m.add_function(wrap_pyfunction!(roadsigns::road_sign_mesh, m)?)?;
+    cacheindex::register(m)?;
     m.add_function(wrap_pyfunction!(dejunction::de_stretch, m)?)?;
     m.add_function(wrap_pyfunction!(dejunction::de_junction, m)?)?;
     m.add_function(wrap_pyfunction!(speedsigns::speed_sign_general, m)?)?;
@@ -7033,6 +7050,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
         // pixel_corridor (roadzhk: the DSM pixels round a deck line, glki6's PR #1180)
     m.add_function(wrap_pyfunction!(roadz::tier_crossing_runs, m)?)?;
     m.add_function(wrap_pyfunction!(roadz::pixel_corridor, m)?)?;
+    geo_frame::register(m)?;
     m.add_function(wrap_pyfunction!(geotiles::geo_tile_of, m)?)?;
     m.add_function(wrap_pyfunction!(geotiles::geo_tile_info, m)?)?;
     m.add_function(wrap_pyfunction!(geotiles::geo_tile_quad, m)?)?;
@@ -7046,6 +7064,9 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(farglobal::far_global_select, m)?)?;
     m.add_function(wrap_pyfunction!(gravity::gravity_row_sums_f32, m)?)?;
     m.add_function(wrap_pyfunction!(gravity::gravity_row_sums_f64, m)?)?;
+    gravity::normal_binding::register(m)?;
+    gravity::radial::register(m)?;
+    gravity::field::register(m)?;
     m.add_function(wrap_pyfunction!(polyproject::polyline_project, m)?)?;
     m.add_function(wrap_pyfunction!(lanesections::geodesic_lengths, m)?)?;
     m.add_function(wrap_pyfunction!(lanesections::lane_runs, m)?)?;
@@ -7154,6 +7175,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // 184: building_walls' vary / win_cells (wall_cells: the night windows' cells, PR #916 reworked)
     // 185: levelrules (LevelLayer: rules / near / lidar_lines, level_extras: roads.level_ranges' rules per
     // layer; deck_gaps_round, seg_hits, ends_near and tunnel_reach folded into them)
+    pins::register(m)?;
     m.add_function(wrap_pyfunction!(nycmassing::nyc_massing_match, m)?)?;
     // 186: nycmassing::nyc_massing_match (New York's measured massing, server/nycmassing.py: the 2014 3-D Building
     // Model's records joined to the map's footprints)
@@ -7211,6 +7233,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // (Australia's eucalypts, temperate Europe's riverside poplars, North America's creosote bushes)
     // 200: places (solar farms, container stacks, trailer parks: area_grid; port cranes: edge_spots; marina boats:
     // berths; mapped street furniture off the carriageways: street_points)
+    placedetails::register(m)?;
     m.add_function(wrap_pyfunction!(places::area_grid, m)?)?;
     m.add_function(wrap_pyfunction!(places::edge_spots, m)?)?;
     m.add_function(wrap_pyfunction!(places::berths, m)?)?;
@@ -7242,6 +7265,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(railbeds::rail_join_beds, m)?)?;
     // 209: railbeds (railprofile.smooth / join_beds: a node window's ground beds smoothed and its switches joined, in
     // one call each; that branch's 206)
+    pages::register(m)?;
     m.add_function(wrap_pyfunction!(osmtagshards::otg_decode, m)?)?;
     // 210: osmtagshards (otg_decode: a tile of the weekly OSM road tag shards, tools/build_osm_tag_shards.py,
     // server/osmtagshards.py; that branch's 207)
@@ -7253,8 +7277,6 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(junctions::junctions_find, m)?)?;
     // 211: planset (grading's plan-set merge: weld_continuations, trim_side_mouths, PlanPack and its near, _nearest_on)
     // 212: planset::plan_merge (_plan_set's weld, trim and pack at once, one reading of the plans)
-    m.add_function(wrap_pyfunction!(packz::zstd_pack, m)?)?;
-    m.add_function(wrap_pyfunction!(packz::zstd_unpack, m)?)?;
     // 213: packz::zstd_pack / zstd_unpack (the revisit cache's pack records, server/revisitpack.py; that branch's 171)
     // 214: junctions::junctions_find (junctions.find: corners, cuts, crosswalks, ramps in one call)
     m.add_class::<reach::RoadReach>()?;
@@ -7379,6 +7401,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(membudget::ram_counted_mb, m)?)?;
     m.add_function(wrap_pyfunction!(membudget::ram_burst_room_mb, m)?)?;
     // 637: the map cells of arrays of points (mapcells.cells_of / cell_of)
+    cellgrid::register(m)?;
     m.add_function(wrap_pyfunction!(mapcells::mapcells_xy, m)?)?;
     m.add_function(wrap_pyfunction!(mapcells::mapcells_cell, m)?)?;
         // 259: tunnel entrances (portal: portal_mesh, tunnel_cover_mesh, portal_style)
@@ -7397,6 +7420,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
         // 262: deterministic maths (dm: the libm crate in every kernel instead of the platform's C library; dm_vec and
         // the dm_<fn> scalars for server/dnp.py / dmath.py: Windows and Linux plan the same roads, GitHub #1169)
     dm::register(m)?;
+    companion::register(m)?;
     demsample::register(m)?;
     demtiles::register(m)?;
     follow::register(m)?;
@@ -7780,6 +7804,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // territories' set kept)
     m.add_function(wrap_pyfunction!(onewayjoin::oneway_join_ends, m)?)?;
     // 452: the full port's oneway_joins.apply (onewayjoin::oneway_join_ends: one-way ends moved to the two-way's lane)
+    osmtile::register(m)?;
     m.add_function(wrap_pyfunction!(osmrows::osm_rows, m)?)?;
     m.add_function(wrap_pyfunction!(osmrows::osm_tags, m)?)?;
     // 453: the full port's OpenStreetMap tag rows (osmrows: osmtags._rows, tags_and_ways' tag dicts)
@@ -7936,6 +7961,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // 516: v2 P3a (roadshape::profile: the stretches from anchor to anchor through a chain's decks and their joint
     // height solve, shadow only, BNE_ROADSHAPE=profile)
     // 521: v2 P3b (roadshape::pins::profile_pin_field: the joint profile's approach ground into the graded ground)
+    worldprops::register(m)?;
     bldmesh::register(m)?;
     powerplants::register(m)?;
     // 519: the full Rust port's r2a19 (bldmesh: buildings.Mesh as BldMesh, the box-frame roofs, lids, cornices, boxes,
@@ -8018,6 +8044,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(terrainblock::block_height_at, m)?)?;
     m.add_function(wrap_pyfunction!(landcover::landcover_dry_west, m)?)?;
     // 564: merged
+    tagindex::register(m)?;
     // (PR #1556, the next number): rail_bridge_ends, bus_wall_run; rail_pier_obstacles keeps a motorway's or trunk road's piers off the verge beyond its carriageway
     // (railways.PIER_SHOULDER_ON)
     railmesh::register(m)?;
@@ -8035,6 +8062,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // 604 (603 and 605 kept for other branches): cip (architecture v2's compact per-cell inputs: the lossless cell
     // codec of named arrays and blobs; cip_encode_cell, cip_cell_info, cip_decode; server/cip.py, tools/build_cip.py)
     cip::register(m)?;
+    missindex::register(m)?;
     // 610: RoadsysSegments(xsec=...): the road system's cross-sections from OSM's street tags (native/roadsys xsec.rs,
     // BNE_ROADSYS_XSEC=on)
     // 608: OSM's mapped road areas (area:highway=*): roadareas::oah_decode (a tile of tools/build_osm_road_areas.py,
@@ -8179,6 +8207,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // 671: roadsys_end_groups for the deck seat hand-over.
     // 672 (670-671 are the deck seat's): roadstate.rs (roadstate_eval / site / smooth / ease / delay_s / synth /
     // edge_wet: the road state per road geotile, server/roadstate.py; the local road state L1, first claimed as 665)
+    tilepacks::register(m)?;
     roadstate::py::register(m)?;
     // 675: the finished road deck partitioned into bounded collision-only pieces.
     m.add_function(wrap_pyfunction!(deckpieces::deck_pieces, m)?)?;

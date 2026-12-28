@@ -7,6 +7,7 @@ A shard covers a z7 tile (~300 km): a place needs one to four, each fetched once
 build (a new weekly build: fetched again as needed). Unreachable or not built yet: nothing is joined and the lines keep
 Overture's classes and flags, as before. Data (c) OpenStreetMap contributors, ODbL 1.0.
 """
+import functools
 import gzip
 import hashlib
 import io
@@ -16,6 +17,7 @@ import zipfile
 import logging
 import os
 import re
+import sys
 import threading
 import time
 
@@ -56,6 +58,19 @@ def way_id(record):
     return m.group(1) if m else None
 
 
+@functools.cache
+def _tag_index():
+    fast.require(703, "rail and lane tag indexes")
+    if getattr(fast._ef, "TAG_INDEX_ABI", None) != 1:
+        raise fast.NativeMissing("rail and lane tag indexes need TAG_INDEX_ABI 1. Rebuild the native module.")
+    return fast._ef
+
+
+def _rt_xsec_read(path):
+    with gzip.open(path, "rt", encoding="utf-8") as fh:
+        return json.load(fh)
+
+
 class Ways:
     """A shard's "ways" ({way id: tags}) kept compact: the ids sorted (int64) and each way's tags an index into the
     shard's distinct tag sets. A dense shard decoded to ~57 MB of Python objects for 156k ways in every server process
@@ -63,37 +78,16 @@ class Ways:
     handed out are shared: read them, do not change them."""
 
     def __init__(self, ways):
-        tags, at, ids, idx = [], {}, [], []
-        for k in sorted(ways, key=int):
-            t = ways[k]
-            sig = tuple(sorted(t.items())) if isinstance(t, dict) else ("", repr(t))
-            n = at.get(sig)
-            if n is None:
-                n = at[sig] = len(tags)
-                tags.append(t)
-            ids.append(int(k))
-            idx.append(n)
-        self.ids = np.array(ids, np.int64)
-        self.idx = np.array(idx, np.int32)
-        self.tags = tags
+        _tag_index().rt_ways_init(sys.modules[__name__], self, ways)
 
     @staticmethod
     def of(ways):
         """A Ways of a shard's ways dict, or the dict itself when an id is not a plain number."""
-        if not isinstance(ways, dict) or not all(isinstance(k, str) and k.isdigit() for k in ways):
-            return ways
-        return Ways(ways)
+        return _tag_index().rt_ways_of(sys.modules[__name__], ways)
 
     def row(self, key):
         """The index into tags of way id key's tag set, or -1."""
-        try:
-            k = int(key)
-        except (TypeError, ValueError):
-            return -1
-        i = int(np.searchsorted(self.ids, k))
-        if i < len(self.ids) and self.ids[i] == k:
-            return int(self.idx[i])
-        return -1
+        return _tag_index().rt_ways_row(sys.modules[__name__], self, key)
 
     def get(self, key, default=None):
         r = self.row(key)
@@ -103,21 +97,11 @@ class Ways:
         """Per Overture source record ("w<id>@<version>": records, codes their fast.ucs4) the index into tags of its
         way's tag set (way_id's), or -1 (no way id, not in the shard). One native call (fast.way_tag_rows: a regex and
         a numpy search per record were most of LaneTags.join, 2026-11-08); what it leaves to way_id is decided here."""
-        rows = fast.way_tag_rows(codes, self.ids, self.idx)
-        for a in np.flatnonzero(rows == -2).tolist():
-            w = way_id(str(records[a])) or ""
-            k = np.array([int(w) if w.isdigit() else -1], np.int64)[0]     # (get_many's: past int64 raises)
-            rows[a] = self.row(int(k)) if k >= 0 else -1
-        return rows
+        return _tag_index().rt_ways_rows_of(sys.modules[__name__], self, codes, records)
 
     def get_many(self, keys):
         """[tags or None] of each key (one search for all)."""
-        ks = np.array([int(k) if isinstance(k, str) and k.isdigit() else -1 for k in keys], np.int64)
-        if not len(ks) or not len(self.ids):
-            return [None] * len(ks)
-        i = np.minimum(np.searchsorted(self.ids, ks), len(self.ids) - 1)
-        hit = self.ids[i] == ks
-        return [self.tags[self.idx[j]] if h else None for j, h in zip(i.tolist(), hit.tolist())]
+        return _tag_index().rt_ways_get_many(sys.modules[__name__], self, keys)
 
     def __len__(self):
         return len(self.ids)
@@ -134,33 +118,11 @@ class Rules:
     entry that is not an int: dropped whole, a delta list cannot be partly trusted) is left out."""
 
     def __init__(self, rules):
-        self.keys = {}
-        for k, by in rules.items():
-            if not isinstance(by, dict):
-                continue
-            values, ids, idx = [], [], []
-            for v, got in by.items():
-                ok = got if isinstance(got, list) and all(isinstance(i, int) and not isinstance(i, bool)
-                                                           for i in got) else []
-                if ok:
-                    ok = np.cumsum(np.array(ok, np.int64)).tolist()
-                    ids.extend(ok)
-                    idx.extend([len(values)] * len(ok))
-                    values.append(v)
-            ids = np.array(ids, np.int64)
-            o = np.argsort(ids, kind="stable")
-            self.keys[k] = (ids[o], np.array(idx, np.int32)[o], values)
+        _tag_index().rt_rules_init(sys.modules[__name__], self, rules)
 
     def get_many(self, key, ids):
         """[key's value or None] of each way id (strings as railtags.way_id gives them, or None)."""
-        got = self.keys.get(key)
-        ks = np.array([int(k) if isinstance(k, str) and k.isdigit() else -1 for k in ids], np.int64)
-        if got is None or not len(got[0]) or not len(ks):
-            return [None] * len(ks)
-        at, idx, values = got
-        i = np.minimum(np.searchsorted(at, ks), len(at) - 1)
-        hit = at[i] == ks
-        return [values[idx[j]] if h else None for j, h in zip(i.tolist(), hit.tolist())]
+        return _tag_index().rt_rules_get_many(sys.modules[__name__], self, key, ids)
 
 
 PIN_RECHECK_S = 1.0         # s between looks for a manifest another process may have pinned meanwhile (Shards.known)
@@ -594,22 +556,10 @@ class XsecTable:
     delta-coded, "set": the set of each}: get_many(way ids) -> [{key: value} or None]."""
 
     def __init__(self, doc):
-        keys = [str(k) for k in doc.get("keys") or ()]
-        self.sets = [{k: str(v) for k, v in zip(keys, row) if v is not None} for row in doc.get("sets") or ()]
-        self.ids = np.cumsum(np.asarray(doc.get("ids") or (), np.int64))
-        self.set = np.asarray(doc.get("set") or (), np.int64)
-        if len(self.ids) != len(self.set) or (len(self.set) and (self.set.min() < 0 or self.set.max() >= len(self.sets))):
-            self.ids, self.set = np.zeros(0, np.int64), np.zeros(0, np.int64)
+        _tag_index().rt_xsec_init(sys.modules[__name__], self, doc)
 
     def get_many(self, ids):
-        out = []
-        for w in ids:
-            if w is None or not len(self.ids):
-                out.append(None)
-                continue
-            j = int(np.searchsorted(self.ids, int(w)))
-            out.append(self.sets[int(self.set[j])] if j < len(self.ids) and int(self.ids[j]) == int(w) else None)
-        return out
+        return _tag_index().rt_xsec_get_many(sys.modules[__name__], self, ids)
 
 
 _XSEC_LOCAL = {}            # (x, y) -> XsecTable or None (BNE_LANES_XSEC_DIR's shards)
@@ -617,26 +567,7 @@ _XSEC_LOCAL = {}            # (x, y) -> XsecTable or None (BNE_LANES_XSEC_DIR's 
 
 def xsec_table(sh, key):
     """The XsecTable of shard sh (the cell key's), from BNE_LANES_XSEC_DIR where sh has none, or None."""
-    got = sh.get("_xsec_obj") if isinstance(sh, dict) else None
-    if got is not None:
-        return got
-    doc = sh.get("xsec") if isinstance(sh, dict) else None
-    if isinstance(doc, dict):
-        got = XsecTable(doc)
-        sh["_xsec_obj"] = got
-        return got
-    if XSEC_DIR is None or key is None:
-        return None
-    shift = key.z - SHARD_ZOOM
-    xy = (key.x >> shift, key.y >> shift)
-    if xy not in _XSEC_LOCAL:
-        try:
-            with gzip.open(os.path.join(XSEC_DIR, str(xy[0]), f"{xy[1]}.json.gz"), "rt", encoding="utf-8") as fh:
-                d = json.load(fh).get("xsec")
-            _XSEC_LOCAL[xy] = XsecTable(d) if isinstance(d, dict) else None
-        except (OSError, ValueError):
-            _XSEC_LOCAL[xy] = None
-    return _XSEC_LOCAL[xy]
+    return _tag_index().rt_xsec_table(sys.modules[__name__], sh, key)
 # OpenStreetMap's lane-level road tags (tools/build_lane_tags.py), attrs osm_<key with ':' as '_'>: the road markings'
 # lane-by-lane data (markings.py). bus:lanes:forward, bus:lanes:backward and psv:lanes join only if the shard has them.
 LANE_COLUMNS = ("lanes", "turn:lanes", "turn:lanes:forward", "turn:lanes:backward", "turn:lanes:both_ways", "change:lanes",
