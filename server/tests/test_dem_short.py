@@ -422,6 +422,32 @@ except (TypeError, ValueError) as e:
                            capture_output=True, text=True, timeout=120)
         self.assertIn("RESULT TypeError 1", r.stdout, r.stdout + r.stderr[-2000:])
 
+    def test_dense_and_split_batches_keep_inputs_and_order(self):
+        import fast
+
+        # The same reversed, read-only arrays are used for a split query and
+        # a dense query. Each output must be independent of the caller's data.
+        t, z = 32, 9
+        lat = np.tile(np.array([-2., 2., -2., 2.]), 2048)[::-1]
+        lon = np.tile(np.array([-2., 2., 2., -2.]), 2048)[::-1]
+        lat.flags.writeable = lon.flags.writeable = False
+        saved = lat.copy(), lon.copy()
+
+        def fetch(keys):
+            return [np.full((t, t), x + 512 * y, np.float32) for _, x, y in keys]
+
+        def sample(limit, ratio):
+            return fast._ef.dem_sample(lat, lon, z, t, 84.9, limit, 16, ratio, 2, fetch, None)
+
+        dense = sample(1024, 1024)
+        split = sample(1024, 4)
+        np.testing.assert_array_equal(dense, split)
+        self.assertEqual(len(set(dense)), 4)
+        dense.fill(-1)
+        np.testing.assert_array_equal(lat, saved[0])
+        np.testing.assert_array_equal(lon, saved[1])
+        self.assertTrue((split > 0).all())
+
     def test_snapshot_budget(self):
         """The tiles are copied out for a bilinear without the GIL only within a byte budget: a huge tile that is one
         broadcast scalar (4 TiB as a copy) and a box of 81 tiles (81 MiB) are read in place, with the same heights."""
