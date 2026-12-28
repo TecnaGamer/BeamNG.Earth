@@ -116,9 +116,9 @@ class Job:
 
 class Preloader:
     """One per server (Server.preloader). parts: the server's (duck-typed for tests): decisions_prefetch, dem, layout,
-    mapdata, warm_place, imagery, near_visual, plan_first, alloc_anchor_id, set_abandoned, sharing (a callable: does
-    this machine plan a first block's cells in its processes). executor: where the blocking parts run (one thread of
-    its own by default)."""
+    mapdata, prefetch_place, warm_place, imagery, near_visual, plan_first, alloc_anchor_id, set_abandoned, sharing
+    (a callable: does this machine plan a first block's cells in its processes). executor: where the blocking parts
+    run (one thread of its own by default)."""
 
     def __init__(self, server, executor=None, sharing=None, render_px=(), dem_zoom=None, dem_reach=0.0,
                  block_m=2048.0):
@@ -277,6 +277,11 @@ class Preloader:
                 job.done["dem"] = (await self._part(job, s.dem.prefetch, keys))[0]
             if getattr(s, "mapdata", None) is not None:
                 spot = SimpleNamespace(frame=_frame(la, lo))
+                if getattr(s, "prefetch_place", None) is not None:      # (their files, in batches, on every machine)
+                    reach = HOVER_M if job.mode == "hover" else None
+                    job.done["files"] = await self._part(job, s.prefetch_place, spot, 0.0, 0.0, reach)
+                    if job.mode != "hover":     # (a part of its own: another place asked for meanwhile goes first)
+                        job.done["files"] += await self._part(job, s.prefetch_place, spot, 0.0, 0.0, None, True)
                 if job.mode == "hover":
                     job.done["cells"] = await self._part(job, s.warm_place, spot, 0.0, 0.0, HOVER_M, "prefetch")
                 else:

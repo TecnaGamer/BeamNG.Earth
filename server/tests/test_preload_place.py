@@ -194,6 +194,31 @@ class PreloaderTest(unittest.TestCase):
         self.assertEqual(self.s.calls[5][2:], (None, "demand"))
         self.assertEqual(self.s.models, [NYC[0]])
 
+    def test_the_cells_files_first_in_batches(self):
+        self.s.prefetch_place = lambda spot, x, y, radius=None, rings=False: (
+            self.s.calls.append(("files", radius, rings)) or 9)
+        self.on_loop(self.pl.request, *NYC, "hover")
+        self.run_all()
+        self.assertEqual([c[0] for c in self.s.calls], ["decisions", "dem", "files", "cells"])
+        self.assertEqual(self.s.calls[2], ("files", preload.HOVER_M, False))
+        self.on_loop(self.pl.request, *NYC, "pick")
+        self.run_all()
+        self.assertEqual([c[0] for c in self.s.calls[4:]],
+                         ["decisions", "dem", "files", "files", "cells", "photo", "photo"])
+        self.assertEqual(self.s.calls[6:8], [("files", None, False), ("files", None, True)])
+
+    def test_another_place_asked_for_does_not_wait_for_the_rings(self):
+        self.s.prefetch_place = lambda spot, x, y, radius=None, rings=False: (
+            self.s.calls.append(("files", rings)) or 1)
+        self.on_loop(self.pl.request, *NYC, "pick")
+        while ("files", False) not in self.s.calls:
+            self.spin()
+            self.ex.step()
+        self.on_loop(self.pl.request, *FELLS, "pick")
+        self.run_all()
+        self.assertEqual([c for c in self.s.calls if c[0] == "files"],
+                         [("files", False), ("files", False), ("files", True)])
+
     def test_start_plans_recorded_and_handed_out_on_the_loop(self):
         self.on_loop(self.pl.request, *FELLS, "start")
         self.spin()
@@ -607,6 +632,7 @@ class StartPlaceTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             self.assertEqual(startplace.preload_point(d), want)
             self.assertIsNone(startplace.preload_point(None))
+            self.assertIsNone(startplace.preload_point(os.path.join(d, "no such folder")))
             os.makedirs(os.path.join(d, "settings", "cloud"))
             gs = os.path.join(d, "settings", "cloud", "game-state.json")
             with open(gs, "w") as f:
