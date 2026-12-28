@@ -242,7 +242,8 @@ class UnmatchedTest(unittest.TestCase):
         items = buildings.tile_buildings(frame, 0.0, -200.0, 400.0, 200.0, [None, got],
                                          lambda la, lo: np.zeros(np.shape(la)))
         self.assertEqual(len(items), 2)
-        self.assertEqual(sorted(round(float(it[0].height), 1) for it in items), [6.0, 9.5])
+        # (a built item's height is its walls': 9.5 m to the ridge is 7.5 m to the eaves and a 2 m roof)
+        self.assertEqual(sorted(round(float(it[0].height), 1) for it in items), [6.0, 7.5])
 
     def test_trees_keep_off_the_buildings_the_map_lacks(self):
         f = layer([square(self.lon, self.lat), square(self.lon + 0.001, self.lat)])
