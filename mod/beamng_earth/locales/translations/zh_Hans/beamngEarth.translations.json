@@ -5,6 +5,8 @@
   "beamngEarth.hud.banner.description": "显示世界服务器的问题和处理办法。运行正常时隐藏。",
   "beamngEarth.hud.credits.name": "BeamNG.Earth：数据来源",
   "beamngEarth.hud.credits.description": "显示周边地图数据的来源。相关许可证要求明确标注来源。",
+  "beamngEarth.hud.navigation.name": "BeamNG.Earth：导航",
+  "beamngEarth.hud.navigation.description": "显示 GPS 路线的下一个转弯及其道路和车道、剩余距离和时间，以及限速。",
   "beamngEarth.hud.status.name": "BeamNG.Earth：状态栏",
   "beamngEarth.hud.status.description": "显示 BeamNG.Earth 中的道路、城镇、国家及世界加载进度。",
   "beamngEarth.controls.devToggle.title": "BeamNG.Earth：切换开发调试图层",

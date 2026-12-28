@@ -5,6 +5,8 @@
   "beamngEarth.hud.banner.description": "Indique les problèmes du serveur du monde et les solutions possibles. Masqué lorsque tout fonctionne.",
   "beamngEarth.hud.credits.name": "BeamNG.Earth : Sources des données",
   "beamngEarth.hud.credits.description": "Affiche les sources des données cartographiques autour de vous. Leurs licences exigent une mention visible.",
+  "beamngEarth.hud.navigation.name": "BeamNG.Earth : Navigation",
+  "beamngEarth.hud.navigation.description": "Affiche la prochaine manœuvre de votre itinéraire GPS avec la route et les voies à prendre, la distance et le temps restants, ainsi que la limitation de vitesse.",
   "beamngEarth.hud.status.name": "BeamNG.Earth : Barre d’état",
   "beamngEarth.hud.status.description": "Affiche la rue, la localité, le pays et la progression du chargement du monde dans BeamNG.Earth.",
   "beamngEarth.controls.devToggle.title": "BeamNG.Earth : Basculer les affichages de développement",

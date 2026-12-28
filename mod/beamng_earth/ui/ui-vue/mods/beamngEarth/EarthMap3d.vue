@@ -84,6 +84,7 @@
           <span v-if="ms.gps.planning" class="gps-dist">{{ t('map3d.planningRoute') }}</span>
           <span v-else-if="ms.gps.remaining != null" class="gps-dist">{{ fmtMiles(ms.gps.remaining) }}<template
             v-if="ms.gps.eta != null">, {{ fmtDur(ms.gps.eta) }}</template><template
+            v-if="ms.gps.arrival">, {{ t('map.arrival', { time: ms.gps.arrival }) }}</template><template
             v-if="ms.gps.queue"> {{ t('map.stops.next') }}</template></span>
           <span v-if="ms.gps.routeRetryAt" class="gps-warn" :title="ms.gps.routeError">{{ t('map.dailyRoutingLimit') }}</span>
           <span v-else-if="ms.gps.routeError" class="gps-warn" :title="ms.gps.routeError">{{ t('map3d.noRoadRouteHeadingStraight') }}</span>
@@ -94,6 +95,7 @@
             {{ ms.gps.autodrive ? t('map.autodriveOn') : t('welcome.autodrive') }}</button>
           <button class="map-btn small" @click="clearGps">{{ t('map3d.clear') }}</button>
         </div>
+        <GpsGuide :gps="ms.gps" :fmt="fmtMiles" @show="p => flyTo(p.lat, p.lon)" />
         <!-- the stops on the way (right-click "Add stop here"), in the order driven; a stop passed leaves the list -->
         <div v-if="stops.length" class="gps-stops">
           <div v-for="(s, i) in stops" :key="'gs' + i" class="gps-stop">
@@ -145,6 +147,7 @@ import { mapMessage } from "./mapMessages.js"
 import { t, criticalText, direction, notice, messageText, number } from "./i18n.js"
 import { ref, computed, watch, onMounted, onUnmounted, nextTick } from "vue"
 import { useEvents } from "@/services/events"
+import GpsGuide from "./GpsGuide.vue"
 import { LabelLayer } from "./map3dLabels.js"
 import * as stp from "./mapstops.js"
 

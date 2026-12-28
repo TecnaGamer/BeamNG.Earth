@@ -382,6 +382,9 @@ Before sending code, read [CONTRIBUTING.md](https://github.com/TecnaGamer/BeamNG
   **+ Stop**; neither is offered before a destination is set) adds up to 10 stops before the destination; the GPS box lists them numbered, in the order driven, and
   can move, remove or clear them. The GPS goes to each stop in turn like a destination (distance and time are to the
   next stop; Autodrive should stop at each one; unit-tested only so far); a stop you arrive at leaves the list; a destination set on either map keeps the stops, while the radial menu's **Nearest station** replaces the destination and empties them, and **Clear stops** keeps the destination.
+- **Turn-by-turn navigation** on a GPS route: the next turn with its road, exit number and lanes, the time of arrival and
+  the speed limit on screen (an app in the .Earth HUD layout), spoken in your language or as a chime. The maps' GPS box
+  lists all directions.
 - **Autodrive**: the car drives itself along the GPS route (in lane, legal speed, minding traffic).
 - Saved places and recent places; "Where you left off" in the level select puts you back where you last drove (it
   is saved as you drive, at teleports and when the game closes).

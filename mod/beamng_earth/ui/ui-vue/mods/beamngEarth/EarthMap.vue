@@ -359,6 +359,7 @@
         <span v-if="state.gps.planning && !routePts.length" class="gps-dist">{{ t('map.planningRoute') }}</span>
         <span v-else-if="state.gps.remaining != null" class="gps-dist">{{ fmtMiles(state.gps.remaining) }}<template
           v-if="state.gps.eta != null">, {{ fmtDur(state.gps.eta) }}</template><template
+          v-if="state.gps.arrival">, {{ t('map.arrival', { time: state.gps.arrival }) }}</template><template
           v-if="state.gps.queue"> {{ t('map.stops.next') }}</template></span>
         <span v-if="state.gps.routeRetryAt" class="gps-warn" :title="state.gps.routeError">{{ t('map.dailyRoutingLimit') }}</span>
         <span v-else-if="state.gps.routeError && !routePts.length" class="gps-warn" :title="state.gps.routeError">{{ t('map.noRoadRouteHeadingStraight') }}</span>
@@ -381,6 +382,7 @@
         </button>
         <button class="map-btn small" @click="clearGps">{{ t('map.clear') }}</button>
       </div>
+      <GpsGuide :gps="state.gps" :fmt="fmtMiles" @show="showOnMap" />
       <!-- the stops on the way (right-click "Add stop here", a search result's "+ Stop"): in the order driven, each
            with its leg; a stop passed leaves the list -->
       <div v-if="stops.length" class="gps-stops">
@@ -577,6 +579,7 @@
 import { t, criticalText, direction, notice as translatedNotice, messageText, number } from "./i18n.js"
 import { ref, shallowRef, computed, watch, onMounted, onUnmounted, nextTick } from "vue"
 import { useEvents } from "@/services/events"
+import GpsGuide from "./GpsGuide.vue"
 import { vBngOnUiNav } from "@/common/directives"
 import { paintDebugFeatures } from "./debugoverlay.js"
 import * as mm from "./mapmath.js"

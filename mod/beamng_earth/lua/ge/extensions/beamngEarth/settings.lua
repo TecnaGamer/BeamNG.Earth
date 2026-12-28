@@ -305,6 +305,10 @@ M.SCHEMA = {
   profilerMode = { kind = 'enum', default = 'essential', values = { 'essential', 'full' }, label = 'Profiler mode' },
   runtimeProfiler = { kind = 'bool', default = false, label = 'Detailed performance profiler' },
   statusBar = { kind = 'bool', default = true, label = 'Status bar' },
+  -- the GPS's turn-by-turn (navhud.lua): on screen, its speed limit sign, and what is heard before a turn
+  navHud = { kind = 'bool', default = true, label = 'Turn-by-turn display' },
+  navLimit = { kind = 'enum', default = 'route', values = { 'off', 'route', 'always' }, label = 'Speed limit sign' },
+  navVoice = { kind = 'enum', default = 'voice', values = { 'off', 'chime', 'voice' }, label = 'Turn announcements' },
   -- town / state / country names from Photon (komoot), sent the position rounded to ~1 km
   placeNamesOnline = { kind = 'bool', default = true, label = 'Place names in the status bar' },
   -- photos of places for add-ons (api.placePhotos, server placephotos.py): each lookup sends the place's position and
@@ -372,7 +376,7 @@ M.ORDER = { 'quality', 'naturalCliffs', 'cliffRoadCuts', 'cliffDetail', 'cliffTe
   'weatherLightning', 'weatherStreaks', 'weatherWetLook', 'weatherWetGrip', 'weatherPuddleLook', 'weatherSoundSource', 'weatherThunderSound', 'weatherRainSound', 'weatherWindSound', 'realClouds',
   'realFog', 'realWind', 'realPrecip', 'fogLimit', 'realGravity', 'lowFuelPrompt', 'groundCover', 'groundCoverDensity', 'rocks', 'powerPlants', 'plumeDetail', 'roads', 'highwaySigns', 'directionSigns', 'roadSigns', 'germanJunctionSigns', 'rumbleStrips', 'softDrag', 'deckGuard', 'townSigns', 'adaptiveTraffic', 'stationBuses', 'airTraffic', 'airTrafficRoutes', 'airTrafficRangeNm', 'airTrafficLabels', 'airTrafficContrails', 'airTrafficSounds', 'airTrafficVolume', 'airTrafficGround', 'airTrafficSizeBoost', 'airTrafficMaxModels', 'airTrafficMap', 'narrowRoadAvoidance', 'reversingYield', 'autodriveObstacles', 'autodriveOncomingPass', 'models3dmr',
   'dashboardSatellite',
-  'hudVisible', 'statusBar', 'profilerMode', 'runtimeProfiler',
+  'hudVisible', 'statusBar', 'navHud', 'navLimit', 'navVoice', 'profilerMode', 'runtimeProfiler',
   'placeNamesOnline', 'addonPhotos', 'telemetry', 'telemetryPerf', 'telemetryNet', 'mapStyle', 'mapPause', 'creditsVisible', 'beammpOnLaunch',
   'creditsCorner', 'creditsSize', 'mainMenuTile', 'cacheCapGb', 'routeDownload', 'routeAvoidHighways', 'serverCores', 'serverCoreClass', 'serverPriority', 'serverBorrowCores',
   'teleportPriority', 'maxRamGb', 'devOutlineKm',
@@ -1033,6 +1037,9 @@ M.APPLY = {
   profilerMode = function(v) require('beamngEarth/profiler').setMode(v) end,
   runtimeProfiler = function(v) require('beamngEarth/profiler').setEnabled(v) end,
   statusBar = function(v) require('beamngEarth/statusbar').enabled = v and true or false end,
+  navHud = function(v) require('beamngEarth/navhud').enabled = v and true or false end,
+  navLimit = function(v) require('beamngEarth/navhud').limit = v end,
+  navVoice = function(v) require('beamngEarth/navhud').voice = v end,
   creditsCorner = function(v) credits.setCorner(v) end,
   creditsSize = function(v) credits.setSize(v) end,
   cacheCapGb = function()
@@ -1427,6 +1434,12 @@ local function localWeatherBadge()
   }
 end
 
+-- The GPS's state for the maps with the guidance's part (navhud.mapState).
+function M._gpsState()
+  local gps = require('beamngEarth/gps')
+  return require('beamngEarth/navhud').mapState(gps.status(), gps.guide())
+end
+
 local mapPolledAt = nil    -- when the map last asked for its state (MAP_LOST_S)
 function M.uiMapState(drivenSeq, drivenEpoch)
   mapPolledAt = os.clock()
@@ -1443,7 +1456,7 @@ function M.uiMapState(drivenSeq, drivenEpoch)
     places = ps.places, recent = ps.recent, cannotGo = ps.cannotGo,
     attribution = core and core.attribution and core.attribution() or '',
     creditsByArea = core and core.creditsByArea and core.creditsByArea() or nil,
-    gps = require('beamngEarth/gps').status(),
+    gps = M._gpsState(),
     gpsRev = require('beamngEarth/gps').stopsRev(),  -- (also with no destination: the maps' writes are made from it)
     metric = require('beamngEarth/gps').metric(),     -- (the game's length unit with no GPS route: the Players list)
     weather = localWeatherBadge(),
@@ -1498,6 +1511,11 @@ end
 -- The GPS's planned route for the map's line: { version, points = {{lat, lon}...}, dist, dur } or nil.
 function M.uiGpsRoute()
   return require('beamngEarth/gps').route()
+end
+
+-- The planned route's directions for the maps' list (navhud.list), or nil.
+function M.uiGpsSteps()
+  return require('beamngEarth/navhud').list(require('beamngEarth/gps').guide())
 end
 
 -- The world map's power plant layer (server powerplants.py): ask (lat, lon, rKm -> { id } or { error }) and poll (id ->

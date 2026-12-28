@@ -2919,6 +2919,7 @@ local function hudTexts()
   hudInput.credits = st.active and credits.enabled and credits.text(creditsFallback) or ''
   hudInput.banner = (st.inOurLevel or st.active) and banner.enabled and banner.current() or nil
   hudInput.hidden = credits.hiddenByUi()
+  hudInput.nav = M._navhud.current()
   return hudInput
 end
 
@@ -3058,6 +3059,9 @@ local function drawUi(dt)
   if not hudapps.mounted('status') then
     statusbar.draw(st.inOurLevel and st.active, credits.hiddenByUi(), st.status, loadLine())
   end
+  -- turn-by-turn (navhud.lua): its app, or a card drawn here while the layout has none
+  M._navhud.update(os.clock(), st.inOurLevel and st.active, st.player, gps, require('beamngEarth/api'))
+  if not hudapps.mounted('nav') and M._navhud.current() then M._navhud.draw(credits.hiddenByUi()) end
   hudapps.update(st.clock or 0, hudTexts)
   if st.inOurLevel then
     hudapps.hookCityZone(minimapName)
@@ -3816,6 +3820,7 @@ end
 -- After physics, before rendering (main.lua:819-824): measure when a rebase's vehicle move became
 -- visible. Hook order relative to core_camera does not matter here; this only measures.
 M._devbuild = require('beamngEarth/devbuild')    -- the development build's notice (a field: the 200-local limit)
+M._navhud = require('beamngEarth/navhud')        -- turn-by-turn on screen and by ear (gpsVoice.js calls its chime)
 M._pacer = require('beamngEarth/framepacer')    -- even frame pacing (fields: the main chunk's 200-local limit)
 M._enginepatches = require('beamngEarth/enginepatches')   -- the engine patches' states (warned once when not applied)
 function M._epWarn(title, text)

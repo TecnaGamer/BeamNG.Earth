@@ -1,0 +1,21 @@
+{
+  "domElement": "<beamng-earth-navigation></beamng-earth-navigation>",
+  "name": "beamngEarth.hud.navigation.name",
+  "types": [
+    "ui.apps.categories.utility"
+  ],
+  "description": "beamngEarth.hud.navigation.description",
+  "css": {
+    "bottom": "90px",
+    "left": "312px",
+    "height": "210px",
+    "width": "300px"
+  },
+  "author": "BeamNG.Earth",
+  "version": "1.0",
+  "directive": "beamngEarthNavigation",
+  "appName": "beamngEarthNavigation",
+  "category": "BeamNG.Earth",
+  "isAuxiliary": false,
+  "interactive": "no"
+}

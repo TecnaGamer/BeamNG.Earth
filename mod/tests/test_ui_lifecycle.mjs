@@ -51,6 +51,7 @@ function world({ replies = {}, files = {} } = {}) {
     "./EarthMap3d.vue": () => ok({ default: {} }),
     "./earthServers.js": () => ok({ start() { servers.started += 1 }, stop() { servers.stopped += 1 } }),
     "./mainMenuTile.js": () => ok({ startTile() {}, stopTile() {} }),
+    "./gpsVoice.js": () => ok({ startVoice() {}, stopVoice() {} }),
     ...files,
   }
   const ext = name => new Proxy({}, { get: (_, fn) => (...args) => {

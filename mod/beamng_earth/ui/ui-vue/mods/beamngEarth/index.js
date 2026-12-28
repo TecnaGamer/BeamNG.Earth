@@ -21,6 +21,7 @@ const owner = {}
 let serversTab = null
 let pasteSupport = null
 let menuTile = null
+let gpsVoice = null
 let stopLocalization = null
 let stopLocaleLabels = null
 // A newer request makes the running operation's wait pointless (#1302): the game's UI mod loader runs again on every
@@ -282,6 +283,14 @@ async function loadUi(run) {
     if (!run.active) throw e
     console.error("BeamNG.Earth: main menu tile failed", e)
   }
+  // the GPS's spoken directions (gpsVoice.js); its failure costs nothing else
+  try {
+    gpsVoice = await step(run, () => import("./gpsVoice.js"))
+    gpsVoice.startVoice()
+  } catch (e) {
+    if (!run.active) throw e
+    console.error("BeamNG.Earth: GPS voice failed", e)
+  }
 }
 
 function stopLocalizationWatchers() {
@@ -297,6 +306,8 @@ async function unloadUi(run) {
   serversTab = null
   try { menuTile?.stopTile() } catch (e) { /* never started */ }
   menuTile = null
+  try { gpsVoice?.stopVoice() } catch (e) { /* never started */ }
+  gpsVoice = null
   try { pasteSupport?.removePaste() } catch (e) { /* never installed */ }
   pasteSupport = null
   // Release local state first, and send both independent Lua removals without waiting on either callback.

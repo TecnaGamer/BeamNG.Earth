@@ -122,6 +122,17 @@
       }
     },
     {
+      "appName": "beamngEarthNavigation",
+      "appVersion": 1,
+      "placement": {
+        "bottom": "250px",
+        "left": "180px",
+        "position": "absolute",
+        "width": "300px",
+        "height": "210px"
+      }
+    },
+    {
       "appName": "beamngEarthStatus",
       "appVersion": 1,
       "placement": {
