@@ -258,12 +258,14 @@ impl Pair {
 
 /// The finished blocks of one player on their way to the worker. It builds them
 /// in the order of the requests, and the last one is the ground under the car.
-/// So it gets one at a time, and of those that wait only the newest stays. Only
-/// for blocks with a raw job: for the others nothing else answers the request.
+/// So it gets one at a time, and of those that wait only one stays: the newest,
+/// but not one of an older frame. Only for blocks with a raw job: for the others
+/// nothing else answers the request.
 #[derive(Debug)]
 pub struct Line<J> {
     building: Option<Pair>,
-    next: Option<(Pair, J)>,
+    /// With the anchor of its frame.
+    next: Option<(u64, Pair, J)>,
 }
 
 impl<J> Default for Line<J> {
@@ -276,10 +278,16 @@ impl<J> Default for Line<J> {
 }
 
 impl<J> Line<J> {
-    /// Cancel the job that this returns. Its raw block answers.
-    #[must_use = "cancel this older job and hand in its completion"]
-    pub fn add(&mut self, pair: Pair, job: J) -> Option<J> {
-        self.next.replace((pair, job)).map(|(_, old)| old)
+    /// Cancel the job that this returns. Its raw block answers. While a new
+    /// anchor is prepared, the car drives on and asks for blocks of its old one.
+    /// Then that is the job, because the new place would stay raw without its own.
+    #[must_use = "cancel this job and hand in its completion"]
+    pub fn add(&mut self, anchor: u64, pair: Pair, job: J) -> Option<J> {
+        if self.next.as_ref().is_some_and(|(id, ..)| *id > anchor) {
+            return Some(job);
+        }
+        let old = self.next.replace((anchor, pair, job))?;
+        Some(old.2)
     }
 
     /// The job to submit now. `room`: the worker has a credit for this player.
@@ -289,7 +297,7 @@ impl<J> Line<J> {
         if busy || !room {
             return None;
         }
-        let (pair, job) = self.next.take()?;
+        let (_, pair, job) = self.next.take()?;
         self.building = Some(pair);
         Some(job)
     }
@@ -298,7 +306,7 @@ impl<J> Line<J> {
     /// worker. A new one need not wait until the worker has given those up.
     #[must_use = "cancel this job and hand in its completion"]
     pub fn clear(&mut self) -> Option<J> {
-        std::mem::take(self).next.map(|(_, job)| job)
+        std::mem::take(self).next.map(|(.., job)| job)
     }
 }
 
@@ -643,12 +651,12 @@ mod tests {
         let blocks: Vec<_> = (0..5).map(|_| pair()).collect();
         let mut line = Line::default();
         assert_eq!(line.take(true), None::<usize>);
-        assert_eq!(line.add(blocks[0].clone(), 0), None);
+        assert_eq!(line.add(1, blocks[0].clone(), 0), None);
         assert_eq!(line.take(false), None, "no credit");
         assert_eq!(line.take(true), Some(0));
         // The worker stands still, and the player drives on.
         for (i, block) in blocks.iter().enumerate().skip(1) {
-            assert_eq!(line.add(block.clone(), i), (i > 1).then(|| i - 1));
+            assert_eq!(line.add(1, block.clone(), i), (i > 1).then(|| i - 1));
             assert_eq!(line.take(true), None);
             if i > 1 {
                 // The one that was given up has its raw block as the answer.
@@ -672,12 +680,33 @@ mod tests {
     fn a_player_elsewhere_does_not_wait_for_the_old_blocks() {
         let pair = |purpose| rules().pair(purpose, Instant::now());
         let mut line = Line::default();
-        assert_eq!(line.add(pair(Purpose::Next), 1), None);
+        assert_eq!(line.add(1, pair(Purpose::Next), 1), None);
         assert_eq!(line.take(true), Some(1));
-        assert_eq!(line.add(pair(Purpose::Next), 2), None);
+        assert_eq!(line.add(1, pair(Purpose::Next), 2), None);
         assert_eq!(line.clear(), Some(2));
         assert_eq!(line.clear(), None);
-        assert_eq!(line.add(pair(Purpose::First), 3), None);
+        assert_eq!(line.add(2, pair(Purpose::First), 3), None);
         assert_eq!(line.take(true), Some(3), "the worker still ends the first");
+    }
+
+    #[test]
+    fn a_block_of_the_old_frame_does_not_take_the_place_of_the_new_anchors() {
+        let pair = |purpose| rules().pair(purpose, Instant::now());
+        for purpose in [Purpose::First, Purpose::Return] {
+            // The worker has no credit, so the block of the new anchor waits.
+            let (mut line, new) = (Line::default(), pair(purpose));
+            assert_eq!(line.add(2, new.clone(), "new"), None);
+            assert_eq!(line.take(false), None);
+            let next = pair(Purpose::Next);
+            assert_eq!(line.add(1, next.clone(), "old frame"), Some("old frame"));
+            assert_eq!(result(&next, Finished, false), Step::Wait);
+            assert_eq!(next.start(Instant::now()), Start::Now);
+            assert_eq!(new.start(Instant::now()), Start::Later);
+            assert_eq!(line.take(true), Some("new"));
+            // Behind it, there is room for both frames, and the newer one wins.
+            assert_eq!(line.add(1, pair(Purpose::Next), "old frame"), None);
+            let old = line.add(2, pair(Purpose::Next), "new frame");
+            assert_eq!(old, Some("old frame"));
+        }
     }
 }
