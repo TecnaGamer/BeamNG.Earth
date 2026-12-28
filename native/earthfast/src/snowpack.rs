@@ -1707,7 +1707,7 @@ mod tests {
     #[test]
     fn a_cold_starts_roads_enter_under_the_lying_snow() {
         // 40 cm at the cold start, ten dry days at -6 degC: S and the replayed window have the unplowed P4 covered, the
-        // plowed classes (M2) clean
+        // plowed but unsalted P3 packed (3 cm at most), the salted classes (M2) clean
         let f: Vec<i32> = (0..SAMPLE_LEAD + 48).flat_map(|i| {
             let mut r = [MISSING; NF];
             (r[snow::F_T2M], r[snow::F_HOUR], r[snow::F_MONTH]) = (-600, (i % 24) as i32, 1);
@@ -1720,7 +1720,8 @@ mod tests {
         let row = (-c.k_lo) as usize;
         for k in 0..ROADS {
             let (s, o) = (c.state[row].roads[k], c.roads_out(row, 35).unwrap()[k]);
-            assert_eq!((s.loose + s.packed > 0, o.depth > 500), (k % CLASSES == 4, k % CLASSES == 4), "{k} {s:?} {o:?}");
+            let depth = [0..=0, 0..=0, 0..=0, 250..=350, 501..=4000][k % CLASSES].clone();
+            assert_eq!((s.loose + s.packed > 0, depth.contains(&o.depth)), (k % CLASSES >= 3, true), "{k} {s:?} {o:?}");
         }
         assert!(check_state(&c.state[row]).is_ok());
     }
@@ -2074,7 +2075,7 @@ mod tests {
     }
 
     /// Shared with the Python binding test on both CI platforms.
-    const SELFTEST_1_6: u64 = 17_234_208_721_855_901_314;
+    const SELFTEST_1_6: u64 = 6_797_542_453_591_100_851;
 
     #[test]
     fn selftest_golden() {

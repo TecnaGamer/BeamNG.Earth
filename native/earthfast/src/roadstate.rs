@@ -524,9 +524,9 @@ mod tests {
     }
 
     #[test]
-    fn snow_from_before_the_window_lies_on_the_unplowed_streets() {
-        // ten dry days at -6 degC in M2: under 40 cm at the window's start the service roads' paint is hidden and the
-        // plowed streets are as they are over bare ground
+    fn snow_from_before_the_window_lies_on_the_unsalted_streets() {
+        // ten dry days at -6 degC in M2: under 40 cm at the window's start the paint of the service roads and of the plowed
+        // but unsalted residential streets (3 cm packed) is hidden, and the salted roads are as they are over bare ground
         let levels = |depth: i32| {
             let f: Vec<i32> = (0..240).flat_map(|i| {
                 let mut r = [MISSING; NF];
@@ -536,8 +536,8 @@ mod tests {
             replay(&f, 239, Site { z: 300, z_cell: 300, lat_e2: 4500, ..Site::default() }, 2).1.levels
         };
         let (bare, lying) = (levels(0), levels(400));
-        assert_eq!((bare[P_PAINT + 4], lying[P_PAINT + 4]), (0, 3));
-        assert_eq!(bare[P_PAINT..P_PAINT + 4], lying[P_PAINT..P_PAINT + 4]);
+        assert_eq!((&bare[P_PAINT + 3..P_PAINT + 5], &lying[P_PAINT + 3..P_PAINT + 5]), (&[0, 0][..], &[2, 3][..]));
+        assert_eq!(bare[P_PAINT..P_PAINT + 3], lying[P_PAINT..P_PAINT + 3]);
     }
 
     #[test]

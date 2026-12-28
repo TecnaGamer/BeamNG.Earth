@@ -922,21 +922,31 @@ pub fn look_ahead(h: &Hour, next: impl Iterator<Item = Hour>, regime: i64, roads
 const ROAD_SEED_MAX: i64 = 1000;
 
 /// The roads (P0..P4, then their decks) at a window's start, from the snow lying there (depth mm, and dz m to the site,
-/// as Ground::seed takes them): on the classes nobody plows it lies as it fell, at the loose snow's 100 kg/m3, less
-/// what a day's traffic packs by Road::step's rule (all of it on a busy road, little on a track), and at the edge.
-/// Without it a street under snow older than the window read bare. Plowed classes start clean.
+/// as Ground::seed takes them): on the classes nobody salts it lies as it fell, at the loose snow's 100 kg/m3, less
+/// what a day's traffic packs by Road::step's rule (all of it on a busy road, little on a track), and at the edge; where
+/// they are plowed, one pass of Road::step's own plow has been (over its trigger: 3 cm packed at most, a tenth at the edge).
+/// Without it a road under snow older than the window read bare. A trace (1 cm) is no cover, and from there the
+/// seed fades in to the whole depth at 2 cm. Salted classes start clean.
 pub fn seed_roads(depth_mm: i64, dz: i64, regime: i64) -> [Road; 2 * CLASSES] {
     let lying = Ground::seed(depth_mm.min(ROAD_SEED_MAX), dz).depth().min(10 * ROAD_SEED_MAX);
+    let lying = lying.min(2 * (lying - 100)); // (0.1 mm)
     std::array::from_fn(|k| {
-        let mut r = Road::default();
-        if lying > 0 && !plowed(regime, k % CLASSES) {
+        let (mut r, class) = (Road::default(), k % CLASSES);
+        if lying > 0 && !salted(regime, class) {
             let mut loose = lying;
             for share in DAY_CURVE {
-                let veh = AADT[k % CLASSES] * share / 1000;
+                let veh = AADT[class] * share / 1000;
                 loose -= loose * veh / (veh + 300);
                 r.passes += veh as i32;
             }
             (r.loose, r.packed, r.edge) = (loose as i32, (lying - loose) as i32, lying as i32);
+            if plowed(regime, class) {
+                // (a dry, windy midnight hour at -10 degC: nothing else of the step acts; the banks are the fall's, not kept)
+                let cold = Hour { t: -1000, td: -1000, tsurf: -1000, wind: 30, month: 1, ..Hour::default() };
+                r.since_plow = CYCLE_H[class];
+                r.step(&cold, class, false, regime, false);
+                (r.since_plow, r.banks) = (0, 0);
+            }
         }
         r
     })
@@ -1885,7 +1895,59 @@ mod tests {
     }
 
     #[test]
-    fn seeded_roads_thaw_and_plowed_or_bare_ones_start_clean() {
+    fn a_plowed_unsalted_road_keeps_its_packed_layer_past_the_window() {
+        // the classes a regime plows but does not salt keep a packed layer for weeks in the cold: as a fall of 40 cm (or
+        // 13) in 10 h leaves the 10-day window, hour by hour, their condition stays, and by the 40 cm the edge's, the grit
+        // and the lanes' depth too
+        for (t, fall) in [-600, -800, -1100].into_iter().flat_map(|t| [(t, 400), (t, 130)]) {
+            let f = series(&[(24, t, 0, 0, t), (10, t, fall, 1000, t), (600, t, 0, 0, t)]);
+            for (regime, class) in [(2, 3), (3, 2), (3, 3), (4, 1), (4, 2), (4, 3)] {
+                let at = |s: usize| run_roads(&rows(&window(&f, s)), 239, &FLAT, regime);
+                let inside = at(23); // (the whole fall inside)
+                for s in 24..200 {
+                    let out = at(s);
+                    for k in [class, class + CLASSES] {
+                        let (a, b) = (inside[k], out[k]);
+                        assert!(matches!(b.cond, PACKED | PACKED_ICY), "{t} {fall} M{regime} road {k} from {s}: {:?}", b);
+                        assert_eq!(b.cond, a.cond, "{t} {fall} M{regime} road {k} from {s}");
+                        if fall == 400 {
+                            assert_eq!((b.edge_cond, b.grit), (a.edge_cond, a.grit), "{t} M{regime} road {k} from {s}");
+                            assert!((b.depth - a.depth).abs() * 3 <= a.depth, "{t} M{regime} road {k} from {s}: {:?} {:?}", a, b);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_trace_of_old_snow_seeds_no_road() {
+        // a model depth of a few mm lies on no road for ten days; from 1 cm on the seed fades in, a few mm at a time
+        let cold = series(&[(240, -600, 0, 0, -600)]);
+        let under = |mm: i32| {
+            let mut f = cold.clone();
+            f[F_DEPTH] = mm;
+            f
+        };
+        for regime in 0..=4 {
+            for mm in [1, 5, 9] {
+                assert_eq!(run_roads(&rows(&under(mm)), 239, &FLAT, regime), run_roads(&rows(&cold), 239, &FLAT, regime));
+            }
+            let mut last = seed_roads(0, 0, regime);
+            for mm in 1..=60 {
+                let now = seed_roads(mm, 0, regime);
+                for (k, (a, b)) in last.iter().zip(&now).enumerate().filter(|(k, _)| !plowed(regime, k % CLASSES)) {
+                    let more = b.loose + b.packed - a.loose - a.packed;
+                    assert!((0..=20).contains(&more), "M{regime} road {k} at {mm} mm: {:?} {:?}", a, b);
+                }
+                last = now;
+            }
+            assert!((0..CLASSES).all(|k| salted(regime, k) || last[k].loose + last[k].packed > 0), "{:?}", last);
+        }
+    }
+
+    #[test]
+    fn seeded_roads_thaw_and_salted_or_bare_ones_start_clean() {
         let lying = |f: &[i32], mm: i32| {
             let mut f = f.to_vec();
             f[F_DEPTH] = mm;
@@ -1901,8 +1963,8 @@ mod tests {
             let out = run_roads(&rows(&lying(&cold, 400)), 239, &FLAT, regime);
             let gone = run_roads(&rows(&lying(&thaw, 400)), 287, &FLAT, regime);
             for k in 0..2 * CLASSES {
-                if plowed(regime, k % CLASSES) {
-                    assert_eq!(out[k], bare[k], "M{regime} plowed road {k}");
+                if salted(regime, k % CLASSES) {
+                    assert_eq!(out[k], bare[k], "M{regime} salted road {k}");
                 } else {
                     assert!(matches!(out[k].cond, PACKED | PACKED_ICY | LOOSE), "M{regime} road {k} {:?}", out[k]);
                     assert!(matches!(gone[k].cond, DRY | DAMP | WET), "M{regime} road {k} thawed {:?}", gone[k]);
@@ -1925,7 +1987,21 @@ mod tests {
         }
         assert_eq!([p4(0, 0), p4(-5, 0), p4(MISSING as i64, 0)], [Road::default(); 3]);
         assert!(seed_roads(400, 0, 0)[0].packed >= 3990);
-        assert_eq!(seed_roads(400, 0, 2)[..4], [Road::default(); 4]);
+        assert_eq!(seed_roads(400, 0, 2)[..3], [Road::default(); 3]);
+        // plowed but not salted (M2 P3, M4 P1): under the trigger it lies as it fell; over it the kernel's own pass has been:
+        // 3 cm packed, a little loose, a tenth at the edge
+        let layer = |mm: i64, regime: i64, class: usize| {
+            let r = seed_roads(mm, 0, regime)[class];
+            (r.loose + r.packed, r.edge)
+        };
+        assert_eq!([layer(40, 2, 3), layer(25, 4, 1)], [(400, 400), (250, 250)]);
+        for (mm, edge) in [(400, 400), (12_000, 1000)] {
+            for (regime, class) in [(2, 3), (3, 2), (3, 3), (4, 1), (4, 2), (4, 3)] {
+                let r = seed_roads(mm, 0, regime)[class];
+                assert_eq!((r.packed, r.edge, r.salt), (1200, edge, 0), "M{regime} P{class}");
+                assert!(r.loose < 300, "M{regime} P{class} {:?}", r); // (under the trigger)
+            }
+        }
     }
 
     #[test]
