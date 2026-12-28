@@ -393,6 +393,100 @@ class FailedLookupTest(unittest.TestCase):
                 self.assertGreater(abs(self.yaw()), 1.0)
             self.assertTrue(build.complete)
 
+    def test_a_small_step_back_of_the_clock_ends_no_back_off(self):
+        now = time.time()
+        with self.process("a", **self.down) as (asked, _build):
+            with mock.patch("threedmr.time.time", return_value=now):
+                self.outlines(1)
+            for back, held in ((0.5, True), (threedmr.OSM_CLOCK_BACK_S - 1.0, True), (600.0, False)):
+                with self.subTest(back=back), mock.patch("threedmr.time.time", return_value=now - back):
+                    self.assertEqual(threedmr._osm_held(self.d), held)
+            with mock.patch("threedmr.time.time", return_value=now - 0.5):
+                self.outlines(4)
+            self.assertEqual(asked.call_count, 1)
+
+    def looked(self, ahead, lat=LAT, lon=LON):
+        """Ahead.look, and its thread waited for."""
+        ahead.look(lat, lon)
+        for t in threading.enumerate():
+            if t.name == "3dmr-ahead":
+                t.join(30)
+                self.assertFalse(t.is_alive())
+
+    def test_a_look_that_ended_early_is_repeated_where_the_player_stays(self):
+        clock, down = [1000.0], [True]
+
+        def fetch(url, _timeout):
+            if down[0]:
+                raise OSError("no network")
+            if "/search/" in url:
+                return json.dumps([MODEL] if url.endswith("/1") else []).encode()
+            if "/info/" in url:
+                return json.dumps({"id": MODEL, "lat": LAT, "lon": LON}).encode()
+            return self.up["return_value"]
+        with mock.patch.object(threedmr, "_region_backoff", {}), \
+                self.process("a", side_effect=fetch) as (asked, _build):
+            a = threedmr.Ahead(self.d)
+            a.clock = lambda: clock[0]
+            self.looked(a)
+            self.assertEqual(asked.call_count, 1, "the search")
+            for s in (0.0, 2.0, threedmr.AHEAD_RETRY_S - 3.0):      # (the pause)
+                clock[0] += s
+                self.looked(a)
+            self.assertEqual(asked.call_count, 1)
+            clock[0] += 1.0
+            self.looked(a)
+            self.assertEqual(asked.call_count, 2, "after the pause")
+            clock[0] += threedmr.AHEAD_RETRY_S
+            self.looked(a)
+            self.assertEqual(asked.call_count, 2, "the pause doubles")
+            down[0] = False
+            clock[0] += threedmr.AHEAD_RETRY_S
+            self.looked(a)
+            path = threedmr._ring_cache_path(self.d, LAT, LON, MODEL)[1]
+            self.assertIn("ring", threedmr._read_ring(path))
+            n = asked.call_count
+            clock[0] += 1e6
+            self.looked(a)
+            self.assertEqual(asked.call_count, n, "a whole look is not repeated")
+
+    def test_what_ends_a_look_early(self):
+        info = {"id": MODEL, "lat": LAT, "lon": LON}
+        for run, fetch, record, whole in (("a", self.up, {"return_value": info}, True),
+                                          ("b", self.down, {"return_value": info}, False),
+                                          ("c", self.up, {"side_effect": OSError("no network")}, False)):
+            with self.subTest(run=run), tempfile.TemporaryDirectory() as d, self.process(run, **fetch), \
+                    mock.patch("threedmr.region_ids", return_value=[MODEL]), \
+                    mock.patch("threedmr.model_info", **record):
+                a = threedmr.Ahead(d)
+                self.assertEqual(a.ask(LAT, LON), whole)
+                self.assertEqual(a.ask(LAT, LON), whole, "(b: held back)")
+
+    def test_looks_never_run_beside_each_other(self):
+        began, go, clock = threading.Event(), threading.Event(), [0.0]
+        with self.process("a", **self.down):
+            a = threedmr.Ahead(self.d)
+            a.clock = lambda: clock[0]
+            asks = []
+
+            def ask(lat, _lon):
+                asks.append(lat)
+                began.set()
+                go.wait(30)
+                return False
+            a.ask = ask
+            a.look(LAT, LON)
+            self.assertTrue(began.wait(30))
+            clock[0] += 1e6
+            a.look(LAT, LON)                # (still at it)
+            self.assertEqual(sum(t.name == "3dmr-ahead" for t in threading.enumerate()), 1)
+            go.set()
+            self.looked(a)
+            self.assertEqual(len(asks), 1)
+            self.looked(a, LAT + 1.0)       # (a new place: no pause)
+            self.assertEqual(asks, [LAT, LAT + 1.0])
+            self.assertEqual(a.pause, 2 * threedmr.AHEAD_RETRY_S, "the new place's own")
+
     def ahead(self):
         """The server's look round the model."""
         with mock.patch("threedmr.region_ids", return_value=[MODEL]), \

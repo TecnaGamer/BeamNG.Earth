@@ -1059,6 +1059,7 @@ class _NoRing(Exception):
 
 
 OSM_RETRY_S = 3600.0        # s OSM's /map is not asked after a request it did not answer (_osm_failed)
+OSM_CLOCK_BACK_S = 5.0      # s the clock may step back after such a request without ending that (_osm_held)
 _osm_down_until = 0.0       # the same (time.time()) for a process that cannot write it into the run's folder
 OSM_DOWN = "osm_down.json"  # ... the run's: {"until": time.time()}, read by all its processes before a request
 AHEAD = "ahead"             # this file in the run's folder: the server asks OSM ahead (Ahead), a live build never does
@@ -1138,7 +1139,8 @@ def _osm_held(cache_dir):
             until = max(until, float(said["until"]))
         except (KeyError, TypeError, ValueError):
             pass
-    return now < until <= now + OSM_RETRY_S     # (one further off: the clock was set back since)
+    # (one further off: the clock was set back since; a small step, a time server's, is let by)
+    return now < until <= now + OSM_RETRY_S + OSM_CLOCK_BACK_S
 
 
 def _osm_failed(cache_dir, model_id, error):
@@ -1374,30 +1376,44 @@ def osm_polygon_position(lat, lon, model_id, cache_dir, iface=None, timeout=30.0
 
 AHEAD_FAR_M = 20000.0   # m from the player Ahead asks for models' outlines
 AHEAD_MOVE_M = 2000.0   # m the player moves before it looks again
+AHEAD_RETRY_S = 60.0    # s after a look that ended early (Ahead.ask) before the same place is looked round again ...
+AHEAD_RETRY_MAX_S = 600.0   # ... doubling to this while it goes on ending early
 AHEAD_READERS = 4       # 3dmr.eu records read at once (as many as the road processes reading them one by one)
 
 
 class Ahead:
     """The server's own OSM lookups for the models round the player, nearest first, one at a time in a thread of its
     own (look), so that the road tiles find the answers and never wait for one (_live, on for the whole server run once
-    this is made). An answer that comes after a tile has gone by a stand-in is kept for the next run."""
+    this is made). An answer that comes after a tile has gone by a stand-in is kept for the next run. on: may it ask
+    now (earthd.models_asked)? While not it makes no request, and the tiles do not ask OSM themselves either."""
 
-    def __init__(self, cache_dir):
+    def __init__(self, cache_dir, on=lambda: True):
         self.cache_dir = cache_dir
+        self.on = on
+        self.clock = time.monotonic
         self.lock = threading.Lock()
         self.at = self.want = None      # (lat, lon): looked round last; asked for and not begun
         self.running = False
-        self.asked = {}                 # _ring_cache_path -> time.monotonic() of a request that brought nothing
+        self.due = math.inf             # clock() from which the place looked round last is looked round again
+        self.pause = AHEAD_RETRY_S      # s to that after the next look that ends early
+        self.asked = {}                 # _ring_cache_path -> clock() of a request that brought nothing
         at = _run_file(cache_dir, AHEAD)
         if at is not None:
             with contextlib.suppress(OSError), open(at, "w"):
                 pass
 
     def look(self, lat, lon):
-        """The player is at (lat, lon). Returns at once."""
+        """The player is at (lat, lon) (said again every few seconds while there is one: a look that ended early is
+        repeated from here, by no timer). Returns at once."""
+        if not self.on():
+            return
         with self.lock:
             if self.at is not None and _latlon_dist_m(*self.at, lat, lon) < AHEAD_MOVE_M:
-                return
+                if self.running or self.clock() < self.due:
+                    return
+            else:
+                self.pause = AHEAD_RETRY_S
+            self.due = math.inf
             self.at = self.want = (float(lat), float(lon))
             if self.running:
                 return                  # (it leaves the old place at its next model)
@@ -1412,11 +1428,16 @@ class Ahead:
                 if at is None:
                     self.running = False
                     return
+            whole = False
             try:
                 with revisit.scope():   # (what it fails to read is no build's fault: the tiles say their own)
-                    self.ask(*at)
+                    whole = self.ask(*at)
             except Exception as e:
                 log.info("3dmr: outlines ahead: %s: %s", type(e).__name__, e)
+            with self.lock:
+                if not whole and self.want is None:
+                    self.due = self.clock() + self.pause
+                    self.pause = min(2.0 * self.pause, AHEAD_RETRY_MAX_S)
 
     def _infos(self, ids):
         """{model id: model_info} of those that can be read, AHEAD_READERS at once."""
@@ -1441,10 +1462,15 @@ class Ahead:
 
     def ask(self, lat, lon):
         """Every outline a tile round (lat, lon) may ask for: where each model stands (osm_polygon_position), then
-        what turns it there (osm_yaw). Ends at a new place (look) and when OSM is not to be asked (_osm_held)."""
+        what turns it there (osm_yaw). Ends at a new place (look) and when OSM is not to be asked (_osm_held). False:
+        something was not answered (the region's search, a model's record, an outline), look has it asked again."""
+        import revisit
+        before = revisit.thread_faults()
         ids = region_ids(lat, lon, self.cache_dir)
+        whole = revisit.thread_faults() == before       # (a first search that failed: [] and a fault)
         fixed = {mid: position_override(mid) or position_fix(mid) for mid in ids}
         infos = self._infos([mid for mid in ids if fixed[mid] is None])
+        whole = whole and all(mid in infos for mid in ids if fixed[mid] is None)
         todo = []
         for mid in ids:
             try:
@@ -1456,20 +1482,22 @@ class Ahead:
                 todo.append((far, mid, spot))
         for _far, mid, spot in sorted(todo):
             if self.want is not None or _osm_held(self.cache_dir):
-                return
+                return False
             if fixed[mid] is None:
                 if not os.environ.get(NO_REPOSITION_ENV) and not self._outline(mid, spot[0], spot[1]):
+                    whole = False
                     continue
                 spot = model_position(mid, self.cache_dir)
-            if not turn_kept(spot[0], spot[1], mid, self.cache_dir):
-                self._outline(mid, spot[0], spot[1])
+            if not turn_kept(spot[0], spot[1], mid, self.cache_dir) and not self._outline(mid, spot[0], spot[1]):
+                whole = False
+        return whole
 
     def _outline(self, model_id, lat, lon):
         """Is OSM's answer for _osm_answer's lookup on disk, asked for now if need be (_ask_osm keeps it)?"""
         path = _ring_cache_path(self.cache_dir, lat, lon, model_id)[1]
         if "ring" in _read_ring(path):
             return True
-        now = time.monotonic()
+        now = self.clock()
         if now - self.asked.get(path, -math.inf) < OSM_RETRY_S:
             return False
         if _ask_osm(lat, lon, model_id, self.cache_dir, None, 30.0) is None:

@@ -1472,6 +1472,23 @@ class _SentLog(deque):
 _MODELS_LOCK = threading.Lock()         # Server.models_prefetch: the place wanted next, whether its thread runs
 
 
+def models_asked(server):
+    """May the server ask for the 3dmr models ahead of the tiles (Server.models_prefetch, threedmr.Ahead)? Not with
+    --offline (threedmr asks past netfetch, so it is stopped here) nor with the buildings or the roads off (buildings
+    is on with both only): no tile places a model then. The start's settings; read at each place all the same."""
+    return bool(server.buildings) and not getattr(server.net, "offline_flag", False)
+
+
+def make_models_ahead(server):
+    """The server's threedmr.Ahead, None with the 3dmr models off. Made with models_asked false too: it asks nothing
+    then, and keeps the road tiles from asking OpenStreetMap themselves."""
+    import threedmr
+    if not threedmr.enabled():
+        return None
+    # (server.root: the folder the road tiles keep the models in)
+    return threedmr.Ahead(server.root, on=lambda: models_asked(server))
+
+
 class Server:
     FAR_LEASE_ABI = farowner.FAR_LEASE_ABI      # (native restore / renewal check it: the far lease interface)
     host = None                 # the game connection's protocol.HostServer (BNGE_HOST=on, main_async), else None
@@ -4878,8 +4895,8 @@ class Server:
         while its first block is planned: the first road tiles wait on nothing but the rest of it. (Not in ui_pool:
         two threads, and a server that hangs would hold one.) One at a time: the newest place waits for the running one,
         which leaves its remaining models, and replaces any waiting before it."""
-        if not self.buildings or getattr(self.net, "offline_flag", False):
-            return                  # (--offline: threedmr asks past netfetch, so it is stopped here)
+        if not models_asked(self):
+            return
         with _MODELS_LOCK:
             self._models_want = (lat, lon)
             if self.__dict__.get("_models_busy"):
@@ -4931,8 +4948,8 @@ class Server:
     MODELS_LOOK_S = 2.0     # s between models_look's looks
 
     def models_look(self, anchor, x, y):
-        """The outlines of the 3dmr models near the player asked for as they move (threedmr.Ahead, a thread of its
-        own: no road tile waits for OpenStreetMap)."""
+        """The outlines of the 3dmr models near the player asked for as they move, and again where a look ended early
+        (threedmr.Ahead, a thread of its own: no road tile waits for OpenStreetMap)."""
         now = time.monotonic()
         if getattr(self, "models_ahead", None) is None or now - self.models_looked < self.MODELS_LOOK_S:
             return
@@ -14615,9 +14632,7 @@ async def main_async(args, restart=None):
                     far_bld_pool=far_bld_pool,
                     sea=seacarvemod.SeaCarver(mapdata, args.cache_dir) if args.sea == "on" else None,
                     vegetation=(vegetationmod.Vegetation(mapdata, args.cache_dir) if args.trees == "on" else None))
-    import threedmr
-    if threedmr.enabled():      # (server.root: the folder the road tiles keep the models in)
-        server.models_ahead = threedmr.Ahead(server.root)
+    server.models_ahead = make_models_ahead(server)
     server.make_fast_pool = make_fast_pool
     if snowmod.ON:
         server.snow = snowmod.make(server.dem, net, args.cache_dir, snow_pack)
