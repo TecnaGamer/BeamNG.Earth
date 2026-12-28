@@ -7576,7 +7576,10 @@ class Server:
                 return got
         return imagerymod.render_far(self.imagery.render, frame, *sq, px, pending=pending, gutter=True)
 
-    @firstgroundmod.held(firstgroundmod.FAR, lambda self, anchor, tile, prev=None: (
+    # (a coarse cover's tile, as tile_tex_px tells it: the cover's own slot while a first ground is awaited)
+    @firstgroundmod.held(lambda self, anchor, tile, prev=None: (
+        firstgroundmod.COARSE if isinstance(tile, farfield.GTile) and tile.key in self.coarse_keys
+        else firstgroundmod.FAR), lambda self, anchor, tile, prev=None: (
         None if isinstance(tile, farfield.GTile) else getattr(anchor, "id", None)))
     def make_tile(self, anchor, tile, prev=None):
         urgencymod.wait_turn()          # (a block the game waits for first: urgency.py)
@@ -12180,6 +12183,7 @@ class Connection:
         """A prepare request's every exit: its anchor's pin goes unless it replied anchor_ready and is still the
         newest request, or the late one that asks again for (then it goes at the commit, at the next request or at the
         disconnect)."""
+        firstgroundmod.settle(progress)     # (a first-ground hold no graded block's task took: nothing waits for it)
         seq = progress.get("seq")
         self.__dict__.setdefault("_prep_running", set()).discard(seq)
         aid = progress.get("aid")
@@ -12300,6 +12304,13 @@ class Connection:
             anchor.stale_fut = self.s.ui_pool.submit(self.s.stale_probe, anchor, cx, cy)
             anchor.stale_fut.add_done_callback(
                 lambda f, a=anchor: loop_.call_soon_threadsafe(self.stale_start, a))
+        # a teleport's first block without its road plans, the graded one sent when built (make_provisional)
+        provisional = teleport and PROVISIONAL_FIRST and self.s.grading
+        if firstgroundmod.wanted(provisional, msg.get("purpose")):
+            # (first ground first, before the coarse cover's builds start: they are counted as the cover's from their
+            # start. The hold is this request's until its graded block's task has it: _prep_end drops it otherwise)
+            self.s.first_ground_begin(anchor, cx, cy)
+            firstgroundmod.claim(progress, anchor.id)
         if teleport and FIRST_RAMP and not (self.map_view or self.map_open):
             # the coarse cover to the horizon built while the first block is (FIRST_RAMP: the global tiles, the same for
             # any anchor; they were only asked for at the commit, 4-11 s later), its horizon grid now too (it was asked
@@ -12319,11 +12330,7 @@ class Connection:
             asyncio.get_running_loop().run_in_executor(self.s.ui_pool, self.s.decisions_prefetch, lat, lon)
         self.status(f"Building terrain at {lat:.5f}, {lon:.5f}...")
         t0 = time.perf_counter()
-        # a teleport's first block without its road plans, the graded one sent when built (make_provisional)
-        provisional = teleport and PROVISIONAL_FIRST and self.s.grading
         if provisional:     # (the graded one's cells planned meanwhile, a process each: Server.plan_first)
-            if firstgroundmod.ON:
-                self.s.first_ground_begin(anchor, cx, cy)
             try:
                 self.s.plan_first(anchor, cx, cy)
             except Exception as e:
@@ -12345,9 +12352,6 @@ class Connection:
                     self.s.hm_pool, self.s.make_provisional, anchor, cx, cy, self._progress(), place or (0.0, 0.0)))
             else:
                 info = await self.s.terrain(anchor, cx, cy, self._progress())
-        except BaseException:           # (no graded block will follow: nothing waits for it, firstground.py)
-            firstgroundmod.GATE.drop(anchor.id)
-            raise
         finally:
             pacer.foreground_end()
         progress["stage"] = "finalizing"
@@ -12399,7 +12403,9 @@ class Connection:
             # even if this connection disconnects before its refinement task gets its first turn.
             self.s.retire_terrain(block_files(info))
             self.note_provisional(anchor, key, info)
-            self.spawn(self.refine_first(anchor, cx, cy, info, t0))
+            task = self.spawn(self.refine_first(anchor, cx, cy, info, t0))
+            if task is not None:        # (the hold is its task's from here: firstground.settle)
+                firstgroundmod.settle(progress, task)
 
     async def tunnel_floor_late(self, anchor, place, gz):
         """A teleport's spot in a tunnel: its floor (more than TUNNEL_FLOOR_UNDER_M under the ground gz there) sent as

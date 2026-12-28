@@ -3,13 +3,17 @@ does not need waits at its start in this process, as urgency.py's does for a blo
 road-first-ground, 2026-12-27: the server on 4 threads kept them full to ~90 s; road and tree tiles, far tiles and
 other cells took 16-25 + 7-13 CPU-s beside the first block's plan, runnable without a CPU for 6-8 s).
 
-Order: the first block and its cells' plans (never held) > near jobs (road and tree geotiles) > far tiles.
-- From the request (begin) to the graded block (ground), near and far jobs start only into the slots the critical
-  path leaves: max(1, threads - RESERVE) of them, near before far, plus one more for every thread measured idle.
+Order: the first block and its cells' plans (never held) > near jobs (road and tree geotiles) > far tiles; the
+coarse cover's far tiles (the horizon the player sees from the provisional ground) beside them in a slot of their own.
+- From the request (begin) to the graded block (ground), near jobs start into the slots the critical path leaves:
+  max(1, threads - RESERVE), plus one for every thread measured idle; far tiles into those the near jobs leave, and
+  none while a near job waits. Jobs that ran before the hold take no near job's slot.
+- The coarse cover: COARSE_SLOTS of its tiles always build (also while near jobs wait), more where a far tile could.
 - After the ground (or GROUND_MAX_S after the request, whichever is first) near jobs start freely; far tiles take the
   threads the near jobs leave (max(1, threads - 1 - near jobs running or waking), plus idle ones) for FAR_AFTER_S
   more, then they start freely too: a far tile starts at the latest GROUND_MAX_S + FAR_AFTER_S after the request.
-- A block that failed or was left by a teleport (drop) releases everything at once.
+- A block that failed, was left by a teleport or whose request ended before its graded block was started (drop)
+  releases everything at once. No hold for a resync (a restarted server: the game is paused for the near roads).
 Scheduling only: what a job makes, its inputs and its keys are as before; jobs already running finish as they are.
 BNE_FIRST_GROUND=on turns it on (default off until a timing run on the mini PC shows the gain)."""
 import contextlib
@@ -22,11 +26,12 @@ ON = os.environ.get("BNE_FIRST_GROUND", "off").strip().lower() in ("on", "1", "t
 GROUND_MAX_S = 45.0     # s after the request near and far jobs are held at most (the ground late, or never coming)
 FAR_AFTER_S = 15.0      # s after the ground (or after GROUND_MAX_S) far tiles still yield to the near jobs
 RESERVE = 3             # threads left to the critical path: the block's process, its plans' process, this one
+COARSE_SLOTS = 1        # coarse cover tiles that build whatever else waits (the horizon about when it came before)
 SAMPLE_S = 0.5          # s between two readings of the idle threads
 POLL_S = 0.25           # s a waiting job sleeps between two looks (a time limit passes without any notify)
 IDLE_GROW = 0.75        # idle threads from which waiting jobs get more slots ...
 IDLE_SHRINK = 0.25      # ... and under which one of those is taken back (per reading)
-NEAR, FAR = "near", "far"
+NEAR, FAR, COARSE = "near", "far", "coarse"
 
 
 def _threads():
@@ -37,43 +42,41 @@ def _threads():
         return n
 
 
+def read_idle():
+    """(idle s summed over the CPUs this process may run on, those CPUs), or None: Linux only (/proc/stat's rows of
+    its affinity). Windows has the machine's sum alone (GetSystemTimes): with the server pinned the game's idle cores
+    read as free threads there, so no reading, the fixed slots."""
+    if not sys.platform.startswith("linux"):
+        return None
+    cpus = frozenset(os.sched_getaffinity(0))
+    names = {b"cpu%d" % c for c in cpus}
+    tot = 0
+    with open("/proc/stat", "rb") as fh:
+        for line in fh:
+            p = line.split()
+            if p and p[0] in names:
+                tot += int(p[4]) + int(p[5])        # idle + iowait
+    return tot / float(os.sysconf("SC_CLK_TCK")), cpus
+
+
 class IdleMeter:
-    """Threads idle since the last call, of those this process may run on (Linux: /proc/stat's rows of its CPUs;
-    Windows: GetSystemTimes, the machine's), or None (first call, unreadable, another system)."""
+    """Threads idle since the last call, of those this process may run on, or None: the first call, unreadable, or
+    its CPUs changed meanwhile (the loading boost widens the pin: the two sums are of different CPUs)."""
 
-    def __init__(self, clock=time.monotonic):
-        self.clock = clock
+    def __init__(self, clock=time.monotonic, read=None):
+        self.clock, self.read = clock, read
         self.last = None
-
-    def _idle_s(self):
-        if sys.platform == "win32":
-            import ctypes
-            ft = (ctypes.c_ulonglong * 3)()
-            ref = ctypes.byref
-            if not ctypes.windll.kernel32.GetSystemTimes(ref(ft, 0), ref(ft, 8), ref(ft, 16)):
-                return None
-            return ft[0] / 1e7
-        if not sys.platform.startswith("linux"):
-            return None
-        cpus = {f"cpu{c}" for c in os.sched_getaffinity(0)}
-        tot = 0
-        with open("/proc/stat", "rb") as fh:
-            for line in fh:
-                p = line.split()
-                if p and p[0].decode("ascii", "replace") in cpus:
-                    tot += int(p[4]) + int(p[5])        # idle + iowait
-        return tot / float(os.sysconf("SC_CLK_TCK"))
 
     def __call__(self):
         try:
-            got = self._idle_s()
+            got = (self.read or read_idle)()
         except Exception:       # (unreadable: no extra slots, the fixed ones stay)
             got = None
         now = self.clock()
         last, self.last = self.last, (now, got)
-        if got is None or last is None or last[1] is None or now - last[0] <= 0.05:
+        if got is None or last is None or last[1] is None or got[1] != last[1][1] or now - last[0] <= 0.05:
             return None
-        return max(0.0, (got - last[1]) / (now - last[0]))
+        return max(0.0, (got[0] - last[1][0]) / (now - last[0]))
 
 
 class Gate:
@@ -84,8 +87,8 @@ class Gate:
         self.idle = idle if idle is not None else IdleMeter(clock)
         self.cv = threading.Condition()
         self.holds = {}                 # aid -> [t0, ground_t or None, solo, cells or None]
-        self.running = {NEAR: 0, FAR: 0}
-        self.waiting = {NEAR: 0, FAR: 0}
+        self.running = {NEAR: 0, FAR: 0, COARSE: 0}
+        self.waiting = {NEAR: 0, FAR: 0, COARSE: 0}
         self.bonus = 0                  # slots beyond the fixed ones (threads measured idle)
         self.sampled = None
         self.held_s = 0.0               # s jobs have waited in all (the status log)
@@ -113,9 +116,12 @@ class Gate:
             self.cv.notify_all()
 
     def drop(self, aid):
-        """No ground to wait for (failed, left by a teleport, the anchor gone): everything free."""
+        """No ground will come (failed, left by a teleport, its request or its task ended): everything free. A hold
+        whose ground is out stays for its far tiles' FAR_AFTER_S (the graded block's task ends after its ground)."""
         with self.cv:
-            self.holds.pop(aid, None)
+            h = self.holds.get(aid)
+            if h is not None and h[1] is None:
+                del self.holds[aid]
             self.cv.notify_all()
 
     def _near_end(self, h):
@@ -134,7 +140,7 @@ class Gate:
                 continue
             if h[1] is None and now < near_end:
                 st = 1
-            elif kind == FAR and not st:
+            elif kind != NEAR and not st:
                 st = 2
         return st
 
@@ -179,12 +185,17 @@ class Gate:
         if st:
             self._sample(now)
             n = max(1, int(self.threads()))
-            if st == 1:
-                ok = self.running[NEAR] + self.running[FAR] < max(1, n - RESERVE) + self.bonus \
-                    and not (kind == FAR and self.waiting[NEAR])
+            run = self.running
+            if st == 1 and kind == NEAR:
+                # (near jobs alone are counted: far tiles that ran before the hold, the coarse cover's, take no slot)
+                ok = run[NEAR] < max(1, n - RESERVE) + self.bonus
+            elif st == 1:
+                ok = sum(run.values()) < max(1, n - RESERVE) + self.bonus and not self.waiting[NEAR]
             else:
                 # (near jobs still asleep at the ground count too: a far tile woken first takes none of their threads)
-                ok = self.running[FAR] < max(1, n - 1 - self.running[NEAR] - self.waiting[NEAR]) + self.bonus
+                ok = run[FAR] + run[COARSE] < max(1, n - 1 - run[NEAR] - self.waiting[NEAR]) + self.bonus
+            if not ok and kind == COARSE:
+                ok = run[COARSE] < COARSE_SLOTS     # (the cover's own slot: whatever else waits)
             if not ok:
                 return False
         self.running[kind] += 1
@@ -224,8 +235,34 @@ class Gate:
 GATE = Gate()
 
 
+def claim(progress, aid):
+    """A prepare request (its progress dict) began anchor aid's hold: its own until settle hands it on."""
+    progress["first_ground"] = aid
+
+
+def settle(progress, task=None):
+    """The request's hold, if it still has one: handed to task (the graded first block's: dropped when that ends
+    without a ground, also cancelled before its first step), or without one dropped now (the request's every exit:
+    an error, a disconnect, a superseded request; no graded block was started)."""
+    aid = progress.pop("first_ground", None)
+    if aid is None:
+        return
+    if task is None:
+        GATE.drop(aid)
+    else:
+        task.add_done_callback(lambda _t: GATE.drop(aid))
+
+
+def wanted(provisional, purpose=None):
+    """Does this anchor request begin a hold: a provisional first block (a graded one follows), and not a resync:
+    after a server restart the game is paused until the near roads are in (srvrestart.lua, LOAD_S), nothing may
+    hold them there."""
+    return bool(ON and provisional and purpose != "resync")
+
+
 def held(kind, aid_of=None):
-    """Decorator: the method is a near / far job (GATE.turn round it). aid_of(*args, **kwargs): its anchor id."""
+    """Decorator: the method is a near / far job (GATE.turn round it). kind: NEAR, FAR, COARSE, or a function of the
+    call's arguments giving one (taken once, at the job's start). aid_of(*args, **kwargs): its anchor id."""
     def deco(fn):
         import functools
 
@@ -233,7 +270,8 @@ def held(kind, aid_of=None):
         def run(*args, **kwargs):
             if not ON:
                 return fn(*args, **kwargs)
-            with GATE.turn(kind, aid_of(*args, **kwargs) if aid_of is not None else None):
+            k = kind(*args, **kwargs) if callable(kind) else kind
+            with GATE.turn(k, aid_of(*args, **kwargs) if aid_of is not None else None):
                 return fn(*args, **kwargs)
         return run
     return deco

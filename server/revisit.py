@@ -557,7 +557,10 @@ NOT_SWITCHES = ("BNE_CW_BUDGET_S",  # retired wall-clock solver budget
                 # restarted this copy. The server inherits them: keyed, the Linux app's first session after an update
                 # kept its roads under keys no later one asked for, its road plans were lost each time its file was
                 # replaced, and it shared none with other players' apps)
-                "BNE_APP_PATH", "BNE_APP_ID", "BNE_UPDATER_RESTARTED")
+                "BNE_APP_PATH", "BNE_APP_ID", "BNE_UPDATER_RESTARTED",
+                # (first ground first, firstground.py: when the near and far jobs start, in the server process alone;
+                # what each makes, its inputs and its keys are the same)
+                "BNE_FIRST_GROUND")
 
 
 # BNGE_* settings that change what is built (the road revamp's R1 audit, 2026-11-16): keyed like the build switches
