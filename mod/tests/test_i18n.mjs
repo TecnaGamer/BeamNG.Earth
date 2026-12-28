@@ -324,6 +324,59 @@ function runtime(t, { fetchCatalog, bridge, manifestFetch } = {}) {
 
 const response = entries => ({ ok: true, json: async () => entries })
 
+test("the 2D map shows no English of its own: texts, tooltips, messages and credits come from the catalogs", async () => {
+  const folder = new URL("../beamng_earth/ui/ui-vue/mods/beamngEarth/", import.meta.url)
+  const vue = readFileSync(new URL("EarthMap.vue", folder), "utf8").replaceAll("\r\n", "\n")
+  const script = vue.split("<script setup>")[1].split("</script>")[0]
+  // (the cliff debug overlay, a developer's, stays in English)
+  const template = vue.slice(0, vue.indexOf("<script setup>")).replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/<template v-if="debugAvail">[\s\S]*?<\/template>/, "")
+    .replace(/<div v-if="debugOn" class="debug-legend"[\s\S]*?\n    <\/div>/, "")
+  assert.doesNotMatch(template, /Debug/)
+  const tag = /<\/?[a-zA-Z](?:"[^"]*"|[^">])*>/g
+  const found = []
+  for (const text of template.split(tag)) {
+    const plain = text.replace(/\{\{[\s\S]*?\}\}/g, "").replace(/&#?\w+;/g, "").trim()
+    if (/\p{L}/u.test(plain)) found.push(plain)
+  }
+  const expressions = [...template.matchAll(/\{\{([\s\S]*?)\}\}/g)].map(m => m[1])
+  for (const [element] of template.matchAll(tag)) {
+    for (const [, bound, value] of element.matchAll(/\s(:?)(?:title|placeholder|aria-label)="([^"]*)"/g)) {
+      if (bound) expressions.push(value)
+      else if (/\p{L}/u.test(value)) found.push(value)
+    }
+    for (const [, value] of element.matchAll(/="(setGps\([^"]*)"/g)) expressions.push(value)      // (a destination's name)
+  }
+  for (const expression of expressions) {
+    const rest = expression.replace(/\b(?:criticalText|areaButton)\(\s*(["'])[^"']*\1,\s*(["'])[^"']*\2/g, "(")
+      .replace(/\bt\(\s*(["'])[a-zA-Z0-9.]+\1/g, "(").replace(/[!=]==\s*(["'])[^"']*\1/g, "")
+    for (const [literal, , text] of rest.matchAll(/(["'`])([^"'`]*)\1/g)) {
+      if (/\p{L}{2}/u.test(text) && text !== " km") found.push(literal)      // (one letter: a pad's button)
+    }
+  }
+  assert.deepEqual(found, [], "English written into the template")
+  assert.doesNotMatch(script, /`zoom \$|"Map "|`\((?:over|under) |"Not (?:possible|saved)"/, "English written into the script")
+
+  const de = createTranslator(manifest, en)
+  de.load("de-DE", read("de-DE"))
+  de.select("de-DE")
+  const mm = await import(new URL("mapmath.js", folder))
+  assert.equal(mm.creditsFor([["EOX"]], "Elevation: X", [0, 0, 1, 1], de.t), "Kartenbilder: EOX; Elevation: X")
+  assert.match(mm.layerCredits("map", true, de.t), /^Karte: Terrain Light and Overlay by EOX/)
+  assert.match(mm.layerCredits("sat", true, de.t), /^Beschriftungen: Overlay by EOX/)
+  assert.equal(mm.fmtRes(1.6, true, de.number), "1,6 m")
+  // each error of mapstops.js has its translation (mapMessage)
+  const st = await import(new URL("mapstops.js", folder))
+  const mapMessage = new Function("t", "messageText", readFileSync(new URL("mapMessages.js", folder), "utf8")
+    .replace(/^import .*$/gm, "").replace("export function", "function") + "\nreturn mapMessage")(de.t, value => value)
+  const a = { lat: 40, lon: -75 }, b = { lat: 41, lon: -75 }
+  const full = Array.from({ length: st.MAX_STOPS }, (_, i) => ({ lat: 10 + i, lon: 10 }))
+  assert.deepEqual([st.addStop([], a, null), st.addStop([], {}, a), st.addStop(full, a, b), st.addStop([], a, a),
+    st.checkDest([], {}), st.checkDest([a], a)].map(r => mapMessage(r.error)),
+  [de.t("map.stops.setDestination"), de.t("map.stops.invalidPlace"), de.t("map.stops.maximum", { limit: st.MAX_STOPS }),
+    de.t("map.stops.duplicate"), de.t("map.stops.invalidPlace"), de.t("map.stops.destinationOnStop", { stop: 1 })])
+})
+
 test("the in-game selector lists all 15 catalogs and can override automatic language detection", async t => {
   const host = runtime(t, { fetchCatalog: locale => response(read(locale)) })
   const ui = await host.copy()

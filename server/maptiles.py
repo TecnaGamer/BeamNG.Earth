@@ -10,7 +10,9 @@ and network limits, and the same attribution the mod already shows):
     view (EOX's 2023 mosaic until 2026-11-23: CC BY-NC-SA, never fetched since);
   - above: the chain's order (USGS first in the US, z <= 16; the packs enlarged elsewhere), each source only for the
     views it draws (imagery.view_ok: bngs2 to its own zoom, bngs2fine above it);
-  - a pack source's tile with "no data" texels (black: the packs' open sea) has them filled from the next sources;
+  - a pack source's tile with "no data" texels (black: the packs' open sea, and bright spots the composite dropped) has
+    them filled from the next sources; what no source had is filled from the land round it (fill_bright), the sea left
+    black;
   - above a source's max zoom the ancestor tile at that zoom is cropped and scaled up (overzoom),
     so the map zooms to MAX_Z everywhere.
 
@@ -44,11 +46,13 @@ import re
 import stat
 import threading
 import time
+from collections import OrderedDict
 from runtimeprofiler import ThreadPoolExecutor
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageFilter
 
+import fast
 import imagery as imagerymod
 import staging
 
@@ -153,8 +157,8 @@ PROV_RETRY_S = (10.0, 30.0, 60.0, 120.0, 300.0)
 # built from, and neither the mod (it asks only for missing files) nor the server (TileFiles._build) builds a file that
 # is there again, so a source that joined the chain later (a new regional row, a changed --imagery) never showed where
 # a tile was cached (Codex r1 finding 5 on #1613). Another digest, or none (a bare "3" written before), sweeps the same
-# way, once.
-SAT_FORMAT = 3
+# way, once. 4 (2026-12-27): older files may hold the packs' black holes in snow and sand (black_holes, fill_bright).
+SAT_FORMAT = 4
 FORMAT_FILE = ".format"
 # The folder the tiles are written to, under the game's temp folder (the mod's settings.MAP_TILES_DIR and the map's
 # TILE_DIR name it too). "maptiles2" since 2026-11-28 (report 4): with the generated ground on, "sat" tiles were made
@@ -325,7 +329,7 @@ _DIGEST = re.compile(r"[0-9a-f]{12}\Z")
 
 
 def _read_marker(marker):
-    """(number, chain digest or None) in a format marker file ("3 <digest>", or a bare number written before); (0, None)
+    """(number, chain digest or None) in a format marker file ("4 <digest>", or a bare number written before); (0, None)
     when it is missing, unreadable, garbled or not a regular file (so it is swept: never kept as if it matched): opened
     without following a link or blocking on a FIFO (O_NOFOLLOW | O_NONBLOCK where the system has them), then checked on
     the open descriptor, so a file swapped in between is never followed or waited on."""
@@ -373,7 +377,7 @@ def _write_marker(marker, text):
 
 
 # A sweep under way: FORMAT_FILE says "migrating <digest>" (no number: every reader takes it as garbled, 0) from before
-# the first file is deleted until every older file is gone, and only then the final "3 <digest>". So a sweep stopped
+# the first file is deleted until every older file is gone, and only then the final "4 <digest>". So a sweep stopped
 # half way (the server closed, a crash) or one that could not delete a file (Windows: a file held open elsewhere)
 # leaves no marker valid for any chain: the next sweep (the next start, or this process's next prune) sweeps every file
 # written before its own start again, whichever chain wrote it (Codex r1 P2-3 and P2-4 on slice M of #1613). One file
@@ -493,6 +497,93 @@ def crop_up(rgb, dz, x, y):
     return np.asarray(im)
 
 
+# The packs' black in bright land (GitHub #1224): their Sentinel-2 composite has no data where snow, white sand or a
+# bright roof was dropped (13 % of a z13 pack in New Zealand's Southern Alps, 5 % at White Sands), often in narrow or
+# small pieces, and the JPEG packs' black is noisy (up to ~20), so imagery.nodata_mask (8 x 8 texels of pure black)
+# missed a good part of it. Numbers from real packs (snow, desert, cities, temperate, muddy and icy coasts):
+# a texel whose 3 x 3 mean is black (NODATA_MAX) is in a hole, and HOLE_EDGE texels round it.
+HOLE_EDGE = 3
+# Texels this black outside a hole (a line one or two wide at its edge) are no colour to fill it with: smears in snow.
+BLACK_MAX = 20
+# The packs' open sea is missing in cells of about 10 km (7.4 to 7.8 where two overlap); holes in bright land are up
+# to 7.9 km wide at zoom 11 (Guliya's ice, salt at Lop Nur, the Aral, in the Atacama), and 23 km in the white sand of
+# the Bodele (Chad). The widest square in a hole (without its HOLE_EDGE) and its border tell them apart: the sea is
+# one with a square of SEA_M and at most SEA_SHARE of its border bright (warm seas: 0.04 at most in 390 holes looked
+# at; that land 0.39 and more), and from ICE_LAT on, where the sea's border can be white ice, any with a square of
+# SEA_ICE_M (so the narrow cells in ice are filled as snow is). A tile and the eight round it show at least a tile's
+# width of a hole past the tile, so where SEA_ICE_M is more than SEA_MAX texels (zoom 12 and 13 everywhere, 11 from 60
+# degrees, 10 from 76) a coarser zoom of the packs, which shows it whole, says what is sea.
+SEA_ICE_M, SEA_M, SEA_SHARE, SEA_MAX = 9000.0, 7000.0, 0.2, 240
+ICE_LAT = 50.0
+# In bright land the texels of a hole with a square this size (texels) round them, all of it hole, take that coarser zoom's
+# filled picture (a hole can be wider than the 3 x 3 tiles, and neighbouring tiles agree on them), blended to the hole's
+# border by the fill.
+FAR_IN = 64
+# Any other hole is in bright land with BRIGHT_SHARE of its border this bright, in every channel (snow) or in red (sand,
+# salt): the border of a cut in the sea is water all round (at most ~170 there, red ~210, off muddy deltas).
+BRIGHT_MIN, BRIGHT_RED, BRIGHT_SHARE = 180, 220, 0.05
+# ... and so is one that ends inside the 3 x 3 tiles looked at (a white roof's in a city). Neither where most of the
+# border is this dark in red: deep water, the shadow of a mountain (black in the picture itself). A small black lake in
+# light land cannot be told from a hole, and is filled too.
+DARK_RED = 40
+# Filled pack tiles kept in memory (MapTiles._filled: 2.4 MB each): the 64 tiles of zoom 16 in one of zoom 13 share it.
+FILLS_KEPT = 8
+
+
+def black_holes(rgb):
+    """The "no data" texels of a pack tile (above), or None when there are none."""
+    v = np.maximum(np.maximum(rgb[..., 0], rgb[..., 1]), rgb[..., 2])
+    if np.count_nonzero(v <= imagerymod.NODATA_MAX) < 9:
+        return None
+    m = np.asarray(Image.fromarray(v).filter(ImageFilter.BoxBlur(1))) <= imagerymod.NODATA_MAX
+    return imagerymod._dilate(m, HOLE_EDGE) if m.any() else None
+
+
+FILLED, SEA, LEFT = 1, 2, 3         # fill_bright's state of a hole's texel (0: no hole)
+
+
+def fill_bright(rgb, hole, res, far=None, ice=True):
+    """(rgb with its holes (black_holes) that lie in bright land filled smoothly from the texels round them, the state
+    of each texel): the others (the open sea past a coast, dark water) as they were. res: metres per texel; far: this
+    same pair of a coarser zoom, enlarged to rgb's size, where the open sea is wider than rgb shows (SEA_MAX);
+    ice: the sea there can have ice on it (ICE_LAT). Display only: nothing but the map's picture uses it."""
+    fast.require(563, "the map's hole fill")
+    ys, xs, root = fast._ef.seam_components(hole, lambda: None)
+    lab = np.full(hole.shape, -1, np.int64)
+    lab[ys, xs] = root
+    bright, red = (rgb.min(axis=2) >= BRIGHT_MIN) | (rgb[..., 0] >= BRIGHT_RED), rgb[..., 0] >= DARK_RED
+    n = np.zeros((3, len(ys)))          # per hole: its border texels, the bright ones, the ones not dark
+    up, down, left, right = np.s_[:-1], np.s_[1:], np.s_[:, :-1], np.s_[:, 1:]
+    for a, b in ((up, down), (down, up), (left, right), (right, left)):
+        k = hole[a] & ~hole[b]
+        for i, w in enumerate((1.0, bright[b][k], red[b][k])):
+            n[i] += np.bincount(lab[a][k], np.broadcast_to(w, int(k.sum())), len(ys))
+    closed = np.ones(len(ys), bool)
+    for e in (lab[0], lab[-1], lab[:, 0], lab[:, -1]):
+        closed[e[e >= 0]] = False
+    lit = n[2] >= 0.5 * n[0]            # (one that fills rgb has no border: 0 of 0)
+    of = np.where(lit & (closed | (n[1] > BRIGHT_SHARE * n[0])), FILLED, LEFT)      # per hole: its state
+    if far is None:
+        for m, share in ((SEA_M, SEA_SHARE), (SEA_ICE_M, 2.0 if ice else SEA_SHARE)):
+            k = lab[imagerymod._box_any(hole, int(min(SEA_MAX, m / res + 2 * HOLE_EDGE)))]
+            of[k[n[1][k] <= share * n[0][k]]] = SEA      # (one that fills rgb has no border: 0 of 0)
+    else:
+        k = lab[hole & (far[1] == FILLED)]
+        of[k[lit[k] & ~closed[k]]] = FILLED         # (it goes on past rgb: its bright border may be there)
+        of[lab[imagerymod._box_any(hole & (far[1] == FILLED), FAR_IN)]] = FILLED    # (whatever border rgb shows)
+        of[lab[hole & (far[1] == SEA)]] = SEA
+    out = np.zeros(hole.shape, np.uint8)
+    out[ys, xs] = of[root]
+    fill = out == FILLED
+    if not fill.any():
+        return rgb, out
+    if far is not None:
+        inner = ~imagerymod._dilate(~(fill & (far[1] <= FILLED)), FAR_IN // 2)
+        rgb, hole = np.where(inner[..., None], far[0], rgb), hole & ~inner
+    got = fast._ef.fill_photo(rgb, hole | (rgb.max(axis=2) <= BLACK_MAX), 2.0)
+    return np.where((fill & hole)[..., None], got, rgb), out
+
+
 def encode_jpeg(rgb):
     buf = io.BytesIO()
     Image.fromarray(np.ascontiguousarray(rgb, dtype=np.uint8)).save(buf, "JPEG", quality=JPEG_QUALITY)
@@ -530,6 +621,8 @@ class MapTiles:
         self.imagery = imagery
         self.kind = kind
         self.stats = {"served": 0, "missing": 0, "failed": 0, "bad": 0}
+        self._fills = OrderedDict()         # _filled's last FILLS_KEPT results, by pack tile (its Source in the key)
+        self._fills_lock = threading.Lock()
 
     def chain_digest(self):
         """The digest of the chain the "sat" tiles are built from (the format file's: sweep_sat)."""
@@ -558,6 +651,7 @@ class MapTiles:
         final, until = True, None
         lat = imagerymod.tile_lat(z, y + 0.5)
         acc = hole = name = None            # (a pack tile's "no data" texels filled from the next sources)
+        pack, mixed = None, False           # (the last s2 tile with holes, or blank; whether acc has more than it)
         for src in self.order(z):
             if z < src.min_zoom:
                 continue
@@ -587,22 +681,116 @@ class MapTiles:
                 err = e
                 final = False
                 continue
+            s2 = src.pack and not src.coverage          # (the 1 m aerial packs: narrow black there is a shadow)
             if t is None or t.uniform:
+                if t is not None and s2 and (acc is None or pack is None):
+                    pack = key              # (one colour: whole inside a hole, or snow; for when no source has more)
                 continue
             rgb = crop_up(t.rgb, dz, x, y)
-            m = imagerymod.nodata_mask(rgb) if src.pack else None
+            if s2 or (pack is not None and hole is not None):       # (a later source's own black too)
+                m = black_holes(t.rgb)
+                if m is not None and dz:    # (found before the enlarging, whose blend left a dark outline round them)
+                    m = crop_up(m.astype(np.uint8) * 255, dz, x, y) > 0
+                if m is not None and s2:
+                    pack = key
+            else:
+                m = imagerymod.nodata_mask(rgb) if src.pack else None
             if acc is None:
-                acc, hole, name = rgb.copy(), m, imagerymod.store_of(src)
+                acc, hole, name, mixed = rgb.copy(), m, imagerymod.store_of(src), not s2
             else:
                 acc[hole] = rgb[hole]
                 hole = hole & m if m is not None else None
+                mixed = True
             if hole is None or not hole.any():
                 return encode_jpeg(acc), name, final, until
-        if acc is not None:                 # (the rest of a coast's packs: no source had it, black as before)
+        if pack is not None:
+            # No source had the rest: filled from the land round it in bright land, black as before in a coast's packs.
+            # (final as it was: with every source heard there is nothing better to come, so building it again and
+            # again would only cost; after a failure it is a stand-in, and the source's own picture replaces it)
+            rgb, whole = self._bright_filled(pack)
+            rgb = crop_up(rgb, z - pack[1], x, y)
+            if mixed:
+                acc[hole] = rgb[hole]
+            elif acc is not None or rgb.max() > imagerymod.NODATA_MAX:      # (all black still: the open sea, no tile)
+                acc, name = rgb, imagerymod.store_of(pack[0])
+            final = final and whole
+        if acc is not None:
             return encode_jpeg(acc), name, final, until
         if err is not None:
             raise err
         return None
+
+    def _bright_filled(self, key):
+        """(a pack tile's RGB with its holes in bright land filled (fill_bright), whether all it looked at was read)."""
+        rgb, _, whole = self._filled(key)
+        T = imagerymod.TILE
+        return (rgb[T:2 * T, T:2 * T] if len(rgb) > T else rgb), whole
+
+    def _filled(self, key):
+        """fill_bright's (RGB, state) of a pack tile and the eight round it, and whether all it looked at was read (the
+        last few of those kept). Judged and filled together, so neighbouring tiles agree on a hole across their edge;
+        the tile by itself where a neighbour could not be read."""
+        with self._fills_lock:
+            if key in self._fills:
+                self._fills.move_to_end(key)
+                return self._fills[key]
+        src, z, x, y = key
+        n, T = 1 << z, imagerymod.TILE
+        keys = {(i, j): (src, z, (x + i - 1) % n, y + j - 1) for j in range(3) for i in range(3) if 0 < y + j <= n}
+        whole = True
+        try:
+            got = self.imagery.tiles(list(keys.values()), self.kind)
+        except imagerymod.ImageryError:     # (a neighbouring pack unreachable: the tile by itself, a stand-in)
+            keys, whole = {(1, 1): key}, False
+            got = self.imagery.tiles([key], self.kind)
+        win = np.zeros((3 * T, 3 * T, 3), np.uint8)
+        for (i, j), k in keys.items():
+            if got.get(k) is not None:
+                win[j * T:(j + 1) * T, i * T:(i + 1) * T] = got[k].rgb
+        if not whole:
+            win = win[T:2 * T, T:2 * T]
+        hole = black_holes(win)
+        state = np.zeros(win.shape[:2], np.uint8)
+        if hole is not None:
+            lat = imagerymod.tile_lat(z, y + 0.5)
+            res = imagerymod.ground_res(lat, z)
+            far = None
+            if whole:
+                far, whole = self._far_fill(key, res)
+            win, state = fill_bright(win, hole, res, far, abs(lat) >= ICE_LAT)
+        out = win, state, whole
+        if whole:
+            with self._fills_lock:
+                self._fills[key] = out
+                while len(self._fills) > FILLS_KEPT:
+                    self._fills.popitem(last=False)
+        return out
+
+    def _far_fill(self, key, res):
+        """(fill_bright's `far` for a pack tile and the eight round it, whether it could be read): _filled of the finest
+        coarser zoom whose tiles show the open sea's cells whole (SEA_MAX), enlarged. None where the tile's own zoom
+        does, and where the packs have no such tile: judged by the 3 x 3 tiles alone then (SEA_MAX: a wide hole is left
+        black as the sea)."""
+        src, z, x, y = key
+        d = 0
+        while SEA_ICE_M / (res * (1 << d)) + 2 * HOLE_EDGE > SEA_MAX:
+            d += 1
+        up = (src, z - d, x >> d, y >> d)
+        if d == 0 or up[1] < src.min_zoom:
+            return None, True
+        try:
+            if self.imagery.tiles([up], self.kind).get(up) is None:
+                return None, True
+            rgb, state, whole = self._filled(up)
+        except imagerymod.ImageryError:
+            whole = False
+        if not whole:                       # (unreachable now: a stand-in)
+            return None, False
+        T = imagerymod.TILE
+        x0, y0 = (((v - 1 - ((v >> d) - 1 << d)) * T) / (1 << d) for v in (x, y))
+        box = (x0, y0, x0 + 3 * T / (1 << d), y0 + 3 * T / (1 << d))
+        return tuple(np.asarray(Image.fromarray(a).resize((3 * T, 3 * T), how, box=box))
+                     for a, how in ((rgb, Image.BILINEAR), (state, Image.NEAREST))), True
 
     def _lazy_state(self, key):
         """A lazy source tile's (state, until): imagery.lazy_tile_state; (None, None) for an imagery without it."""
@@ -748,7 +936,7 @@ class TileFiles:
 
     def _certify(self):
         """Whether this run may write final "sat" tiles (the tile's own file) here. The invariant: a final FORMAT_FILE
-        ("3 <digest>") certifies every "sat" tile file under the folder as built from that chain. So the first final
+        ("4 <digest>") certifies every "sat" tile file under the folder as built from that chain. So the first final
         "sat" tile waits for begin_sweep (once a run): "clean" (the marker names this chain) or "pending" (the older one
         withdrawn) allow them; "unmarked" (the marker could not be replaced: Windows, held open) or a refused root (a
         link) do not, and this run's "sat" tiles are stand-ins (PROV_DIR, never certified; Codex r2 P2 on slice M of

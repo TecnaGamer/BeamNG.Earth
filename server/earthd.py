@@ -586,7 +586,8 @@ def base_ao_vfs(px):
 # float one; within one sRGB step, other bytes), so a kept photo of the float chain is never shown beside new ones
 # 4 (2026-12-04, tq279): one snow spec per photo job (SNOW_LIVE); the older path read the snow again for the render after
 # its key's, and could keep a snowy photo under the dry key (Codex P1 on the weather defaults): those entries never taken
-BASE_PHOTO_VERSION = 4
+# 5: align generated mountain colours with surrounding meshes, including older revisit generations.
+BASE_PHOTO_VERSION = 5
 # The road paint's compatibility part of a kept base photo's key (tq340, Codex r340dry P2 #3): the ordinary key already
 # changes with the code (code_key: surface.py, paintlist.py, the native module), but the opt-in stale revisit
 # (BNE_STALE_REVISIT=on) looks up an older generation's photo under its code and the SAME other parts, and could show a
@@ -5760,7 +5761,7 @@ class Server:
                                   ("pads", Server._base_pad_digest(self, anchor, cx, cy)),
                                   *BASE_PAINT_PARTS,
                                   *((("genground", vegetationmod.VERSION, getattr(self, "veg", None) is not None,
-                                      ("shade", genground.SHADE_VERSION, getattr(self, "dem", None) is not None),
+                                      ("local-shadows", genground.SHADE_VERSION, rockfacemod.COLOUR_STEP_M),
                                       genground.block_fade_key(), ("paint", genground.PAINT_VERSION)),)
                                     if genground.ON else ()))
         except Exception as e:          # (no cache rather than no photo)
@@ -6754,8 +6755,7 @@ class Server:
                     cout = []       # (its canopy version: the mip fade, bc7.dds)
                     rgb, used = genground.render(self.imagery, anchor.frame, x0, y0, size, BASE_RENDER_PX,
                                                  self.mapdata, self.surface, self.road_widths, pending,
-                                                 getattr(self, "veg", None), getattr(self, "dem", None),
-                                                 canopy_out=cout)
+                                                 getattr(self, "veg", None), canopy_out=cout)
                     canopy = genground.canopy_if_differs(rgb, cout)
                 except Exception as e:      # (the Sentinel-2 photo alone then: not kept, rule K)
                     log.info("base photo %s: generated ground: %s: %s", (anchor.id, cx, cy), type(e).__name__, e)
@@ -6804,13 +6804,11 @@ class Server:
                     log.info("base photo %s: roads: %s", (anchor.id, cx, cy), e)
                     revisitmod.fault(here=True)
             stamps.append(("roads", time.perf_counter()))
-            try:            # its cliffs as rock, like the far tiles' (rockface.py), from a 16 m grid of the ground
-                n = 65
-                xs = x0 + np.arange(n) * (size / (n - 1))
-                ys = y0 + np.arange(n) * (size / (n - 1))
+            xs, ys, step = rockfacemod.block_axes(x0, y0, size, genground.ON)
+            try:
                 zoom = anchor.zooms[0]
                 _, U = heightmap.surface(anchor.frame, lambda la, lo: self.dem.sample(la, lo, zoom), xs, ys)
-                rgb = rockfacemod.rock(rgb, anchor.frame, x0, y0, size, U, x0, y0, size / (n - 1))
+                rgb = rockfacemod.rock(rgb, anchor.frame, x0, y0, size, U, xs[0], ys[0], step)
             except Exception as e:      # the photo stays as it is (not kept: rule K)
                 log.debug("base photo %s: rock faces: %s", (anchor.id, cx, cy), e)
                 revisitmod.fault(here=True)
@@ -6821,7 +6819,7 @@ class Server:
                     road, water = snowcovermod.masks(anchor.frame, x0, y0, size, rgb.shape[0],
                                                      self.surface if roadsmod.ROADS_IN_GROUND else None,
                                                      self.road_widths, self.mapdata)
-                rgb = snowcovermod.apply_kept(snow, rgb, anchor.frame, x0, y0, size, U, x0, y0, size / (n - 1), road,
+                rgb = snowcovermod.apply_kept(snow, rgb, anchor.frame, x0, y0, size, U, xs[0], ys[0], step, road,
                                               water)
             return rgb
 
@@ -6882,7 +6880,7 @@ class Server:
         # (the generated ground's map data first: data_ready also asks again for what is missing, with its backoff, and
         # an early return below would hold those retries, and their give-up, for good: Codex round 3)
         gen_ok = genground.data_ready(self.mapdata, anchor.frame, x0, y0, size, self.surface,
-                                      getattr(self, "veg", None), getattr(self, "dem", None)) if gen else True
+                                      getattr(self, "veg", None)) if gen else True
         if not self.imagery.lazy_ready(anchor.frame, x0, y0, size, BASE_RENDER_PX):
             return False
         road_data = surfacemod.PHOTO_ROADS_PENDING
@@ -8121,7 +8119,7 @@ class Server:
         # Codex review of a3c7895f)
         gsize = imagerymod.gutter_square(0.0, 0.0, tile.size, px)[2]
         gen = (genground.far_key(self.mapdata, getattr(self, "veg", None) is not None),) \
-            if genground.far_strength(tile.level) is not None and genground.far_texel(gsize, px) is not None else ()
+            if genground.far_enabled(tile.level, gsize, px) else ()
         return revisitmod.key("fartex", *revisitmod.frame_parts(anchor.lat, anchor.lon), tile.key, px,
                               self.road_mask_px(tile.level) if self.road_masks else 0, [s.name for s in im.chain],
                               self.tone, im.leaf_on, seasonmod.season_key(im.season_mode, float(anchor.lat)),
@@ -8315,8 +8313,10 @@ class Server:
             masks.append(self.write_road_mask(anchor, node, px, texture, pads))
         if snow is not None:        # (winter: after the roads, as the FarPhoto paths and the blocks)
             frame, x0, y0, size = self.tile_where(anchor, tile)
-            g = None if grid is None else np.asarray(grid, np.float64)
-            rgb = snowcovermod.apply_kept(snow, rgb, frame, *imagerymod.gutter_square(x0, y0, size, px), g, x0, y0,
+            sq = imagerymod.gutter_square(x0, y0, size, px)
+            generated = not isinstance(tile, farfield.GTile) and genground.far_enabled(tile.level, sq[2], px)
+            g = None if grid is None else rockfacemod.tile_grid(grid, size, generated)
+            rgb = snowcovermod.apply_kept(snow, rgb, frame, *sq, g, x0, y0,
                                           size / (g.shape[1] - 1) if g is not None and g.ndim == 2 else 1.0,
                                           *self.snow_masks(anchor, tile, px, snow, pads))
         return genground.write_far_dds(path, rgb, imagerymod.FAR_SRGB)
@@ -8328,9 +8328,9 @@ class Server:
             return rgb
         try:
             frame, x0, y0, size = self.tile_where(anchor, tile)
-            g = np.asarray(grid)
-            return rockfacemod.rock(rgb, frame, *imagerymod.gutter_square(x0, y0, size, px), g,
-                                    x0, y0, size / (g.shape[1] - 1))
+            sq = imagerymod.gutter_square(x0, y0, size, px)
+            generated = not isinstance(tile, farfield.GTile) and genground.far_enabled(tile.level, sq[2], px)
+            return rockfacemod.tile_rock(rgb, frame, sq, grid, x0, y0, size, generated)
         except Exception as e:          # the photo as it is (not kept: rule K)
             log.debug("rock faces of %s: %s", tile.key, e)
             revisitmod.fault(here=True)
@@ -10412,7 +10412,7 @@ class Connection:
             rows += (maplabelsmod.street_labels(cells, lat, lon, zoom, r) if layer == "roads"
                      else maplabelsmod.hood_labels(cells, lat, lon, r) if layer == "hoods"
                      else maplabelsmod.poi_labels(cells, lat, lon, r))
-        return rows, complete
+        return maplabelsmod.written(rows), complete
 
     async def map_labels(self, msg):
         """The 3D map's labels {"id", "lat", "lon", "zoom", "radius"} -> map_labels_result {"id", "rows": [[kind, text,
@@ -14639,7 +14639,7 @@ async def main_async(args, restart=None):
     try:            # the map's cache view: its index built in the background from the cache's keys (covermap.py)
         server.disk_cache = disk            # (net_note: a drive short of its free reserve, cache.disk_short)
         server.covermap = covermapmod.CoverMap(disk, args.cache_dir, mapdata if args.roads == "on" else None,
-                                               server.world_signature).start()
+                                               server.world_signature, imagery=lambda: server.imagery).start()
     except Exception as e:      # (the map's view stays empty; never the server)
         log.warning("cache map: %s", e)
 

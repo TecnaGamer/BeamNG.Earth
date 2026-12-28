@@ -7,6 +7,7 @@ import sys
 import struct
 import tempfile
 import unittest
+import unittest.mock
 
 import numpy as np
 from PIL import Image
@@ -16,6 +17,8 @@ import earthd  # noqa: E402
 import heightmap  # noqa: E402
 import mapcells  # noqa: E402
 import maprasters  # noqa: E402
+import revisit  # noqa: E402
+import roads  # noqa: E402
 import surface as sf  # noqa: E402
 
 LAT, LON = 36.5785, -118.2923
@@ -830,6 +833,85 @@ class SurfaceTest(unittest.TestCase):
         self.assertFalse(s.ready(LAT, LON, radius_m=500, timeout_s=0.3))
         self.assertLess(time.monotonic() - t0, 2.0)
         gate.set()
+
+    def test_a_road_tile_waits_for_the_land_cover_under_its_roads(self):
+        """Surface.covered: the first read has the town, where it had bare country (Chestnut Street, New Britain)."""
+        md = FakeMapData(lambda key: roads.URBAN_CLASS)
+        md.has = lambda key, layer: (key, (layer,)) in md.prefetched
+        md.layer_arrays = lambda key, layer, kind: md.prefetch(key, (layer,))
+        s = sf.Surface(md)
+        self.addCleanup(s.close)
+        at = np.array([LAT]), np.array([LON])
+        with revisit.scope() as f0, s.covered():
+            self.assertTrue(s.urban(*at).all())
+        self.assertTrue(f0.complete)
+        self.assertIsNone(s._wait.left)
+
+    def test_only_the_waiting_counts_against_its_limit(self):
+        """A first visit's tile downloads its other map data for seconds before its first land-cover read."""
+        import time
+        md = FakeMapData(lambda key: roads.URBAN_CLASS)
+        md.has = lambda key, layer: (key, (layer,)) in md.prefetched
+        md.layer_arrays = lambda key, layer, kind: (time.sleep(0.1), md.prefetch(key, (layer,)))
+        s = sf.Surface(md)
+        self.addCleanup(s.close)
+        with s.covered(2.0):
+            clock = time.monotonic
+            with unittest.mock.patch.object(sf.time, "monotonic", lambda: clock() + 60.0):
+                self.assertTrue(s.urban(np.array([LAT]), np.array([LON])).all())
+
+    def test_the_short_rest_of_a_wait_stops_no_other_tile(self):
+        """A tile whose time went to other cells ends its last wait early: the next tile still waits; after a fetch that
+        failed none does (COVER_REST_S)."""
+        import threading
+        md = FakeMapData(lambda key: roads.URBAN_CLASS)
+        md.has = lambda key, layer: (key, (layer,)) in md.prefetched
+        gate = threading.Event()
+        md.layer_arrays = lambda key, layer, kind: gate.wait(5) and md.prefetch(key, (layer,))
+        s = sf.Surface(md)
+        self.addCleanup(s.close)
+        self.addCleanup(gate.set)
+        at = np.array([LAT]), np.array([LON])
+        with s.covered(2.0):
+            s._wait.left = 0.05
+            self.assertFalse(s.urban(*at).any())
+        self.assertEqual(s._cover_rest, 0.0)
+        gate.set()
+        s._cover_pool.shutdown()                        # (its fetch ended)
+        s._cover_pool = None
+        md.prefetched.clear()
+        with s.covered(5.0):
+            self.assertTrue(s.urban(*at).all())
+        self.assertEqual(s._cover_rest, 0.0)
+        md.prefetched.clear()
+        md.layer_arrays = unittest.mock.Mock(side_effect=OSError("no network"))
+        with s.covered(5.0):
+            s.urban(*at)
+        with s.covered(5.0):
+            s.urban(*at)
+        self.assertEqual(md.layer_arrays.call_count, 1)
+
+    def test_a_wait_in_vain_ends_and_is_not_repeated(self):
+        import threading
+        import time
+        md = FakeMapData(lambda key: roads.URBAN_CLASS)
+        md.has = lambda key, layer: False
+        gate, asked = threading.Event(), []
+        self.addCleanup(gate.set)
+        md.layer_arrays = lambda key, layer, kind: (asked.append(key), gate.wait(5))
+        s = sf.Surface(md)
+        self.addCleanup(s.close)
+        at = np.array([LAT]), np.array([LON])
+        t0 = time.monotonic()
+        with revisit.scope() as f0, s.covered(0.2):
+            self.assertFalse(s.urban(*at).any())
+        self.assertFalse(f0.complete)                   # (nothing built from it is kept)
+        with s.covered(30.0):                           # (the next tile: COVER_REST_S)
+            s.urban(*at)
+        self.assertLess(time.monotonic() - t0, 3.0)
+        self.assertEqual(len(asked), 1)
+        s.urban(*at)                                    # (outside: never)
+        self.assertEqual(len(asked), 1)
 
     def test_prefetch_queues_the_cells_around_once_per_move(self):
         md = FakeMapData(lambda key: 30)

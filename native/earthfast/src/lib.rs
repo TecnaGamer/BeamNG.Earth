@@ -183,6 +183,7 @@ mod pmtiles;
 mod airtraffic;
 mod radio;
 mod underdeck;
+mod deckcover;
 mod deckground;
 mod railseam;
 mod stageshare;
@@ -259,6 +260,7 @@ mod meshparts;
 mod shelterfit;
 mod tilecuts;
 mod bldclear;
+mod modelfit;
 mod bnwt;
 mod cip;
 mod quality;
@@ -7171,6 +7173,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // 189: specs::RoadRules (roads.road_specs / bridge_specs / tunnel_specs / _structure_width / dual_carriageways a
     // layer at a time; carriageway, ring_width, dual_cap, switchbacks, _ramp_junction) and gsrows (gradesep._layer_rows,
     // _to_frame, _rows / _owners, _underpasses and _spans' back mapping)
+    m.add_function(wrap_pyfunction!(deckcover::deck_ground_cover, m)?)?;
     m.add_function(wrap_pyfunction!(deckground::deck_ground_probe, m)?)?;
     m.add_function(wrap_pyfunction!(deckground::deck_ground_fit, m)?)?;
     m.add_function(wrap_pyfunction!(deckground::deck_ground_apply, m)?)?;
@@ -7340,6 +7343,13 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(bldclear::footprint_deck_clear, m)?)?;
     m.add_function(wrap_pyfunction!(bldclear::footprint_pieces, m)?)?;
     m.add_function(wrap_pyfunction!(bldclear::footprint_twins, m)?)?;
+    // modelfit: a 3dmr.eu model's plan against the map's building outlines (threedmr.osm_yaw, model_footprint)
+    m.add_function(wrap_pyfunction!(modelfit::model_silhouette, m)?)?;
+    m.add_function(wrap_pyfunction!(modelfit::model_fit_score, m)?)?;
+    m.add_function(wrap_pyfunction!(modelfit::model_fit_yaw, m)?)?;
+    m.add_function(wrap_pyfunction!(modelfit::model_own_outline, m)?)?;
+    m.add_function(wrap_pyfunction!(modelfit::model_cover, m)?)?;
+    m.add_function(wrap_pyfunction!(modelfit::osm_join_ways, m)?)?;
     // (and roadwidth.clearance_row: the room between a street's walls its carriageway keeps clear of)
     m.add_function(wrap_pyfunction!(clearance_row, m)?)?;
     m.add_function(wrap_pyfunction!(clearance_row32, m)?)?;

@@ -87,9 +87,9 @@ M.SCHEMA = {
   -- the settings page (earthSettingsStore.js has its own list), the file's version unchanged; 'normal' is the old code
   propDistance = { kind = 'enum', default = 'normal', values = { 'normal', 'far', 'farther' },
     label = 'Prop draw distance' },
-  -- the terrain rim skirt (rimskirt.lua, tq566: the block's edge ring of holes filled by draw-only shapes): opt-in, set
-  -- by settings.set or a prepared file only, as propDistance (not in a preset, not on the page, the version unchanged)
-  rimSkirt = { kind = 'bool', default = false, label = 'Terrain rim skirt' },
+  -- Draw-only strips over the block's outer ring of holes (rimskirt.lua), budgeted by the governor. Opt-in, in no
+  -- quality preset: not yet judged in a game with every quality level
+  rimSkirt = { kind = 'bool', default = false, label = 'Fill terrain gaps' },
   nightLights = { kind = 'enum', default = 'normal', values = { 'few', 'normal', 'many' }, label = 'Street lamp lights' },
   -- the road surface's wear (server roadwear.py, the message road_wear): off; basic (a concrete road's joints, grassy
   -- edges on country roads); full (also crack lines, patches, potholes, oil spots, autumn leaves; the tyre polish, crack
@@ -975,7 +975,10 @@ M.APPLY = {
     sendGraphics()
   end,
   grassDistance = function(v) require('beamngEarth/groundcover').setDistance(v) end,
-  terrainShadows = function(v) require('beamngEarth/terrain').setCastShadows(v) end,
+  terrainShadows = function(v)
+    require('beamngEarth/terrain').setCastShadows(v)
+    require('beamngEarth/farfield').setCastShadows(v)
+  end,
   objectDetail = function(v) require('beamngEarth/enginepref').setLevel(v, inOurLevel()) end,
   streetLampBrightness = function(v) require('beamngEarth/nightlights').setBrightness(v) end,
   streetLampGlow = function(v) require('beamngEarth/nightlights').setGlow(v) end,

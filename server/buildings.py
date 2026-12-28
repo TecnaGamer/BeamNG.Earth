@@ -7502,7 +7502,7 @@ def _model_mesh(c, cache_dir):
             yaw = override[2]
             log.info("3dmr model %s: yaw %.1f° (forced by override)", cid, yaw)
         else:
-            yaw = threedmr.osm_yaw(latlon[0], latlon[1], cid, lower, cache_dir)
+            yaw = threedmr.osm_yaw(latlon[0], latlon[1], cid, lower, cache_dir, mesh=(pos[:, :2], tris))
             if yaw:
                 log.info("3dmr model %s: yaw %.1f° (auto from OSM)", cid, yaw)
         if yaw:
@@ -8095,13 +8095,15 @@ def near_rings(frame, tx, ty, md, margin=2.0, skip=frozenset(), city_classes=Non
     return out
 
 
-def bridge_footprints(frame, tx, ty, cache_dir, cell_fn=None):
+def bridge_footprints(frame, tx, ty, cache_dir, cell_fn=None, solids=None):
     """[(footprint, (x, y) of its model in frame, model id)] of the 3dmr model bridges whose deck reaches road tile
     (tx, ty) (threedmr.bridge_footprint: every tile reads the same per-model answer, the one the model is baked in
     or not), found as road_tile_items finds models (threedmr.region_ids, model_position)
     within threedmr.BRIDGE_REACH_M of the tile. cell_fn (map cell key -> its roads layer): each model moved onto its
     mapped bridge (bridge_align: every tile the same, place_bridge_models bakes it there). [] without cache_dir. A
-    model it could not read marks the build incomplete (revisit.fault: tried again next visit)."""
+    model it could not read marks the build incomplete (revisit.fault: tried again next visit).
+    solids: a list the other models (no bridges) that reach into the tile are added to, [(plan, (x, y), model id)]
+    (threedmr.model_plan), wherever they are baked: leave_out_under's."""
     import logging
     import revisit
     import roads
@@ -8127,11 +8129,23 @@ def bridge_footprints(frame, tx, ty, cache_dir, cell_fn=None):
                 continue
             c = {"id": mid, "xy": (mx, my), "latlon": (mlat, mlon)}
 
-            def mesh(_c=c):
-                pos, _uvs, tris, _nrm, _tex, _tm = _model_mesh(_c, cache_dir)
-                return _centred(pos), tris, _is_bridge(pos, threedmr.cached_info(_c["id"], cache_dir))
+            read = []       # (its mesh, read once for both answers below)
+
+            def mesh(_c=c, _read=read):
+                if not _read:
+                    pos, _uvs, tris, _nrm, _tex, _tm = _model_mesh(_c, cache_dir)
+                    _read.append((_centred(pos), tris, _is_bridge(pos, threedmr.cached_info(_c["id"], cache_dir))))
+                return _read[0]
+
+            def placed(_mesh=mesh):
+                P, tris, _bridge = _mesh()
+                return (P, tris) if len(P) and max(np.ptp(P[:, 0]), np.ptp(P[:, 1])) <= MODEL_MAX_M else None
 
             fp = threedmr.bridge_footprint(mid, cache_dir, mesh)
+            if solids is not None and not fp.get("bridge"):
+                plan = threedmr.model_plan(mid, cache_dir, (mlat, mlon), placed)["plan"]
+                if threedmr.plan_reaches(plan, (mx, my), (x0, y0, x1, y1)):
+                    solids.append((plan, (mx, my), mid))
             if fp.get("bridge") and cell_fn is not None:
                 mx, my = bridge_align(frame, fp, (mx, my), (mid, mlat, mlon), cell_fn)
         except threedmr.UnsupportedModelError:
@@ -8143,6 +8157,51 @@ def bridge_footprints(frame, tx, ty, cache_dir, cell_fn=None):
         if fp.get("bridge"):
             out.append((fp, (mx, my), mid))
     return out
+
+
+UNDER_MODEL_SHARE = 0.5  # a footprint with this share of its area or more under a model is (a part of) the building
+# the model stands for (leave_out_under)
+
+
+def leave_out_under(items, solids, x0, y0):
+    """items (tile_buildings', rings relative to (x0, y0)) without the footprints standing under one of solids
+    (bridge_footprints': UNDER_MODEL_SHARE of the footprint's area on the ground the model covers). The circle the tile
+    that holds a model clears (_suppress_under_models) ends SUPPRESS_MAX_M from its middle, and is of that tile's own
+    buildings: the outer roofs of a 450 m building mapped in parts stood round its model, and one whose own centre is
+    in the tile next door stood through it. Toll booths stay, as there."""
+    import logging
+
+    for plan, centre, mid in solids:
+        fast.require(0, "model_cover")
+        kept = []
+        for it in items:
+            ring = np.ascontiguousarray(np.asarray(it[0].ring, np.float64)[:, :2] + (x0 - centre[0], y0 - centre[1]))
+            if it[0].cls == "toll_booth" or fast._ef.model_cover(plan, ring) < UNDER_MODEL_SHARE:
+                kept.append(it)
+        if len(kept) < len(items):
+            logging.getLogger("earthd.buildings").info(
+                "3dmr model %s: left out %d more building(s) on the ground it covers", mid, len(items) - len(kept))
+        items = kept
+    return items
+
+
+def models_key(frame, box, models_dir):
+    """() or ("3dmr", digest): the 3dmr.eu models reaching into the tile over ENU box (x0, y0, x1, y1) of frame
+    (bridge_footprints' solids: where each stands and the ground it covers), in the tile's revisit key: nothing where
+    none does (the key as before). As they are on disk now, no request: a build that found them itself is not kept
+    under the key made before it (as blockworker._lamps_key's)."""
+    import hashlib
+    import json
+    import threedmr
+
+    x0, y0, x1, y1 = (float(v) for v in tuple(box)[:4])
+    lat, lon, _ = frame.enu_to_geodetic((x0 + x1) / 2, (y0 + y1) / 2, 0.0)
+    got = []
+    for mid, rec in threedmr.plans_on_disk(float(lat), float(lon), models_dir):
+        mx, my, _ = frame.geodetic_to_enu(rec["at"][0], rec["at"][1], 0.0)
+        if threedmr.plan_reaches(rec["plan"], (float(mx), float(my)), (x0, y0, x1, y1)):
+            got.append([mid, rec["at"], rec["plan"]])
+    return ("3dmr", hashlib.sha1(json.dumps(got).encode()).hexdigest()[:16]) if got else ()
 
 
 def place_bridge_models(custom, fps):
@@ -8440,6 +8499,7 @@ def road_tile(
     vfs_dir=None,
     entries=None,
     radii=None,
+    solids=None,
 ):
     """The buildings of road tile (tx, ty) (roads.TILE squares of the anchor frame): ((mesh, collider boxes,
     collision mesh), [b3dmr entries]). The first element is None without any procedural buildings. md:
@@ -8450,7 +8510,8 @@ def road_tile(
     when the caller has it (else fetched here). out_dir, vfs_dir: the session folder and its game path, to
     bake custom's 3dmr.eu models into (_custom_tile_entries); without them (or without custom footprints) the
     second element is [] and nothing is suppressed. entries, radii: custom_models()' result when the caller
-    already baked the models (before roads.build_tile) - baked here instead when neither is given."""
+    already baked the models (before roads.build_tile) - baked here instead when neither is given. solids:
+    bridge_footprints', for what stands under the models baked here past their circles (leave_out_under)."""
     import os
     import roads
 
@@ -8466,6 +8527,8 @@ def road_tile(
         )
     if radii:
         items = _suppress_under_models(items, radii, x0, y0)
+        at = {cid: (cx, cy) for cid, cx, cy, _r in radii}       # (where each was baked)
+        items = leave_out_under(items, [(plan, at[mid], mid) for plan, _c, mid in solids or () if mid in at], x0, y0)
     if props is not None and lines:
         props.extend(doors(items, lines, x0, y0))
     meshes = build_parts(items, with_lod=True)

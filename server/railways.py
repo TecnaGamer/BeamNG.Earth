@@ -75,14 +75,15 @@ FOOTBRIDGES_ON = os.environ.get("BNE_FOOTBRIDGES", "on") != "off"     # (footbri
 # A walkway bridge tested against every carriageway it crosses (the road revamp's R1, 2026-11-16): tile_mesh handed
 # footbridges.add the rail's crossers, which true_crossers cuts to the roads crossing a railway at grade wherever a
 # line is near, so a footbridge over a motorway near a railway saw no road under it and its slab stood 0.5-1.9 m over
-# the lanes (Brisbane's Ipswich Motorway, a 72 m footway over a secondary road near Hofheim). With BNE_FOOT_CLEAR=on it
-# gets every carriageway (and tunnel) near the tile: one that cannot clear them is left out, as footbridges.py
-# intends. Off by default until reviewed in game (on with the Revamped roads setting). What it is for (PR #1556):
-# Decatur Street's sidewalk in Atlanta, mapped as its own bridge beside the street's over
-# the Downtown Connector, sloped from the Connector's cut up to the far abutment 0.3-4 m over its lanes (33.74975,
-# -84.38259), and the Buford-Spring Connector's at Peachtree (33.79905, -84.39162) the same. Rail tiles only (earthfast
-# rail_tile_mesh reads foot_clear()), but not proven plan-neutral on the portcheck corpus, so it stays keyed.
-FOOT_CLEAR = os.environ.get("BNE_FOOT_CLEAR", "off") == "on"
+# the lanes (Brisbane's Ipswich Motorway, a 72 m footway over a secondary road near Hofheim). It gets
+# every carriageway (and tunnel) near the tile: one that cannot clear them is left out, as footbridges.py intends.
+# On for all roads since 2026-12-27 (with Revamped roads only before): the same slabs, 1.6 and 3 m over the lanes beside
+# a railway bridge, closed underpasses (GitHub #2138, #2180), and (PR #1556) Decatur Street's sidewalk in Atlanta, mapped
+# as its own bridge beside the street's over the Downtown Connector, sloped from the Connector's cut up to the far
+# abutment 0.3-4 m over its lanes (33.74975, -84.38259), and the Buford-Spring Connector's at Peachtree (33.79905,
+# -84.39162) the same. BNE_FOOT_CLEAR=off: as before. Rail tiles only (earthfast rail_tile_mesh reads foot_clear()), but
+# not proven plan-neutral on the portcheck corpus, so it stays keyed.
+FOOT_CLEAR = os.environ.get("BNE_FOOT_CLEAR", "on") != "off"
 
 
 def foot_clear():

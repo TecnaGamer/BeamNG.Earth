@@ -17,6 +17,7 @@ from contextlib import ExitStack
 from pathlib import Path
 import tempfile
 import collections
+import contextlib
 import json
 import math
 import logging
@@ -1758,6 +1759,10 @@ def _roads_tile_cached(aid, lat, lon, zoom, tx, ty, out_dir, vfs_dir, sidewalks,
         de = designs.cache_parts(True, geodesy.EnuFrame(lat, lon), designs.tile_reach(roadsmod_tile_bbox(tx, ty)))
     seat = _tile_seat(aid, lat, lon, zoom, (tx, ty), q)
     lamps = _lamps_key(geodesy.EnuFrame(lat, lon), roadsmod_tile_bbox(tx, ty))
+
+    def near_models():
+        return _models_key(geodesy.EnuFrame(lat, lon), roadsmod_tile_bbox(tx, ty), os.path.dirname(out_dir), buildings)
+    models = near_models()
     k = revisit.key("roads", *(() if seat is None else (seat.key,)), *revisit.frame_parts(lat, lon), zoom, tx, ty, bool(sidewalks), float(lift),
                     bool(buildings), bool(left_hand), bool(mph), None if q is None else float(q), bool(gas_stations),
                     lod2roofs.tile_versions(_md_versions(bool(buildings)), geodesy.EnuFrame(lat, lon),
@@ -1768,7 +1773,7 @@ def _roads_tile_cached(aid, lat, lon, zoom, tx, ty, out_dir, vfs_dir, sidewalks,
                     *_surf_tags(geodesy.EnuFrame(lat, lon), *roadsmod_tile_bbox(tx, ty)),
                     _nyc_key(geodesy.EnuFrame(lat, lon), roadsmod_tile_bbox(tx, ty)) if buildings else None,
                     ("rules", _ground_rules()),     # (policy R: its bridge chains read airport ground anywhere)
-                    *lamps,
+                    *lamps, *models,
                     bool(de_junctions), *de, *nvdb_markings.cache_parts(country),
                     *(_india_key(geodesy.EnuFrame(lat, lon), roadsmod_tile_bbox(tx, ty)) if buildings else ()))
     wh = _where_enu(lat, lon, *roadsmod_tile_bbox(tx, ty),
@@ -1787,7 +1792,8 @@ def _roads_tile_cached(aid, lat, lon, zoom, tx, ty, out_dir, vfs_dir, sidewalks,
                                               [(sid, [(np.asarray(la), np.asarray(lo)) for la, lo in rs])
                                                for sid, rs in extra.get("pads", [])]), wh,
                          cacheable=seat is None or seat.cacheable,
-                         same=lambda: _lamps_key(geodesy.EnuFrame(lat, lon), roadsmod_tile_bbox(tx, ty)) == lamps)
+                         same=lambda: (_lamps_key(geodesy.EnuFrame(lat, lon), roadsmod_tile_bbox(tx, ty)) == lamps
+                                       and near_models() == models))
 
 
 def _md_versions(buildings=False):
@@ -1841,6 +1847,14 @@ def _lamps_key(frame, box, cache_dir=None):
     la, lo, _ = frame.enu_to_geodetic(np.array([x0 - pad, x1 + pad, x0 - pad, x1 + pad], np.float64),
                                       np.array([y0 - pad, y0 - pad, y1 + pad, y1 + pad], np.float64), 0.0)
     return hklamps.revision(cd, float(np.min(la)), float(np.min(lo)), float(np.max(la)), float(np.max(lo)))
+
+
+def _models_key(frame, box, models_dir, buildings=True):
+    """buildings.models_key for a tile that draws buildings, else ()."""
+    if not buildings or not models_dir:
+        return ()
+    import buildings as buildingsmod
+    return buildingsmod.models_key(frame, box, models_dir)
 
 
 def _ground_rules():
@@ -2229,8 +2243,9 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
         # on the road plans; neither reads the props, decks, ground or buildings. The same requests in the same order
         # as when road_tile_items found them after the buildings: tq529 D1)
         _custom = buildingsmod.tile_models(frame, tx, ty, cache_dir)
+        _solids = []                # (the other models reaching into the tile, baked here or next door)
         _bridge_fps = buildingsmod.bridge_footprints(     # (each laid onto its mapped bridge, baked there)
-            frame, tx, ty, cache_dir,
+            frame, tx, ty, cache_dir, solids=_solids,
             cell_fn=lambda key: _s.md.cell(key, layers=("roads",), kind="demand").layers.get("roads"))
         mark("3dmr")
         # stock towers, containers, billboards and barns; a replaced barn's id is left out of the buildings
@@ -2253,6 +2268,9 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
             items = [item for item in items if not bands.intersects(item[0].ring + np.asarray(box[:2]), filled=True)]
             bridge_ids = {model for _, _, model in _bridge_fps}
             _custom = [c for c in _custom if c["id"] in bridge_ids or not bands.intersects(c["xy"])]
+            _solids = [s for s in _solids if not bands.intersects(s[1])]
+        _here = {c["id"] for c in _custom}      # (what stands under a model baked here: road_tile)
+        items = buildingsmod.leave_out_under(items, [s for s in _solids if s[2] not in _here], box[0], box[1])
         _custom = buildingsmod.place_bridge_models(_custom, _bridge_fps)
         if any(m in {c["id"] for c in _custom} for _fp, _c, m in _bridge_fps):
             try:            # (the tile that bakes the model: where the mapped bridge meets the roads)
@@ -2617,7 +2635,8 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
                                                                   roads=buildingsmod.model_roads(
                                                                       frame, _s.md, elev, urban, _s.widths, left_hand))
         bld, _entries = buildingsmod.road_tile(frame, tx, ty, _s.md, elev, None, None, items, custom=_custom,
-                                               out_dir=out_dir, vfs_dir=vfs_dir, entries=_entries, radii=_radii)
+                                               out_dir=out_dir, vfs_dir=vfs_dir, entries=_entries, radii=_radii,
+                                               solids=_solids)
         mark("bld")
         garage_sound = buildingsmod.garage_sound_boxes(items, *box[:2], roadsmod.SOUND_GARAGE)
         oil_wells = oilwells.tile_wells(frame, tx, ty, elev)     # (the mod's pump jacks)
@@ -2786,10 +2805,11 @@ def _roads_tile(aid, lat, lon, zoom, tx, ty, out_dir, vfs_dir, sidewalks, lift, 
     _stages, mark = _stage_clock()
     frame = geodesy.EnuFrame(lat, lon)
     g, _ = _s.anchor(aid, lat, lon)
-    P = _tile_parts(mark, frame, (tx, ty), zoom, g, buildings, left_hand, mph, gas_stations, buried, lamp_region,
-                    country, q, (aid, lat, lon), (lat, lon),
-                    pole_profile=pole_profile, cache_dir=os.path.dirname(out_dir), out_dir=out_dir, vfs_dir=vfs_dir,
-                    de_junctions=de_junctions, towns_on=towns_on, wear=wear, seat=seat)
+    with _covered():
+        P = _tile_parts(mark, frame, (tx, ty), zoom, g, buildings, left_hand, mph, gas_stations, buried, lamp_region,
+                        country, q, (aid, lat, lon), (lat, lon),
+                        pole_profile=pole_profile, cache_dir=os.path.dirname(out_dir), out_dir=out_dir, vfs_dir=vfs_dir,
+                        de_junctions=de_junctions, towns_on=towns_on, wear=wear, seat=seat)
     mesh = roadmeshmod.build(frame, P.chunks, P.elev, P.origin, lift, clip=P.box, follow=True, q=q, drawn=P.drawn,
                              context=P.ctx)
     mark("mesh")
@@ -3071,6 +3091,7 @@ def _geo_content_key(key, zoom, buildings, left_hand, mph, gas_stations, buried,
                        ("rules", _ground_rules() if rules is None else rules),
                        _nyc_key(tile.frame, tile.box, cache_dir) if buildings else None,
                        *_lamps_key(tile.frame, tile.box, cache_dir),
+                       *_models_key(tile.frame, tile.box, models_dir, buildings),
                        *deck_key, bool(de_junctions), *de, *nvdb_markings.cache_parts(country),
                        *(_india_key(tile.frame, tile.box) if buildings else ()))
 
@@ -3192,6 +3213,7 @@ def _geo_content(gx, gy, zoom, out_dir, vfs_dir, buildings, left_hand, mph, gas_
     tile = geotiles.geobox(gx, gy)
     names = geo_names(tile.key)
     lamps = _lamps_key(tile.frame, tile.box)        # (before the key: records that come after it are seen below)
+    models = _models_key(tile.frame, tile.box, os.path.dirname(out_dir), buildings)     # (likewise)
     k = _geo_content_key(tile.key, zoom, buildings, left_hand, mph, gas_stations, buried, lamp_region, country,
                          pole_profile=pole_profile, models_dir=os.path.dirname(out_dir), de_junctions=de_junctions, towns_on=towns_on, wear=wear)
     got = revisit.load(_s.cache_dir, "roadsg", k)
@@ -3212,10 +3234,11 @@ def _geo_content(gx, gy, zoom, out_dir, vfs_dir, buildings, left_hand, mph, gas_
         with revisit.scope() as f0:         # (this build's faults alone: revisit.scope)
             g = _frame_grader(tile.frame)
             walks_raw = []
-            P = _tile_parts(mark, tile.frame, tile, zoom, g, buildings, left_hand, mph, gas_stations, buried, lamp_region,
-                            country, None, ("g", tile.key), geotiles.centre(gx, gy), GEO_SKIN_MARGIN_M, walks_raw,
-                            pole_profile=pole_profile, cache_dir=os.path.dirname(out_dir), out_dir=private,
-                            vfs_dir=vfs_dir, de_junctions=de_junctions, towns_on=towns_on, wear=wear)
+            with _covered():
+                P = _tile_parts(mark, tile.frame, tile, zoom, g, buildings, left_hand, mph, gas_stations, buried, lamp_region,
+                                country, None, ("g", tile.key), geotiles.centre(gx, gy), GEO_SKIN_MARGIN_M, walks_raw,
+                                pole_profile=pole_profile, cache_dir=os.path.dirname(out_dir), out_dir=private,
+                                vfs_dir=vfs_dir, de_junctions=de_junctions, towns_on=towns_on, wear=wear)
             P.walks_raw = walks_raw
             # (a fault of its picnic tables alone, tq532, leaves the skin whole: it reads no props)
             P.surface_short = getattr(P, "surface_short", False) or bool((f0.n - getattr(P, "picnic_faults", 0))
@@ -3244,7 +3267,8 @@ def _geo_content(gx, gy, zoom, out_dir, vfs_dir, buildings, left_hand, mph, gas_
         blobs[names["json"]] = document
         # (Hong Kong's lamp records came during the build, _lamps_key: k says they were absent, the content has them.
         # Whole for the game, not kept: under k it would be served for whatever records come after an absence)
-        if revisit.ON and keep and not P.surface_short and _lamps_key(tile.frame, tile.box) == lamps:
+        if revisit.ON and keep and not P.surface_short and _lamps_key(tile.frame, tile.box) == lamps \
+                and _models_key(tile.frame, tile.box, os.path.dirname(out_dir), buildings) == models:
             try:
                 packed = dict(blobs)
                 packed[names["json"]] = blobs[names["json"]].replace(f"{vfs_dir}/".encode(), b"@V@/")
@@ -3472,6 +3496,13 @@ def _clip_mesh(mesh, origin, quad):
     return P2[used], remap[T2], UV2[used], mats, np.asarray(M)[src]
 
 
+def _covered():
+    """A road tile's reads of the land cover wait for the cells a first visit still misses (surface.Surface.covered:
+    which streets are a town's, their widths and sidewalks)."""
+    wait = getattr(getattr(_s, "surface", None), "covered", None)
+    return contextlib.nullcontext() if wait is None else wait()
+
+
 def _geo_skin(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, sidewalks, lift, q, content, ckey=None, wear=None, input_dir=None):
     """_geo_skin_build, kept in the revisit cache (kind "rskin", since 2026-11-13: keyed by its content's key ckey, the
     anchor and the skin's own settings; teleport anchors are snapped, so a place visited again asks for the same
@@ -3511,7 +3542,7 @@ def _geo_skin(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, sidewalks, lift, q,
     parent = staging.staging_dir(os.path.join(out_dir, "x")) or out_dir
     os.makedirs(parent, exist_ok=True)
     with scratchdir.owned(".rskin-", parent) as private:
-        with revisit.scope() as f0:
+        with revisit.scope() as f0, _covered():
             res = _geo_skin_build(aid, lat, lon, zoom, gx, gy, private, vfs_dir, sidewalks, lift, q, content, wear,
                                   seat=seat, input_dir=input_dir or out_dir)
         if res is None:
@@ -5335,7 +5366,7 @@ def _base_photo(lat, lon, x0, y0, size, px, tex, buildings, rock_zoom, path, cac
             cout = []
             rgb, used = genground.render(im, frame, x0, y0, size, px, getattr(_s, "md", None),
                                          getattr(_s, "surface", None), _s.widths, pending, _base_veg() if trees else None,
-                                         getattr(_s, "dem", None), canopy_out=cout)
+                                         canopy_out=cout)
             can = genground.canopy_if_differs(rgb, cout)
         except imagerymod.ImageryError:
             return None
@@ -5394,12 +5425,10 @@ def _base_photo(lat, lon, x0, y0, size, px, tex, buildings, rock_zoom, path, cac
             except Exception as e:      # the photo stays as it is (not kept: rule K)
                 log.info("base photo: roads: %s", e)
                 revisit.fault(here=True)
+        xs, ys, step = rockfacemod.block_axes(x0, y0, size, genground.ON)
         try:            # (earthd.Server.write_base)
-            n = 65
-            xs = x0 + np.arange(n) * (size / (n - 1))
-            ys = y0 + np.arange(n) * (size / (n - 1))
             _, U = heightmap.surface(frame, lambda la, lo: _s.dem.sample(la, lo, rock_zoom), xs, ys)
-            rgb = rockfacemod.rock(rgb, frame, x0, y0, size, U, x0, y0, size / (n - 1))
+            rgb = rockfacemod.rock(rgb, frame, x0, y0, size, U, xs[0], ys[0], step)
         except Exception as e:      # (no rock: not kept, rule K)
             log.debug("base photo: rock faces: %s", e)
             revisit.fault(here=True)
@@ -5409,7 +5438,7 @@ def _base_photo(lat, lon, x0, y0, size, px, tex, buildings, rock_zoom, path, cac
             road, water = snowcover.masks(frame, x0, y0, size, rgb.shape[0],
                                           getattr(_s, "surface", None) if roadsmod.ROADS_IN_GROUND else None,
                                           _s.widths, getattr(_s, "md", None))
-            rgb = snowcover.apply_kept(tex["snow"], rgb, frame, x0, y0, size, U, x0, y0, size / (n - 1), road, water)
+            rgb = snowcover.apply_kept(tex["snow"], rgb, frame, x0, y0, size, U, xs[0], ys[0], step, road, water)
         return rgb
 
     fast.require(564, "terrain base rendering")
@@ -5488,8 +5517,7 @@ def _far_tile_key(lat, lon, tile, zoom, q, ref_zoom, with_sink, layout, tex):
     import season as seasonmod
     import snowcover
     _gx, _gy, gsize = imagerymod.gutter_square(0.0, 0.0, tile.size, int(tex["px"]))
-    if genground.far_strength(tile.level) is not None and genground.far_texel(gsize, int(tex["px"])) is not None \
-            and not tex.get("quick"):
+    if genground.far_enabled(tile.level, gsize, int(tex["px"])) and not tex.get("quick"):
         surf = (*surf, genground.far_key(getattr(_s, "md", None), tex.get("gen_trees")))
     return revisit.key("far", *_far_key(lat, lon, tile, zoom, q, ref_zoom, with_sink, layout), tex["px"],
                        mask[1] if mask else 0, tuple(tex["chain"]), tex["tone"], tex["leaf_on"],
@@ -5639,7 +5667,8 @@ def _far_tile_(aid, lat, lon, tile, zoom, q, ref_zoom, with_sink, layout, tex, m
     import genground
     rgb = None
     genground.clear_fade()
-    if genground.ON and not tex.get("quick"):  # (the generated ground's near rings: earthd.Server.render_tile)
+    generated = not tex.get("quick") and genground.far_enabled(tile.level, sq[2], px)
+    if generated:  # (the generated ground's near rings: earthd.Server.render_tile)
         try:
             got = genground.render_far(im, frame, *sq, px, getattr(_s, "md", None), _paint_surface(), _s.widths,
                                        None, True if tex.get("gen_trees") else None, level=tile.level)
@@ -5682,8 +5711,7 @@ def _far_tile_(aid, lat, lon, tile, zoom, q, ref_zoom, with_sink, layout, tex, m
         rgb = None
     elif built.grid is not None:          # (earthd.Server.rock_faces)
         try:
-            g = np.asarray(built.grid)
-            rgb = rockfacemod.rock(rgb, frame, *sq, g, x0, y0, tile.size / (g.shape[1] - 1))
+            rgb = rockfacemod.tile_rock(rgb, frame, sq, built.grid, x0, y0, tile.size, generated)
         except Exception as e:      # (no rock: not kept, rule K)
             log.debug("rock faces of %s: %s", tile.key, e)
             revisit.fault(here=True)
@@ -5713,7 +5741,7 @@ def _far_tile_(aid, lat, lon, tile, zoom, q, ref_zoom, with_sink, layout, tex, m
             revisit.fault(here=True)
     if rgb is not None:
         if tex.get("snow") is not None:     # (earthd.Server.finish_tile_texture: after the roads)
-            g = None if built.grid is None else np.asarray(built.grid, np.float64)
+            g = None if built.grid is None else rockfacemod.tile_grid(built.grid, tile.size, generated)
             road = water = None
             if surfacemod.far_photo_roads(tile.size, px):
                 road, water = snowcover.masks(frame, *sq, px, _paint_surface() if roadsmod.ROADS_IN_GROUND else None,

@@ -393,13 +393,18 @@ function M.stopReach(sp)
   return (sp or 0) ^ 2 / (2 * M.CUT_DECEL) + M.CUT_STOP_M
 end
 
--- (car_sp: a car faster than the player by FOLLOW_FASTER_MS outruns the graph growing with the player: not following)
+-- (car_sp: a car faster than the player by FOLLOW_FASTER_MS outruns the graph growing with the player: not following,
+-- unless it is still within FOLLOW_NEAR_M of the player: at 70 mph its stopping reach is ~220 m and the graph ends
+-- ~260 m ahead of the player just before the block moves on, so a car passing the player vanished right in front of
+-- him, GitHub #1685 / #353. Farther ahead it is recycled as before.)
 M.FOLLOW_FASTER_MS = 2.0
+M.FOLLOW_NEAR_M = 100
 function M.followsPlayer(p, dir, pp, pu, car_sp)
   local ps = math.sqrt(pu.x * pu.x + pu.y * pu.y)
   local dl = math.sqrt(dir.x * dir.x + dir.y * dir.y)
   if ps < M.FOLLOW_MS or dl < 1e-6 then return false end
-  if car_sp and car_sp > ps + M.FOLLOW_FASTER_MS then return false end
+  if car_sp and car_sp > ps + M.FOLLOW_FASTER_MS
+    and (p.x - pp.x) ^ 2 + (p.y - pp.y) ^ 2 > M.FOLLOW_NEAR_M ^ 2 then return false end
   local ux, uy = pu.x / ps, pu.y / ps
   if (dir.x * ux + dir.y * uy) / dl < M.FOLLOW_DOT then return false end
   return (p.x - pp.x) * ux + (p.y - pp.y) * uy > 0
@@ -934,6 +939,8 @@ end
 local stillSince = {}   -- car id -> os.clock() it stopped moving
 local seenAt = {}       -- car id -> { x, y, os.clock() it appeared there }
 local lastTeleport = {} -- car id -> os.clock() it was last teleported
+local moved = false     -- the origin just moved (M.transform): no guard scan in this frame (M.update)
+local guardFrom = -math.huge    -- ... nor before this os.clock()
 local syncTrafficPool
 -- (lag: the time beyond GUARD_S since the last scan, a long frame's; it widens the cut reach and the jump threshold)
 local function guard(b, all, lag)
@@ -1480,8 +1487,16 @@ end
 -- one) and the game's map stayed in the old frame until the server's graph for the new anchor came, seconds later:
 -- the AI planned toward roads hundreds of metres off and swerved, into a street tree on North Front Street, Baltimore
 -- (Steam Deck, 3 of 3 rebase drives, 2026-10-29). The server's own graph replaces this one when it comes.
-function M.transform(xf, anchorId)
+-- The guard waits meanwhile: in the rebase's own frame the engine still reports the vehicles at their old places (core
+-- commitRebase: the move shows after the frame's physics step) while the block's box is the new one, so every car read
+-- as kilometres off the ground and was respawned, the ones ahead of the player too. Where it last saw them moves with
+-- the world: else each car read as just respawned. (stay: the vehicles keep their coordinates, the 3D map's view frame)
+function M.transform(xf, anchorId, stay)
   if not graph or not xf then return false end
+  moved = true
+  if not stay then
+    for _, s in pairs(seenAt) do s[1], s[2] = xf:apply(s[1], s[2], 0) end
+  end
   local nodes = {}
   for name, n in pairs(graph.nodes) do
     local m = {}
@@ -1861,7 +1876,8 @@ function M.update(aid, b, gov)
       if not ok then log('W', 'beamngEarth', 'navgraph adaptive traffic: ' .. tostring(err)) end
     end
   end
-  if applied and t0 - lastGuard >= M.GUARD_S then
+  if moved then moved, guardFrom = false, t0 + M.GUARD_S end      -- (lastGuard stays: the next scan knows its lag)
+  if applied and t0 - lastGuard >= M.GUARD_S and t0 >= guardFrom then
     -- (the gate is elapsed time, so the first frame after a long one scans at once; the lag widens its window)
     local lag = lastGuard > -math.huge
       and math.min(math.max(t0 - lastGuard - M.GUARD_S, 0), M.GUARD_LAG_MAX_S) or 0
@@ -1998,6 +2014,7 @@ function M.reset()
   graph, applied, dirty, lastApply, persistent, ours, foreign = nil, nil, false, -math.huge, nil, false, false
   rebase = nil
   started, respawnAll, lastGuard, heldActive = false, false, -math.huge, nil
+  moved, guardFrom = false, -math.huge
   adaptive = newAdaptive()
   launchCount, launchWait, lastLaunchScan, junctionNodes, junctionOf = {}, {}, -math.huge, nil, nil
   overtake.reset()

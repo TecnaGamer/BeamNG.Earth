@@ -85,8 +85,6 @@ TILE_SWITCHES = {"BNE_DECK_PIECES": {"BNE_DECK_PIECES": "off"}}
 #   calls:  (switch, unit, the call's start as the guard prints it) -> (why, check: ("callee", (module, function)) not
 #           in the planning, or ("kind", literal) not in any planning function)
 GATED_WRITES_OK = {
-    ("BNE_GEN_GROUND", ("blockworker", "_far_tile_"), "_geo_t.v"):
-        "a far tile's geometry time in its block process (the fartrace log line), thread-local",
     ("BNE_GEN_GROUND", ("earthd", "Server._base_in"), "self.base_worker"):
         "the count of base photos made in a block process (the photo pipeline's own bookkeeping)",
     ("BNE_GEN_GROUND", ("earthd", "Server._base_in"), "self.base_stale.add"):
@@ -98,6 +96,12 @@ GATED_WRITES_OK = {
         "the base photo handed back to its caller (Server._base_photo's photo list: the block's ground texture)",
     ("BNE_GEN_GROUND", ("earthd", "Server._base_in"), "canopy_out.append"):
         "the base photo's canopy version handed back to its caller (Server._base_photo, the revisit cache's)",
+    ("BNE_GEN_GROUND", ("earthd", "Server.write_base"), "photo.append"):
+        "the base photo handed back to its caller (its rock tint's height grid follows the switch: rockface.block_axes)",
+    ("BNE_GEN_GROUND", ("earthd", "Server.write_base"), "canopy_out.append"):
+        "the base photo's canopy version handed back to its caller (the revisit cache's)",
+    ("BNE_GEN_GROUND", ("earthd", "Server.write_base"), "self.recent_full.append"):
+        "the last base photos, for the stand-ins of the blocks after them (write_quick_base: the photo pipeline's)",
     ("BNE_GEN_GROUND", ("earthd", "run"), "args.imagery"):
         "the imagery chain cut to Sentinel-2 (genground.chain) before the Server is made: the photos only",
     ("BNE_GEN_GROUND", ("genground", "write_far_dds"), "_fade_tl.last"):
@@ -107,6 +111,9 @@ GATED_CALLS_OK = {
     ("BNE_GEN_GROUND", ("earthd", "Server._base_in"), "pool.submit(blockworker.base_photo"):
         ("the base photo's job in a block process (blockworker.base_photo: the photo, never a plan or fact)",
          ("callee", ("blockworker", "base_photo"))),
+    ("BNE_GEN_GROUND", ("earthd", "Server.write_base"), "pool.submit(blockworker.base_entry"):
+        ("the base photo's packed texture made in a block process (blockworker.base_entry: never a plan or fact)",
+         ("callee", ("blockworker", "base_entry"))),
     ("BNE_GEN_GROUND", ("earthd", "Server.base_revisit_key"), "revisitmod.key('basephoto'"):
         ("the base photo's own revisit key (kind 'basephoto': no plan, fact or planning item has that kind)",
          ("kind", "basephoto")),
