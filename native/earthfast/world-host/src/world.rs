@@ -10,6 +10,7 @@ pub mod handoff;
 pub mod maintenance;
 pub mod materials;
 mod notices;
+pub mod pair;
 mod pose;
 pub mod preparations;
 pub mod prepare;
