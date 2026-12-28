@@ -30,13 +30,48 @@ CUT = ([-80.0, -30.0, -24.0, -20.0, 28.0, 32.0, 36.0, 60.0], [11.8, 11.3, 10.5, 
 
 
 class RimToRimTest(unittest.TestCase):
-    def spans(self, ground, sp, line=None, kept=(11.6,)):
-        # kept: x of the carriageways kept as tunnels (lines south to north), after the street in `every`
+    def spans(self, ground, sp, line=None, kept=(11.6,), streets=None, kept_half=0.0):
+        # kept: x of the carriageways kept as tunnels (lines south to north), after the street in `every`;
+        # streets: (x, half width) of other streets on the ground (south to north), after the street in the lines
         pts, starts = line or street()
         allp = np.concatenate([pts] + [np.array([[x, -100.0], [x, 100.0]]) for x in kept])
         alls = np.concatenate([starts, len(pts) + 2 * np.arange(1, len(kept) + 1)]).astype(np.int64)
         tubes = np.array([False] + [True] * len(kept))
-        return gradesep._rim_to_rim(md_of(*ground), FRAME, pts, starts, sp, (allp, alls), tubes)
+        if streets is None:
+            return gradesep._rim_to_rim(md_of(*ground), FRAME, pts, starts, sp, (allp, alls), tubes)
+        n = len(pts)
+        pts = np.concatenate([pts] + [np.array([[x, -100.0], [x, 100.0]]) for x, _ in streets])
+        starts = np.concatenate([starts, n + 2 * np.arange(1, len(streets) + 1)]).astype(np.int64)
+        halves = np.array([3.1] + [h for _, h in streets])
+        every = (allp, alls, None, np.array([3.1] + [kept_half] * len(kept)))
+        return gradesep._rim_to_rim(md_of(*ground), FRAME, pts, starts, sp, every, tubes,
+                                    (np.zeros(len(halves), np.int64), halves, np.arange(len(halves))))
+
+    def test_end_stops_short_of_a_street_on_the_rim(self):
+        # the rim's first level ground (x 37.5) lies in a street along the rim (x 40, 3 m either side): the end stays
+        # RIM_CLEAR_M off its carriageway, on the wall
+        (_, a, b, _), = self.spans(CUT, [(0, 61.0, 91.5, 1)], streets=((40.0, 3.0),))
+        self.assertEqual(a, 61.0)
+        self.assertAlmostEqual(b - 80.0, 40.0 - 3.0 - gradesep.RIM_CLEAR_M, places=6)
+        self.assertGreaterEqual(float(np.interp(b - 80.0, *CUT)), 5.4 + gradesep.SIDE_M)
+        # a street far past the rim, and none: to the rim
+        for streets in (((60.0, 3.0),), ()):
+            (_, a, b, _), = self.spans(CUT, [(0, 61.0, 91.5, 1)], streets=streets)
+            self.assertTrue(34.0 <= b - 80.0 <= 40.0, f"{streets}: {b - 80.0}")
+        # a wide one on the rim (x 36, 8 m) reaches down to the floor: no end off the floor before it, no change
+        self.assertEqual(self.spans(CUT, [(0, 61.0, 91.5, 1)], streets=((36.0, 8.0),)), [(0, 61.0, 91.5, 1)])
+        # a street on the cut's floor (x 22, 2 m): the span goes over it, to the rim
+        (_, _, b, _), = self.spans(CUT, [(0, 61.0, 91.5, 1)], streets=((22.0, 2.0),))
+        self.assertTrue(34.0 <= b - 80.0 <= 40.0, f"{b - 80.0}")
+
+    def test_kept_tunnel_on_the_rim_is_a_street_one_on_the_floor_is_not(self):
+        # a kept tunnel is drawn on the ground: on the rim (x 42, 5 m either side) the end stops short of it
+        (_, _, b, _), = self.spans(CUT, [(0, 61.0, 91.5, 1)], kept=(11.6, 42.0), streets=(), kept_half=5.0)
+        self.assertAlmostEqual(b - 80.0, 42.0 - 5.0 - gradesep.RIM_CLEAR_M, places=6)
+        self.assertGreaterEqual(float(np.interp(b - 80.0, *CUT)), 5.4 + gradesep.SIDE_M)
+        # on the floor (x 22, 2 m), past the old end: the span goes over it, to the rim
+        (_, _, b, _), = self.spans(CUT, [(0, 61.0, 91.5, 1)], kept=(11.6, 22.0), streets=(), kept_half=2.0)
+        self.assertTrue(34.0 <= b - 80.0 <= 40.0, f"{b - 80.0}")
 
     def test_span_goes_on_over_the_kept_carriageway_to_the_rim(self):
         # (arcs from the line's start at x -80: the span x -19..+11.5 ended on the floor, at the second carriageway)
