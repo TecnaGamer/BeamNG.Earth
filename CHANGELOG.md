@@ -119,6 +119,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - 3D map: country, state and district names in capitals should no longer keep small accented letters ("CURAÇAO", not "CURAçAO"); Greek and Cyrillic district names should be in capitals too. Not yet checked in a game.
 - 3D map: street, place, district and town names should no longer stay at sea level (hidden inside mountains or off their place) when the ground under them loads late. Not yet checked in a game.
 - Credits that were missing for fixes of earlier releases: teddante also found and fixed the uncovered far terrain during swaps (GitHub #1560), and Madlykeanu the ground textures left behind by ended sessions (GitHub #1394); the releases have versions of their own of both.
+- Far bridges and other far scenery: one bridge that could not be built should no longer keep the bridges round it, or the squares after it, from showing; a square that keeps failing is now left out for a while and tried again. Near tunnels and water the game should also stutter less, as the water is only compared with the tunnels close to it. Saved places are made again once after this update (thanks dark-swordsman, GitHub #2263). Not yet checked in a game.
 
 ## 1.11.6 beta (2026-12-21)
 
