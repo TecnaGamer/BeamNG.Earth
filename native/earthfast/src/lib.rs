@@ -10,6 +10,7 @@ mod powerplants;
 mod cellgrid;
 mod mapcells;
 mod runwaymarks;
+mod busbays;
 mod cliffsurface;
 mod cliffappearance;
 mod cliffphoto;
@@ -7407,6 +7408,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(membudget::ram_counted_mb, m)?)?;
     m.add_function(wrap_pyfunction!(membudget::ram_burst_room_mb, m)?)?;
     runwaymarks::register(m)?;
+    busbays::register(m)?;
     // 637: the map cells of arrays of points (mapcells.cells_of / cell_of)
     cellgrid::register(m)?;
     m.add_function(wrap_pyfunction!(mapcells::mapcells_xy, m)?)?;
