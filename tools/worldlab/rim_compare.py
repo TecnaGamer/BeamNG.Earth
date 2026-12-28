@@ -3,19 +3,22 @@ Run from the repository root with the Lua test dependency (lupa) and Worldlab de
 
 python tools/worldlab/rim_compare.py CAPTURE OUT --eye -457 488 1100 --target -209 635 1001 --fov 40
 
-Both runs use the same terrain, z-buffer and camera. Each uses the actual Lua vertex
-colours and normals. 'mesh' uses Worldlab's solid lighting, 'terrain' its gentler
-photo lighting on the same strip to isolate colour. Neither models BeamNG shaders.
+All runs share a z-buffer, camera and Worldlab lighting. The photo comparison
+uses the same patched shape first with vertex colours, then with its DDS mapped
+to UV0. Worldlab approximates material shading and does not simulate the game.
 """
 import argparse
+import io
 import os
 from pathlib import Path
 
 import numpy as np
+from PIL import Image
 from lupa.luajit21 import LuaRuntime
 
 import raster
 import scene
+import cdae
 
 # The capture stores blobs by digest. Only substitute the open calls for the two
 # files of the displayed block. Leave the game's JPEG/PNG and .ter readers intact.
@@ -23,6 +26,14 @@ PLAN = b"""
 package.path = 'mod/beamng_earth/lua/ge/extensions/?.lua;' .. package.path
 local R = require('beamngEarth/rimskirt')
 local ffi = require('ffi')
+local json = dofile('mod/tests/minijson.lua')
+local function read(path)
+  local f = assert(io.open(path, 'rb'))
+  local data = f:read('*all')
+  f:close()
+  return data
+end
+local t
 local ter = '/temp/beamngEarth/replay/hm_1_0_0_1.ter'
 local base = '/temp/beamngEarth/replay/hm_1_0_0_base.jpg'
 return function(file, photo, side, N, sq, maxH)
@@ -30,15 +41,19 @@ return function(file, photo, side, N, sq, maxH)
   local edges = assert(R.readPhoto(base, ter, 'replay', open), 'capture needs a new block photo with rim colours')
   local names = {}
   local hq, mat = R.readTerLines(ter, N, side, open, 0, N, { inner = {} }, {}, names)
-  local nv = 4 * R.quadCount(N)
+  if not t then
+    local stem = 'mod/beamng_earth' .. R.TEMPLATE_DIR .. 'rim_' .. N
+    t = R.validateTemplate(read(stem .. '.cdae'), json.decode(read(stem .. '.json')), N)
+  end
+  local nv = t.nv
   local pos, nrm = ffi.new('float[?]', 3 * nv), ffi.new('float[?]', 3 * nv)
   local col = ffi.new('uint32_t[?]', nv)
   local p = { side = side, N = N, sq = sq, maxH = maxH, col = col, cs = R.sideColour(side, N, mat, R.palette(names)) }
-  R.planSide(p, hq, mat, pos, nrm)
+  R.planSide(p, hq, mat, pos, nrm, t.vmap)
   local oldCol, oldNrm = ffi.string(col, 4 * nv), ffi.string(nrm, 12 * nv)
   p.edge = edges[side]
-  R.planSide(p, hq, mat, pos, nrm)
-  return ffi.string(pos, 12 * nv), oldCol, oldNrm, ffi.string(col, 4 * nv), ffi.string(nrm, 12 * nv)
+  R.planSide(p, hq, mat, pos, nrm, t.vmap)
+  return R.patchTemplate(t, pos, nrm, col, R.edgeUV(t, side)), R.edgeDDS(edges), oldCol, oldNrm
 end
 """
 
@@ -49,15 +64,20 @@ def draw_rim(sc, view):
     rot, shift = sc.block_offset()
     files = [os.fsencode(sc.cap.blob_path(blob)) for blob in (block.ter, block.base)]
     for side in 'SNWE':
-        raw, *attrs = plan(*files, side.encode(), block.n, block.s, block.msg['maxHeight'])
-        xyz = np.frombuffer(raw, '<f4').reshape(-1, 3)
+        raw, dds, old_col, old_norm = plan(*files, side.encode(), block.n, block.s, block.msg['maxHeight'])
+        shape = cdae.decode(raw)['meshes'][0]
+        mesh = cdae.mesh_arrays(shape)
+        mesh['colors'] = np.frombuffer(shape['colors'][2], 'u1').reshape(-1, 4)
+        xyz = mesh['verts']
+        with Image.open(io.BytesIO(dds)) as tex:
+            atlas = np.asarray(tex.convert('RGB'))
         pos = (xyz + [block.x0, block.y0, block.msg['zBase']]) @ rot.T + shift
-        tris = (np.arange(0, len(pos), 4)[:, None] + [0, 1, 2, 0, 2, 3]).reshape(-1, 3)
+        tris = mesh['indices'].reshape(-1, 3)[:, ::-1]
         item = raster.Item('rim' + side, 'terrain', pos, tris)
         index = len(view.items)
         view.draw(item, pos, tris)
         if index < len(view.items):
-            yield index, item, attrs, rot
+            yield index, item, mesh, atlas, rot, old_col, old_norm
 
 
 def contrast(img, mask):
@@ -85,26 +105,22 @@ def main():
         parser.error('capture needs a terrain block with a base photo')
     view = raster.View(np.array(args.eye), np.array(args.target), size=(1200, 750), fov=args.fov)
     raster.draw_scene(sc, view, only=['ground', 'terrain'])
-    ground, _ = raster.picture(view, sc)
     sides = list(draw_rim(sc, view))
     mask = np.isin(view.owner, [i for i, *_ in sides])
     args.out.mkdir(parents=True, exist_ok=True)
-    for variant, offset in [('palette', 0), ('photo', 2)]:
-        mesh, terrain = ground.copy(), ground.copy()
-        for index, item, attrs, rot in sides:
-            m = view.owner == index
-            if not m.any():
-                continue
-            cols = np.frombuffer(attrs[offset], 'u1').reshape(-1, 4)[:, :3]
-            normals = np.frombuffer(attrs[offset + 1], '<f4').reshape(-1, 3) @ rot.T
-            light = 0.62 + 0.38 * np.clip(raster._at(view, item, m, normals) @ [0.45, -0.35, 0.82], 0, 1)
-            rgb = raster._at(view, item, m, cols)
-            mesh[m] = rgb * light[:, None]
-            terrain[m] = rgb * (0.8 + 0.2 * light[:, None])
-        for shading, img in [('mesh', mesh), ('terrain', terrain)]:
-            name = f'{variant}-{shading}.png'
-            raster.save(str(args.out / name), img)
-            print(name, contrast(img, mask))
+    for variant in ('palette', 'photo', 'texture'):
+        for _, item, mesh, atlas, rot, old_col, old_norm in sides:
+            palette = variant == 'palette'
+            cols = np.frombuffer(old_col, 'u1').reshape(-1, 4) if palette else mesh['colors']
+            normals = np.frombuffer(old_norm, '<f4').reshape(-1, 3) if palette else mesh['norms']
+            item.normals = normals @ rot.T
+            item.vertex_colours = cols[:, :3] if variant != 'texture' else None
+            item.uv = mesh['tverts']
+            item.image = atlas if variant == 'texture' else None
+        img, _ = raster.picture(view, sc)
+        name = f'{variant}.png'
+        raster.save(str(args.out / name), img)
+        print(name, contrast(img, mask), flush=True)
 
 
 if __name__ == '__main__':

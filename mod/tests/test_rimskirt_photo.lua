@@ -41,6 +41,32 @@ for _, bytes in ipairs({ jpeg .. 'BNERIM01abc', jpeg .. 'BNERIM02', '\255\216\25
   T.check(not R.readPhoto(broken, ter, 's1', C.vopen), 'missing, unsupported or truncated marker')
 end
 
+-- The generated DDS is one 1024 x 4 sRGB level. Check the bytes and the
+-- template's actual UV vector, including both winding orders and return walls.
+local dds = R.edgeDDS(lines)
+T.check(#dds == 16532 and dds:sub(1, 4) == 'DDS ' and dds:sub(85, 88) == 'DX10'
+  and dds:byte(129) == 29 and dds:byte(13) == 4 and dds:byte(18) == 4, 'DDS header')
+for _, n in ipairs({512, 1024, 2048}) do
+  local stemT = C.TPL_DIR .. 'rim_' .. n
+  local meta = J.decode(C.readReal(stemT .. '.json'))
+  local t = R.validateTemplate(C.readReal(stemT .. '.cdae'), meta, n)
+  local at
+  for _, patch in ipairs(t.patches) do if patch.field == 'tverts' then at = patch.at end end
+  T.check(at and at > meta.offsets.verts and at < meta.offsets.colors, 'UV stream in template ' .. n)
+  for row, side in ipairs(R.SIDES) do
+    local blob = R.edgeUV(t, side)
+    local uv = ffi.cast('const float *', blob)
+    local ok = true
+    for j = 0, t.nv - 1 do
+      local u, v = uv[2 * j], uv[2 * j + 1]
+      if u < 0.5 / 1024 or u > 1023.5 / 1024 or v ~= (row - 0.5) / 4 then ok = false end
+    end
+    T.check(ok and #blob == t.nv * 8, 'UVs cannot wrap or cross rows ' .. n .. side)
+    local pixel = 149 + (row - 1) * 4096 + 4 * 19
+    T.check(dds:sub(pixel, pixel + 3) == string.char(71, row, 19, 255), 'DDS channel order ' .. side)
+  end
+end
+
 local N = 512
 C.writeTer(ter, N, function(i, j) return 2000 + 2 * i + 3 * j end)
 local east = { hq = {}, mat = {} }
@@ -56,17 +82,26 @@ for k, side in ipairs(R.SIDES) do
   local pos, nrm = ffi.new('float[?]', 3 * nv), ffi.new('float[?]', 3 * nv)
   p.col = ffi.new('uint32_t[?]', nv)
   R.planSide(p, hq, mat, pos, nrm)
+  local tex = R.edgeUV({ N = N, nv = nv }, side)
+  local uv = ffi.cast('const float *', tex)
   for face = 0, 1 do
     local start = 4 * R.quadIndex(2, face, N)
     for i = start, start + 3 do
       local along = pos[3 * i + (k <= 2 and 0 or 1)]
       T.check(p.col[i] == 4278190080 + 71 + 256 * k + 65536 * 2 * along, 'colour at vertex ' .. side)
+      T.check(uv[2 * i] == along / N, 'UV follows position ' .. side)
       local len = math.sqrt(14)
       T.check(math.abs(nrm[3 * i] + 2 / len) < 1e-6 and math.abs(nrm[3 * i + 1] + 3 / len) < 1e-6
         and math.abs(nrm[3 * i + 2] - 1 / len) < 1e-6, 'terrain normal on top and curtain ' .. side)
     end
   end
   local key = R.sideKey(N, 1, 65536, hq, mat, nil, p.edge)
+  local bytes = {}
+  for i = 0, N - 1 do
+    local h, inner = hq[i], hq.inner[i]
+    bytes[i + 1] = string.char(h % 256, math.floor(h / 256), mat[i], inner % 256, math.floor(inner / 256))
+  end
+  T.check(key == 'f2|512|1|65536|-|' .. table.concat(bytes) .. p.edge, 'content key retains exact bytes')
   hq.inner[2] = hq.inner[2] + 1
   T.check(key ~= R.sideKey(N, 1, 65536, hq, mat, nil, p.edge), 'slope participates in reuse')
 end
@@ -88,29 +123,64 @@ local gen = R.onInstall({ terPath = ter, N = N, sq = 1, x0 = -512, y0 = -512, zB
 R.onPhoto(quick)
 C.sides(R, free, 4)
 T.check(R.state().gen == gen and reads == 1 and visible() == 4, 'one read, no restart before the first read')
-local writes = R.state().writes
+local mat = scenetree.findObject(R.MATERIAL)
+local function texture() return mat.fields.baseColorMap end
+local first = texture()
+T.check(mat.fields.vertColor == '0' and C.readReal(C.realOf(first)) == R.edgeDDS(R.readPhoto(quick, ter, 's1', C.vopen)),
+  'material uses the correct sRGB strip without multiplying vertex colours')
+R.sweepPool()
+T.check(FS:fileExists(first), 'sweep keeps the active texture')
+local writes, bytes = R.state().writes, R.state().written
 R.onPhoto(base)
-C.sides(R, free, 2)
-T.check(visible() == 4, 'previous generation covers a photo-only refresh')
+R.step({ try = function() return false end })
+T.check(visible() == 4 and reads == 1 and texture() == first, 'denied budget leaves the old texture and sides live')
 R.setShown(false)
 T.check(visible() == 0, 'hide while refreshing')
 R.setShown(true)
-C.sides(R, free, 2)
-T.check(R.state().writes == writes + 4 and reads == 2 and visible() == 4, 'replace all four changed sides together')
+R.step(free)
+local second = texture()
+T.check(second ~= first and not FS:fileExists(first) and C.readReal(C.realOf(second)) == dds, 'swap then retire')
+T.check(R.state().writes == writes and R.state().written == bytes + #dds and reads == 2 and visible() == 4,
+  'one small write, no geometry rebuild')
 R.onPhoto(base)
-T.check(R.state().gen == gen + 1, 'same path does nothing')
+T.check(R.state().gen == gen and not R._rimPending, 'same path does nothing')
 R.onPhoto(png)
-C.sides(R, free, 4)
-T.check(R.state().writes == writes + 4 and reads == 3 and visible() == 4, 'unchanged colours reuse all four sides')
+R.step(free)
+T.check(texture() == second and R.state().written == bytes + #dds and reads == 3, 'identical strips skip reload')
+R.onPhoto(base)
+R.onPhoto(png)
 R.onPhoto(quick)
-C.sides(R, free, 1)
-R.onPhoto(png)
+R.step(free)
+T.check(reads == 4 and visible() == 4 and texture() ~= second, 'one read for overlapping revisions')
+-- A broken revision must switch back to the palette. An atlas write failure
+-- on the next photo must keep the vertex fallback and respect the pool cap.
+R.onPhoto(broken)
+R.step(free)
+C.sides(R, free, 2)
+T.check(visible() == 4, 'previous generation remains visible during a fallback rebuild')
+C.sides(R, free, 2)
+T.check(texture() == '' and mat.fields.vertColor == '1' and visible() == 4, 'no stale texture on palette sides')
+local replace = R._replace
+R._replace = function(path, data)
+  if path:match('%.dds$') then return false, 0 end
+  return replace(path, data)
+end
 R.onPhoto(base)
-T.check(visible() == 4, 'a second revision during a refresh keeps the old rim visible')
 C.sides(R, free, 4)
+R._replace = replace
+T.check(texture() == '' and visible() == 4 and R.state().cur.done, 'vertex colours when DDS write fails')
+R.onPhoto(quick)
 C.sides(R, free, 4)
-T.check(reads == 5 and visible() == 4 and R.state().cur.done, 'coalesce overlapping refreshes')
+T.check(texture() ~= '' and visible() == 4, 'texture recovers on next revision')
+local moved = R.onInstall({ terPath = ter, base = quick, N = N, sq = 1, x0 = -384, y0 = -512,
+                            zBase = -20, maxH = 500, session = 's1', aid = 1 })
+C.sides(R, free, 2)
+R.onPhoto(base)
+C.sides(R, free, 2)
+T.check(R.state().gen == moved and R.state().cur.done and C.readReal(C.realOf(texture())) == dds
+  and visible() == 4, 'a final photo arriving partway through a build does not restart the geometry')
 R.clear(true)
+T.check(C.dirBytes(R.POOL_DIR) == 0, 'texture and shapes removed on shutdown')
 T.check(S.calls.reloadCollision == nil, 'no collision reload')
 C.cleanup()
 T.done('test_rimskirt_photo')

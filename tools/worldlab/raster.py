@@ -207,9 +207,10 @@ class Item:
     """Something drawn: its id and kind, and what shading and picking need (positions, triangles, colours)."""
 
     def __init__(self, oid, kind, pos, tris, t=0.0, colours=None, level=None, uv=None, image=None, names=None, obj=None,
-                 sub=None):
+                 sub=None, vertex_colours=None, normals=None):
         self.id, self.kind, self.pos, self.tris, self.t = oid, kind, pos, tris, t
         self.colours, self.level, self.uv, self.image, self.names = colours, level, uv, image, names
+        self.vertex_colours, self.normals = vertex_colours, normals
         self.obj, self.sub = obj, sub           # sub: per triangle, which row of a Rows
 
 
@@ -442,6 +443,8 @@ def picture(view, scene, mode="look", wire=False):
         n /= np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-12)
         toward = ((view.eye - p[:, 0]) * n).sum(1)
         n[toward < 0] *= -1                         # (both sides drawn)
+        if it.normals is not None:
+            n = _at(view, it, m, it.normals)
         light = 0.62 + 0.38 * np.clip(n @ np.array([0.45, -0.35, 0.82]), 0, 1)
         if mode == "kind":
             c = np.array(KINDS.get(it.kind, (168, 168, 168)), float)
@@ -469,6 +472,8 @@ def picture(view, scene, mode="look", wire=False):
             c, light = (n + 1) * 127.5, np.ones(len(n))
         else:
             c = it.colours[tri].astype(float) if it.colours is not None else np.array([168.0] * 3)
+            if it.vertex_colours is not None:
+                c = _at(view, it, m, it.vertex_colours)
             if it.image is not None and it.uv is not None:
                 uv = _at(view, it, m, it.uv)
                 h, w = it.image.shape[:2]

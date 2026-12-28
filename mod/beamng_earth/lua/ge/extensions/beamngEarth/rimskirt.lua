@@ -3,8 +3,9 @@
 -- shows through the gap at the block's edge.
 --
 -- Each side is a copy of a prebuilt template (tools/make_rim_template.py: rim_<N>.cdae + rim_<N>.json) with its
--- vertices, colours, normals and bounds written in place: no mesh is built here. Colour (format 2, tq566-rimcolour):
--- the block photo's edge samples when present (terraincache.write_photo), otherwise
+-- vertices, UVs, colours, normals and bounds written in place: no mesh is built here. Colour (format 2, tq566-rimcolour):
+-- the block photo's edge samples when present (terraincache.write_photo), on one small sRGB map shared
+-- by all four sides, with the same vertex colours kept for a failed map write. Without photo samples use
 -- per slot the neighbouring square's ground colour (GROUND_RGB by the .ter's own material names) fading to the side's
 -- mean ground colour at the outer edge, both desaturated RIM_DESAT_PCT % toward their luma, the curtain 15 % darker;
 -- roads a neutral grey (see M.palette, M.sideColour).
@@ -17,8 +18,8 @@
 -- be:reloadCollision or touches Forest.
 -- Flag off: core never requires this module (PART 2 wiring), so nothing here runs, allocates or touches files. The
 -- module allocates nothing at load: ffi buffers, templates and the material come with the first piece.
--- Disk: 8 pooled files in POOL_DIR (MAX_POOL_BYTES, WRITE_CAP_BYTES below); clear(true) (level end, setting off) and
--- sweepPool (setting on) delete them, so nothing stays between runs but a crash's, swept at the next turn-on; a file
+-- Disk: one 16 KiB DDS (+ a replacement during a swap) and 8 pooled shapes in POOL_DIR.
+-- clear(true) (level end, setting off) and sweepPool (setting on) delete them, so nothing stays between runs but a crash's, swept at the next turn-on; a file
 -- that cannot be deleted stays counted in the bound. Volume: ~3.8 MB per block load at N = 2048 (4 sides), ~160 MB per
 -- 8-minute drive over the same 8 files; footprint <= ~8.6 MB.
 --
@@ -248,6 +249,57 @@ end
 local function edgeColour(line, i, N)
   local at = 1 + 3 * min(1023, floor(i * 1024 / N))
   return pack(line:byte(at, at + 2))
+end
+
+-- Four scanlines, one per side. A single mip keeps filtering within a side even at
+-- grazing angles. DX10 R8G8B8A8_UNORM_SRGB (29), texture2D (3), pitch 4096.
+-- Stored in the rim pool only while needed. No full terrain texture decode or upload.
+function M.edgeDDS(edges)
+  local header = ffi.new('uint32_t[37]')
+  header[0], header[1], header[2] = 0x20534444, 124, 0x100F
+  header[3], header[4], header[5], header[7] = 4, 1024, 4096, 1
+  header[19], header[20], header[21], header[27] = 32, 4, 0x30315844, 0x1000
+  header[32], header[33], header[35] = 29, 3, 1
+  local pixels = ffi.new('uint32_t[4096]')
+  for row, side in ipairs(M.SIDES) do
+    local line = edges[side]
+    for i = 0, 1023 do pixels[(row - 1) * 1024 + i] = pack(line:byte(i * 3 + 1, i * 3 + 3)) end
+  end
+  return ffi.string(header, 148) .. ffi.string(pixels, 16384)
+end
+
+-- The template already has a full UV0 stream. Its mapping depends only on the
+-- side and template, so compute it once. Sample row centres and clamp at the ends
+-- to avoid wrapping to the opposite corner. Corner order matches planSide.
+function M.edgeUV(t, side)
+  t.uv = t.uv or {}
+  if t.uv[side] then return t.uv[side] end
+  local N, vmap, v = t.N, t.vmap
+  assert(M.SIZES[N] and t.nv == 4 * M.quadCount(N), 'rim UV size')
+  for i, name in ipairs(M.SIDES) do if side == name then v = (i - 0.5) / 4 end end
+  local uv = ffi.new('float[?]', t.nv * 2)
+  local function put(k, u)
+    local j = 2 * (vmap and vmap[k + 1] or k)
+    uv[j], uv[j + 1] = u, v
+  end
+  local function quad(q, a, b, c, d)
+    local k = 4 * q
+    put(k, a); put(k + 1, b); put(k + 2, c); put(k + 3, d)
+  end
+  for i = 0, N - 1 do
+    local a, b = max(0.5 / 1024, i / N), min(1023.5 / 1024, (i + 1) / N)
+    local top = M.quadIndex(i, 0, N)
+    if side == 'S' or side == 'N' then quad(top, a, b, b, a)
+    else quad(top, a, a, b, b) end
+    if side == 'S' or side == 'E' then quad(top + 1, a, b, b, a)
+    else quad(top + 1, b, a, a, b) end
+    if i == 0 or i == N - 1 then
+      local u = i == 0 and a or b
+      quad(top + 2, u, u, u, u)
+    end
+  end
+  t.uv[side] = ffi.string(uv, t.nv * 8)
+  return t.uv[side]
 end
 
 -- plan (pure): one side's corners, in the block's local frame (x - x0, y - y0, z - zBase)
@@ -501,10 +553,13 @@ function M._tplBegin(bytes, sc, N)
     assert(type(o[f]) == 'table' and #o[f] == n, f)
     for k = 1, n do scalar(o[f][k], f, k) end
   end
-  for _, f in ipairs({ 'verts', 'colors', 'norms' }) do
-    local el = f == 'colors' and 4 or 12
+  for _, f in ipairs({ 'verts', 'tverts', 'colors', 'norms' }) do
+    local el = f == 'colors' and 4 or f == 'tverts' and 8 or 12
     local blob = el * nv
     local at = o[f]
+    -- cdae.MESH_VECTORS puts tverts directly after verts. The format-2 sidecar
+    -- predates UV patching. Derive the offset and check its vector header too.
+    if f == 'tverts' then at = o.verts + 12 * nv + #mpUint(nv) + 1 + (blob <= 65535 and 3 or 5) end
     assert(isInt(at, 8, L - blob), f .. ' blob out of range')
     -- its msgpack bin header (bin16 / bin32) states exactly this length
     local h       -- (the header's first byte, 1-based)
@@ -580,19 +635,20 @@ end
 -- The prepared template; pieces: the constant bytes between the patched fields (cut once here, so a side's patch
 -- copies none of them).
 function M._tplFinish(v)
-  local b, pieces, cur = v.bytes, {}, 1
+  local b, pieces, cur, defaultUV = v.bytes, {}, 1
   for _, p in ipairs(v.patches) do
     if p.len == 5 then
       pieces[#pieces + 1] = b:sub(cur, p.at + 1)            -- through the 0xca tag (0-based at)
       cur = p.at + 6
     else
+      if p.field == 'tverts' then defaultUV = b:sub(p.at + 1, p.at + p.len) end
       pieces[#pieces + 1] = b:sub(cur, p.at)
       cur = p.at + p.len + 1
     end
   end
   pieces[#pieces + 1] = b:sub(cur)
   return { bytes = b, N = v.N, nv = v.nv, patches = v.patches, vmap = (not v.ident) and v.vmap or nil,
-    pieces = pieces }
+    pieces = pieces, defaultUV = defaultUV }
 end
 
 -- Bounds in parts (buildSide's units; M.bounds runs them all): lo / hi over stored vertices [k0, k1), the centre and
@@ -638,7 +694,7 @@ end
 -- nv * 3 floats each, ffi float arrays), col (stored order, nv uint32 RGBA little-endian; nil: the template's
 -- placeholder colours, tests only) and the bounds written in. Written as is (M._replace takes the list): the file is
 -- never one string here.
-function M.patchParts(t, pos, nrm, lo, hi, c, sr, mr, col)
+function M.patchParts(t, pos, nrm, lo, hi, c, sr, mr, col, uv)
   local val = {
     shapeRadius = sr, tubeRadius = sr, meshRadius = mr,
     shapeCenter = c, meshCenter = c,
@@ -651,6 +707,8 @@ function M.patchParts(t, pos, nrm, lo, hi, c, sr, mr, col)
     if p.len == 5 then
       local v = val[p.field]
       parts[#parts + 1] = be32(p.k > 0 and v[p.k] or v)
+    elseif p.field == 'tverts' then
+      parts[#parts + 1] = uv or t.defaultUV
     elseif p.field == 'colors' then
       parts[#parts + 1] = col and ffi.string(col, p.len) or t.bytes:sub(p.at + 1, p.at + p.len)
     else
@@ -664,9 +722,9 @@ function M.patchParts(t, pos, nrm, lo, hi, c, sr, mr, col)
 end
 
 -- The template's bytes with pos / nrm / col and the bounds written in, as one string (tests, tools).
-function M.patchTemplate(t, pos, nrm, col)
+function M.patchTemplate(t, pos, nrm, col, uv)
   local lo, hi, c, sr, mr = M.bounds(pos, t.nv)
-  local out = table.concat(M.patchParts(t, pos, nrm, lo, hi, c, sr, mr, col))
+  local out = table.concat(M.patchParts(t, pos, nrm, lo, hi, c, sr, mr, col, uv))
   assert(#out == #t.bytes, 'patched length')
   return out
 end
@@ -879,7 +937,7 @@ end
 
 local function recompute()
   local cur = R.cur
-  setPending((cur ~= nil and #cur.queue > 0)
+  setPending((cur ~= nil and (#cur.queue > 0 or cur.refresh ~= nil))
     or (fullyBuilt(cur) and R.shown and retiredDue()))
 end
 
@@ -1055,6 +1113,7 @@ function M.sweepPool()
   end
   local held, ldir = {}, dir:lower()
   for p in pairs(R.holders) do held[p:lower()] = true end
+  if R.atlas then held[R.atlas.path:lower()] = true end
   local n = 0
   for _, p in ipairs(found) do
     local lp = type(p) == 'string' and p:lower()
@@ -1091,6 +1150,53 @@ local function footprint()
   for _, n in pairs(R.onDisk) do s = s + n end
   for _, n in pairs(R.leftover) do s = s + n end
   return s
+end
+
+-- As for far-tile retextures, use a fresh name (the engine caches by path).
+-- Only the active map and its replacement can coexist. Both count against the
+-- same footprint and rolling write limits as the shapes.
+local function removeAtlas(path)
+  local n = R.onDisk[path]
+  R.onDisk[path] = nil
+  if not removeGone(path) then noteLeftover(path, n) end
+end
+
+local function setMap(m, path)
+  m:setField('baseColorMap', 0, path or '')
+  m:setField('vertColor', 0, path and '0' or '1')
+  assert(m:flush() ~= false, 'rim material flush failed')
+  assert(m:reload() ~= false, 'rim material reload failed')
+end
+
+local function switchAtlas(cur, edges)
+  local old = R.atlas
+  if not edges and not old then return true end
+  local m = objById(R.material)
+  if not m then return false end
+  local path
+  if edges then
+    if old and edges.S == old.edges.S and edges.N == old.edges.N and edges.W == old.edges.W
+        and edges.E == old.edges.E then return true end
+    local dds = M.edgeDDS(edges)
+    if footprint() + #dds > M.MAX_POOL_BYTES or windowBytes() + #dds > M.WRITE_CAP_BYTES then return false end
+    R.serial = (R.serial or 0) + 1
+    path = poolDir() .. 'rim_' .. cur.session .. '_' .. R.serial .. '.color.dds'
+    local ok, wrote = M._replace(path, dds)
+    if wrote > 0 then
+      R.writeLog[#R.writeLog + 1] = { t = now(), n = wrote }
+      R.written = R.written + wrote
+    end
+    if not ok then removeAtlas(path); return false end
+    R.onDisk[path] = #dds
+  end
+  if not pcall(setMap, m, path) then
+    pcall(setMap, m, old and old.path)
+    if path then removeAtlas(path) end
+    return false
+  end
+  R.atlas = path and { path = path, edges = edges } or nil
+  if old then removeAtlas(old.path) end
+  return true
 end
 
 local function readBytes(path)
@@ -1244,9 +1350,17 @@ M.onRewet = M.onInstall
 function M.onPhoto(base)
   local cur = R.cur
   if not cur then return end
-  -- Another revision during a visible swap: coalesce it until the swap commits.
-  -- Restarting now would delete the only complete rim in the two-slot pool.
-  if cur.previous and cur.edges ~= nil then
+  -- Textured sides already have the right UVs. Coalesce quick/final revisions
+  -- and change just the shared texture in a governed unit, keeping the mesh live.
+  if cur.done and cur.edges and R.atlas then
+    cur.refresh = base ~= cur.base and base or nil
+    recompute()
+    return
+  end
+  -- A final photo can arrive midway through building the quick photo's sides.
+  -- The UVs are identical. Pick it up in the texture unit instead of restarting.
+  -- Preserve the previous complete rim even for a palette fallback in progress.
+  if not cur.done and cur.edges ~= nil and (cur.edges or cur.previous) then
     cur.nextBase = base ~= cur.base and base or nil
     return
   end
@@ -1274,6 +1388,7 @@ function M.clear(withMaterial)
       if m then m:delete() end
     end
     R.material, R.materialOwned = nil, nil
+    if R.atlas then removeAtlas(R.atlas.path); R.atlas = nil end
     M.sweepPool()       -- (every unheld rim_* file: the pool's own, a .tmp, a crash's; each deletion checked)
     R.tpl, R.buf, R.poolDir = {}, {}, nil
   end
@@ -1350,17 +1465,20 @@ end
 -- other materials). Equal keys = byte-identical files (the block's position is the object's, not the file's). Exact
 -- (no hash): ~7 kB at N = 2048 plus up to 7 KiB for the photo edge and its slope.
 function M.sideKey(N, sq, maxH, hq, mat, palKey, edge)
-  local parts, ch = { string.format('f%d|%d|%.17g|%.17g|', M.FORMAT, N, sq, maxH), palKey or '-', '|' }, string.char
-  if edge and hq.inner then
-    for i = 0, N - 1 do
-      local h, inner = hq[i], hq.inner[i]
-      parts[#parts + 1] = ch(h % 256, floor(h / 256), mat[i], inner % 256, floor(inner / 256))
+  -- Write the same little-endian key in a single buffer instead of allocating
+  -- and joining up to 2048 small strings per side.
+  local stride = edge and hq.inner and 5 or 3
+  local bytes = ffi.new('uint8_t[?]', stride * N)
+  for i = 0, N - 1 do
+    local at, h = i * stride, hq[i]
+    bytes[at], bytes[at + 1], bytes[at + 2] = h % 256, floor(h / 256), mat[i]
+    if stride == 5 then
+      local inner = hq.inner[i]
+      bytes[at + 3], bytes[at + 4] = inner % 256, floor(inner / 256)
     end
-  else
-    for i = 0, N - 1 do parts[#parts + 1] = ch(hq[i] % 256, floor(hq[i] / 256), mat[i]) end
   end
-  parts[#parts + 1] = edge
-  return table.concat(parts)
+  return string.format('f%d|%d|%.17g|%.17g|', M.FORMAT, N, sq, maxH)
+    .. (palKey or '-') .. '|' .. ffi.string(bytes, stride * N) .. (edge or '')
 end
 
 -- The retired generation's object of side with content key, still alive, taken back for cur (no file written): moved
@@ -1464,7 +1582,8 @@ function M.buildSide(cur, side)
     local k0, k1 = range(nv, k, i)
     mr2 = M._radius2(b.pos, k0, k1, c, mr2)
   end
-  local okP, data = pcall(M.patchParts, t, b.pos, b.nrm, lo, hi, c, sr, radiusOf(mr2), b.col)
+  local uv = edge and M.edgeUV(t, side) or nil
+  local okP, data = pcall(M.patchParts, t, b.pos, b.nrm, lo, hi, c, sr, radiusOf(mr2), b.col, uv)
   if not okP then
     warn('patch', 'patch: ' .. tostring(data))
     return false, 'patch'
@@ -1606,7 +1725,20 @@ function M.step(gov)
     if not job then
       local side = cur.queue[1]
       job = { side = side, next = R.tpl[cur.N] == nil and 'tpl' or 'read', units = 0 }
-      job.co = coroutine.create(function() return M.buildSide(cur, side) end)
+      job.co = coroutine.create(function()
+        local ok, why = M.buildSide(cur, side)
+        if ok and #cur.queue == 1 and (cur.edges or R.atlas) and R.material then
+          yield('texture')
+          if cur.edges and cur.nextBase then
+            local read, newer = pcall(M.readPhoto, cur.nextBase, cur.terPath, cur.session, ctx.open)
+            if read and newer then cur.base, cur.edges, cur.nextBase = cur.nextBase, newer, nil end
+          end
+          -- All sides ready. A failed texture write falls back to their vertex
+          -- colours. Never show a new block with the previous block's texture.
+          if not switchAtlas(cur, cur.edges) and not switchAtlas(cur, nil) then return false, 'texture' end
+        end
+        return ok, why
+      end)
       cur.job = job
     end
     local side = job.side
@@ -1633,6 +1765,18 @@ function M.step(gov)
       if cur.nextBase then M.onPhoto(cur.nextBase) end
     end
     recompute()
+    return true
+  end
+  if fullyBuilt(cur) and cur.refresh then
+    local base = cur.refresh
+    local ran, ok, edges = M.runUnit(gov, M.KIND, function()
+      local lines = M.readPhoto(base, cur.terPath, cur.session, ctx.open)
+      if lines and switchAtlas(cur, lines) then return lines end
+    end)
+    if not ran then return false end
+    cur.refresh, cur.base = nil, base
+    if ok and edges then cur.edges = edges; recompute()
+    else M.onInstall(cur) end  -- missing marker or failed upload: rebuild with the normal fallback
     return true
   end
   if fullyBuilt(cur) and R.shown and retiredDue() then
