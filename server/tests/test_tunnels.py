@@ -847,6 +847,11 @@ class MeetingTubes(unittest.TestCase):
         self.assertTrue(self._roofed(self._mesh([a, b]), [(0.6, 3.4), (1.2, 3.0)]).all())
 
 
+class Flat:
+    """A frame whose roads are drawn by the test's own mapgeom.enu_xy."""
+    geodetic_to_enu = None
+
+
 class MouthsKeptOpen(unittest.TestCase):
     def test_a_mouth_whose_last_metres_are_a_cutting_stays_open(self):
         # (Tromso's Breivik mouth, seen in the game: the tunnel's last 3.3 m in the open, its road from there on: that
@@ -869,7 +874,7 @@ class MouthsKeptOpen(unittest.TestCase):
             with mock.patch.object(roads, "road_specs", return_value=[sp]), \
                     mock.patch.object(roads, "ground_parts", return_value=[road]), \
                     mock.patch.object(roads.mapgeom, "enu_xy", lambda feats, frame, ring: (ring[:, 0], ring[:, 1])):
-                got = roads.spare_carriageways(mask, [tube], [Feats()], None, 0.0, 0.0, 1.0, ends)
+                got = roads.spare_carriageways(mask, [tube], [Feats()], Flat(), 0.0, 0.0, 1.0, ends)
             self.assertEqual(bool((got == mask).all()), kept)
         self.assertEqual(roads._open_ends(types.SimpleNamespace(), [], None), [])
 
@@ -892,8 +897,8 @@ class MouthsKeptOpen(unittest.TestCase):
         with mock.patch.object(roads, "road_specs", return_value=[Spec(7.4, "paved", False, "residential")]), \
                 mock.patch.object(roads, "ground_parts", return_value=[street]), \
                 mock.patch.object(roads.mapgeom, "enu_xy", lambda feats, frame, ring: (ring[:, 0], ring[:, 1])):
-            got = roads.spare_carriageways(mask, [tube], [Feats()], None, 0.0, 0.0, 1.0, (), u)
-            old = roads.spare_carriageways(mask, [tube], [Feats()], None, 0.0, 0.0, 1.0)
+            got = roads.spare_carriageways(mask, [tube], [Feats()], Flat(), 0.0, 0.0, 1.0, (), u)
+            old = roads.spare_carriageways(mask, [tube], [Feats()], Flat(), 0.0, 0.0, 1.0)
         self.assertFalse(old[20, 15], "the test sees the wall")
         self.assertTrue(got[15:25, 15].all(), "open where the ground falls across the lanes")
         self.assertFalse(got[15:25, 9:15].any(), "closed under the street")
@@ -966,6 +971,87 @@ class RoadsAtTubes(unittest.TestCase):
                 q = u[j:j + 2, i:i + 2]
                 if q.max() > 2.5 and q.min() < 4.0:
                     self.assertTrue(mask[j, i], (i, j, q.tolist()))
+
+
+class StreetsByBoxes(unittest.TestCase):
+    """roads._street_runs and _hold_streets ask the kernels about what is near only: the same bytes as all of it asked."""
+
+    def _place(self, seed):
+        rng = np.random.default_rng(seed)
+        size = float(rng.choice([128.0, 512.0]))
+
+        def line(n, step):
+            a = np.cumsum(rng.normal(0.0, 0.3, n)) + rng.uniform(0.0, 2 * np.pi)
+            p = np.c_[np.cumsum(np.cos(a)), np.cumsum(np.sin(a))] * step
+            return p - p[n // 2] + rng.uniform(-size / 2, size / 2, 2)
+        parts = [line(int(rng.integers(2, 40)), 12.0) for _ in range(int(rng.integers(1, 9)))]
+        starts = np.cumsum([0] + [len(p) for p in parts]).astype(np.int64)
+        tubes = (np.concatenate([np.c_[p, rng.uniform(-9.0, -5.0, len(p))] for p in parts]), starts,
+                 rng.uniform(5.0, 12.0, len(parts)), rng.uniform(4.0, 7.0, len(parts)),
+                 rng.choice([0.0, 4.75], (len(parts), 2)))
+        return rng, size, line, tubes
+
+    def test_same_bytes(self):
+        import fast
+        held = found = 0
+        for seed in range(60):
+            rng, size, line, tubes = self._place(seed)
+            runs, widths = [], []
+            for _ in range(12):
+                xy, w = line(int(rng.integers(2, 30)), float(rng.choice([1.0, 9.0, 40.0]))), float(rng.uniform(2.0, 9.0))
+                want = fast._ef.street_runs_over_tubes(np.ascontiguousarray(xy), w, roads.STREET_OVER_STEP_M, *tubes)
+                got = roads._street_runs(xy, w, tubes)
+                self.assertEqual([r.tobytes() for r in got], [r.tobytes() for r in want], seed)
+                runs += want
+                widths += [w] * len(want)
+            found += len(runs)
+            if not runs:
+                continue
+            xy = np.concatenate(runs)
+            streets = (np.c_[xy, rng.uniform(-1.0, 1.0, len(xy))], np.cumsum([0] + [len(r) for r in runs]).astype(np.int64),
+                       np.asarray(widths), *tubes)
+            at = np.arange(-size / 2, size / 2, 2.0)
+            e, n = (v.ravel() + rng.normal(0.0, 1e-9, v.size) for v in np.meshgrid(at, at))
+            z = rng.uniform(-9.0, 1.0, len(e))
+            opened = [(line(5, 20.0), 4.0) for _ in range(int(rng.integers(0, 3)))]
+            want, got = z.copy(), z.copy()
+            fast._ef.hold_streets_over_tubes(want, e, n, *streets, *roads._joined([p[0] for p in opened], 2),
+                                             np.array([p[1] for p in opened], np.float64))
+            roads._hold_streets(got, e, n, streets, opened)
+            self.assertEqual(got.tobytes(), want.tobytes(), seed)
+            held += int((want != z).sum())
+        self.assertGreater(found, 100)
+        self.assertGreater(held, 1000)
+
+    def test_holes_filled_by_the_roads_near_them(self):
+        every, filled, left = roads._ground_roads, 0, 0
+        for seed in range(40):
+            rng, size, line, _tubes = self._place(seed)
+            rings = [line(int(rng.integers(2, 12)), float(rng.choice([4.0, 30.0]))) for _ in range(25)]
+            specs = [Spec(float(rng.uniform(3.0, 14.0)), "paved", False, "primary") for _ in rings]
+
+            class Feats:
+                ids = [f"r{i}" for i in range(len(rings))]
+
+                def __len__(self):
+                    return len(rings)
+            at = line(2, 1.0)[0] * 0.5
+            iy, ix = (int(v + size / 2) for v in (at[1], at[0]))
+            mask = np.zeros((int(size), int(size)), bool)
+            mask[max(iy - 9, 0):iy + 9, max(ix - 12, 0):ix + 12] = True
+            tube = ("t.0#0", Spec(10.0, "paved", False, "primary"), line(3, 9.0), np.zeros(3), 0.0)
+            with mock.patch.object(roads, "road_specs", return_value=specs), \
+                    mock.patch.object(roads, "ground_parts", lambda feats, i: [rings[i]]), \
+                    mock.patch.object(roads.mapgeom, "enu_xy", lambda feats, frame, ring: (ring[:, 0], ring[:, 1])):
+                got = roads.spare_carriageways(mask, [tube], [Feats()], Flat(), 0.0, 0.0, 1.0)
+                with mock.patch.object(roads, "_ground_roads", lambda p, c, f, ends, box: every(p, c, f, ends)):
+                    want = roads.spare_carriageways(mask, [tube], [Feats()], Flat(), 0.0, 0.0, 1.0)
+                holes = (at[0] - 12, at[1] - 9, at[0] + 12, at[1] + 9)
+                left += 25 - len(every([tube], [Feats()], Flat(), (), holes))
+            self.assertEqual(got.tobytes(), want.tobytes(), seed)
+            filled += int((want != mask).sum())
+        self.assertGreater(filled, 100)
+        self.assertGreater(left, 100)
 
 
 class SectionFloors(unittest.TestCase):

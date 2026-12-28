@@ -14015,11 +14015,8 @@ def _block_arch_raise(tunnels, cell_fn, frame, la, lo, z, box):
             out = arch_raise(parts, tunnels.heights, e, n, out, getattr(tunnels, "mouths", None),
                              _subsea_of(tunnels) if MOUTH_HANDOVER else None, open_roads)
         if streets is not None:
-            import fast
             out = np.array(out, np.float64)
-            fast._ef.hold_streets_over_tubes(out, np.ascontiguousarray(e, np.float64), np.ascontiguousarray(n, np.float64),
-                                             *streets, *_joined([p[0] for p in open_roads], 2),
-                                             np.array([p[1] for p in open_roads], np.float64))
+            _hold_streets(out, e, n, streets, open_roads)
         return out.reshape(np.shape(z))
     except Exception as ex:         # no raise rather than no block (a network error quietly; a bug where it shows)
         (log.debug if isinstance(ex, OSError) else log.warning)("arch raise: %s: %s", type(ex).__name__, ex)
@@ -14030,6 +14027,84 @@ def _block_arch_raise(tunnels, cell_fn, frame, la, lo, z, box):
 
 STREET_OVER_STEP_M = 2.0    # m between the heights read along a street over a tunnel (_streets_over)
 STREET_OVER_EDGE_M = 0.5    # m past its carriageway and sidewalks its ground is held up
+STREET_OVER_PAST_M = 3.0    # m of street kept past a tube's side (earthfast tunnelstreet.rs PAST_M)
+HOLD_TILE_M = 32.0          # m: the squares _hold_streets sorts the ground's points into
+BOX_SLACK_M = 0.01          # m a box is widened by before what lies outside it is left out: far over the rounding
+
+def _hold_streets(z, e, n, streets, open_roads):
+    """earthfast.hold_streets_over_tubes on the ground heights z (in place) at the points (e, n), each point asked with the
+    streets whose box it can lie in alone, by squares of HOLD_TILE_M: a street further from a point than half its width
+    changes nothing there, and a block's 262,000 points were measured against every street over its tunnels."""
+    import fast
+    line, starts, half, *tubes = streets
+    e, n = np.ascontiguousarray(e, np.float64), np.ascontiguousarray(n, np.float64)
+    if not len(e):
+        return
+    e0, n0 = float(e.min()), float(n.min())
+    nx, ny = (int((float(v.max()) - v0) // HOLD_TILE_M) + 1 for v, v0 in ((e, e0), (n, n0)))
+    at = {}                     # square -> its streets, in their order
+    for i in range(len(half)):
+        p = line[starts[i]:starts[i + 1], :2]
+        if len(p) < 2:
+            continue
+        r = float(half[i]) + BOX_SLACK_M
+        a, b = np.minimum(p[:-1], p[1:]) - r - (e0, n0), np.maximum(p[:-1], p[1:]) + r - (e0, n0)
+        a, b = np.floor(a / HOLD_TILE_M).astype(np.int64), np.floor(b / HOLD_TILE_M).astype(np.int64)
+        a, b = np.maximum(a, 0), np.minimum(b, (nx - 1, ny - 1))
+        for sq in sorted({iy * nx + ix for (x0, y0), (x1, y1) in zip(a.tolist(), b.tolist())
+                          for iy in range(y0, y1 + 1) for ix in range(x0, x1 + 1)}):
+            at.setdefault(sq, []).append(i)
+    if not at:
+        return
+    square = ((n - n0) // HOLD_TILE_M).astype(np.int64) * nx + ((e - e0) // HOLD_TILE_M).astype(np.int64)
+    some = np.zeros(nx * ny, bool)
+    some[list(at)] = True
+    k = np.flatnonzero(some[square])
+    k = k[np.argsort(square[k], kind="stable")]
+    sq, first = np.unique(square[k], return_index=True)
+    opened = *_joined([p[0] for p in open_roads], 2), np.array([p[1] for p in open_roads], np.float64)
+    for s, ks in zip(sq.tolist(), np.split(k, first[1:])):
+        own = [line[starts[i]:starts[i + 1]] for i in at[s]]
+        zk = z[ks]
+        fast._ef.hold_streets_over_tubes(zk, e[ks], n[ks], np.concatenate(own),
+                                         np.cumsum([0] + [len(p) for p in own]).astype(np.int64), half[at[s]], *tubes, *opened)
+        z[ks] = zk
+
+
+def _street_runs(xy, w, tubes):
+    """earthfast.street_runs_over_tubes of the street xy (n, 2), half its width w, at STREET_OVER_STEP_M: asked for the
+    stretches of the street whose boxes come near a tube's alone, with the tubes' segments near the street. (Its points
+    between them are near no tube: a run ends there either way.)"""
+    import fast
+    pts, starts, half, roof, mouth = tubes
+    xy = np.ascontiguousarray(xy, np.float64)
+    if len(xy) < 2:
+        return []
+    seg = np.ones(len(pts), bool)
+    seg[starts[1:] - 1] = False         # (a part's last point starts no segment)
+    seg = np.flatnonzero(seg)
+    of = np.searchsorted(starts, seg, side="right") - 1
+    a, b = pts[seg, :2], pts[seg + 1, :2]
+    r = (half[of] + w + STREET_OVER_PAST_M + BOX_SLACK_M)[:, None]
+    lo, hi = np.minimum(a, b) - r, np.maximum(a, b) + r
+    near = np.flatnonzero((lo <= xy.max(axis=0)).all(axis=1) & (hi >= xy.min(axis=0)).all(axis=1))
+    if not len(near):
+        return []
+    c, d = np.minimum(xy[:-1], xy[1:])[:, None], np.maximum(xy[:-1], xy[1:])[:, None]
+    hit = ((lo[near] <= d) & (hi[near] >= c)).all(axis=2)
+    on = np.flatnonzero(hit.any(axis=1))
+    if not len(on):
+        return []
+    near = near[hit.any(axis=0)]
+    seg, of = seg[near], of[near]
+    some = (pts[np.c_[seg, seg + 1].ravel()], np.arange(0, 2 * len(seg) + 1, 2, dtype=np.int64),
+            half[of], roof[of], mouth[of])
+    out = []
+    for g in np.split(on, np.flatnonzero(np.diff(on) > 1) + 1):
+        out += fast._ef.street_runs_over_tubes(np.ascontiguousarray(xy[g[0]:g[-1] + 2]), float(w), STREET_OVER_STEP_M, *some)
+    return out
+
+
 ROADS_KEPT = 16             # boxes whose roads a tunnel view keeps (_roads_at_tubes)
 
 
@@ -14095,7 +14170,7 @@ def _streets_over(tunnels, parts, cells, frame, into):
     for _fid, spec, xy in _roads_near(tunnels, parts, cells, frame, into=into):
         # (a sidewalk or not: the blocks do not know the tiles' measured widths and town streets)
         w = spec.width / 2 + (0.0 if limited_access(spec) else SIDEWALK["w"]) + STREET_OVER_EDGE_M
-        got = fast._ef.street_runs_over_tubes(np.ascontiguousarray(xy, f64), float(w), STREET_OVER_STEP_M, *tubes)
+        got = _street_runs(xy, w, tubes)
         runs += got
         widths += [w] * len(got)
     if not runs:
@@ -14263,9 +14338,10 @@ def _roads_near(tunnels, parts, cells, frame, box=None, approaches=False, into=N
     return out
 
 
-def _ground_roads(parts, cells, frame, open_ends=()):
+def _ground_roads(parts, cells, frame, open_ends=(), box=None):
     """[(fid, spec, xy)] of the ground roads in these cells that are not the tunnel parts' own: another feature, not an
-    approach joined at a mouth or at one of open_ends (_open_ends)."""
+    approach joined at a mouth or at one of open_ends (_open_ends). box: those alone whose carriageway comes within
+    HOLE_ROAD_MARGIN of it (by their own boxes: in one native call for a cell, not each road's line made first)."""
     own = {str(p[0]).split("#")[0] for p in parts}
     ends = np.array([np.asarray(p[2], np.float64)[k, :2] for p in parts for k in (0, -1) if len(p[2])] +
                     list(open_ends), np.float64)
@@ -14273,20 +14349,20 @@ def _ground_roads(parts, cells, frame, open_ends=()):
     for feats in cells:
         if feats is None or len(feats) == 0:
             continue
-        rs = road_specs(feats)
-        for i, sp in enumerate(rs):
-            fid = str(feats.ids[i])
-            if sp is None or sp.kind not in BUILT or fid in own:
-                continue
-            for ring in ground_parts(feats, i):
-                e, n = mapgeom.enu_xy(feats, frame, ring)
-                xy = np.c_[e, n]
-                if len(xy) < 2:
-                    continue
-                if len(ends) and min(float(np.min(dnp.hypot(*(ends - xy[0]).T))),
-                                     float(np.min(dnp.hypot(*(ends - xy[-1]).T)))) < HOLE_JOIN_M:
-                    continue            # (its approach: the mouth is cut into it)
-                others.append((fid, sp, xy))
+        rows = [(str(feats.ids[i]), sp, ring) for i, sp in enumerate(road_specs(feats))
+                if sp is not None and sp.kind in BUILT and str(feats.ids[i]) not in own
+                for ring in ground_parts(feats, i) if len(ring) >= 2]
+        if box is not None and rows:
+            e0, e1, n0, n1 = mapgeom.enu_bounds(feats, frame, [ring for _fid, _sp, ring in rows]).T
+            r = np.array([sp.width / 2 for _fid, sp, _ring in rows], np.float64) + HOLE_ROAD_MARGIN + BOX_SLACK_M
+            far = (e1 < box[0] - r) | (n1 < box[1] - r) | (e0 > box[2] + r) | (n0 > box[3] + r)
+            rows = [rows[k] for k in np.flatnonzero(~far).tolist()]
+        for fid, sp, ring in rows:
+            xy = np.c_[mapgeom.enu_xy(feats, frame, ring)]
+            if len(ends) and min(float(np.min(dnp.hypot(*(ends - xy[0]).T))),
+                                 float(np.min(dnp.hypot(*(ends - xy[-1]).T)))) < HOLE_JOIN_M:
+                continue                # (its approach: the mouth is cut into it)
+            others.append((fid, sp, xy))
     return others
 
 
@@ -14297,12 +14373,16 @@ def spare_carriageways(mask, parts, cells, frame, cx, cy, square, open_ends=(), 
     Not a square whose ground (u, the block's heights) stands up across the tunnel's own lanes: the drop from a street
     over the tunnel to its floor was a wall in the opening (Tromsø's Hansjordnes mouth, a street 4 m behind it)."""
     import fast
-    others = [(fid, sp.width / 2, xy) for fid, sp, xy in _ground_roads(parts, cells, frame, open_ends)]
+    n = mask.shape[0]
+    x0, y0 = cx - n * square / 2, cy - n * square / 2
+    iy, ix = np.nonzero(mask)
+    if not len(iy):
+        return mask
+    holes = (x0 + ix.min() * square, y0 + iy.min() * square, x0 + ix.max() * square, y0 + iy.max() * square)
+    others = [(fid, sp.width / 2, xy) for fid, sp, xy in _ground_roads(parts, cells, frame, open_ends, holes)]
     if not others:
         return mask
     oth = fast.Others(others)
-    n = mask.shape[0]
-    x0, y0 = cx - n * square / 2, cy - n * square / 2
     out = mask.copy()
     for iy, ix in zip(*np.nonzero(mask)):
         if not oth.clear((x0 + ix * square, y0 + iy * square), None, HOLE_ROAD_MARGIN):
