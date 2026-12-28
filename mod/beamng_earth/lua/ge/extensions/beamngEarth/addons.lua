@@ -115,14 +115,15 @@ function M.requestDetail(id, refresh)
 end
 
 -- Install or update add-on id (agreed: the player has just agreed to its notice; offer: the card's `offer` when he
--- pressed, the file he saw: the server installs no other). True, or false and why.
+-- pressed, the file he saw: the server installs no other; nil: an add-on's call from before there was one, the release
+-- the server finds). True, or false and why.
 function M.install(id, agreed, offer)
   local a = entry(id)
   if not a then return false, 'not in the list' end
   if a.kind ~= 'beamng-mod' and a.kind ~= 'companion' then return false, 'this add-on is not installed from here' end
   if M.inMp() then return false, 'not while a BeamMP server is joined: leave it first' end
   if not net.isConnected() then return false, 'the BeamNG.Earth app is not connected' end
-  if type(offer) ~= 'string' or offer == '' then return false, M.OFFER_CHANGED end
+  if offer ~= nil and (type(offer) ~= 'string' or offer == '') then return false, M.OFFER_CHANGED end
   if not M.consented(id) then
     if agreed ~= true then return false, 'needs your agreement first' end
     loadConsent()[id] = a.author

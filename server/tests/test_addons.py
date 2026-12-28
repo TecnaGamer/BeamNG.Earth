@@ -364,7 +364,7 @@ class StageTest(Base):
             a = self.make({r"/releases\?": [(200, {"etag": '"r1"'}, releases_json(before), 0),
                                             (200, {"etag": '"r2"'}, releases_json(now), 0)]})
             seen = a.cards()[0]
-            for offer in (seen["offer"], None, "", 5, seen["offer"][:-1]):
+            for offer in (seen["offer"], "", 5, False, seen["offer"][:-1]):
                 with self.assertRaisesRegex(addons.OfferError, "changed"):
                     self.stage(a, body=body, offer=offer)
             self.assertEqual(self.net.sessions, [], "nothing downloaded")
@@ -372,6 +372,15 @@ class StageTest(Base):
             self.assertEqual((c["offer"], c["assetName"]), (sha, "some-mod.zip"))
             m = self.stage(a, body=body, offer=c["offer"])
             os.remove(self.mods(m["tmp"]))
+
+    def test_a_call_without_an_offer_installs_the_release_found(self):
+        """An add-on that calls the install without the offer (made before it was part of the call) still works; the
+        notice is needed all the same."""
+        a = self.make()
+        with self.assertRaisesRegex(addons.AddonError, "notice"):
+            self.stage(a, consent=False, offer=None)
+        m = self.stage(a, offer=None)
+        self.assertEqual((m["file"], m["tag"]), ("some-mod.zip", "build-2"))
 
     def test_not_a_mod_zip(self):
         bad = mod_zip({"Some Mod/lua/x.lua": b"x"})

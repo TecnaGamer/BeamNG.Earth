@@ -83,8 +83,13 @@ T.check(#s.addons == 2 and s.addons[1].consented == false and s.loaded, 'the car
 ------------------------------------------------------------------------------------------
 -- consent and install
 
-local ok, why = A.install('truck')
-T.check(not ok and why == A.OFFER_CHANGED, 'no install without the offer the page showed')
+local ok, why
+for _, wrong in ipairs({ '', 5, false }) do
+  ok, why = A.install('truck', true, wrong)
+  T.check(not ok and why == A.OFFER_CHANGED, 'no install with an offer that is none')
+end
+ok, why = A.install('truck')
+T.check(not ok and why:match('agreement'), 'no offer named: the notice is asked for all the same')
 ok, why = A.install('truck', false, 'aa11')
 T.check(not ok and why:match('agreement'), 'no install before the notice is agreed to')
 mp = true
@@ -94,6 +99,9 @@ mp = false
 ok = A.install('gps', true, 'bb22')
 local g = last('addon_install')
 T.check(ok and g and g.id == 'gps', 'a companion: the server installs it (no hand-over)')
+ok = A.install('gps', true)
+g = last('addon_install')
+T.check(ok and g and g.id == 'gps' and g.consent == true and g.offer == nil, 'an add-on that names no offer: asked without one')
 ok = A.install('truck', true, 'aa11')
 local m = last('addon_install')
 T.check(ok and m and m.id == 'truck' and m.consent == true and m.mp == false and m.offer == 'aa11', 'agreed: asked with consent')

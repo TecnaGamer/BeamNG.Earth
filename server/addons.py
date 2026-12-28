@@ -735,8 +735,9 @@ class Addons:
     def _approved(best, offer):
         """The file about to be downloaded is the one the page showed when the player pressed Install: its card's
         "offer", the file's SHA-256 (the download is checked against it too, _fetch). A release published since then,
-        or a file replaced under the same version, is not installed: the page shows the new one first (PR #1484)."""
-        if not isinstance(offer, str) or offer != best["asset"]["sha256"]:
+        or a file replaced under the same version, is not installed: the page shows the new one first (PR #1484).
+        None: a caller that names no offer (add-ons made before the offer was part of the call), the release found now."""
+        if offer is not None and offer != best["asset"]["sha256"]:
             raise OfferError()
 
     def stage(self, aid, consent=False, mp=False, progress=None, offer=None):
