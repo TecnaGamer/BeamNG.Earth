@@ -1347,17 +1347,29 @@ end
 -- (a car park or a path under a viaduct is not in the AI graph, so the graph alone cannot tell them from the bridge).
 -- The deck: the lowest road of the AI graph over the spot (navgraph.lowestRoadZ), met by a ray from DECK_RAY_M over that
 -- road's own height, never from high above, DECK_OVER_M over the ground. Given up after FLOOR_WAIT_S, once our own car
--- has moved DECK_MOVED_M from where it was set down (sinking does not count), or for a tunnel's floor (floorZ).
+-- has moved DECK_MOVED_M from where it was set down (DECK_WET_MOVED_M while it is under water: it rolls as it sinks,
+-- and the graded block took 43 s at the causeway), or for a tunnel's floor (floorZ). The lift is to the spot asked for.
 -- Only a player's teleport (teleportTo): not a level start, a test tool or the far cars' switch.
 M.DECK_RAY_M, M.DECK_OVER_M, M.DECK_WATER_M, M.DECK_MOVED_M, M.DECK_EVERY_S = 2, 1, 0.5, 2, 0.25
+M.DECK_WET_MOVED_M = 15
 function M.deckCheck()
   local dw = st.deckWait
   local x, y = st.placeX or 0, st.placeY or 0
   local veh = M._deckCtx.getVeh()       -- (BeamMP: our own car, or none)
   local p = veh and veh:getPosition()
-  if p and not dw.x then dw.x, dw.y = p.x, p.y end      -- (its reference point need not be the spot itself)
-  if st.floorZ or st.clock > dw.till or (not veh and getPlayerVehicle(0))
-      or (p and ((p.x - dw.x) ^ 2 + (p.y - dw.y) ^ 2 > M.DECK_MOVED_M ^ 2 or math.abs(p.x - x) + math.abs(p.y - y) > 15)) then
+  local gone = false
+  if p then
+    if not dw.x then                    -- (its reference point need not be the spot itself; far off: set down elsewhere)
+      dw.x, dw.y = p.x, p.y
+      gone = math.abs(p.x - x) + math.abs(p.y - y) > 15
+    end
+    local d2 = (p.x - dw.x) ^ 2 + (p.y - dw.y) ^ 2
+    if d2 > M.DECK_MOVED_M ^ 2 then
+      local top = d2 <= M.DECK_WET_MOVED_M ^ 2 and sea.surfaceZ(st.anchorId, p.x, p.y)
+      gone = not top or p.z >= top
+    end
+  end
+  if st.floorZ or st.clock > dw.till or (not veh and getPlayerVehicle(0)) or gone then
     st.deckWait = nil
     return
   end

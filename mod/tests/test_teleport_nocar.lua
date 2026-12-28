@@ -482,6 +482,20 @@ do
   frames(20)
   T.check(near(veh.pos.z, 0.5) and st.deckWait == nil, 'driven off meanwhile: left alone')
 
+  -- rolled while sinking (the graded block came after 43 s): still up onto the deck, over the spot asked for
+  for _, c in ipairs({ { 10, -3.4, true }, { 16, -3.4, false }, { 3, 0.5, false } }) do
+    g = go({ 1.6 })
+    local x0, y0 = veh.pos.x, veh.pos.y
+    frames(2)
+    ground, veh.pos.x, veh.pos.z = -4.4, x0 + c[1], c[2]
+    frames(10)
+    T.check((st.deckWait ~= nil) == c[3], string.format('moved %d m at z %.1f: waiting %s', c[1], c[2], tostring(c[3])))
+    graph, deckZ, tilesIn = g, 1.6, true
+    frames(20)
+    T.check(near(veh.pos.z, c[3] and 2.6 or c[2]) and near(veh.pos.x, x0 + (c[3] and 0 or c[1])) and near(veh.pos.y, y0),
+      string.format('moved %d m at z %.1f: then at %.1f, %.1f m from the spot', c[1], c[2], veh.pos.z, veh.pos.x - x0))
+  end
+
   graph = go({ 1.6 }, 0, function() core._teleportTo(lat, -90.122465, nil, 'start') end)
   ground, deckZ, tilesIn = -4.4, 1.6, true
   frames(20)
