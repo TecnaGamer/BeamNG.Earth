@@ -202,15 +202,23 @@ fn pack_size(path: &Path) -> Option<u64> {
     }
 }
 
-/// path deleted (a link itself, never what it points at: remove_file does not follow); false for one gone already,
-/// other errors noted.
-fn remove(path: &Path, notes: &mut Vec<String>) -> bool {
+#[derive(PartialEq)]
+enum Removed {
+    Yes,
+    /// Gone already.
+    Gone,
+    /// Still there (Windows: a file the game or a virus scanner holds), the error noted.
+    Failed,
+}
+
+/// path deleted (a link itself, never what it points at: remove_file does not follow).
+fn remove(path: &Path, notes: &mut Vec<String>) -> Removed {
     match fs::remove_file(path) {
-        Ok(()) => true,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+        Ok(()) => Removed::Yes,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Removed::Gone,
         Err(e) => {
             notes.push(format!("terrain pack {}: {e}", path.display()));
-            false
+            Removed::Failed
         }
     }
 }
@@ -236,7 +244,9 @@ struct Outcome {
     notes: Vec<String>,
 }
 
-/// Every recorded pack of a session not in `live` deleted, its line dropped; lines of packs gone dropped too.
+/// Every recorded pack of a session not in `live` deleted, its line dropped; lines of packs gone dropped too. A pack
+/// that could not be deleted keeps its line, so the next start tries it again (PR 1394: the line went with the first
+/// failed try, and nothing knew the pack any more).
 fn prune(ledger: &Path, pdir: &Path, live: &BTreeSet<String>) -> Result<Outcome, String> {
     let entries = read_entries(ledger);
     let mut keep = Vec::with_capacity(entries.len());
@@ -247,9 +257,13 @@ fn prune(ledger: &Path, pdir: &Path, live: &BTreeSet<String>) -> Result<Outcome,
         if live.contains(&e.sid) {
             keep.push(e.clone());
         } else if let Some(size) = size {
-            if remove(&path, &mut o.notes) {
-                o.n += 1;
-                o.freed += size;
+            match remove(&path, &mut o.notes) {
+                Removed::Yes => {
+                    o.n += 1;
+                    o.freed += size;
+                }
+                Removed::Gone => {}
+                Removed::Failed => keep.push(e.clone()),
             }
         }
     }
@@ -279,7 +293,7 @@ fn cap(ledger: &Path, pdir: &Path, max_bytes: i64, protect: &BTreeSet<String>) -
         if protect.contains(&key) {
             continue;
         }
-        if remove(&pack_path(pdir, &key), &mut o.notes) {
+        if remove(&pack_path(pdir, &key), &mut o.notes) == Removed::Yes {
             total -= size as i128;
             o.n += 1;
             o.freed += size;
@@ -461,7 +475,7 @@ fn wipe_v2(pdir: &Path, keep: &BTreeSet<String>, mark: &Path) -> Result<Wipe, St
             continue;
         }
         let size = pack_size(&path).unwrap_or(0);
-        if remove(&path, &mut o.notes) {
+        if remove(&path, &mut o.notes) == Removed::Yes {
             o.n += 1;
             o.freed += size;
         }
@@ -783,6 +797,34 @@ mod tests {
     }
 
     /// Guard: a link at a pack's name is never followed (no size through it, not deleted, nor what it points at).
+    /// A pack that cannot be deleted now (here: its folder is read-only) keeps its ledger line, and goes at a later
+    /// prune.
+    #[cfg(unix)]
+    #[test]
+    fn prune_retries_a_locked_pack() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = Tmp::new("locked");
+        let (led, pdir) = (t.ledger(), t.pdir());
+        record(&led, A, "gone", 1);
+        record(&led, B, "gone", 2);
+        let a = write(&pack_path(&pdir, A), &[b'x'; 10]);
+        let mode = |m: u32| fs::set_permissions(&pdir, fs::Permissions::from_mode(m)).unwrap();
+        mode(0o555);
+        if fs::write(pdir.join("probe"), b"").is_ok() {
+            mode(0o755);
+            return; // (root: nothing is locked)
+        }
+        for _ in 0..2 {
+            let o = prune(&led, &pdir, &set(&[])).unwrap();
+            assert_eq!((o.n, o.freed, o.notes.len()), (0, 0, 1));
+            assert_eq!(key_list(&led), [A], "the locked pack's line stays, the line of the pack gone goes");
+        }
+        mode(0o755);
+        let o = prune(&led, &pdir, &set(&[])).unwrap();
+        assert_eq!((o.n, o.freed, a.exists()), (1, 10, false));
+        assert!(key_list(&led).is_empty());
+    }
+
     #[cfg(unix)]
     #[test]
     fn prune_and_cap_never_follow_links() {
