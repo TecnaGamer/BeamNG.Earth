@@ -1430,6 +1430,9 @@ class _SentLog(deque):
         super().append(key)
 
 
+_MODELS_LOCK = threading.Lock()         # Server.models_prefetch: the place wanted next, whether its thread runs
+
+
 class Server:
     FAR_LEASE_ABI = farowner.FAR_LEASE_ABI      # (native restore / renewal check it: the far lease interface)
     host = None                 # the game connection's protocol.HostServer (BNGE_HOST=on, main_async), else None
@@ -4141,7 +4144,9 @@ class Server:
             if _custom and self.out_dir and self.vfs_dir:
                 _baked_entries, _baked_radii, _boxes = buildingsmod.custom_models(
                     anchor.frame, _custom, elev, self.out_dir, self.vfs_dir, road_ends=_bridge_ends,
-                    items=items, origin=(x0, y0))
+                    items=items, origin=(x0, y0),
+                    roads=buildingsmod.model_roads(anchor.frame, self.mapdata, elev, urban, self.road_widths,
+                                                   self.left_hand(anchor)))
                 custom_entries = _baked_entries
             bld, _ = buildingsmod.road_tile(anchor.frame, tx, ty, self.mapdata, elev, None, None,
                                             items, entries=_baked_entries, radii=_baked_radii)
@@ -4817,6 +4822,47 @@ class Server:
             return
         if n:
             log.info("decisions: %d blocks round %.4f, %.4f on hand in %.2f s", n, lat, lon, time.perf_counter() - t0)
+
+    def models_prefetch(self, lat, lon):
+        """The 3dmr.eu models' positions for a new place's region (threedmr.prefetch_near) asked for in a thread of their own
+        while its first block is planned: the first road tiles wait on nothing but the rest of it. (Not in ui_pool:
+        two threads, and a server that hangs would hold one.) One at a time: the newest place waits for the running one,
+        which leaves its remaining models, and replaces any waiting before it."""
+        if not self.buildings or getattr(self.net, "offline_flag", False):
+            return                  # (--offline: threedmr asks past netfetch, so it is stopped here)
+        with _MODELS_LOCK:
+            self._models_want = (lat, lon)
+            if self.__dict__.get("_models_busy"):
+                return
+            self._models_busy = True
+        try:
+            threading.Thread(target=self._models_ahead, name="3dmr-place", daemon=True).start()
+        except RuntimeError as ex:          # (no thread to be had: only the head start is lost)
+            self._models_busy = False
+            log.info("3dmr: ahead: %s", ex)
+
+    def _models_ahead(self):
+        """models_prefetch's thread: the place wanted last, until none is."""
+        cache_dir = os.path.dirname(self.out_dir)       # (the road tiles' own: blockworker, models_dir)
+        while True:
+            with _MODELS_LOCK:
+                at, self._models_want = self._models_want, None
+                if at is None:
+                    self._models_busy = False
+                    return
+            t0 = time.perf_counter()
+            try:
+                import threedmr             # (here: not on the event loop)
+
+                def wanted(at=at):
+                    want = self._models_want
+                    return want is None or threedmr.same_region(want, at)
+                n = threedmr.prefetch_near(*at, cache_dir, wanted=wanted) if threedmr.enabled() else 0
+            except Exception as ex:
+                log.info("3dmr: ahead: %s: %s", type(ex).__name__, ex)
+                continue
+            if n and wanted():
+                log.info("3dmr: %d models round %.2f, %.2f on hand in %.2f s", n, *at, time.perf_counter() - t0)
 
     def bake_sync(self, anchor, x, y):
         """The data repo's baked packs near the player (bakepack.sync: road plans and cell facts made offline) fetched
@@ -12331,6 +12377,7 @@ class Connection:
         asyncio.get_running_loop().run_in_executor(self.s.ui_pool, self.s.warm_place, anchor, cx, cy)
         if teleport:        # (and the shared decision archives' blocks there: the planning reads them from the disk)
             asyncio.get_running_loop().run_in_executor(self.s.ui_pool, self.s.decisions_prefetch, lat, lon)
+            self.s.models_prefetch(lat, lon)
         self.status(f"Building terrain at {lat:.5f}, {lon:.5f}...")
         t0 = time.perf_counter()
         # a teleport's first block without its road plans, the graded one sent when built (make_provisional)
