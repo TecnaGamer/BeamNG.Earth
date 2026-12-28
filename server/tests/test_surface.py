@@ -47,6 +47,9 @@ class ClassifyTest(unittest.TestCase):
                               js.dumps({"name": "Lavender meadow"}), js.dumps({"crop": "lavender"}),
                               js.dumps({"crop": "lavandin;olives"})])}})()
         self.assertEqual(sf._lavender(feats).tolist(), [True, False, False, False, True])
+        odd = type("F", (), {"attrs": {"class": np.array(["farmland"] * 5), "tags": np.array(
+            ['["lavender"]', '"lavender"', "lavender", None, js.dumps({"produce": "lavender"})], object)}})()
+        self.assertEqual(sf._lavender(odd).tolist(), [False, False, False, False, True], "tags that are no dict")
         self.assertEqual(sf.MATERIALS[sf.LAVENDER], ("bngEarthGroundLavender", "DIRT"))
         self.assertIn((sf.LAVENDER, sf.CROP), sf.LOOKALIKE)
 
@@ -324,8 +327,7 @@ class NewZealandBushTest(unittest.TestCase):
         self.assertEqual(sorted(np.unique(idx).tolist()), [sf.GRASS, sf.BUSH])
         with tempfile.TemporaryDirectory() as d:
             names = sf.write_masks(idx, d, "hm_1_0_0")
-            self.assertEqual(names, sf.mask_names("hm_1_0_0"))
-            self.assertEqual(len(names), len(sf.MATERIALS))
+            self.assertEqual(names, sf.mask_names("hm_1_0_0")[:sf.BUSH + 1], "none past the last layer used")
             bush = np.array(Image.open(os.path.join(d, names[sf.BUSH])))
             self.assertTrue(((bush == 255) == (idx == sf.BUSH)).all())
             _, used = sf.write_ter(d, "t.ter", np.zeros((n, n), np.uint16), idx)
@@ -501,6 +503,51 @@ class ElsewhereParityTest(unittest.TestCase):
                 want = self.dev.paint_natural(idx.copy(), lat, lon, [f])
             np.testing.assert_array_equal(got, want, err_msg=str((lat0, lon0)))
             self.assertTrue((want == sf.SNOW).any() and (want[:, 85:] == sf.FOREST).all(), (lat0, lon0))
+
+
+class LateLayersTest(unittest.TestCase):
+    """The layers after the first 20 (BUSH, WET, LAVENDER) in a block's masks, .ter and terrain message: every index the
+    .ter lists has its mask (a wetland or lavender block without bush had 20 masks and an IndexError in
+    terrain_message: its ground never came)."""
+
+    def send(self, idx, n_masks):
+        n = idx.shape[0]
+        with tempfile.TemporaryDirectory() as d:
+            layers = sf.write_masks(idx, d, "hm_1_0_0", south_first=True)
+            self.assertEqual(layers, sf.mask_names("hm_1_0_0")[:n_masks])
+            self.assertEqual(sorted(os.listdir(d)), sorted(layers))
+            _, used = sf.write_ter(d, "t.ter", np.zeros((n, n), np.uint16), idx)
+            self.assertTrue(set(np.unique(idx).tolist()) <= set(used))
+            info = {"heightmap": "hm_1_0_0.png", "zBase": 0.0, "maxHeight": 64.0, "q": 1 / 1024, "layers": layers,
+                    "ter": "t.ter"}
+            msg = _message(dict(info, mats=used))
+            self.assertEqual(msg["layers"], [f"v/{layers[i]}" for i in used])
+            self.assertEqual(msg["materials"], [list(sf.MATERIALS[i]) for i in used])
+            for i in np.unique(idx).tolist():
+                got = np.array(Image.open(os.path.join(d, layers[i])))
+                np.testing.assert_array_equal(got == 255, idx[::-1] == i)
+            every = _message(info)              # (no list of the .ter's: every mask written)
+            self.assertEqual(every["layers"], [f"v/{m}" for m in layers])
+            self.assertEqual(every["materials"], [list(m) for m in sf.MATERIALS[:len(layers)]])
+
+    def test_every_mix_of_the_late_layers_is_sent(self):
+        for late in ((), (sf.BUSH,), (sf.WET,), (sf.LAVENDER,), (sf.BUSH, sf.WET), (sf.BUSH, sf.LAVENDER),
+                     (sf.WET, sf.LAVENDER), (sf.BUSH, sf.WET, sf.LAVENDER)):
+            with self.subTest([sf.MATERIALS[i][0] for i in late]):
+                idx = np.full((64, 64), sf.GRASS, np.uint8)
+                for k, m in enumerate(late):
+                    idx[8 + 16 * k:20 + 16 * k, 10:50] = m
+                self.send(idx, max(late, default=sf.BUSH - 1) + 1)
+
+    def test_a_wetland_from_the_land_cover_is_sent(self):
+        lat, lon = _block(26.0, -80.6, 64, 64)
+        idx = sf.classify(np.full((64, 64), 90, np.uint8), np.zeros((64, 64)), 2.0, lat, lon)
+        self.assertEqual(np.unique(idx).tolist(), [sf.WET])
+        self.send(idx, sf.WET + 1)
+
+    def test_a_marsh_is_snowed_over(self):
+        self.assertIn(sf.WET, sf.SNOW_FROM)
+        self.assertNotIn(sf.MUD, sf.SNOW_FROM)
 
 
 class RollbackTest(unittest.TestCase):

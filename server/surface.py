@@ -1537,6 +1537,8 @@ def _lavender(feats):
             d = json.loads(t) if isinstance(t, str) else dict(t)
         except (ValueError, TypeError):
             continue
+        if not isinstance(d, dict):         # (odd tags: a list or a bare string)
+            continue
         val = " ".join(str(d.get(k, "")) for k in ("crop", "produce", "trees")).lower()
         out[i] = "lavend" in val or "lavand" in val
     return out
@@ -1618,23 +1620,24 @@ def mask_names(stem):
 
 
 def message_materials(layers):
-    """MATERIALS as far as a block's masks go (write_masks: no bush mask without bush), for the terrain message: its
+    """MATERIALS as far as a block's masks go (write_masks: none past the last layer used), for the terrain message: its
     fallback without the .ter's own list names every material given (earthd.Connection.terrain_msg)."""
     return MATERIALS[:len(layers)] if layers else MATERIALS
 
 
 def write_masks(idx, out_dir, stem, south_first=False):
     """One 0/255 greyscale PNG per material (rows as the heightmap's: row 0 = north), written
-    atomically. Returns the file names (in out_dir), in MATERIALS order: without the bush layer's (the last) where no
-    sample is bush (every block outside New Zealand: the 20 masks it had before, no empty one to encode and write; the
-    rewriters, photo_lawns and snow_layers, never make bush, and the message lists only these: message_materials)."""
+    atomically. Returns the file names (in out_dir), in MATERIALS order: the first 20 always, then up to the last layer
+    a sample uses (BUSH, WET, LAVENDER: most blocks have none, no empty masks to encode and write; the rewriters,
+    photo_lawns and snow_layers, only make layers of the first 20, and the message lists only these:
+    message_materials). Every index the .ter lists (write_ter's "mats") has its mask."""
     fast.require(564, "terrain layer masks")
     idx = np.asarray(idx, np.uint8)
     if south_first:
         idx = idx[::-1]
     names = mask_names(stem)
-    if not (idx == BUSH).any():
-        names = names[:BUSH]
+    while len(names) > BUSH and not (idx == len(names) - 1).any():
+        names.pop()
     for i, name in enumerate(names):
         path = os.path.join(out_dir, name)
         with staging.staged_write(path) as tmp:
@@ -1713,9 +1716,10 @@ def photo_lawns(out_dir, ter_name, mask_names_, rgb):
 
 # Winter (snowcover.py, BNE_WINTER): a block's samples under deep snow (depth bin D3, 5 cm, and up; full cover) take
 # the snow layer (the plan's 3.1 "better" half): its detail texture and ground model, no 3D grass. Land layers only:
-# roads, paving and squares stay theirs (plowed or not is W3's), as do the wetlands' mud and the snow itself.
+# roads, paving and squares stay theirs (plowed or not is W3's), as do the mud (sea bed, mangroves) and the snow itself.
+# A herbaceous wetland (WET) is snowed over like the grass around it: no green reeds standing in it.
 SNOW_FROM = (GRASS, DUSTY, LOOSE, ROCK, LAWN, GOLF_ROUGH, GOLF_FAIRWAY, GOLF_GREEN, GOLF_BUNKER, DIRT, FOREST, DRYGRASS,
-             CROP, SAND, BUSH)
+             CROP, SAND, BUSH, WET)
 SNOW_DEPTH_BIN = 3
 SNOW_COVER = 230            # of 255
 SNOW_STEP = 4               # samples between the cover's evaluations (nearest in between: 4 m at 1 m squares)
