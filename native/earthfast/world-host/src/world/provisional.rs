@@ -310,6 +310,20 @@ impl Terrain {
         })
         .map_err(|_| Error::Encoding)
     }
+
+    /// The finished block in place of a raw one that this frame has. It names no
+    /// request. The game drops it unless its ticket is higher than that of the
+    /// block it replaces, so hold its files after those of the answer.
+    pub fn refresh(&self, aid: u64, ticket: u64) -> Result<Box<RawValue>, Error> {
+        if !self.finished {
+            return Err(Error::UnsupportedRequest);
+        }
+        to_raw_value(&Refresh {
+            aid,
+            terrain: self.delivery(aid, Some(ticket))?,
+        })
+        .map_err(|_| Error::Encoding)
+    }
 }
 
 struct Delivery<'a>(&'a Terrain, Option<u64>);
@@ -322,6 +336,11 @@ struct Ready<'a> {
 
 struct FollowReady<'a> {
     request: &'a Value,
+    aid: u64,
+    terrain: Delivery<'a>,
+}
+
+struct Refresh<'a> {
     aid: u64,
     terrain: Delivery<'a>,
 }
@@ -368,6 +387,16 @@ impl Serialize for FollowReady<'_> {
     }
 }
 
+impl Serialize for Refresh<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut out = serializer.serialize_map(None)?;
+        out.serialize_entry("type", "terrain_refresh")?;
+        out.serialize_entry("anchorId", &self.aid)?;
+        self.terrain.entries(&mut out)?;
+        out.end()
+    }
+}
+
 impl Serialize for Ready<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut out = serializer.serialize_map(None)?;
@@ -398,7 +427,7 @@ impl Serialize for Ready<'_> {
 mod tests {
     use super::*;
     use crate::world::prepare;
-    use earth_world::{geodesy::Frame, terrain::resident::Tiles};
+    use earth_world::{geodesy::Frame, host::blockfiles::BlockFiles, terrain::resident::Tiles};
     use serde_json::json;
 
     fn plan() -> Plan {
@@ -588,5 +617,85 @@ mod tests {
         assert_eq!(build(&plan, &block).unwrap_err(), Error::UnsupportedRequest);
         plan.view = true;
         assert_eq!(build(&plan, &block).unwrap_err(), Error::UnsupportedRequest);
+    }
+
+    /// As the worker reports it, for a block of 2048 m with four materials.
+    fn finished(plan: Option<&Plan>, center: (f64, f64), stem: &str, z_base: f64) -> Terrain {
+        let dir = std::env::temp_dir().join("temp/beamngEarth/SESSION");
+        let built = Built {
+            heightmap: format!("{stem}.png"),
+            ter: format!("{stem}.ter"),
+            layers: (0..20).map(|i| format!("{stem}_m{i}.png")).collect(),
+            materials: vec![0, 1, 16, 15],
+            q: 1. / 256.,
+            z_base,
+            max_height: 256.,
+            ground_z: Some(899.109),
+            complete: true,
+            paths: vec![],
+        };
+        let session = Session::new(&dir).unwrap();
+        Terrain::finished(plan, center, 2048, &built, &session, |_| None).unwrap()
+    }
+
+    /// Sent by server/earthd.py with one session name for all, byte for byte the
+    /// same at 5390f8a3 and c329067d: a first block, and a next one that
+    /// had to wait. Its roads, land cover and heights are synthetic.
+    const REFRESHES: &str = include_str!("../../tests/fixtures/terrain_refresh.jsonl");
+
+    #[test]
+    fn a_refresh_is_the_message_of_the_python_server() {
+        let plan = plan();
+        let first = finished(Some(&plan), (0., 0.), "hm_1_0_0_1", 792.);
+        let next = finished(None, (512., 512.), "hm_1_512_512_5", 840.);
+        let ours = [first.refresh(1, 2).unwrap(), next.refresh(1, 5).unwrap()];
+        let ours: Vec<_> = ours.iter().map(|message| message.get()).collect();
+        assert_eq!(ours, REFRESHES.lines().collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_refresh_has_the_fields_of_the_answer_and_a_higher_ticket() {
+        let plan = plan();
+        let raw = build(&plan, &seam()).unwrap();
+        let first = finished(Some(&plan), (0., 0.), "hm_1_0_0_1", 792.);
+        let next = finished(None, (512., 0.), "hm_1_512_0_2", 840.);
+
+        let mut files = BlockFiles::default();
+        let mut hold = |t: &Terrain| files.hold("game".into(), vec![t.ter.clone()]);
+        let tickets = [&raw, &first, &next, &next].map(&mut hold);
+        assert!(tickets.is_sorted_by(|a, b| a < b), "{tickets:?}");
+        // The raw files stay until the game has let go of their own ticket.
+        assert!(files.retire(vec![raw.ter.clone()]).is_empty());
+        assert_eq!(
+            files.release("game", vec![tickets[0]]),
+            std::slice::from_ref(&raw.ter)
+        );
+
+        // The block of an answer is the same as that of a refresh.
+        let reply = first.reply(&plan, 1, Some(tickets[1]), None).unwrap();
+        let refresh = first.refresh(1, tickets[1]).unwrap();
+        let block = refresh
+            .get()
+            .strip_prefix(r#"{"type":"terrain_refresh","anchorId":1,"#)
+            .unwrap();
+        assert!(reply
+            .get()
+            .contains(&format!(r#""terrain":{{{block},"provisional":false"#)));
+        let reply = next.follow_reply(&json!("r"), 1, tickets[2]).unwrap();
+        let refresh = next.refresh(1, tickets[2]).unwrap();
+        let named = refresh
+            .get()
+            .replacen("_refresh\"", "_ready\",\"requestId\":\"r\"", 1);
+        assert_eq!(reply.get(), named);
+    }
+
+    #[test]
+    fn only_a_finished_block_with_valid_numbers_is_a_refresh() {
+        let raw = build(&plan(), &seam()).unwrap();
+        assert_eq!(raw.refresh(1, 2).unwrap_err(), Error::UnsupportedRequest);
+        let next = finished(None, (512., 0.), "hm_1_512_0_2", 840.);
+        for (aid, ticket) in [(0, 1), (1, 0), (1 << 53, 1), (1, 1 << 53)] {
+            assert_eq!(next.refresh(aid, ticket).unwrap_err(), Error::InvalidId);
+        }
     }
 }
