@@ -187,10 +187,12 @@ class VegetationTest(unittest.TestCase):
         self.assertEqual(int(a[:, 5].sum()), sum(1 for r in rows if r[0] in veg.AUDIO_SOUND))
         self.assertTrue(((a[:, 0] >= tx * veg.TILE) & (a[:, 0] < (tx + 1) * veg.TILE)).all())
         self.assertTrue(((a[:, 4] >= 0) & (a[:, 4] <= 1)).all() and (a[:, 3] >= 0).all())
-        self.assertEqual(js.biome, [0, 0])
+        self.assertEqual(js.biome[:2], [0, 0])
+        import climate
+        self.assertEqual(js.biome[2], int(climate.koppen_at(LAT, LON)))     # (47: the ground cover's climate)
         empty = veg.tile_items(f, tx + 40, ty + 40, v, lambda k: True, ground, as_json=True)
         self.assertEqual((empty, empty.audio), ("[]", []))         # (no items: still its set)
-        self.assertEqual(empty.biome, [0, 0])
+        self.assertEqual(empty.biome[:2], [0, 0])
 
     def test_dense_tile_sends_its_lowest_ranks(self):
         # GitHub #66: Bodø's forest tiles held 10-20k items each; a tile sends TILE_ROWS_MAX at most, the lowest ranks
@@ -1676,7 +1678,9 @@ class ElsewhereParityTest(unittest.TestCase):
                 rn = veg.tile_items(frame, tx, ty, vn, lambda c: True, ground, as_json=True)
                 rd = self.dev.tile_items(frame, tx, ty, vd, lambda c: True, ground, as_json=True)
                 self.assertEqual(str(rn), str(rd), (lat, lon, tx, ty))
-                self.assertEqual((rn.audio, rn.biome), (rd.audio, rd.biome), (lat, lon, tx, ty))
+                # (the biome's third number is the Koppen class, the grass's)
+                self.assertEqual((rn.audio, list(rn.biome)[:2]), (rd.audio, list(rd.biome)), (lat, lon, tx, ty))
+                rn.biome = rd.biome
                 self.assertGreater(rn.n, 0)
                 tiles += 1
                 with tempfile.TemporaryDirectory() as dn, tempfile.TemporaryDirectory() as dd:
@@ -1818,7 +1822,8 @@ class ElsewhereParityTest(unittest.TestCase):
                 self.assertEqual(len(ours["groups"]), len(veg.GROUPS))
                 self.assertEqual(self.named(ours), self.named(base), (lat, lon))
                 self.assertEqual({k: v for k, v in ours.items() if k not in ("groups", "flat")},
-                                 {k: v for k, v in base.items() if k not in ("groups", "flat")})
+                                 dict({k: v for k, v in base.items() if k not in ("groups", "flat")},
+                                      biome=base["biome"] + ours["biome"][2:]))     # (and the Koppen class, the grass's)
 
 
 class NzLeafPriorTest(unittest.TestCase):

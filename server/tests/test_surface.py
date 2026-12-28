@@ -26,7 +26,7 @@ class ClassifyTest(unittest.TestCase):
         classes = np.array([[0, 10, 20, 30], [40, 50, 60, 70], [80, 90, 95, 100]], np.uint8)
         idx = sf.classify(classes, np.zeros(classes.shape), 2.0)
         self.assertEqual(idx.tolist(), [[sf.DIRT, sf.FOREST, sf.DUSTY, sf.GRASS], [sf.CROP, sf.DIRT, sf.LOOSE, sf.SNOW],
-                                        [sf.MUD, sf.MUD, sf.MUD, sf.GRASS]])
+                                        [sf.MUD, sf.WET, sf.MUD, sf.GRASS]])
 
     def test_arid_grassland_is_dry_grass(self):
         """Grassland in Koppen B (arid) is dry grass, elsewhere grass (2026-11-16); without positions, grass."""
@@ -37,11 +37,25 @@ class ClassifyTest(unittest.TestCase):
         self.assertEqual(idx.tolist(), [[sf.DRYGRASS, sf.DRYGRASS], [sf.GRASS, sf.GRASS]])
         self.assertEqual(sf.classify(classes, np.zeros(classes.shape), 2.0).tolist(), [[sf.GRASS] * 2] * 2)
 
+    def test_lavender_fields_by_their_tags(self):
+        """Farmland tagged crop=lavender (or lavandin) is the lavender layer; other farmland, a lavender-named shop's
+        meadow without a crop tag, a park: not (2026-11-19)."""
+        import json as js
+        feats = type("F", (), {"attrs": {
+            "class": np.array(["farmland", "farmland", "meadow", "park", "orchard"]),
+            "tags": np.array([js.dumps({"crop": "lavender"}), js.dumps({"crop": "wheat"}),
+                              js.dumps({"name": "Lavender meadow"}), js.dumps({"crop": "lavender"}),
+                              js.dumps({"crop": "lavandin;olives"})])}})()
+        self.assertEqual(sf._lavender(feats).tolist(), [True, False, False, False, True])
+        self.assertEqual(sf.MATERIALS[sf.LAVENDER], ("bngEarthGroundLavender", "DIRT"))
+        self.assertIn((sf.LAVENDER, sf.CROP), sf.LOOKALIKE)
+
     def test_new_layers_fold_like_their_kin(self):
         """Forest floor, dry grass, crop soil and sand fold like the land cover they replaced; the look-alike merges
         keep one ground model per pair."""
-        for m in (sf.FOREST, sf.DRYGRASS, sf.CROP, sf.SAND):
+        for m in (sf.FOREST, sf.DRYGRASS, sf.CROP, sf.SAND, sf.WET):
             self.assertIn(m, sf.FOLD_FROM)
+        self.assertIn(sf.WET, sf.VERGE_FROM)     # (no cattails on a road's edge)
         for a, b in sf.LOOKALIKE:
             self.assertEqual(sf.MATERIALS[a][1], sf.MATERIALS[b][1], (sf.MATERIALS[a], sf.MATERIALS[b]))
         self.assertEqual(sf.MATERIALS[sf.DIRT], ("beamngEarthDirt", "DIRT"))
@@ -251,9 +265,8 @@ class NewZealandBushTest(unittest.TestCase):
         self.assertTrue((sf.classify(tree, deg(27.0), 2.0, *au) == sf.FOREST).all())
 
     def test_appended_and_handled_like_the_forest_floor(self):
-        """BUSH is a new index at the end (blockcache keeps blocks' index maps: the 20 before mean what they meant), and
+        """BUSH is a new index after the first 20 (blockcache keeps blocks' index maps: the 20 before mean what they meant), and
         every land-cover rule that takes the forest floor takes the bush too."""
-        self.assertEqual(sf.BUSH, len(sf.MATERIALS) - 1)
         self.assertEqual(sf.BUSH, 20)
         for rule in (sf.VERGE_FROM, sf.SNOW_FROM, sf.FOLD_FROM):
             self.assertIn(sf.FOREST, rule)
@@ -380,7 +393,8 @@ class ElsewhereParityTest(unittest.TestCase):
     PLACES = ((-33.87, 151.21), (-37.81, 144.96), (-42.88, 147.33), (-29.03, 167.95), (-33.9, 172.7), (-40.0, 179.5),
               (-43.95, -176.56), (-18.14, 178.44), (-54.5, 158.9), (19.7, -155.5), (40.71, -74.0), (51.5, -0.12),
               (35.68, 139.69), (52.52, 13.4), (36.1, -115.2), (46.0, 7.75), (-41.3, -174.78), (41.3, 174.78))
-    CLASSES = np.array([0, 10, 10, 10, 20, 30, 40, 50, 60, 70, 80, 90, 95, 100, 7], np.uint8)
+    # (not 90, the herbaceous wetland: its own layer everywhere, WET)
+    CLASSES = np.array([0, 10, 10, 10, 20, 30, 40, 50, 60, 70, 80, 95, 95, 100, 7], np.uint8)
 
     @classmethod
     def setUpClass(cls):
@@ -414,8 +428,9 @@ class ElsewhereParityTest(unittest.TestCase):
         n = len(self.dev.MATERIALS)
         self.assertEqual(sf.MATERIALS[:n], self.dev.MATERIALS, "the persisted indices")
         for name in ("VERGE_FROM", "SNOW_FROM", "FOLD_FROM"):
-            self.assertEqual(tuple(m for m in getattr(sf, name) if m != sf.BUSH), getattr(self.dev, name), name)
-        self.assertEqual(sf.LOOKALIKE, self.dev.LOOKALIKE)
+            self.assertEqual(tuple(m for m in getattr(sf, name) if m not in (sf.BUSH, sf.WET)), getattr(self.dev, name), name)
+        self.assertEqual({k: v for k, v in dict(sf.LOOKALIKE).items() if k not in (sf.WET, sf.LAVENDER)},
+                         dict(self.dev.LOOKALIKE))
         import l0roads
         self.assertEqual({k: v for k, v in l0roads.GROUND_RGB.items() if k != "bngEarthGroundBush"},
                          self.dev_l0.GROUND_RGB)
