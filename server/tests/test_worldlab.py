@@ -1586,6 +1586,32 @@ class SurfacesTest(Base):
             self.assertEqual(set(d["m2"]), {"floor_raised"}, h)
             self.assertEqual({p["most_m"] for p in d["places"]}, {h})
 
+    def test_a_stack_that_moved(self):
+        """Three decks 5.4 m apart, all up by more than half of that; and a ramp close over the ground, both up."""
+        def decks(h):
+            p = np.concatenate([[[x, y, 6 + 5.4 * n + h] for x, y in ((-20, 5), (20, 5), (20, 15), (-20, 15))] for n in range(3)])
+            return {"parts": {"deck": (cdae.encode(p, np.array([[4 * n + k for k in t] for n in range(3) for t in ((0, 1, 2), (0, 2, 3))])), (0, 0, Z))}}
+        for h in (1.0, 2.9, -2.9):
+            d = self.versus(decks(0), decks(h))
+            word = "floor_raised" if h > 0 else "floor_lowered"
+            self.assertEqual(d["m2"][word]["m2"], 1200.0)
+            self.assertEqual({p["most_m"] for p in d["places"] if p["change"] == word}, {h})
+            self.assertEqual({k for k in d["m2"] if k.startswith("floor")}, {word})
+
+        def ramp(h):
+            return {"z": np.full((N, N), Z + h), "parts": {"deck": self.slab(-20, 20, z=0.5 + h)}, "skin": {"road": self.slab(-20, 20, 0, 20, z=0.3 + h)}}
+        d = self.versus(ramp(0), ramp(1))
+        self.assertEqual({k for k in d["m2"] if not k.startswith("road")}, {"floor_raised"})
+        self.assertEqual({p["most_m"] for p in d["places"] if p["change"] == "floor_raised"}, {1.0})
+
+    def test_a_road_that_stayed(self):
+        """Another floor goes from over it to under it."""
+        def two(h):
+            return {"parts": {"deck": self.slab(-20, 20, z=6), "walk": self.slab(-20, 20, z=6 + h)}, "skin": {"road": self.slab(-20, 20, z=6.02)}}
+        d = self.versus(two(1.1), two(-1.2))
+        self.assertEqual(self.told(d)["floor_lowered"], (1, 400.0, 0.0))
+        self.assertAlmostEqual(next(p["most_m"] for p in d["places"] if p["change"] == "floor_lowered"), -2.3, 2)
+
     def test_a_road_that_moved_against_its_floor(self):
         def road(h, over):
             return {"parts": {"deck": self.slab(-20, 20, z=6 + h)}, "skin": {"road": self.slab(-20, 20, 6, 14, z=6 + h + over)}}

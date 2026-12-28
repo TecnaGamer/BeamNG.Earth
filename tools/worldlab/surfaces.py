@@ -194,9 +194,51 @@ def pairs(a, b):
     _, m, n = np.intersect1d(a["pt"][i], b["pt"][j], assume_unique=True, return_indices=True)
     got.append((i[m], j[n]))
     i, j = (np.concatenate(v) for v in zip(*got))
-    k = np.nonzero((a["of"][i] != 0) & (b["of"][j] != 0))[0]
-    i[k], j[k] = np.sort(i[k]), np.sort(j[k])           # (both go by point and height: what was over another stays over it)
-    return i, j
+    # what was over another stays over it (both go by point and height), but for the ground, and for a road that did not move
+    still = np.abs(a["z"][i] - b["z"][j]) <= MOVED_M
+    k = np.nonzero(((a["of"][i] != 0) | (b["of"][j] != 0)) & ~(a["road"][i] & b["road"][j] & still))[0]
+    i[k], j[k] = np.sort(i[k]), np.sort(j[k])
+    return _stacks(a, b, i, j)
+
+
+def _stacks(a, b, i, j):
+    """The pairs again at the points where both worlds have a surface left over: a stack that moved by over half of its own
+    spacing pairs crosswise by nearness. The ground and what did not move stay; of the rest, in order of height, as many pairs
+    as can be within PAIR_M, and of those the nearest."""
+    n = 1 + int(max(a["pt"].max(initial=-1), b["pt"].max(initial=-1)))
+
+    def left(v, k):
+        free = np.ones(len(v["pt"]), bool)
+        free[k] = False
+        return free
+    todo = np.logical_and(*(np.bincount(v["pt"][left(v, k)], minlength=n) > 0 for v, k in ((a, i), (b, j))))
+    if not todo.any():
+        return i, j
+    still = (np.abs(a["z"][i] - b["z"][j]) <= MOVED_M) & (a["road"][i] == b["road"][j])
+    stay = ~todo[a["pt"][i]] | still | (a["of"][i] == 0) & (b["of"][j] == 0)
+    i, j = i[stay], j[stay]
+    got = [(i, j)]
+    fa, fb = (np.nonzero(todo[v["pt"]] & left(v, k))[0] for v, k in ((a, i), (b, j)))
+    ca, cb = (np.bincount(v["pt"][f], minlength=n) for v, f in ((a, fa), (b, fb)))
+    sa, sb = (np.cumsum(c) - c for c in (ca, cb))
+    for u, v in sorted({(u, v) for u, v in zip(ca.tolist(), cb.tolist()) if u and v}):
+        p = np.nonzero((ca == u) & (cb == v))[0]                    # (all points with so many in each at once)
+        ka, kb = fa[sa[p][:, None] + np.arange(u)], fb[sb[p][:, None] + np.arange(v)]
+        d = np.abs(a["z"][ka][:, :, None] - b["z"][kb][:, None, :])
+        worth = np.where(d <= PAIR_M, 1000.0 - d, -1e9)
+        best = np.zeros((len(p), u + 1, v + 1))                     # what the surfaces from here up are worth
+        for x in range(u - 1, -1, -1):
+            for y in range(v - 1, -1, -1):
+                best[:, x, y] = np.maximum(np.maximum(best[:, x + 1, y], best[:, x, y + 1]), best[:, x + 1, y + 1] + worth[:, x, y])
+        x, y, m = np.zeros(len(p), int), np.zeros(len(p), int), np.arange(len(p))
+        while len(m := m[(x[m] < u) & (y[m] < v)]):
+            at, up, over = best[m, x[m], y[m]], x[m], y[m]
+            both = at == best[m, up + 1, over + 1] + worth[m, up, over]
+            got.append((ka[m[both], up[both]], kb[m[both], over[both]]))
+            skip = ~both & (at == best[m, up + 1, over])
+            x[m[both | skip]] += 1
+            y[m[~skip]] += 1
+    return tuple(np.concatenate(v) for v in zip(*got))
 
 
 def _built_over(f, theirs, k, z):
@@ -431,6 +473,11 @@ class Eyes:
             x, y = s.sc.world_of(*s.first.latlon_of(x, y))
         return float(s.sc.ground(x, y)[0])
 
+    def _printed(self, x, y):
+        """A camera's place as the spec will have it, to six decimals."""
+        first = self.sides[0].first
+        return first.world_of(*(round(v, 6) for v in first.latlon_of(x, y)))
+
     def _spec(self, n, eye, to):
         """render's camera there: heights go by the drawn ground of the capture itself."""
         g = self._ground(n, eye[0], eye[1])
@@ -490,6 +537,7 @@ class Eyes:
             for turn in (200, 20, 110, 290, 155, 335, 65, 245):
                 t, h = math.radians(turn), math.radians(up)
                 eye = np.array([x, y, max(zs.values())]) + far * np.array([math.sin(t) * math.cos(h), math.cos(t) * math.cos(h), math.sin(h)])
+                eye[:2] = self._printed(eye[0], eye[1])
                 for n in sides:
                     if not self._free(n, wide[n], eye, np.array([x, y, zs[n] + 0.3])) or self._ground(n, eye[0], eye[1]) > eye[2] - 1.0:
                         break
@@ -519,7 +567,7 @@ class Eyes:
                 road |= ok & f["road"][i]
         k = np.nonzero(ok)[0]
         for m in k[np.argsort(~road[k], kind="stable")]:
-            eye = np.array([ex[m], ey[m], ez[m] + EYE_M])
+            eye = np.array([*self._printed(ex[m], ey[m]), ez[m] + EYE_M])
             to = [np.array([x, y, zs[n] + 0.3]) for n in sides]
             if all(self._free(n, tris[n], eye, t) for n, t in zip(sides, to)):
                 return self._both([self._spec(n, eye, np.array([x, y, zs[n]])) for n in sides])
