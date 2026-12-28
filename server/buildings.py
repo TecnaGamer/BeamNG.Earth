@@ -6104,7 +6104,7 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
                 continue
             if rails_xy and on_rail_bed(ring, rails_xy):        # (a building on a railway's bed: BNE_RAIL_XING)
                 continue
-            is_ml = "src_dataset" in a and str(a["src_dataset"][i]) != "OpenStreetMap"
+            is_ml = "src_dataset" in a and str(a["src_dataset"][i]) not in ("OpenStreetMap", "IGN_BDTOPO")
             if is_ml and _ml_false(ring, bridges_xy, water_xy, ml_roads_xy if ml_roads_xy is not None else roads_xy,
                                     decks_xy):
                 continue
@@ -7550,7 +7550,7 @@ def road_tile_items(
         y0,
         x1,
         y1,
-        [c.layers.get("buildings") for c in cds],
+        [c.layers.get("buildings") for c in cds] + measured_extras(md, keys),
         ground,
         own=box if hasattr(box, "owns") else None,
         part_layers=[c.layers.get("building_parts") for c in cds],
@@ -8119,6 +8119,15 @@ def measured_wait(md, keys, wait=True):
         w(keys, wait)
 
 
+def measured_extras(md, keys, kind="demand"):
+    """[mapgeom.Features] of the measured buildings the map lacks in the map cells keys (France: bdtopo.extras), for
+    after measured_wait. A map without them: none."""
+    if getattr(md, "bdtopo", None) is None:
+        return []
+    import bdtopo
+    return bdtopo.extras(md, keys, kind)
+
+
 def measured_roofs(md, frame, x0, y0, x1, y1):
     """The measured roofs (lod2roofs.Records) of a tile, or None: none there, or a map without them."""
     src = getattr(md, "lod2_roofs", None)
@@ -8148,7 +8157,8 @@ def far_items(frame, tile, ty, md, ground, lamp_region=None, urban_fn=None, widt
     measured_wait(md, keys)
     import mapcells
     cds = mapcells.load_cells(md, keys, layers)
-    items = tile_buildings(frame, x0, y0, x1, y1, [c.layers.get("buildings") for c in cds], ground, own=own,
+    items = tile_buildings(frame, x0, y0, x1, y1,
+                           [c.layers.get("buildings") for c in cds] + measured_extras(md, keys), ground, own=own,
                            part_layers=[c.layers.get("building_parts") for c in cds], nyc=nyc, years=years,
                            colours=colours,
                            house_land_layers=[c.layers.get("land_use") for c in cds],
@@ -8544,7 +8554,7 @@ def sky_items(frame, box, keys, md, ground, lamp_region=None, own=None):
     colours = osmcolours.Fetch(frame, x0, y0, x1, y1, md)   # (OSM's colours Overture dropped: the towers' tops)
     measured_wait(md, keys, wait=False)
     cds = [md.cell(k, layers=sky_layers, kind="background") for k in keys]
-    layers = [c.layers.get("buildings") for c in cds]
+    layers = [c.layers.get("buildings") for c in cds] + measured_extras(md, keys, kind="background")
     min_size = (SKY_SLENDER_H, SKY_MIN_AREA_M2)
     if _box_touches_india(frame, x0, y0, x1, y1):       # (India's smaller houses: the lower area, tested per building)
         min_size = (SKY_SLENDER_H, SKY_MIN_AREA_M2_IN, SKY_MIN_AREA_M2)

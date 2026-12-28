@@ -666,6 +666,10 @@ class MapData:
         self.lod2_roofs = lod2roofs.Source(cache_dir, self.fetcher) if lod2roofs.ON else None
         import bdtopo                   # (France's measured buildings: IGN BD TOPO, joined in cell(), BNE_BDTOPO)
         self.bdtopo = bdtopo.Source(cache_dir, self.fetcher) if bdtopo.ON else None
+        import hedgerows                # (France's mapped hedgerows, vegetation.py, BNE_BDTOPO_HAIE)
+        self.haie = hedgerows.Source(cache_dir, self.fetcher) if hedgerows.ON else None
+        import cropland                 # (France's declared vineyards and orchards, vegetation.py, BNE_RPG)
+        self.rpg = cropland.Source(cache_dir, self.fetcher) if cropland.ON else None
         import hklamps                  # (Hong Kong's street lamps: the Highways Department's points, worldprops.tile_props)
         self.hklamps = hklamps.Source(cache_dir, self.fetcher) if hklamps.ON else None
         import hkbuildings              # (Hong Kong's: LandsD's Building layer, joined in cell(), BNE_HK_BUILDINGS)
