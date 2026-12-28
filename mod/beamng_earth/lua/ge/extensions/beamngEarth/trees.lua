@@ -238,6 +238,7 @@ local JRI = '/levels/jungle_rock_island/art/shapes/'
 local HIR = '/levels/hirochi_raceway/art/shapes/'
 local IT = '/levels/italy/art/shapes/'
 local ATT = '/levels/automation_test_track/art/shapes/'
+local SIR = '/levels/small_island/art/shapes/rocks/groundcover_rocks/'
 -- the stock shapes per group with their measured heights (m; TSStatic world boxes, 2026-10-13/14)
 M.CATALOG = {
   -- rock faces along rural road cuts (server roads.cliff_rows: Italy's rock-face kit, as its own cut slopes are made)
@@ -280,6 +281,10 @@ M.CATALOG = {
     { ECA .. 'rocks/eca_rock_small', 0.6 }, { ECA .. 'rocks/rock_01_a_large_a', 0.7 }, { ECA .. 'rocks/eca_rock_small_2', 0.9 },
     { ECA .. 'rocks/eca_rock_medium_1', 1.5 }, { ECA .. 'rocks/eca_rock_medium_2', 1.6 }, { ECA .. 'rocks/eca_rock_big_narrow', 1.9 },
     { ECA .. 'rocks/eca_rock_big_wide', 1.9 },
+    -- Small Island's small stones
+    { SIR .. 'GC_rock_01_a_small_a', 0.18 },
+    { SIR .. 'GC_rock_boulder_01', 0.25 },
+    { SIR .. 'GC_rock_boulder_02', 0.27 },
   },
   pine_west = {
     { WCA .. 'trees/trees_conifer/pine_radiata_small', 8.6 }, { WCA .. 'trees/trees_conifer/pine_radiata_forest', 13.3 },
@@ -304,6 +309,10 @@ M.CATALOG = {
     { UT .. 'trees/Juniper/Juniper_bush_large_01', 2.6 }, { UT .. 'trees/Juniper/Juniper_tree_04', 4.5 },
     { UT .. 'trees/Juniper/Juniper_tree_03', 5.2 }, { UT .. 'trees/Juniper/Juniper_tree_01', 6.3 },
     { UT .. 'trees/Juniper/Juniper_tree_02', 7.4 }, { UT .. 'trees/Juniper/Juniper_ancient_01', 7.5 },
+    -- dying junipers: a few yellow needles on grey wood
+    { UT .. 'trees/Juniper/Juniper_bush_large_dry_01', 2.46 },
+    { UT .. 'trees/Juniper/Juniper_bush_small_dry_03', 2.85 },
+    { UT .. 'trees/Juniper/Juniper_bush_large_dry_02', 2.87 },
   },
   -- (2026-10-16: not JV's deserttree_bush_tiny: it ships no imposter, and the one the engine baked into its temp
   -- folder while the leaf material did not resolve is solid no-texture orange, kept for good: orange bushes at range)
@@ -313,6 +322,22 @@ M.CATALOG = {
     { JV .. 'groundcover/s_gc_jv_dry_bush_03', 1.0 }, { UT .. 'trees/Juniper/Juniper_bush_small_01', 1.2 },
     { UT .. 'trees/Juniper/Juniper_bush_small_dry_01', 2.0 }, { UT .. 'trees/Juniper/Juniper_bush_medium_01', 2.4 },
     { JV .. 'trees/deserttrees/deserttree_bush_medium', 2.9 },
+    -- the rest of the stock maps' low dry bushes, grasses and flowers
+    { UT .. 'groundcover/s_gc_dead_bush_01', 0.37 },
+    { UT .. 'groundcover/s_gc_white_flower_02', 0.48 },
+    { UT .. 'groundcover/s_gc_dead_bush_02', 0.71 },
+    { UT .. 'groundcover/s_gc_utah_grey_bush_02', 0.71 },
+    { JV .. 'groundcover/s_gc_jv_dry_bush_02', 0.71 },
+    { JV .. 'groundcover/s_gc_dry_grass_01', 0.71 },
+    { UT .. 'groundcover/s_gc_white_flower_01', 0.74 },
+    { UT .. 'groundcover/s_gc_dry_plant_03', 0.99 },
+    { JV .. 'groundcover/s_gc_jv_dry_bush_04', 1.06 },
+    { UT .. 'groundcover/s_gc_utah_grey_bush_04', 1.06 },
+    { JV .. 'groundcover/s_gc_dry_grass_02', 1.06 },
+    { WCA .. 'trees/grassclump_large', 1.2 },
+    { UT .. 'trees/Juniper/Juniper_bush_small_02', 1.98 },
+    { UT .. 'trees/Juniper/Juniper_bush_small_dry_02', 1.94 },
+    { JV .. 'trees/deserttrees/deserttree_bush_medium_dead', 2.43 },
   },
   desert_rock = {
     { UT .. 'rocks/rock_01_a_small_a', 0.3 }, { UT .. 'rocks/utah_rock_flat_a', 0.5 }, { UT .. 'rocks/utah_boulder_5', 0.6 },
@@ -902,6 +927,7 @@ local MATERIALS = {
   JV .. 'rocks', JV .. 'trees/deserttrees', JV .. 'trees', JRI .. 'trees/trees_palm', JRI .. 'trees/trees_tropical_1',
   JRI .. 'trees/trees_tropical_2', JRI .. 'trees/bush_tropical_1', JRI .. 'trees/bush_tropical_2', JRI .. 'trees',
   JRI .. 'trees/vines_tropical',     -- tro_tree_1's vines and aerial roots (tro_vines_2d; orange without it)
+  '/levels/small_island/art/shapes/rocks/groundcover_rocks',     -- the small stones (GC_utah_rocks_b)
   IT .. 'trees/trees_italy', IT .. 'trees', IT .. 'rocks', '/levels/automation_test_track/art/shapes/objects',
   ATT .. 'trees', ATT .. 'trees/trees_poplar', ATT .. 'trees/trees_shrub',     -- riverside poplars, creosote bushes
   '/levels/automation_test_track/art/shapes/buildings',     -- the utility pole's wood_trim / painted metal
