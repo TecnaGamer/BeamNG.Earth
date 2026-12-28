@@ -1679,4 +1679,43 @@ do -- New Zealand's trees are trees: their saplings under TREE_SOLID_MIN_M pass 
     'update: the 3.5 m nz_pine in collision range passes through, the 13 m one collides')
   trees.clear()
 end
+-- the tall firs (Snowy Mountain, game 0.41+): added only when the game has them, only for trees of about 25 m or more
+do
+  local groups = { 'conifer', 'fir', 'pine_west' }
+  local function tallPicks(g, h)
+    local n = 0
+    for i = 0, 99 do
+      if (trees.pick(g, h, i / 100)):find('/levels/snowy_mountain/', 1, true) then n = n + 1 end
+    end
+    return n
+  end
+  local before = {}
+  for _, g in ipairs(groups) do     -- (setup ran above with a stub FS that has every file: without them again)
+    for i = #trees.CATALOG[g], 1, -1 do
+      if trees.CATALOG[g][i][1]:find('/levels/snowy_mountain/', 1, true) then table.remove(trees.CATALOG[g], i) end
+    end
+    before[g] = #trees.CATALOG[g]
+  end
+  T.check(trees.addTall(function() return false end) == 0, 'an older game has none')
+  for _, g in ipairs(groups) do
+    T.check(#trees.CATALOG[g] == before[g] and tallPicks(g, 34) == 0, g .. ': the catalogue as it was')
+  end
+  T.check(trees.addTall(function(p) return p:sub(-4) == '.dae' end) == 2, 'both found by their .dae')
+  trees.addTall(function() return true end)
+  for _, g in ipairs(groups) do
+    T.check(#trees.CATALOG[g] == before[g] + 2, g .. ': each added once')
+    for _, h in ipairs({ 4, 10, 18, 24 }) do T.check(tallPicks(g, h) == 0, g .. ': none for a ' .. h .. ' m tree') end
+    T.check(tallPicks(g, 34) > 0, g .. ': a 34 m tree can be one')
+  end
+  T.check(tallPicks('fir', 34) == 100 and tallPicks('conifer', 34) == 100, 'a 34 m fir is always one')
+  local n = tallPicks('pine_west', 36)
+  T.check(n > 0 and n < 100, 'the western giants stay mixed with the redwoods')
+  for h = 26, 44 do
+    local _, sc = trees.pick('fir', h, 0.4)
+    T.check(sc > 0.79 and sc < 1.26, 'a ' .. h .. ' m fir is near its own size')
+  end
+  for _, g in ipairs(groups) do     -- (as found)
+    for i = #trees.CATALOG[g], before[g] + 1, -1 do table.remove(trees.CATALOG[g], i) end
+  end
+end
 T.done('test_trees')
