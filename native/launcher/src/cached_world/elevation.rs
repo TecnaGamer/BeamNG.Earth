@@ -171,7 +171,11 @@ use web::connect;
 mod web {
     use super::{invalid, io, Arc, Transport};
     use earth_world_host::elevation::fetch::{Answer, Lost, Part};
-    use std::{ops::Range, time::Duration};
+    use std::{
+        io::{ErrorKind, Read},
+        ops::Range,
+        time::{Duration, Instant},
+    };
     use ureq::{
         http::{Response, Uri},
         Agent, Body, Error,
@@ -182,7 +186,15 @@ mod web {
     /// that hangs is given up earlier.
     const PATIENCE: Option<Duration> = Some(Duration::from_secs(20));
 
-    struct Web(Agent);
+    /// A body may take this time, and a second more for each SLOWEST bytes that
+    /// have come: 532 s for the longest range of 4 MiB, but little over 20 s if a
+    /// host sends a byte now and then. Python has no such limit. Here six threads
+    /// read the archives for everybody, and such a host would hold them all.
+    const GRACE: Duration = Duration::from_secs(20);
+    const SLOWEST: f64 = 8192.;
+
+    /// The agent, and the GRACE.
+    struct Web(Agent, Duration);
 
     /// The host's name for the log, and the way to it.
     pub(super) fn connect(base: &str) -> io::Result<(String, Arc<dyn Transport>)> {
@@ -196,10 +208,10 @@ mod web {
             .timeout_connect(PATIENCE)
             .timeout_recv_response(PATIENCE)
             .timeout_per_read(PATIENCE)
-            // A slow line may take long for a pack. This only ends a host
-            // that sends a few bytes again and again.
+            // A slow line may take long for a pack. Too slow a body ends
+            // earlier (GRACE). This is the limit for everything else.
             .timeout_global(Some(Duration::from_secs(600)));
-        Ok((host, Arc::new(Web(config.build().new_agent()))))
+        Ok((host, Arc::new(Web(config.build().new_agent(), GRACE))))
     }
 
     /// The host, and whether it is this computer over plain http.
@@ -225,8 +237,28 @@ mod web {
         })
     }
 
+    /// The whole body, unless it comes too slowly.
+    fn whole(mut body: impl Read, grace: Duration) -> Result<Vec<u8>, Lost> {
+        let (start, mut got, mut piece) = (Instant::now(), Vec::new(), [0; 1 << 14]);
+        loop {
+            match body.read(&mut piece) {
+                Ok(0) => return Ok(got),
+                Ok(n) => got.extend_from_slice(&piece[..n]),
+                Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                Err(e) => return Err(cause(e.into())),
+            }
+            if start.elapsed() > grace + Duration::from_secs_f64(got.len() as f64 / SLOWEST) {
+                return Err(Lost::Io("too slow".into()));
+            }
+        }
+    }
+
     /// Without a limit the body stays unread, and the connection ends.
-    fn read(mut response: Response<Body>, limit: Option<u64>) -> Result<Part, Lost> {
+    fn read(
+        mut response: Response<Body>,
+        limit: Option<u64>,
+        grace: Duration,
+    ) -> Result<Part, Lost> {
         let header = |name| {
             let value = response.headers().get(name)?;
             Some(String::from_utf8_lossy(value.as_bytes()).into_owned())
@@ -240,7 +272,7 @@ mod web {
             Some(_) if packed => return Err(Lost::Io("unknown compression".into())),
             Some(limit) => {
                 let body = response.body_mut().with_config().limit(limit);
-                body.read_to_vec().map_err(cause)?
+                whole(body.reader(), grace)?
             }
             None => Vec::new(),
         };
@@ -260,7 +292,7 @@ mod web {
     impl Transport for Web {
         fn get(&self, url: &str, limit: usize) -> Result<Answer, Lost> {
             let response = self.0.get(url).call().map_err(cause)?;
-            Ok(read(response, Some(limit as u64))?.answer)
+            Ok(read(response, Some(limit as u64), self.1)?.answer)
         }
 
         fn range(&self, url: &str, bytes: Range<u64>, if_match: &str) -> Result<Part, Lost> {
@@ -273,6 +305,7 @@ mod web {
             read(
                 response,
                 part.then(|| bytes.end.saturating_sub(bytes.start)),
+                self.1,
             )
         }
     }
@@ -362,6 +395,51 @@ mod web {
                 assert!(matches!(ask(head, body, false).0, Err(Lost::Io(_))));
             }
             assert!(start.elapsed() < Duration::from_secs(10));
+        }
+
+        #[test]
+        fn a_host_that_sends_a_byte_now_and_then_is_given_up() {
+            // The host sends a pack, then a range, each in 400 pieces with
+            // 5 ms between them. The grace is 0.2 s here.
+            let ask = |piece: &'static [u8]| {
+                let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+                let url = format!("http://{}/a", listener.local_addr().unwrap());
+                let host = thread::spawn(move || {
+                    for stream in listener.incoming().take(2) {
+                        let mut stream = stream.unwrap();
+                        let lines = BufReader::new(stream.try_clone().unwrap()).lines();
+                        let lines = lines.map_while(Result::ok);
+                        lines.take_while(|l| !l.is_empty()).for_each(drop);
+                        let length = 400 * piece.len();
+                        let head = format!("HTTP/1.1 206 OK\r\nContent-Length: {length}\r\n\r\n");
+                        let mut sent = stream.write_all(head.as_bytes());
+                        for _ in 0..400 {
+                            thread::sleep(Duration::from_millis(5));
+                            sent = sent.and_then(|()| stream.write_all(piece));
+                            if sent.is_err() {
+                                break;
+                            }
+                        }
+                    }
+                });
+                let agent = super::super::super::http::config().https_only(false);
+                let web = Web(agent.build().new_agent(), Duration::from_millis(200));
+                let length = 400 * piece.len();
+                let pack = web.get(&url, length);
+                let range = web.range(&url, 0..length as u64, "\"x-1\"");
+                host.join().unwrap();
+                [pack, range.map(|part| part.answer)]
+            };
+            let start = Instant::now();
+            for answer in ask(b"x") {
+                assert!(matches!(answer, Err(Lost::Io(cause)) if cause == "too slow"));
+            }
+            // All pieces of both would take four.
+            assert!(start.elapsed() < Duration::from_secs(3));
+            // Ten times the grace, but fast enough.
+            for answer in ask(&[7; 1 << 14]) {
+                assert_eq!(answer.ok().unwrap().body.len(), 400 << 14);
+            }
         }
     }
 }
