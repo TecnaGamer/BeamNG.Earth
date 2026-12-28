@@ -604,7 +604,7 @@
   "report.upload.failed": "Nie wysłano: {error}",
   "report.upload.findId": "Podaj ten identyfikator na Discordzie lub GitHubie, abyśmy mogli znaleźć zgłoszenie.",
   "report.upload.position": "Dokładne położenie: {location}",
-  "report.upload.privacy": "Zgłoszenie trafi prywatnie na serwer zespołu BeamNG.Earth i będzie przechowywane przez 90 dni. Wysyłanie rozpocznie się po kliknięciu „Wyślij”. Każde zgłoszenie wysyłasz według własnego uznania, także przy wyłączonych anonimowych statystykach. Nazwy użytkowników i katalogi domowe są usuwane. Losowy identyfikator instalacji pozwala rozróżnić zgłoszenia z poszczególnych komputerów bez podawania nazwiska ani konta.",
+  "report.upload.privacy": "Zgłoszenie trafi prywatnie na serwer zespołu BeamNG.Earth i będzie przechowywane przez 90 dni. Nie będzie publikowane. Zespół czyta zgłoszenia z pomocą narzędzi AI, także działających w chmurze. Wysyłanie rozpocznie się po kliknięciu „Wyślij”. Każde zgłoszenie wysyłasz według własnego uznania, także przy wyłączonych anonimowych statystykach. Nazwy użytkowników i katalogi domowe są usuwane. Losowy identyfikator instalacji pozwala rozróżnić zgłoszenia z poszczególnych komputerów bez podawania nazwiska ani konta.",
   "report.upload.retry": "Spróbuj ponownie",
   "report.upload.sending": "Wysyłanie…",
   "report.upload.sent": "Wysłano. Identyfikator zgłoszenia: {id}",

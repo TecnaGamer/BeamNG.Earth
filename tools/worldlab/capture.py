@@ -453,18 +453,19 @@ class Usage(threading.Thread):
                 f.flush()
 
 
-def git_state(root):
+def git_state(root, paths=("server", "native")):
+    """The commit of the checkout `root` is in, and whether these of its folders have changes that are not in it."""
     def git(*a):
         try:
             return subprocess.run(["git", "-C", root, *a], capture_output=True, text=True, timeout=20).stdout.strip()
         except (OSError, subprocess.TimeoutExpired):
             return ""
-    return {"commit": git("rev-parse", "HEAD"), "dirty": bool(git("status", "--porcelain", "--", "server", "native"))}
+    return {"commit": git("rev-parse", "HEAD"), "dirty": bool(git("status", "--porcelain", "--", *(f":/{p}" for p in paths)))}
 
 
-def check_folders(cache, out, force=False):
+def check_folders(cache, out, force=False, clear=True):
     """The player's cache is never used (a dev run's eviction would delete the user's files), and only a folder that
-    is empty or an earlier capture is written over."""
+    is empty or an earlier capture is written over (force: that is removed here; clear=False: only looked at)."""
     real = os.path.realpath(os.path.expanduser(PLAYER_CACHE))
     for what, p in (("--cache", cache), ("--out", out)):
         rp = os.path.realpath(p)
@@ -475,10 +476,10 @@ def check_folders(cache, out, force=False):
             raise SystemExit(f"--out: {out} is not empty and not a capture: refusing to write into it")
         if not force:
             raise SystemExit(f"--out: {out} already holds a capture (--force to replace it)")
-        for name in ("meta.json", "messages.jsonl", "usage.jsonl", "server.log"):
+        for name in ("meta.json", "messages.jsonl", "usage.jsonl", "server.log") if clear else ():
             if os.path.isfile(os.path.join(out, name)):
                 os.remove(os.path.join(out, name))
-        for name in ("blobs", "jobtrace"):
+        for name in ("blobs", "jobtrace") if clear else ():
             shutil.rmtree(os.path.join(out, name), ignore_errors=True)
 
 
@@ -713,20 +714,33 @@ class Player:
         return False
 
 
-def small_ram():
-    """--small's Max RAM setting: SMALL_RAM_GB, or None where the server's own choice for this machine is lower."""
-    if SERVER not in sys.path:
-        sys.path.insert(0, SERVER)
-    import budget
-    auto = budget.limit_mb(setting=0)
+def small_ram(server_dir, env):
+    """--small's Max RAM setting: SMALL_RAM_GB, or None where the server's own choice is lower: that checkout's, in the
+    environment it will get (BNGE_TOTAL_GB is another machine's RAM), in a process of its own."""
+    p = subprocess.run([sys.executable, "-c", "import sys; sys.path.insert(0, sys.argv[1]); import budget; print(budget.limit_mb(setting=0))",
+                        server_dir], env=env, capture_output=True, text=True, encoding="utf-8", timeout=60)
+    if p.returncode:
+        raise SystemExit(f"--small: the server's own memory limit could not be read:\n{p.stderr[-2000:]}")
+    auto = float(p.stdout.split()[-1])
     return SMALL_RAM_GB if not auto or auto > float(SMALL_RAM_GB) * 1024 else None
+
+
+def env_given(a):
+    """{name: value} of --env."""
+    out = {}
+    for kv in a.env:
+        k, sep, v = kv.partition("=")
+        if not sep:
+            raise SystemExit(f"--env: NAME=VALUE, not {kv!r}")
+        out[k] = v
+    return out
 
 
 def chosen(a):
     """{setting: value} of the command line: --quick, --small, --steady, --revamped-roads, then --setting."""
     out = {"viewDistanceMode": "fixed", "viewDistanceKm": QUICK_VIEW_KM} if a.quick or a.small else {}
-    if a.small and small_ram():
-        out["maxRamGb"] = small_ram()
+    if a.small and (ram := small_ram(a.server_dir, {**os.environ, **env_given(a)})):
+        out["maxRamGb"] = ram
     elif a.small:
         print(f"--small: Max RAM left at auto, which is under {SMALL_RAM_GB} GB on this machine", file=sys.stderr)
     if a.steady:
@@ -752,15 +766,12 @@ def capture(a):
     check_folders(a.cache, a.out, a.force)
     for d in (a.out, a.cache, os.path.join(a.out, "jobtrace")):
         os.makedirs(d, exist_ok=True)
-    env = dict(os.environ, PYTHONUNBUFFERED="1", BNGE_JOBTRACE=os.path.join(a.out, "jobtrace"))
+    env = dict(os.environ, PYTHONUNBUFFERED="1", BNGE_JOBTRACE=os.path.join(os.path.realpath(a.out), "jobtrace"))     # (it takes no symbolic link)
     if a.rebuild:
         env["BNE_REVISIT"] = "off"
-    given = {}
-    for kv in a.env:
-        k, sep, v = kv.partition("=")
-        if not sep:
-            raise SystemExit(f"--env: NAME=VALUE, not {kv!r}")
-        given[k] = env[k] = v
+    env.update(getattr(a, "own_env", None) or {})           # (pack.py's)
+    given = env_given(a)
+    env.update(given)
     user = tempfile.mkdtemp(prefix="worldlab-user-")
     try:
         settings.write(user)

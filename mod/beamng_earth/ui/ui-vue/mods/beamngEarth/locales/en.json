@@ -600,7 +600,7 @@
   "report.upload.failed": "Not sent: {error}",
   "report.upload.findId": "Quote this id on Discord or GitHub so we can find your report.",
   "report.upload.position": "Exact location: {location}",
-  "report.upload.privacy": "Sent privately to the BeamNG.Earth developers (the project's own server); not published. Kept 90 days. Nothing is sent until you click Send, and sending works with anonymous usage statistics off too: each report is your own choice. User names and home folders are removed; a random install id (no name or account) is sent with it so we can tell reports from one computer apart.",
+  "report.upload.privacy": "Sent privately to the BeamNG.Earth developers (the project's own server); not published. The developers read reports with the help of AI tools, including cloud-hosted ones. Kept 90 days. Nothing is sent until you click Send, and sending works with anonymous usage statistics off too: each report is your own choice. User names and home folders are removed; a random install id (no name or account) is sent with it so we can tell reports from one computer apart.",
   "report.upload.retry": "Try again",
   "report.upload.sending": "Sending...",
   "report.upload.sent": "Sent. Report id: {id}",

@@ -733,6 +733,20 @@ _SIMPLIFIED_BYTES = [0]
 _SIMPLIFIED_LOCK = threading.Lock()
 
 
+def _whole_parquet(path):
+    """Is path a Parquet file with both its ends ("PAR1")? A power cut soon after a copy was written left it at its full
+    size with only zeros in it (NTFS keeps a rename whose data never reached the disk); it was then read, and failed,
+    on every visit."""
+    try:
+        with open(path, "rb") as f:
+            if f.read(4) != b"PAR1":
+                return False
+            f.seek(-4, os.SEEK_END)
+            return f.tell() >= 8 and f.read(4) == b"PAR1"
+    except OSError:
+        return False
+
+
 def _simplified(wkb, parts):
     """mg.simplify_polygon_parts(parts, SIMPLIFY_DEG) of the polygon parsed from wkb (unclipped: the parts are wkb's
     alone), kept by wkb's hash: a territory's or a region's outline is the same in each of its thousands of cells, and
@@ -1201,8 +1215,8 @@ class Reader:
             path = u.split("://", 1)[-1]
             d = os.path.join(files[path].cache_dir, RG_DIR)
             f = os.path.join(d, f"{layer}_{tag}_{int(a)}_{int(b)}.parquet")
-            if not os.path.exists(f):
-                got, mine = xproc.once(f + ".lock", lambda f=f: f if os.path.exists(f) else None, RG_WAIT_S, kind)
+            if not _whole_parquet(f):       # (absent, or cut short: made (again))
+                got, mine = xproc.once(f + ".lock", lambda f=f: f if _whole_parquet(f) else None, RG_WAIT_S, kind)
                 if got is None:
                     try:
                         os.makedirs(d, exist_ok=True)

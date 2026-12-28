@@ -600,7 +600,7 @@
   "report.upload.failed": "Nicht gesendet: {error}",
   "report.upload.findId": "Nenne diese ID auf Discord oder GitHub, damit wir deinen Bericht finden.",
   "report.upload.position": "Genauer Standort: {location}",
-  "report.upload.privacy": "Der Bericht geht privat an die BeamNG.Earth-Entwickler (auf den Projektserver), wird nicht veröffentlicht und bleibt 90 Tage gespeichert. Erst ein Klick auf Senden übermittelt ihn, auch wenn anonyme Nutzungsstatistiken aus sind. Du entscheidest bei jedem Bericht. Benutzernamen und Benutzerordner werden entfernt. Eine zufällige Installations-ID ohne Name oder Konto hilft, Berichte desselben PCs zuzuordnen.",
+  "report.upload.privacy": "Der Bericht geht privat an die BeamNG.Earth-Entwickler (auf den Projektserver), wird nicht veröffentlicht und bleibt 90 Tage gespeichert. Die Entwickler lesen Berichte mit Hilfe von KI-Werkzeugen, auch von solchen in der Cloud. Erst ein Klick auf Senden übermittelt ihn, auch wenn anonyme Nutzungsstatistiken aus sind. Du entscheidest bei jedem Bericht. Benutzernamen und Benutzerordner werden entfernt. Eine zufällige Installations-ID ohne Name oder Konto hilft, Berichte desselben PCs zuzuordnen.",
   "report.upload.retry": "Erneut versuchen",
   "report.upload.sending": "Wird gesendet …",
   "report.upload.sent": "Gesendet. Berichts-ID: {id}",

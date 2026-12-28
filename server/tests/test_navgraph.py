@@ -1031,7 +1031,7 @@ class RulesTest(unittest.TestCase):
         self.assertAlmostEqual(navgraph.road_mph(F, 0, res), 25.0)
 
     def test_kmh_defaults_are_limits_a_km_h_country_posts(self):
-        # (the player's report KK25CFD8: an unmapped tertiary through Nuerburg drove and posted 35 mph, a 55 km/h sign)
+        # (an unmapped tertiary through Nuerburg drove and posted 35 mph, a 55 km/h sign)
         import speedsigns
 
         class F:
@@ -1171,6 +1171,7 @@ class RulesTest(unittest.TestCase):
         self.assertTrue(navgraph.road_rules("gb")["rightHandDrive"], "the game's name: true = driving on the left")
         self.assertTrue(navgraph.road_rules("GB")["redYellow"])
         self.assertFalse(navgraph.road_rules("NL")["redYellow"], "Dutch signals: red straight to green")
+        self.assertFalse(navgraph.road_rules("BE")["redYellow"], "Belgium: green comes after red (highway code 61.3.1)")
         self.assertFalse(navgraph.road_rules("DE")["rightHandDrive"])
         self.assertTrue(navgraph.road_rules("JP")["rightHandDrive"])
         self.assertFalse(navgraph.road_rules(None)["rightHandDrive"], "unknown: US rules")

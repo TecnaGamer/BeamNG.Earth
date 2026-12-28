@@ -602,7 +602,7 @@
   "report.upload.failed": "Envoi impossible : {error}",
   "report.upload.findId": "Indiquez cet identifiant sur Discord ou GitHub pour que nous retrouvions votre signalement.",
   "report.upload.position": "Emplacement exact : {location}",
-  "report.upload.privacy": "Envoyé en privé aux développeurs de BeamNG.Earth, sur le serveur du projet. Aucune publication. Conservé 90 jours. L’envoi se fait uniquement après un clic sur Envoyer, même si les statistiques d’utilisation anonymes sont désactivées. Vous décidez pour chaque signalement. Les noms d’utilisateur et dossiers personnels sont supprimés. Un identifiant d’installation aléatoire, sans nom ni compte, permet de reconnaître les signalements d’un même ordinateur.",
+  "report.upload.privacy": "Envoyé en privé aux développeurs de BeamNG.Earth, sur le serveur du projet. Aucune publication. Conservé 90 jours. Les développeurs lisent les signalements avec l’aide d’outils d’IA, y compris hébergés dans le cloud. L’envoi se fait uniquement après un clic sur Envoyer, même si les statistiques d’utilisation anonymes sont désactivées. Vous décidez pour chaque signalement. Les noms d’utilisateur et dossiers personnels sont supprimés. Un identifiant d’installation aléatoire, sans nom ni compte, permet de reconnaître les signalements d’un même ordinateur.",
   "report.upload.retry": "Réessayer",
   "report.upload.sending": "Envoi en cours…",
   "report.upload.sent": "Envoyé. Identifiant du signalement : {id}",

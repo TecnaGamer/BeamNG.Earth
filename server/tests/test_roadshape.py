@@ -1,5 +1,5 @@
 """Road revamp v2 phase P1b (roadshape.py, earthfast.deck_shape / deck_simple; BNE_ROADSHAPE=decks): a simple
-structure's deck takes the road's smooth line (no corner where its approach arrives turned: KGBXY1DG's cause), its
+structure's deck takes the road's smooth line (no corner where its approach arrives turned), its
 ends follow the road it crosses (skew), run over the approach as a buried skirt, and bank with a banked road; a deck
 of a structure with an END_ON edge (a ramp ending on it) is left as it was; off, nothing changes."""
 import math
