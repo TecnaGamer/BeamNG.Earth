@@ -9,6 +9,8 @@ mod cliffcuts;
 mod powerplants;
 mod cellgrid;
 mod mapcells;
+mod runwaymarks;
+mod busbays;
 mod cliffsurface;
 mod cliffappearance;
 mod cliffphoto;
@@ -125,6 +127,7 @@ mod levelrules;
 mod tapers;
 mod islands;
 mod ribbons;
+mod markrules;
 mod groundpaint;
 mod medians;
 mod deautobahn;
@@ -134,6 +137,8 @@ mod townsigns_de;
 mod cacheindex;
 mod dirsigns;
 mod dirsigns_face;
+mod threedshape;
+mod threedyaw;
 mod cachemap;
 mod abutfill;
 mod areacover;
@@ -147,6 +152,7 @@ mod townwalk;
 mod roadz;
 mod nvdb_marks;
 mod fartex;
+mod rock_inputs;
 mod photojpeg;
 mod missindex;
 mod leafon;
@@ -164,14 +170,17 @@ mod snowroad; // winter W3 (BNE_WINTER): snowy roads by plow class, sidewalks, s
 mod photomesh;
 mod deshadow;
 mod colormatch;
+mod mpwire;
 mod finished_tile;
 mod farglobal;
+mod farowner;
 mod farlocal;
 mod farpvs;
 mod farsel;
 mod dirtsteps;
 mod drivefeat;
 mod dirtnoise;
+mod driveinputs;
 mod racedig;
 mod racejoin;
 mod railmesh;
@@ -207,6 +216,7 @@ mod linethin;
 mod furnstations;
 mod delineators;
 mod stationgeom;
+mod busground;
 mod busstation;
 mod bridgepiers;
 mod girders;
@@ -224,9 +234,11 @@ mod places;
 mod planends;
 mod planset;
 mod corridor;
+mod sharehelper;
 mod approach;
 mod junctions;
 mod wallsindex;
+mod mpshare;
 mod roadwalls;
 mod mappedlamps;
 mod vegclumps;
@@ -256,6 +268,7 @@ mod structures;
 mod osmtagshards;
 mod buildyears;
 mod buildcolours;
+mod wearplan;
 mod gradebins;
 mod batter;
 mod par;
@@ -263,6 +276,7 @@ mod bc1fast;
 mod l0roads;
 mod groundphoto;
 mod genground;
+mod bakepack;
 mod ggshapes;
 mod ggshade;
 mod layerfold;
@@ -3288,7 +3302,6 @@ fn rock_core(img: numpy::ndarray::ArrayView3<u8>, u: numpy::ndarray::ArrayView2<
     Some(out)
 }
 
-#[pyfunction]
 fn rock<'py>(py: Python<'py>, rgb: PyReadonlyArray3<'py, u8>, u: PyReadonlyArray2<'py, f64>, area: RockArea)
              -> PyResult<Option<Bound<'py, numpy::PyArray3<u8>>>> {
     let (img, u) = (rgb.as_array(), u.as_array());
@@ -6837,6 +6850,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(dsm::fill_holes, m)?)?;
     m.add_function(wrap_pyfunction!(roadgeom::dedupe_polyline, m)?)?;
     m.add_function(wrap_pyfunction!(roadsmooth::road_smooth_line, m)?)?;
+    mpwire::register(m)?;
     m.add_function(wrap_pyfunction!(roadgeom::curve_deck, m)?)?;
     m.add_function(wrap_pyfunction!(roadgeom::curve_deck_radii, m)?)?;      // (390: BNE_DECK_K_SPEED)
     m.add_function(wrap_pyfunction!(roadgeom::deck_crest_radii, m)?)?;
@@ -6849,6 +6863,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(tunnelcover::tunnel_cover_roads_over, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelcover::tunnel_cover_askew, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelcover::tunnel_street_marks, m)?)?;
+    bakepack::register(m)?;
     m.add_function(wrap_pyfunction!(tunnelchain::tunnel_chain_nodes, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelchain::tunnel_portal_cover, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelarms::tunnel_arms_level, m)?)?;
@@ -6966,7 +6981,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(median_profile, m)?)?;
     m.add_function(wrap_pyfunction!(seg_dist_min, m)?)?;
     m.add_function(wrap_pyfunction!(contains_points, m)?)?;
-    m.add_function(wrap_pyfunction!(rock, m)?)?;
+    rock_inputs::register(m)?;
     m.add_function(wrap_pyfunction!(mip_levels, m)?)?;
     m.add_function(wrap_pyfunction!(srgb_monotonic, m)?)?;
     m.add_function(wrap_pyfunction!(loop_crossed, m)?)?;
@@ -7060,6 +7075,8 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(dejunction::de_stretch, m)?)?;
     m.add_function(wrap_pyfunction!(dejunction::de_junction, m)?)?;
     m.add_function(wrap_pyfunction!(speedsigns::speed_sign_general, m)?)?;
+    threedshape::register(m)?;
+    threedyaw::register(m)?;
     m.add_class::<cachemap::CoverIndex>()?;
     m.add_function(wrap_pyfunction!(cachemap::cover_rect_tiles, m)?)?;
     m.add_function(wrap_pyfunction!(abutfill::abut_between, m)?)?;
@@ -7249,6 +7266,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // conversions without a broadcast array); lonlat_to_ecef / ecef_to_frame (a layer's ECEF kept, Features.xy_in in
     // another frame by the rotation alone); wallsindex (roadwidth.Walls' bucket index)
     // 197: building_walls' shop_band (an office tower's lobby sheet)
+    mpshare::register(m)?;
     m.add_function(wrap_pyfunction!(mappedlamps::lamp_road_yaw, m)?)?;
     m.add_function(wrap_pyfunction!(mappedlamps::points_along, m)?)?;
     // 199: mappedlamps (the mapped street lamps' arms toward their road, the mapped points along each road; 198 is
@@ -7429,6 +7447,8 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(membudget::ram_swap_weight, m)?)?;
     m.add_function(wrap_pyfunction!(membudget::ram_counted_mb, m)?)?;
     m.add_function(wrap_pyfunction!(membudget::ram_burst_room_mb, m)?)?;
+    runwaymarks::register(m)?;
+    busbays::register(m)?;
     // 637: the map cells of arrays of points (mapcells.cells_of / cell_of)
     cellgrid::register(m)?;
     m.add_function(wrap_pyfunction!(mapcells::mapcells_xy, m)?)?;
@@ -7521,6 +7541,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(bc1fast::bc1_encode_fast, m)?)?;
     m.add_function(wrap_pyfunction!(bc1fast::mip_levels_fast, m)?)?;
     m.add_function(wrap_pyfunction!(bc1fast::bc1_ispc_linked, m)?)?;
+    sharehelper::register(m)?;
     // 290 (286 on its branch; 288 and 289 are other branches'): road stages shared by the server's processes (stageshare:
     // stage_claim, stage_wait, stage_release, stage_busy, stage_put, stage_get; server/plancache.py's stage_*,
     // grading._Planner._road_stage)
@@ -7566,6 +7587,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(pmtiles::pmt_ranges, m)?)?;
     // 306: genground::gg_fill_polys / gg_regions / gen_ground (the generated ground, BNE_GEN_GROUND: a block's 1 m base
     // colour from Sentinel-2 and the map's regions instead of a 1 m aerial photo; server/genground.py)
+    farowner::register(m)?;
     genground::register(m)?;
     host::register(m)?;
     netfetch::register(m)?;
@@ -7903,6 +7925,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // 18 km gabled roof, report W545TFKJ); street_points finds a spot clear of every carriageway (report 5T7V9FNQ).
     // 500: enu_rings and enu_bounds (mapgeom.enu_rings / enu_bounds: many rings' frame conversion in one call, the
     // per-ring enu_xy calls of railways.crossings, ChainView._todo and the like)
+    wearplan::register(m)?;
     m.add_function(wrap_pyfunction!(roadwear::surface_plan, m)?)?;
     m.add_function(wrap_pyfunction!(roadwear::puddle_plan, m)?)?;
     m.add_function(wrap_pyfunction!(roadwear::puddle_atlas_px, m)?)?;
@@ -8025,6 +8048,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // 537: try598 with 536 (P3e) and 535 (port2b) merged
     // 545: bus station feature extraction, layout, render and collision meshes (Codex GPT-6.2-Astra port).
     busstation::register(m)?;
+    busground::register(m)?;
     // 548: try598 with 547 and 545 (busstation) merged
     m.add_function(wrap_pyfunction!(railcrossings::rail_crossing_roads, m)?)?;
     m.add_function(wrap_pyfunction!(railcrossings::rail_cut_worn, m)?)?;
@@ -8069,6 +8093,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(terrainblock::build_block, m)?)?;
     m.add_function(wrap_pyfunction!(blockphoto::block_base_photo, m)?)?;
     m.add_function(wrap_pyfunction!(blockphoto::block_rgba, m)?)?;
+    markrules::register(m)?;
     m.add_class::<blockphoto::BlockPhotoOverlap>()?;
     m.add_function(wrap_pyfunction!(farstandin::far_standin, m)?)?;   // 597
     m.add_function(wrap_pyfunction!(landcover::landcover_samples, m)?)?;
@@ -8091,6 +8116,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     roadsysbind::register(m)?;
     tunnelrec::register(m)?;
     // 599: unalign::collider_unalign (colliders off the axis-aligned lattice, cdae.COLLIDER_UNALIGN_M)
+    driveinputs::register(m)?;
     unalign::register(m)?;
     // 604 (603 and 605 kept for other branches): cip (architecture v2's compact per-cell inputs: the lossless cell
     // codec of named arrays and blobs; cip_encode_cell, cip_cell_info, cip_decode; server/cip.py, tools/build_cip.py)
@@ -8300,6 +8326,8 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // 717 (the lanes of 2026-12-28 together): 713 (PRs #2272-#2279): frontage_refine, line_thin, line_thin_xy, seg_dists,
     // ring_area2 (their Python is gone), loop_crossed_any, openclear::over_tunnels; and without a new call: deckground.rs'
     // and segment_crossings' boxes, countrymap.rs' run boxes, islands.rs' way home, restore_tiles.rs' photo digest.
+    // 714 (Rust wave 2): the ports of PRs #2158, #2159, #2163, #2165, #2168, #2169, #2170, #2211, #2216, #2218, #2219 and
+    // #2220, listed in server/fast.py's note of 717; each module has its own ABI constant.
     m.add("VERSION", 717)?;  // (717: the lanes of 2026-12-28 together, note above; 716: 711 and 712 together, 2026-12-28, note above; 711: the reviewed branches of 2026-12-27 together, note above; 710: three faults of the road train's pictures, 2026-12-27, note above; 709: the road train's drives, 2026-12-27; 708: the road train, 2026-12-26; 704: rail_seg_hits and the nvdb99_* kernels; 703: tq567 / tq557 release rebuild: decslice.rs and decslice_core.rs, the decision digests (dec_canonical / dec_ring / dec_slice_digest / dec_dep_digest / dec_node_index), dec_ways_record / dec_ways_parse / dec_merge and DEC_SLICE_RULE (decisions.SLICE_NATIVE); 702: species.rs, vegetation's species rules (#1545; SPECIES_ABI 1), in the one 702 rebuild with tq334's dem_ledger_* (701 is left to #1588; the branch merging second keeps one 702 line and joins the notes); 700: jobtrace_*, tq384 stage 0; 699: roadtone green_cast, a tone row's 10th column (paved / concrete green-cast margin), tq340 (the integrator renumbers: m1refine-299, pr1528-review, pr1556-review also claim 699); 698: winter's far slot leases above the roads' 697, friday merge; 694: QP_FORMAT 11 landing knot bounds whatever the centre's credit, tq255; roads-worse-fix holds 693: the branch landing second renumbers above the other; 690: QP_FORMAT 10 landing_dig, tq252 (R2's profile_pin_field qtaper and the face-edge holds cut in tq259 r15, Codex r259m); 687: roadsys_end_digs, tq240 S1; 688: square.rs keep, SQ_FORMAT 3: a deck end at a tunnel's mouth keeps its ground; 689: keep_ends pass, dig_w = max(kept base, mouth), roadsys_pins_legacy kw, roadsys_end_digs removed, SQ_FORMAT 4)
     Ok(())
 }

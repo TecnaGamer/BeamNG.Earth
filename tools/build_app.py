@@ -322,6 +322,19 @@ def appimage(dist, png, out, tool):
                    [tool, appdir, out], check=True, env=env)
 
 
+def verify_server_modules(executable):
+    """Check the module archive inside each executable before signing or AppImage assembly."""
+    from PyInstaller.archive.readers import CArchiveReader
+    archive = CArchiveReader(executable)
+    modules = set()
+    for name, entry in archive.toc.items():
+        if entry[-1] == "z":
+            modules.update(archive.open_embedded_archive(name).toc)
+    missing = {"earthd", "blockworker", "threedmr", "fast", "jobtrace"} - modules
+    if missing:
+        sys.exit(f"Missing packaged server modules: {sorted(missing)}")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--appimagetool", default=shutil.which("appimagetool") or "appimagetool",
@@ -363,9 +376,11 @@ def main():
                   "run tools/build_bootloader.py first")
         dist = pyinstaller(work, ico, onefile=True, ver=ver, boot=boot)
         out = os.path.join(a.out, f"{NAME}-{ver}.exe")
+        verify_server_modules(os.path.join(dist, NAME + ".exe"))
         shutil.copyfile(os.path.join(dist, NAME + ".exe"), out)
     else:
         dist = pyinstaller(work, ico, onefile=False)
+        verify_server_modules(os.path.join(dist, NAME, NAME))
         if os.path.isfile(WEATHERSYNTH):
             print(f"bundled {bundle_weathersynth(dist)}")
         out = os.path.join(a.out, f"{NAME}-{ver}-x86_64.AppImage")

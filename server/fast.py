@@ -75,6 +75,10 @@ MIN_VERSION = 717 # (717: the lanes of 2026-12-28 together, note below; 716: 711
 # 712 (tq712; 705-711 are taken): the winter road kernels' results (snow.rs, snowpack.rs, roadstate.rs) changed under 704, no new interface (snow / roadstate / snowpack.NATIVE stay): MIN_VERSION 712 so that an older 704 module, with the old results, is refused.
 # 716 (2026-12-28): the modules of 711 and 712 in one build, no other change: MIN_VERSION 716, so that neither of the two alone passes
 # 717 (the lanes of 2026-12-28 together): 713 (PRs #2272-#2279): frontage_refine, line_thin, line_thin_xy, seg_dists, ring_area2 (their Python is gone), loop_crossed_any and over_tunnels (openclear.rs), and without a new call deckground.rs' and segment_crossings' boxes, countrymap.rs' run boxes, islands.rs' way home, restore_tiles.rs' photo digest
+# ... 714 (Rust wave 2): Python to Rust ports with the same results, each with its own ABI constant: driveinputs.rs
+# (df_*, #2163), markrules.rs (mk_*, #2165), wearplan.rs (rw_*, #2168), bakepack.rs (bp_*, #2170), runwaymarks.rs (#2211),
+# busbays.rs (#2216), busground.rs (#2218), farowner.rs / rock_inputs.rs / slot_place (#2219: the top-level rock and
+# staging_link are gone), threedshape.rs / threedyaw.rs (#2220), mpwire.rs (#2169), mpshare.rs (#2158), sharehelper.rs (#2159).
 if os.environ.get("BNE_BATTER", "off") == "vanilla":
     # ... with the vanilla slopes on (grading.BATTER_ON: batter_apply_vw, 503) too: never below the default (it was
     # set to 503 outright, which let a 505 binary start in that mode and fail at the first sidewalk, Codex r2a18)
@@ -117,6 +121,51 @@ LATE_KERNELS = ("foot_landing_points", "foot_landing")   # kernels a module of M
                         # (footlanding.rs, PR #1605: the road train's 710 has none, 711 does; droppable once 711 is built)
 
 
+_MODEL_SHAPE_CALLS = (
+    "_wedge_mask",
+    "_support_z", "rotate_xz",
+)
+
+
+def model_shape_api(host=None):
+    """Require a complete model geometry kernel before starting the world server."""
+    require(MIN_VERSION, "model geometry")
+    api = getattr(_ef, "threedshape", None)
+    revision = getattr(_ef, "THREED_SHAPE_ABI", None)
+    if (type(revision) is not int or revision != 2 or
+            not all(callable(getattr(api, name, None)) for name in _MODEL_SHAPE_CALLS + ("stl_mesh",))):
+        raise NativeMissing(f"Missing THREED_SHAPE_ABI 2. {REBUILD}{_loaded()}")
+    if host is not None and (getattr(api, "_host", None) is not host or
+                             getattr(host, "_shape_api", None) is not api or
+                             not all(getattr(host, name, None) is getattr(api, name)
+                                     for name in _MODEL_SHAPE_CALLS)):
+        raise NativeMissing(f"Stale THREED_SHAPE_ABI 2 bindings. {REBUILD}{_loaded()}")
+    return api
+
+
+_MODEL_YAW_CALLS = (
+    "_knn_edge_histogram",
+    "_edge_histogram",
+    "_dominant_angle", "_yaw_from_angles",
+)
+
+
+def model_yaw_api(host=None):
+    """Require a complete model orientation kernel before starting the world server."""
+    require(MIN_VERSION, "model orientation")
+    api = getattr(_ef, "threedyaw", None)
+    revision = getattr(_ef, "THREED_YAW_ABI", None)
+    if (type(revision) is not int or revision != 2 or
+            not all(callable(getattr(api, name, None)) for name in _MODEL_YAW_CALLS)):
+        raise NativeMissing(f"Missing THREED_YAW_ABI 2. {REBUILD}{_loaded()}")
+    if host is not None and (getattr(api, "_host", None) is not host or
+                             getattr(host, "_yaw_api", None) is not api or
+                             not all(getattr(host, name, None) is getattr(api, name)
+                                     for name in _MODEL_YAW_CALLS)):
+        raise NativeMissing(f"Stale THREED_YAW_ABI 2 bindings. {REBUILD}{_loaded()}")
+    return api
+
+
 def require_far_lease(what):
     """Raise NativeMissing unless the module speaks exactly the far slot lease interface this server's Python does
     (earthfast's FAR_LEASE_ABI: restore_batches' publish callable, restore_publish / restore_finished by lease,
@@ -142,6 +191,33 @@ def require_far_lease(what):
     require(MIN_VERSION, what)          # (its other checks: road_swap_snapshot)
 
 
+def far_owner_api():
+    """Reject a stale extension before admitting the first far tile writer."""
+    require_far_lease("far tile ownership")
+    api = getattr(_ef, "farowner", None)
+    if (getattr(_ef, "FAR_OWNER_ABI", None) != 2 or
+            getattr(api, "FAR_LEASE_ABI", None) != FAR_LEASE_ABI or
+            not all(callable(getattr(api, name, None)) for name in (
+                "Lease", "AnchorGone", "init", "busy", "admit", "bind", "holds", "regen", "release", "join",
+                "deleting", "deleted", "waiting", "wake", "drain", "dispatch", "start", "after"))):
+        raise NativeMissing(f"Missing FAR_OWNER_ABI 2. {REBUILD}{_loaded()}")
+    return api
+
+
+def run_claimed(cf, job, args):
+    """What a pool's worker runs for farowner.dispatch: job(*args) unless cf was cancelled first, the answer or the error
+    (even a BaseException, as concurrent.futures' own work item) to cf. Python, not Rust: a far tile build waits for
+    downloads, and a Rust frame on a waiting thread holds the exit up (fast.EXIT_WAIT_S) or crashes it."""
+    if not cf.set_running_or_notify_cancel():
+        return                      # (refused, or cancelled before a worker took it: never runs)
+    try:
+        result = job(*args)
+    except BaseException as e:
+        cf.set_exception(e)
+    else:
+        cf.set_result(result)
+
+
 class _Missing:
     """In place of the module when it is missing or too old: every function raises NativeMissing when called (so that
     importing a module that binds kernels at import time still works, e.g. in the launcher)."""
@@ -153,6 +229,24 @@ class _Missing:
         def missing(*_a, **_k):
             require(self.version, f"{self.what} ({name})")
         return missing
+
+
+def slot_api():
+    """Check the pooled shape writer before the server starts any work."""
+    require(714, "pooled shape publication")
+    if getattr(_ef, "SLOT_PLACE_ABI", None) != 1 or not callable(getattr(_ef, "slot_place", None)):
+        raise NativeMissing(f"Missing SLOT_PLACE_ABI 1. {REBUILD}{_loaded()}")
+    return _ef
+
+
+def rockface_api():
+    """The same namespace for the main server, spawned workers and source tools."""
+    require(714, "far tile rock inputs")
+    api = getattr(_ef, "rockface", None)
+    if (getattr(_ef, "ROCK_INPUTS_ABI", None) != 1 or
+            not all(callable(getattr(api, name, None)) for name in ("inputs", "tile_inputs", "rock"))):
+        raise NativeMissing(f"Missing ROCK_INPUTS_ABI 1. {REBUILD}{_loaded()}")
+    return api
 
 
 def native(version, what):

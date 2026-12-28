@@ -13,7 +13,12 @@ wall, not streaked) and faint horizontal strata. Noise finer than a texel's heig
 """
 import numpy as np
 
-import fast     # the texel loop is the Rust kernel earthfast.rock
+import fast
+
+# inputs(frame, x0, y0, size, U, ux0, uy0, usp), tile_inputs(frame, x0, y0, size, px, grid) (None for a tile without
+# heights) and rock(rgb, frame, x0, y0, size, U, ux0, uy0, usp) (rgb itself when nothing is steep): rock_inputs.rs
+_native = getattr(fast._ef, "rockface", None) or fast.native(714, "rock on steep ground")
+inputs, tile_inputs, rock = _native.inputs, _native.tile_inputs, _native.rock
 
 
 # The same ground should cross the rock tint's 38-58 degree ramp at the same slope. The block
@@ -57,26 +62,3 @@ def tile_rock(rgb, frame, square, grid, x0, y0, size, generated):
         x0 -= step
         y0 -= step
     return rock(rgb, frame, *square, g, x0, y0, step)
-
-
-def inputs(frame, x0, y0, size, U, ux0, uy0, usp):
-    return (np.asarray(U, np.float64), (x0, y0, size, ux0, uy0, usp, frame.lat0, frame.lon0))
-
-
-def tile_inputs(frame, x0, y0, size, px, grid):
-    """Rock inputs for a far texture with the usual gutter, or None for a tile without heights."""
-    if grid is None:
-        return None
-    import imagery
-    g = np.asarray(grid, np.float64)
-    if g.ndim != 2 or min(g.shape) < 2:
-        return None
-    return inputs(frame, *imagery.gutter_square(x0, y0, size, px), g, x0, y0, size / (g.shape[1] - 1))
-
-
-def rock(rgb, frame, x0, y0, size, U, ux0, uy0, usp):
-    """rgb with the steep texels drawn toward rock (see the module doc); rgb itself when nothing is steep."""
-    rgb = np.asarray(rgb)
-    fast.require(559, "rockface.rock")
-    got = fast._ef.rock(np.asarray(rgb, np.uint8), *inputs(frame, x0, y0, size, U, ux0, uy0, usp))
-    return rgb if got is None else got
