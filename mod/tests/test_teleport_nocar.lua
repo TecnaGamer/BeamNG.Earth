@@ -329,12 +329,12 @@ for _, flyOff in ipairs({ false, true }) do
   T.check(pumpUntil(function() return #received('commit_anchor') == commits + 1 end), 'commit (a tunnel)')
   T.check(pumpUntil(function() return st.placeFrames == nil end, 10), 'placed')
   T.check(near(cam.pos.z, 1183) and st.floorZ == 1100, 'a tunnel: first over the hill, the floor waited for')
-  frames(3)
+  frames(25)
   if flyOff then cam.pos = vec3(cam.pos.x + 2000, cam.pos.y + 1500, 1483) end
-  frames(3)
+  frames(25)
   local before = #cam.puts
   floorIn = true
-  frames(3)
+  frames(25)
   T.check(st.floorZ == nil, 'the floor collides: done waiting')
   if flyOff then
     T.check(#cam.puts == before and near(cam.pos.z, 1483),
@@ -363,7 +363,7 @@ do
   T.check(st.floorZ == 1100, 'the late floor waited for')
   floorIn = true
   rays = {}
-  frames(3)
+  frames(25)
   T.check(st.floorZ == nil and near(cam.pos.z, 1100 + 1 + core.CAM_ABOVE_M) and near(cam.pos.x, 30)
     and near(cam.pos.y, -20), string.format('down onto the floor at the spot (%.1f, %.1f, %.1f)', cam.pos.x,
     cam.pos.y, cam.pos.z))
@@ -488,10 +488,10 @@ do
     local x0, y0 = veh.pos.x, veh.pos.y
     frames(2)
     ground, veh.pos.x, veh.pos.z = -4.4, x0 + c[1], c[2]
-    frames(10)
+    frames(25)
     T.check((st.deckWait ~= nil) == c[3], string.format('moved %d m at z %.1f: waiting %s', c[1], c[2], tostring(c[3])))
     graph, deckZ, tilesIn = g, 1.6, true
-    frames(20)
+    frames(25)
     T.check(near(veh.pos.z, c[3] and 2.6 or c[2]) and near(veh.pos.x, x0 + (c[3] and 0 or c[1])) and near(veh.pos.y, y0),
       string.format('moved %d m at z %.1f: then at %.1f, %.1f m from the spot', c[1], c[2], veh.pos.z, veh.pos.x - x0))
   end
@@ -553,12 +553,92 @@ do
   frames(20)
   T.check(near(veh.pos.z, 0.5) and st.deckWait == nil, "another player's car: not lifted")
   MPVehicleGE = nil
+  -- a slow first visit (the causeway: 265 s): the wait's time does not run while the place loads, WAIT_MAX_S at most
+  local lpm = require('beamngEarth/loadprogress')
+  local active, loading = lpm.active, false
+  lpm.active = function() return loading end
+  local function pass(secs)
+    for _ = 1, secs / 5 do st.clock = st.clock + 5; frames(1) end
+    frames(25)
+  end
+  local function slow(secs, tiles, busy)
+    g = go({ 1.6 })
+    graph, ground, veh.pos.z = g, -4.4, -3.4
+    tilesIn, loading = tiles, busy
+    pass(secs)
+    deckZ, tilesIn, loading = 1.6, true, false
+    frames(25)
+  end
+  for _, c in ipairs({ { 265, false, true }, { 600, false, true }, { 600, false, false }, { 600, true, true } }) do
+    slow(c[1], c[2], c[3])
+    T.check(near(veh.pos.z, 2.6), string.format('loading %d s (tiles %s, line %s): up onto the deck (%.1f)', c[1],
+      tostring(c[2]), tostring(c[3]), veh.pos.z))
+  end
+  slow(920, false, true)
+  T.check(near(veh.pos.z, -3.4) and st.deckWait == nil, 'loading over 15 minutes: given up')
+  slow(200, true, false)
+  T.check(near(veh.pos.z, -3.4) and st.deckWait == nil, 'loaded, no deck for 200 s: given up')
+
+  for _, how in ipairs({ 'drives off', 'changes the car', 'teleports' }) do
+    g = go({ 1.6 })
+    graph, ground, loading = g, -4.4, true
+    pass(300)
+    T.check(st.deckWait ~= nil, how .. ': still waiting at 300 s')
+    local getID = veh.getID
+    if how == 'drives off' then veh.pos.x = veh.pos.x + 30
+    elseif how == 'changes the car' then veh.getID = function() return 4711 end
+    else core.teleport(lat + 0.05, -90.122465) end
+    if how ~= 'teleports' then frames(25) end
+    T.check(st.deckWait == nil, how .. ' during the wait: over')
+    veh.getID, loading = getID, false
+  end
+
+  g = go({ 8 })
+  water(nil, st.placeX, st.placeY)
+  graph, loading = g, true
+  pass(600)
+  deckZ, tilesIn, loading = 8, true, false
+  pass(200)
+  T.check(near(veh.pos.z, 0.5) and st.deckWait == nil, 'land under a viaduct, a slow load: stays down')
+  lpm.active = active
+
   water(nil)
   sea.update = seaUpdate
 
   roadsMod.settledFor, nav.currentGraph = settled, graphOf
   ct.getTerrainHeight = realQuery
   if not hadCt then _G.core_terrain = nil end
+end
+
+-- 5b3. a tunnel's floor on a slow load: waited for as a bridge's deck is; a car driven off is left alone
+do
+  local roadsMod = require('beamngEarth/roads')
+  local settled, tiles = roadsMod.settledFor, false
+  roadsMod.settledFor = function() return tiles end
+  for i, off in ipairs({ false, true }) do
+    tiles = false
+    groundAt = function(_, _, fromZ)
+      if fromZ and fromZ < 1180 then return tiles and 1100 or nil end
+      return 1180
+    end
+    core.teleport(44.0 + i / 20, 6.0)
+    answer(1180, { floorZ = 1100 })
+    local n = #received('commit_anchor')
+    T.check(pumpUntil(function() return #received('commit_anchor') == n + 1 end), 'commit (a slow tunnel)')
+    T.check(pumpUntil(function() return st.placeFrames == nil end, 10), 'placed (a slow tunnel)')
+    frames(25)
+    for _ = 1, 53 do st.clock = st.clock + 5; frames(1) end
+    if off then veh.pos.x = veh.pos.x + 30; frames(25) end
+    local z = veh.pos.z
+    tiles = true
+    frames(25)
+    if off then
+      T.check(st.floorZ == nil and near(veh.pos.z, z), 'a tunnel, driven off during the wait: left alone')
+    else
+      T.check(st.floorZ == nil and veh.pos.z < 1110, string.format('a tunnel loading 265 s: down (%.1f)', veh.pos.z))
+    end
+  end
+  roadsMod.settledFor = settled
 end
 
 -- 5c. a car and the free camera, into a tunnel: once the tube collides, the car down onto its floor and the camera
@@ -577,9 +657,9 @@ do
   commits = #received('commit_anchor')
   T.check(pumpUntil(function() return #received('commit_anchor') == commits + 1 end), 'commit (car, free camera, a tunnel)')
   T.check(pumpUntil(function() return st.placeFrames == nil end, 10), 'placed over the hill')
-  frames(3)
+  frames(25)
   floorIn = true
-  frames(3)
+  frames(25)
   put = cam.puts[#cam.puts]
   T.check(st.floorZ == nil and near(veh.pos.z, 1101), 'the car down onto the tube floor')
   T.check(near(put.z, 1100 + 1 + core.CAM_TUBE_OVER_M) and near(put.y, veh.pos.y - core.CAM_TUBE_BEHIND_M),
@@ -647,9 +727,9 @@ do
     return 1303
   end, 1303, { px = 0, py = 0, floorZ = 1200 })
   T.check(near(z, 1303) and st.floorZ == 1200, string.format('a tunnel: on the ground over it first (%.1f)', z))
-  frames(3)
+  frames(25)
   tube = true
-  frames(3)
+  frames(25)
   z = cam.puts[#cam.puts].z - core.CAM_ABOVE_M - 1
   T.check(st.floorZ == nil and near(z, 1200), string.format('... then down onto its floor (%.1f)', z))
   roadsMod.settledFor = settled
@@ -661,7 +741,7 @@ end
 core.onExtensionUnloaded()
 core.onExtensionLoaded()
 st = core._state()
-frames(3)
+frames(25)
 serverSend({ type = 'hello', overtureRelease = '2026-11-18.0', protocol = 4, format = 3, serverVersion = '0.4.0', sessionId = 's2', farFormat = 'cdae',
   material = 'bngEarthFar_v3', nearVisual = 'terrain' })
 local nPrep = #received('prepare_anchor')
@@ -669,7 +749,7 @@ T.check(pumpUntil(function() return #received('prepare_anchor') == nPrep + 1 end
 T.check(places.cannotGo() ~= nil, 'the start under way: greyed')
 local rq = last('prepare_anchor')
 serverSend({ type = 'anchor_ready', requestId = rq.requestId, anchorId = 99, lat = rq.lat, lon = rq.lon, groundZ = 1180 })
-frames(10)
+frames(25)
 T.check(st.anchor == nil and st.pending == nil and st.teleportRetry == nil, 'its terrain failed: no ground, nothing on its way')
 T.check(places.cannotGo() == nil, 'its terrain failed: Go on (not greyed for good)')
 
