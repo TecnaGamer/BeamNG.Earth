@@ -901,8 +901,8 @@ def keyed_env(k):
 #    (endmatch.rs across).
 # BNE_ROADSYS 24 (SQ_FORMAT 13, QP_FORMAT 16):
 #  - GitHub #1125: two raised carriageways side by side share the ground between their lines (pins.rs TWO_LINES_M);
-#  - GitHub #511: where a fast road's bridge that no survey measured is lifted off the ground, its approach takes half of
-#    the climb (square.rs FILL_LIFT_SHARE);
+#  - GitHub #511: where a fast road's bridge that no survey measured is lifted off the ground, its approach takes three quarters
+#    of the climb (square.rs FILL_LIFT_SHARE);
 #  - GitHub #514: a bridge that joins another is drawn at its own height up to the join (part.rs join_at), and a fork's
 #    nose stands where the trunk's bridge has begun (net.rs nose_past).
 ROADSYS_STRUCTURES_VERSION = 2

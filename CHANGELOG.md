@@ -67,7 +67,10 @@ What changed in each release of BeamNG.Earth, newest first.
 - Revamped roads: the girders under a bridge should no longer stand up through the road over the bridge's last metres, where the road comes down to the ground (GitHub #2172). Measured offline. Not checked in game.
 - Revamped roads: where a motorway's two carriageways lie side by side behind a bridge, the inner lanes of one should no longer drop to the height of the other (0.6 m, #1125). Measured offline. Not checked in game.
 - Revamped roads: where a motorway bridge that no lidar survey measured is raised over its surroundings, the road before it should now climb with it instead of meeting it in a short, steep rise (Perth, #511). Measured offline. Not checked in game.
-- Revamped roads: there should be fewer steps and gaps where one bridge joins another or splits from it (Perth, #514; one step of 0.36 m and a 2 m gap are gone, three dips of about 0.3 m are left). Measured offline. Not checked in game.
+- The road down from a bridge should no longer have a step across its lanes about 10 m behind the bridge where its slope changes (0.5 m in Perth, #511). Measured offline. Not checked in game.
+- Where two carriageways lie side by side at a bridge's end and one is lower, the inner lane of the higher one should no longer drop as it leaves the bridge (0.65 m in Manila, #1371). Measured offline. Not checked in game.
+- A street over the start of a tunnel should no longer sag at its bridge where the open cutting before the tunnel ends close beside it (0.4 m in Columbus, #1753). Measured offline. Not checked in game.
+- Revamped roads: there should be fewer steps and gaps where one bridge joins another or splits from it (Perth, #514; one step of 0.36 m and a 2 m gap are gone). Measured offline. Not checked in game.
 
 ## 1.11.6 beta (2026-12-21)
 

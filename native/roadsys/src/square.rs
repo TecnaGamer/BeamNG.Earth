@@ -25,7 +25,7 @@ use crate::prof;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-pub const SQ_FORMAT: u64 = 13;    // 13: QP_FORMAT 16, the approach of a lifted deck takes half of the climb (FILL_LIFT_SHARE); 12: QP_FORMAT 15, a pin line's width counts where it is that wide (HALF_STEP_M); 11: QP_FORMAT 14 (net.rs ground_order: a deck just off the ground is not over one that is not; roads passing at a shallow angle keep their clearance); 10: a ground road comes up to the bridge it joins between its ends; a through road keeps its mapped lanes past a fork (net.rs fork_extra); 9: approaches on a smeared slope raised too (on_slope); 8: fitted depths, raised approaches (fill), a fork's side from a lane's width (geom.rs branch_side); 7 (695, tq259): TUN1 carries each run end's owner (End: range, hi, inner), no tsnap (rule P's moved portal shelved), cases over KEEP_ARMS_MAX refused, floors in the key; 6 (694, tq257): kcases (the keep problem) and tq in place of keep_by; 2 (M3); 3 (688, tq240): SqStroke.keep; 4 (689): keep at built mouths and in the key, no QP store counters in json; 5 (693, tq255): mlows apart from lows, keep_by (each keep entry's tunnel)
+pub const SQ_FORMAT: u64 = 13;    // 13: QP_FORMAT 16, the approach of a lifted deck takes three quarters of the climb (FILL_LIFT_SHARE); 12: QP_FORMAT 15, a pin line's width counts where it is that wide (HALF_STEP_M); 11: QP_FORMAT 14 (net.rs ground_order: a deck just off the ground is not over one that is not; roads passing at a shallow angle keep their clearance); 10: a ground road comes up to the bridge it joins between its ends; a through road keeps its mapped lanes past a fork (net.rs fork_extra); 9: approaches on a smeared slope raised too (on_slope); 8: fitted depths, raised approaches (fill), a fork's side from a lane's width (geom.rs branch_side); 7 (695, tq259): TUN1 carries each run end's owner (End: range, hi, inner), no tsnap (rule P's moved portal shelved), cases over KEEP_ARMS_MAX refused, floors in the key; 6 (694, tq257): kcases (the keep problem) and tq in place of keep_by; 2 (M3); 3 (688, tq240): SqStroke.keep; 4 (689): keep at built mouths and in the key, no QP store counters in json; 5 (693, tq255): mlows apart from lows, keep_by (each keep entry's tunnel)
 pub const SQUARE_M: f64 = 2000.0;
 pub const BAND_M: f64 = 250.0;
 pub const MARGIN_M: f64 = 850.0;
@@ -54,7 +54,7 @@ const FILL_FULL_M: f64 = 0.4;
 // comes up part of the way, so the climb is shared between the two. Left on the ground, the deck's last 14 m took all of it,
 // 2.4 m on a motorway in Perth (GitHub #511); raised all the way, it buried the roads beside it
 const FILL_LIFT_M: f64 = 1.0;           // m the deck's end stands over the ground from where on
-const FILL_LIFT_SHARE: f64 = 0.5;       // ... how much of the height its approach takes, less with the distance
+const FILL_LIFT_SHARE: f64 = 0.75;      // ... how much of the height its approach takes, less with the distance
 // m the lowest land under the deck lies below the land up to FILL_LIFT_BESIDE_M beside it, from where on and where in full:
 // on flat land the elevation does not have the road below any lower, so its plan digs it out, and the bridge comes down to
 // its own road (Aligarh, India, GitHub #1707: a hump of 3 m on a flat highway else)
@@ -2099,7 +2099,7 @@ mod tests {
     }
 
     /// (SQ 13) A fast road's bridge that no survey measured, on level ground: lifted for the street it crosses, its own approach
-    /// comes up half of the way (GitHub #511). A slow road's, back on the ground within FILL_BACK_M, all the way as before.
+    /// comes up most of the way (GitHub #511). A slow road's, back on the ground within FILL_BACK_M, all the way as before.
     #[test]
     fn a_lifted_bridge_shares_the_climb_with_its_approach() {
         // (the street under it `cut` m under the land, so the bridge's ends stand 5.6 m off the ground, or 2.7 m with a cut of 2 m)
