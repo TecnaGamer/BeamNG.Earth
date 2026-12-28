@@ -18,9 +18,9 @@ You may obtain a copy of the License at: http://www.apache.org/licenses/LICENSE-
 
 See the License for the specific language governing permissions and limitations under the License.
 
-We also encourage you to join our Placemaker community (https://opensource.foursquare.com/placemaker/) where you can contribute and provide suggestions to improve the accuracy of the Data for future releases for yourself and others.
+We also encourage you to join our Placemaker community where you can contribute and provide suggestions to improve the accuracy of the Data for future releases for yourself and others.
 
 ----
 Additional notice of changes (not part of Foursquare's text, which ends above; that is from
 https://opensource.foursquare.com/places-notice-txt/, read 2026-12-28): Overture Maps Foundation transformed the Data to the
-Overture schema. BeamNG.Earth took a part of it, by kind of place and field, and packed it into its compact map cells.
+Overture schema. BeamNG.Earth kept some of its fields and packed the places into its compact map cells, by area.

@@ -528,9 +528,9 @@ def make(a, say=print):
         mapcells.cells_for_bbox(*_box(a.lat, a.lon, a.radius))
     except ValueError as e:
         raise SystemExit(f"a smaller --radius: {e}") from None
-    git = capturemod.git_state(capturemod.SERVER, ("server", "native", "mod", "start.py", "tools/worldlab"))
+    git = capturemod.git_state(capturemod.SERVER, ("server", "native", "mod", "start.py", "tools/worldlab", "docs/licenses"))
     if not git["commit"] or git["dirty"]:
-        raise SystemExit("a pack names the code it was made and proved with: commit the changes in server/, native/, mod/ and tools/worldlab/ first")
+        raise SystemExit("a pack names the code it was made and proved with: commit the changes in server/, native/, mod/, tools/worldlab/ and docs/licenses/ first")
     os.makedirs(os.path.dirname(out), exist_ok=True)
     if a.keep:
         a.keep = os.path.abspath(os.path.expanduser(a.keep))
