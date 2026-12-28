@@ -36,7 +36,7 @@ M.TILE_CAP = { { 300, 6000 }, { 700, 2400 }, { 1500, 900 }, { 1e9, 400 } }
 -- density settings (rescale: QUALITY_LEVELS' clump).
 M.CLUMP_M = 200
 M.FAR_ONLY = { conifer_clump = true, deciduous_clump = true, oak_west_clump = true, mediterranean_clump = true,
-  eucalyptus_clump = true, nz_broadleaf_clump = true }
+  eucalyptus_clump = true, nz_broadleaf_clump = true, birch_clump = true, oak_clump = true, beech_clump = true }
 -- small props only near the player (2026-10-14, Fells Point at street level: ~10 ms a frame for the Forest
 -- with a door on every house out to 300 m): the tile distance (m) beyond which a group is not shown
 -- rocks only over the fine ground (farfield.NEAR_RADII: L0 within 400 m): beyond it the coarser tiles round off the
@@ -145,6 +145,8 @@ M.TREE_GROUPS = {
   oak = true, beech = true, birch = true, pine = true, fir = true, redwood = true,
   cypress = true, olive = true, holm_oak = true, leafoff_n = true, leafoff_s = true,
   nz_broadleaf = true, nz_evergreen = true, nz_pine = true, nz_palm = true,
+  pine_eu = true, spruce = true, snag_broad = true, snag_conifer = true, oak_veteran = true, palm_dry = true,
+  savanna = true, laurel = true, pine_maritime = true,
 }
 
 local SCALE_MIN, SCALE_MAX = 0.3, 2.5      -- (M.pick's scale limits: an item is drawn at its mesh's height times these)
@@ -285,8 +287,7 @@ M.CATALOG = {
     { WCA .. 'trees/trees_conifer/pine_radiata_small', 8.6 }, { WCA .. 'trees/trees_conifer/pine_radiata_forest', 13.3 },
     { WCA .. 'trees/trees_conifer/pine_radiata_large', 13.2 }, { WCA .. 'trees/trees_conifer/pine_radiata_weathered', 13.2 },
     { ECA .. 'trees/trees_douglasfir/tree_douglasfir_large_a', 19.6 }, { ECA .. 'trees/trees_douglasfir/tree_douglasfir_large_d', 21.7 },
-    { IT .. 'trees/trees_italy/scots_pine', 18.9 }, { WCA .. 'trees/trees_conifer/redwood_tall', 38.5 },
-    { WCA .. 'trees/trees_conifer/redwood_split', 38.1 }, { WCA .. 'trees/trees_conifer/redwood_broad', 38.5 },
+    { IT .. 'trees/trees_italy/scots_pine', 18.9 },
   },
   oak_west = {
     { WCA .. 'trees/trees_oak/oak_d', 7.1 }, { WCA .. 'trees/trees_oak/oak_b', 8.2 }, { WCA .. 'trees/trees_oak/oak_c', 8.4 },
@@ -295,9 +296,7 @@ M.CATALOG = {
   },
   palm = {
     { JRI .. 'trees/trees_palm/palm_small', 8.9 }, { JRI .. 'trees/trees_palm/palm_short', 9.1 },
-    { WCA .. 'trees/trees_palm/fanpalm_short', 10.6 }, { WCA .. 'trees/trees_palm/fanpalm_skirt', 11.7 },
-    { WCA .. 'trees/trees_palm/fanpalm_full', 13.8 }, { JRI .. 'trees/trees_palm/palm_medium', 18.0 },
-    { WCA .. 'trees/trees_palm/fanpalm_tall', 18.5 }, { WCA .. 'trees/trees_palm/fanpalm_slim', 20.8 },
+    { JRI .. 'trees/trees_palm/palm_medium', 18.0 },
     { JRI .. 'trees/trees_palm/palm_tall', 25.3 },
   },
   juniper = {
@@ -409,6 +408,81 @@ M.CATALOG = {
     { IT .. 'trees/trees_italy/maritime_pine', 12.0 }, { IT .. 'trees/trees_italy/holm_oak', 12.9 },
     { IT .. 'trees/trees_italy/cork_oak_large_1', 13.9 },
   },
+  -- The trees' species (server vegetation.species_groups, species.rs): East Coast USA's "aspen" shapes wear the game's
+  -- birch bark and leaves; Douglas firs stand in for spruces (no stock spruce). Heights measured on the meshes.
+  birch = {
+    { ECA .. 'trees/trees_aspen/tree_aspen_small_low', 5.98 }, { ECA .. 'trees/trees_aspen/tree_aspen_small_b', 5.93 },
+    { ECA .. 'trees/trees_aspen/tree_aspen_small_a', 8.3 }, { ECA .. 'trees/trees_aspen/tree_aspen_small_c', 9.7 },
+    { ECA .. 'trees/trees_aspen/tree_aspen_small_d', 7.89 }, { ECA .. 'trees/trees_aspen/tree_aspen_large_b', 10.43 },
+    { ECA .. 'trees/trees_aspen/tree_aspen_large_a', 10.45 }, { ECA .. 'trees/trees_aspen/tree_aspen_forest_a', 15.62 },
+    { ECA .. 'trees/trees_aspen/tree_aspen_forest_b', 18.5 },
+  },
+  oak = {
+    { ECA .. 'trees/trees_oak/tree_oak_sml_a', 8.6 }, { ECA .. 'trees/trees_oak/tree_oak_sml_b', 9.5 },
+    { ECA .. 'trees/trees_oak/tree_oak_large_c', 15.5 },
+    { ECA .. 'trees/trees_oak/tree_oak_large_b', 15.9 }, { ECA .. 'trees/trees_oak/tree_oak_forest_a', 15.9 },
+    { ECA .. 'trees/trees_oak/tree_oak_forest_b', 16.0 },
+  },
+  beech = {
+    { ECA .. 'trees/trees_beech/tree_beech_bush_e', 6.11 }, { ECA .. 'trees/trees_beech/tree_beech_bush_d', 7.23 },
+    { ECA .. 'trees/trees_beech/tree_beech_small_c', 9.9 }, { ECA .. 'trees/trees_beech/tree_beech_small_b', 11.39 },
+    { ECA .. 'trees/trees_beech/tree_beech_small_d', 12.2 }, { ECA .. 'trees/trees_beech/tree_beech_large_c', 17.4 },
+    { ECA .. 'trees/trees_beech/tree_beech_forest_a', 20.2 }, { ECA .. 'trees/trees_beech/tree_beech_large_b', 21.1 },
+    { ECA .. 'trees/trees_beech/tree_beech_forest_b', 21.75 },
+  },
+  -- Scots pines: Italy's, with Monterey pines for variety (the filler, a crowd-grown one, in the woods only: FOREST_ONLY)
+  pine_eu = {
+    { WCA .. 'trees/trees_conifer/pine_radiata_small', 8.6 },
+    { WCA .. 'trees/trees_conifer/pine_radiata_large', 13.2 }, { WCA .. 'trees/trees_conifer/pine_radiata_weathered', 13.2 },
+    { IT .. 'trees/trees_italy/scots_pine', 18.9 },
+    { IT .. 'trees/trees_italy/scots_pine_filler', 14.21 },
+  },
+  spruce = {
+    { ECA .. 'trees/trees_douglasfir/tree_douglasfir_small_d', 5.01 },
+    { ECA .. 'trees/trees_douglasfir/tree_douglasfir_small_c', 7.78 },
+    { ECA .. 'trees/trees_douglasfir/tree_douglasfir_small_b', 11.2 }, { ECA .. 'trees/trees_douglasfir/tree_douglasfir_small_a', 13.4 },
+    { ECA .. 'trees/trees_douglasfir/tree_douglasfir_large_c', 18.9 }, { ECA .. 'trees/trees_douglasfir/tree_douglasfir_large_a', 19.6 },
+    { ECA .. 'trees/trees_douglasfir/tree_douglasfir_large_b', 21.4 }, { ECA .. 'trees/trees_douglasfir/tree_douglasfir_large_d', 21.7 },
+  },
+  -- standing dead trees in the forests
+  snag_broad = { { ECA .. 'trees/trees_oak/tree_oak_dead_b', 8.7 }, { ECA .. 'trees/trees_oak/tree_oak_dead_a', 12.54 } },
+  snag_conifer = { { ECA .. 'trees/trees_douglasfir/tree_douglasfir_dead_02', 13.96 } },
+  -- a rare old oak inside loose woods (server veteran_oaks: 11-17 m, near its own size)
+  oak_veteran = { { ECA .. 'trees/trees_oak/tree_oak_large_a', 13.22 } },
+  -- palms outside the tropics: fan and date palms
+  palm_dry = {
+    { WCA .. 'trees/trees_palm/fanpalm_short', 10.6 }, { WCA .. 'trees/trees_palm/fanpalm_skirt', 11.7 },
+    { IT .. 'trees/trees_italy/italy_palm_1_short', 11.74 }, { WCA .. 'trees/trees_palm/fanpalm_full', 13.8 },
+    { IT .. 'trees/trees_italy/italy_palm_1', 13.77 }, { WCA .. 'trees/trees_palm/fanpalm_tall', 18.5 },
+    { WCA .. 'trees/trees_palm/fanpalm_slim', 20.8 },
+  },
+  -- the coast redwoods, their fog belt's tall conifers only
+  redwood = {
+    { WCA .. 'trees/trees_conifer/redwood_split', 38.1 }, { WCA .. 'trees/trees_conifer/redwood_tall', 38.5 },
+    { WCA .. 'trees/trees_conifer/redwood_broad', 38.5 },
+  },
+  -- acacia-like trees of the savannas and the dry country
+  savanna = {
+    { JV .. 'trees/deserttrees/deserttree_bush_medium', 2.9 },
+    { IT .. 'trees/trees_italy/scraggly_2', 8.52 }, { IT .. 'trees/trees_italy/scraggly', 9.55 },
+    { JRI .. 'trees/trees_tropical_2/tro_tree_2_filler', 20.2 },
+    { JRI .. 'trees/trees_tropical_1/tro_tree_1_huge', 20.6 },
+    { JV .. 'trees/deserttrees/deserttree_dead', 10.61 },
+  },
+  -- the subtropics' and the south's evergreen broadleaf forests
+  laurel = {
+    { JRI .. 'trees/trees_tropical_2/tro_tree_2_tiny', 6.06 },
+    { IT .. 'trees/trees_italy/cork_oak_medium', 11.2 }, { IT .. 'trees/trees_italy/cork_oak_large_1', 13.9 },
+    { JRI .. 'trees/trees_tropical_2/tro_tree_2_medium', 18.53 },
+  },
+  -- maritime and Mediterranean pines
+  pine_maritime = {
+    { IT .. 'trees/trees_italy/maritime_pine_bush', 4.27 }, { IT .. 'trees/trees_italy/maritime_pine_2', 11.9 },
+    { IT .. 'trees/trees_italy/maritime_pine', 12.0 }, { IT .. 'trees/trees_italy/scots_pine', 18.9 },
+  },
+  birch_clump = { { ECA .. 'trees/trees_aspen/tree_aspen_forest_group', 20.1 } },
+  oak_clump = { { ECA .. 'trees/trees_oak/tree_oak_forest_group', 18.4 } },
+  beech_clump = { { ECA .. 'trees/trees_beech/tree_beech_forest_group', 23.8 } },
   -- New Zealand's trees (server vegetation.nz_groups: mixed by latitude): heights from the shapes' bounds (their .dae
   -- meshes, 2026-11-27). Tropical broadleaves (Jungle Rock Island's), dark evergreens (Italy's holm and cork oaks),
   -- radiata pine (West Coast USA's), palms; the north's and the south's bushes (Hirochi's ferns in both)
@@ -485,20 +559,7 @@ M.CATALOG = {
 -- natural=tree and tree rows): the stock shapes of that kind, all in folders MATERIALS already loads and all already
 -- drawn by other groups (no new shape's cost; only BARE's leafless oaks are new); heights from the shapes' bounds (the
 -- asset survey, 2026-11-10)
-M.CATALOG.oak = {
-  { ECA .. 'trees/trees_oak/tree_oak_sml_a', 8.6 }, { ECA .. 'trees/trees_oak/tree_oak_sml_b', 9.5 },
-  { ECA .. 'trees/trees_oak/tree_oak_large_a', 13.2 }, { ECA .. 'trees/trees_oak/tree_oak_large_c', 15.5 },
-  { ECA .. 'trees/trees_oak/tree_oak_large_b', 15.9 }, { ECA .. 'trees/trees_oak/tree_oak_forest_a', 15.9 },
-  { ECA .. 'trees/trees_oak/tree_oak_forest_b', 16.0 },
-}
-M.CATALOG.beech = {
-  { ECA .. 'trees/trees_beech/tree_beech_small_c', 9.9 }, { ECA .. 'trees/trees_beech/tree_beech_large_c', 17.4 },
-  { ECA .. 'trees/trees_beech/tree_beech_forest_a', 20.2 }, { ECA .. 'trees/trees_beech/tree_beech_large_b', 21.1 },
-}
-M.CATALOG.birch = {     -- (East Coast USA's aspens: white bark, the birches' and aspens' stand-in)
-  { ECA .. 'trees/trees_aspen/tree_aspen_small_a', 8.3 }, { ECA .. 'trees/trees_aspen/tree_aspen_small_c', 9.7 },
-  { ECA .. 'trees/trees_aspen/tree_aspen_forest_b', 18.5 },
-}
+-- (a mapped oak, beech, birch or redwood: the species' group of that name, in CATALOG above)
 M.CATALOG.pine = {
   { WCA .. 'trees/trees_conifer/pine_radiata_small', 8.6 }, { IT .. 'trees/trees_italy/maritime_pine_2', 11.9 },
   { IT .. 'trees/trees_italy/maritime_pine', 12.0 }, { WCA .. 'trees/trees_conifer/pine_radiata_large', 13.2 },
@@ -508,10 +569,6 @@ M.CATALOG.fir = {       -- (spruces, firs, larches, cedars, hemlocks: the Dougla
   { ECA .. 'trees/trees_douglasfir/tree_douglasfir_small_b', 11.2 }, { ECA .. 'trees/trees_douglasfir/tree_douglasfir_small_a', 13.4 },
   { ECA .. 'trees/trees_douglasfir/tree_douglasfir_large_c', 18.9 }, { ECA .. 'trees/trees_douglasfir/tree_douglasfir_large_a', 19.6 },
   { ECA .. 'trees/trees_douglasfir/tree_douglasfir_large_b', 21.4 }, { ECA .. 'trees/trees_douglasfir/tree_douglasfir_large_d', 21.7 },
-}
-M.CATALOG.redwood = {
-  { WCA .. 'trees/trees_conifer/redwood_split', 38.1 }, { WCA .. 'trees/trees_conifer/redwood_tall', 38.5 },
-  { WCA .. 'trees/trees_conifer/redwood_broad', 38.5 },
 }
 M.CATALOG.cypress = { { IT .. 'trees/trees_italy/cypress_tree', 7.2 } }
 M.CATALOG.olive = { { IT .. 'trees/trees_italy/olive', 4.3 } }
@@ -787,6 +844,34 @@ M.GROUP_MAX_M.vine = 450
 M.GROUP_MAX_M.vine_row = 450
 M.GROUP_MAX_M.creosote = 250       -- (as the other shrubs)
 M.NO_COLLIDE.creosote = true
+-- Trees in the open (server vegetation.open_groups: within 15 m of a road, on built-up land): each group's _open twin
+-- is its catalogue without the forest-interior shapes: the forest trees and fillers (tall, thin, sparse: meant to be
+-- seen among others), the large oaks (mossy, one with a huge flared trunk) and the conifers grown in a crowd (their
+-- lower half bare dead branches, or a sparse crown up top only)
+M.FOREST_ONLY = { '_forest', 'filler', 'tree_oak_large_', 'douglasfir_large_c', 'douglasfir_large_d',
+  'douglasfir_small_a', 'pine_radiata_weathered' }
+-- Jungle Rock Island's trees hung with vines (tro_vines_2d), by name: the forest's only, as the fillers
+M.FOREST_ONLY_NAMES = { tro_tree_1_huge = true, tro_tree_2_medium = true, tro_tree_2_tall = true }
+function M.forestOnly(shape)
+  if M.FOREST_ONLY_NAMES[shape:match('([^/]+)$') or ''] then return true end
+  for _, k in ipairs(M.FOREST_ONLY) do
+    if shape:find(k, 1, true) then return true end
+  end
+  return false
+end
+for _, g in ipairs({ 'deciduous', 'oak', 'birch', 'beech', 'pine_west', 'mediterranean', 'tropical', 'conifer', 'spruce',
+  'pine_eu' }) do
+  local out = {}
+  for _, v in ipairs(M.CATALOG[g]) do
+    if not M.forestOnly(v[1]) then out[#out + 1] = v end
+  end
+  if g == 'tropical' then     -- (its tall trees all hang with vines or are fillers: two of the island's without)
+    out[#out + 1] = { JRI .. 'trees/trees_tropical_2/tro_tree_2_tiny', 6.06 }
+    out[#out + 1] = { JRI .. 'trees/trees_tropical_2/tro_tree_2_tall_02', 26.8 }
+  end
+  M.CATALOG[g .. '_open'] = out
+  M.TREE_GROUPS[g .. '_open'] = true
+end
 M.CATALOG.straw_s, M.CATALOG.silage_s = M.CATALOG.straw_n, M.CATALOG.silage_n
 for _, g in ipairs({ 'straw_n', 'straw_s', 'silage_n', 'silage_s' }) do M.GROUP_MAX_M[g] = 400; M.ONE_SPELLING[g] = true end
 -- The months (1-12) a group shows in (server vegetation.bale_items: the bales after the harvest; the south's six months

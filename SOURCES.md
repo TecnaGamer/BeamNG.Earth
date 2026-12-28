@@ -174,11 +174,11 @@ Rhineland-Palatinate (`geo4.service24.rlp.de`), Japan (`cyberjapandata.gsi.go.jp
 - **US Interstates and US routes** (Natural Earth): the world map's Highways layer.
 - **Climate zones** (Beck et al. Köppen-Geiger map): which trees grow where and which landscape sounds play.
 - **Ecoregions, forest leaf types, European tree genera** (RESOLVE Ecoregions 2017; Copernicus Global Land Cover
-  100 m, 2019; ForestPaths European Tree Genus Map 2020, early access). The forest type map limits generic conifers
-  in predominantly deciduous woods worldwide. The ecoregion and genus maps are reserved for future species rules.
+  100 m, 2019; ForestPaths European Tree Genus Map 2020, early access). The trees' species are chosen by
+  them (`server/vegetation.py`, `native/earthfast/src/species.rs`).
 
   **Rebuilding the species maps.** Each file is made by one script from its public source. Vegetation cells include
-  the forest type map's SHA-256 in their cache key. If a rebuilt file's hash differs, compare the decoded arrays.
+  a digest of all of them in their cache key (`vegetation.data_key`). If a rebuilt file's hash differs, compare the decoded arrays.
   PNG and npz encoders can differ between Pillow and numpy versions.
 
   | File | sha256 | Recipe |

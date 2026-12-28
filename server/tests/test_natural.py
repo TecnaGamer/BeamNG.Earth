@@ -59,11 +59,12 @@ class SwitchesOffTest(unittest.TestCase):
             self.assertEqual(natural.veg_key(), "")
             self.assertEqual(natural.sea_key(), "")
             self.assertEqual(veg.groups_list(), list(veg.BASE_GROUPS))
-        # (the base groups' numbers never move: new ones are appended; vine_row, PR #1501, the 26th; New Zealand's
-        # seven, PR #1574, 27 to 33. The natural groups follow them: the tiles name their groups, the cells' VERSION moves)
-        self.assertEqual(len(veg.BASE_GROUPS), 33)
-        self.assertEqual(veg.BASE_GROUPS[25], "vine_row")
-        self.assertEqual(veg.GROUPS[:33], veg.BASE_GROUPS)
+        self.assertEqual(veg.BASE_GROUPS[25], "vine_row", "the base groups' numbers never move (vine_row, PR #1501, the 26th)")
+        self.assertEqual(len(veg.BASE_GROUPS), 69,
+                         "the first 26, the species rules' 36 (species.rs holds their numbers), New Zealand's 7")
+        self.assertEqual(veg.GROUPS[:69], veg.BASE_GROUPS)
+        self.assertEqual(len(set(veg.GROUPS)), len(veg.GROUPS), "every group name once (a mapped oak is the species' oak)")
+        self.assertEqual(veg.GROUPS.index("oak"), veg.G_OAK)
         with mock.patch.multiple(natural, TREES=True, VEG_ON=True):
             self.assertTrue(natural.veg_key().startswith("-nat"))
             self.assertEqual(veg.groups_list(), list(veg.GROUPS))

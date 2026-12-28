@@ -7065,12 +7065,13 @@ class Server:
         return sum(h) >= FIN_WORKER_SHARE * len(h) or self.fin_worker_tries % FIN_WORKER_PROBE == 0
 
     def attribution_rest(self):
-        """The credit line's sources other than imagery (weather, local snow, forest type, elevation)."""
+        """The credit line's sources other than imagery (weather, local snow, the species maps, elevation)."""
         parts = [weathermod.CREDIT] if self.weather is not None else []
         if getattr(self.snow, "field", None) is not None:
             parts.append(creditsmod.full_label(creditsmod.IMS_ID))
         if getattr(self, "veg", None) is not None:
-            parts.append(creditsmod.full_label("leaf:lc100"))
+            # (the maps the trees' species are chosen by, vegetation.species_groups)
+            parts += [creditsmod.full_label(i) for i in ("leaf:lc100", "eco:resolve", "genus:forestpaths")]
         return "; ".join(parts + [ELEVATION_CREDIT])
 
     def restart_refusal(self, conn, msg):
