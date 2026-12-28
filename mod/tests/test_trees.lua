@@ -1715,8 +1715,8 @@ do
   T.check(tallPicks('fir', 34) == 100 and tallPicks('conifer', 34) == 100 and tallPicks('spruce', 34) == 100,
     'a 34 m fir or spruce is always one')
   T.check(tallPicks('spruce_open', 34) == 0, 'none by a road or in town')
-  local n = tallPicks('pine_west', 36)
-  T.check(n > 0 and n < 100, 'the western giants stay mixed with the redwoods')
+  T.check(tallPicks('pine_west', 36) == 100 and tallPicks('redwood', 36) == 0,
+    "the west's giants: the tall firs, the redwoods in their own group (their fog belt's, server species_groups)")
   for h = 26, 44 do
     local _, sc = trees.pick('fir', h, 0.4)
     T.check(sc > 0.79 and sc < 1.26, 'a ' .. h .. ' m fir is near its own size')

@@ -822,7 +822,7 @@ class VeteranOakTest(unittest.TestCase):
     def test_cover(self):
         m = np.zeros((10, 10), bool)
         m[:, :5] = True
-        c = veg._cover_at(m, 1, np.array([5, 5, 5, 0]), np.array([0, 4, 9, 0]))
+        c = veg._cover_near(np.where(m, 3.0, 2.9), 3.0, 1, np.array([5, 5, 5, 0]), np.array([0, 4, 9, 0]))
         self.assertEqual(list(c), [1.0, 2 / 3, 0.0, 1.0])        # (the window clipped at the edges)
 
     def test_rules(self):

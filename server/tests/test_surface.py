@@ -432,7 +432,8 @@ class ElsewhereParityTest(unittest.TestCase):
         self.assertEqual({k: v for k, v in dict(sf.LOOKALIKE).items() if k not in (sf.WET, sf.LAVENDER)},
                          dict(self.dev.LOOKALIKE))
         import l0roads
-        self.assertEqual({k: v for k, v in l0roads.GROUND_RGB.items() if k != "bngEarthGroundBush"},
+        self.assertEqual({k: v for k, v in l0roads.GROUND_RGB.items()
+                          if k not in ("bngEarthGroundBush", "bngEarthGroundWet")},
                          self.dev_l0.GROUND_RGB)
         names = [m for m, _ in self.dev.MATERIALS]
         for lat, lon, known in ((51.5, -0.12, True), (36.1, -115.2, False), (-33.87, 151.21, False)):

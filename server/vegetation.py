@@ -914,7 +914,7 @@ def conifer_odds(share, height, is_tree=None):
 
 def veteran_oaks(group, height, lat, lcls, cover, u):
     """group with the veteran oaks in G_OAK_VETERAN: the forest's (land cover tree) oaks and broadleaves tall enough
-    where the canopy cover (_cover_at) is loose, u (hashed [0, 1) per tree) under their share (species.rs VETERAN_*),
+    where the canopy cover (_cover_near) is loose, u (hashed [0, 1) per tree) under their share (species.rs VETERAN_*),
     by the native kernel. Pure."""
     fast.require(702, "veteran_oaks")
     f64 = np.float64
@@ -958,18 +958,15 @@ EUC_FROM = (G_DECIDUOUS, G_CONIFER, G_MEDITERRANEAN, G_BIRCH, G_OAK, G_BEECH, G_
 VETERAN_WIN_M = 15.0
 
 
-def _cover_at(m, r, jj, ii):
-    """The share of m's pixels in the (2r+1)^2 window around the pixels (jj, ii), the window clipped at the grid's
-    edges. Pure, exact (integer sums)."""
-    m = np.asarray(m)
-    n_r, n_c = m.shape
-    c = np.zeros((n_r + 1, n_c + 1), np.int64)
-    c[1:, 1:] = m.astype(np.int64).cumsum(0).cumsum(1)
-    jj, ii = np.asarray(jj, np.int64), np.asarray(ii, np.int64)
-    r0, r1 = np.clip(jj - r, 0, n_r), np.clip(jj + r + 1, 0, n_r)
-    c0, c1 = np.clip(ii - r, 0, n_c), np.clip(ii + r + 1, 0, n_c)
-    s = c[r1, c1] - c[r0, c1] - c[r1, c0] + c[r0, c0]
-    return s / np.maximum(1, (r1 - r0) * (c1 - c0))
+def _cover_near(h, least, r, jj, ii):
+    """The share of h's pixels of at least `least` in the (2r+1)^2 window around each pixel (jj, ii), the window
+    clipped at the grid's edges. Pure, exact (whole counts)."""
+    n_r, n_c = h.shape
+    out = np.zeros(len(jj))
+    for k, (j, i) in enumerate(zip(np.asarray(jj).tolist(), np.asarray(ii).tolist())):
+        w = h[max(0, j - r):min(n_r, j + r + 1), max(0, i - r):min(n_c, i + r + 1)]
+        out[k] = np.count_nonzero(w >= least) / w.size
+    return out
 
 
 # Trees in the open (OPEN_ROAD_M from a road's edge, or on built-up land): no forest-interior shapes there (the
@@ -1495,9 +1492,7 @@ class Vegetation:
             open_ |= near[jj, ii]
         group = open_groups(group, open_)
         # a rare veteran oak inside loose broadleaf woods (veteran_oaks: never in the open, the twins above)
-        vsec = 1.0 / max(0.05, dmath.cos(dmath.radians(clat)))
-        cover = _cover_at(hs >= TREE_MIN_M, max(1, int(round(VETERAN_WIN_M * vsec / chm.dx))), jj, ii)
-        group = veteran_oaks(group, th, tlat, lcls, cover, _hash01(gx, gy, 39))
+        group = self._veterans(group, th, tlat, lcls, hs, jj, ii, _hash01(gx, gy, 39), clat, chm.dx)
         if _near_nz(tlat, tlon):
             # New Zealand's own trees (dev's nz_groups) in the species rules' place, from regional()'s groups
             nz = _in_box(tlat, tlon, NZ_BOX)
@@ -1787,6 +1782,18 @@ class Vegetation:
             log.debug("vegetation: no heights above the sea: %s", e)
             self._short()
             return None
+
+    @staticmethod
+    def _veterans(group, th, lat, lcls, hs, jj, ii, u, clat, dx):
+        """veteran_oaks for a cell's canopy tops: the canopy's cover only round those the rule would take with none
+        about (a few of a thousand; the window sums over the whole raster cost ~50 ms a cell, trees or not)."""
+        cover = np.zeros(len(group))
+        could = np.flatnonzero(veteran_oaks(group, th, lat, lcls, cover, u) != group)
+        if not len(could):
+            return group
+        r = max(1, int(round(VETERAN_WIN_M / max(0.05, dmath.cos(dmath.radians(clat))) / dx)))
+        cover[could] = _cover_near(hs, TREE_MIN_M, r, jj[could], ii[could])
+        return veteran_oaks(group, th, lat, lcls, cover, u)
 
     def _species(self, group, th, tlat, tlon, lcls, tmx, tmy, gx, gy, clat, u_mix):
         """species_groups for a cell's canopy tops (their DEM heights only where Eurasia's conifers or broadleaves
