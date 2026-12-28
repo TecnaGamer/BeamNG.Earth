@@ -33,7 +33,8 @@ class Packed:
     __slots__ = ("cls", "rest", "arrays", "nbytes")
 
     def __init__(self, pack):
-        self.cls, d = type(pack), pack.__dict__
+        # (a copy: another thread can keep the pack's slopes on it meanwhile, grading._batter_window)
+        self.cls, d = type(pack), dict(pack.__dict__)
         self.rest, self.arrays, self.nbytes = {}, {}, 0
         for name, a in d.items():
             how = None
@@ -87,7 +88,7 @@ def _count(n):
 
 
 def nbytes(pack):
-    return pack.nbytes if type(pack) is Packed else sum(getattr(v, "nbytes", 0) for v in pack.__dict__.values())
+    return pack.nbytes if type(pack) is Packed else sum(getattr(v, "nbytes", 0) for v in list(pack.__dict__.values()))
 
 
 def read(memo, mk, lock):

@@ -80,5 +80,21 @@ class PlanSetMemTest(unittest.TestCase):
             plansetmem.HOT_MB = old
 
 
+class WhileRead(unittest.TestCase):
+    def test_a_value_kept_on_the_pack_while_it_is_shortened(self):
+        from types import SimpleNamespace
+        from unittest import mock
+        pack = SimpleNamespace(h=np.zeros(4096), rh=np.ones(4096))
+        real = plansetmem._bits
+
+        def bits(a):
+            pack._batter_window = "kept by another thread"      # (a dict that grows while it is gone through: RuntimeError)
+            return real(a)
+        with mock.patch.object(plansetmem, "_bits", bits):
+            got = plansetmem.Packed(pack).whole()
+        np.testing.assert_array_equal(got.h, pack.h)
+        np.testing.assert_array_equal(got.rh, pack.rh)
+
+
 if __name__ == "__main__":
     unittest.main()
