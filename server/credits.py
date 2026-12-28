@@ -64,6 +64,7 @@ IMAGERY = {
 }
 IMAGERY.update({n: v[1] for n, v in __import__("imagery_regional").REGIONAL.items()})   # their own wording
 IMAGERY["bcortho"] = __import__("bcortho").ATTRIBUTION
+IMAGERY["nzortho"] = __import__("nzortho").ATTRIBUTION
 # (the project's own tile host, cdn.py: ESA WorldCover's Sentinel-2 composite, CC BY 4.0's required notice)
 IMAGERY["bngs2"] = "Contains modified Copernicus Sentinel data 2021 (ESA WorldCover Sentinel-2 composite, CC BY 4.0)"
 IMAGERY["bngaer"] = "BeamNG.Earth aerial packs: USDA NAIP (public domain) and open national orthophotos"
@@ -100,7 +101,7 @@ SHORT = {
     "img:de_rp": "GeoBasis-DE/LVermGeoRP",
     "img:japan": "GSI Japan", "img:hongkong": "LandsD Hong Kong",
     "img:au_nsw": "Spatial Services NSW", "img:au_tas": "theLIST Tasmania",
-    "img:ontario": "Ontario GEO", "img:bcortho": "LidarBC photos",
+    "img:ontario": "Ontario GEO", "img:bcortho": "LidarBC photos", "img:nzortho": "LINZ aerial photos",
     "img:bngs2": "ESA WorldCover Sentinel-2 2021 (Copernicus)",
     f"dem:{demmod.MAPTERHORN['name']}": "Mapterhorn", f"dem:{demmod.AWS['name']}": "AWS Terrain Tiles / Mapzen",
     f"dem:{polardem.SOURCE}": "Copernicus DEM (DLR, Airbus)",
@@ -114,7 +115,7 @@ SHORT = {
 # airports, gravity. id -> short name.
 FEATURES = {
     "map:Overture": "Overture Maps", "map:OpenStreetMap": "OpenStreetMap", "map:Microsoft ML Buildings": "Microsoft",
-    "map:TomTom": "TomTom", "map:Esri Community Maps": "Esri", "map:Google Open Buildings": "Google",
+    "map:LINZ": "LINZ (Land Information New Zealand)", "map:TomTom": "TomTom", "map:Esri Community Maps": "Esri", "map:Google Open Buildings": "Google",
     "map:USGS Lidar": "USGS Lidar", "map:doi:10.5281/zenodo.8174931": "Shi et al. (East Asia buildings)",
     "land:esa-worldcover": "ESA WorldCover", "canopy:meta-wri-chm": "Meta & WRI",
     "canopy:lidarbc-chm": "LidarBC (OGL-BC)",
@@ -124,6 +125,7 @@ FEATURES = {
     "roof:lod2-ch": "swisstopo (swissBUILDINGS3D)",
     "roof:lod2-ee": "Estonian Land and Spatial Development Board",
     "roof:lod2-wien": "Stadt Wien (data.wien.gv.at)",
+    "roof:lidar-nz": "LINZ and councils (lidar, aerial photos, building outlines)",
     "roof:3dbag": "3DBAG (tudelft3d, 3DGI)",
     "bld:bdtopo-fr": "IGN BD TOPO",
     "veg:haie-fr": "IGN BD TOPO", "veg:rpg-fr": "IGN RPG",
@@ -181,8 +183,14 @@ LONG = {
     "land:jrc-gsw": "Water share: Source: EC JRC/Google. Pekel, J.-F., Cottam, A., Gorelick, N., Belward, A. S. (2016): "
                     "High-resolution mapping of global surface water and its long-term changes. Nature 540, 418-422 "
                     "(Copernicus Programme), data changed",
+    "map:LINZ": "Farm fences and shelter belts in New Zealand: Source: Land Information New Zealand (LINZ), Topo50 "
+                "(CC BY 4.0), data changed",
     "roof:lod2-wien": "Roof shapes and heights in Vienna: Datenquelle: Stadt Wien - data.wien.gv.at (Generalisiertes "
                       "Dachmodell LOD2.1, CC BY 4.0), data changed",
+    "roof:lidar-nz": "Roof shapes, heights and colours in New Zealand: LiDAR 1m DSM and DEM, aerial photos and NZ Building "
+                     "Outlines, Toit\u016b Te Whenua Land Information New Zealand and the councils that commissioned the "
+                     "surveys (CC BY 4.0, https://creativecommons.org/licenses/by/4.0/), measured from the surface models, "
+                     "data changed",
 }
 SHORT.update(FEATURES)
 # Both canopy sources include the Meta/WRI credit. Show the forest type alongside it once.

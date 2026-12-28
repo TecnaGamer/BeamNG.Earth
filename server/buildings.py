@@ -27,6 +27,7 @@ import landmarks
 import mapgeom
 import osmml
 import nycmassing
+import nzfarm
 import osmcolours
 import osmyears
 import ships
@@ -509,7 +510,7 @@ class RoofPhotoFuture:
 # Virginia's box (south of 39.47 N), so its tiles read Virginia's service, blank outside that state, and no roof or
 # square there was ever coloured (Fells Point's red-brick Broadway Square drawn grey pavers, the user's report 14,
 # 2026-11-12)
-PHOTO_EXTRA_SOURCES = ("md6in",)
+PHOTO_EXTRA_SOURCES = ("md6in", "nzortho")
 
 
 def _photo_sources(frame, x0, y0, x1, y1):
@@ -8634,8 +8635,12 @@ def road_tile(
     if props is not None and lines:
         props.extend(doors(items, lines, x0, y0))
     meshes = build_parts(items, with_lod=True)
+    farm = nzfarm.tile_parts(frame, tx, ty, md, ground, items)
+    if farm:                    # (New Zealand's farm fences: parts of their own, drawn only)
+        import roads as _roads
+        meshes = list(meshes) + farm[:max(0, _roads.BLD_PARTS_MAX - len(meshes))]
     bld = (
-        (meshes, collider_boxes(items, x0, y0), collision_mesh(items))
+        (meshes, collider_boxes(items, x0, y0), collision_mesh(items) or (nzfarm.no_collision() if farm else None))
         if meshes
         else None
     )
