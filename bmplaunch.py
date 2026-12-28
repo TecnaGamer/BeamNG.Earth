@@ -41,7 +41,8 @@ BUILD_SCRIPT = (
     "cmake -S /src -B /tmp/b -DCMAKE_BUILD_TYPE=Release -Dhttplib_DIR=/tmp/hl -DCMAKE_CXX_FLAGS=-I/tmp/hl/inc >/dev/null; "
     "cmake --build /tmp/b -j\"$(nproc)\" >/dev/null; cp /tmp/b/BeamMP-Launcher /out/BeamMP-Launcher")
 EXE = "BeamMP-Launcher.exe" if IS_WIN else "BeamMP-Launcher"
-SETTINGS = "beammp.json"        # in the app's data folder: {"declined": true} once the player said no
+SETTINGS = "beammp.json"        # in the app's data folder: {"declined": true} once the player said no; launcher and
+                                # confirmed: the player's own launcher (remember)
 
 
 def _settings(data_dir):
@@ -116,23 +117,52 @@ def set_on_launch(user_dir, value):
         json.dump(d, f, indent=2)
 
 
+def _saved_launcher(data_dir):
+    d = _settings(data_dir)
+    p = d.get("launcher")
+    return (p, d.get("confirmed") == p) if isinstance(p, str) and p else (None, False)
+
+
 def remembered(data_dir):
-    """The launcher the player pointed us at (the install question's "I have it", or --beammp-launcher)."""
-    p = _settings(data_dir).get("launcher")
-    return p if isinstance(p, str) and p else None
+    """The launcher the player pointed us at (the install question's "I have it", --beammp-launcher, or the settings
+    page's choice); one saved without the player's confirmation (unconfirmed) is not used."""
+    p, sure = _saved_launcher(data_dir)
+    return p if sure else None
+
+
+def unconfirmed(data_dir):
+    """A launcher an older version saved, before the confirmation was kept with it (launcher.confirm_beammp asks), or
+    None."""
+    p, sure = _saved_launcher(data_dir)
+    return None if sure else p
+
+
+def forget_launcher(data_dir):
+    save_settings(data_dir, launcher=None, confirmed=None)
+
+
+def keep_launcher(data_dir, exe):
+    """Keep exe (launcher_at's) as the launcher the player chose and confirmed."""
+    save_settings(data_dir, launcher=exe, confirmed=exe)
 
 
 def remember(data_dir, path):
     """Keep a launcher the player has elsewhere (a player's own build in a folder of their own was not found and they
-    did not want a second one, 2026-10-24). A folder is taken too (its launcher inside). Returns the path, or None
-    when there is no launcher there."""
+    did not want a second one, 2026-10-24). Returns the path, or None when there is no launcher there."""
+    exe = launcher_at(path)
+    if exe:
+        keep_launcher(data_dir, exe)
+    return exe
+
+
+def launcher_at(path):
+    """The launcher at a typed or chosen path (a folder is taken too: its launcher inside), or None. Nothing is kept."""
     path = os.path.abspath(os.path.expanduser((path or "").strip().strip('"').strip("'")))
     if os.path.isdir(path):
         inside = [os.path.join(path, *sub, EXE) for sub in ((), ("bin",), ("build",))]
         path = next((p for p in inside if os.path.isfile(p)), path)
     if not (os.path.isfile(path) and (IS_WIN or os.access(path, os.X_OK))):
         return None
-    save_settings(data_dir, launcher=path)
     return path
 
 

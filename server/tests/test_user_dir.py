@@ -29,10 +29,16 @@ class CheckTest(unittest.TestCase):
         self.theirs = os.path.join(self.tmp.name, "Mikołaj", "Documents", "BeamNG.drive", "current")
         for d in (self.ours, self.theirs):
             os.makedirs(os.path.join(d, "mods"))
+            self.log(d)
         self.dd = os.path.join(self.tmp.name, "data")
         patch = mock.patch.object(apppaths, "data_dir", return_value=self.dd)
         patch.start()
         self.addCleanup(patch.stop)
+
+    @staticmethod
+    def log(folder):
+        with open(os.path.join(folder, "beamng.log"), "w") as f:
+            f.write("x")
 
     def check(self, game):
         srv = mock.Mock(user_dir=self.ours)
@@ -51,6 +57,19 @@ class CheckTest(unittest.TestCase):
         self.assertEqual(sent[0]["type"], "user_dir_mismatch")
         self.assertEqual(os.path.normpath(sent[0]["game"]), os.path.normpath(self.theirs))
         self.assertEqual(os.path.normpath(apppaths.saved_user_dir()), os.path.normpath(self.theirs))
+
+    def test_kept_only_where_the_game_has_run_and_apart_from_the_apps_folder(self):
+        plain = os.path.join(self.tmp.name, "plain")
+        within = os.path.join(self.dd, "x", "current")
+        around = os.path.join(self.tmp.name, "current")         # (its base holds the data folder too)
+        for d in (plain, within, around, self.dd):
+            os.makedirs(d, exist_ok=True)
+        for d in (within, around, self.dd, self.tmp.name):
+            self.log(d)
+        for d in (plain, within, around, self.dd, self.tmp.name):
+            with self.subTest(d):
+                self.assertEqual([m["type"] for m in self.check(d)], ["user_dir_mismatch"], "still told")
+                self.assertIsNone(apppaths.saved_user_dir(), "not kept")
 
     def test_a_folder_we_cannot_see_is_not_judged(self):
         """Proton's C:/users/steamuser/..., a Flatpak sandbox's home: not the host's paths."""

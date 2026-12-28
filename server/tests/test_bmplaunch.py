@@ -189,6 +189,23 @@ class ElsewhereInHome(unittest.TestCase):
                 self.assertEqual(bmplaunch.find(data, env={}), newer, "gone: the others again")
 
 
+    def test_unconfirmed_path_is_not_used(self):
+        with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as data:
+            mine = self.exe(home, "somewhere", "odd")
+            bmplaunch.save_settings(data, launcher=mine)            # (as an older version saved it)
+            self.assertIsNone(bmplaunch.remembered(data))
+            self.assertEqual(bmplaunch.unconfirmed(data), mine)
+            self.assertNotIn(mine, bmplaunch.candidates(data, env={}, home=home))
+            bmplaunch.save_settings(data, confirmed=mine + "x")
+            self.assertIsNone(bmplaunch.remembered(data), "another path's confirmation")
+            bmplaunch.keep_launcher(data, mine)
+            self.assertEqual((bmplaunch.remembered(data), bmplaunch.unconfirmed(data)), (mine, None))
+            bmplaunch.forget_launcher(data)
+            self.assertEqual((bmplaunch.remembered(data), bmplaunch.unconfirmed(data)), (None, None))
+            self.assertEqual(bmplaunch.launcher_at(os.path.dirname(mine)), mine)
+            self.assertIsNone(bmplaunch.remembered(data), "launcher_at keeps nothing")
+
+
 class ChildEnv(unittest.TestCase):
     def test_app_library_path_left_out(self):
         env = {"LD_LIBRARY_PATH": "/tmp/_MEI123", "LD_LIBRARY_PATH_ORIG": "/opt/lib", "APPDIR": "/tmp/.mount", "HOME": "/h"}

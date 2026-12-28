@@ -90,7 +90,8 @@ folder's real files:
 1. **Install / Update** the first time for an add-on shows a notice: who made it, that BeamNG.Earth did not make it
    (and whether it reviewed that version), that it runs like any mod with the same access, where it comes from, and
    which older copies are removed. The agreement is kept per add-on and author (`/settings/beamngEarth_addons.json`);
-   a new author in the registry asks again. The server refuses an install without it too.
+   a new author in the registry asks again. The server refuses an install without it too. (A program beside the game
+   that was added from GitHub is asked about outside the game as well: "Permission to run a program".)
 2. The server picks the newest release that is not a pre-release and has the file (with `trust: reviewed`: a reviewed
    file only), downloads it to `<mods>/<modFile>.bnge-part`, checks its size and the SHA-256 digest GitHub publishes
    for the asset, that it is a readable zip with no absolute or `..` names and the game's folders at its top, then
@@ -715,13 +716,44 @@ server's own workers only (`childenv.WORKER_ONLY`: the DEM answer ledger's key).
 it when the server starts. A companion
 entry without `run` is downloads only.
 
+### Permission to run a program
+
+| where the entry comes from | asked |
+|---|---|
+| BeamNG.Earth's own list (online or bundled) | no |
+| the local list, written by hand or by a setup program | no |
+| Add from GitHub (`added: true` in the local list) | once per repository |
+
+The question is a window of the system's, outside the game (`apppaths.confirm`: a message box on Windows, zenity or
+kdialog on Linux), before the download, at **Start**, or when the app starts for a program that starts with it. It names
+the repository and the file; no answer within 75 seconds counts as no. One **Allow** (**Yes** on Windows) covers that
+repository's later installs, updates and starts, and is kept in `<data>/approvals.json` (`apppaths.Approvals`).
+**Remove** forgets it. After a No the same question comes again only once BeamNG.Earth itself was closed and started
+again, and that program's **Starts with BeamNG.Earth** is turned off if the No was given at the app's start; a question
+left unanswered can be asked once more. The notice's agreement in the game (`consent`) is separate and does not count
+as this permission.
+
+Where no window can be shown (Steam's Game Mode, a desktop without zenity and kdialog), start BeamNG.Earth once in
+Desktop Mode and press the button there, or start it once with `--allow-addon OWNER/NAME`. A permission given once
+holds there too.
+
+Each install records the file's source in the add-on's `installed.json` (`source`: repository, SHA-256, `added`), and
+every start (`addonrun.Runner.start`, its `allow` check) compares the file on disk with it and with the entry's
+repository. A copy without a matching record (installed by an older version, changed since, or its entry replaced by
+another repository's) gets one when its SHA-256 is that of the entry's local file or of one of its repository's last
+releases; otherwise it does not start until **Update**, or Remove and Install.
+
+For authors: `uiAddonInstall(id, true)` and `uiAddonManage(id, 'start')` work as before. While the window waits the
+add-on's status stays `progress` (with a text that says so), for up to about 80 seconds more than the download takes; a
+No arrives as `error` with a readable text.
+
 ## The local list (try an add-on first)
 
 `<data>/addons/local.json` (Linux: `~/.cache/beamng-earth/addons/local.json`; Windows:
 `%LOCALAPPDATA%\beamng-earth\addons\local.json`), the registry's format, each entry with `local: {file, tag}`
 (an absolute path on this computer). Shown with a **Local** badge; an entry with a registry id takes that one's place
 (a changed copy tried before its author releases it); its file is installed with its own SHA-256, and GitHub's releases
-still make its changelog. Only that file can add local entries.
+still make its changelog. Only that file can add local entries. The file must be outside the game's user folder.
 
 Example: Live GPS with its `--feed` mode (reads the position from the companion feed instead of the relay, so no
 `-bngeport` launch option):

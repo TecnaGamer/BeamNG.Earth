@@ -10,13 +10,17 @@ import tempfile
 import time
 import unittest
 from unittest import mock
+import hashlib
+import threading
 import zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 import addonrun  # noqa: E402
 import addons  # noqa: E402
+import apppaths  # noqa: E402
 
 
 def zip_of(names):
@@ -315,6 +319,277 @@ class DamagedZipTest(unittest.TestCase):
                 self.assertIsNone(c["manifest"])
 
 
+class FakeWindow:
+    """apppaths.confirm's place: the answers in turn ("yes" by default), and the texts it was asked."""
+
+    def __init__(self, *answers):
+        self.answers, self.texts = list(answers), []
+
+    def __call__(self, title, text, yes, no):
+        self.texts.append(text)
+        return self.answers.pop(0) if self.answers else "yes"
+
+
+class PermissionTest(unittest.TestCase):
+    """A companion's permission to run (docs/ADDONS.md): the question outside the game, the installed file's recorded
+    source, and every start's check. No process is started: the runner's Popen is a fake."""
+    REPO = "someone/tool"
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp(prefix="addonperm_")
+        self.data = os.path.join(self.d, "data")
+        self.user = os.path.join(self.d, "user", "current")
+        os.makedirs(os.path.join(self.data, "addons"))
+        os.makedirs(self.user)
+        self.files = {}                 # url -> bytes
+        self.rels = {}                  # repo (lower case) -> its releases, newest first
+
+        class P:
+            pid, returncode = 4242, None
+
+            def poll(self):
+                return self.returncode
+
+            def terminate(self):
+                self.returncode = 0
+
+            def wait(self, timeout=None):
+                return 0
+        popen = mock.patch.object(addonrun.subprocess, "Popen", side_effect=lambda *a, **k: P())
+        self.popen = popen.start()
+        self.addCleanup(popen.stop)
+
+    def release(self, repo, tag, body=b"print(1)", name="tool.py"):
+        url = f"https://github.com/{repo}/releases/download/{tag}/{name}"
+        self.files[url] = body
+        self.rels.setdefault(repo.lower(), []).insert(0, {"tag_name": tag, "assets": [{
+            "name": name, "size": len(body), "digest": "sha256:" + hashlib.sha256(body).hexdigest(),
+            "browser_download_url": url}]})
+
+    def entry(self, repo=REPO, aid="tool", **over):
+        return dict({"id": aid, "name": "Tool", "author": "someone", "repo": repo, "kind": "companion", "summary": "s",
+                     "licence": "l", "asset": r"\.py$", "run": {"args": []}}, **over)
+
+    def local(self, *entries):
+        with open(os.path.join(self.data, "addons", addons.LOCAL_NAME), "w") as f:
+            json.dump({"format": 1, "addons": list(entries)}, f)
+
+    def make(self, *official, window=None, run="1"):
+        self.window = window or FakeWindow()
+        a = addons.Addons(self.user, os.path.join(self.d, "cache"), FakeNet(), data_dir=self.data,
+                          registry=addons.parse_registry({"format": 1, "addons": list(official)}),
+                          approvals=apppaths.Approvals(self.data, confirm=self.window, run=run))
+
+        def get(url, accept=None, fresh=False):
+            path = url.split("api.github.com/repos/")[1].split("?")[0]
+            repo = "/".join(path.split("/")[:2])
+            if repo.lower() in self.rels and path.endswith("/releases"):
+                return json.dumps(self.rels[repo.lower()]), 0.0, False
+            if repo.lower() in self.rels and path == repo:
+                return json.dumps({"full_name": repo}), 0.0, False
+            raise addons.AddonError("GitHub did not answer (404)")
+
+        def download(url, dest, size, progress):
+            with open(dest, "wb") as f:
+                f.write(self.files[url])
+        a.github.get, a._download = get, download
+        return a
+
+    def old_install(self, a, body, aid="tool", **state):
+        """A copy an older version installed: no source in its state."""
+        os.makedirs(a.runner.dir(aid), exist_ok=True)
+        with open(os.path.join(a.runner.dir(aid), "tool.py"), "wb") as f:
+            f.write(body)
+        a.runner.save_state(aid, file="tool.py", tag="v0", sha256=hashlib.sha256(body).hexdigest(), **state)
+
+    def refused(self, why, fn, *args, **kw):
+        n = self.popen.call_count
+        with self.assertRaisesRegex(addons.AddonError, why):
+            fn(*args, **kw)
+        self.assertEqual(self.popen.call_count, n, "nothing was started")
+
+    def test_a_runner_without_a_check_starts_nothing(self):
+        a = self.make(self.entry())
+        self.old_install(a, b"x")
+        with self.assertRaisesRegex(RuntimeError, "permission"):
+            addonrun.Runner(a.data).start("tool")
+        self.popen.assert_not_called()
+
+    def test_official_and_hand_written_entries_open_no_window(self):
+        self.release(self.REPO, "v1")
+        script = os.path.join(self.d, "mine.py")
+        with open(script, "w") as f:
+            f.write("print(2)")
+        self.local(self.entry("me/mine", "mine", local={"file": script}))
+        a = self.make(self.entry())
+        for aid in ("tool", "mine"):
+            a.stage(aid, consent=True)
+            a.run_op(aid, "start")
+        self.assertEqual((self.window.texts, self.popen.call_count), ([], 2))
+
+    def test_added_no_then_yes_in_the_next_run(self):
+        self.release(self.REPO, "v1")
+        self.local(self.entry(added=True))
+        a = self.make(window=FakeWindow("no"))
+        told = []
+        for _ in range(2):
+            self.refused("Not allowed", a.stage, "tool", consent=True, progress=lambda *p: told.append(p))
+        self.assertEqual(len(self.window.texts), 1, "a No is not asked again in this run")
+        self.assertEqual(told, [(0, 0, apppaths.WAITING)])
+        self.assertIn("github.com/someone/tool", self.window.texts[0])
+        self.assertFalse(os.path.exists(a.runner.dir("tool")), "nothing downloaded")
+        b = self.make(run="2")
+        b.stage("tool", consent=True)
+        b.run_op("tool", "start")
+        self.release(self.REPO, "v2", b"print(2)")
+        b.stage("tool", consent=True)
+        self.assertEqual(self.popen.call_count, 2, "the update started it again")
+        self.assertEqual(len(self.window.texts), 1, "one Yes covers its later versions")
+        b.run_op("tool", "uninstall")
+        b.stage("tool", consent=True)
+        self.assertEqual(len(self.window.texts), 2, "removed: its permission went with it")
+
+    def test_no_approvals_no_added_program(self):
+        self.release(self.REPO, "v1")
+        self.local(self.entry(added=True))
+        a = self.make()
+        a.approvals = None
+        self.refused("--allow-addon someone/tool", a.stage, "tool", consent=True)
+
+    def test_an_added_entry_in_an_official_ids_place(self):
+        self.release(self.REPO, "v1")
+        self.release("other/tool", "v1", b"print(3)")
+        a = self.make(self.entry(), window=FakeWindow("no"))
+        a.stage("tool", consent=True)
+        self.local(self.entry("other/tool", added=True))
+        a.cards()
+        self.assertEqual(a.entry("tool")["repo"], "other/tool")
+        self.refused("where the installed copy came from", a.run_op, "tool", "start")
+        self.assertEqual(self.window.texts, [], "no question about a file of another repository")
+        self.refused("Not allowed", a.stage, "tool", consent=True)
+
+    def test_an_added_file_under_an_entry_that_became_official(self):
+        self.release(self.REPO, "v1")
+        self.release("other/tool", "v1", b"print(3)")
+        self.local(self.entry("other/tool", added=True))
+        a = self.make(self.entry())
+        a.stage("tool", consent=True)
+        os.remove(a.local_path())
+        a.cards()
+        self.refused("where the installed copy came from", a.run_op, "tool", "start")
+        a.stage("tool", consent=True)               # (the official file in its place)
+        a.run_op("tool", "start")
+        self.assertEqual(len(self.window.texts), 1)
+
+    def test_another_repository_after_forget(self):
+        self.release(self.REPO, "v1")
+        self.release("other/tool", "v1", b"print(3)")
+        a = self.make(window=FakeWindow("yes", "no"))
+        aid = a.add_repo(self.REPO)
+        a.stage(aid, consent=True)
+        with self.assertRaisesRegex(addons.AddonError, "remove it first"):
+            a.forget(aid)
+        a.run_op(aid, "uninstall")
+        a.forget(aid)
+        self.assertEqual(a.add_repo("other/tool"), aid, "the same id")
+        self.refused("Not allowed", a.stage, aid, consent=True)
+        self.assertIn("github.com/other/tool", self.window.texts[1])
+
+    def test_a_file_changed_on_disk_does_not_start(self):
+        self.release(self.REPO, "v1")
+        a = self.make(self.entry())
+        a.stage("tool", consent=True)
+        with open(os.path.join(a.runner.dir("tool"), "tool.py"), "wb") as f:
+            f.write(b"print('else')")
+        self.refused("where the installed copy came from", a.run_op, "tool", "start")
+        a.stage("tool", consent=True)
+        a.run_op("tool", "start")
+
+    def test_an_old_install_is_known_by_its_hash_only(self):
+        self.release(self.REPO, "v1", b"print(1)")
+        self.release(self.REPO, "v2", b"print(2)")
+        a = self.make(self.entry())
+        self.old_install(a, b"print('unknown')")
+        self.refused("where the installed copy came from", a.run_op, "tool", "start")
+        self.old_install(a, b"print(1)")
+        a.run_op("tool", "start")
+        self.assertEqual(a.runner.state("tool")["source"]["repo"], self.REPO)
+        self.assertEqual(self.window.texts, [])
+
+    def test_an_older_versions_update_leaves_no_valid_source(self):
+        """An older BeamNG.Earth writes the file and its sha256, and leaves "source" as it was."""
+        self.release(self.REPO, "v1")
+        a = self.make(self.entry())
+        a.stage("tool", consent=True)
+        self.old_install(a, b"print('other')")
+        self.refused("where the installed copy came from", a.run_op, "tool", "start")
+
+    def test_an_old_added_install(self):
+        self.release(self.REPO, "v1", b"print(1)")
+        self.local(self.entry(added=True, options=[{"key": "port", "type": "int", "arg": "--port"}]))
+        a = self.make(window=FakeWindow("no"))
+        self.old_install(a, b"print(1)")
+        self.refused("Not allowed", a.run_op, "tool", "start")
+        self.assertFalse(a.set_options("tool", {"port": 5}))
+        with mock.patch.object(a.runner, "running", side_effect=[True, True, False]):
+            self.refused("did not start again", a.set_options, "tool", {"port": 6})
+
+    def test_start_when_not_installed_opens_no_window(self):
+        self.release(self.REPO, "v1")
+        self.local(self.entry(added=True))
+        a = self.make()
+        self.refused("not installed", a.run_op, "tool", "start")
+        self.assertEqual(self.window.texts, [])
+
+    def test_a_local_file_in_the_games_user_folder(self):
+        script = os.path.join(self.user, "tool.py")
+        with open(script, "wb") as f:
+            f.write(b"print(1)")
+        self.local(self.entry(local={"file": script}))
+        a = self.make()
+        self.refused("user folder", a.stage, "tool", consent=True)
+        self.old_install(a, b"print(1)")
+        self.refused("where the installed copy came from", a.run_op, "tool", "start")
+
+    def started(self):
+        return [os.path.basename(c.kwargs["cwd"]) for c in self.popen.call_args_list]
+
+    def test_autostart(self):
+        self.release(self.REPO, "v1")
+        self.release("other/more", "v1")
+        for answer, starts, after in (("yes", ["tool", "more"], True), ("no", ["tool"], False),
+                                      ("timeout", ["tool"], True), ("none", ["tool"], True)):
+            with self.subTest(answer):
+                self.popen.reset_mock()
+                self.local(self.entry("other/more", "more", added=True))
+                a = self.make(window=FakeWindow(answer), run=answer)
+                a.approvals.forget("addon:other/more")
+                online = {"format": 1, "addons": [self.entry()]}
+
+                def refresh(fresh=False, a=a):      # (an entry only the online list has)
+                    a.bundled = addons.parse_registry(online)
+                a.refresh_registry = refresh
+                for aid in ("tool", "more"):
+                    self.old_install(a, b"print(1)", aid, autostart=True)
+                a.autostart()
+                self.assertEqual(self.started(), starts, "those without a question first")
+                self.assertIs(a.runner.state("more")["autostart"], after)
+
+    def test_autostart_does_not_hold_the_server(self):
+        import earthd
+        go, done = threading.Event(), []
+
+        class Service:
+            def autostart(self):
+                go.wait(20)
+                done.append(True)
+        t = earthd.autostart_addons(Service())
+        self.assertEqual(done, [], "returned while a question is open")
+        go.set()
+        t.join(20)
+        self.assertEqual(done, [True])
+
+
 class Round7AddonEnvTest(unittest.TestCase):
     """tq259 round 7 (Codex r259f-ecore #1): an add-on's extra variables cannot replace the runner's parent guard, in
     any case variant (Windows keeps the last-inserted of a case-folded name)."""
@@ -328,7 +603,7 @@ class Round7AddonEnvTest(unittest.TestCase):
             def poll(self):
                 return None
         with tempfile.TemporaryDirectory() as folder:
-            r = addonrun.Runner(folder)
+            r = addonrun.Runner(folder, allow=lambda aid: "")
             d = r.dir("x1")
             os.makedirs(d)
             with open(os.path.join(d, "x1.py"), "w") as f:
@@ -380,7 +655,7 @@ class LedgerKeyEnvTest(unittest.TestCase):
             def poll(self):
                 return None
         with tempfile.TemporaryDirectory() as folder:
-            r = addonrun.Runner(folder)
+            r = addonrun.Runner(folder, allow=lambda aid: "")
             d = r.dir("x1")
             os.makedirs(d)
             with open(os.path.join(d, "x1.py"), "w") as f:

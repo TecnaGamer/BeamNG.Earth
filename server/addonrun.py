@@ -7,7 +7,9 @@ A companion is one Python file of its author's release (or a local file: addons'
 dev tree's: `python3 launcher.py --run-addon FILE ARGS`; launcher.run_addon), so a player needs no Python of their own.
 It gets the companion feed's address (BNE_FEED, companionfeed.py: the car's position, read-only) and ends with the
 server (BNGEARTH_PARENT: launcher.watch_parent), and every run's output goes to run.log beside it. Start / Stop from
-the Add-ons page; "Start with BeamNG.Earth" (autostart) starts it when the server starts.
+the Add-ons page; "Start with BeamNG.Earth" (autostart) starts it when the server starts. Runner.start asks its allow
+check first, every time (addons.Addons._blocked: the installed file's source, installed.json "source", and the player's
+permission).
 """
 import json
 import logging
@@ -109,13 +111,15 @@ class Runner:
     """The companions' processes: one at most per add-on, ended with the server (stop_all, and their own parent
     watch)."""
 
-    def __init__(self, folder, feed_url="", clock=time.time):
+    def __init__(self, folder, feed_url="", clock=time.time, allow=None):
         self.folder = folder                # <data>/addons
         self.feed_url = feed_url
         self.clock = clock
+        self.allow = allow                  # (id) -> why its installed file may not start, "" when it may; none: never
         self.procs = {}                     # id -> (Popen, started)
         self.exits = {}                     # id -> the last run's exit code
         self.lock = threading.Lock()
+        self.starting = threading.Lock()    # one start at a time (the autostart's thread and the page's Start)
 
     def dir(self, aid):
         return os.path.join(self.folder, aid)
@@ -162,9 +166,16 @@ class Runner:
 
     def start(self, aid, args=(), extra_env=None):
         """Run the installed file; raises RuntimeError with the reason for the player."""
+        with self.starting:
+            self._start(aid, args, extra_env)
+
+    def _start(self, aid, args, extra_env):
         st = self.installed(aid)
         if st is None:
             raise RuntimeError("not installed")
+        why = self.allow(aid) if self.allow is not None else "it has no permission to run"
+        if why:
+            raise RuntimeError(why)
         if self.running(aid):
             return
         d = self.dir(aid)

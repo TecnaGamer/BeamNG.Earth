@@ -1,10 +1,12 @@
 """apppaths.py: the paths the player chooses (the game, the download cache, the BeamMP launcher), from the system's
 file window or typed (the user, 2026-10-25: "Open the explorer for that operating system but have a text input for
 the path as fallback")."""
+import json
 import os
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -113,6 +115,289 @@ class PickTest(unittest.TestCase):
             self.assertEqual(apppaths.pick("folder", "T", run=run(b"/d/cache\n", 0)), ("ok", "/d/cache"))
             self.assertEqual(apppaths.pick("folder", "T", run=run(b"", 1)), ("cancel", None))
             self.assertEqual(apppaths.pick("folder", "T", run=run(b"", 255)), ("none", None))
+
+
+class InsideTest(unittest.TestCase):
+    def test_inside(self):
+        with tempfile.TemporaryDirectory() as d:
+            folder = os.path.join(d, "game")
+            os.makedirs(os.path.join(folder, "current", "mods"))
+            os.makedirs(os.path.join(d, "game2"))
+            for path, want in ((folder, True), (os.path.join(folder, "new", "x"), True), (folder + "2", False), (d, False),
+                               (os.path.join(folder, "..", "game2"), False), ("", False)):
+                self.assertIs(apppaths.inside(path, folder), want, path)
+            current = os.path.join(folder, "current")
+            self.assertTrue(apppaths.in_user_folder(os.path.join(folder, "x"), current), "beside the version folder")
+            self.assertFalse(apppaths.in_user_folder(folder + "2", current))
+
+    @unittest.skipIf(apppaths.IS_WIN, "links need rights there")
+    def test_through_a_link(self):
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "game"))
+            os.symlink(os.path.join(d, "game"), os.path.join(d, "link"))
+            self.assertTrue(apppaths.inside(os.path.join(d, "link", "x"), os.path.join(d, "game")))
+
+
+class ConfirmTest(unittest.TestCase):
+    """apppaths.confirm: only a click on yes is a yes."""
+
+    def ask(self, answers, tools=("zenity", "kdialog"), windows=False):
+        """confirm() with {tool: (exit code, stdout, stderr) or an exception}; self.argv: the commands run."""
+        self.argv = []
+
+        def run(argv, **kw):
+            self.argv.append(argv)
+            self.env = kw["env"]
+            got = answers["powershell" if windows else argv[0]]
+            if isinstance(got, Exception):
+                raise got
+            return subprocess.CompletedProcess(argv, got[0], stdout=got[1], stderr=got[2])
+        with mock.patch.object(apppaths, "IS_WIN", windows), \
+                mock.patch.object(apppaths.shutil, "which", side_effect=lambda n: n if windows or n in tools else None), \
+                mock.patch.dict(os.environ, {"DISPLAY": ":0", "XDG_CURRENT_DESKTOP": "KDE", "WINEPREFIX": "",
+                                             "GAMESCOPE_WAYLAND_DISPLAY": ""}):
+            return apppaths.confirm("T", "a\\n <b>", "Allow", "Don't allow", run=run)
+
+    def test_zenity(self):
+        for code, want in ((0, "yes"), (1, "no"), (5, "timeout")):
+            self.assertEqual(self.ask({"zenity": (code, b"", b"")}), want)
+        self.assertEqual(len(self.argv), 1)
+        for option in ("--default-cancel", "--no-markup", "--timeout"):
+            self.assertIn(option, self.argv[0])
+        self.assertEqual(self.ask({"zenity": subprocess.TimeoutExpired("zenity", 1)}), "timeout")
+
+    def test_the_next_tool_when_one_does_not_start(self):
+        for broken in ((1, b"", b"zenity: error while loading shared libraries: x"), (255, b"", b"unknown option"),
+                       (-11, b"", b""), OSError()):
+            self.assertEqual(self.ask({"zenity": broken, "kdialog": (0, b"yes\n", b"")}), "yes")
+            self.assertEqual(self.ask({"zenity": broken}, tools=("zenity",)), "none")
+
+    def test_kdialog(self):
+        for got, want in (((0, b"yes\n", b""), "yes"), ((0, b"no\n", b""), "no"), ((0, b"", b""), "no"),
+                          ((1, b"yes", b""), "no"), ((254, b"yes", b""), "none")):
+            self.assertEqual(self.ask({"kdialog": got}, tools=("kdialog",)), want, got)
+        argv = self.argv[0]
+        self.assertEqual(argv[argv.index("no"):], ["no", "Don't allow", "on", "yes", "Allow", "off"], "No preselected")
+        self.assertEqual(argv[argv.index("--radiolist") + 1], "a\\\\n \u2039b>")
+
+    def test_windows(self):
+        for got, want in (((0, b"Yes", b""), "yes"), ((0, b"No", b""), "no"), ((0, b"", b""), "none"),
+                          ((0, b"Yes, No", b""), "none"), ((1, b"Yes", b""), "none")):
+            self.assertEqual(self.ask({"powershell": got}, windows=True), want, got)
+        self.assertTrue(self.env["BNGE_ASK_TEXT"].endswith("Allow this?"))
+        self.assertIn('"Button2"', apppaths.PS_ASK)
+
+    def test_no_window_here(self):
+        self.assertEqual(self.ask({}, tools=()), "none")
+        for env in ({"DISPLAY": "", "WAYLAND_DISPLAY": ""}, {"DISPLAY": ":0", "XDG_CURRENT_DESKTOP": "gamescope"}):
+            with mock.patch.object(apppaths, "IS_WIN", False), mock.patch.dict(os.environ, env):
+                self.assertEqual(apppaths.confirm("T", "t", "y", "n", run=mock.Mock(side_effect=AssertionError)), "none")
+        with mock.patch.object(apppaths, "IS_WIN", True), mock.patch.dict(os.environ, {"WINEPREFIX": "/w"}):
+            self.assertEqual(apppaths.confirm("T", "t", "y", "n", run=mock.Mock(side_effect=AssertionError)), "none")
+
+
+class ApprovalsTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dd = os.path.join(self.tmp.name, "data")
+        self.asked = 0
+
+    def make(self, *answers, run="1"):
+        it = iter(answers)
+
+        def confirm(*a):
+            self.asked += 1
+            return next(it)
+        return apppaths.Approvals(self.dd, confirm=confirm, run=run)
+
+    def test_a_yes_is_kept(self):
+        self.assertEqual(self.make("yes").ask("a", "t"), "yes")
+        b = self.make()
+        self.assertTrue(b.allowed("a") and not b.allowed("b") and not b.allowed(None))
+        self.assertEqual((b.ask("a", "t"), self.asked), ("yes", 1))
+        b.forget("a")
+        self.assertFalse(self.make().allowed("a"))
+        self.assertEqual(self.make("yes").ask("p", "t", keep=False), "yes")
+        self.assertFalse(b.allowed("p"), "keep=False: for this once")
+
+    def test_a_no_holds_for_the_run(self):
+        self.assertEqual(self.make("no").ask("a", "t"), "no")
+        self.assertEqual((self.make().ask("a", "t"), self.asked), ("no", 1), "a restarted server is the same run")
+        self.assertEqual(self.make("yes", run="2").ask("a", "t"), "yes")
+
+    def test_a_timeout_is_asked_once_more(self):
+        a = self.make("timeout", "timeout")
+        self.assertEqual([a.ask("a", "t") for _ in range(3)], ["timeout", "limit", "limit"])
+        self.assertEqual(self.asked, 2)
+
+    def test_at_most_four(self):
+        a = self.make(*["no"] * 9)
+        self.assertEqual([a.ask(k, "t") for k in "abcdef"], ["no"] * 4 + ["limit"] * 2)
+        self.assertEqual(self.asked, 4)
+
+    def test_no_window_is_no_refusal(self):
+        a = self.make("none", "none", "none", "none", "none", "yes")
+        self.assertEqual([a.ask("a", "t") for _ in range(6)], ["none"] * 5 + ["yes"])
+
+    def test_an_option_clears_a_refusal(self):
+        a = self.make("no")
+        a.ask("a", "t")
+        apppaths.Approvals(self.dd, run="1").allow("a")
+        self.assertEqual(a.ask("a", "t"), "yes")
+
+    def test_one_question_at_a_time(self):
+        opened, go, got = threading.Event(), threading.Event(), []
+
+        def confirm(*a):
+            opened.set()
+            go.wait(20)
+            return "yes"
+        a = apppaths.Approvals(self.dd, confirm=confirm, run="1")
+        t = threading.Thread(target=lambda: got.append(a.ask("a", "t")))
+        t.start()
+        self.assertTrue(opened.wait(20))
+        self.assertEqual(self.make().ask("b", "t"), "busy")
+        go.set()
+        t.join(20)
+        self.assertEqual(got, ["yes"])
+
+    def test_a_broken_file_allows_nothing(self):
+        os.makedirs(self.dd)
+        for text in ("{", "[]", '{"allowed": ["a"], "refused": 3}', json.dumps({"allowed": "a"})):
+            Path(self.dd, apppaths.APPROVALS).write_text(text)
+            self.assertFalse(self.make().allowed("a"), text)
+        self.assertEqual(self.make("yes").ask("a", "t"), "yes")
+
+    def test_not_saved(self):
+        Path(self.dd).write_text("a file where the folder should be")
+        a = self.make("yes", "no")
+        self.assertEqual([a.ask("a", "t"), a.ask("b", "t"), a.ask("b", "t")], ["unsaved", "no", "no"])
+        self.assertEqual(self.asked, 2, "the refusal held although it could not be written")
+
+    def test_keys(self):
+        self.assertEqual(apppaths.addon_key("Some-One/Tool.x"), "addon:some-one/tool.x")
+        for bad in ("a", "a/b/c", "a/..", "", None, "a/b\n", "a b/c"):
+            self.assertIsNone(apppaths.addon_key(bad), bad)
+
+
+class SetAppPathTest(unittest.TestCase):
+    """earthd.set_app_path: the settings page's typed and picked paths."""
+
+    def setUp(self):
+        sys.path.insert(0, str(ROOT / "server"))
+        import earthd
+        self.earthd = earthd
+        self.bm = earthd._app_modules()[1]
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dd = os.path.join(self.tmp.name, "data")
+        self.user = os.path.join(self.tmp.name, "user", "current")
+        os.makedirs(self.user)
+        p = mock.patch.object(apppaths, "data_dir", return_value=self.dd)
+        p.start()
+        self.addCleanup(p.stop)
+        self.exe = self.program(self.tmp.name, "tools")
+        self.cache = os.path.join(self.tmp.name, "new", "cache")
+        self.texts = []
+
+    def program(self, *parts):
+        p = os.path.join(*parts, self.bm.EXE)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        Path(p).write_bytes(b"x")
+        os.chmod(p, 0o755)
+        return p
+
+    def set(self, what, path, answer="no", picked=False, run="1"):
+        def confirm(title, text, yes, no):
+            self.texts.append(text)
+            return answer
+        return self.earthd.set_app_path(what, path, self.user, apppaths.Approvals(self.dd, confirm=confirm, run=run),
+                                        picked)
+
+    def test_typed_is_asked(self):
+        self.assertFalse(self.set("beammp", os.path.dirname(self.exe))["ok"])
+        self.assertFalse(self.set("cache", self.cache)["ok"])
+        self.assertIsNone(self.bm.remembered(self.dd))
+        self.assertIsNone(apppaths.saved_cache_dir())
+        self.assertFalse(os.path.exists(os.path.dirname(self.cache)), "a No makes no folder")
+        self.assertIn(self.exe, self.texts[0], "the program itself is named, not its folder")
+        self.assertTrue(self.set("beammp", self.exe, "yes", run="2")["ok"])
+        self.assertTrue(self.set("cache", self.cache, "yes", run="2")["ok"])
+        self.assertEqual((self.bm.remembered(self.dd), apppaths.saved_cache_dir()), (self.exe, self.cache))
+        self.assertEqual(len(self.texts), 4)
+
+    def test_picked_and_default_are_not(self):
+        self.assertTrue(self.set("beammp", self.exe, picked=True)["ok"])
+        self.assertTrue(self.set("cache", self.cache, picked=True)["ok"])
+        self.assertTrue(self.set("cache", "default")["ok"])
+        self.assertIsNone(apppaths.saved_cache_dir())
+        self.assertEqual(self.texts, [])
+
+    def test_never_in_the_games_user_folder(self):
+        for picked in (False, True):
+            self.assertIn("user folder", self.set("beammp", self.program(self.user, "mods"), "yes", picked)["text"])
+            self.assertIn("user folder", self.set("cache", os.path.join(self.user, "..", "c"), "yes", picked)["text"])
+        self.assertIn("characters", self.set("cache", self.cache + "\u202e", "yes")["text"])
+        self.assertEqual(self.texts, [])
+
+    def test_picked_is_the_windows_path(self):
+        """app_path with pick: the path is the one the system's window gave."""
+        import asyncio
+        seen, sent = [], []
+
+        async def go():
+            c = mock.Mock(loop=asyncio.get_running_loop(), send=sent.append)
+            c.s = mock.Mock(picking=None, cache_dir=self.dd, user_dir=self.user)
+            for m in ({"what": "beammp", "path": self.exe, "picked": True}, {"what": "beammp", "path": self.exe, "pick": 1},
+                      {"what": "beammp", "path": self.exe, "pick": True}):
+                await self.earthd.Connection.app_path(c, m)
+        with mock.patch.object(self.earthd, "set_app_path", side_effect=lambda *a: seen.append((a[1], a[4])) or {}), \
+                mock.patch.object(self.earthd, "pick_app_path", return_value=("ok", "/from/window")):
+            asyncio.run(go())
+        self.assertEqual(seen, [(self.exe, False), (self.exe, False), ("/from/window", True)])
+
+
+class LauncherTest(unittest.TestCase):
+    """The launcher's side: a BeamMP launcher saved by an older version, and --allow-addon."""
+
+    def setUp(self):
+        import bmplaunch
+        import launcher
+        self.bm, self.launcher = bmplaunch, launcher
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dd = os.path.join(self.tmp.name, "data")
+        self.user = os.path.join(self.tmp.name, "user", "current")
+        self.said = []
+        p = mock.patch.object(launcher, "say", side_effect=self.said.append)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def confirm(self, answer, *where, typed=None):
+        exe = os.path.join(self.tmp.name, *(where or ("tools",)), self.bm.EXE)
+        os.makedirs(os.path.dirname(exe), exist_ok=True)
+        Path(exe).write_bytes(b"x")
+        self.bm.save_settings(self.dd, launcher=exe, confirmed=None)
+        approvals = apppaths.Approvals(self.dd, confirm=lambda *a: answer, run=answer)
+        with mock.patch.object(self.launcher.sys, "stdin", mock.Mock(isatty=lambda: typed is not None)):
+            self.launcher.confirm_beammp(self.dd, self.user, ask=lambda q: typed, approvals=approvals)
+        return {self.bm.remembered(self.dd): "used", self.bm.unconfirmed(self.dd): "waits"}.get(exe, "forgotten")
+
+    def test_an_older_versions_launcher(self):
+        self.assertEqual(self.confirm("yes"), "used")
+        self.assertEqual(self.confirm("no"), "forgotten")
+        self.assertEqual(self.confirm("none"), "waits")
+        self.assertIn("--beammp-launcher", self.said[-1])
+        self.assertEqual(self.confirm("none", typed="y"), "used")
+        self.assertEqual(self.confirm("none", typed=""), "forgotten", "Enter is no")
+        self.assertEqual(self.confirm("yes", "user", "x"), "forgotten", "in the game's user folder")
+
+    def test_allow_addon(self):
+        self.launcher.allow_addon("Some/Tool", self.dd)
+        self.assertTrue(apppaths.Approvals(self.dd).allowed("addon:some/tool"))
+        self.launcher.allow_addon("nonsense", self.dd)
+        self.assertIn("not a GitHub repository", self.said[-1])
 
 
 class AskPathTest(unittest.TestCase):

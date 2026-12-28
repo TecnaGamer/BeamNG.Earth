@@ -42,7 +42,13 @@ before its author releases it). Only this computer's own file says so: nothing f
 Add from GitHub (the user, 2026-11-07: "add an option where people can paste github repos to install any addon"): the
 player pastes owner/name or a github.com link; its latest release decides what it is (a .zip: a game mod, checked as
 any; a .py: a program beside the game; else downloads only) and the entry goes into the local list with added: true
-(a badge, the notice says nobody has looked at it, "Remove from my list"). Only the player's own paste adds one.
+(a badge, the notice says nobody has looked at it, "Remove from my list").
+
+Permission to run (docs/ADDONS.md, "Permission to run a program"): a companion with added: true needs one Yes per
+repository in a window outside the game (apppaths.Approvals; _ask, before its download, at Start and at autostart).
+Each install records the file's source (installed.json "source": repository, SHA-256, added), and every start checks
+the file on disk against it and against the entry (_blocked, the runner's allow check). Nothing the game sends
+(consent, added) counts as that Yes.
 
 Options (the user, 2026-11-07: "add an options tab that addons can make use of, for example ... the port"): an
 add-on declares them (its entry's options, a game mod's beamngEarth_addon.json in its zip, a pasted repository's at
@@ -60,6 +66,7 @@ import json
 import logging
 import os
 import re
+import sys
 import threading
 import time
 import urllib.request
@@ -111,6 +118,33 @@ _TEXT_MAX = {"name": 80, "author": 40, "summary": 400, "licence": 300, "note": 6
 
 class AddonError(RuntimeError):
     """An add-on action could not be done (the message says why, for the player)."""
+
+
+class NotAllowed(AddonError):
+    """The player did not give the permission to run a program; answer: Approvals.ask's."""
+
+    def __init__(self, text, answer):
+        super().__init__(text)
+        self.answer = answer
+
+
+ASK_RUN = ("A mod or the Add-ons page in the game wants to run a program on this computer.\n\n"
+           "From: github.com/{repo}\nFile: \"{file}\"\n\n"
+           "It is not on BeamNG.Earth's own list and nobody here has checked it. It can do anything you can do on this "
+           "computer. If you allow it, it can also start and update itself later without asking.\n\n"
+           "Only allow it if you asked for it and trust its author.")
+NO_SOURCE = ("BeamNG.Earth cannot tell where the installed copy came from: press Update, or remove it and install it "
+             "again")
+NO_PERMISSION = "it needs your permission first: press Start"
+
+
+def _apppaths():
+    """apppaths.py: beside launcher.py, one folder up (as earthd._app_modules)."""
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    if root not in sys.path:
+        sys.path.append(root)
+    import apppaths
+    return apppaths
 
 
 # --- the registry -----------------------------------------------------------------------------------------------
@@ -479,18 +513,20 @@ class Addons:
     """The registry, GitHub's pages for it and the add-ons installed in the game's user folder (user_dir)."""
 
     def __init__(self, user_dir, cache_dir, net, version="", registry=None, md=None, clock=time.time, data_dir=None,
-                 feed_url="", game_dir=None):
+                 feed_url="", game_dir=None, approvals=None):
         self.user_dir = user_dir
         self.mods = os.path.join(user_dir, "mods")
         self.net = net
         self.version = version or ""
         self.data = os.path.join(data_dir or cache_dir, "addons")     # companions' files, the local list
         self.game_dir = game_dir if game_dir and os.path.isdir(game_dir) else None
-        self.runner = addonrun.Runner(self.data, feed_url, clock=clock)
+        self.approvals = approvals      # apppaths.Approvals (None: no added companion runs)
+        self.runner = addonrun.Runner(self.data, feed_url, clock=clock, allow=self._blocked)
         self._code = {}                 # sha256 -> mod_code of an installed mod zip
         self.bundled = registry if registry is not None else load_registry()
         self.entries = self._merge(self.bundled)
-        self.github = GitHubCache(os.path.join(cache_dir, "addons"), net, clock=clock)
+        # (in the app's own folder, beside the companions' files, wherever the download cache is)
+        self.github = GitHubCache(self.data, net, clock=clock)
         self.md = md                    # (text, base, fold) -> (html, links); fast.md_html by default
         self._links = set()             # every URL an add-on's text showed (openable)
         self._hashes = {}               # path -> ((size, mtime_ns), sha256)
@@ -793,6 +829,84 @@ class Addons:
             raise AddonError("the file did not match its checksum (deleted)")
 
     # --- companions (a program beside the game: addonrun.Runner) ---
+    def _source(self, aid, st):
+        """The recorded source {repo, sha256, added} of the installed file (st: its state), or None: none recorded (an
+        install by an older version), or the file on disk is not the recorded one."""
+        src = st.get("source")
+        try:
+            if isinstance(src, dict) and src.get("sha256") == sha256_file(os.path.join(self.runner.dir(aid), st["file"])):
+                return src
+        except OSError:
+            pass
+        return None
+
+    def _own_source(self, e, st):
+        """_source when it is entry e's repository, else None (the entry was replaced under the same id)."""
+        src = self._source(e["id"], st)
+        return src if src and src.get("repo") == e["repo"].lower() else None
+
+    def _record(self, e, sha):
+        return {"repo": e["repo"].lower(), "sha256": sha, "added": e["added"]}
+
+    def _allowed(self, repo):
+        return self.approvals is not None and self.approvals.allowed(_apppaths().addon_key(repo))
+
+    def _blocked(self, aid):
+        """Why add-on aid's installed file may not start now, "" when it may (the runner's allow check: every start
+        passes it; it opens no window and asks no network)."""
+        e, st = self.entry(aid), self.runner.installed(aid)
+        if e["kind"] != "companion" or st is None:
+            return "not installed"
+        src = self._own_source(e, st)
+        if src is None:
+            return NO_SOURCE
+        # (added then or now: a file from a repository the player's list had, under an entry that is official today)
+        if (e["added"] or src.get("added") is not False) and not self._allowed(e["repo"]):
+            return NO_PERMISSION
+        return ""
+
+    def _game_folder_file(self, a):
+        """Is the release file a local one in the game's user folder (not installed from there)?"""
+        return bool(a.get("path")) and _apppaths().in_user_folder(a["path"], self.user_dir)
+
+    def _find_source(self, e):
+        """The installed file's source recorded when it has none (see _source) or another repository's, but its SHA-256
+        is that of entry e's local file or of one of its repository's releases: then that is what it is. Else it stays
+        as it is and does not start (NO_SOURCE)."""
+        st = self.runner.installed(e["id"])
+        if st is None or self._own_source(e, st):
+            return
+        try:
+            sha = sha256_file(os.path.join(self.runner.dir(e["id"]), st["file"]))
+            rels, _, _ = self._releases(e)
+        except (AddonError, OSError) as err:
+            log.info("add-ons: %s: its installed copy's source not found: %s", e["id"], err)
+            return
+        for r in rels:
+            if r["asset"] and r["asset"]["sha256"] == sha and not self._game_folder_file(r["asset"]):
+                self.runner.save_state(e["id"], source=self._record(e, sha))
+                return
+
+    def _ask(self, e, file, progress=None):
+        """The player's Yes to running programs of entry e's repository: kept from before, or asked now in a window
+        outside the game. Raises NotAllowed. progress(0, 0, text): told while the window waits."""
+        ap = _apppaths()
+        shown = file if len(file) <= 60 else f"{file[:28]}...{file[-29:]}"
+        got = "none" if self.approvals is None else self.approvals.ask(
+            ap.addon_key(e["repo"]), ASK_RUN.format(repo=e["repo"], file=shown),
+            opening=(lambda: progress(0, 0, ap.WAITING)) if progress else None)
+        if got != "yes":
+            log.info("add-ons: %s (github.com/%s) not allowed to run: %s", e["id"], e["repo"], got)
+            raise NotAllowed(ap.answer_text(got, f"--allow-addon {e['repo']}"), got)
+        log.info("add-ons: %s (github.com/%s) allowed to run", e["id"], e["repo"])
+
+    def _start(self, e, progress=None):
+        """Start entry e's installed file, the player asked first when it needs that. Raises AddonError / RuntimeError."""
+        self._find_source(e)
+        if self.runner.installed(e["id"]) and self._blocked(e["id"]) == NO_PERMISSION:
+            self._ask(e, self.runner.state(e["id"])["file"], progress)
+        self.runner.start(e["id"], *self.run_args(e))
+
     def install_companion(self, aid, consent=False, progress=None):
         """Install / update a companion: its release's Python file into <data>/addons/<id>/ (a running copy is
         stopped first and started again after). Returns None (no hand-over to the mod). Raises AddonError."""
@@ -815,9 +929,13 @@ class Addons:
                 raise AddonError(f"not a Python file: {a['name']}")
             if a["size"] > DL_MAX:
                 raise AddonError("the file is too large")
+            if self._game_folder_file(a):
+                raise AddonError("its file is in the game's user folder: move it elsewhere")
             inst = self.runner.installed(aid)
-            if inst and inst.get("sha256") == a["sha256"]:
+            if inst and inst.get("sha256") == a["sha256"] and self._own_source(e, inst):
                 raise AddonError("already up to date")
+            if e["added"]:
+                self._ask(e, a["name"], progress)
             d = self.runner.dir(aid)
             os.makedirs(d, exist_ok=True)
             part = os.path.join(d, a["name"] + PART)
@@ -828,28 +946,35 @@ class Addons:
                 _remove(os.path.join(d, inst["file"]))
             os.replace(part, os.path.join(d, a["name"]))
             self.runner.save_state(aid, file=a["name"], tag=best["tag"], sha256=a["sha256"],
-                                   local=bool(best.get("local")))
+                                   local=bool(best.get("local")), source=self._record(e, a["sha256"]))
             log.info("add-ons: %s %s %s (%s, %d bytes, sha256 %s) in %s", "update" if inst else "install", aid,
                      best["tag"], a["name"], a["size"], a["sha256"][:12], d)
             if was:
-                self.runner.start(aid, *self.run_args(e))
+                try:
+                    self.runner.start(aid, *self.run_args(e))
+                except RuntimeError as err:
+                    raise AddonError(f"installed, but it did not start: {err}") from err
             return None
         finally:
             with self.lock:
                 self._busy.discard(aid)
 
-    def run_op(self, aid, op):
-        """A companion's Start / Stop / Remove / autostart on / off. Raises AddonError."""
+    def run_op(self, aid, op, progress=None):
+        """A companion's Start / Stop / Remove / autostart on / off. Raises AddonError. progress: _ask's."""
         e = self.entry(aid)
         if e["kind"] != "companion":
             raise AddonError("not a program beside the game")
         try:
             if op == "start":
-                self.runner.start(aid, *self.run_args(e))
+                self._start(e, progress)
             elif op == "stop":
                 self.runner.stop(aid)
             elif op == "uninstall":
+                src = (self.runner.state(aid) or {}).get("source")
                 self.runner.remove(aid)
+                if self.approvals is not None:      # (its permission goes with it: installed again, it is asked again)
+                    for repo in {e["repo"], src.get("repo") if isinstance(src, dict) else None}:
+                        self.approvals.forget(_apppaths().addon_key(repo))
                 log.info("add-ons: %s removed", aid)
             elif op in ("autostart_on", "autostart_off"):
                 if not self.runner.installed(aid):
@@ -857,17 +982,26 @@ class Addons:
                 self.runner.save_state(aid, autostart=op == "autostart_on")
             else:
                 raise AddonError("unknown action")
+        except AddonError:
+            raise
         except RuntimeError as err:
             raise AddonError(str(err)) from err
 
     def autostart(self):
-        """The companions set to start with BeamNG.Earth, started (the server's start)."""
-        for e in self.entries:
-            if e["kind"] == "companion" and (self.runner.state(e["id"]) or {}).get("autostart") is True:
-                try:
-                    self.runner.start(e["id"], *self.run_args(e))
-                except RuntimeError as err:
-                    log.warning("add-ons: %s did not start: %s", e["id"], err)
+        """The companions set to start with BeamNG.Earth, started (the server's start, in a thread of its own: the
+        online list is read first, and a program without the player's permission is asked about). Those that need no
+        question first; a No turns that one's autostart off."""
+        self.refresh_registry()
+        self.entries = self._merge(self.bundled)
+        due = [e for e in self.entries
+               if e["kind"] == "companion" and (self.runner.state(e["id"]) or {}).get("autostart") is True]
+        for e in sorted(due, key=lambda e: e["added"] and not self._allowed(e["repo"])):
+            try:
+                self._start(e)
+            except RuntimeError as err:
+                if getattr(err, "answer", None) == "no":
+                    self.runner.save_state(e["id"], autostart=False)
+                log.warning("add-ons: %s did not start: %s", e["id"], err)
 
     # --- options ---
     def options_of(self, e):
@@ -923,7 +1057,10 @@ class Addons:
         log.info("add-ons: %s options saved: %s", aid, cur)
         if e["kind"] == "companion" and self.runner.running(aid):
             self.runner.stop(aid)
-            self.runner.start(aid, *self.run_args(e))
+            try:
+                self.runner.start(aid, *self.run_args(e))
+            except RuntimeError as err:
+                raise AddonError(f"saved, but it did not start again: {err}") from err
             return True
         return False
 

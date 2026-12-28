@@ -8,17 +8,26 @@ launchMode is written by the launcher only, gameinstall.py); the launcher reads
 them at its start, the world server writes them from the settings page (they apply at the next start). pick() opens
 the system's own file or folder window: PowerShell's dialogs on Windows, kdialog or zenity on Linux; ("none", None) when
 there is none (Wine, Steam's Game Mode, no desktop), and the caller asks for the path as text (ask_path in a console,
-the settings page's text box in the game). Beside launcher.py (the server imports it from one folder up)."""
+the settings page's text box in the game). confirm() asks a yes / no question in a window of the system's, and
+Approvals keeps the answers (approvals.json in data_dir(): docs/ADDONS.md, "Permission to run a program"). Beside
+launcher.py (the server imports it from one folder up)."""
 import base64
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
+import threading
+import time
 
 IS_WIN = os.name == "nt"
 APP_SETTINGS = "app.json"       # in data_dir(): the launcher's own remembered choices
 PICK_S = 900                    # a file window left open this long: given up (the caller asks for text)
+APPROVALS = "approvals.json"    # in data_dir(): the player's answers to confirm() (Approvals)
+CONFIRM_S = 75                  # a question left open this long is closed: no answer
+ASK_MAX = 4                     # questions refused or left unanswered in one run of the app: then no more are asked
+ASK_TIMEOUTS = 2                # ... and one question left unanswered this often is not asked again
 GAME_WIN = "BeamNG.drive.exe"
 GAME_LINUX = os.path.join("BinLinux", "BeamNG.drive.x64")
 
@@ -101,6 +110,36 @@ def same_dir(a, b):
     except OSError:
         pass
     return os.path.normcase(os.path.normpath(a)) == os.path.normcase(os.path.normpath(b))
+
+
+def inside(path, folder):
+    """Is path the folder itself or in it, links resolved? By name, then by the folders above it (another spelling of
+    the same folder: a network name of a local drive, another case)."""
+    if not path or not folder:
+        return False
+    a, b = (os.path.normcase(os.path.realpath(p)) for p in (path, folder))
+    try:
+        if os.path.commonpath([a, b]) == b:
+            return True
+    except ValueError:              # (another drive)
+        pass
+    while True:
+        try:
+            if os.path.samefile(a, b):
+                return True
+        except OSError:
+            pass
+        up = os.path.dirname(a)
+        if up == a:
+            return False
+        a = up
+
+
+def in_user_folder(path, user_dir):
+    """Is path in the game's user folder (user_dir: its version folder; all of the folder above it counts)? What lies
+    there belongs to the game and its mods: no program and no download cache is taken from it."""
+    import gameinstall
+    return inside(path, gameinstall.user_base(user_dir))
 
 
 # --- the download cache ---------------------------------------------------------------------------
@@ -205,19 +244,17 @@ def _env():
         return dict(os.environ)
 
 
-def _linux_tool():
-    """The dialog program to use on this desktop, or None (no desktop, Steam's Game Mode: no windows to show)."""
+def _linux_tools(order=None):
+    """The dialog programs on this desktop, the one to use first (order: else the desktop's own first); none without a
+    desktop or in Steam's Game Mode (no windows to show)."""
     env = os.environ
     if not (env.get("DISPLAY") or env.get("WAYLAND_DISPLAY")):
-        return None
+        return []
     if env.get("GAMESCOPE_WAYLAND_DISPLAY") or "gamescope" in env.get("XDG_CURRENT_DESKTOP", "").lower():
-        return None
+        return []
     kde = "kde" in env.get("XDG_CURRENT_DESKTOP", "").lower()
-    order = ("kdialog", "zenity") if kde else ("zenity", "kdialog")
-    for name in order:
-        if shutil.which(name):
-            return name
-    return None
+    order = order or (("kdialog", "zenity") if kde else ("zenity", "kdialog"))
+    return [name for name in order if shutil.which(name)]
 
 
 # Windows' own folder window (the Explorer-style one: IFileOpenDialog with FOS_PICKFOLDERS; WinForms'
@@ -307,7 +344,7 @@ def pick_command(want, title, start, name=None, tool=None):
         enc = base64.b64encode(script.encode("utf-16-le")).decode("ascii")     # (no quoting through the command line)
         return ([ps, "-NoProfile", "-NonInteractive", "-STA", "-EncodedCommand", enc],
                 {"BNGE_PICK_TITLE": title, "BNGE_PICK_START": start, "BNGE_PICK_FILTER": flt})
-    tool = tool or _linux_tool()
+    tool = tool or next(iter(_linux_tools()), None)
     if tool == "zenity":
         argv = ["zenity", "--file-selection", "--title", title, "--filename", start.rstrip("/") + "/"]
         return (argv + (["--directory"] if want == "folder" else []), {})
@@ -341,6 +378,193 @@ def pick(want, title, start=None, name=None, run=None):
     if r.returncode in (0, 1) or r.returncode < 0:      # cancelled (zenity / kdialog: 1; PowerShell: nothing
         return "cancel", None                           # written) or the window closed from outside
     return "none", None
+
+
+# --- a yes / no question outside the game -----------------------------------------------------------
+
+PS_ASK = r"""
+Add-Type -AssemblyName System.Windows.Forms
+$owner = New-Object System.Windows.Forms.Form -Property @{TopMost = $true; ShowInTaskbar = $false}
+$text, $title = $env:BNGE_ASK_TEXT, $env:BNGE_ASK_TITLE
+$r = [System.Windows.Forms.MessageBox]::Show($owner, $text, $title, "YesNo", "Warning", "Button2")
+[Console]::Out.Write($r.ToString())
+"""
+
+# a dialog program that did not start (the loader's or the toolkit's own messages): not an answer
+DIALOG_BROKEN = re.compile(r"error while loading shared libraries|symbol lookup error|version `[^']*' not found|"
+                           r"cannot open display|could not connect to display", re.I)
+
+
+def _confirm_commands(title, text, yes, no):
+    """[(tool, argv, extra environment)] that ask it here, in the order to try; No is preselected in each."""
+    if IS_WIN:
+        ps = shutil.which("powershell") or shutil.which("powershell.exe")
+        if os.environ.get("WINEPREFIX") or not ps:
+            return []
+        enc = base64.b64encode(PS_ASK.encode("utf-16-le")).decode("ascii")
+        # (its buttons are Yes and No, whatever the caller calls them: the text ends with what Yes means)
+        return [("powershell", [ps, "-NoProfile", "-NonInteractive", "-STA", "-EncodedCommand", enc],
+                 {"BNGE_ASK_TITLE": title, "BNGE_ASK_TEXT": f"{text}\n\n{yes} this?"})]
+    # (kdialog reads \n and \\ in its text, and a text with a tag as rich text; its yes / no question cannot
+    # preselect No, a list can)
+    plain = text.replace("\\", "\\\\").replace("<", "\u2039")
+    argv = {"zenity": ["zenity", "--question", "--default-cancel", "--no-markup", "--title", title, "--text", text,
+                       "--ok-label", yes, "--cancel-label", no, "--width", "480", "--timeout", str(CONFIRM_S)],
+            "kdialog": ["kdialog", "--title", title, "--radiolist", plain, "no", no, "on", "yes", yes, "off"]}
+    return [(tool, argv[tool], {}) for tool in _linux_tools(("zenity", "kdialog"))]
+
+
+def confirm(title, text, yes, no, run=None):
+    """Ask the player in a window of the system's, outside the game: "yes", "no", "timeout" (closed after CONFIRM_S) or
+    "none" (no such window here). Only the player's own click on yes gives "yes"."""
+    run = run or subprocess.run
+    kw = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)} if IS_WIN else {}
+    for tool, argv, extra in _confirm_commands(title, text, yes, no):
+        try:
+            r = run(argv, env=dict(_env(), **extra), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE, timeout=CONFIRM_S + 5, **kw)
+        except subprocess.TimeoutExpired:
+            return "timeout"
+        except (OSError, subprocess.SubprocessError):
+            continue
+        out = (r.stdout or b"").decode("utf-8", "replace").strip()
+        if DIALOG_BROKEN.search((r.stderr or b"").decode("utf-8", "replace")):
+            continue
+        if tool == "powershell":
+            got = {"Yes": "yes", "No": "no"}.get(out) if r.returncode == 0 else None
+        elif tool == "zenity":
+            got = {0: "yes", 1: "no", 5: "timeout"}.get(r.returncode)
+        else:
+            got = ("yes" if out == "yes" else "no") if r.returncode == 0 else "no" if r.returncode == 1 else None
+        if got:
+            return got
+    return "none"
+
+
+_REPO = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[A-Za-z0-9._-]{1,100}")     # (addons._REPO)
+
+
+def addon_key(repo):
+    """The Approvals key of a GitHub repository's program (owner/name, any case), or None when it is not one."""
+    return f"addon:{repo.lower()}" if isinstance(repo, str) and _REPO.fullmatch(repo) and ".." not in repo else None
+
+
+ASK_BEAMMP = ("The game wants BeamNG.Earth to use this program as your BeamMP launcher, and to run it at every start:"
+              "\n\n{path}\n\nOnly allow it if you chose this file yourself.")
+ASK_CACHE = ("The game wants BeamNG.Earth to keep its downloads in this folder from the next start:"
+             "\n\n{path}\n\nOnly allow it if you typed this yourself.")
+WAITING = "Waiting for your answer: BeamNG.Earth has opened a window outside the game (Alt+Tab)."
+_REFUSED = "Not allowed. To be asked again, close BeamNG.Earth and start it again."
+_ANSWERS = {
+    "no": _REFUSED, "limit": _REFUSED,
+    "timeout": "No answer in the window outside the game. Press the button again to be asked once more.",
+    "busy": "Another question from BeamNG.Earth is already open outside the game. Answer that one first.",
+    "unsaved": "Your answer could not be saved (is the disk full?).",
+    "none": "This needs your permission outside the game, and no window can be shown here. On a Steam Deck, start "
+            "BeamNG.Earth once in Desktop Mode and press the button there. Otherwise start it once with {option}."}
+
+
+def answer_text(answer, option):
+    """What the game shows for an answer of Approvals.ask other than "yes"; option: the app's own option for it."""
+    return _ANSWERS.get(answer, _REFUSED).format(option=option)
+
+
+_window = threading.Lock()          # one question at a time
+_file = threading.RLock()           # approvals.json's reads and writes
+
+
+class Approvals:
+    """The player's answers given outside the game, in <dd>/approvals.json: {allowed: {key: date}, refused: {run,
+    items: {key: ["no" | "timeout", ...]}}}. Written only for an answer in confirm()'s window or an option of the app
+    itself, never for anything the game sends. run: this run of the app (the launcher's pid: a restarted world server
+    is the same run); the refusals of another run are forgotten. A file that cannot be read allows nothing."""
+
+    def __init__(self, dd=None, confirm=confirm, run=None):
+        self.path = os.path.join(dd or data_dir(), APPROVALS)
+        self.confirm = confirm
+        self.run = str(run or os.environ.get("BNGEARTH_PARENT") or os.getpid())
+        self._unsaved = None        # this run's refusals when the file could not be written
+
+    def _read(self):
+        try:
+            with open(self.path, encoding="utf-8") as f:
+                d = json.load(f)
+        except (OSError, ValueError):
+            d = None
+        d = d if isinstance(d, dict) else {}
+        allowed, refused = d.get("allowed"), d.get("refused")
+        items = refused.get("items") if isinstance(refused, dict) and refused.get("run") == self.run else None
+        items = {k: v for k, v in items.items() if isinstance(v, list)} if isinstance(items, dict) else {}
+        return allowed if isinstance(allowed, dict) else {}, items if self._unsaved is None else self._unsaved
+
+    def _write(self, allowed, items):
+        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        with open(self.path + ".tmp", "w", encoding="utf-8") as f:
+            json.dump({"allowed": allowed, "refused": {"run": self.run, "items": items}}, f, indent=2)
+        os.replace(self.path + ".tmp", self.path)
+        self._unsaved = None
+
+    def allowed(self, key):
+        with _file:
+            return bool(key) and key in self._read()[0]
+
+    def allow(self, key):
+        """Keep a Yes (OSError when it cannot be written)."""
+        with _file:
+            allowed, items = self._read()
+            allowed[key] = time.strftime("%Y-%m-%d")
+            items.pop(key, None)
+            self._write(allowed, items)
+
+    def forget(self, key):
+        with _file:
+            allowed, items = self._read()
+            if allowed.pop(key, None) is not None:
+                self._write(allowed, items)
+
+    def _refuse(self, key, answer):
+        with _file:
+            allowed, items = self._read()
+            items.setdefault(key, []).append(answer)
+            try:
+                self._write(allowed, items)
+            except OSError:
+                self._unsaved = items
+
+    def ask(self, key, text, keep=True, opening=None):
+        """The player's answer to text: "yes" at once when key is allowed already, else from the window (opening():
+        called just before it opens). keep: a Yes holds from then on. Otherwise "no", "timeout" (may be asked once
+        more), "limit" (asked enough in this run), "busy" (another question is open), "none" (no window here) or
+        "unsaved"."""
+        if keep and self.allowed(key):
+            return "yes"
+        if not _window.acquire(blocking=False):
+            return "busy"
+        try:
+            with _file:
+                allowed, items = self._read()
+            if keep and key in allowed:
+                return "yes"
+            before = items.get(key, [])
+            if "no" in before:
+                return "no"
+            if len(before) >= ASK_TIMEOUTS or sum(len(v) for v in items.values()) >= ASK_MAX:
+                return "limit"
+            if opening:
+                opening()
+            got = self.confirm("BeamNG.Earth", text, "Allow", "Don't allow")
+            if got == "yes" and keep:
+                try:
+                    self.allow(key)
+                except OSError:
+                    return "unsaved"
+            elif got in ("no", "timeout"):
+                self._refuse(key, got)
+                if got == "timeout" and len(before) + 1 >= ASK_TIMEOUTS:
+                    return "limit"
+            return got
+        finally:
+            _window.release()
 
 
 def ask_path(question, want, accept, ask=None, say=print, name=None, start=None, tries=3):
