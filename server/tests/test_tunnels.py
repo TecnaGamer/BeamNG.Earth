@@ -57,6 +57,31 @@ class Profile(unittest.TestCase):
         self.assertTrue((z >= 5.0 - roads.TUNNEL_GRADE * np.minimum(s, s[-1] - s) - 0.5).all())
 
 
+
+class SillTest(unittest.TestCase):
+    """The ground is cut away in whole 1 m squares, the floor ends at the mouth's own line: a slit across the lanes."""
+
+    def tops(self, portal):
+        n = [[0.0, 0.0, 10.0], [10.0, 0.0, 9.5], [20.0, 0.0, 9.0]]
+        ch = {"m": "asphalt", "w": 8.0, "tl": 10.0, "p": 1, "n": n, "fixed": True, "deck": True, "tunnel": True, "portal": portal}
+        P, T, _uv, _mats, _m = roadmesh.deck([ch], (0.0, 0.0, 0.0))
+        tri = P[T]
+        nz = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])[:, 2]
+        return tri[nz > 1e-6]
+
+    def test_a_floor_goes_on_under_the_ground_before_its_mouth_alone(self):
+        self.assertAlmostEqual(self.tops([False, False])[:, :, 0].min(), 0.0, places=3)
+        tops = self.tops([True, False])
+        self.assertAlmostEqual(tops[:, :, 0].min(), -roadmesh.SILL_M, places=3)
+        self.assertAlmostEqual(tops[:, :, 0].max(), 20.0, places=3)
+        out = tops.reshape(-1, 3)
+        out = out[out[:, 0] < -1e-3]
+        # on along the floor's grade (5 %) and SILL_FALL_M under it, as wide as the floor
+        np.testing.assert_allclose(out[:, 2], 10.0 + 0.05 * roadmesh.SILL_M - roadmesh.SILL_FALL_M, atol=1e-3)
+        self.assertGreaterEqual(np.ptp(out[:, 1]), 8.0 - 1e-3)
+        self.assertGreater(roadmesh.SILL_M, 2 ** 0.5 * 1.0)         # (a square's diagonal)
+
+
 class Holes(unittest.TestCase):
     def test_a_cut_into_a_cliff_opens(self):
         # GitHub #403 (Malibu Canyon Road): the road at the cliff's foot, the next sample far over the vault: no sample

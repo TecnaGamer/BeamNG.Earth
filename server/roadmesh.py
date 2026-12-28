@@ -2188,6 +2188,11 @@ def _slabs_from_tops(P, T, UV, M, tops, side):
     return P_, T_, UV_, M_
 
 
+SILL_M = 1.5            # m a tunnel's floor goes on past its mouth, under the ground of the road before it: more than the
+                        # diagonal of the 1 m squares the ground is cut away in (earthfast tunnelsill.rs) ...
+SILL_FALL_M = 0.1       # ... and falls under the floor's own grade over it
+
+
 def deck(chunks, origin, piers=(), context=(), beams=(), ground=(), parapets=None, parapet_h=PARAPET_H,
          low_parapet_decks=(), pads=(), railing_decks=()):
     """The bridge decks of a tile as one colliding mesh: per "deck" chunk a slab of opaque concrete
@@ -2198,6 +2203,7 @@ def deck(chunks, origin, piers=(), context=(), beams=(), ground=(), parapets=Non
     test, drawn or not (with the roads painted into the ground the chunks have none). railing_decks: {the parapet runs'
     "deck" id: in town} drawn as a concrete cap with a guard rail (not in town) and a railing instead (bridgerailings,
     BNE_BRIDGE_RAILINGS; a set: none in town). Pure."""
+    import fast
     chunks, context = _slab_chunks(_shown(chunks)), _slab_chunks(_shown(context))
     railing_decks = railing_decks if isinstance(railing_decks, dict) else dict.fromkeys(railing_decks or (), False)
     junctions = _junction_surfaces(chunks, context)
@@ -2295,7 +2301,15 @@ def deck(chunks, origin, piers=(), context=(), beams=(), ground=(), parapets=Non
                 quads(L, Lb, 0.0, 0.1, v, v, side, out_l)
                 quads(R, Rb, 0.0, 0.1, v, v, side, -out_l)
                 quads(Lb, Rb, 0.0, 1.0, v, v, side, np.array([0.0, 0.0, -1.0]))
-        if c.get("tunnel"):                     # a tunnel's floor: the slab alone
+        if c.get("tunnel"):                     # a tunnel's floor: the slab alone, and the sill before its mouths
+            for e, on in enumerate(c.get("portal") or ()):
+                if on:
+                    fast.require(0, "tunnel_sill")
+                    out = fast._ef.tunnel_sill(np.ascontiguousarray(L), np.ascontiguousarray(R), e == 1, SILL_M, SILL_FALL_M)
+                    if out is not None:
+                        at = -1 if e else 0
+                        quads(np.stack([L[at], out[0]]), np.stack([R[at], out[1]]), 0.0, across, np.zeros(2),
+                              np.full(2, SILL_M / DECK_TOP_TILE_M), top, np.array([0.0, 0.0, 1.0]))
             continue
         # girders under the slab
         half = float(np.median(dnp.hypot(lat[:, 0], lat[:, 1]))) / 2
@@ -3042,6 +3056,7 @@ def parapet_runs(chunks, context=(), _rb=None, ground=(), pads=(), per_bridge=Fa
     per_bridge: the road system's face runs, which ride on one chunk, get a "deck" for each bridge instead of one for all
     (bridgerailings.applies: one tile's bridges may take different edges there).
     """
+    import fast
     chunks, context = _slab_chunks(_shown(chunks)), _slab_chunks(_shown(context))
     junctions = _junction_surfaces(chunks, context)
     ctx = [(r, c) for r, c in ribbon_pairs(context) if r[5] is not None]
