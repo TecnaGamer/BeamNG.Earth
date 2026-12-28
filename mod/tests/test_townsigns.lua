@@ -96,7 +96,7 @@ do
     if want then hid = hid + 1 end
   end
   T.check(ok and hid > 100, 'every tree within CLEAR_M of a sign hidden, no other (' .. hid .. ' hidden of 20,000)')
-  if jit then jit.off() end    -- (LuaJIT's own memory for the loop it compiles is counted too: 0 to 22 KB, by the run)
+  if jit then jit.off(); jit.flush() end    -- (LuaJIT's own memory for the loop it compiles is counted too: 0 to 22 KB, by the run)
   collectgarbage('collect')
   collectgarbage('stop')
   local kb = collectgarbage('count')
