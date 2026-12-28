@@ -150,13 +150,13 @@ assert.ok(st.checkDest([a], { lat: null, lon: 1 }).error, 'not a place')
     const translatedNotice = (key, params) => () => translator.t(key, params)
     const factory = new Function('ref', 'computed', 'watch', 'onUnmounted', 'setTimeout', 'clearTimeout', 'setInterval',
       'clearInterval', 'engineLua', 'padMode', 'playersPanel', 'closePlayers', 'followingPlayer', 'follow', 'localXY',
-      'view', 'mm', 'w', 'h', 'screen', 'panelOpen', 'cacheOn', 'toArray', 'stored', 'store', 'state', 'luaStr', 't', 'translatedNotice', 'criticalText', 'fmtArea', 'fmtBytes', 'fmtEta',
+      'view', 'mm', 'w', 'h', 'screen', 'panelOpen', 'showPlaces', 'cacheOn', 'toArray', 'stored', 'store', 'state', 'luaStr', 't', 'translatedNotice', 'criticalText', 'fmtArea', 'fmtBytes', 'fmtEta',
       section + '\nreturn { askArea, askRoute, confirmArea, cancelSelect, areaAsk, areaMsg, areaDialog, areaEstimate }')
     const api = factory(ref, fn => ({ get value() { return fn() } }), () => {}, () => {},
       (fn, delay) => { timers.set(++timerId, { fn, delay }); return timerId }, id => timers.delete(id), () => 0, () => {},
       (script, cb) => calls.push({ script, cb }), ref(false), ref(false), () => {}, () => false, ref(false),
       () => ({ x: 0, y: 0 }), ref({ lat: 40, lon: -75, z: 10 }), mm, ref(800), ref(600),
-      (lat, lon) => ({ x: lon * 1000, y: -lat * 1000 }), panelOpen, ref(false), x => Array.isArray(x) ? x : [],
+      (lat, lon) => ({ x: lon * 1000, y: -lat * 1000 }), panelOpen, () => { panelOpen.value = true }, ref(false), x => Array.isArray(x) ? x : [],
       (k, d) => d, () => {}, state, JSON.stringify,
       translator.t, translatedNotice, translator.critical,
       () => '1 km²', () => '2 MB', () => readable ? '5 min' : '—')

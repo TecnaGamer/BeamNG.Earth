@@ -131,6 +131,20 @@ class AerialSourceTest(unittest.TestCase):
         time.sleep(0.2)
         self.assertEqual(len(self.asked), 1)
 
+    def test_known_asks_nothing(self):
+        """The map's cache view: what the coverage file on hand lists (memory, else disk), never a request."""
+        cov = self.im.aerial()
+        self.assertIsNone(cov.known(17, *PACK))
+        time.sleep(0.2)
+        self.assertEqual(self.hits, [])
+        self.assertEqual(cov.state(17, *PACK, wait=5.0), (1, 3))
+        n = len(self.hits)
+        again = aerialpacks.Coverage(netfetch.Fetcher(offline=True), "http://127.0.0.1:9/aerial/v1", cov.cov_dir, "off")
+        for c in (cov, again, again):
+            self.assertEqual([c.known(17, *k) for k in (PACK, OTHER, (CELL[0] * 8 + 8, CELL[1] * 8))],
+                             [True, False, False])
+        self.assertEqual(len(self.hits), n)
+
     def test_probe_status_and_lazy_keys(self):
         cov = self.im.aerial()
         self.assertEqual(cov.state(17, *PACK, wait=5.0), (1, 3))
