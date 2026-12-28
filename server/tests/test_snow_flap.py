@@ -267,7 +267,8 @@ class LookChangeTest(unittest.TestCase):
     def test_a_far_tile_is_keyed_by_the_roads_it_draws(self):
         """far_snow's spec holds the road shares, and a share's change makes the texture again, exactly where the
         render's snow has a road mask (snow_masks, snowcover.masks over real roads): by the tile
-        and the size it is rendered at, texels up to 2 m with paint and no mask among them."""
+        and the size it is rendered at, texels up to 2 m with paint and no mask among them. The mapped water is drawn
+        at all of those, with or without a road mask."""
         import earthd
         import farfield
         import surface
@@ -276,8 +277,10 @@ class LookChangeTest(unittest.TestCase):
         if not surface.far_photo_roads(256.0, 1024):
             self.skipTest("roads not painted in the ground (BNGE_ROADS_IN_GROUND=0)")
         roads = features([[(-900, y), (900, y)] for y in (-600, -300, -100, 100, 300, 600)], ["residential"] * 6)
-        srv = SimpleNamespace(surface=FakeSurface([roads], [], []), road_widths=None, mapdata=None, map_on=lambda: False,
-                              tex_size=lambda level: 64)
+        river = features([[(-900, 50), (900, 50)]], ["river"], subtypes=["river"])
+        water_map = SimpleNamespace(cell=lambda key, layers, kind: SimpleNamespace(layers={"water": river}))
+        srv = SimpleNamespace(surface=FakeSurface([roads], [], []), road_widths=None, mapdata=water_map,
+                              map_on=lambda: False, tex_size=lambda level: 64)
         srv.tile_where = lambda a, t: (FRAME, *(t.base if isinstance(t, farfield.Piece) else t).bbox[:2], 1000.0)
         anchor = SimpleNamespace(frame=FRAME)
         tiles = [farfield.Tile(0, 0, 0), farfield.Tile(1, 0, 0), farfield.Tile(2, 0, 0),
@@ -291,7 +294,7 @@ class LookChangeTest(unittest.TestCase):
                 for tile in tiles:
                     for px in (128, 256, 512, 1024):
                         what = (snow_roads, tile.key, px)
-                        mask, _water = earthd.Server.snow_masks(srv, anchor, tile, px, "spec", None)
+                        mask, water = earthd.Server.snow_masks(srv, anchor, tile, px, "spec", None)
                         sigs = []
                         for f in (plowed, white):
                             snowcover.set_provider(lambda *_, f=f: f)
@@ -301,7 +304,10 @@ class LookChangeTest(unittest.TestCase):
                                          mask is not None, what)
                         if not isinstance(tile, farfield.GTile):
                             node = tile.base if isinstance(tile, farfield.Piece) else tile
-                            seen.add((surface.far_photo_roads(node.size, px), mask is not None))
+                            painted = surface.far_photo_roads(node.size, px)
+                            seen.add((painted, mask is not None))
+                            drawn = water is not None and (water == snowcover.WATER_MOVING).any()
+                            self.assertEqual(drawn, painted, what)
         self.assertEqual(seen, {(False, False), (True, False), (True, True)})
 
     def server(self, tiles=None):

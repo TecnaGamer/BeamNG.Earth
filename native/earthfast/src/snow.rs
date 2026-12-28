@@ -879,13 +879,16 @@ pub const SNOW_LOOKAHEAD: usize = 6;
 /// Which roads (P0..P4, then their decks) a crew salts this hour by the forecast (Road::step's treat): snow within
 /// SNOW_LOOKAHEAD hours, or the road's own pavement below 0 degC within them (this hour included) while it is wet:
 /// the film it holds, less what evaporates on the way, rain, or frost, as Road::step has them (#1641: a wet deck before a
-/// plain overnight freeze got no salt and iced). Per road, as a deck freezes hours before the road beside it. h: the
-/// current hour, next: the hours after it (read only while a road wants salt).
+/// plain overnight freeze got no salt and iced). Without brine, freezing rain is ice as it falls, and so is what is
+/// left of a film after its hour: they count with the glaze already there, which alone is no reason (a dry night). Per
+/// road, as a deck freezes hours before the road beside it. h: the current hour, next: the hours after it (read only
+/// while a road wants salt).
 pub fn look_ahead(h: &Hour, next: impl Iterator<Item = Hour>, regime: i64, roads: &[Road; 2 * CLASSES])
                   -> [bool; 2 * CLASSES] {
     let mut due = [false; 2 * CLASSES];
     let mut open: [bool; 2 * CLASSES] = std::array::from_fn(|k| roads[k].wants_salt(regime, k % CLASSES));
     let mut film = roads.map(|r| r.water as i64);
+    let mut ice = roads.map(|r| r.ice as i64);
     let mut frost = [0i64; 2 * CLASSES];
     let mut hours = std::iter::once(*h).chain(next.take(SNOW_LOOKAHEAD));
     while open.contains(&true) {
@@ -898,20 +901,29 @@ pub fn look_ahead(h: &Hour, next: impl Iterator<Item = Hour>, regime: i64, roads
                 continue;
             }
             let tp = pavement(&f, AADT[k % CLASSES] * DAY_CURVE[f.hour as usize] / 1000, k >= CLASSES);
-            if f.rain > 0 {
-                film[k] = (film[k] + f.rain).min(FILM_HOLD + rain_film(f.rain));
+            let freezes = tp < 0 && !(roads[k].salt > 0 && tp > -900);
+            if f.rain > 0 && freezes {
+                ice[k] += f.rain;
+            } else {
+                let melt = ice[k].min(tp.max(0));
+                ice[k] -= melt;
+                film[k] = (film[k] + melt + f.rain).min(FILM_HOLD + rain_film(f.rain));
             }
+            let wet = film[k] > 0 || f.rain > 0;
             if tp < 0 {
                 if f.rain == 0 && tp < f.td && f.wind < 30 {
                     frost[k] += ((f.td - tp) / 100 + 1).min(5);
                 }
-                if film[k] >= BLACK_ICE_MIN || frost[k] >= FROST_MIN {
+                if wet && ice[k] + film[k] >= BLACK_ICE_MIN || frost[k] >= FROST_MIN {
                     due[k] = true;
                     open[k] = false;
                 }
             }
             if film[k] > 0 {
                 film[k] = (film[k] - f.sw / SUN_EVAP_DIV - air_evap(tp, f.td, f.wind)).max(0);
+                if freezes {
+                    ice[k] += std::mem::take(&mut film[k]);
+                }
             }
         }
     }
@@ -1862,6 +1874,36 @@ mod tests {
             r.ice
         };
         assert_eq!([left(0), left(66), left(133), left(233)], [200 - 133, 200 - 67, 200, 300]);
+    }
+
+    #[test]
+    fn repeated_freezing_drizzle_is_salted() {
+        // 0.03 mm of freezing drizzle an hour at -3 degC: every hour's lies as ice at once (Road::step), so the second
+        // makes black ice on a street; the salted roads and decks are treated before it
+        let drizzle = wx(&[(2, -300, -450, 3, 0, -300, 1)]);
+        let recs = rows(&drizzle);
+        let out = run_roads(&recs, 1, &FLAT, 2);
+        for k in 0..2 * CLASSES {
+            assert_eq!(out[k].cond == BLACK_ICE, k % CLASSES > 2, "road {k} {:?}", out[k]);
+        }
+        // an hour's glaze from before counts: another hour is due, a dry night is not (nor is one that melts first)
+        let h = downscale(recs[0], &FLAT);
+        let glazed = [Road { ice: 3, ..Road::default() }; 2 * CLASSES];
+        let salted: [bool; 2 * CLASSES] = std::array::from_fn(|k| k % CLASSES < 3);
+        assert_eq!(look_ahead(&h, std::iter::empty(), 2, &glazed), salted);
+        assert_eq!(look_ahead(&h, std::iter::empty(), 2, &[Road::default(); 2 * CLASSES]), [false; 2 * CLASSES]);
+        let dry = Hour { rain: 0, td: -1300, ..h };
+        for ice in [3, 20] {
+            let glazed = [Road { ice, ..Road::default() }; 2 * CLASSES];
+            assert_eq!(look_ahead(&dry, std::iter::repeat(dry), 2, &glazed), [false; 2 * CLASSES], "{ice}");
+        }
+        let sun = Hour { t: 800, td: -200, tsurf: 800, sw: 500, hour: 12, ..dry };
+        assert_eq!(look_ahead(&sun, [sun, h].into_iter(), 2, &glazed), [false; 2 * CLASSES]);
+        // ten days of dry frost after the drizzle: no more doses than its own
+        let mut f = drizzle.clone();
+        f.extend_from_slice(&wx(&[(240, -300, -1300, 0, 0, -300, 3)]));
+        let (once, all) = (states(&drizzle, 2).1, states(&f, 2).1);
+        assert_eq!(all, once);
     }
 
     /// The 240 h window from hour s of a long record, its first depth the ground's own there (the model's).

@@ -1022,7 +1022,7 @@ pub fn pick(entries: &[IndexEntry], now: u32) -> Option<&IndexEntry> {
 // Replay
 
 impl Shard {
-    /// The cell (ci, cj), or None (absent: no snow there).
+    /// The cell (ci, cj), or None (absent: no snow, no icy road there).
     pub fn cell(&self, ci: u16, cj: u16) -> Option<&Cell> {
         self.cells.binary_search_by_key(&(cj, ci), |c| (c.cj, c.ci)).ok().map(|i| &self.cells[i])
     }
@@ -2075,7 +2075,7 @@ mod tests {
     }
 
     /// Shared with the Python binding test on both CI platforms.
-    const SELFTEST_1_6: u64 = 6_797_542_453_591_100_851;
+    const SELFTEST_1_6: u64 = 9_441_992_807_713_147_589;
 
     #[test]
     fn selftest_golden() {

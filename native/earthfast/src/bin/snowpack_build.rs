@@ -84,8 +84,9 @@
 //!
 //! Shard: S = the state entering hour 0, T = the rows of evaluations catch .. catch + hours, F = the records
 //! catch .. catch + hours + 6. A cell is present when T has cover, S has snow (ground swe, bin > 0, road
-//! loose / edge / packed / ice / frost / banks), any record catch .. catch + hours + 6 snows at a row's site, or IMS
-//! today has snow pixels; an absent cell reads as no snow.
+//! loose / edge / packed / ice / frost / banks), any record catch .. catch + hours + 6 snows at a row's site, a road of
+//! a row has black ice after an hour of the window (freezing rain, a wet road's freeze), or IMS today has snow pixels;
+//! an absent cell reads as no snow and dry roads.
 //!
 //! Determinism: integers only after the quantization, every loop in index order, no hash maps, no wall clock, no
 //! threads, no directory listing (finish walks the grid in index order).
@@ -189,9 +190,9 @@ const CLOCK_ODD_MAX: usize = 2;
 pub const ADAPTER_VERSION_TODO: u32 = 0;
 const ZSTD_LEVEL: i32 = 6;
 
-const GOLD_SNOW: u64 = 0x7333_C795_4D3D_3B6E;
+const GOLD_SNOW: u64 = 0x9032_0BF7_245A_FA7F;
 const GOLD_SNOWFIELD: u64 = 16_759_692_160_481_620_274;
-const GOLD_SNOWPACK: u64 = 6_797_542_453_591_100_851;
+const GOLD_SNOWPACK: u64 = 9_441_992_807_713_147_589;
 
 type Rec = [i32; NF];
 
@@ -997,8 +998,14 @@ fn hist_at(c: &InCell, init: Option<&CarryCell>, r: usize) -> Vec<(u8, Rec)> {
     out
 }
 
-fn is_present(cell: &snowpack::Cell, c: &InCell, snowing: bool) -> bool {
-    snowing || cell.rows.iter().any(|h| h.iter().any(|v| v[0] > 0 || v[2] > 0))
+/// Whether a road reads as black ice or more (Road::out, but for the snow over it). Not frost: every clear night's.
+fn iced(roads: &[Road; ROADS]) -> bool {
+    roads.iter().any(|r| r.ice as i64 >= snow::BLACK_ICE_MIN)
+}
+
+/// wintry: it snows in the window or its lookahead, or roads ice in the window (iced).
+fn is_present(cell: &snowpack::Cell, c: &InCell, wintry: bool) -> bool {
+    wintry || cell.rows.iter().any(|h| h.iter().any(|v| v[0] > 0 || v[2] > 0))
         || cell.state.iter().any(|s| s.ground.iter().any(|g| g.swe > 0) || s.bins.iter().any(|b| b.bin > 0)
             || s.roads.iter().any(|r| r.loose > 0 || r.edge > 0 || r.packed > 0 || r.ice > 0 || r.frost > 0
                                       || r.banks > 0))
@@ -1040,7 +1047,7 @@ fn run_cell(inp: &Input, c: &InCell, init: Option<&CarryCell>, cold: bool) -> Ce
     let (mut rows, mut prev, mismatch) = init_rows(inp, c, init, cold);
     let (mut s_state, mut carry_rows, mut carry_hist) = (Vec::new(), Vec::new(), Vec::new());
     let mut t_rows = Vec::with_capacity(hours);
-    let (mut snowing, mut settling) = (false, 0);
+    let (mut wintry, mut settling) = (false, 0);
     let mut runs = Vec::with_capacity(n);
     for r in 0..catch + hours {
         if r == catch {
@@ -1059,7 +1066,7 @@ fn run_cell(inp: &Input, c: &InCell, init: Option<&CarryCell>, cold: bool) -> Ce
             rr.ring[r % HIST] = h.snow;
             runs.push(BandRun { depth: [rr.g[0].depth(), rr.g[1].depth(), rr.g[2].depth()],
                                 age: rr.g[0].age.min(rr.g[1].age) as i64, fresh });
-            snowing |= r >= catch && h.snow > 0;
+            wintry |= r >= catch && (h.snow > 0 || iced(&rr.roads));
         }
         let (t, st) = fuse(c, k_lo, &runs, &prev);
         settling += st.iter().any(|s| s.1.iter().any(|b| b.cand >= 0)) as u64;
@@ -1069,10 +1076,10 @@ fn run_cell(inp: &Input, c: &InCell, init: Option<&CarryCell>, cold: bool) -> Ce
         }
     }
     for rec in &recs[catch + hours..] {
-        snowing |= rows.iter().any(|rr| snow::downscale(rec, &rr.site).snow > 0);
+        wintry |= rows.iter().any(|rr| snow::downscale(rec, &rr.site).snow > 0);
     }
     let cell = out_cell(inp, c, k_lo, t_rows, s_state);
-    let present = is_present(&cell, c, snowing);
+    let present = is_present(&cell, c, wintry);
     let carry = CarryCell { ci: c.ci, cj: c.cj, k_lo: k_lo as i16, rows: carry_rows, hist: carry_hist };
     CellRun { cell, carry, present, mismatch, settling }
 }
@@ -1102,7 +1109,7 @@ fn rebuild_cell(inp: &Input, c: &InCell, init: Option<&CarryCell>, cold: bool) -
     let nev = catch + hours;
     let mut runs = vec![vec![BandRun::default(); n]; nev];
     let (mut s_partial, mut c_partial) = (Vec::with_capacity(n), Vec::with_capacity(n));
-    let mut snowing = false;
+    let mut wintry = false;
     let carry_at = catch + CARRY_AFTER as usize;
     for (i, rr) in rows0.iter().enumerate() {
         let (mut g, mut roads) = (rr.g, rr.roads);
@@ -1115,7 +1122,7 @@ fn rebuild_cell(inp: &Input, c: &InCell, init: Option<&CarryCell>, cold: bool) -
         }
         for (r, rec) in recs.iter().enumerate() {
             snows[HIST + r] = snow::downscale(rec, &rr.site).snow;
-            snowing |= r >= catch && snows[HIST + r] > 0;
+            wintry |= r >= catch && snows[HIST + r] > 0;
         }
         for r in 0..nev {
             if r == catch {
@@ -1126,6 +1133,7 @@ fn rebuild_cell(inp: &Input, c: &InCell, init: Option<&CarryCell>, cold: bool) -
             }
             step_band(&mut g, recs[r], &rr.site);
             snowpack::step_roads(&mut roads, &recs, r, &rr.site, c.regime as i64);
+            wintry |= r >= catch && iced(&roads);
             let fresh: i64 = snows[r..=r + HIST].iter().sum();
             runs[r][i] = BandRun { depth: [g[0].depth(), g[1].depth(), g[2].depth()],
                                    age: g[0].age.min(g[1].age) as i64, fresh };
@@ -1155,7 +1163,7 @@ fn rebuild_cell(inp: &Input, c: &InCell, init: Option<&CarryCell>, cold: bool) -
     }).collect();
     let carry = CarryCell { ci: c.ci, cj: c.cj, k_lo: k_lo as i16, rows: carry_rows, hist: hist_at(c, init, carry_at) };
     let cell = out_cell(inp, c, k_lo, t_rows, state);
-    let present = is_present(&cell, c, snowing);
+    let present = is_present(&cell, c, wintry);
     (cell, present, carry)
 }
 
@@ -2260,6 +2268,48 @@ mod j2b_tests {
         let built = build_shard(&encode_input(&inp).unwrap(), None).unwrap();
         let s = snowpack::decode_shard_unhashed(&built.shard.unwrap(), SX, SY, H0, WINDOW_HOURS).unwrap();
         assert_eq!(s.cells.iter().map(|c| (c.ci, c.cj)).collect::<Vec<_>>(), vec![(CELLS[2].0, CELLS[2].1)]);
+    }
+
+    #[test]
+    fn j2b_icy_roads_are_present() {
+        // no snow anywhere, clean roads: a cell is in the pack from the hour its roads ice in the window, not for rain,
+        // a frosty night, or ice only after the window (no reader asks for those hours)
+        let all: Vec<Vec<Rec>> = (0..CELLS.len()).map(|_| (0..LEN).map(dry).collect()).collect();
+        let mut base = input(0, &all);
+        base.seeds[0].3 = 0;
+        for c in base.cells.iter_mut() {
+            for o in [&mut c.today, &mut c.before, &mut c.clear] {
+                for v in o.counts.iter_mut() {
+                    *v = [v[0], 0, v[2], 0];
+                }
+            }
+        }
+        let first = COLD_CATCH as usize;
+        // (hour of the window, hours, t, dew point, rain)
+        let runs: [(&str, usize, usize, i32, i32, i32, bool); 5] = [
+            ("freezing rain", 10, 6, -300, -300, 300, true),
+            ("... in the last hour", 35, 1, -300, -300, 300, true),
+            ("... after the window", 36, 6, -300, -300, 300, false),
+            ("rain", 10, 6, 600, 500, 300, false),
+            ("a frosty night", 10, 8, -300, -250, 0, false),
+        ];
+        for (what, from, n, t, td, p, want) in runs {
+            let mut inp = base.clone();
+            for r in &mut inp.cells[1].forcing[first + from..first + from + n] {
+                (r[F_T2M], r[F_TD], r[F_TSURF], r[F_PRECIP]) = (t, td, t, p);
+                (r[F_SNOWWE], r[F_SW], r[F_WIND], r[F_ZFREEZE]) = (0, 0, 20, 3000);
+            }
+            let ib = encode_input(&inp).unwrap();
+            let built = build_shard(&ib, None).unwrap();
+            assert_eq!(built.shard.is_some(), want, "{what}: {}", built.stats);
+            let (cell, present, _) = rebuild_cell(&inp, &inp.cells[1], None, true);
+            assert_eq!(present, want, "{what}: finish's re-step");
+            if let Some(b) = built.shard {
+                let s = snowpack::decode_shard_unhashed(&b, SX, SY, H0, WINDOW_HOURS).unwrap();
+                assert_eq!(s.cells, vec![cell], "{what}");
+                assert_eq!(s.cells[0].roads_out(0, from + n - 1).unwrap()[3].cond, snow::ICE, "{what}");
+            }
+        }
     }
 
     fn tmp(tag: &str) -> PathBuf {

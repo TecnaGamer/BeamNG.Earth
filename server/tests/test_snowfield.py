@@ -457,14 +457,14 @@ class RoadShareTest(FieldFakes, unittest.TestCase):
 
     def om(self, n, t, p, depth_m=0.0):
         """Dry at t but for about 15 cm of snow (16 mm of water in 8 h) that ended a day before T0, in the 240 + 6 h
-        round the present clock."""
-        h0 = int(self.now // 3600) * 3600
-        times = [h0 - 3600 * (240 - i) for i in range(247)]
+        round the present clock (and past them, for a request that asks for more)."""
+        h0, n_h = int(self.now // 3600) * 3600, 260
+        times = [h0 - 3600 * (240 - i) for i in range(n_h)]
         fell = [2.0 if self.T0 - 32 * 3600 <= x < self.T0 - 24 * 3600 else 0.0 for x in times]
-        h = {"time": times, "temperature_2m": [t] * 247, "dew_point_2m": [t - 3] * 247, "precipitation": fell,
-             "snowfall_water_equivalent": fell, "wind_speed_10m": [2.0] * 247, "shortwave_radiation": [50.0] * 247,
-             "soil_temperature_0cm": [t] * 247, "snow_depth": [0.0] * 247, "relative_humidity_2m": [70.0] * 247,
-             "cloud_cover": [90.0] * 247}
+        h = {"time": times, "temperature_2m": [t] * n_h, "dew_point_2m": [t - 3] * n_h, "precipitation": fell,
+             "snowfall_water_equivalent": fell, "wind_speed_10m": [2.0] * n_h, "shortwave_radiation": [50.0] * n_h,
+             "soil_temperature_0cm": [t] * n_h, "snow_depth": [0.0] * n_h, "relative_humidity_2m": [70.0] * n_h,
+             "cloud_cover": [90.0] * n_h}
         return [{"hourly": h, "elevation": 1500.0, "utc_offset_seconds": 0} for _ in range(n)]
 
     def white(self, **kw):
@@ -527,6 +527,32 @@ class RoadShareTest(FieldFakes, unittest.TestCase):
             seen.add((len(recs) - 1 - upto, (times[-1] - times[upto]) // 3600)) or real(c, rows, recs, times, upto, z)
         self.run_ring(f, *self.AT)
         self.assertEqual(seen, {(weather.SNOW_AHEAD_H,) * 2})
+
+    def test_the_rest_cells_see_the_sixth_hour_to_their_slots_end(self):
+        """The near ring's outer cells reuse a forcing for REFRESH_REST_S: in its last hour the look-ahead still has its
+        hours, and the longer request weighs the same."""
+        import weather
+        sf, f = self.white(near_km=70.0, far_km=80.0)
+        ahead, real = [], f._road_shares
+        f._road_shares = lambda c, rows, recs, times, upto, z: \
+            ahead.append((times[-1] - times[upto]) // 3600) or real(c, rows, recs, times, upto, z)
+        self.assertEqual(self.now % sf.REFRESH_REST_S, 0, "a slot's first hour")
+        self.run_ring(f, *self.AT)
+        for _ in range(2):
+            self.hour(f)
+        self.assertEqual(self.calls[1:], [self.calls[1]] + [sf.CORE_CELLS] * 2, "the rest asked once a slot")
+        self.assertEqual(len(ahead), 3 * sum(not c.far for c in f.cells.values()))
+        self.assertGreaterEqual(min(ahead), weather.SNOW_AHEAD_H)
+        self.assertEqual(sf.om_weight(1, hours=240 + max(ahead) + 1), sf.om_weight(1))
+
+    def test_a_second_evaluation_in_the_hour_counts_for_nothing(self):
+        import snowfield as sf
+        road = (8, 5)
+        self.assertEqual(sf.settle_roads(road, None, (5, 5), 1), (road, ((5, None), 1)))
+        for raw in ((8, 5), (0, 5), (8, 2), (5, 5)):
+            self.assertEqual(sf.settle_roads(road, ((5, None), 1), raw, 1), (road, ((5, None), 1)), raw)
+        self.assertEqual(sf.settle_roads(road, ((5, None), 1), (4, 5), 2), ((5, 5), None), "the next hour's settles it")
+        self.assertEqual(sf.settle_roads(road, ((5, None), 1), (8, 5), 2), (road, None))
 
     def test_the_shares_do_not_follow_the_player(self):
         sf, f = self.white(near_km=45.0, far_km=70.0)

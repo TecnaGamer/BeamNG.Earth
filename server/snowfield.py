@@ -13,8 +13,8 @@ S1 tables by 0.25-degree cell (the pack's cells, so S1b slots in).
   cells        the 0.25-degree cells within NEAR_KM of the anchor, each with its own forcing; beyond, to FAR_KM, the
                cells of each 1-degree block share the block centre's forcing (the observations stay per cell)
   forcing      one Open-Meteo request per ring (many locations), the server's variables and window (weather.py
-               SNOW_HOURLY, 240 + 6 h); near ring hourly, far ring every 3 h; at most WEIGHT_CAP weighted calls a day
-               (Open-Meteo's weight: 1.2 a location for 12 variables)
+               SNOW_HOURLY, 240 + 6 h, and the hours its slot is reused for); near ring hourly, far ring every 3 h; at
+               most WEIGHT_CAP weighted calls a day (Open-Meteo's weight: 1.2 a location for 12 variables)
   observations the newest two IMS 1 km days (about a day late), the box round the rings read in one pass
   ground       each cell's IMS pixels' mean height and aspect class from our DEM (zoom GROUND_ZOOM), and the cell's
                lowest / highest ground: static, kept on disk by cell and kernel version
@@ -171,12 +171,14 @@ def settle_roads(road, pending, raw, hour):
     (evaluated for the hour that starts at hour); pending: what waited, (levels, their hour) or None: a level only for
     the shares that were off, None for the rest. A share ROAD_STEP or more off is taken when it was off to the same
     level at the evaluation of an earlier hour, with all the other new ones (the photos are made again anyway); a second
-    evaluation in the same hour (the anchor moved a cell) counts for nothing."""
+    evaluation in the same hour (the anchor moved a cell) counts for nothing: what waits stays."""
+    if pending is not None and pending[1] == hour:
+        return road, pending
     new = tuple(ROAD_SNAP[v] for v in raw)
     off = [k for k, (a, b) in enumerate(zip(road, raw)) if abs(a - b) >= ROAD_STEP]
     if not off:
         return road, None
-    if pending is not None and pending[1] != hour and any(pending[0][k] == new[k] for k in off):
+    if pending is not None and any(pending[0][k] == new[k] for k in off):
         return new, None
     return road, (tuple(v if k in off else None for k, v in enumerate(new)), hour)
 
@@ -537,14 +539,17 @@ class SnowField:
         LOCATIONS_MAX), the rest from the cache. A failed request raises (update: the ring's retry); the weight of
         one that was not answered is given back."""
         import snow as snowmod
+        import weather
         slot = self._slot(ring)
+        # (the road crews' look-ahead still whole in the slot's last hour; no more weight: om_weight, to 336 h)
+        ahead = weather.SNOW_AHEAD_H + int(SLOT_S[ring] // 3600) - 1
         need = [q for q in points if (self._pkey(q), ring, slot) not in self.fcache]
         for i in range(0, len(need), LOCATIONS_MAX):
             part = need[i:i + LOCATIONS_MAX]
             if not self._spend(om_weight(len(part))):
                 raise _Deferred("weight cap")
             try:
-                body = self.fetch_json(hourly_url_many(part), kind)
+                body = self.fetch_json(hourly_url_many(part, ahead=ahead), kind)
             except Exception:
                 self._spend(-om_weight(len(part)))      # (not asked after all: the day's weight given back)
                 raise
