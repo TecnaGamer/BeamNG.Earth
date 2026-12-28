@@ -258,6 +258,15 @@ M.CATALOG = {
     { ECA .. 'trees/trees_oak/tree_oak_forest_a', 15.9 }, { ECA .. 'trees/trees_oak/tree_oak_forest_b', 16.0 },
     { ECA .. 'trees/trees_beech/tree_beech_large_c', 17.4 }, { ECA .. 'trees/trees_aspen/tree_aspen_forest_b', 18.5 },
     { ECA .. 'trees/trees_beech/tree_beech_forest_a', 20.2 }, { ECA .. 'trees/trees_beech/tree_beech_large_b', 21.1 },
+    -- more young trees and beeches (a 5 m tree was an 8.3 m one at 0.6)
+    { ECA .. 'trees/trees_aspen/tree_aspen_small_low', 5.98 },
+    { ECA .. 'trees/trees_beech/tree_beech_bush_e', 6.11 },
+    { ECA .. 'trees/trees_beech/tree_beech_bush_d', 7.23 },
+    { ECA .. 'trees/trees_aspen/tree_aspen_small_b', 5.93 },
+    { ECA .. 'trees/trees_aspen/tree_aspen_small_d', 7.89 },
+    { ECA .. 'trees/trees_beech/tree_beech_small_b', 11.39 },
+    { ECA .. 'trees/trees_beech/tree_beech_small_d', 12.2 },
+    { ECA .. 'trees/trees_beech/tree_beech_forest_b', 21.75 },
   },
   -- low ground plants of a roundabout island's planting (server roundabouts.plant_rows): patches of clover and daisies, ferns
   -- (Hirochi's groundcover shapes, measured 2026-11-10: a patch 2.3 / 1.45 m wide, 0.17 / 0.11 high; ferns 0.62 .. 1.49 high)
@@ -269,12 +278,21 @@ M.CATALOG = {
     { ECA .. 'trees/trees_douglasfir/tree_douglasfir_large_c', 18.9 }, { ECA .. 'trees/trees_douglasfir/tree_douglasfir_large_a', 19.6 },
     { ECA .. 'trees/trees_douglasfir/tree_douglasfir_large_b', 21.4 }, { ECA .. 'trees/trees_douglasfir/tree_douglasfir_large_d', 21.7 },
     { IT .. 'trees/trees_italy/scots_pine', 18.9 },
+    -- young firs
+    { ECA .. 'trees/trees_douglasfir/tree_douglasfir_small_d', 5.01 },
+    { ECA .. 'trees/trees_douglasfir/tree_douglasfir_small_c', 7.78 },
   },
   shrub = {
     { ECA .. 'trees/ECA_coast_bush/generibush', 1.8 }, { ECA .. 'trees/trees_aspen/tree_aspen_bush_a', 2.2 },
     { ECA .. 'trees/trees_douglasfir/tree_douglasfir_bush_a', 2.7 }, { ECA .. 'trees/trees_oak/tree_oak_bush_c', 3.1 },
     { ECA .. 'trees/trees_beech/tree_beech_bush_b', 3.3 }, { ECA .. 'trees/trees_beech/tree_beech_bush_c', 3.9 },
     { ECA .. 'trees/trees_oak/tree_oak_bush_b', 4.1 },
+    -- low bushes (only generibush under 2 m before)
+    { ECA .. 'trees/trees_beech/tree_beech_bush_a', 1.2 },
+    { ECA .. 'trees/trees_oak/tree_oak_bush_a', 1.26 },
+    { ECA .. 'trees/ECA_coast_bush/generibush_small', 2.09 },
+    { ECA .. 'trees/trees_aspen/tree_aspen_bush_b', 2.4 },
+    { ECA .. 'trees/trees_aspen/tree_aspen_bush_c', 3.22 },
   },
   rock = {
     { ECA .. 'rocks/eca_rock_small', 0.6 }, { ECA .. 'rocks/rock_01_a_large_a', 0.7 }, { ECA .. 'rocks/eca_rock_small_2', 0.9 },
