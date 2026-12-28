@@ -219,8 +219,8 @@ with its files (the ground's photo and paint, water, bridges, the AI's road grap
 `--radius KM` is the view distance (8; at most 30), `--keep DIR` keeps the captures.
 
 **What is in one.** The files as they were downloaded, `manifest.json` (place, map release and build, server commit; each
-file's source, size and SHA-256; each source's licence and credit) and `ATTRIBUTION.txt`. Results of the server's code
-(plans, tiles, decoded heights) are left out, because a capture is there to test that code. `RULES` in
+file's source, size and SHA-256; each source's licence and credit), `ATTRIBUTION.txt`, and in `licences/` the texts of
+Apache-2.0 and CDLA-Permissive-2.0 where a data set is under them, with Foursquare's notice (all from `docs/licenses/`). Results of the server's code (plans, tiles, decoded heights) are left out, because a capture is there to test that code. `RULES` in
 `tools/worldlab/pack.py` lists every kind of file that may go in, `LICENCES` and `CLEARED` the licences a map cell's data
 may have. Anything else stops the command after the first capture: a new source needs its licence checked first. Some
 places read data that may not be passed on, and cannot be packed.
@@ -242,7 +242,9 @@ of the file with the one its maker gave. The map's own packed formats have no li
 to do harm could still fill the memory.
 
 Do not commit a pack. Its size is about 150 MB for 8 km. Where packs are published is the maintainer's decision, and
-whoever publishes one passes on the map data: `pack` names the licence texts that have to go with it.
+whoever publishes one passes on the map data. The credits and licence texts are in it. `pack` says what is left to do
+before that: Mapterhorn has to be asked about its elevation tiles of zoom 13 and up, which come from many sources with
+their own terms. Only zooms 0 to 12 are cleared (`CREDITS.md`).
 
 ## Checking a pull request
 

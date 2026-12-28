@@ -113,6 +113,101 @@ class SourceTest(unittest.TestCase):
         self.assertEqual(src.cells([Key()], wait=False, pending=pend), [])
         self.assertEqual(pend, [])
 
+    def test_a_failed_file_is_asked_again_after_a_delay(self):
+        """One failed read left every later cell of the server's run without its tables."""
+        now, asked, ok = [1000.0], [], [False]
+
+        def version(kind):
+            asked.append(kind)
+            if not ok[0]:
+                raise OSError("no answer")
+            return "etag", object()
+        src = source(None)
+        del src._cell                       # (the real one)
+        src.clock, src._version, src._cells = (lambda: now[0]), version, {}
+        src._query = lambda remote, bounds, kind: []
+        k = Key()
+        k.bounds = lambda: (0.0, 0.0, 1.0, 1.0)
+
+        def read():
+            src.prefetch([k])
+            for t in list(src._threads.values()):
+                t.join(5)
+        with mock.patch.multiple(picnicsource, _rows_load=lambda *a: None, _rows_save=lambda *a: None), \
+                mock.patch("cip.any_reader", return_value=None), mock.patch("cip.side_json", return_value=None):
+            read()
+            self.assertEqual((len(asked), src._ready), (1, {}))
+            now[0] += picnicsource.DOWN_S - 1
+            read()
+            self.assertIsNone(src._cell(k, "demand"))
+            self.assertEqual(len(asked), 1, "not asked again within the delay")
+            now[0] += 2
+            read()
+            self.assertEqual(len(asked), 2, "asked again after it")
+            now[0] += picnicsource.DOWN_S - 1
+            read()
+            self.assertEqual(len(asked), 2, "a second failure starts the delay anew")
+            now[0] += 2
+            ok[0] = True
+            read()
+            self.assertEqual((len(asked), list(src._ready)), (3, [(14, 1, 2)]))
+            read()
+            self.assertEqual(len(asked), 3, "read: not asked again")
+
+    def test_a_tile_built_while_the_file_is_down_is_kept_only_until_it_is_asked_again(self):
+        """The review of dev-batch-1227g: one failed read, and the tiles of the next ten minutes were kept without their
+        tables for good. Not pending: the late pool built each of them three times more, for an offline player too."""
+        import tempfile
+        now, wall, ok, built = [1000.0], [1.8e9], [False], []
+
+        def read(key, kind):
+            if ok[0]:
+                return ["tables"]
+            src._failed()
+        src = source(read)
+        src.clock = lambda: now[0]
+        k = Key()
+
+        def visit(folder):
+            """A road tile's: from the kept ones, else built (its picnic cells asked as there) and kept if it may be."""
+            got = revisit.load(folder, "roads", "k")
+            if got is not None:
+                return got[1]["tables"]
+            built.append(now[0])
+            src.prefetch([k])
+            for t in list(src._threads.values()):
+                t.join(5)
+            pend = []
+            with revisit.scope() as f:
+                tables = src.cells([k], wait=False, pending=pend)
+                picnic.pending_fault(pend)
+            self.assertEqual(pend, [], "no late builds for it")
+            keep, until = f.kept_until()
+            if keep:
+                revisit.store(folder, "roads", "k", {"a.json": b"{}"}, {"tables": tables}, until=until)
+            return tables
+
+        def later(s):
+            now[0] += s
+            wall[0] += s
+        with tempfile.TemporaryDirectory() as d, mock.patch("time.time", lambda: wall[0]), \
+                mock.patch.object(revisit, "ON", True):
+            self.assertEqual(visit(d), [], "the read failed")
+            later(5)
+            other = Key(14, 1, 3)               # (a tile whose cell was never asked: no read while down)
+            with revisit.scope() as f:
+                self.assertEqual(src.cells([other], wait=False, pending=[]), [])
+            self.assertEqual(f.kept_until(), (True, wall[0] + picnicsource.DOWN_S - 5))
+            later(5)
+            self.assertEqual((visit(d), len(built)), ([], 1), "offline: the same tile is not built again and again")
+            later(picnicsource.DOWN_S)
+            self.assertEqual((visit(d), len(built)), ([], 2), "asked again, failed again")
+            ok[0] = True
+            later(picnicsource.DOWN_S + 1)
+            self.assertEqual((visit(d), len(built)), ([["tables"]], 3), "with its tables")
+            later(10 * picnicsource.DOWN_S)
+            self.assertEqual((visit(d), len(built)), ([["tables"]], 3), "and kept")
+
     def test_the_wide_rows_failed_or_down_are_pending(self):
         # (PR #1154's review: with the local points of interest on, a tile built without the file's rows was kept)
         for down in (False, True):

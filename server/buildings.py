@@ -1473,7 +1473,8 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
                 roof = "gabled" if seed < 1.0 - style.hipped else "hipped"
         else:
             roof = "flat"
-    across, hi = ridge_frame(ring, roof, attrs.get("roof_orientation"), attrs.get("roof_direction"))
+    across, hi = ridge_frame(ring, roof, attrs.get("roof_orientation"), attrs.get("roof_direction"),
+                             attrs.get("roof_ridge"))
     shw = hl if across else hw                      # (the half span the roof's slopes cover)
     # pitched roofs only on near-rectangular footprints (a church's nave keeps its gable beside a tower or an apse)
     # (a mapped dome follows its own outline: round parts and the largest domes keep it; a sliver or a dome over
@@ -2310,11 +2311,13 @@ def _stoop(m, spec, ring, gmin, base, mat_idx):
     STOOP_H over it): STOOP_STEPS treads to a landing, each block down under the footprint's lowest ground (they floated
     where the street falls away, Fells Point, 2026-10-17); as many steps as it takes down to the street (from the
     highest one only the bottom step stood a metre over the sidewalk on a white block, Bradford Street, Mapillary
-    2026-10-17), higher ones the bottom step on a plinth. In Rust (earthfast.bld_stoop)."""
-    edge, sd = spec.stoop
+    2026-10-17), higher ones the bottom step on a plinth. In Rust (earthfast.bld_stoop). spec.stoop's third and fourth,
+    when a road is close: a shorter landing and steeper steps (stoop_place)."""
+    edge, sd = spec.stoop[:2]
+    landing, step = spec.stoop[2:] or (STOOP_LANDING, STOOP_RISE)
     _bld.bld_stoop(m, np.asarray(ring, np.float64), int(edge), float(sd), float(gmin),
                    lambda: float(door_ground(spec, edge, sd, base)), mat_idx[MARBLE_LOOK],
-                   [float(v) for v in (STOOP_H, STOOP_RISE, STOOP_STEPS, STOOP_MAX_STEPS, STOOP_RISE_MAX, STOOP_LANDING,
+                   [float(v) for v in (STOOP_H, step, STOOP_STEPS, STOOP_MAX_STEPS, STOOP_RISE_MAX, landing,
                                        STOOP_TREAD, STOOP_W)])
 
 
@@ -3030,12 +3033,17 @@ def mapped_pitch(roof, shw, roof_height):
     return min(max(math.degrees(dmath.atan2(rh, float(shw))), MAPPED_PITCH[0]), top)
 
 
-def ridge_frame(ring, roof, orientation, direction):
+def ridge_frame(ring, roof, orientation, direction, ridge=None):
     """(across, hi) for a pitched roof on ring's oriented box: across: the ridge runs across the long axis (the map's
     roof:orientation=across, 72 % of the 40 k mapped; or a roof:direction, the way its slopes face, along the long
     axis); hi: a lean-to's high side (+1 / -1 along the box's width once turned, opposite where its slope faces), None:
     unknown (the seed's). Overture's roof_direction is OSM's roof:direction (compass degrees the slope faces) whatever
-    its schema text says (checked on mapped skillions, 2026-11-10)."""
+    its schema text says (checked on mapped skillions, 2026-11-10).
+    ridge: the measured ridge's azimuth (degrees from north, lod2roofs' roof_ridge: already on an axis of the outline,
+    along_outline, so ring's own frame may be turned by a few degrees), used when the map gives neither: across when it
+    runs nearer the box's short axis. Without it every unmapped roof's ridge ran along the long axis;
+    on an LGL LoD2 tile in Baden-Wuerttemberg 641 of 2174 pitched roofs run across theirs (151 of 690 plain
+    rectangles of one part, 2026-11-27)."""
     if roof == "flat" or roof in DOME_ROOFS:
         return False, None
     across = str(orientation or "").lower() == "across"
@@ -3044,6 +3052,19 @@ def ridge_frame(ring, roof, orientation, direction):
         d = float(direction)
     except (TypeError, ValueError):
         d = float("nan")
+    try:
+        r = float(ridge)
+    except (TypeError, ValueError):
+        r = float("nan")
+    mapped = str(orientation or "").strip().lower() in ("across", "along")
+    if not mapped and not math.isfinite(d) and math.isfinite(r):
+        try:
+            _c, u, _hl, _hw = oriented_box(ring)
+        except ValueError:
+            return across, None
+        rv = np.array([dmath.sin(math.radians(r)), dmath.cos(math.radians(r))])     # (east, north)
+        v = np.array([-u[1], u[0]])
+        return abs(float(dnp.matmul(rv, v))) > abs(float(dnp.matmul(rv, u))), None
     if math.isfinite(d):
         try:
             _c, u, _hl, _hw = oriented_box(ring)
@@ -3715,10 +3736,10 @@ THROUGH_CLASSES = {"motorway", "trunk", "primary", "secondary", "tertiary", "res
 ML_ROAD_CLASSES = THROUGH_CLASSES | {"raceway"}
 
 
-def tunnel_lines(frame, road_layers, x0, y0, margin=50.0, size=256.0):
+def tunnel_lines(frame, road_layers, x0, y0, margin=50.0, size=256.0, classes=None):
     """Polylines (k, 2) relative to (x0, y0) of the road tunnels near the tile (roads.tunnel_parts; for
     road_through: a building a tunnel runs into is its portal building, its floor over the tube), but those of
-    PORTAL_SKIP_CLASSES. A RoadLines: their half widths in .half (an open one's passage, _open_tunnels). A road in two
+    PORTAL_SKIP_CLASSES (classes: only those, these too). A RoadLines: their half widths in .half (an open one's passage, _open_tunnels). A road in two
     cells is taken once."""
     import roads as roadsmod
     out, seen = RoadLines(), set()
@@ -3727,7 +3748,8 @@ def tunnel_lines(frame, road_layers, x0, y0, margin=50.0, size=256.0):
             continue
         ts = roadsmod.tunnel_specs(f)
         for i in range(len(f.kind)):
-            if ts[i] is None or ts[i].cls in PORTAL_SKIP_CLASSES or str(f.ids[i]) in seen:
+            if ts[i] is None or str(f.ids[i]) in seen \
+                    or (ts[i].cls in PORTAL_SKIP_CLASSES if classes is None else ts[i].cls not in classes):
                 continue
             seen.add(str(f.ids[i]))
             w = float(ts[i].width) if ts[i].width is not None and np.isfinite(ts[i].width) else ROAD_PASSAGE_W
@@ -4799,19 +4821,26 @@ ROAD_CLEAR_SKIP_SUB = ("driveway", "parking_aisle", "drive-through")    # (a gar
 # of 282 and 679 m2, 4.0 and 4.9 m from the track's centre line, stood on its asphalt). Only the clearance: a raceway
 # is still not a road that lifts a building over it (THROUGH_CLASSES).
 ROAD_CLEAR_CLASSES = THROUGH_CLASSES | {"service", "raceway"}
+# the roads no outside stair, ramp or cheek wall stands in (doors' stoops, the 3-D models' flights): every drawn road a car
+# drives, driveways, lot aisles, tracks and roads of an open class ("unknown") too; not the pedestrian ways
+STAIR_ROAD_CLASSES = ROAD_CLEAR_CLASSES | {"track", "unknown"}
+STAIR_ROAD_REACH_M = 1.0        # m round a model its roads are read
 ROAD_CLEAR_SKIP_CLS = CANOPY_CLASSES | BRIDGE_CLASSES | {"ship", "toll_booth", landmarks.LANDMARK}
 
 
 def carriageway_segments(frame, road_layers, x0, y0, size=256.0, margin=60.0, urban_fn=None, widths=None,
-                         left_hand=False, force=False):
+                         left_hand=False, force=False, classes=None, skip_sub=None):
     """(seg (S, 4): ax ay bx by relative to (x0, y0), half (S,): each segment's half width) of the ground
     carriageways near the square [x0, x0 + size]^2 of frame, drawn as the road tiles draw them (roads.build_tile's
     ground rings: road_specs(urban_fn, widths, left_hand), the placement's lines, the tapers), of the classes
-    ROAD_CLEAR_CLASSES (no driveways or lot aisles), or None (and with the clearance off, unless force)."""
+    ROAD_CLEAR_CLASSES (no driveways or lot aisles; classes, skip_sub: others), or None (and with the clearance off,
+    unless force)."""
     import roads as roadsmod
     cells = [f for f in road_layers if f is not None and len(f.kind)]
     if not cells or not (ROAD_CLEAR_ON or force):
         return None
+    classes = ROAD_CLEAR_CLASSES if classes is None else classes
+    skip_sub = ROAD_CLEAR_SKIP_SUB if skip_sub is None else skip_sub
     placement = roadsmod.placement_context(cells, urban_fn, widths, left_hand)
     copies = roadsmod.copies_of(cells)
 
@@ -4829,9 +4858,9 @@ def carriageway_segments(frame, road_layers, x0, y0, size=256.0, margin=60.0, ur
         specs = None
         for i in near.tolist():
             fid = str(f.ids[i])
-            if fid in seen or str(cls[i]) not in ROAD_CLEAR_CLASSES:
+            if fid in seen or str(cls[i]) not in classes:
                 continue
-            if roadsmod._rule_value(f.rules.get("subclass"), i) in ROAD_CLEAR_SKIP_SUB:
+            if roadsmod._rule_value(f.rules.get("subclass"), i) in skip_sub:
                 continue
             if specs is None:
                 specs = roadsmod.road_specs(f, urban_fn, widths, left_hand)
@@ -5841,7 +5870,7 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
             if row_years is not None and row_years.get(i):
                 at["_year" if OSM_YEARS_ALL_ERAS else "_osm_year"] = int(row_years[i])
             if roofs is not None:
-                roofs.fill(at, e, n)
+                roofs.fill(at, e, n, outer)
             lm = landmarks.of(a["src_record"][i]) if a.get("src_record") is not None else None
             if lm is not None:          # a landmark (landmarks.py): its own model on its footprint, its parts left out
                 ring = clean_ring(np.stack([e - x0, n - y0], 1))
@@ -6527,6 +6556,37 @@ DRIVEWAY_W = 3.2            # m
 DRIVEWAY = {"m": "road_asphalt_2lane", "tl": 11.0, "p": 19}     # a road tile chunk's look (roads.LOOK)
 
 
+def _front_room(a, d, out, along, A, D, L2, HALF):
+    """How far steps STOOP_W wide may reach out from a wall (a: its start, d: along it, out: its outward normal) at
+    `along` m before they stand in a carriageway (its segments A + t D, half widths) or within ROAD_CLEAR_TOL_M of it."""
+    reach = STOOP_LANDING + (STOOP_MAX_STEPS - 1) * STOOP_TREAD + STOOP_TREAD
+    deep = np.arange(int(reach / 0.05) + 1) * 0.05
+    side = np.array([-0.5, -0.25, 0.0, 0.25, 0.5]) * STOOP_W + along
+    P = a + side[:, None, None] * d + deep[None, :, None] * out
+    x, y = P[:, :, 0, None] - A[:, 0], P[:, :, 1, None] - A[:, 1]
+    t = np.clip((x * D[:, 0] + y * D[:, 1]) / L2, 0.0, 1.0)
+    x, y = x - t * D[:, 0], y - t * D[:, 1]
+    r = HALF + ROAD_CLEAR_TOL_M
+    hit = np.flatnonzero((x * x + y * y < r * r).any((0, 2)))
+    return float(deep[hit[0]]) - 0.05 if len(hit) else reach
+
+
+def stoop_place(spec, edge, along, gmin, gmax, room):
+    """spec.stoop of a door at `along` on wall `edge` with `room` m before it (_front_room): (edge, along) where its steps
+    fit as they are, (edge, along, landing, rise) with the fewest steps STOOP_RISE_MAX allows and a landing down to a
+    tread's depth where they fit so, None where they do not."""
+    base = door_ground(spec, edge, along, gmax)
+    h = float(base) + STOOP_H - min(float(gmin), float(base))
+    if not math.isfinite(h):
+        return None
+    n = min(max(round(h / STOOP_RISE), STOOP_STEPS - 1), STOOP_MAX_STEPS)       # (bld_stoop's count)
+    if STOOP_LANDING + (n - 1) * STOOP_TREAD <= room:
+        return edge, along
+    n = min(max(math.ceil(h / STOOP_RISE_MAX - 1e-9), STOOP_STEPS - 1), STOOP_MAX_STEPS)
+    landing = min(STOOP_LANDING, room - (n - 1) * STOOP_TREAD)
+    return (edge, along, landing, h / n) if landing >= STOOP_TREAD else None
+
+
 def doors(items, lines, x0, y0, drives=None, infer_fences=True, bands=None, drive_rings=()):
     """Prop rows (trees.lua rows, group "door") of a front door per house: on the wall whose middle is
     nearest a road and faces it, a row house's to one side, others' in the middle. lines: [(centreline
@@ -6538,7 +6598,7 @@ def doors(items, lines, x0, y0, drives=None, infer_fences=True, bands=None, driv
     import standalonepaths
     infer_drives = drives is not None and standalonepaths.enabled()
     local_streets, service_lines = [], []
-    segs, smain, shalf, sminor = [], [], [], []
+    segs, smain, shalf, sminor, scar = [], [], [], [], []
     for ln in lines:
         pts, half = ln[0], ln[1]
         main = len(ln) > 3 and ln[3] and ln[2] in MAIN_STREET_CLASSES     # an urban main street
@@ -6553,10 +6613,12 @@ def doors(items, lines, x0, y0, drives=None, infer_fences=True, bands=None, driv
             smain.append(np.full(len(p) - 1, bool(main)))
             shalf.append(np.full(len(p) - 1, float(half)))
             sminor.append(np.full(len(p) - 1, len(ln) > 2 and ln[2] in BACK_ROAD_CLASSES))
+            scar.append(np.full(len(p) - 1, len(ln) < 3 or ln[2] in STAIR_ROAD_CLASSES))
     if not segs:
         return []
     S = np.concatenate(segs)                             # (n, 4) x0 y0 x1 y1
     SMAIN, SHALF, SMINOR = np.concatenate(smain), np.concatenate(shalf), np.concatenate(sminor)
+    SCAR = np.concatenate(scar)         # (a car's road: no stoop stands in it)
     A, B = S[:, :2], S[:, 2:]
     D = B - A
     L2 = np.maximum((D * D).sum(1), 1e-12)
@@ -6644,10 +6706,24 @@ def doors(items, lines, x0, y0, drives=None, infer_fences=True, bands=None, driv
             continue
         narrow = Le < 9.0
         f = (0.22 if _hash01(spec.seed, "door") < 0.5 else 0.78) if narrow else 0.5
-        spec.door = (edge, Le * f)          # _walls leaves the ground floor's band plain there
-        # brick row houses (an eastern city's): white marble steps up to the door
+        # brick row houses (an eastern city's): white marble steps up to the door, never into a road: shorter, else at the
+        # wall's other side or its middle, else none
         if narrow and spec.band == BAND_BRICK and spec.roof == "flat" and _hash01(spec.seed, "stoop") < STOOP_SHARE:
-            spec.stoop = (edge, Le * f)
+            mid, reach = a + d * (Le / 2), Le / 2 + STOOP_LANDING + STOOP_MAX_STEPS * STOOP_TREAD + STOOP_W
+            r = reach + SHALF + ROAD_CLEAR_TOL_M
+            near = np.flatnonzero(SCAR & (np.minimum(A[:, 0], B[:, 0]) - r <= mid[0]) & (np.maximum(A[:, 0], B[:, 0]) + r >= mid[0])
+                                  & (np.minimum(A[:, 1], B[:, 1]) - r <= mid[1]) & (np.maximum(A[:, 1], B[:, 1]) + r >= mid[1]))
+            if len(near):
+                spec.stoop = None
+                for g in (f, 1.0 - f, 0.5):
+                    room = _front_room(a, d, out, Le * g, A[near], D[near], L2[near], SHALF[near])
+                    spec.stoop = stoop_place(spec, edge, Le * g, gmin, gmax, room)
+                    if spec.stoop:
+                        f = g
+                        break
+            else:
+                spec.stoop = (edge, Le * f)
+        spec.door = (edge, Le * f)          # _walls leaves the ground floor's band plain there
         stock_drive = drives is not None and spec.wall and Le >= 7.0
         house_drive = (infer_drives and not stock_drive and spec.cls in {"house", "detached", "bungalow"}
                        and Le >= 7.0 and local_streets[kseg] and DK[edge] - SHALF[kseg] <= 14.)
@@ -7045,7 +7121,65 @@ def _centred(pos):
     return P
 
 
-def _custom_tile_entries(frame, custom, ground, out_dir, vfs_dir, road_ends=None, items=None, origin=None):
+def model_roads(frame, md, ground, urban_fn=None, widths=None, left_hand=False):
+    """The carriageways a 3-D model's outside stairs keep off (_custom_tile_entries' roads): fn(x0, y0, x1, y1) -> (seg,
+    half) in the anchor frame or None, of the map cells under the model's own box, drawn as the road tiles draw them
+    (carriageway_segments; urban_fn, widths, left_hand: the road tile's), and of the tunnels open on the ground `ground`
+    (_open_tunnels: a passage under a building's steps lies on the street's level, the US Capitol's). A model reaches past
+    the tile that draws it, so the tile's own roads are not enough."""
+    import mapcells
+
+    def near(x0, y0, x1, y1):
+        lat, lon, _ = frame.enu_to_geodetic(np.array([x0, x1, x0, x1]), np.array([y0, y0, y1, y1]), 0.0)
+        keys = mapcells.cells_for_bbox(float(np.min(lat)), float(np.min(lon)), float(np.max(lat)), float(np.max(lon)))
+        layers = [md.cell(k, layers=("roads",), kind="demand").layers.get("roads") for k in keys]
+        size = max(x1 - x0, y1 - y0)
+        got = carriageway_segments(frame, layers, x0, y0, size, 0.0, urban_fn, widths, left_hand,
+                                   force=True, classes=STAIR_ROAD_CLASSES, skip_sub=())
+        segs, halves = ([], []) if got is None else ([got[0]], [got[1]])
+        tunnels = tunnel_lines(frame, layers, x0, y0, 0.0, size, STAIR_ROAD_CLASSES)
+        for ln, hf, is_open in zip(tunnels, tunnels.half, _open_tunnels(frame, tunnels, x0, y0, ground)):
+            if is_open and len(ln) >= 2:
+                segs.append(np.concatenate([ln[:-1], ln[1:]], 1))
+                halves.append(np.full(len(ln) - 1, hf))
+        return (np.concatenate(segs) + np.array([x0, y0, x0, y0]), np.concatenate(halves)) if segs else None
+    return near
+
+
+def _model_off_roads(frame, cid, xy, gz, mesh, ground, roads):
+    """A model's mesh (pos, uvs, tris, nrm, tri_materials) with its outside stairs cut off at the carriageways
+    (modelstairs.clear_roads; roads: model_roads' function), the place (2,) write_model's offset_xy keeps the rest of it
+    at, and the height it is bedded on; None where none stands in a road. xy, gz: where it stands."""
+    import logging
+    import modelstairs
+    import threedmr
+    pos, uvs, tris, nrm, mats = mesh
+    if not len(pos) or not len(tris):
+        return None
+    P = _centred(pos)
+    support = threedmr._support_z(P[:, 2])
+    r = P[:, :2].max(0) + STAIR_ROAD_REACH_M        # (the box is centred)
+    got = roads(xy[0] - r[0], xy[1] - r[1], xy[0] + r[0], xy[1] + r[1])
+    if got is None:
+        return None
+    lift = (gz - 0.2) - support
+    P[:, 2] += lift
+
+    def road_z(q):
+        la, lo, _ = frame.enu_to_geodetic(q[:, 0] + xy[0], q[:, 1] + xy[1], np.zeros(len(q)))
+        return np.asarray(ground(la, lo), np.float64)
+    out = modelstairs.clear_roads(P, tris, uvs, nrm, mats, got[0] - np.array([xy[0], xy[1], xy[0], xy[1]]), got[1],
+                                  road_z)
+    if out is None:
+        return None
+    P, tris, uvs, nrm, mats, cuts = out
+    logging.getLogger("earthd.buildings").info(
+        "3dmr model %s: outside stairs off the roads: %d cut", cid, cuts)
+    P[:, 2] -= lift
+    return (P, uvs, tris, nrm, mats), (P[:, :2].min(0) + P[:, :2].max(0)) / 2.0, support
+
+
+def _custom_tile_entries(frame, custom, ground, out_dir, vfs_dir, road_ends=None, items=None, origin=None, roads=None):
     """custom's (tile_buildings') 3dmr.eu models fetched, plus any local (no-3dmr-base, a "local" key -
     road_tile_items') models loaded straight off disk (threedmr.load_local_model, no fetch_model/osm_yaw),
     baked into out_dir and registered in the mod's materials (one per distinct source material a model uses
@@ -7167,6 +7301,12 @@ def _custom_tile_entries(frame, custom, ground, out_dir, vfs_dir, road_ends=None
                     tilt = threedmr.bridge_tilt(surf, _ground_at, cid, road_ends=ends)
                 else:
                     log.warning("3dmr model %s: bridge without a deck to drive on", cid)
+            bed = {}
+            if roads is not None and not is_bridge:
+                off = _model_off_roads(frame, cid, c["xy"], gz, (pos, uvs, tris, nrm, tri_materials), ground, roads)
+                if off is not None:
+                    (pos, uvs, tris, nrm, tri_materials), at, support = off
+                    bed = {"offset_xy": (float(at[0]), float(at[1])), "support_z": support}
             pngs = [_tex_to_png(t[0], t[1]) for t in textures]
             factors = [t[2] for t in textures]
             has_alphas = [t[3] for t in textures]
@@ -7186,6 +7326,7 @@ def _custom_tile_entries(frame, custom, ground, out_dir, vfs_dir, road_ends=None
                     alpha_cutoff=alpha_cutoffs[0],
                     tex_cache_dir=cache_dir,
                     tilt=tilt,
+                    **bed,
                 )
             else:
                 res = threedmr.write_model(
@@ -7202,6 +7343,7 @@ def _custom_tile_entries(frame, custom, ground, out_dir, vfs_dir, road_ends=None
                     alpha_cutoff=alpha_cutoffs,
                     tex_cache_dir=cache_dir,
                     tilt=tilt,
+                    **bed,
                 )
             # a mesh over Torque's 16-bit IBO limit (threedmr.SPLIT_VERTEX_TRIGGER) comes back as several
             # sections (threedmr.write_model's "sections"), each its own TSStatic entry at the same pos -
@@ -7271,17 +7413,18 @@ def _custom_tile_entries(frame, custom, ground, out_dir, vfs_dir, road_ends=None
     return entries, radii, []
 
 
-def custom_models(frame, custom, ground, out_dir, vfs_dir, road_ends=None, items=None, origin=None):
+def custom_models(frame, custom, ground, out_dir, vfs_dir, road_ends=None, items=None, origin=None, roads=None):
     """(entries, radii) of custom's 3dmr.eu / local models, baked into out_dir (_custom_tile_entries);
     ([], []) without custom footprints or out_dir/vfs_dir. Exposed on its own so a caller that needs
     entries/radii before the road mesh is built can bake the models once here and hand this same
     (entries, radii) to road_tile() below, rather than road_tile() baking them a second time. items, origin:
     _custom_tile_entries' own nearest-footprint level - the caller's own tile_buildings result and its tile
-    origin (x0, y0), when it has them (road_tile_items' "items", roads.tile_bbox(tx, ty)[:2])."""
+    origin (x0, y0), when it has them (road_tile_items' "items", roads.tile_bbox(tx, ty)[:2]). roads: model_roads'
+    function, whose carriageways the models' outside stairs keep off."""
     if not (custom and out_dir and vfs_dir):
         return [], [], []
     return _custom_tile_entries(
-        frame, custom, ground, out_dir, vfs_dir, road_ends=road_ends, items=items, origin=origin
+        frame, custom, ground, out_dir, vfs_dir, road_ends=road_ends, items=items, origin=origin, roads=roads
     )
 
 
@@ -7862,7 +8005,7 @@ def road_tile(
         )
     if entries is None and radii is None:
         entries, radii, _boxes = custom_models(
-            frame, custom, ground, out_dir, vfs_dir, items=items, origin=(x0, y0)
+            frame, custom, ground, out_dir, vfs_dir, items=items, origin=(x0, y0), roads=model_roads(frame, md, ground)
         )
     if radii:
         items = _suppress_under_models(items, radii, x0, y0)

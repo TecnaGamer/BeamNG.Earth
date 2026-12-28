@@ -76,22 +76,23 @@ def data_url(m):
     return d.rstrip("/") if isinstance(d, str) and d.startswith("https://") and len(d) > 8 else None
 
 
-def fetch_data(fetcher, data, pages, rel, kind="demand"):
+def fetch_data(fetcher, data, pages, rel, kind="demand", **fetch_options):
     """rel's bytes from a dataset's data host (data: data_url's, or None) else its Pages folder (pages). The data
     host failing (not a 404: that answers for the build) is asked of Pages as well, while Pages still has the files
     (old clients read them there); that failing too raises the data host's error, never a NotFound (no "none
     there" from a copy that may be gone). Not bound to a build: only for files checked against their manifest's entry
-    (nycshards: each shard's sha256); a dataset's Manifest.fetch reads Pages only while Pages serves the run's build."""
+    (nycshards: each shard's sha256); a dataset's Manifest.fetch reads Pages only while Pages serves the run's build.
+    fetch_options go to both hosts' requests."""
     if not data:
-        return fetcher.get(f"{pages}/{rel}", kind=kind).body
+        return fetcher.get(f"{pages}/{rel}", kind=kind, **fetch_options).body
     try:
-        return fetcher.get(f"{data}/{rel}", kind=kind).body
+        return fetcher.get(f"{data}/{rel}", kind=kind, **fetch_options).body
     except (netfetch.NotFound, netfetch.Deferred):
         raise
     except Exception as e:
         first = e
     try:
-        return fetcher.get(f"{pages}/{rel}", kind=kind).body
+        return fetcher.get(f"{pages}/{rel}", kind=kind, **fetch_options).body
     except Exception:
         raise first from None
 
@@ -445,7 +446,7 @@ class Manifest:
         # is not kept under keys that do not name it; False for a dataset whose "none" is in the keys (osmyears)
         self.fault_none = True
         # Pages read whatever build it serves (Manifest.fetch): a dataset whose files are kept without a build and in no
-        # key (lod2roofs' static roofs), where the build check would only drop data
+        # key (lod2roofs' rev 1 folders), where the build check would only drop data
         self.any_build = False
         self._pages_seen = (-1e18, None, None)      # (monotonic s, Pages' build, its Last-Modified): Manifest.fetch
 

@@ -192,6 +192,9 @@ M.SCHEMA = {
   realGravity = { kind = 'bool', default = true, label = 'Real gravity' },
   -- the station finder's prompt when the fuel or charge runs low (finder.lua; the user, 2026-11-09)
   lowFuelPrompt = { kind = 'bool', default = true, label = 'Low fuel prompt' },
+  -- (the map's cruise buttons, uiGpsSpeedOffset; in mph whatever the unit shown)
+  autodriveSpeedOffsetMph = { kind = 'number', default = 0, min = -100, max = 100,
+    label = 'Autodrive speed offset (mph)' },
   -- grass and shrubs on the surface layers (groundcover.lua; needs the server's --surface on)
   groundCover = { kind = 'bool', default = true, label = 'Grass and shrubs' },
   groundCoverDensity = { kind = 'enum', default = 'normal', values = { 'low', 'normal', 'high' }, label = 'Grass density' },
@@ -307,9 +310,9 @@ M.SCHEMA = {
   statusBar = { kind = 'bool', default = true, label = 'Status bar' },
   -- town / state / country names from Photon (komoot), sent the position rounded to ~1 km
   placeNamesOnline = { kind = 'bool', default = true, label = 'Place names in the status bar' },
-  -- photos of places for add-ons (api.placePhotos, server placephotos.py): each lookup sends the place's position and
-  -- name to Wikimedia Commons (its position to Mapillary), so it is off until the player turns it on (the server
-  -- reads the saved value itself: placephotos.allowed)
+  -- photos of places for add-ons (api.placePhotos, server placephotos.py): each lookup sends the place's position to
+  -- Wikimedia Commons (and to Mapillary with a token; its name stays on this computer), so it is off until the player
+  -- turns it on (the server reads the saved value itself: placephotos.allowed)
   addonPhotos = { kind = 'bool', default = false, label = 'Photos of places for add-ons' },
   -- BeamMP started by the BeamNG.Earth app with the game (launcher.py reads this file: bmplaunch.on_launch; its
   -- "don't ask again" writes it off)
@@ -371,7 +374,7 @@ M.ORDER = { 'quality', 'naturalCliffs', 'cliffRoadCuts', 'cliffDetail', 'cliffTe
   'weatherMode', 'weatherPreset', 'weatherIntensity', 'weatherChange', 'weatherPrecip', 'rainVisibility', 'weatherStormLight',
   'weatherLightning', 'weatherStreaks', 'weatherWetLook', 'weatherWetGrip', 'weatherPuddleLook', 'weatherSoundSource', 'weatherThunderSound', 'weatherRainSound', 'weatherWindSound', 'realClouds',
   'realFog', 'realWind', 'realPrecip', 'fogLimit', 'realGravity', 'lowFuelPrompt', 'groundCover', 'groundCoverDensity', 'rocks', 'powerPlants', 'plumeDetail', 'roads', 'highwaySigns', 'directionSigns', 'roadSigns', 'germanJunctionSigns', 'rumbleStrips', 'softDrag', 'deckGuard', 'townSigns', 'adaptiveTraffic', 'stationBuses', 'airTraffic', 'airTrafficRoutes', 'airTrafficRangeNm', 'airTrafficLabels', 'airTrafficContrails', 'airTrafficSounds', 'airTrafficVolume', 'airTrafficGround', 'airTrafficSizeBoost', 'airTrafficMaxModels', 'airTrafficMap', 'narrowRoadAvoidance', 'reversingYield', 'autodriveObstacles', 'autodriveOncomingPass', 'models3dmr',
-  'dashboardSatellite',
+  'dashboardSatellite', 'autodriveSpeedOffsetMph',
   'hudVisible', 'statusBar', 'profilerMode', 'runtimeProfiler',
   'placeNamesOnline', 'addonPhotos', 'telemetry', 'telemetryPerf', 'telemetryNet', 'mapStyle', 'mapPause', 'creditsVisible', 'beammpOnLaunch',
   'creditsCorner', 'creditsSize', 'mainMenuTile', 'cacheCapGb', 'routeDownload', 'routeAvoidHighways', 'serverCores', 'serverCoreClass', 'serverPriority', 'serverBorrowCores',
@@ -1033,6 +1036,7 @@ M.APPLY = {
   profilerMode = function(v) require('beamngEarth/profiler').setMode(v) end,
   runtimeProfiler = function(v) require('beamngEarth/profiler').setEnabled(v) end,
   statusBar = function(v) require('beamngEarth/statusbar').enabled = v and true or false end,
+  autodriveSpeedOffsetMph = function(v) require('beamngEarth/gps').setSpeedOffsetMph(v) end,
   creditsCorner = function(v) credits.setCorner(v) end,
   creditsSize = function(v) credits.setSize(v) end,
   cacheCapGb = function()
@@ -1493,6 +1497,19 @@ end
 -- The map's GPS "Autodrive": the player's car drives itself along the route (gps.lua) / stops doing so.
 function M.uiGpsAutodrive(on)
   return { ok = true, autodrive = require('beamngEarth/gps').setAutodrive(on) }
+end
+
+-- The map's cruise buttons: one step slower (-1) or faster (1), 0 = the road's speed limit again. A step is 5 mph, or
+-- 10 km/h where the game shows metric units. Counted here, so rapid clicks cannot overwrite one another with a stale
+-- UI value.
+function M.uiGpsSpeedOffset(dir)
+  if dir ~= -1 and dir ~= 0 and dir ~= 1 then return { ok = false, error = 'Expected -1, 0 or 1' } end
+  local key = 'autodriveSpeedOffsetMph'
+  if dir == 0 then return M.set(key, 0) end
+  local step = require('beamngEarth/gps').metric() and 10 / 1.609344 or 5
+  local n = math.floor(M.get(key) / step + 0.5) + dir
+  if math.abs(n * step) > M.SCHEMA[key].max then n = n - dir end
+  return M.set(key, n * step)
 end
 
 -- The GPS's planned route for the map's line: { version, points = {{lat, lon}...}, dist, dur } or nil.

@@ -2709,6 +2709,8 @@ class PackTest(Base):
             text = z.read("ATTRIBUTION.txt").decode()
         self.assertIn("- Esri Community Maps: CC-BY-4.0", text)
         self.assertIn("- places: Data from Meta.", text)
+        with zipfile.ZipFile(self.pack(cell_data=data)) as z:           # (CC BY asks for no text)
+            self.assertEqual([n for n in z.namelist() if not n.startswith("files/")], list(pack.FIXED))
         self.assertEqual((read.call_args.args[0], read.call_args.args[2]), (key, ["m:roads"]))
 
     def test_there_and_back(self):
@@ -2730,8 +2732,28 @@ class PackTest(Base):
         with zipfile.ZipFile(path) as z:
             self.assertIn("© OpenStreetMap contributors", z.read("ATTRIBUTION.txt").decode())
 
+    def test_the_licence_texts_go_with_it(self):
+        data = [{"dataset": d, "licence": v, "features": 1} for d, v in (("Foursquare", "Apache-2.0"), ("meta", "CDLA-Permissive-2.0"), ("x", "CC0-1.0"))]
+        apache, cdla, notice = (f"licences/{x}.txt" for x in ("Apache-2.0", "CDLA-Permissive-2.0", pack.NOTICE))
+        says = {apache: b"Version 2.0, January 2004", cdla: b"Community Data License Agreement - Permissive - Version 2.0", notice: b"Foursquare Labs, Inc. All rights reserved."}
+        for some, names in ((data, [apache, cdla, notice]), (data[:1], [apache, notice]), ([{**data[0], "dataset": "y"}], [apache]), (data[1:], [cdla]), (data[2:], [])):
+            path = self.pack(cell_data=some)
+            pack.unpack(path, tempfile.mkdtemp(dir=self.tmp))
+            with zipfile.ZipFile(path) as z:
+                self.assertEqual(sorted(n for n in z.namelist() if n.startswith("licences/")), names)
+                for n in names:
+                    self.assertIn(says[n], z.read(n))
+        self.assertEqual(set(pack.TEXT_GOES_WITH) - pack.LICENCES, set())
+        # what is left to whoever publishes it
+        deep = "dem/mapterhorn/0.0.13/13/1/2.webp", f"dem/mtarchive/v2/{'0' * 32}/leaf/1_2"
+        self.assertEqual(pack.before_publishing(["dem/mapterhorn/0.0.13/12/13/14.webp"], data), [])
+        self.assertIn("NOTICE of y", *pack.before_publishing([], [{**data[0], "dataset": "y"}]))
+        for p in deep:
+            self.assertTrue(pack.source_of(p))
+            self.assertIn("zoom 13", *pack.before_publishing([p], []))
+
     def test_packs_that_are_not_opened(self):
-        good = self.pack()
+        good = self.pack(cell_data=[{"dataset": "Foursquare", "licence": "Apache-2.0", "features": 1}])
         with zipfile.ZipFile(good) as z:
             parts = {i.filename: z.read(i) for i in z.infolist()}
         tile = "dem/mapterhorn/0.0.13/12/1/2.webp"
@@ -2778,7 +2800,11 @@ class PackTest(Base):
             "less than nothing": lambda files, m, f: f.update(bytes=-1),
             "a gzip bomb": holding(f"pagesdata/fra/{self.AT}/29_48.json.gz", gzip.compress(b"{}" + b" " * (1 << 20)) * 4),
             "half a gzip file": holding(f"pagesdata/fra/{self.AT}/29_48.json.gz", gzip.compress(b"{}" * 99)[:-9]),
-            "no credits": lambda files, m, f: files.update({"ATTRIBUTION.txt": b""}), "no sources": lambda files, m, f: m.pop("sources"),
+            "no credits": lambda files, m, f: files.update({"ATTRIBUTION.txt": b""}),
+            "no notice": lambda files, m, f: files.pop(f"licences/{pack.NOTICE}.txt"), "no licence text": lambda files, m, f: files.pop("licences/Apache-2.0.txt"),
+            "another licence text": lambda files, m, f: files.update({"licences/Apache-2.0.txt": files["licences/Apache-2.0.txt"] + b"x"}),
+            "a licence text too many": lambda files, m, f: files.update({"licences/MIT.txt": b"x"}),
+            "data sets of no kind": lambda files, m, f: m.update(cell_data=[1]), "no sources": lambda files, m, f: m.pop("sources"),
             "a licence taken out": lambda files, m, f: m["sources"]["osm"].update(licence=""),
             "a share": gen("\\\\evil\\share\\x"), "a folder up": gen("..\\..\\y"), "a folder not there": gen("20200101T000000Z-00"),
             "a path in a list": holding("dem/mapterhorn/0.0.13/download_urls.json", b'{"items": [{"name": "../../x"}]}'),
