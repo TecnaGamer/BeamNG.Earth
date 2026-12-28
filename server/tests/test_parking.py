@@ -112,6 +112,14 @@ class CurbTest(unittest.TestCase):
         for s in kept:
             self.assertGreaterEqual(math.hypot(s[0] - h[0], s[1] - 56.0), parking.HYDRANT_CLEAR_M)
 
+    def test_clear_of_a_new_zealand_hydrant_plate(self):
+        r = eligible()
+        spots = parking.curb_spots([r], walks(r), (0, 0, 256, 256))
+        north = sorted((s for s in spots if s[1] > 50), key=lambda s: s[0])
+        h = north[5]
+        kept = parking.clear_of(spots, [[furniture.G_HYDRANT_NZ, h[0], 54.0, 0.0, 0.0, 1.0, 0.014, 0.0]], [])
+        self.assertNotIn(h, kept)
+
 
 class LotTest(unittest.TestCase):
     LOT = np.array([(0.0, 0.0), (60.0, 0.0), (60.0, 40.0), (0.0, 40.0)])
@@ -284,6 +292,14 @@ class HitsTest(unittest.TestCase):
     def test_empty(self):
         self.assertEqual(parking._hits([], np.zeros((3, 2))).tolist(), [False] * 3)
         self.assertEqual(len(parking._hits([], [])), 0)
+
+
+class CurbCountriesTest(unittest.TestCase):
+    def test_no_curbside_spots_in_japan_by_default(self):
+        self.assertFalse(parking.curb_parking("JP"))
+        self.assertFalse(parking.curb_parking("jp"))
+        self.assertTrue(parking.curb_parking("US"))
+        self.assertTrue(parking.curb_parking(None))
 
 
 if __name__ == "__main__":

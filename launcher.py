@@ -2939,7 +2939,8 @@ def linux_build(force=None):
     return "native", native
 
 
-def user_folder():
+def known_user_folder():
+    """The game's user folder when one exists already (nothing is created), or None."""
     import install
     # (first the folder the game itself said it uses, when it ever differed from ours: the world server saves it,
     # apppaths.set_user_dir; GitHub #770: the game's user folder elsewhere, our files written where it never looked)
@@ -2951,8 +2952,24 @@ def user_folder():
         if uf and os.path.isdir(uf):
             return os.path.join(uf, "current") if os.path.isdir(os.path.join(uf, "current")) else uf
     found = install.candidate_user_dirs()
+    return found[0] if found else None
+
+
+def language_folder(args):
+    """The user folder whose game settings name the player's language (localization.game_language), or None. Only read:
+    the start itself picks the folder later (run), and a language is no reason to stop it."""
+    if args.language or os.environ.get("BNE_LANGUAGE"):
+        return None                     # (chosen for the launcher itself: the game's is not asked)
+    try:
+        return args.user_dir or known_user_folder()
+    except Exception:
+        return None
+
+
+def user_folder():
+    found = known_user_folder()
     if found:
-        return found[0]
+        return found
     # the game never ran: its default folder (the game uses it on its first start)
     if IS_WIN:
         base = os.environ.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Local")
@@ -3297,9 +3314,10 @@ def main():
     ap.add_argument("--no-update-check", action="store_true",
                     help="do not ask GitHub for a newer BeamNG.Earth before the game starts")
     ap.add_argument("extra", nargs=argparse.REMAINDER, help="after --: more options for the server")
-    ap.add_argument("--language", metavar="LOCALE", help="launcher language (default: system language)")
+    ap.add_argument("--language", metavar="LOCALE", help="launcher language (default: the language chosen in the "
+                    "game's options, else the system language)")
     args = ap.parse_args()
-    configure_locale(args.language)
+    configure_locale(args.language, game=language_folder(args))
     if IS_WIN:
         windows_console()
     elif not (sys.stdout and sys.stdout.isatty()):
@@ -3499,7 +3517,8 @@ def beammp_install(user_dir, dd, ask=None):
         return None
     # A translated refusal or any other unrecognized input must leave setup untouched. Only "y" and whole words are
     # a yes: a bare "s" (Portuguese "sim", Spanish "sí") could be an English player's "skip" (the user, 2026-12-14).
-    if answer not in ("y", "yes", "ja", "sí", "si", "oui", "はい", "예", "tak", "sim", "да", "是"):
+    if answer not in ("y", "yes", "ja", "sí", "si", "oui", "はい", "예", "tak", "sim", "да", "так", "ano",
+                      "是"):
         say(t("launcher.multiplayer.skipInstall"))
         return None
     import install

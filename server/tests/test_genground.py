@@ -12,6 +12,7 @@ from unittest import mock
 
 import numpy as np
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import fast  # noqa: E402
 import genground as gg  # noqa: E402
@@ -355,6 +356,73 @@ class _MD:
         if not all(layer in self.have for layer in layers or ()):
             raise OSError("not here")
         return types.SimpleNamespace(layers={})
+
+
+class PavedToneTest(unittest.TestCase):
+    """Runways, streets and car parks over the generated ground: its picture has 10 m pixels, so a street's own colour
+    is not in it, and pale ground must not become the pavement's colour (players: a runway, a car park and streets as
+    beige as the sand round them)."""
+    SAND = (206, 197, 182)
+    ASPHALT = (106, 104, 100)
+
+    def paint(self, picture, on):
+        """{"runway", "street", "lot": its mean colour} painted over picture(cover) (512 px, 1 m a texel)."""
+        import surface as sf
+        from test_paintlist import Areas, FakeSurface
+        from test_roads import FRAME, features
+        sq = (-256.0, -256.0, 512.0)
+        road = features([[(-250, -120), (250, -120)]], ["residential"])
+        lot = Areas([[(-60, 90), (60, 90), (60, 170), (-60, 170), (-60, 90)]], ["parking"])
+        la, lo, _ = FRAME.enu_to_geodetic(np.array([-1500.0, 1500.0, 1500.0, -1500.0]),
+                                          np.array([-24.0, -24.0, 24.0, 24.0]), np.zeros(4))
+        pads = [(np.asarray(la), np.asarray(lo))]
+        cover = {n: sf.road_mask(FRAME, *sq, 512, FakeSurface(r, a, p)) > 250
+                 for n, r, a, p in (("runway", [], [], pads), ("street", [road], [], []), ("lot", [], [lot], []))}
+        with mock.patch.object(gg, "ON", on):
+            out = sf.paint_square(picture(cover), FRAME, *sq, FakeSurface([road], [lot], pads)).astype(np.float64)
+        return {n: out[m].mean(axis=0) for n, m in cover.items()}
+
+    def aerial(self, paving):
+        def picture(cover):
+            img = np.full((512, 512, 3), self.SAND, np.uint8)
+            for m in cover.values():
+                img[m] = paving
+            return img
+        return picture
+
+    def satellite(self, paving):
+        def picture(cover):         # (8 texels a pixel, the street mixed with the sand beside it)
+            a = self.aerial(paving)(cover).reshape(64, 8, 64, 8, 3).mean(axis=(1, 3)).round().astype(np.uint8)
+            return np.ascontiguousarray(a.repeat(8, axis=0).repeat(8, axis=1))
+        return picture
+
+    def test_asphalt_stays_grey_on_pale_ground(self):
+        luma = np.array([0.299, 0.587, 0.114])
+        for paving in (self.ASPHALT, (190, 180, 162), self.SAND):   # (the picture's runway: dark, pale, the sand's own)
+            for name, c in self.paint(self.satellite(paving), True).items():
+                self.assertLess(c.max() - c.min(), 8.0, f"{name} {paving}: grey, not beige: {c}")
+                self.assertLess(c @ luma, 130.0, f"{name} {paving}: no pale ground kept as concrete: {c}")
+                self.assertGreater(np.dot(self.SAND, luma) - c @ luma, 60.0, f"{name} {paving}: seen on the sand: {c}")
+
+    def test_the_aerial_photos_tone_is_as_it_was(self):
+        import surface as sf
+        with mock.patch.object(gg, "ON", False):
+            self.assertIs(sf.photo_road_tones(), sf.PHOTO_ROAD_TONE)
+        for name, c in self.paint(self.aerial((174, 170, 162)), False).items():
+            self.assertGreater(c.mean(), 145.0, f"{name}: a 1 m photo's pale concrete keeps its shade: {c}")
+
+    def test_only_the_paved_row_differs(self):
+        import surface as sf
+        with mock.patch.object(gg, "ON", True):
+            tones = sf.photo_road_tones()
+        self.assertEqual(list(tones), list(sf.PHOTO_ROAD_TONE))
+        self.assertEqual([k for k in tones if tones[k] != sf.PHOTO_ROAD_TONE[k]], ["paved"])
+
+    def test_the_paints_version_is_in_the_far_key(self):
+        with mock.patch.object(gg, "ON", True):
+            k = gg.far_key(None, True)
+            with mock.patch.object(gg, "PAINT_VERSION", gg.PAINT_VERSION + 1):
+                self.assertNotEqual(gg.far_key(None, True), k)
 
 
 class RefreshTest(unittest.TestCase):

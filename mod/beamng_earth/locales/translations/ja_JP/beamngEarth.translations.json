@@ -15,6 +15,8 @@
   "beamngEarth.controls.reportNote.desc": "スクリーンショット、位置、パフォーマンス、ハードウェア情報を記録し、地図や動作の問題、不具合、提案を記入する画面を開きます。GitHub に投稿できる形式で保存します（Ctrl+Shift+E）。",
   "beamngEarth.controls.reportBench.title": "BeamNG.Earth：パフォーマンス計測（30 秒）",
   "beamngEarth.controls.reportBench.desc": "走行中のフレーム時間を30秒間記録し、パフォーマンスの問題を報告する画面を開きます（Ctrl+Shift+Y）。",
+  "beamngEarth.controls.busLines.title": "BeamNG.Earth: バス路線",
+  "beamngEarth.controls.busLines.desc": "バス路線のウィンドウを開きます。近くの実在の路線 (OpenStreetMap) を探して運転できます。停留所は順番に市バスの表示器に表示されます。",
   "beamngEarth.controls.nearestStation.title": "BeamNG.Earth：最寄りの補給施設へ案内",
   "beamngEarth.controls.nearestStation.desc": "最寄りの給油所、電気自動車の場合は最寄りの充電施設を GPS の目的地に設定します（Ctrl+Shift+Q）。燃料残量の警告にこのキーが表示されます。",
   "beamngEarth.controls.mapToggle.title": "BeamNG.Earth：ワールドマップ",

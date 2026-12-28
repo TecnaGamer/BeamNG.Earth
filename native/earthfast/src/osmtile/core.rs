@@ -204,6 +204,80 @@ pub(super) fn ot_tags_of<'py>(cx: &Module<'py>, rows: &Obj<'py>) -> PyResult<Obj
         .call_method1("osm_tags", (values, columns(cx)?))
 }
 
+// Road cells store source IDs; direct lighting is resolved at decode with the
+// current OSM tags. A standalone path takes the lit tag of its own way, and of
+// each source way over that way's part of the line.
+fn path_lighting<'py>(
+    cx: &Module<'py>,
+    mg: &Module<'py>,
+    feats: &Obj<'py>,
+    tags: &Obj<'py>,
+    ids: &Obj<'py>,
+) -> PyResult<()> {
+    let py = cx.py();
+    let paths = py.import("standalonepaths")?;
+    if !paths.call_method0("enabled")?.is_truthy()? {
+        return Ok(());
+    }
+    let attrs = feats.getattr("attrs")?;
+    if !attrs.contains("class")? {
+        return Ok(());
+    }
+    let classes = py
+        .get_type::<PyList>()
+        .call1((py.import("pathlayout")?.getattr("WIDTH")?,))?;
+    let mask = cx
+        .getattr("np")?
+        .call_method1("isin", (attrs.get_item("class")?, classes))?;
+    if !mask.call_method0("any")?.is_truthy()? {
+        return Ok(());
+    }
+    // osm_join accepts exact dictionaries of exact dictionaries only.
+    let tags = tags.cast_exact::<PyDict>()?;
+    let blank = PyString::new(py, "").into_any();
+    let lit = |way: &Obj<'py>| -> PyResult<Obj<'py>> {
+        let value = match tags.get_item(way)? {
+            Some(t) => t.cast_exact::<PyDict>()?.get_item(intern!(py, "lit"))?,
+            None => None,
+        };
+        Ok(value.unwrap_or_else(|| blank.clone()))
+    };
+    let values = PyList::empty(py);
+    for pair in ids.try_iter()?.zip(mask.try_iter()?) {
+        let (way, path) = (pair.0?, pair.1?);
+        if path.is_truthy()? {
+            values.append(lit(&way)?)?;
+        } else {
+            values.append(&blank)?;
+        }
+    }
+    attrs.set_item("osm_way_lit", mg.call_method1("text_column", (values,))?)?;
+    let rules = feats.getattr("rules")?;
+    let sources = rules.call_method1("get", ("src_ways",))?;
+    if sources.is_none() {
+        return Ok(());
+    }
+    let way_id = cx.getattr("way_id")?;
+    let spans = PyList::empty(py);
+    let rows = py.import("builtins")?.call_method1(
+        "zip",
+        (
+            sources.getattr("feature")?,
+            sources.getattr("value")?,
+            sources.getattr("start")?,
+            sources.getattr("end")?,
+        ),
+    )?;
+    for row in rows.try_iter()? {
+        let [i, record, start, end] = unpack(&row?)?;
+        if mask.get_item(&i)?.is_truthy()? {
+            let way = way_id.call1((record.str()?,))?;
+            spans.append((i, lit(&way)?.str()?, (start, end)))?;
+        }
+    }
+    rules.set_item("osm_lighting", mg.call_method1("rule_table", (spans,))?)
+}
+
 #[pyfunction]
 pub(super) fn ot_join<'py>(
     cx: &Module<'py>,
@@ -238,6 +312,7 @@ pub(super) fn ot_join<'py>(
         ],
     )?;
     let ids = f.call1(args)?;
+    path_lighting(cx, &mg, feats, tags, &ids)?;
     lanes.call_method1("join", (feats, tags, ids, geometry))?;
     Ok(feats.clone())
 }

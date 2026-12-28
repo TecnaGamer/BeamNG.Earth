@@ -162,11 +162,17 @@ Physics geometry always comes from open data:
   national orthophotos near the player. Esri World Imagery is optional, using
   the user's own key.
 - **Buildings and roads:** Overture and OpenStreetMap, from extracts the server
-  holds itself. Never query the public Overpass API for world data at runtime. The one
-  exception (the owner's OK, 2026-11-14): the map's category search ("race tracks",
-  "forests" ...) sends one small, cached Overpass query per Enter, never while typing
-  (`server/geocode.py`, netfetch policy `overpass-api.de`: interactive only, rate 0.1/s,
-  50 a day, named places only, the player's position rounded to 0.01°).
+  holds itself. Never query the public Overpass API for world data at runtime. Two
+  exceptions, each one small, cached query for something the player asks for:
+  1. (the owner's OK, 2026-11-14) the map's category search ("race tracks", "forests" ...),
+     once per Enter, never while typing (`server/geocode.py`, netfetch policy
+     `overpass-api.de`: interactive only, rate 0.1/s, 50 a day, named places only, the
+     player's position rounded to 0.01°).
+  2. (the owner's OK, 2026-12-27) the bus lines near the player, once per press of "Find
+     lines here", never while driving or in the background (`server/buslines.py`, netfetch
+     policy `overpass-api.de#bus`: interactive only, one request per 30 s, 20 a day, 30 s
+     timeout, no retry and no second server; stops only, kept on disk for 30 days, the
+     position rounded to 0.005°). It must not loosen the search's own policy.
 - **Land cover and vegetation:** ESA WorldCover and Meta canopy height.
 - Both are read per global cell by the map-data pipeline (`server/mapdata.py`, "Map data" below).
 - **Gravity:** WGS84 normal gravity (Somigliana + free air) plus the EGM2008 anomalies (NGA,
@@ -1495,7 +1501,14 @@ CLI). The only change to an existing module: host policies in `netfetch.POLICIES
   is rebuilt from the raw blocks, a block of the wrong length (a crash after `os.replace` without
   fsync can leave it short or empty) is fetched again. Hot blocks are also kept in memory, in one
   LRU for the process (`rangeread.MEM_BYTES`, 64 MiB; it was 32 MiB per COG and 8 MiB per parquet
-  file, up to ~0.75 GiB after a long drive). One dense city cell is
+  file, up to ~0.75 GiB after a long drive); the pools' workers keep them as their files' read-only mappings
+  (`rangeread.MAP_MIN`): the system's file cache, one copy for all of them, where each held its own 64 MiB for good after
+  a first visit (7 processes, 469 MB, then 2 MB of copies; Windows, 2026-11-12). The server's own process keeps copies:
+  a mapped block's page faults hold the GIL, and its event loop would wait for the disk. A mapping not used for
+  `MAP_KEEP_S` is let go, so an idle worker keeps no file from being deleted on Windows (`BNGE_RANGE_MAP=0`: copies
+  everywhere). Block files are only renamed into place or unlinked, never cut or rewritten: a mapping of a file cut
+  short ends the worker (SIGBUS on Linux), as does a disk that fails or is unplugged while a mapped page is read (a
+  worker gone without a traceback; its pool starts a new one). One dense city cell is
   3.3 MB of layer files and ~66 MB of raw blocks (they serve the neighbours too: the next cells
   cost 0-9 MB); a desert cell 60-90 KB and 35 MB.
 - **Release pinning**: the build's own release is `overturepick.RELEASE = "2026-11-18.0"`
@@ -1853,7 +1866,8 @@ wall, shop by shop (6-11 m); storefronts take the wall facing a street, not a se
   start in the tile, render-only `wire_<a>_<tx>_<ty>.cdae` ("wire" in the road tile).
 - Junctions (road ends meeting, 3+ arms, all urban): boom signals on every arm where 3+ major roads (or
   2 at a four-way) meet; stop signs on minor arms meeting a major road, the stem of a minor T and half
-  the minor four-ways (hashed); on each approach's right, facing its drivers.
+  the minor four-ways (hashed); on each approach's right, facing its drivers. The stop set follows the
+  short-link guard (`furniture._stop_link_check`, GitHub #1756).
 
 
 ## Parked cars and traffic (`server/parking.py`, `navgraph.py`; mod `parking.lua`, `navgraph.lua`; 2026-10-14)
@@ -1915,6 +1929,10 @@ signal booms, stop signs and stop points to the left side (road tiles in both th
   junction a car approaches across map changes and reads its signal unchecked; a graph without it disabled the car.
 - No stop or signal on an approach from another connector under 15 m away (`SHORT_APPROACH_M`): offset streets split
   one intersection into connectors metres apart, and a car met the next stop line behind it and waited forever.
+  The road tiles' visible stop signs and the AI's stop controllers share the same short-link guard
+  (`furniture._stop_link_check`, passed to `furniture.junction_controls` by both).
+  In the US a stop looks past crosswalk, sidewalk, path and service road connectors on its own road and measures
+  the 15 m to the previous road junction instead; signals and other countries keep the plain rule.
 - A traffic car still for 45 s, 40 m or more from the player, is respawned (`STUCK_*`; paused time excluded): stock
   traffic respawns only far, unseen cars. A parked car off its spot (another frame's position after a teleport the
   scatter missed) is moved to a spot once the player is 60 m away (`parking.offSpot`).
