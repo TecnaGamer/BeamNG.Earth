@@ -1150,8 +1150,11 @@ fn route(parts: &Parts, n: usize, a: f64) -> Vec<V> {
     let at = a.clamp(0., part.len());
     let mut back = trail(parts, Way { n, a: at, dir: -1. }, ROUTE_M - (a - at));
     back.reverse();
-    back.pop();
-    back.extend(trail(parts, Way { n, a: at, dir: 1. }, ROUTE_M + (a - at)));
+    let on = trail(parts, Way { n, a: at, dir: 1. }, ROUTE_M + (a - at));
+    if !on.is_empty() {
+        back.pop(); // (both begin there; none goes on from a track's last point)
+    }
+    back.extend(on);
     thin(&back, 0.12, 0.4)
 }
 /// The points of a line that keep it within `off` m aside and `up` m of height.

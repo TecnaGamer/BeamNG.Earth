@@ -563,6 +563,13 @@ class RailDriveTest(Rides):
                 self.assertGreater(len(t.mesh[1]), 100, (lines, fit))
         self.assertTrue(np.isfinite(t.mesh[0]).all())
 
+    def test_a_stub_off_a_track_has_a_route_of_two_points(self):
+        for m in (0.2, 0.3, 0.45, 0.6, 3.0):
+            t = Track([[(-50.0, 100.0), (120.0, 100.0), (300.0, 100.0)], [(120.0, 100.0), (120.0, 100.0 + m)]])
+            for q in t.routes["junctions"]:
+                self.assertTrue(all(len(q[k]) >= 6 for k in "ab" if k in q), m)
+            self.rides(t.run(0), msg=str(m))
+
     def test_the_stretches_in_a_street_are_told(self):
         '''(no space for flanges there: railplace.lua puts no train on them; a road across the track is told in "xc")'''
         def road(deg):
