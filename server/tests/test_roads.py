@@ -2516,6 +2516,76 @@ class GravelTest(unittest.TestCase):
             self.assertEqual(roads.road_specs(self.roads(4, "gravel"))[-1].kind, "paved")
 
 
+class WalkEndsTest(unittest.TestCase):
+    """Sidewalk ends that face each other (_facing_ends): the far pairs left out at once are the ones the test of
+    every pair left out."""
+
+    @staticmethod
+    def every_pair(ends):
+        pairs = []
+        cos_t = roads.dmath.cos(math.radians(roads.JOIN_TURN_DEG))
+        for a in range(len(ends)):
+            for b in range(a + 1, len(ends)):
+                ki, ei, qi, di = ends[a]
+                kj, ej, qj, dj = ends[b]
+                if ki == kj:
+                    continue
+                gap = qj[:2] - qi[:2]
+                L = math.hypot(*gap)
+                if L < 0.3 or L > roads.JOIN_GAP_M:
+                    continue
+                u = gap / L
+                if float(roads.dnp.matmul(u, di)) < cos_t or float(roads.dnp.matmul(-u, dj)) < cos_t:
+                    continue
+                pairs.append((L, a, b))
+        return pairs
+
+    def same(self, ends):
+        got, old = roads._facing_ends(ends), self.every_pair(ends)
+        self.assertEqual([(repr(L), a, b) for L, a, b in got], [(repr(L), a, b) for L, a, b in old])     # (nan too)
+        return [(a, b) for _L, a, b in got]
+
+    def test_the_gap_limit_ties_and_nan(self):
+        east, west, nan = np.array([1.0, 0.0]), np.array([-1.0, 0.0]), float("nan")
+
+        def gap(x, y=0.0):
+            return [(0, True, np.array([0.0, 0.0]), east), (1, False, np.array([x, y]), west)]
+        for x, joined in ((roads.JOIN_GAP_M, True), (np.nextafter(roads.JOIN_GAP_M, 99.0), False),
+                          (np.nextafter(roads.JOIN_GAP_M, 0.0), True), (roads.JOIN_GAP_M + 5e-7, False),
+                          (roads.JOIN_GAP_M + 1e-3, False), (0.3, True), (0.29, False), (nan, True), (100.0, False)):
+            self.assertEqual(self.same(gap(x)), [(0, 1)] if joined else [], x)
+        self.assertEqual(self.same(gap(nan, 100.0)), [(0, 1)], "no distance: not left out as far")
+        self.assertEqual(self.same(gap(100.0, nan)), [(0, 1)])
+        self.assertEqual(self.same(gap(nan, float("inf"))), [])
+        self.assertEqual(self.same([]), [])
+        self.assertEqual(self.same(gap(5.0)[:1]), [])
+        # two ends as near as each other, and a run's own two ends
+        ties = [(0, True, np.array([0.0, 0.0, 3.0]), east), (1, False, np.array([5.0, 0.0, 9.0]), west),
+                (2, True, np.array([5.0, 0.0, 1.0]), west), (0, False, np.array([5.0, 0.0, 3.0]), west)]
+        self.assertEqual(self.same(ties), [(0, 1), (0, 2)])
+
+    def test_a_town_of_ends(self):
+        rng = np.random.default_rng(7)
+        at, turn = np.round(rng.uniform(0.0, 60.0, (70, 2))), rng.uniform(0.0, 2 * np.pi, 70)     # (whole metres: ties)
+        at[11, 0] = np.nan
+        ends = [(k // 2, bool(k % 2), at[k], np.array([np.cos(turn[k]), np.sin(turn[k])])) for k in range(70)]
+        self.assertGreater(len(self.same(ends)), 10)
+
+    def test_the_runs_joined_are_the_same(self):
+        def run(fid, *pts):
+            return {"pts": np.array(pts, np.float64), "side": 1, "w": 2.0, "fid": fid, "j": (False, False),
+                    "open": (True, True)}
+        gap = roads.JOIN_GAP_M
+        runs = [run("a", (0, 0), (50, 0)), run("b", (50 + gap, 0), (100, 0)), run("c", (100, gap + 0.01), (100, 90)),
+                run("d", (104, 0), (180, 0)), run("e", (100, 0), (100, -60))]
+        got = roads.join_walk_ends(runs, [])
+        with mock.patch.object(roads, "_facing_ends", self.every_pair):
+            old = roads.join_walk_ends(runs, [])
+        np.testing.assert_equal(got, old)
+        self.assertEqual([r["fid"] for r in got], ["a", "c", "e"])
+        self.assertEqual(tuple(got[0]["pts"][-1]), (180.0, 0.0))
+
+
 class MergedSurfaceTest(unittest.TestCase):
     """A segment Overture merged from several OpenStreetMap ways (src_ways): the joined way's surface does not hold
     for all of it where the rest is mostly of another look (osm_surface_column, merged_surface; Sulzburg's Herrenweg,
