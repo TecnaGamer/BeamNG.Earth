@@ -308,7 +308,7 @@ def make(dem, net, cache_dir, pack):
     if WINTER and snowcover.ON:
         import snowfield
         if pack is not None:
-            field = snowfield.PackField(pack)
+            field = snowfield.PackField(pack, dem, cache_dir)
         elif snowfield.ON:
             field = snowfield.make(dem, net, cache_dir)
     return Service(fetch=lambda lat, lon, past, ahead: weather.fetch_hourly(lat, lon, past, ahead, net=net),
