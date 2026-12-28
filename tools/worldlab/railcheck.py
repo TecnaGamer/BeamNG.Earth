@@ -36,11 +36,12 @@ class World(wheelset.Solids):
         return np.maximum(super().top(q, below), np.where(np.isfinite(z) & (z < below), z, -np.inf))
 
 
-def routes(sc):
-    """[(line (n, 3): the rails' top in the world, tile)] of a scene's tiles, one of each."""
+def routes(sc, origin=None):
+    """[(line (n, 3): the rails' top in the world, tile)] of a scene's tiles, one of each. origin: the (lat, lon) of the
+    world they are for (another capture's: a drive or a teleport ends on another), else the scene's own."""
     out, have = [], []
     for key, (told, src, pivot) in sorted(sc.rail_routes.items()):
-        r, t = scenemod.placement(src, sc.origin, pivot)
+        r, t = scenemod.placement(src, origin or sc.origin, pivot)
         at = np.array([*told.get("pos", (0, 0))[:2], 0.0])
         lines = [q[s] for q in told["junctions"] for s in ("a", "b") if s in q] + list(told.get("x", ()))
         for flat in lines:

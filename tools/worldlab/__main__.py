@@ -180,10 +180,13 @@ def do_drive(a):
 def do_rails(a):
     import railcheck
     import scene
+    sc = scene.Scene(scene.Capture(a.capture), a.at_time)
+    if sc.origin is None:
+        raise SystemExit(f"no world yet at {sc.t:.1f} s of the capture: no anchor was committed")
     lines = None
     if a.lines:
-        lines = railcheck.routes(scene.Scene(scene.Capture(a.lines)))
-    r = railcheck.check(scene.Scene(scene.Capture(a.capture), a.at_time), lines, a.near)
+        lines = railcheck.routes(scene.Scene(scene.Capture(a.lines)), sc.origin)
+    r = railcheck.check(sc, lines, a.near)
     print(json.dumps(r, indent=1) if a.json else railcheck.text(r))
     return 1 if r["faults"] or not r["track_m"] else 0
 

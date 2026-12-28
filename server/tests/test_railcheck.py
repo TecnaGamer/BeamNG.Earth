@@ -139,6 +139,16 @@ class RailCheckTest(unittest.TestCase):
         with mock.patch.object(railcheck.scenemod, "placement", lambda *_a: (np.eye(3), np.zeros(3))):
             self.assertEqual(len(railcheck.routes(sc)), 2)
 
+    def test_another_captures_routes_are_placed_in_this_ones_world(self):
+        """(the two can end on other origins: the routes lay a kilometre off, and nothing was judged)"""
+        told = {"pos": (0, 0), "junctions": [], "x": [[0, 0, 0, 100, 0, 0]]}
+        here, there = (53.32, 10.18), (53.32, 10.19)
+        sc = types.SimpleNamespace(rail_routes={"t": (told, here, 0.0)}, origin=there)
+        (own, _), = railcheck.routes(sc)
+        (line, _), = railcheck.routes(sc, here)
+        self.assertGreater(abs(own[0, 0]), 500)
+        self.assertLess(np.abs(line - [[0, 0, 0], [100, 0, 0]]).max(), 0.01)
+
     def test_nothing_judged_is_said(self):
         r = self.check([self.straight], [boxes(self.straight)], here=lambda x, y: x < -1)
         self.assertEqual(r["track_m"], 0)

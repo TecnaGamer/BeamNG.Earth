@@ -272,7 +272,7 @@ impl<'p> Tile<'p> {
         }
         let mut cut: Vec<_> = inside.iter().map(|x| !x).collect();
         let mut slopes = vec![];
-        let mut shed = self.shed.get(n).cloned();
+        let mut shed = self.shed.get(n).filter(|d| d[0].len() == p.len()).cloned();
         if kind == "ground" {
             let rr = self.runs.as_ref().map(|r| r.get_item(n)).transpose()?;
             let mut blk: Vec<bool> = match &rr {
@@ -394,7 +394,7 @@ impl<'p> Tile<'p> {
                     j + 1 == p.len(),
                 );
             } else {
-                let open = self.open.get(n).map(|d| d.each_ref().map(|d| &d[k.clone()]));
+                let open = self.open.get(n).filter(|d| d[0].len() == p.len()).map(|d| d.each_ref().map(|d| &d[k.clone()]));
                 run.deck(&mut self.mesh.borrow_mut(), tram, ballast, self.concrete, open);
                 let obstacles = self.obstacles()?;
                 let pw = if tram { 2.6 } else { 3.6 };

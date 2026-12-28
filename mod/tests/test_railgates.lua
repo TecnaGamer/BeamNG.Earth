@@ -103,6 +103,31 @@ T.check(railparts.count() == 1 and railparts.solid('g:' .. key, 'railcolS2') and
   'a tile sent again: its switch as it was')
 run(3)
 T.check(solid('two') == 'Collision Mesh', '... and its objects')
+-- a tile of an anchor (no geotile): moved with a rebase, and another, its switch stays as it is under the train
+roads.clear()
+roads.setGeo(false)
+train.x, train.y, train.dx, train.dy = 400, 400, -1, -0.12
+data.chunks = {}
+roads.onTile({ anchorId = 1, key = '0_0', data = data, frame = { clat, clon }, h = 'r1' }, 1, A)
+run(2)
+train.x, train.y = 60, 60 * 0.12
+run(3)
+train.x, train.y = 14, 14 * 0.12
+run(1)
+T.check(solid('one') == 'None' and solid('two') == 'Collision Mesh', 'an anchor tile: in the points, on the branch')
+local from = A
+for k = 1, 2 do
+  local to = geodesy.newAnchor(clat + 0.12 * k, clon + 0.05 * k)
+  local xf = from:transformTo(to)
+  train.x, train.y, train.z = xf:apply(train.x, train.y, train.z)
+  local x1, y1 = xf:apply(0, 0, 0)
+  local x2, y2 = xf:apply(-1, -0.12, 0)
+  train.dx, train.dy = x2 - x1, y2 - y1
+  roads.transform(xf, geodesy)
+  A, from = to, to
+  run(2)
+  T.check(solid('one') == 'None' and solid('two') == 'Collision Mesh', '... after rebase ' .. k)
+end
 roads.clear()
 T.check(railparts.count() == 0, 'gone with the tiles')
 T.check(#railparts._choices() == 0, '... and the choices')

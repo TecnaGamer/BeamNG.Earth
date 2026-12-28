@@ -1037,7 +1037,9 @@ pub(super) fn prepare<'p>(tile: &mut Tile<'p>, gone: &[bool]) -> PyResult<Plan> 
         let p = points(line.extract()?)?;
         let z: Vec<f64> = zb.extract()?;
         blocked.push(vec![false; p.len()]);
-        if class == "tram" || *gone || p.len() < 2 || z.len() != p.len() || z.iter().any(|z| !z.is_finite()) {
+        // (no length: a closed way of a metre or two, sampled to one place twice)
+        let point = arclengths(&p).last().is_none_or(|s| *s < 0.01);
+        if class == "tram" || *gone || point || z.len() != p.len() || z.iter().any(|z| !z.is_finite()) {
             parts.push(None);
             continue;
         }

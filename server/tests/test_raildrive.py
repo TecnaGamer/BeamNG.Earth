@@ -74,7 +74,7 @@ class Track:
     def __init__(self, lines, classes=None, ground=flat, tile=(0, 0), **kw):
         classes = classes or ["standard_gauge"] * len(lines)
         self.lines = [np.array(x, float) for x in lines]
-        kinds = ["rail" if c in railways.DRAWN else "road" for c in classes]
+        kinds = ["rail" if c in railways.DRAWN or c == "tram" else "road" for c in classes]
         feats = [features(lines, classes, subtypes=kinds, **kw)]
         self.ground = ground
         with mock.patch.object(railways, "RAIL_COLLIDE", True):
@@ -143,6 +143,37 @@ class StationCrossingTest(unittest.TestCase):
             self.assertTrue(all(abs(r[2] - v) >= 2.5 for r in rows[True] for v in y), apart)
             self.assertTrue(all(r in rows[False] for r in rows[True]))
             self.assertTrue(any(r[2] < y[0] for r in rows[True]) and any(r[2] > y[1] for r in rows[True]), "one on each approach")
+
+    def test_a_gate_goes_past_a_track_that_has_none(self):
+        """(an abandoned track beside the live one, or a light rail line: that approach was left without)"""
+        for apart in (4.5, 6.0, 7.0, 8.0):
+            for cls, state in (("standard_gauge", "abandoned"), ("light_rail", "light_rail")):
+                y = (100.0, 100.0 + apart)
+                f = features([[(-50.0, v), (300.0, v)] for v in y] + [[(120.0, 0.0), (120.0, 250.0)]],
+                             ["standard_gauge", cls, "secondary"], subtypes=["rail", "rail", "road"])
+                f.attrs["osm_railway"] = np.array(["rail", state, ""], dtype=object)
+                rows = {}
+                for on in (False, True):
+                    with mock.patch.object(railways, "RAIL_COLLIDE", on):
+                        rows[on] = railways.crossing_props(FRAME, 0, 0, [f], flat)
+                self.assertEqual([r[0] for r in rows[True]], [r[0] for r in rows[False]], (apart, cls))
+                self.assertEqual(len(rows[True]), 2)
+                self.assertTrue(all(abs(r[2] - v) >= 2.45 for r in rows[True] for v in y), (apart, cls, rows[True]))
+                self.assertTrue(rows[True][0][2] > y[0] and rows[True][1][2] < y[0] or
+                                rows[True][1][2] > y[0] and rows[True][0][2] < y[0], "one on each approach")
+
+    def test_a_short_track_lies_at_its_tracks_level(self):
+        """(_linked_beds: a dead-end spur, a spur off it, a crossover mapped in two halves, none with a bed of its own)"""
+        def part(n, *xy):
+            return str(n), "standard_gauge", "ground", railways._resample(np.array(xy, float), 2.0)
+        rails = [part(0, (0, 0), (200, 0)), part(1, (0, 5), (200, 5)), part(2, (50, 0), (90, -4)), part(3, (90, -4), (115, -8)),
+                 part(4, (120, 0), (135, 2.5)), part(5, (135, 2.5), (150, 5)), part(6, (20, 60), (50, 60))]
+        beds = [(np.full(len(r[3]), 10.0 if k < 2 else 7.0), None) for k, r in enumerate(rails)]
+        sure = [np.full(len(r[3]), k < 2) for k, r in enumerate(rails)]
+        railways._linked_beds(rails, beds, sure)
+        for k, z in enumerate((10, 10, 10, 10, 10, 10, 7)):
+            np.testing.assert_allclose(beds[k][0], z, err_msg=str(k))
+        self.assertFalse(sure[6].any(), "one on its own keeps the ground's")
 
 
 @unittest.skipUnless(hasattr(fast._ef, "RAIL_DRIVE"), "a kernel before the drivable rails")
@@ -458,6 +489,19 @@ class RailDriveTest(Rides):
                 d = np.hypot(*(a + u * k[:, None] - j["c"][:2]).T).min()
                 self.assertLess(d, 1.2, (r, turnout))
                 self.assertGreater(j["r"], 15)
+
+    def test_a_tram_bridge_and_a_point_of_a_track_build(self):
+        """(tracks no train runs on have no part in the plan: the kernel panicked, and the tile never came)"""
+        for lines, classes, flags in (
+                ([[(-50.0, 100.0), (300.0, 100.0)]], ["tram"], [(0, "is_bridge")]),
+                ([[(80.0, 100.0), (140.0, 100.0)], [(100.0, 0.0), (100.0, 250.0)]], ["tram", "residential"], [(0, "is_bridge")]),
+                ([[(-50.0, 100.0), (300.0, 100.0)], [(-50.0, 130.0), (300.0, 130.0)]], ["tram", SG], [(0, "is_bridge")]),
+                ([[(122.96, 52.62), (123.96, 52.65), (122.96, 52.62)], [(122.96, 52.62), (195.2, 108.6)]], [SG, SG], None)):
+            for fit in (False, True):
+                with mock.patch.object(railways, "RAIL_ROAD_FIT", fit):
+                    t = Track(lines, classes, **({"flags": flags} if flags else {}))
+                self.assertGreater(len(t.mesh[1]), 100, (lines, fit))
+        self.assertTrue(np.isfinite(t.mesh[0]).all())
 
     def test_the_stretches_in_a_street_are_told(self):
         '''(no space for flanges there: railplace.lua puts no train on them; a road across the track is told in "xc")'''

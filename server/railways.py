@@ -1628,8 +1628,8 @@ def _beds_fit(frame, rails, ground, nat, underpasses, load=None, elev=None, trus
 
 
 def _linked_beds(rails, beds, sure):
-    """A short track between two others' lines (parts(links=): a crossover, not in the lattice): from the one's bed over to
-    the other's, in beds and sure (_beds_fit's, changed in place)."""
+    """A short track off others' lines (parts(links=): a crossover, a spur, not in the lattice): from the one's bed over to
+    the other's, or at its one track's, in beds and sure (_beds_fit's, changed in place)."""
     def foot(p, n):
         """(m, bed) of part n's line nearest the points p (k, 2)."""
         xy = np.asarray(rails[n][3], np.float64)[:, :2]
@@ -1641,24 +1641,33 @@ def _linked_beds(rails, beds, sure):
         i = np.arange(len(p))
         return np.sqrt(q[i, k]), z[k] + t[i, k] * (z[k + 1] - z[k])
     had = [bool(ok.any()) for ok in sure]
+    todo = {}
     for n, (_f, c, kind, xy) in enumerate(rails):
         xy = np.asarray(xy, np.float64)[:, :2]
-        if had[n] or kind != "ground" or c == "tram":
-            continue
-        s = np.concatenate([[0.0], np.cumsum(dnp.hypot(*np.diff(xy, axis=0).T))])
-        if s[-1] >= MIN_LINE_M or s[-1] <= 0.0:
-            continue
-        hosts = []
-        for p in (xy[:1], xy[-1:]):
-            by = [(float(foot(p, m)[0][0]), m) for m, r in enumerate(rails)
-                  if had[m] and len(r[3]) > 1 and (np.asarray(r[3])[:, :2].min(0) - LINK_M <= p[0]).all()
-                  and (np.asarray(r[3])[:, :2].max(0) + LINK_M >= p[0]).all()]
-            by = [v for v in by if v[0] <= LINK_M]
-            hosts += [min(by)[1]] if by else []
-        if len(hosts) == 2:
-            w = s / s[-1]
-            beds[n] = (foot(xy, hosts[0])[1] * (1.0 - w) + foot(xy, hosts[1])[1] * w, beds[n][1])
+        if not had[n] and kind == "ground" and c != "tram" and len(xy) > 1:
+            s = np.concatenate([[0.0], np.cumsum(dnp.hypot(*np.diff(xy, axis=0).T))])
+            if 0.0 < s[-1] < MIN_LINE_M:
+                todo[n] = xy, s / s[-1]
+    # those between two laid tracks first, then a spur (or a half of a crossover) on its one track's level, and again:
+    # a track just laid carries the next
+    while todo:
+        hosts = {}
+        for n, (xy, _w) in todo.items():
+            hosts[n] = []
+            for p in (xy[:1], xy[-1:]):
+                by = [(float(foot(p, m)[0][0]), m) for m, r in enumerate(rails)
+                      if had[m] and len(r[3]) > 1 and (np.asarray(r[3])[:, :2].min(0) - LINK_M <= p[0]).all()
+                      and (np.asarray(r[3])[:, :2].max(0) + LINK_M >= p[0]).all()]
+                by = [v for v in by if v[0] <= LINK_M]
+                hosts[n] += [min(by)[1]] if by else []
+        most = max(len(h) for h in hosts.values())
+        if not most:
+            break
+        for n in [n for n, h in hosts.items() if len(h) == most]:
+            xy, w = todo.pop(n)
+            beds[n] = (foot(xy, hosts[n][0])[1] * (1.0 - w) + foot(xy, hosts[n][-1])[1] * w, beds[n][1])
             sure[n] = np.ones(len(xy), bool)
+        had = [bool(ok.any()) for ok in sure]
 
 
 def _fill_gaps(xy, z, nat, with_trust=False):
@@ -1975,6 +1984,18 @@ def crossing_props(frame, tx, ty, cells, ground, left_hand=False, kits=None, cou
                                       owns=lambda x, y: roadsmod.box_owns(box, x, y))
     osm_kit = _osm_kits(frame, cells)
     rows, done, street = [], set(), {}
+
+    def device(ri, pt, sp):
+        """The kit track ri gets at the crossing pt of a road, None: none."""
+        lfid, rxy, rcls = rails[ri]
+        w = worn.get(lfid, 0)
+        if w >= 2 or (w and _street_crossing(rxy, pt, street, ri, roads)):
+            return None                 # (an old street track: no crossbucks at its side streets)
+        kit = kits(pt, sp.cls) if kits is not None else None
+        kit = kit or osm_kit(pt)
+        if kit is None and rcls in CROSSING_DATA_ONLY:
+            return None                 # (a tram-like line in the street: only where the data says it has devices)
+        return "cross" if w else kit or CROSSING_KIT.get(sp.cls, CROSSING_KIT_DEFAULT)
     for (rfid, sp, line), crs in zip(roads, roadsmod._crossings_by([xy for _f, xy, _c in rails],
                                                                      [ln for *_, ln in roads])):
         for ri, _arc_r, pt in crs:
@@ -1987,22 +2008,39 @@ def crossing_props(frame, tx, ty, cells, ground, left_hand=False, kits=None, cou
             if w >= 2 or key in done:
                 continue
             done.add(key)
-            if w and _street_crossing(rxy, pt, street, ri, roads):
-                continue                # (an old street track: no crossbucks at its side streets)
-            kit = kits(pt, sp.cls) if kits is not None else None
-            kit = kit or osm_kit(pt)
-            if kit is None and rcls in CROSSING_DATA_ONLY:
-                continue                # (a tram-like line in the street: only where the data says it has devices)
-            kit = kit or CROSSING_KIT.get(sp.cls, CROSSING_KIT_DEFAULT)
-            if w:
-                kit = "cross"
-            rows += _crossing_rows(pt, line, rxy, sp, kit, americas, left_hand, ground)
-    if RAIL_COLLIDE:            # (a train can run there: none in another track of the crossing, whose own stand outside)
-        rows = [r for r in rows if all(_line_gap(xy, r[1:3]) >= CROSSING_POST_FREE_M for _f, xy, _c in rails)]
+            kit = device(ri, pt, sp)
+            if kit is None:
+                continue
+            new = _crossing_rows(pt, line, rxy, sp, kit, americas, left_hand, ground)
+            if RAIL_COLLIDE:            # (a train can run there)
+                own = {k for k, _s, p in crs if device(k, np.asarray(p, np.float64), sp)}
+                new = _posts_clear(new, [xy for _f, xy, _c in rails], own, _unit_at(line, pt), pt, ground)
+            rows += new
     return rows
 
 
 CROSSING_POST_FREE_M = 2.5  # m from a track's axis to a crossing's posts (a wagon is 1.6 m wide each side, more in a bend)
+
+
+def _posts_clear(rows, tracks, own, along, pt, ground):
+    """A crossing's rows (at pt of a road running along) with none in a track: left out in one of the tracks in own, whose
+    posts stand outside; moved out along the road past one that has none (an abandoned track, a light rail line)."""
+    out = []
+    for row in rows:
+        at = np.array(row[1:3], np.float64)
+        gone = {k for k, xy in enumerate(tracks) if _line_gap(xy, at) < CROSSING_POST_FREE_M}
+        if gone:
+            if gone & own:
+                continue
+            u = along if float((at - pt) @ along) > 0.0 else -along
+            free = (at + u * (0.5 * k) for k in range(1, 25))
+            at = next((q for q in free if all(_line_gap(xy, q) >= CROSSING_POST_FREE_M for xy in tracks)), None)
+            if at is None:
+                continue
+            row = [row[0], round(float(at[0]), 2), round(float(at[1]), 2),
+                   round(float(np.asarray(ground(at[None]), np.float64).ravel()[0]), 2), *row[4:]]
+        out.append(row)
+    return out
 
 
 def _line_gap(line, pt):

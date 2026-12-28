@@ -1230,7 +1230,14 @@ end
 -- run on them, and a made piece turned on or off (in effect with the next collision rebuild).
 local function railPlace(t)
   local pos = t.railPos or { 0, 0 }
-  if not t.geo then return function(x, y, z) return x + pos[1], y + pos[2], z end, t end
+  if not t.geo then
+    local moved = t.railMoved         -- (a ghost: the rebases since it was made, M.transform)
+    return function(x, y, z)
+      x, y = x + pos[1], y + pos[2]
+      for _, xf in ipairs(moved or {}) do x, y, z = xf:apply(x, y, z) end
+      return x, y, z
+    end, moved or t
+  end
   if not t.rowPl then return nil end
   local pl = t.rowPl.pl
   return function(x, y, z) return geotile.apply(pl, x + pos[1], y + pos[2], z) end, t.rowPl
@@ -3089,6 +3096,9 @@ function M.transform(xf, geodesy)
     for _, id in ipairs(t.objs) do deleteQ[#deleteQ + 1] = id end
     t.objs, t.queued, t.cq = {}, 0, nil
     if t.cx then t.cx, t.cy = xf:apply(t.cx, t.cy, 0) end
+    local moved = { xf }                  -- (its rails' routes with them: railPlace; a new list, a new place)
+    for i, before in ipairs(t.railMoved or {}) do table.insert(moved, i, before) end
+    t.railMoved = moved
     t.ghost = true
     any = true
     ::continue::
