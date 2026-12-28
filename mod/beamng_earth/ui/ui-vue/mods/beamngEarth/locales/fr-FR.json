@@ -835,6 +835,8 @@
   "settings.item.expRuralBank.name": "Dévers des routes de campagne",
   "settings.item.expStaleRevisit.desc": "Expérimental. Après une mise à jour, les lieux visités affichent les routes, arbres, panneaux et photos au sol de la version précédente pendant leur reconstruction.",
   "settings.item.expStaleRevisit.name": "Afficher l’ancien monde pendant sa reconstruction",
+  "settings.item.expStorefronts.desc": "Expérimental. Donne aux magasins, restaurants et centres commerciaux cartographiés une enseigne, une façade peinte et une entrée. Les noms, couleurs et logos sont inventés : une chaîne reçoit un nom imaginaire, tout autre commerce indique seulement ce qu'il est, par exemple banque ou librairie.",
+  "settings.item.expStorefronts.name": "Devantures de magasins",
   "settings.item.expSurfaceOverlay.desc": "Fonction expérimentale en cours de mise au point. Une seconde couche de chaussée ajoute des réparations, des traces d’usure et des bords fondus. Le marquage se trouve juste au-dessus du bitume. Dans certaines villes, la couche peut passer sous le terrain. Les lieux déjà visités sont reconstruits une fois.",
   "settings.item.expSurfaceOverlay.name": "Couche de surface de la chaussée",
   "settings.item.expTerrainBumps.desc": "Expérimental. Ajoute de petites bosses hors route pour rendre les champs et accotements moins lisses. Allonge un peu la génération.",

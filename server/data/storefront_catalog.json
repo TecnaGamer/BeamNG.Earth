@@ -1,0 +1,2435 @@
+{
+ "match_groups": {
+  "food_service": {
+   "amenity": [
+    "cafe",
+    "fast_food",
+    "restaurant"
+   ]
+  },
+  "general_retail": {
+   "shop": [
+    "department_store",
+    "hypermarket",
+    "supermarket",
+    "variety_store",
+    "wholesale"
+   ]
+  },
+  "hardware": {
+   "shop": [
+    "doityourself",
+    "hardware"
+   ]
+  },
+  "pharmacy": {
+   "amenity": [
+    "pharmacy"
+   ],
+   "shop": [
+    "chemist"
+   ]
+  },
+  "supermarket": {
+   "shop": [
+    "supermarket"
+   ]
+  },
+  "department": {
+   "shop": [
+    "clothes",
+    "department_store",
+    "discount",
+    "variety_store"
+   ]
+  },
+  "computer": {
+   "shop": [
+    "computer",
+    "electronics"
+   ]
+  },
+  "home_furnishings": {
+   "shop": [
+    "furniture",
+    "houseware",
+    "interior_decoration"
+   ]
+  },
+  "fishing": {
+   "shop": [
+    "fishing",
+    "hunting",
+    "outdoor",
+    "sports"
+   ]
+  },
+  "musical_instrument": {
+   "shop": [
+    "musical_instrument"
+   ]
+  },
+  "pet": {
+   "shop": [
+    "pet",
+    "pet_supply"
+   ]
+  },
+  "home_supply": {
+   "shop": [
+    "agrarian",
+    "doityourself",
+    "hardware",
+    "trade"
+   ]
+  },
+  "car_parts": {
+   "shop": [
+    "car_parts"
+   ]
+  },
+  "books": {
+   "shop": [
+    "books",
+    "stationery"
+   ]
+  },
+  "craft": {
+   "shop": [
+    "craft",
+    "fabric",
+    "variety_store"
+   ]
+  },
+  "beauty": {
+   "shop": [
+    "beauty",
+    "cosmetics",
+    "perfumery"
+   ]
+  },
+  "cinema": {
+   "amenity": [
+    "cinema"
+   ]
+  },
+  "dessert": {
+   "amenity": [
+    "cafe",
+    "fast_food",
+    "ice_cream"
+   ]
+  },
+  "clothes": {
+   "shop": [
+    "clothes",
+    "fashion"
+   ]
+  },
+  "shoes": {
+   "shop": [
+    "shoes"
+   ]
+  },
+  "devices": {
+   "shop": [
+    "computer",
+    "electronics",
+    "mobile_phone"
+   ]
+  },
+  "optician": {
+   "shop": [
+    "optician"
+   ]
+  },
+  "furniture": {
+   "shop": [
+    "furniture",
+    "houseware"
+   ]
+  },
+  "games": {
+   "shop": [
+    "games",
+    "toys"
+   ]
+  }
+ },
+ "category_rules": {
+  "cafe": {
+   "label": "Café",
+   "categories": [
+    "cafe",
+    "coffee_shop"
+   ]
+  },
+  "pizzeria": {
+   "label": "Pizzeria",
+   "categories": [
+    "pizzeria",
+    "pizza_restaurant",
+    "pizza_place"
+   ]
+  },
+  "sandwich_shop": {
+   "label": "Sandwich Shop",
+   "categories": [
+    "sandwich_shop",
+    "sandwich_restaurant"
+   ]
+  },
+  "dessert_stand": {
+   "label": "Ice Cream Shop",
+   "categories": [
+    "ice_cream",
+    "ice_cream_shop",
+    "ice_cream_parlor"
+   ]
+  },
+  "diner": {
+   "label": "Diner",
+   "categories": [
+    "diner"
+   ]
+  },
+  "roadhouse": {
+   "label": "Roadhouse",
+   "categories": [
+    "roadhouse"
+   ]
+  },
+  "counter": {
+   "label": "Quick Service Restaurant",
+   "categories": [
+    "fast_food",
+    "fast_food_restaurant"
+   ]
+  },
+  "dining_room": {
+   "label": "Restaurant",
+   "categories": [
+    "restaurant",
+    "sit_down_restaurant"
+   ]
+  },
+  "market": {
+   "label": "Neighborhood Market",
+   "categories": [
+    "supermarket",
+    "grocery",
+    "grocery_store"
+   ]
+  },
+  "large_retail": {
+   "label": "Superstore",
+   "categories": [
+    "hypermarket",
+    "superstore"
+   ]
+  },
+  "warehouse": {
+   "label": "Wholesale Club",
+   "categories": [
+    "warehouse_club",
+    "wholesale_club"
+   ]
+  },
+  "hardware": {
+   "label": "Hardware Store",
+   "categories": [
+    "hardware",
+    "hardware_store",
+    "doityourself",
+    "home_improvement_store"
+   ]
+  },
+  "department_store": {
+   "label": "Department Store",
+   "categories": [
+    "department_store"
+   ]
+  },
+  "value_store": {
+   "label": "Variety Store",
+   "categories": [
+    "variety_store",
+    "dollar_store"
+   ]
+  },
+  "fashion": {
+   "label": "Clothing Store",
+   "categories": [
+    "clothes",
+    "clothing_store",
+    "apparel_store",
+    "fashion"
+   ]
+  },
+  "electronics": {
+   "label": "Electronics Store",
+   "categories": [
+    "electronics",
+    "electronics_store",
+    "computer",
+    "computer_store",
+    "mobile_phone",
+    "mobile_phone_store"
+   ]
+  },
+  "showroom": {
+   "label": "Furniture Store",
+   "categories": [
+    "furniture",
+    "furniture_store"
+   ]
+  },
+  "auto_parts": {
+   "label": "Auto Parts",
+   "categories": [
+    "car_parts",
+    "auto_parts_store",
+    "automotive_parts_store"
+   ]
+  },
+  "cinema": {
+   "label": "Cinema",
+   "categories": [
+    "cinema",
+    "movie_theater"
+   ]
+  },
+  "corner_shop": {
+   "label": "Pharmacy",
+   "categories": [
+    "pharmacy",
+    "chemist",
+    "pharmacy_and_drug_store"
+   ]
+  },
+  "outfitter": {
+   "label": "Outdoor Store",
+   "categories": [
+    "outdoor",
+    "outdoor_equipment_store",
+    "hunting_and_fishing_store"
+   ]
+  },
+  "shopfront": {
+   "label": "Shop",
+   "categories": [
+    "books",
+    "book_store",
+    "pet",
+    "pet_store",
+    "beauty",
+    "cosmetics",
+    "craft",
+    "musical_instrument",
+    "musical_instrument_store",
+    "shoes",
+    "shoe_store"
+   ]
+  }
+ },
+ "styles": {
+  "counter": {
+   "height": 4.5,
+   "span": 13,
+   "variants": [
+    "wing",
+    "shed_lobby"
+   ],
+   "title": "Quick service",
+   "windows": {
+    "span": 2.8,
+    "spacing": 4.4,
+    "sill": 0.68,
+    "head": 2.72,
+    "trim": "lintel"
+   },
+   "dining": true
+  },
+  "drive_in": {
+   "height": 4.5,
+   "span": 18,
+   "variants": [
+    "drive_in",
+    "wing"
+   ],
+   "title": "Drive-in",
+   "windows": {
+    "span": 1.8,
+    "spacing": 4.6,
+    "sill": 0.95,
+    "head": 2.42,
+    "trim": "counter"
+   },
+   "dining": true
+  },
+  "diner": {
+   "height": 4.1,
+   "span": 16,
+   "variants": [
+    "streamline",
+    "porch"
+   ],
+   "title": "Diner",
+   "windows": {
+    "span": 4.45,
+    "spacing": 4.85,
+    "sill": 0.61,
+    "head": 2.87,
+    "trim": "rail"
+   },
+   "dining": true
+  },
+  "dining_room": {
+   "height": 5.3,
+   "span": 17,
+   "variants": [
+    "porch",
+    "arcade"
+   ],
+   "title": "Sit-down restaurant",
+   "windows": {
+    "span": 2.2,
+    "spacing": 4.1,
+    "sill": 0.85,
+    "head": 2.95,
+    "trim": "lintel"
+   },
+   "dining": true
+  },
+  "cafe": {
+   "height": 4.3,
+   "span": 10,
+   "variants": [
+    "wing",
+    "hip"
+   ],
+   "title": "Café",
+   "windows": {
+    "span": 2.8,
+    "spacing": 3.7,
+    "sill": 0.47,
+    "head": 2.98,
+    "trim": "awning"
+   },
+   "dining": true,
+   "wall_finish": "timber_siding"
+  },
+  "market": {
+   "height": 7,
+   "span": 22,
+   "variants": [
+    "market",
+    "glazed_shed",
+    "timber_portal",
+    "shed_lobby"
+   ],
+   "title": "Grocery",
+   "windows": {
+    "span": 4.2,
+    "spacing": 5.0,
+    "sill": 0.45,
+    "head": 3.5,
+    "trim": "transom"
+   },
+   "wide_frontage": true
+  },
+  "large_retail": {
+   "height": 8,
+   "span": 24,
+   "variants": [
+    "masonry_hall",
+    "shed_lobby",
+    "glazed_shed",
+    "step",
+    "glass",
+    "wing",
+    "timber_portal"
+   ],
+   "title": "Large retail",
+   "windows": {
+    "span": 3.2,
+    "spacing": 7,
+    "sill": 0.8,
+    "head": 3.25,
+    "trim": "lintel"
+   },
+   "wide_frontage": true
+  },
+  "warehouse": {
+   "height": 9,
+   "span": 23,
+   "variants": [
+    "step",
+    "glazed_shed",
+    "shed_lobby",
+    "masonry_hall",
+    "timber_portal"
+   ],
+   "title": "Warehouse",
+   "windows": {
+    "span": 3.6,
+    "spacing": 8.1,
+    "sill": 3.25,
+    "head": 4.5,
+    "trim": "rail"
+   },
+   "wide_frontage": true,
+   "wall_finish": "ribbed_metal"
+  },
+  "showroom": {
+   "height": 7.5,
+   "span": 19,
+   "variants": [
+    "grid_showroom",
+    "screen_showroom",
+    "glazed_shed",
+    "step",
+    "glass"
+   ],
+   "title": "Showroom",
+   "windows": {
+    "span": 5.2,
+    "spacing": 5.8,
+    "sill": 0.28,
+    "head": 4.65,
+    "trim": "transom"
+   },
+   "wall_finish": "metal_panels"
+  },
+  "corner_shop": {
+   "height": 5.7,
+   "span": 12,
+   "variants": [
+    "glass",
+    "shed_lobby"
+   ],
+   "title": "Corner pharmacy",
+   "windows": {
+    "span": 3.15,
+    "spacing": 4.35,
+    "sill": 0.85,
+    "head": 3.18,
+    "trim": "lintel"
+   }
+  },
+  "shopfront": {
+   "height": 5.8,
+   "span": 13,
+   "variants": [
+    "porch",
+    "glass",
+    "step",
+    "shed_lobby"
+   ],
+   "title": "Retail storefront",
+   "windows": {
+    "span": 3.1,
+    "spacing": 4.4,
+    "sill": 0.55,
+    "head": 2.85,
+    "trim": "transom"
+   }
+  },
+  "cinema": {
+   "height": 10,
+   "span": 28,
+   "variants": [
+    "cinema_lobby",
+    "masonry_hall",
+    "arcade",
+    "grid_showroom"
+   ],
+   "title": "Cinema",
+   "windows": {
+    "span": 3.4,
+    "spacing": 4.1,
+    "sill": 0.28,
+    "head": 4.35,
+    "trim": "rail"
+   }
+  },
+  "outfitter": {
+   "height": 7.6,
+   "span": 18,
+   "variants": [
+    "timber_portal",
+    "outfitter",
+    "masonry_hall"
+   ],
+   "title": "Outfitter",
+   "windows": {
+    "span": 2.4,
+    "spacing": 4.8,
+    "sill": 0.95,
+    "head": 3.55,
+    "trim": "timber"
+   },
+   "wall_finish": "timber_siding"
+  },
+  "pizzeria": {
+   "height": 4.45,
+   "span": 11,
+   "variants": [
+    "porch",
+    "hip"
+   ],
+   "title": "Pizzeria",
+   "windows": {
+    "span": 2.35,
+    "spacing": 3.55,
+    "sill": 0.88,
+    "head": 2.65,
+    "trim": "awning"
+   },
+   "dining": true
+  },
+  "sandwich_shop": {
+   "height": 4.25,
+   "span": 10,
+   "variants": [
+    "glass",
+    "shed_lobby"
+   ],
+   "title": "Sandwich shop",
+   "windows": {
+    "span": 3.15,
+    "spacing": 3.85,
+    "sill": 0.66,
+    "head": 2.87,
+    "trim": "transom"
+   },
+   "dining": true
+  },
+  "dessert_stand": {
+   "height": 3.95,
+   "span": 9,
+   "variants": [
+    "streamline",
+    "wing"
+   ],
+   "title": "Dessert stand",
+   "windows": {
+    "span": 1.65,
+    "spacing": 3.25,
+    "sill": 0.98,
+    "head": 2.3,
+    "trim": "counter"
+   },
+   "dining": true
+  },
+  "roadhouse": {
+   "height": 5.65,
+   "span": 18,
+   "variants": [
+    "porch",
+    "timber_portal"
+   ],
+   "title": "Roadhouse",
+   "windows": {
+    "span": 2.05,
+    "spacing": 3.95,
+    "sill": 0.85,
+    "head": 2.88,
+    "trim": "timber"
+   },
+   "dining": true,
+   "wall_finish": "timber_siding"
+  },
+  "hardware": {
+   "height": 8.0,
+   "span": 21,
+   "variants": [
+    "step",
+    "timber_portal",
+    "glazed_shed"
+   ],
+   "title": "Hardware and home supply",
+   "windows": {
+    "span": 3.1,
+    "spacing": 6.4,
+    "sill": 2.6,
+    "head": 4.25,
+    "trim": "lintel"
+   },
+   "wide_frontage": true,
+   "wall_finish": "ribbed_metal"
+  },
+  "auto_parts": {
+   "height": 5.15,
+   "span": 12,
+   "variants": [
+    "porch",
+    "glass",
+    "step"
+   ],
+   "title": "Auto parts",
+   "windows": {
+    "span": 3.6,
+    "spacing": 5.5,
+    "sill": 1.15,
+    "head": 2.9,
+    "trim": "rail"
+   }
+  },
+  "value_store": {
+   "height": 5.8,
+   "span": 14,
+   "variants": [
+    "shed_lobby",
+    "step",
+    "glass",
+    "wing"
+   ],
+   "title": "Variety store",
+   "windows": {
+    "span": 3.15,
+    "spacing": 4.35,
+    "sill": 0.88,
+    "head": 2.85,
+    "trim": "rail"
+   }
+  },
+  "department_store": {
+   "height": 8.4,
+   "span": 21,
+   "variants": [
+    "masonry_hall",
+    "glass",
+    "timber_portal",
+    "shed_lobby",
+    "step"
+   ],
+   "title": "Department store",
+   "windows": {
+    "span": 3.3,
+    "spacing": 5.0,
+    "sill": 0.42,
+    "head": 3.95,
+    "trim": "pilaster"
+   },
+   "wide_frontage": true,
+   "wall_finish": "stone_courses"
+  },
+  "fashion": {
+   "height": 5.7,
+   "span": 12,
+   "variants": [
+    "porch",
+    "glass",
+    "step"
+   ],
+   "title": "Apparel shop",
+   "windows": {
+    "span": 3.8,
+    "spacing": 4.25,
+    "sill": 0.25,
+    "head": 3.62,
+    "trim": "pilaster"
+   }
+  },
+  "electronics": {
+   "height": 6.4,
+   "span": 16,
+   "variants": [
+    "grid_showroom",
+    "screen_showroom",
+    "step",
+    "glass"
+   ],
+   "title": "Electronics showroom",
+   "windows": {
+    "span": 4.5,
+    "spacing": 4.95,
+    "sill": 0.18,
+    "head": 4.05,
+    "trim": "transom"
+   },
+   "wall_finish": "metal_panels"
+  }
+ },
+ "identities": {
+  "copper_skillet_grill": {
+   "label": "Mackshift's",
+   "style": "counter",
+   "paint": "slate",
+   "layout": "rail",
+   "matches": {
+    "food_service": [
+     "McDonald's"
+    ]
+   },
+   "avoid": [
+    38,
+    85
+   ]
+  },
+  "turnpost_burgers": {
+   "label": "Patty Regent",
+   "style": "counter",
+   "paint": "pine",
+   "layout": "frame",
+   "matches": {
+    "food_service": [
+     "Burger King"
+    ]
+   },
+   "avoid": [
+    42
+   ]
+  },
+  "little_ember_grill": {
+   "label": "Winnie's",
+   "style": "counter",
+   "paint": "denim",
+   "layout": "cap",
+   "matches": {
+    "food_service": [
+     "Wendy's"
+    ]
+   },
+   "avoid": [
+    27
+   ]
+  },
+  "pepper_ledger": {
+   "label": "Taco Chime",
+   "style": "counter",
+   "paint": "brick",
+   "layout": "split",
+   "matches": {
+    "food_service": [
+     "Taco Bell"
+    ]
+   },
+   "avoid": [
+    322
+   ]
+  },
+  "pantry_lane_kitchen": {
+   "label": "Hen-on-High",
+   "style": "counter",
+   "paint": "moss",
+   "layout": "frame",
+   "matches": {
+    "food_service": [
+     "Chick-fil-A"
+    ]
+   },
+   "avoid": [
+    29
+   ]
+  },
+  "fold_crumb": {
+   "label": "Tramwich",
+   "style": "sandwich_shop",
+   "paint": "denim",
+   "layout": "rail",
+   "matches": {
+    "food_service": [
+     "Subway"
+    ]
+   },
+   "avoid": [
+    85,
+    138
+   ]
+  },
+  "switchyard_drive_in": {
+   "label": "Doppler Drive-In",
+   "style": "drive_in",
+   "paint": "moss",
+   "layout": "split",
+   "matches": {
+    "food_service": [
+     "Sonic Drive-In"
+    ]
+   },
+   "avoid": [
+    31,
+    279
+   ]
+  },
+  "carvey_s": {
+   "label": "Carvey's",
+   "style": "counter",
+   "paint": "teal",
+   "layout": "cap",
+   "matches": {
+    "food_service": [
+     "Arby's"
+    ]
+   },
+   "avoid": [
+    35
+   ]
+  },
+  "pfc": {
+   "label": "PFC",
+   "style": "counter",
+   "paint": "plum",
+   "layout": "frame",
+   "matches": {
+    "food_service": [
+     "KFC"
+    ]
+   },
+   "avoid": [
+    31
+   ]
+  },
+  "drumsticks": {
+   "label": "Drumsticks",
+   "style": "counter",
+   "paint": "mulberry",
+   "layout": "rail",
+   "matches": {
+    "food_service": [
+     "Popeyes"
+    ]
+   },
+   "avoid": [
+    59
+   ]
+  },
+  "copper_finch_coffee": {
+   "label": "Dippin'",
+   "style": "cafe",
+   "paint": "teal",
+   "layout": "split",
+   "matches": {
+    "food_service": [
+     "Dunkin'"
+    ]
+   },
+   "avoid": [
+    50,
+    353
+   ]
+  },
+  "kettle_stop": {
+   "label": "Astroast",
+   "style": "cafe",
+   "paint": "rust",
+   "layout": "cap",
+   "matches": {
+    "food_service": [
+     "Starbucks"
+    ]
+   },
+   "avoid": [
+    161
+   ]
+  },
+  "kiln_street_pizza": {
+   "label": "Pipstone's",
+   "style": "pizzeria",
+   "paint": "mulberry",
+   "layout": "frame",
+   "matches": {
+    "food_service": [
+     "Domino's"
+    ]
+   },
+   "avoid": [
+    28,
+    257
+   ]
+  },
+  "corner_peel_pizza": {
+   "label": "Pizza Loft",
+   "style": "pizzeria",
+   "paint": "denim",
+   "layout": "rail",
+   "matches": {
+    "food_service": [
+     "Pizza Hut"
+    ]
+   },
+   "avoid": [
+    28
+   ]
+  },
+  "uncle_lou_s": {
+   "label": "Uncle Lou's",
+   "style": "pizzeria",
+   "paint": "denim",
+   "layout": "cap",
+   "matches": {
+    "food_service": [
+     "Papa Johns"
+    ]
+   },
+   "avoid": [
+    28,
+    161
+   ]
+  },
+  "little_consuls": {
+   "label": "Large Brutus",
+   "style": "pizzeria",
+   "paint": "denim",
+   "layout": "split",
+   "matches": {
+    "food_service": [
+     "Little Caesars"
+    ]
+   },
+   "avoid": [
+    51
+   ]
+  },
+  "johnny_swift_s": {
+   "label": "Johnny Swift's",
+   "style": "sandwich_shop",
+   "paint": "teal",
+   "layout": "rail",
+   "matches": {
+    "food_service": [
+     "Jimmy John's"
+    ]
+   },
+   "avoid": [
+    28
+   ]
+  },
+  "harbor_hank_s_subs": {
+   "label": "Harbor Hank's Subs",
+   "style": "sandwich_shop",
+   "paint": "mulberry",
+   "layout": "frame",
+   "matches": {
+    "food_service": [
+     "Jersey Mike's Subs"
+    ]
+   },
+   "avoid": [
+    37,
+    273
+   ]
+  },
+  "ancho": {
+   "label": "Ancho",
+   "style": "counter",
+   "paint": "pine",
+   "layout": "cap",
+   "matches": {
+    "food_service": [
+     "Chipotle"
+    ]
+   },
+   "avoid": [
+    37,
+    44
+   ]
+  },
+  "lunchpost_deli": {
+   "label": "Pantry Loaf",
+   "style": "sandwich_shop",
+   "paint": "pine",
+   "layout": "rail",
+   "matches": {
+    "food_service": [
+     "Panera Bread"
+    ]
+   },
+   "avoid": [
+    121
+   ]
+  },
+  "four_cooks": {
+   "label": "Four Cooks",
+   "style": "counter",
+   "paint": "slate",
+   "layout": "split",
+   "matches": {
+    "food_service": [
+     "Five Guys"
+    ]
+   },
+   "avoid": [
+    27
+   ]
+  },
+  "stop_n_go_burger": {
+   "label": "Flip-N-Fly Burger",
+   "style": "counter",
+   "paint": "moss",
+   "layout": "frame",
+   "matches": {
+    "food_service": [
+     "In-N-Out Burger"
+    ]
+   },
+   "avoid": [
+    28,
+    85
+   ]
+  },
+  "quiteaburger": {
+   "label": "Quiteaburger",
+   "style": "counter",
+   "paint": "plum",
+   "layout": "cap",
+   "matches": {
+    "food_service": [
+     "Whataburger"
+    ]
+   },
+   "avoid": [
+    56
+   ]
+  },
+  "jules_in_the_booth": {
+   "label": "Jack of All Fries",
+   "style": "counter",
+   "paint": "teal",
+   "layout": "rail",
+   "matches": {
+    "food_service": [
+     "Jack in the Box"
+    ]
+   },
+   "avoid": [
+    38
+   ]
+  },
+  "badger_express": {
+   "label": "Badger Express",
+   "style": "counter",
+   "paint": "denim",
+   "layout": "split",
+   "matches": {
+    "food_service": [
+     "Panda Express"
+    ]
+   },
+   "avoid": [
+    33
+   ]
+  },
+  "melt_meadow": {
+   "label": "Custard Duchess",
+   "style": "dessert_stand",
+   "paint": "teal",
+   "layout": "frame",
+   "matches": {
+    "food_service": [
+     "Dairy Queen"
+    ]
+   },
+   "avoid": [
+    31,
+    268
+   ]
+  },
+  "copper_kettle_social": {
+   "label": "Bison Wild Drums",
+   "style": "dining_room",
+   "paint": "brick",
+   "layout": "rail",
+   "matches": {
+    "food_service": [
+     "Buffalo Wild Wings"
+    ]
+   },
+   "avoid": [
+    85
+   ]
+  },
+  "wingport": {
+   "label": "Wingport",
+   "style": "counter",
+   "paint": "rust",
+   "layout": "cap",
+   "matches": {
+    "food_service": [
+     "Wingstop"
+    ]
+   },
+   "avoid": [
+    152
+   ]
+  },
+  "raising_roosts": {
+   "label": "Raising Roosts",
+   "style": "counter",
+   "paint": "pine",
+   "layout": "split",
+   "matches": {
+    "food_service": [
+     "Raising Cane's"
+    ]
+   },
+   "avoid": [
+    28,
+    89
+   ]
+  },
+  "churner_s": {
+   "label": "Churner's",
+   "style": "counter",
+   "paint": "mulberry",
+   "layout": "frame",
+   "matches": {
+    "food_service": [
+     "Culver's"
+    ]
+   },
+   "avoid": [
+    275
+   ]
+  },
+  "early_bell_kitchen": {
+   "label": "Waffle Lodge",
+   "style": "diner",
+   "paint": "slate",
+   "layout": "rail",
+   "matches": {
+    "food_service": [
+     "Waffle House"
+    ]
+   },
+   "avoid": [
+    90
+   ]
+  },
+  "daymile_diner": {
+   "label": "Biscuit Cask",
+   "style": "roadhouse",
+   "paint": "mulberry",
+   "layout": "frame",
+   "matches": {
+    "food_service": [
+     "Cracker Barrel"
+    ]
+   },
+   "avoid": [
+    44,
+    80
+   ]
+  },
+  "iflip": {
+   "label": "IFLIP",
+   "style": "diner",
+   "paint": "ochre",
+   "layout": "split",
+   "matches": {
+    "food_service": [
+     "IHOP"
+    ]
+   },
+   "avoid": [
+    38,
+    272
+   ]
+  },
+  "benny_s": {
+   "label": "Benny's",
+   "style": "diner",
+   "paint": "moss",
+   "layout": "cap",
+   "matches": {
+    "food_service": [
+     "Denny's"
+    ]
+   },
+   "avoid": [
+    31,
+    89
+   ]
+  },
+  "ember_s": {
+   "label": "Ember's",
+   "style": "dining_room",
+   "paint": "denim",
+   "layout": "frame",
+   "matches": {
+    "food_service": [
+     "Chili's"
+    ]
+   },
+   "avoid": [
+    28,
+    148
+   ]
+  },
+  "laurel_grove": {
+   "label": "Laurel Grove",
+   "style": "dining_room",
+   "paint": "plum",
+   "layout": "rail",
+   "matches": {
+    "food_service": [
+     "Olive Garden"
+    ]
+   },
+   "avoid": [
+    113
+   ]
+  },
+  "orchardbee_s": {
+   "label": "Orchardbee's",
+   "style": "dining_room",
+   "paint": "mulberry",
+   "layout": "split",
+   "matches": {
+    "food_service": [
+     "Applebee's"
+    ]
+   },
+   "avoid": [
+    28,
+    126
+   ]
+  },
+  "gatehouse_kitchen": {
+   "label": "Prairie Roadhouse",
+   "style": "roadhouse",
+   "paint": "mulberry",
+   "layout": "cap",
+   "matches": {
+    "food_service": [
+     "Texas Roadhouse"
+    ]
+   },
+   "avoid": [
+    28,
+    85
+   ]
+  },
+  "cedar_table": {
+   "label": "Rowan's Roadhouse",
+   "style": "roadhouse",
+   "paint": "teal",
+   "layout": "frame",
+   "matches": {
+    "food_service": [
+     "Logan's Roadhouse"
+    ]
+   },
+   "avoid": [
+    28
+   ]
+  },
+  "the_shortcake_foundry": {
+   "label": "The Shortcake Foundry",
+   "style": "dining_room",
+   "paint": "mulberry",
+   "layout": "rail",
+   "matches": {
+    "food_service": [
+     "The Cheesecake Factory"
+    ]
+   },
+   "avoid": [
+    51,
+    85
+   ]
+  },
+  "morrow_market": {
+   "label": "Grover",
+   "style": "market",
+   "paint": "teal",
+   "layout": "frame",
+   "matches": {
+    "general_retail": [
+     "Kroger"
+    ]
+   },
+   "variants": [
+    "market",
+    "timber_portal"
+   ],
+   "avoid": [
+    286
+   ]
+  },
+  "cornerbus_grocers": {
+   "label": "Pantrix",
+   "style": "market",
+   "paint": "ochre",
+   "layout": "rail",
+   "matches": {
+    "general_retail": [
+     "Publix"
+    ]
+   },
+   "variants": [
+    "market",
+    "glazed_shed"
+   ],
+   "avoid": [
+    142
+   ]
+  },
+  "linden_basket": {
+   "label": "ALLDEEZ",
+   "style": "market",
+   "paint": "moss",
+   "layout": "split",
+   "matches": {
+    "general_retail": [
+     "ALDI"
+    ]
+   },
+   "variants": [
+    "glazed_shed",
+    "shed_lobby"
+   ],
+   "avoid": [
+    57,
+    306
+   ]
+  },
+  "plowline_market": {
+   "label": "Barter Bo's",
+   "style": "market",
+   "paint": "denim",
+   "layout": "cap",
+   "matches": {
+    "supermarket": [
+     "Trader Joe's"
+    ]
+   },
+   "variants": [
+    "market",
+    "glazed_shed",
+    "timber_portal"
+   ],
+   "avoid": [
+    28
+   ]
+  },
+  "hearthway_foods": {
+   "label": "Honest Harvest Market",
+   "style": "market",
+   "paint": "rosewood",
+   "layout": "rail",
+   "matches": {
+    "supermarket": [
+     "Whole Foods Market"
+    ]
+   },
+   "variants": [
+    "timber_portal",
+    "glazed_shed"
+   ],
+   "avoid": [
+    165
+   ]
+  },
+  "pantry_lynx": {
+   "label": "Pantry Lynx",
+   "style": "market",
+   "paint": "teal",
+   "layout": "frame",
+   "matches": {
+    "supermarket": [
+     "Food Lion"
+    ]
+   },
+   "variants": [
+    "market",
+    "shed_lobby"
+   ],
+   "avoid": [
+    90,
+    280
+   ]
+  },
+  "surepath": {
+   "label": "Surepath",
+   "style": "market",
+   "paint": "ochre",
+   "layout": "cap",
+   "matches": {
+    "supermarket": [
+     "Safeway"
+    ]
+   },
+   "variants": [
+    "market",
+    "glazed_shed",
+    "timber_portal"
+   ],
+   "avoid": [
+    31
+   ]
+  },
+  "h_a_y": {
+   "label": "H-A-Y",
+   "style": "market",
+   "paint": "moss",
+   "layout": "split",
+   "matches": {
+    "supermarket": [
+     "H-E-B"
+    ]
+   },
+   "variants": [
+    "market",
+    "glazed_shed",
+    "timber_portal"
+   ],
+   "avoid": [
+    38
+   ]
+  },
+  "meyrow": {
+   "label": "Meyrow",
+   "style": "market",
+   "paint": "pine",
+   "layout": "rail",
+   "matches": {
+    "supermarket": [
+     "Meijer"
+    ]
+   },
+   "variants": [
+    "market",
+    "glazed_shed",
+    "timber_portal"
+   ],
+   "avoid": [
+    20,
+    282
+   ]
+  },
+  "tallgate_wholesale": {
+   "label": "Bulkasaurus",
+   "style": "warehouse",
+   "paint": "olive",
+   "layout": "frame",
+   "matches": {
+    "general_retail": [
+     "Costco"
+    ]
+   },
+   "variants": [
+    "step",
+    "shed_lobby"
+   ],
+   "avoid": [
+    28,
+    279
+   ]
+  },
+  "pallet_ridge": {
+   "label": "Sal's Collective",
+   "style": "warehouse",
+   "paint": "olive",
+   "layout": "split",
+   "matches": {
+    "general_retail": [
+     "Sam's Club"
+    ]
+   },
+   "variants": [
+    "glazed_shed",
+    "masonry_hall"
+   ],
+   "avoid": [
+    265
+   ]
+  },
+  "penny_pier": {
+   "label": "Widecart",
+   "style": "large_retail",
+   "paint": "pine",
+   "layout": "rail",
+   "matches": {
+    "general_retail": [
+     "Walmart"
+    ]
+   },
+   "variants": [
+    "shed_lobby",
+    "glazed_shed"
+   ],
+   "avoid": [
+    83,
+    295
+   ]
+  },
+  "tandem_goods": {
+   "label": "Bullmark",
+   "style": "large_retail",
+   "paint": "mulberry",
+   "layout": "frame",
+   "matches": {
+    "general_retail": [
+     "Target"
+    ]
+   },
+   "variants": [
+    "step",
+    "masonry_hall"
+   ],
+   "avoid": [
+    40
+   ]
+  },
+  "trellis_department_store": {
+   "label": "Dollar Marshal",
+   "style": "value_store",
+   "paint": "brick",
+   "layout": "cap",
+   "matches": {
+    "general_retail": [
+     "Dollar General"
+    ]
+   },
+   "variants": [
+    "shed_lobby",
+    "step"
+   ],
+   "avoid": [
+    99
+   ]
+  },
+  "dollar_grove": {
+   "label": "Dollar Grove",
+   "style": "value_store",
+   "paint": "plum",
+   "layout": "split",
+   "matches": {
+    "department": [
+     "Dollar Tree"
+    ]
+   },
+   "variants": [
+    "glass",
+    "wing"
+   ],
+   "avoid": [
+    148
+   ]
+  },
+  "kinfolk_dollar": {
+   "label": "Kinfolk Dollar",
+   "style": "value_store",
+   "paint": "teal",
+   "layout": "rail",
+   "matches": {
+    "department": [
+     "Family Dollar"
+    ]
+   },
+   "variants": [
+    "wing",
+    "shed_lobby"
+   ],
+   "avoid": [
+    32
+   ]
+  },
+  "six_under": {
+   "label": "Six Under",
+   "style": "value_store",
+   "paint": "teal",
+   "layout": "cap",
+   "matches": {
+    "department": [
+     "Five Below"
+    ]
+   },
+   "variants": [
+    "glass",
+    "step"
+   ],
+   "avoid": [
+    287
+   ]
+  },
+  "marcy_s": {
+   "label": "Marcy's",
+   "style": "department_store",
+   "paint": "pine",
+   "layout": "frame",
+   "matches": {
+    "department": [
+     "Macy's"
+    ]
+   },
+   "variants": [
+    "masonry_hall",
+    "glass"
+   ],
+   "avoid": [
+    32
+   ]
+  },
+  "keel_s": {
+   "label": "Keel's",
+   "style": "department_store",
+   "paint": "pine",
+   "layout": "rail",
+   "matches": {
+    "department": [
+     "Kohl's"
+    ]
+   },
+   "variants": [
+    "masonry_hall",
+    "timber_portal"
+   ],
+   "avoid": [
+    0
+   ]
+  },
+  "burlwick": {
+   "label": "Burlwick",
+   "style": "department_store",
+   "paint": "olive",
+   "layout": "split",
+   "matches": {
+    "department": [
+     "Burlington"
+    ]
+   },
+   "variants": [
+    "shed_lobby",
+    "glass"
+   ],
+   "avoid": [
+    27
+   ]
+  },
+  "j_t_peak": {
+   "label": "J.T. Peak",
+   "style": "department_store",
+   "paint": "mulberry",
+   "layout": "cap",
+   "matches": {
+    "department": [
+     "T.J. Maxx"
+    ]
+   },
+   "variants": [
+    "step",
+    "glass"
+   ],
+   "avoid": [
+    32
+   ]
+  },
+  "mariners": {
+   "label": "Mariners",
+   "style": "department_store",
+   "paint": "teal",
+   "layout": "rail",
+   "matches": {
+    "department": [
+     "Marshalls"
+    ]
+   },
+   "variants": [
+    "masonry_hall",
+    "shed_lobby"
+   ],
+   "avoid": [
+    272
+   ]
+  },
+  "reed_style_for_less": {
+   "label": "Reed Style for Less",
+   "style": "department_store",
+   "paint": "teal",
+   "layout": "frame",
+   "matches": {
+    "department": [
+     "Ross Dress for Less"
+    ]
+   },
+   "variants": [
+    "masonry_hall",
+    "shed_lobby"
+   ],
+   "avoid": [
+    280
+   ]
+  },
+  "yardline_supply": {
+   "label": "The House Yard",
+   "style": "hardware",
+   "paint": "denim",
+   "layout": "frame",
+   "matches": {
+    "hardware": [
+     "The Home Depot"
+    ]
+   },
+   "variants": [
+    "step",
+    "timber_portal"
+   ],
+   "avoid": [
+    52
+   ]
+  },
+  "rafter_house": {
+   "label": "Loft's",
+   "style": "hardware",
+   "paint": "teal",
+   "layout": "rail",
+   "matches": {
+    "hardware": [
+     "Lowe's"
+    ]
+   },
+   "variants": [
+    "glazed_shed",
+    "timber_portal"
+   ],
+   "avoid": [
+    296
+   ]
+  },
+  "millwheel_hardware": {
+   "label": "Apex Hardware",
+   "style": "hardware",
+   "paint": "olive",
+   "layout": "cap",
+   "matches": {
+    "hardware": [
+     "Ace Hardware"
+    ]
+   },
+   "variants": [
+    "step",
+    "glazed_shed"
+   ],
+   "avoid": [
+    30
+   ]
+  },
+  "dockside_cargo_tools": {
+   "label": "Dockside Cargo Tools",
+   "style": "hardware",
+   "paint": "mulberry",
+   "layout": "split",
+   "matches": {
+    "home_supply": [
+     "Harbor Freight Tools"
+    ]
+   },
+   "variants": [
+    "step",
+    "glazed_shed"
+   ],
+   "avoid": [
+    35
+   ]
+  },
+  "tiller_supply_co": {
+   "label": "Tiller Supply Co.",
+   "style": "hardware",
+   "paint": "ochre",
+   "layout": "rail",
+   "matches": {
+    "home_supply": [
+     "Tractor Supply Co."
+    ]
+   },
+   "variants": [
+    "step",
+    "glazed_shed"
+   ],
+   "avoid": [
+    28
+   ]
+  },
+  "room_rill": {
+   "label": "IDRA",
+   "style": "showroom",
+   "paint": "moss",
+   "layout": "frame",
+   "matches": {
+    "home_furnishings": [
+     "IKEA"
+    ]
+   },
+   "variants": [
+    "screen_showroom",
+    "glazed_shed"
+   ],
+   "avoid": [
+    93,
+    279
+   ]
+  },
+  "juniper_assembly": {
+   "label": "HearthGoods",
+   "style": "showroom",
+   "paint": "teal",
+   "layout": "split",
+   "matches": {
+    "home_furnishings": [
+     "HomeGoods"
+    ]
+   },
+   "variants": [
+    "grid_showroom",
+    "screen_showroom"
+   ],
+   "avoid": [
+    28
+   ]
+  },
+  "axle_ledger": {
+   "label": "MotorWard",
+   "style": "auto_parts",
+   "paint": "moss",
+   "layout": "rail",
+   "matches": {
+    "car_parts": [
+     "AutoZone"
+    ]
+   },
+   "variants": [
+    "porch",
+    "glass",
+    "step"
+   ],
+   "avoid": [
+    38,
+    52
+   ]
+  },
+  "pitlane_parts": {
+   "label": "O'Rivet Motor Parts",
+   "style": "auto_parts",
+   "paint": "teal",
+   "layout": "frame",
+   "matches": {
+    "car_parts": [
+     "O'Reilly Auto Parts"
+    ]
+   },
+   "variants": [
+    "porch",
+    "glass",
+    "step"
+   ],
+   "avoid": [
+    28,
+    148
+   ]
+  },
+  "onward_motor_parts": {
+   "label": "Onward Motor Parts",
+   "style": "auto_parts",
+   "paint": "denim",
+   "layout": "cap",
+   "matches": {
+    "car_parts": [
+     "Advance Auto Parts"
+    ]
+   },
+   "variants": [
+    "porch",
+    "glass",
+    "step"
+   ],
+   "avoid": [
+    35,
+    89
+   ]
+  },
+  "relay_desk": {
+   "label": "Bright Buy",
+   "style": "electronics",
+   "paint": "teal",
+   "layout": "frame",
+   "matches": {
+    "computer": [
+     "Best Buy"
+    ]
+   },
+   "variants": [
+    "grid_showroom",
+    "step"
+   ],
+   "avoid": [
+    99,
+    295
+   ]
+  },
+  "quince_store": {
+   "label": "Maple",
+   "style": "electronics",
+   "paint": "ochre",
+   "layout": "rail",
+   "matches": {
+    "devices": [
+     "Apple Store"
+    ]
+   },
+   "variants": [
+    "glass",
+    "screen_showroom"
+   ],
+   "avoid": []
+  },
+  "circuit_orchard": {
+   "label": "GameDock",
+   "style": "electronics",
+   "paint": "teal",
+   "layout": "split",
+   "matches": {
+    "devices": [
+     "GameStop"
+    ]
+   },
+   "variants": [
+    "grid_showroom",
+    "screen_showroom"
+   ],
+   "avoid": [
+    35
+   ]
+  },
+  "paw_perch": {
+   "label": "PawSharp",
+   "style": "shopfront",
+   "paint": "mulberry",
+   "layout": "cap",
+   "matches": {
+    "pet": [
+     "PetSmart"
+    ]
+   },
+   "variants": [
+    "glass",
+    "shed_lobby"
+   ],
+   "avoid": [
+    28,
+    282
+   ]
+  },
+  "little_den_supply": {
+   "label": "Pawco",
+   "style": "shopfront",
+   "paint": "pine",
+   "layout": "frame",
+   "matches": {
+    "pet": [
+     "Petco"
+    ]
+   },
+   "variants": [
+    "porch",
+    "glass",
+    "step"
+   ],
+   "avoid": [
+    31,
+    293
+   ]
+  },
+  "fret_fable": {
+   "label": "Fret Center",
+   "style": "shopfront",
+   "paint": "mulberry",
+   "layout": "split",
+   "matches": {
+    "musical_instrument": [
+     "Guitar Center"
+    ]
+   },
+   "variants": [
+    "step",
+    "porch"
+   ],
+   "avoid": [
+    35
+   ]
+  },
+  "north_fork_field_supply": {
+   "label": "Dex's Sporting Goods",
+   "style": "outfitter",
+   "paint": "rust",
+   "layout": "rail",
+   "matches": {
+    "fishing": [
+     "Dick's Sporting Goods"
+    ]
+   },
+   "variants": [
+    "outfitter",
+    "masonry_hall"
+   ],
+   "avoid": [
+    175
+   ]
+  },
+  "pike_post_shops": {
+   "label": "Pike Post Shops",
+   "style": "outfitter",
+   "paint": "plum",
+   "layout": "frame",
+   "matches": {
+    "fishing": [
+     "Bass Pro Shops"
+    ]
+   },
+   "variants": [
+    "outfitter",
+    "timber_portal"
+   ],
+   "avoid": [
+    85,
+    152
+   ]
+  },
+  "ridgeline_outfitters": {
+   "label": "Varsity Field + Trail",
+   "style": "outfitter",
+   "paint": "teal",
+   "layout": "cap",
+   "matches": {
+    "fishing": [
+     "Academy Sports + Outdoors"
+    ]
+   },
+   "variants": [
+    "timber_portal",
+    "outfitter"
+   ],
+   "avoid": [
+    288
+   ]
+  },
+  "thread_almanac": {
+   "label": "Old Fleet",
+   "style": "fashion",
+   "paint": "rosewood",
+   "layout": "rail",
+   "matches": {
+    "clothes": [
+     "Old Navy"
+    ]
+   },
+   "variants": [
+    "porch",
+    "glass",
+    "step"
+   ],
+   "avoid": [
+    276
+   ]
+  },
+  "selvedge_street": {
+   "label": "Rift",
+   "style": "fashion",
+   "paint": "brick",
+   "layout": "frame",
+   "matches": {
+    "clothes": [
+     "Gap"
+    ]
+   },
+   "variants": [
+    "porch",
+    "glass",
+    "step"
+   ],
+   "avoid": [
+    291
+   ]
+  },
+  "monoweave": {
+   "label": "Monoweave",
+   "style": "fashion",
+   "paint": "slate",
+   "layout": "split",
+   "matches": {
+    "clothes": [
+     "Uniqlo"
+    ]
+   },
+   "variants": [
+    "porch",
+    "glass",
+    "step"
+   ],
+   "avoid": [
+    40
+   ]
+  },
+  "loom_latch": {
+   "label": "L&L",
+   "style": "fashion",
+   "paint": "pine",
+   "layout": "cap",
+   "matches": {
+    "clothes": [
+     "H&M"
+    ]
+   },
+   "variants": [
+    "porch",
+    "glass",
+    "step"
+   ],
+   "avoid": [
+    38
+   ]
+  },
+  "treadwell_counter": {
+   "label": "Sole Locker",
+   "style": "fashion",
+   "paint": "plum",
+   "layout": "rail",
+   "matches": {
+    "shoes": [
+     "Foot Locker"
+    ]
+   },
+   "variants": [
+    "porch",
+    "glass",
+    "step"
+   ],
+   "avoid": [
+    35
+   ]
+  },
+  "orchid_counter": {
+   "label": "Veloura",
+   "style": "shopfront",
+   "paint": "rosewood",
+   "layout": "frame",
+   "matches": {
+    "beauty": [
+     "Sephora"
+    ]
+   },
+   "variants": [
+    "porch",
+    "glass",
+    "step"
+   ],
+   "avoid": []
+  },
+  "tint_tallow": {
+   "label": "Prisma Beauty",
+   "style": "shopfront",
+   "paint": "pine",
+   "layout": "split",
+   "matches": {
+    "beauty": [
+     "Ulta Beauty"
+    ]
+   },
+   "variants": [
+    "porch",
+    "glass",
+    "step"
+   ],
+   "avoid": [
+    46
+   ]
+  },
+  "soap_steam_works": {
+   "label": "Soap & Steam Works",
+   "style": "shopfront",
+   "paint": "ochre",
+   "layout": "rail",
+   "matches": {
+    "beauty": [
+     "Bath & Body Works"
+    ]
+   },
+   "variants": [
+    "porch",
+    "glass",
+    "step"
+   ],
+   "avoid": [
+    276
+   ]
+  },
+  "spine_spindle": {
+   "label": "Binding & Bard",
+   "style": "shopfront",
+   "paint": "mulberry",
+   "layout": "frame",
+   "matches": {
+    "books": [
+     "Barnes & Noble"
+    ]
+   },
+   "variants": [
+    "porch",
+    "glass",
+    "step"
+   ],
+   "avoid": [
+    166
+   ]
+  },
+  "pigment_post": {
+   "label": "Mitchell's",
+   "style": "shopfront",
+   "paint": "olive",
+   "layout": "cap",
+   "matches": {
+    "craft": [
+     "Michaels"
+    ]
+   },
+   "variants": [
+    "porch",
+    "glass",
+    "step"
+   ],
+   "avoid": [
+    31
+   ]
+  },
+  "canvas_mile": {
+   "label": "Craft Loft",
+   "style": "shopfront",
+   "paint": "mulberry",
+   "layout": "split",
+   "matches": {
+    "craft": [
+     "Hobby Lobby"
+    ]
+   },
+   "variants": [
+    "porch",
+    "glass",
+    "step"
+   ],
+   "avoid": [
+    50
+   ]
+  },
+  "desk_depot": {
+   "label": "Desk Depot",
+   "style": "large_retail",
+   "paint": "pine",
+   "layout": "frame",
+   "matches": {
+    "books": [
+     "Office Depot"
+    ]
+   },
+   "variants": [
+    "masonry_hall",
+    "shed_lobby"
+   ],
+   "avoid": [
+    28
+   ]
+  },
+  "paper_gantry": {
+   "label": "Binders",
+   "style": "large_retail",
+   "paint": "denim",
+   "layout": "rail",
+   "matches": {
+    "books": [
+     "Staples"
+    ]
+   },
+   "variants": [
+    "masonry_hall",
+    "shed_lobby"
+   ],
+   "avoid": [
+    40
+   ]
+  },
+  "alderwell_pharmacy": {
+   "label": "RXS",
+   "style": "corner_shop",
+   "paint": "denim",
+   "layout": "frame",
+   "matches": {
+    "pharmacy": [
+     "CVS"
+    ]
+   },
+   "avoid": [
+    40
+   ]
+  },
+  "harborbell_pharmacy": {
+   "label": "Wellgrove",
+   "style": "corner_shop",
+   "paint": "slate",
+   "layout": "frame",
+   "matches": {
+    "pharmacy": [
+     "Walgreens"
+    ]
+   },
+   "avoid": [
+    28
+   ]
+  },
+  "lantern_reel": {
+   "label": "ARC Theatres",
+   "style": "cinema",
+   "paint": "olive",
+   "layout": "rail",
+   "matches": {
+    "cinema": [
+     "AMC Theatres"
+    ]
+   },
+   "variants": [
+    "cinema_lobby",
+    "masonry_hall"
+   ],
+   "avoid": [
+    31
+   ]
+  },
+  "arcway_pictures": {
+   "label": "Crown Cinemas",
+   "style": "cinema",
+   "paint": "slate",
+   "layout": "frame",
+   "matches": {
+    "cinema": [
+     "Regal Cinemas"
+    ]
+   },
+   "variants": [
+    "cinema_lobby",
+    "arcade"
+   ],
+   "avoid": [
+    58
+   ]
+  },
+  "cinequay": {
+   "label": "Cinequay",
+   "style": "cinema",
+   "paint": "teal",
+   "layout": "split",
+   "matches": {
+    "cinema": [
+     "Cinemark"
+    ]
+   },
+   "variants": [
+    "cinema_lobby",
+    "grid_showroom"
+   ],
+   "avoid": [
+    28
+   ]
+  }
+ }
+}

@@ -127,6 +127,8 @@ Before sending code, read [CONTRIBUTING.md](https://github.com/TecnaGamer/BeamNG
   (from AnthonyGraceffa's contribution).
 - Sports pitches: the white lines of mapped football, tennis, basketball and volleyball pitches (from Robitnik's
   contribution; off by default, Settings > Experimental > Sports pitch markings).
+- Storefronts: made-up signs, painted fronts and entrances for mapped shops, restaurants and malls (from doichoiboi's
+  contribution; off by default, Settings > Experimental > Storefronts).
 - Worn dirt and gravel roads: potholes, broken patches, the odd deep pit and a lean to one side on minor dirt roads,
   rougher forest tracks, smoother main gravel roads (from RiDexSS's contribution).
 - Street trees, fire hydrants, benches and bins along sidewalks where the street is really built up (its buildings,

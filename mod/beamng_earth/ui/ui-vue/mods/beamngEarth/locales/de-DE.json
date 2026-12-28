@@ -832,6 +832,8 @@
   "settings.item.expRuralBank.name": "Landstraßen mit Querneigung",
   "settings.item.expStaleRevisit.desc": "Experimentell. Nach einem Update bleiben an besuchten Orten alte Straßen, Bäume, Schilder und Bodenbilder sichtbar, bis die neue Version sie aufgebaut hat.",
   "settings.item.expStaleRevisit.name": "Beim Neuaufbau die ältere Welt anzeigen",
+  "settings.item.expStorefronts.desc": "Experimentell. Gibt kartierten Geschäften, Restaurants und Einkaufszentren ein Schild, eine farbige Front und einen Eingang. Namen, Farben und Logos sind erfunden: Eine Kette bekommt einen ausgedachten Namen, jedes andere Geschäft zeigt nur, was es ist, zum Beispiel Bank oder Buchladen.",
+  "settings.item.expStorefronts.name": "Ladenfronten",
   "settings.item.expSurfaceOverlay.desc": "Experimentell, noch in Arbeit. Eine zweite Fahrbahnschicht für Flicken, Abnutzung und weiche Übergänge am Rand. Die Markierungen liegen knapp über dem Asphalt. In manchen Städten kann die Schicht unter dem Gelände liegen. Bereits besuchte Orte werden einmal neu aufgebaut.",
   "settings.item.expSurfaceOverlay.name": "Zusätzliche Fahrbahnschicht",
   "settings.item.expTerrainBumps.desc": "Experimentell. Kleine Unebenheiten abseits von Straßen, damit Felder und Wegesränder nicht vollkommen glatt sind. Verlängert den Weltaufbau etwas.",

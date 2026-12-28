@@ -71,6 +71,7 @@ FEATURES = (
     ("expEuScenery", {"BNE_EU_ROAD_DETAILS": "on", "BNE_FR_ROADS": "on", "BNE_FR_HOUSES": "on"}, None),
     ("standalonePaths", {"BNE_STANDALONE_PATHS": "on"}, None),
     ("localPois", {"BNE_LOCALPOI": "on"}, None),                          # localpoi: outside the parks (PR #1154)
+    ("expStorefronts", {"BNE_STOREFRONTS": "1"}, None),                              # buildings.storefronts_on (PR #1512)
     ("expPitches", {"BNE_PITCHES": "on"}, None),                          # pitches.ON (PR #1156)
     ("expDropRails", {"BNE_DROP_RAILS": "on"}, None),                     # droprails.enabled
     ("expEntranceFlares", {"BNE_ENTRANCE_FLARES": "on"}, None),           # roads.flares_enabled
@@ -297,6 +298,7 @@ def env_rules():
         "BNE_SURFACE_V2": _YES4S, "BNE_SIDEWALK_V2": _YES4S,                    # roadmesh/roads/roadwear, sidewalks.V2
         "BNE_EU_ROAD_DETAILS": _YES3L, "BNE_FR_ROADS": _YES3L, "BNE_FR_HOUSES": _YES3L,
         "BNE_STANDALONE_PATHS": _YES3L, "BNE_LOCALPOI": _YES3L, "BNE_PITCHES": _ON,
+        "BNE_STOREFRONTS": _is("1"),                                            # buildings.storefronts_on
         "BNE_DROP_RAILS": _YES3L, "BNE_ENTRANCE_FLARES": _YES3L,                # droprails.enabled, roads.flares_enabled
         "BNE_PRIORITY_STOPS": _ON,
         "BNE_BUMPS": _number, "BNE_DIRT_BUMP": _number, "BNE_DIRT_BANK": _number,

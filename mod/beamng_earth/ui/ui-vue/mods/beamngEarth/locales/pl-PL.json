@@ -838,6 +838,8 @@
   "settings.item.expRuralBank.name": "Przechyłki na drogach wiejskich",
   "settings.item.expStaleRevisit.desc": "Funkcja eksperymentalna. Po aktualizacji odwiedzone miejsca pokazują drogi, drzewa, znaki i zdjęcia terenu z poprzedniej wersji do czasu, aż nowa wersja odbuduje obszar.",
   "settings.item.expStaleRevisit.name": "Poprzednia wersja świata podczas przebudowy",
+  "settings.item.expStorefronts.desc": "Eksperymentalne. Daje sklepom, restauracjom i centrom handlowym z mapy szyld, malowany front i wejście. Nazwy, kolory i logo są zmyślone: sieć dostaje wymyśloną nazwę, a każda inna firma pokazuje tylko, czym jest, na przykład bank lub księgarnia.",
+  "settings.item.expStorefronts.name": "Witryny sklepów",
   "settings.item.expSurfaceOverlay.desc": "Funkcja eksperymentalna w trakcie dopracowywania. Dodaje drugą warstwę nawierzchni z łatami, śladami zużycia i łagodnymi przejściami przy krawędziach. Oznakowanie leży tuż nad asfaltem. W niektórych miastach warstwa może się chować pod terenem. Odwiedzone miejsca zostaną jednorazowo przygotowane ponownie.",
   "settings.item.expSurfaceOverlay.name": "Dodatkowa warstwa nawierzchni",
   "settings.item.expTerrainBumps.desc": "Funkcja eksperymentalna. Dodaje drobne nierówności pól i poboczy poza drogami. Nieznacznie wydłuża generowanie świata.",

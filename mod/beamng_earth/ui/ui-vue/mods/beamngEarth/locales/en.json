@@ -832,6 +832,8 @@
   "settings.item.expRuralBank.name": "Banked country roads",
   "settings.item.expStaleRevisit.desc": "Experimental. After an update, places you visited before show the previous version's roads, trees, signs and ground photos while the new version builds them, instead of loading as a first visit.",
   "settings.item.expStaleRevisit.name": "Show the older world while rebuilding",
+  "settings.item.expStorefronts.desc": "Experimental. Gives mapped shops, restaurants and malls a sign, a painted front and an entrance. The names, colours and logos are made up: a chain gets an invented name, any other business shows only what it is, such as Bank or Bookshop.",
+  "settings.item.expStorefronts.name": "Storefronts",
   "settings.item.expSurfaceOverlay.desc": "Experimental, still being fixed. A second surface layer on roads: patches, wear and blended edges, with markings lying just above the asphalt. In some cities it can sit below the ground. Places you visited before are built again once.",
   "settings.item.expSurfaceOverlay.name": "Road surface overlay",
   "settings.item.expTerrainBumps.desc": "Experimental. Small bumps in the open land away from the roads, so fields and verges are not perfectly smooth. Costs some world building time.",

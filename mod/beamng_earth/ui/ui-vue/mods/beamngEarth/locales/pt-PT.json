@@ -835,6 +835,8 @@
   "settings.item.expRuralBank.name": "Estradas rurais com inclinação",
   "settings.item.expStaleRevisit.desc": "Experimental. Após uma atualização, os locais visitados mostram as estradas, árvores, sinais e fotografias do solo da versão anterior enquanto se geram os novos dados.",
   "settings.item.expStaleRevisit.name": "Mostrar o mundo anterior durante a reconstrução",
+  "settings.item.expStorefronts.desc": "Experimental. Dá às lojas, restaurantes e centros comerciais mapeados um letreiro, uma fachada pintada e uma entrada. Os nomes, cores e logótipos são inventados: uma cadeia recebe um nome imaginário e qualquer outro negócio mostra apenas o que é, como banco ou livraria.",
+  "settings.item.expStorefronts.name": "Fachadas de lojas",
   "settings.item.expSurfaceOverlay.desc": "Experimental, ainda em desenvolvimento. Acrescenta uma segunda camada ao pavimento, com remendos, desgaste e bordos suavizados. As marcas rodoviárias ficam logo acima do asfalto. Em algumas cidades, a camada pode ficar abaixo do terreno. Os locais já visitados são reconstruídos uma vez.",
   "settings.item.expSurfaceOverlay.name": "Camada adicional do pavimento",
   "settings.item.expTerrainBumps.desc": "Experimental. Acrescenta pequenas irregularidades longe das estradas para que campos e bermas não fiquem totalmente lisos. Aumenta um pouco o tempo de geração.",

@@ -835,6 +835,8 @@
   "settings.item.expRuralBank.name": "Caminos rurales con peralte",
   "settings.item.expStaleRevisit.desc": "Experimental. Después de actualizar, los lugares visitados muestran temporalmente las vías, árboles, señales y fotos del suelo de la versión anterior mientras se generan los nuevos datos.",
   "settings.item.expStaleRevisit.name": "Mostrar el mundo anterior durante la reconstrucción",
+  "settings.item.expStorefronts.desc": "Experimental. Da a las tiendas, restaurantes y centros comerciales del mapa un letrero, una fachada pintada y una entrada. Los nombres, colores y logotipos son inventados: una cadena recibe un nombre imaginario y cualquier otro negocio solo muestra lo que es, como banco o librería.",
+  "settings.item.expStorefronts.name": "Fachadas de tiendas",
   "settings.item.expSurfaceOverlay.desc": "Experimental, en desarrollo. Agrega a las vías una segunda capa con parches, desgaste y bordes difuminados, con las marcas viales justo por encima del asfalto. En algunas ciudades puede quedar por debajo del terreno. Los lugares ya visitados se reconstruyen una vez.",
   "settings.item.expSurfaceOverlay.name": "Capa adicional de la superficie vial",
   "settings.item.expTerrainBumps.desc": "Experimental. Añade pequeñas irregularidades lejos de las vías para que los campos y bordes no sean perfectamente lisos. Alarga un poco la generación del mundo.",

@@ -199,6 +199,8 @@ export const settingsSchema = [
         note: RESTART_NOTE },
       { id: "localPois", type: "bool", default: false, name: "settings.item.localPois.name", desc: "settings.item.localPois.desc",
         note: RESTART_NOTE },
+      { id: "expStorefronts", type: "bool", default: false, name: "settings.item.expStorefronts.name", desc: "settings.item.expStorefronts.desc",
+        note: RESTART_NOTE },
       { id: "expPitches", type: "bool", default: false, name: "settings.item.expPitches.name", desc: "settings.item.expPitches.desc",
         note: RESTART_NOTE },
       { id: "expDropRails", type: "bool", default: true, name: "settings.item.expDropRails.name", desc: "settings.item.expDropRails.desc",

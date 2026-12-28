@@ -829,6 +829,8 @@
   "settings.item.expRuralBank.name": "乡村道路横坡",
   "settings.item.expStaleRevisit.desc": "实验功能。更新后再次到访时，生成新版内容期间先显示旧版道路、树木、标志和地面照片。",
   "settings.item.expStaleRevisit.name": "重建时显示旧世界",
+  "settings.item.expStorefronts.desc": "实验性功能。为地图上的商店、餐厅和购物中心添加招牌、彩色门面和入口。名称、颜色和标志均为虚构：连锁店使用虚构的名称，其他商家只显示其类型，例如银行或书店。",
+  "settings.item.expStorefronts.name": "店铺门面",
   "settings.item.expSurfaceOverlay.desc": "实验功能，仍在完善。增加第二层路面，表现修补痕迹、磨损和平滑的边缘过渡，路面标线略高于沥青层。部分城市的附加层可能埋在地面下。到访过的地点会重新生成一次。",
   "settings.item.expSurfaceOverlay.name": "路面附加层",
   "settings.item.expTerrainBumps.desc": "实验功能。在远离道路的空地上添加小起伏，让田野和路边不至于完全平整。略微增加世界生成时间。",
