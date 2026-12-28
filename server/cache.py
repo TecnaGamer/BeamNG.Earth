@@ -336,6 +336,7 @@ class Cache(NoCache):
         if os.sep != "/":
             key = key.replace(os.sep, "/")
         top = key.split("/", 1)[0]
+        # (a rule added here is one for _load_index's text test too)
         # a file being written: "<path>.<pid>.<thread>.tmp", or mapdata's "....tmp.npz" (numpy appends .npz)
         if top not in MANAGED and top not in KEPT and top not in MIRRORED or key.endswith((".tmp", ".tmp.npz")):
             return None
@@ -434,6 +435,8 @@ class Cache(NoCache):
                 except (ValueError, OverflowError):     # (a digit run too long for a float)
                     cap = None
         bad = 0
+        known = frozenset(MANAGED + KEPT + MIRRORED)
+        simple = not self.root.endswith(("/", os.sep))
         for line in lines[1:]:
             if not line:
                 continue
@@ -444,8 +447,18 @@ class Cache(NoCache):
                 bad += 1
                 continue
             # a non-finite time ("nan", "-inf") would break the sort and every later save (int(nan))
-            if (size < 0 or not math.isfinite(last) or set(key.split("/")) & {"", ".", ".."}
-                    or self._key(self._path(key)) != key):
+            if size < 0 or not math.isfinite(last):
+                bad += 1
+                continue
+            if simple and "\\" not in key and ":" not in key:
+                # (such a key's path gives it back: only _key's own two rules are left, asked of the text; a path made
+                # and taken apart for each line was ~1 s of the start at 670k files)
+                k = f"/{key}/"
+                odd = ("//" in k or "/./" in k or "/../" in k or key.split("/", 1)[0] not in known
+                       or key.endswith((".tmp", ".tmp.npz")))
+            else:
+                odd = set(key.split("/")) & {"", ".", ".."} or self._key(self._path(key)) != key
+            if odd:
                 bad += 1
                 continue
             # sizes are checked by the walk; a time from a clock that ran ahead must not protect a file
