@@ -784,8 +784,9 @@ local function commitTeleport(msg)
   -- through the world under the one-sided terrain), moved down onto the floor once that collides (2026-10-17)
   st.floorZ = msg.floorZ
   st.floorUntil = msg.floorZ and (st.clock + FLOOR_WAIT_S) or nil
-  -- on a bridge: up onto its deck once that collides (deckCheck)
-  st.deckWait = st.deckWanted and { till = st.clock + FLOOR_WAIT_S, at = 0 } or nil
+  -- on a bridge over water: up onto its deck once that collides (deckCheck)
+  st.deckWait = st.deckWanted and not st.floorZ and { till = st.clock + FLOOR_WAIT_S, at = 0 } or nil
+  st.deckWanted, st.deckLifted = nil, nil
   st.placedCam = nil          -- (an earlier teleport's camera spot: not this one's, cameraStill)
   -- The player's old coordinates may now lie anywhere on the new terrain.
   -- Lift it above the new origin in this same frame (velocity zeroed as in spawn.lua:532-534)
@@ -1340,35 +1341,41 @@ function M.floorCheck()
   end
 end
 
--- A teleport onto a bridge: the server's height is the bare ground's (or the water's), so the car stood under the deck,
--- in the sea at the Lake Pontchartrain Causeway (2026-12-27). Once the road tiles there collide it goes up onto the
--- deck: the lowest road of the AI graph over the spot (navgraph.lowestRoadZ: a road under the bridge is taken first, and
--- the car stays on it), found by a ray from DECK_RAY_M over that road's own height, never from high above, and only when
--- it stands DECK_OVER_M over the block's ground. Given up after FLOOR_WAIT_S, or once the car has moved DECK_MOVED_M.
--- Not at a level start ("Where you left off" may have been under the bridge).
-M.DECK_RAY_M, M.DECK_OVER_M, M.DECK_MOVED_M, M.DECK_EVERY_S = 2, 1, 8, 0.25
+-- A teleport onto a bridge over water: the server's height is the bare ground's, so the car stood under the deck, in the
+-- sea at the Lake Pontchartrain Causeway (2026-12-27). Once the road tiles there collide it goes up onto the deck, only
+-- where our water (sea.surfaceZ) stands DECK_WATER_M over the block's ground at the spot: over land the car stays down
+-- (a car park or a path under a viaduct is not in the AI graph, so the graph alone cannot tell them from the bridge).
+-- The deck: the lowest road of the AI graph over the spot (navgraph.lowestRoadZ), met by a ray from DECK_RAY_M over that
+-- road's own height, never from high above, DECK_OVER_M over the ground. Given up after FLOOR_WAIT_S, once our own car
+-- has moved DECK_MOVED_M from where it was set down (sinking does not count), or for a tunnel's floor (floorZ).
+-- Only a player's teleport (teleportTo): not a level start, a test tool or the far cars' switch.
+M.DECK_RAY_M, M.DECK_OVER_M, M.DECK_WATER_M, M.DECK_MOVED_M, M.DECK_EVERY_S = 2, 1, 0.5, 2, 0.25
 function M.deckCheck()
   local dw = st.deckWait
   local x, y = st.placeX or 0, st.placeY or 0
-  local veh = getPlayerVehicle(0)
+  local veh = M._deckCtx.getVeh()       -- (BeamMP: our own car, or none)
   local p = veh and veh:getPosition()
-  if st.clock > dw.till or (p and (p.x - x) ^ 2 + (p.y - y) ^ 2 > M.DECK_MOVED_M ^ 2) then
+  if p and not dw.x then dw.x, dw.y = p.x, p.y end      -- (its reference point need not be the spot itself)
+  if st.floorZ or st.clock > dw.till or (not veh and getPlayerVehicle(0))
+      or (p and ((p.x - dw.x) ^ 2 + (p.y - dw.y) ^ 2 > M.DECK_MOVED_M ^ 2 or math.abs(p.x - x) + math.abs(p.y - y) > 15)) then
     st.deckWait = nil
     return
   end
-  if st.floorZ or st.clock < dw.at then return end        -- (a tunnel's floor first: floorCheck)
+  if st.clock < dw.at then return end
   dw.at = st.clock + M.DECK_EVERY_S
   local g, ray = navgraph.currentGraph(), rawget(_G, 'castRayStatic')
   if not ray or not g or g.anchor ~= st.anchorId or not roads.settledFor(st.anchorId, x, y) then return end
   if dw.graph ~= g then dw.graph, dw.z = g, navgraph.lowestRoadZ(g, x, y) end
   local ground = dw.z and M._deckCtx.groundAt(x, y)
-  if not ground then return end
+  local water = ground and sea.surfaceZ(st.anchorId, x, y)
+  if not water or water - ground < M.DECK_WATER_M then return end
   local d = ray(vec3(x, y, dw.z + M.DECK_RAY_M), vec3(0, 0, -1), 6)
   local z = d and dw.z + M.DECK_RAY_M - d
   if not z or math.abs(z - dw.z) >= FLOOR_HIT_M or z - ground < M.DECK_OVER_M then return end
   st.deckWait = nil
   if p and p.z > z - 0.5 then return end                  -- (on it already)
-  log('I', 'beamngEarth', string.format('teleport: up onto the bridge deck at %.1f (the ground under it %.1f)', z, ground))
+  log('I', 'beamngEarth', string.format('teleport: up onto the bridge deck at %.1f (the water under it %.1f)', z, water))
+  st.deckLifted = true          -- (a tunnel's floor sent later: not for this car)
   placePlayer(z + 1.0, true)
 end
 
@@ -1799,9 +1806,10 @@ local function onMessage(msg)
     -- (only while the car is still at that spot: sent after anchor_ready, its tube's chains solved first)
     local veh = getPlayerVehicle(0)
     local vp = veh and veh:getPosition()
-    if msg.anchorId == st.anchorId and tonumber(msg.floorZ) and (not vp
+    if msg.anchorId == st.anchorId and tonumber(msg.floorZ) and not st.deckLifted and (not vp
         or math.abs(vp.x - (st.placeX or 0)) + math.abs(vp.y - (st.placeY or 0)) < 15) then
       st.floorZ, st.floorUntil = tonumber(msg.floorZ), st.clock + FLOOR_WAIT_S
+      st.deckWait = nil
     end
   elseif t == 'space_clouds' then        -- the clouds seen from space (spaceclouds.lua / server spaceclouds.py)
     pcall(require('beamngEarth/spaceclouds').onMessage, msg, st.anchorId)
@@ -4154,7 +4162,7 @@ teleportTo = function(lat, lon, name, kind, heading)
     end
   end
   st.placeSnapped = place ~= nil and not (okA and adLat)
-  st.deckWanted = kind ~= 'start' and not (okA and adLat)     -- (up onto a bridge's deck: deckCheck)
+  st.deckWanted = kind == 'teleport' and not (okA and adLat)     -- (up onto a bridge's deck: deckCheck)
   st.teleportRetry = nil       -- (a new teleport replaces a failed one's retry)
   if requestAnchor(aLat, aLon, 'teleport', cx, cy, place) then
     -- (degrees clockwise from true north) for this request only: taken when its anchor commits (commitTeleport), so a

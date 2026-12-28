@@ -413,7 +413,7 @@ T.check(near(put.y, veh.pos.y - core.CAM_BEHIND_M) and near(put.z, 1610 + 1 + co
   string.format('a slope behind the car: the camera over it (%.1f)', put.z))
 
 -- 5b2. a car onto a bridge (the Lake Pontchartrain Causeway, 2026-12-27: the car stood in the sea under the deck): on
--- the ground first, up onto the deck once it collides; under a road's bridge it stays on that road
+-- the ground first, up onto the deck once it collides, only where water stands over the ground (Codex on 04cb1eed3)
 do
   local roadsMod, nav = require('beamngEarth/roads'), require('beamngEarth/navgraph')
   local settled, graphOf = roadsMod.settledFor, nav.currentGraph
@@ -425,7 +425,16 @@ do
   roadsMod.settledFor = function() return tilesIn end
   nav.currentGraph = function() return graph end
   groundAt = function(_, _, fromZ) return deckZ and fromZ >= deckZ and deckZ or ground end
-  -- roads: the heights of the roads over the spot; offM: they pass that far beside it
+  local sea = require('beamngEarth/sea')
+  local seaUpdate = sea.update
+  sea.update = function() end        -- (no WaterBlocks made in the stubbed engine)
+  -- the server's water: a tile at height z round (x, y); nil: none
+  local function water(z, x, y)
+    sea.onMessage({ type = 'sea', anchorId = st.anchorId, tiles = z and { { 's', x or 0, y or 0, z, 2048, 0, 0 } } or {},
+      rivers = {}, shores = {} })
+  end
+  -- roads: the heights of the roads over the spot; offM: they pass that far beside it. Over the sea (surface 0) once
+  -- the ground is under it
   local function go(roadZs, offM, teleport)
     lat, ground, deckZ, tilesIn, graph = lat + 0.1, -0.5, nil, false, nil
     ;(teleport or function() core.teleport(lat, -90.122465) end)()
@@ -435,6 +444,7 @@ do
     T.check(pumpUntil(function() return st.placeFrames == nil end, 10), 'placed (a bridge)')
     T.check(near(veh.pos.z, 0.5), string.format('on the height sent first (%.1f)', veh.pos.z))
     local x, y = (rq.px or 0) + (offM or 0), rq.py or 0
+    water(0, x, y)
     local g = { anchor = st.anchorId, nodes = {}, edges = {} }
     for i, z in ipairs(roadZs) do
       g.nodes['a' .. i], g.nodes['b' .. i] = { x, y - 40, z, 4 }, { x, y + 40, z, 4 }
@@ -451,12 +461,12 @@ do
   T.check(near(veh.pos.z, 2.6) and st.deckWait == nil, string.format('the deck in: up onto it (%.1f)', veh.pos.z))
 
   graph = go({ 1.6 }, 9)
-  deckZ, tilesIn = 1.6, true
+  ground, deckZ, tilesIn = -4.4, 1.6, true
   frames(20)
   T.check(near(veh.pos.z, 0.5), 'beside the bridge: not onto it')
 
-  graph = go({ 7, -0.5 })
-  deckZ, tilesIn = 7, true
+  graph = go({ 7, -4.4 })
+  ground, deckZ, tilesIn = -4.4, 7, true
   frames(20)
   T.check(near(veh.pos.z, 0.5), 'a road under the bridge: on that road')
 
@@ -466,15 +476,71 @@ do
   T.check(near(veh.pos.z, 0.5), "a roof 30 m up over a road on the ground: not onto it")
 
   g = go({ 1.6 })
-  veh.pos.x = veh.pos.x + 20
-  graph, deckZ, tilesIn = g, 1.6, true
+  frames(2)
+  veh.pos.x = veh.pos.x + 3
+  graph, ground, deckZ, tilesIn = g, -4.4, 1.6, true
   frames(20)
   T.check(near(veh.pos.z, 0.5) and st.deckWait == nil, 'driven off meanwhile: left alone')
 
   graph = go({ 1.6 }, 0, function() core._teleportTo(lat, -90.122465, nil, 'start') end)
-  deckZ, tilesIn = 1.6, true
+  ground, deckZ, tilesIn = -4.4, 1.6, true
   frames(20)
   T.check(near(veh.pos.z, 0.5), 'the level start: left where it was')
+
+  -- the far cars' switch (farcars.lua) and the test tools: not lifted
+  graph = go({ 1.6 }, 0, function() core.teleport(lat, -90.122465, nil, { record = false }) end)
+  ground, deckZ, tilesIn = -4.4, 1.6, true
+  frames(20)
+  T.check(near(veh.pos.z, 0.5), 'a far car switched to: left where it was')
+
+  -- the review's viaduct at 8 m over a car park, a street 9 m beside it (neither the car park nor paths are in the graph)
+  for _, w in ipairs({ 'none', 'below' }) do
+    g = go({ 8 })
+    g.nodes.s1, g.nodes.s2 = { st.placeX + 9, st.placeY - 40, -0.5, 4 }, { st.placeX + 9, st.placeY + 40, -0.5, 4 }
+    g.edges[2] = { 's1', 's2', 0, 1, 1, 13, 0.8, 4 }
+    water(w == 'below' and -1.5 or nil, st.placeX, st.placeY)
+    graph, deckZ, tilesIn = g, 8, true
+    frames(1300)
+    T.check(near(veh.pos.z, 0.5), 'a car park under a viaduct: stays down 65 s (water: ' .. w .. ')')
+  end
+
+  -- a river's own water, not a tile's
+  g = go({ 8 })
+  sea.onMessage({ type = 'sea', anchorId = st.anchorId, tiles = {}, shores = {}, rivers = { { 'r', 'river', 1,
+    { { st.placeX - 50, st.placeY, 0, 20, 3 }, { st.placeX + 50, st.placeY, 0, 20, 3 } } } } })
+  T.check(near(sea.surfaceZ(st.anchorId, st.placeX, st.placeY + 9), 0)
+    and sea.surfaceZ(st.anchorId, st.placeX, st.placeY + 11) == nil
+    and sea.surfaceZ(st.anchorId + 1, st.placeX, st.placeY) == nil, "a river's water: its width, its anchor only")
+  graph, ground, deckZ, tilesIn = g, -3, 8, true
+  frames(20)
+  T.check(near(veh.pos.z, 9), string.format('a bridge over a river: up onto it (%.1f)', veh.pos.z))
+
+  -- the review's tunnel under a bridge (over water), its floor known before the deck collides, and after the lift
+  g = go({ 8 })
+  serverSend({ type = 'tunnel_floor', anchorId = st.anchorId, floorZ = -20, x = 0, y = 0 })
+  frames(3)
+  T.check(st.floorZ == -20 and st.deckWait == nil, 'a tunnel under the bridge: its floor, no deck')
+  graph, ground, deckZ, tilesIn = g, -3, 8, true
+  frames(20)
+  T.check(near(veh.pos.z, 0.5), 'a tunnel under the bridge: not up onto the deck')
+  st.floorZ, st.floorUntil = nil, nil
+  g = go({ 8 })
+  graph, ground, deckZ, tilesIn = g, -3, 8, true
+  frames(20)
+  T.check(near(veh.pos.z, 9), 'up onto the deck')
+  serverSend({ type = 'tunnel_floor', anchorId = st.anchorId, floorZ = -20, x = 0, y = 0 })
+  frames(3)
+  T.check(st.floorZ == nil and near(veh.pos.z, 9), 'a tunnel floor after the lift: ignored')
+
+  -- BeamMP: the camera on another player's car: that car is left alone
+  g = go({ 1.6 })
+  MPVehicleGE = { isOwn = function() return false end }
+  graph, ground, deckZ, tilesIn = g, -4.4, 1.6, true
+  frames(20)
+  T.check(near(veh.pos.z, 0.5) and st.deckWait == nil, "another player's car: not lifted")
+  MPVehicleGE = nil
+  water(nil)
+  sea.update = seaUpdate
 
   roadsMod.settledFor, nav.currentGraph = settled, graphOf
   ct.getTerrainHeight = realQuery
