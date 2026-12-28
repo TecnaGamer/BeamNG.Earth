@@ -116,6 +116,7 @@ import perfstats  # noqa: E402
 import rails as railsmod  # noqa: E402
 import randomplace as randomplacemod  # noqa: E402
 import urgency as urgencymod  # noqa: E402
+import firstground as firstgroundmod  # noqa: E402
 import placepreview as placepreviewmod  # noqa: E402
 import placenames as placenamesmod  # noqa: E402
 import maplabels as maplabelsmod  # noqa: E402
@@ -2690,6 +2691,7 @@ class Server:
     global_far = True       # --global-far: far levels >= 3 as global tiles (geotiles phase 3b; the mod must place them)
     geo_tiles = True        # --geo-tiles: content in the global tiles' frames, kept by the mod across rebases (geotiles.py)
 
+    @firstgroundmod.held(firstgroundmod.NEAR, lambda self, gx, gy, flat=False, aid=None: aid)
     def build_veg_geo(self, gx, gy, flat=False, aid=None):
         """vegetation.geo_tile_items: geotile (gx, gy)'s trees, bushes and rocks in its own frame, written to the
         session folder: (vfs path, n, frame (lat, lon), pivot) or None. No anchor in it: the ground is the graded one
@@ -3506,6 +3508,7 @@ class Server:
             Server.wear_arg(self, (gx, gy), local_skin=local_skin)), ROAD_TILE_TIMEOUT_S, abandon=lambda: Server.is_abandoned(self, anchor.id))
         return bool(got and got.get("content") and got.get("skin"))
 
+    @firstgroundmod.held(firstgroundmod.NEAR, lambda self, aid, *a, **k: aid)
     def build_roads_geo(self, aid, gx, gy, content=True, skin=True, exact=None, local_skin=True, deck_follow=None):
         """blockworker.roads_geo in a road process: geotile (gx, gy)'s content (once: kept by the mod across
         rebases), anchor aid's skin and exact variants. Its gas station pads kept for the ground's painters. None
@@ -4735,6 +4738,19 @@ class Server:
                  "lanes %d)", anchor.id, n, len(keys), sent, cpus, len(lanes))
         return n
 
+    def first_ground_begin(self, anchor, cx, cy):
+        """A teleport's first block asked for: the near and far jobs yield to its graded block from now on
+        (firstground.py; BNE_FIRST_GROUND). With other players here only this anchor's own jobs do."""
+        if not firstgroundmod.ON:
+            return
+        try:
+            cells = blockworker.first_cells(anchor.lat, anchor.lon, cx, cy, self.layout.block * heightmap.SQUARE / 2)
+        except Exception as e:      # (the cells ahead are not narrowed then)
+            log.debug("first ground: cells: %s: %s", type(e).__name__, e)
+            cells = None
+        firstgroundmod.GATE.begin(anchor.id, solo=len(self.connections) <= 1, cells=cells)
+        log.info("anchor %s: first ground first (threads %d)", anchor.id, server_threads())
+
     def warm_roads(self, anchor, x, y, vx, vy, tree=None, first=None):
         """Queue the road plans of the cells the physics block will cover along the player's straight path
         (WARM_STEPS_S; the block's half width + the grading pad), then those within WARM_AROUND. tree: the car's
@@ -4777,6 +4793,8 @@ class Server:
         # the planned ones into its memory, WARM_SPLIT: its own warm thread planned every cell round the player beside a first visit's
         # graded block, under one interpreter lock: 21 cells' plans, ~30 CPU-s, in the process whose block and whose
         # road tiles waited for 4 of them, the prefetch lane's process beside it planning none; York PA, 2026-11-12)
+        # (first ground first: while the anchor's graded first block is awaited, that block's own cells only)
+        keys = firstgroundmod.GATE.warm_keys(anchor.id, keys)
         bp = self.block_pools
         split = WARM_SPLIT and len(bp) > LANE_PREFETCH and bp[LANE_PREFETCH][0] is not bp[LANE_REQUEST][0]
         for lane, (_, q) in {id(q_): (n_, (p_, q_)) for n_, (p_, q_) in enumerate(self.block_pools)}.values():
@@ -7558,6 +7576,8 @@ class Server:
                 return got
         return imagerymod.render_far(self.imagery.render, frame, *sq, px, pending=pending, gutter=True)
 
+    @firstgroundmod.held(firstgroundmod.FAR, lambda self, anchor, tile, prev=None: (
+        None if isinstance(tile, farfield.GTile) else getattr(anchor, "id", None)))
     def make_tile(self, anchor, tile, prev=None):
         urgencymod.wait_turn()          # (a block the game waits for first: urgency.py)
         with self.far_gate:
@@ -12302,6 +12322,8 @@ class Connection:
         # a teleport's first block without its road plans, the graded one sent when built (make_provisional)
         provisional = teleport and PROVISIONAL_FIRST and self.s.grading
         if provisional:     # (the graded one's cells planned meanwhile, a process each: Server.plan_first)
+            if firstgroundmod.ON:
+                self.s.first_ground_begin(anchor, cx, cy)
             try:
                 self.s.plan_first(anchor, cx, cy)
             except Exception as e:
@@ -12323,6 +12345,9 @@ class Connection:
                     self.s.hm_pool, self.s.make_provisional, anchor, cx, cy, self._progress(), place or (0.0, 0.0)))
             else:
                 info = await self.s.terrain(anchor, cx, cy, self._progress())
+        except BaseException:           # (no graded block will follow: nothing waits for it, firstground.py)
+            firstgroundmod.GATE.drop(anchor.id)
+            raise
         finally:
             pacer.foreground_end()
         progress["stage"] = "finalizing"
@@ -12396,6 +12421,7 @@ class Connection:
         self.refining.add(key)              # (the loading line's ground: send_progress)
         try:
             info = await self.s.terrain(anchor, cx, cy)
+            firstgroundmod.GATE.ground(anchor.id)       # (out: the near jobs first now, then the far tiles)
         except poolsmod.Abandoned:
             log.info("graded first block %s dropped: a teleport left it", key)
             return
@@ -12405,6 +12431,7 @@ class Connection:
         finally:
             self.refining.discard(key)
             if info is None:
+                firstgroundmod.GATE.drop(anchor.id)     # (failed or left: nothing waits for it)
                 self.retire_provisional(key, provisional)
         self.s.hm_sent.append(key)
         log.info("anchor %d: graded first block in %.2f s after the request", anchor.id, time.perf_counter() - t0)
