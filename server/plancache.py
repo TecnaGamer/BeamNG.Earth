@@ -168,7 +168,9 @@ def plans_format():
     import roadshape
     profile = ".s4v3" if roadshape.SURFACE_PROFILE else ""
     # (BNE_ROADSYS=heights, the road rewrite's M2: the plans' second stage from its terrain targets, the decks from its
-    # profiles: keyed by the switch too, its own suffix as the other plan-changing modes have)
+    # profiles: keyed by the switch too, its own suffix as the other plan-changing modes have;
+    # so PR #2137, no road dug under the sea, 2026-12-28, moves BNE_ROADSYS 27 -> 28 and not PLANS_FORMAT: with the switch
+    # off nothing reads roadsys' profiles, with it on this suffix and every pack's switches are other ones)
     import roadsys
     rs = f".rsh{revisit.SWITCH_VERSIONS['BNE_ROADSYS']}" if roadsys.HEIGHTS else ""
     if roadsys.SURFACE:         # (the mapped ranges, roads.MAPPED_RANGES: other plans than heights' and structures')
