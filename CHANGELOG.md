@@ -27,6 +27,10 @@ What changed in each release of BeamNG.Earth, newest first.
 - GPS turn-by-turn navigation: with a route set, the next turn should now be shown while you drive, with its arrow, distance, road and exit number, the lanes to take, the turn right after it, the distance, time and arrival time left, and the road's speed limit (red when you are over it). It is an app of its own in the .Earth HUD layout; other layouts get a small card. Turns are announced by your system's voice in your language, or by a chime (Settings > Interface: Turn-by-turn display, Speed limit sign, Turn announcements). Not yet checked in a game.
 - 2D and 3D map: the GPS box should now show the next turn, your arrival time and a list of all directions (click one to see it on the map), switch the voice on and off, and warn of a ferry on the route. Not yet checked in a game.
 - Autodrive's cruise speed: while Autodrive is on, buttons on both maps should make the car drive faster or slower than each road's limit, in steps of 5 mph (10 km/h with metric units); it should still brake for bends, traffic and stops (thanks cody196, #1453). Not yet checked in a game by us.
+- 3D map: a new Layers button should let you choose what it shows: street names, shops and other places, gas stations, EV chargers, aircraft and other players. Gas stations and EV chargers should now show there as on the 2D map, and in a BeamMP session the other players too, with a Players list to fly to one or set a route to them. Not yet checked in a game by us.
+- 3D map: "Avoid highways" should now be on its GPS box too, with the same warning as on the 2D map when no route without highways exists. Not yet checked in a game by us.
+- Both maps: Layers should now show the date of the map data the world is built from. The map's pictures and GPS routes can be newer than that, so a recent map edit can show there before it is in the world (GitHub #1689, #1690). Not yet checked in a game by us.
+- A new HUD app, City, should show the city and region you are in, over the minimap's coordinates (GitHub #2235). If you have changed your HUD layout, add it from the apps menu, under BeamNG.Earth. Not yet checked in a game by us.
 
 ### Changed
 - The world server's worker processes should use less memory after visiting new places: up to about 60 MB less for each one that reads remote map files (on PCs where the server is not already in its low-memory mode), as they now share one copy of those files (thanks josh-abrams, #1221).
@@ -124,6 +128,10 @@ What changed in each release of BeamNG.Earth, newest first.
 - 3D map: the messages for saving a view, for why a teleport is not possible yet and for a GPS change that came too late should now be in your language. Not yet checked in a game.
 - 3D map: country, state and district names in capitals should no longer keep small accented letters ("CURAÇAO", not "CURAçAO"); Greek and Cyrillic district names should be in capitals too. Not yet checked in a game.
 - 3D map: street, place, district and town names should no longer stay at sea level (hidden inside mountains or off their place) when the ground under them loads late. Not yet checked in a game.
+- 3D map: street names should now run along their road instead of standing in steps of upright letters (GitHub #1464). Not yet checked in a game by us.
+- Pressing the map key before the map has loaded should now say so and open the map by itself when it is ready, instead of only hiding the HUD; if the map could not be loaded, that is said too (GitHub #377, #1698). Not yet checked in a game by us.
+- GPS: on very long routes (across a continent) a car on the right road should not be taken for one that missed its turn; the route's line is drawn coarser there. Not yet checked in a game by us.
+- 3D map: looking at a place far away (more than about 600 miles) should no longer make the GPS take that place for your car: "Show" on a far destination counted as arriving and cleared the route, and the distance left jumped. Not yet checked in a game by us.
 - Credits that were missing for fixes of earlier releases: teddante also found and fixed the uncovered far terrain during swaps (GitHub #1560), and Madlykeanu the ground textures left behind by ended sessions (GitHub #1394); the releases have versions of their own of both.
 
 ## 1.11.6 beta (2026-12-21)

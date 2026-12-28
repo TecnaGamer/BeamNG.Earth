@@ -639,6 +639,25 @@ do
   on(1626); on(1662); on(1698)
   T.check(requests == 1, 'planned again 4 s after it left the route, bridge or not')
 
+  -- a very long route's line, drawn up to 32 m off its road (the server's slack): the car on the road 60 m beside the
+  -- line is on the route, 100 m beside it is not
+  for _, c in ipairs({ { 32, 60, 0 }, { 32, 100, 1 }, { nil, 60, 1 } }) do
+    G.clear()
+    clock = clock + 1000
+    player = { x = 0, y = 0, lat = 0, lon = 0, vx = 0, vy = 0 }
+    G.setDestination(0, 30, 'Far')
+    G.update(anchor, player)
+    answer = { points = { { 0, 0 }, { 0, 30 } }, dist = 30000, dur = 1000, slack = c[1] }
+    G.update(anchor, player)
+    requests = 0
+    for x = 0, 400, 20 do
+      clock = clock + 1
+      player.x, player.lon, player.y, player.lat, player.vx = x, x / 1000, c[2], c[2] / 1000, 20
+      G.update(anchor, player)
+    end
+    T.check((requests > 0) == (c[3] > 0), string.format('slack %s, %d m beside the line: %d plans', tostring(c[1]), c[2], requests))
+  end
+
   -- round three sides of a block, the car straight along the fourth: back on the route at once, no plan
   local block = { { 0, 0 }, { 0, 1 }, { 0.1, 1 }, { 0.1, 1.11 }, { 0, 1.11 }, { 0, 3 } }
   G.clear()

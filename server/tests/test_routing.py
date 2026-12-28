@@ -145,6 +145,15 @@ class RoutingTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             routing.parse({"code": "NoRoute", "routes": []})
 
+    def test_a_coarser_line_says_how_far_off_its_road_it_may_be(self):
+        # a zigzag of 10 m: more than MAX_POINTS vertices at the usual 4 m, none of them at 16 m
+        zig = [[i * 0.0002, (i % 2) * 0.00009] for i in range(routing.MAX_POINTS + 2)]
+        answer = lambda c: {"code": "Ok", "routes": [{"distance": 1.0, "duration": 1.0, "geometry": {"coordinates": c}}]}
+        r = routing.parse(answer(zig))
+        self.assertLessEqual(len(r["points"]), routing.MAX_POINTS)
+        self.assertGreater(r["slack"], routing.SIMPLIFY_M)
+        self.assertNotIn("slack", routing.parse(answer(zig[:100])), "an ordinary route: the answer as it was")
+
     def test_resample_even_steps(self):
         line = [(39.0, -76.0), (39.0, -75.9)]              # ~8.6 km east, one straight segment
         r = routing.resample(line, max_points=20)

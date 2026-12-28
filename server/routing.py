@@ -210,13 +210,15 @@ def parse(data):
     r = data["routes"][0]
     coords = r["geometry"]["coordinates"]
     pts = [(float(c[1]), float(c[0])) for c in coords]
-    pts = simplify(pts)
+    fine = pts = simplify(pts)
     tol = SIMPLIFY_M
     while len(pts) > MAX_POINTS:            # very long routes: coarser
         tol *= 2
-        pts = simplify(pts, tol)
+        pts = simplify(fine, tol)
     out = {"points": [[round(a, 6), round(b, 6)] for a, b in pts], "dist": float(r.get("distance") or 0),
            "dur": float(r.get("duration") or 0)}
+    if tol > SIMPLIFY_M:            # (the line may be this far off the road: gps.lua takes no car on the road for a stray)
+        out["slack"] = tol
     legs = r.get("legs") or []
     steps = _steps(legs)
     if steps is not None:

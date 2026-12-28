@@ -1284,4 +1284,104 @@ do
   T.check(settings.get(key) == 0 and gps.status().speedOffsetMph == 0, 'reset all settings also resets the live offset')
   gps.clear()
 end
+-- The map key before the map is there (GitHub #377, #1698): said, and the map opens by itself; never a screen the game
+-- does not know yet
+do
+  local saved = { ui_router = rawget(_G, 'ui_router'), ui_message = rawget(_G, 'ui_message'), clock = os.clock,
+    beamngEarth_map3d = rawget(_G, 'beamngEarth_map3d') }
+  local now, went, said = 1000, {}, {}
+  os.clock = function() return now end
+  ui_router = { navigate = function(s) went[#went + 1] = s end }
+  ui_message = function(t) said[#said + 1] = t end
+  local car, flown = false, 0
+  beamngEarth_map3d = { isActive = function() return false end, canEnter = function() return car end,
+    enter = function() flown = flown + 1 end }
+  local welcome = settings.welcomeSuppressed
+  settings.welcomeSuppressed = true          -- (its own screen a moment after a level start)
+  settings.mapOpened(false)
+  settings.set('mapStyle', '2d')
+  settings.setPageExists(true)
+  settings.setMapReady('pending')
+  settings.toggleMap()
+  T.check(#went == 0 and #said == 1 and settings._mapWaiting(), 'not ready: said, no screen opened')
+  now = now + 10; settings.onUpdate()
+  T.check(#went == 0, 'still being registered after 10 s: still waiting')
+  settings.setMapReady(true); settings.onUpdate()
+  T.check(#went == 1 and went[1] == settings.MAP_ROUTE and not settings._mapWaiting(), 'ready: the map opens by itself')
+  settings.onUpdate()
+  T.check(#went == 1, 'once')
+  settings.toggleMap()
+  T.check(#went == 2 and #said == 1, 'ready: the key opens it at once')
+  -- never there: given up after a minute, and said
+  settings.setMapReady('pending'); settings.toggleMap()
+  now = now + settings.MAP_WAIT_S + 1; settings.onUpdate()
+  T.check(#went == 2 and not settings._mapWaiting() and #said == 3, 'given up and said')
+  settings.setMapReady(true); settings.onUpdate()
+  T.check(#went == 2, 'not opened long after the key')
+  -- it could not be registered
+  settings.setMapReady(false); settings.toggleMap()
+  T.check(#went == 2 and #said == 4 and not settings._mapWaiting(), 'failed: said, no empty screen')
+  settings.setMapReady('pending'); settings.toggleMap(); settings.setMapReady(false); settings.onUpdate()
+  T.check(#went == 2 and not settings._mapWaiting() and #said == 6, 'failed while waited for: said')
+  -- the 3D map starts at the car
+  settings.setMapReady(true); settings.set('mapStyle', '3d')
+  settings.toggleMap()
+  T.check(flown == 0 and #went == 3 and went[3] == settings.MAP_ROUTE, 'no car yet: the 2D map')
+  local r = settings.uiOpen3d()
+  T.check(r.ok == false and r.error ~= nil and #went == 3, "the 2D map's 3D button without a car: said, the 2D map stays")
+  car = true
+  settings.toggleMap()
+  T.check(flown == 1 and #went == 3, 'with one: the 3D map')
+  T.check(settings.uiOpen3d().ok and flown == 2, 'the button too')
+  -- the 3D map's own key waits too, and opens the 3D map whatever the map key's style
+  settings.set('mapStyle', '2d')
+  local toggled, n0 = 0, #went
+  beamngEarth_map3d.toggle = function() toggled = toggled + 1 end
+  settings.setMapReady(false); settings.toggleMap3d()
+  T.check(toggled == 0 and not settings._mapWaiting(), 'the 3D key, failed: said, nothing opened')
+  settings.setMapReady('pending'); settings.toggleMap3d()
+  T.check(toggled == 0 and settings._mapWaiting(), 'the 3D key, not ready: waits')
+  settings.setMapReady(true); settings.onUpdate()
+  T.check(toggled == 1 and #went == n0, 'then the 3D map')
+  car = false; settings.toggleMap3d()
+  T.check(toggled == 1, 'the 3D key without a car: said')
+  -- the level left meanwhile: nothing opens over the main menu
+  settings.setMapReady('pending'); settings.toggleMap(); settings.onClientEndMission()
+  settings.setMapReady(true); settings.onUpdate()
+  T.check(#went == n0, 'the level left: the key is forgotten')
+  -- the welcome page is registered with the map: held back until then, and the map does not take its place
+  local nav, level = #went, rawget(_G, 'getCurrentLevelIdentifier')
+  getCurrentLevelIdentifier = function() return settings.LEVEL_ID end
+  settings.welcomeSuppressed = false
+  settings.set('welcomeSeen', 0)
+  settings.setMapReady('pending')
+  settings.onClientPostStartMission(); settings.toggleMap()
+  now = now + settings.WELCOME_DELAY_S + 1; settings.onUpdate()
+  T.check(#went == nav, 'the welcome page: not before its screen is there')
+  settings.setMapReady(false); settings.onUpdate()
+  T.check(#went == nav, 'nor after a load that ran out of time')
+  settings.setMapReady('pending'); settings.toggleMap()
+  settings.setMapReady(true); settings.onUpdate(); settings.onUpdate()
+  T.check(#went == nav + 1 and went[#went] == settings.WELCOME_ROUTE and not settings._mapWaiting(),
+    'then the welcome page, and not the map over it')
+  -- nor over the 3D map, which would come back over it: once that is closed
+  local open3 = true
+  beamngEarth_map3d.isActive = function() return open3 end
+  settings.onClientPostStartMission()
+  now = now + settings.WELCOME_DELAY_S + 1; settings.onUpdate()
+  T.check(#went == nav + 1, 'the welcome page: not over the open 3D map')
+  open3 = false; settings.onUpdate()
+  T.check(#went == nav + 2 and went[#went] == settings.WELCOME_ROUTE, 'after it')
+  settings.set('welcomeSeen', settings.WELCOME_VERSION)
+  settings.welcomeSuppressed = true
+  getCurrentLevelIdentifier = level
+  -- the map's date
+  local core = rawget(_G, 'beamngEarth_core')
+  beamngEarth_core = { mapDataDate = function() return '2026-12-16' end }
+  T.check(settings.uiMapState().mapDate == '2026-12-16', "the world's map data date for the maps")
+  beamngEarth_core = core
+  settings.welcomeSuppressed = welcome
+  os.clock = saved.clock; saved.clock = nil
+  ui_router, ui_message, beamngEarth_map3d = saved.ui_router, saved.ui_message, saved.beamngEarth_map3d
+end
 T.done('test_settings')

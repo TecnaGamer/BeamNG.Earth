@@ -5,6 +5,8 @@
   "beamngEarth.hud.banner.description": "ワールドサーバーの異常と対処方法を表示します。正常時は表示されません。",
   "beamngEarth.hud.credits.name": "BeamNG.Earth：データの出典",
   "beamngEarth.hud.credits.description": "周辺の地図データの出典を表示します。ライセンスにより出典の明示が必要です。",
+  "beamngEarth.hud.place.description": "現在いる都市と地域を、ミニマップの座標の上に表示します。",
+  "beamngEarth.hud.place.name": "BeamNG.Earth：都市",
   "beamngEarth.hud.navigation.name": "BeamNG.Earth：ルート案内",
   "beamngEarth.hud.navigation.description": "GPS ルートで次に曲がる場所とその先の道路、車線、残りの距離と時間、制限速度を表示します。",
   "beamngEarth.hud.status.name": "BeamNG.Earth：ステータスバー",

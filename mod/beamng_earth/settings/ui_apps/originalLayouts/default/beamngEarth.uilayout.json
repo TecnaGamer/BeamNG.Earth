@@ -28,7 +28,7 @@
     {
       "appName": "damageApp",
       "placement": {
-        "bottom": "444px",
+        "bottom": "474px",
         "height": "280px",
         "left": "5px",
         "position": "absolute",
@@ -109,6 +109,17 @@
         "right": "0px",
         "top": "30px",
         "width": "260px"
+      }
+    },
+    {
+      "appName": "beamngEarthPlace",
+      "appVersion": 1,
+      "placement": {
+        "bottom": "440px",
+        "height": "30px",
+        "left": "5px",
+        "position": "absolute",
+        "width": "300px"
       }
     },
     {

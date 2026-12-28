@@ -5,6 +5,8 @@
   "beamngEarth.hud.banner.description": "월드 서버에 문제가 발생하면 원인과 해결 방법을 표시합니다. 정상일 때는 숨겨집니다.",
   "beamngEarth.hud.credits.name": "BeamNG.Earth: 데이터 출처",
   "beamngEarth.hud.credits.description": "주변 지도 데이터의 출처를 표시합니다. 라이선스에 따라 출처를 표시해야 합니다.",
+  "beamngEarth.hud.place.description": "현재 있는 도시와 지역을 미니맵 좌표 위에 표시합니다.",
+  "beamngEarth.hud.place.name": "BeamNG.Earth: 도시",
   "beamngEarth.hud.navigation.name": "BeamNG.Earth: 내비게이션",
   "beamngEarth.hud.navigation.description": "GPS 경로의 다음 회전 지점과 도로, 차로, 남은 거리와 시간, 제한 속도를 표시합니다.",
   "beamngEarth.hud.status.name": "BeamNG.Earth: 상태 표시줄",

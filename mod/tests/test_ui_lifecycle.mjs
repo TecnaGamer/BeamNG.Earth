@@ -70,6 +70,9 @@ function world({ replies = {}, files = {} } = {}) {
   return { calls, imports, servers, paste, localization }
 }
 
+// what the map key was told, in order
+const mapSaid = w => w.calls.filter(c => c.includes("setMapReady")).map(c => c.match(/setMapReady\((.*?)\) end/)[1])
+
 async function timed(promise) {
   const t0 = Date.now()
   let error = null
@@ -85,11 +88,14 @@ if (run(1)) {
   assert.equal(load.error, null)
   assert.ok(w.calls.includes("ui_pause_actions.registerModTab"), "pause tab registered")
   assert.ok(w.calls.includes("ui_router_routeManager.registerModRoutes"), "map routes registered")
+  assert.deepEqual(mapSaid(w), ["'pending'", "true"], "the map key told to wait, then that the map is there")
+  assert.ok(w.calls.findIndex(c => c.includes("setMapReady(true)")) > w.calls.indexOf("ui_router_routeManager.registerModRoutes"))
   assert.equal(w.servers.started, 1)
   assert.equal(w.paste.installed, 1)
   const before = w.imports.length
   const unload = await timed(ui.onUnload())
   assert.equal(unload.error, null)
+  assert.equal(mapSaid(w).at(-1), "'pending'", "unloaded: the map key waits again")
   assert.ok(w.calls.includes("ui_pause_actions.unregisterModTab"), "pause tab removed")
   assert.ok(w.calls.includes("ui_router_routeManager.unregisterModRoutes"), "map routes removed")
   assert.equal(w.servers.stopped, 1, "servers tab stopped")
@@ -169,11 +175,24 @@ if (run(4)) {
 
 // 5. a Lua reply that never comes with nothing else queued: the timeout still ends it (the backstop)
 if (run(5)) {
-  world({ replies: { "ui_pause_actions.registerModTab": never } })
+  const w = world({ replies: { "ui_pause_actions.registerModTab": never } })
   const ui = await evaluatedCopy()
   const load = await timed(ui.onLoad())
+  assert.deepEqual(mapSaid(w), ["'pending'", "false"], "the map key says that it failed, not that it is still loading")
   assert.ok(load.ms >= TIMEOUT_MS - 50 && load.ms < TIMEOUT_MS + 500, `timeout backstop: ${load.ms} ms`)
   assert.ok(load.error && /timed out/.test(load.error.message), "the timeout is reported")
+}
+
+// 5b. the map's screens are there and the next copy's load runs out of time: they still are, and the map key opens them
+if (run(5)) {
+  const stuck = {}
+  const w = world({ replies: stuck })
+  const a = await evaluatedCopy()
+  await a.onLoad()
+  stuck["ui_pause_actions.registerModTab"] = never
+  const b = await evaluatedCopy()
+  await timed(b.onLoad())
+  assert.equal(mapSaid(w).at(-1), "true", "screens an earlier load registered are not said to have failed")
 }
 
 // 6. our files unmounted part way through the load (Codex review): what the load had registered so far (pause tab and
@@ -182,6 +201,7 @@ const rolledBack = (w, what) => {
   assert.ok(w.calls.includes("ui_pause_actions.unregisterModTab"), `${what}: pause tab removed`)
   assert.ok(w.calls.includes("ui_router_routeManager.unregisterModRoutes"), `${what}: routes removed`)
   assert.ok(w.calls.some(c => c.includes("setPageExists(false)")), `${what}: page-exists flag cleared`)
+  assert.equal(mapSaid(w).at(-1), "'pending'", `${what}: the map key waits`)
   assert.ok(globalThis.window.bngRoutes.removed >= 1, `${what}: UI routes removed`)
 }
 if (run(6)) {

@@ -10,7 +10,7 @@
 -- Pure apart from guihooks (runs under plain luajit with a stub).
 local M = {}
 
-M.NAMES = { status = true, credits = true, banner = true, nav = true }
+M.NAMES = { status = true, credits = true, banner = true, nav = true, place = true }
 M.SEND_S = 0.25           -- s between updates to the apps (the status bar's fps changes every frame)
 M.STALE_S = 5.0           -- an unchanged payload is sent again this often (an app opened since)
 
@@ -33,7 +33,7 @@ end
 function M.mounted(name) return mounted[name] == true end
 function M.any() return nMounted > 0 end
 
--- Pure: the payload for the apps. t: { status, loading, credits, banner = { text, level, visible }, hidden, nav }
+-- Pure: the payload for the apps. t: { status, loading, credits, banner = { text, level, visible }, hidden, nav, place }
 -- (nav: navhud.lua's view, what the navigation app shows; its key says when it changed)
 function M.payload(t)
   local b = t.banner or {}
@@ -44,12 +44,14 @@ function M.payload(t)
     banner = (b.visible and b.text ~= '' and b.text) or '',
     bannerLevel = b.level or 'info',
     hidden = t.hidden and true or false,
+    place = t.place or '',              -- the city and region over the minimap (placeLabel)
     nav = t.nav or false,
   }
 end
 
 local function key(p)
   return p.status .. '\1' .. p.loading .. '\1' .. p.credits .. '\1' .. p.banner .. '\1' .. p.bannerLevel .. '\1' .. tostring(p.hidden)
+    .. '\1' .. p.place
     .. '\1' .. (p.nav and p.nav.key or '')
 end
 
@@ -88,6 +90,17 @@ function M.minimapName(l)
   if l.place ~= nil and l.place ~= '' then return l.place end
   if l.street ~= nil and l.street ~= '' then return l.street end
   return nil
+end
+
+-- Pure: the city and region over the minimap's coordinates (the place app; GitHub #2235), a part said once: "Baltimore,
+-- Maryland"; outside a town the region and country; '' without any.
+function M.placeLabel(l)
+  local out = {}
+  for _, k in ipairs({ 'place', 'region', 'country' }) do
+    local v = l and l[k]
+    if v ~= nil and v ~= '' and v ~= out[#out] and #out < 2 then out[#out + 1] = v end
+  end
+  return table.concat(out, ', ')
 end
 
 local zoneOrig, zoneWrap = nil, nil

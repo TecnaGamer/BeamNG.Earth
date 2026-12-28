@@ -1026,5 +1026,17 @@ do
   f.gps.setAutodrive(false)
   T.check(math.abs(f.vehicleGraph.j.s.speedLimit / mph - 75) < 1e-8, 'disabling through GE restores vehicle limits')
 end
+-- The 3D map far away with the physics running on (BeamMP takes no pause): the car stands until the map is back.
+do
+  local f = fixture()
+  T.check(#f.drives > 0 and f.modes[#f.modes] ~= 'stop', 'driving')
+  local drives = #f.drives
+  beamngEarth_core.carPlace = function() return { lat = 0, lon = 0 } end
+  for _ = 1, 5 do f:step() end
+  T.check(f.modes[#f.modes] == 'stop' and #f.drives == drives, 'the map far away: held, no new path')
+  beamngEarth_core.carPlace = nil
+  for _ = 1, 3 do f:step() end
+  T.check(#f.drives > drives and f.gps.status().autodrive, 'back at the car: it drives on')
+end
 os.clock, package.loaded['beamngEarth/navgraph'] = savedClock, savedNav
 T.done('test_gps_autodrive')

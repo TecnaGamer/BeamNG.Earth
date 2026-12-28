@@ -1550,7 +1550,7 @@ local function step(anchor, player)
       if r.points and #r.points >= 2 and (tonumber(r.dist) or 0) >= 1 then
         routeVersion = routeVersion + 1
         route = { points = r.points, dist = r.dist, dur = r.dur, version = routeVersion, elev = r.elev, legs = r.legs,
-        avoided = r.avoided, steps = r.steps }
+        avoided = r.avoided, steps = r.steps, slack = tonumber(r.slack) or 0 }
         route.along = guidance.along(route.points, route.dist)
         route.guide = guidance.prepare(route.points, route.along, route.steps)
         if rerouting then reroutes = reroutes + 1 end
@@ -1612,9 +1612,16 @@ local function step(anchor, player)
     M.clear()
   end
   if not route and not ahead and dist < M.ARRIVE_M then arrive() return end
+  -- (the 3D map far away, core.carPlace: the loaded roads are the view's, no arrows from them)
+  local c = core()
+  local away = c and c.carPlace and c.carPlace() ~= nil
   local m = rawget(_G, 'map') and map.getMap and map.getMap()
   local nodes = m and m.nodes
-  if physicsRunning then autoKeep(nodes, now) end
+  if physicsRunning and not away then autoKeep(nodes, now) end
+  if away and auto and physicsRunning and not autoBlocked then     -- (BeamMP takes no pause: the car stands meanwhile)
+    local veh = playerVeh()
+    if veh then holdAutodrive(veh) end
+  end
 
   if route then
     local e = toEnu(anchor)
@@ -1633,9 +1640,12 @@ local function step(anchor, player)
     local along = route.along
     local hereAlong = along[i] + t * (along[i + 1] - along[i])
     info.remaining = along[n] - hereAlong + off
+    -- (a very long route's line is drawn coarser, this far from its road at most: a car on the road is on the route)
+    local lineOff = off
+    off = math.max(0, off - route.slack)
     info.off = off
     info.along, info.clock = hereAlong, now
-    if not ahead and M.arrived(dist, remaining, off) then arrive() return end
+    if not ahead and M.arrived(dist, remaining, lineOff) then arrive() return end
     local speed = math.sqrt(vx * vx + vy * vy)
     local back
     back, leastRemaining = M.backtracking(leastRemaining, info.remaining, speed)
@@ -1678,6 +1688,7 @@ local function step(anchor, player)
     -- (each step's own time: a share of the whole trip's took a drive's last 10 km through a city at its motorway pace)
     info.eta = route.guide and guidance.timeLeft(route.guide, hereAlong)
       or (route.dist and route.dist > 0 and route.dur and route.dur * (along[n] - hereAlong) / along[n]) or nil
+    if away then return end
     local tg
     if auto then
       local differentRoadLoaded
@@ -1730,6 +1741,7 @@ local function step(anchor, player)
       return
     end
   end
+  if away then return end
   -- no planned route (yet, or offline), or none of it on the local graph: toward the destination
   local id, pos, nd = M.pickNode(nodes, tx, ty)
   if not id then return end

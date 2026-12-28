@@ -931,6 +931,9 @@ function M._enterViewFrame(xf)
     local veh = getPlayerVehicle(0)
     local p = veh and veh:getPosition() or vec3(0, 0, 0)
     vf = { carLat = st.anchor.lat, carLon = st.anchor.lon, block = st.block, carAt = { p.x, p.y, p.z } }
+    local lat, lon = st.anchor:worldToGeodetic(p.x, p.y, p.z)      -- (st.anchor is still the car's)
+    vf.anchor = st.anchor
+    vf.car = { lat = lat, lon = lon, speed = 0, x = p.x, y = p.y, z = p.z, vx = 0, vy = 0, vz = 0 }
     st.viewFrame = vf
     M._setViewHidden(vf, true)
     if M._rim then M._rimCall('setShown', false) end
@@ -951,6 +954,8 @@ end
 
 -- (map3d.lua) is the world in a view frame; ask to go back to the car's frame (true when asked or nothing to do)
 function M.inViewFrame() return st.viewFrame ~= nil end
+-- Where the car is while the world is in a view frame (st.player is the 3D map's target then), nil otherwise.
+function M.carPlace() return st.viewFrame and st.viewFrame.car or nil end
 function M.returnToCar()
   local vf = st.viewFrame
   if not vf then return true end
@@ -2149,7 +2154,8 @@ local function onMessage(msg)
   elseif t == 'route_result' then
     -- (legs and steps too: gps.lua reads them for the API's gpsRoute().legs / .steps; GitHub #1259)
     if msg.id then routeResults[msg.id] = { points = msg.points or {}, dist = msg.dist, dur = msg.dur, error = msg.error,
-      elev = msg.elev, legs = msg.legs, steps = msg.steps, avoided = msg.avoided, retryAt = msg.retryAt } end
+      elev = msg.elev, legs = msg.legs, steps = msg.steps, avoided = msg.avoided, retryAt = msg.retryAt,
+      slack = msg.slack } end
   elseif t == 'route_download' then
     -- the planned route's corridor prefetch (server routeahead.py): total/done tile+cell count, shown on the map
     gps.onRouteDownload(msg)
@@ -3012,6 +3018,7 @@ local function hudTexts()
   hudInput.credits = st.active and credits.enabled and credits.text(creditsFallback) or ''
   hudInput.banner = (st.inOurLevel or st.active) and banner.enabled and banner.current() or nil
   hudInput.hidden = credits.hiddenByUi()
+  hudInput.place = shown and hudapps.placeLabel(statusbar.location()) or ''
   hudInput.nav = M._navhud.current()
   return hudInput
 end
@@ -3651,7 +3658,8 @@ local function onUpdate(dtReal, dtSim)
       local ms = m3.state()
       if ms.lat then who = { lat = ms.lat, lon = ms.lon } end
     end
-    local q = statusbar.request(st.clock, who, not stg2 or not stg2.get or stg2.get('placeNamesOnline') ~= false)
+    local q = statusbar.request(st.clock, who, not stg2 or not stg2.get or stg2.get('placeNamesOnline') ~= false,
+      hudapps.mounted('place') or m3 and m3.isActive and m3.isActive() or false)     -- (the 3D map says it too)
     if q then net.send({ type = 'where', id = q.id, lat = q.lat, lon = q.lon, online = q.online }) end
   end
   local cf = st.commitFrames
@@ -3771,7 +3779,9 @@ local function onUpdate(dtReal, dtSim)
   -- Rebase commits can change the anchor after the previous frame's player sample. Route only with
   -- this frame's position, once the vehicle move has become visible in the matching world frame.
   if st.inOurLevel and not st.lagProbe then
-    gps.update(st.anchor, st.player)
+    -- (the 3D map far away: the car, in its own frame; the view passing the destination is no arrival)
+    local vf = st.viewFrame
+    gps.update(vf and vf.anchor or st.anchor, vf and vf.car or st.player)
     if st.player then require('beamngEarth/roads_driven').update(dtReal, st.player, st.paused) end
   end
   if st.active then
@@ -4674,6 +4684,13 @@ M._srvrestart = require('beamngEarth/srvrestart')
 M._restart = M._srvrestart.new()
 M._relpin = require('beamngEarth/releasepin')
 M._relpinState = M._relpin.new()
+-- The day of the map data this level's world is built from ('2026-12-16'), or nil (not known): the map's own pictures and
+-- the GPS routes come from newer data (GitHub #1689, #1690).
+function M.mapDataDate()
+  local rel = M._relpin.pinned(M._relpinState)
+  return type(rel) == 'string' and rel:match('^(%d%d%d%d%-%d%d%-%d%d)%.') or nil
+end
+
 function M._releaseHoldText()
   return require('beamngEarth/i18n').critical('hud.mapDataChanged.hold', nil,
     'The world server uses other map data than this level was built with: load the level again')
