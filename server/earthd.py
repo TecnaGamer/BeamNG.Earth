@@ -4808,6 +4808,26 @@ class Server:
         if n:
             log.info("decisions: %d blocks round %.4f, %.4f on hand in %.2f s", n, lat, lon, time.perf_counter() - t0)
 
+    def models_prefetch(self, lat, lon):
+        """The 3dmr.eu models' positions for a new place's region (threedmr.prefetch_near) asked for in a thread of their own
+        while its first block is planned: the first road tiles wait on nothing but the rest of it. (Not in ui_pool:
+        two threads, and a server that hangs would hold one.)"""
+        import threedmr
+        if not self.buildings or not threedmr.enabled() or getattr(self.net, "offline_flag", False):
+            return                  # (--offline: threedmr asks past netfetch, so it is stopped here)
+        cache_dir = os.path.dirname(self.out_dir)       # (the road tiles' own: blockworker, models_dir)
+
+        def run():
+            t0 = time.perf_counter()
+            try:
+                n = threedmr.prefetch_near(lat, lon, cache_dir)
+            except Exception as ex:
+                log.info("3dmr: ahead: %s: %s", type(ex).__name__, ex)
+                return
+            if n:
+                log.info("3dmr: %d models round %.2f, %.2f on hand in %.2f s", n, lat, lon, time.perf_counter() - t0)
+        threading.Thread(target=run, name="3dmr-place", daemon=True).start()
+
     def bake_sync(self, anchor, x, y):
         """The data repo's baked packs near the player (bakepack.sync: road plans and cell facts made offline) fetched
         in a thread of their own, as the player moves (at most every bakepack.CHECK_S)."""
@@ -12297,6 +12317,7 @@ class Connection:
         asyncio.get_running_loop().run_in_executor(self.s.ui_pool, self.s.warm_place, anchor, cx, cy)
         if teleport:        # (and the shared decision archives' blocks there: the planning reads them from the disk)
             asyncio.get_running_loop().run_in_executor(self.s.ui_pool, self.s.decisions_prefetch, lat, lon)
+            self.s.models_prefetch(lat, lon)
         self.status(f"Building terrain at {lat:.5f}, {lon:.5f}...")
         t0 = time.perf_counter()
         # a teleport's first block without its road plans, the graded one sent when built (make_provisional)

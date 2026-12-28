@@ -100,6 +100,7 @@ class FakeServer:
         self.mapdata = object()
         self.imagery = SimpleNamespace(render=self._render)
         self.near_visual = "detail"
+        self.models = []
 
     def _dem(self, keys):
         self.calls.append(("dem", keys[0][1]))
@@ -110,6 +111,9 @@ class FakeServer:
 
     def decisions_prefetch(self, lat, lon):
         self.calls.append(("decisions", lat))
+
+    def models_prefetch(self, lat, lon):
+        self.models.append(lat)
 
     def warm_place(self, spot, x, y, radius=None, kind="demand"):
         self.calls.append(("cells", round(spot.frame.lat0, 4), radius, kind))
@@ -178,6 +182,7 @@ class PreloaderTest(unittest.TestCase):
         self.run_all()
         self.assertEqual([c[0] for c in self.s.calls], ["decisions", "dem", "cells"])
         self.assertEqual(self.s.calls[-1][2:], (preload.HOVER_M, "prefetch"), "a hover: the near cells, prefetch")
+        self.assertEqual(self.s.models, [], "a hover: nobody asked for its 3dmr models")
         self.on_loop(self.pl.request, *NYC, "hover")
         self.run_all()
         self.assertEqual(len(self.s.calls), 3, "the same hover again: nothing")
@@ -185,6 +190,7 @@ class PreloaderTest(unittest.TestCase):
         self.run_all()
         self.assertEqual([c[0] for c in self.s.calls[3:]], ["decisions", "dem", "cells", "photo", "photo"])
         self.assertEqual(self.s.calls[5][2:], (None, "demand"))
+        self.assertEqual(self.s.models, [NYC[0]])
 
     def test_start_plans_recorded_and_handed_out_on_the_loop(self):
         self.on_loop(self.pl.request, *FELLS, "start")
