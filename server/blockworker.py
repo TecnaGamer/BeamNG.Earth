@@ -3207,8 +3207,10 @@ def _skin_inputs(key, out_dir, content):
     """The skin inputs of geotile key (_write_geo_content): kept in memory while its session file is the one they came
     from (a content restored from the revisit cache or built again, by any road process, replaces it: the German
     junction signs switched back and forth), else its session file, else content() (its content built or loaded
-    again, which writes the file). None when there are none."""
+    again, which writes the file). None when there are none. Read as plain data (plainpickle): a file that holds
+    anything else is made again too."""
     import pickle
+    import plainpickle
     p = os.path.join(out_dir, geo_names(key)["inputs"])
     def read():
         sig = _file_sig(p)
@@ -3222,8 +3224,11 @@ def _skin_inputs(key, out_dir, content):
         try:
             with open(p, "rb") as f:
                 st = os.fstat(f.fileno())
-                got = pickle.load(f)
-        except (OSError, EOFError, pickle.UnpicklingError):
+                got = plainpickle.load(f)
+        except (OSError, EOFError):
+            return None
+        except pickle.UnpicklingError as e:
+            log.warning("road skin: geotile %s's inputs not read: %s", key, e)
             return None
         if not isinstance(got, dict):
             return None
