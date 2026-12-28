@@ -406,6 +406,7 @@ pub(super) fn wt_features_from_document<'py>(
             *index = i;
         }
     }
+    #[allow(clippy::disallowed_methods)] // hash order: collected, then sorted by name, unique per element
     let mut ordered: Vec<_> = best.into_values().map(|i| &features[i]).collect();
     ordered.sort_unstable_by(|a, b| a.name.cmp(&b.name));
     PyTuple::new(py, ordered.iter().map(|v| &v.item))
