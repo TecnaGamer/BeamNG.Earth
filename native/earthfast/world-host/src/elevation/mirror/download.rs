@@ -445,6 +445,8 @@ mod tests {
             let (end, calls) = block();
             assert_eq!((end, calls.len()), (None, 1), "the sampler misses none");
             assert_eq!(block(), (None, vec![]), "all on disk");
+            points(&root, 14, &[2., 3.], &[2., 3.], 8, 0., || false).unwrap();
+            assert_eq!(deep.asked.lock().unwrap().drain(..).count(), 1);
             // One failure ends it: no question for the others, none for zoom 12.
             deep.fails.store(true, SeqCst);
             let (zoom, x, y) = calls[0][0];
@@ -483,6 +485,8 @@ mod tests {
             files
                 .iter()
                 .for_each(|(name, data)| put(&root.0, name, data));
+            // As in a batch, whose tiles nobody has read yet.
+            deeper(&root, [(12, 5, 6), (16, 80, 100)].into_iter(), &|| false).unwrap();
             assert_eq!(root.read((16, 80, 100)).0.is_some(), answer, "{i}");
             let calls = vec![vec![(16, 80, 100)]; asked.into()];
             assert_eq!(*deep.asked.lock().unwrap(), calls, "{i}");
