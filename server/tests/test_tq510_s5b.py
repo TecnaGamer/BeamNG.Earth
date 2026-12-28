@@ -39,7 +39,8 @@ OSM = "osmB"
 GOLDEN_CD = "9cc5f30b41133e230ac37081f3750b5b763c9af0cdb74d7eedabc14512df3d14"
 # (#1767: with a module that follows long roads past the read's cap (pmt_unplaced) the versions name it, "follow": 1;
 # every array is byte-identical, and without that entry the digest is GOLDEN_CD)
-GOLDEN_CD_FOLLOW = "33f84dbe3eb079626b189f6aef75c408ccb90c2ebcfe73aa4d419dbd091940d1"
+# gradesep.VERSION 7 is in the versions too: with 4 the digest is 33f84dbe3eb0..., every array byte-identical (2026-12-28)
+GOLDEN_CD_FOLLOW = "70d5088f6abe7a0ccae2082662edaea9eee04fffc4f845027ea0c61566fcd4ef"
 GOLDEN_SPECS = "dcf209a73411393e260e04f6839b14c7dcff6b5765fd82ad480abf73348de3e8"
 
 

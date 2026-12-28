@@ -1672,28 +1672,43 @@ def signs_tile(aid, lat, lon, zoom, tx, ty, out_dir, vfs_dir, left_hand=False, m
     # (kept in the revisit cache, kind "signs", since 2026-11-13: a place visited again has its signs at once, and an
     # older generation's are shown with its block and road tiles, revisit.stale)
     src = getattr(_s.md, "highway_signs", None) if _s.md is not None else None
-    if src is None or not revisit.ON or getattr(_s, "cache_dir", None) is None:
+    if src is None:
         return _signs_tile(aid, lat, lon, zoom, tx, ty, out_dir, vfs_dir, left_hand, mph, country, dirs, rsigns, dej,
                            towns_on)
     import designs
+    import signstream
+    frame = geodesy.EnuFrame(lat, lon)
+    route_snapshot = src.prepare_routes(frame, tx, ty) if signstream.uses_us_guides(frame, tx, ty) else None
+
+    def build():
+        return _signs_tile(aid, lat, lon, zoom, tx, ty, out_dir, vfs_dir, left_hand, mph, country, dirs, rsigns,
+                           dej, towns_on, route_snapshot=route_snapshot)
+
+    # (the run's route build not here yet: signs without it, or with last week's, are not kept)
+    if not revisit.ON or getattr(_s, "cache_dir", None) is None or (route_snapshot is not None
+                                                                    and route_snapshot.degraded):
+        return build()
+    reach = designs.tile_reach(roadsmod_tile_bbox(tx, ty))
     de = ()
     if dej:
-        de = designs.cache_parts(True, geodesy.EnuFrame(lat, lon), designs.tile_reach(roadsmod_tile_bbox(tx, ty)))
+        de = designs.cache_parts(True, frame, reach)
     import speedsigns
     if speedsigns.law_of(country):          # (the limits by law ask the border data: Belgium's, navgraph._be_kmh)
         import germany
         de = (*de, "law", germany.signature())
     try:
-        sv = src.version()
+        sv = src.version(route_snapshot)
     except Exception:
-        sv = None
+        sv = (None, route_snapshot.digest) if route_snapshot is not None else None
+    route_key = ()
+    if route_snapshot is not None:
+        import routefaces
+        route_key = (("shields", routefaces.VERSION, routefaces.signature()),)      # (their art is data, not code)
     k = revisit.key("signs", *revisit.frame_parts(lat, lon), zoom, tx, ty, bool(left_hand), bool(mph),
                     country, bool(dirs), bool(rsigns), bool(dej), bool(towns_on), _md_versions(), repr(sv),
-                    ("rules", _ground_rules()), *_radar_key(geodesy.EnuFrame(lat, lon), designs.tile_reach(roadsmod_tile_bbox(tx, ty))), *de)
+                    ("rules", _ground_rules()), *_radar_key(frame, reach), *de, *route_key)
     return _revisit_tile("signs", k, aid, tx, ty, out_dir, vfs_dir, f"signs_{aid}_{tx}_{ty}.json",
-                         lambda: _signs_tile(aid, lat, lon, zoom, tx, ty, out_dir, vfs_dir, left_hand, mph, country,
-                                             dirs, rsigns, dej, towns_on),
-                         lambda res: {"n": int(res[1])}, lambda path, extra: (path, int(extra.get("n", 0))),
+                         build, lambda res: {"n": int(res[1])}, lambda path, extra: (path, int(extra.get("n", 0))),
                          files_of=_vfs_files)
 
 
@@ -1705,7 +1720,7 @@ def _vfs_files(text, vfs_dir):
 
 
 def _signs_tile(aid, lat, lon, zoom, tx, ty, out_dir, vfs_dir, left_hand=False, mph=True, country=None, dirs=False,
-                rsigns=False, dej=False, towns_on=False):
+                rsigns=False, dej=False, towns_on=False, route_snapshot=None):
     """signs_tile's build."""
     import signstream
     g, _ = _s.anchor(aid, lat, lon)
@@ -1722,7 +1737,7 @@ def _signs_tile(aid, lat, lon, zoom, tx, ty, out_dir, vfs_dir, left_hand=False, 
         towns = _s.towns.town_state(frame, roadsmod.cells_of_tile(frame, tx, ty, TOWNS_MARGIN_M))
     return signstream.build_tile(_s.md, frame, aid, tx, ty, elev, out_dir, vfs_dir,
                                  _s.surface.urban if _s.surface is not None else None, _s.widths, left_hand, mph,
-                                 country, dirs, rsigns, dej, towns)
+                                 country, dirs, rsigns, dej, towns, route_snapshot=route_snapshot)
 
 
 def _stack_watch(what):
