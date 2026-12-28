@@ -1,7 +1,7 @@
 //! Mapped barriers. Preserve first-seen point IDs and the road worker's line order.
 //! The line_feet kernel uses indices into the filtered road list.
 use pyo3::{
-    exceptions::{PyException, PyTypeError, PyValueError},
+    exceptions::{PyTypeError, PyValueError},
     intern,
     prelude::*,
     types::{PyDict, PyList, PySlice, PyString},
@@ -61,8 +61,7 @@ fn unpack<'py>(v: &Obj<'py>, n: usize) -> PyResult<Vec<Obj<'py>>> {
 #[pyfunction]
 pub(super) fn df_infra_points<'py>(
     cx: &Ctx<'py>,
-    md: &Obj<'py>,
-    keys: &Obj<'py>,
+    cells: &Obj<'py>,
     frame: &Obj<'py>,
     classes: &Obj<'py>,
 ) -> PyResult<Bound<'py, PyList>> {
@@ -71,20 +70,9 @@ pub(super) fn df_infra_points<'py>(
     let np = PyModule::import(py, "numpy")?;
     let geom = PyModule::import(py, "mapgeom")?;
     let builtins = PyModule::import(py, "builtins")?;
-    let kwargs = PyDict::new(py);
-    kwargs.set_item("layers", ("infrastructure",))?;
-    kwargs.set_item("kind", "demand")?;
     let got = PyDict::new(py);
-    for key in keys.try_iter()? {
-        let key = key?;
-        let cell = md
-            .call_method(intern!(py, "cell"), (key,), Some(&kwargs))
-            .and_then(|c| c.getattr(intern!(py, "layers")))
-            .and_then(|l| get(&l, "infrastructure"));
-        let f = match cell {
-            Err(e) if e.is_instance_of::<PyException>(py) => continue,
-            other => other?,
-        };
+    for f in cells.try_iter()? {
+        let f = f?;
         if f.is_none() || f.len()? == 0 {
             continue;
         }
@@ -364,32 +352,50 @@ fn mapped<'py>(
     Ok(Some((id, Foot { c, u, half })))
 }
 
-struct Prop<'py> {
-    group: String,
-    position: XY,
-    yaw: f64,
-    height: f64,
-    tint: Obj<'py>,
+/// A placed prop before its ground height: group, x, y, yaw, model height, tint.
+pub(super) type Prop<'py> = (String, f64, f64, f64, f64, Obj<'py>);
+
+/// The placed props as Forest rows, z their ground heights (the caller asks for them: an elevation may wait for a
+/// download, and no Rust frame may be on that thread then).
+#[pyfunction]
+pub(super) fn df_prop_rows<'py>(
+    rows: Vec<Prop<'py>>,
+    heights: &Obj<'py>,
+) -> PyResult<Bound<'py, PyList>> {
+    let py = heights.py();
+    let builtins = PyModule::import(py, "builtins")?;
+    let round = builtins.getattr("round")?;
+    let out = PyList::empty(py);
+    for ((group, x, y, yaw, height, tint), z) in rows.into_iter().zip(heights.try_iter()?) {
+        let values = PyList::empty(py);
+        values.append(group)?;
+        values.append(round.call1((x, 2))?)?;
+        values.append(round.call1((y, 2))?)?;
+        values.append(round.call1((builtins.call_method1("float", (z?,))?, 2))?)?;
+        values.append(round.call1((yaw, 1))?)?;
+        values.append(1.0)?;
+        values.append(height)?;
+        values.append(tint)?;
+        out.append(values)?;
+    }
+    Ok(out)
 }
 
 #[pyfunction]
 pub(super) fn df_barrier_rows<'py>(
     cx: &Ctx<'py>,
-    frame: &Obj<'py>,
     box_: &Obj<'py>,
     points: &Obj<'py>,
     roads: &Obj<'py>,
-    elev: &Obj<'py>,
     routed: &Obj<'py>,
-) -> PyResult<Bound<'py, PyList>> {
+) -> PyResult<Vec<Prop<'py>>> {
     let py = cx.py();
     let np = PyModule::import(py, "numpy")?;
     let dnp = PyModule::import(py, "dnp")?;
     let area = PyModule::import(py, "areaprops")?;
     let selected = selected(cx, points, roads, box_, false)?;
     let builtins = PyModule::import(py, "builtins")?;
-    let out = PyList::empty(py);
-    let mut rows = Vec::new();
+    let mut rows: Vec<Prop<'py>> = Vec::new();
     for (p, ft) in selected.points.iter().zip(&selected.feet) {
         let args = unpack(p, 5)?;
         let cls = &args[2];
@@ -424,13 +430,14 @@ pub(super) fn df_barrier_rows<'py>(
             if angle == 0.0 {
                 angle = 0.0
             }
-            rows.push(Prop {
-                group: name.to_owned(),
-                position,
-                yaw: angle,
+            rows.push((
+                name.to_owned(),
+                position[0],
+                position[1],
+                angle,
                 height,
-                tint: tint.clone(),
-            });
+                tint.clone(),
+            ));
         };
         let pad = || cx.getattr(intern!(py, "EDGE_PAD_M"))?.extract::<f64>();
         let width = 2.0 * foot.half;
@@ -483,34 +490,7 @@ pub(super) fn df_barrier_rows<'py>(
             }
         }
     }
-    if rows.is_empty() {
-        return Ok(out);
-    }
-    let xy = np.call_method1(
-        "array",
-        (
-            PyList::new(py, rows.iter().map(|r| r.position))?,
-            np.getattr("float64")?,
-        ),
-    )?;
-    let heights = area
-        .call_method1("_z", (frame, elev, col(&xy, 0)?, col(&xy, 1)?))?
-        .call_method0("tolist")?;
-    let round = builtins.getattr("round")?;
-    for (row, z) in rows.into_iter().zip(heights.try_iter()?) {
-        let values = PyList::empty(py);
-        values.append(row.group)?;
-        for v in row.position {
-            values.append(round.call1((v, 2))?)?;
-        }
-        values.append(round.call1((builtins.call_method1("float", (z?,))?, 2))?)?;
-        values.append(round.call1((row.yaw, 1))?)?;
-        values.append(1.0)?;
-        values.append(row.height)?;
-        values.append(row.tint)?;
-        out.append(values)?;
-    }
-    Ok(out)
+    Ok(rows)
 }
 
 #[pyfunction]

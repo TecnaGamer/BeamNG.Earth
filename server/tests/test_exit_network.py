@@ -80,6 +80,15 @@ CHILD = textwrap.dedent("""
         tags = {{99: {{"lanes": 4, "lane_hw": "motorway", "osm_oneway": "yes"}}}}
         return lambda: osmtags.join(f, tags, ask)
 
+    def drive_infra():
+        import drivefeat
+        return lambda: drivefeat.infra_points(Cells(), [1], None, ("gate",))
+
+    def drive_ground():
+        import drivefeat
+        from test_roads import FRAME
+        return lambda: drivefeat._on_ground(FRAME, ask, [("dp_gate", 0.0, 0.0, 0.0, 1.35, 0.1)])
+
     # (made before the thread starts: the slow imports are not part of the exit)
     callbacks = {{
         "session_take": lambda: lambda: pagesdata.session_take(cache, "a|https://pages.example/a", ask),
@@ -88,6 +97,8 @@ CHILD = textwrap.dedent("""
         "layer": layer,
         "lamp": lamp,
         "osm_geometry": osm_geometry,
+        "drive_infra": drive_infra,
+        "drive_ground": drive_ground,
         "turbine_cover": lambda: turbine(lambda wt, frame, t: wt.worldcover_built_fn(Cells())(t.lat, t.lon)),
         "turbine_keep": lambda: turbine(lambda wt, frame, t: wt.keep([t], ask)),
         "turbine_rows": lambda: turbine(lambda wt, frame, t: wt.rows_for_features(frame, [t], ask)),
@@ -120,7 +131,7 @@ CHILD = textwrap.dedent("""
 CASES = ("clouds", "switch", "chain", "dem_release", "decisions_on", "lidarz_on", "snowpack_version", "bnwt_base",
          "cip_build", "data", "pages", "pages_any", "data_plain", "pages_plain")
 CALLBACKS = ("session_take", "load_cells", "load_cells_many", "layer", "lamp", "osm_geometry", "turbine_cover",
-             "turbine_keep", "turbine_rows", "turbine_tile")
+             "turbine_keep", "turbine_rows", "turbine_tile", "drive_infra", "drive_ground")
 
 
 @unittest.skipUnless(fast.AVAILABLE and getattr(fast._ef, "VERSION", 0) >= 622, "needs earthfast 622 (begin_exit)")

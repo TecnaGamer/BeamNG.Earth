@@ -38,8 +38,8 @@ def _df_native():
     global _df_api, _df_ctx
     import fast
     import sys
-    fast.require(703, "mapped driving features")
-    if getattr(fast._ef, "DRIVE_FEATURES_ABI", None) != 1:
+    fast.require(714, "mapped driving features")
+    if getattr(fast._ef, "DRIVE_FEATURES_ABI", None) != 2:
         raise fast.NativeMissing("Rebuild earthfast for mapped driving features. " + fast.REBUILD)
     _df_ctx = sys.modules[__name__]
     _df_api = fast._ef
@@ -55,7 +55,14 @@ def identity(md):
     """MapData.versions()' "drive" entry (the plans', cell facts' and tiles' keys) while a mapped-feature switch that
     reads data is on: (VERSION, the drive shards' build in use or None, the border data's signature
     (countrybounds.signature) or None); None with them off (nothing keyed: every switch off keeps trunk's keys)."""
-    return (_df_api or _df_native()).df_identity(_df_ctx, md)
+    if not (SHARDS or COUNTRY):
+        return None
+    t = getattr(md, "drive_tags", None) if SHARDS else None
+    border = None
+    if COUNTRY:
+        import countrybounds
+        border = countrybounds.signature()      # (may wait for the dataset's manifest: not under a native call)
+    return (VERSION, t.known() if t is not None else None, border)
 
 
 # --- BNE_NODE_MARKINGS: the mapped stop / give-way / zebra nodes as paint (roads.build_tile, every country but Sweden
@@ -135,7 +142,22 @@ def tile_inputs(md, frame, keys, nodes=None):
     the tile's own nodes when it read them), "nodes": [(x, y, tags, id)] of the drive shards' nodes over the cells (a
     switch that reads them), ascending by id, "infra": infra_points of BARRIER_CLASSES (BNE_ROAD_BARRIERS)}; None with
     every switch off."""
-    return (_df_api or _df_native()).df_tile_inputs(_df_ctx, md, frame, keys, nodes)
+    if not (MARKINGS or SHARDS or BARRIERS):
+        return None
+    native = _df_api or _df_native()
+    # (the reads may wait for a download: not under a native call)
+    out = {"marks": None, "nodes": [], "infra": []}
+    if BARRIERS:
+        out["infra"] = infra_points(md, keys, frame, BARRIER_CLASSES)
+    if MARKINGS:
+        import secrossings
+        out["marks"] = nodes if nodes is not None else secrossings.read(md, frame, keys)
+    if SHARDS:
+        import drivetags
+        t = drivetags.of(md)
+        if t is not None and keys:
+            out["nodes"] = native.df_node_rows(frame, t.nodes(*native.df_keys_box(keys)))
+    return out
 
 
 # --- the drive nodes' paint in the road tiles (roads.build_tile's teeth): the humps' triangles, mini roundabouts ------
@@ -196,7 +218,18 @@ def ford_rivers(md, frame, x, y, ground, raw):
     (a ford node, or a ford way's middle: calming.ford_ways), its surface calming.FORD_WATER_M over the dipped road's
     graded height there (ground(lat, lon), graded where planned; raw(lat, lon): the DEM, to tell a cell not planned yet:
     no water there until it is), as wide along the road as the dip's water reaches. [] when off or none."""
-    return (_df_api or _df_native()).df_ford_rivers(_df_ctx, md, frame, x, y, ground, raw)
+    if not UNPAVED or md is None:
+        return []
+    import drivetags
+    import mapdata
+    native = _df_api or _df_native()
+    box, keys = native.df_ford_box(_df_ctx, frame, x, y)
+    # (the shards, the cells and the heights may wait for a download: not under a native call)
+    t = drivetags.of(md)
+    nodes = t.nodes(*box) if t is not None else None
+    cells = [md.cell(k, layers=("roads",)).layers.get("roads") for k in keys if md.has(mapdata._key(k), "roads")]
+    sites = native.df_ford_sites(frame, nodes, cells)
+    return native.df_ford_rivers(_df_ctx, frame, sites, [(ground(s[0], s[1]), raw(s[0], s[1])) for s in sites])
 
 
 # --- BNE_ROAD_BARRIERS: gates, lift gates, bollards, height restrictors and cattle grids on roads --------------------
@@ -218,7 +251,13 @@ CATTLE_GRID_MAT = "m_metal_grid_drain"      # (stock, driver_training: loaded by
 
 def infra_points(md, keys, frame, classes):
     """[(x, y, class, tags, id)] of the cells' infrastructure points of classes, each once, ascending by id."""
-    return (_df_api or _df_native()).df_infra_points(_df_ctx, md, keys, frame, classes)
+    cells = []
+    for key in keys:        # (a cell may wait for a download: not under a native call)
+        try:
+            cells.append(md.cell(key, layers=("infrastructure",), kind="demand").layers.get("infrastructure"))
+        except Exception:
+            continue
+    return (_df_api or _df_native()).df_infra_points(_df_ctx, cells, frame, classes)
 
 
 def routed_of(cells):
@@ -232,12 +271,23 @@ def _on_roads(roads, pts):
     return (_df_api or _df_native()).df_on_roads(_df_ctx, roads, pts)
 
 
+def _on_ground(frame, elev, rows):
+    """The Forest rows of placed props [(group, x, y, yaw, height, r01)] at their ground heights (elev may wait for a
+    download: not under a native call)."""
+    if not rows:
+        return []
+    import areaprops
+    import numpy as np
+    xy = np.array([r[1:3] for r in rows], np.float64)
+    return (_df_api or _df_native()).df_prop_rows(rows, areaprops._z(frame, elev, xy[:, 0], xy[:, 1]).tolist())
+
+
 def barrier_rows(frame, box, points, roads, elev, routed):
     """Forest rows of the barriers on the roads (points: infra_points of BARRIER_CLASSES; roads: build_tile's roads_out
     rows (fid, spec, pts (k, 3), lon); routed: routed_of) with their point in box (x0, y0, x1, y1): a gate's leaf (two
     leaves on a road wider than one), a lift gate's cabinet and boom, a height restrictor's frame (the narrowest
     HR_WIDTHS one spanning the road), bollards. Open / closed as the module says. Cattle grids: cattle_grid_chunks."""
-    return (_df_api or _df_native()).df_barrier_rows(_df_ctx, frame, box, points, roads, elev, routed)
+    return _on_ground(frame, elev, (_df_api or _df_native()).df_barrier_rows(_df_ctx, box, points, roads, routed))
 
 
 def cattle_grid_chunks(points, roads, box):
@@ -265,7 +315,7 @@ def rail_rows(frame, box, nodes, rail_lines, elev, left_running=False):
     the tracks' lines (k, 2) in frame): a signal beside its track on the side railway:signal:position says (else the
     right of its direction; left_running: the left), facing the trains railway:signal:direction gives (forward: along the
     way, which the shards do not carry: along the nearest track's own points), a point machine beside each switch."""
-    return (_df_api or _df_native()).df_rail_rows(_df_ctx, frame, box, nodes, rail_lines, elev, left_running)
+    return _on_ground(frame, elev, (_df_api or _df_native()).df_rail_rows(_df_ctx, box, nodes, rail_lines, left_running))
 
 
 def rail_lines_of(frame, cells):

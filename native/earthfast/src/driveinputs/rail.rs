@@ -379,34 +379,24 @@ pub(super) fn df_tile_kerbs<'p>(
     Ok(out)
 }
 
-struct Placement<'p> {
-    group: &'static str,
-    xy: [f64; 2],
-    yaw: f64,
-    height: f64,
-    tint: Obj<'p>,
-}
-
 #[pyfunction]
 pub(super) fn df_rail_rows<'p>(
     cx: &Ctx<'p>,
-    frame: &Obj<'p>,
     bounds: &Obj<'p>,
     nodes: &Obj<'p>,
     rail_lines: &Obj<'p>,
-    elev: &Obj<'p>,
     left_running: &Obj<'p>,
-) -> PyResult<Bound<'p, PyList>> {
+) -> PyResult<Vec<super::barrier::Prop<'p>>> {
     let py = cx.py();
     let np = PyModule::import(py, "numpy")?;
     let dnp = PyModule::import(py, "dnp")?;
     let area = PyModule::import(py, "areaprops")?;
-    let out = PyList::empty(py);
+    let mut rows: Vec<super::barrier::Prop<'p>> = Vec::new();
     if !cx.getattr(intern!(py, "RAIL_PROPS"))?.is_truthy()?
         || !nodes.is_truthy()?
         || !rail_lines.is_truthy()?
     {
-        return Ok(out);
+        return Ok(rows);
     }
     let mut points = Vec::new();
     for node in nodes.try_iter()? {
@@ -427,7 +417,7 @@ pub(super) fn df_rail_rows<'p>(
         }
     }
     if points.is_empty() {
-        return Ok(out);
+        return Ok(rows);
     }
     let api = kernel(py, "line_feet")?;
     let lines = PyList::empty(py);
@@ -438,7 +428,7 @@ pub(super) fn df_rail_rows<'p>(
         }
     }
     if lines.len() == 0 {
-        return Ok(out);
+        return Ok(rows);
     }
     let coords = PyList::empty(py);
     for pt in &points {
@@ -451,7 +441,6 @@ pub(super) fn df_rail_rows<'p>(
         .call_method1(intern!(py, "line_feet"), (lines, pts))?
         .call_method0(intern!(py, "tolist"))?;
     let round = PyModule::import(py, "builtins")?.getattr(intern!(py, "round"))?;
-    let mut rows = Vec::new();
     for (node, ft) in points.iter().zip(feet.try_iter()?) {
         let [_, _, tags, nid] = fields(node)?;
         let ft = ft?;
@@ -523,46 +512,8 @@ pub(super) fn df_rail_rows<'p>(
             .call_method1(intern!(py, "degrees"), (theta,))?
             .extract::<f64>()?;
         let yaw = if signal { deg - 90.0 } else { deg };
-        rows.push(Placement {
-            group,
-            height,
-            xy,
-            yaw,
-            tint,
-        });
+        let turn = yaw.into_bound_py_any(py)?.rem(360.0)?.extract::<f64>()?;
+        rows.push((group.to_owned(), xy[0], xy[1], turn, height, tint));
     }
-    if rows.is_empty() {
-        return Ok(out);
-    }
-    let xy: Vec<_> = rows.iter().map(|p| (p.xy[0], p.xy[1])).collect();
-    let arr = np.call_method1(intern!(py, "array"), (xy, &float64))?;
-    let all = py.get_type::<PySlice>().call1((py.None(),))?;
-    let z = area.call_method1(
-        intern!(py, "_z"),
-        (
-            frame,
-            elev,
-            arr.get_item((&all, 0))?,
-            arr.get_item((&all, 1))?,
-        ),
-    )?;
-    let heights = z.call_method0(intern!(py, "tolist"))?;
-    for (p, zz) in rows.into_iter().zip(heights.try_iter()?) {
-        let zz = py.get_type::<PyFloat>().call1((zz?,))?;
-        let turn = p.yaw.into_bound_py_any(py)?.rem(360.0)?;
-        out.append(PyList::new(
-            py,
-            [
-                p.group.into_bound_py_any(py)?,
-                round.call1((p.xy[0], 2))?,
-                round.call1((p.xy[1], 2))?,
-                round.call1((zz, 2))?,
-                round.call1((turn, 1))?,
-                1.0.into_bound_py_any(py)?,
-                p.height.into_bound_py_any(py)?,
-                p.tint,
-            ],
-        )?)?;
-    }
-    Ok(out)
+    Ok(rows)
 }

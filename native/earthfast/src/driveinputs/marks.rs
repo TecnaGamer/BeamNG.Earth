@@ -454,83 +454,54 @@ pub(super) fn df_mapped_marks<'py>(
     Ok((marks, teeth, cuts, added).into_pyobject(py)?.into_any())
 }
 
+/// The degrees box (south, west, north, east) over the map cells keys, the drive shards' question.
 #[pyfunction]
-pub(super) fn df_tile_inputs<'py>(
-    cx: &Module<'py>,
-    md: &Obj<'py>,
-    frame: &Obj<'py>,
-    keys: &Obj<'py>,
-    nodes: &Obj<'py>,
-) -> PyResult<Obj<'py>> {
-    let py = cx.py();
-    let enabled = |name: &str| cx.getattr(name)?.is_truthy();
-    if !enabled("MARKINGS")? && !enabled("SHARDS")? && !enabled("BARRIERS")? {
-        return Ok(py.None().into_bound(py));
-    }
+pub(super) fn df_keys_box(keys: &Obj<'_>) -> PyResult<(f64, f64, f64, f64)> {
+    let py = keys.py();
     let np = PyModule::import(py, "numpy")?;
-    let out = PyDict::new(py);
-    out.set_item("marks", py.None())?;
-    out.set_item("nodes", PyList::empty(py))?;
-    out.set_item("infra", PyList::empty(py))?;
-    if enabled("BARRIERS")? {
-        let infra = cx.call_method1(
-            "infra_points",
-            (md, keys, frame, cx.getattr("BARRIER_CLASSES")?),
-        )?;
-        out.set_item("infra", infra)?;
+    let all = PySlice::full(py);
+    let limits = PyList::empty(py);
+    for k in keys.try_iter()? {
+        limits.append(k?.call_method0("bounds")?)?;
     }
-    if enabled("MARKINGS")? {
-        let crossing = PyModule::import(py, "secrossings")?;
-        let marks = if nodes.is_none() {
-            crossing.call_method1("read", (md, frame, keys))?
-        } else {
-            nodes.clone()
-        };
-        out.set_item("marks", marks)?;
+    let b = np.call_method1("array", (limits, np.getattr("float64")?))?;
+    let bound = |i: i32, k: &str| number(&b.get_item((&all, i))?.call_method0(k)?);
+    Ok((
+        bound(1, "min")?,
+        bound(0, "min")?,
+        bound(3, "max")?,
+        bound(2, "max")?,
+    ))
+}
+
+/// The drive shards' nodes got as [(x, y, tags, id)] in frame, in their order.
+#[pyfunction]
+pub(super) fn df_node_rows<'py>(frame: &Obj<'py>, got: &Obj<'py>) -> PyResult<List<'py>> {
+    let py = frame.py();
+    let np = PyModule::import(py, "numpy")?;
+    let rows = PyList::empty(py);
+    if !got.is_truthy()? {
+        return Ok(rows);
     }
-    if enabled("SHARDS")? {
-        let tags = PyModule::import(py, "drivetags")?.call_method1("of", (md,))?;
-        if !tags.is_none() && keys.is_truthy()? {
-            let all = PySlice::full(py);
-            let limits = PyList::empty(py);
-            for k in keys.try_iter()? {
-                limits.append(k?.call_method0("bounds")?)?;
-            }
-            let b = np.call_method1("array", (limits, np.getattr("float64")?))?;
-            let bound = |i: i32, k: &str| number(&b.get_item((&all, i))?.call_method0(k)?);
-            let got = tags.call_method1(
-                "nodes",
-                (
-                    bound(1, "min")?,
-                    bound(0, "min")?,
-                    bound(3, "max")?,
-                    bound(2, "max")?,
-                ),
-            )?;
-            if got.is_truthy()? {
-                let coords = PyList::empty(py);
-                for g in got.try_iter()? {
-                    let g = g?;
-                    coords.append((g.get_item(1)?, g.get_item(2)?))?;
-                }
-                let points = np.call_method1("array", (coords, np.getattr("float64")?))?;
-                let [e, n, _] = fields(&frame.call_method1(
-                    "geodetic_to_enu",
-                    (points.get_item((&all, 1))?, points.get_item((&all, 0))?, 0.),
-                )?)?;
-                let east = np.call_method1("asarray", (e,))?;
-                let north = np.call_method1("asarray", (n,))?;
-                let rows = PyList::empty(py);
-                for entry in east.try_iter()?.zip(north.try_iter()?).zip(got.try_iter()?) {
-                    let ((x, y), g) = entry;
-                    let g = g?;
-                    rows.append((number(&x?)?, number(&y?)?, g.get_item(3)?, g.get_item(0)?))?;
-                }
-                out.set_item("nodes", rows)?;
-            }
-        }
+    let all = PySlice::full(py);
+    let coords = PyList::empty(py);
+    for g in got.try_iter()? {
+        let g = g?;
+        coords.append((g.get_item(1)?, g.get_item(2)?))?;
     }
-    Ok(out.into_any())
+    let points = np.call_method1("array", (coords, np.getattr("float64")?))?;
+    let [e, n, _] = fields(&frame.call_method1(
+        "geodetic_to_enu",
+        (points.get_item((&all, 1))?, points.get_item((&all, 0))?, 0.),
+    )?)?;
+    let east = np.call_method1("asarray", (e,))?;
+    let north = np.call_method1("asarray", (n,))?;
+    for entry in east.try_iter()?.zip(north.try_iter()?).zip(got.try_iter()?) {
+        let ((x, y), g) = entry;
+        let g = g?;
+        rows.append((number(&x?)?, number(&y?)?, g.get_item(3)?, g.get_item(0)?))?;
+    }
+    Ok(rows)
 }
 
 #[pyfunction]

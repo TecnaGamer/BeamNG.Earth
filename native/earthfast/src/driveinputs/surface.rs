@@ -31,34 +31,6 @@ pub(super) fn df_settings<'py>(cx: &Ctx<'py>) -> PyResult<Bound<'py, PyList>> {
     Ok(out)
 }
 
-#[pyfunction]
-pub(super) fn df_identity<'py>(cx: &Ctx<'py>, md: &Obj<'py>) -> PyResult<Obj<'py>> {
-    let py = cx.py();
-    let shards = cx.getattr(intern!(py, "SHARDS"))?.is_truthy()?;
-    if !shards && !cx.getattr(intern!(py, "COUNTRY"))?.is_truthy()? {
-        return Ok(py.None().into_bound(py));
-    }
-    let tags = if shards {
-        PyModule::import(py, "builtins")?
-            .getattr("getattr")?
-            .call1((md, "drive_tags", py.None()))?
-    } else {
-        py.None().into_bound(py)
-    };
-    let border = if cx.getattr(intern!(py, "COUNTRY"))?.is_truthy()? {
-        PyModule::import(py, "countrybounds")?.call_method0("signature")?
-    } else {
-        py.None().into_bound(py)
-    };
-    let version = cx.getattr("VERSION")?;
-    let known = if tags.is_none() {
-        tags
-    } else {
-        tags.call_method0("known")?
-    };
-    (version, known, border).into_bound_py_any(py)
-}
-
 pub(super) fn get<'py>(map: &Obj<'py>, key: impl IntoPyObject<'py>) -> PyResult<Obj<'py>> {
     if let Ok(d) = map.cast_exact::<PyDict>() {
         return Ok(d
@@ -161,14 +133,8 @@ pub(super) fn df_rough_gain<'py>(
 fn first(np: &Ctx<'_>, v: &Obj<'_>) -> PyResult<f64> {
     np.call_method1("asarray", (v,))?.get_item(0)?.extract()
 }
-fn elevation<'py>(
-    np: &Ctx<'py>,
-    source: &Obj<'py>,
-    lat: &Obj<'py>,
-    lon: &Obj<'py>,
-) -> PyResult<f64> {
-    let ret = source.call1((lat, lon))?;
-    np.call_method1("asarray", (ret, np.getattr("float64")?))?
+fn elevation<'py>(np: &Ctx<'py>, z: &Obj<'py>) -> PyResult<f64> {
+    np.call_method1("asarray", (z, np.getattr("float64")?))?
         .call_method1("reshape", (-1,))?
         .get_item(0)?
         .extract()
@@ -212,21 +178,15 @@ fn road_lines<'py>(
     }
     Ok(())
 }
-fn gather<'py>(
-    md: &Obj<'py>,
+/// The box (la0, lo0, la1, lo1) FORD_REACH_M round (x, y) and the map cells over it.
+#[pyfunction]
+pub(super) fn df_ford_box<'py>(
+    cx: &Ctx<'py>,
     frame: &Obj<'py>,
     x: &Obj<'py>,
     y: &Obj<'py>,
-    cx: &Ctx<'py>,
-    np: &Ctx<'py>,
-    calm: &Ctx<'py>,
-) -> PyResult<(Obj<'py>, Vec<Line>)> {
+) -> PyResult<((f64, f64, f64, f64), Obj<'py>)> {
     let py = cx.py();
-    let tags = PyModule::import(py, "drivetags")?;
-    let cells = PyModule::import(py, "mapcells")?;
-    let data = PyModule::import(py, "mapdata")?;
-    let roads = PyModule::import(py, "roads")?;
-    let tag = tags.call_method1("of", (md,))?;
     let reach = cx.getattr("FORD_REACH_M")?;
     let a = frame.call_method1("enu_to_geodetic", (x.sub(&reach)?, y.sub(&reach)?, 0.))?;
     let b = frame.call_method1("enu_to_geodetic", (x.add(&reach)?, y.add(&reach)?, 0.))?;
@@ -238,29 +198,9 @@ fn gather<'py>(
         scalar(&a, 1)?,
         scalar(&b, 1)?,
     );
-    let points = PyList::empty(py);
-    if !tag.is_none() {
-        let nodes = tag.call_method1("nodes", (la0, lo0, la1, lo1))?;
-        if nodes.is_truthy()? {
-            for row in nodes.try_iter()? {
-                let row = row?;
-                let value = row
-                    .get_item(3)?
-                    .call_method1("get", ("ford", ""))?
-                    .str()?
-                    .call_method0("lower")?;
-                if calm.getattr("FORDS")?.contains(value)? {
-                    let lat = np.call_method1("array", (PyList::new(py, [row.get_item(2)?])?,))?;
-                    let lon = np.call_method1("array", (PyList::new(py, [row.get_item(1)?])?,))?;
-                    let (e, n) = project(frame, &lat, &lon)?;
-                    points.append((first(np, &e)?, first(np, &n)?, calm.getattr("FORD_TOP_M")?))?;
-                }
-            }
-        }
-    }
     let kw = PyDict::new(py);
     kw.set_item("max_cells", 256)?;
-    let keys = match cells.call_method(
+    let keys = match PyModule::import(py, "mapcells")?.call_method(
         "cells_for_bbox",
         (la0.min(la1), lo0.min(lo1), la0.max(la1), lo0.max(lo1)),
         Some(&kw),
@@ -269,21 +209,38 @@ fn gather<'py>(
         Err(e) if e.is_instance_of::<PyValueError>(py) => PyList::empty(py).into_any(),
         Err(e) => return Err(e),
     };
-    let mut lines = Vec::new();
-    for k in keys.try_iter()? {
-        let k = k?;
-        if !md
-            .call_method1("has", (data.call_method1("_key", (&k,))?, "roads"))?
-            .is_truthy()?
-        {
-            continue;
+    Ok(((la0, lo0, la1, lo1), keys))
+}
+
+fn gather<'py>(
+    frame: &Obj<'py>,
+    nodes: &Obj<'py>,
+    cells: &Obj<'py>,
+    np: &Ctx<'py>,
+) -> PyResult<(Obj<'py>, Vec<Line>)> {
+    let py = np.py();
+    let calm = PyModule::import(py, "calming")?;
+    let roads = PyModule::import(py, "roads")?;
+    let points = PyList::empty(py);
+    if nodes.is_truthy()? {
+        for row in nodes.try_iter()? {
+            let row = row?;
+            let value = row
+                .get_item(3)?
+                .call_method1("get", ("ford", ""))?
+                .str()?
+                .call_method0("lower")?;
+            if calm.getattr("FORDS")?.contains(value)? {
+                let lat = np.call_method1("array", (PyList::new(py, [row.get_item(2)?])?,))?;
+                let lon = np.call_method1("array", (PyList::new(py, [row.get_item(1)?])?,))?;
+                let (e, n) = project(frame, &lat, &lon)?;
+                points.append((first(np, &e)?, first(np, &n)?, calm.getattr("FORD_TOP_M")?))?;
+            }
         }
-        let kw = PyDict::new(py);
-        kw.set_item("layers", ("roads",))?;
-        let f = md
-            .call_method("cell", (k,), Some(&kw))?
-            .getattr("layers")?
-            .call_method1("get", ("roads",))?;
+    }
+    let mut lines = Vec::new();
+    for f in cells.try_iter()? {
+        let f = f?;
         if f.is_none() || f.len()? == 0 {
             continue;
         }
@@ -304,25 +261,21 @@ fn gather<'py>(
     ))
 }
 
+/// A ford on its road: (lat, lon) arrays of one point, then x, y, the road's direction (ux, uy), its half width and
+/// the ford's flat bottom length.
+type Site<'py> = (Obj<'py>, Obj<'py>, f64, f64, f64, f64, f64, f64);
+
+/// The mapped fords (nodes: the drive shards'; cells: the road Features round the player) on their roads.
 #[pyfunction]
-pub(super) fn df_ford_rivers<'py>(
-    cx: &Ctx<'py>,
-    md: &Obj<'py>,
+pub(super) fn df_ford_sites<'py>(
     frame: &Obj<'py>,
-    x: &Obj<'py>,
-    y: &Obj<'py>,
-    ground: &Obj<'py>,
-    raw: &Obj<'py>,
-) -> PyResult<Bound<'py, PyList>> {
-    let py = cx.py();
-    let out = PyList::empty(py);
-    if !cx.getattr("UNPAVED")?.is_truthy()? || md.is_none() {
-        return Ok(out);
-    }
+    nodes: &Obj<'py>,
+    cells: &Obj<'py>,
+) -> PyResult<Vec<Site<'py>>> {
+    let py = frame.py();
     let np = PyModule::import(py, "numpy")?;
-    let calm = PyModule::import(py, "calming")?;
-    let river = PyModule::import(py, "riverlines")?;
-    let (points, lines) = gather(md, frame, x, y, cx, &np, &calm)?;
+    let (points, lines) = gather(frame, nodes, cells, &np)?;
+    let mut out = Vec::new();
     let seen = PySet::empty(py)?;
     let round = PyModule::import(py, "builtins")?.getattr("round")?;
     let array = |v: f64| np.call_method1("array", (PyList::new(py, [v])?,));
@@ -348,10 +301,39 @@ pub(super) fn df_ford_rivers<'py>(
         }
         let [x, y] = hit.center;
         let geo = frame.call_method1("enu_to_geodetic", (array(x)?, array(y)?, 0.0))?;
-        let la = geo.get_item(0)?;
-        let lo = geo.get_item(1)?;
-        let zg = elevation(&np, ground, &la, &lo)?;
-        let zr = elevation(&np, raw, &la, &lo)?;
+        out.push((
+            geo.get_item(0)?,
+            geo.get_item(1)?,
+            x,
+            y,
+            hit.axis[0],
+            hit.axis[1],
+            hit.half,
+            top,
+        ));
+    }
+    Ok(out)
+}
+
+/// The water pieces of the sites, heights their (graded ground, DEM) answers (the caller asks: they may wait for a
+/// download, and no Rust frame may be on that thread then).
+#[pyfunction]
+pub(super) fn df_ford_rivers<'py>(
+    cx: &Ctx<'py>,
+    frame: &Obj<'py>,
+    sites: Vec<Site<'py>>,
+    heights: Vec<(Obj<'py>, Obj<'py>)>,
+) -> PyResult<Bound<'py, PyList>> {
+    let py = cx.py();
+    let out = PyList::empty(py);
+    let np = PyModule::import(py, "numpy")?;
+    let calm = PyModule::import(py, "calming")?;
+    let river = PyModule::import(py, "riverlines")?;
+    let round = PyModule::import(py, "builtins")?.getattr("round")?;
+    let array = |v: f64| np.call_method1("array", (PyList::new(py, [v])?,));
+    for ((la, lo, x, y, ux, uy, half, top), (ground, raw)) in sites.into_iter().zip(heights) {
+        let zg = elevation(&np, &ground)?;
+        let zr = elevation(&np, &raw)?;
         if !zg.is_finite() || (zg - zr).abs() < 1e-6 {
             continue;
         }
@@ -363,9 +345,9 @@ pub(super) fn df_ford_rivers<'py>(
                 .get_item(2)?,
         )?;
         let width = top + 1.2 * calm.getattr("FORD_RAMP_M")?.extract::<f64>()?;
-        let reach = hit.half + cx.getattr("FORD_SIDE_M")?.extract::<f64>()?;
-        let dx = -hit.axis[1] * reach;
-        let dy = hit.axis[0] * reach;
+        let reach = half + cx.getattr("FORD_SIDE_M")?.extract::<f64>()?;
+        let dx = -uy * reach;
+        let dy = ux * reach;
         // Match the original NumPy scalar rounding before formatting the river ID.
         let number = |v: f64| {
             round
