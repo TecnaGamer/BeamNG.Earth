@@ -2682,6 +2682,23 @@ def write_tile(out_dir, vfs_dir, aid, tx, ty, rows, flat=False, geo=None):
     return f"{vfs_dir}/{name}", rows.n if isinstance(rows, JsonRows) else len(rows)
 
 
+# A tile whose build raised FAIL_TRIES times (counted FAIL_EVERY_S apart) is left out for LEFT_OUT_S, twice as long each
+# time after, at most LEFT_OUT_MAX_S (Tracker._failed)
+FAIL_TRIES = 5
+FAIL_EVERY_S = 2.0
+LEFT_OUT_S = 60.0
+LEFT_OUT_MAX_S = 480.0
+
+
+class _Fail:
+    """One tile's failed builds (Tracker.fails): counted, the last counted at, left out until (None: not), for how long
+    the next time."""
+    __slots__ = ("n", "at", "until", "hold")
+
+    def __init__(self):
+        self.n, self.at, self.until, self.hold = 0, -1e9, None, LEFT_OUT_S
+
+
 class Tracker:
     """Per connection: which tiles of a kind the mod has (as roads.Tracker): vegetation tiles by default
     (messages veg_tile / veg_drop); the far buildings use one too (buildings.FAR_*)."""
@@ -2721,6 +2738,7 @@ class Tracker:
         self.redo, self.sent_h, self.digests = set(), {}, False
         self.epoch = 0              # (drop_all: a build started before it lands unwanted)
         self._gate = None           # last geotile pass's inputs, for the TRACK_MOVE_M gate
+        self.fails = {}             # key -> _Fail
 
     def redo_all(self):
         """Every geotile sent is asked for again (earthd Connection.stale_run's swap: they may be an older version's);
@@ -2736,7 +2754,7 @@ class Tracker:
     def forget(self):
         """The mod has none of the tiles sent (its level loaded again, earthd Connection.forget_world): every one is
         wanted again (those building land as new ones)."""
-        self.sent = set()
+        self.sent, self.fails = set(), {}
         self.aid = None
         self._gate = None
 
@@ -2762,10 +2780,12 @@ class Tracker:
             else:
                 for f in self.futs.values():
                     f.cancel()
-                self.sent, self.building, self.futs = set(), set(), {}
+                self.sent, self.building, self.futs, self.fails = set(), set(), {}, {}
             self.aid = aid
         if self.pool is None:
             self.pool = TileJobs(self.per_pose, f"{self.kind}-{'geo' if self.geo else 'tile'}")
+        if self.fails:
+            self._try_again()
         view = tuple(view) if view else None
         start = functools.partial(self._start, conn, loop, build)
         if self.geo:
@@ -2794,6 +2814,7 @@ class Tracker:
         import geotiles
         self.sent.discard(key)
         self.sent_h.pop(key, None)
+        self.fails.pop(key, None)
         name = geotiles.key(*key, z)
         conn.send({"type": f"{self.kind}_drop", "anchorId": self.aid, "key": name})
         gone = getattr(getattr(conn, "s", None), "geo_dropped", None)
@@ -2815,7 +2836,50 @@ class Tracker:
             conn.send({"type": f"{self.kind}_drop", "anchorId": self.aid, "key": geotiles.key(*k, z)})
             if callable(gone):
                 gone(self.kind, k, geotiles.key(*k, z))
-        self.sent, self.sent_h, self.redo, self.car = set(), {}, set(), set()
+        self.sent, self.sent_h, self.redo, self.car, self.fails = set(), {}, set(), set(), {}
+
+    def _failed(self, key, e, what):
+        """key's build raised e: it is asked for again, but after FAIL_TRIES failures it is left out for a while
+        (LEFT_OUT_S): taken as sent, without a message. Before, it was asked for on the very next pose for good, and as
+        the nearest go first, per_pose such tiles by the car held every place: two far bridge squares with a NaN deck
+        height, and not one of the 44 round the car came (GitHub #2263). The network's errors never count (OSError:
+        netfetch.FetchError is one), nor a job given up or cancelled.
+        Taken as sent, to whoever reads it: progress() counts it done, so what waits for this kind goes on; the mod
+        ignores the drop of a key it does not have, and keeps the square's coarser buildings (roads.lua squareFilled),
+        as it did while the tile was asked for without end."""
+        import netfetch
+        import pools
+        log.debug("%s %s %s: %s: %s", self.kind, what, key, type(e).__name__, e)
+        if isinstance(e, (OSError, MemoryError, pools.Abandoned, netfetch.RequestCancelled)):
+            return
+        f = self.fails.setdefault(key, _Fail())
+        now = time.monotonic()
+        if now - f.at < FAIL_EVERY_S:
+            return
+        f.n, f.at = f.n + 1, now
+        if f.n < FAIL_TRIES:
+            return
+        f.until, f.hold = now + f.hold, min(2 * f.hold, LEFT_OUT_MAX_S)
+        self.redo.discard(key)
+        self.sent.add(key)
+        if f.n == FAIL_TRIES:
+            log.warning("%s %s %s left out for now, its build failed %d times: %s: %s", self.kind, what, key, f.n,
+                        type(e).__name__, e, exc_info=e)
+
+    def _try_again(self):
+        """The tiles left out long enough (_failed) asked for once more: a geotile as redo_all's (it stays counted as
+        sent meanwhile), an anchor's tile as one not sent."""
+        now = time.monotonic()
+        for k in [k for k, f in self.fails.items() if f.until is not None and now >= f.until]:
+            if k not in self.sent:          # (dropped since)
+                del self.fails[k]
+                continue
+            self.fails[k].until = None
+            if self.geo:
+                self.redo.add(k)
+                self._gate = None
+            else:
+                self.sent.discard(k)
 
     def _built_geo(self, conn, key, fut, epoch=None):
         import geotiles
@@ -2828,13 +2892,14 @@ class Tracker:
         try:
             res = fut.result()
         except Exception as e:
-            log.debug("%s geotile %s: %s: %s", self.kind, key, type(e).__name__, e)
+            self._failed(key, e, "geotile")
             return
         pre = res if isinstance(res, staging.Inlined) else None
         if pre is not None:
             res = pre.res
         if res is None:
             return
+        self.fails.pop(key, None)
         path, n, frame, pivot = res[:4]
         shapes = res[4] if len(res) > 4 else None       # (the far geotiles': {what: shape file}, pooled paths below)
         h = pre.digest if pre is not None else None
@@ -2884,7 +2949,7 @@ class Tracker:
         try:
             res = fut.result()
         except Exception as e:
-            log.debug("%s tile %s: %s: %s", self.kind, key, type(e).__name__, e)
+            self._failed(key, e, "tile")
             return
         pre = res if isinstance(res, staging.Inlined) else None
         if pre is not None:
@@ -2892,6 +2957,7 @@ class Tracker:
         if res is None:                 # its cells not at hand yet: asked again on a later pose
             return
         path, n = res
+        self.fails.pop(key, None)
         self.sent.add(key)
         m = {"type": f"{self.kind}_tile", "anchorId": aid, "key": f"{key[0]}_{key[1]}", "path": path, "n": n}
         out_dir = getattr(getattr(conn, "s", None), "out_dir", None)
