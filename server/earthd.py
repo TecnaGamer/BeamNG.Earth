@@ -6691,7 +6691,7 @@ class Server:
                     log.info("base photo %s: roads: %s", (anchor.id, cx, cy), e)
                     revisitmod.fault(here=True)
             stamps.append(("roads", time.perf_counter()))
-            xs, ys, step = rockfacemod.block_axes(x0, y0, size, genground.ON)
+            xs, ys, step = rockfacemod.block_axes(x0, y0, size)
             try:
                 zoom = anchor.zooms[0]
                 _, U = heightmap.surface(anchor.frame, lambda la, lo: self.dem.sample(la, lo, zoom), xs, ys)

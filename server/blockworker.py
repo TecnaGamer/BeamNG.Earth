@@ -5288,7 +5288,7 @@ def _base_photo(lat, lon, x0, y0, size, px, tex, buildings, rock_zoom, path, cac
             except Exception as e:      # the photo stays as it is (not kept: rule K)
                 log.info("base photo: roads: %s", e)
                 revisit.fault(here=True)
-        xs, ys, step = rockfacemod.block_axes(x0, y0, size, genground.ON)
+        xs, ys, step = rockfacemod.block_axes(x0, y0, size)
         try:            # (earthd.Server.write_base)
             _, U = heightmap.surface(frame, lambda la, lo: _s.dem.sample(la, lo, rock_zoom), xs, ys)
             rgb = rockfacemod.rock(rgb, frame, x0, y0, size, U, xs[0], ys[0], step)
@@ -5532,7 +5532,7 @@ def _far_tile_(aid, lat, lon, tile, zoom, q, ref_zoom, with_sink, layout, tex, m
     import genground
     rgb = None
     genground.clear_fade()
-    generated = not tex.get("quick") and genground.far_enabled(tile.level, sq[2], px)
+    generated = genground.ON and not tex.get("quick") and genground.far_enabled(tile.level, sq[2], px)
     if generated:  # (the generated ground's near rings: earthd.Server.render_tile)
         try:
             got = genground.render_far(im, frame, *sq, px, getattr(_s, "md", None), _paint_surface(), _s.widths,
