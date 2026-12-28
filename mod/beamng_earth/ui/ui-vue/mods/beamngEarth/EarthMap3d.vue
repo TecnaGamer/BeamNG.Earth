@@ -91,7 +91,7 @@
           <button class="map-btn small" :disabled="!!ms.cannotGo || busy" @click="teleportTo(ms.gps.lat, ms.gps.lon, ms.gps.name)">{{ criticalText("map3d.teleport", "Teleport") }}</button>
           <button class="map-btn small" :class="{ primary: ms.gps.autodrive }" @click="setAutodrive(!ms.gps.autodrive)"
                   :title="ms.gps.autodrive ? t('map.autodriveStop') : t('map.autodriveHelp')">
-            {{ ms.gps.autodrive ? t('map.autodriveOn') : t('welcome.autodrive') }}</button>
+            {{ ms.gps.autodrive ? (ms.gps.autodriveWaiting ? t('map.autodriveWaiting') : t('map.autodriveOn')) : t('welcome.autodrive') }}</button>
           <button class="map-btn small" @click="clearGps">{{ t('map3d.clear') }}</button>
         </div>
         <!-- the stops on the way (right-click "Add stop here"), in the order driven; a stop passed leaves the list -->

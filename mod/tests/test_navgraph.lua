@@ -283,6 +283,31 @@ do
   local _, _, _, _, _, h2 = N.aheadSpot(0, 0, 0, -30, box)
   T.check(h2 and h2 <= 256 - N.GUARD_M - 20, 'aheadSpot: south, limited by the box too')
 end
+-- PR #1277: placed past the traffic already on the player's way, while the block has room for it
+do
+  local cars = { { x = 80, y = 3, z = 0 }, { x = 120, y = 7, z = 0 }, { x = 150, y = 0, z = 9 }, { x = 900, y = 0, z = 0 },
+                 { x = -40, y = 0, z = 0 } }
+  T.check(N.aheadLead(0, 0, 0, 30, 0, cars) == 80,
+    'aheadLead: the car on his line counts; the next carriageway, the bridge above, one far off and one behind do not')
+  T.check(N.aheadLead(0, 0, 0, 10, 0, cars) == 0 and N.aheadLead(0, 0, 0, 30, 0, {}) == 0, 'aheadLead: slow, or nobody')
+  T.check(N.aheadLead(0, 0, 0, 0, -30, { { x = 1, y = -90, z = 1 } }) == 90, 'aheadLead: along the way he drives')
+  local wide = { -512, -512, 512, 512 }
+  local x, _, _, _, lo, hi = N.aheadSpot(0, 0, 30, 0, wide, 80)
+  T.check(x == 80 and lo == N.AHEAD_M[1] and hi == N.AHEAD_M[2], 'aheadSpot: from the car in front')
+  local near = { -256, -256, 256, 256 }
+  local x2, _, _, _, _, h2 = N.aheadSpot(0, 0, 30, 0, near, 200)
+  local x3, _, _, _, _, h3 = N.aheadSpot(0, 0, 30, 0, near)
+  T.check(x2 == x3 and h2 == h3 and x2 == 0, 'aheadSpot: no room past it: still ahead of the player, not behind him')
+end
+-- PR #1453: Autodrive's car near the end of the clipped graph takes a one-cell move at once, any other waits for RECLIP_M
+do
+  local a, b = { -512, -512, 512, 512 }, { -384, -512, 640, 512 }
+  T.check(N.shouldReclip(a, b, 200, 0, 31, 0), 'at 70 mph, 312 m from the clip: the graph follows')
+  T.check(not N.shouldReclip(a, b, 0, 0, 31, 0), 'far enough from it to keep the speed: not yet')
+  T.check(not N.shouldReclip(a, b, 200, 0, 13, 0), 'at 30 mph there: not yet')
+  T.check(not N.shouldReclip(a, b, 0, 300, 0, 31), 'heading for an edge the move did not push out: nothing to gain')
+  T.check(not N.shouldReclip(a, b, 480, 0, 0, 0), 'standing: the direction is unknown')
+end
 
 -- a rebase moves the graph into the new anchor (core finishRebase): kept and applied again at once
 do

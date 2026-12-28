@@ -641,6 +641,20 @@ do
     'a late completion notification cannot re-enable disabled Autodrive')
 end
 
+-- PR #1453: the map says that Autodrive is on but has nothing to drive (status().autodriveWaiting)
+do
+  local f = fixture()
+  T.check(f.gps.autodrive() and not f.gps.status().autodriveWaiting, 'driving: not waiting')
+  f.healthy = false; f:step()
+  T.check(f.gps.status().autodriveWaiting == true, 'the world server away: waiting')
+  f.healthy = true; f:step()
+  T.check(not f.gps.status().autodriveWaiting, 'back: driving again')
+  f.gps.onAiRouteDone(1)
+  T.check(f.gps.status().autodriveWaiting == true, 'the end of the loaded road: waiting for more')
+  f.gps.setAutodrive(false)
+  T.check(f.gps.status().autodriveWaiting == nil, 'off: not waiting')
+end
+
 -- Projected road endpoints still count when the final target is below the road on a slope.
 do
   local f = fixture({ 'w', 'j', { pos = { x = 199.8, y = 0, z = 2.994 }, linkCount = 2 },
