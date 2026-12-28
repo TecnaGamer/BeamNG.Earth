@@ -843,6 +843,7 @@ reads a folder on the same PC. Hosting them needs a signed release first. See [I
 | variable | default | what it does |
 |---|---|---|
 | `BNE_O3I_DIR` | not set (off) | the folder of an open3dEarth site; its buildings are drawn where the map has the same ones |
+| `BNE_O3I_TERRAIN_DIR` | not set (off) | the folder of an open3dEarth site; its terrain files' ground heights are used where it has some |
 | `BNE_O3I_VERTS` | `560000` | how many vertices those buildings may use in one near tile before some get flat windows and doors |
 
 ## Run your own CDN, step by step

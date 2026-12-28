@@ -571,8 +571,9 @@ def roadz_files(r, src, key):
     here (round 2 #15; the endpoint's lidar root, dem.provenance_id, takes nothing pinned either)."""
     if r is None:
         return None
+    import o3iground
     import revisit
-    if revisit.endpoint_session():
+    if revisit.endpoint_session() or o3iground.active():        # (nor with open3dEarth's terrain files in the heights)
         return None
     arrs = r.one(key, f"z:{src}")
     if arrs is None:

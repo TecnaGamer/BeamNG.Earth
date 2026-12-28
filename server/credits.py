@@ -75,6 +75,7 @@ ELEVATION = {
              "(Natural Resources Canada, HRDEM - CanElevation Series)",
     "hkdtm": "2020 LiDAR terrain model of the Civil Engineering and Development Department, (c) Government of the Hong "
              "Kong SAR, from DATA.GOV.HK and the CSDI Portal, data changed",
+    "o3i": "open3dEarth terrain files",      # (their own sources: o3iground._credit, when a run uses some)
     polardem.SOURCE: "Produced using Copernicus WorldDEM-30 (c) DLR e.V. 2010-2014 and (c) Airbus Defence and Space GmbH "
                      "2014-2018 provided under COPERNICUS by the European Union and ESA; all rights reserved",
 }
@@ -105,7 +106,7 @@ SHORT = {
     f"dem:{demmod.MAPTERHORN['name']}": "Mapterhorn", f"dem:{demmod.AWS['name']}": "AWS Terrain Tiles / Mapzen",
     f"dem:{polardem.SOURCE}": "Copernicus DEM (DLR, Airbus)",
     "dem:hrdem": "NRCan HRDEM (OGL-Canada)", "dem:lidarbc": "LidarBC (OGL-BC)",
-    "dem:hkdtm": "HK Gov CEDD LiDAR (DATA.GOV.HK, CSDI)",
+    "dem:hkdtm": "HK Gov CEDD LiDAR (DATA.GOV.HK, CSDI)", "dem:o3i": "open3dEarth terrain files",
     WEATHER_ID: "Open-Meteo",
     IMS_ID: "NOAA IMS",
 }
@@ -253,6 +254,7 @@ def tile_sources(frame, bbox, dem, zoom, used):
     ids = {f"img:{name}" for name, n in used.items() if name not in NOT_SOURCES and n > 0}
     if used.get("colormatch", 0) > 0:       # --colormatch: the S2 layers the correction came from
         ids |= {f"img:{name}" for name in colormatchmod.REFS}
+    import o3iground
     served = getattr(dem, "served", None)
     if served is not None and zoom is not None:
         for k in dem_keys(frame, bbox, zoom):
@@ -265,6 +267,8 @@ def tile_sources(frame, bbox, dem, zoom, used):
                 ids.add("dem:lidarbc")
             if k in getattr(dem, "hkdtm_served", ()):
                 ids.add("dem:hkdtm")
+            if o3iground.meets(k):
+                ids.add("dem:o3i")
     if callable(getattr(dem, "polar", None)) and polar_covered(frame, bbox, dem.polar()):
         ids.add(f"dem:{polardem.SOURCE}")
     return frozenset(ids)

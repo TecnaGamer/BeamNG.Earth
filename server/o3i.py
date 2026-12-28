@@ -23,7 +23,6 @@ A failure that may pass (a file missing or cut short) draws BNE's building and m
 (revisit.fault). An answer that the same files will always give is kept, also that they hold too much for one call: the
 library counts what it unpacks and refuses in time, for running out of memory would end the process.
 """
-import ctypes
 import functools
 import hashlib
 import io
@@ -32,7 +31,6 @@ import logging
 import math
 import os
 import re
-import sys
 import threading
 import time
 from collections import OrderedDict
@@ -44,7 +42,9 @@ import fast
 import geodesy
 import geotiles
 import landmarks
+import o3ilib
 import revisit
+from o3ilib import ABI, C_CALLS, OPS, Buf, Refused, Unread, _load, _parse     # noqa: F401 (the tests' names too)
 from polygon import contains_points
 
 log = logging.getLogger("earthd.o3i")
@@ -69,8 +69,6 @@ def _verts(text, default=560000):
 VERTS = _verts(os.environ.get("BNE_O3I_VERTS"))     # vertices of the files' buildings of one match at most ...
 SHAPE_MIN_VERTS = 60000         # ... and of one shape, unless the tile's buildings do not fit its shapes (shape_verts)
 SHAPE_WARN_VERTS = 140000       # a shape over this is said in the log
-ABI = 2                         # the library's interface (o3i_abi)
-OPS = {"info": 1, "near": 2, "list": 3, "mesh": 4}
 MESH_ITEMS = 4096               # buildings of one MESH call at most (the library's own cap)
 MEMO_ANSWERS = 64               # answers a Site keeps at most ...
 MEMO_BYTES = 32 << 20           # ... and their size together
@@ -116,97 +114,14 @@ KEY_RE = re.compile(r"(way|relation)/([1-9][0-9]*)")
 SOURCE = "org.osm.overpass"
 
 
-# --------------------------------------------------------------------------------------------------- the library
-
-class Buf(ctypes.Structure):
-    _fields_ = [("ptr", ctypes.POINTER(ctypes.c_uint8)), ("len", ctypes.c_size_t), ("cap", ctypes.c_size_t)]
-
-
-# (name, result, arguments) of the C interface
-C_CALLS = (("o3i_abi", ctypes.c_uint32, ()),
-           ("o3i_open", ctypes.c_int32, (ctypes.c_char_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_uint64),
-                                         ctypes.POINTER(Buf))),
-           ("o3i_call", ctypes.c_int32, (ctypes.c_uint64, ctypes.c_uint32, ctypes.c_char_p, ctypes.c_size_t,
-                                         ctypes.POINTER(Buf))),
-           ("o3i_free", None, (ctypes.POINTER(Buf),)),
-           ("o3i_close", None, (ctypes.c_uint64,)))
-
-
-class Refused(Exception):
-    """The files (or a request) are no good: the same answer every time."""
-
-
-class Unread(Exception):
-    """Not to be had now: a file missing or not its digest, a panic."""
-
-
-def _load():
-    """The library with the C interface: earthfast when it has it, else native/o3i/o3i_native (a
-    checkout's own build: outside server, which tools/package.py packs whole). Refused: none."""
-    here = os.path.dirname(os.path.abspath(__file__))
-    for path in (getattr(fast._ef, "__file__", None),
-                 os.path.join(os.path.dirname(here), "native", "o3i",
-                              "o3i_native" + (".dll" if sys.platform == "win32" else ".so"))):
-        if not path or not os.path.isfile(path):
-            continue
-        try:
-            lib = ctypes.CDLL(path)
-            for name, result, args in C_CALLS:
-                fn = getattr(lib, name)
-                fn.restype, fn.argtypes = result, list(args)
-        except (OSError, AttributeError):
-            continue
-        return lib
-    raise Refused("its native library is not built (tools/build_o3i.py)")
-
-
-def _answer(lib, code, buf):
-    """The bytes of a call's answer, its buffer given back; Refused / Unread for the codes that are not 0."""
-    try:
-        got = ctypes.string_at(buf.ptr, buf.len) if buf.ptr and buf.len else b""
-    finally:
-        lib.o3i_free(ctypes.byref(buf))
-    if code == 0:
-        return got
-    why = got.decode("utf-8", "replace")[:300] or f"code {code}"
-    raise (Refused if code in (1, 3) else Unread)(why)
-
-
-def _parse(blob):
-    """(the reply's JSON, {name: array}) of a reply blob; Refused when it is not one."""
-    try:
-        n = int.from_bytes(blob[4:8], "little")
-        if blob[:4] != b"O3IB" or 8 + n > len(blob):
-            raise ValueError("not a reply")
-        head = json.loads(blob[8:8 + n].decode("utf-8"))
-        base = (8 + n + 7) // 8 * 8
-        arrays = {}
-        for name, (dtype, shape, at) in head.get("arrays", {}).items():
-            dt = np.dtype(dtype).newbyteorder("<")
-            count = math.prod(int(v) for v in shape)
-            arrays[name] = np.frombuffer(blob, dt, count, base + int(at)).reshape(shape) if count \
-                else np.zeros(shape, dt)
-        return head, arrays
-    except (ValueError, TypeError, KeyError, AttributeError) as e:
-        raise Refused(f"a reply of the native library is not readable ({type(e).__name__})") from None
-
-
-class Site:
+class Site(o3ilib.Opened):
     """One pinned build of the files, opened in this process."""
 
     def __init__(self, folder, pin=None):
         """pin: "<area>:<sha256>", or None for the site's latest."""
         self.folder = folder
-        self._lib = _load()
-        if self._lib.o3i_abi() != ABI:
-            raise Refused(f"its native library speaks interface {self._lib.o3i_abi()}, this server {ABI}: build it again "
-                          "(tools/build_o3i.py)")
         area, sha = pin.rsplit(":", 1) if pin else (None, None)
-        req = json.dumps({"dir": folder, "area": area, "pin": sha}).encode()
-        handle, buf = ctypes.c_uint64(0), Buf()
-        code = self._lib.o3i_open(req, len(req), ctypes.byref(handle), ctypes.byref(buf))
-        _answer(self._lib, code, buf)
-        self._handle = handle.value
+        super().__init__(_load(), {"dir": folder, "area": area, "pin": sha})
         head, _ = self.call("info", {})
         try:
             self.pin = f"{head['area']}:{head['pin']}"
@@ -220,21 +135,6 @@ class Site:
         self.colours = Colours(self)
         self._memo, self._memo_bytes = OrderedDict(), 0     # {(operation, box): (its answer, its size)}
         self._lock = threading.Lock()
-
-    def close(self):
-        handle, self._handle = self._handle, None
-        if handle is not None:
-            self._lib.o3i_close(handle)
-
-    def raw(self, op, req):
-        """The reply blob of one operation."""
-        body, buf = json.dumps(req, allow_nan=False).encode(), Buf()
-        code = self._lib.o3i_call(self._handle, OPS[op], body, len(body), ctypes.byref(buf))
-        return _answer(self._lib, code, buf)
-
-    def call(self, op, req):
-        """(JSON, arrays) of one operation."""
-        return _parse(self.raw(op, req))
 
     def asked(self, op, box):
         """call for a box (e0, n0, e1, n1) in level metres, the last answers kept (a near and a far tile's, a tile's key

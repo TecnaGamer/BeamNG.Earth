@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the reader of open3dEarth's instruction files (native/o3i) and put it where server/o3i.py finds it:
+"""Build the reader of open3dEarth's instruction files (native/o3i) and put it where server/o3ilib.py finds it:
 native/o3i/o3i_native.so, or .dll on Windows (not in server, which tools/package.py packs whole). For this machine only
 and never committed. A release is meant to have the same functions in earthfast; until then this is the only way to get
 them. Needs Rust (https://rustup.rs).
@@ -34,8 +34,8 @@ def build(offline=False):
 
 
 def check():
-    # (read, not imported: o3i.py needs the server's packages)
-    with open(os.path.join(ROOT, "server", "o3i.py"), encoding="utf-8") as f:
+    # (read, not imported: it needs the server's packages)
+    with open(os.path.join(ROOT, "server", "o3ilib.py"), encoding="utf-8") as f:
         abi = int(re.search(r"^ABI = (\d+)", f.read(), re.M).group(1))
     if not os.path.isfile(LIBRARY):
         sys.exit(f"{LIBRARY} is not built")

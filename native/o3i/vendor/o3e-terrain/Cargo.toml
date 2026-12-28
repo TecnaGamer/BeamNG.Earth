@@ -1,0 +1,11 @@
+[package]
+name = "o3e-terrain"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Terrain heights of the instruction files: one pyramid, each level stored as the correction of the level above"
+
+[lib]
+name = "o3e_terrain"

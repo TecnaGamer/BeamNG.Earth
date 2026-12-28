@@ -1,7 +1,7 @@
-# Buildings from open3dEarth instruction files (experiment)
+# Buildings and ground from open3dEarth instruction files (experiment)
 
 **Off by default. Not yet checked in a game, and not yet tried with a real site's files.** So far it was only tested with a
-small made-up site in the server's tests.
+small made-up site in the server's tests. The ground has its own switch and section: [Ground from terrain files](#ground-from-terrain-files).
 
 [open3dEarth](https://github.com/TecnaGamer/open3dEarth) describes a place in *instruction files*: small files that say
 how each building is built up (walls, storeys, windows, doors, roof) instead of storing a finished model. BeamNG.Earth's
@@ -112,20 +112,60 @@ If one check fails, BeamNG.Earth draws the whole building as it always did, so t
 Every file is checked against a digest (SHA-256) before use. That finds damaged files. It does not prove who made the
 site: only use folders from someone you trust.
 
+## Ground from terrain files
+
+**Off by default. Not yet checked in a game.** The world server can also read open3dEarth's *terrain files*: measured ground
+heights, packed small. This has its own switch and works with or without the buildings. It was tested with an invented
+place, and with thirteen real places of about 1 km² (USGS lidar, posts every 1 m): there the server's height tiles stay
+within 0.10 m of the original survey near the road (zoom 15 and 16).
+
+1. Build the library once, as above.
+2. Set `BNE_O3I_TERRAIN_DIR` to the site folder (the one that holds a `terrain` folder) and start the server from the same
+   window. All areas in it are used (64 at most). The log names each one, with its source and licence.
+
+To turn it off, unset the variable and restart. The folder is never changed.
+
+What it does:
+
+- The heights go into the elevation that everything else is built on, so roads, buildings, water, trees and the ground all
+  stand on the same surface.
+- Over the last 60 m before an area's edge the heights fade into the usual ones, so there is no step. If the two sources
+  measure height from a different zero, the difference is spread over those 60 m.
+- Places are built again the first time, also outside the areas: what is built with the files is kept apart from what is
+  built without them. Without the files, everything already in the cache is used again.
+
+What it does not do:
+
+- Only areas in UTM coordinates (NAD83, ETRS89 or WGS84). Others are left out, with a warning.
+- The far distance (zoom 11 and coarser) keeps the usual heights, and so does a sea at exactly 0 m.
+- Shared road heights that the project has worked out in advance are not used in a run with terrain files.
+- In multiplayer, every player needs the same files. Otherwise cars can float above or sink into the ground for others.
+- Where the usual elevation already comes from the same survey, as in much of the United States, you will see almost no
+  difference.
+
+An area whose index is missing, damaged or of a newer format is left out until the next start, with a warning. If one of
+its other files is missing or damaged, the usual heights are used there and nothing built from them is kept, so it is
+tried again.
+
+`BNE_O3I_TERRAIN_PIN` is set by the server for its own worker processes. Do not set it.
+
 ## For developers
 
-- `native/o3i`: the library. It has a small C interface that `server/o3i.py` calls. `native/o3i/vendor` holds exact copies of
-  open3dEarth's two reader crates. Do not edit them: change them in open3dEarth, then run
+- `native/o3i`: the library. It has a small C interface that `server/o3ilib.py` calls. `native/o3i/vendor` holds exact copies of
+  open3dEarth's three reader crates. Do not edit them: change them in open3dEarth, then run
   `python3 tools/vendor_o3e.py <open3dEarth checkout>` (`--check` only compares) and build the library again.
+- `server/o3ilib.py`: the calls into the library. `server/o3iground.py`: the terrain files; its hook is
+  `Dem._instructions` in `server/dem.py`.
 - `server/o3i.py`: matching, placement and colours. The hooks are in `server/buildings.py` and `server/blockworker.py`.
 - Finished tiles made from a file are kept in the cache like others, under a key that names the file's digests, so a new
   version of the site is not mixed with an old one. The mean colours of the textures are kept in the cache folder under `o3i/`.
   Both are only copies and can be deleted.
 - `server/tests/data/o3i` holds an invented site and a few cells with something wrong, all written by open3dEarth's tools.
-- Tests: `test_o3i_native`, `test_o3i`, `test_o3i_hooks`. Tests that need the library are skipped, with a message,
+  Its `ground` folder is an invented terrain.
+- Tests: `test_o3i_native`, `test_o3i`, `test_o3i_hooks`, `test_o3iground`. Tests that need the library are skipped, with a message,
   where it is not built; such a run does not show that the feature works.
 - For a release, a maintainer links the same crate into the server's Rust module (`earthfast`). Its release profile must
-  then switch `overflow-checks` on for `o3i`, `o3e-reader` and `o3e-reader-host`, as `native/o3i/Cargo.toml` does.
+  then switch `overflow-checks` on for `o3i`, `o3e-reader`, `o3e-reader-host` and `o3e-terrain`, as `native/o3i/Cargo.toml` does.
 - The design, its limits and what must be settled in the format before more areas are given out: open3dEarth's
   `research/places/bne1/DESIGN.md`.
 

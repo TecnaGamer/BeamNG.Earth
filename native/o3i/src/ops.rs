@@ -4,7 +4,8 @@ use crate::{
     budget,
     material::{self, Look, Paint, Rgb, Tints, DETAIL, GLASS_LIT, MATERIALS},
     reply::{dict, list, num, text, Reply},
-    Fail,
+    ground::Ground,
+    Fail, Opened,
 };
 use o3e_reader::{digest::sha256, tables::parse_manifest, value::Value};
 use o3e_reader_host::{
@@ -32,7 +33,7 @@ const MAX_VERTICES: usize = 1 << 23;
 const MAX_M: f64 = 1e6;
 
 type Key = (i32, i32);
-type Answer = Result<Reply, Fail>;
+pub type Answer = Result<Reply, Fail>;
 
 fn parse(req: &[u8]) -> Result<Value, Fail> {
     if req.len() > MAX_REQUEST {
@@ -42,7 +43,7 @@ fn parse(req: &[u8]) -> Result<Value, Fail> {
     doc.dict().map_err(|_| Fail::Bad("request is not an object"))?;
     Ok(doc)
 }
-fn field<'a>(doc: &'a Value, key: &'static str) -> Result<&'a Value, Fail> {
+pub fn field<'a>(doc: &'a Value, key: &'static str) -> Result<&'a Value, Fail> {
     doc.field(key).map_err(|_| Fail::Bad(key))
 }
 fn numbers<const N: usize>(v: &Value, key: &'static str) -> Result<[f64; N], Fail> {
@@ -62,7 +63,7 @@ fn integer(x: f64) -> Result<i32, Fail> {
     }
 }
 
-pub fn open(req: &[u8]) -> Result<Site, Fail> {
+pub fn open(req: &[u8]) -> Result<Opened, Fail> {
     let doc = parse(req)?;
     let optional = |key: &'static str| match doc.get(key) {
         Ok(None | Some(Value::Null)) => Ok(None),
@@ -70,16 +71,23 @@ pub fn open(req: &[u8]) -> Result<Site, Fail> {
         _ => Err(Fail::Bad(key)),
     };
     let dir = optional("dir")?.ok_or(Fail::Bad("dir"))?;
-    Ok(Site::open(Path::new(dir), optional("area")?, optional("pin")?)?)
+    let (dir, area, pin) = (Path::new(dir), optional("area")?, optional("pin")?);
+    Ok(match doc.get("ground") {
+        Ok(None) => Opened::Site(Box::new(Site::open(dir, area, pin)?)),
+        Ok(Some(Value::Bool(true))) => Opened::Ground(Box::new(Ground::open(dir, area.ok_or(Fail::Bad("area"))?, pin)?)),
+        _ => return Err(Fail::Bad("ground")),
+    })
 }
 
-pub fn call(site: &Site, op: u32, req: &[u8]) -> Result<Vec<u8>, Fail> {
+pub fn call(on: &Opened, op: u32, req: &[u8]) -> Result<Vec<u8>, Fail> {
     let doc = parse(req)?;
-    let answer = match op {
-        1 => info(site),
-        2 => near(site, &doc),
-        3 => list_buildings(site, &doc),
-        4 => mesh(site, &doc),
+    let answer = match (on, op) {
+        (Opened::Site(site), 1) => info(site),
+        (Opened::Site(site), 2) => near(site, &doc),
+        (Opened::Site(site), 3) => list_buildings(site, &doc),
+        (Opened::Site(site), 4) => mesh(site, &doc),
+        (Opened::Ground(ground), 1) => ground.info(),
+        (Opened::Ground(ground), 5) => ground.heights(&doc),
         _ => Err(Fail::Bad("no such operation")),
     };
     Ok(answer?.bytes())

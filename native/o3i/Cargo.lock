@@ -110,12 +110,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "o3e-terrain"
+version = "0.1.0"
+
+[[package]]
 name = "o3i"
 version = "0.1.0"
 dependencies = [
  "libm",
  "o3e-reader",
  "o3e-reader-host",
+ "o3e-terrain",
 ]
 
 [[package]]

@@ -519,6 +519,8 @@ NOT_SWITCHES = ("BNE_CW_BUDGET_S",  # retired wall-clock solver budget
                 # (the open3dEarth instruction files, o3i.py: the building tiles near them hold their digests and the
                 # vertex budget, blockworker._nyc_key; no other key holds the folder, the pin, the place or the budget)
                 "BNE_O3I_DIR", "BNE_O3I_PIN", "BNE_O3I_PLACE", "BNE_O3I_VERTS",
+                # (where their terrain files are; which ones a run reads is a switch: BNE_O3I_TERRAIN_PIN, o3iground.py)
+                "BNE_O3I_TERRAIN_DIR",
                 "BNE_PHOTO_SURFACE",        # (retired 2026-11-26: a player's old setting is ignored, the default's keys)
                 "BNE_ROADSYS_TUNNELS",      # (retired 2026-12-03, tq259 round 14: the record-built tunnels are removed;
                                             # nothing reads it, a leftover value keys as unset: the default's items)

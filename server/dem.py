@@ -64,6 +64,7 @@ import lidarbc as lidarbcmod
 import mtrelease
 from mtrelease import COVERAGE_URL, MT_RELEASE, mapterhorn_cache_prefix, pinned_release, release_dir
 import netfetch
+import o3iground
 import polardem
 import revisit
 import staging
@@ -620,7 +621,8 @@ def provenance_id():
     if revisit.endpoint_session():
         tok = revisit.endpoint_token()
         ep = "-ep" + (f"-{tok}" if tok else "")
-    return f"dem{ELEVATION_ID}-{DECODED_VERSION}-{source_cache_id()}{ep}"
+    files = o3iground.tag()         # (open3dEarth's terrain files, BNE_O3I_TERRAIN_DIR; "" without)
+    return f"dem{ELEVATION_ID}-{DECODED_VERSION}-{source_cache_id()}{'-' + files if files else ''}{ep}"
 
 
 def mt_cdn_base(release):
@@ -922,6 +924,27 @@ class Dem:
                 self.hkdtm_served.add(key)
         return out
 
+    def _instructions(self, key, a):
+        """Tile key's heights a with open3dEarth's terrain files' (o3iground.py, BNE_O3I_TERRAIN_DIR) put in where they
+        have some. Files not to be had now: a, not mirrored, and nothing built on it kept."""
+        if a is None or not o3iground.active():
+            return a
+        try:
+            out = o3iground.put_in(key, a)
+        except o3iground.Unread as e:
+            self._count("o3i:error")
+            self._partial()
+            revisit.fault()
+            log.debug("terrain files %s: %s", key, e)
+            return a
+        except o3iground.Refused as e:          # (the same every time)
+            self._count("o3i:refused")
+            log.warning("terrain files: tile %s keeps the usual heights: %s", key, e)
+            return a
+        if out is not a:
+            self._count("o3i:tile")
+        return out
+
     def _blend(self, key, a, h, ok):
         """Tile key's heights a with lidar heights h put in where ok, their edges feathered into a over
         HRDEM_FEATHER_M (a new array; a itself where there are none off its sea)."""
@@ -1053,6 +1076,8 @@ class Dem:
         where the opt-in Canadian lidar reads. grading.ease_coarse (GitHub #414). True over Hong Kong's DTM (hkdtm.py)
         too: the grading's lidar-terrain underpass rules dug Sha Tin's roads 4-6 m under its unmeasured viaducts there
         (ground roads p90 4.8 m off the DTM, 0.2 m with the coarse rules)."""
+        if self._measured_files(lat, lon).any():
+            return False
         idx = self._coverage()
         if idx is None:
             revisit.fault(here=True)   # grading used the unknown-depth default
@@ -1062,6 +1087,17 @@ class Dem:
         if (self.lidarbc is not None or HRDEM_NEAR) and hrdemmod.in_bounds(GLOBAL_ZOOM, *_tile_xy(lat, lon, GLOBAL_ZOOM)):
             return False
         return True
+
+    def _measured_files(self, lat, lon):
+        """Per point: measured heights of open3dEarth's terrain files (o3iground.py) there? Not to be had now: no, and
+        the reading build is not kept."""
+        if not o3iground.active():
+            return np.zeros(np.shape(lat), bool)
+        try:
+            return o3iground.measured_at(lat, lon)
+        except (o3iground.Refused, o3iground.Unread):
+            revisit.fault(here=True)
+            return np.zeros(np.shape(lat), bool)
 
     def _archive_items(self):
         """The file list's regional archives (mtarchive.archives_of), or None while there is no list."""
@@ -1728,7 +1764,8 @@ class Dem:
         # (made with the opt-in Canadian lidar, the settings page's Experimental switch: BNE_LIDARBC's own files and
         # its bias, BNE_HRDEM_NEAR's whole HRDEM. Their tiles apart: off, the mirror's tiles as before)
         hk += ("b" if getattr(self, "lidarbc", None) is not None else "") + \
-            ("n" if getattr(self, "hrdem_near", HRDEM_NEAR) else "")
+            ("n" if getattr(self, "hrdem_near", HRDEM_NEAR) else "") + \
+            (o3iground.tag() if o3iground.meets(key) else "")       # (open3dEarth's terrain files at or near the tile)
         return os.path.join(self.cache_dir, "decoded", f"v{DECODED_VERSION}m{MIRROR_GEN}",
                             _source_cache_id(self.release, self.cdn_release is not None),
                             f"g{int(self.ground_filter)}{hk}", str(z), str(x),
@@ -1899,7 +1936,7 @@ class Dem:
         return None
 
     def _make_tile(self, key):
-        return self._hongkong(key, self._canada(key, self._make_tile0(key)))
+        return self._instructions(key, self._hongkong(key, self._canada(key, self._make_tile0(key))))
 
     def _make_tile0(self, key):
         fast.require(678, "DEM source selection")
@@ -2225,7 +2262,7 @@ class Dem:
                 if got:
                     out |= (xs == k[0]) & (ys == k[1])
                     break
-        return out
+        return out | self._measured_files(lat, lon)
 
     def sample_raw12(self, lat, lon):
         """Bilinear heights (m) of the raw z12 surface model (Mapterhorn's z12 tiles as they are: no ground filter, no

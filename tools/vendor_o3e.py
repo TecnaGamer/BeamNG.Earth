@@ -17,7 +17,7 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 VENDOR = os.path.join(ROOT, "native", "o3i", "vendor")
-CRATES = ("o3e-reader", "o3e-reader-host")
+CRATES = ("o3e-reader", "o3e-reader-host", "o3e-terrain")
 RECORD = "SOURCE.json"
 
 

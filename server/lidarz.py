@@ -98,7 +98,11 @@ def lkey_doc():
 
 def lkey():
     """(hex, 32 bytes) of this server's lidarz version key."""
-    d = hashlib.sha256(decisions.canonical(lkey_doc())).digest()
+    doc = lkey_doc()
+    import o3iground
+    if o3iground.active():      # (measured against these heights, BNE_O3I_TERRAIN_DIR: no shared archive has them)
+        doc["o3i"] = o3iground.tag()
+    d = hashlib.sha256(decisions.canonical(doc)).digest()
     return d.hex()[:32], d
 
 

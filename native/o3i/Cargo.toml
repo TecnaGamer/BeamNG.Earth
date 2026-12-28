@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 publish = false
-description = "Buildings of open3dEarth's instruction files for server/o3i.py: a plain C interface over the project's own reader (vendor/, tools/vendor_o3e.py)"
+description = "Buildings and ground of open3dEarth's instruction files for server/o3i.py and server/o3iground.py: a plain C interface over the project's own reader (vendor/, tools/vendor_o3e.py)"
 
 [lib]
 name = "o3i_native"
@@ -14,6 +14,7 @@ crate-type = ["rlib", "cdylib"]
 [dependencies]
 o3e-reader = { path = "vendor/o3e-reader" }
 o3e-reader-host = { path = "vendor/o3e-reader-host" }
+o3e-terrain = { path = "vendor/o3e-terrain" }
 # the colours' power function, the same bits on every platform (as earthfast's); already the reader's own
 libm = { version = "=0.2.16", default-features = false }
 

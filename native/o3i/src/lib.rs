@@ -1,10 +1,11 @@
-//! Buildings of open3dEarth's instruction files for server/o3i.py, over the project's own reader (vendor/). A plain C
-//! interface, so that the same five functions work from a library of their own (tools/build_o3i.py) and from
+//! Buildings and ground of open3dEarth's instruction files for server/o3i.py and server/o3iground.py, over the
+//! project's own readers (vendor/). A plain C interface, so that the same five functions work from a library of their own (tools/build_o3i.py) and from
 //! earthfast. A request is JSON, an answer is made of plain arrays (reply.rs); no file is written.
 //!
 //! Results: 0 done; 1 refused, and the same files always will be; 2 not readable now; 3 not a proper call; 4 a panic,
 //! caught here. After any but 0 the answer is the reason in words, without paths.
 mod budget;
+mod ground;
 mod material;
 mod ops;
 mod reply;
@@ -19,7 +20,7 @@ use std::{
 };
 
 /// Raise with every change of this interface (server/o3i.py ABI).
-const ABI: u32 = 2;
+const ABI: u32 = 3;
 
 enum Fail {
     Refused(String),
@@ -46,10 +47,16 @@ pub struct O3iBuf {
     cap: usize,
 }
 
-/// The open sites by handle: numbers, so that a wrong one is found out, each used once.
+/// What a handle stands for.
+enum Opened {
+    Site(Box<Site>),
+    Ground(Box<ground::Ground>),
+}
+
+/// The open sites and grounds by handle: numbers, so that a wrong one is found out, each used once.
 struct Sites {
     last: u64,
-    open: BTreeMap<u64, Arc<Site>>,
+    open: BTreeMap<u64, Arc<Opened>>,
 }
 static SITES: Mutex<Sites> = Mutex::new(Sites { last: 0, open: BTreeMap::new() });
 
@@ -95,7 +102,8 @@ pub extern "C" fn o3i_abi() -> u32 {
     ABI
 }
 
-/// Opens a site: {"dir", "area" (null: its only one), "pin" (null: its latest build)}. The answer is empty.
+/// Opens a site's buildings: {"dir", "area" (null: its only one), "pin" (null: its latest build)}, or one area of its
+/// ground: the same with "ground": true, the area named. The answer is empty.
 ///
 /// # Safety
 /// req points to n readable bytes. handle and out are null (refused) or writable.
@@ -116,7 +124,7 @@ pub unsafe extern "C" fn o3i_open(req: *const u8, n: usize, handle: *mut u64, ou
     })
 }
 
-/// One operation (ops.rs) on an open site: 1 info, 2 near, 3 list, 4 mesh. Threads may call at the same time.
+/// One operation: on a site (ops.rs) 1 info, 2 near, 3 list, 4 mesh; on a ground (ground.rs) 1 info, 5 heights. Threads may call at the same time.
 ///
 /// # Safety
 /// req points to n readable bytes. out is null (refused) or writable.

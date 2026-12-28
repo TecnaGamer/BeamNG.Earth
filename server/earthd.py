@@ -15112,6 +15112,9 @@ def run(ap, args):
     # token, no ledger, and a BNGE_DEM_LEDGER_KEY inherited from elsewhere removed)
     import demledger as demledgermod
     demledgermod.start_for_env(log)
+    if os.environ.get("BNE_O3I_TERRAIN_DIR") or os.environ.get("BNE_O3I_TERRAIN_PIN"):      # (which of open3dEarth's
+        import o3iground        # terrain files this run reads: a build switch, so before any key and worker; o3iground.py)
+        o3iground.freeze(log)
     if "BNGE_DECISIONS" not in os.environ:   # (the shared decision archives where the switch says: decisions.py)
         import cdn as cdnmod
         try:
