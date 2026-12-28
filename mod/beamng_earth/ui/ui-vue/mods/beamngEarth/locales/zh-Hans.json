@@ -803,6 +803,8 @@
   "settings.item.expNewSidewalks.name": "新式人行道",
   "settings.item.expNlRoadSigns.desc": "实验功能。荷兰本地道路标志的首批样式。需要开启上方的道路标志选项。",
   "settings.item.expNlRoadSigns.name": "荷兰道路标志",
+  "settings.item.expPitches.desc": "实验功能。按地图上的大小和方向，为已标注的足球场以及网球、篮球和排球场绘制白线，地面为修剪过的草坪或硬质铺面。多种运动共用的场地，或形状与运动不符的场地，只保留简单的轮廓线。",
+  "settings.item.expPitches.name": "运动场标线",
   "settings.item.expPriorityStops.desc": "实验功能。没有红绿灯或地图标志的路口由主路优先通行，支路增设停车标志和停止线，AI 车流也会停车。适用于更多路口，包括乡村路口。",
   "settings.item.expPriorityStops.name": "按道路等级确定通行优先权",
   "settings.item.expPuddlesV2.desc": "实验功能。世界服务器会随天气发送过去 24 小时的实际降雨量，让“新水洼效果”从已积下的雨水开始。更多水洼形状和路缘积水会在后续版本加入。已到访的地点会重新生成一次。",

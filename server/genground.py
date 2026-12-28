@@ -66,6 +66,7 @@ import dnp
 import fast
 import lod2roofs
 import mapcells
+import pitches
 import revisit
 import season as seasonmod
 
@@ -603,7 +604,8 @@ def _axis_rings(frame, fid, f, i, key, more):
 
 def polygons(frame, x0, y0, size, px, feats_list, more=None):
     """(poly (px, px) uint32: 0 or 1 + the index of the polygon over each texel, kinds (polygons,) uint8, dirs
-    (polygons, 2) each one's rows' direction (east, north), phases (polygons,) m) of the land-use, water and
+    (polygons, 2) each one's rows' direction (east, north; with BNE_PITCHES=on a third column, 1 where a pitch has its
+    own lines), phases (polygons,) m) of the land-use, water and
     infrastructure Features in feats_list ([(layer name, Features, its map cell or None)]), drawn in polygon_kind's
     order (land use by area, largest first: a park inside a bigger farm area wins). more(cell): the land_use Features
     of another cell, for a clipped polygon's other pieces (_axis_rings)."""
@@ -648,6 +650,7 @@ def polygons(frame, x0, y0, size, px, feats_list, more=None):
     pts, ring_off, poly_off, kinds, phases = [], [0], [0], [], []
     apts, askip, aring, apoly = [], [], [0], [0]
     axes_memo = {}
+    own_lines = []          # (pitches.marked: the pitches whose real lines the road mesh draws get no painted outline)
     for _o, _a, fid, _pi, k, rings, (layer, f, i, key) in items:
         for r in rings:
             pts.append(r)
@@ -665,6 +668,8 @@ def polygons(frame, x0, y0, size, px, feats_list, more=None):
                 askip.append(sk)
                 aring.append(aring[-1] + len(r))
         apoly.append(len(aring) - 1)
+        pitch = pitches.ON and layer == "land_use" and i in pitches.rows(f)
+        own_lines.append((pitch, pitches.lines_of(f, i, key, more) if pitch else None, rings))
     pts = np.ascontiguousarray(np.concatenate(pts), np.float64)
     ring_off = np.asarray(ring_off, np.int64)
     poly_off = np.asarray(poly_off, np.int64)
@@ -673,7 +678,11 @@ def polygons(frame, x0, y0, size, px, feats_list, more=None):
         np.ascontiguousarray(np.concatenate(apts) if apts else np.zeros((0, 2)), np.float64),
         np.asarray(aring, np.int64), np.asarray(apoly, np.int64),
         np.ascontiguousarray(np.concatenate(askip) if askip else np.zeros(0, np.uint8))), np.float64)
-    return poly, np.asarray(kinds, np.uint8), np.ascontiguousarray(dirs), np.asarray(phases, np.float64)
+    if pitches.ON:
+        dirs = np.ascontiguousarray(np.column_stack([dirs, np.asarray(pitches.marked(own_lines), np.float64)]))
+    else:
+        dirs = np.ascontiguousarray(dirs)
+    return poly, np.asarray(kinds, np.uint8), dirs, np.asarray(phases, np.float64)
 
 
 def _memo(f, name, make):

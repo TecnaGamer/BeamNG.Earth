@@ -809,6 +809,8 @@
   "settings.item.expNewSidewalks.name": "Novas calçadas",
   "settings.item.expNlRoadSigns.desc": "Experimental. Primeiro conjunto de placas dos Países Baixos. Requer a opção Placas de trânsito acima.",
   "settings.item.expNlRoadSigns.name": "Sinalização de trânsito dos Países Baixos",
+  "settings.item.expPitches.desc": "Experimental. Desenha as linhas brancas dos campos de futebol e das quadras de tênis, basquete e vôlei mapeados, no tamanho e na direção do mapa, sobre grama aparada ou piso pavimentado. Um campo usado por vários esportes, ou cuja forma não combina, mantém o contorno simples.",
+  "settings.item.expPitches.name": "Linhas das quadras e campos",
   "settings.item.expPriorityStops.desc": "Experimental. Em cruzamentos sem semáforos ou placas mapeadas, a via principal tem preferência. As secundárias recebem placas e linhas de parada, respeitadas pelo trânsito de IA. Aplica-se a muitos cruzamentos, inclusive rurais.",
   "settings.item.expPriorityStops.name": "Preferência de passagem por classe da via",
   "settings.item.expPuddlesV2.desc": "Experimental. O servidor do mundo envia a chuva real das últimas 24 horas com os dados do clima, para «Novo aspecto das poças» começar com a água que já caiu. Novos formatos de poças e água junto ao meio-fio ficam para versões futuras. Os locais visitados são reconstruídos uma vez.",

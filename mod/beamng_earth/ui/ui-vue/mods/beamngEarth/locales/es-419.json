@@ -809,6 +809,8 @@
   "settings.item.expNewSidewalks.name": "Banquetas nuevas",
   "settings.item.expNlRoadSigns.desc": "Experimental. Primer conjunto de señales propias de los Países Bajos. Requiere la opción Señales de tránsito de arriba.",
   "settings.item.expNlRoadSigns.name": "Señales de tránsito neerlandesas",
+  "settings.item.expPitches.desc": "Experimental. Dibuja las líneas blancas de las canchas de fútbol, tenis, básquetbol y vóleibol del mapa, con su tamaño y orientación, sobre césped cortado o piso pavimentado. Una cancha compartida por varios deportes, o cuya forma no coincide, conserva su contorno simple.",
+  "settings.item.expPitches.name": "Líneas de las canchas deportivas",
   "settings.item.expPriorityStops.desc": "Experimental. En cruces sin semáforos ni señales registradas, la vía principal tiene prioridad. Las secundarias reciben señales y líneas de alto, y el tráfico de IA se detiene. Se aplica a muchos cruces, también rurales.",
   "settings.item.expPriorityStops.name": "Prioridad de paso según el tipo de vía",
   "settings.item.expPuddlesV2.desc": "Experimental. El servidor del mundo envía con el clima la lluvia real de las últimas 24 horas. «Nuevo aspecto de los charcos» parte así del agua que ya dejó la lluvia. En versiones posteriores se añadirán formas nuevas y agua junto a los bordes de la banqueta. Los lugares visitados se regeneran una vez.",

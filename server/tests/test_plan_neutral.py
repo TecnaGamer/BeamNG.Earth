@@ -139,6 +139,8 @@ NOT_LISTED = {
                               "stays keyed with the Revamped roads setting",
     "BNE_STANDALONE_PATHS": "changes path surfaces and vegetation cells",
     "BNE_LOCALPOI": "props and signs of the road and sign tiles only (localpoi); needs more columns of the POI file",
+    "BNE_PITCHES": "the ground's paint, the road tiles' lines and the generated ground (pitches.ON); not proven plan-neutral, so "
+                   "it stays keyed",
     "BNE_ROAD_STATE": "local levels are keyed per road skin, outside generation plans",
     "BNE_SURFACE_V2": "road tiles' surface overlays and marking lift only (roadmesh / roadwear, revamp v2 P1c); comes with the Revamped roads setting, whose other switches the plans read, so it stays keyed with it",
     "BNE_FR_HOUSES": "comes only with BNE_FR_ROADS and BNE_EU_ROAD_DETAILS (the EU scenery setting), which the plans "

@@ -803,6 +803,8 @@
   "settings.item.expNewSidewalks.name": "新しい歩道",
   "settings.item.expNlRoadSigns.desc": "実験的機能です。オランダ独自の道路標識の第一弾です。上の「道路標識」が必要です。",
   "settings.item.expNlRoadSigns.name": "オランダの道路標識",
+  "settings.item.expPitches.desc": "実験的機能です。地図に登録されたサッカー場と、テニス、バスケットボール、バレーボールのコートに、地図どおりの大きさと向きで白線を描きます。地面は刈られた芝または舗装になります。複数の競技で使う場所や、形が競技に合わない場所は、単純な外枠のままです。",
+  "settings.item.expPitches.name": "運動場のライン",
   "settings.item.expPriorityStops.desc": "実験的機能です。信号や標識の記録がない交差点では幹線を優先し、脇道に一時停止標識と停止線を追加します。AI 車両も停止します。田舎を含む多くの交差点に適用します。",
   "settings.item.expPriorityStops.name": "道路の種別に応じた優先通行",
   "settings.item.expPuddlesV2.desc": "試験中です。ワールドサーバーが直近24時間の実際の雨量を天気とともに送り、「新しい水たまりの描画」に初期の水量が反映されます。新しい水たまりの形や縁石沿いの水は今後追加予定です。訪問済みの場所を一度再生成します。",

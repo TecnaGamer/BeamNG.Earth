@@ -803,6 +803,8 @@
   "settings.item.expNewSidewalks.name": "新式人行道",
   "settings.item.expNlRoadSigns.desc": "實驗功能。荷蘭當地道路標誌的首批樣式。需要開啟上方的道路標誌選項。",
   "settings.item.expNlRoadSigns.name": "荷蘭道路標誌",
+  "settings.item.expPitches.desc": "實驗功能。按地圖上的大小和方向，為已標註的足球場以及網球、籃球和排球場繪製白線，地面為修剪過的草坪或硬質鋪面。多種運動共用的場地，或形狀與運動不符的場地，只保留簡單的輪廓線。",
+  "settings.item.expPitches.name": "運動場標線",
   "settings.item.expPriorityStops.desc": "實驗功能。沒有號誌或地圖標誌的路口由主路優先通行，支路增設停車標誌和停止線，AI 車流也會停車。適用於更多路口，包括鄉間路口。",
   "settings.item.expPriorityStops.name": "依道路等級決定路權",
   "settings.item.expPuddlesV2.desc": "實驗功能。世界伺服器會隨天氣提供過去 24 小時的實際雨量，讓「新水窪效果」從既有的積水開始。日後將加入更多水窪形狀及路緣積水。已造訪的地點會重新產生一次。",

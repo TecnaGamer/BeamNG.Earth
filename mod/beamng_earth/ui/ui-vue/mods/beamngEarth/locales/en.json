@@ -806,6 +806,8 @@
   "settings.item.expNewSidewalks.name": "New sidewalks",
   "settings.item.expNlRoadSigns.desc": "Experimental. A first set of the Netherlands' own road signs, drawn by the Road signs above. Needs Road signs.",
   "settings.item.expNlRoadSigns.name": "Dutch road signs",
+  "settings.item.expPitches.desc": "Experimental. Draw the white lines of mapped football pitches and tennis, basketball and volleyball courts at the size and direction they are mapped, on mown grass or paved ground. A pitch shared by several sports, or whose shape does not fit its sport, keeps its plain outline.",
+  "settings.item.expPitches.name": "Sports pitch markings",
   "settings.item.expPriorityStops.desc": "Experimental. At junctions without traffic lights or mapped signs, the bigger road goes through and the smaller roads get stop signs, stop lines and AI traffic that stops. Puts stops at many more junctions, in the country too.",
   "settings.item.expPriorityStops.name": "Right of way by road class",
   "settings.item.expPuddlesV2.desc": "Experimental. The world server sends the last day of real rain with the weather, so New puddle look (Weather page) starts with the puddles a wet morning left. Later versions add new puddle shapes and water along the kerbs. Places you visited are built again once with it.",

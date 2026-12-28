@@ -2440,6 +2440,7 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
     mark("doors_park")
     chunks += parkingmod.finish_markings(frame, tx, ty, _s.md, elev, items, marks, separate_bays=bool(frontage_country))
     chunks += _bay_lines(frame, tx, ty, _s.md)
+    chunks += _pitch_lines(frame, tx, ty, _s.md)
     mark("markings")
     if _bridge_fps:                 # (the model bridge is the road there: its deck slab, threedmr.write_bridge_deck)
         _n0 = len(chunks)
@@ -4484,6 +4485,18 @@ def _with_plazas(mesh, frame, box, elev, origin, surface, quad=None):
     except Exception:                   # no plazas rather than no road tile
         log.exception("plazas of the tile at %s", tuple(round(float(v), 1) for v in box[:2]))
         return mesh
+
+
+def _pitch_lines(frame, tx, ty, md):
+    """The sports pitches' lines of road tile (tx, ty) as road mesh line chunks (pitches.chunks)."""
+    try:
+        import pitches
+        return pitches.chunks(frame, tx, ty, md)
+    except Exception:                   # no lines rather than no road tile (not kept: made again next time)
+        import revisit
+        log.exception("pitch lines of the tile (%s, %s)", tx, ty)
+        revisit.fault(here=True)
+        return []
 
 
 def _bay_lines(frame, tx, ty, md):

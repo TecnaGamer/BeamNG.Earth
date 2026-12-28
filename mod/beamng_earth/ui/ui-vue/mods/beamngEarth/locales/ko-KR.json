@@ -803,6 +803,8 @@
   "settings.item.expNewSidewalks.name": "새 보도",
   "settings.item.expNlRoadSigns.desc": "실험 기능입니다. 네덜란드 고유 도로 표지의 첫 세트입니다. 위의 도로 표지판 옵션이 필요합니다.",
   "settings.item.expNlRoadSigns.name": "네덜란드 도로 표지판",
+  "settings.item.expPitches.desc": "실험 기능입니다. 지도에 등록된 축구장과 테니스, 농구, 배구 코트에 지도의 크기와 방향대로 흰색 경기선을 그립니다. 바닥은 깎은 잔디 또는 포장면이 됩니다. 여러 종목이 함께 쓰는 곳이나 모양이 종목과 맞지 않는 곳은 단순한 외곽선만 남습니다.",
+  "settings.item.expPitches.name": "운동장 경기선",
   "settings.item.expPriorityStops.desc": "실험 기능입니다. 신호등이나 지도상의 표지가 없는 교차로에서는 큰 도로에 우선권을 줍니다. 작은 도로에는 정지 표지와 정지선을 배치하고 AI 차량이 멈춥니다. 시골을 포함해 더 많은 교차로에 적용됩니다.",
   "settings.item.expPriorityStops.name": "도로 등급별 통행 우선순위",
   "settings.item.expPuddlesV2.desc": "실험 기능입니다. 월드 서버가 날씨와 함께 지난 24시간의 실제 강우량을 보냅니다. ‘새 물웅덩이 표현’은 이전에 내린 비가 고인 상태에서 시작합니다. 새로운 웅덩이 모양과 연석 주변의 물은 이후 추가될 예정입니다. 방문했던 곳은 한 번 다시 생성됩니다.",

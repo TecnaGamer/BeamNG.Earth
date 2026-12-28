@@ -812,6 +812,8 @@
   "settings.item.expNewSidewalks.name": "Nowe chodniki",
   "settings.item.expNlRoadSigns.desc": "Funkcja eksperymentalna. Pierwszy zestaw znaków drogowych charakterystycznych dla Holandii. Wymaga opcji „Znaki drogowe”.",
   "settings.item.expNlRoadSigns.name": "Holenderskie znaki drogowe",
+  "settings.item.expPitches.desc": "Funkcja eksperymentalna. Rysuje białe linie zaznaczonych na mapie boisk do piłki nożnej, koszykówki i siatkówki oraz kortów tenisowych, w ich wielkości i kierunku, na skoszonej trawie lub utwardzonym podłożu. Boisko wspólne dla kilku sportów albo o niepasującym kształcie zachowuje zwykły obrys.",
+  "settings.item.expPitches.name": "Linie na boiskach",
   "settings.item.expPriorityStops.desc": "Funkcja eksperymentalna. Na skrzyżowaniach bez świateł i oznakowania droga wyższej klasy zyskuje pierwszeństwo. Podporządkowane drogi otrzymują znaki stopu oraz linie, przed którymi zatrzymuje się ruch AI. Dodaje znaki na większej liczbie skrzyżowań, także poza miastem.",
   "settings.item.expPriorityStops.name": "Pierwszeństwo według klasy drogi",
   "settings.item.expPuddlesV2.desc": "Funkcja eksperymentalna. Serwer wraz z pogodą wysyła rzeczywiste opady z ostatniej doby, aby Nowy wygląd kałuż uwzględniał wodę pozostałą np. po deszczowym poranku. Kolejne wersje dodadzą inne kształty kałuż i wodę przy krawężnikach. Odwiedzone miejsca zostaną wygenerowane ponownie jeden raz.",

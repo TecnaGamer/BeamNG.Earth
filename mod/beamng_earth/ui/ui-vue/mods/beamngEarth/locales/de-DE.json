@@ -806,6 +806,8 @@
   "settings.item.expNewSidewalks.name": "Neue Gehwege",
   "settings.item.expNlRoadSigns.desc": "Experimentell. Eine erste Auswahl niederländischer Verkehrsschilder. Erfordert die Option Verkehrsschilder weiter oben.",
   "settings.item.expNlRoadSigns.name": "Niederländische Verkehrsschilder",
+  "settings.item.expPitches.desc": "Experimentell. Zeichnet die weißen Linien kartierter Fußball-, Tennis-, Basketball- und Volleyballfelder in ihrer kartierten Größe und Richtung, auf gemähtem Rasen oder befestigtem Boden. Ein Platz für mehrere Sportarten oder mit unpassender Form behält seinen einfachen Umriss.",
+  "settings.item.expPitches.name": "Linien auf Sportplätzen",
   "settings.item.expPriorityStops.desc": "Experimentell. Ohne Ampeln oder kartierte Schilder hat die größere Straße Vorrang. Nebenstraßen erhalten Stoppschilder und Haltelinien, und KI-Fahrzeuge halten dort. Ergänzt viele Kreuzungen, auch auf dem Land.",
   "settings.item.expPriorityStops.name": "Vorfahrtsregeln nach Straßenklasse",
   "settings.item.expPuddlesV2.desc": "Experimentell. Der Weltserver liefert mit dem Wetter die Niederschlagsdaten der letzten 24 Stunden. „Neue Pfützendarstellung“ startet dadurch mit dem Wasser, das der Regen hinterlassen hat. Weitere Formen und Wasser am Bordstein sind für spätere Versionen geplant. Besuchte Orte werden einmal neu gebaut.",
