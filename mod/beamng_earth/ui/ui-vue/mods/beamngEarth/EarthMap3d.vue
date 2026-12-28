@@ -101,6 +101,8 @@
             <span v-if="ms.gps.avoidHighways && !ms.gps.queue" class="gps-warn">{{ t('map.stops.addonHighways') }}</span>
           </div>
         </div>
+        <AutodriveSpeed v-if="ms.gps.autodrive" :offset="ms.gps.speedOffsetMph || 0" :metric="!!ms.gps.metric" :send-lua="engineLua"
+                        @change="value => { if (ms.gps) ms.gps.speedOffsetMph = value }" />
       </div>
     </div>
 
@@ -147,6 +149,7 @@
 <script setup>
 import { mapMessage } from "./mapMessages.js"
 import { t, criticalText, direction, notice, messageText, number } from "./i18n.js"
+import AutodriveSpeed from "./AutodriveSpeed.vue"
 import { ref, computed, watch, onMounted, onUnmounted, nextTick } from "vue"
 import { useEvents } from "@/services/events"
 import { LabelLayer, heightText } from "./map3dLabels.js"

@@ -720,8 +720,8 @@ end
 -- smaller), fx = where across the picture the place should be (0-1), zoom = how much it may be enlarged round fx }
 -- ... }, missing = { id... } (none to be had now), error }. Show the credit (by, source with its link, licence) with
 -- the photo. Returns the request's id, or nil and why ('busy: ...' past the add-on's share). Off until the player
--- allows it (settings addonPhotos, "Photos of places for add-ons": each lookup sends the place's position and name to
--- Commons, its position to Mapillary): then nil, M.PHOTOS_OFF and nothing is sent; the app checks the saved setting
+-- allows it (settings addonPhotos, "Photos of places for add-ons": each lookup sends the place's position to
+-- Commons, and to Mapillary with a token; its name stays on this computer): then nil, M.PHOTOS_OFF and nothing is sent; the app checks the saved setting
 -- itself too. The token goes to the app on this computer and from there to Mapillary only (and not to an app that is
 -- recording its game connection: placePhotosToken in apiCaps); nothing here keeps it.
 M.PHOTOS_OFF = 'photos are off: BeamNG.Earth settings > Interface > Photos of places for add-ons'

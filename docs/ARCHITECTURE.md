@@ -1501,7 +1501,14 @@ CLI). The only change to an existing module: host policies in `netfetch.POLICIES
   is rebuilt from the raw blocks, a block of the wrong length (a crash after `os.replace` without
   fsync can leave it short or empty) is fetched again. Hot blocks are also kept in memory, in one
   LRU for the process (`rangeread.MEM_BYTES`, 64 MiB; it was 32 MiB per COG and 8 MiB per parquet
-  file, up to ~0.75 GiB after a long drive). One dense city cell is
+  file, up to ~0.75 GiB after a long drive); the pools' workers keep them as their files' read-only mappings
+  (`rangeread.MAP_MIN`): the system's file cache, one copy for all of them, where each held its own 64 MiB for good after
+  a first visit (7 processes, 469 MB, then 2 MB of copies; Windows, 2026-11-12). The server's own process keeps copies:
+  a mapped block's page faults hold the GIL, and its event loop would wait for the disk. A mapping not used for
+  `MAP_KEEP_S` is let go, so an idle worker keeps no file from being deleted on Windows (`BNGE_RANGE_MAP=0`: copies
+  everywhere). Block files are only renamed into place or unlinked, never cut or rewritten: a mapping of a file cut
+  short ends the worker (SIGBUS on Linux), as does a disk that fails or is unplugged while a mapped page is read (a
+  worker gone without a traceback; its pool starts a new one). One dense city cell is
   3.3 MB of layer files and ~66 MB of raw blocks (they serve the neighbours too: the next cells
   cost 0-9 MB); a desert cell 60-90 KB and 35 MB.
 - **Release pinning**: the build's own release is `overturepick.RELEASE = "2026-11-18.0"`
