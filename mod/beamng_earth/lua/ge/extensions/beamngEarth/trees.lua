@@ -322,6 +322,10 @@ M.CATALOG = {
     { WCA .. 'trees/trees_palm/fanpalm_full', 13.8 }, { JRI .. 'trees/trees_palm/palm_medium', 18.0 },
     { WCA .. 'trees/trees_palm/fanpalm_tall', 18.5 }, { WCA .. 'trees/trees_palm/fanpalm_slim', 20.8 },
     { JRI .. 'trees/trees_palm/palm_tall', 25.3 },
+    -- a young palm and two leaning ones
+    { JRI .. 'trees/trees_palm/palm_tiny', 2.38 },
+    { JRI .. 'trees/trees_palm/palm_bend_sml', 10.22 },
+    { JRI .. 'trees/trees_palm/palm_bend', 18.78 },
   },
   juniper = {
     { UT .. 'trees/Juniper/Juniper_bush_large_01', 2.6 }, { UT .. 'trees/Juniper/Juniper_tree_04', 4.5 },
@@ -451,6 +455,10 @@ M.CATALOG = {
     { IT .. 'trees/trees_italy/cork_oak_medium', 11.2 }, { IT .. 'trees/trees_italy/maritime_pine_2', 11.9 },
     { IT .. 'trees/trees_italy/maritime_pine', 12.0 }, { IT .. 'trees/trees_italy/holm_oak', 12.9 },
     { IT .. 'trees/trees_italy/cork_oak_large_1', 13.9 },
+    -- a young maritime pine and two thin, wind-worn trees
+    { IT .. 'trees/trees_italy/maritime_pine_bush', 4.27 },
+    { IT .. 'trees/trees_italy/scraggly_2', 8.52 },
+    { IT .. 'trees/trees_italy/scraggly', 9.55 },
   },
   -- New Zealand's trees (server vegetation.nz_groups: mixed by latitude): heights from the shapes' bounds (their .dae
   -- meshes, 2026-11-27). Tropical broadleaves (Jungle Rock Island's), dark evergreens (Italy's holm and cork oaks),
@@ -515,13 +523,19 @@ M.CATALOG = {
   -- creosote bushes (Automation Test Track's)
   eucalyptus = { { WCA .. 'trees/trees_eucalyptus/eucalyptus_double', 14.7 },
     { WCA .. 'trees/trees_eucalyptus/eucalyptus_tall', 22.5 } },
-  poplar = { { ATT .. 'trees/trees_poplar/s_poplar_large_01', 16.5 }, { ATT .. 'trees/trees_poplar/s_poplar_large_02', 23.1 } },
+  poplar = { { ATT .. 'trees/trees_poplar/s_poplar_large_01', 16.5 }, { ATT .. 'trees/trees_poplar/s_poplar_large_02', 23.1 },
+    { ATT .. 'trees/trees_poplar/s_poplar_large_03', 23.03 } },
   creosote = { { ATT .. 'trees/trees_shrub/shrub_c', 1.15 }, { ATT .. 'trees/trees_shrub/shrub_b', 1.63 },
     { ATT .. 'trees/trees_shrub/shrub_a', 2.43 } },
   tropical = {
     { JRI .. 'trees/bush_tropical_1/tro_bush_huge', 5.5 }, { JRI .. 'trees/bush_tropical_2/tro_bush_2_small', 6.1 },
     { JRI .. 'trees/trees_tropical_2/tro_tree_2_filler', 20.2 }, { JRI .. 'trees/trees_tropical_1/tro_tree_1_huge', 20.6 },
     { JRI .. 'trees/trees_tropical_1/tro_tree_1_filler', 33.0 },
+    -- young trees, and a tall one of 27 m
+    { JRI .. 'trees/bush_tropical_2/tro_bush_2_tiny', 5.08 },
+    { JRI .. 'trees/trees_tropical_2/tro_tree_2_tiny', 6.06 },
+    { JRI .. 'trees/bush_tropical_2/tro_bush_2_tiny_b', 6.34 },
+    { JRI .. 'trees/trees_tropical_2/tro_tree_2_tall_02', 26.8 },
   },
 }
 -- The mapped trees' species (server natural.SPECIES, BNE_NATURAL_TREES: OpenStreetMap's genus / species / leaf type on
