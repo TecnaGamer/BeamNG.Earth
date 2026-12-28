@@ -113,6 +113,22 @@ class SourceTest(unittest.TestCase):
         self.assertEqual(src.cells([Key()], wait=False, pending=pend), [])
         self.assertEqual(pend, [])
 
+    def test_the_wide_rows_failed_or_down_are_pending(self):
+        # (PR #1154's review: with the local points of interest on, a tile built without the file's rows was kept)
+        for down in (False, True):
+            src, k, pend = source(lambda key, kind: None), Key(), []
+            src.wide, src._down = True, down
+            src.prefetch([k])
+            for t in src._threads.values():
+                t.join(5)
+            self.assertEqual(src.cells([k], wait=False, pending=pend), [])
+            self.assertEqual(pend, [k], f"down {down}: not kept")
+        src, pend = source(lambda key, kind: ["feats"]), []
+        src.wide = True
+        src.prefetch([k])
+        src._threads[(14, 1, 2)].join(5)
+        self.assertEqual((src.cells([k], wait=False, pending=pend), pend), ([["feats"]], []))
+
     def test_a_failure_elsewhere_keeps_a_running_read_pending(self):
         """Codex r1 P2-1: cell B's failure sets the source down while cell A's read still runs: A stays pending."""
         gate, started = threading.Event(), threading.Event()
@@ -707,8 +723,11 @@ class CallSitesTest(unittest.TestCase):
 
     def check(self, fn):
         rows, fns, faults = _calls(fn, "rows"), _calls(fn, "osm_fn"), _calls(fn, "pending_fault")
-        self.assertEqual((len(rows), len(fns), len(faults)), (1, 1, 1))
-        self.assertGreater(faults[0].lineno, rows[0].lineno)
+        # (localpoi.rows reads the same source after picnic.rows, its cells on the same list)
+        self.assertEqual((len(rows), len(fns), len(faults)), (1, 2, 1))
+        self.assertEqual([ast.unparse(f) for f in fns], ["picnic.osm_fn(osm, pend)"] * 2)
+        self.assertEqual(ast.unparse(faults[0]), "picnic.pending_fault(pend)")
+        self.assertGreater(faults[0].lineno, max(f.lineno for f in [*rows, *fns]))
         tries = [t for t in ast.walk(fn) if isinstance(t, ast.Try)
                  and any(n is rows[0] for s in t.body for n in ast.walk(s))]
         self.assertTrue(tries)

@@ -1,0 +1,46 @@
+{
+  "bne_nz_hydrant_yellow": {
+    "name": "bne_nz_hydrant_yellow",
+    "mapTo": "bne_nz_hydrant_yellow",
+    "class": "Material",
+    "version": 1.5,
+    "Stages": [
+      {
+        "baseColorFactor": [
+          0.8,
+          0.58,
+          0.02,
+          1
+        ],
+        "metallicFactor": 0.0,
+        "roughnessFactor": 0.55
+      }
+    ],
+    "doubleSided": false,
+    "translucent": false,
+    "castShadows": false,
+    "persistentId": "c4ecfd9c-21f5-5a79-b337-0542d9dfefc1"
+  },
+  "bne_nz_hydrant_iron": {
+    "name": "bne_nz_hydrant_iron",
+    "mapTo": "bne_nz_hydrant_iron",
+    "class": "Material",
+    "version": 1.5,
+    "Stages": [
+      {
+        "baseColorFactor": [
+          0.07,
+          0.07,
+          0.07,
+          1
+        ],
+        "metallicFactor": 0.0,
+        "roughnessFactor": 0.55
+      }
+    ],
+    "doubleSided": false,
+    "translucent": false,
+    "castShadows": false,
+    "persistentId": "01aba094-c7b4-5ffe-a956-7acebed9e719"
+  }
+}
