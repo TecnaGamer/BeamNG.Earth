@@ -1936,8 +1936,8 @@ def _http_error(code):
 
 
 class FetchFailureTest(unittest.TestCase):
-    """tq515 (fallback D): the failure cases of the OSM /map and 3dmr.eu lookups behave as before tq515 (backlog: a
-    durable failure record with an expiry, ~/bnge-aiops/handoffs/tq515-backlog-real-fix.md)."""
+    """tq515 (fallback D): the failure cases of the 3dmr.eu lookups behave as before tq515; of the OSM /map ones only a
+    refusal is an answer (a failure: test_threedmr_fit.FailedLookupTest)."""
 
     def test_a_4xx_is_an_answer_stored(self):
         # (OSM's 4xx for a box - 400 for too many nodes, say - is its answer: "no ring", stored, not asked again)

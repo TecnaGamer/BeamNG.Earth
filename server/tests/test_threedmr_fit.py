@@ -2,6 +2,8 @@
 building it stands for left out of whichever tile owns it (buildings.leave_out_under, models_key). Synthetic shapes: a
 five-sided building mapped as a relation with a kiosk in its courtyard, as seen in a player's video, and rectangles."""
 
+import contextlib
+import http.client
 import json
 import math
 import os
@@ -18,8 +20,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import buildings as bld  # noqa: E402
 import geodesy  # noqa: E402
+import revisit  # noqa: E402
 import roads  # noqa: E402
 import threedmr  # noqa: E402
+import xproc  # noqa: E402
 from test_buildings import rect  # noqa: E402
 
 LAT, LON = 10.0, 20.0
@@ -220,6 +224,123 @@ class OutageTest(unittest.TestCase):
             with open(os.path.join(d, "threedmr_cache", f"yaw_{LAT}_{LON}.json"), "w") as f:
                 json.dump({"ring": turned(YawTest.PENTAGON, 30.0).tolist(), "tagged": False, "yaw": 0.0}, f)
             self.assertEqual(self.yaw(d, return_value=Osm().xml()), 0.0)
+
+
+class FailedLookupTest(unittest.TestCase):
+    """A lookup of a model's outline that fails is no answer: nothing of it is kept, and one server run goes by one
+    stand-in in every tile and process."""
+    RING = turned(YawTest.PENTAGON, 30.0)
+
+    def setUp(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.d = d.name
+        osm = Osm()
+        osm.way(self.RING, building="yes")
+        self.up, self.down = {"return_value": osm.xml()}, {"side_effect": OSError("no network")}
+        p = mock.patch.object(threedmr, "_osm_down_until", 0.0)
+        p.start()
+        self.addCleanup(p.stop)
+
+    @contextlib.contextmanager
+    def process(self, run, **fetch):
+        """A process of server run `run`: nothing remembered but what is on disk."""
+        with mock.patch.dict(os.environ, {xproc.RUN_ENV: run}), mock.patch.object(threedmr, "_run_dirs", {}), \
+                mock.patch.object(threedmr, "_standin_answers", {}), \
+                mock.patch.object(threedmr, "_standin_shapes", {}), \
+                mock.patch("threedmr._urllib_fetch", **fetch) as asked, revisit.scope() as build:
+            yield asked, build
+
+    def yaw(self):
+        pos, tris = slab(YawTest.PENTAGON)
+        return threedmr.osm_yaw(LAT, LON, MODEL, pos[pos[:, 2] <= 2.0][:, :2], self.d, mesh=(pos[:, :2], tris))
+
+    def kept(self):
+        return sorted(n for n in os.listdir(os.path.join(self.d, "threedmr_cache")) if n.endswith(".json"))
+
+    def test_nothing_is_kept_and_the_next_run_asks_again(self):
+        with self.process("a", **self.down) as (_asked, build):
+            self.assertEqual(self.yaw(), 0.0)
+            self.assertFalse(build.complete, "the tile is built again next visit")
+        self.assertEqual(self.kept(), [])
+        with self.process("b", **self.up) as (_asked, build):
+            self.assertGreater(abs(self.yaw()), 1.0)
+            self.assertTrue(build.complete)
+        self.assertEqual(self.kept(), [os.path.basename(threedmr._ring_cache_path(self.d, LAT, LON, MODEL)[1])])
+
+    def test_one_run_goes_by_one_answer(self):
+        with self.process("a", **self.down):
+            self.assertEqual(self.yaw(), 0.0)
+        for run in ("a", "a-late"):             # (OpenStreetMap is back: another process, the late pool)
+            with self.process(run, **self.up) as (asked, build):
+                self.assertEqual(self.yaw(), 0.0)
+                asked.assert_not_called()
+                self.assertFalse(build.complete)
+
+    def test_an_answer_of_the_run_outlives_a_failure(self):
+        with self.process("a", **self.up):
+            right = self.yaw()
+        os.remove(threedmr._ring_cache_path(self.d, LAT, LON, MODEL)[1])
+        with self.process("a", **self.down) as (_asked, build):
+            self.assertEqual(self.yaw(), right)
+            self.assertTrue(build.complete)
+
+    def test_a_turn_kept_without_its_outline_is_still_read(self):
+        os.makedirs(os.path.join(self.d, "threedmr_cache"))
+        with open(threedmr._path_before(self.d, LAT, LON), "w") as f:
+            json.dump({"yaw": 12.5}, f)
+        with self.process("a", **self.down):
+            self.assertEqual(self.yaw(), 12.5)
+
+    def test_a_reply_cut_short_is_a_failure(self):
+        with self.process("a", side_effect=http.client.IncompleteRead(b"<osm", 64)) as (_asked, build):
+            self.assertEqual(self.yaw(), 0.0)
+            self.assertFalse(build.complete)
+        self.assertEqual(self.kept(), [])
+
+    def footprints(self, bridge):
+        """bridge_footprints of tile (0, 0) with the model on the frame's origin: (its fps, its solids)."""
+        frame = geodesy.EnuFrame(LAT, LON)
+        pos, tris = slab(YawTest.PENTAGON)
+        mesh = (pos, np.zeros((len(pos), 2)), tris, None, [], np.zeros(len(tris), np.int64))
+        solids = []
+        shape = {"ax": 0, "u0": -20.0, "du": 2.0, "cols": [[-5.0, 5.0]] * 21}
+        with mock.patch("threedmr.region_ids", return_value=[MODEL]), \
+                mock.patch("threedmr.model_position", return_value=(LAT, LON, True, "osm")), \
+                mock.patch("threedmr.fetch_model", return_value=b"glb"), \
+                mock.patch("threedmr.gltf_mesh", return_value=mesh), \
+                mock.patch.object(bld, "_is_bridge", return_value=bridge), \
+                mock.patch("threedmr.bridge_deck_surface", return_value={}), \
+                mock.patch("threedmr.bridge_footprint_of", return_value=shape):
+            return bld.bridge_footprints(frame, 0, 0, self.d, solids=solids), solids
+
+    def test_no_plan_and_no_deck_are_kept_of_a_stand_in(self):
+        for bridge in (False, True):
+            with self.subTest(bridge=bridge):
+                with self.process("a%d" % bridge, **self.down) as (_asked, build):
+                    first = self.footprints(bridge)
+                    self.assertEqual((len(first[0]), len(first[1])), (1, 0) if bridge else (0, 1))
+                    self.assertEqual(self.footprints(bridge), first)
+                    self.assertFalse(build.complete)
+                self.assertEqual(self.kept(), [])
+                with self.process("a%d" % bridge, **self.up) as (_asked, build):    # (the tile next door, later)
+                    self.assertEqual(self.footprints(bridge), first)
+                    self.assertFalse(build.complete)
+                self.assertEqual(self.kept(), [])
+
+    def test_a_deck_kept_from_a_turn_that_is_gone_is_not_taken_without_asking(self):
+        with self.process("a", **self.up):
+            self.footprints(True)
+        name = os.path.basename(threedmr._ring_cache_path(self.d, LAT, LON, MODEL)[1])
+        self.assertIn(name, self.kept())
+        os.remove(os.path.join(self.d, "threedmr_cache", name))
+        with self.process("b", **self.down) as (_asked, build):
+            self.footprints(True)
+            self.assertFalse(build.complete)
+        with self.process("c", **self.up) as (_asked, build):
+            self.footprints(True)
+            self.assertTrue(build.complete)
+        self.assertIn(name, self.kept())
 
 
 class NextDoorTest(unittest.TestCase):

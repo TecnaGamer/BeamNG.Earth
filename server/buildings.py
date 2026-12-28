@@ -7475,6 +7475,22 @@ def road_tile_items(
     return items, custom
 
 
+def _standin_place(frame, mid, at, centre, reach, cache_dir):
+    """3dmr model mid stands at `at` for want of OSM's answer (threedmr.standins): revisit.fault() for a build of the
+    ground within reach (m) of centre when the model may truly stand there: up to threedmr.OSM_POLYGON_GATE_M from
+    its api point. One that is far from the tile either way costs it nothing."""
+    import revisit
+    import threedmr
+
+    spots = [at]
+    info = threedmr.cached_info(mid, cache_dir)
+    if info is not None and info.get("lat") is not None and info.get("lon") is not None:
+        x, y, _ = frame.geodetic_to_enu(float(info["lat"]), float(info["lon"]), 0.0)
+        spots.append((float(x), float(y)))
+    if any(math.hypot(x - centre[0], y - centre[1]) <= reach + threedmr.OSM_POLYGON_GATE_M for x, y in spots):
+        revisit.fault()
+
+
 def tile_models(frame, tx, ty, cache_dir):
     """road_tile_items' custom: the 3dmr.eu models of road tile (tx, ty) found by its region's geo-search
     (threedmr.region_ids, model_position) and the local models (threedmr.local_models) standing in it, in that order
@@ -7499,8 +7515,12 @@ def tile_models(frame, tx, ty, cache_dir):
             xproc.check_cancel()    # (a teleport left the place: no more of its requests; outside the try)
             mid = int(mid)
             try:
+                before = threedmr.standins()
                 mlat, mlon, _corrected, source = threedmr.model_position(mid, cache_dir)
                 mx, my, _ = frame.geodetic_to_enu(mlat, mlon, 0.0)
+                if threedmr.standins() != before:
+                    _standin_place(frame, mid, (float(mx), float(my)), ((x0 + x1) / 2, (y0 + y1) / 2),
+                                   math.hypot(x1 - x0, y1 - y0) / 2, cache_dir)
             except Exception:
                 import revisit
 
@@ -7593,7 +7613,8 @@ def bridge_footprints(frame, tx, ty, cache_dir, cell_fn=None, solids=None):
     or not), found as road_tile_items finds models (threedmr.region_ids, model_position)
     within threedmr.BRIDGE_REACH_M of the tile. cell_fn (map cell key -> its roads layer): each model moved onto its
     mapped bridge (bridge_align: every tile the same, place_bridge_models bakes it there). [] without cache_dir. A
-    model it could not read marks the build incomplete (revisit.fault: tried again next visit).
+    model it could not read marks the build incomplete (revisit.fault: tried again next visit), as one OSM gave no
+    outline for does (threedmr._osm_answer: every tile of the session goes by the same stand-in).
     solids: a list the other models (no bridges) that reach into the tile are added to, [(plan, (x, y), model id)]
     (threedmr.model_plan), wherever they are baked: leave_out_under's."""
     import logging
@@ -7614,9 +7635,13 @@ def bridge_footprints(frame, tx, ty, cache_dir, cell_fn=None, solids=None):
         xproc.check_cancel()        # (a teleport left the place: outside the try, whose except Exception would eat it)
         mid = int(mid)
         try:
+            before = threedmr.standins()
             mlat, mlon, _corrected, _source = threedmr.model_position(mid, cache_dir)
             mx, my, _ = frame.geodetic_to_enu(mlat, mlon, 0.0)
             mx, my = float(mx), float(my)
+            placed_for_good = threedmr.standins() == before
+            if not placed_for_good:
+                _standin_place(frame, mid, (mx, my), (cx, cy), reach, cache_dir)
             if math.hypot(mx - cx, my - cy) > reach:
                 continue
             c = {"id": mid, "xy": (mx, my), "latlon": (mlat, mlon)}
@@ -7633,9 +7658,26 @@ def bridge_footprints(frame, tx, ty, cache_dir, cell_fn=None, solids=None):
                 P, tris, _bridge = _mesh()
                 return (P, tris) if len(P) and max(np.ptp(P[:, 0]), np.ptp(P[:, 1])) <= MODEL_MAX_M else None
 
-            fp = threedmr.bridge_footprint(mid, cache_dir, mesh)
+            # (OSM did not say where it stands or how it is turned: the stand-in it is baked by in this session, the same
+            # in every tile, and nothing of it kept)
+            plan = None
+            try:
+                if threedmr.turned_by_standin(mlat, mlon, mid, cache_dir):
+                    revisit.fault()
+                    raise threedmr.StandinError(mid)
+                if not placed_for_good:
+                    raise threedmr.StandinError(mid)
+                turns = threedmr.standins()
+                fp = threedmr.bridge_footprint(mid, cache_dir, mesh)
+                if fp.get("bridge") and not read and not threedmr.turn_kept(mlat, mlon, mid, cache_dir):
+                    mesh()      # (kept from a turn that is gone: asked for now, before its procedural bridge goes)
+                    if threedmr.standins() != turns:
+                        raise threedmr.StandinError(mid)
+                if solids is not None and not fp.get("bridge"):
+                    plan = threedmr.model_plan(mid, cache_dir, (mlat, mlon), placed)["plan"]
+            except threedmr.StandinError:
+                fp, plan = threedmr.standin_shapes(mid, cache_dir, (mlat, mlon), mesh, placed)
             if solids is not None and not fp.get("bridge"):
-                plan = threedmr.model_plan(mid, cache_dir, (mlat, mlon), placed)["plan"]
                 if threedmr.plan_reaches(plan, (mx, my), (x0, y0, x1, y1)):
                     solids.append((plan, (mx, my), mid))
             if fp.get("bridge") and cell_fn is not None:
