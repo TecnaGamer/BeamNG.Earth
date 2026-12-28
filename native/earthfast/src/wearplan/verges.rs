@@ -2,7 +2,7 @@
 use numpy::{PyArray1, PyArrayMethods};
 use pyo3::{
     basic::CompareOp,
-    exceptions::{PyException, PyTypeError, PyValueError},
+    exceptions::{PyTypeError, PyValueError},
     intern,
     prelude::*,
     types::{PyBytes, PyDict, PyFloat, PyInt, PyList, PySet, PySlice, PyTuple},
@@ -83,12 +83,8 @@ fn unpack<'py, const N: usize>(row: &Obj<'py>) -> PyResult<[Obj<'py>; N]> {
     Ok(fields.try_into().unwrap())
 }
 
-struct Span<'py> {
-    fid: Obj<'py>,
-    side: i32,
-    grassy: bool,
-    len: usize,
-}
+/// The samples of one road side: road id, side (1 left, -1 right), whether grass may grow there, how many.
+type Span<'py> = (Obj<'py>, i32, bool, usize);
 
 #[derive(Default)]
 struct Counts {
@@ -119,10 +115,10 @@ fn classify(
         if data.is_empty() {
             break;
         }
-        let (points, rest) = data.split_at(span.len.min(data.len()));
+        let (points, rest) = data.split_at(span.3.min(data.len()));
         let mut count = Counts {
             total: points.len(),
-            grassy: span.grassy,
+            grassy: span.2,
             ..Counts::default()
         };
         for &c in points {
@@ -154,10 +150,10 @@ fn other_classes(
     let mut out = Vec::with_capacity(spans.len());
     for span in spans {
         let mut count = Counts {
-            grassy: span.grassy,
+            grassy: span.2,
             ..Counts::default()
         };
-        for (v, t) in points.by_ref().take(span.len) {
+        for (v, t) in points.by_ref().take(span.3) {
             let (v, t) = (v?, t?);
             count.vegetation = PyInt::new(py, count.vegetation).add(v)?.extract()?;
             count.trees = PyInt::new(py, count.trees).add(t)?.extract()?;
@@ -168,23 +164,21 @@ fn other_classes(
     Ok(out)
 }
 
+/// (spans, lat, lon) of the points beside the roads whose land cover rw_verges reads, None for none.
 #[pyfunction]
-pub(super) fn rw_verges<'py>(
+pub(super) fn rw_verge_points<'py>(
     cx: &Ctx<'py>,
     frame: &Obj<'py>,
     roads: &Obj<'py>,
-    cover_fn: &Obj<'py>,
     has_sidewalks: &Obj<'py>,
     fall: &Obj<'py>,
-) -> PyResult<(Bound<'py, PySet>, Bound<'py, PyDict>)> {
+) -> PyResult<Option<(Vec<Span<'py>>, Obj<'py>, Obj<'py>)>> {
     let py = cx.py();
     let roadsmod = PyModule::import(py, intern!(py, "roads"))?;
     let np = cx.getattr(intern!(py, "np"))?;
-    let grass = PySet::empty(py)?;
-    let leaves = PyDict::new(py);
     let xs = PyList::empty(py);
     let ys = PyList::empty(py);
-    let mut spans = Vec::new();
+    let mut spans: Vec<Span<'py>> = Vec::new();
     let all = PySlice::full(py);
     let xyz = py.get_type::<PySlice>().call1((3,))?;
     for road in roads.try_iter()? {
@@ -228,35 +222,37 @@ pub(super) fn rw_verges<'py>(
             ys.append(q.get_item((&all, 1))?)?;
             let len = q.len()?;
             if len > 0 {
-                spans.push(Span {
-                    fid: fid.clone(),
-                    side,
-                    grassy,
-                    len,
-                });
+                spans.push((fid.clone(), side, grassy, len));
             }
         }
     }
     if spans.is_empty() {
-        return Ok((grass, leaves));
+        return Ok(None);
     }
     let x = np.call_method1("concatenate", (xs,))?;
     let y = np.call_method1("concatenate", (ys,))?;
     let [lat, lon, _] = unpack(&frame.call_method1("enu_to_geodetic", (x, y, 0.0))?)?;
-    let provider = || -> PyResult<Obj<'py>> {
-        let values = cover_fn.call1((lat, lon))?.get_item(0)?;
-        np.call_method1("asarray", (values,))
-    };
-    let classes = match provider() {
-        Ok(v) => v,
-        Err(e) if e.is_instance_of::<PyException>(py) => return Ok((grass, leaves)),
-        Err(e) => return Err(e),
-    };
+    Ok(Some((spans, lat, lon)))
+}
+
+/// (grass, leaves) of rw_verge_points' spans, classes their WorldCover classes (the caller asks for them: they may
+/// wait for a download, and no Rust frame may be on that thread then).
+#[pyfunction]
+pub(super) fn rw_verges<'py>(
+    cx: &Ctx<'py>,
+    spans: Vec<Span<'py>>,
+    classes: &Obj<'py>,
+    fall: &Obj<'py>,
+) -> PyResult<(Bound<'py, PySet>, Bound<'py, PyDict>)> {
+    let py = cx.py();
+    let np = cx.getattr(intern!(py, "np"))?;
+    let grass = PySet::empty(py)?;
+    let leaves = PyDict::new(py);
     let veg = cx.getattr("GRASS_CLASSES")?;
     let tree = cx.getattr("TREE_CLASS")?;
-    let groups = match classify(&classes, &veg, &tree, &spans) {
+    let groups = match classify(classes, &veg, &tree, &spans) {
         Some(c) => c,
-        None => other_classes(&np, &classes, &veg, &tree, &spans)?,
+        None => other_classes(&np, classes, &veg, &tree, &spans)?,
     };
     // Multiple centre lines may have the same id. The counts are cumulative,
     // eligibility comes from the last segment, and leaf order from the first.
@@ -266,7 +262,7 @@ pub(super) fn rw_verges<'py>(
         if count.total == 0 {
             continue;
         }
-        let key = (s.fid, s.side);
+        let key = (s.0, s.1);
         if let Some(i) = index.get_item(&key)? {
             let a = &mut totals[i.extract::<usize>()?];
             a.vegetation += count.vegetation;

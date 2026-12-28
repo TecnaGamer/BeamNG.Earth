@@ -104,7 +104,7 @@ def _rw_native():
     import sys
     import fast
     fast.require(714, "roadwear plans")
-    if getattr(fast._ef, "ROAD_WEAR_ABI", None) != 1:
+    if getattr(fast._ef, "ROAD_WEAR_ABI", None) != 2:
         raise fast.NativeMissing("Rebuild earthfast for roadwear plans. " + fast.REBUILD)
     _rw_ctx = sys.modules[__name__]
     _rw_api = fast._ef
@@ -181,7 +181,16 @@ def verges(frame, roads, cover_fn, has_sidewalks, fall=0.0):
     """({(fid, side)} of build_tile's roads whose asphalt edge on that side (+1 left / -1 right of the geometry, as
     roads.extras' edge decals) is grass, {(fid, side): fallen leaves 0..1} (fall x the share of tree cover beside it)).
     cover_fn(lat, lon) -> (WorldCover classes, complete): one call for all."""
-    return (_rw_api or _rw_native()).rw_verges(_rw_ctx, frame, roads, cover_fn, has_sidewalks, fall)
+    native = _rw_api or _rw_native()
+    asked = native.rw_verge_points(_rw_ctx, frame, roads, has_sidewalks, fall)
+    if asked is None:
+        return set(), {}
+    spans, lat, lon = asked
+    try:                        # (the land cover may wait for a download: not under a native call)
+        cls = np.asarray(cover_fn(lat, lon)[0])
+    except Exception:           # (no land cover: the dirt edge, no leaves)
+        return set(), {}
+    return native.rw_verges(_rw_ctx, spans, cls, fall)
 
 
 def tile_chunks(roads, seen, box, tier, exclude=None, aisles=(), skip=(), leaves=None):
