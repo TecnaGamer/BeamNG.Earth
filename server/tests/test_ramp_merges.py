@@ -380,6 +380,79 @@ class MergeTest(unittest.TestCase):
                 np.testing.assert_allclose(p['outer'][0],edge[0 if entry else -1],atol=1e-6)
                 self.assertEqual(roads.road_specs(f)[i].lanes,4 if entry else 3)
 
+    def test_a_roads_copies_are_those_of_the_whole_scan(self):
+        # Only the mains' and ramps' copies are listed: each as the list of every road of every cell has it, with the
+        # copies that are no road there (no spec) and the ones before the cell the row comes from.
+        import mapgeom
+        real, joint = rampmerges.plans, roads.joint_desc
+        for entry in (False, True):
+            for order in (1, -1):
+                frame, f = fixture(entry)
+                g = features([[(200, 100), (300, 100)], [(0, 0), (90, 9)], [(850, 100), (999, 100)], [(1, 1), (9, 9)],
+                              [(300, 100), (850, 100)]],
+                             ['steps', 'residential', 'motorway', 'residential', 'motorway'],
+                             ids=['before', 'lane', 'other', 'ramp', 'after'])
+                g.rules['oneway'] = rules([(2, 1.), (4, 1.)], 'float')
+                relocate(g, 42., -85.)
+                cells = [None, f, g][::order]
+                self.assertIsNone(roads.road_specs(g)[0])
+
+                old_rows, seen, old_terminals, copies = [], set(), {}, {}
+                for feats in cells:
+                    if feats is None:
+                        continue
+                    for i, sp in enumerate(roads.road_specs(feats)):
+                        fid = str(feats.ids[i])
+                        copies.setdefault(fid, []).append((feats, i))
+                        if sp is None or fid in seen or (sp.cls not in ('motorway', 'trunk') and not sp.link):
+                            continue
+                        seen.add(fid)
+                        for part in feats.parts(i):
+                            for ring in part:
+                                if len(ring):
+                                    e, n = mapgeom.enu_xy(feats, frame, ring[[0, -1]])
+                                    old_terminals.setdefault(fid, []).extend(np.c_[e, n, np.zeros(2)])
+                        for ring in roads.ground_parts(feats, i):
+                            e, n = mapgeom.enu_xy(feats, frame, ring)
+                            old_rows.append((fid, sp, np.c_[e, n, np.zeros(len(e))], float(np.mean(ring[:, 0]))))
+
+                asked, checked = [], []
+
+                def spy(got, fn):
+                    asked.append(got)
+                    return joint(got, fn)
+
+                def plans(rows, terminals, geometry, pavement):
+                    self.assertEqual([(r[0], r[1], r[3]) for r in rows], [(r[0], r[1], r[3]) for r in old_rows])
+                    np.testing.assert_equal([r[2] for r in rows], [r[2] for r in old_rows])
+                    self.assertEqual(list(terminals), list(old_terminals))
+                    np.testing.assert_equal(terminals, old_terminals)
+                    for fid, sp, pts, _lon in rows:
+                        for fn in (geometry, pavement):
+                            asked.clear()
+                            fn(fid, sp, pts)
+                            self.assertTrue(asked)
+                            for got in asked:
+                                self.assertEqual([(id(c), i) for c, i in got],
+                                                 [(id(c), i) for c, i in copies[fid]], fid)
+                        checked.append(fid)
+                    got = real(rows, terminals, geometry, pavement)
+                    old = real(old_rows, old_terminals, geometry, pavement)
+                    self.assertEqual([p['ramp'] for p in got], [p['ramp'] for p in old])
+                    for p, q in zip(got, old):
+                        for k in ('mains', 'cut', 'color_cut', 'start', 'end', 'guide', 'outer', 'span', 'main_edge'):
+                            np.testing.assert_equal(p[k], q[k])
+                    return got
+                with self.subTest(entry=entry, order=order), patch.object(rampmerges, 'plans', plans), \
+                        patch.object(roads, 'joint_desc', spy):
+                    self.assertTrue(rampmerges.ground(frame, cells))
+                    self.assertEqual(set(checked), {'upstream', 'before', 'after', 'ramp', 'other'})
+                    self.assertEqual(max(map(len, copies.values())), 2)
+
+    def test_cells_without_a_main_or_ramp_have_no_merges(self):
+        f = features([[(0, 0), (90, 9)]], ['residential'])
+        self.assertEqual(list(rampmerges.ground(relocate(f, 42., -85.), [f, None])), [])
+
     def test_layout_cache_refreshes_when_osm_lanes_arrive(self):
         import roadlanes
         frame,f=fixture(False)

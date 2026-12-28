@@ -420,9 +420,10 @@ def ground(frame, cells, urban=None, widths=None, left_hand=False):
             if feats is None:
                 continue
             for i, sp in enumerate(roads.road_specs(feats, urban, widths, left_hand)):
+                if sp is None or (sp.cls not in ('motorway', 'trunk') and not sp.link):
+                    continue
                 fid = str(feats.ids[i])
-                copies.setdefault(fid, []).append((feats, i))
-                if sp is None or fid in seen or (sp.cls not in ('motorway', 'trunk') and not sp.link):
+                if fid in seen:
                     continue
                 seen.add(fid)
                 for part in feats.parts(i):
@@ -433,6 +434,12 @@ def ground(frame, cells, urban=None, widths=None, left_hand=False):
                 for ring in roads.ground_parts(feats, i):
                     e, n = mapgeom.enu_xy(feats, frame, ring)
                     rows.append((fid, sp, np.c_[e, n, np.zeros(len(e))], float(np.mean(ring[:, 0]))))
+        for feats in cells if seen else ():     # (the copies of those roads alone: only a row's are looked up)
+            if feats is None:
+                continue
+            for i, fid in enumerate(feats.ids.tolist()):
+                if fid in seen:
+                    copies.setdefault(fid, []).append((feats, i))
         memo = {}       # (kind, fid, id(pts)) -> its result: plans asks again and again for the same rows
         placement = roads.placement_context(cells, urban, widths, left_hand)    # (the mains where build_tile draws them)
 
