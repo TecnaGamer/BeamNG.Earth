@@ -119,6 +119,8 @@ Before sending code, read [CONTRIBUTING.md](https://github.com/TecnaGamer/BeamNG
   crossings and name boards (`BNE_RAILSTATIONS=off` turns them off). The catenary runs on through way joints and
   switches, with portals over three tracks or more, droppers and per-class wire materials. Opt-in: a physics
   collider at the rails for riding them (Settings > Experimental > Solid railway rails, or `BNE_RAIL_COLLIDE=on`) and rail tunnels as tubes (Settings > Experimental > Railway tunnels, or `BNE_RAIL_TUNNELS=on`).
+- Real bus lines (from OpenStreetMap): **Bus lines** in the radial menu's Other ring lists the ones near you; the city bus
+  shows the line and its next stops on its signs, the GPS follows the stops, and served and missed stops are counted.
 - Gas stations with pumps, canopies and forecourts in the region's style, where the stock refuel prompt fills the
   tank.
 - Golf courses: mapped greens, fairways, rough and bunkers painted into the ground, and a flag at each mapped hole
@@ -667,7 +669,7 @@ docstring; for the .exe run `tools/build_bootloader.py` first: a bootloader buil
 false positives); GitHub Actions (`.github/workflows/release.yml`) builds both and publishes the release `v<VERSION>`
 whenever `main` gets a `VERSION` without one. Release zip of the source: `python3 tools/package.py`.
 
-BeamNG.Earth can follow any of the 13 official BeamNG.drive interface languages. Each language's catalog covers all 1,210 shared keys of the in-game interface and the launcher; anything missing falls back to English. The launcher follows the system language (`--language pl-PL` or `BNE_LANGUAGE=pl-PL` chooses another). The Add-ons page is still in English. [Localization guide](docs/LOCALIZATION.md)
+BeamNG.Earth can follow any of the 13 official BeamNG.drive interface languages, and Ukrainian and Czech (most texts; the rest in English). Each of the 13 catalogs covers all 1,216 shared keys of the in-game interface and the launcher; anything missing falls back to English. The launcher follows the language chosen in the game's options, else the system language (`--language pl-PL` or `BNE_LANGUAGE=pl-PL` chooses another). The Add-ons page is still in English. [Localization guide](docs/LOCALIZATION.md)
 
 Tests: `cd server && python3 -m unittest discover -s tests -t tests` and
 `cd mod/tests && for f in test_*.lua; do luajit $f; done` (no luajit: `pip install lupa`, then

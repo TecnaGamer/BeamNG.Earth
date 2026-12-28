@@ -4,6 +4,7 @@ import sys
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 import numpy as np
 
@@ -73,6 +74,18 @@ class WantedTest(unittest.TestCase):
         self.assertTrue(secrossings.wanted("DE", de=True))
         self.assertFalse(secrossings.wanted("DE"))
         self.assertFalse(secrossings.wanted("DE", de=False))
+
+    def test_belgium(self):
+        self.assertTrue(secrossings.wanted("BE"), "a stop sign is only ever the map's (furniture.GIVE_WAY_COUNTRIES)")
+
+    def test_belgium_and_the_us_read_no_splitter_islands(self):
+        # (the refuges are read with the signs; only Sweden and Germany had the islands: roads.build_tile)
+        found = {"islands": [(1.0, 2.0)], "priority": np.zeros((0, 3))}
+        with mock.patch.object(secrossings, "read", lambda *_a: found):
+            for country, de, want in (("BE", False, []), ("US", False, []), ("BE", True, [(1.0, 2.0)]), ("SE", False, [(1.0, 2.0)])):
+                self.assertEqual(secrossings.tile_nodes(None, None, [], country, de)["islands"], want, (country, de))
+            self.assertIsNone(secrossings.tile_nodes(None, None, [], "FR"))
+        self.assertEqual(found["islands"], [(1.0, 2.0)], "the shared answer is not changed")
 
     def test_elsewhere(self):
         self.assertFalse(secrossings.wanted("FR"))
@@ -147,7 +160,8 @@ class NodesTest(unittest.TestCase):
             ("traffic_signals", (9.0, 9.0), {}),
             ("bus_stop", (9.0, 1.0), {})])])
         self.assertEqual(got["crossings"], [(10.0, 20.0, 0)])
-        np.testing.assert_allclose(got["priority"], [[30.0, 40.0, 0.0], [50.0, 60.0, 1.0]])
+        # x, y, stop?, the direction tag's code, the stop tag's code (secrossings.DIRECTION_CODE / STOP_CODE)
+        np.testing.assert_allclose(got["priority"], [[30.0, 40.0, 0.0, 1.0, 0.0], [50.0, 60.0, 1.0, 0.0, 0.0]])
         np.testing.assert_allclose(got["stop_lines"], [[50.0, 60.0], [70.0, 80.0]])
 
     def test_nodes_carry_their_mapped_style(self):
@@ -349,6 +363,40 @@ class TileTest(unittest.TestCase):
         for c in ch:
             if c["m"] == "crossing_white":
                 self.assertEqual(c["tl"], 4.8)
+
+
+class BelgianTileTest(unittest.TestCase):
+    """Through build_tile in Belgium: the crosswalks' stop lines only where drivers must stop, triangles at a give-way."""
+
+    def tile(self, side="residential", signals=(), priority=(), marks=False, split=True):
+        import test_roads as tr
+        main = [[(-300, 2), (100, 2)], [(100, 2), (600, 2)]] if split else \
+            [[(-300, 2), (100, 2), (600, 2)]]
+        feats = tr.features(main + [[(100, 2), (100, 300)]], ["tertiary"] * len(main) + [side])
+        nodes = {"crossings": [], "striped": [], "islands": [], "stop_lines": np.zeros((0, 2)),
+                 "priority": np.array(priority, np.float64).reshape(-1, 3)}
+        ch = roads.build_tile(tr.FRAME, 0, 0, [feats], lambda a, b: np.zeros(np.shape(a)),
+                              lambda la, lo: np.ones(np.shape(la), bool), walks=[], country="BE", mph=False,
+                              signals=np.array(signals, np.float64).reshape(-1, 2), nodes=nodes,
+                              drive={"marks": nodes} if marks else None)
+        return (sum(1 for c in ch if c["m"] == "line_white" and c.get("w") == junctions.STOP_LINE["w"]),
+                sum(1 for c in ch if len(c.get("poly") or ()) == 3))
+
+    def test_the_lines_follow_the_signs(self):
+        lines, teeth = self.tile()
+        self.assertEqual(lines, 0, "a give-way has triangles, the road through nothing")
+        self.assertGreater(teeth, 0)
+        self.assertEqual(self.tile("tertiary"), (0, 0), "priority to the right: neither")
+        self.assertGreater(self.tile(signals=[(100.0, 2.0)])[0], 0, "traffic lights keep theirs")
+        self.assertGreater(self.tile(priority=[(100.0, 14.0, 1.0)])[0], 0, "a mapped stop sign too")
+
+    def test_lights_where_the_map_does_not_split_the_road(self):
+        self.assertGreater(self.tile(signals=[(100.0, 2.0)], split=False)[0], 0)
+        self.assertEqual(self.tile(split=False)[0], 0)
+
+    def test_the_mapped_markings_switch_draws_no_second_triangles(self):
+        row = [(100.0, 14.0, 0.0)]
+        self.assertEqual(self.tile(priority=row, marks=True), self.tile(priority=row))
 
 
 if __name__ == "__main__":

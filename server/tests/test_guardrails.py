@@ -562,6 +562,196 @@ class GuardrailForestTest(unittest.TestCase):
         for row in in_gap:
             self.assertAlmostEqual(row[2], 8.2, delta=0.05)
 
+    def test_a_barrier_between_two_ramps_on_a_bend_stays_on_its_line(self):
+        """Two one-lane ramps side by side round a loop (I-70 at Washington, PA, 2026-11-18), a jersey barrier mapped
+        between them. Each 8.3 m carriageway reaches over the barrier's line, and on the bend a ramp's own next
+        segment was nearer than the other ramp, so a module was taken for a side rail and pushed to one ramp's edge:
+        the run zigzagged between two lines in the lanes. Every module is now a median, on the mapped line."""
+        def arc(radius, step_deg=4.0):
+            t = np.deg2rad(np.arange(200.0, 340.0 + 1e-9, step_deg))
+            return np.column_stack((100.0 + radius * np.cos(t), 60.0 + radius * np.sin(t)))
+        ramps = [self.road(arc(50.0), width=8.3), self.road(arc(56.0), width=8.3)]
+        line = arc(53.0, 1.0)
+        lat, lon, _ = self.frame.enu_to_geodetic(line[:, 0], line[:, 1], np.zeros(len(line)))
+        f = mapgeom.Features(layer="infrastructure", ids=np.array(["jersey-1"]),
+                             kind=np.array([mapgeom.LINE], np.uint8), part_off=np.array([0, 1], np.int64),
+                             ring_off=np.array([0, 1], np.int64), coord_off=np.array([0, len(line)], np.int64),
+                             lonlat=np.column_stack((lon, lat)),
+                             attrs={"subtype": np.array(["barrier"]), "class": np.array(["jersey_barrier"])})
+        rows = guardrails.forest_rows(self.frame, lambda _k: f, (0.0, -20.0, 200.0, 60.0),
+                                      lambda lat, lon: np.full(np.shape(lat), 12.0, np.float64), roads=ramps)
+        self.assertGreater(len(rows), 30)
+        for row in rows:
+            radius = float(np.hypot(row[1] - 100.0, row[2] - 60.0))
+            self.assertAlmostEqual(radius, 53.0, delta=0.1)
+
+    def test_a_median_leaving_a_lane_where_two_ramps_part_stays_one_line(self):
+        """Where the two loop ramps part (I-70 at Washington, PA, 2026-11-18) the mapped barrier runs along one ramp, a
+        little on its 8.3 m carriageway, while the other ramp turns away. Each module went to the middle of the widening
+        gap on its own, then back to the mapped line where it left the lane: pieces stepped out and jumped back. The
+        modules' ends now meet."""
+        t = np.linspace(0.0, 1.0, 41)
+        bend = np.column_stack((60.0 + 60.0 * t, 6.0 + 25.0 * t ** 2))
+        ramps = [self.road([[0.0, 0.0], [140.0, 0.0]], width=8.3),
+                 self.road(np.vstack(([[0.0, 6.0]], bend)), width=8.3)]
+        line = np.array([[10.0, 3.6], [130.0, 3.6]])
+        lat, lon, _ = self.frame.enu_to_geodetic(line[:, 0], line[:, 1], np.zeros(2))
+        f = mapgeom.Features(layer="infrastructure", ids=np.array(["jersey-1"]),
+                             kind=np.array([mapgeom.LINE], np.uint8), part_off=np.array([0, 1], np.int64),
+                             ring_off=np.array([0, 1], np.int64), coord_off=np.array([0, 2], np.int64),
+                             lonlat=np.column_stack((lon, lat)),
+                             attrs={"subtype": np.array(["barrier"]), "class": np.array(["jersey_barrier"])})
+        rows = guardrails.forest_rows(self.frame, lambda _k: f, (0.0, -20.0, 200.0, 60.0),
+                                      lambda lat, lon: np.full(np.shape(lat), 12.0, np.float64), roads=ramps)
+        rows.sort(key=lambda r: r[1])
+        self.assertGreater(len(rows), 30)
+        half = guardrails.MODULE_LENGTH_M / 2
+        ends = [(np.array([r[1], r[2]]) - half * np.array([r[11], r[12]]),
+                 np.array([r[1], r[2]]) + half * np.array([r[11], r[12]])) for r in rows]
+        for (_, b), (a, _) in zip(ends, ends[1:]):
+            self.assertLess(abs(float(b[1] - a[1])), 0.15)
+
+    def test_a_barrier_mapped_as_a_chain_of_ways_meets_at_the_joins(self):
+        """One jersey barrier mapped as three ways end to end (the I-70 loop ramps at Washington, PA, 2026-11-18). Each
+        way's modules were centred on it on their own, so at a join they left a gap or overlapped and turned there:
+        kinks along the run. A module now ends on each join from both sides; a free end keeps the centred margin."""
+        lines = [np.array([[10.0, 0.0], [50.0, 0.0]]), np.array([[50.0, 0.0], [67.3, 0.0]]),
+                 np.array([[67.3, 0.0], [99.0, 0.0]])]
+        ll, off = [], [0]
+        for line in lines:
+            lat, lon, _ = self.frame.enu_to_geodetic(line[:, 0], line[:, 1], np.zeros(2))
+            ll.append(np.column_stack((lon, lat)))
+            off.append(off[-1] + 2)
+        f = mapgeom.Features(layer="infrastructure", ids=np.array(["j1", "j2", "j3"]),
+                             kind=np.full(3, mapgeom.LINE, np.uint8), part_off=np.arange(4, dtype=np.int64),
+                             ring_off=np.arange(4, dtype=np.int64), coord_off=np.array(off, np.int64),
+                             lonlat=np.concatenate(ll),
+                             attrs={"subtype": np.array(["barrier"] * 3), "class": np.array(["jersey_barrier"] * 3)})
+        rows = guardrails.forest_rows(self.frame, lambda _k: f, self.BOX,
+                                      lambda lat, lon: np.full(np.shape(lat), 12.0, np.float64))
+        half = guardrails.MODULE_LENGTH_M / 2
+        starts = sorted(r[1] - half for r in rows)
+        ends = sorted(r[1] + half for r in rows)
+        for join in (50.0, 67.3):
+            self.assertAlmostEqual(min(ends, key=lambda x: abs(x - join)), join, delta=0.02)
+            self.assertAlmostEqual(min(starts, key=lambda x: abs(x - join)), join, delta=0.02)
+        for a, b in zip(starts[1:], ends):
+            self.assertLessEqual(a, b + 1e-6)                                   # no gap anywhere
+        self.assertAlmostEqual(starts[0] - 10.0, 99.0 - ends[-1], delta=0.3)     # (free ends: margins alike)
+
+    def test_a_join_cell_that_fails_to_load_leaves_the_build_unkept(self):
+        """A neighbouring cell whose barriers could not be read: the joins there are unknown, so the build is not kept
+        (revisit.fault) and the tile is made again next visit, not kept with ends that may be wrong."""
+        import revisit
+
+        def failing(_key):
+            raise OSError("cell not available")
+
+        joins = guardrails._Joins(self.frame, failing)
+        line = guardrails._barrier_lines(self.ways([[[10.0, 0.0], [50.0, 0.0]]]))[0][0]
+        with revisit.scope() as build:
+            self.assertIsNone(joins.partner(line, 1))
+        self.assertGreater(build.n, 0)
+
+    def ways(self, lines, cls="jersey_barrier", ids=None, tags=None):
+        """An infrastructure layer of barrier ways (ENU points each)."""
+        ll, off = [], [0]
+        for line in lines:
+            line = np.asarray(line, np.float64)
+            lat, lon, _ = self.frame.enu_to_geodetic(line[:, 0], line[:, 1], np.zeros(len(line)))
+            ll.append(np.column_stack((lon, lat)))
+            off.append(off[-1] + len(line))
+        k = len(lines)
+        attrs = {"subtype": np.array(["barrier"] * k), "class": np.array([cls] * k)}
+        if tags is not None:
+            attrs["tags"] = np.array(tags)
+        return mapgeom.Features(layer="infrastructure", ids=np.array(ids or [f"j{i}" for i in range(k)]),
+                                kind=np.full(k, mapgeom.LINE, np.uint8), part_off=np.arange(k + 1, dtype=np.int64),
+                                ring_off=np.arange(k + 1, dtype=np.int64), coord_off=np.array(off, np.int64),
+                                lonlat=np.concatenate(ll), attrs=attrs)
+
+    def laid(self, feats, box=None):
+        """(the forest rows, the modules' x spans in order) of a layer, or of a loader."""
+        rows = guardrails.forest_rows(self.frame, feats if callable(feats) else lambda _k: feats, box or self.BOX,
+                                      lambda lat, lon: np.full(np.shape(lat), 12.0, np.float64))
+        half = guardrails.MODULE_LENGTH_M / 2
+        return rows, sorted((r[1] - half, r[1] + half) for r in rows)
+
+    def test_rails_that_end_side_by_side_keep_their_caps(self):
+        """Two parallel rails 0.8 m apart that end at the same place are no continuation of each other (review of
+        PR #1490): four ends, four caps."""
+        rows, _ = self.laid(self.ways([[[10.0, 0.0], [40.0, 0.0]], [[10.0, 0.8], [40.0, 0.8]]], "guard_rail"))
+        alone, _ = self.laid(self.ways([[[10.0, 0.0], [40.0, 0.0]]], "guard_rail"))
+        caps = [r for r in rows if r[0] in (1, 2)]
+        self.assertEqual(len(caps), 4)
+        self.assertEqual(len([r for r in alone if r[0] in (1, 2)]), 2)
+
+    def test_ends_a_small_gap_apart_meet_in_its_middle(self):
+        """Two ways in one line that end 0.8 m apart: joined, both on the middle of the gap, no caps there. Not where
+        their levels differ: one is under the other."""
+        lines = [[[10.0, 0.0], [40.0, 0.0]], [[40.8, 0.0], [70.0, 0.0]]]
+        rows, spans = self.laid(self.ways(lines, "guard_rail"))
+        self.assertEqual(sorted(r[0] for r in rows if r[0] in (1, 2)), [1, 2])
+        spans = sorted(s for s, r in zip(spans, sorted(rows, key=lambda r: r[1])) if r[0] not in (1, 2))
+        self.assertAlmostEqual(min((b for _, b in spans), key=lambda x: abs(x - 40.4)), 40.4, delta=0.02)
+        self.assertAlmostEqual(min((a for a, _ in spans), key=lambda x: abs(x - 40.4)), 40.4, delta=0.02)
+        rows, _ = self.laid(self.ways(lines, "guard_rail", tags=["{}", '{"layer": "-1"}']))
+        self.assertEqual(sorted(r[0] for r in rows if r[0] in (1, 2)), [1, 1, 2, 2])
+
+    def test_a_short_way_between_two_others_shares_its_modules_with_them(self):
+        """A joined way of 3.2 m got two modules 0.2 m apart: 2.8 m of two models in one place. It is one module, its
+        neighbours run on into it: no gap, and no two modules nearer than half a step, whichever way round each way is
+        mapped."""
+        for mid in (3.05, 3.2, 4.0, 4.39, 4.6, 6.5):
+            for flip in range(8):
+                x = [10.0, 50.0, 50.0 + mid, 92.0]
+                lines = [[[a, 0.0], [b, 0.0]] for a, b in zip(x, x[1:])]
+                lines = [ln[::-1] if flip >> i & 1 else ln for i, ln in enumerate(lines)]
+                _, spans = self.laid(self.ways(lines))
+                for (a0, b0), (a1, _) in zip(spans, spans[1:]):
+                    self.assertLessEqual(a1, b0 + 1e-3, (mid, flip))
+                    self.assertGreater(a1 - a0, 0.5 * guardrails.MODULE_STEP_M - 0.01, (mid, flip))
+
+    def test_three_ends_at_one_node_join_two_and_leave_one(self):
+        """A rail that branches: the two that run straight on into each other join, the third keeps its cap."""
+        lines = [[[10.0, 0.0], [40.0, 0.0]], [[40.0, 0.0], [70.0, 0.0]], [[40.0, 0.0], [62.0, 12.0]]]
+        for order in ((0, 1, 2), (2, 1, 0), (1, 2, 0)):
+            rows, _ = self.laid(self.ways([lines[i] for i in order], "guard_rail"))
+            self.assertEqual(len([r for r in rows if r[0] in (1, 2)]), 4, order)     # (3 free ends, the branch's)
+
+    def test_a_join_is_found_in_the_neighbouring_cell(self):
+        """The way that goes on is only in the next map cell, which this tile's own box does not touch: the end is
+        joined as in the tile that has both, and the modules both tiles know of are the same."""
+        import mapcells
+        def cells(x, y):
+            la, lo, _ = self.frame.enu_to_geodetic(np.array(x, float), np.array(y, float), np.zeros(len(x)))
+            return mapcells.cells_for_points(la, lo)
+        # (a cell border east of the origin, away from the ones to the north and south)
+        y = next(y for y in range(0, 2000, 50) if len(cells([0, 0], [y - 60, y + 60])) == 1)
+        home = cells([0], [y])
+        edge = next(0.5 * k for k in range(12000) if cells([0.5 * k], [y]) != home)
+        west = self.ways([[[edge - 40.0, y], [edge - 0.3, y]]], ids=["w"])
+        east = self.ways([[[edge + 0.3, y], [edge + 40.0, y]]], ids=["e"])
+        asked = set()
+
+        def load(key):
+            asked.add(key)
+            return west if [key] == home else east
+        _, spans = self.laid(load, (edge - 64.0, y - 20.0, edge - 30.0, y + 20.0))
+        self.assertEqual(len(asked), 2, "the neighbouring cell is not looked in")
+        _, whole = self.laid(load, (edge - 64.0, y - 20.0, edge + 64.0, y + 20.0))
+        self.assertTrue(spans)
+        for span in spans:
+            self.assertLess(min(abs(span[0] - w[0]) for w in whole), 1e-6)
+        self.assertLess(min(abs(b - edge) for _, b in whole), 0.02)
+
+    def test_guardrails_in_the_tiles_code_key(self):
+        """Road tiles are kept by the hash of the code that makes them (revisit.code_key over revisit.source_closure):
+        a change here makes them again, so a tile kept before this change misses and the old zigzag is not served."""
+        import os
+        import revisit
+        self.assertIn("guardrails.py", revisit.source_closure(os.path.dirname(os.path.abspath(guardrails.__file__))))
+
     def test_a_skewed_lower_road_rail_stays_on_the_ground(self):
         """A lower road 23° off a deck still clears the deck's parallel test (Drie Merenweg under the
         Zuidtangent). The rail follows the lower road, so it stays at ground height on that road's edge

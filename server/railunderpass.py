@@ -164,6 +164,9 @@ def hole_parts(frame, elev, st, link):
     return out
 
 
+NORM_M = 10.0       # m: more than a country's norm moves a passage (holes)
+
+
 def _reaches(link, box, square):
     """Can the underpass link's holes (hole_parts: its passage and its pits' flights, half width plus the wall and side,
     the kernel's squares reaching in from beyond) fall in box (x0, y0, x1, y1)? From its plan alone: its levels (the
@@ -208,9 +211,13 @@ def holes(md, frame, keep, cx, cy, square, elev):
         u = keep["u"]
         half = u.shape[0] * square / 2
         box = (cx - half, cy - half, cx + half, cy + half)
+        # (a little wider: another country's norm moves a platform's edge, and the passage's ends with it)
+        wide = (box[0] - NORM_M, box[1] - NORM_M, box[2] + NORM_M, box[3] + NORM_M)
         parts = []
         for st in railstations.stations_near(md, frame, box):
             for ln in st.links:
+                if ln.kind == "under" and _reaches(ln, wide, square):
+                    keep["underpass"] = True        # (blockcache.Build.finish)
                 if ln.kind == "under" and _reaches(ln, box, square):
                     parts += hole_parts(frame, elev, st, ln)
         if not parts:
@@ -218,5 +225,7 @@ def holes(md, frame, keep, cx, cy, square, elev):
         mask = hole_mask(parts, u, cx, cy, square)
         return mask if mask.any() else None
     except Exception:
+        import revisit
+        revisit.fault()         # (a block without them is not kept: blockcache.py)
         logging.getLogger(__name__).exception("underpass holes of the block at (%s, %s)", cx, cy)
         return None

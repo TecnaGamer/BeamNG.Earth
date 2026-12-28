@@ -443,7 +443,9 @@ end
 -- Maneuvers follow the accepted plan, survive a failed replan and disappear with a new destination.
 do
   local savedCore, savedGet = rawget(_G, 'beamngEarth_core'), rawget(_G, 'getPlayerVehicle')
-  local check, reroute = G.CHECK_S, G.REROUTE_S
+  local check, savedClock = G.CHECK_S, os.clock
+  local clock = 0
+  os.clock = function() return clock end
   G.CHECK_S = 0
   local answer, requests = nil, 0
   beamngEarth_core = {
@@ -461,17 +463,15 @@ do
   local first = G.route()
   T.check(first and first.steps[1].modifier == 'right', 'accepted route keeps its maneuvers')
   player.y, player.lat = 300, 0.3
-  G.REROUTE_S = -1
+  clock = clock + G.REROUTE_S + 1
   G.update(anchor, player)
-  G.REROUTE_S = reroute
   T.check(requests == 2, 'off-route replan requested')
   answer = { error = 'HTTP 429', points = {} }
   G.update(anchor, player)
   T.check(G.route().version == first.version and G.route().steps[1].modifier == 'right',
     'failed replan retains the current plan and its maneuvers')
-  G.REROUTE_S = -1
+  clock = clock + G.REROUTE_S + 1
   G.update(anchor, player)
-  G.REROUTE_S = reroute
   answer = { points = { { 0.3, 0 }, { 0, 1 } }, dist = 1100, dur = 70,
     steps = { { type = 'merge', modifier = 'left' } } }
   G.update(anchor, player)
@@ -481,7 +481,7 @@ do
   T.check(G.route() == nil, 'new destination drops the old maneuvers')
   G.clear()
   T.check(G.route() == nil, 'clear has no maneuver data')
-  G.CHECK_S, G.REROUTE_S = check, reroute
+  G.CHECK_S, os.clock = check, savedClock
   beamngEarth_core, getPlayerVehicle = savedCore, savedGet
 end
 -- At speed the arrows are the route's line, its heights from rays onto the ground loaded then: a bridge deck that
@@ -894,6 +894,33 @@ do
   T.check(G.status().progress == 1, 'a new route starts the car at its own place, not the old route\'s distance')
   G.clear()
   G.CHECK_S = check
+  beamngEarth_core, getPlayerVehicle = savedCore, savedGet
+end
+-- a bus line's route (busline.lua): asked with the profile 'bus' until the GPS is given anything else
+do
+  local savedCore, savedGet = rawget(_G, 'beamngEarth_core'), rawget(_G, 'getPlayerVehicle')
+  local sent = {}
+  beamngEarth_core = { requestRoute = function(...) sent[#sent + 1] = { n = select('#', ...), profile = select(8, ...) } return true end,
+    takeRoute = function() return nil end }
+  getPlayerVehicle = function() return nil end
+  local anchor = { geodeticToEnu = function(_, lat, lon) return lon * 1000, lat * 1000, 0 end }
+  local stops = { { lat = 1, lon = 0 }, { lat = 2, lon = 0 } }
+  local function asked() G.update(anchor, { x = 0, y = 0, lat = 0, lon = 0 }) return sent[#sent].profile end
+  G.clear()
+  T.check(G.profile() == nil, 'no route: no profile')
+  T.check(G.setRoute(stops, 'bus') and G.profile() == 'bus' and asked() == 'bus', 'a bus line: asked as a bus')
+  T.check(G.setRoute({ { lat = 99, lon = 0 } }) == false and G.profile() == 'bus', 'a refused route changes nothing')
+  for name, set in pairs({ setDestination = function() G.setDestination(1, 1) end, setRoute = function() G.setRoute(stops) end,
+      setQueue = function() G.setQueue(stops) end }) do
+    G.setRoute(stops, 'bus')
+    set()
+    T.check(G.profile() == nil and asked() == nil, name .. ' after a bus line: a car\'s route')
+  end
+  G.setRoute(stops, 'bus')
+  G.clear()
+  T.check(G.profile() == nil, 'cleared')
+  T.check(G.setDestination(1, 1) and G.profile() == nil and asked() == nil, 'the next destination: a car\'s route')
+  G.clear()
   beamngEarth_core, getPlayerVehicle = savedCore, savedGet
 end
 T.done('test_gps')

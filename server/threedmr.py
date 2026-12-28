@@ -61,13 +61,14 @@ TAG_KEY = "3dmr"
 API_URL = "https://3dmr.eu/api/model/{}"
 SEARCH_URL = "https://3dmr.eu/api/search/{lat:.6f}/{lon:.6f}/{range_m}"
 INFO_URL = "https://3dmr.eu/api/info/{id}"
-FEATURE_VERSION = 29  # what a baked model is made of: in the roads revisit-cache key and the model bridges' cached
+FEATURE_VERSION = 30  # what a baked model is made of: in the roads revisit-cache key and the model bridges' cached
 # decks (bridge_<id>_v<n>.json); bumped whenever a model is baked differently (the sections, the OSM yaw, the bridge
 # deck, the one-sided materials) or a tile with a model bridge is built differently round it (28: model_position's
 # new order - a tagged OSM way's own centroid, then buildings._custom_tile_entries' nearest-footprint level - can
 # move a model that used to sit at its stale api point; 29, GitHub #1071: a bridge by its 3dmr.eu tags or its
 # turned bounding box, its deck traced along its own axis past its piers, laid onto its mapped bridge, the rail and
-# walkway bridges under it left out too)
+# walkway bridges under it left out too; 30: a model placed by a building's outline stands on its box's centre, not its
+# corners' mean: box_centre)
 # The settings page's "3D models from 3dmr.eu" switch (cpupin.apply_player_settings sets BNE_3DMR=off when it is off;
 # a BNE_ variable, so revisit.code_key keeps what was built with and without the models apart): off, search_ids
 # finds no model (the player's own local models stay)
@@ -890,10 +891,20 @@ OSM_POLYGON_GATE_M = 500.0  # a tagged OSM way's centroid farther than this from
 # rather than silently moving the model there.
 
 
+def box_centre(ring):
+    """The middle (2,) of a footprint ring's (k, 2) axis-aligned box: the point of a building where write_model stands
+    the middle of the model's own box. (The mean of its corners is another point on any outline that is not symmetric:
+    23 m off on a 460 m pentagon, the model that far beside its building, and it moves with how the corners were
+    mapped.)"""
+    r = np.asarray(ring, np.float64)[:, :2]
+    return (r.min(0) + r.max(0)) / 2.0
+
+
 def osm_polygon_position(lat, lon, model_id, cache_dir, iface=None, timeout=30.0, offline=False):
     """(lat, lon) of the OSM way tagged 3dmr=<model_id> around a model's own api point (lat, lon here), its
-    ring's centroid - model_position's level 2, ahead of its desc/api fallback: probe/position_audit.json
-    found 8 of 3dmr.eu's own models placed by their own api point 10-109 m from this surveyed tag (Baghdad's
+    ring's box centre (box_centre) - model_position's level 2, ahead of its desc/api fallback:
+    probe/position_audit.json found 8 of 3dmr.eu's own models placed by their own api point 10-109 m from this
+    surveyed tag (Baghdad's
     Al-Shaheed Monument, id 24, 7 m - now in POSITION_OVERRIDES instead, measured more precisely by hand).
     None with BNGE_3DMR_NO_REPOSITION set, the OSM fetch failing, no way carrying the exact tag (_osm_
     building_ring's own looser "nearest building" fallback is good enough for osm_yaw's rotation but not
@@ -908,7 +919,7 @@ def osm_polygon_position(lat, lon, model_id, cache_dir, iface=None, timeout=30.0
     ring_xy, tagged = _osm_ring_cached(lat, lon, model_id, cache_dir, iface, timeout, offline=offline)
     if ring_xy is None or not tagged or len(ring_xy) < 3:
         return None
-    ce, cn = float(ring_xy[:, 0].mean()), float(ring_xy[:, 1].mean())
+    ce, cn = (float(v) for v in box_centre(ring_xy))
     dist = math.hypot(ce, cn)
     if dist > OSM_POLYGON_GATE_M:
         log.warning(

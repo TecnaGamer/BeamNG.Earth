@@ -327,6 +327,12 @@ def register_weekly(md):
     _SOURCES[:] = [weakref.ref(md)]
 
 
+def immutable_osm(build):
+    """Is the OSM road tags' build (MapData.osm_tags_build) one of the weekly shards? Not None (not known yet), "none",
+    nor Layercake's file ("layercake", with standalone paths on "layercake:<etag>")."""
+    return build not in (None, "none") and str(build).partition(":")[0] != "layercake"
+
+
 def weekly_sources():
     """{"rails", "lanes", "osmtags"} of the registered map data (None: that dataset off), or None (no map data)."""
     md = _SOURCES[0]() if _SOURCES else None
@@ -703,7 +709,7 @@ class Store:
             # never match an item: refused before any memo)
             t = sources["osmtags"]
             osm = t.build(network=fetch) if hasattr(t, "build") else t.known()
-            if osm in (None, "layercake", "none"):
+            if not immutable_osm(osm):
                 return None
         on = tuple(sources.get(n) is not None for n in ("rails", "lanes", "osmtags"))
         ks = self.keys(vk, bx, by, got)
@@ -815,7 +821,7 @@ class Store:
         if sources.get("osmtags") is not None:
             t = sources["osmtags"]
             osm = t.build(network=fetch) if hasattr(t, "build") else t.known()
-            if osm in (None, "layercake", "none") or ev.get("osm") != [("joined", osm)]:
+            if not immutable_osm(osm) or ev.get("osm") != [("joined", osm)]:
                 return "osm", None
             if "_osm_built" in fd and fd["_osm_built"] != osm:
                 return "osm", None
