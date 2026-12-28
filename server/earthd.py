@@ -12618,10 +12618,10 @@ class Connection:
             self.teleport_pending = False
             self.wake.set()
         self.abandoned_from = None          # (committed: the places left stay left)
-        if getattr(self, "preparing_aid", None) == aid:
-            self.preparing_aid = None
         anchor = self.s.anchors.get(aid)
         if anchor is None:
+            if getattr(self, "preparing_aid", None) == aid:
+                self.preparing_aid = None
             log.warning("commit of unknown anchor %r ignored", aid)
             self._commit_unpin(aid)
             return
@@ -12664,6 +12664,9 @@ class Connection:
         # anchor's: the mod keeps them loading, placed into the new anchor; not after a resync, old is None)
         self.far.commit(self.active, old is not None)
         self.active = aid
+        # (after `active`: a cover tile's thread that looked in between found nobody waiting for it, Server.cover_waited)
+        if getattr(self, "preparing_aid", None) == aid:
+            self.preparing_aid = None
         self._commit_unpin(aid)             # (after `active`: a raise before it left the anchor neither pinned nor active)
         self.desired = {}
         old_grid = self.s.horizon_grids.get(old.id) if old is not None else None
