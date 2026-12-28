@@ -418,6 +418,59 @@ decision blocks (see below).
   key's `release` and whose code made the build (`cip.code_inputs`), else the sources as before. `BNE_V2_CIP=on` reads
   it whatever the switch says, `off` never.
 
+#### Optional incremental CIP updates
+
+A client with `CIP_DELTA_ABI = 1` can reconstruct a missing cell from the previous
+cached build and one BCD1 patch. A first visit uses the complete archive. Leave
+`BNE_V2_CIP` unset to follow the switch. The target needs an explicit build
+id. A conflicting `BNE_V2_CIP_BUILD` disables patching. Workers inherit the
+selected target when updates are active. The existing release, coverage and
+code-input checks still apply.
+
+Build both complete archives first. From a checkout with a rebuilt earthfast
+module, run a local trial with a separate staging directory. The box gives
+inclusive z14 tile coordinates. The example selects the Baltimore sample.
+
+```sh
+python tools/build_cip_updates.py --source /path/to/archive-root \
+  --old 2026-11-18.0 4bfd5eeae3886d66 --new 2026-12-16.0 201352aeb0de6437 \
+  --box 4696 6234 4716 6254 --out staging
+```
+
+The archive root contains `cip1/`. Omitting `--source` reads the tile host.
+The builder visits the intersection of both coverages in Hilbert order,
+round-trips each retained patch and drops patches saving at most 128 bytes.
+It limits the box to 16,384 cells. Use one regional package per switch.
+
+The data repository's **Regional CIP updates** workflow validates the package
+on a separate runner. With publication enabled it writes immutable objects at
+`cip1/<release>/<build>/delta1/<index SHA-256>/`, parts first and `index.json`
+last. Check that HTTP range reads return 206 with the expected bytes on the
+tile host before copying the proposed `cip` entry into the reviewed switch.
+The workflow never edits `cdn.json` or `latest.json`. Removing `cip.delta`
+disables new update sessions. Restore the previous build setting as well to
+resume tracking latest. Keep both full builds available through the trial.
+
+The switch's `cip.delta` contains the old `release`, old `build` and the
+`sha256` of the exact index bytes. The index includes the two release/build
+pairs and rows of `[x,y,part,offset,size,patch_sha256]`. The reader checks the
+index (up to 2 MiB) and each range in `p<part>.bin` (32 MiB parts). Contiguous
+patches share reads up to 8 MiB. Each patch binds the cell, both builds and
+both logical contents. Rust limits each cell to 8 MiB compressed and 32 MiB
+decoded, verifies the digests, then produces an independent BCIP cell for
+atomic installation. The cache encoder uses Zstandard level 1, with a level 3
+retry if the fast frame would exceed the file limit. Files may differ in compression. The trust root is the
+existing switch. There is no separate package signature.
+
+Bad pins, absent bases, unsupported modules, broken packages and failed
+reconstruction leave the normal full-cell path available. Scheduling, policy
+and budget exceptions still propagate. `BNGE_CIP_TRACE=1` logs fetched cells,
+successful updates, range bytes, requests and elapsed time per batch. For each successful native reconstruction
+it also logs cell coordinates, CPU microseconds on the calling thread and the
+patch and restored sizes. The batch byte count excludes archive headers, indices, failed reads and HTTP overhead. Compare
+the extra hosted bytes and request latency against repeat-visit savings
+before increasing coverage.
+
 ### Licence texts that go with places
 
 CDLA-Permissive-2.0 (section 2.1) asks that its text is made available with the shared data, and Foursquare's notice asks

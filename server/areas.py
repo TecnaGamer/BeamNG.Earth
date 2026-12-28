@@ -445,7 +445,7 @@ class Areas:
         """The stamp of what decides whether area a's files, once done, are still the ones this server reads and
         fetches: the code's key (revisit.code_key: every update, the build switches), where the map data's cells live
         (each layer's folder: the pipeline and layer versions, the map source and its format, the release), the CIP
-        build's release (its cells answer for the map data), the measured buildings' folder, and the area's own plan
+        release and any pinned build, the measured buildings' folder, and the area's own plan
         inputs: the imagery chain and its zoom there, and the DEM zoom under each of its z6 tiles (Mapterhorn's file
         list). A done area whose stamp is another is walked again (recheck): what is on disk is counted, the rest
         fetched (GitHub #1573: a route done before 1.10 stayed done after it, its road cells in a folder 1.10 no
@@ -472,7 +472,9 @@ class Areas:
             parts["layout"] = [os.path.relpath(md.path(mapcells.CellKey(CELL_Z, 0, 0), ly), root).replace(os.sep, "/")
                                for ly in area_layers()]
             cip = getattr(md, "cip", None)
-            parts["cip"] = getattr(cip, "release", None) if cip is not None else None
+            parts["cip"] = getattr(cip, "release", None)
+            if getattr(cip, "pinned_build", None):
+                parts["cip_build"] = cip.pinned_build
             for name in MEASURED:
                 src = getattr(md, name, None)
                 parts[name] = os.path.basename(src.dir) if src is not None and getattr(src, "dir", None) else None
