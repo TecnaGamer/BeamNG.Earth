@@ -246,6 +246,7 @@ PORTAL_YIELD_M = 80.0       # (t1i) m round such a portal a railway's bed yields
 TUNNEL_KEEP_IN_M = 3.0      # (roads.LOW_HOLE_M: a low arch's mouths, flat at its floor)
 TUNNEL_KEEP_M = 5.0         # m beside a covered tunnel's road where the ground over it is left ungraded ...
 PORTAL_REACH_M = 30.0       # m: the cells this near a tunnel's portal grade it (apply roads_only)
+TUNNEL_DEEP_M = 25.0        # m of ground over a tunnel's floor past which no road's cutting reaches its tube (6.8 m high)
 TUNNEL_OWN_MARGIN_M = 30.0  # m round a cell's box: the tunnel parts reaching into it are its plans' (_tunnel_sections)
 OVER_TUNNEL_SMALL_M = 0.5   # ... but for a change smaller than this (a road crossing over it, graded flush)
 WALL_AHEAD_M = 2.5          # ... only beside a segment or this little past its end (a joint between two: VERTEX_STEP)
@@ -2774,7 +2775,8 @@ class _Planner:
             if roadsmod.UNDERWATER_BOX:
                 plans = self._approach_plans(plans, self._approach_profiles(key))
             plans.extend(self._mouth_plans(secs, portals))
-            covers = [(xy, spec.width / 2 + TUNNEL_KEEP_M) for _f, spec, xy, _z, k in _twin_trimmed(secs) if k]
+            covers = [(run, spec.width / 2 + TUNNEL_KEEP_M) for _f, spec, xy, z, k in _twin_trimmed(secs) if k
+                      for run in self._shallow_runs(key, xy, z)]
             opens = [(xy, spec) for _f, spec, xy, _z, k in secs if k == 0]
         # (the plans' roads as the road stage made them, or not: a tunnel's portals are graded by the stage alone,
         # whether its cells are planned yet or not (_cell_road_plans). The lowered approaches under their own ids fed
@@ -7387,6 +7389,26 @@ class _Planner:
                                  lambda k: md.cell(k, layers=("roads",), kind="demand").layers.get("roads"), ends, setup)
         with holder.lock:
             return holder.__dict__.setdefault("_tunnel_cs", cs)
+
+    def _shallow_runs(self, key, xy, z):
+        """[(k, 2)]: the stretches of a covered tunnel (xy (n, 2), its floor z) whose ground a road's cutting could cut
+        down to the tube, in cell key's box; all of it outside the box (another cell's ground). Over the Gotthard road
+        tunnel, some 100 m down, a slip road in a cutting at Hospental kept its bare ground for the tunnel's width, a
+        1.8 m step at each edge (GitHub #1648)."""
+        xy, z = np.asarray(xy, np.float64), np.asarray(z, np.float64)
+        if len(xy) < 2:
+            return [xy]
+        x0, y0, x1, y1 = self._clip_box(key, TUNNEL_OWN_MARGIN_M)
+        at = np.flatnonzero((xy[:, 0] >= x0) & (xy[:, 0] <= x1) & (xy[:, 1] >= y0) & (xy[:, 1] <= y1))
+        deep = np.zeros(len(xy), bool)
+        if len(at):
+            la, lo, _ = self.frame.enu_to_geodetic(xy[at, 0], xy[at, 1], 0.0)
+            deep[at] = np.asarray(self.elev(la, lo), np.float64) - z[at] > TUNNEL_DEEP_M    # (NaN: kept)
+        if not deep.any():
+            return [xy]
+        seg = np.r_[False, ~(deep[1:] & deep[:-1]), False]      # (a segment with an end that is not deep stays whole)
+        a, b = np.flatnonzero(seg[1:] & ~seg[:-1]), np.flatnonzero(seg[:-1] & ~seg[1:])
+        return [xy[i:j + 1] for i, j in zip(a, b)]
 
     def _tunnel_sections(self, feats, key=None, road_plans=(), portals=None):
         """[(fid, spec, xy, z, kind)] of the tunnels' sections, as the tunnel networks have them (_tunnel_chains: the

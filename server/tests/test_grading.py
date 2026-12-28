@@ -10,6 +10,7 @@ import unittest.mock
 import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+import fast  # noqa: E402
 import geodesy  # noqa: E402
 import grading  # noqa: E402
 import mapcells  # noqa: E402
@@ -1170,6 +1171,39 @@ class OverTunnels(unittest.TestCase):
         self.assertIsNone(grading.Grader._over_tunnels(g, np.array([50.0]), np.array([30.0])))
 
 
+class DeepTunnelTest(unittest.TestCase):
+    """_Planner._shallow_runs: the ground over a covered tunnel is kept where a cutting could reach the tube, not over
+    the Gotthard road tunnel far below a slip road's cutting (GitHub #1648)."""
+
+    def runs(self, top):
+        g = grading._Planner(FRAME, FakeMD(None), lambda la, lo: top(FRAME.geodetic_to_enu(la, lo, 0.0)[0]))
+        x = np.arange(-60.0, 61.0, 4.0)
+        xy = np.stack([x, np.zeros(len(x))], axis=1)
+        return xy, g._shallow_runs(mapcells.cell_of(LAT, LON), xy, np.zeros(len(x)))
+
+    def test_a_shallow_tunnel_keeps_all_its_ground(self):
+        xy, got = self.runs(lambda e: np.full(np.shape(e), 12.0))
+        self.assertEqual(len(got), 1)
+        np.testing.assert_array_equal(got[0], xy)
+
+    def test_a_deep_tunnel_keeps_none(self):
+        self.assertEqual(self.runs(lambda e: np.full(np.shape(e), 100.0))[1], [])
+
+    def test_a_tunnel_going_down_keeps_its_ground_until_it_is_deep(self):
+        _xy, got = self.runs(lambda e: 12.0 + 0.5 * (np.asarray(e) + 60.0))     # (25 m over the floor at x = -34)
+        self.assertEqual(len(got), 1)
+        self.assertEqual(got[0][0, 0], -60.0)
+        self.assertEqual(got[0][-1, 0], -32.0, "the segment that gets deep stays whole")
+
+    def test_a_hollow_over_a_deep_tunnel_keeps_its_ground(self):
+        _xy, got = self.runs(lambda e: np.where(np.abs(e) < 10.0, 12.0, 100.0))
+        self.assertEqual([(r[0, 0], r[-1, 0]) for r in got], [(-12.0, 12.0)])
+
+    def test_ground_not_known_is_kept(self):
+        xy, got = self.runs(lambda e: np.full(np.shape(e), np.nan))
+        np.testing.assert_array_equal(got[0], xy)
+
+
 class OpenTunnelsOrderTest(unittest.TestCase):
     """_Planner.open_tunnels: one open section is in every cell its tunnel part reaches, each with its own copy's Spec
     (CA-1's Malibu tunnel: 10 m in one cell, 8.6 m in the next). The block's paint takes the points' own cells' in
@@ -1672,8 +1706,7 @@ class JunctionTest(unittest.TestCase):
         grading.snap_junctions([a, b], [res, res])
         self.assertEqual((a.z[-1], b.z[0]), (10.0, 11.0))
 
-
-    @unittest.skipUnless(hasattr(__import__("fast")._ef, "SNAP_ONEWAY"), "an earthfast without snap_junctions' oneway")
+    @unittest.skipUnless(hasattr(fast._ef, "SNAP_ONEWAY"), "an earthfast without snap_junctions' oneway")
     def test_a_one_way_moved_to_its_lane_meets_the_two_way(self):
         """A one-way link ends 2 m beside the node where two pieces of a trunk road meet (oneway_joins moved it to its own
         lane): it comes to the trunk's height, the trunk stays; it ended 1.8 m above it, a step across the junction
