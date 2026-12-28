@@ -15307,19 +15307,25 @@ def _goes_on(xa, xb):
     return False
 
 
+LINE_NEAR_PAIRS = 1 << 16       # point x segment pairs of _line_near worked at once (its arrays stay in the cache)
+
+
 def _line_near(xy, other):
-    """Per point of xy (k, 2): (distance to the polyline other (m, 2), the nearest point on it, its index t along it
-    as a float segment index). Pure."""
+    """Per point of xy (k, 2): (distance to the polyline other (m, 2), the nearest point on it). Pure."""
     a, b = other[:-1], other[1:]
     d = b - a
     L2 = np.maximum((d * d).sum(1), 1e-12)
     out_d, out_q = np.empty(len(xy)), np.empty((len(xy), 2))
-    for i, p in enumerate(xy):
-        t = np.clip(((p - a) * d).sum(1) / L2, 0.0, 1.0)
-        q = a + t[:, None] * d
-        dd = dnp.hypot(*(q - p).T)
-        j = int(np.argmin(dd))
-        out_d[i], out_q[i] = dd[j], q[j]
+    step = max(1, LINE_NEAR_PAIRS // max(len(a), 1))
+    for i in range(0, len(xy), step):       # (many points in one go: a point at a time was 5 s of Harbor's tiles)
+        p = xy[i:i + step, None, :]
+        t = np.clip(((p - a) * d).sum(2) / L2, 0.0, 1.0)
+        q = a + t[:, :, None] * d
+        off = q - p
+        dd = dnp.hypot(off[:, :, 0], off[:, :, 1])
+        j = np.argmin(dd, axis=1)           # (the first of equals, as for one point)
+        at = np.arange(len(j))
+        out_d[i:i + step], out_q[i:i + step] = dd[at, j], q[at, j]
     return out_d, out_q
 
 
