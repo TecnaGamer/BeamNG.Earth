@@ -427,14 +427,14 @@ class HooksTest(unittest.TestCase):
         import asyncio
         g = fg.Gate(threads=lambda: 4, idle=lambda: None)
 
-        async def never_started():
-            g.ground(3)
+        async def first_block(aid):         # (refine_first: the ground of its own anchor)
+            g.ground(aid)
 
         async def run():
             progress = {}
             g.begin(3)
             fg.claim(progress, 3)
-            task = asyncio.get_running_loop().create_task(never_started())
+            task = asyncio.get_running_loop().create_task(first_block(3))
             fg.settle(progress, task)
             self.assertEqual(progress, {})
             fg.settle(progress)                 # (the request's own exit after that: nothing)
@@ -445,7 +445,7 @@ class HooksTest(unittest.TestCase):
             self.assertEqual(g.holds, {}, "cancelled before it ran: its finally never did, the task's end releases")
             g.begin(5)
             fg.claim(progress, 5)
-            task = asyncio.get_running_loop().create_task(never_started())
+            task = asyncio.get_running_loop().create_task(first_block(5))
             fg.settle(progress, task)
             await task
             await asyncio.sleep(0)
