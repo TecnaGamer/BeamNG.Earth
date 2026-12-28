@@ -104,7 +104,8 @@ fn replay(f: &[i32], upto: usize, site: Site, regime: i64) -> (KeyOut, KeyOut) {
     let hours: Vec<_> = f.chunks_exact(NF).map(|row| snow::downscale(row, &site)).collect();
     let depth = f.get(snow::F_DEPTH).copied().filter(|d| *d != MISSING).unwrap_or(0);
     let mut ground = snow::Ground::seed(depth as i64, (site.z - site.z_cell) as i64);
-    let mut roads = f.chunks_exact(NF).next().map(|r| snow::start_roads(r, &site, regime)).unwrap_or_default();
+    let mut roads = f.chunks_exact(NF).next()
+        .map(|r| snow::start_roads(snow::Lying::of_record(r, &site), r, &site, regime)).unwrap_or_default();
     let mut current = KeyOut { levels: [0; NL], wet: 0, bin: -1 };
     let mut previous = current;
     for (i, h) in hours.iter().enumerate().take(upto.saturating_add(1)) {

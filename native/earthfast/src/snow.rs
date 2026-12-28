@@ -938,13 +938,14 @@ pub fn look_ahead(h: &Hour, next: impl Iterator<Item = Hour>, regime: i64, roads
 /// The deepest lying snow a replay's roads start under, mm at the road: permanent snow or a bad value is no 10 m on one.
 const ROAD_SEED_MAX: i64 = 1000;
 
+/// start_roads' second half (called by nothing else).
 /// The roads (P0..P4, then their decks) at a window's start, from the snow lying there (depth mm, and dz m to the site,
 /// as Ground::seed takes them): on the classes nobody salts it lies as it fell, at the loose snow's 100 kg/m3, less
 /// what a day's traffic packs by Road::step's rule (all of it on a busy road, little on a track), and at the edge; where
 /// they are plowed, one pass of Road::step's own plow has been (over its trigger: 3 cm packed at most, a tenth at the edge).
 /// Without it a road under snow older than the window read bare. A trace (1 cm) is no cover, and from there the
 /// seed fades in to the whole depth at 2 cm. Salted classes start clean.
-pub fn seed_roads(depth_mm: i64, dz: i64, regime: i64) -> [Road; 2 * CLASSES] {
+fn seed_roads(depth_mm: i64, dz: i64, regime: i64) -> [Road; 2 * CLASSES] {
     let lying = (Ground::seed_swe(depth_mm, dz) * 100 / 250).min(10 * ROAD_SEED_MAX);
     let lying = lying.min(2 * (lying - 100)); // (0.1 mm)
     std::array::from_fn(|k| {
@@ -969,24 +970,35 @@ pub fn seed_roads(depth_mm: i64, dz: i64, regime: i64) -> [Road; 2 * CLASSES] {
     })
 }
 
-/// The snow (mm) that lay at s before the hour of the replay's first record r: a depth is the one at the hour's end, the
-/// hour's own fall in it (at the new snow's density), and the replay lays that fall on the roads itself. Counted twice it
-/// stood on the unsalted roads for the one hour the window started at a fall (Codex's third review).
-pub fn depth_before(depth_mm: i64, r: &[i32], s: &Site) -> i64 {
-    let h = downscale(r, s);
-    (depth_mm - (h.snow * 10 / new_density(h.t, h.wind))).max(0)
+/// Lying snow at the end of a replay's first hour: mm deep at the height z (m), wherever that depth was read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Lying {
+    pub mm: i64,
+    pub z: i64,
 }
 
-/// The roads a replay starts with at a site: seed_roads of the snow at the cell's height before the first record's hour.
-pub fn start_roads(first: &[i32], s: &Site, regime: i64) -> [Road; 2 * CLASSES] {
-    let before = depth_before(field(first, F_DEPTH, 0), first, &Site { z: s.z_cell, built: 0, ..*s });
-    seed_roads(before, s.z as i64 - s.z_cell as i64, regime)
+impl Lying {
+    /// The first record's own depth: the model's, at the forcing cell's height.
+    pub fn of_record(first: &[i32], s: &Site) -> Lying {
+        Lying { mm: field(first, F_DEPTH, 0), z: s.z_cell as i64 }
+    }
+}
+
+/// The roads any replay starts with at a site (run_roads, roadstate.rs, the pack's cold start: snowpack::cold_roads), the
+/// whole rule in its order: the lying snow at the height it was read at; less the first hour's own fall at that same height
+/// (a depth is the one at the hour's end, that fall in it at the new snow's density, and the replay lays it on the roads
+/// itself); what is left moved to the site's height, capped, and laid by regime and class (seed_roads). The fall taken off
+/// at another height than the depth's left other old snow in the pack than live (Codex's fourth review).
+pub fn start_roads(lying: Lying, first: &[i32], s: &Site, regime: i64) -> [Road; 2 * CLASSES] {
+    let h = downscale(first, &Site { z: lying.z as i32, built: 0, ..*s });
+    let before = (lying.mm - h.snow * 10 / new_density(h.t, h.wind)).max(0);
+    seed_roads(before, s.z as i64 - lying.z, regime)
 }
 
 /// The road classes P0..P4, then their bridge variants, through the records up to `upto` (inclusive) from the first
 /// record's lying snow (start_roads; roads keep under 10 days of memory otherwise: the window replays them, plan 2.10).
 pub fn run_roads(recs: &[&[i32]], upto: usize, s: &Site, regime: i64) -> [RoadOut; 2 * CLASSES] {
-    let mut roads = recs.first().map(|r| start_roads(r, s, regime)).unwrap_or_default();
+    let mut roads = recs.first().map(|r| start_roads(Lying::of_record(r, s), r, s, regime)).unwrap_or_default();
     let mut last = Hour::default();
     for (i, r) in recs.iter().enumerate().take(upto + 1) {
         let h = downscale(r, s);
@@ -1328,7 +1340,8 @@ pub fn selftest(seed: u64, n: usize) -> u64 {
     let mut grounds: Vec<Ground> = sites.iter().map(|s| Ground::seed(field(recs[0], F_DEPTH, 0), s.z as i64 - 500))
                                         .collect();
     let road_site = Site { z: 520, z_cell: 500, lat_e2: 4500, built: 300, forest: false, aspect: 0 };
-    let mut roads: [_; 5] = std::array::from_fn(|regime| start_roads(recs[0], &road_site, regime as i64));
+    let lying = Lying::of_record(recs[0], &road_site);
+    let mut roads: [_; 5] = std::array::from_fn(|regime| start_roads(lying, recs[0], &road_site, regime as i64));
     let mut bins = vec![-1i64; sites.len()];
     for (i, r) in recs.iter().enumerate() {
         for (k, s) in sites.iter().enumerate() {
