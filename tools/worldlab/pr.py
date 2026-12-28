@@ -283,10 +283,15 @@ def _tool():
     return h.hexdigest()
 
 
+def _switches():
+    """A hash of the environment's own settings for the server (a value can be a key: none is written down)."""
+    return hashlib.sha256(json.dumps(sorted((k, v) for k, v in os.environ.items() if k.startswith(("BNE_", "BNGE", "ROADSYS_", "ROADSHAPE_")))).encode()).hexdigest()
+
+
 def capture(pack, sha, tree, side, out, timeout, say):
     """One side's capture of a pack's place, by a process of its own (each has its own server's Python modules). An earlier one
     of the same code, pack and tool is taken again if it is whole. -> seconds, 0 for one that was there"""
-    made = {"code": side["code"], "kernel": side["kernel"], "pack": sha, "tool": _tool()}
+    made = {"code": side["code"], "kernel": side["kernel"], "pack": sha, "tool": _tool(), "switches": _switches()}
     note = out + ".json"
     with contextlib.suppress(Exception, SystemExit):    # (whatever is wrong with it: it is made anew)
         with open(note, encoding="utf-8") as f:
@@ -380,6 +385,9 @@ def judge(driven, errors):
         if (n := g["road_m"] - g["floor_m"] - g["tunnel_m"]) > LESS_M:
             unsure.append(f"{n} m of lanes the {v} drove in the base have no road it could drive near by in the head, "
                           "for one at {}, {}: taken out, or lost?".format(*g["at"]))
+        if g["undrawn_m"] > LESS_M:
+            unsure.append("{} m of lanes the {} drives in both worlds have no road to be seen in the head, for one at {}, {}: the drawn road is gone "
+                          "or under the ground".format(g["undrawn_m"], v, *g["undrawn_at"]))
     for n, side in zip("ab", SIDES):
         if not drive.judged(driven["vehicles"][n]):
             unsure.append(f"{side}: no road could be driven")

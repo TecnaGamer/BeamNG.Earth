@@ -263,7 +263,7 @@ of others on `dev` is not counted. Nothing is fetched: `git fetch` first.
 |---|---|
 | 0, pass | Both worlds were built whole and driven, and the head has no new or worse error. Old faults and warnings do not count. |
 | 1, new fault | A new or worse road error, an error of `check` about something the base has no such error about, a tunnel that is not built any more, or over 20 m of lanes that lost their floor. |
-| 2, could not judge | Never a pass. Something was missing from the pack, a world did not settle, over 20 m of lanes the base drove have no road the head can drive near by (taken out on purpose, or lost?), an error is at a spot the base could not drive, or the change is one this cannot see. |
+| 2, could not judge | Never a pass. Something was missing from the pack, a world did not settle, over 20 m of lanes the base drove have no road the head can drive near by (taken out on purpose, or lost?), over 20 m of lanes whose drawn road is gone or under the ground, an error is at a spot the base could not drive, or the change is one this cannot see. |
 
 With several packs, one new fault decides; otherwise one that could not be judged does.
 
@@ -280,7 +280,7 @@ turn. The report counts those left out.
 take a place where it does something.
 
 Run it again with the same `--out` after the next commit: a capture is used again when the pack, the tool and every file of the
-commit that gets into a capture are the same. Two runs at once need two folders.
+commit that gets into a capture are the same, and the server's switches in the environment (`BNE_*`, `BNGE_*` and the like). Two runs at once need two folders.
 
 What it cannot judge:
 - **The game's side.** Changed Lua and UI files are named in a note, and a change of nothing else is exit status 2.
@@ -290,6 +290,8 @@ What it cannot judge:
 - **A change that reads other map data** than the pack holds. Make a pack with that code.
 - **A road that lost one of its lanes**, or one of two roads within 8 m of each other. The kilometres driven, which it prints for
   both sides, show that; the verdict does not.
+- **What one does not drive on.** Buildings, trees, signs, water and the ground's photos are no part of the verdict, unless `check`
+  finds an error in them or they stand in a lane: a world that lost all its buildings passes. Look at the pictures.
 - Whether a surface that moved is meant: the report lists it, the verdict does not count it.
 
 It runs the code of both sides on your computer, with your rights. Read a stranger's change before you run it.

@@ -2373,17 +2373,18 @@ class PrTest(Base):
     def test_verdict(self):
         zero = {"car": {**drive.ZERO, "driven_km": 1.0}}
 
-        def d(counts=(), a=None, b=None, road=0, tunnel=0, floor=0):
+        def d(counts=(), a=None, b=None, road=0, tunnel=0, floor=0, undrawn=0):
             n = {s: {"error": 0, "warning": 3} for s in faults.STATES}
             for s, k in dict(counts).items():
                 n[s]["error"] = k
             return {"vehicles": {"a": {"car": {**zero["car"], **(a or {})}}, "b": {"car": {**zero["car"], **(b or {})}}}, "counts": n,
-                    "gone": {"car": {"road_m": road, "floor_m": floor, "tunnel_m": tunnel, "at": [LAT, LON]}},
+                    "gone": {"car": {"road_m": road, "floor_m": floor, "tunnel_m": tunnel, "undrawn_m": undrawn,
+                                     "at": [LAT, LON], "undrawn_at": [LAT, LON]}},
                     "faults": {s: [{"check": "drop", "severity": "error"}] * v["error"] for s, v in n.items()}}
         for what, code in ((d(), pr.PASS), (d({"same": 4, "fixed": 2, "better": 1, "only_a": 1}), pr.PASS), (d({"new": 1}), pr.FAULT), (d({"worse": 1}), pr.FAULT),
                            (d({"only_b": 1}), pr.UNSURE), (d({"only_b": 1, "new": 1}), pr.FAULT), (d(b={"driven_km": 0.0}), pr.UNSURE),
                            (d(a={"driven_km": 0.0}), pr.UNSURE), (d(road=100), pr.UNSURE), (d(road=5), pr.PASS), (d(b={"not_there_km": 9.0}), pr.PASS),
-                           (d(road=50, tunnel=50), pr.FAULT), (d(road=50, floor=50), pr.FAULT), (d(road=15, floor=15), pr.PASS), (d(b={"tunnel_without_floor_km": 0.01}), pr.PASS)):
+                           (d(road=50, tunnel=50), pr.FAULT), (d(road=50, floor=50), pr.FAULT), (d(road=15, floor=15), pr.PASS), (d(undrawn=50), pr.UNSURE), (d(undrawn=15), pr.PASS), (d(b={"tunnel_without_floor_km": 0.01}), pr.PASS)):
             got, why = pr.judge(what, [])
             self.assertEqual((got, bool(why)), (code, code != pr.PASS), what)
 
@@ -2455,6 +2456,21 @@ class PrTest(Base):
         valley = self.grid(lambda X, Y: Z - np.clip((40 - np.abs(X)) * 0.3, 0, 8))
         world = {"z": valley, "nodes": {k: [x, 10, Z, 3.5] for k, (x, *_) in high.items()}, "edges": ("ab", "bm", "mn", "nc")}
         self.assertEqual(self.pr(self.captured(parts={"deck": self.plates(((-45, 45),), 0.0)}, **world), self.captured(**world))[0], pr.FAULT)
+
+    def test_a_drawn_road_that_is_gone(self):
+        """The ground under it still carries the wheels, but there is no road to be seen."""
+        self.made()
+
+        def world(z=None):
+            nodes = {**self.ROAD, "x": [9000, 0, Z, 3.5], "y": [9100, 0, Z, 3.5]}             # (one far outside: its lanes are not judged)
+            return self.captured(parts={} if z is None else {"road": self.plates(((-120, 120),), z)}, nodes=nodes, edges=("ab", "bc", "xy"))
+        good, none = world(0.02), world()
+        self.assertEqual(self.pr(good, world(0.05))[0], pr.PASS)
+        for bad in (none, world(-0.5)):                 # (not there, or under the ground)
+            code, r = self.pr(good, bad)
+            self.assertEqual(code, pr.UNSURE)
+            self.assertRegex(r["places"][0]["why"][0], "^2\\d\\d m of lanes the car drives in both worlds have no road to be seen")
+        self.assertEqual((self.pr(none, good)[0], self.pr(none, none)[0]), (pr.PASS, pr.PASS))
 
     def test_a_tunnel_that_became_a_road_over_the_hill(self):
         self.made()
@@ -2529,6 +2545,9 @@ class PrTest(Base):
         self.assertEqual(take("c"), (9.0, 1))
         self.assertEqual(take("c", "t"), (9.0, 1))
         self.assertEqual(take("c", "t", ["the world did not settle"]), (9.0, 1))
+        with mock.patch.dict(os.environ, {"BNE_SOME_SWITCH": "0"}):             # (the server gets it)
+            self.assertEqual((take("c", "t"), take("c", "t")), ((9.0, 1), (0.0, 0)))
+        self.assertEqual(take("c", "t"), (9.0, 1))
         shutil.rmtree(out)                              # (somebody deleted it, its note is still there)
         self.assertEqual(take("c", "t"), (9.0, 1))
         # one that ends before it made anything is not judged by what was there
