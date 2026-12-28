@@ -491,6 +491,13 @@ POLICIES[_CDN_HOST] = HostPolicy(rate=50.0, burst=200.0, max_conc=16, daily_budg
                                  offline_ok=True, miss_ttl=30 * DAY, **TILE_HOST)
 POLICIES[_CDN_HOST + "#snowpack"] = replace(POLICIES[_CDN_HOST], max_attempts=1, timeout=5.0, connect_timeout=3.0,
                                            miss_ttl=None, optional=True)
+# The weekly SQLite archives (routerelations.py) have their own lane on each published host. Read the gzip file as
+# binary without HTTP gzip decoding, and keep archive failures separate from manifest and tile requests.
+ROUTE_MEMBERSHIP_HOSTS = frozenset(("tiles.tgforever.net", "tecnagamer.github.io"))
+ROUTE_MEMBERSHIP_LANE = "route_memberships"
+POLICIES.update({f"{host}#{ROUTE_MEMBERSHIP_LANE}": HostPolicy(rate=1.0, burst=2.0, max_conc=1, daily_budget=48,
+                  offline_ok=True, timeout=30.0, connect_timeout=5.0, max_attempts=2, optional=True, **TILE_HOST)
+                 for host in ROUTE_MEMBERSHIP_HOSTS})
 # A self-hosted BeamMP collector gets the server list's limits too (keep existing policies for known hosts).
 _SERVER_LIST_HOST = urlsplit(os.environ.get("BNGE_SERVER_LIST_URL", "https://earth.tgforever.net/servers")).hostname
 if _SERVER_LIST_HOST:
@@ -620,6 +627,7 @@ ROLES = {
 
 
 ROLES.update({f"{lang}.wikipedia.org": "landmarks in the map's search" for lang in WIKIPEDIA_LANGS})
+ROLES.setdefault("tiles.tgforever.net", "weekly US highway route memberships; saved data meanwhile")
 
 
 def role_of(host):
