@@ -191,9 +191,14 @@ def main():
     if args.rock_mod:
         # The cliff foot bends into a slope well before the valley floor.
         # Count its exposure separately, excluding the rim curtain and sky.
-        bands = [('1.25–2x', raster.stretched_ground(view, 1.25, 2.) & ~mask),
-                 ('2–4x', raster.stretched_ground(view, 2., 4.) & ~mask),
-                 ('4x', raster.stretched_ground(view) & ~mask)]
+        stretch = raster.ground_stretch(view)
+        stretch[mask] = 0
+        bands = [('1.25–2x', (stretch >= 1.25) & (stretch < 2)),
+                 ('2–4x', (stretch >= 2) & (stretch < 4)),
+                 ('4x', stretch >= 4)]
+        # Preserve the historical total, but distinguish LOD stitching
+        # from real slopes. A vertical skirt has zero ground footprint.
+        distant = np.isin(view.owner, [i for i, it in enumerate(view.items) if it.kind == 'ground'])
         first = len(view.items)
         alpha = np.zeros_like(view.depth)
         for i, item in enumerate(view.items):
@@ -221,6 +226,11 @@ def main():
             # contiguous patches on the final depth-tested image as well.
             import colormatch
             print(f'2x+ ground with no rock: {np.count_nonzero(steep & (alpha == 0))} of {steep.sum()} pixels')
+            missed = steep & (alpha == 0)
+            skirts = np.isinf(stretch) & distant
+            print('uncovered pixels by surface: '
+                  f'block {(missed & ~distant).sum()}, distant slope {(missed & distant & ~skirts).sum()}, '
+                  f'vertical skirt {(missed & skirts).sum()}')
             weak = steep & (alpha < .25)
             _, _, labels = colormatch._components(weak)
             largest = np.unique(labels, return_counts=True)[1].max(initial=0)

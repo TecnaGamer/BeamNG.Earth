@@ -420,6 +420,10 @@ class RenderTest(Base):
         np.testing.assert_array_equal(raster.stretched_ground(view, 1.25, 2.), [[False, False, True, False]])
         np.testing.assert_array_equal(raster.stretched_ground(view, 1., 1.25), [[False, True, False, False]])
 
+        pos[3] = [0., 0., -8.]  # vertical LOD skirt
+        np.testing.assert_array_equal(raster.ground_stretch(view), [[0., 1., np.inf, 0.]])
+        np.testing.assert_array_equal(raster.stretched_ground(view), [[False, False, True, False]])
+
     def test_wrapped_rock_uv_and_tint(self):
         eye, target, half = scene.camera_at(self.sc, 'top:100')
         view = raster.View(eye, target, size=(24, 24), ortho=half)

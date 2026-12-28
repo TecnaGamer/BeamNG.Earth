@@ -75,7 +75,7 @@ def projection_axes(positions, tris, labels):
         np.ascontiguousarray(tris, np.int64), np.ascontiguousarray(labels, np.int8))
 
 
-def terrain_colors(texture, uv, size, *, blur_m=PHOTO_BLUR_M):
+def terrain_colors(texture, uv, size, *, blur_m=PHOTO_BLUR_M, encoded=False):
     """Blur the tile's existing satellite DDS, sample south-up UV.
 
     Bake the macro photo field into existing vertices: no new GPU textures,
@@ -94,6 +94,10 @@ def terrain_colors(texture, uv, size, *, blur_m=PHOTO_BLUR_M):
                 and struct.unpack_from('<I', data, 128)[0] == 72):
             data = data[:128] + struct.pack('<I', 71) + data[132:]
         with Image.open(io.BytesIO(data)) as im:
+            if encoded:
+                # The local tint already uses the photo's 8-bit encoding.
+                # Sample it directly without filtering the whole tile.
+                return _sample_colors(np.asarray(im.convert('RGB')), uv, periodic=False)
             sigma = max(0.0, blur_m*im.width/max(size,1))
             rgb = fast._ef.cliff_far_photo_field(np.asarray(im.convert('RGB')), sigma)
     except (OSError, ValueError) as e:
@@ -240,6 +244,24 @@ def _wall_weight(built, step, up):
     return (wall + blend * (coverage - wall)) * np.clip((.99 - up) / .22, 0., 1.)
 
 
+def _ledge_weight(built, step, up):
+    """Recover short outcrops missed by averaged normals on the two finest grids."""
+    import sheerrock
+    # The near detector tests the steepest corner, so opposite sides
+    # of a narrow fold do not cancel. Require several cells at 2x stretch.
+    rise = sheerrock._rise_squared(built.grid)
+    if np.count_nonzero(rise >= 3. * step * step) < 8:
+        return None
+    # Like the near skin, share the strongest incident slope at each
+    # vertex. Work on the small grid before gathering the mesh indices.
+    z = np.pad(rise, 1)
+    peak = np.maximum.reduce((z[:-1, :-1], z[1:, :-1], z[:-1, 1:], z[1:, 1:]))
+    x, y = np.rint(built.planar * (len(built.grid) - 1)).astype(np.intp).T
+    corner = step / np.sqrt(step * step + peak[y, x])
+    # Protect level shelves and the roadway at the lip of a cutting.
+    return np.clip((.99 - up) / .21, 0., 1.) * np.clip((.61 - corner) / .11, 0., 1.)
+
+
 def projected(built, frame, uv, uv2, material, surface, texture):
     """Use the existing far surface beyond the streamed wall, never its skirts."""
     import fast
@@ -250,18 +272,20 @@ def projected(built, frame, uv, uv2, material, surface, texture):
     step = built.size / (len(built.grid) - 1)
     if not 0 < step <= 16:
         return None
-    # A short outcrop can span only a few samples at the next LOD.
-    # Require both a steep core and a wider supporting slope before
-    # requesting any land cover. Normals already exist.
     up = built.normals[:, 2]
     core = up < 1 / 3
     steep = up < .5
-    if np.count_nonzero(core) < 8 or np.count_nonzero(steep) < 16:
+    broad = np.count_nonzero(core) >= 8 and np.count_nonzero(steep) >= 16
+    # Keep gentle ground on the cheap path. A localised road cut can
+    # have a very steep face but only one steep *smoothed* normal.
+    if not broad and (step > 4 or not steep.any()):
         return None
     fast.require(CLIFF_KERNEL, "distant cliff projection")
+    weight = _wall_weight(built, step, up) if broad else _ledge_weight(built, step, up)
+    if weight is None:
+        return None
     p = np.ascontiguousarray(built.positions, float)
     t = np.ascontiguousarray(built.tris, np.int64)
-    weight = _wall_weight(built, step, up)
     # Restrict geographic conversion and land-cover sampling to the
     # candidate triangles. Include all three corners for exclusions.
     active = weight > 0
@@ -279,7 +303,10 @@ def projected(built, frame, uv, uv2, material, surface, texture):
     # crops, snow and unknown land cover from the surrounding apron.
     eligible = np.zeros(len(p), bool)
     eligible[sample] = np.isin(cover, (*EXPOSED_CLASSES, FOREST_CLASS))
-    if np.count_nonzero(core & eligible) < 8 or np.count_nonzero(steep & eligible) < 16:
+    if broad:
+        if np.count_nonzero(core & eligible) < 8 or np.count_nonzero(steep & eligible) < 16:
+            return None
+    elif not np.any(steep & eligible) or np.count_nonzero((weight >= .5) & eligible) < 8:
         return None
     weight[~eligible] = 0.
     # Skirts have zero horizontal area. Preserve the original photo UVs
@@ -299,19 +326,27 @@ def projected(built, frame, uv, uv2, material, surface, texture):
     tris = tris.reshape(-1, 3)
     normals = built.normals[ids]
     weight = weight[ids]
-    rgb = terrain_colors(texture, uv[ids], built.size, blur_m=0)
+    rgb = terrain_colors(texture, uv[ids], built.size, blur_m=0, encoded=not broad)
     if rgb is None:
         return None
     pos = p[ids]
     local = np.searchsorted(sample, ids)
     lat, lon, height = lat[local], lon[local], height[local]
     vtx, rock, chart = sheerrock.chart(pos, tris, normals, lat, lon, height, np.zeros_like(pos))
-    photo = cliffcolors.srgb(rgb) * 255
+    photo = cliffcolors.srgb(rgb) * 255 if broad else rgb
     gain = weight[:, None]
     # The rock layer uses a 1.6 multiplier, so 128 gives a tint of
     # roughly 205 on the same 255 scale as the near skin.
-    bands, _, _ = sheerrock.mineral(lat, lon, height)
-    tint = np.rint(photo * (1 - gain) + gain * (128. * bands[:, None]))
+    if broad:
+        bands, _, _ = sheerrock.mineral(lat, lon, height)
+        target = 128. * bands[:, None]
+    else:
+        # Narrow cuts sit among trees and grass. Preserve their local
+        # colour and illumination as the detail rises out of the photo.
+        # Only sustained steep slopes approach the main wall's albedo.
+        target = 128.
+        gain = gain * np.clip((.59 - normals[:, 2:3]) / .28, .12, 1.)
+    tint = np.rint(photo * (1 - gain) + gain * target)
     colors = np.full((len(ids), 4), 255, np.uint8)
     colors[:, :3] = np.clip(tint, 0, 255)
     fade = np.column_stack((.5 * weight, np.full(len(ids), .5)))

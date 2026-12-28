@@ -473,6 +473,42 @@ class FarCliffsTest(unittest.TestCase):
             self.assertEqual(len(seen), 2)
             self.assertEqual(rock['tri_materials'].sum(), np.isin(tile.tris, patch).any(axis=1).sum())
 
+    def test_fine_cut_with_opposing_slopes_and_soft_normals(self):
+        from PIL import Image
+        # A four-metre grid. The two opposing slopes meet at a sharp
+        # crease. Averaged normals never reach the broad cliff threshold.
+        b = built(slope=0)
+        b.size = 32
+        b.positions[:, :2] /= 4
+        b.grid[:, 4] += 10
+        b.positions[:81, 2] = b.grid.ravel()
+        up = b.normals[:, 2]
+        up[:81].reshape(9, 9)[:, 3:6] = .46
+        weight = fc._ledge_weight(b, 4., up)
+        self.assertTrue((weight[up == .46] == 1.).all())
+        self.assertFalse(weight[up == 1.].any())
+        with tempfile.TemporaryDirectory() as directory:
+            photo = Path(directory) / 'ground.png'
+            Image.new('RGB', (32, 32), (65, 85, 94)).save(photo)
+
+            def project(code):
+                return fc.projected(b, self.frame, b.planar, b.detail_uvs, 'g', Cover(code), photo)
+
+            for excluded in (0, 40, 50, 70, 80):
+                self.assertIsNone(project(excluded))
+            out = project(10)
+            self.assertEqual(len(out['tris']), len(b.tris))
+            self.assertTrue((out['tri_materials'][:2] == 0).all())
+            rock = np.unique(out['tris'][out['tri_materials'] == 1])
+            faded = rock[out['uvs2'][rock, 0] == 0.]
+            self.assertTrue(len(faded))
+            self.assertTrue((out['colors'][faded, :3] == [65, 85, 94]).all())
+            self.assertTrue((out['colors'][rock, 0] < 128).all())
+            # A single noisy height is not a ledge.
+            b.grid[:, 4] -= 10
+            b.grid[4, 4] += 10
+            self.assertIsNone(project(30))
+
     def test_projected_preserves_ground_skirts_and_fades_to_photo(self):
         from PIL import Image
         b = built(slope=4)

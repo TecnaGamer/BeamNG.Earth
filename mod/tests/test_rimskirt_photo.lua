@@ -95,6 +95,32 @@ for k, side in ipairs(R.SIDES) do
         and math.abs(nrm[3 * i + 2] - 1 / len) < 1e-6, 'terrain normal on top and curtain ' .. side)
     end
   end
+  -- Each side keeps the collidable edge fixed, and the outer lip and
+  -- curtain meet exactly. N/E estimate the missing outer sample.
+  local axis = (side == 'W' or side == 'E') and 0 or 1
+  local low = side == 'S' or side == 'W'
+  local inner = low and 1 or N - 1
+  local dz = axis == 0 and 2 or 3
+  local top, wall = {}, {}
+  for face = 0, 1 do
+    local start = 4 * R.quadIndex(2, face, N)
+    for i = start, start + 3 do
+      local along = pos[3 * i + 1 - axis]
+      local z = pos[3 * i + 2]
+      if pos[3 * i + axis] == inner then
+        T.check(z == hq[along], 'fixed inner height ' .. side)
+      elseif face == 0 then
+        top[along] = z
+        local expected = hq[along] + (low and -dz or dz)
+        T.check(z >= expected and z <= expected + 1 / 16, 'sloping outer height ' .. side)
+      elseif z ~= -R.DROP then wall[along] = z end
+    end
+  end
+  T.check(top[2] == wall[2] and top[3] == wall[3], 'no crack above curtain ' .. side)
+  local split = ffi.new('float[?]', 3 * nv)
+  R.planSide(p, hq, mat, split, nrm, nil, 0, 3)
+  R.planSide(p, hq, mat, split, nrm, nil, 3, N)
+  T.check(ffi.string(pos, 12 * nv) == ffi.string(split, 12 * nv), 'same lip across plan slices ' .. side)
   local key = R.sideKey(N, 1, 65536, hq, mat, nil, p.edge)
   local bytes = {}
   for i = 0, N - 1 do

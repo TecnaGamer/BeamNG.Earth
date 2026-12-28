@@ -9,7 +9,7 @@
 -- per slot the neighbouring square's ground colour (GROUND_RGB by the .ter's own material names) fading to the side's
 -- mean ground colour at the outer edge, both desaturated RIM_DESAT_PCT % toward their luma, the curtain 15 % darker;
 -- roads a neutral grey (see M.palette, M.sideColour).
--- Per slot along a side: the ring square (horizontal, its inner heights carried flat to the block's outer edge, inset
+-- Per slot along a side: the ring square (following the adjacent slope when the photo carries edge colours, inset
 -- INSET m), a curtain down to zBase - DROP on the outer edge, and on S/N slots 0 and N-1 a return curtain facing W/E.
 -- A slot whose neighbouring real square is a hole (material 255), and W/E slots 0 and N-1 (the corners belong to
 -- S/N), collapse to one point.
@@ -313,12 +313,12 @@ local function putVert(pos, nrm, vmap, k, x, y, z, nx, ny, nz)
   nrm[3 * s], nrm[3 * s + 1], nrm[3 * s + 2] = nx, ny, nz
 end
 -- A photo strip is part of the hillside. Light its lip and curtain like the adjacent
--- ground, even when the geometrical face is vertical. Only the draw normals change.
+-- ground, even when the geometrical face is vertical. Use the same normals for the lip and curtain.
 local function slope(side, sq, scale, hq, ia, ib)
   local inner = hq.inner
   local along = (hq[ia] - hq[ib]) * scale / sq
   local across = ((inner[ia] - hq[ia]) + (inner[ib] - hq[ib])) * 0.5 * scale / sq
-  if side == 'S' or side == 'W' then across = -across end
+  -- The second scanline is always one sample west or south of the lip's inner edge.
   local z = 1 / sqrt(1 + across * across + along * along)
   if side == 'S' or side == 'N' then return along * z, across * z, z end
   return across * z, along * z, z
@@ -353,6 +353,29 @@ local function putCol(col, vmap, q, c0, c1, c2, c3)
   end
 end
 
+-- Continue the last terrain square to the lip. A horizontal shelf exposes the
+-- neighbouring tile's vertical skirt on rising ground. Limit sharp grade
+-- changes and keep the shared corner vertices fixed on both incident sides.
+local function border(hq, i, outer)
+  if outer then return hq.inner[i] end
+  return 2 * hq[i] - hq.inner[i]
+end
+
+local function lip(hq, i, N, h, scale, sq, outer)
+  if i <= 1 or i >= N - 1 then return h end
+  local q = border(hq, i, outer)
+  -- The finest neighbouring tile samples the block's two-metre lattice.
+  if sq == 1 and i % 2 == 1 then
+    q = (border(hq, i - 1, outer) + border(hq, i + 1, outer)) * 0.5
+  end
+  local rise = q * scale - h
+  -- On rising N/E ground the far skirt can show through by up to two
+  -- height quanta from rounding the three samples of a straight slope.
+  -- Limit the overlap to a fraction of the rise and 1/16 of a square.
+  if not outer and rise > 0 then rise = rise + min(2 * scale, rise * 0.25, sq / 16) end
+  return max(0, min(65535 * scale, h + max(-3 * sq, min(3 * sq, rise))))
+end
+
 -- One side's geometry. p = { side, N, sq, maxH, col, cs, edge }; hq / mat: 0-based arrays along the side's height / material
 -- line (.ter u16 samples, material bytes); heights z = hq * maxH / 65536 above zBase, in doubles (float32 on store).
 -- col (optional): a uint32 array, one packed RGBA per stored vertex, written with the photo edge or cs (M.sideColour) for every vertex
@@ -367,6 +390,7 @@ function M.planSide(p, hq, mat, pos, nrm, vmap, s0, s1)
   local ins, zb, far = M.INSET, -M.DROP, N * sq - M.INSET
   local real, collapsed = 0, 0
   local ns = side == 'S' or side == 'N'
+  local outer = side == 'S' or side == 'W'
   local col, cs = p.col, p.cs
   local pcol, pdcol, proad = cs and cs.pal.col, cs and cs.pal.dcol, cs and cs.pal.road
   local cF, cdF, cG, cdG = cs and cs.F, cs and cs.dF, cs and cs.G, cs and cs.dG
@@ -378,7 +402,12 @@ function M.planSide(p, hq, mat, pos, nrm, vmap, s0, s1)
     local qh, qc = M.quadIndex(s, 0, N), M.quadIndex(s, 1, N)
     local qr = (s == 0 or s == N - 1) and M.quadIndex(s, 2, N) or nil
     local nx, ny, nz
-    if p.edge and hq.inner and not hole then nx, ny, nz = slope(side, sq, scale, hq, ia, ib) end
+    local oa, ob = ha, hb
+    if p.edge and hq.inner and not hole then
+      nx, ny, nz = slope(side, sq, scale, hq, ia, ib)
+      oa = lip(hq, ia, N, ha, scale, sq, outer)
+      ob = lip(hq, ib, N, hb, scale, sq, outer)
+    end
     if col then
       if p.edge then
         -- Both slots use the same colour at a shared vertex. Continue it down the curtain
@@ -424,23 +453,23 @@ function M.planSide(p, hq, mat, pos, nrm, vmap, s0, s1)
         if qr then collapseQuad(pos, nrm, vmap, qr, xa, yi, ha) end
       elseif side == 'S' then
         real = real + 1
-        putQuad(pos, nrm, vmap, qh, xa, yo, ha, xb, yo, hb, xb, yi, hb, xa, yi, ha, nx, ny, nz)
-        putQuad(pos, nrm, vmap, qc, xa, yo, zb, xb, yo, zb, xb, yo, hb, xa, yo, ha, nx, ny, nz)
+        putQuad(pos, nrm, vmap, qh, xa, yo, oa, xb, yo, ob, xb, yi, hb, xa, yi, ha, nx, ny, nz)
+        putQuad(pos, nrm, vmap, qc, xa, yo, zb, xb, yo, zb, xb, yo, ob, xa, yo, oa, nx, ny, nz)
         if s == 0 then        -- faces W
-          putQuad(pos, nrm, vmap, qr, xa, yi, zb, xa, yo, zb, xa, yo, ha, xa, yi, ha, nx, ny, nz)
+          putQuad(pos, nrm, vmap, qr, xa, yi, zb, xa, yo, zb, xa, yo, oa, xa, yi, ha, nx, ny, nz)
         end
         if s == N - 1 then    -- faces E (slot 0 == N-1 never: N >= 512)
-          putQuad(pos, nrm, vmap, qr, xb, yo, zb, xb, yi, zb, xb, yi, hb, xb, yo, hb, nx, ny, nz)
+          putQuad(pos, nrm, vmap, qr, xb, yo, zb, xb, yi, zb, xb, yi, hb, xb, yo, ob, nx, ny, nz)
         end
       else -- N
         real = real + 1
-        putQuad(pos, nrm, vmap, qh, xa, yi, ha, xb, yi, hb, xb, yo, hb, xa, yo, ha, nx, ny, nz)
-        putQuad(pos, nrm, vmap, qc, xb, yo, zb, xa, yo, zb, xa, yo, ha, xb, yo, hb, nx, ny, nz)
+        putQuad(pos, nrm, vmap, qh, xa, yi, ha, xb, yi, hb, xb, yo, ob, xa, yo, oa, nx, ny, nz)
+        putQuad(pos, nrm, vmap, qc, xb, yo, zb, xa, yo, zb, xa, yo, oa, xb, yo, ob, nx, ny, nz)
         if s == 0 then
-          putQuad(pos, nrm, vmap, qr, xa, yo, zb, xa, yi, zb, xa, yi, ha, xa, yo, ha, nx, ny, nz)
+          putQuad(pos, nrm, vmap, qr, xa, yo, zb, xa, yi, zb, xa, yi, ha, xa, yo, oa, nx, ny, nz)
         end
         if s == N - 1 then
-          putQuad(pos, nrm, vmap, qr, xb, yi, zb, xb, yo, zb, xb, yo, hb, xb, yi, hb, nx, ny, nz)
+          putQuad(pos, nrm, vmap, qr, xb, yi, zb, xb, yo, zb, xb, yo, ob, xb, yi, hb, nx, ny, nz)
         end
       end
     else
@@ -454,12 +483,12 @@ function M.planSide(p, hq, mat, pos, nrm, vmap, s0, s1)
         if qr then collapseQuad(pos, nrm, vmap, qr, xi, y, ha) end
       elseif side == 'W' then
         real = real + 1
-        putQuad(pos, nrm, vmap, qh, xo, ya, ha, xi, ya, ha, xi, yb, hb, xo, yb, hb, nx, ny, nz)
-        putQuad(pos, nrm, vmap, qc, xo, yb, zb, xo, ya, zb, xo, ya, ha, xo, yb, hb, nx, ny, nz)
+        putQuad(pos, nrm, vmap, qh, xo, ya, oa, xi, ya, ha, xi, yb, hb, xo, yb, ob, nx, ny, nz)
+        putQuad(pos, nrm, vmap, qc, xo, yb, zb, xo, ya, zb, xo, ya, oa, xo, yb, ob, nx, ny, nz)
       else -- E
         real = real + 1
-        putQuad(pos, nrm, vmap, qh, xi, ya, ha, xo, ya, ha, xo, yb, hb, xi, yb, hb, nx, ny, nz)
-        putQuad(pos, nrm, vmap, qc, xo, ya, zb, xo, yb, zb, xo, yb, hb, xo, ya, ha, nx, ny, nz)
+        putQuad(pos, nrm, vmap, qh, xi, ya, ha, xo, ya, oa, xo, yb, ob, xi, yb, hb, nx, ny, nz)
+        putQuad(pos, nrm, vmap, qc, xo, ya, zb, xo, yb, zb, xo, yb, ob, xo, ya, oa, nx, ny, nz)
       end
     end
   end
@@ -755,8 +784,9 @@ end
 M.TER_LIST_MAX = 4 + 255 * 256  -- bytes of the listing read at most (255 names of 255 bytes)
 -- When building W, also gather E in the same seeks. The two columns straddle a row boundary:
 -- height N-1 then 0,1 of the next row, material N-2,N-1 then 0,1. Only the first W and last E stand alone.
--- With hq.inner, include the next real line inward for the slope. The paired read grows by
--- two samples (N-2 and 2), keeping the same number of seeks on the expensive column path.
+-- hq.inner stores the previous scanline (height index minus one). At S/W this is the
+-- actual hidden edge at 0, at N/E it is the interior sample for extrapolation.
+-- W column 0 is already in the paired read. Only E column N-2 adds a sample.
 function M.readTerLines(path, N, side, open, j0, j1, hq, mat, names, east)
   assert(M.validTerPath(path), 'ter path')
   assert(M.SIZES[N], 'N')
@@ -782,7 +812,7 @@ function M.readTerLines(path, N, side, open, j0, j1, hq, mat, names, east)
         hq[j0 + i] = lo + 256 * hi
       end
       if hq.inner then
-        local row = side == 'S' and 2 or N - 2
+        local row = hl - 1
         seek(H + 2 * (row * N + j0))
         local more = f:read(2 * n)
         assert(more and #more == 2 * n, 'ter short read')
@@ -801,9 +831,9 @@ function M.readTerLines(path, N, side, open, j0, j1, hq, mat, names, east)
       if hq.inner then east.hq.inner = east.hq.inner or {} end
       for j = j0, j1 == N and N or j1 - 1 do
         local first, last = j == 0, j == N
-        local hlen = (first or last) and 2 + 2 * extra or 6 + 4 * extra
+        local hlen = (first or last) and 2 + 2 * extra or 6 + 2 * extra
         local mlen = (first or last) and 1 or 4
-        seek(H + 2 * (first and hl or j * N - 1 - extra))
+        seek(H + 2 * (first and hl - extra or j * N - 1 - extra))
         local heights = f:read(hlen)
         seek(Mo + (first and ml or j * N - 2))
         local materials = f:read(mlen)
@@ -815,16 +845,16 @@ function M.readTerLines(path, N, side, open, j0, j1, hq, mat, names, east)
           east.mat[j - 1] = materials:byte(1)
         end
         if not last then
-          local at = hlen - 2 * extra
+          local at = hlen
           hq[j] = heights:byte(at - 1) + 256 * heights:byte(at)
-          if hq.inner then hq.inner[j] = heights:byte(hlen - 1) + 256 * heights:byte(hlen) end
+          if hq.inner then hq.inner[j] = heights:byte(at - 3) + 256 * heights:byte(at - 2) end
           mat[j] = materials:byte(mlen)
         end
       end
     else
       for j = j0, j1 - 1 do
         if hq.inner then
-          seek(H + 2 * (j * N + (side == 'W' and 2 or N - 2)))
+          seek(H + 2 * (j * N + hl - 1))
           local more = f:read(2)
           assert(more and #more == 2, 'ter short read')
           hq.inner[j] = more:byte(1) + 256 * more:byte(2)

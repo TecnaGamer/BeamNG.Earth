@@ -441,9 +441,9 @@ def _opacity(u, opacity):
     return np.interp(u * len(opacity) - .5, np.arange(len(opacity)), opacity)
 
 
-def stretched_ground(view, factor=4., below=None):
-    """Where top-down texture area expands by at least factor, optionally below an upper limit."""
-    out = np.zeros(view.owner.shape, bool)
+def ground_stretch(view):
+    """Area per horizontal footprint, zero off ground and infinite on vertical skirts."""
+    out = np.zeros(view.owner.shape)
     for i in np.unique(view.owner):
         if i < 0:
             continue
@@ -453,11 +453,18 @@ def stretched_ground(view, factor=4., below=None):
         a, b, c = item.pos[item.tris[ids]].transpose(1, 0, 2)
         normals = np.cross(b - a, c - a)
         area = np.linalg.norm(normals, axis=1)
-        steep = (area > 0) & (np.abs(normals[:, 2]) * factor <= area)
-        if below is not None:
-            steep &= np.abs(normals[:, 2]) * below > area
-        out[mask] = steep[remap]
+        footprint = np.abs(normals[:, 2])
+        stretch = np.divide(area, footprint, out=np.full_like(area, np.inf), where=footprint > 0)
+        stretch[area == 0] = 0
+        out[mask] = stretch[remap]
     return out
+
+
+def stretched_ground(view, factor=4., below=None):
+    """Where top-down texture area expands by at least factor, optionally below an upper limit."""
+    stretch = ground_stretch(view)
+    select = (stretch > 0) & (stretch >= factor)
+    return select if below is None else select & (stretch < below)
 
 
 def _repeat(tex, uv):
