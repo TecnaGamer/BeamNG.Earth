@@ -30,6 +30,77 @@ class StyleTest(unittest.TestCase):
         self.assertEqual(markings.style("PL").centre, "line_white", "Poland's permanent markings are white")
         self.assertEqual(markings.style("PL").edge_motorway, 0.24)
 
+    def test_belgium_has_its_own_lines_not_frances(self):
+        be = markings.style("BE")
+        self.assertIsNot(be, markings.style("FR"))
+        for name in ("centre_rural", "centre_urban", "lane_rural", "lane_urban", "lane_motorway"):
+            self.assertEqual(getattr(be, name), (2.5, 10.0), f"{name}: MB 11-10-1976 art. 14.3, one module everywhere")
+        self.assertEqual((be.w, be.w_motorway, be.edge, be.edge_motorway), (0.15, 0.20, 0.15, 0.30))
+        self.assertEqual(markings.style("FR").centre_rural, (3.0, 10.0), "France keeps its T1")
+        self.assertIs(markings.style("MC"), markings.style("FR"))
+
+    def test_belgian_zebras_have_half_metre_bars(self):
+        import junctions
+        got = markings.crosswalk_look(junctions.CROSSWALK, markings.style("BE"))
+        self.assertEqual((got["tl"], got["w"], got["m"]), (4.0, junctions.CROSSWALK["w"], junctions.CROSSWALK["m"]))
+        for country in ("FR", "NL", "DE", "SE", "US", "GB"):
+            self.assertIs(markings.crosswalk_look(junctions.CROSSWALK, markings.style(country)), junctions.CROSSWALK)
+
+    def test_belgian_roads_are_drawn_with_them(self):
+        line = np.array([[0.0, 0, 0], [99.0, 0, 0]])
+
+        def drawn(spec, kind, country="BE", osm=None):
+            return [(w, np.asarray(ln)) for lk, w, ln in roads.extras(spec, line, 4.5, country=country, osm=osm)
+                    if lk.get("kind") == kind]
+        for urban in (False, True):
+            got = drawn(roads.Spec(7.0, "paved", urban, "secondary", False), "centre")
+            self.assertEqual({w for w, _ in got}, {0.15})
+            self.assertEqual(len(got), 8, "a dash every 12.5 m of 99 m")
+            np.testing.assert_allclose([ln[-1][0] - ln[0][0] for _, ln in got], 2.5)
+        motorway = roads.Spec(11.0, "paved", False, "motorway", True, lanes=2)
+        self.assertEqual({w for w, _ in drawn(motorway, "lane")}, {0.20})
+        self.assertEqual({w for w, _ in drawn(motorway, "edge")}, {0.30})
+
+    def test_a_belgian_bus_lane_has_a_wide_broken_line(self):
+        line = np.array([[0.0, 0, 0], [34.5, 0, 0]])
+        sp = roads.Spec(7.0, "paved", True, "primary", True, lanes=2)
+        osm = {"lanes": "2", "bus:lanes": "no|designated"}
+
+        def lanes(country, tags):
+            return [(w, float(np.ptp(np.asarray(ln)[:, 0]))) for lk, w, ln in
+                    roads.extras(sp, line, 4.5, country=country, osm=tags) if lk.get("kind") == "lane"]
+        got = lanes("BE", osm)
+        self.assertEqual(len(got), 10, "MB art. 14.5: 2.5 m dashes, 1 m apart")
+        self.assertEqual({w for w, _ in got}, {0.30})
+        np.testing.assert_allclose([m for _, m in got], 2.5)
+        self.assertEqual(len(lanes("FR", osm)), 1, "elsewhere solid as before")
+        solid = lanes("BE", {**osm, "change:lanes": "no|no"})
+        self.assertEqual([m for _, m in solid], [34.5], "a mapped no-change line stays solid")
+
+    def test_a_belgian_bus_lane_line_starts_where_its_lane_opens(self):
+        x = np.arange(0.0, 101.0, 1.0)
+        line = np.c_[x, np.zeros(len(x)), np.zeros(len(x))]
+        sp = roads.Spec(10.5, "paved", True, "primary", True, lanes=3)
+        drive, lanes = roads.lane_layout(sp)
+        missing = np.clip(2.0 - x / 25.0, 0.0, 2.0) * drive / lanes     # (two outside lanes open over 50 m: the
+        #                                                                  second one, the bus lane, from 25 m)
+
+        def drawn(tags, side, width, growth=True):
+            got = [(w, np.asarray(ln)) for lk, w, ln in
+                   roads.extras(sp, line, 4.5, country="BE", osm={"lanes": "3", **tags},
+                                lane_growth=(side, 0, missing) if growth else None) if lk.get("kind") == "lane"]
+            return sorted((round(float(ln[:, 0].min()), 2), round(float(np.ptp(ln[:, 0])), 2)) for w, ln in got
+                          if abs(w - width) < 1e-6)
+        for side, tag in ((-1, "no|no|designated"), (1, "designated|no|no")):
+            with self.subTest(tag):
+                bus = drawn({"bus:lanes": tag}, side, 0.30)
+                self.assertTrue(bus)
+                self.assertGreaterEqual(bus[0][0], 24.9, "no line before the bus lane is there")
+                self.assertTrue(all(m <= 2.5 + 1e-6 for _, m in bus), "still 2.5 m dashes")
+                whole = drawn({"bus:lanes": tag}, side, 0.30, growth=False)
+                self.assertLess(whole[0][0], 1.0)
+                self.assertTrue({s for s, m in bus if m == 2.5} <= {s for s, _ in whole}, "the dashes stay in phase")
+
 
 class DashTest(unittest.TestCase):
     def test_dashes_follow_the_line_and_its_phase(self):
@@ -354,6 +425,40 @@ class GiveWayLineTest(unittest.TestCase):
         self.assertAlmostEqual(teeth[0][2, 1], 6.7, 3, "pointing at the drivers")
         self.assertTrue(np.allclose(np.diff(sorted(t[:, 0].mean() for t in teeth)), 1.0), "0.50 m apart")
         self.assertTrue((pts[:, 2] == 3.0).all())
+
+    def test_belgiums_points_are_070_apart(self):
+        # (ministerieel besluit of 11 October 1976, art. 18.2: 0.70 m high, a 0.50 m base, the points 0.70 m apart)
+        self.assertEqual(markings.teeth_gap("SE"), markings.M14_GAP)
+        teeth, _ = markings.give_way_lines([self.arm()], [], gap=markings.teeth_gap("BE"))
+        self.assertEqual(len(teeth), 5)
+        self.assertTrue(np.allclose(np.diff(sorted(t[2, 0] for t in teeth)), 0.70))
+        self.assertAlmostEqual(np.ptp(teeth[0][:2, 0]), 0.5, 6)
+
+    def test_belgiums_stop_lines_are_where_drivers_must_stop(self):
+        # (art. 18.1; a crosswalk's own stop line stands before every one: junctions.find)
+        at = lambda y, w, **kw: {"a": np.array([-4.0, y, 3.0]), "b": np.array([4.0, y, 3.0]), "w": w, **kw}   # noqa: E731
+        zebra, line = at(9.0, 3.0), at(12.0, 0.45, stop=True)
+        teeth, cws = markings.belgian_lines([], [], [zebra, line])
+        self.assertEqual((teeth, [cw is zebra for cw in cws]), ([], [True]), "priority to the right: no line")
+        teeth, cws = markings.belgian_lines([], [self.arm() + ("stop",)], [zebra, line])
+        self.assertEqual((teeth, len(cws)), ([], 2), "a STOP sign or traffic lights: the line stays")
+        teeth, cws = markings.belgian_lines([self.arm()], [], [zebra, line])
+        self.assertEqual((len(teeth), [cw is zebra for cw in cws]), (5, [True]), "giving way: triangles instead")
+        self.assertEqual(len(markings.belgian_lines([], None, [zebra, line])[1]), 2, "signals not known: as it was")
+
+    def test_belgiums_stop_lines_off_the_junctions_arms_stay_at_lights(self):
+        # (a crossing with lights between two junctions; a junction on a road the map does not split there)
+        at = lambda y: {"a": np.array([-4.0, y, 3.0]), "b": np.array([4.0, y, 3.0]), "w": 0.45, "stop": True}   # noqa: E731
+        near, mid = at(12.0), at(80.0)
+        arms = [self.arm()]         # (60 m long: its first half is this junction's)
+        lights, sign = np.array([[0.0, 84.0]]), np.array([[0.0, 84.0, 1.0]])
+        kept = lambda halts: [cw["a"][1] for cw in markings.belgian_lines([], [], [near, mid], arms=arms,   # noqa: E731
+                                                                          halts=halts)[1]]
+        self.assertEqual(kept(markings.halts(lights, None)), [80.0], "the arm's goes, the crossing with lights keeps its")
+        self.assertEqual(kept(markings.halts(None, sign)), [80.0], "as with a mapped stop sign")
+        self.assertEqual(kept(markings.halts(np.zeros((0, 2)), sign * [1, 1, 0])), [], "a give-way sign stops nobody")
+        self.assertEqual(kept(np.array([[0.0, 10.0]])), [], "lights near an arm that has none itself: it goes")
+        self.assertEqual(kept(np.array([[0.0, 110.0]])), [], "lights 30 m off are another crossing's")
 
     def test_left_hand_and_one_way(self):
         self.assertTrue((np.concatenate(markings.give_way_lines([self.arm()], [], True)[0])[:, 0] > 0).all())

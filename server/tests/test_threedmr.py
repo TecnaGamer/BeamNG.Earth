@@ -1993,8 +1993,8 @@ class FeatureVersionTest(unittest.TestCase):
     """FEATURE_VERSION in the roads revisit-cache key: a tile built before 3dmr geo-search existed must not
     come back from the cache without it running."""
 
-    def test_version_is_29(self):
-        self.assertEqual(threedmr.FEATURE_VERSION, 29)
+    def test_version_is_30(self):
+        self.assertEqual(threedmr.FEATURE_VERSION, 30)
 
     def test_revisit_key_changes_with_feature_version(self):
         base = (

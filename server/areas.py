@@ -257,21 +257,30 @@ def world_too_big(km2):
             f"{MAX_WORLD_KM2 / 2.59:,.0f} (or download its data only)")
 
 
-def pinned_world(cache_dir):
+def pinned_world(cache_dir, strict=False):
     """The revisit keys the saved areas' world phases built (their <id>.world lists): kept out of the revisit cache's
-    trim (earthd.prune_own_caches). Never raises."""
+    trim (earthd.prune_own_caches). Never raises; strict: an OSError when a list cannot be read (a trim that would
+    take a saved area's items for unpinned ones: revisitpack.live_prune), no areas folder still an empty set."""
     out = set()
     d = os.path.join(cache_dir, SUBDIR)
     try:
         names = os.listdir(d)
+    except FileNotFoundError:
+        return out
     except OSError:
+        if strict:
+            raise
         return out
     for n in names:
         if n.endswith(".world"):
             try:
                 with open(os.path.join(d, n), encoding="utf-8") as f:
                     out.update(line.strip() for line in f if line.strip())
+            except FileNotFoundError:       # (its area deleted since the listing)
+                continue
             except OSError:
+                if strict:
+                    raise
                 continue
     return out
 

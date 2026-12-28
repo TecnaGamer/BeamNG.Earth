@@ -406,6 +406,27 @@ class YardPolishTest(unittest.TestCase):
         self.assertEqual(float(z2[3]), 110.0)                                  # beyond the blend: the terrain
         self.assertTrue(float(abs(z2[0] - 110.0)) >= float(abs(z2[1] - 110.0)) >= float(abs(z2[2] - 110.0)))   # eased out
 
+    def test_a_yard_laid_on_a_failed_read_is_short(self):
+        """A yard's plane fitted while the elevation could not be had: every reader's build is short, and the plane is
+        made again once the elevation may be there (airportgrade's rule)."""
+        import dem
+        import revisit
+        from unittest import mock
+        reads = []
+
+        def sample(la, lo, zoom):
+            reads.append(1)
+            if len(reads) == 1:
+                revisit.fault()
+            return np.full(np.shape(la), 0.0 if len(reads) == 1 else 100.0)
+        ring = np.array([[0.0, 0.0], [0.0, 0.001], [0.001, 0.001], [0.001, 0.0]])
+        grader = self.by.YardGrader(type("D", (), {"sample": staticmethod(sample)}), None)
+        for at, complete, z in ((0, False, 0.0), (10, False, 0.0), (dem.SHORT_RETRY_S + 1, True, 100.0), (500, True, 100.0)):
+            with mock.patch.object(self.by.time, "monotonic", return_value=1000.0 + at), revisit.scope() as b:
+                plan = grader._plan("yard", [(ring[:, 0], ring[:, 1])])
+            self.assertEqual((b.complete, plan.plane[2]), (complete, z), at)
+        self.assertEqual(len(reads), 2)
+
     def test_a_scalar_and_an_empty_query_pass_through(self):
         grader = self.by.YardGrader(type("D", (), {"sample": staticmethod(lambda la, lo, zoom: 0.0)}), lambda la, lo: [])
         self.assertEqual(grader.apply(50.0, 15.0, 12.5), 12.5)

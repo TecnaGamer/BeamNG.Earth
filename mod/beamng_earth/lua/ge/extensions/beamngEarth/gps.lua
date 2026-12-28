@@ -34,6 +34,7 @@ M.VIA_M = 250           -- the arrows' path is pinned to the route by a waypoint
 M.VIA_TURN_COS = math.cos(math.rad(30)) -- also pin both sides of sharper planned bends between distance-based pins
 M.OFF_ROUTE_M = 120     -- farther from the route: planned again ...
 M.REROUTE_S = 20        -- ... at most this often
+local REROUTE_MAX_AGL_M = 100 -- don't keep asking for road plans while flying above them
 -- Driving back along the route (turned round on the same road: never OFF_ROUTE_M off it, GitHub #623): the route's
 -- remaining distance grown by BACKTRACK_M over the least it was since the plan, moving faster than BACKTRACK_MPS:
 -- planned again from where the car is, the way it now drives.
@@ -112,6 +113,8 @@ end
 local route = nil       -- { points = {{lat, lon}...}, dist, dur, version } | false (no route: steering) | nil (none yet)
 local routeVersion = 0
 local routeError = nil
+local routeRetryAt = nil -- the road provider's daily quota resets then (Unix time): no re-plan before it. A new leg asks
+                         -- once all the same: our server refuses it itself, and drops the old route and its prefetch
 local pendingId, nextId = nil, 0
 local lastRequest = -math.huge
 local enu = nil         -- { anchor, x = {}, y = {}, cum = {} } of the route in the current anchor's frame
@@ -121,6 +124,7 @@ local routedTo = nil    -- the node id (or 'final') the current arrows go to
 local lastCheck = -math.huge
 local info = nil        -- { dist, bearing, remaining, eta } at the last check
 local auto = false      -- autodrive on
+local speedOffsetMph = 0 -- saved by settings.lua; relative to each road's limit
 local autoPath = nil    -- the node ids last given to the AI
 local autoRoadPath = nil -- the same path including its rear endpoint, for underfoot edge continuity
 local surfaceGap = false
@@ -325,7 +329,7 @@ local function requestRoute(player)
     via = {}
     for k, w in ipairs(vias) do via[k] = { w.lat, w.lon } end
   end
-  if c.requestRoute(nextId, player.lat, player.lon, to.lat, to.lon, b, via) then
+  if c.requestRoute(nextId, player.lat, player.lon, to.lat, to.lon, b, via, M._profile) then
     pendingId, lastRequest, routedAvoid = nextId, os.clock(), avoidHighways()
   end
 end
@@ -341,7 +345,7 @@ end
 local function newLeg()
   autoFinished = nil
   route, routeError, pendingId, enu, progress, info, progressS = nil, nil, nil, nil, 1, nil, nil
-  leastRemaining, routeFails = nil, 0
+  leastRemaining, routeFails, routeRetryAt = nil, 0, nil
   routedTo, lastCheck, lastRequest = nil, -math.huge, -math.huge     -- plan and route at the next update
   downloadProgress = nil         -- the previous destination's bar, not this one's (its own push is coming)
   autoForce = true
@@ -351,6 +355,7 @@ function M.setDestination(lat, lon, name)
   lat, lon = tonumber(lat), tonumber(lon)
   if not placeOk(lat, lon) then return false end
   dest, vias, chained = { lat = lat, lon = lon, name = name }, {}, false
+  M._profile = nil               -- (M.setRoute's: a field, not a local)
   newLeg()
   changed()
   return true
@@ -390,8 +395,14 @@ local function setStops(points, queue)
   return true
 end
 -- The GPS through waypoints (the API, one route): points as M.routeStops takes them, the last the destination. True,
--- or false and why.
-function M.setRoute(points) return setStops(points, false) end
+-- or false and why. profile 'bus' routes them as a bus may drive (a bus line's stops: busline.lua; server routing.plan).
+function M.setRoute(points, profile)
+  local ok, why = setStops(points, false)
+  if ok then M._profile = profile end
+  return ok, why
+end
+-- setRoute's profile while that route is the GPS's, else nil (another destination was set, cleared or arrived at).
+function M.profile() return dest and M._profile or nil end
 -- The maps' stops: the same points as a queue of plain destinations, driven to one after another (tq266).
 function M.setQueue(points) return setStops(points, true) end
 
@@ -408,9 +419,9 @@ end
 function M.clear()
   surfaceGap=false
   if auto then M.setAutodrive(false, chained) end   -- (the maps' queue cleared: its active stop removed, setStops)
-  vias, chained = {}, false
+  vias, chained, M._profile = {}, false, nil
   changed()
-  dest, route, routeError, pendingId, enu, info = nil, nil, nil, nil, nil, nil
+  dest, route, routeError, pendingId, enu, info, routeRetryAt = nil, nil, nil, nil, nil, nil, nil
   downloadProgress = nil
   clearArrows()
 end
@@ -433,8 +444,9 @@ function M.status()
   return { lat = dest.lat, lon = dest.lon, name = dest.name, dist = info and info.dist, bearing = info and info.bearing,
            metric = metric(),
            remaining = info and info.remaining, eta = info and info.eta, routeVersion = route and route.version or 0,
-           progress = progress, planning = pendingId ~= nil, routeError = routeError, pendingId = pendingId,
-           autodrive = auto, autoNodes = autoPath and #autoPath or nil, off = info and info.off, arrows = routedTo,
+           progress = progress, planning = pendingId ~= nil, routeError = routeError, routeRetryAt = routeRetryAt,
+           pendingId = pendingId,
+           autodrive = auto, speedOffsetMph = speedOffsetMph, autoNodes = autoPath and #autoPath or nil, off = info and info.off, arrows = routedTo,
            avoided = route and route.avoided, avoidHighways = avoidHighways(),
            routeDownload = downloadProgress, replans = M.noProgressReplans, recoveries = M.autoRecoveries,
            waypoints = #vias > 0 and M.waypoints() or nil, legs = route and route.legs or nil,
@@ -784,17 +796,20 @@ end
 -- Tests only (tools/autodrive_perf.py --ai-mph): drive at this speed (m/s) instead of the legal one.
 M.speedOverride = nil
 
--- Pure: the vehicle Lua that sets its AI on a path of node ids (nil: off).
+-- The vehicle Lua that sets its AI on a path of node ids (nil: off).
 function M.aiCommand(ids, aggression, brake)
   local load = 'if not beamngEarth_autodrive then extensions.load("beamngEarth_autodrive") end; '
   if not ids then return load .. (brake and 'beamngEarth_autodrive.arrive()' or 'beamngEarth_autodrive.stop("disabled")') end
   local q = {}
   for i, id in ipairs(ids) do q[i] = string.format('%q', tostring(id)) end
   local speed = tonumber(M.speedOverride)
+  -- (the clearance helpers that are on, PR #1281: the car had no AI when its map was acknowledged)
+  local s = rawget(_G, 'beamngEarth_settings')
+  if s and s.clearanceCommand then load = load .. s.clearanceCommand() end
   return load .. 'local result = beamngEarth_autodrive.drive({' .. table.concat(q, ',') .. '}, '
     .. tostring(routeVersion) .. ', ' .. tostring(autoForce) .. ', '
     .. (speed and string.format('%.2f', speed) or 'nil') .. ', '
-    .. string.format('%.2f', aggression or M.AUTO_AGGRESSION) .. '); '
+    .. string.format('%.2f, %.4f', aggression or M.AUTO_AGGRESSION, speedOffsetMph) .. '); '
     .. [[if result == 'waiting' then obj:queueGameEngineLua("require('beamngEarth/gps').retryAutodrive()") end]]
 end
 
@@ -807,6 +822,15 @@ end
 function M.onAiSurfaceGap(id, active)
   local veh = auto and playerVeh()
   if veh and veh:getId()==id then surfaceGap=active==true end
+end
+
+-- settings.lua validates and keeps the offset. A live change replans at the next update,
+-- even when the route and graph are unchanged (the AI caches speed limits in its current plan).
+function M.setSpeedOffsetMph(mph)
+  if mph == speedOffsetMph then return end
+  speedOffsetMph = mph
+  M.retryAutodrive()
+  lastCheck = -math.huge
 end
 
 function M.onAiRouteDone(id)
@@ -1372,6 +1396,14 @@ function M.retryRoute(route, since, fails)
   return since >= math.min(M.ROUTE_RETRY_MAX_S, M.ROUTE_RETRY_S * 2 ^ math.max(0, (fails or 1) - 1))
 end
 
+-- Low enough over the ground (or a deck) for a new plan to be of use? One ray, only when a re-plan is due.
+local function canReplanFrom(player)
+  local ray = rawget(_G, 'castRayStatic')
+  if not ray or not player.z then return true end
+  local hit = ray(vec3(player.x, player.y, player.z + 1), vec3(0, 0, -1), REROUTE_MAX_AGL_M + 1)
+  return hit ~= nil and hit < REROUTE_MAX_AGL_M + 1
+end
+
 -- Arrived? dist: straight to the destination; left: the planned route still ahead along it (nil: no route); off: the
 -- car's distance from the route. On a route: its end reached (within ROUTE_ARRIVE_M along it, on it), or the
 -- destination reached away from the route (driven to across a car park). Pure.
@@ -1412,6 +1444,9 @@ local function step(anchor, player)
   local now = os.clock()
   if now - lastCheck < M.CHECK_S then return end
   lastCheck = now
+  if routeRetryAt and os.time() >= routeRetryAt then
+    routeRetryAt, routeError, routeFails, lastRequest = nil, nil, 0, -math.huge
+  end
   local physicsRunning = not be or ((not be.getPhysicsRunning or be:getPhysicsRunning())
     and (not be.getEnabled or be:getEnabled()))
   if not physicsRunning then
@@ -1438,13 +1473,18 @@ local function step(anchor, player)
         autoForce = true
       else
         routeError = r.error or 'no route'
+        routeRetryAt = tonumber(r.retryAt)
+        if routeRetryAt and routeRetryAt <= os.time() then routeRetryAt = nil end   -- (past already: an ordinary failure)
         routeFails = routeFails + 1
         if not route then route = false end
       end
     elseif now - lastRequest > 30 then
-      pendingId = nil                      -- no answer: try again below
+      pendingId = nil                      -- no answer: a failed request like any other (its backoff, the height guard)
+      routeError, routeFails = 'no answer', routeFails + 1
+      if not route then route = false end
     end
-  elseif avoidHighways() ~= routedAvoid or M.retryRoute(route, now - lastRequest, routeFails) then
+  elseif avoidHighways() ~= routedAvoid or (not routeRetryAt and M.retryRoute(route, now - lastRequest, routeFails)
+      and (route == nil or canReplanFrom(player))) then
     requestRoute(player)
   end
 
@@ -1507,12 +1547,13 @@ local function step(anchor, player)
     local speed = math.sqrt(vx * vx + vy * vy)
     local back
     back, leastRemaining = M.backtracking(leastRemaining, info.remaining, speed)
-    if back and not pendingId and now - lastRequest > M.REROUTE_S then
-      leastRemaining = nil
+    if (back or off > M.OFF_ROUTE_M) and not pendingId and now - lastRequest > M.REROUTE_S
+      and (routeFails == 0 or M.retryRoute(false, now - lastRequest, routeFails))
+      and not routeRetryAt and canReplanFrom(player) then
+      if back then leastRemaining = nil end
       requestRoute(player)
     end
     if route.dist and route.dist > 0 and route.dur then info.eta = route.dur * remaining / route.dist end
-    if off > M.OFF_ROUTE_M and not pendingId and now - lastRequest > M.REROUTE_S then requestRoute(player) end
     local tg
     if auto then
       local differentRoadLoaded

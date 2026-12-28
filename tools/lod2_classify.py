@@ -32,6 +32,23 @@ SHARED_M = 0.08         # an edge whose middle lies this close to another face's
 LEVEL_DEG = 6.0         # an outline edge flatter than this is an eave, steeper a rake
 
 
+def canonical(rings):
+    """The rings as lists of points in one order of their own, whatever order the file has them in: each opened (the
+    closing point left out) and started at its lowest point (x, then y, then z), then all sorted. The way each runs
+    round stays. Equal areas, lengths and slopes (the two sides of a plain gable) were told apart by which face came
+    first, so a state's file written again in another order could give another shape (our review of PR #1578,
+    2026-12-13)."""
+    out = []
+    for r in rings:
+        p = [tuple(float(v) for v in q) for q in r]
+        if len(p) > 1 and p[0] == p[-1]:
+            p.pop()
+        if p:
+            lo = min(p)
+            out.append(min(p[i:] + p[:i] for i, q in enumerate(p) if q == lo))
+    return sorted(out)
+
+
 def _faces(rings):
     """(normal unit (3,), area 3D, plan area, points (n,3)) of each usable face. Rings of one length are done
     together (a triangulated roof: hundreds of triangles)."""
@@ -181,7 +198,7 @@ def _curved(f, side):
 
 def features(rings):
     """The numbers decide() reads (None: no usable roof face)."""
-    faces = _orient(_faces(rings))
+    faces = _orient(_faces(canonical(rings)))
     if not faces:
         return None
     of, planes = _planes(faces)
