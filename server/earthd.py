@@ -15380,6 +15380,9 @@ def run(ap, args):
         fast.slot_api()
         fast.rockface_api()
         fast.far_owner_api()
+        import threedmr                     # (binds its kernels)
+        fast.model_shape_api(threedmr)
+        fast.model_yaw_api(threedmr)
     except fast.NativeMissing as ex:
         log.error("startup refused: %s", ex)            # (the launcher's "Last error": server_start_diagnostic)
         raise SystemExit(str(ex))
