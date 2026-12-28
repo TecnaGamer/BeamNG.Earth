@@ -312,6 +312,37 @@ class Archive(unittest.TestCase):
         self.assertEqual(r.one(KEY, "t:rail"), rail)
         self._counted(r)
 
+    def test_text_columns_kept_small(self):
+        """The TEXT_COLS of a section are TextCols once read, every array of it the same bytes as decoded, none holding on
+        to the section's buffer; what the map data and the builder write of them is the array's."""
+        import mapdata
+        import mapgeom
+        n = 400
+        tags = np.array(["", "", '{"barrier": "fence"}', '{"note": "%s"}' % ("n" * 300)] * (n // 4))
+        arrs = {"ids": np.array([f"{i:08x}" for i in range(n)]), "kind": np.ones(n, np.uint8),
+                "lonlat": np.arange(2.0 * n).reshape(n, 2), "empty": np.zeros((0, 2)), "attr.tags": tags,
+                "attr.class": np.array(["fence", "bench"] * (n // 2)), "attr.name": np.array(["", "a"] * (n // 2)),
+                "provenance": np.array('{"source": "x"}')}
+        r = self._reader({KEY: {"m:infrastructure": arrs, "m:water": arrs, "m:roads.9": arrs}})
+        got = cip.layer_arrays(r, KEY, "infrastructure")
+        self.assertEqual([k for k, v in got.items() if isinstance(v, mapgeom.TextCol)], ["attr.tags"])     # (names: small)
+        for layer in ("water", "roads.9"):
+            self.assertTrue(all(isinstance(v, np.ndarray) for v in cip.layer_arrays(r, KEY, layer).values()), layer)
+        self.assertEqual(list(got), list(arrs))
+        for k, v in arrs.items():
+            self.assertEqual((got[k].dtype, got[k].shape, np.asarray(got[k]).tobytes()), (v.dtype, v.shape, v.tobytes()), k)
+            self.assertFalse(np.asarray(got[k]).flags.writeable, k)
+            if k != "attr.tags":
+                self.assertIsNone(got[k].base, k)
+        self._counted(r)
+        self.assertEqual(r._dec_sizes[(str(KEY), "m:infrastructure")], sum(v.nbytes for v in arrs.values()))
+        self.assertEqual(mapdata._nbytes(got), mapdata._nbytes(arrs))
+        self.assertEqual(cip.arrays_section(got), cip.arrays_section(arrs))
+        path = os.path.join(self.tmp, "a.npz")
+        mapdata._savez_deflated(path, got, 1)
+        with np.load(path, allow_pickle=False) as z:
+            self.assertEqual(z["attr.tags"].tobytes(), tags.tobytes())
+
     def test_builder_packs_lidar_from_roadz_path(self):
         import netfetch
         import roads

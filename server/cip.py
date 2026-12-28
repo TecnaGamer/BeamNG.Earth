@@ -52,6 +52,7 @@ import numpy as np
 import bnwt
 import fast
 import mapcells
+import mapgeom
 import netfetch
 import pmtiles
 
@@ -85,6 +86,12 @@ DECODED_MB = 96            # decoded sections kept per process (MapData keeps it
 TILES_MB = 96              # the cells' files as stored kept in memory (at most pmtiles.MEM_TILES_MB): a cell's sections
                            # are asked one after another, reading the file again is ~0.1 ms (budget.apply:
                            # SMALL_CIP_TILES_MB on the small tiers)
+# The text columns kept in memory as distinct values and row numbers (mapgeom.TextCol), by layer: as wide as their
+# longest text, most rows empty or repeated. Over a city's 189 cells 392 MB, 29 so. Not the roads' (their readers take
+# whole columns, some in native code) nor the water's
+TEXT_COLS = {"infrastructure": ("attr.tags", "attr.name"), "land_use": ("attr.tags", "attr.name"), "land": ("attr.tags",),
+             "buildings": ("attr.name",), "places": ("attr.name", "attr.brand_name")}
+TEXT_COL_MIN = 64 * 1024    # bytes of a column worth it
 LANE = "cip"                # netfetch's lane of the build's host (its policy: the CDN's, given up quickly)
 
 
@@ -174,6 +181,28 @@ def decode_cell(key, cell, names=None):
             shape = tuple(int(d) for d in shape)
             arrs[name] = np.frombuffer(data, dt, n, off).reshape(shape) if n else np.zeros(shape, dt)
         out[item[0]] = arrs
+    return out
+
+
+def compact(name, arrs):
+    """Decoded section name with its wide, mostly repeated text columns as TextCols (TEXT_COLS), or arrs itself. The other
+    arrays are then copies: a view would keep the section's whole buffer, those columns in it."""
+    cols = TEXT_COLS.get(name[2:].split(".", 1)[0], ()) if name.startswith("m:") and isinstance(arrs, dict) else ()
+    small = {}
+    for c in cols:
+        a = arrs.get(c)
+        if a is not None and a.nbytes >= TEXT_COL_MIN:
+            got = mapgeom.TextCol.of(a)
+            if got is not a:
+                small[c] = got
+    if not small:
+        return arrs
+    out = {}
+    for k, a in arrs.items():
+        out[k] = small.get(k)
+        if out[k] is None:
+            out[k] = a.copy()
+            out[k].setflags(write=False)        # (as decoded)
     return out
 
 
@@ -384,7 +413,7 @@ class Reader(bnwt.Reader):
                 return None
             b = self._cell_bytes(key, kind)
             t0 = time.perf_counter()
-            got = decode_cell(key, b, [name]).get(name)
+            got = compact(name, decode_cell(key, b, [name]).get(name))
             self.stats["decode_s"] += time.perf_counter() - t0
             self.stats["cells"] += 1
             if got is not None:

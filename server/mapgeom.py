@@ -18,6 +18,7 @@ order dependence (features come sorted by id from the reader).
 """
 import math
 import struct
+import sys
 from dataclasses import dataclass, field, replace
 
 import numpy as np
@@ -354,7 +355,7 @@ def take(f, keep):
                    None if f.en is None else np.asarray(f.en)[coords],
                    None if f.own is None else np.asarray(f.own)[rows],
                    None if f.clipped is None else np.asarray(f.clipped)[rows])
-    out.attrs = {k: np.asarray(v)[rows] for k, v in f.attrs.items()}
+    out.attrs = {k: v.take_rows(rows) if isinstance(v, TextCol) else np.asarray(v)[rows] for k, v in f.attrs.items()}
     new_index = np.full(len(f), -1, np.int64)
     new_index[rows] = np.arange(len(rows))
     for k, r in f.rules.items():
@@ -368,6 +369,88 @@ def take(f, keep):
 def empty(layer):
     return Features(layer, np.zeros(0, "<U1"), np.zeros(0, np.uint8), np.zeros(1, np.int64),
                     np.zeros(1, np.int64), np.zeros(1, np.int64), np.zeros((0, 2), np.float64))
+
+
+class TextCol:
+    """A read-only text column (a fixed-width unicode array of one dimension) kept as its distinct values and each row's
+    number: the infrastructure's tags are up to 13 MB a cell, as wide as their longest, of ~100 distinct short texts.
+    Read as the array is: one row (an np.str_), rows by a slice, indices or a mask (an array), iteration, len, ==, dtype,
+    shape, nbytes (the array's: the caches that count it keep the same layers), and np.asarray, numpy's functions and
+    any other method or attribute of an array through the whole array, made for that read and let go. Not assignable."""
+    __slots__ = ("vals", "at", "dtype")
+    __hash__ = None
+    ndim = 1
+
+    def __init__(self, vals, at, dtype):
+        self.vals, self.at, self.dtype = vals, at, dtype        # (tuple of str, int32 row -> value, the array's dtype)
+
+    @classmethod
+    def of(cls, a):
+        """Array a as a TextCol when that is less than half its memory, else a itself."""
+        if a.ndim != 1 or a.dtype.kind != "U":
+            return a
+        seen = {}
+        at = np.fromiter((seen.setdefault(v, len(seen)) for v in a.tolist()), np.int32, len(a))
+        got = cls(tuple(seen), at, a.dtype)
+        return got if 2 * got.held() < a.nbytes else a
+
+    def held(self):
+        """Bytes it takes itself (nbytes: the array's)."""
+        return self.at.nbytes + sum(sys.getsizeof(v) + 8 for v in self.vals)
+
+    @property
+    def size(self):
+        return len(self.at)
+
+    @property
+    def shape(self):
+        return self.at.shape
+
+    @property
+    def nbytes(self):
+        return len(self.at) * self.dtype.itemsize
+
+    def take_rows(self, rows):
+        """The column of those rows (indices), kept the same way (take)."""
+        return TextCol(self.vals, self.at[rows], self.dtype)
+
+    def __len__(self):
+        return len(self.at)
+
+    def __getitem__(self, i):
+        at = self.at[i]
+        return np.array(self.vals, self.dtype)[at] if isinstance(at, np.ndarray) else np.str_(self.vals[at])
+
+    def __iter__(self):
+        return (np.str_(self.vals[k]) for k in self.at.tolist())
+
+    def __array__(self, dtype=None, copy=None):
+        if copy is False:
+            raise ValueError("TextCol: an array of it is a copy")
+        a = np.array(self.vals, self.dtype)[self.at] if self.vals else np.zeros(len(self.at), self.dtype)
+        if dtype is not None:
+            a = a.astype(dtype, copy=False)
+        if not copy:
+            a.setflags(write=False)     # (as the decoded section's own arrays)
+        return a
+
+    def __eq__(self, other):
+        return np.asarray(self) == other
+
+    def __ne__(self, other):
+        return np.asarray(self) != other
+
+    def __bool__(self):
+        return bool(np.asarray(self))
+
+    def __repr__(self):
+        return f"TextCol({np.asarray(self)!r})"
+
+    def __getattr__(self, name):
+        # (tolist, astype, flags, ...: the array's. Its own slots only while one is not set: a copy being made)
+        if name.startswith("__") or name in TextCol.__slots__:
+            raise AttributeError(name)
+        return getattr(np.asarray(self), name)
 
 
 def concat(a, b):
