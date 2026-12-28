@@ -1305,8 +1305,26 @@ def _frontage_weight(xy, mask):
     return np.where(inside, np.clip(((1 - y) * a + y * b - .50) / .40, 0., 1.), 1.)
 
 
-def _frontage_mesh(poly, fan, mask):
-    """Insert an inner row only at a pavement boundary. Keep the broad interior light."""
+FRONTAGE_STEP_M = 1.4       # m between the points of a pavement triangle's edge asked for the fade
+
+
+def _frontage_edges(tris, mask):
+    """_frontage_mesh's weights along the edges of each of tris (m, 3, 2), all read from the mask at once: a list, None
+    for a triangle _frontage_mesh leaves as it is."""
+    step = np.roll(tris, -1, axis=1) - tris
+    distance = dnp.hypot(step[:, :, 0].ravel(), step[:, :, 1].ravel())
+    count = np.maximum(1, np.ceil(distance / FRONTAGE_STEP_M).astype(int))
+    ends = np.r_[0, np.cumsum(count)]
+    edge = np.repeat(np.arange(len(count)), count)
+    t = (np.arange(ends[-1]) - ends[edge]) / count[edge]
+    weight = _frontage_weight(tris.reshape(-1, 2)[edge] + t[:, None] * step.reshape(-1, 2)[edge], mask)
+    first = ends[::3]
+    whole = np.logical_and.reduceat(weight >= .99, first[:-1]) | ~(distance.reshape(-1, 3) > 1e-6).all(axis=1)
+    return [None if w else weight[a:b] for w, a, b in zip(whole.tolist(), first[:-1].tolist(), first[1:].tolist())]
+
+
+def _frontage_mesh(poly, fan, mask, weight=None):
+    """Insert an inner row only at a pavement boundary. Keep the broad interior light. weight: _frontage_edges'."""
     from buildings import _area2
 
     step = np.roll(poly, -1, axis=0) - poly
@@ -1314,9 +1332,9 @@ def _frontage_mesh(poly, fan, mask):
     good = distance > 1e-6
     if not good.all():
         return poly, fan
-    samples = [np.arange(n) / n for n in np.maximum(1, np.ceil(distance / 1.4).astype(int))]
-    full_edge = np.concatenate([a + t[:, None] * d for a, d, t in zip(poly, step, samples)])
-    weight = _frontage_weight(full_edge, mask)
+    samples = [np.arange(n) / n for n in np.maximum(1, np.ceil(distance / FRONTAGE_STEP_M).astype(int))]
+    if weight is None:
+        weight = _frontage_weight(np.concatenate([a + t[:, None] * d for a, d, t in zip(poly, step, samples)]), mask)
     if np.all(weight >= .99):
         return poly, fan
     # Pull both ends of each edge inwards far enough to put a vertex behind the fade.
@@ -1358,16 +1376,32 @@ def _refine_frontage(P, T, UV, M, RI, material, mask, repeat):
     if not len(candidates):
         return P, T, UV, M, RI
     keep = np.ones(len(T), bool)
+    import fast
+    kernel = getattr(fast._ef, "frontage_refine", None)
+    if kernel is not None:              # (the loop below in one call: thousands of triangles a town's road tile)
+        pts = np.asarray(P[T[candidates], :3], np.float64)
+        weights = _frontage_edges(pts[:, :, :2], mask)
+        size = np.array([0 if w is None else len(w) for w in weights], np.int64)
+        off = np.concatenate((np.zeros(1, np.int64), np.cumsum(size)))
+        flat = np.concatenate([w for w in weights if w is not None]) if off[-1] else np.empty(0)
+        done, new_xyz, new_uv, added = kernel(pts, flat, off, FRONTAGE_STEP_M, float(repeat), len(P))
+        if not len(added):
+            return P, T, UV, M, RI
+        keep[candidates[np.array(done, bool)]] = False
+        return (np.concatenate((P, new_xyz)), np.concatenate((T[keep], added)), np.concatenate((UV, new_uv)),
+                np.r_[M[keep], np.full(len(added), material)], np.r_[RI[keep], np.full(len(added), -1)])
     xyz, tris, uvs = [P], [], [UV]
     n = len(P)
     fan = np.array([[0, 1, 2]])
-    for j in candidates:
+    for j, weight in zip(candidates, _frontage_edges(P[T[candidates], :2], mask)):
+        if weight is None:
+            continue
         pts = P[T[j]]
         edge = pts[1:] - pts[0]
         determinant = edge[0, 0] * edge[1, 1] - edge[0, 1] * edge[1, 0]
         if abs(determinant) < 1e-7:
             continue
-        vertices, tri = _frontage_mesh(pts[:, :2], fan, mask)
+        vertices, tri = _frontage_mesh(pts[:, :2], fan, mask, weight)
         if len(vertices) == 3:
             continue
         gradient = dnp.solve(edge[:, :2], edge[:, 2])

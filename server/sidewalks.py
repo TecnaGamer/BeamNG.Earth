@@ -168,6 +168,11 @@ def simplify(pts, tol=LEAN_TOL_M):
     k = len(pts)
     if k <= 2:
         return np.arange(k)
+    import fast
+    kernel = getattr(fast._ef, "line_thin", None)
+    # (the loop below in Rust, linethin.rs; not with 8 columns or more: np.sum does not add those left to right)
+    if kernel is not None and pts.ndim == 2 and 2 <= pts.shape[1] < 8:
+        return kernel(pts, float(tol))
     keep = np.zeros(k, bool)
     keep[0] = keep[-1] = True
     stack = [(0, k - 1)]
