@@ -193,7 +193,8 @@ const ZSTD_LEVEL: i32 = 6;
 
 const GOLD_SNOW: u64 = 0x9032_0BF7_245A_FA7F;
 const GOLD_SNOWFIELD: u64 = 16_759_692_160_481_620_274;
-const GOLD_SNOWPACK: u64 = 6_581_596_832_940_474_639;
+// (moved in tq712: the sample's roads start by the live replays' rule, snowpack::cold_roads)
+const GOLD_SNOWPACK: u64 = 3_874_082_706_092_066_711;
 
 type Rec = [i32; NF];
 
