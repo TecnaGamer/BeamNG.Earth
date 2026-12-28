@@ -110,7 +110,7 @@ class SnowpackTest(unittest.TestCase):
             self.assertEqual(self.ef.snowpack_lat_e2(cj), round((south + 0.125) * 100), cj)
 
     def test_selftest_golden(self):
-        self.assertEqual(self.ef.snowpack_selftest(1, 6), 17160671842202790613)
+        self.assertEqual(self.ef.snowpack_selftest(1, 6), 9503278774747938345)
 
 
 class OffTest(unittest.TestCase):

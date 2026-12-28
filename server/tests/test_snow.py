@@ -27,7 +27,8 @@ ICY = ("ice", "black_ice", "wet_ice", "frost")
 # snow.rs selftest(seed 1, 10,000 records): Linux (rustc, the .so) and Windows (the same file cross-built, run under
 # Wine) gave this number (~/bnge-tests/winter/w1/snowdet/build_win.sh); a kernel change that is meant to change the
 # state changes it too: run the harness on both, then update it here
-SELFTEST_1_10000 = 0x5A87CA258B49FD33   # (656: the road water film cap, evaporation, black ice from 0.05 mm: grip pass 2; #1641: frost and ice sublimate below 0 degC)
+SELFTEST_1_10000 = 0x377DD0EDDD2A3112   # (656: the road water film cap, evaporation, black ice from 0.05 mm: grip pass 2; #1641: frost and ice sublimate below 0 degC,
+                                        # wet roads are salted before a freeze)
 
 NATIVE = getattr(fast._ef, "VERSION", 0) >= snow.NATIVE if fast._ef is not None else False
 

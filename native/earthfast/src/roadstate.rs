@@ -110,11 +110,11 @@ fn replay(f: &[i32], upto: usize, site: Site, regime: i64) -> (KeyOut, KeyOut) {
     for (i, h) in hours.iter().enumerate().take(upto.saturating_add(1)) {
         previous = current;
         ground.step(h, false, snow::radiation_index(site.aspect, site.lat_e2, h.month));
-        let ahead = hours[i + 1..].iter().take(6).any(|future| future.snow > 0);
+        let treat = snow::look_ahead(h, hours[i + 1..].iter().copied(), regime, &roads);
         let rows: [RoadOut; 2 * CLASSES] = std::array::from_fn(|k| {
             let class = k % CLASSES;
             let bridge = k >= CLASSES;
-            roads[k].step(h, class, bridge, regime, ahead);
+            roads[k].step(h, class, bridge, regime, treat[k]);
             let veh = snow::AADT[class] * snow::DAY_CURVE[h.hour as usize] / 1000;
             roads[k].out(snow::pavement(h, veh, bridge))
         });

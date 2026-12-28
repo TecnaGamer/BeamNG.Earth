@@ -1124,7 +1124,7 @@ fn road_outputs(roads: &[Road; ROADS], last: &snow::Hour) -> [RoadOut; ROADS] {
 }
 
 /// One hour of the road classes at a site from record i (snow.rs run_roads' step: the 6 records after i say whether
-/// snow is ahead).
+/// snow or a wet road's freeze is ahead).
 pub fn step_roads(roads: &mut [Road; ROADS], recs: &[&[i32]], i: usize, site: &snow::Site, regime: i64) {
     let h = snow::downscale(recs[i], site);
     step_roads_at(roads, recs, i, site, regime, &h);
@@ -1132,9 +1132,9 @@ pub fn step_roads(roads: &mut [Road; ROADS], recs: &[&[i32]], i: usize, site: &s
 
 fn step_roads_at(roads: &mut [Road; ROADS], recs: &[&[i32]], i: usize, site: &snow::Site, regime: i64,
                  h: &snow::Hour) {
-    let ahead = snow::snow_ahead(recs, i, site);
+    let treat = snow::look_ahead(h, recs[i + 1..].iter().map(|r| snow::downscale(r, site)), regime, roads);
     for (k, road) in roads.iter_mut().enumerate() {
-        road.step(h, k % CLASSES, k >= CLASSES, regime, ahead);
+        road.step(h, k % CLASSES, k >= CLASSES, regime, treat[k]);
     }
 }
 
@@ -1702,21 +1702,25 @@ mod tests {
 
     #[test]
     fn last_hour_sees_snow_six_hours_later() {
-        // History ends with snow too cold for salt. A thaw washes the road clean, then freezing rain
-        // at H0+35 makes a salted road observably different if the forecast sees snow at H0+41.
+        // History ends with snow too cold for salt. A thaw washes the road clean and dries it, then a trace of freezing
+        // drizzle at H0+35 (under a black-ice film, so no reason to salt by itself: snow::look_ahead) makes a salted road
+        // observably different if the forecast sees snow at H0+41.
         let mut f = Vec::new();
         for i in 0..SAMPLE_LEAD + 48 {
             let mut r = [MISSING; NF];
-            let t = if i < SAMPLE_LEAD { -1200 } else if i < SAMPLE_LEAD + 12 { 800 } else { -200 };
+            let t = if i < SAMPLE_LEAD { -1200 } else if i < SAMPLE_LEAD + 30 { 800 } else { -200 };
             r[snow::F_T2M] = t;
             r[snow::F_TW] = t;
+            if i >= SAMPLE_LEAD + 30 {
+                r[snow::F_TD] = t; // (saturated: the drizzle's film stays)
+            }
             r[snow::F_HOUR] = (i % 24) as i32;
             r[snow::F_MONTH] = 11;
             r[snow::F_PRECIP] = if i == SAMPLE_LEAD - 1 || i == SAMPLE_LEAD + 41 { 500 }
                                 else if (SAMPLE_LEAD..SAMPLE_LEAD + 12).contains(&i) { 1500 }
-                                else if i == SAMPLE_LEAD + 35 { 100 } else { 0 };
+                                else if i == SAMPLE_LEAD + 35 { 4 } else { 0 };
             if i == SAMPLE_LEAD + 35 {
-                r[snow::F_SNOWWE] = 0; // freezing rain at the cell elevation
+                r[snow::F_SNOWWE] = 0; // freezing drizzle at the cell elevation
             }
             f.extend_from_slice(&r);
         }
@@ -1744,7 +1748,7 @@ mod tests {
         assert!(c.replay(row, 35).unwrap().1[0].salt > 0);
         c.forcing[41][snow::F_PRECIP] = 0;
         assert_eq!(c.replay(row, 35).unwrap().1[0].salt, 0);
-        assert_ne!(c.roads_out(row, 35).unwrap()[0], full[0]);
+        assert_ne!(c.roads_out(row, 35).unwrap()[1], full[1]); // (P1: P0's traffic sprays the trace off)
     }
 
     #[test]
@@ -2045,7 +2049,7 @@ mod tests {
     }
 
     /// Shared with the Python binding test on both CI platforms.
-    const SELFTEST_1_6: u64 = 17_160_671_842_202_790_613;
+    const SELFTEST_1_6: u64 = 9_503_278_774_747_938_345;
 
     #[test]
     fn selftest_golden() {
