@@ -513,6 +513,33 @@ M.CATALOG.redwood = {
   { WCA .. 'trees/trees_conifer/redwood_split', 38.1 }, { WCA .. 'trees/trees_conifer/redwood_tall', 38.5 },
   { WCA .. 'trees/trees_conifer/redwood_broad', 38.5 },
 }
+-- Tall firs of Snowy Mountain (BeamNG.drive 0.41 and newer): the narrow 31-36 m trees of old closed conifer woods, which
+-- a 21 m fir blown up to that height, crown and trunk with it, is not. They join these groups only when the game has
+-- them (addTall, once in setup), and M.pick gives them only to trees of about 25 m or taller. Their materials are East
+-- Coast USA's Douglas firs' own, loaded already. Not its large_d and groups (bare trunks, a crown at the very top:
+-- wrong at a wood's edge). Heights from the shapes' bounds.
+local SNM = '/levels/snowy_mountain/art/shapes/'
+M.TALL_FIRS = {
+  { SNM .. 'trees/trees_douglasfir/tree_tall_douglasfir_large_c', 31.4 },
+  { SNM .. 'trees/trees_douglasfir/tree_tall_douglasfir_large_b', 35.5 },
+}
+-- (the lists themselves, not the names: an add-on's registration may stand in for a group's list when setup runs)
+local TALL_LISTS = { M.CATALOG.conifer, M.CATALOG.fir, M.CATALOG.pine_west }
+-- The tall firs whose file exists(path) finds, added to the lists; returns how many shapes. A second call adds none.
+function M.addTall(exists)
+  local n = 0
+  for _, v in ipairs(M.TALL_FIRS) do
+    if exists(v[1] .. '.dae') then
+      n = n + 1
+      for _, list in ipairs(TALL_LISTS) do
+        local there = false
+        for _, e in ipairs(list) do if e[1] == v[1] then there = true end end
+        if not there then list[#list + 1] = v end
+      end
+    end
+  end
+  return n
+end
 M.CATALOG.cypress = { { IT .. 'trees/trees_italy/cypress_tree', 7.2 } }
 M.CATALOG.olive = { { IT .. 'trees/trees_italy/olive', 4.3 } }
 M.CATALOG.holm_oak = {  -- (evergreen oaks and the evergreen broadleaves' stand-in)
@@ -1169,6 +1196,7 @@ end
 local function setup()
   if ready then return true end
   M.applySeason()
+  if FS then M.addTall(function(p) return FS:fileExists(p) end) end
   for _, m in ipairs(MATERIALS) do
     local p = m .. '/main.materials.json'
     if not FS or FS:fileExists(p) then pcall(loadJsonMaterialsFile, p) end
