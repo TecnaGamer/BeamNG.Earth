@@ -612,7 +612,7 @@ export function applyState(state) {
     pathMsg.value = { ...pathMsg.value, [p.result.what]: p.result }
     if (p.result.ok) pathText.value = { ...pathText.value, [p.result.what]: "" }
     pathBusy.value = ""
-  } else if (pathBusy.value && Date.now() - pathSentAt > (pathPick.value ? 960000 : 30000)) {
+  } else if (pathBusy.value && Date.now() - pathSentAt > (pathPick.value ? 960000 : 100000)) {
     pathMsg.value = { ...pathMsg.value, [pathBusy.value]: { ok: false, text: t('settings.serverTimeout') } }
     pathBusy.value = ""
   }

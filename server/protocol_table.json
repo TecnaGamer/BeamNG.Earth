@@ -1373,7 +1373,8 @@
    "doc": "the loading line's counts (Connection.send_progress, the mod's loadprogress.lua): [done, wanted] each the server writes where the game does not look (Server.check_user_dir, GitHub #770)",
    "fields": {
     "game": {"type": "str"},
-    "server": {"type": "str"}
+    "server": {"type": "str"},
+    "kept": {"type": "bool"}
    }
   },
   "load_progress": {

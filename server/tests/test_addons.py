@@ -467,6 +467,19 @@ class RegistryUrlTest(Base):
         with mock.patch.object(addons, "REGISTRY_URL", "https://pages.example/addons.json"):
             self.assertEqual([c["id"] for c in b.cards()], ["some-mod"], "a broken copy: the bundled one stays")
 
+    def test_the_copy_on_disk_is_in_the_data_folder(self):
+        # (the cache folder can be moved by the player: a list there is not read)
+        url, data = "https://pages.example/addons.json", os.path.join(self.tmp.name, "data")
+        net = Net({r"pages\.example": [(200, {}, json.dumps(registry(id="other-mod")).encode(), 0)],
+                   r"/releases\?": [(200, {}, b"[]", 0)]})
+        old = addons.GitHubCache(os.path.join(self.cache, "addons"), None)
+        old._write({"url": url, "etag": "", "at": self.wall[0], "body": json.dumps(registry(id="cache-mod"))})
+        a = addons.Addons(self.user, self.cache, net, registry=[], md=md, clock=lambda: self.wall[0], data_dir=data)
+        with mock.patch.object(addons, "REGISTRY_URL", url):
+            self.assertEqual([c["id"] for c in a.cards()], ["other-mod"])
+        self.assertTrue(os.path.isfile(a.github._path(url)))
+        self.assertEqual(os.path.dirname(a.github._path(url)), os.path.join(data, "addons"))
+
     def test_an_empty_online_list_takes_every_addon_off(self):
         empty = {"format": 1, "addons": []}
         a = self.make({r"pages\.example": [(200, {}, json.dumps(empty).encode(), 0)], r"/releases\?": [(200, {}, b"[]", 0)]})

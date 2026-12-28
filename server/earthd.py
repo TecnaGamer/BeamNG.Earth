@@ -2266,27 +2266,42 @@ class Server:
         """The game's own user folder (hello.userPath) against the one this server writes into: a game whose user
         folder is elsewhere (moved in BeamNG's launcher, its own -userpath, a folder name the launcher misread) never
         finds our tiles: the car on a flat plane, "loading terrain" for good (GitHub #770). Told to the player, and
-        saved for the launcher's next start (apppaths.set_user_dir)."""
+        saved for the launcher's next start (apppaths.set_user_dir) when it is one the game has run in (its log is
+        there), is apart from the app's own folder and is no other folder inside the present one. The message's "kept"
+        says whether it was: only then does a new start put it right (the mod's text)."""
         if not isinstance(game_path, str) or not game_path.strip():
             return
         game = os.path.normpath(game_path.strip())
-        if not os.path.isdir(game):     # (a path we cannot see: Proton's C:/users/steamuser/..., a Flatpak sandbox's
-            return                      # home: not ours to judge)
+        apppaths = None
         try:
             apppaths, _ = _app_modules()
-            same = apppaths.same_dir(game, self.user_dir)
-        except Exception:           # (no apppaths: compared as text)
-            apppaths, same = None, os.path.normcase(game) == os.path.normcase(os.path.normpath(self.user_dir))
+            network = not apppaths.on_a_drive(game)     # (a network path: compared as text, never looked up or kept)
+        except Exception:           # (no apppaths: compared as text below)
+            network = False
+        if not network and not os.path.isdir(game):     # (a path we cannot see: Proton's C:/users/steamuser/..., a
+            return                                      # Flatpak sandbox's home: not ours to judge)
+        same = apppaths.same_dir(game, self.user_dir) if apppaths is not None and not network else \
+            os.path.normcase(game) == os.path.normcase(os.path.normpath(self.user_dir))
         if same:
             return
+        keep = False
+        if apppaths is not None and not network:
+            dd = apppaths.data_dir()
+            keep = (os.path.isfile(os.path.join(game, "beamng.log")) and not apppaths.inside(game, dd)
+                    and not apppaths.in_user_folder(dd, game)
+                    and not apppaths.other_user_folder(game, self.user_dir))
         log.error("the game's user folder is %s, but this server writes into %s: the game cannot find the world's "
-                  "files (GitHub #770); the next start uses the game's folder", game, self.user_dir)
-        if apppaths is not None:
+                  "files (GitHub #770)%s", game, self.user_dir,
+                  "; the next start uses the game's folder" if keep else
+                  "; not kept (a network folder, no game log there, the app's folder, or a folder inside this one): start with "
+                  "--user-dir and that folder to use it")
+        if keep:
             try:
                 apppaths.set_user_dir(game)
             except OSError as e:
+                keep = False
                 log.warning("could not save the game's user folder: %s", e)
-        conn.send({"type": "user_dir_mismatch", "game": game, "server": self.user_dir})
+        conn.send({"type": "user_dir_mismatch", "game": game, "server": self.user_dir, "kept": keep})
 
     def claim_sessions(self, conn, sessions):
         """hello / pose `sessions` of a connection: the session folders whose files the game's objects
@@ -7658,16 +7673,20 @@ class Server:
         if getattr(self, "_addons", None) is None:
             import addons as addonsmod
             feed = getattr(self, "feed", None)
-            try:
-                data_dir = _app_modules()[0].data_dir()
-            except Exception:           # (no apppaths: beside the cache)
-                data_dir = None
+            data_dir = _app_modules()[0].data_dir()     # (the app's own folder, not the cache's)
             self._addons = addonsmod.Addons(self.user_dir, self.cache_dir, self.net,
                                             version=updatesmod.local_version() or "", data_dir=data_dir,
                                             feed_url=f"http://127.0.0.1:{feed.port}" if feed is not None and
                                             getattr(feed, "port", None) else "",
-                                            game_dir=os.environ.get("BNGEARTH_GAME_DIR") or None)
+                                            game_dir=os.environ.get("BNGEARTH_GAME_DIR") or None,
+                                            approvals=self.approvals())
         return self._addons
+
+    def approvals(self):
+        """The player's answers given outside the game (apppaths.Approvals), in the app's own folder."""
+        if getattr(self, "_approvals", None) is None:
+            self._approvals = _app_modules()[0].Approvals()
+        return self._approvals
 
     def share_hub(self, send):
         """The BeamMP sharing hub (one per server: the session's mod connection sends through it; a new connection takes
@@ -10217,9 +10236,12 @@ class Connection:
         loop = asyncio.get_running_loop()
         last = [0.0]
 
-        def progress(done, total):
+        def progress(done, total, text=None):
             now = time.monotonic()
-            if now - last[0] >= 0.5:
+            if text:                    # (a question's window opens: said at once)
+                loop.call_soon_threadsafe(self.send, {"type": "addon_status", "id": aid, "state": "progress",
+                                                      "done": 0, "total": 0, "text": text})
+            elif now - last[0] >= 0.5:
                 last[0] = now
                 loop.call_soon_threadsafe(self.send, {"type": "addon_status", "id": aid, "state": "progress",
                                                       "done": done, "total": total, "text": "Downloading..."})
@@ -10293,8 +10315,13 @@ class Connection:
         if not isinstance(aid, str) or op not in ("start", "stop", "uninstall", "autostart_on", "autostart_off"):
             return
         import addons as addonsmod
+        loop = asyncio.get_running_loop()
+
+        def progress(done, total, text):    # (Start: a question's window opens)
+            loop.call_soon_threadsafe(self.send, {"type": "addon_status", "id": aid, "state": "progress",
+                                                  "done": done, "total": total, "text": text})
         try:
-            await asyncio.get_running_loop().run_in_executor(None, self.s.addons().run_op, aid, op)
+            await loop.run_in_executor(None, self.s.addons().run_op, aid, op, progress)
             text = {"start": "Running.", "stop": "Stopped.", "uninstall": "Removed.", "autostart_on":
                     "Starts with BeamNG.Earth.", "autostart_off": "Starts only when you press Start."}[op]
             self.send({"type": "addon_status", "id": aid, "state": "done", "text": text})
@@ -11968,7 +11995,8 @@ class Connection:
         """The settings page's "Cache folder" and "BeamMP launcher" (apppaths.py, the user 2026-10-25: "Open the
         explorer for that operating system but have a text input for the path as fallback"): what ('cache' or
         'beammp') chosen in the system's window (pick: true) or typed (path), kept for the next start of the app;
-        always answered with app_paths (the paths now, and how the choice went). Without what: the paths only."""
+        always answered with app_paths (the paths now, and how the choice went). Without what: the paths only. A
+        typed path is confirmed in a window outside the game (set_app_path); the system's own window is that already."""
         what = msg.get("what")
         pick, path = msg.get("pick") is True, msg.get("path")
         if what not in ("cache", "beammp") or not (pick or isinstance(path, str)):
@@ -11990,7 +12018,9 @@ class Connection:
                           "text": "nothing chosen" if state == "cancel" else "no file window here: type the path"}
                 self.send(await self.loop.run_in_executor(None, app_paths_message, self.s.cache_dir, result))
                 return
-        result = await self.loop.run_in_executor(None, set_app_path, what, path[:1000])
+        # (picked: only for the path the system's window gave just now, never one of the message's)
+        result = await self.loop.run_in_executor(None, set_app_path, what, path[:1000], self.s.user_dir,
+                                                 self.s.approvals(), pick)
         log.info("app path %s: %s", what, result.get("text"))
         self.send(await self.loop.run_in_executor(None, app_paths_message, self.s.cache_dir, result))
 
@@ -14873,16 +14903,19 @@ async def main_async(args, restart=None):
     try:
         # (only a server the launcher started: a test's or a tool's own server never starts the player's add-ons; the
         # 2026-11-08 drive test started the real Live GPS add-on from the player's folder)
-        if os.environ.get("BNGEARTH_PARENT"):
-            await asyncio.get_running_loop().run_in_executor(None, server.addons().autostart)
+        own_addons = await asyncio.get_running_loop().run_in_executor(None, server.addons) \
+            if os.environ.get("BNGEARTH_PARENT") else None
     except Exception as e:      # (an add-on that does not start never stops the server)
         log.warning("add-ons: autostart: %s: %s", type(e).__name__, e)
+        own_addons = None
     log.info("startup: opening the local connection%s", " (in Rust: BNGE_HOST=on)" if protocol.HOST else "")
     # (asyncio's server, or with BNGE_HOST=on earthfast's host: the socket, the framing and the writes in Rust, the
     # handlers on this loop as before; the Rust port's phase 1)
     srv = await protocol.start_server(lambda r, w: Connection(server, r, w).run(), "127.0.0.1", args.port)
     server.host = srv if isinstance(srv, protocol.HostServer) else None
     port = protocol.listen_port(srv)
+    if own_addons is not None:  # (once the game can connect: a question to the player may stay open for a while)
+        autostart_addons(own_addons)
     await asyncio.to_thread(
         print, f"earthd listening on 127.0.0.1:{port} session {server.sid} -> {server.out_dir} "
                f"(far tiles: {fmt}, near visual: {server.near_visual}, cells: {server.layout.cells} "
@@ -15129,6 +15162,19 @@ def app_paths_message(cache_dir, result):
     return m
 
 
+def autostart_addons(service):
+    """The programs set to start with BeamNG.Earth (addons.Addons.autostart) started in a thread of their own, which is
+    returned: the server never waits for it."""
+    def run():
+        try:
+            service.autostart()
+        except Exception as e:      # (an add-on that does not start never stops the server)
+            log.warning("add-ons: autostart: %s: %s", type(e).__name__, e)
+    t = threading.Thread(target=run, daemon=True, name="addons-autostart")
+    t.start()
+    return t
+
+
 def pick_app_path(what):
     """The system's window for the cache folder or the BeamMP launcher: apppaths.pick's (state, path)."""
     ap, bm = _app_modules()
@@ -15140,19 +15186,45 @@ def pick_app_path(what):
                    start=os.path.dirname(cur) if cur else None, name=bm.EXE)
 
 
-def set_app_path(what, path):
-    """Keep a typed or chosen path for the next start: {what, ok, text}."""
+def set_app_path(what, path, user_dir, approvals, picked=False):
+    """Keep a typed or chosen path for the next start: {what, ok, text}. Never one in the game's user folder (user_dir);
+    a typed one (not picked: chosen in the system's window) only after the player's Yes outside the game (approvals),
+    before anything is made or saved."""
     ap, bm = _app_modules()
-    if what == "cache":
-        d, err = ap.set_cache_dir(path)
+
+    def answer(ok, text):
+        return {"what": what, "ok": ok, "text": text}
+    cache = what == "cache"
+    default = cache and path.strip().strip('"').lower() in ("", "default")      # (set_cache_dir's)
+    full = typed = ap.clean(path)
+    if not default:
+        bad = ap.drive_relative_problem(path) if cache else None
+        if bad:
+            return answer(False, bad)
+        if not (picked or ap.on_a_drive(typed)):    # (before anything is looked up there)
+            return answer(False, "a network path cannot be typed here: choose it in your system's window")
+        if not picked and len(typed) > ap.SHOWN_MAX:
+            return answer(False, "this path is too long to type here: choose it in your system's window")
+        if not cache:
+            full = bm.launcher_at(typed)
+        if not full:
+            return answer(False, f"no {bm.EXE} in {typed}")
+        # (a path the window cannot show as it is, or that would be read as another one when it is saved)
+        if not full.isprintable() or ap.clean(full) != full:
+            return answer(False, "this path has characters that cannot be used here")
+        if ap.in_user_folder(full, user_dir):
+            return answer(False, f"{full} is in the game's user folder: choose a place outside it")
+        if not picked:
+            got = approvals.ask(f"{what}:{full}", (ap.ASK_CACHE if cache else ap.ASK_BEAMMP).format(path=full), keep=False)
+            if got != "yes":
+                return answer(False, ap.answer_text(got, "--cache-dir PATH" if cache else "--beammp-launcher PATH"))
+    if cache:
+        d, err = ap.set_cache_dir("default" if default else full)
         if err:
-            return {"what": what, "ok": False, "text": err}
-        return {"what": what, "ok": True,
-                "text": f"{d or ap.default_cache_dir()}: used from the next start of BeamNG.Earth"}
-    exe = bm.remember(ap.data_dir(), path)
-    if not exe:
-        return {"what": what, "ok": False, "text": f"no {bm.EXE} in {ap.clean(path)}"}
-    return {"what": what, "ok": True, "text": f"{exe}: used from the next start of BeamNG.Earth"}
+            return answer(False, err)
+        return answer(True, f"{d or ap.default_cache_dir()}: used from the next start of BeamNG.Earth")
+    bm.keep_launcher(ap.data_dir(), full)
+    return answer(True, f"{full}: used from the next start of BeamNG.Earth")
 
 
 
