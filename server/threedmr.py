@@ -296,34 +296,71 @@ def _file_digest(path, stamp):
     return digest.hexdigest()
 
 
-def _revision(path):
+def _stamp(path):
     try:
         st = os.stat(path)
-        return _file_digest(path, (st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino))
+        return st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino
     except OSError:
         return None
 
 
-def model_revision(cache_dir, model_id):
+def _revision(path):
+    stamp = _stamp(path)
+    try:
+        return _file_digest(path, stamp) if stamp is not None else None
+    except OSError:
+        return None
+
+
+@functools.lru_cache(maxsize=4096)
+def _signature_json(path, stamp):
+    """Read a catalogue or model record once per on-disk revision."""
+    if stamp is not None:
+        try:
+            with open(path) as f:
+                return json.load(f)
+        except (OSError, ValueError):
+            pass
+    return None
+
+
+@functools.lru_cache(maxsize=4096)
+def _signature_polygon(cache_dir, model_id, lat, lon, stamp):
+    """Offline polygon position; a newly created or changed yaw file invalidates it."""
+    if stamp is not None:
+        return osm_polygon_position(lat, lon, model_id, cache_dir, offline=True)
+    return None
+
+
+def _signature_positions(cache_dir, model_id):
     root = os.path.join(cache_dir, "threedmr_cache")
+    path = os.path.join(root, f"info_{model_id}.json")
+    info = _signature_json(path, _stamp(path))
     override, fix = position_override(model_id), position_fix(model_id)
     coords = {tuple(pos[:2]) for pos in (override, fix) if pos is not None}
-    info = cached_info(model_id, cache_dir)
-    if info is not None:
+    known = False
+    if isinstance(info, dict):
         try:
             api = float(info["lat"]), float(info["lon"])
-        except (KeyError, TypeError, ValueError):
-            pass
-        else:
             if all(math.isfinite(v) for v in api):
                 coords.add(api)
-                try:
-                    osm_pos = osm_polygon_position(*api, model_id, cache_dir, offline=True)
-                except (ValueError, TypeError, IndexError):
-                    osm_pos = None
-                for pos in (desc_position(info), osm_pos):
-                    if pos is not None:
-                        coords.add(pos)
+                desc = desc_position(info)
+                if desc is not None and all(math.isfinite(v) for v in desc):
+                    coords.add(desc)
+                if not os.environ.get(NO_REPOSITION_ENV):
+                    yaw = _ring_cache_path(cache_dir, *api)[1]
+                    osm = _signature_polygon(cache_dir, model_id, *api, _stamp(yaw))
+                    if osm is not None:
+                        coords.add(osm)
+                known = True
+        except (KeyError, ValueError, TypeError, IndexError):
+            pass
+    return known, override, fix, coords
+
+
+def model_revision(cache_dir, model_id, positions=None):
+    root = os.path.join(cache_dir, "threedmr_cache")
+    _, override, fix, coords = (_signature_positions(cache_dir, model_id) if positions is None else positions)
     osm = tuple((pos, _revision(_ring_cache_path(cache_dir, *pos)[1])) for pos in sorted(coords))
     return (_revision(os.path.join(root, f"{model_id}.glb")),
             _revision(os.path.join(root, f"info_{model_id}.json")),
@@ -340,30 +377,19 @@ def cache_signature(cache_dir, lat, lon, reach_m=4000.0):
         return ()
     i, j, path = _region_file(cache_dir, lat, lon)
     try:
-        with open(path) as f:
-            ids = sorted({int(mid) for mid in json.load(f)})
-    except (OSError, ValueError, TypeError):
+        ids = sorted({int(mid) for mid in _signature_json(path, _stamp(path)) or []})
+    except (TypeError, ValueError):
         ids = []
     nearby = []
     for mid in ids:
-        info = cached_info(mid, cache_dir)
-        # A newly discovered model may belong here until its position is known.
-        # Once known, changes to a distant model's texture or mesh cannot change this tile.
-        if info is not None:
-            try:
-                mlat, mlon, _, _ = model_position(mid, cache_dir, offline=True)
-                positions = [(mlat, mlon), (float(info["lat"]), float(info["lon"]))]
-                desc = desc_position(info)
-                if desc is not None:
-                    positions.append(desc)
-                if all(_latlon_dist_m(float(lat), float(lon), *pos) > reach_m for pos in positions):
-                    continue
-            except (OSError, ValueError, KeyError, TypeError):
-                pass
-        nearby.append(mid)
+        positions = _signature_positions(cache_dir, mid)
+        known, _, _, coords = positions
+        # Unknown positions remain candidates until their metadata arrives.
+        if known and all(_latlon_dist_m(float(lat), float(lon), *pos) > reach_m for pos in coords):
+            continue
+        nearby.append((mid, model_revision(cache_dir, mid, positions), _revision(_bridge_path(cache_dir, mid))))
     return (i, j, bool(os.environ.get(NO_YAW_ENV)),
-            bool(os.environ.get(NO_REPOSITION_ENV)),
-            tuple((mid, model_revision(cache_dir, mid), _revision(_bridge_path(cache_dir, mid))) for mid in nearby))
+            bool(os.environ.get(NO_REPOSITION_ENV)), tuple(nearby))
 
 
 def region_ids(lat, lon, cache_dir, iface=None, timeout=30.0):

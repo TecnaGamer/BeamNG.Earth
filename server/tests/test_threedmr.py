@@ -2079,6 +2079,26 @@ class FeatureVersionTest(unittest.TestCase):
             catalog.write_text("[22, 53]", encoding="utf-8")
             self.assertNotEqual(changed, threedmr.cache_signature(tmp, .1, .1))
 
+    def test_warm_signature_reuses_parsed_records_but_tracks_moved_models(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp, "threedmr_cache")
+            root.mkdir()
+            (root / "region_0_0.json").write_text("[90001]", encoding="utf-8")
+            info = root / "info_90001.json"
+            info.write_text('{"lat":0.4,"lon":0.4}', encoding="utf-8")
+            far = threedmr.cache_signature(tmp, .1, .1)
+            self.assertEqual(far[-1], ())
+            cached = threedmr._signature_json.cache_info().hits
+            self.assertEqual(threedmr.cache_signature(tmp, .1, .1), far)
+            self.assertGreaterEqual(threedmr._signature_json.cache_info().hits, cached + 2)
+            # A model moving from outside the tile's reach must invalidate even a warm signature.
+            info.write_text('{"lat":0.1,"lon":0.1}', encoding="utf-8")
+            near = threedmr.cache_signature(tmp, .1, .1)
+            self.assertNotEqual(near, far)
+            self.assertEqual(near[-1][0][0], 90001)
+            info.unlink()
+            self.assertNotEqual(threedmr.cache_signature(tmp, .1, .1), near)
+
     def test_cached_osm_fields_and_footprint_content_change_the_road_key(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp, "threedmr_cache")
