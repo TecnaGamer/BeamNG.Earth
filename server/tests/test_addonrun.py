@@ -521,6 +521,158 @@ class PermissionTest(unittest.TestCase):
         self.assertEqual(len(texts), 2, "no window for a program that is gone")
         self.assertFalse(a.approvals.allowed(key))
 
+    def test_remove_while_github_is_read(self):
+        self.release(self.REPO, "v1", b"print(1)")
+        self.release(self.REPO, "v2", b"print(2)")
+        key = apppaths.addon_key(self.REPO)
+        for added in (True, False):
+            for before in ("nothing", "a copy", "a copy and a Yes"):
+                with self.subTest(added=added, before=before):
+                    self.local(*[self.entry(added=True)] if added else [])
+                    a = self.make(*[] if added else [self.entry()])
+                    if before != "nothing":
+                        self.old_install(a, b"print(1)")
+                    if before == "a copy and a Yes":
+                        a.approvals.allow(key)
+                    get = a.github.get
+
+                    def removed(url, accept=None, fresh=False):
+                        a.run_op("tool", "uninstall")
+                        return get(url, accept, fresh)
+                    with mock.patch.object(a.github, "get", side_effect=removed), \
+                            mock.patch.object(a, "_download") as download:
+                        self.refused("Remove was pressed", a.stage, "tool", consent=True)
+                    download.assert_not_called()
+                    self.assertEqual(self.window.texts, [])
+                    self.assertFalse(a.approvals.allowed(key))
+                    self.assertFalse(os.path.exists(a.runner.dir("tool")))
+                    a.stage("tool", consent=True)
+                    self.assertEqual(len(self.window.texts), int(added), "Install pressed again: asked as usual")
+                    a.run_op("tool", "uninstall")
+
+    def test_remove_during_the_download(self):
+        self.release(self.REPO, "v1", b"print(1)")
+        self.release(self.REPO, "v2", b"print(2)")
+        key = apppaths.addon_key(self.REPO)
+
+        def before(a, fetch, *args):
+            a.run_op("tool", "uninstall")
+            fetch(*args)
+
+        def written(a, fetch, rel, dest, progress):         # (gone before its checksum is read)
+            get = a._download
+
+            def download(*args):
+                get(*args)
+                a.run_op("tool", "uninstall")
+            with mock.patch.object(a, "_download", side_effect=download):
+                fetch(rel, dest, progress)
+
+        def held(a, fetch, rel, dest, progress):            # (Windows: a file still open is not deleted)
+            a.run_op("tool", "uninstall")
+            os.makedirs(os.path.dirname(dest))
+            fetch(rel, dest, progress)
+
+        def checked(a, fetch, *args):
+            fetch(*args)
+            a.run_op("tool", "uninstall")
+        for added in (True, False):
+            for when in (before, written, held, checked):
+                for update in (False, True):
+                    with self.subTest(when.__name__, added=added, update=update):
+                        self.local(*[self.entry(added=True)] if added else [])
+                        a = self.make(*[] if added else [self.entry()])
+                        if update:
+                            self.old_install(a, b"print(1)")
+                            a.approvals.allow(key)
+                            a.run_op("tool", "start")
+                        fetch = a._fetch
+                        with mock.patch.object(a, "_fetch", side_effect=lambda *b: when(a, fetch, *b)):
+                            self.refused(f"^{addons.REMOVED}$", a.stage, "tool", consent=True)
+                        self.assertFalse(a.runner.running("tool"))
+                        self.assertFalse(os.path.exists(a.runner.dir("tool")), "nothing left")
+                        self.assertFalse(a.approvals.allowed(key))
+                        self.assertFalse(a.cards()[0]["busy"])
+                        a.stage("tool", consent=True)
+                        self.assertTrue(a.runner.installed("tool"), "Install pressed again")
+                        a.run_op("tool", "uninstall")
+
+    def test_remove_before_an_update_starts_it_again(self):
+        self.release(self.REPO, "v1", b"print(1)")
+        a = self.make(self.entry())
+        a.stage("tool", consent=True)
+        a.run_op("tool", "start")
+        self.release(self.REPO, "v2", b"print(2)")
+        args = a.run_args
+
+        def removed(e):
+            a.run_op("tool", "uninstall")
+            return args(e)
+        with mock.patch.object(a, "run_args", side_effect=removed):
+            self.refused(f"^{addons.REMOVED}$", a.stage, "tool", consent=True)
+        self.assertFalse(os.path.exists(a.runner.dir("tool")))
+
+    def test_a_failed_download_without_a_remove_says_why(self):
+        self.release(self.REPO, "v1", b"print(1)")
+        a = self.make(self.entry())
+        a.stage("tool", consent=True)
+        self.release(self.REPO, "v2", b"print(2)")
+        with mock.patch.object(a, "_download", side_effect=addons.AddonError("the download failed (timed out)")):
+            self.refused("timed out", a.stage, "tool", consent=True)
+        self.assertEqual(a.runner.installed("tool")["tag"], "v1", "the copy before it stays")
+
+    def test_another_offer_asks_nothing_and_downloads_nothing(self):
+        self.release(self.REPO, "v1", b"print(1)")
+        self.local(self.entry(added=True))
+        key = apppaths.addon_key(self.REPO)
+        for yes in (False, True):
+            with self.subTest(yes=yes):
+                a = self.make()
+                if yes:
+                    a.stage("tool", consent=True, offer=a.cards()[0]["offer"])
+                    a.run_op("tool", "start")
+                    self.window.texts.clear()
+                seen = a.cards()[0]["offer"]
+                self.release(self.REPO, "v2", b"print(2)")
+                state = a.runner.state("tool")
+                with mock.patch.object(a, "_download") as download:
+                    for offer in (seen, "", "0" * 64, 5, False):
+                        self.refused(addons.OFFER_CHANGED, a.stage, "tool", consent=True, offer=offer)
+                download.assert_not_called()
+                self.assertEqual(self.window.texts, [])
+                self.assertIs(a.approvals.allowed(key), yes, "the permission stays as it was")
+                self.assertEqual((a.runner.state("tool"), a.runner.running("tool")), (state, yes))
+                self.assertEqual(os.path.exists(a.runner.dir("tool")), yes)
+                now = a.cards()[0]["offer"]             # (the page's new card: installed, asked only without a Yes)
+                a.stage("tool", consent=True, offer=now)
+                self.assertEqual(a.runner.installed("tool")["sha256"], now)
+                self.assertEqual(len(self.window.texts), 0 if yes else 1)
+                a.run_op("tool", "uninstall")
+                self.rels[self.REPO].pop(0)
+
+    def test_the_offer_alone_is_no_permission(self):
+        self.release(self.REPO, "v1")
+        self.local(self.entry(added=True))
+        a = self.make(window=FakeWindow("no"))
+        with mock.patch.object(a, "_download") as download:
+            self.refused("Not allowed", a.stage, "tool", consent=True, offer=a.cards()[0]["offer"])
+        download.assert_not_called()
+        self.assertEqual(len(self.window.texts), 1)
+
+    def test_a_release_published_while_the_question_is_open(self):
+        self.release(self.REPO, "v1", b"print(1)")
+        self.local(self.entry(added=True))
+
+        def window(title, text, yes, no):
+            self.release(self.REPO, "v2", b"print(2)")
+            return "yes"
+        a = self.make(window=window)
+        offer = a.cards()[0]["offer"]
+        a.stage("tool", consent=True, offer=offer)
+        self.assertEqual(a._file_sha("tool"), offer, "the file the card showed")
+        c = a.cards()[0]
+        self.assertTrue(c["update"] and c["offer"] != offer, "the new one is the next Update")
+
     def test_remove_during_a_start_stops_it(self):
         ts = []
 

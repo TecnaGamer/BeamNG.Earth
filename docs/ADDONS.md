@@ -736,7 +736,8 @@ A Yes covers that repository's later installs, updates and starts, and is kept i
 (`apppaths.Approvals`).
 **Remove** stops the program, forgets the Yes, then deletes the files; when the Yes cannot be taken back (a full disk),
 the files stay and the page says to press Remove again. A **Remove** pressed while the question is open wins over its
-answer: no Yes is kept and nothing starts. After a No the same question comes again only once
+answer: no Yes is kept and nothing starts. Pressed during an **Install** or **Update** (GitHub being read, the
+download), it ends that too: no question opens after it and no file is put in place. After a No the same question comes again only once
 BeamNG.Earth itself was closed and started again, and that program's **Starts with BeamNG.Earth** is turned off if the
 No was given at the app's start; a question left unanswered can be asked once more. The notice's agreement in the game
 (`consent`) is separate and does not count as this permission.

@@ -61,6 +61,7 @@ A game mod's code (addonrun.mod_code: its own GE extensions and modules, whether
 hand-over to the mod, which unloads it before an update / turning off / removing and reloads the UI after, so a change
 applies without restarting the game (the game's own files a mod replaces still need a restart: said on the page).
 """
+import contextlib
 import hashlib
 import json
 import logging
@@ -150,6 +151,7 @@ NOT_CHECKED = ("BeamNG.Earth has not been able to check the installed copy yet: 
                "can be reached")
 NOT_THERE = ("BeamNG.Earth cannot check the installed copy, so it does not start: GitHub has no public repository "
              "{repo} now (it was deleted or made private)")
+REMOVED = "Remove was pressed in the meantime: nothing was installed."
 NO_PERMISSION = "it needs your permission first: press Start"
 
 
@@ -956,10 +958,13 @@ class Addons:
             raise NotAllowed(ap.answer_text(got, f"--allow-addon {e['repo']}"), got)
         log.info("add-ons: %s (github.com/%s) allowed to run", e["id"], e["repo"])
 
+    def _forgets(self, e):
+        """_ask's since, taken as an action begins: a Remove from then on ends its question."""
+        return self.approvals.forgets(_apppaths().addon_key(e["repo"])) if self.approvals is not None else None
+
     def _start(self, e, progress=None):
         """Start entry e's installed file, the player asked first when it needs that. Raises AddonError / RuntimeError."""
-        # (before the look at its files: a Remove from here on ends the question)
-        since = self.approvals.forgets(_apppaths().addon_key(e["repo"])) if self.approvals is not None else None
+        since = self._forgets(e)            # (before the look at its files)
         why = self._find_source(e)
         if why:
             raise AddonError(why)
@@ -970,7 +975,8 @@ class Addons:
 
     def install_companion(self, aid, consent=False, progress=None, offer=None):
         """Install / update a companion: its release's Python file into <data>/addons/<id>/ (a running copy is
-        stopped first and started again after). Returns None (no hand-over to the mod). Raises AddonError."""
+        stopped first and started again after). A Remove pressed meanwhile ends it, with nothing put in place.
+        Returns None (no hand-over to the mod). Raises AddonError."""
         e = self.entry(aid)
         if e["run"] is None:
             raise AddonError("this program is not installed from here yet: see its page")
@@ -981,6 +987,7 @@ class Addons:
                 raise AddonError("already downloading")
             self._busy.add(aid)
         try:
+            since, removes = self._forgets(e), self.runner.removes(aid)     # (before GitHub is read)
             rels, _, _ = self._releases(e, fresh=True)
             best = offered(e, rels)
             if best is None:
@@ -997,24 +1004,39 @@ class Addons:
             if inst and inst.get("sha256") == a["sha256"] and self._own_source(e, inst):
                 raise AddonError("already up to date")
             if e["added"]:
-                self._ask(e, a["name"], progress)
+                self._ask(e, a["name"], progress, since)
             d = self.runner.dir(aid)
-            os.makedirs(d, exist_ok=True)
             part = os.path.join(d, a["name"] + PART)
-            self._fetch(a, part, progress)
-            was = self.runner.running(aid)
-            self.runner.stop(aid)
-            if inst and inst["file"] != a["name"]:
-                _remove(os.path.join(d, inst["file"]))
-            os.replace(part, os.path.join(d, a["name"]))
-            self.runner.save_state(aid, file=a["name"], tag=best["tag"], sha256=a["sha256"],
-                                   local=bool(best.get("local")), source=self._record(e, a["sha256"]))
+            try:
+                if self.runner.removes(aid) != removes:
+                    raise AddonError(REMOVED)
+                os.makedirs(d, exist_ok=True)
+                self._fetch(a, part, progress)
+                with self.runner.starting:          # (a Remove comes before all of this, or after it)
+                    if self.runner.removes(aid) != removes:
+                        raise AddonError(REMOVED)
+                    was = self.runner.running(aid)
+                    self.runner.stop(aid)
+                    if inst and inst["file"] != a["name"]:
+                        _remove(os.path.join(d, inst["file"]))
+                    os.replace(part, os.path.join(d, a["name"]))
+                    self.runner.save_state(aid, file=a["name"], tag=best["tag"], sha256=a["sha256"],
+                                           local=bool(best.get("local")), source=self._record(e, a["sha256"]))
+            except (AddonError, OSError) as err:
+                if self.runner.removes(aid) == removes:
+                    raise
+                _remove(part)                       # (its folder went with the Remove: what was made since goes too)
+                with contextlib.suppress(OSError):
+                    os.rmdir(d)
+                raise AddonError(REMOVED) from err
             log.info("add-ons: %s %s %s (%s, %d bytes, sha256 %s) in %s", "update" if inst else "install", aid,
                      best["tag"], a["name"], a["size"], a["sha256"][:12], d)
             if was:
                 try:
                     self.runner.start(aid, *self.run_args(e))
                 except RuntimeError as err:
+                    if self.runner.removes(aid) != removes:
+                        raise AddonError(REMOVED) from err
                     raise AddonError(f"installed, but it did not start: {err}") from err
             return None
         finally:
