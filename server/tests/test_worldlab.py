@@ -407,6 +407,21 @@ class RenderTest(Base):
         eye, target, half = scene.camera_at(self.sc, spec)
         return raster.draw_scene(self.sc, raster.View(eye, target, size=size, ortho=half), **kw)
 
+    def test_wrapped_rock_uv_and_tint(self):
+        eye, target, half = scene.camera_at(self.sc, 'top:100')
+        view = raster.View(eye, target, size=(24, 24), ortho=half)
+        pos = np.array([[-50., -50., Z], [50., -50., Z], [0., 50., Z]])
+        tris = np.array([[0, 1, 2]])
+        tex = np.array([[[100, 200, 0], [0, 0, 255]]], dtype='u1')
+        item = raster.Item('face', 'cliff', pos, tris, uv=np.full((3, 2), .25), image=tex,
+                           vertex_colours=np.tile([255, 64, 255], (3, 1)), wrap=True)
+        view.draw(item, pos, tris)
+        original = raster.picture(view, self.sc)[0]
+        r, g, b = map(int, original[12, 12])
+        self.assertTrue(r > g > b and b == 0)
+        item.uv += [-10., 42.]
+        np.testing.assert_allclose(raster.picture(view, self.sc)[0], original, atol=1)
+
     def test_pick_names_what_is_there(self):
         v = self.view("top:100")            # (1 px = 1 m; north up)
         got = raster.pick(v, self.sc, 130, 60)

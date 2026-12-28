@@ -38,7 +38,7 @@ function M.isCliff(what) return what == 'cliff' or (type(what) == 'string' and w
 function M.isCliffStrip(what) return type(what) == 'string' and what:match('^cliffStrip%d+$') ~= nil end
 -- PR #1412's cliffs (server BNE_CLIFFS): their parts join the tile loops only after hello says cliffs are on
 -- (M.configureCliffs); off, every list and loop is the one without them (no entries, no per-part matching).
-M._cliffsOn = false
+M._cliffsOn, M._projected = false, false
 M.DECK_PIECES, M.DECK_PIECE_SET = {}, {}
 for i = 1, 48 do
   local what = 'deckCol'..i
@@ -51,6 +51,7 @@ end
 local function withStreamParts(list)
   withDeckPieces(list)
   if not M._cliffsOn then return list end
+  if M._projected then list[#list+1] = 'cliff'; return list end
   for _, what in ipairs(M.CLIFF_WHATS) do list[#list+1] = what end
   for _, what in ipairs(M.CLIFF_STRIPS) do list[#list+1] = what end
   for _, what in ipairs(M.CLIFF_COLLIDERS) do list[#list+1] = what end
@@ -909,6 +910,7 @@ end
 -- (into the Buildings group)
 local function registerWalk(o, walk, collide, bld, deckPiece)
   o:setField('shapeName', 0, walk.shape)
+  if walk.noShadow then o:setField('castShadows', 0, '0') end
   -- 'Visible Mesh Final' (the engine's own suggestion: 'Performance: Mesh is using visible collision ... switch the
   -- mesh to Visible Mesh Final'); the same collision (in-game rays, 2026-10-17)
   o:setField('collisionType', 0, type(collide) == 'string' and collide or (collide and 'Visible Mesh Final' or 'None'))
@@ -2885,18 +2887,19 @@ for k, list in pairs({ whats = WHATS, content = M.CONTENT_WHATS, skin = M.SKIN_W
   for i, w in ipairs(list) do copy[i] = w end
   M._cliffBase[k] = copy
 end
-function M.configureCliffs(flags)
-  local on = type(flags) == 'table' and (flags.natural == true or flags.roadCuts == true) or false
-  if on == M._cliffsOn then return end
-  M._cliffsOn = on
+function M.configureCliffs(flags, rockReady)
+  local projected = type(flags) == 'table' and flags.projected == true and rockReady == true
+  local on = projected or type(flags) == 'table' and (flags.natural == true or flags.roadCuts == true) or false
+  if on == M._cliffsOn and projected == M._projected then return end
+  M._cliffsOn, M._projected = on, projected
   local function rebuild(list, base, extra)
     for i = #list, 1, -1 do list[i] = nil end
     for _, w in ipairs(base) do list[#list + 1] = w end
     if on then for _, e in ipairs(extra) do for _, w in ipairs(e) do list[#list + 1] = w end end end
   end
-  rebuild(WHATS, M._cliffBase.whats, { M.CLIFF_WHATS, M.CLIFF_STRIPS, M.CLIFF_COLLIDERS })
-  rebuild(M.CONTENT_WHATS, M._cliffBase.content, { M.CLIFF_WHATS, M.CLIFF_COLLIDERS })
-  rebuild(M.SKIN_WHATS, M._cliffBase.skin, { M.CLIFF_STRIPS })
+  rebuild(WHATS, M._cliffBase.whats, projected and {{'cliff'}} or { M.CLIFF_WHATS, M.CLIFF_STRIPS, M.CLIFF_COLLIDERS })
+  rebuild(M.CONTENT_WHATS, M._cliffBase.content, projected and {{'cliff'}} or { M.CLIFF_WHATS, M.CLIFF_COLLIDERS })
+  rebuild(M.SKIN_WHATS, M._cliffBase.skin, projected and {} or { M.CLIFF_STRIPS })
 end
 
 function M.transform(xf, geodesy)
@@ -3252,6 +3255,8 @@ function M.update(gov, currentAnchor, player, view, a, dtSim, dtReal)
     if t and walk then
       local t0 = now()
       loadMaterials()
+      -- The ground behind a projected wall already casts its shadow.
+      if M._projected and q.what == 'cliff' then walk.noShadow = true end
       local isRoad = q.what == 'road' or q.what == 'wire' or q.renderOnly   -- render-only meshes
       -- the buildings' and sidewalks' lean meshes are a collision detail (server cdae collision_only): never drawn
       local collide = (M.DECK_PIECE_SET[q.what] or q.what == 'bldcol' or q.what == 'walkcol' or M.isRailCol(q.what) or q.what == 'buscol' or (M._cliffsOn and M.isCliffCollider(q.what))) and 'Collision Mesh' or not isRoad

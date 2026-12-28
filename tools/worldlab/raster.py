@@ -207,10 +207,10 @@ class Item:
     """Something drawn: its id and kind, and what shading and picking need (positions, triangles, colours)."""
 
     def __init__(self, oid, kind, pos, tris, t=0.0, colours=None, level=None, uv=None, image=None, names=None, obj=None,
-                 sub=None, vertex_colours=None, normals=None):
+                 sub=None, vertex_colours=None, normals=None, wrap=False):
         self.id, self.kind, self.pos, self.tris, self.t = oid, kind, pos, tris, t
         self.colours, self.level, self.uv, self.image, self.names = colours, level, uv, image, names
-        self.vertex_colours, self.normals = vertex_colours, normals
+        self.vertex_colours, self.normals, self.wrap = vertex_colours, normals, wrap
         self.obj, self.sub = obj, sub           # sub: per triangle, which row of a Rows
 
 
@@ -477,7 +477,19 @@ def picture(view, scene, mode="look", wire=False):
             if it.image is not None and it.uv is not None:
                 uv = _at(view, it, m, it.uv)
                 h, w = it.image.shape[:2]
-                c = it.image[np.clip((uv[:, 1] * h).astype(int), 0, h - 1), np.clip((uv[:, 0] * w).astype(int), 0, w - 1), :3]
+                if it.wrap:
+                    # Repeated rock charts. Filter across wrap boundaries and
+                    # approximate the material's sRGB vertex tint.
+                    px = (uv % 1.0) * [w, h] - .5
+                    x, y = np.floor(px).astype(int).T
+                    u, v = (px - np.floor(px)).T[:, :, None]
+                    xx, yy = (x + 1) % w, (y + 1) % h
+                    tex = it.image
+                    sampled = ((1 - v) * ((1 - u) * tex[y, x, :3] + u * tex[y, xx, :3])
+                               + v * ((1 - u) * tex[yy, x, :3] + u * tex[yy, xx, :3]))
+                    c = sampled if it.vertex_colours is None else sampled * (c / 255.)
+                else:
+                    c = it.image[np.clip((uv[:, 1] * h).astype(int), 0, h - 1), np.clip((uv[:, 0] * w).astype(int), 0, w - 1), :3]
                 light = 0.8 + 0.2 * light
         img[m] = np.broadcast_to(c, (len(tri), 3)) * light[:, None]
     if wire:

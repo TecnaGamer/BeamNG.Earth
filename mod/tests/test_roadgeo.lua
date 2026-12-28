@@ -485,6 +485,28 @@ do
   local drops=called('trees','dropKey')
   T.check(#drops==1 and drops[1][3]=='g:t'..key, 'geotile drop removes its rock population')
   roads.configureCliffs(nil)
+  local content, skin = #roads.CONTENT_WHATS, #roads.SKIN_WHATS
+  roads.configureCliffs({projected=true}, false)
+  T.check(#roads.CONTENT_WHATS == content, 'no streaming without installed rock')
+  roads.configureCliffs({projected=true}, true)
+  T.check(#roads.CONTENT_WHATS == content + 1 and roads.CONTENT_WHATS[content+1] == 'cliff'
+    and #roads.SKIN_WHATS == skin, 'only one projected content part, no strip or collider')
+  roads.reset()
+  roads.setGeo(true)
+  car.x, car.y = A:geodeticToWorld(clat, clon, 0)
+  local wall = {frame={clat,clon}, chunks={}, h='projected',
+    cliff={shape='/s/projected.cdae',pos={-118,-118,0},pivot=40,relief=60}}
+  T.check(roads.onTile({anchorId=1,key=key,data=wall,frame=wall.frame,h=wall.h},1,A), 'projected geotile accepted')
+  run(1,A)
+  local projected = objsWith('projected.cdae')
+  T.check(#projected==1 and projected[1].fields.collisionType=='None'
+    and projected[1].fields.castShadows=='0', 'one visible rock face without duplicate shadows or collision')
+  roads.onDrop({anchorId=1,key=key})
+  run(1,A)
+  T.check(#objsWith('projected.cdae')==0, 'projected face released with its tile')
+  roads.configureCliffs({natural=true})
+  T.check(#roads.SKIN_WHATS > skin, 'switch from projected to experimental rock')
+  roads.configureCliffs(nil)
 end
 
 -- Split railway meshes in geotiles (geoRenderOnly / onExact): any combination of railcol..railcol3 keeps rail..rail3

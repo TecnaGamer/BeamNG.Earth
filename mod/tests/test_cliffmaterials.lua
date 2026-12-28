@@ -33,4 +33,11 @@ T.check(selected.bne_cliff_strata and not selected.bne_cliff_roadcut and selecte
   'natural opt-in excludes limestone road cuts')
 T.check(selected.bne_cliff_roadcut_arid.Stages[1].detailMap==root..'detail.data.dds', 'prepared private detail retained')
 T.check(warnings==1 and loads==2, 'missing detail reports once for its configuration')
+T.check(materials.configure({projected=true}) and selected.bne_sheer_rock and not selected.bne_cliff_strata,
+  'projection prepares only its single material')
+local wall = selected.bne_sheer_rock.Stages[1]
+T.check(wall.vertColor and wall.normalMap:match('natural_near.normal.dds$') and wall.baseColorMap:match('natural_base.color.dds$'),
+  'uses installed DDS pair and baked rock tint')
+ground = false
+T.check(not materials.configure({projected=true}) and loads==3, 'missing DDS keeps the terrain fallback')
 T.done('test_cliffmaterials')

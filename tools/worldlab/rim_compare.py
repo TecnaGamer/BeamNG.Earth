@@ -92,6 +92,31 @@ def contrast(img, mask):
     return f'{np.median(rows):.2f} across {len(rows)} rows' if rows else 'no narrow crossings'
 
 
+def projected(sc, view, mod):
+    """Replay the actual streamed shapes with the installed rock material's base DDS.
+    Worldlab does not simulate game normal maps or texture anisotropy."""
+    root = mod / 'levels/beamng_earth/art/shapes/beamngEarth/cliff'
+    with Image.open(root / 'natural_base.color.dds') as im:
+        rock = np.asarray(im.convert('RGB'))
+    count = triangles = 0
+    for obj in sc.objs:
+        if obj.kind != 'cliff':
+            continue
+        shape = sc.cap.shape(obj.blob)
+        if isinstance(shape, str) or shape.materials != ['bne_sheer_rock']:
+            continue
+        pos = obj.world(sc)
+        tint = shape.colors[:, :3] if shape.colors is not None else None
+        item = raster.Item(obj.id, obj.kind, pos, shape.tris, uv=shape.uv, image=rock, wrap=True,
+                           vertex_colours=tint)
+        view.draw(item, pos, shape.tris)
+        count += 1
+        triangles += len(shape.tris)
+    print('rock shapes', count, 'triangles', triangles)
+    if not count:
+        raise SystemExit('capture contains no projected rock faces')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('capture')
@@ -99,6 +124,7 @@ def main():
     parser.add_argument('--eye', type=float, nargs=3, required=True)
     parser.add_argument('--target', type=float, nargs=3, required=True)
     parser.add_argument('--fov', type=float, default=45)
+    parser.add_argument('--rock-mod', type=Path, help='installed mod folder for a High+ projected cliff replay')
     args = parser.parse_args()
     sc = scene.Scene(scene.Capture(args.capture))
     if sc.block is None or not sc.block.base:
@@ -108,7 +134,7 @@ def main():
     sides = list(draw_rim(sc, view))
     mask = np.isin(view.owner, [i for i, *_ in sides])
     args.out.mkdir(parents=True, exist_ok=True)
-    for variant in ('palette', 'photo', 'texture'):
+    for variant in (('texture',) if args.rock_mod else ('palette', 'photo', 'texture')):
         for _, item, mesh, atlas, rot, old_col, old_norm in sides:
             palette = variant == 'palette'
             cols = np.frombuffer(old_col, 'u1').reshape(-1, 4) if palette else mesh['colors']
@@ -121,6 +147,11 @@ def main():
         name = f'{variant}.png'
         raster.save(str(args.out / name), img)
         print(name, contrast(img, mask), flush=True)
+    if args.rock_mod:
+        projected(sc, view, args.rock_mod)
+        after, _ = raster.picture(view, sc)
+        raster.save(str(args.out / 'rock.png'), after)
+        print('changed pixels', np.count_nonzero((after != img).any(axis=2)))
 
 
 if __name__ == '__main__':

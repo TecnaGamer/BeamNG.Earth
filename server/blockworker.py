@@ -2480,6 +2480,9 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
             source_elev=lambda la, lo: ground(frame, la, lo, _s.dem.sample(la, lo, zoom)),
             settings=cliff_settings, defer_strips=hasattr(tile, "box"))
         mark("cliffs")
+    if cliff_settings.projected and hasattr(tile, "box"):
+        import sheerrock
+        P.sheer = sheerrock.tile_mesh(tile, _s.dem, zoom, _s.surface, cells, _s.widths, _s.cache_dir)
     rground = railways.point_ground(frame, elev, rkey)
     fra_kits = None                 # (the US: the FRA inventory's gates and lamps, else the road classes')
     if getattr(_s, "fra", None) is not None:
@@ -2794,6 +2797,9 @@ def geo_names(key, aid=None):
     import roads as roadsmod
     if aid is None:
         out = {"json": f"rg_{key}.json", "inputs": f"rg_{key}.skin.pkl"}
+        import cliffsettings
+        if cliffsettings.SETTINGS.projected:
+            out["cliff"] = f"rg_{key}_cliff.cdae"
         for what in roadsmod.shape_files(0, 0, 0):
             if what not in ("road", "walk", "walkcol") and not what.startswith("cliffStrip"):
                 out[what] = f"rg_{key}_{what}.cdae"
@@ -2874,6 +2880,11 @@ def _write_geo_content(out_dir, vfs_dir, tile, P):
         with open(os.path.join(tmpdir, f"roads_0_{tile}_None.json"), encoding="utf-8") as f:
             data = json.loads(f.read())
         files = roadsmod.shape_files(0, tile, None)
+        if getattr(P, "sheer", None) is not None:
+            import cdae
+            files["cliff"] = "cliff.cdae"
+            cdae.write(os.path.join(tmpdir, files["cliff"]), **P.sheer)
+            data["cliff"] = {"pos": [*tile.box[:2], 0.0]}
         parts = {}
         for what, fname in files.items():
             e = data.get(what)
@@ -2972,7 +2983,7 @@ def _geo_content_key(key, zoom, buildings, left_hand, mph, gas_stations, buried,
         de = designs.cache_parts(True, tile.frame, designs.tile_reach(tile.box, GEO_SKIN_MARGIN_M))
     return revisit.key("roadsg", str(key), int(zoom), bool(buildings), bool(left_hand), bool(mph), bool(gas_stations),
                        _md_versions(bool(buildings)) if md is None else md, float(buried), lamp_region, country,
-                       GEO_SKIN_MARGIN_M, *cliff_settings.cache_parts,
+                       GEO_SKIN_MARGIN_M, *cliff_settings.content_parts,
                        pole_profile, threedmr.FEATURE_VERSION, threedmr.local_signature(models_dir),
                        *_radar_key(tile.frame, designs.tile_reach(tile.box, GEO_SKIN_MARGIN_M)),
                        bool(towns_on), roadwear.wear_key(wear, _geo_lat(key)), *_surf_tags(tile.frame, *tile.box[:4]),
