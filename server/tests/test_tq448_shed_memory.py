@@ -147,9 +147,11 @@ class CornerShedTest(_Shedding):
         main = {arg for test, arg in in_ifs if "LOW_FREE_GB" in test}
         self.assertIn("mapdata.clear_memory", main, "(the block found)")
         self.assertIn("roadcorners.clear_memory", main, "the server's own shed list")
+        self.assertIn("gradingmod.clear_plan_sets", main, "... and its planners' merged sets (test_plan_sets)")
         _, workers = calls("blockworker.py")
         self.assertIn("railprofile.clear_memory", workers, "(the list found)")
         self.assertIn("roadcorners.clear_memory", workers, "the workers' shed list")
+        self.assertIn("gradingmod.clear_plan_sets", workers)
 
     def test_no_clear_without_a_shed(self):
         """(4) memory fine: no shed, no clear; the corner calls themselves never clear."""

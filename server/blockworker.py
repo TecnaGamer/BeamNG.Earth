@@ -223,6 +223,7 @@ class _State:
         budget.register_shed(railprofile.clear_memory)
         import roadcorners          # (its entries pin their road cells: ~65 MB of a road process, tq444)
         budget.register_shed(roadcorners.clear_memory)
+        budget.register_shed(gradingmod.clear_plan_sets)    # (up to 255 MB of a 16 GB machine's road process)
 
     def _clear_chunks(self):
         with self.lock:

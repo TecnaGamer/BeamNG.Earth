@@ -8,6 +8,7 @@ from unittest import mock
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import budget  # noqa: E402
 import dem  # noqa: E402
+import grading  # noqa: E402
 import imagery  # noqa: E402
 import mapdata  # noqa: E402
 import roadwidth  # noqa: E402
@@ -20,6 +21,7 @@ class BudgetTest(unittest.TestCase):
         import farfield
         self.saved = (dem.MEM_TILES, imagery.MEM_TILES, mapdata.MEM_MB, seacarve.MEM_CELLS, roadwidth.WALL_CELLS)
         self.fin = (imagery.MEM_FINISHED_MB, imagery.MEM_DECODED)
+        self.sets = grading.PLAN_SETS_MB
         self.far = (copy.deepcopy(farfield.K_TABLE), copy.deepcopy(farfield.TEX_DEFAULT))
         # (the tiers by the RAM these tests mock, whatever tier or limit the runner forces: BNGE_BUDGET, the Max RAM)
         p = mock.patch.dict(os.environ, {"BNGE_BUDGET": "", budget.SETTING_ENV: ""})
@@ -30,6 +32,7 @@ class BudgetTest(unittest.TestCase):
         import farfield
         dem.MEM_TILES, imagery.MEM_TILES, mapdata.MEM_MB, seacarve.MEM_CELLS, roadwidth.WALL_CELLS = self.saved
         imagery.MEM_FINISHED_MB, imagery.MEM_DECODED = self.fin
+        grading.PLAN_SETS_MB = self.sets
         farfield.K_TABLE.clear(), farfield.K_TABLE.update(self.far[0])
         farfield.TEX_DEFAULT.clear(), farfield.TEX_DEFAULT.update(self.far[1])
 
@@ -67,9 +70,11 @@ class BudgetTest(unittest.TestCase):
             budget.apply(False)
         self.assertEqual(dem.MEM_TILES, dem.PACKED_MEM_TILES, "packed tiles: each process's own")
         with mock.patch.object(budget, "total_gb", return_value=14.5):     # (a Steam Deck: not a lean tier)
+            self.assertEqual(grading.PLAN_SETS_MB, self.sets, "a desktop keeps its own")
             self.assertTrue(budget.apply(True))
-        self.assertEqual((dem.MEM_TILES, roadwidth.WALL_CELLS, mapdata.MEM_MB),
-                         (budget.SMALL_DEM_TILES, budget.SMALL_WALL_CELLS, budget.SMALL_MAPDATA_MB))
+        self.assertEqual((dem.MEM_TILES, roadwidth.WALL_CELLS, mapdata.MEM_MB, grading.PLAN_SETS_MB),
+                         (budget.SMALL_DEM_TILES, budget.SMALL_WALL_CELLS, budget.SMALL_MAPDATA_MB,
+                          budget.SMALL_PLAN_SETS_MB))
         self.assertEqual((imagery.MEM_TILES, seacarve.MEM_CELLS), (self.saved[1], self.saved[3]),
                          "these keep theirs (smaller, they thrashed)")
         self.assertGreaterEqual(mapdata.MEM_MB, 128, "a road tile's cells fit (Baltimore's: ~124 MB)")
@@ -124,7 +129,7 @@ class LeanTierTest(unittest.TestCase):
             (mapdata, "MEM_MB"), (seacarve, "MEM_CELLS"), (roadwidth, "WALL_CELLS"), (pmtiles, "MEM_TILES_MB"),
             (rangeread, "MEM_BYTES"), (roads, "FACTS_MEM_KEPT"),
             (budget, "SHED_MB"), (budget, "ROTATE_MB"), (budget, "TIER"), (budget, "LOW_FREE_GB"),
-            (budget, "TREE_MB"))]
+            (budget, "TREE_MB"), (grading, "PLAN_SETS_MB"))]
         self.far = (copy.deepcopy(farfield.K_TABLE), copy.deepcopy(farfield.TEX_DEFAULT))
         p = mock.patch.dict(os.environ, {"BNGE_BUDGET": "", "BNGE_SHED_MB": "", "BNGE_ROTATE_MB": "",
                                          "BNGE_DEM_MEM_TILES": "", "BNGE_MAPDATA_MB": ""})
@@ -232,8 +237,8 @@ class LeanTierTest(unittest.TestCase):
         self.assertTrue(self._apply(8.3))
         self.assertEqual(budget.TIER, "lean")
         self.assertEqual((budget.SHED_MB, budget.ROTATE_MB), (budget.LEAN_SHED_MB, budget.LEAN_ROTATE_MB))
-        self.assertEqual((dem.MEM_TILES, mapdata.MEM_MB, roadwidth.WALL_CELLS),
-                         (budget.LEAN_DEM_TILES, budget.LEAN_MAPDATA_MB, budget.LEAN_WALL_CELLS))
+        self.assertEqual((dem.MEM_TILES, mapdata.MEM_MB, roadwidth.WALL_CELLS, grading.PLAN_SETS_MB),
+                         (budget.LEAN_DEM_TILES, budget.LEAN_MAPDATA_MB, budget.LEAN_WALL_CELLS, budget.LEAN_PLAN_SETS_MB))
         self.assertGreaterEqual(mapdata.MEM_MB, 128, "a road tile's cells fit (Baltimore's: ~124 MB)")
         self.assertEqual((imagery.MEM_TILES, pmtiles.MEM_TILES_MB, rangeread.MEM_BYTES, seacarve.MEM_CELLS),
                          (budget.LEAN_IMAGERY_TILES, budget.LEAN_PMTILES_MB, budget.LEAN_RANGEREAD_MB * 2 ** 20,

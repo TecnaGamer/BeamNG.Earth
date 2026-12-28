@@ -34,6 +34,7 @@ import os
 import threading
 from collections import OrderedDict
 import time
+import weakref
 from runtimeprofiler import ThreadPoolExecutor
 
 import numpy as np
@@ -143,7 +144,11 @@ SIDEWALK_MARGIN_M = 0.5     # m of flat ground beyond a sidewalk (roads.SIDEWALK
 LONG_PART_M = 3000.0        # a road part longer than this is planned per cell, only within CLIP_MARGIN_M of the cell
 CLIP_MARGIN_M = 400.0
 PLAN_THREADS = 4            # cells planned at once (_plan_missing)
-PLAN_SETS_MAX = 16          # cell sets whose merged plans are kept (Grader._plan_set; ~1 MB each in a town)
+PLAN_SETS_MAX = 16          # cell sets whose merged plans a planner keeps (_Planner._plan_set) ...
+PLAN_SETS_MB = 512          # ... and the MB all the process's planners' sets hold (budget.apply: less on a small machine).
+                            # In Baltimore a set's PlanPack takes 1-5 MB a cell, 4 cells 7-15 MB, and its last window's
+                            # slopes beside it (_batter_window). Capped by their number alone, 18 sets of twice that
+                            # size held ~250 MB in a road process of a 16 GB machine
 # BNE_ROADSHAPE=profile (road revamp v2 P3b): the graded ground's pinned second stage (_Planner._pin_field).
 # PROFILE_PINS(planner, lat0, lon0, lat1, lon1, pad_m) -> the joint profile's approach pins [(lat (n,), lon (n,),
 # dz (n,), height today (n,), half width, fade (n,), share (n,))] coming within pad_m of that box, sorted by content (blockworker
@@ -7740,9 +7745,7 @@ class _Planner:
         if not roads_only:
             self._plan_missing(keys)
         mk = (tuple(sorted(str(k) for k in keys)), bool(roads_only))
-        memo = self.__dict__.setdefault("_plan_sets", {})
-        with self.lock:
-            hit = memo.get(mk)
+        hit = _kept_plan_set(self, mk)
         if hit is not None:
             self._short_read(keys)
             return hit
@@ -7772,11 +7775,10 @@ class _Planner:
             # (not while a cell's fetch failed: it is asked again; the roads' plans alone: a cell's road stage is its
             # plans' roads already)
             read = self.__dict__.get("_road_kept", {})
-            if (not (roads_only and (b.n or b.lidar)) and getattr(_GAPS, "n", 0) == gaps
-                    and all(k in self.cells or (roads_only and (k in stages or k in read)) for k in keys)):
-                if len(memo) >= PLAN_SETS_MAX:
-                    memo.pop(next(iter(memo)))
-                memo[mk] = out
+            keep = (not (roads_only and (b.n or b.lidar)) and getattr(_GAPS, "n", 0) == gaps
+                    and all(k in self.cells or (roads_only and (k in stages or k in read)) for k in keys))
+        if keep:
+            _keep_plan_set(self, mk, out)       # (self.lock released: _PLAN_SETS_LOCK)
         return out
 
     def _pin_field(self, lat, lon, e, n, z, lift=ROAD_LIFT):
@@ -7840,7 +7842,6 @@ class _Planner:
     def _batter_window(self, pack, x, y):
         """Slope data for the query, taken from the fully welded and trimmed set.
         Hold the most recent window per pack. A short DEM or wall read is retried."""
-        import fast
         from types import SimpleNamespace
 
         # Nearby deck stations reuse a window. Rounding only expands the search.
@@ -7849,17 +7850,19 @@ class _Planner:
         cached = getattr(pack, "_batter_window", None)
         if cached is not None and cached[0] == bounds:
             return cached[1]
-        fast.require(574, "batter_window")
-        rows, nb = fast._ef.batter_window(pack.a, pack.b, pack.h, pack.of, pack.nb, bounds,
-                                          max(BATTER_R_MAX, T_MAX + BATTER_OLD_FADE_M, BATTER_CORE_BLEND_M))
+        rows, nb = pack.batter_rows(bounds, max(BATTER_R_MAX, T_MAX + BATTER_OLD_FADE_M, BATTER_CORE_BLEND_M))
         local = SimpleNamespace(nb=nb)
         for name in ("a", "b", "za", "zb", "h", "rh", "ba", "bb", "rk", "rid", "ab", "st", "cut", "of",
                      "probe_half", "width_delta"):
-            values = getattr(pack, name, None)
+            values = pack.take(name, rows)
             if values is not None:
-                setattr(local, name, values[rows])
-        if not len(rows) or self._batter_of(local):
-            pack._batter_window = (bounds, local)
+                setattr(local, name, values)
+        keep = not len(rows) or self._batter_of(local)
+        for name in ("rk", "rid", "ab", "st", "cut", "of", "probe_half"):   # (batter_params' alone: 82 bytes a segment)
+            local.__dict__.pop(name, None)
+        if keep:
+            held = [*(getattr(local, "bt", None) or ()), *local.__dict__.values()]
+            pack._batter_window = (bounds, local, sum(getattr(v, "nbytes", 0) for v in held))    # (PlanPack.nbytes)
         return local
 
     def _batter_of(self, pack):
@@ -8080,7 +8083,7 @@ class _Planner:
             if not keys:
                 return out
         plans, pack = self._plan_set(keys, False)
-        if not plans:
+        if not plans or not pack.n:
             return out
         e, n, _ = self.frame.geodetic_to_enu(lat, lon, 0.0)
         e, n = np.asarray(e, np.float64), np.asarray(n, np.float64)
@@ -8088,8 +8091,11 @@ class _Planner:
         got = pack.near(e.min() - pad, n.min() - pad, e.max() + pad, n.max() + pad)
         if got is None:
             return out
-        a, b, h, rk = got[0], got[1], got[4], got[7]
-        keep = (np.asarray(rk) >= GRADE_RANK_BUILT) & (np.asarray(h) > 0.0)
+        at, part = got
+        a, b, h, rk = (pack.take(k, at) for k in ("a", "b", "h", "rk"))
+        keep = (rk >= GRADE_RANK_BUILT) & (h > 0.0)
+        if part is not None:
+            keep &= part.view(bool)
         if not keep.any():
             return out
         import fast
@@ -8504,6 +8510,62 @@ _STAGE_CROWD = [0]              # road stages being made, or cells planned side 
 _STAGE_CROWD_LOCK = threading.Lock()
 
 
+# The planners' kept plan sets (_Planner._plan_set; each planner's in its _plan_sets, so they go with it: {cells: [set,
+# its last use]}, the least recently used first), one MB cap over every planner of the process, whichever PlanStore's
+# (a late process makes one per retry). A lock of their own, taken last: nothing is asked and no other lock is taken
+# under it, so a shed (another thread, budget.tree_publisher's) waits for no planner's or store's lock.
+_PLAN_SETS_LOCK = threading.Lock()
+_PLAN_SETS_OF = weakref.WeakSet()       # the planners with kept sets
+_PLAN_SETS_USE = itertools.count(1)
+
+
+def _kept_plan_set(planner, mk):
+    """planner's kept set mk ((plans, PlanPack)), now the last used, or None."""
+    with _PLAN_SETS_LOCK:
+        memo = planner.__dict__.get("_plan_sets")
+        e = memo.pop(mk, None) if memo else None
+        if e is None:
+            return None
+        memo[mk] = e
+        e[1] = next(_PLAN_SETS_USE)
+        return e[0]
+
+
+def _keep_plan_set(planner, mk, got):
+    """Keep planner's set got ((plans, PlanPack)) as mk: the planner's least recently used sets past PLAN_SETS_MAX go,
+    then the process's past PLAN_SETS_MB, never the one just kept (its tile asks for it dozens of times). A set is a
+    pure function of its cells' plans, which stay: merged again when asked (~0.1 s for 4 cells of Baltimore), and a
+    caller still grading by one holds it itself."""
+    gone = []           # (freed past the lock)
+    with _PLAN_SETS_LOCK:
+        memo = planner.__dict__.setdefault("_plan_sets", {})
+        gone.append(memo.pop(mk, None))
+        memo[mk] = [got, next(_PLAN_SETS_USE)]
+        _PLAN_SETS_OF.add(planner)
+        while len(memo) > PLAN_SETS_MAX:
+            gone.append(memo.pop(next(iter(memo))))
+        rows = sorted((e[1], getattr(e[0][1], "nbytes", 0), k, m)
+                      for m in [p.__dict__.get("_plan_sets", {}) for p in _PLAN_SETS_OF] for k, e in m.items())
+        over = sum(r[1] for r in rows) - PLAN_SETS_MB * 1e6
+        for _use, nb, k, m in rows[:-1]:
+            if over <= 0:
+                break
+            gone.append(m.pop(k))
+            over -= nb
+
+
+def clear_plan_sets():
+    """Every planner's kept plan sets let go (budget.register_shed: the workers' list and the server's own, on its
+    mem-table thread while jobs run): merged again from the cells' plans, which stay."""
+    gone = []
+    with _PLAN_SETS_LOCK:
+        for p in _PLAN_SETS_OF:
+            memo = p.__dict__.get("_plan_sets", {})
+            gone.append(dict(memo))
+            memo.clear()
+        _PLAN_SETS_OF.clear()
+
+
 PLANNERS_KEPT = 6               # planning regions a PlanStore keeps in memory (~30 km each)
 MAPPED_MAX = 256                # cells' plans mapped into an anchor's world kept (Grader._cell_plans)
 
@@ -8896,7 +8958,7 @@ def merge_plan_set(plans):
         set_widen(q, got["twiden"][r])
         plans[i] = q
     pack = PlanPack.__new__(PlanPack)
-    pack.__dict__.update(got["pack"])
+    pack._keep(got["pack"])
     return pack
 
 
@@ -8927,11 +8989,58 @@ def _per_plan(vs, width=None):
     return np.ascontiguousarray(np.concatenate(arrs) if arrs else empty, f64), o, has
 
 
+class _Sparse:
+    """A PlanPack array ((n,) or (n, k) float64) nearly all of whose rows are one value: that value (fill) and the other
+    rows, ascending, with theirs. Told apart by their bits: a -0.0 or another NaN than fill's is kept as it is."""
+    __slots__ = ("n", "fill", "rows", "vals")
+
+    def __init__(self, n, fill, rows, vals):
+        self.n, self.fill, self.rows, self.vals = n, fill, rows, vals
+
+    @classmethod
+    def of(cls, v, fill):
+        """v so, or v itself where it would save less than half (an array of many banked roads')."""
+        v = np.ascontiguousarray(v)
+        at = np.flatnonzero(v.ravel().view(np.uint64) != np.array([fill], np.float64).view(np.uint64)[0])
+        if v.ndim == 2 and len(at):
+            at //= v.shape[1]
+            at = at[np.r_[True, at[1:] != at[:-1]]]
+        return v if len(at) * (8 + v.itemsize * v[:1].size) * 2 > v.nbytes else cls(len(v), fill, at, v[at])
+
+    @property
+    def nbytes(self):
+        return self.rows.nbytes + self.vals.nbytes
+
+    def take(self, at):
+        """The rows at (a slice, or ascending row numbers), a new array."""
+        run = isinstance(at, slice)
+        o = np.empty((at.stop - at.start if run else len(at),) + self.vals.shape[1:], np.float64)
+        o.fill(self.fill)
+        if not len(o):
+            return o
+        lo, hi = (at.start, at.stop - 1) if run else (at[0], at[-1])
+        i, j = self.rows.searchsorted(lo), self.rows.searchsorted(hi, "right")
+        if i == j:                              # (none of them among those: most calls)
+            return o
+        rows, vals = self.rows[i:j], self.vals[i:j]
+        if run:
+            o[rows - lo] = vals
+        elif len(rows) > len(at):               # (the fewer looked up in the more)
+            k = np.minimum(rows.searchsorted(at), len(rows) - 1)
+            hit = rows[k] == at
+            o[hit] = vals[k[hit]]
+        else:
+            k = at.searchsorted(rows)
+            hit = at[k] == rows
+            o[k[hit]] = vals[hit]
+        return o
+
+
 class PlanPack:
     """Plans (a list, in grade_points' order) as grade_points takes them: every segment's arrays concatenated once, with
-    each plan's box; a call keeps the segments of the plans whose boxes meet its points', in the same order (built per
-    call, the plans' Python loop cost a Canton tile set ~1 s, 2026-10-25). Built in Rust (native/earthfast planset.rs;
-    ~21 CPU-s of a cold teleport to Santa Fe NM in numpy, 2026-11-11):
+    each plan's box; a call takes the segments of the plans whose boxes meet its points' (near, take), in the same
+    order (built per call, the plans' Python loop cost a Canton tile set ~1 s, 2026-10-25). Built in Rust
+    (native/earthfast planset.rs; ~21 CPU-s of a cold teleport to Santa Fe NM in numpy, 2026-11-11):
     - each plan without its zero-length segments (DUPE_XY_M: a run of duplicates keeps the last height, a junction
       snap's); plans under 2 vertices left out;
     - a road planned in pieces (an OSM way cut at a junction, or a road renamed at a point) is one road in the blend:
@@ -8953,7 +9062,16 @@ class PlanPack:
     Its arrays: a, b (segments, 2), za, zb, ba, bb, h, rh, rid, rk, ab, abd (segments, 2), cut (segments, 6), st, lk;
     box (plans, 4); of: each segment's plan; s0 (plans + 1,): each plan's first segment; nb (segments, 2): each
     segment end's continuation (-1 none, else 2 k + j: segment k's end j lies there; its own plan's next segment, or at
-    a plan's end the only plan it goes on into, as lk), batter.rs's end caps'."""
+    a plan's end the only plan it goes on into, as lk), batter.rs's end caps'.
+    Kept small (_keep): cut, abd, ba, bb and width_delta by their few rows that say anything (over 22 cells of Baltimore
+    1-2 % of cut's are not NaN, under 1 % of abd's, 0-13 % of ba's and bb's not 0), of, nb and rk as int32: ~94 bytes a
+    segment for ~188. A pack under WHOLE_MAX segments stays as Rust made it: little to save, and its calls are the
+    shortest. A call takes its own segments' rows (take: the arrays Rust made, bits and types); pack.cut and the others
+    are made whole, read-only, each time they are asked for."""
+    _FILL = {"cut": np.nan, "abd": np.nan, "ba": 0.0, "bb": 0.0, "width_delta": 0.0}
+    _INT32 = ("of", "nb", "rk")
+    WHOLE_MAX = 2048
+    _SEG = ("a", "b", "za", "zb", "h", "rh", "rid", "rk", "ab", "cut", "ba", "bb", "st", "lk")   # (the kernels' order)
 
     def __init__(self, plans):
         import fast
@@ -8973,31 +9091,110 @@ class PlanPack:
             -dmath.cos(math.radians(CONT_TURN_DEG)), float(CONT_JOIN_M), -dmath.cos(math.radians(LINK_TURN_DEG)),
             float(ABUT_NEAR_M), float(T_MAX), int(LEG_RID_SHIFT), float(roadsmod.MOUNTAIN_SPAN_M),
             float(roadsmod.MOUNTAIN_TURN_DEG))
-        self.__dict__.update(got)
+        self._keep(got)
 
-    def seg_keep(self, x0, y0, x1, y1):
-        """(segments,) uint8: 1 for the segments of the plans whose boxes meet (x0, y0, x1, y1) (near's, without
-        copying the arrays), or None when none do."""
+    def _keep(self, got):
+        """The arrays Rust made (planset pack_dict), the wide ones that say little packed (see the class)."""
+        self._small = small = {}
+        whole = len(got.get("h", ())) < self.WHOLE_MAX
+        for k, v in got.items():
+            if whole:
+                self.__dict__[k] = v
+            elif k in self._FILL:
+                small[k] = _Sparse.of(v, self._FILL[k])
+            elif k in self._INT32 and (not v.size or max(-int(v.min()), int(v.max())) < 2 ** 31):
+                small[k] = v.astype(np.int32)
+            else:
+                self.__dict__[k] = v
+        self._nbytes = sum(getattr(v, "nbytes", 0) for d in (small, self.__dict__) for v in d.values())
+
+    @property
+    def nbytes(self):
+        """Bytes of its arrays and its last window's (_Planner._batter_window)."""
+        w = self.__dict__.get("_batter_window")
+        return self._nbytes + (0 if w is None else w[2])
+
+    def take(self, k, at):
+        """The rows at (near's; a slice or ascending row numbers) of the array k as Rust made it; None: no such
+        array (probe_half, width_delta: only in a pack with a road drawn at its surface's width)."""
+        v = self._small.get(k)
+        if v is None:
+            v = self.__dict__.get(k)
+            if v is None:
+                return None
+        if isinstance(v, _Sparse):
+            return v.take(at)
+        v = v[at] if isinstance(at, slice) else v.take(at, axis=0)
+        return v.astype(np.int64) if v.dtype == np.int32 else v
+
+    def __getattr__(self, k):       # (a packed array, whole)
+        small = self.__dict__.get("_small")
+        if small is None or k not in small:
+            raise AttributeError(k)
+        v = self.take(k, slice(0, len(self.h)))
+        v.flags.writeable = False           # (a copy: a write into it would be lost)
+        return v
+
+    def near(self, x0, y0, x1, y1):
+        """The segments of the plans whose boxes meet (x0, y0, x1, y1), ascending, as (at, keep): the rows to take (a
+        slice or their numbers) and which of those take part ((rows,) uint8; None: all); None when no box meets it."""
         if not self.n:
             return None
         bx = self.box
-        keep = ~((bx[:, 2] < x0) | (bx[:, 0] > x1) | (bx[:, 3] < y0) | (bx[:, 1] > y1))
-        if not keep.any():
+        hit = ~((bx[:, 2] < x0) | (bx[:, 0] > x1) | (bx[:, 3] < y0) | (bx[:, 1] > y1))
+        if not self._small:
+            return (slice(0, len(self.of)), hit[self.of].view(np.uint8)) if hit.any() else None
+        j = np.flatnonzero(hit)
+        if not len(j):
             return None
-        return np.ascontiguousarray(keep[self.of]).view(np.uint8)
+        lo, hi = int(self.s0[j[0]]), int(self.s0[j[-1] + 1])
+        if len(j) == j[-1] - j[0] + 1:
+            return slice(lo, hi), None
+        s, e = self.s0[j], self.s0[j + 1]
+        end = np.cumsum(e - s)
+        if hi - lo < max(2 * end[-1], self.WHOLE_MAX):
+            # (most of their run: the run itself, its plain arrays not copied)
+            return slice(lo, hi), np.repeat(hit.view(np.uint8)[j[0]:j[-1] + 1], np.diff(self.s0[j[0]:j[-1] + 2]))
+        return np.repeat(e - end, e - s) + np.arange(end[-1]), None
 
-    def near(self, x0, y0, x1, y1):
-        """The segment arrays of the plans whose boxes meet (x0, y0, x1, y1), or None."""
-        if not self.n:
-            return None
+    def batter_rows(self, bounds, reach):
+        """batter.rs batter_window of these segments: (the rows of the plans with a segment within reach of bounds and
+        of those their ends go on into, ascending; their nb among themselves). In a large pack it looks at the plans
+        near bounds alone (a town's set of 130 thousand segments: ~1 ms less a window)."""
         import fast
-        got = fast._ef.plan_pack_near(self.box, self.s0, float(x0), float(y0), float(x1), float(y1), self.a, self.b,
-                                      self.za, self.zb, self.h, self.rh, self.rid, self.rk, self.ab, self.cut,
-                                      self.ba, self.bb, self.st, self.lk, self.abd)
-        if got is True:
-            return self.a, self.b, self.za, self.zb, self.h, self.rh, self.rid, self.rk, self.ab, self.cut, self.ba, \
-                self.bb, self.st, self.lk, self.abd
-        return got
+        fast.require(574, "batter_window")
+        if not self._small:
+            return fast._ef.batter_window(self.a, self.b, self.h, self.of, self.nb, bounds, reach)
+        s0, (of, nb) = self.s0, (self._small["of"], self._small["nb"])
+        ext = self.__dict__.get("_ext")
+        if ext is None:         # (each plan's extent with its cores, its plans with segments alone)
+            j = np.flatnonzero(np.diff(s0))
+            lo, hi = np.minimum(self.a, self.b) - self.h[:, None], np.maximum(self.a, self.b) + self.h[:, None]
+            ext = self._ext = (j, np.minimum.reduceat(lo, s0[j], axis=0), np.maximum.reduceat(hi, s0[j], axis=0))
+        j, lo, hi = ext
+        pad = reach + 1e-3      # (over batter_window's own 1e-6 and the sums' rounding: no plan it takes is missed)
+        x0, y0, x1, y1 = bounds
+        near = np.zeros(len(s0) - 1, bool)
+        near[j] = ~((hi[:, 0] + pad < x0) | (lo[:, 0] - pad > x1) | (hi[:, 1] + pad < y0) | (lo[:, 1] - pad > y1))
+
+        def rows_of(p):
+            c = s0[p + 1] - s0[p]
+            end = np.cumsum(c)
+            return np.repeat(s0[p + 1] - end, c) + np.arange(end[-1] if len(end) else 0), c, end
+        rows, _c, _end = rows_of(np.flatnonzero(near))
+        links = nb.take(rows, axis=0)
+        near[of[links[links >= 0] >> 1]] = True
+        p = np.flatnonzero(near)
+        rows, c, end = rows_of(p)
+        # (the plans and links numbered among these rows; a link into a plan not here: batter_window's -1 for it too)
+        links = nb.take(rows, axis=0).astype(np.int64)
+        q = of[links >> 1]
+        first = np.zeros(len(near), np.int64)
+        first[p] = end - c
+        links = np.where((links >= 0) & near[q], 2 * (first[q] - s0[q]) + links, -1)
+        ids, links = fast._ef.batter_window(self.a.take(rows, axis=0), self.b.take(rows, axis=0), self.h.take(rows),
+                                            np.repeat(np.arange(len(p)), c), links, bounds, reach)
+        return rows[ids], links
 
 
 def grade_points(px, py, base, plans, lift=0.0, batter=None):
@@ -9225,41 +9422,36 @@ def _grade_points_today(px, py, base, pack, lift, out, box=None):
     import fast
     f64 = np.float64
     x0, y0, x1, y1 = (px.min(), py.min(), px.max(), py.max()) if box is None else box
-    if GRADE_BINNED_ON:
-        keep = pack.seg_keep(x0, y0, x1, y1)
-        if keep is None:
-            return out
-        fast.require(560, "grade_points_binned")    # (gradebins.rs)
-        return fast._ef.grade_points_binned(
-            np.ascontiguousarray(px, f64), np.ascontiguousarray(py, f64), np.ascontiguousarray(base, f64), pack.a,
-            pack.b, pack.za, pack.zb, pack.h, pack.rh, pack.rid, pack.rk, pack.ab, pack.cut, pack.ba, pack.bb, pack.st,
-            pack.lk, float(EXTRAP_M), float(lift), float(SLOPE_RUN), float(T_MIN), float(T_MAX), float(STEEP_RUN),
-            float(STEEP_T_MIN), float(BLEND_R), float(BUCKET), float(WALL_CUT_M), float(WALL_T_M), float(WALL_FLAT_M),
-            float(WALL_AHEAD_M), bool(SEP_ON), float(SEP_FROM_M), float(SEP_FULL_M), float(CORE_FADE_M),
-            float(SIDE_FADE_M), float(SHARP_STEP_M), float(YIELD_RAMP_M), float(RANK_SIDE_FADE_M),
-            float(RANK_HEIGHT_FADE_M), float(ABUT_UNDER_GRADE), np.ascontiguousarray(pack.abd, f64), keep,
-            float(GRADE_BIN_M), getattr(pack, "width_delta", None))
-    # every segment of the plans near the points: ends, end heights, reach (core half width + T_MAX)
+    # every segment of the plans near the points: ends, end heights, reach (core half width + T_MAX), the kernels' walk
+    # over them alone in the pack's order (0.2 % of a 4-cell Baltimore set's for a 60 m call, 7 % for a 1 km block's)
     got = pack.near(x0, y0, x1, y1)
     if got is None:
         return out
-    A, B, ZA, ZB, H, RH, RID, RK, AB, CUT, BA, BB, ST, LK, ABD = got
-    delta = getattr(pack, "width_delta", None)
-    if delta is not None and len(A) != len(delta):
-        delta = delta[pack.seg_keep(x0, y0, x1, y1).astype(bool)]
+    at, keep = got
+    if keep is not None and not GRADE_BINNED_ON:        # (the reference takes no keep)
+        at, keep = at.start + np.flatnonzero(keep), None
+    if pack._small or keep is None:
+        segs = [pack.take(k, at) for k in PlanPack._SEG]
+        abd, delta = pack.take("abd", at), pack.take("width_delta", at)
+    else:                                   # (a small pack, as it is)
+        d = pack.__dict__
+        segs, abd, delta = [d[k] for k in PlanPack._SEG], d["abd"], d.get("width_delta")
+    pts = np.ascontiguousarray(px, f64), np.ascontiguousarray(py, f64), np.ascontiguousarray(base, f64)
+    prm = (float(EXTRAP_M), float(lift), float(SLOPE_RUN), float(T_MIN), float(T_MAX), float(STEEP_RUN),
+           float(STEEP_T_MIN), float(BLEND_R), float(BUCKET), float(WALL_CUT_M), float(WALL_T_M), float(WALL_FLAT_M),
+           float(WALL_AHEAD_M), bool(SEP_ON), float(SEP_FROM_M), float(SEP_FULL_M), float(CORE_FADE_M),
+           float(SIDE_FADE_M), float(SHARP_STEP_M), float(YIELD_RAMP_M), float(RANK_SIDE_FADE_M),
+           float(RANK_HEIGHT_FADE_M), float(ABUT_UNDER_GRADE))
+    if GRADE_BINNED_ON:
+        fast.require(560, "grade_points_binned")    # (gradebins.rs)
+        if keep is None:
+            keep = np.ones(len(abd), np.uint8)
+        return fast._ef.grade_points_binned(*pts, *segs, *prm, abd, keep, float(GRADE_BIN_M), delta)
     fast.require(560, "grade_points")        # (the Rust loop: native/earthfast; its segments' links: 125, yield_ramp: 126,
                                              # legs blend over each other's bands: 133, a pass road's core
                                              # given way to whole: 134, no carriageway past an abutment end: 169,
                                              # a lower road over a higher one's core, easing onto it: 181)
-    return fast._ef.grade_points(np.ascontiguousarray(px, f64), np.ascontiguousarray(py, f64),
-                                 np.ascontiguousarray(base, f64), A, B, ZA, ZB, H, RH, RID, RK, AB, CUT, BA, BB, ST, LK,
-                                 float(EXTRAP_M), float(lift), float(SLOPE_RUN), float(T_MIN), float(T_MAX), float(STEEP_RUN),
-                                 float(STEEP_T_MIN), float(BLEND_R), float(BUCKET),
-                                 float(WALL_CUT_M), float(WALL_T_M), float(WALL_FLAT_M), float(WALL_AHEAD_M),
-                                 bool(SEP_ON), float(SEP_FROM_M), float(SEP_FULL_M), float(CORE_FADE_M),
-                                 float(SIDE_FADE_M), float(SHARP_STEP_M), float(YIELD_RAMP_M), float(RANK_SIDE_FADE_M),
-                                 float(RANK_HEIGHT_FADE_M), float(ABUT_UNDER_GRADE),
-                                 np.ascontiguousarray(ABD, f64), delta)
+    return fast._ef.grade_points(*pts, *segs, *prm, abd, delta)
 
 
 def _line_boxes(lines):

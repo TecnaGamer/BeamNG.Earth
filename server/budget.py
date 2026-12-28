@@ -19,6 +19,7 @@ TINY_GB = 13.0              # ... and below this (an 8 or 12 GB PC) its smaller 
 # the workers and the server's ground-ahead and imagery threads spent minutes reading them back from disk and
 # decoding them again (sampled on a Steam Deck, 2026-10-20)
 SMALL_DEM_TILES = 192       # decoded 512² float32 DEM tiles (1 MB each)
+SMALL_PLAN_SETS_MB = 96     # the graded ground's merged plan sets (grading.PLAN_SETS_MB; a drive over Baltimore: ~80)
 SMALL_WALL_CELLS = 12       # cells of building walls for the street widths (roadwidth.WALL_CELLS, 48)
 SMALL_MAPDATA_MB = 384      # decoded map data layers (mapdata.MEM_MB, 256; 160 until 2026-12-10): a road tile's cells fit, and so
                             # do the layers of the neighbouring ones. At 160 a cold Paris re-decoded 20,000 layers in 15 minutes
@@ -72,6 +73,7 @@ LEAN_GB = 10.0              # below this much RAM: the lean tier (an 8 GB PC sho
 EMERGENCY_GB = 6.0          # ... below this the emergency tier (4 GB: below what the game needs to run at all)
 LEAN_DEM_TILES = 64
 LEAN_MAPDATA_MB = 128
+LEAN_PLAN_SETS_MB = 64
 LEAN_WALL_CELLS = 8
 LEAN_FACTS_CELLS = 96
 LEAN_FIN_MB = 24
@@ -441,6 +443,8 @@ def apply(is_small=None):
         roadwidth.WALL_CELLS = LEAN_WALL_CELLS if leanest else SMALL_WALL_CELLS
         import roads
         roads.FACTS_MEM_KEPT = LEAN_FACTS_CELLS if leanest else SMALL_FACTS_CELLS   # (~0.5 MB a city cell's facts)
+        import grading
+        grading.PLAN_SETS_MB = LEAN_PLAN_SETS_MB if leanest else SMALL_PLAN_SETS_MB     # (read at each set kept)
         import imagery
         gb = total_gb() or 16.0
         imagery.MEM_FINISHED_MB = int(min(imagery.MEM_FINISHED_MB, max(SMALL_FIN_MB, round(FIN_MB_PER_GB * gb))))
