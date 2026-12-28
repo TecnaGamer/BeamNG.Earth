@@ -121,8 +121,11 @@ impl Host {
 }
 
 fn name(head: &str) -> &str {
-    let path = head.strip_prefix("GET /dem/mapterhorn/0.0.13/");
-    path.expect(head).split(' ').next().unwrap()
+    let paths = ["/dem/mapterhorn/0.0.13/", "/dem/mapterhorn/", ARCHIVES];
+    let mut paths = paths
+        .iter()
+        .filter_map(|top| head.strip_prefix("GET ")?.strip_prefix(top));
+    paths.next().expect(head).split(' ').next().unwrap()
 }
 
 fn answer(
@@ -142,6 +145,15 @@ fn answer(
     let file = &files[name(&head)];
     let Reply(head, body, sent, waits) = if name(&head).contains(script.0) {
         script.1(file)
+    } else if let Some((_, bytes)) = head.split_once("\r\nrange: bytes=") {
+        // This file only, never any other.
+        assert!(head.contains("\r\nif-match: \"v1-2\"\r\n"), "{head}");
+        let (first, last) = bytes.lines().next().unwrap().split_once('-').unwrap();
+        let first: usize = first.parse().unwrap();
+        let end = file.len().min(last.parse::<usize>().unwrap() + 1);
+        let range = format!("Content-Range: bytes {first}-{}/{}", end - 1, file.len());
+        let head = format!("206 Partial Content\r\nETag: \"v1-2\"\r\n{range}");
+        whole(String::leak(head), &file[first..end])
     } else {
         whole("200 OK", &file[..])
     };
@@ -150,6 +162,53 @@ fn answer(
     if waits {
         let _ = lines.read_line(&mut String::new()); // until the client leaves
     }
+}
+
+const ARCHIVES: &str = "/mapterhorn/mapterhorn/";
+/// The cells around 0 degrees north and east.
+const CELLS: [&str; 4] = ["31-31", "31-32", "32-31", "32-32"];
+
+/// As `files`, and in these four cells one height tile at every place of zoom
+/// 13 to 16, 100 m above that of zoom 12.
+fn lidar() -> Files {
+    let sum = "0123456789abcdef0123456789abcdef";
+    let varint = |mut v: u64| {
+        let mut out = vec![];
+        while v > 127 {
+            out.push(v as u8 | 128);
+            v >>= 7;
+        }
+        out.push(v as u8);
+        out
+    };
+    let body = tile(200, 230, |x, _| (38..45).contains(&x));
+    // One entry: the first ID of zoom 13, a run up to zoom 17, length, offset.
+    let first = ((1 << 26) - 1) / 3;
+    let run = ((1 << 34) - 1) / 3 - first;
+    let root = [1, first, run, body.len() as u64, 1].map(varint).concat();
+    let (start, size) = (127 + root.len(), body.len());
+    let mut file = b"PMTiles\x03".to_vec();
+    for v in [127, root.len(), start, 0, start, 0, start, size, 0, 0, 0] {
+        file.extend((v as u64).to_le_bytes());
+    }
+    file.extend([1, 1, 1, 4, 13, 16]);
+    file.resize(127, 0);
+    file.extend(root);
+    file.extend(body);
+    let size = file.len();
+    let item = |cell| {
+        format!(r#"{{"name":"6-{cell}.pmtiles","md5sum":"{sum}","size":{size},"max_zoom":17}}"#)
+    };
+    let list = CELLS.map(item).join(",");
+    let list = format!(r#"{{"version":"0.0.13","items":[{list}]}}"#);
+    let mut files = files(&[512, 640], true, &list);
+    let mirror = r#""mirrors":{"data.source.coop":"\"v1-2\""}"#;
+    let bound = |cell| format!(r#""6-{cell}.pmtiles":{{"md5":"{sum}","size":{size},{mirror}}}"#);
+    let bound = CELLS.map(bound).join(",");
+    let bound = format!(r#"{{"format":1,"archives":{{{bound}}}}}"#);
+    files.insert("archives.json".into(), bound.into());
+    files.extend(CELLS.map(|cell| (format!("6-{cell}.pmtiles"), file.clone())));
+    files
 }
 
 const FLAGS: &str = "--server --port 0 --weather off --imagery off --surface off --airports off \
@@ -397,6 +456,91 @@ fn a_listed_place_is_refused_before_its_packs_are_asked_for() {
         let log = log(&root);
         assert!(log.contains("cell 6/3"), "{log}");
     }
+}
+
+#[test]
+fn a_place_with_lidar_reads_its_archives_and_no_coarser_heights() {
+    let host = Host::new(lidar(), "none", |_| unreachable!());
+    let root = empty();
+    let mut first = None;
+    for more in ["", "", "--offline"] {
+        let Session(mut server, _, mut player) = Session::new(command(&root.0, &host, more));
+        let ready = receive(&mut player, "anchor_ready");
+        assert_eq!(ready["groundZ"], 200.);
+        let ter = ready["terrain"]["ter"].as_str().unwrap();
+        let ter = fs::read(root.0.join("game").join(&ter[1..])).unwrap();
+        commit(&mut player, 1);
+        let ask = json!({"type":"ground","id":8,"anchorId":1,"pts":[200,0]});
+        send(&mut player, ask);
+        assert_eq!(receive(&mut player, "ground_result")["z"], json!([200.]));
+        stop(&mut server);
+        let mut asked = host.asked();
+        if first.is_none() {
+            // The start of each archive with its directory, and then the tiles.
+            let tiles = asked.iter().filter(|name| name.contains("pmtiles"));
+            assert!(tiles.count() <= 4 * 4, "{asked:?}");
+            asked.dedup();
+            let names = "10/63/63.bngp 10/63/64.bngp 10/64/63.bngp 10/64/64.bngp 6-31-31.pmtiles \
+                6-31-32.pmtiles 6-32-31.pmtiles 6-32-32.pmtiles archives.json download_urls.json \
+                index.bin";
+            assert_eq!(asked.join(" "), names);
+        } else {
+            assert_eq!(asked, [""; 0]);
+        }
+        assert!(*first.get_or_insert_with(|| ter.clone()) == ter);
+        assert_eq!(log(&root), "");
+    }
+}
+
+#[test]
+fn an_archive_that_fails_never_shows_coarser_heights() {
+    let kinds: [(&str, Script); 4] = [
+        // The whole file, another file, no file, and no archives.json.
+        ("pmtiles", |b| whole("200 OK\r\nETag: \"v1-2\"", b)),
+        ("pmtiles", |_| whole("412 Precondition Failed", "")),
+        ("pmtiles", |_| whole("404 Not Found", "")),
+        ("archives.json", |_| whole("200 OK", "<html>")),
+    ];
+    for (i, (part, script)) in kinds.into_iter().enumerate() {
+        let host = Host::new(lidar(), part, script);
+        let root = empty();
+        let Session(mut server, _, mut player) = Session::new(command(&root.0, &host, ""));
+        receive(&mut player, "anchor_error");
+        // The other place has no archive.
+        go(&mut player, 2, 45.);
+        assert_eq!(receive(&mut player, "anchor_ready")["groundZ"], 100.);
+        stop(&mut server);
+        let coarse = |name: &String| name.starts_with("12/2");
+        assert!(!host.asked().iter().any(coarse), "{i}");
+        let log = log(&root);
+        assert!(log.contains(part) && !log.contains(&host.0), "{i}: {log}");
+        let files = cached(&root.0.join("cache/dem/mapterhorn/0.0.13"));
+        for zoom in ["/13/", "/14/", "/15/", "/16/"] {
+            assert!(!files.replace('\\', "/").contains(zoom), "{i}: {files}");
+        }
+    }
+}
+
+#[test]
+fn an_archive_that_hangs_holds_up_neither_another_place_nor_the_stop() {
+    let host = Host::new(lidar(), "pmtiles", |b| Reply("206 OK", b.into(), 0, true));
+    let root = empty();
+    let Session(mut server, _, mut player) = Session::new(command(&root.0, &host, ""));
+    let start = Instant::now();
+    let heads = || host.1.lock().unwrap().concat();
+    while !heads().contains("pmtiles") {
+        assert!(start.elapsed() < TIMEOUT, "no request");
+        thread::sleep(Duration::from_millis(5));
+    }
+    go(&mut player, 2, 45.);
+    let ready = receive(&mut player, "anchor_ready");
+    assert!(ready["requestId"] == 2 && ready["groundZ"] == 100.);
+    go(&mut player, 3, 0.);
+    thread::sleep(Duration::from_millis(200));
+    let asked = Instant::now();
+    stop(&mut server);
+    assert!(start.elapsed() < Duration::from_secs(15));
+    assert!(asked.elapsed() < Duration::from_secs(1));
 }
 
 /// A session whose place gets half a pack and then nothing more. The place at
