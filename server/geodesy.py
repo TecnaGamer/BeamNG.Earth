@@ -68,7 +68,7 @@ def _surface_pair(coords):
 
 
 def _frame_kernel():
-    fast.require(703, "local coordinate frames")
+    fast.require(711,"local coordinate frames")
     if getattr(fast._ef, "GEO_FRAME_ABI", None) != 1:
         raise fast.NativeMissing(f"Local coordinate frames require interface 1. {fast.REBUILD}")
     return fast._ef

@@ -58,7 +58,7 @@ def in_open(frame, elev, st, link):
     import fast
     if not link.crosses:
         return False
-    fast.require(0, "underpass_in_open")
+    fast.require(711, "underpass_in_open")
     line = lambda xy: np.ascontiguousarray(np.asarray(xy, np.float64)[:, :2])      # noqa: E731
     return fast._ef.underpass_in_open(line(link.xy), [(int(k), float(a)) for k, a in link.crosses], [line(t[1]) for t in st.tracks],
                                        lambda q: np.asarray(bm.ground(frame, elev, q), np.float64).tolist())

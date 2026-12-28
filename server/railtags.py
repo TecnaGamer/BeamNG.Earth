@@ -60,7 +60,7 @@ def way_id(record):
 
 @functools.cache
 def _tag_index():
-    fast.require(703, "rail and lane tag indexes")
+    fast.require(711,"rail and lane tag indexes")
     if getattr(fast._ef, "TAG_INDEX_ABI", None) != 1:
         raise fast.NativeMissing("rail and lane tag indexes need TAG_INDEX_ABI 1. Rebuild the native module.")
     return fast._ef

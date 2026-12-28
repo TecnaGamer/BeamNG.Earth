@@ -72,7 +72,7 @@ _wp_ctx = sys.modules[__name__]
 def _wp_native():
     global _wp_api
     import fast
-    fast.require(703, "world prop selection")
+    fast.require(711,"world prop selection")
     if getattr(fast._ef, "WORLD_PROPS_ABI", None) != 2:
         raise fast.NativeMissing("Rebuild earthfast for world prop selection. " + fast.REBUILD)
     _wp_api = fast._ef

@@ -54,7 +54,7 @@ _wt_ctx = sys.modules[__name__]
 def _wt_native():
     global _wt_api
     import fast
-    fast.require(703, "wind turbine placement")
+    fast.require(711,"wind turbine placement")
     if getattr(fast._ef, "WIND_TURBINE_ABI", None) != 2:
         raise fast.NativeMissing("Rebuild earthfast for wind turbine placement. " + fast.REBUILD)
     _wt_api = fast._ef

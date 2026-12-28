@@ -22,7 +22,7 @@ import mapcells
 log = logging.getLogger("earthd.pitches")
 
 ON = os.environ.get("BNE_PITCHES", "off") == "on"
-NEED = 710                  # earthfast pitch_tags / pitch_lines / pitch_within / pitch_chunks
+NEED = 711                 # earthfast pitch_tags / pitch_lines / pitch_within / pitch_chunks
 TURF, HARD = 1, 2           # pitch_tags' grounds
 REACH_M = 80.0              # a pitch's centre is at most this far from its lines (130 x 90 m)
 

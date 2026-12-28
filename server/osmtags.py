@@ -113,7 +113,7 @@ _ot_ctx = sys.modules[__name__]
 def _ot_native():
     global _ot_api
     import fast
-    fast.require(703, "OSM tile decoding and road tags")
+    fast.require(711,"OSM tile decoding and road tags")
     if getattr(fast._ef, "OSM_TILE_ABI", None) != 2:
         raise fast.NativeMissing("Rebuild earthfast for OSM tile decoding. " + fast.REBUILD)
     _ot_api = fast._ef

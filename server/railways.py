@@ -860,7 +860,7 @@ def _carry_bridge_ends(rails, frame, cells):
     if not spanned:
         return rails
     import fast
-    fast.require(710, "rail_bridge_ends")
+    fast.require(711,"rail_bridge_ends")
     pi, ai, bi, br = fast._ef.rail_bridge_ends(roads._lines64([xy for *_, xy in rails]),
                                                [k == "bridge" for _f, _c, k, _x in rails],
                                                [k == "ground" for _f, _c, k, _x in rails],
@@ -1880,7 +1880,7 @@ def pier_obstacles(frame, cells, box, reach=PIER_OBST_REACH_M):
     track's own ground parts cross) has none of the roads under a bridge: a pier stood on the kerb of Caledonian Road
     under the North London line (the user's report, London 2026-11-12). A road's tunnel within 40 m of its portals too:
     the roof is thin there, and a pier's foot stood in the Harbor Tunnel's lanes in Baltimore."""
-    fast.require(710, "rail_pier_obstacles")
+    fast.require(711,"rail_pier_obstacles")
     return fast._ef.rail_pier_obstacles(frame, cells, box, reach)
 
 

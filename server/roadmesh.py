@@ -1284,7 +1284,7 @@ def _over_decks(P, UV, T, off, overlay, frame, elev, q):
     # ground)
     if elev is None or not deck.any() or roadsys.CEIL:
         return None
-    fast.require(0, "deck_ground_cover")
+    fast.require(711, "deck_ground_cover")
     grid, i0, j0 = _height_grid(frame, elev, P[:, :2], q, tris=T[deck])
     f64 = np.float64
     got = fast._ef.deck_ground_cover(np.ascontiguousarray(P[:, :3], f64), np.ascontiguousarray(UV, f64),

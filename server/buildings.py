@@ -8172,7 +8172,7 @@ def leave_out_under(items, solids, x0, y0):
     import logging
 
     for plan, centre, mid in solids:
-        fast.require(0, "model_cover")
+        fast.require(711, "model_cover")
         kept = []
         for it in items:
             ring = np.ascontiguousarray(np.asarray(it[0].ring, np.float64)[:, :2] + (x0 - centre[0], y0 - centre[1]))

@@ -39,7 +39,7 @@ def _tp_native():
     global _tp_api, _tp_ctx
     import fast
     import sys
-    fast.require(703, "tile packs and dataset selection")
+    fast.require(711,"tile packs and dataset selection")
     if getattr(fast._ef, "TILE_PACKS_ABI", None) != 2:
         raise fast.NativeMissing("Rebuild earthfast for tile packs. " + fast.REBUILD)
     _tp_ctx = sys.modules[__name__]

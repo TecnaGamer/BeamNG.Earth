@@ -246,7 +246,7 @@ def _ci_native():
     if _ci_api is not None:
         return _ci_api
     import fast
-    fast.require(703, "cache index")
+    fast.require(711, "cache index")
     if getattr(fast._ef, "CACHE_INDEX_ABI", None) != 1:
         raise fast.NativeMissing(f"Cache index needs CACHE_INDEX_ABI 1. {fast.REBUILD}")
     _ci_api = fast._ef

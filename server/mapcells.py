@@ -43,7 +43,7 @@ _cg_ctx = sys.modules[__name__]
 def _cg_native():
     global _cg_api
     import fast
-    fast.require(703, "map cell geometry and queries")
+    fast.require(711,"map cell geometry and queries")
     if getattr(fast._ef, "CELL_GRID_ABI", None) != 1:
         raise fast.NativeMissing("Rebuild earthfast for map cell geometry and queries. " + fast.REBUILD)
     _cg_api = fast._ef

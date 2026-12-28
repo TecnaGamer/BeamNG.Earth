@@ -146,7 +146,7 @@ def reference(frame, elev, pl, cuts=None):
         if len(sel) < 2:
             continue
         zg = bm.ground(frame, elev, sel)
-        fast.require(0, "station_track_ground")     # (over a street's cutting: the bridge's level, not its floor)
+        fast.require(711, "station_track_ground")     # (over a street's cutting: the bridge's level, not its floor)
         zg, near = (np.asarray(v, np.float64) for v in fast._ef.station_track_ground(zg.tolist(), REF_STEP_M))
         if cuts is not None:
             cuts.append((sel, near))

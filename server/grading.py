@@ -8386,7 +8386,7 @@ class _Planner:
         flat, offs = np.asarray(flat, np.float64).reshape(-1, 2), np.asarray(offs, np.int64)
         # (a road that forks right at a portal: its other arms too, each from the same portal. Prague: the
         # slip road kept the hill's height there and drew the portal up with it, 4 m over the road, GitHub #2202)
-        fast.require(0, "tunnel_portal_arms")
+        fast.require(711, "tunnel_portal_arms")
         mains = len(portals)
         arms = np.asarray(fast._ef.tunnel_portal_arms(
             np.array([p[2] for p in portals], np.float64).reshape(-1), np.ascontiguousarray(flat.reshape(-1)), offs, lxy, lst,
@@ -8495,7 +8495,7 @@ class _Planner:
         if not streets or not roadsmod.BURY_ON:
             return np.full(len(portals), np.nan)
         import fast
-        fast.require(0, "tunnel_portal_room")
+        fast.require(711, "tunnel_portal_room")
         inner = [np.asarray(tubes[p[0]][2], np.float64)[::-1 if p[3] % 2 else 1] for p in portals]
         long = np.array([dnp.hypot(*np.diff(v, axis=0).T).sum() for v in inner], np.float64)
         xy, st = fast._ef.tunnel_first_metres(np.ascontiguousarray(np.concatenate(inner).reshape(-1)),

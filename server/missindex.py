@@ -54,7 +54,7 @@ _mi_api = _mi_ctx = None
 def _mi_native():
     global _mi_api, _mi_ctx
     import fast
-    fast.require(703, "tile miss index")
+    fast.require(711,"tile miss index")
     if getattr(fast._ef, "MISS_INDEX_ABI", None) != 1:
         raise fast.NativeMissing("tile miss index requires MISS_INDEX_ABI 1. Rebuild the native module.")
     _mi_ctx = sys.modules[__name__]

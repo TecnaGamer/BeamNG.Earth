@@ -40,7 +40,7 @@ _EMAIL = re.compile(r"^[^@\s\"'<>]+@[^@\s\"'<>]+\.[^@\s\"'<>]+$")
 
 def _pd_native():
     import fast
-    fast.require(703, "place details")
+    fast.require(711,"place details")
     if getattr(fast._ef, "PLACE_DETAILS_ABI", None) != 1:
         raise fast.NativeMissing("Place details requires PLACE_DETAILS_ABI 1. Rebuild the native module.")
     return fast._ef

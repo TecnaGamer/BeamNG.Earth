@@ -37,7 +37,7 @@ KEEPALIVE_S = 15.0
 
 @functools.cache
 def _feed_native():
-    fast.require(703, "companion feed")
+    fast.require(711,"companion feed")
     if getattr(fast._ef, "FEED_ABI", None) != 1:
         raise fast.NativeMissing("companion feed needs FEED_ABI 1. Rebuild the native module.")
     return fast._ef

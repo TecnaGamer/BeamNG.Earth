@@ -93,7 +93,7 @@ _warning_sites = (
 
 
 def _normal_kernel():
-    fast.require(703, "WGS84 normal gravity")
+    fast.require(711,"WGS84 normal gravity")
     if getattr(fast._ef, "GRAVITY_NORMAL_ABI", None) != 1:
         raise fast.NativeMissing(f"WGS84 normal gravity requires interface 1. {fast.REBUILD}")
     return fast._ef
@@ -180,7 +180,7 @@ class GravityField(NamedTuple):
 
 
 def _field_kernel():
-    fast.require(703, "gravity field")
+    fast.require(711,"gravity field")
     if getattr(fast._ef, "GRAVITY_FIELD_ABI", None) != 1:
         raise fast.NativeMissing(f"Gravity field requires interface 1. {fast.REBUILD}")
     return fast._ef
@@ -319,7 +319,7 @@ class GravityModel:
         """Row sums along the direction of (lat, lon, h), then the radial factors at the final
         height. With ``msl`` the final height is h + N; the sums are not redone for it (the
         direction moves by 0.01" per 100 m of N, i.e. 0.3 m on the ground)."""
-        fast.require(703, "gravity radial synthesis")
+        fast.require(711,"gravity radial synthesis")
         if getattr(fast._ef, "GRAVITY_RADIAL_ABI", None) != 1:
             raise fast.NativeMissing(f"Gravity radial synthesis requires interface 1. {fast.REBUILD}")
         return fast._ef.gravity_radial(self, lat, lon, h, msl, geodetic_to_ecef, normal_gravity_exact)

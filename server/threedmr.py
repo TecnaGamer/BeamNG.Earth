@@ -896,7 +896,7 @@ def _relation_outlines(root, ways, model_id):
         if not refs or any(ways.get(r) is None for r in refs):
             cut = cut or mine
             continue
-        fast.require(0, "osm_join_ways")
+        fast.require(711, "osm_join_ways")
         rings = fast._ef.osm_join_ways([ways[r] for r in refs])
         if rings:
             used.update(refs)
@@ -1178,7 +1178,7 @@ def _fit_yaw(rings, tagged, points_xy, mesh_xy, tris, model_id):
     outline clearly better: the edge directions alone (_yaw_from_angles) know quarter turns only, so they turned
     models of any other plan (a five-sided one by 15 degrees) that already stood right. Between a right-angled model
     and its own right-angled outline they are the start instead, where they fit no worse than no turn."""
-    fast.require(0, "model_silhouette")
+    fast.require(711, "model_silhouette")
     plan = fast._ef.model_silhouette(np.ascontiguousarray(np.asarray(mesh_xy, np.float64)[:, :2]),
                                      np.ascontiguousarray(np.asarray(tris, np.int64).reshape(-1, 3)), True)
     i, own = (0, True) if tagged else fast._ef.model_own_outline(plan, rings)
@@ -2185,7 +2185,7 @@ def model_plan(model_id, cache_dir, at, mesh):
     got = mesh()
     plan = None
     if got is not None:
-        fast.require(0, "model_silhouette")
+        fast.require(711, "model_silhouette")
         plan = fast._ef.model_silhouette(np.ascontiguousarray(np.asarray(got[0], np.float64)[:, :2]),
                                          np.ascontiguousarray(np.asarray(got[1], np.int64).reshape(-1, 3)), False)
     rec = {"at": at, "plan": plan}
