@@ -400,7 +400,8 @@ class Builder:
         try:
             # (the OSM road tags' build the "q" records are counted with: the roads' sections hold none, roads 10)
             got = md.osm_tags_build(network=self.online)
-            out["osmtags"] = got if got not in ("layercake", "none") else None
+            # The fallback file's ETag can appear on the first read. It is not a weekly shard pin.
+            out["osmtags"] = None if got in (None, "none", "layercake") or got.startswith("layercake:") else got
         except Exception:
             out["osmtags"] = None
         return out

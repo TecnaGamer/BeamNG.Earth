@@ -636,10 +636,11 @@ do
   on = false
   roads.railplace.add('k', {}, { tracks = { { g = 1.435, l = { 0, 0, 0, 9, 0, 0 } } } })
   local floor, till = s.floorZ, s.floorUntil
-  s.floorZ, s.floorUntil = -8, 1e9
+  local wait, lifted = s.deckWait, s.deckLifted
+  s.floorZ, s.floorUntil, s.deckWait = -8, 1e9, { till = 1e9, at = 0 }
   T.check(core.putOnRails() == 'placed' and asked == 1, 'rails: sent by a server that has them on by itself')
-  T.check(s.floorZ == nil, 'rails: not taken down into a tunnel afterwards')
-  s.floorZ, s.floorUntil = floor, till
+  T.check(s.floorZ == nil and s.deckWait == nil and s.deckLifted, 'rails: not taken into a tunnel or onto a bridge afterwards')
+  s.floorZ, s.floorUntil, s.deckWait, s.deckLifted = floor, till, wait, lifted
   hold.active = true
   T.check(core.putOnRails() == 'loading' and asked == 1, 'rails: not during a drop hold')
   hold.active, s.viewFrame = false, {}

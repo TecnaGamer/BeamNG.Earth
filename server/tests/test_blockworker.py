@@ -1113,6 +1113,21 @@ def _spawned_parent():
     return multiprocessing.parent_process().pid
 
 
+class MappedRangeBlocks(unittest.TestCase):
+    def test_only_a_worker_process_maps_its_range_blocks(self):
+        """rangeread.map_blocks: in the server's own process a mapped block's page faults would stall the event loop."""
+        import logging
+        import rangeread
+        for parent in (None, object()):
+            with mock.patch.object(blockworker, "_State", lambda *a, **k: SimpleNamespace(grading=False, lids=None, widths=None)), \
+                    mock.patch.object(blockworker, "_s", None), \
+                    mock.patch.object(blockworker.multiprocessing, "parent_process", lambda _p=parent: _p), \
+                    mock.patch.object(blockworker, "_parent_pid", lambda: None), \
+                    mock.patch.object(rangeread, "map_blocks") as on:
+                blockworker.init(tempfile.gettempdir(), True, True, True, True, False, None, logging.WARNING)
+            self.assertEqual(on.called, parent is not None)
+
+
 if __name__ == "__main__":
     unittest.main()
 

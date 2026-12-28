@@ -85,7 +85,8 @@
           <span v-else-if="ms.gps.remaining != null" class="gps-dist">{{ fmtMiles(ms.gps.remaining) }}<template
             v-if="ms.gps.eta != null">, {{ fmtDur(ms.gps.eta) }}</template><template
             v-if="ms.gps.queue"> {{ t('map.stops.next') }}</template></span>
-          <span v-if="ms.gps.routeError" class="gps-warn" :title="ms.gps.routeError">{{ t('map3d.noRoadRouteHeadingStraight') }}</span>
+          <span v-if="ms.gps.routeRetryAt" class="gps-warn" :title="ms.gps.routeError">{{ t('map.dailyRoutingLimit') }}</span>
+          <span v-else-if="ms.gps.routeError" class="gps-warn" :title="ms.gps.routeError">{{ t('map3d.noRoadRouteHeadingStraight') }}</span>
           <button class="map-btn small" @click="flyTo(ms.gps.lat, ms.gps.lon)">{{ t('map3d.show') }}</button>
           <button class="map-btn small" :disabled="!!ms.cannotGo || busy" @click="teleportTo(ms.gps.lat, ms.gps.lon, ms.gps.name)">{{ criticalText("map3d.teleport", "Teleport") }}</button>
           <button class="map-btn small" :class="{ primary: ms.gps.autodrive }" @click="setAutodrive(!ms.gps.autodrive)"
@@ -108,6 +109,8 @@
             <span v-if="ms.gps.avoidHighways && !ms.gps.queue" class="gps-warn">{{ t('map.stops.addonHighways') }}</span>
           </div>
         </div>
+        <AutodriveSpeed v-if="ms.gps.autodrive" :offset="ms.gps.speedOffsetMph || 0" :metric="!!ms.gps.metric" :send-lua="engineLua"
+                        @change="value => { if (ms.gps) ms.gps.speedOffsetMph = value }" />
       </div>
     </div>
 
@@ -142,6 +145,7 @@
 <script setup>
 import { mapMessage } from "./mapMessages.js"
 import { t, criticalText, direction, notice, messageText, number } from "./i18n.js"
+import AutodriveSpeed from "./AutodriveSpeed.vue"
 import { ref, computed, watch, onMounted, onUnmounted, nextTick } from "vue"
 import { useEvents } from "@/services/events"
 import { LabelLayer } from "./map3dLabels.js"

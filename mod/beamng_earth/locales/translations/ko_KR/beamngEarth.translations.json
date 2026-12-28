@@ -15,6 +15,8 @@
   "beamngEarth.controls.reportNote.desc": "스크린샷, 위치, 성능, 하드웨어 정보를 기록하고 지도 오류, 성능 문제, 버그 또는 제안을 작성하는 창을 엽니다. GitHub에 올릴 수 있는 이슈로 저장합니다(Ctrl+Shift+E).",
   "beamngEarth.controls.reportBench.title": "BeamNG.Earth: 성능 프로파일러(30초)",
   "beamngEarth.controls.reportBench.desc": "주행 중 30초간 프레임 시간을 기록한 뒤 성능 문제 신고 창을 엽니다(Ctrl+Shift+Y).",
+  "beamngEarth.controls.busLines.title": "BeamNG.Earth: 버스 노선",
+  "beamngEarth.controls.busLines.desc": "버스 노선 창을 엽니다. 근처의 실제 노선(OpenStreetMap)을 찾아 운전하세요. 정류장이 순서대로 시내버스 표시기에 나타납니다.",
   "beamngEarth.controls.nearestStation.title": "BeamNG.Earth: 가장 가까운 주유소 또는 충전소로 안내",
   "beamngEarth.controls.nearestStation.desc": "가장 가까운 주유소를 GPS 목적지로 설정합니다. 전기차는 가까운 충전소를 안내합니다(Ctrl+Shift+Q). 연료 부족 알림에 이 단축키가 표시됩니다.",
   "beamngEarth.controls.mapToggle.title": "BeamNG.Earth: 세계 지도",

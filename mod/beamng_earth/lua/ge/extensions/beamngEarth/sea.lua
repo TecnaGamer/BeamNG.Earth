@@ -360,6 +360,35 @@ function M.onMessage(msg)
   replan(false)
 end
 
+-- The highest water surface over (x, y) of the server's set for anchorId (sea and lake tiles, rivers), or nil: none
+-- there. The tiles are whole squares, so land they cover counts only where it lies under this height (core.deckCheck).
+function M.surfaceZ(anchorId, x, y)
+  if not want or want.anchorId ~= anchorId then return nil end
+  local best = nil
+  for _, t in pairs(want.tiles or {}) do
+    if math.abs(x - t.x) <= t.size / 2 and math.abs(y - t.y) <= t.size / 2 then
+      local nx, ny = t.nx or 0, t.ny or 0
+      local z = t.z - (nx * (x - t.x) + ny * (y - t.y)) / math.sqrt(math.max(0.01, 1 - nx * nx - ny * ny))
+      if not best or z > best then best = z end
+    end
+  end
+  for _, r in pairs(want.rivers or {}) do
+    for i = 1, #r.nodes - 1 do
+      local a, b = r.nodes[i], r.nodes[i + 1]
+      local ex, ey = b[1] - a[1], b[2] - a[2]
+      local l2 = ex * ex + ey * ey
+      local t = l2 > 0 and math.max(0, math.min(1, ((x - a[1]) * ex + (y - a[2]) * ey) / l2)) or 0
+      local dx, dy = x - a[1] - t * ex, y - a[2] - t * ey
+      local half = (a[4] + t * (b[4] - a[4])) / 2
+      if dx * dx + dy * dy <= half * half then
+        local z = a[3] + t * (b[3] - a[3])
+        if not best or z > best then best = z end
+      end
+    end
+  end
+  return best
+end
+
 -- The server's rivers (key -> { kind, flow, nodes = { {x, y, z, width, depth}, ... } }) and their anchor, or nil.
 function M.rivers()
   if want then return want.rivers, want.anchorId end

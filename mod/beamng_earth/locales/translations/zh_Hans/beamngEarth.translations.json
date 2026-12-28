@@ -15,6 +15,8 @@
   "beamngEarth.controls.reportNote.desc": "截取屏幕并记录位置、性能和硬件信息，打开窗口以描述地图问题、性能问题、故障或建议，并保存为可发布到 GitHub 的问题报告（Ctrl+Shift+E）。",
   "beamngEarth.controls.reportBench.title": "BeamNG.Earth：性能分析（30 秒）",
   "beamngEarth.controls.reportBench.desc": "记录驾驶过程中 30 秒的帧时间，然后打开性能问题报告窗口（Ctrl+Shift+Y）。",
+  "beamngEarth.controls.busLines.title": "BeamNG.Earth：公交线路",
+  "beamngEarth.controls.busLines.desc": "打开公交线路窗口：查找附近的真实线路（来自 OpenStreetMap）并驾驶其中一条，各站依次显示在城市公交车的显示屏上。",
   "beamngEarth.controls.nearestStation.title": "BeamNG.Earth：导航至最近的加油站或充电站",
   "beamngEarth.controls.nearestStation.desc": "将 GPS 目的地设为最近的加油站；驾驶电动车时则设为最近的充电站（Ctrl+Shift+Q）。燃油不足提示会显示此快捷键。",
   "beamngEarth.controls.mapToggle.title": "BeamNG.Earth：世界地图",

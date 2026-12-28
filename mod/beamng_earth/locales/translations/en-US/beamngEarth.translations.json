@@ -15,6 +15,8 @@
   "beamngEarth.controls.reportNote.desc": "Captures a screenshot, the location, the performance and your hardware now, and opens a window to describe a map issue, performance issue, bug or idea; saves a ready-to-post GitHub issue (Ctrl+Shift+E).",
   "beamngEarth.controls.reportBench.title": "BeamNG.Earth: performance profiler (30 s)",
   "beamngEarth.controls.reportBench.desc": "Records 30 s of frame times while you drive, then opens the report window for a performance issue (Ctrl+Shift+Y).",
+  "beamngEarth.controls.busLines.title": "BeamNG.Earth: bus lines",
+  "beamngEarth.controls.busLines.desc": "Opens the bus lines window: find the real lines near you (from OpenStreetMap) and drive one, its stops in order on the city bus's signs.",
   "beamngEarth.controls.nearestStation.title": "BeamNG.Earth: route to the nearest station",
   "beamngEarth.controls.nearestStation.desc": "Sets the GPS to the nearest gas station, or the nearest EV charger for an electric car (Ctrl+Shift+Q). The low fuel prompt names this key.",
   "beamngEarth.controls.mapToggle.title": "BeamNG.Earth: world map",

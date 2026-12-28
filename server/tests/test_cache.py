@@ -408,8 +408,8 @@ class LifetimeTest(Base):
         put(self.root, "imagery/eox2016/14/1/0.jpg", MB, T0 - 40 * DAY)
         put(self.root, "imagery/eox2016/14/1/1.jpg", MB, T0 - 10 * DAY)
         put(self.root, "imagery/usgs/16/1/0.jpg", MB, T0 - 400 * DAY)
-        self.assertEqual([k for k in cachemod.LIFETIMES if not k.startswith("radio/")], [],
-                         "no map source limits caching time today (the radio directories keep their own days)")
+        self.assertEqual([k for k in cachemod.LIFETIMES if not k.startswith("radio/")], ["buslines/"],
+                         "no map source limits caching time today (the radio directories and the bus lines do)")
         with mock.patch.dict(cachemod.LIFETIMES, {"imagery/eox2016/": 30 * DAY}):
             c = self.make()
         self.assertFalse(exists(self.root, "imagery/eox2016/14/1/0.jpg"))
@@ -632,6 +632,186 @@ class ThreadTest(Base):
         self.assertEqual(c.usage(), (0, 0))
         c.close()
         self.assertFalse(c._thread.is_alive())
+
+    def _walk_modes(self, urgent):
+        """The background_io calls of the cache thread (the walk) and the sweep thread, by thread name."""
+        calls, done = [], threading.Event()
+
+        def fake(on=True):
+            calls.append((threading.current_thread().name, on))
+            if threading.current_thread().name == "cache-sweep" and not on:
+                done.set()
+            return True
+        self.enterContext(mock.patch.object(cachemod, "background_io", fake))
+        self.enterContext(mock.patch.object(cachemod, "WALK_DELAY_S", 0.0 if not urgent else 30.0))
+        put(self.root, "imagery/usgs/16/1/0.jpg", MB, T0 - DAY)
+        c = cachemod.Cache(self.root, 20, now=self.clock, start=False)
+        if urgent:
+            c.walk_soon()
+        c._thread = threading.Thread(target=c._run, name="cache", daemon=True)
+        c._thread.start()
+        self.assertTrue(c._ready_ev.wait(10))
+        self.assertTrue(done.wait(10))
+        c.close()
+        return [on for name, on in calls if name == "cache"], [on for name, on in calls if name == "cache-sweep"]
+
+    def test_walk_in_background_mode(self):
+        walk, sweep = self._walk_modes(urgent=False)
+        self.assertEqual(walk, [True, False], "the walk in the background mode, eviction after it at normal")
+        self.assertEqual(sweep, [True, False], "begin and end balanced on the sweep's thread")
+
+    def test_walk_a_caller_waits_for_stays_normal(self):
+        walk, sweep = self._walk_modes(urgent=True)
+        self.assertEqual(walk, [], "walk_soon before the walk: never in the background mode")
+        self.assertEqual(sweep, [True, False])
+
+    def test_walk_leaves_background_mode_before_the_lock(self):
+        """The index rebuilt under self._lock at normal priority: Cache.read / used take that lock (a read must not
+        wait behind a low-priority thread). The directory walk and the expiry deletes before it stay in the mode."""
+        put(self.root, "imagery/usgs/16/1/0.jpg", MB, T0 - DAY)
+        c = cachemod.Cache(self.root, 20, now=self.clock, start=False)
+        calls = []
+        self.enterContext(mock.patch.object(
+            cachemod, "background_io", lambda on=True: calls.append((on, c._lock.locked(), c.ready)) or True))
+        c._walk_bg = True
+        c.scan()
+        self.assertEqual(calls, [(False, False, False)], "left before the lock is taken and the index rebuilt")
+        self.assertFalse(c._walk_bg)
+        self.assertTrue(c.ready)
+
+    def test_background_io_helper(self):
+        calls = []
+        self.enterContext(mock.patch.object(cachemod, "background_io", lambda on=True: calls.append(on) or True))
+        wanted = threading.Event()
+        bg = cachemod.BackgroundIO(wanted)
+        bg.poll()
+        self.assertEqual(calls, [True], "not wanted yet: stays in the mode")
+        wanted.set()
+        bg.poll()
+        bg.poll()
+        bg.end()
+        self.assertEqual(calls, [True, False], "wanted: left once, end() after it a no-op")
+        calls.clear()
+        bg = cachemod.BackgroundIO(wanted)
+        bg.poll()
+        bg.end()
+        self.assertEqual(calls, [], "wanted already: never entered")
+        self.enterContext(mock.patch.object(cachemod, "background_io", lambda on=True: calls.append(on) or False))
+        cachemod.BackgroundIO().end()
+        self.assertEqual(calls, [True], "a begin that did not take (off, elsewhere): no end")
+
+    def _prune_modes(self, wanted_at=None):
+        """earthd.prune_own_caches' background_io calls and its compaction, in order; wanted_at: the step (a
+        function earthd calls) that sets revisit.COMPACT_SOON (covermap's query) when it runs."""
+        import revisit
+        order = []
+        revisit.COMPACT_SOON.clear()
+        self.addCleanup(revisit.COMPACT_SOON.clear)
+        self.enterContext(mock.patch.object(cachemod, "background_io", lambda on=True: order.append(on) or True))
+        compact = revisit.compact
+        self.enterContext(mock.patch.object(earthd.revisitmod, "compact",
+                                            lambda *a: order.append("compact") or compact(*a)))
+        if wanted_at is not None:
+            mod, name = wanted_at
+            real = getattr(mod, name)
+
+            def step(*a, **kw):
+                revisit.COMPACT_SOON.set()
+                return real(*a, **kw)
+            self.enterContext(mock.patch.object(mod, name, step))
+        earthd.prune_own_caches(self.root, T0)
+        return order
+
+    def test_prune_in_background_mode(self):
+        self.assertEqual(self._prune_modes(), [True, False, True, "compact", False],
+                         "normal for the revisit packs (the store's lock), begin and end balanced after the compaction")
+
+    def test_prune_leaves_background_mode_when_the_map_waits(self):
+        self.assertEqual(self._prune_modes((earthd.mapdatamod, "start_pruner")), [True, False, "compact"],
+                         "the map's view waits for the compaction: normal priority from the next step on")
+
+    def test_walk_soon_mid_walk_leaves_background_mode(self):
+        calls = []
+        self.enterContext(mock.patch.object(cachemod, "background_io", lambda on=True: calls.append(on) or True))
+        self.enterContext(mock.patch.object(cachemod, "WALK_YIELD_N", 1))
+        for i in range(3):
+            put(self.root, f"imagery/usgs/16/1/{i}.jpg", MB, T0 - DAY)
+        c = cachemod.Cache(self.root, 20, now=self.clock, start=False)
+        c._walk_bg = True
+        c.walk_soon()
+        c.scan()
+        self.assertEqual(calls, [False])
+        self.assertFalse(c._walk_bg)
+
+    def test_background_io_off_switch_and_elsewhere(self):
+        self.enterContext(mock.patch.object(cachemod, "WALK_BACKGROUND", False))
+        self.assertFalse(cachemod.background_io(True))
+        if sys.platform != "win32":
+            self.enterContext(mock.patch.object(cachemod, "WALK_BACKGROUND", True))
+            self.assertFalse(cachemod.background_io(True), "Windows only")
+
+    def test_background_io_lowers_no_cpu_priority(self):
+        """The walk's thread holds the GIL: of a thread's priorities only the I/O hint may be lowered."""
+        import ctypes
+        calls = []
+
+        class Dll:
+            def __init__(self, name, **kw):
+                self._name = name
+
+            def __getattr__(self, fn):
+                def call(*a):
+                    calls.append((self.__dict__["_name"], fn, *(x for x in a if isinstance(x, int))))
+                    if fn == "NtSetInformationThread":
+                        calls.append(a[2]._obj.value)
+                        return 0
+                    return 1
+                self.__dict__[fn] = call
+                return call
+        self.enterContext(mock.patch.object(ctypes, "WinDLL", Dll, create=True))
+        self.enterContext(mock.patch.object(cachemod.sys, "platform", "win32"))
+        self.enterContext(mock.patch.object(cachemod, "WALK_BACKGROUND", True))
+        self.assertTrue(cachemod.background_io(True))
+        self.assertTrue(cachemod.background_io(False))
+        self.assertEqual([c for c in calls if isinstance(c, int)], [0, 2], "very low, then normal")
+        self.assertEqual({c[1] for c in calls if isinstance(c, tuple)}, {"GetCurrentThread", "NtSetInformationThread"})
+        self.assertTrue(all(c[3] == 22 for c in calls if isinstance(c, tuple) and c[1] == "NtSetInformationThread"))
+
+    def test_normal_inside_background_io(self):
+        calls, wanted = [], threading.Event()
+        self.enterContext(mock.patch.object(cachemod, "background_io", lambda on=True: calls.append(on) or True))
+        bg = cachemod.BackgroundIO(wanted)
+        with bg.normal():
+            calls.append("step")
+        with bg.normal():
+            wanted.set()
+        bg.end()
+        self.assertEqual(calls, [True, False, "step", True, False], "wanted during the step: not entered again")
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows' I/O priority")
+    def test_background_io_on_windows(self):
+        import ctypes
+        from ctypes import wintypes
+        k32, nt = ctypes.WinDLL("kernel32"), ctypes.WinDLL("ntdll")
+        k32.GetCurrentThread.restype = wintypes.HANDLE
+        k32.GetThreadPriority.argtypes = (wintypes.HANDLE,)
+        nt.NtQueryInformationThread.argtypes = (wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.ULONG,
+                                                ctypes.c_void_p)
+        out = []
+
+        def look():
+            hint = wintypes.ULONG(99)
+            me = k32.GetCurrentThread()
+            nt.NtQueryInformationThread(me, 22, ctypes.byref(hint), 4, None)
+            return hint.value, k32.GetThreadPriority(me)
+
+        def body():
+            for on in (True, False):
+                out.append((cachemod.background_io(on), look()))
+        t = threading.Thread(target=body)
+        t.start()
+        t.join(5)
+        self.assertEqual(out, [(True, (0, 0)), (True, (2, 0))], "the I/O hint alone; the CPU priority stays normal")
 
 
 # --- the producers -------------------------------------------------------------------------------
