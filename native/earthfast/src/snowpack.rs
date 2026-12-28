@@ -1185,8 +1185,8 @@ pub fn sample_inputs(x: &mut u64) -> SampleInputs {
 
 /// A cell as the builder would make it from at least SAMPLE_LEAD + hours + SNOW_LOOKAHEAD forcing records
 /// and drawn inputs: the S1 field's tables hour by hour (cell_table with its settling chain, warmed 4 evaluations before H0),
-/// the state entering H0 (run_band_state's packs at the record before H0, the chain's bins, the roads from clean
-/// pavement at the window's start), the window's forcing; satellite days from `x`.
+/// the state entering H0 (run_band_state's packs at the record before H0, the chain's bins, the roads from the same
+/// seed depth at the window's start: snow::seed_roads), the window's forcing; satellite days from `x`.
 pub fn sample_cell(recs_flat: &[i32], hours: usize, ci: u16, cj: u16, inp: &SampleInputs, x: &mut u64) -> Cell {
     let recs = snow::rows(recs_flat);
     let lat_e2 = lat_e2_of(cj);
@@ -1209,9 +1209,9 @@ pub fn sample_cell(recs_flat: &[i32], hours: usize, ci: u16, cj: u16, inp: &Samp
     let state = (0..n).map(|i| {
         let z = (k_lo + i as i32) * BAND_M;
         let site = band_site(z, z_cell, lat_e2);
-        let (ground, _) = snowfield::run_band_state(&recs, SAMPLE_LEAD - 1, z, z_cell, lat_e2,
-                                                    snowfield::seed_at(&inp.seed, z as i64));
-        let mut roads = [Road::default(); ROADS];
+        let seed = snowfield::seed_at(&inp.seed, z as i64);
+        let (ground, _) = snowfield::run_band_state(&recs, SAMPLE_LEAD - 1, z, z_cell, lat_e2, seed);
+        let mut roads = snow::seed_roads(seed, 0, inp.regime as i64);
         for r in 0..SAMPLE_LEAD {
             step_roads(&mut roads, &recs, r, &site, inp.regime as i64);
         }
@@ -1672,7 +1672,7 @@ mod tests {
     #[test]
     fn replay_from_state_is_the_full_run() {
         // S + F replayed to hour h is the kernel run from the window's start to H0 + h: the ground packs (snowfield's
-        // run_band) and the roads (snow.rs run_roads at the row's site)
+        // run_band) and the roads (snow.rs run_roads' loop at the row's site, from the profile's seed)
         let mut x = 99u64;
         for k in 0..3 {
             let f = sample_records(sample_seed(3, k), SAMPLE_LEAD + 48);
@@ -1687,17 +1687,42 @@ mod tests {
             for row in 0..c.n_rows() {
                 let z = (c.k_lo as i32 + row as i32) * BAND_M;
                 let site = band_site(z, c.z_cell as i32, c.lat_e2());
+                let mut roads = snow::seed_roads(snowfield::seed_at(&inp.seed, z as i64), 0, c.regime as i64);
+                let full: Vec<_> = (0..SAMPLE_LEAD + 36).map(|i| {
+                    step_roads(&mut roads, &recs, i, &site, c.regime as i64);
+                    road_outputs(&roads, &snow::downscale(recs[i], &site))
+                }).collect();
                 for h in [0usize, 1, 17, 30, 31, 32, 33, 34, 35] {
                     let (g, _roads, _last) = c.replay(row, h).unwrap();
                     let (g_full, _) = snowfield::run_band_state(&recs, SAMPLE_LEAD + h, z, inp.z_cell, c.lat_e2(),
                                                                 snowfield::seed_at(&inp.seed, z as i64));
                     assert_eq!(g, g_full, "row {row} hour {h}");
-                    let full = snow::run_roads(&recs, SAMPLE_LEAD + h, &site, c.regime as i64);
-                    assert_eq!(c.roads_out(row, h).unwrap(), full, "row {row} hour {h}");
+                    assert_eq!(c.roads_out(row, h).unwrap(), full[SAMPLE_LEAD + h], "row {row} hour {h}");
                 }
             }
             assert!(c.replay(c.n_rows(), 0).is_none() && c.replay(0, 36).is_none());
         }
+    }
+
+    #[test]
+    fn a_cold_starts_roads_enter_under_the_lying_snow() {
+        // 40 cm at the cold start, ten dry days at -6 degC: S and the replayed window have the unplowed P4 covered, the
+        // plowed classes (M2) clean
+        let f: Vec<i32> = (0..SAMPLE_LEAD + 48).flat_map(|i| {
+            let mut r = [MISSING; NF];
+            (r[snow::F_T2M], r[snow::F_HOUR], r[snow::F_MONTH]) = (-600, (i % 24) as i32, 1);
+            r
+        }).collect();
+        let mut x = 17;
+        let inp = SampleInputs { zmin: 0, zmax: 0, z_cell: 0, regime: 2, seed: snowfield::seed_profile(&[(0, 400)]),
+                                 ..sample_inputs(&mut x) };
+        let c = sample_cell(&f, 36, 640, 200, &inp, &mut x);
+        let row = (-c.k_lo) as usize;
+        for k in 0..ROADS {
+            let (s, o) = (c.state[row].roads[k], c.roads_out(row, 35).unwrap()[k]);
+            assert_eq!((s.loose + s.packed > 0, o.depth > 500), (k % CLASSES == 4, k % CLASSES == 4), "{k} {s:?} {o:?}");
+        }
+        assert!(check_state(&c.state[row]).is_ok());
     }
 
     #[test]
@@ -2049,7 +2074,7 @@ mod tests {
     }
 
     /// Shared with the Python binding test on both CI platforms.
-    const SELFTEST_1_6: u64 = 9_503_278_774_747_938_345;
+    const SELFTEST_1_6: u64 = 17_234_208_721_855_901_314;
 
     #[test]
     fn selftest_golden() {

@@ -140,6 +140,9 @@ def message(recs, upto, t, lat, lon, z_site, z_cell, regime, prev_bin=-1, src="r
     wet-road part only (conditions dry / damp / wet: snow.rs wet_only; no ground snow, bands or lake ice)."""
     fast.require(NATIVE, "snow state")
     lat_e2 = int(round(lat * 100))
+    if not winter:              # (snow lying from before the window is winter's: the water film starts on clean roads)
+        recs = np.array(recs, np.int32)
+        recs[:1, F["F_DEPTH"]] = 0
     g, roads, bands, lake = fast._ef.snow_state(np.ascontiguousarray(recs, np.int32), int(upto), int(z_site),
                                                 int(z_cell), lat_e2, int(built), 0, False, int(regime), int(prev_bin))
     return _message_parts(g, roads, bands, lake, t, lat, lon, z_site, z_cell, regime, src, raw, winter, prev_banks)
