@@ -170,6 +170,7 @@ mod snowroad; // winter W3 (BNE_WINTER): snowy roads by plow class, sidewalks, s
 mod photomesh;
 mod deshadow;
 mod colormatch;
+mod mpwire;
 mod finished_tile;
 mod farglobal;
 mod farowner;
@@ -6820,6 +6821,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(dsm::fill_holes, m)?)?;
     m.add_function(wrap_pyfunction!(roadgeom::dedupe_polyline, m)?)?;
     m.add_function(wrap_pyfunction!(roadsmooth::road_smooth_line, m)?)?;
+    mpwire::register(m)?;
     m.add_function(wrap_pyfunction!(roadgeom::curve_deck, m)?)?;
     m.add_function(wrap_pyfunction!(roadgeom::curve_deck_radii, m)?)?;      // (390: BNE_DECK_K_SPEED)
     m.add_function(wrap_pyfunction!(roadgeom::deck_crest_radii, m)?)?;

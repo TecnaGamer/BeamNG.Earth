@@ -34,6 +34,12 @@ turbojpeg-sys = { version = "=1.2.0", path = "vendor/turbojpeg-sys-1.2.0", defau
 zstd = { version = "0.13", default-features = false }
 # Stable traffic-piece priority, compatible with the original route stream's BLAKE2s-64 priorities.
 blake2 = "0.10"
+# BeamMP's wire format uses a modified Base64 alphabet and SHA-1 item IDs.
+# These versions implement the existing plugin protocol (MIT or Apache-2.0).
+base64 = "0.23.1"
+sha1 = { version = "0.10.7", default-features = false }
+# Decode one bounded plan stream using the existing locked zlib-rs (Zlib).
+zlib-rs = { version = "0.6.8", default-features = false, features = ["std"] }
 # Coupled road profiles: native sparse convex QP solver (Apache-2.0); no BLAS or Python optimizer at runtime.
 clarabel = { version = "0.11.1", default-features = false, features = ["serde"] }
 # The direction signs' faces drawn in the kernel (dirsigns_face.rs): glyphs rasterised by fontdue (pure Rust, MIT /
