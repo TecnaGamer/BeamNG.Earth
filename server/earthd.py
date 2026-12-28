@@ -333,7 +333,8 @@ GROUND_RESEND_M, GROUND_RESEND_S = 1.0, 1.5   # ground_ahead: sent on a change, 
                                                # follow.GROUND_STALE_S is 3 s)
 DETAIL_RING_M = 128.0           # detail mode: L-1 tiles this far beyond the block (forced())
 IMG_WARM_MARGIN = 200.0         # m beyond the block's half width that warm_imagery fetches ahead
-# The place the game's level start goes to (startplace.py) loaded while the game loads (preload.py "start").
+# The place the game's level start goes to (startplace.py; nothing saved yet: the mod's default start) loaded while the
+# game loads (preload.py "start"). A harness with an empty user folder sets it off: the place is not its own.
 # BNE_START_PRELOAD=off: not
 START_PRELOAD = os.environ.get("BNE_START_PRELOAD", "on") != "off"
 # The preloads of preload.py (hover, the pick's decision archives, the level start's place and its plans; all of its

@@ -199,11 +199,12 @@ class Preloader:
             self.ex.shutdown(wait=False, cancel_futures=True)
 
     async def start_place(self, user_dir, read=None):
-        """The place the game's level start will teleport to, read on the preloader's thread (startplace.start_point)
-        and preloaded ("start") unless a teleport or close came meanwhile. Returns it, or None."""
+        """The place the game's level start will teleport to, read on the preloader's thread
+        (startplace.preload_point) and preloaded ("start") unless a teleport or close came meanwhile. Returns it, or
+        None."""
         if read is None:
             import startplace
-            read = startplace.start_point
+            read = startplace.preload_point
         gen = self.gen
         try:
             got = await asyncio.get_running_loop().run_in_executor(self._executor(), read, user_dir)

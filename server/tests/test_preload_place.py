@@ -4,6 +4,7 @@ the reviews of bc332f34 driven step by step (a manual executor: each blocking pa
 import asyncio
 import json
 import os
+import re
 import sys
 import tempfile
 import threading
@@ -280,6 +281,16 @@ class PreloaderTest(unittest.TestCase):
                 self.assertIsNone(got, late)
                 self.assertEqual(ex.jobs, [], late)
                 self.assertEqual(s.calls, [], late)
+
+    def test_a_first_start_preloads_the_mods_default_place(self):
+        import startplace
+        with tempfile.TemporaryDirectory() as d:        # (nothing saved: the default reader)
+            task = self.loop.create_task(self.pl.start_place(d))
+            self.spin()
+            self.assertEqual(self.ex.step(), "preload_point")
+            self.assertEqual(self.loop.run_until_complete(task)[:2], startplace.DEFAULT)
+        self.run_all()
+        self.assertIn(("decisions", startplace.DEFAULT[0]), self.s.calls)
 
     def test_closed_takes_nothing(self):
         self.pl.close()
@@ -589,6 +600,33 @@ class StartPlaceTest(unittest.TestCase):
             with open(os.path.join(d, "settings", "beamngEarth_lastpos.json"), "w") as f:
                 f.write('{"lat": 4' + "0" * 400 + ', "lon": -73.993}')     # (past float's range: no OverflowError)
             self.assertEqual(startplace.start_point(d)[:2], (36.6, -118.17), "a lat past float: the next one")
+
+    def test_the_mods_default_start_when_nothing_is_saved(self):
+        import startplace
+        want = startplace.DEFAULT + ("the mod's default start",)
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(startplace.preload_point(d), want)
+            self.assertIsNone(startplace.preload_point(None))
+            os.makedirs(os.path.join(d, "settings", "cloud"))
+            gs = os.path.join(d, "settings", "cloud", "game-state.json")
+            with open(gs, "w") as f:
+                json.dump({"levels": {"beamng_earth": {"defaultSpawnPointName": "bne_random"}}}, f)
+            self.assertIsNone(startplace.preload_point(d), "a random start: unknown here")
+            with open(gs, "w") as f:
+                json.dump({"levels": {"beamng_earth": {"defaultSpawnPointName": "spawn_default"}}}, f)
+            self.assertEqual(startplace.preload_point(d), want)
+            self.assertIsNone(startplace.start_point(d), "the elevation session's choice: no place")
+            with open(os.path.join(d, "settings", "beamngEarth_lastpos.json"), "w") as f:
+                json.dump({"lat": 40.7426, "lon": -73.993}, f)
+            self.assertEqual(startplace.preload_point(d), startplace.start_point(d))
+
+    def test_the_default_start_is_the_mods(self):
+        import startplace
+        core = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "mod", "beamng_earth", "lua", "ge",
+                            "extensions", "beamngEarth", "core.lua")
+        with open(core, encoding="utf-8") as f:
+            m = re.search(r"^local DEFAULT_LAT, DEFAULT_LON = (\S+), (\S+)", f.read(), re.M)
+        self.assertEqual((float(m[1]), float(m[2])), startplace.DEFAULT)
 
 
 if __name__ == "__main__":
