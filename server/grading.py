@@ -9065,12 +9065,12 @@ class PlanPack:
     a plan's end the only plan it goes on into, as lk), batter.rs's end caps'.
     Kept small (_keep): cut, abd, ba, bb and width_delta by their few rows that say anything (over 22 cells of Baltimore
     1-2 % of cut's are not NaN, under 1 % of abd's, 0-13 % of ba's and bb's not 0), of, nb and rk as int32: ~94 bytes a
-    segment for ~188. A pack under WHOLE_MAX segments stays as Rust made it: little to save, and its calls are the
-    shortest. A call takes its own segments' rows (take: the arrays Rust made, bits and types); pack.cut and the others
+    segment for ~188. A pack under WHOLE_MAX segments stays as Rust made it: at most ~1.5 MB to save, and its short
+    calls would take up to half as long again (20 m, 50 points on 9,000 segments: 0.11 -> 0.17 ms). A call takes its own segments' rows (take: the arrays Rust made, bits and types); pack.cut and the others
     are made whole, read-only, each time they are asked for."""
     _FILL = {"cut": np.nan, "abd": np.nan, "ba": 0.0, "bb": 0.0, "width_delta": 0.0}
     _INT32 = ("of", "nb", "rk")
-    WHOLE_MAX = 2048
+    WHOLE_MAX = 16384
     _SEG = ("a", "b", "za", "zb", "h", "rh", "rid", "rk", "ab", "cut", "ba", "bb", "st", "lk")   # (the kernels' order)
 
     def __init__(self, plans):
