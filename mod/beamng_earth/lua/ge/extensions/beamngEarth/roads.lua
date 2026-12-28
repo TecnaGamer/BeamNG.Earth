@@ -1261,6 +1261,7 @@ local function railVehicles()
   return out
 end
 function M.stepRails(dt)
+  if M.railsHeld then return end        -- (core: the vehicles are not where the tracks are yet, or the 3D map is elsewhere)
   if railparts.count() > 0 then railparts.update(dt, railVehicles, railPlace) end
 end
 -- The collision a piece is made with, as the routes are set; nil: what is no such piece.

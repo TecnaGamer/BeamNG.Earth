@@ -59,10 +59,10 @@ local gov = {}
 function gov:try() return true end
 function gov:charge() end
 function gov:chargeMotion() end
-local function run(s)
+local function run(s, player)
   for _ = 1, math.ceil(s * 20) do
     frameMs = frameMs + 50
-    roads.update(gov, 1, { x = train.x, y = train.y, z = train.z }, nil, A, 0.05, 0.05)
+    roads.update(gov, 1, player or { x = train.x, y = train.y, z = train.z }, nil, A, 0.05, 0.05)
   end
 end
 local function solid(name)
@@ -115,6 +115,17 @@ run(3)
 train.x, train.y = 14, 14 * 0.12
 run(1)
 T.check(solid('one') == 'None' and solid('two') == 'Collision Mesh', 'an anchor tile: in the points, on the branch')
+-- while the vehicles are not where the tracks are yet (the frame of a rebase, the 3D map at another place) nothing is set
+train.x, train.y = 7, 7 * 0.12
+run(1)
+roads.railsHeld = true
+local x, y = train.x, train.y
+train.x, train.y = x + 9000, y
+run(1, { x = x, y = y, z = train.z })
+train.x, train.y = x, y
+roads.railsHeld = nil
+run(1)
+T.check(solid('one') == 'None' and solid('two') == 'Collision Mesh', 'held: the switch as it was')
 local from = A
 for k = 1, 2 do
   local to = geodesy.newAnchor(clat + 0.12 * k, clon + 0.05 * k)

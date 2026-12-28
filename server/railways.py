@@ -766,6 +766,7 @@ MIN_LINE_M = 50.0           # m: connected track shorter than this is left out (
 
 
 LINK_M = 0.5                # m from another line a track's end is on it
+LINK_BESIDE_M = 8.0         # m from the line it left a short track still lies at its height (_linked_beds)
 
 
 def _own_crossing(xy):
@@ -1621,53 +1622,92 @@ def _beds_fit(frame, rails, ground, nat, underpasses, load=None, elev=None, trus
                 z, ok = _fill_gaps(xy, z, nat, with_trust=True)
         out.append((z, np.asarray(ground(xy), np.float64)))
         sure.append(ok)
-    _linked_beds(rails, out, sure)
+    _linked_beds(rails, out, sure, nat)
     if trust is not None:
         trust.extend(sure)
     return out
 
 
-def _linked_beds(rails, beds, sure):
-    """A short track off others' lines (parts(links=): a crossover, a spur, not in the lattice): from the one's bed over to
-    the other's, or at its one track's, in beds and sure (_beds_fit's, changed in place)."""
+def _linked_beds(rails, beds, sure, nat):
+    """Short tracks off others' lines (parts(links=): a crossover, a spur, not in the lattice), those joined end to end
+    as one: from the one's bed over to the other's, or on from its one track's, in beds and sure (_beds_fit's, changed in
+    place). nat: the natural ground."""
+    lines = [np.asarray(r[3], np.float64)[:, :2] for r in rails]
+    todo = {n for n, (r, xy, ok) in enumerate(zip(rails, lines, sure))
+            if not ok.any() and r[2] == "ground" and r[1] != "tram" and len(xy) > 1
+            and 0.0 < float(dnp.hypot(*np.diff(xy, axis=0).T).sum()) < MIN_LINE_M}
+    if not todo:
+        return
+    short = set(todo)
+    laid = np.array([bool(ok.any()) and len(xy) > 1 for ok, xy in zip(sure, lines)])
+    lo, hi = np.array([xy.min(0) for xy in lines]) - LINK_M, np.array([xy.max(0) for xy in lines]) + LINK_M
+
     def foot(p, n):
-        """(m, bed) of part n's line nearest the points p (k, 2)."""
-        xy = np.asarray(rails[n][3], np.float64)[:, :2]
+        """(m, bed, past its end) of part n's line nearest the points p (k, 2)."""
         z = np.asarray(beds[n][0], np.float64)
-        a, d = xy[:-1], np.diff(xy, axis=0)
-        t = np.clip(((p[:, None] - a) * d).sum(-1) / np.maximum((d * d).sum(1), 1e-12), 0.0, 1.0)
+        a, d = lines[n][:-1], np.diff(lines[n], axis=0)
+        t = ((p[:, None] - a) * d).sum(-1) / np.maximum((d * d).sum(1), 1e-12)
+        over = t
+        t = np.clip(t, 0.0, 1.0)
         q = dnp.sq(a + t[..., None] * d - p[:, None]).sum(-1)
         k = q.argmin(1)
         i = np.arange(len(p))
-        return np.sqrt(q[i, k]), z[k] + t[i, k] * (z[k + 1] - z[k])
-    had = [bool(ok.any()) for ok in sure]
-    todo = {}
-    for n, (_f, c, kind, xy) in enumerate(rails):
-        xy = np.asarray(xy, np.float64)[:, :2]
-        if not had[n] and kind == "ground" and c != "tram" and len(xy) > 1:
-            s = np.concatenate([[0.0], np.cumsum(dnp.hypot(*np.diff(xy, axis=0).T))])
-            if 0.0 < s[-1] < MIN_LINE_M:
-                todo[n] = xy, s / s[-1]
-    # those between two laid tracks first, then a spur (or a half of a crossover) on its one track's level, and again:
-    # a track just laid carries the next
+        past = (k == 0) & (over[i, k] < 0.0) | (k == len(d) - 1) & (over[i, k] > 1.0)
+        return np.sqrt(q[i, k]), z[k] + t[i, k] * (z[k + 1] - z[k]), past
+
+    def host(p):
+        """The laid track the point p (2,) lies on, None: none; one of the lattice's before a short one."""
+        by = [(float(foot(p[None], m)[0][0]), m) for m in np.flatnonzero(laid & ((lo <= p) & (p <= hi)).all(1)).tolist()]
+        return min(((m in short, d, m) for d, m in by if d <= LINK_M), default=(None,))[-1]
+
+    def level(xy, g, m):
+        """The heights of a track xy that leaves track m at its first point: m's bed beside it, past that on from there
+        as the ground (g) goes."""
+        d, z, past = foot(xy, m)
+        off = np.flatnonzero((d > LINK_BESIDE_M) | past)
+        k = max(int(off[0]) - 1, 0) if len(off) else len(xy) - 1
+        return np.concatenate([z[:k + 1], z[k] + (g[k + 1:] - g[k])])
     while todo:
-        hosts = {}
-        for n, (xy, _w) in todo.items():
-            hosts[n] = []
-            for p in (xy[:1], xy[-1:]):
-                by = [(float(foot(p, m)[0][0]), m) for m, r in enumerate(rails)
-                      if had[m] and len(r[3]) > 1 and (np.asarray(r[3])[:, :2].min(0) - LINK_M <= p[0]).all()
-                      and (np.asarray(r[3])[:, :2].max(0) + LINK_M >= p[0]).all()]
-                by = [v for v in by if v[0] <= LINK_M]
-                hosts[n] += [min(by)[1]] if by else []
-        most = max(len(h) for h in hosts.values())
+        ends = [(n, e, lines[n][-e]) for n in sorted(todo) for e in (0, 1)]        # (e: 0 the first point, 1 the last)
+        on = {(n, e): host(p) for n, e, p in ends}
+        at = np.array([p for *_, p in ends])
+        next_ = {}
+        for (n, e, p) in ends:
+            by = np.flatnonzero(dnp.sq(at - p).sum(1) <= LINK_M * LINK_M).tolist()
+            if on[n, e] is None and len(by) == 2:
+                next_[n, e] = next(ends[k][:2] for k in by if ends[k][:2] != (n, e))
+        chains, seen = [], set()
+        for n, e, _p in ends:
+            if n in seen or next_.get((n, e), (n, 0))[0] != n:
+                continue                    # (from a chain's one end; a ring of them has none)
+            chain, at_ = [], (n, e)
+            while at_ is not None and at_[0] not in seen:
+                seen.add(at_[0])
+                chain.append(at_)
+                at_ = next_.get((at_[0], 1 - at_[1]))
+            chains.append((chain, on[n, e], on[chain[-1][0], 1 - chain[-1][1]]))
+        most = max((sum(h is not None for h in c[1:]) for c in chains), default=0)
         if not most:
             break
-        for n in [n for n, h in hosts.items() if len(h) == most]:
-            xy, w = todo.pop(n)
-            beds[n] = (foot(xy, hosts[n][0])[1] * (1.0 - w) + foot(xy, hosts[n][-1])[1] * w, beds[n][1])
-            sure[n] = np.ones(len(xy), bool)
-        had = [bool(ok.any()) for ok in sure]
+        # (those between two laid tracks first; then those on one, which may carry the next)
+        for chain, a, b in chains:
+            if (a is not None) + (b is not None) != most:
+                continue
+            if a is None:
+                chain, a, b = [(n, 1 - e) for n, e in chain[::-1]], b, a
+            xy = np.concatenate([lines[n][::-1 if e else 1] for n, e in chain])
+            g = _smooth_ground(xy, nat, even=True)
+            z = level(xy, g, a)
+            if b is not None:
+                w = np.concatenate([[0.0], np.cumsum(dnp.hypot(*np.diff(xy, axis=0).T))])
+                w /= w[-1]
+                z = z * (1.0 - w) + level(xy[::-1], g[::-1], b)[::-1] * w
+            for n, e in chain:
+                own, z = z[:len(lines[n])], z[len(lines[n]):]
+                beds[n] = (own[::-1 if e else 1].copy(), beds[n][1])
+                sure[n] = np.ones(len(own), bool)
+                laid[n] = True
+                todo.discard(n)
 
 
 def _fill_gaps(xy, z, nat, with_trust=False):
@@ -1696,16 +1736,17 @@ def _fill_gaps(xy, z, nat, with_trust=False):
     return (z, ok) if with_trust else z
 
 
-def _smooth_ground(xy, nat, n=FIT_SMOOTH_N):
+def _smooth_ground(xy, nat, n=FIT_SMOOTH_N, even=False):
     """nat(xy) (n,) averaged over the n points either side along the part (fewer at its ends), each point's own sum in
-    the same order wherever the part was clipped (no running sum from the clip's start). Pure given nat."""
+    the same order wherever the part was clipped (no running sum from the clip's start). even: as many before as after
+    (near an end the mean of one side lies off a grade). Pure given nat."""
     g = np.asarray(nat(np.asarray(xy, np.float64)[:, :2]), np.float64).reshape(len(xy))
     k = len(g)
     acc, cnt = np.zeros(k), np.zeros(k)
     at = np.arange(k)
     for d in range(-n, n + 1):
         idx = at + d
-        ok = (idx >= 0) & (idx < k)
+        ok = (idx >= 0) & (idx < k) & (not even or (at - d >= 0) & (at - d < k))
         acc[ok] += g[idx[ok]]
         cnt[ok] += 1.0
     return acc / np.maximum(cnt, 1.0)
@@ -1983,7 +2024,7 @@ def crossing_props(frame, tx, ty, cells, ground, left_hand=False, kits=None, cou
                                       lon=float(frame.lon0 if hasattr(frame, "lon0") else 0.0), left_hand=left_hand,
                                       owns=lambda x, y: roadsmod.box_owns(box, x, y))
     osm_kit = _osm_kits(frame, cells)
-    rows, done, street = [], set(), {}
+    rows, moved, done, street = [], [], set(), {}
 
     def device(ri, pt, sp):
         """The kit track ri gets at the crossing pt of a road, None: none."""
@@ -2013,34 +2054,71 @@ def crossing_props(frame, tx, ty, cells, ground, left_hand=False, kits=None, cou
                 continue
             new = _crossing_rows(pt, line, rxy, sp, kit, americas, left_hand, ground)
             if RAIL_COLLIDE:            # (a train can run there)
-                own = {k for k, _s, p in crs if device(k, np.asarray(p, np.float64), sp)}
-                new = _posts_clear(new, [xy for _f, xy, _c in rails], own, _unit_at(line, pt), pt, ground)
+                new, far = _posts_clear(new, kit, pt, line, sp, roads, [xy for _f, xy, _c in rails], ri,
+                                        lambda k, q: device(k, q, sp), ground)
+                moved += far
             rows += new
-    return rows
+    return _one_post(rows, moved)
 
 
 CROSSING_POST_FREE_M = 2.5  # m from a track's axis to a crossing's posts (a wagon is 1.6 m wide each side, more in a bend)
 
 
-def _posts_clear(rows, tracks, own, along, pt, ground):
-    """A crossing's rows (at pt of a road running along) with none in a track: left out in one of the tracks in own, whose
-    posts stand outside; moved out along the road past one that has none (an abandoned track, a light rail line)."""
-    out = []
+def _posts_clear(rows, kit, pt, line, sp, roads, tracks, own, device, ground):
+    """(rows, those of them moved): track own's crossing's (at pt of the road line, sp) with none in a track: moved out along the
+    road past those that have no device of their own there or a weaker one (an abandoned track, a light rail line, one out
+    of use: device(track, place)), left out where the next has its own, whose posts stand outside."""
+    out, moved = [], []
+    r = _unit_at(line, pt)
+    d = np.diff(line, axis=0)
+    s = np.concatenate([[0.0], np.cumsum(dnp.hypot(*d.T))])
     for row in rows:
-        at = np.array(row[1:3], np.float64)
-        gone = {k for k, xy in enumerate(tracks) if _line_gap(xy, at) < CROSSING_POST_FREE_M}
-        if gone:
-            if gone & own:
+        q = np.array(row[1:3], np.float64)
+        along, off = float(((q - pt) * r).sum()), float(r[0] * (q - pt)[1] - r[1] * (q - pt)[0])
+        for k in range(33):
+            if k:                       # (0.5 m on, beside the road as it runs there; straight on past its end)
+                a = _arc_at(line, s, pt) + along + (0.5 * k if along > 0.0 else -0.5 * k)
+                i = min(max(int(np.searchsorted(s, a, "right")) - 1, 0), len(d) - 1)
+                u = d[i] / max(s[i + 1] - s[i], 1e-9)
+                q = line[i] + u * (a - s[i]) + np.array([-u[1], u[0]]) * off
+            by = [n for n, xy in enumerate(tracks) if _line_gap(xy, q) < CROSSING_POST_FREE_M]
+            if any(KIT_RANK.index(device(n, q) or "") >= KIT_RANK.index(kit) for n in by if n != own):
+                break
+            if by or k and any(_line_gap(xy, q) < w.width / 2 for _f, w, xy in roads):
                 continue
-            u = along if float((at - pt) @ along) > 0.0 else -along
-            free = (at + u * (0.5 * k) for k in range(1, 25))
-            at = next((q for q in free if all(_line_gap(xy, q) >= CROSSING_POST_FREE_M for xy in tracks)), None)
-            if at is None:
-                continue
-            row = [row[0], round(float(at[0]), 2), round(float(at[1]), 2),
-                   round(float(np.asarray(ground(at[None]), np.float64).ravel()[0]), 2), *row[4:]]
-        out.append(row)
-    return out
+            if k:
+                turn = math.degrees(dmath.atan2(r[0] * u[1] - r[1] * u[0], float((r * u).sum())))
+                row = [row[0], round(float(q[0]), 2), round(float(q[1]), 2),
+                       round(float(np.asarray(ground(q[None]), np.float64).ravel()[0]), 2),
+                       round((row[4] + turn) % 360.0, 1), *row[5:]]
+                moved.append(row)
+            out.append(row)
+            break
+    return out, moved
+
+
+KIT_RANK = ("", "cross", "flash", "gate")
+
+
+def _one_post(rows, moved):
+    """rows without a post beside another that faces the same way, where one of the two was moved there (_posts_clear):
+    the stronger stays, of two alike the one that was not moved."""
+    def rank(row):
+        return next(k for k, v in enumerate(KIT_RANK) if v and row[0].startswith("rr" + v))
+    for m in moved:
+        near = [r for r in rows if r is not m and dnp.sq(np.subtract(r[1:3], m[1:3])).sum() < 25.0
+                and abs((r[4] - m[4] + 180.0) % 360.0 - 180.0) < 30.0]
+        gone = [m] if any(rank(r) >= rank(m) for r in near) else near
+        rows = [r for r in rows if not any(r is g for g in gone)]
+    return rows
+
+
+def _arc_at(line, s, pt):
+    """m along the polyline line (s: its points') to its place nearest pt."""
+    a, d = line[:-1], line[1:] - line[:-1]
+    t = np.clip(((pt - a) * d).sum(1) / np.maximum((d * d).sum(1), 1e-12), 0.0, 1.0)
+    k = int(dnp.sq(a + t[:, None] * d - pt).sum(1).argmin())
+    return float(s[k] + t[k] * (s[k + 1] - s[k]))
 
 
 def _line_gap(line, pt):

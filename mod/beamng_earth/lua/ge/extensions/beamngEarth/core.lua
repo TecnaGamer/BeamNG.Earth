@@ -3789,6 +3789,7 @@ local function onUpdate(dtReal, dtSim)
     -- (the meshes round the car always first; the rest of the place's meshes and the far tiles share what is left
     -- while far tiles wait: governor.lua lanes, roads.lua NEAR_FIRST_M)
     gov.farWait = farfield.importWaiting()
+    roads.railsHeld = st.lagProbe ~= nil or st.viewFrame ~= nil
     roads.update(gov, st.anchorId, st.player, M.viewAway(), st.anchor, dtSim or dtReal, dtReal)
     gasstations.update(gov)
     -- the terrain rim skirt: one side's piece a frame at most, charged as 'rim' (rimskirt.step; a flag test when off)

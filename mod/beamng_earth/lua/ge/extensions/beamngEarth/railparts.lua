@@ -85,7 +85,7 @@ function M.add(key, t, routes)
     end
   end
   tiles[key] = e
-  linked = false
+  linked, since = false, M.CHECK_S      -- (looked at in the next frame: before its pieces are made, or a ghost under it goes)
   count = count + 1
 end
 

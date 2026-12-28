@@ -162,18 +162,78 @@ class StationCrossingTest(unittest.TestCase):
                 self.assertTrue(rows[True][0][2] > y[0] and rows[True][1][2] < y[0] or
                                 rows[True][1][2] > y[0] and rows[True][0][2] < y[0], "one on each approach")
 
+    def rows(self, lines, classes, states=None, on=True):
+        f = features(lines, classes, subtypes=["rail" if c in railways.DRAWN else "road" for c in classes])
+        if states:
+            f.attrs["osm_railway"] = np.array(states, dtype=object)
+        with mock.patch.object(railways, "RAIL_COLLIDE", on):
+            return railways.crossing_props(FRAME, 0, 0, [f], flat)
+
+    def test_one_gate_each_side_whatever_lies_between(self):
+        def track(y):
+            return [(-50.0, y), (300.0, y)]
+        road = [(120.0, 0.0), (120.0, 250.0)]
+        for name, lines, classes, states in (
+                ("abandoned between two", [track(100.0), track(104.5), track(109.0), road], [SG] * 3 + ["secondary"],
+                 ["rail", "abandoned", "rail", ""]),
+                ("the road in two ways", [track(100.0), track(104.5), [(120.0, 0.0), (120.0, 102.2)], [(120.0, 102.2), (120.0, 250.0)]],
+                 [SG] * 2 + ["secondary"] * 2, None),
+                ("beside one out of use", [track(100.0), track(104.5), road], [SG] * 2 + ["secondary"], ["rail", "disused", ""])):
+            rows = self.rows(lines, classes, states)
+            self.assertEqual([r[0] for r in rows], ["rrgate"] * 2, name)
+            a, b = sorted(r[2] for r in rows)
+            top = max(p[1] for x, c in zip(lines, classes) if c == SG for p in x)
+            self.assertTrue(a <= 97.5 and b >= top + 2.4, (name, rows))
+
+    def test_a_moved_gate_stands_beside_the_road(self):
+        """(a road that bends behind the tracks: it stood in the carriageway)"""
+        for bend, y0 in ((b, y) for b in (-40, -25, -15, 15, 25, 40) for y in (105.0, 109.0)):
+            u = np.array([np.sin(np.radians(bend)), np.cos(np.radians(bend))])
+            road = [(120.0, 0.0), (120.0, y0), tuple(np.array([120.0, y0]) + 100 * u)]
+            rows = self.rows([[(-50.0, y), (300.0, y)] for y in (100.0, 104.5, 109.0)] + [road], [SG] * 3 + ["secondary"],
+                             ["rail", "abandoned", "abandoned", ""])
+            self.assertEqual([r[0] for r in rows], ["rrgate"] * 2, bend)
+            for r in rows:
+                self.assertGreaterEqual(railways._line_gap(np.array(road), r[1:3]), 4.0, (bend, r))
+                self.assertTrue(all(abs(r[2] - 0.9973 * y) >= 2.45 for y in (100.0, 104.5, 109.0)), (bend, r))    # (ENU metres)
+
+    def linked(self, tracks, level, ground):
+        """_linked_beds over tracks [(points, True: with a bed of its own)]: their beds."""
+        rails = [(str(n), SG, "ground", railways._resample(np.array(xy, float), 2.0)) for n, (xy, _b) in enumerate(tracks)]
+        beds = [((level if b else ground)(r[3]), None) for r, (_x, b) in zip(rails, tracks)]
+        sure = [np.full(len(r[3]), b) for r, (_x, b) in zip(rails, tracks)]
+        railways._linked_beds(rails, beds, sure, ground)
+        return [z for z, _g in beds], [bool(s.all()) for s in sure]
+
     def test_a_short_track_lies_at_its_tracks_level(self):
         """(_linked_beds: a dead-end spur, a spur off it, a crossover mapped in two halves, none with a bed of its own)"""
-        def part(n, *xy):
-            return str(n), "standard_gauge", "ground", railways._resample(np.array(xy, float), 2.0)
-        rails = [part(0, (0, 0), (200, 0)), part(1, (0, 5), (200, 5)), part(2, (50, 0), (90, -4)), part(3, (90, -4), (115, -8)),
-                 part(4, (120, 0), (135, 2.5)), part(5, (135, 2.5), (150, 5)), part(6, (20, 60), (50, 60))]
-        beds = [(np.full(len(r[3]), 10.0 if k < 2 else 7.0), None) for k, r in enumerate(rails)]
-        sure = [np.full(len(r[3]), k < 2) for k, r in enumerate(rails)]
-        railways._linked_beds(rails, beds, sure)
-        for k, z in enumerate((10, 10, 10, 10, 10, 10, 7)):
-            np.testing.assert_allclose(beds[k][0], z, err_msg=str(k))
-        self.assertFalse(sure[6].any(), "one on its own keeps the ground's")
+        beds, sure = self.linked([([(0, 0), (200, 0)], True), ([(0, 5), (200, 5)], True), ([(50, 0), (90, -4)], False),
+                                  ([(90, -4), (115, -8)], False), ([(70, -2), (100, -6)], False), ([(120, 0), (135, 2.5)], False),
+                                  ([(150, 5), (135, 2.5)], False), ([(20, 60), (50, 60)], False)],
+                                 lambda xy: np.full(len(xy), 10.0), lambda xy: np.full(len(xy), 7.0))
+        for k, z in enumerate((10, 10, 10, 10, 10, 10, 10, 7)):
+            np.testing.assert_allclose(beds[k], z, err_msg=str(k))
+        self.assertEqual(sure, [True] * 7 + [False], "one on its own keeps the ground's")
+
+    def test_a_crossover_in_two_halves_is_one_ramp(self):
+        beds, _ = self.linked([([(0, 0), (200, 0)], True), ([(0, 5), (200, 5)], True), ([(100, 0), (120, 2.5)], False),
+                               ([(140, 5), (120, 2.5)], False)], lambda xy: 10.0 + 0.15 * xy[:, 1], lambda xy: np.full(len(xy), 9.0))
+        z = np.r_[beds[2], beds[3][::-1]]
+        self.assertAlmostEqual(z[0], 10.0)
+        self.assertAlmostEqual(z[-1], 10.75)
+        self.assertAlmostEqual(beds[2][-1], beds[3][-1])
+        self.assertLess(np.abs(np.diff(z)).max(), 0.1)
+
+    def test_a_spur_goes_on_with_the_ground_past_its_tracks_end(self):
+        def grade(xy):
+            return 10.0 + 0.02 * xy[:, 0]
+        for tracks in ([([(0, 0), (105, 0)], True), ([(100, 0), (148, 5)], False)],             # (5 m before the end)
+                       [([(0, 0), (300, 0)], True), ([(100, 0), (104, 0.4)], False), ([(104, 0.4), (148, 5)], False)],
+                       [([(0, 0), (300, 0)], True), ([(100, 0), (108, 1)], False), ([(108, 1), (148, 5)], False)],
+                       [([(0, 0), (300, 0)], True), ([(100, 0), (135, 30)], False)]):            # (away from it)
+            beds, _ = self.linked(tracks, grade, lambda xy: grade(xy) - 0.3)
+            for (xy, _b), z in zip(tracks, beds):
+                self.assertLess(np.abs(z - grade(railways._resample(np.array(xy, float), 2.0))).max(), 0.02, xy)
 
 
 @unittest.skipUnless(hasattr(fast._ef, "RAIL_DRIVE"), "a kernel before the drivable rails")
