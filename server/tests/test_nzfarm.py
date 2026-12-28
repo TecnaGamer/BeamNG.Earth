@@ -60,6 +60,16 @@ class LinzTest(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(self.tmp.name, "linz")) and any(
             f for _r, _d, fs in os.walk(os.path.join(self.tmp.name, "linz")) for f in fs))
 
+    def test_a_damaged_block_is_asked_again(self):
+        self.get()
+        for root, _dirs, files in os.walk(self.tmp.name):
+            for f in files:
+                with open(os.path.join(root, f), "r+b") as h:
+                    h.truncate(20)
+        n = len(self.calls)
+        self.assertEqual(len(self.get()), 2)
+        self.assertGreater(len(self.calls), n)
+
     def test_nothing_without_a_key_or_outside_new_zealand(self):
         with mock.patch.object(linz, "ON", False):
             self.assertEqual(self.get(), [])
@@ -161,6 +171,47 @@ class FenceTest(unittest.TestCase):
         bend = np.flatnonzero(np.abs(st - 40.0) < 1e-6)
         self.assertEqual(len(bend), 1)
         self.assertTrue(strain[bend[0]])
+
+    def test_a_bend_between_two_posts_is_in_its_place_along_the_line(self):
+        for xy in ([[0.0, 0.0], [13.0, 0.0], [13.0, 7.0]], [[0.0, 0.0], [1.5, 0.0], [1.5, 30.0]]):
+            xy = np.array(xy)
+            st, strain = nzfarm._stations(xy)
+            self.assertTrue((np.diff(st) > 0).all(), st)
+            self.assertIn(xy[1].tolist(), nzfarm._along(xy, st[strain]).tolist())
+
+    def test_a_wide_road_keeps_a_wider_gap(self):
+        fence = nzfarm.Fence(np.array([[5.0, 7.5], [95.0, 7.5]]), "t", "linz")
+        import geodesy
+        z = np.zeros((0, 2))
+        seg = nzfarm._segments([np.array([[0.0, 0.0], [100.0, 0.0]])])
+        for half, drawn in ((3.0, 1), (7.0, 0)):
+            got = nzfarm.tile_meshes(geodesy.EnuFrame(-40.0, 176.5), (0.0, 0.0, 256.0, 256.0), [fence],
+                                     lambda la, lo: np.zeros(np.shape(la)), seg + (np.array([half]),),
+                                     (z, z, np.zeros(0)), [], None, self.mats())
+            self.assertEqual(len(got), drawn, half)
+
+    def test_a_road_fence_looks_the_same_from_two_frames_and_is_drawn_once(self):
+        import geodesy
+        ll = np.array([[176.5000005, -40.0], [176.503, -40.001]])
+        looks = []
+        for frame in (geodesy.EnuFrame(-40.0, 176.5), geodesy.EnuFrame(-40.002, 176.503)):
+            e, n, _u = frame.geodetic_to_enu(ll[:, 1], ll[:, 0], np.zeros(2))
+            road = (np.column_stack([e, n]), 3.0, "secondary")
+            got = nzfarm.roadside_fences(frame, [road, road], (-1e4, -1e4, 1e4, 1e4), None)
+            self.assertEqual(len(got), 2, "one a side")
+            looks.append([(f.ident, f.wires, f.post) for f in got])
+        self.assertEqual(*looks)
+
+    def test_a_long_fence_is_split_under_the_index_limit(self):
+        zig = np.array([[5.0 + 240.0 * (k % 2), 5.0 + 4.0 * k] for k in range(40)])
+        fence = nzfarm.Fence(zig, "t", "linz")
+        import geodesy
+        z = np.zeros((0, 2))
+        got = nzfarm.tile_meshes(geodesy.EnuFrame(-40.0, 176.5), (0.0, 0.0, 256.0, 256.0), [fence],
+                                 lambda la, lo: np.zeros(np.shape(la)), (z, z, np.zeros(0)), (z, z, np.zeros(0)), [], None,
+                                 self.mats())
+        self.assertGreater(len(got), 1)
+        self.assertTrue(all(len(p[0]) <= nzfarm.MAX_PARTS_VERTS for p in got))
 
     def test_a_fence_has_five_or_seven_wires(self):
         wires = {len(nzfarm.Fence(np.zeros((2, 2)), f"f{i}", "linz").wires) for i in range(60)}

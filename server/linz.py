@@ -23,6 +23,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import zlib
 
 import numpy as np
 
@@ -36,7 +37,8 @@ LAYERS = {"fences": 50268, "belts": 50341}         # NZ Fence Centrelines, NZ Sh
 NZ_BOX = (-47.6, 166.0, -34.0, 179.0)               # south, west, north, east (surface.NZ_BOX)
 BLOCK_DEG = 0.05
 RETRY_S = 60.0
-TIMEOUT_S = 60
+TIMEOUT_S = 15                  # (a build waits for it: a service that hangs must not hold the roads for a minute)
+UNREADABLE = (OSError, ValueError, EOFError, zlib.error)       # a kept block that is damaged or cut short: asked again
 HOST = "https://data.linz.govt.nz"
 _HERE = os.path.dirname(os.path.abspath(__file__))
 KEY_FILES = (os.path.join(os.path.dirname(os.path.dirname(_HERE)), "linz_api_key.txt"),      # (beside the repo's folder)
@@ -102,7 +104,7 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 MAX_BYTES = 64 << 20            # a block's answer is a few MB at most; more is refused
-_OPENER = urllib.request.build_opener(_NoRedirect, urllib.request.HTTPSHandler(context=netfetch.windows_ssl_context()))
+_OPENER = None                  # (made at the first request: nothing at start without a key)
 
 
 def _request(layer_id, south, west, north, east):
@@ -110,6 +112,9 @@ def _request(layer_id, south, west, north, east):
            f"&outputFormat=json&srsName=EPSG:4326&count=50000"
            f"&bbox={south:.6f},{west:.6f},{north:.6f},{east:.6f},urn:ogc:def:crs:EPSG::4326")
     assert url.startswith(HOST + "/services;key=")          # (the one host the key is ever sent to)
+    global _OPENER
+    if _OPENER is None:
+        _OPENER = urllib.request.build_opener(_NoRedirect, urllib.request.HTTPSHandler(context=netfetch.windows_ssl_context()))
     with _OPENER.open(url, timeout=TIMEOUT_S) as r:
         body = r.read(MAX_BYTES + 1)
     if len(body) > MAX_BYTES:
@@ -135,7 +140,7 @@ def _block(cache_dir, layer, ix, iy):
     try:
         with gzip.open(path, "rt", encoding="utf-8") as f:
             return json.load(f)
-    except (OSError, ValueError):
+    except UNREADABLE:
         pass
     with _lock:
         lock = _block_locks.setdefault((layer, ix, iy), threading.Lock())
@@ -143,7 +148,7 @@ def _block(cache_dir, layer, ix, iy):
         try:
             with gzip.open(path, "rt", encoding="utf-8") as f:      # (another thread's, just now)
                 return json.load(f)
-        except (OSError, ValueError):
+        except UNREADABLE:
             pass
         if not ON:                              # (refused while this thread waited: not asked again)
             return None
@@ -164,11 +169,14 @@ def _block(cache_dir, layer, ix, iy):
             log.warning("linz: %s block %s,%s: %s", layer, ix, iy, type(e).__name__)
             _failed_at[0] = time.monotonic()
             return None
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
-        with gzip.open(tmp, "wt", encoding="utf-8") as f:
-            json.dump(lines, f, separators=(",", ":"))
-        os.replace(tmp, path)
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
+            with gzip.open(tmp, "wt", encoding="utf-8") as f:
+                json.dump(lines, f, separators=(",", ":"))
+            os.replace(tmp, path)
+        except OSError as e:                    # (a full disk: used now, asked again next time)
+            log.warning("linz: %s block %s,%s not kept: %s", layer, ix, iy, type(e).__name__)
         return lines
 
 
@@ -195,7 +203,7 @@ def credited(cache_dir, bounds):
                     try:
                         with gzip.open(_path(cache_dir, layer, ix, iy), "rb") as f:
                             found = found or len(f.read(3)) > 2                         # (an empty block is "[]")
-                    except (OSError, EOFError):
+                    except UNREADABLE:
                         pass
     _credit_memo[key] = (now, found)
     return found

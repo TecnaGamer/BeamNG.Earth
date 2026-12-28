@@ -48,7 +48,7 @@ import staging
 
 log = logging.getLogger("earthd.vegetation")
 
-VERSION = 37          #(the cached cells hold their groups: 14 for the regional rules of GitHub #110; 16: the roads'
+VERSION = 36          #(the cached cells hold their groups: 14 for the regional rules of GitHub #110; 16: the roads'
                       # drawn widths and sidewalks kept clear; 17: BC's lidar canopy heights, mapdata's canopy layer 2;
                       # 18: the rounded junction corners kept clear, roadcorners.py; 19: one tree per flat crown,
                       # thin_tops; 20: none on or beside a bridge deck, _mask_decks; 21: orchard rows, canopy trees
@@ -67,8 +67,9 @@ VERSION = 37          #(the cached cells hold their groups: 14 for the regional 
                       # process built first, and the key holds germanroads.VERSION (its specs clear the trees), tq410;
                       # 34: New Zealand's own mix of trees and bushes, nz_groups; 35: NZ keeps a forest's leaf type,
                       # _leaf_typed; 36: NZ's mapped needle-leaved forests pines, and fewer untyped conifers in
-                      # predominantly deciduous woods;
-                      # 37: New Zealand's shelter belts from LINZ, nzfarm.belt_items)
+                      # predominantly deciduous woods.
+                      # New Zealand's LINZ shelter belts, nzfarm.belt_items, are keyed by MapData.versions' "linz", only
+                      # while a key is set: no new VERSION, everybody's cells stay)
 TREE_MIN_M = 3.0
 # The canopy raster, the scatter grids and the crown radii are in Web Mercator units (EPSG:3857: a metre there is
 # cos(lat) metres on the ground) and were tuned by eye at mid latitudes. Past them the same pixel counts covered less
