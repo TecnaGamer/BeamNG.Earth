@@ -536,6 +536,26 @@ def register_shed(fn):
     _shedders.append(fn)
 
 
+# Memo entries nobody new can hit (keyed by the ids of map layers the map data dropped: MapData.sweep_memos), which a
+# count cap alone kept: let go all the time, whatever the memory, every profile. Run by the server's own mem-table
+# thread (tree_publisher, every 10 s) and a worker's idle-shed thread (_idle_loop, every 30 s; not with
+# BNGE_IDLE_SHED_S=0) while jobs run in the others.
+_sweepers = []
+
+
+def register_sweep(fn):
+    """fn(): let go of memo entries that no new asker can hit (any thread, jobs running)."""
+    _sweepers.append(fn)
+
+
+def sweep():
+    for fn in list(_sweepers):
+        try:
+            fn()
+        except Exception:
+            pass
+
+
 SWAP_WEIGHT_S = 10.0         # s a swap weight read is used again (swap_weight)
 _swap_w = [None, -1e9]
 
@@ -855,6 +875,7 @@ def _idle_loop():
     import time
     while True:
         time.sleep(IDLE_CHECK_S)
+        sweep()
         try:
             idle_shed_now()
             asked_idle_shed()
@@ -1174,12 +1195,13 @@ def tree_total(now=None):
 def tree_publisher():
     """The server's own process: its memory into the block every TREE_PUBLISH_S / 3 (a thread), and its own registered
     caches (earthd: its DEM tiles and map data cells) dropped as a worker's are, by the whole server's budget or the
-    free memory (not by a worker's ceiling: SHED_MB; no full collection)."""
+    free memory (not by a worker's ceiling: SHED_MB; no full collection); its sweeps run each time (register_sweep)."""
     import threading
     import time
 
     def loop():
         while True:
+            sweep()
             try:
                 if _shedders:
                     maybe_shed(ceiling=False, collect=False)

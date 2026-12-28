@@ -201,6 +201,24 @@ class WatchTest(unittest.TestCase):
                          "the largest process's pool without a backlog")
         self.assertEqual(memwatch._state["rotations"], 1)
 
+    def test_five_of_one_size(self):
+        """All under the share: nobody is asked under the limit, and no gap starts; past it the largest is."""
+        limit = memwatch._state["limit"]
+        mbs = {1: 760, 11: 740, 12: 745, 13: 700, 14: 735}
+        self.assertGreater(sum(mbs.values()), 0.9 * limit)
+        self.assertEqual(self.w.step(mbs, sum(mbs.values()), 8000, []), "wait")
+        self.assertEqual((self.asks, memwatch._state["sheds"]), ([], 0))
+        self.t[0] += 10
+        mbs = {1: 960, 11: 850, 12: 940, 13: 800, 14: 835}
+        self.assertEqual(self.w.step(mbs, sum(mbs.values()), 8000, []), "shed")
+        self.assertEqual([pid for pid in mbs if mbs[pid] >= self.asks[0]], [1, 12])
+        self.t[0] += 10
+        self.assertEqual(self.w.step(mbs, sum(mbs.values()), 8000, []), "wait", "one request a minute")
+        small = {pid: 0.9 * budget.SHED_FLOOR_MB for pid in range(9)}      # (none would answer)
+        self.t[0] += 60
+        self.assertEqual(self.w.step(small, sum(small.values()), 8000, []), "wait")
+        self.assertEqual(len(self.asks), 1)
+
     def test_burst_stopped_before_any_replacement(self):
         """tq248: over the limit for HARD_HOLD_S with a burst running, the burst stops ("burst"), in place of the
         replacement; no pool's processes are replaced while the stopped burst's processes are alive (Codex r248a
