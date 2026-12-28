@@ -131,6 +131,8 @@ const DIG_MAX: f64 = 5.0;          // (M5: 2 -> 5 m, the user 2026-11-24: where 
 // up, dug to -0.6 and -1.0 m). Today's grading keeps the same rule and numbers (grading.UNDER_SEA_M, UNDER_POLDER_M).
 const SEA_KEEP: f64 = 0.5;         // m over the sea (heights are above it) a dig's floor stays
 const SEA_POLDER: f64 = -1.0;      // m: ground this far under the sea is behind dikes (the water tiles split off it): dug as before
+const SEA_NEAR: usize = 4;         // knots to each side whose ground a smoothed road may come down to by the sea
+const SEA_ROUGH: f64 = 0.3;        // m under its own ground it may at most
 const OPEN_MIN: f64 = 2.5;         // (QP 10, R1) m a deck's landing opens over the road's ground at most for no dig to be credited (the audit's opening_blocked height)
 const LANDING_STEP_M: f64 = 0.5;   // (QP 10) m past a structure interval's end its stroke is looked at for another structure going on
 const OBS_W: f64 = 50.0;
@@ -563,6 +565,21 @@ fn off_sea(g: f64, low: f64) -> f64 {
     if hold > low { hold } else { low }
 }
 
+/// (QP 12) off_sea for ground knot i of a road, bridge or not: on low ground the hold is the lowest ground within SEA_NEAR
+/// knots, at most SEA_ROUGH under the knot's own. Held at each knot's own ground the solve could not smooth a bump: a
+/// road with no bridge near it rode on the peaks of the elevation data, 0.1-0.25 m up. Pure: comparisons.
+fn off_sea_smooth(gs: &[f64], i: usize, low: f64) -> f64 {
+    let g = gs[i];
+    if !(g > SEA_POLDER) { return low; }
+    let mut hold = g;
+    for &v in &gs[i.saturating_sub(SEA_NEAR)..(i + SEA_NEAR + 1).min(gs.len())] {
+        if v > SEA_POLDER && v < hold { hold = v; }
+    }
+    if g - SEA_ROUGH > hold { hold = g - SEA_ROUGH; }
+    if hold > SEA_KEEP { hold = SEA_KEEP; }
+    if hold > low { hold } else { low }
+}
+
 /// The objective and limits of stroke spans: DEM following, smoothing, grade, comfort, deck over ground, tunnel cover.
 fn add_spans(net: &Net, spans: &[Span], h: &[f64], g: &[Vec<f64>], ob: &[Vec<f64>], cont: &[(bool, bool)], qp: &mut Qp) {
     for sp in spans {
@@ -598,7 +615,7 @@ fn add_spans(net: &Net, spans: &[Span], h: &[f64], g: &[Vec<f64>], ob: &[Vec<f64
             }
             // (M2: a ground road dips at most DIG_MAX under its ground: a floor out of reach is relaxed, not dug)
             if sup.kind == SUP_GROUND {
-                qp.cons.push(Ineq { f: mklin(&[(var(i), 1.0)]), bound: off_sea(gs[i], gs[i] - DIG_MAX), ge: true, w: W_SIDE, kind: 3, orig: f64::NAN });
+                qp.cons.push(Ineq { f: mklin(&[(var(i), 1.0)]), bound: off_sea_smooth(gs, i, gs[i] - DIG_MAX), ge: true, w: W_SIDE, kind: 3, orig: f64::NAN });
             }
             // (M5: an end the structure goes on past is no abutment: deck over ground holds up to it)
             let (ca, cb) = (cont[sp.si].0 && sup.s0 <= END_CONT_M, cont[sp.si].1 && sup.s1 >= st.len() - END_CONT_M);
@@ -1902,6 +1919,25 @@ mod tests {
         assert_eq!(off_sea(0.2, -4.0), 0.2);
         assert_eq!(off_sea(-3.0, -8.0), -8.0);
         assert!(off_sea(f64::NAN, -1.0) == -1.0);
+    }
+
+    /// (QP 12) A bumpy road by the sea with no bridge near it is smoothed as on high ground, not laid on its bumps.
+    #[test]
+    fn a_road_by_the_sea_is_smoothed_as_elsewhere() {
+        let place = crate::io::Place { segs: vec![seg("p", &[[-600.0, 0.0], [600.0, 0.0]], None)], ..Default::default() };
+        let net = crate::net::build(&place, &[0]);
+        let over = |base: f64, amp: f64| -> Vec<f64> {
+            let z = |x: f64| base + amp * ((((x / H_M).round() as i64) * 7919 + 13).rem_euclid(101) as f64 / 50.0 - 1.0);
+            let pr = solve(&net, &|pts: &[P2]| pts.iter().map(|p| z(p[0])).collect(), None);
+            (0..220).map(|k| pr.at(0, 50.0 + 5.0 * k as f64) - base).collect()
+        };
+        for amp in [0.1, 0.3] {
+            let high = over(20.0, amp);
+            for base in [1.0, 0.6, 0.3, 0.0, -0.5, -3.0] {
+                let far = over(base, amp).iter().zip(&high).map(|(a, b)| absf(a - b)).fold(0.0, f64::max);
+                assert!(far < 0.05, "ground {base}, bumps {amp}: {far}");
+            }
+        }
     }
 
     /// (T1, Opts.tunnels) Twin tunnels side by side take one floor (their tubes overlapped where their floors parted,
