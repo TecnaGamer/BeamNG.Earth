@@ -265,6 +265,96 @@ def clear_cache(given):
 
 # --- the server -----------------------------------------------------------------------------------
 
+def _life_native():
+    return apppaths.launcher_kernel("LIFETIME_ABI", "launcher process lifetime")
+
+
+def _life_import_earthd():
+    import earthd
+    return earthd
+
+
+def _life_start_guard():
+    return _life_native().life_start_guard(sys.modules[__name__])
+
+
+# Keep blocking Python calls on a Python-only stack. In particular, a daemon
+# waiting on an empty queue must not leave a Rust frame alive at shutdown.
+def _life_io_task(step, *fixed):
+    ctx = sys.modules[__name__]
+
+    def run():
+        request = step(ctx, *fixed, None, None, None)
+        while request is not None:
+            state, operation, args = request
+            if state is None:
+                return operation(*args)
+            try:
+                value = operation(*args)
+            except BaseException as error:
+                request = step(ctx, *fixed, state, None, error)
+            else:
+                request = step(ctx, *fixed, state, value, None)
+    return run
+
+
+def _life_log_callbacks(lines):
+    native = _life_native()
+    ctx = sys.modules[__name__]
+
+    def aside(text):
+        return native.life_aside_send(ctx, lines, text)
+    return _life_io_task(native.life_log_step, lines), aside
+
+
+def _life_print_line(text):
+    print(text, flush=True)
+
+
+def _life_watch_task(parent, world_server, aside):
+    return _life_io_task(_life_native().life_watch_step, parent, world_server, aside)
+
+
+def _life_kernel32():
+    import ctypes
+    from ctypes import wintypes
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    k32.OpenProcess.restype = wintypes.HANDLE
+    k32.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+    k32.WaitForSingleObject.restype = wintypes.DWORD
+    k32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    k32.CloseHandle.restype = wintypes.BOOL
+    return k32
+
+
+def _life_drain(timeout):
+    cleanup = threading.Thread(target=_srvrestart().drain_before_kill, args=(timeout,),
+                               name="server-stop", daemon=True)
+    cleanup.start()
+    cleanup.join(timeout)
+
+
+def _life_taskkill_self(timeout):
+    taskkill_tree(os.getpid(), timeout=timeout)
+
+
+def _life_signal_group(sig):
+    os.killpg(os.getpgid(0), sig)
+
+
+def _life_final_io(operations, code):
+    try:
+        for operation, argument, ignore_errors in operations:
+            try:
+                operation(argument)
+            except Exception:
+                if not ignore_errors:
+                    raise
+    finally:
+        os._exit(code)
+
+
 def taskkill_tree(pid, timeout=10):
     """Windows: stop pid with its process tree (taskkill /T /F), threadless and bounded (tq259 round 16, Codex r259t
     P2-1): one Popen with stdin/stdout/stderr DEVNULL and a wait with a deadline. Not subprocess.run(capture_output=
@@ -274,20 +364,7 @@ def taskkill_tree(pid, timeout=10):
     Returns taskkill's exit code only when it finished on its own within the deadline; None when it was not started
     or timed out, whatever the cleanup then did (round 17, Codex r259w P3-1: the killed taskkill's own code read as
     completion and the caller waited 15 s / 10 s more for a target taskkill never stopped)."""
-    try:
-        p = subprocess.Popen(["taskkill", "/T", "/F", "/PID", str(pid)], stdin=subprocess.DEVNULL,
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    except (OSError, ValueError):
-        return None
-    try:
-        return p.wait(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        try:
-            p.kill()
-            p.wait(timeout=1)               # (reap it; its code is not taskkill's verdict on the target)
-        except (OSError, subprocess.TimeoutExpired):
-            pass
-        return None
+    return _life_native().life_taskkill_tree(subprocess, subprocess.Popen, pid, timeout)
 
 
 def _aside_channel():
@@ -298,122 +375,14 @@ def _aside_channel():
     process may never schedule, and held the stop from its _exit). A console that blocks holds only the drain; a line
     that cannot be written, or a drain that could not be started, is lost; the stop is not. Returns aside(text);
     aside(None) ends the drain (the watcher's last word)."""
-    import queue
-    lines = queue.SimpleQueue()
-
-    def drain():
-        while True:
-            text = lines.get()
-            if text is None:
-                return
-            try:
-                print(text, flush=True)
-            except Exception:
-                pass
-    try:
-        threading.Thread(target=drain, name="watch-parent-log", daemon=True).start()
-    except Exception:               # (no thread to be had: the lines are lost, the stop goes on)
-        pass
-
-    def aside(text):
-        try:
-            lines.put(text)
-        except Exception:           # (MemoryError: the line is lost)
-            pass
-    return aside
+    return _life_native().life_aside_channel(sys.modules[__name__])
 
 
 def watch_parent(world_server=False):
     """The server's guard: it ends (with its worker processes) when the launcher that started it is gone, e.g. its
     terminal closed (SIGHUP) or it was killed. A server left behind kept the port, so the next start's server could
     not listen and the game talked to the old one (the user's AppImage, 2026-10-16)."""
-    try:
-        parent = int(os.environ.get("BNGEARTH_PARENT") or 0)
-    except ValueError:
-        parent = 0
-    if parent <= 0:
-        return
-    import threading
-    aside = _aside_channel()        # (made here, before the watcher: it starts no thread of its own, round 9)
-
-    def gone():
-        if IS_WIN:
-            import ctypes
-            from ctypes import wintypes
-            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-            k32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
-            k32.OpenProcess.restype = wintypes.HANDLE
-            k32.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
-            k32.WaitForSingleObject.restype = wintypes.DWORD
-            k32.CloseHandle.argtypes = (wintypes.HANDLE,)
-            k32.CloseHandle.restype = wintypes.BOOL
-            warned = False
-            while True:
-                h = k32.OpenProcess(0x00100000, False, parent)  # SYNCHRONIZE
-                if not h:
-                    error = ctypes.get_last_error()
-                    if error == 87:                           # ERROR_INVALID_PARAMETER: PID is gone
-                        return True
-                else:
-                    try:
-                        if world_server:
-                            result = _srvrestart().wait_parent_or_stop(h)
-                            if result == 1:
-                                return False  # launcher explicitly requested a stop
-                        else:
-                            result = k32.WaitForSingleObject(h, 0xFFFFFFFF)
-                        if result == 0:                      # WAIT_OBJECT_0: process exited
-                            return True
-                        error = ctypes.get_last_error()
-                    finally:
-                        k32.CloseHandle(h)
-                # Access denied or a failed wait does not establish that the
-                # launcher exited. Retry without killing a possibly live session.
-                if not warned:
-                    aside(f"[BeamNG.Earth] cannot confirm launcher state (Windows error {error}); retrying")
-                    warned = True
-                time.sleep(2)
-        while os.getppid() == parent:
-            time.sleep(2)
-        return True
-
-    def run():
-        # (the stop first, its line after it: no thread is started and nothing is printed before the group's signal
-        # (Linux) or the bounded taskkill (Windows), tq259 round 7, Codex r259f #4 / design review r259g: a
-        # Thread.start waits for the new thread, a console can block; the line is put on the aside channel once the
-        # kill is sent, and no thread is started on this path at all, round 9, Codex r259n P2 #3)
-        parent_gone = gone()
-        line = "[BeamNG.Earth] the launcher is gone: the world server stops" if parent_gone else None
-        try:            # (whatever the tree's stop raises, _exit below is reached: tq259 round 6 own pass)
-            if IS_WIN:
-                try:            # (dev's drain only when the launcher ASKED for the stop (gone() False): on its death
-                    # the taskkill is first, no thread before it, tq259 round 8, Codex r259j #2: a Thread.start that
-                    # stalls skipped the join and the kill)
-                    if world_server and not parent_gone:
-                        cleanup = threading.Thread(target=_srvrestart().drain_before_kill, args=(10,),
-                                                   name="server-stop", daemon=True)
-                        cleanup.start()
-                        cleanup.join(10)  # the existing forced tree cleanup also works with a hung disk
-                except Exception:
-                    pass
-                try:            # (bounded and threadless: a taskkill that never returns cannot keep _exit away,
-                    # its output is not read, round 16)
-                    taskkill_tree(os.getpid(), timeout=10)
-                except Exception:
-                    pass
-            else:
-                try:
-                    os.killpg(os.getpgid(0), signal.SIGTERM)
-                except Exception:
-                    pass
-            if line:
-                aside(line)
-            aside(None)         # (the drain's end: after the line, nothing more to say)
-            time.sleep(10)
-        finally:
-            os._exit(1)
-
-    threading.Thread(target=run, name="watch-parent", daemon=True).start()
+    return _life_native().life_watch_parent(sys.modules[__name__], world_server)
 
 
 PDEATH_SIG = getattr(signal, "SIGUSR2", None)    # the kernel's word that the launcher died (arm_parent_death)
@@ -423,20 +392,12 @@ _PDEATH = {}                # "prev": the signal's handler before arm_parent_dea
 
 
 def _launcher_pid():
-    try:
-        return int(os.environ.get("BNGEARTH_PARENT") or 0)
-    except ValueError:
-        return 0
+    return _life_native().life_launcher_pid(sys.modules[__name__])
 
 
 def _set_pdeathsig(sig):
     """prctl(PR_SET_PDEATHSIG, sig) (Linux; 0 disarms); True when the kernel took it."""
-    try:
-        import ctypes
-        libc = ctypes.CDLL(None, use_errno=True)
-        return libc.prctl(PR_SET_PDEATHSIG, int(sig), 0, 0, 0) == 0
-    except (OSError, AttributeError, ValueError, TypeError):
-        return False
+    return _life_native().life_set_pdeathsig(sys.modules[__name__], sig)
 
 
 def arm_parent_death():
@@ -468,33 +429,7 @@ def arm_parent_death():
     taskkill's process creation is outside its timeout, and _exit after a timeout can leave descendants; Windows names
     the launcher by its pid (BNGEARTH_PARENT): a launcher gone before the watcher's first OpenProcess, or during its
     retry after a denied one, whose pid another process took by then, is watched as that process (never stopped)."""
-    parent = _launcher_pid()
-    if IS_WIN or not sys.platform.startswith("linux") or parent <= 0 or PDEATH_SIG is None:
-        return False
-
-    def stop():
-        try:
-            os.killpg(os.getpgid(0), signal.SIGTERM)    # (its own session: start_server's start_new_session)
-        finally:
-            os._exit(1)
-
-    def on(signum, frame):
-        if os.getppid() != parent:
-            stop()
-    try:
-        _PDEATH["prev"] = signal.signal(PDEATH_SIG, on)
-        # (a mask is inherited across fork and exec: a launcher thread with SIGUSR2 blocked would leave it pending;
-        # the inherited mask is kept for disarm to put back, so the worker processes inherit what the server did)
-        _PDEATH["mask"] = signal.pthread_sigmask(signal.SIG_UNBLOCK, {PDEATH_SIG})
-    except (OSError, ValueError, AttributeError):
-        _put_back()
-        return False
-    if not _set_pdeathsig(PDEATH_SIG):     # (the kernel never took it: nothing to turn off)
-        _put_back()
-        return False
-    if os.getppid() != parent:          # (gone before it was armed: the kernel sends nothing for that)
-        stop()
-    return True
+    return _life_native().life_arm_parent_death(sys.modules[__name__])
 
 
 def disarm_parent_death():
@@ -503,28 +438,12 @@ def disarm_parent_death():
     never inherit the handler). True when all of that held (or nothing was armed). False is an error: when the
     kernel's signal could not be turned off the handler (the launcher check) and the unblocked signal STAY, since the
     default SIGUSR2 action would end the server when a launcher thread ends (round 5, Codex r259d #2)."""
-    if "prev" not in _PDEATH:
-        return True
-    if not _set_pdeathsig(0):
-        return False
-    return _put_back()
+    return _life_native().life_disarm_parent_death(sys.modules[__name__])
 
 
 def _put_back():
     """The inherited mask of PDEATH_SIG and its handler before arm_parent_death back; True when both held."""
-    if "prev" not in _PDEATH:
-        return True
-    prev, mask, ok = _PDEATH.pop("prev"), _PDEATH.pop("mask", None), True
-    try:
-        if mask is not None and PDEATH_SIG in mask:
-            signal.pthread_sigmask(signal.SIG_BLOCK, {PDEATH_SIG})
-    except (OSError, ValueError, AttributeError):
-        ok = False
-    try:
-        signal.signal(PDEATH_SIG, signal.SIG_DFL if prev is None else prev)
-    except (OSError, ValueError, TypeError):
-        ok = False
-    return ok
+    return _life_native().life_put_back(sys.modules[__name__])
 
 
 def run_server(argv):
@@ -535,28 +454,8 @@ def run_server(argv):
     split wants after it (tq259: cpupin.start_split puts the split on the whole process while it has one thread).
     The guard is first, before the CA discovery too (round 5, Codex r259d #2); a Linux signal that cannot be armed is
     dev's watch thread at once (the split is then dev's one class: two threads), never no guard."""
-    armed = False
-    if IS_WIN:
-        watch_parent(world_server=True)
-    else:
-        try:
-            armed = arm_parent_death()
-        except Exception:               # (a surprise arming is not armed: the watch thread, never a server unguarded)
-            armed = False
-        if not armed:
-            watch_parent(world_server=True)
-    ensure_ca_certs()
-    sys.path.insert(0, os.path.join(ROOT, "server"))
-    import earthd
-    if armed:
-        def guard():
-            watch_parent(world_server=True)
-            if not disarm_parent_death():
-                print("[BeamNG.Earth] the parent-death signal could not be turned off: its launcher check stays",
-                      flush=True)
-        earthd.START_GUARD = guard
-    sys.argv = ["earthd"] + argv
-    earthd.main()
+    main = _life_native().life_run_server(sys.modules[__name__], argv)
+    main()
 
 
 def run_addon(argv):
