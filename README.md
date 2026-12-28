@@ -826,6 +826,8 @@ The repository contains only code; all map data is downloaded at runtime and cac
   information licensed under the Open Government Licence - British Columbia).
 - New Zealand (prepared, not published yet): roof shapes, heights and colours measured from LINZ's lidar models, aerial photos and NZ Building
   Outlines (LINZ and the councils that commissioned the surveys, CC BY 4.0), data changed.
+- New Zealand: aerial photos (c) Land Information New Zealand (LINZ) and the councils that commissioned them,
+  CC BY 4.0, data changed.
 - Roads, buildings, water and places: Overture Maps / OpenStreetMap contributors (lane counts, widths and speed limits from OpenStreetMap via OSM US Layercake); trees from a
   canopy height model; airports from OurAirports.
 - Oil wells and refineries: OpenStreetMap contributors (ODbL; the bundled `oil_wells.npz` and `refineries.npz`).
