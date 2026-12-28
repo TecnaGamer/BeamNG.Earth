@@ -53,7 +53,7 @@ class RequireTest(unittest.TestCase):
                     self.assertRaisesRegex(fast.NativeMissing, "road_swap_snapshot"):
                 fast.require(fast.MIN_VERSION, "the world server")
 
-    def test_startup_wants_711_and_the_species_interface(self):
+    def test_startup_wants_714_and_the_species_interface(self):
         """F2 (Codex on PR #1545): species.rs rode the 702 rebuild (shared with tq334's ledger), and a version number
         alone cannot tell a binary with the species kernels from one without, so the startup guard also names
         SPECIES_ABI: an older or species-less module refuses at start, not at the first conifer lookup. 703 (tq567 /
@@ -106,11 +106,11 @@ class RequireTest(unittest.TestCase):
         self.assertIn('fast.require_far_lease("quality gate")', gate)
         self.assertIn('"test_species"', gate, "the gate runs the species kernels' goldens")
 
-    def test_lib_rs_names_species_abi_and_711(self):
+    def test_lib_rs_names_species_abi_and_714(self):
         import re
         src = Path(fast.__file__).parents[1] / "native" / "earthfast" / "src"
         self.assertEqual(re.findall(r'm\.add\("VERSION", (\d+)\)', (src / "lib.rs").read_text(encoding="utf-8")),
-                         ["711"])
+                         ["714"])
         self.assertEqual(re.findall(r'm\.add\("SPECIES_ABI", (\d+)\)', (src / "species.rs").read_text(encoding="utf-8")),
                          [str(getattr(fast, "SPECIES_ABI", None))])
 
