@@ -2854,6 +2854,13 @@ _GAPS = threading.local()
 _MAKING = threading.local()     # .stack: the fault scopes of the kept answers this thread is making now (_marked)
 
 
+def _point_key(xy):
+    """The key a kept answer about a point goes by: the point itself, to the bit. Rounded (to half a metre until
+    2026-12-29), two road ends near each other shared the answer worked out for whichever was asked first, so a cell's
+    plans followed which cells this process had planned before it: 0.28 mm in a ramp in Washington DC."""
+    return (float(xy[0]), float(xy[1]))
+
+
 def _marked(memo, keyfn):
     """A planner's method whose answer is kept in its memory under self.<memo>[keyfn(self, ...)]: what the making
     read short of something (a failed read, the lidar rule: the thread's faults while it ran) is kept with the answer
@@ -4553,7 +4560,7 @@ class _Planner:
         if not computed:
             self._end_lift(np.asarray(xy, np.float64))
         with self.lock:
-            return (round(float(xy[0]) * 2), round(float(xy[1]) * 2)) in self.__dict__.get("_jr_ok", set())
+            return _point_key(xy) in self.__dict__.get("_jr_ok", set())
 
     @staticmethod
     def _under_trusted(ground, half, z_at):
@@ -4627,7 +4634,7 @@ class _Planner:
 
     @staticmethod
     def _junction_key(e, other):
-        return (round(float(e[0]) * 2), round(float(e[1]) * 2), round(float(other[0])), round(float(other[1])))
+        return _point_key(e) + _point_key(other)
 
     def _junction_cands(self, pairs):
         """_junction_lift's bridge ends round each (e, other) of pairs whose answer is not kept yet (_ends_near; a
@@ -5867,12 +5874,12 @@ class _Planner:
         top = float(fill_abutment(z, False)[0])
         return min(top, float(z.max())) if past else top
 
-    @_marked("end_cache", lambda self, xy: (round(float(xy[0]) * 2), round(float(xy[1]) * 2)))
+    @_marked("end_cache", lambda self, xy: _point_key(xy))
     def _end_lift(self, xy):
         """(lift m, other road lines [(xy (k, 2), half width)], the roads leading onto it [(xy, half width)]) when the
         road end xy is a bridge abutment to raise, else None. A pure function of the map around the bridge (its cells,
-        fetched as needed), cached per point."""
-        k = (round(float(xy[0]) * 2), round(float(xy[1]) * 2))
+        fetched as needed), cached per point (_point_key)."""
+        k = _point_key(xy)
         with self.lock:
             if not hasattr(self, "end_cache"):
                 self.end_cache = {}
@@ -6812,9 +6819,7 @@ class _Planner:
                     _seg_dist(np.asarray(ln, np.float64)[:, :2], np.asarray(xy, np.float64)[:2]) <= RISING_BESIDE_M]
         return (got[0], keep) + tuple(got[2:])
 
-    @_marked("_xsolve_cache", lambda self, bridge: (
-        round(float(bridge[0][0]), 1), round(float(bridge[0][1]), 1), round(float(bridge[-1][0]), 1),
-        round(float(bridge[-1][1]), 1), len(bridge)))
+    @_marked("_xsolve_cache", lambda self, bridge: np.asarray(bridge, np.float64)[:, :2].tobytes())
     def _xsolve(self, bridge):
         """crossings.ON: the bridge (line (k, 2), a single span no other bridge part joins) and the roads under it
         solved together (crossings.solve), cached per bridge: {"ends": (2, 2) its end points, "raise": (2,) m each end
@@ -6822,8 +6827,7 @@ class _Planner:
         "cross": [(point (2,), the road's target height there)]}. None where it does not apply (a chain, a long or a
         rail bridge, no road under it, no trusted ground), and the rules as before decide."""
         bridge = np.asarray(bridge, np.float64)[:, :2]
-        k = (round(float(bridge[0, 0]), 1), round(float(bridge[0, 1]), 1), round(float(bridge[-1, 0]), 1),
-             round(float(bridge[-1, 1]), 1), len(bridge))
+        k = bridge.tobytes()            # (this very line: _point_key)
         with self.lock:
             memo = self.__dict__.setdefault("_xsolve_cache", {})
             if k in memo:
@@ -6834,7 +6838,7 @@ class _Planner:
             res = self._xsolve_calc(bridge)
         except Exception as e:      # the rules as before rather than no grading
             _caught(e)
-            log.debug("grading: crossing solve at %s: %s: %s", k, type(e).__name__, e)
+            log.debug("grading: crossing solve at %s: %s: %s", np.round(bridge[0], 1), type(e).__name__, e)
         with self.lock:
             if len(memo) > 4096:
                 memo.clear()
@@ -6951,13 +6955,13 @@ class _Planner:
                   [round(t, 1) for _p, t in out["cross"]])
         return out
 
-    @_marked("_gm_cache", lambda self, xy: (round(float(xy[0]) * 2), round(float(xy[1]) * 2)))
+    @_marked("_gm_cache", lambda self, xy: _point_key(xy))
     def _grade_match(self, xy):
         """m (signed) the approach at the bridge end xy is raised (> 0) or lowered (< 0) so the single span it ends is no
         steeper than SEAM_DECK_GRADE: half of what the ground at its two ends differs by over that, the lower end up, the
         higher down, within SEAM_MATCH_MAX_M; None for a chain, a carriageway's or never-raised class's bridge, or when the
         slope is fine. A pure function of the map around the bridge, cached per point."""
-        k = (round(float(xy[0]) * 2), round(float(xy[1]) * 2))
+        k = _point_key(xy)
         with self.lock:
             cache = self.__dict__.setdefault("_gm_cache", {})
             if k in cache:
@@ -7230,7 +7234,7 @@ class _Planner:
                 return None     # (a safety stop: no end group of real decks gathers this many ends on the way)
         # (each end's ground as its approach is laid there, _grade_match's; its clearance target as _lift_approaches
         # would raise it, a lower bound of the shared height however small (the group's mean can be lower), read
-        # uncached at the deck end itself: _end_lift's memory is per half metre of whoever asked first)
+        # at the deck end itself, not kept)
         h = np.full(2 * len(keys), np.nan)
         need = np.full(2 * len(keys), np.nan)
         beside = None
@@ -8003,7 +8007,7 @@ class _Planner:
                           round(float(lt[0]), 1) if lt else 0)
         if jr_here:
             with self.lock:
-                self.__dict__.setdefault("_jr_ok", set()).add((round(float(xy[0]) * 2), round(float(xy[1]) * 2)))
+                self.__dict__.setdefault("_jr_ok", set()).add(_point_key(xy))
         if JUNCTION_RAISE_ON and JR_CAPS and jr_here and approaches and others:
             # the roads meeting an approach at its junction (its far end from the abutment, within their half width and
             # APPROACH_TOUCH_M) rise with it rather than cap its ramp: a short bridge mapped right up to a signalled

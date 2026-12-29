@@ -1840,6 +1840,44 @@ class RoadStageTest(unittest.TestCase):
         self.assertEqual(grading.log.name, "earthd.grading")
         self.assertEqual(set(grading._COMPUTED), {ZeroDivisionError, FloatingPointError, OverflowError})
 
+    def test_near_points_never_share_an_answer(self):
+        """A kept answer is the asked point's own, to the bit, whichever of two points near each other was asked first:
+        kept per half metre, a road end got the lift worked out for its neighbour, if this process had asked for that one
+        before (0.28 mm in a ramp in Washington DC, planned after other cells or alone)."""
+        f = features([[(-300, 20), (300, 20)]], ["residential"])
+        la, lo, _ = FRAME.enu_to_geodetic(np.linspace(-200, 200, 50), np.linspace(-30, 60, 50), 0.0)
+        a, b = np.array([5.0, 7.0]), np.array([5.0 + 1e-9, 7.1])
+
+        def own(planner, xy, *_a):
+            return (float(xy[0]), float(xy[1]))
+
+        def lift(planner, xy):          # (_end_lift_raw_calc's mark of a deck over a freeway, by the point)
+            if xy[1] > 7.05:
+                planner.__dict__.setdefault("_jr_ok", set()).add(grading._point_key(xy))
+            return own(planner, xy)
+        with mock.patch.object(grading._Planner, "_end_lift_calc", lift), \
+                mock.patch.object(grading._Planner, "_grade_match_calc", own), \
+                mock.patch.object(grading._Planner, "_xsolve_calc", lambda pl, ln: ln.tobytes()):
+            runs = []
+            for order in ((a, b), (b, a)):
+                g = self.grader(FakeMD(f))
+                pl = g.store.planner_of_cell(self.cells(g, la, lo)[0])
+                got = {}
+                for p in order:
+                    line = np.array([p, p + (3.0, 0.02), p + (20.0, 0.0)])
+                    got[tuple(p)] = (pl._end_lift(p), pl._jr_at(p), pl._grade_match(p), pl._xsolve(line))
+                bent = np.array([a, a + (3.0, 0.03), a + (20.0, 0.0)])     # (the same ends, another line between)
+                self.assertEqual(pl._xsolve(bent), bent.tobytes())
+                for p in order:
+                    self.assertEqual(got[tuple(p)][0], tuple(p))
+                    self.assertEqual(got[tuple(p)][2], tuple(p))
+                runs.append(got)
+            self.assertEqual(*runs)
+            self.assertEqual([runs[0][tuple(p)][1] for p in (a, b)], [False, True])
+        k = grading._Planner._junction_key
+        self.assertNotEqual(k(a, b), k(b, b))
+        self.assertNotEqual(k(a, a), k(a, b))
+
     def test_the_marks_said_are_those_of_the_entry_returned(self):
         """A reader takes a kept answer made short of something; before it has said so, the entry is put out and a
         complete one put in its place (the memory emptied at its size, the cell made again): the reader is still short
@@ -1856,7 +1894,7 @@ class RoadStageTest(unittest.TestCase):
                 revisit.fault()
             return ("lift", state["fail"])
         xy = np.array([5.0, 7.0])
-        k = (10, 14)
+        k = (5.0, 7.0)
         with mock.patch.object(grading._Planner, "_end_lift_calc", calc):
             with revisit.scope() as b0:
                 first = pl._end_lift(xy)
