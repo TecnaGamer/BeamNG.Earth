@@ -167,6 +167,8 @@ class CapitalsTest(unittest.TestCase):
             self.assertEqual(maplabels.capitals(want), want)
         self.assertEqual(maplabels.street_text("Rue de l'Église"), "RUE DE L'ÉGLISE")
         self.assertEqual(maplabels.street_text("თბილისის ქუჩა"), "თბილისის ქუჩა")
+        self.assertEqual(maplabels.street_text("Rue de l'E\u0301glise"), "RUE DE L'\u00c9GLISE", "one letter, not two")
+        self.assertEqual(maplabels.street_text("North ქუჩა Street"), "N ქუჩა ST", "Georgian among other letters")
 
     def test_the_kinds_the_mod_draws_in_capitals(self):
         style = self.LUA.read_text(encoding="utf-8").split("local function styleOf(it)")[1].split("\nend\n")[0]

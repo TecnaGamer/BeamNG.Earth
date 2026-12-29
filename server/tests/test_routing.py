@@ -7,6 +7,7 @@ import threading
 import unittest
 import numpy as np
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import netfetch  # noqa: E402
@@ -153,6 +154,16 @@ class RoutingTest(unittest.TestCase):
         self.assertLessEqual(len(r["points"]), routing.MAX_POINTS)
         self.assertGreater(r["slack"], routing.SIMPLIFY_M)
         self.assertNotIn("slack", routing.parse(answer(zig[:100])), "an ordinary route: the answer as it was")
+        asked, simplify = [], routing.simplify
+
+        def spy(points, tol_m=routing.SIMPLIFY_M):
+            asked.append((points, simplify(points, tol_m)))
+            return asked[-1][1]
+        with mock.patch.object(routing, "simplify", spy):
+            routing.parse(answer(zig))
+        self.assertGreater(len(asked), 2)
+        for points, _ in asked[1:]:
+            self.assertEqual(points, asked[0][1], "each coarser line from the first: the tolerances do not add up")
 
     def test_resample_even_steps(self):
         line = [(39.0, -76.0), (39.0, -75.9)]              # ~8.6 km east, one straight segment
