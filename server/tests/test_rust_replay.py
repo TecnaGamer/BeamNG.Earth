@@ -290,7 +290,7 @@ def missindex():
                     with open(ps[0], "w"):
                         pass
                     os.utime(ps[0], (777.0, 777.0))
-                    yield call(m.legacy, col).replace(d, "D")
+                    yield call(lambda c: sorted(m.legacy(c)), col).replace(d, "D")      # (a folder lists its files in the disk's order)
                 else:
                     yield call(m.migrate, col, Disk())
                 yield canon([m.when(p) for p in ps] + [m.known(p) for p in ps])

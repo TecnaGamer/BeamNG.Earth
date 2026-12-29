@@ -1033,10 +1033,6 @@ class ShareRulesTest(unittest.TestCase):
         self.assertAlmostEqual(float(pine.sum()), 1.0, places=6)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 @unittest.skipUnless(hasattr(veg.fast._ef, "veg_seat"), "needs a kernel with vegseat.rs")
 class SeatSteepTest(unittest.TestCase):
     def seated(self, group, ground):
@@ -2531,3 +2527,7 @@ class NzLeafPriorTest(unittest.TestCase):
     def test_cells_from_before_the_fix_not_read(self):
         """Cells built while New Zealand still dropped the leaf prior (the S2 draft's VERSION 34) are not read."""
         self.assertGreaterEqual(veg.VERSION, 35)
+
+
+if __name__ == "__main__":
+    unittest.main()

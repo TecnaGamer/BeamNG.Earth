@@ -641,7 +641,7 @@ do
 
   -- a very long route's line, drawn up to 32 m off its road (the server's slack): the car on the road 60 m beside the
   -- line is on the route, 100 m beside it is not
-  for _, c in ipairs({ { 32, 60, 0 }, { 32, 100, 1 }, { nil, 60, 1 } }) do
+  for _, c in ipairs({ { 32, 60, 0 }, { 32, 100, 1 }, { nil, 60, 1 }, { 1e9, 250, 1 } }) do
     G.clear()
     clock = clock + 1000
     player = { x = 0, y = 0, lat = 0, lon = 0, vx = 0, vy = 0 }
