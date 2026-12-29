@@ -36,5 +36,9 @@
   "beamngEarth.controls.airTrafficSounds.title": "ライブ航空交通の航空機音を切り替え",
   "beamngEarth.controls.airTrafficSounds.desc": "周囲の航空機の音をオンまたはオフにします（Ctrl+Alt+S）。",
   "beamngEarth.controls.airTrafficFollow.title": "ライブ航空交通：機体を追跡／搭乗",
-  "beamngEarth.controls.airTrafficFollow.desc": "1回目は画面中央に最も近い機体を追跡します。2回目は機内に入りマウスで視点を動かせます。3回目でカメラが戻ります（Ctrl+Alt+F）。"
+  "beamngEarth.controls.airTrafficFollow.desc": "1回目は画面中央に最も近い機体を追跡します。2回目は機内に入りマウスで視点を動かせます。3回目でカメラが戻ります（Ctrl+Alt+F）。",
+  "beamngEarth.controls.railPlace.title": "BeamNG.Earth: 列車を線路に載せる",
+  "beamngEarth.controls.railPlace.desc": "「衝突判定のある鉄道レール」がオンのとき、列車と連結した車両を最寄りの空いている線路に載せます。もう一度押すと次の線路に移します。ラジアルメニューからも使えます。初期設定ではキー未割り当てです。",
+  "beamngEarth.controls.railSwitch.title": "BeamNG.Earth: 次の分岐器を切り替え",
+  "beamngEarth.controls.railSwitch.desc": "線路上で（「衝突判定のある鉄道レール」がオンのとき）、列車の前方にある次の分岐器の進路を反対側に切り替えます。初期設定ではキー未割り当てです。"
 }

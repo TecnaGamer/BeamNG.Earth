@@ -36,5 +36,9 @@
   "beamngEarth.controls.airTrafficSounds.title": "Trafic aérien en direct : activer ou désactiver les sons",
   "beamngEarth.controls.airTrafficSounds.desc": "Active ou coupe le son des avions à proximité (Ctrl+Alt+S).",
   "beamngEarth.controls.airTrafficFollow.title": "Trafic aérien en direct : suivre un avion ou monter à bord",
-  "beamngEarth.controls.airTrafficFollow.desc": "Un appui suit l’avion le plus proche du centre de l’écran. Un deuxième permet de monter à bord et de regarder à la souris. Un troisième ramène la caméra (Ctrl+Alt+F)."
+  "beamngEarth.controls.airTrafficFollow.desc": "Un appui suit l’avion le plus proche du centre de l’écran. Un deuxième permet de monter à bord et de regarder à la souris. Un troisième ramène la caméra (Ctrl+Alt+F).",
+  "beamngEarth.controls.railPlace.title": "BeamNG.Earth : mettre le train sur les rails",
+  "beamngEarth.controls.railPlace.desc": "Avec « Rails ferroviaires solides » activé : place votre train et ses wagons attelés sur la voie libre la plus proche, puis sur la suivante si vous appuyez encore. Aussi dans le menu radial. Aucune touche par défaut.",
+  "beamngEarth.controls.railSwitch.title": "BeamNG.Earth : manœuvrer le prochain aiguillage",
+  "beamngEarth.controls.railSwitch.desc": "Sur rails (avec « Rails ferroviaires solides » activé) : le prochain aiguillage devant votre train mène de l’autre côté. Aucune touche par défaut."
 }

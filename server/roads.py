@@ -17432,6 +17432,14 @@ class SwapManifestLimit(ValueError):
     """The same road publication cannot succeed on a retry."""
 
 
+PIECE_LISTS = ("deckCol1", "railcolX", "railcolS1")     # the first of each run of colliders a tile may or may not have
+
+
+def _in_pieces(what):
+    """Is a tile's part one of its many small colliders (a bridge deck's, a switch's), most of which a tile has not?"""
+    return what.startswith(("deckCol", "railcolS", "railcolX"))
+
+
 def _without_deck_pieces(parts):
     return {w: v for w, v in parts.items() if not w.startswith("deckCol")}
 
@@ -17471,16 +17479,17 @@ def _anchor_publish(server, deck_pieces, build, aid, tx, ty):
             pre.files[path], pre.res = pre.data, (path, n)
         if hasattr(server, "matslots"):
             files = shape_files(aid, tx, ty, deck_pieces=deck_pieces)
-            if "deckCol1" in files:
+            split = [w for w in files if _in_pieces(w)]
+            if split:
                 # A retry can leave files from an older successful split. Only
                 # lease colliders belonging to this manifest.
                 if pre.data is not None:
-                    parts = pre.data.value() if '"deckCol1"' in pre.data.text else {}
-                elif os.path.isfile(os.path.join(directory, files["deckCol1"])):
+                    parts = pre.data.value() if any(f'"{w}"' in pre.data.text for w in PIECE_LISTS) else {}
+                elif any(os.path.isfile(os.path.join(directory, files[w])) for w in PIECE_LISTS if w in files):
                     parts = staging.inline_json(directory, path, max_bytes=math.inf) or {}
                 else:
                     parts = {}
-                files = {w: f for w, f in files.items() if not w.startswith("deckCol") or w in parts}
+                files = {w: f for w, f in files.items() if not _in_pieces(w) or w in parts}
             pre.prepared = staging.prepare_shape_files(server, files)
     return pre
 
@@ -18215,7 +18224,7 @@ class GeoTracker:
                 names = blockworker.geo_names(gkey)
                 parts = info.get("parts", {})
                 files = {w: name for w, name in names.items()
-                         if w not in ex and (w in parts if managed or w.startswith("deckCol") else w not in ("json", "inputs"))}
+                         if w not in ex and (w in parts if managed or _in_pieces(w) else w not in ("json", "inputs"))}
                 files.update({f"x:{w}": os.path.basename(p) for w, p in ex.items()
                               if w != "deck" or not (stage_deck and held_content)})
             if self.swap is not None and not held_content:
@@ -18417,6 +18426,10 @@ def shape_files(aid, tx, ty, deck_pieces=True):
     for k in range(2, RAIL_PARTS_MAX + 1):
         out[f"rail{k}"] = f"rail_{aid}_{tx}_{ty}_{k}.cdae"
         out[f"railcol{k}"] = f"railcol_{aid}_{tx}_{ty}_{k}.cdae"
+    import railways
+    if railways.RAIL_COLLIDE:
+        for what in railways.GATES:
+            out[what] = f"railcol_{aid}_{tx}_{ty}_{what[7:]}.cdae"
     import cliffsettings
     if cliffsettings.SETTINGS.enabled:      # (PR #1412's cliffs, BNE_CLIFFS: no extra names, no staging stat, when off)
         import cliffscene
@@ -18598,6 +18611,14 @@ def write_tile(out_dir, vfs_dir, aid, tx, ty, chunks, walks=None, road_mesh=None
             cdae.write(os.path.join(out_dir, shape), part[0], part[1], uvs=part[2], material=part[3],
                        tri_materials=part[4], collision_only=True)
             data[what] = {"shape": f"{vfs_dir}/{shape}", "pos": [x0, y0, 0.0]}
+        gates, routes = railways.gate_meshes(rail_mesh)
+        for what, part in gates.items():        # the switches' rails and the crossings' panels (the mod's railparts.lua)
+            shape = shape_files(aid, tx, ty)[what]
+            cdae.write(os.path.join(out_dir, shape), part[0], part[1], uvs=part[2], material=part[3],
+                       tri_materials=part[4], collision_only=True)
+            data[what] = {"shape": f"{vfs_dir}/{shape}", "pos": [x0, y0, 0.0]}
+        if routes:
+            data["railRoutes"] = dict(routes, pos=[x0, y0])
     if signs:
         x0, y0, _, _ = tile_bbox(tx, ty)
         shape = f"signs_{aid}_{tx}_{ty}.cdae"

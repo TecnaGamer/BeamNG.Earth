@@ -36,5 +36,9 @@
   "beamngEarth.controls.airTrafficSounds.title": "Ruch lotniczy na żywo: włącz lub wyłącz dźwięki samolotów",
   "beamngEarth.controls.airTrafficSounds.desc": "Włącza lub wyłącza dźwięki pobliskich samolotów (Ctrl+Alt+S).",
   "beamngEarth.controls.airTrafficFollow.title": "Ruch lotniczy na żywo: śledź samolot lub wejdź na pokład",
-  "beamngEarth.controls.airTrafficFollow.desc": "Pierwsze naciśnięcie śledzi samolot najbliżej środka ekranu. Drugie przenosi na pokład, gdzie można rozejrzeć się myszą. Trzecie przywraca kamerę (Ctrl+Alt+F)."
+  "beamngEarth.controls.airTrafficFollow.desc": "Pierwsze naciśnięcie śledzi samolot najbliżej środka ekranu. Drugie przenosi na pokład, gdzie można rozejrzeć się myszą. Trzecie przywraca kamerę (Ctrl+Alt+F).",
+  "beamngEarth.controls.railPlace.title": "BeamNG.Earth: ustaw pociąg na torach",
+  "beamngEarth.controls.railPlace.desc": "Przy włączonej opcji „Kolizje z szynami kolejowymi”: ustawia pociąg z doczepionymi wagonami na najbliższym wolnym torze, a po ponownym naciśnięciu na następnym. Także w menu kołowym. Domyślnie bez klawisza.",
+  "beamngEarth.controls.railSwitch.title": "BeamNG.Earth: przełóż następną zwrotnicę",
+  "beamngEarth.controls.railSwitch.desc": "Na torach (przy włączonej opcji „Kolizje z szynami kolejowymi”): następna zwrotnica przed pociągiem prowadzi w drugą stronę. Domyślnie bez klawisza."
 }

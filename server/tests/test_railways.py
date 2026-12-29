@@ -12,13 +12,23 @@ import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import fast  # noqa: E402
 import railways  # noqa: E402
 import roads  # noqa: E402
 from test_roads import FRAME, features  # noqa: E402
 
 
+DRIVE = hasattr(fast._ef, "RAIL_DRIVE")         # (a kernel that makes the rails' boxes only when they are solid)
+
+
 def flat(xy):
     return np.full(len(xy), 10.0)
+
+
+def solid_mesh(feats, ground=flat):
+    """tile_mesh with the rails solid (BNE_RAIL_COLLIDE=on), its five first members."""
+    with mock.patch.object(railways, "RAIL_COLLIDE", True):
+        return railways.tile_mesh(FRAME, 0, 0, feats, ground)[:5]
 
 
 class RailwayTest(unittest.TestCase):
@@ -89,7 +99,8 @@ class RailwayTest(unittest.TestCase):
         mesh = railways.tile_mesh(FRAME, 0, 0, [f], flat, "fi")
         self.assertIsNotNone(mesh)
         P, T, UV, mats, M = mesh
-        self.assertEqual(mats, [railways.BALLAST, railways.CONCRETE, railways.STEEL, railways.SLEEPER, railways.COLLIDER])
+        self.assertEqual(mats, [railways.BALLAST, railways.CONCRETE, railways.STEEL, railways.SLEEPER]
+                         + ([] if DRIVE else [railways.COLLIDER]))
         self.assertLess(len(P), railways.VERTS_MAX)
         self.assertEqual(int(T.max()) + 1, len(P))
         steel = P[np.unique(T[M == 2])]
@@ -105,7 +116,7 @@ class RailwayTest(unittest.TestCase):
     def test_lean_collider_without_the_sleepers(self):
         # (PR #41) the collider is the bed alone; BNE_RAIL_COLLIDE=on adds the rails' own boxes (plan 035)
         f = features([[(-50.0, 100.0), (300.0, 100.0)]], ["standard_gauge"], subtypes=["rail"])
-        mesh = railways.tile_mesh(FRAME, 0, 0, [f], flat)
+        mesh = solid_mesh([f])
         P, T, UV, mats, M = mesh
         ball, coll = mats.index(railways.BALLAST), mats.index(railways.COLLIDER)
         self.assertFalse(railways.RAIL_COLLIDE, "the rails collide only with BNE_RAIL_COLLIDE=on (2.7x the collider)")
@@ -140,7 +151,7 @@ class RailwayTest(unittest.TestCase):
 
     def test_rail_collider_boxes_hold_the_gauge_and_are_thick(self):
         f = features([[(-50.0, 100.0), (300.0, 100.0)]], ["standard_gauge"], subtypes=["rail"])
-        P, T, UV, mats, M = railways.tile_mesh(FRAME, 0, 0, [f], flat)
+        P, T, UV, mats, M = solid_mesh([f])
         v = P[np.unique(T[M == mats.index(railways.COLLIDER)])]
         y = np.sort(v[:, 1])
         cl = [y[0]]
@@ -156,17 +167,18 @@ class RailwayTest(unittest.TestCase):
     def test_collider_runs_through_a_level_crossing_and_stops_in_a_switch(self):
         f = features([[(-50.0, 100.0), (300.0, 100.0)], [(120.0, 0.0), (120.0, 250.0)]],
                      ["standard_gauge", "secondary"], subtypes=["rail", "road"])
-        P, T, UV, mats, M = railways.tile_mesh(FRAME, 0, 0, [f], flat)
+        P, T, UV, mats, M = solid_mesh([f])
         c = P[np.unique(T[M == mats.index(railways.COLLIDER)])]
         self.assertTrue(((c[:, 0] > 112) & (c[:, 0] < 128)).any(), "boxes across the road: the flange has its inner face")
         self.assertGreater(float(c[:, 0].max() - c[:, 0].min()), 250.0, "the boxes run the tile's length")
         # a side track leaving the main one at 20 degrees: the boxes of both stop where they meet
         g = features([[(-50.0, 100.0), (300.0, 100.0)], [(100.0, 100.0), (300.0, 190.0)]],
                      ["standard_gauge", "standard_gauge"], subtypes=["rail", "rail"])
-        P, T, UV, mats, M = railways.tile_mesh(FRAME, 0, 0, [g], flat)
+        P, T, UV, mats, M = solid_mesh([g])
         c = P[np.unique(T[M == mats.index(railways.COLLIDER)])]
         near = (c[:, 0] > 101) & (c[:, 0] < 105) & (np.abs(c[:, 1] - 100.0) < 3.0)
-        self.assertFalse(near.any(), "no box in the switch")
+        if not DRIVE:       # (the drivable rails keep the ones outside both gauges: test_raildrive)
+            self.assertFalse(near.any(), "no box in the switch")
         self.assertTrue(((c[:, 0] > 200) & (np.abs(c[:, 1] - 100.0) < 2.0)).any(), "the through track goes on")
 
     def test_a_rail_tunnel_is_a_tube_over_a_flat_bed_with_portals(self):
@@ -484,7 +496,7 @@ class RailwayTest(unittest.TestCase):
         f = features([[(0.0, 100.0), (250.0, 100.0)], [(120.0, 0.0), (120.0, 250.0)]], ["standard_gauge", "secondary"],
                      subtypes=["rail", "road"])
         P, T, UV, mats, M = railways.tile_mesh(FRAME, 0, 0, [f], flat)
-        drawn = np.asarray(M) != mats.index(railways.COLLIDER)       # (the physics boxes run on across it: see below)
+        drawn = np.array([m != railways.COLLIDER for m in mats])[np.asarray(M)]      # (the physics boxes run on across it)
         x = P[np.unique(T[drawn])][:, 0]
         hw = roads.road_specs(f)[1].width / 2
         self.assertFalse(((x > 120 - hw) & (x < 120 + hw)).any(), "nothing drawn on the road")
