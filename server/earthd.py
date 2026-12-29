@@ -4036,9 +4036,11 @@ class Server:
 
     def late_build(self, item):
         """latework's build of an item in the late pool (its own plan and lidar-decision run, the lidar waited for):
-        True when kept, False when still short, None when it could not run (or not yet: late_waits)."""
-        if self.mapdata is None or (item[0] == "g" and Server.late_waits(self, item)):
+        True when kept, False when still short, None when it could not run, latework.WAITS when not yet (late_waits)."""
+        if self.mapdata is None:
             return None
+        if item[0] == "g" and Server.late_waits(self, item):
+            return latework.WAITS
         pool = Server.late_open(self)
         if pool is None:
             return None

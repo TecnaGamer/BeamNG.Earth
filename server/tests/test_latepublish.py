@@ -207,6 +207,19 @@ class OwnProcessTest(unittest.TestCase):
             finally:
                 w.stop = True
 
+    def test_waiting_geotiles_do_not_keep_it_open(self):
+        for answer, closed in ((latework.WAITS, 1), (True, 0)):     # (a built geotile does put it off)
+            rests = []
+            with mock.patch.object(latework, "LATE_CLOSE_S", 100.0):
+                w = latework.LateWork(lambda k: answer, lambda k: False, lambda k: [], rest=lambda: rests.append(1))
+                w.q[("g", 1, 1)] = [0, 0.0]
+                w.built = was = time.monotonic() - 99.0
+                w._one(("g", 1, 1), 0)
+                self.assertEqual((w.built == was, w.tried), (answer is latework.WAITS, {}))
+                w.built -= 2.0
+                w._maybe_rest()
+                self.assertEqual(len(rests), closed)
+
     def test_a_kept_pool_is_used_and_little_free_memory_starts_none(self):
         s = self.server()
         with mock.patch.object(earthd.poolsmod, "burst_fits", lambda n, k: True):

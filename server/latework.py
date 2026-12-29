@@ -44,6 +44,7 @@ LATE_POLL_S = 2.0           # s between looks when nothing is due
 LATE_WAIT_S = 5.0           # s before a geotile whose lidar is not in yet is looked at again
 LATE_DOWN_S = 15.0          # s between looks at an item whose lidar failed (built without it once already)
 LATE_CLOSE_S = 30.0         # s without a build before a late process started for one is let go (rest)
+WAITS = "waits"             # build's answer for an item that waits for others: no process ran for it (rest)
 LATE_MAX = 600              # items queued at most (the nearest kept), and items whose tries are remembered
 LATE_SCAN_S = 10.0          # s between looks for the run's plan cells made short (scan)
 CELL_FIRST_M = 500.0        # m: a cell's plans before a geotile this much nearer (the blocks and tiles read them)
@@ -64,7 +65,7 @@ def processes():
 
 class LateWork:
     """Items: ("g", gx, gy) a road geotile's content, ("c", z, x, y) a map cell's road plans. build(item) -> True
-    (kept) / False (still short) / None (could not run): the late pool's job (earthd.Server.late_build); kept(item) ->
+    (kept) / False (still short) / None (could not run) / WAITS (not yet): the late pool's job (earthd.Server.late_build); kept(item) ->
     bool: in the revisit cache already; cells(item) -> the map cells whose lidar it reads; lidar: roadz.RoadZ (or None)
     whose prefetch state says when they are in; scan() -> items to note (the run's plan cells made short), asked
     every LATE_SCAN_S."""
@@ -276,18 +277,19 @@ class LateWork:
                     if tries == 0:
                         self.stats["already"] += 1
                 return
-            t0 = time.monotonic()
+            t0, ok = time.monotonic(), False
             try:
                 ok = self.build(k)
             finally:
-                self.built = time.monotonic()
-            took = self.built - t0
+                if ok is not WAITS:
+                    self.built = time.monotonic()
+            took = time.monotonic() - t0
         except Exception as e:      # (tried again later)
             log.debug("late work: geotile %s: %s: %s", k, type(e).__name__, e)
             ok, took, failed = False, 0.0, None
         with self.cv:
             self.stats["busy_s"] += took
-            if ok is None:          # (could not run now: the pool gone)
+            if ok is None or ok is WAITS:       # (could not run now: the pool gone)
                 if k in self.q:
                     self.q[k][1] = time.monotonic() + LATE_RETRY_S
                 return
