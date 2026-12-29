@@ -38,6 +38,7 @@ M.OFF_ROUTE_M = 120     -- farther from the route: planned again ...
 -- route's (120 m was up to 10 s of town driving down the wrong street, with 20 s between two plans on top)
 M.OFF_NEAR_M = 45
 M.OFF_NEAR_S = 4
+M.SLACK_MAX_M = 100      -- (the most a coarser drawn line, route_result's slack, adds to both)
 M.OFF_NEAR_MPS = 3
 -- ... at most this often, twice as long after each plan that did not bring the car back onto the route, up to
 -- REROUTE_MAX_S (across fields, a track the map does not have: the routing service's fair use); back on it (within
@@ -1553,7 +1554,7 @@ local function step(anchor, player)
       if r.points and #r.points >= 2 and (tonumber(r.dist) or 0) >= 1 then
         routeVersion = routeVersion + 1
         route = { points = r.points, dist = r.dist, dur = r.dur, version = routeVersion, elev = r.elev, legs = r.legs,
-        avoided = r.avoided, steps = r.steps, slack = tonumber(r.slack) or 0 }
+        avoided = r.avoided, steps = r.steps, slack = math.min(M.SLACK_MAX_M, math.max(0, tonumber(r.slack) or 0)) }
         route.along = guidance.along(route.points, route.dist)
         route.guide = guidance.prepare(route.points, route.along, route.steps)
         if rerouting then reroutes = reroutes + 1 end
