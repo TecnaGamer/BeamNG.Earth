@@ -725,6 +725,8 @@ fn chord(st: &crate::net::Stroke, sup: crate::net::Sup, h: f64, gs: &[f64], s: f
 /// apart along st) up to the slope's top are set to the top's height.
 fn level_banks(st: &crate::net::Stroke, h: f64, gs: &mut [f64]) {
     let grade = crate::banks::grade_of(&st.cls_s);
+    // (one station more: the first lies up to h past the end, and top takes fewer than look_of holds for the line's end)
+    let look = crate::banks::look_of(grade) + if grade < crate::banks::GRADE { h } else { 0.0 };
     let kind = |i: i64| st.support_at((i as f64 * h).min(st.len())).kind;
     for u in st.sup.iter().filter(|u| u.kind == SUP_STRUCT) {
         for (e, dir) in [(u.s0, -1i64), (u.s1, 1i64)] {
@@ -733,7 +735,7 @@ fn level_banks(st: &crate::net::Stroke, h: f64, gs: &mut [f64]) {
             let mut i = if dir > 0 { (e / h).floor() as i64 + 1 } else { (e / h).ceil() as i64 - 1 };
             let mut run: Vec<usize> = Vec::new();
             let mut ends = false;
-            while i >= 0 && i < gs.len() as i64 && absf(i as f64 * h - e) <= crate::banks::look_of(grade) && !ends {
+            while i >= 0 && i < gs.len() as i64 && absf(i as f64 * h - e) <= look && !ends {
                 ends = kind(i) == SUP_STRUCT && !run.is_empty();
                 if kind(i) != SUP_GROUND && !ends { break; }
                 run.push(i as usize);
@@ -2161,6 +2163,32 @@ mod tests {
         let mut flat = vec![100.0; pr.g[0].len()];
         level_banks(&net.strokes[0], pr.h[0], &mut flat);
         assert!(flat.iter().all(|&z| z == 100.0));
+    }
+
+    /// A tram line's bridge that ends on a hillside climbing on and on keeps its ground, wherever the stations fall; down
+    /// a cutting's side whose top is seen it is level with that top.
+    #[test]
+    fn a_tram_bridge_on_a_hillside_keeps_its_ground() {
+        for i in 0..20 {
+            let to = 0.52 + 0.25 * i as f64 / 1200.0;
+            let place = crate::io::Place { segs: vec![seg("p", &[[-600.0, 0.0], [600.0, 0.0]], Some((0.48, to)))], ..Default::default() };
+            let mut net = crate::net::build(&place, &[0]);
+            net.strokes[0].cls_s = "busway".into();
+            let st = &net.strokes[0];
+            let end = st.sup.iter().find(|u| u.kind == SUP_STRUCT).unwrap().s1;
+            let h = 5.0;
+            for (flat, grade, up, rise) in [(8.0, 0.18, 1e9, 0.0), (6.0, 0.20, 1e9, 0.0), (0.0, 0.17, 40.0, 6.8), (8.0, 0.22, 27.0, 4.18)] {
+                let ground: Vec<f64> = (0..=(st.len() / h) as usize).map(|k| {
+                    let x = k as f64 * h - end;
+                    100.0 + grade * (if x < up { x } else { up } - flat).max(0.0)
+                }).collect();
+                let mut got = ground.clone();
+                level_banks(st, h, &mut got);
+                let k = (end / h).floor() as usize + 1;
+                if rise == 0.0 { assert_eq!(got, ground, "{flat} {grade} from {i}"); }
+                else { assert!(absf(got[k] - 100.0 - rise) <= crate::banks::NEAR_M + 1e-9, "{flat} {grade} from {i}: {}", got[k]); }
+            }
+        }
     }
 
     /// (M5) Twin decks side by side take one height: two one-way viaducts 9 m apart over ground that differs by 3 m
