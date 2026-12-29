@@ -76,6 +76,9 @@ MIN_VERSION = 729 # (729: the bridge landing, 2026-12-29: the bridge supports' l
 # 712 (tq712; 705-711 are taken): the winter road kernels' results (snow.rs, snowpack.rs, roadstate.rs) changed under 704, no new interface (snow / roadstate / snowpack.NATIVE stay): MIN_VERSION 712 so that an older 704 module, with the old results, is refused.
 # 716 (2026-12-28): the modules of 711 and 712 in one build, and the solid rails of #2255 (RAIL_DRIVE, railmesh/drive.rs; crossing_posts
 # tells each device's tracks): MIN_VERSION 716, so that neither of the two alone passes
+# 729 (the bridge landing, 2026-12-29): roadsys prof.rs QP_FORMAT 18 and square.rs SQ_FORMAT 15 (the ends, piers and gaps of
+# PR #2337's batch; HEIGHTS_KERNEL / SURFACE_KERNEL / CEIL_KERNEL / POOL_KERNEL), BRIDGE_ENDS_ABI 2, RAIL_DECKS_ABI 1; the
+# bridge supports' lines_near_box / clear_of_lines / pier_obstacles, BRIDGE_SUPPORTS_ABI 1 (PR #2319).
 # 717 (the lanes of 2026-12-28 together; none of their own numbers was released): roadsys prof.rs QP_FORMAT 17 (PR #2137: no road dug under the sea; HEIGHTS_KERNEL / SURFACE_KERNEL / POOL_KERNEL / CEIL_KERNEL 717, BNE_ROADSYS 28); survey_relief (relief.rs, SURVEY_RELIEF_ABI 1, earthd.survey_q) and demsample.rs' kept buffers (the same samples);
 # ... 713 (PRs #2272-#2279): frontage_refine, line_thin, line_thin_xy, seg_dists, ring_area2 (their Python is gone), loop_crossed_any and over_tunnels (openclear.rs), and without a new call deckground.rs' and segment_crossings' boxes, countrymap.rs' run boxes, islands.rs' way home, restore_tiles.rs' photo digest;
 # ... 714 (Rust wave 2): Python to Rust ports with the same results, each with its own ABI constant: driveinputs.rs
