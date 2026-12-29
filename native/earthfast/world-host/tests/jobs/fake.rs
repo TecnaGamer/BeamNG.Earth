@@ -191,6 +191,10 @@ fn main() {
                 if word == "slow" {
                     thread::sleep(Duration::from_millis(700));
                 }
+                // Until the test lets it go.
+                while word == "held" && !fake.top.join("go").exists() {
+                    thread::sleep(Duration::from_millis(5));
+                }
                 answer["ok"] = block(args, &out, 22);
                 if word == "short" {
                     answer["ok"]["roadsComplete"] = json!(false);

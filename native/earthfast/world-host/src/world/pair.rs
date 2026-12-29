@@ -11,8 +11,11 @@ use std::{
 
 /// The raw ground is rougher than the Python server's provisional block, and
 /// the car can fall at the swap. So a first block, too, gives the finished one
-/// this long. For the next blocks it is the Python server's PROVISIONAL_FOLLOW_S.
-const WAIT: Duration = Duration::from_millis(2500);
+/// time. After 2.5 seconds the raw one came first in two of three runs at a
+/// place in the cache, where a finished one takes only little longer.
+const WAIT_FIRST: Duration = Duration::from_secs(5);
+/// The Python server's PROVISIONAL_FOLLOW_S.
+const WAIT_NEXT: Duration = Duration::from_millis(2500);
 
 /// What a block is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,7 +66,7 @@ impl Rules {
                     .then(|| Duration::try_from_secs_f64(wait).ok())
                     .flatten()
             }
-            None => Some(WAIT),
+            None => Some(WAIT_NEXT),
         };
         let on = grading && provisional != Some("0");
         Some(Self { on, next })
@@ -72,7 +75,7 @@ impl Rules {
     fn begin(self, purpose: Purpose) -> Option<Begin> {
         match purpose {
             _ if !self.on => None,
-            Purpose::First => Some(Begin::After(WAIT)),
+            Purpose::First => Some(Begin::After(WAIT_FIRST)),
             Purpose::Return => Some(Begin::Failure),
             Purpose::Next => self.next.map(Begin::After),
         }
@@ -239,6 +242,11 @@ impl Pair {
         self.state().end == Some(End::Raw)
     }
 
+    /// The request has its answer, so a raw job that still runs is for nobody.
+    pub fn over(&self) -> bool {
+        self.state().end.is_some()
+    }
+
     /// The game drives on the raw block and the finished one is still due.
     pub fn refining(&self) -> bool {
         self.answered() && self.state().finished
@@ -263,8 +271,8 @@ impl Pair {
 /// nothing else answers the request.
 #[derive(Debug)]
 pub struct Line<J> {
-    building: Option<Pair>,
-    /// With the anchor of its frame.
+    /// Both with the anchor of their frame.
+    building: Option<(u64, Pair)>,
     next: Option<(u64, Pair, J)>,
 }
 
@@ -291,15 +299,31 @@ impl<J> Line<J> {
     }
 
     /// The job to submit now. `room`: the worker has a credit for this player.
+    /// That of a newer anchor need not wait here for a block of the old frame:
+    /// the worker must know of it, to end a job that hangs.
     #[must_use = "submit this job"]
     pub fn take(&mut self, room: bool) -> Option<J> {
-        let busy = self.building.as_ref().is_some_and(|p| p.state().finished);
+        let anchor = self.next.as_ref()?.0;
+        let before = self.building.as_ref();
+        let busy = before.is_some_and(|(id, pair)| *id >= anchor && pair.state().finished);
         if busy || !room {
             return None;
         }
         let (_, pair, job) = self.next.take()?;
-        self.building = Some(pair);
+        self.building = Some((anchor, pair));
         Some(job)
+    }
+
+    /// Another place is prepared, but the player still drives here. This gives
+    /// back only a job that is `old`: the block of an anchor nobody waits for.
+    #[must_use = "cancel this job and hand in its completion"]
+    pub fn supersede(&mut self, old: impl FnOnce(&J) -> bool) -> Option<J> {
+        let next = self.next.take_if(|(.., job)| old(job))?;
+        Some(next.2)
+    }
+
+    pub fn is_waiting(&self) -> bool {
+        self.next.is_some()
     }
 
     /// The player is somewhere else. Cancel the returned job and those of the
@@ -336,14 +360,15 @@ mod tests {
         for purpose in [Purpose::First, Purpose::Next] {
             let pair = rules().pair(purpose, Instant::now());
             assert!(!pair.answered() && !pair.refining());
+            assert!(!pair.over());
             assert_eq!(result(&pair, Raw, true), Step::Answer);
-            assert!(pair.answered() && pair.refining());
+            assert!(pair.answered() && pair.refining() && pair.over());
             assert_eq!(result(&pair, Finished, true), Step::Refresh);
             assert!(pair.answered() && !pair.refining());
 
             let pair = rules().pair(purpose, Instant::now());
             assert_eq!(result(&pair, Finished, true), Step::Answer);
-            assert!(!pair.answered() && !pair.refining());
+            assert!(!pair.answered() && !pair.refining() && pair.over());
             assert_eq!(result(&pair, Raw, true), Step::Drop);
         }
     }
@@ -354,8 +379,9 @@ mod tests {
             for built in [true, false] {
                 let pair = rules().pair(Purpose::Next, Instant::now());
                 assert_eq!(result(&pair, one, false), Step::Wait);
+                assert!(!pair.over());
                 assert_eq!(result(&pair, other, built), Step::Answer);
-                assert!(!pair.refining());
+                assert!(!pair.refining() && pair.over());
             }
         }
         // The raw block stays if the finished one fails after it.
@@ -405,9 +431,9 @@ mod tests {
         let asked = Instant::now();
         let custom = Rules::new(true, Some("1"), Some("0.75")).unwrap();
         for (rules, purpose, wait) in [
-            (rules(), Purpose::First, 2500 * MS),
+            (rules(), Purpose::First, 5000 * MS),
             (rules(), Purpose::Next, 2500 * MS),
-            (custom, Purpose::First, 2500 * MS),
+            (custom, Purpose::First, 5000 * MS),
             (custom, Purpose::Next, 750 * MS),
         ] {
             let pair = rules.pair(purpose, asked);
@@ -439,7 +465,7 @@ mod tests {
             assert_eq!(next(never), Some(None), "{never}");
             // The wait of a first block is not a setting.
             let rules = Rules::new(true, None, Some(never)).unwrap();
-            assert_eq!(rules.begin(Purpose::First), Some(Begin::After(WAIT)));
+            assert_eq!(rules.begin(Purpose::First), Some(Begin::After(WAIT_FIRST)));
             assert_eq!(rules.begin(Purpose::Return), Some(Begin::Failure));
         }
         assert_eq!([next(""), next("2,5"), next("off")], [None; 3]);
@@ -582,7 +608,7 @@ mod tests {
                 }
             }
             if matches!(self.begin, Some(Begin::After(wait)) if self.waited < wait) {
-                add("time", &|s| s.waited = WAIT);
+                add("time", &|s| s.waited = WAIT_FIRST);
             }
             if !self.gone && !all.is_empty() {
                 let mut add = |name, change: &dyn Fn(&mut Self)| {
@@ -626,7 +652,7 @@ mod tests {
     #[test]
     fn every_order_of_the_events_gives_one_answer_and_at_most_one_refresh() {
         for (begin, some, most) in [
-            (Some(Begin::After(WAIT)), 100, 2),
+            (Some(Begin::After(WAIT_FIRST)), 100, 2),
             (Some(Begin::Failure), 10, 1),
             (None, 5, 1),
         ] {
@@ -708,5 +734,24 @@ mod tests {
             let old = line.add(2, pair(Purpose::Next), "new frame");
             assert_eq!(old, Some("old frame"));
         }
+    }
+
+    #[test]
+    fn the_block_of_a_new_anchor_does_not_wait_for_one_of_the_old_frame() {
+        let pair = |purpose| rules().pair(purpose, Instant::now());
+        let mut line = Line::default();
+        assert_eq!(line.add(1, pair(Purpose::Next), "driving"), None);
+        assert_eq!(line.take(true), Some("driving"));
+        assert_eq!(line.add(2, pair(Purpose::Return), "rebase"), None);
+        assert_eq!(line.take(false), None);
+        assert_eq!(line.take(true), Some("rebase"));
+        // The car still drives on in the old frame.
+        assert_eq!(line.add(1, pair(Purpose::Next), "behind"), None);
+        assert_eq!(line.take(true), None);
+        assert!(line.is_waiting());
+        // A map view ends the preparation that waits, but no block of the drive.
+        assert_eq!(line.supersede(|job| *job == "rebase"), None);
+        assert_eq!(line.supersede(|job| *job == "behind"), Some("behind"));
+        assert!(!line.is_waiting());
     }
 }

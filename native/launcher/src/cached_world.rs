@@ -26,7 +26,7 @@ use earth_world::{server_flags::Value, startup::Plan};
 use earth_world_host::{
     elevation::{aside::Aside, mirror},
     map_store::Store,
-    world::{first_pool::Pool, revision::Session, Description, World},
+    world::{first_pool::Pool, pair::Purpose, revision::Session, Description, World},
 };
 use std::{
     env, fs,
@@ -392,7 +392,11 @@ pub(super) fn run(plan: &Plan, performance: &Performance, vars: Environment) -> 
     } else {
         0
     };
-    let tile_mib = tiles / (workers + ground);
+    // The raw builder beside the Python worker reads as many tiles as any other.
+    let rules = program.as_ref().map(|_| worker::rules(plan, &vars));
+    let rules = rules.transpose()?;
+    let beside = usize::from(rules.is_some_and(|r| r.doubles(Purpose::First)));
+    let tile_mib = tiles / (workers + beside + ground);
     if tile_mib < 4 {
         return Err(invalid(
             "insufficient decoded elevation budget for this worker count",
@@ -465,12 +469,12 @@ pub(super) fn run(plan: &Plan, performance: &Performance, vars: Environment) -> 
     let (session, mirror) = (Arc::new(session), root.to_owned());
     let by_worker = program.is_some();
     let absolute = std::path::absolute(profile)?;
-    let pool = if let Some(program) = program {
+    let pool = if let Some((program, rules)) = program.zip(rules) {
         per_job = Session::MAX_PATHS;
         let paths = [&absolute, cache, &dir].map(PathBuf::as_path);
         let settings = worker::settings(program, plan, performance, &budget, vars, paths)?;
         let (pool, first) =
-            Pool::with_worker(session, mirror, tile_mib as u16, settings, capacity)?;
+            Pool::with_both(session, mirror, tile_mib as u16, settings, capacity, rules)?;
         if !worker::started(&first, || shutdown.requested())? {
             return Ok(());
         }

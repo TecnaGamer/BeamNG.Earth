@@ -1,9 +1,12 @@
 //! The developer option BNGEARTH_JOB_WORKER: the Python worker builds all terrain blocks of the
-//! session, first and follow, graded. No native builder runs beside it.
+//! session, first and follow, graded. If one is late, the game first gets a raw block (the world host's `beside`).
 use super::{invalid, text, validate_mode};
 use earth_launcher::{player::Performance, server_env::Environment};
 use earth_world::{cpu_split, membudget::startup::Budget, server_flags::Value, startup::Plan};
-use earth_world_host::jobs::{self, Fault, Options, Settings, PROGRAM};
+use earth_world_host::{
+    jobs::{self, Fault, Options, Settings, PROGRAM},
+    world::pair::Rules,
+};
 use std::{
     ffi::OsStr,
     io,
@@ -36,6 +39,19 @@ pub(super) fn program(
     }
     let value = value.to_str().ok_or_else(|| invalid(PROGRAM))?;
     jobs::program(value).map(Some).map_err(|e| invalid(&e))
+}
+
+/// When the game gets a raw block first: the Python server's settings for its provisional ones.
+pub(super) fn rules(plan: &Plan, vars: &Environment) -> io::Result<Rules> {
+    let get = |name| vars.get(OsStr::new(name)).map(|v| v.to_string_lossy());
+    let follow = "BNGE_PROVISIONAL_FOLLOW_S";
+    let grading = text(plan, "--grading")? == "on";
+    Rules::new(
+        grading,
+        get("BNGE_PROVISIONAL").as_deref(),
+        get(follow).as_deref(),
+    )
+    .ok_or_else(|| invalid(&format!("{follow} is not a number")))
 }
 
 /// Threads of one call of a native kernel in the worker. The Python server is pinned to its share of

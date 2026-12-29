@@ -92,10 +92,12 @@ impl Cached {
     }
 
     fn has_room(&self, r: &Request<'_>) -> bool {
-        let jobs = self.pool.pending() + self.blocked.len();
-        self.pool.busy() + self.blocked.len() < self.capacity
-            && self.pool.can_submit(r.id)
-            && self.files.can_build(r.resources.terrain.held_paths(), jobs)
+        let jobs = self.pool.whole_blocks() + self.blocked.len();
+        let held = r.resources.terrain.held_paths() + self.pool.raw_files();
+        let next = r.kind == "prepare_terrain";
+        self.pool.open() + self.blocked.len() < self.capacity
+            && self.pool.accepts(r.id, next)
+            && self.files.can_build(held, jobs)
     }
 }
 
@@ -164,9 +166,8 @@ impl Backend for Cached {
                     } else if let Some(wet) = &self.wet {
                         wet.pose(&mut r);
                     }
-                    if r.client.active.is_some_and(|id| aid == id as f64) {
-                        // No refresh follows a block of this server.
-                        r.load_progress(true, Instant::now());
+                    if let Some(id) = r.client.active.filter(|&id| aid == id as f64) {
+                        r.load_progress(!self.pool.refining(id), Instant::now());
                     }
                 }
             }
@@ -187,7 +188,7 @@ impl Backend for Cached {
                         }
                     }
                     if !matches!(result, Ok(false)) {
-                        self.pool.cancel(r.id);
+                        self.pool.supersede(r.id);
                         return;
                     }
                 }
@@ -247,6 +248,8 @@ pub(super) fn finish(host: &mut Host) {
             Ok(None) => {}
         }
     }
+    // Now it is known which requests still wait, and which files are left.
+    host.service_mut().backend.pool.advance();
 }
 
 #[cfg(test)]

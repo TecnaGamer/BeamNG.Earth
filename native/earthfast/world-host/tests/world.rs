@@ -1794,4 +1794,64 @@ mod waits {
         s.go(&mut player, 30, (0., 90., 0.));
         s.waiting(1);
     }
+
+    #[test]
+    fn a_raw_job_ends_when_the_finished_block_has_answered_and_leaves_no_file() {
+        use earth_world_host::world::pair::Rules;
+        let mut s = Slow::new("raw");
+        // Another builder, whose tiles come at once, for the finished block.
+        let dir = s.tiles.dir.join("other");
+        let tiles = Arc::new(Tiles {
+            dir: dir.clone(),
+            open: true.into(),
+            broken: false.into(),
+            waits: 0.into(),
+            brought: Mutex::default(),
+            body: Mutex::new(s.tiles.body.lock().unwrap().clone()),
+        });
+        let session = s.tiles.dir.join("game/temp/beamngEarth/other");
+        fs::create_dir_all(&session).unwrap();
+        let session = Arc::new(Session::new(&session).unwrap());
+        let mut other = Pool::new(session, Folder(dir, tiles), 4, 1, 2).unwrap();
+        let mut player = s.player();
+        for request in 1..4 {
+            let both = request == 3;
+            s.tiles.open.store(both, Ordering::SeqCst);
+            let ask = json!({"type":"prepare_anchor","requestId":request,"lat":0,"lon":45});
+            send(&mut player, &ask);
+            until(&mut s.host, |f| f.requests == request);
+            let job = s.host.service_mut().backend.first.pop().unwrap();
+            let rules = Rules::new(true, None, None).unwrap();
+            let (finished, raw) = job.split(rules, Instant::now());
+            assert!(s.pool.try_submit(raw.unwrap()).is_ok());
+            let mut late = None;
+            if both {
+                late = std::iter::repeat_with(|| s.pool.try_recv()).find_map(|v| v);
+            } else {
+                s.waiting(1);
+            }
+            assert!(other.try_submit(finished).is_ok());
+            let done = std::iter::repeat_with(|| other.try_recv()).find_map(|v| v);
+            assert!(s.host.finish_raw_first(done.unwrap(), None).is_ok());
+            assert_eq!(answer(&mut player)[0], "anchor_ready");
+            assert!(s.host.service().backend.removed.is_empty());
+            if let Some(raw) = late {
+                // It was ready, too, but came second.
+                assert!(raw.error().is_none() && s.host.finish_raw_first(raw, None).is_ok());
+            } else {
+                // The host of its tiles still hangs.
+                assert_eq!(s.finish(1), [false]);
+                s.waiting(0);
+            }
+        }
+        // None had a second answer, and only the raw block lost its files.
+        send(&mut player, &full());
+        // (the wake of the last job can end one)
+        for _ in 0..2 {
+            s.host.poll(Duration::from_secs(1));
+        }
+        assert_eq!(answer(&mut player)[0], "hello");
+        let removed = &s.host.service().backend.removed;
+        assert!(removed.len() == 2 && removed.iter().all(|f| f.contains("hm_3_0_0_0")));
+    }
 }

@@ -2,6 +2,7 @@
 //! The backend decides whether any requested layers require another worker.
 use super::{
     materials::Surface,
+    pair::{Pair, Purpose, Rules, Source, Step},
     preparations::Sequence,
     prepare::{self, Plan},
     progress::Waiting,
@@ -27,6 +28,7 @@ use std::{
     time::Instant,
 };
 
+#[derive(Clone)]
 enum Target {
     Anchor(Sequence, Plan),
     Follow { request: Value, center: (f64, f64) },
@@ -42,6 +44,8 @@ impl Target {
 
 #[must_use = "run or cancel the reservation and return its completion to the host"]
 pub struct First {
+    pair: Pair,
+    source: Source,
     connection: u64,
     target: Target,
     aid: u64,
@@ -92,6 +96,8 @@ impl Request<'_> {
         let anchor = self.resources.anchors.get(aid)?.clone();
         let request = self.msg.get("requestId").cloned().unwrap_or(Value::Null);
         Some(First {
+            pair: Pair::only(Source::Raw),
+            source: Source::Raw,
             connection: self.id,
             target: Target::Follow { request, center },
             aid,
@@ -149,6 +155,8 @@ impl Request<'_> {
         }
         state.waiting = Some(Waiting::new(plan.request_id.clone(), started));
         Ok(Some(First {
+            pair: Pair::only(Source::Raw),
+            source: Source::Raw,
             connection: self.id,
             target: Target::Anchor(seq, plan),
             aid,
@@ -160,8 +168,43 @@ impl Request<'_> {
 }
 
 impl First {
-    pub(super) fn is_follow(&self) -> bool {
+    /// The job of the worker and, if the rules want one, that of the raw builder.
+    /// Each must hand in its result. Without this, the job is the only one.
+    pub fn split(mut self, rules: Rules, asked: Instant) -> (Self, Option<Self>) {
+        let purpose = match &self.target {
+            Target::Anchor(_, plan) => Purpose::of(plan),
+            Target::Follow { .. } => Purpose::Next,
+        };
+        self.pair = rules.pair(purpose, asked);
+        self.source = Source::Finished;
+        let raw = self.pair.doubled().then(|| Self {
+            source: Source::Raw,
+            pair: self.pair.clone(),
+            target: self.target.clone(),
+            anchor: self.anchor.clone(),
+            ..self
+        });
+        (self, raw)
+    }
+    pub fn pair(&self) -> &Pair {
+        &self.pair
+    }
+    pub fn anchor(&self) -> u64 {
+        self.aid
+    }
+    /// Is this the raw job of a block that the finished one has answered? Ask
+    /// also while it runs: it then only takes time from the worker.
+    pub(super) fn needless(&self) -> impl Fn() -> bool + Sync + 'static {
+        let raw = self.source == Source::Raw && self.pair.doubled();
+        let pair = raw.then(|| self.pair.clone());
+        move || pair.as_ref().is_some_and(Pair::over)
+    }
+    pub fn is_follow(&self) -> bool {
         matches!(self.target, Target::Follow { .. })
+    }
+    /// The player leaves the current place.
+    pub fn is_teleport(&self) -> bool {
+        matches!(&self.target, Target::Anchor(_, plan) if plan.teleport)
     }
     pub fn connection(&self) -> u64 {
         self.connection
@@ -438,7 +481,7 @@ pub struct Published {
 
 impl<B: Backend> Server<World<B>> {
     /// Return a blocked completion unchanged for retry on the next drain.
-    /// Ok(None) covers stale jobs, failures and follow deliveries. A new
+    /// Ok(None) covers stale jobs, failures, refreshes and follow deliveries. A new
     /// anchor is returned only after a successful anchor reply. Then
     /// queue refinement for the returned anchor and retain its first centre.
     pub fn finish_raw_first(
@@ -447,21 +490,38 @@ impl<B: Backend> Server<World<B>> {
         koppen: Option<u8>,
     ) -> Result<Option<Published>, Box<Completion>> {
         let id = done.job.connection;
+        let (pair, source) = (done.job.pair.clone(), done.job.source);
+        // The game has the raw block. The finished one names no request.
+        let refresh = pair.answered();
         let client = self.clients.get_mut(&id);
         let valid = client.filter(|c| {
             !c.wire.is_closing()
                 && !c.session.unloaded
                 && match &done.job.target {
+                    _ if refresh => {
+                        let aid = done.job.aid;
+                        c.session.active == Some(aid)
+                            || c.session.preparations.pins().any(|pin| pin == aid)
+                    }
                     Target::Anchor(seq, _) => c.session.preparations.is_latest(*seq),
                     Target::Follow { .. } => c.session.active == Some(done.job.aid),
                 }
         });
+        let step = pair.step(source, done.result.is_ok(), valid.is_some());
+        if matches!(step, Step::Drop | Step::Wait) {
+            pair.done(source, step, false);
+            if !done.files.is_empty() {
+                self.service.backend.released(vec![], done.files);
+            }
+            return Ok(None);
+        }
         if valid.as_ref().is_some_and(|c| c.blocked) {
             return Err(done);
         }
         let Completion { job, result, files } = *done;
         let resources = &mut self.service.resources;
         let Some(c) = valid else {
+            pair.done(source, step, false);
             if let Target::Anchor(seq, _) = job.target {
                 if let Some(c) = self.clients.get_mut(&id) {
                     c.session.preparations.end(seq, false);
@@ -478,13 +538,14 @@ impl<B: Backend> Server<World<B>> {
             let ticket = resources.terrain.hold(token.to_owned(), dispose.clone());
             dispose = resources.terrain.retire(dispose);
             let payload = match &job.target {
+                _ if refresh => terrain.refresh(job.aid, ticket),
                 Target::Anchor(_, plan) => terrain.reply(plan, job.aid, Some(ticket), koppen),
                 Target::Follow { request, .. } => terrain.follow_reply(request, job.aid, ticket),
             };
             if let Ok(payload) = payload {
                 // Publication and delivery happen on this one event loop.
                 if payload.get().len() <= earth_transport::frame::MAX_FRAME
-                    && (job.is_follow() || resources.anchors.publish(job.aid))
+                    && (job.is_follow() || refresh || resources.anchors.publish(job.aid))
                 {
                     ready = Reply(&c.wire).send(&payload).is_ok();
                 }
@@ -492,6 +553,16 @@ impl<B: Backend> Server<World<B>> {
             if !ready {
                 dispose.extend(resources.terrain.release(token, vec![ticket]));
             }
+        }
+        pair.done(source, step, ready);
+        if refresh {
+            // Only a frame that is too large or a failed encoding: the game keeps
+            // the raw block, as after a failure of the worker.
+            c.blocked = c.wire.drain_wait();
+            if !dispose.is_empty() {
+                self.service.backend.released(vec![], dispose);
+            }
+            return Ok(None);
         }
         let mut published = None;
         let failure = match job.target {

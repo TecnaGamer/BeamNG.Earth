@@ -1,6 +1,7 @@
 //! Common game-facing state for the native world services. Resource ownership
 //! changes immediately on the host thread, prior to the next service call.
 pub mod anchors;
+mod beside;
 pub mod first;
 pub mod first_pool;
 mod follow;
