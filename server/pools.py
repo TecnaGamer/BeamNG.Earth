@@ -15,6 +15,7 @@ import os
 import signal
 import stat
 import sys
+import tempfile
 import runtimeprofiler
 import threading
 import time
@@ -279,17 +280,72 @@ def _named_init(name, init, *initargs):
 HUNG_DUMP_S = float(os.environ.get("BNGE_HUNG_DUMP_S", "") or 240.0)
 
 
+HUNG_DUMP_STUCK_S = 30.0    # s later: faulthandler's own timer (_arm_dump)
+
+
+def _dump_stacks(armed, fd):
+    """Every thread's stack to fd in one piece, from a Python thread: the others hold still meanwhile (the GIL)."""
+    import faulthandler
+    try:
+        with armed.lock:
+            if armed.done:
+                return
+            armed.done = True
+            faulthandler.cancel_dump_traceback_later()
+        text = b"Timeout (%.0f s)!\n" % HUNG_DUMP_S
+        try:
+            with tempfile.TemporaryFile() as fh:
+                faulthandler.dump_traceback(file=fh, all_threads=True)
+                fh.seek(0)
+                stacks = fh.read()
+            if not stacks:      # (faulthandler tells of no failed write)
+                raise OSError("nothing written")
+            text += stacks
+        except Exception:       # (no file to be had: the disk full, no descriptor left)
+            os.write(fd, text)
+            faulthandler.dump_traceback(file=fd, all_threads=True)
+            return
+        while text:
+            text = text[os.write(fd, text):]
+    except Exception:           # (diagnostics only)
+        pass
+
+
+class _Armed:
+    """An armed stack dump (_arm_dump): off() ends it."""
+    __slots__ = ("lock", "done", "timer")
+
+    def __init__(self):
+        self.lock, self.done, self.timer = threading.Lock(), False, None
+
+    def off(self):
+        import faulthandler
+        self.timer.cancel()
+        with self.lock:         # (its dump under way has cancelled faulthandler's: the next job's is left alone)
+            if not self.done:
+                self.done = True
+                faulthandler.cancel_dump_traceback_later()
+
+
 def _arm_dump():
-    """faulthandler's stack dump after HUNG_DUMP_S, or False (off, or no stderr: pythonw)."""
+    """A stack dump after HUNG_DUMP_S (its _Armed), or None (off, or no stderr: pythonw). By a Python timer, not
+    faulthandler's dump_traceback_later: that one reads the threads' frames without the GIL, while they run, and a road
+    tile past 240 s crashed its process that way (2 of 8 runs at Yokohama; 3 of 3 with 20 busy threads in a test). It is
+    left for a process whose GIL a native call holds for good: no Python timer runs there, and no frame changes. (A
+    process stopped, or a machine asleep, across both times can still get that one while its threads run.)"""
     if HUNG_DUMP_S <= 0:
-        return False
+        return None
     try:
         import faulthandler
-        sys.stderr.fileno()
-        faulthandler.dump_traceback_later(HUNG_DUMP_S, repeat=False, file=sys.stderr)
-        return True
+        fd = sys.stderr.fileno()
+        armed = _Armed()
+        armed.timer = threading.Timer(HUNG_DUMP_S, _dump_stacks, args=(armed, fd))
+        armed.timer.daemon = True
+        armed.timer.start()
+        faulthandler.dump_traceback_later(HUNG_DUMP_S + HUNG_DUMP_STUCK_S, repeat=False, file=sys.stderr)
+        return armed
     except Exception:
-        return False
+        return None
 
 
 def _call(fn, args, kwargs):
@@ -307,8 +363,7 @@ def _call(fn, args, kwargs):
             finally:
                 if armed:
                     try:
-                        import faulthandler
-                        faulthandler.cancel_dump_traceback_later()
+                        armed.off()
                     except Exception:
                         pass
                 try:

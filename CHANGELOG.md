@@ -96,6 +96,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - Add-ons: Install and Update should now only take the file the page showed you. The page names that file, and if the author publishes another one before you press the button, nothing is downloaded and the page shows the new one first (thanks ProGraMajster, #1484). Not yet checked in a game.
 
 ### Fixed
+- Slow PCs and very dense places: a road square that takes more than four minutes should no longer be able to crash the process that builds it, which threw its work away and started it again. The crash came from the report the world server writes about such a slow square. Found and measured on a test machine without the game; not yet checked in a game.
 - GPS: after a missed turn, a new route should come within a few seconds instead of only 120 m off the route and at most every 20 seconds. Where a new route does not lead back (fields, tracks), it asks less and less often, and a car parked off the route asks only once. Not yet checked in a game.
 - GPS: the distance left on long routes should no longer be too short (New York to Los Angeles by about 230 km), and the time left should follow each road's own speed instead of the trip's average. Not yet checked in a game.
 - GPS: on a round trip that uses the same road both ways, the way back should no longer be taken for the way out when the world's origin moves. Not yet checked in a game.
