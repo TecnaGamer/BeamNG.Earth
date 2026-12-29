@@ -64,6 +64,7 @@ mod pyin;   // (species.rs' validated-input layer: the only reader of its caller
 mod devctx;
 mod reach;
 mod devraster;
+mod cog;
 mod roofs;
 mod onewayjoin;
 mod osmtile;
@@ -198,8 +199,10 @@ mod finished_tile;
 mod farglobal;
 mod farowner;
 mod farlocal;
+mod farcover;
 mod farpvs;
 mod farsel;
+mod farhorizon;
 mod dirtsteps;
 mod drivefeat;
 mod dirtnoise;
@@ -318,8 +321,10 @@ mod parkclear;
 mod vegseat;
 mod railunder;
 mod railcrossings;
+mod featurebounds;
 mod railspans;
 mod osmml;
+mod buildingfilter;
 mod railxing;
 mod crossingkits;
 mod roadnet;
@@ -7057,6 +7062,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(chaingraph::deck_constraints, m)?)?;
     m.add_function(wrap_pyfunction!(building_walls, m)?)?;
     m.add_function(wrap_pyfunction!(float_predictor_f32, m)?)?;
+    cog::register(m)?;
     m.add_function(wrap_pyfunction!(segment_crossings, m)?)?;
     m.add_function(wrap_pyfunction!(under_decks, m)?)?;
     m.add_function(wrap_pyfunction!(road_through, m)?)?;
@@ -7410,6 +7416,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // without the GIL; grade_points itself on the same pair arithmetic, without the GIL too; that branch's 211)
     // 217: planset::plan_merge trims the trimmed plans' banks / widens with their lines (tbank / twiden; a bank left
     // as long as the untrimmed line read the next plans' values in the pack); plan_trim_mouths gone (unused)
+    farpvs::prepare::register(m)?;
     m.add_function(wrap_pyfunction!(farpvs::far_pvs, m)?)?;
     m.add_function(wrap_pyfunction!(farpvs::far_pvs_tex_px, m)?)?;
     // 218: farpvs::far_pvs (the far field's potentially visible set: far tiles hidden behind terrain keep a small
@@ -7561,6 +7568,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     followprof::register(m)?;
     raildeck::register(m)?;
     farlocal::register(m)?;
+    farcover::register(m)?;
     terrainready::register(m)?;
     profileenable::register(m)?;
     profilemsg::register(m)?;
@@ -7690,6 +7698,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // (HorizonGrid.radius), farpvs::far_pvs_tex_px (farpvs.Set.tex_px / hidden for many tiles, without the GIL);
     // far_global_select's view errors looked up in the caller's dict (not copied whole at every pose)
     farsel::register(m)?;
+    farhorizon::register(m)?;
     // (304 also) far_select_nodes and far_global_select return the selection's slack (the move under which it stays the
     // same: earthd's selection gate skips only selections that could not change)
     // 305: pmt_find_many / pmt_ranges (Mapterhorn's regional elevation archives read by range reads instead of its
@@ -8003,11 +8012,13 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(railspans::rail_underpass_hits, m)?)?;
     m.add_function(wrap_pyfunction!(railspans::rail_underpass_distance, m)?)?;
     m.add_function(wrap_pyfunction!(railspans::rail_bridge_ends, m)?)?;
+    featurebounds::register(m)?;
     // 487: the full port's railways._span_underpasses / _clip / _underpass_masks / _underpass_distance (railspans: a
     // node window's parts over the road tunnels and cut to the window in one call)
     m.add_function(wrap_pyfunction!(structures::heights::structure_heights, m)?)?;
     // 488: road revamp RS step S2b part 1 (structures::heights::structure_heights: one joint height solve per
     // structure, BNE_DECK_STRUCT=shadow's JSON alone; given 485-489, past 487 so that a 487 module fails the start check)
+    buildingfilter::register(m)?;
     m.add_function(wrap_pyfunction!(osmml::osm_over_ml, m)?)?;
     // 489: OpenStreetMap over machine-learned building outlines (osmml::osm_over_ml: an ML outline where OSM maps a
     // cell's buildings, or overlapping an OSM one, left out; the user, 2026-11-18). 488 is another branch's
