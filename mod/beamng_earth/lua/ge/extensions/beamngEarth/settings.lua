@@ -211,11 +211,13 @@ M.SCHEMA = {
   -- exit, overhead and merge signs and Interstate mile markers along highways (roads.lua sign tiles; server
   -- signstream.py, from cody196's PR #363), and the German Autobahn signs (server deautobahn.py); needs Roads
   highwaySigns = { kind = 'bool', default = true, label = 'Highway signs' },
-  -- the 3D models of landmarks from the open library 3dmr.eu (server threedmr.py; cpupin.player_settings reads it from
-  -- this file when the server starts): off leaves the procedural buildings there, the player's own local models stay
+  -- the paved roads painted into the ground photos in a colour of the player's (server roadappearance.py reads it at its
+  -- start; antslake, PR #1669): 'original' paints as before
   roadAppearance = { kind = 'enum', default = 'original', values = { 'original', 'darkGray', 'charcoal', 'almostBlack', 'custom' }, label = 'Road appearance' },
   roadColor = { kind = 'hex', default = '#555555', label = 'Custom road color' },
   roadStrength = { kind = 'number', min = 0, max = 100, default = 100, label = 'Road color strength' },
+  -- the 3D models of landmarks from the open library 3dmr.eu (server threedmr.py; cpupin.player_settings reads it from
+  -- this file when the server starts): off leaves the procedural buildings there, the player's own local models stay
   models3dmr = { kind = 'bool', default = true, label = '3D models from 3dmr.eu' },
   directionSigns = { kind = 'bool', default = true, label = 'Direction signs' },
   -- the town entry and exit signs where a road enters a town's built-up land, each country's own (server townentry.py;

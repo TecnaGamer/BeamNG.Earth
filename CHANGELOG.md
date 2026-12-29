@@ -7,6 +7,7 @@ What changed in each release of BeamNG.Earth, newest first.
 (The bridge, tunnel, lane and street changes below come from several branches that were only just put together. The combination has not been checked in a game yet: where a line says something was seen in a game or in a test drive, that was one branch alone. Most need the new server module.)
 
 ### Added
+- New setting **Road color** (Settings, World; off by default): the paved roads painted into the ground should take a color and strength you choose, after a restart of the world server. Bridge decks and the most distant ground keep their usual color (thanks antslake, #1669). Not yet checked in a game by us.
 - Bulgaria should now have its own road signs (speed limits, crossings, roundabouts, motorway, living street and tunnel signs, bend boards, level crossing beacons, and place-name boards while Town signs are on), road markings and roadside posts, and roads without a mapped limit should use the legal 50, 90 and 140 km/h for signs and AI traffic (thanks Mob1K7105, #1509). Not yet checked in a game by us.
 - France: mapped hedgerows and windbreaks should stand along the field edges, with cypresses and olives in the Mediterranean south and leafy hedges elsewhere (thanks Madderose, #1425). Not yet checked in a game by us.
 - France: vineyards, olive groves and orchards the map is missing should be planted in rows, from the fields the farmers register each year (thanks Madderose, #1424). Not yet checked in a game by us.
@@ -513,7 +514,6 @@ Works with BeamNG.drive 0.40.6 (tested on 0.40.6.0.312033 with tools/compat_chec
 
 ### Added
 - Off-by-default internal server switch `BNGE_SHORT_CLIMB` that should cut road-tile CPU where map data stays incomplete: a road tile that keeps coming back incomplete in the very same way is retried every 2 minutes instead of after shorter waits. Not tested in game yet; it changes when such a tile is retried, never what it builds.
-- **Road appearance** in Settings → World lets you choose a paved-road color and strength. Restart the world server to apply the change.
 - Off-by-default setting `propDistance` (`normal`, `far`, `farther`) that should draw small props such as shrubs, doors, street furniture, signs and lamps from farther away. It is not on the settings page or in any quality preset, and the default (`normal`) is meant to leave drawing as before. Frame-rate and memory effects have not been measured in game.
 
 ### Fixed

@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -56,11 +57,41 @@ class RoadAppearanceTest(unittest.TestCase):
             self.assertEqual(appearance.photo_key(), (("road-appearance", 24, 24, 24, 0.7),))
             self.assertEqual(appearance.photo_key(False), ())
 
+    def test_far_photo_keys_carry_the_tint(self):
+        import blockworker
+        import farfield
+        import surface
+
+        def key(environ, painted=True):
+            with patch.dict(os.environ, environ), patch.object(surface, "far_photo_roads", lambda size, px: painted), \
+                    patch.object(revisit, "key", lambda *a: a), \
+                    patch.object(blockworker, "_s", SimpleNamespace(cache_dir="/nonexistent", md=None, sea=None,
+                                                                    airports=None, widths=None, surface=None)):
+                if not environ:
+                    os.environ.pop(appearance.ENV, None)
+                tex = {"px": 256, "mask": None, "chain": ["usgs"], "tone": 1.0, "leaf_on": True, "season_mode": "auto"}
+                return blockworker._far_tile_key(40.0, -77.0, farfield.Tile(3, 1, 2), 14, None, 13, False,
+                                                 farfield.V131, tex)
+
+        stock, dark = key({}), key({appearance.ENV: "303030:100.0"})
+        self.assertNotIn("road-appearance", str(stock), "off: the key as before")
+        self.assertEqual(dark[:-1], stock)
+        self.assertEqual(dark[-1], ("road-appearance", 48, 48, 48, 1.0))
+        self.assertEqual(key({appearance.ENV: "303030:100.0"}, painted=False), stock, "no road paint: no key part")
+
+    def test_a_fixed_tint_is_reported_fixed(self):
+        with tempfile.TemporaryDirectory() as folder:
+            env = {appearance.ENV: "303030:100.0"}
+            experimental.apply(env, folder, d={"roadAppearance": "darkGray"})
+            self.assertEqual(env[appearance.ENV], "303030:100.0", "set by hand: kept")
+            srvrestart.supervisor_env(env, {"roadAppearance": "darkGray"})
+            self.assertTrue(set(appearance.KEYS) <= set(srvrestart.start_view(folder, env)[1]))
+
     def test_native_paved_tint(self):
         import numpy as np
         import earthfast as native
 
-        self.assertTrue(native.PaintStyle.SUPPORTS_ROAD_TINT, "Rebuild earthfast first")
+        self.assertTrue(getattr(native.PaintStyle, "SUPPORTS_ROAD_TINT", False), "Rebuild earthfast first")
         # Five parallel centerlines in PaintRoads' order, spaced so their edges do not overlap.
         rows = np.arange(6, 56, 10, dtype=np.float64)
         vertices = np.array([(x, y) for y in rows for x in (4, 56)], dtype=np.float64)

@@ -1413,4 +1413,10 @@ do
   os.clock = saved.clock; saved.clock = nil
   ui_router, ui_message, beamngEarth_map3d = saved.ui_router, saved.ui_message, saved.beamngEarth_map3d
 end
+-- the road colour (antslake, PR #1669): off by default, a colour checked before it is kept
+do
+  T.check(settings.SCHEMA.roadAppearance.default == 'original', 'the road colour is off by default')
+  T.check(settings.validate('roadColor', ' 1122aa ') == '#1122AA', 'a colour without its #: kept in one form')
+  T.check(settings.validate('roadColor', '#12345') == nil and settings.validate('roadColor', 5) == nil, 'not a colour: refused')
+end
 T.done('test_settings')
