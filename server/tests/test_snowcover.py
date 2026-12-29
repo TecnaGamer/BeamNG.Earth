@@ -1055,6 +1055,29 @@ class DateLineTest(unittest.TestCase):
             self.assertEqual(asked, [], "a square round the pole: not read at all")
             sc.set_packs(None)
 
+    def test_south_of_the_pack(self):
+        """The water share pack ends at the equator: a texture south of its last row has none (never that row in its place),
+        one across it the rows there are."""
+        import tempfile
+        import winterpacks
+        with tempfile.TemporaryDirectory() as cache, winter("heavy") as sc:
+            packs = winterpacks.Packs(cache, None)
+            packs.water.manifest = lambda: {"uniform": {f"{x}/44": 200 for x in range(180)}, "shards": {}}
+            packs.versions = lambda: {"leaftype": None, "watershare": "v1-0000000000000001"}
+            packs.leaf_grid = lambda: None
+            sc.set_packs(packs)
+            for lat, rows in ((-43.65, 0), (-0.5, 0), (-0.2, None), (0.0, None), (0.2, None), (1.0, None)):
+                got, short = sc._water_window(*sc.box_of(geodesy.EnuFrame(lat, 171.9), -3000.0, -3000.0, 6000.0))
+                self.assertFalse(short)
+                if rows == 0:
+                    self.assertIsNone(got, lat)
+                    continue
+                v, north, _, res, _, _ = got
+                self.assertAlmostEqual(north - v.shape[0] * res, max(0.0, lat - 0.027 - 0.292), delta=0.02, msg=str(lat))
+                self.assertGreater(north, lat)
+                self.assertTrue((v == 200).all())
+            sc.set_packs(None)
+
     def test_a_part_that_could_not_be_read(self):
         """The half of a lake east of the date line not had now: it is drawn as the sea, and that is not kept (the texture has
         the key of one made from the whole)."""

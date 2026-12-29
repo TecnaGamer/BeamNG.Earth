@@ -290,8 +290,8 @@ def _water_window(south, west, north, east):
     """The water share pack's window of a texture over the box (all a render reads of it: past the window the photo's own
     water counts, and a lake's edge there is a seam), every k-th cell of one wider than WATER_SIDE_MAX: ((values, north,
     west, res, scale, nodata), west and what lies east of it counted on past the date line, where the pack is read from both
-    sides; whether a part of it could not be read, no data there). (None, False) without the pack, and for a square round a
-    pole (a box of more than half the parallel)."""
+    sides; whether a part of it could not be read, no data there). (None, False) without the pack, south of where it ends,
+    and for a square round a pole (a box of more than half the parallel)."""
     import winterpacks
     east = _past(west, east)
     if east - west > 180.0:
@@ -316,11 +316,16 @@ def _water_window(south, west, north, east):
         if g is None:
             return None, False
         short |= bool(getattr(g, "short", False))
-        parts.append(np.ascontiguousarray(g.values[::k, (i0 - i) % k::k]))
+        # (its rows are those of the box that the pack has: it ends at the equator)
+        first = int(round((90.0 - g.north) * per))
+        top = max(j0, first)
+        if min(j1, first + g.values.shape[0] - 1) < top:
+            return None, False
+        parts.append(np.ascontiguousarray(g.values[top - first:j1 + 1 - first:k, (i0 - i) % k::k]))
         i = last + 1
     values = parts[0] if len(parts) == 1 else np.concatenate(parts, axis=1)
     # (strided: each kept cell stands for k x k; its centre where the sampler expects it)
-    return (values, 90.0 - j0 / per + 0.5 / per * (k - 1), i0 / per - 180.0 - 0.5 / per * (k - 1), k / per,
+    return (values, 90.0 - top / per + 0.5 / per * (k - 1), i0 / per - 180.0 - 0.5 / per * (k - 1), k / per,
             float(g.scale), int(g.nodata)), short
 
 
