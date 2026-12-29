@@ -15,12 +15,12 @@ Working notes for moving the world server to Rust and removing Python. Written w
 
 ## Progress
 
-As of 2026-12-29, 10:40 UTC. Nothing of this is merged. #2224 is on top of #2120. #2227 and #2229 are each on top of #2224.
+As of 2026-12-29, 14:55 UTC. Nothing of this is merged. #2224 is on top of #2120. #2227 and #2229 are each on top of #2224.
 
 | Step | State |
 | --- | --- |
-| N1: build and test the native crates in CI | Draft #2224, now with base `dev`: it contains all of #2120, the current `dev` and the repairs from the review of #2120. CI green on Linux and Windows. An independent review found no serious fault. The road PRs and native 717 are merged in. It waits for the maintainers' own reading. The first run found two faults, both fixed there: on Linux the launcher could refuse to start the game, on Windows the server did not stop while a client stayed connected |
-| N2: compare the native with the Python server in CI, list of copied Python code | Draft #2227, CI green. Equal on Linux and Windows for 12 terrain blocks and 1,800 ground heights |
+| N1: build and test the native crates in CI | Draft #2224, base `dev`: it contains all of #2120, `dev` with native 726 and the repairs from the review of #2120. CI green on Linux and Windows. An independent review found no serious fault. A module built from it gave the same results as `dev`'s in 8 million calls. The maintainers read it now and merge it themselves |
+| N2: compare the native with the Python server in CI, list of copied Python code | Draft #2227, on top of the new #2224, CI running. Equal for 12 terrain blocks and 1,800 ground heights. The list names 26 places where the native server is behind `dev` |
 | N3, first part: repairs | Draft #2229, CI green. Six faults, among them joins that failed at many places between about 51 and 58.4 degrees of latitude |
 | N3, second part: copies that are behind `dev` | Waits until the road PRs are in `dev`. The road rules are not caught up here: their native copy is frozen, and one shared Rust version for both servers follows after the road PRs |
 | N5: seam to Python workers | Drafts #2231 and #2234, CI green on Linux and Windows. With a developer option, one Python worker makes all terrain blocks of a native session, finished instead of provisional. The files were the same as the Python server's in the comparisons with synthetic map data, among them a drive of 121 blocks. One block differed because the Python server had built it without roads and land cover. Offline only. Not tried: real Windows, a real game, real map data, the packaged programs. About 5,200 added lines with tests, more than the 2,600 at which this plan asks for a new decision. The repository owner agreed to it |
