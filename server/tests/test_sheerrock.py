@@ -296,19 +296,24 @@ class WallTest(unittest.TestCase):
         self.assertLessEqual(sheerrock._offset(up, 10.)[faded].max(), sheerrock.GROUNDED)
 
     def test_border_dives_opaque_on_a_crest_and_fades_at_a_foot(self):
-        steps = np.array([2, 0, 0, 0, 0, 2, 0])
-        up = np.array([.6, .9, .9, .9, .05, .98, .5])
+        steps = np.array([2, 0, 0, 0, 0, 2, 0, 1, 0, 1])
+        up = np.array([.6, .9, .9, .9, .05, .98, .5, .6, .9, .6])
         full = sheerrock._offset(up, 10.)
-        hollow = np.array([0., -3., 0., 3., 0., 0., 0.])
-        weight, lift = sheerrock._skin(steps, up, up, full, np.array([0., 3., 0., 3., 0., 0., 40.]), hollow)
-        # Face: opaque at its full clearance.
-        self.assertEqual((weight[0], lift[0]), (1., full[0]))
+        sag = np.array([0., 3., 0., 3., 0., 0., 40., 0., 0., 0.])
+        foot = np.array([1., 0., 0., 1., 1., 0., 0., 1., .5, 0.])
+        weight, lift = sheerrock._skin(steps, up, up, full, sag, foot)
+        # Face: opaque at its full clearance, beside a crest to its last vertex.
+        np.testing.assert_array_equal(weight[[0, 9]], 1.)
+        np.testing.assert_array_equal(lift[[0, 9]], full[[0, 9]])
         # Border on a crest and on an even slope: opaque, below the terrain, deeper where the ground bends.
         np.testing.assert_array_equal(weight[1:3], 1.)
         np.testing.assert_allclose(lift[1:3], [-sheerrock.DIVE - .375, -sheerrock.DIVE])
-        # At a foot it fades as the slope's gentleness asks, and comes up to the ground as it does.
-        self.assertTrue(0. < weight[3] < 1.)
-        np.testing.assert_allclose(lift[3], -(sheerrock.DIVE + .375) * weight[3])
+        # At a foot it is clear, on the ground, and the skin comes down towards it still opaque.
+        self.assertEqual((weight[3], lift[3]), (0., 0.))
+        self.assertEqual(weight[7], 1.)
+        np.testing.assert_allclose(lift[7], sheerrock.FOOT_LIFT * full[7])
+        # Half way between the kinds: the mean of both.
+        np.testing.assert_allclose((weight[8], lift[8]), (.5, -.5 * sheerrock.DIVE))
         # A wall one cell wide has border vertices alone: it keeps its clearance.
         self.assertEqual((weight[4], lift[4]), (1., full[4]))
         # See-through on the face: within GROUNDED of the terrain.
@@ -316,6 +321,44 @@ class WallTest(unittest.TestCase):
         self.assertLessEqual(lift[5], sheerrock.GROUNDED * up[5])
         # The dive for a bend is bounded.
         self.assertEqual(lift[6], -sheerrock.DIVE - sheerrock.DIVE_SAG)
+
+    def test_a_foot_in_stairs_has_no_teeth(self):
+        # A bank that crosses the grid askew: its border runs in stairs. Opaque and diving at the foot, as on the
+        # crest, every stair was a pointed tooth of rock with bare ground beside it.
+        self.origin = self.tile.frame.lon0, self.tile.frame.lat0
+
+        def bank(x, y):
+            return 1000 + np.clip(1.6 * (x + .4 * y), -45, 45)
+
+        wall, at, alpha, lift, full = self.lifts(bank)
+        height = (lift * wall['normals']).sum(axis=1)
+        ends = np.bincount(np.sort(wall['tris'], axis=None), minlength=len(at)) > 0
+        x, y, z = (wall['positions'] - lift).T
+        border = ends & (height <= 0)
+        # The skin's lower and upper border, away from the tile's edge.
+        foot, crest = border & (z < 975), border & (z > 1025)
+        self.assertGreater(len(set(at[foot])), 12)
+        self.assertGreater(len(set(at[crest])), 12)
+        np.testing.assert_allclose(alpha[foot], 0., atol=1e-6)
+        np.testing.assert_allclose(height[foot], 0., atol=1e-6)
+        np.testing.assert_allclose(alpha[crest], 1., atol=1e-6)
+        self.assertLessEqual(height[crest].max(), -sheerrock.DIVE)
+
+    def test_the_kind_of_border_is_the_terrains(self):
+        # Rock on the cells east of a line askew to the grid. Ground level west of it: a foot. Falling on west: rock
+        # cut out above a foot (a road), its border fades too. Level or falling to the east: a crest. Along the
+        # slope: a side.
+        j, i = np.mgrid[:33, :33]
+        far = 10. * (i + .4 * j - 21.)
+        rock = far[1:31, 1:31] > -5.
+        near = sheerrock._edge_field(np.pad(rock, 1, mode='edge')) == 0
+        near &= rock[3:28, 3:28]
+        self.assertGreater(np.count_nonzero(near), 10)
+        for ground, kind in ((1.2 * np.maximum(far, 0.), 1.), (1.2 * far, 1.),
+                             (-1.2 * np.maximum(far, 0.), 0.), (12. * (j - .4 * i), 0.)):
+            got = sheerrock._foot(rock, ground, np.full(29, 10.))
+            self.assertTrue(((got >= 0.) & (got <= 1.)).all())
+            np.testing.assert_allclose(got[near], kind, atol=.35)
 
     def test_extra_clearance_is_limited_to_steep_faces(self):
         up = np.array([.01, .05, .2, .62, .85, 1.])
@@ -377,13 +420,17 @@ class WallTest(unittest.TestCase):
             self.assertLessEqual(height[faded].max(), sheerrock.GROUNDED)
             face = (height > 0) & (alpha == 1)
             self.assertGreater(np.count_nonzero(face), 100)
-            np.testing.assert_allclose(height[face], full[face], atol=1e-9)
+            # At its full clearance, but for the last cell before a foot.
+            share = height[face] / full[face]
+            self.assertGreaterEqual(share.min(), sheerrock.FOOT_LIFT - 1e-9)
+            self.assertLessEqual(share.max(), 1. + 1e-9)
+            self.assertGreater(np.count_nonzero(share > 1. - 1e-9), .6 * len(share))
             self.assertGreater(full[face].max(), 1.7)
             if ground is crest:
                 continue        # steep all over: no border in the tile
             border = height < 0
-            self.assertGreater(np.count_nonzero(border), 30)
-            self.assertGreater(np.count_nonzero(border & (alpha == 1)), 10)
+            self.assertGreater(np.count_nonzero(border), 5)
+            self.assertGreater(np.count_nonzero(border & (alpha == 1)), 3)
             x, y, z = wall['positions'][border].T
             lat, lon, _ = self.tile.frame.enu_to_geodetic(x + self.tile.box[0], y + self.tile.box[1], z)
             on = ground((lon - self.origin[0]) * 77000, (lat - self.origin[1]) * 111320)
@@ -398,25 +445,36 @@ class WallTest(unittest.TestCase):
         # Two rounded banks, one across each edge: the skin's border (dived on the crests, fading at the feet)
         # crosses them. (The old ground was steep all over: its skin has no border, and the fade it checked on
         # the edge came from the cap on gentler slopes, which is gone.)
-        def ground(x, y):
+        def corner(x, y):
             return 1000 + 80 * np.tanh((x + .4 * y - 60) / 25) + 80 * np.tanh((y + .4 * x - 60) / 25)
 
-        def edge(tile, side):
+        # One bank alone, whose foot crosses the edge as well.
+        def east(x, y):
+            return 1000 + 80 * np.tanh((y + .4 * x - 60) / 25)
+
+        def north(x, y):
+            return east(y, x)
+
+        def edge(tile, side, ground):
             self.tile = tile
             _, at, alpha, lift, _ = self.lifts(ground)
             j, i = np.divmod(at, n + 1)
             on, along = side(j, i)
             return {k: (*v, a) for k, v, a in zip(along[on], lift[on], alpha[on])}
 
-        for step, mine, theirs in (((1, 0), lambda j, i: (i == n, j), lambda j, i: (i == 0, j)),
-                                   ((0, -1), lambda j, i: (j == n, i), lambda j, i: (j == 0, i))):
-            a = edge(first, mine)
-            b = edge(geotiles.geobox(first.gx + step[0], first.gy + step[1]), theirs)
+        sides = (((1, 0), lambda j, i: (i == n, j), lambda j, i: (i == 0, j)),
+                 ((0, -1), lambda j, i: (j == n, i), lambda j, i: (j == 0, i)))
+        for (step, mine, theirs), ground, foot in ((sides[0], corner, False), (sides[1], corner, False),
+                                                   (sides[0], east, True), (sides[1], north, True)):
+            a = edge(first, mine, ground)
+            b = edge(geotiles.geobox(first.gx + step[0], first.gy + step[1]), theirs, ground)
             both = sorted(a.keys() & b.keys())
             self.assertGreater(len(both), 8, step)
             ours, others = (np.array([e[k] for k in both]) for e in (a, b))
             self.assertTrue(((ours[:, 2] < 0) & (ours[:, 3] == 1)).any(), step)     # a dived, opaque border vertex
-            self.assertTrue((ours[:, 2] > 1).any(), step)                           # and the face
+            self.assertTrue((ours[:, 2] > 1).any(), step)                           # the face
+            if foot:
+                self.assertTrue((ours[:, 3] < .05).any(), step)                     # and a clear one at the foot
             # North and south neighbours space their rows a hair apart (Mercator), so not to the last bit.
             np.testing.assert_allclose(ours, others, atol=1e-3)
 
@@ -477,10 +535,11 @@ class WallTest(unittest.TestCase):
         # A grid address fits within the two identical central mask rows.
         self.assertTrue((np.abs(uv[:, 1] - .5) < 1 / 256).all())
         self.assertTrue(((uv[:, 0] >= 0.) & (uv[:, 0] <= .5)).all())
-        # The border fades at a foot only as far as its slope has levelled out: no longer down to clear.
-        self.assertLess(uv[:, 0].min(), .4)
+        # The fade at the foot lies between its clear border and the opaque face, across the last cells.
+        self.assertEqual(uv[:, 0].min(), 0)
         self.assertEqual(uv[:, 0].max(), .5)
-        self.assertTrue(((uv[:, 0] > 0) & (uv[:, 0] < .5)).any())
+        corners = uv[:, 0][wall['tris']]
+        self.assertTrue(((corners.min(axis=1) == 0) & (corners.max(axis=1) == .5)).any())
         self.assertGreater(np.ptp(wall['colors'][:, 0]), 25)
         self.assertTrue((wall['colors'][:, 3] == 255).all())
         self.assertTrue((uv[wall['tris'], 0] > 0.).any(axis=1).all())
