@@ -90,62 +90,16 @@ fn beammp_search<'py>(
     exe: OsString,
     windows: bool,
     which: &Bound<'py, PyAny>,
-    access: &Bound<'py, PyAny>,
-    pick: bool,
-    user_dir: &Bound<'py, PyAny>,
-    in_user_folder: &Bound<'py, PyAny>,
-    same_dir: &Bound<'py, PyAny>,
-    refused: Vec<Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyList>> {
     let py = env.py();
-    let explicit = env.call_method1("get", ("BEAMMP_LAUNCHER",))?;
-    let executable = |p: &Path| -> PyResult<bool> {
-        let path = p.as_os_str();
-        if !(windows || access.call1((path,))?.is_truthy()?)
-            || in_user_folder.call1((path, user_dir))?.is_truthy()?
-        {
-            return Ok(false);
-        }
-        // Only an explicit environment override can bypass a refusal.
-        // Even that executable must be outside the game's user folder.
-        if !explicit.eq(path)? {
-            for forbidden in &refused {
-                if same_dir.call1((path, forbidden))?.is_truthy()? {
-                    return Ok(false);
-                }
-            }
-        }
-        Ok(true)
-    };
     let result = PyList::empty(py);
-    // Explicit preferences have priority regardless of time. A successful
-    // preference avoids all home/parent walks, PATH lookup and mtime checks.
-    let prefer = |value: Bound<'py, PyAny>| -> PyResult<bool> {
-        if !value.is_truthy()? {
-            return Ok(false);
-        }
-        if pick {
-            let path = match value.extract::<PathBuf>() {
-                Ok(p) => p,
-                // Bad JSON strings can be displayed but cannot be filenames.
-                Err(e) if e.is_instance_of::<PyUnicodeEncodeError>(py) => return Ok(false),
-                Err(e) => return Err(e),
-            };
-            if !path.is_file() || !executable(&path)? {
-                return Ok(false);
-            }
-        }
-        if !result.contains(&value)? {
-            result.append(value)?;
-        }
-        Ok(pick)
-    };
-    if prefer(explicit.clone())? {
-        return Ok(result);
+    let explicit = env.call_method1("get", ("BEAMMP_LAUNCHER",))?;
+    if explicit.is_truthy()? {
+        result.append(explicit)?;
     }
     if let (Some(saved), true) = beammp_saved(py, settings)? {
-        if prefer(saved)? {
-            return Ok(result);
+        if !result.contains(&saved)? {
+            result.append(saved)?;
         }
     }
     let appdata = if windows {
@@ -164,19 +118,67 @@ fn beammp_search<'py>(
         paths.push(path.extract()?);
     }
     core::unique(&mut paths);
-    if pick {
-        if let Some(path) = core::newest(paths, executable)? {
+    let preferred = result.to_tuple();
+    for path in paths {
+        if !preferred.contains(path.as_os_str())? {
             result.append(path.into_os_string())?;
-        }
-    } else {
-        let preferred = result.to_tuple();
-        for path in paths {
-            if !preferred.contains(path.as_os_str())? {
-                result.append(path.into_os_string())?;
-            }
         }
     }
     Ok(result)
+}
+
+#[pyfunction]
+fn beammp_find<'py>(
+    candidates: &Bound<'py, PyAny>,
+    explicit: &Bound<'py, PyAny>,
+    saved: &Bound<'py, PyAny>,
+    windows: bool,
+    access: &Bound<'py, PyAny>,
+    user_dir: &Bound<'py, PyAny>,
+    in_user_folder: &Bound<'py, PyAny>,
+    same_dir: &Bound<'py, PyAny>,
+    refused: Vec<Bound<'py, PyAny>>,
+) -> PyResult<Option<OsString>> {
+    // Preferences rank eligible candidates only. An explicit environment
+    // override can bypass a refusal, never the game user directory guard.
+    let mut found = Vec::new();
+    for candidate in candidates.try_iter()? {
+        let candidate = candidate?;
+        let path = match candidate.extract::<PathBuf>() {
+            Ok(p) => p,
+            Err(e) if e.is_instance_of::<PyUnicodeEncodeError>(candidate.py()) => continue,
+            Err(e) => return Err(e),
+        };
+        if !path.is_file()
+            || !(windows || access.call1((&candidate,))?.is_truthy()?)
+            || in_user_folder.call1((&candidate, user_dir))?.is_truthy()?
+        {
+            continue;
+        }
+        if !explicit.eq(&candidate)? {
+            let mut blocked = false;
+            for forbidden in &refused {
+                if same_dir.call1((&candidate, forbidden))?.is_truthy()? {
+                    blocked = true;
+                    break;
+                }
+            }
+            if blocked {
+                continue;
+            }
+        }
+        found.push(path);
+    }
+    for choice in [explicit, saved] {
+        if choice.is_truthy()? {
+            for path in &found {
+                if choice.eq(path.as_os_str())? {
+                    return Ok(Some(path.clone().into_os_string()));
+                }
+            }
+        }
+    }
+    Ok(core::newest(found, |_| Ok::<bool, PyErr>(true))?.map(PathBuf::into_os_string))
 }
 
 #[pyfunction]
@@ -207,6 +209,7 @@ pub fn register(m: &Bound<PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(beammp_saved, m)?)?;
     m.add_function(wrap_pyfunction!(beammp_local, m)?)?;
     m.add_function(wrap_pyfunction!(beammp_search, m)?)?;
+    m.add_function(wrap_pyfunction!(beammp_find, m)?)?;
     m.add_function(wrap_pyfunction!(beammp_log, m)?)?;
     m.add_function(wrap_pyfunction!(beammp_version, m)?)?;
     m.add_function(wrap_pyfunction!(beammp_incompatible, m)?)?;

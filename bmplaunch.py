@@ -165,18 +165,12 @@ def launcher_at(path):
     return path
 
 
-def _search(data_dir, env, home, *, pick, user_dir=None):
-    import apppaths
-    return _native().beammp_search(data_dir, os.path.join(data_dir, SETTINGS), os.environ if env is None else env,
-                                    home or os.path.expanduser("~"), EXE, IS_WIN, shutil.which, _can_execute, pick,
-                                    user_dir, apppaths.in_user_folder, apppaths.same_dir, _refused(data_dir) if pick else [])
-
-
 def candidates(data_dir, env=None, home=None):
     """Where a BeamMP launcher may be, in order: BEAMMP_LAUNCHER, the one the player pointed us at, BeamMP's own
     installer's folder (Windows), ours, the home folder (a build from source in BeamMP-Launcher[-<version>] in it or one
     folder down, e.g. ~/Games, or ~/.local/share; the program itself in ~ or ~/.local/bin), the PATH."""
-    return _search(data_dir, env, home, pick=False)
+    return _native().beammp_search(data_dir, os.path.join(data_dir, SETTINGS), os.environ if env is None else env,
+                                    home or os.path.expanduser("~"), EXE, IS_WIN, shutil.which)
 
 
 def find(data_dir, env=None, user_dir=None):
@@ -185,8 +179,11 @@ def find(data_dir, env=None, user_dir=None):
     picked over a v2.8.1 build, 2026-10-24, and the game reconnected every 2 s: "Invalid lua communication").
     None from the game's user folder (user_dir; apppaths.in_user_folder), and none the player said No to
     (refuse_launcher) but for BEAMMP_LAUNCHER's."""
-    found = _search(data_dir, env, None, pick=True, user_dir=user_dir)
-    return found[0] if found else None
+    import apppaths
+    env = os.environ if env is None else env
+    refused = _refused(data_dir)
+    return _native().beammp_find(candidates(data_dir, env=env), env.get("BEAMMP_LAUNCHER"), remembered(data_dir),
+                                  IS_WIN, _can_execute, user_dir, apppaths.in_user_folder, apppaths.same_dir, refused)
 
 
 TOO_OLD = "Invalid lua communication"     # its log, again and again: the launcher cannot talk to BeamMP's mod
