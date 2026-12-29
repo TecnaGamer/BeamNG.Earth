@@ -11,7 +11,7 @@ never fails: the native copy may need the same change. Bring the copy in line, o
 the new hash with --update.
 
     python3 tools/native_drift.py
-    python3 tools/native_drift.py --update restart_view.rs      # the lines with this text only
+    python3 tools/native_drift.py --update gravity.py:_q_series # the lines with this text only
 """
 import argparse
 import ast
@@ -52,8 +52,8 @@ def hashes(path):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--update", metavar="TEXT", nargs="?", const="",
-                    help="write the hashes of today's source (of the lines with TEXT)")
+    ap.add_argument("--update", metavar="TEXT",
+                    help="write the hashes of today's source, only of the lines with TEXT: those that were looked at")
     args = ap.parse_args()
     files, rows, reports = {}, [], []
     for line in SOURCES.read_text(encoding="utf-8").splitlines():
@@ -62,7 +62,7 @@ def main():
         if file not in files:
             files[file] = hashes(ROOT / file) if (ROOT / file).is_file() else {}
         now = files[file].get(name)
-        if args.update is not None and args.update in line and now:
+        if args.update and args.update in line and now:
             known = now
         if now != known:
             what = "is gone" if not now else "is not in the native copy yet" if known == "unchecked" else "changed"
@@ -70,7 +70,7 @@ def main():
         if not (ROOT / native).is_file():
             reports.append(f"{native} is gone: remove or correct its line for {source}")
         rows.append(f"{native} {source} {known}\n")
-    if args.update is not None:
+    if args.update:
         SOURCES.write_text("".join(sorted(rows)), encoding="utf-8", newline="\n")
     if reports:
         print("native drift: REPORT ONLY, does not fail. Look at these native copies (how: tools/native_drift.py):\n  " +

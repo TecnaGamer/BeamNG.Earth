@@ -4,14 +4,15 @@
 Writes a synthetic elevation mirror with server/dem.py, starts both servers of this checkout offline, each with its own
 copy, and asks both for the first terrain block, a neighbour block and ground heights at the PLACES below. Any
 difference that is not in ACCEPTED, a missing answer or a time-out is reported. While no release has the native server,
-the report is only a warning, also in the summary of the CI job, and the exit code stays 0; --strict makes it 1.
+the report is only a warning, also in the summary of the CI job, and the exit code stays 0; --strict makes it 1. A Python
+server that ends before or during the comparison always fails: it is the one that players have.
 
 Needs Rust and the server's Python packages. Runs in tools/quality_gate.py after tools/native_server_gate.py, whose
 launcher build it uses.
 
     python3 tools/native_compare.py                      # builds the launcher if needed
     python3 tools/native_compare.py --launcher FILE      # another build of it
-    python3 tools/native_compare.py --strict             # a difference fails
+    python3 tools/native_compare.py --strict             # every report fails
 """
 import argparse
 import contextlib
@@ -36,6 +37,7 @@ sys.path[:0] = [str(gate.ROOT / "server"), str(gate.ROOT / "server" / "tests")]
 import netclient  # noqa: E402
 
 WAIT_S = 120                    # the longest wait for a server to listen, and for one answer
+LIMIT_S = 480                   # for all answers together (they take less than a minute)
 EARTH = 40075017                # m, its circumference
 RELEASE = "0.0.13"              # names the mirror's folder; nothing is downloaded
 SIZE = 2048                     # samples along a block's edge
@@ -82,7 +84,11 @@ ACCEPTED = {
 
 
 class Failed(Exception):
-    pass
+    """No comparison. title: what did not work; broken: the released server's own fault."""
+
+    def __init__(self, what, title="The native server did not take part in the comparison", broken=False):
+        super().__init__(what)
+        self.title, self.broken = title, broken
 
 
 def launcher():
@@ -97,7 +103,7 @@ def launcher():
             if made.get("executable") and made["target"]["kind"] == ["bin"] and not made["profile"]["test"] \
                     and made["target"]["name"] == "earth-launcher":
                 return made["executable"]
-    raise Failed(f"the launcher was not built (cargo exit {built.returncode})")
+    raise Failed(f"the launcher was not built (cargo exit {built.returncode})", "The native launcher was not built")
 
 
 def write_mirror(cache):
@@ -121,7 +127,7 @@ def write_mirror(cache):
                                         + .03 * np.sin(u / 11) * np.sin(v / 13))
                     h += np.where(np.abs(u + .4 * v - 200) < 14, min(35, hills), 0)
                     if store._mirror_put((zoom, x % n, y), (np.round(h * 256) / 256).astype(np.float32)) is None:
-                        raise Failed("the elevation mirror could not be written")
+                        raise Failed("server/dem.py wrote no tile", "The elevation for both servers was not written")
                     count += 1
     return count
 
@@ -131,6 +137,7 @@ class Server:
 
     def __init__(self, name, command, mirror, folder):
         self.name, self.folder, self.log, self.client = name, folder / name, folder / f"{name}.log", None
+        self.end = time.monotonic() + LIMIT_S
         shutil.copytree(mirror, self.folder / "cache")
         for sub in ("profile", "home", "temp"):
             (self.folder / sub).mkdir()
@@ -147,7 +154,7 @@ class Server:
                                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                             start_new_session=os.name != "nt")
         except OSError as e:
-            raise Failed(f"{self.name} server: not started: {e}")
+            self.fail(f"not started: {e}", ended=True)
         self.port = queue.Queue()
         self.reader = threading.Thread(target=self.read, daemon=True)
         self.reader.start()
@@ -172,40 +179,52 @@ class Server:
                     self.port.put(int(line.split(b"127.0.0.1:")[1].split()[0]))
         self.port.put(None)
 
-    def fail(self, what):
-        code = self.process.poll()
-        state = "still running" if code is None else f"exit code {code}"
+    def fail(self, what, ended=False, closed=False):
+        if closed:      # (its connection or output is gone: mostly a server that is ending)
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                self.process.wait(10)
+        code = None if ended else self.process.poll()
+        state = "no process" if ended else "still running" if code is None else f"exit code {code}"
         lines = self.log.read_text(encoding="utf-8", errors="replace").splitlines() if self.log.exists() else []
-        raise Failed(f"{self.name} server: {what} ({state}); the end of its output:\n  " + "\n  ".join(lines[-15:]))
+        what = f"{self.name} server: {what} ({state}); the end of its output:\n  " + "\n  ".join(lines[-15:])
+        if self.name != "python":
+            raise Failed(what)
+        broken = ended or code is not None
+        raise Failed(what, f"The Python server, the one players have, {'ended' if broken else 'gave no usable answer'}",
+                     broken)
+
+    def wait(self):
+        """How long this server may still take for its next answer."""
+        return min(WAIT_S, max(1.0, self.end - time.monotonic()))
 
     def connect(self):
         try:
-            port = self.port.get(timeout=WAIT_S)
+            port = self.port.get(timeout=(wait := self.wait()))
         except queue.Empty:
-            self.fail(f"not listening after {WAIT_S} s")
+            self.fail(f"not listening after {wait:.0f} s")
         if port is None:
-            self.fail("ended before it listened")
+            self.fail("ended before it listened", closed=True)
         try:
             self.client = netclient.Client(port)
         except OSError as e:
-            self.fail(f"no connection: {e}")
+            self.fail(f"no connection: {e}", closed=True)
 
     def send(self, message):
         try:
             self.client.send(message)
         except OSError as e:
-            self.fail(f"{message['type']} not sent: {e}")
+            self.fail(f"{message['type']} not sent: {e}", closed=True)
 
     def answer(self, kind, error=None):
         """The next reply of this kind. (other messages, such as progress, do not make the wait longer)"""
-        end = time.monotonic() + WAIT_S
+        end = time.monotonic() + (wait := self.wait())
         try:
             while (message := self.client.recv(end - time.monotonic()))["type"] not in (kind, error):
                 pass
         except TimeoutError:
-            self.fail(f"no {kind} within {WAIT_S} s")
+            self.fail(f"no {kind} within {wait:.0f} s")
         except OSError as e:
-            self.fail(f"no {kind}: {e}")
+            self.fail(f"no {kind}: {e}", closed=True)
         if message["type"] == error:
             self.fail(f"refused: {json.dumps(message)}")
         return message
@@ -304,10 +323,11 @@ def compare(servers):
         ground = ask(f"{place}, ground", {"type": "ground", "id": number, "anchorId": anchor, "pts": points},
                      "ground_result")
         for s, reply in zip(servers, ground):
-            if (known := sum(type(z) in (int, float) for z in reply["z"])) != 300:
+            z = [z for z in reply["z"] if type(z) in (int, float)]
+            if (known := len(z)) != 300:
                 s.fail(f"{place}: {known} of 300 ground heights: {json.dumps(reply)[:200]}")
-            if min(reply["z"]) == max(reply["z"]):      # (the mirror's hills were not read)
-                s.fail(f"{place}: flat ground, {reply['z'][0]} m")
+            if min(z) == max(z):        # (the mirror's hills were not read)
+                s.fail(f"{place}: flat ground, {z[0]} m")
         heights += known
         cx, cy = ((512, 0), (0, 512), (-512, 0), (0, -512))[number % 4]
         beside = ask(f"{place}, neighbour block", {"type": "prepare_terrain", "requestId": number, "anchorId": anchor,
@@ -321,20 +341,19 @@ def compare(servers):
     return found, blocks, heights
 
 
-def report(what, strict):
+def report(title, what, fails):
     """Say what is wrong; the exit code."""
-    if strict:
-        print(f"native compare: FAILED: {what}", file=sys.stderr, flush=True)
+    if fails:
+        print(f"native compare: FAILED: {title}: {what}", file=sys.stderr, flush=True)
         return 1
-    print(f"native compare: WARNING, does not fail: {what}", flush=True)
+    print(f"native compare: WARNING, does not fail: {title}: {what}", flush=True)
     if os.environ.get("GITHUB_ACTIONS") == "true":
-        print("::warning title=Native world server differs::The native and the Python world server did not give the "
-              "same answers. This does not fail the job. Details: the job's summary.", flush=True)
+        print(f"::warning title=Comparison of the world servers::{title}. This does not fail the job. Details: the "
+              "job's summary.", flush=True)
     if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(summary, "a", encoding="utf-8") as f:
-            f.write("### Warning: the native world server differs from the Python server\n\nThis does not fail the job: "
-                    "no release has the native server yet. A wanted change of the Python server alone needs nothing in "
-                    "this pull request.\n\n" + "".join(f"    {line}\n" for line in what[:20000].splitlines()) + "\n")
+            f.write(f"### Comparison of the native and the Python world server\n\n**{title}.** This does not fail the "
+                    "job, because no release has the native server yet.\n\n" + "".join(f"    {line}\n" for line in what[:20000].splitlines()) + "\n")
     return 0
 
 
@@ -369,12 +388,13 @@ def main():
                     Server("native", [program, "--server"], folder / "mirror", folder) as b:
                 found, blocks, heights = compare((a, b))
     except Failed as e:
-        return report(str(e), args.strict)
+        return report(e.title, str(e), args.strict or e.broken)
     except Exception:       # (a reply this tool does not understand must not stop the job either)
-        return report("the comparison ended early:\n" + traceback.format_exc(), args.strict)
+        return report("tools/native_compare.py itself broke off", traceback.format_exc(), args.strict)
     if found:
-        return report(f"{len(found)} differences that are not in ACCEPTED in tools/native_compare.py:\n  "
-                      + "\n  ".join(found), args.strict)
+        return report("The native server differs from the Python server. A wanted change of the Python server alone "
+                      "needs nothing more", f"{len(found)} differences that are not in ACCEPTED in "
+                      "tools/native_compare.py:\n  " + "\n  ".join(found), args.strict)
     print(f"native compare: passed: {blocks} terrain blocks, {heights} ground heights at {len(PLACES)} places and the "
           f"reply fields are the same ({time.monotonic() - began:.0f} s)")
     return 0
