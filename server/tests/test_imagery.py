@@ -834,7 +834,7 @@ class ExportImageryTest(ImageryCase):
 
     def warm(self, im, points, radius=300.0):
         im.warm(self.frame, points, radius, 1.0)
-        for _ in range(300):
+        for _ in range(1500):       # (30 s: a full test run loads every core, 6 s were not enough once)
             with im._warm_cv:
                 left = [k for k in im._warm_want if not im._warm_done(k)]
             if not left:

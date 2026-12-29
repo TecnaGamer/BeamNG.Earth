@@ -59,7 +59,7 @@
 "cat": "gameplay",
 "order": 100,
 "ctx": "tlua",
-"onDown": "if beamngEarth_map3d then beamngEarth_map3d.toggle() end",
+"onDown": "if beamngEarth_settings then beamngEarth_settings.toggleMap3d() end",
 "title": "beamngEarth.controls.map3dToggle.title",
 "desc": "beamngEarth.controls.map3dToggle.desc"
 },

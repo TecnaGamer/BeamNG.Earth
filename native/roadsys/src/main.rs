@@ -160,6 +160,43 @@ fn main() {
         println!("{} {:016x} {}", name, out.hash, used.get());
         return;
     }
+    if args.len() == 6 && args[1] == "forks" {
+        // the diverges and merges within R m of X, Y (the square's own frame) of a dumped input, as the network reads
+        // them: roadsys forks IN.rssq|IN.rsdk X Y R, with the carriageway's row every 5 m about the node
+        let b = std::fs::read(&args[2]).unwrap_or_else(|e| { eprintln!("{}: {}", args[2], e); std::process::exit(1) });
+        let b = if b.starts_with(b"RSDECK") && b.len() > 16 { b[16..].to_vec() } else { b };   // (a deck input: its network's first)
+        let t = io::read_tile(&b).unwrap_or_else(|e| { eprintln!("{}", e); std::process::exit(1) });
+        let v: Vec<f64> = args[3..6].iter().map(|x| x.parse().unwrap_or(0.0)).collect();
+        let order: Vec<usize> = (0..t.place.segs.len()).collect();
+        let mut n = net::build_opts(&t.place, &order, net::Opts { cut_grid: t.cut.0, cut_offset: t.cut.1, ..Default::default() });
+        let _ = part::layout(&mut n);
+        for f in &n.forks {
+            let p = n.nodes[f.node].p;
+            if geom::norm(geom::sub(p, [v[0], v[1]])) > v[2] { continue; }
+            println!("({:.1}, {:.1}) {} {} side, lanes {} + {} of {:.2} m, s_g {:.1} s_n {:.1} tb_n {:.1} taper {:.1} - {:.1} ({}, {})", p[0], p[1],
+                     if f.diverge { "diverge" } else { "merge" }, if f.right { "right" } else { "left" }, f.lm, f.lb, f.w, f.s_g, f.s_n, f.tb_n, f.taper0, f.taper1, f.typ, f.evidence);
+            for (w, a) in [("trunk", f.trunk), ("through", f.through), ("branch", f.branch)] {
+                let s = n.seg_of_edge(a.0);
+                println!("  {} {} {} link {} lanes {} place '{}' turn '{}' / '{}' dir {}", w, &s.fid[..s.fid.len().min(8)], s.cls, s.link, s.lanes, s.place, s.turn, s.turn_bw, s.dir);
+                println!("      pave {:.1} drive {:.1} bridge {:?} level {:?}", s.pave, s.drive, s.bridge, s.level);
+            }
+            let (si, pi) = n.edge_stroke[f.trunk.0];
+            let st = &n.strokes[si];
+            let at = if f.diverge { st.parts[pi].s1 } else { st.parts[pi].s0 };
+            for p in st.parts.iter().filter(|p| p.s1 > at - 150.0 && p.s0 < at + 150.0) { let s = n.seg_of_edge(p.edge); println!("    part {} from {:+.2} to {:+.2} m, bridge {:?}", s.fid, p.s0 - at, p.s1 - at, s.bridge); }
+            for u in st.sup.iter().filter(|u| u.s1 > at - 150.0 && u.s0 < at + 150.0) { println!("    support {} from {:+.2} to {:+.2} m, level {}, id {}", u.kind, u.s0 - at, u.s1 - at, u.level, u.sid); }
+            let mut o = Vec::new();
+            for k in -12..=20 {
+                let x = at + 5.0 * k as f64;
+                if x < 0.0 || x > st.len() { continue; }
+                st.offsets(x, &mut o);
+                let (q, _) = st.line.at(x);
+                println!("    {:+.0} m ({:.1}, {:.1}): {}", 5.0 * k as f64, q[0], q[1],
+                         (0..st.slots.len()).filter(|&i| o[i] - o[i + 1] > 0.005).map(|i| format!("{}[{:.2} {:.2}]", ["lane", "shoulder", "gore"].get(st.slots[i].kind as usize).copied().unwrap_or("strip"), o[i], o[i + 1])).collect::<Vec<_>>().join(" "));
+            }
+        }
+        return;
+    }
     if args.len() == 4 && args[1] == "square" {
         // a profile square's dumped input (roadsys_square dump=) solved again: OUTDIR/<i>_<j>.json and .sq
         let b = std::fs::read(&args[2]).unwrap_or_else(|e| { eprintln!("{}: {}", args[2], e); std::process::exit(1) });

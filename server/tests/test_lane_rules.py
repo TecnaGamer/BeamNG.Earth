@@ -257,6 +257,44 @@ class HighwayLaneExportTest(unittest.TestCase):
                 self.assertEqual([roads.lane_layout(sp)[1] for sp in bridges], [expected])
 
 
+    def test_both_sides_of_a_shards_edge_split_a_highway_alike(self):
+        """A merged motorway of 3, 4 and 5 lanes over a z7 edge, its first two ways west of it and the last one east:
+        a cell reads one shard, and each side's must hold all three (PR #1523's review)."""
+        import lanesections
+        import railtags
+        import roads
+        from test_roadlanes import highway
+        from test_roads import FRAME, rules
+        edge, km = 5.625, 1000.0 / (111_320.0 * np.cos(np.radians(50.0)))       # (z7 x 65 | 66)
+        nid = np.arange(1, 5, dtype=np.int64)
+        nlon, nlat = edge + np.array([-9., -6., -1., 5.]) * km, np.full(4, 50.0)
+        objects = [_way(10 + k, {"highway": "motorway", "lanes": str(3 + k), "oneway": "yes"}, [k + 1, k + 2])
+                   for k in range(3)] + [_way(20, {"highway": "primary", "turn:lanes": "left|"}, [1, 2])]
+        ways, _r, _n = lt._first_pass(objects)
+        got = {}
+        with tempfile.TemporaryDirectory() as out:
+            rail.write(out, ways, [], nid, nlon, nlat, rules=[], reach=lt.reach)
+            for (x, _y), body in _shards(out).items():
+                got[x] = json.loads(body)["ways"]
+        self.assertEqual(sorted(got), [65, 66])
+        self.assertEqual(set(got[65]), {"10", "11", "12", "20"})
+        self.assertEqual(set(got[66]), {"10", "11", "12"}, "a primary road's way stays in its own shard")
+        sides = []
+        for x in (65, 66):
+            f = highway([[(0., 0.), (300., 0.), (800., 0.), (1400., 0.)]])
+            f.attrs["src_record"] = np.array(["w10@1"])
+            f.attrs["osm_lanes"] = np.array([3.])           # (Layercake's count of the first way)
+            f.rules["src_ways"] = rules([(0, f"w{10 + k}@1", a, b)
+                                         for k, (a, b) in enumerate(((0., 3 / 14), (3 / 14, 8 / 14), (8 / 14, 1.)))])
+            tags = railtags.LaneTags.__new__(railtags.LaneTags)
+            tags.of_cell = lambda _key, x=x: {"ways": railtags.Ways(got[x])}
+            tags.join(f, None)
+            split = lanesections.split(f, FRAME)
+            sides.append((split.ids.tolist(), split.lonlat.tolist(), [sp.lanes for sp in roads.road_specs(split)]))
+        self.assertEqual(sides[0], sides[1])
+        self.assertEqual(sides[0][2], [3, 4, 5])
+
+
 class ShardsTest(unittest.TestCase):
     """The lane shards build_rail_tags.write makes of the first pass: "ways" as today's tool writes them, the road
     rules apart in "rules"."""
@@ -374,7 +412,7 @@ class GermanyBoxTest(unittest.TestCase):
         lt.first_pass = lambda _src: lt._first_pass(objs)
         lt.rail.second_pass = lambda _src, _ids: (np.array(refs, np.int64), np.array([places[r][0] for r in refs]),
                                                   np.array([places[r][1] for r in refs]))
-        lt.rail.write = lambda _out, _w, _n, _i, _lo, _la, rules=None: written.update(rules=rules)
+        lt.rail.write = lambda _out, _w, _n, _i, _lo, _la, rules=None, reach=None: written.update(rules=rules)
         sys.argv = ["build_lane_tags.py", "planet.pbf", "out"]
         try:
             lt.main()

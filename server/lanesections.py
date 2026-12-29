@@ -36,7 +36,10 @@ LANE_MAX = "lane_evidence_max"  # attrs: the most lanes the map's lane data gave
 # unsplit layer's of the same cell (>= 1: its joins' roadlanes.invalidate) in the memos keyed by cell and revision
 # (roadsys._Cells.table, paintlist._cell_key)
 # (_bnge_joinev: the joins' evidence, tq557 D3 S3: read by the decision archive only)
-KEPT = ("_lanes_built", "_rails_built", "_rail_nodes", "_sign_nodes", "_bnge_joinev")
+# (_osm_built, the OSM road tags' build: without it mapdata._dec_store took every split cell for a stand-in, and each
+# process decoded it again at every read. Left out by tq483 while the neighbour cells a split reads were not checked
+# for their joins; they are since tq503 / tq523: one short is in MapData._lane_sections' stand_in, and nothing is kept)
+KEPT = ("_lanes_built", "_rails_built", "_osm_built", "_rail_nodes", "_sign_nodes", "_bnge_joinev")
 
 
 def _ease(s, length, reach, ends):

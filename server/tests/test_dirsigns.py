@@ -386,6 +386,30 @@ class FaceTest(unittest.TestCase):
             self.assertTrue(os.path.exists(os.path.join(self.dir, name + ".dds")), cc)
             self.assertTrue(w > 0 and h > 0, cc)
 
+    def test_bulgaria_e_plate_is_green_on_freeway_and_blue_on_road(self):
+        from unittest import mock
+
+        content = [(0, [("e", "E 80")], [("София", "Sofia", "45")])]
+        specs = {}
+        real = fast._ef.dirsign_face
+
+        def capture(rows, flat, spec, px_per_m):
+            specs[tuple(flat[:3])] = spec
+            return real(rows, flat, spec, px_per_m)
+
+        with mock.patch.object(fast._ef, "dirsign_face", side_effect=capture):
+            fw_name, _, _, _ = self.make(content, "BG", "freeway")
+            rd_name, _, _, _ = self.make(content, "BG", "road")
+
+        self.assertNotEqual(fw_name, rd_name)
+        bg = self.st["countries"]["BG"]
+        self.assertEqual(specs[tuple(bg["board"]["freeway"]["bg"])][0][1:4],
+                         [float(c) for c in bg["plates_by_kind"]["freeway"]["e"][1]])
+        self.assertEqual(specs[tuple(bg["board"]["road"]["bg"])][0][1:4],
+                         [float(c) for c in bg["plates"]["e"][1]])
+        self.assertEqual(specs[tuple(bg["board"]["freeway"]["bg"])][0][1:4], [0.0, 110.0, 60.0])
+        self.assertEqual(specs[tuple(bg["board"]["road"]["bg"])][0][1:4], [0.0, 85.0, 165.0])
+
     def test_more_rows_make_a_taller_board_and_long_names_stay_within_the_widest(self):
         one = self.make([(0, [], [("Ковель", "Kovel", "65")])])
         two = self.make([(0, [], [("Ковель", "Kovel", "65")]), (-1, [], [("Луцьк", "Lutsk", "85")])])
@@ -404,6 +428,40 @@ class FaceTest(unittest.TestCase):
         self.assertTrue(np.isfinite(p).all())
         self.assertLessEqual(float(p[:, 2].min()), -0.2, "the posts go into the ground")
         self.assertTrue(0.0 <= uv.min() and uv.max() <= 1.0)
+
+
+class ReachTest(unittest.TestCase):
+    """A road tile no board can name a place in reads no roads for its boards (dirsigns.in_reach)."""
+
+    def test_wider_than_the_kernels_own_reach(self):
+        pl, p = dirsigns.places(), dirsigns.styles()["placement"]
+        rng = np.random.default_rng(1)
+        near = pl.array[rng.integers(0, len(pl.array), 400), :2] + rng.uniform(-3.0, 3.0, (400, 2))
+        inside = 0
+        for lon, lat in [*near.tolist(), *zip(rng.uniform(-180, 180, 200), rng.uniform(-85, 85, 200))]:
+            d = np.hypot((pl.array[:, 0] - lon) * M_LAT * np.cos(np.radians(lat)), (pl.array[:, 1] - lat) * M_LAT)
+            # (a junction 5 km from the tile's middle can still have a board in it)
+            if d.min() <= max(p["near_max_m"], p["far_max_m"]) + 5000.0:
+                inside += 1
+                self.assertTrue(dirsigns.in_reach(pl, lat, lon, p), (lat, lon))
+        self.assertGreater(inside, 100)
+        for lat, lon in ((39.28, -76.6), (48.857, 2.352), (51.5, -0.12), (-33.87, 151.2), (35.68, 139.7)):
+            self.assertFalse(dirsigns.in_reach(pl, lat, lon, p), (lat, lon))
+
+    def test_no_roads_read_out_of_reach(self):
+        import geodesy
+
+        class Context:
+            asked = 0
+            urban = widths = None
+
+            def cell(self, key):
+                self.asked += 1
+
+        for lat, lon, read in ((39.28, -76.6, False), (50.45, 30.52, True)):
+            c = Context()
+            got = dirsigns.build_tile(None, geodesy.EnuFrame(lat, lon), 0, 0, None, c, (), False, False, "", "")
+            self.assertEqual((got, c.asked > 0), ((None, {}), read))
 
 
 if __name__ == "__main__":

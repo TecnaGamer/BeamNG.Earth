@@ -40,6 +40,9 @@ M.APPLY_WAIT_FRAMES = 30
 -- reaches WINDOW_M = 1100 m, the block ~450 m; without it the graph ran out ahead of a car driving on before the next
 -- graph came, every 400 m: the GPS arrows ended and the autodrive stopped, the user's Cannonball run 2026-10-14)
 M.RECLIP_M = 150
+-- ... but with Autodrive on, any move counts once its car needs the road past the old clip to keep its speed (stopReach
+-- and RECLIP_AHEAD_S more): its AI brakes for the end of the graph long before it (shouldReclip; PR #1453)
+M.RECLIP_AHEAD_S = 3
 M.UI_MAP = false        -- send our graph to the UI (the big map) on every apply
 M.RULES_FILE = '/temp/beamngEarth/roadRules.json'
 M.rules = { rightHandDrive = false, turnOnRed = true }    -- US; `rightHandDrive = true` means driving on the left
@@ -390,13 +393,18 @@ function M.stopReach(sp)
   return (sp or 0) ^ 2 / (2 * M.CUT_DECEL) + M.CUT_STOP_M
 end
 
--- (car_sp: a car faster than the player by FOLLOW_FASTER_MS outruns the graph growing with the player: not following)
+-- (car_sp: a car faster than the player by FOLLOW_FASTER_MS outruns the graph growing with the player: not following,
+-- unless it is still within FOLLOW_NEAR_M of the player: at 70 mph its stopping reach is ~220 m and the graph ends
+-- ~260 m ahead of the player just before the block moves on, so a car passing the player vanished right in front of
+-- him, GitHub #1685 / #353. Farther ahead it is recycled as before.)
 M.FOLLOW_FASTER_MS = 2.0
+M.FOLLOW_NEAR_M = 100
 function M.followsPlayer(p, dir, pp, pu, car_sp)
   local ps = math.sqrt(pu.x * pu.x + pu.y * pu.y)
   local dl = math.sqrt(dir.x * dir.x + dir.y * dir.y)
   if ps < M.FOLLOW_MS or dl < 1e-6 then return false end
-  if car_sp and car_sp > ps + M.FOLLOW_FASTER_MS then return false end
+  if car_sp and car_sp > ps + M.FOLLOW_FASTER_MS
+    and (p.x - pp.x) ^ 2 + (p.y - pp.y) ^ 2 > M.FOLLOW_NEAR_M ^ 2 then return false end
   local ux, uy = pu.x / ps, pu.y / ps
   if (dir.x * ux + dir.y * uy) / dl < M.FOLLOW_DOT then return false end
   return (p.x - pp.x) * ux + (p.y - pp.y) * uy > 0
@@ -819,18 +827,47 @@ end
 
 local function playerId() return be and be.getPlayerVehicleID and be:getPlayerVehicleID(0) or -1 end
 
--- Pure: where a respawned car goes, (x, y, dirX, dirY, min m, max m) for gameplay_traffic.forceTeleport, or nil for
--- behind the camera: ahead of a player at (px, py) moving (vx, vy) m/s faster than AHEAD_MS, AHEAD_M along the way but
--- no farther than the block b's edge guard (GUARD_M + a margin) in that direction; nil too when that leaves no room.
-function M.aheadSpot(px, py, vx, vy, b)
-  local sp = math.sqrt(vx * vx + vy * vy)
-  if sp < M.AHEAD_MS then return nil end
-  local dx, dy = vx / sp, vy / sp
+-- Pure: m from (px, py) along the unit direction (dx, dy) to the edge of box b (none: unbounded).
+function M.reachIn(px, py, dx, dy, b)
   local reach = math.huge
   if b then
     if dx > 1e-6 then reach = math.min(reach, (b[3] - px) / dx) elseif dx < -1e-6 then reach = math.min(reach, (b[1] - px) / dx) end
     if dy > 1e-6 then reach = math.min(reach, (b[4] - py) / dy) elseif dy < -1e-6 then reach = math.min(reach, (b[2] - py) / dy) end
   end
+  return reach
+end
+
+-- Pure: how far ahead of a player at (px, py, pz) moving (vx, vy) the traffic already on his way reaches: the farthest
+-- of cars ({x, y, z}...) within LEAD_SIDE_M of his line and AHEAD_M's farthest. A car placed ahead goes past them: it
+-- starts from a stand, and between them it stood in front of a queue at full speed (PR #1277). 0: nobody there.
+M.LEAD_SIDE_M = 6
+function M.aheadLead(px, py, pz, vx, vy, cars)
+  local sp = math.sqrt(vx * vx + vy * vy)
+  if sp < M.AHEAD_MS then return 0 end
+  local ux, uy, lead = vx / sp, vy / sp, 0
+  for _, q in ipairs(cars) do
+    local dx, dy = q.x - px, q.y - py
+    if math.abs(q.z - pz) < 5 and math.abs(dx * uy - dy * ux) < M.LEAD_SIDE_M then
+      local ahead = dx * ux + dy * uy
+      if ahead <= M.AHEAD_M[2] then lead = math.max(lead, ahead) end
+    end
+  end
+  return lead
+end
+
+-- Pure: where a respawned car goes, (x, y, dirX, dirY, min m, max m) for gameplay_traffic.forceTeleport, or nil for
+-- behind the camera: ahead of a player at (px, py) moving (vx, vy) m/s faster than AHEAD_MS, AHEAD_M along the way but
+-- no farther than the block b's edge guard (GUARD_M + a margin) in that direction; nil too when that leaves no room.
+-- lead (m): the reference that much farther on (aheadLead); no room for it: from the player, as without one.
+function M.aheadSpot(px, py, vx, vy, b, lead)
+  local sp = math.sqrt(vx * vx + vy * vy)
+  if sp < M.AHEAD_MS then return nil end
+  local dx, dy = vx / sp, vy / sp
+  if lead and lead > 0 then
+    local lx, ly = px + dx * lead, py + dy * lead
+    if M.reachIn(lx, ly, dx, dy, b) - M.GUARD_M - 20 >= M.AHEAD_M[1] then px, py = lx, ly end
+  end
+  local reach = M.reachIn(px, py, dx, dy, b)
   local hi = math.min(M.AHEAD_M[2], reach - M.GUARD_M - 20)
   if hi < M.AHEAD_M[1] then return nil end
   return px, py, dx, dy, M.AHEAD_M[1], hi
@@ -904,6 +941,8 @@ end
 local stillSince = {}   -- car id -> os.clock() it stopped moving
 local seenAt = {}       -- car id -> { x, y, os.clock() it appeared there }
 local lastTeleport = {} -- car id -> os.clock() it was last teleported
+local moved = false     -- the origin just moved (M.transform): no guard scan in this frame (M.update)
+local guardFrom = -math.huge    -- ... nor before this os.clock()
 local syncTrafficPool
 -- (lag: the time beyond GUARD_S since the last scan, a long frame's; it widens the cut reach and the jump threshold)
 local function guard(b, all, lag)
@@ -973,7 +1012,15 @@ local function guard(b, all, lag)
           local cp, cf = core_camera and core_camera.getPosition(), core_camera and core_camera.getForward()
           local pu = pv and pv:getVelocity()
           local ax, ay, adx, ady, amin, amax = nil
-          if pp and pu and not all then ax, ay, adx, ady, amin, amax = M.aheadSpot(pp.x, pp.y, pu.x, pu.y, b) end
+          if pp and pu and not all then
+            local cars = {}
+            for other in pairs(gt.getTrafficData() or {}) do
+              local q = other ~= id and other ~= me and getObjectByID(other) or nil
+              if q and q:getActive() then cars[#cars + 1] = q:getPosition() end
+            end
+            ax, ay, adx, ady, amin, amax = M.aheadSpot(pp.x, pp.y, pu.x, pu.y, b,
+              M.aheadLead(pp.x, pp.y, pp.z, pu.x, pu.y, cars))
+          end
           local ox, oy, odx, ody
           if ax and M.ONCOMING then
             oncomingTurn = not oncomingTurn
@@ -1442,8 +1489,16 @@ end
 -- one) and the game's map stayed in the old frame until the server's graph for the new anchor came, seconds later:
 -- the AI planned toward roads hundreds of metres off and swerved, into a street tree on North Front Street, Baltimore
 -- (Steam Deck, 3 of 3 rebase drives, 2026-10-29). The server's own graph replaces this one when it comes.
-function M.transform(xf, anchorId)
+-- The guard waits meanwhile: in the rebase's own frame the engine still reports the vehicles at their old places (core
+-- commitRebase: the move shows after the frame's physics step) while the block's box is the new one, so every car read
+-- as kilometres off the ground and was respawned, the ones ahead of the player too. Where it last saw them moves with
+-- the world: else each car read as just respawned. (stay: the vehicles keep their coordinates, the 3D map's view frame)
+function M.transform(xf, anchorId, stay)
   if not graph or not xf then return false end
+  moved = true
+  if not stay then
+    for _, s in pairs(seenAt) do s[1], s[2] = xf:apply(s[1], s[2], 0) end
+  end
   local nodes = {}
   for name, n in pairs(graph.nodes) do
     local m = {}
@@ -1511,6 +1566,16 @@ function M.boxMoved(a, b)
   local dx = (b[1] + b[3]) / 2 - (a[1] + a[3]) / 2
   local dy = (b[2] + b[4]) / 2 - (a[2] + a[4]) / 2
   return math.sqrt(dx * dx + dy * dy)
+end
+
+-- Pure: Autodrive's car at (px, py) moving (vx, vy) m/s, the graph clipped to box a, the block now at b: is the clip's
+-- end nearer than the car needs to keep its speed, and farther off in b?
+function M.shouldReclip(a, b, px, py, vx, vy)
+  local sp = math.sqrt(vx * vx + vy * vy)
+  if sp < 1 then return false end
+  local ux, uy = vx / sp, vy / sp
+  local old = M.reachIn(px, py, ux, uy, a)
+  return old - M.EDGE_M < M.stopReach(sp) + sp * M.RECLIP_AHEAD_S and M.reachIn(px, py, ux, uy, b) >= old + 1
 end
 
 local waited = 0
@@ -1813,7 +1878,8 @@ function M.update(aid, b, gov)
       if not ok then log('W', 'beamngEarth', 'navgraph adaptive traffic: ' .. tostring(err)) end
     end
   end
-  if applied and t0 - lastGuard >= M.GUARD_S then
+  if moved then moved, guardFrom = false, t0 + M.GUARD_S end      -- (lastGuard stays: the next scan knows its lag)
+  if applied and t0 - lastGuard >= M.GUARD_S and t0 >= guardFrom then
     -- (the gate is elapsed time, so the first frame after a long one scans at once; the lag widens its window)
     local lag = lastGuard > -math.huge
       and math.min(math.max(t0 - lastGuard - M.GUARD_S, 0), M.GUARD_LAG_MAX_S) or 0
@@ -1837,8 +1903,19 @@ function M.update(aid, b, gov)
     if gov and gov.noteFrame then gov:noteFrame(sw()) end
     return
   end
-  -- a small block move alone does not re-apply (each apply is a ~40 ms frame); one of RECLIP_M does
-  if not (dirty or foreign) and applied and M.boxMoved(applied.box, b) >= M.RECLIP_M then dirty = true end
+  -- a small block move alone does not re-apply (each apply is a ~40 ms frame); one of RECLIP_M does (shouldReclip)
+  if not (dirty or foreign) and applied then
+    local moved = M.boxMoved(applied.box, b)
+    if moved >= M.RECLIP_M then dirty = true
+    elseif moved >= 1 then
+      local gps = package.loaded['beamngEarth/gps']
+      local veh = gps and gps.autodrive and gps.autodrive() and getObjectByID(playerId()) or nil
+      if veh then
+        local p, v = veh:getPosition(), veh:getVelocity()
+        dirty = M.shouldReclip(applied.box, b, p.x, p.y, v.x, v.y)
+      end
+    end
+  end
   if not (dirty or foreign) then return end
   local t = os.clock()
   if t - lastApply < M.MIN_GAP_S and not foreign and not rebase then return end
@@ -1939,6 +2016,7 @@ function M.reset()
   graph, applied, dirty, lastApply, persistent, ours, foreign = nil, nil, false, -math.huge, nil, false, false
   rebase = nil
   started, respawnAll, lastGuard, heldActive = false, false, -math.huge, nil
+  moved, guardFrom = false, -math.huge
   adaptive = newAdaptive()
   launchCount, launchWait, lastLaunchScan, junctionNodes, junctionOf = {}, {}, -math.huge, nil, nil
   overtake.reset()
