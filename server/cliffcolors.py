@@ -27,7 +27,7 @@ CANYON_HUE_BLEND = .85
 # The server's photo sources in order (earthd's main, before its workers start; "" = imagery off). Not a BNGE_ name:
 # those key every terrain block (blockcache.env_key), and only the rock face's colour reads this.
 PHOTO_CHAIN_ENV = "BNGEARTH_PHOTO_CHAIN"
-MISS_MIN_ZOOM = 8
+NEAR_TEXEL_M = 1.0    # the block photo's texel (areas.IMG_TEXEL_M): which zoom of a source the near ground shows
 
 
 def photo_chain():
@@ -50,15 +50,119 @@ def _worldwide(src):
     return not any(getattr(src, k, None) for k in ("bounds", "coverage", "probe_zooms", "lazy"))
 
 
+def _looked_up(folder, lat, lon, indices, zoom):
+    """The tiles of a zoom's folder under the points indices (flat): per tile ((x, y), which of indices, the tile's RGB
+    or None when it is not on disk, their pixel rows, columns)."""
+    import imagery
+    x, y = imagery.mercator_px(lat.flat[indices], lon.flat[indices], zoom)
+    tx, ty = np.floor(x/256).astype(int), np.floor(y/256).astype(int)
+    # Group a photo lattice by scalar tile ID. Avoid building
+    # and sorting structured rows at every source and zoom.
+    first_y = int(ty.min())
+    stride = int(ty.max()) - first_y + 1
+    keys, inverse = np.unique(tx.astype(np.int64) * stride + (ty - first_y), return_inverse=True)
+    for k, key in enumerate(keys):
+        ix, dy = divmod(int(key), stride)
+        iy = first_y + dy
+        path = os.path.join(folder, str(ix), f'{iy}.jpg')
+        take = inverse == k
+        try:
+            im = _tile(path, os.stat(path).st_mtime_ns)
+        except (OSError, ValueError):
+            yield (ix, iy), take, None, None, None
+            continue
+        px = np.clip(((x[take]/256-ix)*im.shape[1]).astype(int), 0, im.shape[1]-1)
+        py = np.clip(((y[take]/256-iy)*im.shape[0]).astype(int), 0, im.shape[0]-1)
+        yield (ix, iy), take, im, py, px
+
+
+def _usable(rgb):
+    """Pixels with a colour to take: not a void's or a shadow's black, nor white."""
+    return (rgb.max(axis=1) > 8) & (rgb.min(axis=1) < 245)
+
+
+def _outside(src, im):
+    """The texels of a regional photo's tile outside its data, or None: imagery's black squares, and white ones where
+    the source fills with white. A lone dark or bright pixel is the photo's own."""
+    import imagery
+    out = imagery.nodata_mask(im)
+    if getattr(src, "nodata", "black") == "white":
+        white = imagery._box_any(im.min(axis=2) >= imagery.NODATA_WHITE_MIN, imagery.NODATA_BLOCK)
+        if white.any():
+            white = imagery._dilate(white, imagery.NODATA_EDGE)
+            out = white if out is None else out | white
+    return out
+
+
+def _near_sources(chain, lat):
+    """(source, its folder's name, the one zoom) of chain's photos as the ground near the car takes them
+    (imagery._render at NEAR_TEXEL_M), at the middle of the latitudes lat. The view first, then one place per store:
+    bngs2 does not draw this near, bngs2fine (the same tiles, after USGS) does."""
+    import imagery
+    clat = (float(lat.min()) + float(lat.max())) * .5
+    zw = imagery.zoom_for(clat, NEAR_TEXEL_M)
+    out, stores = [], set()
+    for name in chain:
+        src = imagery.SOURCES[name]
+        mz, mv = imagery.zoom_caps(src, clat)
+        store = imagery.store_of(src)
+        if store in stores or not imagery.view_ok(src, zw, mz, mv):
+            continue
+        stores.add(store)
+        out.append((src, store, max(min(zw, mz), src.min_zoom)))
+    return out
+
+
+def _settle(cache_dir, lat, lon, chain, result, seen):
+    """Fill result and set seen where the near ground's own photo is on disk, whatever else is: a coarser zoom, or a
+    later source than one still to come, settles nothing. A worldwide source's tile is the answer also where its pixel
+    is a void; a regional one's outside its data is the next source's to fill."""
+    import missindex
+    root = os.path.join(cache_dir, 'imagery')
+    going = np.ones(lat.size, bool)         # (points whose answer a further source may still hold)
+    for src, store, zoom in _near_sources(chain, lat):
+        indices = np.flatnonzero(going)
+        if not len(indices):
+            return
+        if src.bounds:
+            south, west, north, east = src.bounds
+            if lat.max() < south or lat.min() > north or lon.max() < west or lon.min() > east:
+                continue
+        folder = os.path.join(root, store, str(zoom))
+        worldwide = _worldwide(src)
+        if not worldwide and not os.path.isdir(folder):
+            continue
+        for (ix, iy), take, im, py, px in _looked_up(folder, lat, lon, indices, zoom):
+            points = indices[take]
+            if im is None:
+                if worldwide and not missindex.known(os.path.join(folder, str(ix), f'{iy}.404')):
+                    going[points] = False   # (still to come)
+                continue
+            rgb = im[py, px]
+            outside = None if worldwide else _outside(src, im)
+            if outside is not None:
+                inside = ~outside[py, px]
+                points, rgb = points[inside], rgb[inside]
+            going[points] = False
+            seen.flat[points] = True
+            valid = _usable(rgb)
+            result.reshape(-1, 3)[points[valid]] = rgb[valid]
+
+
 def _samples(cache_dir, lat, lon, chain=None, seen=None):
     """First available cached photo in the normal source order (chain: only these sources), RGB or zero. seen (a bool
-    array, optional): set where a photo is on disk, also where a worldwide source's pixel is a void (a regional one's,
-    the edge of a flight, is the next source's to fill)."""
+    array, optional, with chain): set where the photo the near ground shows is on disk (_settle); the other points
+    take what there is meanwhile."""
     import imagery
     result = np.zeros((*lat.shape, 3), float)
     remaining = np.ones(lat.shape, bool)
     if not lat.size:
         return result
+    if seen is not None:
+        _settle(cache_dir, lat, lon, chain, result, seen)
+        remaining = ~seen
+        if not remaining.any():
+            return result
     bottom, top = lat.min(), lat.max()
     left, right = lon.min(), lon.max()
     root = Path(cache_dir)/'imagery'
@@ -82,30 +186,13 @@ def _samples(cache_dir, lat, lon, chain=None, seen=None):
             if not os.path.isdir(folder):
                 continue
             indices = np.flatnonzero(remaining)
-            x, y = imagery.mercator_px(lat.flat[indices], lon.flat[indices], zoom)
-            tx, ty = np.floor(x/256).astype(int), np.floor(y/256).astype(int)
-            # Group a photo lattice by scalar tile ID. Avoid building
-            # and sorting structured rows at every source and zoom.
-            first_y = int(ty.min())
-            stride = int(ty.max()) - first_y + 1
-            keys, inverse = np.unique(tx.astype(np.int64) * stride + (ty - first_y), return_inverse=True)
-            for k, key in enumerate(keys):
-                ix, dy = divmod(int(key), stride)
-                iy = first_y + dy
-                path = os.path.join(folder, str(ix), f'{iy}.jpg')
-                try:
-                    im = _tile(path, os.stat(path).st_mtime_ns)
-                except (OSError, ValueError):
+            for _, take, im, py, px in _looked_up(folder, lat, lon, indices, zoom):
+                if im is None:
                     continue
-                take = inverse == k
-                px = np.clip(((x[take]/256-ix)*im.shape[1]).astype(int), 0, im.shape[1]-1)
-                py = np.clip(((y[take]/256-iy)*im.shape[0]).astype(int), 0, im.shape[0]-1)
                 rgb = im[py, px]
                 # Source coverage voids must fall through to the next source.
-                valid = (rgb.max(axis=1) > 8) & (rgb.min(axis=1) < 245)
+                valid = _usable(rgb)
                 target = indices[take][valid]
-                if seen is not None:
-                    seen.flat[indices[take] if _worldwide(src) else target] = True
                 result.reshape(-1, 3)[target] = rgb[valid]
                 remaining.flat[target] = False
             if not remaining.any():
@@ -113,30 +200,24 @@ def _samples(cache_dir, lat, lon, chain=None, seen=None):
     return result
 
 
-def photo_expected(cache_dir, lat, lon, chain):
-    """Is a photo still to come for some of these points, which have none on disk (_samples: seen)? Yes while a
-    worldwide source of chain has no remembered "nothing there" over one. Sources with an area, a coverage file or
-    probes, and the ones fetched only round the player, may never be asked there: they promise nothing."""
+def photo_expected(cache_dir, lat, lon, seen, chain):
+    """Is the near ground's photo still to come for some of these points, those not seen (_settle)? Yes while a
+    worldwide source of chain has no remembered "nothing there" over one, at the zoom that ground takes. Sources with
+    an area, a coverage file or probes, and the ones fetched only round the player, may never be asked there: they
+    promise nothing."""
     import imagery
     import missindex
     root = os.path.join(cache_dir, 'imagery')
-    points = list(zip(np.ravel(lat), np.ravel(lon)))
-    known = {}
-    for name in chain:
-        src = imagery.SOURCES[name]
+    la, lo = lat[~seen], lon[~seen]
+    if not len(la):
+        return False
+    for src, store, zoom in _near_sources(chain, lat):
         if not _worldwide(src):
             continue
-        folder = os.path.join(root, getattr(src, "store", "") or name)
-        for la, lo in points:
-            for zoom in range(src.max_zoom, min(MISS_MIN_ZOOM, src.max_zoom) - 1, -1):
-                x, y = imagery.mercator_px(la, lo, zoom)
-                tile = folder, zoom, int(x // 256), int(y // 256)
-                if tile not in known:
-                    known[tile] = missindex.known(os.path.join(folder, str(zoom), str(tile[2]), f'{tile[3]}.404'))
-                if known[tile]:
-                    break
-            else:
-                return True
+        x, y = imagery.mercator_px(la, lo, zoom)
+        tiles = set(zip((x // 256).astype(int).tolist(), (y // 256).astype(int).tolist()))
+        if not all(missindex.known(os.path.join(root, store, str(zoom), str(tx), f'{ty}.404')) for tx, ty in tiles):
+            return True
     return False
 
 

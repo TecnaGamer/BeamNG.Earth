@@ -59,7 +59,7 @@ def _photo_wait(cache_dir, lat, lon, seen, waiting):
         return
     step = (lat.shape[1] - 1) // COLOUR_CELLS
     sample = np.s_[::step, ::step]
-    if cliffcolors.photo_expected(cache_dir, lat[sample][~seen], lon[sample][~seen], chain):
+    if cliffcolors.photo_expected(cache_dir, lat[sample], lon[sample], seen, chain):
         revisit.fault(here=True)
         if waiting is not None:
             waiting.append(1)
@@ -70,7 +70,7 @@ def _photo_wait(cache_dir, lat, lon, seen, waiting):
 def _tint(cache_dir, lat, lon, used, up, seen=None):
     """Use a coarse, geographically continuous colour field, never the
     high-frequency tree/road detail that would streak down the wall.
-    seen: set where a photo is on disk (cliffcolors._samples)."""
+    seen: set where the near ground's photo is on disk (cliffcolors._samples)."""
     import cliffcolors
     from cliffmaterial import FAR_STRATA_MEDIAN_SRGB
     step = (lat.shape[1] - 1) // COLOUR_CELLS
