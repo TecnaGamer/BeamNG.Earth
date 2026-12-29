@@ -561,8 +561,6 @@ def lowest_limits(limits, pts):
     limits = [(xy, h) for xy, h in limits if len(xy) >= 2]
     if not limits or not len(pts):
         return [float("inf")] * len(pts)
-    if not hasattr(fast._ef, "rail_lowest_limits"):
-        return [min([h for xy, h in limits if limit_near([(xy, h)], p)], default=float("inf")) for p in pts]
     return fast._ef.rail_lowest_limits(
         np.ascontiguousarray(np.asarray(pts, np.float64)[:, :2]),
         np.ascontiguousarray(np.concatenate([np.asarray(xy, np.float64)[:, :2] for xy, _h in limits])),
