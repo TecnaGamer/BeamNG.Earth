@@ -5,6 +5,10 @@
   "beamngEarth.hud.banner.description": "显示世界服务器的问题和处理办法。运行正常时隐藏。",
   "beamngEarth.hud.credits.name": "BeamNG.Earth：数据来源",
   "beamngEarth.hud.credits.description": "显示周边地图数据的来源。相关许可证要求明确标注来源。",
+  "beamngEarth.hud.place.description": "在小地图坐标上方显示你所在的城市和地区。",
+  "beamngEarth.hud.place.name": "BeamNG.Earth：城市",
+  "beamngEarth.hud.navigation.name": "BeamNG.Earth：导航",
+  "beamngEarth.hud.navigation.description": "显示 GPS 路线的下一个转弯及其道路和车道、剩余距离和时间，以及限速。",
   "beamngEarth.hud.status.name": "BeamNG.Earth：状态栏",
   "beamngEarth.hud.status.description": "显示 BeamNG.Earth 中的道路、城镇、国家及世界加载进度。",
   "beamngEarth.controls.devToggle.title": "BeamNG.Earth：切换开发调试图层",
@@ -15,6 +19,8 @@
   "beamngEarth.controls.reportNote.desc": "截取屏幕并记录位置、性能和硬件信息，打开窗口以描述地图问题、性能问题、故障或建议，并保存为可发布到 GitHub 的问题报告（Ctrl+Shift+E）。",
   "beamngEarth.controls.reportBench.title": "BeamNG.Earth：性能分析（30 秒）",
   "beamngEarth.controls.reportBench.desc": "记录驾驶过程中 30 秒的帧时间，然后打开性能问题报告窗口（Ctrl+Shift+Y）。",
+  "beamngEarth.controls.busLines.title": "BeamNG.Earth：公交线路",
+  "beamngEarth.controls.busLines.desc": "打开公交线路窗口：查找附近的真实线路（来自 OpenStreetMap）并驾驶其中一条，各站依次显示在城市公交车的显示屏上。",
   "beamngEarth.controls.nearestStation.title": "BeamNG.Earth：导航至最近的加油站或充电站",
   "beamngEarth.controls.nearestStation.desc": "将 GPS 目的地设为最近的加油站；驾驶电动车时则设为最近的充电站（Ctrl+Shift+Q）。燃油不足提示会显示此快捷键。",
   "beamngEarth.controls.mapToggle.title": "BeamNG.Earth：世界地图",
@@ -32,5 +38,9 @@
   "beamngEarth.controls.airTrafficSounds.title": "实时空中交通：开启或关闭飞机音效",
   "beamngEarth.controls.airTrafficSounds.desc": "开启或关闭附近飞机的声音（Ctrl+Alt+S）。",
   "beamngEarth.controls.airTrafficFollow.title": "实时空中交通：跟随飞机或进入机舱",
-  "beamngEarth.controls.airTrafficFollow.desc": "按一次跟随离屏幕中央最近的飞机，再按一次进入机舱并可用鼠标环顾，第三次恢复镜头（Ctrl+Alt+F）。"
+  "beamngEarth.controls.airTrafficFollow.desc": "按一次跟随离屏幕中央最近的飞机，再按一次进入机舱并可用鼠标环顾，第三次恢复镜头（Ctrl+Alt+F）。",
+  "beamngEarth.controls.railPlace.title": "BeamNG.Earth：将列车放到铁轨上",
+  "beamngEarth.controls.railPlace.desc": "开启“带碰撞体的铁轨”时，将列车及其连挂的车辆放到最近的空闲轨道上，再按一次则放到下一条轨道。也可在轮盘菜单中使用。默认未绑定按键。",
+  "beamngEarth.controls.railSwitch.title": "BeamNG.Earth：扳动下一个道岔",
+  "beamngEarth.controls.railSwitch.desc": "在铁轨上（开启“带碰撞体的铁轨”时），将列车前方的下一个道岔切换到另一方向。默认未绑定按键。"
 }

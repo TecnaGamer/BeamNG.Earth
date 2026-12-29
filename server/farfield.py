@@ -969,15 +969,22 @@ def build_tile(frame, dem, tile, zoom, q=None, ref_zoom=None, with_sink=True, la
         k0x, k0y = int(x0 // heightmap.FAR_SQUARE), int(y0 // heightmap.FAR_SQUARE)
         lxs = (k0x + np.arange(n, dtype=np.int64)).astype(np.float64) * heightmap.FAR_SQUARE
         lys = (k0y + np.arange(n, dtype=np.int64)).astype(np.float64) * heightmap.FAR_SQUARE
-        lelev, lu = heightmap.surface(frame, elev_fn, lxs, lys)
+        rxs = rys = None
+        if step == 1:                   # the exact level: the vertices are the lattice; reference at 1 m
+            rxs, rys = x0 + np.arange(2 * cells + 1) * (sp / 2), y0 + np.arange(2 * cells + 1) * (sp / 2)
+        if step == 1 and np.array_equal(rxs[::2], lxs) and np.array_equal(rys[::2], lys):
+            # (the lattice is every second point of the reference, a point's height the same whichever grid it is part
+            # of, heightmap.surface_u: read once)
+            relev, ref = heightmap.surface(frame, elev_fn, rxs, rys)
+            lelev, lu = np.ascontiguousarray(relev[::2, ::2]), np.ascontiguousarray(ref[::2, ::2])
+        else:
+            lelev, lu = heightmap.surface(frame, elev_fn, lxs, lys)
+            ref = None if step >= 2 else heightmap.surface_u(frame, elev_fn, rxs, rys)
         lq = lu if q is None else heightmap.quantise(lu, q) * q
         xs, ys = lxs[::step], lys[::step]
         elev, U = lelev[::step, ::step], lq[::step, ::step]
         if step >= 2:
             ref = lu[::step // 2, ::step // 2]
-        else:                           # the exact level: the vertices are the lattice; reference at 1 m
-            r = x0 + np.arange(2 * cells + 1) * (sp / 2), y0 + np.arange(2 * cells + 1) * (sp / 2)
-            ref = heightmap.surface_u(frame, elev_fn, *r)
         if with_sink:                   # L0 (terrain mode) or any near level (detail mode)
             # (on the far lattice, not the block's own 1 m samples: a dip at an odd metre can show a sliver of the tile
             # at the drawn block's edge ring; measuring at 1 m made every near tile ~4x the surface work and the

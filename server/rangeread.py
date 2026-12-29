@@ -13,9 +13,10 @@ parquet through the fsspec filesystem below, whose reads land here.
     read fetches the blocks it lacks, consecutive ones in one Range request (at most MAX_RUN
     blocks), and keeps each block as its own file <cache_dir>/<block index>.blk (written atomically,
     so a crash or the cache cap's LRU eviction only costs a re-fetch). Two threads that need the
-    same block fetch it once. One in-memory LRU for all RemoteFiles of the process (MEM_BYTES)
-    serves re-reads of hot blocks (a parquet footer is read once per query); everything else
-    comes from the disk (and the OS page cache): a long drive passes dozens of source files.
+    same block fetch it once. One LRU for all RemoteFiles of the process (MEM_BYTES) serves re-reads
+    of hot blocks (a parquet footer is read once per query): in the pools' workers it holds each block's
+    file memory-mapped, so the bytes are the system's file cache, one copy for all of them (MAP_MIN);
+    everything else comes from the disk: a long drive passes dozens of source files.
   * NetfetchFS: an fsspec filesystem over RemoteFiles for DuckDB (duckdb.register_filesystem). The
     request kind is the protocol (nfdemand://, nfprefetch://, nfbackground://, nfpredownload://),
     because DuckDB reads from its own threads; paths are resolved to RemoteFiles by a callable.
@@ -27,10 +28,12 @@ needs revalidating; the caller puts the release id into cache_dir.
 import datetime
 import functools
 import logging
+import mmap
 import os
 import re
 import sys
 import threading
+import time
 
 import netfetch
 import staging
@@ -52,9 +55,9 @@ _pool_lock = threading.Lock()
 @functools.cache
 def _kernel():
     import fast
-    fast.require(703, "remote range reader")
-    if getattr(fast._ef, "RANGE_READER_ABI", None) != 1:
-        raise fast.NativeMissing(f"remote range reader needs RANGE_READER_ABI 1: {fast.REBUILD}")
+    fast.require(716, "remote range reader")
+    if getattr(fast._ef, "RANGE_READER_ABI", None) != 2:
+        raise fast.NativeMissing(f"remote range reader needs RANGE_READER_ABI 2: {fast.REBUILD}")
     return fast._ef
 
 
@@ -77,6 +80,29 @@ def _quiet_call(quiet, fn, *a):
         netfetch._quiet.on = prev
 BLOCK_WAIT_S = 60.0         # a block another process is fetching is waited for this long (xproc.once)
 MEM_BYTES = 64 * 1024 * 1024    # in-memory block LRU shared by every RemoteFile of the process
+# A block's file at least this long is kept in that LRU memory-mapped (read-only), not as a copy of its bytes: every
+# server process that read remote files held its own 64 MiB of them for good (the last blocks of the last place:
+# Windows, 2026-11-12, 67 MB in each of 10 processes two teleports into Manhattan), the same blocks in most of them.
+# Mapped, they are the system's file cache: one copy whatever the number of processes, and the system's to drop when
+# memory is short. Measured there from a first visit's state (three teleports, the raw blocks on disk, the cells
+# built again): 7 processes with 67 MB of blocks each, 469 MB of copies -> 2 MB (467 MB mapped); a block's first
+# read from disk 290 -> 180 us, a 4 KB read of a held block 1.7 -> 2.4 us, a 2 MiB read the same (rrbench, scratch).
+# Shorter ones (the lidar bias's 16 KB blocks, a file's short last block) stay copies: a mapping
+# costs a descriptor (CPython's mmap keeps its own; earthd.raise_open_files) and an address range, 512 of them at
+# most this way. BNGE_RANGE_MAP=0: copies, as before (A/B).
+# Only the pools' worker processes map (map_blocks, blockworker.init): a mapped block's pages come from the disk on page
+# faults with the GIL held, and in the server's own process the event loop would wait for them. That one keeps copies.
+# A mapped file cannot be deleted or replaced on Windows: a second write of the same block keeps the copy there
+# (staging.replace_cached), and a block not used for MAP_KEEP_S is let go (drop_idle), long before "Clear cache" would
+# delete its file (cache.CLEAR_KEEP_S): an idle worker holds none.
+MAP_MIN = 128 * 1024 if os.environ.get("BNGE_RANGE_MAP", "1") != "0" else None
+MAP_KEEP_S = 120.0
+MAP_SWEEP_S = 30.0
+# Where the system takes the advice (Linux, macOS, the BSDs; not Windows), a block is asked for whole when it is mapped:
+# the system reads it ahead in the background, in one request instead of one per faulted window, and the call does not
+# wait for it. A read that follows at once still faults on the pages not in yet (a Steam Deck's microSD), and pages the
+# system drops later from a block held here come back on faults; the worker's other threads wait for those.
+_WILLNEED = getattr(mmap, "MADV_WILLNEED", None)
 CONTENT_RANGE = re.compile(r"bytes\s+(\d+)-(\d+)/(\d+|\*)")
 # Errors after which the next mirror is asked (the same bytes from another host); NotFound is not
 # one of them: a release file that is missing on one mirror is missing.
@@ -106,7 +132,6 @@ def pinned_version(fetcher, url, folder, kind, ttl_s, retry_s, what):
     the failure faults no build (netfetch.stale_ok), the blocks kept under its ETag are still read, and the server is
     asked again after retry_s, doubling per failure in a row up to ttl_s (the count kept in <folder>/unreachable, for
     every process). Without a pin a failure raises, and the next retry_s raise RangeError at once, as before."""
-    import time
     pin = os.path.join(folder, "pinned")
     down = os.path.join(folder, "unreachable")
     now = time.time()
@@ -175,6 +200,7 @@ def _write_small(path, text):
 # --- the process-wide in-memory block LRU -------------------------------------------------------
 _mem = None
 _mem_lock = threading.Lock()
+_sweeper = None
 
 
 def _memory():
@@ -187,9 +213,55 @@ def _memory():
     return _mem
 
 
+def map_blocks():
+    """From now on this process keeps its blocks as their files' mappings (MAP_MIN): a pool's worker (blockworker.init),
+    not a process with an event loop."""
+    global _sweeper
+    if MAP_MIN is None or _sweeper is not None:
+        return
+    _sweeper = threading.Thread(target=_sweep, name="mapped blocks", daemon=True)
+    _sweeper.start()
+
+
+def _sweep():
+    while True:
+        time.sleep(MAP_SWEEP_S)
+        drop_idle()
+
+
+def drop_idle():
+    """Let go the mapped blocks not used for MAP_KEEP_S -> how many. (A read under way keeps its own hold on them.)"""
+    return _memory().drop_idle(time.monotonic(), MAP_KEEP_S)
+
+
 def mem_bytes():
     """Bytes of blocks held in memory (at most MEM_BYTES)."""
     return _mem.used if _mem is not None else 0
+
+
+def mem_mapped():
+    """(blocks, bytes) of them held as their files' mappings: the system's file cache, not this process's own."""
+    return _mem.mapped() if _mem is not None else (0, 0)
+
+
+def _map_file(path, want):
+    """The block file at path memory-mapped read-only when it is want bytes long and worth a mapping (MAP_MIN), else
+    None (the caller reads it)."""
+    if _sweeper is None or MAP_MIN is None or want < MAP_MIN:
+        return None
+    try:
+        with open(path, "rb") as f:
+            if os.fstat(f.fileno()).st_size != want:
+                return None
+            m = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
+    except (OSError, ValueError):       # (no such file, or a file system that cannot map: read as before)
+        return None
+    if _WILLNEED is not None:
+        try:
+            m.madvise(_WILLNEED)
+        except (OSError, ValueError):   # (advice only: the block is read on its faults)
+            pass
+    return m
 
 
 def clear_memory():
@@ -245,19 +317,26 @@ class RemoteFile:
         staging.replace_cached(tmp, path)
 
     def _block_from_cache(self, i):
-        b = self._memory.get(self._key, i)
+        b = self._memory.get(self._key, i, time.monotonic)
         if b is not None:
             with self._lock:
                 self.stats["mem_blocks"] += 1
             return b
-        try:
-            with open(self._path(i), "rb") as f:
-                b = f.read()
-        except OSError:
-            return None
         # a damaged block (a crash after os.replace but before the data reached the disk leaves it
         # short or empty): refetched. Without the file's size only a full block can be checked.
-        if len(b) != (self._block_len(i) if self.size is not None else self.block):
+        want = self._block_len(i) if self.size is not None else self.block
+        b = _map_file(self._path(i), want)
+        if b is None:
+            try:
+                with open(self._path(i), "rb") as f:
+                    b = f.read()
+            except OSError:
+                return None
+            if len(b) != want:
+                return None
+        # (or at its full length with only zeros in it, NTFS after a power cut. A block that is all zeros at its source
+        # is fetched again whenever it is not in memory: the files read here are compressed, so there is hardly one)
+        if b and not any(b[:64]) and b[:].count(0) == len(b):       # (b[:]: a mapping has no count)
             return None
         with self._lock:
             self.stats["disk_blocks"] += 1
@@ -265,14 +344,16 @@ class RemoteFile:
         return b
 
     def _remember(self, i, b):
-        self._memory.put(self._key, i, b, MEM_BYTES)
+        self._memory.put(self._key, i, b, MEM_BYTES, time.monotonic)
 
     def _block_len(self, i):
         return max(0, min(self.block, self.size - i * self.block))
 
     def _store(self, i, b):
         self._write(self._path(i), b)
-        self._remember(i, b)
+        # (kept as the file's mapping, not the downloaded bytes: on a first visit every block comes this way)
+        m = _map_file(self._path(i), len(b))
+        self._remember(i, b if m is None else m)
 
     def _fetch_runs(self, runs, kind):
         """{i: bytes} of the runs [(i0, i1)]: one alone here, several at once (PAR_BLOCKS). A failed one's error is

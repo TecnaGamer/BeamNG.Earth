@@ -4,13 +4,13 @@ mod core;
 use pyo3::exceptions::{PyOverflowError, PyZeroDivisionError};
 use pyo3::intern;
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyDict, PyInt, PyList};
+use pyo3::types::{PyBytes, PyDict, PyInt, PyList, PyMemoryView, PySlice};
 
 type Obj<'py> = Bound<'py, PyAny>;
 type Blocks<'py> = Bound<'py, PyDict>;
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add("RANGE_READER_ABI", 1)?;
+    m.add("RANGE_READER_ABI", 2)?;
     m.add_class::<RangeMemory>()?;
     m.add_function(wrap_pyfunction!(range_read, m)?)?;
     m.add_function(wrap_pyfunction!(range_request, m)?)?;
@@ -23,10 +23,16 @@ pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     Ok(())
 }
 
-// Bytes are immutable. Hold only strong references to the cached data,
-// never a second copy or a view into a full HTTP response.
+// A mapped file is held by a Python reference, like immutable response bytes.
+// Only mapped blocks expire on the worker's periodic sweep. Eviction drops
+// our reference without closing the file under any outstanding read.
+struct Resident {
+    data: Py<PyAny>,
+    mapped_at: Option<f64>,
+}
+
 #[pyclass]
-struct RangeMemory(core::Cache<Py<PyBytes>>);
+struct RangeMemory(core::Cache<Resident>);
 
 #[pymethods]
 impl RangeMemory {
@@ -35,18 +41,62 @@ impl RangeMemory {
         Self(core::Cache::new())
     }
 
-    fn get(&mut self, py: Python<'_>, path: &[u8], i: usize) -> Option<Py<PyBytes>> {
-        self.0.get(path, i).map(|b| b.clone_ref(py))
+    fn get(&mut self, path: &[u8], i: usize, clock: &Obj<'_>) -> PyResult<Option<Py<PyAny>>> {
+        let Some(entry) = self.0.get_mut(path, i) else {
+            return Ok(None);
+        };
+        if entry.mapped_at.is_some() {
+            entry.mapped_at = Some(clock.call0()?.extract()?);
+        }
+        Ok(Some(entry.data.clone_ref(clock.py())))
     }
 
-    fn put(&mut self, path: &[u8], i: usize, block: &Bound<'_, PyBytes>, limit: isize) {
-        self.0.put(
-            path,
-            i,
-            block.clone().unbind(),
-            block.as_bytes().len(),
-            limit.max(0) as usize,
-        );
+    fn put(
+        &mut self,
+        path: &[u8],
+        i: usize,
+        block: &Obj<'_>,
+        limit: isize,
+        clock: &Obj<'_>,
+    ) -> PyResult<()> {
+        let mapped_at = if block.is_instance_of::<PyBytes>() {
+            None
+        } else {
+            Some(clock.call0()?.extract()?)
+        };
+        let item = Resident {
+            data: block.clone().unbind(),
+            mapped_at,
+        };
+        self.0
+            .put(path, i, item, block.len()?, limit.max(0) as usize);
+        Ok(())
+    }
+
+    fn drop_idle(&mut self, now: f64, keep: f64) -> usize {
+        let cutoff = now - keep;
+        self.0
+            .remove_if(|item| item.mapped_at.is_some_and(|at| at <= cutoff))
+    }
+
+    fn mapped(&self) -> (usize, usize) {
+        self.0
+            .entries()
+            .filter(|(_, _, item, _)| item.mapped_at.is_some())
+            .fold((0, 0), |(n, total), (_, _, _, bytes)| {
+                (n + 1, total + bytes)
+            })
+    }
+
+    // Snapshot in LRU order. Decode cache paths with the platform filesystem codec.
+    fn items<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
+        let decode = py.import("os")?.getattr("fsdecode")?;
+        let out = PyList::empty(py);
+        for (path, i, item, _) in self.0.entries() {
+            let key = (decode.call1((PyBytes::new(py, path),))?, i);
+            out.append((key, item.data.bind(py)))?;
+        }
+        Ok(out)
     }
 
     #[getter]
@@ -108,21 +158,22 @@ fn range_read<'py>(
     let last_byte = start + w.count - 1;
     if w.last - w.first == 1 {
         if let Some(one) = got.get_item(w.first)? {
-            let one = one.cast_into::<PyBytes>()?;
-            let data = one.as_bytes();
-            if w.skip == 0 && w.count == data.len() {
-                return Ok(one);
-            }
-            if let Some(slice) = data.get(w.skip..w.skip + w.count) {
-                return Ok(PyBytes::new(py, slice));
+            if let Ok(bytes) = one.cast::<PyBytes>() {
+                let data = bytes.as_bytes();
+                if w.skip == 0 && w.count == data.len() {
+                    return Ok(bytes.clone());
+                }
+                if let Some(slice) = data.get(w.skip..w.skip + w.count) {
+                    return Ok(PyBytes::new(py, slice));
+                }
             }
         }
     }
-    let mut parts = Vec::new();
+    let mut parts = Vec::with_capacity(got.len());
     let mut missing = Vec::new();
     for i in w.first..w.last {
         match got.get_item(i)? {
-            Some(bytes) => parts.push(bytes.cast_into::<PyBytes>()?),
+            Some(part) => parts.push(part),
             None => missing.push(i),
         }
     }
@@ -133,35 +184,57 @@ fn range_read<'py>(
             format!("missing blocks {missing:?} for range {start}-{last_byte}"),
         )?);
     }
-    let slices: Vec<_> = parts.iter().map(|part| part.as_bytes()).collect();
-    let available = slices
-        .iter()
-        .map(|s| s.len())
-        .sum::<usize>()
-        .saturating_sub(w.skip);
-    if available < w.count {
+
+    // Clip each block at its own file offset. A short interior block must
+    // report a short read, even if the final block has more data available.
+    let bounds = |i: usize| {
+        let offset = (w.first + i) * block;
+        (start.saturating_sub(offset), start + w.count - offset)
+    };
+    let result = if parts.iter().all(|p| p.is_instance_of::<PyBytes>()) {
+        let mut slices = Vec::with_capacity(parts.len());
+        for (i, part) in parts.iter().enumerate() {
+            let data = part.cast::<PyBytes>()?.as_bytes();
+            let (a, b) = bounds(i);
+            slices.push(&data[a.min(data.len())..b.min(data.len())]);
+        }
+        let total = slices.iter().map(|s| s.len()).sum::<usize>();
+        PyBytes::new_with(py, total, |out| {
+            if total >= 1 << 20 {
+                py.detach(|| core::assemble(&slices, 0, out));
+            } else {
+                core::assemble(&slices, 0, out);
+            }
+            Ok(())
+        })?
+    } else {
+        // A view keeps its mapping alive and touches only the requested
+        // pages. Do not borrow a raw pointer across a GIL release.
+        let views = PyList::empty(py);
+        for (i, part) in parts.iter().enumerate() {
+            let (a, b) = bounds(i);
+            let view = PyMemoryView::from(part)?;
+            let end = b.min(view.len()?);
+            views.append(view.get_item(PySlice::new(
+                py,
+                a.min(end) as isize,
+                end as isize,
+                1,
+            ))?)?;
+        }
+        PyBytes::new(py, b"")
+            .call_method1("join", (views,))?
+            .cast_into::<PyBytes>()?
+    };
+    let available = result.as_bytes().len();
+    if available != w.count {
         return Err(error(
             module,
             "RangeError",
             format!("short read for range {start}-{last_byte}: {available} bytes"),
         )?);
     }
-    if w.skip == 0 && available == w.count {
-        // When no trimming is needed, CPython's bytes.join can fill the
-        // result directly without zero-initializing it first.
-        return Ok(PyBytes::new(py, b"")
-            .call_method1("join", (parts,))?
-            .cast_into::<PyBytes>()?);
-    }
-    // Retain the immutable blocks across detach, even if evicted from the LRU.
-    PyBytes::new_with(py, w.count, |out| {
-        if w.count >= 1 << 20 {
-            py.detach(|| core::assemble(&slices, w.skip, out));
-        } else {
-            core::assemble(&slices, w.skip, out);
-        }
-        Ok(())
-    })
+    Ok(result)
 }
 
 fn content_range(module: &Obj<'_>, headers: &Obj<'_>) -> PyResult<Option<core::ContentRange>> {

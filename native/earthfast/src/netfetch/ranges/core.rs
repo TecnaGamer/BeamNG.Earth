@@ -163,7 +163,35 @@ impl<T> Cache<T> {
         }
     }
 
+    pub fn entries(&self) -> impl Iterator<Item = (&[u8], usize, &T, usize)> {
+        self.ages.values().map(|(path, i)| {
+            let b = &self.files[path][i];
+            (path.as_ref(), *i, &b.value, b.bytes)
+        })
+    }
+
+    pub fn remove_if(&mut self, should_drop: impl Fn(&T) -> bool) -> usize {
+        let before = self.ages.len();
+        self.files.retain(|_, blocks| {
+            blocks.retain(|_, item| {
+                if !should_drop(&item.value) {
+                    return true;
+                }
+                self.ages.remove(&item.stamp);
+                self.used -= item.bytes;
+                false
+            });
+            !blocks.is_empty()
+        });
+        before - self.ages.len()
+    }
+
+    #[cfg(test)]
     pub fn get(&mut self, path: &[u8], i: usize) -> Option<&T> {
+        self.get_mut(path, i).map(|v| &*v)
+    }
+
+    pub fn get_mut(&mut self, path: &[u8], i: usize) -> Option<&mut T> {
         let item = self.files.get_mut(path)?.get_mut(&i)?;
         if item.stamp != self.clock {
             let key = self.ages.remove(&item.stamp)?;
@@ -171,7 +199,7 @@ impl<T> Cache<T> {
             self.ages.insert(self.clock, key);
             item.stamp = self.clock;
         }
-        Some(&item.value)
+        Some(&mut item.value)
     }
 
     pub fn put(&mut self, path: &[u8], i: usize, value: T, bytes: usize, limit: usize) {
@@ -230,6 +258,26 @@ mod tests {
         cache.put(b"x", 1, "oversized", 9, 8);
         assert_eq!(cache.used, 0);
         assert!(cache.files.is_empty() && cache.ages.is_empty());
+    }
+    #[test]
+    fn idle_eviction_preserves_recency_and_budget() {
+        let mut cache = Cache::new();
+        cache.put(b"a", 0, None, 3, 10);
+        cache.put(b"b", 0, Some(1), 2, 10);
+        cache.put(b"b", 1, Some(2), 5, 10);
+        *cache.get_mut(b"b", 0).unwrap() = Some(3);
+        assert_eq!(cache.remove_if(|t| t.is_some_and(|at| at <= 2)), 1);
+        assert_eq!(cache.used, 5);
+        assert_eq!(
+            cache.entries().map(|(_, _, t, _)| *t).collect::<Vec<_>>(),
+            [None, Some(3)]
+        );
+        cache.put(b"c", 0, None, 7, 10);
+        assert_eq!(cache.used, 9);
+        assert_eq!(cache.remove_if(Option::is_some), 1);
+        assert_eq!(cache.used, 7);
+        assert_eq!(cache.files.len(), 1);
+        assert_eq!(cache.ages.len(), 1);
     }
     #[test]
     fn bounded_runs_and_gaps() {

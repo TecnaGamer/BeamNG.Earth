@@ -91,6 +91,19 @@ class SameOutputTest(unittest.TestCase):
         np.testing.assert_array_equal(new[2], gg.R_MERC * np.radians(lon))
         np.testing.assert_array_equal(new[3], gg.R_MERC * dnp.log(dnp.tan(np.pi / 4 + np.radians(lat) / 2)))
 
+    def test_grid_uneven_bands(self):
+        frame = geodesy.EnuFrame(40.877, -77.566)
+        try:
+            # More than three thread grains, with a short last band.
+            args = (frame, -320.5, 211.5, 1.0, 317, 737)
+            EF.set_native_threads(1)
+            serial = gg._grid_rect(*args)
+            EF.set_native_threads(3)
+            for expected, actual in zip(serial, gg._grid_rect(*args)):
+                np.testing.assert_array_equal(actual, expected)
+        finally:
+            EF.set_native_threads(0)
+
     def test_value_noise_any_threads(self):
         rng = np.random.default_rng(4)
         x, y = rng.uniform(-1e6, 1e6, 200000), rng.uniform(-1e6, 1e6, 200000)
