@@ -118,10 +118,10 @@ const WOOD_GR: (f64, f64) = (0.02, 0.04);
 const WOOD_GB: (f64, f64) = (-0.045, -0.025);
 const WOOD_NODES: (f64, f64) = (60.0, 120.0);
 const WOOD_SHARE: (f64, f64) = (0.25, 0.75);
-/// A wood's blocks: at most this wide (m), and at most this many texels, a power of two: as many as a far texture has past
-/// its tile's edge (imagery.gutter), so the edge between two tiles cuts none.
+/// A wood's blocks: at most this wide (m), of 8 texels (as many as a far texture has past its tile's edge, imagery.gutter:
+/// the edge between two tiles cuts none) or of 4; coarser texels need none, the crown rule's colour is the mean of 5 x 5.
 const WOOD_BLOCK_M: f64 = 40.0;
-const WOOD_BLOCK: usize = 8;
+const WOOD_BLOCKS: [usize; 2] = [8, 4];
 /// How white a lake is by its share frozen (snowice.rs: 2, 4, 6, 8 eighths from 2, 5, 10 and 15 cm of ice): a smooth
 /// step from 0 to this. The share is a thickness, not an area: from 10 cm the lake is closed and carries the snow
 /// that lies beside it (winter Sentinel-2: Gull Lake, Lake Sils as white as the fields); thinner ice stays darker.
@@ -1388,10 +1388,7 @@ struct Woods<'a> {
 impl<'a> Woods<'a> {
     fn new(ground: &'a Ground, src: &'a [u8], px: usize, (x0, y0, size): (f64, f64, f64)) -> Woods<'a> {
         let t = size / px as f64;
-        let mut k = WOOD_BLOCK;
-        while k > 1 && k as f64 * t > WOOD_BLOCK_M {
-            k /= 2;
-        }
+        let k = WOOD_BLOCKS.into_iter().find(|&k| k as f64 * t <= WOOD_BLOCK_M).unwrap_or(1);
         let first = [-(y0 + size), x0].map(|at| (-(at / t).round() as i64).rem_euclid(k as i64) as usize);
         let n = first.map(|a| px.saturating_sub(a) / k);
         let k = if n[0] * n[1] == 0 { 1 } else { k };

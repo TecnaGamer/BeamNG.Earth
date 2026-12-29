@@ -150,7 +150,7 @@ fn islands(seed: u64, scenes: usize, px: usize, p: SnowParams) -> u64 {
     let mut h = crate::snow::Fnv::new();
     let mut r = Random(seed);
     for _ in 0..scenes {
-        let size = [400.0, 1200.0, 3000.0, 6000.0][r.next(4) as usize];     // (blocks of 8 and of 2 texels, and none: Woods)
+        let size = [400.0, 900.0, 3000.0, 6000.0][r.next(4) as usize];     // (blocks of 8 and of 4 texels, and none: Woods)
         let v = Array2::from_shape_fn((60, 60), |(j, i)| if (18..42).contains(&j) && (20..44).contains(&i) { r.within(60, 245) } else { 0 } as u8);
         let half = (size * 0.5) as i64;
         let all: Vec<Island> = (0..9).map(|_| (r.within(-half, half) as f64, r.within(-half, half) as f64, r.within(40, 500) as f64,
@@ -742,7 +742,7 @@ mod tests {
             let mut r = Random(((i / 5) * 7919 + (j / 3) * 104729 + (1 << 40)) as u64);
             if r.next(100) < 55 { WOOD } else { [120, 100, 80] }
         };
-        for (t, k) in [(1.0, 8), (2.0, 8), (4.0, 8), (8.5, 4), (17.0, 2), (34.0, 1)] {
+        for (t, k) in [(1.0, 8), (2.0, 8), (4.0, 8), (8.5, 4), (11.7, 1), (17.0, 1)] {
             let px = 80i64;
             // (texel (0, 0) of a texture whose corner is world texel (north row, west column))
             let make = |row: i64, col: i64| -> Vec<u8> {
@@ -1067,5 +1067,5 @@ mod tests {
 
     const LAKES: u64 = 13407543114313269930;
     /// snowlook_selftest(1, 8, 96), the same number on Linux and Windows (test_snowcover.py LOOK_SELFTEST is the same one).
-    const GOLDEN: u64 = 4228137934961066004;
+    const GOLDEN: u64 = 8736454209109378390;
 }
