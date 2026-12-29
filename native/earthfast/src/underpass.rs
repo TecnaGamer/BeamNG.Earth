@@ -100,7 +100,8 @@ const THROUGH_MIN_M: f64 = 0.1;
 const THROUGH_SHARE: f64 = 0.5;
 /// m between two lines' middles up to which one that leaves a lowered line runs beside it: it lies at that one's height
 /// so far (`beside`). Held flat from the fork, a bus lane leaving a service road on that road's ramp ran 0.3 m under it
-/// with a step between their lanes, Vienna's Suedtiroler Platz.
+/// with a step between their lanes, Vienna's Suedtiroler Platz. Only where that one climbs: a side street beside an
+/// underpass stays up, on its way to the street at the bridge's end.
 const BESIDE_M: f64 = 10.0;
 /// ... read every so many m.
 const BESIDE_STEP_M: f64 = 2.0;
@@ -108,22 +109,26 @@ const BESIDE_STEP_M: f64 = 2.0;
 const HELD_GRADE: f64 = 0.15;
 
 /// A drop taken from a lowered line: where (the arc on this one), how deep that line lies, and the metres of road from it
-/// to there. way: 1 it holds for the arcs from there up, -1 down, 0 both ways.
+/// to there. way: 1 it holds for the arcs from there up, -1 down, 0 both ways. by:
+/// the lowered line it runs beside there, and the arc on that one.
 #[derive(Clone, Copy)]
 struct Taken {
     arc: f64,
     deep: f64,
     far: f64,
     way: f64,
+    by: Option<(usize, f64)>,
 }
+
+type Side = (f64, f64, f64, f64);
 
 /// What a line takes from the lowered ones it meets, and where it meets a line that is held, that one's own drop there:
 /// held = [(arc, m)]. beside: the stretches it runs beside a lowered line, that one's drops there
-/// [(arc, m, metres of road from it: Taken.far)], arcs rising.
+/// (which, [(arc, m, metres of road from it: Taken.far, the arc on that one)]), arcs rising.
 #[derive(Default)]
 struct Follow {
     at: Vec<Taken>,
-    beside: Vec<Vec<(f64, f64, f64)>>,
+    beside: Vec<(usize, Vec<Side>)>,
     held: Vec<(f64, f64)>,
 }
 
@@ -137,20 +142,20 @@ fn ramp(c: f64, d: f64, flat: f64, grade: f64) -> f64 {
 /// The drop at arc s of a line that follows f, as another line takes it there (its arc still s); at a held line's not
 /// under that one.
 fn followed_from(f: &Follow, s: f64, flat: f64, grade: f64) -> (f64, Taken) {
-    let mut best = (0.0f64, Taken { arc: s, deep: 0.0, far: 0.0, way: 0.0 });
-    for b in &f.beside {
+    let mut best = (0.0f64, Taken { arc: s, deep: 0.0, far: 0.0, way: 0.0, by: None });
+    for (m, b) in &f.beside {
         let k = b.partition_point(|q| q.0 < s);
-        let (v, far) = if k < b.len() && b[k].0 == s {
-            (b[k].1, b[k].2)
+        let (v, far, on) = if k < b.len() && b[k].0 == s {
+            (b[k].1, b[k].2, b[k].3)
         } else if k == 0 || k == b.len() {
             continue;
         } else {
-            let ((s0, v0, f0), (s1, v1, f1)) = (b[k - 1], b[k]);
+            let ((s0, v0, f0, o0), (s1, v1, f1, o1)) = (b[k - 1], b[k]);
             let t = (s - s0) / (s1 - s0);
-            (v0 + (v1 - v0) * t, f0 + (f1 - f0) * t)
+            (v0 + (v1 - v0) * t, f0 + (f1 - f0) * t, o0 + (o1 - o0) * t)
         };
         if v > best.0 {
-            best = (v, Taken { arc: s, deep: v, far, way: 0.0 });
+            best = (v, Taken { arc: s, deep: v, far, way: 0.0, by: Some((*m, on)) });
         }
     }
     for t in &f.at {
@@ -158,9 +163,17 @@ fn followed_from(f: &Follow, s: f64, flat: f64, grade: f64) -> (f64, Taken) {
             continue;
         }
         let far = t.far + (s - t.arc).abs();
-        let v = ramp(t.deep, far, flat, grade);
+        let mut v = ramp(t.deep, far, flat, grade);
+        let mut on = Taken { arc: s, deep: t.deep, far, way: 0.0, by: None };
+        // (not on past a held line: come up to that one's height it went straight back down behind it)
+        for &(s0, c) in &f.held {
+            if c < v && (s0 - t.arc) * (s - s0) > 0.0 {
+                v = c;
+                on = Taken { deep: c, far: 0.0, ..on };
+            }
+        }
         if v > best.0 {
-            best = (v, Taken { arc: s, deep: t.deep, far, way: 0.0 });
+            best = (v, on);
         }
     }
     let cap = f.held.iter().fold(f64::INFINITY, |cap, &(s0, c)| cap.min(c + HELD_GRADE * (s - s0).abs()));
@@ -168,7 +181,7 @@ fn followed_from(f: &Follow, s: f64, flat: f64, grade: f64) -> (f64, Taken) {
         // (as far up the ramp as the held line leaves of it)
         let c = best.1.deep;
         let u = (2.0 * cap / c - 1.0).clamp(-1.0, 1.0).dacos() / PI;
-        best = (cap, Taken { arc: s, deep: c, far: flat + u * (c * PI / (2.0 * grade)), way: 0.0 });
+        best = (cap, Taken { arc: s, deep: c, far: flat + u * (c * PI / (2.0 * grade)), way: 0.0, by: None });
     }
     best
 }
@@ -199,39 +212,45 @@ fn point_at(pts: &[(f64, f64)], arc: &[f64], s: f64) -> (f64, f64) {
     (pts[k - 1].0 + t * (pts[k].0 - pts[k - 1].0), pts[k - 1].1 + t * (pts[k].1 - pts[k - 1].1))
 }
 
-/// What a line (l: its points, their arcs) that leaves a lowered one (m) at its arc s, that one's sm, takes of it going up
-/// (way 1) or down (-1) its arcs: m's own drop beside it while m runs within BESIDE_M (not past m's end: the line going
-/// on there tells), then its own ramp on from there. Off a road it crosses that is the drop at the crossing, held for flat m
-/// from it; off one it forks from that road's ramp up or down, as long as the pavements may touch.
+/// What a line (l: its points, their arcs) that leaves a lowered one (m, line by) takes of it from t's place going up
+/// (way 1) or down (-1) its arcs, c deep there: m's own drop beside it while m climbs and runs within BESIDE_M (not past
+/// m's end: the line going on there tells; not past a held one, at the arcs stops), then its own ramp on from there. Off a
+/// road it crosses that is the drop at the crossing, held for flat m from it; off one it forks from that road's ramp up,
+/// as long as the pavements may touch.
 fn beside(
     l: (&[(f64, f64)], &[f64]),
     m: (&[(f64, f64)], &[f64]),
-    (s, sm, way): (f64, f64, f64),
-    own: &mut impl FnMut(f64) -> f64,
+    (c, t, way): (f64, &Taken, f64),
+    stops: &[(f64, f64)],
+    own: &mut impl FnMut(usize, f64) -> f64,
     flat: f64,
-) -> (Vec<(f64, f64, f64)>, Taken) {
+) -> (Vec<Side>, Taken) {
+    let (by, sm) = t.by.unwrap_or((usize::MAX, 0.0));
     let (len, mend) = (l.1[l.1.len() - 1], m.1[m.1.len() - 1]);
-    let mut run = vec![(s, own(sm), 0.0)];
+    let mut run = vec![(t.arc, c, t.far, sm)];
     loop {
-        let (at, v, _) = run[run.len() - 1];
+        let (at, v, _, _) = run[run.len() - 1];
         let next = (at + way * BESIDE_STEP_M).clamp(0.0, len);
-        if next == at {
+        if next == at || stops.iter().any(|h| (h.0 - t.arc) * way > 0.0 && (h.0 - next) * way <= 0.0) {
             break;
         }
         let (d, near) = nearest(m.0, m.1, point_at(l.0, l.1, next));
         if d > BESIDE_M * BESIDE_M || ((near <= 0.0 || near >= mend) && near != sm) {
             break;
         }
-        let most = HELD_GRADE * (next - at).abs();
+        let drop = own(by, near);
+        if drop > v + 1e-9 {
+            break;
+        }
         // (the way it went on its own, not along with the lowered line, is the way off that)
-        let far = ((next - s).abs() - (near - sm).abs()).clamp(0.0, flat);
-        run.push((next, own(near).clamp(v - most, v + most), far));
+        let far = (t.far + (next - t.arc).abs() - (near - sm).abs()).clamp(0.0, flat);
+        run.push((next, drop.max(v - HELD_GRADE * (next - at).abs()), far, near));
     }
-    let (arc, deep, far) = run[run.len() - 1];
+    let (arc, deep, far, _) = run[run.len() - 1];
     if way < 0.0 {
         run.reverse();
     }
-    (run, Taken { arc, deep, far, way })
+    (run, Taken { arc, deep, far, way, by: None })
 }
 
 /// Do two boxes (x0, y0, x1, y1) come within tol of each other?
@@ -242,6 +261,34 @@ fn meets(a: &[f64; 4], b: &[f64; 4], tol: f64) -> bool {
 /// Has the line a point of its own at p (half of tol)?
 fn shares(pts: &[(f64, f64)], p: (f64, f64), tol: f64) -> bool {
     pts.iter().any(|q| (q.0 - p.0).sq() + (q.1 - p.1).sq() <= 0.25 * tol * tol)
+}
+
+/// Where line l meets the held ones, and how deep each lies there itself: Follow.held.
+fn held_at(
+    pts: &[Vec<(f64, f64)>],
+    arcs: &[Vec<f64>],
+    boxes: &[[f64; 4]],
+    hold: &[bool],
+    l: usize,
+    own: &mut impl FnMut(usize, f64) -> f64,
+    tol: f64,
+) -> Vec<(f64, f64)> {
+    let mut held = Vec::new();
+    for h in (0..pts.len()).filter(|&h| hold[h] && pts[h].len() > 1 && meets(&boxes[l], &boxes[h], tol)) {
+        for (k, &p) in pts[l].iter().enumerate() {
+            let (d, sh) = nearest(&pts[h], &arcs[h], p);
+            if d <= tol * tol && (k == 0 || k + 1 == pts[l].len() || shares(&pts[h], p, tol)) {
+                held.push((arcs[l][k], own(h, sh)));
+            }
+        }
+        for (p, sh) in [(pts[h][0], 0.0), (pts[h][pts[h].len() - 1], arcs[h][arcs[h].len() - 1])] {
+            let (d, s) = nearest(&pts[l], &arcs[l], p);
+            if d <= tol * tol {
+                held.push((s, own(h, sh)));
+            }
+        }
+    }
+    held
 }
 
 /// {line: Follow}: the drops lines take where they meet a lowered one other than end to end. The dips' graph joins
@@ -278,11 +325,12 @@ fn through(
         })
         .collect();
     let mut follow: HashMap<usize, Follow> = HashMap::new();
+    let mut held: HashMap<usize, Vec<(f64, f64)>> = HashMap::new();
     let mut from = lowered;
     for round in 0..THROUGH_ROUNDS {
         let mut new: Vec<(usize, Taken)> = Vec::new();
-        // (line, arc it leaves the lowered one at, its stretch beside that, its ramp from there on)
-        let mut leave: Vec<(usize, f64, Vec<(f64, f64, f64)>, Taken)> = Vec::new();
+        // (line, arc it leaves the lowered one at, that one, its stretch beside that, its ramp from there on)
+        let mut leave: Vec<(usize, f64, usize, Vec<Side>, Taken)> = Vec::new();
         for &m in &from {
             if pts[m].len() < 2 {
                 continue;
@@ -316,33 +364,36 @@ fn through(
                     // along, at half their depth they stood up to 1.5 m over the end)
                     let (c, t, more) = if round == 0 {
                         let c = own(m, sm);
-                        (c, None, THROUGH_MIN_M.max(THROUGH_SHARE * c))
-                    } else {
-                        let (c, t) = follow.get(&m).map_or((0.0, None), |f| {
-                            let (c, t) = followed_from(f, sm, flat, grade);
-                            (c, Some(t))
-                        });
+                        let t = Taken { arc: sm, deep: c, far: 0.0, way: 0.0, by: Some((m, sm)) };
+                        (c, t, THROUGH_MIN_M.max(THROUGH_SHARE * c))
+                    } else if let Some(f) = follow.get(&m) {
+                        let (c, t) = followed_from(f, sm, flat, grade);
                         (c, t, THROUGH_MIN_M)
+                    } else {
+                        continue;
                     };
                     if c > more && c > own(l, s).max(follow.get(&l).map_or(0.0, |f| followed(f, s, flat, grade))) + more {
-                        if let Some(t) = t {
-                            new.push((l, Taken { arc: s, ..t }));
+                        let t = Taken { arc: s, ..t };
+                        // (beside the lowered road still, also where one that left it goes on as another line)
+                        let Some((by, _)) = t.by else {
+                            new.push((l, t));
                             continue;
-                        }
+                        };
+                        let stops = held.entry(l).or_insert_with(|| held_at(pts, &arcs, &boxes, hold, l, own, tol));
                         for way in [-1.0, 1.0] {
-                            let (run, t) = beside((&pts[l], &arcs[l]), (&pts[m], &arcs[m]), (s, sm, way), &mut |at| own(m, at), flat);
-                            leave.push((l, s, run, t));
+                            let (run, t) = beside((&pts[l], &arcs[l]), (&pts[by], &arcs[by]), (c, &t, way), stops, own, flat);
+                            leave.push((l, s, by, run, t));
                         }
                     }
                 }
             }
         }
         // (one lowered road in several pieces: each way the piece the line runs beside the longest)
-        let mut runs: Vec<Vec<(f64, f64, f64)>> = Vec::new();
+        let mut runs: Vec<Option<(usize, Vec<Side>)>> = vec![None; new.len()];
         for k in 0..leave.len() {
-            let (l, s, run, t) = &leave[k];
+            let (l, s, by, run, t) = &leave[k];
             let long = |t: &Taken, s: f64| (t.arc - s).abs();
-            let worse = leave.iter().enumerate().any(|(j, (l2, s2, _, t2))| {
+            let worse = leave.iter().enumerate().any(|(j, (l2, s2, _, _, t2))| {
                 l2 == l && t2.way == t.way && (s2 - s).abs() <= tol && j != k && {
                     let (a, b) = (long(t2, *s2), long(t, *s));
                     a > b || (a == b && j < k)
@@ -350,7 +401,7 @@ fn through(
             });
             if !worse {
                 new.push((*l, *t));
-                runs.push(run.clone());
+                runs.push(Some((*by, run.clone())));
             }
         }
         if new.is_empty() {
@@ -361,27 +412,13 @@ fn through(
         from.dedup();
         for (k, (l, t)) in new.into_iter().enumerate() {
             if !follow.contains_key(&l) {
-                let mut held = Vec::new();
-                for h in (0..pts.len()).filter(|&h| hold[h] && pts[h].len() > 1 && meets(&boxes[l], &boxes[h], tol)) {
-                    for (k, &p) in pts[l].iter().enumerate() {
-                        let (d, sh) = nearest(&pts[h], &arcs[h], p);
-                        if d <= tol * tol && (k == 0 || k + 1 == pts[l].len() || shares(&pts[h], p, tol)) {
-                            held.push((arcs[l][k], own(h, sh)));
-                        }
-                    }
-                    for (p, sh) in [(pts[h][0], 0.0), (pts[h][pts[h].len() - 1], arcs[h][arcs[h].len() - 1])] {
-                        let (d, s) = nearest(&pts[l], &arcs[l], p);
-                        if d <= tol * tol {
-                            held.push((s, own(h, sh)));
-                        }
-                    }
-                }
+                let held = held.entry(l).or_insert_with(|| held_at(pts, &arcs, &boxes, hold, l, own, tol)).clone();
                 follow.insert(l, Follow { held, ..Follow::default() });
             }
             let f = follow.entry(l).or_default();
             f.at.push(t);
-            if let Some(run) = runs.get_mut(k) {
-                f.beside.push(std::mem::take(run));
+            if let Some(run) = runs[k].take() {
+                f.beside.push(run);
             }
         }
     }
@@ -750,7 +787,7 @@ mod tests {
     #[test]
     fn a_road_forking_off_on_the_ramp_goes_with_it() {
         let dip = |s: f64| ramp(3.0, (s - 60.0).abs(), FLAT, 0.03);
-        for (way, cut) in [(1.0, None), (-1.0, None), (1.0, Some(106.0)), (1.0, Some(94.0)), (1.0, Some(100.0))] {
+        for (way, cut) in [(1.0, None), (1.0, Some(106.0)), (1.0, Some(94.0)), (1.0, Some(100.0))] {
             let mut l = vec![vec![(0.0, 0.0), (100.0, 0.0), (200.0, 0.0)], vec![(100.0, 0.0), (100.0 + way * 80.0, 12.0)]];
             let mut from = 200.0;
             if let Some(c) = cut {
@@ -767,11 +804,42 @@ mod tests {
                 assert!((z - road).abs() < 0.03, "{way} {cut:?} {at}: {z} {road}");
             }
         }
+        // (the fork itself in two pieces)
+        let at = |d: f64| (100.0 + d * 80.0 / 80f64.dhypot(12.0), d * 12.0 / 80f64.dhypot(12.0));
+        let f = follow(&[vec![(0.0, 0.0), (100.0, 0.0), (200.0, 0.0)], vec![at(0.0), at(30.0)], vec![at(30.0), at(80.0)]], &[false; 3], dip);
+        for d in [0.0, 10.0, 25.0, 35.0] {
+            assert!((drop_at(&f, 2, d) - dip(at(30.0 + d).0)).abs() < 0.03, "{d}: {}", drop_at(&f, 2, d));
+        }
         let f = follow(&[vec![(0.0, 0.0), (100.0, 0.0), (200.0, 0.0)], vec![(100.0, -60.0), (100.0, 0.0), (100.0, 60.0)]], &[false; 2], dip);
         for at in [48.5, 55.0, 60.0, 65.0, 71.5] {
             assert!((drop_at(&f, 1, at) - dip(100.0)).abs() < 1e-9, "level across the road at {at}");
         }
         assert!(drop_at(&f, 1, 90.0) < dip(100.0) - 0.5);
+    }
+
+    /// A side street beside an underpass, from the road before its dip (0.4 m down there) to the street at the bridge's end:
+    /// it stays up, and so does that one.
+    #[test]
+    fn a_side_street_beside_the_underpass_stays_up() {
+        let dip = |s: f64| ramp(5.0, (s - 200.0).abs(), FLAT, 0.06);
+        let s0 = (0..200).rev().map(f64::from).find(|&s| dip(s) < 0.4).unwrap();
+        let l = [vec![(0.0, 0.0), (s0, 0.0), (400.0, 0.0)], vec![(s0, 0.0), (s0 + 15.0, 8.0), (200.0, 8.0)],
+                 vec![(200.0, 8.0), (200.0, 90.0)]];
+        let f = follow(&l, &[false; 3], dip);
+        let deepest = (0..160).map(|s| drop_at(&f, 1, s as f64).max(drop_at(&f, 2, s as f64))).fold(0.0, f64::max);
+        assert!(deepest > 0.3 && deepest < 0.4, "{deepest}");
+        assert_eq!(drop_at(&f, 2, 0.0), 0.0);
+    }
+
+    /// A fork beside the lowered road that comes to a held one: up to its height there, and not down again behind it.
+    #[test]
+    fn a_fork_stays_up_behind_a_held_road() {
+        let l = [vec![(0.0, 0.0), (300.0, 0.0)], vec![(0.0, 0.0), (40.0, 5.0), (120.0, 9.0)], vec![(40.0, 5.0), (40.0, 80.0)]];
+        let f = follow(&l, &[false, false, true], |_| 3.0);
+        assert_eq!(drop_at(&f, 1, 0.0), 3.0);
+        let z: Vec<f64> = (0..121).map(|s| drop_at(&f, 1, s as f64)).collect();
+        assert!(z.windows(2).all(|w| w[1] <= w[0] + 1e-9 && w[0] - w[1] <= HELD_GRADE + 1e-9), "{z:?}");
+        assert!(z[41] < 1e-9, "{z:?}");
     }
 
     /// Two roads crossing: with a point both have there (the map's junction) the other follows, without one it is a
@@ -822,7 +890,7 @@ mod tests {
         let mut l = vec![vec![(0.0, -60.0), (0.0, 60.0)]];
         l.extend((0..15).map(|k| vec![(9.0 * k as f64, 0.0), (9.0 * (k + 1) as f64, 0.0)]));
         let f = follow(&l, &[false; 16], |_| 4.0);
-        let one = Follow { at: vec![Taken { arc: 0.0, deep: 4.0, far: 0.0, way: 0.0 }], ..Follow::default() };
+        let one = Follow { at: vec![Taken { arc: 0.0, deep: 4.0, far: 0.0, way: 0.0, by: None }], ..Follow::default() };
         for k in 1..16 {
             for s in [0.0, 4.5, 9.0] {
                 let want = followed(&one, 9.0 * (k - 1) as f64 + s, FLAT, GRADE);

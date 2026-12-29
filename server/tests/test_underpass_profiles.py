@@ -1,4 +1,5 @@
 """Underpass troughs follow connected roads and preserve crossing allowances."""
+import math
 import os
 import sys
 from unittest import TestCase
@@ -182,6 +183,19 @@ class LoweredUnderDecksTest(TestCase):
         self.assertLess(np.abs(np.diff(fast)).max(), np.abs(np.diff(z)).max())
         _x, street = self._lowered("primary", UNDER_SPEED=True)     # (any other road: as without)
         np.testing.assert_array_equal(street, self._lowered("primary")[1])
+
+    def test_a_road_forking_off_on_the_ramp_keeps_the_others_height_beside_it(self):
+        # (a 3 m dip on a street joined at both ends, so on its long ramps; a lane leaves it 60 m on at 8.5 degrees)
+        street = np.array([[0.0, 0.0], [500.0, 0.0], [560.0, 0.0], [1000.0, 0.0]])
+        joined = [np.array([[x, 0.0], [x, y]]) for x in (0.0, 1000.0) for y in (300.0, -300.0)]
+        lane = np.array([[560.0, 0.0], [720.0, 24.0]])
+        d = np.arange(0.0, 60.0, 4.0)
+        along = np.stack([560.0 + d * 160.0 / math.hypot(160.0, 24.0), d * 24.0 / math.hypot(160.0, 24.0)], 1)
+        z, road = grading.underpass_offsets([street, *joined, lane], [(0, 500.0, 3.0)],
+                                            [(5, along), (0, np.stack([along[:, 0], np.zeros(len(d))], 1))])
+        self.assertLess(road[0], -1.5)
+        self.assertGreater(road[-1], road[0] + 0.5)
+        np.testing.assert_allclose(z, road, atol=0.05)
 
     def test_a_slip_road_through_the_dip_follows_it_and_a_motorway_does_not(self):
         x, z = self._lowered("primary")
