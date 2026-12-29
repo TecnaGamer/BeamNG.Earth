@@ -561,6 +561,7 @@ class DamagedTest(unittest.TestCase):
                     im.raw(*k)
                 except imagery.ImageryError as e:
                     self.assertFalse(e.deferred or e.unavailable)
+                    self.assertTrue(e.damaged)
                     bad.append(k)
             self.assertIn(tiles[-1], bad)                       # (its parent is asked for again: _warm_done)
             self.assertGreater(len(bad), 1)
