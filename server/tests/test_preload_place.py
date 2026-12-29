@@ -219,6 +219,22 @@ class PreloaderTest(unittest.TestCase):
         self.assertEqual([c for c in self.s.calls if c[0] == "files"],
                          [("files", False), ("files", False), ("files", True)])
 
+    def test_back_to_a_place_whose_preload_was_stopped(self):
+        """The pointer on A, on B, on A again before A's batch ends: A is done after all, not B."""
+        got = []
+
+        def files(spot, x, y, radius=None, rings=False, wanted=None):
+            if not got:                     # (between two batches)
+                self.on_loop(self.pl.request, *FELLS, "hover")
+                self.on_loop(self.pl.request, *NYC, "hover")
+            got.append((round(spot.frame.lat0, 3), wanted()))
+            return 1
+        self.s.prefetch_place = files
+        self.on_loop(self.pl.request, *NYC, "hover")
+        self.run_all()
+        self.assertEqual(got, [(round(NYC[0], 3), False), (round(NYC[0], 3), True)])
+        self.assertEqual([c[0] for c in self.s.calls].count("cells"), 1)
+
     def test_a_part_under_way_hears_that_its_place_is_no_longer_wanted(self):
         asked = []
 

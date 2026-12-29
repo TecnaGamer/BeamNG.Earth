@@ -144,7 +144,7 @@ class Preloader:
             return None
         job = Job(lat, lon, mode)
         for other in (self.job, self.queued):
-            if other is not None and same(other.at, job.at) and RANK[mode] <= RANK[other.mode]:
+            if other is not None and not other.dead and same(other.at, job.at) and RANK[mode] <= RANK[other.mode]:
                 return None             # (that one does as much)
         if self.queued is not None:
             self.queued.dead = True
@@ -298,6 +298,8 @@ class Preloader:
                     job.done.setdefault("photos", []).append(px)
         except _Stop:
             job.done["stopped"] = True
+            if self.last == (job.lat, job.lon, job.mode):
+                self.last = None        # (not done: asked for again, it is)
         except Exception as e:          # (only the head start is lost)
             log.info("preload: %s: %s", type(e).__name__, e)
         log.info("preload (%s) %.5f, %.5f: %s (%.1f s)", job.mode, la, lo, job.done, time.monotonic() - t0)
