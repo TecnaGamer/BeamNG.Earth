@@ -2113,6 +2113,13 @@ local function onMessage(msg)
       M._plantResults = M._plantResults or {}
       M._plantResults[msg.id] = { items = msg.items or {}, error = msg.error }
     end
+  elseif t == 'map_extras_result' then       -- the 2D map's places and city border (settings.uiMapExtras), the minimap's names
+    -- (the answer to the layer's newest ask only: nobody takes an older one)
+    if msg.id and M._mapExtrasAsked and msg.what and M._mapExtrasAsked[msg.what] == msg.id then
+      M._mapExtras = M._mapExtras or {}
+      M._mapExtras[msg.id] = { rows = msg.rows, name = msg.name, kind = msg.kind, rings = msg.rings,
+        partial = msg.partial, error = msg.error }
+    end
   elseif t == 'bldfar_tile' then
     -- far buildings (server buildings.far_tile, --buildings on): render-only, roads.lua
     roads.onFarTile(msg, st.anchorId)
@@ -3188,6 +3195,7 @@ local function drawUi(dt)
     hudapps.hookCityZone(minimapName)
     hudapps.hookMinimapNorth(minimapNorth)
     require('beamngEarth/minimaproads').hook()
+    require('beamngEarth/minimapview').hook()
     levelinfo.hookSpawnPois()
   end
   if updateInfo and st.inOurLevel and st.active and not credits.hiddenByUi()
@@ -4124,6 +4132,7 @@ local function onClientEndMission()
   hudapps.unhookCityZone()
   hudapps.unhookMinimapNorth()
   require('beamngEarth/minimaproads').unhook()
+  require('beamngEarth/minimapview').unhook()
   levelinfo.unhookSpawnPois()
   postfx.restore()
   require('beamngEarth/enginepref').restore()
@@ -4202,6 +4211,7 @@ local function onExtensionUnloaded()
   hudapps.unhookCityZone()
   hudapps.unhookMinimapNorth()
   require('beamngEarth/minimaproads').unhook()
+  require('beamngEarth/minimapview').unhook()
   levelinfo.unhookSpawnPois()
   groundcover.enginePatch(false)
   farfield.clear()
@@ -4584,6 +4594,22 @@ end
 function M.takePlants(id)
   local r = M._plantResults and M._plantResults[id]
   if r then M._plantResults[id] = nil end
+  return r
+end
+-- The 2D map's places round lat, lon (what 'places') or the border of the city there ('border'; server mapextras.py);
+-- the answer is map_extras_result. An answer nobody took (the map closed meanwhile) goes with the next ask of its kind.
+function M.requestMapExtras(id, what, lat, lon, zoom, rKm)
+  if not net.isConnected() then return false end
+  local asked = M._mapExtrasAsked or {}
+  M._mapExtrasAsked = asked
+  if asked[what] and M._mapExtras then M._mapExtras[asked[what]] = nil end
+  asked[what] = id
+  net.send({ type = 'map_extras', id = id, what = what, lat = lat, lon = lon, zoom = zoom, r_km = rKm })
+  return true
+end
+function M.takeMapExtras(id)
+  local r = M._mapExtras and M._mapExtras[id]
+  if r then M._mapExtras[id] = nil end
   return r
 end
 -- Console: the plants held nearest the camera.
@@ -5038,6 +5064,7 @@ M.onUpdate = onUpdate
 -- the stock gas stations' POI list (gameplay/rawPois.lua): ours, so freeroam/gasStations.lua offers "Refuel" at them
 M.onGetRawPoiListForLevel = function(levelIdentifier, elements) gasstations.pois(levelIdentifier, elements) end
 M.onPreRender = onPreRender
+M.onDrawOnMinimap = function() require('beamngEarth/minimapview').draw(M, st, os.clock()) end
 M.onUiChangedState = onUiChangedState
 M.onClientStartMission = onClientStartMission
 M.onClientPreStartMission = onClientPreStartMission
