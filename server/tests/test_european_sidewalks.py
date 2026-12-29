@@ -286,6 +286,20 @@ class EuropeanSidewalksTest(unittest.TestCase):
         paired = roads.dual_carriageways(feats, [spec._replace(oneway=True, dir=1) for spec in specs])
         self.assertTrue(all(sp.median is not None for sp in paired))
 
+    def test_spanish_living_streets_are_one_level(self):
+        spec = roads.Spec(6.5, "paved", True, "living_street", True)
+
+        def walks(country, name="Calle Mayor", **kw):
+            got = europewalks.plan(spec._replace(**kw), country, 2.17, 41.387, name, "both", None, (.8, .8), True)
+            return [w for _, w in got.street.walks()]
+        for k in range(12):             # (every surface the palette draws)
+            es = walks("ES", f"Calle {k}")
+            self.assertEqual(len(es), 2)
+            for w in es:
+                self.assertLessEqual(w.height, europewalks.LOW_EDGE_HEIGHT)
+                self.assertNotIn(w.surface, europewalks.SINGLE_LEVEL_SURFACE)
+        self.assertTrue(all(w.height > europewalks.LOW_EDGE_HEIGHT for w in walks("FR") + walks("ES", cls="residential")))
+
     def test_belgian_sidewalks_are_paved_with_slabs_pavers_or_sett(self):
         got = [europewalks.street_surface("BE", f"Straat {n}", "residential", 4.35, 50.85, "Brussel")
                for n in range(400)]
