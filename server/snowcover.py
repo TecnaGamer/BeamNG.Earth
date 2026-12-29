@@ -280,7 +280,8 @@ def _pack_grids(south, west, north, east):
     try:
         if west <= east:
             # (all a render reads: past the window the photo's own water counts, and a lake's edge there is a seam)
-            cells = max(2, int(np.ceil(RENDER_REACH * max(north - south, east - west) * winterpacks.WATER_PER_DEG)) + 1)
+            # (4: a texel's share is blended of two cells, a wide lake's from 2 + 1 cells round each: snowlook.rs)
+            cells = int(np.ceil(RENDER_REACH * max(north - south, east - west) * winterpacks.WATER_PER_DEG)) + 4
             pad = cells / winterpacks.WATER_PER_DEG
             g = _packs.water_grid(max(south - pad, -90.0), max(west - pad, -180.0), min(north + pad, 90.0),
                                   min(east + pad, 180.0))

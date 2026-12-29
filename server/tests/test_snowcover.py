@@ -361,10 +361,10 @@ class LookTest(unittest.TestCase):
         mask[:, :48], mask[:, 232:] = snowcover.WATER_MOVING, snowcover.WATER_SEA
         size = 8000.0               # (31 m a texel; the pack's cells 340 m: the wide lake from the middle to the east)
         U = np.full((65, 65), 300.0)
-        parts = {"river": (8, 40), "small": (56, 92), "wide": (168, 224), "sea": (240, 256)}
+        parts = {"river": (8, 40), "small": (56, 92), "shore": (130, 160), "wide": (168, 224), "sea": (240, 256)}
         got, sigs = {}, set()
         with winter("real") as sc:
-            sc.set_packs(self.water_packs(lambda la, lo: np.where(lo > PLAINS[1], 250, 0)))
+            sc.set_packs(self.water_packs(lambda la, lo: np.where(lo > PLAINS[1], 240, 0)))    # (JRC's 0.96)
             for ice in ((0, 0), (8, 0), (8, 8), (4, 4)):
                 self.s1(sc, *ice)
                 sp = sc.spec_for_square(self.frame, -size / 2, -size / 2, size)
@@ -384,6 +384,9 @@ class LookTest(unittest.TestCase):
         self.assertGreater(got[(8, 0), True]["small"], white)
         self.assertLess(got[(8, 0), True]["wide"], dark, "the wide lake open while the small one is frozen")
         self.assertLess(got[(8, 0), False]["wide"], dark)
+        for near in (True, False):
+            self.assertLess(got[(8, 0), near]["shore"], dark, "no rim of the small lakes' ice round a wide one")
+            self.assertGreater(got[(8, 8), near]["shore"], white)
         self.assertGreater(got[(8, 8), True]["wide"], white)
         self.assertGreater(got[(8, 8), False]["wide"], white)
 

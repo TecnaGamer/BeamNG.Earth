@@ -1700,7 +1700,8 @@ position; vehicles see water they drive into, but not water that appears around 
   Slot 16 of an S1 cell's counts says if the maps know a lake there. `snowlook.rs` `wide_ice` lets only such cells speak
   for the wide lakes in their own square and up to a sixth of a cell past it, with a smooth hand-over to the model's share
   toward the middle of a cell without a lake: neither the model's ice nor the maps' stops at a cell's edge.
-  The two shares are blended by the water share of the 3 x 3 pack cells round a texel (from 0.9 to 1). Rivers and the
+  The two shares are blended by the greatest water share of 3 x 3 pack cells within two cells of a texel (from 0.8
+  to 0.92; open water has 0.96 to 0.98 in JRC's data): a wide lake to its shore. Rivers and the
   sea stay open, and so does a lake where no snow lies. The snow pack's rows have no lake ice yet (six columns: read as
   open). A texture's key has only the ice it can show (`snowcover._look_of`): none for a texture without a water mask and
   without a lake in the water share pack (`snow_lakes_in`), no wide lakes' share without a wide lake, and no row more than

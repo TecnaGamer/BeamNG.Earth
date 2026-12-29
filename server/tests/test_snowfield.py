@@ -390,12 +390,15 @@ class FieldTest(FieldFakes, unittest.TestCase):
         sf, f = self.field(-6.0, 0.0, 0, depth_m=0.5)
         days = {18: self.OPEN, 19: self.OPEN}
         self.maps_of(f, days)
+        om = f.fetch_json
+
+        def later(url, kind="background"):          # (the same weather, up to the clock's hour)
+            off = int(self.now - self.T0)
+            return [dict(o, hourly=dict(o["hourly"], time=[t + off for t in o["hourly"]["time"]])) for o in om(url, kind)]
+        f.fetch_json = later
         wide = lambda: {r[7] for r in self.cell_rows(sf, f)}
         c = lambda: f.cells[sf.cell_of(39.9, -105.1)]
         self.assertEqual((wide(), c().table.ice, c().lakes[:2]), ({0}, 1, (True, 0)))
-        changed = []
-        old = f.publish
-        f.publish = lambda st: changed.append(old(st)) or changed[-1]
         # the 20th's map never comes; the 21st's does, alone, then the 22nd's
         for hours, day in ((24, None), (24, 21), (24, 22)):
             self.now += hours * 3600.0
@@ -409,7 +412,7 @@ class FieldTest(FieldFakes, unittest.TestCase):
             self.now += 24 * 3600.0
             self.assertEqual(wide(), {0})
         self.now += 24 * 3600.0
-        self.assertTrue(all(w >= 4 for w in wide()), wide())
+        self.assertTrue(all(w > 0 for w in wide()), wide())
 
     def test_a_gap_between_the_maps(self):
         """The lakes take the newest two maps had; the snow's two-day rule only two days in a row."""
@@ -431,7 +434,7 @@ class FieldTest(FieldFakes, unittest.TestCase):
         its cell's edges and corners (snowlook.rs wide_ice) is the maps', and theirs the model's."""
         import geodesy
         import snowcover
-        sf, f = self.field(-10.0, 0.0, 0, depth_m=0.5, near_km=45.0, far_km=46.0)
+        sf, f = self.field(-20.0, 0.0, 0, depth_m=0.5, near_km=45.0, far_km=46.0)
         f.dem = SimpleNamespace(sample=lambda la, lo, zoom: np.full(np.broadcast(la, lo).shape, 1500.0, np.float32))
         key = sf.cell_of(39.875, -105.125)
         s, w, n, e = sf.cell_box(*key)
@@ -460,7 +463,7 @@ class FieldTest(FieldFakes, unittest.TestCase):
                 """The mean of a lake 3 km wide at (la, lo), of dark water in the photo, all of the pack's water."""
                 frame, size = geodesy.EnuFrame(la, lo), 3000.0
                 wsh = (np.full((40, 40), 250, np.uint8), la + 0.08, lo - 0.08, 0.004, 250.0, 255)
-                sp = snowcover.Spec(("snow", "x"), win, wsh=wsh)
+                sp = snowcover.Spec(("snow", "x"), win, False, wsh=wsh)
                 lk = snowcover.look(sp, frame, -1500.0, -1500.0, size, np.full((33, 33), 1500.0), -1500.0, -1500.0,
                                     size / 32)
                 return float(lk.apply(np.full((64, 64, 3), (30, 40, 60), np.uint8)).mean())

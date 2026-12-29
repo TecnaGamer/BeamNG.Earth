@@ -16,7 +16,7 @@
 //! per texel. Pure: f64 / f32 arithmetic and the crate's deterministic maths only (no platform libm), the same bits on
 //! every platform. Off (no SnowLook made) the photos are untouched.
 
-use numpy::ndarray::{Array2, Array3, ArrayView2, ArrayView3};
+use numpy::ndarray::{s, Array2, Array3, ArrayView2, ArrayView3};
 use numpy::{IntoPyArray, PyArray1, PyArray2, PyArray3, PyReadonlyArray1, PyReadonlyArray2, PyReadonlyArray3};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -46,10 +46,13 @@ const RD: usize = ROAD_SLOTS + 2;
 /// for every lake; an S1 table's is in its rows, and here is 1 where the satellite maps have a lake in its cell:
 /// wide_ice)
 const COUNTS: usize = 1 + ROAD_SLOTS + 1;
-/// The wide lakes: the water share of the 3 x 3 cells round a texel (PackGrid.wide, about 1.3 km) from which its ice is
-/// the wide lakes' (their shores, below it, are small water: they freeze first) [guess: LAKE-ICE-PLAN 3.3]. In
-/// snowcover.LOOK_VERSION.
-const WIDE_LAKE: (f64, f64) = (0.9, 1.0);
+/// The wide lakes: the water share of 3 x 3 cells (PackGrid.wide, about 1.3 km) from which a lake's ice is the wide lakes'
+/// [guess]. JRC's share is 0.96 to 0.98 on open water (Lake Superior, Gull Lake), never 1. The greatest within
+/// WIDE_NEAR cells of a texel counts (PackGrid.lake): a wide lake's shore is the lake's, never a rim of the small lakes'
+/// ice round water the satellite maps see open. In snowcover.LOOK_VERSION.
+const WIDE_LAKE: (f64, f64) = (0.8, 0.92);
+/// The first cell whose 3 x 3 are all water is the second past the one the shore cuts.
+const WIDE_NEAR: usize = 2;
 /// The same share from which the pack's water is a lake at all (still water: its ice is drawn), and wholly so.
 const PACK_LAKE: (f64, f64) = (0.3, 0.5);
 /// How far into its cell the wide lakes' ice of a cell without a lake on the maps gives way to its neighbour's that has
@@ -459,6 +462,7 @@ fn vnoise(x: f64, y: f64, seed: i64) -> f64 {
 pub struct PackGrid {
     v: Array2<u8>,
     wide: Array2<u8>,       // the 3 x 3 cells' mean round each cell (no data counted full): a wide body of water
+    lake: Array2<u8>,       // the greatest of wide within WIDE_NEAR cells: a wide lake to its shore
     near: Array2<u8>,       // the 3 x 3 cells' max: water within a cell of here (a river narrower than its cells)
     north: f64,
     west: f64,
@@ -482,6 +486,10 @@ impl PackGrid {
             }
             ((sum + n / 2) / n) as u8
         });
+        let lake = Array2::from_shape_fn((nj, ni), |(j, i)| {
+            wide.slice(s![j.saturating_sub(WIDE_NEAR)..(j + WIDE_NEAR + 1).min(nj),
+                          i.saturating_sub(WIDE_NEAR)..(i + WIDE_NEAR + 1).min(ni)]).iter().copied().max().unwrap_or(0)
+        });
         let near = Array2::from_shape_fn((nj, ni), |(j, i)| {
             let mut m = 0u8;
             for jj in j.saturating_sub(1)..=(j + 1).min(nj - 1) {
@@ -492,12 +500,17 @@ impl PackGrid {
             }
             m
         });
-        PackGrid { v, wide, near, north, west, res, scale, nodata }
+        PackGrid { v, wide, lake, near, north, west, res, scale, nodata }
     }
 
     /// The wide-body share (the 3 x 3 cells' mean) at (lat, lon), bilinear; None outside.
     fn wide_at(&self, lat: f64, lon: f64) -> Option<f64> {
         self.grid_at(&self.wide, lat, lon)
+    }
+
+    /// The share of the wide lake at or beside (lat, lon) (PackGrid.lake), bilinear; None outside.
+    fn lake_at(&self, lat: f64, lon: f64) -> Option<f64> {
+        self.grid_at(&self.lake, lat, lon)
     }
 
     /// The nearby share (the 3 x 3 cells' max) at (lat, lon), bilinear; None outside.
@@ -832,6 +845,7 @@ struct Coarse {
     wsea: Vec<f64>,     // the water pack's no-data share (the open sea past the mapped coast)
     wwide: Vec<f64>,    // the water pack's wide-body share (a lake or reservoir, not a river)
     trees: Vec<f64>,    // the leaf pack's tree cover (-1: no pack)
+    wlake: Vec<f64>,    // the water pack's wide lake at or beside it (PackGrid.lake)
     wnear: Vec<f64>,    // the water pack's nearby share (the 3 x 3 cells' max)
     o: Vec<f64>,        // opacity
     g: Vec<f64>,        // age
@@ -854,6 +868,7 @@ struct Pt {
     wsea: f64,
     wwide: f64,
     trees: f64,
+    wlake: f64,
     wnear: f64,
 }
 
@@ -915,8 +930,9 @@ impl SnowLook {
         let wwide = self.wsh.as_ref().and_then(|w| w.wide_at(lat, lon)).unwrap_or(0.0);
         let trees = self.trees.as_ref().and_then(|t| t.at(lat, lon)).map(|(v, _)| v).filter(|v| v.is_finite())
             .unwrap_or(-1.0);
+        let wlake = self.wsh.as_ref().and_then(|w| w.lake_at(lat, lon)).unwrap_or(0.0);
         let wnear = self.wsh.as_ref().and_then(|w| w.near_at(lat, lon)).unwrap_or(0.0);
-        Pt { c, steep, d, g, rd, slope: tan2.sqrt(), tree, h, ever, wsh, wsea, wwide, trees, wnear }
+        Pt { c, steep, d, g, rd, slope: tan2.sqrt(), tree, h, ever, wsh, wsea, wwide, trees, wlake, wnear }
     }
 
     fn opacity(&self, d: f64) -> f64 {
@@ -942,6 +958,7 @@ impl SnowLook {
         let mut tree = vec![0.0; n];
         let mut ever = vec![0.0; n];
         let (mut wsh, mut wsea, mut wwide, mut trees) = (vec![0.0; n], vec![0.0; n], vec![0.0; n], vec![0.0; n]);
+        let mut wlake = vec![0.0; n];
         let mut wnear = vec![0.0; n];
         let mut any = false;
         for r in 0..nk {
@@ -957,6 +974,7 @@ impl SnowLook {
                 wsea[q] = pt.wsea;
                 wwide[q] = pt.wwide;
                 trees[q] = pt.trees;
+                wlake[q] = pt.wlake;
                 wnear[q] = pt.wnear;
                 c[q] = pt.c;
                 st[q] = pt.steep;
@@ -984,7 +1002,7 @@ impl SnowLook {
             }
             m
         }).collect();
-        any.then_some(Coarse { s, nk, c, st, h: hh, fl, ever, wsh, wsea, wwide, trees, wnear, o, g, rd, sl, tree })
+        any.then_some(Coarse { s, nk, c, st, h: hh, fl, ever, wsh, wsea, wwide, trees, wlake, wnear, o, g, rd, sl, tree })
     }
 
     /// The photo with its snow (rgb (px, px, 3), row 0 north, covering the square), or None: no snow on it.
@@ -1066,7 +1084,7 @@ impl SnowLook {
         let inv_sn = 1.0 / sn as f64;
         let mut rn = vec![0.0f64; nn];
         // the coarse fields along this texel row (vertical lerp once a row; horizontal per texel)
-        let mut rows = vec![[0.0f64; 18]; nk];      // c, steep, o, g, slope, tree, vm, water share, height, flat,
+        let mut rows = vec![[0.0f64; 19]; nk];      // c, steep, o, g, slope, tree, vm, water share, height, flat,
                                                     // evergreen share, hue G - R, G - B
         let mut rr = vec![[0.0f64; RD]; nk];
         for i in 0..px {
@@ -1080,7 +1098,7 @@ impl SnowLook {
                 rows[k] = [lv(&cg.c, k), lv(&cg.st, k), lv(&cg.o, k), lv(&cg.g, k), lv(&cg.sl, k), lv(&cg.tree, k),
                            lv(&vm, k), lv(&wf, k), lv(&cg.h, k), lv(&cg.fl, k), lv(&cg.ever, k), lv(&hgr, k),
                            lv(&hgb, k), lv(&cg.wsh, k), lv(&cg.wsea, k), lv(&cg.wwide, k), lv(&cg.trees, k),
-                           lv(&cg.wnear, k)];
+                           lv(&cg.wnear, k), lv(&cg.wlake, k)];
                 for q in 0..RD {
                     rr[k][q] = cg.rd[a0 + k][q] * (1.0 - wy) + cg.rd[a1 + k][q] * wy;
                 }
@@ -1153,10 +1171,10 @@ impl SnowLook {
                     None => (r, g, b, v, 0.0),
                 };
                 let tree = hl(5);
-                // (the share of a lake frozen here: the small lakes', the wide ones' in a wide body's middle)
+                // (the share of a lake frozen here: the small lakes', the wide ones' in a wide body, to its shore)
                 let ice = || {
                     let small = hr(ICE_SLOT);
-                    small + (hr(ICE_WIDE) - small) * smooth(hl(15), WIDE_LAKE.0, WIDE_LAKE.1)
+                    small + (hr(ICE_WIDE) - small) * smooth(hl(18), WIDE_LAKE.0, WIDE_LAKE.1)
                 };
                 // water first (it wins over a crown): the map's where known; else the photo's dark blue water, or a
                 // hydro-flattened DEM surface where the photo is no brighter than water (a lake whatever its colour)
@@ -1655,6 +1673,24 @@ mod tests {
         let (t, n) = read(&a, true, false, None);
         assert!((0..10).all(|r| t[[0, r, 7]] == 0 && t[[0, r, 6]] == a[[0, r, 6]] && t[[0, r, 1]] == 8) && n[[0, 16]] == 0);
         assert!((0..10).all(|r| read(&a, false, false, reach).0[[0, r, 6]] == 0));
+    }
+
+    #[test]
+    fn a_wide_lake_reaches_its_shore() {
+        // JRC's shares off a great lake's shore: land, the cell the shore cuts, open water (0.96); and a pond's
+        let v = Array2::from_shape_fn((20, 30), |(j, i)| match i {
+            14 => 125,
+            15.. => 240,
+            4 | 5 if (4..6).contains(&j) => 240,
+            _ => 0,
+        });
+        let g = PackGrid::new(v, 46.0, 7.0, 1.0 / 250.0, 250.0, Some(255));
+        let at = |j: f64, i: f64| smooth(g.lake_at(46.0 - (j + 0.5) / 250.0, 7.0 + (i + 0.5) / 250.0).unwrap(),
+                                         WIDE_LAKE.0, WIDE_LAKE.1);
+        for k in 0..=60 {
+            assert_eq!(at(10.0, 14.0 + k as f64 / 4.0), 1.0, "the shore's cell and all the water past it: {k}");
+        }
+        assert_eq!((at(4.0, 4.0), at(4.5, 4.5), at(10.0, 10.0)), (0.0, 0.0, 0.0), "a pond; the land");
     }
 
     #[test]
