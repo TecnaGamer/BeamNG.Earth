@@ -37,12 +37,63 @@ class BankTest(unittest.TestCase):
         self.assertEqual(fade.max(), .5)
         self.assertEqual(fade.min(), 0.)
         self.assertTrue((fade[tris] > 0).any(axis=1).all())
-        # Dropping the dominant normal axis bounds the projected area loss.
+        # An inclined chart must also bound the projected area loss.
         p, q, r = mesh['positions'][tris].transpose(1, 0, 2)
         a, b, c = mesh['uvs'][tris].transpose(1, 0, 2) * cutbanks.REPEAT_M
         u, v = b-a, c-a
         area = np.abs(u[:, 0]*v[:, 1] - u[:, 1]*v[:, 0])
         self.assertTrue(np.all(np.linalg.norm(np.cross(q-p, r-p), axis=1) < 1.74*area))
+
+    def test_trail_shoulder_uses_terrain_diagonals_and_fades_into_dirt(self):
+        import surface
+        self.idx.fill(surface.DIRT)
+        # A 1.8 m rise is too shallow for the natural cliff detector.
+        self.q[:, 32:] = 33460
+        self.q[::2, 32] += 30
+        before = self.idx.copy()
+        mesh = self.mesh()
+        np.testing.assert_array_equal(self.idx, before)
+        pos = mesh['positions']
+        x, y = pos[:, :2].astype(int).T
+        lift = pos[:, 2] - self.q[y, x]/256.
+        self.assertTrue((lift >= 0).all() and lift.max() <= .055001)
+        self.assertTrue((x >= 30).all() and (x <= 33).all())
+        self.assertTrue((lift[(x == 30) | (x == 33)] == 0).all())
+        # The two vertices a square's faces share define its diagonal.
+        xy = pos[mesh['tris'], :2].astype(int)
+        for row in (18, 19):
+            pair = xy[(xy.min(axis=1) == [31, row]).all(axis=1)]
+            self.assertEqual(len(pair), 2)
+            diagonal = set(map(tuple, pair[0])) & set(map(tuple, pair[1]))
+            self.assertEqual(diagonal, {(31, row+1), (32, row)} if row == 18 else {(31, row), (32, row+1)})
+        self.q[:] = 33000 + np.arange(64)*20
+        self.assertIsNone(self.mesh())
+
+    def test_trail_bend_has_bounded_uv_area_and_no_paved_overlap(self):
+        import cutbanks
+        import surface
+        self.idx.fill(surface.DIRT)
+        self.idx[:, :26] = surface.ASPHALT
+        y, x = np.indices(self.q.shape)
+        self.q[:] = np.where(x < 24 + abs(y-32)//2, 33000, 32400)
+        mesh = self.mesh()
+        tri = mesh['tris']
+        pos = mesh['positions'][tri]
+        self.assertGreaterEqual(pos[:, :, 0].min(), 26)
+        p, q, r = pos.transpose(1, 0, 2)
+        a, b, c = mesh['uvs'][tri].transpose(1, 0, 2) * cutbanks.REPEAT_M
+        u, v = b-a, c-a
+        area = u[:, 0]*v[:, 1] - u[:, 1]*v[:, 0]
+        self.assertTrue(np.all(np.linalg.norm(np.cross(q-p, r-p), axis=1) <= 1.733*area))
+
+    def test_bank_reaches_last_cell_without_crossing_the_rim(self):
+        self.q.fill(33000)
+        self.q[:, -1] += 768
+        mesh = self.mesh()
+        x = mesh['positions'][:, 0]
+        self.assertEqual(x.max(), 63)
+        self.assertTrue((mesh['uvs2'][x == 63, 0] == 0).all())
+        self.assertGreater(mesh['uvs2'][x == 62, 0].max(), 0.)
 
     def test_exclusions_and_cost_limits(self):
         import cutbanks

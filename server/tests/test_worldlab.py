@@ -407,6 +407,20 @@ class RenderTest(Base):
         eye, target, half = scene.camera_at(self.sc, spec)
         return raster.draw_scene(self.sc, raster.View(eye, target, size=size, ortho=half), **kw)
 
+    def test_full_block_preserves_distant_samples(self):
+        view = self.view('top:800', only=['terrain'], full_block=True)
+        full = view.items[0]
+        self.assertEqual(len(full.tris), 2 * (N-1)**2)
+        coarse = self.view('top:800', only=['terrain'])
+        self.assertLess(len(coarse.items[0].tris), len(full.tris))
+        # Adjacent terrain squares share opposite diagonals, like drive.terrain_height.
+        xy = full.pos[full.tris, :2] + N/2
+        for x in (20, 21):
+            pair = xy[(xy.min(axis=1) == [x, 20]).all(axis=1)]
+            self.assertEqual(len(pair), 2)
+            diagonal = set(map(tuple, pair[0])) & set(map(tuple, pair[1]))
+            self.assertEqual(diagonal, {(20, 20), (21, 21)} if x == 20 else {(21, 21), (22, 20)})
+
     def test_stretched_ground(self):
         # Sky, flat ground, a steep slope and a degenerate triangle.
         pos = np.array([[0., 0., 0.], [0., 1., 0.], [1., 0., 0.], [1., 0., 5.]])

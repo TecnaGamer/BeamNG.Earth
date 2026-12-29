@@ -176,6 +176,8 @@ def main():
     parser.add_argument('--eye', type=float, nargs=3, required=True)
     parser.add_argument('--target', type=float, nargs=3, required=True)
     parser.add_argument('--fov', type=float, default=45)
+    parser.add_argument('--full-block', action='store_true',
+                        help='keep every terrain sample to distinguish bank gaps from viewer simplification')
     parser.add_argument('--rock-mod', type=Path, help='installed mod folder for a High+ projected cliff replay')
     args = parser.parse_args()
     sc = scene.Scene(scene.Capture(args.capture))
@@ -183,7 +185,7 @@ def main():
         parser.error('capture needs a terrain block with a base photo')
     view = raster.View(np.array(args.eye), np.array(args.target), size=(1200, 750), fov=args.fov)
     maps = rock_maps(args.rock_mod) if args.rock_mod else None
-    raster.draw_scene(sc, view, only=['ground', 'terrain'], rock_maps=maps)
+    raster.draw_scene(sc, view, only=['ground', 'terrain'], rock_maps=maps, full_block=args.full_block)
     sides = list(draw_rim(sc, view))
     mask = np.isin(view.owner, [i for i, *_ in sides])
     args.out.mkdir(parents=True, exist_ok=True)

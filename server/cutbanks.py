@@ -4,9 +4,12 @@ Use the completed block's quantised heights and final material indices. No
 second terrain sample, land-cover lookup or full-resolution float height grid.
 """
 import logging
+import math
 import os
 
 import numpy as np
+
+import dnp
 
 log = logging.getLogger('earthd.cutbanks')
 # A single optional shape, bounded even in very rough terrain.
@@ -15,7 +18,8 @@ MAX_CELLS = 5120
 MAX_BYTES = 320 * 1024
 
 
-def _seeds(q, scale):
+def _seeds(q, scale, idx):
+    import surface
     # Look for a steep jump on otherwise moderate ground. Reject sustained
     # walls on an 8-square lattice before gathering individual heights.
     n = len(q)
@@ -31,12 +35,19 @@ def _seeds(q, scale):
     # rising sqrt(3/2) squares. Only gather the survivors at full precision.
     lo = np.minimum(q[1:], q[:-1])
     hi = np.maximum(q[1:], q[:-1])
-    rise = np.maximum(hi[:, 1:], hi[:, :-1]) - np.minimum(lo[:, 1:], lo[:, :-1])
-    if rise.max() < 1.2 / scale:
+    rise = np.maximum(hi[:, 1:], hi[:, :-1])
+    rise -= np.minimum(lo[:, 1:], lo[:, :-1])
+    # A dirt seed needs grade >= 1.5, so at least one edge must
+    # rise by sqrt(1.5 / 2) squares. Skip the masks on flat blocks.
+    if rise.max() < math.sqrt(.75) / scale:
         return None
     steep = np.zeros((size*8, size*8), bool)
-    # Four cells of alignment padding, then one for the hidden block rim.
-    steep[5:n+2, 5:n+2] = rise[1:-1, 1:-1] >= 1.2 / scale
+    # Follow the shallower ends of a graded dirt bank. The last cell
+    # still has four valid heights. Let the fade reach the outer vertex.
+    # Integer thresholds avoid casting the entire grid to doubles.
+    hot = rise >= math.ceil(1.2 / scale)
+    hot |= (idx[:-1, :-1] == surface.DIRT) & (rise >= math.ceil(.7 / scale))
+    steep[5:n+3, 5:n+3] = hot[1:, 1:]
     steep.reshape(size, 8, size, 8)[:] &= patch[:, None, :, None]
     ids = np.flatnonzero(steep)
     if not 4 <= len(ids) <= MAX_CELLS * 16:
@@ -53,27 +64,36 @@ def _seeds(q, scale):
 
 def mesh(qgrid, idx, square, quantum, origin):
     """One cell of feather outside narrow cuts. Never cover paved ground or holes."""
-    import sheerrock
     import surface
     n = len(qgrid)
     if n < 32 or idx is None:
         return None
-    seeds = _seeds(qgrid, quantum / square)
+    seeds = _seeds(qgrid, quantum / square, idx)
     if seeds is None:
         return None
     j, i, grade = seeds
-    # Prefer isolated sharp breaks over the shoulders of a sustained cliff.
-    strong = grade >= 4.
-    if not strong.any():
+    # Grade stores squared rise per square. A grade of 3 gives 2x
+    # area stretch on a plane with a horizontal photo.
+    # Use the same 7x7 vote for a run of high natural steps or a cut
+    # alongside dirt. A painted trail can be several squares wider than
+    # the roadbed. Require an actual steep face even on that material.
+    dirt = idx[j, i] == surface.DIRT
+    shoulder = dirt.copy()
+    for dy in (-1, 0, 1):
+        for dx in (-1, 0, 1):
+            if dx or dy:
+                shoulder |= idx[j+dy, i+dx] == surface.DIRT
+    strong = (grade >= 4.) | (shoulder & (grade >= 2.5)) | (dirt & (grade >= 1.5))
+    # A rim cell lacks neighbours on the outside, so use its own
+    # grade and taper to zero at the last visible grid point.
+    rim = (i == n-2) | (j == n-2) | (i == 1) | (j == 1)
+    if not strong.any() and not rim.any():
         return None
-    # Follow the jump into its shallower ends, without growing a new skin
-    # across isolated roughness. Adjacent samples can cross an 8 m cell.
-    # Count supporting cells inside a 7x7 neighbourhood in two sparse passes.
     near = np.zeros((n+6, n+6), np.uint8)
     off = np.arange(-3, 4)
     np.add.at(near, (j[strong, None]+3, i[strong, None]+3+off), 1)
     votes = near[j[:, None]+3+off, i[:, None]+3].sum(axis=1)
-    keep = (grade >= 2.8) & (votes >= 3)
+    keep = ((grade >= 3.) & ((votes >= 3) | shoulder | rim)) | (dirt & (votes > 0) & (grade >= .8))
     j, i, grade = j[keep], i[keep], grade[keep]
     if not 4 <= len(j) <= MAX_CELLS:
         return None
@@ -82,15 +102,16 @@ def mesh(qgrid, idx, square, quantum, origin):
     vertices = cells[:, None] + corners
     used, ids = np.unique(vertices.ravel(), return_inverse=True)
     weights = np.zeros(len(used))
-    np.maximum.at(weights, ids, np.repeat(np.clip((grade-1.8)/4., .35, 1.), 4))
+    strength = dnp.interp(grade, [.8, 1.6, 3., 5.8], [.08, .38, .55, 1.])
+    np.maximum.at(weights, ids, np.repeat(strength, 4))
     # Only vertices surrounded by eligible cells can carry opacity. Every
     # adjacent quad then reaches zero at the boundary, including tunnel holes.
     allowed = np.zeros(256, bool)
-    allowed[[surface.ROCK, surface.FOREST, surface.GRASS, surface.DRYGRASS, surface.BUSH]] = True
+    allowed[[surface.ROCK, surface.FOREST, surface.GRASS, surface.DRYGRASS, surface.BUSH, surface.DIRT]] = True
     adjacent = used[:, None] - corners
     weights[~allowed[idx.ravel()[adjacent]].all(axis=1)] = 0.
     y, x = np.divmod(used, n)
-    weights[(x <= 1) | (y <= 1) | (x >= n-2) | (y >= n-2)] = 0.
+    weights[(x <= 1) | (y <= 1) | (x >= n-1) | (y >= n-1)] = 0.
     cells = np.unique(adjacent[weights > 0])
     if not len(cells) or len(cells) > MAX_CELLS:
         return None
@@ -98,30 +119,65 @@ def mesh(qgrid, idx, square, quantum, origin):
     fade = np.zeros(len(verts))
     active = weights > 0
     fade[np.searchsorted(verts, used[active])] = weights[active]
+    return _project(qgrid, idx, square, quantum, origin, cells, verts, lut.reshape(-1, 4), fade)
+
+
+def _project(qgrid, idx, square, quantum, origin, cells, verts, quads, fade):
+    """Fit a continuous inclined chart wherever the local slope permits."""
+    from farfield import torque_split45
+    import sheerrock
+    import surface
+
+    n = len(qgrid)
     z = qgrid.ravel()[verts] * quantum
     y, x = np.divmod(verts, n)
     x, y = x*square, y*square
-    # Pick the upper diagonal so a saddle cannot bury the visual surface.
-    quads = lut.reshape(-1, 4)
-    a, b, c, d = z[quads].T
-    tris = np.where((a+c >= b+d)[:, None], quads[:, [0, 1, 2, 0, 2, 3]],
+    # Match the game's alternating diagonals on trail cuts and gentle
+    # saddles. Preserve the upper envelope on tall rock faces where
+    # coarser terrain can otherwise bury the face as the camera recedes.
+    row, col = np.divmod(cells, n)
+    heights = z[quads]
+    a, b, c, d = heights.T
+    cover = idx.ravel()[verts]
+    soil = cover == surface.DIRT
+    cliff = (np.ptp(heights, axis=1) > 2*square) & ~soil[quads].any(axis=1)
+    split = np.where(cliff, a+c >= b+d, torque_split45(col, row))
+    tris = np.where(split[:, None], quads[:, [0, 1, 2, 0, 2, 3]],
                     quads[:, [0, 1, 3, 1, 2, 3]]).reshape(-1, 3)
-    tris = tris[(fade[tris] > 0).any(axis=1)]
-    # Clearance tapers to zero along the outer boundary of the patch.
-    pos = np.column_stack((x, y, z + .13*square*fade))
-    # Use the strongest projection per face. On gentler shelves, where a
-    # vertical chart would itself stretch, keep a horizontal projection.
-    p, r, s = pos[tris].transpose(1, 0, 2)
-    axis = np.argmax(np.abs(np.cross(r-p, s-p)), axis=1)
-    keys, remap = sheerrock._compact((3*tris + axis[:, None]).ravel())
-    v, axis = np.divmod(keys, 3)
-    u = np.where(axis == 0, y[v]+origin[1], x[v]+origin[0])
-    w = np.where(axis == 2, y[v]+origin[1], z[v]+origin[2])
+    # Keep the overlay close to dirt surfaces and fade to zero clearance.
+    z += square * fade * np.where(soil, .055, .13)
+    # Use the 3-square trend to carry a tilted rock chart through a
+    # bend. Reverse a chart only when it would stretch the local face.
+    a, b, c, d = z[quads].T
+    dx = np.column_stack((b-a, c-d))
+    dy = np.column_stack((np.where(split, c-b, d-a), np.where(split, d-a, c-b)))
+    left, right = np.maximum(col-1, 0), np.minimum(col+2, n-1)
+    lo, hi = np.maximum(row-1, 0), np.minimum(row+2, n-1)
+    h = qgrid[lo, left].astype(float) - qgrid[hi, right]
+    k = qgrid[lo, right].astype(float) - qgrid[hi, left]
+    east = (k >= h)[:, None]
+    north = (-k >= h)[:, None]
+    area = square + np.where(east, dx, -dx) + np.where(north, dy, -dy)
+    # Chart area = area / sqrt(2) per unit run. Keep at least 1/sqrt(3)
+    # of physical area. The local signs always satisfy that bound.
+    flip = area < np.sqrt((2./3.) * (square*square + dx*dx + dy*dy))
+    chart = (2*np.where(flip, dx >= 0, east) + np.where(flip, dy >= 0, north)).ravel()
+    visible = (fade[tris] > 0).any(axis=1)
+    chart, tris = chart[visible], tris[visible]
+    pos = np.column_stack((x, y, z))
+    keys, remap = sheerrock._compact((4*tris + chart[:, None]).ravel())
+    v, chart = np.divmod(keys, 4)
+    sx, sy = 2*(chart//2)-1, 2*(chart%2)-1
+    xx, yy = x[v]+origin[0], y[v]+origin[1]
+    u = (sy*xx - sx*yy) / math.sqrt(2.)
+    w = (sx*xx + sy*yy + 2*(z[v]+origin[2])) / 2.
     uv = np.column_stack((u, w)) / REPEAT_M
     uv -= np.floor(uv.min(axis=0))
     # Less green in bare stone, more on grass and forest shoulders.
     tint = np.full((len(v), 4), [149, 168, 152, 255], np.uint8)
-    tint[idx.ravel()[verts[v]] == surface.ROCK, :3] = [167, 171, 161]
+    material = cover[v]
+    tint[material == surface.ROCK, :3] = [167, 171, 161]
+    tint[material == surface.DIRT, :3] = [160, 150, 132]
     return dict(positions=pos[v], tris=remap.reshape(-1, 3), uvs=uv,
                 uvs2=np.column_stack((.5*fade[v], np.full(len(v), .5))),
                 colors=tint, material=sheerrock.MATERIAL, close=False)

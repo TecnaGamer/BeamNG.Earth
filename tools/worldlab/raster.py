@@ -295,7 +295,7 @@ def surface_image(cap, block):
     return out
 
 
-def draw_block(view, scene):
+def draw_block(view, scene, full_block=False):
     """The terrain block, a patch at a time, coarser with the distance; its base photo when the server sent one."""
     b = scene.block
     z = b.z if b is not None else None
@@ -319,7 +319,9 @@ def draw_block(view, scene):
             c = np.array([[x, y, w] for x in (lo[0], hi[0]) for y in (lo[1], hi[1]) for w in (lo[2], hi[2])]) @ r.T + t
             if not view.sees(c.min(0), c.max(0)):
                 continue
-            if view.ortho:
+            if full_block:
+                step = 1
+            elif view.ortho:
                 step = max(1, min(8, int(2 * view.ortho / view.h / b.s)))
             else:
                 d = max(np.linalg.norm(np.maximum(np.maximum(c.min(0) - view.eye, view.eye - c.max(0)), 0)), 1.0)
@@ -336,7 +338,11 @@ def draw_block(view, scene):
             a = (np.arange(len(gy) - 1)[:, None] * w + np.arange(w - 1)[None]).ravel() + count
             if inside.any():
                 a = a[~b.holes[j0:j1, i0:i1].ravel()]
-            tris += [np.c_[a, a + 1, a + w + 1], np.c_[a, a + w + 1, a + w]]
+            # Torque alternates the terrain diagonal (farfield.torque_split45).
+            # A uniform split can hide or expose a bank on a saddle.
+            sw_ne = ((X.ravel()[a-count] // step ^ Y.ravel()[a-count] // step) & 1) == 0
+            tris += [np.c_[a, a + 1, a + w + sw_ne],
+                     np.c_[a + ~sw_ne, a + w + 1, a + w]]
             count += len(pos[-1])
     if not pos:
         return
@@ -347,7 +353,7 @@ def draw_block(view, scene):
     view.draw(item, item.pos, tris)
 
 
-def draw_scene(scene, view, only=None, hide=(), rows_m=1200.0, show=(), rock_maps=None):
+def draw_scene(scene, view, only=None, hide=(), rows_m=1200.0, show=(), rock_maps=None, full_block=False):
     """Everything on screen at the scene's time into view. only / hide: kinds (KINDS), or parts of object ids; show: the
     kinds of NOT_IN_SIGHT to draw all the same."""
     def wanted(oid, kind):
@@ -357,7 +363,7 @@ def draw_scene(scene, view, only=None, hide=(), rows_m=1200.0, show=(), rock_map
             return False
         return (not only or said(only)) and not said(hide)
     if wanted("terrain", "terrain"):
-        draw_block(view, scene)
+        draw_block(view, scene, full_block)
     for o in scene.objs:
         if not wanted(o.id, o.kind):
             continue
