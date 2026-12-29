@@ -517,17 +517,27 @@ def _linestring(wkb):
     return (_ot_api or _ot_native()).ot_linestring(_ot_ctx, wkb)
 
 
-def join(feats, tags, geometry=None):
+def join(feats, tags, geometry=None, own_ways=True):
     """The tags of each road feature (its source record's way id) as attrs columns: floats (NaN where unknown) for
     FLOATS, text ('' where unknown) for TEXTS. feats: an Overture roads Features (attrs src_record). A segment without a
     known way (from a relation) takes the tags of the same-named way around it (_named_way), but its oneway: that way may
     be one carriageway of the road the segment draws. A way without a lane count takes the count of the same-named way
     around it going the same way (one-way or not): OpenStreetMap's lanes ahead of the class's width (Portland's
     arterials carry lanes on some of their ways only, the rest were drawn at the class's guess, the user 2026-10-27).
+    A segment of several ways whose main one is not in the cell takes the count of those that are (osm_own_way_lanes);
+    own_ways False: not asked, as before 2026-12-29 (the measuring rules, roads.MEASURING_LANES_2026_12_28).
     earthfast osmjoin::osm_join; the lit tags of standalone paths (path_lighting) and roadlanes.join after it. Input contract (R2a): feats.attrs an exact dict whose
     src_record / name / class columns are of the contract, tags osm_tags' exact dict of int way ids -> exact dicts,
     int64 offsets and a float64 (k, 2) lonlat; anything else TypeError."""
     import roadlanes
+    import fast
     ids = _ot_native().ot_join(_ot_ctx, feats, tags)
+    src = feats.rules.get("src_ways")
+    if own_ways and src is not None and len(src):
+        fast.require(726, "osm_own_way_lanes")
+        fast.require_abi("OSM_WAY_LANES_ABI", 1, "a merged road's lanes")
+        ids = fast._ef.osm_own_way_lanes(feats.attrs, tags, ids, np.ascontiguousarray(src.feature, np.int32),
+                                         src.value, np.ascontiguousarray(src.start, np.float32),
+                                         np.ascontiguousarray(src.end, np.float32), way_id)
     roadlanes.join(feats, tags, ids, geometry)      # (geometry() may wait for the network: not under a native call)
     return feats

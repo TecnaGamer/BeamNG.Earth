@@ -268,6 +268,18 @@ mod tests {
         assert_eq!(w.poll(34., &[], false), [Action::Steam]);
     }
     #[test]
+    fn the_echo_reports_the_started_game() {
+        let mut w = watch(false);
+        assert!(w.poll(900., &[], true).is_empty());
+        let step =
+            "GameAction [AppID 284160, ActionID 2] : LaunchApp changed task to UpdatingApp".into();
+        let added = "Game process added : AppID 284160 \"x\", ProcID 1".into();
+        assert!(matches!(
+            w.poll(902., &[step, added], true)[..],
+            [Action::Say(_), Action::Started]
+        ));
+    }
+    #[test]
     fn a_cold_start_adds_both_grace_intervals() {
         let mut w = watch(true);
         assert!(w.poll(101.5, &[], false).is_empty());

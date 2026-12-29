@@ -112,7 +112,8 @@ Same pattern as MSFS "anchor space", Cesium origin-shifting, and KSP floating or
 - Output: atomic files in `<user>/temp/beamngEarth/<session>/` (versioned names,
   because the engine caches by path), plus small JSON control messages.
 - The game connection (protocol 4: a u32 LE length + UTF-8 JSON, at most 16 MiB a frame) is served by asyncio, or
-  with `BNGE_HOST=on` by earthfast's host (`native/earthfast/src/host`, the Rust port's phase 1; plan
+  with `BNGE_HOST=on` by earthfast's host (`native/earthfast/src/host`, its sockets, queues and recordings in
+  the crate `native/earthfast/transport`; the Rust port's phase 1; plan
   `.claude/work/rust-port-plan-2026-11-15.md` section 4): Rust owns the listening socket, the reads, the framing, the
   outgoing queue and the writes on threads of its own (`bnge-io` accepts, `bnge-rd-N` / `bnge-wr-N` per connection),
   without the GIL. The hand-over needs no GIL either: the first frame into an empty inbox writes one byte to a local

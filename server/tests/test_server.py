@@ -1605,14 +1605,14 @@ class WarmPlaceTest(unittest.TestCase):
             def warm(self, needs, kind="demand"):
                 got.extend(needs)
                 return len(needs)
-        s = SimpleNamespace(mapdata=MD(), sea=object(), buildings=True, road_widths=None,
-                            WARM_ORDER=earthd.Server.WARM_ORDER, WARM_PLACE_LAYERS=earthd.Server.WARM_PLACE_LAYERS)
+        s = SimpleNamespace(mapdata=MD(), sea=object(), buildings=True, road_widths=None)
         anchor = SimpleNamespace(frame=geodesy.EnuFrame(LAT, LON))
         n = earthd.Server.warm_place(s, anchor, 0.0, 0.0)
         self.assertEqual(n, len(got))
         self.assertEqual(len(got), len(set(got)))
         layers = [ly for _, ly in got]
-        self.assertEqual(layers, sorted(layers, key=lambda ly: earthd.Server.WARM_ORDER[ly]), "roads first")
+        order = {"roads": 0, "infrastructure": 1, "town_areas": 1}
+        self.assertEqual(layers, sorted(layers, key=order.__getitem__), "roads first")
         own = mapcells.cell_of(LAT, LON)
         self.assertEqual(got[0], (own, "roads"), "the anchor's own cell first")
         self.assertNotIn((own, "water"), got, "the tiles' own buildings and water: when each starts")

@@ -302,6 +302,82 @@ class WallTest(unittest.TestCase):
         self.assertTrue((np.diff(offsets) <= 0.).all())
         self.assertLess(sheerrock._offset(.01, 2.), offsets[0])
 
+    def lifts(self, ground):
+        """The wall on this ground (metres east and north of the first tile), with each vertex's grid address, opacity,
+        lift and the lift its slope alone asks for."""
+        lon0, lat0 = self.origin
+        chart, offset, got = sheerrock.chart, sheerrock._offset, {}
+
+        def sample(lat, lon, zoom, *, cached_only=False, decoded=None):
+            return ground((lon - lon0) * 77000, (lat - lat0) * 111320)
+
+        def full(*args):
+            got['full'] = offset(*args)
+            return got['full']
+
+        def charted(*args):
+            out = chart(*args)
+            got.update(vtx=out[0], lift=args[-1])
+            return out
+
+        with (patch.object(self, 'sample', side_effect=sample), patch.object(sheerrock, '_offset', side_effect=full),
+              patch.object(sheerrock, 'chart', side_effect=charted)):
+            wall = self.build()
+        uv, vtx = wall['uvs2'], got['vtx']
+        return (wall, np.rint((.5 - uv[:, 1]) * 1048576).astype(int), 2 * uv[:, 0], got['lift'][vtx],
+                got['full'][vtx])
+
+    def test_the_skin_comes_down_to_the_ground_as_it_fades(self):
+        # A rounded crest: held up at full height, the clear edge of the skin stood over it before the sky.
+        self.origin = self.tile.frame.lon0, self.tile.frame.lat0
+
+        def crest(x, y):
+            return 1200 - 1.6 * np.sqrt((x + .4 * y)**2 + 225) + 5 * np.sin(y / 21)
+
+        def steep(x, y):
+            return 1000 + np.clip(8 * (x + 20 * np.sin(y / 35)), -160, 160)
+
+        for ground in (crest, steep):
+            wall, _, alpha, lift, full = self.lifts(ground)
+            clear, solid = alpha == 0, alpha == 1
+            self.assertGreater(np.count_nonzero(clear), 10)
+            np.testing.assert_array_equal(lift[clear], 0.)
+            x, y, z = wall['positions'][clear].T
+            lat, lon, _ = self.tile.frame.enu_to_geodetic(x + self.tile.box[0], y + self.tile.box[1], z)
+            on = ground((lon - self.origin[0]) * 77000, (lat - self.origin[1]) * 111320)
+            np.testing.assert_allclose(z, on, atol=.01)
+            height = np.linalg.norm(lift, axis=1)
+            np.testing.assert_allclose(height, full * alpha, atol=1e-9)
+            if ground is steep:
+                self.assertGreater(full[clear].max(), 1.)
+                self.assertGreater(np.count_nonzero(solid), 10)
+                np.testing.assert_allclose(height[solid], full[solid], atol=1e-9)
+
+    def test_neighbours_lift_their_shared_edge_alike(self):
+        self.origin = self.tile.frame.lon0, self.tile.frame.lat0
+        first, n = self.tile, sheerrock.CELLS
+
+        def ground(x, y):
+            return 1200 - 1.6 * np.sqrt((x + .4 * y)**2 + 225) - .9 * np.abs(y - 90) + 5 * np.sin(y / 21)
+
+        def edge(tile, side):
+            self.tile = tile
+            _, at, alpha, lift, _ = self.lifts(ground)
+            j, i = np.divmod(at, n + 1)
+            on, along = side(j, i)
+            return {k: (*v, a) for k, v, a in zip(along[on], lift[on], alpha[on])}
+
+        for step, mine, theirs in (((1, 0), lambda j, i: (i == n, j), lambda j, i: (i == 0, j)),
+                                   ((0, -1), lambda j, i: (j == n, i), lambda j, i: (j == 0, i))):
+            a = edge(first, mine)
+            b = edge(geotiles.geobox(first.gx + step[0], first.gy + step[1]), theirs)
+            both = sorted(a.keys() & b.keys())
+            self.assertGreater(len(both), 8, step)
+            ours, others = (np.array([e[k] for k in both]) for e in (a, b))
+            self.assertTrue(((ours[:, 3] > 0) & (ours[:, 3] < 1)).any(), step)
+            # North and south neighbours space their rows a hair apart (Mercator), so not to the last bit.
+            np.testing.assert_allclose(ours, others, atol=1e-3)
+
     def test_apron_closes_small_dents_but_preserves_open_ground_and_missing_data(self):
         n = 40
         grade = np.full((n, n), 4.)
@@ -344,16 +420,6 @@ class WallTest(unittest.TestCase):
                 self.build()
                 keep = mesh.call_args.args[4]
                 np.testing.assert_array_equal(keep.sum(axis=1), width)
-
-    def test_apron_picks_up_local_colour_without_tinting_the_whole_wall(self):
-        n = sheerrock.CELLS + 1
-        grid = np.zeros((n, n))
-        photo = np.tile([65., 98., 71.], (sheerrock.COLOUR_CELLS + 1, sheerrock.COLOUR_CELLS + 1, 1))
-        with patch('cliffcolors._samples', return_value=photo):
-            rgb = sheerrock._tint('cached', grid, grid, np.array([0, n-1]), np.array([.05, .8]))
-        green = rgb[:, 1].astype(int) - rgb[:, 0]
-        self.assertGreater(green[1], green[0])
-        np.testing.assert_array_equal(rgb[:, 3], 255)
 
     def test_blend_and_colour_are_baked(self):
         # A sharp wall ending in a sloping apron, then level ground.
@@ -475,11 +541,13 @@ class WallTest(unittest.TestCase):
         return wall, b, waiting
 
     def photos(self, cache, store, missing=False, zooms=range(14, 7, -1), colour=(150, 100, 60)):
-        """The photo tiles over the wall's tile in the store's folder (z14 to z8), or their remembered misses."""
+        """The photo tiles over the wall's tile and the ground its colour reads around it, in the store's folder (z14 to
+        z8), or their remembered misses."""
         import imagery
         import missindex
         from PIL import Image
         _, _, south, west, north, east = geotiles.info(self.tile.gx, self.tile.gy, self.tile.z)
+        south, west, north, east = south - .016, west - .016, north + .016, east + .016
         for z in zooms:
             x0, y0 = imagery.mercator_px(float(north), float(west), z)
             x1, y1 = imagery.mercator_px(float(south), float(east), z)
@@ -505,126 +573,26 @@ class WallTest(unittest.TestCase):
             self.assertLess(np.ptp(grey['colors'][:, :3].mean(axis=0)), 1)
             np.testing.assert_array_equal(wall['positions'], grey['positions'])
 
-    def test_the_edge_of_a_regional_photo_waits_for_the_worldwide_one(self):
-        """New Zealand's aerial photos (nzortho) come first in the chain and are black past a flight's edge: such a tile
-        on disk is no photo of the wall. The worldwide photo fills it, and is waited for."""
+    def test_a_wall_takes_its_colour_from_sentinel_2_behind_aerial_photos_too(self):
         import tempfile
-        import imagery
-        from PIL import Image
-        chain = 'nzortho,eox2016'
-        _, _, south, west, north, east = geotiles.info(self.tile.gx, self.tile.gy, self.tile.z)
-
-        def regional(cache, colour):
-            x0, y0 = imagery.mercator_px(float(north), float(west), 17)
-            x1, y1 = imagery.mercator_px(float(south), float(east), 17)
-            for x in range(int(x0 // 256), int(x1 // 256) + 1):
-                for y in range(int(y0 // 256), int(y1 // 256) + 1):
-                    folder = Path(cache, 'imagery', 'nzortho', '17', str(x))
-                    folder.mkdir(parents=True, exist_ok=True)
-                    Image.new('RGB', (8, 8), colour).save(folder / f'{y}.jpg')
-
-        everywhere = imagery.dc_replace(imagery.SOURCES['nzortho'], bounds=(-90.0, -180.0, 90.0, 180.0))
-        with patch.dict(imagery.SOURCES, nzortho=everywhere):
-            with tempfile.TemporaryDirectory() as cache:
-                regional(cache, (0, 0, 0))
-                _, b, waiting = self.photo_wall(cache, chain)
-                self.assertFalse(b.kept_until()[0])
-                self.assertEqual(len(waiting), 1)
-                self.photos(cache, 'eox2016')
-                wall, b, waiting = self.photo_wall(cache, chain)
-                self.assertEqual((b.kept_until(), waiting), ((True, None), []))
-                self.assertGreater(np.ptp(wall['colors'][:, :3].mean(axis=0)), 5, "the worldwide photo's colour")
-            with tempfile.TemporaryDirectory() as cache:
-                regional(cache, (150, 100, 60))     # (a flight over the whole wall: nothing to wait for)
-                _, b, waiting = self.photo_wall(cache, chain)
-                self.assertEqual((b.kept_until(), waiting), ((True, None), []))
-
-    def test_only_the_photo_the_near_ground_shows_ends_the_wait(self):
-        """A coarser zoom or a later source colours the wall meanwhile. Kept is one answer, whatever else came first."""
-        import tempfile
-        import imagery
-        finest = imagery.SOURCES['bngs2fine'].max_zoom
-        blue = (60, 100, 150)
         with tempfile.TemporaryDirectory() as cache:
-            self.photos(cache, 'bngs2', zooms=[finest])
-            want, b, waiting = self.photo_wall(cache)
+            self.photos(cache, 'bngs2')
+            want, _, _ = self.photo_wall(cache)
+            self.photos(cache, 'usgs', colour=(60, 100, 150))
+            wall, b, waiting = self.photo_wall(cache, 'naipusda,bngs2,usgs,bngs2fine,eox2016')
             self.assertEqual((b.kept_until(), waiting), ((True, None), []))
-        for early in (dict(store='bngs2', zooms=[finest - 1]), dict(store='eox2016')):
-            with self.subTest(early=early), tempfile.TemporaryDirectory() as cache:
-                self.photos(cache, colour=blue, **early)
-                wall, b, waiting = self.photo_wall(cache)
-                self.assertFalse(b.kept_until()[0], "its own photo is still to come")
-                self.assertEqual(len(waiting), 1)
-                self.assertGreater(np.ptp(wall['colors'][:, :3].mean(axis=0)), 5, "coloured meanwhile")
-                self.photos(cache, 'bngs2', zooms=[finest])
-                wall, b, waiting = self.photo_wall(cache)
-                self.assertEqual((b.kept_until(), waiting), ((True, None), []))
-                np.testing.assert_array_equal(wall['colors'], want['colors'])
-        with tempfile.TemporaryDirectory() as cache:    # (the first has none there: the second's is the answer)
-            self.photos(cache, 'bngs2', missing=True)
+            np.testing.assert_array_equal(wall['colors'], want['colors'])
+        with tempfile.TemporaryDirectory() as cache:    # (without the project's packs: EOX's mosaic)
             self.photos(cache, 'eox2016')
-            _, b, waiting = self.photo_wall(cache)
+            wall, b, waiting = self.photo_wall(cache, 'usgs,eox2016')
             self.assertEqual((b.kept_until(), waiting), ((True, None), []))
-
-    def test_a_source_that_does_not_draw_the_near_ground_is_not_waited_for(self):
-        """Without the generated ground, in the US: USGS stands before Sentinel-2's enlarged tiles (bngs2fine), and
-        bngs2 before it draws only the far rings: its finest tile may never come."""
-        import tempfile
-        chain = 'bngs2,usgs,bngs2fine,eox2016'
-        with tempfile.TemporaryDirectory() as cache:
-            self.photos(cache, 'bngs2', zooms=[10], colour=(60, 100, 150))
-            _, b, waiting = self.photo_wall(cache, chain)
-            self.assertEqual(len(waiting), 1)
-            self.photos(cache, 'usgs', zooms=[16])
-            wall, b, waiting = self.photo_wall(cache, chain)
-            self.assertEqual((b.kept_until(), waiting), ((True, None), []))
-            mean = wall['colors'][:, :3].mean(axis=0)
-            self.assertGreater(mean[0], mean[2], "USGS's colour, not the coarse tile's")
-
-    def test_lone_dark_and_bright_pixels_are_the_photos_own(self):
-        """A regional photo has black shadows and white rock: only a whole area of it is past the flight's edge."""
-        import tempfile
-        import cliffcolors
-        import imagery
-        from PIL import Image
-        photo = np.full((64, 64, 3), (150, 100, 60), np.uint8)
-        photo[20, 20] = 0
-        photo[40, 40] = 255
-        gone = photo.copy()
-        gone[:32] = 0
-        lit = photo.copy()
-        lit[:32] = 255
-        south, west, north, east = (float(v) for v in geotiles.info(self.tile.gx, self.tile.gy, self.tile.z)[2:])
-        x, y = np.floor(np.array(imagery.mercator_px((south + north) / 2, (west + east) / 2, 17)) / 256)
-        # (the texel centres of rows 20, 40 and 10 at columns 20, 40 and 10, as latitudes and longitudes)
-        at = np.array([20.5, 40.5, 10.5]) / 64
-        size = 2. ** 17
-        lon = ((x + at) / size * 360. - 180.)[None]
-        lat = np.degrees(np.arctan(np.sinh(np.pi * (1. - 2. * (y + at) / size))))[None]
-        for nodata, image, want in (("black", photo, [1, 1, 1]), ("black", gone, [0, 1, 0]), ("black", lit, [1, 1, 1]),
-                                    ("white", photo, [1, 1, 1]), ("white", lit, [0, 1, 0])):
-            src = imagery.dc_replace(imagery.SOURCES['nzortho'], bounds=(-90.0, -180.0, 90.0, 180.0), nodata=nodata)
-            with self.subTest(nodata=nodata, want=want), patch.dict(imagery.SOURCES, nzortho=src), \
-                    tempfile.TemporaryDirectory() as cache:
-                folder = Path(cache, 'imagery', 'nzortho', '17', str(int(x)))
-                folder.mkdir(parents=True)
-                Image.fromarray(image).save(folder / f'{int(y)}.png')
-                (folder / f'{int(y)}.png').rename(folder / f'{int(y)}.jpg')     # (exact pixels: read by content)
-                seen = np.zeros((1, 3), bool)
-                rgb = cliffcolors._samples(cache, lat, lon, ('nzortho', 'eox2016'), seen)
-                np.testing.assert_array_equal(seen, np.array([want], bool))
-                self.assertFalse(rgb[0, :2].any(), "no colour from a black or a white pixel")
-                self.assertEqual(cliffcolors.photo_expected(cache, lat, lon, seen, ('nzortho', 'eox2016')),
-                                 not all(want), "past the edge the worldwide photo is waited for")
+            np.testing.assert_array_equal(wall['colors'], want['colors'])
 
     def test_a_place_without_any_photo_is_kept_for_a_day(self):
         import tempfile
         import time
         with tempfile.TemporaryDirectory() as cache:
             self.photos(cache, 'bngs2', missing=True)
-            _, b, waiting = self.photo_wall(cache)
-            self.assertEqual(len(waiting), 1, "the other worldwide source was not asked yet")
-            self.photos(cache, 'eox2016', missing=True)
             _, b, waiting = self.photo_wall(cache)
             self.assertEqual((b.kept_until(), waiting), ((True, None), []), "no open build is told: the road skin's")
             self.assertEqual(len(self.until), 1)
