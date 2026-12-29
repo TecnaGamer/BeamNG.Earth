@@ -34,5 +34,9 @@
   "beamngEarth.controls.airTrafficSounds.title": "Live-Flugverkehr: Flugzeuggeräusche ein-/ausschalten",
   "beamngEarth.controls.airTrafficSounds.desc": "Schaltet die Geräusche naher Flugzeuge ein oder aus (Ctrl+Alt+S).",
   "beamngEarth.controls.airTrafficFollow.title": "Live-Flugverkehr: Flugzeug folgen / einsteigen",
-  "beamngEarth.controls.airTrafficFollow.desc": "Einmal drücken: Kamera folgt dem Flugzeug nahe der Bildschirmmitte. Noch einmal: einsteigen und mit der Maus umsehen. Beim dritten Mal kehrt die Kamera zurück (Ctrl+Alt+F)."
+  "beamngEarth.controls.airTrafficFollow.desc": "Einmal drücken: Kamera folgt dem Flugzeug nahe der Bildschirmmitte. Noch einmal: einsteigen und mit der Maus umsehen. Beim dritten Mal kehrt die Kamera zurück (Ctrl+Alt+F).",
+  "beamngEarth.controls.railPlace.title": "BeamNG.Earth: Zug auf die Schienen setzen",
+  "beamngEarth.controls.railPlace.desc": "Mit „Feste Eisenbahnschienen“: Setzt deinen Zug mit den angekuppelten Wagen auf das nächste freie Gleis, beim nächsten Druck auf das folgende. Auch im Radialmenü. Standardmäßig ohne Taste.",
+  "beamngEarth.controls.railSwitch.title": "BeamNG.Earth: nächste Weiche stellen",
+  "beamngEarth.controls.railSwitch.desc": "Auf Schienen (mit „Feste Eisenbahnschienen“): Die nächste Weiche vor deinem Zug führt in die andere Richtung. Standardmäßig ohne Taste."
 }

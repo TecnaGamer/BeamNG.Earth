@@ -2872,6 +2872,7 @@ def _write_geo_content(out_dir, vfs_dir, tile, P):
     the JSON, chunk count, its info for the tracker: {"h", "parts": {what: {pivot, relief, col}}})."""
     import json
     import pickle
+    import railways
     import roads as roadsmod
     names = geo_names(tile.key)
     # (written aside in the staging folder, outside the game's user folder: in the session folder each of its files was
@@ -2905,7 +2906,9 @@ def _write_geo_content(out_dir, vfs_dir, tile, P):
                 shape = fh.read()
             # Pieces follow the drawn deck's rigid placement. Their own z range
             # determines whether that placement needs an exact variant.
-            pivot = parts["deck"]["pivot"] if what.startswith("deckCol") else None
+            # (a rail's pieces the mod turns on and off stand in line with the track's own collider)
+            pivot = parts["deck"]["pivot"] if what.startswith("deckCol") else (
+                parts["railcol"]["pivot"] if what in railways.GATES and "railcol" in parts else None)
             info = _shape_info(src, e["pos"], what, shape, pivot)
             _write_bytes(os.path.join(out_dir, dst), shape)
             e["shape"] = f"{vfs_dir}/{dst}"
@@ -2925,7 +2928,7 @@ def _write_geo_content(out_dir, vfs_dir, tile, P):
         lean = "bldcol" in parts
         import cliffscene
         for what, info in parts.items():
-            info["col"] = (what in GEO_COLLIDING or what.startswith("deckCol") or cliffscene.is_collision(what)
+            info["col"] = (what in GEO_COLLIDING or what in railways.GATES or what.startswith("deckCol") or cliffscene.is_collision(what)
                            or (what.startswith("bld") and not lean))
         import roadsys
         if roadsys.STRUCTURES and "deck" in parts:
