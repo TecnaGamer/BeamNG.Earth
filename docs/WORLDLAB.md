@@ -255,8 +255,8 @@ their own terms. Only zooms 0 to 12 are cleared (`CREDITS.md`).
 
 It checks out both sides into folders of their own under `--out` (your checkout is not touched, and they are removed at the
 end), builds the place of each [pack](#map-data-packs-captures-without-a-network) from both, and compares the two captures with
-`drive`, `check` and `compare`. `--head .` is the checkout as it is, with what is not committed. The base is the commit where the change
-left `--base` (the local branch or a remote's, whichever the change has more of; a note names another remote's), so later work
+`drive`, `check` and `compare`. `--head .` is the checkout as it is, with what is not committed (a note names the files git does
+not know yet). The base is the commit where the change left `--base` (the local branch or a remote's, whichever the change has more of; a note names another remote's), so later work
 of others on `dev` is not counted. Nothing is fetched: `git fetch` first.
 
 | Exit status | |
@@ -289,6 +289,8 @@ What it cannot judge:
 - **The server's Rust kernel**, unless you pass `--build`: the module in the repository is not rebuilt in a pull request, so
   without it both sides would run the old one. `--build` compiles both sides (minutes the first time, kept in
   `~/.cache/beamng-earth-worldlab-kernels`) and needs Rust.
+- **Other versions of the Python packages.** Both sides run with those installed here, so a change of `server/requirements.txt` is
+  never a pass. Install them first and look at the two worlds yourself.
 - **A change that reads other map data** than the pack holds. Make a pack with that code.
 - **A road that lost one of its lanes**, or one of two roads within 8 m of each other. The kilometres driven, which it prints for
   both sides, show that; the verdict does not.
@@ -304,7 +306,12 @@ What it cannot judge:
   buildings passes. A note names the kinds of message the head's server does not send any more. Look at the pictures.
 - Whether a surface that moved is meant: the report lists it, the verdict does not count it.
 
-It runs the code of both sides on your computer, with your rights. Read a stranger's change before you run it.
+An error of the log that the base has too is no new one, however often it comes; a note tells when it comes ten times as often.
+
+It runs the code of both sides on your computer, with your rights. Read a stranger's change before you run it. Environment
+variables that may hold a key or a login are not handed to that code, but it can read your files.
+
+No automatic test runs a server on two commits: the tests of `worldlab pr` put recorded worlds in the captures' place.
 
 ## What it shows, and what it cannot
 

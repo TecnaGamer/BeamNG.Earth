@@ -10,6 +10,7 @@ part of the change from reaching it, is told and is never a pass."""
 import collections
 import contextlib
 import copy
+import errno
 import glob
 import hashlib
 import itertools
@@ -22,6 +23,8 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
+import traceback
 from pathlib import Path
 
 import numpy as np
@@ -45,9 +48,13 @@ SIDES = ("base", "head")
 # the crates the server's checked-in module is made of (native/earthfast/Cargo.toml): the module is not rebuilt in a pull request
 KERNEL = ("native/earthfast/", "native/roadsys/", "native/radio/", "native/wxsky_frames/")
 KERNEL_CACHE = "~/.cache/beamng-earth-worldlab-kernels"
+BUILDER = "tools/build_native.py"
+CLIENT = "server/tests/netclient.py"        # (a capture talks to its side's server with that side's own)
+PACKAGES = "server/requirements.txt"
 MOD = "mod/beamng_earth/"
 LUA = MOD + "lua/ge/extensions/beamngEarth/"
 AREA_M2 = 50.0              # a road material that has so much more or less of itself, and a tenth, is told
+OFTEN = 10                  # an error of the log that comes so many times as often as before, and so many times more, is told
 LESS_M = 20                 # so many metres of lane that could be driven before and cannot now are told,
 UNBUILT_M = 5               # and so many in a tunnel that is not built any more are a fault
 SAME_HOLE_M = 150.0         # a hole in the ground this near one of the base's is that one
@@ -78,40 +85,70 @@ def environ(more=None):
     return {**{k: v for k, v in os.environ.items() if k not in GIT_ENV}, **(more or {})}
 
 
-def child(cmd, everyone=False):
+def theirs():
+    """The environment for the code of a commit: without the values that may be a key or a login. (It runs with the user's rights
+    and could find them elsewhere: they are not handed to it.) A proxy's address stays, cargo needs it, unless a login is in it."""
+    return {k: v for k, v in environ().items() if not capturemod._secret("" if re.search(r"PROXY$", k, re.I) else k, v)}
+
+
+def _end(p):
+    """End a command and all it started, now."""
+    with contextlib.suppress(OSError):
+        if os.name == "posix":
+            os.killpg(p.pid, signal.SIGKILL)            # (its own session: child())
+        else:
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], capture_output=True)
+    p.kill()
+    p.wait()
+
+
+def child(cmd, everyone=False, env=None):
     """Run a command to its end: (exit status, what it said on stderr). When this program is stopped the command is told to
-    stop too (everyone: with what it started) and has STOP_S to clean up after itself."""
+    stop too (everyone: with what it started) and has STOP_S to clean up after itself; after that, or when this program is stopped
+    once more, it is ended with all it started."""
     posix = os.name == "posix"
     own = {"start_new_session": True, "preexec_fn": lambda: signal.signal(signal.SIGINT, signal.default_int_handler)} if posix else {}
-    p = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, errors="replace", env=environ(), **own)
+    p = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, errors="replace",
+                         env=environ() if env is None else env, **own)
     try:
         err = p.communicate()[1]
     except BaseException:
-        with contextlib.suppress(OSError):
-            if posix:                                   # (elsewhere Ctrl+C has reached it)
-                (os.killpg if everyone else os.kill)(p.pid, signal.SIGINT)
         try:
+            with contextlib.suppress(OSError):
+                if posix:                               # (elsewhere Ctrl+C has reached it)
+                    (os.killpg if everyone else os.kill)(p.pid, signal.SIGINT)
             p.communicate(timeout=STOP_S)
-        except subprocess.TimeoutExpired:
-            p.kill()
+        except BaseException:
+            _end(p)
         raise
     return p.returncode, err
 
 
 @contextlib.contextmanager
-def alone(folder):
-    """Nobody else works in this folder meanwhile (the system lets go of it when this program ends, however it does)."""
+def alone(folder, wait=None):
+    """Nobody else works in this folder meanwhile (the system lets go of it when this program ends, however it does). While
+    somebody does: wait() is called once and it is this one's turn after them, or without a wait it is refused."""
     with open(os.path.join(folder, LOCK), "a+") as f:
-        try:
-            if os.name == "nt":
-                import msvcrt
-                f.seek(0)
-                msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
-            else:
-                import fcntl
-                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            raise SystemExit(f"--out {folder}: another `worldlab pr` is working in it") from None
+        waiting = False
+        while True:
+            try:
+                if os.name == "nt":
+                    import msvcrt
+                    f.seek(0)
+                    msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError as e:
+                if wait is None:
+                    raise SystemExit(f"--out {folder}: another `worldlab pr` is working in it") from None
+                if e.errno not in (errno.EAGAIN, errno.EACCES):         # (a drive without locks: it would wait for ever)
+                    raise
+            if not waiting:
+                waiting = True
+                wait()
+            time.sleep(0.2)
         yield
 
 
@@ -129,8 +166,8 @@ def commit_of(ref, root=ROOT):
 
 
 def working_tree(root=ROOT):
-    """(a commit of the checkout as it is, with what is not committed; the new files that are not in it). Neither its index nor
-    its branch is touched, and the same files give the same commit."""
+    """(a commit of the checkout as it is, with what is not committed; the files in it that git does not know; those that are not in
+    it). Neither its index nor its branch is touched, and the same files give the same commit."""
     head = commit_of("HEAD", root)
     top = git("rev-parse", "--show-toplevel", root=root)
     with tempfile.TemporaryDirectory(prefix="worldlab-index-") as tmp:
@@ -144,17 +181,22 @@ def working_tree(root=ROOT):
         else:
             git("read-tree", head, root=top, env=env)
         git("add", "-u", root=top, env=env)
-        if (new := [d for d in ("server", "native", "mod") if os.path.isdir(os.path.join(top, d))]):
-            git("add", "-A", "--", *new, root=top, env=env)
-        left = [p for p in git("ls-files", "-z", "--others", "--exclude-standard", root=top, env=env).split("\0") if p and reach(p) in ("world", "kernel")]
+
+        def unknown():
+            return [p for p in git("ls-files", "-z", "--others", "--exclude-standard", root=top, env=env).split("\0") if p]
+        new = unknown()
+        if (own := [d for d in ("server", "native", "mod") if os.path.isdir(os.path.join(top, d))]):
+            git("add", "-A", "--", *own, root=top, env=env)
+        out = set(unknown())
+        taken, left = [p for p in new if p not in out], [p for p in new if p in out and reach(p) in ("world", "kernel")]
         tree = git("write-tree", root=top, env=env)
         if tree == git("rev-parse", head + "^{tree}", root=top):
-            return head, left
-        return git("commit-tree", tree, "-p", head, "-m", "worldlab: the working tree", root=top, env=env), left
+            return head, taken, left
+        return git("commit-tree", tree, "-p", head, "-m", "worldlab: the working tree", root=top, env=env), taken, left
 
 
-def _some(names):
-    return ", ".join(names[:3]) + " ..." * (len(names) > 3)
+def _some(names, most=3):
+    return ", ".join(names[:most]) + " ..." * (len(names) > most)
 
 
 def _n(n, what):
@@ -165,9 +207,11 @@ def sides(base, head, root=ROOT):
     """{"base": {"asked", "commit", ...}, "head": {...}, "notes"}. The base is where head's branch left it: of the local branch
     and the remotes' ones of that name, the one that head has the most of."""
     notes = []
-    h, new = working_tree(root) if head == "." else (commit_of(head, root), [])
+    h, taken, new = working_tree(root) if head == "." else (commit_of(head, root), [], [])
     if h is None:
         raise Unsure(f"--head {head}: no such commit here (git fetch it first)")
+    if taken:
+        notes.append(f"{_n(len(taken), 'new file')} not in git and in this: {_some(taken, 20)}")
     if new:
         notes.append(f"{_n(len(new), 'new file')} not in git and not in this either: {_some(new)} (git add them)")
     remote = [r for r in (git("for-each-ref", "--format=%(refname:short)", f"refs/remotes/*/{base}", root=root) or "").splitlines()]
@@ -196,10 +240,12 @@ def _read_of_mod():
 
 
 def reach(path):
-    """How a changed file gets into a capture: "world", "kernel" (the server's compiled module), "game" (only the game runs
-    it) or None. What is not known here counts as the world's."""
+    """How a changed file gets into a capture: "world", "kernel" (the server's compiled module), "packages" (the Python
+    ones: both sides run with those installed here), "game" (only the game runs it) or None. What is not known here counts as the world's."""
     if path.startswith(KERNEL):
         return None if path.startswith("native/earthfast/tests/") or path.endswith(".md") else "kernel"
+    if path in (PACKAGES, CLIENT):
+        return "packages" if path == PACKAGES else "world"
     if path.startswith("mod/"):
         if path in _read_of_mod():
             return "world"
@@ -249,33 +295,41 @@ def checkouts(commits, folder, root=ROOT):
         clear()
 
 
+def _build(tree, commit, kept, say):
+    """The kernel of a checkout, compiled and put at `kept`."""
+    say(f"building the kernel of {commit[:9]} (minutes the first time)")
+    crate = os.path.join(tree, "native", "earthfast")
+    shared = os.path.join(os.path.dirname(os.path.dirname(kept)), "target")          # (what the two sides have in common is compiled once)
+    os.makedirs(shared, exist_ok=True)
+    with contextlib.suppress(OSError, NotImplementedError):         # (Windows without the right to make links: built apart)
+        os.symlink(shared, os.path.join(crate, "target"), target_is_directory=True)
+    # cargo goes by the files' times, and takes a crate kept in the repository for the same one in both checkouts: this side's are
+    # older than what the other side's build of them left in the shared folder
+    for p in Path(crate, "vendor").rglob("*"):
+        if p.is_file() and not p.is_symlink():
+            os.utime(p)
+    status, err = child([sys.executable, os.path.join(tree, "tools", "build_native.py"), "--fast"], everyone=True, env=theirs())
+    if status:
+        raise Unsure(f"the kernel of {commit[:9]} does not build: " + " / ".join(err.strip().splitlines()[-4:]))
+    os.makedirs(os.path.dirname(kept), exist_ok=True)
+    shutil.copyfile(os.path.join(tree, "server", os.path.basename(kept)), kept + ".new")
+    os.replace(kept + ".new", kept)
+
+
 def build_kernel(tree, commit, say):
     """The server's module of a checkout from its own Rust source (tools/build_native.py --fast), or as an earlier run built it."""
     cache = os.path.expanduser(KERNEL_CACHE)
-    ids = [git("rev-parse", "--quiet", "--verify", f"{commit}:{k.rstrip('/')}", root=tree, ok=False) or "" for k in KERNEL]
+    ids = [git("rev-parse", "--quiet", "--verify", f"{commit}:{k.rstrip('/')}", root=tree, ok=False) or "" for k in (*KERNEL, BUILDER)]
     ids.append(subprocess.run(["rustc", "--version"], capture_output=True, text=True).stdout if shutil.which("rustc") else "")
     name = "earthfast.pyd" if sys.platform == "win32" else "earthfast.abi3.so"
     kept = os.path.join(cache, hashlib.sha256("\n".join(ids).encode()).hexdigest()[:24], name)
     if not os.path.isfile(kept):
         if not shutil.which("cargo"):
             raise Unsure("--build needs Rust (cargo): https://rustup.rs")
-        say(f"building the kernel of {commit[:9]} (minutes the first time)")
-        crate = os.path.join(tree, "native", "earthfast")
-        shared = os.path.join(cache, "target")          # (what the two sides have in common is compiled once)
-        os.makedirs(shared, exist_ok=True)
-        with contextlib.suppress(OSError, NotImplementedError):         # (Windows without the right to make links: built apart)
-            os.symlink(shared, os.path.join(crate, "target"), target_is_directory=True)
-        # cargo goes by the files' times, and takes a crate kept in the repository for the same one in both checkouts: this side's are
-        # older than what the other side's build of them left in the shared folder
-        for p in Path(crate, "vendor").rglob("*"):
-            if p.is_file() and not p.is_symlink():
-                os.utime(p)
-        status, err = child([sys.executable, os.path.join(tree, "tools", "build_native.py"), "--fast"], everyone=True)
-        if status:
-            raise Unsure(f"the kernel of {commit[:9]} does not build: " + " / ".join(err.strip().splitlines()[-4:]))
-        os.makedirs(os.path.dirname(kept), exist_ok=True)
-        shutil.copyfile(os.path.join(tree, "server", name), kept + ".new")
-        os.replace(kept + ".new", kept)
+        os.makedirs(cache, exist_ok=True)
+        with alone(cache, lambda: say("waiting for another `worldlab pr` that is building a kernel")):          # (they share its folder)
+            if not os.path.isfile(kept):
+                _build(tree, commit, kept, say)
     shutil.copyfile(kept, os.path.join(tree, "server", name + ".new"))
     os.replace(os.path.join(tree, "server", name + ".new"), os.path.join(tree, "server", name))
 
@@ -292,7 +346,7 @@ def _tool():
 
 def _switches():
     """A hash of the environment's own settings for the server (a value can be a key: none is written down)."""
-    return hashlib.sha256(json.dumps(sorted((k, v) for k, v in os.environ.items() if k.startswith(("BNE_", "BNGE", "ROADSYS_", "ROADSHAPE_")))).encode()).hexdigest()
+    return hashlib.sha256(json.dumps(sorted((k, v) for k, v in theirs().items() if k.startswith(("BNE_", "BNGE", "ROADSYS_", "ROADSHAPE_")))).encode()).hexdigest()
 
 
 def capture(pack, sha, tree, side, out, timeout, say):
@@ -311,7 +365,7 @@ def capture(pack, sha, tree, side, out, timeout, say):
         raise Unsure(f"{out} cannot be removed")
     say(f"building the world of {side['commit'][:9]} into {out}")
     status, err = child([sys.executable, HERE, "capture", "--pack", pack, "--out", out, "--server-dir", os.path.join(tree, "server"),
-                         "--timeout", str(timeout), "--json"])
+                         "--timeout", str(timeout), "--json"], env=theirs())
     try:
         meta = scenemod.Capture(out).meta
     except (SystemExit, Exception):
@@ -432,6 +486,13 @@ def less(sa, sb):
     if told:
         out.append("m2 of the drawn roads by material: " + ", ".join(told))
     return out
+
+
+def oftener(before, after):
+    """[the errors of the log both have, that the head has far more often], in words (new_errors() takes them for the same)."""
+    was, now = ({e["about"]: e for f in fs if (f["check"], f["severity"]) == ("log", "error") for e in f["examples"]} for fs in (before, after))
+    return [f"an error of the server's log came {was[k]['times']} -> {e['times']} times: {e['text']}" for k, e in now.items()
+            if k in was and e["times"] >= max(OFTEN * was[k]["times"], was[k]["times"] + OFTEN)]
 
 
 def worst(verdicts):
@@ -640,7 +701,8 @@ def place(pack, folder, trees, two, a, say):
         if out["why"]:
             return UNSURE, out
         say("comparing")
-        errors = new_errors(*(checks.run(c, whole=True) for c in caps))
+        found = [checks.run(c, whole=True) for c in caps]
+        errors = new_errors(*found)
         driven = faults.compare(*caps)
         sa, sb = scenemod.Scene(caps[0]), scenemod.Scene(caps[1])
         surf = surfaces.compare(sa, sb)
@@ -649,17 +711,20 @@ def place(pack, folder, trees, two, a, say):
         if raw:                                         # (its steps are the raw ground's, not the change's)
             code, out["why"] = UNSURE, [f"{n}: the terrain block is the first one, not yet shaped for the roads" for n in raw] + out["why"]
         out.update(verdict=SAYS[code], same_world=(same := not reportmod.differences(*caps)), checks=errors, drive=driven, surfaces=surf,
-                   notes=[] if same else less(sa, sb))
+                   notes=([] if same else less(sa, sb)) + oftener(*found))
         if not a.no_pictures:
             say("drawing")
             pics = os.path.join(folder, "pictures")
             shutil.rmtree(pics, ignore_errors=True)
-            out["pictures"], out["pictures_left_out"] = pictures(sa, sb, driven, surf, pics, same)
+            try:
+                out["pictures"], out["pictures_left_out"] = pictures(sa, sb, driven, surf, pics, same)
+            except (Exception, SystemExit) as e:        # (they are no part of the verdict)
+                say(traceback.format_exc())
+                out["notes"].append(f"the pictures could not be drawn: {type(e).__name__}: {e}")
         return code, out
     except (Unsure, SystemExit) as e:
         out["why"].append(str(e))
     except Exception as e:                              # (a fault of the tool's says nothing of the change)
-        import traceback
         say(traceback.format_exc())
         out["why"].append(f"the tool failed: {type(e).__name__}: {e}")
     out["verdict"] = SAYS[UNSURE]
@@ -697,7 +762,11 @@ def _run(a, say, root, mine, r):
         r["changed"] = {k: len(v) for k, v in files.items()}
         if (lua := files.get("game")):
             r["notes"].append(f"{_n(len(lua), 'changed file')} only the game runs: not judged here ({_some(lua)})")
-        kernel = files.get("kernel")
+        kernel, packages = files.get("kernel"), files.get("packages")
+        if packages:
+            r["why"].append(f"{PACKAGES} changed: both sides run with the packages installed here, so what others do to the world is not seen")
+        if packages and not files.get("world") and not kernel:
+            raise Unsure("nothing else in this change gets into the world the server builds")
         if not files.get("world") and not kernel:
             raise Unsure("nothing in this change gets into the world the server builds: there is nothing to judge here")
         if kernel and not a.build:
@@ -715,7 +784,7 @@ def _run(a, say, root, mine, r):
                 verdicts.append(v)
                 r["places"].append(one)
                 _write(mine, r)
-        code = worst(verdicts)
+        code = worst(verdicts + [UNSURE] * bool(packages))
     except Unsure as e:
         r["why"].append(str(e))
     r.update(verdict=SAYS[code], exit=code)

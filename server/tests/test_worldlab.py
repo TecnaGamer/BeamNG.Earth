@@ -2,6 +2,7 @@
 checks find (and do not find on a sound world), the report, the browser replay, and what a capture refuses to touch."""
 import base64
 import contextlib
+import errno
 import gzip
 import hashlib
 import io
@@ -21,6 +22,7 @@ import time
 import warnings
 import unittest
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -2253,14 +2255,15 @@ class PrTest(Base):
         before = self.git("status", "--porcelain"), self.git("rev-parse", "HEAD")
         self.assertRegex(pr.sides("dev", "HEAD", self.repo)["notes"][0], "not committed")
         two = pr.sides("dev", ".", self.repo)
-        self.assertEqual(len(two["notes"]), 1)
-        self.assertRegex(two["notes"][0], "1 new file not in git.*stray.txt")
+        self.assertEqual(two["notes"][0], "1 new file not in git and in this: server/new.py")
+        self.assertRegex(two["notes"][1], "1 new file not in git and not in this either: stray.txt")
+        self.assertEqual(len(two["notes"]), 2)
         self.assertEqual(pr.sides("dev", ".", self.repo)["head"], two["head"])                # (the same files: the same commit)
         self.assertEqual(self.git("show", two["head"]["commit"] + ":server/a.py"), "3")
         self.assertEqual(pr.changed(self.first, two["head"]["commit"], self.repo), {"world": ["server/a.py", "server/new.py"]})
         self.assertEqual((self.git("status", "--porcelain"), self.git("rev-parse", "HEAD")), before)
         self.git("add", "stray.txt")                    # (staged: it is in)
-        self.assertEqual(pr.sides("dev", ".", self.repo)["notes"], [])
+        self.assertEqual(pr.sides("dev", ".", self.repo)["notes"], two["notes"][:1])
         self.assertEqual(self.git("show", pr.sides("dev", ".", self.repo)["head"]["commit"] + ":stray.txt"), "5")
         self.git("reset", "-q")
         self.git("checkout", "-q", "--", ".")
@@ -2282,12 +2285,13 @@ class PrTest(Base):
     def test_what_a_file_reaches(self):
         lua = "mod/beamng_earth/lua/ge/extensions/beamngEarth/"
         for path, to in (("server/roads.py", "world"), ("server/earthfast.abi3.so", "world"), ("server/tests/test_a.py", None), ("docs/A.md", None),
+                         (pr.CLIENT, "world"), (pr.PACKAGES, "packages"),
                          ("README.md", None), ("tools/worldlab/pr.py", None), ("native/roadsys/src/lib.rs", "kernel"), ("native/earthfast/README.md", None),
                          ("native/viewer/src/main.rs", None), (lua + "settings.lua", "world"), (lua + "roads.lua", "world"), (lua + "follow.lua", "game"), (lua + "rebase.lua", "world"),
                          ("mod/texture_sources/textures.json", "world"),
                          ("mod/beamng_earth/art/x.dds", "world"), ("mod/tests/test_a.lua", None), ("somewhere/new.txt", "world")):
             self.assertEqual(pr.reach(path), to, path)
-        for path in pr._read_of_mod():
+        for path in (*pr._read_of_mod(), pr.CLIENT, pr.PACKAGES, pr.BUILDER):
             self.assertTrue((ROOT / path).is_file(), path)
         cargo = (ROOT / "native" / "earthfast" / "Cargo.toml").read_text()
         own = {f"native/{n}/" for n in re.findall(r'path\s*=\s*"\.\./(\w+)"', cargo)}
@@ -2385,6 +2389,92 @@ class PrTest(Base):
         with self.assertRaisesRegex(SystemExit, "not empty"):
             self.pr(out="full")
         self.assertEqual(os.listdir(other), ["mine.txt"])
+
+    def test_other_packages_are_not_judged(self):
+        """Both sides run with the packages installed here: a change of their versions is no pass, and a fault is still one."""
+        self.made()
+        good, kerb = self.captured(), self.captured(**self.KERB)
+        self.commit(server__requirements_dot_txt="numpy>=9")
+        code, r = self.pr(good, good)
+        self.assertEqual((code, r["places"][0]["verdict"]), (pr.UNSURE, "pass"))
+        self.assertRegex(r["why"][0], "^server/requirements.txt changed")
+        self.assertEqual(self.pr(good, kerb)[0], pr.FAULT)
+        self.git("checkout", "-q", "-B", "other", self.first)
+        self.commit(server__requirements_dot_txt="numpy>=9")
+        code, r = self.pr()
+        self.assertEqual((code, r["places"], len(r["why"])), (pr.UNSURE, [], 2))
+
+    def test_pictures_that_cannot_be_drawn(self):
+        self.made()
+        good, kerb = self.captured(), self.captured(**self.KERB)
+        with mock.patch.object(pr, "pictures", side_effect=ValueError("odd")):
+            for head, verdict in ((kerb, pr.FAULT), (good, pr.PASS)):
+                code, r = self.pr(good, head, no_pictures=False)
+                self.assertEqual((code, r["places"][0]["notes"][-1]), (verdict, "the pictures could not be drawn: ValueError: odd"))
+
+    def test_an_error_that_comes_far_more_often(self):
+        self.made()
+
+        def world(n):
+            path = self.captured()
+            Path(path, "server.log").write_text("2026-01-02 03:04:05,678 ERROR x: tile failed\n" * n)
+            return path
+        for was, now, told in ((1, 50, True), (1, 9, False), (20, 199, False), (20, 200, True), (50, 1, False)):
+            code, r = self.pr(world(was), world(now))
+            self.assertEqual((code, [f"came {was} -> {now} times" in n for n in r["places"][0]["notes"]]), (pr.PASS, [True] * told), (was, now))
+
+    def test_the_other_code_gets_no_keys(self):
+        env = {"GH_TOKEN": "t", "AWS_SECRET_ACCESS_KEY": "k", "SSH_AUTH_SOCK": "/s", "DB_URL": "db://me:pw@host/x", "http_proxy": "http://me:pw@host:1",
+               "HTTPS_PROXY": "http://host:1", "NO_PROXY": "a.org", "BNE_UNDERPASS": "0", "GIT_DIR": "/g", "CARGO_HOME": "/c"}
+        with mock.patch.dict(os.environ, env):
+            got = {k: v for k, v in pr.theirs().items() if k.upper() in {n.upper() for n in env}}
+            low = {k.upper(): v for k, v in got.items()}
+            self.assertEqual(low, {"NO_PROXY": "a.org", "BNE_UNDERPASS": "0", "CARGO_HOME": "/c", "HTTPS_PROXY": "http://host:1"})
+            # a capture and a build, the two that run it, are given that one
+            given = []
+
+            def child(cmd, everyone=False, env=None):
+                given.append(env)
+                return 9, "no"
+            tree = os.path.join(self.tmp, "tree")
+            os.makedirs(os.path.join(tree, "native", "earthfast"))
+            with mock.patch.object(pr, "child", child):
+                with self.assertRaisesRegex(pr.Unsure, "no capture"):
+                    pr.capture("p.zip", "s", tree, {"commit": "a" * 40, "code": "1", "kernel": "x"}, os.path.join(self.tmp, "cap"), 5.0, lambda s: None)
+                with self.assertRaisesRegex(pr.Unsure, "does not build"):
+                    pr._build(tree, "a" * 40, os.path.join(self.tmp, "kernels", "key", "x.so"), lambda s: None)
+            self.assertEqual(given, [pr.theirs()] * 2)
+        said = os.path.join(self.tmp, "env")
+        pr.child([sys.executable, "-c", "import os, sys; open(sys.argv[1], 'w').write(str('GH_TOKEN' in os.environ))", said],
+                 env={k: v for k, v in os.environ.items() if k != "GH_TOKEN"})
+        self.assertEqual(Path(said).read_text(), "False")
+
+    def test_two_builds_at_once(self):
+        """They share cargo's folder: the second waits for the first, and takes the kernel it made if it is the same one."""
+        lock, order, name = threading.Lock(), [], "earthfast.pyd" if sys.platform == "win32" else "earthfast.abi3.so"
+
+        def build(tree, commit, kept, say):
+            self.assertTrue(lock.acquire(blocking=False), "two builds at once")
+            order.append(commit[0])
+            time.sleep(0.5)
+            os.makedirs(os.path.dirname(kept))
+            Path(kept).write_text(commit[0])
+            lock.release()
+        said, trees = [], {n: os.path.join(self.tmp, n) for n in ("a1", "a2", "b1")}
+        for t in trees.values():
+            os.makedirs(os.path.join(t, "server"))
+        with mock.patch.object(pr, "KERNEL_CACHE", os.path.join(self.tmp, "kernels")), mock.patch.object(pr, "_build", build), \
+                mock.patch.object(pr, "git", side_effect=lambda *a, **k: a[-1]), mock.patch.object(pr.shutil, "which", side_effect=lambda n: n if n == "cargo" else None):
+            with ThreadPoolExecutor(3) as pool:
+                for f in [pool.submit(pr.build_kernel, t, n[0] * 40, said.append) for n, t in trees.items()]:
+                    f.result(30)
+        self.assertEqual(sorted(order), ["a", "b"])
+        self.assertEqual({n: Path(t, "server", name).read_text() for n, t in trees.items()}, {"a1": "a", "a2": "a", "b1": "b"})
+        self.assertIn(len(said), (1, 2))                # (each that waited says so once)
+        with mock.patch.dict(sys.modules, {"fcntl": SimpleNamespace(LOCK_EX=2, LOCK_NB=4, flock=mock.Mock(side_effect=OSError(errno.ENOLCK, "no locks")))}):
+            if os.name == "posix":
+                with self.assertRaisesRegex(OSError, "no locks"), pr.alone(self.tmp, said.append):
+                    pass
 
     def test_verdict(self):
         zero = {"car": {**drive.ZERO, "driven_km": 1.0}}
@@ -2749,6 +2839,40 @@ class PrTest(Base):
             self.assertEqual((sign, p.wait(20)), (sign, 130))
             self.assertEqual(Path(said).read_text(), "clean")
             os.remove(said)
+
+    @unittest.skipUnless(os.name == "posix", "signals")
+    def test_one_that_does_not_stop_is_ended_with_its_server(self):
+        """After STOP_S, or at the second Ctrl+C: nothing it started stays."""
+        ids = os.path.join(self.tmp, "ids")
+        deaf = "import signal, time\nsignal.signal(signal.SIGINT, signal.SIG_IGN)\n"
+        code = deaf + (f"import os, subprocess, sys\np = subprocess.Popen([sys.executable, '-c', {deaf + 'time.sleep(60)'!r}])\n"
+                       "open(sys.argv[1] + '.new', 'w').write(f'{os.getpid()} {p.pid}')\nos.replace(sys.argv[1] + '.new', sys.argv[1])\ntime.sleep(60)\n")
+        for stop_s, times in ((1, 1), (60, 2)):
+            script = (f"import sys\nsys.path[:0] = {[str(ROOT / 'tools' / 'worldlab')]!r}\nimport pr\npr.STOP_S = {stop_s}\n"
+                      f"try:\n    pr.child([sys.executable, '-c', {code!r}, {ids!r}])\nexcept KeyboardInterrupt:\n    sys.exit(130)\n")
+            p = subprocess.Popen([sys.executable, "-c", script], stderr=subprocess.DEVNULL)
+            self.addCleanup(p.kill)
+            end = time.monotonic() + 30
+            while not os.path.exists(ids) and time.monotonic() < end:
+                time.sleep(0.05)
+            started = [int(n) for n in Path(ids).read_text().split()]
+            for n in range(times):
+                time.sleep(0.5 * bool(n))
+                p.send_signal(signal.SIGINT)
+            self.assertEqual(p.wait(20), 130)
+
+            def there(pid):
+                try:
+                    os.kill(pid, 0)
+                    state = Path(f"/proc/{pid}/stat")
+                    return not (state.exists() and state.read_text().rpartition(")")[2].split()[0] == "Z")
+                except (OSError, IndexError):
+                    return False
+            end = time.monotonic() + 10
+            while any(map(there, started)) and time.monotonic() < end:
+                time.sleep(0.05)
+            self.assertEqual([n for n in started if there(n)], [])
+            os.remove(ids)
 
     def test_a_vendored_crate_is_built_anew(self):
         """cargo would take the other side's build of it: it has the same identity in both checkouts, and goes by the files' times."""
