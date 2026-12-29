@@ -120,6 +120,7 @@ fn launchmp_start<'py>(
     status: &Obj<'py>,
     running: &Obj<'py>,
     absent: &Obj<'py>,
+    confirm: &Obj<'py>,
     install: &Obj<'py>,
     disclosure: &Obj<'py>,
     missing: &Obj<'py>,
@@ -176,8 +177,21 @@ fn launchmp_start<'py>(
             )
         };
         say.call1((message,))?;
+    } else {
+        confirm.call1((&dd, user))?;
     }
-    let mut exe = beam.call_method1("find", (&dd,))?;
+    let saved = beam.call_method1("remembered", (&dd,))?;
+    if saved.is_truthy()?
+        && paths
+            .call_method1("in_user_folder", (&saved, user))?
+            .is_truthy()?
+    {
+        beam.call_method1("forget_launcher", (&dd,))?;
+        say.call1((format!("  BeamMP launcher {saved}: not used, it is in the game's user folder; move it elsewhere"),))?;
+    }
+    let kwargs = PyDict::new(py);
+    kwargs.set_item("user_dir", user)?;
+    let mut exe = beam.call_method("find", (&dd,), Some(&kwargs))?;
     if exe.is_truthy()?
         && !windows
         && beam.call_method1("rebuild_due", (&dd,))?.is_truthy()?
@@ -296,7 +310,7 @@ fn launchmp_watch(
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add("LAUNCH_MP_ABI", 1)?;
+    m.add("LAUNCH_MP_ABI", 2)?;
     m.add_function(wrap_pyfunction!(launchmp_wait, m)?)?;
     m.add_function(wrap_pyfunction!(launchmp_disclosure, m)?)?;
     m.add_function(wrap_pyfunction!(launchmp_install, m)?)?;

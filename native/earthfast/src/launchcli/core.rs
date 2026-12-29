@@ -13,6 +13,10 @@ pub enum Kind {
     Language,
 }
 
+pub const ALLOW_ADDON_HELP: &str = concat!(
+    "allow the add-on program from this GitHub repository to run, where no window can ask ",
+    "(docs/ADDONS.md; kept for the next starts)"
+);
 pub const DESCRIPTION: &str = "Start the BeamNG.Earth world server and BeamNG.drive.";
 pub const LAUNCH: &[&str] = &["auto", "steam", "direct"];
 pub const GRAPHICS: &[&str] = &["dx11", "dx12", "vk", ""];
@@ -155,7 +159,7 @@ pub const ARGUMENTS: &[(&str, Kind, &str)] = &[
     (
         "--language",
         Kind::Language,
-        "launcher language (default: system language)",
+        "launcher language (default: the language chosen in the game's options, else the system language)",
     ),
 ];
 

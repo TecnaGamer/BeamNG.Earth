@@ -72,6 +72,12 @@ fn launch_cli_parse<'py>(
         }
         kw.set_item("help", help)?;
         add.call((flag,), Some(&kw))?;
+        if *flag == "--beammp-launcher" {
+            kw.clear();
+            kw.set_item("metavar", "OWNER/NAME")?;
+            kw.set_item("help", core::ALLOW_ADDON_HELP)?;
+            add.call(("--allow-addon",), Some(&kw))?;
+        }
     }
     parser.call_method1("parse_args", (argv,))
 }
@@ -80,13 +86,17 @@ fn launch_cli_parse<'py>(
 fn launch_cli_configure(
     args: &Obj<'_>,
     configure: &Obj<'_>,
+    language_folder: &Obj<'_>,
     windows: bool,
     sys: &Obj<'_>,
     console: &Obj<'_>,
     terminal: &Obj<'_>,
     log: &Obj<'_>,
 ) -> PyResult<bool> {
-    configure.call1((args.getattr("language")?,))?;
+    let language = args.getattr("language")?;
+    let kwargs = PyDict::new(args.py());
+    kwargs.set_item("game", language_folder.call1((args,))?)?;
+    configure.call((language,), Some(&kwargs))?;
     let output = core::output(
         windows,
         || {
@@ -127,7 +137,7 @@ fn launch_cli_failure(
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add("LAUNCH_CLI_ABI", 1)?;
+    m.add("LAUNCH_CLI_ABI", 2)?;
     m.add_function(wrap_pyfunction!(launch_cli_parse, m)?)?;
     m.add_function(wrap_pyfunction!(launch_cli_configure, m)?)?;
     m.add_function(wrap_pyfunction!(launch_cli_failure, m)?)?;

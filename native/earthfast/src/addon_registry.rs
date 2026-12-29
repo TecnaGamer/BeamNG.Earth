@@ -102,6 +102,8 @@ fn value<'py>(o: &Dict<'py>, v: Obj<'py>) -> PyResult<Option<Obj<'py>>> {
                 && !v.contains("\0")?
                 && !v.contains("\n")?
                 && !v.contains("\r")?
+                && !(get(o, intern!(py, "arg"))?.is_truthy()?
+                    && v.call_method1("startswith", ("-",))?.is_truthy()?)
         }
         _ => v.is_instance_of::<PyString>() && get(o, intern!(py, "choices"))?.contains(&v)?,
     };
@@ -707,6 +709,6 @@ impl AddonRegistry {
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add("ADDON_REGISTRY_ABI", 1)?;
+    m.add("ADDON_REGISTRY_ABI", 2)?;
     m.add_class::<AddonRegistry>()
 }

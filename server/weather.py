@@ -129,22 +129,26 @@ SNOW_HOURLY = ("temperature_2m", "dew_point_2m", "wet_bulb_temperature_2m", "pre
                "snowfall_water_equivalent", "wind_speed_10m", "shortwave_radiation", "soil_temperature_0cm",
                "freezing_level_height", "snow_depth", "relative_humidity_2m", "cloud_cover")
 
+# The hours after the current one that the road crews look ahead (snow.rs SNOW_LOOKAHEAD, the pack's too)
+SNOW_AHEAD_H = 6
 
-def hourly_url(lat, lon, past_hours=240, forecast_hours=6):
-    """The road-surface / snow kernel's request: past_hours before now and forecast_hours after (snow.py: 240 + 6
-    with winter, the pack's memory; 24 + 6 for wet roads alone)."""
+
+def hourly_url(lat, lon, past_hours=240, ahead=SNOW_AHEAD_H):
+    """The road-surface / snow kernel's request: past_hours before the current hour and ahead after it (snow.py:
+    240 + 6 with winter, the pack's memory; 24 + 6 for wet roads alone). Open-Meteo's forecast_hours start with the
+    current hour: one more."""
     q = {"latitude": f"{lat:.4f}", "longitude": f"{lon:.4f}", "hourly": ",".join(SNOW_HOURLY),
-         "past_hours": int(past_hours), "forecast_hours": int(forecast_hours), "wind_speed_unit": "ms",
+         "past_hours": int(past_hours), "forecast_hours": int(ahead) + 1, "wind_speed_unit": "ms",
          "timeformat": "unixtime", "timezone": "auto", "cell_selection": "land"}
     return API + "?" + urllib.parse.urlencode(q, safe=",")
 
 
-def fetch_hourly(lat, lon, past_hours=240, forecast_hours=6, net=None):
+def fetch_hourly(lat, lon, past_hours=240, ahead=SNOW_AHEAD_H, net=None):
     """The kernel's hourly forcing at (lat, lon): one Open-Meteo GET (blocking) through net, the parsed JSON, under the
     same "background" limits as fetch (10 s apart, the 500-a-day cap)."""
     net = net if net is not None else netfetch.default_fetcher()
     with netfetch.stale_ok():
-        return json.loads(net.get(hourly_url(lat, lon, past_hours, forecast_hours), kind="background").body
+        return json.loads(net.get(hourly_url(lat, lon, past_hours, ahead), kind="background").body
                           .decode("utf-8"))
 
 

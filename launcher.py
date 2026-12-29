@@ -2585,7 +2585,8 @@ def linux_build(force=None):
     return "native", native
 
 
-def user_folder():
+def known_user_folder():
+    """The game's user folder when one exists already (nothing is created), or None."""
     import install
     # (first the folder the game itself said it uses, when it ever differed from ours: the world server saves it,
     # apppaths.set_user_dir; GitHub #770: the game's user folder elsewhere, our files written where it never looked)
@@ -2597,8 +2598,24 @@ def user_folder():
         if uf and os.path.isdir(uf):
             return os.path.join(uf, "current") if os.path.isdir(os.path.join(uf, "current")) else uf
     found = install.candidate_user_dirs()
+    return found[0] if found else None
+
+
+def language_folder(args):
+    """The user folder whose game settings name the player's language (localization.game_language), or None. Only read:
+    the start itself picks the folder later (run), and a language is no reason to stop it."""
+    if args.language or os.environ.get("BNE_LANGUAGE"):
+        return None                     # (chosen for the launcher itself: the game's is not asked)
+    try:
+        return args.user_dir or known_user_folder()
+    except Exception:
+        return None
+
+
+def user_folder():
+    found = known_user_folder()
     if found:
-        return found[0]
+        return found
     # the game never ran: its default folder (the game uses it on its first start)
     if IS_WIN:
         base = os.environ.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Local")
@@ -2808,7 +2825,7 @@ def start_replaced(path):
 
 
 def _beammp_kernel():
-    return apppaths.launcher_kernel("LAUNCH_MP_ABI", "BeamMP supervisor")
+    return apppaths.launcher_kernel("LAUNCH_MP_ABI", "BeamMP supervisor", 2)
 
 
 def beammp_wait_seconds(value):
@@ -2819,7 +2836,7 @@ def beammp_wait_seconds(value):
 
 
 def _cli_kernel():
-    return apppaths.launcher_kernel("LAUNCH_CLI_ABI", "launcher command line")
+    return apppaths.launcher_kernel("LAUNCH_CLI_ABI", "launcher command line", 2)
 
 
 def _game_options(parser, choose_help, launch_help):
@@ -2872,7 +2889,7 @@ def main():
     args = _launch_args()
     kernel = _cli_kernel()
     if not kernel.launch_cli_configure(
-            args, configure_locale, IS_WIN, sys, windows_console, open_terminal, _launch_file_output):
+            args, configure_locale, language_folder, IS_WIN, sys, windows_console, open_terminal, _launch_file_output):
         return
     if not IS_WIN:
         # the terminal window closed (SIGHUP) or a stop request: as Ctrl+C, so the server is stopped first
@@ -3048,6 +3065,49 @@ def beammp_install(user_dir, dd, ask=None):
         download=lambda: _beammp_setup(dd, bmplaunch.download), build=lambda: _beammp_setup(dd, bmplaunch.build_linux))
 
 
+def confirm_beammp(dd, user_dir, ask=None, approvals=None):
+    """A BeamMP launcher saved by an older version (bmplaunch.unconfirmed), asked about once before it is used: in a
+    window, else in this console. Yes keeps it, No leaves it out from then on (bmplaunch.refuse_launcher); not answered,
+    it stays unused until the next start. Not asked while it is the one bmplaunch.find takes without the saved path."""
+    import bmplaunch
+    exe = bmplaunch.unconfirmed(dd)
+    if not exe or not os.path.isfile(exe) or apppaths.same_dir(bmplaunch.find(dd, user_dir=user_dir), exe):
+        return
+    if not exe.isprintable() or len(exe) > apppaths.SHOWN_MAX or apppaths.in_user_folder(exe, user_dir):
+        bmplaunch.refuse_launcher(dd, exe)
+        say(f"  BeamMP launcher {exe!r}: not used (it is in the game's user folder, or its name cannot be shown)")
+        return
+    text = apppaths.ASK_BEAMMP.format(path=exe)
+    got = (approvals or apppaths.Approvals(dd, run=os.getpid())).ask(f"beammp:{exe}", text, keep=False)
+    if got == "none" and sys.stdin and sys.stdin.isatty():
+        try:
+            got = "yes" if (ask or input)(f"{text}\n\n  Allow this? [y/N] ").strip().casefold() in ("y", "yes") else "no"
+        except (EOFError, OSError):
+            pass
+    if got == "yes":
+        bmplaunch.keep_launcher(dd, exe)
+    elif got == "no":
+        bmplaunch.refuse_launcher(dd, exe)
+        say(f"  BeamMP launcher {exe}: not used from now on (--beammp-launcher PATH uses it again)")
+    else:
+        say(f"  BeamMP launcher {exe}: not used until it is confirmed (--beammp-launcher PATH confirms it)")
+
+
+def allow_addon(name, dd=None):
+    """--allow-addon OWNER/NAME: the player's permission to run that GitHub repository's add-on program, kept as a Yes in
+    the window outside the game is (apppaths.Approvals)."""
+    key = apppaths.addon_key(name.strip())
+    if key is None:
+        say(f"  --allow-addon: {name!r} is not a GitHub repository (OWNER/NAME)")
+        return
+    try:
+        apppaths.Approvals(dd or data_dir(), run=os.getpid()).allow(key)
+    except OSError as e:
+        say(f"  --allow-addon: could not be saved ({e})")
+        return
+    say(f"  Add-on program from github.com/{name.strip()}: allowed to run (kept for the next starts)")
+
+
 def beammp_up(user_dir, build, args, launch=None):
     """Start BeamMP with --no-launch. Only a ready child we own is handed back to the game session."""
     import bmplaunch
@@ -3062,7 +3122,7 @@ def beammp_up(user_dir, build, args, launch=None):
         IS_WIN, build == "proton", user_dir, args, launch, bmplaunch, apppaths, os.path,
         data_dir=data_dir, wine=under_wine, say=say, status=lambda text: row(t("launcher.label.multiplayer"), text),
         running=lambda: t("launcher.multiplayer.running"), absent=lambda: t("launcher.multiplayer.notInstalled"),
-        install=beammp_install, disclosure=beammp_disclosure, missing=_beammp_missing,
+        confirm=confirm_beammp, install=beammp_install, disclosure=beammp_disclosure, missing=_beammp_missing,
         rebuild=lambda dd: _beammp_setup(dd, bmplaunch.build_linux),
         support=lambda: support_notice(multiplayer=True), watch=watch)
 
@@ -3078,6 +3138,8 @@ def _sequence_kernel():
 def run(args):
     import install
     title(f"BeamNG.Earth {install.version()}")
+    if getattr(args, "allow_addon", None):
+        allow_addon(args.allow_addon)
     support_notice()
     pick = overture_pick(args)          # (decided while the start goes on; every server of this session gets it)
     if update_at_start(args):           # the new copy runs now (in its own window)

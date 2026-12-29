@@ -400,7 +400,8 @@ class Builder:
         try:
             # (the OSM road tags' build the "q" records are counted with: the roads' sections hold none, roads 10)
             got = md.osm_tags_build(network=self.online)
-            out["osmtags"] = got if got not in ("layercake", "none") else None
+            # The fallback file's ETag can appear on the first read. It is not a weekly shard pin.
+            out["osmtags"] = None if got in (None, "none", "layercake") or got.startswith("layercake:") else got
         except Exception:
             out["osmtags"] = None
         return out
@@ -780,6 +781,8 @@ def build_unit(args):
 
 
 def write_index(outdir, meta, inputs, rects, plist, cells, contents, cache, airports_dir, layers=None, online=False):
+    import build_bnwt
+    texts = build_bnwt.write_texts(outdir, DEFAULT_LAYERS if layers is None else layers)     # (before the index)
     index = dict(meta, archive=cip.ARCHIVE, inputs=inputs, coverage=[list(r) for r in rects], parts=plist,
                  cells=cells, contents=contents)
     if layers is not None:          # (the map layers the build holds; readers take the others from their sources)
@@ -813,7 +816,7 @@ def write_index(outdir, meta, inputs, rects, plist, cells, contents, cache, airp
     with open(os.path.join(os.path.dirname(outdir), "latest.json"), "w", encoding="utf-8") as fh:
         json.dump({"build": meta["build"]}, fh, sort_keys=True)
     with open(os.path.join(outdir, "ATTRIBUTION.txt"), "w", encoding="utf-8") as fh:
-        fh.write(attribution())
+        fh.write(attribution(texts))
     return index
 
 
@@ -1111,7 +1114,8 @@ def world(a, b, inputs, build, outdir, meta, layers, build_bnwt):
     return 0
 
 
-def attribution():
+def attribution(texts=()):
+    """ATTRIBUTION.txt. texts: the licence texts and notices beside it (build_bnwt.write_texts)."""
     import overture
     return "\n".join([
         f"BeamNG.Earth compact per-cell inputs (CIP format {cip.FORMAT}): a collective database of separate sections.",
@@ -1121,6 +1125,7 @@ def attribution():
         f"Attribution: {overture.ATTRIBUTION}",
         "[m:bathymetry] Overture Maps bathymetry (ETOPO / GLOBathy), CC0-1.0.",
         "[m:places] Overture Maps places: CDLA-Permissive-2.0 / Apache-2.0 / CC0 per source (Overture's NOTICE).",
+        *(["The licences' texts and Foursquare's notice, beside this file: " + ", ".join(texts)] if texts else []),
         "[t:rail t:lanes f:osmfuel f:picnic] OpenStreetMap contributors, ODbL-1.0.",
         "[z:*] heights derived from USGS 3DEP (public domain), IGN BD TOPO (Etalab 2.0), NVDB (NLOD), HK CSDI.",
         "[m:landcover] ESA WorldCover 2021 v200, CC BY 4.0. [m:canopy] Meta and WRI canopy height, CC BY 4.0.",

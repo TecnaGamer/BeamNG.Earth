@@ -7,6 +7,7 @@ python tools/build_taginfo.py --check  # fail if the checked-in outputs have dri
 import argparse
 import ast
 import json
+import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -31,14 +32,22 @@ def constants(path, names):
     return [key for name in names for key in value(definitions[name], {name})]
 
 
+def literals(path):
+    """The string literals of a Python or Rust source (comments and escaped strings of Rust left out)."""
+    text = path.read_text(encoding="utf-8")
+    if path.suffix == ".rs":
+        return {m[1] for m in re.finditer(r'//[^\n]*|/\*.*?\*/|\'(?:[^\'\\]|\\.)\'|"((?:[^"\\]|\\.)*)"', text, re.S)
+                if m[1] and "\\" not in m[1]}
+    return {n.value for n in ast.walk(ast.parse(text)) if isinstance(n, ast.Constant) and isinstance(n.value, str)}
+
+
 def outputs():
     config = json.loads(SOURCES.read_text(encoding="utf-8"))
     entries = {}
     for source in config["sources"]:
         path = ROOT / source["path"]
-        strings = {n.value for n in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
-                   if isinstance(n, ast.Constant) and isinstance(n.value, str)}
-        keys = source.get("keys", []) + constants(path, source.get("constants", []))
+        strings = literals(path)
+        keys = source.get("keys", []) + (constants(path, source["constants"]) if "constants" in source else [])
         for key in keys:
             if not isinstance(key, str) or not key or key not in strings:
                 raise ValueError(f"{source['path']}: tag key {key!r} is no longer present in the source")
@@ -65,7 +74,8 @@ by Overture before it reaches the mod. Data availability, source snapshots and r
 The source links identify the actual consumers or shard builders. To refresh this page and the
 [Taginfo project file](taginfo.json), run `python tools/build_taginfo.py`; `--check` verifies they are current.
 Edit `docs/osm-tag-sources.json` to document another consumer. Named key collections are read from its Python AST,
-without importing the server or fetching map data. Explicit keys are checked against their consumer's literals.
+without importing the server or fetching map data. Explicit keys are checked against the string literals of their
+consumer, a Python or Rust source.
 
 ## Registration
 
