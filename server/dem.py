@@ -92,6 +92,22 @@ def _mirror_mb():
     return 1024 if budget.small() else 3072
 
 
+def _mirror_native():
+    fast.require(703, "DEM mirror")
+    if getattr(fast._ef, "DEM_MIRROR_ABI", None) != 1:
+        raise fast.NativeMissing("DEM mirror requires DEM_MIRROR_ABI 1")
+    return fast._ef
+
+
+def _load_npy(path):
+    return np.asarray(np.load(path, mmap_mode="r", allow_pickle=False))
+
+
+def _save_npy(path, a):
+    with open(path, "wb") as f:
+        np.save(f, a, allow_pickle=False)
+
+
 MIRROR_MB = _mirror_mb()
 # The mirror's tiles packed (earthfast f32z.rs: ~13 % of the .npy, 120-175 KB a tile; 1.7 ms to pack, 0.7 ms to unpack
 # against ~4 ms to decode the WebP and fill its holes), each process's own array instead of shared mapped pages. On by
@@ -1739,18 +1755,9 @@ class Dem:
         own read (not counted as a hit: dem:mirror counts the tiles another decode was saved for)."""
         if MIRROR_MB <= 0:
             return None
-        path = self._mirror_path(key)
-        try:
-            if time.time() - os.path.getmtime(path) > MIRROR_MAX_AGE_S:
-                return None
-            if MIRROR_ZSTD:             # (packed: this process's own array, not a shared mapping)
-                with open(path, "rb") as fh:
-                    a = fast._ef.f32_unpack(fh.read()).reshape(TILE, TILE)
-            else:
-                a = np.asarray(np.load(path, mmap_mode="r", allow_pickle=False))
-        except (OSError, ValueError, EOFError):
-            return None
-        if a.shape != (TILE, TILE) or a.dtype != np.float32:
+        a = _mirror_native().dem_mirror_read(self._mirror_path(key), TILE, MIRROR_ZSTD, time.time(),
+                                             MIRROR_MAX_AGE_S, _load_npy)
+        if a is None:
             return None
         if not readback:
             self._count("dem:mirror")
@@ -1760,39 +1767,22 @@ class Dem:
         """a written to the mirror and read back from it (shared by the processes), or None when it cannot be."""
         path = self._mirror_path(key)
         tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
+        native = _mirror_native()
+        a = np.ascontiguousarray(a, np.float32)
         try:
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-            with open(tmp, "wb") as f:
-                if MIRROR_ZSTD:
-                    f.write(fast._ef.f32_pack(np.ascontiguousarray(a, np.float32).ravel()))
-                else:
-                    np.save(f, np.ascontiguousarray(a, np.float32), allow_pickle=False)
-            staging.replace_cached(tmp, path)
+            native.dem_mirror_write(path, tmp, a, MIRROR_ZSTD, _save_npy, staging.replace_cached)
         except OSError as e:
             log.debug("dem mirror %s: %s", path, e)
-            try:
-                os.remove(tmp)
-            except OSError:
-                pass
             return None
         self._count("dem:mirror_put")
         with Dem._mirror_lock:
-            Dem._mirror_written += TILE * TILE * 4
-            # (and at most every MIRROR_PRUNE_S: each prune walks the whole mirror, ~28k folders; a fresh place's
-            # DEM reads in a worker triggered it again and again, seconds of a far field's geometry, 2026-10-23)
-            now = time.monotonic()
-            prune = (Dem._mirror_written >= MIRROR_MB * 1e6 / 8
-                     and now - Dem._mirror_pruned >= MIRROR_PRUNE_S)
-            if prune:
-                Dem._mirror_written, Dem._mirror_pruned = 0, now
+            prune = native.dem_mirror_charge(Dem, TILE, MIRROR_MB, time.monotonic(), MIRROR_PRUNE_S)
         # (only in the server's own process: every worker walked the mirror at its first write, several at once on a
         # first visit, on the server's few CPUs while the world loaded, 2026-10-30; earthd prunes it at its start too)
         import multiprocessing
         if prune and multiprocessing.current_process().name == "MainProcess":
             threading.Thread(target=self._mirror_prune, daemon=True, name="dem-mirror-prune").start()
-        if MIRROR_ZSTD:                 # (its own array either way: not read back)
-            return np.ascontiguousarray(a, np.float32)
-        return self._mirror_get(key, readback=True)
+        return a if MIRROR_ZSTD else self._mirror_get(key, readback=True)
 
     # (a process's first write prunes: the count of a session's own writes alone never reached the threshold when
     # each run wrote less, and the mirror grew past MIRROR_MB across sessions: 6.3 GB on a Steam Deck, 2026-10-23)
@@ -1802,27 +1792,7 @@ class Dem:
 
     def _mirror_prune(self):
         """The mirror cut back to 80 % of MIRROR_MB, the least recently written first."""
-        files = []
-        for dirpath, _, names in os.walk(os.path.join(self.cache_dir, "decoded")):
-            for n in names:
-                if n.endswith((".npy", ".f32z")):
-                    p = os.path.join(dirpath, n)
-                    try:
-                        st = os.stat(p)
-                    except OSError:
-                        continue
-                    files.append((st.st_mtime, st.st_size, p))
-        total = sum(f[1] for f in files)
-        if total <= MIRROR_MB * 1e6:
-            return
-        for _, size, p in sorted(files):
-            try:
-                os.remove(p)
-            except OSError:
-                continue
-            total -= size
-            if total <= 0.8 * MIRROR_MB * 1e6:
-                break
+        _mirror_native().dem_mirror_prune(self.cache_dir, MIRROR_MB)
 
     def _partial(self):
         """This load used a stand-in (a failed fetch): its tile is not mirrored, and the builds reading it are short

@@ -1,0 +1,12 @@
+[package]
+name = "earth-elevation"
+version = "0.1.0"
+edition = "2021"
+description = "BeamNG.Earth Terrarium elevation tile decoder"
+license = "MIT"
+publish = false
+
+[dependencies]
+# Same pure Rust image readers as earthfast.
+png = "=0.17.16"
+image-webp = "=0.2.4"

@@ -38,37 +38,6 @@ fn class12_at(reader: &Bound<'_, PyAny>, x: i64, y: i64) -> PyResult<u8> {
     Ok((byte >> (2 * (i & 3))) & 3)
 }
 
-fn native_size(data: &[u8]) -> Option<(usize, usize)> {
-    // The providers publish 8-bit RGB(A) PNG and single-frame lossless WebP.
-    // Other modes use Pillow's colour conversion and alpha-aware resampling.
-    if data.starts_with(b"\x89PNG\r\n\x1a\n")
-        && data.get(12..16) == Some(b"IHDR")
-        && data.get(24) == Some(&8)
-        && matches!(data.get(25), Some(2 | 6))
-    {
-        let width = u32::from_be_bytes(data.get(16..20)?.try_into().ok()?);
-        let height = u32::from_be_bytes(data.get(20..24)?.try_into().ok()?);
-        return Some((width as usize, height as usize));
-    }
-    if data.starts_with(b"RIFF")
-        && data.get(8..16) == Some(b"WEBPVP8L")
-        && data.get(20) == Some(&0x2f)
-    {
-        // The final RIFF pad is part of the advertised download. A VP8L
-        // decoder can recover all pixels even when that byte never arrived.
-        let length = u32::from_le_bytes(data.get(4..8)?.try_into().ok()?) as usize;
-        if length > data.len() - 8 {
-            return None;
-        }
-        let header = u32::from_le_bytes(data.get(21..25)?.try_into().ok()?);
-        return Some((
-            ((header & 0x3fff) + 1) as usize,
-            (((header >> 14) & 0x3fff) + 1) as usize,
-        ));
-    }
-    None
-}
-
 #[pyfunction]
 fn dem_decode<'py>(
     py: Python<'py>,
@@ -77,24 +46,11 @@ fn dem_decode<'py>(
     other_image: &Bound<'py, PyAny>,
 ) -> PyResult<Bound<'py, PyArray2<f32>>> {
     let bytes = data.as_bytes();
-    if size > 0 && size <= 4096 && native_size(bytes) == Some((size, size)) {
-        let array = py.detach(|| -> Result<_, String> {
-            let (w, h, ch, pixels) = crate::texdds::decode_image(bytes)?;
-            if (w, h) != (size, size) || ch < 3 {
-                return Err("unexpected DEM pixel layout".into());
-            }
-            let heights = pixels
-                .chunks_exact(ch)
-                .map(|p| crate::terrarium_value(p[0], p[1], p[2]))
-                .collect();
-            Ok(Array2::from_shape_vec((h, w), heights).expect("decoded pixel count"))
-        });
-        if let Ok(array) = array {
-            return Ok(array.into_pyarray(py));
-        }
-        // A partial download must follow the same Pillow acceptance/error policy
-        // as cached tiles from earlier releases.
+    if let Some(heights) = py.detach(|| earth_elevation::decode(bytes, size)) {
+        let array = Array2::from_shape_vec((size, size), heights).expect("decoded pixel count");
+        return Ok(array.into_pyarray(py));
     }
+    // Preserve Pillow's acceptance and error policy for older cached bodies.
     let image = other_image.call1((data, size))?;
     Ok(crate::terrarium_heights(py, image.extract()?))
 }

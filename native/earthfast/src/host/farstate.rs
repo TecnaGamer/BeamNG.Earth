@@ -657,6 +657,16 @@ impl St {
 }
 
 impl FarState {
+    /// Keep the visible keys, insertion order, vacant slots and index. The
+    /// transform runs under one lock without calling into the interpreter.
+    pub(crate) fn transform_shown(&self, py: Python<'_>, transform: impl Fn([f64; 4]) -> [f64; 4]) -> PyResult<()> {
+        let mut st = self.lock(py)?;
+        for (_, b) in st.shown.slots.iter_mut().flatten() {
+            *b = transform(*b);
+        }
+        Ok(())
+    }
+
     fn lock(&self, py: Python<'_>) -> PyResult<G<'_>> {
         let me = tid();
         loop {

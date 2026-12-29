@@ -52,6 +52,10 @@ KERNEL = ("native/earthfast/", "native/roadsys/", "native/radio/", "native/wxsky
 KERNEL_SETTINGS = tuple(d + n for d in ("", "native/") for n in (".cargo/", "rust-toolchain", "rust-toolchain.toml"))
 KERNEL_CACHE = "~/.cache/beamng-earth-worldlab-kernels"
 BUILDER = "tools/build_native.py"
+# Terrain is split between the elevation crate and the world server.
+# Changes to either must invalidate a cached kernel on both sides.
+KERNEL += ("native/elevation/",)
+KERNEL_INPUTS = (*KERNEL, "native/world-server/")
 CLIENT = "server/tests/netclient.py"        # (a capture talks to its side's server with that side's own)
 PACKAGES = "server/requirements.txt"
 MOD = "mod/beamng_earth/"
@@ -251,7 +255,7 @@ def _read_of_mod():
 def reach(path):
     """How a changed file gets into a capture: "world", "kernel" (the server's compiled module), "packages" (the Python
     ones: both sides run with those installed here), "game" (only the game runs it) or None. What is not known here counts as the world's."""
-    if path.startswith(KERNEL):
+    if path.startswith(KERNEL_INPUTS):
         return None if path.startswith("native/earthfast/tests/") or path.endswith(".md") else "kernel"
     if path.startswith(KERNEL_SETTINGS):
         return "kernel"
@@ -336,7 +340,7 @@ def build_kernel(tree, commit, say):
     """The server's module of a checkout from its own Rust source (tools/build_native.py --fast), or as an earlier run built it.
     -> which one it is"""
     cache = os.path.expanduser(KERNEL_CACHE)
-    ids = [git("rev-parse", "--quiet", "--verify", f"{commit}:{k.rstrip('/')}", root=tree, ok=False) or "" for k in (*KERNEL, *KERNEL_SETTINGS, BUILDER)]
+    ids = [git("rev-parse", "--quiet", "--verify", f"{commit}:{k.rstrip('/')}", root=tree, ok=False) or "" for k in (*KERNEL_INPUTS, *KERNEL_SETTINGS, BUILDER)]
     ids.append(subprocess.run(["rustc", "--version"], capture_output=True, text=True, env=theirs(),
                               cwd=os.path.join(tree, "native", "earthfast")).stdout if shutil.which("rustc") else "")
     name = "earthfast.pyd" if sys.platform == "win32" else "earthfast.abi3.so"
