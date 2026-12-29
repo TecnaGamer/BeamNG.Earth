@@ -25,7 +25,6 @@ import logging
 import math
 from collections import OrderedDict
 import os
-import struct
 import threading
 import time
 import weakref
@@ -1677,37 +1676,22 @@ SNOW_COVER = 230            # of 255
 SNOW_STEP = 4               # samples between the cover's evaluations (nearest in between: 4 m at 1 m squares)
 
 
+def _terrain_reader():
+    fast.require(718, "terrain readback")
+    if getattr(fast._ef, "TERRAIN_READ_ABI", None) != 1:
+        raise fast.NativeMissing(f"terrain readback needs TERRAIN_READ_ABI 1: {fast.REBUILD}")
+    return fast._ef
+
+
 def _read_ter(path):
     """(the file's bytes, n, offset of its layer map, its layer map in MATERIALS indices (row 0 = south), to_local)."""
-    with open(path, "rb") as f:
-        data = bytearray(f.read())
-    n = struct.unpack_from("<I", data, 1)[0]
-    off = 5 + 2 * n * n
-    lay = np.frombuffer(memoryview(data)[off:off + n * n], np.uint8).reshape(n, n)
-    o = off + n * n + 4
-    names = []
-    for _ in range(struct.unpack_from("<I", data, off + n * n)[0]):
-        names.append(bytes(data[o + 1:o + 1 + data[o]]).decode())
-        o += 1 + data[o]
-    order = [m for m, _ in MATERIALS]
-    glob = [order.index(m) if m in order else DIRT for m in names]
-    to_glob = np.full(256, heightmap.TER_HOLE, np.uint8)
-    to_glob[:len(glob)] = glob
-    to_local = np.full(256, heightmap.TER_HOLE, np.uint8)
-    for li, gi in enumerate(glob):
-        to_local[gi] = li
-    return data, n, off, to_glob[lay], to_local
+    return _terrain_reader().ter_layers(path, [m for m, _ in MATERIALS], DIRT, heightmap.TER_HOLE)
 
 
 def ter_heights(out_dir, ter_name, z_base, max_height, step=16):
     """The block's heights (frame z) from its .ter, every step-th sample from the south-west one: (U [j north, i east],
     n, the sample indices)."""
-    with open(os.path.join(out_dir, ter_name), "rb") as f:
-        data = f.read()
-    n = struct.unpack_from("<I", data, 1)[0]
-    q = np.frombuffer(data[5:5 + 2 * n * n], "<u2").reshape(n, n)
-    idx = np.arange(0, n, step)
-    return heightmap.heights(q[np.ix_(idx, idx)], z_base, max_height), n, idx
+    return _terrain_reader().ter_heights(os.path.join(out_dir, ter_name), z_base, max_height, step)
 
 
 def snow_layers(out_dir, ter_name, mask_names_, look, x0, y0, square):

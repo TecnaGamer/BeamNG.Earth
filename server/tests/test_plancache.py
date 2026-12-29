@@ -1,5 +1,6 @@
 """plancache: a cell's road plans shared between the server's processes: the same heights from the cache, one
 process plans a cell while the others wait (not behind a less favoured one), stale locks, old runs pruned."""
+import json
 import os
 import shutil
 import sys
@@ -35,6 +36,71 @@ class PlanCacheTest(unittest.TestCase):
         if shared:
             g.shared = plancache.for_grader(self.dir, g, None, None)
         return g
+
+    def _plan(self, i, **fields):
+        xy = np.array([[0.0, 0.0], [10.0, 1.0 + i], [20.0, -0.0]])
+        p = grading.Plan(xy, np.array([1.0, -0.0, 3.5 + i]), 3.25, (True, False), fields.pop("cut", None), 3.0 + i)
+        widen = fields.pop("widen", None)
+        for k, v in fields.items():
+            setattr(p, k, v)
+        if widen is not None:
+            grading.set_widen(p, widen)
+        return (100 + i, p)
+
+    def _plans(self):
+        cut = np.arange(6.0).reshape(3, 2)
+        return [self._plan(0), self._plan(1, tunnel_ramp=True, rid=7, rank=3, cut=cut),
+                self._plan(2, tunnel_mouth=True, open_tunnel=True, bank=np.array([0.1, -0.0, 0.2])),
+                self._plan(3, steep=True, surface_width=True, max_wall=2.5, widen=np.array([0.0, 1.5, 0.0])),
+                self._plan(4, cut=cut + 9.0, bank=np.zeros(3), widen=np.ones(3))]
+
+    def _same_plan(self, a, b, skip=()):
+        for name in grading.Plan.__slots__:         # (every field: a later one cannot be lost unnoticed)
+            if name in skip:
+                continue
+            x, y = getattr(a, name), getattr(b, name)
+            if isinstance(x, np.ndarray):
+                self.assertEqual((x.dtype, x.shape, x.tobytes()), (y.dtype, y.shape, y.tobytes()), name)
+            else:
+                self.assertEqual(x, y, name)
+
+    def test_every_plan_field_comes_back(self):
+        """Through the JSON fields and an npz as store writes them, under a prefix too."""
+        plans = self._plans()
+        flags = {n for n in grading.Plan.__slots__ if isinstance(getattr(plans[0][1], n), bool)}
+        for n in flags:                 # (a new flag must be set in _plans, so that its loss shows)
+            self.assertTrue(any(getattr(p, n) for _f, p in plans), n)
+        for pre in ("", "s"):
+            arrays = {}
+            plancache._pack_plans(arrays, plans, pre)
+            path = os.path.join(self.dir, "plans.npz")
+            np.savez(path, **arrays)
+            meta = json.loads(json.dumps(plancache._plans_meta(plans)))
+            with np.load(path, allow_pickle=False) as f:
+                got = plancache._plans_from(meta, f, pre)
+            self.assertEqual([f for f, _p in got], [f for f, _p in plans])
+            for (_f, a), (_g, b) in zip(plans, got):
+                self._same_plan(a, b)
+
+    def test_road_stage_fields(self):
+        """A road stage carries every field but the tunnel flags, as before the kernel."""
+        plans, tunnel = self._plans(), ("tunnel_ramp", "tunnel_mouth", "open_tunnel")
+        arrays = {}
+        plancache._pack_plans(arrays, plans)
+        meta = json.loads(json.dumps(plancache._plans_meta(plans, stage=True)))
+        self.assertFalse(set(tunnel) & {k for m in meta for k in m})
+        got = plancache._plans_from(meta, arrays, stage=True)
+        self.assertEqual(len(got), len(plans))
+        for (_f, a), (_g, b) in zip(plans, got):
+            self._same_plan(a, b, skip=tunnel)
+            self.assertFalse(any(getattr(b, n) for n in tunnel))
+
+    def test_pack_refuses_mixed_arrays(self):
+        with self.assertRaises(ValueError):
+            plancache._pack({}, "p", [np.zeros(2), np.zeros(2, np.float32)])
+        arrays = {}
+        plancache._pack(arrays, "p", [])
+        self.assertEqual((list(arrays), arrays["p_n"].dtype, len(arrays["p_n"])), (["p_n"], np.dtype(np.int64), 0))
 
     def test_delegated_cell_is_read_not_planned_here(self):
         """grading.PlanStore.delegate (the server's own process): the cell another process planned is read from the
