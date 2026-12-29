@@ -131,13 +131,18 @@ PARAMS = np.array((
 class Field:
     """A snow state over the world: tables by forcing cell at res degrees, or one table everywhere (uniform). ground: the
     ground of its cells, (ci, cj) -> (z m, latitudes, longitudes 1e-5 deg: int32 arrays of ~1 km pixels), () for a cell of
-    the sea (lake_heights); a cell not in it is not known."""
+    the sea (lake_heights); a cell not in it is not known. loaded: the cells whose state is known, with a table or without
+    (None: all of them); what lakes another cell has is not (UNKNOWN: snowlook.rs wide_ice)."""
 
-    def __init__(self, res=0.25, cells=None, uniform=None, ground=None):
+    def __init__(self, res=0.25, cells=None, uniform=None, ground=None, loaded=None):
         self.res = float(res)
         self.cells = dict(cells or {})      # (ci, cj) -> Table
         self.uniform = uniform
         self.ground = ground
+        self.loaded = loaded
+
+    def known(self, ci, cj):
+        return self.loaded is None or (ci % int(round(360.0 / self.res)), cj) in self.loaded
 
     def table(self, ci, cj):
         return self.uniform if self.uniform is not None else self.cells.get((ci, cj))
@@ -167,11 +172,14 @@ class Field:
 # small and of the wide lakes there frozen 0..8: snowice.rs), at most S1_ROWS, only where the cell has ground;
 # snowlook.rs reads them by the texel's aspect (S1_COLS of a spec's tables: an S1 field). Rows of the S1_SNOW_COLS alone
 # (the snow pack's, which knows no lake ice yet) are open lakes; a table's own ice is 1 where the satellite maps have a
-# lake in its cell (then its wide lakes' share holds past the cell's edge: snowlook.rs wide_ice)
+# lake in its cell (then its wide lakes' share holds past the cell's edge: snowlook.rs wide_ice). Such a cell has a table
+# without snow too (lake_table), for a window that has snow in another cell; UNKNOWN in a window's raster is a cell not
+# loaded, -1 one with neither
 S1_SNOW_COLS = 6
 S1_COLS = S1_SNOW_COLS + 2
 S1_ROWS = 40
 LOOK_NATIVE = 713               # snowlook.rs with S1 tables of 8 columns
+UNKNOWN = -2
 
 
 def _is_s1(t):
@@ -182,6 +190,11 @@ def _has_cover(t):
     if _is_s1(t):
         return any(int(r[1]) > 0 or int(r[3]) > 0 for r in t.rows)
     return t is not None and any(int(r[1]) > 0 for r in t.rows)
+
+
+def lake_table(rows):
+    """The table of a cell without snow whose lake the satellite maps know: S1 rows' heights and wide lakes' shares."""
+    return Table(tuple((r[0], 0, 0, 0, 0, 0, 0, r[S1_COLS - 1]) for r in rows), NO_ROAD, 1)
 
 
 _provider = None
@@ -321,18 +334,22 @@ def _window(f, south, west, north, east):
         cj0 = int(np.floor((90.0 - north) / res)) - FIELD_PAD_CELLS
         cj1 = int(np.floor((90.0 - south) / res)) + FIELD_PAD_CELLS
         idx = np.full((cj1 - cj0 + 1, ci1 - ci0 + 1), -1, np.int32)
-        tabs, seen = [], {}
+        tabs, seen, snow = [], {}, False
         for cj in range(cj0, cj1 + 1):
             for ci in range(ci0, ci1 + 1):
                 t = f.table(ci, cj)
-                if not _has_cover(t):
+                if _has_cover(t):
+                    snow = True
+                elif not (_is_s1(t) and t.ice):     # (a lake's cell without snow: its lake ice alone)
+                    if not f.known(ci, cj):
+                        idx[cj - cj0, ci - ci0] = UNKNOWN
                     continue
                 k = (tuple(map(tuple, t.rows)), tuple(t.road), int(t.ice))
                 if k not in seen:
                     seen[k] = len(tabs)
                     tabs.append(t)
                 idx[cj - cj0, ci - ci0] = seen[k]
-        if not tabs:
+        if not snow:
             return None
     if any(_is_s1(t) for t in tabs):
         return _window_s1(res, ci0, cj0, idx, tabs)
@@ -421,27 +438,34 @@ def _without_roads(win):
 def _ice_read(win, small, wide, heights=None):
     """A field window with an S1 field's lake ice as one texture reads it (snowlook.rs ice_as_read: small: it can have a
     lake; wide: a wide one; heights: where its lakes can stand, Field.lake_heights), its tables merged as
-    _without_roads'. A W2 field is itself."""
-    if win is None or win[4].shape[2] != S1_COLS or not (win[4][:, :, S1_SNOW_COLS:].any() or win[5][:, 16].any()):
+    _without_roads', a cell without snow in it only where it shows. A W2 field is itself."""
+    if win is None or win[4].shape[2] != S1_COLS or not (
+            win[4][:, :, S1_SNOW_COLS:].any() or win[5][:, 16].any() or (win[3] == UNKNOWN).any()):
         return win
     fast.require(LOOK_NATIVE, "snow_ice_as_read")
-    tables, counts = fast._ef.snow_ice_as_read(np.ascontiguousarray(win[4]), np.ascontiguousarray(win[5]), bool(small),
-                                               bool(wide), heights)
-    return _merged(*win[:4], tables, counts)
+    idx, tables, counts = fast._ef.snow_ice_as_read(*(np.ascontiguousarray(a, np.int32) for a in win[3:]), bool(small),
+                                                    bool(wide), heights)
+    return _merged(*win[:3], idx, tables, counts)
 
 
 def _merged(res, ci0, cj0, idx, tables, counts):
-    """A field window with its equal tables one (in the raster's order)."""
-    first, keep = {}, []
-    at = np.empty(len(counts) + 1, np.int32)
-    at[-1] = -1                 # (idx -1: no table there)
+    """A field window with its equal tables one (in the raster's order) and those of no cell of it gone."""
+    first, keep, at = {}, [], {}
+    cells = idx.ravel().tolist()        # (few: plain Python is faster than numpy here)
+    used = set(cells)
     for n, (c, t) in enumerate(zip(counts, tables)):
+        if n not in used:
+            continue
         k = (c.tobytes(), t.tobytes())
         if k not in first:
             first[k] = len(keep)
             keep.append(n)
         at[n] = first[k]
-    return (res, ci0, cj0, at[idx], tables[keep], counts[keep])
+    counts = counts[keep]
+    # (idx below 0: no table there; the longest table's rows, _window_s1)
+    rows = max(counts[:, 0].tolist()) if tables.shape[2] == S1_COLS else tables.shape[1]
+    idx = np.array([at.get(q, q) for q in cells], np.int32).reshape(idx.shape)
+    return (res, ci0, cj0, idx, tables[keep][:, :rows], counts)
 
 
 def _sig(head, win):

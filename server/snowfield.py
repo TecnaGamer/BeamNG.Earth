@@ -212,7 +212,7 @@ class _Cell:
         self.far = False            # (a far-ring cell: its ground from FAR_GROUND_ZOOM)
         self.gground = None         # the ground under its GIBS pixels (z, aspect, lat, lon, n, global row, column)
         self.ground = None          # (z, aspect, lat_e5, lon_e5, n, r, c, zmin, zmax) or False (no ground: the sea)
-        self.table = None           # snowcover.Table of S1 rows (or None: no snow)
+        self.table = None           # snowcover.Table of S1 rows (or None: no snow, and no lake on the maps)
         self.made = 0.0             # when the table was made (clock)
         self.states = []            # the bins' states (snowfield_table's, S-7)
         self.z_cell = None
@@ -680,6 +680,8 @@ class SnowField:
                 if not cell.far:
                     road, road_next = self._roads(cell, look, now, recs, times, upto, z_cell)
                 new = snowcover.Table(look, road, int(lakes[0]))
+            elif lakes[0]:          # (no snow, but a lake whose ice the maps know: its neighbours' photos ask)
+                new = snowcover.lake_table(look)
             out[cell.key] = (new, states, int(z_cell), rows, now, road_next,
                              (ice, lakes, (g[0], g[2], g[3]) if g[0].size else None))
 
@@ -779,32 +781,49 @@ class SnowField:
     def publish(self, staged):
         """(event loop) A staged update in effect: the cells gone dropped, the new tables and bin states taken, the
         ring's refresh noted. Returns the cells whose drawn table changed (the caller invalidates their renders in the
-        same step: Service._publish)."""
-        changed = []
+        same step: Service._publish); a cell without a table that came in or went counts beside one whose model ice would
+        reach into a lake in it (snowlook.rs wide_ice)."""
+        import snowcover
+        changed, blank = [], []
         with self.lock:
             tables = staged.get("tables", {})
+            iced = {k for k, c in self.cells.items() if self._model_ice(c.table)}
             for k in staged.get("gone", ()):
                 if k in tables:
                     continue            # (its fresh table replaces the expired one: Codex on a656188c)
                 c = self.cells.pop(k, None)
                 if c is not None and c.table is not None:
                     changed.append(k)
+                elif c is not None and c.made:
+                    blank.append(k)
             for k, (table, states, z_cell, rows, made, road_next, ice) in staged.get("tables", {}).items():
                 c = self.cells.get(k)
                 if c is None:
                     continue
+                if not c.made and table is None:
+                    blank.append(k)
                 c.states, c.z_cell, c.rows, c.made, c.road_next = states, z_cell, rows, made, road_next
                 c.ice, c.lakes, c.pixels = ice
                 if table != c.table:
                     c.table = table
                     changed.append(k)
+            if blank:
+                iced |= {k for k, c in self.cells.items() if self._model_ice(c.table)}
+                wrap = int(360 / CELL_DEG)
+                changed += [(ci, cj) for ci, cj in blank if any(
+                    ((ci + i) % wrap, cj + j) in iced for i in (-1, 0, 1) for j in (-1, 0, 1))]
             if staged.get("done"):
                 self.refreshed[staged["ring"]] = staged["key"]
         if changed:
             self.changes += 1
             log.info("snow field: %s ring, %d cells changed (%d with snow)", staged.get("ring"), len(changed),
-                     sum(1 for c in self.cells.values() if c.table is not None))
+                     sum(1 for c in self.cells.values() if snowcover._has_cover(c.table)))
         return changed
+
+    @staticmethod
+    def _model_ice(table):
+        """Has a table wide lakes' ice of the model's (no lake on the maps in its cell)?"""
+        return table is not None and not table.ice and any(r[-1] > 0 for r in table.rows)
 
     def _ims_box(self, lat, lon):
         """The IMS window (r0, r1, c0, c1) round the rings, or None (the southern hemisphere); from the anchor cell's
@@ -828,9 +847,10 @@ class SnowField:
         with self.lock:
             cells = {k: c.table for k, c in self.cells.items() if c.table is not None}
             ground = {k: c.pixels for k, c in self.cells.items() if c.pixels is not None}
+            loaded = frozenset(k for k, c in self.cells.items() if c.made)
         if not cells:
             return None
-        return snowcover.Field(CELL_DEG, cells=cells, ground=ground)
+        return snowcover.Field(CELL_DEG, cells=cells, ground=ground, loaded=loaded)
 
 
 def make(dem, net, cache_dir):
