@@ -223,7 +223,7 @@ class BuildFaults(unittest.TestCase):
                "lines": [("exit", np.array([[0., 0.], [50., 0.]]), 0., 0)], "kept": [], "outlines": [],
                "mesh": {"v": np.zeros((0, 2)), "tri": np.zeros((0, 3), np.int64), "uv": np.zeros((0, 2)),
                         "owner": np.zeros(0, np.int64), "kind": np.zeros(0)}}
-        for country, dash, width in (("BE", (1., 1.5), .30), ("DE", (6., 6.), .20), ("FR", (3., 3.), .20)):
+        for country, dash, width in (("BE", (1., 1.5), .30), ("ES", (1., 1.), .40), ("DE", (6., 6.), .20), ("FR", (3., 3.), .20)):
             with self.subTest(country=country):
                 chunks = roadsurf3.surface_chunks(got, (-10, -10, 60, 10), country, 4.5)
                 self.assertEqual({(tuple(c["dash"]), c["w"]) for c in chunks}, {(dash, width)})

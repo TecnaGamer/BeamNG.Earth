@@ -141,13 +141,23 @@ _BG = Style(centre="line_white", w=0.10, w_motorway=0.15, edge=0.15, edge_motorw
             centre_rural=(3.0, 6.0), centre_urban=(3.0, 6.0), lane_rural=(3.0, 9.0), lane_urban=(3.0, 6.0),
             lane_motorway=(4.0, 12.0), left_edge=None, double_centre_urban=False, double_gap=0.10, min_centre_m=5.5,
             double_multi=True, edge_wide_lanes=4)
+# Spain: Norma 8.2-IC "Marcas viales" (Orden de 16 de julio de 1987; its text and drawings: BOE 233, 29 September 1987,
+# pages 28956-28996). Lines 0.10 m; broken ones by the limit: M-1.3 2 / 5.5 m up to 60 km/h, M-1.2 3.5 / 9 up to 100, M-1.1
+# 5 / 12 over it, approximated here as town / open road / motorway; two-way roads of four lanes or more a double solid
+# line, 0.10 apart (M-2.3); edge lines solid, 0.15 (M-2.6 with a shoulder of 1.5 m or more; its 0.10 beside a narrower one
+# is not here: no shoulder widths) and 0.20 over 100 km/h (M-2.5; the right-hand one's 20 / 4 m, M-1.11, is not here); a
+# lane kept for buses 1 / 1 m, 0.30 (M-1.7); a zebra's bars 0.50 m wide and apart (M-4.3).
+_ES = Style(centre="line_white", w=0.10, w_motorway=0.10, edge=0.15, edge_motorway=0.20,
+            centre_rural=(3.5, 9.0), centre_urban=(2.0, 5.5), lane_rural=(3.5, 9.0), lane_urban=(2.0, 5.5),
+            lane_motorway=(5.0, 12.0), left_edge=None, double_centre_urban=False, double_gap=0.10, min_centre_m=5.5,
+            bus=(0.30, 1.0, 1.0), bar=0.50, double_multi=True)
 
 # New Zealand: Australia's, with a solid centre line where nobody (or one direction) may pass painted yellow, the
 # broken ones white
 _NZ = _AU._replace(solid_centre="line_yellow")
 STYLES = {"US": _US, "CA": _CA, "GB": _GB, "IE": _GB, "IM": _GB, "JE": _GB, "GG": _GB, "DE": _DE, "AT": _DE,
           "CH": _DE, "LI": _DE, "LU": _DE, "FR": _FR, "MC": _FR, "BE": _BE, "NL": _NL, "JP": _JP, "AU": _AU, "NZ": _NZ,
-          "SE": _SE, "NO": _NO, "HK": _HK, "PL": _PL, "BG": _BG}
+          "SE": _SE, "NO": _NO, "HK": _HK, "PL": _PL, "BG": _BG, "ES": _ES}
 if indiaroads.ON:                # (BNE_IN_ROADS=off: the stock style)
     STYLES["IN"] = _IN
 # where centre lines are yellow (outside the US and Canada): the Americas, Norway, Finland, South Korea, China, Taiwan,
