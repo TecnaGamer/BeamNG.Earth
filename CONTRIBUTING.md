@@ -93,7 +93,8 @@ BNE_TELEMETRY=off BNE_REQUIRE_SNOWPACK=1 .venv/bin/python tools/quality_gate.py
 In PowerShell: `$env:BNE_TELEMETRY="off"; $env:BNE_REQUIRE_SNOWPACK="1"; .\.venv\Scripts\python tools\quality_gate.py`.
 
 `tools/native_compare.py` only warns, like `tools/native_drift.py`, while no release has the native server: a change of
-the Python server alone needs nothing more.
+the Python server alone needs nothing more. It fails only when the Python server does not start or ends on the way.
+
 GitHub may hold a new contributor's first run until a maintainer starts it. A red job you believe is unrelated: say
 so in the PR, with the failing test name. Name the tests you ran in the PR, and what you could not run ("not tested
 in game").

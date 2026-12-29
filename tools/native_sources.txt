@@ -93,14 +93,16 @@ native/launcher/src/player.rs server/cpupin.py:LEND_KEY b17b799d9123
 native/launcher/src/player.rs server/cpupin.py:lends 720eb5d008fc
 native/launcher/src/player.rs server/cpupin.py:player_settings 160e1e729fe1
 native/launcher/src/restart.rs native/earthfast/src/restartpolicy/core.rs:* 411cf6ee1510
+native/launcher/src/restart_view.rs native/earthfast/src/restartpolicy.rs:* b631b9fc393f
 native/launcher/src/restart_view.rs server/experimental.py:_apply 25db6bbb6d43
 native/launcher/src/restart_view.rs server/experimental.py:value dc64f1f9cdac
-native/launcher/src/restart_view.rs server/srvrestart.py:SERVER_KEYS 38df876018a9
+native/launcher/src/restart_view.rs server/srvrestart.py:SERVER_KEYS unchecked
 native/launcher/src/restart_view.rs server/srvrestart.py:start_view 251b53573100
-native/launcher/src/restart_view.rs server/srvrestart.py:view 55403781ddf9
+native/launcher/src/restart_view.rs server/srvrestart.py:view unchecked
 native/launcher/src/service.rs server/srvrestart.py:EXIT_CODE 607edfc1be7c
 native/launcher/src/service.rs server/srvrestart.py:MAX_RESTARTS 290f8f541c03
 native/launcher/src/service.rs server/srvrestart.py:WINDOW_S 0539c91d07eb
+native/launcher/src/snapshot.rs native/earthfast/src/experiment.rs:* d815604422f3
 native/launcher/src/snapshot.rs server/experimental.py:saved_bool 95cd44178d74
 native/texdds/src/manifest.rs modtextures.py:manifest b58416377e62
 native/texdds/src/manifest.rs modtextures.py:plan c174e774639b
@@ -125,6 +127,7 @@ native/world-server/src/gravity/model.rs server/gravity.py:_qp_series 4757a48084
 native/world-server/src/gravity/model.rs server/gravity.py:normal_gravity_exact 9423793ab452
 native/world-server/src/gravity/model.rs server/gravity.py:normal_zonal_coefficients 517a310a5891
 native/world-server/src/host/blockfiles.rs native/earthfast/src/host/blockfiles/core.rs:* 969d111fb64c
+native/world-server/src/host/blockfiles.rs server/earthd.py:block_files unchecked
 native/world-server/src/host/control.rs native/earthfast/src/host/control/core.rs:* 498143587010
 native/world-server/src/host/late.rs server/latework.py:LateWork._farthest 9715b298a8aa
 native/world-server/src/host/late.rs server/latework.py:LateWork._pick dee7ba41ff64
