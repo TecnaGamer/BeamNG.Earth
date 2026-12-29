@@ -97,7 +97,7 @@ pub struct Window<'a> {
 }
 
 // Open-Meteo counts forecast hours from the current one: it, and the 6 that the road crews look ahead.
-const AHEAD: usize = 7;
+pub(super) const AHEAD: usize = 7;
 
 impl Request {
     pub fn new(lat: f64, lon: f64, now: f64, winter: bool, local: bool) -> Self {
