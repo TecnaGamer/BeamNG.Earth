@@ -179,6 +179,56 @@ T.check(pe and pe.playing and pe.pos.x == 3 and pe.pos.z == 5, 'a portal: the st
 amb.dropSpaces('1:5_5')
 T.check(not scenetree.findObjectById(pe.id), 'and gone with its tile')
 
+-- the tunnels' lights: a box's points kept from call to call (nightlights leaves a light on the same table where it is,
+-- so a still camera's second step places none), made again when a rebase or a new placing moves the box
+do
+  local function lit(r)                   -- (they are row r's: every TUNNEL_LIGHT_M along the box, under its roof)
+    local L, n = amb.tunnelLights(), math.max(1, math.floor(r[5] / 20 + 0.5))
+    local ok = #L == n
+    for k = 0, n - 1 do
+      local l, t = L[k + 1] or { 0, 0, 0 }, (k + 0.5) / n * r[5] - r[5] / 2
+      ok = ok and math.abs(l[1] - r[2] - math.cos(r[8]) * t) < 1e-9
+        and math.abs(l[2] - r[3] - math.sin(r[8]) * t) < 1e-9
+        and math.abs(l[3] - (r[4] + r[7] / 2 - 0.8)) < 1e-9
+    end
+    return ok
+  end
+  local row = { 0, 100, 0, 5, 100, 9, 8, 0.3 }
+  amb.onSpaces('1:7_7', row)
+  T.check(#amb.tunnelLights() == 5 and lit(row), 'tunnel lights: 5 along 100 m')
+  local nl = require('beamngEarth/nightlights')
+  local cam0, env0, create0 = rawget(_G, 'core_camera'), rawget(_G, 'core_environment'), createObject
+  core_camera = { getPosition = function() return vec3(100, 0, 0) end,
+                  getForward = function() return vec3(0, 0, -1) end }
+  core_environment = { getLightState = function() return { isNight = true } end }
+  local placed = 0
+  createObject = function(class)
+    local o = create0(class)
+    if class == 'SpotLight' then function o:setTransform() placed = placed + 1 end end
+    return o
+  end
+  nl.reset()
+  nl.providers.tunnel = amb.tunnelLights
+  local clock0 = clock
+  local function night() clock = clock + 1; nl.update() end
+  for _ = 1, 10 do night() end
+  T.check(placed == 5 and nl.status().lit == 5, 'night: every tunnel light placed once, the camera still: ' .. placed)
+  amb.transform({ apply = function(_, x, y, z) return -y, x + 7, z + 1 end })     -- (a quarter turn)
+  row = { 0, 0, 107, 6, 100, 9, 8, 0.3 + math.pi / 2 }
+  T.check(lit(row), 'a rebase: the lights moved with the box')
+  night()
+  T.check(placed == 10, '... and placed again: ' .. placed)
+  row = { 0, 90, 3, 5, 60, 9, 8, 0.1 }
+  amb.placeSpaces('1:7_7', row)
+  T.check(lit(row), 'placed again by its geotile: the new row\'s lights')
+  amb.dropSpaces('1:7_7')
+  T.check(#amb.tunnelLights() == 0, 'its tile gone: none')
+  T.check(nl.status().errors == 0, 'no errors')
+  nl.providers.tunnel = nil
+  nl.reset()
+  clock, createObject, core_camera, core_environment = clock0, create0, cam0, env0
+end
+
 -- shores: a "Waves" ribbon along a shoreline near the listener, SHORE_W wide, with the rivers
 seaV.shores = function() return { S1 = { kind = 'sea', nodes = { { 0, -30, 0 }, { 40, -30, 0 } } } }, 3 end
 seaV.riversVersion = 9

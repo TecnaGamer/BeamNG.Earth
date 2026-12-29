@@ -1049,6 +1049,23 @@ do
   T.check((trees.skipped or 0) == s0 + 2 and count() == 200, 'a new tile: a pass at once')
   trees.update(13, { x = 128 + trees.RECHECK_M + 1, y = 128 })
   T.check((trees.skipped or 0) == s0 + 3, 'then skipped again')
+  -- other vehicles' foci: AI traffic has no trees of its own, so it keeps no pass running; another player's car does
+  local at = { x = 128 + trees.RECHECK_M + 1, y = 128 }
+  local traffic = { x = 400, y = 128, r = 80, trees = false, kind = 'traffic' }
+  trees.setFoci({ traffic })
+  trees.update(13, at)
+  trees.update(13, at)
+  T.check((trees.skipped or 0) == s0 + 5, 'only AI traffic round a standing car: still skipped')
+  trees.setFoci({ traffic, { x = 400, y = 128, r = 320, trees = true, kind = 'player' } })
+  trees.update(13, at)
+  trees.update(13, at)
+  T.check((trees.skipped or 0) == s0 + 5, 'another player\'s car among the traffic: every pass runs')
+  trees.setFoci({ traffic })
+  trees.update(13, at)
+  T.check((trees.skipped or 0) == s0 + 5, 'the other player gone: one more pass (its solid trees)')
+  trees.update(13, at)
+  T.check((trees.skipped or 0) == s0 + 6, '... then skipped again')
+  trees.setFoci({})
 end
 do -- roadside delineators stay traversable, even in the solid near-car pool
   trees.clear()

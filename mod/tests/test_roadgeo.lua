@@ -430,6 +430,30 @@ do
   local n = roads.needDistance(1e9, { x = cx, y = cy, z = 0 })
   T.check(n < 200, 'its colliders pending, measured from the focus (' .. tostring(n) .. ' m)')
   T.check(due == true, 'due for the other player\'s car at the tile')
+  -- several foci: each asked for at its own place (a far car's height the player's), in one table; no table a collider
+  car.z = 7
+  roads.setFoci({ { x = 1, y = 2, z = 3, trees = true }, { x = 4, y = 5, trees = true }, { x = 6, y = 7, z = 8 } })
+  local asked, tables = {}, {}
+  roads.focusDue(function(cut, p)
+    local hard = cut == roads.hardReach(roads.FOCUS_NEED_MS)
+    asked[#asked + 1] = string.format('%g,%g,%g', p.x, p.y, p.z) .. (hard and 'h' or 'n')
+    tables[p] = true
+    return math.huge
+  end, true)
+  local got = table.concat(asked, ' ')
+  T.check(got == '1,2,3n 4,5,7n 6,7,8h', 'focusDue: every focus at its own place: ' .. got)
+  T.check(next(tables, next(tables)) == nil, 'focusDue: one position table for all of them')
+  car.z = 0
+  local at = { x = cx, y = cy, z = 0 }
+  if jit then jit.off() end                -- (compiled, the tables may be optimised away)
+  collectgarbage('collect')
+  collectgarbage('stop')
+  local kb = collectgarbage('count')
+  for _ = 1, 1000 do roads.needDistance(1e9, at) end
+  kb = collectgarbage('count') - kb
+  collectgarbage('restart')
+  if jit then jit.on() end
+  T.check(kb < 16, ('needDistance: 1000 calls, %.1f KB of garbage'):format(kb))
   roads.setFoci({})
   roads.RELOAD_EVERY_S = every
   roads.reset()
