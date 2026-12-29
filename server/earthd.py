@@ -590,6 +590,17 @@ BASE_SIZES = (1024, 2048, 4096)
 def base_ao_vfs(px):
     """The level's flat AO map of ground photo size px (every surface layer's aoBaseTex at that size)."""
     return BASE_AO_VFS if px == BASE_PX else f"{BASE_AO_VFS[:-4]}_{px}.png"
+
+
+@functools.lru_cache(maxsize=16384)
+def global_edge(z, x, y):
+    """A global far tile's edge (m) in its own frame, whatever the anchor: bit for bit the Built.size of its geometry
+    (farfield.build_global), over which blockworker.far_global_tile draws its texture. The same kernel's size, asked for
+    on the smallest mesh it takes (2 x 2 cells at height 0, some microseconds): it is of the tile's corners at h = 0, no
+    height and no cell count in it. GTile.size is the edge in the selecting anchor's plane (the selection's, tq792)."""
+    return float(fast._ef.far_global_mesh(z, x, y, np.zeros((3, 3)), np.zeros((5, 5)), 0.0)[9])
+
+
 # The kept base photos' own version (base_revisit_key): earthd.py is not in the revisit code key (revisit.source_closure
 # takes the modules that call revisit.key / load / store, and this one calls them as revisitmod), so a change here to how
 # a block's photo is made (write_base, write_quick_base's overlap, _base_in's arguments, BASE_SHIFT_M) bumps it, or a
@@ -8031,11 +8042,13 @@ class Server:
 
     def tile_where(self, anchor, tile):
         """(frame, x0, y0, size) of the square a tile's texture is rendered over in that frame: the node's for a piece;
-        a global tile's own frame and its (Mercator) square, about [-s/2, s/2]^2 there."""
+        a global tile's own frame and its (Mercator) square, about [-s/2, s/2]^2 there: global_edge, never the
+        anchor's tile.size (its texture and its key are every anchor's, and the far-tile processes')."""
         if isinstance(tile, farfield.GTile):
             f = geotilesmod.frame(tile.x, tile.y, tile.z)
             f.merc = (tile.z, tile.x, tile.y)   # (imagery: its exact Mercator square for a gutter's fetches, Imagery.square)
-            return f, -tile.size / 2, -tile.size / 2, tile.size
+            s = global_edge(tile.z, tile.x, tile.y)
+            return f, -s / 2, -s / 2, s
         node = tile.base if isinstance(tile, farfield.Piece) else tile
         x0, y0, _, _ = node.bbox
         return anchor.frame, x0, y0, node.size
@@ -8514,6 +8527,9 @@ class Server:
             return revisitmod.key("fartex", "m", farfield.GLOBAL_GEO_VERSION, tile.key, px, chain,
                                   self.tone, im.leaf_on, sk, self.tex_modes, self.layout.cells,
                                   farfield.global_dem_zoom(tile.z, self.layout.cells), *sn,
+                                  # (the edge its rock and snow are drawn over: without this part, a texture kept
+                                  # before tq792 may be drawn over some anchor's)
+                                  ("edge", global_edge(tile.z, tile.x, tile.y)),
                                   *self._far_tex_tag(anchor, tile))
         if isinstance(tile, farfield.Piece):
             tile = tile.base
