@@ -1606,6 +1606,15 @@ do -- the clearance helpers (PR #1281): the car whose map arrived gets the ones 
   extensions, ai = oldExt, oldAi
   st.inOurLevel, getObjectByID, gps.onVehicleMapmgrUpdate, S.get = wasWorld, oldGet, oldAck, oldS
 end
+do -- paused between a rebase's two phases: the rumble loop is told to stop, not left sounding for the whole pause
+  local st, old, calls = core._state(), core._rumble, {}
+  core._rumble = { update = function(_, _, running) calls[#calls + 1] = running end, reset = function() end }
+  local was, paused = st.rebasing, st.paused
+  st.rebasing = { wait = 2, waited = 0 }
+  core.onUpdate(0.05, 0)
+  T.check(#calls == 1 and calls[1] == false and st.rebasing.wait == 2, 'paused in a rebase: the rumble sound fades')
+  core._rumble, st.rebasing, st.paused = old, was, paused
+end
 -- the settings page's "Restart world server": the hello comes at the main menu, a level starts (and ends) after it;
 -- the server's start-time settings and its restart capability outlive both (the user, 2026-11-15: no button)
 serverSend({ type = 'hello', overtureRelease = '2026-11-18.0', protocol = 4, format = 4, cells = 64, serverVersion = '0.4.0', sessionId = 's99r',

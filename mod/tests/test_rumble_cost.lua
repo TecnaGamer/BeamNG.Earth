@@ -82,6 +82,7 @@ local function newCar(y)
   return car
 end
 function getPlayerVehicle() n.engine = n.engine + 1; return car end
+function getObjectByID(i) n.engine = n.engine + 1; if car and car.id == i then return car end end
 
 local FPS, graph = 60, {}
 local function drive(seconds, each)

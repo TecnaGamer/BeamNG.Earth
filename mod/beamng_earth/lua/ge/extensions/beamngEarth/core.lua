@@ -3833,6 +3833,8 @@ local function onUpdate(dtReal, dtSim)
     if rb.wait <= 0 then
       finishRebase()
     else
+      -- (paused, the rebase waits as long as the pause: the rumble loop is faded out here)
+      if st.paused and M._rumble then pcall(M._rumble.update, dtReal, nil, false) end
       drawUi(dtReal)
       return -- positions are in neither frame for decisions this frame
     end

@@ -143,6 +143,8 @@ local function newCar(id)
   return c
 end
 function getPlayerVehicle() return car end
+local gone = {}           -- ids of removed cars
+function getObjectByID(id) if not gone[id] and car and car.id == id then return car end end
 local nav = require('beamngEarth/navgraph')
 -- what a wheel at (x, y) reports: rumbleSensor.lua's format
 local function wheelAt(x, y) return { 1, x, y, 0 } end
@@ -178,6 +180,56 @@ for _, fps in ipairs({ 30, 60, 144, 240 }) do
   T.check(silent and math.abs(silent - from - R.CONTACT_HOLD_S - R.FADE_OUT_S) < 0.08,
     'fade out takes its real time at ' .. fps .. ' fps: ' .. tostring(silent and silent - from))
   nav.rumbleLineAt = lookup
+end
+
+-- A car removed from the world is never touched again: no call on its old object, no warning.
+do
+  local lookup, wasLog, wasById = nav.rumbleLineAt, log, getObjectByID
+  nav.rumbleLineAt = function() return { lateral = 0, halfWidth = 3.8, oneWay = false, edgeKey = 'a:b', dist = 0,
+    dx = 1, dy = 0, x0 = -1000, y0 = 0, len = 1e5, r0 = 3.8, r1 = 3.8 } end
+  local warnings, touched, cars = 0, 0, {}
+  log = function(level) if level == 'W' then warnings = warnings + 1 end end
+  getObjectByID = function(id) return cars[id] end
+  local function add(id)
+    local c = newCar(id)
+    cars[id] = c
+    return c
+  end
+  local function remove(c)
+    cars[c.id] = nil
+    c.queueLuaCommand = function() touched = touched + 1; error('the object is gone') end
+  end
+  local function report()
+    if car and car.sensor then R.receiveWheelPositions(car.id, wheelAt(0, 0)) end
+  end
+
+  R.reset()
+  local old = add(501)
+  car, volume = old, nil
+  drive(60, 1, report)
+  T.check(old.sensor and volume and volume > 0, 'the sound runs in the first car')
+  remove(old)
+  car = add(502)            -- the player switched; the old car is gone
+  drive(60, 1, report)
+  T.check(touched == 0 and warnings == 0, 'switched from a removed car: nothing sent to it, no warning ('
+    .. touched .. ', ' .. warnings .. ')')
+  T.check(car.sensor and volume > 0, '... and the new car has the sound')
+
+  local last, state = car, nil
+  local make = createObject
+  createObject = function(class) state = make(class); return state end
+  R.reset()
+  last.queued = {}
+  drive(60, 1, report)
+  T.check(state and state.playing, 'the loop plays')
+  remove(last)
+  car = nil                 -- removed while the sound runs, no other car
+  local ok = pcall(drive, 60, 1)
+  T.check(ok and state and not state.playing and touched == 0 and warnings == 0,
+    'the car removed while the sound runs: the loop stops, no error, no warning (' .. touched .. ', ' .. warnings .. ')')
+  ok = pcall(R.reset)
+  T.check(ok and touched == 0 and warnings == 0, '... and nothing on reset either')
+  createObject, nav.rumbleLineAt, log, getObjectByID = make, lookup, wasLog, wasById
 end
 
 T.done('test_rumble')

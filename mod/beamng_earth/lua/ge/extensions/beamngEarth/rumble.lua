@@ -39,7 +39,7 @@ M.SENSOR_PAUSE_COMMAND = 'if beamngEarth_rumbleSensor then beamngEarth_rumbleSen
 M.SENSOR_DISABLE_COMMAND = 'if beamngEarth_rumbleSensor then beamngEarth_rumbleSensor.setEnabled(false); extensions.unload("beamngEarth_rumbleSensor") end'
 
 local sample, sinceTick = 0, 0        -- the sampling clock's phase; the real time since the last processed tick
-local sensorVehicleId, sensorVehicle, armed = nil, nil, false     -- the car the sensor is loaded in; is it running
+local sensorVehicleId, armed = nil, false     -- the car the sensor is loaded in (its id only); is it running
 -- wheel index -> { x, y, z, serial = the report it was in; px, py, pz, prev = its place and road at the last processed
 -- report; road = a spare road table; seg, segAt = the road segment looked up for it and when; line = the line it is on }
 local tyres = {}
@@ -129,7 +129,10 @@ function M.receiveWheelPositions(id, list)
   return true
 end
 
-local function queueSensor(vehicle, command)
+-- The car is looked up each time: it may have been removed since (then there is nothing to send, and no warning).
+local function queueSensor(id, command)
+  local vehicle = id and getObjectByID and getObjectByID(id)
+  if not vehicle then return false end
   local ok, result = pcall(function() return vehicle:queueLuaCommand(command) end)
   if (not ok or result == false) and not warnedSensor then
     log('W', 'beamngEarth', 'could not start the player-vehicle rumble sensor')
@@ -149,20 +152,20 @@ end
 
 -- Stops the sensor, which stays loaded for the next strip road; unload: takes it out of the vehicle.
 local function disarmSensor(unload)
-  if sensorVehicle and (armed or unload) then
-    queueSensor(sensorVehicle, unload and M.SENSOR_DISABLE_COMMAND or M.SENSOR_PAUSE_COMMAND)
+  if sensorVehicleId and (armed or unload) then
+    queueSensor(sensorVehicleId, unload and M.SENSOR_DISABLE_COMMAND or M.SENSOR_PAUSE_COMMAND)
   end
-  if unload then sensorVehicleId, sensorVehicle = nil, nil end
+  if unload then sensorVehicleId = nil end
   if not armed then return end
   armed, nearUntil = false, -math.huge
   forgetReports()
   sensorStart.started, sensorStart.inFlight, sensorStart.attempts, sensorStart.retryAt = false, false, 0, 0
 end
 
-local function ensureSensor(vehicle, id, now)
+local function ensureSensor(id, now)
   if id ~= sensorVehicleId then
     disarmSensor(true)
-    sensorVehicleId, sensorVehicle = id, vehicle
+    sensorVehicleId = id
   end
   armed = true
   if sensorStart.started and reportAt and now - reportAt > M.SENSOR_STALE_S then
@@ -171,7 +174,7 @@ local function ensureSensor(vehicle, id, now)
     forgetReports()
   end
   if not sensorStart.started then
-    M.advanceSensorStart(sensorStart, now, function() return queueSensor(vehicle, M.SENSOR_ENABLE_COMMAND) end)
+    M.advanceSensorStart(sensorStart, now, function() return queueSensor(id, M.SENSOR_ENABLE_COMMAND) end)
   end
 end
 
@@ -440,7 +443,7 @@ function M.update(dtReal, graph, running)
     advanceEmitters(dt, NONE, now)
     return
   end
-  ensureSensor(vehicle, id, now)
+  ensureSensor(id, now)
   if not reportAt or processed == serial then
     advanceEmitters(dt, NONE, now)
     return
