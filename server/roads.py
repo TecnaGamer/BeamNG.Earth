@@ -4381,6 +4381,8 @@ class Placement:
         self.args = (urban_fn, widths, bool(left_hand))
         self.on = any(_placement_rows(f) for f in self.cells)
         self.copies = copies_of(self.cells) if self.on else None
+        self.asked = None           # (placement_context: all the cells its key names, the empty ones too)
+        self.used = 0.0             # (... and the monotonic time it was last asked for: sweep_placements)
         self._index = None
         self._jmemo = {}            # (id(feats), row, fid) -> joints (ring asks moves and shift: each asked them again)
 
@@ -4563,20 +4565,35 @@ def clear_placements():
         _PLACEMENT_LRU.clear()
 
 
+def sweep_placements(gone, idle_s):
+    """The kept Placements nobody asked for in idle_s with a cell the map data let go of (gone: mapdata.let_go) let go
+    themselves (MapData.sweep_memos: any thread, builds running; a build keeps the Placement it was given)."""
+    now = time.monotonic()
+    with _PLACEMENT_LOCK:
+        out = [e for e in _PLACEMENT_LRU if now - e[1].used >= idle_s and any(gone(f) for f in e[1].asked or ())]
+        if out:
+            drop = {id(e) for e in out}
+            _PLACEMENT_LRU[:] = [e for e in _PLACEMENT_LRU if id(e) not in drop]
+    while out:                      # (freed outside the lock and one at a time: other threads run in between)
+        out.pop()
+
+
 def placement_context(cells, urban_fn=None, widths=None, left_hand=False):
     """The Placement of cells' roads with road_specs(feats, urban_fn, widths, left_hand)'s widths: one per tile (each
     caller moving the roads' lines by it: road tiles, grading, the traffic AI's lanes, the signs' rows, decks). The
     same cells and arguments get the same one back (the last _PLACEMENT_LRU_N kept: about 12 callers a tile each built
-    its own, its end index and every road's joints again, 2026-11-09); a Placement holds its cells, so their ids stay
-    theirs while it is kept."""
+    its own, its end index and every road's joints again, 2026-11-09); the Placement holds the cells asked for (asked:
+    the empty ones too, which its cells leave out but the key names), so their ids stay theirs while it is kept."""
     cells = list(cells or ())
     key = (tuple((id(f), getattr(f, "_road_revision", 0)) for f in cells), _callable_key(urban_fn), id(widths),
            bool(left_hand))         # (_road_revision: roadlanes.invalidate, lane tags joined after a first read)
     with _PLACEMENT_LOCK:
         for k, pl in _PLACEMENT_LRU:
             if k == key:
+                pl.used = time.monotonic()
                 return pl
     pl = Placement(cells, urban_fn, widths, left_hand)
+    pl.asked, pl.used = cells, time.monotonic()
     with _PLACEMENT_LOCK:
         _PLACEMENT_LRU.append((key, pl))
         del _PLACEMENT_LRU[:-_PLACEMENT_LRU_N]
