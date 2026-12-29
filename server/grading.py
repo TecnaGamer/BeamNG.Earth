@@ -1762,8 +1762,6 @@ def _plan(xy, z, spec, abut=(False, False), ext=(0, 0), step=PROFILE_STEP, bank_
         every4 = max(1, int(round(VERTEX_STEP / PROFILE_STEP)))
         keep = np.union1d(np.r_[np.arange(0, len(xy) - 1, every4), len(xy) - 1],
                           np.flatnonzero(np.abs(damage) > 1e-3))
-    # (a motorway's slip road with its lanes known holds no more than its own width, paint below: one of 8.3 m held its
-    # class's 13.4 and cut 0.6 m into the edge of the ramp beside it, Boston's Bowker Overpass)
     # Where a street-edge profile is known, grade its actual carriageway.
     # Legacy streets still allow enough flat ground for their urban width.
     width = max(spec.width, roadsmod.carriageway(spec.cls, spec.kind, True, None, spec.oneway)) \
@@ -1775,6 +1773,8 @@ def _plan(xy, z, spec, abut=(False, False), ext=(0, 0), step=PROFILE_STEP, bank_
                                                   spec.oneway)) \
         if built and not getattr(spec, "mountain", False) and spec.cls not in ("motorway", "trunk") \
         and getattr(spec, "street", None) is None else width
+    # (a motorway's slip road with its lanes known holds no more than its own width: one of 8.3 m held its
+    # class's 13.4 and cut 0.6 m into the edge of the ramp beside it, Boston's Bowker Overpass)
     if _slip_width(spec):
         paint = min(paint, spec.width)
     if spec.median:             # a divided road's carriageway: never over the other one
