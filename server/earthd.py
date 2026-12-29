@@ -119,6 +119,7 @@ import urgency as urgencymod  # noqa: E402
 import firstground as firstgroundmod  # noqa: E402
 import placepreview as placepreviewmod  # noqa: E402
 import placenames as placenamesmod  # noqa: E402
+import mapextras as mapextrasmod  # noqa: E402
 import maplabels as maplabelsmod  # noqa: E402
 import places as placesmod  # noqa: E402
 import placedetails as placedetailsmod  # noqa: E402
@@ -1703,6 +1704,9 @@ class Server:
         # the modding API's places (places.py): their own thread, so an add-on asking often never holds up the status
         # bar's names or the 3D map's labels on place_pool
         self.api_pool = ThreadPoolExecutor(1, thread_name_prefix="api-places")
+        # the 2D map's places and city border, the minimap's street names (mapextras.py): a thread each, as any of them can
+        # wait for a download
+        self.extras_pools = {k: ThreadPoolExecutor(1, thread_name_prefix="map-" + k) for k in mapextrasmod.LAYERS}
         # place details (placedetails.py): disk reads only, a thread of their own so a places follow-up's tile fetch on
         # api_pool never holds up an answer that is already on disk
         self.details_pool = ThreadPoolExecutor(1, thread_name_prefix="place-details")
@@ -11004,6 +11008,39 @@ class Connection:
             log.debug("plants: %s", out["error"])
         self.send(out)
 
+    async def map_extras(self, msg):
+        """The 2D map's places and city border, the minimap's street names {"id", "what": "places" | "border" |
+        "streets", "lat", "lon", "zoom", "r_km"} -> map_extras_result {"id", "what", "partial", "rows"? | "name"?,
+        "rings"?, "error"?} (mapextras.query: map cells read as background jobs, the missing ones on the next ask)."""
+        what = msg.get("what")
+        out = {"type": "map_extras_result", "id": msg.get("id"), "what": what if isinstance(what, str) else "",
+               "partial": False}
+        try:
+            if out["what"] not in mapextrasmod.LAYERS:
+                raise ValueError("unknown layer")
+            lat, lon = float(msg["lat"]), float(msg["lon"])
+            zoom, r_km = float(msg.get("zoom") or 0.0), float(msg.get("r_km") or 1.0)
+            # one of each layer at a time, the newest ask only: a view left behind loads nothing more
+            seqs = self.__dict__.setdefault("_map_extras_seq", {})
+            seqs[what] = seq = seqs.get(what, 0) + 1
+            sofar = {}
+            job = asyncio.get_running_loop().run_in_executor(
+                self.s.extras_pools[what], lambda: mapextrasmod.query(
+                    self.s.mapdata, self.s.place_names(), what, lat, lon, zoom, r_km, lambda: seqs[what] != seq,
+                    lambda some: sofar.setdefault("out", some)))
+            job.add_done_callback(lambda f: f.cancelled() or f.exception())    # (one left behind: its error is read)
+            done, _ = await asyncio.wait({job}, timeout=mapextrasmod.ANSWER_S)
+            if done:
+                out.update(job.result())
+            else:                   # (a long download goes on: the next ask finds what came)
+                out.update(sofar.get("out", {}), partial=True)
+        except mapextrasmod.Superseded:
+            return
+        except Exception as e:      # a bad ask, an unreadable cell: an empty answer that says why
+            out["error"] = f"{type(e).__name__}: {e}"[:200]
+            log.debug("map extras: %s", out["error"])
+        self.send(out)
+
     async def debug_map(self, msg):
         """Bounded, read-only placement overlays; never starts world generation."""
         out = {"type": "debug_map_result", "id": msg.get("id")}
@@ -11776,6 +11813,8 @@ class Connection:
             self.spawn(self.stations(msg))
         elif kind == "plants":                  # the map's power plant layer (powerplants.py)
             self.spawn(self.plants_query(msg))
+        elif kind == "map_extras":              # the 2D map's places and city border (mapextras.py)
+            self.spawn(self.map_extras(msg))
         elif kind == "plant_geo":               # the "Power plants" setting turned on / off in play
             import powerplants
             on = bool(msg.get("on")) and powerplants.available()
