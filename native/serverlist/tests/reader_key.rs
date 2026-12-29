@@ -116,17 +116,6 @@ impl Collector {
         }
         panic!("under {n} read lines: {:?}", self.log.lock().unwrap());
     }
-
-    /// Whether the log gets a line with this text (written by the server's own thread, maybe after its first answer).
-    fn logged(&self, text: &str) -> bool {
-        for _ in 0..100 {
-            if self.log.lock().unwrap().iter().any(|l| l.contains(text)) {
-                return true;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        false
-    }
 }
 
 #[test]
@@ -214,7 +203,7 @@ fn the_version_cut_off() {
         let c = start_from("cutoff-bad", Some(MAIN), Some(READER), Some(bad));
         assert_eq!(c.ask("GET", "/reports/list", Some(READER), "").0, 401, "{bad:?}");
         assert_eq!(c.ask("GET", "/reports/list", Some(MAIN), "").0, 200);
-        assert!(c.logged("BNGE_REPORTS_READ_FROM_VERSION is not a version"));
+        assert!(c.log.lock().unwrap().iter().any(|l| l.contains("BNGE_REPORTS_READ_FROM_VERSION is not a version")));
     }
 }
 
@@ -233,12 +222,12 @@ fn unset_short_or_equal_keys_stay_closed() {
     drop(c);
     let c = start("short", Some(MAIN), Some(&READER[..31]));
     assert_eq!(c.ask("GET", "/reports/list", Some(&READER[..31]), "").0, 401);
-    assert!(c.logged("BNGE_REPORTS_READ_TOKEN refused"));
+    assert!(c.log.lock().unwrap().iter().any(|l| l.contains("BNGE_REPORTS_READ_TOKEN refused")));
     drop(c);
     // the same key for both: the main one, with no read key beside it
     let c = start("equal", Some(READER), Some(READER));
     assert_eq!(c.ask("GET", "/stats/private", Some(READER), "").0, 200);
-    assert!(c.logged("the same as BNGE_TELEMETRY_TOKEN"));
+    assert!(c.log.lock().unwrap().iter().any(|l| l.contains("the same as BNGE_TELEMETRY_TOKEN")));
     drop(c);
     // the read key alone: the reports, and no private statistics
     let c = start("alone", None, Some(READER));

@@ -101,11 +101,13 @@ local function col(c, a)
 end
 
 -- text with a halo at (x, y) top-left
+-- (n: how many copies make the halo, all eight unless given; the last four are the corners)
 local HALO = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}, {0.7, 0.7}, {-0.7, 0.7}, {0.7, -0.7}, {-0.7, -0.7}}
-local function haloText(dl, x, y, text, c, a, scale)
+local function haloText(dl, x, y, text, c, a, scale, n)
   local hc = im.GetColorU322(im.ImVec4(0, 0, 0, 0.75 * a))
   local d = 1.3 * scale
-  for _, o in ipairs(HALO) do
+  for i = 9 - (n or 8), 8 do
+    local o = HALO[i]
     im.ImDrawList_AddText1(dl, im.ImVec2(x + o[1] * d, y + o[2] * d), hc, text)
   end
   im.ImDrawList_AddText1(dl, im.ImVec2(x, y), col(c, a), text)
@@ -147,7 +149,7 @@ local function turnedText(dl, x, y, ang, d, a, scale, mx, my)
   local ok, n0 = pcall(corners, dl)
   if not ok or type(n0) ~= 'number' then M.canTurn = false; return false end
   mx, my = math.floor(mx), math.floor(my)
-  haloText(dl, mx - d.tw / 2, my - d.th / 2, d.text, d.c, a, scale)
+  haloText(dl, mx - d.tw / 2, my - d.th / 2, d.text, d.c, a, scale, d.halo)
   local fine, turned = pcall(M.turn, dl, n0, mx, my, math.cos(ang), math.sin(ang), x, y,
     {d.tw / 2 + d.th + 4, d.th * 2 + 4})
   M.canTurn = fine and turned or false
@@ -341,32 +343,37 @@ end
 
 -- ---- the names of streets on the game's minimap (minimapview.lua). Its picture is put in its ImGui window after our turn
 -- to draw, over anything drawn in that window: the names go on the foreground list, above the windows
--- Where the current ImGui window's next item goes: { x, y (its top left, on the desktop), w, h (whole px) }
-function M.itemBox()
+-- The top left of the current ImGui window's first item, on the desktop: x, y. (Not the cursor: the game has put an empty
+-- item of a pixel there before our turn.)
+function M.itemCorner()
   if not im and not init() then return nil end
-  local p, s = im.GetCursorScreenPos(), im.GetContentRegionAvail()
-  return { x = p.x, y = p.y, w = math.floor(s.x), h = math.floor(s.y) }
+  local w, c = im.GetWindowPos(), im.GetCursorStartPos()
+  return w.x + c.x, w.y + c.y
 end
 
--- fn(size(text) -> w, h; put(text, x, y, ang, scale)) with the names' font at px set; put draws text round its
--- middle (x, y), turned by ang, level where this game cannot turn it
-function M.streetText(px, fn)
-  if not im and not init() then return end
-  local dl = im.GetForegroundDrawList1()
-  local vp = im.GetMainViewport()
+function M.streetFont(px) useFont('bold', px) end       -- (then endFont, whatever happens)
+M.endFont = endFont
+
+function M.streetSize(t)
+  local s = im.CalcTextSize(t)
+  return s.x, s.y
+end
+
+-- list: { t, sx, sy (its middle from (x0, y0)), ang, w, h }; level where this game cannot turn text
+local STREET = {tw = 0, th = 0, text = '', c = {1, 1, 1}, halo = 4}
+function M.streetTexts(list, x0, y0, scale)
+  if #list == 0 then return end
+  local dl, vp = im.GetForegroundDrawList1(), im.GetMainViewport()
   local mx, my = vp.Pos.x + vp.Size.x / 2, vp.Pos.y + vp.Size.y / 2
-  useFont('bold', px)
-  local ok, err = pcall(fn, function(t)
-    local s = im.CalcTextSize(t)
-    return s.x, s.y
-  end, function(t, x, y, ang, scale)
-    local s = im.CalcTextSize(t)
-    local d = {text = t, tw = s.x, th = s.y, c = {1, 1, 1}}
-    if math.abs(ang) > 0.01 and turnedText(dl, x, y, ang, d, 1, scale, mx, my) then return end
-    haloText(dl, x - s.x / 2, y - s.y / 2, t, d.c, 1, scale)
-  end)
-  endFont()
-  if not ok then error(err, 0) end
+  local d = STREET
+  for i = 1, #list do
+    local p = list[i]
+    d.text, d.tw, d.th = p.t, p.w, p.h
+    local x, y = x0 + p.sx, y0 + p.sy
+    if math.abs(p.ang) <= 0.01 or not turnedText(dl, x, y, p.ang, d, 1, scale, mx, my) then
+      haloText(dl, x - p.w / 2, y - p.h / 2, p.t, d.c, 1, scale, d.halo)
+    end
+  end
 end
 
 function M.clear() state = {} end

@@ -110,6 +110,9 @@ class BorderTest(unittest.TestCase):
         self.assertLessEqual(len(out[0]), 2 * mapextras.RING_POINTS_MAX)
         self.assertEqual(out[0][:2], out[0][-2:])
         json.dumps(out)
+        out = mapextras.rings_out([[square(i, 50, 0.2, 5000)] for i in range(40)])      # (many long ones: all in all bounded)
+        self.assertLessEqual(sum(len(r) for r in out), 2 * mapextras.POINTS_MAX)
+        self.assertGreater(len(out), 1)
 
 
 class QueryTest(unittest.TestCase):

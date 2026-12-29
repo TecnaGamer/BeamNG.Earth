@@ -130,16 +130,16 @@ T.check(p < 90 and p > 0, 'other places keep their distance: ' .. p / 9)
 reachable, labels.canTurn = true, nil
 newList()
 im.GetForegroundDrawList1 = function() return dl end
-im.GetCursorScreenPos = function() return { x = 25, y = 705 } end
-im.GetContentRegionAvail = function() return { x = 300.6, y = 300.2 } end
-local box = labels.itemBox()
-T.check(box.x == 25 and box.y == 705 and box.w == 300 and box.h == 300, 'where the minimap is')
-labels.streetText(13, function(size, put)
-  local w, h = size('MAIN ST')
-  T.check(w == 70 and h == 16, 'its size')
-  put('MAIN ST', 100, 800, math.rad(-60), 1)
-end)
+im.GetWindowPos = function() return { x = 20, y = 700 } end
+im.GetCursorStartPos = function() return { x = 5, y = 5 } end
+local bx, by = labels.itemCorner()
+T.check(bx == 25 and by == 705, 'where the minimap is')
+labels.streetFont(13)
+local w, h = labels.streetSize('MAIN ST')
+T.check(w == 70 and h == 16, 'its size')
+labels.streetTexts({ { t = 'MAIN ST', sx = 75, sy = 95, ang = math.rad(-60), w = w, h = h } }, bx, by, 1)
+labels.endFont()
+T.check(#texts == 5, 'a lighter halo there: ' .. #texts)
 local mx, my, ma = pose(dl.n - 28, 7)
 T.check(math.abs(mx - 100) < 1 and math.abs(my - 800) < 1 and math.abs(ma - 60) < 0.2, 'a name on the minimap: ' .. mx .. ', ' .. my .. ', ' .. ma)
-T.check(not pcall(labels.streetText, 13, function() error('x') end), 'an error is handed on, the font put back')
 T.done('test_maplabels3d')

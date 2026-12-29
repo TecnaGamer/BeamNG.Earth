@@ -7,8 +7,7 @@
 -- Names: the streets round the car come from the server (map_extras "streets": the 3D map's own rows, server
 -- maplabels.street_labels), asked for again every ASK_MOVE_M; only while the minimap is drawn. The game's minimap has no
 -- text of its own: the names are ImGui text over it, turned along their road (maplabels3d.streetText), the bigger
--- roads first, none over another, all inside a circle of half its smaller side: right for the round minimap (a mask in
--- its picture, half its width) and inside the rectangular one.
+-- roads first, none over another, all inside what shows of the minimap (the game's own test: its picture is larger).
 local M = {}
 
 M.STEPS = { 'closest', 'closer', 'normal', 'farther', 'farthest' }
@@ -23,6 +22,7 @@ M.NAMES_MAX = 7
 M.SAME_NAME_PX = 170        -- (at 400 px of minimap)
 M.FONT_PX = 13
 M.EDGE_PX = 12              -- (the round one fades out over its last 10 px)
+M.CHOOSE_S = 0.25          -- the names are chosen this often, and moved every frame
 M.KEEP_BONUS = 1.5          -- a name shown last frame ranks this much ahead: no flicker
 M.UPRIGHT = math.rad(84)
 
@@ -35,7 +35,6 @@ local rows, placedFor = {}, nil
 local rowsAt = nil          -- where they were asked for { lat, lon }
 local asked = nil           -- { id, t, lat, lon, done, partial }
 local askId = 0
-local shown = {}            -- row -> its angle last frame
 
 function M.factor() return M.FACTORS[M.zoom] or 1 end
 
@@ -75,7 +74,7 @@ function M.unhook()
   broken = false
 end
 
-function M.clear() rows, rowsAt, placedFor, asked, shown = {}, nil, nil, nil, {} end
+function M.clear() rows, rowsAt, placedFor, asked = {}, nil, nil, nil end
 
 -- Pure: metres between two places near each other
 local function metres(a, b)
@@ -101,7 +100,7 @@ local function ask(core, player, now)
       -- (a partial answer with fewer names does not take away those there for about the same place)
       if not r.error and type(r.rows) == 'table'
           and (not r.partial or #r.rows >= #rows or metres(asked, rowsAt) > M.ASK_RADIUS_KM * 1000) then
-        rows, rowsAt, placedFor, shown = {}, asked, nil, {}
+        rows, rowsAt, placedFor = {}, asked, nil
         for _, q in ipairs(r.rows) do
           if type(q) == 'table' and type(q[1]) == 'string' and tonumber(q[2]) and tonumber(q[3]) and tonumber(q[5]) then
             rows[#rows + 1] = { t = q[1], lat = q[2], lon = q[3], r = tonumber(q[4]) or 60, b = q[5] }
@@ -142,102 +141,168 @@ function M.readable(ang, was)
   return ang
 end
 
--- Pure: the corners of a w x h box turned by ang round (x, y)
-local function corners(x, y, w, h, ang)
+-- Pure: the corners of a w x h box turned by ang round (x, y), in q (its table used again)
+function M.corners(q, x, y, w, h, ang)
   local c, s = math.cos(ang), math.sin(ang)
   local ux, uy, vx, vy = c * w / 2, s * w / 2, -s * h / 2, c * h / 2
-  return { x - ux - vx, y - uy - vy, x + ux - vx, y + uy - vy, x + ux + vx, y + uy + vy, x - ux + vx, y - uy + vy }
+  q[1], q[2], q[3], q[4] = x - ux - vx, y - uy - vy, x + ux - vx, y + uy - vy
+  q[5], q[6], q[7], q[8] = x + ux + vx, y + uy + vy, x - ux + vx, y - uy + vy
+  return q
 end
 
--- Pure: do all corners lie in the circle in the middle of the minimap (w x h px)?
-function M.within(q, w, h, edge)
-  local rr = (math.min(w, h) / 2 - edge) ^ 2
-  for i = 1, 7, 2 do
-    if (q[i] - w / 2) ^ 2 + (q[i + 1] - h / 2) ^ 2 > rr then return false end
-  end
+-- Is (x, y) (px in the picture) inside the minimap's visible part, edge px from its side? The game's own test, for the
+-- round and the rectangular one: the picture is larger than what shows of it, by up to 50 px on each side. It moves the
+-- point it is given: one of our own.
+local probe = nil
+local function clamped(clamp, x, y, edge)
+  probe = probe or vec3(0, 0, 0)
+  probe:set(x, y, 0)
+  local _, out = clamp(probe, edge)
+  return out and true or false
+end
+function M.within(clamp, q, edge)
+  for i = 1, 7, 2 do if clamped(clamp, q[i], q[i + 1], edge) then return false end end
   return true
 end
 
--- Pure: do two turned boxes meet? (the separating axes of both)
-function M.meet(a, b)
-  for _, q in ipairs({ a, b }) do
-    for i = 1, 3, 2 do
-      local nx, ny = q[i + 3] - q[i + 1], q[i] - q[i + 2]
-      local a0, a1, b0, b1 = math.huge, -math.huge, math.huge, -math.huge
-      for j = 1, 7, 2 do
-        local pa, pb = a[j] * nx + a[j + 1] * ny, b[j] * nx + b[j + 1] * ny
-        a0, a1, b0, b1 = math.min(a0, pa), math.max(a1, pa), math.min(b0, pb), math.max(b1, pb)
-      end
-      if a1 <= b0 or b1 <= a0 then return false end
+-- The visible part's middle and size, in v: cx, cy, w, h (from where points far outside are moved to).
+local FAR = 1e6
+function M.area(clamp, v)
+  clamped(clamp, -FAR, -FAR, 0)
+  local x0, y0 = probe.x, probe.y
+  clamped(clamp, FAR, FAR, 0)
+  v.cx, v.cy = (x0 + probe.x) / 2, (y0 + probe.y) / 2
+  clamped(clamp, -FAR, v.cy, 0)
+  x0 = probe.x
+  clamped(clamp, FAR, v.cy, 0)
+  v.w = probe.x - x0
+  clamped(clamp, v.cx, -FAR, 0)
+  y0 = probe.y
+  clamped(clamp, v.cx, FAR, 0)
+  v.h = probe.y - y0
+  v.scale = math.min(v.w, v.h) / 400
+  return v
+end
+
+-- Pure: is there a gap between boxes a and b along one of a's sides?
+local function apart(a, b)
+  for i = 1, 3, 2 do
+    local nx, ny = a[i + 3] - a[i + 1], a[i] - a[i + 2]
+    local a0, a1, b0, b1 = math.huge, -math.huge, math.huge, -math.huge
+    for j = 1, 7, 2 do
+      local pa, pb = a[j] * nx + a[j + 1] * ny, b[j] * nx + b[j + 1] * ny
+      a0, a1, b0, b1 = math.min(a0, pa), math.max(a1, pa), math.min(b0, pb), math.max(b1, pb)
     end
+    if a1 <= b0 or b1 <= a0 then return true end
   end
-  return true
+  return false
+end
+-- Pure: do two turned boxes meet?
+function M.meet(a, b) return not apart(a, b) and not apart(b, a) end
+
+local function before(a, b)
+  if a.prio ~= b.prio then return a.prio < b.prio end
+  if a.t ~= b.t then return a.t < b.t end
+  return a.d < b.d
 end
 
--- Pure but for size(text) -> w, h: the names to draw, [{t, x, y, ang, w, h, row}]. list: rows with sx, sy (px in the
--- minimap) and ang; view: {w, h, scale (1 at 400 px)}.
-function M.pick(list, view, size)
-  local cx, cy = view.w / 2, view.h / 2
-  for _, p in ipairs(list) do
-    p.d = math.sqrt((p.sx - cx) ^ 2 + (p.sy - cy) ^ 2)
+-- Pure but for size(row) (sets the text's w, h): the rows to draw, in out. list: rows with sx, sy (px in the picture), ang
+-- and was (drawn until now); view: area()'s, and edge, clamp.
+function M.pick(list, view, size, out)
+  for i = 1, #list do
+    local p = list[i]
+    p.d = math.sqrt((p.sx - view.cx) ^ 2 + (p.sy - view.cy) ^ 2)
     p.prio = (p.r or 60) + p.d / math.max(1, view.w) * 4 - (p.was and M.KEEP_BONUS or 0)
   end
-  table.sort(list, function(a, b)
-    if a.prio ~= b.prio then return a.prio < b.prio end
-    if a.t ~= b.t then return a.t < b.t end
-    return a.d < b.d
-  end)
-  local out, boxes = {}, {}
-  for _, p in ipairs(list) do
-    if #out >= M.NAMES_MAX then break end
-    local ok = true
-    for _, q in ipairs(out) do
-      if q.t == p.t and (q.x - p.sx) ^ 2 + (q.y - p.sy) ^ 2 < (M.SAME_NAME_PX * view.scale) ^ 2 then ok = false; break end
+  table.sort(list, before)
+  local n, same = 0, (M.SAME_NAME_PX * view.scale) ^ 2
+  for i = 1, #list do
+    if n >= M.NAMES_MAX then break end
+    local p, ok = list[i], true
+    for k = 1, n do
+      local q = out[k]
+      if q.t == p.t and (q.sx - p.sx) ^ 2 + (q.sy - p.sy) ^ 2 < same then ok = false; break end
     end
     if ok then
-      local w, h = size(p.t)
-      local box = corners(p.sx, p.sy, w + 6 * view.scale, h, p.ang)
-      ok = M.within(box, view.w, view.h, M.EDGE_PX * view.scale)
-      for _, b in ipairs(boxes) do if ok and M.meet(b, box) then ok = false end end
-      if ok then
-        boxes[#boxes + 1] = box
-        out[#out + 1] = { t = p.t, x = p.sx, y = p.sy, ang = p.ang, w = w, h = h, row = p.row }
-      end
+      size(p)
+      p.box = M.corners(p.box or {}, p.sx, p.sy, p.w + 6 * view.scale, p.h, p.ang)
+      ok = M.within(view.clamp, p.box, view.edge)
+      for k = 1, n do if ok and M.meet(out[k].box, p.box) then ok = false end end
+      if ok then n = n + 1; out[n] = p end
     end
   end
+  for k = #out, n + 1, -1 do out[k] = nil end
   return out
+end
+
+-- the tables of drawNames, used again each frame
+local view, near, chosen, put = {}, {}, {}, {}
+local chosenAt, chosenOf, fontPx = nil, nil, nil
+
+-- A row's place in the picture and its road's direction there.
+local function toMap(p, xx, xy, yx, yy, ox, oy)
+  p.sx, p.sy = xx * p.x + xy * p.y + ox, yx * p.x + yy * p.y + oy
+  local dx, dy = p.x2 - p.x, p.y2 - p.y
+  p.ang = M.readable(math.atan2(yx * dx + yy * dy, xx * dx + xy * dy), p.was and p.ang or nil)
+end
+
+local function size(p)
+  if p.px ~= fontPx then p.px, p.w, p.h = fontPx, require('beamngEarth/maplabels3d').streetSize(p.t) end
+end
+
+-- Which names: the rows' places in the picture, then pick.
+local function choose(clamp, xx, xy, yx, yy, ox, oy)
+  local n = 0
+  for i = 1, #rows do
+    local p = rows[i]
+    toMap(p, xx, xy, yx, yy, ox, oy)
+    if not clamped(clamp, p.sx, p.sy, view.edge) then n = n + 1; near[n] = p end
+  end
+  for i = #near, n + 1, -1 do near[i] = nil end
+  M.pick(near, view, size, chosen)
+  for i = 1, #rows do rows[i].was = false end
+  for i = 1, #chosen do chosen[i].was = true end
+end
+
+-- (the names' font is set) The names chosen every CHOOSE_S, or for new rows; where they are, every frame.
+local function drawChosen(text, clamp, now, x0, y0, xx, xy, yx, yy, ox, oy)
+  if chosenOf ~= rows or not chosenAt or now < chosenAt or now - chosenAt >= M.CHOOSE_S then
+    choose(clamp, xx, xy, yx, yy, ox, oy)
+    chosenAt, chosenOf = now, rows
+  end
+  local n = 0
+  for i = 1, #chosen do
+    local p = chosen[i]
+    toMap(p, xx, xy, yx, yy, ox, oy)
+    size(p)
+    if M.within(clamp, M.corners(p.box, p.sx, p.sy, p.w, p.h, p.ang), view.edge) then n = n + 1; put[n] = p end
+  end
+  for i = #put, n + 1, -1 do put[i] = nil end
+  text.streetTexts(put, x0, y0, view.scale)
 end
 
 local function drawNames(core, st, now)
   local utils = rawget(_G, 'ui_apps_minimap_utils')
   local a = st.anchor
-  if not utils or type(utils.getWorldToMapTransform) ~= 'function' or not a then return end
+  if not utils or not a then return end
+  local clamp = utils.setClampToBounds
+  if type(utils.getWorldToMapTransform) ~= 'function' or type(clamp) ~= 'function' then return end
   ask(core, st.player, now)
   if #rows == 0 then return end
-  local text = require('beamngEarth/maplabels3d')
-  local win = text.itemBox()
-  if not win or win.w < 60 or win.h < 60 then return end
+  M.area(clamp, view)
+  if not (view.w > 60 and view.h > 60) then return end
+  view.edge, view.clamp = M.EDGE_PX * view.scale, clamp
   place(a)
   local xx, xy, yx, yy, ox, oy = utils.getWorldToMapTransform()
   if not (xx and xy and yx and yy and ox and oy) then return end
-  local view = { w = win.w, h = win.h, scale = math.min(win.w, win.h) / 400 }
-  local list = {}
-  for _, p in ipairs(rows) do
-    local sx, sy = xx * p.x + xy * p.y + ox, yx * p.x + yy * p.y + oy
-    if sx > 0 and sy > 0 and sx < win.w and sy < win.h then
-      local dx, dy = xx * (p.x2 - p.x) + xy * (p.y2 - p.y), yx * (p.x2 - p.x) + yy * (p.y2 - p.y)
-      list[#list + 1] = { t = p.t, r = p.r, sx = sx, sy = sy, ang = M.readable(math.atan2(dy, dx), shown[p]),
-        was = shown[p] ~= nil, row = p }
-    end
-  end
-  shown = {}
-  if #list == 0 then return end
-  text.streetText(M.FONT_PX * view.scale, function(size, put)
-    for _, n in ipairs(M.pick(list, view, size)) do
-      shown[n.row] = n.ang
-      put(n.t, win.x + n.x, win.y + n.y, n.ang, view.scale)
-    end
-  end)
+  local text = require('beamngEarth/maplabels3d')
+  local x0, y0 = text.itemCorner()
+  if not x0 then return end
+  fontPx = M.FONT_PX * view.scale
+  text.streetFont(fontPx)
+  local ok, err = pcall(drawChosen, text, clamp, now, x0, y0, xx, xy, yx, yy, ox, oy)
+  text.endFont()
+  if not ok then error(err, 0) end
 end
 
 -- From the game's onDrawOnMinimap (core), inside the minimap's own ImGui window.

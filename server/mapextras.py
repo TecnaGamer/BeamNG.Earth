@@ -31,7 +31,8 @@ TOWN_NEAR_M = 6000.0                    # and the small ones close by, which a d
 LAYERS = ("places", "border", "streets")
 ANSWER_S = 6.0                          # an ask is answered within this, "partial" where its data is still loading
 RING_POINTS_MAX = 1500                  # points sent of an outline's ring at most: ~a point a pixel on the screen
-RINGS_MAX = 60                          # rings sent at most, the longest first (a city's islets)
+RINGS_MAX = 60                          # rings sent at most, the longest first (a city's islets) ...
+POINTS_MAX = 12000                      # ... and points of all of them (the longest ring always)
 AREA_KINDS = ("locality", "localadmin", "county")
 
 
@@ -85,10 +86,13 @@ def rings_out(parts):
     """The rings to draw, [[lon, lat, lon, lat, ...], ...]: the longest RINGS_MAX, each thinned to RING_POINTS_MAX
     points (its first and last kept: a closed ring stays closed). Pure."""
     rings = sorted((r for p in parts for r in p), key=len, reverse=True)[:RINGS_MAX]
-    out = []
+    out, n = [], 0
     for r in rings:
         if len(r) > RING_POINTS_MAX:
             r = r[np.unique(np.linspace(0, len(r) - 1, RING_POINTS_MAX).round().astype(np.int64))]
+        n += len(r)
+        if out and n > POINTS_MAX:
+            break
         out.append([round(float(v), 5) for v in np.asarray(r).ravel()])
     return out
 
