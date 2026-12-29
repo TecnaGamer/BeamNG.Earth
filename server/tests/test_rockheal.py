@@ -279,6 +279,13 @@ class RockHealTest(unittest.TestCase):
             first, _ = case.build('one', 'cache', harness.source(lambda key, kind: []))
             self.assertEqual(first[2].get("photo_pending"), 1, first[2])
             self.assertFalse(case.kept('cache'))
+            # (a saved area's build of it: short of the photo alone, no failure; areas.py)
+            ahead = case.bw.prebuild_geo(case.gx, case.gy, 15, str(case.root / 'scratch'), True, False, False, False,
+                                         0., None, 'FR', '/test', pole_profile=case.profile)
+            self.assertEqual(ahead, case.bw.NO_PHOTO)
+            import areas
+            self.assertEqual(areas.NO_PHOTO, case.bw.NO_PHOTO)
+            tints.pop()
             for x, y in tiles:
                 path = cache / 'imagery' / self.source[0] / str(self.source[1]) / str(x) / f'{y}.jpg'
                 path.parent.mkdir(parents=True, exist_ok=True)

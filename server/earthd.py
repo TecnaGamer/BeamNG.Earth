@@ -3791,7 +3791,8 @@ class Server:
 
     def prebuild_geo(self, gx, gy):
         """Saved areas' world phase: geotile (gx, gy)'s road content built into the revisit cache in a road process
-        (blockworker.prebuild_geo), the game sent nothing. -> its revisit key, or None (not complete: tried later)."""
+        (blockworker.prebuild_geo), the game sent nothing. -> its revisit key, or None (not complete: tried later),
+        blockworker.NO_PHOTO (short of its rock's photo alone)."""
         if self.mapdata is None or self.road_pool is None or not revisitmod.ON:
             return None
         import roadz

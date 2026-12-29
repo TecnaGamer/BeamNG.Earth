@@ -113,6 +113,9 @@ SIZES = {"dem": 110e3, "img": 25e3, "cell": 120e3}      # bytes on disk (a cell:
                                                         # knows no better
 
 
+NO_PHOTO = ""               # (prebuild_geo's answer for a tile short of its rock's photo alone: blockworker.NO_PHOTO)
+
+
 def unavailable_msg(n, why=""):
     """The done area's note when n of its items could not be downloaded (MAX_FAILED_PASSES); why: the commonest
     reason (reason())."""
@@ -512,6 +515,9 @@ class Areas:
             im = self.s.imagery
             parts["img"] = ([self._chain_at(im, box, self._unasked(a)), self._img_zoom(box)] if im is not None
                             and hasattr(im, "chain") else None)
+            rock = self._rock()
+            if rock is not None:        # (only with the rock on: the other areas' stamps stay)
+                parts["rock"] = [rock[0].name, rock[1]]
         except Exception as e:      # (an input that cannot be read now: not decided)
             log.debug("areas: %s stamp: %s: %s", a.get("id"), type(e).__name__, e)
             return None
@@ -573,6 +579,58 @@ class Areas:
             return max(demmod.GLOBAL_ZOOM, min(hm, cap))
         return zoom
 
+    def _rock(self):
+        """(source, zoom) of the photo the cliffs' rock takes its hue from (earthd.Server.rock_photo), None with the
+        rock off or no such source in the chain."""
+        rock, im = getattr(self.s, "rock_photo", ()), self.s.imagery
+        if not rock or im is None:
+            return None
+        import imagery as imagerymod
+        src = next((src for src in im.chain if imagerymod.store_of(src) == rock[0]), None)
+        return (src, rock[1]) if src is not None else None
+
+    def _rock_steps(self, tiles):
+        """("rock", z, x, y): the rock's photo tiles the walls in an area read, with the hue's margin round them
+        (cliffcolors.rock_tiles). Steps of their own: the imagery squares stop at the first source with photos, so under
+        aerial ground they never ask for this one."""
+        rock = self._rock()
+        if rock is None:
+            return []
+        import cliffcolors
+        import geotiles
+        n = 1 << rock[1]
+        return [("rock", rock[1], x, y) for x, y in dict.fromkeys(
+            (x % n, y) for cx, cy in tiles(CELL_Z, 0)
+            for x, y in cliffcolors.rock_tiles(*geotiles.info(cx, cy, CELL_Z)[2:]))]
+
+    def _fetch_rock(self, key):
+        """One tile of the rock's photo (its whole pack: one request). There is none there (404): remembered, the rock
+        stays neutral. It cannot be had: Short, the area goes on without it."""
+        im = self.s.imagery
+        try:
+            for _ in range(2):              # (a damaged one is asked for once more, then remembered as missing)
+                im.raw(*key, kind="predownload")
+                if im.photo_settled(key):
+                    return
+        except Exception as e:
+            err = e.__context__ if type(e).__name__ == "ImageryError" and e.__context__ is not None else e
+            if not isinstance(err, netfetch.PolicyDenied) and (getattr(e, "deferred", False) or isinstance(
+                    err, (netfetch.Deferred, netfetch.RateLimited, netfetch.Offline, netfetch.BudgetExceeded))):
+                raise
+            raise Short(f"the cliffs' colour photo: {reason(err)}") from e
+        raise Short("the cliffs' colour photo: damaged")
+
+    def _wall_waits(self, gx, gy):
+        """Is a photo tile that geotile (gx, gy)'s rock reads still to come?"""
+        rock = self._rock()
+        if rock is None:
+            return False
+        import cliffcolors
+        import geotiles
+        src, z = rock
+        return not all(self.s.imagery.on_disk_or_missing((src, z, x % (1 << z), y))
+                       for x, y in cliffcolors.rock_tiles(*geotiles.info(gx, gy)[2:]))
+
     def _img_zoom(self, box):
         import imagery as imagerymod
         return imagerymod.zoom_for((box[0] + box[2]) / 2, IMG_TEXEL_M)
@@ -587,7 +645,8 @@ class Areas:
                    if decisions.enabled() and self.s.mapdata is not None and getattr(self.s, "grading", False)
                    else [])
             return dec + plan_steps(tiles, self._hm_zooms(box), self._img_zoom(box),
-                                    area_layers() if self.s.mapdata is not None else ()) + self._optional_steps(tiles)
+                                    area_layers() if self.s.mapdata is not None else ()) \
+                + self._optional_steps(tiles) + self._rock_steps(tiles)
         if phase == "world":
             # the road heights' lidar first: a road build waits only seconds for it (roadz.gap_answers) and a cell it
             # had to give up on keeps no geotile for the rest of the server's run
@@ -667,6 +726,9 @@ class Areas:
                 return True
             import mapcells
             return cached(mapcells.CellKey(step[1], step[2], step[3])) is not None
+        if kind == "rock":
+            rock = self._rock()
+            return rock is None or self.s.imagery.photo_settled((rock[0], *step[1:4]))
         return done_imgs is not None and img_key(step) in done_imgs
 
     def plan(self, s, w, n, e, mode=DEFAULT_MODE):
@@ -703,7 +765,7 @@ class Areas:
         sizes = self._sizes()
         req = {}
         missing = {"cell": set(), "layer": 0, "dem": 0, "img": 0, "fuel": 0, **{n: 0 for n in MEASURED},
-                   "hklamps": 0, "osmtags": 0}
+                   "hklamps": 0, "osmtags": 0, "rock": 0}
         dl = disk = 0.0
         for st in steps:
             if st[0] == "cell":
@@ -742,7 +804,12 @@ class Areas:
         disk = dl + missing["layer"] * sizes["cell"] + cells * RAW_PER_CELL
         dl += missing["layer"] * MAPDATA_DL_BYTES / n_layers
         excluded = set()
+        rock, packs = self._rock(), set()       # packs: the rock's photo packs the ground's squares fetch already
+
+        def pack_of(src, z, x, y):
+            return store_of(src), z, x >> src.pack, y >> src.pack
         if im is not None:
+            from imagery import store_of
             for st in steps:
                 if st[0] != "img":
                     continue
@@ -765,7 +832,21 @@ class Areas:
                         missing["img"] += len(todo)
                         dl += len(todo) * sizes.get(src.name, sizes["img"])
                         disk += len(todo) * sizes.get(src.name, sizes["img"])
+                        if rock is not None and store_of(src) == store_of(rock[0]):
+                            packs.update(pack_of(*k) for k in todo)
                     break
+            for st in steps:            # (the rock's photo: a request writes a whole pack)
+                if st[0] != "rock" or self._present(st):
+                    continue
+                src, p = rock[0], pack_of(rock[0], *st[1:4])
+                missing["rock"] += 1
+                if p not in packs:
+                    packs.add(p)
+                    host = netfetch.host_of(src.url)
+                    req[host] = req.get(host, 0) + 1
+                    size = 4 ** src.pack * sizes.get(store_of(src), sizes["img"])
+                    dl += size
+                    disk += size
         geo = [st for st in steps if st[0] == "geo"]
         geo_missing = sum(1 for st in geo if not self._present(st))
         disk += geo_missing * WORLD_TILE_BYTES
@@ -781,7 +862,7 @@ class Areas:
         seconds = n_req * REQUEST_S + cells * CELL_S + geo_missing * WORLD_TILE_S
         return {"ok": True, "km2": round(km2, 2), "items": len(steps),
                 "missing": missing["layer"] + missing["dem"] + missing["img"] + missing["fuel"]
-                + sum(missing[n] for n in MEASURED) + missing["hklamps"] + missing["osmtags"],
+                + sum(missing[n] for n in MEASURED) + missing["hklamps"] + missing["osmtags"] + missing["rock"],
                 "downloadBytes": int(dl), "diskBytes": int(disk), "seconds": int(seconds), "days": round(days, 2),
                 "hosts": hosts, "excluded": sorted(excluded), "worldTiles": len(geo), "worldMissing": geo_missing}
 
@@ -1316,8 +1397,18 @@ class Areas:
             import decisions
             decisions.region_block(self.s.cache_dir, self.s.mapdata.versions(), st[2], st[3])
             return
+        if kind == "rock":
+            rock = self._rock()
+            if rock is not None:
+                self._fetch_rock((rock[0], *st[1:4]))
+            return
         if kind == "geo":
-            k = self.s.prebuild_geo(st[2], st[3])
+            # (a wall whose photo cannot come: grey in play, not kept; not built again before the photo is there)
+            grey = a.setdefault("_grey", set())
+            k = NO_PHOTO if st in grey and self._wall_waits(st[2], st[3]) else self.s.prebuild_geo(st[2], st[3])
+            if k == NO_PHOTO:
+                grey.add(st)
+                raise Short("a cliff without its colour photo")
             if k is None:
                 raise RuntimeError("geotile content not complete")     # (a failed item: the next pass tries again)
             with self.world_lock:
