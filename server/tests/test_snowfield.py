@@ -593,6 +593,75 @@ class RoadShareTest(FieldFakes, unittest.TestCase):
         self.assertEqual(f._road_shares(c, c.table.rows, *old, z_cell),
                          f._road_shares(c, c.table.rows, recs, times, sf.PAST_H, z_cell))
 
+    def test_a_missing_hour_does_not_move_a_reused_forcings_start(self):
+        """Codex, tq719: an hour missing four days back in every answer. The rest cells' forcing of 12:00 used at 14:00
+        starts PAST_H hours before 14:00 all the same (counted in records it started an hour earlier, under no snow
+        where that hour has 40 cm), and gives the shares a fresh answer gives."""
+        import snow
+        sf, f = self.white(near_km=70.0, far_km=80.0)
+        first = self.T0 - 3600 * 238
+        base = self.om
+
+        def om(*a):
+            got = base(*a)
+            for one in got:
+                h = one["hourly"]
+                h["snow_depth"] = [0.4 if t == first else 0.0 for t in h["time"]]
+            return got
+        self.om = om
+        # (past_hours counts hours: the fakes' cut is by rows, so the hour is lost after it)
+        fetch, lost = f.fetch_json, self.T0 - 3600 * 100
+
+        def fetch_json(*a, **kw):
+            got = fetch(*a, **kw)
+            for one in got:
+                i = one["hourly"]["time"].index(lost)
+                one["hourly"] = {k: v[:i] + v[i + 1:] for k, v in one["hourly"].items()}
+            return got
+        f.fetch_json = fetch_json
+        starts, real = [], f._road_shares
+        f._road_shares = lambda c, rows, recs, times, upto, z: \
+            starts.append((times[0], int(recs[0, F["depth"]]), times[upto])) or real(c, rows, recs, times, upto, z)
+        self.run_ring(f, *self.AT)
+        self.hour(f)
+        del starts[:]
+        self.hour(f)
+        self.assertEqual(len(starts), sum(not c.far for c in f.cells.values()))
+        self.assertEqual(set(starts), {(first, 400, int(self.now))})
+        c = next(c for c in f.cells.values() if not c.far and (f._pkey(c.point), "rest", f._slot("rest")) in f.fcache)
+        old = sf.window(*f.fcache[(f._pkey(c.point), "rest", f._slot("rest"))][:2], self.now)
+        recs, times, z_cell, _ = snow.records(fetch_json(sf.hourly_url_many([c.point]))[0])
+        new = sf.window(recs, times, self.now)
+        self.assertEqual(len(new[1]), len(times), "a fresh answer is used whole")
+        self.assertEqual(real(c, c.table.rows, *old, z_cell), real(c, c.table.rows, *new, z_cell))
+
+    def test_an_answer_that_starts_later_is_not_the_present(self):
+        """Codex, tq719: at 12:00 a short answer that begins at 13:00, 40 cm deep and cold: no snow is drawn from an hour
+        that has not come, nor does its depth seed the cells round it."""
+        sf, f = self.white()
+        fetch = f.fetch_json
+
+        def fetch_json(*a, **kw):
+            got = fetch(*a, **kw)
+            for one in got[1:]:
+                h = one["hourly"]
+                h["snow_depth"] = [0.4] * len(h["time"])
+                one["hourly"] = {k: v[241:] for k, v in h.items()}
+            return got
+        f.fetch_json = fetch_json
+        seeds, table = [], sf.fast._ef.snowfield_table
+
+        def ground(recs, upto, z_cell, lat_e2, zmin, zmax, seed, *a, **kw):
+            seeds.append([d for _z, d in seed])
+            return table(recs, upto, z_cell, lat_e2, zmin, zmax, seed, *a, **kw)
+        from unittest import mock
+        with mock.patch.object(sf.fast._ef, "snowfield_table", ground):
+            self.run_ring(f, *self.AT)
+        self.assertEqual(seeds, [[0]], "the anchor's cell alone, seeded by itself")
+        own = sf.cell_of(*self.AT)
+        self.assertEqual([k for k, c in f.cells.items() if c.table is not None], [own])
+        self.assertEqual(sf.window(np.zeros((3, NF), np.int32), [self.T0 + 3600 * k for k in (1, 2, 3)], self.T0 + 60)[1], [])
+
     def test_only_the_next_hours_evaluation_settles(self):
         import snowfield as sf
         road, h = (8, 5), 3600

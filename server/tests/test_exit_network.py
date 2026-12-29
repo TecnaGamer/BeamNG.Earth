@@ -3,7 +3,7 @@ frame may be on that thread then. fast.py's exit hook waits up to EXIT_WAIT_S fo
 kernel, and a request that ended just after that wait was unwound through the kernel's frames: with the requests made
 from Rust, the packaged app's Python 3.12 left 3 s late, and crashed (SIGABRT, SIGSEGV) when the answer came at 3.31 s
 (PRs 2160 and 2145, 2026-12-27). The map cells, elevations and manifests that other ports asked their callers' functions
-for wait the same way (PRs 2147, 2171, 2207, 2209 and 2210: CALLBACKS). Each case is a child process whose request is still open when its main thread ends.
+for wait the same way (PRs 2147, 2167, 2171, 2207, 2209, 2210, 2123, 2124 and 2133: CALLBACKS). Each case is a child process whose request is still open when its main thread ends.
 Python 3.14 registers no hook, so the child runs it itself there: the wait shows the frames on every version."""
 import os
 import subprocess
@@ -132,7 +132,63 @@ CHILD = textwrap.dedent("""
         hub = mpshare.Hub(lambda msg: None, cache, ask)
         return lambda: hub.tick(None, None)
 
+    def parking_cells():
+        import parking
+        from test_roads import FRAME
+        return lambda: parking.tile_lot_spots(FRAME, 0, 0, Cells(), ask)
+
+    def parking_ground(name):
+        import numpy as np
+        import parking
+        lot = np.array([(10.0, 10.0), (90.0, 10.0), (90.0, 60.0), (10.0, 60.0)])
+        return lambda: getattr(parking, name)([lot], (0.0, 0.0, 256.0, 256.0), ask)
+
+    def place_labels():
+        import placenames
+        names = object.__new__(placenames.PlaceNames)
+        names.cell = ask
+        return lambda: names.labels(40.0, -75.0, 1000.0, fetch=True)
+
+    def place_rows():
+        import places
+        return lambda: places.place_rows((ask() for _ in range(1)), 40.0, -75.0, 1000.0)
+
+    def ground_ahead():
+        import types
+        import groundahead
+        from test_roads import FRAME
+        return lambda: groundahead.highest(types.SimpleNamespace(sample=ask), FRAME, 0.0, 0.0, 50.0, 0.0)
+
+    def route_done():
+        import types
+        import routeahead
+        store = types.SimpleNamespace(has=ask)
+        return lambda: routeahead.done_count(store, store, [(11, 1, 1)], [])
+
+    def warm_next():
+        import types
+        import blockworker
+        shared = types.SimpleNamespace(has=ask, busy=lambda k: False)
+        g = types.SimpleNamespace(planned=lambda k: False, shared=shared)
+        return lambda: blockworker._warm_next([(g, (11, 1, 1))], False)
+
+    def session_files():
+        import types
+        import earthd
+        s = types.SimpleNamespace(root=cache, _touch=lambda sid: None, _session_paths=ask)
+        return lambda: earthd.Server._session_sweep_files(s, [], [("gone", 0.0)], 0.0)
+
+    def route_plan(**how):
+        import routing
+        return lambda: routing.plan(40.0, -75.0, 40.1, -75.1, net, **how)
+
     # (made before the thread starts: the slow imports are not part of the exit)
+    def map_pick():             # (the world map's pick without the preloader: its elevation tiles)
+        from types import SimpleNamespace as NS
+        import earthd
+        server = NS(dem=NS(keys_around=lambda *a: [], prefetch=ask), layout=NS(block=256), mapdata=None, imagery=None)
+        earthd.Connection.preload_place_dev(NS(s=server), {{"lat": 40.0, "lon": -75.0}})
+
     callbacks = {{
         "session_take": lambda: lambda: pagesdata.session_take(cache, "a|https://pages.example/a", ask),
         "load_cells": lambda: load_cells(False),
@@ -152,6 +208,18 @@ CHILD = textwrap.dedent("""
         "turbine_keep": lambda: turbine(lambda wt, frame, t: wt.keep([t], ask)),
         "turbine_rows": lambda: turbine(lambda wt, frame, t: wt.rows_for_features(frame, [t], ask)),
         "turbine_tile": lambda: turbine(lambda wt, frame, t: wt.tile_turbines(frame, 0, 0, ask)),
+        "parking_cells": parking_cells,
+        "parking_spots": lambda: parking_ground("lot_spots"),
+        "parking_lines": lambda: parking_ground("lot_markings"),
+        "place_labels": place_labels,
+        "place_rows": place_rows,
+        "ground_ahead": ground_ahead,
+        "route_done": route_done,
+        "warm_next": warm_next,
+        "session_files": session_files,
+        "route_plan": route_plan,
+        "route_avoid": lambda: route_plan(avoid_highways=True),
+        "map_pick": map_pick,
     }}
     run = callbacks[case]() if case in callbacks else {{
         "clouds": lambda: cdn._refresh_clouds(net, cache),
@@ -182,7 +250,9 @@ CASES = ("clouds", "switch", "chain", "dem_release", "decisions_on", "lidarz_on"
 CALLBACKS = ("session_take", "load_cells", "load_cells_many", "layer", "lamp", "osm_geometry", "turbine_cover",
              "turbine_keep", "turbine_rows", "turbine_tile", "drive_infra", "drive_ground",
              "verges", "bake_get", "bus_keep", "bus_ground",
-             "far_writer", "share_tick")
+             "far_writer", "share_tick", "parking_cells", "parking_spots", "parking_lines",
+             "place_labels", "place_rows", "ground_ahead", "route_done", "route_plan", "route_avoid",
+             "warm_next", "session_files", "map_pick")
 
 
 @unittest.skipUnless(fast.AVAILABLE and getattr(fast._ef, "VERSION", 0) >= 622, "needs earthfast 622 (begin_exit)")

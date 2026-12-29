@@ -163,12 +163,21 @@ def hourly_url_many(points, past_hours=PAST_H, ahead=None):
     return weather.API + "?" + urllib.parse.urlencode(q, safe=",")
 
 
+def retry_wait(fails):
+    """Seconds before a failed ring's next try after `fails` failures in a row (the exponent is capped: days offline)."""
+    return min(RETRY_S[1], RETRY_S[0] * 2.0 ** min(fails - 1, 60))
+
+
 def window(recs, times, now):
-    """(records, times, now's row) of a forcing for an evaluation at now, from the record PAST_H hours before it: a
-    forcing reused for its slot's later hours starts where a fresh one would, its lying snow seeded by the same hour."""
+    """(records, times, now's row) of a forcing for an evaluation at now, from PAST_H hours before its hour by the clock (a
+    missing hour in between moves nothing): a forcing reused for its slot's later hours starts where a fresh one would, its
+    lying snow seeded by the same hour. No records when all of them are still ahead: nothing is known of now."""
     import snow as snowmod
+    hour = int(now // 3600) * 3600
     i = snowmod.hour_index(times, now)
-    first = max(0, i - PAST_H)
+    if not times or times[i] > hour:
+        return recs[:0], [], 0
+    first = next(k for k, t in enumerate(times) if k == i or t >= hour - 3600 * PAST_H)
     return recs[first:], times[first:], i - first
 
 
@@ -739,7 +748,7 @@ class SnowField:
             return staged if staged["gone"] else None
         except Exception as e:      # (network, a DEM tile: this ring again after the backoff)
             fails = self.retry.get(ring, (0.0, 0))[1] + 1
-            wait = min(RETRY_S[1], RETRY_S[0] * 2 ** (fails - 1))
+            wait = retry_wait(fails)
             self.retry[ring] = (now + wait, fails)
             log.info("snow field: the %s ring round %.2f, %.2f failed: %s: %s (again in %.0f s)", ring, lat, lon,
                      type(e).__name__, e, wait)

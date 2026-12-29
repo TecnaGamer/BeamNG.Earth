@@ -1,8 +1,10 @@
 """The game's own user folder (hello.userPath) against the server's (GitHub #770: the game used another BeamNG user
 folder, never found the world's files: the car on a flat plane, "loading terrain" for good)."""
+import ntpath
 import os
 import sys
 import tempfile
+import types
 import unittest
 from unittest import mock
 
@@ -11,6 +13,7 @@ sys.path.insert(0, os.path.join(HERE, ".."))
 sys.path.insert(0, os.path.join(HERE, "..", ".."))
 import apppaths  # noqa: E402
 import earthd  # noqa: E402
+import fast  # noqa: E402
 
 
 class Conn:
@@ -97,6 +100,75 @@ class CheckTest(unittest.TestCase):
         self.assertEqual(self.check("C:/users/steamuser/AppData/Local/BeamNG/BeamNG.drive/current/"), [])
         self.assertEqual(self.check(os.path.join(self.tmp.name, "nowhere")), [])
         self.assertIsNone(apppaths.saved_user_dir())
+
+    def test_the_message_and_the_log_say_whether_it_is_kept(self):
+        plain = os.path.join(self.tmp.name, "plain")
+        os.makedirs(plain)
+        for d, kept, end in ((plain, False, "--user-dir and that folder to use it"),
+                             (self.theirs, True, "the next start uses the game's folder")):
+            with self.subTest(d), mock.patch.object(earthd, "log") as log:
+                sent = self.check(d)
+                self.assertEqual([list(m.items()) for m in sent],
+                                 [[("type", "user_dir_mismatch"), ("game", d), ("server", self.ours), ("kept", kept)]])
+                self.assertIs(sent[0]["kept"], kept)
+                text, *args = log.error.call_args.args
+                self.assertEqual(args[:2], [d, self.ours])
+                self.assertTrue((text % tuple(args)).endswith(end))
+                log.warning.assert_not_called()
+
+    def test_without_the_launchers_modules_it_is_told_and_not_kept(self):
+        with mock.patch.object(earthd, "_app_modules", side_effect=ImportError("no apppaths")):
+            self.assertEqual(self.check(self.ours + os.sep), [], "compared as text")
+            self.assertEqual([m["kept"] for m in self.check(self.theirs)], [False])
+            self.assertEqual(self.check(os.path.join(self.tmp.name, "nowhere")), [])
+        self.assertIsNone(apppaths.saved_user_dir())
+
+    def test_a_failed_drive_check_counts_as_a_drive(self):
+        with mock.patch.object(apppaths, "on_a_drive", side_effect=ValueError):
+            self.assertEqual([m["kept"] for m in self.check(self.theirs)], [True])
+
+    def test_a_failed_comparison_is_not_hidden(self):
+        for name in ("same_dir", "inside", "in_user_folder", "other_user_folder"):
+            with self.subTest(name), mock.patch.object(apppaths, name, side_effect=ValueError(name)):
+                with self.assertRaisesRegex(ValueError, name):
+                    self.check(self.theirs)
+        self.assertIsNone(apppaths.saved_user_dir())
+
+    def windows(self, game, ours, **answers):
+        """The kernel with Windows path rules on any system. -> (messages, the calls in their order)"""
+        calls = []
+
+        def ask(name, answer):
+            def f(*args):
+                calls.append((name, *args))
+                return answer
+            return f
+        path = types.SimpleNamespace(normpath=ntpath.normpath, normcase=ntpath.normcase, join=ntpath.join,
+                                     isdir=ask("isdir", True), isfile=ask("isfile", True))
+        app = types.SimpleNamespace(on_a_drive=lambda p: p[1:3] == ":\\", data_dir=lambda: "C:\\data",
+                                    set_user_dir=ask("set_user_dir", None),
+                                    **{n: ask(n, answers.get(n, False)) for n in
+                                       ("same_dir", "inside", "in_user_folder", "other_user_folder")})
+        conn = Conn()
+        fast._ef.profile_check_user_dir(types.SimpleNamespace(user_dir=ours), conn, game, path, lambda: (app, None),
+                                        mock.Mock())
+        return conn.sent, calls
+
+    def test_windows_paths(self):
+        ours, game = "C:\\Ours\\current", "D:\\Mikołaj\\current"
+        sent, calls = self.windows(" D:/Mikołaj/current/ ", ours)
+        self.assertEqual(sent, [{"type": "user_dir_mismatch", "game": game, "server": ours, "kept": True}])
+        self.assertEqual(calls, [("isdir", game), ("same_dir", game, ours), ("isfile", game + "\\beamng.log"),
+                                 ("inside", game, "C:\\data"), ("in_user_folder", "C:\\data", game),
+                                 ("other_user_folder", game, ours), ("set_user_dir", game)])
+        sent, calls = self.windows(game, ours, inside=True)
+        self.assertEqual(([m["kept"] for m in sent], calls[-1][0]), ([False], "inside"))
+        for share in ("\\\\host\\share\\current", "//host/share/current"):
+            with self.subTest(share):
+                sent, calls = self.windows(share, ours)
+                self.assertEqual([(m["game"], m["kept"]) for m in sent], [("\\\\host\\share\\current", False)])
+                self.assertEqual(calls, [], "not looked up")
+                self.assertEqual(self.windows(share, "\\\\HOST\\Share\\current\\"), ([], []), "the same by its name")
 
     def test_the_launcher_starts_with_the_game_s_folder(self):
         import launcher

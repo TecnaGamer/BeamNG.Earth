@@ -1,0 +1,7 @@
+[package]
+name = "earth-launcher"
+version = "0.1.0"
+edition = "2021"
+description = "BeamNG.Earth launcher decisions and Steam status"
+license = "MIT"
+publish = false

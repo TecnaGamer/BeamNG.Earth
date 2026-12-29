@@ -94,6 +94,36 @@ class Week:
         self.manifest = json.dumps(m).encode()
 
 
+class OwnWaysLanesTest(unittest.TestCase):
+    """A segment of several ways whose main one lies outside the cell takes its lanes from its ways in the cell
+    (osmjoin.rs osm_own_way_lanes; GitHub #1768: three lanes were two in one cell and four in the next)."""
+
+    def lanes(self, cls, ways, tags):
+        """The segment's (osm_lanes, lane_count, lane_source): ways [(way id, start, end)], the first its main one."""
+        import osmtags
+        f = mg.Features("roads", mg.text_column(["s"]), np.array([mg.LINE], np.uint8), np.array([0, 1], np.int64),
+                        np.array([0, 1], np.int64), np.array([0, 2], np.int64), np.array([[8.0, 50.0], [8.01, 50.0]]))
+        f.attrs.update({"class": mg.text_column([cls]), "subtype": mg.text_column(["road"]), "subclass": mg.text_column([""]),
+                        "name": mg.text_column(["Turnpike"]), "src_record": mg.text_column([f"w{ways[0][0]}@1"])})
+        f.rules["src_ways"] = mg.rule_table([(0, f"w{w}@1", (a, b)) for w, a, b in ways])
+        osmtags.join(f, tags)
+        return float(f.attrs["osm_lanes"][0]), float(f.attrs["lane_count"][0]), str(f.attrs["lane_source"][0])
+
+    def test_the_ways_here_give_the_count(self):
+        ways = [(1, 0.3, 1.0), (2, 0.0, 0.05), (3, 0.05, 0.3)]
+        for cls in ("motorway", "primary"):
+            self.assertEqual(self.lanes(cls, ways, {2: {"lanes": 4}, 3: {"lanes": 3}}), (3.0, 3.0, "osm-way"), cls)
+
+    def test_the_main_way_here_keeps_its_own(self):
+        ways = [(1, 0.3, 1.0), (2, 0.0, 0.3)]
+        self.assertEqual(self.lanes("motorway", ways, {1: {"lanes": 2}, 2: {"lanes": 4}})[1], 2.0)
+        self.assertTrue(np.isnan(self.lanes("motorway", ways, {1: {}, 2: {"lanes": 4}})[1]), "no count: the class's")
+
+    def test_a_short_wide_piece_is_not_the_road(self):
+        ways = [(1, 0.3, 1.0), (2, 0.0, 0.05), (3, 0.05, 0.3)]
+        self.assertTrue(np.isnan(self.lanes("primary", ways, {2: {"lanes": 4}, 3: {}})[1]))
+
+
 @unittest.skipIf(ts.duckdb is None, "DuckDB not installed")
 class JoinAtDecodeTest(unittest.TestCase):
     @classmethod
