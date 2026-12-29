@@ -5,7 +5,8 @@ A wall's road geotile and a far tile are never held back for the photo their roc
 tiles it reads; a thread of its own looks for those on the disk every POLL_S (nothing is fetched here), and once all of
 them are there, or known to be missing, the tile is asked for again through what other late inputs use (the server's
 fire: GeoTracker.again for a road geotile, Server.far_stale for a far one), RATE a second at most. Once a session for
-each tile: a photo that never comes asks for nothing, and one tile is never sent in a loop."""
+each tile: a photo that never comes asks for nothing, and one tile is never sent in a loop. A tile no game has any more
+(dropped, its anchor left by a teleport) is forgotten; with nothing noted the thread sleeps until a tile is."""
 import logging
 import threading
 import time
@@ -21,10 +22,13 @@ DONE_KEEP = 20000   # tiles remembered as asked for
 
 class RockHeal:
     """settled(tile) -> bool: photo tile (x, y) is on disk or known to be missing (called in the thread); fire(item):
-    ask for the item again (called in the thread: it hands over to the event loop)."""
+    ask for the item again (called in the thread: it hands over to the event loop); wanted(item) -> bool: a game has it
+    or it is being built (called in the thread; None: always)."""
 
-    def __init__(self, settled, fire, poll_s=POLL_S, rate=RATE):
+    def __init__(self, settled, fire, poll_s=POLL_S, rate=RATE, wanted=None):
         self.settled, self.fire, self.poll_s, self.rate = settled, fire, poll_s, rate
+        self.wanted = wanted
+        self.unwanted = set()           # items nobody had at the last look (thread only)
         self.wait = OrderedDict()       # item -> the photo tiles it reads
         self.done = OrderedDict()       # items asked for again
         self.cv = threading.Condition()
@@ -45,9 +49,18 @@ class RockHeal:
             self.cv.notify()
 
     def look(self):
-        """The items whose photo is in, taken off the list."""
+        """The items whose photo is in, taken off the list. One nobody had at two looks in a row is forgotten (one look
+        may fall between a tile's build and its record)."""
         with self.cv:
             items = list(self.wait.items())
+        if self.wanted is not None:
+            off = {item for item, _ in items if not self.wanted(item)}
+            gone, self.unwanted = off & self.unwanted, off
+            if gone:
+                with self.cv:
+                    for item in gone:
+                        self.wait.pop(item, None)
+            items = [(item, tiles) for item, tiles in items if item not in off]
         known, out = {}, []
         for item, tiles in items:
             for t in tiles:

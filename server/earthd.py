@@ -5148,8 +5148,16 @@ class Server:
                 if self.rock_heal is None:
                     self.rock_heal = rockheal.RockHeal(
                         lambda t: self.imagery.photo_settled((src, zoom, *t)),
-                        lambda k: self.loop.call_soon_threadsafe(self.rock_photo_in, k))
+                        lambda k: self.loop.call_soon_threadsafe(self.rock_photo_in, k), wanted=self.rock_wanted)
         self.rock_heal.note(item, cliffcolors.rock_tiles(*box))
+
+    def rock_wanted(self, item):
+        """Does a game have rock_wait's item, or is it being built? (The healer's thread: looks alone.)"""
+        if item[0] == "far":
+            return item[1] in self.tiles or item[1] in self.far_owner
+        key = item[1:]
+        return any(key in roads.sent or key in roads.building for roads in
+                   [getattr(c, "roads", None) for c in list(self.connections)] if getattr(roads, "geo", False))
 
     def rock_wait_far(self, ck, info):
         """rock_wait of a far tile (event loop)."""
@@ -15280,6 +15288,8 @@ async def main_async(args, restart=None):
             map_srv.close()
         if server.areas is not None:
             server.areas.close()
+        if server.rock_heal is not None:
+            server.rock_heal.close()
         net.close()                 # today's request counters
         disk.close()                # the cache's last uses
         try:
