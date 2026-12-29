@@ -698,7 +698,8 @@ def _warm_next(want, read_only):
     plans are in the run's plan cache is read; one that is not is planned here, unless read_only (the requested
     blocks' process while it builds a block and the prefetch lane's plans them: Server.warm_roads; idle between two
     blocks of a drive it plans ahead as before) or another process is planning it now
-    (the next one instead of waiting for that one: plancache.PlanCache.busy)."""
+    (the next one instead of waiting for that one: plancache.PlanCache.busy). Python, not Rust: a daemon thread runs it,
+    and the planner's lock and the caches it asks may wait (test_exit_network: warm_next)."""
     for g, k in want:
         if g.planned(k):
             continue

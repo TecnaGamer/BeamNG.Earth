@@ -93,6 +93,12 @@ MIN_VERSION = 726 # (726: the joined lanes of 2026-12-29 with wave 3: osm_own_wa
 # the modding API's places) and PR #2134 (the launcher's policy: paths, game folder, Steam options / runtime / launch,
 # choice, crash, console, GPU and monitor rules, localization, server options, experiments, restart rules, privacy region,
 # level start place, child environment).
+# 726 also holds Rust wave 5 (703 and 718 on its branches, never released; each kernel with its own ABI constant): PR #2122
+# (texture install, stock assets, installer discovery), PR #2124 (memory profiles, memory watchdog, CPU placement and
+# detection, worker sizing, map destination requests, road prefetch order; its PreloadQueue is not used, preload.py keeps
+# the queue and calls preload_far / preload_same), PR #2133 (host streams, world dispatch and hello, session sweep, terrain
+# file leases, profiler, road settings; its traffic_visuals is not used) and PR #2135 (folder lookup, server profile, source
+# start, add-on registry, radio, live graphics).
 if os.environ.get("BNE_BATTER", "off") == "vanilla":
     # ... with the vanilla slopes on (grading.BATTER_ON: batter_apply_vw, 503) too: never below the default (it was
     # set to 503 outright, which let a 505 binary start in that mode and fail at the first sidewalk, Codex r2a18)

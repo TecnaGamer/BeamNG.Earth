@@ -50,7 +50,6 @@ fn steam_watch<'py>(
     clock: &Callback<'py>,
     sleep: &Callback<'py>,
     report: &Callback<'py>,
-    echo: Option<f64>,
     launch: Option<(Callback<'py>, Callback<'py>, Callback<'py>)>,
     steam_up: Option<Callback<'py>>,
     meanwhile: Option<Callback<'py>>,
@@ -88,11 +87,11 @@ fn steam_watch<'py>(
     }
     loop {
         let now = clock.call0()?.extract::<f64>()? - start;
-        if echo.is_some_and(|limit| now >= limit) || alive.call0()?.is_truthy()? {
+        if alive.call0()?.is_truthy()? {
             return Ok(("started", None));
         }
         let lines = log.call_method0("read")?.extract::<Vec<String>>()?;
-        for action in watch.poll(now, &lines, echo.is_some()) {
+        for action in watch.poll(now, &lines, false) {
             match action {
                 Action::Say(msg) => {
                     report.call1((msg,))?;
@@ -115,19 +114,57 @@ fn steam_watch<'py>(
                 Action::Started => return Ok(("started", None)),
             }
         }
-        if echo.is_some() {
-            sleep.call1((2,))?;
-        } else {
-            sleep.call1((0.5,))?;
-        }
+        sleep.call1((0.5,))?;
     }
 }
+
+/// Steam's later steps after the hand-off. The caller's thread keeps the loop and the sleep: one call is one poll, so no
+/// thread waits inside this module while the launcher exits.
+#[pyclass]
+struct SteamEcho {
+    watch: Watch,
+}
+
+#[pymethods]
+impl SteamEcho {
+    #[new]
+    fn new(app: &str, times: (f64, f64, f64, f64, f64)) -> Self {
+        let (retry, direct, cold, settle, slow) = times;
+        let timing = Timing {
+            retry,
+            direct,
+            cold,
+            settle,
+            slow,
+        };
+        Self {
+            watch: Watch::new(app, timing, false),
+        }
+    }
+
+    /// The texts to say for the log's new lines, now seconds after the start, and whether Steam started the game (the
+    /// echo is over then).
+    fn poll(&mut self, now: f64, lines: Vec<String>) -> (Vec<String>, bool) {
+        let mut texts = Vec::new();
+        let mut started = false;
+        for action in self.watch.poll(now, &lines, true) {
+            match action {
+                Action::Say(text) => texts.push(text),
+                Action::Started => started = true,
+                _ => {}
+            }
+        }
+        (texts, started)
+    }
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add("STEAM_WATCH_ABI", 1)?;
+    m.add("STEAM_ECHO_ABI", 1)?;
     m.add_function(wrap_pyfunction!(steam_news, m)?)?;
     m.add_function(wrap_pyfunction!(steam_step_text, m)?)?;
     m.add_function(wrap_pyfunction!(steam_log_read, m)?)?;
     m.add_function(wrap_pyfunction!(steam_log_position, m)?)?;
     m.add_function(wrap_pyfunction!(steam_watch, m)?)?;
+    m.add_class::<SteamEcho>()?;
     Ok(())
 }

@@ -88,6 +88,14 @@ mod carriageways;
 mod spaceclouds;
 mod cdaez;
 mod texdds;
+mod texdds_py;
+mod texture_output;
+mod textureinstall;
+mod textureplan;
+mod texturestamp;
+mod installfiles;
+mod installerplan;
+mod stockassets;
 mod clearance;
 mod f32z;
 mod blockstore;
@@ -212,6 +220,13 @@ mod perfclean;
 mod privacyregion;
 mod launchcrash;
 mod membudget;
+mod cpu_detection;
+mod cpu_split;
+mod memwatch;
+mod placedest;
+mod preload;
+mod warmpriority;
+mod worker_sizing;
 mod mdhtml;
 mod steamoptions;
 mod steamlaunch;
@@ -287,6 +302,7 @@ mod mappedlamps;
 mod vegclumps;
 mod natural;
 mod roadwear;
+mod roadsettings;
 mod roadtone;
 mod railbeds;
 mod railprof;
@@ -341,6 +357,16 @@ mod tilepacks;
 mod bnwt;
 mod cip;
 mod quality;
+
+// Source and packaged launcher, add-ons, radio and graphics settings.
+mod addon_registry;
+mod launchlocation;
+mod launchprofile;
+mod radio_controls;
+mod radio_directory;
+mod startsupervisor;
+mod worldgraphics;
+
 mod aerialcov;
 mod decisions;
 mod decslice;  // the decision archives' digests (tq567: decisions.canonical / slice_digest / dep_digest / ring)
@@ -7341,6 +7367,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     routeprovider::register(m)?;
     routeresponse::register(m)?;
     m.add_function(wrap_pyfunction!(roadwear::wear_plan, m)?)?;
+    roadsettings::register(m)?;
     // 202: roadwear (wear_plan: tyre polish, concrete joints, cracks, patches, manholes, oil spots along a tile's roads)
     m.add_function(wrap_pyfunction!(roadtone::paint_lines_toned, m)?)?;
     // 203: roadtone (paint_lines_toned: the roads painted into the photo in its own pavement's tone)
@@ -7488,6 +7515,14 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
         // 256: tunnel_side_ground (the ground beside a tunnel read out to the walls of a trench, held where a road on
         // the ground joins it; tunnel_sections_buried's network flag)
     // 257: membudget (budget.py / memwatch.py: the settings page's Max RAM, its tiers, sizes and watchdog; 254 before)
+    membudget::py::register(m)?;
+    cpu_detection::register(m)?;
+    cpu_split::register(m)?;
+    memwatch::register(m)?;
+    placedest::register(m)?;
+    preload::register(m)?;
+    warmpriority::register(m)?;
+    worker_sizing::register(m)?;
     m.add_function(wrap_pyfunction!(membudget::ram_auto_mb, m)?)?;
     m.add_function(wrap_pyfunction!(membudget::ram_limit_mb, m)?)?;
     m.add_function(wrap_pyfunction!(membudget::ram_tier, m)?)?;
@@ -7592,7 +7627,13 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     experiment::register(m)?;
     // 285 (on 283; 284 is the governor branch's): the mod's textures encoded at install time from their lossless sources (texdds: texture_dds_files,
     // texture_dds, TEXDDS_ID; modtextures.py, install.py, tools/package.py)
-    texdds::register(m)?;
+    texdds_py::register(m)?;
+    textureinstall::register(m)?;
+    textureplan::register(m)?;
+    texturestamp::register(m)?;
+    installfiles::register(m)?;
+    installerplan::register(m)?;
+    stockassets::register(m)?;
     // 287 (on 285; 286 is the stage-sharing branch's, 284 the governor branch's): the per-sample kernels on threads
     // under one cap per process (par: set_native_threads, native_threads; grade_points_binned's bins, the mip levels,
     // the CPU BC1 / BC7 encoders), the far textures' DDS on the CPU (bc1fast: dds_levels' integer mips and ISPC's BC1
@@ -7607,6 +7648,16 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // stage_claim, stage_wait, stage_release, stage_busy, stage_put, stage_get; server/plancache.py's stage_*,
     // grading._Planner._road_stage)
     stageshare::register(m)?;
+
+    // Source and packaged launcher, add-ons, radio and graphics settings.
+    addon_registry::register(m)?;
+    launchlocation::register(m)?;
+    launchprofile::register(m)?;
+    radio_controls::register(m)?;
+    radio_directory::register(m)?;
+    startsupervisor::register(m)?;
+    worldgraphics::register(m)?;
+
     // 293 (291 and 292 are other branches'): RoadReach.grow takes the driver's intent (intent_turn, intent_brake,
     // intent_s: server/reach.py intent())
     // 295 (on 293; 294 is the stage-sharing fix branch's; written as 288 on 285, then 291 on 290): a ground photo's
@@ -8412,6 +8463,9 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // (OSM_WAY_LANES_ABI 1), snap_junctions' oneway (SNAP_JUNCTIONS_ABI 2) and AUTOBAHN_LANE_M 3.7.
     // Also in 726: Rust wave 4 (718 on its branch; PRs #2123, #2134): routing, geocoder, places and the launcher's policy,
     // listed in server/fast.py's note of 726; each has its own ABI constant.
+    // Also in 726: Rust wave 5 (703 and 718 on its branches; PRs #2122, #2124, #2133, #2135): installer, memory profiles and
+    // watchdog, CPU placement, host streams, profiler, settings, launcher, add-ons and radio, each with its own ABI constant
+    // (PreloadQueue, RamGate.share and traffic_visuals have no Python caller: the Python there does more).
     m.add("VERSION", 726)?;  // (726: the joined lanes, note above; 718: Rust wave 3, note above; 717: the lanes of 2026-12-28 together, note above; 716: 711 and 712 together, 2026-12-28, note above; 711: the reviewed branches of 2026-12-27 together, note above; 710: three faults of the road train's pictures, 2026-12-27, note above; 709: the road train's drives, 2026-12-27; 708: the road train, 2026-12-26; 704: rail_seg_hits and the nvdb99_* kernels; 703: tq567 / tq557 release rebuild: decslice.rs and decslice_core.rs, the decision digests (dec_canonical / dec_ring / dec_slice_digest / dec_dep_digest / dec_node_index), dec_ways_record / dec_ways_parse / dec_merge and DEC_SLICE_RULE (decisions.SLICE_NATIVE); 702: species.rs, vegetation's species rules (#1545; SPECIES_ABI 1), in the one 702 rebuild with tq334's dem_ledger_* (701 is left to #1588; the branch merging second keeps one 702 line and joins the notes); 700: jobtrace_*, tq384 stage 0; 699: roadtone green_cast, a tone row's 10th column (paved / concrete green-cast margin), tq340 (the integrator renumbers: m1refine-299, pr1528-review, pr1556-review also claim 699); 698: winter's far slot leases above the roads' 697, friday merge; 694: QP_FORMAT 11 landing knot bounds whatever the centre's credit, tq255; roads-worse-fix holds 693: the branch landing second renumbers above the other; 690: QP_FORMAT 10 landing_dig, tq252 (R2's profile_pin_field qtaper and the face-edge holds cut in tq259 r15, Codex r259m); 687: roadsys_end_digs, tq240 S1; 688: square.rs keep, SQ_FORMAT 3: a deck end at a tunnel's mouth keeps its ground; 689: keep_ends pass, dig_w = max(kept base, mouth), roadsys_pins_legacy kw, roadsys_end_digs removed, SQ_FORMAT 4)
     Ok(())
 }

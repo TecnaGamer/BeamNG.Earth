@@ -23,13 +23,12 @@ CANCEL_M stops the job and abandons its plan anchors through the server's one ab
 import asyncio
 import concurrent.futures
 import logging
-import math
-
-import dmath
 import queue
 import threading
 import time
 from types import SimpleNamespace
+
+import fast
 
 log = logging.getLogger("earthd.preload")
 
@@ -40,17 +39,20 @@ RANK = {"hover": 0, "pick": 1, "start": 2}
 SAME_DEG = 1e-3             # places this close are the same one
 
 
+def _native():
+    fast.require(726, "destination preload queue")
+    if getattr(fast._ef, "PRELOAD_QUEUE_ABI", None) != 1:
+        raise fast.NativeMissing(f"preload needs PRELOAD_QUEUE_ABI 1: {fast.REBUILD}")
+    return fast._ef
+
+
 def far(a, b):
     """Are places a and b ((lat, lon, ...); None: no) farther apart than CANCEL_M?"""
-    if a is None or b is None:
-        return False
-    dy = (a[0] - b[0]) * 111320.0
-    dx = (a[1] - b[1]) * 111320.0 * max(0.05, dmath.cos(math.radians(b[0])))
-    return math.hypot(dx, dy) > CANCEL_M
+    return a is not None and b is not None and _native().preload_far(tuple(a[:2]), tuple(b[:2]), CANCEL_M)
 
 
 def same(a, b):
-    return a is not None and b is not None and abs(a[0] - b[0]) < SAME_DEG and abs(a[1] - b[1]) < SAME_DEG
+    return a is not None and b is not None and _native().preload_same(tuple(a[:2]), tuple(b[:2]), SAME_DEG)
 
 
 class _Stop(Exception):
