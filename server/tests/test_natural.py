@@ -58,7 +58,7 @@ class SwitchesOffTest(unittest.TestCase):
                                  BATHY=False, VEG_ON=False):
             self.assertEqual(natural.veg_key(), "")
             self.assertEqual(natural.sea_key(), "")
-            self.assertEqual(veg.groups_list(), list(veg.BASE_GROUPS))
+            self.assertEqual(veg.tile_groups(veg.NZ_IDS), list(veg.BASE_GROUPS))
         self.assertEqual(veg.BASE_GROUPS[25], "vine_row", "the base groups' numbers never move (vine_row, PR #1501, the 26th)")
         self.assertEqual(len(veg.BASE_GROUPS), 69,
                          "the first 26, the species rules' 36 (species.rs holds their numbers), New Zealand's 7")
@@ -67,7 +67,7 @@ class SwitchesOffTest(unittest.TestCase):
         self.assertEqual(veg.GROUPS.index("oak"), veg.G_OAK)
         with mock.patch.multiple(natural, TREES=True, VEG_ON=True):
             self.assertTrue(natural.veg_key().startswith("-nat"))
-            self.assertEqual(veg.groups_list(), list(veg.GROUPS))
+            self.assertEqual(veg.tile_groups(veg.NZ_IDS), list(veg.GROUPS))
 
     def test_off_cell_unchanged(self):
         """With the switches off the cell is the same items as with a land layer present (it is never read)."""

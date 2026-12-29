@@ -2429,6 +2429,13 @@ class ElsewhereParityTest(unittest.TestCase):
             self.assertEqual(veg.tile_groups(()), base, "elsewhere: the base's header")
             self.assertEqual(veg.tile_groups([0, 3, veg.G_VINE_ROW]), base)
             self.assertEqual(veg.tile_groups([veg.G_NZ_SHRUB_SOUTH]), base + [""] * 5 + ["nz_shrub_south"])
+            # (a natural group with an item, whatever put it there: France's hedges and olive groves)
+            self.assertEqual(veg.tile_groups([0, veg.G_CYPRESS]), base + [""] * 9 + ["cypress"])
+            both = veg.tile_groups([veg.G_NZ_PINE, veg.G_OLIVE])
+            self.assertEqual({g: n for g, n in enumerate(both) if n and g >= len(base)},
+                             {veg.G_NZ_PINE: "nz_pine", veg.G_OLIVE: "olive"})
+            for g in range(len(veg.GROUPS)):
+                self.assertEqual(veg.tile_groups([g])[g], veg.GROUPS[g])
         with mock.patch.object(natural, "VEG_ON", True):
             got = veg.tile_groups([1])
             self.assertEqual(got, base + [""] * 7 + list(veg.NATURAL_GROUPS), "natural: their numbers kept")
@@ -2451,7 +2458,7 @@ class ElsewhereParityTest(unittest.TestCase):
                 veg.write_tile(d, "v", 1, 0, 0, rows, flat=flat)
                 with open(os.path.join(d, "veg_1_0_0" + (".flat" if flat else "") + ".json")) as fh:
                     js = json.load(fh)
-                self.assertEqual(js["groups"], veg.groups_list())
+                self.assertEqual(js["groups"], list(veg.GROUPS))
                 self.assertNotIn("nzp", js, "a header of every name: no marker")
             veg.write_tile(d, "v", 1, 0, 0, [[veg.G_NZ_PINE, 1.0, 2.0, 3.0, 0.0, 1.0, 1.0, 0.5]])
             with open(os.path.join(d, "veg_1_0_0.json")) as fh:

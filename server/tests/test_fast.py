@@ -162,7 +162,7 @@ class FastTest(unittest.TestCase):
         js = veg.JsonRows(fast._ef.veg_rows_json(*(np.ascontiguousarray(c, np.int64 if i == 0 else np.float64)
                                                    for i, c in enumerate(cols))))
         js.n = n
-        js.nz = veg._nz_used(cols[0])           # (as _tile_rows: the New Zealand groups its rows use name the header)
+        js.used = veg._sparse_used(cols[0])     # (as _tile_rows: New Zealand's and the natural groups its rows use)
         with tempfile.TemporaryDirectory() as tmp:
             a = veg.write_tile(tmp, "/v", 1, 0, 0, rows)
             with open(os.path.join(tmp, "veg_1_0_0.json")) as fh:

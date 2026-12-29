@@ -48,7 +48,7 @@ import staging
 
 log = logging.getLogger("earthd.vegetation")
 
-VERSION = 64          #(the cached cells hold their groups: 14 for the regional rules of GitHub #110; 16: the roads'
+VERSION = 65          #(the cached cells hold their groups: 14 for the regional rules of GitHub #110; 16: the roads'
                       # drawn widths and sidewalks kept clear; 17: BC's lidar canopy heights, mapdata's canopy layer 2;
                       # 18: the rounded junction corners kept clear, roadcorners.py; 19: one tree per flat crown,
                       # thin_tops; 20: none on or beside a bridge deck, _mask_decks; 21: orchard rows, canopy trees
@@ -74,7 +74,8 @@ VERSION = 64          #(the cached cells hold their groups: 14 for the regional 
                       # New Zealand's LINZ shelter belts, nzfarm.belt_items, are keyed by MapData.versions' "linz", only
                       # while a key is set: no new VERSION, everybody's cells stay; 64: the tree
                       # group on top of it (its own 37): the tall trees' trunks at least TRUNK_MIN_M apart,
-                      # _thin_trunks, and the trees' species, species_groups (species.rs, PR #1545))
+                      # _thin_trunks, and the trees' species, species_groups (species.rs, PR #1545); 65: the same
+                      # cells, but no tile kept from before a header named France's cypresses and olives, tile_groups)
 TREE_MIN_M = 3.0
 # The species rules' prebuilt maps (SOURCES.md: their recipes and sha256). VERSION keys the code, not these: a cell's
 # folder holds data_key too (the review of PR #1545), so a map rebuilt or replaced never serves the cells of the old.
@@ -142,14 +143,16 @@ GROUPS = ("deciduous", "conifer", "shrub", "rock", "pine_west", "palm", "juniper
  G_DESERT_SHRUB_HOT, G_SAVANNA, G_LAUREL, G_PINE_MARITIME, G_DEADWOOD_TROPICAL, G_OAK_VETERAN, G_TRO_GIANT,
  G_NZ_BROADLEAF, G_NZ_EVERGREEN, G_NZ_PINE, G_NZ_PALM, G_NZ_SHRUB_NORTH, G_NZ_SHRUB_SOUTH,
  G_NZ_BROADLEAF_CLUMP) = range(69)
-# the mapped natural features' groups (natural.py, BNE_NATURAL_*: in the tiles' group lists only while a switch is on,
-# groups_list): species of mapped trees, the rock faces along mapped cliffs, the bare winter broadleaves. A mapped oak,
-# beech, birch or redwood is this branch's group of that name (the species rules' shapes); the rest are their own.
+# the mapped natural features' groups (natural.py, BNE_NATURAL_*: in the tiles' group lists while a switch is on, and in
+# a tile with an item of one, tile_groups: France's hedges and olive groves have cypresses and olives without it):
+# species of mapped trees, the rock faces along mapped cliffs, the bare winter broadleaves. A mapped oak, beech, birch
+# or redwood is this branch's group of that name (the species rules' shapes); the rest are their own.
 BASE_GROUPS = GROUPS
 NATURAL_GROUPS = ("pine", "fir", "cypress", "olive", "holm_oak", "cliff", "leafoff_n", "leafoff_s")
 GROUPS = BASE_GROUPS + NATURAL_GROUPS
 (G_PINE, G_FIR, G_CYPRESS, G_OLIVE, G_HOLM_OAK, G_CLIFF, G_LEAFOFF_N,
  G_LEAFOFF_S) = range(len(BASE_GROUPS), len(GROUPS))
+NATURAL_IDS = tuple(range(G_PINE, G_LEAFOFF_S + 1))
 # Far clumps (GitHub #1074, "trees cost too much"; the asset survey 2026-11-10): a forest's canopy trees gathered on a
 # world-fixed grid of about CLUMP_CELL_M squares (a whole number of them a geotile: none straddles two); a square with
 # CLUMP_MIN of them gets one item of a stock clump shape (trees.lua's *_clump groups: East Coast USA's
@@ -1468,7 +1471,8 @@ class Vegetation:
             else None                       # (within RIPARIAN_M of a river, lake or shore: riverside poplars)
         measured = self._measured_start(key)
         blds = []                           # (the 3 x 3 cells' buildings: the measured ones the map lacks, below)
-        near_coast = np.zeros(h.shape, bool) if abs((lat0_ + lat1_) / 2) < COAST_PALM_LAT else None    #
+        near_coast = np.zeros(h.shape, bool) if abs((lat0_ + lat1_) / 2) < COAST_PALM_LAT \
+            else None                       # (within COAST_PALM_M of a shore in the tropics: coconut palms, coast_palms)
         road_cells = []
         clump_roads = []                    # (the carriageways the far clumps keep off: clumps)
         lands = {}                          # (the natural features, natural.py: each cell's land layer; switches on)
@@ -3309,11 +3313,11 @@ TRACK_MAX_S = 2.0           # ... or this long after its last pass, or something
 
 class JsonRows(str):
     """tile_items' rows already as their JSON text (as_json; write_tile writes it as is); n: how many; audio, biome:
-    the tile's forest ambience (_ambience); stride: its rows' length (8, or 10 with vines: _tile_rows); nz: the NZ_IDS
-    its items use (tile_groups; None: not known, every name listed)."""
+    the tile's forest ambience (_ambience); stride: its rows' length (8, or 10 with vines: _tile_rows); used: the
+    NZ_IDS and NATURAL_IDS its items use (tile_groups; None: not known, every name listed)."""
     n = 0
     stride = 8
-    nz = None
+    used = None
     audio = ()
     biome = (0, 0)
 
@@ -3364,7 +3368,7 @@ def _no_items(as_json, lat, lon):
     if not as_json:
         return []
     out = JsonRows("[]")
-    out.nz = ()
+    out.used = ()
     out.audio, out.biome = _ambience([], [], [], [], [], lat, lon)
     return out
 
@@ -3505,7 +3509,7 @@ def _tile_rows(it, e, n, z, tilt, as_json, clat, clon):
             text = "[[" + "],[".join(a + b for a, b in zip(parts, extra)) + "]]"
         out = JsonRows(text)
         out.n = len(it)
-        out.nz = _nz_used(it.group)
+        out.used = _sparse_used(it.group)
         out.stride = FLAT_STRIDE if tilt is None else TILT_STRIDE
         out.audio, out.biome = _ambience(it.group, e, n, z, it.height, clat, clon)
         return out
@@ -3643,32 +3647,28 @@ def flat_json(rows):
     return json.dumps([v for r in rows for v in r], separators=(",", ":"))
 
 
-def groups_list():
-    """The tiles' group names: the natural ones only while a BNE_NATURAL_* switch the cells see is on (the files as
-    before while off)."""
-    return list(GROUPS if natural.VEG_ON else BASE_GROUPS)
-
-
 NZ_IDS = tuple(range(G_NZ_BROADLEAF, G_NZ_BROADLEAF_CLUMP + 1))     # New Zealand's groups (nz_groups, CLUMP_OF)
 NZ_SPARSE = 1       # a tile header's "nzp": its NZ group names only where it has an item of one (write_tile, trees.lua)
 
 
-def _nz_used(group):
-    """The NZ_IDS among a tile's item groups, ascending."""
+def _sparse_used(group):
+    """The NZ_IDS and NATURAL_IDS among a tile's item groups, ascending."""
     g = np.asarray(group)
     if not len(g) or int(g.max()) < NZ_IDS[0]:
         return ()
-    return tuple(int(v) for v in np.unique(g) if NZ_IDS[0] <= v <= NZ_IDS[-1])
+    return tuple(int(v) for v in np.unique(g) if NZ_IDS[0] <= v <= NATURAL_IDS[-1])
 
 
 def tile_groups(used):
-    """A tile file's group names (groups_list) with New Zealand's (NZ_IDS) named only when the tile has an item of
-    one (used: its item groups, or those of NZ_IDS): "" in the others' places, the list cut after its last name. The
-    numbers stay; a tile elsewhere names the groups as before S2 of #1574 (its file byte for byte), and the mod
-    registers the NZ shrub caps from the header alone, no row read (trees.lua, Codex r1 P2-2)."""
-    names = groups_list()
+    """A tile file's group names (GROUPS) with New Zealand's (NZ_IDS) and, while no BNE_NATURAL_* switch is on, the
+    natural ones (NATURAL_IDS) named only when the tile has an item of one (used: its item groups, or those of the two):
+    "" in the others' places, the list cut after its last name. The numbers stay; a tile without one names the groups
+    as before S2 of #1574 (its file byte for byte), and the mod registers the NZ shrub caps from the header alone, no
+    row read (trees.lua, Codex r1 P2-2). An item past the header's end was drawn as a 'deciduous' (trees.lua shapeOf):
+    France's cypress hedges (hedgerows.py) and olive groves (cropland.py), which no natural switch puts there."""
+    names = list(GROUPS)
     have = {int(g) for g in used}
-    for g in NZ_IDS:
+    for g in NZ_IDS if natural.VEG_ON else NZ_IDS + NATURAL_IDS:
         if g not in have:
             names[g] = ""
     while names and names[-1] == "":
@@ -3688,9 +3688,9 @@ def write_tile(out_dir, vfs_dir, aid, tx, ty, rows, flat=False, geo=None):
     with open(tmp, "w") as f:
         # (the tile's sound: the forest cloud's nodes and biome, ambience.lua; tile_items as_json's rows carry them)
         sound = {"audio": rows.audio, "biome": rows.biome} if isinstance(rows, JsonRows) else {}
-        known = not (isinstance(rows, JsonRows) and rows.nz is None)
-        names = (tile_groups(rows.nz if isinstance(rows, JsonRows) else (r[0] for r in rows)) if known
-                 else groups_list())
+        known = not (isinstance(rows, JsonRows) and rows.used is None)
+        names = (tile_groups(rows.used if isinstance(rows, JsonRows) else (r[0] for r in rows)) if known
+                 else list(GROUPS))
         # (nzp: this header names New Zealand's groups only where the tile has an item of one, tile_groups: the mod
         # registers the NZ caps by name only then. Only in a tile naming one: a tile elsewhere is the file as before)
         mark = {"nzp": NZ_SPARSE} if known and any(names[g] for g in NZ_IDS if g < len(names)) else {}

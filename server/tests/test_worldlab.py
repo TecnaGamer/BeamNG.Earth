@@ -362,7 +362,7 @@ class WrittenTest(Base):
     def test_vines_have_ten_numbers_a_row(self):
         """A tile with vines (vegetation.TILT_STRIDE), written flat: every item where it was put, the vines tilted."""
         key = centre_key()
-        g = [vegetation.groups_list().index(n) for n in ("deciduous", "conifer")]
+        g = [vegetation.GROUPS.index(n) for n in ("deciduous", "conifer")]
         rows = [[g[i % 2], 10.0 * i, 5.0, Z, 90.0, 1.0, 6.0, 0.5] + ([20.0, 0.0] if i == 2 else [0.0, 0.0]) for i in range(4)]
         w = self.world()
         w.anchor()
