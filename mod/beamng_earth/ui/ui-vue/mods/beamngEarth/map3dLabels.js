@@ -26,10 +26,10 @@ const RESERVED = [             // the screen's own controls (px from the edges):
 const LEAD_MS = 40
 const MAX_EXTRAP = 2.5         // at most this many frame steps ahead (a stop: no overshoot past it)
 
-const POI_COLOURS = { food: "#ff9f43", shop: "#f5c518", lodging: "#b48cff", culture: "#ff7eb6", park: "#4cd97b",
+export const POI_COLOURS = { food: "#ff9f43", shop: "#f5c518", lodging: "#b48cff", culture: "#ff7eb6", park: "#4cd97b",
   education: "#d9a066", health: "#ff6b6b", transit: "#4aa8ff", fuel: "#7fb3ff" }
 // (white glyphs on the coloured disc, 12 x 12 viewBox)
-const POI_ICONS = {
+export const POI_ICONS = {
   food: '<path d="M3 1v4a1.5 1.5 0 0 0 1 1.4V11h1V6.4A1.5 1.5 0 0 0 6 5V1H5v3H4.5V1h-1v3H3V1zM8.5 1C7.7 1 7 2.3 7 4v2.5h1V11h1V1z"/>',
   shop: '<path d="M3 4h6l.6 7H2.4zM4.3 4V3a1.7 1.7 0 0 1 3.4 0v1h-.9V3a.8.8 0 0 0-1.6 0v1z"/>',
   lodging: '<path d="M1 3h1v4h8a1 1 0 0 1 1 1v3h-1V9.5H2V11H1zM3 5.2a1 1 0 1 1 2 0 1 1 0 0 1-2 0zM5.5 4.5h3.5a1 1 0 0 1 1 1V7H5.5z"/>',
