@@ -1,6 +1,7 @@
 //! Rail tile assembly. The profile and crossing providers are shared with the terrain grader.
 //! Read ground in the same batches, keep original part indices across retries, and publish
 //! furniture and crossing ownership only after accepting the mesh.
+mod drive;
 mod furniture;
 mod hits;
 mod mesh;
@@ -221,6 +222,12 @@ struct Tile<'p> {
     clip: Bounds,
     concrete: i64,
     stone: bool,
+    /// solid rails: the crossings' masks (the beds are level with them already: drive.rs), and it draws the rails
+    drive: Option<Vec<Vec<bool>>>,
+    /// ... and how far its ballast's edges are lowered beside a lower track (drive.rs; empty: not at all)
+    shed: Vec<[Vec<f64>; 2]>,
+    /// ... and where a deck has no wall, another track being there
+    open: Vec<[Vec<bool>; 2]>,
 }
 impl<'p> Tile<'p> {
     fn obstacles(&mut self) -> PyResult<Obj<'p>> {
@@ -232,7 +239,7 @@ impl<'p> Tile<'p> {
         }
         Ok(self.obstacles.as_ref().unwrap().clone())
     }
-    fn draw(&mut self, n: usize, mut sw: Vec<bool>, gone: bool) -> PyResult<()> {
+    fn draw(&mut self, n: usize, gone: bool) -> PyResult<()> {
         let py = self.rw.py();
         let rail = self.rails.get_item(n)?;
         let (fid, class, kind, mut xy): (String, String, String, Obj) = rail.extract()?;
@@ -258,16 +265,18 @@ impl<'p> Tile<'p> {
             / 2.
             + 0.07 / 2.;
         let mut top: Vec<_> = zb.extract::<Vec<f64>>()?.iter().map(|z| z + 0.3).collect();
-        if top.len() != p.len() || sw.len() != p.len() {
+        if top.len() != p.len() {
             return Err(PyValueError::new_err(
                 "rail profile length differs from geometry",
             ));
         }
         let mut cut: Vec<_> = inside.iter().map(|x| !x).collect();
         let mut slopes = vec![];
+        let mut shed = self.shed.get(n).filter(|d| d[0].len() == p.len()).cloned();
         if kind == "ground" {
             let rr = self.runs.as_ref().map(|r| r.get_item(n)).transpose()?;
             let mut blk: Vec<bool> = match &rr {
+                _ if self.drive.is_some() => self.drive.as_ref().unwrap()[n].clone(),
                 Some(r) if r.is_none() => vec![false; p.len()],
                 Some(r) => r.get_item("blk")?.extract()?,
                 None => self
@@ -286,15 +295,17 @@ impl<'p> Tile<'p> {
                 let z = py
                     .import("numpy")?
                     .call_method1("asarray", (z, "float64"))?;
-                zb = self.rw.call_method1(
-                    "_flush",
-                    (
-                        s.clone().into_pyarray(py),
-                        &zb,
-                        blk.clone().into_pyarray(py),
-                        z,
-                    ),
-                )?;
+                if self.drive.is_none() {
+                    zb = self.rw.call_method1(
+                        "_flush",
+                        (
+                            s.clone().into_pyarray(py),
+                            &zb,
+                            blk.clone().into_pyarray(py),
+                            z,
+                        ),
+                    )?;
+                }
                 self.finals.set_item(n, &zb)?;
                 top = zb.extract::<Vec<f64>>()?.iter().map(|z| z + 0.3).collect();
                 if let Some(r) = rr.filter(|r| !r.is_none()) {
@@ -306,18 +317,15 @@ impl<'p> Tile<'p> {
                     p = points(xy.extract()?)?;
                     blk = new_blk;
                     if src.len() != s.len() {
+                        if let Some(d) = &mut shed {
+                            *d = d.each_ref().map(|d| src.iter().map(|&k| if k >= 0 { d[k as usize] } else { 0. }).collect());
+                        }
                         let (mut normals, arc) = line_axes(&p);
-                        let mut last = 0;
-                        let mut mask = vec![];
                         for (i, k) in src.into_iter().enumerate() {
                             if k >= 0 {
-                                let k = k as usize;
-                                normals[i] = u[k];
-                                last = last.max(k);
+                                normals[i] = u[k as usize];
                             }
-                            mask.push(sw[last]);
                         }
-                        sw = mask;
                         u = normals;
                         s = arc;
                         top = new_z
@@ -371,10 +379,11 @@ impl<'p> Tile<'p> {
                     &mut mesh,
                     [
                         (&slopes[0].width[k.clone()], &slopes[0].z[k.clone()]),
-                        (&slopes[1].width[k.clone()], &slopes[1].z[k]),
+                        (&slopes[1].width[k.clone()], &slopes[1].z[k.clone()]),
                     ],
                     mat,
                     if stone { 0.8 } else { 3. },
+                    shed.as_ref().map(|d| d.each_ref().map(|d| &d[k.clone()])),
                 );
             } else if kind == "tunnel" {
                 run.tunnel(
@@ -385,7 +394,8 @@ impl<'p> Tile<'p> {
                     j + 1 == p.len(),
                 );
             } else {
-                run.deck(&mut self.mesh.borrow_mut(), tram, ballast, self.concrete);
+                let open = self.open.get(n).filter(|d| d[0].len() == p.len()).map(|d| d.each_ref().map(|d| &d[k.clone()]));
+                run.deck(&mut self.mesh.borrow_mut(), tram, ballast, self.concrete, open);
                 let obstacles = self.obstacles()?;
                 let pw = if tram { 2.6 } else { 3.6 };
                 let args = PyTuple::new(
@@ -412,7 +422,9 @@ impl<'p> Tile<'p> {
                         .append((piers, 1.4 / 2., pw / 2., self.concrete))?;
                 }
             }
-            run.heads(&mut self.mesh.borrow_mut(), half_g, steel, tram, false);
+            if tram || self.drive.is_none() {
+                run.heads(&mut self.mesh.borrow_mut(), half_g, steel, tram);
+            }
             if !tram {
                 let gone = self.rw.getattr("SLEEPERS_GONE")?.get_item(w)?;
                 let sp = self
@@ -426,21 +438,6 @@ impl<'p> Tile<'p> {
                         self.mesh.borrow_mut().mat(&mat("SLEEPER_WORN")?),
                     ))?;
                 }
-            }
-        }
-        if !tram {
-            let mask: Vec<_> = inside.iter().zip(sw).map(|(i, s)| !i || s).collect();
-            for (i, j) in runs(&mask) {
-                let k = i..=j;
-                let run = Run {
-                    p: &p[k.clone()],
-                    u: &u[k.clone()],
-                    top: &top[k.clone()],
-                    v: s[k].iter().map(|v| v / 3.).collect(),
-                };
-                let mut mesh = self.mesh.borrow_mut();
-                let coll = mesh.mat("bne_rail_collider");
-                run.heads(&mut mesh, half_g, coll, false, true);
             }
         }
         Ok(())
@@ -517,10 +514,14 @@ fn rail_tile_mesh<'p>(
             let gauges = PyDict::new(py);
             let kw = PyDict::new(py);
             kw.set_item("clip", true)?;
+            kw.set_item("links", rw.call_method0("_links")?)?;
             kw.set_item("worn", &worn)?;
             kw.set_item("gauges", &gauges)?;
             kw.set_item("underpasses", &tunnels)?;
-            let rails = rw.call_method("parts", (&frame, &cells, &bbox), Some(&kw))?;
+            let mut rails = rw.call_method("parts", (&frame, &cells, &bbox), Some(&kw))?;
+            if rw.getattr("RAIL_COLLIDE")?.is_truthy()? {
+                rails = rw.call_method1("cut_loops", (rails,))?;
+            }
             (tunnels, worn.into_any(), gauges.into_any(), rails)
         };
         let walk = PyList::empty(py);
@@ -638,7 +639,6 @@ fn rail_tile_mesh<'p>(
         } else {
             crossers.clone()
         };
-        let switch = rw.call_method1("_switch_masks", (&rails,))?;
         let mut mesh = RailMesh::new([bounds[0], bounds[1], 0.]);
         mesh.mat("bne_rail_ballast");
         let concrete = mesh.mat("bne_bridge_concrete");
@@ -670,9 +670,22 @@ fn rail_tile_mesh<'p>(
             clip,
             concrete,
             stone: py.import("railxing")?.getattr("ENABLED")?.is_truthy()?,
+            drive: None,
+            shed: vec![],
+            open: vec![],
+        };
+        let mut plan = if rw.getattr("RAIL_COLLIDE")?.is_truthy()? && rails.len() > 0 {
+            let mut plan = drive::prepare(&mut tile, &carried)?;
+            tile.drive = Some(std::mem::take(&mut plan.blocked));
+            tile.shed = plan.shed();
+            tile.open = plan.open();
+            carried.clone_from(&plan.gone);
+            Some(plan)
+        } else {
+            None
         };
         for (i, gone) in carried.into_iter().enumerate() {
-            tile.draw(i, switch.get_item(i)?.extract()?, gone)?;
+            tile.draw(i, gone)?;
         }
         let props = if rw.getattr("STATION_FURNITURE_ON")?.is_truthy()? {
             let cut = if fit {
@@ -680,10 +693,11 @@ fn rail_tile_mesh<'p>(
             } else {
                 py.None().into_bound(py)
             };
-            furniture::tile(py, &tile, ex, &all_cr, &cut, !furniture.is_none())?
+            furniture::tile(py, &tile, ex, &all_cr, &cut, !furniture.is_none(), plan.as_mut())?
         } else {
             PyList::empty(py).into_any()
         };
+        let set = plan.map(|p| p.finish(&tile, bounds)).transpose()?;
         if !walk.is_empty() {
             tile.obstacles()?;
         }
@@ -757,7 +771,11 @@ fn rail_tile_mesh<'p>(
         if !furniture.is_none() {
             furniture.call_method1("__iadd__", (props,))?;
         }
-        return pack(mesh.call_method0("result")?, decks, both);
+        let mut out = mesh.call_method0("result")?;
+        if let Some(set) = set.filter(|_| !out.is_none()) {
+            out = out.add(PyTuple::new(py, [set])?)?;
+        }
+        return pack(out, decks, both);
     }
 }
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -768,6 +786,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     obstacles::register(m)?;
     furniture::register(m)?;
     profile::register(m)?;
+    m.add("RAIL_DRIVE", 1)?; // (the tile's sixth part: the routes of the pieces the mod turns on and off, drive.rs)
     m.add_class::<RailMesh>()?;
     m.add_function(wrap_pyfunction!(rail_tile_mesh, m)?)
 }
