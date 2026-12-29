@@ -5257,7 +5257,7 @@ def _base_photo(lat, lon, x0, y0, size, px, tex, buildings, rock_zoom, path, cac
         rgb = np.array(surfacemod.enlarge(rgb, out_px or px), np.uint8)
         tmp = staging.tmp_for(path)
         with open(tmp, "wb") as f:
-            terraincache.write_photo(f, rgb)
+            terraincache.write_photo(f, rgb, round(size / heightmap.SQUARE))
         staging.replace(tmp, path)
         if pack:
             user_dir, base_vfs, ao_vfs, ao_value = cache
@@ -5312,7 +5312,7 @@ def _base_photo(lat, lon, x0, y0, size, px, tex, buildings, rock_zoom, path, cac
     tmp = staging.tmp_for(path)
     # (terraincache.stored_photo: the game reads the packed cache entry, this file only if that is stale)
     with open(tmp, "wb") as f:
-        terraincache.write_photo(f, rgb)
+        terraincache.write_photo(f, rgb, round(size / heightmap.SQUARE))
     staging.replace(tmp, path)
     user_dir, base_vfs, ao_vfs, ao_value = cache
     if not pack:

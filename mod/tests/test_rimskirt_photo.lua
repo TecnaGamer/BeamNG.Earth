@@ -41,11 +41,11 @@ for _, bytes in ipairs({ jpeg .. 'BNERIM01abc', jpeg .. 'BNERIM02', '\255\216\25
   T.check(not R.readPhoto(broken, ter, 's1', C.vopen), 'missing, unsupported or truncated marker')
 end
 
--- The generated DDS is one 1024 x 4 sRGB level. Check the bytes and the
+-- The generated DDS is one 1024 x 8 sRGB level. Check the bytes and the
 -- template's actual UV vector, including both winding orders and return walls.
 local dds = R.edgeDDS(lines)
-T.check(#dds == 16532 and dds:sub(1, 4) == 'DDS ' and dds:sub(85, 88) == 'DX10'
-  and dds:byte(129) == 29 and dds:byte(13) == 4 and dds:byte(18) == 4, 'DDS header')
+T.check(#dds == 32916 and dds:sub(1, 4) == 'DDS ' and dds:sub(85, 88) == 'DX10'
+  and dds:byte(129) == 29 and dds:byte(13) == 8 and dds:byte(18) == 4, 'DDS header')
 for _, n in ipairs({512, 1024, 2048}) do
   local stemT = C.TPL_DIR .. 'rim_' .. n
   local meta = J.decode(C.readReal(stemT .. '.json'))
@@ -59,11 +59,30 @@ for _, n in ipairs({512, 1024, 2048}) do
     local ok = true
     for j = 0, t.nv - 1 do
       local u, v = uv[2 * j], uv[2 * j + 1]
-      if u < 0.5 / 1024 or u > 1023.5 / 1024 or v ~= (row - 0.5) / 4 then ok = false end
+      if u < 0.5 / 1024 or u > 1023.5 / 1024 or (v ~= (2*row - 1.5) / 8 and v ~= (2*row - 0.5) / 8) then ok = false end
     end
     T.check(ok and #blob == t.nv * 8, 'UVs cannot wrap or cross rows ' .. n .. side)
-    local pixel = 149 + (row - 1) * 4096 + 4 * 19
+    local pixel = 149 + (row - 1) * 8192 + 4 * 19
+    T.check(dds:sub(pixel, pixel+3) == dds:sub(pixel+4096, pixel+4099), 'legacy line duplicated')
     T.check(dds:sub(pixel, pixel + 3) == string.char(71, row, 19, 255), 'DDS channel order ' .. side)
+  end
+end
+
+local pairedPath = stem .. 'base_g3.jpg'
+-- The inside and outside rows can differ. Read both marker encodings
+-- and reject mismatched lengths before filling the DDS.
+for _, header in ipairs({'\255\216\255\239\96\10', ihdr:sub(1, -9)..'\0\0\96\8bnER'}) do
+  local f = assert(C.vopen(pairedPath, 'wb'))
+  f:write(header, 'BNERIM02')
+  for side = 1, 4 do
+    f:write(string.rep(string.char(70, side, 30), 1024), string.rep(string.char(110, side, 40), 1024))
+  end
+  f:close()
+  local paired = R.edgeDDS(assert(R.readPhoto(pairedPath, ter, 's1', C.vopen)))
+  for side = 1, 4 do
+    local off = 149 + (side-1)*8192
+    T.check(paired:sub(off, off+3) == string.char(70, side, 30, 255)
+      and paired:sub(off+4096, off+4099) == string.char(110, side, 40, 255), 'paired edge ' .. side)
   end
 end
 
@@ -90,6 +109,10 @@ for k, side in ipairs(R.SIDES) do
       local along = pos[3 * i + (k <= 2 and 0 or 1)]
       T.check(p.col[i] == 4278190080 + 71 + 256 * k + 65536 * 2 * along, 'colour at vertex ' .. side)
       T.check(uv[2 * i] == along / N, 'UV follows position ' .. side)
+      local across = pos[3 * i + (k <= 2 and 1 or 0)]
+      local inner = across == 1 or across == N - 1
+      local row = 2*k - (inner and .5 or 1.5)
+      T.check(uv[2*i+1] == row / 8, 'correct side of the strip ' .. side)
       local len = math.sqrt(14)
       T.check(math.abs(nrm[3 * i] + 2 / len) < 1e-6 and math.abs(nrm[3 * i + 1] + 3 / len) < 1e-6
         and math.abs(nrm[3 * i + 2] - 1 / len) < 1e-6, 'terrain normal on top and curtain ' .. side)

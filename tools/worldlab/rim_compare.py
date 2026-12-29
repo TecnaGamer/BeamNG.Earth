@@ -198,6 +198,9 @@ def main():
             item.vertex_colours = cols[:, :3] if variant != 'texture' else None
             item.uv = mesh['tverts']
             item.image = atlas if variant == 'texture' else None
+            # UVs stop at the row centres. Sample between them as the
+            # material does, instead of introducing a nearest-row stripe.
+            item.wrap = variant == 'texture'
         img, _ = raster.picture(view, sc)
         name = f'{variant}.png'
         raster.save(str(args.out / name), img)

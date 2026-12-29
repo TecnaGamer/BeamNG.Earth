@@ -126,8 +126,8 @@ def stored_photo(rgb):
     return fast.photo_jpeg(rgb, PHOTO_QUALITY, True)
 
 
-def write_photo(f, rgb):
-    """Store the four edge scanlines with the photo so the mod never decodes a full image for the rim.
+def write_photo(f, rgb, squares=None):
+    """Store the edge scanlines with the photo so the mod never decodes a full image for the rim.
     JPEG APP15 after JFIF, or a private ancillary PNG chunk after IHDR. Both travel with a cache hit,
     a quick photo and a refresh. Ordinary decoders still see the original image. See rimskirt.readPhoto.
     """
@@ -140,8 +140,26 @@ def write_photo(f, rgb):
     # Take the middle of each run. The game scales these to its 512, 1024 or 2048 terrain squares.
     stride = w // 1024
     start = stride // 2
-    edge = b"BNERIM01" + b"".join(line[start::stride].tobytes() for line in
-                                 (rgb[-1], rgb[0], rgb[::-1, 0], rgb[::-1, -1]))
+    # The collision mesh ends one square in from the footprint. Sample
+    # both sides of that strip so its top can follow a colour change.
+    # Keep accepting legacy callers which lack the block dimensions.
+    def lines(inset):
+        return (rgb[-1-inset], rgb[inset], rgb[::-1, inset], rgb[::-1, -1-inset])
+
+    outer = lines(0)
+    if squares in (512, 1024, 2048):
+        # At an integral number of texels the inside boundary lies
+        # halfway between two pixel centres. At half a texel it is
+        # already on the outside pixel centre.
+        step = w // squares
+        edge = bytearray(b"BNERIM02")
+        for border, a, b in zip(outer, lines(max(0, step-1)), lines(step)):
+            edge.extend(border[start::stride].tobytes())
+            blended = (a[start::stride].astype(np.uint16) + b[start::stride] + 1) >> 1
+            edge.extend(blended.astype(np.uint8).tobytes())
+        edge = bytes(edge)
+    else:
+        edge = b"BNERIM01" + b"".join(line[start::stride].tobytes() for line in outer)
     if PHOTO_PNG:
         import zlib
         at = 33  # signature and 13-byte IHDR

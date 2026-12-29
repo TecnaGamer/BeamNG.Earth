@@ -588,7 +588,8 @@ def base_ao_vfs(px):
 # its key's, and could keep a snowy photo under the dry key (Codex P1 on the weather defaults): those entries never taken
 # 5: align generated mountain colours with surrounding meshes, including older revisit generations.
 # 6: the rim colours carried inside the photo (terraincache.write_photo).
-BASE_PHOTO_VERSION = 6
+# 7: separate inner and outer samples across the terrain rim.
+BASE_PHOTO_VERSION = 7
 # The road paint's compatibility part of a kept base photo's key (tq340, Codex r340dry P2 #3): the ordinary key already
 # changes with the code (code_key: surface.py, paintlist.py, the native module), but the opt-in stale revisit
 # (BNE_STALE_REVISIT=on) looks up an older generation's photo under its code and the SAME other parts, and could show a
@@ -6494,7 +6495,7 @@ class Server:
             path = os.path.join(self.out_dir, name)
             tmp = staging.tmp_for(path)
             with open(tmp, "wb") as f:
-                terraincache.write_photo(f, rgb)
+                terraincache.write_photo(f, rgb, self.layout.block)
             staging.replace(tmp, path)
             Server._record_pack(self, name)
             args = (self.user_dir, f"{self.vfs_dir}/{name}", base_ao_vfs(self.base_px), rgb, BASE_AO)
@@ -6573,7 +6574,7 @@ class Server:
             path = os.path.join(self.out_dir, name)
             tmp = staging.tmp_for(path)
             with open(tmp, "wb") as f:
-                terraincache.write_photo(f, rgb)
+                terraincache.write_photo(f, rgb, self.layout.block)
             staging.replace(tmp, path)
             tq.append(("png", time.perf_counter()))
             Server._record_pack(self, name)
@@ -6731,7 +6732,7 @@ class Server:
         tmp = staging.tmp_for(path)
         # (terraincache.stored_photo: the game reads the packed cache entry, this file only if that is stale)
         with open(tmp, "wb") as f:
-            terraincache.write_photo(f, rgb)
+            terraincache.write_photo(f, rgb, self.layout.block)
         staging.replace(tmp, path)
         t2 = time.perf_counter()
         try:            # after the photo: the cache entry must be the newer file

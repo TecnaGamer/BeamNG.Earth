@@ -78,6 +78,27 @@ class BasePhotoRevisitTest(unittest.TestCase):
                 with Image.open(out) as got, Image.open(io.BytesIO(original)) as before:
                     self.assertEqual(got.tobytes(), before.tobytes())
 
+    def test_rim_pair_matches_the_inner_terrain_boundary(self):
+        rgb = np.zeros((2048, 2048, 3), np.uint8)
+        rgb[:, :, 0] = np.arange(2048, dtype=np.uint8)
+        rgb[:, :, 1] = np.arange(2048, dtype=np.uint8)[:, None]
+        for png in (False, True):
+            with mock.patch.object(terraincache, "PHOTO_PNG", png):
+                out = io.BytesIO()
+                terraincache.write_photo(out, rgb, 1024)
+                data = out.getvalue()
+                start = data.index(b"BNERIM02") + 8
+                lines = np.frombuffer(data, np.uint8, 8*3072, start).reshape(4, 2, 1024, 3)
+                # A 1 m strip spans two pixels here. The inner sample
+                # falls between centres 1 and 2, or 2045 and 2046.
+                for direction, axis in enumerate([1, 1, 0, 0]):
+                    values = [255, 254] if direction in (0, 3) else [0, 2]
+                    self.assertEqual(lines[direction, :, 6, axis].tolist(), values)
+                    self.assertEqual(lines[direction, :, 6, 1-axis].tolist(),
+                                     ([13, 13] if axis else [242, 242]))
+                with Image.open(out) as got, Image.open(io.BytesIO(terraincache.stored_photo(rgb))) as orig:
+                    self.assertEqual(got.tobytes(), orig.tobytes())
+
     def test_kept_and_taken_in_a_new_session(self):
         srv = fake_server(self.tmp.name, 1024)
         a1 = SimpleNamespace(id=1, lat=39.28, lon=-76.59, zooms=[17])

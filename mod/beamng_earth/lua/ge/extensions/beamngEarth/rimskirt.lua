@@ -18,7 +18,7 @@
 -- be:reloadCollision or touches Forest.
 -- Flag off: core never requires this module (PART 2 wiring), so nothing here runs, allocates or touches files. The
 -- module allocates nothing at load: ffi buffers, templates and the material come with the first piece.
--- Disk: one 16 KiB DDS (+ a replacement during a swap) and 8 pooled shapes in POOL_DIR.
+-- Disk: one 32 KiB DDS (+ a replacement during a swap) and 8 pooled shapes in POOL_DIR.
 -- clear(true) (level end, setting off) and sweepPool (setting on) delete them, so nothing stays between runs but a crash's, swept at the next turn-on; a file
 -- that cannot be deleted stays counted in the bound. Volume: ~3.8 MB per block load at N = 2048 (4 sides), ~160 MB per
 -- 8-minute drive over the same 8 files; footprint <= ~8.6 MB.
@@ -208,9 +208,10 @@ function M.sideColour(side, N, mat, pal)
 end
 
 ------------------------------------------------------------------------------------------
--- Read just the fixed header and four 3 KiB RGB lines, once per build. Restrict the base
+-- Read just the fixed header and four pairs of 3 KiB RGB lines, once per build. Restrict the base
 -- to the installed .ter's own block and session, including a rewet and a later photo revision.
 local function photoHeader(f)
+  local width
   local head = f:read(2)
   if head == '\255\216' then
     local tag = f:read(4)
@@ -219,17 +220,22 @@ local function photoHeader(f)
       if not jfif or jfif:sub(1, 4) ~= 'JFIF' then return end
       tag = f:read(4)
     end
-    if tag ~= '\255\239\48\10' then return end    -- APP15, 2 + 8 + 4*3072
+    if tag == '\255\239\48\10' then width = 3072
+    elseif tag == '\255\239\96\10' then width = 6144
+    else return end
   elseif head == '\137P' then
     if f:read(6) ~= 'NG\r\n\26\n' or f:read(8) ~= '\0\0\0\13IHDR' then return end
     f:read(17)
-    if f:read(8) ~= '\0\0\48\8bnER' then return end
+    local tag = f:read(8)
+    if tag == '\0\0\48\8bnER' then width = 3072
+    elseif tag == '\0\0\96\8bnER' then width = 6144
+    else return end
   else return end
-  if f:read(8) ~= 'BNERIM01' then return end
+  if f:read(8) ~= (width == 6144 and 'BNERIM02' or 'BNERIM01') then return end
   local edges = {}
   for _, side in ipairs(M.SIDES) do
-    local line = f:read(3072)
-    if not line or #line ~= 3072 then return end
+    local line = f:read(width)
+    if not line or #line ~= width then return end
     edges[side] = line
   end
   return edges
@@ -254,21 +260,30 @@ local function edgeColour(line, i, N)
   return pack(line:byte(at, at + 2))
 end
 
--- Four scanlines, one per side. A single mip keeps filtering within a side even at
+-- Two adjacent scanlines per side. A single mip keeps filtering within a side even at
 -- grazing angles. DX10 R8G8B8A8_UNORM_SRGB (29), texture2D (3), pitch 4096.
 -- Stored in the rim pool only while needed. No full terrain texture decode or upload.
 function M.edgeDDS(edges)
   local header = ffi.new('uint32_t[37]')
   header[0], header[1], header[2] = 0x20534444, 124, 0x100F
-  header[3], header[4], header[5], header[7] = 4, 1024, 4096, 1
+  header[3], header[4], header[5], header[7] = 8, 1024, 4096, 1
   header[19], header[20], header[21], header[27] = 32, 4, 0x30315844, 0x1000
   header[32], header[33], header[35] = 29, 3, 1
-  local pixels = ffi.new('uint32_t[4096]')
+  -- Both formats use the same UV layout. A cached single-line photo
+  -- can refresh to a paired photo without rebuilding any geometry.
+  local pixels = ffi.new('uint32_t[8192]')
   for row, side in ipairs(M.SIDES) do
     local line = edges[side]
-    for i = 0, 1023 do pixels[(row - 1) * 1024 + i] = pack(line:byte(i * 3 + 1, i * 3 + 3)) end
+    assert(#line == 3072 or #line == 6144, 'rim scanline size')
+    local rgb = ffi.cast('const uint8_t*', line)
+    local base = (row - 1) * 2048
+    for i = 0, #line / 3 - 1 do
+      local at = 3 * i
+      pixels[base + i] = pack(rgb[at], rgb[at + 1], rgb[at + 2])
+    end
+    if #line == 3072 then ffi.copy(pixels + base + 1024, pixels + base, 4096) end
   end
-  return ffi.string(header, 148) .. ffi.string(pixels, 16384)
+  return ffi.string(header, 148) .. ffi.string(pixels, 32768)
 end
 
 -- The template already has a full UV0 stream. Its mapping depends only on the
@@ -279,7 +294,7 @@ function M.edgeUV(t, side)
   if t.uv[side] then return t.uv[side] end
   local N, vmap, v = t.N, t.vmap
   assert(M.SIZES[N] and t.nv == 4 * M.quadCount(N), 'rim UV size')
-  for i, name in ipairs(M.SIDES) do if side == name then v = (i - 0.5) / 4 end end
+  for i, name in ipairs(M.SIDES) do if side == name then v = (2 * i - 1.5) / 8 end end
   local uv = ffi.new('float[?]', t.nv * 2)
   local function put(k, u)
     local j = 2 * (vmap and vmap[k + 1] or k)
@@ -289,11 +304,21 @@ function M.edgeUV(t, side)
     local k = 4 * q
     put(k, a); put(k + 1, b); put(k + 2, c); put(k + 3, d)
   end
+  local function inner(k)
+    uv[2 * (vmap and vmap[k + 1] or k) + 1] = v + 0.125
+  end
   for i = 0, N - 1 do
     local a, b = max(0.5 / 1024, i / N), min(1023.5 / 1024, (i + 1) / N)
     local top = M.quadIndex(i, 0, N)
     if side == 'S' or side == 'N' then quad(top, a, b, b, a)
     else quad(top, a, a, b, b) end
+    -- Only the two top vertices touching the driveable block use
+    -- the inner line. The outside curtain stays on the outer row.
+    local k = top * 4
+    if side == 'S' then inner(k + 2); inner(k + 3)
+    elseif side == 'N' then inner(k); inner(k + 1)
+    elseif side == 'W' then inner(k + 1); inner(k + 2)
+    else inner(k); inner(k + 3) end
     if side == 'S' or side == 'E' then quad(top + 1, a, b, b, a)
     else quad(top + 1, b, a, a, b) end
     if i == 0 or i == N - 1 then
