@@ -344,7 +344,17 @@ pub fn buried_floor_short(s: &[f64], g: &[f64], gc: &[f64], side_l: &[f64], side
         }
         (target, out, cut, bad)
     };
+    // (nor steeper anywhere than such a ramp or than it was: an end that is no portal, a joint inside, holds its height
+    // with no ramp from it, and a short dig next to it dropped its whole depth in one step)
+    let slope = |v: &[f64]| (1..n).map(|q| (v[q] - v[q - 1]).abs() / (s[q] - s[q - 1]).max(1e-9)).fold(0.0, f64::max);
+    let steepest = |base: &[f64]| most.max(slope(&floor)).max(slope(base)) + 1e-6;
     let long = any;
+    let alone = target.clone();         // (the long stretches only)
+    let mut limit = match (short.is_empty(), any) {
+        (true, _) => f64::INFINITY,
+        (_, true) => steepest(&solve(target.clone(), &held).1),
+        _ => steepest(&floor),
+    };
     for (i, j) in short {
         let mut t = target.clone();
         for q in i..=j {
@@ -353,7 +363,7 @@ pub fn buried_floor_short(s: &[f64], g: &[f64], gc: &[f64], side_l: &[f64], side
         let (_, out, _, bad) = solve(t.clone(), &held);
         // (a street over an open part of it left as it was, less than STREET_DUG_M deeper, is no gain)
         let open = (i..=j).any(|q| street(q) && gc[q] - out[q] < r.covered);
-        if !open && !bad.iter().any(|&(a, b)| a <= j && b >= i) {
+        if !open && slope(&out) <= limit && !bad.iter().any(|&(a, b)| a <= j && b >= i) {
             target = t;
             any = true;
         }
@@ -361,9 +371,19 @@ pub fn buried_floor_short(s: &[f64], g: &[f64], gc: &[f64], side_l: &[f64], side
     if !any {
         return (floor, false, false);
     }
+    let mut digs = target != alone;
+    let streets = held.clone();
     loop {
         let (t, mut out, cut, bad) = solve(target, &held);
         target = t;
+        if digs && cut.is_empty() && slope(&out) > limit {
+            // (held for another street since: too steep after all, without the short ones)
+            if !long {
+                return (floor, false, false);
+            }
+            (target, held, digs, limit) = (alone.clone(), streets.clone(), false, f64::INFINITY);
+            continue;
+        }
         if !cut.is_empty() {
             held.extend(cut);           // (each held once: a held sample is on the hull)
             continue;

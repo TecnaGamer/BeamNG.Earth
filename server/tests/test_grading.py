@@ -358,6 +358,23 @@ class GradePointsTest(unittest.TestCase):
         np.testing.assert_array_equal(self.ramp_case(True, 1.2, 8.0, street="trunk")[1],
                                       self.ramp_case(False, 1.2, 8.0, street="trunk")[1])
 
+    def test_a_street_running_into_a_tunnels_ramp_comes_down_without_a_step(self):
+        # The same street converging on the ramp at a narrow angle: keeping its lanes by an angle and a distance alone
+        # its ground jumped 3 m from one metre to the next where its line passed the ramp's edge.
+        for ang in (1.0, 2.0, 3.0, 4.0, 6.0, 10.0, 15.0, 29.9, 30.1):
+            a = np.radians(ang)
+            tun = grading.Plan(np.array([[-150.0, 0.0], [150.0, 0.0]]), np.array([10.0, 10.0]), 8.0, road_half=7.0)
+            tun.rank, tun.tunnel_ramp = grading.grade_rank(roads.Spec(14.0, "paved", True, "motorway")), True
+            way = 140.0 * np.array([np.cos(a), np.sin(a)])
+            st = grading.Plan(np.array([[0.0, 7.0] - way, [0.0, 7.0] + way]), np.array([13.5, 13.5]), 4.5, road_half=3.5)
+            st.rank = grading.grade_rank(roads.Spec(7.0, "paved", True, "trunk"))
+            tun.rid, st.rid = 1, 2
+            s = np.arange(-60.0, 60.01, 1.0)
+            for lat in (-1.75, -1.0, 0.0, 1.0, 1.75):
+                x, y = s * np.cos(a) - lat * np.sin(a), 7.0 + s * np.sin(a) + lat * np.cos(a)
+                z = grading.grade_points(x, y, np.full(len(s), 13.5), [tun, st])
+                self.assertLess(float(np.abs(np.diff(z)).max()), 0.6, (ang, lat))
+
     def test_a_small_tunnels_open_section_leaves_a_larger_ones_lanes_clear(self):
         # Fort Pitt's portal: a 3 m service tunnel branching off the motorway's tube is an open section of its own (a
         # ramp too), at the hill's height up to 9 m over the motorway's: a hump stood in its lanes behind the mouth.

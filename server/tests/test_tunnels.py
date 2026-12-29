@@ -2560,6 +2560,23 @@ class BlockHolesShortTest(unittest.TestCase):
             self.assertEqual(b.complete, complete)
 
 
+class ShortDigTest(unittest.TestCase):
+    """tunnelchain.rs buried_floor_short."""
+
+    def test_no_step_at_a_joint_inside(self):
+        # A short part between two joints of a buried network, a street over its middle: dug below the street it dropped
+        # its whole depth in the first metres after the joint, which keeps its height (up to 60 %).
+        for length, cover in ((80, 5.0), (80, 5.8), (140, 4.5), (80, 3.0)):
+            s = np.arange(0.0, length + 1.0, 4.0)
+            top = np.zeros(len(s))
+            g = top.copy()
+            g[0] = g[-1] = -cover
+            street = (np.abs(s - length / 2) <= 6.0).astype(float)
+            floor = np.asarray(roads.tunnel_sections(s, g, cover_g=top, sides=(top, top), portals=(False, False),
+                                                     net_buried=True, street=street)[0])
+            self.assertLessEqual(float(np.abs(np.diff(floor)).max() / 4.0), roads.BURY_MAX_GRADE + 1e-6, (length, cover))
+
+
 class DeckOverTubeTest(unittest.TestCase):
     """(Washington, D Street over the 3rd Street Tunnel's mouth: a 60 m bridge's 2.2 m of slab and girders hung through
     the tunnel's roof, 3.9 m left over the lanes)"""

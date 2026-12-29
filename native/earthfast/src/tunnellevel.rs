@@ -75,7 +75,8 @@ pub fn level(r: &Row, z: &[f64]) -> Vec<f64> {
 /// a portal) lowered to the bore beside them first: each bore's own ends kept their height, so where two arms join
 /// beside the other carriageway (I-395's 3rd Street Tunnel in Washington, 38.8937,-77.0142) the joint stayed 1.4 m over
 /// it and the wall of the one tube stood in the other's lanes. A joint comes down no further than each bore that ends on
-/// it can follow at let_grade over its length or ease_m. Without the joints where that leaves two bores further apart.
+/// it can follow at let_grade over its length or ease_m. Where that leaves two bores further apart, or a bore steeper than
+/// STEEP_MAX and than it was, the joints of those bores stay and the others are tried again.
 pub fn level_joined(r: &Row, z: &[f64], joint: &[[i64; 2]]) -> Vec<f64> {
     let nb = r.half.len();
     let np = z.len();
@@ -98,9 +99,56 @@ pub fn level_joined(r: &Row, z: &[f64], joint: &[[i64; 2]]) -> Vec<f64> {
             }
         }
     }
+    let near = bores_beside(r.xy, r.starts, r.half, r.gap, r.cos_par);
+    let apart = |v: &[f64]| {
+        (0..np).flat_map(|g| near[g].iter().map(move |&(k, t)| (g, k, t)))
+            .map(|(g, k, t)| (g, k, (v[g] - v[k] - t * (v[k + 1] - v[k])).abs())).collect::<Vec<(usize, usize, f64)>>()
+    };
+    let was = apart(z);
+    let bore = |g: usize| r.starts.partition_point(|&s| s <= g) - 1;
+    let steepest = |v: &[f64], b: usize| {
+        (r.starts[b]..r.starts[b + 1] - 1).map(|g| (v[g + 1] - v[g]).abs() / (r.s[g + 1] - r.s[g]).max(1e-9))
+            .fold(0.0, f64::max)
+    };
+    let most: Vec<f64> = (0..nb).map(|b| steepest(z, b).max(steepest(&plain, b)).max(STEEP_MAX) + 1e-9).collect();
+    loop {
+        let low = lowered(r, z, &full, joint, &nodes);
+        if low == z {
+            return plain;
+        }
+        let out = level(r, &low);
+        let mut bad: Vec<usize> = (0..nb).filter(|&b| steepest(&out, b) > most[b]).collect();
+        for (a, b) in was.iter().zip(&apart(&out)) {
+            if b.2 - a.2 > r.worse_m {
+                bad.extend([bore(a.0), bore(a.1)]);
+            }
+        }
+        if bad.is_empty() {
+            return out;
+        }
+        let some = nodes.len();
+        for b in bad {
+            nodes.remove(&joint[b][0]);
+            nodes.remove(&joint[b][1]);
+        }
+        if nodes.len() == some {
+            return plain;
+        }
+    }
+}
+
+/// The steepest a floor may get by the joints' lowering (a tunnel's ramp, roads.BURY_GRADE), unless it was steeper.
+const STEEP_MAX: f64 = 0.06;
+
+/// The floors z with each joint of nodes (its number: how many bores end on it, how far down the floors beside it lie,
+/// how far the bores can follow) brought down, and each bore between held to full from there.
+fn lowered(r: &Row, z: &[f64], full: &[f64], joint: &[[i64; 2]],
+           nodes: &std::collections::BTreeMap<i64, (usize, f64, f64)>) -> Vec<f64> {
+    let end = |b: usize, e: usize| if e == 0 { r.starts[b] } else { r.starts[b + 1] - 1 };
+    let len = |b: usize| (r.s[end(b, 1)] - r.s[end(b, 0)]).min(r.ease_m);
     let smooth = |x: f64| { let x = x.clamp(0.0, 1.0); x * x * (3.0 - 2.0 * x) };
     let mut low = z.to_vec();
-    for b in 0..nb {
+    for b in 0..joint.len() {
         // how far each end's joint comes down, and its share of the way to the floor beside it
         let mut share = [0.0f64; 2];
         for e in 0..2 {
@@ -127,17 +175,7 @@ pub fn level_joined(r: &Row, z: &[f64], joint: &[[i64; 2]]) -> Vec<f64> {
             low[g] = low[g].min(z[g] - (z[g] - full[g]) * held(0) * held(1));
         }
     }
-    let low = spread(r, z, &low);
-    if low == z {
-        return plain;
-    }
-    let out = level(r, &low);
-    let near = bores_beside(r.xy, r.starts, r.half, r.gap, r.cos_par);
-    let apart = |v: &[f64]| {
-        (0..np).flat_map(|g| near[g].iter().map(move |&(k, t)| (g, k, t)))
-            .map(|(g, k, t)| (v[g] - v[k] - t * (v[k + 1] - v[k])).abs()).collect::<Vec<f64>>()
-    };
-    if apart(z).iter().zip(&apart(&out)).any(|(was, now)| now - was > r.worse_m) { plain } else { out }
+    spread(r, z, &low)
 }
 
 /// The held floors with each bore's change from z let out along it, no steeper than let_grade: where two bores part (a
@@ -305,6 +343,30 @@ mod tests {
         assert!(z[1][..60].iter().all(|v| (v - 98.6).abs() < 0.05));
         let steepest = z.iter().flat_map(|b| b.windows(2).map(|w| (w[1] - w[0]).abs() / 4.0)).fold(0.0, f64::max);
         assert!(steepest <= 0.04, "{steepest}");
+    }
+
+    #[test]
+    fn a_joint_that_would_make_a_ramp_too_steep_stays() {
+        // (two bores that part 2 % each and lie 3.4 to 3.8 m apart at the joint: only part held before it comes down)
+        for dj in [3.0, 3.4, 3.6, 3.8, 3.95] {
+            let (mut xy, mut z, mut s, mut starts) = (Vec::new(), Vec::new(), Vec::new(), vec![0usize]);
+            for (x0, x1, y, at, g) in [(0.0, 160.0, 0.0, 100.0, -0.02), (160.0, 500.0, 0.0, 100.0, -0.02), (0.0, 500.0, 9.0, 100.0 - dj, 0.02)] {
+                for i in 0..=((x1 - x0) / 4.0) as usize {
+                    let x = x0 + 4.0 * i as f64;
+                    xy.extend([x, y]);
+                    z.push(at + g * (x - 160.0));
+                    s.push(x - x0);
+                }
+                starts.push(z.len());
+            }
+            let half = [4.0; 3];
+            let r = Row { xy: &xy, s: &s, starts: &starts, half: &half, gap: 3.4, cos_par: 0.9063077870366499, dz_full: 3.0,
+                          dz_off: 4.0, ease_m: 120.0, worse_m: 0.3, let_grade: 0.03 };
+            let steep = |v: &[f64]| starts.windows(2).flat_map(|w| (w[0]..w[1] - 1).collect::<Vec<_>>())
+                .map(|g| (v[g + 1] - v[g]).abs() / 4.0).fold(0.0, f64::max);
+            let out = level_joined(&r, &z, &[[-1, 0], [0, -1], [-1, -1]]);
+            assert!(steep(&out) <= steep(&level(&r, &z)).max(0.06) + 1e-6, "{dj}: {}", steep(&out));
+        }
     }
 
     #[test]

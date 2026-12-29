@@ -66,8 +66,10 @@ pub const TUNNEL_RAMP: u8 = 8;
 pub const TUNNEL_MOUTH: u8 = 16;
 /// m past wall_cut over a ramp's lanes where a road gives way whole.
 const RAMP_FADE_M: f64 = 0.5;
-/// The cosine from which a road runs beside a ramp.
-const RAMP_BESIDE_COS: f64 = 0.866;
+/// The cosines from and to which a road comes to run beside a ramp (30 and 15 degrees), and from and to which a street
+/// keeps its own lanes there (6 and 2: the nearer the two run, the longer its way down onto the ramp's ground; Brisbane's are within 2).
+const RAMP_BESIDE_COS: (f64, f64) = (0.866, 0.966);
+const RAMP_ALONG_COS: (f64, f64) = (0.9945, 0.9994);
 /// The highest rank that gives way so: an unclassified road's (grading.grade_rank).
 const RAMP_MINOR: i64 = RANK_BUILT + 8;
 /// the steepest a segment's line is carried on past its end (extrap): steeper than any road's grade; a steeper
@@ -416,6 +418,21 @@ fn off_line(g: &Seg, qx: f64, qy: f64) -> (f64, f64) {
     (side * y, -side * x)
 }
 
+/// How far the segment runs beside a ramp of unit way dx, dy: 0 from the one cosine down, 1 from the other up.
+#[inline(always)]
+fn beside(g: &Seg, dx: f64, dy: f64, cos: (f64, f64)) -> f64 {
+    smooth(((g.abx * dx + g.aby * dy).abs() / g.len.max(1e-9) - cos.0) / (cos.1 - cos.0))
+}
+
+/// How far (m) the segment's line lies past a ramp's carriageway edge (rh off the ramp's line, whose nearest point off
+/// the point is ox, oy); negative inside it.
+#[inline(always)]
+fn past_edge(g: &Seg, q: &Pre, ox: f64, oy: f64, rh: f64) -> f64 {
+    let (x, y) = off_line(g, q.qx, q.qy);
+    let (x, y) = (x - ox, y - oy);
+    (x * x + y * y).sqrt() - rh
+}
+
 /// Pass 0 of one pair: the carriageway, rank, abutment, cutting and core state.
 #[inline(always)]
 fn pair0(st: &mut Pt, g: &Seg, q: &Pre, p: &Prm) {
@@ -642,14 +659,10 @@ fn pair1(st: &mut Pt, g: &Seg, q: &Pre, p: &Prm, far1: f64) {
     }
     // (an arm of its own road beside it: past its own carriageway)
     if !g.ramp && g.rk >= 0 && g.rid >= 0 && g.rid == st.rampid && d > q.rh && target - st.rampz > p.wall_cut
-        && !(st.overz - st.rampz > p.wall_cut)
-        && (g.abx * st.rampdx + g.aby * st.rampdy).abs() >= RAMP_BESIDE_COS * g.len
-        && {
-            let (ox, oy) = off_line(g, q.qx, q.qy);
-            let (x, y) = (ox - st.rampox, oy - st.rampoy);
-            x * x + y * y >= st.ramprh * st.ramprh
-        } {
-        yf = yf.max(smooth((target - st.rampz - p.wall_cut) / RAMP_FADE_M) * smooth((d - q.rh) / RAMP_FADE_M));
+        && !(st.overz - st.rampz > p.wall_cut) {
+        yf = yf.max(smooth((target - st.rampz - p.wall_cut) / RAMP_FADE_M) * smooth((d - q.rh) / RAMP_FADE_M)
+                    * beside(g, st.rampdx, st.rampdy, RAMP_BESIDE_COS)
+                    * smooth(past_edge(g, q, st.rampox, st.rampoy, st.ramprh)));
     }
     // (a lower-ranked road gives way over a higher-ranked one's ground (grading.grade_rank): a built (paved / cobble)
     // road keeps its own ground where an unpaved dirt road or track runs beside it, and a built side road eases onto
@@ -689,14 +702,11 @@ fn pair1(st: &mut Pt, g: &Seg, q: &Pre, p: &Prm, far1: f64) {
         // Bypass, a street mapped 3 m over the edge of the ramp 3.5 m below: the bank took its whole right lane)
         // (one that crosses the ramp, or whose own line lies over its lanes, eases onto it as before, and so does one
         // over a tunnel without any cover, whose roof the elevation leaves out: Vienna's Kennedybruecke)
-        let own = if st.hramp && !st.hopen && !g.ramp && d < q.rh && !st.hcar
-            && (g.abx * st.hdx + g.aby * st.hdy).abs() >= RAMP_BESIDE_COS * g.len
-            && {
-                let (ox, oy) = off_line(g, q.qx, q.qy);
-                let (x, y) = (ox - st.hox, oy - st.hoy);
-                x * x + y * y >= st.hrh * st.hrh
-            } {
-            smooth((target - st.hz - p.wall_cut) / RAMP_FADE_M)
+        // (all by degrees, its line from the ramp's edge to a metre past it and the point half a metre: where it runs
+        // into the ramp at a narrow angle its lane stepped the whole height from one metre to the next)
+        let own = if st.hramp && !st.hopen && !g.ramp && d < q.rh && !st.hcar {
+            smooth((target - st.hz - p.wall_cut) / RAMP_FADE_M) * beside(g, st.hdx, st.hdy, RAMP_ALONG_COS)
+                * smooth(past_edge(g, q, st.hox, st.hoy, st.hrh)) * smooth(((st.hox * st.hox + st.hoy * st.hoy).sqrt() - st.hrh) / RAMP_FADE_M)
         } else {
             0.0
         };
