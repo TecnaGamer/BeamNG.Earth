@@ -11840,7 +11840,8 @@ class TunnelProfiles(BridgeProfiles):
         under its key either (a tunnel over several cells), until one is at home. A copy that leaves out more than
         TUNNEL_COPY_MISS of the asked piece is not taken for it (one cut a few km into a long tunnel: the asking cell's
         own metres were not in it): the piece then goes by its own key, or by the last one that did; None where the road
-        is there under other ids, no one of them over the piece (its lane sections change inside it): those are its tunnels."""
+        is there under other ids, no one of them over the piece (its lane sections change inside it): those are its tunnels,
+        when together they cover it and every point of it lies in the cells they are of."""
         import fast
         fast.require(667, "tunnel_copy_groups")
         fast.require(0, "points_near_segments")
@@ -11863,14 +11864,20 @@ class TunnelProfiles(BridgeProfiles):
                     return ()
                 line = asked = np.ascontiguousarray(np.asarray(mine[key][1], np.float64)[:, :2])
             out, there = {}, False      # (each copy -> how many points of the asked piece it leaves out)
+            cov = np.zeros(len(asked), bool)    # (its points some other id of the road has)
             for k, v in pool.items():
                 ln = np.ascontiguousarray(np.asarray(v[1], np.float64)[:, :2])
                 near = np.asarray(fast._ef.points_near_segments(asked, ln[:-1], ln[1:],
                                                                 np.full(len(ln) - 1, tol(k))), bool)
-                # (more than the section before or after it has near that one's end)
-                there |= k[0] != key[0] and near.sum() > min(0.5 * len(asked), 2.0 + TUNNEL_SECTION_TOL_M / DECK_STEP)
+                if k[0] != key[0]:
+                    cov |= near
                 if len(asked) - int(near.sum()) <= max(TUNNEL_COPY_MISS * len(asked), 2.0):
                     out[k] = len(asked) - int(near.sum())
+            if (~cov).sum() <= max(TUNNEL_COPY_MISS * len(asked), 2.0):
+                # (the sections together have it, and no point lies in a cell they were not asked of: that cell's own plans
+                # would have no tunnel there)
+                la, lo, _ = self.frame.enu_to_geodetic(asked[:, 0], asked[:, 1], 0.0)
+                there = {str(mapcells.cell_of(float(p), float(q))) for p, q in zip(la, lo)} <= set(cells)
             if at in pool:              # (at home: another copy under its key there, off the asked piece: not that one)
                 return (at, ends) if at in out else ()
             to = None

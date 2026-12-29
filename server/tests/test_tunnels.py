@@ -2344,6 +2344,38 @@ class PartJustPastACellsEdge(unittest.TestCase):
             for o in ((w,), (w, e), (e, w)):
                 self.assertTrue(self.sections(o)[str(w)][0])
 
+    def test_a_tunnel_whose_middle_lies_in_the_cell_that_has_the_road_whole(self):
+        """Both ends in the eastern cell, whose lane sections change inside the tunnel, the middle in the western one, which
+        has the road whole: the western cell's plans have the tunnel over their own ground, whoever is planned first."""
+        import mapcells
+        from test_roads import LON, M_LON, features
+        w, e = self.west, self.east
+        edge = (mapcells._lon_of(e.x, 2 ** e.z) - LON) * M_LON
+        ys = [(-400.0, 60.0), (-200.0, 60.0), (-100.0, -60.0), (0.0, -60.0), (100.0, -60.0), (200.0, 60.0), (400.0, 60.0)]
+        pts = [(edge + dx, y) for y, dx in ys]
+
+        def layer(lines, ids):          # (the road is a tunnel from its second point to the last but one)
+            flags = []
+            for n, ln in enumerate(lines):
+                s = np.concatenate([[0.0], np.cumsum(np.hypot(*np.diff(np.asarray(ln), axis=0).T))])
+                on = [v for v, p in zip(s, ln) if -200.0 <= p[1] <= 200.0]
+                flags.append((n, "is_tunnel", on[0] / s[-1], on[-1] / s[-1]))
+            return features(lines, ["motorway"] * len(lines), flags=flags, ids=ids)
+        whole = layer([pts], ["i395"])
+        parts = layer([pts[:4], pts[3:]], ["i395~lanes000000000-500000000", "i395~lanes500000000-1000000000"])
+        self.cells = {str(e): parts, str(w): whole}
+        for canon in (False, True):
+            with self.subTest(canon=canon), mock.patch.object(roads, "TUNNEL_CANON", canon):
+                runs = [self.sections(o) for o in ((w,), (w, e), (e, w))]
+                for r in runs:
+                    xy = [np.frombuffer(q[1], np.float64).reshape(-1, 2) for q in r[str(w)][0]]
+                    self.assertTrue(xy, "the western cell has the tunnel")
+                    xy = np.concatenate(xy)
+                    for y in np.arange(-90.0, 91.0, 10.0):
+                        self.assertLess(np.hypot(xy[:, 0] - (edge - 60.0), xy[:, 1] - y).min(), 12.0, "no gap in it")
+                    self.assertTrue(r[str(w)][1])
+                self.assertTrue(all(r[str(w)] == runs[0][str(w)] for r in runs), "the order changed nothing")
+
     def test_another_road_beside_it_is_not_its_copy(self):
         """Two roads of the map (the other carriageway, one over the other) have two ids before the suffix too: they stay
         two tunnels, though one lies within a lane of the other. One id's sections lie end on along one line."""
