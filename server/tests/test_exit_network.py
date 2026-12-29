@@ -3,7 +3,7 @@ frame may be on that thread then. fast.py's exit hook waits up to EXIT_WAIT_S fo
 kernel, and a request that ended just after that wait was unwound through the kernel's frames: with the requests made
 from Rust, the packaged app's Python 3.12 left 3 s late, and crashed (SIGABRT, SIGSEGV) when the answer came at 3.31 s
 (PRs 2160 and 2145, 2026-12-27). The map cells, elevations and manifests that other ports asked their callers' functions
-for wait the same way (PRs 2147, 2167, 2171, 2207, 2209, 2210, 2123 and 2133: CALLBACKS). Each case is a child process whose request is still open when its main thread ends.
+for wait the same way (PRs 2147, 2167, 2171, 2207, 2209, 2210, 2123, 2124 and 2133: CALLBACKS). Each case is a child process whose request is still open when its main thread ends.
 Python 3.14 registers no hook, so the child runs it itself there: the wait shows the frames on every version."""
 import os
 import subprocess
@@ -183,6 +183,12 @@ CHILD = textwrap.dedent("""
         return lambda: routing.plan(40.0, -75.0, 40.1, -75.1, net, **how)
 
     # (made before the thread starts: the slow imports are not part of the exit)
+    def map_pick():             # (the world map's pick without the preloader: its elevation tiles)
+        from types import SimpleNamespace as NS
+        import earthd
+        server = NS(dem=NS(keys_around=lambda *a: [], prefetch=ask), layout=NS(block=256), mapdata=None, imagery=None)
+        earthd.Connection.preload_place_dev(NS(s=server), {{"lat": 40.0, "lon": -75.0}})
+
     callbacks = {{
         "session_take": lambda: lambda: pagesdata.session_take(cache, "a|https://pages.example/a", ask),
         "load_cells": lambda: load_cells(False),
@@ -213,6 +219,7 @@ CHILD = textwrap.dedent("""
         "session_files": session_files,
         "route_plan": route_plan,
         "route_avoid": lambda: route_plan(avoid_highways=True),
+        "map_pick": map_pick,
     }}
     run = callbacks[case]() if case in callbacks else {{
         "clouds": lambda: cdn._refresh_clouds(net, cache),
@@ -245,7 +252,7 @@ CALLBACKS = ("session_take", "load_cells", "load_cells_many", "layer", "lamp", "
              "verges", "bake_get", "bus_keep", "bus_ground",
              "far_writer", "share_tick", "parking_cells", "parking_spots", "parking_lines",
              "place_labels", "place_rows", "ground_ahead", "route_done", "route_plan", "route_avoid",
-             "warm_next", "session_files")
+             "warm_next", "session_files", "map_pick")
 
 
 @unittest.skipUnless(fast.AVAILABLE and getattr(fast._ef, "VERSION", 0) >= 622, "needs earthfast 622 (begin_exit)")
