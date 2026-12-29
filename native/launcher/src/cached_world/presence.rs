@@ -173,10 +173,14 @@ mod linux {
             assert!(mode.unwrap().success());
             let mut child = Command::new(&exe)
                 .arg0("sh") // (busybox picks its applet by this name)
-                .args(["-c", "read line"])
+                .args(["-c", "echo; read line"])
                 .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
                 .spawn()
                 .unwrap();
+            // (spawn may return just before the program's own name and rights are in place)
+            let started = child.stdout.as_mut().unwrap().read_exact(&mut [0]);
+            started.unwrap();
             let entry = root.join("1");
             symlink(format!("/proc/{}", child.id()), &entry).unwrap();
             let found = scan(&root);
