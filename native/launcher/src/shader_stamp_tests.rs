@@ -304,6 +304,11 @@ fn a_link_over_a_further_link_or_swapped_and_put_back() {
         point(&plain);
         assert_ne!(before, f.digest(), "{}", link.display());
     }
+    // a relative link in a folder that is reached through a link counts from where it really lies
+    symlink("../active/p.hlsl", f.path("disk/mods/in.zip")).unwrap();
+    let got = digest(&f.inputs(), LIMITS).unwrap_err().to_string();
+    assert!(got.contains("over a further link"), "{got}");
+    fs::remove_file(f.path("disk/mods/in.zip")).unwrap();
     // the folders themselves: a player's mods on another disk
     for p in ["user/mods/unpacked", "user/mods", "game"] {
         let away = f.path("disk").join(p.replace('/', "-"));
@@ -330,11 +335,17 @@ fn the_folder_the_game_uses_is_the_one_looked_at() {
     f.write("other/current/a", "x");
     fs::create_dir(f.path("none")).unwrap();
     words(&["game", "-userpath", "{}/base", "-USERPATH", "{}/base"]).unwrap();
+    // (right from the launcher's folder, but the game starts in its own)
+    let up = std::env::current_dir().unwrap().components().count() - 1;
+    let from_here = format!("{}.{{}}/base", "../".repeat(up));
+    assert!(Path::new(&from_here.replace("{}", f.0.to_str().unwrap())).is_dir());
     for bad in [
         &["game"][..],
         &["game", "-userpath"],
         &["game", "-userpath", "base"],
-        &["game", "-userpath={}/base"],
+        &["game", "-userpath={}/other", "{}/base"],
+        &["game", "-userpath", "{}/base", "-UserPath", "{}/other"],
+        &["game", "-userpath", &from_here],
         &["game", "-userpath", "{}/other"],
         &["game", "-userpath", "{}/none"],
         &["game", "-userpath", "{}/user"],
