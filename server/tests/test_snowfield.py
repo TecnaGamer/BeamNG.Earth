@@ -599,7 +599,7 @@ class FieldTest(FieldFakes, unittest.TestCase):
         for name, square in boxes.items():
             srv.tiles[1, name] = t = SimpleNamespace(material="m", texture="t", stale=False, tile=object())
             where[id(t.tile)] = square
-        srv.tile_where = lambda anchor, tile: where[id(tile)]
+        srv.tile_where = srv.snow_where = lambda anchor, tile: where[id(tile)]
         srv.retex_request = lambda ck, pump=True: None
         srv._retex_pump = lambda: None
         srv.snow_changed = lambda **k: earthd.Server.snow_changed(srv, **k)
@@ -1355,7 +1355,7 @@ class WiringTest(unittest.TestCase):
         srv = SimpleNamespace(tiles={(1, "a"): here, (1, "b"): far_}, near_visual="detail", anchors={1: SimpleNamespace(
             frame=frame)}, hm={(1, 0.0, 0.0): {}, (1, 300000.0, 0.0): {}}, base_stale=set(),
             layout=SimpleNamespace(block=256))
-        srv.tile_where = lambda anchor, tile: where[id(tile)]
+        srv.tile_where = srv.snow_where = lambda anchor, tile: where[id(tile)]
         srv.retex_request = lambda ck, pump=True: queued.append(ck)
         srv._retex_pump = lambda: None
         self.assertTrue(hasattr(farfield, "GTile"))

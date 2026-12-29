@@ -216,7 +216,7 @@ class SnowMasksUseTheSnapshotTest(unittest.TestCase):
                                   _pad_rings=earthd.Server._pad_rings)
         s.snow_masks = lambda *a, **k: earthd.Server.snow_masks(s, *a, **k)
         frame = geodesy.EnuFrame(*self.FRAME)
-        s.tile_where = lambda anchor, t: (frame, -500.0, -500.0, 1000.0)
+        s.tile_where = s.snow_where = lambda anchor, t: (frame, -500.0, -500.0, 1000.0)
         s.rock_faces = lambda anchor, t, px, rgb, grid: rgb
         s.road_faces = lambda anchor, t, px, rgb, pads=None: rgb
         s.write_road_mask = lambda *a, **k: None

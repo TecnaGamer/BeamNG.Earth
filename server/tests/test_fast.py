@@ -61,6 +61,7 @@ class RequireTest(unittest.TestCase):
         712 (tq712: the winter road kernels' results changed under 704) next, 713 is it now (tq728: lake ice, S1 tables of
         8 columns), so a 712 module is refused."""
         def ef(**kw):
+            kw.setdefault("SNOWLOOK_ABI", 2)
             return types.SimpleNamespace(road_swap_snapshot=lambda: None, ROAD_SWAP_SNAPSHOT_VERSION=2,
                                          FAR_LEASE_ABI=1, **kw)
         self.assertEqual(fast.MIN_VERSION, 713)
@@ -73,6 +74,19 @@ class RequireTest(unittest.TestCase):
                     fast.require_far_lease("the world server")
                 else:
                     with self.assertRaisesRegex(fast.NativeMissing, "species interface"):
+                        fast.require_far_lease("the world server")
+
+    def test_startup_tells_two_modules_713_apart(self):
+        """The lake ice branch built a second module of that number, whose SnowLook takes the ground round a lake as a function:
+        with the first one every snow texture would be a TypeError, and quietly a photo without snow."""
+        for abi, ok in ((fast.SNOWLOOK_ABI, True), (None, False), (1, False)):
+            module = types.SimpleNamespace(road_swap_snapshot=lambda: None, ROAD_SWAP_SNAPSHOT_VERSION=2, VERSION=713,
+                                           FAR_LEASE_ABI=fast.FAR_LEASE_ABI, SPECIES_ABI=fast.SPECIES_ABI, SNOWLOOK_ABI=abi)
+            with self.subTest(abi=abi), mock.patch.object(fast, "_ef", module):
+                if ok:
+                    fast.require_far_lease("the world server")
+                else:
+                    with self.assertRaisesRegex(fast.NativeMissing, "snow look interface"):
                         fast.require_far_lease("the world server")
 
     def test_shipped_binary_checks_use_the_startup_guard(self):
@@ -94,6 +108,8 @@ class RequireTest(unittest.TestCase):
                          ["713"])
         self.assertEqual(re.findall(r'm\.add\("SPECIES_ABI", (\d+)\)', (src / "species.rs").read_text(encoding="utf-8")),
                          [str(getattr(fast, "SPECIES_ABI", None))])
+        self.assertEqual(re.findall(r'pub const ABI: u32 = (\d+);', (src / "snowlook.rs").read_text(encoding="utf-8")),
+                         [str(getattr(fast, "SNOWLOOK_ABI", None))])
 
     def test_require(self):
         saved = fast._ef

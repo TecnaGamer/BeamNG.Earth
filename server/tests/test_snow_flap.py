@@ -287,7 +287,7 @@ class LookChangeTest(unittest.TestCase):
         water_map = SimpleNamespace(cell=lambda key, layers, kind: SimpleNamespace(layers={"water": river}))
         srv = SimpleNamespace(surface=FakeSurface([roads], [], []), road_widths=None, mapdata=water_map,
                               map_on=lambda: True, tex_size=lambda level: 1024)     # (the 3D map open: its sizes)
-        srv.tile_where = lambda a, t: (FRAME, *(t.base if isinstance(t, farfield.Piece) else t).bbox[:2], 1000.0)
+        srv.tile_where = srv.snow_where = lambda a, t: (FRAME, *(t.base if isinstance(t, farfield.Piece) else t).bbox[:2], 1000.0)
         anchor = SimpleNamespace(frame=FRAME)
         tiles = [farfield.Tile(0, 0, 0), farfield.Tile(1, 0, 0), farfield.Tile(2, 0, 0),
                  farfield.Piece(1, 0, 0, 8, 1, 1, (), (0.0,) * 8), farfield.GTile(8, 1, 1, 4, (0.0,) * 8, 1000.0)]

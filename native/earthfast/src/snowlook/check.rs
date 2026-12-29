@@ -703,6 +703,181 @@ mod tests {
         }
     }
 
+    fn grids(v: &Array2<u8>) -> WaterShare {
+        WaterShare::new(PackGrid { v: v.clone(), north: 0.0, west: 0.0, res: PACK_RES, scale: 250.0, nodata: Some(255) })
+    }
+
+    /// (one frozen, one open: how white each texel of the first is between them, of those that lie in cells f names)
+    fn whiter(size: f64, open: &Array3<u8>, frozen: &Array3<u8>, f: impl Fn((usize, usize)) -> bool) -> Vec<i32> {
+        (0..PX * PX).map(|q| (q / PX, q % PX)).filter(|&(i, j)| f(cell_of(size, PX, (N, N), i, j)))
+            .map(|(i, j)| top(frozen, i, j) - top(open, i, j)).collect()
+    }
+
+    #[test]
+    fn a_narrow_lake_is_drawn_evenly() {
+        // 24 cells long and about two wide, slanting: by its 3 x 3 cells it is still water in one and none in the next
+        let mut r = Random(4);
+        for turned in [false, true] {
+            let mut v = Array2::<u8>::zeros((N, N));
+            for k in 0..24usize {
+                let (j, i) = (24 + k / 3, 18 + k);
+                let main = 200 + r.within(0, 45) as u8;
+                for (q, x) in [(j, main), (j + 1, if k % 3 == 2 { 170 } else { 60 }), (j - 1, if k % 3 == 0 { 130 } else { 10 })] {
+                    v[if turned { (i, q) } else { (q, i) }] = x;
+                }
+            }
+            let body = grids(&v).body;
+            for (q, &x) in v.indexed_iter() {
+                assert!((x as f64) < 0.5 * 250.0 || body[q] as f64 >= PACK_LAKE.1 * 250.0, "{q:?}, {x}: {}", body[q]);
+            }
+            let size = 12000.0;
+            let img = paint(size, |c, _| if v[c] == 0 { FIELD } else { [36, 42, 52] });
+            let (open, frozen) = (draw(size, &v, 0, &img), draw(size, &v, 8, &img));
+            let share = shares_of(size, &v);
+            let lake: Vec<i32> = share.indexed_iter().filter(|&(_, &s)| s >= 0.6).map(|(q, _)| top(&frozen, q.0, q.1)).collect();
+            let snow = mean(&frozen, size, |c| v[c] == 0) as i32;
+            let dark = lake.iter().filter(|&&x| x < snow - 40).count();
+            assert!(lake.len() > 1000 && dark == 0, "{dark} of {} lake texels are dark ({snow})", lake.len());
+            assert!(mean(&open, size, |c| v[c] >= 200) < 100.0);
+        }
+    }
+
+    #[test]
+    fn a_wide_lake_s_ice_ends_in_no_straight_cut() {
+        // a wide lake with a long arm two cells wide, the wide lakes frozen and the small ones open (Quabbin's east arm)
+        let v = Array2::from_shape_fn((N, N), |(j, i)| match (j, i) {
+            (24..=35, 14..=23) => 245,
+            (29..=30, 24..=50) => 240,
+            _ => 0,
+        });
+        let lake = grids(&v).lake;
+        let wide = |x: u8| ((x as f64 / 250.0 - WIDE_LAKE.0) / (WIDE_LAKE.1 - WIDE_LAKE.0)).clamp(0.0, 1.0);
+        for i in 15..50 {
+            let (a, b) = (wide(lake[(29, i)]), wide(lake[(29, i + 1)]));
+            assert!((a - b).abs() <= 0.16, "column {i}: {a:.2} to {b:.2}");
+        }
+        assert!(wide(lake[(29, 24)]) == 1.0 && wide(lake[(29, 48)]) < 0.05, "{:?}", lake.row(29));
+        // ... and in the picture along the arm
+        let size = 12000.0;
+        let img = paint(size, |c, _| if v[c] == 0 { FIELD } else { [36, 42, 52] });
+        let part = country(params(), size, v.clone(), (0, 8), Array2::from_elem((33, 33), 300.0));
+        let part = part.apply_core(img.view(), None).expect("snow");
+        let i = (0..PX).find(|&i| cell_of(size, PX, (N, N), i, 0).0 == 30).unwrap();
+        let line: Vec<i32> = (0..PX).filter(|&j| (16..=48).contains(&cell_of(size, PX, (N, N), i, j).1)).map(|j| top(&part, i, j)).collect();
+        // (over 190 m of 445 m a cell: a quarter of what is between ice and open water)
+        let step = line.windows(5).map(|w| (w[4] - w[0]).abs()).max().unwrap();
+        assert!(step * 4 <= line[0] - line[line.len() - 1] && line[0] > 200 && line[line.len() - 1] < 90, "{step}: {line:?}");
+    }
+
+    #[test]
+    fn a_long_river_stays_open() {
+        // two cells across, 0.4 to 0.9 water, over the whole window; and one that starts and ends in it, 70 cells long: past
+        // the box of a whole lake. Neither has more still water than its 3 x 3 cells say, by more than a twentieth
+        let n = 90;
+        for (from, to) in [(0usize, 90usize), (10, 80)] {
+            let mut r = Random(9);
+            let mut v = Array2::<u8>::zeros((n, n));
+            for i in from..to {
+                let j = 30 + i / 4;
+                v[(j, i)] = r.within(110, 200) as u8;
+                v[(j + 1, i)] = r.within(40, 130) as u8;
+            }
+            let (g, by3) = (grids(&v), mean3(&v));
+            let still = |x: u8| ((x as f64 / 250.0 - PACK_LAKE.0) / (PACK_LAKE.1 - PACK_LAKE.0)).clamp(0.0, 1.0);
+            let of = |a: &Array2<u8>| v.indexed_iter().filter(|&(_, &x)| x >= 50).map(|(q, _)| still(a[q])).sum::<f64>()
+                / v.iter().filter(|&&x| x >= 50).count() as f64;
+            assert!(of(&g.body) <= of(&by3) + 0.05 && of(&g.body) < 0.6, "{from}..{to}: {:.2}, by 3 x 3 {:.2}", of(&g.body), of(&by3));
+            assert!(g.lake.iter().all(|&x| x as f64 <= WIDE_LAKE.0 * 250.0), "no wide lake's ice on it");
+        }
+    }
+
+    #[test]
+    fn a_wood_in_the_corner_of_a_texture() {
+        // the lake in the texture's south east alone: its wood is told where it is, not that far north west of it
+        let size = 6000.0;
+        let v = Array2::from_shape_fn((N, N), |(j, i)| if (34..50).contains(&j) && (33..50).contains(&i) { 240 } else { 0 });
+        let islands = [(2000.0, -2100.0, 260.0, 8.0)];
+        let t = size / PX as f64;
+        let img = paint(size, |c, (i, j)| {
+            let (x, y) = ((j as f64 + 0.5) * t - 0.5 * size, 0.5 * size - (i as f64 + 0.5) * t);
+            if v[c] == 0 { FIELD } else if island_height(&islands, x, y) > 0.0 { WOOD } else { WATER }
+        });
+        let mut look = country(params(), size, v, (8, 8), Array2::from_elem((33, 33), 120.0));
+        look.ground = Some(ground(size, 45.0, |x, y| 120.0 + island_height(&islands, x, y)));
+        let wood = look.wood(img.as_slice().unwrap(), PX, &look.coarse(PX).unwrap()).expect("a frozen lake");
+        assert!(wood.i0 > PX / 4 && wood.j0 > PX / 4, "{} {}", wood.i0, wood.j0);
+        let frozen = look.apply_core(img.view(), None).expect("snow");
+        let (i, j) = texel(2000.0, -2100.0);
+        assert!(top(&frozen, i, j) < 130, "the wood: {}", top(&frozen, i, j));
+        for (dx, dy) in [(-600.0, 0.0), (600.0, 0.0), (0.0, 600.0), (0.0, -600.0)] {
+            let (i, j) = texel(2000.0 + dx, -2100.0 + dy);
+            assert!(top(&frozen, i, j) > 200, "the ice {dx} {dy} from it: {}", top(&frozen, i, j));
+        }
+    }
+
+    #[test]
+    fn a_wood_has_no_seam_at_a_texture_s_edge() {
+        // two near tiles side by side, 1 m texels and the 8 of a gutter, all of it green, the ground rising across the
+        // edge between them (x = 0): what the one says of the last texel before it and the first past it the other says too
+        let (side, gutter) = (256.0, 8.0);
+        let px = 272;
+        let v = Array2::from_elem((N, N), 240u8);
+        let img = Array3::from_shape_fn((px, px, 3), |(_, _, ch)| WOOD[ch]);
+        let wood = |x0: f64| {
+            let size = side + 2.0 * gutter;
+            let mut look = country(params(), size, v.clone(), (8, 8), Array2::from_elem((33, 33), 120.0));
+            look.area = (x0 - gutter, -0.5 * size, size);
+            look.ground = Some(ground(2.0 * size, 45.0, |x, _| 100.0 + (3.0 + 0.05 * x).max(0.0)));
+            let w = look.wood(img.as_slice().unwrap(), px, &look.coarse(px).unwrap()).expect("a frozen lake");
+            Array2::from_shape_fn((px, px), |(i, j)| w.at(i, j))
+        };
+        let (west, east) = (wood(-side), wood(0.0));
+        for i in [0, 8, 136, 263, 271] {
+            // (texel x of the east one is texel x + side of the west one)
+            for (a, b) in [(263, 7), (264, 8)] {
+                let (a, b) = (west[(i, a)], east[(i, b)]);
+                assert!((a - b).abs() < 0.02 && a > 0.2 && a < 0.8, "row {i}: {a:.2} and {b:.2}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_lake_is_the_same_from_every_window() {
+        // (snowcover.WATER_PAD: cells of the pack read past a texture's)
+        const PAD: usize = 73;
+        let n = 2 * PAD + 90;
+        let mut r = Random(21);
+        let mut short = 0;
+        for _ in 0..12 {
+            let mut v = shares(&mut r, n);
+            for _ in 0..12 {        // (narrow lakes and rivers all over it)
+                let (mut j, mut i) = (r.next(n as u64), r.next(n as u64));
+                for _ in 0..r.within(3, 90) {
+                    if (0..n as i64).contains(&j) && (0..n as i64).contains(&i) {
+                        v[(j as usize, i as usize)] = r.within(90, 250) as u8;
+                    }
+                    (j, i) = (j + r.within(-1, 1), i + r.within(0, 1));
+                }
+            }
+            let whole = grids(&v);
+            for _ in 0..4 {
+                let (j0, i0) = (r.next(60) as usize, r.next(60) as usize);
+                let differ = |pad: usize| {
+                    let a = (PAD + j0, PAD + i0);
+                    let part = grids(&Array2::from_shape_fn((30 + 2 * pad, 30 + 2 * pad), |(j, i)| v[(a.0 - pad + j, a.1 - pad + i)]));
+                    (0..30 * 30).filter(|q| {
+                        let (j, i) = (q / 30, q % 30);
+                        let (p, w) = ((pad + j, pad + i), (a.0 + j, a.1 + i));
+                        part.lake[p] != whole.lake[w] || part.body[p] != whole.body[w]
+                    }).count()
+                };
+                assert_eq!(differ(PAD), 0);
+                short += differ(17);
+            }
+        }
+        assert!(short > 0, "the pad is wide enough for nothing");
+    }
+
     #[test]
     fn selftest_is_the_same_everywhere() {
         // (the lakes without woods in them as they were before those were told from the ice)

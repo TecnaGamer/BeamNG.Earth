@@ -192,6 +192,17 @@ class WaterTest(Base):
         self.assertTrue(math.isnan(p.water_share_box(0.0, 0.0, 0.5, 0.5)))
 
 
+    def test_a_shard_not_had_is_told(self):
+        """No data where a published shard could not be read, now and while it is not asked again; told apart from the sea's."""
+        f = Fetcher({k: v for k, v in site().items() if not k.endswith("43/22.png")})
+        p = wp.Packs(self.cache, f)
+        for _ in range(2):
+            g = p.water_grid(45.0, -94.0, 45.5, -93.5)
+            self.assertTrue(g.short and (g.values == 255).all())
+        self.assertFalse(p.water_grid(0.0, 0.0, 0.5, 0.5).short, "none is published there: the sea")
+        self.assertFalse(wp.Packs(self.cache, Fetcher(site())).water_grid(45.0, -94.0, 45.5, -93.5).short)
+
+
 class LocalTest(Base):
     def test_a_local_build_is_read_without_the_network(self):
         d = os.path.join(self.cache, "build")
