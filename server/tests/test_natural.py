@@ -59,11 +59,12 @@ class SwitchesOffTest(unittest.TestCase):
             self.assertEqual(natural.veg_key(), "")
             self.assertEqual(natural.sea_key(), "")
             self.assertEqual(veg.groups_list(), list(veg.BASE_GROUPS))
-        # (the base groups' numbers never move: new ones are appended; vine_row, PR #1501, the 26th; New Zealand's
-        # seven, PR #1574, 27 to 33. The natural groups follow them: the tiles name their groups, the cells' VERSION moves)
-        self.assertEqual(len(veg.BASE_GROUPS), 33)
-        self.assertEqual(veg.BASE_GROUPS[25], "vine_row")
-        self.assertEqual(veg.GROUPS[:33], veg.BASE_GROUPS)
+        self.assertEqual(veg.BASE_GROUPS[25], "vine_row", "the base groups' numbers never move (vine_row, PR #1501, the 26th)")
+        self.assertEqual(len(veg.BASE_GROUPS), 69,
+                         "the first 26, the species rules' 36 (species.rs holds their numbers), New Zealand's 7")
+        self.assertEqual(veg.GROUPS[:69], veg.BASE_GROUPS)
+        self.assertEqual(len(set(veg.GROUPS)), len(veg.GROUPS), "every group name once (a mapped oak is the species' oak)")
+        self.assertEqual(veg.GROUPS.index("oak"), veg.G_OAK)
         with mock.patch.multiple(natural, TREES=True, VEG_ON=True):
             self.assertTrue(natural.veg_key().startswith("-nat"))
             self.assertEqual(veg.groups_list(), list(veg.GROUPS))
@@ -121,6 +122,23 @@ class MappedTreesTest(unittest.TestCase):
         k = np.argmin(np.hypot((trees.lon - olon) * 85000, (trees.lat - olat) * 111000))
         self.assertEqual(veg.GROUPS[trees.group[k]], "oak")
         self.assertAlmostEqual(float(trees.height[k]), natural.DEFAULT_H["oak"], places=3)
+
+    def test_mapped_palms_by_the_climate(self):
+        """A mapped palm is a coconut or royal palm in the tropics' climates, a fan or date palm elsewhere (as the
+        canopy's, species.rs), a beach's on the climate map's sea pixels as the coast behind it."""
+        for name, lat, lon, want in (("Los Angeles", 34.05, -118.25, "palm_dry"), ("Nice", 43.70, 7.26, "palm_dry"),
+                                     ("Dubai", 25.10, 55.20, "palm_dry"), ("Miami Beach", 25.79, -80.13, "palm"),
+                                     ("Waikiki", 21.276, -157.827, "palm"), ("Singapore", 1.30, 103.85, "palm")):
+            with self.subTest(name):
+                got = veg._palm_kind(np.full(3, lat), np.full(3, lon))
+                self.assertEqual([veg.GROUPS[g] for g in got], [want] * 3)
+                self.assertEqual(got.dtype, np.uint8)
+        x, y = veg._to3857(np.array([-118.25, 103.85]), np.array([34.05, 1.30]))
+        palm = natural.SPECIES.index("palm")
+        mapped = (x, y, np.full(2, 9.0), np.full(2, 2.0), np.full(2, palm, np.uint8), np.zeros(2, bool),
+                  np.zeros(2, np.uint8))
+        it = veg.Vegetation(FakeMapData(), None)._mapped_items(mapped, None, None, None, None, 34.05)
+        self.assertEqual([veg.GROUPS[g] for g in it.group], ["palm_dry", "palm"])
 
     def test_on_a_road_moved_out_of_it(self):
         md = FakeMapData()

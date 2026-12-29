@@ -71,7 +71,7 @@ class PlaceTest(unittest.TestCase):
 
 
 class CellTest(unittest.TestCase):
-    def cell(self, at, d, fail=False):
+    def cell(self, at, d, fail=False, n=128, canopy=0):
         key = mapcells.cell_of(*at)
         bounds = key.bounds()
         lon, lat = middle(bounds)
@@ -80,7 +80,9 @@ class CellTest(unittest.TestCase):
             def sample(self, lo, la):
                 return np.full(np.shape(lo), 30, np.uint8)
 
-        layers = {"canopy": make_chm(bounds, 128), "landcover": Grass()}
+        chm = make_chm(bounds, n)
+        chm.data[:] = canopy
+        layers = {"canopy": chm, "landcover": Grass()}
         fx = FakeFetcher([haie([[lon - 0.002, lat], [lon + 0.002, lat]], 8.5)], fail=fail)
         md = SimpleNamespace(haie=hedgerows.Source(d, fx),
                              cell=lambda k, layers=None, kind="demand", _l=layers: SimpleNamespace(
@@ -95,6 +97,29 @@ class CellTest(unittest.TestCase):
             self.assertTrue((items.group == veg.G_CYPRESS).any())
             self.assertFalse(v.is_short(key))
             self.assertTrue(hedgerows.credited_near(d, *PROVENCE, 50.0))
+
+    def test_no_trunk_is_put_back_in_a_hedge(self):
+        """The trunks' thinning fills free spots from the canopy: not from a mapped hedge's own, whose tops were left
+        out (the tree group's _thin_trunks beside the hedges, merged 2026-12-28)."""
+        masks, trunks = [], []
+        place, thin = hedgerows.items, veg._thin_trunks
+
+        def placed(*a):
+            got = place(*a)
+            masks.append(got[1])
+            return got
+
+        def thinned(*a):
+            trunks.append(thin(*a))
+            return trunks[-1]
+
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(hedgerows, "items", placed), \
+                mock.patch.object(veg, "_thin_trunks", thinned):
+            self.cell(PROVENCE, d, n=1024, canopy=30)      # (trees tall enough to lose trunks here)
+        (mask,), ((jj, ii),) = masks, trunks
+        self.assertTrue(mask.any())
+        self.assertGreater(len(jj), 1000)
+        self.assertEqual(int(mask[jj, ii].sum()), 0)
 
     def test_built_without_them_is_not_kept(self):
         with tempfile.TemporaryDirectory() as d:

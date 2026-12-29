@@ -146,6 +146,10 @@ LONG = {
     # (a modified product: the forest types counted into two shares; the LC100 manual's wording for that)
     "leaf:lc100": "Contains modified Copernicus Service information 2020 (Copernicus Global Land Service Land Cover "
                   "100 m, collection 3, epoch 2019, Forest Type layer; Buchhorn et al., doi:10.5281/zenodo.3939050)",
+    "eco:resolve": "Ecoregions: Dinerstein, E., et al. An Ecoregion-Based Approach to Protecting Half the Terrestrial "
+                   "Realm. BioScience 67(6), 534-545 (2017), CC BY 4.0, rasterized",
+    "genus:forestpaths": "Tree genera: De Keersmaecker, W., et al. (2025). European Tree Genus Map 2020 (Early Access "
+                         "Release). Zenodo. https://doi.org/10.5281/zenodo.13341104, CC BY 4.0, counted per 0.05 degrees",
     "lamps:hk": "Street lamp positions in Hong Kong: Lamp Post Location Data of the Highways Department, (c) Government "
                 "of the Hong Kong SAR, from DATA.GOV.HK and the CSDI Portal, data changed",
     IMS_ID: "U.S. National Ice Center. 2008. IMS Daily Northern Hemisphere Snow and Ice Analysis "
@@ -194,7 +198,8 @@ LONG = {
 }
 SHORT.update(FEATURES)
 # Both canopy sources include the Meta/WRI credit. Show the forest type alongside it once.
-SHORT["canopy:meta-wri-chm"] += " (Forest type: " + FEATURES["leaf:lc100"] + ")"
+SHORT["canopy:meta-wri-chm"] += (" (Forest type: " + FEATURES["leaf:lc100"] + "; Ecoregions: " + FEATURES["eco:resolve"]
+                                 + "; Tree genera: " + FEATURES["genus:forestpaths"] + ")")
 GROUPS = [("img", "Imagery", "Far imagery"), ("dem", "Elevation", "Far elevation"), ("map", "Map", "Far map"),
           ("land", "Land cover", "Far land cover"), ("canopy", "Trees", "Far trees"),
           ("veg", "Hedges and fields", "Far hedges and fields"), ("sea", "Sea depth", "Far sea"),

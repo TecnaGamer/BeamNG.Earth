@@ -138,6 +138,26 @@ class BlockCacheTest(unittest.TestCase):
         os.makedirs(d, exist_ok=True)
         return d
 
+    def test_a_kept_wetland_or_lavender_block_keeps_its_masks(self):
+        """A kept block with a layer past the first 20 (surface.BUSH, WET, LAVENDER), read again: a mask for every index
+        its .ter lists; one kept before those layers (indices under 20) has the 20 masks it had."""
+        for k, late in enumerate((None, surfacemod.BUSH, surfacemod.WET, surfacemod.LAVENDER)):
+            def index(u, late=late):
+                idx = np.full(u.shape, surfacemod.GRASS, np.uint8)
+                if late is not None:
+                    idx[300:400, 300:500] = late
+                return idx
+            cache = os.path.join(self.tmp, f"late{k}")
+            os.makedirs(cache)
+            with self.subTest(late), mock.patch(f"{__name__}.material_index", index):
+                first = _Built(self, cache, heightmap.ChunkCache(), 0.0, 0.0, self.out(f"la{k}"))
+                again = _Built(self, cache, heightmap.ChunkCache(), 0.0, 0.0, self.out(f"lb{k}"))
+                self.assertIsNotNone(again.hit)
+                self.assertEqual(len(again.info["layers"]), 20 if late is None else late + 1)
+                self.assertLess(max(again.info["mats"]), len(again.info["layers"]))
+                self.assertEqual(_files(self.out(f"la{k}"), first.info, 0.0, 0.0),
+                                 _files(self.out(f"lb{k}"), again.info, 0.0, 0.0))
+
     def test_cached_block_equals_rebuilt(self):
         """A miss keeps the block; a later build (new process: empty memory) is a hit, byte for byte the rebuild's;
         with tunnel holes too."""

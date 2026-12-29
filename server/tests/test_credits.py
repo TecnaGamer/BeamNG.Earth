@@ -137,10 +137,14 @@ class WordingTest(unittest.TestCase):
     def test_forest_type_credit(self):
         server = earthd.Server.__new__(earthd.Server)
         server.weather = server.snow = server.veg = None
-        citation = credits.full_label("leaf:lc100")
-        self.assertNotIn(citation, server.attribution_rest())
+        # (and the ecoregions' and the tree genera's: the maps vegetation's species rules read)
+        ids = ("leaf:lc100", "eco:resolve", "genus:forestpaths")
+        for i in ids:
+            self.assertNotIn(credits.full_label(i), server.attribution_rest())
         server.veg = object()
-        self.assertIn(citation, server.attribution_rest())
+        for i in ids:
+            self.assertIn(credits.full_label(i), server.attribution_rest())
+            self.assertIn(credits.FEATURES[i], credits.label("canopy:meta-wri-chm"), "and in the overlay")
 
     # Every imagery provider credited before the credit pass (2026-12-14): the pass changes wordings, never the list
     # (and the ten German states of #1542)
