@@ -94,26 +94,22 @@ def save_app_settings(dd=None, **kw):
         dd, kw, data_dir, app_settings, APP_SETTINGS, (os, open, json))
 
 
+def _native():
+    return launcher_kernel("APP_PATHS_ABI", "launcher paths")
+
+
 def drive_relative(path):
-    """Is path a Windows drive-relative path ("c:games\\x", "c:games"): a drive letter with no separator after it?
-    That is what c:\\games\\beamng-cache becomes when a shell drops its backslashes (Git Bash, MSYS, unquoted), and
-    Windows takes it as relative to that drive's current folder: GitHub #895, the cache went to the home folder."""
-    p = (path or "").strip().strip('"').strip("'").strip()
-    return len(p) >= 2 and p[0].isalpha() and p[1] == ":" and (len(p) == 2 or p[2] not in "\\/")
+    """Detect a drive letter without a separator before using a pasted path (GitHub #895)."""
+    return drive_relative_problem(path) is not None
 
 
 def drive_relative_problem(path):
-    """The player's message for a drive_relative path, or None."""
-    if not drive_relative(path):
-        return None
-    p = (path or "").strip().strip('"').strip("'").strip()
-    return (f"{p} has no \\ or / after the drive letter, so Windows would put it in the current folder (were the "
-            f"backslashes removed by the terminal?). Write it with / (e.g. {p[:2]}/games/beamng-cache) or in quotes")
+    return _native().app_path_problem(path or "")
 
 
 def clean(path):
-    """A path as typed or pasted: quotes and spaces around it gone, ~ and variables expanded, absolute."""
-    path = (path or "").strip().strip('"').strip("'").strip()
+    """Expand the typed path with the host platform's home and environment rules."""
+    path = _native().app_path_typed(path or "")
     return os.path.abspath(os.path.expandvars(os.path.expanduser(path))) if path else ""
 
 
@@ -194,7 +190,7 @@ def set_cache_dir(path, dd=None):
     """Keep path as the download cache's folder for the next starts ("" or "default": the default folder again).
     Returns (the folder or None for the default, error text or None). The folder is made and must be writable; files
     already downloaded stay where they were (the player moves them over, or they are downloaded again)."""
-    if (path or "").strip().strip('"').lower() in ("", "default"):
+    if _native().app_path_reset(path or "", True):
         save_app_settings(dd, cacheDir=None)
         return None, None
     bad = drive_relative_problem(path)
@@ -218,16 +214,7 @@ def set_cache_dir(path, dd=None):
 def game_folder(path):
     """The game's folder for path: the folder with BeamNG.drive.exe (Windows) or BinLinux/BeamNG.drive.x64 (Linux),
     given as that folder, a folder in it (Bin64, BinLinux) or the program itself; None when the game is not there."""
-    path = clean(path)
-    if not path:
-        return None
-    if os.path.isfile(path):
-        path = os.path.dirname(path)
-    exe = GAME_WIN if IS_WIN else GAME_LINUX
-    for d in (path, os.path.dirname(path)):
-        if os.path.isfile(os.path.join(d, exe)):
-            return d
-    return None
+    return _native().app_game_folder(clean(path), IS_WIN)
 
 
 def saved_game_dir(dd=None):
@@ -238,7 +225,7 @@ def saved_game_dir(dd=None):
 def set_game_dir(path, dd=None):
     """Keep the game's folder (a game outside Steam, or in a Steam library not found): returns it, or None when the
     game is not there. "default" forgets it (found as before)."""
-    if (path or "").strip().strip('"').lower() == "default":
+    if _native().app_path_reset(path or "", False):
         save_app_settings(dd, gameDir=None)
         return None
     d = game_folder(path)
@@ -255,13 +242,13 @@ def saved_launch_mode(dd=None):
     The launcher's own setting: only --launch and the launcher's questions write it (never the game's settings page:
     PR #1309's page wrote its absent value back over the saved one)."""
     v = app_settings(dd).get("launchMode")
-    return v if v in LAUNCH_MODES else "auto"
+    return _native().app_launch_mode(v if isinstance(v, str) else "") or "auto"
 
 
 def set_launch_mode(mode, dd=None):
     """Keep the launch mode for the next starts ("auto" forgets it). ValueError for anything else."""
     mode = (mode or "").strip().lower()
-    if mode not in ("auto",) + LAUNCH_MODES:
+    if _native().app_launch_mode(mode) is None:
         raise ValueError(f"launch mode must be auto, steam or direct, not {mode!r}")
     save_app_settings(dd, launchMode=None if mode == "auto" else mode)
     return mode
@@ -269,8 +256,7 @@ def set_launch_mode(mode, dd=None):
 
 def in_steam_library(path):
     """Whether a game folder is a Steam library's (started through Steam as before) or one of the player's own."""
-    parts = [p.lower() for p in os.path.normpath(path).split(os.sep)]
-    return "steamapps" in parts
+    return _native().app_steam_library(os.path.normpath(path))
 
 
 # --- the system's file window ----------------------------------------------------------------------
@@ -289,13 +275,9 @@ def _linux_tools(order=None):
     """The dialog programs on this desktop, the one to use first (order: else the desktop's own first); none without a
     desktop or in Steam's Game Mode (no windows to show)."""
     env = os.environ
-    if not (env.get("DISPLAY") or env.get("WAYLAND_DISPLAY")):
-        return []
-    if env.get("GAMESCOPE_WAYLAND_DISPLAY") or "gamescope" in env.get("XDG_CURRENT_DESKTOP", "").lower():
-        return []
-    kde = "kde" in env.get("XDG_CURRENT_DESKTOP", "").lower()
-    order = order or (("kdialog", "zenity") if kde else ("zenity", "kdialog"))
-    return [name for name in order if shutil.which(name)]
+    return _native().app_dialog_tools(bool(env.get("DISPLAY") or env.get("WAYLAND_DISPLAY")),
+                                      bool(env.get("GAMESCOPE_WAYLAND_DISPLAY")),
+                                      env.get("XDG_CURRENT_DESKTOP", ""), order, shutil.which)
 
 
 # Windows' own folder window (the Explorer-style one: IFileOpenDialog with FOS_PICKFOLDERS; WinForms'
@@ -372,27 +354,18 @@ if ($d.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) { [Consol
 """
 
 
+def _dialog_script(folder):
+    script = PS_FOLDER if folder else PS_FILE
+    return base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+
+
 def pick_command(want, title, start, name=None, tool=None):
-    """(argv, extra environment) for the system's window choosing a folder (want "folder") or a file (want "file",
-    name: the program looked for), or None when there is none."""
+    """Return argv and extra environment, or None if this desktop has no supported dialog."""
     start = start if start and os.path.isdir(start) else os.path.expanduser("~")
-    if IS_WIN:
-        ps = shutil.which("powershell") or shutil.which("powershell.exe")
-        if not ps:
-            return None
-        flt = (f"{name}|{name}|Programs (*.exe)|*.exe|All files|*.*" if name else "All files|*.*")
-        script = PS_FOLDER if want == "folder" else PS_FILE
-        enc = base64.b64encode(script.encode("utf-16-le")).decode("ascii")     # (no quoting through the command line)
-        return ([ps, "-NoProfile", "-NonInteractive", "-STA", "-EncodedCommand", enc],
-                {"BNGE_PICK_TITLE": title, "BNGE_PICK_START": start, "BNGE_PICK_FILTER": flt})
-    tool = tool or next(iter(_linux_tools()), None)
-    if tool == "zenity":
-        argv = ["zenity", "--file-selection", "--title", title, "--filename", start.rstrip("/") + "/"]
-        return (argv + (["--directory"] if want == "folder" else []), {})
-    if tool == "kdialog":
-        flag = "--getexistingdirectory" if want == "folder" else "--getopenfilename"
-        return ([tool, flag, start, "--title", title], {})
-    return None
+    if not IS_WIN and not tool:
+        tool = next(iter(_linux_tools()), None)
+    return _native().app_dialog_command(IS_WIN, want, title, os.fspath(start), name or "", tool or "",
+                                        shutil.which, _dialog_script)
 
 
 def pick(want, title, start=None, name=None, run=None):
@@ -412,13 +385,7 @@ def pick(want, title, start=None, name=None, run=None):
                 timeout=PICK_S, **kw)
     except (OSError, subprocess.SubprocessError):
         return "none", None
-    out = (r.stdout or b"").decode("utf-8", "replace").strip().splitlines()
-    path = out[-1].strip() if out else ""
-    if r.returncode == 0 and path:
-        return "ok", path
-    if r.returncode in (0, 1) or r.returncode < 0:      # cancelled (zenity / kdialog: 1; PowerShell: nothing
-        return "cancel", None                           # written) or the window closed from outside
-    return "none", None
+    return _native().app_dialog_result(r.returncode, (r.stdout or b"").decode("utf-8", "replace"))
 
 
 # --- a yes / no question outside the game -----------------------------------------------------------
@@ -725,31 +692,19 @@ def ask_path(question, want, accept, ask=None, say=print, name=None, start=None,
     from localization import t
 
     ask = ask or input
-    window = True
-    for _ in range(tries):
-        hint = t("launcher.path.window") if window else \
-            t("launcher.path.type")
+
+    def read(window):
+        hint = t("launcher.path.window") if window else t("launcher.path.type")
         try:
-            answer = ask(f"  {question}\n  {hint}")
+            return ask(f"  {question}\n  {hint}") or ""
         except (EOFError, OSError):
             return None
-        answer = (answer or "").strip()
-        if answer.lower() in ("s", "skip"):
-            return None
-        if not answer:
-            if not window:
-                return None
-            state, path = pick(want, question, start=start, name=name)
-            if state == "none":
-                say(t("launcher.path.noWindow"))
-                window = False
-                continue
-            if state == "cancel":
-                say(t("launcher.path.cancelled"))
-                continue
-            answer = path
-        value = accept(answer)
-        if value:
-            return value
-        say(t("launcher.path.missing", path=answer))
-    return None
+
+    def browse():
+        return pick(want, question, start=start, name=name)
+
+    def notice(index, path):
+        keys = ("launcher.path.noWindow", "launcher.path.cancelled", "launcher.path.missing")
+        say(t(keys[index], path=path) if path is not None else t(keys[index]))
+
+    return _native().app_path_prompt(tries, read, browse, notice, accept)

@@ -88,6 +88,11 @@ MIN_VERSION = 726 # (726: the joined lanes of 2026-12-29 with wave 3: osm_own_wa
 # PROFILE_MSG_ABI, PROFILE_PREFS_ABI, RELOAD_FILES_ABI, RELOAD_PIPE_ABI, PR #2140), pk_* (PARK_PLAN_ABI, PR #2167: the
 # parking plans); PR #2127 only moves the flattening, level tag and lane flow kernels (the same answers; l0_flatten
 # refuses a NaN rank).
+# 726 also holds Rust wave 4 (718 on its branch, never released; each kernel with its own ABI constant): PR #2123 (routing:
+# route_*, directions, geocoder ranking and providers, geopoint, ground ahead, 3D map labels, place names and candidates,
+# the modding API's places) and PR #2134 (the launcher's policy: paths, game folder, Steam options / runtime / launch,
+# choice, crash, console, GPU and monitor rules, localization, server options, experiments, restart rules, privacy region,
+# level start place, child environment).
 if os.environ.get("BNE_BATTER", "off") == "vanilla":
     # ... with the vanilla slopes on (grading.BATTER_ON: batter_apply_vw, 503) too: never below the default (it was
     # set to 503 outright, which let a 505 binary start in that mode and fail at the first sidewalk, Codex r2a18)
