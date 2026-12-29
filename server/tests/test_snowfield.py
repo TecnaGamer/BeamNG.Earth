@@ -834,14 +834,17 @@ class RoadShareTest(FieldFakes, unittest.TestCase):
         self.assertTrue(st["tables"])
 
     def test_an_expired_table_does_not_hold_the_shares(self):
-        sf, f = self.white()
-        self.fixed(f)
-        self.run_ring(f, *self.AT)
-        k = sf.cell_of(*self.AT)
-        f.cells[k].made -= sf.TABLE_TTL_S
-        new = self.fixed(f, s4=3)
-        self.assertEqual(self.hour(f), [k])
-        self.assertEqual(f.cells[k].table.road, new)
+        """One of a day ago, or of more than a day ahead (the clock was set back since)."""
+        import snowfield
+        for made in (-snowfield.TABLE_TTL_S, snowfield.TABLE_TTL_S + 7200):
+            sf, f = self.white()
+            self.fixed(f)
+            self.run_ring(f, *self.AT)
+            k = sf.cell_of(*self.AT)
+            f.cells[k].made += made
+            new = self.fixed(f, s4=3)
+            self.assertEqual(self.hour(f), [k])
+            self.assertEqual(f.cells[k].table.road, new, made)
 
     def test_far_cells_keep_no_road(self):
         """Far cells have no road shares; one that comes near takes its own at once, one that goes far drops them."""
