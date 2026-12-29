@@ -3113,7 +3113,7 @@ local function hudTexts()
   hudInput.credits = st.active and credits.enabled and credits.text(creditsFallback) or ''
   hudInput.banner = (st.inOurLevel or st.active) and banner.enabled and banner.current() or nil
   hudInput.hidden = credits.hiddenByUi()
-  hudInput.place = shown and hudapps.placeLabel(statusbar.location()) or ''
+  hudInput.place = shown and hudapps.placeLabel(statusbar.location(), statusbar.enabled) or ''
   hudInput.nav = M._navhud.current()
   return hudInput
 end

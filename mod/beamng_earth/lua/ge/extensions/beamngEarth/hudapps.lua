@@ -93,8 +93,10 @@ function M.minimapName(l)
 end
 
 -- Pure: the city and region over the minimap's coordinates (the place app; GitHub #2235), a part said once: "Baltimore,
--- Maryland"; outside a town the region and country; '' without any.
-function M.placeLabel(l)
+-- Maryland"; outside a town the region and country; '' without any. barOn: the status bar is on and says it already (as
+-- its app or drawn by imgui), so nothing here (the user, 2026-12-29: the name showed in two places; "Keep it in top").
+function M.placeLabel(l, barOn)
+  if barOn then return '' end
   local out = {}
   for _, k in ipairs({ 'place', 'region', 'country' }) do
     local v = l and l[k]
