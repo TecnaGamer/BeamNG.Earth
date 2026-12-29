@@ -857,69 +857,31 @@ def boosted(server_cpus, game_cpus, share=LEND_SHARE):
 
 
 
+@cache
+def _worker_tree():
+    import fast
+    fast.require(728, "Worker placement")
+    fast.require_abi("WORKER_TREE_ABI", 1, "Worker placement")
+    return fast._ef.WorkerTree
+
+
+def _read_proc_stat(path):
+    with open(path) as f:
+        return f.read()
+
+
 def _children():
-    kids = {}
-    for d in os.listdir("/proc"):
-        if not d.isdigit():
-            continue
-        try:
-            with open(f"/proc/{d}/stat") as f:
-                ppid = int(f.read().rsplit(")", 1)[1].split()[1])
-        except (OSError, ValueError, IndexError):
-            continue
-        kids.setdefault(ppid, []).append(int(d))
-    return kids
+    return _worker_tree().children(os, _read_proc_stat)
+
+
+def _active_workers():
+    import multiprocessing
+    return multiprocessing.active_children()
 
 
 def pin_tree(cpus, root=None):
-    """Every thread of this process (or root) and of its descendants on cpus; the number of threads set (Windows: of
-    processes)."""
-    if cpus and WIN:
-        if root is None or root == os.getpid():
-            # (this process's tree: its worker processes as multiprocessing knows them, no snapshot of all running
-            # processes on the machine: CreateToolhelp32Snapshot across thousands of processes was a 6-9 s event
-            # loop stall while a teleport or catch-up boost came on under heavy CPU load, 2026-11-15)
-            import multiprocessing
-            pids = [os.getpid()] + [p.pid for p in multiprocessing.active_children() if p.pid]
-            return sum(_win_set(pid, cpus) for pid in pids)
-        procs = _win_processes()
-        kids = {}
-        for pid, pp, _exe in procs:
-            kids.setdefault(pp, []).append(pid)
-        todo, n, seen = [root], 0, set()
-        while todo:
-            pid = todo.pop()
-            if pid in seen:
-                continue
-            seen.add(pid)
-            todo += kids.get(pid, [])
-            n += _win_set(pid, cpus)
-        return n
-    if not cpus or not hasattr(os, "sched_setaffinity"):
-        return 0
-    if root is None or root == os.getpid():
-        # (this process's tree: its worker processes as multiprocessing knows them, no read of every process's
-        # /proc/<pid>/stat: ~470 file reads, each giving the interpreter lock away, were 2 s event loop stalls while a
-        # teleport's boost came on, 2026-11-07)
-        import multiprocessing
-        kids = {os.getpid(): [p.pid for p in multiprocessing.active_children() if p.pid]}
-    else:
-        kids = _children()
-    todo, n = [root or os.getpid()], 0
-    while todo:
-        pid = todo.pop()
-        todo += kids.get(pid, [])
-        try:
-            tids = os.listdir(f"/proc/{pid}/task")
-        except OSError:
-            continue
-        for tid in tids:
-            try:
-                os.sched_setaffinity(int(tid), cpus)
-                n += 1
-            except OSError:
-                pass
-    return n
+    """Apply the loading or restore mask to this server and its workers, or an external process tree."""
+    return _worker_tree().pin(cpus, root, WIN, os, _active_workers, _win_processes, _children, _win_set)
 
 
 # --- Windows (KyzoFox 1.5.56) -----------------------------------------------------------------------------------------

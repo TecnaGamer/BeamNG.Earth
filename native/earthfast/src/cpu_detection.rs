@@ -1,6 +1,8 @@
 //! CPU evidence adapters. OS reads and affinity writes stay with the host.
 //! Preserve the order of callbacks, evidence maps and fallback diagnostics.
 mod core;
+mod worker_tree;
+mod tree_host;
 use core::{Groups, Id, Ratio, Record};
 use pyo3::{
     exceptions::PyValueError,
@@ -347,5 +349,6 @@ impl CpuDetection {
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("CPU_DETECTION_ABI", 1)?;
+    tree_host::register(m)?;
     m.add_class::<CpuDetection>()
 }
