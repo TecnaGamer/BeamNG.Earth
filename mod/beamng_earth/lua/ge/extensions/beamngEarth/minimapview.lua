@@ -6,7 +6,7 @@
 --
 -- Names: the streets round the car come from the server (map_extras "streets": the 3D map's own rows, server
 -- maplabels.street_labels), asked for again every ASK_MOVE_M; only while the minimap is drawn. The game's minimap has no
--- text of its own: the names are ImGui text over it, turned along their road (maplabels3d.streetText), the bigger
+-- text of its own: the names are ImGui text over it, turned along their road (maplabels3d.streetTexts), the bigger
 -- roads first, none over another, all inside what shows of the minimap (the game's own test: its picture is larger).
 local M = {}
 
@@ -237,7 +237,7 @@ end
 
 -- the tables of drawNames, used again each frame
 local view, near, chosen, put = {}, {}, {}, {}
-local chosenAt, chosenOf, fontPx = nil, nil, nil
+local chosenAt, chosenOf, chosenZoom, fontPx = nil, nil, nil, nil
 
 -- A row's place in the picture and its road's direction there.
 local function toMap(p, xx, xy, yx, yy, ox, oy)
@@ -251,12 +251,13 @@ local function size(p)
 end
 
 -- Which names: the rows' places in the picture, then pick.
-local function choose(clamp, xx, xy, yx, yy, ox, oy)
+local function choose(xx, xy, yx, yy, ox, oy)
   local n = 0
   for i = 1, #rows do
     local p = rows[i]
     toMap(p, xx, xy, yx, yy, ox, oy)
-    if not clamped(clamp, p.sx, p.sy, view.edge) then n = n + 1; near[n] = p end
+    -- (cheaply: pick tests the corners of those it wants)
+    if math.abs(p.sx - view.cx) < view.w / 2 and math.abs(p.sy - view.cy) < view.h / 2 then n = n + 1; near[n] = p end
   end
   for i = #near, n + 1, -1 do near[i] = nil end
   M.pick(near, view, size, chosen)
@@ -264,11 +265,14 @@ local function choose(clamp, xx, xy, yx, yy, ox, oy)
   for i = 1, #chosen do chosen[i].was = true end
 end
 
--- (the names' font is set) The names chosen every CHOOSE_S, or for new rows; where they are, every frame.
+-- (the names' font is set) The names chosen every CHOOSE_S, for new rows and once the zoom changed (they
+-- would run into each other); where they are, every frame.
 local function drawChosen(text, clamp, now, x0, y0, xx, xy, yx, yy, ox, oy)
-  if chosenOf ~= rows or not chosenAt or now < chosenAt or now - chosenAt >= M.CHOOSE_S then
-    choose(clamp, xx, xy, yx, yy, ox, oy)
-    chosenAt, chosenOf = now, rows
+  local zoom = math.sqrt(xx * xx + yx * yx)          -- (px a metre)
+  if chosenOf ~= rows or not chosenAt or now < chosenAt or now - chosenAt >= M.CHOOSE_S
+      or math.abs(zoom - chosenZoom) > 0.05 * chosenZoom then
+    choose(xx, xy, yx, yy, ox, oy)
+    chosenAt, chosenOf, chosenZoom = now, rows, zoom
   end
   local n = 0
   for i = 1, #chosen do

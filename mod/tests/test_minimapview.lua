@@ -164,6 +164,17 @@ do                                  -- the text is measured once, the tables are
   T.check(#put == 1 and n0 == 1, 'the name there: drawn, measured once')
   local real = package.loaded['beamngEarth/maplabels3d'].streetTexts
   package.loaded['beamngEarth/maplabels3d'].streetTexts = function() end
+  -- (a zoom step between two choices: chosen again at once)
+  local xf, picks, pick = ui_apps_minimap_utils.getWorldToMapTransform, 0, V.pick
+  V.pick = function(...) picks = picks + 1 return pick(...) end
+  V.draw(core, st, 15.5)
+  T.check(picks == 0, 'the same zoom: not chosen again')
+  ui_apps_minimap_utils.getWorldToMapTransform = function() return 0.7, 0, 0, -0.7, 200, 200 + 0.7 * 2 * 111320 end
+  V.draw(core, st, 15.5)
+  T.check(picks == 1, 'another zoom: chosen again')
+  ui_apps_minimap_utils.getWorldToMapTransform = xf
+  V.draw(core, st, 15.5)
+  V.pick = pick
   collectgarbage(); collectgarbage('stop')
   local kb = collectgarbage('count')
   for i = 1, 200 do V.draw(core, st, 15.5 + i * 1e-5) end
