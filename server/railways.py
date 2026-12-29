@@ -1473,24 +1473,28 @@ def clear_roads(frame, cells, box, rails, ground, zb, reach=REACH_M):
     if not hasattr(fast._ef, "rail_deck_room") or not any(r[2] == "bridge" and len(r[3]) > 2 for r in rails):
         return zb
     ways = [(ln, h) for ln, h in crossings(frame, cells, box, reach) if len(ln) >= 2]
-    if not ways:
-        return zb
+    decks = [r[2] == "bridge" for r in rails]
 
     def flat(lines):
         return (np.ascontiguousarray(np.concatenate(lines), np.float64),
                 np.cumsum([0] + [len(ln) for ln in lines], dtype=np.int64))
     xy, off = flat([r[3] for r in rails])
-    part, arc, side, pts = fast._ef.rail_over_roads(xy, off, [r[2] for r in rails], *flat([ln for ln, _h in ways]),
-                                                    [float(h) for _ln, h in ways], DECK_HALF_M, OVER_ROAD_OUT_M)
+    part, arc, side, pts = [], [], [], None
+    if ways:
+        part, arc, side, pts = fast._ef.rail_over_roads(xy, off, [r[2] for r in rails], *flat([ln for ln, _h in ways]),
+                                                        [float(h) for _ln, h in ways], DECK_HALF_M, OVER_ROAD_OUT_M)
+    grades = [LINE_GRADE.get(r[1], GRADE) for r in rails]
     if not part:
-        return zb
+        # (a deck that leaves a longer one goes with it whether or not a road runs under either)
+        return zb if sum(decks) < 2 else decks_native().rail_deck_rooms(
+            xy, off, np.ascontiguousarray(zb, np.float64), [], [], [], np.zeros(0), [], grades, decks)
     limits = height_limits(frame, cells)
     need = [min(OVER_ROAD_CLEAR_M, h + OVER_LIMIT_SPARE_M) + DECK_D - BALLAST_H for h in lowest_limits(limits, pts[::3])]
     road_z = np.ascontiguousarray(np.asarray(ground(pts), np.float64).ravel())
     args = (xy, off, np.ascontiguousarray(zb, np.float64), part, arc, side, road_z, need,
-            [LINE_GRADE.get(r[1], GRADE) for r in rails])
+            grades)
     # (and the decks leaving a longer one go with it)
-    return decks_native().rail_deck_rooms(*args, [r[2] == "bridge" for r in rails])
+    return decks_native().rail_deck_rooms(*args, decks)
 
 
 def decks_native():

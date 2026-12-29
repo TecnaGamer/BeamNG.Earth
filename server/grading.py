@@ -847,6 +847,7 @@ ABUT_NEAR_M = 14.0          # m from the bridge end the road is checked ...
 ABUT_FAR_M = 40.0           # ... against its grade from ABUT_NEAR_M to this far
 ABUT_STEEP = 0.15           # a fall this much steeper than that grade, near the end: the valley's side, not the road
 ABUT_CLIMB = 0.1            # a climb onto a bridge steeper than this is no grade to carry on over level ground
+BANK_FAR_M = 60.0           # m past a tram bridge's end its ground is read, past the slope's top (banks.rs TRAM_REACH_M)
 ABUT_MIN_M = 0.3            # m: a smaller fill at the end is left out
 ABUT_MAX_M = 8.0            # m filled at most
 # A fast road near a deck end reads its own line across the elevation's gap (ski ramps, 2026-11-17): at each landing
@@ -5836,6 +5837,20 @@ class _Planner:
                                                            float(RAMP_GRADE))
         return best
 
+    def _bridge_cls_at(self, p, q):
+        """The class of the mapped bridge whose end is p and whose vertex before it is q (m), or None."""
+        la, lo, _ = self.frame.enu_to_geodetic(np.array([p[0]]), np.array([p[1]]), 0.0)
+        hc = self._cell_enu(mapcells.cell_of(float(la[0]), float(lo[0])), ground=False)
+        ends = hc["ends"]
+        if not len(ends) or not hc.get("bridge_cls"):
+            return None
+        for i in np.flatnonzero(dnp.hypot(ends[:, 0] - p[0], ends[:, 1] - p[1]) < 0.05).tolist():
+            bi = hc["end_of"][i]
+            b = np.asarray(hc["bridges"][bi], np.float64)[:, :2]
+            if any(dnp.hypot(*(a - p)) < 0.05 and dnp.hypot(*(c - q)) < 0.05 for a, c in ((b[0], b[1]), (b[-1], b[-2]))):
+                return hc["bridge_cls"][bi]
+        return None
+
     def _end_filled(self, line, at_end, past=False):
         """m: the ground at a bridge's first (at_end False) or last end as fill_abutment lays its approach there, read
         straight on past the end (the approach roads' own plans are not made yet): its embankment's top where the
@@ -5851,7 +5866,8 @@ class _Planner:
         n = float(dnp.hypot(*u))
         if n < 1e-9:
             return -np.inf
-        d = np.arange(0.0, ABUT_FAR_M + 1e-6, PROFILE_STEP)
+        cls = self._bridge_cls_at(p, q)
+        d = np.arange(0.0, max(ABUT_FAR_M, BANK_FAR_M if cls == "busway" else 0.0) + 1e-6, PROFILE_STEP)
         pts = p[None] + d[:, None] * (u / n)[None]
         la, lo, _ = self.frame.enu_to_geodetic(pts[:, 0], pts[:, 1], 0.0)
         try:
@@ -5860,7 +5876,7 @@ class _Planner:
             _caught(e)
             log.debug("grading: fill past bridge end %s: %s: %s", np.round(p), type(e).__name__, e)
             return -np.inf
-        top = float(fill_abutment(z, False)[0])
+        top = float(fill_abutment(z, False, cls=cls)[0])
         return min(top, float(z.max())) if past else top
 
     @_marked("end_cache", lambda self, xy: (round(float(xy[0]) * 2), round(float(xy[1]) * 2)))

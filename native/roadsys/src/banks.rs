@@ -9,6 +9,7 @@ pub const TOE_M: f64 = 10.0;        // m past the end the slope's foot is looked
 pub const GRADE: f64 = 0.25;        // a slope no road climbs, over the whole of it ...
 pub const TRAM_GRADE: f64 = 0.15;   // ... and no busway or tram line (Prague, the bridge west of Albertov: 22 %) ...
 pub const NEAR_M: f64 = 0.5;         // m from its lowest and its highest point a tram line's slope begins and ends
+pub const TOE_FLAT_M: f64 = 5.0;    // m of level ground at the end, for a tram line's slope whose top was not seen
 pub const RISE_M: f64 = 2.0;        // ... at least this high ...
 pub const RISE_MAX_M: f64 = 10.0;   // ... and at most (a cutting deep enough for a railway and its bridge; more: a valley's side)
 pub const TOP_GRADE: f64 = 0.10;    // its top: the ground climbs less than this from there on
@@ -29,10 +30,14 @@ pub fn top(z: &[f64], h: f64, ends: bool, grade: f64) -> Option<usize> {
     let mut toe = (0..n.min((TOE_M / h).floor() as usize + 1)).fold(0, |m, i| if z[i] <= z[m] { i } else { m });
     let k = if grade < GRADE {
         // (a tram line's slope, longer and gentler, need not climb evenly: from the last point still near its lowest to
-        // the first one near its highest, also where the line forks before its top)
+        // the first one near its highest, also where the line forks before its top. A hill it climbs on from the bridge
+        // is no such slope: either its top is seen, level behind it, or it begins at the cutting's level floor)
         toe = (toe..n.min((TOE_M / h).floor() as usize + 1)).filter(|&i| z[i] <= z[toe] + NEAR_M).last()?;
         let high = z[toe..n].iter().fold(z[toe], |m, &v| if v > m { v } else { m });
-        (toe..n).find(|&k| z[k] >= high - NEAR_M)?
+        let k = (toe..n).find(|&k| z[k] >= high - NEAR_M)?;
+        let seen = k + 1 < n && z[n - 1] - z[k] < TOP_GRADE * h * (n - 1 - k) as f64;
+        if !seen && !(n == z.len() && (ends || toe as f64 * h >= TOE_FLAT_M)) { return None; }
+        k
     } else {
         let k = (toe..n).find(|&k| k + 1 >= n || z[k + 1] - z[k] < TOP_GRADE * h)?;
         if k + 1 == n && !(ends && n == z.len()) { return None; }
@@ -72,6 +77,13 @@ mod tests {
         assert_eq!(top(&uneven, 1.71, false, grade_of("tertiary")), None);
         let ramp = [196.0, 196.5, 197.0, 197.5, 198.0, 198.0, 198.0];   // (10 %: a tram's ramp)
         assert_eq!(top(&ramp, 5.0, false, grade_of("busway")), None);
+        // (a hillside it climbs on from the bridge, seen as far as it is looked at or to the line's end: no slope of a cutting)
+        for grade in [0.12, 0.16, 0.2, 0.22] {
+            for n in [5, 9, 24] {
+                let hill: Vec<f64> = (0..n).map(|i| 100.0 + grade * 5.0 * i as f64).collect();
+                assert_eq!(top(&hill, 5.0, false, grade_of("busway")), None, "{grade} {n}");
+            }
+        }
     }
 
     #[test]
