@@ -65,7 +65,7 @@ class StreetUnderABridgeTest(unittest.TestCase):
         street = along_x(0.0)
         street.z[0] = 8.0
         plans = [("street", street), (cls, motorway)]
-        grading.ramp_envelope(plans, [STREET, types.SimpleNamespace(cls=cls)], [0], (),
+        grading.ramp_envelope(plans, [STREET, cls and types.SimpleNamespace(cls=cls)], [0], (),
                               [np.zeros(11), np.full(3, over)])
         return np.asarray(plans[0][1].z)
 
@@ -83,6 +83,10 @@ class StreetUnderABridgeTest(unittest.TestCase):
         self.assertEqual(self.z(True, over=0.0, raised=3.0)[5], 0.0)
         # (an approach that is raised with the streets round it stays joined to them)
         np.testing.assert_array_equal(self.z(True, cls="primary"), self.z(False, cls="primary"))
+
+    def test_a_road_without_a_spec_is_no_freeway(self):
+        # (nothing says that it is never raised: as any other road, and no error)
+        np.testing.assert_array_equal(self.z(True, cls=None), self.z(True, cls="primary"))
 
 
 class DippedSlipRoadTest(unittest.TestCase):

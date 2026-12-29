@@ -3050,6 +3050,13 @@ class PiersOverOpenTunnelsTest(unittest.TestCase):
         self.assertTrue(got)
         self.assertFalse(whole, "read again, not kept")
 
+    def test_an_older_module_is_refused(self):
+        # (never piers in the tunnel's lanes for want of the kernel: not one of the reads that may fail)
+        import fast
+        cut = lambda x, y: 4.0 if abs(x - 20) < 15 and y < 60 else 12.0      # noqa: E731
+        with mock.patch.object(fast._ef, "BRIDGE_ENDS_ABI", 1), self.assertRaises(fast.NativeMissing):
+            self._piers(cut)
+
 
 if __name__ == "__main__":
     unittest.main()
