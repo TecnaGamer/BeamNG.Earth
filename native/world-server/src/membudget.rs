@@ -18,6 +18,7 @@
 //! of the pool holding the largest one (its jobs finish in the old processes, which then exit), with hysteresis and
 //! gaps between the steps (like Kubernetes' soft / hard eviction thresholds and grace periods).
 
+#[path = "../../earthfast/src/membudget/profile.rs"]
 pub mod profile;
 pub mod startup;
 
