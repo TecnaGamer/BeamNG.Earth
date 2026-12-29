@@ -1,25 +1,29 @@
 #!/usr/bin/env bash
-# codekey_guard.sh: the corpus2 byte guard for a commit that moves revisit.code_key (tq538; the user, 2026-12-13:
+# codekey_guard.sh: the corpus byte guard for a commit that moves revisit.code_key (tq538; the user, 2026-12-13:
 # "Add it, code_key trains only"). pgate calls it as its last step; run it by hand the same way.
 #
 # A change to the server's sources or the native module moves code_key (revisit.source_id hashes them), so every
 # cached item is re-made once; this guard shows the re-make gives the SAME plans and facts as the baseline.
-# It builds the 8-place corpus2 from a git-archive of the commit in ONE process (--stage-share off) on the Mini PC and
+# It builds the 8-place corpus (corpus3) from a git-archive of the commit in ONE process (--stage-share off) on the Mini PC and
 # compares plans (plancmp.py) and facts (factcmp.py) with the baseline outputs. About 3 minutes.
 #
 # usage: tools/codekey_guard.sh [options] <40-hex commit>
 #   --base REF       the commit the change is measured from (default: merge-base of the commit and origin/dev).
 #   --repo DIR       the git repo holding the commit (default: the repo this script is in).
 #   --host U@H       where to build (default: the Mini PC tecnagamer@10.0.0.5; venv ~/bnge-gate/venv).
-#   --baseline DIR   the baseline outputs on that host, an ABSOLUTE path (default: ~/bnge-tests/guard11/fg/out-base).
+#   --corpus DIR     the corpus cache on that host, an ABSOLUTE path (default: ~/bnge-tests/guard11/corpus3: every weekly
+#                    dataset pinned to the builds of 2026-12-27; tools/portcheck/build.py --online fills it).
+#   --baseline DIR   the baseline outputs on that host, an ABSOLUTE path (default: ~/bnge-tests/guard11/base3-60971da2c,
+#                    built from dev 60971da2c on corpus3).
 #   --force          run even when no server/native source changed (to prove the guard, or to check a baseline).
-#   --expect P F     the identical counts that must come out (default 116 plans, 1243 facts; a changed corpus2 or
+#   --expect P F     the identical counts that must come out (default 116 plans, 1407 facts; a changed corpus or
 #                    baseline needs new numbers here: a guard that compares zero items must not pass).
 # Exit: 0 = skipped (no source change) or identical; 1 = the outputs differ, a build/compare step failed or the counts
-# are not the expected ones; 2 = bad usage. Fail-safe: when the base cannot be found the guard RUNS.
+# are not the expected ones; 2 = bad usage; 3 = "corpus incomplete": the corpus lacks an input this commit reads, so
+# nothing was compared (no difference is known: fill the corpus, make the baseline again). Fail-safe: when the base cannot be found the guard RUNS.
 set -u
-repo=$(cd "$(dirname "$0")/.." && pwd); host="tecnagamer@10.0.0.5"; base=""; force=0; exp_p=116; exp_f=1243
-baseline='$HOME/bnge-tests/guard11/fg/out-base'; corpus='$HOME/bnge-tests/guard11/corpus2'
+repo=$(cd "$(dirname "$0")/.." && pwd); host="tecnagamer@10.0.0.5"; base=""; force=0; exp_p=116; exp_f=1407
+baseline='$HOME/bnge-tests/guard11/base3-60971da2c'; corpus='$HOME/bnge-tests/guard11/corpus3'
 while [ $# -gt 0 ]; do
   case "$1" in
     --base) base="$2"; shift 2;;
@@ -27,9 +31,11 @@ while [ $# -gt 0 ]; do
     --host) host="$2"; shift 2;;
     --baseline) [[ ${2:-} == /* ]] || { echo "codekey_guard: --baseline needs an absolute path on the host (no ~ or \$HOME)" >&2; exit 2; }
                 baseline=$(printf '%q' "$2"); shift 2;;      # (one literal word for the remote shell: spaces, quotes)
+    --corpus) [[ ${2:-} == /* ]] || { echo "codekey_guard: --corpus needs an absolute path on the host (no ~ or \$HOME)" >&2; exit 2; }
+              corpus=$(printf '%q' "$2"); shift 2;;
     --force) force=1; shift;;
     --expect) exp_p="$2"; exp_f="$3"; shift 3;;
-    -h|--help) sed -n 2,21p "$0"; exit 0;;
+    -h|--help) sed -n 2,23p "$0"; exit 0;;
     *) break;;
   esac
 done
@@ -54,7 +60,7 @@ if [ "$force" -eq 0 ] && [ -n "$base" ]; then
     echo "codekey_guard: SKIP: no server/ or native/ source differs between ${base:0:12} and ${sha:0:12} (code_key does not move)"
     exit 0
   fi
-  echo "codekey_guard: code_key moves ($(echo "$changed" | wc -l) file(s), e.g. $(echo "$changed" | head -2 | tr '\n' ' ')): running the corpus2 byte guard"
+  echo "codekey_guard: code_key moves ($(echo "$changed" | wc -l) file(s), e.g. $(echo "$changed" | head -2 | tr '\n' ' ')): running the corpus byte guard"
 elif [ -z "$base" ]; then
   echo "codekey_guard: no base found (origin/dev missing?): running the guard to be safe"
 fi
@@ -73,12 +79,17 @@ W=$w; T=\$W/tree; PY=\$HOME/bnge-gate/venv/bin/python; B=$baseline; C=$corpus
 cd \$T || exit 1
 out=\$W/out
 env BNE_TELEMETRY=off nice -n 19 \$PY tools/portcheck/build.py --cache \$C --out \$out --server-dir \$T/server --jobs 4 --stage-share off > \$W/build.log 2>&1
-echo "build rc=\$?"
+rc=\$?; echo "build rc=\$rc"
+if [ \$rc -eq 4 ]; then grep -h 'corpus incomplete' \$W/build.log | cut -c1-300; exit 0; fi
 nice -n 19 \$PY tools/portcheck/plancmp.py "\$B" "\$out" 2>&1; echo "plancmp rc=\$?"
 nice -n 19 \$PY tools/portcheck/factcmp.py "\$B" "\$out" 2>&1; echo "factcmp rc=\$?"
 EOF
 ) || { echo "codekey_guard: the remote run failed" >&2; echo "$res" | tail -5 >&2; exit 1; }
 echo "$res"
+if echo "$res" | grep -q -x 'build rc=4'; then
+  echo "codekey_guard: CORPUS INCOMPLETE: the corpus lacks an input this commit reads (places above): nothing compared, no difference known. Fill it (tools/portcheck/build.py --online) and make the baseline again (build log: $host:$w/build.log) [$sha]" >&2
+  exit 3
+fi
 rcs=$(echo "$res" | grep -c -E '^(build|plancmp|factcmp) rc=0$')
 pl=$(echo "$res" | grep -E '^plans: ' | head -1)
 fa=$(echo "$res" | grep -E '^facts: ' | head -1)
