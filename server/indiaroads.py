@@ -27,6 +27,8 @@ codes draw instead of the European and US measurements the general rules fall ba
   on an access street and a local street's carriageway is 5.5-7.5 m; the strip and the cap are estimates from the
   code: between compound walls 15 m apart the street is a lane with earth verges, not a 14 m sheet). The nearer
   wall's cap (roads._wall_capped) keeps its stock floors.
+- Decks and tunnels: the width and lanes of the road they lie in (deck_specs), so a bridge has no step at its ends; a
+  deck is rural (roads._bridge_specs), also in a town.
 - Footpaths: a raised footpath only along the main streets. Residential, unclassified and living streets and
   service ways the map says nothing about (no OpenStreetMap sidewalk tag) get none: the carriageway meets the
   plots' walls and gates at grade (NO_WALK_CLASSES). Where a footpath is drawn it is WALK_M wide: IRC:103-2022
@@ -150,6 +152,31 @@ def adjust_specs(feats, specs):
             sp = sp._replace(width=w)
         out[i] = sp
     return out
+
+
+def deck_specs(feats, specs, ground):
+    """specs (roads._bridge_specs' decks or tunnels) with the width and lanes of the road each lies in, where India's
+    rules give that road its width: from ground (road_specs' list, after adjust_specs) where the road has a ground
+    spec (a range inside it), else by the same rule on the structure's own spec (a road bridged along its whole length:
+    it has no other). The list itself when the flag is off or nothing changes."""
+    import roads
+    if not ON or not any(sp is not None for sp in specs):
+        return specs
+    indian = indian_features(feats)
+    out = None
+    for i in np.flatnonzero(indian).tolist():
+        sp, road = specs[i], ground[i]
+        if sp is None:
+            continue
+        own = sp if road is None else road
+        if own.kind not in roads.BUILT or own.link or roads.is_ring(feats, i):
+            continue                    # (adjust_specs' own test)
+        w = _unmapped_width(feats, i, own)
+        if w is None:
+            continue
+        out = list(specs) if out is None else out
+        out[i] = sp._replace(width=w) if road is None else sp._replace(width=road.width, lanes=road.lanes)
+    return specs if out is None else out
 
 
 def measured_width(feats, i, sp, m):

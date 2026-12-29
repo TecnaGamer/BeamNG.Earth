@@ -274,6 +274,65 @@ class SpecsTest(IndiaTest):
             self.assertEqual(revisit.faults(), n0, "outside BOX the borders are not asked")
 
 
+class DecksTest(IndiaTest):
+    """Decks and tunnels as wide as the road they lie in (indiaroads.deck_specs, roads._india_structure_widths)."""
+    CLASSES = ["primary", "tertiary", "unclassified", "residential"]
+
+    def layer(self, flag, whole=False, at=DELHI, **kw):
+        """A road of each class with a bridge or tunnel: from 0.4 to 0.6 of it, or (whole) along all of it."""
+        lines = [[(0, 300 * k), (500, 300 * k)] for k in range(4)]
+        span = () if whole else (0.4, 0.6)
+        f = indian_features(lines, self.CLASSES, at=at, flags=[(i, flag, *span) for i in range(4)], **kw)
+        return f
+
+    def specs(self, f, flag):
+        return (roads.bridge_specs if flag == "is_bridge" else roads.tunnel_specs)(f)
+
+    def test_a_range_inside_a_road(self):
+        for flag in ("is_bridge", "is_tunnel"):
+            f = self.layer(flag)
+            ground, deck = roads.road_specs(f), self.specs(f, flag)
+            self.assertEqual([s.width for s in ground], [9.0, 5.5, 3.75, 5.75])
+            self.assertEqual([(s.width, s.lanes) for s in deck], [(s.width, s.lanes) for s in ground], flag)
+            sk, sw = roads._structure_widths(f, range(4))
+            self.assertEqual((sk.tolist(), sw.tolist()), ([2] * 4, [s.width for s in ground]), flag)
+
+    def test_a_whole_feature(self):
+        road = roads.road_specs(indian_features([[(0, 0), (500, 0)]] * 4, self.CLASSES))
+        for flag in ("is_bridge", "is_tunnel"):
+            f = self.layer(flag, whole=True)
+            self.assertEqual(roads.road_specs(f), [None] * 4, "no ground spec")
+            self.assertEqual([(s.width, s.lanes) for s in self.specs(f, flag)], [(s.width, s.lanes) for s in road], flag)
+            self.assertEqual(roads._structure_widths(f, range(4))[1].tolist(), [s.width for s in road], flag)
+
+    def test_mapped_lanes_and_width_win(self):
+        for whole in (False, True):
+            f = self.layer("is_bridge", whole, widths=[(1, 7.2)])
+            f.attrs["osm_lanes"] = np.array([3, None, None, None], object)
+            on = self.specs(f, "is_bridge")
+            with patch.object(indiaroads, "ON", False):
+                g = self.layer("is_bridge", whole, widths=[(1, 7.2)])
+                g.attrs["osm_lanes"] = np.array([3, None, None, None], object)
+                off = self.specs(g, "is_bridge")
+            self.assertEqual(on[:2], off[:2])
+            self.assertEqual(on[2].width, 3.75)
+
+    def test_outside_india_and_off_unchanged(self):
+        def made(at):
+            out = []
+            for flag in ("is_bridge", "is_tunnel"):
+                for whole in (False, True):
+                    f = self.layer(flag, whole, at=at)
+                    out.append((self.specs(f, flag), [a.tolist() for a in roads._structure_widths(f, range(4))]))
+            return out
+        baltimore = (39.2834, -76.5934)
+        on = made(baltimore)
+        with patch.object(indiaroads, "ON", False):
+            self.assertEqual(on, made(baltimore))
+            self.assertEqual([s.width for s in made(DELHI)[0][0]], [s.width for s in on[0][0]], "off: the stock decks")
+        self.assertNotEqual(on[0][1], made(DELHI)[0][1])
+
+
 class FakeWidths:
     """roadwidth.RoadWidths' shape for the tests: get (carriageway, footpath), cap (nearer wall's room, wall to wall)."""
     def __init__(self, measured=None, clearance=None):
