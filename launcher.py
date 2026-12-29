@@ -1675,7 +1675,9 @@ class ShaderStore:
     """One start's answer to "may the game load its shader store": left_out (the flag is not passed) and why, one plain
     sentence. Any doubt or error passes the flag. native_game_argv asks before the spawn (it takes the last start's
     record away, nothing else), run() calls started() once the game is known to run (the store then goes, the game
-    writes it anew when it ends), ended() records this start when it ended well and nothing changed meanwhile."""
+    writes it anew when it ends), ended() records this start when it ended well and nothing changed meanwhile. A start
+    through a wrapper command (gamemoderun, a prompt) is never proven or recorded, its store never deleted: the exit
+    code and the moment of the start are the command's, not the game's."""
 
     def __init__(self, user_dir):
         self.user_dir, self.left_out, self.why = user_dir, False, "nothing was checked"
@@ -1685,13 +1687,15 @@ class ShaderStore:
     def _native():
         return apppaths.launcher_kernel("SHADER_STAMP_ABI", "the shader store check", 3)
 
-    def may_load(self, prefix, exe, options, env=None):
+    def may_load(self, prefix, exe, options, env=None, wrapper=()):
         self.left_out, self._record = False, None
         try:
             native = self._native()
-            if not SHADER_STAMP:
+            if not SHADER_STAMP or wrapper:
                 native.shader_stamp_forget(self.user_dir)
-                self.why = "BNGE_SHADER_STAMP is off"
+                self.why = "BNGE_SHADER_STAMP is off" if not SHADER_STAMP else \
+                    f"the game is started through another command ({wrapper[0]}), and what that starts, and when, " \
+                    "cannot be checked"
                 return False
             import install
             import skypatch
@@ -1732,14 +1736,14 @@ class ShaderStore:
             say(f"  (the next start builds the game's shaders again: {why})")
 
 
-def native_game_argv(prefix, exe, options, shaders=None, env=None):
-    """The argv of a native Linux game the launcher spawns: prefix (a wrapper command, the Steam runtime), the game's
-    program, -noLoadShaderCache, then options (ours, BNGE_GAME_ARGS, Steam's launch options) exactly as given. The flag
-    is left out only when shaders (ShaderStore) has proven this start's store good. A player's own copy of the flag
-    stays where it was (the game then sees it twice; not tested in game). First after the program, so no option before
-    it can take it as a value."""
-    flag = [] if shaders is not None and shaders.may_load(prefix, exe, options, env) else [SHADER_CACHE_FLAG]
-    return [*prefix, exe, *flag, *options]
+def native_game_argv(prefix, exe, options, shaders=None, env=None, wrapper=()):
+    """The argv of a native Linux game the launcher spawns: wrapper (a command in front of the game: Steam's launch
+    options, BNGE_GAME_WRAPPER), prefix (the Steam runtime), the game's program, -noLoadShaderCache, then options (ours,
+    BNGE_GAME_ARGS, Steam's launch options) exactly as given. The flag is left out only when shaders (ShaderStore) has
+    proven this start's store good, never with a wrapper. A player's own copy of the flag stays where it was (the game
+    then sees it twice; not tested in game). First after the program, so no option before it can take it as a value."""
+    ours = shaders is None or not shaders.may_load(prefix, exe, options, env, wrapper)
+    return [*wrapper, *prefix, exe, *([SHADER_CACHE_FLAG] if ours else []), *options]
 
 
 def _spawn_native_game(argv, shaders=None, **kw):
@@ -1832,10 +1836,9 @@ def start_game(use_gcpatch, build="native", gfx="", user_dir=None, steam_args=({
             # 2026-10-26 — without it the game made a second "current" in it, without the mod). A player's own
             # folder without the version naming goes as it is.
             game_user = gameinstall.user_base(user_dir)      # (one rule for the game and BeamMP: bmplaunch.start)
-            argv = native_game_argv(([*wrapper] if wrapper else []) +
-                                    ([runtime, "--verb=waitforexitandrun", "--"] if runtime else []),
+            argv = native_game_argv([runtime, "--verb=waitforexitandrun", "--"] if runtime else [],
                                     exe, (["-userpath", game_user] if game_user else []) + extra + list(steam_opts),
-                                    shaders, env)
+                                    shaders, env, wrapper)
             proc = _spawn_native_game(argv, shaders, cwd=os.path.dirname(os.path.dirname(exe)), env=env,
                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
             if meanwhile:
@@ -1892,10 +1895,10 @@ def direct_start(launch, use_gcpatch=False, game_args=(), user_dir=None, steam_a
         # (the Steam Linux Runtime of a Steam library's copy, when there: the game's UI needs its libraries on SteamOS;
         # it is files, not the Steam client)
         runtime = steam_runtime(exe)
-        cmd = native_game_argv(list(wrapper or []) + ([runtime, "--verb=waitforexitandrun", "--"] if runtime else []),
+        cmd = native_game_argv([runtime, "--verb=waitforexitandrun", "--"] if runtime else [],
                                exe, gameinstall.direct_args(launch.user_base,
                                                             list(game_args or []) + list(steam_opts or [])),
-                               shaders, env)
+                               shaders, env, list(wrapper or []))
         kw = {"cwd": os.path.dirname(os.path.dirname(exe)), "env": env, "stdout": subprocess.DEVNULL,
               "stderr": subprocess.DEVNULL, "start_new_session": True}
         if lib:

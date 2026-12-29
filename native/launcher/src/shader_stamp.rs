@@ -12,9 +12,12 @@
 //! No old store can pass for a new one: once a start is known to run, the store is deleted (Record::started), and at the
 //! end only one written after the game began to quit counts (end), for then it writes the whole of it (a weaker test after
 //! a sleep or a clock set forward: the log counts its own seconds). Nothing is renamed or given back, and all of it
-//! happens in one folder, opened before the start (Place); the path must lead there when a start is called proven and when
-//! it is recorded. What is left to show at the end is that the game's files, the mods and the game itself were the same all
-//! through the session.
+//! happens in one folder, opened before the start (Place); the path must lead there, and the game must use this profile,
+//! when a start is called proven and when it is recorded. What is left to show at the end is that the game's files, the
+//! mods and the game itself were the same all through the session.
+//!
+//! All this is about a game the launcher itself starts. With another command in front of it (gamemoderun, a prompt) what
+//! that starts, and when, is not known: launcher.py then does not ask here, passes the flag and only calls forget.
 use sha2::{Digest, Sha256};
 use std::ffi::{CStr, OsStr};
 use std::fmt::Write as _;
@@ -793,9 +796,9 @@ pub fn begin<E>(
         (_, None) => Some("the game's shader store is not there"),
         (Ok(text), Some(s)) => difference(text, &stamp_text(&digest, s)),
     };
-    // (the last question: all this was read in the folder opened above, but the game takes its store by the path)
+    // (the last questions: all this was read in the folder opened above, but the game takes its store by its own path)
     if why.is_none() {
-        match place.still_there(&i.user) {
+        match game_uses(i).and_then(|_| place.still_there(&i.user)) {
             Ok(true) => (),
             Ok(false) => {
                 return flag("the shader store's folder was replaced during the check".into())

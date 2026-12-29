@@ -925,6 +925,34 @@ fn a_folder_swapped_during_the_check_is_not_proven() {
     assert!(f.begin().proven, "left alone it is");
 }
 
+/// Outside review F15: our own folder stays as it is, but by the end of the check the game's "current" leads elsewhere.
+#[test]
+fn the_games_folder_led_elsewhere_during_the_check() {
+    let f = Folder::new();
+    let current = f.path("base/current");
+    f.write(&format!("other/{STORE}"), "an older build");
+    for to in [Some("../other"), None] {
+        f.good();
+        let kept = f.text(&format!("user/{STORE}"));
+        let redirect = || {
+            fs::remove_file(&current).unwrap();
+            if let Some(to) = to {
+                symlink(to, &current).unwrap();
+            }
+            true
+        };
+        let s = begin(&f.inputs(), redirect, LIMITS);
+        assert!(!s.proven && s.record.is_none(), "{to:?}: {}", s.why);
+        assert!(s.why.contains("another user folder"), "{}", s.why);
+        assert_eq!(f.text(&format!("user/{STORE}")), kept);
+        assert_eq!(f.text(&format!("other/{STORE}")), "an older build");
+        let _ = fs::remove_file(&current);
+        symlink("../user", &current).unwrap();
+    }
+    f.good();
+    assert!(f.begin().proven, "left alone it is");
+}
+
 #[test]
 fn a_missing_folder_is_made_and_a_link_is_not_followed() {
     let f = Folder::new();

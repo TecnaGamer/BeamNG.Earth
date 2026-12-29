@@ -506,10 +506,12 @@ class FlatpakGameProcess(unittest.TestCase):
             11: ([game.encode() + b" --type=renderer --enable-crash-reporter"], game),       # a CEF helper
             12: ([b"/usr/bin/bash", b"-c", b"x"], "/usr/bin/bash"),
             13: ([b"/usr/bin/other"], None),                                                     # not ours
+            14: ([game.encode(), b"--type=gpu-process", b"--lang=en", b""], game),              # a helper, word by word
+            15: ([game.encode(), b"-nosteam", b"-userpath", b"/home/u/beam--type=old", b""], game),   # a game
         }
         p1, p2 = self.fake_proc(procs)
         with mock.patch.object(launcher, "IS_WIN", False), p1, p2:
-            self.assertEqual(launcher.game_pids(), [10])
+            self.assertEqual(launcher.game_pids(), [10, 15])
 
     def test_alive_while_the_mod_is_connected(self):
         port = format(launcher.SERVER_PORT, "04X")
@@ -964,8 +966,9 @@ class ShaderStoreTest(unittest.TestCase):
                                             "D|GELua.main| the last line before it broke off\n"))
 
     def start(self, code=0, seen=True, alive=False, options=(), direct=False, user=None, game=None, env=None,
-              **session):
-        """One whole start and end. -> the flag was passed. alive: a game runs before the spawn."""
+              line=None, runtime=None, **session):
+        """One whole start and end. -> the flag was passed. alive: a game runs before the spawn. line: Steam's launch
+        options as the player wrote them (instead of options)."""
         user, exe = user or self.user, os.path.join(game or self.game, "BinLinux", "BeamNG.drive.x64")
         time.sleep(0.01)        # (a file's time moves in steps of a few ms)
         argvs, running = [], [True]
@@ -985,7 +988,7 @@ class ShaderStoreTest(unittest.TestCase):
                 mock.patch.object(launcher, "linux_game_exe", return_value=exe), \
                 mock.patch.object(launcher, "sandboxed_game", return_value=False), \
                 mock.patch.object(launcher, "steam_running", return_value=True), \
-                mock.patch.object(launcher, "steam_runtime", return_value=None), \
+                mock.patch.object(launcher, "steam_runtime", return_value=runtime), \
                 mock.patch.object(launcher, "under_gamescope", return_value=False), \
                 mock.patch.object(launcher, "DIRECT_FAIL_S", 0), \
                 mock.patch.object(launcher, "row"), \
@@ -994,8 +997,8 @@ class ShaderStoreTest(unittest.TestCase):
                 mock.patch.object(launcher.subprocess, "Popen", popen), \
                 mock.patch.dict(os.environ, {"BNGE_GAME_ARGS": "", "BNGE_GAME_WRAPPER": "", "LD_PRELOAD": "",
                                              **(env or {})}):
-            got = launcher.start_game(False, user_dir=user, steam_args=({}, [], list(options)), launch=launch,
-                                      shaders=self.shaders)
+            steam_args = launcher.split_launch_options(line) if line is not None else ({}, [], list(options))
+            got = launcher.start_game(False, user_dir=user, steam_args=steam_args, launch=launch, shaders=self.shaders)
             self.assertIs(got, proc)
             self.assertEqual(os.stat(store).st_ino if os.path.isfile(store) else None, before, "not touched yet")
             self.shaders.started(proc)
@@ -1462,6 +1465,61 @@ class ShaderStoreTest(unittest.TestCase):
             with self.subTest(alive):
                 self.good()
                 self.assertTrue(self.start(alive=alive), "the store may be written any moment")
+
+    def test_a_game_of_this_profile_with_type_in_a_path(self):
+        """Outside review, F16: "--type=" in a folder's name made that game a helper process nobody saw."""
+        user = os.path.join(self.root, "beam--type=old", "current")
+        os.renames(self.user, user)
+        self.user, exe = user, os.path.join(self.game, "BinLinux", "BeamNG.drive.x64")
+        words = ["-userpath", os.path.dirname(user)]
+        self.good()
+        shaders = launcher.ShaderStore(user)
+        p1, p2 = FlatpakGameProcess.fake_proc(self, {7: ([w.encode() for w in (exe, "-nosteam", *words, "")], exe)})
+        with mock.patch.object(launcher, "IS_WIN", False), \
+                mock.patch.object(launcher, "game_connected", return_value=False), p1, p2:
+            self.assertFalse(shaders.may_load([], exe, words), shaders.why)
+        self.assertIn("another game seems to be running", shaders.why)
+        self.assertIsNone(shaders._record)
+
+    def test_a_command_in_front_of_the_game(self):
+        """gamemoderun, a prompt: what it starts, and when, is not known. Whoever wrote the store of such a session
+        (outside review, F17: another game, the command itself started none), it is not recorded and left alone."""
+        for name, kw in (("Steam's launch options", {"line": "gamemoderun %command% -console"}),
+                         ("a variable too", {"line": "DRI_PRIME=1 mangohud --dlsym %command%"}),
+                         ("ours", {"env": {"BNGE_GAME_WRAPPER": "perf record --"}}),
+                         ("a start without Steam", {"line": "gamemoderun %command%", "direct": True}),
+                         ("the runtime after it", {"line": "gamemoderun %command%", "runtime": "/rt/_v2-entry-point"})):
+            with self.subTest(name):
+                self.good()
+                before = os.stat(self.store).st_ino
+
+                def look():
+                    self.assertTrue(os.path.exists(self.store), "not deleted")
+                    self.assertEqual(os.stat(self.store).st_ino, before)
+                    self.assertFalse(os.path.exists(self.stamp), "the record of the start before is gone")
+
+                self.said.clear()
+                for _ in range(2):
+                    self.assertTrue(self.start(during=look, **kw), self.shaders.why)
+                    self.assertIn("through another command", self.shaders.why)
+                    self.assertFalse(os.path.exists(self.stamp))
+                self.assertNotIn("the next start", "".join(self.said), "the start's own line said it already")
+                self.assertTrue(self.start())
+                self.assertIn("no earlier start", self.shaders.why)
+
+    def test_a_command_in_front_of_the_game_is_never_proven(self):
+        """Outside review, F18: a proven start waited in its prompt while another game wrote the store."""
+        self.assertEqual([self.start(line="prompt %command%") for _ in range(3)], [True] * 3, self.shaders.why)
+
+    def test_what_is_no_command_in_front_of_the_game(self):
+        for name, kw in (("options", {"line": "-console"}), ("options after it", {"line": "%command% -console"}),
+                         ("a variable", {"line": "DRI_PRIME=1 %command% -console"}),
+                         ("Steam's runtime, ours", {"runtime": "/rt/_v2-entry-point"}),
+                         ("without Steam", {"runtime": "/rt/_v2-entry-point", "line": "X=1 %command%",
+                                            "direct": True})):
+            with self.subTest(name):
+                self.good(**kw)
+                self.assertFalse(self.start(**kw), self.shaders.why)
 
     def test_a_proven_start_that_ends_badly(self):
         for kw in ({"code": -11, "end": False}, {"end": False}, {"seen": False}, {"code": 1, "store": False},

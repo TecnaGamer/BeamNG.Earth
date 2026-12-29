@@ -2079,6 +2079,13 @@ class RunFlagTest(unittest.TestCase):
         self.assertEqual(shader, ["the launcher passed -noLoadShaderCache: the game, a mod or a start option changed "
                                   "since the last start that ended well"])
 
+    def test_a_command_in_front_of_the_game(self):
+        """Steam's launch options start the game through another command: the flag, and the row says why."""
+        game, steam, shader = self.run_launcher(options="gamemoderun %command% -console")
+        self.assertEqual((len(game), steam, game[0][:2]), (1, [], ["gamemoderun", self.exe]))
+        self.assertEqual(shader, ["the launcher passed -noLoadShaderCache: the game is started through another command "
+                                  "(gamemoderun), and what that starts, and when, cannot be checked"])
+
     def test_a_start_that_fails_leaves_steams_store_alone(self):
         """The game ends with code 1 while its start is watched, Steam starts it instead: the same store."""
         folder = Path(self.user, "temp", "shaders")

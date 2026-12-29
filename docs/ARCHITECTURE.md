@@ -838,6 +838,12 @@ in 2026-10-10-weather-probe-results.md.
 - The contract: `temp/shaders` belongs to this one profile. A second game of this profile shows in its `beamng.log` (its own start line, or
   the log before it is not the one from before our start; the logs' first lines are read before it is asked whether a game runs): no stamp. A shader folder linked by hand into another profile, and files put
   there or given another time by hand, are not covered. The launcher does not watch the game's processes for this while it runs.
+- Never with a command in front of the game (Steam's launch options such as `gamemoderun %command%`, or `BNGE_GAME_WRAPPER`): what that
+  command starts, and when, is not known (a prompt can wait while another game writes the store, or start nothing and end with code 0). The
+  flag is passed, the last start's stamp is deleted, the store is not, and nothing is recorded. The Steam runtime the launcher adds itself, and
+  launch options that are only variables or the game's own arguments, do not count as one.
+- A game that runs is known by its program (`gamelifecycle/core.rs` `game_command`); its CEF helpers, left out, by `--type=` at the start of an
+  argument or after white space (some helpers show their command line as one string), not by a folder's name in a path.
 - Before a start only the stamp is deleted. Once the start is known to run (20 s after the spawn, `ShaderStore.started`) the store is deleted
   too, with the flag or without it (`pipelinecache.vk.db` stays): the game has read it by then, or has the flag and never does. So a store
   that is there after the session was written in it. After that delete a new one was there again 25 to 60 s after the game's start (one Deck, four starts),
@@ -848,7 +854,8 @@ in 2026-10-10-weather-probe-results.md.
   before its log is read. Not seen this way: a last write that broke off though the game ended with code 0 (a full disk); after a sleep or a
   clock set forward during the session the time says less, for the log counts its own seconds.
 - All names (the store, the stamp, its temporary file) are taken in one folder, `temp/shaders`, opened step by step without following
-  a link before the start and held open to the end; the flag is only left out, and the stamp only written, if the path still leads to that folder. Nothing is
+  a link before the start and held open to the end; the flag is only left out, and the stamp only written, if the path still leads to that folder and `current` in the
+  game's `-userpath` still leads to this profile (both are asked last of all before a start is called proven). Nothing is
   renamed or given back: a start that fails within its 20 s leaves the store as it was for the game Steam starts instead.
 - After a launcher session that crashed or was killed there may be a store (the game writes it while it runs too: seen on the Deck 11 s
   before it was ended) or none. It has no stamp, so our next start has the flag; a start by Steam or Proton reads what was built from

@@ -649,7 +649,9 @@ confirmed to fix it. Starts through Steam (including the app's fallback to Steam
 Windows build under Proton and Windows don't get it. If you already put `-noLoadShaderCache` in the game's Steam launch options, the native game the app
 starts gets it twice (the app passes your launch options on); whether the game minds is untested. The app should leave its copy out when nothing that
 feeds the game's shaders (the game, your mods, start options, the graphics card) changed since a start that ended normally, so later starts
-load faster (in one Steam Deck test about a minute); `BNGE_SHADER_STAMP=off` always adds it. Earlier builds of this check have run on one Steam
+load faster (in one Steam Deck test about a minute); `BNGE_SHADER_STAMP=off` always adds it. The app also
+always adds it when Steam's launch options start the game through another command (such as `gamemoderun %command%`), for
+it cannot tell what that command starts, or when. Earlier builds of this check have run on one Steam
 Deck; the present one has not been checked in a game yet.
 
 **BeamNG.drive installed somewhere else** (not in a Steam library the app finds, e.g. another launcher): the app also
