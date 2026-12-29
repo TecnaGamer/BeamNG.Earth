@@ -782,7 +782,7 @@ class IslandTest(unittest.TestCase):
 
     def test_the_ground_read_for_it(self):
         """Close enough together to tell a shore from the lake, past the texture's edge, no finer than its size asks; none
-        for a texture too wide to show it. A tile's points are its neighbour's and its parent's."""
+        for a texture too wide to show it. A tile's points are its neighbour's and its parent's, and the DEM's zoom its own."""
         with winter("real") as sc:
             got = {}
             for x0, size, step in ((100.0, 1000.0, 31.25), (100.0, 6000.0, 46.875), (6100.0, 6000.0, 46.875),
@@ -792,14 +792,14 @@ class IslandTest(unittest.TestCase):
                 self.assertEqual((d, h.shape[0]), (step, h.shape[1]))
                 self.assertTrue(240.0 <= x0 - x < 240.0 + step and x0 - x == -900.0 - y)
                 self.assertEqual((h.shape[0] - 1) * step, size + 2.0 * (x0 - x))
-                self.assertEqual(self.asked, [(h.shape, 11 if step < 40.0 else 10)])
+                self.assertEqual(self.asked, [(h.shape, 13 if size == 1000.0 else 10)])
                 got[x0, size] = {(x + i * d, y + j * d): v for (j, i), v in np.ndenumerate(h)}
             whole = got.pop((100.0, 12000.0))
             for k in ((100.0, 6000.0), (6100.0, 6000.0)):
                 self.assertTrue(all(whole[p] == v for p, v in got[k].items()))
             self.assertIsNone(sc.lake_ground(self.frame, 0.0, 0.0, 26000.0, self.heights))
             # (the sizes of global tiles: their spacing is a DEM pixel's, and rounds to either side of it)
-            for z in (10, 11, 12, 13):
+            for z in (10, 11, 12, 13, 14):
                 self.asked.clear()
                 for lat in np.arange(61.0, 63.0, 0.13):
                     size = 40075016.686 / 2 ** z * np.cos(np.radians(lat))
