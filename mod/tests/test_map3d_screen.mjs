@@ -133,5 +133,6 @@ const mapMessages = readFileSync(new URL('../mapMessages.js', assets), 'utf8')
 const lua = readFileSync(new URL('../beamng_earth/lua/ge/extensions/beamngEarth/map3d.lua', import.meta.url), 'utf8')
 for (const m of lua.matchAll(/error = '([^']*)'/g)) assert.ok(mapMessages.includes(`["${m[1]}", `), `"${m[1]}" has a translation`)
 for (const key of ['map3d.gpsChanged', 'map3d.savedName', 'map3d.savedView']) {
-  for (const locale of Object.keys(catalog('catalogs.json'))) assert.ok(catalog(locale + '.json')[key], `${key} in ${locale}`)
+  // (a partial catalog's missing texts show in English, on purpose)
+  for (const [locale, meta] of Object.entries(catalog('catalogs.json'))) if (!meta.partial) assert.ok(catalog(locale + '.json')[key], `${key} in ${locale}`)
 }

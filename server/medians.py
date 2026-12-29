@@ -30,7 +30,8 @@ OPENING_M = 4.0         # m kept clear around any other road's pavement (crossov
 MAPPED_REACH_M = 1.5    # m: a mapped barrier this near the median's barrier line (or within half the median) stands for it
 MODULE_M = 3.0          # m: the models' length (the stock jersey barrier, the cable module, Italy's rail)
 EDGE_ALLOW_M = 0.15     # m of a paired carriageway's drawn edge (outside its edge line) the barrier may stand on ...
-SHOULDER_KEEP_M = 0.5   # ... or of its shoulder less this
+SHOULDER_KEEP_M = 0.5   # ... or of its mean shoulder less this ...
+LINE_OVER_M = 0.10      # ... but on the median's side at most this past the middle of its edge line (shoulder_allow)
 WIDE_LANES = 3          # lanes a direction (or, unmapped, WIDE_M of carriageway): a rebuilt six-lane motorway
 WIDE_M = 14.0
 
@@ -130,10 +131,23 @@ def flags_of(spec, deck=False, country=None):
             (8 if spec.urban and not (sweden and kmh >= roadsmod.NO_WALK_KMH) else 0) | (16 if wide else 0) | (32 if spec.cls == "motorway" else 0) | (64 if deck else 0))
 
 
+def shoulder_allow(spec, left_hand=False):
+    """m of a paired carriageway's drawn edge the barrier may stand on: its mean shoulder less SHOULDER_KEEP_M, and never
+    past the edge line on the median's side (left of the travel where traffic drives on the right): a motorway's lanes
+    lie towards the median, half the mean shoulder from the edge there (roads.edge_margin). By the mean alone the wall
+    stood up to 1 m in the inner lanes, the painted and the AI's, of carriageways drawn over each other. Up to the line
+    it stays: opposing carriageways keep their barrier wherever it fits between their two edge lines. It may stand on
+    the line itself (LINE_OVER_M): at a joint of two lane counts the road is drawn narrower than spec.width, the width
+    the kernel goes by, and a rule short of the line left a hole in the wall there (test_placement)."""
+    import roads as roadsmod
+    side = (spec.dir or 1) * (-1 if left_hand else 1)
+    return max(EDGE_ALLOW_M, min(roadsmod.edge_margin(spec) - SHOULDER_KEEP_M,
+                                 roadsmod.edge_margin(spec, side) + LINE_OVER_M))
+
+
 def modules(roads_near, box, left_hand=False, country=None, mapped_rows=(), decks=(), bands=None):
     """medians.rs median_modules' (k, 11) for the ground carriageways roads_near ((fid, spec, centreline (k, >= 2),
     ...)) and the bridge decks ((fid, spec, xy (k, 2), z (k,), ...): BridgeProfiles.parts)."""
-    import roads as roadsmod
     import roadmesh
     pts, zs, off, half, flags, keys, allow = [], [], [0], [], [], [], []
     lines = [(item[0], item[1], np.asarray(item[2], np.float64)[:, :2], None) for item in roads_near]
@@ -143,19 +157,17 @@ def modules(roads_near, box, left_hand=False, country=None, mapped_rows=(), deck
         if len(xy) < 2 or spec is None:
             continue
         f = flags_of(spec, z is not None, country)
-        if bands and f & 1 and z is None and bands.intersects(xy, spec.width / 2 + MAX_GAP_M):
-            f &= ~1  # Keep this carriageway as an obstacle to other runs.
         pts.append(xy)
         zs.append(np.zeros(len(xy)) if z is None else z.reshape(-1))
         off.append(off[-1] + len(xy))
         half.append(float(spec.width) / 2)
         flags.append(f)
         keys.append(_key(fid, xy))
-        allow.append(max(EDGE_ALLOW_M, roadsmod.edge_margin(spec) - SHOULDER_KEEP_M) if f & 1 else 0.0)
+        allow.append(shoulder_allow(spec, left_hand) if f & 1 else 0.0)
     if not any(f & 1 for f in flags):
         return np.zeros((0, 11), np.float64)
     fast.require(99, "median_modules")
-    return np.asarray(fast._ef.median_modules(
+    mods = np.asarray(fast._ef.median_modules(
         np.ascontiguousarray(np.concatenate(pts), np.float64), np.ascontiguousarray(np.concatenate(zs), np.float64),
         np.asarray(off, np.int64),
         np.asarray(half, np.float64), np.asarray(flags, np.int32), np.asarray(keys, np.int64),
@@ -163,6 +175,12 @@ def modules(roads_near, box, left_hand=False, country=None, mapped_rows=(), deck
         np.asarray(style(country), np.float64).reshape(-1, 6),
         [0.0 if left_hand else 1.0, MAX_GAP_M, OPENING_M, MAPPED_REACH_M, MODULE_M, roadmesh.MEDIAN_JOIN_M],
         [float(v) for v in box]), np.float64)
+    if bands and len(mods):         # (a ground module at a bridge's end, whose ground follows the anchor; not its whole run)
+        on_ground = ~np.isfinite(mods[:, 9])
+        drop = np.zeros(len(mods), bool)
+        drop[on_ground] = bands.modules((mods[on_ground, 2:4] + mods[on_ground, 4:6]) / 2, 0.5 * MODULE_M)
+        mods = mods[~drop]
+    return mods
 
 
 def tile_rows(frame, roads_near, box, elev, left_hand=False, country=None, mapped_rows=(), decks=(), custom=()):

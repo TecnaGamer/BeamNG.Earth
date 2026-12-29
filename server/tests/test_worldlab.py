@@ -318,7 +318,7 @@ class ReplayTest(Base):
         """Every part the mod's Lua shows is known here by its kind, so nothing new is dropped or misnamed unnoticed."""
         lua = (LUA / "roads.lua").read_text(encoding="utf-8")
         lists = {n: re.search(rf"^{re.escape(n)}\s*=\s*\{{(.*?)\}}", lua, re.M | re.S).group(1)
-                 for n in ("M.CONTENT_WHATS", "M.SKIN_WHATS", "M.SIGN_WHATS", "local WHATS")}
+                 for n in ("M.CONTENT_WHATS", "M.SKIN_WHATS", "M.SIGN_WHATS", "local WHATS", "M.BOUNDARY_WHATS")}
         mods = {w for text in lists.values() for w in re.findall(r"'(\w+)'", text)}
         self.assertGreater(len(mods), 25)
         self.assertEqual({w for w in mods if scene.part_kind(w) == "other"}, set())
@@ -1338,7 +1338,7 @@ class DriveTest(Base):
         lua = (LUA / "roads.lua").read_text(encoding="utf-8")
         rule = lua[lua.index("local function geoRenderOnly"):]
         rule = rule[:rule.index("\nend")]
-        for piece in ("what == 'deck' and parts.deckCol1", "M.isCliff(what) or M.isCliffStrip(what)", "what == 'wire'", "what == 'signs'",
+        for piece in ("what == 'deck' and parts.deckCol1", "M.isCliff(what) or M.isCliffStrip(what)", "M.isHedge(what)", "what == 'wire'", "what == 'signs'",
                       "parts.bldcol ~= nil and what:sub(1, 3) == 'bld'", "hasRailCol(parts) and isRailDrawn(what)"):
             self.assertIn(piece, rule)          # (changed there: change drive.solid_part too)
         for what, parts, solid in (("deck", "deck", True), ("deck", "deck deckCol1", False), ("deckCol2", "deck deckCol2", True),
@@ -1346,7 +1346,8 @@ class DriveTest(Base):
                                    ("bld2", "bld2 bldcol", False), ("bldcol", "bldcol", True), ("rail", "rail railcol2", False),
                                    ("railcol2", "railcol2", True), ("tunnel", "", True), ("barrier", "", True), ("road", "", False),
                                    ("wire", "", False), ("speeds", "", False), ("cliff2", "", False), ("cliffStrip1", "", False),
-                                   ("cliffCol1", "", True), ("buscol", "", True)):
+                                   ("cliffCol1", "", True), ("buscol", "", True),
+                                   ("boundary2", "", True), ("hedge", "", False), ("hedge3", "", False)):
             self.assertEqual(drive.solid_part(what, set(parts.split())), solid, (what, parts))
 
 

@@ -139,7 +139,7 @@ class StationCrossingTest(unittest.TestCase):
             for on in (False, True):
                 with mock.patch.object(railways, "RAIL_COLLIDE", on):
                     rows[on] = railways.crossing_props(FRAME, 0, 0, [f], flat)
-            self.assertEqual(len(rows[False]), 4, "without solid rails as it was")
+            self.assertEqual(len(rows[False]), 2, "a double track is one crossing")
             self.assertTrue(all(abs(r[2] - v) >= 2.5 for r in rows[True] for v in y), apart)
             self.assertTrue(all(r in rows[False] for r in rows[True]))
             self.assertTrue(any(r[2] < y[0] for r in rows[True]) and any(r[2] > y[1] for r in rows[True]), "one on each approach")
@@ -154,7 +154,7 @@ class StationCrossingTest(unittest.TestCase):
                 f.attrs["osm_railway"] = np.array(["rail", state, ""], dtype=object)
                 rows = {}
                 for on in (False, True):
-                    with mock.patch.object(railways, "RAIL_COLLIDE", on):
+                    with mock.patch.object(railways, "RAIL_COLLIDE", on), mock.patch.object(railways, "ABANDONED_ON", True):
                         rows[on] = railways.crossing_props(FRAME, 0, 0, [f], flat)
                 self.assertEqual([r[0] for r in rows[True]], [r[0] for r in rows[False]], (apart, cls))
                 self.assertEqual(len(rows[True]), 2)
@@ -166,7 +166,7 @@ class StationCrossingTest(unittest.TestCase):
         f = features(lines, classes, subtypes=["rail" if c in railways.DRAWN else "road" for c in classes])
         if states:
             f.attrs["osm_railway"] = np.array(states, dtype=object)
-        with mock.patch.object(railways, "RAIL_COLLIDE", on):
+        with mock.patch.object(railways, "RAIL_COLLIDE", on), mock.patch.object(railways, "ABANDONED_ON", True):
             return railways.crossing_props(FRAME, 0, 0, [f], flat)
 
     def test_one_gate_each_side_whatever_lies_between(self):

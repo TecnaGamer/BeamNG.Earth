@@ -75,15 +75,30 @@ FOOTBRIDGES_ON = os.environ.get("BNE_FOOTBRIDGES", "on") != "off"     # (footbri
 # A walkway bridge tested against every carriageway it crosses (the road revamp's R1, 2026-11-16): tile_mesh handed
 # footbridges.add the rail's crossers, which true_crossers cuts to the roads crossing a railway at grade wherever a
 # line is near, so a footbridge over a motorway near a railway saw no road under it and its slab stood 0.5-1.9 m over
-# the lanes (Brisbane's Ipswich Motorway, a 72 m footway over a secondary road near Hofheim). With BNE_FOOT_CLEAR=on it
-# gets every carriageway (and tunnel) near the tile: one that cannot clear them is left out, as footbridges.py
-# intends. Off by default until reviewed in game.
-FOOT_CLEAR = os.environ.get("BNE_FOOT_CLEAR", "off") == "on"
+# the lanes (Brisbane's Ipswich Motorway, a 72 m footway over a secondary road near Hofheim). It gets
+# every carriageway (and tunnel) near the tile: one that cannot clear them is left out, as footbridges.py intends.
+# On for all roads since 2026-12-27 (with Revamped roads only before): the same slabs, 1.6 and 3 m over the lanes beside
+# a railway bridge, closed underpasses (GitHub #2138, #2180), and (PR #1556) Decatur Street's sidewalk in Atlanta, mapped
+# as its own bridge beside the street's over the Downtown Connector, sloped from the Connector's cut up to the far
+# abutment 0.3-4 m over its lanes (33.74975, -84.38259), and the Buford-Spring Connector's at Peachtree (33.79905,
+# -84.39162) the same. BNE_FOOT_CLEAR=off: as before. Rail tiles only (earthfast rail_tile_mesh reads foot_clear()), but
+# not proven plan-neutral on the portcheck corpus, so it stays keyed.
+FOOT_CLEAR = os.environ.get("BNE_FOOT_CLEAR", "on") != "off"
+
+
+def foot_clear():
+    """Is BNE_FOOT_CLEAR on (FOOT_CLEAR): does a rail tile's footbridge get every carriageway near the tile?"""
+    return FOOT_CLEAR
 # Worn railways (disused, abandoned; OSM railway=historic not drawn) cut at every road they cross on the ground (the
 # road revamp's R1, plan §2.2 LIFE; 1.9.0 cut them at motorways and, abandoned, trunk roads only: complaints of old
 # lines across country roads in South Wales, Rheinland-Pfalz, Indiana). BNE_RAIL_LIFECYCLE=on; off by default until
 # reviewed in game (a disused street track, as Fells Point's trolley lines, then stops at every street it crosses).
 RAIL_LIFECYCLE = os.environ.get("BNE_RAIL_LIFECYCLE", "off") == "on"
+# An abandoned railway (OSM railway=abandoned: the rails are gone, a path, a field or a house on its line) has no track
+# (the user, 2026-12-22; until then drawn rusty and grown over: GitHub #837, #1652, #498, tracks through houses and across
+# streets); a disused one, its rails still there, does. BNE_ABANDONED_RAILS=on draws them again. No road dips
+# under its bridges either (grading's rail_decks, PLANS_FORMAT 170); a road bridge over the line keeps its height.
+ABANDONED_ON = os.environ.get("BNE_ABANDONED_RAILS", "off") == "on"
 # Railway-at-road fixes (the user's in-game reports r63 / r64 / r92, 2026-11-17; the Revamped roads switch set): a track
 # that ends at a road with its line going on beyond it (a worn line cut at the road, a siding mapped up to each side of
 # a paved-over crossing) gets no buffer stop there (dead_ends, _road_ends); a level crossing is one record per track
@@ -335,8 +350,11 @@ def parts(frame, cells, box, reach=REACH_M, clip=False, worn=None, gauges=None, 
         out = _cut_worn_at_motorways(out, wear_of, motorway_crossings(frame, cells, box, reach), kept, cut_ends)
     out = _drop_stubs(out, links)
     out = level_bridges(frame, cells, out, near)
-    return _span_clip(out, road_underpasses(frame, cells, box, reach) if underpasses is None else underpasses,
-                      near if clip else None)
+    ups = road_underpasses(frame, cells, box, reach) if underpasses is None else underpasses
+    if not END_CLEAR_ON:
+        return _span_clip(out, ups, near if clip else None)
+    out = _carry_bridge_ends(_span_clip(out, ups), frame, cells)     # (before the cut: a ground part's whole end)
+    return _span_clip(out, (), near) if clip else out
 
 
 
@@ -536,6 +554,21 @@ def limit_near(limits, pt):
     """Does a height limit [(xy, m)] pass within LIMIT_NEAR_M of the point pt (x, y)?"""
     p = np.asarray(pt, np.float64)[None, :2]
     return any(len(xy) >= 2 and float(roads._seg_dist(p, xy[:-1], xy[1:]).min()) <= LIMIT_NEAR_M for xy, _h in limits)
+
+
+def lowest_limits(limits, pts):
+    """Per point of pts (n, 2) the lowest height limit [(xy, m)] passing within LIMIT_NEAR_M of it (limit_near), inf where
+    none does (earthfast rail_lowest_limits: a call per point and limit took 54 s of a Chicago tile under a profiler)."""
+    import fast
+    limits = [(xy, h) for xy, h in limits if len(xy) >= 2]
+    if not limits or not len(pts):
+        return [float("inf")] * len(pts)
+    if not hasattr(fast._ef, "rail_lowest_limits"):
+        return [min([h for xy, h in limits if limit_near([(xy, h)], p)], default=float("inf")) for p in pts]
+    return fast._ef.rail_lowest_limits(
+        np.ascontiguousarray(np.asarray(pts, np.float64)[:, :2]),
+        np.ascontiguousarray(np.concatenate([np.asarray(xy, np.float64)[:, :2] for xy, _h in limits])),
+        np.cumsum([0] + [len(xy) for xy, _h in limits], dtype=np.int64), [float(h) for _xy, h in limits], LIMIT_NEAR_M)
 
 
 def level_bridges(frame, cells, rails, reach_box):
@@ -761,6 +794,89 @@ def _span_clip(rails, tunnels, near=None):
     return out
 
 
+# A rail bridge whose mapped line ends over the motorway it spans: its ground part (the ballast's embankment, its foot
+# fanned FOOT_MAX_M out, the grading's fill under it) stood in the motorway's lanes, a wall of earth to the track's
+# height across the carriageway (the Norfolk Southern line over I-75 / I-85 at 17th Street, Atlanta, 33.79705,
+# -84.39455: the bridge's line stops at the freeway's shoulder, 0.5-4.5 m of embankment over the outer lanes; the
+# user's reports 2026-11-20 and 2026-12-02). From a bridge's end over a motorway's or trunk road's lanes or shoulder
+# (within its half width + END_CLEAR_SIDE_M, crossing it), the ground parts' points are made bridge while they are within a
+# motorway's half width + END_CLEAR_SIDE_M + FOOT_MAX_M + STEP_M and crossing it (railspans MIN_SIN: a line in
+# a motorway's median, Perth's along the Tonkin Highway, runs along it, not over it), END_CLEAR_MAX_M at most
+# (earthfast.rail_bridge_ends). A bridge whose mapped end is clear of the lanes keeps it (an end in the verge whose
+# embankment's foot reaches the lanes is left as mapped: carrying those moved a road bridge at Perth's Tonkin Highway,
+# whose line runs in the median, test_drivability's perth_915), and so do town streets, as PIER_SHOULDER.
+# BNE_RAIL_END_CLEAR=on (with the Revamped roads setting); off by default: as mapped. The rail beds feed the plans: the
+# switch is in the plans' and the bake packs' keys while it is on (revisit.plans_switches_key, bakepack.switches).
+END_CLEAR_ON = os.environ.get("BNE_RAIL_END_CLEAR", "off") == "on"
+END_CLEAR_CLASSES = {"motorway", "trunk", "motorway_link", "trunk_link"}
+END_CLEAR_SIDE_M = 1.0      # m past the carriageway's half width (its shoulder line)
+END_CLEAR_MAX_M = 30.0      # m of a ground part made bridge at most from one end (a motorway's width and its verges)
+END_CLEAR_JOIN_M = 0.5      # m: a ground part's end this near a bridge part's end of the same class goes on from it
+
+
+def _spanned_roads(frame, cells, box):
+    """[(xy (k, 2), half width + END_CLEAR_SIDE_M)] of the END_CLEAR_CLASSES roads' ground parts in cells whose boxes hit
+    box (x0, y0, x1, y1), each once: their mapped widths (roads.road_specs), not the class's drawn default
+    (motorway_crossings': a 26 m Downtown Connector carriageway is wider than its style's)."""
+    out, seen = [], set()
+    for feats in cells:
+        if feats is None or not len(feats) or "class" not in feats.attrs:
+            continue
+        cand = np.flatnonzero(np.isin(feats.attrs["class"].astype(str), sorted(END_CLEAR_CLASSES)))
+        if not len(cand):
+            continue
+        hit = np.zeros(len(feats), bool)
+        hit[_box_hits(feats.boxes(frame), tuple(float(v) for v in box))] = True
+        cand = cand[hit[cand]]
+        if not len(cand):
+            continue
+        specs = roads.road_specs(feats)
+        for i in cand.tolist():
+            sp = specs[i]
+            if sp is None or sp.cls not in END_CLEAR_CLASSES:
+                continue
+            for ring in roads.ground_parts(feats, i):
+                e, n = mapgeom.enu_xy(feats, frame, ring)
+                xy = np.column_stack((e, n))
+                key = (str(feats.ids[i]), tuple(np.round(xy[[0, -1]].ravel(), 2))) if len(xy) else None
+                if len(xy) >= 2 and key not in seen:
+                    seen.add(key)
+                    out.append((xy, sp.width / 2 + END_CLEAR_SIDE_M))
+    return out
+
+
+def _carry_bridge_ends(rails, frame, cells):
+    """rails with the ground parts going on from a bridge part's end over a motorway's lanes (of any feature of the line:
+    a way split at the bridge, and on into the next where one is walked whole) made bridge from that end while they
+    stand over a motorway's band, END_CLEAR_MAX_M in all (END_CLEAR_*, earthfast.rail_bridge_ends): a bridge piece of
+    their own, the rest ground. The parts keep their sample lattice. (A window sees it where the bridge part is in its
+    selection: parts' callers with a reach under END_CLEAR_MAX_M (the level crossings' props and the tunnels' probes)
+    can see a carried stretch as ground; neither is drawn over a motorway.)"""
+    bridges = [r for r in rails if r[2] == "bridge" and len(r[3]) >= 2]
+    if not bridges or not any(r[2] == "ground" for r in rails):
+        return rails
+    pad = END_CLEAR_MAX_M + FOOT_MAX_M + STEP_M + 30.0
+    lo = np.min([xy.min(0) for *_, xy in bridges], axis=0) - pad
+    hi = np.max([xy.max(0) for *_, xy in bridges], axis=0) + pad
+    spanned = _spanned_roads(frame, cells, (float(lo[0]), float(lo[1]), float(hi[0]), float(hi[1])))
+    if not spanned:
+        return rails
+    import fast
+    fast.require(711,"rail_bridge_ends")
+    pi, ai, bi, br = fast._ef.rail_bridge_ends(roads._lines64([xy for *_, xy in rails]),
+                                               [k == "bridge" for _f, _c, k, _x in rails],
+                                               [k == "ground" for _f, _c, k, _x in rails],
+                                               [str(c) for _f, c, _k, _x in rails],
+                                               roads._lines64([xy for xy, _h in spanned]),
+                                               [float(h) for _xy, h in spanned], FOOT_MAX_M + STEP_M,
+                                               END_CLEAR_MAX_M, END_CLEAR_JOIN_M)
+    out = []
+    for p, a, b, made in zip(pi.tolist(), ai.tolist(), bi.tolist(), br.tolist()):
+        fid, c, kind, xy = rails[p]
+        out.append((fid, c, "bridge" if made else kind, xy if a == 0 and b == len(xy) - 1 else xy[a:b + 1]))
+    return out
+
+
 MIN_LINE_M = 50.0           # m: connected track shorter than this is left out (a siding's piece cut off by its
                             # abandoned rest, 12 m under a bridge on its own, 2026-10-25)
 
@@ -943,6 +1059,11 @@ def drawn(feats, i, bridges=False):
     return None if k < 0 else (_DRAWN_CLASSES[k], w[i])
 
 
+def hidden(wear):
+    """Has a line of this wear (drawn()) no track in the world: an abandoned one (ABANDONED_ON)?"""
+    return wear >= 2 and not ABANDONED_ON
+
+
 def heritage(feats, i):
     """A heritage line by OSM's tags (railtags.py): usage=tourism or railway:preserved=yes. A worn one of these (a
     preserved line tagged disused out of season, a museum line) keeps its level crossings with BNE_RAIL_LIFECYCLE: cut
@@ -1061,7 +1182,8 @@ def walk_cut_lines(frame, cells, box, reach=60.0):
             if fid in seen:
                 continue
             seen.add(fid)
-            if drawn(feats, i) is None:
+            got = drawn(feats, i)
+            if got is None or hidden(got[1]):
                 continue
             for kind, rings in _pieces(feats, i):
                 if kind != "ground":
@@ -1224,7 +1346,8 @@ APPROACH_FROM_M = 4.0       # m beyond the end the level stretch may start, at t
 APPROACH_FLAT_M = 16.0      # m of track over which the ground has to be level (within the grade, + APPROACH_TOL_M)
 APPROACH_TOL_M = 0.4        # m: the DEM's own bumps on a level stretch
 APPROACH_MIN_M = 0.5        # m: a smaller rise is left as it is
-APPROACH_RAISE_MAX_M = 8.0  # m an end is raised at most (more: bad data, left as it is)
+APPROACH_RAISE_MAX_M = 8.0  # m an end is raised at most (more: bad data, left as it is, unless the track lies as high
+CUT_RAISE_MAX_M = 16.0      # past the bridge's other end too: a deep cutting, then this much; as in railprof.rs)
 LINE_GRADE = {"light_rail": 0.05}   # a class's steepest grade where it is not GRADE's (light rail climbs to 5-6 %)
 
 
@@ -1249,7 +1372,7 @@ def approach_levels_many(xys, ground, grades=None):
             rays += [None, None]
     pts = [r for r in rays if r is not None]
     z_all = np.asarray(ground(np.concatenate(pts)), np.float64).ravel() if pts else np.zeros(0)
-    found, k = [], 0
+    found, k, deep = [], 0, set()
     w = int(round(APPROACH_FLAT_M / STEP_M))
     for j, r in enumerate(rays):
         if r is None:
@@ -1264,11 +1387,21 @@ def approach_levels_many(xys, ground, grades=None):
                 seg = z[i:i + w + 1]
                 if seg.max() - seg.min() <= grade * APPROACH_FLAT_M + APPROACH_TOL_M:
                     level = float(np.median(seg))
-                    if APPROACH_MIN_M <= level - float(z[0]) <= APPROACH_RAISE_MAX_M:
+                    if APPROACH_MIN_M <= level - float(z[0]) <= CUT_RAISE_MAX_M:
                         got = (level, float(d[i]))
+                        deep.add(len(found) if level - float(z[0]) > APPROACH_RAISE_MAX_M else -1)
                     break
         found.append(got)
-    return [(found[2 * j], found[2 * j + 1]) for j in range(len(xys))]
+    out = []
+    for j, xy in enumerate(xys):
+        a, b = found[2 * j], found[2 * j + 1]
+        if 2 * j in deep or 2 * j + 1 in deep:      # (more than APPROACH_RAISE_MAX_M: as high past both ends, or not)
+            grade = grades[j] if grades is not None else GRADE
+            if a is None or b is None or abs(a[0] - b[0]) > \
+                    grade * (float(_arc(np.asarray(xy, np.float64))[-1]) + a[1] + b[1]) + APPROACH_TOL_M:
+                a, b = (None if 2 * j in deep else a), (None if 2 * j + 1 in deep else b)
+        out.append((a, b))
+    return out
 
 
 def profile(rails, ground, underpasses=()):
@@ -1327,6 +1460,37 @@ def profile(rails, ground, underpasses=()):
          BALLAST_H, DECK_RAISE_MAX_M, SEED_LIFT_MAX_M, TUNNEL_NEED_M])
     # (a ground part of fewer than 3 points that nothing lifted: the Python's bed was the ground array itself)
     return [((shared.get(n, zgs[n]) if s else z), zgs[n]) for n, (z, s) in enumerate(zip(zb, same))]
+
+
+OVER_ROAD_CLEAR_M = 4.7     # m a railway deck's underside clears a road under it (a lorry's 4.0 to 4.3 m and some more) ...
+OVER_LIMIT_SPARE_M = 0.3    # ... or this much over the road's own height limit, where that is less
+OVER_ROAD_OUT_M = 12.0      # m along the road either side of the deck its height is read at too
+
+
+def clear_roads(frame, cells, box, rails, ground, zb, reach=REACH_M):
+    """The beds zb (one array, the parts of rails end to end) with the bridge decks risen over the ground roads they cross,
+    as far as the track's grade allows from the deck's own ends, which stay (earthfast rail_deck_room). A long viaduct's
+    straight line between its ends says nothing of the motorway half way along it (GitHub #1789)."""
+    import fast
+    if not hasattr(fast._ef, "rail_deck_room") or not any(r[2] == "bridge" and len(r[3]) > 2 for r in rails):
+        return zb
+    ways = [(ln, h) for ln, h in crossings(frame, cells, box, reach) if len(ln) >= 2]
+    if not ways:
+        return zb
+
+    def flat(lines):
+        return (np.ascontiguousarray(np.concatenate(lines), np.float64),
+                np.cumsum([0] + [len(ln) for ln in lines], dtype=np.int64))
+    xy, off = flat([r[3] for r in rails])
+    part, arc, side, pts = fast._ef.rail_over_roads(xy, off, [r[2] for r in rails], *flat([ln for ln, _h in ways]),
+                                                    [float(h) for _ln, h in ways], DECK_HALF_M, OVER_ROAD_OUT_M)
+    if not part:
+        return zb
+    limits = height_limits(frame, cells)
+    need = [min(OVER_ROAD_CLEAR_M, h + OVER_LIMIT_SPARE_M) + DECK_D - BALLAST_H for h in lowest_limits(limits, pts[::3])]
+    road_z = np.ascontiguousarray(np.asarray(ground(pts), np.float64).ravel())
+    return fast._ef.rail_deck_room(xy, off, np.ascontiguousarray(zb, np.float64), part, arc, side, road_z, need,
+                                   [LINE_GRADE.get(r[1], GRADE) for r in rails])
 
 
 RAIL_TOP_M = BALLAST_H - SLEEPER_SINK + SLEEPER_H + RAIL_H    # the rails' top over the bed
@@ -1873,6 +2037,14 @@ def _sleepers(s, xy, u, top, i, j, gone=0.0):
 
 
 PIER_ROAD_M = 1.5           # m a pier keeps off a road's carriageway (its sidewalks included) or a footway under the bridge
+# ... and a motorway's or trunk road's PIER_ROAD_M off the flat verge graded beyond its carriageway (grading.shoulder;
+# its paved shoulders are inside spec.width already; earthfast rail_pier_obstacles reads these): the Norfolk Southern
+# bridges over I-75 / I-85 at 17th Street, Atlanta, stood their piers 1.5 m past the carriageway's edge, on that verge
+# beside the lanes ("railroad track support ... walls still obstructing the roadway"); now 2.5 m. BNE_PIER_SHOULDER=off:
+# the carriageway and sidewalks only.
+PIER_SHOULDER_ON = os.environ.get("BNE_PIER_SHOULDER", "on").strip().lower() not in ("off", "0", "false", "no")
+PIER_SHOULDER_CLASSES = {"motorway", "trunk", "motorway_link", "trunk_link"}     # (a town street's "shoulder" is its
+                            # sidewalk, already kept off)
 PIER_OBST_REACH_M = 60.0    # m round the tile the roads and footways the piers keep off are taken (a site moves up to
                             # 0.4 of a span along the deck: within reach of any tile that draws it)
 
@@ -1881,8 +2053,9 @@ def pier_obstacles(frame, cells, box, reach=PIER_OBST_REACH_M):
     """(a (m, 2), b (m, 2), half (m,)): the segments of every ground road (its carriageway's half width and its drawn
     sidewalks) and footway near box, what a bridge's piers keep off. The level crossings' list (crossers: the roads the
     track's own ground parts cross) has none of the roads under a bridge: a pier stood on the kerb of Caledonian Road
-    under the North London line (the user's report, London 2026-11-12)."""
-    fast.require(584, "rail_pier_obstacles")
+    under the North London line (the user's report, London 2026-11-12). A road's tunnel within 40 m of its portals too:
+    the roof is thin there, and a pier's foot stood in the Harbor Tunnel's lanes in Baltimore."""
+    fast.require(711,"rail_pier_obstacles")
     return fast._ef.rail_pier_obstacles(frame, cells, box, reach)
 
 
@@ -1972,11 +2145,14 @@ def _mixed(ground, far_ground, box):
 # Level crossings' equipment (crossing_props; the models: tools/build_rail_crossing_props.py, trees.lua's rr* groups):
 # per road class, a gate (its arm raised), a mast with lamps or a cross on its post, at each approach on the kerb side
 # of the traffic, facing it. A disused line keeps its crosses, an abandoned one has none.
-CROSSING_KIT = {"motorway": "gate", "trunk": "gate", "primary": "gate", "secondary": "gate", "tertiary": "flash"}
+CROSSING_KIT = {"trunk": "gate", "primary": "gate", "secondary": "gate", "tertiary": "flash"}
 CROSSING_KIT_DEFAULT = "cross"
-CROSSING_NO_KIT = {"footway", "cycleway", "path", "pedestrian", "steps", "track", "bridleway", "corridor"}
+CROSSING_NO_KIT = {"footway", "cycleway", "path", "pedestrian", "steps", "track", "bridleway", "corridor",
+                   "motorway"}      # (no motorway crosses a track on its level: a missing bridge tag, GitHub #1777)
 CROSSING_SIGN_OFF_M = 1.2       # m from the carriageway's edge to the post
 CROSSING_SIGN_BEFORE_M = 2.5    # m before the track's ballast (along the road)
+CROSSING_KITS = ("cross", "flash", "gate")     # weakest first: a crossing of several tracks has its strongest track's
+CROSSING_GROUP = {"cross": "rrcross", "flash": "rrflash", "gate": "rrgate"}
 CROSSING_HEIGHT = {"cross": 3.263, "flash": 4.7, "gate": 8.25}
 AMERICAS_LON = -30.0            # west of this the crossbuck (the Americas), else the St Andrew's cross
 # light rail mostly runs in the street (a German Stadtbahn's tracks down Bielefeld's Schildescher Strasse had crosses
@@ -1984,11 +2160,14 @@ AMERICAS_LON = -30.0            # west of this the crossbuck (the Americas), els
 CROSSING_DATA_ONLY = {"light_rail"}
 
 
-def crossing_props(frame, tx, ty, cells, ground, left_hand=False, kits=None, country=None):
+def crossing_props(frame, tx, ty, cells, ground, left_hand=False, kits=None, country=None, urban=None, widths=None):
     """Prop rows ([group, x, y, z, yaw, scale, height, 0]) of the level crossings in road tile (tx, ty): where a drawn
     line's ground part crosses a road's (cells: the road layers around the tile; ground(xy (n, 2)) -> z). kits: an
     optional fn(xy (2,), road class) -> "gate" / "flash" / "cross" / None from crossing data (the FRA's inventory in
-    the US), else CROSSING_KIT by the road's class. Each crossing is the tile's that holds its point."""
+    the US), else CROSSING_KIT by the road's class. urban, widths: build_tile's, so the devices stand beside the road
+    as it is drawn (without them a town street is taken for a narrower country road and its gates stood in the lane,
+    GitHub #1428). The tracks a road crosses together are one crossing (earthfast crossingkits.rs), the tile's that
+    holds its middle."""
     import roads as roadsmod
     box = roadsmod.tile_bbox(tx, ty)
     reach = 60.0
@@ -2001,7 +2180,7 @@ def crossing_props(frame, tx, ty, cells, ground, left_hand=False, kits=None, cou
     for feats in cells:
         if feats is None or not len(feats):
             continue
-        specs = roadsmod.road_specs(feats)
+        specs = roadsmod.road_specs(feats, urban, widths, left_hand)
         fb = feats.boxes(frame)
         for i, sp in enumerate(specs):
             fid = str(feats.ids[i])
@@ -2024,7 +2203,7 @@ def crossing_props(frame, tx, ty, cells, ground, left_hand=False, kits=None, cou
                                       lon=float(frame.lon0 if hasattr(frame, "lon0") else 0.0), left_hand=left_hand,
                                       owns=lambda x, y: roadsmod.box_owns(box, x, y))
     osm_kit = _osm_kits(frame, cells)
-    rows, moved, done, street = [], [], set(), {}
+    hits, done, street = [], set(), {}
 
     def device(ri, pt, sp):
         """The kit track ri gets at the crossing pt of a road, None: none."""
@@ -2042,11 +2221,9 @@ def crossing_props(frame, tx, ty, cells, ground, left_hand=False, kits=None, cou
         """Does a road cross track ri near q (a siding may end beside it)?"""
         return any(k == ri and dnp.hypot(*(np.asarray(p, np.float64) - q)) < CROSSING_NEAR_M for c in crossings for k, _s, p in c)
     crossings = roadsmod._crossings_by([xy for _f, xy, _c in rails], [ln for *_, ln in roads])
-    for (rfid, sp, line), crs in zip(roads, crossings):
+    for k, ((rfid, sp, line), crs) in enumerate(zip(roads, crossings)):
         for ri, _arc_r, pt in crs:
             pt = np.asarray(pt, np.float64)
-            if not roadsmod.box_owns(box, pt[0], pt[1]):
-                continue
             lfid, rxy, rcls = rails[ri]
             w = worn.get(lfid, 0)
             key = (rfid, lfid, round(float(pt[0]), 1), round(float(pt[1]), 1))
@@ -2054,14 +2231,25 @@ def crossing_props(frame, tx, ty, cells, ground, left_hand=False, kits=None, cou
                 continue
             done.add(key)
             kit = device(ri, pt, sp)
-            if kit is None:
-                continue
-            new = _crossing_rows(pt, line, rxy, sp, kit, americas, left_hand, ground)
-            if RAIL_COLLIDE:            # (a train can run there)
-                new, far = _posts_clear(new, kit, pt, line, sp, roads, [xy for _f, xy, _c in rails], ri,
-                                        lambda k, q: crossed(k, q) and device(k, q, sp), ground)
-                moved += far
-            rows += new
+            if kit is not None:
+                hits.append((k, *pt[:2], *_unit_at(rxy, pt), CROSSING_KITS.index(kit), ri))
+    posts = _crossing_rows(roads, [h[:6] for h in hits], americas, left_hand, ground,
+                           lambda x, y: roadsmod.box_owns(box, x, y))
+    if not RAIL_COLLIDE:
+        return [row for row, *_ in posts]
+    rows, moved = [], []                # (a train can run there)
+    tracks = [None if hidden(worn.get(fid, 0)) else xy for fid, xy, _c in rails]
+    for row, kit, at, to in posts:
+        k = hits[at][0]
+        _f, sp, line = roads[k]
+        s = np.concatenate([[0.0], np.cumsum(dnp.hypot(*np.diff(line, axis=0).T))])
+        arcs = {n: _arc_at(line, s, np.array(h[1:3])) for n, h in enumerate(hits) if h[0] == k}
+        lo, hi = sorted((arcs[at], arcs[to]))
+        own = {hits[n][6] for n, a in arcs.items() if lo - 0.01 <= a <= hi + 0.01}
+        new, far = _posts_clear([row], kit, np.array(hits[at][1:3]), line, sp, roads, tracks, own,
+                                lambda n, q: crossed(n, q) and device(n, q, sp), ground)
+        moved += far
+        rows += new
     return _one_post(rows, moved)
 
 
@@ -2071,15 +2259,15 @@ CROSSING_POST_FREE_M = 2.5  # m from a track's axis to a crossing's posts (a wag
 
 
 def _posts_clear(rows, kit, pt, line, sp, roads, tracks, own, device, ground):
-    """(rows, those of them moved): track own's crossing's (at pt of the road line, sp) with none in a track: moved out along the
-    road past those that have no device of their own there or a weaker one (an abandoned track, a light rail line, one out
-    of use: device(track, place)), left out where the next has its own, whose posts stand outside."""
+    """(rows, those of them moved): a crossing's (of the tracks own, by the one at pt of the road line, sp) with none in a track:
+    moved out along the road past its own tracks and those that have no device of their own there or a weaker one (an abandoned track, a light rail line, one out
+    of use: device(track, place); None: not drawn), left out where the next has its own, whose posts stand outside."""
     out, moved = [], []
     r = _unit_at(line, pt)
     line = line[np.r_[True, dnp.sq(np.diff(line, axis=0)).sum(1) > 1e-6]]
     d = np.diff(line, axis=0)
     s = np.concatenate([[0.0], np.cumsum(dnp.hypot(*d.T))])
-    tracks = [(n, xy) for n, xy in enumerate(tracks) if _line_gap(xy, pt) < CROSSING_LOOK_M]
+    tracks = [(n, xy) for n, xy in enumerate(tracks) if xy is not None and _line_gap(xy, pt) < CROSSING_LOOK_M]
     if len(d) == 0 or not any(_line_gap(xy, r_[1:3]) < CROSSING_POST_FREE_M for r_ in rows for _n, xy in tracks):
         return rows, moved
     roads = [v for v in roads if _line_gap(v[2], pt) < CROSSING_LOOK_M]
@@ -2100,7 +2288,7 @@ def _posts_clear(rows, kit, pt, line, sp, roads, tracks, own, device, ground):
                     continue
                 q = q + out_ * aside
             by = [n for n, xy in tracks if _line_gap(xy, q) < CROSSING_POST_FREE_M]
-            if not aside and any(KIT_RANK.index(device(n, q) or "") >= KIT_RANK.index(kit) for n in by if n != own):
+            if not aside and any(KIT_RANK.index(device(n, q) or "") >= KIT_RANK.index(kit) for n in by if n not in own):
                 break
             if by or k and any(_line_gap(xy, q) < w.width / 2 for _f, w, xy in roads):
                 continue
@@ -2250,28 +2438,31 @@ def _unit_at(line, pt):
     return d[j] / max(float(dnp.hypot(*d[j])), 1e-9)
 
 
-def _crossing_rows(pt, line, rxy, sp, kit, americas, left_hand, ground):
-    """The rows of one crossing: a kit at each approach (one on a one-way road), on its kerb side, facing it."""
-    r = _unit_at(line, pt)
-    t = _unit_at(rxy, pt)
-    sin = abs(float(r[0] * t[1] - r[1] * t[0]))
-    before = (BALLAST_TOP_M + BALLAST_SLOPE * BALLAST_H + CROSSING_SIGN_BEFORE_M) / max(sin, 0.35)
-    off = sp.width / 2 + CROSSING_SIGN_OFF_M
-    group = {"cross": "rrcross", "flash": "rrflash", "gate": "rrgate"}[kit] + ("" if americas else "_eu")
-    if kit == "gate" and left_hand:
-        group += "_l"
-    dirs = (1.0, -1.0) if not sp.oneway else (-float(sp.dir or 1),)   # (sgn -1: travel along the geometry)
-    out, pts = [], []
-    for sgn in dirs:
-        a = -r * sgn                                    # the travel direction towards the crossing
-        side = np.array([a[1], -a[0]])                  # its right
-        kerb = -side if left_hand else side
-        q = pt - a * before + kerb * off
-        pts.append((q, side))
-    z = np.asarray(ground(np.array([q for q, _ in pts])), np.float64).ravel()
-    for (q, side), zz in zip(pts, z):
-        out.append([group, round(float(q[0]), 2), round(float(q[1]), 2), round(float(zz), 2),
-                    round(math.degrees(dmath.atan2(side[1], side[0])) % 360.0, 1), 1.0, CROSSING_HEIGHT[kit], 0.0])
+def _crossing_rows(roads_, hits, americas, left_hand, ground, owns):
+    """The devices of hits ([(road index, x, y, the track's direction x, y, CROSSING_KITS index)]) whose crossing's middle
+    the tile owns: one at each approach of a crossing (one on a one-way road), on its kerb side, facing it: [(row, kit,
+    the hit it stands before, its crossing's last one the other way)]."""
+    if not hits:
+        return []
+    import fast
+    used = sorted({h[0] for h in hits})
+    lines = [np.asarray(roads_[k][2], np.float64)[:, :2] for k in used]
+    specs = [roads_[k][1] for k in used]
+    before = BALLAST_TOP_M + BALLAST_SLOPE * BALLAST_H + CROSSING_SIGN_BEFORE_M
+    got = fast._ef.crossing_posts(
+        np.ascontiguousarray(np.concatenate(lines)), np.r_[0, np.cumsum([len(ln) for ln in lines])].astype(np.int64),
+        np.array([(sp.width / 2 + CROSSING_SIGN_OFF_M, before, float(sp.dir or 1) if sp.oneway else 0.0) for sp in specs]),
+        np.array([(used.index(h[0]), *h[1:]) for h in hits], np.float64), bool(left_hand))
+    got = [p for p in got.tolist() if owns(p[5], p[6])]
+    if not got:
+        return []
+    z = np.asarray(ground(np.array([p[2:4] for p in got])), np.float64).ravel()
+    out = []
+    for (_road, k, x, y, yaw, _mx, _my, at, to), zz in zip(got, z):
+        kit = CROSSING_KITS[int(k)]
+        group = CROSSING_GROUP[kit] + ("" if americas else "_eu") + ("_l" if kit == "gate" and left_hand else "")
+        out.append(([group, round(x, 2), round(y, 2), round(float(zz), 2), round(yaw, 1) % 360.0, 1.0,
+                     CROSSING_HEIGHT[kit], 0.0], kit, int(at), int(to)))
     return out
 
 
@@ -2499,8 +2690,19 @@ def _foot_limits(xy, side, foot, others, crossers):
     return fast._ef.rail_foot_limits(np.asarray(xy, np.float64), np.asarray(side, np.float64), foot, others, crossers)
 
 
+def drawn_streets(near_roads):
+    """[(line (k, 2), half width)] of roads.build_tile's roads_out: the carriageways as the tile draws them, what a
+    track's ballast beside one stops at (tile_mesh's streets). Paths have none. Pure."""
+    out = []
+    for r in near_roads:
+        s, line = r[1], r[2]
+        if s.kind is not None and s.cls not in roads.FOOT_CLASSES and len(line) >= 2:
+            out.append((np.ascontiguousarray(np.asarray(line, np.float64)[:, :2]), float(s.width) / 2.0))
+    return out
+
+
 def tile_mesh(frame, tx, ty, cells, ground, sign_style=None, far_ground=None, return_decks=False, load=None,
-              bed_elev=None, _drop=frozenset(), furniture=None, under=None, records=None):
+              bed_elev=None, _drop=frozenset(), furniture=None, under=None, records=None, streets=None):
     """The road tile (tx, ty)'s railway mesh (roadmesh.write's (positions, tris, uvs, materials, tri material)) or
     None. cells: the roads layers of the cells within REACH_M of the tile (cells_of_tile(..., margin=REACH_M));
     ground(xy (n, 2)) -> z: the drawn ground in the frame. far_ground: the natural ground, read beyond GRADED_NEAR_M
@@ -2513,10 +2715,12 @@ def tile_mesh(frame, tx, ty, cells, ground, sign_style=None, far_ground=None, re
     Quay footbridge, GitHub #1071); the track's profile still runs over it.
     load (a roads layer by cell key) and bed_elev (the grader's DEM): the beds from railprofile's lattice, the same in
     every tile (railprofile.py). records: crossing_records of the same arguments (BNE_RAIL_ROAD_FIT: made here when not
-    given; the caller hands the same ones to rails.tile_chunks for the crossing decks)."""
+    given; the caller hands the same ones to rails.tile_chunks for the crossing decks). streets: drawn_streets, the
+    carriageways the ballast beside them ends at (None: the crossing roads, by the width they have in the map data)."""
     fast.require(584, "rail_tile_mesh")
+    more = () if streets is None or not hasattr(fast._ef, "rail_street_room") else (streets,)
     return fast._ef.rail_tile_mesh(frame, tx, ty, list(cells), ground, sign_style, far_ground, return_decks,
-                                   load, bed_elev, _drop, furniture, under, records)
+                                   load, bed_elev, _drop, furniture, under, records, *more)
 
 
 # The materials only drawn (from mpsteppe's lean rail collider, in Madderose's PR #41): the rails and sleepers were ~88 %

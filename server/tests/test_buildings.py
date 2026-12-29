@@ -7,6 +7,7 @@ import os
 import shutil
 import sys
 import tempfile
+import types
 import unittest
 import unittest.mock
 from pathlib import Path
@@ -2115,7 +2116,7 @@ class OverRoadTest(unittest.TestCase):
         mx, my = 50.0, 60.0
         mlat, mlon, _ = self.f.enu_to_geodetic(mx, my, 0.0)
 
-        def model_position(mid, cache_dir, iface=None, timeout=30.0):
+        def model_position(mid, cache_dir, iface=None, timeout=30.0, near=None):
             return (float(mlat), float(mlon), False, "api")
 
         ground = lambda la, lo: np.zeros(np.shape(la))
@@ -2145,7 +2146,7 @@ class OverRoadTest(unittest.TestCase):
         mlat, mlon, _ = self.f.enu_to_geodetic(50.0, 60.0, 0.0)
         ground = lambda la, lo: np.zeros(np.shape(la))
         for err in (ValueError("3dmr info 24: not a usable record"), http.client.IncompleteRead(b"<osm", 4096)):
-            def model_position(mid, cache_dir, iface=None, timeout=30.0):
+            def model_position(mid, cache_dir, iface=None, timeout=30.0, near=None):
                 if mid == 24:
                     raise err
                 return (float(mlat), float(mlon), False, "api")
@@ -2349,6 +2350,19 @@ class CustomModelSuppressionTest(unittest.TestCase):
         items = [(house, 0.0, 6.0)]
         out = bld._suppress_under_models(items, [], 0.0, 0.0)
         self.assertEqual(out, items)
+
+    def test_storefront_overlay_keeps_host_and_is_visual_only(self):
+        model = {"id": "local_sign", "xy": (10., 10.), "local": {"storefront_overlay": True}}
+        shape = {"shape": "sign.cdae", "texture": None, "material": "sign",
+                 "has_alpha": False, "alpha_cutoff": None}
+        with mock.patch("threedmr.load_local_model", return_value=self._gltf_mesh((8., 1.))), \
+             mock.patch("threedmr.write_model", return_value=shape), \
+             mock.patch("threedmr.update_materials"):
+            entries, radii, _ = bld._custom_tile_entries(
+                self.f, [model], lambda la, lo: np.zeros(np.shape(la)), "/tmp/s1", "/temp/beamngEarth/s1")
+        self.assertEqual(len(entries), 1)
+        self.assertIs(entries[0]["col"], False)
+        self.assertEqual(radii, [])
 
     def test_suppress_radius_clamped(self):
         custom = [{"id": 41, "xy": (10.0, 10.0)}, {"id": 3, "xy": (20.0, 20.0)}]
@@ -2657,6 +2671,30 @@ class BridgePassageTest(unittest.TestCase):
         R2, *_ = bld._passages([ring], [{"height": 50.0}], [None], [2.0], road, tube, ground)
         self.assertEqual(len(R2), 1)                    # (not a portal building: on its highest ground, over the tube)
 
+    def test_walls_over_a_tunnel_stay_out_of_its_lanes(self):
+        """New York's ventilation building over the Hugh L. Carey Tunnel's mouth: its footprint's lowest ground is the
+        road in the trench, and its walls stood in the lanes down to it. Behind the mouth (Perth) the walls end over
+        the tube."""
+        ring = np.array([[-20, -15], [20, -15], [20, 15], [-20, 15], [-20, -15]], float)
+        road = [np.array([[0.0, -60.0], [0.0, 60.0]])]
+        tube = [(road[0], np.array([-3.6, -3.6]), 11.0)]
+
+        def at(lowest):
+            return bld._passages([ring], [{"height": 26.0}], [None], [0.0], road, tube,
+                                 lambda c, low=False: lowest if low else 3.2)
+        R, A, L, M = at(-3.6)
+        for r, m in zip(R, M):
+            if m <= bld.PASSAGE_FOOT_M:                 # (walls down to the lowest ground: beside the lanes)
+                self.assertGreaterEqual(np.abs(r[:, 0]).min(), 5.5 + bld.PASSAGE_MARGIN_M - 1e-6)
+        self.assertGreater(max(M), bld.PASSAGE_FOOT_M, "the rest over the way")
+        R, A, L, M = at(3.0)
+        self.assertEqual((len(R), M), (1, [0.0]), "on the ground over the tube: whole")
+        spec = types.SimpleNamespace(foot=A[0]["wall_foot"])
+        self.assertLessEqual(bld._foot(spec, bld.SKIRT_LITE_M), 0.2 + 1e-9)
+        self.assertEqual(bld._foot(types.SimpleNamespace(foot=None), bld.SKIRT_M), bld.SKIRT_M)
+        tube[0] = (road[0], np.array([-30.0, -30.0]), 11.0)
+        self.assertNotIn("wall_foot", at(3.0)[1][0], "far over it: as any other")
+
     def test_ground_pieces(self):
         import geodesy
         f = geodesy.EnuFrame(37.41, -122.21)
@@ -2904,6 +2942,23 @@ class TollBoothTest(unittest.TestCase):
 
 
 class RoadLinesTest(unittest.TestCase):
+    def test_directed_service_lanes_require_consistent_one_way_coverage(self):
+        from test_roads import FRAME, features, rules
+        for spans, expected in (
+            ([(0, 1., 0., .3)], 0),
+            ([(0, 1., 0., .5), (0, -1., .5, 1.)], 0),
+            ([(0, 1., 0., .3), (0, 1., .5, 1.)], 0),
+            ([(0, -1., .4, 1.), (0, -1., 0., .4)], -1),
+            ([(0, 1., 0., 1.)], 1),
+        ):
+            with self.subTest(spans=spans):
+                f = features([[(10, 20), (80, 20)]], ["service"])
+                f.rules["oneway"] = rules(spans, "float")
+                lines = bld.road_lines(FRAME, [f], 0., 0., classes={"service"}, directed=True)
+                self.assertEqual(len(lines), int(bool(expected)))
+                if expected:
+                    self.assertEqual(np.sign(lines[0][-1,0]-lines[0][0,0]), expected)
+
     def test_a_road_with_a_bridge_in_it_keeps_its_ground_pieces(self):
         """A motorway segment with a short overpass in it (the A7, GitHub #239): its pieces on the ground are public
         road lines (they were left out whole, and lorries machine-learned as buildings stood on its lanes)."""
@@ -4663,7 +4718,7 @@ class TileModelsTest(unittest.TestCase):
         pos = {24: inside, 25: outside, 26: inside}
         local = {"id": "local_x", "lat": inside[0], "lon": inside[1]}
 
-        def model_position(mid, cache_dir, iface=None, timeout=30.0):
+        def model_position(mid, cache_dir, iface=None, timeout=30.0, near=None):
             return (pos[mid][0], pos[mid][1], False, "api")
 
         ground = lambda la, lo: np.zeros(np.shape(la))
@@ -4703,7 +4758,7 @@ class TileModelsTest(unittest.TestCase):
         xproc.set_thread_cancel(lambda: flag[0])
         near = self.at(50.0, 60.0)
 
-        def model_position(mid, cache_dir, iface=None, timeout=30.0):
+        def model_position(mid, cache_dir, iface=None, timeout=30.0, near=None):
             asked.append(mid)
             if mid == cancel_at:
                 flag[0] = True          # (a teleport leaves the place while this model's requests are in flight)
