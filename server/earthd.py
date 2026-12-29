@@ -1699,7 +1699,16 @@ class Server:
         self.degraded_fails = {}            # ck -> consecutive failure count (for per-tile backoff)
         self.degraded_retry = {}            # ck -> next monotonic time to retry retexturing
         if self.net is not None:
-            self.net.on_circuit_closed = self._on_circuit_closed
+            # Shared data sources may keep the fetcher past the server's lifetime.
+            import weakref
+            owner = weakref.WeakMethod(self._on_circuit_closed)
+
+            def recovered(host_name):
+                callback = owner()
+                if callback is not None:
+                    callback(host_name)
+
+            self.net.on_circuit_closed = recovered
         # Heightmap workers: with the block processes they mostly wait on a process, and with two a
         # request queued behind a prefetch and an earlier request (3.5 s at 90 m/s, 2026-10-12)
         self.hm_pool = ThreadPoolExecutor(HM_THREADS, thread_name_prefix="heightmap")
@@ -11479,7 +11488,9 @@ class Connection:
     def _delta_waker(self):
         """The swap deltas' done callback (FarState: from the delta pool's thread): the streamer woken."""
         loop = asyncio.get_running_loop()
-        return lambda _f: loop.is_closed() or loop.call_soon_threadsafe(self.wake.set)
+        # A completed future may outlive the connection that asked for a delta.
+        wake = self.wake
+        return lambda _f: loop.is_closed() or loop.call_soon_threadsafe(wake.set)
 
     def _fartrace(self, t, info):
         log.info("fartrace %.2f s L%d %s build %.0f ms tex %.0f ms quick %s", time.perf_counter() - self.far.batch[0],

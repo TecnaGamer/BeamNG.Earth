@@ -231,6 +231,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - AI traffic should no longer take short consecutive pieces of one two-way street for the two sides of a divided road, which could leave it false one-way dead ends (thanks Madlykeanu, #1286). Not yet checked in a game by us.
 - Where a long motorway viaduct begins close to its slip roads, the motorway should now rise early enough for them to pass under it instead of running into its side (thanks @Mob1K7105, #1502).
 - Hong Kong: road heights should follow the real roads better on approaches, bridges and in gaps of the height data (thanks @glki6, #1449).
+- Choosing a download folder should no longer overwrite or delete a file there named `.bnge-write-test`, or write through a link of that name: the writability check now uses a new file of its own (from PR #1852). Checked by tests.
 
 #### Bridges and ramps
 
