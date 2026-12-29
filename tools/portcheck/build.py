@@ -14,7 +14,22 @@ index.json ({cell: {"complete": ...}}: a plan made short of an input is marked s
 _<extra hash>.json ({kind, cell, extra, versions, data}). OUT/build-<place>.log: the run's warnings.
 
 --online fills the corpus cache once. Offline builds use a temporary work copy in the output's staging directory.
-See pcommon.py. A tree with an isolation epoch (revisit.ISO_TAG, tq557 iso-F) reads RoadZ's lidar answer files under
+See pcommon.py. One week: the weekly datasets' builds (OSM road tags, rails, lanes ...) are the pins in the corpus
+(pagesdata/<dataset>/manifest.json), read by every offline build. A server refreshes a pin older than a day in the
+background for its next start, which gave the places of one fill different weeks (2026-12-29: fells_point's tags of
+11-27, every later place's of 12-27: offline fells_point had none of its week); a fill now puts the pins back after each
+place (keep_pins), also when it is stopped. They are noted in the corpus while it runs (PINS_NOTE): the next build of a
+corpus whose fill was killed puts them back first. --new-week: the pins removed first, so the whole fill takes the
+builds published now (stopped or killed before its end: the old week's again). A fill waits FILL_LIDAR_WAIT_S for a
+cell's lidar (live: 8 s, then the rule: phoenix_i10 stayed short of it).
+
+Exit: 0 made; 1 something failed (or conflicts); 4 (INCOMPLETE) offline, and every failed place failed only for want of
+an input the corpus lacks (or the tree now reads, e.g. a wider ring of cells): fill the corpus again (--online). The
+place's line says "corpus incomplete". Only when the offline fetcher refused an input a build waited on and no short
+result came of another exception (Misses): a plan short for any other reason is a failure. The other places are made as
+always, to be compared. (--fanout: the last process's misses only; a cell's process's miss is a failure.)
+
+A tree with an isolation epoch (revisit.ISO_TAG, tq557 iso-F) reads RoadZ's lidar answer files under
 roadz/v<N>/<dem>/<ISO_TAG>/; a corpus filled before it holds them at roadz/v<N>/<dem>/ (corpus2: the US cities'
 cells), and offline nothing can measure them again. The work copy (never the corpus) gets those answers under the
 tree's folder too, where the tree has none of its own (carry_presalt_lidar), so both trees read the same inputs.
@@ -90,6 +105,7 @@ Short tiles (an input the corpus lacks: e.g. ESA WorldCover, so the surface clas
 expected offline: their bytes are still stable and compared between two trees (a regression guard, not a truth check).
 """
 import argparse
+import collections
 import hashlib
 import json
 import math
@@ -98,11 +114,15 @@ from pathlib import Path
 import tempfile
 import subprocess
 import sys
+import threading
 import time
+import traceback
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import pcommon  # noqa: E402
 
+INCOMPLETE = 4              # exit code: offline, inputs missing in the corpus and nothing else wrong
+FILL_LIDAR_WAIT_S = 900     # --online: s a cell's lidar is waited for (roadz.LIDAR_GAPS_WAIT_S)
 PASSES = 2                  # (online: cells short of a download planned again in a second pass)
 RETRY_ROUNDS = 2            # (--script: rounds of late-pool retries of the plans stored short)
 SHIFT_DEG = 1e-5            # (--script: the stand-in's coordinates moved, ~1 m)
@@ -429,6 +449,108 @@ def _cell_name(key):
     return "_".join(str(int(v)) for v in key) if isinstance(key, (list, tuple)) else str(key).replace("/", "_")
 
 
+class CorpusShort(RuntimeError):
+    """A cell's roads are missing or provisional (offline, with an input refused: exit code INCOMPLETE; Misses)."""
+
+
+class Misses:
+    """Why an offline place came out short. asked: the inputs the offline fetcher refused and a build waited on
+    (netfetch.Offline with its fault; a whole place has none). broken: the faults said while an exception that is no
+    unreadable input was handled: an error in the tree's code is caught and answered with a short result too (roads.py:
+    "except Exception: ... revisit.fault()")."""
+
+    def __init__(self, revisit):
+        import dem
+        import netfetch
+        import overture
+        import rangeread
+        self.asked, self.broken = collections.Counter(), collections.Counter()
+        self.kinds = (netfetch.FetchError, dem.DemUnavailable, rangeread.RangeError, overture.OvertureError)
+        lock, here = threading.Lock(), threading.local()
+        orig, fault = netfetch.Offline.__init__, revisit.fault
+
+        def offline_noted(ex, *a, **k):
+            here.on = True      # (its own fault, whatever is being handled: a cache's FileNotFoundError)
+            try:
+                orig(ex, *a, **k)
+            finally:
+                here.on = False
+            if ex.faulted:
+                with lock:
+                    self.asked[sanitize_text(str(ex))] += 1
+
+        def fault_noted(*a, **k):
+            ex = sys.exc_info()[1]
+            if ex is not None and not getattr(here, "on", False) and not self.is_miss(ex):
+                at = traceback.extract_tb(ex.__traceback__)[-1]
+                with lock:
+                    self.broken[f"{type(ex).__name__} at {os.path.basename(at.filename)}:{at.lineno}"] += 1
+            return fault(*a, **k)
+        for f in (offline_noted, fault_noted):      # (left out of the faults' sites, as revisit's own frames: _site)
+            f.__code__ = f.__code__.replace(co_filename=revisit.__file__)
+        netfetch.Offline.__init__, revisit.fault = offline_noted, fault_noted
+
+    def is_miss(self, ex):
+        while ex is not None and not isinstance(ex, self.kinds):
+            ex = ex.__cause__       # (never __context__: an error made while a miss was handled is an error)
+        return ex is not None
+
+    def only(self, ex=None):
+        """Is a short place (ex: what a cell raised, if it did) short for want of inputs, and of nothing else?"""
+        return bool(self.asked) and not self.broken and (ex is None or isinstance(ex, CorpusShort) or self.is_miss(ex))
+
+    def note(self):
+        if self.broken:
+            return "errors in the code: " + ", ".join(f"{k} x{n}" for k, n in self.broken.most_common(3))
+        if self.asked:
+            return f"{len(self.asked)} inputs not in the corpus, e.g. {self.asked.most_common(1)[0][0]}"
+        return "no input was refused offline"
+
+
+PINS_NOTE = "fill-pins.json"    # (in the corpus while a fill runs: the pins to go back to should it not end)
+
+
+def note_pins(cache, pins):
+    pcommon.write_json(os.path.join(cache, PINS_NOTE),
+                       {p.parent.name: [body.decode("latin-1"), mtime] for p, (body, mtime) in pins.items()})
+
+
+def restore_pins(cache):
+    """The pins a fill that did not end had noted, put back in cache (the corpus, or an offline build's copy of it) and
+    the note removed; the datasets put back. Nothing without a note."""
+    note = os.path.join(cache, PINS_NOTE)
+    if not os.path.exists(note):
+        return []
+    pins = {Path(cache, "pagesdata", name, "manifest.json"): (body.encode("latin-1"), mtime)
+            for name, (body, mtime) in pcommon.read_json(note).items()}
+    back = keep_pins(cache, pins)[1]
+    os.remove(note)
+    return back
+
+
+def read_pins(cache):
+    """{path: (bytes, mtime ns)} of the weekly datasets' pins in cache (pagesdata/<dataset>/manifest.json)."""
+    out = {}
+    for p in sorted(Path(cache, "pagesdata").glob("*/manifest.json")):
+        out[p] = (p.read_bytes(), p.stat().st_mtime_ns)
+    return out
+
+
+def keep_pins(cache, pins):
+    """After a place's fill: every pin of pins as it was (a refresh for "the next start" would give the next place
+    another week), the ones made since kept from here on. (the pins now, the datasets put back)."""
+    back = []
+    for p, (body, mtime) in pins.items():
+        if not p.exists() or p.read_bytes() != body:
+            p.parent.mkdir(parents=True, exist_ok=True)
+            tmp = p.with_name(p.name + ".keep")
+            tmp.write_bytes(body)
+            os.utime(tmp, ns=(mtime, mtime))
+            os.replace(tmp, p)
+            back.append(p.parent.name)
+    return {**read_pins(cache), **pins}, back
+
+
 def _freeze_weekly(bw):
     """The weekly builds decided before the first read, as earthd does (tq572): a cold cache's first reads otherwise
     find them undecided at the seams: stand-ins, short plans. Called right after bw.init/init_late."""
@@ -444,6 +566,8 @@ def child(a):
     os.environ.update(pcommon.PINNED_ENV)
     if a.stage_share:
         os.environ["BNE_STAGE_SHARE"] = a.stage_share
+    if a.online:            # (before any server import: roadz reads it once)
+        os.environ.setdefault("BNE_LIDAR_GAPS_WAIT", str(FILL_LIDAR_WAIT_S))
     network = []
     if a.tiles:             # (before any server import: module constants; the guard over the whole process)
         os.environ.update(TILE_ENV)
@@ -479,6 +603,7 @@ def child(a):
         shutil.rmtree(d, ignore_errors=True)
         os.makedirs(d)
 
+    revisit.SITES = True    # (a short cell's message names where its faults came from: Build.why_not)
     live = a.revisit == "live"
     if not live:        # (nothing kept is read: every plan and fact made by this tree's code)
         revisit.load = lambda *x, **k: None
@@ -545,6 +670,7 @@ def child(a):
     start_pruner = getattr(mapdata, "start_pruner", None)   # (a --tree/--server-dir checkout may predate it)
     if start_pruner is not None:
         start_pruner(a.cache)
+    misses = None if a.online else Misses(revisit)
     if a.online:            # (the server's main process downloads the airports table; the workers read the copy)
         import airports as airportsmod
         import netfetch
@@ -601,13 +727,18 @@ def child(a):
                     if not short:
                         break
                 if short:
-                    raise RuntimeError(f"missing or provisional road input for {k}")
+                    raise CorpusShort(f"missing or provisional road input for {k} ("
+                                      + ("no roads layer" if f is None else inputs.why_not() or "a stand-in") + ")")
                 road_features[str(k)] = len(f)
                 if len(f):
                     make_facts(f)
             except Exception as ex:      # (a cell short of something: reported, the comparison shows it)
                 if not a.online or pass_ == PASSES - 1:
-                    raise RuntimeError(f"{name}: failed to build cell {k}") from ex
+                    if misses is not None and not a.script and misses.only(ex):
+                        print(f"{name}: corpus incomplete: {ex} ({misses.note()})", flush=True)
+                        return INCOMPLETE
+                    raise RuntimeError(f"{name}: failed to build cell {k}"
+                                       + (f" ({misses.note()})" if misses is not None else "")) from ex
                 print(f"{name}: cell {k}: {type(ex).__name__}: {ex}", flush=True)
     if a.served_from:   # (--warm: every plan the first pass made, as the cache serves it now)
         have = set(made) | {tuple(int(v) for v in c.split("_")) for c in kept}
@@ -645,8 +776,11 @@ def child(a):
         left = [e for e in errors if e.endswith(": short plan")]
         errors = [e for e in errors if e not in left]
         fanout["conflicts"] += left
+    if errors and misses is not None and misses.only() and all(e.endswith(": short plan") for e in errors):
+        print(f"{name}: corpus incomplete: {errors[:5]} ({misses.note()})", flush=True)
+        return INCOMPLETE
     if errors:
-        raise RuntimeError(f"{name}: {errors[:5]}")
+        raise RuntimeError(f"{name}: {errors[:5]}" + (f" ({misses.note()})" if misses is not None else ""))
     pcommon.write_json(os.path.join(out_plans, "index.json"), manifest)
     tiles_note = ""
     if a.tiles:         # (after the facts, in this process: the served road geotiles round the point)
@@ -828,6 +962,8 @@ def main():
     ap.add_argument("--places", default="", help="comma-separated corpus places (default: all)")
     ap.add_argument("--server-dir", default=pcommon.SERVER, help="the tree whose server builds (default: this one)")
     ap.add_argument("--online", action="store_true", help="fill the corpus cache (downloads) instead of a work copy")
+    ap.add_argument("--new-week", action="store_true",
+                    help="--online: the weekly datasets' builds published now instead of the corpus's pinned ones")
     ap.add_argument("--stage-share", choices=("on", "off"), help="BNE_STAGE_SHARE for the build (default: inherited)")
     ap.add_argument("--fanout", choices=("forward", "reverse", "parallel"),
                     help="each plan cell in a fresh process of its own, one run plan folder (offline; stages off)")
@@ -861,6 +997,8 @@ def main():
             ap.error("--tiles is one-process (tq516 slice 1): not with --fanout")
         if a.online:
             ap.error("--tiles is offline: never with --online (no downloads)")
+    if a.new_week and not a.online:
+        ap.error("--new-week needs --online")
     if a.fanout:
         if a.online or a.stage_share == "on":
             ap.error("--fanout is offline, with the road stages each process's own (players' default)")
@@ -991,7 +1129,18 @@ def build(a, stage):
     for name, _ in selected:
         open(os.path.join(a.out, f"build-{name}.pending"), "w").close()
     work = a.cache if a.online else pcommon.work_copy(a.cache, os.path.join(stage, "work-cache"))
-    failed = []
+    failed, short = [], []      # (short: of failed, those only the corpus is short for)
+    pins = None
+    back = restore_pins(work)   # (offline: in the work copy, the corpus stays as it is)
+    if back:
+        print(f"a fill of this corpus was killed: its week put back: {', '.join(back)}", flush=True)
+    if a.online:
+        pins = read_pins(a.cache)
+        note_pins(a.cache, pins)
+        if a.new_week:
+            for p in pins:
+                p.unlink()
+            pins = {}
     warm1 = os.path.join(a.out, "warm1")
     try:
         if not a.online:    # (the work copy only: the corpus stays as filled)
@@ -1047,8 +1196,16 @@ def build(a, stage):
                 last = [ln for ln in log.read().splitlines() if ln.startswith(name + ":")]
             print((last[-1] if last else f"{name}: no result (exit {r.returncode}, see build-{name}.log)")
                   + (f" [{a.fanout}: {time.time() - t0:.0f} s wall]" if a.fanout else ""), flush=True)
+            if pins is not None:
+                pins, back = keep_pins(a.cache, pins)
+                if back:
+                    print(f"{name}: a newer week published meanwhile, the corpus's kept: {', '.join(back)}", flush=True)
+                if not a.new_week:      # (--new-week: the old week noted until the whole fill has the new one)
+                    note_pins(a.cache, pins)
             if r.returncode not in ((0, 3) if a.fanout else (0,)):
                 failed.append(name)
+                if r.returncode == INCOMPLETE:
+                    short.append(name)
             else:
                 if r.returncode:        # (made, with conflicts between the processes: published to compare)
                     failed.append(name)
@@ -1057,15 +1214,20 @@ def build(a, stage):
                     import shutil
                     shutil.rmtree(os.path.join(a.out, "tiles", name), ignore_errors=True)
                 os.remove(os.path.join(a.out, f"build-{name}.pending"))
+        if a.online:        # (the fill ended: its week stays)
+            os.remove(os.path.join(a.cache, PINS_NOTE))
     finally:
         if not a.online:
             import shutil
             shutil.rmtree(work, ignore_errors=True)
         else:       # (the fill's own plans run: derived, not part of the frozen inputs)
+            restore_pins(a.cache)       # (stopped inside a place: what it refreshed never stays)
             pcommon.prune_derived(a.cache)
     if failed:
         print(f"failed or with conflicts: {failed}", flush=True)
-    return 1 if failed else 0
+    if short:
+        print(f"corpus incomplete: {short}", flush=True)
+    return 0 if not failed else INCOMPLETE if failed == short else 1
 
 
 if __name__ == "__main__":
