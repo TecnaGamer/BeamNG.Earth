@@ -95,3 +95,112 @@ class DippedSlipRoadTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LiftedFreewayTest(unittest.TestCase):
+    """GitHub #1496 (FREEWAY_LONG_LIFT): a motorway raised onto a long deck's abutment (lifted) is no ceiling at its
+    nodes but a floor, as a raised road's: the link joining it comes up to it, the motorway itself is never moved. A link
+    placed beside the motorway's lanes, its end 4.6 m off the motorway's own end (the A1's westbound diverge at Pitesti),
+    joins it too."""
+
+    def setUp(self):
+        self.mway = types.SimpleNamespace(cls="motorway", link=False, subclass=None)
+        self.slip = types.SimpleNamespace(cls="motorway", link=True, subclass="link")
+
+    def run_envelope(self, lifted, slip_start=(100.0, 0.0)):
+        xs = np.arange(0.0, 100.0 + 1e-9, 10.0)
+        mway = plan(np.c_[xs, np.zeros(len(xs))], 7.0 * xs / 100.0, 8.0)    # raised onto its deck at x = 100
+        slip = plan(np.c_[np.linspace(slip_start[0], slip_start[0] + 150.0, 16), np.full(16, slip_start[1]) +
+                          np.linspace(0.0, 40.0, 16)], np.zeros(16), 4.0)      # on the ground, leaving it there
+        plans = [("mway", mway), ("slip", slip)]
+        floor = [np.zeros(len(xs)), np.zeros(16)]
+        grading.ramp_envelope(plans, [self.mway, self.slip], [0], (), floor, lifted)
+        return np.asarray(plans[0][1].z, np.float64), np.asarray(plans[1][1].z, np.float64)
+
+    def test_a_link_comes_up_to_the_lifted_motorway(self):
+        mz, sz = self.run_envelope({0})
+        np.testing.assert_allclose(mz, 7.0 * np.arange(0.0, 101.0, 10.0) / 100.0)     # (never moved)
+        self.assertAlmostEqual(float(sz[0]), 7.0, places=6)
+        self.assertTrue(np.all(np.diff(sz[:8]) <= 1e-9))            # (falling away from it)
+        self.assertGreaterEqual(float(sz.min()), 0.0)
+
+    def test_without_the_lift_a_motorway_node_stays_a_ceiling(self):
+        _mz, sz = self.run_envelope(set())
+        np.testing.assert_array_equal(sz, np.zeros(16))
+
+    def test_a_link_placed_beside_the_lanes_joins_too(self):
+        _mz, sz = self.run_envelope({0}, slip_start=(97.0, 3.5))   # (4.6 m off the motorway's end, no node of its)
+        self.assertGreater(float(sz[0]), 6.0)
+        _mz, sz = self.run_envelope(set(), slip_start=(97.0, 3.5))
+        np.testing.assert_array_equal(sz, np.zeros(16))
+
+
+class LiftedFreewayJoinsOnlyItsLinksTest(unittest.TestCase):
+    """Review of PR #1502: the widened join round a lifted freeway took any road end within RAMP_NODE_M + half of it by
+    distance alone: a street ending under it or beside it was brought up to it, and a held road's node was moved."""
+
+    def setUp(self):
+        self.mway = types.SimpleNamespace(cls="motorway", link=False, subclass=None)
+        self.slip = types.SimpleNamespace(cls="motorway", link=True, subclass="link")
+
+    def run_envelope(self, other, spec, held=()):
+        xs = np.arange(0.0, 100.0 + 1e-9, 10.0)
+        mway = plan(np.c_[xs, np.zeros(len(xs))], 7.0 * xs / 100.0, 8.0)
+        plans = [("mway", mway), ("other", other)]
+        floor = [np.zeros(len(xs)), np.zeros(len(other.xy))]
+        grading.ramp_envelope(plans, [self.mway, spec], [0], held, floor, {0})
+        return np.asarray(plans[1][1].z, np.float64)
+
+    def across(self):       # (ending 3.5 m off the motorway's lanes at x = 97, running away across them)
+        return plan(np.c_[np.full(16, 97.0), np.linspace(3.5, 153.5, 16)], np.zeros(16), 4.0)
+
+    def test_a_street_ending_beside_it_stays_down(self):
+        np.testing.assert_array_equal(self.run_envelope(self.across(), STREET), np.zeros(16))
+
+    def test_a_link_leaving_across_it_stays_down(self):
+        np.testing.assert_array_equal(self.run_envelope(self.across(), self.slip), np.zeros(16))
+
+    def test_a_link_along_it_still_joins(self):
+        along = plan(np.c_[np.linspace(97.0, 247.0, 16), 3.5 + np.linspace(0.0, 40.0, 16)], np.zeros(16), 4.0)
+        self.assertGreater(float(self.run_envelope(along, self.slip)[0]), 6.0)
+
+    def test_a_held_road_is_not_joined(self):
+        along = plan(np.c_[np.linspace(97.0, 247.0, 16), 3.5 + np.linspace(0.0, 40.0, 16)], np.zeros(16), 4.0)
+        np.testing.assert_array_equal(self.run_envelope(along, self.slip, held={1}), np.zeros(16))
+
+
+class FreewayRampsOwnRoadsTest(unittest.TestCase):
+    """Review of PR #1502: _apply_freeway_ramps lifted every motorway plan within FREEWAY_RAMP_ON_M of a landing's
+    approach line, so another carriageway or a freeway crossing over or under it there was lifted too. Only the
+    landing chain's own features (any piece or map-cell copy of them) are."""
+
+    def lift(self, plans):
+        mway = types.SimpleNamespace(cls="motorway", link=False, subclass=None)
+        ap = np.c_[np.linspace(0.0, 100.0, 11), np.zeros(11)]
+        arc = np.linspace(0.0, 100.0, 11)
+        ramps = [(ap, arc, 7.0 * arc / 100.0, frozenset({"100"}))]
+        me = types.SimpleNamespace(_freeway_ramps=lambda key: ramps)
+        raised = grading._Planner._apply_freeway_ramps(me, "k", plans, [mway] * len(plans))
+        return raised, [np.asarray(p.z, np.float64) for _f, p in plans]
+
+    def test_only_the_landings_own_roads(self):
+        xs = np.arange(0.0, 100.0 + 1e-9, 10.0)
+        own = plan(np.c_[xs, np.zeros(len(xs))], np.zeros(len(xs)), 8.0)
+        own_piece = plan(np.c_[xs, np.full(len(xs), 1.0)], np.zeros(len(xs)), 8.0)
+        other = plan(np.c_[xs, np.full(len(xs), 2.0)], np.zeros(len(xs)), 8.0)        # (another way, 2 m off)
+        under = plan(np.c_[np.full(11, 90.0), np.linspace(-50.0, 50.0, 11)], np.zeros(11), 8.0)  # (crossing it)
+        raised, zs = self.lift([("100", own), ("100#3/4", own_piece), ("200", other), ("300", under)])
+        self.assertEqual(raised, {0, 1})
+        self.assertAlmostEqual(float(zs[0][-1]), 7.0)
+        self.assertAlmostEqual(float(zs[1][-1]), 7.0)
+        np.testing.assert_array_equal(zs[2], np.zeros(len(xs)))
+        np.testing.assert_array_equal(zs[3], np.zeros(11))
+
+
+class ProjectOnTest(unittest.TestCase):
+    def test_arc_and_offset(self):
+        line = np.array([[0.0, 0.0], [10.0, 0.0], [10.0, 10.0]])
+        arc = np.array([0.0, 10.0, 20.0])
+        s, off = grading._project_on(np.array([[5.0, 2.0], [12.0, 5.0], [-3.0, 0.0]]), line, arc)
+        np.testing.assert_allclose(s, [5.0, 15.0, 0.0])
+        np.testing.assert_allclose(off, [2.0, 2.0, 3.0])

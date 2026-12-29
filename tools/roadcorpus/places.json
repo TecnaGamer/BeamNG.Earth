@@ -34,7 +34,7 @@
     {"id": "findlay_rail", "name": "Rail grading near Findlay OH (#1384)", "rank": 3, "cat": 3, "lat": 41.133987, "lon": -83.645156, "r": 300, "star": true, "issue": 1384, "sets": ["bank", "bisect"], "focus": ["rail_cross", "unbridged", "clearance"]},
     {"id": "philippines_viaduct", "name": "Philippines viaducts (#1371)", "rank": 10, "cat": 10, "lat": 14.409218, "lon": 121.042015, "r": 400, "star": true, "issue": 1371, "sets": ["bisect", "standard"], "focus": ["deck_shape", "steep_deck"]},
     {"id": "saopaulo_23maio", "name": "Sao Paulo 23 de Maio access (#1329)", "rank": 11, "cat": 11, "lat": -23.55583, "lon": -46.63750, "r": 400, "star": true, "issue": 1329, "sets": ["bisect"], "focus": ["humps", "spikes", "end_step"]},
-    {"id": "cherkasy_jn", "name": "Cherkasy junctions (Ukraine reports)", "rank": 11, "cat": 11, "lat": 49.39054, "lon": 31.99987, "r": 300, "star": true, "sets": ["bisect"], "focus": ["humps", "spikes"]},
+    {"id": "cherkasy_jn", "name": "Cherkasy junctions (Ukraine)", "rank": 11, "cat": 11, "lat": 49.39054, "lon": 31.99987, "r": 300, "star": true, "sets": ["bisect"], "focus": ["humps", "spikes"]},
     {"id": "ukraine_rbt", "name": "Ukraine roundabout kerbs", "rank": 18, "cat": 17, "lat": 49.42844, "lon": 32.00760, "r": 300, "star": false, "sets": ["bisect"], "focus": ["humps", "widths"]},
     {"id": "paved_dirt", "name": "Paved streets as dirt (#1367)", "rank": 0, "cat": 0, "lat": 50.88102, "lon": 6.16254, "r": 300, "star": true, "issue": 1367, "sets": ["bisect"], "focus": ["unpaved_m"]},
 
@@ -111,9 +111,9 @@
     {"id": "st_juri", "name": "Juri overpass on the Tallinn ring road, two roundabouts (guard)", "rank": 0, "cat": 0, "lat": 59.35833, "lon": 24.8906, "r": 300, "star": false, "sets": ["structures", "structures_guard"], "focus": ["structure"]},
     {"id": "st_pittsburgh", "name": "Pittsburgh downtown ramps by I-579 (guard: junction clusters on decks)", "rank": 0, "cat": 0, "lat": 40.44225, "lon": -79.99391, "r": 300, "star": false, "sets": ["structures", "structures_guard"], "focus": ["structure"]},
     {"id": "st_sunshine_skyway", "name": "Sunshine Skyway main span (guard: twins on one deck, the cable plane between)", "rank": 0, "cat": 0, "lat": 27.6224, "lon": -82.6569, "r": 300, "star": false, "sets": ["structures", "structures_guard"], "focus": ["structure"]},
-    {"id": "g7_i94_nwahv977", "name": "I-94 Montana cut and fill ribbon (report NWAHV977, group G7)", "rank": 0, "cat": 20, "lat": 46.32704, "lon": -105.96887, "r": 400, "star": true, "sets": ["bank"], "focus": ["bank"]},
-    {"id": "g7_i94_8w83mbtf", "name": "I-94 Montana cut and fill ribbon (report 8W83MBTF, group G7)", "rank": 0, "cat": 20, "lat": 46.15039, "lon": -107.44537, "r": 400, "star": true, "sets": ["bank"], "focus": ["bank"]},
-    {"id": "g7_r68_ams", "name": "Atlanta Motor Speedway area saw-tooth slopes (report r68, group G7)", "rank": 0, "cat": 20, "lat": 33.38587, "lon": -84.31026, "r": 400, "star": true, "sets": ["bank"], "focus": ["bank"]},
-    {"id": "g7_sg4gecwz", "name": "Turkey road cut slopes (report SG4GECWZ, group G7)", "rank": 0, "cat": 20, "lat": 38.7618, "lon": 30.5482, "r": 400, "star": true, "sets": ["bank"], "focus": ["bank"]}
+    {"id": "g7_i94_east", "name": "I-94 Montana cut and fill ribbon, east (group G7)", "rank": 0, "cat": 20, "lat": 46.32704, "lon": -105.96887, "r": 400, "star": true, "sets": ["bank"], "focus": ["bank"]},
+    {"id": "g7_i94_west", "name": "I-94 Montana cut and fill ribbon, west (group G7)", "rank": 0, "cat": 20, "lat": 46.15039, "lon": -107.44537, "r": 400, "star": true, "sets": ["bank"], "focus": ["bank"]},
+    {"id": "g7_r68_ams", "name": "Atlanta Motor Speedway area saw-tooth slopes (group G7)", "rank": 0, "cat": 20, "lat": 33.38587, "lon": -84.31026, "r": 400, "star": true, "sets": ["bank"], "focus": ["bank"]},
+    {"id": "g7_turkey_cut", "name": "Turkey road cut slopes (group G7)", "rank": 0, "cat": 20, "lat": 38.7618, "lon": 30.5482, "r": 400, "star": true, "sets": ["bank"], "focus": ["bank"]}
   ]
 }

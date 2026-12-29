@@ -414,6 +414,24 @@ class Reader(bnwt.Reader):
         self.stats["cells"] += 1
         return got
 
+    def fetch_squares(self, arch, squares, kind, stats=None, progress=None):
+        squares = list(squares)
+        try:
+            return super().fetch_squares(arch, squares, kind, stats, progress)
+        finally:
+            for fn in list(listeners):
+                for sq in squares:
+                    try:
+                        fn(arch._tile_path(*sq))
+                    except Exception:       # (a view's bookkeeping never fails a download)
+                        log.debug("cip listener failed", exc_info=True)
+
+    def opened(self):
+        """The build's cell archive when this process has opened it (accepted its index), else None: nothing read."""
+        with self._lock:
+            arch = self._arch.get(ARCHIVE)
+        return None if arch is None or arch.meta is None else arch
+
     def has_section(self, key, name):
         """Is section name of cell key's tile on disk already (no network, no decode: its head only; for MapData.has,
         which the event loop asks)? False when the build is not open yet, the cell not fetched or not in it."""
@@ -513,6 +531,7 @@ class Reader(bnwt.Reader):
 # --- the readers' hooks ----------------------------------------------------------------------------------------------------
 _READERS = {}
 _RLOCK = threading.Lock()
+listeners = []                      # fn(path): a cell file this process downloaded (the map's cache view: covermap.py)
 
 
 def switched(fetcher, cache_dir, release):

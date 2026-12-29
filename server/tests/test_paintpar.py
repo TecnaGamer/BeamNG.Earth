@@ -59,7 +59,7 @@ class PaintThreadsTest(unittest.TestCase):
             rgb = photo(px, 40 + k)
             segs, hws, kind = sf._road_segments(FRAME, x0, y0, size, px, px, [self.roads], self.surf.urban)
             colors = np.array([sf.PHOTO_ROAD_RGBA[n] for n in sf.PHOTO_ROAD_RGBA], np.float32)
-            tone = np.array([sf.PHOTO_ROAD_TONE[n] for n in sf.PHOTO_ROAD_RGBA], np.float32)
+            tone = np.array([sf.photo_road_tones()[n] for n in sf.PHOTO_ROAD_RGBA], np.float32)
             radius = max(1, int(round(sf.PHOTO_TONE_RADIUS_M * px / size)))
             want = fast._ef.paint_lines_toned(rgb, np.ascontiguousarray(segs, np.float64),
                                               np.ascontiguousarray(hws, np.float64),
