@@ -1761,6 +1761,33 @@ class JunctionTest(unittest.TestCase):
         self.assertEqual(link(100.0, 7.0)[0], 17.0)
         self.assertEqual(link(900.0, 14.0)[0], 24.0, "bad data, or two levels")
 
+    def test_a_one_way_going_on_as_a_lower_class_was_not_moved(self):
+        """A one-way trunk goes on as a secondary road from its own end; another trunk's bridge end 5 m aside and 7 m
+        up is not its road: lifted there, it left a 7 m wall to the secondary road."""
+        two = roads.Spec(8.0, "paved", False, "trunk", False)
+
+        def plan(a, b, z, abut=(False, False)):
+            t = np.linspace(0.0, 1.0, 60)[:, None]
+            return grading.Plan(np.array(a) + t * (np.array(b, float) - a), np.full(60, z), 4.0, road_half=4.0,
+                                abut=abut)
+        for cls in ("secondary", "trunk"):
+            one, on = plan((0.0, 0.0), (0.0, -300.0), 10.0), plan((0.0, 0.0), (0.0, 100.0), 10.0)
+            deck = plan((5.0, 0.0), (105.0, 0.0), 17.0, (True, False))
+            grading.snap_junctions([one, on, deck], [two._replace(oneway=True), two._replace(cls=cls), two])
+            self.assertEqual((float(one.z[0]), float(on.z[0]), float(deck.z[0])), (10.0, 10.0, 17.0), cls)
+
+    def test_the_order_of_the_roads_does_not_matter_to_a_moved_one_way(self):
+        two = roads.Spec(8.0, "paved", False, "trunk", False)
+
+        def end(turn):
+            x = np.linspace(0.0, 60.0, 31)
+            a = grading.Plan(np.stack([x - 60.0, x * 0.0], 1), 10.0 + 0.08 * (x - 60.0), 4.0, road_half=4.0)
+            b = grading.Plan(np.stack([x, x * 0.0], 1), 10.0 + 0.08 * x, 4.0, road_half=4.0)
+            one = grading.Plan(np.stack([1.0 + x * 0.0, 2.5 + x], 1), np.full(31, 11.0), 4.0, road_half=4.0)
+            grading.snap_junctions([one, b, a] if turn else [one, a, b], [two._replace(oneway=True), two, two])
+            return float(one.z[0])
+        self.assertEqual(end(False), end(True))
+
 
 class DirtEndsTest(unittest.TestCase):
     """PR #677 merge: a worn dirt road's damage and lean are zero at its own ends, short parts too (a junction meets

@@ -7395,7 +7395,8 @@ class _Planner:
         down to the tube. Over the Gotthard road tunnel, some 100 m down, a slip road in a cutting at Hospental kept its
         bare ground for the tunnel's width, a 1.8 m step at each edge (GitHub #1648). All of the tunnel, not the cell's
         part of it: a block's points take the covers of every cell they reach (_zones_of). On the elevation as it is
-        (elev_raw): self.elev takes the bridges out of it, and read the roads of every cell along the tunnel for that."""
+        (elev_raw): self.elev takes the bridges out of it, and read the roads of every cell along the tunnel for that
+        (a deck still in the elevation over a shallow tunnel can count as deep ground, under that deck only)."""
         xy, z = np.asarray(xy, np.float64), np.asarray(z, np.float64)
         if len(xy) < 2:
             return [xy]

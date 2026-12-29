@@ -162,15 +162,21 @@ pub fn snap_junctions<'py>(
             let mut best: Option<(f64, f64)> = None;
             // (the two-way of its class a moved one-way ends beside: how far its end is, the distance to it, its height)
             let mut moved: Option<(f64, f64, f64)> = None;
-            let mut goes_on = false; // (a road of its class goes on from this very end: it was not moved off it)
+            let mut goes_on = false; // (a road, of any class, goes on from this very end: it was not moved off it)
             for k in 0..np {
                 let b = boxes[k];
-                if k == j || rank[k] < rank[j] || !(b[0] <= x && x <= b[2] && b[1] <= y && y <= b[3]) {
+                if k == j || !(b[0] <= x && x <= b[2] && b[1] <= y && y <= b[3]) {
                     continue;
                 }
                 let (q0, q1) = (off[k], off[k + 1]);
                 if q1 - q0 < 2 {
                     continue; // (numpy: an empty argmin raised; plans have 2 points or more)
+                }
+                let d_end = [q0, q1 - 1].iter().map(|&q| (pts[q][0] - x).dhypot(pts[q][1] - y))
+                    .fold(f64::INFINITY, f64::min);
+                goes_on |= d_end <= SAME_NODE_M;
+                if rank[k] < rank[j] {
+                    continue;
                 }
                 let (dist, zq, from_end) = nearest_on(&pts[q0..q1], &zz[q0..q1], x, y);
                 if dist > half[k] + reach {
@@ -180,10 +186,9 @@ pub fn snap_junctions<'py>(
                     // the same class end to end: a road's continuation, not a junction
                     goes_on |= dist <= SAME_NODE_M;
                     if oneway[j] && !oneway[k] {
-                        // (the one whose end is nearest, its node; another that only runs by there is not its road)
-                        let d_end = [q0, q1 - 1].iter().map(|&q| (pts[q][0] - x).dhypot(pts[q][1] - y))
-                            .fold(f64::INFINITY, f64::min);
-                        if moved.map_or(true, |m| d_end < m.0) {
+                        // (the one whose end is nearest, its node; another that only runs by there is not its road;
+                        // of two pieces that meet at the node, the one the end stands beside)
+                        if moved.map_or(true, |m| d_end < m.0 || (d_end == m.0 && dist < m.1)) {
                             moved = Some((d_end, dist, zq));
                         }
                     }
@@ -202,7 +207,7 @@ pub fn snap_junctions<'py>(
             let delta = zq - zz[o0 + e];
             // Such an end shares its node with the other road, so also a bigger change is right where the road is long
             // enough for it (Castlegar: 7 m, the junction by a bridge lowered without the one-way): no steeper than
-            // MOVED_GRADE more, over all of a road shorter than that.
+            // MOVED_GRADE more for each end, over all of a road shorter than that.
             let run = if whole { taper_m.max(delta.abs() / (0.75 * MOVED_GRADE)) } else { taper_m };
             if delta.abs() > max_m && !(whole && delta.abs() <= 2.0 * max_m && run <= length) {
                 continue; // a ramp up to an overpass, or bad data: as it was
