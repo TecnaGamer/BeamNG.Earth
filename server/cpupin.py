@@ -686,18 +686,16 @@ def decide(snap):
     return Decision(*_detector().decide(snap, _group))
 
 
+def _startup():
+    import fast
+    fast.require(726, "CPU startup")
+    fast.require_abi("CPU_START_ABI", 1, "CPU startup")
+    return fast._ef
+
+
 def _set_whole(cpus):
-    """Put this whole process on cpus (Linux: its one thread, which every later thread and process inherits; Windows:
-    the process affinity mask, every thread's); True only when it reads back as exactly cpus. Also the put-back."""
-    try:
-        if WIN:
-            if not _win_set(None, cpus):
-                return False
-        else:
-            os.sched_setaffinity(0, cpus)
-    except (OSError, ValueError):
-        return False
-    return _affinity() == frozenset(cpus)
+    """Set and verify the server CPU mask, including during rollback."""
+    return _startup().cpu_set_whole(sys.modules[__name__], cpus)
 
 
 def start_split(share=SERVER_SHARE, read=None):
@@ -709,51 +707,7 @@ def start_split(share=SERVER_SHARE, read=None):
     "dev" (and a "classes" plan of one class) is dev's split of one class with dev's pin_self (W3: an OSError there is
     returned as error with the plan, as earthd always logged it). native_threads' cap is from the plan's cores (the snapshot's, or plan's one read where the CPU set was
     unreadable: Codex r259n P3 #7)."""
-    if "split" in _START:
-        return _START["split"]
-    snap = _snapshot(read)
-    _START.clear()
-    _START["cpus"] = snap.cpus
-    FAST.clear()
-    action, why, cores, caps = decide(snap)
-    if action == "leave":
-        INFO.clear()
-        INFO.update(source=why, mode=core_class(), how="not applied (CPU Sets on the server: its hard mask would beat"
-                    " them)", cores=len(cores or ()), fast=0, slow=0)
-        _START["split"] = NO_SPLIT
-        return NO_SPLIT
-    try:
-        p = plan(share, read, classes=action == "classes", why=why, cores=cores, detected=caps)
-        if p.fast and p.server and not (p.game and not p.server & p.game and p.server | p.game == snap.cpus):
-            p = plan(share, read, classes=False, why="the plan does not partition the CPU set: one class", cores=cores)
-        cap = native_threads(p.server if p.game else None, p.cores)    # (plan's cores: no second read)
-    except OSError as e:
-        _START["split"] = Split(None, None, None, e)
-        return _START["split"]
-    server, game, error = p.server, p.game, None
-    INFO.clear()
-    INFO.update(p.info)
-    if p.fast and server:                       # (only "classes" plans have fast CPUs: the whole process, W1)
-        if _set_whole(server):
-            FAST["cpus"] = p.fast               # (the one place FAST is published: after the write read back)
-        else:
-            server = game = cap = None
-            if _set_whole(snap.cpus):           # (W2, the put-back)
-                INFO["how"] = INFO.get("how", "") + "; not applied (the CPU set did not read back): no split"
-            else:
-                now = _affinity()
-                INFO["how"] = INFO.get("how", "") + "; not applied and the start set not confirmed back"
-                error = OSError(f"the two-class split did not read back and the start CPU set was not confirmed back"
-                                f" (on CPUs {','.join(map(str, sorted(now))) if now else 'unknown'})")
-    elif server:
-        try:
-            pin_self(server)                    # (W3, dev's: the calling thread; with one thread the whole process)
-        except OSError as e:
-            error = e
-    if server:                  # (the boosts lend whole cores of this grouping, never a later regroup: _groups_of)
-        _START["cores"] = p.cores
-    _START["split"] = Split(server, game, cap, error)
-    return _START["split"]
+    return _startup().cpu_start_split(sys.modules[__name__], share, read)
 
 
 def pin_self(cpus):
