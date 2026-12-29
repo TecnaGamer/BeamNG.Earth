@@ -821,7 +821,7 @@ in 2026-10-10-weather-probe-results.md.
   - The mod's own rain layers and thunder files fade out only while the last `audio_state` live is under 1.5 s old.
     A missing binary, a failed start (retried after 5 s and 30 s), a lost device or connection bring the files back.
     Details: `native/weathersynth/README.md`.
-## The game's shader store and `-noLoadShaderCache` (native Linux; tq 260 / 262 / 781; the rule built offline 2026-12-29)
+## The game's shader store and `-noLoadShaderCache` (native Linux; tq 260 / 262 / 781; the rule built 2026-12-29)
 - The game keeps its translated shaders in `<user folder>/temp/shaders/shaders.vk.db`, by shader path, stage and macros, not by the
   text (tq 260: one stock shader, 0.40.6): after a changed shader file it can serve the old build. So the launcher passes
   `-noLoadShaderCache` at every native start it makes itself.
@@ -831,7 +831,7 @@ in 2026-10-10-weather-probe-results.md.
   only place that asks): `shaders.vk.db.bnge-stamp` beside the store must be exactly what would be written now, that is one SHA-256
   over all that feeds the store (the game folder, of its Lua, UI, gameplay, language and campaign folders only files with a
   shader's ending; loose shaders anywhere in the user folder; everything in `mods` and which mods are off; the bytes of our own
-  shader files and of the three sky files; the command line)
+  shader files and of the three sky files; the command line; the graphics cards' vendor and device numbers)
   and the store's size, mtime and ctime. Mod archives are not read, only their size and times.
   The walk takes 0.03 to 0.05 s for 30,000 files, 0.07 s with 39,000 tiles in `temp/beamngEarth` (made-up folders in the file cache, one PC;
   before the folders looked at by name only, 0.5 to 0.8 s for 11,000 files not in the cache; not measured on a Deck); over 5 s it gives up.
@@ -839,10 +839,14 @@ in 2026-10-10-weather-probe-results.md.
   game would not read the store and writes it anew when it ends). So a store that is there after the session was written in
   it: no file time is needed to show that. For the first 20 s it is only set aside (`shaders.vk.db.bnge-aside`): when our start fails and
   Steam starts the game instead, it is put back (also one left there by a launcher that was ended, as long as there is no newer one).
-  A start that finds nothing set aside any more after its 20 s records nothing: a second launcher gave the old store back. After a session that ended badly there is no store: our next start has the flag as
-  always, a start by Steam or Proton builds the shaders once instead of reading a store of before the change.
+  A start that finds nothing set aside any more after its 20 s records nothing: a second launcher gave the old store back or a
+  sky patch deleted it. The game writes its store while it runs too (seen on the Deck 11 s before it was ended), so after a crash or a kill
+  there may be a store or none. It has no stamp, so our next start has the flag and takes it away; a start by Steam or Proton reads
+  what was built from that session's files, nothing of before their last change, or builds the shaders once.
+- A stop (Ctrl+C, SIGTERM, a closed terminal; `KeyboardInterrupt`) during the check is no failed check: it goes on to the launcher's
+  own end once the walk is over (at most 5 s before the start, 20 s after the end), no game is started, a store already set aside goes back.
 - The stamp is written after a start only if the game ended with code 0, its log (read whole, up to 64 MB) is this session's, has one start
-  line and ends with its own shutdown, the store is not older than that log, no other game was seen (asked once after the walk
+  line and ends with its own shutdown, the game did not begin with all mods switched off (after a game update), the store is not older than that log, no other game was seen (asked once after the walk
   before the start, at every look of the wait, at the end; one query of the processes a look, as without the check), no mod was switched, added or removed meanwhile (`mods/db.json`
   written once, at the mods' start-up) and the same walk gives the same digest. It is written last, after BeamMP and the
   world server were stopped. Any doubt or error: the flag, as before.
@@ -854,7 +858,8 @@ in 2026-10-10-weather-probe-results.md.
 - `skypatch.apply` while a game is open: that game writes the old sky back into the store when it ends; the patch changed the digest,
   so our next native start has the flag (a start by Steam, Proton or Windows may show the old sky, as before). It sets the stores
   aside again when an earlier start had stopped between the main file and its marker line.
-- Not checked in a game yet: a changed shader with a stamp there, and the sky after an app update. Starts the launcher does not make
+- Checked on one Steam Deck with an earlier build of the rule (seven starts, ab23981cb): a changed shader of ours showed at the next start.
+  Not checked in a game yet: the present build, and the sky after an app update. Starts the launcher does not make
   itself (Steam, Proton, Windows) are as before, so a released shader file whose text changes still needs a new name.
 ## Dev tools and the pause-menu settings page (docs/DEVTOOLS.md; built offline 2026-10-10)
 - `dev.lua` (extension `beamngEarth_dev`): in-world overlays (per-tile LOD tint, tile outlines by

@@ -13,6 +13,11 @@ const LIMITS: Limits = Limits {
     time: Duration::from_secs(20),
 };
 
+/// begin with a question that never fails (the one that does has its own test).
+fn begin(i: &Inputs, alone: impl FnOnce() -> bool, limits: Limits) -> Start {
+    super::begin(i, || Ok::<_, std::convert::Infallible>(alone()), limits).unwrap()
+}
+
 thread_local! {
     /// For this test's thread every file has the same times: only sizes and bytes can tell two files apart.
     pub static NO_TIMES: Cell<bool> = const { Cell::new(false) };
@@ -61,6 +66,7 @@ impl Folder {
             patched: vec!["shaders/common/sky.hlsl".into()],
             words: self.words(&["game", "-userpath", "{}/base"]),
             libs: vec![],
+            cards: self.path("cards"),
         }
     }
     fn words(&self, words: &[&str]) -> Vec<Vec<u8>> {
@@ -811,6 +817,68 @@ fn two_launchers_and_one_old_store() {
             assert!(!f.there(&db), "gone for good, no old store beside a game");
         }
     }
+}
+
+#[test]
+fn another_card_is_another_input() {
+    let f = Folder::new();
+    let none = f.digest();
+    // as in /sys/class/drm: the card's own folder, a socket's (its device is the card), a screen without a PCI card
+    let card = |n: u32, vendor: &str, device: &str| {
+        f.write(&format!("cards/card{n}/device/vendor"), vendor);
+        f.write(&format!("cards/card{n}/device/device"), device);
+    };
+    f.write("cards/card1-DP-1/device/status", "connected");
+    f.write("cards/version", "drm 1.1.0");
+    f.write("cards/card0/device/modalias", "platform:simple-framebuffer");
+    assert_eq!(f.digest(), none, "no card");
+    card(1, "0x1002\n", "0x744c\n");
+    let one = f.digest();
+    assert_ne!(one, none);
+    card(2, "0x10de\n", "0x2684\n");
+    let two = f.digest();
+    assert_ne!(two, one, "a second one");
+    // the numbers can change from one boot to the next, the cards stay the same
+    card(1, "0x10de\n", "0x2684\n");
+    card(2, "0x1002\n", "0x744c\n");
+    assert_eq!(f.digest(), two);
+    card(1, "0x10de\n", "0x2685\n");
+    assert_ne!(f.digest(), two, "another one in its place");
+}
+
+#[test]
+fn mods_switched_on_late_after_a_game_update() {
+    // the game starts with all mods off, the player switches them on while playing: they are loaded once, late. What was
+    // built before that came from the stock files.
+    let f = Folder::new();
+    for (line, off) in [
+        ("No need to disable mods: no version update detected", false),
+        ("Mods disabled by setting disableModsAfterUpdate", true),
+    ] {
+        let s = f.start(false);
+        f.play_with(
+            &s,
+            &format!("2.0|I|GELua.core_modmanager| {line}\n{SHUTDOWN}"),
+        );
+        f.write_store();
+        if off {
+            f.refused(&s, "all mods switched off", line);
+        } else {
+            assert_eq!(f.end(&s), Ok(()));
+        }
+    }
+}
+
+#[test]
+fn a_question_that_breaks_off_goes_on_to_the_caller() {
+    let f = Folder::new();
+    let db = format!("user/{STORE}");
+    f.good();
+    let kept = f.text(&db);
+    let broken = super::begin(&f.inputs(), || Err("the player stopped the app"), LIMITS);
+    assert_eq!(broken.err(), Some("the player stopped the app"));
+    assert_eq!(f.text(&db), kept, "nothing was taken away yet");
+    assert!(!f.there(&format!("user/{ASIDE}")));
 }
 
 #[test]

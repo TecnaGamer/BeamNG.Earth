@@ -69,6 +69,21 @@ class CacheTest(unittest.TestCase):
             fh.write("old")
         return game, mod, bak, user, db
 
+    def test_a_store_the_launcher_set_aside_goes_too(self):
+        """A launcher stopped in its first 20 s left it there (launcher.ShaderStore), and the next start gives it back
+        when it fails: not one with the old sky."""
+        with tempfile.TemporaryDirectory() as d:
+            game, mod, bak, user, db = self.folders(d)
+            os.replace(db, db + ".bnge-aside")
+            self.assertEqual(skypatch.apply(game, mod, bak, user), "patched")
+            self.assertEqual(os.listdir(os.path.dirname(db)), [])
+            with open(db + ".bnge-aside", "w") as fh:
+                fh.write("built after the patch")
+            self.assertEqual(skypatch.apply(game, mod, bak, user), "current")
+            self.assertTrue(os.path.exists(db + ".bnge-aside"))
+            self.assertEqual(skypatch.restore(game, mod, user), "restored")
+            self.assertFalse(os.path.exists(db + ".bnge-aside"))
+
     def test_a_failed_mark_still_sets_the_cache_aside(self):
         """The main file patched, then the marker line not written: the stores stayed, and the next start said
         "current"."""

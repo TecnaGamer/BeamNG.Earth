@@ -22,6 +22,8 @@ pub const STORE: &str = "temp/shaders/shaders.vk.db";
 pub const STAMP: &str = "temp/shaders/shaders.vk.db.bnge-stamp";
 /// The store of before a start with the flag, until that start is known to run (started).
 const ASIDE: &str = "temp/shaders/shaders.vk.db.bnge-aside";
+/// (Linux; elsewhere there is no such folder, and no native Linux game)
+pub const CARDS: &str = "/sys/class/drm";
 const LOG: &str = "beamng.log";
 const PREVIOUS_LOG: &str = "beamng.1.log";
 
@@ -58,6 +60,8 @@ pub struct Inputs {
     pub words: Vec<Vec<u8>>,
     /// Libraries preloaded into the game.
     pub libs: Vec<PathBuf>,
+    /// Where the system lists its graphics cards (CARDS).
+    pub cards: PathBuf,
 }
 
 #[derive(Clone, Copy)]
@@ -487,6 +491,38 @@ fn all_mods_off(user: &Path, until: Instant) -> io::Result<bool> {
         .is_some_and(|s| s.get("disableModsAfterUpdate") == Some(&serde_json::Value::Bool(true))))
 }
 
+/// The graphics cards, "vendor device" each, in no order of the system's (their numbers can change at a boot). The store
+/// should hold nothing of the card or its driver (two AMD cards compared: the same words); other makers' cards were
+/// not compared, and this costs next to nothing.
+fn cards(folder: &Path, until: Instant) -> io::Result<Vec<Vec<u8>>> {
+    let mut all = Vec::new();
+    let list = match fs::read_dir(folder) {
+        Ok(list) => list,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(all),
+        Err(e) => return Err(e),
+    };
+    for entry in list {
+        let entry = entry?;
+        let name = raw(&entry.file_name());
+        // ("card1"; "card1-DP-1" is one of its sockets)
+        if !name
+            .strip_prefix(b"card")
+            .is_some_and(|n| !n.is_empty() && n.iter().all(u8::is_ascii_digit))
+        {
+            continue;
+        }
+        let id = |what| read_plain(&entry.path().join("device").join(what), 64, until);
+        match id("vendor").and_then(|v| Ok([v, id("device")?].concat())) {
+            Ok(card) => all.push(card),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (), // (no PCI card: a boot screen, a virtual one)
+            Err(e) => return Err(e),
+        }
+    }
+    all.sort();
+    all.dedup();
+    Ok(all)
+}
+
 /// The game uses the folder "current" in its -userpath, whatever the launcher takes for its user folder (one of an older
 /// game version, a folder of the player's own, a -userpath in Steam's launch options). It must be the folder looked at.
 fn game_uses(i: &Inputs) -> io::Result<Vec<PathBuf>> {
@@ -540,6 +576,9 @@ pub fn digest(i: &Inputs, limits: Limits) -> io::Result<[u8; 32]> {
             Some(m) => w.file(lib, &name, &m, false)?,
             None => w.item(&[b"absent", &name]),
         }
+    }
+    for card in cards(&i.cards, w.until)? {
+        w.item(&[b"card", &card]);
     }
     w.folder(&i.game, b"game", Take::Everything, 0, &GAME_NAMES_ONLY)?;
     let names = Take::Shaders { bytes: false };
@@ -641,10 +680,15 @@ pub fn started(user: &Path, runs: bool) -> io::Result<bool> {
     })
 }
 
-/// Just before the spawn: is the store proven, and what the end is compared with. alone: no other game runs now.
+/// Just before the spawn: is the store proven, and what the end is compared with. alone: no other game runs now. Its
+/// error is no answer but the caller's own (the player stopped the app): it goes on, with the old store still in place.
 /// Not proven (the flag is passed: the game would not read the store): the old store is taken away. A start that could
 /// not do that, or not check everything, has nothing to be compared with, so its end records nothing.
-pub fn begin(i: &Inputs, alone: impl FnOnce() -> bool, limits: Limits) -> Start {
+pub fn begin<E>(
+    i: &Inputs,
+    alone: impl FnOnce() -> Result<bool, E>,
+    limits: Limits,
+) -> Result<Start, E> {
     let flag = |why: String| Start {
         proven: false,
         why,
@@ -653,17 +697,21 @@ pub fn begin(i: &Inputs, alone: impl FnOnce() -> bool, limits: Limits) -> Start 
     };
     // (first of all: nothing is touched in a folder the game does not use)
     if let Err(e) = plain_places(&i.user).and_then(|()| game_uses(i)) {
-        return flag(format!("the shader store's place cannot be used ({e})"));
+        return Ok(flag(format!(
+            "the shader store's place cannot be used ({e})"
+        )));
     }
     let stamp = read_plain(&i.user.join(STAMP), STAMP_MAX, Instant::now() + limits.time);
     if let Err(e) = forget(&i.user) {
-        return flag(format!("the last start's record cannot be removed ({e})"));
+        return Ok(flag(format!(
+            "the last start's record cannot be removed ({e})"
+        )));
     }
     let digest = digest(i, limits);
     // (after the walk, which can take seconds, and before the store is looked at: a game begun meanwhile is seen, and what
     // one that ended meanwhile wrote shows as a change)
-    if !alone() {
-        return flag("another game seems to be running".into());
+    if !alone()? {
+        return Ok(flag("another game seems to be running".into()));
     }
     let look = || -> io::Result<_> {
         let before = Before {
@@ -686,24 +734,26 @@ pub fn begin(i: &Inputs, alone: impl FnOnce() -> bool, limits: Limits) -> Start 
         }
     };
     let Some(why) = why else {
-        return Start {
+        return Ok(Start {
             proven: true,
             why: "nothing that feeds the game's shader store changed since the last start that ended well".into(),
             aside: false,
             before: before.map(|b| Before { empty: false, ..b }),
-        };
+        });
     };
     // (one left there by a launcher that was ended stays until there is a newer one: this start may still give it back)
     let (store, aside) = (i.user.join(STORE), i.user.join(ASIDE));
-    match was_there(fs::rename(&store, &aside)).and_then(|_| entry_itself(&aside)) {
-        Err(e) => flag(format!("{why}; the old store cannot be removed ({e})")),
-        Ok(old) => Start {
-            proven: false,
-            why,
-            aside: old.is_some(),
-            before,
+    Ok(
+        match was_there(fs::rename(&store, &aside)).and_then(|_| entry_itself(&aside)) {
+            Err(e) => flag(format!("{why}; the old store cannot be removed ({e})")),
+            Ok(old) => Start {
+                proven: false,
+                why,
+                aside: old.is_some(),
+                before,
+            },
         },
-    }
+    )
 }
 
 /// None: the stamp is exactly what would be written now. Else what differs, for the player.
@@ -772,6 +822,7 @@ fn session(user: &Path, before: &Before) -> Result<(i64, f64), String> {
     let mut log = BufReader::with_capacity(1 << 16, f.take(LOG_MAX));
     let (mut title, mut end) = (String::new(), String::new());
     let (mut starts, mut ready, mut line) = (0, Vec::new(), Vec::new());
+    let mut all_off = false;
     for n in 0.. {
         line.clear();
         if log.read_until(b'\n', &mut line).map_err(unread)? == 0 {
@@ -779,6 +830,7 @@ fn session(user: &Path, before: &Before) -> Result<(i64, f64), String> {
         }
         let text = String::from_utf8_lossy(&line);
         starts += u32::from(text.contains(STARTED));
+        all_off |= text.contains("Mods disabled by setting disableModsAfterUpdate");
         if text.contains("initDB|") && text.contains("Notification") && text.contains("to callback")
         {
             ready.push(seconds(&text));
@@ -806,6 +858,10 @@ fn session(user: &Path, before: &Before) -> Result<(i64, f64), String> {
     }
     if !end.contains("|shutdown| This part of shutdown procedure took") {
         return Err("the game's log does not end with its own shutdown".into());
+    }
+    // (after a game update; switched on in the game they are loaded late, after shaders were built without them)
+    if all_off {
+        return Err("the game started with all mods switched off".into());
     }
     let start = title
         .rsplit(" - ")

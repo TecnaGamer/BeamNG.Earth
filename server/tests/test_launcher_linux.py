@@ -1,7 +1,11 @@
 """launcher.py on Linux: the user folder and start path with a Flatpak Steam, the game-closed grace period."""
+import ctypes
+import functools
 import io
+import operator
 import os
 import shutil
+import signal
 import sys
 import tempfile
 import time
@@ -1285,7 +1289,7 @@ class ShaderStoreTest(unittest.TestCase):
                 self.session([], store=False)       # (28 s long: the real game was seen to write none)
                 ours.ended(mock.Mock(poll=lambda: 0))
                 self.assertFalse(os.path.exists(self.stamp))
-                self.assertIn("gave the old store back" if given_back else "left no shader store", self.said[-1])
+                self.assertIn("set aside went away" if given_back else "left no shader store", self.said[-1])
 
     def test_what_the_wait_sees_of_a_plain_start(self):
         self.good(polls=[(True, []), (True, [7]), (True, [7, 8]), (True, [7]), (True, [7]), (False, []), (False, [])])
@@ -1343,6 +1347,66 @@ class ShaderStoreTest(unittest.TestCase):
                     with open(self.store) as f:
                         self.assertEqual(f.read(), "Steam's")
                     self.assertFalse(os.path.exists(self.store + ".bnge-aside"))
+
+    def test_a_stop_during_the_check_is_no_failed_check(self):
+        """Ctrl+C, SIGTERM and a closed window are a KeyboardInterrupt here: no game may start after one, and the old
+        store is where it was."""
+        exe = os.path.join(self.game, "BinLinux", "BeamNG.drive.x64")
+        inst = launcher.gameinstall.Install(self.game, "steam", "steam")
+        direct = launcher.gameinstall.Launch(inst, "native", os.path.dirname(self.user), "direct", "direct", exe)
+        stop = KeyboardInterrupt()
+        for case, alive, popen, asked in (("in the check", stop, None, 0), ("at the spawn", [False], stop, 1)):
+            for launch in (None, direct):
+                self.put(self.user, "temp/shaders/shaders.vk.db", "the old one")
+                popen_mock, steam = mock.Mock(side_effect=popen), mock.Mock()
+                with self.subTest(case, launch=launch), \
+                        mock.patch.object(launcher, "IS_WIN", False), \
+                        mock.patch.object(launcher.apppaths, "saved_game_dir", return_value=None), \
+                        mock.patch.object(launcher, "linux_game_exe", return_value=exe), \
+                        mock.patch.object(launcher, "sandboxed_game", return_value=False), \
+                        mock.patch.object(launcher, "steam_running", return_value=True), \
+                        mock.patch.object(launcher, "steam_runtime", return_value=None), \
+                        mock.patch.object(launcher, "under_gamescope", return_value=False), \
+                        mock.patch.object(launcher, "DIRECT_FAIL_S", 0), \
+                        mock.patch.object(launcher, "row"), mock.patch.object(launcher, "say"), \
+                        mock.patch.object(launcher, "game_alive", side_effect=alive), \
+                        mock.patch.object(launcher, "steam_launch", steam), \
+                        mock.patch.object(launcher.subprocess, "Popen", popen_mock):
+                    with self.assertRaises(KeyboardInterrupt):
+                        launcher.start_game(False, user_dir=self.user, launch=launch,
+                                            shaders=launcher.ShaderStore(self.user))
+                    self.assertEqual(popen_mock.call_count, asked)
+                    steam.assert_not_called()
+                    with open(self.store) as f:
+                        self.assertEqual(f.read(), "the old one")
+                    self.assertFalse(os.path.exists(self.store + ".bnge-aside"))
+
+    def test_a_stop_after_the_last_question(self):
+        """The signal comes when no Python code runs any more before the native check returns: the store is set aside by
+        then, and goes back."""
+        def stop(*_):
+            raise KeyboardInterrupt
+
+        self.addCleanup(signal.signal, signal.SIGTERM, signal.signal(signal.SIGTERM, stop))
+        self.put(self.user, "temp/shaders/shaders.vk.db", "the old one")
+        # (the C library's raise() by way of built-ins only: Python looks for signals in its own code and nowhere here)
+        raised = map(ctypes.CDLL(None)["raise"], iter([int(signal.SIGTERM)]))
+        what = (self.game, self.user, "beamng_earth", [], ["x", "-userpath", os.path.dirname(self.user)], [])
+        with self.assertRaises(KeyboardInterrupt):
+            launcher.ShaderStore._native().shader_stamp_begin(
+                what, functools.partial(next, map(operator.not_, raised)), 5.0)
+        with open(self.store) as f:
+            self.assertEqual(f.read(), "the old one")
+        self.assertFalse(os.path.exists(self.store + ".bnge-aside"))
+
+    def test_a_stop_at_the_end_is_no_reason(self):
+        shaders = launcher.ShaderStore(self.user)
+        shaders._before = object()
+        with mock.patch.object(launcher, "game_alive", side_effect=KeyboardInterrupt), \
+                mock.patch.object(launcher, "say") as say:
+            with self.assertRaises(KeyboardInterrupt):
+                shaders.ended(mock.Mock(poll=lambda: 0))
+            say.assert_not_called()
 
     def test_the_folder_the_game_really_uses(self):
         """-userpath names the parent, the game takes "current" in it: a link there, a folder of an older version, or a

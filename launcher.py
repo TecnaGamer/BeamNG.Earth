@@ -1705,7 +1705,7 @@ class ShaderStore:
                           list(skypatch.PATCHED), [*gpu, "", *prefix, exe, "", *options], libs)
             self.left_out, self.why, self._aside, self._before = native.shader_stamp_begin(
                 self._what, lambda: game_alive() is False, SHADER_WALK_S)
-        except Exception as e:      # (never in the way of a start)
+        except Exception as e:      # (never in the way of a start; a stop, KeyboardInterrupt, goes on)
             self.left_out, self.why = False, f"the check failed ({type(e).__name__}: {e})"
         return self.left_out
 
@@ -1718,7 +1718,7 @@ class ShaderStore:
             self._aside = False
             try:
                 if not self._native().shader_stamp_started(self.user_dir, runs):
-                    self._spoilt = "another start gave the old store back meanwhile"
+                    self._spoilt = "the old store set aside went away meanwhile (another start, or the game cleaned up)"
             except Exception as e:
                 self._spoilt = f"the old store cannot be removed ({e})"
         if not runs:
@@ -1766,7 +1766,7 @@ def _spawn_native_game(argv, shaders=None, **kw):
     """subprocess.Popen of a native_game_argv argv, the process marked as started with the flag or not (the run's row)."""
     try:
         proc = subprocess.Popen(argv, **kw)
-    except OSError:
+    except BaseException:       # (Ctrl+C too: the old store goes back)
         if shaders is not None:
             shaders.started(None)
         raise

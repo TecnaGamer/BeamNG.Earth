@@ -127,14 +127,19 @@ def _sky_file(game_dir, backup_dir, on):
 PATCHED = (SHADER, MAIN, SKY)       # (the game's files this changes: the launcher's shader store check reads their bytes)
 
 CACHE_FILES = ("temp/shaders/shaders.vk.db", "temp/shaders/pipelinecache.vk.db")
+CACHE_ASIDE = "temp/shaders/shaders.vk.db.bnge-aside"       # (the launcher's: a start that fails puts it back)
 
 
 def refresh_cache(user_dir):
     """The game's compiled shaders set aside (renamed *.bnge-old, the previous such copy replaced), so it builds them
     again from the patched files: its cache kept the old sky (black from above the air until it was moved, 2026-11-07).
-    The game's next start takes longer once."""
+    The game's next start takes longer once. A store the launcher had set aside is deleted (ShaderStore)."""
     if not user_dir:
         return
+    try:
+        os.remove(os.path.join(user_dir, *CACHE_ASIDE.split("/")))
+    except OSError:
+        pass
     for rel in CACHE_FILES:
         p = os.path.join(user_dir, *rel.split("/"))
         if os.path.isfile(p):

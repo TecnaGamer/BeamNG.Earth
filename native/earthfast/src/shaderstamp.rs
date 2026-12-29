@@ -17,6 +17,7 @@ fn inputs(i: Inputs) -> core::Inputs {
         patched: i.3,
         words: i.4.into_iter().map(|w| core::raw(&w)).collect(),
         libs: i.5,
+        cards: core::CARDS.into(),
     }
 }
 
@@ -31,17 +32,27 @@ fn limits(seconds: f64) -> core::Limits {
 #[pyclass(frozen)]
 struct ShaderStampBefore(core::Before);
 
-/// alone() -> no other game runs, asked once. (proven, why, an old store lies set aside, what the end is compared with)
+/// alone() -> no other game runs, asked once; what it raises goes on to the caller.
+/// -> (proven, why, an old store lies set aside, what the end is compared with)
 #[pyfunction]
 fn shader_stamp_begin(
     py: Python<'_>,
     what: Inputs,
     alone: Py<PyAny>,
     seconds: f64,
-) -> (bool, String, bool, Option<ShaderStampBefore>) {
-    let alone = || Python::attach(|py| alone.call0(py)?.extract(py)).unwrap_or(false);
-    let s = py.detach(|| core::begin(&inputs(what), alone, limits(seconds)));
-    (s.proven, s.why, s.aside, s.before.map(ShaderStampBefore))
+) -> PyResult<(bool, String, bool, Option<ShaderStampBefore>)> {
+    let what = inputs(what);
+    let alone = || Python::attach(|py| alone.call0(py)?.extract::<bool>(py));
+    let s = py.detach(|| core::begin(&what, alone, limits(seconds)))?;
+    // (a stop that came after that question: Python would raise it only when the answer is on its way, and nobody would
+    // know that a store lies aside)
+    if let Err(stop) = py.check_signals() {
+        if s.aside {
+            let _ = core::started(&what.user, false); // (else it stays there, as when the launcher is killed)
+        }
+        return Err(stop);
+    }
+    Ok((s.proven, s.why, s.aside, s.before.map(ShaderStampBefore)))
 }
 
 /// None: recorded. Else why not.
