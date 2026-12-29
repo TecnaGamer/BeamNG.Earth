@@ -55,7 +55,7 @@ class PlanSetMemTest(unittest.TestCase):
             pack = grading.merge_plan_set(plans(seed))
             short = plansetmem.Packed(pack)
             self.assertTrue(same(pack, short.whole()))
-            self.assertLess(short.nbytes, 0.5 * plansetmem.nbytes(pack))
+            self.assertLess(short.nbytes, 0.5 * pack.nbytes)
 
     def test_round_trip_of_a_large_town_s_pack(self):
         """PlanPack._keep's packed arrays (a dict of its own, int32 and _Sparse): taken along, counted, the same back."""
@@ -76,11 +76,41 @@ class PlanSetMemTest(unittest.TestCase):
                 x, y = np.asarray(getattr(got, k)), np.asarray(getattr(ref, k))
                 self.assertEqual((x.dtype, x.shape, x.tobytes()), (y.dtype, y.shape, y.tobytes()), k)
 
+    def test_the_arrays_only_some_packs_have(self):
+        """width_delta and probe_half (roads drawn at their surface's width, roads widened in places)."""
+        from test_plan_sets import plans_of
+        for whole_max in (0, 1 << 40):
+            with mock.patch.object(grading.PlanPack, "WHOLE_MAX", whole_max):
+                pack = grading.merge_plan_set(plans_of(1, 60))
+            for least in (1, plansetmem.MIN_BYTES):
+                with mock.patch.object(plansetmem, "MIN_BYTES", least):
+                    got = plansetmem.Packed(pack).whole()
+                self.assertTrue(same(pack, got))
+                for k in ("width_delta", "probe_half"):
+                    want = np.asarray(getattr(pack, k))
+                    self.assertTrue(want.any())
+                    self.assertEqual(np.asarray(getattr(got, k)).tobytes(), want.tobytes())
+
+    def test_a_long_run(self):
+        """70,000 segments: runs and road ends past an int16's rows, the uint8 flags packed too."""
+        n = 70000
+        pack = grading.PlanPack.__new__(grading.PlanPack)
+        rng = np.random.default_rng(3)
+        a, za, ends = rng.random((n, 2)), rng.random(n), [40000, 50000, 65000, n - 1]
+        b, zb = np.roll(a, -1, axis=0), np.roll(za, -1)
+        b[ends], zb[ends] = rng.random((4, 2)), rng.random(4)
+        st = np.repeat(np.array([1, 0, 2], np.uint8), [35000, 34000, 1000])
+        pack.__dict__.update(a=a, b=b, za=za, zb=zb, st=st, h=np.full(n, 3.5))
+        short = plansetmem.Packed(pack)
+        self.assertEqual(set(short.arrays), {"b", "zb", "st", "h"})
+        self.assertTrue(same(pack, short.whole()))
+        self.assertEqual(short.nbytes, short.own + a.nbytes + za.nbytes)
+
     def test_what_it_only_remembers_is_left_out(self):
         pack = grading.merge_plan_set(plans(0))
-        n = plansetmem.nbytes(pack)
+        n = pack.nbytes
         pack._batter_window, pack._ext = ((0, 0, 1, 1), None, 10 ** 6), (1, 2, 3)
-        self.assertEqual(plansetmem.nbytes(pack), n + 10 ** 6)
+        self.assertEqual(pack.nbytes, n + 10 ** 6)
         got = plansetmem.Packed(pack).whole()
         self.assertTrue(same(got, grading.merge_plan_set(plans(0))))
 

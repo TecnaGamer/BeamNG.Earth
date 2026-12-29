@@ -183,9 +183,12 @@ def pack_of(mb):
 class ShortPack:
     """plansetmem.Packed's stand-in for pack_of's: a quarter of the size, the same pack back."""
     SHARE = 1.0
+    made = []
 
     def __init__(self, pack):
         self.pack, self.nbytes = pack, int(self.SHARE * pack.nbytes)
+        self.own = self.nbytes if self.SHARE < 1.0 else 0       # (nothing to shorten: all its arrays are the pack's)
+        self.made.append(pack)
 
     def whole(self):
         return self.pack
@@ -250,32 +253,69 @@ class MemoTest(unittest.TestCase):
             self.assertEqual([len(p._plan_sets) for p in (a, b)], [0, 1])
             self.assertIs(self.ask(b, 20), big)
 
+    @staticmethod
+    def whole(pl):
+        return [e.got is not None for e in pl._plan_sets.values()]
+
     def test_the_ones_not_read_lately_are_short(self):
         pl = self.planner()
-        with mock.patch.object(ShortPack, "SHARE", 0.25), mock.patch.object(plansetmem, "HOT_MB", 25.0), \
-                mock.patch.object(grading, "PLAN_SETS_MB", 60):
+        with mock.patch.object(ShortPack, "SHARE", 0.25), mock.patch.object(ShortPack, "made", []), \
+                mock.patch.object(plansetmem, "HOT_MB", 25.0), mock.patch.object(grading, "PLAN_SETS_MB", 62):
             packs = [self.ask(pl, c)[1] for c in range(6)]
-            whole = [type(e[0][1]) is not ShortPack for e in pl._plan_sets.values()]
-            self.assertEqual(whole, [False] * 4 + [True] * 2, "the last 25 MB as they are")
+            self.assertEqual(self.whole(pl), [False] * 4 + [True] * 2, "the last 25 MB as they are")
             self.assertIs(self.ask(pl, 0)[1], packs[0])
-            self.assertEqual([type(e[0][1]) is not ShortPack for e in pl._plan_sets.values()],
-                             [False] * 4 + [True] * 2)
-            self.assertEqual(self.merged, list(range(6)), "none merged again")
-            for c in range(6, 26):              # (20 + 2.5 a short one: 18 under 60 MB)
+            self.assertEqual(self.whole(pl), [False] * 4 + [True] * 2)
+            for _ in range(3):
+                for c in range(6):
+                    self.ask(pl, c)
+            self.assertEqual((self.merged, len(ShortPack.made)), (list(range(6)), 6), "each merged and packed once")
+            for c in range(6, 26):              # (the last 10 + 2.5 a short one: 21 under 62 MB)
                 self.ask(pl, c)
-            self.assertEqual(len(pl._plan_sets), 18)
-            self.assertLessEqual(sum(e[0][1].nbytes for e in pl._plan_sets.values()), 60e6)
-            self.merged.clear()
-            for c in range(8, 26):
-                self.ask(pl, c)
-            self.assertEqual(self.merged, [], "short before any is dropped")
+            self.assertEqual(len(pl._plan_sets), 21)
+            self.assertEqual(self.whole(pl), [False] * 20 + [True], "shortened before any is dropped")
+            self.assertLessEqual(sum(e.nbytes() for e in pl._plan_sets.values()), 62e6)
 
-    def test_half_a_small_cap_stays_whole(self):
+    def test_as_many_short_as_needed(self):
         pl = self.planner()
-        with mock.patch.object(ShortPack, "SHARE", 0.25), mock.patch.object(grading, "PLAN_SETS_MB", 45):
-            for c in range(5):
+        with mock.patch.object(ShortPack, "SHARE", 0.25), mock.patch.object(grading, "PLAN_SETS_MB", 45), \
+                mock.patch.object(plansetmem, "HOT_MB", 1000.0):
+            for c in range(6):
                 self.ask(pl, c)
-            self.assertEqual([type(e[0][1]) is not ShortPack for e in pl._plan_sets.values()], [False] * 3 + [True] * 2)
+            self.assertEqual(self.whole(pl), [False] * 2 + [True] * 4, "2 x 2.5 + 4 x 10 MB")
+
+    def test_a_set_read_while_it_is_packed_stays_whole(self):
+        pl = self.planner()
+        real = ShortPack.__init__
+
+        def init(short, pack):
+            real(short, pack)
+            if pack is packs[1]:
+                self.ask(pl, 1)
+        with mock.patch.object(ShortPack, "SHARE", 0.25), mock.patch.object(ShortPack, "__init__", init), \
+                mock.patch.object(plansetmem, "HOT_MB", 1000.0):
+            packs = [self.ask(pl, c)[1] for c in range(3)]
+            with mock.patch.object(plansetmem, "HOT_MB", 25.0):
+                self.ask(pl, 3)
+            self.assertEqual({k[0][0]: e.got is not None for k, e in pl._plan_sets.items()},
+                             {str((14, 1, c)): c in (1, 3) for c in range(4)}, "1, read meanwhile; 3, the last kept")
+
+    def test_sets_that_come_while_others_are_packed_are_fitted_too(self):
+        pl, other = self.planner(), self.planner()
+        real, once = ShortPack.__init__, [True]
+
+        def init(short, pack):
+            real(short, pack)
+            if once:
+                once.clear()
+                t = threading.Thread(target=lambda: [self.ask(other, c) for c in range(20, 26)], daemon=True)
+                t.start()
+                t.join(30)
+        with mock.patch.object(ShortPack, "SHARE", 0.25), mock.patch.object(ShortPack, "__init__", init), \
+                mock.patch.object(plansetmem, "HOT_MB", 25.0), mock.patch.object(grading, "PLAN_SETS_MB", 40):
+            for c in range(6):
+                self.ask(pl, c)
+            self.assertEqual(len(pl._plan_sets) + len(other._plan_sets), 12, "none dropped: they fit short")
+            self.assertLessEqual(sum(e.nbytes() for p in (pl, other) for e in p._plan_sets.values()), 40e6)
 
     def test_a_planner_gone_does_not_count(self):
         a, b = self.planner(), self.planner()
@@ -358,12 +398,12 @@ class InTurnTest(unittest.TestCase):
             self.merged.append(of[id(plans[0])])
             return real(plans)
         ns = sorted(len(real([p for _f, p in v]).h) for v in cells.values())
-        for p in (mock.patch.object(grading, "merge_plan_set", merge),
+        for p in (mock.patch.object(grading, "merge_plan_set", merge), mock.patch.object(plansetmem, "HOT_MB", 1e6),
                   mock.patch.object(grading.PlanPack, "WHOLE_MAX", ns[self.N // 2])):
             p.start()
             self.addCleanup(p.stop)
         self.want = [self.bits(c) for c in range(self.N)]
-        packs = [e[0][1] for e in self.pl._plan_sets.values()]
+        packs = [e.got[1] for e in self.sets()]
         self.assertEqual({bool(p._small) for p in packs}, {True, False})
         self.mb = sum(p.nbytes for p in packs) / 1e6
         grading.clear_plan_sets()
@@ -375,18 +415,19 @@ class InTurnTest(unittest.TestCase):
 
     def bits(self, c):
         pack = self.pl._plan_set([(14, 1, c)], False)[1]
-        return [np.asarray(getattr(pack, k)).tobytes() for k in (*grading.PlanPack._SEG, "abd", "of", "nb", "box", "s0")]
+        return [np.asarray(getattr(pack, k, 0)).tobytes()
+                for k in (*grading.PlanPack._SEG, "abd", "of", "nb", "box", "s0", "width_delta", "probe_half")]
 
     def sets(self):
-        return [e[0][1] for e in self.pl._plan_sets.values()]
+        return list(self.pl._plan_sets.values())
 
     def test_each_merged_once(self):
         for _ in range(4):
             for c in range(self.N):
                 self.assertEqual(self.bits(c), self.want[c])
         self.assertEqual(self.merged, list(range(self.N)))
-        self.assertGreater(sum(type(p) is plansetmem.Packed for p in self.sets()), 25)
-        self.assertLessEqual(sum(map(plansetmem.nbytes, self.sets())), 0.8e6 * self.mb)
+        self.assertGreater(sum(e.got is None for e in self.sets()), 25)
+        self.assertLessEqual(sum(e.nbytes() for e in self.sets()), 0.8e6 * self.mb)
 
     def test_many_threads_and_sheds(self):
         bad = []
@@ -412,7 +453,7 @@ class InTurnTest(unittest.TestCase):
         self.assertFalse(grading._PLAN_SETS_FIT.locked())
         for c in range(3):
             self.bits(c)
-        self.assertLessEqual(sum(map(plansetmem.nbytes, self.sets())), 0.8e6 * self.mb)
+        self.assertLessEqual(sum(e.nbytes() for e in self.sets()), 0.8e6 * self.mb)
 
 
 if __name__ == "__main__":

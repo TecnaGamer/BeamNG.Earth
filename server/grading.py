@@ -173,7 +173,8 @@ PLAN_SETS_MAX = 48          # cell sets whose merged plans a planner keeps, the 
                             # 16, one Yokohama tile's viaduct reads 39 sets in turn and merged them 108 times
                             # (2026-12-23) ...
 PLAN_SETS_MB = 512          # ... and the MB all the process's planners' sets hold (budget.apply: less on a small machine),
-                            # the ones not read lately in a short form (plansetmem.HOT_MB), the oldest dropped past it.
+                            # the ones not read lately in a short form (plansetmem.HOT_MB), the oldest dropped past it:
+                            # their packs' arrays, not the plans welded or trimmed for a set (1-3 MB for 4 cells).
                             # In Baltimore a set's PlanPack takes 1-5 MB a cell, 4 cells 7-15 MB, and its last window's
                             # slopes beside it (_batter_window). Capped by their number alone, 18 sets of twice that
                             # size held ~250 MB in a road process of a 16 GB machine
@@ -9734,38 +9735,53 @@ _STAGE_CROWD = [0]              # road stages being made, or cells planned side 
 _STAGE_CROWD_LOCK = threading.Lock()
 
 
-# The planners' kept plan sets (_Planner._plan_set; each planner's in its _plan_sets, so they go with it: {cells: [set,
-# its last use]}, the least recently used first), one MB cap over every planner of the process, whichever PlanStore's
-# (a late process makes one per retry). A lock of their own, taken last: nothing is asked, packed or unpacked and no
-# other lock is taken under it, so a shed (another thread, budget.tree_publisher's) waits for no planner's or store's
-# lock.
+# The planners' kept plan sets (_Planner._plan_set; each planner's in its _plan_sets, so they go with it: {cells: _KeptSet},
+# the least recently used first), one MB cap over every planner of the process, whichever PlanStore's (a late process
+# makes one per retry). A lock of their own, taken last: nothing is asked, packed or unpacked and no other lock is taken
+# under it, so a shed (another thread, budget.tree_publisher's) waits for no planner's or store's lock.
 _PLAN_SETS_LOCK = threading.Lock()
 _PLAN_SETS_FIT = threading.Lock()       # held by the one thread that makes them fit (_fit_plan_sets)
+_PLAN_SETS_MORE = [False]               # it is to look again: sets came meanwhile
 _PLAN_SETS_OF = weakref.WeakSet()       # the planners with kept sets
 _PLAN_SETS_USE = itertools.count(1)
 
 
+class _KeptSet:
+    """A kept plan set: got ((plans, PlanPack), None while it is only kept short), short ((plans, plansetmem.Packed), None
+    before it was first made; it stays beside got once it is, so a set read in turn with others is packed once: packing
+    takes 5 times what unpacking does), its last use."""
+    __slots__ = ("got", "short", "use")
+
+    def __init__(self, got):
+        self.got, self.short, self.use = got, None, next(_PLAN_SETS_USE)
+
+    def nbytes(self):
+        """(what the short form leaves as it is, it shares with the pack made from it)"""
+        if self.got is None:
+            return self.short[1].nbytes
+        return getattr(self.got[1], "nbytes", 0) + (self.short[1].own if self.short else 0)
+
+
 def _kept_plan_set(planner, mk):
     """planner's kept set mk ((plans, PlanPack)), now the last used, or None."""
-    import plansetmem
     with _PLAN_SETS_LOCK:
         memo = planner.__dict__.get("_plan_sets")
         e = memo.pop(mk, None) if memo else None
         if e is None:
             return None
         memo[mk] = e
-        e[1] = next(_PLAN_SETS_USE)
-        got = e[0]
-    if type(got[1]) is not plansetmem.Packed:
+        e.use = next(_PLAN_SETS_USE)
+        got, short = e.got, e.short
+    if got is not None:
         return got
-    out = (got[0], got[1].whole())
+    got = (short[0], short[1].whole())
     with _PLAN_SETS_LOCK:
-        if e[0] is got:
-            e[0] = out
-        elif type(e[0][1]) is not plansetmem.Packed:
-            out = e[0]                  # (another thread's, made meanwhile: one copy)
+        if e.got is None:
+            e.got = got
+        else:
+            got = e.got                 # (another thread's, made meanwhile: one copy)
     _fit_plan_sets()
-    return out
+    return got
 
 
 def _keep_plan_set(planner, mk, got):
@@ -9776,7 +9792,7 @@ def _keep_plan_set(planner, mk, got):
     with _PLAN_SETS_LOCK:
         memo = planner.__dict__.setdefault("_plan_sets", {})
         gone.append(memo.pop(mk, None))
-        memo[mk] = [got, next(_PLAN_SETS_USE)]
+        memo[mk] = _KeptSet(got)
         _PLAN_SETS_OF.add(planner)
         while len(memo) > PLAN_SETS_MAX:
             gone.append(memo.pop(next(iter(memo))))
@@ -9784,37 +9800,58 @@ def _keep_plan_set(planner, mk, got):
 
 
 def _fit_plan_sets():
-    """The process's kept sets past the last read plansetmem.HOT_MB of them put in their short form, then the oldest past
-    PLAN_SETS_MB dropped; never the last read one (its tile asks for it dozens of times). By one thread at a time:
-    another's sets meanwhile are seen by its drop, or at the next set kept or unpacked."""
-    import plansetmem
+    """The process's kept sets made to fit, by one thread at a time (another only says there is more): the least recently
+    read put in their short form while the whole ones hold over plansetmem.HOT_MB, or all of them over PLAN_SETS_MB; none
+    left to shorten, the oldest dropped past PLAN_SETS_MB. Never the last read one (its tile asks for it dozens of
+    times)."""
+    _PLAN_SETS_MORE[0] = True
+    while _PLAN_SETS_MORE[0] and _PLAN_SETS_FIT.acquire(blocking=False):
+        try:
+            while _PLAN_SETS_MORE[0]:
+                _PLAN_SETS_MORE[0] = False
+                while _fit_step():
+                    pass
+        finally:
+            _PLAN_SETS_FIT.release()
 
-    def kept():         # (under _PLAN_SETS_LOCK) the last read first
-        return sorted(((e[1], k, e, m) for m in [p.__dict__.get("_plan_sets", {}) for p in _PLAN_SETS_OF]
-                       for k, e in m.items()), key=lambda r: -r[0])
-    if not _PLAN_SETS_FIT.acquire(blocking=False):
-        return
-    try:
-        hot, held, idle, gone = min(plansetmem.HOT_MB, PLAN_SETS_MB / 2) * 1e6, 0, [], []
-        with _PLAN_SETS_LOCK:
-            for i, (_use, _k, e, _m) in enumerate(kept()):
-                if type(e[0][1]) is not plansetmem.Packed:
-                    held += plansetmem.nbytes(e[0][1])
-                    if i and held > hot:
-                        idle.append((e, e[0]))
-        for e, got in idle:
-            short = (got[0], plansetmem.Packed(got[1]))
-            with _PLAN_SETS_LOCK:
-                if e[0] is got:
-                    e[0] = short
-        with _PLAN_SETS_LOCK:
-            held = 0
-            for i, (_use, k, e, m) in enumerate(kept()):
-                held += plansetmem.nbytes(e[0][1])
-                if i and held > PLAN_SETS_MB * 1e6:
-                    gone.append(m.pop(k))
-    finally:
-        _PLAN_SETS_FIT.release()
+
+def _fit_step():
+    """One set packed for _fit_plan_sets, whatever needs no packing done before it; False: they fit."""
+    import plansetmem
+    gone = []           # (freed past the lock)
+    with _PLAN_SETS_LOCK:
+        kept = sorted(((e.use, k, e, m) for m in [p.__dict__.get("_plan_sets", {}) for p in _PLAN_SETS_OF]
+                       for k, e in m.items()), key=lambda r: r[0])
+        size = {id(e): e.nbytes() for _use, _k, e, _m in kept}
+        total, whole = sum(size.values()), sum(size[id(e)] for _use, _k, e, _m in kept if e.got is not None)
+        pack = None
+        for _use, _k, e, _m in kept[:-1]:
+            if whole <= plansetmem.HOT_MB * 1e6 and total <= PLAN_SETS_MB * 1e6:
+                return False
+            if e.got is None:
+                continue
+            if e.short is None:
+                pack, got, use = e, e.got, e.use
+                break
+            gone.append(e.got)
+            e.got = None
+            whole -= size[id(e)]
+            total -= size[id(e)] - e.short[1].nbytes
+        else:
+            for _use, k, e, m in kept[:-1]:
+                if total <= PLAN_SETS_MB * 1e6:
+                    break
+                gone.append(m.pop(k))
+                total -= e.nbytes()
+    if pack is None:
+        return False
+    short = (got[0], plansetmem.Packed(got[1]))
+    with _PLAN_SETS_LOCK:
+        if pack.got is got:
+            pack.short = short
+            if pack.use == use:         # (read meanwhile: it stays whole)
+                pack.got = None
+    return True
 
 
 def clear_plan_sets():

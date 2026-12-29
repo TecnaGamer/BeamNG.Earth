@@ -8,7 +8,7 @@ array as its runs of equal rows; read again, the arrays are made back from them,
 What a pack only remembers (DERIVED) is left out: made again when it is asked for."""
 import numpy as np
 
-HOT_MB = 40.0               # MB of a process's sets kept as they are, the last read ones (at most half its cap)
+HOT_MB = 40.0               # MB of a process's sets kept as they are, the last read ones
 MIN_BYTES = 4096            # an array under this stays as it is
 SMALL = "_small"            # PlanPack's packed arrays, a dict of its own
 DERIVED = ("_batter_window", "_ext")    # (_Planner._batter_window's last one, PlanPack.batter_rows' extents)
@@ -32,16 +32,17 @@ def _runs(b):
 
 
 class Packed:
-    """A PlanPack in its short form: whole() gives it back."""
+    """A PlanPack in its short form: whole() gives it back. nbytes: of all its arrays; own: of those the pack does not
+    have (the others, rest, are the pack's)."""
 
-    __slots__ = ("cls", "rest", "arrays", "nbytes", "small")
+    __slots__ = ("cls", "rest", "arrays", "nbytes", "own", "small")
 
     def __init__(self, pack):
         # (a copy: another thread can keep the pack's slopes on it meanwhile, grading._batter_window)
         self.cls, d = type(pack), dict(pack.__dict__)
         for name in DERIVED:
             d.pop(name, None)
-        self.rest, self.arrays, self.nbytes = {}, {}, 0
+        self.rest, self.arrays, self.nbytes, self.own = {}, {}, 0, 0
         # (PlanPack._small's arrays by the same rules, as (_small, name))
         small = d.pop("_small", None)
         self.small = small is not None
@@ -73,6 +74,7 @@ class Packed:
             else:
                 self.arrays[name] = how
                 self.nbytes += size
+                self.own += size
 
     def whole(self):
         out = dict(self.rest)
@@ -99,8 +101,3 @@ class Packed:
 
 def _count(n, dtype):
     return (2 * np.arange(n, dtype=np.uint64)).astype(dtype)[:, None]
-
-
-def nbytes(pack):
-    """Bytes pack holds (a PlanPack or its short form: both count their packed arrays too)."""
-    return getattr(pack, "nbytes", 0)
