@@ -343,7 +343,7 @@ class DecodeTest(Witnessing, unittest.TestCase):
         md = self.run_on(self.w1)
         real = osmtags.join
 
-        def join(f, tags, geometry=None):
+        def join(f, tags, geometry=None, **_kw):
             out = real(f, tags, geometry)
             for t in tags.values():
                 t["_coords"] = np.zeros((1, 2))

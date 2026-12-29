@@ -60,7 +60,6 @@ os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
 # other player's): read by numpy at its import, inherited by the processes started from here (npyguard.py)
 import npyguard  # noqa: E402,F401  (first: numpy's AVX-512 kernels held back before anything imports numpy)
 
-import argparse  # noqa: E402
 import earthargs  # noqa: E402
 import asyncio  # noqa: E402
 import contextlib  # noqa: E402
@@ -202,6 +201,11 @@ import radio as radiomod  # noqa: E402
 import airtraffic as airtrafficmod  # noqa: E402
 import snow as snowmod  # noqa: E402
 import liveaudio as liveaudiomod  # noqa: E402
+
+fast.require(726, "world request routing")
+if getattr(fast._ef, "WORLD_REQUEST_ABI", None) != 1:
+    raise fast.NativeMissing(f"world requests need WORLD_REQUEST_ABI 1: {fast.REBUILD}")
+_world_request = fast._ef.world_request
 
 PROTOCOL = 4
 # the modding API calls (api.lua) this server answers since 1.14, in its hello (an optional field, protocol unchanged):
@@ -417,17 +421,21 @@ URGENT_ELSEWHERE = os.environ.get("BNE_URGENT_ELSEWHERE", "on") != "off"
 PHOTO_PROCESS_MIN_CPUS = 12
 
 
+@functools.cache
+def _worker_sizing():
+    fast.require(726, "worker sizing")
+    if getattr(fast._ef, "WORKER_SIZING_ABI", None) != 1:
+        raise fast.NativeMissing("worker sizing needs WORKER_SIZING_ABI 1: " + fast.REBUILD)
+    return fast._ef.WorkerSizing
+
+
 def photo_process(cpus=None, small=None):
     """Whether the requested blocks' photos get their process (PHOTO_PROCESS_MIN_CPUS, not on a small machine: the
     comment above said so, the code only counted CPUs until 2026-11-11, and a 16-thread 16 GB PC ran it at ~0.8-0.9 GB
     beside a ~9.7 GB server; BNGE_PHOTO_PROCESS=on / off overrides)."""
-    force = os.environ.get("BNGE_PHOTO_PROCESS", "").lower()
-    if force in ("on", "off"):
-        return force == "on"
     import budget
-    cpus = (os.cpu_count() or 0) if cpus is None else cpus
-    small = budget.small() if small is None else small
-    return cpus >= PHOTO_PROCESS_MIN_CPUS and not small
+    return _worker_sizing().photo(os.environ.get("BNGE_PHOTO_PROCESS", ""), cpus, small, PHOTO_PROCESS_MIN_CPUS,
+                                  os, budget)
 # A block waits at most this long for its stand-in photo started beside it (cold: the photo process queued behind
 # imagery downloads and a block built in 1.4 s waited 99.5 s for it, nyc_speed.py --cold 2026-11-02)
 STANDIN_WAIT_S = 1.0
@@ -802,10 +810,7 @@ EMERGENCY_OFF = ("trees", "gas_stations", "airports")
 
 def lean_processes(tier):
     """The lean tier's process count (LEAN_PROCS; BNGE_LEAN_PROCS 4, 2 or 1 overrides)."""
-    v = os.environ.get("BNGE_LEAN_PROCS", "")
-    if v in ("1", "2", "4"):
-        return int(v)
-    return LEAN_PROCS.get(tier, 4)
+    return _worker_sizing().lean(os.environ.get("BNGE_LEAN_PROCS", ""), tier, LEAN_PROCS)
 
 
 FAR_ELASTIC = os.environ.get("BNGE_FAR_ELASTIC", "on") != "off"     # ... those past FAR_DRIVE only while used (pools.py)
@@ -900,9 +905,10 @@ def server_threads():
     launcher pinned the server beside the game (cpupin; the loading boost widens it)."""
     n = os.cpu_count() or 4
     try:
-        return min(n, len(os.sched_getaffinity(0)))
+        affinity = len(os.sched_getaffinity(0))
     except (AttributeError, OSError):       # (Windows: no affinity call here; the machine's)
-        return n
+        affinity = None
+    return _worker_sizing().threads(n, affinity)
 
 
 def sharing_machine():
@@ -912,11 +918,8 @@ def sharing_machine():
     on a Steam Deck (8 threads, the small tier) neither showed a gain in four rounds of cold first visits and each
     made some run later (the provisional block +1.1 s with cells handed out, a graded block +10 s once with the
     stages shared, 2026-11-13): there, and on machines between not measured yet, everything is as before."""
-    if "on" in (os.environ.get("BNE_STAGE_SHARE"), os.environ.get("BNE_FIRST_FANOUT")):
-        return True
-    # Off by default for now (2026-11-13): reviews found a shared stage can carry another process's fallback deck
-    # corrections into kept plans; on again once that fix (share-fix) is in. BNE_STAGE_SHARE=on turns it on.
-    return False
+    # Off by default until fallback deck corrections can be shared safely.
+    return _worker_sizing().sharing(os.environ.get("BNE_STAGE_SHARE"), os.environ.get("BNE_FIRST_FANOUT"))
 
 
 def _first_fanout_closed(anchor, gate, cpus=None, lanes=None):
@@ -972,14 +975,9 @@ def v2_pool(name, n, cls, lane=None, slots=False, classed=False, **kwargs):
 
 def prefetch_procs():
     """Block processes for the prefetch lane on this machine (PREFETCH_PROCS_*; BNE_PREFETCH_PROCS overrides)."""
-    if os.environ.get("BNE_PREFETCH_PROCS"):
-        try:
-            return max(1, min(4, int(os.environ["BNE_PREFETCH_PROCS"])))
-        except ValueError:
-            pass
     import budget
-    gb = budget.total_gb() or 0.0
-    return 2 if (os.cpu_count() or 0) >= PREFETCH_PROCS_CPUS and gb >= PREFETCH_PROCS_GB and not budget.small() else 1
+    return _worker_sizing().prefetch(os.environ.get("BNE_PREFETCH_PROCS"), PREFETCH_PROCS_CPUS,
+                                     PREFETCH_PROCS_GB, os, budget)
 BANKS_COMMIT_S = 120.0      # s a block's late rock waits for its anchor's commit at most (Connection.banks_later)
 READY_SET_M = 3000.0        # m: the built blocks round the player the mod is told of (terrain_ready_set)
 # The mod's terrain-follow rule (mod follow.lua): it asks once the player is more than
@@ -1254,6 +1252,7 @@ class TileInfo:
     tex_px: int = 0                     # its texture's size (Server.tile_tex_px; 0: tex_size of its level)
     shape: str | None = None    # its shape file when not tile_name(): a copy under a new material name (reslot)
     cliff_colors: bool = False  # only these tiles need a mesh refresh when their photo changes
+    rock_pending: bool = False  # its rock is neutral: the photo was not on disk yet (rockheal.py)
     mesh_rev: int = 0           # latest immutable cliff-color mesh; survives material reslotting
     tile: object = None         # the farfield tile it was built for (Tile, GTile, Piece)
     coarse: bool = False        # a coarse cover's texture (Server.coarse_texture: rendered again when sent after it)
@@ -1270,29 +1269,32 @@ class TileInfo:
 def warm_cell_key(frame, key, x, y, vx, vy):
     """warm_roads' order of the cells round the car (m): the distance to the cell's middle, WARM_BEHIND_K times as far
     behind the car (moving)."""
-    cla, clo = key.center()
-    cx, cy, _ = frame.geodetic_to_enu(cla, clo, 0.0)
-    dx, dy = float(cx) - x, float(cy) - y
-    d = math.hypot(dx, dy)
-    v = math.hypot(vx, vy)
-    if v > 1.0 and dx * vx + dy * vy < 0:
-        d *= WARM_BEHIND_K
-    return d
+    return _warm_kernel().warm_cell_key(frame.origin, frame.rot, key, (x, y, vx, vy), WARM_BEHIND_K, math.hypot)
 
 
 def warm_first(keys, n_own, first):
     """keys (warm_roads' cells in order) with those of first (the bridge-ahead lane's cells, (z, x, y)) that are listed
     after the car's own n_own cells moved up to just after them, in first's order; the same cells, nothing added."""
-    want = []
-    for c in first:
-        c = tuple(int(v) for v in c)
-        if c not in want:
-            want.append(c)
-    rest = keys[n_own:]
-    up = [k for c in want for k in rest if tuple(k) == c]
-    if not up:
-        return keys
-    return keys[:n_own] + up + [k for k in rest if k not in up]
+    return _warm_kernel().warm_first(keys, n_own, _lane_cells(first))
+
+
+def _lane_cells(first):
+    cells = (tuple(int(v) for v in c) for c in first)
+    return [c for c in cells if len(c) == 3]
+
+
+def _place_kernel():
+    fast.require(726, "map destination requests")
+    if getattr(fast._ef, "PLACE_REQUEST_ABI", None) != 2:
+        raise fast.NativeMissing(f"map preloading needs PLACE_REQUEST_ABI 2: {fast.REBUILD}")
+    return fast._ef
+
+
+def _warm_kernel():
+    fast.require(726, "road prefetch")
+    if getattr(fast._ef, "WARM_PRIORITY_ABI", None) != 1:
+        raise fast.NativeMissing(f"road prefetch needs WARM_PRIORITY_ABI 1: {fast.REBUILD}")
+    return fast._ef
 
 
 def ahead_points(x, y, vx, vy, tree=None):
@@ -1424,10 +1426,31 @@ def game_running(at_start=True):
         return True
 
 
+def world_hello_kernel():
+    fast.require(726, "world stream negotiation")
+    if getattr(fast._ef, "WORLD_HELLO_ABI", None) != 1:
+        raise fast.NativeMissing(f"world stream negotiation needs WORLD_HELLO_ABI 1: {fast.REBUILD}")
+    return fast._ef
+
+
+def _road_settings_kernel():
+    fast.require(726, "road settings")
+    if getattr(fast._ef, "ROAD_SETTINGS_ABI", None) != 1:
+        raise fast.NativeMissing(f"road settings need ROAD_SETTINGS_ABI 1: {fast.REBUILD}")
+    return fast._ef
+
+
 def road_tracker(conn):
     """A connection's road tiles' tracker: geotiles (roads.GeoTracker) when its mod places them (Connection.road_geo),
     else the anchor's."""
     return roadsmod.GeoTracker() if getattr(conn, "road_geo", False) else roadsmod.Tracker()
+
+
+def _graphics_kernel():
+    fast.require(726, "world graphics settings")
+    if getattr(fast._ef, "WORLD_GRAPHICS_ABI", None) != 1:
+        raise fast.NativeMissing(f"world graphics settings need WORLD_GRAPHICS_ABI 1: {fast.REBUILD}")
+    return fast._ef
 
 
 OSM_FUEL_THREADS = 2     # OpenStreetMap fuel cells fetched at once (Server.osm_fuel_want)
@@ -1695,7 +1718,7 @@ class Server:
         self.prov_info = {}             # (aid, cx, cy) -> a provisional follow block's info (until the graded one)
         self.base_shown = OrderedDict()  # (aid, cx, cy) -> the base photo name last sent for that block (note_base)
         self.ground_bases = {}          # (aid, cx, cy) -> its ground stand-in photos (write_ground_base), until graded
-        self.ground_pool = ThreadPoolExecutor(1, thread_name_prefix="ground-ahead")   # groundahead.py
+        self.ground_pool = ThreadPoolExecutor(1, thread_name_prefix="ground-ahead")   # groundahead/core.rs
         # the bridges round each car for the mod's deck guard (deckspans.py; reads map cells: not behind the ground ahead)
         self.deck_pool = ThreadPoolExecutor(1, thread_name_prefix="deck-spans")
         # the water plans (Connection.sea_tiles) apart: a plan takes seconds and holds while a teleport's block is
@@ -1961,6 +1984,7 @@ class Server:
         self.make_fast_pool = None      # n -> such a pool (main_async: the road pool's initializer), or None
         self.models_ahead = None        # threedmr.Ahead (main: the 3dmr models' outlines asked for ahead of the tiles)
         self.models_looked = -math.inf  # time.monotonic() of models_look's last look
+        self.rock_heal = None           # rockheal.RockHeal, from the first rock built without its photo (rock_wait)
         self.late = None                # latework.LateWork (start_late: road content built short, built again later)
         self.late_pool = None
         # the settings page's "Restart world server" (srvrestart.py): the start-time values of the settings read only
@@ -2231,11 +2255,7 @@ class Server:
 
     def claimed_sessions(self):
         """Earlier runs' sessions still owned by connected or reconnecting games."""
-        out = self.stream_leases.sessions()
-        for c in self.connections:
-            if getattr(c, "lease", None) is None:
-                out |= c.sessions
-        return out
+        return streamleases.sweeper().claimed_sessions(self)
 
     def _ground_textures(self, user_dir, game_dir):
         """(a thread) the wet look's packs at the photo size in use (terrainprefill.prefill only_wet: level files only),
@@ -2284,39 +2304,10 @@ class Server:
         saved for the launcher's next start (apppaths.set_user_dir) when it is one the game has run in (its log is
         there), is apart from the app's own folder and is no other folder inside the present one. The message's "kept"
         says whether it was: only then does a new start put it right (the mod's text)."""
-        if not isinstance(game_path, str) or not game_path.strip():
-            return
-        game = os.path.normpath(game_path.strip())
-        apppaths = None
-        try:
-            apppaths, _ = _app_modules()
-            network = not apppaths.on_a_drive(game)     # (a network path: compared as text, never looked up or kept)
-        except Exception:           # (no apppaths: compared as text below)
-            network = False
-        if not network and not os.path.isdir(game):     # (a path we cannot see: Proton's C:/users/steamuser/..., a
-            return                                      # Flatpak sandbox's home: not ours to judge)
-        same = apppaths.same_dir(game, self.user_dir) if apppaths is not None and not network else \
-            os.path.normcase(game) == os.path.normcase(os.path.normpath(self.user_dir))
-        if same:
-            return
-        keep = False
-        if apppaths is not None and not network:
-            dd = apppaths.data_dir()
-            keep = (os.path.isfile(os.path.join(game, "beamng.log")) and not apppaths.inside(game, dd)
-                    and not apppaths.in_user_folder(dd, game)
-                    and not apppaths.other_user_folder(game, self.user_dir))
-        log.error("the game's user folder is %s, but this server writes into %s: the game cannot find the world's "
-                  "files (GitHub #770)%s", game, self.user_dir,
-                  "; the next start uses the game's folder" if keep else
-                  "; not kept (a network folder, no game log there, the app's folder, or a folder inside this one): start with "
-                  "--user-dir and that folder to use it")
-        if keep:
-            try:
-                apppaths.set_user_dir(game)
-            except OSError as e:
-                keep = False
-                log.warning("could not save the game's user folder: %s", e)
-        conn.send({"type": "user_dir_mismatch", "game": game, "server": self.user_dir, "kept": keep})
+        fast.require(718, "user folder check")
+        if getattr(fast._ef, "PROFILE_MSG_ABI", None) != 1:
+            raise fast.NativeMissing(f"user folder check needs PROFILE_MSG_ABI 1: {fast.REBUILD}")
+        return fast._ef.profile_check_user_dir(self, conn, game_path, os.path, _app_modules, log)
 
     def claim_sessions(self, conn, sessions):
         """hello / pose `sessions` of a connection: the session folders whose files the game's objects
@@ -2326,50 +2317,19 @@ class Server:
         streamleases.claim_sessions(self, conn, sessions, log)
 
     def drop_claims(self, conn):
-        """A connection closed: the sessions it claimed are orphans again (the game may come back,
-        perhaps to yet another server), their grace starting now. Called once the connection left
-        self.connections."""
-        if getattr(conn, "lease", None) is not None:
-            return                      # TCP EOF does not mean that the game's objects disappeared
-        others = self.claimed_sessions()
-        now = time.monotonic()
-        for sid in conn.sessions - others:
-            if sid in self.orphans:
-                self._restart_grace(sid, now)
-        conn.sessions = set()
-
-    def _restart_grace(self, sid, now):
-        """A session's grace starts again at `now`. The stored value always changes, so a sweep that read the old one
-        sees the restart (_finish_session_sweep compares them): Windows' monotonic clock ticks every ~15.6 ms, and a
-        restart in the same tick as the sweep's snapshot left the value equal and the folder was deleted
-        (test_sweep_rechecks_ownership_after_listing, Windows CI, gate 297)."""
-        prev = self.orphans.get(sid)
-        self.orphans[sid] = now if prev is None or now > prev else math.nextafter(prev, math.inf)
+        """Restart grace for orphaned sessions once the connection has left self.connections."""
+        streamleases.sweeper().drop_session_claims(self, conn)
 
     def release_session(self, sid):
-        """An adopted session the game no longer uses: its files go through the rate-limited delete
-        queue (the game loaded them, P9), the marker and the folders last."""
-        if self.orphans.pop(sid, None) is None:
-            return
-        # (_session_paths: its base photos' packed copies first; this listed the folders alone, and every released
-        # session left all its packs in the game's terrain texture cache, 2026-11-25)
-        paths = self._session_paths(sid)
-        log.info("session %s released by the game: deleting its %d files", sid, len(paths) - 3)
-        self.queue_delete(paths)
+        """Queue the adopted session's files and packed photos, then its marker and folders."""
+        streamleases.sweeper().release_session(self, sid, log)
 
     def _session_sweep_snapshot(self):
-        now = time.monotonic()
-        claimed = self.claimed_sessions()
-        heartbeat = []
-        if now - self.heartbeat_at >= SESSION_HEARTBEAT_S:
-            self.heartbeat_at = now
-            heartbeat = [self.sid, *sorted(claimed)]
-        candidates = [(sid, since) for sid, since in sorted(self.orphans.items())
-                      if sid not in claimed and now - since >= self.orphan_s]
-        return heartbeat, candidates, self.orphan_s
+        return streamleases.sweeper().session_sweep_snapshot(self, time.monotonic(), SESSION_HEARTBEAT_S)
 
     def _session_sweep_files(self, heartbeat, candidates, grace, list_files=True):
-        """Touch heartbeats before checking orphan markers. The caller owns the claim state."""
+        """Touch heartbeats before checking orphan markers. The caller owns the claim state.
+        (Python, not Rust: a worker thread walks folders of ~11k files here, test_exit_network: session_files)"""
         for sid in heartbeat:
             self._touch(sid)
 
@@ -2391,19 +2351,7 @@ class Server:
         return expired
 
     def _finish_session_sweep(self, expired):
-        # A game can reconnect or disconnect during the I/O. A new claim or a new grace
-        # invalidates that scan. Transfer ownership to the paced queue in the same loop turn.
-        claimed = self.claimed_sessions()
-        gone = []
-        for sid, since, paths in expired:
-            if sid in claimed or self.orphans.get(sid) != since:
-                continue
-            del self.orphans[sid]
-            log.info("session %s of an earlier run: no game claimed it, deleting it file by file", sid)
-            if paths is not None:
-                self.queue_delete(paths)
-            gone.append(sid)
-        return gone
+        return streamleases.sweeper().finish_session_sweep(self, expired, log)
 
     def sweep_sessions(self, remove=True):
         """Sweep synchronously for offline callers. With remove=False the caller removes the folders."""
@@ -2415,13 +2363,10 @@ class Server:
         # A lost socket may belong to a minimized or paused game. Only a complete reconnect
         # snapshot or an exited game releases its terrain. The launch-time process hint is stale here.
         cutoff = time.monotonic() - LEASE_GRACE_S
-        detached = [l for l in self.stream_leases.entries.values() if l.terrain_pinned
-                    and l.connection is None and l.detached_at <= cutoff]
+        sweep = streamleases.sweeper()
+        detached = sweep.detached_terrain(self, cutoff)
         if detached and not await asyncio.to_thread(game_running, False):
-            for lease in detached:
-                if lease.connection is None and lease.detached_at <= cutoff:
-                    self.remove_revision_files(self.block_files.close(lease.token))
-                    lease.terrain_pinned = False
+            sweep.release_detached_terrain(self, detached, cutoff)
         self.expire_leases()
         now_m = time.monotonic()
         if now_m - self.__dict__.setdefault("_scratch_swept_at", now_m) >= SCRATCH_SWEEP_S:     # (swept at the start)
@@ -2438,18 +2383,7 @@ class Server:
         their pooled slots go back to the pool, their anchors' files and their sessions' folders follow the usual
         rules (the sessions' grace starts now, as drop_claims's)."""
         now = time.monotonic() if now is None else now
-        gone = self.stream_leases.expire(now, LEASE_GRACE_S)
-        if not gone:
-            return 0
-        others = self.claimed_sessions()
-        for lease in gone:
-            log.info("stream lease %s: its game gone %.0f s: released (%d slots, %d anchors, %d sessions)",
-                     lease.token[:8], now - lease.detached_at, len(lease.slots), len(lease.anchors), len(lease.sessions))
-            self.slots_let_go(set(lease.slots))
-            for sid in lease.sessions - others:
-                if sid in self.orphans:
-                    self._restart_grace(sid, now)
-        return len(gone)
+        return streamleases.sweeper().expire_stream_leases(self, now, LEASE_GRACE_S, log)
 
     def snap(self, v):
         """Nearest block centre coordinate on the layout's grid (256 m; M4 512²: 128 m)."""
@@ -3315,9 +3249,6 @@ class Server:
             parts, n = terrainpatchmod.build(anchor.frame, elev, box, path)
         return [(f"{self.vfs_dir}/{os.path.basename(p)}", c) for p, c in parts], n
 
-    WARM_ORDER = {"roads": 0, "infrastructure": 1, "town_areas": 1, "buildings": 2, "building_parts": 3, "water": 4}
-    WARM_PLACE_LAYERS = ("roads", "infrastructure")
-
     def place_needs(self, anchor, x, y, radius=None):
         """The set of (cell, layer)s the road tiles the mod will want around (x, y) (roads.SEND_M, or radius) read."""
         water = 1 + seacarvemod.LINE_CELLS if self.sea is not None else 0
@@ -3359,41 +3290,44 @@ class Server:
         return n
 
     def warm_place(self, anchor, x, y, radius=None, kind="demand"):
-        """The roads and bridges (WARM_PLACE_LAYERS) of the road tiles the mod will want around (x, y) (roads.SEND_M,
-        or radius), fetched at once, nearest first: the first block's grading and the road tiles wait for them, and on a
+        """The roads and bridges (placedest.rs) of the road tiles the mod will want around (x, y) (roads.SEND_M, or
+        radius), fetched at once, nearest first: the first block's grading and the road tiles wait for them, and on a
         fresh place they came one after another as each part of the work asked (GitHub #241). kind: the fetches'
         priority (netfetch; a hover's preload: "prefetch"). Returns how many were queued."""
+        rock = getattr(self, "rock_photo", ()) if kind == "demand" and getattr(self, "imagery", None) is not None else ()
+        if rock:        # (the photo of the rock's colour: asked for before the first walls and far tiles are built)
+            self.imagery.warm(anchor.frame, [(x, y)], self.layout.block * heightmap.SQUARE / 2 + IMG_WARM_MARGIN,
+                              self.layout.block * heightmap.SQUARE / BASE_RENDER_PX, rock=rock)
         if self.mapdata is None:
             return 0
-        needs = Server.place_needs(self, anchor, x, y, radius)
+        import gradesep
 
         def where(k):
             la, lo = k.center()
             e, n, _ = anchor.frame.geodetic_to_enu(la, lo, 0.0)
             return math.hypot(float(e) - x, float(n) - y)
-        # (only what the first block's grading and the bridges wait for: each road tile asks for its own buildings and
-        # water when it starts; all of it at once kept a Steam Deck's 4 cores from the road tiles themselves)
-        # (and the town signs' communes of the cells under the car: the first road tile waited ~2-5 s for their
-        # division areas after the block, ~40 MB of a French place's row groups that its neighbours' cells share;
-        # fetched now they come beside the block's heights. The same cells the tile asks for, no more)
-        towns = {(k, "town_areas") for tx, ty in roadsmod.tiles_near(x, y, 1.0)
-                 for k in roadsmod.cells_of_tile(anchor.frame, tx, ty)}
-        order = sorted([kl for kl in needs if kl[1] in self.WARM_PLACE_LAYERS] + sorted(towns, key=str),
-                       key=lambda kl: (self.WARM_ORDER.get(kl[1], 9), where(kl[0]), str(kl[0]), kl[1]))
+        # Request only the road and bridge layers needed for grading,
+        # plus town areas directly under the player for the first signs.
+        same_coast = kind == "demand" and (radius is None or radius == roadsmod.SEND_M)
+        order, coast = _place_kernel().place_layers(roadsmod.cells_of_tile, anchor.frame,
+                                      roadsmod.tiles_near(x, y, roadsmod.SEND_M if radius is None else radius),
+                                      roadsmod.tiles_near(x, y, 1.0), gradesep.ON, mapcells.CellKey, where,
+                                      same_coast and getattr(self.sea, "prefetch_full", None) is not None)
         n = self.mapdata.warm(order, kind)
         if kind != "demand":            # (a hover's preload: the cells alone)
             return n
         if getattr(self.sea, "prefetch_full", None) is not None:   # (the coast's sea floors: NOAA's slow requests
                                                                    # from now, not when a deck asks)
-            own = {(k.x, k.y): where(k) for tx, ty in roadsmod.tiles_near(x, y, roadsmod.SEND_M)
-                   for k in roadsmod.cells_of_tile(anchor.frame, tx, ty)}
-            self.sea.prefetch_full(sorted(own, key=lambda k: (own[k], k)))
+            if not same_coast:
+                own = {(k.x, k.y): where(k) for tx, ty in roadsmod.tiles_near(x, y, roadsmod.SEND_M)
+                       for k in roadsmod.cells_of_tile(anchor.frame, tx, ty)}
+                coast = sorted(own, key=lambda k: (own[k], k))
+            self.sea.prefetch_full(coast)
         import roadz        # (the measured road heights of the same cells, kept on disk for the road processes)
         if roadz.PROVIDER is not None:
             # (nearest the player first from now on: the prefetch, roadz.PREFETCH_ON; a preload's spot is no anchor)
             near = Server.late_focus(self, anchor, x, y) if hasattr(anchor, "id") else None
-            roadz.PROVIDER.warm(sorted({kl[0] for kl in order if kl[1] == "roads"}, key=lambda k: (where(k), str(k))),
-                                near)
+            roadz.PROVIDER.warm([k for k, layer in order if layer == "roads"], near)
         return n
 
     def preloader(self):
@@ -3710,6 +3644,8 @@ class Server:
             late = getattr(self, "late", None)
             if content and late is not None:    # (built again later if it was not kept: latework.py)
                 late.note(gx, gy)
+            if content and (res["content"][2] or {}).get("photo_pending"):
+                Server.rock_wait(self, ("near", gx, gy), geotilesmod.info(gx, gy)[2:])
         if res is not None:
             short = (res.get("exact_short") or (res.get("content") and (res["content"][2] or {}).get("complete") is False) or
                      (res.get("skin") and res["skin"][1].get("complete") is False))
@@ -3783,7 +3719,8 @@ class Server:
 
     def prebuild_geo(self, gx, gy):
         """Saved areas' world phase: geotile (gx, gy)'s road content built into the revisit cache in a road process
-        (blockworker.prebuild_geo), the game sent nothing. -> its revisit key, or None (not complete: tried later)."""
+        (blockworker.prebuild_geo), the game sent nothing. -> its revisit key, or None (not complete: tried later),
+        blockworker.NO_PHOTO (short of its rock's photo alone)."""
         if self.mapdata is None or self.road_pool is None or not revisitmod.ON:
             return None
         import roadz
@@ -4414,12 +4351,7 @@ class Server:
     def set_dej(self, on):
         """The settings page's German junction signs switch (message german_junctions): True when it changed (the road
         tiles and the sign tiles are then sent again, as the gas stations' and the direction signs' are)."""
-        on = bool(on)
-        changed = on != self.dej_on
-        self.dej_on = on
-        if changed:
-            log.info("German junction signs %s (settings)", "on" if on else "off")
-        return changed
+        return _road_settings_kernel().road_setting(self, "german_junctions", on, Server.wear_tier, log.info)
 
     def towns_enabled(self):
         """Whether the town signs are built (townentry.enabled: the settings page's Town signs, BNE_TOWNSIGNS), and
@@ -4464,51 +4396,26 @@ class Server:
     def set_road_wear(self, value):
         """The settings page's Road detail (message road_wear {value: 'off' / 'basic' / 'full'}): True when the tier
         changed (the road tiles are then sent again)."""
-        before = Server.wear_tier(self)
-        self.road_wear = value
-        changed = Server.wear_tier(self) != before
-        if changed:
-            log.info("road wear tier %d (settings)", Server.wear_tier(self))
-        return changed
+        return _road_settings_kernel().road_setting(self, "road_wear", value, Server.wear_tier, log.info)
 
     def set_towns(self, on):
         """The settings page's Town signs switch (message town_signs): True when it changed (the road tiles and the
         sign tiles are then sent again, as the gas stations' and the direction signs' are)."""
-        on = bool(on)
-        changed = on != self.towns_on
-        self.towns_on = on
-        if changed:
-            log.info("town signs %s (settings)", "on" if on else "off")
-        return changed
+        return _road_settings_kernel().road_setting(self, "town_signs", on, Server.wear_tier, log.info)
 
     def set_dirs(self, on):
         """The settings page's Direction signs switch (message direction_signs): True when it changed."""
-        on = bool(on)
-        changed = on != self.dirs_on
-        self.dirs_on = on
-        return changed
+        return _road_settings_kernel().road_setting(self, "direction_signs", on, Server.wear_tier, log.info)
 
     def set_rsigns(self, on):
         """The settings page's Road signs switch (message road_signs): True when it changed."""
-        on = bool(on)
-        changed = on != self.rsigns_on
-        self.rsigns_on = on
-        return changed
+        return _road_settings_kernel().road_setting(self, "road_signs", on, Server.wear_tier, log.info)
 
     def set_gas_stations(self, on):
         """The settings page's "Gas stations" switch (the mod's gas_stations; the user, 2026-10-23: off saves their
         cost on a small machine): stations laid out, pads painted and the region's shapes named only while on, never
         on without --gas-stations on. Returns whether it changed (the road tiles are then sent again)."""
-        on = bool(on) and self.gas_allowed
-        if on == self.gas_stations:
-            return False
-        self.gas_stations = on
-        if self.surface is not None and hasattr(self.surface, "gas_pads"):
-            self.surface.gas_pads = on
-            self.surface.clear_fuel_pads()
-        self.pads_stale()               # (the blocks' photos again: with or without their forecourts)
-        log.info("gas stations %s (settings)", "on" if on else "off")
-        return True
+        return _road_settings_kernel().road_setting(self, "gas_stations", on, Server.wear_tier, log.info)
 
     def live_busy(self):
         """The live world has work in flight: a worker pool's jobs (blocks, far tiles, road tiles, far buildings), or
@@ -4911,27 +4818,10 @@ class Server:
         if g is None:
             return
         reach = self.layout.block * heightmap.SQUARE / 2 + gradingmod.T_MAX + 40.0
-        keys = []
-        v = math.hypot(vx, vy)
-        steps = [max(t, m / v) if v > 1.0 else t for t, m in zip(WARM_STEPS_S, WARM_STEPS_MIN_M)]
-        ahead = tree.points_at(steps) if tree is not None else \
-            [(x + vx * t, y + vy * t) for t in steps]
-        n_own = None                    # (keys of the first point: the car's own cells)
-        for (px, py), r in [(p, reach) for p in ahead] + [((x, y), WARM_AROUND)]:
-            la, lo, _ = anchor.frame.enu_to_geodetic(px, py, 0.0)
-            la, lo = float(la), float(lo)
-            dlat = r / 111320.0
-            dlon = r / (111320.0 * max(0.05, dmath.cos(math.radians(la))))
-            near = mapcells.cells_for_bbox(la - dlat, lo - dlon, la + dlat, lo + dlon)
-            if r == WARM_AROUND:        # (the ring: nearest first, behind the car later; not the grid's order)
-                near = sorted(near, key=lambda k: warm_cell_key(anchor.frame, k, x, y, vx, vy))
-            for k in near:
-                if k not in keys:
-                    keys.append(k)
-            if n_own is None:
-                n_own = len(keys)
-        if first and n_own is not None:
-            keys = warm_first(keys, n_own, first)
+        keys = _warm_kernel().warm_plan(
+            anchor.frame.origin, anchor.frame.rot, (x, y, vx, vy), (reach, WARM_AROUND, WARM_BEHIND_K),
+            WARM_STEPS_S, WARM_STEPS_MIN_M, tree, _lane_cells(first) if first else None,
+            mapcells.cells_for_bbox, math.hypot)
         import roadz        # (their lidar read ahead, nearest the player first: no plan waits for it, roadz.prefetch)
         prov = roadz.PROVIDER
         if prov is not None and roadz.PREFETCH_ON:
@@ -5113,7 +5003,87 @@ class Server:
             return
         reach = self.layout.block * heightmap.SQUARE / 2 + IMG_WARM_MARGIN
         pts = tree.points_at(WARM_STEPS_S) if tree is not None else [(x + vx * t, y + vy * t) for t in WARM_STEPS_S]
-        self.imagery.warm(anchor.frame, pts, reach, self.layout.block * heightmap.SQUARE / BASE_RENDER_PX)
+        rock = self.rock_photo
+        self.imagery.warm(anchor.frame, pts, reach, self.layout.block * heightmap.SQUARE / BASE_RENDER_PX,
+                          **({"rock": rock} if rock else {}))
+
+    @functools.cached_property
+    def rock_photo(self):
+        """The photo the rock's colour comes from (cliffcolors.rock_source), () with the rock off."""
+        import cliffcolors
+        import cliffsettings
+        return cliffcolors.rock_source() if cliffsettings.SETTINGS.projected else ()
+
+    def rock_wait(self, item, box):
+        """item (("near", gx, gy) or ("far", ck)) shows neutral rock over box (south, west, north, east): asked for
+        again once its photo is in (rockheal.py). Any thread; reads no disk."""
+        if getattr(self, "imagery", None) is None or not self.rock_photo:
+            return
+        import cliffcolors
+        store, zoom = self.rock_photo
+        src = next((s for s in self.imagery.chain if imagerymod.store_of(s) == store), None)
+        if src is None:
+            return
+        if self.rock_heal is None:
+            import rockheal
+            with _ABANDON_LOCK:         # (one healer: road worker threads and the event loop note)
+                if self.rock_heal is None:
+                    self.rock_heal = rockheal.RockHeal(
+                        lambda t: self.imagery.photo_settled((src, zoom, *t)),
+                        lambda k: self.loop.call_soon_threadsafe(self.rock_photo_in, k), wanted=self.rock_wanted,
+                        clear=self.rock_clear)
+        self.rock_heal.note(item, cliffcolors.rock_tiles(*box))
+
+    def rock_wanted(self, item):
+        """Does a game have rock_wait's item, or is it being built? (The healer's thread: looks alone.)"""
+        if item[0] == "far":
+            return item[1] in self.tiles or item[1] in self.far_owner
+        key = item[1:]
+        return any(key in roads.sent or key in roads.building for roads in
+                   [getattr(c, "roads", None) for c in list(self.connections)] if getattr(roads, "geo", False))
+
+    def rock_clear(self, item):
+        """Is the road geotile of a ("near", gx, gy) item at least rockheal.NEAR_CLEAR_M (its nearest edge) from the car
+        of every game that has it, by the last pose? No position known: no. (The healer's thread and the event loop:
+        looks alone.)"""
+        import rockheal
+        key = item[1:]
+        for c in list(self.connections):
+            roads = getattr(c, "roads", None)
+            if roads is None or not getattr(roads, "geo", False) or not (key in roads.sent or key in roads.building):
+                continue
+            anchor = self.anchors.get(getattr(c, "active", None))
+            if anchor is None:
+                return False
+            if geotilesmod.quad_dist(geotilesmod.quad(anchor.frame, *key), *c.focus) < rockheal.NEAR_CLEAR_M:
+                return False
+        return True
+
+    def rock_wait_far(self, ck, info):
+        """rock_wait of a far tile (event loop)."""
+        anchor = self.anchors.get(ck[0])
+        if anchor is None or info.tile is None:
+            return
+        frame, x0, y0, size = self.tile_where(anchor, info.tile)
+        lat, lon, _ = frame.enu_to_geodetic(np.array([x0, x0 + size, x0, x0 + size]),
+                                            np.array([y0, y0, y0 + size, y0 + size]), np.zeros(4))
+        self.rock_wait(("far", ck), (float(lat.min()), float(lon.min()), float(lat.max()), float(lon.max())))
+
+    def rock_photo_in(self, item):
+        """(event loop) The photo of a tile shown with neutral rock is in: a road geotile's content is built again for
+        the games that have it (sent as any whose content changed), a far tile's picture and shape as any whose photo
+        changed (far_stale: the retexture rate)."""
+        if item[0] == "far":
+            self.far_stale(item[1], event=True)
+            return
+        if not self.rock_clear(item):       # (the car came near, or the place changed, since the healer's look)
+            self.rock_heal.hold(item)
+            return
+        key = item[1:]
+        for conn in self.connections:
+            roads = getattr(conn, "roads", None)
+            if roads is not None and getattr(roads, "geo", False) and (key in roads.sent or key in roads.building):
+                roads.again({key})
 
     def _warm_loop(self):
         while True:
@@ -7863,10 +7833,7 @@ class Server:
     def far_limit(self):
         """Far tiles built at once (far_gate): far_drive while driving (the game needs its cores), every worker with
         the 3D map open (the game paused) or while the loading boost is on (the player waits)."""
-        if any(getattr(c, "map_view", False) or getattr(c, "map_open", False) for c in self.connections) \
-                or getattr(self, "boost_on", False):
-            return self.far_max
-        return self.far_drive
+        return _worker_sizing().far_limit(self)
 
     def coarse_imagery(self):
         """The coarse cover's photos (FIRST_RAMP_CHAIN alone: one host, the whole world, raw), or None (not in this
@@ -8232,7 +8199,8 @@ class Server:
             size = len(data)
         else:
             size = farfield.write_built(path, built, self.far_format, material or farfield.MATERIAL,
-                                        textured=material is not None, tex_px=px_t, **cliff_context)
+                                        textured=material is not None, tex_px=px_t, cliff_cache=self.cache_dir,
+                                        **cliff_context)
         dt = time.perf_counter() - t0
         self.build_stats.append(dt)
         tex_s = t2 - t1 - geo_wait
@@ -8249,6 +8217,7 @@ class Server:
                         grid_faults=grid_rec)
         info.tile = tile
         info.cliff_colors = bool(getattr(built, "cliff_colors", False))
+        info.rock_pending = bool(getattr(built, "rock_pending", False))
         info.tex_px = px_t
         info.coarse = coarse is not None
         if is_global:
@@ -8669,9 +8638,10 @@ class Server:
             size = len(data)
         else:
             size = farfield.write_built(path, built, "cdae", info.material,
-                                        textured=True, tex_px=info.tex_px, **context)
+                                        textured=True, tex_px=info.tex_px, cliff_cache=self.cache_dir, **context)
         return replace(info, shape=name, mesh_rev=info.rev, bytes=size,
-                       cliff_colors=bool(getattr(built, "cliff_colors", False)))
+                       cliff_colors=bool(getattr(built, "cliff_colors", False)),
+                       rock_pending=bool(getattr(built, "rock_pending", False)))
 
     def _retexture(self, anchor, tile, prev):
         """Worker thread: render a stale tile's texture again (its colour-match regions are ready now)
@@ -8981,6 +8951,8 @@ class Server:
             self._cm_unwait(ck, before.cm_pending)
         self.__dict__.get("renew_refused", {}).pop(ck, None)   # (a published write ends a run of refused restamps)
         self.note_lod_err(ck, info)
+        if info.rock_pending:
+            self.rock_wait_far(ck, info)
         recovered = False                   # (a degraded tile's new texture: its stale re-render count starts over)
         if before is not None and info.texture != before.texture:
             recovered = ck in self.degraded
@@ -9738,13 +9710,11 @@ async def await_private_block(server, future):
         raise
 
 
-def terrain_tickets(value):
-    """Lua numbers may arrive as doubles and an empty Lua array as an object. Reject a partial snapshot."""
-    if value == {}:
-        return []
-    if isinstance(value, list) and all(streamleases.integer(n) and 0 < n < 2**53 for n in value):
-        return [int(n) for n in value]
-    return None
+def terrain_lease_kernel():
+    fast.require(726, "terrain file ownership")
+    if getattr(fast._ef, "TERRAIN_LEASE_ABI", None) != 1:
+        raise fast.NativeMissing(f"terrain file ownership needs TERRAIN_LEASE_ABI 1: {fast.REBUILD}")
+    return fast._ef
 
 
 def provisional_cells_ready(s, anchor, key):
@@ -9864,13 +9834,7 @@ def route_profile_smooth(z):
     bridge, a dip or bump of one or two samples where the road crosses a valley or an embankment, drew spikes: the
     user, 2026-10-27, "way to spikey even for a short drive"), then a running mean of 3. Pure."""
     z = np.asarray(z, np.float64)
-    n = len(z)
-    if n < 5:
-        return z
-    p = np.r_[z[:1], z[:1], z, z[-1:], z[-1:]]
-    med = np.median(np.stack([p[k:k + n] for k in range(5)]), axis=0)
-    q = np.r_[med[:1], med, med[-1:]]
-    return (q[:-2] + q[1:-1] + q[2:]) / 3.0
+    return z if len(z) < 5 else fast._ef.route_profile_smooth(z)
 
 
 def same_route_dest(dest, msg):
@@ -9894,6 +9858,9 @@ class Connection:
         groups:     farfield.swap_groups(C, D), recomputed whenever D changes
     A group is emitted (far_swap) once all its adds are sent; C then becomes C - remove + add.
     Sent tiles that no group needs any more are evicted with far_remove."""
+
+    # The Rust pose handler reads this tuple directly, without a Python callback on every pose.
+    _building_config = (buildingsmod, MAP_BLD_FAR_EYE, MAP_BLD_FAR_MAX_M, MAP_BLD_SKY_EYE, MAP_BLD_SKY_MAX_M)
 
     first_ramp = None               # (the coarse cover's start, set per connection: __init__ / commit_anchor)
     teleport_pending = False
@@ -11584,27 +11551,12 @@ class Connection:
                     tr.sent.clear()
                     tr.fails.clear()
         elif kind == "terrain_release":
-            if getattr(self, "terrain_files", False) and self.lease.connection is self:
-                if msg.get("unloaded") is True:
-                    # The extension destroyed its TerrainBlock and will consume no more replies on this socket.
-                    self.terrain_unloaded = True
-                    self.s.remove_revision_files(self.s.block_files.close(self.lease.token))
-                else:
-                    tickets = terrain_tickets(msg.get("tickets"))
-                    if tickets is not None:
-                        self.s.remove_revision_files(self.s.block_files.release(self.lease.token, tickets))
-                self.lease.terrain_pinned = self.s.block_files.holds(self.lease.token)
+            terrain_lease_kernel().terrain_lease_release(self, msg)
         elif kind == "hello":
             first = getattr(self, "lease", None) is None
             lease_id = self.s.attach_stream(self, msg)
             if first:
-                self.terrain_files = msg.get("terrainFiles") == 1 and self.lease.resumable
-                if self.terrain_files and msg.get("leaseId") == lease_id:
-                    # A fresh transport's complete snapshot also releases replies lost in flight.
-                    held = terrain_tickets(msg.get("terrainHeld"))
-                    if held is not None:
-                        self.s.remove_revision_files(self.s.block_files.resume(lease_id, held))
-                        self.lease.terrain_pinned = self.s.block_files.holds(lease_id)
+                terrain_lease_kernel().terrain_lease_hello(self, msg, lease_id)
             self.s.check_user_dir(self, msg.get("userPath"))
             lay = self.s.layout
             fmt = msg.get("format", lay.format)
@@ -11703,78 +11655,18 @@ class Connection:
             # a game that outlived its server: keep the session folders its tiles still use
             self.s.claim_sessions(self, msg.get("sessions"))
             _note_overture_session(self.s.cache_dir, self.s.net)
-            # a mod that reads a vegetation tile as one flat array of numbers (no table per item in its Lua: trees.lua);
-            # an older one gets the rows
-            self.veg_flat = msg.get("vegFlat") is True
-            # a mod that places geotiles itself (hello.geoTiles: geotile.lua's zoom) gets the vegetation in them, kept
-            # across rebases (--geo-tiles on); an older one, or --geo-tiles off, the anchor's tiles
-            import geotiles
-            geo = bool(self.s.geo_tiles) and msg.get("geoTiles") == geotiles.Z
-            if geo != self.veg.geo:
-                old = self.veg
-                old.close()
-                # (in the road processes the waiting tiles share a job, so more may wait: _veg_geo_job)
-                per = VEG_GEO_PER_POSE if geo and self.s.road_pool is not None else vegetationmod.BUILD_PER_POSE
-                self.veg = vegetationmod.Tracker(old.send_m, old.drop_m, per_pose=per, geo=geo)
-            if geo:
-                m["geoTiles"] = geotiles.Z
-            self.traffic_visuals = (geo and msg.get("trafficVisuals") == distanttraffic.PROTO and self.s.traffic
-                                    and self.s.mapdata is not None and self.s.far_bld_pool is not None)
-            self.traffic_on = False
-            if self.traffic_visuals:
-                m["trafficVisuals"] = distanttraffic.PROTO
-            # ... and the road tiles too when it places those (hello.roadGeo: roads.lua's ROAD_GEO; content kept across
-            # rebases, a skin per anchor: roads.GeoTracker)
-            # (the commit barrier of a generation swap, roads.lua swapCommit: without it no older version is shown)
-            deck_pieces = type(msg.get("deckPieces")) is int and msg["deckPieces"] == 1
-            self.swap_gen = msg.get("swapGen") == 1
-            road_geo = geo and msg.get("roadGeo") == roadsmod.ROAD_GEO and self.s.roads_geo_ok()
-            if getattr(self.s, "roadstate", None) is not None:
-                old_patch = getattr(self, "road_patch", False)
-                self.road_patch = road_geo and type(msg.get("roadPatch")) is int and msg["roadPatch"] == 1
-                if self.road_geo and road_geo and self.road_patch != old_patch:
-                    self.roads.reskin()
-                if self.road_patch:
-                    m["roadPatch"] = 1
-                else:
-                    self.s.roadstate.drop_connection(self)
-            if road_geo != self.road_geo or deck_pieces != self.deck_pieces:
-                self.deck_pieces = deck_pieces
-                self.road_geo = road_geo
-                self.roads.close()
-                self.roads = road_tracker(self)
-            if road_geo:
-                m["roadGeo"] = roadsmod.ROAD_GEO
-            # ... and the far buildings, skyline and far bridges when it places those too (hello.farGeo: roads.lua's
-            # FAR_GEO; a far tile and the road geotile of the same key hold the same buildings: one shows them)
-            far_geo = road_geo and msg.get("farGeo") == buildingsmod.FAR_GEO and self.s.far_geo_ok()
-            far_pack = bool(far_geo and msg.get("farPack") == buildingsmod.FAR_PACK and buildingsmod.PACK_ON)
-            far_hz = bool(far_geo and msg.get("farHz") == bldhzmod.PROTO and bldhzmod.on(self.s.mapdata))
-            if far_geo != self.far_geo or far_pack != self.far_pack or far_hz != self.far_hz:
-                self.far_pack, self.far_hz = far_pack, far_hz
-                self.make_far_trackers(far_geo)
-            if far_geo:
-                m["farGeo"] = buildingsmod.FAR_GEO
-            if far_pack:
-                m["farPack"] = buildingsmod.FAR_PACK
-            if far_hz:
-                m["farHz"] = bldhzmod.PROTO
-            self.turbine_geo = msg.get("turbineGeo") == TURBINE_GEO
-            if self.turbine_geo:
-                m["turbineGeo"] = TURBINE_GEO
+            # Supply current protocol versions and tracker factories. The Rust session
+            # negotiates streams in reply order, including changes on repeated hello.
             import powerplants
-            self.plant_geo = msg.get("plantGeo") == PLANT_GEO and powerplants.available()
-            if self.plant_geo:
-                m["plantGeo"] = PLANT_GEO
-            # ... and the far field's levels from 3 up as global tiles when it places those (hello.globalFar:
-            # farfield.lua's GLOBAL_FAR; geotiles phase 3b, --global-far): built once, kept across rebases
-            self.ready_set = msg.get("readySet") == 1      # (the mod takes 'terrain_ready_set': follow.preferReady)
-            # (the mod slows the car before a bridge whose road tile has not come: deckguard.lua, deck_spans)
-            self.deck_guard = msg.get("deckGuard") == deckspansmod.PROTO
-            self.global_far = (geo and msg.get("globalFar") == farfield.GLOBAL_PROTO and bool(self.s.global_far)
-                               and self.s.layout.mesh)
-            if self.global_far:
-                m["globalFar"] = farfield.GLOBAL_PROTO
+            versions = dict(geoTiles=geotilesmod.Z, trafficVisuals=distanttraffic.PROTO,
+                            roadGeo=roadsmod.ROAD_GEO, farGeo=buildingsmod.FAR_GEO, farPack=buildingsmod.FAR_PACK,
+                            farHz=bldhzmod.PROTO, turbineGeo=TURBINE_GEO, plantGeo=PLANT_GEO,
+                            deckGuard=deckspansmod.PROTO, globalFar=farfield.GLOBAL_PROTO)
+            streams = (self, m, versions, vegetationmod, VEG_GEO_PER_POSE, road_tracker, bldhzmod.on,
+                       powerplants.available)
+            # Commit the negotiated capability after traffic and before creating road trackers.
+            pending, self.swap_gen = world_hello_kernel().world_hello(msg, streams)
+            pending.finish(streams, buildingsmod.PACK_ON)
             self.send(m)
             self.version_note(msg)          # (after the hello and its protocol / format notes)
             if self.weather.msg is not None:        # a reconnected mod gets the weather again
@@ -11797,10 +11689,10 @@ class Connection:
                 n = cpupin.pin_game(self.s.game_cpus)
                 log.info("the game's %d %s on CPUs %s", n, "processes" if sys.platform == "win32" else "threads",
                          ",".join(map(str, sorted(self.s.game_cpus))))
-        elif kind == "prepare_anchor":
-            self.spawn(self.prepare_anchor(msg))
-        elif kind == "server_list":             # the BeamNG.Earth servers for the tab in BeamMP's browser
-            self.spawn(self.server_list())
+        elif kind != "pose" and _world_request(self, kind, msg):
+            # The Rust table calls the service or schedules its coroutine.
+            # Keep the high-frequency pose path out of this lookup.
+            return
         elif kind == "share_hello":             # a BeamMP session (mpsession): our share code and weight for the plugin
             import mpshare
             hub, new = self.s.share_hub(self.send)
@@ -11819,16 +11711,10 @@ class Connection:
             hub = getattr(self.s, "_share_hub", None)
             if hub is not None:
                 hub.on_data(msg.get("d"))
-        elif kind == "prepare_terrain":
-            self.spawn(self.prepare_terrain(msg))
-        elif kind == "commit_anchor":
-            self.commit_anchor(msg.get("anchorId"))
         elif kind == "swap_done":               # the mod committed (or could not) a generation swap (stale_swap)
             fut = self.swap_done
             if fut is not None and not fut.done() and msg.get("gen") == self.swap_token:
                 fut.set_result(bool(msg.get("ok")))
-        elif kind == "commit_terrain":
-            self.commit_terrain(msg)
         elif kind == "pose":
             if getattr(self, "cloudctl", False) and time.monotonic() >= self.clouds_check_at:
                 was = self.clouds_on
@@ -11840,10 +11726,6 @@ class Connection:
             self.on_pose(msg)
             if self.radio is not None and self.radio.on:
                 self.radio.fix(msg)
-        elif kind == "map_tiles":               # the in-game map's tiles, as files (the UI cannot fetch http)
-            self.spawn(self.map_tiles(msg))
-        elif kind == "geocode":                 # the map's search box: addresses and places (geocode.py)
-            self.spawn(self.geocode(msg))
         elif kind == "radio_setup":
             if self.radio is None and msg.get("on") is True:
                 if self.s.radio_directory is None:
@@ -11860,28 +11742,6 @@ class Connection:
         elif kind == "radio_list":
             if self.radio is not None:
                 self.radio.list(msg)
-        elif kind == "air_traffic":             # live air traffic (airtraffic.py): the player's switch is on
-            self.spawn(self.air_traffic(msg))
-        elif kind == "debug_map":
-            self.spawn(self.debug_map(msg))
-        elif kind == "bus_lines":               # the bus lines near the player (buslines.py, busline.lua)
-            self.spawn(self.bus_lines(msg))
-        elif kind == "cache_map":               # the map's cache view: what is cached where (covermap.py)
-            self.spawn(self.cache_map(msg))
-        elif kind == "area_plan":               # the map's picked area: the estimate for its confirm box (areas.py)
-            self.spawn(self.area_plan(msg))
-        elif kind == "area_add":                # ... downloaded ahead
-            self.spawn(self.area_add(msg))
-        elif kind == "area_cmd":                # a saved area paused, resumed or deleted
-            self.spawn(self.area_cmd(msg))
-        elif kind == "preload_place":           # a destination picked on the map: loaded before the teleport
-            self.preload_place(msg)
-        elif kind == "stations":                # the station finder: the map's layers, Nearest (stationindex.py)
-            self.spawn(self.stations(msg))
-        elif kind == "plants":                  # the map's power plant layer (powerplants.py)
-            self.spawn(self.plants_query(msg))
-        elif kind == "map_extras":              # the 2D map's places and city border (mapextras.py)
-            self.spawn(self.map_extras(msg))
         elif kind == "plant_geo":               # the "Power plants" setting turned on / off in play
             import powerplants
             on = bool(msg.get("on")) and powerplants.available()
@@ -11891,60 +11751,11 @@ class Connection:
                     self.plants.close()
                     self.plants = vegetationmod.Tracker(PLANT_SEND_M, PLANT_DROP_M, PLANT_PER_POSE, "plants", geo=True,
                                                         z=PLANT_Z)
-        elif kind == "route":                   # the GPS: the whole road route (routing.py)
-            self.spawn(self.route(msg))
-        elif kind == "where":                   # the status bar's street, town and country (geocode.py)
-            self.spawn(self.where(msg))
-        elif kind == "map_labels":              # the 3D map's labels, every kind by zoom (maplabels.py)
-            self.spawn(self.map_labels(msg))
-        elif kind == "places":                  # the modding API's places round a point (places.py; api.places)
-            self.spawn(self.places(msg))
-        elif kind == "towns":                   # the modding API's towns round a point (placenames.py; api.towns)
-            self.spawn(self.towns(msg))
-        elif kind == "place_details":           # the modding API's place details (placedetails.py; api.placeDetails)
-            self.spawn(self.place_details(msg))
-        elif kind == "place_photos":            # the modding API's place photos (placephotos.py; api.placePhotos)
-            self.spawn(self.place_photos(msg))
-        elif kind == "ground":                  # the modding API's ground heights past the block (ground.lua)
-            self.spawn(self.ground(msg))
-        elif kind == "map_focus":              # the 3D map flying: where the view will end (map3d.flyHint)
-            self.on_map_focus(msg)
-        elif kind == "random_place":            # the level select's "Random location" (randomplace.py)
-            self.spawn(self.random_place(msg))
-        elif kind == "place_previews":          # the level select's place pictures (placepreview.py)
-            self.spawn(self.place_previews(msg))
-        elif kind == "update_now":              # the update notice's "Update now" (selfupdate.py)
-            self.spawn(self.update_now(msg.get("version")))
         elif kind == "open_page":               # the update notice's button: the releases page (updates.open_page)
             # (and the Add-ons page's links: an add-on's own text or repo, addons.Addons.openable)
             allow = self.s._addons.openable if getattr(self.s, "_addons", None) is not None else None
             if not updatesmod.open_page(msg.get("url"), allow=allow):
                 log.info("open_page: refused %r", msg.get("url"))
-        elif kind == "globe_req":               # the 3D map's whole-earth globe for an anchor (globe.py)
-            self.spawn(self.globe(msg))
-        elif kind == "space_clouds_req":        # the camera above the clouds: today's clouds round it (spaceclouds.py)
-            self.spawn(self.space_clouds(msg))
-        elif kind == "addons_list":             # the Add-ons page: the list (addons.py)
-            self.spawn(self.addons_list(msg.get("refresh") is True))
-        elif kind == "addon_detail":            # ... one add-on's README and changelog
-            self.spawn(self.addon_detail(msg.get("id"), msg.get("refresh") is True))
-        elif kind == "addon_install":           # ... Install / Update: downloaded and checked, then addon_apply
-            self.spawn(self.addon_install(msg.get("id"), msg.get("consent") is True, msg.get("mp") is True,
-                                          msg.get("offer")))
-        elif kind == "addon_add":               # ... Add from GitHub: a pasted repository put on the local list
-            self.spawn(self.addon_add(msg.get("repo")))
-        elif kind == "addon_options":           # ... its Options tab saved
-            self.spawn(self.addon_options(msg.get("id"), msg.get("values")))
-        elif kind == "addon_forget":            # ... one the player added taken off the list
-            self.spawn(self.addon_forget(msg.get("id")))
-        elif kind == "addon_run":               # ... a program beside the game: start / stop / remove / autostart
-            self.spawn(self.addon_run(msg.get("id"), msg.get("op")))
-        elif kind == "addon_applied":           # ... the game's mod manager did it (or not): logged, the list again
-            self.spawn(self.addon_applied(msg.get("id"), msg.get("op"), msg.get("ok") is True, msg.get("error")))
-        elif kind == "terrain_patch":           # ground under another vehicle's collision island (terrainpatch.lua)
-            self.spawn(self.terrain_patch(msg))
-        elif kind == "cache":
-            self.on_cache(msg)
         elif kind == "memory":                  # the settings page's Max RAM: the limit (limitGb, 0 Auto) and the usage
             if "limitGb" in msg:
                 memwatchmod.set_setting(msg.get("limitGb"))
@@ -11959,21 +11770,8 @@ class Connection:
                             "starts it again")
                 self.send({"type": "server_restart", "ok": True})
                 self.s.request_restart()
-        elif kind == "app_path":                # the settings page's folders: the cache's, the BeamMP launcher's
-            self.spawn(self.app_path(msg))
         elif kind == "runtime_profiler":
-            mode = msg.get("mode", "full")
-            if mode not in ("essential", "full"):
-                raise ValueError("invalid profiler mode")
-            self.profile_mode = mode
-            self.profile_until = time.monotonic() + 3 if msg.get("enabled") is True else 0
-            probe = msg.get("probe")
-            if msg.get("enabled") is True and type(probe) is int and 0 <= probe <= 2147483647:
-                self.send({"type": "runtime_profiler_pong", "probe": probe})
-        elif kind == "report_context":          # the reporter's moment (report.lua): the server's state and logs into the
-            self.spawn(self.report_context(msg))    # report folder (reportsend.py)
-        elif kind == "report_saved":            # ... the mod's own files written: scrubbed in place
-            self.spawn(self.report_saved(msg))
+            runtimeprofiler.stream_kernel().profiler_request(self, msg, time.monotonic)
         elif kind == "report_send":             # ... "Send to the developers" clicked (the player's choice; reportsend.py)
             rs = getattr(self.s, "reports", None)
             if rs is not None:
@@ -11994,26 +11792,6 @@ class Connection:
         elif kind == "world_reset":             # the mod's level started again after another one (the level took
             self.release_legacy_terrain()
             self.forget_world()                 # every tile): all sent again
-        elif kind == "far_missing":             # far tiles a far_swap named that the mod never had: sent again
-            self.far_missing(msg)
-        elif kind == "roads_reset":             # the mod dropped its roads (settings): send them all again
-            self.roads.close()
-            self.roads = road_tracker(self)
-            self.signs.close()
-            self.signs = signstream.Tracker()
-        elif kind == "highway_signs":           # the settings page's switch: no sign tiles built while it is off
-            self.signs_on = bool(msg.get("on", True))
-        elif kind == "direction_signs":         # the settings page's switch: the sign tiles again, with or without
-            if self.s.set_dirs(msg.get("on")):
-                self.signs.refresh()
-        elif kind == "road_signs":              # the settings page's switch: the sign tiles again, with or without
-            if self.s.set_rsigns(msg.get("on")):
-                self.signs.refresh()
-        elif kind == "town_signs":              # the settings page's switch: the road and sign tiles again, with or without
-            if self.s.set_towns(msg.get("on")):
-                self.roads.close()
-                self.roads = road_tracker(self)
-                self.signs.refresh()
         elif kind == "weather_audio":           # the Weather page's Weather sounds: live (weathersynth) or pre-recorded
             self.s.liveaudio.on_message(self, msg)
         elif kind == "snow_mode":               # winter (BNE_WINTER): another snow state live (a preset; dev / tests)
@@ -12021,23 +11799,7 @@ class Connection:
                 self.s.snow_changed()
                 for c in list(self.s.connections):
                     c.send({"type": "snow", "snow": snowcovermod.hello()})
-        elif kind == "road_wear":               # the settings page's Road detail: the road tiles again, worn or not
-            if self.s.set_road_wear(msg.get("value")):
-                self.roads.close()
-                self.roads = road_tracker(self)
-        elif kind == "graphics":                # the settings page's graphics knobs (set_graphics)
-            self.set_graphics(msg)
-        elif kind == "german_junctions":        # the settings page's switch: the road and sign tiles again, with or without
-            if self.s.set_dej(msg.get("on")):   # (and the AI's graph: its stops, give-ways and zone speeds)
-                self.roads.close()
-                self.roads = road_tracker(self)
-                self.signs.refresh()
-                self.nav.refresh()
-        elif kind == "gas_stations":            # the settings page's switch: the road tiles again, with or without
-            if self.s.set_gas_stations(msg.get("on")):
-                self.roads.close()
-                self.roads = road_tracker(self)
-        else:
+        elif not _road_settings_kernel().road_display(self, kind, msg, road_tracker, signstream.Tracker):
             log.debug("ignoring message type %r", kind)
 
     rim_skirt = False       # the mod's "Fill terrain gaps" (set_graphics): its blocks then come with their banks' rock
@@ -12098,45 +11860,10 @@ class Connection:
         skyline's and the far bridges' (buildings.FAR_SEND_M / SKY_SEND_M / BRIDGE_FAR_SEND_M times it), photoPx the
         ground photo's size (Server.set_base_px). Scales are clamped to GRAPHICS_SCALE; the far field is selected
         again at once, the trackers send and drop by their new reach at the next pose."""
-        def scale(name, cur):
-            v = msg.get(name)
-            if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
-                return cur
-            return min(GRAPHICS_SCALE[1], max(GRAPHICS_SCALE[0], float(v)))
-        lod, tree, bld = (scale("lodScale", self.lod_scale), scale("treeScale", self.tree_scale),
-                          scale("buildingScale", self.building_scale))
-        far = lod != self.lod_scale
-        self.lod_scale = lod
-        if tree != self.tree_scale:
-            self.tree_scale = tree
-            self.veg.send_m = vegetationmod.SEND_M * tree
-            self.veg.drop_m = self.veg.send_m + (vegetationmod.DROP_M - vegetationmod.SEND_M)
-        if bld != self.building_scale:
-            self.building_scale = bld
-            self.set_far_reach(buildingsmod.FAR_SEND_M * bld)
-            if self.bldsky is not None:
-                self.bldsky.send_m = buildingsmod.SKY_SEND_M * bld
-                self.bldsky.drop_m = self.bldsky.send_m + (buildingsmod.SKY_DROP_M - buildingsmod.SKY_SEND_M)
-                self.bldsky.inner = (self.far_reach(), buildingsmod.SKY_UNIT)
-            self.set_hz_reach()
-            if self.brfar is not None:
-                self.brfar.send_m = buildingsmod.BRIDGE_FAR_SEND_M * bld
-                self.brfar.drop_m = self.brfar.send_m + (buildingsmod.BRIDGE_FAR_DROP_M - buildingsmod.BRIDGE_FAR_SEND_M)
-        if msg.get("photoPx") is not None:
-            self.s.set_base_px(msg.get("photoPx"))
+        far = _graphics_kernel().world_graphics(self, msg, vegetationmod, buildingsmod, GRAPHICS_SCALE,
+                                                LOD_PX_MAX, VIEW_CAP_MIN_M)
         if isinstance(msg.get("rimSkirt"), bool):
             self.set_rim_skirt(msg["rimSkirt"])
-        v = msg.get("lodPx")
-        if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v):
-            v = min(LOD_PX_MAX, max(0.0, float(v)))
-            far = far or v != self.lod_px_now()
-            self.lod_px = v
-        v = msg.get("viewM")
-        if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v):
-            cap = max(VIEW_CAP_MIN_M, float(v)) if v > 0 else None
-            far = far or cap != self.view_cap
-            self.view_cap = cap
-            self.set_hz_reach()             # (the horizon ring's "max": to the fixed view distance when shorter)
         log.info("graphics: terrain detail x%.2f, trees to %.0f m, far buildings to %.0f m, ground photo %d px, view %s, "
                  "pixel error %s", self.lod_scale, self.veg.send_m, self.bldfar.send_m, self.s.base_px,
                  "to the horizon" if self.view_cap is None else f"{self.view_cap / 1000:.0f} km",
@@ -12367,73 +12094,78 @@ class Connection:
         """A destination picked or pointed at on the world map (mod core.preloadPlace): loaded before the teleport is
         asked for (preload.Preloader, on this event loop). hover: a search result, saved or recent place the pointer
         rests on (the light part only)."""
-        try:
-            lat, lon = float(msg["lat"]), float(msg["lon"])
-        except (KeyError, TypeError, ValueError):
-            return
-        if not (math.isfinite(lat) and math.isfinite(lon) and -90.0 <= lat <= 90.0):
-            return
-        if not PRELOAD:                 # (off: a pick as before, a hover nothing)
-            if msg.get("hover") is not True:
-                Connection.preload_place_dev(self, msg)
-            return
-        self.s.preloader().request(lat, (lon + 180.0) % 360.0 - 180.0, "hover" if msg.get("hover") is True else "pick")
+        pick = _place_kernel().place_request(msg, PRELOAD, False)
+        if pick is not None:
+            if PRELOAD:
+                self.s.preloader().request(*pick)
+            else:
+                Connection.preload_place_dev(self, msg, pick)
 
-    def preload_place_dev(self, msg):
-        """(BNE_PRELOAD off: as before the preload redesign.) A destination picked on the world map (its "Teleport
-        here?" box, a search result; mod core.preloadPlace): its first block's elevation tiles and the road tiles' map cells (Server.warm_place's, in a frame at the place)
-        fetched in the background before the teleport is asked for (the fastest world generators load the destination
-        ahead; the user, 2026-11-11: "sub second world gen, even with clear cashe"). One at a time; a newer pick
-        replaces a waiting one. Never waits, never builds."""
-        try:
-            lat, lon = float(msg["lat"]), float(msg["lon"])
-        except (KeyError, TypeError, ValueError):
-            return
-        if not (math.isfinite(lat) and math.isfinite(lon) and -90.0 <= lat <= 90.0):
-            return
-        lon = (lon + 180.0) % 360.0 - 180.0
+    def preload_place_dev(self, msg, pick=None):
+        """Legacy picks run one at a time. Keep only the latest waiting destination."""
+        if pick is None:
+            pick = _place_kernel().place_request(msg, False, True)
+            if pick is None:
+                return
+        lat, lon, _ = pick
         st = self.__dict__.setdefault("_preload", {"next": None, "busy": False, "last": None})
-        st["next"] = (lat, lon)
-        if st["busy"]:
-            return
-        st["busy"] = True
+        lock = self.__dict__.setdefault("_preload_lock", threading.Lock())
+        with lock:
+            st["next"] = (lat, lon)
+            if st["busy"]:
+                return
+            st["busy"] = True
         s = self.s
 
+        def picks():                        # (its downloads under no Rust frame: test_exit_network.py)
+            while st["next"] is not None:
+                la, lo = st["next"]
+                st["next"] = None
+                last = st["last"]
+                if last is not None and abs(last[0] - la) < 1e-3 and abs(last[1] - lo) < 1e-3:
+                    continue
+                st["last"] = (la, lo)
+                t0 = time.monotonic()
+                dem_n = cells_n = 0
+                if s.dem is not None:
+                    zoom = demmod.zoom_for(la, 1.25, demmod.FINE_ZOOM)
+                    reach = s.layout.block * heightmap.SQUARE / 2 + AHEAD_MARGIN_M
+                    dem_n, _ = s.dem.prefetch(s.dem.keys_around(la, lo, reach, zoom))
+                spot = SimpleNamespace(frame=geodesy.EnuFrame(la, lo))
+                if s.mapdata is not None:
+                    cells_n = s.warm_place(spot, 0.0, 0.0)
+                photo = 0
+                if s.imagery is not None and s.near_visual == "detail":
+                    # (the first block's photos: the stand-in's, then its own, so their aerial tiles are on disk
+                    # when the teleport asks: a cold Paducah block waited 2.7 s for its stand-in, 2026-11-11)
+                    size = s.layout.block * heightmap.SQUARE
+                    for px in (QUICK_BASE_PX, BASE_PX):
+                        if st["next"] is not None:
+                            break           # (a newer pick: that one now)
+                        s.imagery.render(spot.frame, -size / 2, -size / 2, size, px, set())
+                        photo += 1
+                log.info("preload %.5f, %.5f: %d elevation tiles, %d map cells queued, %d photos (%.1f s)", la,
+                         lo, dem_n, cells_n, photo, time.monotonic() - t0)
+
         def run():
-            try:
-                while st["next"] is not None:
-                    la, lo = st["next"]
-                    st["next"] = None
-                    last = st["last"]
-                    if last is not None and abs(last[0] - la) < 1e-3 and abs(last[1] - lo) < 1e-3:
-                        continue
-                    st["last"] = (la, lo)
-                    t0 = time.monotonic()
-                    dem_n = cells_n = 0
-                    if s.dem is not None:
-                        zoom = demmod.zoom_for(la, 1.25, demmod.FINE_ZOOM)
-                        reach = s.layout.block * heightmap.SQUARE / 2 + AHEAD_MARGIN_M
-                        dem_n, _ = s.dem.prefetch(s.dem.keys_around(la, lo, reach, zoom))
-                    spot = SimpleNamespace(frame=geodesy.EnuFrame(la, lo))
-                    if s.mapdata is not None:
-                        cells_n = s.warm_place(spot, 0.0, 0.0)
-                    photo = 0
-                    if s.imagery is not None and s.near_visual == "detail":
-                        # (the first block's photos: the stand-in's, then its own, so their aerial tiles are on disk
-                        # when the teleport asks: a cold Paducah block waited 2.7 s for its stand-in, 2026-11-11)
-                        size = s.layout.block * heightmap.SQUARE
-                        for px in (QUICK_BASE_PX, BASE_PX):
-                            if st["next"] is not None:
-                                break           # (a newer pick: that one now)
-                            s.imagery.render(spot.frame, -size / 2, -size / 2, size, px, set())
-                            photo += 1
-                    log.info("preload %.5f, %.5f: %d elevation tiles, %d map cells queued, %d photos (%.1f s)", la,
-                             lo, dem_n, cells_n, photo, time.monotonic() - t0)
-            except Exception as e:          # (only the head start is lost)
-                log.info("preload: %s: %s", type(e).__name__, e)
-            finally:
+            while True:
+                try:
+                    picks()
+                except Exception as e:
+                    log.info("preload: %s: %s", type(e).__name__, e)
+                # A replacement may arrive as the worker finishes or a provider fails.
+                # Submit and return-to-idle share this lock, never held over work.
+                with lock:
+                    if st["next"] is None:
+                        st["busy"] = False
+                        return
+
+        try:
+            threading.Thread(target=run, name="preload-place", daemon=True).start()
+        except Exception:
+            with lock:
                 st["busy"] = False
-        threading.Thread(target=run, name="preload-place", daemon=True).start()
+            raise
 
     def abandon_old(self, aid, seq=None):
         """A teleport leaves anchor aid: its queued work is dropped (Server.abandoned), unless another connection is
@@ -13969,7 +13701,7 @@ class Connection:
         self.spawn(run())
 
     def ground_ahead(self, aid, x, y, vx, vy):
-        """Send the mod the highest ground near its straight path (groundahead.py; its altitude rule), one
+        """Send the mod the highest ground near its straight path (groundahead/core.rs; its altitude rule), one
         job at a time; a pose that arrives meanwhile is skipped (the next one comes in 0.5 s)."""
         if self.ground_busy:
             return
@@ -14331,20 +14063,7 @@ class Connection:
     def building_reach(self):
         """The far buildings' and the skyline's send distances: the graphics setting's, farther with the 3D map open as
         the eye rises (the user, 2026-11-07: "make buildings start rendering further out"), at most MAP_BLD_*_MAX_M."""
-        bld = getattr(self, "building_scale", None) or 1.0
-        far = buildingsmod.FAR_SEND_M * bld
-        sky = buildingsmod.SKY_SEND_M * bld
-        if self.map_view or self.map_open:
-            e = self.eye_clearance()
-            far = max(far, min(e * MAP_BLD_FAR_EYE, MAP_BLD_FAR_MAX_M))
-            sky = max(sky, min(e * MAP_BLD_SKY_EYE, MAP_BLD_SKY_MAX_M))
-        if abs(self.far_reach() - far) > 50.0:
-            self.set_far_reach(far)
-        if self.bldsky is not None and abs(self.bldsky.send_m - sky) > 50.0:
-            self.bldsky.send_m = sky
-            self.bldsky.drop_m = sky + (buildingsmod.SKY_DROP_M - buildingsmod.SKY_SEND_M)
-        if self.bldsky is not None:
-            self.bldsky.inner = (self.far_reach(), buildingsmod.SKY_UNIT)
+        _graphics_kernel().world_building_reach(self)
 
     def far_reach(self):
         """The far buildings' send distance (the packs' with packs on: buildings.PACK_*)."""
@@ -15217,6 +14936,8 @@ async def main_async(args, restart=None):
             map_srv.close()
         if server.areas is not None:
             server.areas.close()
+        if server.rock_heal is not None:
+            server.rock_heal.close()
         net.close()                 # today's request counters
         disk.close()                # the cache's last uses
         try:
@@ -15227,11 +14948,7 @@ async def main_async(args, restart=None):
 
 def parse_cache_cap(text):
     """--cache-cap: GB >= 0 (0 = unlimited)."""
-    try:
-        cachemod.cap_bytes(text)
-    except ValueError as e:
-        raise argparse.ArgumentTypeError(str(e)) from None
-    return float(text)
+    return earthargs.parse_cache_cap(text, cachemod.MAX_CAP_GB)
 
 
 from earthargs import parse_radii, parse_tex_list, parse_tex_px  # noqa: E402,F401  (earthd's option converters)
@@ -15493,58 +15210,7 @@ def machine_profile(args, small):
     the BNGE_FAST_BASE_V override (an A/B switch put in the middle of it), so small machines ran a desktop's processes
     and analyses: a Steam Deck's server at ~7 GB with 6 GB of swap (2026-11-04)."""
     import budget
-    global FAST_BASE_V
-    if small:
-        # ... and "fast" (FAST_BASE_V: prefetched blocks without their photo until used, the chain ahead) from a lower
-        # speed: at 87 mph a Steam Deck's server drew a full ground photo for every block (several CPU-s each) and the
-        # road collision fell behind the car (2026-10-30)
-        FAST_BASE_V = SMALL_FAST_BASE_V
-        if args.road_processes == ROAD_PROCESSES:
-            args.road_processes = budget.SMALL_ROAD_PROCESSES
-        if args.workers == WORKERS:
-            args.workers = budget.SMALL_FAR_WORKERS
-        if budget.SMALL_ANALYSES_OFF:
-            args.deshadow, args.colormatch = "off", "off"
-        args.tier = budget.tier()
-        if args.tier == "small" and SMALL_COMPACT and args.workers in (WORKERS, budget.SMALL_FAR_WORKERS):
-            args.workers = budget.LEAN_FAR_WORKERS      # (the compact layout's one far-tile process: main_async)
-        if args.tier in ("lean", "emergency"):
-            # (the lean tiers: one road-tile process and, with LEAN_PROCS 4, one far-tile process; main_async)
-            if args.road_processes in (ROAD_PROCESSES, budget.SMALL_ROAD_PROCESSES):
-                args.road_processes = budget.LEAN_ROAD_PROCESSES
-            if args.workers in (WORKERS, budget.SMALL_FAR_WORKERS):
-                args.workers = budget.LEAN_FAR_WORKERS
-        if args.tier == "emergency" and EMERGENCY_TRIM:
-            # (4-6 GB, below what the game itself needs: the world's extras off, its ground and roads kept. In a 0.9 GB
-            # scope with 2 GB of swap the untrimmed server was killed after 14.5 minutes of a cold Baltimore and I-95,
-            # 2.9 GB at its peak; trimmed it lasted the drive at 2.6 GB, its teleports 40 s instead of 90: drive_mem
-            # 2026-11-12)
-            off = [n for n in EMERGENCY_OFF if getattr(args, n, "off") == "on"]
-            for n in off:
-                setattr(args, n, "off")
-            if off:
-                log.info("very low memory: %s off (BNGE_EMERGENCY_TRIM=off keeps them)",
-                         ", ".join(n.replace("_", " ") for n in off))
-        log.info("%s machine (%.1f GB): %d far-tile and %d road-tile processes, smaller caches, imagery analyses "
-                 "off (budget.py; BNGE_BUDGET=desktop for the desktop sizes)",
-                 {"lean": "low-memory", "emergency": "very low memory"}.get(args.tier, "small"),
-                 budget.total_gb() or 0, args.workers, args.road_processes)
-    elif args.road_processes == ROAD_PROCESSES:
-        # (by the threads, and at most what the RAM limit holds: budget.desktop_sizes, ~1.2 GB a road process)
-        sizes = budget.desktop_sizes()
-        args.road_processes = min(budget.road_processes(), sizes[4]) if sizes else budget.road_processes()
-        log.info("road-tile processes: %d (%d threads, %.0f GB of RAM, the server's limit %.1f GB)",
-                 args.road_processes, os.cpu_count() or 0, budget.total_gb() or 0, budget.LIMIT_MB / 1024)
-    # more far-tile processes on a big machine, used while the 3D map is open (Server.far_limit), at most what the RAM
-    # limit holds (budget.desktop_sizes: ~0.8 GB a far-tile process) and, where the player chose the server's cores
-    # (settings page; BNGE_SERVER_CORES, cpupin.split), two per core: a server set to a few cores still had the far-tile
-    # processes of all the machine's CPUs (2026-12-02)
-    args.far_max = args.workers
-    if not small and (budget.total_gb() or 0) >= 24:
-        sizes = budget.desktop_sizes()
-        args.far_max = max(args.workers, min((os.cpu_count() or 4) - 4, FAR_MAX_DESKTOP, sizes[5] if sizes else 99,
-                                             FAR_PER_CORE * _chosen_cores() or 99))
-        log.info("far-tile processes: %d (%d at once while driving)", args.far_max, min(args.workers, FAR_DRIVE))
+    _worker_sizing().profile(args, small, globals(), budget)
 
 FAR_PER_CORE = 2            # far-tile processes per server core the player chose (machine_profile's far_max)
 
@@ -15552,10 +15218,7 @@ FAR_PER_CORE = 2            # far-tile processes per server core the player chos
 def _chosen_cores():
     """The server's cores the player chose (BNGE_SERVER_CORES: the settings page, cpupin.apply_player_settings), 0 for
     Auto or unreadable."""
-    try:
-        return max(0, int(os.environ.get("BNGE_SERVER_CORES", "") or 0))
-    except ValueError:
-        return 0
+    return _worker_sizing().chosen_cores(os.environ.get("BNGE_SERVER_CORES", ""))
 
 
 FAST_POOL_KEEP = 2          # the saved areas' fast mode: its road processes, one per CPU thread but these ...
@@ -15573,8 +15236,7 @@ def fast_pool_size(cpus=None, gb=None, free=None):
     cpus = (os.cpu_count() or 2) if cpus is None else cpus
     gb = (budget.total_gb() or 8.0) if gb is None else gb
     free = budget.free_gb() if free is None else free
-    by_free = int(free / FAST_POOL_FREE_GB) if free is not None else FAST_POOL_MAX
-    return max(2, min(FAST_POOL_MAX, cpus - FAST_POOL_KEEP, int(gb / FAST_POOL_GB), by_free))
+    return _worker_sizing().fast_pool(cpus, gb, free, (FAST_POOL_KEEP, FAST_POOL_MAX, FAST_POOL_GB, FAST_POOL_FREE_GB))
 
 
 def lend_sets(load_boost, server_cpus, game_cpus):
@@ -15582,9 +15244,7 @@ def lend_sets(load_boost, server_cpus, game_cpus):
     None with --load-boost off (also the settings page's "Borrow game cores when behind" off: start_cores) or nothing
     to lend. The catch-up lends less (CATCHUP_LEND_SHARE): half the game's cores for the whole of a 150 mph drive
     took its frame rate from ~52 to ~40 fps, nyc_speed.py 2026-11-02."""
-    boost = cpupin.boosted(server_cpus, game_cpus) if load_boost == "on" else None
-    catchup = (cpupin.boosted(server_cpus, game_cpus, CATCHUP_LEND_SHARE) if boost else None) or boost
-    return boost, catchup
+    return _worker_sizing().lend(load_boost, server_cpus, game_cpus, cpupin.boosted, CATCHUP_LEND_SHARE)
 
 
 def START_GUARD():
@@ -15714,6 +15374,7 @@ def run(ap, args):
         import threedmr                     # (binds its kernels)
         fast.model_shape_api(threedmr)
         fast.model_yaw_api(threedmr)
+        fast.road_api()
     except fast.NativeMissing as ex:
         log.error("startup refused: %s", ex)            # (the launcher's "Last error": server_start_diagnostic)
         raise SystemExit(str(ex))

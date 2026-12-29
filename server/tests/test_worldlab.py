@@ -2356,7 +2356,7 @@ class PrTest(Base):
         lua = "mod/beamng_earth/lua/ge/extensions/beamngEarth/"
         for path, to in (("server/roads.py", "world"), ("server/earthfast.abi3.so", "world"), ("server/tests/test_a.py", None), ("docs/A.md", None),
                          (".cargo/config.toml", "kernel"), ("native/rust-toolchain.toml", "kernel"), (pr.CLIENT, "world"), (pr.PACKAGES, "packages"),
-                         ("README.md", None), ("tools/worldlab/pr.py", None), ("native/roadsys/src/lib.rs", "kernel"), ("native/earthfast/README.md", None),
+                         ("README.md", None), ("tools/worldlab/pr.py", None), ("native/roadsys/src/lib.rs", "kernel"), ("native/launcher/src/lib.rs", "kernel"), ("native/earthfast/README.md", None),
                          ("native/viewer/src/main.rs", None), (lua + "settings.lua", "world"), (lua + "roads.lua", "world"), (lua + "follow.lua", "game"), (lua + "rebase.lua", "world"),
                          ("mod/texture_sources/textures.json", "world"),
                          ("mod/beamng_earth/art/x.dds", "world"), ("mod/tests/test_a.lua", None), ("somewhere/new.txt", "world")):

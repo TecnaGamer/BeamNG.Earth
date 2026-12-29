@@ -321,7 +321,8 @@ class MallocTest(unittest.TestCase):
 
     def run_it(self, platform, *a):
         libc, started = mock.Mock(), []
-        with mock.patch.object(budget, "_trimming", False), mock.patch.object(budget, "_libc", lambda: libc), \
+        with mock.patch.object(budget, "_trimming", False), mock.patch.object(budget, "_trim_small", False), \
+                mock.patch.object(budget, "_libc", lambda: libc), \
                 mock.patch.object(sys, "platform", platform), \
                 mock.patch("threading.Thread", lambda **k: started.append(k["target"]) or mock.Mock()):
             budget._malloc_small(*a)

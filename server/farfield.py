@@ -1121,14 +1121,17 @@ def _cut_skirt_offsets(p, sides):
     return ids, delta
 
 
-def _shape_geometry(built, material, uvs, uvs2, cliff_frame=None, cliff_surface=None, cliff_texture=None):
-    """Shared geometry for direct writes and cached shape restoration."""
+def _shape_geometry(built, material, uvs, uvs2, cliff_frame=None, cliff_surface=None, cliff_texture=None,
+                    cliff_cache=None):
+    """Shared geometry for direct writes and cached shape restoration. cliff_cache: the cache folder whose photos
+    colour projected rock."""
     from cliffsettings import SETTINGS
-    built.cliff_colors = False
+    built.cliff_colors = built.rock_pending = False
     if SETTINGS.projected and cliff_frame is not None and cliff_texture is not None and uvs2 is not None:
         import farcliffs
         uvs, uvs2 = _skirt_uvs(built, uvs, uvs2)
-        cliff = farcliffs.projected(built, cliff_frame, uvs, uvs2, material, cliff_surface, cliff_texture)
+        cliff = farcliffs.projected(built, cliff_frame, uvs, uvs2, material, cliff_surface, cliff_texture,
+                                    cliff_cache)
         if cliff is not None:
             built.cliff_colors = True
             return cliff
@@ -1145,7 +1148,7 @@ def _shape_geometry(built, material, uvs, uvs2, cliff_frame=None, cliff_surface=
 
 
 def write_built(path, built, fmt="cdae", material=MATERIAL, textured=False, tex_px=None,
-                *, cliff_frame=None, cliff_surface=None, cliff_texture=None):
+                *, cliff_frame=None, cliff_surface=None, cliff_texture=None, cliff_cache=None):
     """Write a built tile as .cdae (default) or .dae; returns the file size. textured: the tile
     has its own imagery texture (UV0 = footprint, UV1 = world-locked detail); otherwise UV0 is
     the shared palette coordinate and there is no UV1. tex_px: the texture has a border of
@@ -1155,7 +1158,8 @@ def write_built(path, built, fmt="cdae", material=MATERIAL, textured=False, tex_
         uvs = built.planar if tex_px is None else imagery.gutter_uv(built.planar, tex_px)
     uvs2 = built.detail_uvs if textured else None
     if fmt == "cdae":
-        geometry = _shape_geometry(built, material, uvs, uvs2, cliff_frame, cliff_surface, cliff_texture)
+        geometry = _shape_geometry(built, material, uvs, uvs2, cliff_frame, cliff_surface, cliff_texture,
+                                   cliff_cache)
         return cdae.write(path, **geometry, close=False)    # (terrain: a heightfield)
     dae.write_grid_dae(path, built.positions.ravel(), uvs.ravel(), built.tris.ravel(),
                        material=material, normals=built.normals.ravel(),
@@ -1164,11 +1168,12 @@ def write_built(path, built, fmt="cdae", material=MATERIAL, textured=False, tex_
 
 
 def built_shape(built, material, tex_px=None, packed=None,
-                *, cliff_frame=None, cliff_surface=None, cliff_texture=None):
+                *, cliff_frame=None, cliff_surface=None, cliff_texture=None, cliff_cache=None):
     """The .cdae bytes write_built writes for a textured tile (farrestore: a worker's kept shape, packed=False with a
     placeholder name, the session's name stamped in when it is put back)."""
     uvs = built.planar if tex_px is None else imagery.gutter_uv(built.planar, tex_px)
-    geometry = _shape_geometry(built, material, uvs, built.detail_uvs, cliff_frame, cliff_surface, cliff_texture)
+    geometry = _shape_geometry(built, material, uvs, built.detail_uvs, cliff_frame, cliff_surface, cliff_texture,
+                               cliff_cache)
     return cdae.encode(**geometry, close=False, open_tris=None, packed=packed)
 
 

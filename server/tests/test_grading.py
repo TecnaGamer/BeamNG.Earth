@@ -1503,6 +1503,42 @@ class OwnCellsTest(unittest.TestCase):
         self.assertIsNone(grading._Planner._own_cells(np.array([85.2]), np.array([10.0])))
 
 
+class DeepTunnelTest(unittest.TestCase):
+    """_Planner._shallow_runs: the ground over a covered tunnel is kept where a cutting could reach the tube, not over
+    the Gotthard road tunnel far below a slip road's cutting (GitHub #1648)."""
+
+    def runs(self, top):
+        g = grading._Planner(FRAME, FakeMD(None), lambda la, lo: top(FRAME.geodetic_to_enu(la, lo, 0.0)[0]))
+        x = np.arange(-120.0, 121.0, 4.0)
+        line = np.stack([x, np.zeros(len(x)), np.zeros(len(x))], axis=1)
+        return line, g._shallow_runs(line)
+
+    def test_a_shallow_tunnel_keeps_all_its_ground(self):
+        xy, got = self.runs(lambda e: np.full(np.shape(e), 12.0))
+        self.assertEqual(len(got), 1)
+        np.testing.assert_array_equal(got[0], xy)
+
+    def test_a_deep_tunnel_keeps_its_ends_ground(self):
+        """The first 30 m from each end, whatever the slope over the mouth: the mouth's plan runs into the tube, and cut
+        a steep hill over it down to the road (Riva del Garda, Galleria Casagranda)."""
+        for top in (lambda e: np.full(np.shape(e), 100.0), lambda e: 4.0 * (120.0 - np.abs(np.asarray(e)))):
+            _line, got = self.runs(top)
+            self.assertEqual([(r[0, 0], r[-1, 0]) for r in got], [(-120.0, -88.0), (88.0, 120.0)])
+
+    def test_a_tunnel_going_down_keeps_its_ground_until_it_is_deep(self):
+        _xy, got = self.runs(lambda e: 12.0 + 0.15 * (np.asarray(e) + 120.0))   # (25 m over the floor at x = -33.3)
+        self.assertEqual([r[0, 0] for r in got], [-120.0, 88.0])
+        self.assertEqual(got[0][-1, 0], -32.0, "the segment that gets deep stays whole")
+
+    def test_a_hollow_over_a_deep_tunnel_keeps_its_ground(self):
+        _xy, got = self.runs(lambda e: np.where(np.abs(e) < 10.0, 12.0, 100.0))
+        self.assertEqual([(r[0, 0], r[-1, 0]) for r in got[1:-1]], [(-12.0, 12.0)])
+
+    def test_ground_not_known_is_kept(self):
+        xy, got = self.runs(lambda e: np.full(np.shape(e), np.nan))
+        np.testing.assert_array_equal(got[0], xy)
+
+
 class OpenTunnelsOrderTest(unittest.TestCase):
     """_Planner.open_tunnels: one open section is in every cell its tunnel part reaches, each with its own copy's Spec
     (CA-1's Malibu tunnel: 10 m in one cell, 8.6 m in the next). The block's paint takes the points' own cells' in
@@ -2040,6 +2076,83 @@ class JunctionTest(unittest.TestCase):
         grading.snap_junctions([a, b], [res, res])
         self.assertEqual((a.z[-1], b.z[0]), (10.0, 11.0))
 
+    def test_a_one_way_moved_to_its_lane_meets_the_two_way(self):
+        """A one-way link ends 2 m beside the node where two pieces of a trunk road meet (oneway_joins moved it to its own
+        lane): it comes to the trunk's height, the trunk stays; it ended 1.8 m above it, a step across the junction
+        (DN73 at Bran, GitHub #1681)."""
+        def plan(a, b, za, zb):
+            t = np.linspace(0.0, 1.0, 12)[:, None]
+            return grading.Plan(np.array(a) + t * (np.array(b, float) - a), za + t[:, 0] * (zb - za), 4.0, road_half=4.0)
+        two = roads.Spec(8.0, "paved", False, "trunk", False)
+        one = two._replace(oneway=True)
+
+        def end(link_spec, x=0.0, y=2.0):
+            west, east = plan((-60.0, 0.0), (0.0, 0.0), 6.0, 10.0), plan((0.0, 0.0), (60.0, 0.0), 10.0, 14.0)
+            link = plan((x, y), (15.0, 40.0), 11.8, 13.0)
+            grading.snap_junctions([link, west, east], [link_spec, two, two])
+            self.assertEqual((float(west.z[-1]), float(east.z[0]), float(link.z[-1])), (10.0, 10.0, 13.0))
+            return float(link.z[0])
+        self.assertAlmostEqual(end(one), 10.0, delta=0.05)
+        self.assertEqual(end(two), 11.8, "a two-way's end there: a continuation, as before")
+        self.assertEqual(end(one, y=0.5), 11.8, "at the node itself: the chains' and the pins' matter")
+        # one that goes on into a two-way from its own end was not moved: another trunk's end beside it is not its road
+        link, on = plan((0.0, 0.0), (0.0, -50.0), 10.0, 10.0), plan((0.0, 0.0), (60.0, 0.0), 10.0, 10.0)
+        other = plan((0.0, 3.0), (-60.0, 30.0), 11.5, 11.5)
+        grading.snap_junctions([link, on, other], [one, two, two])
+        self.assertEqual((float(link.z[0]), float(on.z[0]), float(other.z[0])), (10.0, 10.0, 11.5))
+
+    def test_a_one_way_moved_to_its_lane_takes_a_big_change_over_a_long_run(self):
+        """The two-way's junction was lowered for an underpass without the one-way beside it: 7 m at Castlegar (GitHub
+        #939), more than JUNCTION_MAX_M, and 3 m on the 26 m legs of a roundabout at Compiegne. A long one-way takes
+        all of it at most 6 % steeper than it was, a short leg over its whole length, one too short for more than
+        JUNCTION_MAX_M is left as it was."""
+        two = roads.Spec(8.0, "paved", False, "trunk", False)
+        one = two._replace(oneway=True)
+
+        def link(length, drop):
+            x = np.arange(0.0, length + 0.01, 2.0)
+            west = grading.Plan(np.stack([np.linspace(-60.0, 0.0, 12), np.zeros(12)], 1), np.full(12, 10.0), 4.0,
+                                road_half=4.0)
+            p = grading.Plan(np.stack([x * 0.0, 2.5 + x], 1), np.full(len(x), 10.0 + drop), 4.0, road_half=4.0)
+            grading.snap_junctions([p, west], [one, two])
+            self.assertEqual(float(west.z[-1]), 10.0)
+            self.assertAlmostEqual(float(p.z[-1]), 10.0 + drop, places=6)
+            return float(p.z[0]), float(np.abs(np.diff(p.z)).max() / 2.0)
+        z, steep = link(300.0, 7.0)
+        self.assertAlmostEqual(z, 10.0, delta=0.05)
+        self.assertLess(steep, 0.0605)
+        z, steep = link(26.0, 3.0)
+        self.assertAlmostEqual(z, 10.0, delta=0.05)
+        self.assertLess(steep, 1.34 * 3.0 / 26.0)
+        self.assertEqual(link(100.0, 7.0)[0], 17.0)
+        self.assertEqual(link(900.0, 14.0)[0], 24.0, "bad data, or two levels")
+
+    def test_a_one_way_going_on_as_a_lower_class_was_not_moved(self):
+        """A one-way trunk goes on as a secondary road from its own end; another trunk's bridge end 5 m aside and 7 m
+        up is not its road: lifted there, it left a 7 m wall to the secondary road."""
+        two = roads.Spec(8.0, "paved", False, "trunk", False)
+
+        def plan(a, b, z, abut=(False, False)):
+            t = np.linspace(0.0, 1.0, 60)[:, None]
+            return grading.Plan(np.array(a) + t * (np.array(b, float) - a), np.full(60, z), 4.0, road_half=4.0,
+                                abut=abut)
+        for cls in ("secondary", "trunk"):
+            one, on = plan((0.0, 0.0), (0.0, -300.0), 10.0), plan((0.0, 0.0), (0.0, 100.0), 10.0)
+            deck = plan((5.0, 0.0), (105.0, 0.0), 17.0, (True, False))
+            grading.snap_junctions([one, on, deck], [two._replace(oneway=True), two._replace(cls=cls), two])
+            self.assertEqual((float(one.z[0]), float(on.z[0]), float(deck.z[0])), (10.0, 10.0, 17.0), cls)
+
+    def test_the_order_of_the_roads_does_not_matter_to_a_moved_one_way(self):
+        two = roads.Spec(8.0, "paved", False, "trunk", False)
+
+        def end(turn):
+            x = np.linspace(0.0, 60.0, 31)
+            a = grading.Plan(np.stack([x - 60.0, x * 0.0], 1), 10.0 + 0.08 * (x - 60.0), 4.0, road_half=4.0)
+            b = grading.Plan(np.stack([x, x * 0.0], 1), 10.0 + 0.08 * x, 4.0, road_half=4.0)
+            one = grading.Plan(np.stack([1.0 + x * 0.0, 2.5 + x], 1), np.full(31, 11.0), 4.0, road_half=4.0)
+            grading.snap_junctions([one, b, a] if turn else [one, a, b], [two._replace(oneway=True), two, two])
+            return float(one.z[0])
+        self.assertEqual(end(False), end(True))
 
 
 class DirtEndsTest(unittest.TestCase):

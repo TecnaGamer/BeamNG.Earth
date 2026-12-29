@@ -381,7 +381,7 @@ class RoundTwoTest(unittest.TestCase):
             f = self.width_case(2, None)
             f.attrs.pop("subtype")
             f.rules["width"] = rules([(0, 30.5), (1, 31.0)], "float")
-            got = self.compare(f, [mock.patch.object(roads, "_road_rules", lambda m=mode: Kernel(real, m))])
+            got = self.compare(f, [mock.patch.object(roads, "_road_rules", lambda feats=None, m=mode: Kernel(real, m))])
             self.assertEqual(got[0], "raised" if mode == "long" else "ok", mode)
 
     def test_surface_kind_of_class_objects(self):
