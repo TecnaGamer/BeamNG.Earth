@@ -1677,7 +1677,7 @@ mod tests {
     #[test]
     fn filter_mean_keeps_row_major_addition_order() {
         // The f32 values nearest 185.78, 181.76, 120.36 and 38.1: summed in row-major order they make 525.99994
-        // (mean 131.49998, rounds to 131); any other order makes 526.0 (mean 131.5, rounds to 132).
+        // (mean 131.49998, rounds to 131); orders such as 0,1,3,2 make 526.0 (mean 131.5, rounds to 132).
         let s = [0x4339_c7ae_u32, 0x4335_c28f, 0x42f0_b852, 0x4218_6666].map(f32::from_bits);
         let in_order = ((s[0] + s[1]) + s[2]) + s[3];
         let swapped = ((s[0] + s[1]) + s[3]) + s[2];
