@@ -1,8 +1,11 @@
 """Exercise the BSNP reader through the earthfast Python bindings."""
 import asyncio
+import functools
 import hashlib
 import json
+import math
 import os
+import random
 import subprocess
 import sys
 import tempfile
@@ -211,6 +214,16 @@ class FlatDem:
         return np.full(np.broadcast(la, lo).shape, 1200.0, np.float32)
 
 
+def arrive(field, lat, lon, ring="near"):
+    """The player at (lat, lon): a ring's tables, then every road share due; returns the cells each publish changed."""
+    field.pin_home(lat, lon)
+    staged = field.update(lat, lon, ring)
+    out = [field.publish(staged)] if staged is not None else []
+    while field.roads_due():
+        out.append(field.publish_roads(field.roads_pass()))
+    return out
+
+
 @unittest.skipIf(MISSING_BINDINGS, "earthfast lacks the pack reader bindings")
 class ReaderTest(unittest.TestCase):
     def setUp(self):
@@ -260,17 +273,14 @@ class ReaderTest(unittest.TestCase):
         shard = pack.shard(self.ref[:2])
         ci, cj = 1144, 219
         lat, lon = self.point((ci, cj))
-        svc = snow.make(FlatDem(), self.net, self.cache, pack)
+        svc = snow.make(None, self.net, self.cache, pack)
         invalidations = []
         server = SimpleNamespace(snow_changed=lambda **kw: invalidations.append(kw["cells"]))
         svc._publish(server, svc.field, svc.field.anchor(lat, lon))
         field = svc.provider(-90, -180, 90, 180)
-        near = {(ci + i, cj + j) for i in (-1, 0, 1) for j in (-1, 0, 1)}
-        expected = {cell: snowcover.Table(tuple(map(tuple, shard.look(*cell, 20))),
-                                          field.cells[cell].road if cell in near else snowcover.NO_ROAD)
+        expected = {cell: snowcover.Table(tuple(map(tuple, shard.look(*cell, 20))), snowcover.NO_ROAD)
                     for cell in shard.cells() if shard.look(*cell, 20) is not None}
         self.assertEqual(field.cells, expected)
-        self.assertEqual(len(field.cells[ci, cj].road), 15)
         self.assertEqual(invalidations, [sorted(expected)])
         box = snowfield.cell_box(ci, cj)
         packed_key = snowcover.key_parts(snowcover.spec_for_box(*box))
@@ -298,7 +308,7 @@ class ReaderTest(unittest.TestCase):
         self.assertEqual(rs.stats["evals"], 1)
 
     def test_a_plowed_main_road_is_not_as_white_as_the_fields(self):
-        """A real shard's snowy M2 cell: its main roads dry, its small ones snowy."""
+        """A real shard's snowy M2 cell: its main roads dry, its small ones snowy; the snow first, without a DEM."""
         _, ref, *_ = self.write_build(1, 16)
         self.now = (self.h0 + 17) * 3600
         pack = self.open()
@@ -308,6 +318,8 @@ class ReaderTest(unittest.TestCase):
         self.assertEqual(self.ef.snow_conditions()[shard.point(*cell, 17, 1200)[1][0][0]], "dry")
         field = snow.make(FlatDem(), self.net, self.cache, pack).field
         field.publish(field.anchor(*self.point(cell)))
+        self.assertEqual(field.snapshot[2].cells[cell].road, snowcover.NO_ROAD)
+        arrive(field, *self.point(cell))
         t = field.snapshot[2].cells[cell]
         self.assertTrue(any(r[1] + r[3] == 16 for r in t.rows), t.rows)
         self.assertIn(t.road[0], range(3), t.road)
@@ -323,9 +335,9 @@ class ReaderTest(unittest.TestCase):
         seen = set()
         for hour in range(self.hours):
             self.now = (self.h0 + hour) * 3600
-            followed.publish(followed.update(lat, lon, "near"))
+            arrive(followed, lat, lon)
             fresh = snowfield.PackField(pack, FlatDem(), self.cache)
-            fresh.publish(fresh.update(lat, lon - 0.5, "near"))
+            arrive(fresh, lat, lon - 0.5)
             a, b = ({c: t for c, t in f.snapshot[2].cells.items() if t.road != snowcover.NO_ROAD}
                     for f in (followed, fresh))
             self.assertIn((1144, 219), a)
@@ -336,7 +348,7 @@ class ReaderTest(unittest.TestCase):
 
     def test_new_index_is_inert_in_all_workers_until_next_session(self):
         pack = self.open()
-        svc = snow.make(FlatDem(), self.net, self.cache, pack)
+        svc = snow.make(None, self.net, self.cache, pack)
         lat, lon = self.point((1144, 219))
         svc.field.publish(svc.field.anchor(lat, lon))
         key = snowcover.key_parts(snowcover.spec_for_box(*snowfield.cell_box(1144, 219)))
@@ -370,7 +382,7 @@ class ReaderTest(unittest.TestCase):
         switch.write_text('{"snowpack":{"enabled":true,"version":"v1"}}', encoding="utf-8")
         with patch.dict(os.environ, {"BNGE_SNOWPACK": ""}):
             pack = self.open()
-            svc = snow.make(FlatDem(), self.net, self.cache, pack)
+            svc = snow.make(None, self.net, self.cache, pack)
             lat, lon = self.point((1144, 219))
             svc.field.publish(svc.field.anchor(lat, lon))
             self.assertEqual(requests, [("index.json", "demand", 64 << 10),
@@ -381,7 +393,7 @@ class ReaderTest(unittest.TestCase):
             self.now = (self.h0 + self.hours + 23) * 3600
             held = self.open()
             self.assertEqual(held.hour(), self.hours - 1)
-            svc = snow.make(FlatDem(), self.net, self.cache, held)
+            svc = snow.make(None, self.net, self.cache, held)
             self.assertEqual(svc.get(lat, lon, 2800)["t"], (self.h0 + self.hours - 1) * 3600)
             self.assertEqual(svc.get(*self.point((43, 57)), 2800)["ground"][:3], [0, 0, 0])
             svc.field.publish(svc.field.anchor(lat, lon))
@@ -460,7 +472,7 @@ class ReaderTest(unittest.TestCase):
         for method in ("look", "point", "road_levels"):
             with self.subTest(method=method):
                 pack = self.open()
-                svc = snow.make(FlatDem(), self.net, self.cache, pack)
+                svc = snow.make(None, self.net, self.cache, pack)
                 state = roadstate.RoadState(svc, None)
                 raw = {}
                 use_shard = {
@@ -576,29 +588,26 @@ class ReaderTest(unittest.TestCase):
         pack.refs = dict.fromkeys((near, far))
         finished = True
         read = []
-        table = lambda hour: snowcover.Table((hour,), snowcover.NO_ROAD)
 
         def read_tables(key, hour, kind):
             read.append((key, hour))
             cell = near_cell if key == near else far_cell
-            return {cell: table(hour)} if key == near or finished else None
+            return {cell: hour} if key == near or finished else None
 
-        # (tables without road shares: the rows say the hour)
-        with patch.object(field, "_read", side_effect=read_tables), \
-                patch.object(field, "_with_roads", side_effect=lambda tables, near, hour: (tables, True)):
+        with patch.object(field, "_read", side_effect=read_tables):
             field.publish(field.update(lat, lon, "near"))
             field.publish(field.update(lat, lon, "far"))
-            self.assertEqual(field.snapshot[2].cells, {near_cell: table(20), far_cell: table(20)})
+            self.assertEqual(field.snapshot[2].cells, {near_cell: 20, far_cell: 20})
             self.now += 3600
             self.assertEqual(field.publish(field.update(lat, lon, "near")), [near_cell])
-            self.assertEqual(field.snapshot[2].cells, {near_cell: table(21), far_cell: table(20)})
+            self.assertEqual(field.snapshot[2].cells, {near_cell: 21, far_cell: 20})
             finished = False
             self.assertEqual(field.publish(field.update(lat, lon, "far")), [])
-            self.assertEqual(field.snapshot[2].cells, {near_cell: table(21), far_cell: table(20)})
+            self.assertEqual(field.snapshot[2].cells, {near_cell: 21, far_cell: 20})
             finished = True
             with patch.object(snowfield, "PACK_RETRY_S", 0), patch.object(time, "monotonic", return_value=float("inf")):
                 self.assertEqual(field.publish(field.update(lat, lon, "far")), [far_cell])
-            self.assertEqual(field.snapshot[2].cells, {near_cell: table(21), far_cell: table(21)})
+            self.assertEqual(field.snapshot[2].cells, {near_cell: 21, far_cell: 21})
         self.assertEqual(read, [(near, 20), (far, 20), (near, 21), (far, 21), (far, 21)])
 
     def test_pack_hour_roll_drops_stale_cells_outside_the_rings(self):
@@ -608,24 +617,22 @@ class ReaderTest(unittest.TestCase):
         visited_cell, near_cell = (8, 8), (1144, 219)
         pack.refs = dict.fromkeys((visited, near))
         cells = {visited: visited_cell, near: near_cell}
-        table = lambda hour: snowcover.Table((hour,), snowcover.NO_ROAD)
 
-        with patch.object(field, "_read", side_effect=lambda key, hour, kind: {cells[key]: table(hour)}) as read, \
-                patch.object(field, "_with_roads", side_effect=lambda tables, near, hour: (tables, True)):
+        with patch.object(field, "_read", side_effect=lambda key, hour, kind: {cells[key]: hour}) as read:
             field.publish(field.update(*self.point(visited_cell), "near"))
             field.publish(field.update(*self.point(near_cell), "near"))
-            self.assertEqual(field.snapshot[2].cells, {visited_cell: table(20), near_cell: table(20)})
+            self.assertEqual(field.snapshot[2].cells, {visited_cell: 20, near_cell: 20})
             self.now += 3600
             changed = field.publish(field.update(*self.point(near_cell), "near"))
             self.assertEqual(changed, [visited_cell, near_cell])
-            self.assertEqual(field.snapshot[2].cells, {near_cell: table(21)})
+            self.assertEqual(field.snapshot[2].cells, {near_cell: 21})
             self.assertNotIn(visited, field.snapshot[1])
             self.assertEqual([call.args[:2] for call in read.call_args_list],
                              [(visited, 20), (near, 20), (near, 21)])
 
     def test_anchor_wait_is_bounded_and_late_tables_still_invalidate(self):
         pack = self.open()
-        svc = snow.make(FlatDem(), self.net, self.cache, pack)
+        svc = snow.make(None, self.net, self.cache, pack)
         lat, lon = self.point((1144, 219))
         release = threading.Event()
         original = svc.field.anchor
@@ -672,7 +679,7 @@ class ReaderTest(unittest.TestCase):
 
 @unittest.skipIf(MISSING_BINDINGS, "earthfast lacks the pack reader bindings")
 class RoadShareTest(test_snowfield.FieldFakes, unittest.TestCase):
-    """The pack's near cells have the live field's road shares (snowfield.PackField._cell_roads): a stand-in pack whose
+    """The pack's near cells have the live field's road shares (snowfield.PackField._step): a stand-in pack whose
     window starts at T0, with the live field's rows and, for the replay, the same weather through the road kernel."""
 
     AT = (39.9, -105.1)
@@ -684,7 +691,7 @@ class RoadShareTest(test_snowfield.FieldFakes, unittest.TestCase):
         self.enterContext(patch.object(snow.weather, "fetch_hourly", side_effect=AssertionError("Open-Meteo blocked")))
 
     def fields(self, hours, near_km=30.0):
-        """(the live field after its hours from T0, [its tables by cell each hour], a pack of the same weather)."""
+        """(the live field's near tables by cell each hour from T0, a pack of the same weather)."""
         _, live = self.field(-3.0, 0.0, 4, near_km=near_km, far_km=2 * near_km)
         self.dir = live.dir
         recs, _, z_cell, _ = snow.records(self.om(1, -3.0, 0.0)[0])
@@ -713,7 +720,7 @@ class RoadShareTest(test_snowfield.FieldFakes, unittest.TestCase):
                                shard=lambda key, kind="demand": shards[key], shard_of=fast._ef.snowpack_shard_of,
                                retryable=lambda key: True, fail_shard=Mock(side_effect=AssertionError),
                                pin_home=lambda key: None)
-        return live, tables, pack
+        return tables, pack
 
     def test_the_live_fields_shares_on_the_same_weather(self):
         """Snow falls again in the third hour: rows and shares move alike."""
@@ -727,236 +734,803 @@ class RoadShareTest(test_snowfield.FieldFakes, unittest.TestCase):
                     hourly["precipitation"][i] = hourly["snowfall_water_equivalent"][i] = 3.0
             return got
         self.om = om
-        _, tables, pack = self.fields(14)
+        tables, pack = self.fields(14)
         field = snowfield.PackField(pack, self.Dem(), self.dir)
         for hour, want in enumerate(tables):
             self.now = self.T0 + 3600 * hour
-            field.publish(field.update(*self.AT, "near"))
+            arrive(field, *self.AT)
             self.assertEqual(field.snapshot[2].cells, want, hour)
         cell = snowfield.cell_of(*self.AT)
         self.assertLessEqual(tables[0][cell].road[0], 2)
         self.assertGreater(tables[0][cell].road[4], tables[0][cell].road[0])
         self.assertGreater(len({t[cell].road for t in tables}), 1, "the shares moved")
 
-    def test_an_unchanged_hour_publishes_nothing(self):
-        _, tables, pack = self.fields(6)
+    def test_an_unchanged_hour_changes_nothing(self):
+        tables, pack = self.fields(6)
         self.assertEqual(tables, [tables[0]] * 6)
         field = snowfield.PackField(pack, self.Dem(), self.dir)
-        self.assertEqual(sorted(field.publish(field.update(*self.AT, "near"))), sorted(tables[0]))
+        self.assertEqual([sorted(c) for c in arrive(field, *self.AT)], [sorted(tables[0])] * 2, "snow, then its roads")
         for hour in range(1, 6):
             self.now = self.T0 + 3600 * hour
             del self.points[:]
-            self.assertEqual(field.publish(field.update(*self.AT, "near")), [])
+            self.assertEqual(arrive(field, *self.AT), [[], []])
             self.assertEqual(sorted(self.points), sorted((cell, hour) for cell in tables[0]), "one replay a cell")
         del self.points[:]
-        self.assertIsNone(field.update(*self.AT, "near"))
-        field.publish(field.update(self.AT[0], self.AT[1] + 0.25, "near"))
+        self.assertEqual(arrive(field, *self.AT), [])
+        arrive(field, self.AT[0], self.AT[1] + 0.25)
         self.assertEqual(self.points, [], "the same hour's are kept round the next cell")
 
     def test_a_flicker_waits_whenever_the_field_opened(self):
         """The shares are settled over the pack's own hours since the rows' last change, not over the hours played."""
-        _, tables, pack = self.fields(6)
+        _, pack = self.fields(6)
         cell = snowfield.cell_of(*self.AT)
         slot4 = [8, 5, 8, 5, 5, 8]
         followed = snowfield.PackField(pack, self.Dem(), self.dir)
-        with patch.object(snowfield, "road_shares", lambda raw: (0,) * 4 + (slot4[pack.hour_read],) + (8,) * 10):
+        real = snow._message_parts
+
+        def parts(ground, roads, bands, lake, t, *args):
+            pack.hour_read = t // 3600 - pack.h0
+            return real(ground, roads, bands, lake, t, *args)
+        with patch.object(snowfield, "road_shares", lambda raw: (0,) * 4 + (slot4[pack.hour_read],) + (8,) * 10), \
+                patch.object(snow, "_message_parts", parts):
             for hour, want in enumerate((8, 8, 8, 8, 5, 8)):
                 self.now = self.T0 + 3600 * hour
-                fresh = snowfield.PackField(pack, self.Dem(), self.dir)
-                real = snow._message_parts
+                for field in (followed, snowfield.PackField(pack, self.Dem(), self.dir)):
+                    arrive(field, *self.AT)
+                    self.assertEqual(field.snapshot[2].cells[cell].road[4], want if hour < 5 else 5, hour)
 
-                def parts(ground, roads, bands, lake, t, *args):
-                    pack.hour_read = t // 3600 - pack.h0
-                    return real(ground, roads, bands, lake, t, *args)
-                with patch.object(snow, "_message_parts", parts):
-                    for field in (followed, fresh):
-                        field.publish(field.update(*self.AT, "near"))
-                        self.assertEqual(field.snapshot[2].cells[cell].road[4], want if hour < 5 else 5, hour)
-
-    def test_an_anchor_that_ends_after_its_ring_takes_no_shares_away(self):
-        _, tables, pack = self.fields(1, near_km=60.0)
-        field = snowfield.PackField(pack, self.Dem(), self.dir)
-        late = field.anchor(*self.AT)
-        (staged,), (ci, cj) = late[1].values(), snowfield.cell_of(*self.AT)
-        first = {cell for cell, t in staged.items() if t.road != snowcover.NO_ROAD}
-        self.assertEqual(first, {c for c in staged if max(abs(c[0] - ci), abs(c[1] - cj)) <= 1}, "those round it first")
-        self.assertLess(len(first), len(staged))
-        field.publish(field.update(*self.AT, "near"))
-        self.assertEqual(field.publish(late), [])
-        self.assertEqual(field.snapshot[2].cells, tables[0])
-
-    def retry(self, field, *at):
-        """The near ring's next try, PACK_RETRY_S on."""
-        with patch.object(time, "monotonic", return_value=field.refreshed["near"][1]):
-            field.publish(field.update(*(at or self.AT), "near"))
-        return self.shares(field)
-
-    @staticmethod
-    def shares(field):
-        return {cell for cell, t in field.snapshot[2].cells.items() if t.road != snowcover.NO_ROAD}
-
-    def test_a_tile_that_never_loads_holds_no_other_cell_back(self):
-        _, tables, pack = self.fields(1)
-        bad = [cell for key in pack.refs for cell in pack.shard(key).cells()][:2]
-        good, asked = self.Dem(), []
-
-        def sample(la, lo, zoom):
-            asked.append(any(np.isclose(np.mean(la), 90 - 0.25 * cj - 0.125) and
-                             np.isclose(np.mean(lo), 0.25 * ci - 179.875) for ci, cj in bad))
-            if asked[-1]:
-                raise OSError("no tile")
-            return good.sample(la, lo, zoom)
-        dem = SimpleNamespace(sample=sample)
-        rest = set(tables[0]) - set(bad)
-        # nothing on disk: a pass ends with its first failure, and the next one starts with the cells not tried yet
-        field = snowfield.PackField(pack, dem, os.path.join(self.dir, "other"))
-        field.publish(field.update(*self.AT, "near"))
-        self.assertEqual(asked, [True])
-        self.assertEqual(self.retry(field), set())
-        self.assertEqual(asked, [True, True])
-        self.assertEqual(self.retry(field), rest)
-        self.assertEqual(sum(asked), 3, "one failure a pass")
-        self.assertEqual(self.retry(field), rest)
-        self.assertEqual(sum(asked), 4)
-        self.assertLess(field.refreshed["near"][1], float("inf"), "still asked for")
-        bad.clear()
-        self.assertEqual(self.retry(field), set(tables[0]))
-        self.assertEqual(field.snapshot[2].cells, tables[0])
-        # the others' ground on disk: drawn in the first pass, a DEM that is down asked once
-        first = next(iter(tables[0]))
-        path, = Path(self.dir, "other").rglob(f"{first[0]}_{first[1]}.npz")
-        path.unlink()
-        dem = Mock(sample=Mock(side_effect=OSError("no tile")))
-        field = snowfield.PackField(pack, dem, os.path.join(self.dir, "other"))
-        field.publish(field.update(*self.AT, "near"))
-        self.assertEqual(self.shares(field), set(tables[0]) - {first})
-        dem.sample.assert_called_once()
-
-    def test_a_stand_in_for_a_failed_download_is_no_sea(self):
-        """The DEM's heights when a source failed: 0 m, or another source's, and the reader told (revisit.fault)."""
-        _, tables, pack = self.fields(2)
-        self.assertEqual(tables[0], tables[1])
-        real, z = self.Dem(), 0.0
-
-        def sample(la, lo, zoom):
-            if z is None:
-                return real.sample(la, lo, zoom)
-            revisit.fault(here=True)
-            return np.full(np.broadcast(la, lo).shape, z, np.float32)
-        other = os.path.join(self.dir, "other")
-        field = snowfield.PackField(pack, SimpleNamespace(sample=sample), other)
-        field.publish(field.update(*self.AT, "near"))
-        self.assertEqual(self.shares(field), set())
-        z = 3400.0                          # land: its shares now, but nothing of it kept past the hour
-        self.assertEqual(self.retry(field), set(tables[0]))
-        self.assertEqual(list(Path(other).rglob("*.npz")), [])
-        self.assertNotEqual(field.snapshot[2].cells, tables[0])
-        z = None
-        self.now += 3600
-        field.land.hold = 0.0               # (PACK_RETRY_S later)
-        field.publish(field.update(*self.AT, "near"))
-        self.assertEqual(field.snapshot[2].cells, tables[0])
-        self.assertTrue(list(Path(other).rglob("*.npz")))
-
-    def test_the_sea_is_asked_for_once(self):
-        _, tables, pack = self.fields(2)
-        dem = Mock(sample=Mock(side_effect=lambda la, lo, zoom: np.zeros(np.broadcast(la, lo).shape, np.float32)))
-        field = snowfield.PackField(pack, dem, os.path.join(self.dir, "other"))
-        field.publish(field.update(*self.AT, "near"))
-        self.assertEqual(dem.sample.call_count, len(tables[0]))
-        self.assertEqual(field.refreshed["near"][1], float("inf"), "no failure")
-        self.now += 3600                    # new rows
+    def test_a_panic_in_the_replay_drops_the_shard(self):
+        """Its cells' snow stays without road shares for the hour, and nothing is asked again."""
+        panic = type("PanicException", (BaseException,), {"__module__": "pyo3_runtime"})
+        tables, pack = self.fields(1)
         for key in pack.refs:
-            shard = pack.shard(key)
-            shard.look = lambda ci, cj, hour, look=shard.look: look(ci, cj, hour)[hour:]
-        field.publish(field.update(*self.AT, "near"))
-        field.publish(field.update(self.AT[0], self.AT[1] + 1.5, "near"))
-        field.publish(field.update(*self.AT, "near"))
-        self.assertEqual(self.shares(field), set())
-        self.assertEqual(dem.sample.call_count, len(tables[0]))
-
-    def test_only_the_cells_near_the_last_place_have_shares_whatever_ends_last(self):
-        """A teleport 40 mi on within a shard: the jobs of the place left, the anchor's and the ring's, end after it."""
-        _, tables, pack = self.fields(1)
+            pack.shard(key).point = Mock(side_effect=panic("injected replay panic"))
+        shards, broken = pack.shard, set()
+        pack.fail_shard = Mock(side_effect=lambda key, e: broken.add(key))
+        pack.retryable = lambda key: key not in broken
+        pack.shard = lambda key, kind="demand": None if key in broken else shards(key)
         field = snowfield.PackField(pack, self.Dem(), self.dir)
-        there = self.AT[0], self.AT[1] + 0.75
-        field.pin_home(*self.AT)
-        anchor, ring = field.anchor(*self.AT), field.update(*self.AT, "near")
-        self.assertTrue(any(t.road != snowcover.NO_ROAD for tables_ in anchor[1].values() for t in tables_.values()))
-        field.pin_home(*there)
-        field.publish(ring)
-        self.assertEqual(self.shares(field), set())
-        for name in ("near", "far"):
-            staged = field.update(*there, name)
-            if staged is not None:
-                field.publish(staged)
-        self.assertEqual(self.shares(field), set())
-        self.assertEqual(field.publish(anchor), [])
-        self.assertEqual(self.shares(field), set())
-        self.assertEqual(set(field.snapshot[2].cells), set(tables[0]), "their snow is")
-        field.pin_home(*self.AT)
-        field.publish(field.update(*self.AT, "near"))
-        self.assertEqual(field.snapshot[2].cells, tables[0])
-
-    def test_the_shares_drawn_stay_until_their_own_job(self):
-        """An anchor first after the hour rolls: the ring's cells past its nine keep theirs, no texture made again."""
-        _, tables, pack = self.fields(2, near_km=60.0)
-        self.assertEqual(tables[0], tables[1])
-        field = snowfield.PackField(pack, self.Dem(), self.dir)
-        field.pin_home(*self.AT)
-        field.publish(field.update(*self.AT, "near"))
-        self.now += 3600
-        self.assertEqual(field.publish(field.anchor(*self.AT)), [])
-        self.assertEqual(field.publish(field.update(*self.AT, "near")), [])
-        self.assertEqual(field.snapshot[2].cells, tables[0])
+        arrive(field, *self.AT)
+        self.assertEqual(sorted(c.args[0] for c in pack.fail_shard.call_args_list), sorted(pack.refs))
+        self.assertEqual({t.road for t in field.snapshot[2].cells.values()}, {snowcover.NO_ROAD})
+        self.assertEqual({r.final for r in field.roads.values()}, {True})
 
     def test_the_nearest_cells_at_the_poles(self):
         """The nearest PACK_ROAD_CELLS within NEAR_KM are the ones with shares, at a pole too, where the rings' span of
         longitudes is cut short (rings)."""
-        shard = lambda key: SimpleNamespace(
-            cells=lambda: [(key[0] * 16 + i, key[1] * 16 + j) for i in range(16) for j in range(16)
-                           if key[1] * 16 + j < 720], look=lambda ci, cj, hour: [[0, 8, 0, 8, 0, 0]])
+        field = snowfield.PackField(SimpleNamespace(shard_of=fast._ef.snowpack_shard_of), None, "unused")
         for cj in (0, 1, 3, 9, 14, 60, 360, 705, 712, 716, 718, 719):
             with self.subTest(cj=cj):
-                refs = {(x, y): None for x in range(90) for y in range(45) if abs(y - cj // 16) <= 1}
-                pack = SimpleNamespace(refs=refs, hour=lambda: 0, shard=lambda key, kind="demand": shard(key),
-                                       shard_of=fast._ef.snowpack_shard_of, retryable=lambda key: True)
-                field, got = snowfield.PackField(pack, None, "unused"), []
-                with patch.object(field, "_cell_roads", lambda key, cell, rows, hour: got.append(cell) or (8,) * 15):
-                    field.publish(field.update(89.875 - 0.25 * cj, 30.125, "near"))
                 lat = 89.875 - 0.25 * cj
                 d = sorted((snowfield._km(lat, 30.125, 89.875 - 0.25 * j, 0.25 * i - 179.875), (i, j))
                            for i in range(1440) for j in range(max(cj - 4, 0), min(cj + 5, 720)))
-                want = {cell for km, cell in d[:snowfield.PACK_ROAD_CELLS] if km <= snowfield.NEAR_KM}
-                self.assertEqual(set(got), want)
-                self.assertEqual(self.shares(field), want)
+                want = [cell for km, cell in d[:snowfield.PACK_ROAD_CELLS] if km <= snowfield.NEAR_KM]
+                self.assertEqual(list(field._near((840, cj))), want, "nearest first")
 
-    def test_a_panic_in_the_replay_drops_the_shard(self):
-        panic = type("PanicException", (BaseException,), {"__module__": "pyo3_runtime"})
-        _, tables, pack = self.fields(1)
-        for key in pack.refs:
-            pack.shard(key).point = Mock(side_effect=panic("injected replay panic"))
-        pack.fail_shard = Mock()
-        field = snowfield.PackField(pack, self.Dem(), self.dir)
-        self.assertEqual(field.publish(field.update(*self.AT, "near")), [])
-        self.assertEqual(sorted(c.args[0] for c in pack.fail_shard.call_args_list), sorted(pack.refs))
+    def test_the_missing_ones(self):
+        """_missing by hand: the hour's tables without a record of theirs; the never failed first, then the nearest."""
+        field = snowfield.PackField(SimpleNamespace(shard_of=lambda ci, cj: ci // 16), None, "unused")
+        place = (299, 200)
+        near = list(field._near(place))
+        rows, now = ((0, 8, 0, 8, 0, 0),), 100.0
+        table = snowcover.Table(rows, snowcover.NO_ROAD)
+        visible = {}
+        for cell in near:
+            visible.setdefault(cell[0] // 16, (7, {}))[1][cell] = table
+        record = snowfield._Road(7, rows, 900, True, (8,) * 15, None, 0, 0.0)
+        ask = lambda roads, hour=7, visible=visible: [c for c, _, _ in field._missing(place, hour, visible, roads, now)]
+        self.assertEqual(ask({}), near)
+        done = dict.fromkeys(near, record)
+        self.assertEqual(ask(done), [])
+        self.assertEqual(ask(done, hour=8), [], "the last hour's tables wait for their ring")
+        self.assertEqual(ask(done, hour=None), [])
+        later = {key: (8, tables) for key, (_, tables) in visible.items()}
+        self.assertEqual(ask(done, 8, later), near, "another hour")
+        self.assertEqual(ask({**done, near[3]: record._replace(rows=rows * 2)}), [near[3]], "other rows")
+        failed = record._replace(final=False, tries=1, retry_at=now)
+        self.assertEqual(ask({**done, near[3]: failed}), [near[3]])
+        self.assertEqual(ask({**done, near[3]: failed._replace(retry_at=now + 1)}), [])
+        got = ask({near[0]: failed})
+        self.assertEqual(sorted(got), sorted(near))
+        self.assertEqual(got[-1], near[0], "the failed one last")
+        clean = [c for c in near if not snowfield._tiles(c) & snowfield._tiles(near[0])]
+        self.assertTrue(clean)
+        self.assertEqual(got[:len(clean)], clean, "first those on none of its tiles, nearest first")
 
-    def test_far_cells_keep_no_road_and_near_ones_wait_for_the_dem(self):
-        _, tables, pack = self.fields(1)
-        cell = snowfield.cell_of(*self.AT)
-        dem = Mock(sample=Mock(side_effect=OSError("no tile")))
-        field = snowfield.PackField(pack, dem, os.path.join(self.dir, "other"))
-        field.publish(field.update(*self.AT, "near"))
-        self.assertEqual({t.road for t in field.snapshot[2].cells.values()}, {snowcover.NO_ROAD}, "its snow meanwhile")
-        dem.sample.assert_called_once()
-        self.assertLess(field.refreshed["near"][1], float("inf"), "asked for again")
-        field.land.source = self.Dem()
-        with patch.object(time, "monotonic", return_value=field.refreshed["near"][1]):
-            field.publish(field.update(*self.AT, "near"))
-        self.assertEqual(field.snapshot[2].cells, tables[0])
-        self.assertEqual(field.refreshed["near"][1], float("inf"))
-        # 0.5 degrees on: the cells left behind are far ones, as the live field's
-        field.publish(field.update(self.AT[0], self.AT[1] + 0.5, "near"))
-        left = field.snapshot[2].cells
-        self.assertEqual(left[cell], tables[0][cell]._replace(road=snowcover.NO_ROAD))
-        self.assertEqual({len(t.road) for t in left.values()}, {5, 15})
+
+class Weather:
+    """A pack with snow in the cells given: rows that change at some of a cell's hours (still: never), and shares by
+    cell, hour and height alone (kernel)."""
+
+    h0, first = 1000, 5
+
+    def __init__(self, cells, still=True):
+        self.still, self.t = still, self.first
+        self.shards = {}
+        for cell in cells:
+            self.shards.setdefault(self.shard_of(*cell), []).append(cell)
+        self.refs = dict.fromkeys(self.shards)
+        self.home, self.inside, self.outside = None, False, []
+
+    clock = lambda self: (self.h0 + self.t) * 3600
+    hour = lambda self: self.t
+    shard_of = staticmethod(lambda ci, cj: (ci // 16, cj // 16))
+    retryable = staticmethod(lambda key: True)
+
+    def pin_home(self, key):
+        self.home = key
+
+    def fail_shard(self, key, error):
+        raise AssertionError((key, error))
+
+    @staticmethod
+    @functools.lru_cache(None)
+    def dice(*key):
+        return int.from_bytes(hashlib.blake2b(repr(key).encode(), digest_size=8).digest(), "big")
+
+    def look(self, ci, cj, hour):
+        new = 0 if self.still else sum(self.dice(ci, cj, h) % 3 == 0 for h in range(1, hour + 1))
+        return [[0, 8, 0, 8, 0, 0], [1500, 8, new % 5, 8, 0, 0]]
+
+    def shard(self, key, kind="demand"):
+        if not self.inside:
+            self.outside.append(key)
+        return SimpleNamespace(cells=lambda: self.shards[key], look=self.look, info=lambda ci, cj: (100, 0, 0, 0, 0, 2),
+                               point=lambda ci, cj, hour, z: ((ci, cj, hour, z), None))
+
+    def kernel(self):
+        """snow and snowfield with the road kernel's part played by this weather."""
+        def parts(ground, roads, bands, lake, t, la, lo, z, z_cell, regime, src, raw, *more):
+            raw["at"] = ground
+
+        def shares(raw):
+            ci, cj, hour, z = raw["at"]
+            return tuple(self.dice(ci, cj, z, i, 0 if self.still else hour // 2) % 9 for i in range(15))
+        return patch.object(snow, "_message_parts", parts), patch.object(snowfield, "road_shares", shares)
+
+
+class CellDem:
+    """A height a cell (0: the sea); bad: what a cell's read does instead ("dead": it fails, "sea" / "land": the
+    heights stand in for a failed download, and the reader is told: revisit.fault)."""
+
+    def __init__(self, sea=()):
+        self.sea, self.bad, self.read = set(sea), {}, []
+
+    def sample(self, la, lo, zoom):
+        cell = snowfield.cell_of(float(np.mean(la)), float(np.mean(lo)))
+        self.read.append(cell)
+        z, bad = 0.0 if cell in self.sea else 300.0 + Weather.dice(cell) % 900, self.bad.get(cell)
+        if bad == "dead":
+            raise OSError("no tile")
+        if bad:
+            revisit.fault(here=True)
+            z = 2500.0 if bad == "land" else 0.0
+        return np.full(np.broadcast(la, lo).shape, z, np.float32)
+
+
+class Game:
+    """The real snow.Service over a pack, its executor's jobs run and handed back by hand, in any order."""
+
+    def __init__(self, pack, dem, cache):
+        self.pack, self.dem, self.at, self.told = pack, dem, None, []
+        self.svc = snow.make(dem, None, cache, pack)
+        self.field = self.svc.field
+        self.jobs = []              # [future, function, arguments, its result or None before it ran]
+        self.conn = SimpleNamespace(loop=self, s=SimpleNamespace(snow_changed=lambda **kw: self.told.append(
+            (self.last, kw["cells"], self.shares()))))
+        self.last = None
+
+    create_task = staticmethod(lambda co: asyncio.get_running_loop().create_task(co))
+
+    def run_in_executor(self, _pool, fn, *args):
+        future = asyncio.get_running_loop().create_future()
+        self.jobs.append([future, fn, args, None])
+        return future
+
+    @staticmethod
+    async def turn():
+        for _ in range(5):
+            await asyncio.sleep(0)
+
+    def shares(self):
+        field = self.field.snapshot[2]
+        return {c: t.road for c, t in (field.cells if field else {}).items() if t.road != snowcover.NO_ROAD}
+
+    async def teleport(self, at):
+        self.at = at
+        await self.svc.prepare_pack(self.conn, *at)
+        await self.turn()
+
+    async def pose(self):
+        self.svc.field_tick(self.conn, *self.at)
+        await self.turn()
+
+    def compute(self, job):
+        self.pack.inside = True
+        try:
+            job[3] = (job[1](*job[2]), None)
+        except Exception as e:
+            job[3] = (None, e)
+        finally:
+            self.pack.inside = False
+
+    async def deliver(self, job):
+        self.jobs.remove(job)
+        self.last = job[1].__name__
+        value, error = job[3]
+        job[0].set_exception(error) if error else job[0].set_result(value)
+        await self.turn()
+
+    async def step(self):
+        """The oldest job, from its start to what it publishes; its name."""
+        job = self.jobs[0]
+        if job[3] is None:
+            self.compute(job)
+        await self.deliver(job)
+        return job[1].__name__
+
+    async def rest(self):
+        """Poses at the same place until no job is due at this time."""
+        for _ in range(500):
+            while self.jobs:
+                await self.step()
+            await self.pose()
+            if not self.jobs:
+                return
+        raise AssertionError("the jobs never end")
+
+    @staticmethod
+    def name(job):
+        _, fn, args, result = job
+        return fn.__name__, repr(args), repr(result)
+
+    def state(self):
+        """Everything the next job can depend on, for the search of all orders."""
+        f, s = self.field, self.svc
+        extra = [repr(sorted(getattr(f, name).items())) for name in ("roads", "refreshed")]
+        extra += [repr(getattr(f, name, None)) for name in ("place", "shown", "pinned")]
+        hour, shards, _ = f.snapshot
+        return (hour, repr(sorted((k, h, sorted(t.items())) for k, (h, t) in shards.items())), repr(self.shares()),
+                *extra, s.field_busy, getattr(s, "roads_task", None) is None, self.at, self.pack.t,
+                tuple(sorted(set(self.dem.read))),
+                tuple(self.name(job) for job in sorted(self.jobs, key=self.name)))
+
+
+class PackGameTest(unittest.TestCase):
+    """The road shares of the pack through the real Service: the player's teleports, poses and hours with the jobs in
+    any order and a DEM that is slow, dead or stood in for."""
+
+    A = (40.125, -105.125)
+
+    def setUp(self):
+        self.enterContext(patch.multiple(snow, ON=True, WINTER=True, MODE="real", PACK_ANCHOR_WAIT_S=0.0))
+        self.enterContext(patch.multiple(snowcover, ON=True, MODE="real", _provider=None, _provider_climate=False,
+                                         _packs=None))
+        self.now = 1000.0
+        self.enterContext(patch.object(snowfield, "time", SimpleNamespace(monotonic=lambda: self.now,
+                                                                         time=lambda: self.now)))
+        self.enterContext(patch.object(snowfield, "GROUND_RES", 0.05))
+        self.root = self.enterContext(tempfile.TemporaryDirectory())
+
+    def near(self, *places):
+        """The cells within NEAR_KM of places, nearest first."""
+        out = {}
+        for at in places:
+            south, west, north, east = snowfield.cell_box(*snowfield.pack_cell_of(*at))
+            mid = 0.5 * (south + north), 0.5 * (west + east)
+            out.update(dict.fromkeys(snowfield.rings(*mid, snowfield.NEAR_KM, snowfield.NEAR_KM)[0]))
+        return list(out)
+
+    def game(self, *places, still=True, sea=(), cache=None):
+        pack = Weather(self.near(*places), still)
+        for p in pack.kernel():
+            self.enterContext(p)
+        return Game(pack, CellDem(sea), cache or tempfile.mkdtemp(dir=self.root))
+
+    async def fresh(self, game):
+        """What a session that starts at the game's place and hour draws, with a sound DEM."""
+        pack = Weather([c for cells in game.pack.shards.values() for c in cells], game.pack.still)
+        pack.t = game.pack.t
+        new = Game(pack, CellDem(game.dem.sea), tempfile.mkdtemp(dir=self.root))
+        await new.teleport(game.at)
+        await new.rest()
+        return new.shares()
+
+    async def pass_time(self, game, seconds, step=30.0):
+        for _ in range(int(seconds / step)):
+            self.now += step
+            await game.rest()
+
+    # -- the snow and the DEM
+    def test_the_first_snow_is_one_job_and_no_ring_reads_the_dem(self):
+        """As without road shares: the anchor's shard is drawn by the first job, a stalled DEM is not asked before."""
+        async def check():
+            game = self.game(self.A)
+            await game.teleport(self.A)
+            self.assertEqual(await game.step(), "anchor")
+            self.assertEqual(game.dem.read, [])
+            home = game.pack.shard_of(*snowfield.pack_cell_of(*self.A))
+            self.assertLessEqual(set(game.pack.shards[home]), set(game.field.snapshot[2].cells))
+            self.assertEqual(game.shares(), {})
+            for ring in ("near", "far"):
+                game.pack.inside = True
+                _, tables, _ = game.field.update(*self.A, ring)
+                self.assertEqual({t.road for shard in tables.values() for t in shard.values()} - {snowcover.NO_ROAD},
+                                 set())
+            self.assertEqual(game.dem.read, [])
+        asyncio.run(check())
+
+    def test_a_stalled_dem_holds_no_snow_back(self):
+        """Real threads. The DEM stalls at A (a tile that times out, or behind a queue): A's snow and rings come without
+        it; after a teleport to B, whose ground is on disk, so do B's snow, its rings and the road shares round the
+        player."""
+        B = (47.125, -111.125)
+        stalled, sound = threading.Event(), threading.Event()
+        pack = Weather(self.near(self.A, B))
+        pack.inside = True
+        for p in pack.kernel():
+            self.enterContext(p)
+
+        class Stalled(CellDem):
+            def sample(dem, la, lo, zoom):
+                stalled.set()
+                if not sound.wait(20):
+                    raise AssertionError("never released")
+                return super().sample(la, lo, zoom)
+
+        async def check():
+            cache = tempfile.mkdtemp(dir=self.root)
+            warm = Game(pack, CellDem(), cache)
+            await warm.teleport(B)
+            await warm.rest()
+            pack.inside = True
+            loop = asyncio.get_running_loop()
+            svc = snow.make(Stalled(), None, cache, pack)
+            conn = SimpleNamespace(loop=loop, s=SimpleNamespace(snow_changed=lambda **kw: None))
+            drawn = lambda: svc.field.snapshot[2].cells if svc.field.snapshot[2] else {}
+
+            async def until(done):
+                for _ in range(1000):
+                    if done():
+                        return
+                    await asyncio.sleep(0.01)
+                self.fail("held back by the DEM")
+            try:
+                for at in (self.A, B):
+                    await svc.prepare_pack(conn, *at)
+                    self.assertIn(snowfield.pack_cell_of(*at), drawn(), "its snow when the anchor's wait ends")
+                    if at == self.A:
+                        await until(stalled.is_set)
+                    await until(lambda: not svc.field_busy)
+                    svc.field_tick(conn, *at)
+                    await until(lambda: not svc.field_busy and not svc.field.due(*at))
+                    self.assertLessEqual(set(self.near(at)), set(drawn()))
+                    self.assertFalse(sound.is_set())
+                ci, cj = snowfield.pack_cell_of(*B)
+                self.assertGreaterEqual({c for c, t in drawn().items() if t.road != snowcover.NO_ROAD},
+                                        {(ci + i, cj + j) for i in (-1, 0, 1) for j in (-1, 0, 1)})
+            finally:
+                sound.set()
+            await until(lambda: svc.roads_task is None and not svc.pack_anchor_tasks)
+            await until(lambda: not svc.field.roads_due())
+        with patch.object(snow, "PACK_ANCHOR_WAIT_S", 5.0):
+            asyncio.run(check())
+
+    # -- what a tile that fails costs
+    @staticmethod
+    def tiles(cell):
+        """The zoom 9 tiles under a cell."""
+        south, west, north, east = snowfield.cell_box(*cell)
+        y = lambda la: int((1 - math.asinh(math.tan(math.radians(la))) / math.pi) * 256)
+        x = lambda lo: int((lo + 180) / 360 * 512)
+        return {(i, j) for i in range(x(west - 0.1), x(east + 0.1) + 1)
+                for j in range(y(north + 0.1), y(south - 0.1) + 1)}
+
+    def test_a_dead_tile_costs_its_own_cells_alone(self):
+        """Any one tile near the player dead for good: the others have their shares before any time passes, the player's
+        cell first, and the dead one's cells the shares at the pack's cell height meanwhile; also the cell (240, 130)
+        near (57.251, -121.499), whose table is the far ring's (its shard's edge is past NEAR_KM)."""
+        for at, more in ((self.A, None), ((57.251, -121.499), (240, 130))):
+            own, near = snowfield.pack_cell_of(*at), self.near(at)
+            if more:
+                self.assertIn(more, near)
+            keep = self.tiles(own) | (self.tiles(more) if more else set())
+            for tile in sorted({t for c in near for t in self.tiles(c)} - keep):
+                async def check():
+                    game = self.game(at)
+                    game.dem.bad = {c: "dead" for c in near if tile in self.tiles(c)}
+                    want = await self.fresh_at(game, at)
+                    sound = set(near) - set(game.dem.bad)
+                    await game.teleport(at)
+                    await game.rest()
+                    got = game.shares()
+                    self.assertEqual({c: got.get(c) for c in sound}, {c: want[c] for c in sound})
+                    self.assertEqual(game.dem.read[0], own)
+                    self.assertEqual(set(got), set(near), "at the pack's height")
+                    self.assertEqual(len(game.dem.read), len(near), "a read a cell")
+                    dead = [i for i, c in enumerate(game.dem.read) if c in game.dem.bad]
+                    if len(dead) > 1 and not more:      # (there one pass has them all)
+                        clean = {c for c in near if not self.tiles(c) & self.tiles(game.dem.read[dead[0]])}
+                        self.assertLessEqual(clean, set(game.dem.read[:dead[1]]), "one failure before the clean ones")
+                with self.subTest(at=at, tile=tile):
+                    asyncio.run(check())
+
+    async def fresh_at(self, game, at):
+        game.at = at
+        return await self.fresh(game)
+
+    def test_a_dead_cell_is_asked_for_ever_less_often(self):
+        async def check():
+            game = self.game(self.A)
+            cell = self.near(self.A)[3]
+            game.dem.bad = {cell: "dead"}
+            await game.teleport(self.A)
+            await game.rest()
+            start, asked = self.now, []
+            del game.dem.read[:]
+            for _ in range(800):
+                self.now += 5.0
+                await game.rest()
+                asked += [self.now - start] * len(game.dem.read)
+                self.assertLessEqual(set(game.dem.read), {cell})
+                del game.dem.read[:]
+            self.assertEqual(asked, [30, 90, 210, 450, 930, 1890, 2850, 3810])
+            self.assertEqual(game.told[-1][0], "roads_pass", "its stand-in shares once, no texture again at a retry")
+            game.dem.bad.clear()
+            await self.pass_time(game, 960)
+            self.assertEqual(game.shares(), await self.fresh(game))
+        asyncio.run(check())
+
+    def test_a_failure_does_not_follow_the_player(self):
+        async def check():
+            B = (47.125, -112.125)
+            game = self.game(self.A, B)
+            game.dem.bad = dict.fromkeys(self.near(self.A), "dead")
+            await game.teleport(self.A)
+            await game.rest()
+            self.now += 3.0
+            await game.teleport(B)
+            await game.rest()
+            self.assertEqual(game.shares(), await self.fresh(game))
+        asyncio.run(check())
+
+    def test_heights_that_stand_in_for_a_failed_download(self):
+        """0 m is not taken for the sea, land not for the cell's own; the sea once read clean takes the shares away,
+        also in the same hour, and nothing of a stand-in is on disk."""
+        async def check():
+            near = self.near(self.A)
+            sea = near[2]
+            game = self.game(self.A, sea=[sea])
+            cache = tempfile.mkdtemp(dir=self.root)
+            game = Game(game.pack, game.dem, cache)
+            files = lambda: list(Path(cache).rglob("*.npz"))
+            game.dem.bad = {c: "land" if i % 2 == 0 else "sea" for i, c in enumerate(near)}
+            await game.teleport(self.A)
+            await game.rest()
+            self.assertEqual(files(), [])
+            low = game.shares()
+            self.assertEqual(set(low), set(near), "at the pack's height")
+            again = Game(Weather(near), CellDem(), tempfile.mkdtemp(dir=self.root))
+            again.dem.bad = dict.fromkeys(near, "dead")
+            await again.teleport(self.A)
+            await again.rest()
+            self.assertEqual(again.shares(), low, "the same whatever failed")
+            game.dem.bad.clear()
+            await self.pass_time(game, 60)
+            want = await self.fresh(game)
+            self.assertNotIn(sea, want)
+            self.assertEqual(game.shares(), want)
+            self.assertEqual(len(files()), len(near) - 1)
+        asyncio.run(check())
+
+    def test_the_sea_once_known_has_no_shares_after_the_hour(self):
+        """A stand-in's land in one hour, the sea's own 0 m in the next (rows of snow in both)."""
+        async def check():
+            sea = self.near(self.A)[2]
+            game = self.game(self.A, sea=[sea])
+            game.dem.bad = {sea: "land"}
+            await game.teleport(self.A)
+            await game.rest()
+            game.dem.bad.clear()
+            for _ in range(2):
+                game.pack.t += 1
+                await self.pass_time(game, 60)
+                self.assertNotIn(sea, game.shares())
+                self.assertEqual(game.shares(), await self.fresh(game))
+        asyncio.run(check())
+
+    def test_the_sea_is_asked_for_once(self):
+        async def check():
+            near = self.near(self.A)
+            game = self.game(self.A, still=False, sea=near)
+            for _ in range(4):
+                await game.teleport(self.A)
+                await game.rest()
+                await game.teleport((self.A[0], self.A[1] + 1.5))
+                await game.rest()
+                game.pack.t += 1
+            self.assertEqual(sorted(game.dem.read), sorted(near))
+            self.assertEqual(game.shares(), {})
+        asyncio.run(check())
+
+    # -- the order of the jobs
+    def every_order(self, game, events, whole=()):
+        """Plays events (teleports to a place, "roll": the hour, "pose") with the jobs' starts and ends in every order
+        (those named in whole: started and ended in one step): however it went, once all is done the player's place
+        looks as in a session that starts there. Orders that come to the same state are played on once. Returns the
+        number of states."""
+        want, seen, todo = {}, set(), [()]
+
+        async def play(path):
+            g, left = game(), list(events)
+            for i in path + (None,):
+                ways = ["player"] if left else []
+                ways += [("end" if job[3] else "start", job) for job in sorted(g.jobs, key=g.name)]
+                if i is None:
+                    break
+                if ways[i] == "player":
+                    event = left.pop(0)
+                    if event == "roll":
+                        g.pack.t += 1
+                    await (g.pose() if event in ("roll", "pose") else g.teleport(event))
+                    continue
+                part, job = ways[i]
+                if part == "start":
+                    g.compute(job)
+                if part == "end" or job[1].__name__ in whole:
+                    await g.deliver(job)
+            state = len(left), g.state()
+            if state in seen:
+                return
+            seen.add(state)
+            todo.extend(path + (i,) for i in range(len(ways)))
+            if ways:
+                return
+            await g.rest()
+            for _ in range(2):
+                self.now += 31.0
+                await g.rest()
+            self.now -= 62.0
+            k = g.at, g.pack.t
+            if k not in want:
+                want[k] = await self.fresh(g)
+            self.assertEqual(g.shares(), want[k], (path, "missing", set(want[k]) - set(g.shares()), "extra",
+                                                   set(g.shares()) - set(want[k])))
+            self.assertEqual(g.pack.outside, [], "no shard or replay on the event loop")
+        while todo:
+            asyncio.run(play(todo.pop()))
+        return len(seen)
+
+    def orders(self, events, whole=(), still=True):
+        """every_order over four cells of a row in one shard, each two from the last: "A" at the second, near the first
+        and the third (past the nine round it), "B" at the last, near the third."""
+        self.enterContext(patch.multiple(snowfield, NEAR_KM=45.0, FAR_KM=60.0))
+        ci, cj = 291, 199
+        cells = [(ci + i, cj) for i in (-2, 0, 2, 4)]
+        self.assertEqual(len({Weather.shard_of(*c) for c in cells}), 1)
+        places = {name: (89.875 - 0.25 * cj, 0.25 * i - 179.875) for name, i in (("A", ci), ("B", ci + 4))}
+        self.assertEqual([set(self.near(places[p])) & set(cells) for p in "AB"], [set(cells[:3]), set(cells[2:])])
+        for p in Weather(cells, still).kernel():
+            self.enterContext(p)
+        disk, grounds = set(), {}       # (the disk's part in memory: a game has the ground of the cells it read)
+        real = snowfield.SnowField._ground
+
+        def game():
+            return Game(Weather(cells, still), CellDem(), tempfile.mkdtemp(dir=self.root))
+
+        def ground(field, cell):
+            if (field.dir, cell.key) not in disk:
+                south, west, north, east = snowfield.cell_box(*cell.key)
+                field.dem.sample(0.5 * (south + north), 0.5 * (west + east), 9)
+                disk.add((field.dir, cell.key))
+            if cell.key not in grounds:
+                grounds[cell.key] = real(field, cell)
+            cell.ground = grounds[cell.key]
+            return cell.ground
+        with patch.object(snowfield.SnowField, "_ground", ground):
+            return self.every_order(game, [places.get(e, e) for e in events], whole)
+
+    def test_there_and_back_in_every_order(self):
+        """A, B, A: a ring of either ends when it will, before, between or after the teleports and the road jobs."""
+        self.assertGreater(self.orders("ABA", whole=("anchor", "roads_pass")), 40)
+
+    def test_a_teleport_in_every_order(self):
+        """The anchors' and the rings' starts and ends, then the road jobs'."""
+        self.assertGreater(self.orders("AB", whole=("roads_pass",)), 40)
+        self.assertGreater(self.orders("AB", whole=("anchor", "update")), 40)
+
+    def test_an_hour_roll_in_every_order(self):
+        self.assertGreater(self.orders(["A", "roll", "pose"], whole=("anchor", "roads_pass"), still=False), 40)
+        self.assertGreater(self.orders(["A", "roll", "pose"], whole=("anchor", "update"), still=False), 40)
+
+    def test_any_play_ends_as_a_fresh_session(self):
+        """Random teleports, hours, waits and faults, the jobs in random order; then a sound DEM and time to retry."""
+        places = [self.A, (40.125, -104.375), (40.625, -105.125), (47.125, -112.125), (40.125, -104.875)]
+        self.enterContext(patch.object(snowfield, "NEAR_KM", 45.0))
+
+        async def play(seed):
+            rng = random.Random(seed)
+            cells = self.near(*places)
+            game = self.game(*places, still=seed % 3 == 0, sea=[c for c in cells if Weather.dice(c, "sea") % 6 == 0])
+            await game.teleport(self.A)
+            for _ in range(40):
+                todo = rng.choice(["go", *["start"] * 3, *["end"] * 3, "pose", "wait", "roll", "fault"])
+                jobs = [job for job in game.jobs if (job[3] is None) == (todo == "start")]
+                if todo == "go":
+                    await game.teleport(rng.choice(places))
+                elif todo == "start" and jobs:
+                    game.compute(rng.choice(jobs))
+                elif todo == "end" and jobs:
+                    await game.deliver(rng.choice(jobs))
+                elif todo == "pose":
+                    await game.pose()
+                elif todo == "wait":
+                    self.now += rng.choice([1.0, 31.0])
+                elif todo == "roll" and rng.random() < 0.5:
+                    game.pack.t += 1
+                elif todo == "fault":
+                    game.dem.bad = {c: rng.choice(["dead", "sea", "land"]) for c in cells if rng.random() < 0.15}
+            game.dem.bad = {}
+            await game.rest()
+            await self.pass_time(game, 1000, 100.0)
+            self.assertEqual(game.shares(), await self.fresh(game), seed)
+            self.assertEqual(game.pack.outside, [], "no shard or replay on the event loop")
+            told, read = len(game.told), len(game.dem.read)
+            await self.pass_time(game, 600)
+            self.assertEqual((len(game.told), len(game.dem.read)), (told, read), "settled")
+        for seed in range(120):
+            with self.subTest(seed=seed):
+                asyncio.run(play(seed))
+
+    def test_a_late_anchor_brings_no_shares_back(self):
+        """A teleport in one shard; the anchor of the place left ends after the rings of the next."""
+        async def check():
+            B = (40.125, -103.625)
+            game = self.game(self.A, B)
+            await game.teleport(self.A)
+            late = game.jobs[0]
+            game.compute(late)
+            await game.teleport(B)
+            for job in [job for job in game.jobs if job is not late]:
+                game.compute(job)
+                await game.deliver(job)
+            await game.deliver(late)
+            self.assertLessEqual(set(game.shares()), set(self.near(B)))
+            await game.rest()
+            self.assertEqual(game.shares(), await self.fresh(game))
+        asyncio.run(check())
+
+    # -- how often the textures are made again
+    def test_the_publishes_of_an_arrival(self):
+        """Nothing on disk: the snow, then the shares of the nine cells round the player at once. Its ground on disk:
+        they come with the anchor, before any ring, and stay."""
+        async def check():
+            cache = tempfile.mkdtemp(dir=self.root)
+            ci, cj = snowfield.pack_cell_of(*self.A)
+            nine = {(ci + i, cj + j) for i in (-1, 0, 1) for j in (-1, 0, 1)}
+            for warm in (False, True):
+                game = self.game(self.A, cache=cache)
+                await game.teleport(self.A)
+                if warm:
+                    self.assertEqual(await game.step(), "anchor")
+                    job = next(job for job in game.jobs if job[2] == (False,))
+                    game.compute(job)
+                    await game.deliver(job)
+                    self.assertEqual(set(game.shares()), nine)
+                await game.rest()
+                made = [cells for _, cells, _ in game.told]
+                self.assertEqual(sum(bool(nine & set(cells)) for cells in made), 2, "their snow, their roads")
+                self.assertTrue(any(nine <= set(cells) for cells in made[1:]))
+                self.assertEqual(set(game.shares()), set(self.near(self.A)))
+                self.assertEqual(len(game.dem.read), 0 if warm else len(self.near(self.A)))
+        asyncio.run(check())
+
+    def test_a_ring_drawn_while_the_dem_is_read(self):
+        """At a shard's edge the near ring brings some of the nine cells round the player after their pass began: they
+        are in its batch, so the textures there are made again once."""
+        async def check():
+            at = (40.125, -107.875)
+            ci, cj = snowfield.pack_cell_of(*at)
+            self.assertEqual(ci % 16, 0)
+            game = self.game(at)
+            await game.teleport(at)
+            self.assertEqual(await game.step(), "anchor")
+            ring = next(job for job in game.jobs if job[1].__name__ == "update")
+            sample = game.dem.sample
+
+            def first(*args):
+                game.dem.sample = sample
+                game.compute(ring)
+                game.pack.inside = True
+                game.field.publish(ring[3][0])
+                return sample(*args)
+            game.dem.sample = first
+            while not game.dem.read:
+                game.compute(next(job for job in game.jobs if job[1].__name__ == "roads_pass" and job[3] is None))
+                for job in [job for job in game.jobs if job[3] and job is not ring]:
+                    await game.deliver(job)
+            self.assertLessEqual({(ci + i, cj + j) for i in (-1, 0, 1) for j in (-1, 0, 1)}, set(game.shares()))
+        asyncio.run(check())
+
+    def test_a_slow_dems_shares_come_in_batches(self):
+        async def check():
+            game = self.game(self.A)
+            sample = game.dem.sample
+
+            def slow(*args):
+                self.now += 0.7
+                return sample(*args)
+            game.dem.sample = slow
+            await game.teleport(self.A)
+            await game.rest()
+            steps = [len(shares) for job, _, shares in game.told if job == "roads_pass"]
+            self.assertEqual(steps, [min(4 * i, len(self.near(self.A))) for i in range(1, len(steps) + 1)])
+            self.assertGreater(len(steps), 3)
+        asyncio.run(check())
+
+    def test_the_hour_rolls(self):
+        """The anchor first in the new hour, then the rings: the shares drawn stay until their own next. Unchanged
+        weather changes no cell; else a cell's snow and its roads change once each."""
+        async def check(still):
+            game = self.game(self.A, still=still)
+            await game.teleport(self.A)
+            await game.rest()
+            for _ in range(4):
+                before, told = game.shares(), len(game.told)
+                game.pack.t += 1
+                await game.teleport(self.A)
+                self.assertEqual(await game.step(), "anchor")
+                self.assertEqual(game.shares(), before)
+                await game.rest()
+                changed = [c for _, cells, _ in game.told[told:] for c in cells]
+                self.assertEqual(game.shares(), await self.fresh(game))
+                if still:
+                    self.assertEqual(changed, [])
+                else:
+                    self.assertTrue(changed)
+                    self.assertLessEqual(max(map(changed.count, changed)), 2)
+        for still in (True, False):
+            with self.subTest(still=still):
+                asyncio.run(check(still))
+
+    def test_a_settled_place_costs_nothing(self):
+        async def check():
+            game = self.game(self.A)
+            await game.teleport(self.A)
+            await game.rest()
+            told, read = len(game.told), len(game.dem.read)
+            for _ in range(20):
+                self.now += 31.0
+                await game.pose()
+                self.assertEqual(game.jobs, [])
+            self.assertEqual((len(game.told), len(game.dem.read)), (told, read))
+        asyncio.run(check())
+
+    def test_the_records_kept_are_bounded(self):
+        """Over the limit those away from the player go; back there, they are made again from the ground on disk."""
+        async def check():
+            places = [(40.125 + 2 * i, -105.125 - 3 * i) for i in range(6)]
+            game = self.game(*places)
+            most = max(len(self.near(at)) for at in places)
+            with patch.object(snowfield, "PACK_ROADS_MAX", 2 * most):
+                for at in places + places[:1]:
+                    await game.teleport(at)
+                    await game.rest()
+                    self.assertLessEqual(len(game.field.roads), 2 * most)
+                    self.assertEqual(set(game.shares()), set(self.near(at)))
+            self.assertEqual(len(game.dem.read), len(set(game.dem.read)))
+        asyncio.run(check())
+
+    def test_an_error_in_the_road_job_is_not_repeated_at_every_pose(self):
+        async def check():
+            game = self.game(self.A)
+            bug = Mock(side_effect=KeyError("a bug"), __name__="roads_pass")
+            with patch.object(game.field, "roads_pass", bug), self.assertLogs(snow.log, "ERROR") as logged:
+                await game.teleport(self.A)
+                await game.rest()
+                for _ in range(20):
+                    await game.pose()
+                self.assertLessEqual(bug.call_count, 2)
+            self.assertLessEqual(len(logged.records), 2)
+            self.assertLessEqual(set(self.near(self.A)), set(game.field.snapshot[2].cells), "its snow")
+        asyncio.run(check())

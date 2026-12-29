@@ -52,6 +52,7 @@ RETRY_FAST_S = 15.0         # ... from this, doubling (netfetch's background req
                             # teleport loads: Pikes Peak's first state waited the whole 300 s, 2026-11-27)
 TIMEOUT_S = weather.TIMEOUT_S
 PACK_ANCHOR_WAIT_S = 1.0
+PACK_ROADS_AGAIN_S = 60.0       # after an error in the road job itself
 # A teleport: the player this far from its last pose AND from the place of the shared table (its state's site): the
 # table is that other place's, dropped until this place's state is in (no snow rather than another place's snow: Valdez,
 # Alaska's deep snow drawn over Pikes Peak for 5 min, 2026-11-27). A rebase or a short hop keeps it.
@@ -372,6 +373,7 @@ class Service:
         self.field_busy = False
         self.field_task = None      # (the running ring job: the server's task, field_tick)
         self.pack_anchor_tasks = set()
+        self.roads_task = None      # (the pack's running road job: roads_tick)
         if self.cover is not None:
             # (a preset's provider draws the climatic permanent snow too, as BNE_SNOW's presets; the real state never:
             # snow only where its forcing put it)
@@ -490,6 +492,8 @@ class Service:
         return True
 
     async def prepare_pack(self, conn, lat, lon):
+        """A new anchor's snow ahead of its first keys, waited for PACK_ANCHOR_WAIT_S at most: the pack's shard there
+        published as soon as it is read, then the road shares it needs no download for."""
         field = self.field
         if field is None:
             return
@@ -499,8 +503,12 @@ class Service:
             try:
                 staged = await conn.loop.run_in_executor(None, field.anchor, lat, lon)
                 Service._publish(conn.s, field, staged)
+                staged = await conn.loop.run_in_executor(None, field.roads_pass, False)
+                if staged is not None:
+                    Service._publish(conn.s, field, staged, field.publish_roads)
             except Exception:
                 log.exception("snow pack anchor at %.3f, %.3f", lat, lon)
+            self.roads_tick(conn.loop, conn.s)
 
         task = conn.loop.create_task(load())
         self.pack_anchor_tasks.add(task)
@@ -514,7 +522,10 @@ class Service:
         changed are drawn again (Server.snow_changed with the field before and after and the changed cells: only the
         textures whose look changed, at the live retexture's pace). arrived: a teleport (the new place's ring at once)."""
         f = self.field
-        if f is None or self.field_busy or not (arrived or f.due(lat, lon)):
+        if f is None:
+            return
+        if self.field_busy or not (arrived or f.due(lat, lon)):
+            self.roads_tick(conn.loop, conn.s)
             return
         if self.pack is not None:
             f.pin_home(lat, lon)
@@ -531,20 +542,42 @@ class Service:
                         continue
                     if staged is not None:
                         Service._publish(server, f, staged)
+                        self.roads_tick(loop, server)
             finally:
                 self.field_busy = False
         # (the server's task, not the connection's: a disconnect while a ring runs cancels none of it, and the tables
         # it made are published with their renders' invalidation in one step)
         self.field_task = loop.create_task(run())
+        self.roads_tick(loop, server)
+
+    def roads_tick(self, loop, server):
+        """(event loop) The pack's road shares due at the player's place (snowfield.PackField.roads_pass), batch by
+        batch in an executor until none is: one job at a time, which no snow waits for."""
+        f = self.field
+        if self.pack is None or f is None or self.roads_task is not None or not f.roads_due():
+            return
+
+        async def run():
+            try:
+                while f.roads_due():
+                    staged = await loop.run_in_executor(None, f.roads_pass)
+                    if staged is not None:
+                        Service._publish(server, f, staged, f.publish_roads)
+            except Exception:       # (a pass keeps its own retries: a bug here, not again at every pose)
+                log.exception("snow pack road shares")
+                await asyncio.sleep(PACK_ROADS_AGAIN_S)
+            finally:
+                self.roads_task = None
+        self.roads_task = loop.create_task(run())
 
     @staticmethod
-    def _publish(server, f, staged):
+    def _publish(server, f, staged, take=None):
         """(event loop) A ring's staged tables published and the renders invalidated in the same step: the field
-        before, its tables taken (snowfield.publish), the field after, Server.snow_changed with both (its snow
-        generation: renders in flight are checked) and the changed cells; when that fails, every texture again
-        (no table may change without its renders' invalidation)."""
+        before, its tables taken (snowfield.publish; take: a road job's publish_roads), the field after,
+        Server.snow_changed with both (its snow generation: renders in flight are checked) and the changed cells; when
+        that fails, every texture again (no table may change without its renders' invalidation)."""
         before = f.provider(-90.0, -180.0, 90.0, 180.0)
-        changed = f.publish(staged)
+        changed = (take or f.publish)(staged)
         if not changed or not hasattr(server, "snow_changed"):
             return changed
         try:
