@@ -106,6 +106,7 @@ def require(version, what):
 
 
 FAR_LEASE_ABI = 1       # farowner.FAR_LEASE_ABI: the far slot leases' native interface, by name (not the counter)
+SNOWLOOK_ABI = 2        # snowlook.rs' SnowLook by name: the lake ice branch built more than one module numbered 713
 SPECIES_ABI = 1         # species.rs' interface by name: 702 alone cannot tell a binary with the species kernels from one
                         # without (tq334's ledger is 702 too; F2 of PR #1545's review)
 
@@ -118,15 +119,18 @@ def require_far_lease(what):
     version = getattr(_ef, "VERSION", 0) if _ef is not None else None
     have = getattr(_ef, "FAR_LEASE_ABI", None) if _ef is not None else None
     species = getattr(_ef, "SPECIES_ABI", None) if _ef is not None else None
-    if version is None or version < MIN_VERSION or have != FAR_LEASE_ABI or species != SPECIES_ABI:
+    look = getattr(_ef, "SNOWLOOK_ABI", None) if _ef is not None else None
+    if version is None or version < MIN_VERSION or have != FAR_LEASE_ABI or species != SPECIES_ABI or look != SNOWLOOK_ABI:
         # (both sides in one line, versions and the command first: the launcher shows this as "Last error" cut at 400
         # characters, server_start_diagnostic; Codex r259p B1)
         raise NativeMissing(
             f"{what}: a mixed install (Python and native module from different sources): this Python needs earthfast "
-            f"version {MIN_VERSION} with far slot lease interface {FAR_LEASE_ABI} and species interface {SPECIES_ABI}, "
+            f"version {MIN_VERSION} with far slot lease interface {FAR_LEASE_ABI}, species interface {SPECIES_ABI} and "
+            f"snow look interface {SNOWLOOK_ABI}, "
             + ("none was loaded" if version is None else
                f"the loaded one is version {version} with interface {'none' if have is None else have}"
-               f" and species interface {'none' if species is None else species}")
+               f", species interface {'none' if species is None else species}"
+               f" and snow look interface {'none' if look is None else look}")
             + f": {REBUILD}{_loaded()}")
     require(MIN_VERSION, what)          # (its other checks: road_swap_snapshot)
 

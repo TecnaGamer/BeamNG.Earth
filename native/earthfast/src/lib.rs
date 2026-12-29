@@ -6995,6 +6995,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(farglobal::far_box_cover, m)?)?;
     m.add_function(wrap_pyfunction!(farglobal::far_overlap_pairs, m)?)?;
     m.add_function(wrap_pyfunction!(farglobal::far_global_mesh, m)?)?;
+    m.add_function(wrap_pyfunction!(farglobal::far_global_size, m)?)?;
     m.add_function(wrap_pyfunction!(farglobal::far_normal_err, m)?)?;
     m.add_function(wrap_pyfunction!(farglobal::far_clip_mesh, m)?)?;
     m.add_function(wrap_pyfunction!(geocontent::geo_owns, m)?)?;
@@ -7031,6 +7032,8 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(snowlook::snow_lakes_in, m)?)?;
     m.add_function(wrap_pyfunction!(snowlook::snow_ice_as_read, m)?)?;
     m.add_function(wrap_pyfunction!(snowlook::snowlook_selftest, m)?)?;
+    m.add_function(wrap_pyfunction!(snowlook::snow_water_grids, m)?)?;
+    m.add("SNOWLOOK_ABI", snowlook::ABI)?;   // (fast.SNOWLOOK_ABI: SnowLook's interface by name; 713 alone cannot say it)
     m.add_function(wrap_pyfunction!(fartex::dds_levels, m)?)?;
     m.add_function(wrap_pyfunction!(leafon::season_amounts, m)?)?;
     m.add_function(wrap_pyfunction!(phenology::leaf_calendar, m)?)?;

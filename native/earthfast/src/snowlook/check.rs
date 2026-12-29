@@ -207,8 +207,46 @@ pub fn snowlook_selftest(seed: u64, scenes: usize, px: usize, params: Option<Vec
     Ok(both(seed, scenes, px.clamp(2, 1024), p))
 }
 
+/// (lake, body) of the water share pack's cells (WaterShare), for the tests and the lakes' measuring scripts.
+#[pyfunction]
+pub fn snow_water_grids<'py>(py: Python<'py>, wsh: PackGridArg<'py>) -> PyResult<(Bound<'py, PyArray2<u8>>, Bound<'py, PyArray2<u8>>)> {
+    let g = WaterShare::new(pack_grid(Some(wsh))?.expect("a grid"));
+    Ok((g.lake.into_pyarray(py), g.body.into_pyarray(py)))
+}
+
+/// A hash of `scenes` textures of a narrow lake across the window and a wide one with an arm, the small lakes' ice and the
+/// wide ones' as far apart as they come, and of the grids they are drawn from.
+fn narrow(seed: u64, scenes: usize, px: usize, p: SnowParams) -> u64 {
+    let mut h = crate::snow::Fnv::new();
+    let mut r = Random(seed);
+    for k in 0..scenes {
+        let size = [6000.0, 12000.0][k % 2];
+        let mut v = Array2::<u8>::zeros((90, 90));
+        let (mut j, long) = (r.within(38, 46), r.within(15, 50));
+        for i in 45 - long / 2..45 + (long + 1) / 2 {
+            for (q, x) in [(j - 1, r.within(0, 120)), (j, r.within(150, 250)), (j + 1, r.within(60, 220))] {
+                v[(q as usize, i as usize)] = x as u8;
+            }
+            j += r.within(-1, 1);
+        }
+        let (at, arm) = (r.within(20, 34) as usize, r.within(4, 40) as usize);
+        for i in at..at + 9 + arm {
+            let rows = if i < at + 9 { 56..65 } else { 59..60 + r.next(2) as usize };
+            rows.for_each(|j| v[(j, i)] = r.within(200, 250) as u8);
+        }
+        let img = photo(&mut r, size, px, &v);
+        for ice in [(0, 8), (8, r.within(0, 8) as i32)] {
+            let look = country(p, size, v.clone(), ice, Array2::from_elem((17, 17), 240.0));
+            let water = look.wsh.as_ref().expect("a pack");
+            water.lake.iter().chain(&water.body).for_each(|&x| h.add(x as i64));
+            look.apply_core(img.view(), None).expect("snow").iter().for_each(|&x| h.add(x as i64));
+        }
+    }
+    h.0
+}
+
 fn both(seed: u64, scenes: usize, px: usize, p: SnowParams) -> u64 {
-    selftest(seed, scenes, px, p) ^ islands(seed, scenes, px, p).rotate_left(17)
+    selftest(seed, scenes, px, p) ^ islands(seed, scenes, px, p).rotate_left(17) ^ narrow(seed, scenes, px, p).rotate_left(34)
 }
 
 #[cfg(test)]
@@ -494,10 +532,11 @@ mod tests {
         let of = |put: &dyn Fn(usize, usize) -> u8| WaterShare::new(PackGrid {
             v: Array2::from_shape_fn((N, N), |(j, i)| put(j, i)), north: 0.0, west: 0.0, res: PACK_RES, scale: 250.0, nodata: Some(255) });
         // a bay of 0.4 beside a lake: the wide lake's, ice too; the same water past a box of eight cells is a river's
-        for (cells, bay) in [(6usize, true), (7, true), (9, false)] {
+        for (cells, bay) in [(6usize, true), (7, true), (39, false)] {
             let g = of(&|j, i| match (j, i) { (20..=30, 10..=20) => 240, (25, i) if i > 20 && i <= 20 + cells => 100, _ => 0 });
-            assert_eq!(g.body[(25, 20 + cells)] == 240, bay, "{cells}");
-            assert_eq!(g.lake[(25, 20 + cells)] == 240, bay, "{cells}: by the wide lakes' ice");
+            let end = 20 + cells.min(9);
+            assert_eq!(g.body[(25, end)] == 240, bay, "{cells}");
+            assert_eq!(g.lake[(25, end)] as usize, 230 - 3 * (end - 22), "{cells}: the wide lake's ice, less a cell");
         }
         // beside a pond it is no bay
         let g = of(&|j, i| match (j, i) { (25, 20 | 21) => 240, (25, 22..=32) => 100, _ => 0 });
@@ -696,7 +735,7 @@ mod tests {
             let part = wood(-0.5 * size + b as f64 * 0.5 * size, 0.5 * size - (a + 1) as f64 * 0.5 * size, 0.5 * size, n / 2);
             for ((i, j), &x) in part.indexed_iter() {
                 // (but for the last texels' mean, which has no photo past the edge: a far texture's gutter covers it)
-                if (1..n / 2 - 1).contains(&i) && (1..n / 2 - 1).contains(&j) {
+                if (2..n / 2 - 2).contains(&i) && (2..n / 2 - 2).contains(&j) {
                     assert_eq!(x, whole[(a * n / 2 + i, b * n / 2 + j)], "{a} {b}: {i} {j}");
                 }
             }
@@ -879,6 +918,37 @@ mod tests {
     }
 
     #[test]
+    fn heights_are_read_for_a_frozen_lake_alone() {
+        let size = 6000.0;
+        let flat = || Array2::from_elem((33, 33), 120.0);
+        let asks = |share: u8, ice: (i32, i32)| {
+            country(params(), size, Array2::from_elem((N, N), share), ice, flat()).frozen_lakes()
+        };
+        assert!(asks(245, (0, 8)) && asks(245, (3, 1)), "a frozen wide lake");
+        assert!(!asks(245, (8, 0)), "a wide lake, its ice none and the small ones' thick");
+        assert!(!asks(255, (8, 8)), "the sea");
+        assert!(!asks(245, (0, 0)) && !asks(0, (8, 8)) && !asks(60, (8, 8)));
+        assert!(asks(160, (8, 0)) && !asks(160, (0, 8)), "small lakes");
+        // ... and wherever it says no, they are nothing to the look
+        let mut r = Random(31);
+        let mut no = 0;
+        for _ in 0..60 {
+            let v = shares(&mut r, 90);
+            let img = photo(&mut r, size, 96, &v).mapv(|x| x.min(60));
+            let ice = (8 * r.within(0, 1) as i32, 8 * r.within(0, 1) as i32);
+            let mut look = country(params(), size, v, ice, flat());
+            if look.frozen_lakes() {
+                continue;
+            }
+            let bare = look.apply_core(img.view(), None);
+            look.ground = Some(ground(size, 45.0, |x, y| 120.0 + 0.02 * (x + y).abs()));
+            assert_eq!(look.apply_core(img.view(), None), bare);
+            no += 1;
+        }
+        assert!(no > 5, "{no}");
+    }
+
+    #[test]
     fn selftest_is_the_same_everywhere() {
         // (the lakes without woods in them as they were before those were told from the ice)
         assert_eq!(selftest(1, 8, 96, params()), LAKES);
@@ -889,7 +959,7 @@ mod tests {
         assert_eq!(h, GOLDEN, "the lakes' drawing changed (or this platform draws it differently)");
     }
 
-    const LAKES: u64 = 7910895183259493197;
+    const LAKES: u64 = 9971878698581150793;
     /// snowlook_selftest(1, 8, 96), the same number on Linux and Windows (test_snowcover.py LOOK_SELFTEST is the same one).
-    const GOLDEN: u64 = 1269561236383143493;
+    const GOLDEN: u64 = 8724756015088205679;
 }

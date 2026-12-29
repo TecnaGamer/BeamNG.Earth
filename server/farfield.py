@@ -596,6 +596,12 @@ class GTile:
     def poly(self):
         return self.quad
 
+    @functools.cached_property
+    def own_size(self):
+        """Its real edge in its own frame (m; `size` is that in the selecting anchor's world, a few cm off by the
+        anchor): its Built's size."""
+        return float(fast._ef.far_global_size(self.z, self.x, self.y))
+
     def distance(self, x, y):
         x0, y0, x1, y1 = self.bbox
         return math.hypot(max(x0 - x, 0.0, x - x1), max(y0 - y, 0.0, y - y1))

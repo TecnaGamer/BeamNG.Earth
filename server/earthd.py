@@ -5888,11 +5888,11 @@ class Server:
             return True
 
     def _snow_tile_box(self, ck, tile):
-        """(south, west, north, east) of a far tile's texture square (tile_where), for snowcover.look_changes."""
+        """(south, west, north, east) of a far tile's texture square (snow_where), for snowcover.look_changes."""
         anchor = self.anchors.get(ck[0])
         if anchor is None:
             anchor = next(iter(self.anchors.values()))
-        return snowcovermod.box_of(*self.tile_where(anchor, tile))
+        return snowcovermod.box_of(*self.snow_where(anchor, tile))
 
     def _snow_block_box(self, key):
         """(south, west, north, east) of block key's base photo square (base_snow's)."""
@@ -5953,7 +5953,7 @@ class Server:
         return bool(surfacemod.far_photo_roads(node.size, px))
 
     def far_snow(self, anchor, tile, px=None):
-        """The snow a far tile's texture of px texels is made with (snowcover.spec_for_square over tile_where's square;
+        """The snow a far tile's texture of px texels is made with (snowcover.spec_for_square over snow_where's square;
         None while winter is off): one spec per render, handed to its revisit key (tex_key, blockworker._far_tile_key)
         and to the texture (finish_tile_texture, tex["snow"]). Its road shares only where the render draws roads: a
         coarser texture's key does not move with them; nor with the lakes' ice where the render has no water mask and
@@ -5962,7 +5962,7 @@ class Server:
         never has any)."""
         if not snowcovermod.ON:
             return None
-        frame, x0, y0, size = self.tile_where(anchor, tile)
+        frame, x0, y0, size = self.snow_where(anchor, tile)
         near = not isinstance(tile, farfield.GTile)
         roads = near if px is None else Server._snow_draws_roads(tile, px)
         water = near if px is None else Server._snow_draws_water(tile, px)
@@ -7622,6 +7622,16 @@ class Server:
         x0, y0, _, _ = node.bbox
         return anchor.frame, x0, y0, node.size
 
+    def snow_where(self, anchor, tile):
+        """tile_where for the tile's snow: a global tile's with its own size, as its worker has it
+        (blockworker._far_global_tile): that of tile_where is measured in the anchor's world, and the same tile would
+        get another look from another anchor, or here than from the worker."""
+        frame, x0, y0, size = self.tile_where(anchor, tile)
+        if isinstance(tile, farfield.GTile):
+            size = tile.own_size
+            x0 = y0 = -size / 2
+        return frame, x0, y0, size
+
     def gen_far_tex(self):
         """A far tile job's generated-ground part (blockworker.far_tile: render_far's trees, its revisit key)."""
         return {"gen_trees": getattr(self, "veg", None) is not None} if genground.ON else {}
@@ -8242,7 +8252,10 @@ class Server:
         if isinstance(photo, imagerymod.FarPhoto):
             frame, x0, y0, size = self.tile_where(anchor, tile)
             rock = rockfacemod.tile_inputs(frame, x0, y0, size, px, grid)
-            sl = snowcovermod.look_from_rock(snow, frame, rock, *self.snow_masks(anchor, tile, px, snow, pads), heights)
+            steep = rock
+            if snow is not None and isinstance(tile, farfield.GTile):
+                steep = rockfacemod.tile_inputs(*self.snow_where(anchor, tile), px, grid)
+            sl = snowcovermod.look_from_rock(snow, frame, steep, *self.snow_masks(anchor, tile, px, snow, pads), heights)
             if isinstance(tile, farfield.GTile):
                 return photo.write(path, rock, imagerymod.FAR_SRGB, snow=sl)
             if not surfacemod.far_photo_roads(size, px):
@@ -8270,7 +8283,7 @@ class Server:
             rgb = self.road_faces(anchor, node, px, rgb, pads)
             masks.append(self.write_road_mask(anchor, node, px, texture, pads))
         if snow is not None:        # (winter: after the roads, as the FarPhoto paths and the blocks)
-            frame, x0, y0, size = self.tile_where(anchor, tile)
+            frame, x0, y0, size = self.snow_where(anchor, tile)
             g = None if grid is None else np.asarray(grid, np.float64)
             rgb = snowcovermod.apply_kept(snow, rgb, frame, *imagerymod.gutter_square(x0, y0, size, px), g, x0, y0,
                                           size / (g.shape[1] - 1) if g is not None and g.ndim == 2 else 1.0,
