@@ -503,6 +503,33 @@ mod tests {
         assert!((24..=32).all(|i| g.body[(25, i)] < 75), "{:?}", g.body.row(25));
     }
 
+    #[test]
+    fn the_sea_stays_open_under_ice() {
+        // the pack's cells past the mapped coast (no data: the sea), and a mapped coast whose ground is at the sea's level:
+        // as wide as any lake, but with the hardest frost as dark as without; the same water 300 m up is a lake
+        let size = 8000.0;
+        let img = paint(size, |c, _| if c.1 < 28 { FIELD } else { [36, 42, 52] });
+        for (share, height, sea) in [(255u8, 300.0, true), (240, 1.0, true), (240, 300.0, false)] {
+            let v = Array2::from_shape_fn((N, N), |(_, i)| if i < 28 { 0 } else { share });
+            let at = |ice: i32| {
+                let look = country(params(), size, v.clone(), (ice, ice), Array2::from_elem((33, 33), height));
+                look.apply_core(img.view(), None).expect("snow")
+            };
+            let (open, frozen) = (at(0), at(8));
+            let water = |a: &Array3<u8>| mean(a, size, |c| c.1 > 30);
+            assert!(water(&open) < 60.0);
+            if sea {
+                // (not one texel of the sea itself; at the coast, where its cells fade out under the photo, hardly)
+                let far = |least: usize| open.indexed_iter().zip(&frozen).filter(|&(((i, j, _), _), _)| cell_of(size, PX, (N, N), i, j).1 >= least)
+                    .map(|((_, &a), &b)| a.abs_diff(b)).max().unwrap();
+                assert_eq!(far(30), 0, "cells of {share} at {height} m");
+                assert!(far(0) < 6, "cells of {share} at {height} m: {} at the coast", far(0));
+            } else {
+                assert!(water(&frozen) > 200.0);
+            }
+        }
+    }
+
     const WOOD: [u8; 3] = [30, 41, 38];         // (a wood on Haukivesi's islands: as dark as its water, a little greener)
     const WATER: [u8; 3] = [36, 42, 52];
 
