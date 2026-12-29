@@ -1951,6 +1951,7 @@ class RunFlagTest(unittest.TestCase):
         self.order = []         # (what is stopped and recorded at the end)
 
         def wait_for_game(proc, server, alive=None):
+            self.watched = alive
             if session is not None:
                 session(popens[0])
                 ended.append(True)
@@ -2090,6 +2091,7 @@ class RunFlagTest(unittest.TestCase):
         with mock.patch.object(launcher.ShaderStore, "ended", side_effect=lambda p: self.order.append("recorded")):
             self.run_launcher(beammp=mock.Mock(), session=lambda argv: None)
             self.assertEqual(self.order, ["BeamMP", "server", "recorded"])
+            self.assertIs(self.watched.__func__, launcher.ShaderStore.alive, "other games are noticed while it runs")
             self.run_launcher(session=lambda argv: None, closed=False)
             self.assertEqual(self.order, ["server"], "the server ended first: how the game ended is not known")
 
