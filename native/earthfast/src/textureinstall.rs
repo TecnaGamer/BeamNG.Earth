@@ -14,7 +14,13 @@ struct Bridge {
 impl core::Encoder for Bridge {
     type Error = PyErr;
     fn encode(&mut self, jobs: Vec<core::Job>, threads: usize) -> PyResult<Vec<String>> {
-        Python::attach(|py| self.encode.bind(py).call1((jobs, threads))?.extract())
+        // The whole install is one native call: an interrupt leaves it here, between batches, with no stamp written.
+        Python::attach(|py| {
+            py.check_signals()?;
+            let errs: Vec<String> = self.encode.bind(py).call1((jobs, threads))?.extract()?;
+            py.check_signals()?;
+            Ok(errs)
+        })
     }
     fn retry(&mut self, name: &str) -> PyResult<()> {
         Python::attach(|py| {

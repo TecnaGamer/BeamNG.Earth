@@ -1389,7 +1389,7 @@ def windows_steam_running():
 
 
 def _steam_watch_kernel():
-    return apppaths.launcher_kernel("STEAM_WATCH_ABI", "Steam startup")
+    return apppaths.launcher_kernel("STEAM_ECHO_ABI", "Steam startup")
 
 
 def _steam_times():
@@ -1450,15 +1450,18 @@ def steam_handoff(ask, retry, direct, alive, steam_log, steam_up=None, clock=tim
 
 def steam_echo(steam_log, alive, until_s=STEAM_WATCH_S, clock=time.monotonic, sleep=time.sleep, report=None):
     """In the background after steam_handoff's "steam": Steam's later steps of the start said as they come (a game update
-    first, a question in its window), until the game runs or until_s."""
+    first, a question in its window), until the game runs, Steam logs its process or until_s."""
     report = report or (lambda text: row("Steam", text))
 
     def run():
         # (the loop and the sleep stay here: the exit hook would wait for a thread inside the native module)
         echo, start = _steam_watch_kernel().SteamEcho(APP_ID, _steam_times()), clock()
         while (now := clock() - start) < until_s and not alive():
-            for text in echo.poll(now, steam_log.read()):
+            texts, started = echo.poll(now, steam_log.read())
+            for text in texts:
                 report(text)
+            if started:
+                return
             sleep(2)
 
     threading.Thread(target=run, name="steam-echo", daemon=True).start()

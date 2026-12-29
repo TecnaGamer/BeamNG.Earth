@@ -142,21 +142,24 @@ impl SteamEcho {
         }
     }
 
-    /// The texts to say for the log's new lines, now seconds after the start.
-    fn poll(&mut self, now: f64, lines: Vec<String>) -> Vec<String> {
-        self.watch
-            .poll(now, &lines, true)
-            .into_iter()
-            .filter_map(|action| match action {
-                Action::Say(text) => Some(text),
-                _ => None,
-            })
-            .collect()
+    /// The texts to say for the log's new lines, now seconds after the start, and whether Steam started the game (the
+    /// echo is over then).
+    fn poll(&mut self, now: f64, lines: Vec<String>) -> (Vec<String>, bool) {
+        let mut texts = Vec::new();
+        let mut started = false;
+        for action in self.watch.poll(now, &lines, true) {
+            match action {
+                Action::Say(text) => texts.push(text),
+                Action::Started => started = true,
+                _ => {}
+            }
+        }
+        (texts, started)
     }
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add("STEAM_WATCH_ABI", 1)?;
+    m.add("STEAM_ECHO_ABI", 1)?;
     m.add_function(wrap_pyfunction!(steam_news, m)?)?;
     m.add_function(wrap_pyfunction!(steam_step_text, m)?)?;
     m.add_function(wrap_pyfunction!(steam_log_read, m)?)?;

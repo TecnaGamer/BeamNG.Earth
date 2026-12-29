@@ -1547,7 +1547,7 @@ class SteamEchoTest(unittest.TestCase):
 
             def poll(self, now, lines):
                 polls.append((now, lines))
-                return [f"text {len(polls)}"]
+                return [f"text {len(polls)}"], False
 
         class Now:                              # (the thread's work done at once, on this thread)
             def __init__(self, target, **kw):
@@ -1562,6 +1562,26 @@ class SteamEchoTest(unittest.TestCase):
         self.assertEqual(polls, [(0.0, ["line"]), (2.0, ["line"]), (4.0, ["line"])])
         self.assertEqual(said, ["text 1", "text 2", "text 3"])
         kernel.steam_watch.assert_not_called()
+
+    def test_the_echo_ends_when_steam_adds_the_game_process(self):
+        """The real kernel: what came before that line is said, nothing after it is read."""
+        class Now:
+            def __init__(self, target, **kw):
+                self.start = target
+
+        clock, said = Clock(), []
+        log = FakeSteamLog(clock, [
+            (1, steam_line('LaunchApp changed task to UpdatingApp with ""')),
+            (3, steam_line('LaunchApp changed task to SynchronizingCloud with ""')),
+            (3, '[2026-11-12 16:34:26] Game process added : AppID 284160 "C:\\BeamNG.drive.exe", ProcID 1'),
+            (5, steam_line("LaunchApp failed"))])
+        with mock.patch.object(launcher.threading, "Thread", Now):
+            launcher.steam_echo(log, lambda: False, until_s=60, clock=lambda: clock.now, sleep=clock.sleep,
+                                report=said.append)
+        self.assertEqual(clock.now, 4.0)
+        self.assertEqual(len(said), 2)
+        self.assertIn("updating", said[0])
+        self.assertIn("synchronizing", said[1])
 
 
 class SteamHandoffTest(unittest.TestCase):

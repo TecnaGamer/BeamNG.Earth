@@ -86,7 +86,7 @@ pub fn refine(worth: &mut [(Id, f64)], nums: &HashMap<Id, Id>, ceiling: f64) {
     if high_slow < low_fast {
         for (cpu, w) in worth {
             if *w < 1. {
-                *w = (nums[cpu] as f64 / top as f64).min(ceiling);
+                *w = (nums[&*cpu] as f64 / top as f64).min(ceiling);
             }
         }
     }

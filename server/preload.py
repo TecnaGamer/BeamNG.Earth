@@ -35,7 +35,6 @@ log = logging.getLogger("earthd.preload")
 SHUTDOWN_S = 5.0            # s Preloader.shutdown waits for a running part
 HOVER_M = 256.0             # a hover's map cells: the road tiles within this of the place
 CANCEL_M = 3000.0           # a teleport (or a preload of a place) farther than this stops a preload
-RANK = {"hover": 0, "pick": 1, "start": 2}
 SAME_DEG = 1e-3             # places this close are the same one
 
 
@@ -143,7 +142,7 @@ class Preloader:
 
     # --- the loop's side --------------------------------------------------------------------------------------
     def request(self, lat, lon, mode):
-        """The player likely goes to (lat, lon) (mode: RANK). Event loop only."""
+        """The player likely goes to (lat, lon) (mode: hover, pick or start). Event loop only."""
         accepted = self._queue.request(lat, lon, mode, Job, self.plans)
         if accepted is None:
             return None

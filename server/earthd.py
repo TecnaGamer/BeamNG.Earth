@@ -3246,12 +3246,9 @@ class Server:
             parts, n = terrainpatchmod.build(anchor.frame, elev, box, path)
         return [(f"{self.vfs_dir}/{os.path.basename(p)}", c) for p, c in parts], n
 
-    WARM_ORDER = {"roads": 0, "infrastructure": 1, "town_areas": 1, "buildings": 2, "building_parts": 3, "water": 4}
-    WARM_PLACE_LAYERS = ("roads", "infrastructure")
-
     def warm_place(self, anchor, x, y, radius=None, kind="demand"):
-        """The roads and bridges (WARM_PLACE_LAYERS) of the road tiles the mod will want around (x, y) (roads.SEND_M,
-        or radius), fetched at once, nearest first: the first block's grading and the road tiles wait for them, and on a
+        """The roads and bridges (placedest.rs) of the road tiles the mod will want around (x, y) (roads.SEND_M, or
+        radius), fetched at once, nearest first: the first block's grading and the road tiles wait for them, and on a
         fresh place they came one after another as each part of the work asked (GitHub #241). kind: the fetches'
         priority (netfetch; a hover's preload: "prefetch"). Returns how many were queued."""
         if self.mapdata is None:
