@@ -218,6 +218,12 @@ class ChunkCache:
                 self.geo.pop(k, None)
                 self.dirty.discard(k)
 
+    def drop_dirty(self):
+        """The chunks made short of something computed again when next asked for."""
+        with self.lock:
+            ks = list(self.dirty)
+        self.drop(ks)
+
     def clear(self):
         with self.lock:
             self.chunks.clear()

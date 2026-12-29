@@ -255,6 +255,24 @@ class _State:
             self.late_resets = self.__dict__.get("late_resets", 0) + 1
         with _geo_lock:
             _geo_graders.clear()
+        _forget_short(self.md, every=True)
+
+    def late_refresh(self):
+        """What this process planned short let go, between two jobs (late_refresh below): the next one reads the
+        complete plans from the disk. The chunks of whole builds stay."""
+        with self.lock:
+            store = self.__dict__.pop("plan_store", None)
+            if store is not None and gradingmod._ACTIVE_STORE is store:
+                gradingmod._ACTIVE_STORE = None
+            self.__dict__.pop("chain_stores", None)
+            self.graders.clear()
+            kept, self.chunks = self.chunks, {}
+        with _geo_lock:
+            _geo_graders.clear()
+        _forget_short(self.md)
+        for aid, chunks in kept.items():    # (its grader and its chunks come as a pair: anchor)
+            chunks.drop_dirty()
+            self.__dict__.setdefault("kept_chunks", {})[aid] = chunks
 
     def anchor(self, aid, lat, lon):
         """(Grader or None, ChunkCache) of an anchor; only the last few anchors are kept."""
@@ -277,7 +295,8 @@ class _State:
                     grader.dem = self.dem          # (its urgent lane: _plan_missing)
                     grader.shared = _plan_cache(self.cache_dir, grader, self.widths)
                 self.graders[aid] = grader
-                self.chunks[aid] = heightmap.ChunkCache()    # no cached unpinned state after a failed setup
+                chunks = self.__dict__.get("kept_chunks", {}).pop(aid, None)    # (late_refresh)
+                self.chunks[aid] = heightmap.ChunkCache() if chunks is None else chunks     # no cached unpinned state after a failed setup
                 # (never the anchor just set up: a late job of an older anchor, after two newer ones, evicted its own
                 # and failed with KeyError, "Future exception was never retrieved" in a BeamMP player's log 2026-11-10)
                 for old in [a for a in sorted(self.chunks)[:-ANCHORS_KEPT] if a != aid]:
@@ -491,6 +510,11 @@ def init(cache_dir, offline, roads, grading, road_widths, surface, warm_q, log_l
     xproc.PRIORITY = nice
     _s = _State(cache_dir, offline, roads, grading, road_widths, surface, airports, sea, gas_stations)
     _s.regional_poles = regional_poles
+    try:                        # (a process started after a late cell came has planned nothing yet)
+        _LATE_SEEN[0] = os.stat(late_file(cache_dir) or "").st_size
+    except OSError:
+        _LATE_SEEN[0] = 0
+    pools.BEFORE_JOB = late_refresh
     # (tq255, Codex r238a #4: the road system's squares and pins memos are of the last state's ground: let go, keyed by
     # this one's optional inputs; the disk key carries them too, _square_disk)
     _ground_changed()
@@ -556,6 +580,42 @@ def init_late(*initargs):
     import revisit          # (why a late build was not kept, logged: blockworker._geo_content's "not kept" line)
     revisit.SITES = True
     init(*initargs)
+
+
+def _forget_short(md, every=False):
+    """This process's memory of the map layers, their facts and the lidar decisions, any of which may hold values made
+    on a cell's rule: asked again when next needed (every: roadz.RoadZ.forget_rules)."""
+    import roads as roadsmod
+    import roadz
+    if hasattr(md, "clear_memory"):
+        md.clear_memory()
+    roadsmod.clear_facts_memory()
+    _roadsys.clear_memory()
+    if roadz.PROVIDER is not None and hasattr(roadz.PROVIDER, "forget_rules"):
+        roadz.PROVIDER.forget_rules(every)
+
+
+def late_file(cache_dir):
+    """The file the server names the cells in that were planned again (Server.late_publish), or None outside a run."""
+    import plancache
+    run = os.environ.get(plancache.RUN_ENV)
+    return os.path.join(cache_dir, "plans", run, "late_cells") if run and cache_dir else None
+
+
+_LATE_SEEN = [0]            # the late file's size when this process last let go of its short plans
+
+
+def late_refresh():
+    """pools.BEFORE_JOB: has the late file grown since (one stat a job; no file while nothing was late)?"""
+    if _s is None or _LATE[0]:
+        return
+    try:
+        n = os.stat(late_file(_s.cache_dir) or "").st_size
+    except OSError:
+        return
+    if n != _LATE_SEEN[0]:
+        _LATE_SEEN[0] = n
+        _s.late_refresh()
 
 
 LATE_AID = -2       # (the late pool's planning anchor: the plans are the planning regions', whatever the anchor)

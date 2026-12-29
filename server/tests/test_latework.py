@@ -347,6 +347,144 @@ class LateWorkTest(unittest.TestCase):
         self.assertEqual(built, [("c", 14, 1, 2)], "planned again once, kept")
 
 
+class LateLidarTest(unittest.TestCase):
+    """Lidar that fails first: it uses up no tries, and what was planned without it is made again."""
+
+    def lw(self, state, built, build):
+        class Prov:
+            lidar_wanted = staticmethod(lambda c: True)
+            lidar_on_disk = staticmethod(lambda c: state["st"] == "done")
+            prefetch_state = staticmethod(lambda c: state["st"])
+            prefetch = staticmethod(lambda keys: None)
+        lw = latework.LateWork(lambda k: built.append(k) or build(), lambda k: False, lambda k: [CELL], Prov())
+        self.addCleanup(setattr, lw, "stop", True)
+        for n in ("LATE_RETRY_S", "LATE_WAIT_S", "LATE_DOWN_S", "LATE_POLL_S"):
+            p = mock.patch.object(latework, n, 0.02)
+            p.start()
+            self.addCleanup(p.stop)
+        return lw
+
+    def until(self, cond, timeout=5.0):
+        end = time.monotonic() + timeout
+        while time.monotonic() < end and not cond():
+            time.sleep(0.01)
+        self.assertTrue(cond())
+
+    def test_down_for_good_one_build_then_in_kept(self):
+        state, built = {"st": "failed"}, []
+        lw = self.lw(state, built, lambda: state["st"] == "done")
+        lw.note_item(("c", *CELL))
+        self.until(lambda: built)
+        for st in ("busy", "failed", "busy", "failed"):     # (the prefetch reads it again and fails again)
+            state["st"] = st
+            time.sleep(0.1)
+        self.assertEqual(len(built), 1, "built again with nothing new")
+        self.assertEqual(lw.stats["given_up"], 0, "a failed cell used up the tries")
+        self.assertFalse(lw.pending([("c", *CELL)]), "others wait for lidar that is down")
+        state["st"] = "done"
+        lw.lidar_in(CELL)
+        self.until(lambda: lw.stats["kept"] == 1)
+        self.assertEqual(len(built), 2)
+
+    def test_given_up_starts_over_once_its_cell_is_in(self):
+        state, built = {"st": "done"}, []
+        lw = self.lw(state, built, lambda: state.get("ok", False))
+        lw.note_item(("c", *CELL))
+        self.until(lambda: lw.stats["given_up"] == 1)
+        state["ok"] = True
+        lw.lidar_in(mapcells.CellKey(14, 9, 9))
+        self.assertFalse(lw.q, "another cell's lidar")
+        lw.lidar_in(CELL)
+        self.until(lambda: lw.stats["kept"] == 1)
+        self.assertEqual(len(built), latework.LATE_TRIES + 1)
+
+    def test_prefetch_tells_and_the_rule_goes_in_two_processes(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        env = {roadz.PREFETCH_ENV: "1", roadz.SESSION_ENV: f"f{time.monotonic_ns()}"}
+        with mock.patch.dict(os.environ, env), mock.patch.object(roadz, "sources_at", lambda la, lo, l=None: ["lidar"]), \
+                mock.patch.object(roadz.lidarz, "enabled", lambda: False), mock.patch.object(roadz, "PREFETCH_RETRY_S", 0.0):
+            a, b, server = provider(tmp), provider(tmp), provider(tmp)      # (two processes and the prefetch's)
+            ln = roadz.Lines.build([], corrected=True)
+            ln.gaps = [("f1", (1.0, 2.0), (3.0, 4.0))]
+            reads, told = [], []
+
+            def lines(src, key, cdn_only=False):
+                reads.append(key)
+                if len(reads) < 3:
+                    return None
+                p = server._path("lidar", key)
+                os.makedirs(os.path.dirname(p), exist_ok=True)
+                open(p, "wb").close()
+                return ln
+            for rz in (a, b):
+                rz.lines = lambda src, key, cdn_only=False: ln
+                self.assertEqual(list(rz.gap_answers([tuple(CELL)]).values()), [None])
+                rz.forget_rules()
+                self.assertEqual(list(rz.gap_answers([tuple(CELL)]).values()), [None], "no data yet: the rule stays")
+            server.lines, server.lidar_in = lines, told.append
+            server.prefetch([CELL])
+            self.until(lambda: told)
+            self.assertEqual((told, len(reads)), ([CELL], 3), "told once, after two failures")
+            for rz in (a, b):
+                rz.forget_rules()
+                l0 = revisit.thread_lidar_faults()
+                self.assertEqual(rz.gap_answers([tuple(CELL)])[CELL], ln.gaps)
+                self.assertEqual(revisit.thread_lidar_faults(), l0)
+
+
+class LiveRefreshTest(PlanUpgradeTest):
+    """The SAME process, its planner having read the short plans, after blockworker.late_refresh."""
+
+    def test_same_state_gives_the_complete_heights(self):
+        import threading as th
+        import types
+        s = blockworker._State.__new__(blockworker._State)
+        s.lock, s.cache_dir, s.md = th.Lock(), self.dir, FakeMD(self.f)
+        short = self.grader(10.0, rule=True)
+        z_short = short.apply(self.la, self.lo, np.zeros(50))
+        chunks = blockworker.heightmap.ChunkCache()
+        chunks.put((0, 0), np.zeros(1))
+        chunks.put((1, 0), np.zeros(1))
+        chunks.mark_dirty([(1, 0)])
+        s.plan_store, s.graders, s.chunks = short.store, {1: short}, {1: chunks}
+        with mock.patch.dict(os.environ):
+            blockworker.late_env()
+            z_all = self.grader(12.0).apply(self.la, self.lo, np.zeros(50))
+        np.testing.assert_array_equal(short.apply(self.la, self.lo, np.zeros(50)), z_short, "(memory: still short)")
+        path = blockworker.late_file(self.dir)
+        with mock.patch.object(blockworker, "_s", s), mock.patch.object(blockworker, "_LATE_SEEN", [0]), \
+                mock.patch.object(s, "late_refresh", wraps=s.late_refresh) as did:
+            blockworker.late_refresh()
+            self.assertEqual(did.call_count, 0, "nothing was late")
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "a") as f:
+                f.write("14_1_2\n")
+            blockworker.late_refresh()
+            blockworker.late_refresh()
+            self.assertEqual(did.call_count, 1)
+        self.assertNotIn("plan_store", s.__dict__)
+        self.assertEqual(list(s.kept_chunks[1].chunks), [(0, 0)], "the short build's chunk alone goes")
+        np.testing.assert_array_equal(self.grader(99.0).apply(self.la, self.lo, np.zeros(50)), z_all)
+
+
+class ChangedGroundTest(unittest.TestCase):
+    def test_tiles_of_the_changed_ground(self):
+        import geotiles
+        import lateground
+        old = np.zeros((1024, 1024))
+        key = (1, 0.0, 0.0)
+        self.assertEqual(lateground.changed_tiles(old, old + 0.09, key, FRAME), set(), "unchanged: nothing sent")
+        new = old.copy()
+        new[1000, 1000] = 4.0
+        at = (1000.5 - 512) * blockworker.heightmap.SQUARE
+        la, lo, _ = FRAME.enu_to_geodetic(at, at, 0.0)
+        got = lateground.changed_tiles(old, new, key, FRAME)
+        self.assertIn(tuple(geotiles.tile_of(float(la), float(lo))), got)
+        self.assertLessEqual(len(got), 4)
+        self.assertIsNone(lateground.changed_tiles(None, new, key, FRAME))
+
+
 class LateIdleTest(unittest.TestCase):
     def test_waits_for_room(self):
         built, room = [], {"ok": False}
