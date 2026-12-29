@@ -1020,14 +1020,17 @@ def _win_own_mask():
         return None
 
 
+@cache
+def _windows_cpu_sets():
+    import fast
+    fast.require(728, "Windows CPU Sets")
+    fast.require_abi("WINDOWS_CPU_SETS_ABI", 1, "Windows CPU Sets")
+    return fast._ef.WindowsCpuSets
+
+
 def _win_cpu_sets_clear(pid):
-    """Process pid's (None: this one's) CPU Sets: True when GetProcessDefaultCpuSets says none and
-    GetThreadSelectedCpuSets says none for every one of its threads in a complete Toolhelp thread list (at least one
-    thread); False when a CPU Set is seen anywhere, whatever else failed (Process Lasso's rules, a game thread's own
-    choice: a positive is never lost behind an unreadable process or thread, Codex r259b #1); None when it cannot be
-    told (a call missing or failing, a process or thread that cannot be opened, a list cut short or empty). Every
-    read is made before None is answered: the process and the thread queries are set up apart (one entry point
-    missing never keeps the other's positive from being seen, Codex r259c P3). Windows 10 and later."""
+    """False for any selection, True for verified absence, None for inconclusive reads."""
+    api = _windows_cpu_sets()
     import ctypes
     from ctypes import wintypes
     try:
@@ -1052,61 +1055,35 @@ def _win_cpu_sets_clear(pid):
     except Exception:
         pass                    # (an OpenThread that fails below is an unknown thread)
 
-    def count(f, h):            # 0 none, n > 0 that many, None unknown (the documented zero-buffer call)
-        if f is None:
+    def read(tid=None):
+        process = tid is None
+        try:
+            if process:
+                h = k.GetCurrentProcess() if own else k.OpenProcess(0x1000, False, pid)
+            else:
+                h = k.OpenThread(0x0800, False, tid)
+        except Exception:
+            return None
+        if not h:
             return None
         try:
+            f = fp if process else ft
+            if f is None:
+                return None
             need = wintypes.ULONG(0)
-            if f(h, None, 0, ctypes.byref(need)):
-                return 0
-            return int(need.value) if ctypes.get_last_error() == 122 and need.value else None  # INSUFFICIENT_BUFFER
+            ok = f(h, None, 0, ctypes.byref(need))
+            return (None if ok else ctypes.get_last_error()), need.value
         except Exception:
             return None
-
-    unknown = False
-    try:
-        h = k.GetCurrentProcess() if own else k.OpenProcess(0x1000, False, pid)   # QUERY_LIMITED_INFORMATION
-    except Exception:
-        h = None
-    if not h:
-        unknown = True
-    else:
-        try:
-            n = count(fp, h)
         finally:
-            if not own:
+            if not (process and own):
                 k.CloseHandle(h)
-        if n:
-            return False
-        unknown |= n is None
-    tids, complete = _win_threads(pid)
-    unknown |= not complete or not tids or ft is None
-    for tid in (tids if ft is not None else ()):
-        try:
-            th = k.OpenThread(0x0800, False, tid)       # THREAD_QUERY_LIMITED_INFORMATION
-        except Exception:
-            th = None
-        if not th:
-            unknown = True
-            continue
-        try:
-            n = count(ft, th)
-        finally:
-            k.CloseHandle(th)
-        if n:
-            return False
-        unknown |= n is None
-    return None if unknown else True
+
+    return api.clear(read, pid, _win_threads, read if ft is not None else None)
 
 
-TE_OWNER_END = 16           # THREADENTRY32: dwSize, cntUsage, th32ThreadID, th32OwnerProcessID end at byte 16
-
-
-def _win_threads(pid):
-    """(thread ids of process pid, complete) from a Toolhelp TH32CS_SNAPTHREAD snapshot. complete only when the walk
-    ended with ERROR_NO_MORE_FILES and every entry's dwSize covered its owner pid (any other Thread32First /
-    Thread32Next failure cuts the list short: Codex r259b #1); on an exception in the walk the ids collected so far
-    and False (Codex r259c P3: a thread already listed is still queried); ([], False) when no snapshot is taken."""
+@cache
+def _thread_entry_type():
     import ctypes
     from ctypes import wintypes
 
@@ -1114,30 +1091,37 @@ def _win_threads(pid):
         _fields_ = [("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD), ("th32ThreadID", wintypes.DWORD),
                     ("th32OwnerProcessID", wintypes.DWORD), ("tpBasePri", ctypes.c_long),
                     ("tpDeltaPri", ctypes.c_long), ("dwFlags", wintypes.DWORD)]
-    out, complete = [], True
-    try:
+    return TE
+
+
+def _win_threads(pid):
+    """Return matching thread IDs in snapshot order and whether the walk was complete."""
+    api = _windows_cpu_sets()
+    import ctypes
+    from ctypes import wintypes
+
+    def snapshot():
         k = _k32()
-        snap = k.CreateToolhelp32Snapshot(0x4, 0)       # TH32CS_SNAPTHREAD (every process's threads)
+        snap = k.CreateToolhelp32Snapshot(0x4, 0)
         if not snap or snap == wintypes.HANDLE(-1).value:
-            return [], False
+            return None
         try:
-            e = TE()
-            e.dwSize = ctypes.sizeof(TE)
-            ok = k.Thread32First(snap, ctypes.byref(e))
-            while ok:
-                if e.dwSize < TE_OWNER_END:
-                    complete = False
-                elif int(e.th32OwnerProcessID) == pid:
-                    out.append(int(e.th32ThreadID))
-                e.dwSize = ctypes.sizeof(TE)
-                ok = k.Thread32Next(snap, ctypes.byref(e))
-            if ctypes.get_last_error() != 18:          # ERROR_NO_MORE_FILES: the only end of a whole list
-                complete = False
-        finally:
+            entry_type = _thread_entry_type()
+            e = entry_type()
+
+            def step(first):
+                e.dwSize = ctypes.sizeof(entry_type)
+                call = k.Thread32First if first else k.Thread32Next
+                if call(snap, ctypes.byref(e)):
+                    return e.dwSize, e.th32ThreadID, e.th32OwnerProcessID
+                return ctypes.get_last_error()
+
+            return step, lambda: k.CloseHandle(snap)
+        except BaseException:
             k.CloseHandle(snap)
-    except Exception:
-        return out, False
-    return out, complete
+            raise
+
+    return api.threads(pid, snapshot)
 
 
 def _win_set(pid, cpus):
