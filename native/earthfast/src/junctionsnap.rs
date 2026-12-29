@@ -51,6 +51,15 @@ fn ease(u: f64) -> f64 {
     }
 }
 
+/// 1 to 0 like ease, as a straight ramp rounded over its first and last quarter: as gentle at its ends, 15 % less steep
+/// in between.
+fn ramp(u: f64) -> f64 {
+    let u = u.clamp(0.0, 1.0);
+    let v = u.min(1.0 - u);
+    let f = if v < 0.25 { v * v / 0.375 } else { (v - 0.125) / 0.75 };
+    if u < 0.5 { 1.0 - f } else { f }
+}
+
 /// (distance, height, arc position from the nearer end) of the point of polyline xy / z nearest (x, y)
 /// (grading._nearest_on).
 fn nearest_on(xy: &[[f64; 2]], z: &[f64], x: f64, y: f64) -> (f64, f64, f64) {
@@ -77,6 +86,8 @@ fn nearest_on(xy: &[[f64; 2]], z: &[f64], x: f64, y: f64) -> (f64, f64, f64) {
 
 /// m: ends closer than this are one node (grading CHAIN_JOIN_M), at one height already
 const SAME_NODE_M: f64 = 1.0;
+/// The steepest slope (rise over run) the change at a moved one-way's end adds, where the road is long enough.
+const MOVED_GRADE: f64 = 0.06;
 
 /// New heights for the plans' vertices. xy (n, 2), z (n): every plan's vertices one after another, plan j's from
 /// off[j] to off[j + 1]; rank: its road rank; half: its carriageway's half width; abut (plans, 2): an end that is a
@@ -149,7 +160,8 @@ pub fn snap_junctions<'py>(
             let e = if end == 0 { 0 } else { len - 1 };
             let (x, y) = (p[e][0], p[e][1]);
             let mut best: Option<(f64, f64)> = None;
-            let mut moved: Option<(f64, f64)> = None; // (the nearest two-way of its class a moved one-way ends beside)
+            // (the two-way of its class a moved one-way ends beside: how far its end is, the distance to it, its height)
+            let mut moved: Option<(f64, f64, f64)> = None;
             let mut goes_on = false; // (a road of its class goes on from this very end: it was not moved off it)
             for k in 0..np {
                 let b = boxes[k];
@@ -167,8 +179,13 @@ pub fn snap_junctions<'py>(
                 if rank[k] == rank[j] && from_end < end_m {
                     // the same class end to end: a road's continuation, not a junction
                     goes_on |= dist <= SAME_NODE_M;
-                    if oneway[j] && !oneway[k] && moved.map_or(true, |m| dist < m.0) {
-                        moved = Some((dist, zq));
+                    if oneway[j] && !oneway[k] {
+                        // (the one whose end is nearest, its node; another that only runs by there is not its road)
+                        let d_end = [q0, q1 - 1].iter().map(|&q| (pts[q][0] - x).dhypot(pts[q][1] - y))
+                            .fold(f64::INFINITY, f64::min);
+                        if moved.map_or(true, |m| d_end < m.0) {
+                            moved = Some((d_end, dist, zq));
+                        }
                     }
                     continue;
                 }
@@ -176,18 +193,24 @@ pub fn snap_junctions<'py>(
                     best = Some((dist, zq));
                 }
             }
-            if let Some(m) = moved.filter(|m| !goes_on && best.map_or(true, |b| m.0 < b.0)) {
-                best = Some(m);
+            let mut whole = false; // (such an end's change is eased in over all of the road: a short leg of a roundabout)
+            if let Some(m) = moved.filter(|m| !goes_on && best.map_or(true, |b| m.1 < b.0)) {
+                best = Some((m.1, m.2));
+                whole = true;
             }
             let Some((_, zq)) = best else { continue };
             let delta = zq - zz[o0 + e];
-            if delta.abs() > max_m {
+            // Such an end shares its node with the other road, so also a bigger change is right where the road is long
+            // enough for it (Castlegar: 7 m, the junction by a bridge lowered without the one-way): no steeper than
+            // MOVED_GRADE more, over all of a road shorter than that.
+            let run = if whole { taper_m.max(delta.abs() / (0.75 * MOVED_GRADE)) } else { taper_m };
+            if delta.abs() > max_m && !(whole && delta.abs() <= 2.0 * max_m && run <= length) {
                 continue; // a ramp up to an overpass, or bad data: as it was
             }
-            let taper = taper_m.min(0.5 * length).max(1e-6);
+            let taper = run.min(if whole { length } else { 0.5 * length }).max(1e-6);
             for i in 0..len {
                 let u = (if end == 0 { s[i] } else { length - s[i] }) / taper;
-                dz[i] += delta * ease(u);
+                dz[i] += delta * if whole { ramp(u) } else { ease(u) };
             }
         }
         if coarse {

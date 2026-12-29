@@ -1732,6 +1732,35 @@ class JunctionTest(unittest.TestCase):
         grading.snap_junctions([link, on, other], [one, two, two])
         self.assertEqual((float(link.z[0]), float(on.z[0]), float(other.z[0])), (10.0, 10.0, 11.5))
 
+    def test_a_one_way_moved_to_its_lane_takes_a_big_change_over_a_long_run(self):
+        """The two-way's junction was lowered for an underpass without the one-way beside it: 7 m at Castlegar (GitHub
+        #939), more than JUNCTION_MAX_M, and 3 m on the 26 m legs of a roundabout at Compiegne. A long one-way takes
+        all of it at most 6 % steeper than it was, a short leg over its whole length, one too short for more than
+        JUNCTION_MAX_M is left as it was."""
+        import fast
+        if not hasattr(fast._ef, "SNAP_ONEWAY"):
+            self.skipTest("an earthfast without snap_junctions' oneway")
+        two = roads.Spec(8.0, "paved", False, "trunk", False)
+        one = two._replace(oneway=True)
+
+        def link(length, drop):
+            x = np.arange(0.0, length + 0.01, 2.0)
+            west = grading.Plan(np.stack([np.linspace(-60.0, 0.0, 12), np.zeros(12)], 1), np.full(12, 10.0), 4.0,
+                                road_half=4.0)
+            p = grading.Plan(np.stack([x * 0.0, 2.5 + x], 1), np.full(len(x), 10.0 + drop), 4.0, road_half=4.0)
+            grading.snap_junctions([p, west], [one, two])
+            self.assertEqual(float(west.z[-1]), 10.0)
+            self.assertAlmostEqual(float(p.z[-1]), 10.0 + drop, places=6)
+            return float(p.z[0]), float(np.abs(np.diff(p.z)).max() / 2.0)
+        z, steep = link(300.0, 7.0)
+        self.assertAlmostEqual(z, 10.0, delta=0.05)
+        self.assertLess(steep, 0.0605)
+        z, steep = link(26.0, 3.0)
+        self.assertAlmostEqual(z, 10.0, delta=0.05)
+        self.assertLess(steep, 1.34 * 3.0 / 26.0)
+        self.assertEqual(link(100.0, 7.0)[0], 17.0)
+        self.assertEqual(link(900.0, 14.0)[0], 24.0, "bad data, or two levels")
+
 
 class DirtEndsTest(unittest.TestCase):
     """PR #677 merge: a worn dirt road's damage and lean are zero at its own ends, short parts too (a junction meets
