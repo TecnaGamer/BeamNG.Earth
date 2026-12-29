@@ -4,6 +4,7 @@ from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -1026,6 +1027,15 @@ class Round16PathSweepTest(unittest.TestCase):
                 if isinstance(node, ast.List) and node.elts and isinstance(node.elts[0], ast.Constant) and \
                         node.elts[0].value == "taskkill":
                     self.assertIn(id(node), inside, f"{name}:{node.lineno} taskkill outside taskkill_tree")
+        # the command itself is native now: in lifetime.rs only life_taskkill_tree names it
+        root = Path(__file__).resolve().parents[2]
+        rust = (root / "native" / "earthfast" / "src" / "lifetime.rs").read_text(encoding="utf-8")
+        start = rust.index("fn life_taskkill_tree")
+        end = rust.index("\n}\n", start)
+        found = [m.start() for m in re.finditer(r'"taskkill",', rust)]
+        self.assertTrue(found, "no taskkill command in lifetime.rs")
+        for at in found:
+            self.assertTrue(start < at < end, "taskkill outside life_taskkill_tree")
 
 
 class Round17TaskkillTimeoutTest(unittest.TestCase):

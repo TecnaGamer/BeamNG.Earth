@@ -14,6 +14,7 @@ mod busbays;
 mod cliffsurface;
 mod cliffappearance;
 mod cliffphoto;
+mod lifetime;
 mod cliffplacement;
 mod clifffar;
 mod cliffstock;
@@ -41,6 +42,12 @@ mod followprof;
 mod raildeck;
 mod ruralbank;
 mod terrainready;
+mod profileenable;
+mod profilemsg;
+mod profileprefs;
+mod installflow;
+mod reloadfiles;
+mod reloadpipe;
 mod provisional;
 mod dembias;
 mod regionaldem;
@@ -147,6 +154,7 @@ mod geotiles;
 mod chaingraph;
 mod geocontent;
 mod farcontent;
+mod parkplan;
 mod sidewalks;
 mod townwalk;
 mod roadz;
@@ -6847,6 +6855,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(island_band_fit, m)?)?;
     m.add_function(wrap_pyfunction!(duplicate_island_bands, m)?)?;
     m.add_function(wrap_pyfunction!(dsm::dsm_ground, m)?)?;
+    lifetime::register(m)?;
     m.add_function(wrap_pyfunction!(dsm::dem_ground, m)?)?;
     m.add_function(wrap_pyfunction!(dsm::fill_holes, m)?)?;
     m.add_function(wrap_pyfunction!(roadgeom::dedupe_polyline, m)?)?;
@@ -7481,6 +7490,12 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     raildeck::register(m)?;
     farlocal::register(m)?;
     terrainready::register(m)?;
+    profileenable::register(m)?;
+    profilemsg::register(m)?;
+    profileprefs::register(m)?;
+    installflow::register(m)?;
+    reloadfiles::register(m)?;
+    reloadpipe::register(m)?;
     provisional::register(m)?;
     m.add_function(wrap_pyfunction!(dembias::dem_bias, m)?)?;
     regionaldem::register(m)?;
@@ -8119,6 +8134,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // (RoadsysEnds, roadsys_handover_zone: the deck ends' hand-over on the anchor's lattice, BNE_ROADSYS=structures;
     // road_exact's always-exact parts, "ho"); 606: M4's surface decks (roadsys_decks: decks from the road system's own
     // structure faces, BNE_ROADSYS=surface)
+    parkplan::register(m)?;
     roadsysbind::register(m)?;
     tunnelrec::register(m)?;
     // 599: unalign::collider_unalign (colliders off the axis-aligned lattice, cdae.COLLIDER_UNALIGN_M)
@@ -8337,6 +8353,8 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // Also in 717: roadsys QP_FORMAT 17 (PR #2137, no road dug under the sea: roadsys.HEIGHTS_KERNEL and the others 717),
     // survey_relief (SURVEY_RELIEF_ABI 1) and demsample.rs' kept buffers,
     // and vegmask.rs' thin_tops on a flat grid (the tree group: the same tops, no new call).
-    m.add("VERSION", 717)?;  // (717: the lanes of 2026-12-28 together, note above; 716: 711 and 712 together, 2026-12-28, note above; 711: the reviewed branches of 2026-12-27 together, note above; 710: three faults of the road train's pictures, 2026-12-27, note above; 709: the road train's drives, 2026-12-27; 708: the road train, 2026-12-26; 704: rail_seg_hits and the nvdb99_* kernels; 703: tq567 / tq557 release rebuild: decslice.rs and decslice_core.rs, the decision digests (dec_canonical / dec_ring / dec_slice_digest / dec_dep_digest / dec_node_index), dec_ways_record / dec_ways_parse / dec_merge and DEC_SLICE_RULE (decisions.SLICE_NATIVE); 702: species.rs, vegetation's species rules (#1545; SPECIES_ABI 1), in the one 702 rebuild with tq334's dem_ledger_* (701 is left to #1588; the branch merging second keeps one 702 line and joins the notes); 700: jobtrace_*, tq384 stage 0; 699: roadtone green_cast, a tone row's 10th column (paved / concrete green-cast margin), tq340 (the integrator renumbers: m1refine-299, pr1528-review, pr1556-review also claim 699); 698: winter's far slot leases above the roads' 697, friday merge; 694: QP_FORMAT 11 landing knot bounds whatever the centre's credit, tq255; roads-worse-fix holds 693: the branch landing second renumbers above the other; 690: QP_FORMAT 10 landing_dig, tq252 (R2's profile_pin_field qtaper and the face-edge holds cut in tq259 r15, Codex r259m); 687: roadsys_end_digs, tq240 S1; 688: square.rs keep, SQ_FORMAT 3: a deck end at a tunnel's mouth keeps its ground; 689: keep_ends pass, dig_w = max(kept base, mouth), roadsys_pins_legacy kw, roadsys_end_digs removed, SQ_FORMAT 4)
+    // 718 (Rust wave 3, 715 on its branch): the launcher's, installer's and parking plans' ports, listed in
+    // server/fast.py's note of 718; each has its own ABI constant.
+    m.add("VERSION", 718)?;  // (718: Rust wave 3, note above; 717: the lanes of 2026-12-28 together, note above; 716: 711 and 712 together, 2026-12-28, note above; 711: the reviewed branches of 2026-12-27 together, note above; 710: three faults of the road train's pictures, 2026-12-27, note above; 709: the road train's drives, 2026-12-27; 708: the road train, 2026-12-26; 704: rail_seg_hits and the nvdb99_* kernels; 703: tq567 / tq557 release rebuild: decslice.rs and decslice_core.rs, the decision digests (dec_canonical / dec_ring / dec_slice_digest / dec_dep_digest / dec_node_index), dec_ways_record / dec_ways_parse / dec_merge and DEC_SLICE_RULE (decisions.SLICE_NATIVE); 702: species.rs, vegetation's species rules (#1545; SPECIES_ABI 1), in the one 702 rebuild with tq334's dem_ledger_* (701 is left to #1588; the branch merging second keeps one 702 line and joins the notes); 700: jobtrace_*, tq384 stage 0; 699: roadtone green_cast, a tone row's 10th column (paved / concrete green-cast margin), tq340 (the integrator renumbers: m1refine-299, pr1528-review, pr1556-review also claim 699); 698: winter's far slot leases above the roads' 697, friday merge; 694: QP_FORMAT 11 landing knot bounds whatever the centre's credit, tq255; roads-worse-fix holds 693: the branch landing second renumbers above the other; 690: QP_FORMAT 10 landing_dig, tq252 (R2's profile_pin_field qtaper and the face-edge holds cut in tq259 r15, Codex r259m); 687: roadsys_end_digs, tq240 S1; 688: square.rs keep, SQ_FORMAT 3: a deck end at a tunnel's mouth keeps its ground; 689: keep_ends pass, dig_w = max(kept base, mouth), roadsys_pins_legacy kw, roadsys_end_digs removed, SQ_FORMAT 4)
     Ok(())
 }

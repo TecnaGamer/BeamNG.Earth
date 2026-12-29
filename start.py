@@ -369,4 +369,7 @@ def run_logged(cmd, log_path, env=None):
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except install.native_missing() as e:      # (no module, or too old: the old mod is left as it is)
+        install.fail(str(e))

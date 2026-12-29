@@ -28,6 +28,7 @@ import subprocess
 import sys
 
 import modtextures
+from apppaths import _profile_native, native_missing
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 MOD_SRC = os.path.join(ROOT, "mod", "beamng_earth")
@@ -245,24 +246,8 @@ def tree_hash(path, skip=()):
 
 
 def ensure_mod_active(user_dir):
-    """Turn the mod back on in the game's mod list (mods/db.json) if something turned it off: joining a BeamMP server
-    turns off every mod the server doesn't send and leaves them off afterwards (2026-10-22). Only this mod's entry
-    changes. True if it did."""
-    path = os.path.join(user_dir, "mods", "db.json")
-    try:
-        with open(path, encoding="utf-8") as f:
-            db = json.load(f)
-    except (OSError, ValueError):
-        return False
-    entry = db.get("mods", {}).get(MOD_NAME) if isinstance(db, dict) else None
-    if not isinstance(entry, dict) or entry.get("active") is not False:
-        return False
-    entry["active"] = True
-    tmp = path + ".bnge-tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(db, f, indent=2)
-    os.replace(tmp, path)
-    return True
+    """Re-enable this mod if BeamMP left it disabled in mods/db.json."""
+    return _profile_native("PROFILE_ENABLE_ABI").profile_enable(user_dir, MOD_NAME, os, open, json)
 
 
 def ensure_mods_not_disabled(user_dir):
@@ -272,27 +257,7 @@ def ensure_mods_not_disabled(user_dir):
     disabled by the game itself after the update"). Clearing it is what the menu's button does
     (core_modmanager.enableModsAfterUpdate): each mod comes back as its db.json entry says. Only while the game is not
     running (it keeps its settings in memory and writes them back). True if it changed the file."""
-    path = os.path.join(user_dir, "settings", "settings.json")
-    try:
-        with open(path, encoding="utf-8") as f:
-            data = json.load(f)
-    except (OSError, ValueError):
-        return False
-    if not isinstance(data, dict) or data.get("disableModsAfterUpdate") is not True:
-        return False
-    data["disableModsAfterUpdate"] = False
-    tmp = path + ".bnge-tmp"
-    try:
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2)
-        os.replace(tmp, path)
-    except OSError:
-        try:
-            os.remove(tmp)
-        except OSError:
-            pass
-        return False
-    return True
+    return _profile_native("PROFILE_ENABLE_ABI").profile_enable(user_dir, None, os, open, json)
 
 
 def install_mod(user_dir, assume_yes, dry_run, quiet=False, game_running=False, env=None):
@@ -300,61 +265,27 @@ def install_mod(user_dir, assume_yes, dry_run, quiet=False, game_running=False, 
     cliffsettings.frozen_env; default this process's: no choice frozen means the defaults, never a read here). Returns 'current', 'enabled' (current, but it had been turned off in the
     game's mod list), 'updated', 'installed', 'kept' or None (dry run); quiet: no messages but the notes (the launcher
     prints one status line); game_running: the game is open (its settings are not touched: ensure_mods_not_disabled)."""
-    def note(msg):
-        if not quiet:
-            say(msg)
-    if not os.path.isdir(MOD_SRC):
-        fail(f"the mod folder is missing: {MOD_SRC}\n  Run install.py from the unzipped BeamNG.Earth folder.")
-    dest = os.path.join(user_dir, "mods", "unpacked", MOD_NAME)
-    packed = os.path.join(user_dir, "mods", MOD_NAME + ".zip")
-    if os.path.isfile(packed):
-        say(f"Note: there is also a zipped copy at {packed}; remove it so the game does not load two versions.")
-    if not dry_run and not game_running and ensure_mods_not_disabled(user_dir):
-        say("Mods: BeamNG.drive had turned all mods off after its update; turned them back on (as its main menu's "
-            "\"enable mods\" button does).")
-    enabled = not dry_run and ensure_mod_active(user_dir)
-    if enabled:
-        say("Mod: it had been turned off in the game's mod list (a BeamMP server does that); turned it back on.")
-    try:
+    native = _profile_native("INSTALL_FLOW_ABI", "PROFILE_ENABLE_ABI")
+    enabled = native.install_begin(
+        user_dir, dry_run, game_running, (MOD_SRC, MOD_NAME, os),
+        (native.profile_start, ensure_mods_not_disabled, ensure_mod_active), say, fail)
+    try:                        # (it may download: never under a native frame)
         todo = modtextures.plan(env=dict(os.environ if env is None else env, BNGE_USER_DIR=user_dir))
     except modtextures.TexturesError as e:
         fail(f"the mod's textures cannot be made: {e}")
-    made = modtextures.generated(todo)
-    keep = set()
-    if os.path.isdir(dest):
-        if tree_hash(dest, made) == tree_hash(MOD_SRC, made) and modtextures.current(dest, todo):
-            note(f"Mod: already up to date in {dest}")
-            return "enabled" if enabled else "current"
-        if not (assume_yes and quiet) and not ask(f"Mod: an older copy is installed in {dest}. Replace it?", assume_yes):
-            note("Mod: kept the installed copy (it may not match this server version).")
-            return "kept"
-        if dry_run:
-            say(f"(dry run) would replace {dest}")
-            return None
-        # the textures made before that would be made the same now stay (an update encodes only the changed ones)
-        keep = modtextures.reusable(dest, todo)
-        _sync_tree_in_place(MOD_SRC, dest, keep | set(GENERATED))
-        status = "updated"
-    elif dry_run:
-        say(f"(dry run) would copy the mod to {dest}")
-        return None
-    else:
-        status = "installed"
-        os.makedirs(os.path.dirname(dest), exist_ok=True)
-        shutil.copytree(MOD_SRC, dest, ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".DS_Store"),
-                        dirs_exist_ok=True)
-    if len(keep) < len(todo):
-        say(f"Mod: making its textures ({len(todo) - len(keep)} of {len(todo)}; once per update) ...")
-    try:
-        encoded, reused, secs = modtextures.build(dest, todo, keep)
-    except modtextures.TexturesError as e:
-        fail(f"the mod's textures could not be made: {e}")
-    if encoded:
-        note(f"Mod: {encoded} textures made in {secs:.1f} s ({reused} kept)")
-    note(f"Mod: installed to {dest}")
-    return status
+        raise
+    return native.install_apply(
+        user_dir, (assume_yes, dry_run, quiet), enabled, todo,
+        (MOD_SRC, MOD_NAME, os, shutil, modtextures),
+        (tree_hash, _sync_tree_in_place, GENERATED), (say, fail, ask))
 
 
+# The game packs a terrain material's textures into its own cache (temp/art/terrainMaterialCache) and packs them again,
+# 1.5-3 s each on its main thread, whenever a source file is newer than its cache entry ("cache outdated" in its log).
+# An update copied every file with the build's times (a fresh checkout's: new), so the first session after each one
+# repacked every ground material as it first appeared: freezes of ~2.7 s driving into new ground (the user,
+# 2026-10-21: "freezes" in Pécs and Brisbane on 1.5.4, 13 repacks in the game's log). An unchanged file keeps the
+# time of the copy it replaces; a changed one gets now, newer than any cache entry made from its old content.
 def _sync_tree_in_place(src, dest, keep=()):
     """Update dest in place without deleting unchanged files (shutil.rmtree briefly removed
     levels/beamng_earth/main.level.json while a running game watched its user folder, causing
@@ -416,41 +347,6 @@ def _sync_tree_in_place(src, dest, keep=()):
         if rel_dir != "." and rel_dir not in want_dirs:
             try:
                 os.rmdir(dirpath)
-            except OSError:
-                pass
-
-
-# The game packs a terrain material's textures into its own cache (temp/art/terrainMaterialCache) and packs them again,
-# 1.5-3 s each on its main thread, whenever a source file is newer than its cache entry ("cache outdated" in its log).
-# An update copied every file with the build's times (a fresh checkout's: new), so the first session after each one
-# repacked every ground material as it first appeared: freezes of ~2.7 s driving into new ground (the user,
-# 2026-10-21: "freezes" in Pécs and Brisbane on 1.5.4, 13 repacks in the game's log). An unchanged file keeps the
-# time of the copy it replaces; a changed one gets now, newer than any cache entry made from its old content.
-def _unchanged_times(dest, src):
-    """{relative path: (atime, mtime)} of the files in dest whose content is the same in src."""
-    import filecmp
-    out = {}
-    for dirpath, _, filenames in os.walk(dest):
-        for name in filenames:
-            full = os.path.join(dirpath, name)
-            rel = os.path.relpath(full, dest)
-            other = os.path.join(src, rel)
-            try:
-                if os.path.isfile(other) and filecmp.cmp(full, other, shallow=False):
-                    st = os.stat(full)
-                    out[rel] = (st.st_atime, st.st_mtime)
-            except OSError:
-                pass
-    return out
-
-
-def _stamp_times(dest, old_times):
-    """The installed files' times: an unchanged file's (old_times) as before, the others now."""
-    for dirpath, _, filenames in os.walk(dest):
-        for name in filenames:
-            full = os.path.join(dirpath, name)
-            try:
-                os.utime(full, old_times.get(os.path.relpath(full, dest)))
             except OSError:
                 pass
 
@@ -534,51 +430,23 @@ return M
 
 
 def _reload_files(user_dir):
-    return [os.path.join(user_dir, *rel.split("/")) for rel in RELOADED_FILES]
+    return _profile_native("RELOAD_FILES_ABI").reload_paths(user_dir, RELOADED_FILES, os.path)
 
 
 def clear_reload_files(user_dir):
-    """The one-shot reload script removed (left over from a reload that did not happen)."""
-    for path in _reload_files(user_dir):
-        try:
-            os.remove(path)
-        except OSError:
-            pass
-    try:
-        os.rmdir(os.path.dirname(_reload_files(user_dir)[0]))
-    except OSError:
-        pass
+    """Remove the one-shot scripts left behind if the game did not reload."""
+    _profile_native("RELOAD_FILES_ABI").reload_clear(user_dir, _reload_files, os)
 
 
 def send_game_command(command):
-    """A beamng: command (without 'beamng:') to the running game through its pipe. False if no game takes it (none
-    running; the Windows build under Proton, whose pipe is inside Wine; a sandbox with its own /tmp)."""
-    try:
-        if IS_WIN:
-            with open(GAME_PIPE, "wb", buffering=0) as f:
-                f.write(command)
-            return True
-        # (non-blocking: a pipe left by a game that is gone has no reader, and the open fails instead of waiting)
-        fd = os.open(GAME_PIPE, os.O_WRONLY | os.O_NONBLOCK)
-        try:
-            return os.write(fd, command) == len(command)
-        finally:
-            os.close(fd)
-    except OSError:
-        return False
+    """Try the running game's command pipe once, without waiting for a Unix reader."""
+    return _profile_native("RELOAD_PIPE_ABI").reload_pipe(command, IS_WIN, GAME_PIPE, os, open)
 
 
 def reload_running_game(user_dir):
-    """The running game's Lua reloaded, so it mounts the mod as it is now; an open freeroam level is started again.
-    False if the game could not be reached."""
-    for path, text in zip(_reload_files(user_dir), RELOADED_FILES.values()):
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "w", encoding="utf-8", newline="\n") as f:
-            f.write(text)
-    if send_game_command(RELOAD_COMMAND):
-        return True
-    clear_reload_files(user_dir)
-    return False
+    """Install the one-shot scripts and ask a running game to reload. False if unreachable."""
+    return _profile_native("RELOAD_FILES_ABI", "RELOAD_PIPE_ABI").reload_stage(
+        user_dir, _reload_files, RELOADED_FILES, send_game_command, RELOAD_COMMAND, clear_reload_files, (os, open))
 
 
 # --- the server's Python environment ------------------------------------------------------------
@@ -714,4 +582,7 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except native_missing() as e:      # (no module, or too old: the old mod is left as it is)
+        fail(str(e))

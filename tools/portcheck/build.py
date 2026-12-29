@@ -881,16 +881,18 @@ def main():
         a.revisit = "live"
     a.cache, a.out = os.path.abspath(os.path.expanduser(a.cache)), os.path.abspath(os.path.expanduser(a.out))
     a.server_dir = os.path.abspath(a.server_dir)
-    pcommon.check_cache(a.cache)
     if a.one:
         if not Path(a.out).name.startswith(".portcheck-build-"):
             ap.error("internal child requires its private staging directory")
-        pcommon.check_cache(a.out)
+        # The profile reader now imports earthfast. Keep it out of this
+        # worker so --server-dir selects the kernel before any native import.
+        subprocess.run([sys.executable, "-I", pcommon.__file__, a.cache, a.out], check=True)
         if a.online:
             pcommon.check_apart(a.cache, a.out)
         elif os.path.realpath(a.cache) != os.path.realpath(os.path.join(a.out, "work-cache")):
             ap.error("offline child needs the private work-cache under --out")
         return child(a)
+    pcommon.check_cache(a.cache)
     pcommon.check_apart(a.cache, a.out)
     pcommon.check_cache(a.out)
     pcommon.nice_self()
