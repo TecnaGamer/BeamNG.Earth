@@ -1219,16 +1219,19 @@ class DateLineTest(unittest.TestCase):
                     past.add(first + v.shape[1] - 90000)
             self.assertTrue(set(range(-20, 21)) <= past, sorted(past))
             seen = set()
-            for k in range(200):                # (the pack's last row: the equator's)
-                box = (-0.3 + k * 0.0013 - 0.01, 20.0, -0.3 + k * 0.0013, 20.01)
-                got, short = sc._water_window(*box, 1000.0)
+            for k in range(40):                 # (the pack's last row: the equator's; nothing of it is read past half a cell)
+                north = -0.03 + k * 0.0013
+                got, short = sc._water_window(north - 0.01, 20.0, north, 20.01, 1000.0)
                 self.assertFalse(short)
-                seen.add(0 if got is None else got[0].shape[0])
-            self.assertTrue({0, 1, 2, 3} <= seen, sorted(seen))
+                self.assertEqual(got is None, north + 0.12 * 0.01 < -0.002, north)
+                if got is not None:
+                    seen.add(got[0].shape[0])
+                    self.assertAlmostEqual(got[1] - got[0].shape[0] * got[3], 0.0 if north < 0.25 else 1.0, places=9)
+            self.assertTrue({sc.WATER_PAD, sc.WATER_PAD + 1} <= seen, sorted(seen))
 
     def test_the_window_of_every_level(self):
-        """How many cells one of a window stands for follows from the texture's level alone, whatever its place; the window is at
-        most WATER_SIDE_MAX north to south, and as long as it is wide where lakes freeze (JRC has none past 78 north)."""
+        """How many cells one of a window stands for follows from the texture's level alone, whatever its place, and blocks of
+        them go round the earth without a rest; the window is about WATER_SIDE_MAX north to south at most."""
         import farfield
         import geotiles
         asked = []
@@ -1257,15 +1260,75 @@ class DateLineTest(unittest.TestCase):
                     self.assertLessEqual(sp.wsh[0].shape[1], sc.WATER_WIDE_MAX)
                     self.assertLessEqual(max(asked), sc.WATER_PART * sc.WATER_SIDE_MAX * want)
             for z in range(4, 15):
-                want = {4: None, 5: 16, 6: 8, 7: 4, 8: 2}.get(z, 1)
-                self.assertEqual(sc._water_level(sc.EQUATOR_M / 2 ** z), want, z)
-                if want is None:
-                    continue
+                want = {4: 16, 5: 16, 6: 8, 7: 4, 8: 2}.get(z, 1)
+                self.assertEqual((sc._water_level(sc.EQUATOR_M / 2 ** z), 90000 % want), (want, 0), z)
                 for y in (int(0.12 * 2 ** z), int(0.28 * 2 ** z), int(0.45 * 2 ** z)):
                     frame, own = geotiles.frame(3, y, z), farfield.fast._ef.far_global_size(z, 3, y)
                     sp = sc.spec_for_square(frame, -own / 2, -own / 2, own, water=False, level_m=sc.EQUATOR_M / 2 ** z)
                     self.assertEqual(round(sp.wsh[3] * 250), want, (z, y))
-                    self.assertLessEqual(sp.wsh[0].shape[0], sc.WATER_SIDE_MAX)
+                    self.assertLessEqual(sp.wsh[0].shape[0], sc.WATER_SIDE_MAX if z > 4 else 510)
+
+    def test_no_texture_is_without_its_window(self):
+        """Round 7's review: of two tiles of 262 km side by side at 78 north the one asked for more columns than a window may
+        have, and was without lakes to the seam. No texture there is asks for so many: a frame's squares of every level, turned
+        and moved over all that take anything from the pack, and the global tiles of every zoom; and those two have theirs."""
+        import farfield
+        import geotiles
+        sc, t = snowcover, np.array((-0.5, 0.0, 0.5))
+        x, y = (a.ravel() for a in np.meshgrid(t, t))
+        most = {}
+
+        def note(name, south, west, north, east, level_m):
+            cells = sc._water_cells(south, west, north, east, sc._water_level(level_m))
+            if cells is not None:
+                n = (cells[1] - cells[0] + 1, cells[3] - cells[2] + 1)
+                most[name] = tuple(np.maximum(most.get(name, (0, 0, 0)), (*n, n[0] * n[1])).tolist())
+        for level in range(farfield.HORIZON_MAX_LEVEL, -3, -1):
+            # (the widest has its south corner just in the pack: small steps there. None that has anything of it reaches the pole)
+            size = 256.0 * 2 ** level
+            tall = size * 1.5 / 111000.0        # (a square's diagonal in degrees)
+            self.assertLess(1.24 * tall, 90 - sc.WATER_NORTH)
+            for lat in (*np.arange(0.0, 80.0, 5.0), *np.linspace(80.0 - tall, 80.0 + tall, 81)):
+                frame = geodesy.EnuFrame(float(lat), 0.0)
+                for turn in np.radians((0.0, 20.0, 45.0)):
+                    la, lo, _ = frame.enu_to_geodetic(size * (x * np.cos(turn) - y * np.sin(turn)),
+                                                      size * (x * np.sin(turn) + y * np.cos(turn)), 0.0)
+                    note(level, np.min(la), np.min(lo), np.max(la), np.max(lo), size)
+        for z in range(4, 15):
+            for row in np.unique(np.linspace(0, 2 ** (z - 1), 60).astype(int)).tolist():
+                frame, own = geotiles.frame(3, row, z), farfield.fast._ef.far_global_size(z, 3, row)
+                note(f"z{z}", *sc.box_of(frame, -own / 2, -own / 2, own), sc.EQUATOR_M / 2 ** z)
+        self.assertEqual(len(most), 13 + 11)
+        rows, cols, cells = np.max(list(most.values()), axis=0)
+        self.assertTrue(1900 <= cols <= 2000 and 380 <= rows <= 520 and cells < 600000, most)
+        self.assertLess(cols, sc.WATER_WIDE_MAX)
+        with winter("heavy") as sc:
+            sc.set_packs(LookTest.water_packs(lambda la, lo: np.full(np.broadcast(la, lo).shape, 240)))
+            self.addCleanup(sc.set_packs, None)
+            frame, size, got = geodesy.EnuFrame(78.5, 0.0), 262144.0, []
+            for a, b in ((3, 0), (3, -1), (2, 0)):
+                sp = sc.spec_for_square(frame, a * size, b * size, size, water=False)
+                self.assertIsNotNone(sp.wsh, (a, b))
+                got.append((round(sp.wsh[3] * 250), sp.dry, sp.short))
+            self.assertEqual(got, [(4, False, False)] * 3)
+
+    def test_a_zoom_of_blocks_across_the_date_line(self):
+        """The widest global tiles (zoom 4) either side of the date line have the same blocks of the pack's cells."""
+        import geotiles
+        import farfield
+        with winter("heavy") as sc:
+            sc.set_packs(LookTest.water_packs(lambda la, lo: np.floor(np.abs(np.sin(la * 5000.0 + lo * 3000.0)) * 250.9)))
+            self.addCleanup(sc.set_packs, None)
+            got = {}
+            for x in (15, 0):
+                frame, own = geotiles.frame(x, 2, 4), farfield.fast._ef.far_global_size(4, x, 2)
+                v, north, west, res, _, _ = sc.spec_for_square(frame, -own / 2, -own / 2, own, water=False, level_m=sc.EQUATOR_M / 16).wsh
+                first = round((west + 180.0) / res)
+                self.assertAlmostEqual((west + 180.0) / res, first, places=6)
+                got[x] = {(first + i) % 5625: v[:, i] for i in range(v.shape[1])}
+            both = set(got[15]) & set(got[0])
+            self.assertGreater(len(both), 100)
+            self.assertTrue(all(np.array_equal(got[15][i], got[0][i]) for i in both))
 
     def test_neighbours_read_the_same_cells(self):
         """Round 6's review: two global tiles side by side read every second column of the pack, the one the even, the other the
@@ -1350,7 +1413,7 @@ class DateLineTest(unittest.TestCase):
     def test_south_of_the_pack(self):
         """The water share pack ends at the equator: a texture south of its last row has none (never that row in its place),
         one across it the rows there are; and asks for no shard the pack does not have there (round 6's review: two or six of the
-        equator's for every southern texture)."""
+        equator's for every southern texture; round 7's: one wholly south of it whose padding alone was not)."""
         import tempfile
         import winterpacks
         with tempfile.TemporaryDirectory() as cache, winter("heavy") as sc:
@@ -1361,7 +1424,7 @@ class DateLineTest(unittest.TestCase):
             asked, shard = [], packs._shard
             packs._shard = lambda x, y: asked.append((x, y)) or shard(x, y)
             sc.set_packs(packs)
-            for lat, rows in ((-89.99, 0), (-43.65, 0), (-0.5, 0), (-0.2, None), (0.0, None), (0.2, None), (1.0, None)):
+            for lat, rows in ((-89.99, 0), (-43.65, 0), (-0.5, 0), (-0.2, 0), (-0.04, 0), (0.0, None), (0.2, None), (1.0, None)):
                 asked.clear()
                 got, short = sc._water_window(*sc.box_of(geodesy.EnuFrame(lat, 171.9), -3000.0, -3000.0, 6000.0), 6000.0)
                 self.assertTrue(all(y == 44 for _, y in asked) and bool(asked) == (rows is None), (lat, asked))
@@ -1397,6 +1460,65 @@ class DateLineTest(unittest.TestCase):
                 got.append((sp.short, b.complete))
             self.assertEqual(got, [(False, True), (True, False)])
             sc.set_packs(None)
+
+    def test_what_was_not_read_is_not_known(self):
+        """Round 7's review: a window whose shards failed said "no wide lake here", for the box's last whole window too, and the
+        next frost repainted nothing. A part that failed leaves what is known of a box as it was, or not known."""
+        P = lambda ice, wide=0: tuple((h, 8, 3, 8, 3, 0, ice, wide) for h in (0, 150, 300))
+        cells = lambda sc, ice, wide=0: {(i, j): sc.Table(P(ice, wide), sc.NO_ROAD, wide) for i in range(795, 806) for j in range(115, 126)}
+        sq = (geodesy.EnuFrame(60.0, 20.0), -3000.0, -3000.0, 6000.0)
+        fails = {"sea": lambda g: g._replace(values=np.full_like(g.values, 255), short=True),
+                 "land": lambda g: g._replace(values=np.zeros_like(g.values), short=True), "raises": None}
+        for ponds in (True, False):             # (ponds of 2 x 2 cells all over, or one wide lake)
+            for name, fail in fails.items():
+                for before in (True, False):    # (a whole window of the box before it, or none)
+                    with self.subTest(ponds=ponds, fail=name, before=before), winter("real") as sc:
+                        cell = lambda a: np.floor((np.asarray(a) + 180.0) * 250.0 + 1e-6)
+                        share = lambda la, lo: np.where(~np.bool_(ponds) | (cell(la) % 8 < 2) & (cell(lo) % 8 < 2), 240, 0)
+                        packs, failed = LookTest.water_packs(share), []
+                        read = packs.water_grid
+
+                        def grid(*box):
+                            if not failed:
+                                return read(*box)
+                            if fail is None:
+                                raise OSError("no shard")
+                            return fail(read(*box))
+                        packs.water_grid = grid
+                        sc.set_packs(packs)
+                        self.addCleanup(sc.set_packs, None)
+                        now, frost = (sc.Field(0.25, cells=cells(sc, *((n, 0) if ponds else (0, n)))) for n in (0, 8))
+                        sc.set_provider(lambda *_: now)
+                        box = sc.box_of(*sq)
+                        whole = sc.spec_for_square(*sq, water=False) if before else None
+                        known = sc._lakes.get(box)
+                        failed.append(1)
+                        sp = sc.spec_for_square(*sq, water=False)
+                        self.assertTrue(sp.short)
+                        self.assertEqual(sc._lakes.get(box), known)
+                        self.assertTrue(sc.look_changes(now, frost, box, False, water=False))
+                        if before:
+                            self.assertEqual(sp.sig == whole.sig, sp.wsh is not None)
+
+    def test_no_heights_south_of_the_pack(self):
+        """Round 7's review: a frozen field and a texture just south of the equator, or one with nothing but the sea: no frozen
+        lake can be drawn, so its wood's heights are not asked for. One with a lake asks once."""
+        ice = tuple((h, 8, 3, 8, 3, 0, 8, 8) for h in (0, 150, 300))
+        for lat, sea, asks in ((-0.2, 0, 0), (-0.02, 0, 0), (0.0, 1, 0), (0.1, 1, 0), (30.0, 1, 0), (0.1, 0, 1), (30.0, 0, 1)):
+            with self.subTest(lat=lat, sea=sea), winter("real") as sc:
+                sc.set_packs(LookTest.water_packs(lambda la, lo: np.full(np.broadcast(la, lo).shape, 255 if sea else 240)))
+                self.addCleanup(sc.set_packs, None)
+                field = sc.Field(0.25, cells={(i, j): sc.Table(ice, sc.NO_ROAD, 8) for i in range(836, 845) for j in range(230, 370)})
+                sc.set_provider(lambda *_: field)
+                sq, asked = (geodesy.EnuFrame(lat, 30.0), -1024.0, -1024.0, 2048.0), []
+
+                def heights(la, lo, z):
+                    asked.append(z)
+                    return np.full(np.shape(la), 300.0)
+                sp = sc.spec_for_square(*sq, water=False)
+                sc.apply(sp, np.full((64, 64, 3), (36, 42, 52), np.uint8), *sq, np.full((17, 17), 300.0), -1024.0, -1024.0, 128.0,
+                         heights=heights)
+                self.assertEqual((len(asked), sp.woods), (asks, bool(asks)))
 
     def test_a_world_moved_there_looks_the_same(self):
         """One made-up world of snow cells, lakes, woods, climates and heights, and the same one turned by 180 degrees: a

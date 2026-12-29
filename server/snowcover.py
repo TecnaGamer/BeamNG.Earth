@@ -249,11 +249,14 @@ Spec = namedtuple("Spec", "sig field perm leaf wsh credits trees short head dry 
 # set by the server's main process (set_packs); without them the climate's evergreen share and the photo's water.
 _packs = None
 PACK_SIDE_MAX = 272         # cells a side of a leaf pack window a spec carries (a far global tile's box: strided)
-# ... of a water share pack's, north to south (_water_level: what lies past the box too), and east to west: a frame's square
-# of 262 km spans that at 80 degrees north, past the northernmost lake JRC has (78)
+# ... of a water share pack's, north to south, as _water_level aims at (what lies past the box too; a frame's square turned
+# across the parallels has 391 rows, a global tile of zoom 4 has 510), and east to west: more than any texture there is asks
+# for, so none is without the lakes its neighbour has (a frame's square of 262 km just south of 82 north: 1968; the most
+# cells, one of 65 km at 79 north: 390 x 1508. test_no_texture_is_without_its_window)
 WATER_SIDE_MAX = 384
-WATER_WIDE_MAX = 1200
-WATER_LEVEL_MAX = 16        # the pack's cells a side of one of a window's, at most (a power of two)
+WATER_WIDE_MAX = 2560
+WATER_LEVEL_MAX = 16        # the pack's cells a side of one of a window's, at most (a power of two that divides a parallel)
+WATER_NORTH = 80            # deg: the pack has nothing past it (JRC's map ends there), as past the equator
 WATER_PART = 2000           # the pack's columns read at once: a multiple of that
 WATER_CELL_M = 445.28       # a cell of the pack, north to south
 EQUATOR_M = 40075016.686    # a global tile of zoom z is this / 2^z a side at the equator (dem.zoom_for's too)
@@ -298,12 +301,10 @@ def _pack_window(values, north, west, res, south, west_, north_, east, pad, worl
 def _water_level(level_m):
     """How many of the water share pack's cells a side one of its window's stands for, in every texture of a level (level_m:
     the side of its square; a global tile's: its zoom's at the equator): the least power of two whose window is at most
-    WATER_SIDE_MAX north to south, or None (too wide a texture: no window)."""
+    WATER_SIDE_MAX north to south, or the greatest there is, WATER_LEVEL_MAX."""
     k = 1
-    while level_m * (1.0 + 2.0 * RENDER_REACH) / WATER_CELL_M / k + 2 * WATER_PAD > WATER_SIDE_MAX:
+    while k < WATER_LEVEL_MAX and level_m * (1.0 + 2.0 * RENDER_REACH) / WATER_CELL_M / k + 2 * WATER_PAD > WATER_SIDE_MAX:
         k *= 2
-        if k > WATER_LEVEL_MAX:
-            return None
     return k
 
 
@@ -321,26 +322,40 @@ def _water_blocks(v, k, nodata, scale):
     return np.where(2 * add(none) >= k * k, nodata, mean).astype(np.uint8)
 
 
+def _water_cells(south, west, north, east, k):
+    """(first row, last row, first column, last column) of the blocks of k x k of the pack's cells a texture over the box (east
+    counted on from west) has for its window: those it reads and WATER_PAD more, its rows cut to the pack's. None where it
+    takes nothing from the pack, past its ends."""
+    import winterpacks
+    per = winterpacks.WATER_PER_DEG / k
+    first, rows = int((90 - WATER_NORTH) * per), int(90 * per)      # (whole blocks)
+    reads = lambda a, b: (a - RENDER_REACH * (b - a), b + RENDER_REACH * (b - a))
+    span = lambda a, b: (int(np.floor(a)) - WATER_PAD, int(np.floor(b)) + WATER_PAD)
+    top, bottom = reads((90.0 - north) * per, (90.0 - south) * per)
+    # (a point up to half a cell past an end takes something from it, snowlook.rs blend; what is only padding draws nothing)
+    if bottom < first - 0.5 or top > rows + 0.5:
+        return None
+    j0, j1 = span(top, bottom)
+    return (max(j0, first), min(j1, rows - 1), *span(*reads((west + 180.0) * per, (east + 180.0) * per)))
+
+
 def _water_window(south, west, north, east, level_m):
     """The water share pack's window of a texture over the box (all a render reads of it: past the window the photo's own
     water counts, and a lake's edge there is a seam): ((values, north, west, res, scale, nodata), west and what lies east of
     it counted on past the date line, where the pack is read from both sides; whether a part of it could not be read, no data
     there). A cell of a wide texture (level_m: its level's, _water_level) stands for k x k of the pack's, blocks from the
-    world's first cell on: every texture of a level reads the same ones. (None, False) without the pack, south of where it
-    ends, and too near a pole (WATER_WIDE_MAX); nothing is read then."""
+    world's first cell on: every texture of a level reads the same ones. (None, False) without the pack, and for a
+    texture that takes nothing from it, past its ends (WATER_NORTH, the equator); nothing is read then."""
     import winterpacks
     east = _past(west, east)
     k = _water_level(level_m)
-    if k is None:
+    cells = _water_cells(south, west, north, east, k)
+    if cells is None:
         return None, False
+    j0, j1, i0, i1 = cells
     per = winterpacks.WATER_PER_DEG / k
-    rows, cols = int(90 * per), int(360 * per)      # (whole blocks; the pack ends at the equator)
-    past = lambda a, b: RENDER_REACH * (b - a)
-    span = lambda a, b: (int(np.floor(a - past(a, b))) - WATER_PAD, int(np.floor(b + past(a, b))) + WATER_PAD)
-    j0, j1 = span((90.0 - north) * per, (90.0 - south) * per)
-    i0, i1 = span((west + 180.0) * per, (east + 180.0) * per)
-    j0, j1 = max(j0, 0), min(j1, rows - 1)
-    if j1 < j0 or i1 - i0 + 1 > min(WATER_WIDE_MAX, cols):
+    cols = int(360 * per)
+    if i1 - i0 + 1 > min(WATER_WIDE_MAX, cols):
         return None, False
     # (read a part at a time, each made blocks at once: a wide box never all in memory. A box's ends are the middles of its
     # first and last cells, both by one expression: of a single column they are one number, and never the west past the east)
@@ -607,7 +622,8 @@ WATER_PAD = 1 + 1 + 64
 LAKE_RELIEF_M = 300
 LAKE_PAD_DEG = 0.02
 LAKES_KEEP = 20000
-_lakes = {}     # box -> snow_lakes_in of the last spec made for it (look_changes: on the event loop, no pack is read there)
+_lakes = {}     # box -> snow_lakes_in's (any, wide) of the last spec made for it with all of the pack's part (look_changes: on the
+                # event loop, no pack is read there)
 
 
 def spec_for_box(south, west, north, east, roads=True, water=True, level_m=None):
@@ -632,15 +648,18 @@ def spec_for_box(south, west, north, east, roads=True, water=True, level_m=None)
     head = repr(("snow", LOOK_VERSION, PARAMS.tobytes(), GEO_N, perm, versions, leaf is not None,
                  wsh is not None)).encode()
     fast.require(LOOK_NATIVE, "snow_lakes_in")
-    small, wide, narrow = fast._ef.snow_lakes_in(wsh, (south, west, north, _past(west, east)), RENDER_REACH)
-    if len(_lakes) >= LAKES_KEEP:
-        _lakes.clear()          # (not known: look_changes counts all the ice until the box's next spec)
-    _lakes[box] = (small, wide)
+    small, wide, narrow, broad = fast._ef.snow_lakes_in(wsh, (south, west, north, _past(west, east)), RENDER_REACH)
+    if short:       # (what could not be read says nothing of the lakes there: as the box's last whole spec had them, or any)
+        small, wide = _lakes.get(box, (True, True))
+    else:
+        if len(_lakes) >= LAKES_KEEP:
+            _lakes.clear()      # (not known: look_changes counts all the ice until the box's next spec)
+        _lakes[box] = (small, wide)
     if win is not None:
         win = _ice_read(win, True, wide, field.lake_heights(*box))
     # (a small lake, or a wide one's narrow end, with the small lakes' ice; a wide one with its own)
     ice = _has_ice(win)
-    woods = wsh is not None and (narrow and ice[0] or small and wide and ice[1])
+    woods = narrow and ice[0] or broad and ice[1]
     spec = Spec(_sig(head, win), win, perm, leaf, wsh, credits, trees, short, head, not small, west, woods)
     if not roads:
         spec = without_roads(spec)

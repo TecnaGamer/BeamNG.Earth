@@ -732,32 +732,31 @@ mod tests {
     }
 
     #[test]
-    fn a_wood_s_blocks_are_the_frame_s() {
+    fn a_wood_s_blocks_are_the_tile_s() {
         // round 6's review: a mean over the texels near by, cut by the texture's edge, was another in each of two textures. Of
-        // two neighbours with a gutter of 8 texels, each has the same wood at every texel both show but its 4 outermost,
-        // whatever the photo; a clearing of a few texels makes no hole in it and one of many does
+        // two neighbours each has the same wood at every texel both show but the outer half of its gutter (8 texels; 4 in a
+        // texture of 128 px), whatever the photo; a clearing of a few texels makes no hole in it and one of many does
         let h = |x: f64, y: f64| 120.0 + 10.0 * (x / 120.0).dsin() * (y / 95.0 + 1.5).dsin();
         let g = ground(4000.0, 45.0, h);
         let photo = |i: i64, j: i64| {
             let mut r = Random(((i / 5) * 7919 + (j / 3) * 104729 + (1 << 40)) as u64);
             if r.next(100) < 55 { WOOD } else { [120, 100, 80] }
         };
-        for (t, k) in [(1.0, 8), (2.0, 8), (4.0, 8), (8.5, 4), (11.7, 1), (17.0, 1)] {
-            let px = 80i64;
+        for (t, k, gutter) in [(1.0, 8, 8), (2.0, 8, 8), (4.0, 8, 8), (8.5, 4, 8), (11.7, 1, 8), (17.0, 1, 8), (2.0, 4, 4), (8.5, 4, 4)] {
+            let px = 64 + 2 * gutter;
             // (texel (0, 0) of a texture whose corner is world texel (north row, west column))
             let make = |row: i64, col: i64| -> Vec<u8> {
                 (0..px * px).flat_map(|q| photo(row + q / px, col + q % px)).collect()
             };
             let side = |row: i64, col: i64| (col as f64 * t, -(row + px) as f64 * t, px as f64 * t);
-            let (row, col) = (-40i64, -56i64);                     // (tiles of 64 texels, 8 past their edges)
+            let (row, col) = (-32 - gutter, -48 - gutter);         // (tiles of 64 texels and their gutters)
+            let new = |src, row, col| Woods::new(&g, src, px as usize, side(row, col), (col + gutter) as f64 * t);
             let (own, east, south) = (make(row, col), make(row, col + 64), make(row + 64, col));
-            let mut a = Woods::new(&g, &own, px as usize, side(row, col));
-            let mut b = Woods::new(&g, &east, px as usize, side(row, col + 64));
-            let mut c = Woods::new(&g, &south, px as usize, side(row + 64, col));
-            assert_eq!((a.k, b.k, c.k), (k, k, k), "{t}");
-            assert_eq!(Woods::new(&g, &own, px as usize, side(-43, -53)).first, [43 % k, 53 % k], "the frame's blocks: {t}");
+            let (mut a, mut b, mut c) = (new(&own, row, col), new(&east, row, col + 64), new(&south, row + 64, col));
+            assert_eq!((a.k, b.k, c.k), (k, k, k), "{t} {gutter}");
+            assert_eq!((a.first, a.part), (gutter as usize % k, a.n), "from the tile's own corner on, blended all over: {t}");
             let mut seen = (0, 0);
-            for u in 4..12usize {
+            for u in gutter as usize / 2..3 * gutter as usize / 2 {
                 for v in 0..px as usize {
                     let of = |i: i64, j: i64| { let p = photo(i, j); (p[0] as f64, p[1] as f64, p[2] as f64) };
                     let e = of(row + v as i64, col + 64 + u as i64);
@@ -777,9 +776,56 @@ mod tests {
                 let (i, j) = (q / px, q % px);
                 if i.abs_diff(64) < n && j.abs_diff(64) < n { [120, 100, 80] } else { WOOD }
             }).collect();
-            Woods::new(&g, &src, px, (-128.0, -128.0, 256.0)).at(64, 64, (0.0, 0.0, 0.0))
+            Woods::new(&g, &src, px, (-128.0, -128.0, 256.0), -128.0).at(64, 64, (0.0, 0.0, 0.0))
         };
         assert_eq!((holed(3), holed(16)), (1.0, 0.0));
+    }
+
+    #[test]
+    fn a_wood_stays_as_the_photo_moves() {
+        // round 7's review: a terrain block's photo has no gutter and moves by 128 m (its corner half a square of the ground off
+        // the grid). It ended in a cut block, and its last whole one was blended with none: a wood that was gone in the next
+        // photo. At every texel two such photos show they have the same wood, to the last bit
+        let g = ground(1400.0, 32.0, |x: f64, y: f64| 120.0 + 10.0 * (x / 120.0).dsin() * (y / 95.0 + 1.5).dsin());
+        let side = 256.0;
+        let mut r = Random(9);
+        for (t, off) in [(0.25, 0.5), (0.5, 0.5), (1.0, 0.5), (1.0, 1.0), (2.0, 0.5), (2.0, 1.0)] {
+            let px = (side / t) as usize;
+            let paint = |i: i64, j: i64| {
+                let mut r = Random(((i.div_euclid(5)) * 7919 + (j.div_euclid(3)) * 104729 + (1 << 40)) as u64);
+                if r.next(100) < 55 { WOOD } else { [120, 100, 80] }
+            };
+            // (a photo about (cx, cy); its texels by their places in the world)
+            let corner = |cx: f64, cy: f64| (cx - 0.5 * side - off, cy - 0.5 * side - off);
+            let make = |cx: f64, cy: f64| -> Vec<u8> {
+                let ((x0, y0), n) = (corner(cx, cy), px as i64);
+                let (west, north) = (((x0 + off) / t) as i64, ((y0 + off + side) / t) as i64);
+                (0..n * n).flat_map(|q| paint(-north + q / n, west + q % n)).collect()
+            };
+            let one = make(0.0, 0.0);
+            let (x0, y0) = corner(0.0, 0.0);
+            let mut a = Woods::new(&g, &one, px, (x0, y0, side), x0);
+            assert_eq!((a.k, a.first, a.n, a.part), (8, 0, px / 8, (16.0 / t) as usize), "{t}");
+            for (cx, cy) in [(128.0, 0.0), (0.0, -128.0), (-128.0, 128.0)] {
+                let two = make(cx, cy);
+                let (x1, y1) = corner(cx, cy);
+                let mut b = Woods::new(&g, &two, px, (x1, y1, side), x1);
+                let (di, dj) = ((-cy / t) as i64, (cx / t) as i64);       // (its first texel, in the other's)
+                let mut seen = [0; 3];
+                for q in 0..6000 {
+                    // (a texel of both, every other one within 12 of an end of theirs)
+                    let mut place = |d: i64| {
+                        let (lo, hi) = (d.max(0), px as i64 + d.min(0) - 1);
+                        match q % 4 { 0 => hi - r.next(12), 1 => lo + r.next(12), _ => r.within(lo, hi) }
+                    };
+                    let (i, j) = (place(di), place(dj));
+                    let (x, y) = (a.at(i as usize, j as usize, (0.0, 0.0, 0.0)), b.at((i - di) as usize, (j - dj) as usize, (0.0, 0.0, 0.0)));
+                    assert_eq!(x, y, "{t} m a texel, to {cx} {cy}: {i} {j}");
+                    seen[if x < 0.1 { 0 } else if x > 0.9 { 1 } else { 2 }] += 1;
+                }
+                assert!(seen.iter().all(|&n| n > 200), "{t}: {seen:?}");
+            }
+        }
     }
 
     fn grids(v: &Array2<u8>) -> WaterShare {
@@ -1056,6 +1102,32 @@ mod tests {
     }
 
     #[test]
+    fn a_river_s_wider_spot_is_no_pond() {
+        // round 7's review: a river of 0.08 water a cell, over the whole grid, with a spot of eight cells of 0.24 and more in
+        // it, was a pond there: closed at the second level of POND_LEVELS, 0.6 water in its fullest cells. Where such water
+        // goes on one way alone, ends within POND_PASSED.0 cells, or comes back to the spot, or with a cell of 0.8 in it, it
+        // is a pond as before
+        let river = |up: usize, down: usize, top: u8, back: bool| Array2::from_shape_fn((181, 181), |(j, i)| match (j, i) {
+            (89 | 90, 90) => top,
+            (87..=94, 90) => 60,
+            (j, 90) if j + up >= 87 && j <= 94 + down => 20,
+            (77 | 104, 91..=100) | (77..=104, 100) if back => 20,
+            _ => 0,
+        });
+        let far = POND_PASSED.0;
+        for (up, down, top, back, body) in [(100, 100, 150, false, 7), (far, far, 150, false, 7), (100, 100, 199, false, 7), (100, 100, 200, false, 200),
+                                            (100, 0, 150, false, 150), (100, far - 1, 150, false, 150), (100, 100, 150, true, 150), (0, 0, 150, false, 150)] {
+            let got = grids(&river(up, down, top, back)).body[(90, 90)];
+            assert!(if body == 7 { got < 75 } else { got == body }, "{up} {down} {top} {back}: {got}");
+        }
+        // (three waters pass it as two do; two that touch beside it are one)
+        let v = Array2::from_shape_fn((181, 181), |(j, i)| match (j, i) { (90, 89..=91) => 150, (90, _) | (91.., 90) => 20, _ => 0 });
+        assert!(grids(&v).body[(90, 90)] < 75);
+        let v = Array2::from_shape_fn((181, 181), |(j, i)| match (j, i) { (90, 90) => 150, (..=89, 90 | 91) => 20, _ => 0 });
+        assert_eq!(grids(&v).body[(90, 90)], 150);
+    }
+
+    #[test]
     fn the_box_of_a_bay() {
         // a wide lake to the grid's edge, a sound of 0.4 water off it, a cell wide: no arm (ARM_SHARE), a river's share by its
         // 3 x 3 cells. Of 16 cells it is the lake's to its end (round 7's pictures: such sounds between the islands of frozen
@@ -1098,8 +1170,8 @@ mod tests {
             let img = photo(&mut r, size, 96, &v).mapv(|x| x.min(60));
             let ice = (8 * r.within(0, 1) as i32, 8 * r.within(0, 1) as i32);
             let mut look = country(params(), size, v, ice, Array2::from_elem((33, 33), 120.0));
-            let (small, wide, narrow) = lakes_in(look.wsh.as_ref(), box_, 0.12);
-            if (narrow && ice.0 > 0) || (small && wide && ice.1 > 0) {
+            let (.., narrow, broad) = lakes_in(look.wsh.as_ref(), box_, 0.12);
+            if (narrow && ice.0 > 0) || (broad && ice.1 > 0) {
                 continue;
             }
             let bare = look.apply_core(img.view(), None);

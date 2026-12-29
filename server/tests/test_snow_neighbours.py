@@ -170,6 +170,44 @@ def global_pairs(sc, world, z, px, nodes, relief, rng, n=1):
     return out
 
 
+def block_pairs(sc, world, block, px, nodes, relief, rng, n=1):
+    """A terrain block's photo and the ones it moves to (a step of the terrain's grid east, north, or both), on a shore of the
+    world, where the ground and the photo stay as they are: [(shown before, shown after)] of the texels both show."""
+    import heightmap
+    frame, by, t = geodesy.EnuFrame(LAT, LON), heightmap.GRID_BY_M[block], block / px
+    half = 0.5 * block / heightmap.SIZE             # (earthd.BASE_SHIFT_M of such a block: half a square of its ground)
+    heights = lambda la, lo, zoom=None: world.ground(la, lo, relief)
+
+    def photo(cx, cy):
+        x0, y0 = cx - 0.5 * block - half, cy - 0.5 * block - half
+        k = np.linspace(0, block, nodes)
+        spec = sc.spec_for_square(frame, x0, y0, block, water=False)
+        x, y = np.meshgrid(x0 + (np.arange(px) + 0.5) * t, y0 + block - (np.arange(px) + 0.5) * t)
+        # (the photo's own texels follow from their places, which a move by whole texels keeps to a hair)
+        img = world.photo(np.round(x / t - 0.5) * t, np.round(y / t - 0.5) * t, 3.0 * t)
+        # (and a wood by where a photo ends, with a strip of water a few texels wide in it: a block of texels that is partly wood)
+        for v in (x, y):
+            img[(v + 16.0) % 128.0 < 16.0] = WOOD
+        for v in (x, y):
+            img[(v + 8.0) % 128.0 < 4.0] = WATER
+        return sc.apply(spec, img, frame, x0, y0, block, heightmap.surface_u(frame, heights, x0 + k, y0 + k), x0, y0, block / (nodes - 1),
+                        heights=heights)
+    out = []
+    near = world.shores[np.abs(world.shores - world.SIDE // 2).max(1) < 40]     # (a block lies near its anchor)
+    for _ in range(n):
+        j, i = near[rng.integers(len(near))]
+        e, nn, _ = frame.geodetic_to_enu(90.0 - (world.j0 + j + 0.5) / 250, (world.i0 + i + 0.5) / 250 - 180.0, 0.0)
+        cx, cy = (float(np.round(float(v) / by) * by) for v in (e, nn))
+        a = photo(cx, cy)
+        for ex, ey in ((1, 0), (0, 1), (-1, 1)):
+            b = photo(cx + ex * by, cy + ey * by)
+            di, dj = int(ex * by / t), int(ey * by / t)     # (its first texel's place in the other)
+            one = a[max(-dj, 0):px - max(dj, 0), max(di, 0):px + min(di, 0)]
+            two = b[max(dj, 0):px + min(dj, 0), max(-di, 0):px - max(di, 0)]
+            out.append(((one.astype(int), two.astype(int)),))
+    return out
+
+
 def texels(rows, land):
     """Of the texels two neighbours of a frame both show: (% over 2 levels apart, % over 20, the greatest). land: the same pairs
     with no lake in the pack: where these are over 2 apart it is the land look's own edge, not the ice."""
@@ -184,7 +222,7 @@ def most(rows):
 def run(sc, world, relief, fn, *args, seed, n):
     """fn's pairs in the world, or (land) in one without a lake."""
     out = []
-    for land in range(1 + (fn is frame_pairs)):
+    for land in range(1 + (fn is not global_pairs)):
         sc.set_packs(test_snowcover.LookTest.water_packs(lambda la, lo: np.zeros(np.broadcast(la, lo).shape, np.uint8)) if land else world.packs())
         test_snowcover.LookTest.s1(None, sc, 8, 3)
         out.append(fn(sc, world, *args, relief, np.random.default_rng(seed), n))
@@ -223,6 +261,26 @@ class NeighbourTest(unittest.TestCase):
                         self.assertLessEqual(twenty, WIDE_20 if size >= WIDE_M else OVER_20)
                 woods = max(woods, float((np.abs(got[True] - got[False]) > 20).mean()))
         self.assertGreater(woods, 0.02, "no wood on an island in any strip: the test sees nothing of them")
+
+    def test_a_terrain_block_s_photo_moves(self):
+        """Round 7's review: a terrain block's photo has no gutter and moves by 128 m: its woods were told from another last block
+        of texels, and one at its edge was frozen over until the photo moved on. All that the photos of a block before and after
+        a move both show, to their edges, for both sizes of a block."""
+        import earthd
+        import heightmap
+        self.assertTrue(all(by % 128 == 0 for by in heightmap.GRID_BY_M.values()), "snowlook.rs WOOD_MOVE_M")
+        with winter("real") as sc:
+            world, got = World(2), {}
+            for block, px, relief in ((1024.0, 1024, False), *((b, p, True) for b in sorted(heightmap.GRID_BY_M) for p in earthd.BASE_SIZES[:2])):
+                with self.subTest(block=block, px=px, relief=relief):
+                    ice, land = run(sc, world, relief, block_pairs, block, px, 65, seed=5, n=1)
+                    got[block, px, relief] = np.concatenate([a.ravel() for ((a, _),) in ice])
+                    two, twenty, most_ = texels(ice, land)
+                    # (0.009 % at most over 2 levels apart, on level ground too: the land look's, by the photo's edge)
+                    self.assertLessEqual(two, 0.02)
+                    self.assertEqual(twenty, 0.0, most_)
+        woods = float((np.abs(got[1024.0, 1024, True] - got[1024.0, 1024, False]) > 20).mean())
+        self.assertGreater(woods, 0.01, "no wood on an island in any photo: the test sees nothing of them")
 
     def test_global_tiles(self):
         """Two global tiles, each in its own frame: the same lake and the same shore at one place on the earth."""

@@ -26,9 +26,9 @@ use crate::dm::Dm;
 mod check;
 pub use check::{snow_water_grids, snowlook_selftest};
 
-/// SnowLook's interface as snowcover.py calls it (fast.SNOWLOOK_ABI; the lake ice branch built more than one 713): 3: its
-/// last argument, the ground a lake's woods are told by, is the heights themselves; snow_lakes_in has a third answer.
-pub const ABI: u32 = 3;
+/// SnowLook's interface as snowcover.py calls it (fast.SNOWLOOK_ABI; the lake ice branch built more than one 713): 4: its
+/// last argument, the ground a lake's woods are told by, is the heights themselves; snow_lakes_in has four answers.
+pub const ABI: u32 = 4;
 
 pub const ROWS: usize = 8;          // band rows per table at most (W2's tables)
 /// The local weather S1 tables (snowfield.rs, BNE_LOCAL_WEATHER=snowfield): rows on the absolute 150 m grid where
@@ -76,6 +76,9 @@ const FADE_SHARE: f64 = 0.1;
 /// sees a stream; twice the ponds.) Ice from PACK_LAKE's share in the fullest cell.
 const POND_LEVELS: [(f64, f64); 4] = [(0.04, 0.0), (0.1, 0.6), (0.3, 0.82), (0.5, 0.9)];
 const POND_CELLS: usize = 8;
+/// ... but not where water of the first level goes on from it this many cells two ways or more and no cell of it has this
+/// share (WaterShare::passed): a wider spot of a narrow river, between two thinner ones, is no pond.
+const POND_PASSED: (usize, f64) = (16, 0.8);
 /// ... and a whole lake however narrow it is: water enclosed at one of the first WHOLE_LEVELS of these shares within a box
 /// of WHOLE_CELLS a side (28 km north to south), if of its cells with at least WHOLE_WET water enough have at least each of
 /// these shares: so many twentieths of them. A lake a few hundred metres wide is mostly full cells (Weissensee: half of them half
@@ -122,10 +125,13 @@ const WOOD_GR: (f64, f64) = (0.02, 0.04);
 const WOOD_GB: (f64, f64) = (-0.045, -0.025);
 const WOOD_NODES: (f64, f64) = (60.0, 120.0);
 const WOOD_SHARE: (f64, f64) = (0.25, 0.75);
-/// A wood's blocks: at most this wide (m), of 8 texels (as many as a far texture has past its tile's edge, imagery.gutter:
-/// the edge between two tiles cuts none) or of 4; coarser texels need none, the crown rule's colour is the mean of 5 x 5.
+/// A wood's blocks: at most this wide (m), of 8 texels or of 4, and no wider than what a far texture has past its tile's edge
+/// (imagery.gutter: 8 texels, 4 at 128 px; so that edge cuts none); coarser texels need none, the crown rule's colour is the
+/// mean of 5 x 5.
 const WOOD_BLOCK_M: f64 = 40.0;
 const WOOD_BLOCKS: [usize; 2] = [8, 4];
+/// ... and how far a terrain block's photo moves at a time (m), the least of heightmap.GRID_BY_M.
+const WOOD_MOVE_M: f64 = 128.0;
 /// How white a lake is by its share frozen (snowice.rs: 2, 4, 6, 8 eighths from 2, 5, 10 and 15 cm of ice): a smooth
 /// step from 0 to this. The share is a thickness, not an area: from 10 cm the lake is closed and carries the snow
 /// that lies beside it (winter Sentinel-2: Gull Lake, Lake Sils as white as the fields); thinner ice stays darker.
@@ -662,6 +668,7 @@ fn most(mut a: Array2<u8>, b: &Array2<u8>) -> Array2<u8> {
 struct Bodies {
     runs: Vec<(usize, usize, usize)>,   // the cells from .0 to before .1 (the grid's rows one after the other) are body .2's
     sides: Vec<usize>,                  // of each body: its box's longer side
+    boxes: Vec<[usize; 4]>,             // ... and that box: (row, column) of its least and its greatest cell
 }
 
 /// What goes from one cell to another goes only through water that joins them (carry, along's box, bodies), but for the
@@ -849,23 +856,60 @@ impl WaterShare {
             let found = WaterShare::bodies(own, v.dim(), least(share, scale), most);
             // (of each body: its greatest share, its cells of WHOLE_WET, those of them of each of WHOLE_FULL)
             let mut have = vec![(0u8, 0usize, [0usize; WHOLE_FULL.len()]); found.sides.len()];
+            let mut first = vec![usize::MAX; found.sides.len()];
             for &(from, to, b) in &found.runs {
+                first[b] = first[b].min(from);
                 for &x in &own[from..to] {
                     have[b].0 = have[b].0.max(x);
                     have[b].1 += (x >= some) as usize;
                     have[b].2.iter_mut().zip(full_of).for_each(|(n, t)| *n += (x >= t) as usize);
                 }
             }
-            for &(from, to, b) in &found.runs {
+            let ice: Vec<bool> = (0..have.len()).map(|b| {
                 let (top, wet, of) = have[b];
-                let pond = found.sides[b] <= POND_CELLS && top >= least(full, scale);
                 let whole = k < WHOLE_LEVELS && wet > 0 && WHOLE_FULL.iter().zip(of).all(|(&(_, part), n)| 20 * n >= part * wet);
-                if pond || whole {
-                    out[from..to].iter_mut().for_each(|x| *x = (*x).max(top));
-                }
+                // (of the first level's nothing goes on; one within a body of a level before has its ice)
+                whole || found.sides[b] <= POND_CELLS && top >= least(full, scale) && out[first[b]] < top
+                    && (k == 0 || top >= least(POND_PASSED.1, scale) || !WaterShare::passed(v, found.boxes[b], first[b], least(share, scale), scale))
+            }).collect();
+            for &(from, to, b) in found.runs.iter().filter(|r| ice[r.2]) {
+                out[from..to].iter_mut().for_each(|x| *x = (*x).max(have[b].0));
             }
         }
         Array2::from_shape_vec(v.dim(), out).expect("the grid's size")
+    }
+
+    /// Whether water passes a body (its box; its first cell; the share its cells have): two or more waters of the first of
+    /// POND_LEVELS that touch it, and each other only through it, go on POND_PASSED.0 cells past its box, or to the grid's edge.
+    fn passed(v: &Array2<u8>, [j0, i0, j1, i1]: [usize; 4], first: usize, share: u8, scale: f64) -> bool {
+        let (nj, ni) = v.dim();
+        let far = POND_PASSED.0;
+        let (top, west) = (j0.saturating_sub(far), i0.saturating_sub(far));
+        let mut left = v.slice(s![top..(j1 + far + 1).min(nj), west..(i1 + far + 1).min(ni)]).to_owned();
+        let size = left.dim();
+        // (takes the water at q out: its cells; whether it comes to the box's edge)
+        let mut take = |q: (usize, usize), least: u8| {
+            let (mut cells, mut edge, mut k) = (Vec::new(), false, 0);
+            if left[q] >= least {
+                left[q] = 0;
+                cells.push(q);
+            }
+            while k < cells.len() {
+                let q: (usize, usize) = cells[k];
+                edge |= q.0 == 0 || q.1 == 0 || q.0 + 1 == size.0 || q.1 + 1 == size.1;
+                for c in around(q, size) {
+                    if left[c] >= least {
+                        left[c] = 0;
+                        cells.push(c);
+                    }
+                }
+                k += 1;
+            }
+            (cells, edge)
+        };
+        let own = take((first / ni - top, first % ni - west), share.max(1)).0;
+        let low = least(POND_LEVELS[0].0, scale).max(1);
+        own.iter().flat_map(|&q| around(q, size)).filter(|&q| take(q, low).1).take(2).count() == 2
     }
 
     /// The wide lakes and their arms (WaterShare::arms) with their bays: the enclosed water of BAY_LEVELS without the lakes'
@@ -931,7 +975,7 @@ impl WaterShare {
             let a = &mut boxes[r];
             *a = [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])];
         }
-        let mut found = Bodies { runs: Vec::new(), sides: Vec::new() };
+        let mut found = Bodies { runs: Vec::new(), sides: Vec::new(), boxes: Vec::new() };
         let mut names = vec![usize::MAX; runs.len()];
         for (k, &(from, to)) in runs.iter().enumerate() {
             let r = root(&mut of, k);
@@ -943,6 +987,7 @@ impl WaterShare {
             if names[r] == usize::MAX {
                 names[r] = found.sides.len();
                 found.sides.push(side);
+                found.boxes.push(boxes[r]);
             }
             found.runs.push((from, to, names[r]));
         }
@@ -1175,13 +1220,14 @@ pub fn snow_perm_possible(kop: PyReadonlyArray2<'_, u8>, res: f64, south: f64, w
 }
 
 /// Which lakes a texture over a box can have, by the water share pack its look gets (pack: SnowLook's wsh, or None):
-/// (any at all when it is drawn without a map mask, a wide one, a mapped one that is not wholly a wide one's). bbox (south,
-/// west, north, east) deg; reach: the share of its size a render reads past it. A texture without the first never reads its
-/// tables' small lakes' ice, without the second their wide lakes' (apply_core: PACK_LAKE, WIDE_LAKE), whatever its photo.
-/// With a map mask any pond may be in it, but a wide lake is still the pack's. The third, with the small lakes' ice (or the
-/// first two, with the wide lakes'), says that a lake can be frozen in it: only then are the heights for Ground read.
-fn lakes_in(pack: Option<&WaterShare>, bbox: (f64, f64, f64, f64), reach: f64) -> (bool, bool, bool) {
-    let Some(water) = pack else { return (true, false, false) };      // (the photo's own water, small)
+/// (any at all when it is drawn without a map mask, a wide one; a mapped one that is not wholly a wide one's, one that is
+/// at all). bbox (south, west, north, east) deg; reach: the share of its size a render reads past it. A texture without the
+/// first never reads its tables' small lakes' ice, without the second their wide lakes' (apply_core: PACK_LAKE, WIDE_LAKE),
+/// whatever its photo. With a map mask any pond may be in it, but a wide lake is still the pack's. The third with the small
+/// lakes' ice, or the fourth with the wide lakes', says that a lake of the pack can be frozen in it: only then are the
+/// heights for Ground read.
+fn lakes_in(pack: Option<&WaterShare>, bbox: (f64, f64, f64, f64), reach: f64) -> (bool, bool, bool, bool) {
+    let Some(water) = pack else { return (true, false, false, false) };       // (the photo's own water, small)
     let g = &water.grid;
     let (s, w, n, e) = bbox;
     // (PackGrid.at holds the edge cells for half a cell past them; past that the photo's own water counts)
@@ -1202,18 +1248,18 @@ fn lakes_in(pack: Option<&WaterShare>, bbox: (f64, f64, f64, f64), reach: f64) -
     let still = mapped && body.iter().any(|&x| over(x, PACK_LAKE.0));
     let wide = lake.iter().any(|&x| over(x, WIDE_LAKE.0));
     // (the cells of one blend, and of a texel between two of the look's nodes: those round one cell)
-    let narrow = still && lake.indexed_iter().any(|(q, _)| {
+    let drawn = |ice: &dyn Fn(u8) -> bool| still && lake.indexed_iter().any(|(q, _)| {
         let any = |f: &dyn Fn((usize, usize)) -> bool| around(q, v.dim()).any(f);
-        any(&|c| over(body[c], PACK_LAKE.0)) && any(&|c| !over(lake[c], WIDE_LAKE.1 - 2e-9))
+        any(&|c| over(body[c], PACK_LAKE.0)) && any(&|c| ice(lake[c]))
             && any(&|c| Some(v[c]) != g.nodata) && any(&|c| Some(v[c]) == g.nodata || over(v[c], LAKE_SOME.0))
     });
-    (!whole || still, wide, narrow)
+    (!whole || still, wide, drawn(&|x| !over(x, WIDE_LAKE.1 - 2e-9)), wide && drawn(&|x| over(x, WIDE_LAKE.0)))
 }
 
 /// lakes_in for snowcover.py (its key and its re-renders; the pack window as the look gets it).
 #[pyfunction]
 #[pyo3(signature = (wsh, bbox, reach))]
-pub fn snow_lakes_in(wsh: Option<PackGridArg<'_>>, bbox: (f64, f64, f64, f64), reach: f64) -> PyResult<(bool, bool, bool)> {
+pub fn snow_lakes_in(wsh: Option<PackGridArg<'_>>, bbox: (f64, f64, f64, f64), reach: f64) -> PyResult<(bool, bool, bool, bool)> {
     Ok(lakes_in(pack_grid(wsh)?.map(WaterShare::new).as_ref(), bbox, reach))
 }
 
@@ -1399,8 +1445,10 @@ impl Ground {
 
 /// The woods of one texture's frozen lakes: Ground::wood over blocks of k x k texels, blended between the four round a texel.
 /// The photo's colour is coarser than its texels (a JPEG's blocks, a clearing of ten metres), and by the texel alone a wood
-/// had white squares and its shore a ragged edge. The blocks are counted along the frame's own texels, not the texture's:
-/// two textures of a frame that share a block have the same one, and one the texture's edge cuts is not used.
+/// had white squares and its shore a ragged edge. The blocks are counted from the tile's own square, which holds whole ones,
+/// and a gutter one more: two neighbours of a level have the same blocks. A photo without a gutter is a terrain block's, which
+/// moves by WOOD_MOVE_M: it can end at any line that far apart, and knows no block past its end, so none is blended across
+/// such a line in any photo, and a point has the same wood in all that show it.
 struct Woods<'a> {
     ground: &'a Ground,
     src: &'a [u8],
@@ -1409,26 +1457,30 @@ struct Woods<'a> {
     west: f64,
     north: f64,
     k: usize,
-    first: [usize; 2],      // the first whole block's texel: row, column
-    n: [usize; 2],          // whole blocks: rows, columns
+    first: usize,           // the first whole block's texel, down and across
+    n: usize,               // whole blocks a side
+    part: usize,            // the blocks a side from one line none is blended across to the next
     mean: Vec<f64>,         // (made when asked for: NaN before)
 }
 
 impl<'a> Woods<'a> {
-    fn new(ground: &'a Ground, src: &'a [u8], px: usize, (x0, y0, size): (f64, f64, f64)) -> Woods<'a> {
+    /// The photo's square (x0, y0, size), and the west end of its tile's own (the same: a photo without a gutter).
+    fn new(ground: &'a Ground, src: &'a [u8], px: usize, (x0, y0, size): (f64, f64, f64), own: f64) -> Woods<'a> {
         let t = size / px as f64;
-        let k = WOOD_BLOCKS.into_iter().find(|&k| k as f64 * t <= WOOD_BLOCK_M).unwrap_or(1);
-        let first = [-(y0 + size), x0].map(|at| (-(at / t).round() as i64).rem_euclid(k as i64) as usize);
-        let n = first.map(|a| px.saturating_sub(a) / k);
-        let k = if n[0] * n[1] == 0 { 1 } else { k };
-        let mean = if k > 1 { vec![f64::NAN; n[0] * n[1]] } else { Vec::new() };
-        Woods { ground, src, px, t, west: x0, north: y0 + size, k, first, n, mean }
+        let gutter = ((own - x0) / t).round().max(0.0) as usize;
+        let k = WOOD_BLOCKS.into_iter().find(|&k| k as f64 * t <= WOOD_BLOCK_M && (gutter == 0 || k <= gutter)).unwrap_or(1);
+        let n = px.saturating_sub(gutter % k) / k;
+        let k = if n == 0 { 1 } else { k };
+        let part = WOOD_MOVE_M / (k as f64 * t);
+        let part = if gutter == 0 && part >= 1.0 && part.fract() == 0.0 { part as usize } else { n.max(1) };
+        let mean = if k > 1 { vec![f64::NAN; n * n] } else { Vec::new() };
+        Woods { ground, src, px, t, west: x0, north: y0 + size, k, first: gutter % k, n, part, mean }
     }
 
     fn block(&mut self, a: usize, b: usize) -> f64 {
-        let q = a * self.n[1] + b;
+        let q = a * self.n + b;
         if self.mean[q].is_nan() {
-            let (i0, j0, mut sum) = (self.first[0] + a * self.k, self.first[1] + b * self.k, 0.0);
+            let (i0, j0, mut sum) = (self.first + a * self.k, self.first + b * self.k, 0.0);
             for i in i0..i0 + self.k {
                 for j in j0..j0 + self.k {
                     let c = &self.src[(i * self.px + j) * 3..][..3];
@@ -1450,12 +1502,14 @@ impl<'a> Woods<'a> {
         if self.k == 1 {
             return g.known * g.wood(self.west + (j as f64 + 0.5) * self.t, self.north - (i as f64 + 0.5) * self.t, own);
         }
-        let node = |q: usize, d: usize| {
-            let v = ((q as f64 + 0.5 - self.first[d] as f64) / self.k as f64 - 0.5).clamp(0.0, (self.n[d] - 1) as f64);
+        let node = |q: usize| {
+            let from = (q.saturating_sub(self.first) / self.k).min(self.n - 1) / self.part * self.part;
+            let to = (from + self.part).min(self.n) - 1;
+            let v = ((q as f64 + 0.5 - self.first as f64) / self.k as f64 - 0.5).clamp(from as f64, to as f64);
             let a = v.floor() as usize;
-            (a, (a + 1).min(self.n[d] - 1), v - a as f64)
+            (a, (a + 1).min(to), v - a as f64)
         };
-        let ((a0, a1, fa), (b0, b1, fb)) = (node(i, 0), node(j, 1));
+        let ((a0, a1, fa), (b0, b1, fb)) = (node(i), node(j));
         let north = self.block(a0, b0) * (1.0 - fb) + self.block(a0, b1) * fb;
         let south = self.block(a1, b0) * (1.0 - fb) + self.block(a1, b1) * fb;
         g.known * smooth(north * (1.0 - fa) + south * fa, WOOD_SHARE.0, WOOD_SHARE.1)
@@ -1710,7 +1764,7 @@ impl SnowLook {
         // texel window, not the texel alone (one texel's JPEG block decided a crown and showed as squares)
         let coarse_w = smooth(t, p.struct_texel.0, p.struct_texel.1);
         let win = (coarse_w > 0.0).then(|| window_stats(src, px, 2));
-        let mut woods = self.ground.as_ref().filter(|_| wmask.is_none()).map(|g| Woods::new(g, src, px, self.area));
+        let mut woods = self.ground.as_ref().filter(|_| wmask.is_none()).map(|g| Woods::new(g, src, px, self.area, self.uarea.0));
         let mut out = src.to_vec();
         let road_own = road.map(|r| r.as_standard_layout().into_owned());
         let road_s = road_own.as_ref().map(|r| r.as_slice().expect("standard layout"));
@@ -2553,23 +2607,23 @@ mod tests {
             }
             lakes_in(Some(&grid(v)), bbox, 0.12)
         };
-        assert_eq!(set(&[]), (false, false, false));
+        assert_eq!(set(&[]), (false, false, false, false));
         let river: Vec<_> = (0..15).map(|i| (7, i, if i % 2 == 0 { 200 } else { 60 })).collect();
-        assert_eq!(set(&river), (false, false, false), "a river: three cells of nine, on past the window");
-        assert_eq!(set(&[(7, 5, 250), (7, 6, 200)]), (true, false, true), "a pond: the same two cells of nine, and no more");
-        assert_eq!(set(&[(7, 5, 70), (7, 6, 60)]), (false, false, false), "too little water to be sure");
-        assert_eq!(set(&[(1, 1, 250)]), (true, false, false), "a pond whose shore the texture's margin reaches, no water of it");
+        assert_eq!(set(&river), (false, false, false, false), "a river: three cells of nine, on past the window");
+        assert_eq!(set(&[(7, 5, 250), (7, 6, 200)]), (true, false, true, false), "a pond: the same two cells of nine, and no more");
+        assert_eq!(set(&[(7, 5, 70), (7, 6, 60)]), (false, false, false, false), "too little water to be sure");
+        assert_eq!(set(&[(1, 1, 250)]), (true, false, false, false), "a pond whose shore the texture's margin reaches, no water of it");
         let corner = grid(Array2::from_shape_fn((15, 15), |q| if q == (1, 1) { 250 } else { 0 }));
-        assert_eq!(lakes_in(Some(&corner), bbox, 0.0), (false, false, false), "and without the margin it does not");
-        assert_eq!(set(&[(7, 5, 250), (7, 6, 250), (7, 7, 250), (8, 6, 250)]), (true, false, true), "a lake");
+        assert_eq!(lakes_in(Some(&corner), bbox, 0.0), (false, false, false, false), "and without the margin it does not");
+        assert_eq!(set(&[(7, 5, 250), (7, 6, 250), (7, 7, 250), (8, 6, 250)]), (true, false, true, false), "a lake");
         let wide: Vec<_> = (0..9).map(|k| (6 + k / 3, 6 + k % 3, 250)).collect();
-        assert_eq!(set(&wide), (true, true, true));
-        assert_eq!(set(&(0..9).map(|k| (6 + k / 3, 6 + k % 3, 255)).collect::<Vec<_>>()), (true, true, true), "no data");
-        assert_eq!(lakes_in(None, bbox, 0.12), (true, false, false), "no pack: the photo's own");
+        assert_eq!(set(&wide), (true, true, true, true));
+        assert_eq!(set(&(0..9).map(|k| (6 + k / 3, 6 + k % 3, 255)).collect::<Vec<_>>()), (true, true, true, true), "no data");
+        assert_eq!(lakes_in(None, bbox, 0.12), (true, false, false, false), "no pack: the photo's own");
         let dry = grid(Array2::zeros((15, 15)));
-        assert_eq!(lakes_in(Some(&dry), (45.941, 7.015, 45.985, 7.045), 0.12), (true, false, false), "past the pack's window");
-        // all of it a wide lake's: the small ones' ice shows nowhere; all of it the open sea: nobody's
-        assert_eq!(lakes_in(Some(&grid(Array2::from_elem((15, 15), 240))), bbox, 0.12), (true, true, false));
-        assert_eq!(lakes_in(Some(&grid(Array2::from_elem((15, 15), 255))), bbox, 0.12), (false, true, false));
+        assert_eq!(lakes_in(Some(&dry), (45.941, 7.015, 45.985, 7.045), 0.12), (true, false, false, false), "past the pack's window");
+        // all of it a wide lake's: the small ones' ice shows nowhere; all of it the open sea: nobody's (nor a wood's heights)
+        assert_eq!(lakes_in(Some(&grid(Array2::from_elem((15, 15), 240))), bbox, 0.12), (true, true, false, true));
+        assert_eq!(lakes_in(Some(&grid(Array2::from_elem((15, 15), 255))), bbox, 0.12), (false, true, false, false), "the sea");
     }
 }
