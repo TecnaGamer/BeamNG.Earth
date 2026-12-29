@@ -371,6 +371,7 @@ class Block:
         self.graded = m["type"] != "anchor_ready"
         self.cap, self.blob, self.ter = cap, files.get(tr.get("heightmap")), files.get(tr.get("ter"))
         self.cut_banks = files.get(tr.get("cutBanks"))
+        self.rim = {}
         self.n = int(tr.get("size") or 1024)
 
     @functools.cached_property
@@ -507,11 +508,16 @@ class Scene:
             b = self._block(i, rec, aid)
             if typ == "terrain_refresh" and self.block is not None and b.src == self.block.src \
                     and (b.cx, b.cy) == (self.block.cx, self.block.cy):
+                b.rim = self.block.rim
                 self.block = b
         elif typ == "block_base":
             b = self.blocks.get((aid, m["cx"], m["cy"]))
             if b is not None:
                 b.base, b.base_size = files.get(m.get("base")), m.get("baseSize")
+        elif typ == "terrain_rim":
+            b = self.blocks.get((aid, m["cx"], m["cy"]))
+            if b is not None and b is self.block:
+                b.rim = m["sides"]
         elif typ == "far_tile":
             self.held[self._fkey(aid, m["key"])] = (i, rec)
         elif typ == "far_swap":

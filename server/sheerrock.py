@@ -155,7 +155,29 @@ def _compact(indices):
     return used, lut[indices]
 
 
-def chart(pos, tris, normals, lat, lon, z, offset):
+def _join_charts(pos, tris, charts):
+    """Remove a one-face UV island only when all three corners already
+    use the same alternative on neighbouring faces. Keep steep turns
+    where the inclined projection would fold or flatten the triangle."""
+    counts = np.bincount((4 * tris + charts[:, None]).ravel(), minlength=len(pos)*4).reshape(-1, 4)
+    preferred = counts.argmax(axis=1)
+    a, b, c = preferred[tris].T
+    take = np.flatnonzero((a != charts) & (a == b) & (a == c))
+    if not len(take):
+        return charts
+    candidate = a[take]
+    first, second, third = pos[tris[take]].transpose(1, 0, 2)
+    norm = np.cross(second - first, third - first)
+    # Projected area of the tilted chart, before its gentle variation
+    # of bed thickness. Reject a reversal, including on a sharp saddle.
+    grade = norm[np.arange(len(take)), 1 - candidate % 2]
+    area = .94 * np.where(candidate < 2, -grade, grade) + .47 * norm[:, 2]
+    safe = (area > 0) & (area * area >= .16 * (norm * norm).sum(axis=1))
+    charts[take[safe]] = candidate[safe]
+    return charts
+
+
+def chart(pos, tris, normals, lat, lon, z, offset, *, join=False):
     """Map both the near rock skin and existing terrain to the same bedding."""
     import farcliffs
     # Elevation alone collapses the texture at the foot. Tilt each wall
@@ -165,6 +187,8 @@ def chart(pos, tris, normals, lat, lon, z, offset):
     axes = farcliffs.projection_axes(pos, tris, np.zeros(len(tris), np.int8))
     downhill = normals[tris, (~axes).astype(np.intp)[:, None]]
     charts = axes + 2 * (downhill.sum(axis=1) > 0)
+    if join:
+        charts = _join_charts(pos, tris, charts)
     keys, out = _compact((4 * tris + charts[:, None]).ravel())
     vtx = keys // 4
     chart = keys % 4

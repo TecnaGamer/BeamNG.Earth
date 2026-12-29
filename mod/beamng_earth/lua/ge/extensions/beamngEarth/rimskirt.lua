@@ -381,6 +381,44 @@ local function putCol(col, vmap, q, c0, c1, c2, c3)
   end
 end
 
+-- A settled far selection can supply the actual outer line. Decode one
+-- side in its governed read unit. Reject malformed data before any FFI
+-- access and keep missing spans on the ordinary photo/grade fallback.
+local hexDigit = {}
+for i = 0, 15 do hexDigit[i + (i < 10 and 48 or 87)] = i end
+
+function M.profile(data, N, sq, base)
+  local count = N * sq / 2 + 1
+  if type(data) ~= 'string' or (sq ~= 1 and sq ~= 2) or #data ~= 2 * (4 * count + 3072) then return end
+  local z = ffi.new('float[?]', count + 768)
+  local buf = ffi.cast('uint8_t*', z)
+  for i = 0, #data / 2 - 1 do
+    local a, b = data:byte(2 * i + 1, 2 * i + 2)
+    a, b = hexDigit[a], hexDigit[b]
+    if not a or not b then return end
+    buf[i] = 16 * a + b
+  end
+  local line = {}
+  for i = 2, N - 2 do
+    local k = i * sq / 2
+    local a, b = z[floor(k)], z[math.ceil(k)]
+    if a > -16000 and a < 16000 and b > -16000 and b < 16000 then line[i] = (a + b) * 0.5 - base end
+  end
+  return line, ffi.string(z + count, 3072)
+end
+
+function M.matchEdge(edge, rgb)
+  if not rgb or #edge ~= 6144 then return edge end
+  local out = ffi.new('uint8_t[3072]')
+  ffi.copy(out, rgb, 3072)
+  for i = 0, 3069, 3 do
+    if out[i] + out[i+1] + out[i+2] == 0 then
+      out[i], out[i+1], out[i+2] = edge:byte(i+1, i+3)
+    end
+  end
+  return ffi.string(out, 3072) .. edge:sub(3073)
+end
+
 -- Continue the last terrain square to the lip. A horizontal shelf exposes the
 -- neighbouring tile's vertical skirt on rising ground. Limit sharp grade
 -- changes and keep the shared corner vertices fixed on both incident sides.
@@ -426,7 +464,10 @@ end
 -- the same buffers byte for byte). Returns (real slots drawn, slots collapsed) of the range.
 function M.planSide(p, hq, mat, pos, nrm, vmap, s0, s1)
   local side, N, sq, scale = p.side, p.N, p.sq, p.maxH / 65536
-  local ins, zb, far = M.INSET, -M.DROP, N * sq - M.INSET
+  -- Align the whole perimeter, including the corner returns. Moving
+  -- individual quads would open a crack at a missing span.
+  local ins = p.aligned and 0 or M.INSET
+  local zb, far = -M.DROP, N * sq - ins
   local real, collapsed = 0, 0
   local ns = side == 'S' or side == 'N'
   local outer = side == 'S' or side == 'W'
@@ -444,8 +485,11 @@ function M.planSide(p, hq, mat, pos, nrm, vmap, s0, s1)
     local oa, ob = ha, hb
     if p.edge and hq.inner and not hole then
       nx, ny, nz = slope(side, sq, scale, hq, ia, ib)
-      oa = lip(hq, ia, N, ha, scale, sq, outer)
-      ob = lip(hq, ib, N, hb, scale, sq, outer)
+      -- A missing span or an implausible cliff (e.g. provisional
+      -- grading far above the cut) keeps the bounded local estimate.
+      local a, b = p.outer and p.outer[ia], p.outer and p.outer[ib]
+      oa = a and math.abs(a - ha) <= 16 * sq and a or lip(hq, ia, N, ha, scale, sq, outer)
+      ob = b and math.abs(b - hb) <= 16 * sq and b or lip(hq, ib, N, hb, scale, sq, outer)
     end
     if col then
       if p.edge then
@@ -1238,6 +1282,9 @@ local function setMap(m, path)
 end
 
 local function switchAtlas(cur, edges)
+  if edges and cur.rgb then
+    for side, rgb in pairs(cur.rgb) do edges[side] = M.matchEdge(edges[side], rgb) end
+  end
   local old = R.atlas
   if not edges and not old then return true end
   local m = objById(R.material)
@@ -1401,7 +1448,10 @@ function M.onInstall(info)
   end
   R.cur = {
     gen = R.gen, session = info.session, aid = info.aid, terPath = info.terPath, N = info.N, sq = info.sq,
-    base = info.base, previous = previous,
+    base = info.base, previous = previous, profile = info.profile,
+    -- Only an in-place refresh of this exact install can reuse its lines.
+    -- A move, regrade or rewet always gets the new .ter, even at the same centre.
+    photoLines = previous and previous.photoLines or nil,
     x0 = info.x0, y0 = info.y0, zBase = info.zBase, maxH = info.maxH,
     sides = {}, queue = { 'S', 'N', 'W', 'E' }, done = false,
   }
@@ -1419,6 +1469,21 @@ function M.onInstall(info)
   return R.gen
 end
 M.onRewet = M.onInstall
+
+function M.onProfile(sides)
+  local cur = R.cur
+  if not cur then return end
+  local old = cur.profile or {}
+  if sides.N == old.N and sides.E == old.E and sides.S == old.S and sides.W == old.W then
+    cur.nextProfile = nil
+    return
+  end
+  if cur.done then
+    cur.profile, cur.base = sides, cur.refresh or cur.base
+    if cur.edges then M.onInstall(cur) end
+  elseif cur.edges == nil then cur.profile = sides
+  else cur.nextProfile = sides end
+end
 
 -- A block may get its first photo late, or replace a stand-in. Never mix revisions
 -- across sides. Until the first read we can just change the job's input.
@@ -1590,7 +1655,8 @@ end
 --   the mesh radius in BOUNDS_VERTS parts, the last one also cutting the file's parts (patchParts);
 --   write: the window, the pool path, the hard bound, tmp + rename; the path is held from here on (a pending entry);
 --   register: the TSStatic created and registered (in game the write + register unit was max 27 ms, 2026-12-17).
--- W saves E's lines on this generation only. A superseding install always starts with new lines.
+-- W also reads E. Only retain these narrow lines for this install's photo rim,
+-- so a later measured profile doesn't repeat thousands of terrain-file seeks.
 -- Returns (true, 'built' | 'reused' | 'empty') or (false, why): a failure, the generation is abandoned (step).
 function M.buildSide(cur, side)
   local N = cur.N
@@ -1605,11 +1671,20 @@ function M.buildSide(cur, side)
     cur.edges = ok and edges or false
   end
   local edge = cur.edges and cur.edges[side] or nil
+  local data = edge and cur.profile and cur.profile[side]
+  local outer, rgb = M.profile(data, N, cur.sq, cur.zBase)
+  if rgb then
+    cur.rgb = cur.rgb or {}
+    cur.rgb[side] = rgb
+  end
   local axis = M.lines(side, N)
   local hq, mat, names = {}, {}, {}
   if edge then hq.inner = {} end
   local k = axis == 'row' and 1 or parts(N, M.READ_ROWS)
-  if side == 'W' then
+  local cached = edge and cur.photoLines and cur.photoLines[side]
+  if cached then
+    hq, mat, k = cached.hq, cached.mat, 0
+  elseif side == 'W' then
     cur.east = { hq = {}, mat = {}, names = names }
   elseif side == 'E' and cur.east then
     hq, mat, names = cur.east.hq, cur.east.mat, cur.east.names
@@ -1625,11 +1700,18 @@ function M.buildSide(cur, side)
       return false, 'ter'
     end
   end
+  if edge and not cached then
+    cur.photoLines = cur.photoLines or {}
+    cur.photoLines[side] = { hq = hq, mat = mat }
+  end
   local pal = not edge and M.palette(names)
   local key = M.sideKey(N, cur.sq, cur.maxH, hq, mat, pal and pal.key, edge)
+  local aligned = edge and cur.profile ~= nil
+  if aligned then key = key .. '|' end
+  if outer then key = key .. tostring(cur.zBase) .. data:sub(1, #data - 6144) end
   if reuse(cur, side, key) then return true, 'reused' end
   local b = buffers(t)
-  local p = { side = side, N = N, sq = cur.sq, maxH = cur.maxH, col = b.col, edge = edge }
+  local p = { side = side, N = N, sq = cur.sq, maxH = cur.maxH, col = b.col, edge = edge, outer = outer, aligned = aligned }
   local real = 0
   k = parts(N, M.PLAN_SLOTS)
   for i = 0, k - 1 do
@@ -1865,6 +1947,7 @@ function M.step(gov)
       cur.done = true
       if R.shown and not publish(cur, true) then return true end
       if cur.nextBase then M.onPhoto(cur.nextBase) end
+      if cur.nextProfile then M.onProfile(cur.nextProfile) end
     end
     recompute()
     return true

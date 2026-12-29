@@ -36,7 +36,7 @@ end
 local t
 local ter = '/temp/beamngEarth/replay/hm_1_0_0_1.ter'
 local base = '/temp/beamngEarth/replay/hm_1_0_0_base.jpg'
-return function(file, photo, side, N, sq, maxH)
+return function(file, photo, side, N, sq, maxH, data, zBase, aligned)
   local function open(p) return io.open(p == ter and file or photo, 'rb') end
   local edges = assert(R.readPhoto(base, ter, 'replay', open), 'capture needs a new block photo with rim colours')
   local names = {}
@@ -51,7 +51,9 @@ return function(file, photo, side, N, sq, maxH)
   local p = { side = side, N = N, sq = sq, maxH = maxH, col = col, cs = R.sideColour(side, N, mat, R.palette(names)) }
   R.planSide(p, hq, mat, pos, nrm, t.vmap)
   local oldCol, oldNrm = ffi.string(col, 4 * nv), ffi.string(nrm, 12 * nv)
-  p.edge = edges[side]
+  local outer, rgb = R.profile(data, N, sq, zBase)
+  edges[side] = R.matchEdge(edges[side], rgb)
+  p.edge, p.outer, p.aligned = edges[side], outer, aligned
   R.planSide(p, hq, mat, pos, nrm, t.vmap)
   return R.patchTemplate(t, pos, nrm, col, R.edgeUV(t, side)), R.edgeDDS(edges), oldCol, oldNrm
 end
@@ -64,7 +66,9 @@ def draw_rim(sc, view):
     rot, shift = sc.block_offset()
     files = [os.fsencode(sc.cap.blob_path(blob)) for blob in (block.ter, block.base)]
     for side in 'SNWE':
-        raw, dds, old_col, old_norm = plan(*files, side.encode(), block.n, block.s, block.msg['maxHeight'])
+        data = block.rim.get(side, '').encode()
+        raw, dds, old_col, old_norm = plan(*files, side.encode(), block.n, block.s, block.msg['maxHeight'],
+                                          data, block.msg['zBase'], bool(block.rim))
         shape = cdae.decode(raw)['meshes'][0]
         mesh = cdae.mesh_arrays(shape)
         mesh['colors'] = np.frombuffer(shape['colors'][2], 'u1').reshape(-1, 4)
@@ -90,6 +94,32 @@ def contrast(img, mask):
         near = np.vstack((row[ix[0] - 4:ix[0]], row[ix[-1] + 1:ix[-1] + 5]))
         rows.append(np.abs(row[hit].mean(0) - near.mean(0)).mean())
     return f'{np.median(rows):.2f} across {len(rows)} rows' if rows else 'no narrow crossings'
+
+
+def seam_stats(view, sc, rim, image, stretch):
+    """Measure neighbouring pixels, even when the strip fills the frame.
+    Distinguish the outer block join from other LODs' vertical skirts."""
+    distant = np.isin(view.owner, [i for i, it in enumerate(view.items) if it.kind == 'ground'])
+    vertical = np.isinf(stretch)
+    # Test the world position of visible skirts, not every tile in the shot.
+    skirt = distant & vertical
+    block = sc.block
+    rot, shift = sc.block_offset()
+    xy = ((raster.positions(view)[skirt] - shift) @ rot)[:, :2] - [block.x0, block.y0]
+    width = block.n * block.s
+    border = (np.abs(np.abs(xy - width/2) - width/2).min(axis=1) < .01)
+    border &= ((xy >= -.01) & (xy <= width + .01)).all(axis=1)
+    print(f'visible vertical pixels: far at block {border.sum()}, other far {skirt.sum()-border.sum()}, '
+          f'rim curtain {(vertical & rim).sum()}')
+    for name, other in [('outer', distant), ('inner', (view.owner >= 0) & ~rim & ~distant)]:
+        jumps = []
+        for axis in (0, 1):
+            a, b, c = (x.swapaxes(0, axis) for x in (rim, other, image))
+            hit = (a[1:] & b[:-1]) | (b[1:] & a[:-1])
+            jumps.append(np.abs(c[1:][hit].astype(float) - c[:-1][hit]).mean(axis=1))
+        values = np.concatenate(jumps)
+        if len(values):
+            print(f'{name} rim RGB step: {values.mean():.2f}/255 across {len(values)} pixel pairs')
 
 
 def edge_fades(sc):
@@ -209,6 +239,7 @@ def main():
         # The cliff foot bends into a slope well before the valley floor.
         # Count its exposure separately, excluding the rim curtain and sky.
         stretch = raster.ground_stretch(view)
+        seam_stats(view, sc, mask, img, stretch)
         stretch[mask] = 0
         bands = [('1.25–2x', (stretch >= 1.25) & (stretch < 2)),
                  ('2–4x', (stretch >= 2) & (stretch < 4)),

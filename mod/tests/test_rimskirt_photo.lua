@@ -144,6 +144,17 @@ for k, side in ipairs(R.SIDES) do
   R.planSide(p, hq, mat, split, nrm, nil, 0, 3)
   R.planSide(p, hq, mat, split, nrm, nil, 3, N)
   T.check(ffi.string(pos, 12 * nv) == ffi.string(split, 12 * nv), 'same lip across plan slices ' .. side)
+  p.outer, p.aligned = { [2] = hq[2] - 1, [3] = hq[3] + 1 }, true
+  R.planSide(p, hq, mat, split, nrm, nil, 2, 3)
+  local start = 4 * R.quadIndex(2, 0, N)
+  for i = start, start + 3 do
+    local y = split[3 * i + 1 - axis]
+    local x = split[3 * i + axis]
+    local z = split[3 * i + 2]
+    T.check((x == inner and z == hq[y]) or (x == (low and 0 or N) and z == p.outer[y]),
+      'measured lip ends on both grids ' .. side)
+  end
+  p.outer, p.aligned = nil, nil
   local previous = hq.inner[2]
   hq.inner[2] = hq[2] + 12
   R.planSide(p, hq, mat, split, nrm, nil, 2, 3)
@@ -171,10 +182,11 @@ local function visible()
   for _, o in ipairs(S.liveOf('TSStatic')) do if not o.hidden then n = n + 1 end end
   return n
 end
-local reads = 0
+local reads, terrainReads = 0, 0
 R.init({ isRenderEnabled = function() return true end, inViewFrame = function() return false end,
   open = function(path, mode)
     if path:find('_base') then reads = reads + 1 end
+    if path == ter then terrainReads = terrainReads + 1 end
     return C.vopen(path, mode)
   end, templateDir = C.TPL_DIR, readFile = C.readReal, decodeJson = J.decode })
 local free = { try = function() return true end, charge = function() end }
@@ -239,6 +251,31 @@ R.onPhoto(base)
 C.sides(R, free, 2)
 T.check(R.state().gen == moved and R.state().cur.done and C.readReal(C.realOf(texture())) == dds
   and visible() == 4, 'a final photo arriving partway through a build does not restart the geometry')
+-- A late edge update keeps the old generation live until the single
+-- publication. A repeated selection must not rewrite any shape.
+local heights = '00000000' .. '0000803f' .. '00004040' .. string.rep('000000c7', N/2-2)
+local profile = heights .. string.rep('28292a', 1024)
+local z, rgb = R.profile(profile, N, 1, -20)
+T.check(z[2] == 21 and z[3] == 22 and z[4] == 23 and not z[5], '2 m knots, interpolation, missing span')
+T.check(not R.profile(profile:sub(2), N, 1, 0) and not R.profile('x' .. profile:sub(2), N, 1, 0),
+  'truncated or non-hex profile ignored')
+local pair = R.readPhoto(pairedPath, ter, 's1', C.vopen).E
+local edge = R.matchEdge(pair, rgb)
+T.check(edge == rgb .. pair:sub(3073), 'preserve inner colour')
+R.onPhoto(pairedPath)
+R.step(free)
+local beforeProfile = terrainReads
+R.onProfile({E = profile})
+C.sides(R, free, 2)
+T.check(visible() == 4, 'old rim stays live until publication')
+C.sides(R, free, 2)
+local payload = C.readReal(C.realOf(texture()))
+local offset = 149 + 3 * 8192
+T.check(visible() == 4 and payload:sub(offset, offset+2) == '()*', 'measured edge reaches live atlas')
+T.check(beforeProfile > 0 and terrainReads == beforeProfile, 'late measurement reuses the same terrain lines')
+local oldGen = R.state().gen
+R.onProfile({E = profile})
+T.check(oldGen == R.state().gen, 'identical measurement skipped')
 R.clear(true)
 T.check(C.dirBytes(R.POOL_DIR) == 0, 'texture and shapes removed on shutdown')
 T.check(S.calls.reloadCollision == nil, 'no collision reload')

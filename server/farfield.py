@@ -1048,6 +1048,66 @@ def build_tile(frame, dem, tile, zoom, q=None, ref_zoom=None, with_sink=True, la
     return Built([float(x0), float(y0), pz], P, nrm, uv, planar, tris, grid, err, sink, depth, S, err_n)
 
 
+def rim_segments(block, shown, tiles, aid):
+    """Exterior edges of the live local tiles, in increasing x or y. Ignore
+    old anchors, overlaps, global pieces and coarse stand-ins."""
+    x, y, east, north = block.bbox
+    for (owner, key), (x0, y0, x1, y1) in shown.items():
+        if owner != aid:
+            continue
+        if y1 == y or y0 == north:
+            side, offset = ("S" if y1 == y else "N"), x0 - x
+        elif x1 == x or x0 == east:
+            side, offset = ("W" if x1 == x else "E"), y0 - y
+        else:
+            continue
+        info = tiles.get((aid, key))
+        if info is None or info.grid is None or not isinstance(info.tile, Tile):
+            continue
+        tile = info.tile
+        if (tile.level <= 0 and tile.bbox == (x0, y0, x1, y1)
+                and 0 <= offset <= east - x - tile.size):
+            yield side, int(offset), info
+
+
+def rim_profile(block, segments, directory):
+    """Pack the existing 2 m lattice and 1024 outer atlas pixels per side.
+    Runs off the stream loop. No DEM, grading, remote fetch or new mesh.
+    Missing spans retain the mod's estimate, including a missing DDS."""
+    import dnp
+    import farcliffs
+    import imagery
+    width = int(block.size * heightmap.SQUARE)
+    lines = {}
+    for side, offset, info in segments:
+        size = int(info.tile.size)
+        if side not in lines:
+            lines[side] = (np.full(width//2+1, -32768., '<f4'), np.zeros((1024, 3), 'u1'))
+        z, rgb = lines[side]
+        ns = side in "NS"
+        # A north neighbour starts on its south (row zero) edge.
+        end = side in "SW"
+        grid = info.grid if ns else info.grid.T
+        edge = grid[-1 if end else 0]
+        count = size//2 + 1
+        if len(edge) != count:
+            edge = dnp.interp(np.arange(count), np.linspace(0., count-1, len(edge)), edge)
+        z[offset//2:offset//2+count] = edge
+        px = info.tex_px
+        if not info.texture or not px or px > 512:
+            continue
+        start, n = offset * 1024 // width, size * 1024 // width
+        uv = np.column_stack(((np.arange(n)+.5)/n, np.full(n, float(end))))
+        if not ns:
+            uv = uv[:, ::-1]
+        # terrain_colors already converts south-up UVs to DDS rows.
+        color = farcliffs.terrain_colors(os.path.join(directory, info.texture),
+                                         imagery.gutter_uv(uv, px), size, encoded=True)
+        if color is not None:
+            rgb[start:start+n] = np.rint(color).clip(0, 255)
+    return {side: (z.tobytes() + rgb.tobytes()).hex() for side, (z, rgb) in lines.items()}
+
+
 def _skirt_uvs(built, uv, detail):
     """Fold the edge photo down the stitching strip at its original metre scale.
 

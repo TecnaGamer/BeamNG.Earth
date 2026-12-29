@@ -15,6 +15,19 @@ import modtextures
 import sheerrock
 
 
+class ProjectionTest(unittest.TestCase):
+    def test_island_needs_a_safe_common_projection(self):
+        # All corners of the centre triangle also belong to two faces
+        # using chart 1. An uphill slope can join. Its reverse cannot.
+        tris = np.array([[0, 1, 2], [1, 0, 3], [2, 1, 4], [0, 2, 5]])
+        pos = np.array([[0., 0., 0.], [1., 0., 1.], [0., 1., 0.],
+                        [0., -1., 0.], [1., 1., 1.], [-1., 0., -1.]])
+        charts = np.array([0, 1, 1, 1])
+        self.assertEqual(sheerrock._join_charts(pos, tris, charts.copy()).tolist(), [1]*4)
+        pos[1, 2] = -1.
+        np.testing.assert_array_equal(sheerrock._join_charts(pos, tris, charts.copy()), charts)
+
+
 class BankTest(unittest.TestCase):
     def setUp(self):
         import surface

@@ -332,7 +332,7 @@ def projected(built, frame, uv, uv2, material, surface, texture):
     pos = p[ids]
     local = np.searchsorted(sample, ids)
     lat, lon, height = lat[local], lon[local], height[local]
-    vtx, rock, chart = sheerrock.chart(pos, tris, normals, lat, lon, height, np.zeros_like(pos))
+    vtx, rock, chart = sheerrock.chart(pos, tris, normals, lat, lon, height, np.zeros_like(pos), join=not broad)
     photo = cliffcolors.srgb(rgb) * 255 if broad else rgb
     gain = weight[:, None]
     # The rock layer uses a 1.6 multiplier, so 128 gives a tint of

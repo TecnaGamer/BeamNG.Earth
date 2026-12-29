@@ -487,6 +487,9 @@ function M._rimCall(fn, ...)    -- (never raises into the caller)
   return res
 end
 function M._groundInstalled(tr, aid, holed, x, y, sq, maxH)
+  local old = st.groundMsg
+  if not (old and old.cx == tr.cx and old.cy == tr.cy and st.groundAid == (aid or st.anchorId)
+      and st.groundSession == st.sessionId) then st.rimProfile = nil end
   st.groundHoled = holed and true or false
   st.groundMsg, st.groundLoads = tr, st.blockLoads
   st.groundAid, st.groundSession = aid or st.anchorId, st.sessionId     -- (the originating session: never retagged)
@@ -504,7 +507,7 @@ end
 function M._rimInfo()
   local tr = st.groundMsg
   if type(tr) ~= 'table' or type(tr.ter) ~= 'string' then return nil end
-  return { terPath = tr.ter, banks = M._rockReady and nearVisual == 'detail' and tr.cutBanks or nil,
+  return { terPath = tr.ter, profile = st.rimProfile, banks = M._rockReady and nearVisual == 'detail' and tr.cutBanks or nil,
     base = nearVisual == 'detail' and terrain.base() or nil,
     N = terrain.SIZE, sq = st.groundSq, x0 = st.groundX, y0 = st.groundY,
     zBase = tonumber(tr.zBase), maxH = st.groundMaxH, session = st.groundSession, aid = st.groundAid }
@@ -1968,6 +1971,13 @@ local function onMessage(msg)
     farfield.onSwap(msg)
   elseif t == 'far_remove' then
     farfield.onRemove(msg)
+  elseif t == 'terrain_rim' then
+    local tr = st.groundMsg
+    if nearVisual == 'detail' and tr and st.groundAid == msg.anchorId and st.groundSession == st.sessionId
+        and tr.cx == msg.cx and tr.cy == msg.cy and type(msg.sides) == 'table' then
+      st.rimProfile = msg.sides
+      if M._rim then M._rimCall('onProfile', msg.sides) end
+    end
   elseif t == 'far_done' then
     farfield.onDone(msg)
   elseif t == 'far_retex' then

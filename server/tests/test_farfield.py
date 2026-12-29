@@ -71,6 +71,50 @@ def footprint(keys):
     return out
 
 
+class RimProfileTest(unittest.TestCase):
+    def test_settled_perimeter(self):
+        from types import SimpleNamespace
+        # Index the same physical extent with either ground square size.
+        block = ff.Block(0, 0, int(1024/heightmap.SQUARE))
+        grid = np.arange(65*65, dtype=np.float32).reshape(65, 65)
+        shown, tiles = {}, {}
+        for i, j in ((-4, -5), (-4, 4), (-5, -4), (4, -4), (3, -4), (4, -5)):
+            tile = ff.Tile(-1, i, j)
+            shown[7, tile.key] = shown[8, tile.key] = tile.bbox
+            tiles[7, tile.key] = SimpleNamespace(tile=tile, grid=grid, tex_px=64, texture="edge.png")
+        parts = list(ff.rim_segments(block, shown, tiles, 7))
+        self.assertEqual(len(parts), 4)
+        with tempfile.TemporaryDirectory() as d:
+            # Red increases east. Green increases south. Sample the gutter, too.
+            rgb = np.zeros((64, 64, 3), "u1")
+            rgb[:, :, 0] = np.arange(64)*4
+            rgb[:, :, 1] = np.arange(64)[:, None]*4
+            Image.fromarray(rgb).save(Path(d)/"edge.png")
+            lines = ff.rim_profile(block, parts, d)
+        for side, expected in dict(S=grid[-1], N=grid[0], W=grid[:, -1], E=grid[:, 0]).items():
+            raw = bytes.fromhex(lines[side])
+            z = np.frombuffer(raw, "<f4", 513)
+            np.testing.assert_array_equal(z[:65], expected)
+            self.assertTrue((z[65:] == -32768).all())
+            color = np.frombuffer(raw[513*4:], "u1").reshape(1024, 3)
+            self.assertFalse(color[128:].any())
+            if side in "SN":
+                self.assertLess(color[0, 0], color[127, 0])
+                self.assertEqual(color[0, 1], 6 if side == "S" else 246)
+            else:
+                self.assertGreater(color[0, 1], color[127, 1])
+                self.assertEqual(color[0, 0], 6 if side == "E" else 246)
+
+    def test_coarse_lattice_without_texture(self):
+        from types import SimpleNamespace
+        block = ff.Block(0, 0, int(2048/heightmap.SQUARE))
+        tile = ff.Tile(0, 0, 4)
+        info = SimpleNamespace(tile=tile, grid=np.tile(np.arange(33), (33, 1)), tex_px=0, texture=None)
+        sides = ff.rim_profile(block, [("N", 1024, info)], "")
+        z = np.frombuffer(bytes.fromhex(sides["N"]), "<f4", 1025)
+        np.testing.assert_array_equal(z[512:641], np.arange(129) / 4)
+
+
 class SelectionTest(unittest.TestCase):
     CASES = [  # (px, py, block centre or None, radius)
         (0.0, 0.0, (0.0, 0.0), ff.RADIUS),

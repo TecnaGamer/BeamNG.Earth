@@ -137,6 +137,7 @@ EXERCISED_ELSEWHERE = {"debug_map_result",  # test_cliff_debuglayers exercises s
                        "tunnel_floor",                               # a tunnel at the spot: needs map data
                        "roads_skin", "roads_exact",                  # road geotiles (test_roadgeo)
                        "roads_stage_deck",                           # changed swap collider (test_roadstate.SwapDelivery)
+                       "terrain_rim",                                # projected edge samples (TerrainRimTest)
                        "terrain_refresh",                            # a provisional first block: --grading (map data)
                        "swap_begin", "swap_end", "swap_abort",       # a generation swap (test_stale_revisit.StaleSwapTest)
                        "runtime_profiler", "runtime_profiler_pong",  # opt-in feed/probe (test_runtimeprofiler_server)
@@ -730,6 +731,37 @@ class ConstantsTest(unittest.TestCase):
 
 
 L_VALID_EDGE = modsim.LATTICE["VALID_W"] - modsim.LATTICE["HALF"]      # +511 m from the centre (the 1 km block)
+
+
+class TerrainRimTest(unittest.IsolatedAsyncioTestCase):
+    async def test_settled_message(self):
+        import asyncio
+        import cliffsettings
+        from unittest.mock import patch
+
+        block = ff.Block(0, 0, int(1024 / heightmap.SQUARE))
+        tile = ff.Tile(-1, 4, 0)
+        info = types.SimpleNamespace(tile=tile, grid=np.ones((65, 65)), texture=None, tex_px=0)
+        key = (5, tile.key)
+        s = types.SimpleNamespace(near_visual="detail", tiles={key: info}, out_dir="")
+        messages, tasks = [], []
+        conn = types.SimpleNamespace(s=s, block=block, active=5, closing=False, shown={key: tile.bbox},
+                                     spawn=lambda coro: tasks.append(asyncio.create_task(coro)),
+                                     send=messages.append)
+        conn._update_rim = lambda: earthd.Connection._update_rim(conn)
+        with patch.object(cliffsettings, "SETTINGS", types.SimpleNamespace(projected=True)):
+            conn._update_rim()
+            conn.active = 6
+            await tasks[-1]
+            self.assertFalse(messages, "superseded profile")
+            conn.active = 5
+            conn._update_rim()
+            await tasks[-1]
+            conn._update_rim()
+            self.assertEqual(len(tasks), 2, "unchanged selection")
+        self.assertEqual(len(messages), 1)
+        ServerMessagesTest.check(self, messages[0])
+        self.assertEqual(set(messages[0]["sides"]), {"E"})
 
 
 class ServerMessagesTest(test_server.ServerHarness):

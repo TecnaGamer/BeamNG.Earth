@@ -1212,6 +1212,15 @@
     "key": {"type": "str"}
    }
   },
+  "terrain_rim": {
+   "doc": "Optional settled block edge profiles. Per side hex LE float32 heights every 2 m (-32768 missing), then 1024 RGB samples (black missing).",
+   "fields": {
+    "anchorId": {"type": "int"},
+    "cx": {"type": "num"},
+    "cy": {"type": "num"},
+    "sides": {"type": "dict"}
+   }
+  },
   "far_done": {
    "fields": {
     "anchorId": {"type": "int"},

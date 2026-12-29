@@ -12651,6 +12651,42 @@ class Connection:
             self.s.hm_committed.remove(key)
         self.s.hm_committed.append(key)
         self.s.evict_heightmaps()
+        self._rim_signature = None
+        self._update_rim()
+
+    def _update_rim(self):
+        """Only after a commit or a settled selection. Coalesce changes
+        while sampling local photos and discard superseded results."""
+        from cliffsettings import SETTINGS
+        if (not SETTINGS.projected or getattr(self.s, "near_visual", None) != "detail"
+                or self.block is None or self.closing):
+            return
+        if getattr(self, "_rim_busy", False):
+            self._rim_again = True
+            return
+        aid, block = self.active, self.block
+        parts = list(farfield.rim_segments(block, self.shown, self.s.tiles, aid))
+        signature = sorted((side, at, ti.tile.key, ti.texture, id(ti.grid)) for side, at, ti in parts)
+        if signature == getattr(self, "_rim_signature", None) or not parts:
+            return
+        self._rim_busy = True
+
+        async def send_profile():
+            try:
+                sides = await asyncio.to_thread(farfield.rim_profile, block, parts, self.s.out_dir)
+                if self.active == aid and self.block == block and not self.closing and not self._rim_again:
+                    self.send(dict(type="terrain_rim", anchorId=aid, cx=block.cx, cy=block.cy, sides=sides))
+                    self._rim_signature = signature
+            except Exception:
+                log.exception("optional terrain rim of %s", block)
+            finally:
+                self._rim_busy = False
+                if self._rim_again:
+                    self._rim_again = False
+                    self._update_rim()
+
+        self._rim_again = False
+        self.spawn(send_profile())
 
     def behind(self):
         """Is the world behind the driving player? The next block asked CATCHUP_AFTER_S ago and not answered yet (still
@@ -14135,6 +14171,7 @@ class Connection:
                 far.dirty = False
                 n = far.shown_count(self.active)
                 self.send(msgs.msg_far_done(anchor.id, n))
+                self._update_rim()
                 self.far_done_at = time.monotonic()
                 if self.map_view or self.map_open:
                     self.zoom_ref = self.eye    # (all shown at this eye's detail: the zoom rule's reference)
