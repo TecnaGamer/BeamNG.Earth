@@ -120,6 +120,13 @@ class RequireTest(unittest.TestCase):
         with mock.patch.object(fast, "_ef", old), self.assertRaisesRegex(fast.NativeMissing, "OSM_WAY_LANES_ABI 1.*none"):
             fast.road_api()
         old.OSM_WAY_LANES_ABI = 1
+        for lane in (None, 4.0):        # (the Autobahn signs of a module before the 3.7 m lanes, GitHub #1785)
+            if lane:
+                old.AUTOBAHN_LANE_M = lane
+            with mock.patch.object(fast, "_ef", old), \
+                    self.assertRaisesRegex(fast.NativeMissing, f"AUTOBAHN_LANE_M 3.7.*{lane or 'none'}"):
+                fast.road_api()
+        old.AUTOBAHN_LANE_M = 3.7
         with mock.patch.object(fast, "_ef", old):
             fast.road_api()
         with mock.patch.object(fast, "_ef", None), self.assertRaises(fast.NativeMissing):

@@ -178,7 +178,9 @@ def model_yaw_api(host=None):
     return api
 
 
-ROAD_ABIS = {"SNAP_JUNCTIONS_ABI": 2, "OSM_WAY_LANES_ABI": 1}  # the road kernels' interfaces by name (require_abi)
+# the road kernels' interfaces by name (require_abi); AUTOBAHN_LANE_M: the lane width the Autobahn signs' layouts stand on
+# (roads.LANE_W's motorway, deautobahn.LANE_M)
+ROAD_ABIS = {"SNAP_JUNCTIONS_ABI": 2, "OSM_WAY_LANES_ABI": 1, "AUTOBAHN_LANE_M": 3.7}
 
 
 def require_abi(name, want, what):

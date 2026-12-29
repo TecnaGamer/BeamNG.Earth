@@ -288,6 +288,11 @@ ROADS_IN_GROUND = os.environ.get("BNGE_ROADS_IN_GROUND", "1") != "0"
 # too wide, and its outer lane ran in under the ramps' bridges beside it (Chicago's Kennedy Expressway, GitHub #1785)
 LANE_W = {"motorway": 3.7, "trunk": 3.8, "primary": 3.3, "secondary": 3.3, "tertiary": 3.1}
 LANE_W_DEFAULT = 3.0
+# The lane widths the lidar is measured along (structure_widths_measured), not drawn: a motorway's as it was before
+# GitHub #1785. Changing it makes every measurement of a motorway bridge on players' disks, in the CIP builds and in the
+# lidarz blocks another one, for the same road: a measuring strip 0.3 m a lane wider than the deck reads what it always
+# read (LIDAR_PAD_M goes 2 m past the deck anyway). So it stays when the drawn width changes.
+LANE_W_MEASURED = dict(LANE_W, motorway=4.0)
 OSM_LANES = (1, 12)     # validated lane counts (also used by regional surface classification)
 OSM_WIDTH_M = (2.0, 40.0)
 
@@ -1950,6 +1955,62 @@ def _structure_width(feats, i):
     return None if sk[i] == 1 else float(sw[i])
 
 
+def structure_widths_measured(feats, idx):
+    """(sk, sw) of _structure_widths(feats, idx) with LANE_W_MEASURED's lanes: the widths the lidar is measured along
+    (roadz.RoadZ._bridge_parts, lidar_gap_candidates). The kernel's own arithmetic on the other table: the same bits as
+    the measurements made while the roads were drawn so."""
+    sk, sw = _structure_widths(feats, idx)
+    ix = np.unique(np.asarray(idx, np.int64).reshape(-1))
+    if LANE_W_MEASURED == LANE_W or not len(ix):
+        return sk, sw
+
+    def make():
+        inp = _spec_inputs(feats)
+        w = _road_rules(measured=True).structure_widths(
+            inp["geo"], dict(inp["cols"], deck_room=_deck_room(feats, inp)), inp["built"], _tag_decks(feats), ix,
+            _flow_fn(feats, inp))
+        k, out = np.zeros(len(feats), np.uint8), np.full(len(feats), np.nan)
+        k[ix], out[ix] = np.where(np.isnan(w), 1, 2), w
+        return k, out
+    return _layer_memo_keyed(feats, "_structure_w_measured", ix.tobytes(), make)
+
+
+def measured_ranges_kept(feats):
+    """Are the ranges the lidar is measured along (rule_level_ranges_near) the same with the motorways' lanes at
+    LANE_W_MEASURED? The rules lengthen a bridge by its own width and those of the roads under it (levelrules.rs
+    make_reach, more with every width), so they are run on layers of their own with every motorway wider by at least
+    the lanes' difference: ranges that stay the same bits do not hang on it. False where a tunnel's end is moved by
+    the next cell's roads (their widths are not looked at here)."""
+    more = LANE_W_MEASURED["motorway"] - LANE_W["motorway"]
+    if more <= 0.0:
+        return more == 0.0
+    idx = sorted(rule_level_ranges_near(feats))
+    specs = _road_specs_kept(feats)
+    cls = feats.attrs.get("class")
+    own = np.zeros(len(feats), bool) if cls is None else np.asarray(cls).astype(str) == "motorway"
+    # (a road bridged along its whole length has no spec, and a spec may have no count: the most lanes there are. A
+    # centimetre more than the difference: the old width's own rounding)
+    wide = np.array([0.0 if not (own[i] if s is None else s.cls == "motorway") else
+                     more * float((s.lanes if s is not None else None) or OSM_LANES[1]) + 0.01
+                     for i, s in enumerate(specs)], np.float64)
+    if not idx or not wide.any():
+        return True
+    raw = _raw_memo(feats)
+    base = [raw[i] for i in idx]
+    if _portals_elsewhere(feats, idx, base):
+        return False
+    tup = _level_layer(feats)
+    sk, sw = _structure_widths(feats, np.arange(len(feats)))
+    spec, spec_w = _spec_mask(feats, specs), _spec_widths(feats, specs)
+
+    def ranges(add):
+        rows = _new_level_layer(feats, *tup[2:5]).rules(
+            spec, spec_w + add, sk, sw + add, np.asarray(idx, np.int64), *_ranges_flat(base), np.zeros(0, np.int64),
+            np.zeros((0, 4)), _STEP_SKEW | _STEP_GAPS, _level_prm())
+        return [[tuple(r) for r in row] for row in _ranges_lists(*rows)]
+    return ranges(np.zeros(len(feats))) == ranges(wide)
+
+
 # A tunnel's portal moved out past a ground road crossing over the tunnel's road at it (earthfast.tunnel_reach): its
 # carriageway and TUNNEL_PORTAL_CLEAR_M past it (along the road: / the sine of the crossing, at least TUNNEL_ROAD_MIN_SIN),
 # a crossing up to TUNNEL_PORTAL_REACH_M outside the portal, TUNNEL_PORTAL_GROW_M at most. OSM often ends an underpass's
@@ -2088,7 +2149,7 @@ def lidar_gap_candidates(feats, found=None):
         have = np.zeros(n, np.uint8)
         have[list(rules)] = 1
         off, rng, kinds = _ranges_flat([rules.get(i, ()) for i in range(n)])
-        sk, sw = _structure_widths(feats, list(rules))
+        sk, sw = structure_widths_measured(feats, list(rules))
         cf, co, pts, half = _level_layer(feats)[0].lidar_lines(off, rng, kinds, have, sk, sw, *_level_rows(feats),
                                                                np.array([MIN_PART, LIDAR_GAP_TOUCH_M,
                                                                          LIDAR_GAP_REACH_M]))
@@ -3918,16 +3979,25 @@ def _lane_flow_counted(f):
     return (attrs[:, 0] != 0.0) & (npts >= 2)
 
 
+def lane_flow_asked(feats):
+    """Does a road of feats take its lane count from the roads round it (_flow_fn)?"""
+    inp = _spec_inputs(feats)
+    return bool(_lane_flow_maybe(feats, inp["cols"]).any())
+
+
+def _lane_flow_maybe(feats, cols):
+    """(n,) bool: the counted roads without a lane count of their own, generated or mapped (_flow_fn)."""
+    return (_lane_flow_counted(feats) & (np.asarray(cols["over"]) < 0)
+            & ~np.isfinite(np.asarray(cols["osm_lanes"], np.float64)) & (np.asarray(cols["gen"]) < 0))
+
+
 def _flow_fn(feats, inp):
     """The lane flow callable earthfast.RoadRules takes (asked when a road needs it: one with no lane count of its
     own, generated or mapped, specs.rs lane_counts): lane_flow(feats), or every road's None at once when no road that
     could be asked is counted (_lane_flow_counted: the others' flow is None whatever the cells round it hold; asking
     it read the eight cells round this one, and those round its roads' home cells, for nothing, 2026-11-11)."""
     def run():
-        cols = inp["cols"]
-        maybe = (_lane_flow_counted(feats) & (np.asarray(cols["over"]) < 0)
-                 & ~np.isfinite(np.asarray(cols["osm_lanes"], np.float64)) & (np.asarray(cols["gen"]) < 0))
-        if not maybe.any():
+        if not _lane_flow_maybe(feats, inp["cols"]).any():
             return [None] * len(feats)
         return lane_flow(feats)
     return run
@@ -4845,24 +4915,25 @@ def _width_regions(feats):
                                   WIDTH_REGIONS.index("JP"))
 
 
-_ROAD_RULES = None
+_ROAD_RULES = {}        # measured -> earthfast.RoadRules (_road_rules)
 _KINDS = ("paved", "cobble", "gravel", "dirt")      # (the spec kernels' kind codes)
 _KIND_CODE = {k: c for c, k in enumerate(_KINDS)}
 _SIDES_OF = ((1, -1), (1,), (-1,), ())               # (SIDEWALK_TAG's sides, by the kernels' code)
 
 
-def _road_rules():
+def _road_rules(measured=False):
     """earthfast.RoadRules of this module's width constants (classes, carriageway, rings, divided roads), made once
-    per process; the town / pairing / pass-road thresholds go with each call (_spec_prm)."""
-    global _ROAD_RULES
-    got = _ROAD_RULES
+    per process; the town / pairing / pass-road thresholds go with each call (_spec_prm). measured: with
+    LANE_W_MEASURED's lanes (structure_widths_measured)."""
+    got = _ROAD_RULES.get(measured)
+    lane_w = LANE_W_MEASURED if measured else LANE_W
     if got is None:
         import fast
         import roadlanes
         fast.require(260, "RoadRules")      # (260: URBAN_HIGHWAY_BESIDE_M; 228: the regional gravel rule's built-up-beside test)
         names = list(STYLE)
         nan = float("nan")
-        tab = np.array([[STYLE[c][0], ONEWAY_STYLE.get(c, nan), LANE_W.get(c, nan), URBAN_ARTERIAL.get(c, nan),
+        tab = np.array([[STYLE[c][0], ONEWAY_STYLE.get(c, nan), lane_w.get(c, nan), URBAN_ARTERIAL.get(c, nan),
                          EDGE_STRIP_CLASS_M.get(c, nan), c in roadlanes.HIGHWAYS, c in PARKING_CLASSES,
                          c in DUAL_CLASSES, c in MOUNTAIN_CLASSES, c in REGIONAL_CLASSES, c in SE_GRAVEL_CLASSES,
                          c in SE_NO_STRIPS] for c in names], np.float64)
@@ -4876,8 +4947,8 @@ def _road_rules():
                "URBAN_MEDIAN_GAP_M": URBAN_MEDIAN_GAP_M, "URBAN_DUAL_MAX_W": URBAN_DUAL_MAX_W,
                "RAMP_JOIN_DEG": RAMP_JOIN_DEG,
                "ONEWAY_DECK_M": ONEWAY_DECK_M, "ONEWAY_DECK_TERTIARY_M": ONEWAY_DECK_TERTIARY_M}
-        got = _ROAD_RULES = fast._ef.RoadRules(names, tab, STYLE["unknown"][0], prm,
-                                               [(int(k), float(v)) for k, v in sorted(LINK_M.items())])
+        got = _ROAD_RULES[measured] = fast._ef.RoadRules(names, tab, STYLE["unknown"][0], prm,
+                                                         [(int(k), float(v)) for k, v in sorted(LINK_M.items())])
     return got
 
 

@@ -849,6 +849,9 @@ class Lines:
         hkid = getattr(self, "hkid", None)
         if hkid is not None:            # (a Hong Kong cell's: RoadZ._hk_kept_ok)
             extra["hkid"] = np.frombuffer(hkid.encode("ascii"), np.uint8)
+        inputs = getattr(self, "inputs", None)
+        if inputs is not None:          # (a lidar cell measured here: what it was measured along, RoadZ._inputs_id)
+            extra["inputs"] = np.frombuffer(bytes.fromhex(inputs), np.uint8)
         for attr, pre in (("approaches", "appr"), ("own", "own")):
             ln = getattr(self, attr, None)
             if ln is not None and len(ln):      # (Hong Kong's approaches, own rows: inside the file, as the identity)
@@ -866,6 +869,8 @@ class Lines:
                 got.lidarz = lidarz.identity_of(d["lidarz"].tobytes())
             if "hkid" in d.files:       # (a Hong Kong cell: its identity, RoadZ._hk_kept_ok)
                 got.hkid = d["hkid"].tobytes().decode("ascii", "replace")
+            if "inputs" in d.files:     # (a lidar cell measured since GitHub #1785's landing: RoadZ._inputs_stale)
+                got.inputs = d["inputs"].tobytes().hex()
             for attr, pre, level in (("approaches", "appr", 0), ("own", "own", 1)):
                 if pre + "_off" in d.files:
                     n = len(d[pre + "_off"]) - 1
@@ -1257,6 +1262,8 @@ class RoadZ:
                             stale = "a CDN cell no longer this server's measurement"
                         elif src == "hk" and not self._hk_kept_ok(key, got):
                             stale = "a Hong Kong cell measured on other inputs than this server's map gives"
+                        elif src == "lidar" and getattr(got, "lidarz", None) is None and self._inputs_stale(key, got, p):
+                            stale = "a lidar cell measured along other bridges or widths than this server's map gives"
                         if stale:
                             for q in (p + ".gaps.json", p):
                                 try:
@@ -1331,6 +1338,8 @@ class RoadZ:
                 # (a measurement whose datum fit read short heights, a stand-in for a failed elevation tile (its faults
                 # in this thread, dem._replay): this build's alone, neither kept on disk nor in memory, so a complete
                 # plan never takes it; tq187 review #3)
+                if p and src == "lidar" and getattr(got, "lidarz", None) is None:
+                    got.inputs = self._inputs_id(key)       # (before f1: roads read short make it a short fit)
                 f1 = (revisit.thread_faults(), revisit.thread_lidar_faults())
                 short = src == "lidar" and f1 != f0
                 if short:
@@ -1370,6 +1379,87 @@ class RoadZ:
             if jobtrace.ON:
                 jobtrace.lz_end(src, key, None, got, cdn_only)
             return got
+
+    def _inputs_id(self, key):
+        """The digest (hex) of what cell key's lidar is measured along: its bridge parts and gap candidates with their
+        half widths (lidarz.inputs_digest; without the datasets' names, whose index is the network's). None when the
+        map cannot be read whole now."""
+        import revisit
+        f0 = revisit.thread_faults()
+        try:
+            d = lidarz.inputs_digest(key, self._bridges(key), self._gap_candidates(key), [])
+        except Exception as e:
+            log.debug("roadz inputs %s: %s: %s", key, type(e).__name__, e)
+            return None
+        return d.hex() if revisit.thread_faults() == f0 else None
+
+    def _inputs_stale(self, key, got, p):
+        """Was cell key's lidar file p (got, read from it) measured along other bridges or widths than this server's
+        map gives? Its folder does not say (a VERSION of its own would void every CIP build and lidarz block too). A
+        file without the digest, a release's before or a CIP build's, is taken where the landing of GitHub #1768 and
+        #1785 cannot have changed what it was measured along, and given the digest then. False when the map cannot be
+        read whole now (what is made of such roads is not kept)."""
+        now = self._inputs_id(key)
+        if now is None:
+            return False
+        have = getattr(got, "inputs", None)
+        if have is not None:
+            return have != now
+        import revisit
+        f0 = revisit.thread_faults()
+        try:
+            same = self._inputs_as_before(key)
+        except Exception as e:          # (not known: used, but nothing kept is made of it)
+            log.debug("roadz inputs before %s: %s: %s", key, type(e).__name__, e)
+            revisit.fault()
+            return False
+        if revisit.thread_faults() != f0:
+            return False
+        if same:
+            got.inputs = now
+            try:
+                got.save(p)
+            except OSError as e:        # (read only, full: asked again next time)
+                log.debug("roadz write %s: %s", p, e)
+        return not same
+
+    def _inputs_as_before(self, key):
+        """Is cell key's lidar measured along the same as before the motorways' 3.7 m lanes and the merged roads' own
+        lane counts? The half widths keep the old lanes (roads.LANE_W_MEASURED); left are the bridges' ends
+        (roads.measured_ranges_kept) and the counts, which one road hands on to the next (roads.lane_flow): none in
+        the cell, nor in those round it where a road's count comes from its neighbours."""
+        import roads
+        feats = self.md.cell(key, layers=("roads",), kind="demand").layers.get("roads") if self.md else None
+        if feats is None or not len(feats) or not (self._bridges(key) or self._gap_candidates(key)):
+            return True
+        if self._own_way_lanes(key, feats) or not roads.measured_ranges_kept(feats):
+            return False
+        if roads.lane_flow_asked(feats):
+            n = 1 << key.z
+            for dx, dy in ((-1, -1), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1)):
+                if 0 <= key.y + dy < n:
+                    k = mapcells.CellKey(key.z, (key.x + dx) % n, key.y + dy)
+                    near = self.md.cell(k, layers=("roads",), kind="demand").layers.get("roads")
+                    if near is not None and len(near) and self._own_way_lanes(k, near):
+                        return False
+        return True
+
+    def _own_way_lanes(self, key, feats):
+        """Has a road of cell key's layer feats got its lanes from its ways in the cell, its main one not among them
+        (osmtags.join, earthfast.osm_own_way_lanes)? (Also True where those ways' counts came to none.)"""
+        import osmtags
+        src, rec = feats.rules.get("src_ways"), feats.attrs.get("src_record")
+        if src is None or not len(src) or rec is None:
+            return False
+        tags = self.md._osm_read(key, "demand")[0]
+        for f, v in zip(np.asarray(src.feature).tolist(), src.value):
+            w = osmtags.way_id(str(v))
+            if w is None or w not in tags or not tags[w].get("lanes"):
+                continue
+            main = osmtags.way_id(str(rec[f]))
+            if main is not None and main not in tags:
+                return True
+        return False
 
     def _short_fit(self, mk):
         """The short fit of mk measured less than SHORT_FIT_TTL_S ago, its faults replayed in this thread (a short fit
@@ -2059,12 +2149,14 @@ class RoadZ:
         pad_lon = pad_lat / max(0.05, dmath.cos(math.radians((lat0 + lat1) / 2)))
         out = []
         # (the rule's ranges: roads.level_ranges asks this provider for the lidar's stretches, gap_answers)
-        for i, rr in sorted(roads.rule_level_ranges_near(feats).items()):
-            if not any(k == "bridge" for _, _, k in rr):
+        near = {i: rr for i, rr in sorted(roads.rule_level_ranges_near(feats).items())
+                if any(k == "bridge" for _, _, k in rr)}
+        # (the measuring's own widths, not the drawn: files, CIP builds and lidarz blocks stay good, LANE_W_MEASURED)
+        sk, sw = roads.structure_widths_measured(feats, list(near))
+        for i, rr in near.items():
+            if sk[i] == 1:
                 continue
-            w = roads._structure_width(feats, i)
-            if w is None:
-                continue
+            w = float(sw[i])
             rings = roads._parts_by_level_new(feats, i, "bridge", rr)
             spans = [v for _, _, v in roads._bridge_level_spans(feats, i, rr)]
             same = bool(spans) and len(rings) % len(spans) == 0
