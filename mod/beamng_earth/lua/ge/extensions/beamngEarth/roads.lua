@@ -1934,15 +1934,21 @@ function M.skinObjects(gkey, whats)
   return out
 end
 
+-- A tile's puddle objects that are drawn when the puddles are shown: over a generation swap the staged part is hidden
+-- until its commit (which takes the state then), the outgoing skin's from it on (swapUndo takes the state again).
+function M._puddlesOf(t)
+  local staged = swapState ~= nil and swapState.tiles[t] ~= nil
+  local committed = staged and swapState.committed
+  return { (not staged or committed) and t.puddle or false, not committed and t.oldSkin and t.oldSkin.puddle or false }
+end
+
 function M.setPuddles(on)
   on = on and true or false
   if on == M.puddlesShown then return 0 end
   M.puddlesShown = on
   local n = 0
   for _, t in pairs(tiles) do
-    -- (a generation swap's staged part stays hidden until its commit, which takes the state then)
-    local staged = swapState ~= nil and not swapState.committed and swapState.tiles[t] ~= nil
-    for _, id in ipairs({ not staged and t.puddle or false, t.oldSkin and t.oldSkin.puddle or false }) do
+    for _, id in ipairs(M._puddlesOf(t)) do
       local o = id and scenetree.findObjectById(id)
       if o then o:setHidden(not on); n = n + 1 end
     end
@@ -1962,6 +1968,58 @@ function M.puddleParts(out)
     if t.puddle and type(sp) == 'table' and #sp > 0 then out[#out + 1] = { id = t.puddle, spots = sp } end
   end
   return out
+end
+
+-- Pure: does the level line from (x, y) along (dx, dy) (unit) cross box b { x0, y0, _, x1, y1 } between 0 and r m? False,
+-- or where it goes in and out (m).
+function M.boxAhead(b, x, y, dx, dy, r)
+  local t0, t1 = 0, r
+  for _, a in ipairs({ { x, dx, b[1], b[4] }, { y, dy, b[2], b[5] } }) do
+    if math.abs(a[2]) < 1e-9 then
+      if a[1] < a[3] or a[1] > a[4] then return false end
+    else
+      local p, q = (a[3] - a[1]) / a[2], (a[4] - a[1]) / a[2]
+      t0, t1 = math.max(t0, math.min(p, q)), math.min(t1, math.max(p, q))
+    end
+  end
+  if t0 > t1 then return false end
+  return t0, t1
+end
+
+-- Pure: is the ground of box b, t0..t1 m ahead of a camera at height z, in a view pitched by pitch (radians, up is
+-- positive)? The ground: from the box's bottom up to the camera's height at most (what is higher may be sky); the view:
+-- PUDDLE_VIEW_DEG up and down, less than the usual cameras have.
+M.PUDDLE_VIEW_DEG = 20
+function M.groundInView(b, z, t0, t1, pitch)
+  local half = math.rad(M.PUDDLE_VIEW_DEG)
+  local low, top = b[3] - z, math.max(b[3], math.min(b[6], z)) - z
+  local lo = math.min(math.atan2(low, t0), math.atan2(low, t1))
+  local hi = math.max(math.atan2(top, t0), math.atan2(top, t1))
+  return pitch - half <= hi and pitch + half >= lo
+end
+
+-- (wetlook.lua, at its checks while it warms the puddles up) is a made puddle object where a camera at p looking along
+-- d draws it: its box within r m straight ahead and its ground in the view, no more than r above or below (behind: one
+-- behind it too, as a level mirror shows it)?
+function M.puddleAhead(p, d, r, behind)
+  local n = math.sqrt(d.x * d.x + d.y * d.y)
+  local pitch = math.atan2(d.z, n)
+  local dx, dy = 0, 0                     -- (looking straight down: what is under it)
+  if n > 0.05 then dx, dy = d.x / n, d.y / n end
+  local ahead, back = false, not behind
+  for _, t in pairs(tiles) do
+    for _, id in ipairs(M._puddlesOf(t)) do
+      local b = id and objectBox(id)
+      if b and p.z - b[6] < r and b[3] - p.z < r then
+        local t0, t1 = M.boxAhead(b, p.x, p.y, dx, dy, r)
+        ahead = ahead or t0 and M.groundInView(b, p.z, t0, t1, pitch)
+        t0, t1 = M.boxAhead(b, p.x, p.y, -dx, -dy, r)
+        back = back or t0 and M.groundInView(b, p.z, t0, t1, 0)
+        if ahead and back then return true end
+      end
+    end
+  end
+  return false
 end
 
 -- (probes) tiles whose skin has a puddle part, those made, and the made ones shown; one made object's id and shape
