@@ -1149,6 +1149,7 @@ class RoadZ:
         self._measured_mem = OrderedDict()  # _measured's key -> (parts, cands)
         self._enu = OrderedDict()           # (frame, source, cell) -> segment arrays
         self._off = {}                      # (source, cell) -> the cell's datum offset (None: none)
+        self.lidar_in = None                # cell -> None: told of each cell the prefetch has read (latework)
         self._dropped = set()               # cells this run goes without the lidar of: their reads stop (_read)
         self._names = {}                    # (source, cell, map name) -> name_ok per line
         self._ept = {}                      # dataset name -> Ept
@@ -1652,6 +1653,11 @@ class RoadZ:
                             del st["wanted"][k]     # (a 404, or tried enough: the want ends)
                     st["failed"][k] = st["last"]
                     st["queue"].setdefault(k, st["seq"])    # (again once PREFETCH_RETRY_S is past)
+            if ok and self.lidar_in is not None:
+                try:
+                    self.lidar_in(k)        # (latework.LateWork.lidar_in: what was built without it starts over)
+                except Exception as e:
+                    log.debug("roadz prefetch %s: its late work: %s: %s", k, type(e).__name__, e)
 
     def _pf_read(self, k):
         """The prefetch's read of cell k's sources: (ok, missing: a 404, the want ends)."""
@@ -2677,6 +2683,32 @@ class RoadZ:
             return None if got is None else [(str(f), tuple(a), tuple(b)) for f, a, b in got]
         except (KeyError, TypeError, ValueError):
             return gaps
+
+    def forget_rules(self, every=False):
+        """The cells left to the rule for this run are asked again when next needed (blockworker.late_refresh): the
+        decisions of those whose source is on disk now, or of all (every: a late process's, its next try reads them
+        itself). This process's memory of them all goes: one still without data takes the run's decision again."""
+        with self._lock:
+            for mk in [m for m, v in self._off.items() if m[0] == "gapans" and v is None]:
+                del self._off[mk]
+                self._dropped.discard(mk[2])
+        d = self._session_dir()
+        try:
+            names = os.listdir(d) if d else ()
+        except OSError:
+            return
+        for name in names:
+            p = os.path.join(d, name)
+            try:
+                src, z, x, y = name.split(".", 1)[0].split("_")
+                key = mapcells.CellKey(int(z), int(x), int(y))
+                if p != self._decision(src, key) or self._committed(src, key) is not None:
+                    continue
+                f = None if every else self._path(src, key, network=False)
+                if every or (f and os.path.isfile(f)):
+                    os.remove(p)
+            except (OSError, ValueError):
+                continue
 
     def _committed(self, src, key):
         """The decision a process committed for cell key's source src (gaps or None: the rule), read only; ... when
