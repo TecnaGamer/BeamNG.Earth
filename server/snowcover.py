@@ -42,7 +42,8 @@ ON = os.environ.get("BNE_WINTER", "off").strip().lower() in ("on", "1", "yes", "
 MODE = (os.environ.get("BNE_SNOW", "") or ("real" if ON else "none")).strip().lower()
 # The look's own version: in every spec's key part (bump it with any change of PARAMS, the kernel's snow term or how a
 # spec is cut from a field)
-LOOK_VERSION = 3          # (2: W3's road zones; 3: S1's lake ice by height, the map's open lakes dark as the photo's)
+LOOK_VERSION = 4          # (2: W3's road zones; 3: S1's lake ice by height, the map's open lakes dark as the photo's;
+                          # 4: a lake whole or not at all, by the water that joins it, the same in every texture of a level)
 GEO_N = 9               # nodes a side of the geodetic grid over a texture (lat, lon, curvature drop, snowline)
 FIELD_PAD_CELLS = 1     # cells past the square a spec holds (the texels near its edge blend with them)
 
@@ -236,18 +237,26 @@ def field_for(south, west, north, east):
 
 # field: (res, ci0, cj0, idx int32 (nj, ni), tables, counts) or None; leaf, wsh: the winter packs' grids round the box
 # (pack_grid: (values uint8, north, west, res, scale, nodata)) or None; credits: the data credits' ids of what it used
-Spec = namedtuple("Spec", "sig field perm leaf wsh credits trees short head dry west",
-                  defaults=(None, None, frozenset(), None, False, b"", False, None))
+Spec = namedtuple("Spec", "sig field perm leaf wsh credits trees short head dry west woods",
+                  defaults=(None, None, frozenset(), None, False, b"", False, None, False))
 # (short: a pack read failed for it (_pack_grids); not in sig: its render records a fault in look(), not kept, rule K;
 # head: what sig hashes before the field, _sig; dry: without a water mask its lake ice is never read, snow_lakes_in;
-# west: its box's west longitude, which the field's and the packs' windows start from (look: nodes past the date line))
+# west: its box's west longitude, which the field's and the packs' windows start from (look: nodes past the date line);
+# woods: a lake can be frozen in it without a water mask, so look() reads the ground its woods are told by; it follows from
+# the packs and the field, both in sig)
 
 # The winter packs (winterpacks.py, the data repo's leaftype / watershare: ESA CCI's evergreen share, JRC's water share),
 # set by the server's main process (set_packs); without them the climate's evergreen share and the photo's water.
 _packs = None
 PACK_SIDE_MAX = 272         # cells a side of a leaf pack window a spec carries (a far global tile's box: strided)
-WATER_SIDE_MAX = 384        # ... of a water share pack's: of a box up to 0.77 degrees every cell, with what lies past it
-WATER_PART = 2500           # ... columns of it read at once
+# ... of a water share pack's, north to south (_water_level: what lies past the box too), and east to west: a frame's square
+# of 262 km spans that at 80 degrees north, past the northernmost lake JRC has (78)
+WATER_SIDE_MAX = 384
+WATER_WIDE_MAX = 1200
+WATER_LEVEL_MAX = 16        # the pack's cells a side of one of a window's, at most (a power of two)
+WATER_PART = 2000           # the pack's columns read at once: a multiple of that
+WATER_CELL_M = 445.28       # a cell of the pack, north to south
+EQUATOR_M = 40075016.686    # a global tile of zoom z is this / 2^z a side at the equator (dem.zoom_for's too)
 
 
 def set_packs(p):
@@ -286,52 +295,73 @@ def _pack_window(values, north, west, res, south, west_, north_, east, pad, worl
     return v, north - j0 * res + 0.5 * res * (k - 1), west + i0 * res - 0.5 * res * (k - 1), res * k
 
 
-def _water_window(south, west, north, east):
+def _water_level(level_m):
+    """How many of the water share pack's cells a side one of its window's stands for, in every texture of a level (level_m:
+    the side of its square; a global tile's: its zoom's at the equator): the least power of two whose window is at most
+    WATER_SIDE_MAX north to south, or None (too wide a texture: no window)."""
+    k = 1
+    while level_m * (1.0 + 2.0 * RENDER_REACH) / WATER_CELL_M / k + 2 * WATER_PAD > WATER_SIDE_MAX:
+        k *= 2
+        if k > WATER_LEVEL_MAX:
+            return None
+    return k
+
+
+def _water_blocks(v, k, nodata, scale):
+    """The means of k x k cells of the pack each (rounded; no data as the sea it is, all water), no data where half of them
+    or more have none."""
+    if k == 1:
+        return np.ascontiguousarray(v)
+    nj, ni = v.shape[0] // k, v.shape[1] // k
+    add = lambda a: a.reshape(nj, k, ni, k).sum(axis=1, dtype=np.uint32).sum(axis=2)
+    none = v == nodata
+    if not none.any():
+        return ((2 * add(v) + k * k) // (2 * k * k)).astype(np.uint8)
+    mean = (2 * add(np.where(none, np.uint8(scale), v)) + k * k) // (2 * k * k)
+    return np.where(2 * add(none) >= k * k, nodata, mean).astype(np.uint8)
+
+
+def _water_window(south, west, north, east, level_m):
     """The water share pack's window of a texture over the box (all a render reads of it: past the window the photo's own
-    water counts, and a lake's edge there is a seam), every k-th cell of one wider than WATER_SIDE_MAX: ((values, north,
-    west, res, scale, nodata), west and what lies east of it counted on past the date line, where the pack is read from both
-    sides; whether a part of it could not be read, no data there). (None, False) without the pack, south of where it ends,
-    and for a square round a pole (a box of more than half the parallel)."""
+    water counts, and a lake's edge there is a seam): ((values, north, west, res, scale, nodata), west and what lies east of
+    it counted on past the date line, where the pack is read from both sides; whether a part of it could not be read, no data
+    there). A cell of a wide texture (level_m: its level's, _water_level) stands for k x k of the pack's, blocks from the
+    world's first cell on: every texture of a level reads the same ones. (None, False) without the pack, south of where it
+    ends, and too near a pole (WATER_WIDE_MAX); nothing is read then."""
     import winterpacks
     east = _past(west, east)
-    if east - west > 180.0:
+    k = _water_level(level_m)
+    if k is None:
         return None, False
-    per = winterpacks.WATER_PER_DEG
-    rows, cols = 180 * per, 360 * per
-    # (each axis past its own share: near a pole a small square is many degrees wide, and no higher for it)
-    reach = lambda span: int(np.ceil(RENDER_REACH * span * per)) + WATER_PAD
-    pj, pi = reach(north - south), reach(east - west)
-    j0 = max(int(np.floor((90.0 - north) * per)) - pj, 0)
-    j1 = min(int(np.floor((90.0 - south) * per)) + pj, rows - 1)
-    i0 = int(np.floor((west + 180.0) * per)) - pi
-    i1 = min(int(np.floor((east + 180.0) * per)) + pi, i0 + cols - 1)
-    k = max(1, int(np.ceil(max(j1 - j0 + 1, i1 - i0 + 1) / WATER_SIDE_MAX)))
-    # (read a part at a time, each kept strided: a wide box never all in memory at once)
+    per = winterpacks.WATER_PER_DEG / k
+    rows, cols = int(90 * per), int(360 * per)      # (whole blocks; the pack ends at the equator)
+    past = lambda a, b: RENDER_REACH * (b - a)
+    span = lambda a, b: (int(np.floor(a - past(a, b))) - WATER_PAD, int(np.floor(b + past(a, b))) + WATER_PAD)
+    j0, j1 = span((90.0 - north) * per, (90.0 - south) * per)
+    i0, i1 = span((west + 180.0) * per, (east + 180.0) * per)
+    j0, j1 = max(j0, 0), min(j1, rows - 1)
+    if j1 < j0 or i1 - i0 + 1 > min(WATER_WIDE_MAX, cols):
+        return None, False
+    # (read a part at a time, from the middles of the pack's cells, each made blocks at once: a wide box never all in memory)
+    half = 0.5 / winterpacks.WATER_PER_DEG
     parts, short, i = [], False, i0
     while i <= i1:
         turn = i // cols * cols
-        last = min(i1, i + WATER_PART - 1, turn + cols - 1)
-        g = _packs.water_grid(90.0 - (j1 + 0.5) / per, (i - turn + 0.5) / per - 180.0, 90.0 - (j0 + 0.5) / per,
-                              (last - turn + 0.5) / per - 180.0)
+        last = min(i1, i + WATER_PART // k - 1, turn + cols - 1)
+        g = _packs.water_grid(90.0 - (j1 + 1) / per + half, (i - turn) / per - 180.0 + half,
+                              90.0 - j0 / per - half, (last - turn + 1) / per - 180.0 - half)
         if g is None:
             return None, False
         short |= bool(getattr(g, "short", False))
-        # (its rows are those of the box that the pack has: it ends at the equator)
-        first = int(round((90.0 - g.north) * per))
-        top = max(j0, first)
-        if min(j1, first + g.values.shape[0] - 1) < top:
-            return None, False
-        parts.append(np.ascontiguousarray(g.values[top - first:j1 + 1 - first:k, (i0 - i) % k::k]))
+        parts.append(_water_blocks(g.values, k, g.nodata, g.scale))
         i = last + 1
     values = parts[0] if len(parts) == 1 else np.concatenate(parts, axis=1)
-    # (strided: each kept cell stands for k x k; its centre where the sampler expects it)
-    return (values, 90.0 - top / per + 0.5 / per * (k - 1), i0 / per - 180.0 - 0.5 / per * (k - 1), k / per,
-            float(g.scale), int(g.nodata)), short
+    return (values, 90.0 - j0 / per, i0 / per - 180.0, 1.0 / per, float(g.scale), int(g.nodata)), short
 
 
-def _pack_grids(south, west, north, east):
+def _pack_grids(south, west, north, east, level_m):
     """(leaf, wsh, credits, versions, trees, short) of the winter packs round the box (each grid None when not had;
-    short: a pack read failed)."""
+    short: a pack read failed; level_m: _water_window's)."""
     if _packs is None:
         return None, None, frozenset(), None, None, False
     leaf = wsh = trees = None
@@ -353,7 +383,7 @@ def _pack_grids(south, west, north, east):
         logging.getLogger("earthd.snowcover").debug("leaf type pack: %s: %s", type(e).__name__, e)
         short = True
     try:
-        wsh, short_water = _water_window(south, west, north, east)
+        wsh, short_water = _water_window(south, west, north, east, level_m)
         short = short or short_water        # (no data where a shard could not be read: a lake there is drawn as the sea)
         if wsh is not None:
             credits.add("land:jrc-gsw")
@@ -503,6 +533,16 @@ def _ice_read(win, small, wide, heights=None):
     return _merged(*win[:3], idx, tables, counts)
 
 
+def _has_ice(win):
+    """Has any table of a field window (_window) frozen (small, wide) lakes?"""
+    if win is None:
+        return False, False
+    tables, counts = win[4], win[5]
+    if tables.shape[2] == S1_COLS:
+        return tuple(bool(tables[:, :, k].any()) for k in (S1_SNOW_COLS, S1_SNOW_COLS + 1))
+    return (bool(counts[:, 16].any()),) * 2
+
+
 def _merged(res, ci0, cj0, idx, tables, counts):
     """A field window with its equal tables one (in the raster's order) and those of no cell of it gone."""
     first, keep, at = {}, [], {}
@@ -558,10 +598,9 @@ def without_ice(spec):
 # A render reads at most this share of its square past it (the gutter, 3 % a side, and snowlook.rs's coarse grid, a step
 # of at most a sixteenth of the texture past its last texel)
 RENDER_REACH = 0.12
-# Cells of the water share pack past that a texel's lake is told from (snowlook.rs WaterShare): it blends with the next
-# cell, that is still water by the one beside it, in a whole lake of up to 64 cells; or in a bay of that lake's box or less
-# at an arm of 6 of a lake wide by its 3 x 3. So every texture that looks at a lake sees the same one
-WATER_PAD = 1 + 1 + 64 + 6 + 1
+# Cells of the water share pack's window past that a texel's lake is told from, snowlook.rs REACH: the next cell of the blend,
+# the shore's, a whole lake's box of 64 and the cell that ends it. So every texture that looks at a lake sees the same one
+WATER_PAD = 1 + 1 + 64
 # Field.lake_heights: a lake is no more than this far below or above the mean ground of a map pixel (~1 km) in or near
 # its texture (a tarn under its peaks, a fjord lake under its walls); a lake farther off takes the nearest row's ice
 LAKE_RELIEF_M = 300
@@ -570,33 +609,38 @@ LAKES_KEEP = 20000
 _lakes = {}     # box -> snow_lakes_in of the last spec made for it (look_changes: on the event loop, no pack is read there)
 
 
-def spec_for_box(south, west, north, east, roads=True, water=True):
+def spec_for_box(south, west, north, east, roads=True, water=True, level_m=None):
     """The snow a texture over the box (deg) is made with, or None (no snow can lie there: no key part). roads: whether
     its render gives the snow a road mask (masks: its texels fine enough, surface.far_snow_roads); without one nothing
     reads the road shares, and neither its key nor its field has them. water: whether it may give it a water mask
     (surface.far_photo_roads); without one, and with no lake in the water share pack there (snow_lakes_in), nothing
     reads the lakes' ice, and neither has it; nor the wide lakes' where the pack has none, nor the ice at heights where
-    the box has no ground (_ice_read)."""
+    the box has no ground (_ice_read). level_m: the side of its level's squares (_water_level; None: the box's own)."""
     if not ON or MODE == "none":
         return None
     box = (south, west, north, east)
+    if level_m is None:
+        level_m = (north - south) * 111320.0
     field = field_for(*box)
     win = _window(field, *box)
     perm = climate_snow() and perm_possible(south, west, north, east)
     if win is None and not perm:
         return None
-    leaf, wsh, credits, versions, trees, short = _pack_grids(south, west, north, east)
+    leaf, wsh, credits, versions, trees, short = _pack_grids(south, west, north, east, level_m)
     # (the packs' versions, and whether each was had for this box: what the texture is made with)
     head = repr(("snow", LOOK_VERSION, PARAMS.tobytes(), GEO_N, perm, versions, leaf is not None,
                  wsh is not None)).encode()
     fast.require(LOOK_NATIVE, "snow_lakes_in")
-    small, wide = fast._ef.snow_lakes_in(wsh, (south, west, north, _past(west, east)), RENDER_REACH)
+    small, wide, narrow = fast._ef.snow_lakes_in(wsh, (south, west, north, _past(west, east)), RENDER_REACH)
     if len(_lakes) >= LAKES_KEEP:
         _lakes.clear()          # (not known: look_changes counts all the ice until the box's next spec)
     _lakes[box] = (small, wide)
     if win is not None:
         win = _ice_read(win, True, wide, field.lake_heights(*box))
-    spec = Spec(_sig(head, win), win, perm, leaf, wsh, credits, trees, short, head, not small, west)
+    # (a small lake, or a wide one's narrow end, with the small lakes' ice; a wide one with its own)
+    ice = _has_ice(win)
+    woods = wsh is not None and (narrow and ice[0] or small and wide and ice[1])
+    spec = Spec(_sig(head, win), win, perm, leaf, wsh, credits, trees, short, head, not small, west, woods)
     if not roads:
         spec = without_roads(spec)
     return spec if water else without_ice(spec)
@@ -653,23 +697,23 @@ def box_of(frame, x0, y0, size):
     return float(lat.min()), west, float(lat.max()), east
 
 
-def spec_for_square(frame, x0, y0, size, roads=True, water=True):
-    """spec_for_box of a frame's square (None at once while winter is off: no geodesy)."""
+def spec_for_square(frame, x0, y0, size, roads=True, water=True, level_m=None):
+    """spec_for_box of a frame's square (None at once while winter is off: no geodesy); level_m None: its size."""
     if not ON or MODE == "none":
         return None
-    return spec_for_box(*box_of(frame, x0, y0, size), roads=roads, water=water)
+    return spec_for_box(*box_of(frame, x0, y0, size), roads=roads, water=water, level_m=size if level_m is None else level_m)
 
 
-# The ground a frozen lake's woods are told by (snowlook.rs wood: what rises out of the lake and is green in the photo is
+# The ground a frozen lake's woods are told by (snowlook.rs Ground: what rises out of the lake and is green in the photo is
 # no ice): heights at most this far apart (m), but no more than WOOD_NODES a side, so a wide texture's are farther (from
-# WOOD_STEP_MAX on: none), to at least this far past the texture. The side is halved and halved again: a tile and its
-# neighbours read the same points, and see the same shore. Those of the four tiles a zoom finer can be others (a texture's
-# side has its gutter in it, and they may be closer together) and of another DEM zoom. Read apart from the texture's own
-# height grid, whose nodes are 4 to 350 m apart by its level and end at its edge
+# WOOD_STEP_MAX on: none). Its nodes are those of the tile's own square, its side halved and halved again, whatever gutter
+# the texture has: a tile and its neighbours read the same points, and see the same shore. Those of the four tiles a zoom
+# finer can be others (they may be closer together) and of another DEM zoom. Read apart from the texture's own height grid,
+# whose nodes are 4 to 350 m apart by its level and end at its edge
 WOOD_STEP_M = 60.0
 WOOD_STEP_MAX = 100.0
 WOOD_NODES = 256
-WOOD_PAD_M = 240.0
+WOOD_LOW_M = 235.0          # snowlook.rs WOOD_LOW_M: how far round a texel the lowest ground is looked for
 WOOD_ZOOM_MAX = 14
 
 
@@ -678,33 +722,41 @@ def sampler(state):
     return getattr(getattr(state, "dem", None), "sample", None)
 
 
-def lake_ground(frame, x0, y0, size, heights):
-    """(heights m [j north, i east], x0, y0, spacing) of the ground under [x0, x0 + size]^2 of frame and WOOD_PAD_M round
-    it at least, or None (a texture too wide). heights: the DEM's sampler (lat, lon, zoom) -> m."""
+def ground_pad(gutter, step):
+    """How many heights `step` m apart a texture's ground needs past its tile's square: its gutter's (m), those its outermost
+    texel looks for the lowest ground in, and one more, for the blend of two."""
+    return int(np.ceil((gutter + WOOD_LOW_M) / step)) + 1
+
+
+def lake_ground(frame, square, foot, heights):
+    """(heights m [j north, i east], x0, y0, spacing) of the ground a texture over square (x0, y0, size) of frame looks at, on
+    the nodes of its tile's own square foot (x0, y0, size: the one its height grid is over), or None (a tile too wide).
+    heights: the DEM's sampler (lat, lon, zoom) -> m."""
+    fx, fy, side = foot
     n = 1
-    while size / n > WOOD_STEP_M and n < WOOD_NODES:
+    while side / n > WOOD_STEP_M and n < WOOD_NODES:
         n *= 2
-    step = size / n
+    step = side / n
     if step >= WOOD_STEP_MAX:
         return None
     import dem
     import heightmap
-    pad = int(np.ceil(WOOD_PAD_M / step))
+    x0, y0, size = square
+    pad = ground_pad(max(fx - x0, fy - y0, x0 + size - fx - side, y0 + size - fy - side, 0.0), step)
     k = (np.arange(n + 2 * pad + 1) - pad) * step
-    lat = float(frame.enu_to_geodetic(x0 + 0.5 * size, y0 + 0.5 * size, 0.0)[0])
     # (the DEM zoom with pixels no farther apart than these heights, or than a 128th of the side for a small tile: the
-    # 64-cell layout's mesh reads that one or a coarser; a global tile's side is that many pixels of some zoom to the last
-    # digits: a quarter past it, or two neighbours read two zooms)
-    zoom = dem.zoom_for(lat, 1.25 * min(step, size / 128), WOOD_ZOOM_MAX)
-    h, _ = heightmap.surface(frame, lambda la, lo: heights(la, lo, zoom), x0 + k, y0 + k)
-    return np.ascontiguousarray(h, np.float64), float(x0 - pad * step), float(y0 - pad * step), float(step)
+    # 64-cell layout's mesh reads that one or a coarser; one for all of the frame. A global tile's side is that many pixels of
+    # some zoom to the last digits: a quarter past it, or two neighbours read two zooms)
+    zoom = dem.zoom_for(frame.lat0, 1.25 * min(step, side / 128), WOOD_ZOOM_MAX)
+    h, _ = heightmap.surface(frame, lambda la, lo: heights(la, lo, zoom), fx + k, fy + k)
+    return np.ascontiguousarray(h, np.float64), float(fx - pad * step), float(fy - pad * step), float(step)
 
 
 def look(spec, frame, x0, y0, size, U, ux0, uy0, usp, road=None, water=None, heights=None):
     """The earthfast.SnowLook of a texture over [x0, x0 + size]^2 of frame with height grid U (frame z, [j north from
-    uy0, i east from ux0], spacing usp), or None (no spec / no heights). road: its plow classes per texel (road_classes),
-    or None. heights: the DEM's sampler for lake_ground, read only where the texture has a frozen lake to draw and no map
-    mask (snowlook.rs frozen_lakes; None: its woods are drawn as part of the lake)."""
+    uy0, i east from ux0], spacing usp: its tile's own square, without a gutter), or None (no spec / no heights). road: its
+    plow classes per texel (road_classes), or None. heights: the DEM's sampler for lake_ground, read only where the texture
+    can have a frozen lake to draw (Spec.woods) and no map mask (None: its woods are drawn as part of the lake)."""
     if spec is None:
         return None
     if getattr(spec, "short", False):   # (made without a pack it should have had: not kept, rule K)
@@ -744,21 +796,21 @@ def look(spec, frame, x0, y0, size, U, ux0, uy0, usp, road=None, water=None, hei
         field = (float(res), int(ci0), int(cj0), np.ascontiguousarray(idx, np.int32),
                  np.ascontiguousarray(tables, np.int32), np.ascontiguousarray(counts, np.int32))
 
-    def ground():
+    ground = None
+    if heights is not None and water is None and getattr(spec, "woods", False):
         try:
-            return lake_ground(frame, x0, y0, size, heights)
+            ground = lake_ground(frame, (x0, y0, size), (ux0, uy0, usp * (U.shape[1] - 1)), heights)
         except Exception as e:      # (the woods white with the lake, this once: not kept, rule K)
             import logging
             import revisit
             logging.getLogger("earthd.snowcover").debug("the ground round a lake: %s: %s", type(e).__name__, e)
             revisit.fault(here=True)
-            return None
     return fast._ef.SnowLook((float(x0), float(y0), float(size)), (frame.lat0, frame.lon0), U,
                              (float(ux0), float(uy0), float(usp)), geo, field, PARAMS,
                              None if road is None else np.ascontiguousarray(road, np.uint8),
                              None if water is None else np.ascontiguousarray(water, np.uint8),
                              getattr(spec, "leaf", None), getattr(spec, "wsh", None), getattr(spec, "trees", None),
-                             None if heights is None else ground)
+                             ground)
 
 
 # Overture water (the map data's "water" layer): moving water stays open (a river, a canal, a stream: their current),

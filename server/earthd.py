@@ -5966,7 +5966,9 @@ class Server:
         near = not isinstance(tile, farfield.GTile)
         roads = near if px is None else Server._snow_draws_roads(tile, px)
         water = near if px is None else Server._snow_draws_water(tile, px)
-        return snowcovermod.spec_for_square(frame, x0, y0, size, roads=roads, water=water)
+        # (a global tile's level is its zoom: its own size is its latitude's)
+        level = snowcovermod.EQUATOR_M / 2 ** tile.z if isinstance(tile, farfield.GTile) else size
+        return snowcovermod.spec_for_square(frame, x0, y0, size, roads=roads, water=water, level_m=level)
 
     def _base_pad_digest(self, anchor, cx, cy):
         """The gas station / frontage pads a block's photo is painted with (block_fuel_pads' box: surface.pad_digest,
