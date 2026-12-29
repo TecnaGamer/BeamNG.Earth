@@ -77,7 +77,8 @@ Before sending code, read [CONTRIBUTING.md](https://github.com/TecnaGamer/BeamNG
 - High-voltage power lines along their mapped routes (OpenStreetMap), with towers, conductors and fenced substations
   (on wooden poles where the line's voltage is low or its mapped supports are poles).
 - Mapped roadside utility poles: Australian built-up roads use mapped poles only. `BNE_MAPPED_POLES=only` uses
-  mapped poles alone on all roads worldwide, including rural roads; `BNE_MAPPED_POLES=off` restores the guessed roadside poles.
+  mapped poles alone on all roads worldwide, including rural roads; `BNE_MAPPED_POLES=off` restores the guessed roadside poles
+  and also leaves out the mapped poles everywhere except in the optional French country scenery.
 - The satellite map with the real roads drawn over it on cars' own navigation screens.
 - Night lighting: lit windows and street lamps after dusk, out to as far as buildings are drawn (about 3 miles),
   spaced as real street lamps are (North American design standards there, OpenStreetMap's mapped lamps elsewhere),
