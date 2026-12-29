@@ -24,6 +24,11 @@ class NativeMissingTest(unittest.TestCase):
             env = {k: v for k, v in os.environ.items() if not k.startswith(("BNE_", "BNGE_", "BNGEARTH_"))}
             env.update(HOME=home, USERPROFILE=home, LOCALAPPDATA=os.path.join(home, "local"), CI="1",
                        PYTHONDONTWRITEBYTECODE="1")
+            # (no window: on a desktop the launcher shows its message with kdialog / zenity and waits for a click)
+            if os.name != "nt":
+                env["PATH"] = os.path.join(home, "no-programs")
+            for k in ("DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR"):
+                env.pop(k, None)
             r = subprocess.run([sys.executable, "-B", "-c", BLOCKED, os.path.join(ROOT, script), ROOT,
                                 *(["--user-dir", user] if folder else []), *args], env=env, cwd=home, stdin=subprocess.DEVNULL,
                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=120)
