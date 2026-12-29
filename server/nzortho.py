@@ -7,7 +7,7 @@ the country's aerial photo flights as Cloud-Optimised GeoTIFFs in an open bucket
     https://nz-imagery.s3-ap-southeast-2.amazonaws.com/<region>/<flight>/rgb/2193/<tile>.tiff
 
 NZTM2000 (EPSG:2193), WebP-compressed 512 px blocks with overviews (cog.py reads them), one flight per survey: 274 colour
-urban and rural flights since 2008, several overlapping most places, from 4 cm to 50 cm. Off by default: BNE_NZORTHO=1.
+urban and rural flights since 2008, several overlapping most places, from 4 cm to 50 cm. On by default; BNE_NZORTHO=0: off.
 
     no = NZOrtho(cache_dir, fetcher)
     rgb, ok = no.render(bbox, size)      # an EPSG:3857 box (minx, miny, maxx, maxy) as size x size RGB, and validity
@@ -20,7 +20,8 @@ resolution and a bitmap of the tiles it has per sheet. Verified against 8 tiles 
 
 Flights are tried finest-first in two tiers (<= FINE_GSD m, then coarser), newest first within a tier: a point takes the
 newest fine flight that has photo there, black / transparent edges (alpha 0, the flights' nodata) fall to the next flight and
-then to the next imagery source (at most MAX_FLIGHTS are read for a patch). Each output texel is the area mean of the photo pixels under it, as bcortho.py does, read
+then to the next imagery source (at most MAX_FLIGHTS are read for a patch); a file that is gone or damaged counts as a
+flight without that tile. Each output texel is the area mean of the photo pixels under it, as bcortho.py does, read
 from the overview whose pixels are about a texel wide: a 10 cm flight is read at 80 cm (a few MB a km2), not at 10 cm
 (~50 MB a km2). The flights' colours differ; imagery.render colour-matches lazy sources to Sentinel-2.
 """
@@ -75,6 +76,7 @@ class NZOrtho:
         self._tiles = cogmod.TileCache(TILE_CACHE_BYTES)
         self._index_path = index_path
         self._flights = None
+        self._bad = set()               # (flight, tile) of the files found damaged: not opened again
         self.stats = {"renders": 0, "empty": 0}
 
     def flights(self):
@@ -120,6 +122,11 @@ class NZOrtho:
             while len(self._cogs) > COGS:
                 self._cogs.popitem(last=False)
         return c
+
+    def _damaged(self, flight, name, e):
+        with self._lock:
+            self._bad.add((flight.path, name))
+        log.warning("LINZ aerial photo %s/%s not readable (%s): the next flight stands in", flight.path, name, e)
 
     def render(self, bbox, size):
         """bbox (EPSG:3857) as a size x size RGB image (row 0 north) and its validity; (None, None) where no flight has
@@ -187,7 +194,7 @@ class NZOrtho:
             return rgb, ok, False
         tried = set()
         for flight, name, box in cands:
-            if len(tried) >= MAX_FLIGHTS and flight.path not in tried:
+            if (len(tried) >= MAX_FLIGHTS and flight.path not in tried) or (flight.path, name) in self._bad:
                 continue
             m = ~ok & (e >= box[0]) & (e < box[2]) & (n > box[1]) & (n <= box[3])
             if not m.any():
@@ -196,11 +203,15 @@ class NZOrtho:
             level = max(0, int(math.floor(dmath.log2(max(ground / flight.gsd, 1.0)))) + LEVEL_BIAS)
             level = min(level, flight.levels)
             c = None
-            while level >= 0:
-                c = self._cog(flight, name, level)
-                if c is not None or level == 0:
-                    break
-                level -= 1
+            try:
+                while level >= 0:
+                    c = self._cog(flight, name, level)
+                    if c is not None or level == 0:
+                        break
+                    level -= 1
+            except cogmod.CogError as e:
+                self._damaged(flight, name, e)
+                continue
             if c is None:
                 continue
             tried.add(flight.path)
@@ -209,7 +220,11 @@ class NZOrtho:
             cmin, rmin = int(math.floor(col.min())) - k - 1, int(math.floor(row.min())) - k - 1
             cmax, rmax = int(math.ceil(col.max())) + k + 1, int(math.ceil(row.max())) + k + 1
             w_, h_ = -(-(cmax - cmin) // k) * k, -(-(rmax - rmin) // k) * k      # whole boxes of k, aligned
-            win = c.read_window(cmin, rmin, w_, h_, alpha=True)
+            try:
+                win = c.read_window(cmin, rmin, w_, h_, alpha=True)
+            except (cogmod.CogError, rangeread.Missing) as e:
+                self._damaged(flight, name, e)
+                continue
             if win.ndim != 3:
                 continue
             if win.shape[2] == 4:

@@ -5825,7 +5825,9 @@ class Server:
             return revisitmod.key("basephoto", *revisitmod.frame_parts(anchor.lat, anchor.lon), float(cx),
                                   float(cy), ("v", BASE_PHOTO_VERSION, BASE_SHIFT_M), self.layout.block,
                                   heightmap.SQUARE, BASE_RENDER_PX, self.base_px,
-                                  BASE_AO, [s.name for s in im.chain], self.tone, im.leaf_on,
+                                  BASE_AO, imagerymod.place_chain([s.name for s in im.chain], anchor.lat, anchor.lon,
+                                                                  imagerymod.box_reach_deg(cx, cy, self.layout.block)),
+                                  self.tone, im.leaf_on,
                                   seasonmod.season_key(im.season_mode, float(anchor.lat)),
                                   *snowcovermod.key_parts(Server.base_snow(self, anchor, cx, cy)
                                                           if snow is SNOW_LIVE else snow),
@@ -8222,7 +8224,9 @@ class Server:
             # (the season's week, season_key, as the far and base photo keys: "auto" alone served October's fall
             # colours in late November; a global tile's grade is its own latitude's)
             sk = seasonmod.season_key(im.season_mode, farfield.global_frame_ll(tile.z, tile.x, tile.y)[0])
-            return revisitmod.key("fartex", "m", farfield.GLOBAL_GEO_VERSION, tile.key, px, [s.name for s in im.chain],
+            chain = imagerymod.place_chain([s.name for s in im.chain], *farfield.global_frame_ll(tile.z, tile.x, tile.y),
+                                           180.0 / 2 ** tile.z)
+            return revisitmod.key("fartex", "m", farfield.GLOBAL_GEO_VERSION, tile.key, px, chain,
                                   self.tone, im.leaf_on, sk, self.tex_modes, self.layout.cells,
                                   farfield.global_dem_zoom(tile.z, self.layout.cells), *sn,
                                   *self._far_tex_tag(anchor, tile))
@@ -8234,7 +8238,9 @@ class Server:
         gen = (genground.far_key(self.mapdata, getattr(self, "veg", None) is not None),) \
             if genground.far_enabled(tile.level, gsize, px) else ()
         return revisitmod.key("fartex", *revisitmod.frame_parts(anchor.lat, anchor.lon), tile.key, px,
-                              self.road_mask_px(tile.level) if self.road_masks else 0, [s.name for s in im.chain],
+                              self.road_mask_px(tile.level) if self.road_masks else 0,
+                              imagerymod.place_chain([s.name for s in im.chain], anchor.lat, anchor.lon,
+                                                     imagerymod.box_reach_deg(*tile.bbox)),
                               self.tone, im.leaf_on, seasonmod.season_key(im.season_mode, float(anchor.lat)),
                               self.tex_modes, roadsmod.ROADS_IN_GROUND,
                               self.mapdata.versions() if self.mapdata is not None else None,

@@ -1,13 +1,18 @@
 """nzortho.py: LINZ's aerial photos as an imagery source. Offline: the grid is checked against the tile footprints LINZ
 published (read from their STAC items on 2026-12-21), the pixels against synthetic WebP GeoTIFFs written here."""
+import contextlib
 import gzip
+import importlib.util
+import inspect
 import io
 import json
 import math
 import os
 import struct
+import subprocess
 import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
 
@@ -15,8 +20,12 @@ import numpy as np
 from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import areas  # noqa: E402
 import bcproj  # noqa: E402
+import blockworker  # noqa: E402
 import cog  # noqa: E402
+import earthd  # noqa: E402
+import farfield  # noqa: E402
 import imagery  # noqa: E402
 import nzortho  # noqa: E402
 import rangeread  # noqa: E402
@@ -265,6 +274,27 @@ class RenderTest(unittest.TestCase):
             y = int((1 - math.asinh(math.tan(math.radians(-39.9))) / math.pi) / 2 * n)
             self.assertEqual(no.render(imagery.mercator_bbox(17, x, y), 64), (None, None))
 
+    def test_a_damaged_file_hands_over_to_the_older_flight(self):
+        name = nzortho.tile_name("BL38", 1000, 27, 8)
+        a = np.zeros((720, 480, 4), np.uint8)
+        a[...] = (50, 120, 200, 255)
+        with tempfile.TemporaryDirectory() as tmp:
+            no = self.make(tmp, [_flight("a/new_2024_0.1m", 2024, 0.1), _flight("a/old_2015_0.1m", 2015, 0.1)],
+                           {("a/old_2015_0.1m", name): _webp_tiff(a, 256, BOX)})
+            opened, inner = [], no._cog
+
+            def _cog(flight, name_, level):
+                opened.append(flight.path)
+                if "new" in flight.path:
+                    raise cog.CogError("truncated")
+                return inner(flight, name_, level)
+            no._cog = _cog
+            for _ in range(2):
+                rgb, ok, used = no._chunk(np.array([[LAT]]), np.array([[LON]]), 1.0)
+                self.assertTrue(ok.all() and used)
+                self.assertLess(np.abs(rgb[0, 0].astype(int) - (50, 120, 200)).max(), 12)
+            self.assertEqual(opened.count("a/new_2024_0.1m"), 1)        # (not opened again)
+
     def test_a_missing_index_is_off(self):
         no = nzortho.NZOrtho(None, None, index_path="/nonexistent/index.json.gz")
         self.assertEqual(no.flights(), [])
@@ -291,11 +321,133 @@ class IndexTest(unittest.TestCase):
                 out.write(f.read()[:5000])
             self.assertEqual(nzortho.NZOrtho(None, None, index_path=path).flights(), [])
 
-    def test_source_is_opt_in(self):
-        on = os.environ.get("BNE_NZORTHO", "").strip().lower() in ("1", "on", "true", "yes")
-        self.assertEqual("nzortho" in imagery.DEFAULT_CHAIN, on)
+    def test_source_is_on_by_default(self):
+        """In the default chain, before the US and world sources, unless BNE_NZORTHO is off; every on spelling has the
+        default's keys."""
+        code = ("import imagery, revisit; c = imagery.DEFAULT_CHAIN; print('nzortho' in c and "
+                "c.index('ontario') < c.index('nzortho') < c.index('naipusda'), 'nzortho' in c, len(c), "
+                "revisit.switches_key())")
+        got = {}
+        for v in (None, "1", "", "0", "off", " False ", "no"):
+            env = {k: x for k, x in os.environ.items() if k != "BNE_NZORTHO"}
+            if v is not None:
+                env["BNE_NZORTHO"] = v
+            got[v] = subprocess.run([sys.executable, "-B", "-c", code], env=env, cwd=os.path.dirname(imagery.__file__),
+                                    capture_output=True, text=True, check=True).stdout.split()
+        self.assertEqual(got[None][:2], ["True", "True"])
+        self.assertEqual(got["0"][:2], ["False", "False"])
+        self.assertEqual(int(got["0"][2]), int(got[None][2]) - 1)
+        self.assertNotEqual(got["0"][3], got[None][3])
+        for on in ("1", ""):
+            self.assertEqual(got[on], got[None], on)
+        for off in ("off", " False ", "no"):
+            self.assertEqual(got[off], got["0"], off)
         s = imagery.SOURCES["nzortho"]
         self.assertTrue(s.lazy and s.export == 2 and s.bounds == nzortho.BOUNDS)
+
+
+class PlaceKeyTest(unittest.TestCase):
+    """What was saved outside New Zealand keeps its key though the chain has a new source; inside it, a key of its own."""
+    NEW = ["md6in", "ontario", "nzortho", "eox2016"]
+    OLD = ["md6in", "ontario", "eox2016"]
+    AWAY = {"Baltimore": (39.28, -76.6), "Sydney": (-33.87, 151.2), "Chatham Islands": (-43.95, -176.55),
+            "Suva": (-18.14, 178.44), "Noumea": (-22.27, 166.45)}
+    IN = {"Auckland": (-36.85, 174.76), "Bluff": (-46.6, 168.34), "East Cape": (-37.69, 178.55)}
+
+    def test_place_chain(self):
+        for name, (lat, lon) in self.AWAY.items():
+            self.assertEqual(imagery.place_chain(self.NEW, lat, lon, 0.1), self.OLD, name)
+        for name, (lat, lon) in self.IN.items():
+            self.assertEqual(imagery.place_chain(self.NEW, lat, lon, 0.0), self.NEW, name)
+        self.assertEqual(imagery.place_chain(self.NEW, -43.95, -176.55, 5.0), self.NEW)      # (a wide picture reaches it)
+        self.assertEqual(imagery.place_chain(self.NEW, 0.0, 0.0, 180.0), self.NEW)           # (the whole world)
+
+    def test_left_out_only_where_no_tile_of_it_can_be_asked_for(self):
+        src = imagery.SOURCES["nzortho"]
+        for z in (3, 5, 7, 9):
+            for x in range(2 ** z):
+                for y in range(2 ** z):
+                    if z == 9 and not (480 <= x and 290 <= y <= 340):
+                        continue
+                    lon = (x + 0.5) / 2 ** z * 360 - 180
+                    lat = math.degrees(math.atan(math.sinh(math.pi * (1 - 2 * (y + 0.5) / 2 ** z))))
+                    if imagery.in_bounds(src, z, x, y):
+                        self.assertIn("nzortho", imagery.place_chain(self.NEW, lat, lon, 180.0 / 2 ** z), (z, x, y))
+
+    def far_key(self, lat, lon, chain, i=0, level=0):
+        t = farfield.Tile(level, i, 0)
+        tex = {"px": 256, "chain": chain, "tone": 1, "leaf_on": False, "season_mode": "summer",
+               "fin": {n: "sig-" + n for n in chain}}
+        return blockworker._far_tile_key(lat, lon, t, 14, 1 / 64, 15, False, farfield.V131, tex)
+
+    def test_far_tile_keys(self):
+        for name, (lat, lon) in self.AWAY.items():
+            self.assertEqual(self.far_key(lat, lon, self.NEW), self.far_key(lat, lon, self.OLD), name)
+        for name, (lat, lon) in self.IN.items():
+            self.assertNotEqual(self.far_key(lat, lon, self.NEW), self.far_key(lat, lon, self.OLD), name)
+
+    def server(self, chain):
+        im = types.SimpleNamespace(chain=[imagery.SOURCES[n] for n in chain], leaf_on=False, season_mode="summer")
+        return types.SimpleNamespace(imagery=im)
+
+    def test_area_stamp_chain(self):
+        def at(chain, box):
+            return areas.Areas._chain_at(self.server(chain).imagery, box)
+        for box, same in (((39.2, -76.7, 39.4, -76.5), True), ((-37.0, 174.6, -36.7, 174.9), False),
+                          ((-20.0, 177.0, -16.0, -178.0), True)):       # (Fiji: across the antimeridian)
+            self.assertEqual(at(self.NEW, box) == at(self.OLD, box), same, box)
+
+    def test_server_picture_keys_name_the_chain_by_place(self):
+        """tex_key and base_revisit_key hand their chain through place_chain (their other parts need a whole server)."""
+        for fn in (earthd.Server.tex_key, earthd.Server.base_revisit_key):
+            text = inspect.getsource(fn)
+            self.assertEqual(text.count("for s in im.chain]"), text.count("place_chain([s.name for s in im.chain]"), fn)
+            self.assertIn("place_chain(", text)
+
+
+class BuildIndexTest(unittest.TestCase):
+    """tools/build_nzortho_index.py on made-up collections: no network."""
+
+    def setUp(self):
+        path = Path(__file__).resolve().parents[2] / "tools" / "build_nzortho_index.py"
+        spec = importlib.util.spec_from_file_location("build_nzortho_index", path)
+        self.mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.mod)
+        self.asked = []
+        self.mod.probe = lambda prefix, name: ("webp", 4, 3)
+
+    def flight(self, **over):
+        j = {"license": "CC-BY-4.0", "linz:geospatial_category": "urban-aerial-photos", "linz:lifecycle": "completed",
+             "gsd": 0.1, "title": "Made up", "extent": {"temporal": {"interval": [["2023-01-01T00:00:00Z", None]]}},
+             "links": [{"rel": "item", "href": "./BL38_1000_2708.json"}],
+             "providers": [{"name": "B Council ", "roles": ["licensor"]}, {"name": "A Council", "roles": ["licensor", "host"]},
+                           {"name": "A Camera", "roles": ["producer"]}]}
+        j.update(over)
+        j = {k: v for k, v in j.items() if v is not None}
+
+        def get(url, rng=None, quiet=False):
+            self.asked.append(url)
+            return json.dumps(j).encode()
+        self.mod.get = get
+        with contextlib.redirect_stderr(io.StringIO()):
+            return self.mod.flight("made-up/up_2023_0.1m/")
+
+    def test_only_cc_by_4_flights_are_taken(self):
+        got = self.flight()
+        self.assertEqual((got["p"], got["n"], got["licensors"]), ("made-up/up_2023_0.1m", 1, ["A Council", "B Council"]))
+        self.assertTrue(self.asked[0].endswith("made-up/up_2023_0.1m/rgb/2193/collection.json"))
+        for lic in (None, "", "CC-BY-NC-4.0", "CC-BY-SA-4.0", "CC-BY-3.0", "proprietary", "various", ["CC-BY-4.0"]):
+            self.assertIsNone(self.flight(license=lic), lic)
+
+    def test_credits_name_every_licensor_sorted(self):
+        names = self.mod.credited()
+        self.assertGreater(len(names), 50)
+        self.assertEqual(names, sorted(set(names)))
+        for n in ("Auckland Council", "Toit\u016b Te Whenua Land Information New Zealand", "Environment Canterbury"):
+            self.assertIn(n, names)
+        text = " ".join(Path(self.mod.CREDITS).read_text(encoding="utf-8").partition(self.mod.CREDITS_HEAD)[2].split())
+        self.assertIn(f"The {len(nzortho.NZOrtho(None, None).flights())} photo flights", text)
+        self.assertIn("The data was changed", text)
 
 
 if __name__ == "__main__":

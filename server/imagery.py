@@ -67,6 +67,7 @@ import fast     # Rust kernels (earthfast): the warp, mips and BC1 blocks
 import dmath
 import dnp
 import netfetch
+import rangeread
 import revisit
 import season
 import staging
@@ -296,12 +297,13 @@ for _n, (_url, _attr, _bounds, _kind, _leaf) in imagery_regional.REGIONAL.items(
 # fetched as images): after the regional services, like an export source
 SOURCES["bcortho"] = Source("bcortho", bcorthomod.URL, 17, bcorthomod.ATTRIBUTION, min_zoom=17, export=2, lazy=True,
                             bounds=(47.9, -130.1, 51.1, -121.9), nodata="black")
-# New Zealand's aerial photos (nzortho.py: LINZ's flights, rendered from its open GeoTIFFs): the same way. Off by default
-# (a new download host): BNE_NZORTHO=1 puts it in the chain; the roofs' photo colours follow the chain (_photo_sources)
+# New Zealand's aerial photos (nzortho.py: LINZ's flights, rendered from its open GeoTIFFs): the same way. On by default
+# (the user, 2026-12-28, once every flight's licence was checked); BNE_NZORTHO=0 (off, false, no) leaves it out of the
+# chain; the roofs' photo colours follow the chain (_photo_sources)
 SOURCES["nzortho"] = Source("nzortho", nzorthomod.URL, 17, nzorthomod.ATTRIBUTION, min_zoom=17, export=2, lazy=True,
                             bounds=nzorthomod.BOUNDS, nodata="black")
 DEFAULT_CHAIN = ("md6in", *imagery_regional.REGIONAL, *(("bcortho",) if os.environ.get("BNE_BCORTHO", "1") != "0" else ()),
-                 *(("nzortho",) if os.environ.get("BNE_NZORTHO", "").strip().lower() in ("1", "on", "true", "yes") else ()),
+                 *(() if revisit.keyed_env("BNE_NZORTHO") else ("nzortho",)),     # (keyed only when off)
                  "naipusda", "naip", "usgs", "eox2016")
 # Names --imagery still accepts and leaves out: EOX's 2023 mosaic (CC BY-NC-SA 4.0, dropped 2026-11-23)
 RETIRED = ("eox2023",)
@@ -493,6 +495,37 @@ def in_bounds(src, z, x, y):
     lat1 = math.degrees(dmath.atan(dmath.sinh(math.pi * (1 - 2 * y / k))))
     lat0 = math.degrees(dmath.atan(dmath.sinh(math.pi * (1 - 2 * (y + 1) / k))))
     return lon1 > w and lon0 < e and lat1 > s and lat0 < n
+
+
+# Sources that joined the default chain after places were saved: named in a kept picture's key only where they can have
+# drawn it, so everywhere else the key, and the picture saved under it, stays the one of before
+PLACE_KEYED = ("nzortho",)
+PLACE_PAD_DEG = 0.5             # (past a picture's own reach: its gutter, the frame's curvature)
+
+
+def place_chain(names, lat, lon, reach_deg):
+    """The chain's names (a list) as a kept picture's key holds them: without the PLACE_KEYED sources whose bounds lie
+    beyond reach_deg degrees (of latitude; a longitude's are wider by the latitude) of (lat, lon), the middle of what
+    the picture shows. Outside its bounds a source is never asked (in_bounds), so the picture is the same."""
+    dlat = float(reach_deg) + PLACE_PAD_DEG
+    far = min(abs(float(lat)) + dlat, 89.0)
+    dlon = dlat / dmath.cos(math.radians(far))
+    out = []
+    for name in names:
+        b = SOURCES[name].bounds if name in PLACE_KEYED else None
+        if b:
+            s, w, n, e = b
+            off = abs((float(lon) - (w + e) / 2 + 180.0) % 360.0 - 180.0)       # (across the antimeridian too)
+            if lat + dlat < s or lat - dlat > n or off > (e - w) / 2 + dlon:
+                continue
+        out.append(name)
+    return out
+
+
+def box_reach_deg(*metres):
+    """place_chain's reach of a picture in an anchor's frame: its coordinates (m from the anchor), the largest twice (a
+    corner is at most 1.42 of it away)."""
+    return 2.0 * max(abs(float(m)) for m in metres) / 111000.0
 
 
 # The US federal sources have no bounds (their coverage probes find where they have data); for the world map's
@@ -1051,11 +1084,12 @@ class Imagery:
         path, miss = self._paths(src, z, x, y)
         try:
             rgb, ok = bo.render(mb, TILE << k)
-        except netfetch.FetchError as e:
+        except (netfetch.FetchError, rangeread.RangeError) as e:        # (a bad range answer too: the next source stands in)
             kind = getattr(self._local, "kind", "demand")
             deferred = kind != "demand" and isinstance(e, _DEFERRED)
-            self._count(src.name + (":deferred" if deferred else ":error"))
-            raise ImageryError(f"imagery render failed: {src.name} {z}/{x}/{y}: {e}", deferred) from None
+            down = isinstance(e, netfetch.HostUnavailable)
+            self._count(src.name + (":deferred" if deferred else ":skipped" if down else ":error"))
+            raise ImageryError(f"imagery render failed: {src.name} {z}/{x}/{y}: {e}", deferred, unavailable=down) from None
         if rgb is None:
             missindex.record(miss, self.disk)
             self._count(src.name + ":404")

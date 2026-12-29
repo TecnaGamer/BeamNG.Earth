@@ -443,6 +443,14 @@ class Areas:
             pass
 
     # --- a done area's validity -----------------------------------------------------------------------
+    @staticmethod
+    def _chain_at(im, box):
+        """The imagery chain's names that count for the box (imagery.place_chain)."""
+        import imagery as imagerymod
+        s, w, n, e = box
+        wide = (e - w) % 360.0
+        return imagerymod.place_chain([src.name for src in im.chain], (s + n) / 2, w + wide / 2, max(n - s, wide) / 2)
+
     def validity(self, a):
         """The stamp of what decides whether area a's files, once done, are still the ones this server reads and
         fetches: the code's key (revisit.code_key: every update, the build switches), where the map data's cells live
@@ -489,7 +497,7 @@ class Areas:
             parts["dem_release"] = demmod.pinned_release()
             parts["dem"] = [hm(x, y) for x, y in tiles(6, 0)]
             im = self.s.imagery
-            parts["img"] = ([[s.name for s in im.chain], self._img_zoom(box)] if im is not None
+            parts["img"] = ([self._chain_at(im, box), self._img_zoom(box)] if im is not None
                             and hasattr(im, "chain") else None)
         except Exception as e:      # (an input that cannot be read now: not decided)
             log.debug("areas: %s stamp: %s: %s", a.get("id"), type(e).__name__, e)

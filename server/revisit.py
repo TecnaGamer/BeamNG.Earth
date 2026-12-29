@@ -662,7 +662,9 @@ def switch_on(name, log=None):
 KEYED_ONLY_OFF = {"BNE_GEN_GROUND": ("off", "0", "no", "false"),
                   "BNE_DECK_PIECES": ("off", "0", "no", "false"),
                   # (on by default: a rail bridge's piers kept off a motorway's verge, railways.PIER_SHOULDER_ON)
-                  "BNE_PIER_SHOULDER": ("off", "0", "no", "false")}
+                  "BNE_PIER_SHOULDER": ("off", "0", "no", "false"),
+                  # (on by default since 2026-12-28: LINZ's aerial photos in imagery.DEFAULT_CHAIN, which asks keyed_env)
+                  "BNE_NZORTHO": ("off", "0", "no", "false")}
 
 
 def keyed_env(k):
