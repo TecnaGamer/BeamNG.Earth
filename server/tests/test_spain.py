@@ -550,7 +550,7 @@ class CreditsTest(unittest.TestCase):
         text = (ROOT / rel).read_text("utf-8")
         self.assertIn("Copyright (c) 2016-2018 Mart\u00edn Gonz\u00e1lez", text)
         self.assertIn("The above copyright notice and this permission notice shall be included in all", text)
-        self.assertIn(rel, package.FILES)
+        self.assertIn(rel, package.collect())       # (the apps too: test_licence_texts)
         row = next(r for r in (ROOT / "CREDITS.md").read_text("utf-8").splitlines() if "es_provinces.bin" in r)
         self.assertIn(rel, row)
 
