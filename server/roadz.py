@@ -1105,6 +1105,34 @@ class Ept:
 
 _ASK = object()          # (an argument not given)
 
+# What a cell's heights are measured along (RoadZ._measured: its bridge parts and gap candidates on the measuring
+# layer) is kept on disk with the cells' facts, by the cell, the map data's versions and the rules it is made by: a kept
+# file is checked against it in every process (lidarz.kept_ok, _hk_kept_ok), and each decoded the measuring layer of the
+# cell and of those round it for that. MEASURED_FORMAT: bump when _bridge_parts or _box_candidates make other values.
+MEASURED_FORMAT = 1
+MEASURED_KEPT = 128         # cells' kept in memory too (a few KB each)
+
+
+def _measured_pack(parts, cands):
+    """The blobs of _measured_unpack."""
+    rings = [np.asarray(r, np.float64)[:, :2] for r, _h, _l in parts] + [np.asarray(c[1], np.float64)[:, :2] for c in cands]
+    head = {"n": [len(r) for r in rings], "parts": [[float(h), float(v)] for _r, h, v in parts],
+            "cands": [[str(c[0]), float(c[2])] for c in cands]}
+    return {"measured.json": json.dumps(head).encode("utf-8"),
+            "lonlat.f8": (np.concatenate(rings) if rings else np.zeros((0, 2))).astype("<f8").tobytes()}
+
+
+def _measured_unpack(blobs):
+    """(parts, cands) of _measured_pack's blobs, bit for bit (json gives a float64 back as it was). Raises on others."""
+    head = json.loads(blobs["measured.json"])
+    n, parts, cands = head["n"], head["parts"], head["cands"]
+    pts = np.frombuffer(blobs["lonlat.f8"], "<f8").reshape(-1, 2).astype(np.float64)
+    if len(n) != len(parts) + len(cands) or sum(n) != len(pts):
+        raise ValueError("measured inputs: lengths")
+    rings = [r.copy() for r in np.split(pts, np.cumsum(n)[:-1])] if n else []
+    return ([(r, h, v) for r, (h, v) in zip(rings, parts)],
+            [(f, r, h) for r, (f, h) in zip(rings[len(parts):], cands)])
+
 
 class RoadZ:
     """The heights the sources know, per cell (see the module docstring). md: the server's MapData (its fetcher, its
@@ -1115,6 +1143,7 @@ class RoadZ:
         self.fetcher = fetcher
         self.md = md
         self._mem = OrderedDict()           # (source, cell) -> Lines
+        self._measured_mem = OrderedDict()  # _measured's key -> (parts, cands)
         self._enu = OrderedDict()           # (frame, source, cell) -> segment arrays
         self._off = {}                      # (source, cell) -> the cell's datum offset (None: none)
         self._dropped = set()               # cells this run goes without the lidar of: their reads stop (_read)
@@ -1801,12 +1830,26 @@ class RoadZ:
                 at += n
             if at != len(lines.gaps):
                 return False
+            # (the rounds go through the measuring layer itself: a yes is kept as _measured's answer is, for this
+            # identity and these stretches)
+            import revisit
+            import roads
+            mine = self._measured_key(key)
+            vk = revisit.format_key("cellfacts", roads.FACTS_FORMAT, "hkkept", HK_GAP_ROUNDS, mine[1], lines.hkid, repr(lines.gaps)) \
+                if mine is not None else None
+            if vk is not None and revisit.load(revisit.CACHE_DIR, "cellfacts", vk) is not None:
+                return True
+            faults = (revisit.thread_faults(), revisit.thread_lidar_faults())
             parts, cands, feats, covered = self._hk_map(key)
             asked, got = [], []
             if cands:
                 kept = iter(rounds)
                 asked, got = _hk_rounds(feats, cands, covered, lambda new: next(kept, []))
-            return _hk_identity(key, parts, asked, got) == lines.hkid
+            ok = _hk_identity(key, parts, asked, got) == lines.hkid
+            if ok and vk is not None and feats is not None and roads.measured_final(feats, mine[0]) \
+                    and faults == (revisit.thread_faults(), revisit.thread_lidar_faults()) and self._measured_key(key) == mine:
+                revisit.store(revisit.CACHE_DIR, "cellfacts", vk, {"kept.json": b"true"})
+            return ok
         except Exception as e:
             log.info("roadz: kept Hong Kong cell %s: %s: %s", key, type(e).__name__, e)
             return False
@@ -2051,6 +2094,58 @@ class RoadZ:
         view = getattr(self.md, "measuring", None)
         return (view() if view is not None else self.md).cell(key, layers=("roads",), kind="demand").layers.get("roads")
 
+    def _measured_key(self, key):
+        """The key _measured's answer for cell key is kept under now, or None (nothing kept: a stand-in for the map
+        data). The cell and its map data's versions are the facts' own key (roads._facts_key), without a decode."""
+        view = getattr(self.md, "measuring", None)
+        import revisit
+        if view is None or not revisit.ON or revisit.CACHE_DIR is None:
+            return None
+        import roads
+        cid = (str(key), "roads", json.dumps(view().versions(), sort_keys=True))
+        return cid, revisit.format_key(
+            "cellfacts", roads.FACTS_FORMAT, "measured", MEASURED_FORMAT, cid, bool(roads.LIDAR_GAPS_ON),
+            bool(roads.MAPPED_RANGES()), CLIP_PAD_M, roads.MIN_PART, roads.LIDAR_GAP_TOUCH_M, roads.LIDAR_GAP_REACH_M)
+
+    def _measured(self, key):
+        """(parts, cands): _bridge_parts and _gap_candidates of cell key on the measuring layer (_measured_roads), from
+        memory or disk where they were made before (MEASURED_FORMAT). One made short of anything (a stand-in layer, a
+        fault, versions that moved meanwhile) is kept nowhere."""
+        import revisit
+        import roads
+        key = mapcells.CellKey(int(key[0]), int(key[1]), int(key[2]))
+        got = self._measured_key(key)
+        if got is not None:
+            cid, k = got
+            with self._lock:
+                have = self._measured_mem.get(k)
+                if have is not None:
+                    self._measured_mem.move_to_end(k)
+                    return have
+            kept = revisit.load(revisit.CACHE_DIR, "cellfacts", k)
+            if kept is not None:
+                try:
+                    return self._measured_keep(k, _measured_unpack(kept[0]))
+                except (KeyError, ValueError, TypeError):
+                    pass                            # (unreadable: made again)
+        faults = (revisit.thread_faults(), revisit.thread_lidar_faults())
+        feats = self._measured_roads(key)
+        if feats is None or not len(feats):
+            return [], []
+        out = (self._bridge_parts(key, feats), _box_candidates(feats, key) if roads.LIDAR_GAPS_ON else [])
+        if got is not None and roads.measured_final(feats, cid) \
+                and faults == (revisit.thread_faults(), revisit.thread_lidar_faults()) and self._measured_key(key) == got:
+            revisit.store(revisit.CACHE_DIR, "cellfacts", k, _measured_pack(*out))
+            self._measured_keep(k, out)
+        return out
+
+    def _measured_keep(self, k, out):
+        with self._lock:
+            self._measured_mem[k] = out
+            while len(self._measured_mem) > MEASURED_KEPT:
+                self._measured_mem.popitem(last=False)
+        return out
+
     def _bridges(self, key):
         """[(lonlat (k, 2), half width)] of the cell's road bridge parts within CLIP_PAD_M of its box."""
         return [(ring, half) for ring, half, _level in self._bridge_parts(key)]
@@ -2058,10 +2153,10 @@ class RoadZ:
     def _bridge_parts(self, key, feats=_ASK):
         """[(lonlat (k, 2), half width, the map's level)] of _bridges' parts. The level (roads._bridge_level_spans: the
         map's level rule, 1 for a bridge without one) as roads.bridge_levels has it; 1 where a part's pieces do not
-        line up with the spans. feats: the roads layer (default the measuring one, _measured_roads)."""
+        line up with the spans. feats: the roads layer (default the measuring one, _measured)."""
         import roads
         if feats is _ASK:
-            feats = self._measured_roads(key) if self.md else None
+            return list(self._measured(key)[0]) if self.md else []
         if feats is None or not len(feats):
             return []
         lon0, lat0, lon1, lat1 = key.bounds()
@@ -2093,10 +2188,7 @@ class RoadZ:
         import roads
         if not roads.LIDAR_GAPS_ON or not self.md:
             return []
-        feats = self._measured_roads(key)
-        if feats is None or not len(feats):
-            return []
-        return _box_candidates(feats, key)
+        return list(self._measured(key)[1])
 
     def lidar_inputs(self, key):
         """(parts, cands, names) of what cell key's lidar read measures along: its bridge parts [(lonlat, half

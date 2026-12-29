@@ -1087,6 +1087,12 @@ def _fact_cell(state, *, run_ranges=False):
     return state.get("_bnge_cell")
 
 
+def measured_final(feats, cid):
+    """Is measuring layer feats (MapData.measuring) whole and of cell id cid: may what roadz made of it be kept?"""
+    st = feats.__dict__
+    return "_bnge_fallback" not in st and not _marked(st) and st.get("_bnge_cell") == cid
+
+
 def _facts_key(feats, kind, extra):
     cid = _fact_cell(feats.__dict__)
     import revisit
