@@ -36,7 +36,16 @@ fn country(p: SnowParams, size: f64, v: Array2<u8>, ice: (i32, i32), u: Array2<f
         area: (-0.5 * size, -0.5 * size, size), origin: AT, u, gx, gy, uarea: (-0.5 * size, -0.5 * size, step),
         geo: [geo(&|y, _| AT.0 + y), geo(&|_, x| AT.1 + x), geo(&|_, _| 0.0), geo(&|_, _| NO_ELA), geo(&|_, _| 0.6)],
         field: Some(field), p, road: None, leaf: None, trees: None, wsh: Some(WaterShare::new(pack)), water: None,
+        ground: None,
     }
+}
+
+/// The ground under country()'s square, WOOD_LOW_M and more past it: heights of (x east, y north) m from its middle, about
+/// `step` m apart.
+fn ground(size: f64, step: f64, height: impl Fn(f64, f64) -> f64) -> Ground {
+    let n = ((size + 480.0) / step).ceil() as usize + 1;
+    let at = |k: usize| -0.5 * size - 240.0 + k as f64 * step;
+    Ground { h: Array2::from_shape_fn((n, n), |(j, i)| height(at(i), at(j))), x0: at(0), y0: at(0), step }
 }
 
 /// The pack cell (row, column) of a grid of dim cells in which texel (i, j) of a px texture of country() lies.
@@ -124,6 +133,44 @@ fn photo(r: &mut Random, size: f64, px: usize, v: &Array2<u8>) -> Array3<u8> {
     out
 }
 
+/// Islands in a lake: (east, north) of the middle, radius, height (m); a flat top, its flanks down over a third of the radius.
+type Island = (f64, f64, f64, f64);
+
+fn island_height(islands: &[Island], x: f64, y: f64) -> f64 {
+    islands.iter().fold(0.0, |h: f64, &(ex, ny, radius, top)| {
+        let d = ((x - ex) * (x - ex) + (y - ny) * (y - ny)).sqrt() / radius;
+        h.max(top * (3.0 * (1.0 - d)).clamp(0.0, 1.0))
+    })
+}
+
+/// A hash of `scenes` textures of a frozen lake with islands, wooded and not, each at two states of ice, its heights as far
+/// apart as a near and as a far texture's.
+fn islands(seed: u64, scenes: usize, px: usize, p: SnowParams) -> u64 {
+    let mut h = crate::snow::Fnv::new();
+    let mut r = Random(seed);
+    for _ in 0..scenes {
+        let size = [3000.0, 6000.0][r.next(2) as usize];
+        let v = Array2::from_shape_fn((60, 60), |(j, i)| if (18..42).contains(&j) && (20..44).contains(&i) { r.within(60, 245) } else { 0 } as u8);
+        let half = (size * 0.5) as i64;
+        let all: Vec<Island> = (0..9).map(|_| (r.within(-half, half) as f64, r.within(-half, half) as f64, r.within(40, 500) as f64,
+                                               r.within(0, 14) as f64)).collect();
+        let (water, wood, field) = ([36, 42, 50], [30, 41, 38], [130, 128, 100]);
+        let img = Array3::from_shape_fn((px, px, 3), |(i, j, ch)| {
+            let t = size / px as f64;
+            let (x, y) = ((j as f64 + 0.5) * t - 0.5 * size, 0.5 * size - (i as f64 + 0.5) * t);
+            let on = all.iter().position(|&(ex, ny, radius, _)| (x - ex) * (x - ex) + (y - ny) * (y - ny) < radius * radius);
+            (match on { Some(k) if k % 4 == 3 => field, Some(_) => wood, None => water }[ch] + r.within(-6, 6)) as u8
+        });
+        let step = [45.0, 72.0, 88.0][r.next(3) as usize];
+        for _ in 0..2 {
+            let mut look = country(p, size, v.clone(), (r.next(9) as i32, r.next(9) as i32), Array2::from_elem((33, 33), 120.0));
+            look.ground = Some(ground(size, step, |x, y| 120.0 + island_height(&all, x, y)));
+            look.apply_core(img.view(), None).expect("snow").iter().for_each(|&x| h.add(x as i64));
+        }
+    }
+    h.0
+}
+
 /// A hash of `scenes` textures of px texels a side, each drawn with two states of ice, some of them with a map's water mask.
 fn selftest(seed: u64, scenes: usize, px: usize, p: SnowParams) -> u64 {
     let mut h = crate::snow::Fnv::new();
@@ -151,12 +198,16 @@ fn selftest(seed: u64, scenes: usize, px: usize, p: SnowParams) -> u64 {
     h.0
 }
 
-/// selftest for test_snowcover.py and Wine; params: snowcover.PARAMS (None: the copy here).
+/// selftest and islands for test_snowcover.py and Wine; params: snowcover.PARAMS (None: the copy here).
 #[pyfunction]
 #[pyo3(signature = (seed, scenes, px, params=None))]
 pub fn snowlook_selftest(seed: u64, scenes: usize, px: usize, params: Option<Vec<f64>>) -> PyResult<u64> {
     let p = SnowParams::from_slice(params.as_deref().unwrap_or(&PARAMS))?;
-    Ok(selftest(seed, scenes, px.clamp(2, 1024), p))
+    Ok(both(seed, scenes, px.clamp(2, 1024), p))
+}
+
+fn both(seed: u64, scenes: usize, px: usize, p: SnowParams) -> u64 {
+    selftest(seed, scenes, px, p) ^ islands(seed, scenes, px, p).rotate_left(17)
 }
 
 #[cfg(test)]
@@ -235,6 +286,9 @@ mod tests {
             assert!(open <= water && (still * frozen < 1.0 || open == 0.0));
             assert_eq!(water_split(water, lake, 1.0, 1.0), (lake, 0.0), "a frozen lake has no open water");
             assert_eq!(water_split(water, lake, 0.0, 1.0), (0.0, water), "a river no ice");
+            // a wood in it (SnowLook.wood takes it off the lake): the less ice for it, the open water as it was
+            let (less, same) = water_split(water, lake * (1.0 - q()), still, frozen);
+            assert!(less <= ice && same == open);
         }
     }
 
@@ -449,14 +503,171 @@ mod tests {
         assert!((24..=32).all(|i| g.body[(25, i)] < 75), "{:?}", g.body.row(25));
     }
 
+    const WOOD: [u8; 3] = [30, 41, 38];         // (a wood on Haukivesi's islands: as dark as its water, a little greener)
+    const WATER: [u8; 3] = [36, 42, 52];
+
+    /// A lake of cells `share` with these islands, of colour `wood`, drawn with this ice; map: as the map's water mask says of it all.
+    fn lake_with(islands: &[Island], share: u8, ice: i32, wood: [u8; 3], step: f64, map: Option<u8>) -> Array3<u8> {
+        let size = 6000.0;
+        let v = Array2::from_shape_fn((N, N), |(j, i)| if j > 20 && j < 40 && i > 15 && i < 45 { share } else { 0 });
+        let t = size / PX as f64;
+        let img = paint(size, |c, (i, j)| {
+            let (x, y) = ((j as f64 + 0.5) * t - 0.5 * size, 0.5 * size - (i as f64 + 0.5) * t);
+            if v[c] == 0 { FIELD } else if island_height(islands, x, y) > 0.0 { wood } else { WATER }
+        });
+        let mut look = country(params(), size, v, (ice, ice), Array2::from_elem((33, 33), 120.0));
+        look.ground = Some(ground(size, step, |x, y| 120.0 + island_height(islands, x, y)));
+        look.water = map.map(|m| Array2::from_elem((PX, PX), m));
+        look.apply_core(img.view(), None).expect("snow")
+    }
+
+    /// The texel of (east, north) m from the middle of lake_with's texture.
+    fn texel(x: f64, y: f64) -> (usize, usize) {
+        let t = 6000.0 / PX as f64;
+        (((3000.0 - y) / t) as usize, ((x + 3000.0) / t) as usize)
+    }
+
+    #[test]
+    fn a_wooded_island_stays_wood() {
+        let islands = [(-900.0, 400.0, 200.0, 6.0), (700.0, -500.0, 350.0, 12.0)];
+        for share in [130, 200, 240] {
+            for step in [45.0, 60.0] {
+                let frozen = lake_with(&islands, share, 8, WOOD, step, None);
+                let land = lake_with(&islands, share, 8, WOOD, step, Some(WATER_LAND));
+                let (lake, snow) = (texel(0.0, 1500.0), top(&frozen, 2, 2));
+                assert!(top(&frozen, lake.0, lake.1) > snow - 30, "the lake is white: {}", top(&frozen, lake.0, lake.1));
+                for (x, y, _, _) in islands {
+                    for (dx, dy) in [(0.0, 0.0), (80.0, 0.0), (0.0, -80.0)] {
+                        let (i, j) = texel(x + dx, y + dy);
+                        assert!((0..3).all(|ch| frozen[(i, j, ch)] == land[(i, j, ch)]), "share {share}, {x} {y}: as any wood");
+                        assert!(top(&frozen, i, j) < top(&frozen, lake.0, lake.1) - 60, "{}", top(&frozen, i, j));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_low_island_stays_ice() {
+        // (reeds, a shoal, or what the heights do not know: pale in a white lake, never a dark hole in it)
+        let low = [(-900.0, 400.0, 200.0, 1.5), (700.0, -500.0, 350.0, 2.0)];
+        let frozen = lake_with(&low, 200, 8, WOOD, 45.0, None);
+        for (x, y, _, _) in low {
+            let (i, j) = texel(x, y);
+            assert!(top(&frozen, i, j) > top(&frozen, 2, 2) - 60, "{}", top(&frozen, i, j));
+        }
+        // ... and so do high ones as blue as the water (the photo's water beside a steep shore), and all where the heights
+        // are too far apart to tell
+        let high = [(-900.0, 400.0, 200.0, 6.0)];
+        let (i, j) = texel(-900.0, 400.0);
+        for (colour, step) in [([36, 44, 56], 45.0), (WOOD, 120.0)] {
+            let frozen = lake_with(&high, 200, 8, colour, step, None);
+            assert!(top(&frozen, i, j) > top(&frozen, 2, 2) - 60, "{colour:?} {step}: {}", top(&frozen, i, j));
+        }
+    }
+
+    #[test]
+    fn a_green_lake_has_no_dark_ring() {
+        // algae: as green as a wood, to its shores; round it fields rising 5 m in 100 m
+        let size = 6000.0;
+        let v = Array2::from_shape_fn((N, N), |(j, i)| match (j, i) {
+            (26..=33, 26..=33) => 240,
+            (25..=34, 25..=34) => 130,
+            _ => 0,
+        });
+        let t = size / PX as f64;
+        let m_lon = 111320.0 * AT.0.to_radians().dcos();
+        // (how far a point is outside the lake: it ends in the middle of its outer cells)
+        let out = move |x: f64, y: f64| (x.abs() - 4.5 * PACK_RES * m_lon).max(y.abs() - 4.5 * PACK_RES * 111320.0).max(0.0);
+        let paint_it = |lake: [u8; 3]| paint(size, |_, (i, j)| {
+            if out((j as f64 + 0.5) * t - 0.5 * size, 0.5 * size - (i as f64 + 0.5) * t) > 0.0 { FIELD } else { lake }
+        });
+        let mut look = country(params(), size, v.clone(), (8, 8), Array2::from_elem((33, 33), 120.0));
+        let (img, blue) = (paint_it([33, 49, 48]), paint_it(WATER));
+        let bare = look.apply_core(img.view(), None).expect("snow");
+        look.ground = Some(ground(size, 45.0, |x, y| 120.0 + 0.05 * out(x, y)));
+        let frozen = look.apply_core(img.view(), None).expect("snow");
+        assert_eq!(frozen, bare, "flat water is ice whatever its colour");
+        // ... and to its shores and round them nowhere much darker than a blue one: but in its last two texels, whose 5 x 5
+        // take in the field (LAKE_GB), and at its four corners, mostly land by their 3 x 3 cells: hardly a lake there
+        let blue = look.apply_core(blue.view(), None).expect("snow");
+        for i in 0..PX {
+            for j in 0..PX {
+                let c = cell_of(size, PX, (N, N), i, j);
+                let (x, y) = ((j as f64 + 0.5) * t - 0.5 * size, 0.5 * size - (i as f64 + 0.5) * t);
+                let edge = out(x, y) == 0.0 && out(x + 2.0 * t * x.signum(), y + 2.0 * t * y.signum()) > 0.0;
+                if edge || [25, 26, 33, 34].contains(&c.0) && [25, 26, 33, 34].contains(&c.1) {
+                    continue;
+                }
+                assert!(top(&frozen, i, j) > top(&blue, i, j) - 40, "texel {i} {j}: {}, blue {}", top(&frozen, i, j), top(&blue, i, j));
+            }
+        }
+    }
+
+    #[test]
+    fn an_open_lake_and_a_river_ask_for_no_wood() {
+        let islands = [(-900.0, 400.0, 200.0, 6.0)];
+        assert_eq!(lake_with(&islands, 200, 0, WOOD, 45.0, None), lake_with(&islands, 200, 0, WOOD, 120.0, None));
+        // a river of 0.4 water through wooded banks 10 m up: no still water, so nothing asks
+        let size = 6000.0;
+        let v = Array2::from_shape_fn((N, N), |(j, _)| if j == 30 { 100 } else { 0 });
+        let img = paint(size, |c, _| if v[c] == 0 { WOOD } else { WATER });
+        let mut look = country(params(), size, v, (8, 8), Array2::from_elem((33, 33), 120.0));
+        let before = look.apply_core(img.view(), None).expect("snow");
+        look.ground = Some(ground(size, 45.0, |_, y| 120.0 + (y.abs() * 0.1).min(10.0)));
+        assert!(look.wood(img.as_slice().unwrap(), PX, &look.coarse(PX).unwrap()).is_none());
+        assert_eq!(look.apply_core(img.view(), None).expect("snow"), before);
+    }
+
+    #[test]
+    fn a_wood_is_the_same_in_every_texture() {
+        // a texture and its four quarters over the same ground: each texel's answer alike (the heights reach past the edges)
+        let islands = [(-100.0, 60.0, 260.0, 7.0), (1500.0, 40.0, 180.0, 5.0), (-1400.0, -1500.0, 500.0, 9.0)];
+        let (size, n) = (6000.0, 256);
+        let v = Array2::from_elem((N, N), 240u8);
+        let photo = |x0: f64, y0: f64, side: f64, px: usize| Array3::from_shape_fn((px, px, 3), |(i, j, ch)| {
+            let t = side / px as f64;
+            let (x, y) = (x0 + (j as f64 + 0.5) * t, y0 + side - (i as f64 + 0.5) * t);
+            if island_height(&islands, x, y) > 0.0 { WOOD[ch] } else { WATER[ch] }
+        });
+        let wood = |x0: f64, y0: f64, side: f64, px: usize| {
+            let mut look = country(params(), size, v.clone(), (8, 8), Array2::from_elem((33, 33), 120.0));
+            look.area = (x0, y0, side);
+            for (k, g) in look.geo.iter_mut().enumerate().take(2) {
+                let m = [111320.0, 111320.0 * AT.0.to_radians().dcos()][k];
+                *g = Array2::from_shape_fn((3, 3), |(j, i)| if k == 0 { AT.0 + (y0 + side - 0.5 * j as f64 * side) / m }
+                                                            else { AT.1 + (x0 + 0.5 * i as f64 * side) / m });
+            }
+            look.ground = Some(ground(size, 45.0, |x, y| 120.0 + island_height(&islands, x, y)));
+            let img = photo(x0, y0, side, px);
+            let w = look.wood(img.as_slice().unwrap(), px, &look.coarse(px).unwrap()).expect("a frozen lake");
+            Array2::from_shape_fn((px, px), |(i, j)| w.at(i, j))
+        };
+        let whole = wood(-0.5 * size, -0.5 * size, size, n);
+        assert!(whole.iter().filter(|&&x| x > 0.5).count() > 500);
+        for (a, b) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+            let part = wood(-0.5 * size + b as f64 * 0.5 * size, 0.5 * size - (a + 1) as f64 * 0.5 * size, 0.5 * size, n / 2);
+            for ((i, j), &x) in part.indexed_iter() {
+                // (but for the last texels' mean, which has no photo past the edge: a far texture's gutter covers it)
+                if (1..n / 2 - 1).contains(&i) && (1..n / 2 - 1).contains(&j) {
+                    assert_eq!(x, whole[(a * n / 2 + i, b * n / 2 + j)], "{a} {b}: {i} {j}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn selftest_is_the_same_everywhere() {
-        let h = selftest(1, 8, 96, params());
-        assert_eq!(h, selftest(1, 8, 96, params()));
-        assert_ne!(h, selftest(2, 8, 96, params()));
+        // (the lakes without woods in them as they were before those were told from the ice)
+        assert_eq!(selftest(1, 8, 96, params()), LAKES);
+        let h = both(1, 8, 96, params());
+        assert_eq!(h, both(1, 8, 96, params()));
+        assert_ne!(h, both(2, 8, 96, params()));
+        assert_ne!(islands(1, 8, 96, params()), islands(2, 8, 96, params()));
         assert_eq!(h, GOLDEN, "the lakes' drawing changed (or this platform draws it differently)");
     }
 
-    /// selftest(1, 8, 96), the same number on Linux and Windows (test_snowcover.py LOOK_SELFTEST is the same one).
-    const GOLDEN: u64 = 7910895183259493197;
+    const LAKES: u64 = 7910895183259493197;
+    /// snowlook_selftest(1, 8, 96), the same number on Linux and Windows (test_snowcover.py LOOK_SELFTEST is the same one).
+    const GOLDEN: u64 = 4816011033728749426;
 }

@@ -5141,7 +5141,8 @@ def _far_global_tile(z, x, y, zoom, ref_zoom, layout, tex, b):
         photo = imagerymod.FarPhoto(np.asarray(photo, np.uint8), None)  # provider RGB already has its seasonal grade
     import snowcover
     n = photo.write(tex["path"], rock, imagerymod.FAR_SRGB,
-                    snow=snowcover.look_from_rock(tex.get("snow"), geotiles.frame(x, y, z), rock))
+                    snow=snowcover.look_from_rock(tex.get("snow"), geotiles.frame(x, y, z), rock,
+                                                  heights=snowcover.sampler(_s)))
     if b.complete:      # (its shape tinted from this photo: kept only from a whole one, rule K)
         _keep_fin_global(z, x, y, zoom, ref_zoom, layout, built, px, tex.get("keep_fin"), tex["path"], b)
     return built, (n, used)
@@ -5306,7 +5307,8 @@ def _base_photo(lat, lon, x0, y0, size, px, tex, buildings, rock_zoom, path, cac
             road, water = snowcover.masks(frame, x0, y0, size, rgb.shape[0],
                                           getattr(_s, "surface", None) if roadsmod.ROADS_IN_GROUND else None,
                                           _s.widths, getattr(_s, "md", None))
-            rgb = snowcover.apply_kept(tex["snow"], rgb, frame, x0, y0, size, U, x0, y0, size / (n - 1), road, water)
+            rgb = snowcover.apply_kept(tex["snow"], rgb, frame, x0, y0, size, U, x0, y0, size / (n - 1), road, water,
+                                       snowcover.sampler(_s))
         return rgb
 
     fast.require(564, "terrain base rendering")
@@ -5584,7 +5586,8 @@ def _far_tile_(aid, lat, lon, tile, zoom, q, ref_zoom, with_sink, layout, tex, m
             road, water = snowcover.masks(frame, *sq, px, _paint_surface() if roadsmod.ROADS_IN_GROUND else None,
                                           _s.widths, getattr(_s, "md", None), pads=pads or ())
         n = rgb.write(tex["path"], rock, imagerymod.FAR_SRGB, paint=paint,
-                      snow=snowcover.look_from_rock(tex.get("snow"), frame, rock, road, water))
+                      snow=snowcover.look_from_rock(tex.get("snow"), frame, rock, road, water,
+                                                    snowcover.sampler(_s)))
         rgb = None
     elif built.grid is not None:          # (earthd.Server.rock_faces)
         try:
@@ -5626,7 +5629,7 @@ def _far_tile_(aid, lat, lon, tile, zoom, q, ref_zoom, with_sink, layout, tex, m
                                               _s.widths, getattr(_s, "md", None), pads=pads or ())
             rgb = snowcover.apply_kept(tex["snow"], rgb, frame, *sq, g, x0, y0,
                                        tile.size / (g.shape[1] - 1) if g is not None and g.ndim == 2 else 1.0, road,
-                                       water)
+                                       water, snowcover.sampler(_s))
         n = genground.write_far_dds(tex["path"], rgb, imagerymod.FAR_SRGB)
     return built, (n, used)
 
