@@ -1354,7 +1354,7 @@ mod tests {
         }
         let edge = at(4.99, &[-20.0, 20.0]);
         assert!(edge[0].abs() < 0.02 && (edge[1] - 2.0).abs() < 0.02, "{edge:?}");
-        // (a second higher road on another level, 8 m down or 10 m up on the other side, takes under 0.1 m off the near one's ease)
+        // (a second higher road on another level on the other side: 9 m off the side road's height 4 % of its ease is left)
         let aside = |z2: Option<f64>| {
             let a = arr2(&[[0.0, -60.0], [9.0, -60.0], [-9.0, -60.0]]);
             let b = arr2(&[[0.0, 60.0], [9.0, 60.0], [-9.0, 60.0]]);
@@ -1372,9 +1372,10 @@ mod tests {
             bucketed(px.view(), py.view(), base.view(), &s, &prm(), None)
         };
         let alone = aside(None);
-        for z2 in [-8.0, 10.0] {
+        // (an ease ends at wall_cut + rank_height_fade, 10 m of height difference: past it nothing is left of the second's)
+        for (z2, most) in [(-9.5, 1e-9), (11.5, 1e-9), (-8.0, 0.1), (10.0, 0.1)] {
             let got = aside(Some(z2));
-            assert!(got.iter().zip(&alone).all(|(a, b)| (a - b).abs() < 0.1), "{z2}: {got:?} {alone:?}");
+            assert!(got.iter().zip(&alone).all(|(a, b)| (a - b).abs() < most), "{z2}: {got:?} {alone:?}");
         }
     }
 
