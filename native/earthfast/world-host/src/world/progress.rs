@@ -142,7 +142,10 @@ mod tests {
         assert!(beat.get().contains(r#""requestId":2,"#), "{beat}");
         p.end(new, true);
         assert!(p.waiting.is_none());
-        begin(&mut p, 3);
+        let failed = begin(&mut p, 3);
+        p.end(failed, false);
+        assert!(p.waiting.is_none());
+        begin(&mut p, 4);
         p.close();
         assert!(p.waiting.is_none());
     }

@@ -302,7 +302,7 @@ The worker lists a snow slot when the original terrain could receive deep snow. 
 All modes of the server send these as the Python server does:
 
 - `anchor_progress` at once and then every two seconds until the answer to `prepare_anchor`. A newer request ends the messages of the older one. The server looks five times a second, so a message can be up to 0.2 s late.
-- `koppen` in `anchor_ready`, the climate class of the place for the seasons of the trees. The class map is part of the program, and the greeting names its source.
+- `koppen` in `anchor_ready`, the climate class of the place for the seasons of the trees. The frame of a map view has none. The class map is part of the program, and the greeting names its source.
 - `load_progress` after a pose of the active anchor, only when it changes and at most twice a second. This server has no roads, trees or far tiles to count and sends no better block later, so the counts are always complete. Without the message the mod shows "Loading" for ten minutes after each teleport. The numbers of running downloads stay at zero, even in a session that downloads its elevation.
 
 ## Finished terrain from a Python worker

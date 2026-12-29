@@ -136,8 +136,9 @@ fn a_long_preparation_beats_until_its_answer_and_an_older_one_not_at_all() {
         cmd.env("BNGE_PINNED_DEM", root.0.join("dem"))
             .env("BNGEARTH_JOB_WORKER", fake(&root.0));
     });
-    let mut player = connect(port);
+    let [mut player, mut other] = [connect(port), connect(port)];
     hello(&mut player, &sid);
+    hello(&mut other, &sid);
     ask(&mut player, 1, (0., 0.));
     assert!(text(&mut player).contains(r#""stage":"preparing""#));
     thread::sleep(Duration::from_millis(500));
@@ -150,8 +151,9 @@ fn a_long_preparation_beats_until_its_answer_and_an_older_one_not_at_all() {
         "{ready}"
     );
     assert!(ready.ends_with(r#","koppen":29}"#), "{ready}");
-    // The answer was the last message about this request.
+    // The answer was the last message about this request. Another player hears nothing of it.
     thread::sleep(Duration::from_millis(2500));
     assert_eq!(others(&mut player), [""; 0]);
+    assert_eq!(others(&mut other), [""; 0]);
     stop(&mut server);
 }
