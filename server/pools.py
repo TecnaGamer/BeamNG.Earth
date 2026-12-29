@@ -11,6 +11,7 @@ import budget
 import functools
 import jobtrace
 import logging
+import math
 import os
 import signal
 import stat
@@ -287,15 +288,10 @@ HUNG_DUMP_S = float(os.environ.get("BNGE_HUNG_DUMP_S", "") or 240.0)
 HUNG_DUMP_STUCK_S = 30.0    # s later: faulthandler's own timer (_arm_dump)
 
 
-def _dump_stacks(armed, fd):
+def _dump_stacks(fd):
     """Every thread's stack to fd in one piece, from a Python thread: the others hold still meanwhile (the GIL)."""
     import faulthandler
     try:
-        with armed.lock:
-            if armed.done:
-                return
-            armed.done = True
-            faulthandler.cancel_dump_traceback_later()
         text = b"Timeout (%.0f s)!\n" % HUNG_DUMP_S
         try:
             with tempfile.TemporaryFile() as fh:
@@ -316,39 +312,80 @@ def _dump_stacks(armed, fd):
 
 
 class _Armed:
-    """An armed stack dump (_arm_dump): off() ends it."""
-    __slots__ = ("lock", "done", "timer")
+    """An armed stack dump (_arm_dump): at (monotonic s) its time, fd where it goes; off() ends it."""
+    __slots__ = ("at", "fd")
 
-    def __init__(self):
-        self.lock, self.done, self.timer = threading.Lock(), False, None
+    def __init__(self, at, fd):
+        self.at, self.fd = at, fd
 
     def off(self):
+        _dumper.off(self)
+
+
+class _Dumper:
+    """The process's one thread that writes its jobs' stack dumps when their time comes, started with the first job and
+    kept (a threading.Timer a job was a thread a job). It sleeps until the earliest time it knew when it fell asleep:
+    a later job never wakes it, so short jobs one after another cost it one wake-up in HUNG_DUMP_S."""
+
+    def __init__(self):
+        self.cond = threading.Condition(threading.Lock())
+        self.jobs = []          # (the _Armed whose dump is not written and not called off)
+        self.wake = 0.0         # (monotonic s the thread sleeps until)
+        self.thread = None
+
+    def add(self, armed):
+        with self.cond:
+            self.jobs.append(armed)
+            if self.thread is None or not self.thread.is_alive():       # (dead: a forked child's)
+                self.thread = threading.Thread(target=self._run, name="hung-dump", daemon=True)
+                self.thread.start()
+            elif armed.at < self.wake:
+                self.cond.notify()
+
+    def off(self, armed):
         import faulthandler
-        self.timer.cancel()
-        with self.lock:         # (its dump under way has cancelled faulthandler's: the next job's is left alone)
-            if not self.done:
-                self.done = True
+        with self.cond:         # (its dump under way has cancelled faulthandler's: the next job's is left alone)
+            if armed in self.jobs:
+                self.jobs.remove(armed)
                 faulthandler.cancel_dump_traceback_later()
+
+    def _run(self):
+        import faulthandler
+        while True:
+            with self.cond:
+                while True:
+                    now = time.monotonic()
+                    first = min(self.jobs, key=lambda j: j.at, default=None)
+                    if first is not None and first.at <= now:
+                        break
+                    self.wake = math.inf if first is None else first.at
+                    self.cond.wait(None if first is None else first.at - now)
+                self.jobs.remove(first)
+                faulthandler.cancel_dump_traceback_later()
+            _dump_stacks(first.fd)
+
+
+_dumper = _Dumper()
 
 
 def _arm_dump():
-    """A stack dump after HUNG_DUMP_S (its _Armed), or None (off, or no stderr: pythonw). By a Python timer, not
-    faulthandler's dump_traceback_later: that one reads the threads' frames without the GIL, while they run, and a road
-    tile past 240 s crashed its process that way (2 of 8 runs at Yokohama; 3 of 3 with 20 busy threads in a test). It is
-    left for a process whose GIL a native call holds for good: no Python timer runs there, and no frame changes. (A
-    process stopped, or a machine asleep, across both times can still get that one while its threads run.)"""
+    """A stack dump after HUNG_DUMP_S (its _Armed), or None (off, or no stderr: pythonw). By a Python thread (_Dumper),
+    not faulthandler's dump_traceback_later: that one reads the threads' frames without the GIL, while they run, and a
+    road tile past 240 s crashed its process that way (2 of 8 runs at Yokohama; 3 of 3 with 20 busy threads in a test).
+    It is left for a process whose GIL a native call holds for good: no Python thread runs there, and no frame changes.
+    (A process stopped, or a machine asleep, across both times can still get that one while its threads run.)"""
     if HUNG_DUMP_S <= 0:
         return None
+    armed = None
     try:
         import faulthandler
-        fd = sys.stderr.fileno()
-        armed = _Armed()
-        armed.timer = threading.Timer(HUNG_DUMP_S, _dump_stacks, args=(armed, fd))
-        armed.timer.daemon = True
-        armed.timer.start()
+        armed = _Armed(time.monotonic() + HUNG_DUMP_S, sys.stderr.fileno())
+        _dumper.add(armed)
         faulthandler.dump_traceback_later(HUNG_DUMP_S + HUNG_DUMP_STUCK_S, repeat=False, file=sys.stderr)
         return armed
     except Exception:
+        if armed is not None:       # (the job runs without: nobody would call it off, a dump long after its end)
+            armed.off()
         return None
 
 

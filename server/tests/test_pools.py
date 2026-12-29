@@ -1744,7 +1744,7 @@ class HungDumpTest(unittest.TestCase):
             for _ in range(20):
                 threading.Thread(target=work, daemon=True).start()
             for _ in range(200):
-                pools._call(time.sleep, (0.01,), {})
+                pools._call(time.sleep, (0.04,), {})
             print("alive", flush=True)
             os._exit(0)
         """)
@@ -1787,11 +1787,64 @@ class HungDumpTest(unittest.TestCase):
             os.environ["BNGE_HUNG_DUMP_S"] = "0.3"
             import pools, threading, time
             pools.HUNG_DUMP_STUCK_S = 0.1
+            for _ in range(50):
+                n = pools._call(abs, (-3,), {})
+            print(n)
+            time.sleep(0.8)
+            print(threading.active_count(), pools._dumper.jobs)
+        """)
+        # (2: the process's one dump thread, kept, not one a job)
+        self.assertEqual((r.returncode, r.stdout.split(), r.stderr), (0, ["3", "2", "[]"], ""))
+
+    def test_a_dump_that_could_not_be_armed_leaves_nothing_behind(self):
+        """faulthandler's own timer refused (no thread to be had) after ours was set: the job runs without a dump, and
+        none is written long after it ended."""
+        r = self.run_code("""
+            os.environ["BNGE_HUNG_DUMP_S"] = "0.3"
+            import faulthandler, pools, time
+            def refused(*a, **k):
+                raise RuntimeError("unable to start watchdog thread")
+            faulthandler.dump_traceback_later = refused
             print(pools._call(abs, (-3,), {}))
             time.sleep(0.8)
+        """)
+        self.assertEqual((r.returncode, r.stdout.strip(), r.stderr), (0, "3", ""))
+
+    def test_jobs_after_a_pause_and_two_at_once_are_told(self):
+        """One thread for every job: it slept past its first job with nothing to wait for, then two jobs at once run
+        long: each one's stacks; a short one between them is not told."""
+        r = self.run_code("""
+            os.environ["BNGE_HUNG_DUMP_S"] = "0.4"
+            import pools, threading, time
+            pools._call(abs, (-3,), {})
+            time.sleep(0.8)
+            two = [threading.Thread(target=pools._call, args=(time.sleep, (t,), {})) for t in (0.9, 0.9)]
+            two[0].start()
+            time.sleep(0.1)
+            two[1].start()
+            for t in two:
+                t.join()
+            pools._call(abs, (-3,), {})
+            time.sleep(0.6)
             print(threading.active_count())
         """)
-        self.assertEqual((r.returncode, r.stdout.split(), r.stderr), (0, ["3", "1"], ""))
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "2"), r.stderr)
+        self.assertEqual(r.stderr.count("Timeout ("), 2, r.stderr)
+
+    @unittest.skipUnless(hasattr(os, "fork"), "fork")
+    def test_a_forked_child_has_a_dump_thread_of_its_own(self):
+        r = self.run_code("""
+            os.environ["BNGE_HUNG_DUMP_S"] = "0.3"
+            import pools, time
+            pools._call(abs, (-3,), {})
+            pid = os.fork()
+            if not pid:
+                pools._call(time.sleep, (0.8,), {})
+                os._exit(0)
+            print(os.waitpid(pid, 0)[1])
+        """)
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "0"), r.stderr)
+        self.assertEqual(r.stderr.count("Timeout ("), 1, r.stderr)
 
 
 class RecycleFutTest(unittest.TestCase):
