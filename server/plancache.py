@@ -213,6 +213,11 @@ def frames_dir(root):
     return os.path.join(root, FRAMES, revisit.ISO_TAG)
 
 
+def run_id():
+    """This server run's id (its folder under plans/), or "" outside a run."""
+    return os.environ.get(RUN_ENV) or ""
+
+
 def for_grader(cache_dir, grader, widths, wet):
     """The PlanCache of a grading.Grader (any anchor's: the plans are its store's, in the planning regions' frames;
     settings that change plans in the signature), or None outside a server run. Complete plans are kept in the revisit

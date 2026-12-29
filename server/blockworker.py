@@ -592,7 +592,7 @@ def _forget_short(md, every=False):
 
 def late_file(cache_dir):
     """The file the server names the cells in that were planned again (Server.late_publish), or None outside a run."""
-    run = os.environ.get(plancache.RUN_ENV)
+    run = plancache.run_id()
     return os.path.join(cache_dir, "plans", run, plancache.LATE_CELLS) if run and cache_dir else None
 
 
@@ -638,7 +638,7 @@ def _late_boxes(g, k):
     """late_plan's answer for cell k, kept complete: the changed boxes; the whole cell's when either file is not to be
     read. The session's own file is found by its run (without LATE_RUN) and this process's settings and versions."""
     import lateground
-    run = os.environ.get(plancache.RUN_ENV) or ""
+    run = plancache.run_id()
     try:
         was = plancache.PlanCache(os.path.join(_s.cache_dir, "plans", run.removesuffix(LATE_RUN)), g.shared.signature,
                                   versions=g.shared.persist[1][2])
