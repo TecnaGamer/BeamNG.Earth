@@ -399,6 +399,9 @@ class AbutmentTest(unittest.TestCase):
         self.assertTrue(np.allclose(back, filled[::-1]), "the same from the other end")
         steady = 380.0 - 0.06 * d               # a road falling 6 % onto a bridge all the way: left alone
         self.assertIs(grading.fill_abutment(steady, False), steady)
+        # a street climbing 25 % out of a dip, level for its last 14 m (Breakfast Creek, Brisbane): it falls nowhere
+        level = 5.2 - 0.25 * np.maximum(d - 14.0, 0.0) + 0.1 * np.sin(d)
+        self.assertIs(grading.fill_abutment(level, False), level)
 
     @unittest.skipUnless(hasattr(fast._ef, "bank_top"), "the compiled module predates it")
     def test_slope_between_two_bridges(self):

@@ -70,6 +70,8 @@ What changed in each release of BeamNG.Earth, newest first.
 - The road down from a bridge should no longer have a step across its lanes about 10 m behind the bridge where its slope changes (0.5 m in Perth, #511). Measured offline. Not checked in game.
 - Where two carriageways lie side by side at a bridge's end and one is lower, the inner lane of the higher one should no longer drop as it leaves the bridge (0.65 m in Manila, #1371). Measured offline. Not checked in game.
 - A street over the start of a tunnel should no longer sag at its bridge where the open cutting before the tunnel ends close beside it (0.4 m in Columbus, #1753). Measured offline. Not checked in game.
+- A street that climbs steeply out of a dip and is level before its bridge should no longer go on climbing up to 4.6 m over the bridge's real height (Breakfast Creek in Brisbane). Measured offline. Not checked in game.
+- Railways: where a track leaves a raised railway bridge on a bridge of its own, it should now leave at that bridge's height, not begin at the ground and lie 1.3 m over the street below (light rail in Jersey City, beside the Holland Tunnel). Measured offline. Not checked in game.
 - Revamped roads: there should be fewer steps and gaps where one bridge joins another or splits from it (Perth, #514; one step of 0.36 m and a 2 m gap are gone). Measured offline. Not checked in game.
 
 ## 1.11.6 beta (2026-12-21)

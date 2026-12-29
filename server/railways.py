@@ -1293,8 +1293,11 @@ def clear_roads(frame, cells, box, rails, ground, zb, reach=REACH_M):
     limits = height_limits(frame, cells)
     need = [min(OVER_ROAD_CLEAR_M, h + OVER_LIMIT_SPARE_M) + DECK_D - BALLAST_H for h in lowest_limits(limits, pts[::3])]
     road_z = np.ascontiguousarray(np.asarray(ground(pts), np.float64).ravel())
-    return fast._ef.rail_deck_room(xy, off, np.ascontiguousarray(zb, np.float64), part, arc, side, road_z, need,
-                                   [LINE_GRADE.get(r[1], GRADE) for r in rails])
+    args = (xy, off, np.ascontiguousarray(zb, np.float64), part, arc, side, road_z, need,
+            [LINE_GRADE.get(r[1], GRADE) for r in rails])
+    if hasattr(fast._ef, "rail_deck_rooms"):        # (and the decks leaving a longer one go with it)
+        return fast._ef.rail_deck_rooms(*args, [r[2] == "bridge" for r in rails])
+    return fast._ef.rail_deck_room(*args)
 
 
 RAIL_TOP_M = BALLAST_H - SLEEPER_SINK + SLEEPER_H + RAIL_H    # the rails' top over the bed
