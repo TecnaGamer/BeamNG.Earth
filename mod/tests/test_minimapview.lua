@@ -104,24 +104,29 @@ st.player = { lat = 48.004, lon = 11 }
 V.draw(core, st, 10)
 V.draw(core, st, 10.1)
 T.check(#sent == 3 and #put == 4, 'a partial answer takes no names away')
+st.player = { lat = 48.007, lon = 11 }
+V.draw(core, st, 12.5)
+answer = { partial = true, rows = { { 'A', 48.007, 11, 52, 90 }, { 'B', 48.008, 11, 52, 90 }, { 'C', 48.009, 11, 52, 90 } } }
+V.draw(core, st, 12.6)
+T.check(#sent == 4 and V.status().names == 3, 'one with more names is shown')
 st.player = { lat = 50, lon = 11 }
-V.draw(core, st, 13)
+V.draw(core, st, 14.6)
 answer = { partial = true, rows = { { 'ELSEWHERE', 50, 11, 52, 90 } } }
-V.draw(core, st, 13.1)
-T.check(#sent == 4 and V.status().names == 1, 'after a teleport it does')
+V.draw(core, st, 14.7)
+T.check(#sent == 5 and V.status().names == 1, 'after a teleport it does')
 put = {}
 V.names = false
-V.draw(core, st, 13.2)
+V.draw(core, st, 14.8)
 V.names = true
 st.viewFrame = true
-V.draw(core, st, 13.3)
+V.draw(core, st, 14.9)
 st.viewFrame = nil
 T.check(#put == 0, 'switched off, or under the 3D map: none')
 local logs, log0 = 0, log
 log = function() logs = logs + 1 end
 package.loaded['beamngEarth/maplabels3d'].itemBox = function() error('no ImGui') end
-V.draw(core, st, 13.4)
-V.draw(core, st, 13.5)
+V.draw(core, st, 15)
+V.draw(core, st, 15.1)
 log = log0
 T.check(logs == 1 and V.status().broken, 'a failure: said once, no more names, and no error out')
 V.unhook()

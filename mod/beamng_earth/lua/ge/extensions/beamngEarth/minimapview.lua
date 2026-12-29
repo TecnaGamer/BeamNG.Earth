@@ -98,9 +98,9 @@ local function ask(core, player, now)
     local r = core.takeMapExtras(asked.id)
     if r then
       asked.done, asked.partial = true, r.partial and true or false
-      -- (a partial answer does not take away the names there for about the same place)
+      -- (a partial answer with fewer names does not take away those there for about the same place)
       if not r.error and type(r.rows) == 'table'
-          and (not r.partial or #rows == 0 or metres(asked, rowsAt) > M.ASK_RADIUS_KM * 1000) then
+          and (not r.partial or #r.rows >= #rows or metres(asked, rowsAt) > M.ASK_RADIUS_KM * 1000) then
         rows, rowsAt, placedFor, shown = {}, asked, nil, {}
         for _, q in ipairs(r.rows) do
           if type(q) == 'table' and type(q[1]) == 'string' and tonumber(q[2]) and tonumber(q[3]) and tonumber(q[5]) then
