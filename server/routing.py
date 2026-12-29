@@ -126,17 +126,6 @@ def parse_valhalla_trip(data):
     return _replies.route_parse_trip(sys.modules[__name__], data)
 
 
-
-
-def _sign_text(sign, key, limit=3):
-    """The first texts of a Valhalla sign's elements ("exit_number_elements": [{"text": "12"}, ...]), joined; "" without
-    them. Pure."""
-    rows = sign.get(key) if isinstance(sign, dict) else None
-    texts = [e["text"] for e in rows if isinstance(e, dict) and isinstance(e.get("text"), str) and e["text"]] \
-        if isinstance(rows, list) else []
-    return ", ".join(texts[:limit])
-
-
 def valhalla_steps(maneuvers, pts):
     """Translate Valhalla maneuvers into the game's OSRM step format."""
     return _directions.route_valhalla_steps(maneuvers, pts)
