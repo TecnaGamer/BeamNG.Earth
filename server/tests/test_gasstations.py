@@ -791,14 +791,17 @@ class RegionTest(unittest.TestCase):
         self.assertEqual(gs.style_of(35.68, 139.69), "default")         # Tokyo
 
     def test_spains_own_styles_are_europe(self):
-        """With BNE_ES_HOUSES on Spain's places have styles of their own (es_*): its stations stay Italy's set, not the
-        West Coast's; Lisbon and Los Angeles as before."""
+        """With BNE_ES_HOUSES on Spain's places have styles of their own (es_*): the mainland's stations stay Italy's
+        set, not the West Coast's; the Canaries', which have the West Coast's with it off (region_style's box of
+        southern Europe ends at 30 N), become Italy's as the rest of Spain. Lisbon and Los Angeles as before. By the
+        provinces' outlines alone: no border data is asked for, and none of the look's decisions is left behind."""
         from unittest.mock import patch
         import buildings
         import spainhouses
         places = ((40.42, -3.70), (43.26, -2.93), (28.47, -16.25))      # Madrid, Bilbao, Tenerife
-        off = [gs.style_of(*p) for p in places]
-        with patch.object(spainhouses, "ON", True):
+        self.assertEqual([gs.style_of(*p) for p in places], ["europe", "europe", "default"])
+        kept = list(spainhouses._borders)
+        with patch.object(spainhouses, "ON", True), patch.object(spainhouses, "_borders", [spainhouses.NO_BORDERS]):
             for p in places:
                 self.assertTrue(buildings.region_style(*p).name.startswith("es_"), p)
                 self.assertEqual(gs.style_of(*p), "europe", p)
@@ -807,7 +810,7 @@ class RegionTest(unittest.TestCase):
                     self.assertEqual(gs.style_of(40., -4.), "europe", name)
             self.assertEqual(gs.style_of(38.72, -9.14), "europe")
             self.assertEqual(gs.style_of(34.05, -118.24), "default")
-        self.assertEqual(off[:2], ["europe"] * 2)
+        self.assertEqual(spainhouses._borders, kept)
 
     def test_europe_canopy_italy_sections(self):
         roof = rect("roof", 0.0, 22.0, 30.0, 13.0, cls="roof")

@@ -853,7 +853,8 @@ def _walled(c, q, blds):
 # --- stations by region (the user, 2026-10-23: "I want to use them based on region so we should take advantage of the
 # italy assets for europe") ---------------------------------------------------------------------------------------
 EUROPE = {"alpine", "europe_north", "nordic", "mediterranean"}    # buildings.region_style's names
-EUROPE_ZONES = "es_"        # ... and those of Spain's zones, which start so (spainhouses._style, BNE_ES_HOUSES)
+EUROPE_ZONES = "es_"        # ... and those of Spain's zones, which start so (spainhouses._style, BNE_ES_HOUSES; the
+                            # Canaries' too, whose stations are the "default" set with it off)
 US_EAST = {"us_east", "us_south"}       # East Coast USA's units (the user, 2026-10-23: "check the east coast etc.")
 
 
