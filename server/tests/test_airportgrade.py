@@ -1993,7 +1993,8 @@ AIRPORT_POLICY = {
 
 # The call sites, (file, the function they stand in (dotted, "<module>" at the top), op, kind): a new site of a known
 # kind must be listed here too, so a new store or key is looked at once. revisit.store / .key / .format_key and
-# farrestore.keep / .key (farfin: farrestore.KIND).
+# farrestore.keep / .key (farfin: farrestore.KIND). Python only: the plans another player sends are kept from Rust
+# (mpshare/receive.rs mp_keep, kind 'plans').
 STORE_SITES = {
     ('blockworker.py', '_far_tile_key', 'revisit.key', 'far'),
     ('blockworker.py', '_geo_content', 'revisit.store', 'roadsg'),
@@ -2049,7 +2050,6 @@ STORE_SITES = {
     ('farrestore.py', 'key', 'revisit.key', 'farfin'),
     ('genground.py', '_fit_store', 'revisit.store', 'sunfit'),
     ('genground.py', 'fit_disk_key', 'revisit.key', 'sunfit'),
-    ('mpshare.py', 'Hub._keep', 'revisit.store', 'plans'),
     ('paintlist.py', '_Set._shared', 'revisit.key', 'paint'),
     ('paintlist.py', '_Set._shared', 'revisit.store', 'paint'),
     ('plancache.py', 'PlanCache._portal_key', 'revisit.key', 'portaldecks'),

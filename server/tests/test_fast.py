@@ -53,20 +53,20 @@ class RequireTest(unittest.TestCase):
                     self.assertRaisesRegex(fast.NativeMissing, "road_swap_snapshot"):
                 fast.require(fast.MIN_VERSION, "the world server")
 
-    def test_startup_wants_716_and_the_species_interface(self):
+    def test_startup_wants_717_and_the_species_interface(self):
         """F2 (Codex on PR #1545): species.rs rode the 702 rebuild (shared with tq334's ledger), and a version number
         alone cannot tell a binary with the species kernels from one without, so the startup guard also names
         SPECIES_ABI: an older or species-less module refuses at start, not at the first conifer lookup. 703 (tq567 /
         tq557: the decision digests, decisions.SLICE_NATIVE) was the startup minimum of the isolation release, 704 (rail_seg_hits, PR #1718) the next
-        one, 710 (the road train with its drives' and pictures' fixes, 2026-12-27; 708 and 709 were never released) the one after, 711 (that day's reviewed branches together) and 712 (the winter road kernels) never shipped alone: 716 has both and is it now."""
+        one, 710 (the road train with its drives' and pictures' fixes, 2026-12-27; 708 and 709 were never released) the one after, 711 (that day's reviewed branches together) and 712 (the winter road kernels) never shipped alone, nor did 716 with both: 717 (the lanes of 2026-12-28 with it) is it now."""
         def ef(**kw):
             kw.update((name, lambda *_a: None) for name in fast.LATE_KERNELS)
             return types.SimpleNamespace(road_swap_snapshot=lambda: None, ROAD_SWAP_SNAPSHOT_VERSION=2,
                                          FAR_LEASE_ABI=1, **kw)
-        self.assertEqual(fast.MIN_VERSION, 716)
+        self.assertEqual(fast.MIN_VERSION, 717)
         self.assertEqual(getattr(fast, "SPECIES_ABI", None), 1)
-        for module, ok in ((ef(VERSION=716, SPECIES_ABI=1), True), (ef(VERSION=716), False),
-                           (ef(VERSION=716, SPECIES_ABI=2), False), (ef(VERSION=712, SPECIES_ABI=1), False),
+        for module, ok in ((ef(VERSION=717, SPECIES_ABI=1), True), (ef(VERSION=717), False),
+                           (ef(VERSION=717, SPECIES_ABI=2), False), (ef(VERSION=716, SPECIES_ABI=1), False),
                            (ef(VERSION=700), False)):
             with self.subTest(module=module), mock.patch.object(fast, "_ef", module):
                 if ok:
@@ -106,11 +106,11 @@ class RequireTest(unittest.TestCase):
         self.assertIn('fast.require_far_lease("quality gate")', gate)
         self.assertIn('"test_species"', gate, "the gate runs the species kernels' goldens")
 
-    def test_lib_rs_names_species_abi_and_716(self):
+    def test_lib_rs_names_species_abi_and_717(self):
         import re
         src = Path(fast.__file__).parents[1] / "native" / "earthfast" / "src"
         self.assertEqual(re.findall(r'm\.add\("VERSION", (\d+)\)', (src / "lib.rs").read_text(encoding="utf-8")),
-                         ["716"])
+                         ["717"])
         self.assertEqual(re.findall(r'm\.add\("SPECIES_ABI", (\d+)\)', (src / "species.rs").read_text(encoding="utf-8")),
                          [str(getattr(fast, "SPECIES_ABI", None))])
 
@@ -162,7 +162,7 @@ class FastTest(unittest.TestCase):
         js = veg.JsonRows(fast._ef.veg_rows_json(*(np.ascontiguousarray(c, np.int64 if i == 0 else np.float64)
                                                    for i, c in enumerate(cols))))
         js.n = n
-        js.nz = veg._nz_used(cols[0])           # (as _tile_rows: the New Zealand groups its rows use name the header)
+        js.used = veg._sparse_used(cols[0])     # (as _tile_rows: New Zealand's and the natural groups its rows use)
         with tempfile.TemporaryDirectory() as tmp:
             a = veg.write_tile(tmp, "/v", 1, 0, 0, rows)
             with open(os.path.join(tmp, "veg_1_0_0.json")) as fh:
@@ -189,7 +189,7 @@ class FastTest(unittest.TestCase):
         self.assertEqual({k: v for k, v in json.loads(flat_got).items() if k not in ("audio", "biome")},
                          json.loads(flat_want))
         doc = json.loads(flat_got)
-        self.assertEqual((doc["groups"], doc["stride"]), (veg.groups_list(), veg.FLAT_STRIDE))
+        self.assertEqual((doc["groups"], doc["stride"]), (veg.tile_groups(cols[0]), veg.FLAT_STRIDE))
         self.assertEqual(doc["flat"], [v for r in json.loads(got)["items"] for v in r])
 
 

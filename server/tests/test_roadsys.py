@@ -2261,13 +2261,13 @@ class SkewTest(unittest.TestCase):
 
 
 class KernelVersionTest(unittest.TestCase):
-    """(711: QP_FORMAT 16, SQ_FORMAT 14; 710 after the road train's pictures, 709 after its drives: SQ_FORMAT 13; 708 the road train: QP_FORMAT 15, SQ_FORMAT 12; before it 694, Codex r252r; 697 after the tq265 friday merge with roads-worse-fix's 695) the heights and surface kernels need the native module of QP_FORMAT 11 (the landing's knot
+    """(717: QP_FORMAT 17; 711: QP_FORMAT 16, SQ_FORMAT 14; 710 after the road train's pictures, 709 after its drives: SQ_FORMAT 13; 708 the road train: QP_FORMAT 15, SQ_FORMAT 12; before it 694, Codex r252r; 697 after the tq265 friday merge with roads-worse-fix's 695) the heights and surface kernels need the native module of QP_FORMAT 11 (the landing's knot
     bounds) and R1: an R1-only build claimed 690. (tq259 r15: R2's qtaper, PIN_TAPER_KERNEL, cut.)"""
 
-    def test_the_kernels_name_711(self):
+    def test_the_kernels_name_717(self):
         import grading
         import roadsys
-        self.assertEqual((roadsys.HEIGHTS_KERNEL, roadsys.SURFACE_KERNEL), (711, 711))
+        self.assertEqual((roadsys.HEIGHTS_KERNEL, roadsys.SURFACE_KERNEL), (717, 717))
         self.assertFalse(hasattr(grading, "PIN_TAPER_KERNEL"))
         self.assertFalse(hasattr(roadsys, "dig_taper"))
 

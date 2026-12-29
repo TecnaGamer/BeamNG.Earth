@@ -14,6 +14,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import fast  # noqa: E402
 import grading  # noqa: E402
+import plansetmem  # noqa: E402
 from test_grade_binned import random_plans  # noqa: E402
 
 # a -0.0, NaNs of other bits than np.nan's (a sign, a payload, a signalling one), np.nan, 0.0
@@ -179,6 +180,17 @@ def pack_of(mb):
     return SimpleNamespace(nbytes=int(mb * 1e6))
 
 
+class ShortPack:
+    """plansetmem.Packed's stand-in for pack_of's: a quarter of the size, the same pack back."""
+    SHARE = 1.0
+
+    def __init__(self, pack):
+        self.pack, self.nbytes = pack, int(self.SHARE * pack.nbytes)
+
+    def whole(self):
+        return self.pack
+
+
 class MemoTest(unittest.TestCase):
     def setUp(self):
         grading.clear_plan_sets()
@@ -189,7 +201,9 @@ class MemoTest(unittest.TestCase):
         def merge(plans):
             self.merged.append(plans[0].k)
             return pack_of(self.mb)
-        for p in (mock.patch.object(grading, "merge_plan_set", merge), mock.patch.object(grading, "PLAN_SETS_MB", 1000)):
+        # (made up packs, no arrays: never put in a short form here)
+        for p in (mock.patch.object(grading, "merge_plan_set", merge), mock.patch.object(grading, "PLAN_SETS_MB", 1000),
+                  mock.patch.object(plansetmem, "Packed", ShortPack)):
             p.start()
             self.addCleanup(p.stop)
 
@@ -235,6 +249,33 @@ class MemoTest(unittest.TestCase):
             big = self.ask(b, 20)           # (over the cap alone: kept, its tile asks for it again and again)
             self.assertEqual([len(p._plan_sets) for p in (a, b)], [0, 1])
             self.assertIs(self.ask(b, 20), big)
+
+    def test_the_ones_not_read_lately_are_short(self):
+        pl = self.planner()
+        with mock.patch.object(ShortPack, "SHARE", 0.25), mock.patch.object(plansetmem, "HOT_MB", 25.0), \
+                mock.patch.object(grading, "PLAN_SETS_MB", 60):
+            packs = [self.ask(pl, c)[1] for c in range(6)]
+            whole = [type(e[0][1]) is not ShortPack for e in pl._plan_sets.values()]
+            self.assertEqual(whole, [False] * 4 + [True] * 2, "the last 25 MB as they are")
+            self.assertIs(self.ask(pl, 0)[1], packs[0])
+            self.assertEqual([type(e[0][1]) is not ShortPack for e in pl._plan_sets.values()],
+                             [False] * 4 + [True] * 2)
+            self.assertEqual(self.merged, list(range(6)), "none merged again")
+            for c in range(6, 26):              # (20 + 2.5 a short one: 18 under 60 MB)
+                self.ask(pl, c)
+            self.assertEqual(len(pl._plan_sets), 18)
+            self.assertLessEqual(sum(e[0][1].nbytes for e in pl._plan_sets.values()), 60e6)
+            self.merged.clear()
+            for c in range(8, 26):
+                self.ask(pl, c)
+            self.assertEqual(self.merged, [], "short before any is dropped")
+
+    def test_half_a_small_cap_stays_whole(self):
+        pl = self.planner()
+        with mock.patch.object(ShortPack, "SHARE", 0.25), mock.patch.object(grading, "PLAN_SETS_MB", 45):
+            for c in range(5):
+                self.ask(pl, c)
+            self.assertEqual([type(e[0][1]) is not ShortPack for e in pl._plan_sets.values()], [False] * 3 + [True] * 2)
 
     def test_a_planner_gone_does_not_count(self):
         a, b = self.planner(), self.planner()
@@ -297,6 +338,81 @@ class MemoTest(unittest.TestCase):
         held = [v for v in (*w.bt, *w.__dict__.values()) if isinstance(v, np.ndarray)]
         self.assertEqual(pack.nbytes, n + sum(v.nbytes for v in held))
         self.assertFalse(hasattr(w, "cut"), "the slopes' own inputs are not held on")
+
+
+class InTurnTest(unittest.TestCase):
+    """The memo with real packs, half of them with packed arrays: 39 sets read in turn (a Yokohama tile's viaduct)."""
+    N = 39
+
+    def setUp(self):
+        grading.clear_plan_sets()
+        self.addCleanup(grading.clear_plan_sets)
+        self.merged, real, cells, of = [], grading.merge_plan_set, {}, {}
+        for c in range(self.N):
+            plans = plans_of(c, 60)
+            of.update((id(p), c) for p in plans)
+            cells[(14, 1, c)] = [("w%d_%d" % (c, j), p) for j, p in enumerate(plans)]
+        self.pl = Planner(cells)
+
+        def merge(plans):
+            self.merged.append(of[id(plans[0])])
+            return real(plans)
+        ns = sorted(len(real([p for _f, p in v]).h) for v in cells.values())
+        for p in (mock.patch.object(grading, "merge_plan_set", merge),
+                  mock.patch.object(grading.PlanPack, "WHOLE_MAX", ns[self.N // 2])):
+            p.start()
+            self.addCleanup(p.stop)
+        self.want = [self.bits(c) for c in range(self.N)]
+        packs = [e[0][1] for e in self.pl._plan_sets.values()]
+        self.assertEqual({bool(p._small) for p in packs}, {True, False})
+        self.mb = sum(p.nbytes for p in packs) / 1e6
+        grading.clear_plan_sets()
+        self.merged.clear()
+        for p in (mock.patch.object(plansetmem, "HOT_MB", 0.1 * self.mb),
+                  mock.patch.object(grading, "PLAN_SETS_MB", 0.8 * self.mb)):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def bits(self, c):
+        pack = self.pl._plan_set([(14, 1, c)], False)[1]
+        return [np.asarray(getattr(pack, k)).tobytes() for k in (*grading.PlanPack._SEG, "abd", "of", "nb", "box", "s0")]
+
+    def sets(self):
+        return [e[0][1] for e in self.pl._plan_sets.values()]
+
+    def test_each_merged_once(self):
+        for _ in range(4):
+            for c in range(self.N):
+                self.assertEqual(self.bits(c), self.want[c])
+        self.assertEqual(self.merged, list(range(self.N)))
+        self.assertGreater(sum(type(p) is plansetmem.Packed for p in self.sets()), 25)
+        self.assertLessEqual(sum(map(plansetmem.nbytes, self.sets())), 0.8e6 * self.mb)
+
+    def test_many_threads_and_sheds(self):
+        bad = []
+
+        def work(seed):
+            rng = np.random.default_rng(seed)
+            try:
+                for i in range(150):
+                    c = int(rng.integers(self.N))
+                    if self.bits(c) != self.want[c]:
+                        bad.append(c)
+                    if i % 50 == 10 * seed:
+                        grading.clear_plan_sets()
+            except Exception as e:
+                bad.append(e)
+        ts = [threading.Thread(target=work, args=(s,), daemon=True) for s in range(5)]
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join(120)
+        self.assertFalse(any(t.is_alive() for t in ts))
+        self.assertEqual(bad, [])
+        self.assertFalse(grading._PLAN_SETS_FIT.locked())
+        for c in range(3):
+            self.bits(c)
+        self.assertLessEqual(sum(map(plansetmem.nbytes, self.sets())), 0.8e6 * self.mb)
 
 
 if __name__ == "__main__":

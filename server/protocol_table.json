@@ -10,6 +10,7 @@
     "cy": {"type": "num"},
     "heightmap": {"type": "str"},
     "terrainTicket": {"type": "int", "optional": true, "doc": "ownership of this terrain delivery until the mod releases it"},
+    "cutBanks": {"type": "str", "optional": true, "doc": "2026-12-28: the block's rock on short steep banks (cutbanks.py, a draw-only .cdae): only with the projected cliffs, High and up, and graphics.rimSkirt on"},
     "size": {"type": "int"},
     "squareSize": {"type": "num"},
     "zBase": {"type": "num"},
@@ -393,7 +394,8 @@
     "buildingScale": {"type": "num", "optional": true},
     "photoPx": {"type": "num", "optional": true},
     "viewM": {"type": "num", "optional": true},
-    "lodPx": {"type": "num", "optional": true}
+    "lodPx": {"type": "num", "optional": true},
+    "rimSkirt": {"type": "bool", "optional": true, "doc": "2026-12-28: \"Fill terrain gaps\": terrain blocks come with their short banks' rock (cutBanks) only while on"}
    }
   },
   "map_tiles": {

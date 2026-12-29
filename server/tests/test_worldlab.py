@@ -362,7 +362,7 @@ class WrittenTest(Base):
     def test_vines_have_ten_numbers_a_row(self):
         """A tile with vines (vegetation.TILT_STRIDE), written flat: every item where it was put, the vines tilted."""
         key = centre_key()
-        g = [vegetation.groups_list().index(n) for n in ("deciduous", "conifer")]
+        g = [vegetation.GROUPS.index(n) for n in ("deciduous", "conifer")]
         rows = [[g[i % 2], 10.0 * i, 5.0, Z, 90.0, 1.0, 6.0, 0.5] + ([20.0, 0.0] if i == 2 else [0.0, 0.0]) for i in range(4)]
         w = self.world()
         w.anchor()
@@ -408,6 +408,75 @@ class RenderTest(Base):
     def view(self, spec, size=(200, 200), **kw):
         eye, target, half = scene.camera_at(self.sc, spec)
         return raster.draw_scene(self.sc, raster.View(eye, target, size=size, ortho=half), **kw)
+
+    def test_stretched_ground(self):
+        # Sky, flat ground, a steep slope and a degenerate triangle.
+        pos = np.array([[0., 0., 0.], [0., 1., 0.], [1., 0., 0.], [1., 0., 5.]])
+        tris = np.array([[0, 1, 2], [0, 1, 3], [0, 0, 1]])
+        item = raster.Item('wall', 'terrain', pos, tris)
+        view = SimpleNamespace(items=[item], owner=np.array([[-1, 0, 0, 0]]),
+                               tri=np.array([[-1, 0, 1, 2]]))
+        np.testing.assert_array_equal(raster.stretched_ground(view), [[False, False, True, False]])
+        np.testing.assert_array_equal(raster.stretched_ground(view, 1., 2.), [[False, True, False, False]])
+        pos[3, 2] = .75  # exactly 1.25 times the footprint
+        np.testing.assert_array_equal(raster.stretched_ground(view, 1.25, 2.), [[False, False, True, False]])
+        np.testing.assert_array_equal(raster.stretched_ground(view, 1., 1.25), [[False, True, False, False]])
+
+        pos[3] = [0., 0., -8.]  # vertical LOD skirt
+        np.testing.assert_array_equal(raster.ground_stretch(view), [[0., 1., np.inf, 0.]])
+        np.testing.assert_array_equal(raster.stretched_ground(view), [[False, False, True, False]])
+
+        vertical = np.isinf(raster.ground_stretch(view))
+        item.uv = pos[:, :2].copy()
+        np.testing.assert_array_equal(raster.collapsed_uvs(view, vertical), vertical)
+        item.uv[3] = [1., 0.]
+        self.assertFalse(raster.collapsed_uvs(view, vertical).any())
+
+    def test_wrapped_rock_uv_and_tint(self):
+        eye, target, half = scene.camera_at(self.sc, 'top:100')
+        view = raster.View(eye, target, size=(24, 24), ortho=half)
+        pos = np.array([[-50., -50., Z], [50., -50., Z], [0., 50., Z]])
+        tris = np.array([[0, 1, 2]])
+        tex = np.array([[[100, 200, 0], [0, 0, 255]]], dtype='u1')
+        item = raster.Item('face', 'cliff', pos, tris, uv=np.full((3, 2), .25), image=tex,
+                           vertex_colours=np.tile([255, 64, 255], (3, 1)), wrap=True)
+        view.draw(item, pos, tris)
+        original = raster.picture(view, self.sc)[0]
+        r, g, b = map(int, original[12, 12])
+        self.assertTrue(r > g > b and b == 0)
+        item.uv += [-10., 42.]
+        np.testing.assert_allclose(raster.picture(view, self.sc)[0], original, atol=1)
+
+        ground = np.full_like(original, 200)
+        uv2 = np.full((3, 2), .5)
+        item.opacity = (uv2, np.array([0., 1.]))
+        for u, alpha in ((0., 0.), (.5, .5), (1., 1.)):
+            uv2[:, 0] = u
+            result = raster.picture(view, self.sc, underlay=ground)[0][12, 12]
+            expected = np.sqrt(alpha * original[12, 12].astype(float)**2 + (1 - alpha) * 200**2)
+            np.testing.assert_allclose(result, expected, atol=1)
+
+    def test_mixed_rock_and_satellite_ground(self):
+        eye, target, half = scene.camera_at(self.sc, 'top:100')
+        view = raster.View(eye, target, size=(24, 24), ortho=half)
+        pos = np.array([[-60., -60., Z], [60., -60., Z], [60., 60., Z], [-60., 60., Z]])
+        tris = np.array([[0, 1, 2], [0, 2, 3]])
+        item = raster.Item('tile', 'ground', pos, tris, uv=np.zeros((4, 2)),
+                           image=np.array([[[255, 0, 0]]]), names=(['photo', 'bne_sheer_ground'], np.arange(2)))
+        fade = np.ones((4, 2))
+        maps = (np.array([[[0, 255, 0]]]), np.array([0., 1.]))
+        item.rock_blend = (1, np.full((4, 3), 128), fade, maps)
+        view.draw(item, pos, tris)
+        view.tri[view.owner < 0] = 1000  # indices outside this tile belong to other geometry
+        ground, weight = raster.ground_opacity(view, item, view.owner == 0)
+        self.assertTrue(ground.any() and np.allclose(weight, 1.))
+        img = raster.picture(view, self.sc)[0]
+        self.assertGreater(img[ground, 1].min(), 150)
+        self.assertGreater(img[view.tri == 0, 0].min(), 200)
+        fade[:, 0] = 0.
+        fallback = raster.picture(view, self.sc)[0]
+        self.assertTrue(np.all(fallback[ground, 0] == fallback[ground, 1]))
+        np.testing.assert_array_equal(img[~ground], fallback[~ground])
 
     def test_pick_names_what_is_there(self):
         v = self.view("top:100")            # (1 px = 1 m; north up)
@@ -1914,7 +1983,7 @@ class CaptureTest(Base):
         s = capture.Settings(capture.SERVER)
         out = {m["type"]: m for m in s.after_hello()}
         self.assertEqual(out["graphics"], {"type": "graphics", "lodScale": 1.0, "treeScale": 1.0, "buildingScale": 1.0, "photoPx": 2048,
-                                           "viewM": 0, "lodPx": 0})
+                                           "viewM": 0, "lodPx": 0, "rimSkirt": False})
         self.assertTrue(out["direction_signs"]["on"] and out["road_signs"]["on"] and out["town_signs"]["on"])
         self.assertFalse(s.values["expRoadRevamp"])
         core = (LUA / "core.lua").read_text(encoding="utf-8")

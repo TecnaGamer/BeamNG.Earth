@@ -79,6 +79,7 @@ import maprasters
 import bnwt
 import cip
 import netfetch
+import linz
 import osmml
 import overture
 import pmtiles
@@ -1047,6 +1048,7 @@ class MapData:
                             wc = None
                         if ok and rd.inputs_complete and _lane_context_whole(other):
                             other.__dict__["_ctx_stamp"] = stamp
+                            mapgeom.share_nones(other.attrs)
                             with self._lock:
                                 kept[ck] = other
                                 while len(kept) > LANE_CONTEXT_CELLS:
@@ -1182,6 +1184,8 @@ class MapData:
             v["mapsrc"] = pmtiles.source_key()
             if pmtiles.follows():               # (long roads followed until their bridges have a place: pmtiles.FAR)
                 v["follow"] = pmtiles.FOLLOW
+        if linz.ON:                             # (New Zealand's LINZ fences and shelter belts: keyed only while on)
+            v["linz"] = linz.VERSION
         if roadsmooth.ON:                       # (a key only while on: what is built without it keeps its cache keys)
             v["roadsmooth"] = roadsmooth.VERSION
         import lanesections
@@ -1369,6 +1373,16 @@ class MapData:
         return r is not None and _cip_layer(layer) and r.has_section(_key(key), f"m:{self.layer_name(layer)}")
 
     def layer_provenance(self, key, layer, wait=False):
+        """_layer_provenance, with LINZ among the roads' datasets where its fences and shelter belts are on disk (the
+        credits line: CC BY 4.0 asks for the credit where the data is used)."""
+        got = self._layer_provenance(key, layer, wait)
+        if layer == "roads" and got and str(got.get("id", "")).startswith("overture:") \
+                and linz.credited(self.cache_dir, _key(key).bounds()):
+            got = dict(got, datasets=list(got.get("datasets") or ()) + [
+                {"dataset": linz.CREDIT_DATASET, "license": "CC BY 4.0", "features": 1}])
+        return got
+
+    def _layer_provenance(self, key, layer, wait=False):
         """The provenance dict of a cached layer file, None when it is not cached (or has none, or, wait false, not
         read yet: read on a thread of its own, the next ask has it): only that entry of the file is read (np.load is
         lazy per array), and remembered per file (credits.feature_ids asks every second, from the event loop). Never
@@ -2256,6 +2270,7 @@ class MapData:
             nb = _nbytes(arrays)
             if layer == "roads" and f is not None:     # (the joined tags' columns: not in the file since roads 10)
                 nb += sum(getattr(v, "nbytes", 0) for c, v in f.attrs.items() if f"attr.{c}" not in arrays)
+                mapgeom.share_nones(f.attrs)
             entry = (f, prov, nb)
             if remember:
                 self._remember(k, entry)

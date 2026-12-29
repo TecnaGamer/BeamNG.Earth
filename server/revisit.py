@@ -662,7 +662,9 @@ def switch_on(name, log=None):
 KEYED_ONLY_OFF = {"BNE_GEN_GROUND": ("off", "0", "no", "false"),
                   "BNE_DECK_PIECES": ("off", "0", "no", "false"),
                   # (on by default: a rail bridge's piers kept off a motorway's verge, railways.PIER_SHOULDER_ON)
-                  "BNE_PIER_SHOULDER": ("off", "0", "no", "false")}
+                  "BNE_PIER_SHOULDER": ("off", "0", "no", "false"),
+                  # (on by default since 2026-12-28: LINZ's aerial photos in imagery.DEFAULT_CHAIN, which asks keyed_env)
+                  "BNE_NZORTHO": ("off", "0", "no", "false")}
 
 
 def keyed_env(k):
@@ -997,9 +999,10 @@ ROADSYS_SURFACE_VERSION = 34
 #    the climb (square.rs FILL_LIFT_SHARE);
 #  - GitHub #514: a bridge that joins another is drawn at its own height up to the join (part.rs join_at), and a fork's
 #    nose stands where the trunk's bridge has begun (net.rs nose_past).
+# BNE_ROADSYS 28 (QP_FORMAT 17, 2026-12-28): no road dug under the sea for a crossing's floor (prof.rs off_sea, PR 2137).
 SWITCH_VERSIONS = {"BNE_LEVEL_SPACING": 5, "BNE_FAST_DECK_GROUND": 2, "BNE_UNDER_SPEED": 2, "BNE_FAST_GAP": 5,
                    "BNE_RACEWAY_DIG": 2, "BNE_DIRT_BUMP": 2, "BNE_DIRT_BANK": 2, "BNE_DECK_STRUCT": 5,
-                   "BNE_ROADSHAPE": 14, "BNE_DECK_SKEW": 1, "BNE_ROADSYS": 27, "BNE_ROADSYS_XSEC": 1,
+                   "BNE_ROADSHAPE": 14, "BNE_DECK_SKEW": 1, "BNE_ROADSYS": 28, "BNE_ROADSYS_XSEC": 1,
                    "BNE_ROADSYS_EMBANK": 1, "BNE_RURAL_BANK": 1, "BNE_ROAD_LIDAR": 1}
 
 
@@ -1265,8 +1268,9 @@ GENS_KEPT = 6               # generations kept in the file
 GENS_FILE = "generations.json"
 # (the kinds read so: a geotile's road content, an anchor's skin of it, a geotile's trees, an anchor's sign tile, a
 # block's photo, a terrain block. Not the far field's: nothing builds those behind a session yet). block 2: a block's
-# material map may hold surface.BUSH (index 20, New Zealand's bush floor, PR #1574), which older code cannot write
-READ_FORMAT = {"roadsg": 2, "rskin": 2, "vegg": 1, "signs": 1, "basephoto": 1, "block": 2}
+# material map may hold surface.BUSH (index 20, New Zealand's bush floor, PR #1574), which older code cannot write;
+# 3: surface.WET and LAVENDER (21, 22, PR #2286)
+READ_FORMAT = {"roadsg": 2, "rskin": 2, "vegg": 1, "signs": 1, "basephoto": 1, "block": 3}
 STALE_KINDS = frozenset(READ_FORMAT) - {"block"}
 ALTS_KEPT = 50000
 _alts = {}                  # current key -> [(generation id, that generation's key)] (key() in a stale scope)

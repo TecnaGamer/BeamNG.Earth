@@ -485,6 +485,44 @@ do
   local drops=called('trees','dropKey')
   T.check(#drops==1 and drops[1][3]=='g:t'..key, 'geotile drop removes its rock population')
   roads.configureCliffs(nil)
+  local content, skin = #roads.CONTENT_WHATS, #roads.SKIN_WHATS
+  roads.configureCliffs({projected=true}, false)
+  T.check(#roads.CONTENT_WHATS == content, 'no streaming without installed rock')
+  roads.configureCliffs({projected=true}, true)
+  T.check(#roads.CONTENT_WHATS == content + 1 and roads.CONTENT_WHATS[content+1] == 'cliff'
+    and #roads.SKIN_WHATS == skin, 'only one projected content part, no strip or collider')
+  roads.reset()
+  roads.setGeo(true)
+  car.x, car.y = A:geodeticToWorld(clat, clon, 0)
+  local wall = {frame={clat,clon}, chunks={}, h='projected',
+    cliff={shape='/s/projected.cdae',pos={-118,-118,0},pivot=40,relief=60}}
+  T.check(roads.onTile({anchorId=1,key=key,data=wall,frame=wall.frame,h=wall.h},1,A), 'projected geotile accepted')
+  run(1,A)
+  local projected = objsWith('projected.cdae')
+  T.check(#projected==1 and projected[1].fields.collisionType=='None'
+    and projected[1].fields.castShadows=='0', 'one visible rock face without duplicate shadows or collision')
+  roads.onDrop({anchorId=1,key=key})
+  run(1,A)
+  T.check(#objsWith('projected.cdae')==0, 'projected face released with its tile')
+  -- the mapped boundaries' parts and the rock face, in either order
+  local nb = #roads.BOUNDARY_WHATS
+  roads.configureBoundaries(true)
+  T.check(#roads.CONTENT_WHATS == content + nb + 1 and roads.CONTENT_WHATS[#roads.CONTENT_WHATS] == 'cliff'
+    and #roads.SKIN_WHATS == skin, 'the rock face and the boundaries together')
+  local gates = {}
+  for _, what in ipairs(roads.CONTENT_WHATS) do gates[what] = (gates[what] or 0) + 1 end
+  for _, what in ipairs(require('beamngEarth/railparts').LIST) do
+    T.check(gates[what] == 1, 'the rails solid some of the time stay once beside the rock: ' .. what)
+  end
+  roads.configureCliffs(nil)
+  T.check(#roads.CONTENT_WHATS == content + nb, 'the rock off leaves the boundaries')
+  roads.configureCliffs({projected=true}, true)
+  roads.configureBoundaries(false)
+  T.check(#roads.CONTENT_WHATS == content + 1, 'the boundaries off leave the rock')
+  roads.configureCliffs({natural=true})
+  T.check(#roads.SKIN_WHATS > skin, 'switch from projected to experimental rock')
+  roads.configureCliffs(nil)
+  T.check(#roads.CONTENT_WHATS == content and #roads.SKIN_WHATS == skin, 'all off: the lists as before')
 end
 
 -- Split railway meshes in geotiles (geoRenderOnly / onExact): any combination of railcol..railcol3 keeps rail..rail3
@@ -581,5 +619,76 @@ do  -- a dropped tile leaves nothing in the scene, whatever its skin holds (snow
   for _, o in ipairs(objsWith('/s/drop_')) do left[#left + 1] = o.fields.shapeName end
   T.check(#left == 0, 'dropped tile: no skin part left (' .. table.concat(left, ', ') .. ')')
   roads.reset()
+end
+do  -- The north wall arrives and goes. Only the visual edge is replaced.
+  local ffi = require('ffi')
+  local edge = require('beamngEarth/cliffedge')
+  local originalOpen, mkdir = io.open, FS.directoryCreate
+  local v = ffi.new('float[6]', {.5,.5+24*25/1048576, .4,.5+21*25/1048576, .5,.5+18*25/1048576})
+  local src = '\31\0\124\0head' .. ffi.string(v, 24) .. 'tail'
+  local spec = {8,3,24,6,8}
+  local writes = 0
+  T.check(not edge.patch(src:sub(1, 30), spec, 8), 'a truncated vector cannot be patched')
+  T.check(edge.patch(src, spec, 0) == src, 'interior keeps the original bytes')
+  local patched = edge.patch(src, spec, 8)
+  local out = ffi.new('float[6]')
+  ffi.copy(out, patched:sub(9,32), 24)
+  T.check(out[0] == 0 and out[2] == v[2]/2 and out[4] == .5 and patched:sub(33) == 'tail',
+    'only the exposed edge fades, with a smooth halfway point')
+  local old = ffi.new('float[2]', {.5,.5+27*28/1048576})
+  local oldSrc = src:sub(1,8) .. ffi.string(old, 8)
+  local oldFade = edge.patch(oldSrc, {8,1,27,6,8}, 8)
+  T.check(oldFade and oldFade:sub(9,12) == string.rep(string.char(0), 4), 'previous grid still fades')
+  T.check(not edge.patch(src, {8,3,25,6,8}, 8), 'unsupported grid rejected')
+  local links = edge.neighbours(key)
+  local neighbours = {}
+  for i, k in ipairs(links) do
+    neighbours[k] = { parts={cliff=true}, cliffEdge={spec={8,3,24,6,255}} }
+  end
+  neighbours[links[7]] = nil
+  T.check(edge.mask(links, {8,3,24,6,255}, neighbours) == 64, 'missing NW corner tapers on both joined sides')
+  T.check(edge.patch(src, spec, 64) == patched, 'corner and adjacent wall agree along the shared edge')
+  FS.directoryCreate = function() end
+  io.open = function(path, mode)
+    if mode == 'rb' then return {read=function() return src end, close=function() end} end
+    return {write=function(_, data) files[path]=data; writes=writes+1; return true end, close=function() return true end}
+  end
+  roads.configureCliffs({projected=true}, true)
+  local north = geotile.key(gx, gy-1)
+  local function send(k, name, sides)
+    return roads.onTile({anchorId=1, key=k, h=name, data={cliff={shape=name, pos={-110,-110,0},
+      edge={8,3,24,6,sides}}}}, 1, A)
+  end
+  T.check(send(key, '/s/wall.cdae', 8), 'projected wall accepted')
+  run(1, A)
+  local first = objsWith('/cliffedge/')[1]
+  T.check(first and files[first.fields.shapeName] == patched and first.fields.collisionType == 'None',
+    'the exposed north edge uses a render-only faded copy')
+  T.check(send(north, '/s/north.cdae', 4), 'adjoining wall accepted')
+  step(1, A)
+  T.check(#objsWith('/cliffedge/') == 1 and #objsWith('/s/north.cdae') == 1,
+    'a neighbour registers before the original wall loses its fade')
+  run(1, A)
+  T.check(#objsWith('/cliffedge/') == 0 and #objsWith('/s/wall.cdae') == 1 and #objsWith('/s/north.cdae') == 1,
+    'joined walls return to their original unfaded shapes')
+  roads.onDrop({anchorId=1, key=north})
+  send(north, '/s/north.cdae', 4)
+  run(1, A)
+  T.check(writes == 1, 'drop and return before the next import coalesce')
+  roads.onDrop({anchorId=1, key=north})
+  run(1, A)
+  T.check(#objsWith('/cliffedge/') == 1 and #objsWith('/s/wall.cdae') == 0 and writes == 2,
+    'dropping a neighbour restores its fade once')
+  roads.onDrop({anchorId=1, key=key})
+  run(1, A)
+  T.check(#objsWith('/cliffedge/') == 0, 'a dropped wall holds no patch')
+  io.open = function() return nil end
+  send(key, '/s/wall.cdae', 8)
+  run(1, A)
+  T.check(#objsWith('/s/wall.cdae') == 1, 'failed patch falls back to the original wall')
+  roads.clear()
+  roads.reset()
+  roads.configureCliffs({}, false)
+  io.open, FS.directoryCreate = originalOpen, mkdir
 end
 T.done('test_roadgeo')

@@ -219,7 +219,7 @@ class StoreClosure(Base):
         self.addCleanup(lambda: [shutil.rmtree(t, ignore_errors=True) for t in self.tmps])
         store, run_store = rs.stores(self.rec, revisit.store, roads._run_facts_store)
         roads.LIDAR_GAPS_ON = True      # (Base's tearDown puts the caller's back; a patch would undo it to Base's)
-        patches = [mock.patch.object(roads, "_lidar_cell", lambda c: True),
+        patches = [mock.patch.object(roads, "_lidar_cell", lambda c: ["lidar"]),
                    mock.patch.object(roadz, "PROVIDER", PROV), mock.patch.object(revisit, "store", store),
                    mock.patch.object(roads, "_run_facts_store", run_store)]
         if getattr(fast, "_ef", None) is not None:

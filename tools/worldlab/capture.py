@@ -202,7 +202,8 @@ class Settings:
                 {"type": "graphics", "lodScale": self.tables["TERRAIN_DETAIL"][v["terrainDetail"]],
                  "treeScale": self.tables["trees"][v["treeDistance"]],
                  "buildingScale": self.tables["BUILDING_DISTANCE"][v["buildingDistance"]], "photoPx": int(v["groundPhoto"]),
-                 "viewM": v["viewDistanceKm"] * 1000 if v["viewDistanceMode"] == "fixed" else 0, "lodPx": v["lodPx"]}]
+                 "viewM": v["viewDistanceKm"] * 1000 if v["viewDistanceMode"] == "fixed" else 0, "lodPx": v["lodPx"],
+                 "rimSkirt": v["rimSkirt"] is True}]
 
     def write(self, user):
         """The game's settings file in the user folder `user`: what the mod would have saved."""
