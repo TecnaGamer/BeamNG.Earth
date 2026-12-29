@@ -191,10 +191,11 @@ const CLOCK_ODD_MAX: usize = 2;
 pub const ADAPTER_VERSION_TODO: u32 = 0;
 const ZSTD_LEVEL: i32 = 6;
 
-const GOLD_SNOW: u64 = 0x9032_0BF7_245A_FA7F;
+const GOLD_SNOW: u64 = 0x1F9C_42F7_FFEC_3B32;
 const GOLD_SNOWFIELD: u64 = 16_759_692_160_481_620_274;
 // (moved in tq712: the sample's roads start by the live replays' rule, snowpack::cold_roads)
-const GOLD_SNOWPACK: u64 = 3_874_082_706_092_066_711;
+// (GOLD_SNOW and this one moved in tq719: no dose for a film that traffic clears, snow::look_ahead)
+const GOLD_SNOWPACK: u64 = 123_051_874_231_218_456;
 
 type Rec = [i32; NF];
 

@@ -20,6 +20,9 @@
 
 use pyo3::prelude::*;
 
+mod profile;
+pub mod py;
+
 pub const AUTO_FRAC: f64 = 0.33;
 pub const AUTO_MIN_MB: f64 = 1536.0;
 /// A big machine (GB of 10^9 bytes: a "24 GB" PC shows ~23.5-25.7) and its share, up to AUTO_MAX_MB
@@ -79,16 +82,7 @@ pub fn ram_tier(limit_mb: f64) -> &'static str {
 /// 56 GB, none above).
 #[pyfunction]
 pub fn ram_desktop_sizes(limit_mb: f64) -> (i64, i64, i64, i64, i64, i64) {
-    let l = limit_mb.max(0.0);
-    let dem = (l / 32.0).clamp(192.0, 512.0) as i64;
-    // (384 at the cap, 256 at 16 GB as before: five road processes in five cities decoded 200-1587 layers again per
-    // 25 tiles in 256 MB and 64-416 in 384, for 71 MB more private memory a process, 2026-11-15)
-    let mapdata = (l / 64.0).clamp(160.0, 384.0) as i64;
-    let rotate = (0.24 * l + 250.0).clamp(1800.0, 4000.0);
-    let shed = 0.75 * rotate;
-    let road = (((l - 3072.0) / 1229.0).floor() as i64).max(2);
-    let far = (((l - 4096.0) / 820.0).floor() as i64).max(1);
-    (dem, mapdata, shed as i64, rotate as i64, road, far)
+    profile::desktop_sizes(limit_mb)
 }
 
 /// The watchdog's thresholds and gaps

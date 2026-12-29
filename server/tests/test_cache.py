@@ -61,6 +61,9 @@ class Base(unittest.TestCase):
         self.clock = Clock()
 
     def tearDown(self):
+        for t in threading.enumerate():     # (close() does not wait for the sweep: Windows keeps a file it writes)
+            if t.name == "cache-sweep":
+                t.join(10)
         self.tmp.cleanup()
 
     def make(self, cap_gb=None, scan=True):

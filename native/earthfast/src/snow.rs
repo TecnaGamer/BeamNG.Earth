@@ -564,6 +564,22 @@ pub fn ice_sublimation(tp: i64, td: i64, wind: i64, sw: i64) -> i64 {
     let sun = sw.max(0) * d2 * 2_450_000 / ((d2 + 116) * 55 * SUN_EVAP_DIV * 283);
     (air + sun).max(0) / 100
 }
+
+/// What salt melts in an hour, or keeps liquid of a freezing rain (0.01 mm).
+fn melts(salt: i64, tp: i64) -> i64 {
+    if salt > 0 && tp > -900 { (200 * (tp + 900) / 900).min(salt * 2) } else { 0 }
+}
+
+/// What an hour's traffic sprays off a water film (0.01 mm).
+fn sprayed(water: i64, veh: i64) -> i64 {
+    water * veh / (veh + 2000)
+}
+
+/// What a film (0.01 mm) loses in an hour to the sun, the air and, over 0.5 mm, the crossfall.
+fn dried(h: &Hour, tp: i64, water: i64) -> i64 {
+    (h.sw / SUN_EVAP_DIV + air_evap(tp, h.td, h.wind) + if water > 50 { water / 10 } else { 0 }).min(water)
+}
+
 /// The water film rain keeps over the texture (0.01 mm) at a rain rate (0.01 mm an hour): Gallaway et al. 1979
 /// (FHWA-RD-79-31), WD = 3.38e-3 T^-0.11 L^0.43 I^0.59 S^-0.42 - T in inches, texture T 0.02 in, drainage path L 24 ft
 /// (two lanes from the crown), cross slope S 2 % (as aquaplane.lua's filmMm): 2 mm/h 0.09 mm, 5 mm/h 0.52 mm, 10 mm/h
@@ -634,7 +650,7 @@ impl Road {
         }
         // salt melts up to 2 mm an hour, less as it gets colder: (T + 9) / 9 [R1 limit; the rate is the plan's]; it keeps
         // that much freezing rain liquid first, and an ice storm's rest glazes the road all the same
-        let mut cap = if brine(salt) { (200 * (tp + 900) / 900).min(salt * 2) } else { 0 };
+        let mut cap = melts(salt, tp);
         let glaze = (freezing - cap).max(0);
         water -= glaze;
         ice += glaze;
@@ -677,7 +693,7 @@ impl Road {
                 polish += veh;
             }
             frost -= frost * veh / (veh + 200);
-            water -= water * veh / (veh + 2000);
+            water -= sprayed(water, veh);
         }
         // plow: once the loose depth reaches the trigger (5 cm in M1-M2, 3 cm in M3-M4), one pass per cycle: 90 % of
         // it to the banks, 0.5 cm left; salted classes get a dose, the packed-snow regimes grit [R1; the pass is
@@ -733,8 +749,7 @@ impl Road {
         // rain stood 20 mm deep and a sunny residential street stayed wet 10 h after a shower, then froze as thick
         // ice; the old 0.02 mm/h floor dried a road under a humid night that stays wet: grip pass 2, 2026-11-27.)
         water = water.min(FILM_HOLD + rain_film(h.rain));
-        let evap = h.sw / SUN_EVAP_DIV + air_evap(tp, h.td, h.wind) + if water > 50 { water / 10 } else { 0 };
-        let dried = evap.min(water);
+        let dried = dried(h, tp, water);
         water -= dried;
         if tp < 0 && water > 0 && !brine(salt) {
             ice += water;
@@ -880,11 +895,12 @@ pub const SNOW_LOOKAHEAD: usize = 6;
 
 /// Which roads (P0..P4, then their decks) a crew salts this hour by the forecast (Road::step's treat): snow within
 /// SNOW_LOOKAHEAD hours, or the road's own pavement below 0 degC within them (this hour included) while it is wet:
-/// the film it holds, less what evaporates on the way, rain, or frost, less what the traffic wears off, as Road::step has
-/// them (#1641: a wet deck before a plain overnight freeze got no salt and iced). Without brine, freezing rain is ice as it
-/// falls, and so is what is left of a film after its hour: they count with the glaze already there, and new frost with the
-/// frost already there; those alone are no reason (a dry night). Per road, as a deck freezes hours before the road beside
-/// it. h: the current hour, next: the hours after it (read only while a road wants salt).
+/// the film it holds, less what the traffic sprays off and what dries on the way, rain, or frost, less what the traffic
+/// wears off, as Road::step has them (#1641: a wet deck before a plain overnight freeze got no salt and iced). Without
+/// brine, freezing rain is ice as it falls, and so is what is left of a film after its hour: they count with the glaze
+/// already there, and new frost with the frost already there; those alone are no reason (a dry night). Per road, as a deck
+/// freezes hours before the road beside it. h: the current hour, next: the hours after it (read only while a road wants
+/// salt).
 pub fn look_ahead(h: &Hour, next: impl Iterator<Item = Hour>, regime: i64, roads: &[Road; 2 * CLASSES])
                   -> [bool; 2 * CLASSES] {
     let mut due = [false; 2 * CLASSES];
@@ -904,17 +920,19 @@ pub fn look_ahead(h: &Hour, next: impl Iterator<Item = Hour>, regime: i64, roads
             }
             let veh = AADT[k % CLASSES] * DAY_CURVE[f.hour as usize] / 1000;
             let tp = pavement(&f, veh, k >= CLASSES);
-            let freezes = tp < 0 && !(roads[k].salt > 0 && tp > -900);
+            let salt = roads[k].salt as i64;
+            let freezes = tp < 0 && !(salt > 0 && tp > -900);
             frost[k] -= frost[k] * veh / (veh + 200);
-            if f.rain > 0 && freezes {
-                ice[k] += f.rain;
-            } else {
-                let melt = ice[k].min(tp.max(0));
-                ice[k] -= melt;
-                let hoar = frost[k].min(tp.max(0) - melt);
-                frost[k] -= hoar;
-                film[k] = (film[k] + melt + hoar + f.rain).min(FILM_HOLD + rain_film(f.rain));
-            }
+            // (freezing rain is ice but for what the salt left there, diluted by it, keeps liquid: a trace of it nothing)
+            let liquid = if tp < 0 { f.rain.min(melts(salt - (f.rain / 4).min(salt), tp)) } else { f.rain };
+            ice[k] += f.rain - liquid;
+            film[k] += liquid;
+            film[k] -= sprayed(film[k], veh);
+            let melt = ice[k].min(tp.max(0));
+            ice[k] -= melt;
+            let hoar = frost[k].min(tp.max(0) - melt);
+            frost[k] -= hoar;
+            film[k] = (film[k] + melt + hoar).min(FILM_HOLD + rain_film(f.rain));
             let wet = film[k] > 0 || f.rain > 0;
             if tp < 0 {
                 let dew = if f.rain == 0 && tp < f.td && f.wind < 30 { ((f.td - tp) / 100 + 1).min(5) } else { 0 };
@@ -925,7 +943,7 @@ pub fn look_ahead(h: &Hour, next: impl Iterator<Item = Hour>, regime: i64, roads
                 }
             }
             if film[k] > 0 {
-                film[k] = (film[k] - f.sw / SUN_EVAP_DIV - air_evap(tp, f.td, f.wind)).max(0);
+                film[k] -= dried(&f, tp, film[k]);
                 if freezes {
                     ice[k] += std::mem::take(&mut film[k]);
                 }
@@ -1968,6 +1986,32 @@ mod tests {
         f.extend_from_slice(&wx(&[(240, -300, -1300, 0, 0, -300, 3)]));
         let (once, all) = (states(&drizzle, 2).1, states(&f, 2).1);
         assert_eq!(all, once);
+    }
+
+    #[test]
+    fn no_salt_for_a_film_that_is_gone_before_the_freeze() {
+        // Codex's third review: 0.1 mm of rain on a motorway at 16:00, dry at 17:00, a freeze at 18:00. The traffic and the
+        // air clear the film by 17:00, on the unsalted road (M0) too, so nothing can freeze and no crew goes out. The
+        // quiet P2 road is still wet at the freeze: dosed, and black ice where nobody salts
+        let f = wx(&[(1, 200, 100, 10, 0, 200, 16), (1, 100, 0, 0, 0, 100, 17), (6, -100, -200, 0, 0, -100, 18)]);
+        let (bare, doses) = (states(&f, 0).0, states(&f, 2).1);
+        assert_eq!([bare[1][0].water, bare[7][0].ice], [0, 0], "{:?}", bare[1][0]);
+        assert_eq!(doses[..3], [0, 0, 1]);
+        assert_eq!(run_roads(&rows(&f), 7, &FLAT, 0)[2].cond, BLACK_ICE);
+        // a film over what the pavement holds runs off as it does in Road::step: 1.3 mm of rain on a P2 road at 01:00, four
+        // dry hours, a freeze at 06:00 of a road that is bare by then
+        let f = wx(&[(1, 300, 200, 130, 0, 300, 1), (4, 300, -550, 0, 0, 300, 2), (3, -50, -900, 0, 0, -50, 6)]);
+        let (bare, doses) = (states(&f, 0).0, states(&f, 2).1);
+        assert_eq!(bare[7][2].ice, 0, "{:?}", bare[4][2]);
+        assert_eq!(doses[..3], [0; 3]);
+        // but 0.1 mm of freezing rain on the motorway glazes it whatever the traffic, a trace of old salt or none: salted
+        let rain = Hour { t: -100, td: -300, tsurf: -100, wind: 10, hour: 17, month: 1, rain: 10, ..Hour::default() };
+        for salt in [0, 1] {
+            let old = Road { salt, ..Road::default() };
+            let mut r = old;
+            r.step(&rain, 0, false, 2, false);
+            assert!(r.ice as i64 >= BLACK_ICE_MIN && look_ahead(&rain, std::iter::empty(), 2, &[old; 2 * CLASSES])[0], "{salt} {r:?}");
+        }
     }
 
     #[test]

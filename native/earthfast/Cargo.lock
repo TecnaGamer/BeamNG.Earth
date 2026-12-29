@@ -423,6 +423,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "earth-launcher"
+version = "0.1.0"
+
+[[package]]
+name = "earth-transport"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "zstd",
+]
+
+[[package]]
 name = "earthfast"
 version = "0.1.0"
 dependencies = [
@@ -430,6 +443,8 @@ dependencies = [
  "blake2",
  "bytemuck",
  "clarabel",
+ "earth-launcher",
+ "earth-transport",
  "ed25519-dalek",
  "flate2",
  "fontdue",

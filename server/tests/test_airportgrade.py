@@ -2058,6 +2058,10 @@ STORE_SITES = {
     ('plancache.py', 'PlanCache.store', 'revisit.store', 'plans'),
     ('roads.py', '_facts_key', 'revisit.format_key', 'cellfacts'),
     ('roads.py', '_facts_store', 'revisit.store', 'cellfacts'),
+    ('roadz.py', 'RoadZ._hk_kept_ok', 'revisit.format_key', 'cellfacts'),
+    ('roadz.py', 'RoadZ._hk_kept_ok', 'revisit.store', 'cellfacts'),
+    ('roadz.py', 'RoadZ._measured', 'revisit.store', 'cellfacts'),
+    ('roadz.py', 'RoadZ._measured_key', 'revisit.format_key', 'cellfacts'),
 }
 
 

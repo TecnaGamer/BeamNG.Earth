@@ -245,13 +245,15 @@ def clear_memory():
 def sweep(gone, idle_s):
     """The kept entries nobody asked for in idle_s with a cell the map data let go of (gone: mapdata.let_go) let go
     themselves (MapData.sweep_memos: any thread, builds running; an asker keeps the entry it was given). The builds in
-    flight are left alone, as clear_memory leaves them."""
+    flight are left alone, as clear_memory leaves them. Returns how many."""
     now = time.monotonic()
     with _LOCK:
         out = [_CACHE.pop(k) for k, v in list(_CACHE.items())
                if now - v[2][0] >= idle_s and any(gone(f) for f in v[0][0])]
+    n = len(out)
     while out:                      # (freed outside the lock and one at a time: other threads run in between)
         out.pop()
+    return n
 
 
 def _with_ends(entry, rows, frame):

@@ -4,6 +4,7 @@ from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -1026,6 +1027,15 @@ class Round16PathSweepTest(unittest.TestCase):
                 if isinstance(node, ast.List) and node.elts and isinstance(node.elts[0], ast.Constant) and \
                         node.elts[0].value == "taskkill":
                     self.assertIn(id(node), inside, f"{name}:{node.lineno} taskkill outside taskkill_tree")
+        # the command itself is native now: in lifetime.rs only life_taskkill_tree names it
+        root = Path(__file__).resolve().parents[2]
+        rust = (root / "native" / "earthfast" / "src" / "lifetime.rs").read_text(encoding="utf-8")
+        start = rust.index("fn life_taskkill_tree")
+        end = rust.index("\n}\n", start)
+        found = [m.start() for m in re.finditer(r'"taskkill",', rust)]
+        self.assertTrue(found, "no taskkill command in lifetime.rs")
+        for at in found:
+            self.assertTrue(start < at < end, "taskkill outside life_taskkill_tree")
 
 
 class Round17TaskkillTimeoutTest(unittest.TestCase):
@@ -1523,6 +1533,55 @@ class FakeSteamLog:
 
 def steam_line(text):
     return "[2026-11-12 16:34:25] GameAction [AppID 284160, ActionID 3] : " + text
+
+
+class SteamEchoTest(unittest.TestCase):
+    """The background thread keeps its loop and its sleep in Python: inside the native module it held the exit up."""
+
+    def test_one_native_call_per_poll(self):
+        polls, said, slept = [], [], []
+
+        class Echo:
+            def __init__(self, app, times):
+                pass
+
+            def poll(self, now, lines):
+                polls.append((now, lines))
+                return [f"text {len(polls)}"], False
+
+        class Now:                              # (the thread's work done at once, on this thread)
+            def __init__(self, target, **kw):
+                self.start = target
+
+        kernel = mock.Mock(SteamEcho=Echo)
+        log = mock.Mock(read=mock.Mock(return_value=["line"]))
+        with mock.patch.object(launcher, "_steam_watch_kernel", return_value=kernel), \
+                mock.patch.object(launcher.threading, "Thread", Now):
+            launcher.steam_echo(log, lambda: False, until_s=5, clock=lambda: 10.0 + sum(slept), sleep=slept.append,
+                                report=said.append)
+        self.assertEqual(polls, [(0.0, ["line"]), (2.0, ["line"]), (4.0, ["line"])])
+        self.assertEqual(said, ["text 1", "text 2", "text 3"])
+        kernel.steam_watch.assert_not_called()
+
+    def test_the_echo_ends_when_steam_adds_the_game_process(self):
+        """The real kernel: what came before that line is said, nothing after it is read."""
+        class Now:
+            def __init__(self, target, **kw):
+                self.start = target
+
+        clock, said = Clock(), []
+        log = FakeSteamLog(clock, [
+            (1, steam_line('LaunchApp changed task to UpdatingApp with ""')),
+            (3, steam_line('LaunchApp changed task to SynchronizingCloud with ""')),
+            (3, '[2026-11-12 16:34:26] Game process added : AppID 284160 "C:\\BeamNG.drive.exe", ProcID 1'),
+            (5, steam_line("LaunchApp failed"))])
+        with mock.patch.object(launcher.threading, "Thread", Now):
+            launcher.steam_echo(log, lambda: False, until_s=60, clock=lambda: clock.now, sleep=clock.sleep,
+                                report=said.append)
+        self.assertEqual(clock.now, 4.0)
+        self.assertEqual(len(said), 2)
+        self.assertIn("updating", said[0])
+        self.assertIn("synchronizing", said[1])
 
 
 class SteamHandoffTest(unittest.TestCase):
@@ -2164,6 +2223,48 @@ class InstallIdentityTest(unittest.TestCase):
                         self.assertEqual(argv[1], F262, argv)
 
 
+class NativeModuleMissingTest(unittest.TestCase):
+    """The launcher's texts and folders come from the native module: without it the start ends with a plain message."""
+
+    def test_message_without_the_module(self):
+        import fast
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(fast, "_ef", None), \
+                mock.patch.object(launcher, "data_dir", return_value=d), \
+                mock.patch.object(launcher, "windows_console"), mock.patch.object(launcher, "pause"), \
+                mock.patch.object(launcher.shutil, "which", return_value=None), \
+                mock.patch.object(launcher, "configure_locale") as locale, \
+                mock.patch.object(launcher, "tee_log"), mock.patch.object(launcher, "run") as run, \
+                mock.patch.object(launcher, "_out") as out, mock.patch.object(sys, "argv", ["launcher.py"]):
+            with self.assertRaises(SystemExit) as stop:
+                launcher.main()
+            with open(os.path.join(d, "logs", "launcher.log"), encoding="utf-8") as f:
+                log = f.read()
+        self.assertEqual(stop.exception.code, 1)
+        locale.assert_not_called()
+        run.assert_not_called()
+        for text in (out.call_args[0][0], log):
+            self.assertIn("install BeamNG.Earth again", text)
+            self.assertIn("could not be loaded", text)
+
+    def test_no_problem_with_it(self):
+        self.assertIsNone(launcher.native_problem())
+
+    def test_a_failed_update_is_said_without_the_module(self):
+        import fast
+        import selfupdate
+        with mock.patch.object(fast, "_ef", None), mock.patch.object(launcher, "FROZEN", True), \
+                mock.patch.object(launcher, "clean_env", return_value={}), \
+                mock.patch.object(launcher, "smart_app_control_on", return_value=False), \
+                mock.patch.object(selfupdate, "staged", return_value="/new/BeamNG.Earth"), \
+                mock.patch.object(selfupdate, "packaged_path", return_value=None), \
+                mock.patch.object(selfupdate, "drop_staged") as drop, \
+                mock.patch.object(launcher.subprocess, "Popen", side_effect=OSError("blocked")), \
+                mock.patch.object(launcher, "_out") as out:
+            self.assertFalse(launcher.hand_over())
+        self.assertIn("closed right after starting (blocked)", out.call_args[0][0])
+        drop.assert_called_once()
+
+
 class SpawnSitesTest(unittest.TestCase):
     """tq262 (ported unchanged from skypatch-delete-r12 in the r13 own pass; dev 6de4fa08e has the same spawn sites,
     so KNOWN needed no change): a source-level inventory beside the Popen-boundary route tests. Every process spawn
@@ -2202,6 +2303,7 @@ class SpawnSitesTest(unittest.TestCase):
         ("launcher.py", "direct_start", "_spawn_native_game"): (1, "native Linux game, --launch direct (flagged)"),
         ("launcher.py", "game_launcher_running", "subprocess.run"): (1, "process list"),
         ("launcher.py", "open_terminal", "subprocess.Popen"): (1, "a terminal running the launcher again"),
+        ("launcher.py", "stop_without_native", "subprocess.run"): (1, "kdialog / zenity: the native module is missing"),
         ("launcher.py", "hand_over", "subprocess.Popen"): (1, "the updated launcher"),
         ("launcher.py", "start_replaced", "subprocess.Popen"): (1, "the replaced launcher"),
         ("launcher.py", "_fork_parent_pid", "from multiprocessing import"): (1, "multiprocessing.spawn.is_forking: reads argv, starts nothing (ram-report-v2's spawned_child, met at the friday merge)"),

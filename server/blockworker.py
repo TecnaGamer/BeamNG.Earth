@@ -698,7 +698,8 @@ def _warm_next(want, read_only):
     plans are in the run's plan cache is read; one that is not is planned here, unless read_only (the requested
     blocks' process while it builds a block and the prefetch lane's plans them: Server.warm_roads; idle between two
     blocks of a drive it plans ahead as before) or another process is planning it now
-    (the next one instead of waiting for that one: plancache.PlanCache.busy)."""
+    (the next one instead of waiting for that one: plancache.PlanCache.busy). Python, not Rust: a daemon thread runs it,
+    and the planner's lock and the caches it asks may wait (test_exit_network: warm_next)."""
     for g, k in want:
         if g.planned(k):
             continue
@@ -3137,14 +3138,19 @@ def _geo_content_key(key, zoom, buildings, left_hand, mph, gas_stations, buried,
                        *(_india_key(tile.frame, tile.box) if buildings else ()))
 
 
+NO_PHOTO = ""        # (prebuild_geo: not kept for its rock's photo alone; false, as None is)
+
+
 def prebuild_geo(gx, gy, zoom, scratch, buildings, left_hand, mph, gas_stations, buried=0.0, lamp_region=None,
                  country=None, scratch_vfs="/x", pole_profile=None, wait_gaps=False, de_junctions=False, towns_on=False, wear=None):
     """Saved areas' world phase (areas.py, the user 2026-10-29: "pre generate along a route or area"): geotile (gx, gy)'s
     road content (_geo_content: roads, sidewalks, bridges, buildings, street furniture) built into the revisit cache
     ahead of play; nothing for the game (its files written to a folder beside scratch, then removed). The revisit key when the content
-    is in the cache after (built now or before), else None (something it read was missing: tried again later)."""
+    is in the cache after (built now or before), else None (something it read was missing: tried again later), NO_PHOTO
+    when that was its rock's photo and nothing else."""
     import geotiles
     import revisit
+    res = None
     tile_key = geotiles.geobox(gx, gy).key
     k = _geo_content_key(tile_key, zoom, buildings, left_hand, mph, gas_stations, buried, lamp_region, country,
                          pole_profile=pole_profile, models_dir=os.path.dirname(scratch), de_junctions=de_junctions, towns_on=towns_on, wear=wear)
@@ -3166,17 +3172,20 @@ def prebuild_geo(gx, gy, zoom, scratch, buildings, left_hand, mph, gas_stations,
                 if wait_gaps:       # (the fast mode's own road processes, the game paused: no live tile waits on them)
                     import roadz
                     with roadz.precache_gaps_wait():
-                        _geo_content(gx, gy, zoom, tmp_scratch, scratch_vfs, buildings, left_hand, mph, gas_stations,
-                                     buried, lamp_region, country, pole_profile=pole_profile,
-                                     de_junctions=de_junctions, towns_on=towns_on, wear=wear)
+                        res = _geo_content(gx, gy, zoom, tmp_scratch, scratch_vfs, buildings, left_hand, mph,
+                                           gas_stations, buried, lamp_region, country, pole_profile=pole_profile,
+                                           de_junctions=de_junctions, towns_on=towns_on, wear=wear)
                 else:               # (the live road pool: keep its short lidar wait, live play shares these processes)
-                    _geo_content(gx, gy, zoom, tmp_scratch, scratch_vfs, buildings, left_hand, mph, gas_stations,
-                                 buried, lamp_region, country, pole_profile=pole_profile, de_junctions=de_junctions,
-                                 towns_on=towns_on, wear=wear)
+                    res = _geo_content(gx, gy, zoom, tmp_scratch, scratch_vfs, buildings, left_hand, mph, gas_stations,
+                                       buried, lamp_region, country, pole_profile=pole_profile,
+                                       de_junctions=de_junctions, towns_on=towns_on, wear=wear)
         finally:
             with _geo_lock:
                 _geo_inputs.pop(tile_key, None)
-    return k if revisit.has(_s.cache_dir, "roadsg", k) else None
+    if revisit.has(_s.cache_dir, "roadsg", k):
+        return k
+    info = res[2] if isinstance(res, tuple) and len(res) > 2 and isinstance(res[2], dict) else {}
+    return NO_PHOTO if info.get("photo_pending") and not info.get("picnic_pending") else None
 
 
 def _tile_seat(aid, lat, lon, zoom, tile, q):
