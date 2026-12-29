@@ -143,7 +143,8 @@ def main():
     cmd = [sys.executable, os.path.join(a.server_dir, "earthd.py"), "--port", "0", "--user-dir", user,
            "--cache-dir", a.cache, "--update-check", "off", "--telemetry", "off", "--companion-feed", "off",
            "--lod-px", "2"] + RECOMMENDED + a.extra
-    env = dict(os.environ, PYTHONUNBUFFERED="1")
+    # (BNE_START_PRELOAD: no start place saved, the mod's default would load beside the place measured)
+    env = dict(os.environ, PYTHONUNBUFFERED="1", BNE_START_PRELOAD="off")
     for kv in filter(None, a.switches.split(",")):
         k, v = kv.split("=", 1)
         env[k] = v

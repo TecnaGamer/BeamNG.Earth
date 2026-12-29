@@ -360,7 +360,9 @@ class Reader(bnwt.Reader):
         if b is None:
             path = arch._tile_path(*k)
             b = pmtiles._read(path)
-            if b is None:
+            for _ in range(2):              # (again when another thread's batch with this cell in it failed)
+                if b is not None:
+                    break
                 self.fetch_squares(arch, [k], kind)
                 b = pmtiles._read(path)
             if b is None:

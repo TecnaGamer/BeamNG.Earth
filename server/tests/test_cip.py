@@ -371,6 +371,22 @@ class Archive(unittest.TestCase):
                 self.assertEqual(set(index) - {"layers"}, {"format", "version", "release", "build", "archive", "inputs",
                                                            "coverage", "parts", "cells", "contents"})
 
+    def test_a_cell_is_read_alone_when_the_batch_it_was_in_failed(self):
+        import netfetch
+        a = sample_arrays()
+        release, _build = self._build({KEY: {"m:roads.9": a}})
+        r = cip.Reader(os.path.join(self.tmp, "cache", "mapdata", "raw"), netfetch.Fetcher(offline=True), release,
+                       base=os.path.join(self.tmp, "out"))
+        real, asked = r.fetch_squares, []
+
+        def fetch(arch, squares, kind, *more):
+            asked.append(list(squares))
+            if len(asked) > 1:              # (the first: another thread's batch waited for, which was refused)
+                return real(arch, squares, kind, *more)
+        with mock.patch.object(r, "fetch_squares", fetch):
+            self.assertEqual(cip.layer_arrays(r, KEY, "roads.9")["lonlat"].tobytes(), a["lonlat"].tobytes())
+        self.assertEqual(asked, [[(14, KEY.x, KEY.y)]] * 2)
+
     def test_builder_packs_lidar_from_roadz_path(self):
         import netfetch
         import roads

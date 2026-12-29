@@ -5,7 +5,8 @@ game's own files in its user folder): the server loads that place while the game
 The mod's order: the place picked in the level select (settings/cloud/game-state.json, levels.beamng_earth's
 defaultSpawnPointName: "bne_place_<id>", one of the saved places in settings/beamngEarth_places.json; "bne_random": a
 random road, unknown here), else where the car was last (settings/beamngEarth_lastpos.json, places.notePosition),
-else the newest recent place. The game writes its file names in lower case on Linux (cpupin.player_settings).
+else the newest recent place, else its default start (DEFAULT: preload_point only). The game writes its file names in
+lower case on Linux (cpupin.player_settings).
 """
 import json
 import math
@@ -18,6 +19,7 @@ MAX_BYTES = 1 << 20     # a file larger than this is not read (none of the three
 LEVEL = "beamng_earth"
 RANDOM = "bne_random"
 PREFIX = "bne_place_"
+DEFAULT = (36.596718, -118.169991)      # core.lua's DEFAULT_LAT, DEFAULT_LON (test_preload_place.py compares them)
 
 
 def _read(user_dir, parts):
@@ -50,13 +52,18 @@ def _latlon(d):
     return lat, lon
 
 
+def _chosen(user_dir):
+    """The spawn point picked in the level select (levelinfo.lua chosen), or None."""
+    gs = _read(user_dir, GAME_STATE)
+    lv = gs.get("levels", {}).get(LEVEL) if isinstance(gs, dict) and isinstance(gs.get("levels"), dict) else None
+    return lv.get("defaultSpawnPointName") if isinstance(lv, dict) else None
+
+
 def start_point(user_dir):
     """(lat, lon, why) of the level start's teleport, or None (no user folder, a random start, nothing saved yet)."""
     if not user_dir:
         return None
-    gs = _read(user_dir, GAME_STATE)
-    lv = gs.get("levels", {}).get(LEVEL) if isinstance(gs, dict) and isinstance(gs.get("levels"), dict) else None
-    name = lv.get("defaultSpawnPointName") if isinstance(lv, dict) else None
+    name = _chosen(user_dir)
     places = _read(user_dir, PLACES)
     places = places if isinstance(places, dict) else {}
     if name == RANDOM:
@@ -79,3 +86,12 @@ def start_point(user_dir):
     if got:
         return got[0], got[1], "the newest recent place"
     return None
+
+
+def preload_point(user_dir):
+    """start_point, and with nothing saved yet the mod's default start: the place to load ahead (preload.py). The
+    elevation session's mode is chosen by start_point alone (earthd.run: a player's first start stays pinned)."""
+    got = start_point(user_dir)
+    if got is not None or not user_dir or not os.path.isdir(user_dir) or _chosen(user_dir) == RANDOM:
+        return got
+    return DEFAULT + ("the mod's default start",)
