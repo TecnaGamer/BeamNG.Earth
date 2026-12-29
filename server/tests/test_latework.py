@@ -394,6 +394,34 @@ class LateWorkTest(unittest.TestCase):
         self.assertEqual(built, [("c", 14, 1, 2)], "planned again once, kept")
 
 
+    def test_a_dropped_cell_is_noted_again_when_a_player_is_back(self):
+        a, b, built = ("c", 14, 1, 2), ("c", 14, 9, 9), []
+        lw = latework.LateWork(lambda k: built.append(k) or True, lambda k: False, lambda k: [], None,
+                               scan=lambda: [a])
+        with mock.patch.object(latework, "LATE_SCAN_S", 0.0), mock.patch.object(lw, "start"):
+            lw._scan()
+            lw.where = lambda k: latework.LATE_FAR_M + 1e4      # (the player left)
+            self.assertIsNone(lw._pick())
+            lw._scan()
+            self.assertEqual((lw.q, lw.stats["dropped"]), ({}, 1), "not queued while far")
+            lw.where = None
+            lw._scan()
+            self.assertEqual(list(lw.q), [a])
+            with mock.patch.object(latework, "LATE_MAX", 1):    # (the queue full: pushed out by another one)
+                lw.note_item(b)
+                self.assertEqual(list(lw.q), [b])
+                del lw.q[b]
+                lw._scan()
+            self.assertEqual(list(lw.q), [a])
+            lw.busy.add(a)
+            lw.where = lambda k: latework.LATE_FAR_M + 1e4
+            self.assertIsNone(lw._pick(), "dropped while it is built")
+            lw._one(a, 0)
+            lw.where = None
+            lw._scan()
+            self.assertEqual((built, lw.q), ([a], {}), "kept: not planned again")
+
+
 class LateLidarTest(unittest.TestCase):
     """Lidar that fails first: it uses up no tries, and what was planned without it is made again."""
 

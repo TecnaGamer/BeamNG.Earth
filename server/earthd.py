@@ -1473,9 +1473,11 @@ class _SentLog(deque):
     def __init__(self, *a, **kw):
         super().__init__(*a, **kw)
         self.ever = set()
+        self.last = {}          # anchor id -> its last ones (another game's do not push them out: Server.late_blocks)
 
     def append(self, key):
         self.ever.add(key)
+        self.last.setdefault(key[0], deque(maxlen=self.maxlen)).append(key)
         super().append(key)
 
 
@@ -1970,6 +1972,7 @@ class Server:
         #                                 (degrees), until (time.monotonic(): no block waits longer), told (late_wait)
         self.late_old = set()           # keys of blocks started while one published: maybe of the old plans (terrain)
         self.late_short = (-math.inf, frozenset())      # (when, the run's cells planned short: late_waits)
+        self.late_at = {}               # anchor id -> (frame, x, y): the place it is prepared for (late_focus, late_m)
         self.late = None                # latework.LateWork (start_late: road content built short, built again later)
         self.late_pool = None
         self.make_late_pool = None      # () -> a late pool of one process, where none is kept (main_async: compact)
@@ -3847,8 +3850,15 @@ class Server:
         """The keys of the blocks in use, of every connection: the one each game stands on, those committed and handed out
         last, those being built or painted again. No late plans are published near them (late_clear), so that none of
         them is ever built again for late data."""
-        return ({c.hm_key for c in list(self.connections) if c.hm_key is not None} | set(self.hm_committed)
+        last = getattr(self.hm_sent, "last", {})
+        return ({k for aid in Server.late_aids(self) for k in last.get(aid, ())}
+                | {c.hm_key for c in list(self.connections) if c.hm_key is not None} | set(self.hm_committed)
                 | set(self.hm_sent) | set(self.hm_inflight) | set(getattr(self, "hm_repainting", ())))
+
+    def late_aids(self):
+        """The ids of the anchors the connected games are on or being prepared for."""
+        return {a for c in list(self.connections) for a in (c.active, getattr(c, "preparing_aid", None))
+                if a is not None}
 
     def late_clear(self, boxes, blocks=None):
         """Is every block in use lateground.LATE_PAD_M from the degree boxes? (One of an anchor gone: no car is there.)"""
@@ -3875,7 +3885,13 @@ class Server:
         the processes are told, and every game's road geotiles there are built again at once. Until those are out (at
         most lateground.SWITCH_S) no block on the areas is started (late_wait), so a new block's ground and its roads
         are of the same plans. The server's own task: a game gone meanwhile stops nothing."""
-        if (any(getattr(a, "stale", ()) or getattr(a, "swap_gate", None) is not None for a in self.anchors.values())
+        # (an older version shown counts until its first swap failed (stale_held: it may stay for good) or its game left;
+        # an anchor's first block, a rebase's, is built before the anchor joins self.anchors: late_clear cannot place it)
+        used = Server.late_aids(self)
+        if (any(getattr(a, "swap_gate", None) is not None
+                or getattr(a, "stale", ()) and not getattr(a, "stale_held", False) and aid in used
+                for aid, a in self.anchors.items())
+                or any(k[0] not in self.anchors for k in self.hm_inflight)
                 or any(c.terrain_wait > 0 for c in self.connections)):
             return                          # (a version's swap, or a block being handed out: looked at again)
         blocks = Server.late_blocks(self)
@@ -3891,7 +3907,9 @@ class Server:
                 # (its files a while later: an answer being made may still name them)
                 asyncio.get_running_loop().call_later(PROVISIONAL_KEEP_S, self.retire_terrain,
                                                       block_files(self.hm.pop(key)))
-            await asyncio.get_running_loop().run_in_executor(None, self.late_publish, {c for c, _b, _l in go})
+            # (on the map's threads: the default pool is full of road builds after a teleport)
+            await asyncio.get_running_loop().run_in_executor(getattr(self, "ui_pool", None), self.late_publish,
+                                                             {c for c, _b, _l in go})
             gone = {id(e) for e in go}
             self.late_log[:] = [e for e in self.late_log if id(e) not in gone]
             self.late_switching.told = True
@@ -4081,23 +4099,35 @@ class Server:
     def late_focus(self, anchor, x, y):
         """The player's place (anchor frame x, y) for the lidar prefetch and the late work: nearest first. Returns
         the prefetch's cell -> m."""
-        import geotiles
         frame = anchor.frame
 
         def cell_m(k, frame=frame, x=x, y=y):
             la, lo = k.center()
             e, n, _ = frame.geodetic_to_enu(la, lo, 0.0)
             return math.hypot(float(e) - x, float(n) - y)
-
-        def item_m(item):
-            if item[0] == "g":
-                la, lo = geotiles.centre(item[1], item[2])
-                e, n, _ = frame.geodetic_to_enu(la, lo, 0.0)
-                return math.hypot(float(e) - x, float(n) - y)
-            return cell_m(mapcells.CellKey(*item[1:4]))
         if self.late is not None:
-            self.late.where = item_m
+            used = Server.late_aids(self)
+            self.late_at = {**{k: v for k, v in self.late_at.items() if k in used}, anchor.id: (frame, x, y)}
+            self.late.where = self.late_m
         return cell_m
+
+    def late_m(self, item):
+        """m from the nearest connected game to a late item: where its car is, and the place it is being prepared for
+        (late_focus). No game: 0 (nothing is dropped)."""
+        import geotiles
+        la, lo = geotiles.centre(item[1], item[2]) if item[0] == "g" else mapcells.CellKey(*item[1:4]).center()
+        at, places = self.late_at, []
+        for c in list(self.connections):
+            a, p = self.anchors.get(c.active), getattr(c, "preparing_aid", None)
+            if a is not None:
+                places.append((a.frame, *c.focus))
+            if p in at:
+                places.append(at[p])
+        got = []
+        for frame, x, y in places:
+            e, n, _ = frame.geodetic_to_enu(la, lo, 0.0)
+            got.append(math.hypot(float(e) - x, float(n) - y))
+        return min(got, default=0.0)
 
     def build_roads_tile(self, aid, tx, ty):
         """roads.py: one road tile of anchor aid, written to the session folder. Returns (vfs path,
@@ -9908,6 +9938,7 @@ class Server:
                 self.cm_waiting[rk] = {ck for ck in self.cm_waiting[rk] if ck[0] != aid}
                 if not self.cm_waiting[rk]:
                     del self.cm_waiting[rk]
+            getattr(self.hm_sent, "last", {}).pop(aid, None)
             for key in [k for k in self.hm if k[0] == aid]:
                 if key not in self.hm_committed and key not in self.hm_sent:
                     del self.hm[key]

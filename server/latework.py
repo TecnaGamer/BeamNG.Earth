@@ -76,7 +76,7 @@ class LateWork:
         self.rest = rest            # () : nothing was built for LATE_CLOSE_S (once after the last build), or None
         self.blind_ok = blind_ok    # an item whose lidar failed is built once without it
         self.built = None           # time.monotonic() of the last build's end (None: rest told, or none yet)
-        self.where = None           # item -> m from the player (the server's latest focus), or None
+        self.where = None           # item -> m from the player (the nearest game: Server.late_m), or None
         self.q = {}                 # item -> [tries, not before (monotonic)]
         self.tried = {}             # item -> its short builds this session, latest last (gone once kept)
         self.blind = {}             # item -> its cells whose lidar had failed at its last short build (not a try)
@@ -86,7 +86,8 @@ class LateWork:
         self.workers = max(1, int(workers))     # builds at once (the late pool's processes)
         self.stats = {"noted": 0, "kept": 0, "short": 0, "given_up": 0, "dropped": 0, "already": 0, "busy_s": 0.0}
         self.stop = False
-        self.seen = set()           # items scan() named once (a cell's short plans file stays: noted once)
+        self.seen = set()           # items scan() named once (a cell's short plans file stays: noted once, and again
+        #                             when it was dropped from the queue)
         self.scanned = 0.0
 
     def note(self, gx, gy):
@@ -106,6 +107,7 @@ class LateWork:
                 if far is None:
                     return
                 del self.q[far]
+                self.seen.discard(far)
             self.q[k] = [tries, time.monotonic()]
             self.stats["noted"] += 1
             self.start()            # (the lock is re-entrant: threading.Condition's RLock)
@@ -125,6 +127,8 @@ class LateWork:
             log.debug("late work: scan: %s: %s", type(e).__name__, e)
             return
         for k in got:
+            if k in self.seen or self._dist(k) > LATE_FAR_M:    # (far: noted once a player is near)
+                continue
             with self.cv:
                 new = k not in self.seen
                 self.seen.add(k)
@@ -216,6 +220,7 @@ class LateWork:
         for k, (tries, due) in sorted(self.q.items(), key=lambda kv: (self._dist(kv[0]), kv[0])):
             if self._dist(k) > LATE_FAR_M:
                 del self.q[k]
+                self.seen.discard(k)    # (a cell is noted by the scan alone: again once a player is near, _scan)
                 self.stats["dropped"] += 1
                 continue
             if best is None and due <= now and k not in self.busy:
@@ -294,6 +299,8 @@ class LateWork:
                     self.q[k][1] = time.monotonic() + LATE_RETRY_S
                 return
             if ok:
+                if k[0] == "c":
+                    self.seen.add(k)    # (dropped while it was built: not again)
                 self.q.pop(k, None)
                 self.tried.pop(k, None)
                 self.blind.pop(k, None)

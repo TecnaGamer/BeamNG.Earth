@@ -82,6 +82,41 @@ class InUseTest(unittest.TestCase):
         self.assertTrue(earthd.Server.late_clear(s, boxes), "cached only, and one of an anchor gone")
 
 
+    def test_another_games_blocks_do_not_push_out_a_sent_one(self):
+        boxes, s = np.array([box(*AT)]), server()
+        s.hm_sent = earthd._SentLog(maxlen=2)
+        s.anchors[2] = types.SimpleNamespace(id=2, frame=FRAME)
+        a, b = game(s, OFF), game(s, OFF)
+        b.active = 2
+        s.hm_sent.append(KEY)                               # (sent to a, not committed yet)
+        for i in range(3):
+            s.hm_sent.append((2, OFF[1] - 256.0 * i, 0.0))
+        self.assertNotIn(KEY, s.hm_sent)
+        self.assertFalse(earthd.Server.late_clear(s, boxes))
+        s.connections.discard(a)
+        self.assertTrue(earthd.Server.late_clear(s, boxes), "its game left")
+
+
+class NearestGameTest(unittest.TestCase):
+    def test_the_nearest_game_counts_and_one_that_left_does_not(self):
+        s, item = server(), ("c", *CELL)
+        s.late, s.late_at = types.SimpleNamespace(where=None), {}
+        s.anchors[2] = types.SimpleNamespace(id=2, frame=FRAME)
+        a, b = game(s, KEY), game(s, KEY, at=(50000.0, 0.0))
+        b.active = b.pose_aid = 2
+        s.late_focus(s.anchors[1], 0.0, 0.0)
+        s.late_focus(s.anchors[2], 50000.0, 0.0)            # (the last caller: the far game)
+        self.assertLess(s.late.where(item), 3000.0)
+        s.connections.discard(a)
+        self.assertGreater(s.late.where(item), 40000.0, "the near game left")
+        b.preparing_aid = 3                                 # (a teleport back, its first block not built yet)
+        s.late_focus(types.SimpleNamespace(id=3, frame=FRAME), 0.0, 0.0)
+        s.late_focus(s.anchors[2], 50000.0, 0.0)
+        self.assertLess(s.late.where(item), 3000.0)
+        s.connections.clear()
+        self.assertEqual(s.late.where(item), 0.0, "no game: nothing dropped")
+
+
 class SwitchTest(unittest.TestCase):
     def setUp(self):
         self.log = []
@@ -210,6 +245,50 @@ class SwitchTest(unittest.TestCase):
             other.terrain_wait = 0
             await self.told(s)
             self.assertEqual(self.log, [("published", {CELL})])
+        self.go(go())
+
+    def test_no_switch_while_a_new_anchors_first_block_is_built(self):
+        async def go():
+            s = self.server()
+            self.game(s, OFF)
+            s.hm_inflight[(2, *KEY[1:])] = 1            # (a rebase: its anchor joins s.anchors once this is built)
+            await self.told(s)
+            self.assertEqual((self.log, len(s.late_log)), ([], 1))
+            s.hm_inflight.clear()
+            await self.told(s)
+            self.assertEqual(self.log, [("published", {CELL})])
+        self.go(go())
+
+    def test_an_older_version_that_stays_does_not_block_for_ever(self):
+        async def go():
+            for how in ("held", "left"):
+                s = self.server()
+                self.game(s, OFF)
+                b = self.game(s, OFF)
+                b.active = 2
+                s.anchors[2] = types.SimpleNamespace(id=2, frame=FRAME, stale=("old",), stale_held=False, swap_gate=1)
+                self.log.clear()
+                await self.told(s)
+                s.anchors[2].swap_gate = None
+                await self.told(s)
+                self.assertEqual(self.log, [], "its swap is to come")
+                if how == "held":
+                    s.anchors[2].stale_held = True      # (Connection.stale_run: a swap failed)
+                else:
+                    s.connections.discard(b)
+                await self.told(s)
+                self.assertEqual(self.log, [("published", {CELL})], how)
+        self.go(go())
+
+    def test_published_on_the_maps_threads(self):
+        async def go():
+            s = self.server()
+            self.game(s, OFF)
+            s.ui_pool = concurrent.futures.ThreadPoolExecutor(1, thread_name_prefix="map-ui")
+            self.addCleanup(s.ui_pool.shutdown)
+            s.late_publish = lambda cells: self.log.append(threading.current_thread().name)
+            await self.told(s)
+            self.assertEqual(self.log, ["map-ui_0"])
         self.go(go())
 
     def test_no_change_published_at_once(self):
