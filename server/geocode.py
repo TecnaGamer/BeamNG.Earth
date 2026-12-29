@@ -22,17 +22,19 @@ import difflib
 import json
 import locale
 from pathlib import Path
-import math
-import dmath
-import dnp
 import re
 import threading
 import time
 import unicodedata
-import urllib.parse
 
+import fast
 import netfetch
 import superlatives_data
+
+fast.require(703, "geocoder ranking")
+if getattr(fast._ef, "GEOCODE_RANKING_ABI", None) != 1:
+    raise fast.NativeMissing("geocoder ranking needs GEOCODE_RANKING_ABI 1: " + fast.REBUILD)
+_ranker = fast._ef.GeocodeRanking(unicodedata.normalize, unicodedata.combining)
 
 PHOTON_URL = "https://photon.komoot.io/api/"
 NOMINATIM_URL = "https://nominatim.openstreetmap.org/search"
@@ -57,45 +59,7 @@ def lang_for(country):
 
 def url(q, lat=None, lon=None, limit=LIMIT, lang="en"):
     """The Photon request for text q, biased toward (lat, lon) when given. Pure."""
-    params = [("q", q.strip()), ("limit", str(int(limit))), ("lang", lang)]
-    if lat is not None and lon is not None:
-        params += [("lat", f"{float(lat):.4f}"), ("lon", f"{float(lon):.4f}")]
-    return PHOTON_URL + "?" + urllib.parse.urlencode(params)
-
-
-def label(props):
-    """(name, detail) of one Photon feature's properties: the place or the street address, then the town,
-    state and country. Pure."""
-    p = props or {}
-    street = " ".join(v for v in (p.get("housenumber"), p.get("street")) if v)
-    name = p.get("name") or street or p.get("city") or p.get("state") or p.get("country") or "?"
-    parts = []
-    if street and street != name:
-        parts.append(street)
-    for k in ("city", "district", "county", "state", "country"):
-        v = p.get(k)
-        if v and v != name and v not in parts:
-            parts.append(v)
-        if len(parts) >= 3:
-            break
-    kind = p.get("osm_value") or p.get("type") or ""
-    return name, ", ".join(parts), kind
-
-
-def parse(data):
-    """[{name, detail, kind, lat, lon}] of a Photon GeoJSON response. Pure."""
-    out = []
-    for f in (data or {}).get("features") or []:
-        try:
-            lon, lat = f["geometry"]["coordinates"][:2]
-            lat, lon = float(lat), float(lon)
-        except (KeyError, TypeError, ValueError, IndexError):
-            continue
-        if not (-90 <= lat <= 90 and -180 <= lon <= 180):
-            continue
-        name, detail, kind = label(f.get("properties"))
-        out.append({"name": name, "detail": detail, "kind": kind, "lat": round(lat, 6), "lon": round(lon, 6), "country": (f.get("properties") or {}).get("country") or ""})
-    return out
+    return _providers.url(q, lat, lon, str(int(limit)), lang)
 
 
 # What the map's search box says when the search has no answer (the user's "Address search unavailable (offline?)" for
@@ -140,12 +104,12 @@ ENTER_DEADLINE_S = 9.0
 REFUSED_SKIP_S = 3600.0         # a service that refused the app is left alone this long
 CACHE_S = 3600.0
 CACHE_MAX = 512
-WEAK = 0.8                      # the best match below this: look further (variants)
-KEEP = 0.45                     # with a good match in the list, weaker ones than this are left out
+WEAK = _ranker.WEAK            # the best match below this: look further (variants)
+KEEP = _ranker.KEEP            # with a good match in the list, weaker ones than this are left out
 NEAR_DEG = 0.75                 # a street's name alone is also looked for this far around the player
 WIKI_KINDS = {"wikipedia", "wikidata"}
 STREET_WORD = re.compile(r"(?:strasse|gasse|weg|pfad|allee|platz|steig|chaussee|street|road|avenue|lane|drive|rue|via)\b")
-FLOOR = 0.3                     # less than this has nothing to do with the text (a word deep in an article)
+FLOOR = _ranker.FLOOR          # less than this has nothing to do with the text (a word deep in an article)
 
 _pool = concurrent.futures.ThreadPoolExecutor(8, thread_name_prefix="place-search")
 _lock = threading.Lock()
@@ -160,115 +124,53 @@ WIKI_LANG_OF_COUNTRY = {
     "UA": "uk", "JP": "ja", "KR": "ko", "CN": "zh", "TW": "zh", "HR": "hr", "SI": "sl", "BG": "bg", "RS": "sr"}
 
 
+CATEGORY_RADIUS_M = 15000
+OVERPASS_URL = "https://overpass-api.de/api/interpreter"
+SPARQL_URL = "https://query.wikidata.org/sparql"
+
+
+def _search_providers():
+    fast.require(703, "geocoder providers")
+    if getattr(fast._ef, "GEOCODE_PROVIDERS_ABI", None) != 1:
+        raise fast.NativeMissing("geocoder providers need GEOCODE_PROVIDERS_ABI 1: " + fast.REBUILD)
+    return fast._ef.GeocodeProviders(netfetch.WIKIPEDIA_LANGS, PHOTON_URL, NOMINATIM_URL, WIKIDATA_URL,
+                                     OVERPASS_URL, SPARQL_URL, NEAR_DEG, CATEGORY_RADIUS_M)
+
+
+_providers = _search_providers()
+label = _providers.label
+parse = _providers.parse
+
+
 def user_lang():
     """The two letters of the computer's language, or ''."""
     try:
         name = locale.getlocale()[0] or ""
     except (ValueError, TypeError):
         return ""
-    if name[:2].isalpha() and name[2:3] in ("", "_", "-"):
-        return name[:2].lower()
-    return {"german": "de", "french": "fr", "italian": "it", "spanish": "es", "dutch": "nl", "polish": "pl",
-            "portuguese": "pt", "swedish": "sv", "czech": "cs", "japanese": "ja"}.get(name.split("_")[0].lower(), "")
+    return _providers.user_lang(name)
 
 
 def wiki_langs(country, user=None):
     """The Wikipedias to ask for a player in country: its language, the computer's, English. Pure given user."""
-    user = user_lang() if user is None else user
-    out = []
-    for lang in (WIKI_LANG_OF_COUNTRY.get(str(country or "").upper()), user, "en"):
-        if lang in netfetch.WIKIPEDIA_LANGS and lang not in out:
-            out.append(lang)
-    return out
+    lang = WIKI_LANG_OF_COUNTRY.get(str(country or "").upper(), "")
+    return _providers.wiki_langs(lang, user_lang() if user is None else user)
 
 
 def wikipedia_url(q, lang, limit=LIMIT):
-    return f"https://{lang}.wikipedia.org/w/api.php?" + urllib.parse.urlencode({
-        "action": "query", "generator": "search", "gsrsearch": q, "gsrlimit": limit, "gsrnamespace": 0,
-        "prop": "coordinates|description", "coprimary": "primary", "colimit": "max", "format": "json",
-        "formatversion": 2})
-
-
-def parse_wikipedia(data):
-    """The articles of a Wikipedia answer that have a place on Earth, the best first. Pure."""
-    out = []
-    pages = ((data or {}).get("query") or {}).get("pages") or []
-    for p in sorted(pages, key=lambda p: p.get("index", 99)):
-        c = (p.get("coordinates") or [None])[0]
-        if not c or c.get("globe", "earth") != "earth":
-            continue
-        try:
-            lat, lon = float(c["lat"]), float(c["lon"])
-        except (KeyError, TypeError, ValueError):
-            continue
-        out.append({"name": p.get("title") or "?", "detail": p.get("description") or "", "kind": "wikipedia",
-                    "lat": round(lat, 6), "lon": round(lon, 6), "rank": p.get("index", 9)})
-    return out
-
-
-def wikidata_search_url(q, lang):
-    return WIKIDATA_URL + "?" + urllib.parse.urlencode({
-        "action": "wbsearchentities", "search": q, "language": lang, "uselang": lang, "type": "item", "limit": 6,
-        "format": "json"})
-
-
-def wikidata_items_url(ids, lang):
-    return WIKIDATA_URL + "?" + urllib.parse.urlencode({
-        "action": "wbgetentities", "ids": "|".join(ids), "props": "claims|labels|descriptions",
-        "languages": lang if lang == "en" else lang + "|en", "format": "json"})
-
-
-def parse_wikidata(data, ids, lang):
-    """The items of a wbgetentities answer that have a place on Earth, in the order of ids. Pure."""
-    out = []
-    entities = (data or {}).get("entities") or {}
-    for rank, qid in enumerate(ids, 1):
-        e = entities.get(qid) or {}
-        try:
-            v = e["claims"]["P625"][0]["mainsnak"]["datavalue"]["value"]
-            if not str(v.get("globe", "")).endswith("/Q2"):
-                continue
-            lat, lon = float(v["latitude"]), float(v["longitude"])
-        except (KeyError, IndexError, TypeError, ValueError):
-            continue
-
-        def text(field):
-            values = e.get(field) or {}
-            return (values.get(lang) or values.get("en") or {}).get("value") or ""
-        if text("labels"):
-            out.append({"name": text("labels"), "detail": text("descriptions"), "kind": "wikidata",
-                        "lat": round(lat, 6), "lon": round(lon, 6), "rank": rank})
-    return out
+    return _providers.wikipedia_url(q, lang, str(limit))
 
 
 def nominatim_url(q, lat=None, lon=None, limit=LIMIT, lang="en", near=False):
     """near: only around (lat, lon); else that area is a bias, not a limit."""
-    params = [("q", q), ("format", "jsonv2"), ("limit", int(limit)), ("addressdetails", 1), ("accept-language", lang)]
-    if lat is not None and lon is not None:
-        la, lo, half = float(lat), float(lon), NEAR_DEG if near else 2.0
-        params.append(("viewbox", f"{lo - half:.3f},{la + half:.3f},{lo + half:.3f},{la - half:.3f}"))
-        if near:
-            params.append(("bounded", 1))
-    return NOMINATIM_URL + "?" + urllib.parse.urlencode(params)
+    return _providers.nominatim_url(q, lat, lon, str(int(limit)), lang, near)
 
 
-def parse_nominatim(data):
-    """[{name, detail, kind, lat, lon, rank}] of a Nominatim jsonv2 answer. Pure."""
-    out = []
-    for rank, r in enumerate(data if isinstance(data, list) else [], 1):
-        try:
-            lat, lon = float(r["lat"]), float(r["lon"])
-        except (KeyError, TypeError, ValueError):
-            continue
-        a = r.get("address") or {}
-        street = " ".join(v for v in (a.get("road"), a.get("house_number")) if v)
-        name = r.get("name") or street or str(r.get("display_name") or "?").split(",")[0]
-        town = a.get("city") or a.get("town") or a.get("village") or a.get("hamlet") or a.get("municipality")
-        parts = [v for v in (street, town, a.get("state"), a.get("country")) if v and v != name]
-        out.append({"name": name, "detail": ", ".join(parts[:3]), "kind": r.get("type") or r.get("category") or "",
-                    "lat": round(lat, 6), "lon": round(lon, 6), "rank": rank, "importance": r.get("importance"),
-                    "country": a.get("country") or "", "where": r.get("display_name") or ""})     # the whole address, for matching: town and district
-    return out
+wikidata_search_url = _providers.wikidata_search_url
+wikidata_items_url = _providers.wikidata_items_url
+parse_wikidata = _providers.parse_wikidata
+parse_wikipedia = _providers.parse_wikipedia
+parse_nominatim = _providers.parse_nominatim
 
 
 def _json(net, url):
@@ -287,7 +189,7 @@ def _json(net, url):
 
 
 def _photon(net, q, lat, lon, lang):
-    return [{**r, "rank": i} for i, r in enumerate(parse(_json(net, url(q, lat, lon, lang=lang))), 1)]
+    return _providers.parse(_json(net, url(q, lat, lon, lang=lang)), ranked=True)
 
 
 def _wikipedia(net, q, lang):
@@ -295,8 +197,7 @@ def _wikipedia(net, q, lang):
 
 
 def _wikidata(net, q, lang):
-    found = (_json(net, wikidata_search_url(q, lang)) or {}).get("search") or []
-    ids = [str(x["id"]) for x in found if x.get("id")]
+    ids = _providers.wikidata_ids(_json(net, wikidata_search_url(q, lang)))
     return parse_wikidata(_json(net, wikidata_items_url(ids, lang)), ids, lang) if ids else []
 
 
@@ -305,128 +206,30 @@ def _nominatim(net, q, lat, lon, lang, near=False):
 
 
 # ------------------------------------------------------------------------------------------- matching
-def fold(text):
-    """text for comparing: no case, accents or punctuation; ue = u, ss = sz, str. = strasse. Pure."""
-    t = unicodedata.normalize("NFKD", str(text or "").replace("ß", "ss").replace("ẞ", "ss").casefold())
-    t = "".join(c for c in t if not unicodedata.combining(c))
-    t = re.sub(r"(?<=[a-z])ae", "a", re.sub(r"(?<=[a-z])oe", "o", re.sub(r"(?<=[a-z])ue", "u", t)))
-    t = re.sub(r"(?<=[a-z])str\.", "strasse", t)
-    return " ".join(re.sub(r"[^\w]+", " ", t).split())
+fold = _ranker.fold
+fits = _ranker.fits
+street_like = _ranker.street_like
+km = _ranker.km
+category_km = _ranker.category_km
+variants = _ranker.variants
 
 
 def match(q, name, detail=""):
-    """How well a result fits the typed text, 0..1. Pure."""
-    fq, fn = fold(q), fold(name)
-    if not fq or not fn:
-        return 0.0
-    cq, cn = fq.replace(" ", ""), fn.replace(" ", "")
-    if cq == cn:
-        return 1.0
-    if cn.startswith(cq):
-        return 0.9
-    words = fq.split()
-    have = fn.split()
-    hay = have + fold(detail).split()
-    if all(w in have for w in words):
-        return 0.88
-    if all(any(h.startswith(w) for h in hay) for w in words):
-        return 0.85
-    if cq in cn:
-        return 0.8
-    # part of the text: by the letters found, so "Ganterbrücke Simplon" prefers the bridge to the pass
-    got = sum(len(w) for w in words if any(h.startswith(w) or (len(h) > 3 and w.startswith(h)) for h in hay))
-    part = 0.75 * got / max(1, sum(len(w) for w in words))
-    return max(part, 0.85 * dnp.sq(difflib.SequenceMatcher(None, cq, cn).ratio()))
-
-
-def fits(q, r):
-    """match of q and result r, with all r says about where it is."""
-    return match(q, r["name"], " ".join(v for v in (r.get("detail"), r.get("where")) if v))
-
-
-def street_like(q):
-    """q looks like a street's name, which only OpenStreetMap knows: an encyclopedia's namesake is no answer. Pure."""
-    return bool(STREET_WORD.search(fold(q)))
-
-
-def km(lat1, lon1, lat2, lon2):
-    x = (lon2 - lon1) * dmath.cos(math.radians((lat1 + lat2) / 2))
-    return 111.2 * math.hypot(x, lat2 - lat1)
+    """How well a result fits the typed text, 0..1."""
+    return _ranker.match_score(q, name, detail)
 
 
 def score(q, r, lat=None, lon=None):
-    """The rank of result r for text q: the match first, then the source's own order, then nearness. Pure."""
-    s = fits(q, r)
-    have = fold(r["name"]).split()
-    words = fold(q).split()
-    address = any(c.isdigit() for c in q) and r.get("kind") not in ("wikipedia", "wikidata")
-    s += (0.3 if address else 0.1) * sum(w in have for w in words) / max(1, len(words))   # in the name, not just its town
-    s += (0.2 if address else 0.06) / max(1, r.get("rank", 9))        # an address: the geocoder knows best
-    s += 1.5 * max(0.0, float(r.get("importance") or 0.0) - 0.4)    # a landmark among like addresses (Washington, D.C.)
-    if lat is not None and lon is not None:
-        wide = r.get("kind") in WIKI_KINDS      # (of many streets of one name, the nearest)
-        s += (0.06 if wide else 0.15) * dmath.exp(-km(lat, lon, r["lat"], r["lon"]) / (300.0 if wide else 100.0))
-    if any(c.isdigit() for c in q) and any(c.isdigit() for c in r["name"] + r.get("detail", "")):
-        s += 0.1                # a house number was asked for and this has one
-    return s
+    return _ranker.score(q, r, lat, lon)
 
 
 def _same_place(a, b, d, encyclopedia=False):
-    """Two folded names d km apart are one place: the same name ("Umbrail Pass", "Umbrailpass") close by (encyclopedia:
-    two articles' middle of a large place, further apart), or a like name on the spot, as the languages call it ("Ganter
-    Bridge", "Ganterbrücke", "Viaduc de Millau"). Pure."""
-    ca, cb = a.replace(" ", ""), b.replace(" ", "")
-    if ca == cb and d < (30.0 if encyclopedia else 3.0):
-        return True
-    if d >= 0.5:
-        return False
-    shared = any(len(w) >= 4 for w in set(a.split()) & set(b.split()))
-    return shared or ca in cb or cb in ca or difflib.SequenceMatcher(None, ca, cb).ratio() >= 0.6
+    return _ranker.same(a, b, d, encyclopedia)
 
 
 def merge(q, results, lat=None, lon=None, limit=RESULTS):
-    """results ranked, one line per place (_same_place). Pure."""
-    ranked = sorted(((score(q, r, lat, lon), i, r) for i, r in enumerate(results)), key=lambda t: (-t[0], t[1]))
-    out = []
-    for s, _, r in ranked:
-        fn = fold(r["name"])
-        same = None
-        for o in out:
-            d = km(o["lat"], o["lon"], r["lat"], r["lon"])
-            on = fold(o["name"])
-            if _same_place(on, fn, d, {o.get("kind"), r.get("kind")} <= WIKI_KINDS):
-                same = o
-                break
-        if same is not None:
-            if not same.get("detail") and r.get("detail"):
-                same["detail"] = r["detail"]
-            continue
-        out.append({**r, "score": round(s, 3)})
-    if out and fits(q, out[0]) >= WEAK:
-        out = [r for r in out if fits(q, r) >= KEEP]
-    out = [r for r in out if fits(q, r) >= FLOOR]
-    final = [{"name": r["name"], "detail": r.get("detail") or "", "kind": r.get("kind") or "", "lat": r["lat"],
-              "lon": r["lon"], "score": r["score"], "country": r.get("country") or "",
-              "result_type": "address" if r.get("kind") in {"house", "road", "street", "residential", "pedestrian",
-                  "service", "living_street", "tertiary", "secondary", "primary", "unclassified"} else "name",
-              **({"distance_mi": category_km(lat, lon, r["lat"], r["lon"]) / 1.609344}
-                 if lat is not None and lon is not None else {})} for r in out[:limit]]
-    if final and fold(final[0]["name"]).replace(" ", "") == fold(q).replace(" ", "") and not street_like(q) \
-            and not any(c.isdigit() for c in q):
-        final[0]["sure"] = True     # Enter may take it without the full search (EarthMap.vue onSearch)
-    return final
-
-
-def variants(q):
-    """Other ways to ask for q: "Felsenau Viadukt" as one word, "Ganterbrücke Simplon" word by word. Pure."""
-    words = q.split()
-    if len(words) < 2:
-        return []
-    out = []
-    if len(words) == 2:
-        out.append(words[0] + words[1].lower())
-    out += sorted((w for w in words if len(w) >= 4), key=len, reverse=True)[:2]
-    return out
+    """Results ranked and deduplicated, one line per place."""
+    return _ranker.merge(q, results, lat, lon, limit)
 
 
 # ------------------------------------------------------------------------------------------- superlatives
@@ -504,9 +307,6 @@ def superlative_results(kind, cc, player_cc, lang):
 # ------------------------------------------------------------------------------------------- categories
 # Data lives beside this module so synonyms and source mappings can be reviewed without changing the search logic.
 CATEGORIES = json.loads(Path(__file__).with_name("search_categories.json").read_text(encoding="utf-8"))
-CATEGORY_RADIUS_M = 15000
-OVERPASS_URL = "https://overpass-api.de/api/interpreter"
-SPARQL_URL = "https://query.wikidata.org/sparql"
 
 
 def _category_words(text):
@@ -534,101 +334,16 @@ def category_query(q):
     return cat, bits[1].lower() if len(bits) > 1 else None, bits[2].strip() if len(bits) > 1 else None
 
 
-def category_overpass_url(cat, lat, lon, bbox=None):
-    """One bounded union, centers only, no geometry download. No user text enters Overpass QL."""
-    scope = f"(around:{cat.get('radius_m', CATEGORY_RADIUS_M)},{lat:.2f},{lon:.2f})"
-    if bbox:
-        south, north, west, east = bbox
-        scope += f"({south},{west},{north},{east})"
-    selectors = "".join("nwr" + tags + scope + ";" for tags in cat["osm"])
-    query = "[out:json][timeout:5][maxsize:8388608];(" + selectors + ");out center tags 200;"
-    return OVERPASS_URL + "?" + urllib.parse.urlencode({"data": query})
-
-
-def category_wikidata_url(cat, bbox=None):
-    """Reviewed class families, notable first; small Enter-only query, cached independently of position."""
-    classes = " ".join("wd:" + c for c in cat["classes"])
-    excluded = " ".join("wd:" + c for c in cat.get("exclude_classes", []))
-    exclusion = ("FILTER NOT EXISTS { VALUES ?excludedClass { " + excluded +
-                 " } ?item wdt:P31/wdt:P279* ?excludedClass. }") if excluded else ""
-    region = ""
-    if bbox:
-        south, north, west, east = bbox
-        region = (f"FILTER(geof:latitude(?coord) >= {south} && geof:latitude(?coord) <= {north} && "
-                  f"geof:longitude(?coord) >= {west} && geof:longitude(?coord) <= {east})")
-    query = '''PREFIX wd: <http://www.wikidata.org/entity/>
-PREFIX wdt: <http://www.wikidata.org/prop/direct/>
-PREFIX wikibase: <http://wikiba.se/ontology#>
-PREFIX bd: <http://www.bigdata.com/rdf#>
-PREFIX geof: <http://www.opengis.net/def/function/geosparql/>
-SELECT ?item ?itemLabel ?coord ?countryLabel ?links WHERE {
- { SELECT DISTINCT ?item ?coord ?links WHERE {
- VALUES ?class { %s }
- ?item wdt:P31/wdt:P279* ?class; wdt:P625 ?coord; wikibase:sitelinks ?links.
- FILTER(?links >= 20) %s %s
- } ORDER BY DESC(?links) ?item LIMIT 24 }
- OPTIONAL { ?item wdt:P17 ?country. }
- SERVICE wikibase:label { bd:serviceParam wikibase:language "en". }
-} ORDER BY DESC(?links) ?item LIMIT 24''' % (classes, region, exclusion)
-    return SPARQL_URL + "?" + urllib.parse.urlencode({"query": query, "format": "json"})
-
-
-def category_km(lat1, lon1, lat2, lon2):
-    """Great-circle distances for worldwide suggestions, including across the date line."""
-    a, b = dmath.radians(lat1), dmath.radians(lat2)
-    x = dmath.sin((b - a) / 2)
-    y = dmath.sin(dmath.radians(lon2 - lon1) / 2)
-    h = min(1.0, max(0.0, x * x + dmath.cos(a) * dmath.cos(b) * y * y))
-    return 12742.0 * dmath.atan2(dmath.sqrt(h), dmath.sqrt(1 - h))
+category_overpass_url = _providers.category_overpass_url
+category_wikidata_url = _providers.category_wikidata_url
 
 
 def _category_result(name, cat, lat, lon, country="", **extra):
-    if not isinstance(name, str) or not name.strip():
-        return None
-    name = name.strip()
-    try:
-        lat, lon = float(lat), float(lon)
-    except (ValueError, TypeError):
-        return None
-    if not (-90 <= lat <= 90 and -180 <= lon <= 180):
-        return None
-    return dict(name=name, detail=country, kind=cat["name"], lat=round(lat, 6),
-                lon=round(lon, 6), country=country, category=True, unnamed=not bool(name), **extra)
+    return _providers.category_result(name, cat, lat, lon, country, extra)
 
 
-def parse_category_overpass(data, cat):
-    # A timeout can carry partial elements: don't cache those as a successful complete answer.
-    if data.get("remark"):
-        raise ValueError("Overpass did not complete the category search")
-    out = []
-    for e in data.get("elements", []):
-        tags = e.get("tags") or {}
-        center = e.get("center") or e
-        r = _category_result(tags.get("name:en") or tags.get("name"), cat, center.get("lat"), center.get("lon"),
-                             tags.get("addr:country") or tags.get("is_in:country") or "", source="overpass")
-        if r:
-            out.append(r)
-    return out
-
-
-def parse_category_wikidata(data, cat):
-    out = []
-    for b in data.get("results", {}).get("bindings", []):
-        point = re.fullmatch(r"Point\(([-+\d.eE]+) ([-+\d.eE]+)\)", b.get("coord", {}).get("value", ""))
-        if not point:
-            continue
-        try:
-            links = int(b.get("links", {}).get("value", 0))
-        except (ValueError, TypeError):
-            continue
-        name = b.get("itemLabel", {}).get("value", "")
-        if not name or re.fullmatch(r"Q\d+", name):
-            continue
-        r = _category_result(name, cat, point[2], point[1], b.get("countryLabel", {}).get("value", ""),
-                             source="wikidata", links=links)
-        if r:
-            out.append(r)
-    return out
+parse_category_overpass = _providers.parse_category_overpass
+parse_category_wikidata = _providers.parse_category_wikidata
 
 
 _category_lock = threading.Lock()
@@ -720,34 +435,8 @@ def _category_source(net, hit, lat, lon, source):
 
 
 def merge_categories(q, normal, categories):
-    """Keep strong name matches, then nearby named places, then two notable suggestions further away."""
-    # Single category words are ambiguous place names too (Summit, Dam, fuzzy Forrest).
-    # Exact/prefix names win in that case; explicit category phrases still favor nearby destinations.
-    exact = [r for r in normal if fold(r["name"]) == fold(q)][:1]
-    normal = [r for r in normal if fits(q, r) >= WEAK and fold(r["name"]) != fold(q)]
-    hit = category_query(q)
-    ambiguous = hit and hit[1] is None and len(fold(q).split()) == 1
-    if ambiguous:
-        normal.sort(key=lambda r: not fold(r["name"]).startswith(fold(q)))
-    normal = normal[:2]
-    if exact and hit and (hit[1] or ambiguous):
-        normal, exact = exact + normal[:1], []
-    local = sorted((r for r in categories if r.get("source") == "overpass" and not r.get("unnamed")),
-                   key=lambda r: (r.get("unnamed", False), r["distance"], r["name"]))
-    famous = sorted((r for r in categories if r.get("source") == "wikidata"),
-                    key=lambda r: (-r.get("links", 0), r["distance"], r["name"]))
-    # Reserve space for distant suggestions, filling with more local results if not enough unique famous ones exist.
-    ordered = normal + local[:max(0, RESULTS - len(normal) - len(exact) - min(2, len(famous)))] + exact + famous + local
-    out = []
-    for r in ordered:
-        if any(_same_place(fold(o["name"]), fold(r["name"]), category_km(o["lat"], o["lon"], r["lat"], r["lon"])) for o in out):
-            continue
-        out.append({**{k: r[k] for k in ("name", "detail", "kind", "lat", "lon")},
-                    "result_type": "category" if r.get("category") else r.get("result_type", "name"),
-                    **{k: r[k] for k in ("distance_mi", "country") if k in r}})
-        if len(out) == RESULTS:
-            break
-    return out
+    """Strong name matches, nearby places and notable suggestions farther away."""
+    return _ranker.merge_categories(q, normal, categories, category_query(q), RESULTS)
 
 
 # ------------------------------------------------------------------------------------------- the search
@@ -843,74 +532,12 @@ ROUTE_FIRST_CLASSES = {"motorway", "trunk"}
 
 
 def route_label(network, ref):
-    """A route membership as drivers write it: us:i 94 -> "I-94", us:us 212 -> "US 212", us:mt 3 -> "MT 3"; any other
-    network its ref as mapped ("A 9", "E 45"). Pure."""
-    net, ref = str(network or "").lower(), str(ref or "").strip()
-    if not ref:
-        return ""
-    if net == "us:i":
-        return f"I-{ref}"
-    if net == "us:us":
-        return f"US {ref}"
-    if len(net) == 5 and net.startswith("us:") and net[3:].isalpha():
-        return f"{net[3:].upper()} {ref}"
-    return ref
+    return _ranker.route_label(network, ref)
 
 
-def _route_rank(network):
-    net = str(network or "").lower()
-    return 0 if net == "us:i" else 1 if net == "us:us" else 2 if net.startswith("us:") else 3
-
-
-def road_route(routes_txt):
-    """The label of a road_routes row's first-ranked route (an Interstate before a US route before a state route), or
-    ''. Pure."""
-    best = None
-    for part in str(routes_txt or "").split(";"):
-        bits = part.split("|")
-        if len(bits) >= 2 and bits[1]:
-            if best is None or _route_rank(bits[0]) < _route_rank(best[0]):
-                best = (bits[0], bits[1])
-    return route_label(*best) if best else ""
+road_route = _ranker.road_route
 
 
 def nearest_street(roads_layers, lat, lon, max_m=STREET_M, routes=None):
-    """The label of the nearest named or numbered road (mapgeom "roads" Features) within max_m of (lat, lon), or ''.
-    routes: {segment id: routes_txt} (Surface.road_routes): a motorway or trunk road with a number is called by it
-    (ROUTE_FIRST_CLASSES), any other road by its name, else its number. Pure."""
-    import math
-
-    import numpy as np
-    mx = 111320.0 * dmath.cos(math.radians(lat))
-    best, bd = "", max_m
-    routes = routes or {}
-    for f in roads_layers:
-        if f is None or len(f.kind) == 0:
-            continue
-        names = f.attrs.get("name")
-        classes = f.attrs.get("class")
-        ids = getattr(f, "ids", None) if routes else None
-        if names is None and ids is None:
-            continue
-        for i in range(len(f.kind)):
-            nm = names[i] if names is not None else None
-            nm = "" if nm is None or str(nm) in ("", "None", "nan") else str(nm)
-            num = road_route(routes.get(str(ids[i]))) if ids is not None else ""
-            first = num and classes is not None and str(classes[i]) in ROUTE_FIRST_CLASSES
-            label = num if first else (nm or num)
-            if not label:
-                continue
-            a = f.coord_off[f.ring_off[f.part_off[i]]]
-            b = f.coord_off[f.ring_off[f.part_off[i + 1]]]
-            ll = f.lonlat[a:b]
-            if len(ll) < 2:
-                continue
-            xy = np.column_stack([(ll[:, 0] - lon) * mx, (ll[:, 1] - lat) * 110540.0])
-            p, q = xy[:-1], xy[1:]
-            d = q - p
-            L2 = np.maximum((d * d).sum(1), 1e-9)
-            t = np.clip(-(p * d).sum(1) / L2, 0.0, 1.0)
-            dist = float(np.min(dnp.hypot(*(p + d * t[:, None]).T)))
-            if dist < bd:
-                best, bd = label, dist
-    return best
+    """Nearest named or numbered road within max_m. Motorway and trunk numbers take precedence."""
+    return _ranker.nearest_street(roads_layers, lat, lon, max_m, routes)

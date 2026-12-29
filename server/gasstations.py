@@ -17,6 +17,7 @@ import logging
 import math
 import re
 from dataclasses import dataclass, field
+from functools import cache
 
 import numpy as np
 import dmath
@@ -54,21 +55,20 @@ _FUEL_NAMES = {v.lower() for v in FUEL_BRANDS.values()}
 _CONV_NAMES = {v.lower() for v in CONV_BRANDS.values()}
 
 
+@cache
+def _place_rules():
+    import fast
+    fast.require(703, "fuel and EV place candidates")
+    if getattr(fast._ef, "PLACE_CANDIDATES_ABI", None) != 1:
+        raise fast.NativeMissing("Place candidates need PLACE_CANDIDATES_ABI 1, rebuild with python3 tools/build_native.py")
+    return fast._ef.PlaceRules(GAS_CATEGORIES, CLOSED, set(FUEL_BRANDS), set(CONV_BRANDS), _FUEL_NAMES, _CONV_NAMES)
+
+
 def classify(category, taxonomy, wikidata, status, brand_name=""):
     """(gas, fuel_brand, conv_brand) of a place, or None when it is no candidate (or closed). Without a brand Wikidata
     id the brand's name, whole, against the lists' names (a Sheetz near Pittsburgh: "Sheetz", no id)."""
-    if status is not None and str(status) in CLOSED:
-        return None
-    gas = str(category or "") in GAS_CATEGORIES or str(taxonomy or "") in GAS_CATEGORIES
-    wd = str(wikidata or "")
-    if wd:
-        fuel, conv = wd in FUEL_BRANDS, wd in CONV_BRANDS
-    else:
-        bn = str(brand_name or "").strip().lower()
-        fuel, conv = bn in _FUEL_NAMES, bn in _CONV_NAMES
-    if not (gas or fuel or conv):
-        return None
-    return gas, fuel, conv
+    return _place_rules().classify(str(category or ""), str(taxonomy or ""), str(wikidata or ""),
+                                   "" if status is None else str(status), str(brand_name or ""))
 
 
 @dataclass(frozen=True)
@@ -110,35 +110,39 @@ def _candidates(f):
     """[(feature index, classify's result, confidence)] of a places layer's fuel-station candidates, made once per layer
     (kept on it): classify over every place of a city cell was ~0.3 s of each of its road tiles (47k places, 2026-11-02).
     Pure given the layer."""
-    got = f.__dict__.get("_fuel_candidates")
+    return _place_candidates(f, "fuel_candidates")
+
+
+def _place_candidates(f, kind, ev_match=None):
+    """One facts entry per scan. Stand-ins never read or publish a real layer's rows."""
+    attr = "_" + kind
+    got = f.__dict__.get(attr)
     if got is not None:
         return got
     import roads
-    cid = roads._fact_cell(f.__dict__)     # (None for a stand-in: its rows are not the real cell's, neither read nor kept)
-    mk = (cid, "fuel_candidates") if cid is not None else None
-    if mk is not None:          # (this process's, for another copy of the layer: the map data reloads them)
+    cid = roads._fact_cell(f.__dict__)
+    mk = (cid, kind) if cid is not None else None
+    if mk is not None:
         with roads._FACTS_LOCK:
             got = roads._FACTS_MEM.get(mk)
         if got is not None:
-            f.__dict__["_fuel_candidates"] = got
+            f.__dict__[attr] = got
             return got
-    a = f.attrs
 
-    def col(k, i):
-        v = a[k][i] if k in a else None
-        return "" if v is None else str(v)
-    out = []
-    for i in range(len(f)):
-        c = classify(col("basic_category", i), col("taxonomy", i), col("brand_wikidata", i),
-                     col("operating_status", i) or None, col("brand_name", i))
-        if c is None:
-            continue
-        try:
-            conf = float(col("confidence", i) or 1.0)
-        except ValueError:
-            conf = 1.0
-        out.append((i, c, conf, col("name", i), col("brand_name", i), col("brand_wikidata", i), col("src_dataset", i)))
-    f.__dict__["_fuel_candidates"] = out
+    import fast
+    rules = _place_rules()
+    # Borrow native-endian fixed-width columns. Keep the original scalars
+    # for sparse output values and nonstandard (e.g. object) columns.
+    keys = ("basic_category", "taxonomy", "operating_status", "brand_name",
+            "name" if ev_match is not None else "brand_wikidata")
+    views = {}
+    for key in keys:
+        a = f.attrs.get(key)
+        if (type(a) is np.ndarray and a.ndim == 1 and a.dtype.kind == "U"
+                and a.dtype.isnative and a.flags.c_contiguous and a.flags.aligned):
+            views[key] = fast.ucs4(a)
+    out = rules.scan(len(f), f.attrs, views, ev_match)
+    f.__dict__[attr] = out
     if mk is not None:
         with roads._FACTS_LOCK:
             roads._FACTS_MEM[mk] = out

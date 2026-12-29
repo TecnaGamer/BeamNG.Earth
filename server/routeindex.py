@@ -13,6 +13,7 @@ import exitsigns
 import signstates
 import throughsigns
 import highwayroutes
+import fast
 
 SHIELD_SPACING = 2400.
 ROAD_CLASSES = ('motorway', 'trunk', 'primary', 'secondary', 'tertiary')
@@ -36,22 +37,12 @@ def route_refs(tags, relations, state=''):
     return highwayroutes.recognize(tags,relations,state)
 
 def posted_direction(tags, relations, direction, route, axis):
-    suffix = ':forward' if direction > 0 else ':backward'
-    value = throughsigns.cardinal(tags.get('destination:direction'+suffix,
-                                tags.get('destination:direction', tags.get('direction'))))
-    choices = {throughsigns.cardinal(r.get('direction')) or throughsigns.cardinal(r.get('role')) for r in relations
-               if (not r.get('network') or highwayroutes.network(r.get('network')) == route[0]) and
-               (r.get('role') not in ('forward', 'backward') or
-                r['role'] == ('forward' if direction > 0 else 'backward'))}
-    choices.discard('')
-    if value or len(choices) == 1:
-        return value or next(iter(choices))
-    # No posted direction: use the route's numbered axis, then local travel.
-    # Directional relations take priority on roads like Michigan I-69 (E/W).
-    # Federal numbering has a defined axis. State systems do not share it.
-    numbered=route and re.fullmatch(r'\d+[A-Z]?',route[1]) and route[0] in ('US:I','US:US')
-    ns = int(re.match(r'\d+',route[1])[0]) % 2 if numbered else abs(axis[1]) >= abs(axis[0])
-    return ('NORTH' if axis[1] >= 0 else 'SOUTH') if ns else ('EAST' if axis[0] >= 0 else 'WEST')
+    fast.require(716, "posted route direction")
+    if getattr(fast._ef, "ROUTE_POST_ABI", None) != 2:
+        raise fast.NativeMissing(f"route directions need ROUTE_POST_ABI 2: {fast.REBUILD}")
+    return fast._ef.posted_direction(tags, relations, direction, route, axis,
+                                     throughsigns.cardinal, highwayroutes.network)
+
 
 def index_records(ways, coords, relations=None):
     relations = relations or {}

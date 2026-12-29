@@ -15,7 +15,7 @@ import time
 from concurrent.futures import CancelledError
 import numpy as np
 import dmath
-import dnp
+import fast
 import osmtags
 import routeindex
 import signstates
@@ -27,6 +27,11 @@ import routerelations
 
 log = logging.getLogger("earthd.route_repeaters")
 CANDIDATE_CACHE_VERSION = 2
+
+fast.require(716, "route shield stations")
+_native = fast._ef
+if getattr(_native, 'ROUTE_POST_ABI', None) != 2:
+    raise fast.NativeMissing(f"route shields need ROUTE_POST_ABI 2: {fast.REBUILD}")
 
 CELL_DEG = .1
 SEPARATION_M = routeindex.SHIELD_SPACING        # duplicate suppression only; stations come from junctions
@@ -180,21 +185,7 @@ def _save_routes(path, box, ways):
 
 
 def candidates(ways, relations=None):
-    # Full geometry from the existing parquet reader; shared coordinate IDs join
-    # adjacent OSM ways without restarting stations at way or streaming seams.
-    coords, rows = {}, []
-    import hashlib
-    def node(point):
-        key = tuple(round(float(v),7) for v in point)
-        nid = int.from_bytes(hashlib.blake2b(repr(key).encode(),digest_size=8).digest(),'little')
-        coords[nid] = key
-        return nid
-    for wid,line,tags in ways:
-        rows.append((wid,[node(p) for p in line],tags))
-    out = routeindex.index_records(rows,coords,relations)
-    for obj in out:
-        obj['roadside'] = obj.pop('ways')[0]
-    return out
+    return _native.route_posts(ways, relations, routeindex.index_records)
 
 
 def keys(obj):
@@ -202,26 +193,25 @@ def keys(obj):
 
 
 def distance(a, b):
-    scale = dmath.cos(math.radians((a['lat']+b['lat'])/2))
-    return 111320.*math.hypot((a['lon']-b['lon'])*scale, a['lat']-b['lat'])
+    return _native.route_post_distance(a['lon'], a['lat'], b['lon'], b['lat'])
 
 
-def thin(objects, bounds):
-    """Keep local priority minima; all competitors within HALO_M must be supplied."""
-    x0, y0, x1, y1 = bounds
-    out = []
-    keyed = [(o, keys(o)) for o in objects]
-    for obj, routes in keyed:
-        if not (x0 <= obj['lon'] < x1 and y0 <= obj['lat'] < y1):
-            continue
-        if any(other['id'] < obj['id'] and routes & other_routes and distance(obj, other) < SEPARATION_M
-               for other, other_routes in keyed):
-            continue
-        out.append(obj)
+def _sites(objects, indexed=False):
+    return [(0 if indexed else o['id'], o['lon'], o['lat'], list(keys(o))) for o in objects]
+
+
+def _in_states(out):
     if out:
         states = signstates.states(np.array([o['lat'] for o in out]), np.array([o['lon'] for o in out]))
         out = [o for o, state in zip(out, states) if state]
     return out
+
+
+def thin(objects, bounds):
+    """Keep local priority minima, including competitors in the supplied halo."""
+    objects = list(objects)
+    indices = _native.route_post_select(_sites(objects), tuple(bounds), None)
+    return _in_states([objects[i] for i in indices])
 
 
 class Source:
@@ -349,5 +339,8 @@ class Source:
                 if time.monotonic()-self.warned >= 60.:
                     self.warned = time.monotonic()
                     log.warning('Partial shield coverage: unavailable uncached cells; keeping available candidates: %s', failure)
-        shields = [(o, keys(o)) for o in existing if o.get('roadside', {}).get('type') == 'shield']
-        return [o for o in result if not any(keys(o) & k and distance(o, old) < SEPARATION_M for old, k in shields)]
+        shields = [o for o in existing if o.get('roadside', {}).get('type') == 'shield']
+        if not shields or not result:
+            return result
+        kept = _native.route_post_select(_sites(result), None, _sites(shields, indexed=True))
+        return [result[i] for i in kept]
