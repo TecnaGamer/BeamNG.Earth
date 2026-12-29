@@ -1,6 +1,7 @@
 """launcher.py on Linux: the user folder and start path with a Flatpak Steam, the game-closed grace period."""
 import io
 import os
+import shutil
 import sys
 import tempfile
 import time
@@ -13,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 import install  # noqa: E402
 import launcher  # noqa: E402
+import skypatch  # noqa: E402
 
 FP = (".var", "app", "com.valvesoftware.Steam")
 
@@ -873,6 +875,365 @@ class ShaderFlagRoutesTest(unittest.TestCase):
         proc = self.start(spy, launch=self.launch(mode="folder", store="other"), steam_running=False)
         self.assert_flagged(spy.popens[0])
         self.assertTrue(launcher.started_with_shader_flag(proc))
+
+
+@unittest.skipIf(os.name == "nt", "the native Linux start only")
+class ShaderStoreTest(unittest.TestCase):
+    """tq 781: the flag is left out only for a start whose shader store is proven good. Whole starts (start_game's own
+    route, the native rule, the end) in made-up game and user folders; the game is a stand-in that writes what the
+    real one was seen to write (beamng.log and its predecessor, mods/db.json, the store). Every way a stale build could
+    slip in ends with the flag."""
+
+    SKY = "float4 RenderCameraVolumePS(GeometryOutput Input)\n{\n" + ("  " + skypatch.OLD + "\n") * 2 + "\n}\n"
+    READY = 9.5             # s after its start the stand-in has loaded its mods
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = tmp.name
+        self.game = os.path.join(self.root, "lib", "steamapps", "common", "BeamNG.drive")
+        self.user = os.path.join(self.root, "BeamNG", "BeamNG.drive", "current")
+        for rel, text in {"BinLinux/BeamNG.drive.x64": "program 1", "integrity.json": "{}", "content/a.zip": "a",
+                          "lua/ge/main.lua": "x", skypatch.SHADER: self.SKY, skypatch.MAIN: "main\n",
+                          skypatch.SKY: skypatch.SKY_OLD + "\n", "shaders/common/other.hlsl": "other"}.items():
+            self.put(self.game, rel, text)
+        for rel, text in {"settings/settings.json": '{"GraphicOverallQuality":"High"}', "mods/player.zip": "p1",
+                          "mods/repo/r.zip": "r1", "mods/unpacked/theirs/shaders/t.hlsl": "t1",
+                          "mods/multiplayer/BeamMP.zip": "b1", "mods/unpacked/beamng_earth/lua/a.lua": "a",
+                          "mods/unpacked/beamng_earth/shaders/beamngEarth/precipP.hlsl": "drops 1"}.items():
+            self.put(self.user, rel, text)
+        self.off = []
+        self.started = int(time.time()) - 100_000       # (each session's own start time in the log)
+        self.said = []
+
+    def put(self, base, rel, text):
+        path = os.path.join(base, *rel.split("/"))
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write(text)
+        return path
+
+    def mod(self, rel, text="changed"):
+        return self.put(self.user, "mods/" + rel, text)
+
+    @property
+    def store(self):
+        return os.path.join(self.user, "temp", "shaders", "shaders.vk.db")
+
+    @property
+    def stamp(self):
+        return self.store + ".bnge-stamp"
+
+    def write_list(self, at):
+        """The game's mods/db.json, written at the session's second `at`."""
+        path = self.mod("db.json", '{"header":{"version":1.1},"mods":{%s}}' % ",".join(
+            f'"{m}":{{"active":{"false" if m in self.off else "true"}}}' for m in ("player", "r", "theirs")))
+        for p in (path, os.path.dirname(path)):
+            os.utime(p, (self.started + at + 0.3,) * 2)
+
+    def session(self, argv, during=None, seconds=222.5, end=True, store=True, skip_line=True, ready=True):
+        """What a game started with argv does in the user folder."""
+        for old, new in (("beamng.2.log", "beamng.3.log"), ("beamng.1.log", "beamng.2.log"),
+                         ("beamng.log", "beamng.1.log")):
+            if os.path.exists(os.path.join(self.user, old)):
+                os.replace(os.path.join(self.user, old), os.path.join(self.user, new))
+        self.started += 1000
+        when = time.strftime("%Y-%m-%d %H:%M:%S +0000", time.gmtime(self.started))
+        with open(os.path.join(self.user, "beamng.log"), "w") as log:       # (a second game renames it, we write on)
+            log.write(f"  0.00008|D|logging| -- Log started - v 0.41.0.0 - x64 - build 332972 - {when} -----\n")
+            if F in argv and skip_line:
+                log.write(f"  0.56893|I|shaderCache| {F}: skipping shader cache load, all shaders will be recompiled\n")
+            if ready:
+                log.write(f"  {self.READY}|D|GELua.core_modmanager.initDB| Notification : took 0.3ms to callback\n")
+            self.write_list(self.READY)
+            self.put(self.user, "temp/art/x.json", str(self.started))       # (its own output, no input)
+            self.mod("unpacked/beamng_earth/art/three_dmr.materials.json", str(self.started))
+            log.flush()
+            if during:
+                during()
+            if store:
+                self.put(self.user, "temp/shaders/shaders.vk.db", f"built {when}")
+            if end:
+                log.write(f"{seconds:10.5f}|I|shutdown| This part of shutdown procedure took 1.33 seconds.\n")
+
+    def start(self, code=0, seen=True, alive=(False, False), options=(), direct=False, user=None, game=None, env=None,
+              **session):
+        """One whole start and end. -> the flag was passed. alive: a game runs before the spawn / after the end."""
+        user, exe = user or self.user, os.path.join(game or self.game, "BinLinux", "BeamNG.drive.x64")
+        time.sleep(0.01)        # (a file's time moves in steps of a few ms)
+        argvs, running = [], [True]
+        proc = mock.Mock(spec=["poll", "pid"], pid=7, poll=lambda: None if running[0] else code)
+
+        def popen(argv, **kw):
+            argvs.append(list(argv))
+            return proc
+
+        launch = launcher.gameinstall.Launch(launcher.gameinstall.Install(game or self.game, "steam", "steam"), "native",
+                                             os.path.dirname(user), "direct", "direct", exe) if direct else None
+        self.shaders = launcher.ShaderStore(user)
+        with mock.patch.object(launcher, "IS_WIN", False), \
+                mock.patch.object(launcher.apppaths, "saved_game_dir", return_value=None), \
+                mock.patch.object(launcher, "linux_game_exe", return_value=exe), \
+                mock.patch.object(launcher, "sandboxed_game", return_value=False), \
+                mock.patch.object(launcher, "steam_running", return_value=True), \
+                mock.patch.object(launcher, "steam_runtime", return_value=None), \
+                mock.patch.object(launcher, "under_gamescope", return_value=False), \
+                mock.patch.object(launcher, "DIRECT_FAIL_S", 0), \
+                mock.patch.object(launcher, "row"), \
+                mock.patch.object(launcher, "say", side_effect=self.said.append), \
+                mock.patch.object(launcher, "game_alive", side_effect=list(alive)), \
+                mock.patch.object(launcher.subprocess, "Popen", popen), \
+                mock.patch.dict(os.environ, {"BNGE_GAME_ARGS": "", "BNGE_GAME_WRAPPER": "", "LD_PRELOAD": "",
+                                             **(env or {})}):
+            got = launcher.start_game(False, user_dir=user, steam_args=({}, [], list(options)), launch=launch,
+                                      shaders=self.shaders)
+            self.assertIs(got, proc)
+            self.session(argvs[0], **session)
+            running[0] = False
+            if seen:
+                self.shaders.ended(proc)
+        self.assertEqual(len(argvs), 1)
+        flagged = argvs[0][argvs[0].index(exe) + 1] == F
+        self.assertEqual(launcher.started_with_shader_flag(got), flagged)
+        self.assertNotEqual(self.shaders.left_out, flagged)
+        self.assertEqual(argvs[0].count(F), flagged + list(options).count(F))
+        return flagged
+
+    def good(self, **kw):
+        """A flagged start that ends well: the next one is proven (checked at the stamp, so a case below cannot pass
+        because nothing was ever recorded)."""
+        self.start(**kw)
+        self.assertTrue(os.path.isfile(self.stamp), self.said)
+
+    # --- the one way without the flag
+
+    def test_the_plain_second_start_has_no_flag(self):
+        self.assertTrue(self.start())
+        self.assertIn("no earlier start", self.shaders.why)
+        for _ in range(3):
+            self.assertFalse(self.start(), self.shaders.why)
+            self.assertIn("nothing that feeds", self.shaders.why)
+        self.assertEqual(self.said, [])
+        self.assertFalse(self.start(store=False), "the game left its proven store as it was")
+        self.assertFalse(self.start(options=()), self.said)
+
+    def test_direct_start_and_a_players_own_flag(self):
+        own = [F, "-console"]
+        self.good(direct=True, options=own)
+        self.assertFalse(self.start(direct=True, options=own), "ours is left out, the player's own copy stays")
+
+    # --- changed between two starts
+
+    def test_a_change_between_two_starts(self):
+        j = os.path.join
+        own = "unpacked/beamng_earth/shaders/beamngEarth/"
+        cases = {
+            "our shader, same name and size": lambda: self.mod(own + "precipP.hlsl", "drops 2"),
+            "a new shader of ours": lambda: self.mod(own + "new.h.hlsl"),
+            "our shader gone": lambda: os.remove(j(self.user, "mods", *own.split("/"), "new.h.hlsl")),
+            "a game shader": lambda: self.put(self.game, "shaders/common/other.hlsl", "OTHER"),
+            "the sky main file": lambda: self.put(self.game, skypatch.MAIN, "MAIN\n"),
+            "the game's program": lambda: self.put(self.game, "BinLinux/BeamNG.drive.x64", "program 2"),
+            "the game's content": lambda: self.put(self.game, "content/a.zip", "b"),
+            "the game's file list": lambda: self.put(self.game, "integrity.json", "[]"),
+            "a loose shader added": lambda: self.put(self.user, "shaders/common/loose.hlsl", "l"),
+            "a loose shader removed": lambda: os.remove(j(self.user, "shaders", "common", "loose.hlsl")),
+            "a loose shader in a level": lambda: self.put(self.user, "levels/x/s.hlsl", "l"),
+            "a mod added": lambda: self.mod("new.zip"),
+            "a mod removed": lambda: os.remove(j(self.user, "mods", "new.zip")),
+            "a mod changed in place": lambda: self.mod("player.zip", "p2"),
+            "mods/repo": lambda: self.mod("repo/r.zip", "r2"),
+            "mods/multiplayer": lambda: self.mod("multiplayer/BeamMP.zip", "b2"),
+            "mods/unpacked": lambda: self.mod("unpacked/theirs/shaders/t.hlsl", "t2"),
+            "an old file time": lambda: os.utime(j(self.user, "mods", "player.zip"), (1, 1)),
+            "a mod switched off": lambda: (self.off.append("player"), self.write_list(self.READY)),
+            "a mod switched on": lambda: (self.off.clear(), self.write_list(self.READY)),
+            "all mods off": lambda: self.put(self.user, "settings/settings.json", '{"disableModsAfterUpdate":true}'),
+            "settings half written": lambda: self.put(self.user, "settings/settings.json", '{"disable'),
+        }
+        for name, change in cases.items():
+            with self.subTest(name):
+                self.put(self.user, "settings/settings.json", "{}")
+                self.start()
+                self.assertFalse(self.start(), f"{self.shaders.why} {self.said}")
+                change()
+                self.assertTrue(self.start(), self.shaders.why)
+
+    def test_the_sky_patch_on_and_off(self):
+        mod, kept = os.path.join(self.user, "mods", "unpacked", "beamng_earth"), os.path.join(self.root, "kept")
+        for name, change in (("on", lambda u: skypatch.apply(self.game, mod, kept, u)),
+                             ("off", lambda u: skypatch.restore(self.game, mod, u))):
+            for user in (self.user, None):      # (None: the stores not set aside, as for a second profile)
+                with self.subTest(name, set_aside=user is not None):
+                    self.good()
+                    self.assertIn(change(user), ("patched", "restored"))
+                    self.assertTrue(self.start(), self.shaders.why)
+                    if user:
+                        (skypatch.restore if name == "on" else
+                         lambda g, m, u: skypatch.apply(g, m, kept, u))(self.game, mod, user)
+
+    def test_another_game_folder_profile_or_api(self):
+        other_game, other_user = os.path.join(self.root, "game2"), os.path.join(self.root, "P2", "BeamNG.drive", "current")
+        shutil.copytree(self.game, other_game)
+        self.good()
+        self.assertTrue(self.start(game=other_game), "the second install")
+        self.good()
+        shutil.copytree(self.user, other_user)
+        self.assertTrue(self.start(user=other_user), "a copied profile, its stamp too")
+        for name, kw in (("-gfx", {"options": ["-gfx", "dx11"]}), ("direct", {"direct": True}),
+                         ("a library", {"env": {"LD_PRELOAD": "/x/other.so"}}),
+                         ("another GPU", {"env": {"DRI_PRIME": "1"}})):
+            with self.subTest(name):
+                self.good()
+                self.assertTrue(self.start(**kw), self.shaders.why)
+
+    # --- changed while the game runs
+
+    def test_a_change_while_the_game_runs(self):
+        def there_and_back(rel):
+            self.mod(rel)
+            os.remove(os.path.join(self.user, "mods", *rel.split("/")))
+
+        def root_there_and_back():
+            there_and_back("dropped.zip")
+            os.utime(os.path.join(self.user, "mods"), (self.started + 100,) * 2)
+
+        cases = {
+            "our shader": lambda: self.mod("unpacked/beamng_earth/shaders/beamngEarth/precipP.hlsl", "drops 3"),
+            "the sky patch": lambda: skypatch.apply(self.game, os.path.join(self.root, "m"),
+                                                    os.path.join(self.root, "kept"), None),
+            "a server's mod stays": lambda: self.mod("multiplayer/server.zip"),
+            "a server's mod came and went": lambda: there_and_back("multiplayer/other.zip"),
+            "a mod dropped in and taken out": root_there_and_back,
+            "a mod off and on again": lambda: self.write_list(100),
+            "a mod switched off": lambda: (self.off.append("player"), self.write_list(100)),
+        }
+        for proven in (False, True):
+            for name, change in cases.items():
+                with self.subTest(name, proven=proven):
+                    self.off.clear()
+                    skypatch.restore(self.game, None, None)
+                    self.start()
+                    if not proven:
+                        os.remove(self.stamp)
+                    self.assertNotEqual(self.start(during=change), proven, self.shaders.why)
+                    self.assertFalse(os.path.exists(self.stamp))
+                    self.assertTrue(self.start(), self.shaders.why)
+
+    # --- how a start ends, and who else starts the game
+
+    def test_an_end_that_proves_nothing(self):
+        def second_game():
+            self.session([])
+
+        cases = {
+            "crashed": {"code": 1, "end": False}, "killed": {"code": -9, "end": False, "store": False},
+            "killed in the runtime": {"code": 137}, "exit code unknown": {"code": None},
+            "crashed with code 0": {"end": False}, "closed early": {"seconds": 30.0},
+            "the launcher ended first": {"seen": False}, "the store not written": {"store": False},
+            "an empty store": {"store": False, "during": lambda: os.path.exists(self.store) and open(self.store, "w").close()},
+            "the flag not honoured": {"skip_line": False}, "no mod start-up in the log": {"ready": False},
+            "a second game ran meanwhile": {"during": second_game},
+            "a second game still runs": {"alive": (False, True)}, "nobody can tell": {"alive": (False, None)},
+            "a game ran before": {"alive": (True, False)},
+        }
+        for name, kw in cases.items():
+            with self.subTest(name):
+                self.good()
+                self.mod("player.zip", name)        # (so this start has the flag)
+                self.assertTrue(self.start(**kw))
+                self.assertFalse(os.path.exists(self.stamp), "no record of it")
+                self.assertTrue(self.start(), self.shaders.why)
+
+    def test_a_proven_start_that_ends_badly(self):
+        for kw in ({"code": -11, "end": False}, {"seen": False}, {"code": 1, "store": False}):
+            with self.subTest(kw):
+                self.good()
+                self.assertFalse(self.start(**kw))
+                self.assertTrue(self.start(), self.shaders.why)
+
+    def test_a_start_that_was_not_ours(self):
+        self.good()
+        self.session([])                            # (Steam or Proton: the game writes its store at the end)
+        self.assertTrue(self.start())
+        self.assertIn("store changed", self.shaders.why)
+
+    # --- the store and the stamp
+
+    def test_store_and_stamp_not_as_they_were(self):
+        def text(change):
+            with open(self.stamp) as f:
+                old = f.read()
+            with open(self.stamp, "w") as f:
+                f.write(change(old))
+
+        cases = {
+            "store missing": lambda: os.remove(self.store),
+            "store empty": lambda: open(self.store, "w").close(),
+            "store set aside": lambda: skypatch.refresh_cache(self.user),
+            "store changed": lambda: self.put(self.user, "temp/shaders/shaders.vk.db", "x"),
+            "store with an old time": lambda: os.utime(self.store, (1, 1)),
+            "stamp missing": lambda: os.remove(self.stamp),
+            "stamp empty": lambda: text(lambda t: ""),
+            "stamp half written": lambda: text(lambda t: t[:len(t) // 2]),
+            "stamp without its last letter": lambda: text(lambda t: t[:-1]),
+            "another version": lambda: text(lambda t: t.replace("stamp 1", "stamp 2")),
+            "stamp not text": lambda: text(lambda t: "\0" * 4000),
+            "stamp is a folder": lambda: (os.remove(self.stamp), os.mkdir(self.stamp)),
+        }
+        for name, change in cases.items():
+            with self.subTest(name):
+                self.good()
+                change()
+                self.assertTrue(self.start(), self.shaders.why)
+                if os.path.isdir(self.stamp):
+                    os.rmdir(self.stamp)
+
+    def test_a_clock_set_back(self):
+        self.good()
+        self.started -= 50_000
+        self.assertFalse(self.start(), "nothing changed: only equality counts")
+        self.good()
+        old = os.stat(os.path.join(self.user, "mods", "player.zip"))
+        path = self.mod("player.zip", "p9")
+        os.utime(path, ns=(old.st_atime_ns, old.st_mtime_ns))
+        self.assertTrue(self.start(), "the same size and time, other bytes")
+        self.good()
+
+        def jump():
+            self.write_list(-3600)
+        self.assertFalse(self.start(during=jump))
+        self.assertTrue(self.start(), "the clock moved while the game ran")
+
+    # --- the switch and errors
+
+    def test_switch_off(self):
+        self.good()
+        with mock.patch.object(launcher, "SHADER_STAMP", False):
+            self.assertTrue(self.start())
+            self.assertIn("BNGE_SHADER_STAMP", self.shaders.why)
+        self.assertFalse(os.path.exists(self.stamp))
+        self.assertTrue(self.start(), "nothing recorded while it was off")
+
+    def test_every_error_passes_the_flag(self):
+        self.good()
+        with mock.patch.object(launcher, "SHADER_WALK_S", 0.0):
+            self.assertTrue(self.start())
+        for what in (launcher.apppaths.native_missing()("too old"), OSError("disk"), ValueError("x")):
+            self.good()
+            with mock.patch.object(launcher.ShaderStore, "_native", side_effect=what):
+                self.assertTrue(self.start())
+                self.assertIn("the check failed", self.shaders.why)
+
+    def test_the_walk_is_quick(self):
+        for i in range(400):
+            self.mod(f"repo/{i}.zip")
+        for i in range(2000):
+            self.mod(f"unpacked/big/vehicles/{i % 50}/{i}.jbeam")
+        self.good()
+        t0 = time.perf_counter()
+        self.assertFalse(self.start())
+        self.assertLess(time.perf_counter() - t0, 2.0)      # (generous: a loaded test machine)
 
 
 @unittest.skipIf(os.name == "nt", "the Linux start: POSIX paths")

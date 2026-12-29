@@ -124,6 +124,8 @@ def _sky_file(game_dir, backup_dir, on):
     return "patched"
 
 
+PATCHED = (SHADER, MAIN, SKY)       # (the game's files this changes: the launcher's shader store check reads their bytes)
+
 CACHE_FILES = ("temp/shaders/shaders.vk.db", "temp/shaders/pipelinecache.vk.db")
 
 
@@ -142,10 +144,14 @@ def refresh_cache(user_dir):
                 pass
 
 
-def apply(game_dir, mod_dir, backup_dir, user_dir=None):
+def apply(game_dir, mod_dir, backup_dir, user_dir=None, running=False):
     """Patch the game's shader in place (its original kept in backup_dir) and set our mod's flag: 'patched',
-    'current' (patched already), 'skipped' (no game folder or file, or code we do not know: the flag removed) or
-    'failed' (the game's folder not writable: the flag removed)."""
+    'current' (patched already), 'skipped' (no game folder or file, or code we do not know: the flag removed),
+    'failed' (the game's folder not writable: the flag removed) or 'running' (not patched yet and a game runs: nothing
+    written, the flag removed; the next start patches).
+
+    running: a game is open. It writes the shaders it holds back into its store when it ends, the old sky under the
+    patched file's name, so nothing is patched then."""
     for rel in OLD_MOD_FILES:
         p = os.path.join(mod_dir, *rel.split("/"))
         if os.path.isfile(p):
@@ -160,10 +166,16 @@ def apply(game_dir, mod_dir, backup_dir, user_dir=None):
     except (OSError, TypeError, UnicodeDecodeError):
         _flag(mod_dir, False)
         return "skipped"
+    if running:
+        done = unpatched(text) is not None
+        _flag(mod_dir, done)
+        return "current" if done else "running"
     if unpatched(text) is not None:
-        if _mark_main(game_dir, True) == "failed":
+        mark = _mark_main(game_dir, True)
+        if mark == "failed":
             return "failed"
-        if _sky_file(game_dir, backup_dir, True) == "patched":
+        # (the mark missing: an earlier start wrote the main file and stopped there, its stores never set aside)
+        if _sky_file(game_dir, backup_dir, True) == "patched" or mark == "patched":
             refresh_cache(user_dir)
             _flag(mod_dir, True)
             return "patched"
@@ -184,6 +196,7 @@ def apply(game_dir, mod_dir, backup_dir, user_dir=None):
         _flag(mod_dir, False)
         return "failed"
     if _mark_main(game_dir, True) == "failed":
+        refresh_cache(user_dir)     # (the main file is patched: the old build must go now)
         return "failed"
     _sky_file(game_dir, backup_dir, True)
     refresh_cache(user_dir)
@@ -192,7 +205,8 @@ def apply(game_dir, mod_dir, backup_dir, user_dir=None):
 
 
 def _mark_main(game_dir, on):
-    """The marker line on (first line) / off in the game's compute shader: 'done' or 'failed'."""
+    """The marker line on (first line) / off in the game's compute shader: 'patched' (written now), 'done'
+    (as it was) or 'failed'."""
     path = os.path.join(game_dir, *MAIN.split("/"))
     try:
         with open(path, encoding="utf-8", newline="") as fh:
@@ -202,9 +216,11 @@ def _mark_main(game_dir, on):
             _write(path, MAIN_MARK + text)
         elif not on and has:
             _write(path, text[len(MAIN_MARK):])
+        else:
+            return "done"
     except OSError:
         return "failed"
-    return "done"
+    return "patched"
 
 
 def restore(game_dir, mod_dir=None, user_dir=None):

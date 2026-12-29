@@ -425,6 +425,10 @@ dependencies = [
 [[package]]
 name = "earth-launcher"
 version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "sha2",
+]
 
 [[package]]
 name = "earth-transport"

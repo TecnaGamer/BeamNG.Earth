@@ -1659,34 +1659,92 @@ def native_game_env(env, steam_env, lib, user_dir=None, overlay=None):
 # temp/shaders/shaders.vk.db by shader path, stage and macros, not by the text, so after the sky patch it could keep
 # serving the old build; -noLoadShaderCache made the game skip loading that cache for one start (it compiled the shaders
 # it used and wrote its cache again; about 3 s longer). Every native Linux game argv the launcher spawns itself
-# (start_game's and direct_start's, both through native_game_argv) has it right after the game's program. Steam,
-# Proton, Flatpak/snap, Windows and a game already running get nothing from the launcher (tq262 r13: the flag only).
+# (start_game's and direct_start's, both through native_game_argv) has it right after the game's program, but for a start
+# proven not to need it (ShaderStore). Steam, Proton, Flatpak/snap, Windows and a game already running get nothing from
+# the launcher (tq262 r13: the flag only).
 SHADER_CACHE_FLAG = "-noLoadShaderCache"
+# Left out for a start whose store is proven good (tq 781; native/launcher/src/shader_stamp.rs has the rule): on one Steam
+# Deck (seven starts, 2026-12-29) the flag cost about 59 s until the loading screen was gone. BNGE_SHADER_STAMP=off:
+# always passed.
+SHADER_STAMP = os.environ.get("BNGE_SHADER_STAMP", "on").lower() not in ("off", "0", "false", "no")
+SHADER_WALK_S = 2.0         # the check before a start takes longer than this: given up, the flag is passed
+SHADER_WALK_END_S = 20.0    # ... after the game's end, where nobody waits for it
 
 
-def native_game_argv(prefix, exe, options):
+class ShaderStore:
+    """One start's answer to "may the game load its shader store": left_out (the flag is not passed) and why, one plain
+    sentence. Any doubt or error passes the flag. native_game_argv asks before the spawn (it takes the last start's
+    record away), ended() records this start when it ended well and nothing changed meanwhile."""
+
+    def __init__(self, user_dir):
+        self.user_dir, self.left_out, self.why = user_dir, False, "nothing was checked"
+        self._what = self._before = None
+
+    @staticmethod
+    def _native():
+        return apppaths.launcher_kernel("SHADER_STAMP_ABI", "the shader store check")
+
+    def may_load(self, prefix, exe, options, env=None):
+        self.left_out, self._before = False, None
+        try:
+            native = self._native()
+            if not SHADER_STAMP:
+                native.shader_stamp_forget(self.user_dir)
+                self.why = "BNGE_SHADER_STAMP is off"
+                return False
+            import install
+            import skypatch
+            # (Steam's overlay is there in Game Mode only and has no part in the game's shaders)
+            libs = [p for p in re.split(r"[:\s]+", (env or {}).get("LD_PRELOAD") or "")
+                    if p and os.path.basename(p) != "gameoverlayrenderer.so"]
+            gpu = sorted(f"{k}={v}" for k, v in (env or {}).items() if k in STEER_VARS or k.startswith("VK_"))
+            self._what = (os.path.dirname(os.path.dirname(exe)), self.user_dir, install.MOD_NAME,
+                          list(skypatch.PATCHED), [*gpu, "", *prefix, exe, "", *options], libs)
+            self.left_out, self.why, self._before = native.shader_stamp_begin(
+                self._what, game_alive() is False, SHADER_WALK_S)
+        except Exception as e:      # (never in the way of a start)
+            self.left_out, self.why = False, f"the check failed ({type(e).__name__}: {e})"
+        return self.left_out
+
+    def ended(self, proc):
+        """After the game's end, seen by this launcher: record this start for the next one. Says why when it cannot."""
+        before, self._before = self._before, None
+        if proc is None or before is None:
+            return
+        try:
+            why = self._native().shader_stamp_end(self._what, before, proc.poll(), game_alive() is False,
+                                                  SHADER_WALK_END_S)
+        except Exception as e:
+            why = f"{type(e).__name__}: {e}"
+        if why:
+            say(f"  (the next start builds the game's shaders again: {why})")
+
+
+def native_game_argv(prefix, exe, options, shaders=None, env=None):
     """The argv of a native Linux game the launcher spawns: prefix (a wrapper command, the Steam runtime), the game's
-    program, -noLoadShaderCache, then options (ours, BNGE_GAME_ARGS, Steam's launch options) exactly as given. A
-    player's own copy of the flag stays where it was (the game then sees it twice; not tested in game). First after the
-    program, so no option before it can take it as a value."""
-    return [*prefix, exe, SHADER_CACHE_FLAG, *options]
+    program, -noLoadShaderCache, then options (ours, BNGE_GAME_ARGS, Steam's launch options) exactly as given. The flag
+    is left out only when shaders (ShaderStore) has proven this start's store good. A player's own copy of the flag
+    stays where it was (the game then sees it twice; not tested in game). First after the program, so no option before
+    it can take it as a value."""
+    flag = [] if shaders is not None and shaders.may_load(prefix, exe, options, env) else [SHADER_CACHE_FLAG]
+    return [*prefix, exe, *flag, *options]
 
 
-def _spawn_native_game(argv, **kw):
-    """subprocess.Popen of a native_game_argv argv, the process marked as started with the flag (the run's row)."""
+def _spawn_native_game(argv, shaders=None, **kw):
+    """subprocess.Popen of a native_game_argv argv, the process marked as started with the flag or not (the run's row)."""
     proc = subprocess.Popen(argv, **kw)
-    proc.bnge_shader_flag = True
+    proc.bnge_shader_flag = shaders is None or not shaders.left_out
     return proc
 
 
 def started_with_shader_flag(proc):
-    """The game process start_game returned was spawned here with -noLoadShaderCache (False: through Steam, a Windows
-    start, no process)."""
+    """The game process start_game returned was spawned here with -noLoadShaderCache (False: without it, through Steam,
+    a Windows start, no process)."""
     return proc is not None and getattr(proc, "bnge_shader_flag", False) is True
 
 
 def start_game(use_gcpatch, build="native", gfx="", user_dir=None, steam_args=({}, [], []), meanwhile=None,
-               launch=None):
+               launch=None, shaders=None):
     """Start the game; returns a Popen when this process started it directly, else None (through Steam).
 
     launch: the copy and the launch mode chosen before the start (gameinstall.Launch, resolve_launch): "direct" starts
@@ -1699,7 +1757,9 @@ def start_game(use_gcpatch, build="native", gfx="", user_dir=None, steam_args=({
 
     steam_args: (env, wrapper, options) adopted from Steam's launch options for the direct start (through Steam,
     Steam applies them itself): variables for the game's environment, a command that wraps it (gamemoderun,
-    mangohud), the game's own options after %command%."""
+    mangohud), the game's own options after %command%.
+
+    shaders: this start's ShaderStore (None: a native start always gets -noLoadShaderCache)."""
     steam_env, wrapper, steam_opts = steam_args
     # (dev: BNGE_GAME_WRAPPER="perf record ... --" profiles the game alone, Linux direct start)
     wrapper = os.environ.get("BNGE_GAME_WRAPPER", "").split() + list(wrapper or [])
@@ -1708,7 +1768,7 @@ def start_game(use_gcpatch, build="native", gfx="", user_dir=None, steam_args=({
     win_args += extra
     if launch is not None and launch.mode == "direct":
         return direct_start(launch, use_gcpatch, win_args if IS_WIN else extra, user_dir, steam_args, wrapper,
-                            meanwhile)
+                            meanwhile, shaders)
     # a game folder the player chose outside Steam's libraries (another launcher, a copy of its own): started directly
     if launch is not None:
         own = launch.install.root if launch.mode == "folder" and launch.install else None
@@ -1762,8 +1822,9 @@ def start_game(use_gcpatch, build="native", gfx="", user_dir=None, steam_args=({
             game_user = gameinstall.user_base(user_dir)      # (one rule for the game and BeamMP: bmplaunch.start)
             argv = native_game_argv(([*wrapper] if wrapper else []) +
                                     ([runtime, "--verb=waitforexitandrun", "--"] if runtime else []),
-                                    exe, (["-userpath", game_user] if game_user else []) + extra + list(steam_opts))
-            proc = _spawn_native_game(argv, cwd=os.path.dirname(os.path.dirname(exe)), env=env,
+                                    exe, (["-userpath", game_user] if game_user else []) + extra + list(steam_opts),
+                                    shaders, env)
+            proc = _spawn_native_game(argv, shaders, cwd=os.path.dirname(os.path.dirname(exe)), env=env,
                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
             if meanwhile:
                 meanwhile()
@@ -1784,7 +1845,7 @@ def start_game(use_gcpatch, build="native", gfx="", user_dir=None, steam_args=({
 
 
 def direct_start(launch, use_gcpatch=False, game_args=(), user_dir=None, steam_args=({}, [], []), wrapper=(),
-                 meanwhile=None):
+                 meanwhile=None, shaders=None):
     """The game's own program started without Steam (launch mode "direct", gameinstall.py): Windows
     <root>\\Bin64\\BeamNG.drive.x64.exe, Linux <root>/BinLinux/BeamNG.drive.x64, with -nosteam and -userpath (the same
     user folder as through Steam: the mod, the caches and the settings stay where they are). Never through Steam after
@@ -1821,13 +1882,14 @@ def direct_start(launch, use_gcpatch=False, game_args=(), user_dir=None, steam_a
         runtime = steam_runtime(exe)
         cmd = native_game_argv(list(wrapper or []) + ([runtime, "--verb=waitforexitandrun", "--"] if runtime else []),
                                exe, gameinstall.direct_args(launch.user_base,
-                                                            list(game_args or []) + list(steam_opts or [])))
+                                                            list(game_args or []) + list(steam_opts or [])),
+                               shaders, env)
         kw = {"cwd": os.path.dirname(os.path.dirname(exe)), "env": env, "stdout": subprocess.DEVNULL,
               "stderr": subprocess.DEVNULL, "start_new_session": True}
         if lib:
             row(t("launcher.label.game"), "with the grass patch")
     try:
-        proc = subprocess.Popen(cmd, **kw) if IS_WIN else _spawn_native_game(cmd, **kw)
+        proc = subprocess.Popen(cmd, **kw) if IS_WIN else _spawn_native_game(cmd, shaders, **kw)
     except OSError as e:
         problem(f"BeamNG.drive could not be started without Steam: {exe} ({e})",
                 "Check that the folder is the game's, or start through Steam with --launch steam.")
@@ -2978,7 +3040,9 @@ def run(args):
         try:
             import skypatch
             sky = skypatch.apply(game_install_dir(), os.path.join(user_dir, "mods", "unpacked", install.MOD_NAME),
-                                 os.path.join(apppaths.data_dir(), "skypatch"), user_dir)
+                                 os.path.join(apppaths.data_dir(), "skypatch"), user_dir,
+                                 # (looked again: a game may have been opened while the questions above were asked)
+                                 running=bool(running) or (not IS_WIN and game_alive() is True))
             if sky == "patched":
                 row(t("launcher.label.sky"), "the view from orbit fixed (two lines of the game's sky shader; original kept; the game "
                            "builds its shaders again once)")
@@ -3022,6 +3086,7 @@ def run(args):
                             restart_times=limiter.times, overture_release=rel)
     server = RestartingServer(start, port, log_path, limiter=limiter)
     beammp = None
+    shaders = None
     patch_stop = threading.Event()
     patch_thread = None
     try:
@@ -3076,10 +3141,13 @@ def run(args):
                 say("(under Wine / Proton: on Linux the AppImage runs the server natively, faster)")
             clear_level_flag(user_dir)
             started_at = time.time()
+            shaders = ShaderStore(user_dir)
             proc = start_game(not args.no_gcpatch, build, args.gfx, user_dir, steam_args,
-                              meanwhile=follow_server if early else None, launch=launch)
+                              meanwhile=follow_server if early else None, launch=launch, shaders=shaders)
             if started_with_shader_flag(proc):      # (what the launcher did; whether the game honoured it: unchecked)
-                row("Shader cache", f"the launcher passed {SHADER_CACHE_FLAG}")
+                row("Shader cache", f"the launcher passed {SHADER_CACHE_FLAG}: {shaders.why}")
+            elif proc is not None and shaders.left_out:
+                row("Shader cache", f"the launcher left {SHADER_CACHE_FLAG} out: {shaders.why}")
             if user_dir and not args.no_gcpatch:
                 try:
                     optional = optional_patches(pick_cache_dir(None, extra))
@@ -3114,6 +3182,8 @@ def run(args):
         say()
         if wait_for_game(proc, server):
             row(t("launcher.label.game"), t("launcher.game.closed"))
+            if shaders is not None:
+                shaders.ended(proc)
     finally:
         patch_stop.set()
         if patch_thread is not None and patch_thread.ident is not None:

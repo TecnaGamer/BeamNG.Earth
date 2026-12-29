@@ -801,7 +801,7 @@ in 2026-10-10-weather-probe-results.md.
   Vulkan, 2026-12-29; Windows not tried): the game's own `precip.h.hlsl` cannot be used by a ShaderData (it leaves out
   `shaders/common/hlsl.h`; its `POSITION` between the shaders draws nothing), the vertex must be declared POSITION, COLOR, TEXCOORD0,
   and a compiled shader is kept by its file name for the whole session (`reload()` does not pick up a changed file). A restart is
-  enough only where the launcher starts the native Linux game itself (`-noLoadShaderCache`): the cache on disk, `temp/shaders/shaders.vk.db`,
+  enough only where the launcher starts the native Linux game itself (`-noLoadShaderCache`, passed whenever one of these files changed: see the shader store section below): the cache on disk, `temp/shaders/shaders.vk.db`,
   also seems to go by path, stage and macros and not by the text (tq262, `launcher.py` `SHADER_CACHE_FLAG`), so with Steam, Proton or
   Windows a player could keep the old build. A released shader file whose text changes therefore gets a new file name (or its cache cleared).
   A shader that does not compile or is missing leaves the stock look, no fade: one or two errors in the log each time the shader is
@@ -821,6 +821,25 @@ in 2026-10-10-weather-probe-results.md.
   - The mod's own rain layers and thunder files fade out only while the last `audio_state` live is under 1.5 s old.
     A missing binary, a failed start (retried after 5 s and 30 s), a lost device or connection bring the files back.
     Details: `native/weathersynth/README.md`.
+## The game's shader store and `-noLoadShaderCache` (native Linux; tq 260 / 262 / 781; the rule built offline 2026-12-29)
+- The game keeps its translated shaders in `<user folder>/temp/shaders/shaders.vk.db`, by shader path, stage and macros, not by the
+  text (tq 260: one stock shader, 0.40.6): after a changed shader file it can serve the old build. So the launcher passes
+  `-noLoadShaderCache` at every native start it makes itself.
+- The cost, measured on one Steam Deck (0.41.0, seven starts in one kept profile, 2026-12-29): with the flag the loading screen was
+  gone after 77 to 81 s, without it after 18 to 21 s; the first look from the seat had a 0.7 to 0.8 s hitch against 0.1 s.
+- The flag is left out only for a proven start (`native/launcher/src/shader_stamp.rs`; `launcher.ShaderStore`; `native_game_argv` is the
+  only place that asks): `shaders.vk.db.bnge-stamp` beside the store must be exactly what would be written now, that is one SHA-256
+  over all that feeds the store (the game folder but its Lua, UI, gameplay, language and campaign files; loose shaders in the user
+  folder; everything in `mods` and which mods are off; the bytes of our own shader files and of the three sky files; the command line)
+  and the store's size, mtime and ctime. Mod archives are not read, only their size and times.
+- The stamp is deleted before each start and written after it only if the game ended with code 0, its log is this session's and ends
+  with its own shutdown, no second game ran, no mod was switched, added or removed meanwhile (`mods/db.json` written once, at the
+  mods' start-up), the store was written, and the same walk gives the same digest. Any doubt or error: the flag, as before.
+  `BNGE_SHADER_STAMP=off` always passes it. The start's "Shader cache" line says which way and why.
+- `skypatch.apply` patches nothing while a game runs (it would write the old sky back into the store when it ends), and sets the stores
+  aside again when an earlier start had stopped between the main file and its marker line.
+- Not checked in a game yet: a changed shader with a stamp there, and the sky after an app update. Starts the launcher does not make
+  itself (Steam, Proton, Windows) are as before, so a released shader file whose text changes still needs a new name.
 ## Dev tools and the pause-menu settings page (docs/DEVTOOLS.md; built offline 2026-10-10)
 - `dev.lua` (extension `beamngEarth_dev`): in-world overlays (per-tile LOD tint, tile outlines by
   state, loading heat with the next imports numbered, physics block squares, rings, under-car

@@ -4,6 +4,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
@@ -53,6 +54,59 @@ class CacheTest(unittest.TestCase):
                 fh.write("new")
             self.assertEqual(skypatch.apply(game, mod, bak, user), "current")
             self.assertTrue(os.path.exists(db))            # (patched already: the cache is the patched one)
+
+
+    def folders(self, d):
+        game, mod, bak, user = (os.path.join(d, n) for n in ("game", "mod", "bak", "user"))
+        for rel, text in ((skypatch.SHADER, SHADER), (skypatch.MAIN, "x\n")):
+            p = os.path.join(game, *rel.split("/"))
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, "w") as fh:
+                fh.write(text)
+        db = os.path.join(user, "temp", "shaders", "shaders.vk.db")
+        os.makedirs(os.path.dirname(db))
+        with open(db, "w") as fh:
+            fh.write("old")
+        return game, mod, bak, user, db
+
+    def test_a_failed_mark_still_sets_the_cache_aside(self):
+        """The main file patched, then the marker line not written: the stores stayed, and the next start said
+        "current"."""
+        real = skypatch._write
+
+        def no_mark(path, text):
+            if path.endswith("skyCameraVolume.hlsl"):
+                raise OSError(28, "No space left")
+            real(path, text)
+
+        with tempfile.TemporaryDirectory() as d:
+            game, mod, bak, user, db = self.folders(d)
+            with mock.patch.object(skypatch, "_write", no_mark):
+                self.assertEqual(skypatch.apply(game, mod, bak, user), "failed")
+            self.assertFalse(os.path.exists(db))
+            with open(db, "w") as fh:
+                fh.write("built between")
+            self.assertEqual(skypatch.apply(game, mod, bak, user), "patched", "the mark is written now")
+            self.assertFalse(os.path.exists(db))
+            with open(db, "w") as fh:
+                fh.write("new")
+            self.assertEqual(skypatch.apply(game, mod, bak, user), "current")
+            self.assertTrue(os.path.exists(db))
+
+    def test_nothing_patched_while_a_game_runs(self):
+        """A running game writes the shaders it holds into its store when it ends: the old sky under the patched file's
+        name."""
+        with tempfile.TemporaryDirectory() as d:
+            game, mod, bak, user, db = self.folders(d)
+            flag = os.path.join(mod, *skypatch.FLAG.split("/"))
+            self.assertEqual(skypatch.apply(game, mod, bak, user, running=True), "running")
+            with open(os.path.join(game, *skypatch.SHADER.split("/"))) as fh:
+                self.assertEqual(fh.read(), SHADER)
+            self.assertFalse(os.path.exists(flag))
+            self.assertTrue(os.path.exists(db))
+            self.assertEqual(skypatch.apply(game, mod, bak, user), "patched", "the next start")
+            self.assertEqual(skypatch.apply(game, mod, bak, user, running=True), "current")
+            self.assertTrue(os.path.exists(flag))
 
 
 class SkyColourTest(unittest.TestCase):

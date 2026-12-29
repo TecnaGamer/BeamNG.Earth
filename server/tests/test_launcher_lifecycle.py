@@ -1,5 +1,6 @@
 """Bounded launcher lifecycle tests; no game launch or live process termination."""
 import argparse
+import calendar
 from contextlib import ExitStack
 import json
 import os
@@ -8,6 +9,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -1943,15 +1945,24 @@ class RunFlagTest(unittest.TestCase):
 
     def run_launcher(self, keep_mod=False, no_game=False, running=False, update=False, steam_running=True,
                      alive=True, fail=False, mode=None, start=None, options="%command% -console", beammp=None,
-                     flags=1):
-        popens, rows = [], []
+                     flags=1, session=None):
+        """session: what the game does until it has ended well (its process then gives code 0); then the launcher sees
+        its end. flags: how many copies of the flag the game's argv has (0: a proven start's, ours left out)."""
+        popens, rows, ended = [], [], []
+
+        def wait_for_game(proc, server):
+            if session is not None:
+                session(popens[0])
+                ended.append(True)
+            return True
 
         def popen(argv, **kw):
             popens.append(list(argv))
             if fail and len(popens) == 1:
                 raise OSError(2, "No such file")
             up = alive and len(popens) == 1
-            return mock.Mock(spec=["poll", "returncode", "pid"], poll=lambda: None if up else 1, returncode=1, pid=7)
+            return mock.Mock(spec=["poll", "returncode", "pid"],
+                             poll=lambda: 0 if ended else None if up else 1, returncode=1, pid=7)
 
         game_root = os.path.dirname(os.path.dirname(self.exe))
         launch = None if mode is None else launcher.gameinstall.Launch(
@@ -1979,6 +1990,7 @@ class RunFlagTest(unittest.TestCase):
             p("steam_launch_options", return_value=options)
             p("gpu_plan", return_value=({}, None))
             p("game_still_running", return_value=running)
+            p("game_alive", return_value=False)     # (not this machine's own processes)
             p("resolve_launch", return_value=launch)
             p("game_install_dir", return_value=game_root)
             p("linux_game_exe", return_value=self.exe)
@@ -1998,7 +2010,7 @@ class RunFlagTest(unittest.TestCase):
             p("start_server", return_value=server)
             p("wait_server_ready", return_value=True)
             p("beammp_up", return_value=beammp)
-            p("wait_for_game", return_value=True)
+            p("wait_for_game", side_effect=wait_for_game)
             p("stop_server")
             p("wait_server")    # (ecore-server-pin's --no-game wait polls server.poll() under the mocked sleep: the
             #                    mock server never ends, so the real one spins; it stands in for server.wait() here)
@@ -2010,7 +2022,7 @@ class RunFlagTest(unittest.TestCase):
             st.enter_context(mock.patch("install.clear_reload_files"))
             st.enter_context(mock.patch("install.install_mod", return_value="current"))
             st.enter_context(mock.patch("install.reload_running_game", return_value=True))
-            st.enter_context(mock.patch("skypatch.apply", return_value="patched"))
+            self.sky = st.enter_context(mock.patch("skypatch.apply", return_value="patched"))
             try:
                 launcher.run(args)
             except (OSError, SystemExit) as e:
@@ -2020,19 +2032,59 @@ class RunFlagTest(unittest.TestCase):
         self.assertEqual(len(game) + len(steam), len(popens), popens)        # (every spawn is one of the two)
         for argv in game:
             i = argv.index(self.exe)
-            self.assertEqual(argv[i + 1], F262, argv)
+            (self.assertEqual if flags else self.assertNotEqual)(argv[i + 1], F262, argv)
             self.assertEqual(argv.count(F262), flags, argv)
         for a in steam:
             self.assertNotIn(F262, a, "Steam gets no flag from the launcher")
         return game, steam, [v for k, v in rows if k == "Shader cache"]
 
-    PASSED = ["the launcher passed -noLoadShaderCache"]
+    PASSED = ["the launcher passed -noLoadShaderCache: no earlier start that ended well is on record"]
 
     def test_first_start(self):
         game, steam, shader = self.run_launcher()
         self.assertEqual((len(game), steam, shader), (1, [], self.PASSED))
         self.assertEqual(game[0][game[0].index(self.exe) + 1:],
                          [F262, "-userpath", os.path.dirname(self.user), "-console"])
+
+    def test_second_start_after_a_good_one(self):
+        """tq 781: the one start without the flag, and the row says so and why (every doubt: ShaderStoreTest in
+        test_launcher_linux.py)."""
+        def session(argv):
+            log = os.path.join(self.user, "beamng.log")
+            if os.path.exists(log):
+                os.replace(log, os.path.join(self.user, "beamng.1.log"))
+            self.n = getattr(self, "n", 0) + 1
+            when = time.strftime("%Y-%m-%d %H:%M:%S +0000", (2026, 12, 29, 12, self.n, 0, 0, 0, 0))
+            db = Path(self.user, "mods", "db.json")
+            db.parent.mkdir(exist_ok=True)
+            db.write_text('{"mods":{}}')
+            at = calendar.timegm((2026, 12, 29, 12, self.n, 10))
+            for p in (db, db.parent):
+                os.utime(p, (at, at))
+            Path(self.user, "temp", "shaders").mkdir(parents=True, exist_ok=True)
+            Path(self.user, "temp", "shaders", "shaders.vk.db").write_text(f"built {self.n}")
+            Path(self.user, "beamng.log").write_text(
+                f"0.1|D|logging| -- Log started - v 0.41.0.0 - x64 - build 1 - {when} -----\n"
+                + (f"0.5|I|shaderCache| {F262}: skipping shader cache load\n" if F262 in argv else "")
+                + "9.5|D|GELua.core_modmanager.initDB| Notification : took 1ms to callback\n"
+                "90.0|I|shutdown| This part of shutdown procedure took 1.3 seconds.\n")
+
+        self.assertEqual(self.run_launcher(session=session)[2], self.PASSED)
+        game, steam, shader = self.run_launcher(session=session, flags=0)
+        self.assertEqual((len(game), steam), (1, []))
+        self.assertEqual(shader, ["the launcher left -noLoadShaderCache out: nothing that feeds the game's shader "
+                                  "store changed since the last start that ended well"])
+        self.assertEqual(self.run_launcher(session=session, flags=0)[2], shader, "and again")
+        # a player's own copy stays (another command line, so ours is passed once more)
+        shader = self.run_launcher(session=session, options="%command% -noLoadShaderCache", flags=2)[2]
+        self.assertEqual(shader, ["the launcher passed -noLoadShaderCache: the game, a mod or a start option changed "
+                                  "since the last start that ended well"])
+
+    def test_no_sky_patch_while_a_game_runs(self):
+        self.run_launcher()
+        self.assertFalse(self.sky.call_args.kwargs["running"])
+        self.run_launcher(running=True)
+        self.assertTrue(self.sky.call_args.kwargs["running"])
 
     def test_keep_mod(self):
         game, steam, shader = self.run_launcher(keep_mod=True)
