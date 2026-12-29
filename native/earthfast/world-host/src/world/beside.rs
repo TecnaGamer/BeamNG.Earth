@@ -19,7 +19,7 @@ use std::{
     time::Instant,
 };
 
-/// Requests of one player for next blocks that have no answer: as many as the worker takes alone.
+/// Requests of one player without an answer. With these a next block is refused, as when the worker is alone.
 /// The mod asks for one at a time.
 const PER_PLAYER: usize = 3;
 /// The heightmap and the .ter of a raw block.

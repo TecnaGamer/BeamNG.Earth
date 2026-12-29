@@ -192,11 +192,14 @@ impl First {
     pub fn anchor(&self) -> u64 {
         self.aid
     }
-    /// Is this the raw job of a block that the finished one has answered? Ask
-    /// also while it runs: it then only takes time from the worker.
+    /// Is this the raw job of a block that has a finished one, too?
+    pub fn is_twin(&self) -> bool {
+        self.source == Source::Raw && self.pair.doubled()
+    }
+    /// Is this a twin whose finished block has answered? Ask also while it runs:
+    /// it then only takes time from the worker.
     pub(super) fn needless(&self) -> impl Fn() -> bool + Sync + 'static {
-        let raw = self.source == Source::Raw && self.pair.doubled();
-        let pair = raw.then(|| self.pair.clone());
+        let pair = self.is_twin().then(|| self.pair.clone());
         move || pair.as_ref().is_some_and(Pair::over)
     }
     pub fn is_follow(&self) -> bool {
@@ -449,6 +452,10 @@ impl First {
 impl Completion {
     pub fn connection(&self) -> u64 {
         self.job.connection()
+    }
+    /// Hand this in after the finished blocks: if one answers, this is dropped.
+    pub fn is_twin(&self) -> bool {
+        self.job.is_twin()
     }
     pub fn error(&self) -> Option<&Error> {
         self.result.as_ref().err()

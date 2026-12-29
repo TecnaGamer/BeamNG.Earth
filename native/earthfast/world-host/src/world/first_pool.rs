@@ -412,7 +412,7 @@ impl Pool {
             return Err(Box::new(job.cancel()));
         }
         let cancelled = Arc::new(AtomicBool::new(false));
-        let (follow, waits) = (job.is_follow(), Flag::default());
+        let (follow, twin, waits) = (job.is_follow(), job.is_twin(), Flag::default());
         let pair = job.pair().clone();
         let work = Work {
             job,
@@ -431,6 +431,10 @@ impl Pool {
             // A follow request must not cancel a pending teleport or another
             // block still being loaded for the current drive.
             self.press(id);
+            self.push(id, cancelled);
+        } else if twin {
+            // It starts late. The older jobs ended at its request, and those
+            // here are newer: the car drives on in the old frame.
             self.push(id, cancelled);
         } else {
             self.admit(id, cancelled);

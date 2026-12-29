@@ -433,6 +433,71 @@ fn a_teleport_ends_the_raw_blocks_of_the_old_place() {
 }
 
 #[test]
+fn a_raw_first_block_ends_no_request_that_came_after_its_own() {
+    let mut s = session(&["good", "good", "good", "held"], Some("0.001"), "1");
+    let mut player = s.player();
+    player.anchor(1, "teleport", 0., 0.);
+    player.expect("anchor_ready", 1);
+    player.commit(1);
+    // The new place waits for its time. Until then the car drives on, and always asks for more.
+    player.leave(2, 0.001, 0.);
+    let next = |player: &mut Player, request: u32| {
+        player.next(request, 1, (512 * (request as i32 % 3 - 1), 512));
+    };
+    next(&mut player, 3);
+    next(&mut player, 4);
+    let mut request = 5;
+    let ready = loop {
+        let msg = player.read();
+        if msg["type"] == "anchor_ready" {
+            break msg;
+        }
+        assert_eq!(msg["type"], "terrain_ready", "{msg}");
+        next(&mut player, request);
+        request += 1;
+    };
+    assert!(request > 10 && !s.finished(&ready["terrain"]));
+    s.go();
+    stop(&mut s.server);
+}
+
+#[test]
+fn a_game_that_reads_late_gets_the_finished_block_and_no_raw_one() {
+    let mut s = session(&["good", "held"], None, "1");
+    let mut player = s.player();
+    player.leave(1, 0., 0.);
+    // So many refusals fill the socket. The server then sends nothing more until the game reads.
+    let mut out = Player {
+        wire: player.wire.try_clone().unwrap(),
+        ticket: 0,
+    };
+    let count = 60_000;
+    let asks = thread::spawn(move || {
+        for request in 0..count {
+            out.next(10_000 + request, 9999, (0, 0));
+        }
+    });
+    wait("no raw block", 20, || s.files("1_0_0_1") == RAW);
+    thread::sleep(Duration::from_millis(500));
+    s.go();
+    wait("no finished block", 20, || s.files("") == RAW + FILES);
+    thread::sleep(Duration::from_millis(500));
+    let (mut answer, mut refused) = (None, 0);
+    while refused < count {
+        let msg = player.read();
+        match msg["type"].as_str().unwrap() {
+            "terrain_error" => refused += 1,
+            "anchor_ready" => assert!(answer.replace(msg).is_none(), "a second answer"),
+            _ => panic!("{msg}"),
+        }
+    }
+    asks.join().unwrap();
+    assert!(s.finished(&answer.unwrap()["terrain"]));
+    wait("the raw block is kept", 5, || s.files("") == FILES);
+    stop(&mut s.server);
+}
+
+#[test]
 fn a_player_has_only_so_many_open_requests_and_the_others_their_place() {
     let mut s = session(&held(9), Some("30"), "1");
     let [mut player, mut other] = [s.player(), s.player()];

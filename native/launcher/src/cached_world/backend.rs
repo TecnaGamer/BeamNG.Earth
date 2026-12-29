@@ -226,6 +226,9 @@ pub(super) fn finish(host: &mut Host) {
     while let Some(done) = b.pool.try_recv() {
         b.blocked.push_back(done);
     }
+    // If both blocks of a request are there, the game needs only the finished one.
+    let done = b.blocked.make_contiguous();
+    done.sort_by_key(|done| done.is_twin());
     for _ in 0..b.blocked.len() {
         let done = host.service_mut().backend.blocked.pop_front().unwrap();
         let id = done.connection();
