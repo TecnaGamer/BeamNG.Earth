@@ -191,6 +191,11 @@ def _pieces(rv, x, y, r):
     return [River(key, kind, FLOW_MS[kind], nodes) for key, nodes in rows]
 
 
+def _lalo(frame, xy):
+    la, lo = _native().river_lalo(frame, np.require(xy, np.float64, "CA"))
+    return np.asarray(la), np.asarray(lo)
+
+
 def _widths(frame, kind, pts, outline_at):
     """(width, centre) at every node: across the river's outline where the node is in one (its centre
     moved midway between the banks: a centreline need not be in the middle), else WIDTH_M by class."""

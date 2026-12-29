@@ -140,6 +140,15 @@ fn measure<'py>(
 }
 
 #[pyfunction]
+fn river_lalo<'py>(
+    py: Python<'py>,
+    frame: &Bound<'py, PyAny>,
+    xy: XY<'py>,
+) -> PyResult<(Bound<'py, PyAny>, Bound<'py, PyAny>)> {
+    project(py, frame, points(&xy)?)
+}
+
+#[pyfunction]
 fn river_widths<'py>(
     py: Python<'py>,
     frame: &Bound<'py, PyAny>,
@@ -255,6 +264,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("RIVER_LINES_ABI", 2)?;
     m.add_function(wrap_pyfunction!(river_resample, m)?)?;
     m.add_function(wrap_pyfunction!(river_smooth, m)?)?;
+    m.add_function(wrap_pyfunction!(river_lalo, m)?)?;
     m.add_function(wrap_pyfunction!(river_widths, m)?)?;
     m.add_function(wrap_pyfunction!(river_nodes, m)?)?;
     m.add_function(wrap_pyfunction!(river_confluences, m)?)
