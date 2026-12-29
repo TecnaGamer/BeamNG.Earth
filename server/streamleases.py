@@ -9,7 +9,6 @@ import secrets
 import fast
 
 _native = fast.native(557, "stream leases")
-integer = _native.lease_integer
 snapshot = _native.lease_snapshot
 Registry = _native.StreamLeases
 slots_gone = _native.slots_gone
@@ -18,6 +17,14 @@ claim_sessions = _native.claim_sessions
 slot_held = _native.slot_held
 slots_let_go = _native.slots_let_go
 held_anchors = _native.held_anchors
+
+
+def sweeper():
+    """Check on first use so launcher imports still work without a built kernel."""
+    fast.require(718, "session sweep")
+    if getattr(_native, "SESSION_SWEEP_ABI", None) != 1:
+        raise fast.NativeMissing(f"session sweep needs SESSION_SWEEP_ABI 1: {fast.REBUILD}")
+    return _native
 
 
 @dataclass
