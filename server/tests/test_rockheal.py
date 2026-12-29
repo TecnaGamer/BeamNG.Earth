@@ -46,7 +46,8 @@ class RockHealTest(unittest.TestCase):
                                   fetcher=netfetch.Fetcher(offline=True))
         self.addCleanup(self.im.close)
         self.source = cliffcolors.rock_source()
-        p = patch.object(rockheal.RockHeal.__init__, '__defaults__', (.02, 200., None))     # (poll_s, rate)
+        p = patch.object(rockheal.RockHeal.__init__, '__defaults__',
+                         (.02, 200., None, None, 0.))       # (poll_s, rate, wanted, clear, near_s)
         p.start()
         self.addCleanup(p.stop)
 
@@ -84,8 +85,77 @@ class RockHealTest(unittest.TestCase):
         gx, gy = geotiles.tile_of(LAT, LON)[:2]
         tracker = roads.GeoTracker()
         tracker.sent, tracker.skins = {(gx, gy)}, {(gx, gy)}
-        s.connections.append(types.SimpleNamespace(roads=tracker))
+        s.anchors[1] = types.SimpleNamespace(id=1, frame=geodesy.EnuFrame(LAT, LON))
+        s.connections.append(types.SimpleNamespace(roads=tracker, active=1, focus=(9000., 0.)))
         return (gx, gy), tracker
+
+    def car_at(self, s, key, m):
+        """The car m east of the geotile's nearest edge."""
+        q = geotiles.quad(s.anchors[1].frame, *key)
+        s.connections[0].focus = (float(q[:, 0].max()) + m, float(q[:, 1].mean()))
+
+    def test_a_road_tile_near_the_car_is_held_and_sent_once_the_car_is_away(self):
+        s = self.server()
+        key, tracker = self.near(s)
+        box = (LAT, LON, LAT, LON)
+        self.photo(cliffcolors.rock_tiles(*box))
+        asked, again = [], tracker.again
+        tracker.again = lambda keys: (asked.append(set(keys)), again(keys))
+        self.car_at(s, key, 100.)
+        s.rock_wait(("near", *key), box)
+        time.sleep(.2)
+        self.assertEqual((asked, list(s.rock_heal.wait)), ([], [("near", *key)]))
+        s.connections[0].active = None          # (no place yet: no position)
+        time.sleep(.1)
+        self.assertEqual(asked, [])
+        s.connections[0].active = 1
+        self.car_at(s, key, 500.)
+        self.until(lambda: asked)
+        tracker.sent.add(key)
+        s.rock_wait(("near", *key), box)
+        time.sleep(.1)
+        self.assertEqual(asked, [{key}])
+
+    def test_a_car_that_came_near_since_the_look_holds_the_tile_too(self):
+        s = self.server()
+        key, tracker = self.near(s)
+        item = ("near", *key)
+        self.car_at(s, key, 100.)
+        s.rock_heal = rockheal.RockHeal(lambda t: True, None)
+        s.rock_heal.wait[item] = ((1, 1),)
+        self.assertEqual(s.rock_heal.look(), [item])
+        s.rock_photo_in(item)
+        self.assertIn(key, tracker.sent)
+        self.assertEqual(dict(s.rock_heal.wait), {item: ((1, 1),)})
+
+    def test_a_held_tile_the_game_dropped_is_forgotten(self):
+        s = self.server()
+        key, tracker = self.near(s)
+        self.car_at(s, key, 100.)
+        self.photo(cliffcolors.rock_tiles(LAT, LON, LAT, LON))
+        s.rock_wait(("near", *key), (LAT, LON, LAT, LON))
+        time.sleep(.1)
+        self.assertTrue(s.rock_heal.wait)
+        tracker.sent.clear()
+        self.until(lambda: not s.rock_heal.wait)
+        self.assertFalse(s.rock_heal.done)
+
+    def test_road_tiles_go_one_every_two_seconds_and_far_ones_as_they_are(self):
+        self.assertEqual((rockheal.NEAR_CLEAR_M, rockheal.NEAR_S), (400., 2.))
+        heal = rockheal.RockHeal(lambda t: True, None, near_s=rockheal.NEAR_S)
+        far, near = [("far", i) for i in range(3)], [("near", i, 0) for i in range(3)]
+        for item in far + near:
+            heal.wait[item] = ((1, 1),)
+        now = [100.]
+        with patch.object(rockheal.time, 'monotonic', lambda: now[0]):
+            self.assertEqual(heal.look(), near[:1] + far)
+            now[0] += 1.9
+            self.assertEqual(heal.look(), [])
+            now[0] += .1
+            self.assertEqual(heal.look(), near[1:2])
+            now[0] += 2.
+            self.assertEqual(heal.look(), near[2:])
+        self.assertFalse(heal.wait)
 
     def test_a_wall_is_asked_for_again_once_when_its_photo_is_in(self):
         s = self.server()

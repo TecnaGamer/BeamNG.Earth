@@ -5149,7 +5149,8 @@ class Server:
                 if self.rock_heal is None:
                     self.rock_heal = rockheal.RockHeal(
                         lambda t: self.imagery.photo_settled((src, zoom, *t)),
-                        lambda k: self.loop.call_soon_threadsafe(self.rock_photo_in, k), wanted=self.rock_wanted)
+                        lambda k: self.loop.call_soon_threadsafe(self.rock_photo_in, k), wanted=self.rock_wanted,
+                        clear=self.rock_clear)
         self.rock_heal.note(item, cliffcolors.rock_tiles(*box))
 
     def rock_wanted(self, item):
@@ -5159,6 +5160,23 @@ class Server:
         key = item[1:]
         return any(key in roads.sent or key in roads.building for roads in
                    [getattr(c, "roads", None) for c in list(self.connections)] if getattr(roads, "geo", False))
+
+    def rock_clear(self, item):
+        """Is the road geotile of a ("near", gx, gy) item at least rockheal.NEAR_CLEAR_M (its nearest edge) from the car
+        of every game that has it, by the last pose? No position known: no. (The healer's thread and the event loop:
+        looks alone.)"""
+        import rockheal
+        key = item[1:]
+        for c in list(self.connections):
+            roads = getattr(c, "roads", None)
+            if roads is None or not getattr(roads, "geo", False) or not (key in roads.sent or key in roads.building):
+                continue
+            anchor = self.anchors.get(getattr(c, "active", None))
+            if anchor is None:
+                return False
+            if geotilesmod.quad_dist(geotilesmod.quad(anchor.frame, *key), *c.focus) < rockheal.NEAR_CLEAR_M:
+                return False
+        return True
 
     def rock_wait_far(self, ck, info):
         """rock_wait of a far tile (event loop)."""
@@ -5176,6 +5194,9 @@ class Server:
         changed (far_stale: the retexture rate)."""
         if item[0] == "far":
             self.far_stale(item[1], event=True)
+            return
+        if not self.rock_clear(item):       # (the car came near, or the place changed, since the healer's look)
+            self.rock_heal.hold(item)
             return
         key = item[1:]
         for conn in self.connections:
