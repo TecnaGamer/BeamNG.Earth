@@ -514,7 +514,8 @@ class RailToppedTest(unittest.TestCase):
         prov.md = md
         with mock.patch.object(roads, "tag_level_ranges", lambda f, i: [(0.0, 1.0, "bridge")]), \
                 mock.patch.object(roads, "_parts_by_level_new", lambda f, i, want, rngs=None: [rail]), \
-                mock.patch.object(roadz.RoadZ, "_bridges", lambda self, key: [(a, 6.0), (b, 6.0)]), \
+                mock.patch.object(roadz.RoadZ, "_bridge_parts",
+                                  lambda self, key, feats=None: [(a, 6.0, 1.0), (b, 6.0, 1.0)]), \
                 mock.patch.object(roadz.RoadZ, "_dem_raw", dem or (lambda self, la, lo: np.full(len(la), ground))):
             return prov._rail_topped(self.KEY, ln)
 
