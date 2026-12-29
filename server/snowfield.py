@@ -260,7 +260,7 @@ class SnowField:
         self.lock = threading.Lock()
         self.cells = {}             # (ci, cj) -> _Cell
         self.refreshed = {}         # ring name -> (anchor cell, refresh slot) of its last forcing
-        self.retry = {}             # ring name -> (clock of the next try, failures in a row)
+        self.retry = {}             # ring name -> (clock of the next try, failures in a row, clock of the last)
         self.fcache = {}            # ((lat, lon), ring, refresh slot) -> (records, times, z_cell): forcing reused
         self.weight_day = (None, 0.0)
         self.ims = {}               # day -> (r0, c0, window uint8) round the last box
@@ -570,7 +570,7 @@ class SnowField:
         """A ring held back until the day's weight refills (the next UTC midnight): no retry on every pose meanwhile."""
         now = self.clock()
         until = (math.floor(now / 86400.0) + 1) * 86400.0
-        self.retry[ring] = (until, self.retry.get(ring, (0.0, 0))[1])
+        self.retry[ring] = (until, self.retry.get(ring, (0.0, 0))[1], now)
         log.info("snow field: the %s ring waits for the next day's Open-Meteo weight (%s, cap %d)", ring, why,
                  WEIGHT_CAP)
 
@@ -633,7 +633,7 @@ class SnowField:
     def _roads(self, cell, look, now, recs, times, upto, z_cell):
         """next_roads of a near cell's new table with rows look (an expired table counts for none)."""
         raw = self._road_shares(cell, look, recs, times, upto, z_cell)
-        old = cell.table if now - cell.made <= TABLE_TTL_S else None
+        old = cell.table if abs(now - cell.made) <= TABLE_TTL_S else None
         return next_roads(old, cell.road_next, look, raw, times[upto])
 
     def _make(self, cells, forcing, obs_days, staged):
@@ -685,8 +685,13 @@ class SnowField:
         """Is a ring's work due round (lat, lon) (a new anchor cell, a new refresh slot), and not held back (a failed
         ring's retry time, a ring waiting for the day's weight)?"""
         now = self.clock()
-        return any(self.refreshed.get(r) != self._ring_key(r, lat, lon) and now >= self.retry.get(r, (0.0, 0))[0]
+        return any(self.refreshed.get(r) != self._ring_key(r, lat, lon) and not self._held(r, now)
                    for r in ("near", "far"))
+
+    def _held(self, ring, now):
+        """Does a ring wait for its next try? Not on a clock set back to before its last one: it could for days."""
+        until, _, since = self.retry.get(ring, (0.0, 0, 0.0))
+        return since <= now < until
 
     def update(self, lat, lon, ring="near"):
         """(executor) The anchor at (lat, lon): one ring's due work ("near": hourly, its own forcing a cell, asked for
@@ -699,10 +704,11 @@ class SnowField:
         far_cells = {c for v in far.values() for c in v}
         staged = {"ring": ring, "key": self._ring_key(ring, lat, lon), "tables": {}, "gone": []}
         with self.lock:
-            # (S-6: a table older than a day, or out of the rings, goes (at publish): never another place's snow)
+            # (S-6: a table older than a day, or out of the rings, goes (at publish): never another place's snow; one
+            # made more than a day ahead was, before the clock was set back)
             keep = set(near) | far_cells
             staged["gone"] = [k for k, c in self.cells.items()
-                              if k not in keep or (c.made and now - c.made > TABLE_TTL_S)]
+                              if k not in keep or (c.made and abs(now - c.made) > TABLE_TTL_S)]
             for k in keep:
                 if k not in self.cells:
                     s_, w_, n_, e_ = cell_box(*k)
@@ -712,7 +718,7 @@ class SnowField:
                 if c.far != tier:       # (both ways, every time: the ground from the tier's zoom, the clear day near)
                     c.far, c.ground = tier, None
         self._prune_gibs(datetime.datetime.fromtimestamp(now, datetime.timezone.utc).date())
-        if self.refreshed.get(ring) == staged["key"] or now < self.retry.get(ring, (0.0, 0))[0]:
+        if self.refreshed.get(ring) == staged["key"] or self._held(ring, now):
             return staged if staged["gone"] else None
         core_pts = [self.cells[k].point for k in near[:CORE_CELLS]]
         rest_pts = [self.cells[k].point for k in near[CORE_CELLS:]]
@@ -763,7 +769,7 @@ class SnowField:
         except Exception as e:      # (network, a DEM tile: this ring again after the backoff)
             fails = self.retry.get(ring, (0.0, 0))[1] + 1
             wait = min(RETRY_S[1], RETRY_S[0] * 2 ** (fails - 1))
-            self.retry[ring] = (now + wait, fails)
+            self.retry[ring] = (now + wait, fails, now)
             log.info("snow field: the %s ring round %.2f, %.2f failed: %s: %s (again in %.0f s)", ring, lat, lon,
                      type(e).__name__, e, wait)
             return staged if staged["gone"] else None

@@ -785,7 +785,7 @@ class Tracker:
     def __init__(self):
         self.last = None            # (lat, lon, z, hour)
         self.inflight = False
-        self.retry_at = 0.0
+        self.failed_at = self.retry_at = 0.0    # (clock) no try between the last failed fetch and retry_at
         self.fails = 0              # failed fetches in a row
         self.msg = None
         self.bin = -1
@@ -794,7 +794,8 @@ class Tracker:
         self.frame = None           # the last pose's anchor: ("aid", id), or its frame's (lat0, lon0)
 
     def due(self, svc, lat, lon, z, now):
-        if self.inflight or now < self.retry_at:
+        # (before failed_at: the clock was set back since, by days even; retry_at would hold the last hour's state)
+        if self.inflight or self.failed_at <= now < self.retry_at:
             return False
         if self.last is None:
             return True
@@ -871,7 +872,8 @@ class Tracker:
                     self.inflight = False
                     if msg is None or raw.get("pack_pending"):
                         self.fails += 1
-                        self.retry_at = svc.clock() + max(svc.backoff(self.fails), wait)
+                        self.failed_at = svc.clock()
+                        self.retry_at = self.failed_at + max(svc.backoff(self.fails), wait)
                         if msg is not None:
                             self.last, self.msg, self.bin = None, msg, msg["ground"][1]
                     else:

@@ -3,6 +3,7 @@ S1 tables (snowlook.rs). The snow rule (the user, 2026-11-27): snow only where r
 import os
 import sys
 import unittest
+import unittest.mock
 from pathlib import Path
 
 import numpy as np
@@ -357,6 +358,54 @@ class FieldTest(FieldFakes, unittest.TestCase):
         self.assertFalse(f.due(39.9, -105.1))
         self.now = (self.now // 86400 + 1) * 86400 + 60
         self.assertTrue(f.due(39.9, -105.1))
+
+    def test_the_clock_set_back_asks_once(self):
+        """Over the start of an hour and on again: each ring once a step, none again at the next pose; the hour come
+        back to needs no request."""
+        sf, f = self.field(2.0, 0.0, 4)
+        rounds = []
+        for step in (0, -2, 1, -3 * 3600, 5, -3 * 86400, 9):
+            self.now = self.T0 + step
+            n = len(self.calls)
+            for ring in ("near", "far"):
+                self.run_ring(f, 39.9, -105.1, ring)
+            self.assertFalse(f.due(39.9, -105.1), step)
+            self.assertEqual({k[1] for k in f.refreshed.values()} - {f._slot("near"), f._slot("far")}, set())
+            rounds.append(len(self.calls) - n)
+        self.assertEqual(rounds[2], 0)
+        self.assertLessEqual(max(rounds), 3, "core, rest and far")
+
+    def test_the_clock_set_back_ends_a_wait(self):
+        """A ring held back until a time of the clock that was wrong (by days: requests fail then) is due at once."""
+        for cap in (None, 1.0):                     # (the request failed; the day's weight is used up)
+            sf, f = self.field(2.0, 0.0, 4, cap=cap)
+            fetch, f.fetch_json = f.fetch_json, unittest.mock.Mock(side_effect=OSError("certificate not yet valid"))
+            for ring in ("near", "far"):
+                self.assertIsNone(f.update(39.9, -105.1, ring))
+            self.assertFalse(f.due(39.9, -105.1))
+            self.now += 5
+            self.assertFalse(f.due(39.9, -105.1))
+            sf.WEIGHT_CAP, f.fetch_json = 9500.0, fetch
+            self.now -= 3 * 86400
+            self.assertTrue(f.due(39.9, -105.1), cap)
+            for ring in ("near", "far"):
+                self.run_ring(f, 39.9, -105.1, ring)
+            self.assertIsNotNone(f.provider(39.0, -106.0, 41.0, -104.0))
+            self.assertFalse(f.due(39.9, -105.1))
+
+    def test_the_clock_set_back_drops_its_tables(self):
+        """Tables of days ahead go like those of days ago, whether or not their request succeeds."""
+        sf, f = self.field(2.0, 0.0, 4)
+        for ring in ("near", "far"):
+            self.run_ring(f, 39.9, -105.1, ring)
+        self.assertIsNotNone(f.provider(39.0, -106.0, 41.0, -104.0))
+        f.fetch_json = unittest.mock.Mock(side_effect=OSError("offline"))
+        self.now -= 3600
+        self.run_ring(f, 39.9, -105.1)
+        self.assertIsNotNone(f.provider(39.0, -106.0, 41.0, -104.0))
+        self.now -= 3 * 86400
+        self.run_ring(f, 39.9, -105.1)
+        self.assertIsNone(f.provider(39.0, -106.0, 41.0, -104.0))
 
     def stationary_day(self, lat, lon):
         """A day of poses every 10 min at (lat, lon) with the production rings and cap: (the field, requests by group
