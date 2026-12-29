@@ -903,7 +903,7 @@ class ShaderStoreTest(unittest.TestCase):
                           "mods/unpacked/beamng_earth/shaders/beamngEarth/precipP.hlsl": "drops 1"}.items():
             self.put(self.user, rel, text)
         self.off = []
-        self.started = int(time.time()) - 100_000       # (each session's own start time in the log)
+        self.sessions = 0
         self.said = []
 
     def put(self, base, rel, text):
@@ -924,37 +924,36 @@ class ShaderStoreTest(unittest.TestCase):
     def stamp(self):
         return self.store + ".bnge-stamp"
 
-    def write_list(self, at):
-        """The game's mods/db.json, written at the session's second `at`."""
-        path = self.mod("db.json", '{"header":{"version":1.1},"mods":{%s}}' % ",".join(
+    def write_list(self):
+        """The game's mods/db.json."""
+        self.mod("db.json", '{"header":{"version":1.1},"mods":{%s}}' % ",".join(
             f'"{m}":{{"active":{"false" if m in self.off else "true"}}}' for m in ("player", "r", "theirs")))
-        for p in (path, os.path.dirname(path)):
-            os.utime(p, (self.started + at + 0.3,) * 2)
 
-    def session(self, argv, during=None, seconds=222.5, end=True, store=True, skip_line=True, ready=True):
-        """What a game started with argv does in the user folder."""
+    def session(self, argv, during=None, seconds=222.5, end=True, store=True, skip_line=True, ready=True, ago=READY):
+        """What a game started with argv does in the user folder. ago: s since it started, by its log, when it writes
+        all this (a file's change time cannot be made up)."""
         for old, new in (("beamng.2.log", "beamng.3.log"), ("beamng.1.log", "beamng.2.log"),
                          ("beamng.log", "beamng.1.log")):
             if os.path.exists(os.path.join(self.user, old)):
                 os.replace(os.path.join(self.user, old), os.path.join(self.user, new))
-        self.started += 1000
-        when = time.strftime("%Y-%m-%d %H:%M:%S +0000", time.gmtime(self.started))
+        self.sessions += 1          # (in the build's number: two of these starts lie within one second)
+        when = time.strftime("%Y-%m-%d %H:%M:%S +0000", time.gmtime(time.time() - ago))
         with open(os.path.join(self.user, "beamng.log"), "w") as log:       # (a second game renames it, we write on)
-            log.write(f"  0.00008|D|logging| -- Log started - v 0.41.0.0 - x64 - build 332972 - {when} -----\n")
+            log.write(f"  0.00008|D|logging| -- Log started - v 0.41.0.0 - x64 - build {self.sessions} - {when} -----\n")
             if F in argv and skip_line:
                 log.write(f"  0.56893|I|shaderCache| {F}: skipping shader cache load, all shaders will be recompiled\n")
             if ready:
                 log.write(f"  {self.READY}|D|GELua.core_modmanager.initDB| Notification : took 0.3ms to callback\n")
-            self.write_list(self.READY)
-            self.put(self.user, "temp/art/x.json", str(self.started))       # (its own output, no input)
-            self.mod("unpacked/beamng_earth/art/three_dmr.materials.json", str(self.started))
+            self.write_list()
+            self.put(self.user, "temp/art/x.json", str(self.sessions))      # (its own output, no input)
+            self.mod("unpacked/beamng_earth/art/three_dmr.materials.json", str(self.sessions))
             log.flush()
             if during:
                 during()
             if store:
-                self.put(self.user, "temp/shaders/shaders.vk.db", f"built {when}")
-            if end:
-                log.write(f"{seconds:10.5f}|I|shutdown| This part of shutdown procedure took 1.33 seconds.\n")
+                self.put(self.user, "temp/shaders/shaders.vk.db", f"built {self.sessions}")
+            log.write(f"{seconds:10.5f}|" + ("I|shutdown| This part of shutdown procedure took 1.33 seconds.\n" if end else
+                                            "D|GELua.main| the last line before it broke off\n"))
 
     def start(self, code=0, seen=True, alive=(False, False), options=(), direct=False, user=None, game=None, env=None,
               **session):
@@ -970,7 +969,7 @@ class ShaderStoreTest(unittest.TestCase):
 
         launch = launcher.gameinstall.Launch(launcher.gameinstall.Install(game or self.game, "steam", "steam"), "native",
                                              os.path.dirname(user), "direct", "direct", exe) if direct else None
-        self.shaders = launcher.ShaderStore(user)
+        self.shaders, self.proc = launcher.ShaderStore(user), proc
         with mock.patch.object(launcher, "IS_WIN", False), \
                 mock.patch.object(launcher.apppaths, "saved_game_dir", return_value=None), \
                 mock.patch.object(launcher, "linux_game_exe", return_value=exe), \
@@ -1038,6 +1037,8 @@ class ShaderStoreTest(unittest.TestCase):
             "the game's file list": lambda: self.put(self.game, "integrity.json", "[]"),
             "a loose shader added": lambda: self.put(self.user, "shaders/common/loose.hlsl", "l"),
             "a loose shader removed": lambda: os.remove(j(self.user, "shaders", "common", "loose.hlsl")),
+            "a shader among the game's Lua": lambda: self.put(self.game, "lua/ge/s.hlsl", "l"),
+            "a shader among our tiles": lambda: self.put(self.user, "temp/beamngEarth/s/s.hlsl", "l"),
             "a loose shader in a level": lambda: self.put(self.user, "levels/x/s.hlsl", "l"),
             "a mod added": lambda: self.mod("new.zip"),
             "a mod removed": lambda: os.remove(j(self.user, "mods", "new.zip")),
@@ -1046,8 +1047,8 @@ class ShaderStoreTest(unittest.TestCase):
             "mods/multiplayer": lambda: self.mod("multiplayer/BeamMP.zip", "b2"),
             "mods/unpacked": lambda: self.mod("unpacked/theirs/shaders/t.hlsl", "t2"),
             "an old file time": lambda: os.utime(j(self.user, "mods", "player.zip"), (1, 1)),
-            "a mod switched off": lambda: (self.off.append("player"), self.write_list(self.READY)),
-            "a mod switched on": lambda: (self.off.clear(), self.write_list(self.READY)),
+            "a mod switched off": lambda: (self.off.append("player"), self.write_list()),
+            "a mod switched on": lambda: (self.off.clear(), self.write_list()),
             "all mods off": lambda: self.put(self.user, "settings/settings.json", '{"disableModsAfterUpdate":true}'),
             "settings half written": lambda: self.put(self.user, "settings/settings.json", '{"disable'),
         }
@@ -1071,6 +1072,27 @@ class ShaderStoreTest(unittest.TestCase):
                     if user:
                         (skypatch.restore if name == "on" else
                          lambda g, m, u: skypatch.apply(g, m, kept, u))(self.game, mod, user)
+
+    def test_the_sky_patched_while_a_game_is_open(self):
+        """A game open, the sky patched by a start of ours meanwhile (its stores set aside), then that game closes and
+        writes the old sky into its store: our next start has the flag, whoever started that game."""
+        mod, kept = os.path.join(self.user, "mods", "unpacked", "beamng_earth"), os.path.join(self.root, "kept")
+
+        def patch():
+            self.assertEqual(skypatch.apply(self.game, mod, kept, self.user), "patched")
+            self.assertFalse(os.path.exists(self.store))
+
+        for name, play in (("Steam's", lambda: self.session([], during=patch)),
+                           ("ours, proven", lambda: self.assertFalse(self.start(during=patch))),
+                           ("ours, with the flag", lambda: (os.remove(self.stamp),
+                                                            self.assertTrue(self.start(during=patch))))):
+            with self.subTest(name):
+                skypatch.restore(self.game, mod, self.user)
+                self.good()
+                play()
+                self.assertTrue(os.path.exists(self.store), "the old sky is back")
+                self.assertTrue(self.start(), self.shaders.why)
+                self.assertFalse(self.start(), f"{self.shaders.why} {self.said}")
 
     def test_our_own_preparation(self):
         """What run() does before every start (the mod put in place, the sky patch) is no change by itself, also when
@@ -1109,7 +1131,9 @@ class ShaderStoreTest(unittest.TestCase):
         for name, kw in (("-gfx", {"options": ["-gfx", "dx11"]}), ("direct", {"direct": True}),
                          ("a library", {"env": {"LD_PRELOAD": "/x/other.so"}}),
                          ("a library folder", {"env": {"LD_LIBRARY_PATH": "/x"}}),
-                         ("another GPU", {"env": {"DRI_PRIME": "1"}})):
+                         ("another GPU", {"env": {"DRI_PRIME": "1"}}),
+                         ("a Vulkan variable", {"env": {"VK_INSTANCE_LAYERS": "x"}}),
+                         ("a wrapper", {"env": {"BNGE_GAME_WRAPPER": "gamemoderun"}})):
             with self.subTest(name):
                 self.good()
                 self.assertTrue(self.start(**kw), self.shaders.why)
@@ -1122,8 +1146,8 @@ class ShaderStoreTest(unittest.TestCase):
             os.remove(os.path.join(self.user, "mods", *rel.split("/")))
 
         def root_there_and_back():
+            time.sleep(1.1)     # (later than the mod list, which is written beside it)
             there_and_back("dropped.zip")
-            os.utime(os.path.join(self.user, "mods"), (self.started + 100,) * 2)
 
         cases = {
             "our shader": lambda: self.mod("unpacked/beamng_earth/shaders/beamngEarth/precipP.hlsl", "drops 3"),
@@ -1132,19 +1156,20 @@ class ShaderStoreTest(unittest.TestCase):
             "a server's mod stays": lambda: self.mod("multiplayer/server.zip"),
             "a server's mod came and went": lambda: there_and_back("multiplayer/other.zip"),
             "a mod dropped in and taken out": root_there_and_back,
-            "a mod off and on again": lambda: self.write_list(100),
-            "a mod switched off": lambda: (self.off.append("player"), self.write_list(100)),
+            "a mod off and on again": self.write_list,
+            "a mod switched off": lambda: (self.off.append("player"), self.write_list()),
         }
         for proven in (False, True):
             for name, change in cases.items():
                 with self.subTest(name, proven=proven):
                     self.off.clear()
-                    self.write_list(self.READY)         # (the last case's mod is on again before this one begins)
+                    self.write_list()                   # (the last case's mod is on again before this one begins)
                     skypatch.restore(self.game, None, None)
                     self.good()
                     if not proven:
                         os.remove(self.stamp)
-                    self.assertNotEqual(self.start(during=change), proven, self.shaders.why)
+                    ago = 100 if change == self.write_list else self.READY
+                    self.assertNotEqual(self.start(during=change, ago=ago), proven, self.shaders.why)
                     self.assertFalse(os.path.exists(self.stamp))
                     self.assertTrue(self.start(), self.shaders.why)
 
@@ -1154,27 +1179,56 @@ class ShaderStoreTest(unittest.TestCase):
         def second_game():
             self.session([])
 
+        def empty():
+            if os.path.exists(self.store):
+                open(self.store, "w").close()
+
         cases = {
-            "crashed": {"code": 1, "end": False}, "killed": {"code": -9, "end": False, "store": False},
-            "killed in the runtime": {"code": 137}, "exit code unknown": {"code": None},
-            "crashed with code 0": {"end": False}, "closed early": {"seconds": 30.0},
-            "the launcher ended first": {"seen": False}, "the store not written": {"store": False},
-            "an empty store": {"store": False, "during": lambda: os.path.exists(self.store) and open(self.store, "w").close()},
-            "the flag not honoured": {"skip_line": False}, "no mod start-up in the log": {"ready": False},
-            "a second game ran meanwhile": {"during": second_game},
-            "a second game still runs": {"alive": (False, True)}, "nobody can tell": {"alive": (False, None)},
-            "a game ran before": {"alive": (True, False)},
+            "crashed": ("with code 1", {"code": 1, "end": False}),
+            "killed": ("with code -9", {"code": -9, "end": False, "store": False}),
+            "killed in the runtime": ("with code 137", {"code": 137}),
+            "exit code unknown": ("not known", {"code": None}),
+            "crashed with code 0": ("does not end with its own shutdown", {"end": False}),
+            "closed early": ("closed early", {"seconds": 30.0}),
+            "the store not written": ("did not write its shader store", {"store": False}),
+            "an empty store": ("left no shader store", {"store": False, "during": empty}),
+            "the flag not honoured": ("does not say that it skipped", {"skip_line": False}),
+            "no mod start-up in the log": ("does not show its mods", {"ready": False}),
+            "a second game ran meanwhile": ("another game was started", {"during": second_game}),
+            "a second game still runs": ("another game still runs", {"alive": (False, True)}),
+            "nobody can tell": ("another game still runs", {"alive": (False, None)}),
+            # (nothing is said at the end: the start's own line did)
+            "the launcher ended first": (None, {"seen": False}),
+            "a game ran before": (None, {"alive": (True, False)}),
+            "nobody could tell before": (None, {"alive": (None, False)}),
         }
-        for name, kw in cases.items():
+        for name, (why, kw) in cases.items():
             with self.subTest(name):
                 self.good()
                 self.mod("player.zip", name)        # (so this start has the flag)
+                self.said.clear()
                 self.assertTrue(self.start(**kw))
+                self.assertEqual(len(self.said), why is not None, self.said)
+                self.assertIn(why or "", "".join(self.said))
                 self.assertFalse(os.path.exists(self.stamp), "no record of it")
                 self.assertTrue(self.start(), self.shaders.why)
 
+    def test_an_end_counts_once(self):
+        self.good()
+        os.remove(self.stamp)
+        with mock.patch.object(launcher, "game_alive", return_value=False), mock.patch.object(launcher, "say"):
+            self.shaders.ended(self.proc)
+        self.assertFalse(os.path.exists(self.stamp))
+
+    def test_a_game_there_before_an_otherwise_proven_start(self):
+        for alive in (True, None):
+            with self.subTest(alive):
+                self.good()
+                self.assertTrue(self.start(alive=(alive, False)), "the store may be written any moment")
+
     def test_a_proven_start_that_ends_badly(self):
-        for kw in ({"code": -11, "end": False}, {"seen": False}, {"code": 1, "store": False}):
+        for kw in ({"code": -11, "end": False}, {"end": False}, {"seen": False}, {"code": 1, "store": False},
+                   {"during": lambda: self.session([])}):       # (a second game, begun and ended meanwhile)
             with self.subTest(kw):
                 self.good()
                 self.assertFalse(self.start(**kw))
@@ -1218,20 +1272,17 @@ class ShaderStoreTest(unittest.TestCase):
                     os.rmdir(self.stamp)
 
     def test_a_clock_set_back(self):
+        path = os.path.join(self.user, "mods", "player.zip")
+        os.utime(path, (time.time() + 50_000,) * 2)
         self.good()
-        self.started -= 50_000
-        self.assertFalse(self.start(), "nothing changed: only equality counts")
-        self.good()
-        old = os.stat(os.path.join(self.user, "mods", "player.zip"))
-        path = self.mod("player.zip", "p9")
+        self.assertFalse(self.start(), "a file from the future, unchanged: only equality counts")
+        old = os.stat(path)
+        self.mod("player.zip", "p9")
         os.utime(path, ns=(old.st_atime_ns, old.st_mtime_ns))
         self.assertTrue(self.start(), "the same size and time, other bytes")
         self.good()
-
-        def jump():
-            self.write_list(-3600)
-        self.assertFalse(self.start(during=jump))
-        self.assertTrue(self.start(), "the clock moved while the game ran")
+        self.assertFalse(self.start(ago=-3600))
+        self.assertTrue(self.start(), "the clock was set back while the game ran")
 
     # --- the switch and errors
 

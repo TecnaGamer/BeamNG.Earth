@@ -829,16 +829,20 @@ in 2026-10-10-weather-probe-results.md.
   gone after 77 to 81 s, without it after 18 to 21 s; the first look from the seat had a 0.7 to 0.8 s hitch against 0.1 s.
 - The flag is left out only for a proven start (`native/launcher/src/shader_stamp.rs`; `launcher.ShaderStore`; `native_game_argv` is the
   only place that asks): `shaders.vk.db.bnge-stamp` beside the store must be exactly what would be written now, that is one SHA-256
-  over all that feeds the store (the game folder but its Lua, UI, gameplay, language and campaign files; loose shaders in the user
-  folder, but for our tiles in `temp/beamngEarth`; everything in `mods` and which mods are off; the bytes of our own shader files
-  and of the three sky files; the command line)
+  over all that feeds the store (the game folder, of its Lua, UI, gameplay, language and campaign folders only files with a
+  shader's ending; loose shaders anywhere in the user folder; everything in `mods` and which mods are off; the bytes of our own
+  shader files and of the three sky files; the command line)
   and the store's size, mtime and ctime. Mod archives are not read, only their size and times.
-  The walk takes about 0.03 s for some 8,500 files (0.5 to 0.8 s for 11,000 that were not in the file cache, on two PCs' SSDs; not measured on a Deck); over 5 s it gives up.
+  The walk takes 0.03 to 0.05 s for 30,000 files, 0.07 s with 39,000 tiles in `temp/beamngEarth` (made-up folders in the file cache, one PC;
+  before the folders looked at by name only, 0.5 to 0.8 s for 11,000 files not in the cache; not measured on a Deck); over 5 s it gives up.
 - The stamp is deleted before each start and written after it only if the game ended with code 0, its log is this session's and ends
   with its own shutdown, no second game ran, no mod was switched, added or removed meanwhile (`mods/db.json` written once, at the
-  mods' start-up), the store was written, and the same walk gives the same digest. Any doubt or error: the flag, as before.
+  mods' start-up), the store's bytes were written in this session (its mtime moved and lies after the start by the log; a new ctime
+  alone, as a chmod leaves it, is not enough), and the same walk gives the same digest. It is written last, after BeamMP and the
+  world server were stopped. Any doubt or error: the flag, as before.
   `BNGE_SHADER_STAMP=off` always passes it. The start's "Shader cache" line says which way and why.
-- `skypatch.apply` patches nothing while a game runs (it would write the old sky back into the store when it ends), and sets the stores
+- `skypatch.apply` while a game is open: that game writes the old sky back into the store when it ends; the patch changed the digest,
+  so our next native start has the flag (a start by Steam, Proton or Windows may show the old sky, as before). It sets the stores
   aside again when an earlier start had stopped between the main file and its marker line.
 - Not checked in a game yet: a changed shader with a stamp there, and the sky after an app update. Starts the launcher does not make
   itself (Steam, Proton, Windows) are as before, so a released shader file whose text changes still needs a new name.

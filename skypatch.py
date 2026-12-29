@@ -144,14 +144,11 @@ def refresh_cache(user_dir):
                 pass
 
 
-def apply(game_dir, mod_dir, backup_dir, user_dir=None, running=False):
+def apply(game_dir, mod_dir, backup_dir, user_dir=None):
     """Patch the game's shader in place (its original kept in backup_dir) and set our mod's flag: 'patched',
-    'current' (patched already), 'skipped' (no game folder or file, or code we do not know: the flag removed),
-    'failed' (the game's folder not writable: the flag removed) or 'running' (not patched yet and a game runs: nothing
-    written, the flag removed; the next start patches).
-
-    running: a game is open. It writes the shaders it holds back into its store when it ends, the old sky under the
-    patched file's name, so nothing is patched then."""
+    'current' (patched already), 'skipped' (no game folder or file, or code we do not know: the flag removed) or
+    'failed' (the game's folder not writable: the flag removed). A game open meanwhile writes the old sky back into its
+    store when it ends: the launcher's own next start on native Linux ignores that store (launcher.ShaderStore)."""
     for rel in OLD_MOD_FILES:
         p = os.path.join(mod_dir, *rel.split("/"))
         if os.path.isfile(p):
@@ -166,10 +163,6 @@ def apply(game_dir, mod_dir, backup_dir, user_dir=None, running=False):
     except (OSError, TypeError, UnicodeDecodeError):
         _flag(mod_dir, False)
         return "skipped"
-    if running:
-        done = unpatched(text) is not None
-        _flag(mod_dir, done)
-        return "current" if done else "running"
     if unpatched(text) is not None:
         mark = _mark_main(game_dir, True)
         if mark == "failed":

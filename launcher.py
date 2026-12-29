@@ -3041,9 +3041,7 @@ def run(args):
         try:
             import skypatch
             sky = skypatch.apply(game_install_dir(), os.path.join(user_dir, "mods", "unpacked", install.MOD_NAME),
-                                 os.path.join(apppaths.data_dir(), "skypatch"), user_dir,
-                                 # (looked again: a game may have been opened while the questions above were asked)
-                                 running=bool(running) or (not IS_WIN and game_alive() is True))
+                                 os.path.join(apppaths.data_dir(), "skypatch"), user_dir)
             if sky == "patched":
                 row(t("launcher.label.sky"), "the view from orbit fixed (two lines of the game's sky shader; original kept; the game "
                            "builds its shaders again once)")
@@ -3088,6 +3086,7 @@ def run(args):
     server = RestartingServer(start, port, log_path, limiter=limiter)
     beammp = None
     shaders = None
+    closed = False
     patch_stop = threading.Event()
     patch_thread = None
     try:
@@ -3183,8 +3182,7 @@ def run(args):
         say()
         if wait_for_game(proc, server):
             row(t("launcher.label.game"), t("launcher.game.closed"))
-            if shaders is not None:
-                shaders.ended(proc)
+            closed = True
     finally:
         patch_stop.set()
         if patch_thread is not None and patch_thread.ident is not None:
@@ -3193,6 +3191,8 @@ def run(args):
             import bmplaunch
             bmplaunch.stop(beammp)
         stop_server(server)
+    if closed and shaders is not None:      # (last: it can take seconds, and nothing of ours should run on meanwhile)
+        shaders.ended(proc)
 
 
 ORPHAN_EXIT = 3             # a spawned worker's exit code when its server process ended before it started (not 0:

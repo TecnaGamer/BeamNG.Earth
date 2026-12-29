@@ -93,21 +93,6 @@ class CacheTest(unittest.TestCase):
             self.assertEqual(skypatch.apply(game, mod, bak, user), "current")
             self.assertTrue(os.path.exists(db))
 
-    def test_nothing_patched_while_a_game_runs(self):
-        """A running game writes the shaders it holds into its store when it ends: the old sky under the patched file's
-        name."""
-        with tempfile.TemporaryDirectory() as d:
-            game, mod, bak, user, db = self.folders(d)
-            flag = os.path.join(mod, *skypatch.FLAG.split("/"))
-            self.assertEqual(skypatch.apply(game, mod, bak, user, running=True), "running")
-            with open(os.path.join(game, *skypatch.SHADER.split("/"))) as fh:
-                self.assertEqual(fh.read(), SHADER)
-            self.assertFalse(os.path.exists(flag))
-            self.assertTrue(os.path.exists(db))
-            self.assertEqual(skypatch.apply(game, mod, bak, user), "patched", "the next start")
-            self.assertEqual(skypatch.apply(game, mod, bak, user, running=True), "current")
-            self.assertTrue(os.path.exists(flag))
-
 
 class SkyColourTest(unittest.TestCase):
     """skyLutSkyP.hlsl: the sky's colour from the camera's own place on the planet (curved world far from the

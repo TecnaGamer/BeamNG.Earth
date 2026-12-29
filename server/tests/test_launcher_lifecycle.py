@@ -1,6 +1,5 @@
 """Bounded launcher lifecycle tests; no game launch or live process termination."""
 import argparse
-import calendar
 from contextlib import ExitStack
 import json
 import os
@@ -1945,16 +1944,17 @@ class RunFlagTest(unittest.TestCase):
 
     def run_launcher(self, keep_mod=False, no_game=False, running=False, update=False, steam_running=True,
                      alive=True, fail=False, mode=None, start=None, options="%command% -console", beammp=None,
-                     flags=1, session=None):
+                     flags=1, session=None, closed=True):
         """session: what the game does until it has ended well (its process then gives code 0); then the launcher sees
         its end. flags: how many copies of the flag the game's argv has (0: a proven start's, ours left out)."""
         popens, rows, ended = [], [], []
+        self.order = []         # (what is stopped and recorded at the end)
 
         def wait_for_game(proc, server):
             if session is not None:
                 session(popens[0])
                 ended.append(True)
-            return True
+            return closed
 
         def popen(argv, **kw):
             popens.append(list(argv))
@@ -2011,10 +2011,10 @@ class RunFlagTest(unittest.TestCase):
             p("wait_server_ready", return_value=True)
             p("beammp_up", return_value=beammp)
             p("wait_for_game", side_effect=wait_for_game)
-            p("stop_server")
+            p("stop_server", side_effect=lambda s: self.order.append("server"))
             p("wait_server")    # (ecore-server-pin's --no-game wait polls server.poll() under the mocked sleep: the
             #                    mock server never ends, so the real one spins; it stands in for server.wait() here)
-            st.enter_context(mock.patch.object(bmplaunch, "stop"))
+            st.enter_context(mock.patch.object(bmplaunch, "stop", side_effect=lambda p: self.order.append("BeamMP")))
             st.enter_context(mock.patch.object(launcher.time, "sleep"))
             st.enter_context(mock.patch.object(launcher.subprocess, "Popen", popen))
             st.enter_context(mock.patch.object(launcher.apppaths, "saved_game_dir", return_value=None))
@@ -2054,17 +2054,14 @@ class RunFlagTest(unittest.TestCase):
             if os.path.exists(log):
                 os.replace(log, os.path.join(self.user, "beamng.1.log"))
             self.n = getattr(self, "n", 0) + 1
-            when = time.strftime("%Y-%m-%d %H:%M:%S +0000", (2026, 12, 29, 12, self.n, 0, 0, 0, 0))
+            when = time.strftime("%Y-%m-%d %H:%M:%S +0000", time.gmtime(time.time() - 10))
             db = Path(self.user, "mods", "db.json")
             db.parent.mkdir(exist_ok=True)
             db.write_text('{"mods":{}}')
-            at = calendar.timegm((2026, 12, 29, 12, self.n, 10))
-            for p in (db, db.parent):
-                os.utime(p, (at, at))
             Path(self.user, "temp", "shaders").mkdir(parents=True, exist_ok=True)
             Path(self.user, "temp", "shaders", "shaders.vk.db").write_text(f"built {self.n}")
             Path(self.user, "beamng.log").write_text(
-                f"0.1|D|logging| -- Log started - v 0.41.0.0 - x64 - build 1 - {when} -----\n"
+                f"0.1|D|logging| -- Log started - v 0.41.0.0 - x64 - build {self.n} - {when} -----\n"
                 + (f"0.5|I|shaderCache| {F262}: skipping shader cache load\n" if F262 in argv else "")
                 + "9.5|D|GELua.core_modmanager.initDB| Notification : took 1ms to callback\n"
                 "90.0|I|shutdown| This part of shutdown procedure took 1.3 seconds.\n")
@@ -2080,11 +2077,21 @@ class RunFlagTest(unittest.TestCase):
         self.assertEqual(shader, ["the launcher passed -noLoadShaderCache: the game, a mod or a start option changed "
                                   "since the last start that ended well"])
 
-    def test_no_sky_patch_while_a_game_runs(self):
+    def test_the_sky_is_patched_while_a_game_runs_too(self):
+        """As it always was: the old sky that game writes back is not trusted at the next start of ours (ShaderStoreTest
+        in test_launcher_linux.py, test_the_sky_patched_while_a_game_is_open)."""
         self.run_launcher()
-        self.assertFalse(self.sky.call_args.kwargs["running"])
+        alone = self.sky.call_args
         self.run_launcher(running=True)
-        self.assertTrue(self.sky.call_args.kwargs["running"])
+        self.assertEqual(self.sky.call_args, alone)
+
+    def test_all_of_ours_is_stopped_before_the_start_is_recorded(self):
+        """The second walk and the store's flush can take seconds after the game has closed."""
+        with mock.patch.object(launcher.ShaderStore, "ended", side_effect=lambda p: self.order.append("recorded")):
+            self.run_launcher(beammp=mock.Mock(), session=lambda argv: None)
+            self.assertEqual(self.order, ["BeamMP", "server", "recorded"])
+            self.run_launcher(session=lambda argv: None, closed=False)
+            self.assertEqual(self.order, ["server"], "the server ended first: how the game ended is not known")
 
     def test_keep_mod(self):
         game, steam, shader = self.run_launcher(keep_mod=True)

@@ -19,17 +19,17 @@ pub const STAMP: &str = "temp/shaders/shaders.vk.db.bnge-stamp";
 const LOG: &str = "beamng.log";
 const PREVIOUS_LOG: &str = "beamng.1.log";
 
-/// Folders of the game that hold no shaders and many files (0.40.6: 13,000 of 14,500).
-const GAME_SKIP: [&str; 5] = ["campaigns", "gameplay", "lua", "locales", "ui"];
+/// Folders of the game with many files and, as shipped, no shaders (0.40.6: 13,000 of 14,500): only a file with a
+/// shader's ending counts there.
+const GAME_NAMES_ONLY: [&str; 5] = ["campaigns", "gameplay", "lua", "locales", "ui"];
 /// In the user folder: walked on their own.
-const USER_SKIP: [&str; 3] = ["mods", "shaders", "temp"];
-/// In temp: our world's tiles (many files, no shaders) and the stores themselves.
-const TEMP_SKIP: [&str; 2] = ["beamngEarth", "shaders"];
+const USER_SKIP: [&str; 2] = ["mods", "shaders"];
 const SHADER_ENDINGS: [&str; 14] = [
     "hlsl", "hlsli", "glsl", "glslinc", "fx", "fxh", "cginc", "h", "inc", "vert", "frag", "comp",
     "spv", "link",
 ];
 const DEPTH: usize = 40;
+const SECOND: i128 = 1_000_000_000;
 /// A session shorter than this proves little: the game may have been closed while it was still loading.
 const SESSION_MIN_S: f64 = 60.;
 /// The game writes mods/db.json at the end of its mod start-up; 0 to 1 s after the log line in 34 kept sessions.
@@ -86,7 +86,7 @@ fn other(text: impl Into<String>) -> io::Error {
 #[cfg(unix)]
 fn times(m: &Metadata) -> io::Result<(i128, i128)> {
     use std::os::unix::fs::MetadataExt;
-    let ns = |s: i64, n: i64| i128::from(s) * 1_000_000_000 + i128::from(n);
+    let ns = |s: i64, n: i64| i128::from(s) * SECOND + i128::from(n);
     Ok((ns(m.mtime(), m.mtime_nsec()), ns(m.ctime(), m.ctime_nsec())))
 }
 
@@ -349,7 +349,11 @@ pub fn digest(i: &Inputs, limits: Limits) -> io::Result<[u8; 32]> {
             None => w.item(&[b"absent", &name]),
         }
     }
-    w.folder(&i.game, b"game", Take::Everything, 0, &GAME_SKIP)?;
+    w.folder(&i.game, b"game", Take::Everything, 0, &GAME_NAMES_ONLY)?;
+    let names = Take::Shaders { bytes: false };
+    for name in GAME_NAMES_ONLY {
+        w.root(&i.game.join(name), format!("game/{name}").as_bytes(), names)?;
+    }
     for rel in &i.patched {
         match fs::read(i.game.join(rel)) {
             Ok(text) => w.item(&[b"patched", rel.as_bytes(), &text]),
@@ -358,23 +362,8 @@ pub fn digest(i: &Inputs, limits: Limits) -> io::Result<[u8; 32]> {
         }
     }
     w.root(&i.user.join("shaders"), b"user/shaders", Take::Everything)?;
-    w.folder(
-        &i.user,
-        b"user",
-        Take::Shaders { bytes: false },
-        0,
-        &USER_SKIP,
-    )?;
-    let temp = i.user.join("temp");
-    if known(&temp)?.is_some() {
-        w.folder(
-            &temp,
-            b"user/temp",
-            Take::Shaders { bytes: false },
-            0,
-            &TEMP_SKIP,
-        )?;
-    }
+    // (temp too: the stores themselves and our world's tiles have no shader's ending)
+    w.folder(&i.user, b"user", names, 0, &USER_SKIP)?;
     let mods = i.user.join("mods");
     if known(&mods)?.is_some() {
         // (its own time is the game's: it writes db.json there at every start, see mods_quiet)
@@ -568,7 +557,7 @@ fn session(user: &Path, before: &Before) -> Result<(i64, f64), String> {
     let last = read(tail(&path, 64 << 10))?;
     let title = first.lines().next().unwrap_or_default();
     let now = header(&path).map_err(|e| e.to_string())?;
-    if now.is_none() || now == before.log || !title.contains(STARTED) {
+    if now == before.log || !title.contains(STARTED) {
         return Err("the game wrote no log of its own in this user folder".into());
     }
     let previous = header(&user.join(PREVIOUS_LOG)).map_err(|e| e.to_string())?;
@@ -585,7 +574,7 @@ fn session(user: &Path, before: &Before) -> Result<(i64, f64), String> {
         .lines()
         .rfind(|l| !l.trim().is_empty())
         .unwrap_or_default();
-    if !end.contains("|shutdown|") || !end.contains("This part of shutdown procedure took") {
+    if !end.contains("|shutdown| This part of shutdown procedure took") {
         return Err("the game's log does not end with its own shutdown".into());
     }
     if seconds(end).is_none_or(|s| s < SESSION_MIN_S) {
@@ -609,11 +598,12 @@ fn session(user: &Path, before: &Before) -> Result<(i64, f64), String> {
 }
 
 /// The game writes mods/db.json once when its mods are loaded, then again whenever one is switched, added or removed.
-/// Written only then, and nothing in the mods folder itself changed later: the same mods all session.
+/// Written only then, and nothing in the mods folder itself changed later: the same mods all session. By the change time:
+/// a tool that puts files in can set the other one back (rsync, tar).
 fn mods_quiet(user: &Path, start: i64, ready: f64) -> Result<(), String> {
     let time = |p: &str| -> io::Result<f64> {
         let m = fs::metadata(user.join(p))?;
-        Ok((times(&m)?.0 - i128::from(start) * 1_000_000_000) as f64 / 1e9)
+        Ok((state(&m)?.changed - i128::from(start) * SECOND) as f64 / SECOND as f64)
     };
     let read = |p: &str| time(p).map_err(|e| format!("{p} cannot be checked ({e})"));
     let (list, folder) = (read("mods/db.json")?, read("mods")?);
@@ -622,6 +612,12 @@ fn mods_quiet(user: &Path, start: i64, ready: f64) -> Result<(), String> {
         return Err("a mod was switched, added or removed while the game ran".into());
     }
     Ok(())
+}
+
+/// Were the store's bytes written in this session? Its time of writing moved and lies after the start by the game's log.
+/// A chmod, a hard link or a rename moves the change time only, and says nothing about who wrote what is in there.
+fn written(before: Option<&State>, now: &State, start: i64) -> bool {
+    before.is_none_or(|b| b.modified != now.modified) && now.modified >= i128::from(start) * SECOND
 }
 
 fn write_stamp(user: &Path, text: &str) -> io::Result<()> {
@@ -657,23 +653,22 @@ pub fn end(
     if !alone {
         return Err("another game still runs, or that could not be told".into());
     }
-    let look = || store(&i.user).map_err(|e| format!("the shader store cannot be read ({e})"));
-    let Some(now) = look()? else {
-        return Err("the game left no shader store".into());
-    };
+    // (looked at before all else: the stamp names this state, so whatever changes the store from here on shows at the next
+    // start)
+    let now = store(&i.user)
+        .map_err(|e| format!("the shader store cannot be read ({e})"))?
+        .ok_or("the game left no shader store")?;
+    let (start, ready) = session(&i.user, before)?;
     // (a proven store the game left as it was is still the proven one)
-    if before.store == Some(now) && !before.proven {
+    let untouched = before.proven && before.store == Some(now);
+    if !untouched && !written(before.store.as_ref(), &now, start) {
         return Err("the game did not write its shader store".into());
     }
-    let (start, ready) = session(&i.user, before)?;
     mods_quiet(&i.user, start, ready)?;
     match digest(i, limits) {
         Ok(d) if d == before.digest => (),
         Ok(_) => return Err("the game's files or a mod changed while it ran".into()),
         Err(e) => return Err(format!("not everything could be checked ({e})")),
-    }
-    if look()? != Some(now) {
-        return Err("the shader store changed after the game's end".into());
     }
     write_stamp(&i.user, &stamp_text(&before.digest, &now))
         .map_err(|e| format!("it cannot be recorded ({e})"))
