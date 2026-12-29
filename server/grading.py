@@ -2294,7 +2294,7 @@ class _Junctions:
 
     def __init__(self, plans, oneway=None):
         import fast
-        fast.require(0, "snap_junctions' oneway")
+        fast.require(726, "snap_junctions' oneway")
         # (a one-way's end moved to its lane beside a two-way's of its class, oneway_joins, comes to that road's height,
         # GitHub #1681)
         fast.require_abi("SNAP_JUNCTIONS_ABI", 2, "the junctions' heights")

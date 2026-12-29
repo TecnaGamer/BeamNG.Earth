@@ -533,7 +533,7 @@ def join(feats, tags, geometry=None):
     ids = _ot_native().ot_join(_ot_ctx, feats, tags)
     src = feats.rules.get("src_ways")
     if src is not None and len(src):
-        fast.require(0, "osm_own_way_lanes")
+        fast.require(726, "osm_own_way_lanes")
         fast.require_abi("OSM_WAY_LANES_ABI", 1, "a merged road's lanes")
         ids = fast._ef.osm_own_way_lanes(feats.attrs, tags, ids, np.ascontiguousarray(src.feature, np.int32),
                                          src.value, np.ascontiguousarray(src.start, np.float32),
