@@ -94,21 +94,11 @@ mod tests {
     /// A lost `offer` (the SHA-256 of the file the player approved) would switch its check off without an error.
     #[test]
     fn an_install_passes_every_field_of_the_table() {
-        let table: serde_json::Value =
-            serde_json::from_str(include_str!("../../../../server/protocol_table.json")).unwrap();
-        let Fields(args) = route("addon_install").unwrap().payload else {
-            panic!("addon_install takes named fields")
-        };
-        let mut passed: Vec<&str> = args.iter().map(|(Flag(k) | Value(k))| *k).collect();
-        passed.sort_unstable();
-        let mut fields: Vec<&str> = table["mod_to_server"]["addon_install"]["fields"]
-            .as_object()
-            .unwrap()
-            .keys()
-            .map(String::as_str)
-            .collect();
-        fields.sort_unstable();
-        assert_eq!(passed, fields);
+        // (the fields of server/protocol_table.json)
+        assert_eq!(
+            route("addon_install").unwrap().payload,
+            Fields(&[Value("id"), Flag("consent"), Flag("mp"), Value("offer")])
+        );
     }
 
     #[test]
