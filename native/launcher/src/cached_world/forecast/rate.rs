@@ -331,9 +331,18 @@ impl State {
     }
 }
 
+/// Released by name. Closing the file is not enough: a process that another
+/// thread is starting right now holds a copy of the open file until its exec.
+struct Lock(File);
+impl Drop for Lock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 pub struct Rate {
     cache: PathBuf,
-    active: Option<(File, State)>,
+    active: Option<(Lock, State)>,
     broken: bool,
 }
 
@@ -361,6 +370,7 @@ impl Rate {
             .open(self.cache.join("open-meteo-v1.lock"))
             .map_err(|_| 120.)?;
         lock.try_lock().map_err(|_| 1.)?;
+        let lock = Lock(lock);
         let mut state = State::load(&self.cache, now).map_err(|_| 120.)?;
         let previous = legacy(&self.cache, now).map_err(|_| 120.)?;
         state.take(now, previous)?;
@@ -465,6 +475,28 @@ mod tests {
         }
         assert_eq!(date(0), (1970, 1, 1));
         assert_eq!(date(19782), (2024, 2, 29));
+    }
+
+    #[test]
+    fn a_copy_of_the_open_lock_file_does_not_keep_the_lock() {
+        let dir = std::env::temp_dir().join(format!(
+            "weather-lock-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let mut first = Rate::new(&dir).unwrap();
+        let mut second = Rate::new(&dir).unwrap();
+        first.before_at(10.).unwrap();
+        // The same open file, as a child process has it until its exec.
+        let copy = first.active.as_ref().unwrap().0 .0.try_clone().unwrap();
+        assert_eq!(second.before_at(20.), Err(1.));
+        first.success();
+        second.before_at(20.).unwrap();
+        drop((copy, first, second));
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
