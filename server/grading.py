@@ -11715,7 +11715,8 @@ def approach_add(xy, at_end, lift, half, others=(), side_run=None, grade=None, f
     """m to add to a road plan's vertices (xy (n, 2)) rising to `lift` at its first (at_end False) or last vertex (a
     bridge's abutment), falling off along the road (arc length) on a cosine ramp whose steepest grade is APPROACH_GRADE;
     at most what keeps the fill slope (side_run x the height out, SLOPE_RUN by default) clear of the other roads
-    [(line (k, 2), half width)] beside it, with APPROACH_GAP_M to spare. fill_z (the plan's heights): less by what the
+    [(line (k, 2), half width)] beside it, with APPROACH_GAP_M to spare. Where that caps the raised end itself, a ramp up to
+    what is left there. fill_z (the plan's heights): less by what the
     road climbs above its raised end (a ramp's surface, not an offset). None when nothing is raised. earthfast
     approach_add (approach.rs). Pure."""
     import fast
