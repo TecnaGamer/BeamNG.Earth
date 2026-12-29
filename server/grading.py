@@ -3597,6 +3597,7 @@ class _Planner:
                               for k in railways.cells_near(self.frame, own)]
                     beside = [(np.asarray(q.xy, np.float64)[:, :2], np.asarray(q.z, np.float64), q.half)
                               for _f, q in plans[:len(pspecs)] if SEAMS_ON and TUNNEL_TAG not in _f]
+                    decks = [q.abut for _f, q in plans[:len(pspecs)] if SEAMS_ON and TUNNEL_TAG not in _f]
                     # (no motorway or trunk: they have no level crossings, and a track in a freeway's median whose
                     # modelled carriageway reaches over it keeps its bed, Perth's Kwinana Freeway)
                     cways = [(np.asarray(q.xy, np.float64)[:, :2], np.asarray(q.z, np.float64), q.road_half)
@@ -3612,10 +3613,11 @@ class _Planner:
                             if RAIL_SEAM_NATURAL:
                                 if seam is None:            # (the roads' points and their ground, once a cell)
                                     seam = (seam_pack(self.frame, self.elev, beside),)
-                                z = seam_on_ground(self.frame, self.elev, xy, z, beside, seam[0])
+                                z = seam_on_ground(self.frame, self.elev, xy, z, beside, seam[0], decks)
                             else:
                                 z = railroadseam.couple(xy, z, railways.GRADE_HALF_M, beside,
-                                                        railways.seam_lowered(xy, z, beside), railways.SEAM_LOWER_M)
+                                                        railways.seam_lowered(xy, z, beside), railways.SEAM_LOWER_M,
+                                                        decks)
                             if railways.railxing.ENABLED:   # (flush with the roads' plans, as tile_mesh with the graded road)
                                 z = railways.flush_to_plans(xy, z, beside)
                         # (the carriageway of the bed's plan is the ballast's top, not the whole flat band: past it the band
@@ -9248,18 +9250,19 @@ def seam_pack(frame, elev, beside):
     return None if got is None else _ground_at(frame, elev, got[0])
 
 
-def seam_on_ground(frame, elev, xy, z, beside, rdem):
+def seam_on_ground(frame, elev, xy, z, beside, rdem, decks=None):
     """RAIL_SEAM_NATURAL: railroadseam.couple of the bed z (n,) on xy (n, 2) beside the roads beside with the ground's own
     slope between them allowed (railroadseam.couple_ground; rdem: seam_pack(beside)): a road up the hillside beside the
     track asks nothing of the bed, a road graded off its ground still moves it as before; a road the track crosses on a
-    bridge is still told by its own height; the crossings at grade (railways.seam_lowered) as before. Pure given elev."""
+    bridge is still told by its own height; the crossings at grade (railways.seam_lowered) as before. decks: the roads'
+    ends on bridges (railroadseam.couple). Pure given elev."""
     import railroadseam
     import railways
     lowered = railways.seam_lowered(xy, z, beside)
     if rdem is None:
-        return railroadseam.couple(xy, z, railways.GRADE_HALF_M, beside, lowered, railways.SEAM_LOWER_M)
+        return railroadseam.couple(xy, z, railways.GRADE_HALF_M, beside, lowered, railways.SEAM_LOWER_M, decks)
     return railroadseam.couple_ground(xy, z, _ground_at(frame, elev, xy), railways.GRADE_HALF_M, beside, rdem,
-                                      lowered, railways.SEAM_LOWER_M)
+                                      lowered, railways.SEAM_LOWER_M, decks)
 
 
 def rail_yield_pieces(xy, z, roads_, half):

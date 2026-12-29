@@ -7703,6 +7703,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(railfit::rail_road_ends, m)?)?;
     m.add_function(wrap_pyfunction!(railfit::station_platform_trim, m)?)?;
     m.add_function(wrap_pyfunction!(railseam::rail_seam_couple_ground, m)?)?;
+    m.add_function(wrap_pyfunction!(railseam::rail_seam_couple_decks, m)?)?;
     // 420: railfit (BNE_RAIL_ROAD_FIT, the reports r63 / r64 / r92): rail_crossing_runs = railways.crossing_records (the
     // 3D track's cut and the crossing deck from one record), rail_road_ends = dead_ends' road test, station_platform_trim =
     // railstations._off_roads; railseam::rail_seam_couple_ground = grading.seam_on_ground (BNE_RAIL_SEAM_NATURAL, r61 / r62 / r80)

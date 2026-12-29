@@ -23,11 +23,12 @@ SEAM_CROSS_COS = 0.7071067811865476  # 45 deg: a road this far from parallel at 
 SEAM_CROSS_M = 2.0      # m of height between the bed and such a road: it crosses on a bridge, not beside it
 
 
-def couple(xy, z, half, roads, lowered=(), lower_m=0.0):
+def couple(xy, z, half, roads, lowered=(), lower_m=0.0, decks=None):
     """The bed heights z (n,) of a track on xy (n, 2) taken to where the roads beside it leave room for the ground between
     (module doc); z itself where no road is near. half: the bed's flat band's half width; roads: [(xy (k, 2), z (k,),
     half width)]: the roads' bands; lowered: the indices of roads taken lower_m lower (railways.seam_lowered: the ones
-    the track crosses at grade). Native (railseam.rs, 2026-11-09: in numpy per bed vertex per road plan it was ~5 s
+    the track crosses at grade). decks: per road which of its ends (first, last) are a bridge's abutments: it goes on over
+    the track there, not beside it. Native (railseam.rs, 2026-11-09: in numpy per bed vertex per road plan it was ~5 s
     of a Manhattan cell's 35 s of planning); the roads flattened once per list (_packed: a cell's every plan was
     flattened again for each of its tracks)."""
     import fast
@@ -46,12 +47,32 @@ def couple(xy, z, half, roads, lowered=(), lower_m=0.0):
             if j is not None:
                 rxy, rz, _rh = roads[k]
                 zs[off[j]:off[j + 1]] = (np.asarray(rz, np.float64) - lower_m)[:off[j + 1] - off[j]]
+    if decks is not None and hasattr(fast._ef, "rail_seam_couple_decks"):
+        return _couple_decks(xy, z, z, half, pts, zs, zs, zs, off, hw, False, _deck_flags(decks, at))
     out = fast.rail_seam_couple(xy, z, half, pts, zs, off, hw, REACH_M, SEAM_SLOPE, SEAM_TOL_M, MAX_MOVE_M,
                                 SPREAD_GRADE)
     return z if out is None else out
 
 
-def couple_ground(xy, z, ground, half, roads, rdem, lowered=(), lower_m=0.0):
+def _deck_flags(decks, at):
+    """(r,) uint8 of the packed roads (_packed's at): 1 where the first end is a bridge's abutment, 2 where the last is."""
+    out = np.zeros(len(at), np.uint8)
+    for k, j in at.items():
+        a = decks[k] or (False, False)
+        out[j] = int(bool(a[0])) + 2 * int(bool(a[1]))
+    return out
+
+
+def _couple_decks(xy, z, ground, half, pts, zs, own, rdem, off, hw, natural, flags):
+    import fast
+    a = lambda v, t=np.float64: np.ascontiguousarray(np.asarray(v, t))      # noqa: E731
+    out = fast._ef.rail_seam_couple_decks(a(xy), a(z), a(ground), float(half), a(pts), a(zs), a(own), a(rdem),
+                                          a(off, np.int64), a(hw), REACH_M, SEAM_SLOPE, SEAM_TOL_M, MAX_MOVE_M,
+                                          SPREAD_GRADE, natural, flags)
+    return z if out is None else out
+
+
+def couple_ground(xy, z, ground, half, roads, rdem, lowered=(), lower_m=0.0, decks=None):
     """couple() with the ground's own slope between a road and the bed allowed (grading.seam_on_ground,
     BNE_RAIL_SEAM_NATURAL): ground (n,) the DEM under the bed's vertices, rdem (m,) under the packed roads' points
     (_packed(roads)[0]); per bed vertex and road foot the ground's own difference past what the room allows is taken off
@@ -75,6 +96,8 @@ def couple_ground(xy, z, ground, half, roads, rdem, lowered=(), lower_m=0.0):
             if j is not None:
                 _rxy, rz, _rh = roads[k]
                 zs[off[j]:off[j + 1]] = (np.asarray(rz, np.float64) - lower_m)[:off[j + 1] - off[j]]
+    if decks is not None and hasattr(fast._ef, "rail_seam_couple_decks"):
+        return _couple_decks(xy, z, ground, half, pts, zs, own, rdem, off, hw, True, _deck_flags(decks, at))
     fast.require(423, "rail_seam_couple_ground")
     out = fast._ef.rail_seam_couple_ground(np.ascontiguousarray(xy), np.ascontiguousarray(z),
                                            np.ascontiguousarray(np.asarray(ground, np.float64)), float(half),
