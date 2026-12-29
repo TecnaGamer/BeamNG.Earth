@@ -1067,5 +1067,5 @@ mod tests {
 
     const LAKES: u64 = 13407543114313269930;
     /// snowlook_selftest(1, 8, 96), the same number on Linux and Windows (test_snowcover.py LOOK_SELFTEST is the same one).
-    const GOLDEN: u64 = 4310434289982723571;
+    const GOLDEN: u64 = 4228137934961066004;
 }

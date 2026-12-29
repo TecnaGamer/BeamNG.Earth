@@ -117,7 +117,7 @@ const WOOD_LEVEL: (f64, f64) = (0.4, 1.0);
 const WOOD_GR: (f64, f64) = (0.02, 0.04);
 const WOOD_GB: (f64, f64) = (-0.045, -0.025);
 const WOOD_NODES: (f64, f64) = (60.0, 120.0);
-const WOOD_SHARE: (f64, f64) = (0.4, 0.6);
+const WOOD_SHARE: (f64, f64) = (0.25, 0.75);
 /// A wood's blocks: at most this wide (m), and at most this many texels, a power of two: as many as a far texture has past
 /// its tile's edge (imagery.gutter), so the edge between two tiles cuts none.
 const WOOD_BLOCK_M: f64 = 40.0;
