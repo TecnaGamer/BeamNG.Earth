@@ -3,7 +3,7 @@ frame may be on that thread then. fast.py's exit hook waits up to EXIT_WAIT_S fo
 kernel, and a request that ended just after that wait was unwound through the kernel's frames: with the requests made
 from Rust, the packaged app's Python 3.12 left 3 s late, and crashed (SIGABRT, SIGSEGV) when the answer came at 3.31 s
 (PRs 2160 and 2145, 2026-12-27). The map cells, elevations and manifests that other ports asked their callers' functions
-for wait the same way (PRs 2147, 2167, 2171, 2207, 2209, 2210, 2123, 2124 and 2133: CALLBACKS). Each case is a child process whose request is still open when its main thread ends.
+for wait the same way (PRs 2147, 2167, 2171, 2207, 2209, 2210, 2123, 2124, 2125 and 2133: CALLBACKS). Each case is a child process whose request is still open when its main thread ends.
 Python 3.14 registers no hook, so the child runs it itself there: the wait shows the frames on every version."""
 import os
 import subprocess
@@ -189,7 +189,27 @@ CHILD = textwrap.dedent("""
         server = NS(dem=NS(keys_around=lambda *a: [], prefetch=ask), layout=NS(block=256), mapdata=None, imagery=None)
         earthd.Connection.preload_place_dev(NS(s=server), {{"lat": 40.0, "lon": -75.0}})
 
+    def cog_sample():           # (the blocks under the points: range reads)
+        import types
+        import numpy as np
+        import cog
+        import rangeread
+        fixture = os.path.join({server!r}, "tests", "fixtures", "dem_strips_lzw.tif")
+        with open(fixture, "rb") as fh:
+            c = cog.Cog(rangeread.MemoryRange(fh.read()))
+        c.remote = types.SimpleNamespace(read=ask)
+        return lambda: c.sample_bilinear(np.array([3.0]), np.array([3.0]))
+
+    def horizon():              # (an anchor's coarse elevation tiles)
+        import types
+        import farfield
+        from test_roads import FRAME
+        half = farfield.level_size(farfield.HORIZON_MAX_LEVEL)
+        return lambda: farfield.horizon_grid(FRAME, types.SimpleNamespace(tiles=ask, sample=ask), half)
+
     callbacks = {{
+        "cog_sample": cog_sample,
+        "horizon": horizon,
         "session_take": lambda: lambda: pagesdata.session_take(cache, "a|https://pages.example/a", ask),
         "load_cells": lambda: load_cells(False),
         "load_cells_many": lambda: load_cells(True),
@@ -252,7 +272,7 @@ CALLBACKS = ("session_take", "load_cells", "load_cells_many", "layer", "lamp", "
              "verges", "bake_get", "bus_keep", "bus_ground",
              "far_writer", "share_tick", "parking_cells", "parking_spots", "parking_lines",
              "place_labels", "place_rows", "ground_ahead", "route_done", "route_plan", "route_avoid",
-             "warm_next", "session_files", "map_pick")
+             "warm_next", "session_files", "map_pick", "cog_sample", "horizon")
 
 
 @unittest.skipUnless(fast.AVAILABLE and getattr(fast._ef, "VERSION", 0) >= 622, "needs earthfast 622 (begin_exit)")
