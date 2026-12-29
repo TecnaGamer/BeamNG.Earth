@@ -380,6 +380,20 @@ class ServiceTest(unittest.TestCase):
             snow.Service(fetch=FakeHourly(fail=True), mode="real").get(46.79, 9.84, 1560)
 
 
+    def test_an_answer_that_starts_later_is_a_failure(self):
+        """Codex, tq719: an answer whose first hour has not come yet has no state for now: asked again, not drawn."""
+        f = FakeHourly()
+        t0 = RESPONSES["davos"]["hourly"]["time"][0]
+        for winter in (True, False):
+            now = [t0 - 600]
+            svc = snow.Service(fetch=f, mode="real", clock=lambda: now[0], winter=winter)
+            with self.assertRaises(OSError):
+                svc.get(46.79, 9.84, 1560)
+            self.assertEqual((svc.cache, svc.inflight), ({}, {}))
+            now[0] = t0 + 600                          # (its first hour is one)
+            self.assertEqual(svc.get(46.79, 9.84, 1560)["t"], t0)
+
+
 class TrackerTest(unittest.TestCase):
     def test_due(self):
         svc = snow.Service(fetch=FakeHourly(), mode="real", clock=lambda: 0)

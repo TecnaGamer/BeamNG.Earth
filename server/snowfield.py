@@ -164,11 +164,15 @@ def hourly_url_many(points, past_hours=PAST_H, ahead=None):
 
 
 def window(recs, times, now):
-    """(records, times, now's row) of a forcing for an evaluation at now, from the record PAST_H hours before it: a
-    forcing reused for its slot's later hours starts where a fresh one would, its lying snow seeded by the same hour."""
+    """(records, times, now's row) of a forcing for an evaluation at now, from PAST_H hours before its hour by the clock (a
+    missing hour in between moves nothing): a forcing reused for its slot's later hours starts where a fresh one would, its
+    lying snow seeded by the same hour. No records when all of them are still ahead: nothing is known of now."""
     import snow as snowmod
+    hour = int(now // 3600) * 3600
     i = snowmod.hour_index(times, now)
-    first = max(0, i - PAST_H)
+    if not times or times[i] > hour:
+        return recs[:0], [], 0
+    first = next(k for k, t in enumerate(times) if k == i or t >= hour - 3600 * PAST_H)
     return recs[first:], times[first:], i - first
 
 
