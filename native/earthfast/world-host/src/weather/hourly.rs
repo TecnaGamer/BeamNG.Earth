@@ -121,8 +121,9 @@ impl Request {
     pub fn parse(&self, om: &Value) -> Result<Forcing, &'static str> {
         let records = records(om)?;
         let times = &records.times;
-        if times.is_empty() {
-            return Err("snow: no hourly data");
+        // (one that only starts later says nothing of now)
+        if times.first().is_none_or(|&t| t > self.slot.saturating_mul(3600)) {
+            return Err("snow: no hourly data for this hour");
         }
         let (start, end) = if self.local {
             let utc = self.slot.checked_mul(3600).ok_or(INCOMPLETE)?;
@@ -219,6 +220,18 @@ mod tests {
         );
         om["hourly"]["time"][25] = json!(-3600);
         assert_eq!(request.parse(&om).unwrap_err(), INCOMPLETE);
+    }
+
+    #[test]
+    fn a_response_that_starts_after_the_requested_hour_is_refused() {
+        let request = Request::new(1., 2., 7200., false, false);
+        let from = |first: i64| {
+            json!({"elevation":0, "hourly":{"time":[first, first + 3600], "temperature_2m":[5, 5]}})
+        };
+        assert!(request.parse(&from(7200)).is_ok());
+        for om in [from(10800), json!({"hourly":{"time":[]}})] {
+            assert_eq!(request.parse(&om).unwrap_err(), "snow: no hourly data for this hour");
+        }
     }
 
     #[test]
