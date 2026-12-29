@@ -248,6 +248,7 @@ mod launchchoice;
 mod gamelog;
 mod railseam;
 mod stageshare;
+mod terrainio;
 mod terrainpacks;
 mod classgrid;
 mod frontage;
@@ -290,6 +291,7 @@ mod routeprovider;
 mod routeresponse;
 
 mod planends;
+mod planio;
 mod planset;
 mod corridor;
 mod sharehelper;
@@ -8193,6 +8195,8 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(terrainblock::block_up, m)?)?;
     m.add_function(wrap_pyfunction!(terrainblock::block_quantize, m)?)?;
     relief::register(m)?;
+    planio::register(m)?;
+    terrainio::register(m)?;
     m.add_function(wrap_pyfunction!(terrainblock::block_mask, m)?)?;
     m.add_function(wrap_pyfunction!(terrainblock::block_write_ter, m)?)?;
     m.add_function(wrap_pyfunction!(terrainblock::block_carve, m)?)?;
