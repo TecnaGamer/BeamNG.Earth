@@ -420,6 +420,25 @@ class WallTest(unittest.TestCase):
         fault.assert_not_called()
         np.testing.assert_array_equal(got['positions'], want['positions'])
 
+    def test_flat_ground_asks_for_no_elevation(self):
+        """Raw heights far from a wall end the probe. Raw heights near one (a lidar hole's edge too) are not the
+        answer: the terrain's own are."""
+        own, reads = self.sample, []
+
+        def sample(lat, lon, zoom, *, cached_only=False, decoded=None):
+            reads.append(cached_only)
+            self.grade = raw if cached_only else terrain
+            if cached_only:
+                decoded.raw = True
+            return own(lat, lon, zoom, cached_only=True, decoded=decoded)
+
+        for raw, terrain, want in ((.5, 25, [True]), (25, .5, [True, False]), (1.5, 25, [True, False, True, False])):
+            with self.subTest(raw=raw, terrain=terrain), patch.object(self, 'sample', side_effect=sample):
+                reads.clear()
+                wall = self.build()
+                self.assertEqual(reads, want)
+                self.assertEqual(wall is not None, len(want) == 4)
+
     def photo_wall(self, cache, chain='bngs2,bngs2fine,eox2016'):
         """(the wall, its revisit Build, its waiting list) with this photo cache and these sources."""
         import os

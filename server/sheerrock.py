@@ -2,8 +2,9 @@
 
 The ordinary top-down photo has little information here (a single pixel can
 span most of a wall). Give only sustained steep faces a sideways UV chart,
-shared across terrain swaps. No road grading or collision, and no photo or elevation
-tile is asked for that the cache lacks altogether.
+shared across terrain swaps. No road grading or collision. Built in the road
+geotile's worker: it asks for no photo, and for elevation only where a wall
+stands and the cache holds just the source's own tile.
 """
 import logging
 import time
@@ -19,6 +20,7 @@ CELLS = 24
 PROBE = CELLS + 2
 PROBE_INSET = .008
 PROBE_GRADE = 1.7
+RAW_PROBE_GRADE = 1.2   # the probe on heights as the source sent them: from here the terrain's own decide
 COLOUR_CELLS = 8
 MAX_CELLS = CELLS * CELLS
 MIN_GRADE = 1.15
@@ -324,7 +326,7 @@ def build(tile, dem, zoom, surface, cells, widths, cache_dir=None, waiting=None)
     # probe. Keep their raw decodes only through this pair of samples.
     decoded = demmod.ProbeTiles()
 
-    def sample(n, border=0, inset=0.):
+    def sample(n, border=0, inset=0., rise=0.):
         steps = np.arange(-border, n + 1 + border) / n
         if inset:
             steps = inset + (1. - 2. * inset) * steps
@@ -335,9 +337,10 @@ def build(tile, dem, zoom, surface, cells, widths, cache_dir=None, waiting=None)
         lon[:] = west + (east - west) * steps
         decoded.raw = False
         h = dem.sample(lat, lon, zoom, cached_only=True, decoded=decoded)
-        if decoded.raw and np.isfinite(h).all():
+        if decoded.raw and np.isfinite(h).all() and (not rise or (_rise_squared(h) > rise * rise).any()):
             # A tile as its source sent it: the terrain's own copy can differ
             # (Canadian and Hong Kong lidar). Stand on the terrain's heights.
+            # They can be a download: not for ground rising less than rise.
             h = dem.sample(lat, lon, zoom)
         if not np.isfinite(h).all():
             import revisit
@@ -348,7 +351,7 @@ def build(tile, dem, zoom, surface, cells, widths, cache_dir=None, waiting=None)
     # straddling a cell. The inset keeps probe taps inside this tile.
     width = .5 * ((x1 - x0) + (y1 - y0))
     span = width * (1. - 2. * PROBE_INSET) / PROBE
-    probe = _rise_squared(sample(PROBE, inset=PROBE_INSET)[2])
+    probe = _rise_squared(sample(PROBE, inset=PROBE_INSET, rise=RAW_PROBE_GRADE * span)[2])
     if not (probe > dnp.sq(PROBE_GRADE * span)).any():
         return None
     # Include the entire stencil on both sides of a geotile edge. A wall
