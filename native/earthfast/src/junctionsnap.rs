@@ -206,7 +206,7 @@ pub fn snap_junctions<'py>(
             let Some((_, zq)) = best else { continue };
             let delta = zq - zz[o0 + e];
             // Such an end shares its node with the other road, so also a bigger change is right where the road is long
-            // enough for it (Castlegar: 7 m, the junction by a bridge lowered without the one-way): no steeper than
+            // enough for it (7 m, a junction by a bridge lowered without the one-way): no steeper than
             // MOVED_GRADE more for each end, over all of a road shorter than that.
             let run = if whole { taper_m.max(delta.abs() / (0.75 * MOVED_GRADE)) } else { taper_m };
             if delta.abs() > max_m && !(whole && delta.abs() <= 2.0 * max_m && run <= length) {

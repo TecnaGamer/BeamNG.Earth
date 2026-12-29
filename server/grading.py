@@ -310,6 +310,7 @@ TUNNEL_KEEP_M = 5.0         # m beside a covered tunnel's road where the ground 
 OWN_CELLS_IN_M = 1.0        # m a point's own cells reach less far than its call's (_own_cells; of the 40 m to spare past T_MAX)
 PORTAL_REACH_M = 30.0       # m: the cells this near a tunnel's portal grade it (apply roads_only)
 TUNNEL_DEEP_M = 25.0        # m of ground over a tunnel's floor past which no road's cutting reaches its tube (6.8 m high)
+TUNNEL_MOUTH_KEEP_M = 30.0  # m into a tunnel from its ends its ground is kept however deep (_shallow_runs)
 TUNNEL_OWN_MARGIN_M = 30.0  # m round a cell's box: the tunnel parts reaching into it are its plans' (_tunnel_sections)
 OVER_TUNNEL_SMALL_M = 0.5   # ... but for a change smaller than this (a road crossing over it, graded flush)
 WALL_AHEAD_M = 2.5          # ... only beside a segment or this little past its end (a joint between two: VERTEX_STEP)
@@ -8159,13 +8160,17 @@ class _Planner:
         bare ground for the tunnel's width, a 1.8 m step at each edge (GitHub #1648). All of the tunnel, not the cell's
         part of it: a block's points take the covers of every cell they reach (_zones_of). On the elevation as it is
         (elev_raw): self.elev takes the bridges out of it, and read the roads of every cell along the tunnel for that
-        (a deck still in the elevation over a shallow tunnel can count as deep ground, under that deck only)."""
+        (a deck still in the elevation over a shallow tunnel can count as deep ground, under that deck only). The first
+        TUNNEL_MOUTH_KEEP_M from each end always: the mouth's own plan goes on into the tube (_mouth_plans), and in steep
+        ground, over 25 m deep some 10 m in, it cut the hill over the tube down to the road."""
         if len(line) < 2:
             return [line]
         la, lo, _ = self.frame.enu_to_geodetic(line[:, 0], line[:, 1], 0.0)
         deep = np.asarray(self.elev_raw(la, lo), np.float64) - line[:, 2] > TUNNEL_DEEP_M    # (NaN: kept)
         if not deep.any():
             return [line]
+        s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(line[:, :2], axis=0).T))]
+        deep &= (s > TUNNEL_MOUTH_KEEP_M) & (s < s[-1] - TUNNEL_MOUTH_KEEP_M)
         seg = np.r_[False, ~(deep[1:] & deep[:-1]), False]      # (a segment with an end that is not deep stays whole)
         a, b = np.flatnonzero(seg[1:] & ~seg[:-1]), np.flatnonzero(seg[:-1] & ~seg[1:])
         return [line[i:j + 1] for i, j in zip(a, b)]

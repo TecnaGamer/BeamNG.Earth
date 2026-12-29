@@ -1509,7 +1509,7 @@ class DeepTunnelTest(unittest.TestCase):
 
     def runs(self, top):
         g = grading._Planner(FRAME, FakeMD(None), lambda la, lo: top(FRAME.geodetic_to_enu(la, lo, 0.0)[0]))
-        x = np.arange(-60.0, 61.0, 4.0)
+        x = np.arange(-120.0, 121.0, 4.0)
         line = np.stack([x, np.zeros(len(x)), np.zeros(len(x))], axis=1)
         return line, g._shallow_runs(line)
 
@@ -1518,18 +1518,21 @@ class DeepTunnelTest(unittest.TestCase):
         self.assertEqual(len(got), 1)
         np.testing.assert_array_equal(got[0], xy)
 
-    def test_a_deep_tunnel_keeps_none(self):
-        self.assertEqual(self.runs(lambda e: np.full(np.shape(e), 100.0))[1], [])
+    def test_a_deep_tunnel_keeps_its_ends_ground(self):
+        """The first 30 m from each end, whatever the slope over the mouth: the mouth's plan runs into the tube, and cut
+        a steep hill over it down to the road (Riva del Garda, Galleria Casagranda)."""
+        for top in (lambda e: np.full(np.shape(e), 100.0), lambda e: 4.0 * (120.0 - np.abs(np.asarray(e)))):
+            _line, got = self.runs(top)
+            self.assertEqual([(r[0, 0], r[-1, 0]) for r in got], [(-120.0, -88.0), (88.0, 120.0)])
 
     def test_a_tunnel_going_down_keeps_its_ground_until_it_is_deep(self):
-        _xy, got = self.runs(lambda e: 12.0 + 0.5 * (np.asarray(e) + 60.0))     # (25 m over the floor at x = -34)
-        self.assertEqual(len(got), 1)
-        self.assertEqual(got[0][0, 0], -60.0)
+        _xy, got = self.runs(lambda e: 12.0 + 0.15 * (np.asarray(e) + 120.0))   # (25 m over the floor at x = -33.3)
+        self.assertEqual([r[0, 0] for r in got], [-120.0, 88.0])
         self.assertEqual(got[0][-1, 0], -32.0, "the segment that gets deep stays whole")
 
     def test_a_hollow_over_a_deep_tunnel_keeps_its_ground(self):
         _xy, got = self.runs(lambda e: np.where(np.abs(e) < 10.0, 12.0, 100.0))
-        self.assertEqual([(r[0, 0], r[-1, 0]) for r in got], [(-12.0, 12.0)])
+        self.assertEqual([(r[0, 0], r[-1, 0]) for r in got[1:-1]], [(-12.0, 12.0)])
 
     def test_ground_not_known_is_kept(self):
         xy, got = self.runs(lambda e: np.full(np.shape(e), np.nan))
