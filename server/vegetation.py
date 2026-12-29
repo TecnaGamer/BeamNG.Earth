@@ -1065,6 +1065,7 @@ class Vegetation:
             extra.append(self._mapped_items(mapped, lc, leaf, chm, near_water, (lat0 + lat1) / 2))
         if hedge_mask is not None:
             if mapped is not None and len(extra[0]):    # (a tree OpenStreetMap maps in the hedge stands there itself)
+                n_r, n_c = h.shape
                 at = np.zeros(h.shape, bool)
                 tx, ty = _to3857(extra[0].lon, extra[0].lat)
                 at[np.clip(((chm.y0 - ty) / chm.dy).astype(np.int64), 0, n_r - 1),
