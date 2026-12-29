@@ -122,6 +122,22 @@ class PlaceTest(unittest.TestCase):
         run = run[run[:, 0] == droprails.G_RAIL]
         self.assertFalse(((run[:, 1] > 55.0) & (run[:, 1] < 245.0)).any())
 
+    def test_a_bridge_on_the_road_takes_only_the_rails_at_its_end(self):
+        class Bands:            # (deckseat.ContentBands: the deck ends whose ground follows the anchor)
+            def modules(self, xy, pad):
+                return np.abs(np.asarray(xy)[:, 0] - 150.0) < 6.0 + pad
+
+            def intersects(self, xy, pad=0.0):
+                raise AssertionError("the whole road judged as one unit (GitHub #1650)")
+        elev = cliff()
+        whole = rows([("a", SPEC, line())], elev)
+        elev.content_bands = Bands()
+        got = rows([("a", SPEC, line())], elev)
+        rails = got[got[:, 0] == droprails.G_RAIL]
+        self.assertGreater(len(rails), 0.9 * (whole[:, 0] == droprails.G_RAIL).sum())
+        self.assertFalse((np.abs(rails[:, 1] - 150.0) < 6.0).any())
+        self.assertEqual([(got[:, 0] == g).sum() for g in (droprails.G_START, droprails.G_END)], [2, 2])
+
     def test_tiles_share_the_modules(self):
         near, elev = [("a", SPEC, line(), 0.0)], cliff()
         whole = rows(near, elev)

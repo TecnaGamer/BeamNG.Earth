@@ -93,8 +93,10 @@ function M.register(trees, defs)
   for g, d in pairs(defs) do
     if type(g) == 'string' and type(d) == 'table' and type(d.shape) == 'string' and type(d.material) == 'string' then
       if not faces[g] then
-        trees.CATALOG[g] = { { M.shapeOf(d.shape), M.HEIGHT_M } }
-        trees.GROUP_MAX_M[g] = M.MAX_M
+        local shapes = { { M.shapeOf(d.shape), M.HEIGHT_M } }
+        -- (under an add-on's shapes for the group, trees.register, not over them)
+        if trees.ownShapes then trees.ownShapes(g, shapes); trees.ownCap(g, M.MAX_M)
+        else trees.CATALOG[g], trees.GROUP_MAX_M[g] = shapes, M.MAX_M end
         faces[g] = true
       end
       makeMaterial(d.material, d.texture)

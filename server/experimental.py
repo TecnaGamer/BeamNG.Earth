@@ -41,6 +41,8 @@ FEATURES = (
                        "BNE_RACEWAY_PROPS": "on",
                        # railways at roads (the user's reports r61-r64, r80, r92)
                        "BNE_RAIL_ROAD_FIT": "on", "BNE_RAIL_SEAM_NATURAL": "on",
+                       # rail bridges carried on over a motorway's lanes, no platform over a bridge's drop (PR #1556)
+                       "BNE_RAIL_END_CLEAR": "on", "BNE_PLATFORM_ON_GROUND": "on",
                        # road revamp v2, "road shape first" (the user, 2026-11-19: "put them under revamped roads. Have
                        # that toggle include the latest and what would be the final roads"): vanilla-style cut and fill
                        # slopes with rocks and wall-foot skirts (P1a), decks that follow the road's curve and bank
@@ -57,7 +59,10 @@ FEATURES = (
                        # the revamped roads toggle uses the updated rewritten roads"): decks from the road system's own
                        # surface faces with the deck ends' hand-over (M4), the mapped road areas (area:highway) as the
                        # carriageway edges and the OSM street tags' cross-sections (lanes, cycle, bus, parking strips)
-                       "BNE_ROADSYS": "surface", "BNE_ROADSYS_AREAS": "on", "BNE_ROADSYS_XSEC": "on"}, None),
+                       "BNE_ROADSYS": "surface", "BNE_ROADSYS_AREAS": "on", "BNE_ROADSYS_XSEC": "on",
+                       # roads as the lidar shows them (2026-12-22): their hills, height and cross slope (PR #1528 by
+                       # S-moreo, whose own switch below does the country roads' cross slopes alone)
+                       "BNE_ROAD_LIDAR": "on"}, None),
                        # (BNE_ROADSYS_TUNNELS, tunnel plan T1, stays out of this setting until its corpus gate passes:
                        # 2026-11-25 it made 24 of 51 tunnel mouths and 15 of 66 road places worse on drivability)
                        # (tq259 round 14: the record-built tunnels are removed from the server; the variable is
@@ -65,18 +70,22 @@ FEATURES = (
     ("expSurfaceOverlay", {"BNE_SURFACE_V2": "on"}, None),                # roadsurf: the second surface layer (P1c)
     ("expNewSidewalks", {"BNE_SIDEWALK_V2": "on"}, None),                 # sidewalks_v2: town sidewalks (P1d, S5)
     ("expEuScenery", {"BNE_EU_ROAD_DETAILS": "on", "BNE_FR_ROADS": "on", "BNE_FR_HOUSES": "on"}, None),
+    ("standalonePaths", {"BNE_STANDALONE_PATHS": "on"}, None),
+    ("localPois", {"BNE_LOCALPOI": "on"}, None),                          # localpoi: outside the parks (PR #1154)
+    ("expStorefronts", {"BNE_STOREFRONTS": "1"}, None),                              # buildings.storefronts_on (PR #1512)
+    ("expPitches", {"BNE_PITCHES": "on"}, None),                          # pitches.ON (PR #1156)
     ("expDropRails", {"BNE_DROP_RAILS": "on"}, None),                     # droprails.enabled
     ("expEntranceFlares", {"BNE_ENTRANCE_FLARES": "on"}, None),           # roads.flares_enabled
     ("expPriorityStops", {"BNE_PRIORITY_STOPS": "on"}, None),             # furniture.PRIORITY_STOPS
     ("expRoadBumps", {"BNE_BUMPS": "1"}, None),                           # bumps.SCALE
     ("expRoughDirt", {"BNE_DIRT_BUMP": "1", "BNE_DIRT_BANK": "0.015"}, None),   # grading.DIRT_ROUGH / DIRT_BANK_M
+    ("expRuralBank", {"BNE_RURAL_BANK": "on"}, None),                     # grading.RURAL_BANK_ON
     ("expWearStrips", {"BNE_WEAR_STRIPS": "on"}, None),                   # roadwear.STRIPS_ON
     ("expGradeGuard", {"BNE_GRADE_GUARD": "on"}, None),                   # grading.GUARD_ON
     ("expTerrainBumps", {"BNE_TERRAIN_BUMPS": "on"}, None),               # grading.TERRAIN_BUMPS_ON
     ("expRoadFollow", {"BNE_ROAD_FOLLOW": "on"}, None),                   # grading.FOLLOW_ON
     ("expCliffWalls", {"BNE_CLIFF_WALLS": "on"}, None),                   # roads.CLIFF_WALLS_ON
     ("expTunnelLids", {"BNE_TUNNEL_LIDS": "on"}, None),                   # tunnellids.ON
-    ("expSubseaTunnels", {"BNE_SUBSEA_RELAX": "on"}, None),               # subsea.RELAX
     ("expAiTunnels", {"BNE_AI_TUNNELS": "on"}, None),                     # navgraph.AI_TUNNELS
     ("expRailCollide", {"BNE_RAIL_COLLIDE": "on"}, None),                 # railways.RAIL_COLLIDE
     ("expCatenary", {"BNE_CATENARY": "1"}, None),                         # catenary.ENABLED
@@ -157,9 +166,9 @@ def read_settings(user_dir):
 @cache
 def _rules():
     import fast
-    fast.require(703, "experimental settings")
-    if getattr(fast._ef, "EXPERIMENT_ABI", None) != 1:
-        raise fast.NativeMissing(f"experimental settings needs EXPERIMENT_ABI 1: {fast.REBUILD}")
+    fast.require(716, "experimental settings")
+    if getattr(fast._ef, "EXPERIMENT_ABI", None) != 2:
+        raise fast.NativeMissing(f"experimental settings needs EXPERIMENT_ABI 2: {fast.REBUILD}")
     return fast._ef.ExperimentRules(FEATURES)
 
 

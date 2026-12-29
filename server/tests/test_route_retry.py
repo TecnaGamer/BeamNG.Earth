@@ -104,6 +104,37 @@ class RouteRetryTest(unittest.TestCase):
         self.assertEqual(c.route_dest, None)
         self.assertEqual(c.downloads[1], [])
 
+    def test_a_used_up_daily_budget_names_its_reset_and_asks_nobody(self):
+        """#1480: the refusal (netfetch's own, before the network) carries the end of the day that refused, also when
+        it is read past midnight; not asked again; a new destination drops the saved route and its prefetch."""
+        day = 20000 * 86400
+        clock = [day + 86000.0]
+        calls = []
+
+        class Transport:
+            def request(self, url, headers, timeout):
+                calls.append(url)
+                return 200, {}, b"{}"
+        host = netfetch.host_of(earthd.routingmod.url(63.77, -18.09, 64.05, -16.18))
+        pol = netfetch.with_policy(netfetch.POLICIES, host, daily_hard=0)
+        self.answers(self.PLANNED)
+        c, sent = connection()
+        asyncio.run(earthd.Connection.route(c, dict(self.MSG)))
+        c.s.net = netfetch.Fetcher(transport=Transport(), policies=pol, wall=lambda: clock[0])
+        tries = []
+
+        def plan(*a):
+            tries.append(a)
+            try:
+                return self.plan(*a)
+            finally:
+                clock[0] = day + 86400 + 5.0        # (midnight passes before the handler reads the refusal)
+        earthd.routingmod.plan = plan
+        asyncio.run(earthd.Connection.route(c, dict(self.MSG, id=3, lat1=63.3, lon1=-19.0, bearing=90)))
+        self.assertEqual((len(tries), calls), (1, []))
+        self.assertEqual(sent[1]["retryAt"], day + 86400)
+        self.assertEqual((c.route_points, c.downloads[1]), ([], []))
+
     def test_an_oversized_osrm_answer_fails_the_route_without_a_retry(self):
         """C1a (Codex r323 P1-1): routing's real plan on a real Fetcher: an answer past routing.OSRM_MAX_BYTES is a
         route_result with an error (TooLarge is not a 429: not asked again), the saved route of a re-plan kept."""

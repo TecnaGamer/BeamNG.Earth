@@ -29,8 +29,10 @@ pub fn rule(id: &str, k: &str, raw: &str) -> Option<bool> {
     Some(match id {
         "roadSigns" | "expNlRoadSigns" | "expPriorityStops" | "expGradeGuard"
         | "expTerrainBumps" | "expRoadFollow" | "expCliffWalls" | "expAiTunnels"
-        | "expRailCollide" => raw == "on",
+        | "expRailCollide" | "expRuralBank" | "expPitches" => raw == "on",
+        "expStorefronts" => raw == "1",
         "expRoadRevamp" => match k {
+            "BNE_FOOT_CLEAR" => raw != "off",
             "BNE_BATTER" => raw == "vanilla",
             "BNE_ROADSHAPE" => raw == "sheet",
             "BNE_ROADSURF_V3" => raw == "surface",
@@ -39,10 +41,13 @@ pub fn rule(id: &str, k: &str, raw: &str) -> Option<bool> {
             _ => raw == "on",
         },
         "expWearStrips" => trim(raw).eq_ignore_ascii_case("on"),
-        "expSurfaceOverlay" | "expNewSidewalks" | "expSubseaTunnels" | "expStaleRevisit"
-        | "expLeafCycle" => matches!(stripped().as_str(), "on" | "1" | "yes" | "true"),
-        "expEuScenery" | "expDropRails" | "expEntranceFlares" | "expTunnelLids"
-        | "expWatertight" => matches!(raw.to_ascii_lowercase().as_str(), "1" | "on" | "true"),
+        "expSurfaceOverlay" | "expNewSidewalks" | "expStaleRevisit" | "expLeafCycle" => {
+            matches!(stripped().as_str(), "on" | "1" | "yes" | "true")
+        }
+        "standalonePaths" | "localPois" | "expEuScenery" | "expDropRails" | "expEntranceFlares"
+        | "expTunnelLids" | "expWatertight" => {
+            matches!(raw.to_ascii_lowercase().as_str(), "1" | "on" | "true")
+        }
         "expCatenary" | "expRailCrossings" | "expRailTunnels" => {
             !matches!(raw, "" | "0" | "off" | "false")
         }

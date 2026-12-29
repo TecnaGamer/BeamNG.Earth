@@ -240,6 +240,6 @@ impl ServerFlags {
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add("SERVER_FLAGS_ABI", 1)?;
+    m.add("SERVER_FLAGS_ABI", 2)?;
     m.add_class::<ServerFlags>()
 }

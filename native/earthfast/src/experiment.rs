@@ -296,6 +296,6 @@ impl ExperimentRules {
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add("EXPERIMENT_ABI", 1)?;
+    m.add("EXPERIMENT_ABI", 2)?;
     m.add_class::<ExperimentRules>()
 }

@@ -411,6 +411,40 @@ class FarOwnerRaces(unittest.TestCase):
                 self.h = Harness(self)
                 self.schedule_restore_vs_build(random.Random(seed))
 
+    # --- the snow changes while a bulk restore runs (Codex, tq712) ---------------------------------------------
+    def test_snow_changed_during_a_restore(self):
+        """A restore found a slot's texture by the snow of then and the snow changes before it publishes: the slot is in
+        no list snow_changed walks, so its publication sees it, as a render's, and asks for ONE new render; none when
+        the change leaves the look as it was."""
+        import snowcover
+        white = snowcover.Field(0.1, uniform=snowcover.Table(((0, 8, 3, 0),), (8,) * 15, 0))
+        for fields, renders in (((None, white), 1), ((white, white), 0)):
+            h, s = self.h, self.h.s
+            tile = ff.Tile(1, 0, renders)
+            ck = s.far_ck(1, tile.key)
+            conn = h.connect(shown=[ck], queue=[tile])
+            h.go("post")
+
+            async def run():
+                s.loop = asyncio.get_running_loop()
+                with mock.patch.object(fast._ef, "restore_batches", h.restore_batches):
+                    s.maybe_restore(conn, h.anchor)
+                    w = await h.entered_n("restore", ck, 1)
+                    self.assertEqual(s.snow_changed(fields=fields), 0, "not cached yet: nothing to mark")
+                    h.open(w)
+                    await h.until(lambda: ck in s.tiles, "the restore published")
+                    self.assertEqual(s.tiles[ck].stale, bool(renders))
+                    h.open_all()
+                    await h.until(lambda: not s.far_owner and not s.retex_todo, "the slot idle")
+                    await asyncio.sleep(0.05)
+                self.assertFalse(s.tiles[ck].stale)
+                self.assertEqual([k for k, c, _ in h.entered if c == ck], ["restore"] + ["build"] * renders)
+
+            asyncio.run(run())
+            self.check()
+            self.h.close()
+            self.h = Harness(self)
+
     # --- #3a: an evicted tile's queued delete and a restore that writes the same slot -------------------------
     def evict(self, ck, tile):
         h, s = self.h, self.h.s
@@ -513,6 +547,9 @@ class LeaseTable(unittest.TestCase):
         self.assertIsNone(farowner.admit(s, ck, "restore"))             # O1
         farowner.bind(s, a, "fa")
         self.assertEqual((s.tile_inflight, a.snow_gen), ({ck: "fa"}, 3))
+        for kind in farowner.KINDS:                                      # (every writer: the snow it reads or finds)
+            self.assertEqual(farowner.admit(s, (1, kind), kind).snow_gen, 3, kind)
+            self.assertTrue(farowner.release(s, s.far_owner[(1, kind)]))
         self.assertTrue(farowner.release(s, a))
         b = farowner.admit(s, ck, "renew")
         farowner.bind(s, b, "fb")
@@ -1371,6 +1408,7 @@ class LeaseInterface(unittest.TestCase):
     def test_require_far_lease_wants_the_named_interface(self):
         def ef(**kw):
             kw.setdefault("SPECIES_ABI", 1)     # (species.rs' interface, checked by the same guard: tq1545 slice B)
+            kw = {**{name: (lambda *_a: None) for name in fast.LATE_KERNELS}, **kw}      # (PR #1605)
             return SimpleNamespace(road_swap_snapshot=lambda: None, ROAD_SWAP_SNAPSHOT_VERSION=2, **kw)
         m = fast.MIN_VERSION    # (698 after the friday merge's renumber: a 696 / 697 module is refused now)
         for module, ok in ((ef(VERSION=m, FAR_LEASE_ABI=1), True), (ef(VERSION=900, FAR_LEASE_ABI=1), True),
@@ -1378,6 +1416,7 @@ class LeaseInterface(unittest.TestCase):
                            (ef(VERSION=m, FAR_LEASE_ABI=2), False), (ef(VERSION=m - 1, FAR_LEASE_ABI=1), False),
                            (ef(VERSION=696, FAR_LEASE_ABI=1), m <= 696),
                            (ef(VERSION=m, FAR_LEASE_ABI=1, SPECIES_ABI=None), False),       # (702 without species)
+                           (ef(VERSION=m, FAR_LEASE_ABI=1, foot_landing=None), False),      # (710 without landings)
                            (None, False)):
             with self.subTest(module=module), mock.patch.object(fast, "_ef", module):
                 if ok:
@@ -2349,7 +2388,7 @@ class AnchorPinLifetime(unittest.TestCase):
         s.grading = False
         s.repaint_retry = {}
         s.warm_place = lambda *a: None
-        s.decisions_prefetch = lambda *a: None
+        s.decisions_prefetch = s.models_prefetch = lambda *a: None
         s.anchors.clear()
         s.connections = set()
         self.gz_fails = False
@@ -2420,6 +2459,55 @@ class AnchorPinLifetime(unittest.TestCase):
             self.other_prunes(cb)
             self.assertEqual(set(self.s.anchors), {v, cb.active})
             self.assertEqual(getattr(ca, "anchor_pins", {}), {})
+        asyncio.run(run())
+
+    def test_a_late_rebase_and_its_resend_are_both_kept_until_one_commits(self):
+        """A rebase asked again (prevId, core.lua _resendLateRebase): the mod commits whichever answer comes. The older
+        one's anchor was let go at its reply, being no longer the newest: its commit was then ignored as unknown."""
+        async def run():
+            for first_errors in (False, True):
+                a = self.anchor()
+                ca, cb = self.conn(a.id), self.conn(None)
+                tasks = {}
+
+                async def ask(req, prev=None):
+                    before = set(self.gates)
+                    msg = dict(self.msg(req, "rebase"), **({} if prev is None else {"prevId": prev}))
+                    tasks[req] = asyncio.ensure_future(ca.prepare_anchor(msg))
+                    await asyncio.sleep(0.01)
+                    (aid,) = set(self.gates) - before
+                    return aid
+                old = await ask(1)
+                new = await ask(2, 1)
+                if first_errors:        # (the re-send fails, the first still builds: asked again, the first kept on)
+                    self.gates[new].set_exception(RuntimeError("no terrain"))
+                    with self.assertLogs(earthd.log, "ERROR"):
+                        await tasks[2]
+                    new = await ask(3, 1)
+                self.gates[old].set_result(True)
+                await tasks[1]
+                self.assertEqual(self.ready(ca, 1), old)
+                self.other_prunes(cb)
+                self.assertIn(old, self.s.anchors, "the late request's anchor was pruned before its commit")
+                ca.commit_anchor(old)
+                self.assertEqual(ca.active, old)
+                self.gates[new].set_result(True)
+                await tasks[3 if first_errors else 2]
+                await ca.prepare_anchor(self.msg(9, "view"))       # (the next request: neither is wanted any more)
+                self.assertEqual(set(ca.anchor_pins), {self.ready(ca, 9)})
+        asyncio.run(run())
+
+    def test_an_older_request_without_a_resend_is_let_go(self):
+        async def run():
+            a = self.anchor()
+            ca = self.conn(a.id)
+            t1 = asyncio.ensure_future(ca.prepare_anchor(self.msg(1, "rebase")))
+            await asyncio.sleep(0.01)
+            (old,) = self.gates
+            await ca.prepare_anchor(self.msg(2, "view"))
+            self.gates[old].set_result(True)
+            await t1
+            self.assertNotIn(old, ca.anchor_pins)
         asyncio.run(run())
 
     def test_s4_failed_ground_prepare_unpins(self):

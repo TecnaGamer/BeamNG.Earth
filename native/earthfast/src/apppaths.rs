@@ -72,13 +72,19 @@ fn app_dialog_tool(
     gamescope: bool,
     desktop: &str,
     which: &Bound<'_, PyAny>,
-) -> PyResult<Option<&'static str>> {
-    for &name in core::tools(display, gamescope, desktop) {
-        if which.call1((name,))?.is_truthy()? {
-            return Ok(Some(name));
+    order: Option<Vec<String>>,
+) -> PyResult<Vec<String>> {
+    let defaults = core::tools(display, gamescope, desktop);
+    if defaults.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut available = Vec::new();
+    for name in order.unwrap_or_else(|| defaults.iter().map(|s| s.to_string()).collect()) {
+        if which.call1((&name,))?.is_truthy()? {
+            available.push(name);
         }
     }
-    Ok(None)
+    Ok(available)
 }
 
 #[pyfunction]
@@ -173,7 +179,7 @@ fn app_path_prompt<'py>(
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add("APP_PATHS_ABI", 1)?;
+    m.add("APP_PATHS_ABI", 2)?;
     m.add_function(wrap_pyfunction!(app_path_typed, m)?)?;
     m.add_function(wrap_pyfunction!(app_path_reset, m)?)?;
     m.add_function(wrap_pyfunction!(app_path_problem, m)?)?;

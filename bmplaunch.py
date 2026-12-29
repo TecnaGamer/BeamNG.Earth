@@ -42,13 +42,14 @@ BUILD_SCRIPT = (
     "cmake -S /src -B /tmp/b -DCMAKE_BUILD_TYPE=Release -Dhttplib_DIR=/tmp/hl -DCMAKE_CXX_FLAGS=-I/tmp/hl/inc >/dev/null; "
     "cmake --build /tmp/b -j\"$(nproc)\" >/dev/null; cp /tmp/b/BeamMP-Launcher /out/BeamMP-Launcher")
 EXE = "BeamMP-Launcher.exe" if IS_WIN else "BeamMP-Launcher"
-SETTINGS = "beammp.json"        # in the app's data folder: {"declined": true} once the player said no
+SETTINGS = "beammp.json"        # in the app's data folder: {"declined": true} once the player said no; launcher and
+                                # confirmed: the player's own launcher (remember); refused: launchers not to use
 
 
 @cache
 def _native():
     import apppaths
-    return apppaths.launcher_kernel("BEAMMP_SETTINGS_ABI", "BeamMP settings")
+    return apppaths.launcher_kernel("BEAMMP_SETTINGS_ABI", "BeamMP settings", 2)
 
 
 def _settings(data_dir):
@@ -104,9 +105,44 @@ def set_on_launch(user_dir, value):
     _save(_mod_settings_path(user_dir), {ON_LAUNCH: bool(value)}, indent=2)
 
 
-def remembered(data_dir):
-    """The launcher the player pointed us at (the install question's "I have it", or --beammp-launcher)."""
+def _saved_launcher(data_dir):
     return _native().beammp_saved(os.path.join(data_dir, SETTINGS))
+
+
+def remembered(data_dir):
+    """The launcher the player pointed us at (the install question's "I have it", --beammp-launcher, or the settings
+    page's choice); one saved without the player's confirmation (unconfirmed) is not used."""
+    p, sure = _saved_launcher(data_dir)
+    return p if sure else None
+
+
+def unconfirmed(data_dir):
+    """A launcher an older version saved, before the confirmation was kept with it (launcher.confirm_beammp asks), or
+    None."""
+    p, sure = _saved_launcher(data_dir)
+    return None if sure else p
+
+
+def forget_launcher(data_dir):
+    save_settings(data_dir, launcher=None, confirmed=None)
+
+
+def _refused(data_dir, but=None):
+    """The launchers the player said No to (refuse_launcher), without but."""
+    import apppaths
+    got = _settings(data_dir).get("refused")
+    return [p for p in got if isinstance(p, str) and not apppaths.same_dir(p, but)] if isinstance(got, list) else []
+
+
+def refuse_launcher(data_dir, exe):
+    """The player's No to the saved launcher exe: forgotten, and not found again by itself (find) until the player
+    chooses it or a new one is put there from here (keep_launcher, download, build_linux)."""
+    save_settings(data_dir, launcher=None, confirmed=None, refused=_refused(data_dir, but=exe) + [exe])
+
+
+def keep_launcher(data_dir, exe):
+    """Keep exe (launcher_at's) as the launcher the player chose and confirmed."""
+    save_settings(data_dir, launcher=exe, confirmed=exe, refused=_refused(data_dir, but=exe))
 
 
 def _can_execute(path):
@@ -115,18 +151,25 @@ def _can_execute(path):
 
 def remember(data_dir, path):
     """Keep a launcher the player has elsewhere (a player's own build in a folder of their own was not found and they
-    did not want a second one, 2026-10-24). A folder is taken too (its launcher inside). Returns the path, or None
-    when there is no launcher there."""
+    did not want a second one, 2026-10-24). Returns the path, or None when there is no launcher there."""
+    exe = launcher_at(path)
+    if exe:
+        keep_launcher(data_dir, exe)
+    return exe
+
+
+def launcher_at(path):
+    """The launcher at a typed or chosen path (a folder is taken too: its launcher inside), or None. Nothing is kept."""
     path = os.path.abspath(os.path.expanduser((path or "").strip().strip('"').strip("'")))
     path = _native().beammp_local(path, EXE, IS_WIN, _can_execute)
-    if path is not None:
-        save_settings(data_dir, launcher=path)
     return path
 
 
-def _search(data_dir, env, home, *, pick):
+def _search(data_dir, env, home, *, pick, user_dir=None):
+    import apppaths
     return _native().beammp_search(data_dir, os.path.join(data_dir, SETTINGS), os.environ if env is None else env,
-                                    home or os.path.expanduser("~"), EXE, IS_WIN, shutil.which, _can_execute, pick)
+                                    home or os.path.expanduser("~"), EXE, IS_WIN, shutil.which, _can_execute, pick,
+                                    user_dir, apppaths.in_user_folder, apppaths.same_dir, _refused(data_dir) if pick else [])
 
 
 def candidates(data_dir, env=None, home=None):
@@ -136,11 +179,13 @@ def candidates(data_dir, env=None, home=None):
     return _search(data_dir, env, home, pick=False)
 
 
-def find(data_dir, env=None):
+def find(data_dir, env=None, user_dir=None):
     """The launcher to start: BEAMMP_LAUNCHER when set, else the newest one found (by file time: an old build next to a
     new one cannot talk to BeamMP's current mod, which every launcher downloads; a v2.7.0 left in ~/BeamMP-Launcher was
-    picked over a v2.8.1 build, 2026-10-24, and the game reconnected every 2 s: "Invalid lua communication")."""
-    found = _search(data_dir, env, None, pick=True)
+    picked over a v2.8.1 build, 2026-10-24, and the game reconnected every 2 s: "Invalid lua communication").
+    None from the game's user folder (user_dir; apppaths.in_user_folder), and none the player said No to
+    (refuse_launcher) but for BEAMMP_LAUNCHER's."""
+    found = _search(data_dir, env, None, pick=True, user_dir=user_dir)
     return found[0] if found else None
 
 
@@ -272,6 +317,7 @@ def download(data_dir, user_agent, say=print):
     with open(tmp, "wb") as f:
         f.write(blob)
     os.replace(tmp, dest)
+    save_settings(data_dir, refused=_refused(data_dir, but=dest))
     say(f"BeamMP: launcher {version} installed ({max(1, len(blob) // 1048576)} MB, checksum verified)")
     return dest
 
@@ -369,7 +415,7 @@ def build_linux(data_dir, user_agent, say=print, run=None, tool=None):
         shutil.copyfile(built, dest + ".part")
         os.chmod(dest + ".part", 0o755)
         os.replace(dest + ".part", dest)
-    save_settings(data_dir, builtFrom=sha, rebuild=False)
+    save_settings(data_dir, builtFrom=sha, rebuild=False, refused=_refused(data_dir, but=dest))
     say(f"BeamMP: launcher built from BeamMP's source, commit {sha[:8]}")
     return dest
 

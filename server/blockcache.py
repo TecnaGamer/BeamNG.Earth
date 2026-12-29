@@ -21,6 +21,10 @@ the road lift); every BNGE_* environment setting but those that change no output
 station yards near it (they level the ground) and for a block its centre, size and height quantum, its chunks' keys and
 the fuel, frontage and bus pads near it (surface.Surface.pad_digest); for both the photo's road surface verdicts this
 run uses round them (roadsurf.area_tags: they change the plans and the paint).
+What a block may read without a name for it in the keys keeps it to its own run (_own_run, _own_run_at, _photo_run: with
+any optional build switch on, in and round Germany for its surveyed road widths, on photographed ground for the US
+squares' look); a block a railway station's underpass may open is its run's too, its heights are not (Build._own_key: the
+station's layout takes its country's norm from the weekly regional build).
 
 Only complete builds are kept: no revisit.fault() during the build (a download that failed, a map cell or land cover
 not there yet: the hooks every revisit item uses), every cell whose plans reach the block known complete
@@ -132,14 +136,15 @@ def prune_latest(cache_dir, days=LATEST_DAYS, now=None):
 # BNGE_* settings that change no block (this cache's own, diagnostics, scheduling, networking, the per-run ids): every
 # other one is in the keys
 _ENV_IGNORED = frozenset({
-    "BNGE_BLOCKCACHE", "BNGE_BLOCKCACHE_MB", "BNGE_PLAN_RUN", "BNGE_ROADZ_SESSION", "BNGE_TRACEMALLOC", "BNGE_SAMPLE",
+    "BNGE_BLOCKCACHE", "BNGE_BLOCKCACHE_MB", "BNGE_PLAN_RUN", "BNGE_ROADZ_SESSION", "BNGE_XPROC_WAITS",
+    "BNGE_TRACEMALLOC", "BNGE_SAMPLE",
     "BNGE_STACK_DUMP_S", "BNGE_NETLOG", "BNGE_NETSTATE", "BNGE_DEM_STATS", "BNGE_FACTS_LOG", "BNGE_FARTRACE",
     "BNGE_SERVER_CORES", "BNGE_SERVER_CORE_CLASS", "BNGE_BUDGET", "BNGE_SHED_MB", "BNGE_DUCKDB_THREADS", "BNGE_DEM_MEM_TILES",
     "BNGE_MAPDATA_MB",
     "BNGE_DEM_MIRROR_MB", "BNGE_DEM_MIRROR_ZSTD", "BNGE_PEERS", "BNGE_SHARE_PORT", "BNGE_SHARE_WAIT_S",
     "BNGE_SHARE_PREFETCH_M", "BNGE_SHARE_BPS", "BNGE_NET_MBPS", "BNGE_NET_LATENCY_MS", "BNGE_CDN_BASE",
     "BNGE_CDN_SWITCH", "BNGE_ROAD_TILE_TIMEOUT", "BNGE_SWITCH_MS", "BNGE_CATCHUP_LEND", "BNGE_VIEW_PENALTY",
-    "BNGE_WARM_READ", "BNGE_RANGE_PAR_BLOCKS", "BNGE_HELPER_RADIUS_M", "BNGE_FIN_WORKER", "BNGE_PROVISIONAL_FOLLOW_S",
+    "BNGE_WARM_READ", "BNGE_RANGE_PAR_BLOCKS", "BNGE_RANGE_MAP", "BNGE_HELPER_RADIUS_M", "BNGE_FIN_WORKER", "BNGE_PROVISIONAL_FOLLOW_S",
     "BNGE_TELEPORT_FULL", "BNGE_PROV_HERE", "BNGE_FAST_BASE_V", "BNGE_PHOTO_PNG", "BNGE_NO_BASE_PACK",
     "BNGE_CDAE_PLAIN", "BNGE_BAKE_FETCH", "BNGE_PRECACHE_LIDAR_WAIT", "BNGE_MCP_URL",
     # (the bridge-ahead lane's kill switch, deckspans.LANE_ON: only which road tile starts first, Codex r304 P1)
@@ -153,7 +158,8 @@ _ENV_IGNORED = frozenset({
     "BNGE_MEMATTR_S", "BNGE_MAX_RAM_GB", "BNGE_TOTAL_GB", "BNGE_LOW_FREE_GB", "BNGE_TREE", "BNGE_TREE_MB",
     "BNGE_ROTATE_MB", "BNGE_CGROUP_MEM", "BNGE_EMERGENCY_TRIM", "BNGE_IDLE_SHED_S", "BNGE_LEAN", "BNGE_LEAN_POOLS",
     "BNGE_LEAN_PROCS", "BNGE_POOL_EXTRA_IDLE_S", "BNGE_TASKS_PER_CHILD", "BNGE_WIN_TRIM", "BNGE_HUNG_DUMP_S",
-    "BNGE_NETLOG_STACK", "BNGE_IMG_HOST_POOLS", "BNGE_CACHE_WALK_DELAY_S", "BNGE_SMALL_COMPACT", "BNGE_AHEAD_BATCH",
+    "BNGE_NETLOG_STACK", "BNGE_IMG_HOST_POOLS", "BNGE_CACHE_WALK_DELAY_S",
+    "BNGE_CACHE_WALK_BACKGROUND", "BNGE_SMALL_COMPACT", "BNGE_AHEAD_BATCH",
     "BNGE_PREFETCH_SPARE", "BNGE_FULL_PIN_GAME", "BNGE_PHOTO_PROCESS", "BNGE_IGN_RATE", "BNGE_CATCHUP_LEND_NORMAL",
     "BNGE_LIDAR_THREADS", "BNGE_LIDAR_CLAIMS",
     # (which process pool runs a road job, and the pools' shape, never what the job builds: the same job and arguments
@@ -167,6 +173,11 @@ _ENV_IGNORED = frozenset({
     "BNGE_STALE_ANY_SWITCHES",
     # (tq384 stage 0's opt-in job trace and its run id: records only, jobtrace.py; through BNGE_SERVER_ENV too, env_key)
     "BNGE_JOBTRACE", "BNGE_JOBTRACE_RUN",
+    # (a run's folder of which weekly map data builds it reads, pagesdata.start_session, and the server's process id,
+    # fast.gpu_owner: new at every start, so with them in the keys no run ever found a block of an earlier one. The
+    # builds a block reads are in the keys by name, MapData.versions, but for what _own_run and those after it name,
+    # whose blocks stay their run's; the graphics card makes no part of a block)
+    "BNGE_PAGES_SESSION", "BNGE_GPU_OWNER",
     # (tq408's opt-in short-retry climb, roads.SHORT_CLIMB: when a short road tile is built again, never what; through
     # BNGE_SERVER_ENV too, env_key)
     "BNGE_SHORT_CLIMB",
@@ -243,6 +254,50 @@ def env_key():
                     continue
             out.append((k, v))
     return tuple(sorted(out))
+
+
+DE_PAD_DEG = 0.1        # a block this near Germany's box may read a map cell that reaches into it
+
+
+def _run_id():
+    return os.environ.get("BNGE_PAGES_SESSION", "")
+
+
+# The build switches whose blocks a later run may find: earthd's own default; those on by default, which make nothing of
+# the ground (experimental.DEFAULT_ON, revisit.PLAN_NEUTRAL: the sign tiles, the road tiles' rails and walls); the
+# downloaded models; the packaged app's notes of itself
+SHARED_SWITCHES = frozenset({"BNE_BRIDGE_PROFILE", "BNE_ROADSIGNS", "BNE_DROP_RAILS", "BNE_CLIFF_WALLS", "BNE_3DMR",
+                             "BNE_APP_PATH", "BNE_APP_ID", "BNE_UPDATER_RESTARTED"})
+
+
+def _own_run():
+    """This run's id while any other build switch (BNE_*, revisit.keyed_env) is set, else None: its blocks and chunks are
+    then this run's alone. The switches themselves are in the keys, but what some of them read has no name there or in
+    MapData.versions (the regional build's countries: the European scenery, the revamped roads, the French roads, speed
+    tables; none at all when they could not be had). With none set, only _own_run_at's and _photo_run's readers are left,
+    and the stations' (Build.finish)."""
+    return _run_id() if any(k.startswith("BNE_") and k not in SHARED_SWITCHES and revisit.keyed_env(k)
+                            for k in os.environ if k != "BNE_GEN_GROUND") else None
+
+
+def _own_run_at(box):
+    """This run's id for a chunk or block (box: lat0, lat1, lon0, lon1) whose roads may take Germany's surveyed widths
+    (germanroads: shards without a build's name, a missing one asked for again after a week), else None."""
+    import germanroads
+    p = DE_PAD_DEG
+    return _run_id() if germanroads.ON and germanroads.tiles_over(box[0] - p, box[2] - p, box[1] + p, box[3] + p) else None
+
+
+def _photo_run():
+    """This run's id for a block on the photographed ground, else None: the US squares' look is read from the roof photos
+    on disk so far (blockworker._us_square_looks). The heights do not read them."""
+    import genground
+    return None if genground.ON else _run_id()
+
+
+def _with_run(part, run):
+    """A key part, with the run's id beside it when there is one."""
+    return part if run is None else (part, run)
 
 
 def settings(grading, md, widths, surface, sea, airports, lids):
@@ -367,13 +422,15 @@ class _AltDisk:
 class Build:
     """One graded block's cache handle: begin() makes it before the block is built."""
 
-    def __init__(self, cache_dir, frame, hm_zoom, cx, cy, size, q, setting, md, surface, chunks, seat=None, probe=False):
+    def __init__(self, cache_dir, frame, hm_zoom, cx, cy, size, q, setting, md, surface, chunks, seat=None, probe=False,
+                 scoped=True):
         self.cache_dir, self.dir = cache_dir, folder(cache_dir)
         self.frame, self.hm_zoom, self.cx, self.cy, self.size, self.q = frame, hm_zoom, cx, cy, size, q
         self.seat, self.probe = seat, probe
         self.setting, self.md, self.surface, self.chunks = setting, md, surface, chunks
         self.cells = heightmap.block_chunks(cx, cy, size)
-        self.scope = revisit.begin()        # (this block's own faults: revisit.scope; ended by finish)
+        self.scope = revisit.begin() if scoped else None    # (this block's own faults: revisit.scope; ended by finish)
+        self.kept = False                   # (finish wrote it: every input was there, and the same at the end)
         self.base, self.pads = self._keys()
         self.disk = ChunkDisk(self)
         self.hit_info = None
@@ -388,6 +445,9 @@ class Build:
                  # (tq557 iso-F: a block holds plan output (graded ground, holes) a release before may have made from
                  # the decision archive's answers; its chunks and the place's note too: none of them read again)
                  "iso": revisit.ISO_EPOCH}
+        run = _own_run()
+        if run is not None:
+            parts["run"] = run
         if hasattr(self, "parts"):      # (the end of a build: what changed, for the log)
             self.why = [n if n != "env" else f"env {sorted(set(self.parts[n]) ^ set(v))}"
                         for n, v in parts.items() if self.parts.get(n) != v]
@@ -403,10 +463,10 @@ class Build:
                             np.concatenate([np.full(len(ks), w), [self.size * s]]))
         surf = self.surface
         import roadsurf     # (the photo's road surface verdicts this run uses round each: the plans' and paint's)
-        tags = [roadsurf.area_tags(b[0], b[2], b[1], b[3]) for b in boxes]
+        tags = [_with_run(roadsurf.area_tags(b[0], b[2], b[1], b[3]), _own_run_at(b)) for b in boxes]
         cpads = [(surf.pad_digest(*b, bus_only=True) if surf is not None else b"", tags[i])
                  for i, b in enumerate(boxes[:-1])]
-        bpad = (surf.pad_digest(*boxes[-1]) if surf is not None else b"", tags[-1])
+        bpad = _with_run((surf.pad_digest(*boxes[-1]) if surf is not None else b"", tags[-1]), _photo_run())
         self.chunk_keys = {k: _h(base, "heights", int(k[0]), int(k[1]), cpads[i]) for i, k in enumerate(ks)}
         seat_key = () if self.seat is None else (self.seat.key,)
         self.block_key = _h(base, *seat_key, "block", repr(float(self.cx)), repr(float(self.cy)), int(self.size), repr(float(self.q)),
@@ -430,7 +490,9 @@ class Build:
         every chunk are there: its info (as the build's, without stages), or None (build it). In a revisit.stale
         scope a miss falls back to an older generation's block (stale_hit: its info has "stale", the generation's
         id); with only the older generation alone is read and a miss raises revisit.StaleMiss."""
-        got = None if revisit.stale_only() else self._read(self.block_key, self.chunks, self.disk, with_surface)
+        got = None if revisit.stale_only() else (
+            self._read(self.block_key, self.chunks, self.disk, with_surface)
+            or self._read(self._own_key(), self.chunks, self.disk, with_surface))
         gid = None
         if got is None:
             for gen in revisit.stale_gens():
@@ -448,6 +510,7 @@ class Build:
             info["stale"] = gid
             revisit.note_stale_hit(gid)
         self.hit_info = info
+        revisit.end(self.scope)         # (nothing is built: finish is not called, and the scope stayed open on the thread)
         return info
 
     def _latest_path(self):
@@ -529,6 +592,10 @@ class Build:
                 pass
         return got
 
+    def _own_key(self):
+        """The key of this run's own entry of the block: one beside a station's underpass (railunderpass.holes)."""
+        return _h(self.block_key, "run", _run_id())
+
     def _read(self, block_key, chunks, disk, with_surface):
         got = fast._ef.blockstore_get_block(self.dir, block_key, int(self.size))
         if got is None:
@@ -590,15 +657,17 @@ class Build:
             holes = h if h.any() else None
         meta = {"surface": idx_pre is not None, "surfaceComplete": info.get("surfaceComplete"),
                 "roadsComplete": info.get("roadsComplete")}
-        block = (self.block_key, int(self.size),
+        own = bool((keep or {}).get("underpass"))
+        block = (self._own_key() if own else self.block_key, int(self.size),
                  None if idx_pre is None else np.ascontiguousarray(idx_pre, np.uint8),
                  None if holes is None else np.ascontiguousarray(holes), json.dumps(meta, sort_keys=True).encode())
         keys = [self.chunk_keys[k] for k, _ in computed]
         u = (np.ascontiguousarray(np.stack([c for _, c in computed]), np.float64) if computed
              else np.zeros((0, heightmap.CHUNK, heightmap.CHUNK)))
         kept = _writer.write(self.cache_dir, keys, u, block)
-        if kept:
+        if kept and not own:
             self.note_latest()
+        self.kept = bool(kept)
         return kept
 
     def _short(self, info, keep, g, ks):
@@ -625,6 +694,37 @@ class Build:
                 return f"its inputs changed during the build ({', '.join(self.why) or 'the pads'})"
         except Exception as e:
             return f"keys: {type(e).__name__}"
+        return None
+
+
+def ground_guard(cache_dir, frame, hm_zoom, cx, cy, size, q, setting, md, surface, cell_fn=None):
+    """A hash of everything that can change a block's heights and its deck seat within one session: the chunks' keys'
+    inputs (code, plans' format, map data versions, settings, the bus yards and road surface verdicts round each) and,
+    as a bridge's far end can lie outside the block, every bus yard this process knows (they level the ground), and
+    the plan ground's optional inputs; cell_fn: the road layers' revisions of the map cells under the block
+    too (lane tags joined later make a layer another one; a cell beyond them is not asked for: a block does not wait for
+    its neighbour's, and one a bridge read short leaves no whole seat to keep). Fuel and frontage pads are left out:
+    they are paint. None: not to be had (the cache off, the block off the chunk grid, a map cell short), so nothing is
+    taken from an earlier build."""
+    if not _on() or cache_dir is None or heightmap.block_chunks(cx, cy, size) is None:
+        return None
+    try:
+        import mapcells
+        import roadsys
+        layers = ()
+        if cell_fn is not None:
+            half, seen = size * heightmap.SQUARE / 2, {}
+            with revisit.scope() as reads:
+                layers = tuple((str(k), roadsys._layer_id(cell_fn, k, seen)) for k in mapcells.cells_for_frame_box(
+                    frame, (cx - half, cy - half, cx + half, cy + half)))
+            if not reads.complete or any(v is None for _k, v in layers):
+                return None
+        b = Build(cache_dir, frame, hm_zoom, cx, cy, size, q, setting, md, surface, None, scoped=False)
+        yards = surface.pad_digest(-90.0, 90.0, -180.0, 180.0, bus_only=True) if surface is not None else b""
+        return _h("bnge-ground-guard", b.base, repr(float(cx)), repr(float(cy)), int(size), repr(float(q)), b.pads[0], yards,
+                  roadsys.GROUND_STATE, layers)
+    except Exception as e:
+        log.debug("block cache: block (%s, %s): no ground guard: %s: %s", cx, cy, type(e).__name__, e)
         return None
 
 

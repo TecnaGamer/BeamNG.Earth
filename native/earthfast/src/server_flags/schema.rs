@@ -135,7 +135,7 @@ pub static OPTIONS: &[Flag] = &[
         )),
     Flag("--season", OneOf(&["auto", "spring", "fall", "winter", "off"]), String("auto"),
         concat!(
-            "the season in the imagery and the trees' leaves: auto = today's date at the place (fall colours from ",
+            "the season in the imagery and the trees' leaves: auto = the World page's date or today (fall colours from ",
             "about October at 40 N, bare winter canopy from late November, the spring flush in April), spring / ",
             "fall / winter = that season in full, off = the summer look (season.py, the mod's seasonlook.lua)"
         )),

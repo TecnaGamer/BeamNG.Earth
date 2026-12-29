@@ -56,15 +56,15 @@ fn beammp_enabled(value: &Bound<PyAny>, legacy: Option<PathBuf>) -> PyResult<boo
 }
 
 #[pyfunction]
-fn beammp_saved(py: Python<'_>, path: PathBuf) -> PyResult<Option<Bound<'_, PyAny>>> {
-    let Some(value) = read(py, &path)?.get_item("launcher")? else {
-        return Ok(None);
-    };
-    if value.is_instance_of::<PyString>() && value.is_truthy()? {
-        Ok(Some(value))
-    } else {
-        Ok(None)
+fn beammp_saved(py: Python<'_>, path: PathBuf) -> PyResult<(Option<Bound<'_, PyAny>>, bool)> {
+    let data = read(py, &path)?;
+    if let Some(value) = data.get_item("launcher")? {
+        if value.is_instance_of::<PyString>() && value.is_truthy()? {
+            let confirmed = data.call_method1("get", ("confirmed",))?.eq(&value)?;
+            return Ok((Some(value), confirmed));
+        }
     }
+    Ok((None, false))
 }
 
 #[pyfunction]
@@ -92,10 +92,30 @@ fn beammp_search<'py>(
     which: &Bound<'py, PyAny>,
     access: &Bound<'py, PyAny>,
     pick: bool,
+    user_dir: &Bound<'py, PyAny>,
+    in_user_folder: &Bound<'py, PyAny>,
+    same_dir: &Bound<'py, PyAny>,
+    refused: Vec<Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyList>> {
     let py = env.py();
+    let explicit = env.call_method1("get", ("BEAMMP_LAUNCHER",))?;
     let executable = |p: &Path| -> PyResult<bool> {
-        Ok(windows || access.call1((p.as_os_str(),))?.is_truthy()?)
+        let path = p.as_os_str();
+        if !(windows || access.call1((path,))?.is_truthy()?)
+            || in_user_folder.call1((path, user_dir))?.is_truthy()?
+        {
+            return Ok(false);
+        }
+        // Only an explicit environment override can bypass a refusal.
+        // Even that executable must be outside the game's user folder.
+        if !explicit.eq(path)? {
+            for forbidden in &refused {
+                if same_dir.call1((path, forbidden))?.is_truthy()? {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
     };
     let result = PyList::empty(py);
     // Explicit preferences have priority regardless of time. A successful
@@ -120,10 +140,10 @@ fn beammp_search<'py>(
         }
         Ok(pick)
     };
-    if prefer(env.call_method1("get", ("BEAMMP_LAUNCHER",))?)? {
+    if prefer(explicit.clone())? {
         return Ok(result);
     }
-    if let Some(saved) = beammp_saved(py, settings)? {
+    if let (Some(saved), true) = beammp_saved(py, settings)? {
         if prefer(saved)? {
             return Ok(result);
         }
@@ -180,7 +200,7 @@ fn beammp_incompatible(text: &str, error: &str, minimum: isize) -> bool {
 }
 
 pub fn register(m: &Bound<PyModule>) -> PyResult<()> {
-    m.add("BEAMMP_SETTINGS_ABI", 1)?;
+    m.add("BEAMMP_SETTINGS_ABI", 2)?;
     m.add_function(wrap_pyfunction!(beammp_file, m)?)?;
     m.add_function(wrap_pyfunction!(beammp_mod_path, m)?)?;
     m.add_function(wrap_pyfunction!(beammp_enabled, m)?)?;

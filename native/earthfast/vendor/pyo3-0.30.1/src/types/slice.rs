@@ -7,7 +7,7 @@ use crate::ffi_ptr_ext::FfiPtrExt;
 use crate::inspect::PyStaticExpr;
 #[cfg(feature = "experimental-inspect")]
 use crate::type_object::PyTypeInfo;
-use crate::types::{PyRange, PyRangeMethods};
+use crate::types::{PyInt, PyRange, PyRangeMethods};
 use crate::{Bound, IntoPyObject, PyAny, Python};
 #[cfg(RustPython)]
 use crate::{
@@ -84,14 +84,15 @@ impl PySliceIndices {
 impl PySlice {
     /// Constructs a new slice with the given elements.
     pub fn new(py: Python<'_>, start: isize, stop: isize, step: isize) -> Bound<'_, PySlice> {
+        // PySlice_New borrows all three arguments. Drop our integer references
+        // after the slice has taken its own references.
+        let start = PyInt::new(py, start);
+        let stop = PyInt::new(py, stop);
+        let step = PyInt::new(py, step);
         unsafe {
-            ffi::PySlice_New(
-                ffi::PyLong_FromSsize_t(start),
-                ffi::PyLong_FromSsize_t(stop),
-                ffi::PyLong_FromSsize_t(step),
-            )
-            .assume_owned(py)
-            .cast_into_unchecked()
+            ffi::PySlice_New(start.as_ptr(), stop.as_ptr(), step.as_ptr())
+                .assume_owned(py)
+                .cast_into_unchecked()
         }
     }
 

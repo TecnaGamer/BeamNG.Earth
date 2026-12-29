@@ -184,8 +184,21 @@ fn restart_merge<'py>(
     Ok(ordered)
 }
 
+#[pyfunction]
+fn restart_date<'py>(
+    value: &Bound<'py, PyAny>,
+    validate: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    if validate.call1((value,))?.is_truthy()? {
+        Ok(value.clone())
+    } else {
+        Ok(PyString::new(value.py(), "real").into_any())
+    }
+}
+
 pub fn register(m: &Bound<PyModule>) -> PyResult<()> {
-    m.add("RESTART_POLICY_ABI", 1)?;
+    m.add("RESTART_POLICY_ABI", 2)?;
+    m.add_function(wrap_pyfunction!(restart_date, m)?)?;
     m.add_function(wrap_pyfunction!(restart_history, m)?)?;
     m.add_function(wrap_pyfunction!(restart_recent, m)?)?;
     m.add_function(wrap_pyfunction!(restart_wait, m)?)?;
