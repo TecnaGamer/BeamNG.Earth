@@ -10,6 +10,7 @@
     "cy": {"type": "num"},
     "heightmap": {"type": "str"},
     "terrainTicket": {"type": "int", "optional": true, "doc": "ownership of this terrain delivery until the mod releases it"},
+    "cutBanks": {"type": "str", "optional": true, "doc": "2026-12-28: the block's rock on short steep banks (cutbanks.py, a draw-only .cdae): only with the projected cliffs, High and up, and graphics.rimSkirt on"},
     "size": {"type": "int"},
     "squareSize": {"type": "num"},
     "zBase": {"type": "num"},
@@ -393,7 +394,8 @@
     "buildingScale": {"type": "num", "optional": true},
     "photoPx": {"type": "num", "optional": true},
     "viewM": {"type": "num", "optional": true},
-    "lodPx": {"type": "num", "optional": true}
+    "lodPx": {"type": "num", "optional": true},
+    "rimSkirt": {"type": "bool", "optional": true, "doc": "2026-12-28: \"Fill terrain gaps\": terrain blocks come with their short banks' rock (cutBanks) only while on"}
    }
   },
   "map_tiles": {
@@ -416,6 +418,17 @@
     "id": {"type": "int"},
     "lat": {"type": "num"},
     "lon": {"type": "num"},
+    "r_km": {"type": "num"}
+   }
+  },
+  "map_extras": {
+   "doc": "the 2D map's places (what: places), the border of the city at the view's middle (border) and the minimap's street names (streets); mapextras.py",
+   "fields": {
+    "id": {"type": "int"},
+    "what": {"type": "str"},
+    "lat": {"type": "num"},
+    "lon": {"type": "num"},
+    "zoom": {"type": "num"},
     "r_km": {"type": "num"}
    }
   },
@@ -774,6 +787,19 @@
     "id": {"type": "int"},
     "items": {"type": "list"},
     "error": {"type": "str", "optional": true, "doc": "powerplants.py"}
+   }
+  },
+  "map_extras_result": {
+   "doc": "partial: map data still on its way, ask again; no answer to an ask followed by another of the same what",
+   "fields": {
+    "id": {"type": "int"},
+    "what": {"type": "str"},
+    "partial": {"type": "bool"},
+    "rows": {"type": "list", "optional": true, "doc": "places: [name, lat, lon, min zoom, rank, group]; streets: [name, lat, lon, rank, bearing]"},
+    "name": {"type": "str", "optional": true, "doc": "border: the city's name, empty where there is none"},
+    "kind": {"type": "str", "optional": true, "doc": "border: locality, localadmin or county"},
+    "rings": {"type": "list", "optional": true, "doc": "border: [[lon, lat, lon, lat, ...], ...]"},
+    "error": {"type": "str", "optional": true}
    }
   },
   "bus_lines_result": {

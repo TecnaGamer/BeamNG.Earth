@@ -563,8 +563,6 @@ def lowest_limits(limits, pts):
     limits = [(xy, h) for xy, h in limits if len(xy) >= 2]
     if not limits or not len(pts):
         return [float("inf")] * len(pts)
-    if not hasattr(fast._ef, "rail_lowest_limits"):
-        return [min([h for xy, h in limits if limit_near([(xy, h)], p)], default=float("inf")) for p in pts]
     return fast._ef.rail_lowest_limits(
         np.ascontiguousarray(np.asarray(pts, np.float64)[:, :2]),
         np.ascontiguousarray(np.concatenate([np.asarray(xy, np.float64)[:, :2] for xy, _h in limits])),
@@ -2507,10 +2505,13 @@ def true_crossers(rail_lines, cr):
         return cr
     out = []
     along = None
+    # (every road in one kernel call: one a road was 5,900 calls of a Yokohama cell's planning)
+    long = [k for k, (line, _hw) in enumerate(cr) if len(line) >= 2]
+    crossed = {k for k, hits in zip(long, roads._crossings_by(rail_lines, [cr[k][0] for k in long])) if hits}
     for k, (line, hw) in enumerate(cr):
         if len(line) < 2:
             continue
-        if roads._crossings(rail_lines, [line]):
+        if k in crossed:
             out.append((line, hw))
             continue
         if along is None:

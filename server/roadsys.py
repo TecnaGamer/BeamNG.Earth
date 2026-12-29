@@ -109,9 +109,9 @@ SURFACE = MODE == "surface"             # (M4 surface: structures, and the decks
 STRUCTURES = MODE in ("structures", "surface")      # (M3 structures: heights and the deck ends' hand-over, below)
 HEIGHTS = MODE in ("heights", "structures", "surface")
 FORMAT = 2                  # the shadow records' JSON (their folder name; 2: M2's profiles, whole components read)
-HEIGHTS_KERNEL = 711        # (711: QP_FORMAT 16, SQ_FORMAT 14, fast.py's note) (710: the deck ends' lifts, a mapped bridge's end, fast.py's note) (709: SQ_FORMAT 13, the lanes' rows, fast.py's note) (708, the road train: QP_FORMAT 15, SQ_FORMAT 12) (697, tq265 friday merge: roadgen's 694 + roadfix's 695 in one native) (695, tq259: SQ_FORMAT 7, run-end owners, no moved portal, legacy per range, the 16-arm cap) (694, tq257: SQ_FORMAT 6, resolve_joint, kcases / tq) (693, tq255: SQ_FORMAT 5, mlows, keep_by) (692, tq255: keep_ends joint pairs, tunnel_goes_on) earthfast.roadsys_heights_reads / roadsys_heights (687: the pins' hand 0 where a low digs; 688: but round a deck end at a tunnel's mouth (square.rs keep, SQ_FORMAT 3), chain_heights' end dig gone; 689: keep_ends after the solve, dig_w = max(kept base, mouth), SQ_FORMAT 4; 685: the crossing floor over the crossed face; 686: QP_FORMAT 9, at matching points; the faces' edges in roadsys_floor_points)  [roads-general-rule: earthfast.roadsys_heights_reads / roadsys_heights (694: QP_FORMAT 11, the landing's knot bounds whatever the centre's credit, tq255; 690: QP_FORMAT 10, no dig credited at a deck's landing, tq252 R1; 687: the pins' hand 0 where a low digs; 688: but round a deck end at a tunnel's mouth (square.rs keep, SQ_FORMAT 3), chain_heights' end dig gone; 689: keep_ends after the solve, dig_w = max(kept base, mouth), SQ_FORMAT 4; 685: the crossing floor over the crossed face; 686: QP_FORMAT 9, at matching points; roadsys_floor_points: the crossings' own stations only, the faces' edges are not holds (tq259 r15 cut of tq238 F2))]
+HEIGHTS_KERNEL = 717        # (717: QP_FORMAT 17, no road dug under the sea, PR #2137) (711: QP_FORMAT 16, SQ_FORMAT 14, fast.py's note) (710: the deck ends' lifts, a mapped bridge's end, fast.py's note) (709: SQ_FORMAT 13, the lanes' rows, fast.py's note) (708, the road train: QP_FORMAT 15, SQ_FORMAT 12) (697, tq265 friday merge: roadgen's 694 + roadfix's 695 in one native) (695, tq259: SQ_FORMAT 7, run-end owners, no moved portal, legacy per range, the 16-arm cap) (694, tq257: SQ_FORMAT 6, resolve_joint, kcases / tq) (693, tq255: SQ_FORMAT 5, mlows, keep_by) (692, tq255: keep_ends joint pairs, tunnel_goes_on) earthfast.roadsys_heights_reads / roadsys_heights (687: the pins' hand 0 where a low digs; 688: but round a deck end at a tunnel's mouth (square.rs keep, SQ_FORMAT 3), chain_heights' end dig gone; 689: keep_ends after the solve, dig_w = max(kept base, mouth), SQ_FORMAT 4; 685: the crossing floor over the crossed face; 686: QP_FORMAT 9, at matching points; the faces' edges in roadsys_floor_points)  [roads-general-rule: earthfast.roadsys_heights_reads / roadsys_heights (694: QP_FORMAT 11, the landing's knot bounds whatever the centre's credit, tq255; 690: QP_FORMAT 10, no dig credited at a deck's landing, tq252 R1; 687: the pins' hand 0 where a low digs; 688: but round a deck end at a tunnel's mouth (square.rs keep, SQ_FORMAT 3), chain_heights' end dig gone; 689: keep_ends after the solve, dig_w = max(kept base, mouth), SQ_FORMAT 4; 685: the crossing floor over the crossed face; 686: QP_FORMAT 9, at matching points; roadsys_floor_points: the crossings' own stations only, the faces' edges are not holds (tq259 r15 cut of tq238 F2))]
 STRUCTURES_KERNEL = 603     # earthfast.RoadsysEnds / roadsys_handover_zone, road_exact's "ho" parts
-SURFACE_KERNEL = 711        # (711, 710, 709: = HEIGHTS_KERNEL) (708: = HEIGHTS_KERNEL, the road train) (697: = HEIGHTS_KERNEL, friday merge) earthfast.roadsys_decks (695, tq259 round 15, Codex r259o B2: = HEIGHTS_KERNEL, surface draws over the heights solve, which already needs 695; one floor, KernelFloorTest) (685: decks over the face floors; 686: QP_FORMAT 9)  [roads-general-rule: earthfast.roadsys_decks (685: decks over the face floors; 686: QP_FORMAT 9; 690: QP_FORMAT 10; 694: QP_FORMAT 11)]
+SURFACE_KERNEL = 717        # (717, 711, 710, 709: = HEIGHTS_KERNEL) (708: = HEIGHTS_KERNEL, the road train) (697: = HEIGHTS_KERNEL, friday merge) earthfast.roadsys_decks (695, tq259 round 15, Codex r259o B2: = HEIGHTS_KERNEL, surface draws over the heights solve, which already needs 695; one floor, KernelFloorTest) (685: decks over the face floors; 686: QP_FORMAT 9)  [roads-general-rule: earthfast.roadsys_decks (685: decks over the face floors; 686: QP_FORMAT 9; 690: QP_FORMAT 10; 694: QP_FORMAT 11)]
 # (627, the deck-end skew audit 2026-11-25) BNE_ROADSYS=surface's deck ends cut along the line they cross where the rule
 # (native/roadsys skew.rs, roadshape's: a structure of 100 m or less, a crossing 5 degrees or more off square, the US
 # bridge inventory's skew first) says so: the hand-over's ends (RoadsysEnds' crossed / nbi) and the deck faces' end rows
@@ -121,7 +121,7 @@ SKEW_KERNEL = 627
 # under a deck at most at its soffit less 0.3 m (bridgerewrite/DESIGN.md G5; native/roadsys ceil.rs), every evaluator of
 # the physics ground (ground_cut through roads.block_arch_raise)
 CEIL = SURFACE
-CEIL_KERNEL = 711          # (711: the decks stand at SQ_FORMAT 14's heights) (710: the decks it keeps the ground under stand at their new lifts) (709: a small road's fill at a tunnel's mouth gives way) (670: the abutment's seat as the hand-over decides it: roadsys_seat_plan, the zone's zpre and tops)
+CEIL_KERNEL = 717          # (717: the decks stand at QP_FORMAT 17's heights) (711: the decks stand at SQ_FORMAT 14's heights) (710: the decks it keeps the ground under stand at their new lifts) (709: a small road's fill at a tunnel's mouth gives way) (670: the abutment's seat as the hand-over decides it: roadsys_seat_plan, the zone's zpre and tops)
 DECKS_FN = None             # (frame) -> the road bridges' ChainView in frame (blockworker: its bridge chain store), or None
 WATER_FN = None             # water_fn(cell key) -> the water Features (set_water_fn: mapdata.MapData), None: none read
 
@@ -135,7 +135,7 @@ def set_water_fn(fn):
 # tunnel is roads.TunnelProfiles' own solve. tests/test_tunnels.py NoRecordTunnels pins it.)
 XSEC = os.environ.get("BNE_ROADSYS_XSEC", "off").strip().lower() == "on"
 XSEC_KERNEL = 617           # earthfast.RoadsysSegments(xsec=...), native/roadsys xsec.rs (617: with areas=, fit= in one binary; trunk 616 has no xsec)
-POOL_KERNEL = 711           # (711, 710, 709: the one floor) (708: the one floor, the road train) (697: the one roadsys floor after the friday merge, KernelFloorTest) (695, tq259, Codex r259-roadfix #1) earthfast.RoadsysSegments(ll=...) and pool_stations: a mapped range's fraction read where the pool (roads.sub_polyline) cuts it, subpoly::pool_station
+POOL_KERNEL = 717           # (717, 711, 710, 709: the one floor) (708: the one floor, the road train) (697: the one roadsys floor after the friday merge, KernelFloorTest) (695, tq259, Codex r259-roadfix #1) earthfast.RoadsysSegments(ll=...) and pool_stations: a mapped range's fraction read where the pool (roads.sub_polyline) cuts it, subpoly::pool_station
 
 FRAME_Z = 8                 # the region frames' Web-Mercator zoom
 CUT = (4000.0, 2000.0)       # strokes cut at a joint past every line of this grid (m, offset): net.rs Opts
@@ -2006,6 +2006,23 @@ def _ends_from(frame, cell_fn, keys, reg, sources=None, snapshot=None):
 END_CONTEXT_M = 166.0
 
 
+def _settle_ranges(cell_fn, keys, layers):
+    """Cells keys' level ranges finished, by this thread or the one making them, before they are read. Read meanwhile
+    they count as short, and a tile whose ends' skews are short keeps the old decks for the whole session: nothing builds
+    a tile again that was sent (Fort Pitt, GitHub #896)."""
+    import pools
+    import roads
+    got = []
+    for k in keys:
+        try:
+            got.append(_road_layer(cell_fn, k, layers))
+        except pools.Abandoned:
+            raise
+        except Exception:               # (_ends_from reads it again and says so)
+            pass
+    roads.ranges_settled([f for f in got if f is not None and len(f)])
+
+
 def tile_skews(frame, cell_fn, box, match_boxes=None, inputs=None, layers=None):
     """Resolve the kernel's end matches directly from their bounded road and crossing data."""
     import mapcells
@@ -2019,6 +2036,7 @@ def tile_skews(frame, cell_fn, box, match_boxes=None, inputs=None, layers=None):
             if not len(regions):
                 continue
             region = (*regions[:, :2].min(axis=0), *regions[:, 2:].max(axis=0))
+            _settle_ranges(cell_fn, keys, layers)
             ends = _ends_from(frame, cell_fn, keys, region, snapshot=layers)
             if ends is None or any(_provisional(layers.get(k)) for k in keys):
                 return None         # (tq335: no skews from a provisional layer; _road_layer faulted the build)

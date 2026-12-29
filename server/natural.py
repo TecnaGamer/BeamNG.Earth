@@ -114,7 +114,8 @@ def veg_key():
     """The vegetation cells' folder suffix: "" while every switch the cells see is off (their files as before)."""
     if not VEG_ON:
         return ""
-    flags = "".join(c for c, on in (("t", TREES), ("l", LEAF), ("w", SEASON), ("g", GROUND), ("c", CLIFFS)) if on)
+    # (t2: the mapped palms outside the tropics' climates are fan and date palms, vegetation._palm_kind)
+    flags = "".join(c for c, on in (("t2", TREES), ("l", LEAF), ("w", SEASON), ("g", GROUND), ("c", CLIFFS)) if on)
     return f"-nat{VERSION}{flags}"
 
 

@@ -460,9 +460,10 @@ class RawLinesShort(unittest.TestCase):
     the cell once a layer read complete comes. With FAST_GAP's range bookkeeping (roads.RANGE_OWNERS), as it runs."""
 
     def setUp(self):
-        p = mock.patch.object(roads, "RANGE_OWNERS", True)
-        p.start()
-        self.addCleanup(p.stop)
+        for name, v in (("RANGE_OWNERS", True), ("RAW_LINES_WAIT_S", 0.0)):     # (a "busy" set by hand never ends)
+            p = mock.patch.object(roads, name, v)
+            p.start()
+            self.addCleanup(p.stop)
 
     def planner(self, layer):
         import geodesy
@@ -591,6 +592,55 @@ class RawLinesShort(unittest.TestCase):
             self.assertFalse(b.n)
             self.assertIn(str(k), g._raw_lines_memo)
             self.assertTrue(g._landing_memo, "the landings kept once complete")
+
+    def test_a_busy_layer_is_waited_for(self):
+        # (another thread making the layer's ranges, or only loading them, done a moment later: its rows read, whole
+        # and kept, the same as with nobody else there; one that never ends: short after the wait, as without it)
+        import mapcells
+        site, key = self.layer()
+        k = mapcells.CellKey(*(int(v) for v in key.split("/")))
+
+        def fresh():
+            f = site.cells[key].__class__.__new__(site.cells[key].__class__)
+            f.__dict__.update({kk: v for kk, v in site.cells[key].__dict__.items() if not kk.startswith("_")})
+            return f
+        real, real_settled = roads._cell_ranges_claimed, roads.ranges_settled
+        lines = lambda r: repr([[np.round(x[0], 9).tolist(), *x[1:]] for kind in r for x in r[kind]])   # noqa: E731
+        with mock.patch.object(roads, "LIDAR_GAPS_ON", False), mock.patch.object(roads, "RAW_LINES_WAIT_S", 60.0):
+            alone = self.planner(fresh())._raw_lines(k)
+            for load_only in (False, True):
+                claimed, waiting = threading.Event(), threading.Event()
+
+                def making(*a, **kw):
+                    if threading.current_thread().name == "maker":
+                        claimed.set()
+                        waiting.wait(5.0)
+                        time.sleep(0.1)             # (the reader looks at the layer while it is busy)
+                    return real(*a, **kw)
+
+                def settled(layers):
+                    waiting.set()
+                    return real_settled(layers)
+                f = fresh()
+                g = self.planner(f)
+                with self.subTest(load_only=load_only), mock.patch.object(roads, "_cell_ranges_claimed", making), \
+                        mock.patch.object(roads, "ranges_settled", settled):
+                    t = threading.Thread(target=roads._cell_ranges, args=(f, load_only), name="maker")
+                    t.start()
+                    self.assertTrue(claimed.wait(60.0))
+                    with revisit.scope() as b:
+                        got = g._raw_lines(k)
+                    t.join()
+                    self.assertFalse(b.n, "read whole")
+                    self.assertIn(str(k), g._raw_lines_memo)
+                    self.assertTrue(got["bridges"])
+                    self.assertEqual(lines(got), lines(alone))
+        f = fresh()
+        f.__dict__["_ranges_state"] = "busy"
+        with mock.patch.object(roads, "LIDAR_GAPS_ON", False), mock.patch.object(roads, "RAW_LINES_WAIT_S", 0.05), \
+                mock.patch.object(roads, "_lidar_wait_s", lambda: 0.0), revisit.scope() as b:
+            self.planner(f)._raw_lines(k)
+        self.assertTrue(b.n, "never done: short")
 
     def test_no_row_written_into_a_busy_layer(self):
         # (Codex review of round 5: another thread loading the layer's clean ranges, the requested rows not in yet: no

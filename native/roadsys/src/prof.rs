@@ -43,7 +43,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 pub const H_M: f64 = 5.0;
-pub const QP_FORMAT: u64 = 18;           // 18: a tram or bus road's deck that ends down a slope begins at the slope's top (banks.rs, level_banks by class); 16: a fork's nose moves towards its node where the trunk's bridge begins just past it (net.rs nose_past, GitHub #514); 15: a junction inside tunnels is not held at the hill over it (bore_node), nor is a tunnel's end or a bridge at its mouth drawn to that (bore_at, chord); 14: the solve goes on to its end where limits it has met stay in it (Qp::finish), decks just off the ground under those that are not, roads that pass at a shallow angle apart (net.rs ground_order, GitHub #866, #1551), a ramp gives way before the road it joins (add_spans, GitHub #1785); 13: a ramp off a deck is above or under the deck its trunk is above or under (net.rs joint_order, GitHub #896); 12: surveys older than the bridge, ends level with a cutting's top (banks.rs), a fork's side from a lane's width (geom.rs branch_side); 2 (M2): split components, feasible floors, measured decks, the chord; 5 (M3): cut zones on the trunk, shallow and along crossings beside a deck; 6 (M5): twin decks coupled, structure runs across strokes; 7: clearances by class and sign, digs to 5 m; 8: the crossing floor held over the crossed face (FACE_*; the constant stayed 7 in 685); 9: the face floors at matching points of the two roads (face_pairs); 10 (tq252 R1): no dig credited at a deck's landing (landing_dig); 11 (tq255, Codex r252r P2): the landing's knot bounds whatever the centre's credit
+pub const QP_FORMAT: u64 = 18;           // 18: a tram or bus road's deck that ends down a slope begins at the slope's top (banks.rs, level_banks by class); 17: no road dug under the sea (off_sea, PR 2137); 16: a fork's nose moves towards its node where the trunk's bridge begins just past it (net.rs nose_past, GitHub #514); 15: a junction inside tunnels is not held at the hill over it (bore_node), nor is a tunnel's end or a bridge at its mouth drawn to that (bore_at, chord); 14: the solve goes on to its end where limits it has met stay in it (Qp::finish), decks just off the ground under those that are not, roads that pass at a shallow angle apart (net.rs ground_order, GitHub #866, #1551), a ramp gives way before the road it joins (add_spans, GitHub #1785); 13: a ramp off a deck is above or under the deck its trunk is above or under (net.rs joint_order, GitHub #896); 12: surveys older than the bridge, ends level with a cutting's top (banks.rs), a fork's side from a lane's width (geom.rs branch_side); 2 (M2): split components, feasible floors, measured decks, the chord; 5 (M3): cut zones on the trunk, shallow and along crossings beside a deck; 6 (M5): twin decks coupled, structure runs across strokes; 7: clearances by class and sign, digs to 5 m; 8: the crossing floor held over the crossed face (FACE_*; the constant stayed 7 in 685); 9: the face floors at matching points of the two roads (face_pairs); 10 (tq252 R1): no dig credited at a deck's landing (landing_dig); 11 (tq255, Codex r252r P2): the landing's knot bounds whatever the centre's credit
 const ROUNDS: usize = 24;              // (M3: 12 -> 24, the active set's releases)
 const RELEASES: u8 = 2;
 const RELEASE_MULT: f64 = 1e-2;       // (M3) a multiplier past this, wrong-signed: the limit leaves the active set
@@ -314,6 +314,14 @@ fn least_floor(net: &Net, lo: usize, s: f64) -> f64 {
 const RAIL_UNDER_M: f64 = 0.5;      // (M5) m a railway line's ground lies under the deck's own ground at least to be under it  // (M5) m a measured deck stands over the road under it at least for its floor to hold
 const MEASURED_NEAR_M: f64 = 60.0;  // (M3) m from a floor its decks' measurements are looked for  // (M3) m two measured decks may lie closer than a floor before it is left out
 const DIG_MAX: f64 = 5.0;          // (M5: 2 -> 5 m, the user 2026-11-24: where the floor needs more than the comfort limits allow the deck to lift, the road under is cut, the one solve weighing both by class)
+// (QP 17) A road is not dug under the sea: the sea's water tiles flood their whole square (server/seatiles.py), so a street
+// dug under a bridge on low ground by the sea lay under water (Bal Harbour's streets under the Haulover bridge, 0.7-1 m
+// up, dug to -0.6 and -1.0 m). Today's grading keeps the same rule and numbers (grading.UNDER_SEA_M, UNDER_POLDER_M).
+const SEA_KEEP: f64 = 0.5;         // m over the sea (heights are above it) a dig's floor stays
+const SEA_POLDER: f64 = -1.0;      // m: ground this far under the sea is behind dikes (the water tiles split off it): dug as before
+const SEA_NEAR: usize = 4;         // knots to each side whose ground a smoothed road may come down to by the sea
+const SEA_ROUGH: f64 = 0.3;        // m under its own ground it may at most
+const SEA_MOUTH_M: f64 = 150.0;    // m before a tunnel's mouth a road's way down is no dig under a bridge: not held off the sea
 const OPEN_MIN: f64 = 2.5;         // (QP 10, R1) m a deck's landing opens over the road's ground at most for no dig to be credited (the audit's opening_blocked height)
 const LANDING_STEP_M: f64 = 0.5;   // (QP 10) m past a structure interval's end its stroke is looked at for another structure going on
 const OBS_W: f64 = 50.0;
@@ -822,6 +830,35 @@ fn bore_at(st: &crate::net::Stroke, s: f64) -> crate::net::Sup {
     if near.kind == SUP_TUNNEL { near } else { own }
 }
 
+/// (QP 17) The least height low (its ground less the dig) of a ground road whose ground is g, held off the sea: SEA_KEEP over
+/// it on ground above that, the ground itself on lower ground, low as it is behind dikes (g at or under SEA_POLDER) or
+/// where g is not a number. Pure: comparisons.
+fn off_sea(g: f64, low: f64) -> f64 {
+    let hold = if g >= SEA_KEEP { SEA_KEEP } else if g > SEA_POLDER { g } else { return low; };
+    if hold > low { hold } else { low }
+}
+
+/// (QP 17) off_sea for ground knot i of a road, bridge or not: on low ground the hold is the lowest ground within SEA_NEAR
+/// knots, at most SEA_ROUGH under the knot's own. Held at each knot's own ground the solve could not smooth a bump: a
+/// road with no bridge near it rode on the peaks of the elevation data, 0.1-0.25 m up. Pure: comparisons.
+fn off_sea_smooth(gs: &[f64], i: usize, low: f64) -> f64 {
+    let g = gs[i];
+    if !(g > SEA_POLDER) { return low; }
+    let mut hold = g;
+    for &v in &gs[i.saturating_sub(SEA_NEAR)..(i + SEA_NEAR + 1).min(gs.len())] {
+        if v > SEA_POLDER && v < hold { hold = v; }
+    }
+    if g - SEA_ROUGH > hold { hold = g - SEA_ROUGH; }
+    if hold > SEA_KEEP { hold = SEA_KEEP; }
+    if hold > low { hold } else { low }
+}
+
+/// (QP 17) Whether station s of a stroke lies within SEA_MOUTH_M of one of its tunnels: a harbour tunnel's ramp goes under
+/// the sea by design, and held at SEA_KEEP to its mouth the tube began that much higher and steeper.
+fn to_mouth(st: &crate::net::Stroke, s: f64) -> bool {
+    st.sup.iter().any(|u| u.kind == SUP_TUNNEL && s >= u.s0 - SEA_MOUTH_M && s <= u.s1 + SEA_MOUTH_M)
+}
+
 /// The objective and limits of stroke spans: DEM following, smoothing, grade, comfort, deck over ground, tunnel cover.
 /// tied: the strokes of one component, solved together, where a ramp gives way before the road it joins does. Its grade and
 /// comfort limits weigh W_RAMP, so it gets some 2 % steeper than its limit before the other road's ground is left (RAMP_OVER at the most); and
@@ -862,7 +899,7 @@ fn add_spans(net: &Net, spans: &[Span], h: &[f64], g: &[Vec<f64>], ob: &[Vec<f64
             }
             // (M2: a ground road dips at most DIG_MAX under its ground: a floor out of reach is relaxed, not dug)
             if sup.kind == SUP_GROUND {
-                qp.cons.push(Ineq { f: mklin(&[(var(i), 1.0)]), bound: gs[i] - DIG_MAX, ge: true, w: W_SIDE, kind: 3, orig: f64::NAN });
+                qp.cons.push(Ineq { f: mklin(&[(var(i), 1.0)]), bound: if to_mouth(st, s) { gs[i] - DIG_MAX } else { off_sea_smooth(gs, i, gs[i] - DIG_MAX) }, ge: true, w: W_SIDE, kind: 3, orig: f64::NAN });
             }
             // (M5: an end the structure goes on past is no abutment: deck over ground holds up to it)
             let (ca, cb) = (cont[sp.si].0 && sup.s0 <= END_CONT_M, cont[sp.si].1 && sup.s1 >= st.len() - END_CONT_M);
@@ -1735,7 +1772,9 @@ pub fn solve_obs(net: &Net, g_of: &dyn Fn(&[P2]) -> Vec<f64>, obs_of: Option<&dy
                         let mut lf = if a > b { a } else { b };
                         if net.strokes[lo].support_at(ls_).kind == SUP_GROUND {
                             // (QP 10, R1: at a deck's landing less or no dig is credited: the floor relaxes instead)
-                            let gd = at_knots(&g[lo], h[lo], ls_) - dig;
+                            // (QP 17: nor is a dig under the sea credited)
+                            let gl_ = at_knots(&g[lo], h[lo], ls_);
+                            let gd = off_sea(gl_, gl_ - dig);
                             if gd > lf { lf = gd; }
                             // (and the lower road's ground knots under the deck's face may dip only that far)
                             for (i, b) in landing_knot_bounds(net, &g, &h, &cont, up, us, lo, ls_, true_floor, spl.i0, spl.i1) {
@@ -1791,7 +1830,8 @@ pub fn solve_obs(net: &Net, g_of: &dyn Fn(&[P2]) -> Vec<f64>, obs_of: Option<&dy
                                 let (a, b) = (tier_a[lo][spl.i0] - gl_lo * (xl - l0).max(0.0), tier_a[lo][spl.i1] - gl_lo * (l1 - xl).max(0.0));
                                 let mut v = if a > b { a } else { b };
                                 if net.strokes[lo].support_at(xl).kind == SUP_GROUND {
-                                    let gd = at_knots(&g[lo], h[lo], xl) - dig_e;
+                                    let gl_ = at_knots(&g[lo], h[lo], xl);
+                                    let gd = off_sea(gl_, gl_ - dig_e);
                                     if gd > v { v = gd; }
                                 }
                                 lf = v;
@@ -2366,6 +2406,71 @@ mod tests {
             }
         }
         assert!(seen > 0);
+    }
+
+    /// (QP 17) A street under a bridge is dug for the deck's floor on high ground, never under SEA_KEEP by the sea (Bal
+    /// Harbour's, 1 m up, dug to -1.0 m and flooded), not at all on ground lower than that; behind dikes as on high ground.
+    #[test]
+    fn an_underpass_is_not_dug_under_the_sea() {
+        let place = crate::io::Place { segs: vec![seg("p", &[[-600.0, 0.0], [600.0, 0.0]], Some((520.0 / 1200.0, 680.0 / 1200.0))),
+                                                 seg("q", &[[0.0, -600.0], [0.0, 600.0]], None)], ..Default::default() };
+        let net = crate::net::build(&place, &[0, 1]);
+        let low = |ground: f64| {
+            let pr = solve(&net, &|pts: &[P2]| vec![ground; pts.len()], None);
+            let cr = net.crossings.iter().find(|c| !c.along).unwrap();
+            let lo = if cr.upper == cr.a { cr.b } else { cr.a };
+            let (s, _) = net.strokes[lo].line.project([0.0, 0.0], 0.0, net.strokes[lo].len());
+            (0..81).map(|k| pr.at(lo, s - 40.0 + k as f64)).fold(f64::INFINITY, f64::min)
+        };
+        let high = low(20.0) - 20.0;
+        assert!(high < -1.0, "the street is dug on high ground: {high}");
+        assert!(low(1.0) >= SEA_KEEP - 0.02, "{}", low(1.0));
+        assert!(low(0.2) >= 0.2 - 0.02, "{}", low(0.2));
+        assert!(absf(low(-3.0) + 3.0 - high) < 0.02, "a polder's: {}", low(-3.0));
+        assert_eq!(off_sea(1.0, -4.0), SEA_KEEP);
+        assert_eq!(off_sea(1.0, 0.8), 0.8);
+        assert_eq!(off_sea(0.2, -4.0), 0.2);
+        assert_eq!(off_sea(-3.0, -8.0), -8.0);
+        assert!(off_sea(f64::NAN, -1.0) == -1.0);
+    }
+
+    /// (QP 17) A bumpy road by the sea with no bridge near it is smoothed as on high ground, not laid on its bumps.
+    #[test]
+    fn a_road_by_the_sea_is_smoothed_as_elsewhere() {
+        let place = crate::io::Place { segs: vec![seg("p", &[[-600.0, 0.0], [600.0, 0.0]], None)], ..Default::default() };
+        let net = crate::net::build(&place, &[0]);
+        let over = |base: f64, amp: f64| -> Vec<f64> {
+            let z = |x: f64| base + amp * ((((x / H_M).round() as i64) * 7919 + 13).rem_euclid(101) as f64 / 50.0 - 1.0);
+            let pr = solve(&net, &|pts: &[P2]| pts.iter().map(|p| z(p[0])).collect(), None);
+            (0..220).map(|k| pr.at(0, 50.0 + 5.0 * k as f64) - base).collect()
+        };
+        for amp in [0.1, 0.3] {
+            let high = over(20.0, amp);
+            for base in [1.0, 0.6, 0.3, 0.0, -0.5, -3.0] {
+                let far = over(base, amp).iter().zip(&high).map(|(a, b)| absf(a - b)).fold(0.0, f64::max);
+                assert!(far < 0.05, "ground {base}, bumps {amp}: {far}");
+            }
+        }
+    }
+
+    /// (QP 17) The way down to a tunnel by the sea is the one it has on high ground, not held over the sea to its mouth.
+    #[test]
+    fn a_tunnels_way_down_by_the_sea_is_as_elsewhere() {
+        let mut p = seg("p", &[[-600.0, 0.0], [600.0, 0.0]], None);
+        p.tunnel = vec![(0.35, 0.65)];
+        p.level = vec![(0.35, 0.65, -1.0)];
+        let place = crate::io::Place { segs: vec![p], ..Default::default() };
+        let net = crate::net::build(&place, &[0]);
+        let over = |base: f64| -> Vec<f64> {
+            let pr = solve(&net, &|pts: &[P2]| vec![base; pts.len()], None);
+            (0..240).map(|k| pr.at(0, 5.0 * k as f64) - base).collect()
+        };
+        let high = over(20.0);
+        assert!(high.iter().take(84).copied().fold(0.0, f64::min) < -0.6, "the ramp goes down before the mouth");
+        for base in [1.0, 0.2] {
+            let far = over(base).iter().zip(&high).map(|(a, b)| absf(a - b)).fold(0.0, f64::max);
+            assert!(far < 0.02, "ground {base}: {far}");
+        }
     }
 
     /// (T1, Opts.tunnels) Twin tunnels side by side take one floor (their tubes overlapped where their floors parted,

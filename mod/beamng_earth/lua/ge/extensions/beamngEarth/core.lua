@@ -132,9 +132,9 @@ local SKY_INTERVAL = 5.0       -- TimeOfDay lat/lon follow
 local VISIBLE_DISTANCE = 100000
 local LAG_PROBE_FRAMES = 10   -- simulated frames to watch for a rebase's vehicle move to show up
 local PLACE_DELAY_FRAMES = 2   -- let the collision rebuild settle before placing the vehicle
-local FLOOR_WAIT_S = 180       -- s a teleport waits for a tunnel's floor or a bridge's deck once the place is loaded (waitStep)
-local TELEPORT_RETRY_MAX_S = 60 -- s at most between the tries of a teleport whose first block failed (anchor_error)
-local FLOOR_HIT_M = 0.8        -- m the static collision found under floorZ + 2 may differ from floorZ: the tube is there
+M.FLOOR_WAIT_S = 180           -- s a teleport waits for a tunnel's floor or a bridge's deck once the place is loaded (waitStep)
+M.TELEPORT_RETRY_MAX_S = 60    -- s at most between the tries of a teleport whose first block failed (anchor_error)
+M.FLOOR_HIT_M = 0.8            -- m the static collision found under floorZ + 2 may differ from floorZ: the tube is there
 local PRE_LIFT = 5             -- m above groundZ + 1 to hold the vehicle until it is placed
 local LOADING_AFTER_TELEPORT_S = 3 -- governor loading mode (8 ms budget) this long after a teleport
 local SLOW_SPEED, SLOW_S = 1, 3    -- ... and while the player is below 1 m/s for over 3 s
@@ -148,11 +148,11 @@ local ERROR_HOLD_S = 10
 local ATTRIBUTION = 'Elevation: Mapterhorn (https://mapterhorn.com/attribution), AWS Terrain Tiles / Mapzen'
 -- shown once satellite-textured tiles arrive (docs/V1_3_SPEC.md C; EOX's required wording; the server's hello.attribution
 -- replaces it with the sources it uses. EOX's 2023 mosaic, CC BY-NC-SA, left the chain 2026-11-23)
-local IMAGERY_ATTRIBUTION = 'Imagery: USGS The National Map; Map services and data available from U.S. Geological Survey, National Geospatial Program (public domain); '
+local FULL_ATTRIBUTION = 'Imagery: USGS The National Map; Map services and data available from U.S. Geological Survey, National Geospatial Program (public domain); '
   .. 'Contains modified Copernicus Sentinel data 2021 (ESA WorldCover Sentinel-2 composite, CC BY 4.0); '
   .. 'EOxCloudless https://cloudless.eox.at by '
   .. 'EOX IT Services GmbH (Contains modified Copernicus Sentinel data 2016 & 2017; CC BY 4.0)'
-local FULL_ATTRIBUTION = IMAGERY_ATTRIBUTION .. '\n' .. ATTRIBUTION
+  .. '\n' .. ATTRIBUTION
 
 local st -- all runtime state, see resetState()
 local rebaseLag = 0 -- frames between a vehicle move request and its visibility (measured, see commitRebase)
@@ -196,7 +196,7 @@ local function resetState()
     -- server = not answered yet, gate = ready but its far tiles not live, governor = no heavy slot yet
     followWait = { server = 0, gate = 0, governor = 0 },
     followHeld = false, followHolds = 0, groundAhead = nil, -- the altitude rule (follow.altitudeHold)
-    -- the last COMMIT_LOG follow commits, each { load, coll, cover (ms in the commit), f = { the wall ms of
+    -- the last 20 follow commits, each { load, coll, cover (ms in the commit), f = { the wall ms of
     -- the commit frame and the two after it } } (what a block move costs, and where: GPU uploads land in
     -- the frames after)
     commits = {}, commitFrames = nil,
@@ -265,7 +265,6 @@ local teleportTo -- defined with M.teleport (the level start's own teleport is o
 
 -- the level start's teleport: to the place picked in the level select (levelinfo.lua: a saved place, or a random
 -- road from the server), else to the window's lat/lon (the default start until it is changed)
-local RANDOM_WAIT_S = 15 -- s for the server's random place (an older server never answers: the default start)
 -- "Where you left off": the last place of this game run, else the newest of the saved recent places (the window's
 -- lat / lon live only as long as the game: after a restart, an update's for one, every start went to Mount Whitney,
 -- Discord 2026-10-25), else the default start
@@ -283,6 +282,13 @@ local function defaultStart()
   end
   local lat, lon = ui.getLatLon(DEFAULT_LAT, DEFAULT_LON)
   return teleportTo(lat, lon, nil, 'start')
+end
+-- onUpdate while a random place is asked for: none within 15 s (an older server never answers), so the default start.
+-- (This and the other rare steps below are fields called only when due: onUpdate is near Lua's 60 upvalues.)
+function M._randomLate()
+  if st.clock - st.randomStart.t0 <= 15 then return end
+  st.randomStart = nil
+  if not st.anchor then defaultStart() end
 end
 local function startTeleport()
   local choice = levelinfo.chosen()
@@ -504,7 +510,9 @@ end
 function M._rimInfo()
   local tr = st.groundMsg
   if type(tr) ~= 'table' or type(tr.ter) ~= 'string' then return nil end
-  return { terPath = tr.ter, N = terrain.SIZE, sq = st.groundSq, x0 = st.groundX, y0 = st.groundY,
+  return { terPath = tr.ter, banks = M._rockReady and nearVisual == 'detail' and tr.cutBanks or nil,
+    base = nearVisual == 'detail' and terrain.base() or nil,
+    N = terrain.SIZE, sq = st.groundSq, x0 = st.groundX, y0 = st.groundY,
     zBase = tonumber(tr.zBase), maxH = st.groundMaxH, session = st.groundSession, aid = st.groundAid }
 end
 -- The anchor switch (teleport, rebase): gen = the generation this switch's own load installed, nil clears the rim.
@@ -517,6 +525,16 @@ function M._groundCurrent()
   return type(tr) == 'table' and st.groundMsg == tr and st.groundLoads == st.blockLoads and type(tr.ter) == 'string'
     and st.groundAid == st.anchorId and st.groundSession == st.anchorSession
     and st.block ~= nil and st.block.cx == tr.cx and st.block.cy == tr.cy
+end
+-- The recorded block named again with its short banks' rock (the setting turned on after it came: server
+-- set_rim_skirt): only the rim takes it, the ground stays as it is.
+function M._banksLate(msg)
+  local tr = st.groundMsg
+  if type(msg.cutBanks) ~= 'string' or type(tr) ~= 'table' or tr.ter ~= msg.ter or tr.cutBanks then return end
+  tr.cutBanks = msg.cutBanks
+  if M._rim and st.inOurLevel and st.groundHoled == true and M._groundCurrent() then
+    M._rimLastGen = M._rimCall('onInstall', M._rimInfo())
+  end
 end
 -- The rimSkirt setting (settings.lua APPLY): on requires the module (here, never per frame) and gives the block in use
 -- its rim if it is holed; off clears every object, the material and the pool files, and drops the module.
@@ -647,8 +665,7 @@ end
 -- by kilometres and the frame smears at full strength (the "flash" seen in-game at rebases).
 -- Its strength goes to 0 for a few frames and back (strength, not isEnabled: as the graphics
 -- settings do it, core/settings/graphic.lua:1392). docs/research/2026-10-10-origin-distance.md.
-local BLUR_HOLD_FRAMES = 4
-local blurHold = { frames = 0, saved = nil }
+local blurHold = { frames = 0, saved = nil, HOLD = 4 }     -- (HOLD: frames held)
 
 local function holdMotionBlur()
   local fx = scenetree.PostFxMotionBlur
@@ -658,7 +675,7 @@ local function holdMotionBlur()
     if not blurHold.saved or blurHold.saved <= 0 then blurHold.saved = nil; return end
     fx.strength = 0
   end
-  blurHold.frames = BLUR_HOLD_FRAMES
+  blurHold.frames = blurHold.HOLD
 end
 
 local function tickMotionBlur()
@@ -1082,8 +1099,6 @@ end
 -- Terrain-follow commit (V1_1_SPEC 1a, V1_2_DESIGN 2.3), in a governor heavy slot, atomic in one
 -- frame: importMaps + setPosition + reloadCollision + the far tiles' cover change. Vehicles and
 -- camera stay where they are; far tiles only sink / hide / come back (no imports in this frame).
-local COMMIT_LOG = 20
-local COMMIT_SLOW_MS = 300     -- a commit frame this slow is logged with its materials
 local frameTimer = hptimer and hptimer() or nil
 
 local function commitTerrain(msg, quiet)
@@ -1106,7 +1121,7 @@ local function commitTerrain(msg, quiet)
     ter = ls and ls.apply or nil,   -- the .ter load alone (ms)
     mats = ls and ls.mats or nil, fresh = ls and ls.fresh or nil, at = { msg.cx, msg.cy } }
   table.insert(st.commits, c)
-  if #st.commits > COMMIT_LOG then table.remove(st.commits, 1) end
+  if #st.commits > 20 then table.remove(st.commits, 1) end
   st.commitFrames = c
   M._psum.mod.note('swap')
   st.block = { cx = msg.cx, cy = msg.cy }
@@ -1115,6 +1130,47 @@ local function commitTerrain(msg, quiet)
   st.followCount = st.followCount + 1
   log('I', 'beamngEarth', string.format('terrain block now at (%d, %d), %.1f ms', msg.cx, msg.cy, st.lastFollowMs))
   return true
+end
+
+-- The commit frame and the two after it (wall ms between updates; onUpdate, only while they are counted).
+function M._commitFrame(frameMs)
+  local cf = st.commitFrames
+  cf.f[#cf.f + 1] = frameMs
+  if #cf.f == 1 and Engine and Engine.Debug and Engine.Debug.getLastPerformanceMetrics then
+    -- the engine's per-subsystem breakdown of the commit frame (the frame that just ended): its 8 largest
+    local m = {}
+    if pcall(Engine.Debug.getLastPerformanceMetrics, m) then
+      local arr = {}
+      for k, v in pairs(m) do
+        if type(v) == 'number' and not k:find('^phys') and not k:find('^virt') then arr[#arr + 1] = { k, v } end
+      end
+      table.sort(arr, function(a, b) return a[2] > b[2] end)
+      cf.engine = {}
+      for i = 1, math.min(8, #arr) do cf.engine[arr[i][1]] = math.floor(arr[i][2] * 10 + 0.5) / 10 end
+    end
+  end
+  if #cf.f >= 3 then
+    st.commitFrames = nil
+    if cf.f[1] and cf.f[1] > 300 then
+      -- a terrain commit's slow first frame (the user's freezes driving through towns, 2026-10-21: 2.7 s of
+      -- RenderShadows in one): what it listed, for the log
+      local e = {}
+      for k, v in pairs(cf.engine or {}) do e[#e + 1] = k .. ' ' .. tostring(v) end
+      log('W', 'beamngEarth', string.format('slow terrain commit at %s,%s: %.0f ms (%s), %s materials, new: %s',
+        tostring(cf.at and cf.at[1]), tostring(cf.at and cf.at[2]), cf.f[1], table.concat(e, ', '),
+        tostring(cf.mats), cf.fresh and table.concat(cf.fresh, ' ') or 'none'))
+    end
+  end
+end
+
+-- onUpdate's rare steps: a refresh that waited for its anchor's commit, a rebase's trailers.
+function M._commitRefresh(rl)
+  st.refreshLater = nil
+  if st.block and rl.cx == st.block.cx and rl.cy == st.block.cy and rl.size == terrain.SIZE then commitTerrain(rl) end
+end
+function M._recoupleStep()
+  local okR, plan = pcall(rebase.recoupleTick, st.recouple, st.clock)
+  st.recouple = okR and plan or nil
 end
 
 -- A generation swap's frame step (server stale_swap; swapgen.lua has the rules, in seconds as st.clock): the skins
@@ -1330,7 +1386,7 @@ end
 -- Pontchartrain Causeway took 265 s on a first visit (2026-12-27). Never longer than WAIT_MAX_S. Neither runs while
 -- the game is paused, and nothing is lifted then.
 M.WAIT_EVERY_S, M.WAIT_MAX_S = 1, 900
-function M.waitStart() return { hard = st.clock + M.WAIT_MAX_S, left = FLOOR_WAIT_S, at = 0 } end
+function M.waitStart() return { hard = st.clock + M.WAIT_MAX_S, left = M.FLOOR_WAIT_S, at = 0 } end
 
 -- A due check: w, then the spot and our car's place; or nil: not due, paused, undecided, or over (time up, another
 -- car, or our car moved: more than DECK_MOVED_M from where it was set down, DECK_WET_MOVED_M while under our water).
@@ -1395,7 +1451,7 @@ function M.floorCheck()
   if not ray then return end
   local from = vec3(x, y, st.floorZ + 2)
   local d = ray(from, vec3(0, 0, -1), 6)
-  if d and math.abs((from.z - d) - st.floorZ) < FLOOR_HIT_M then
+  if d and math.abs((from.z - d) - st.floorZ) < M.FLOOR_HIT_M then
     local z = st.floorZ
     st.floorZ, st.floorWait = nil, nil
     log('I', 'beamngEarth', string.format('teleport: down onto the tunnel floor at %.1f', z))
@@ -1426,7 +1482,7 @@ function M.deckCheck()
   if not water or water - ground < M.DECK_WATER_M then return end
   local d = ray(vec3(x, y, dw.z + M.DECK_RAY_M), vec3(0, 0, -1), 6)
   local z = d and dw.z + M.DECK_RAY_M - d
-  if not z or math.abs(z - dw.z) >= FLOOR_HIT_M or z - ground < M.DECK_OVER_M then return end
+  if not z or math.abs(z - dw.z) >= M.FLOOR_HIT_M or z - ground < M.DECK_OVER_M then return end
   st.deckWait = nil
   if p and p.z > z - 0.5 then return end                  -- (on it already)
   log('I', 'beamngEarth', string.format('teleport: up onto the bridge deck at %.1f (the water under it %.1f)', z, water))
@@ -1442,8 +1498,8 @@ local function formatKnown(f)
   return false
 end
 
-local geocodeResults = {}       -- the world map's address search answers: id -> { results, error, text }
-local routeResults = {}         -- the GPS's planned routes: id -> { points, dist, dur, error }
+M._answers = { geocode = {},    -- the world map's address search answers: id -> { results, error, text }
+  route = {} }                  -- the GPS's planned routes: id -> { points, dist, dur, error }
 
 -- The pooled shape slots (far tiles, road / building tiles) let go since the last pose, for this server; nil if none.
 local function slotsGoneNow()
@@ -1485,7 +1541,7 @@ function M.applyBaseLater()
   M._baseLater = nil
   local b = st.block
   if bl.anchorId ~= st.anchorId or not b or b.cx ~= bl.cx or b.cy ~= bl.cy or not FS:fileExists(bl.base) then return false end
-  terrain.setBase(bl.base, bl.size)
+  if terrain.setBase(bl.base, bl.size) and M._rim then M._rimCall('onPhoto', bl.base) end
   st.baseRefreshes = (st.baseRefreshes or 0) + 1
   return true
 end
@@ -1647,9 +1703,10 @@ local function onMessage(msg)
     M._cliffsAvailable = msg.cliffs and msg.cliffs.available == true or false
     M._cliffsDebug = msg.cliffs and msg.cliffs.debug == true or false     -- (server BNE_CLIFFS_DEBUG)
     require('beamngEarth/clifftalus').configure(msg.cliffs)
-    require('beamngEarth/cliffmaterials').configure(msg.cliffs)
+    local rockReady = require('beamngEarth/cliffmaterials').configure(msg.cliffs)
     require('beamngEarth/cliffcontact').configure(msg.cliffs)
-    roads.configureCliffs(msg.cliffs)     -- (the cliff parts in the tile loops: only when on)
+    M._rockReady = rockReady == true
+    roads.configureCliffs(msg.cliffs, rockReady)     -- (the cliff parts in the tile loops: only when on)
     roads.configureBoundaries(msg.boundaries)     -- (the mapped boundaries' parts, the same)
     if msg.streamLease == 1 and type(msg.leaseId) == 'string' then
       net.serverHello(msg.sessionId, msg.leaseId, msg)
@@ -1915,7 +1972,7 @@ local function onMessage(msg)
       -- empty (#286: the start block failed once and the map never loaded)
       local n = (p.retries or 0) + 1
       if n >= M._anchorload.PREPARE_TRIES then M.failAnchorLoad('prepare', msg.error); return end
-      local wait = math.min(TELEPORT_RETRY_MAX_S, rebase.RETRY_S * 2 ^ (n - 1))
+      local wait = math.min(M.TELEPORT_RETRY_MAX_S, rebase.RETRY_S * 2 ^ (n - 1))
       st.teleportRetry = { lat = p.lat, lon = p.lon, cx = p.cx, cy = p.cy, place = p.place, n = n, at = st.clock + wait,
         firstAt = p.firstAt or p.sentAt, requestId = p.requestId }
       setStatus(string.format('Terrain failed (%s), trying again in %d s', tostring(msg.error), wait))
@@ -1966,6 +2023,8 @@ local function onMessage(msg)
       -- it again, an extra reloadCollision hitch, tq187 final review #6)
       if not (type(msg.ter) == 'string' and st.blockMsg and st.blockMsg.ter == msg.ter) then
         if windowMinimized() then st.deferredRefresh = msg else commitTerrain(msg) end
+      else
+        M._banksLate(msg)
       end
     elseif p and p.ready and p.msg and msg.cx == p.cx and msg.cy == p.cy and msg.size == terrain.SIZE then
       p.msg = msg
@@ -2067,6 +2126,7 @@ local function onMessage(msg)
           M._baseLater = nil
           if terrain.setBase(msg.base, tonumber(msg.baseSize)) then
             M._blockPhotoInstalled(msg.base)
+            if M._rim then M._rimCall('onPhoto', msg.base) end
             st.baseRefreshes = (st.baseRefreshes or 0) + 1
           end
         end
@@ -2098,6 +2158,13 @@ local function onMessage(msg)
     if msg.id then
       M._plantResults = M._plantResults or {}
       M._plantResults[msg.id] = { items = msg.items or {}, error = msg.error }
+    end
+  elseif t == 'map_extras_result' then       -- the 2D map's places and city border (settings.uiMapExtras), the minimap's names
+    -- (the answer to the layer's newest ask only: nobody takes an older one)
+    if msg.id and M._mapExtrasAsked and msg.what and M._mapExtrasAsked[msg.what] == msg.id then
+      M._mapExtras = M._mapExtras or {}
+      M._mapExtras[msg.id] = { rows = msg.rows, name = msg.name, kind = msg.kind, rings = msg.rings,
+        partial = msg.partial, error = msg.error }
     end
   elseif t == 'bldfar_tile' then
     -- far buildings (server buildings.far_tile, --buildings on): render-only, roads.lua
@@ -2156,7 +2223,7 @@ local function onMessage(msg)
     end
   elseif t == 'route_result' then
     -- (legs and steps too: gps.lua reads them for the API's gpsRoute().legs / .steps; GitHub #1259)
-    if msg.id then routeResults[msg.id] = { points = msg.points or {}, dist = msg.dist, dur = msg.dur, error = msg.error,
+    if msg.id then M._answers.route[msg.id] = { points = msg.points or {}, dist = msg.dist, dur = msg.dur, error = msg.error,
       elev = msg.elev, legs = msg.legs, steps = msg.steps, avoided = msg.avoided, retryAt = msg.retryAt,
       slack = msg.slack } end
   elseif t == 'route_download' then
@@ -2172,7 +2239,7 @@ local function onMessage(msg)
     local b = rawget(_G, 'beamngEarth_busline')
     if b and b.onLines then b.onLines(msg) end
   elseif t == 'geocode_result' then
-    if msg.id then geocodeResults[msg.id] = { results = msg.results or {}, error = msg.error, text = msg.text } end
+    if msg.id then M._answers.geocode[msg.id] = { results = msg.results or {}, error = msg.error, text = msg.text } end
   elseif t == 'areas' then
     -- the saved areas downloaded ahead (server areas.py): the list and progress; result answers an area_add / area_cmd
     M._areas = msg
@@ -2456,6 +2523,14 @@ local function updateDropHold(dt)
     log('I', 'beamngEarth', 'drop hold: ground loaded, resumed')
   end
   endHold(h)
+end
+
+-- An error in it never breaks the frame: off for the session, said once (onUpdate).
+function M._dropHoldOff(err)
+  dropHoldFailed = true
+  drophold.cancel(dropHold)
+  endHold(dropHold)
+  log('E', 'beamngEarth', 'drop hold turned off: ' .. tostring(err))
 end
 
 local function updateSky(dt)
@@ -2972,8 +3047,7 @@ end
 -- attribution line. Called every frame then, so no farfield.stats() table: its counters only.
 local function creditsFallback() return attributionText(farfield.counters()) end
 
--- The status bar's loading part (loadprogress.lua): false when no load is on; worked out at most every LOAD_LINE_S.
-local LOAD_LINE_S = 0.25
+-- The status bar's loading part (loadprogress.lua): false when no load is on; worked out at most every 0.25 s.
 local loadLineAt, loadLineText = -math.huge, false
 local function loadLine()
   -- The world behind the car while driving (no load on): the server's catch-up boost, or the edge guard warning;
@@ -2995,7 +3069,7 @@ local function loadLine()
       return false
     end
   end
-  if st.clock - loadLineAt < LOAD_LINE_S then return loadLineText end
+  if st.clock - loadLineAt < 0.25 then return loadLineText end
   loadLineAt = st.clock
   local p = st.pending
   local placed = st.anchor ~= nil and not (p and (p.purpose == 'teleport' or p.purpose == 'resync'))
@@ -3174,6 +3248,7 @@ local function drawUi(dt)
     hudapps.hookCityZone(minimapName)
     hudapps.hookMinimapNorth(minimapNorth)
     require('beamngEarth/minimaproads').hook()
+    require('beamngEarth/minimapview').hook()
     levelinfo.hookSpawnPois()
   end
   if updateInfo and st.inOurLevel and st.active and not credits.hiddenByUi()
@@ -3669,40 +3744,9 @@ local function onUpdate(dtReal, dtSim)
       hudapps.mounted('place') or m3 and m3.isActive and m3.isActive() or false)     -- (the 3D map says it too)
     if q then net.send({ type = 'where', id = q.id, lat = q.lat, lon = q.lon, online = q.online }) end
   end
-  local cf = st.commitFrames
-  if cf then                    -- the commit frame and the two after it (wall ms between updates)
-    cf.f[#cf.f + 1] = frameMs
-    if #cf.f == 1 and Engine and Engine.Debug and Engine.Debug.getLastPerformanceMetrics then
-      -- the engine's per-subsystem breakdown of the commit frame (the frame that just ended): its 8 largest
-      local m = {}
-      if pcall(Engine.Debug.getLastPerformanceMetrics, m) then
-        local arr = {}
-        for k, v in pairs(m) do
-          if type(v) == 'number' and not k:find('^phys') and not k:find('^virt') then arr[#arr + 1] = { k, v } end
-        end
-        table.sort(arr, function(a, b) return a[2] > b[2] end)
-        cf.engine = {}
-        for i = 1, math.min(8, #arr) do cf.engine[arr[i][1]] = math.floor(arr[i][2] * 10 + 0.5) / 10 end
-      end
-    end
-    if #cf.f >= 3 then
-      st.commitFrames = nil
-      if cf.f[1] and cf.f[1] > COMMIT_SLOW_MS then
-        -- a terrain commit's slow first frame (the user's freezes driving through towns, 2026-10-21: 2.7 s of
-        -- RenderShadows in one): what it listed, for the log
-        local e = {}
-        for k, v in pairs(cf.engine or {}) do e[#e + 1] = k .. ' ' .. tostring(v) end
-        log('W', 'beamngEarth', string.format('slow terrain commit at %s,%s: %.0f ms (%s), %s materials, new: %s',
-          tostring(cf.at and cf.at[1]), tostring(cf.at and cf.at[2]), cf.f[1], table.concat(e, ', '),
-          tostring(cf.mats), cf.fresh and table.concat(cf.fresh, ' ') or 'none'))
-      end
-    end
-  end
+  if st.commitFrames then M._commitFrame(frameMs) end     -- the commit frame and the two after it
   st.clock = st.clock + dtReal
-  if st.randomStart and st.clock - st.randomStart.t0 > RANDOM_WAIT_S then    -- no random place came: the default
-    st.randomStart = nil
-    if not st.anchor then defaultStart() end
-  end
+  if st.randomStart then M._randomLate() end
   -- the governor's frame opens first: its clock is the wall time since the last onUpdate (hptimer)
   local cover = M._loadCover()
   gov:setFarCap(governor.FAR_CAP_MS)    -- (PR #1128's far cap; FAR_CAP_MS 0: off, the old behaviour as a whole)
@@ -3773,14 +3817,8 @@ local function onUpdate(dtReal, dtSim)
   end
   if st.swap then M._swapStep() end
   local rl = st.refreshLater
-  if rl and rl.anchorId == st.anchorId then     -- (its anchor committed: see 'terrain_refresh')
-    st.refreshLater = nil
-    if st.block and rl.cx == st.block.cx and rl.cy == st.block.cy and rl.size == terrain.SIZE then commitTerrain(rl) end
-  end
-  if st.recouple then                   -- a rebase's trailers hitched again over a few seconds (rebase.lua)
-    local okR, plan = pcall(rebase.recoupleTick, st.recouple, st.clock)
-    st.recouple = okR and plan or nil
-  end
+  if rl and rl.anchorId == st.anchorId then M._commitRefresh(rl) end    -- (its anchor committed: see 'terrain_refresh')
+  if st.recouple then M._recoupleStep() end      -- a rebase's trailers hitched again over a few seconds (rebase.lua)
 
   updatePlayer(dtReal)
   -- Rebase commits can change the anchor after the previous frame's player sample. Route only with
@@ -3794,12 +3832,7 @@ local function onUpdate(dtReal, dtSim)
   if st.active then
     if not dropHoldFailed and (not st.paused or dropHold.active) then     -- (it runs on while it paused the game)
       local ok, err = pcall(updateDropHold, dtReal)
-      if not ok then          -- never break the frame: off for the session, said once
-        dropHoldFailed = true
-        drophold.cancel(dropHold)
-        endHold(dropHold)
-        log('E', 'beamngEarth', 'drop hold turned off: ' .. tostring(err))
-      end
+      if not ok then M._dropHoldOff(err) end
     end
     t = mark('player', t)
     updateWorld(dtReal)
@@ -3917,6 +3950,7 @@ local function onUpdate(dtReal, dtSim)
   if not M._mpMarked then M._mpMarked = true; pcall(mpsession.setMark, mark, hitchClock) end
   updateBeamMP(dtReal)
   t = mark('beammp', t)
+  groundcover.setLatitude(st.anchor and st.anchor.lat)    -- (the grass's season: the hemisphere)
   -- Lua garbage collection pacing (gcpace.lua): the engine's full collections kept out of play, after the frame's own
   -- work; hidden frames (the loading cover, paused, the 3D map) may take the unavoidable one
   if st.inOurLevel and not M._gcBroken then
@@ -4104,6 +4138,7 @@ local function onClientEndMission()
   hudapps.unhookCityZone()
   hudapps.unhookMinimapNorth()
   require('beamngEarth/minimaproads').unhook()
+  require('beamngEarth/minimapview').unhook()
   levelinfo.unhookSpawnPois()
   postfx.restore()
   require('beamngEarth/enginepref').restore()
@@ -4182,6 +4217,7 @@ local function onExtensionUnloaded()
   hudapps.unhookCityZone()
   hudapps.unhookMinimapNorth()
   require('beamngEarth/minimaproads').unhook()
+  require('beamngEarth/minimapview').unhook()
   levelinfo.unhookSpawnPois()
   groundcover.enginePatch(false)
   farfield.clear()
@@ -4566,6 +4602,22 @@ function M.takePlants(id)
   if r then M._plantResults[id] = nil end
   return r
 end
+-- The 2D map's places round lat, lon (what 'places') or the border of the city there ('border'; server mapextras.py);
+-- the answer is map_extras_result. An answer nobody took (the map closed meanwhile) goes with the next ask of its kind.
+function M.requestMapExtras(id, what, lat, lon, zoom, rKm)
+  if not net.isConnected() then return false end
+  local asked = M._mapExtrasAsked or {}
+  M._mapExtrasAsked = asked
+  if asked[what] and M._mapExtras then M._mapExtras[asked[what]] = nil end
+  asked[what] = id
+  net.send({ type = 'map_extras', id = id, what = what, lat = lat, lon = lon, zoom = zoom, r_km = rKm })
+  return true
+end
+function M.takeMapExtras(id)
+  local r = M._mapExtras and M._mapExtras[id]
+  if r then M._mapExtras[id] = nil end
+  return r
+end
 -- Console: the plants held nearest the camera.
 function M.plants(n)
   local c = st.cam
@@ -4642,13 +4694,13 @@ function M.requestRoute(id, lat0, lon0, lat1, lon1, bearing, via, profile)
   return true
 end
 function M.takeRoute(id)
-  local r = routeResults[id]
-  routeResults[id] = nil
+  local r = M._answers.route[id]
+  M._answers.route[id] = nil
   return r
 end
 function M.takeGeocode(id)
-  local r = geocodeResults[id]
-  geocodeResults[id] = nil
+  local r = M._answers.geocode[id]
+  M._answers.geocode[id] = nil
   return r
 end
 
@@ -4957,11 +5009,11 @@ function M.sendGraphics()
   local settings = rawget(_G, 'beamngEarth_settings')
   local g = settings and settings.serverGraphics and settings.serverGraphics()
   if type(g) ~= 'table' or not net.isConnected() or not st.sessionId then return false end
-  local sig = string.format('%s/%s/%s/%s/%s/%s', tostring(g.lodScale), tostring(g.treeScale), tostring(g.buildingScale),
-    tostring(g.photoPx), tostring(g.viewM), tostring(g.lodPx))
+  local sig = string.format('%s/%s/%s/%s/%s/%s/%s', tostring(g.lodScale), tostring(g.treeScale), tostring(g.buildingScale),
+    tostring(g.photoPx), tostring(g.viewM), tostring(g.lodPx), tostring(g.rimSkirt))
   if sig == M.graphicsSent then return false end
   net.send({ type = 'graphics', lodScale = g.lodScale, treeScale = g.treeScale, buildingScale = g.buildingScale,
-    photoPx = g.photoPx, viewM = g.viewM, lodPx = g.lodPx })
+    photoPx = g.photoPx, viewM = g.viewM, lodPx = g.lodPx, rimSkirt = g.rimSkirt })
   M.graphicsSent = sig
   return true
 end
@@ -5018,6 +5070,7 @@ M.onUpdate = onUpdate
 -- the stock gas stations' POI list (gameplay/rawPois.lua): ours, so freeroam/gasStations.lua offers "Refuel" at them
 M.onGetRawPoiListForLevel = function(levelIdentifier, elements) gasstations.pois(levelIdentifier, elements) end
 M.onPreRender = onPreRender
+M.onDrawOnMinimap = function() require('beamngEarth/minimapview').draw(M, st, os.clock()) end
 M.onUiChangedState = onUiChangedState
 M.onClientStartMission = onClientStartMission
 M.onClientPreStartMission = onClientPreStartMission

@@ -436,6 +436,29 @@ class StageTest(Base):
             self.stage(a)
         self.assertFalse(any(n.endswith(addons.PART) for n in os.listdir(self.mods(""))), "no .part left")
 
+    def test_off_the_list_while_staged(self):
+        def added():
+            a = self.make()
+            raw = dict(registry()["addons"][0], added=True)
+            a._write_local({"format": 1, "addons": [raw]})
+            a.bundled = []
+            a.entries = a._merge([])
+            return a
+        a = added()
+        check = addons.check_mod_zip
+
+        def checked(path):
+            a.forget("some-mod")
+            return check(path)
+        with mock.patch.object(addons, "check_mod_zip", side_effect=checked):
+            with self.assertRaisesRegex(addons.AddonError, addons.REMOVED):
+                self.stage(a)
+        self.assertEqual((a.entries, os.listdir(os.path.join(self.user, "mods"))), ([], []))
+        a = added()
+        self.stage(a)
+        a.forget("some-mod")                # (the game has not taken the file yet)
+        self.assertEqual((a.entries, os.listdir(os.path.join(self.user, "mods"))), ([], []))
+
     def test_applied_cleans_up(self):
         a = self.make()
         m = self.stage(a)
