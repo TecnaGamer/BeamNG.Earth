@@ -50,7 +50,7 @@ fn remove(dir: &Path, name: &str) -> bool {
         match fs::remove_file(path) {
             Ok(()) => return true,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return true,
-            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => continue,
+            Err(e) if earth_world::staging::held(&e) => continue,
             Err(_) => break,
         }
     }
@@ -173,6 +173,26 @@ mod tests {
         assert!(marker.is_file());
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
         fs::remove_file(marker).unwrap();
+        fs::remove_dir(dir).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_file_held_for_a_moment_is_still_removed() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = std::env::temp_dir().join(format!("earth-file-held-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("hm_1.ter");
+        fs::write(&path, b"fixture").unwrap();
+        // Like a virus scanner: others may read and write, but not delete.
+        let scanner = File::options().read(true).share_mode(3).open(&path);
+        let scanner = scanner.unwrap();
+        thread::spawn(move || {
+            thread::sleep(Duration::from_millis(60));
+            drop(scanner);
+        });
+        assert!(remove(&dir, path.to_str().unwrap()));
+        assert!(!path.exists());
         fs::remove_dir(dir).unwrap();
     }
 }
