@@ -2,6 +2,10 @@
 
 use pyo3::prelude::*;
 
+/// model_lod_sizes' interface and weights: one up when either changes (threedmr.MODEL_LOD_ABI with it, which is in the
+/// road tiles' keys: the sizes are in the shapes).
+pub const MODEL_LOD_ABI: u32 = 1;
+
 // A conservative cost proxy for draw calls and unique texture pixels. These are relative weights,
 // not milliseconds or a prediction of texture residency. Stock procedural materials are shared.
 fn cost(triangles: u32, batches: u32, texels: u64) -> u64 {

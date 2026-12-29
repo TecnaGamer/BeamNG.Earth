@@ -2331,6 +2331,20 @@ class FeatureVersionTest(unittest.TestCase):
             self.assertEqual(threedmr._model_lod([], None, None, None), (2, None))
         self.assertEqual(len(logs.output), 1)
 
+    def test_lod_kernel_of_another_interface_is_not_used(self):
+        import types
+
+        for abi, used in ((None, False), (threedmr.MODEL_LOD_ABI + 1, False), (threedmr.MODEL_LOD_ABI, True)):
+            native = types.SimpleNamespace(VERSION=threedmr.fast.MIN_VERSION, model_lod_sizes=lambda *_: (2, 0),
+                                           road_swap_snapshot=lambda *_: None)
+            if abi is not None:
+                native.MODEL_LOD_ABI = abi
+            with (self.subTest(abi=abi), mock.patch.dict(os.environ, {threedmr.LOD_ENV: "on"}),
+                  mock.patch.object(threedmr, "_lod_checked", False), mock.patch.object(threedmr, "_lod_kernel", None),
+                  mock.patch.object(threedmr.fast, "_ef", native), mock.patch.object(threedmr.log, "warning")):
+                self.assertEqual(threedmr.lod_enabled(), used)
+                self.assertEqual(threedmr.lod_cache_parts(), ("3dmr-lod", abi) if used else ())
+
 
 @unittest.skipUnless(hasattr(threedmr.fast._ef, "model_lod_sizes"), "requires the locally rebuilt model LOD kernel")
 class ModelLodTest(unittest.TestCase):

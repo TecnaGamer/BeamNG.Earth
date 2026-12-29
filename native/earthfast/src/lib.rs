@@ -7261,6 +7261,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(railseam::rail_seam_couple, m)?)?;
     m.add_function(wrap_pyfunction!(roofs::heightfield_roof, m)?)?;
     m.add_function(wrap_pyfunction!(model_lod::model_lod_sizes, m)?)?;
+    m.add("MODEL_LOD_ABI", model_lod::MODEL_LOD_ABI)?;     // (threedmr._model_lod_kernel checks it)
     m.add_function(wrap_pyfunction!(roofs::slope_wall_floors, m)?)?;
     m.add_function(wrap_pyfunction!(roofs::triangulate_holes, m)?)?;
     m.add_function(wrap_pyfunction!(roofs::skeleton_roof, m)?)?;

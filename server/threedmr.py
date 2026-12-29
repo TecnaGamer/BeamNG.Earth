@@ -78,6 +78,7 @@ FEATURE_VERSION = 35  # what a baked model is made of: in the roads revisit-cach
 # finds no model (the player's own local models stay)
 ENABLE_ENV = "BNE_3DMR"
 LOD_ENV = "BNE_3DMR_LOD"
+MODEL_LOD_ABI = 1       # native model_lod.rs' interface and weights (in lod_cache_parts: they decide the shapes)
 _lod_lock = threading.Lock()
 _lod_checked = False
 _lod_kernel = None
@@ -336,18 +337,19 @@ def _model_lod_kernel():
     if not _lod_checked:
         with _lod_lock:
             if not _lod_checked:
-                kernel = getattr(fast._ef, "model_lod_sizes", None)
-                if callable(kernel):
-                    _lod_kernel = kernel
-                else:
-                    log.warning("%s needs the model_lod_sizes kernel. Using the original 3dmr meshes.", LOD_ENV)
+                try:
+                    fast.require(0, "model_lod_sizes")
+                    fast.require_abi("MODEL_LOD_ABI", MODEL_LOD_ABI, "model_lod_sizes")
+                    _lod_kernel = fast._ef.model_lod_sizes
+                except (fast.NativeMissing, AttributeError) as e:
+                    log.warning("%s: using the original 3dmr meshes (%s)", LOD_ENV, e)
                 _lod_checked = True
     return _lod_kernel
 
 
 def lod_cache_parts():
     """Only road tiles with working adaptive LOD get a separate cache key."""
-    return ("3dmr-lod-v1",) if lod_enabled() else ()
+    return ("3dmr-lod", MODEL_LOD_ABI) if lod_enabled() else ()
 
 
 def search_ids(lat, lon, range_m, cache_dir, iface=None, timeout=30.0):

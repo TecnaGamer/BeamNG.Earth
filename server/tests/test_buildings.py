@@ -2363,6 +2363,53 @@ class CustomModelSuppressionTest(unittest.TestCase):
         self.assertEqual(len(entries), 1)
         self.assertIs(entries[0]["col"], False)
         self.assertEqual(radii, [])
+
+    def _lod_bake(self, model, kernel=lambda *_: (2, 48)):
+        """(the baked shape, the radii, what the kernel was asked) of model over one real house, detail levels on."""
+        house = bld.plan(rect(7, 8, 7, 7), {"class": "house", "height": 6.}, 0, 39.28, -76.59)
+        asked = []
+
+        def ask(*a):
+            asked.append(a)
+            return kernel(*a)
+        with (tempfile.TemporaryDirectory() as tmp,
+              mock.patch.dict(os.environ, {threedmr.LOD_ENV: "on"}),
+              mock.patch.object(threedmr, "_model_lod_kernel", return_value=ask),
+              mock.patch("buildings._model_mesh", return_value=self._gltf_mesh((7., 7.))),
+              mock.patch("threedmr.update_materials")):
+            entries, radii, _ = bld.custom_models(
+                self.f, [dict({"id": 90011, "xy": (110., 212.)}, **model)], lambda la, lo: np.zeros(np.shape(la)),
+                tmp, "/world", items=[(house, 0., 0.)], origin=(100., 200.))
+            shape = cdae.read(Path(tmp, Path(entries[0]["shape"]).name))
+        return shape, radii, asked, bld.build([(house, 0., 0.)], lite=True)
+
+    def test_a_real_procedural_building_is_the_far_detail(self):
+        shape, radii, asked, house = self._lod_bake({})
+        pos, _, tris, ids, names, colors = house
+        self.assertIsNotNone(colors)            # (the house has vertex colours, the imported mesh has none)
+        self.assertEqual(asked, [(1, 1, 0, len(tris), len(np.unique(ids)))])
+        self.assertEqual([d for d in shape["names"] if d.startswith("detail")], ["detail48", "detail2"])
+        near, far = shape["meshes"][:2]
+        self.assertEqual((near["indices"][0], far["indices"][0]), (3, 3 * len(tris)))
+        # the house stands where the procedural one would: its ENU position less the entry's own
+        want = pos + [100. - 110., 200. - 212., 0.]
+        got = np.frombuffer(far["verts"][2], "<f4").reshape(-1, 3)
+        np.testing.assert_allclose(got.min(0), want.min(0), atol=1e-3)
+        np.testing.assert_allclose(got.max(0), want.max(0), atol=1e-3)
+        used = {m["name"] for m in shape["materials"]}
+        self.assertLessEqual({names[i] for i in np.unique(ids)} | {"threedmr_90011"}, used)
+        self.assertEqual(len(radii), 1)
+
+    def test_storefronts_never_switch_to_a_procedural_building(self):
+        for model, circles in (({"local": {"storefront_overlay": True}}, 0),
+                               ({"local": {"branded_storefront": True}}, 1),
+                               ({"storefront_host": (110.5, 211.5)}, 1)):
+            with self.subTest(model=model):
+                shape, radii, asked, _ = self._lod_bake(model)
+                self.assertEqual(asked, [])
+                self.assertEqual([d for d in shape["names"] if d.startswith("detail")], ["detail2"])
+                self.assertEqual(len(radii), circles)
+
     def test_flag_without_native_lod_keeps_the_import(self):
         near = bld.plan(rect(7, 8, 7, 7), {"class": "house", "height": 6.}, 0, 39.28, -76.59)
         with (tempfile.TemporaryDirectory() as tmp,
