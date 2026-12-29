@@ -429,6 +429,104 @@ class CellsShortTableTest(unittest.TestCase):
             self.assertEqual(len(calls), 2)
 
 
+def _areas(x=0.0, build=1):
+    ring = np.array([[x, 0.0], [x + 10.0, 0.0], [x + 10.0, 10.0]])
+    return fast._ef.RoadsysAreas(np.array([2], np.uint64), ["secondary"], np.zeros(1, np.int64), np.zeros(1, np.int64),
+                                 np.zeros(1, np.int64), np.zeros(1, np.int64), np.array([0, 3], np.int64), ring, build)
+
+
+class DeckSegmentsTest(unittest.TestCase):
+    """roadsys._deck_segments: one RoadsysSegments (and its network) for the decks' reads over the same tables."""
+
+    def setUp(self):
+        import geodesy
+        import lanegraph
+        import roadsys
+        self.rs = roadsys
+        self.feats = {k: type("F", (), {"_road_revision": 1, "__len__": lambda self: 1})() for k in "ab"}
+        self.short = False
+        self.cc = roadsys._Cells(cell_fn=self.cell)
+        self.frame = geodesy.EnuFrame(39.0, -84.0)
+        self.made = []
+        for patch in (mock.patch.object(lanegraph, "_cell_lane_segments", return_value=({}, None)),
+                      mock.patch.object(roadsys, "_table", lambda key, f, rows: (key, f._road_revision)),
+                      mock.patch.object(roadsys, "_segments", self.segments)):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def cell(self, key):
+        if self.short:
+            revisit.fault(lidar=True)
+        return self.feats[key]
+
+    def segments(self, tables, frame, style, areas=None, fit=False, row_ids=None):
+        self.made.append(tables)
+        return object()
+
+    def get(self, keys="ab", frame=None, style=("s",), areas=None, fit=False):
+        return self.rs._deck_segments(self.cc, list(keys), {}, frame or self.frame, style, areas, fit)
+
+    def test_the_same_tables_share_one(self):
+        tables, segs = self.get()
+        self.assertEqual(tables, [("a", 1), ("b", 1)])
+        again = self.get()
+        self.assertEqual(again[0], tables)
+        self.assertIs(again[1], segs)
+        self.assertEqual(len(self.made), 1)
+
+    def test_every_input_makes_its_own(self):
+        import geodesy
+        segs = [self.get()[1], self.get("a")[1], self.get(style=("t",))[1],
+                self.get(frame=geodesy.EnuFrame(39.0, -84.5))[1], self.get(frame=geodesy.EnuFrame(39.0, -84.0, 5.0))[1],
+                self.get(areas=_areas())[1], self.get(areas=_areas(), fit=True)[1], self.get(areas=_areas(1.0))[1]]
+        self.assertEqual(len(self.made), len(segs))
+        self.assertEqual(len({id(s) for s in segs}), len(segs))
+        # (the areas by what they hold: read again they are another object)
+        self.assertIs(self.get(areas=_areas())[1], segs[5])
+        self.feats["b"]._road_revision = 2              # (lane tags joined after the first read)
+        tables, fresh = self.get()
+        self.assertEqual(tables[1], ("b", 2))
+        self.assertIsNot(fresh, segs[0])
+
+    def test_a_stand_in_layer_is_not_kept(self):
+        self.short = True
+        for n in (1, 2):
+            with revisit.scope() as b:
+                self.get()
+            self.assertFalse(b.inputs_complete, "each use is faulted")
+            self.assertEqual(len(self.made), n)
+        self.assertFalse(self.cc.segs)
+        self.short = False
+        with revisit.scope() as b:
+            self.get()
+        self.assertTrue(b.inputs_complete)
+        self.assertEqual(len(self.made), 3)
+
+    def test_a_table_read_again_after_a_fault_is_another(self):
+        """The rebuilt table has the short one's stamp: the short one's segments must not answer for it."""
+        import lanegraph
+        with mock.patch.object(lanegraph, "_cell_lane_segments",
+                               side_effect=lambda *a: (revisit.fault(lidar=True), ({}, None))[1]):
+            with revisit.scope() as b:
+                short = self.get()[1]
+            self.assertFalse(b.complete)
+        with mock.patch.object(self.rs.time, "monotonic", return_value=time.monotonic() + self.rs.SHORT_TTL_S + 1):
+            with revisit.scope() as b:
+                fresh = self.get()[1]
+            self.assertTrue(b.complete)
+        self.assertIsNot(fresh, short)
+
+    def test_the_oldest_unused_goes_first(self):
+        first = self.get()[1]
+        for i in range(self.rs.DECK_SEGS_KEPT):
+            self.get(style=(i,))
+            self.assertIs(self.get()[1], first)
+        self.assertEqual(len(self.cc.segs), self.rs.DECK_SEGS_KEPT)
+        n = len(self.made)
+        self.get(style=(0,))
+        self.assertEqual(len(self.made), n + 1)
+
+
 class ChainEndsTest(unittest.TestCase):
     def test_an_end_on_another_deck_of_the_chain_is_no_abutment(self):
         """(M5) roadsys._ends_on_decks: a viaduct's two parts 1.8 m apart (past endmatch's JOIN_M): each end's
@@ -600,6 +698,105 @@ class KeptEndsTest(unittest.TestCase):
         self.assertEqual(float(t[0]), 68.0)
         self.assertEqual(half, 5.0)
         self.assertGreaterEqual(revisit.ROADSYS_SURFACE_VERSION, 12)
+
+
+class DeckTopsKeptTest(unittest.TestCase):
+    """roadsys.deck_tops_kept: a bridge end's deck tops made once for every job that seats it."""
+
+    def setUp(self):
+        import roadsys
+        self.rs = roadsys
+        old = roadsys.GROUND_STATE
+        roadsys.clear_memory()
+        self.addCleanup(roadsys.set_ground_state, old)
+        self.layers = {k: self.layer(k) for k in ("a", "b")}
+        self.made = 0
+        self.status = "ok"
+        self.short = False
+
+    @staticmethod
+    def layer(key, version="v1", revision=0):
+        f = type("F", (), {})()
+        f._bnge_cell = (key, "roads", version)
+        f._road_revision = revision
+        return f
+
+    def make(self, layers):
+        self.made += 1
+        for k in ("a", "b"):
+            self.rs._road_layer(self.layers.get, k, layers)
+        if self.short:
+            revisit.fault(lidar=True)
+        return (self.status, np.full((3, 3), float(self.made)), np.array([[0, 1, 2]]), "chains")
+
+    def get(self, key=(1, 2)):
+        with revisit.scope() as b:
+            out = self.rs.deck_tops_kept(key, self.layers.get, self.make)
+        return out, b
+
+    def test_the_same_end_is_made_once(self):
+        first, _ = self.get()
+        again, b = self.get()
+        self.assertIs(again, first)
+        self.assertTrue(b.complete)
+        self.assertEqual(self.made, 1)
+        with self.assertRaises(ValueError):
+            again[1][0, 0] = 5.0            # (one job cannot change another's)
+        self.get((1, 3))
+        self.assertEqual(self.made, 2)
+
+    def test_a_changed_map_layer_makes_it_again(self):
+        self.get()
+        for n, changed in enumerate((self.layer("b", "v2"), self.layer("b", "v2", 1)), 2):
+            self.layers["b"] = changed
+            self.get()
+            self.assertEqual(self.made, n)
+            self.get()
+            self.assertEqual(self.made, n)
+        self.layers["b"] = self.layer("b", "v2", 1)     # (decoded again: the same layer)
+        self.get()
+        self.assertEqual(self.made, 3)
+
+    def test_a_layer_gone_short_is_not_answered_for(self):
+        self.get()
+        good = self.layers.pop("b")
+        _, b = self.get()
+        self.assertEqual(self.made, 2)
+        self.assertFalse(b.complete)
+        self.layers["b"] = good
+        _, b = self.get()
+        self.assertTrue(b.complete)
+
+    def test_a_short_read_is_not_kept(self):
+        self.short = True
+        for n in (1, 2):
+            _, b = self.get()
+            self.assertEqual(self.made, n)
+            self.assertFalse(b.complete)
+        self.short = False
+        self.status = "short"
+        self.get()
+        self.get()
+        self.assertEqual(self.made, 4)
+        self.assertFalse(self.rs._tops_memo)
+
+    def test_a_layer_without_its_version_is_not_kept(self):
+        del self.layers["a"]._bnge_cell
+        self.get()
+        self.get()
+        self.assertEqual(self.made, 2)
+
+    def test_another_ground_state_makes_it_again(self):
+        self.get()
+        self.rs.set_ground_state(("lids",))
+        self.get()
+        self.assertEqual(self.made, 2)
+        self.assertTrue(all(k[-1] == ("lids",) for k in self.rs._tops_memo))
+
+    def test_only_so_many_are_kept(self):
+        for i in range(self.rs.TOPS_KEPT + 5):
+            self.get((i,))
+        self.assertEqual(len(self.rs._tops_memo), self.rs.TOPS_KEPT)
 
 
 class EmbankTest(unittest.TestCase):
@@ -924,6 +1121,21 @@ class KernelTest(unittest.TestCase):
         self.assertLessEqual(x0, -400 - 50, "the whole stroke and the arms at its nodes")
         self.assertGreater(x0, -400 - 900, "no lane-graph walk without a fork or a lane change")
 
+    def test_segments_read_again_give_a_fresh_read(self):
+        """The network kept with the segments serves any box, features and cut as a table of its own does."""
+        shared = table(network())
+        for box in ([-128.0, -128.0, 128.0, 128.0], [390.0, -10.0, 410.0, 10.0], [-310.0, -20.0, -290.0, 20.0]):
+            for cut in ((4000.0, 2000.0), (300.0, 150.0), (4000.0, 2000.0)):
+                for field in (False, True):
+                    for features in (None, ["m"], ["b"]):
+                        got = fast._ef.roadsys_reads(shared, box, cut, field, features=features)
+                        want = fast._ef.roadsys_reads(table(network()), box, cut, field, features=features)
+                        self.assertEqual(got[:3], want[:3])
+
+    def test_areas_digest_follows_what_they_hold(self):
+        self.assertEqual(_areas().digest(), _areas().digest())
+        self.assertEqual(len({_areas().digest(), _areas(1.0).digest(), _areas(build=2).digest()}), 3)
+
     def test_the_read_list_is_all_a_build_needs(self):
         rows = network() + [seg("far", [[9000, 9000], [9400, 9000]], cons=[("x", 0)]),
                             seg("far2", [[9400, 9000], [9400, 9400]], cons=[("x", 0)])]
@@ -1223,6 +1435,235 @@ class StructuresTest(unittest.TestCase):
             self.assertAlmostEqual(a[2], ter(a[0]), places=3)
             self.assertAlmostEqual(b[2], ter(b[0]), places=3)
 
+    def _exact_deck(self, bridges, tunnels, floors, hill=0.0, turn=0.0, grounds=()):
+        """The exact variant of a tile's deck shape, built, written, read back and handed over on ground at 10 m:
+        bridges and tunnels [(line, half width)] (bridge and tunnel parts of the map; a bridge drawn from its line's
+        ends, top 10.12 m), floors: the lines the tunnels' floor slabs are drawn along (8.4 m wide, 9.95 m), hill: m the
+        ground rises a metre from x = -7 back, over the tunnel. turn: all of it turned about the origin. Returns (the
+        shape's triangles before, after ((k, 3, 3), turned back), whether each is concrete)."""
+        import blockworker
+        import cdae
+        import deckseat
+        import geotiles
+        import heightmap
+        import roadmesh
+        import roads
+        import roadsys
+        c, s = np.cos(turn), np.sin(turn)
+        R = np.array([[c, -s], [s, c]])
+
+        def rot(q):
+            return np.ascontiguousarray(np.asarray(q, np.float64) @ R.T)
+        rows = [("b", f"b{k}", 0, rot(q), hw) for k, (q, hw) in enumerate(bridges)]
+        rows += [("t", f"t{k}", 0, rot(q), hw) for k, (q, hw) in enumerate(tunnels)]
+        rows += [("g", f"g{k}", 0, rot(q), hw) for k, (q, hw) in enumerate(grounds)]
+        with mock.patch.object(roadsys, "_road_layer", return_value=[0]), \
+                mock.patch.object(roadsys, "_end_rows", return_value=rows), \
+                mock.patch.object(roadsys, "_to_frame_many", side_effect=lambda _f, ls: [np.array(v) for v in ls]), \
+                mock.patch.object(roadsys, "SKEW", False), mock.patch.object(roadsys, "XSEC", False):
+            ends = roadsys._ends_from(None, None, [0], (-120.0, -120.0, 120.0, 120.0))
+
+        chunks = []
+        for q, _hw in bridges:                  # (the road system's own faces, 8.9 m wide: roadsys._deck_faces)
+            a, b = np.asarray(q, np.float64)
+            left = np.array([a[1] - b[1], b[0] - a[0]]) / np.hypot(*(b - a)) * 4.45
+            chunks.append({"m": "road_asphalt_2lane", "w": 0.0, "tl": 11.0, "p": 20, "n": [], "tri": True, "fixed": True,
+                           "xy": rot([a - left, b - left, b + left, a + left]), "T": np.array([[0, 1, 2], [0, 2, 3]]),
+                           "deck_z": np.full(4, 10.12), "deck_depth": 1.2, "rs_face": True})
+        chunks += [{"m": "road_asphalt_2lane", "w": 8.4, "tl": 11.0, "p": 20, "deck": True, "fixed": True, "tunnel": True,
+                    "fid": f"t{k}", "n": np.c_[rot(q), np.full(len(q), 9.95)].tolist()} for k, q in enumerate(floors)]
+        P, T, UV, mats, M = roadmesh.deck(chunks, (0., 0., 0.), parapets=[])
+        blob = cdae.encode(P, T, uvs=UV, material=mats, tri_materials=M, object_name="road")
+        tile = geotiles.geobox(65536, 64004)
+        frame = tile.frame
+
+        def pre(la, lo):
+            x, y, _ = frame.geodetic_to_enu(la, lo, 0.)
+            back = np.asarray(x) * c + np.asarray(y) * s
+            return np.where(back < -7.0, 10.0 + hill * np.minimum(-7.0 - back, 9.0), 10.0)
+
+        def unseated(la, lo):
+            x, y, _ = frame.geodetic_to_enu(la, lo, 0.)
+            return pre(la, lo) - ends.drops(np.ravel(x), np.ravel(y)).reshape(np.shape(la))
+        pre.elev, pre.unseated = pre, unseated
+        with mock.patch.object(roadsys, "CEIL", True), mock.patch.object(deckseat, "ON", False), \
+                mock.patch.object(heightmap, "SQUARE", 1.), mock.patch.object(roads, "MOUTH_HANDOVER", True), \
+                mock.patch.object(blockworker, "_anchor_drawn", return_value=(frame, unseated, None, pre, None)), \
+                mock.patch.object(roadsys, "ends_for_box", return_value=ends), \
+                mock.patch.object(roads, "mouth_ends", return_value=None):
+            out = blockworker._deck_handover(blob, (0., 0., 0.), tile, frame, 0., 1, frame.lat0, frame.lon0, 15, 1/64)
+        self.assertIsNotNone(out)
+
+        def soup(b):
+            d = cdae.decode(b)
+            p, _uv, t, m = cdae.drawn_triangles([q for q in d["meshes"] if q["type"] == 0])
+            p = np.c_[p[:, :2] @ R, p[:, 2]]
+            return p[t], np.array([d["materials"][k]["name"] == roadmesh.DECK_SIDE for k in m])
+        return soup(blob), soup(out)
+
+    @staticmethod
+    def _floor_area(soup):          # (m2 of the tunnels' floor slabs: the concrete facing up at their level, down under it)
+        import roadmesh
+        v, side = soup
+        nz = np.cross(v[:, 1] - v[:, 0], v[:, 2] - v[:, 0])[:, 2] / 2
+        at = [side & (np.abs(v[:, :, 2] - z) < 0.01).all(1) for z in (9.95, 9.95 - roadmesh.DECK_DEPTH)]
+        return float(nz[at[0] & (nz > 0)].sum()), float(-nz[at[1] & (nz < 0)].sum())
+
+    @staticmethod
+    def _face_area(soup, line, half=5.0):   # (m2 of concrete across the end line of the bridge part `line` starts, the
+        # triangles that reach within `half` of its middle)
+        v, side = soup
+        a, b = (np.asarray(q, np.float64) for q in line[:2])
+        u = (b - a) / np.hypot(*(b - a))
+        q = v[:, :, :2] - a
+        lat = q @ np.array([-u[1], u[0]])
+        on = side & (np.abs(q @ u) < 0.004).all(1) & (lat.min(1) < half) & (lat.max(1) > -half)
+        return float(np.sqrt((np.cross(v[on][:, 1] - v[on][:, 0], v[on][:, 2] - v[on][:, 0]) ** 2).sum(1)).sum() / 2)
+
+    def test_a_tunnels_floor_is_not_the_deck_that_hands_over(self):
+        """The road train, 2026-12-26 (Fort Pitt's outbound tube lost the floor of its last 21 m to its bridge's hand-over;
+        rules on where a piece lies then left the end face of a deck near a second bridge end across the lanes): a
+        tunnel's floor is the tunnel's by what drew it. Whatever ends are near, all of it stays, and every deck's end face
+        goes."""
+        h = 4.0
+        cases = {}
+        for xe in (0.3, 0.7):
+            cases[f"one bridge at {xe}, a hill over the tunnel"] = (
+                [([[xe, .2], [60., .2]], h)], [([[-100., .2], [xe, .2]], h)], [[[-60., .2], [xe - .5, .2]]], 1.0, 0.0)
+            for gap in (12., 20., 20.4, 28.4, 34.):
+                for turn in (0.0, np.radians(30.0)):
+                    x1 = xe - gap
+                    cases[f"{gap} m tunnel between two bridges, end {xe}, turned {turn:.2f}"] = (
+                        [([[xe, .2], [xe + 45., .2]], h), ([[x1, .2], [x1 - 45., .2]], h)], [([[x1, .2], [xe, .2]], h)],
+                        [[[x1 + .5, .2], [xe - .5, .2]]], 0.0, turn)
+        for deg, far in ((8., 38.), (12., 35.), (20., 33.)):
+            u = np.array([np.cos(np.radians(deg)), np.sin(np.radians(deg))])
+            j, e = np.array([-25., .2]), np.array([-25., .2]) + far * u
+            cases[f"a branch at {deg} degrees in the tunnel, its bridge farther on"] = (
+                [([[.7, .2], [45.7, .2]], h), ([e, e + 45. * u], h)],
+                [([[-100., .2], j], h), ([j, [.7, .2]], h), ([j, e], h)],
+                [[[-60., .2], [.2, .2]], [j + 20. * u, e - .5 * u]], 0.0, 0.0)
+        for sep in (7., 8., 11.):
+            cases[f"twin bridges {sep} m apart, one's end 10 m farther on"] = (
+                [([[.7, .2], [45.7, .2]], h), ([[10.7, .2 + sep], [55.7, .2 + sep]], h)],
+                [([[-100., .2], [.7, .2]], h), ([[-100., .2 + sep], [10.7, .2 + sep]], h)],
+                [[[-60., .2], [.2, .2]], [[-60., .2 + sep], [10.2, .2 + sep]]], 0.0, 0.0)
+        for name, (bridges, tunnels, floors, hill, turn) in cases.items():
+            with self.subTest(name):
+                was, got = self._exact_deck(bridges, tunnels, floors, hill, turn)
+                self.assertGreater(min(self._floor_area(was)), 50.0)
+                for a, b in zip(self._floor_area(got), self._floor_area(was)):
+                    self.assertAlmostEqual(a, b, delta=0.05, msg="the floor's top and its underside")
+                # (a tunnel's floor changes nothing of what becomes of the decks)
+                _, bare = self._exact_deck(bridges, tunnels, [], hill, turn)
+                for line, _hw in bridges:
+                    self.assertGreater(self._face_area(was, line), 10.0)
+                    self.assertAlmostEqual(self._face_area(got, line), self._face_area(bare, line), places=3)
+                    self.assertEqual(self._face_area(got, line, 2.5), 0.0, "a deck's end face across the lanes")
+
+    def test_the_floor_slabs_are_a_slot_of_their_own_in_the_shape(self):
+        """deck() marks a tunnel's floor slab by a second slot of the same concrete, read back from the written shape; a
+        tile without a tunnel has the same bytes as ever."""
+        import roadmesh
+        deck = {"m": "road_asphalt_2lane", "w": 8., "tl": 11., "p": 20, "deck": True, "fixed": True, "n": [[0, 0, 20.], [50, 0, 20.]]}
+        floor = dict(deck, tunnel=True, n=[[-50, 0, 20.], [0, 0, 20.]])
+        P, T, _uv, mats, M = roadmesh.deck([deck, floor], (0., 0., 0.), parapets=[])
+        self.assertEqual(mats, [roadmesh.DECK_SIDE, roadmesh.DECK_TOP, roadmesh.DECK_SIDE])
+        own = roadmesh.floor_slot(mats)
+        self.assertEqual(own, 2)
+        self.assertLessEqual(P[T[M == own]][:, :, 0].max(), 0.0)
+        self.assertGreaterEqual(P[T[M != own]][:, :, 0].min(), 0.0)
+        self.assertEqual(roadmesh.deck([deck], (0., 0., 0.), parapets=[])[3], [roadmesh.DECK_SIDE, roadmesh.DECK_TOP])
+        self.assertIsNone(roadmesh.floor_slot([roadmesh.DECK_SIDE, roadmesh.DECK_TOP]))
+
+    def _exact_mouth(self, bridge, floor, mouth=True):
+        """A tile's deck shape as deck() writes it (bridge: a deck from x = .3 to 40, floor: a tunnel's floor slab 12 m
+        beside it, ending at x = 30), handed over with the deck's ground end at (.3, .2) and (mouth) a box mouth at
+        (30, 8.2), its zone over both. Returns (the materials read back, each pass's (top, the materials given to it),
+        the area of the asphalt facing up in the shape handed over, its triangles)."""
+        import blockworker
+        import cdae
+        import deckseat
+        import geotiles
+        import heightmap
+        import roadmesh
+        import roads
+        import roadsys
+        chunks = []
+        if bridge:
+            chunks.append({"m": "road_asphalt_2lane", "w": 0.0, "tl": 11.0, "p": 20, "n": [], "tri": True, "fixed": True,
+                           "xy": np.array([[.3, -4.25], [40., -4.25], [40., 4.65], [.3, 4.65]]),
+                           "T": np.array([[0, 1, 2], [0, 2, 3]]), "deck_z": np.full(4, 10.12), "deck_depth": 1.2,
+                           "rs_face": True})
+        if floor:
+            chunks.append({"m": "road_asphalt_2lane", "w": 8.4, "tl": 11.0, "p": 20, "deck": True, "fixed": True,
+                           "tunnel": True, "fid": "t0", "n": [[-40., 12.2, 9.95], [30., 12.2, 9.95]]})
+        P, T, UV, mats, M = roadmesh.deck(chunks, (0., 0., 0.), parapets=[])
+        blob = cdae.encode(P, T, uvs=UV, material=mats, tri_materials=M, object_name="road")
+        read = [m["name"] for m in cdae.decode(blob)["materials"]]
+        tile = geotiles.geobox(65536, 64004)
+        frame = tile.frame
+
+        def ends_at(y):
+            return _ends([([[0.3, y], [60., y]], 4.)], [([[-40., y], [0.3, y]], 4.)])
+        ends = ends_at(.2)
+        mouths = _ends([([[30., 8.2], [-30., 8.2]], 4.)], [([[70., 8.2], [30., 8.2]], 4.)])     # (the box runs back, -x)
+        ref = np.array([[-40., 8., 9.95, 30., 8., 9.95, 30., 16.4, 9.95], [-40., 8., 9.95, 30., 16.4, 9.95, -40., 16.4, 9.95]])
+
+        def pre(la, lo):
+            return np.full(np.shape(la), 10.0)
+
+        def unseated(la, lo):
+            x, y, _ = frame.geodetic_to_enu(la, lo, 0.)
+            drops = ends.drops(x.ravel(), y.ravel()) + mouths.drops(x.ravel(), y.ravel())
+            return pre(la, lo) - drops.reshape(la.shape)
+        pre.elev, pre.unseated = pre, unseated
+        passes, zone = [], blockworker._handover_zone
+
+        def spy(_ends_, _W, _UV, T_, M_, top, *args):
+            passes.append((top, set(M_.tolist())))
+            return zone(_ends_, _W, _UV, T_, M_, top, *args)
+        with mock.patch.object(roadsys, "CEIL", True), mock.patch.object(deckseat, "ON", False), \
+                mock.patch.object(heightmap, "SQUARE", 1.), mock.patch.object(roads, "MOUTH_HANDOVER", True), \
+                mock.patch.object(blockworker, "_anchor_drawn", return_value=(frame, unseated, None, pre, None)), \
+                mock.patch.object(blockworker, "_handover_zone", spy), \
+                mock.patch.object(roadsys, "ends_for_box", return_value=ends), \
+                mock.patch.object(roads, "mouth_ends", return_value=mouths if mouth else None), \
+                mock.patch.object(roads, "mouth_tops", return_value=ref):
+            out = blockworker._deck_handover(blob, (0., 0., 0.), tile, frame, 0., 1, frame.lat0, frame.lon0, 15, 1/64)
+        self.assertIsNotNone(out)
+        d = cdae.decode(out)
+        p, _uv, t, m = cdae.drawn_triangles([q for q in d["meshes"] if q["type"] == 0])
+        names = [q["name"] for q in d["materials"]]
+        v = p[t]
+        nz = np.cross(v[:, 1] - v[:, 0], v[:, 2] - v[:, 0])[:, 2] / 2
+        top = np.array([names[k] == roadmesh.DECK_TOP for k in m])
+        return read, passes, float(nz[top & (nz > 0)].sum()), v
+
+    def test_the_mouths_take_the_floor_alone_beside_a_deck(self):
+        import roadmesh
+        read, passes, area, _v = self._exact_mouth(True, True)
+        self.assertEqual(read, [roadmesh.DECK_SIDE, roadmesh.DECK_TOP, roadmesh.DECK_SIDE])
+        self.assertEqual(passes, [(1, {0, 1}), (2, {2})])
+        self.assertGreater(area, 300.0)
+        self.assertAlmostEqual(area, self._exact_mouth(True, True, mouth=False)[2], delta=0.05)
+
+    def test_the_mouths_take_nothing_of_a_bridge_without_a_floor(self):
+        """The written shape drops the floors' unused slot: its DECK_SIDE is the bridge's concrete, not a floor."""
+        import roadmesh
+        read, passes, area, _v = self._exact_mouth(True, False)
+        self.assertEqual(read, [roadmesh.DECK_SIDE, roadmesh.DECK_TOP])
+        self.assertEqual(passes, [(1, {0, 1})])
+        self.assertGreater(area, 300.0)
+        self.assertAlmostEqual(area, self._exact_mouth(True, False, mouth=False)[2], delta=0.05)
+
+    def test_a_floor_alone_hands_over_at_its_mouth(self):
+        import roadmesh
+        read, passes, _area, v = self._exact_mouth(False, True)
+        self.assertEqual(read, [roadmesh.DECK_SIDE])
+        self.assertEqual(passes, [(0, {0})])
+        self.assertGreater(len(v), 100)         # (rebuilt on the lattice: the slab as built is far fewer)
+
     def test_exact_tile_rebuilds_deck_and_box_mouth(self):
         import blockworker
         import cdae
@@ -1243,8 +1684,12 @@ class StructuresTest(unittest.TestCase):
         p, uv, tris, mats = _deck(-5., 40., 4.45, 0.03)
         floor = p + [0., 20., 0.]
         ref = floor[tris].reshape(-1, 9)
-        blob = cdae.encode(np.vstack((p, floor)), np.vstack((tris, tris + len(p))), uvs=np.vstack((uv, uv)),
-                           material=[roadmesh.DECK_TOP, roadmesh.DECK_SIDE], tri_materials=np.r_[mats * 0, mats])
+        # (as deck() writes a bridge and a floor: the deck's concrete, its asphalt top, the floors' own slot)
+        blob = cdae.encode(np.vstack((p, floor, p - [0., 0., 1.])),
+                           np.vstack((tris, tris + len(p), tris[:, ::-1] + 2 * len(p))), uvs=np.vstack((uv, uv, uv)),
+                           material=[roadmesh.DECK_SIDE, roadmesh.DECK_TOP, roadmesh.DECK_SIDE],
+                           tri_materials=np.r_[mats, mats * 2, mats * 0])
+        self.assertEqual(roadmesh.floor_slot([m["name"] for m in cdae.decode(blob)["materials"]]), 2)
 
         def pre(la, lo):
             return np.zeros_like(la)
@@ -1453,6 +1898,18 @@ class CeilTest(unittest.TestCase):
         _e, c = self.ceil([self.low()], grounds=[([[30.0, -40.0], [30.0, 40.0]], 3.0)])
         got = c.ground(np.array([30.0, 35.5, 36.5, 42.0]), np.array([1.0, 1.0, 1.0, 1.0]), np.full(4, 10.0))
         self.assertEqual(np.round(got, 9).tolist(), [10.0, 10.0, 9.5, 8.5])
+
+    def test_a_narrow_roads_fill_does_not_stand_over_a_decks_end(self):
+        # (Fort Pitt, 2026-12-26: a 3 m service road ending on the motorway's approach, its fill 4 m over the deck's end)
+        x, y = np.array([0.0, 1.0, 1.0, 3.0, -1.0, 1.0]), np.array([0.0, 4.5, 0.0, 0.0, 0.0, 5.5])
+        z = np.full(6, 14.0)
+        _e, c = self.ceil([self.low()], grounds=[([[-2.0, -40.0], [-2.0, 0.0]], 1.5)])
+        self.assertEqual(np.round(c.ground(x, y, z), 9).tolist(), [9.7, 9.7, 9.7, 9.7, 14.0, 14.0])
+        # a road as wide as the deck across the approach keeps its ground, and the ground the deck meets stays as it was
+        _e, c = self.ceil([self.low()], grounds=[([[-2.0, -40.0], [-2.0, 40.0]], 5.0)])
+        self.assertEqual(c.ground(x[:3], y[:3], z[:3]).tolist(), [14.0] * 3)
+        _e, c = self.ceil([self.low()])
+        self.assertEqual(c.ground(x[:3], y[:3], np.full(3, 10.25)).tolist(), [10.25] * 3)
 
     def test_same_ground_whatever_the_order_of_the_decks(self):
         a = self.low()
@@ -1804,13 +2261,13 @@ class SkewTest(unittest.TestCase):
 
 
 class KernelVersionTest(unittest.TestCase):
-    """(694, Codex r252r; 697 after the tq265 friday merge with roads-worse-fix's 695) the heights and surface kernels need the native module of QP_FORMAT 11 (the landing's knot
+    """(711: QP_FORMAT 16, SQ_FORMAT 14; 710 after the road train's pictures, 709 after its drives: SQ_FORMAT 13; 708 the road train: QP_FORMAT 15, SQ_FORMAT 12; before it 694, Codex r252r; 697 after the tq265 friday merge with roads-worse-fix's 695) the heights and surface kernels need the native module of QP_FORMAT 11 (the landing's knot
     bounds) and R1: an R1-only build claimed 690. (tq259 r15: R2's qtaper, PIN_TAPER_KERNEL, cut.)"""
 
-    def test_the_kernels_name_697(self):
+    def test_the_kernels_name_711(self):
         import grading
         import roadsys
-        self.assertEqual((roadsys.HEIGHTS_KERNEL, roadsys.SURFACE_KERNEL), (697, 697))
+        self.assertEqual((roadsys.HEIGHTS_KERNEL, roadsys.SURFACE_KERNEL), (711, 711))
         self.assertFalse(hasattr(grading, "PIN_TAPER_KERNEL"))
         self.assertFalse(hasattr(roadsys, "dig_taper"))
 
@@ -1870,7 +2327,7 @@ class GroundStateMemoTest(unittest.TestCase):
         import roadsys
         names = self._memos()
         for want in ("_squares", "_short_sq", "_pins", "_cells_of", "_run_memo", "_kept_memo", "_views", "_ceil_memo",
-                     "_ends_memo"):
+                     "_ends_memo", "_tops_memo"):
             self.assertIn(want, names)
         old = roadsys.GROUND_STATE
         try:
@@ -2082,7 +2539,9 @@ class SquarePinsTest(unittest.TestCase):
             with mock.patch.object(roadsys, "square", lambda *a, **k: None):
                 roadsys._pins.clear()
                 self.assertFalse(ask())
-            self.assertIs(blockworker.heights_whole({}, n, chunks, 0, 0, size)["seatComplete"], False)
+            info = blockworker.heights_whole({}, n, chunks, 0, 0, size)
+            self.assertIs(info["seatComplete"], False)
+            self.assertEqual(info["heightsMissed"], roadsys.MISSED[0] - n)      # (the reason its rebuild logs)
         self.assertTrue(all(chunks.get(k) is None for k in ks))
         self.assertIsNotNone(chunks.get((9, 9)))        # (another block's)
 

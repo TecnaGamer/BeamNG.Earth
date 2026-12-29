@@ -5,6 +5,10 @@
   "beamngEarth.hud.banner.description": "Indica qué le ocurre al servidor del mundo y qué puedes hacer. Se oculta si todo funciona bien.",
   "beamngEarth.hud.credits.name": "BeamNG.Earth: Fuentes de datos",
   "beamngEarth.hud.credits.description": "Muestra las fuentes de los datos cartográficos de tu entorno. Sus licencias requieren una atribución visible.",
+  "beamngEarth.hud.place.description": "La ciudad y la región en las que estás, sobre las coordenadas del minimapa.",
+  "beamngEarth.hud.place.name": "BeamNG.Earth: Ciudad",
+  "beamngEarth.hud.navigation.name": "BeamNG.Earth: Navegación",
+  "beamngEarth.hud.navigation.description": "El próximo giro de tu ruta GPS con su vía y sus carriles, la distancia y el tiempo restantes y el límite de velocidad.",
   "beamngEarth.hud.status.name": "BeamNG.Earth: Barra de estado",
   "beamngEarth.hud.status.description": "Muestra la calle, la localidad, el país y el progreso de carga del mundo en BeamNG.Earth.",
   "beamngEarth.controls.devToggle.title": "BeamNG.Earth: Alternar indicadores de desarrollo",
@@ -15,6 +19,8 @@
   "beamngEarth.controls.reportNote.desc": "Toma una captura y registra la ubicación, el rendimiento y el hardware. Abre un formulario para reportar errores del mapa, fallas, problemas de rendimiento o ideas y guarda un reporte listo para publicar en GitHub (Ctrl+Shift+E).",
   "beamngEarth.controls.reportBench.title": "BeamNG.Earth: Perfil de rendimiento (30 s)",
   "beamngEarth.controls.reportBench.desc": "Registra los tiempos de fotograma durante 30 s mientras manejas y luego abre el reporte de rendimiento (Ctrl+Shift+Y).",
+  "beamngEarth.controls.busLines.title": "BeamNG.Earth: líneas de autobús",
+  "beamngEarth.controls.busLines.desc": "Abre la ventana de líneas de autobús: busca las líneas reales cercanas (de OpenStreetMap) y maneja una, con sus paradas en orden en los letreros del autobús urbano.",
   "beamngEarth.controls.nearestStation.title": "BeamNG.Earth: Ruta a la estación más cercana",
   "beamngEarth.controls.nearestStation.desc": "Configura el GPS para ir a la gasolinera más cercana o a la estación de carga más próxima si el auto es eléctrico (Ctrl+Shift+Q). El aviso de combustible bajo indica este atajo.",
   "beamngEarth.controls.mapToggle.title": "BeamNG.Earth: Mapa del mundo",
@@ -32,5 +38,9 @@
   "beamngEarth.controls.airTrafficSounds.title": "Tráfico aéreo en vivo: activar o desactivar sonidos",
   "beamngEarth.controls.airTrafficSounds.desc": "Activa o desactiva los sonidos de los aviones cercanos (Ctrl+Alt+S).",
   "beamngEarth.controls.airTrafficFollow.title": "Tráfico aéreo en vivo: seguir o entrar en un avión",
-  "beamngEarth.controls.airTrafficFollow.desc": "Presiona una vez para seguir al avión más cercano al centro de la pantalla. Presiona otra vez para entrar y mirar con el mouse. La tercera vez devuelve la cámara (Ctrl+Alt+F)."
+  "beamngEarth.controls.airTrafficFollow.desc": "Presiona una vez para seguir al avión más cercano al centro de la pantalla. Presiona otra vez para entrar y mirar con el mouse. La tercera vez devuelve la cámara (Ctrl+Alt+F).",
+  "beamngEarth.controls.railPlace.title": "BeamNG.Earth: poner el tren sobre los rieles",
+  "beamngEarth.controls.railPlace.desc": "Con «Rieles ferroviarios sólidos» activado: coloca tu tren y sus vagones enganchados en la vía libre más cercana; si la presionas de nuevo, en la siguiente. También en el menú radial. Sin tecla asignada por defecto.",
+  "beamngEarth.controls.railSwitch.title": "BeamNG.Earth: cambiar el próximo desvío",
+  "beamngEarth.controls.railSwitch.desc": "Sobre rieles (con «Rieles ferroviarios sólidos» activado): el próximo desvío delante de tu tren lleva hacia el otro lado. Sin tecla asignada por defecto."
 }

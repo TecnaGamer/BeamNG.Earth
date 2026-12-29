@@ -5,7 +5,8 @@ A walkway's bridge pieces (the classes grading.WALK_SPAN_CLASSES, OSM bridge=*) 
 piers, in the road tile's railway mesh (railways.tile_mesh: drawn, and colliding through its lean collider). The deck
 runs straight between the ground at its ends (on a bank it may rest on the ground). Only where that line clears what
 it crosses: a carriageway under it by CLEAR_ROAD_M, the ground by CLEAR_GROUND_M somewhere, never buried more than
-BURIED_M (inside END_M of its ends it may meet anything). A footbridge
+BURIED_M (inside END_M of its ends it may meet anything). There its edges ease into the bank's slope where no other
+tile draws that end and no road lies under it (native/earthfast/src/footlanding.rs). A footbridge
 over a street at grade in the elevation data (an overpass whose stairs or ramps the map has as other ways) would
 need those climbs, and a slab at the street's level would block it: those are left out, as before.
 Walkway tunnels stay as they are (the walkway is not drawn on the ground either).
@@ -14,6 +15,7 @@ from dataclasses import dataclass
 
 import numpy as np
 import dnp
+import fast
 
 WALK_CLASSES = ("footway", "path", "pedestrian", "cycleway", "bridleway", "steps")   # (grading.WALK_SPAN_CLASSES)
 STEP_M = 2.0                # m between cross-sections (railways.STEP_M)
@@ -37,6 +39,8 @@ PIER_EVERY = 20.0           # m between piers
 PIER_ALONG = 0.6            # m
 PIER_MIN_H = 2.0            # m: a lower deck stands on its ends alone
 REACH_M = 30.0              # m round the tile the walkway bridges are taken
+ALONE_M = 7.0               # m inside the box add() draws that no neighbouring tile draws: twice the tiles' overlap
+                            # (roads.OVERLAP 2 m), the row drawn past it (STEP_M) and 1 m for the two frames
 
 
 WALK_SURFACES = {"concrete": "bne_bridge_concrete", "asphalt": "bne_bridge_asphalt", "wood": "bne_bld_siding",
@@ -67,13 +71,116 @@ def _width(feats, i, cls):
     return WIDTH_M.get(cls, WIDTH_DEFAULT_M)
 
 
+def _feat_level(feats, idx):
+    """Numeric level rule value for feature idx, or None if unset."""
+    import roads
+    rules = getattr(feats, "rules", None) or {}
+    val = roads._rule_value(rules.get("level"), idx)
+    if val is None:
+        return None
+    try:
+        return float(val)
+    except (TypeError, ValueError):
+        return None
+
+
+def _road_bridge_decks(frame, cells, near):
+    """[(xy, half width m with the sidewalks the deck draws, level, box)]: the road bridges in cells near the box near, for
+    the footbridges that are such a deck's own sidewalk."""
+    import mapgeom
+    import roads
+    m = LEN_RANGE_M[1] + 60.0       # (a piece near the tile reaches this far from it at most, and a deck's half width)
+    far = (near[0] - m, near[1] - m, near[2] + m, near[3] + m)
+
+    decks = []
+    for feats in cells:
+        if feats is None or len(feats) == 0 or "class" not in feats.attrs:
+            continue
+        cls = np.asarray(feats.attrs["class"]).astype(str)
+        walkway = np.isin(cls, WALK_CLASSES)
+        if walkway.any():
+            walkway &= ~roads.cycle_streets(feats)
+        specs = roads.bridge_specs(feats)
+        bx = ground = None
+        for i, sp in enumerate(specs):
+            if sp is None or walkway[i]:
+                continue
+            bx = feats.boxes(frame) if bx is None else bx
+            if not _box_hit(bx[i], far):
+                continue
+            ground = roads.road_specs(feats) if ground is None else ground
+            dw = roads.deck_walks(feats, i, ground)     # (Spec.walk is 2.5 m on every spec, sidewalk or not)
+            hw = 0.5 * float(sp.width) + (dw[0] + 1.0 if dw is not None and len(dw[1]) == 2 else 0.5)
+            lvl = _feat_level(feats, i)
+            for ll in roads.bridge_parts(feats, i):
+                arr = np.asarray(ll, np.float64)
+                if len(arr) < 2:
+                    continue
+                e, n = mapgeom.enu_xy(feats, frame, arr)
+                r_xy = np.column_stack([np.asarray(e, np.float64), np.asarray(n, np.float64)])
+                lo, hi = r_xy.min(0) - hw, r_xy.max(0) + hw
+                decks.append((r_xy, hw, lvl, (lo[0], lo[1], hi[0], hi[1])))
+    return decks
+
+
+def _on_road_bridge_deck(xy, rdecks, fb_level=None):
+    """True if footbridge xy rides parallel along a road bridge deck / sidewalk wing at the same level."""
+    if not rdecks or len(xy) < 2:
+        return False
+    pts = [xy[0]]
+    tang = []
+    for a, b in zip(xy[:-1], xy[1:]):
+        d = b - a
+        L = float(dnp.hypot(d[0], d[1]))
+        if L <= 1e-6:
+            continue
+        u = d / L
+        n_sub = max(1, int(np.ceil(L / 1.5)))
+        for k in range(1, n_sub + 1):
+            pts.append(a + (k / n_sub) * d)
+            tang.append(u)
+    if not tang:
+        return False
+    s_xy = np.asarray(pts[1:], np.float64)
+    s_u = np.asarray(tang, np.float64)
+    on_wing = np.zeros(len(s_xy), dtype=bool)
+    fb_eff = 1.0 if fb_level is None else float(fb_level)
+    box = (s_xy[:, 0].min(), s_xy[:, 1].min(), s_xy[:, 0].max(), s_xy[:, 1].max())
+    for r_xy, hw, r_lvl, rb in rdecks:
+        if not _box_hit(rb, box):
+            continue
+        r_eff = 1.0 if r_lvl is None else float(r_lvl)
+        if abs(fb_eff - r_eff) >= 0.9:
+            continue
+        seg = r_xy[1:] - r_xy[:-1]
+        l2 = (seg * seg).sum(axis=1)
+        ok = l2 > 1e-12
+        if not ok.any():
+            continue
+        a = r_xy[:-1][ok]
+        ab = seg[ok]
+        l2o = l2[ok]
+        lo = dnp.hypot(ab[:, 0], ab[:, 1])
+        tu = ab / lo[:, None]
+        rel = s_xy[:, None, :] - a[None, :, :]
+        t = np.clip((rel * ab[None, :, :]).sum(axis=2) / l2o[None, :], 0.0, 1.0)
+        proj = a[None, :, :] + t[..., None] * ab[None, :, :]
+        dist = dnp.hypot(s_xy[:, None, 0] - proj[..., 0], s_xy[:, None, 1] - proj[..., 1])
+        dots = np.abs(s_u[:, None, 0] * tu[None, :, 0] + s_u[:, None, 1] * tu[None, :, 1])
+        hit = ((dist <= hw) & (dots >= 0.85)).any(axis=1)
+        on_wing |= hit
+    return float(on_wing.mean()) >= 0.85
+
+
 def parts(frame, cells, box, reach=REACH_M):
     """[(fid, xy (k, 2) every STEP_M, width m, style)]: the walkways' bridge pieces near box (x0, y0, x1, y1), each feature
     once (by id), in id order."""
     import mapgeom
     import railways
     import roads
+    cells = list(cells)
     near = (box[0] - reach, box[1] - reach, box[2] + reach, box[3] + reach)
+    rdecks = None
     seen, out = set(), []
     for feats in cells:
         if feats is None or len(feats) == 0 or "class" not in feats.attrs:
@@ -95,6 +202,7 @@ def parts(frame, cells, box, reach=REACH_M):
             if not _box_hit(fb[i], near):
                 continue
             seen.add(fid)
+            fb_lvl = _feat_level(feats, i)
             for kind, rings in railways._pieces(feats, i):
                 if kind != "bridge":
                     continue
@@ -107,6 +215,10 @@ def parts(frame, cells, box, reach=REACH_M):
                     xy = railways._resample(xy, STEP_M)
                     L = float(railways._arc(xy)[-1]) if len(xy) >= 2 else 0.0
                     if LEN_RANGE_M[0] <= L <= LEN_RANGE_M[1]:
+                        if rdecks is None:
+                            rdecks = _road_bridge_decks(frame, cells, near)
+                        if _on_road_bridge_deck(xy, rdecks, fb_lvl):
+                            continue
                         w = _width(feats, i, c)
                         surface = roads.surface_token(roads._map_surface_value(feats, i))
                         if surface == "paved":
@@ -180,6 +292,24 @@ def _open_railing(mesh, edge, height, outer, stations, posts, material):
         mesh.boxes(centres, np.c_[sideways[:, 1], -sideways[:, 0]], sideways, r, r, base, base + PARAPET_H, material)
 
 
+def _segments(crossers):
+    """The crossers' centrelines as (a (n, 2), b (n, 2), half width (n,)): foot_landing_points' carriageways."""
+    lines = [(np.asarray(line, np.float64)[:, :2], hw) for line, hw, _z in crossers if len(line) >= 2]
+    if not lines:
+        return np.zeros((0, 2)), np.zeros((0, 2)), np.zeros(0)
+    return (np.concatenate([ln[:-1] for ln, _ in lines]), np.concatenate([ln[1:] for ln, _ in lines]),
+            np.concatenate([np.full(len(ln) - 1, float(hw)) for ln, hw in lines]))
+
+
+def _edges(xy, u, s, z, half, ex, roads, ground):
+    """The heights of a deck's left and right edge: z, its ends landed on the bank (footlanding.rs)."""
+    fast.require_far_lease("footbridge landings")     # (fast.LATE_KERNELS: a module without them says so)
+    ends, pts = fast._ef.foot_landing_points(xy, u, s, half, tuple(float(v) for v in ex), ALONE_M, *roads)
+    if not any(ends):
+        return z, z
+    return fast._ef.foot_landing(s, z, half, ends, np.asarray(ground(pts), np.float64).reshape(-1))
+
+
 def add(mesh, bridges, ground, crossers, ex, concrete, small, obstacles=None):
     """The decks of bridges (parts') into railways' _Mesh mesh: the slab and its parapets over the points within ex (the
     tile's box with its overlap), the piers into small (railways.tile_mesh draws them with the sleepers, as room
@@ -190,6 +320,7 @@ def add(mesh, bridges, ground, crossers, ex, concrete, small, obstacles=None):
     allxy = np.concatenate([xy for _, xy, _, _ in bridges])
     zg_all = np.asarray(ground(allxy), np.float64)
     up = np.array([0., 0., 1.])
+    roads = _segments(crossers)
     k = 0
     for _, xy, w, style in bridges:
         zg = zg_all[k:k + len(xy)]
@@ -209,17 +340,18 @@ def add(mesh, bridges, ground, crossers, ex, concrete, small, obstacles=None):
         s = railways._arc(xy)
         half = w / 2.0
         all_left, all_right = xy + u * half, xy - u * half
+        zl, zr = _edges(xy, u, s, z, half, ex, roads, ground)
         posts = np.linspace(0., s[-1], 1 + int(np.ceil(s[-1] / RAIL_POST_M))) if open_rails else np.empty(0)
         for i, j in railways._runs(~inside):
             sl = slice(i, j + 1)
             uu, v = u[sl], s[sl] / 3.0
             out_l = np.c_[uu, np.zeros(len(uu))]
-            left, right, t = all_left[sl], all_right[sl], z[sl]
-            mesh.strip(np.c_[left, t], np.c_[right, t], 0.0, w / 3.0, v, material, up)
-            mesh.strip(np.c_[left, t - depth], np.c_[right, t - depth], 0.0, w / 3.0, v, concrete, -up)
+            left, right = all_left[sl], all_right[sl]
+            mesh.strip(np.c_[left, zl[sl]], np.c_[right, zr[sl]], 0.0, w / 3.0, v, material, up)
+            mesh.strip(np.c_[left, zl[sl] - depth], np.c_[right, zr[sl] - depth], 0.0, w / 3.0, v, concrete, -up)
             for sg in (1, -1):
                 o = out_l * sg
-                edge = left if sg == 1 else right
+                edge, t = (left, zl[sl]) if sg == 1 else (right, zr[sl])
                 if open_rails:
                     mesh.strip(np.c_[edge, t], np.c_[edge, t - depth], 0.0, depth / 3.0, v, concrete, o)
                     near_posts = posts[(posts >= s[i]) & (posts <= s[j])]

@@ -28,6 +28,14 @@ PARK_CLASSES = {"residential", "tertiary", "secondary", "unclassified", "living_
 SPOT_LEN_M = 6.5            # a spot's length along the curb (US parallel parking: 6-7 m)
 SPOT_W_M = 2.5              # the stock spot size (city.sites.json: 2.5 x 6 x 3)
 CURB_OFF_M = 1.25           # the spot's centre this far from the curb into the road
+# Countries whose streets get no curbside spots (their lots' and aisles' spots stay). Japan: on-street parking needs a
+# permit and is rare, and the stock parked cars stood along every Yokohama street (615 spots in 16 tiles, 2026-12-20)
+NO_CURB_COUNTRIES = frozenset({"JP"})
+
+
+def curb_parking(country):
+    """Does a road tile in country (ISO alpha-2 or None) get curbside spots?"""
+    return str(country or "").upper() not in NO_CURB_COUNTRIES
 MIN_WIDTH_M = 7.0           # narrower streets: no parking lane
 BOTH_SIDES_M = 9.0          # wider streets park on both sides, narrower ones on one (hashed per street)
 STREET_SHARE = 0.85         # the share of eligible streets with curbside parking (hashed per street)
@@ -63,8 +71,8 @@ def curb_spots(roads, walks, box, left_hand=False, directions=None):
             if roads.laned_parking(spec) <= 0.0:     # (a two-lane primary between its walls: its parking lanes)
                 continue
         street = getattr(spec, "street", None)
-        if street is not None and (street.parking < SPOT_W_M or wk.get("detached") or wk.get("median")):
-            continue
+        if wk.get("median") or wk.get("detached") or (street is not None and street.parking < SPOT_W_M):
+            continue                                  # (a median band is built with or without a street profile)
         if furniture._h01(fid, "park") >= STREET_SHARE:
             continue
         side = wk["side"]
@@ -97,7 +105,7 @@ def clear_of(spots, props, drives):
     (drives: buildings.doors' driveway chunks, "n" points from the house to the road's edge)."""
     if not spots:
         return spots
-    block = [(r[1], r[2], HYDRANT_CLEAR_M) for r in (props or ()) if r[0] == furniture.G_HYDRANT]
+    block = [(r[1], r[2], HYDRANT_CLEAR_M) for r in (props or ()) if r[0] in (furniture.G_HYDRANT, furniture.G_HYDRANT_NZ)]
     block += [(d["n"][-1][0], d["n"][-1][1], DRIVE_CLEAR_M) for d in (drives or ()) if d.get("n")]
     if not block:
         return spots
@@ -106,6 +114,35 @@ def clear_of(spots, props, drives):
     dist = dnp.hypot(s[:, None, 0] - b[None, :, 0], s[:, None, 1] - b[None, :, 1])
     keep = (dist >= b[None, :, 2]).all(1)
     return [r for r, k in zip(spots, keep) if k]
+
+
+CAR_HALF_M = (2.4, 0.95)    # m: half a parked car's length and width
+WAY_HALF_M = (1.2, 1.3)     # m either side of a road's centre line no car stands in, kerbside and in a car park: a path
+                            # of some 2.5 m (a 7 m street with cars along one side has 1.3 m)
+WAY_LEVEL_M = 1.5           # m a road over or under a car leaves it be
+
+
+def clear_ways(spots, near_roads):
+    """spots without those whose car would stand in the path along the middle of a road as it is drawn (near_roads:
+    roads.build_tile's roads_out): a mapped lot's rows are laid over its whole outline, and stood across the service
+    roads through it (GitHub #576); the kerbside ones follow the sidewalk, and where the pavement narrows it brought
+    both sides' cars to the middle (a one-way street in New Britain, 0.6 m from its centre line). As they are with a
+    kernel from before the check."""
+    import fast
+    import roads
+    lines = [np.asarray(r[2], np.float64)[:, :3] for r in near_roads or ()
+             if r[1].kind is not None and r[1].cls not in roads.FOOT_CLASSES and len(r[2]) >= 2]
+    if not spots or not lines or not hasattr(fast._ef, "parked_in_way"):
+        return spots
+    ways = np.ascontiguousarray(np.concatenate(lines)), np.r_[0, np.cumsum([len(ln) for ln in lines])].astype(np.int64)
+    drop = set()
+    for lot, path in enumerate(WAY_HALF_M):
+        at = [i for i, r in enumerate(spots) if (len(r) > 4 and r[4] == 1) == bool(lot)]
+        if at:
+            cars = np.array([(*spots[i][:3], dmath.cos(math.radians(spots[i][3])), dmath.sin(math.radians(spots[i][3])))
+                             for i in at], np.float64)
+            drop.update(i for i, h in zip(at, fast._ef.parked_in_way(cars, *ways, *CAR_HALF_M, path, WAY_LEVEL_M)) if h)
+    return [r for i, r in enumerate(spots) if i not in drop] if drop else spots
 
 
 LOT_SPOT_W_M = 2.6          # a lot's stall: width along its row ...

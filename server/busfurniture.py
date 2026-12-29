@@ -320,7 +320,8 @@ def _lamp_groups():
     if LAMP_GROUPS is None:
         import citylamps
         import furniture
-        LAMP_GROUPS = frozenset({furniture.G_LAMP, furniture.G_LENS, furniture.G_GLOW, *citylamps.GROUPS})
+        LAMP_GROUPS = frozenset({furniture.G_LAMP, furniture.G_LENS, furniture.G_GLOW, *citylamps.GROUPS,
+                                 *citylamps.AU_LAMP_H})
     return LAMP_GROUPS
 
 

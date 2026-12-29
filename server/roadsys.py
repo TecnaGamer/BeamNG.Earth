@@ -109,9 +109,9 @@ SURFACE = MODE == "surface"             # (M4 surface: structures, and the decks
 STRUCTURES = MODE in ("structures", "surface")      # (M3 structures: heights and the deck ends' hand-over, below)
 HEIGHTS = MODE in ("heights", "structures", "surface")
 FORMAT = 2                  # the shadow records' JSON (their folder name; 2: M2's profiles, whole components read)
-HEIGHTS_KERNEL = 697        # (697, tq265 friday merge: roadgen's 694 + roadfix's 695 in one native) (695, tq259: SQ_FORMAT 7, run-end owners, no moved portal, legacy per range, the 16-arm cap) (694, tq257: SQ_FORMAT 6, resolve_joint, kcases / tq) (693, tq255: SQ_FORMAT 5, mlows, keep_by) (692, tq255: keep_ends joint pairs, tunnel_goes_on) earthfast.roadsys_heights_reads / roadsys_heights (687: the pins' hand 0 where a low digs; 688: but round a deck end at a tunnel's mouth (square.rs keep, SQ_FORMAT 3), chain_heights' end dig gone; 689: keep_ends after the solve, dig_w = max(kept base, mouth), SQ_FORMAT 4; 685: the crossing floor over the crossed face; 686: QP_FORMAT 9, at matching points; the faces' edges in roadsys_floor_points)  [roads-general-rule: earthfast.roadsys_heights_reads / roadsys_heights (694: QP_FORMAT 11, the landing's knot bounds whatever the centre's credit, tq255; 690: QP_FORMAT 10, no dig credited at a deck's landing, tq252 R1; 687: the pins' hand 0 where a low digs; 688: but round a deck end at a tunnel's mouth (square.rs keep, SQ_FORMAT 3), chain_heights' end dig gone; 689: keep_ends after the solve, dig_w = max(kept base, mouth), SQ_FORMAT 4; 685: the crossing floor over the crossed face; 686: QP_FORMAT 9, at matching points; roadsys_floor_points: the crossings' own stations only, the faces' edges are not holds (tq259 r15 cut of tq238 F2))]
+HEIGHTS_KERNEL = 711        # (711: QP_FORMAT 16, SQ_FORMAT 14, fast.py's note) (710: the deck ends' lifts, a mapped bridge's end, fast.py's note) (709: SQ_FORMAT 13, the lanes' rows, fast.py's note) (708, the road train: QP_FORMAT 15, SQ_FORMAT 12) (697, tq265 friday merge: roadgen's 694 + roadfix's 695 in one native) (695, tq259: SQ_FORMAT 7, run-end owners, no moved portal, legacy per range, the 16-arm cap) (694, tq257: SQ_FORMAT 6, resolve_joint, kcases / tq) (693, tq255: SQ_FORMAT 5, mlows, keep_by) (692, tq255: keep_ends joint pairs, tunnel_goes_on) earthfast.roadsys_heights_reads / roadsys_heights (687: the pins' hand 0 where a low digs; 688: but round a deck end at a tunnel's mouth (square.rs keep, SQ_FORMAT 3), chain_heights' end dig gone; 689: keep_ends after the solve, dig_w = max(kept base, mouth), SQ_FORMAT 4; 685: the crossing floor over the crossed face; 686: QP_FORMAT 9, at matching points; the faces' edges in roadsys_floor_points)  [roads-general-rule: earthfast.roadsys_heights_reads / roadsys_heights (694: QP_FORMAT 11, the landing's knot bounds whatever the centre's credit, tq255; 690: QP_FORMAT 10, no dig credited at a deck's landing, tq252 R1; 687: the pins' hand 0 where a low digs; 688: but round a deck end at a tunnel's mouth (square.rs keep, SQ_FORMAT 3), chain_heights' end dig gone; 689: keep_ends after the solve, dig_w = max(kept base, mouth), SQ_FORMAT 4; 685: the crossing floor over the crossed face; 686: QP_FORMAT 9, at matching points; roadsys_floor_points: the crossings' own stations only, the faces' edges are not holds (tq259 r15 cut of tq238 F2))]
 STRUCTURES_KERNEL = 603     # earthfast.RoadsysEnds / roadsys_handover_zone, road_exact's "ho" parts
-SURFACE_KERNEL = 697        # (697: = HEIGHTS_KERNEL, friday merge) earthfast.roadsys_decks (695, tq259 round 15, Codex r259o B2: = HEIGHTS_KERNEL, surface draws over the heights solve, which already needs 695; one floor, KernelFloorTest) (685: decks over the face floors; 686: QP_FORMAT 9)  [roads-general-rule: earthfast.roadsys_decks (685: decks over the face floors; 686: QP_FORMAT 9; 690: QP_FORMAT 10; 694: QP_FORMAT 11)]
+SURFACE_KERNEL = 711        # (711, 710, 709: = HEIGHTS_KERNEL) (708: = HEIGHTS_KERNEL, the road train) (697: = HEIGHTS_KERNEL, friday merge) earthfast.roadsys_decks (695, tq259 round 15, Codex r259o B2: = HEIGHTS_KERNEL, surface draws over the heights solve, which already needs 695; one floor, KernelFloorTest) (685: decks over the face floors; 686: QP_FORMAT 9)  [roads-general-rule: earthfast.roadsys_decks (685: decks over the face floors; 686: QP_FORMAT 9; 690: QP_FORMAT 10; 694: QP_FORMAT 11)]
 # (627, the deck-end skew audit 2026-11-25) BNE_ROADSYS=surface's deck ends cut along the line they cross where the rule
 # (native/roadsys skew.rs, roadshape's: a structure of 100 m or less, a crossing 5 degrees or more off square, the US
 # bridge inventory's skew first) says so: the hand-over's ends (RoadsysEnds' crossed / nbi) and the deck faces' end rows
@@ -121,7 +121,7 @@ SKEW_KERNEL = 627
 # under a deck at most at its soffit less 0.3 m (bridgerewrite/DESIGN.md G5; native/roadsys ceil.rs), every evaluator of
 # the physics ground (ground_cut through roads.block_arch_raise)
 CEIL = SURFACE
-CEIL_KERNEL = 670          # (670: the abutment's seat as the hand-over decides it: roadsys_seat_plan, the zone's zpre and tops)
+CEIL_KERNEL = 711          # (711: the decks stand at SQ_FORMAT 14's heights) (710: the decks it keeps the ground under stand at their new lifts) (709: a small road's fill at a tunnel's mouth gives way) (670: the abutment's seat as the hand-over decides it: roadsys_seat_plan, the zone's zpre and tops)
 DECKS_FN = None             # (frame) -> the road bridges' ChainView in frame (blockworker: its bridge chain store), or None
 WATER_FN = None             # water_fn(cell key) -> the water Features (set_water_fn: mapdata.MapData), None: none read
 
@@ -135,7 +135,7 @@ def set_water_fn(fn):
 # tunnel is roads.TunnelProfiles' own solve. tests/test_tunnels.py NoRecordTunnels pins it.)
 XSEC = os.environ.get("BNE_ROADSYS_XSEC", "off").strip().lower() == "on"
 XSEC_KERNEL = 617           # earthfast.RoadsysSegments(xsec=...), native/roadsys xsec.rs (617: with areas=, fit= in one binary; trunk 616 has no xsec)
-POOL_KERNEL = 697           # (697: the one roadsys floor after the friday merge, KernelFloorTest) (695, tq259, Codex r259-roadfix #1) earthfast.RoadsysSegments(ll=...) and pool_stations: a mapped range's fraction read where the pool (roads.sub_polyline) cuts it, subpoly::pool_station
+POOL_KERNEL = 711           # (711, 710, 709: the one floor) (708: the one floor, the road train) (697: the one roadsys floor after the friday merge, KernelFloorTest) (695, tq259, Codex r259-roadfix #1) earthfast.RoadsysSegments(ll=...) and pool_stations: a mapped range's fraction read where the pool (roads.sub_polyline) cuts it, subpoly::pool_station
 
 FRAME_Z = 8                 # the region frames' Web-Mercator zoom
 CUT = (4000.0, 2000.0)       # strokes cut at a joint past every line of this grid (m, offset): net.rs Opts
@@ -169,6 +169,10 @@ def _road_layer(cell_fn, key, snapshot):
             # (tq557 D3-3: a fallback copy carries no join evidence nor lane-section context: never an archive hit)
             feats.__dict__.pop("_bnge_joinev", None)
             feats.__dict__.pop("_bnge_ctx", None)
+            # (its own short side: what is made short on the copy marks the copy alone, and in a shared one the original,
+            # unmarked, would hand it out past STAND_IN_S)
+            import roads
+            roads._short_copy(feats.__dict__)
             feats._bnge_fallback = time.monotonic()
         snapshot[key] = feats
     feats = snapshot[key]
@@ -193,6 +197,7 @@ class _Cells:
         self.memo = {}
         self.rows = {}
         self.short = {}         # (str(key) -> monotonic time: tables built short (a fault while reading), SHORT_TTL_S)
+        self.segs = {}          # (_deck_segments: (tables, RoadsysSegments) by frame, style and the tables themselves)
         self.xext = {}          # (_xsec_extents per cell: a pure function of its table, by the table's stamp)
         self.lock = threading.Lock()
 
@@ -806,6 +811,7 @@ def clear_memory():
         _ceil_memo.clear()
         _ends_memo.clear()
         _views.clear()
+        _tops_memo.clear()
 
 
 def _reads_of(cell_fn):
@@ -2582,6 +2588,36 @@ def _clip_boxes(boxes, w):
     return out
 
 
+DECK_SEGS_KEPT = 8          # segment tables (each with its network) a _Cells keeps for the decks' reads
+
+
+def _deck_segments(cc, keys, layers, frame, style, areas, fit):
+    """(tables, earthfast.RoadsysSegments) of map cells keys in frame. The segments are kept by their tables:
+    a bridge end's decks are read for every tile under it and by every job that seats it, mostly over the same cells,
+    and the kernel's network of them (roadsys_reads makes it once per RoadsysSegments) is nearly all of a read's
+    time. The tables are in the key as the objects they are, held with the segments (a table read again after a fault
+    has the short one's stamp), the mapped areas by what they hold (RoadsysAreas.digest). A table without a stamp (a
+    stand-in layer's) keeps nothing. Every cell is still read through cc.entry, so a short one faults each build that
+    uses it."""
+    pairs = [cc.entry(k, layers) for k in keys]
+    tables = [p[1] for p in pairs]
+    if any(p[0] is None for p in pairs):
+        return tables, _segments(tables, frame, style, areas, fit)
+    mk = (_frame_key(frame), float(getattr(frame, "h0", 0.0)), style, tuple(map(id, tables)),
+          None if areas is None else areas.digest(), bool(fit))
+    with cc.lock:
+        got = cc.segs.pop(mk, None)
+        if got is not None:
+            cc.segs[mk] = got           # (the last used last)
+            return tables, got[1]
+    segs = _segments(tables, frame, style, areas, fit)
+    with cc.lock:
+        cc.segs[mk] = (tables, segs)
+        while len(cc.segs) > DECK_SEGS_KEPT:
+            cc.segs.pop(next(iter(cc.segs)))
+    return tables, segs
+
+
 def _deck_read(frame, cell_fn, box, style, tile_box=None, features=None, layers=None):
     """Return segments, topology boxes, cell keys and profile feature IDs for a complete deck read.
     Seed it with the roads in box, optionally restricted to selected features. Its outer limit is
@@ -2606,9 +2642,8 @@ def _deck_read(frame, cell_fn, box, style, tile_box=None, features=None, layers=
                     DECK_STATS["short_cell"] += 1
                 return None
         seen |= cells
-        tables = [cc.table(k, layers) for k in sorted(cells, key=str)]
         areas, fit = _areas(AREAS_MD_FN() if AREAS_MD_FN is not None else None, cells, frame)
-        segs = _segments(tables, frame, style, areas, fit)
+        tables, segs = _deck_segments(cc, sorted(cells, key=str), layers, frame, style, areas, fit)
         select = {} if features is None else {"features": features}
         boxes, fids, _counts, _cpu = fast._ef.roadsys_reads(segs, list(map(float, box)), CUT, True, **select)
         boxes = _clip_boxes(boxes, w)
@@ -2716,11 +2751,12 @@ def deck_faces(frame, exact, bridges, cells, country=None):
     return _deck_faces(frame, exact, bridges, cells, country, None)
 
 
-def deck_tops(frame, exact, bridges, country, end_box, features):
-    """Clipped drawn tops and their bridge profile signature for the calling build."""
+def deck_tops(frame, exact, bridges, country, end_box, features, layers=None):
+    """Clipped drawn tops and their bridge profile signature for the calling build. layers: a dict the map layers it
+    read are put in ({map cell key: roads layer}; deck_tops_kept)."""
     import fast
     raw = {}
-    _deck_faces(frame, exact, bridges, None, country, raw, end_box, features)
+    _deck_faces(frame, exact, bridges, None, country, raw, end_box, features, layers)
     r = raw.get("raw", "short")
     if r is None:
         out = ("none",)
@@ -2740,7 +2776,57 @@ def deck_tops(frame, exact, bridges, country, end_box, features):
     return (*out, raw.get("chains", ""))
 
 
-def _deck_faces(frame, exact, bridges, cells, country, raw_out, end_box=None, features=None):
+_tops_memo = {}
+TOPS_KEPT = 128             # bridge ends' deck tops kept (deck_tops_kept)
+TOPS_STATS = {"made": 0, "hits": 0}
+
+
+def _layer_id(cell_fn, key, layers):
+    """What tells map cell key's roads layer from any other (its cell and data versions, its lane tags' revision), or
+    None: read short, a stand-in, or a layer that does not say (nothing made from it is kept)."""
+    feats = _road_layer(cell_fn, key, layers)
+    if _provisional(feats):
+        return None
+    d = getattr(feats, "__dict__", {})
+    cell = d.get("_bnge_cell")
+    return None if cell is None else (cell, d.get("_road_revision", 0))
+
+
+def deck_tops_kept(key, cell_fn, make):
+    """make(layers) = deck_tops of the bridge end and drawing tile key names, kept: every job near an end (the content's
+    lattice, the skin's, each terrain block, the hand-over) seats it and asked for the same tops again. The rule is
+    ceil_of_cell's, whose decks are the same chains: under GROUND_STATE, only of a complete read, let go with the other
+    memos (clear_memory). Each map layer it read is read again and must be the one it was made from."""
+    import revisit
+    mk = (*key, GROUND_STATE)
+    with _ends_lock:
+        got = _tops_memo.get(mk)
+    if got is not None:
+        layers = {}
+        if all(_layer_id(cell_fn, k, layers) == v for k, v in got[1]):
+            with _ends_lock:
+                TOPS_STATS["hits"] += 1
+            return got[0]
+    layers = {}
+    with revisit.scope() as read:
+        out = make(layers)
+    with _ends_lock:
+        TOPS_STATS["made"] += 1
+    if read.complete and out[0] in ("ok", "none") and layers:
+        ids = [(k, _layer_id(cell_fn, k, layers)) for k in sorted(layers, key=str)]
+        if all(v is not None for _k, v in ids):
+            for a in out:
+                if isinstance(a, np.ndarray):
+                    a.setflags(write=False)     # (one answer for every job)
+            with _ends_lock:
+                _tops_memo.pop(mk, None)
+                _tops_memo[mk] = (out, ids)
+                while len(_tops_memo) > TOPS_KEPT:
+                    _tops_memo.pop(next(iter(_tops_memo)))
+    return out
+
+
+def _deck_faces(frame, exact, bridges, cells, country, raw_out, end_box=None, features=None, layers=None):
     """BNE_ROADSYS=surface: the decks of the tile box exact (x0, y0, x1, y1, in frame) from the road system's own
     faces (native/roadsys deck.rs) as roads.build_tile chunks: ([chunk], {map features drawn so}), or None (no deck
     here, or today's decks: a read short, the kernel failing). Chunks: per material the deck's top ("tri" chunks,
@@ -2779,7 +2865,7 @@ def _deck_faces(frame, exact, bridges, cells, country, raw_out, end_box=None, fe
     with _memo_lock:
         DECK_STATS["tiles"] += 1
     t0 = time.perf_counter()
-    layers = {}
+    layers = {} if layers is None else layers
     if features is not None:
         fast.require(670, "roadsys_reads(features=)")
     try:
@@ -2942,7 +3028,7 @@ def _deck_faces(frame, exact, bridges, cells, country, raw_out, end_box=None, fe
         return None
     # the parapets: on the free edges' base strips (their outer lines), clipped to the box after the whole run
     runs_out = []
-    for pts, nrm, closed, _fi in runs:
+    for pts, nrm, closed, fi in runs:
         pts, nrm = np.asarray(pts, np.float64), np.asarray(nrm, np.float64)
         if len(pts) < 2:
             continue
@@ -2957,7 +3043,8 @@ def _deck_faces(frame, exact, bridges, cells, country, raw_out, end_box=None, fe
             o = r[:, 3:5] / np.maximum(dnp.hypot(r[:, 3], r[:, 4]), 1e-9)[:, None]
             runs_out.append(dict(edge=r[:, :2], z=r[:, 2], out=o, mid=r[:, :2],
                                  inner=r[:, :2] - o * roadmesh.PARAPET_W,
-                                 line=r[:, :2] - o * (roadmesh.PARAPET_W * 0.5), ends=list(ends), nose=False, v=None))
+                                 line=r[:, :2] - o * (roadmesh.PARAPET_W * 0.5), ends=list(ends), nose=False, v=None,
+                                 fid=feats[fi] if fi >= 0 else None))     # (its bridge: bridgerailings.bridge_towns)
     out[0]["deck_runs"] = runs_out
     out[0]["rs_skews"] = list(skews)       # (627: the ground roads' ends there cut along them too, roads.py)
     # the markings on the decks' faces

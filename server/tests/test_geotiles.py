@@ -459,5 +459,39 @@ class VegGeoTilesTest(unittest.TestCase):
               f"{old[0]} / {old[1]} (anchor tiles)")
 
 
+class PlannersOfTest(unittest.TestCase):
+    """PlanStore.planners_of: many points by their box first, the same planners and rows as by every point's region."""
+
+    def test_as_every_point_asked(self):
+        import grading
+        store = grading.PlanStore(None, None)
+        store.planner = lambda region: (int(region[0]), int(region[1]))
+        rng = np.random.default_rng(5)
+        n = grading.REGION_BOX_MIN + 50
+        one = 0
+        for k in range(120):
+            rx, ry = int(rng.integers(1, 1022)), int(rng.integers(1, 1022))
+            la, lo, _ = geotiles.region_frame(rx, ry).enu_to_geodetic(np.zeros(1), np.zeros(1), np.zeros(1))
+            la, lo = float(la[0]), float(lo[0])
+            if k % 2:       # (on a border between two regions, to the last bit)
+                lo = float(rx / 1024.0 * 360.0 - 180.0)
+            spread = 10.0 ** rng.uniform(-16, 0)
+            lat, lon = la + rng.uniform(-spread, spread, n), lo + rng.uniform(-spread, spread, n)
+            if k % 10 in (4, 9):        # (with an unknown point: in one region, and across a border)
+                lat[7] = np.nan
+            x, y = geotiles.region_of(lat, lon)
+            want = sorted(set(zip(x.tolist(), y.tolist())))
+            got = store.planners_of(lat, lon)
+            self.assertEqual(sorted(r for r, _ in got), want)
+            if len(want) == 1:
+                one += 1
+                self.assertIsNone(got[0][1])
+            else:
+                for r, idx in got:
+                    rows = np.flatnonzero(idx) if np.asarray(idx).dtype == bool else np.asarray(idx)
+                    self.assertEqual(rows.tolist(), np.flatnonzero((x == r[0]) & (y == r[1])).tolist())
+        self.assertTrue(20 < one < 100)
+
+
 if __name__ == "__main__":
     unittest.main()

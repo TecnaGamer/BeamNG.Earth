@@ -132,7 +132,7 @@ local SKY_INTERVAL = 5.0       -- TimeOfDay lat/lon follow
 local VISIBLE_DISTANCE = 100000
 local LAG_PROBE_FRAMES = 10   -- simulated frames to watch for a rebase's vehicle move to show up
 local PLACE_DELAY_FRAMES = 2   -- let the collision rebuild settle before placing the vehicle
-local FLOOR_WAIT_S = 180       -- s a teleport into a tunnel waits for the tube's floor before giving up (car stays on top)
+local FLOOR_WAIT_S = 180       -- s a teleport waits for a tunnel's floor or a bridge's deck once the place is loaded (waitStep)
 local TELEPORT_RETRY_MAX_S = 60 -- s at most between the tries of a teleport whose first block failed (anchor_error)
 local FLOOR_HIT_M = 0.8        -- m the static collision found under floorZ + 2 may differ from floorZ: the tube is there
 local PRE_LIFT = 5             -- m above groundZ + 1 to hold the vehicle until it is placed
@@ -213,7 +213,7 @@ local function resetState()
     camAt = nil,             -- no car: where a teleport put the camera, until it reads back there (heldCamera)
     placedCam = nil,         -- where a teleport's placement put the free camera (cameraStill)
     floorZ = nil,            -- a teleport into a tunnel: its floor (the car moved down once the tube collides)
-    floorUntil = nil,
+    floorWait = nil,
     poseTimer = 0,
     skyTimer = SKY_INTERVAL,
     autoTeleportDone = false,
@@ -355,6 +355,22 @@ function M._rebaseRequest(pl)
   local aLat, aLon, dx, dy = rebaseAnchor(pl.lat, pl.lon)
   local cx, cy = rebaseHint(pl, dx, dy)
   return aLat, aLon, cx, cy
+end
+
+-- A rebase request unanswered for rebase.RESEND_S past the rebase distance (GitHub #1467: a flight went on for hours in
+-- its old frame) is asked again where the player is now; the answer to either is used (rebase.answered). prevId tells
+-- the server to keep the older one's anchor too. (A field: the main chunk is at LuaJIT's 200 locals.)
+function M._resendLateRebase(pl)
+  local p = st.pending
+  if st.releaseHold or not net.isConnected() then return end
+  local aLat, aLon, cx, cy = M._rebaseRequest(pl)
+  local late = st.clock - p.sentAt
+  rebase.resent(p, nextId(), st.clock)
+  p.lat, p.lon, p.cx, p.cy = aLat, aLon, cx, cy
+  net.send({ type = 'prepare_anchor', requestId = p.requestId, prevId = p.prevId, lat = aLat, lon = aLon, cx = cx or 0,
+    cy = cy or 0, purpose = 'rebase' })
+  log('W', 'beamngEarth', string.format('rebase request %s unanswered for %.0f s: sent again as %s at the player',
+    tostring(p.prevId), late, tostring(p.requestId)))
 end
 
 -- Terrain centre for a resync (same frame): where terrain-follow would put it now.
@@ -767,7 +783,10 @@ local function commitTeleport(msg)
   -- in a tunnel: set down on the ground over it first (placed in the tube before its road tile came, the car fell
   -- through the world under the one-sided terrain), moved down onto the floor once that collides (2026-10-17)
   st.floorZ = msg.floorZ
-  st.floorUntil = msg.floorZ and (st.clock + FLOOR_WAIT_S) or nil
+  st.floorWait = msg.floorZ and M.waitStart() or nil
+  -- on a bridge over water: up onto its deck once that collides (deckCheck)
+  st.deckWait = st.deckWanted and not st.floorZ and M.waitStart() or nil
+  st.deckWanted, st.deckLifted = nil, nil
   st.placedCam = nil          -- (an earlier teleport's camera spot: not this one's, cameraStill)
   -- The player's old coordinates may now lie anywhere on the new terrain.
   -- Lift it above the new origin in this same frame (velocity zeroed as in spawn.lua:532-534)
@@ -796,6 +815,7 @@ local function commitTeleport(msg)
   st.anchorSession, st.resync = st.sessionId, false
   mpanchor.announceOwn(msg.lat, msg.lon)
   M._apiRebased(oldAnchor, 'teleport')
+  pcall(function() require('beamngEarth/roads_driven').onTeleport() end)
   st.block, st.terrainPending, st.terrainErrorAt = { cx = tr.cx, cy = tr.cy }, nil, nil
   edgeguard.newFrame(st.guard)
   M._deckguard.newFrame(st.deck)
@@ -842,7 +862,7 @@ local function finishRebase()
   -- the skins moved and lifted until the new anchor's come (roads.lua M.replace)
   roads.replace(rb.newAnchor, msg.anchorId)
   sea.transform(xf, msg.anchorId, rb.newAnchor)
-  navgraph.transform(xf, msg.anchorId)    -- (the AI's road graph too: applied again at once, the AI planning afresh)
+  navgraph.transform(xf, msg.anchorId, viewMove)  -- (the AI's road graph too: applied again at once, the AI planning afresh)
   -- a resync with a restarted server keeps the previous session's tiles the same way (st.sessionId
   -- is the new session's): they go once the new session's tiles cover them
   farfield.switchAnchor(msg.anchorId, true, tr and { cx = tr.cx, cy = tr.cy, zBase = tr.zBase, cover = tr.cover } or false,
@@ -911,6 +931,9 @@ function M._enterViewFrame(xf)
     local veh = getPlayerVehicle(0)
     local p = veh and veh:getPosition() or vec3(0, 0, 0)
     vf = { carLat = st.anchor.lat, carLon = st.anchor.lon, block = st.block, carAt = { p.x, p.y, p.z } }
+    local lat, lon = st.anchor:worldToGeodetic(p.x, p.y, p.z)      -- (st.anchor is still the car's)
+    vf.anchor = st.anchor
+    vf.car = { lat = lat, lon = lon, speed = 0, x = p.x, y = p.y, z = p.z, vx = 0, vy = 0, vz = 0 }
     st.viewFrame = vf
     M._setViewHidden(vf, true)
     if M._rim then M._rimCall('setShown', false) end
@@ -931,6 +954,8 @@ end
 
 -- (map3d.lua) is the world in a view frame; ask to go back to the car's frame (true when asked or nothing to do)
 function M.inViewFrame() return st.viewFrame ~= nil end
+-- Where the car is while the world is in a view frame (st.player is the 3D map's target then), nil otherwise.
+function M.carPlace() return st.viewFrame and st.viewFrame.car or nil end
 function M.returnToCar()
   local vf = st.viewFrame
   if not vf then return true end
@@ -1219,13 +1244,18 @@ end
 local function placePlayer(z, again)
   local veh = getPlayerVehicle(0)
   local x, y = st.placeX or 0, st.placeY or 0
-  -- (a snapped teleport's spot: the server's height there is the first block's, as at the origin; a ray from above
-  -- hit the old place's buildings, still in the static collision, and the car fell 30 m, 2026-10-25)
   if (x ~= 0 or y ~= 0) and not st.placeSnapped then
     -- away from the origin (a BeamMP player's anchor): the server's height there is the raw elevation data; set down
     -- on the collision under it (a graded road can be a few metres off)
     local g = M.groundRay(z)(x, y)
     if g then z = g + 1.0 end
+  elseif not again then
+    -- the server's height there is the raw elevation data's as well: up onto the block where its ground (a graded road
+    -- or slope) is higher, or the car starts under it. By the block's own height, never a ray from above: that hit the
+    -- old place's buildings, still in the static collision, and the car fell 30 m (2026-10-25), and a tunnel's roof
+    -- once the player goes down onto its floor (again: floorCheck).
+    local g = M._deckCtx.groundAt(x, y)
+    if g then z = math.max(z, g + 1.0) end
   end
   -- nothing under the spot (a hole in the terrain: a tunnel's portal before its road tile): the nearest spot that has
   -- some (safeSpot); a tunnel's tube (floorZ) is left to floorCheck
@@ -1295,25 +1325,113 @@ function M.fallGuard()
   end
 end
 
--- A teleport into a tunnel: once a ray down from just over its floor (floorZ) meets collision at the floor (the tube's
--- road tile is in), the player goes down onto it; after FLOOR_WAIT_S it stays where it is (on the ground over it).
-function M.floorCheck()
-  if st.clock > (st.floorUntil or 0) then
-    st.floorZ, st.floorUntil = nil, nil
+-- The two waits after a teleport (a tunnel's floor, a bridge's deck), checked every WAIT_EVERY_S. The FLOOR_WAIT_S do
+-- not run while the place still loads (the loading line on, or the road tiles round the spot not in): the Lake
+-- Pontchartrain Causeway took 265 s on a first visit (2026-12-27). Never longer than WAIT_MAX_S. Neither runs while
+-- the game is paused, and nothing is lifted then.
+M.WAIT_EVERY_S, M.WAIT_MAX_S = 1, 900
+function M.waitStart() return { hard = st.clock + M.WAIT_MAX_S, left = FLOOR_WAIT_S, at = 0 } end
+
+-- A due check: w, then the spot and our car's place; or nil: not due, paused, undecided, or over (time up, another
+-- car, or our car moved: more than DECK_MOVED_M from where it was set down, DECK_WET_MOVED_M while under our water).
+-- Undecided: it moved that little while the place still loads and no water is known where it is (the server's first
+-- plans lack water still being built): no lift, judged again, and it counts as moved even if it comes back.
+function M.waitStep(key)
+  local w = st[key]
+  if st.clock < w.at then return end
+  local x, y = st.placeX or 0, st.placeY or 0     -- (the teleport's spot: a snapped anchor's is off the origin)
+  local settled = roads.settledFor(st.anchorId, x, y)
+  local loading = not settled or loadprogress.active()
+  if st.paused then
+    w.hard = w.hard + st.clock - (w.last or st.clock)
+  elseif w.last and not loading then
+    w.left = w.left - (st.clock - w.last)
+  end
+  w.last, w.at = st.clock, st.clock + M.WAIT_EVERY_S
+  if st.paused then return end
+  local veh = M._deckCtx.getVeh()       -- (BeamMP: our own car, or none)
+  local p = veh and veh:getPosition()
+  local why = (w.left <= 0 or st.clock > w.hard) and 'time up' or nil
+  local undecided = false
+  if p then
+    local car = tostring(veh.getID and veh:getID()) .. ' ' .. tostring(veh.getJBeamFilename and veh:getJBeamFilename())
+    if not w.car then                   -- (its reference point need not be the spot itself; far off: set down elsewhere)
+      w.car, w.x, w.y = car, p.x, p.y
+      if math.abs(p.x - x) + math.abs(p.y - y) > 15 then why = 'car elsewhere' end
+    elseif w.car ~= car then
+      why = 'car changed'
+    end
+    local d2 = (p.x - w.x) ^ 2 + (p.y - w.y) ^ 2
+    if d2 > M.DECK_MOVED_M ^ 2 or w.strayed then
+      local top = sea.surfaceZ(st.anchorId, p.x, p.y)
+      if d2 > M.DECK_WET_MOVED_M ^ 2 or (top and p.z >= top) or (not top and not loading) then
+        why = 'car moved'
+      elseif not top then
+        w.strayed, undecided = true, true
+      end
+    end
+  elseif w.car or getPlayerVehicle(0) then
+    why = 'car changed'
+  end
+  if why then
+    st[key] = nil
+    log('I', 'beamngEarth', 'teleport: no longer waiting (' .. key .. '): ' .. why)
     return
   end
-  local x, y = st.placeX or 0, st.placeY or 0     -- (the teleport's spot: a snapped anchor's is off the origin)
-  if not roads.settledFor(st.anchorId, x, y) then return end
+  if undecided then return end
+  return w, x, y, p, settled
+end
+
+-- A teleport into a tunnel: once a ray down from just over its floor (floorZ) meets collision at the floor (the tube's
+-- road tile is in), the player goes down onto it; when the wait is over it stays where it is (on the ground over it).
+function M.floorCheck()
+  local w, x, y, _, settled = M.waitStep('floorWait')
+  if not w then
+    if not st.floorWait then st.floorZ = nil end
+    return
+  end
+  if not settled then return end
   local ray = rawget(_G, 'castRayStatic')
   if not ray then return end
   local from = vec3(x, y, st.floorZ + 2)
   local d = ray(from, vec3(0, 0, -1), 6)
   if d and math.abs((from.z - d) - st.floorZ) < FLOOR_HIT_M then
     local z = st.floorZ
-    st.floorZ, st.floorUntil = nil, nil
+    st.floorZ, st.floorWait = nil, nil
     log('I', 'beamngEarth', string.format('teleport: down onto the tunnel floor at %.1f', z))
     placePlayer(z + 1.0, true)
   end
+end
+
+-- A teleport onto a bridge over water: the server's height is the bare ground's, so the car stood under the deck, in the
+-- sea at the Lake Pontchartrain Causeway (2026-12-27). Once the road tiles there collide it goes up onto the deck, only
+-- where our water (sea.surfaceZ) stands DECK_WATER_M over the block's ground at the spot: over land the car stays down
+-- (a car park or a path under a viaduct is not in the AI graph, so the graph alone cannot tell them from the bridge).
+-- The deck: the lowest road of the AI graph over the spot (navgraph.lowestRoadZ), met by a ray from DECK_RAY_M over that
+-- road's own height, never from high above, DECK_OVER_M over the ground. Given up as waitStep says, DECK_MOVED_M the
+-- distance (DECK_WET_MOVED_M while it is under water: it rolls as it sinks, and the graded block took 43 s at the
+-- causeway), or for a tunnel's floor (floorZ). The lift is to the spot asked for.
+-- Only a player's teleport (teleportTo): not a level start, a test tool or the far cars' switch.
+M.DECK_RAY_M, M.DECK_OVER_M, M.DECK_WATER_M, M.DECK_MOVED_M = 2, 1, 0.5, 2
+M.DECK_WET_MOVED_M = 15
+function M.deckCheck()
+  if st.floorZ then st.deckWait = nil return end
+  local dw, x, y, p, settled = M.waitStep('deckWait')
+  if not dw then return end
+  local g, ray = navgraph.currentGraph(), rawget(_G, 'castRayStatic')
+  if not ray or not g or g.anchor ~= st.anchorId or not settled then return end
+  if dw.graph ~= g then dw.graph, dw.z = g, navgraph.lowestRoadZ(g, x, y) end
+  local ground = dw.z and M._deckCtx.groundAt(x, y)
+  local water = ground and sea.surfaceZ(st.anchorId, x, y)
+  if not water or water - ground < M.DECK_WATER_M then return end
+  local d = ray(vec3(x, y, dw.z + M.DECK_RAY_M), vec3(0, 0, -1), 6)
+  local z = d and dw.z + M.DECK_RAY_M - d
+  if not z or math.abs(z - dw.z) >= FLOOR_HIT_M or z - ground < M.DECK_OVER_M then return end
+  st.deckWait = nil
+  if p and p.z > z - 0.5 then return end                  -- (on it already)
+  log('I', 'beamngEarth', string.format('teleport: up onto the bridge deck at %.1f (the water under it %.1f)', z, water))
+  st.deckLifted = true          -- (a tunnel's floor sent later: not for this car)
+  placePlayer(z + 1.0, true)
 end
 
 ------------------------------------------------------------------------------------------
@@ -1532,6 +1650,7 @@ local function onMessage(msg)
     require('beamngEarth/cliffmaterials').configure(msg.cliffs)
     require('beamngEarth/cliffcontact').configure(msg.cliffs)
     roads.configureCliffs(msg.cliffs)     -- (the cliff parts in the tile loops: only when on)
+    roads.configureBoundaries(msg.boundaries)     -- (the mapped boundaries' parts, the same)
     if msg.streamLease == 1 and type(msg.leaseId) == 'string' then
       net.serverHello(msg.sessionId, msg.leaseId, msg)
     else
@@ -1604,7 +1723,9 @@ local function onMessage(msg)
     if M._winter then M._winter.onHello() end   -- (a server without winter: stock grip again after a while)
     st.deshadow = msg.deshadow -- server-side imagery de-shadowing ('lambert' / 'full'; nil = off), shown on the settings page
     st.colormatch = msg.colormatch -- server-side imagery colour-seam removal ('s2'; nil = off), likewise
-    seasonlook.setMode(msg.season) -- the imagery's season (server --season): the leaves follow it
+    -- Follow the running server's date, even if the player has already saved a different one for the next start.
+    seasonlook.setMode(msg.season, st.startSettings and st.startSettings.seasonDate)
+    trees.applySeason() -- the previous session's items were cleared, but its catalogue can still be loaded
     seasonlook.setSnow(msg.snow) -- winter's snow (server BNE_WINTER; nil: off): the snow layer's look, the grass
     st.mapPort = msg.mapPort -- the world map's tile endpoint on 127.0.0.1 (server/maptiles.py; nil = an older server)
     -- the download cache: the new server's usage follows its hello; it gets the page's size cap (the
@@ -1724,11 +1845,13 @@ local function onMessage(msg)
   elseif t == 'user_dir_mismatch' then  -- the server writes its files where this game does not look (GitHub #770)
     st.userDirMismatch = msg
     log('E', 'beamngEarth', 'the world server writes to ' .. tostring(msg.server) .. ' but the game uses '
-      .. tostring(msg.game) .. ': close BeamNG.Earth and the game and start it again (it uses the game\'s folder then)')
+      .. tostring(msg.game) .. (msg.kept == false and ': start BeamNG.Earth with --user-dir and that folder'
+        or ': close BeamNG.Earth and the game and start it again (it uses the game\'s folder then)'))
     guihooks.trigger('Message', { ttl = 60, category = 'bngEarthUserDir', icon = 'warning',
       msg = 'BeamNG.Earth is writing the world to a different BeamNG user folder than the game uses, so the map '
-        .. 'cannot load. Close the game and BeamNG.Earth and start BeamNG.Earth again: it will use the game\'s folder '
-        .. '(' .. tostring(msg.game) .. ').' })
+        .. 'cannot load. ' .. (msg.kept == false and M.relaunchText()
+          or 'Close the game and BeamNG.Earth and start BeamNG.Earth again: it will use the game\'s folder '
+          .. '(' .. tostring(msg.game) .. ').') })
   elseif t == 'load_progress' then      -- the loading line's counts (server Connection.send_progress)
     st.loadProgress = msg
   elseif t == 'share_info' then        -- BeamMP shared generation v2: our share code and weight (mpsession poses)
@@ -1741,9 +1864,10 @@ local function onMessage(msg)
     -- (only while the car is still at that spot: sent after anchor_ready, its tube's chains solved first)
     local veh = getPlayerVehicle(0)
     local vp = veh and veh:getPosition()
-    if msg.anchorId == st.anchorId and tonumber(msg.floorZ) and (not vp
+    if msg.anchorId == st.anchorId and tonumber(msg.floorZ) and not st.deckLifted and (not vp
         or math.abs(vp.x - (st.placeX or 0)) + math.abs(vp.y - (st.placeY or 0)) < 15) then
-      st.floorZ, st.floorUntil = tonumber(msg.floorZ), st.clock + FLOOR_WAIT_S
+      st.floorZ, st.floorWait = tonumber(msg.floorZ), M.waitStart()
+      st.deckWait = nil
     end
   elseif t == 'space_clouds' then        -- the clouds seen from space (spaceclouds.lua / server spaceclouds.py)
     pcall(require('beamngEarth/spaceclouds').onMessage, msg, st.anchorId)
@@ -1751,23 +1875,38 @@ local function onMessage(msg)
     pcall(require('beamngEarth/globe').onMessage, msg, st.anchorId)
   elseif t == 'anchor_progress' then
     local p = st.pending
-    if p and msg.requestId == p.requestId and not p.ready then p.stage, p.progressAt = msg.stage, st.clock end
+    if p and (msg.requestId == p.requestId or (p.prevId ~= nil and msg.requestId == p.prevId)) and not p.ready then
+      p.stage, p.progressAt = msg.stage, st.clock
+    end
   elseif t == 'anchor_ready' then
     M._terrainFiles.received(msg)
     local p = st.pending
+    if p and p.purpose == 'rebase' then     -- (its re-send's answer or its own late one: _resendLateRebase)
+      local noted, sentAt = rebase.answered(p, msg.requestId, msg)
+      if noted then st.anchorLatency = st.clock - sentAt end
+      return                                -- (committed in updateWorld(): the distance rule)
+    end
     if not p or msg.requestId ~= p.requestId then return end -- stale answer
     if p.importAt then return end       -- duplicate ready while retrying the same files
-    if p.purpose == 'rebase' or (p.purpose == 'resync' and st.anchor)
+    if (p.purpose == 'resync' and st.anchor)  -- (a rebase: above)
         or ((p.purpose == 'view' or p.purpose == 'carback') and st.anchor) then
-      p.ready, p.msg = true, msg -- committed in updateWorld() (distance rule / when not paused)
-      if p.purpose == 'rebase' and p.sentAt then st.anchorLatency = st.clock - p.sentAt end
+      p.ready, p.msg = true, msg -- committed in updateWorld() (when not paused)
     else
       p.msg = msg
       M.tryPreparedAnchor(p)
     end
   elseif t == 'anchor_error' then
     local p = st.pending
-    if not p or msg.requestId ~= p.requestId then return end
+    if p and p.purpose == 'rebase' then
+      local noted = rebase.answered(p, msg.requestId, nil)
+      if not noted then return end
+      if noted ~= 'failed' then             -- (its other request is awaited or ready)
+        st.retryAt = st.clock + rebase.RETRY_S
+        return
+      end
+    elseif not p or msg.requestId ~= p.requestId then
+      return
+    end
     st.pending = nil
     st.retryAt = st.clock + rebase.RETRY_S
     if p.purpose == 'teleport' then
@@ -1999,6 +2138,9 @@ local function onMessage(msg)
   elseif t == 'place_details_result' then    -- the modding API's place details (api.lua; server placedetails.py)
     local api = rawget(_G, 'beamngEarth_api')
     if api and api._onPlaceDetails then api._onPlaceDetails(msg) end
+  elseif t == 'place_photos_result' then     -- the modding API's place photos (api.lua; server placephotos.py)
+    local api = rawget(_G, 'beamngEarth_api')
+    if api and api._onPlacePhotos then api._onPlacePhotos(msg) end
   elseif t == 'ground_result' then           -- the land's heights past the block (ground.lua; server earthd ground)
     local gm = package.loaded['beamngEarth/ground']
     if gm and gm.onResult then gm.onResult(msg) end
@@ -2015,7 +2157,8 @@ local function onMessage(msg)
   elseif t == 'route_result' then
     -- (legs and steps too: gps.lua reads them for the API's gpsRoute().legs / .steps; GitHub #1259)
     if msg.id then routeResults[msg.id] = { points = msg.points or {}, dist = msg.dist, dur = msg.dur, error = msg.error,
-      elev = msg.elev, legs = msg.legs, steps = msg.steps, avoided = msg.avoided } end
+      elev = msg.elev, legs = msg.legs, steps = msg.steps, avoided = msg.avoided, retryAt = msg.retryAt,
+      slack = msg.slack } end
   elseif t == 'route_download' then
     -- the planned route's corridor prefetch (server routeahead.py): total/done tile+cell count, shown on the map
     gps.onRouteDownload(msg)
@@ -2025,6 +2168,9 @@ local function onMessage(msg)
   elseif t == 'air_traffic_result' then      -- the live air traffic's aircraft (airtraffic.lua; server airtraffic.py)
     local at = rawget(_G, 'beamngEarth_airtraffic')
     if at and at.onResult then at.onResult(msg) end
+  elseif t == 'bus_lines_result' then       -- the bus lines near the player (busline.lua)
+    local b = rawget(_G, 'beamngEarth_busline')
+    if b and b.onLines then b.onLines(msg) end
   elseif t == 'geocode_result' then
     if msg.id then geocodeResults[msg.id] = { results = msg.results or {}, error = msg.error, text = msg.text } end
   elseif t == 'areas' then
@@ -2369,6 +2515,7 @@ local function updateWorld(dt)
     end
   end
   if st.floorZ and not st.placeFrames then M.floorCheck() end
+  if st.deckWait and not st.placeFrames then M.deckCheck() end
   if st.placedAt and not st.placeFrames then M.fallGuard() end
   if st.placeFrames then
     st.placeFrames = st.placeFrames - 1
@@ -2492,7 +2639,7 @@ local function updateWorld(dt)
       commitTerrain(dr)
     end
   end
-  if mapOpen and action == 'prefetch' then action = nil end
+  if mapOpen and (action == 'prefetch' or action == 'resend') then action = nil end
   if (action == 'commit' or action == 'resync') and st.paused and not mapOpen then
     -- vehicles move only with physics running. A guard pause gives way to it: updateGuard lets go this frame, the commit
     -- runs in the first unpaused frame (urgent) and the guard pauses nothing before it (Codex stallfix #12: let go, the
@@ -2516,7 +2663,9 @@ local function updateWorld(dt)
     end
     return
   elseif action == 'discard' then
-    st.pending = nil -- the next frame prefetches at the player's position
+    if not rebase.discarded(p) then st.pending = nil end -- the next frame prefetches at the player's position
+  elseif action == 'resend' then
+    M._resendLateRebase(pl)
   end
 
   -- an unstable car (NaN position or speed, the frames before the game resets it): no block asked for from it (the
@@ -2876,6 +3025,8 @@ local function hudTexts()
   hudInput.credits = st.active and credits.enabled and credits.text(creditsFallback) or ''
   hudInput.banner = (st.inOurLevel or st.active) and banner.enabled and banner.current() or nil
   hudInput.hidden = credits.hiddenByUi()
+  hudInput.place = shown and hudapps.placeLabel(statusbar.location()) or ''
+  hudInput.nav = M._navhud.current()
   return hudInput
 end
 
@@ -3015,6 +3166,9 @@ local function drawUi(dt)
   if not hudapps.mounted('status') then
     statusbar.draw(st.inOurLevel and st.active, credits.hiddenByUi(), st.status, loadLine())
   end
+  -- turn-by-turn (navhud.lua): its app, or a card drawn here while the layout has none
+  M._navhud.update(os.clock(), st.inOurLevel and st.active, st.player, gps, require('beamngEarth/api'))
+  if not hudapps.mounted('nav') and M._navhud.current() then M._navhud.draw(credits.hiddenByUi()) end
   hudapps.update(st.clock or 0, hudTexts)
   if st.inOurLevel then
     hudapps.hookCityZone(minimapName)
@@ -3511,7 +3665,8 @@ local function onUpdate(dtReal, dtSim)
       local ms = m3.state()
       if ms.lat then who = { lat = ms.lat, lon = ms.lon } end
     end
-    local q = statusbar.request(st.clock, who, not stg2 or not stg2.get or stg2.get('placeNamesOnline') ~= false)
+    local q = statusbar.request(st.clock, who, not stg2 or not stg2.get or stg2.get('placeNamesOnline') ~= false,
+      hudapps.mounted('place') or m3 and m3.isActive and m3.isActive() or false)     -- (the 3D map says it too)
     if q then net.send({ type = 'where', id = q.id, lat = q.lat, lon = q.lon, online = q.online }) end
   end
   local cf = st.commitFrames
@@ -3630,7 +3785,12 @@ local function onUpdate(dtReal, dtSim)
   updatePlayer(dtReal)
   -- Rebase commits can change the anchor after the previous frame's player sample. Route only with
   -- this frame's position, once the vehicle move has become visible in the matching world frame.
-  if st.inOurLevel and not st.lagProbe then gps.update(st.anchor, st.player) end
+  if st.inOurLevel and not st.lagProbe then
+    -- (the 3D map far away: the car, in its own frame; the view passing the destination is no arrival)
+    local vf = st.viewFrame
+    gps.update(vf and vf.anchor or st.anchor, vf and vf.car or st.player)
+    if st.player then require('beamngEarth/roads_driven').update(dtReal, st.player, st.paused) end
+  end
   if st.active then
     if not dropHoldFailed and (not st.paused or dropHold.active) then     -- (it runs on while it paused the game)
       local ok, err = pcall(updateDropHold, dtReal)
@@ -3650,6 +3810,7 @@ local function onUpdate(dtReal, dtSim)
     -- (the meshes round the car always first; the rest of the place's meshes and the far tiles share what is left
     -- while far tiles wait: governor.lua lanes, roads.lua NEAR_FIRST_M)
     gov.farWait = farfield.importWaiting()
+    roads.railsHeld = st.lagProbe ~= nil or st.viewFrame ~= nil
     roads.update(gov, st.anchorId, st.player, M.viewAway(), st.anchor, dtSim or dtReal, dtReal)
     gasstations.update(gov)
     -- the terrain rim skirt: one side's piece a frame at most, charged as 'rim' (rimskirt.step; a flag test when off)
@@ -3770,6 +3931,7 @@ end
 -- After physics, before rendering (main.lua:819-824): measure when a rebase's vehicle move became
 -- visible. Hook order relative to core_camera does not matter here; this only measures.
 M._devbuild = require('beamngEarth/devbuild')    -- the development build's notice (a field: the 200-local limit)
+M._navhud = require('beamngEarth/navhud')        -- turn-by-turn on screen and by ear (gpsVoice.js calls its chime)
 M._pacer = require('beamngEarth/framepacer')    -- even frame pacing (fields: the main chunk's 200-local limit)
 M._enginepatches = require('beamngEarth/enginepatches')   -- the engine patches' states (warned once when not applied)
 function M._epWarn(title, text)
@@ -3931,6 +4093,12 @@ local function onClientPreStartMission(levelPath)
 end
 
 local function onClientEndMission()
+  if be and be.queueAllObjectLua then
+    be:queueAllObjectLua([[
+      if beamngEarth_maneuverClearance then extensions.unload('beamngEarth_maneuverClearance') end
+      if beamngEarth_oncomingClearance then extensions.unload('beamngEarth_oncomingClearance') end
+    ]])
+  end
   notePlayerPos(true)
   pcall(require('beamngEarth/ground').setLevel, false)
   hudapps.unhookCityZone()
@@ -3946,6 +4114,7 @@ local function onClientEndMission()
   pcall(farcars.reset)
   pcall(mpsession.reset)
   gps.reset()
+  pcall(function() require('beamngEarth/roads_driven').save(true) end)
   do local stg = rawget(_G, 'beamngEarth_settings') if stg and stg.redirectBigMap then stg.redirectBigMap(false) end end
   seasonlook.restore()
   -- runs before the level deletes its objects (server/server.lua:19 vs :34): delete the far tiles
@@ -4021,6 +4190,7 @@ local function onExtensionUnloaded()
   M._swapTeardown()     -- (a generation swap under way: its hold released, nothing of it left)
   M._restartTeardown()  -- (a world server restart's hold released)
   roads.clear()
+  pcall(function() require('beamngEarth/roads_driven').reset() end)
   sea.clear()
   trees.clear()
   ambience.clear()
@@ -4065,7 +4235,9 @@ teleportTo = function(lat, lon, name, kind, heading)
     end
   end
   st.placeSnapped = place ~= nil and not (okA and adLat)
+  st.deckWanted = kind == 'teleport' and not (okA and adLat)     -- (up onto a bridge's deck: deckCheck)
   st.teleportRetry = nil       -- (a new teleport replaces a failed one's retry)
+  st.deckWait, st.floorWait, st.floorZ = nil, nil, nil     -- (and ends the last one's waits)
   if requestAnchor(aLat, aLon, 'teleport', cx, cy, place) then
     -- (degrees clockwise from true north) for this request only: taken when its anchor commits (commitTeleport), so a
     -- placement before that (the level start's flat ground) or another request never uses it (Codex on 2ffc2fcc)
@@ -4400,6 +4572,55 @@ function M.plants(n)
   return M._plantstream().nearest(c and c.x or 0, c and c.y or 0, n or 10), M._plantstream().status()
 end
 
+function M.throwRailSwitch() return roads.throwRailSwitch() end       -- (a key: railparts.lua)
+-- (a key, the radial menu: railplace.lua) The player's train on the nearest free track, again: on the next one.
+function M.putOnRails()
+  if not st.inOurLevel or st.viewFrame then return end      -- (the 3D map's view: the car is not where the tracks are)
+  local i18n = require('beamngEarth/i18n')
+  local what, gauge, couplings, text
+  if not roads.railplace.any() and settings.get('expRailCollide') ~= true then
+    what, text = 'off', i18n.t('hud.railPlaceOff', nil, 'Turn on "Solid railway rails" first (Settings > Experimental)')
+  elseif not roads.railplace.any() and st.startSettings and st.startSettings.expRailCollide == false then
+    local name = i18n.t('settings.item.expRailCollide.name', nil, 'Solid railway rails')
+    what, text = 'restart', i18n.t('restart.serverRequired', { settings = name }, 'Waiting for a world server restart: ' .. name .. '.')
+  else
+    if st.rebasing or st.placeFrames ~= nil or dropHold.active then     -- (these put the car somewhere themselves)
+      what = 'loading'
+    else
+      what, gauge, couplings = roads.putOnRails(rebase.couplings(), geodesy)
+    end
+    if what == 'placed' then
+      -- (a teleport into a tunnel or onto a bridge: the car is not to be taken there any more, floorCheck / deckCheck)
+      st.floorZ, st.floorWait, st.deckWait, st.deckLifted = nil, nil, nil, true
+      st.recouple = rebase.recoupleStart(couplings, st.clock) or st.recouple
+      -- (standard and wider: a standard train runs on it; a narrow one needs its own)
+      local mm = string.format('%.0f', gauge * 1000)
+      text = gauge > 1.4 and i18n.t('hud.railPlaced', nil, 'On the rails. Again: the next track')
+        or i18n.t('hud.railPlacedGauge', { gauge = mm }, 'On the rails, ' .. mm .. ' mm gauge. Again: the next track')
+    elseif what == 'walking' then
+      text = i18n.t('hud.railPlaceWalking', nil, 'Get in your train first')
+    elseif what == 'loading' then
+      text = i18n.t('hud.railPlaceLoading', nil, 'The track here is still loading: try again in a moment')
+    else
+      text = i18n.t('hud.railPlaceNone', nil, 'No free stretch of railway track nearby')
+    end
+  end
+  if ui_message then pcall(ui_message, text, 4, 'beamngEarthRail') end
+  return what
+end
+-- The radial menu's entries for trains (as finder.lua's, in the stock "Other" ring), with solid rails only.
+function M.onQuickAccessLoaded()
+  local qa = rawget(_G, 'core_quickAccess')
+  if not (qa and qa.addEntry) then return end
+  qa.addEntry({ level = '/root/sandbox/other/', uniqueID = 'beamngEarthRails', generator = function(entries)
+    if not st.inOurLevel or not roads.railplace.any() and settings.get('expRailCollide') ~= true then return end
+    local i18n = require('beamngEarth/i18n')
+    table.insert(entries, { title = i18n.t('hud.railPlace', nil, 'Put on the rails'), icon = 'car', uniqueID = 'beamngEarthRailPlace',
+      desc = i18n.t('hud.railPlaceHelp', nil, 'Set your train and its coupled cars on the nearest free track'),
+      onSelect = function() M.putOnRails() return { 'hide' } end })
+  end })
+end
+
 -- The station finder (finder.lua, the world map's layers): the nearest gas stations / EV chargers (kinds: 'fuel', 'ev')
 -- within rKm of lat, lon; mode 'map' (cached cells only) or 'near' (rings outward); the answer is stations_result.
 function M.requestStations(id, lat, lon, rKm, kinds, mode)
@@ -4407,10 +4628,17 @@ function M.requestStations(id, lat, lon, rKm, kinds, mode)
   net.send({ type = 'stations', id = id, lat = lat, lon = lon, r_km = rKm, kinds = kinds, mode = mode })
   return true
 end
-function M.requestRoute(id, lat0, lon0, lat1, lon1, bearing, via)
+-- The bus lines near lat, lon (busline.lua; server buslines.py from OpenStreetMap); the answer is bus_lines_result.
+function M.requestBusLines(id, lat, lon)
+  if not net.isConnected() then return false end
+  net.send({ type = 'bus_lines', id = id, lat = lat, lon = lon })
+  return true
+end
+function M.requestRoute(id, lat0, lon0, lat1, lon1, bearing, via, profile)
   if not net.isConnected() then return false end
   net.send({ type = 'route', id = id, lat0 = lat0, lon0 = lon0, lat1 = lat1, lon1 = lon1, bearing = bearing,
-    via = via, download = settings.get('routeDownload'), avoid = settings.get('routeAvoidHighways') and true or nil })
+    via = via, download = settings.get('routeDownload'), avoid = settings.get('routeAvoidHighways') and true or nil,
+    profile = profile })
   return true
 end
 function M.takeRoute(id)
@@ -4513,6 +4741,13 @@ M._srvrestart = require('beamngEarth/srvrestart')
 M._restart = M._srvrestart.new()
 M._relpin = require('beamngEarth/releasepin')
 M._relpinState = M._relpin.new()
+-- The day of the map data this level's world is built from ('2026-12-16'), or nil (not known): the map's own pictures and
+-- the GPS routes come from newer data (GitHub #1689, #1690).
+function M.mapDataDate()
+  local rel = M._relpin.pinned(M._relpinState)
+  return type(rel) == 'string' and rel:match('^(%d%d%d%d%-%d%d%-%d%d)%.') or nil
+end
+
 function M._releaseHoldText()
   return require('beamngEarth/i18n').critical('hud.mapDataChanged.hold', nil,
     'The world server uses other map data than this level was built with: load the level again')
@@ -4553,7 +4788,7 @@ function M.restartServer()
   end
   -- (the server reads a different user folder's settings file: a restart would start it with that file again, so a
   -- choice made here stays pending; close the game and BeamNG.Earth and start again, Codex r277 #6)
-  if st.userDirMismatch then return false, M.RELAUNCH_TEXT end
+  if st.userDirMismatch then return false, M.relaunchText() end
   -- (the key the server wrote in our own folder: only the game can ask, server srvrestart.write_key)
   local key = M.restartKey()
   if not key then
@@ -4565,6 +4800,14 @@ function M.restartServer()
   return true
 end
 M.RELAUNCH_TEXT = 'The world server uses a different BeamNG user folder: close the game and BeamNG.Earth and start BeamNG.Earth again.'
+-- (user_dir_mismatch kept == false: the server did not keep the game's folder, so a new start alone changes nothing; an
+-- older server says nothing)
+function M.relaunchText()
+  local m = st.userDirMismatch
+  if not (m and m.kept == false) then return M.RELAUNCH_TEXT end
+  return 'BeamNG.Earth does not switch to the game\'s folder by itself here: close the game and BeamNG.Earth, then start '
+    .. 'BeamNG.Earth with the option --user-dir "' .. tostring(m.game) .. '".'
+end
 -- For the settings page (settings.uiState): the settings waiting for a restart (values: the player's, as in effect;
 -- order: theirs; needs: settings.NEEDS),
 -- whether the button can be offered (never while this connection's server reads another user folder's settings file:
@@ -4586,7 +4829,7 @@ function M.restartState(values, order, needs)
   return { pending = sr.pending(values, st.startSettings, mem and mem.restart, order, st.startFixed, needs),
     fixedParents = fp,
     restartable = st.restartable == true and net.isConnected() and st.sessionId ~= nil and not st.userDirMismatch,
-    relaunch = st.userDirMismatch and M.RELAUNCH_TEXT or nil,
+    relaunch = st.userDirMismatch and M.relaunchText() or nil,
     phase = r.phase, busy = sr.BUSY[r.phase] == true, text = sr.text(r, r.ours),
     mp = require('beamngEarth/simhold').mpSession() }
 end
@@ -4779,7 +5022,14 @@ M.onUiChangedState = onUiChangedState
 M.onClientStartMission = onClientStartMission
 M.onClientPreStartMission = onClientPreStartMission
 M.onNavgraphReloaded = function() navgraph.onReloaded() end
-M.onVehicleMapmgrUpdate = function(id) gps.onVehicleMapmgrUpdate(id) end
+M.onVehicleMapmgrUpdate = function(id)
+  gps.onVehicleMapmgrUpdate(id)
+  local clearance = st.inOurLevel and settings.clearanceCommand() or ''       -- (PR #1281; '' with its settings off)
+  local vehicle = clearance ~= '' and getObjectByID(id)
+  if vehicle then
+    vehicle:queueLuaCommand("if ai and (ai.mode == 'traffic' or ai.mode == 'manual') then " .. clearance .. 'end')
+  end
+end
 M.onAiRouteDone = function(id) gps.onAiRouteDone(id) end
 M.onVehicleSwitched = function(oldId, newId, player)
   if st.inOurLevel then navgraph.onVehicleSwitched(oldId, newId, player) end
@@ -4792,7 +5042,7 @@ M.onVehicleActiveChanged = function(_, active) M._psum.mod.note(active and 'spaw
 M.onClientEndMission = onClientEndMission
 M.onExit = function() notePlayerPos(true); if st.inOurLevel then pcall(trees.saveShapes, true) end end           -- the game closing (a crash or a kill: the last periodic one)
 M.onClientPostStartMission = onClientPostStartMission
-M.onExtensionLoaded = onExtensionLoaded
+M.onExtensionLoaded = function(...) pcall(M.onQuickAccessLoaded) return onExtensionLoaded(...) end
 M.onExtensionUnloaded = onExtensionUnloaded
 
 M._trafficvisuals = require('beamngEarth/trafficvisuals')

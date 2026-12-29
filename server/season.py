@@ -20,6 +20,7 @@ import numpy as np
 from PIL import Image
 
 import fast
+from srvrestart import season_date
 
 # grade: canopy = vegetation that is darker and textured at the 2-3 m scale (lawns and verges are smooth and light)
 VEG_HUE = (60.0, 75.0, 160.0, 175.0)        # deg: green between the ramps
@@ -62,12 +63,14 @@ def slot_date(today=None):
 
 
 def amounts_for(mode, lat, today=None):
-    """season_amounts for --season: "auto" (the date of this week's slot, slot_date), "off" (none), "fall" / "winter" /
-    "spring" (full)."""
+    """An exact MM-DD from World, or --season: auto (this week's slot), off, or a full season."""
     if mode in ("fall", "winter", "spring"):
         return {"fall": 0.0, "winter": 0.0, "spring": 0.0, mode: 1.0}
     if mode == "auto":
         return season_amounts(slot_date(today), lat)
+    fixed = season_date(mode)
+    if fixed:
+        return season_amounts(fixed, lat)
     return {"fall": 0.0, "winter": 0.0, "spring": 0.0}
 
 
@@ -77,7 +80,7 @@ def season_key(mode, lat, today=None):
     Auto keys use the slot's date when any grade is active within SEASON_KEY_LAT_PAD of lat (the spread of far
     tiles from their anchor). In the tropics and full summer, auto textures stay cached across slots.
     """
-    if mode == "winter":
+    if mode == "winter" or season_date(mode):
         return (mode, WINTER_GRADE_REV)
     if mode != "auto":
         return mode

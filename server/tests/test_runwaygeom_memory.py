@@ -111,6 +111,30 @@ class BytesTest(unittest.TestCase):
                     self.assertEqual(got.dtype, want.dtype)
                     self.assertEqual(got.tobytes(), want.tobytes())
 
+    def test_plan_makes_its_matrix_once(self):
+        """The smoother's matrix is made once a runway, not once a lambda tried, and the plan's bytes are those with
+        a matrix made for every trial: a paved runway, and an unpaved strip fitted twice (relaxed)."""
+        from test_runwaygeom import make
+
+        def elev(lat, lon):
+            lat, lon = np.asarray(lat, np.float64), np.asarray(lon, np.float64)
+            return 100.0 + 9.0 * np.sin(lon * 1500.0) + 2.0 * np.cos(lat * 700.0)
+        smooth, matmul = rg._smooth, dnp.matmul
+        for paved in (True, False):
+            rw = make(length=1800.0, width=30.0, paved=paved)
+            with mock.patch.object(dnp, "matmul", side_effect=matmul) as made, \
+                    mock.patch.object(rg, "_smooth", side_effect=smooth) as tried:
+                got = rg.plan(rw, elev)
+            with mock.patch.object(rg, "_smooth", side_effect=lambda r, ds, lam, _b=None: smooth(r, ds, lam)):
+                want = rg.plan(rw, elev)
+            with self.subTest(paved=paved):
+                self.assertGreater(tried.call_count, 3)
+                self.assertEqual(made.call_count, 1)
+                self.assertEqual(got.stats["relaxed"], not paved)
+                self.assertEqual(got.z.tobytes(), want.z.tobytes())
+                self.assertEqual((got.lam, got.blend, got.end_grades, got.stats),
+                                 (want.lam, want.blend, want.end_grades, want.stats))
+
     def test_normal_matrix_bytes(self):
         """The (k, k) normal matrix itself, di.T @ di as _smooth builds it: identical bytes."""
         for n in (5, 12, 100, 131):

@@ -225,6 +225,25 @@ class MappedLampsTest(unittest.TestCase):
             blockworker.roads_tile(1, LAT, LON, 15, 0, 0, out, "/temp/x", False, 0.0, buildings=True)
         self.assertEqual(got, [[row]])
 
+    def test_the_lamps_get_the_land_cover_widths_and_driving_side_the_road_builder_gets(self):
+        import worldprops
+        from unittest import mock
+        seen, built = [], []
+        widths = lambda *a: None    # noqa: E731 (a stand-in for the measured widths)
+        blockworker._s = SimpleNamespace(md=FakeMapData(None, None), dem=FakeDem(), widths=widths, surface=None,
+                                         airports=None, sea=None, lock=threading.Lock(), cache_dir=tmp_cache(self),
+                                         bridges={}, anchor=lambda aid, lat, lon: (None, None))
+
+        def props(frame, tx, ty, md, elev, lamps=None, spec_args=None):
+            seen.append(spec_args)
+            return [], set()
+        with mock.patch.object(worldprops, "tile_props", props), \
+                mock.patch.object(roads, "build_tile", side_effect=lambda *p, **k: built.append((p[5], k.get("widths"), k.get("left_hand"))) or []), \
+                tempfile.TemporaryDirectory() as out:
+            blockworker.roads_tile(1, LAT, LON, 15, 0, 0, out, "/temp/x", False, 0.0, buildings=True, left_hand=True)
+        self.assertEqual(seen, [(built[0][0], built[0][1], built[0][2])], "the arguments of roads.build_tile's road_specs")
+        self.assertEqual((seen[0][1], seen[0][2]), (widths, True))
+
 
 class NavgraphTest(unittest.TestCase):
     """blockworker.navgraph: the graph built in a road process is the one navgraph.build makes with the same inputs
@@ -1094,6 +1113,21 @@ def _spawned_parent():
     return multiprocessing.parent_process().pid
 
 
+class MappedRangeBlocks(unittest.TestCase):
+    def test_only_a_worker_process_maps_its_range_blocks(self):
+        """rangeread.map_blocks: in the server's own process a mapped block's page faults would stall the event loop."""
+        import logging
+        import rangeread
+        for parent in (None, object()):
+            with mock.patch.object(blockworker, "_State", lambda *a, **k: SimpleNamespace(grading=False, lids=None, widths=None)), \
+                    mock.patch.object(blockworker, "_s", None), \
+                    mock.patch.object(blockworker.multiprocessing, "parent_process", lambda _p=parent: _p), \
+                    mock.patch.object(blockworker, "_parent_pid", lambda: None), \
+                    mock.patch.object(rangeread, "map_blocks") as on:
+                blockworker.init(tempfile.gettempdir(), True, True, True, True, False, None, logging.WARNING)
+            self.assertEqual(on.called, parent is not None)
+
+
 if __name__ == "__main__":
     unittest.main()
 
@@ -1195,7 +1229,11 @@ class ThreeDmrFirstTest(unittest.TestCase):
             got["tile_models"] = real_tm(*a, **k)
             return got["tile_models"]
 
-        def model_position(mid, cache_dir, iface=None, timeout=30.0):
+        def under(rows, solids, x0, y0):
+            got["solids"] = [(centre, mid) for _plan, centre, mid in solids]
+            return rows
+
+        def model_position(mid, cache_dir, iface=None, timeout=30.0, near=None):
             ev.append(("model_position", int(mid)))
             return (float(mlat), float(mlon), False, "api")
 
@@ -1218,6 +1256,8 @@ class ThreeDmrFirstTest(unittest.TestCase):
                    mock.patch.object(threedmr, "model_position", model_position),
                    mock.patch.object(threedmr, "local_models", local_models),
                    mock.patch.object(threedmr, "bridge_footprint", bridge_footprint),
+                   mock.patch.object(threedmr, "model_plan", return_value={"at": [mlat, mlon], "plan": (-400.0, -50.0, 100.0, [[0, 8]])}),
+                   mock.patch.object(buildings, "leave_out_under", under),
                    mock.patch.object(threedmr, "_urllib_fetch_raw", side_effect=AssertionError("no network"))]
         if real_tm is not None:
             patches.append(mock.patch.object(buildings, "tile_models", tm))
@@ -1242,6 +1282,12 @@ class ThreeDmrFirstTest(unittest.TestCase):
         self.assertIs(got["custom_given"], got["tile_models"], "road_tile_items gets tile_models' own list")
         self.assertIs(got["custom_out"], got["tile_models"], "... and hands back that very object")
         self.assertEqual(ev.count(("region_ids",)), 2, "one region read per scan, none in road_tile_items")
+
+    def test_a_model_next_door_reaching_in_is_known(self):
+        _, got, _ = self.build()
+        ((centre, mid),) = got["solids"]
+        self.assertEqual(mid, 24)
+        np.testing.assert_allclose(centre, (roads.TILE + 300.0, 100.0), atol=0.01)
 
     def test_same_3dmr_calls_in_the_same_order(self):
         # (dev: road_tile_items' tail scan, then bridge_footprints: the same calls, the same order, per job; the first
