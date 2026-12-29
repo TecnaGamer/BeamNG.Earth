@@ -18,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import fast  # noqa: E402
 import snow  # noqa: E402
+import snowfield  # noqa: E402
 import test_server  # noqa: E402
 import weather  # noqa: E402
 
@@ -27,11 +28,12 @@ ICY = ("ice", "black_ice", "wet_ice", "frost")
 # snow.rs selftest(seed 1, 10,000 records): Linux (rustc, the .so) and Windows (the same file cross-built, run under
 # Wine) gave this number (~/bnge-tests/winter/w1/snowdet/build_win.sh); a kernel change that is meant to change the
 # state changes it too: run the harness on both, then update it here
-SELFTEST_1_10000 = 0x90320BF7245AFA7F   # (656: the road water film cap, evaporation, black ice from 0.05 mm: grip pass 2; #1641: frost and ice sublimate below 0 degC,
+SELFTEST_1_10000 = 0x1F9C42F7FFEC3B32   # (656: the road water film cap, evaporation, black ice from 0.05 mm: grip pass 2; #1641: frost and ice sublimate below 0 degC,
                                         # wet roads are salted before a freeze, brine takes the dew as water, an ice storm
                                         # beats the salt, unsalted roads start under the window's lying snow,
                                         # the plowed ones of them under the layer the plow leaves,
-                                        # the look-ahead takes the glaze and freezing drizzle as the road does)
+                                        # the look-ahead takes the glaze and freezing drizzle as the road does,
+                                        # and the film that traffic and the crossfall take off a road)
 
 NATIVE = getattr(fast._ef, "VERSION", 0) >= snow.NATIVE if fast._ef is not None else False
 
@@ -377,6 +379,30 @@ class ServiceTest(unittest.TestCase):
     def test_failure_raises(self):
         with self.assertRaises(OSError):
             snow.Service(fetch=FakeHourly(fail=True), mode="real").get(46.79, 9.84, 1560)
+
+
+    def test_an_answer_that_starts_later_is_a_failure(self):
+        """Codex, tq719: an answer whose first hour has not come yet has no state for now: asked again, not drawn."""
+        f = FakeHourly()
+        t0 = RESPONSES["davos"]["hourly"]["time"][0]
+        for winter in (True, False):
+            now = [t0 - 600]
+            svc = snow.Service(fetch=f, mode="real", clock=lambda: now[0], winter=winter)
+            with self.assertRaises(OSError):
+                svc.get(46.79, 9.84, 1560)
+            self.assertEqual((svc.cache, svc.inflight), ({}, {}))
+            now[0] = t0 + 600                          # (its first hour is one)
+            self.assertEqual(svc.get(46.79, 9.84, 1560)["t"], t0)
+
+    def test_days_of_failed_fetches_keep_the_longest_wait(self):
+        """Codex, tq719: 2.0 ** 1024 overflowed after about 85 h of failures, and each pose then asked again."""
+        svc = snow.Service(fetch=FakeHourly(), mode="real")
+        self.assertEqual(svc.backoff(1), svc.retry_fast_s)
+        self.assertEqual(svc.backoff(2), min(svc.retry_s, 2 * svc.retry_fast_s))
+        for fails in (1024, 1025, 100_000):
+            self.assertEqual(svc.backoff(fails), svc.retry_s)
+            self.assertEqual(snowfield.retry_wait(fails), snowfield.RETRY_S[1])
+        self.assertEqual([snowfield.retry_wait(n) for n in (1, 2, 3)], [15.0, 30.0, 60.0])
 
 
 class TrackerTest(unittest.TestCase):
