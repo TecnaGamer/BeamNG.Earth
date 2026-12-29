@@ -28,7 +28,7 @@ M.MAX_DISTANCE_M = 8.0
 M.SENSOR_ENABLE_COMMAND = 'if not beamngEarth_rumbleSensor then extensions.load("beamngEarth_rumbleSensor") end; if beamngEarth_rumbleSensor then beamngEarth_rumbleSensor.setEnabled(true) end'
 M.SENSOR_DISABLE_COMMAND = 'if beamngEarth_rumbleSensor then beamngEarth_rumbleSensor.setEnabled(false); extensions.unload("beamngEarth_rumbleSensor") end'
 
-local sample = 0
+local sample, sinceTick = 0, 0        -- the sampling clock's phase; the real time since the last processed tick
 local sensorVehicleId, sensorVehicle = nil, nil
 local wheelPositions, wheelPositionsAt = nil, nil
 local lastProcessedAt, previousRoads, activeLines = nil, {}, {}
@@ -283,9 +283,12 @@ end
 -- The player-vehicle VM reports each wheel's ground contact point; this side maps each tyre independently.
 function M.update(dtReal, graph, running)
   local dt = math.max(0, tonumber(dtReal) or 0)
-  sample = sample + dt
+  sample, sinceTick = sample + dt, sinceTick + dt
   if sample < M.SAMPLE_S then return end
   sample = sample % M.SAMPLE_S
+  -- (the fades get all the time since the last tick that got here, not only this frame's: at 144 fps every third
+  -- frame does, and they ran nearly three times too slow)
+  dt, sinceTick = sinceTick, 0
 
   local now = os.clockhp()
   if not M.ON or running == false or not graph then
@@ -353,7 +356,7 @@ end
 
 function M.reset()
   disarmSensor()
-  sample = 0
+  sample, sinceTick = 0, 0
   for index in pairs(emitters) do deleteEmitter(index) end
   emitters = {}
 end

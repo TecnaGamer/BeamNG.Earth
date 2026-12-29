@@ -72,4 +72,68 @@ T.check(state.started and not state.inFlight and state.attempts == 0,
 T.check(not R.advanceSensorStart(state, state.retryAt + 1, function() attempts = attempts + 1; return true end),
   'confirmed sensor is not started repeatedly')
 
+-- M.update on a fake car and road. drive(fps, seconds, each): each(t) runs before every frame.
+local clock, car, volume, graph = 100, nil, nil, {}
+os.clockhp = function() return clock end
+function simObjectExists(o) return o ~= nil end
+Sim = { upcast = function(o) return o end }
+local newObject = createObject
+function createObject(class)
+  local o = newObject(class)
+  function o:setPosition(p) self.pos = p end
+  function o:setVolumePitchCT(v) volume = v end
+  function o:play() self.playing = true end
+  function o:stop() self.playing = false end
+  return o
+end
+local function newCar(id)
+  local c = { id = id, x = 0, y = 0, z = 0, vx = 30, vy = 0, queued = {}, sensor = false }
+  function c:getID() return self.id end
+  function c:getPosition() return vec3(self.x, self.y, self.z) end
+  function c:getVelocity() return vec3(self.vx, self.vy, 0) end
+  function c:queueLuaCommand(s)
+    self.queued[#self.queued + 1] = s
+    self.sensor = s:find('setEnabled(true)', 1, true) ~= nil
+    return true
+  end
+  return c
+end
+function getPlayerVehicle() return car end
+local nav = require('beamngEarth/navgraph')
+-- what a wheel at (x, y) reports: rumbleSensor.lua's format
+local function wheelAt(x, y) return { { index = 1, x = x, y = y, z = 0 } } end
+local function drive(fps, seconds, each)
+  for i = 1, math.floor(fps * seconds + 0.5) do
+    clock = clock + 1 / fps
+    if each then each(i / fps) end
+    R.update(1 / fps, graph, true)
+  end
+end
+
+-- The fades take their real time at any frame rate.
+for _, fps in ipairs({ 30, 60, 144, 240 }) do
+  car, volume = newCar(fps), nil
+  R.reset()
+  local lookup = nav.rumbleLineAt
+  local wheelY = 0          -- on the centre line, then in the lane
+  nav.rumbleLineAt = function(x, y) return { lateral = y, halfWidth = 3.8, oneWay = false, edgeKey = 'a:b', dist = math.abs(y),
+    dx = 1, dy = 0, x = -1000, y = 0, len = 1e5, r0 = 3.8, r1 = 3.8 } end
+  local full, silent, from
+  drive(fps, 1, function()
+    if car.sensor then R.receiveWheelPositions(car.id, wheelAt(0, wheelY)) end
+    if volume and not from then from = clock end
+    if volume and volume >= R.VOLUME - 1e-6 then full = full or clock end
+  end)
+  T.check(full and math.abs(full - from - R.FADE_IN_S) < 0.05, 'fade in takes its real time at ' .. fps .. ' fps: '
+    .. tostring(full and full - from))
+  wheelY, from = 1.8, clock
+  drive(fps, 1.5, function()
+    R.receiveWheelPositions(car.id, wheelAt(0, wheelY))
+    if volume <= 0 then silent = silent or clock end
+  end)
+  T.check(silent and math.abs(silent - from - R.CONTACT_HOLD_S - R.FADE_OUT_S) < 0.08,
+    'fade out takes its real time at ' .. fps .. ' fps: ' .. tostring(silent and silent - from))
+  nav.rumbleLineAt = lookup
+end
+
 T.done('test_rumble')
