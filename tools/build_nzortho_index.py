@@ -9,8 +9,9 @@ GeoTIFFs in NZTM2000 (EPSG:2193). A tile's name says where it is (nzortho.tile_b
 its resolution, year and the set of tiles it has, a bitmap per map sheet and tile scale. A flight is kept when it is a
 colour urban or rural survey (not the scanned film, the satellite mosaics or the ancillary flood and storm flights, whose
 photos show water on the ground), under LICENCE by its own collection, finished, <= MAX_GSD, newer than MIN_YEAR, in a
-format cog.py reads (one tile's header is read), and named on the sheet grid. The licensors CREDITS.md does not name yet
-are printed: CC BY asks for them (its section "New Zealand aerial photos: licensors").
+format cog.py reads (one tile's header is read), and named on the sheet grid. CC BY asks for the licensors' names: when
+CREDITS.md (its section "New Zealand aerial photos: licensors") lacks one, or a flight names none, that is printed and no
+index is written (exit code 1).
 """
 import argparse
 import gzip
@@ -114,6 +115,15 @@ def credited():
     return [line[2:].strip() for line in part.splitlines() if line.startswith("- ")]
 
 
+def credit_gaps(flights):
+    """What keeps the flights from being used under CC BY: a line per licensor CREDITS.md does not name and per flight
+    that names none."""
+    known = set(credited())
+    owners = {n for f in flights for n in f["licensors"]}
+    return ([f"licensor not in CREDITS.md: {n}" for n in sorted(owners - known)]
+            + [f"no licensor named by its collection: {f['p']}" for f in flights if not f["licensors"]])
+
+
 def flight(prefix):
     body = get(f"{BASE}/{prefix}rgb/2193/collection.json", quiet=True)     # (no rgb/2193 folder: not for us)
     if body is None:
@@ -169,9 +179,11 @@ def main():
     with ThreadPoolExecutor(a.workers) as ex:
         found = list(ex.map(flight, prefixes))
     flights = sorted((f for f in found if f), key=lambda f: f["p"])
-    owners = {n for f in flights for n in f.pop("licensors")}      # (for the credit, not in the index)
-    for n in sorted(owners - set(credited())):
-        print("licensor not in CREDITS.md:", n)
+    gaps = credit_gaps(flights)
+    if gaps:
+        raise SystemExit("\n".join(gaps + ["no index written"]))
+    for f in flights:
+        del f["licensors"]          # (for the credit, not in the index)
     doc = {"version": nzortho.INDEX_VERSION, "flights": flights}
     with gzip.open(a.out, "wt", encoding="utf-8", compresslevel=9) as f:
         json.dump(doc, f, separators=(",", ":"))
