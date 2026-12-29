@@ -303,6 +303,8 @@ def compare(servers):
         for s, reply in zip(servers, ground):
             if (known := sum(type(z) in (int, float) for z in reply["z"])) != 300:
                 s.fail(f"{place}: {known} of 300 ground heights: {json.dumps(reply)[:200]}")
+            if min(reply["z"]) == max(reply["z"]):      # (the mirror's hills were not read)
+                s.fail(f"{place}: flat ground, {reply['z'][0]} m")
         heights += known
         cx, cy = ((512, 0), (0, 512), (-512, 0), (0, -512))[number % 4]
         beside = ask(f"{place}, neighbour block", {"type": "prepare_terrain", "requestId": number, "anchorId": anchor,

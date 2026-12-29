@@ -91,6 +91,9 @@ BNE_TELEMETRY=off BNE_REQUIRE_SNOWPACK=1 .venv/bin/python tools/quality_gate.py
 ```
 
 In PowerShell: `$env:BNE_TELEMETRY="off"; $env:BNE_REQUIRE_SNOWPACK="1"; .\.venv\Scripts\python tools\quality_gate.py`.
+
+If `tools/native_compare.py` fails on a wanted change of the Python server alone, make the same change in the native
+server or, with the reason, enter the difference in the tool's `ACCEPTED` table.
 GitHub may hold a new contributor's first run until a maintainer starts it. A red job you believe is unrelated: say
 so in the PR, with the failing test name. Name the tests you ran in the PR, and what you could not run ("not tested
 in game").

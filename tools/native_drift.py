@@ -4,9 +4,11 @@
 tools/native_sources.txt has one line per copied function, class or constant:
 
     <native file> <Python file>:<name> <hash of its Python source>
+    <native file> <Rust file>:* <hash of the whole file>            (the released module's own Rust version of the rules)
 
-A changed source is only reported, it never fails: the native copy may need the same change. Bring the copy in line, or
-see that it needs nothing, then write the new hash with --update.
+"unchecked" instead of a hash: the native copy is known to be behind this source. A changed source is only reported, it
+never fails: the native copy may need the same change. Bring the copy in line, or see that it needs nothing, then write
+the new hash with --update.
 
     python3 tools/native_drift.py
     python3 tools/native_drift.py --update restart_view.rs      # the lines with this text only
@@ -22,8 +24,11 @@ SOURCES = ROOT / "tools" / "native_sources.txt"
 
 
 def hashes(path):
-    """{name: hash of its source lines} of a Python file's functions, classes and constants ("Class.method" too)."""
+    """{name: hash of its source lines} of a Python file's functions, classes and constants ("Class.method" too); of a
+    Rust file {"*": the hash of all of it}."""
     text = path.read_text(encoding="utf-8")     # (a Windows checkout's line ends: read as \n)
+    if path.suffix == ".rs":
+        return {"*": hashlib.sha256(text.encode()).hexdigest()[:12]}
     lines, found = text.split("\n"), {}
 
     def visit(body, prefix=""):
@@ -60,7 +65,8 @@ def main():
         if args.update is not None and args.update in line and now:
             known = now
         if now != known:
-            reports.append(f"{source} {'changed' if now else 'is gone'}: see {native}")
+            what = "is gone" if not now else "is not in the native copy yet" if known == "unchecked" else "changed"
+            reports.append(f"{source} {what}: see {native}")
         if not (ROOT / native).is_file():
             reports.append(f"{native} is gone: remove or correct its line for {source}")
         rows.append(f"{native} {source} {known}\n")
@@ -70,7 +76,7 @@ def main():
         print("native drift: REPORT ONLY, does not fail. Look at these native copies (how: tools/native_drift.py):\n  " +
               "\n  ".join(reports))
     else:
-        print(f"native drift: none: the {len(rows)} Python sources in tools/native_sources.txt are unchanged")
+        print(f"native drift: none: the {len(rows)} sources in tools/native_sources.txt are unchanged")
     return 0
 
 
