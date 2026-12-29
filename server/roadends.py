@@ -112,14 +112,12 @@ def corner_pads(rows, frame, driveways=()):
         return []
     import fast
     fast.require(NATIVE, "drive_pads")
+    fast.require_abi("ROADEND_CIRCLES_ABI", 1, "mapped turning circles")
     lines = [np.ascontiguousarray(np.asarray(r[2], np.float64)[:, :2]) for r in paved]
     half = [float(r[1].width) / 2 for r in paved]
     circle_allowed = [fid not in driveways and spec.cls not in roads.NON_PUBLIC_UNDER and spec.cls != "motorway"
                       for fid, spec, _, _ in paved]
     nodes_of_circles = {(x, y) for x, y, tags, *_ in nodes if tags.get("highway") == "turning_circle"}
-    flare_for = getattr(fast._ef, "drive_circle_flare", None)
-    if flare_for is None:
-        raise fast.NativeMissing(f"Mapped turning circles need the updated drive_pads kernel: {fast.REBUILD}")
     out = []
     mapped = node_rows(nodes)
     candidates = fast._ef.drive_pads(lines, half, mapped, REACH_M, SEGS, circle_allowed)
@@ -139,7 +137,7 @@ def corner_pads(rows, frame, driveways=()):
             if tuple(c) in nodes_of_circles and not any(
                     other != fid and ok and roads._seg_dist_min(line, c) <= REACH_M
                     for (other, *_), ok, line in zip(paved, circle_allowed, lines)):
-                flare = flare_for(lines[li], c, pad["radius"], half[li], REACH_M, SEGS)
+                flare = fast._ef.drive_circle_flare(lines[li], c, pad["radius"], half[li], REACH_M, SEGS)
                 if flare is not None:
                     outline, cuts = flare
                     pad["fills"] = [np.c_[outline, np.zeros(len(outline))]]

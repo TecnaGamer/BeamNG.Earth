@@ -645,6 +645,7 @@ pub fn line_feet<'py>(py: Python<'py>, lines: Vec<PyReadonlyArray2<'py, f64>>, p
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add("ROADEND_CIRCLES_ABI", 1)?;       // (drive_pads' six columns and circle_allowed, drive_circle_flare; roadends.py)
     m.add_function(wrap_pyfunction!(calming_apply, m)?)?;
     m.add_function(wrap_pyfunction!(drive_pads, m)?)?;
     m.add_function(wrap_pyfunction!(drive_circle_flare, m)?)?;

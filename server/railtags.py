@@ -15,6 +15,7 @@ import itertools
 import json
 from functools import lru_cache
 import zipfile
+import zlib
 import logging
 import os
 import re
@@ -68,8 +69,11 @@ def _tag_index():
 
 
 def _rt_xsec_read(path):
-    with gzip.open(path, "rt", encoding="utf-8") as fh:
-        return json.load(fh)
+    try:
+        with gzip.open(path, "rt", encoding="utf-8") as fh:
+            return json.load(fh)
+    except zlib.error as exc:       # (damaged inside its stream: a bad shard as a cut one, not a failed join)
+        raise OSError(f"{path}: {exc}") from exc
 
 
 class Ways:
@@ -594,7 +598,9 @@ _XSEC_LOCAL = {}            # (manifest digest, x, y) -> XsecTable or None
 
 
 def xsec_table(sh, key):
-    """The XsecTable of shard sh (the cell key's), from BNE_LANES_XSEC_DIR where sh has none, or None."""
+    """The XsecTable of shard sh (the cell key's), from BNE_LANES_XSEC_DIR where sh has none, or None. A local shard is
+    kept by its build's identity (xsec_identity); an absent one is empty, a bad one a revisit fault and not kept."""
+    fast.require_abi("XSEC_TABLE_ABI", 1, "the lane shards' cross-section tables")
     return _tag_index().rt_xsec_table(sys.modules[__name__], sh, key)
 # OpenStreetMap's lane-level road tags (tools/build_lane_tags.py), attrs osm_<key with ':' as '_'>: the road markings'
 # lane-by-lane data (markings.py). bus:lanes:forward, bus:lanes:backward and psv:lanes join only if the shard has them.

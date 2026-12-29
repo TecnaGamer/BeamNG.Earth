@@ -653,45 +653,64 @@ fn rt_xsec_table<'py>(ctx: &Obj<'py>, shard: &Obj<'py>, key: &Obj<'py>) -> PyRes
             return Ok(loaded);
         }
     }
-    let root = ctx.getattr("XSEC_DIR")?;
-    if root.is_none() || key.is_none() {
+    if key.is_none() {
         return Ok(py.None().into_bound(py));
     }
+    // The build's identity (its manifest's digest) is part of the slot: another build is another table.
+    let built = ctx.call_method0("xsec_identity")?;
+    if built.is_none() {
+        return Ok(py.None().into_bound(py));
+    }
+    let root = ctx.getattr("XSEC_DIR")?;
     let shift = key.getattr("z")?.sub(ctx.getattr("SHARD_ZOOM")?)?;
     let x = key.getattr("x")?.rshift(&shift)?;
     let y = key.getattr("y")?.rshift(&shift)?;
     let cache = ctx.getattr("_XSEC_LOCAL")?;
-    let xy = (&x, &y);
-    if !cache.contains(xy)? {
+    let slot = (&built, &x, &y);
+    if !cache.contains(slot)? {
         let read = || -> PyResult<Obj<'py>> {
             let name = intern!(py, "{}.json.gz").call_method1("format", (&y,))?;
             let path = ctx
                 .getattr("os")?
                 .getattr("path")?
-                .call_method1("join", (root, x.str()?, name))?;
-            let doc = ctx
-                .call_method1("_rt_xsec_read", (path,))?
-                .call_method1("get", ("xsec",))?;
-            if doc.is_instance_of::<PyDict>() {
-                ctx.call_method1("XsecTable", (doc,))
-            } else {
-                Ok(py.None().into_bound(py))
+                .call_method1("join", (&root, x.str()?, name))?;
+            let shard = ctx.call_method1("_rt_xsec_read", (path,))?;
+            let bad = || PyValueError::new_err("invalid local cross-section shard");
+            let shard = shard.cast::<PyDict>().map_err(|_| bad())?;
+            match shard.get_item("xsec")? {
+                None => Ok(py.None().into_bound(py)),
+                Some(doc) if doc.is_instance_of::<PyDict>() => ctx.call_method1("XsecTable", (doc,)),
+                Some(_) => Err(bad()),
             }
         };
         let value = match read() {
             Ok(value) => value,
-            Err(e) if e.is_instance_of::<PyOSError>(py) || e.is_instance_of::<PyValueError>(py) => {
-                py.None().into_bound(py)
+            // A regional build omits its empty cells: absent is empty for this build.
+            Err(e) if e.is_instance_of::<PyFileNotFoundError>(py) => py.None().into_bound(py),
+            // A bad shard is not kept: a revisit fault, and the next join reads it again.
+            Err(e)
+                if e.is_instance_of::<PyOSError>(py)
+                    || e.is_instance_of::<PyEOFError>(py)
+                    || e.is_instance_of::<PyValueError>(py)
+                    || e.is_instance_of::<PyTypeError>(py) =>
+            {
+                py.import("revisit")?.call_method0("fault")?;
+                ctx.getattr("log")?.call_method1(
+                    "debug",
+                    ("local lane cross-sections %s/%s: %s", &x, &y, e.value(py)),
+                )?;
+                return Ok(py.None().into_bound(py));
             }
             Err(e) => return Err(e),
         };
-        cache.set_item(xy, value)?;
+        cache.set_item(slot, value)?;
     }
-    cache.get_item(xy)
+    cache.get_item(slot)
 }
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("TAG_INDEX_ABI", 1)?;
+    m.add("XSEC_TABLE_ABI", 1)?; // (rt_xsec_table by build identity, faults on a bad shard; railtags.xsec_table checks it)
     m.add_function(wrap_pyfunction!(rt_ways_init, m)?)?;
     m.add_function(wrap_pyfunction!(rt_ways_of, m)?)?;
     m.add_function(wrap_pyfunction!(rt_ways_row, m)?)?;

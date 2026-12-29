@@ -153,7 +153,15 @@ class ReaderTest(unittest.TestCase):
             shard = root / "68" / "41.json.gz"
             content = {"xsec": rail._xsec_table([(11, {"sidewalk:right": "separate"})])}
             gzip_bytes = gzip.compress(json.dumps(content).encode())
-            (root / "68" / "41.json.gz").write_bytes(gzip_bytes[:-8])
+            # (damaged inside its stream, no shard at all, a table of another kind: each a fault, none kept)
+            for bad in (gzip_bytes[:10] + b"\xff" * 20, b"no gzip", gzip.compress(b"{"), gzip.compress(b"[]"),
+                        gzip.compress(b'{"xsec": []}'), gzip.compress(b'{"xsec": {"ids": 5, "set": ["x"]}}')):
+                shard.write_bytes(bad)
+                with revisit.scope() as scope:
+                    self.assertIsNone(railtags.xsec_table({}, key), bad)
+                self.assertFalse(scope.complete, bad)
+                self.assertFalse(railtags._XSEC_LOCAL)
+            shard.write_bytes(gzip_bytes[:-8])
             f = features([[(10, 60), (110, 60)]], ["residential"])
             f.attrs["src_record"] = np.array(["w11"], object)
             tags = railtags.LaneTags(None, None)
