@@ -3,13 +3,15 @@
 
 Writes a synthetic elevation mirror with server/dem.py, starts both servers of this checkout offline, each with its own
 copy, and asks both for the first terrain block, a neighbour block and ground heights at the PLACES below. Any
-difference that is not in ACCEPTED, a missing answer or a time-out fails.
+difference that is not in ACCEPTED, a missing answer or a time-out is reported. While no release has the native server,
+the report is only a warning, also in the summary of the CI job, and the exit code stays 0; --strict makes it 1.
 
 Needs Rust and the server's Python packages. Runs in tools/quality_gate.py after tools/native_server_gate.py, whose
 launcher build it uses.
 
     python3 tools/native_compare.py                      # builds the launcher if needed
     python3 tools/native_compare.py --launcher FILE      # another build of it
+    python3 tools/native_compare.py --strict             # a difference fails
 """
 import argparse
 import contextlib
@@ -26,6 +28,7 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 
 import native_server_gate as gate
 
@@ -56,9 +59,9 @@ HELLO = {"type": "hello", "protocol": 4, "format": 3, "streamLease": 1, "terrain
          "roadGeo": 1, "turbineGeo": 1}
 
 ANY, ABSENT = "any value", "absent"
-# The accepted differences: (reply, field): (Python's value, the native server's value).
+# The known differences: (reply, field): (Python's value, the native server's value). A new one: with its date and PR.
 ACCEPTED = {
-    # random for each start
+    # All of 2026-12, #2227. Random for each start:
     ("hello", "sessionId"): (ANY, ANY),
     ("hello", "leaseId"): (ANY, ANY),
     # depend on the computer; the native server does not read its time zone or memory yet
@@ -318,6 +321,23 @@ def compare(servers):
     return found, blocks, heights
 
 
+def report(what, strict):
+    """Say what is wrong; the exit code."""
+    if strict:
+        print(f"native compare: FAILED: {what}", file=sys.stderr, flush=True)
+        return 1
+    print(f"native compare: WARNING, does not fail: {what}", flush=True)
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        print("::warning title=Native world server differs::The native and the Python world server did not give the "
+              "same answers. This does not fail the job. Details: the job's summary.", flush=True)
+    if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(summary, "a", encoding="utf-8") as f:
+            f.write("### Warning: the native world server differs from the Python server\n\nThis does not fail the job: "
+                    "no release has the native server yet. A wanted change of the Python server alone needs nothing in "
+                    "this pull request.\n\n" + "".join(f"    {line}\n" for line in what[:20000].splitlines()) + "\n")
+    return 0
+
+
 def stopped(*_):
     signal.signal(signal.SIGTERM, signal.SIG_IGN)       # (a second one must not end the stopping of the servers)
     sys.exit("native compare: FAILED: stopped")
@@ -326,6 +346,7 @@ def stopped(*_):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--launcher", type=os.path.abspath, help="compare this launcher, do not build one")
+    ap.add_argument("--strict", action="store_true", help="exit code 1 for a difference")
     args = ap.parse_args()
     # (a Windows console encoding cannot print every log line)
     sys.stdout.reconfigure(errors="backslashreplace")
@@ -348,10 +369,12 @@ def main():
                     Server("native", [program, "--server"], folder / "mirror", folder) as b:
                 found, blocks, heights = compare((a, b))
     except Failed as e:
-        sys.exit(f"native compare: FAILED: {e}")
+        return report(str(e), args.strict)
+    except Exception:       # (a reply this tool does not understand must not stop the job either)
+        return report("the comparison ended early:\n" + traceback.format_exc(), args.strict)
     if found:
-        sys.exit(f"native compare: FAILED: {len(found)} differences that are not in ACCEPTED in "
-                 "tools/native_compare.py:\n  " + "\n  ".join(found))
+        return report(f"{len(found)} differences that are not in ACCEPTED in tools/native_compare.py:\n  "
+                      + "\n  ".join(found), args.strict)
     print(f"native compare: passed: {blocks} terrain blocks, {heights} ground heights at {len(PLACES)} places and the "
           f"reply fields are the same ({time.monotonic() - began:.0f} s)")
     return 0
