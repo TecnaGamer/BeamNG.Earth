@@ -2141,6 +2141,22 @@ def _answers_hit(st, got):
     return got
 
 
+LIDAR_GAP_SNAP_M = 5.0      # m: a stretch measured from a deck's end this near the drawn one starts at the drawn one
+
+
+def _drawn_start(starts, a, limit):
+    """Where a stretch measured from deck end a (lon, lat) starts on the drawn layer: at the nearest of its road's
+    candidates' starts within limit m, else a itself. The heights are measured along the measuring rules' roads
+    (MEASURING_LANES_2026_12_28), whose deck ends stand up to a few metres from the drawn ones: a stretch from the old
+    end left ground of that length in the deck. The same end: a as it is."""
+    a = (float(a[0]), float(a[1]))
+    if not starts or a in starts:
+        return a
+    kx = 111320.0 * dmath.cos(math.radians(a[1]))
+    d, s = min((float(dmath.hypot((p[0] - a[0]) * kx, (p[1] - a[1]) * 111320.0)), p) for p in starts)
+    return s if d <= limit else a
+
+
 def _lidar_answers(feats):
     """{fid: [(lon/lat from, lon/lat to)]} of the elevated stretches roadz found on feats' candidates (lidar_gap_
     candidates), from the answers of the cells holding their deck ends; {} without lidar. Kept on feats when made clean
@@ -2172,7 +2188,9 @@ def _lidar_answers(feats):
                     import mapcells
                     cands = lidar_gap_candidates(feats)
                     owners = {mapcells.cell_of(float(c[1][0, 1]), float(c[1][0, 0])) for c in cands}
-                    fids = {c[0] for c in cands}
+                    fids = {}               # {road: its candidates' starts, the drawn decks' ends}
+                    for c in cands:
+                        fids.setdefault(c[0], []).append((float(c[1][0, 0]), float(c[1][0, 1])))
                     for src in srcs:
                         # (hk: the pieces going on too, and the cells round whose stretches may go on to a road at home
                         # here though no candidate of this cell's leads there, roadz.hk_chain_owners)
@@ -2189,7 +2207,10 @@ def _lidar_answers(feats):
                                     st["_lidar_rule"] = True
                             for fid, a, b in gaps or ():
                                 if fid in fids or src != "lidar":
-                                    got.setdefault(fid, []).append((tuple(a), tuple(b)))
+                                    # (hk: a later round's stretch starts at another's end, so only a deck's own)
+                                    a = _drawn_start(fids.get(fid), a,
+                                                     LIDAR_GAP_SNAP_M if src == "lidar" else LIDAR_GAP_TOUCH_M)
+                                    got.setdefault(fid, []).append((a, tuple(b)))
             except Exception as ex:             # (the rule rather than no ranges; this making's alone)
                 log.debug("lidar gaps: %s: %s", type(ex).__name__, ex)
                 revisit.fault(here=True)
