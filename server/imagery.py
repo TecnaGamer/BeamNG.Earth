@@ -411,24 +411,16 @@ def mercator_px(lat, lon, z):
     return x, y
 
 
+def _tile_masks():
+    fast.require(703, "imagery tile inspection")
+    if getattr(fast._ef, "IMAGERY_MASK_ABI", None) != 1:
+        raise fast.NativeMissing(f"imagery tile inspection needs IMAGERY_MASK_ABI 1: {fast.REBUILD}")
+    return fast._ef
+
+
 def is_uniform(a):
-    """True for a one-colour (blank) tile: every channel varies by at most BLANK_RANGE. A sparse sample first: its
-    range is at most the tile's, so a photo is told apart without reducing every pixel (~9 s of a teleport's
-    fetch threads in Fells Point, 2026-10-16); only a sample that looks blank checks them all. One colour that is
-    EOX's open sea (SEA_RGB) is data, not a blank: taken for missing, the next layer was fetched for the same water
-    (Bergen: 374 of EOX 2023's tiles were its sea, and EOX 2016 drew them in the same blue; EOX 2023 left the chain
-    2026-11-23)."""
-    if a.ndim == 3 and a.shape[0] >= 32 and a.shape[1] >= 32:
-        sm = a[::16, ::16]
-        if int((sm.max(axis=(0, 1)).astype(int) - sm.min(axis=(0, 1))).max()) > BLANK_RANGE:
-            return False
-    if int((a.max(axis=(0, 1)).astype(int) - a.min(axis=(0, 1))).max()) > BLANK_RANGE:
-        return False
-    if a.ndim == 3 and a.shape[-1] >= 3:
-        c = a.reshape(-1, a.shape[-1])[0, :3].astype(int)
-        if int(np.abs(c - np.array(SEA_RGB)).max()) <= SEA_TOL:
-            return False
-    return True
+    """A decoded uint8 tile is blank if all channel ranges fit BLANK_RANGE, except for EOX open sea."""
+    return _tile_masks().imagery_uniform(np.ascontiguousarray(a), BLANK_RANGE, SEA_RGB, SEA_TOL)
 
 
 MATCH_SIGMA_M = 40.0     # m: match_colours keeps the detail below this scale, the colours above it (20: haloes)
@@ -634,17 +626,7 @@ def nodata_mask(rgb):
     round it; None when there are none. A regional photo stops mid-tile with black past its edge (New Jersey's over
     Manhattan drew black streets and blocks: GitHub #251); a whole tile mostly black was caught (NODATA_SHARE, export
     sources), a black part of one was not. A deep shadow is rarely a whole square of pure black. Pure."""
-    dark = np.maximum(np.maximum(rgb[..., 0], rgb[..., 1]), rgb[..., 2]) <= NODATA_MAX    # (max(axis=2): 20x slower)
-    if dark.sum() < NODATA_BLOCK * NODATA_BLOCK:
-        return None
-    h, w = dark.shape
-    q = NODATA_BLOCK // 2           # an all-black square of NODATA_BLOCK holds an all-black aligned one of half its size
-    if h % q == 0 and w % q == 0 and not dark.reshape(h // q, q, w // q, q).all(axis=(1, 3)).any():
-        return None
-    m = _box_any(dark, NODATA_BLOCK)
-    if not m.any():
-        return None
-    return _dilate(m, NODATA_EDGE) if NODATA_EDGE else m
+    return _tile_masks().imagery_holes(np.ascontiguousarray(rgb), NODATA_MAX, NODATA_BLOCK, NODATA_EDGE)
 
 
 @dataclass(frozen=True)
