@@ -128,6 +128,23 @@ class TextColTest(unittest.TestCase):
         back = mapgeom.Features.from_arrays("infrastructure", self.layer(self.t).to_arrays(""), "")
         self.assertIs(back.attrs["tags"], self.t)
 
+class RowsNearTest(unittest.TestCase):
+    def test_as_the_test_of_each_row(self):
+        """rows_near: a box touching the padded edge to the last bit is in, an unknown (NaN) one too, in row order."""
+        x0, y0, x1, y1 = box = (0.0, 0.0, 100.0, 50.0)
+        p, inf = 30.0, np.inf
+        b = np.array([[200.0, 0.0, 210.0, 5.0], [x1 + p, 0.0, 300.0, 5.0],
+                      [np.nextafter(x1 + p, inf), 0.0, 300.0, 5.0],
+                      [-50.0, 0.0, x0 - p, 5.0], [-50.0, 0.0, np.nextafter(x0 - p, -inf), 5.0], [0.0, y1 + p, 1.0, 90.0],
+                      [0.0, -90.0, 1.0, y0 - p], [np.nan] * 4, [inf, inf, -inf, -inf], [1.0, 1.0, 2.0, 2.0],
+                      [90.0, 40.0, 400.0, 400.0], [-400.0, -400.0, 5.0, 5.0], [0.0, 90.0, 1.0, 95.0],
+                      [0.0, -95.0, 1.0, -90.0]])
+        old = [i for i, r in enumerate(b) if not (r[2] < x0 - p or r[0] > x1 + p or r[3] < y0 - p or r[1] > y1 + p)]
+        self.assertEqual(mapgeom.rows_near(b, box, p), old)
+        self.assertEqual(old, [1, 3, 5, 6, 7, 9, 10, 11])
+        self.assertEqual(mapgeom.rows_near(b, box, p, np.arange(len(b)) == 2), sorted(old + [2]))
+        self.assertEqual(mapgeom.rows_near(np.zeros((0, 4)), box, p), [])
+
 
 if __name__ == "__main__":
     unittest.main()

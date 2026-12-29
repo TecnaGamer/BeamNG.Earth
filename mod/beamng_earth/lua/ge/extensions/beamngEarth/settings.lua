@@ -87,9 +87,9 @@ M.SCHEMA = {
   -- the settings page (earthSettingsStore.js has its own list), the file's version unchanged; 'normal' is the old code
   propDistance = { kind = 'enum', default = 'normal', values = { 'normal', 'far', 'farther' },
     label = 'Prop draw distance' },
-  -- the terrain rim skirt (rimskirt.lua, tq566: the block's edge ring of holes filled by draw-only shapes): opt-in, set
-  -- by settings.set or a prepared file only, as propDistance (not in a preset, not on the page, the version unchanged)
-  rimSkirt = { kind = 'bool', default = false, label = 'Terrain rim skirt' },
+  -- Draw-only strips over the block's outer ring of holes (rimskirt.lua), budgeted by the governor. Opt-in, in no
+  -- quality preset: not yet judged in a game with every quality level
+  rimSkirt = { kind = 'bool', default = false, label = 'Fill terrain gaps' },
   nightLights = { kind = 'enum', default = 'normal', values = { 'few', 'normal', 'many' }, label = 'Street lamp lights' },
   -- the road surface's wear (server roadwear.py, the message road_wear): off; basic (a concrete road's joints, grassy
   -- edges on country roads); full (also crack lines, patches, potholes, oil spots, autumn leaves; the tyre polish, crack
@@ -262,18 +262,20 @@ M.SCHEMA = {
   expEuScenery = { kind = 'bool', default = false, label = 'French and European road scenery' },
   standalonePaths = { kind = 'bool', default = false, label = 'Standalone paths and residential driveways' },
   localPois = { kind = 'bool', default = false, label = 'Trail and roadside landmarks' },
+  expStorefronts = { kind = 'bool', default = false, label = 'Storefronts' },
+  expPitches = { kind = 'bool', default = false, label = 'Sports pitch markings' },
   expDropRails = { kind = 'bool', default = true, label = 'Guard rails at drops' },
   expEntranceFlares = { kind = 'bool', default = false, label = 'Widened entrances' },
   expPriorityStops = { kind = 'bool', default = false, label = 'Right of way by road class' },
   expRoadBumps = { kind = 'bool', default = false, label = 'Bumpy road surfaces' },
   expRoughDirt = { kind = 'bool', default = false, label = 'Rough dirt roads' },
+  expRuralBank = { kind = 'bool', default = false, label = 'Banked country roads' },
   expWearStrips = { kind = 'bool', default = false, label = 'Tyre polish, crack networks and manholes' },
   expGradeGuard = { kind = 'bool', default = false, label = 'Road steepness limit' },
   expTerrainBumps = { kind = 'bool', default = false, label = 'Rougher land off the roads' },
   expRoadFollow = { kind = 'bool', default = false, label = 'Roads follow the land' },
   expCliffWalls = { kind = 'bool', default = true, label = 'Rock faces in deep road cuts' },
   expTunnelLids = { kind = 'bool', default = false, label = 'Ground over shallow tunnels' },
-  expSubseaTunnels = { kind = 'bool', default = false, label = 'More undersea tunnels' },
   expAiTunnels = { kind = 'bool', default = false, label = 'Traffic through tunnels' },
   expRailCollide = { kind = 'bool', default = false, label = 'Solid railway rails' },
   expCatenary = { kind = 'bool', default = false, label = 'Overhead railway wires' },
@@ -308,6 +310,10 @@ M.SCHEMA = {
   profilerMode = { kind = 'enum', default = 'essential', values = { 'essential', 'full' }, label = 'Profiler mode' },
   runtimeProfiler = { kind = 'bool', default = false, label = 'Detailed performance profiler' },
   statusBar = { kind = 'bool', default = true, label = 'Status bar' },
+  -- the GPS's turn-by-turn (navhud.lua): on screen, its speed limit sign, and what is heard before a turn
+  navHud = { kind = 'bool', default = true, label = 'Turn-by-turn display' },
+  navLimit = { kind = 'enum', default = 'route', values = { 'off', 'route', 'always' }, label = 'Speed limit sign' },
+  navVoice = { kind = 'enum', default = 'voice', values = { 'off', 'chime', 'voice' }, label = 'Turn announcements' },
   -- town / state / country names from Photon (komoot), sent the position rounded to ~1 km
   placeNamesOnline = { kind = 'bool', default = true, label = 'Place names in the status bar' },
   -- photos of places for add-ons (api.placePhotos, server placephotos.py): each lookup sends the place's position to
@@ -362,6 +368,8 @@ M.SCHEMA = {
   routeAvoidHighways = { kind = 'bool', default = false, label = 'GPS: avoid highways' },     -- (GitHub #330)
   devOutlineKm = { kind = 'number', default = 3, min = 0.5, max = 20, label = 'Dev outlines radius (km)' },
   devMapKm = { kind = 'number', default = 10, min = 1, max = 80, label = 'Dev mini-map radius (km)' },
+  -- not on the page: what the maps' switch turns the announcements on to again (M.uiGpsVoice)
+  navVoiceOn = { kind = 'enum', default = 'voice', values = { 'chime', 'voice' }, label = 'Turn announcements, when on' },
   -- not on the page (not in ORDER): the welcome version last shown (EarthWelcome.vue)
   welcomeSeen = { kind = 'number', default = 0, min = 0, max = 1000, label = 'Welcome page seen (version)' },
   -- not on the page: the newer version whose update notice the player dismissed (core.lua drawUpdateNotice)
@@ -375,22 +383,22 @@ M.ORDER = { 'quality', 'naturalCliffs', 'cliffRoadCuts', 'cliffDetail', 'cliffTe
   'weatherLightning', 'weatherStreaks', 'weatherWetLook', 'weatherWetGrip', 'weatherPuddleLook', 'weatherSoundSource', 'weatherThunderSound', 'weatherRainSound', 'weatherWindSound', 'realClouds',
   'realFog', 'realWind', 'realPrecip', 'fogLimit', 'realGravity', 'lowFuelPrompt', 'groundCover', 'groundCoverDensity', 'rocks', 'powerPlants', 'plumeDetail', 'roads', 'highwaySigns', 'directionSigns', 'roadSigns', 'germanJunctionSigns', 'rumbleStrips', 'softDrag', 'deckGuard', 'townSigns', 'adaptiveTraffic', 'stationBuses', 'airTraffic', 'airTrafficRoutes', 'airTrafficRangeNm', 'airTrafficLabels', 'airTrafficContrails', 'airTrafficSounds', 'airTrafficVolume', 'airTrafficGround', 'airTrafficSizeBoost', 'airTrafficMaxModels', 'airTrafficMap', 'narrowRoadAvoidance', 'reversingYield', 'autodriveObstacles', 'autodriveOncomingPass', 'models3dmr',
   'dashboardSatellite', 'autodriveSpeedOffsetMph',
-  'hudVisible', 'statusBar', 'profilerMode', 'runtimeProfiler',
+  'hudVisible', 'statusBar', 'navHud', 'navLimit', 'navVoice', 'profilerMode', 'runtimeProfiler',
   'placeNamesOnline', 'addonPhotos', 'telemetry', 'telemetryPerf', 'telemetryNet', 'mapStyle', 'mapPause', 'creditsVisible', 'beammpOnLaunch',
   'creditsCorner', 'creditsSize', 'mainMenuTile', 'cacheCapGb', 'routeDownload', 'routeAvoidHighways', 'serverCores', 'serverCoreClass', 'serverPriority', 'serverBorrowCores',
   'teleportPriority', 'maxRamGb', 'devOutlineKm',
   'devMapKm',
-  'standalonePaths', 'localPois',
+  'standalonePaths', 'localPois', 'expStorefronts', 'expPitches',
   -- (the Experimental page's: server/experimental.py FEATURES, in its order; roadSigns is above)
-  'expNlRoadSigns', 'expRoadRevamp', 'expSurfaceOverlay', 'expNewSidewalks', 'expEuScenery', 'expDropRails', 'expEntranceFlares', 'expPriorityStops', 'expRoadBumps', 'expRoughDirt',
-  'expWearStrips', 'expGradeGuard', 'expTerrainBumps', 'expRoadFollow', 'expCliffWalls', 'expTunnelLids', 'expSubseaTunnels',
+  'expNlRoadSigns', 'expRoadRevamp', 'expSurfaceOverlay', 'expNewSidewalks', 'expEuScenery', 'expDropRails', 'expEntranceFlares', 'expPriorityStops', 'expRoadBumps', 'expRoughDirt', 'expRuralBank',
+  'expWearStrips', 'expGradeGuard', 'expTerrainBumps', 'expRoadFollow', 'expCliffWalls', 'expTunnelLids',
   'expAiTunnels', 'expRailCollide', 'expCatenary', 'expRailCrossings', 'expRailTunnels', 'expRailCurves', 'expWatertight',
   'expCanadaLidar', 'expStaleRevisit', 'expWinter', 'expWetRoads', 'expPuddlesV2',
   'expLeafCycle', 'expLocalSnow', 'expLocalRoadState' }
 
 -- Stored but not on the settings page
 M.HIDDEN = { welcomeSeen = true, updateDismissed = true, devNoticeSeen = true, qualityDetected = true, telemetryChoice = true,
-  airTrafficConsent = true }
+  airTrafficConsent = true, navVoiceOn = true }
 
 -- The quality presets: each sets these knobs at once ('high' = the defaults before presets existed, 2026-10-28). A
 -- Steam Deck on Handheld in a forest (Patapsco, 2026-10-28): low 37.0 fps, high 31.5, ultra 30.9; 'medium' (its first-run
@@ -482,7 +490,7 @@ values = defaults() -- until load(): the defaults (= today's behaviour)
 -- always on since the user's 2026-10-25 "make gas station always enabled and remove the toggle"; framePacing: the
 -- engine patch dtsmooth keeps game speed steady instead, 2026-11-11 "make consistent performance the default";
 -- expGenGround: the Experimental "Generated ground" is the default since 2026-11-27, the Graphics page's groundSource)
-M.RETIRED = { gasStations = true, framePacing = true, expGenGround = true }
+M.RETIRED = { gasStations = true, framePacing = true, expGenGround = true, expSubseaTunnels = true }
 
 -- The settings the world server reads only at its start (the page's "Restart world server": server srvrestart.view's
 -- keys, SERVER_KEYS + SUPERVISOR_KEYS + cliffsettings.KEYS + experimental.IDS, and the memory limit, budget.py;
@@ -491,11 +499,11 @@ M.RETIRED = { gasStations = true, framePacing = true, expGenGround = true }
 -- applies nothing.
 M.RESTART_KEYS = { 'groundGrid', 'groundSource', 'seasonDate', 'serverCores', 'serverCoreClass', 'serverPriority', 'models3dmr',
   'serverBorrowCores',
-  'standalonePaths', 'localPois',
+  'standalonePaths', 'localPois', 'expStorefronts', 'expPitches',
   'maxRamGb', 'naturalCliffs', 'cliffRoadCuts', 'cliffDetail', 'cliffTextures', 'roadSigns', 'expNlRoadSigns',
   'expRoadRevamp', 'expSurfaceOverlay', 'expNewSidewalks', 'expEuScenery', 'expDropRails', 'expEntranceFlares',
-  'expPriorityStops', 'expRoadBumps', 'expRoughDirt', 'expWearStrips', 'expGradeGuard', 'expTerrainBumps',
-  'expRoadFollow', 'expCliffWalls', 'expTunnelLids', 'expSubseaTunnels', 'expAiTunnels', 'expRailCollide',
+  'expPriorityStops', 'expRoadBumps', 'expRoughDirt', 'expRuralBank', 'expWearStrips', 'expGradeGuard', 'expTerrainBumps',
+  'expRoadFollow', 'expCliffWalls', 'expTunnelLids', 'expAiTunnels', 'expRailCollide',
   'expCatenary', 'expRailCrossings', 'expRailTunnels', 'expRailCurves', 'expWatertight', 'expCanadaLidar',
   'expStaleRevisit', 'expWinter', 'expWetRoads', 'expPuddlesV2', 'expLeafCycle', 'expLocalSnow', 'expLocalRoadState' }
 M.SAVE_FAILED = 'the settings file could not be written: the change is not kept'
@@ -973,7 +981,10 @@ M.APPLY = {
     sendGraphics()
   end,
   grassDistance = function(v) require('beamngEarth/groundcover').setDistance(v) end,
-  terrainShadows = function(v) require('beamngEarth/terrain').setCastShadows(v) end,
+  terrainShadows = function(v)
+    require('beamngEarth/terrain').setCastShadows(v)
+    require('beamngEarth/farfield').setCastShadows(v)
+  end,
   objectDetail = function(v) require('beamngEarth/enginepref').setLevel(v, inOurLevel()) end,
   streetLampBrightness = function(v) require('beamngEarth/nightlights').setBrightness(v) end,
   streetLampGlow = function(v) require('beamngEarth/nightlights').setGlow(v) end,
@@ -1036,6 +1047,9 @@ M.APPLY = {
   profilerMode = function(v) require('beamngEarth/profiler').setMode(v) end,
   runtimeProfiler = function(v) require('beamngEarth/profiler').setEnabled(v) end,
   statusBar = function(v) require('beamngEarth/statusbar').enabled = v and true or false end,
+  navHud = function(v) require('beamngEarth/navhud').enabled = v and true or false end,
+  navLimit = function(v) require('beamngEarth/navhud').limit = v end,
+  navVoice = function(v) require('beamngEarth/navhud').voice = v end,
   autodriveSpeedOffsetMph = function(v) require('beamngEarth/gps').setSpeedOffsetMph(v) end,
   creditsCorner = function(v) credits.setCorner(v) end,
   creditsSize = function(v) credits.setSize(v) end,
@@ -1082,6 +1096,7 @@ function M.set(key, v, fromPage)
     end
   end
   values[key] = val
+  if key == 'navVoice' and val ~= 'off' then values.navVoiceOn = val end
   local follows = false
   for _, k in ipairs(M.PRESET_KEYS) do if k == key then follows = true end end
   if follows then values.quality = M.matchingPreset() or 'custom' end     -- (a knob moved: Custom, or the preset it now is)
@@ -1306,7 +1321,7 @@ function M.uiAddons() return M.addonsCall('uiState') end
 function M.uiAddonsRefresh() return M.addonsCall('request', true) end
 function M.uiAddonOpen(id, refresh) return M.addonsCall('requestDetail', id, refresh) end
 function M.uiAddonDetail(id) return M.addonsCall('uiDetail', id) end
-function M.uiAddonInstall(id, agreed) return M.addonsCall('install', id, agreed) end
+function M.uiAddonInstall(id, agreed, offer) return M.addonsCall('install', id, agreed, offer) end
 function M.uiAddonManage(id, op) return M.addonsCall('manage', id, op) end
 function M.uiAddonAdd(repo) return M.addonsCall('add', repo) end
 function M.uiAddonForget(id) return M.addonsCall('forget', id) end
@@ -1431,12 +1446,18 @@ local function localWeatherBadge()
   }
 end
 
+-- The GPS's state for the maps with the guidance's part (navhud.mapState).
+function M._gpsState()
+  local gps = require('beamngEarth/gps')
+  return require('beamngEarth/navhud').mapState(gps.status(), gps.guide())
+end
+
 local mapPolledAt = nil    -- when the map last asked for its state (MAP_LOST_S)
 function M.uiMapState(drivenSeq, drivenEpoch)
   mapPolledAt = os.clock()
   local core = ext('beamngEarth_core')
   local st = core and core._state and core._state() or nil
-  local pl = st and st.player
+  local pl = core and core.carPlace and core.carPlace() or st and st.player
   local ok, ps = pcall(places.uiState)
   if not ok then ps = { places = {}, recent = {} } end
   return {
@@ -1447,9 +1468,10 @@ function M.uiMapState(drivenSeq, drivenEpoch)
     places = ps.places, recent = ps.recent, cannotGo = ps.cannotGo,
     attribution = core and core.attribution and core.attribution() or '',
     creditsByArea = core and core.creditsByArea and core.creditsByArea() or nil,
-    gps = require('beamngEarth/gps').status(),
+    gps = M._gpsState(),
     gpsRev = require('beamngEarth/gps').stopsRev(),  -- (also with no destination: the maps' writes are made from it)
     metric = require('beamngEarth/gps').metric(),     -- (the game's length unit with no GPS route: the Players list)
+    mapDate = core and core.mapDataDate and core.mapDataDate() or nil,     -- (the world's map data: both maps say it)
     weather = localWeatherBadge(),
     roadsDriven = require('beamngEarth/roads_driven').uiState(drivenSeq, drivenEpoch),
   }
@@ -1515,6 +1537,16 @@ end
 -- The GPS's planned route for the map's line: { version, points = {{lat, lon}...}, dist, dur } or nil.
 function M.uiGpsRoute()
   return require('beamngEarth/gps').route()
+end
+
+-- The maps' switch for the turn announcements: off, or on again as they were (a chime stays a chime).
+function M.uiGpsVoice(on)
+  return M.uiSet('navVoice', on and values.navVoiceOn or 'off')
+end
+
+-- The planned route's directions for the maps' list (navhud.list), or nil.
+function M.uiGpsSteps()
+  return require('beamngEarth/navhud').list(require('beamngEarth/gps').guide())
 end
 
 -- The world map's power plant layer (server powerplants.py): ask (lat, lon, rKm -> { id } or { error }) and poll (id ->
@@ -1845,19 +1877,93 @@ function M.navigate(state)
   return false
 end
 
+-- The map key before the map is there (GitHub #377, #1698: "the HUD disappears, and nothing else happens", "the map
+-- doesn't load"). The map's screens are registered a moment after the game's UI is up (index.js registerMapRoute, which
+-- says so with setMapReady); going to a screen the game does not know yet hides the HUD and shows nothing. Until then the
+-- key says that the map is still loading, and the map opens by itself.
+M.MAP_WAIT_S = 60              -- a map that is not there after this long: said, and no longer waited for
+M.MAP_GUESS_S = 5              -- the settings page is there and index.js says nothing (our Lua was loaded again): taken as ready
+local mapState = nil           -- true / 'failed' / 'pending' (index.js), nil: nothing said
+local pageSeenAt = nil
+local mapWait = nil            -- { t, to3d }: the key (to3d: the 3D map's own) was pressed before the map was ready
+local mapAskAt = 0
+
+function M.setMapReady(ok)
+  mapState = ok == 'pending' and ok or (ok and true or 'failed')
+  return mapState
+end
+
+local function mapReady()
+  if mapState then return mapState ~= 'pending' and mapState end
+  if not M.pageExists() then pageSeenAt = nil return false end
+  pageSeenAt = pageSeenAt or os.clock()
+  return os.clock() - pageSeenAt >= M.MAP_GUESS_S
+end
+
+local function mapSay(key, text)
+  if rawget(_G, 'ui_message') then
+    pcall(ui_message, require('beamngEarth/i18n').t(key, nil, text), 6, 'beamngEarthMap')
+  end
+end
+
+-- (the 3D map starts at the car: without one, while the level still loads, the 2D map)
+local function openMap(m3)
+  local to3d = mapWait and mapWait.to3d
+  mapWait = nil
+  if to3d then M.toggleMap3d() return end
+  if m3 and M.get('mapStyle') == '3d' and (not m3.canEnter or m3.canEnter()) then m3.enter()
+  else M.navigate(M.MAP_ROUTE) end
+end
+
+-- Every frame while the key waits for the map
+local function mapWaitStep()
+  if mapOpen then mapWait = nil return end
+  local ready = mapReady()
+  if ready == true then
+    openMap(rawget(_G, 'beamngEarth_map3d'))
+  elseif ready == 'failed' then
+    mapWait = nil
+    mapSay('map.loadFailed', 'The map could not be loaded. Restart the game to try again.')
+  elseif os.clock() - mapWait.t > M.MAP_WAIT_S then
+    mapWait = nil
+    mapSay('map.notReady', 'The map is not ready yet. Try again in a moment.')
+  end
+end
+M._mapWaiting = function() return mapWait ~= nil end
+
+-- true when the map is there; if not, that is said, and the map opens once it is
+local function mapThere(to3d)
+  local ready = mapReady()
+  if ready == 'failed' then
+    mapSay('map.loadFailed', 'The map could not be loaded. Restart the game to try again.')
+  elseif not ready then
+    mapWait = { t = mapWait and mapWait.t or os.clock(), to3d = to3d }
+    mapSay('map.stillLoading', 'The map is still loading. It opens by itself as soon as it is ready.')
+  end
+  return ready == true
+end
+
+-- The 3D map's own key (actions/beamngEarth.json; no key by default)
+function M.toggleMap3d()
+  local m3 = rawget(_G, 'beamngEarth_map3d')
+  if not m3 or not m3.toggle then return end
+  if m3.isActive() then m3.toggle() return end
+  if not mapThere(true) then return end
+  if m3.canEnter and not m3.canEnter() then
+    mapSay('map.needsCar', 'The 3D map starts at your car: wait until it is there.')
+  else m3.toggle() end
+end
+
 -- The key binding (actions/beamngEarth.json; M and the pause menu Map via redirectBigMap): open the map, or close it back to driving.
 function M.toggleMap()
   local m3 = rawget(_G, 'beamngEarth_map3d')
-  if m3 and (m3.isActive() or (not mapOpen and M.get and M.get('mapStyle') == '3d')) then
-    m3.toggle()
-    return
-  end
+  if m3 and m3.isActive() then m3.toggle() return end
   if mapOpen then
     M.navigate('play')
     mapOpen = false
-  else
-    M.navigate(M.MAP_ROUTE)
+    return
   end
+  if mapThere() then openMap(m3) end
 end
 
 -- The 2D map's "3D map" button: the 3D map instead, remembered as the map key's style from now on (the user,
@@ -1865,6 +1971,9 @@ end
 function M.uiOpen3d()
   local m3 = rawget(_G, 'beamngEarth_map3d')
   if not m3 or not m3.enter then return { ok = false, error = 'the 3D map is not loaded' } end
+  if m3.canEnter and not m3.canEnter() then
+    return { ok = false, error = require('beamngEarth/i18n').t('map.needsCar', nil, 'The 3D map starts at your car: wait until it is there.') }
+  end
   pcall(M.set, 'mapStyle', '3d')
   M.navigate('play')
   mapOpen = false
@@ -1925,6 +2034,7 @@ M.WELCOME_DELAY_S = 2
 local welcomeAt = nil
 
 function M.showWelcome()
+  mapWait = nil                  -- (a map waited for does not take the page's place)
   M.navigate(M.WELCOME_ROUTE)
 end
 
@@ -2029,11 +2139,23 @@ function M.onUpdate(dtReal)
       if rep then if what == 'report' then rep.note() else rep.profiler() end end
     end
   end
-  if welcomeAt and os.clock() >= welcomeAt then
+  -- (the welcome page is registered with the map: held back until they are there, also after a failure that recovers)
+  -- (nor over the 3D map, which would come back over it: after it)
+  local m3 = welcomeAt and rawget(_G, 'beamngEarth_map3d')
+  if welcomeAt and os.clock() >= welcomeAt and (M.welcomeSuppressed or mapReady() == true
+    and not (m3 and (m3.isActive() or m3.isTransitioning and m3.isTransitioning()))) then
     welcomeAt = nil
     if not M.welcomeSuppressed then M.showWelcome() end
   end
+  if mapWait then mapWaitStep()
+  elseif mapState == nil and os.clock() >= mapAskAt then     -- (MAP_GUESS_S counts from when the page is there)
+    mapAskAt = os.clock() + 1
+    mapReady()
+  end
 end
+
+-- (what was waiting to open belonged to the level left)
+function M.onClientEndMission() mapWait, welcomeAt = nil, nil end
 
 -- other extensions (sky, dev) may load after this one: apply again once the level runs
 function M.onClientPostStartMission()

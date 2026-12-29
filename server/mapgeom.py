@@ -741,6 +741,14 @@ def _reduce(ufunc, v, a, b):
     return ufunc.reduceat(v, a)
 
 
+def rows_near(boxes, box, pad=0.0, also=False):
+    """The rows whose box (boxes (n, 4) x0, y0, x1, y1: Features.boxes) comes within pad of box or touches that edge,
+    or is unknown (NaN), or is in the mask also; ascending."""
+    x0, y0, x1, y1 = box
+    return np.flatnonzero(~((boxes[:, 2] < x0 - pad) | (boxes[:, 0] > x1 + pad) | (boxes[:, 3] < y0 - pad)
+                            | (boxes[:, 1] > y1 + pad)) | also).tolist()
+
+
 def enu_xy(feats, frame, ring):
     """(e, n) of a lon/lat ring in frame: sliced from feats.xy_in(frame) when the ring is a view of feats.lonlat
     (feats.parts' rings), else converted. Point by point the same numbers either way."""

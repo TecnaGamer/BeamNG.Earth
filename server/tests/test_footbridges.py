@@ -31,8 +31,8 @@ def bridge(cls="footway", line=((100.0, 128.0), (160.0, 128.0)), extra=()):
 
 # Codex r3 on #1605 (P2): the witness at the seam of g17_37649_49959 and g17_37650_49959 (lon, lat): a 2 m footway
 # bridge starting 8 cm west of the seam, a 6 m residential road's end 0.99 m east of its abutment and 4.4963 m north of
-# its line. With the grounded landing (parked: handoffs/tq1605-reduced.md) the west tile landed the deck on the bank's
-# crossfall and the east kept it level, 6 cm apart at the shared abutment.
+# its line. With the PR's own landing the west tile landed the deck on the bank's crossfall and the east kept it level,
+# 6 cm apart at the shared abutment: an end this near to a seam stays level in both.
 R3_SPAN = ((-76.5911875, 39.2842037), (-76.5909375, 39.2842037))
 R3_ROAD = ((-76.5911759, 39.2842442), (-76.5911759, 39.2846037))
 R3_GEOTILES = ((37649, 49959), (37650, 49959))
@@ -134,13 +134,8 @@ class FootbridgeTest(unittest.TestCase):
     # The grounded landing of #1605 is parked (handoffs/tq1605-reduced.md). The tests below show what is kept does not
     # depend on it: the deck's edges are at deck()'s heights (no landing), and the three seam witnesses Codex found
     # against the landing (r1, r2, r3) draw the same deck, style, rails and posts in both tiles.
-    def test_no_landing_is_left_in_the_footbridge_or_its_edges(self):
-        import dataclasses
-        self.assertEqual([f.name for f in dataclasses.fields(footbridges.Footbridge)], ["material", "light"])
-        for name in ("_landings", "_land_ends", "_with_landing_roads", "LANDING_MAX_GRADE"):
-            self.assertFalse(hasattr(footbridges, name), name)
-        # (a light asphalt span on a bank with a 6 % crossfall: the landing eased its edges to the bank; now the
-        # walking surface is level across at every section, at deck()'s height)
+    def test_ends_land_on_the_bank(self):
+        """Both edges of a deck's ends lie on a bank's 6 % crossfall, and its middle is deck()'s (PR #1605)."""
         def sloped(xy):
             return valley(xy) + .06 * (np.asarray(xy, np.float64).reshape(-1, 2)[:, 1] - 128.)
         f = bridge(line=((115., 128.), (145., 128.)))
@@ -155,9 +150,49 @@ class FootbridgeTest(unittest.TestCase):
         self.assertGreater(len(tread), 4)
         k = np.abs(tread[:, :1] - xy[None, :, 0]).argmin(1)             # (each tread vertex's section)
         np.testing.assert_allclose(tread[:, 0], xy[k, 0], rtol=0, atol=1e-4)
-        self.assertGreater(np.ptp(tread[:, 1]), w - .02, "both edges")
-        np.testing.assert_allclose(tread[:, 2], z[k], rtol=0, atol=1e-5,
-                                   err_msg="both edges at deck()'s height: level across, no landing")
+        side = np.sign(tread[:, 1] - 128.)
+        self.assertEqual(set(side), {-1., 1.}, "both edges")
+        end = (k == 0) | (k == len(xy) - 1)
+        np.testing.assert_allclose(tread[end, 2], (z[k] + side * .06 * w / 2)[end], rtol=0, atol=1e-5,
+                                   err_msg="the ends' edges on the bank")
+        s = railways._arc(xy)
+        mid = (s[k] >= footbridges.END_M) & (s[k] <= s[-1] - footbridges.END_M)
+        np.testing.assert_allclose(tread[mid, 2], z[k[mid]], rtol=0, atol=1e-5, err_msg="the middle at deck()'s height")
+
+    def test_a_landed_end_is_drawn_by_one_tile_alone(self):
+        """However a span's end lies to a tile seam, both tiles draw every shared point at the same heights; an end
+        landed by one of them is nowhere in the other's mesh (PR #1605: the two could land it differently)."""
+        landed = shared = 0
+        for x0 in np.arange(236., 268., 1.3):
+            f = bridge(line=((x0, 128.), (x0 + 44., 128.)))
+            (_, xy, w, _style), = footbridges.parts(FRAME, [f], (0., 0., 512., 256.))
+            ex, ey = xy[0]                  # (the end in the mesh's frame)
+
+            def ground(xy):
+                q = np.asarray(xy, np.float64).reshape(-1, 2)
+                return 10. - 6. * np.clip(1. - np.abs(q[:, 0] - x0 - 22.) / 18., 0., 1.) ** .5 + .06 * (q[:, 1] - 128.)
+            west, east = [
+                {} if m is None else self.heights(np.asarray(m[0], np.float64) + [256. * tx, 0., 0.])
+                for tx, m in ((tx, railways.tile_mesh(FRAME, tx, 0, [f],
+                                                      lambda xy, tx=tx: ground(xy))) for tx in (0, 1))]
+            shared += len(west.keys() & east.keys())
+            for at in west.keys() & east.keys():
+                self.assertEqual(west[at], east[at], f"span from {x0:.1f}: the point {at}")
+            for drawn, other in ((west, east), (east, west)):
+                start = [z for (x, y), z in drawn.items() if abs(x - ex) < .01 and abs(abs(y - ey) - w / 2) < .01]
+                tops = {max(v for v in zs if v < 10.5) for zs in start}
+                if len(tops) > 1:           # (one edge up, the other down)
+                    landed += 1
+                    self.assertFalse([x for x, _ in other if x < ex + 4.5], "the other tile draws none of it")
+        self.assertGreater(landed, 5)
+        self.assertGreater(shared, 100)
+
+    @staticmethod
+    def heights(P):
+        out = {}
+        for x, y, z in P:
+            out.setdefault((round(float(x), 3), round(float(y), 3)), set()).add(round(float(z), 5))
+        return {k: sorted(v) for k, v in out.items()}
 
     def test_both_tiles_draw_the_r1_witness_alike(self):
         # (Codex r1 on #1605 P2: a span from x = 254, a service road across its approach at x = 251, a railway in the
@@ -311,6 +346,7 @@ class FootbridgeTest(unittest.TestCase):
                 return False
             P = mesh[0]
             return bool(((P[:, 0] > 105) & (P[:, 0] < 155) & (np.abs(P[:, 1] - 128.0) < 3.0)).any())
+        self.assertTrue(railways.foot_clear(), "on by default since 2026-12-27")
         with unittest.mock.patch.object(railways, "FOOT_CLEAR", False):
             self.assertTrue(slab(railways.tile_mesh(FRAME, 0, 0, [f], valley)), "as before: the slab over the street")
         with unittest.mock.patch.object(railways, "FOOT_CLEAR", True):

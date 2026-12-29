@@ -546,6 +546,20 @@ class SeatLateWaitTest(unittest.TestCase):
         self.assertEqual(s.block_pool_.calls, [])
         self.assertEqual(late.recycled, [])
 
+    def test_a_rebuild_hands_on_the_kept_seat(self):
+        """The last build's deck seat goes with the job that builds the block again (blockworker._build seat_kept); a
+        first build, or one after a build that kept none, has none."""
+        _SeatPatches(self)
+        for hm, want in (({SKEY: {"ter": "a", "seatKept": {"guard": b"g"}}}, {"guard": b"g"}),
+                         ({SKEY: {"ter": "a"}}, None), ({}, None)):
+            with self.subTest(hm=hm):
+                s, anchor, pool = _seat_server(late=None, hm=hm)
+                self.addCleanup(pool.shutdown)
+                got, submit = [], s.block_pool_.submit
+                s.block_pool_.submit = lambda *a, **k: (got.append(k.get("seat_kept")), submit(*a, **k))[1]
+                self._make(s, anchor)
+                self.assertEqual(got, [want])
+
     def test_queued_late_job_given_up_when_the_block_leaves_hm(self):
         _SeatPatches(self)
         late = _CtlPool("late")                     # (never starts: behind LateWork's jobs)

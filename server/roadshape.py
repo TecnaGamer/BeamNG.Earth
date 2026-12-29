@@ -1106,8 +1106,9 @@ def profile_built(store, comp, parts, ground, reqs):
 
 
 def pins_near(recs, la0, lo0, la1, lo1, pad_m):
-    """The pins [(lat, lon, dz)] of profile records' built outputs (an iterable of _built dicts) coming within pad_m of
-    the box (degrees), each once, sorted by content (the order every caller sees)."""
+    """The pins [(lat, lon, dz, height today, half width, fade, share[, flat])] of profile records' built outputs (an
+    iterable of _built dicts) coming within pad_m of the box (degrees), each once, sorted by content (the order every
+    caller sees). flat (roadsys): how far each point's ground takes the road's height over its whole width."""
     dla = pad_m / _M_PER_DEG_LAT
     dlo = pad_m / (_M_PER_DEG_LON * max(0.05, dmath.cos(math.radians(max(abs(la0), abs(la1))))))
     out = {}
@@ -1116,7 +1117,8 @@ def pins_near(recs, la0, lo0, la1, lo1, pad_m):
             pla, plo = p[0], p[1]
             if (pla.max() < la0 - dla or pla.min() > la1 + dla or plo.max() < lo0 - dlo or plo.min() > lo1 + dlo):
                 continue
-            k = (pla.tobytes(), plo.tobytes(), p[2].tobytes(), p[3].tobytes(), p[4], p[5].tobytes(), p[6].tobytes())
+            k = (pla.tobytes(), plo.tobytes(), p[2].tobytes(), p[3].tobytes(), p[4], p[5].tobytes(), p[6].tobytes(),
+                 *(v.tobytes() for v in p[7:]))
             out.setdefault(k, p)
     return [out[k] for k in sorted(out)]
 
