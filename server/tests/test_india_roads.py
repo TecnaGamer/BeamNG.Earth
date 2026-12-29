@@ -203,33 +203,16 @@ class SpecsTest(IndiaTest):
         self.assertEqual(on[0].lanes, 2)
         self.assertEqual(on[0].width, off[0].width, "a national highway: the kernel's two lanes, not IRC:73's 7.0 m")
 
-    def _dual(self, lanes, cls="trunk", gap=12., opposite=True, twin_cls=None):
-        """A dual carriageway: the twin (two lanes, 200 m long) and the tested carriageway with the mapped lanes."""
-        twin = [(200, gap), (0, gap)] if opposite else [(0, gap), (200, gap)]
-        f = indian_features([[(0, 0), (200, 0)], twin], [cls, twin_cls or cls])
-        f.rules["oneway"] = rules([(0, 1.0), (1, 1.0)], "float")
-        f.attrs["osm_lanes"] = np.array([lanes, 2], object)
-        return roads.road_specs(f)
-
-    def test_dual_carriageway_lanes_1_takes_the_twins_two(self):
-        ss = self._dual(1)
-        self.assertEqual((ss[0].lanes, ss[1].lanes), (2, 2), "the lanes=1 side of a national highway: its twin's")
-        self.assertEqual(ss[0].width, ss[1].width)
-        with patch.object(indiaroads, "ON", False):
-            off = self._dual(1)
-        self.assertEqual(off[0].lanes, 1, "off: the map's count")
-        self.assertLess(off[0].width, ss[0].width)
-
-    def test_twin_rule_needs_a_twin(self):
-        self.assertEqual(self._dual(1, opposite=False)[0].lanes, 1, "the same way: two one-ways, not a dual carriageway")
-        self.assertEqual(self._dual(1, gap=80.)[0].lanes, 1, "80 m off: another road")
-        self.assertEqual(self._dual(1, gap=2.)[0].lanes, 1, "2 m off: a duplicate, not a twin")
-        self.assertEqual(self._dual(1, twin_cls="primary")[0].lanes, 1, "another class")
-        self.assertEqual(self._dual(3)[0].lanes, 3, "a mapped count over one stands")
+    def test_dual_carriageway_lanes_1_keeps_the_maps_count(self):
+        """No count from the twin carriageway: another cell's copy of the road may lack the twin."""
         f = indian_features([[(0, 0), (200, 0)], [(200, 12), (0, 12)]], ["trunk", "trunk"])
         f.rules["oneway"] = rules([(0, 1.0), (1, 1.0)], "float")
-        f.attrs["osm_lanes"] = np.array([None, 2], object)
-        self.assertEqual(roads.road_specs(f)[0].lanes, 2, "unmapped: the kernel's two lanes, untouched")
+        f.attrs["osm_lanes"] = np.array([1, 2], object)
+        on = roads.road_specs(f)
+        with patch.object(indiaroads, "ON", False):
+            off = roads.road_specs(f)
+        self.assertEqual([s.lanes for s in on], [1, 2])
+        self.assertEqual([s.width for s in on], [s.width for s in off])
 
     def test_version_in_the_spec_key(self):
         with patch.object(indiaroads, "ON", True):
@@ -254,18 +237,6 @@ class SpecsTest(IndiaTest):
         self.assertTrue(memo, "the specs remembered on the layer")
         with patch.object(indiaroads, "VERSION", indiaroads.VERSION + "-next"):
             self.assertNotIn(roads._street_spec_key(None, None, False), memo, "a new VERSION: made again")
-
-    def test_the_twin_is_measured_at_the_middle(self):
-        """A two-point road whose twin runs beside its middle but has left it (80 m) at its end; and the reverse."""
-        def lanes(twin):
-            f = indian_features([[(0, 0), (400, 0)], twin], ["trunk", "trunk"])
-            f.rules["oneway"] = rules([(0, 1.0), (1, 1.0)], "float")
-            f.attrs["osm_lanes"] = np.array([1, 2], object)
-            return roads.road_specs(f)[0].lanes
-        self.assertEqual(lanes([(400, 80), (300, 12), (0, 12)]), 2)
-        self.assertEqual(lanes([(400, 12), (390, 12), (300, 90), (0, 90)]), 1)
-        mid = indiaroads._midpoint(np.array([[0., 0.], [10., 0.], [10., 0.], [10., 30.]]))
-        self.assertEqual(mid.tolist(), [10., 10.])
 
     def test_borders_missing_then_there(self):
         """Two asks of one layer without the borders: both a fault, nothing remembered or stored as India's; with the

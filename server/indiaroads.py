@@ -8,8 +8,8 @@ codes draw instead of the European and US measurements the general rules fall ba
   5.5 m (other district roads: tertiary), a single lane 3.75 m (village roads: unclassified, residential). The
   spec's width is the carriageway plus the rural edge strips roads.lane_layout takes back off (roads.edge_margin),
   so the AI drives IRC's lanes. A mapped width or lane count wins, as in franceroads; a trunk road (a national
-  highway) always has the default two lanes and keeps the stock rule; a dual carriageway's side the map tags lanes=1
-  takes its twin's count (twin_lanes: the common slip of tagging one carriageway of a national highway with a lane).
+  highway) always has the default two lanes and keeps the stock rule. A dual carriageway's side the map tags lanes=1
+  keeps that one lane: taking its twin's count needs one canonical copy of each road (a cell's layer may lack the twin).
 - Town streets (URBAN_WIDTH): the residential, unclassified and living streets of a built-up area (the land cover's
   town test) the map gives no width or lane count. IRC:86-2018 "Geometric Design Standards for Urban Roads and
   Streets": a local street's carriageway 5.5 m two-way, an access street of one lane 3.0-3.5 m; colony roads and
@@ -46,7 +46,7 @@ import os
 import numpy as np
 
 ON = os.environ.get("BNE_IN_ROADS", "on").lower() not in ("off", "0", "false")
-VERSION = "in-roads-v5"    # v5: the twin carriageway measured at half the length; wall-to-wall paving on minor streets only
+VERSION = "in-roads-v6"    # v6: no lane count taken from a twin carriageway; decks and tunnels as wide as their roads
 # (lat0, lon0, lat1, lon1): India and its waters; the country test (countrybounds) decides inside it
 BOX = (6.0, 68.0, 37.5, 97.5)
 RURAL_WIDTH = {"primary": 7.0, "secondary": 7.0, "tertiary": 5.5, "unclassified": 3.75, "residential": 3.75}
@@ -130,99 +130,14 @@ def _unmapped_width(feats, i, sp):
     return w
 
 
-TWIN_CLASSES = ("motorway", "trunk", "primary")
-TWIN_GAP_M = (5.0, 45.0)        # the other carriageway's centre line: a median of a lane up to IRC:SP:84's wide ones
-TWIN_LANES_MIN = 2
-
-
-def _travel_lines(feats, idx):
-    """{i: (metres (n, 2), travel unit vector (2,)) } of the features idx (their first part): east/north metres about
-    the layer's mean latitude, the line's end-to-end direction turned by the spec's dir (-1: driven against it)."""
-    import dnp
-    import geodesy
-    lonlat = feats.lonlat
-    if not len(lonlat) or not idx:
-        return {}
-    frame = geodesy.EnuFrame(float(lonlat[:, 1].mean()), float(lonlat[:, 0].mean()))      # (dmath inside: deterministic)
-    out = {}
-    for i, sign in idx:
-        a = feats.coord_off[feats.ring_off[feats.part_off[i]]]
-        b = feats.coord_off[feats.ring_off[feats.part_off[i]] + 1]
-        if b - a < 2:
-            continue
-        e, n_, _ = frame.geodetic_to_enu(lonlat[a:b, 1], lonlat[a:b, 0], np.zeros(b - a))
-        xy = np.c_[e, n_]
-        d = (xy[-1] - xy[0]) * sign
-        n = float(dnp.hypot(d[0], d[1]))
-        if n < 20.:
-            continue
-        out[i] = (xy, d / n)
-    return out
-
-
-def _midpoint(xy):
-    """The point at half the length of the line xy (n, 2) (n >= 2, longer than nothing)."""
-    import dnp
-    seg = xy[1:] - xy[:-1]
-    run = [0.0]
-    for d in dnp.hypot(seg[:, 0], seg[:, 1]).tolist():       # (summed in order: the same on every machine)
-        run.append(run[-1] + d)
-    half = run[-1] / 2.0
-    k = 0
-    while k < len(seg) - 1 and run[k + 1] < half:
-        k += 1
-    return xy[k] + seg[k] * ((half - run[k]) / max(run[k + 1] - run[k], 1e-9))
-
-
-def twin_lanes(feats, specs, indian):
-    """{i: lanes} for the Indian one-way highway carriageways whose map lane count is one, from the parallel carriageway
-    of the same class driven the other way TWIN_GAP_M off (the dual carriageway's twin: lanes:forward on one way of a
-    national highway tagged lanes=1 on the other, a common OpenStreetMap slip where the twin is right). Nothing for an
-    unmapped count (the kernel's two lanes stand) or where no twin has TWIN_LANES_MIN lanes. Deterministic: the first
-    twin in feature order."""
-    import dnp
-    import roads
-    cands = [(i, sp) for i, sp in enumerate(specs)
-             if sp is not None and indian[i] and sp.oneway and not sp.link and sp.cls in TWIN_CLASSES
-             and sp.kind in roads.BUILT and sp.lanes]
-    ones = [(i, sp) for i, sp in cands if int(sp.lanes) == 1]
-    if not ones:
-        return {}
-    lines = _travel_lines(feats, [(i, (sp.dir or 1)) for i, sp in cands])
-    out = {}
-    for i, sp in ones:
-        if i not in lines:
-            continue
-        xy, u = lines[i]
-        mid = _midpoint(xy)
-        for j, tw in cands:
-            if j == i or tw.cls != sp.cls or int(tw.lanes) < TWIN_LANES_MIN or j not in lines:
-                continue
-            txy, tu = lines[j]
-            if float(dnp.dot(u, tu)) > -0.7:
-                continue                        # (not driven the other way: a parallel one-way of the same sense)
-            seg = txy[1:] - txy[:-1]
-            L2 = np.maximum(dnp.sq(seg).sum(1), 1e-9)
-            t = np.clip(((mid - txy[:-1]) * seg).sum(1) / L2, 0., 1.)
-            off = txy[:-1] + t[:, None] * seg - mid
-            gap = float(np.min(dnp.hypot(off[:, 0], off[:, 1])))
-            if TWIN_GAP_M[0] <= gap <= TWIN_GAP_M[1]:
-                out[i] = (int(tw.lanes), tw.width)
-                break
-    return out
-
-
 def adjust_specs(feats, specs):
     """specs (road_specs' list) with India's rural and town widths and footpaths on the Indian features (module
-    docstring), and a dual carriageway's lanes=1 side repaired from its twin (twin_lanes); the list itself when the
-    flag is off."""
+    docstring); the list itself when the flag is off."""
     import roads
     if not ON or not any(sp is not None for sp in specs):
         return specs
     out = list(specs)
     indian = indian_features(feats)
-    for i, (lanes, width) in twin_lanes(feats, out, indian).items():
-        out[i] = out[i]._replace(lanes=lanes, width=width)
     for i, sp in enumerate(out):
         if sp is None or not indian[i] or sp.kind not in roads.BUILT or sp.link or roads.is_ring(feats, i):
             continue
