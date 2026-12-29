@@ -901,6 +901,7 @@ class Weather:
     cell, hour and height alone (kernel)."""
 
     h0, first = 1000, 5
+    over = False                # past the pack's last hour
 
     def __init__(self, cells, still=True):
         self.still, self.t = still, self.first
@@ -911,7 +912,7 @@ class Weather:
         self.home, self.inside, self.outside = None, False, []
 
     clock = lambda self: (self.h0 + self.t) * 3600
-    hour = lambda self: self.t
+    hour = lambda self: None if self.over else self.t
     shard_of = staticmethod(lambda ci, cj: (ci // 16, cj // 16))
     retryable = staticmethod(lambda key: True)
 
@@ -1366,6 +1367,23 @@ class PackGameTest(unittest.TestCase):
                     self.assertLessEqual(len(game.field.snapshot[1]), most)
                     self.snowed(game, at)
                     self.assertEqual(game.shares(), await self.fresh(game))
+        asyncio.run(check())
+
+    def test_the_last_hours_snow_goes_from_a_place_left(self):
+        """Also where the place the player is at now has no shard of its own, and when the pack's hours end."""
+        async def check():
+            for over in (False, True):
+                game = self.game(self.A)
+                await game.teleport(self.A)
+                await game.rest()
+                if not over:
+                    await game.teleport((-20.125, 60.125))
+                    await game.rest()
+                self.assertTrue(game.field.snapshot[1], "a visited place's, within the hour")
+                game.pack.t += 1
+                game.pack.over = over
+                await game.rest()
+                self.assertEqual((game.field.snapshot[1], game.shares()), ({}, {}))
         asyncio.run(check())
 
     # -- what a tile that fails costs
