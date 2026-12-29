@@ -176,7 +176,7 @@ pub(crate) struct Assembly {
 }
 
 /// m a drawn motorway lane is wide (roads.LANE_W).
-const LANE_M: f64 = 3.7;
+pub(crate) const LANE_M: f64 = 3.7;
 
 /// The drawn lanes (roads.py: motorway lanes LANE_M wide, the shoulder s = clip((W - n x LANE_M) / 2, 0, 3) taken 0.5 s
 /// inside and 1.5 s outside, edge_margin / motorway_shoulder): (first lane's left edge, lane width, lanes).

@@ -598,6 +598,8 @@ def build_tile(md, frame, tx, ty, elev, context, left_hand=False):
         blocks.append(bl)
         boffs.append(bo[(1 if boffs else 0):] + base)
         base += len(bl)
+    if getattr(fast._ef, "AUTOBAHN_LANE_M", None) != LANE_M:
+        raise fast.NativeMissing(f"the Autobahn signs need lanes of {LANE_M} m: {fast.REBUILD}")
     cps, glyphs, faces, params, kern = deautobahnfont.tables()
     picto = sorted(deautobahnfont.PICTOGRAMS.items())
     p, t, uv, mi, boards = fast._ef.autobahn_signs(

@@ -7025,6 +7025,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(speedsigns::speed_sign_mesh, m)?)?;
     m.add_function(wrap_pyfunction!(deautobahn::autobahn_signs, m)?)?;
     m.add_function(wrap_pyfunction!(deautobahn::autobahn_columns, m)?)?;
+    m.add("AUTOBAHN_LANE_M", deautobahn::layout::LANE_M)?;     // (the lane width its layouts stand on; deautobahn.py checks it)
     m.add_function(wrap_pyfunction!(roadsigns::road_sign_place, m)?)?;
     m.add_function(wrap_pyfunction!(roadsigns::road_sign_mesh, m)?)?;
     cacheindex::register(m)?;
