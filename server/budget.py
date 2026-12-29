@@ -44,7 +44,8 @@ SMALL_FAR_TEX = 256         # px of the far tiles' textures at every level (512 
 ARENA_MAX = 2               # glibc malloc arenas a process (every profile): one per thread kept freed memory ...
 TRIM_S = 20.0               # ... and every TRIM_S the freed memory is given back (malloc_trim): a worker held ~1 GB
                             # for ~0.3 GB of Python and numpy objects (traced, a Steam Deck 2026-10-20)
-SMALL_TRIM_S = 5.0          # ... on the small tiers (a call is 2-15 ms)
+SMALL_TRIM_S = 5.0          # ... on the small tiers (a call is 2-15 ms), where the process worked meanwhile ...
+TRIM_CPU_S = 0.05           # ... this much of CPU since the last one (an idle one has freed nothing worth it)
 MMAP_THRESHOLD = 2 * 2 ** 20    # ... and there, glibc: a block of this size or more is its own mapping, given back as soon as it is
                                 # freed. glibc's own rule raises the size to 32 MB as such blocks are freed: the map
                                 # data's arrays then stayed in the heap, free, until the next trim. (1 MB: three times
@@ -1224,12 +1225,16 @@ def _malloc_small(is_small=False):
     import time
 
     def loop():
+        done = 0.0          # (the process's CPU time after the last trim)
         while True:
             time.sleep(SMALL_TRIM_S if is_small else TRIM_S)
+            if is_small and time.process_time() - done < TRIM_CPU_S:
+                continue
             try:
                 libc.malloc_trim(0)
             except Exception:
                 return
+            done = time.process_time()
     _trimming = True
     threading.Thread(target=loop, daemon=True, name="malloc-trim").start()
 

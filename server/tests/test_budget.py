@@ -1,5 +1,6 @@
 """budget.py: the small-machine profile (a Steam Deck: 8.2 GB of server caches next to the game, the game killed by
 the system's out-of-memory guard, 2026-10-20)."""
+import itertools
 import os
 import sys
 import unittest
@@ -301,9 +302,28 @@ class MallocTest(unittest.TestCase):
                 slept.append(s)
                 if len(slept) > 2:
                     raise SystemExit
-            with mock.patch("time.sleep", sleep), self.assertRaises(SystemExit):
+            cpu = itertools.count(1.0)
+            with mock.patch("time.sleep", sleep), mock.patch("time.process_time", lambda: next(cpu)), \
+                    self.assertRaises(SystemExit):
                 started[0]()
             self.assertEqual((slept, libc.malloc_trim.call_count), ([every] * 3, 2))
+
+    def test_an_idle_process_is_not_trimmed(self):
+        """Small tiers: only after TRIM_CPU_S of work since the last trim, added up over the waits."""
+        for small, want in ((True, [1, 4, 6]), (False, [1, 2, 3, 4, 5, 6, 7])):
+            libc, started = self.run_it("linux", small)
+            used = [0.0, 1.0, 1.0, 1.02, 1.06, 1.08, 3.0, 3.0]      # (the CPU time at each wait's end)
+            at, trims = [0], []
+            libc.malloc_trim.side_effect = lambda _n: trims.append(at[0])
+
+            def sleep(_s):
+                at[0] += 1
+                if at[0] == len(used):
+                    raise SystemExit
+            with mock.patch("time.sleep", sleep), mock.patch("time.process_time", lambda: used[at[0]]), \
+                    self.assertRaises(SystemExit):
+                started[0]()
+            self.assertEqual(trims, want)
 
     def test_windows(self):
         libc, started = self.run_it("win32")
