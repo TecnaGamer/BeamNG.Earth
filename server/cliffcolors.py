@@ -33,8 +33,13 @@ DARK_LIGHT = 56.0
 DIM_LIGHT = 110.0       # (a grey this dim)
 REGIONAL_FULL = 24.0    # of a region's 81 probes: this many of rock settle its colour
 DARK_SHARE = (.5, .8)
+DARK_HUE = (16.0, 36.0)  # (from this light on a dark pixel has a hue, .. all of it: below it is the photo's noise)
+YELLOW_OVER = .04       # how much more saturated than its region a yellowish spot may be (dry grass by grey rock)
 ROCK_TINT_MAX = 230.0   # (room for the mineral bands above it)
-NEAR_TEXEL_M = 1.0    # the block photo's texel (areas.IMG_TEXEL_M): which zoom of a source the near ground shows
+# The rock's photo: Sentinel-2 at one zoom, near and far, whatever ground the player chose. The project's packs, else
+# EOX's mosaic; earthd fetches it round the player (Imagery.warm).
+ROCK_STORES = ("bngs2", "eox2016")
+ROCK_ZOOM = 13          # ~15 m a pixel at 37 degrees, the probes' own spacing
 
 
 def photo_chain():
@@ -46,15 +51,26 @@ def photo_chain():
     return tuple(n for n in text.split(",") if n in imagery.SOURCES)
 
 
+def rock_source():
+    """(folder, zoom) of the one photo the rock's colour comes from, () without one: in the keys of what is kept."""
+    import imagery
+    sources = {}
+    for name in photo_chain():
+        sources.setdefault(imagery.store_of(imagery.SOURCES[name]), imagery.SOURCES[name])
+    for store in ROCK_STORES:
+        if store in sources:
+            zoom = min(ROCK_ZOOM, sources[store].max_zoom)
+            limits = dict(sources[store].zoom_max_lat)
+            while zoom in limits:       # (packs that end at a latitude: the coarser zoom everywhere, no edge there)
+                zoom -= 1
+            return store, zoom
+    return ()
+
+
 @lru_cache(maxsize=96)
 def _tile(path, stamp):
     with Image.open(path) as im:
         return np.asarray(im.convert('RGB')).copy()
-
-
-def _worldwide(src):
-    """Is this photo source asked for everywhere (no area, coverage file or probes, not only round the player)?"""
-    return not any(getattr(src, k, None) for k in ("bounds", "coverage", "probe_zooms", "lazy"))
 
 
 def _looked_up(folder, lat, lon, indices, zoom):
@@ -88,93 +104,35 @@ def _usable(rgb):
     return (rgb.max(axis=1) > 8) & (rgb.min(axis=1) < 245)
 
 
-def _outside(src, im):
-    """The texels of a regional photo's tile outside its data, or None: imagery's black squares, and white ones where
-    the source fills with white. A lone dark or bright pixel is the photo's own."""
-    import imagery
-    out = imagery.nodata_mask(im)
-    if getattr(src, "nodata", "black") == "white":
-        white = imagery._box_any(im.min(axis=2) >= imagery.NODATA_WHITE_MIN, imagery.NODATA_BLOCK)
-        if white.any():
-            white = imagery._dilate(white, imagery.NODATA_EDGE)
-            out = white if out is None else out | white
-    return out
-
-
-def _near_sources(chain, lat, texel=NEAR_TEXEL_M):
-    """(source, its folder's name, the one zoom) of chain's photos as the ground near the car takes them
-    (imagery._render at NEAR_TEXEL_M; texel: a far tile's own), at the middle of the latitudes lat. The view first, then one place per store:
-    bngs2 does not draw this near, bngs2fine (the same tiles, after USGS) does."""
-    import imagery
-    clat = (float(lat.min()) + float(lat.max())) * .5
-    zw = imagery.zoom_for(clat, texel)
-    out, stores = [], set()
-    for name in chain:
-        src = imagery.SOURCES[name]
-        mz, mv = imagery.zoom_caps(src, clat)
-        store = imagery.store_of(src)
-        if store in stores or not imagery.view_ok(src, zw, mz, mv):
-            continue
-        stores.add(store)
-        out.append((src, store, max(min(zw, mz), src.min_zoom)))
-    return out
-
-
-def _settle(cache_dir, lat, lon, chain, result, seen, texel=NEAR_TEXEL_M):
-    """Fill result and set seen where the near ground's own photo is on disk, whatever else is: a coarser zoom, or a
-    later source than one still to come, settles nothing. A worldwide source's tile is the answer also where its pixel
-    is a void; a regional one's outside its data is the next source's to fill."""
+def _rock_photo(cache_dir, lat, lon, source):
+    """(RGB or zero of the rock's photo at the points, what is missing: 0 nothing, 1 there is none there, 2 it is
+    still to come)."""
     import missindex
-    root = os.path.join(cache_dir, 'imagery')
-    going = np.ones(lat.size, bool)         # (points whose answer a further source may still hold)
-    for src, store, zoom in _near_sources(chain, lat, texel):
-        indices = np.flatnonzero(going)
-        if not len(indices):
-            return
-        if src.bounds:
-            south, west, north, east = src.bounds
-            if lat.max() < south or lat.min() > north or lon.max() < west or lon.min() > east:
-                continue
-        folder = os.path.join(root, store, str(zoom))
-        worldwide = _worldwide(src)
-        if not worldwide and not os.path.isdir(folder):
+    store, zoom = source
+    folder = os.path.join(cache_dir, 'imagery', store, str(zoom))
+    result, missing = np.zeros((lat.size, 3)), 0
+    for (ix, iy), take, im, py, px in _looked_up(folder, lat, lon, np.arange(lat.size), zoom):
+        if im is None:
+            known = missindex.known(os.path.join(folder, str(ix), f'{iy}.404'))
+            missing = max(missing, 1 if known else 2)
             continue
-        for (ix, iy), take, im, py, px in _looked_up(folder, lat, lon, indices, zoom):
-            points = indices[take]
-            if im is None:
-                if worldwide and not missindex.known(os.path.join(folder, str(ix), f'{iy}.404')):
-                    going[points] = False   # (still to come)
-                continue
-            rgb = im[py, px]
-            outside = None if worldwide else _outside(src, im)
-            if outside is not None:
-                inside = ~outside[py, px]
-                points, rgb = points[inside], rgb[inside]
-            going[points] = False
-            seen.flat[points] = True
-            valid = _usable(rgb)
-            result.reshape(-1, 3)[points[valid]] = rgb[valid]
+        rgb = im[py, px]
+        result[take] = np.where(_usable(rgb)[:, None], rgb, 0)
+    return result.reshape(*lat.shape, 3), missing
 
 
-def _samples(cache_dir, lat, lon, chain=None, seen=None, texel=NEAR_TEXEL_M):
-    """First available cached photo in the normal source order (chain: only these sources), RGB or zero. seen (a bool
-    array, optional, with chain): set where the photo the near ground shows is on disk (_settle); the other points
-    take what there is meanwhile."""
+def _samples(cache_dir, lat, lon):
+    """First available cached photo in the normal source order, RGB or zero."""
     import imagery
     result = np.zeros((*lat.shape, 3), float)
     remaining = np.ones(lat.shape, bool)
     if not lat.size:
         return result
-    if seen is not None:
-        _settle(cache_dir, lat, lon, chain, result, seen, texel)
-        remaining = ~seen
-        if not remaining.any():
-            return result
     bottom, top = lat.min(), lat.max()
     left, right = lon.min(), lon.max()
     root = Path(cache_dir)/'imagery'
     stores = set()
-    for name in imagery.DEFAULT_CHAIN if chain is None else chain:
+    for name in imagery.DEFAULT_CHAIN:
         src = imagery.SOURCES[name]
         store = getattr(src, "store", "") or name
         if store in stores:         # (bngs2fine: bngs2's own tiles)
@@ -205,27 +163,6 @@ def _samples(cache_dir, lat, lon, chain=None, seen=None, texel=NEAR_TEXEL_M):
             if not remaining.any():
                 return result
     return result
-
-
-def photo_expected(cache_dir, lat, lon, seen, chain, texel=NEAR_TEXEL_M):
-    """Is the near ground's photo still to come for some of these points, those not seen (_settle)? Yes while a
-    worldwide source of chain has no remembered "nothing there" over one, at the zoom that ground takes. Sources with
-    an area, a coverage file or probes, and the ones fetched only round the player, may never be asked there: they
-    promise nothing."""
-    import imagery
-    import missindex
-    root = os.path.join(cache_dir, 'imagery')
-    la, lo = lat[~seen], lon[~seen]
-    if not len(la):
-        return False
-    for src, store, zoom in _near_sources(chain, lat, texel):
-        if not _worldwide(src):
-            continue
-        x, y = imagery.mercator_px(la, lo, zoom)
-        tiles = set(zip((x // 256).astype(int).tolist(), (y // 256).astype(int).tolist()))
-        if not all(missindex.known(os.path.join(root, store, str(zoom), str(tx), f'{ty}.404')) for tx, ty in tiles):
-            return True
-    return False
 
 
 def sample(cache_dir, lat, lon, *, grid_m=GRID_M, radius_m=RADIUS_M):
@@ -271,13 +208,31 @@ def _shade(rgb):
 
 
 def _dark_stone(rgb):
-    """(share, light) per lattice node of probes (nodes, 81, 3): how much of the photo is _shade, and that part's
-    median light (0: none)."""
+    """(share, colour) per lattice node of probes (nodes, 81, 3): how much of the photo is _shade, and that part's
+    median (0: none). Its hue counts as far as the photo is light enough to have one."""
     light, dark = _shade(rgb)
     n = dark.sum(axis=1)
-    order = np.sort(np.where(dark, light, np.inf), axis=1)
-    median = order[np.arange(len(order)), np.maximum(n - 1, 0) // 2]
-    return n / np.maximum((light > 0).sum(axis=1), 1), np.where(n > 0, median, 0.)
+    order = np.sort(np.where(dark[..., None], rgb, np.inf), axis=1)
+    median = np.where((n > 0)[:, None], order[np.arange(len(order)), np.maximum(n - 1, 0) // 2], 0.)
+    grey = ((median[:, 0] + median[:, 1] + median[:, 2]) / 3.)[:, None]
+    hue = np.clip((grey - DARK_HUE[0]) / (DARK_HUE[1] - DARK_HUE[0]), 0., 1.)
+    return n / np.maximum((light > 0).sum(axis=1), 1), grey + hue * (median - grey)
+
+
+def _saturation(rgb):
+    peak = np.maximum(np.maximum(rgb[:, 0], rgb[:, 1]), rgb[:, 2])
+    return (peak - np.minimum(np.minimum(rgb[:, 0], rgb[:, 1]), rgb[:, 2])) / np.maximum(peak, 1.)
+
+
+def _like_region(nodes, base):
+    """The nodes with a yellowish one brought down to its region's saturation, and YELLOW_OVER: dry grass is as yellow
+    as cream sandstone, but only the grass stands in a region of grey rock. Red is no grass and stays."""
+    r, g, b = nodes[:, 0], nodes[:, 1], nodes[:, 2]
+    own = _saturation(nodes)
+    yellow = np.clip((g - b - .35 * (r - b)) / np.maximum(.2 * (r - b), 1e-6), 0., 1.)
+    over = np.maximum(own - (_saturation(base) + YELLOW_OVER), 0.) * yellow
+    light = ((r + g + b) / 3.)[:, None]
+    return light + (1. - over / np.maximum(own, 1e-6))[:, None] * (nodes - light)
 
 
 def _stone_nodes(rgb, regional):
@@ -308,59 +263,40 @@ def _between(nodes, indices, weights):
     return a + b + c + d
 
 
-def _probe(cache_dir, lat, lon, grid_m, radius_m, chain, texel):
-    """(probes' RGB, their centres, node indices, weights, what is missing: 0 nothing, 1 a photo no source promises,
-    2 one still to come)."""
+def _probe(cache_dir, lat, lon, grid_m, radius_m, source):
+    """(probes' RGB, their centres, node indices, weights, what is missing: _rock_photo)."""
     import fast
     probes, indices, weights = fast._ef.cliff_photo_queries(
         np.ascontiguousarray(lat, np.float64), np.ascontiguousarray(lon, np.float64), grid_m, radius_m)
-    la, lo = np.ascontiguousarray(probes[:, :, 0]), np.ascontiguousarray(probes[:, :, 1])
-    seen = np.zeros(la.shape, bool)
-    rgb = _samples(cache_dir, la, lo, chain, seen, texel)
-    missing = 0
-    if not seen.all():
-        # The probes reach past the tile. The ground there is certain to get its photo only from a source asked for
-        # everywhere; behind a regional one (aerial photos) that source may never be asked, and nothing would be kept.
-        first = next((src for src, _, _ in _near_sources(chain, la, texel)
-                      if not src.bounds or _reaches(src.bounds, la, lo)), None)
-        missing = 2 if first is not None and _worldwide(first) and photo_expected(
-            cache_dir, la, lo, seen, chain, texel) else 1
-    return rgb, probes[:, probes.shape[1]//2], indices, weights, missing
+    rgb, missing = _rock_photo(cache_dir, probes[:, :, 0], probes[:, :, 1], source)
+    return np.ascontiguousarray(rgb), probes[:, probes.shape[1]//2], indices, weights, missing
 
 
-def _reaches(bounds, lat, lon):
-    south, west, north, east = bounds
-    return not (lat.max() < south or lat.min() > north or lon.max() < west or lon.min() > east)
-
-
-def rock_field(cache_dir, lat, lon, texel=NEAR_TEXEL_M):
+def rock_field(cache_dir, lat, lon):
     """The rock's own colour at flat lat/lon, the same field for the near wall and the far one: (RGB (N, 3), what is
-    missing of its photos (_probe)). Medians of the exposed ground on a geographic lattice, so two tiles agree on
+    missing of its photo (_rock_photo)). Medians of the exposed ground on a geographic lattice, so two tiles agree on
     their shared edge. Where the ground close by shows little rock (trees, snow, shadow), the wider region's; no
-    photo or no rock in it: neutral stone. Ground that is dark all over is dark rock, not shadow, and gets a dark
-    neutral. Never downloads."""
+    photo or no rock in it: neutral stone. Ground that is dark all over is dark rock, not shadow. Never downloads."""
     lat, lon = np.asarray(lat, float), np.asarray(lon, float)
-    chain = photo_chain() if cache_dir else ()
-    if not chain or not len(lat):
+    source = rock_source() if cache_dir else ()
+    if not source or not len(lat):
         return np.tile(ROCK_NEUTRAL, (len(lat), 1)), 0
     import fast
     fast.require(CLIFF_KERNEL, "continuous cliff mineral colour field")
-    rgb, centers, indices, weights, missing = _probe(cache_dir, lat, lon, GRID_M, RADIUS_M, chain, texel)
+    rgb, centers, indices, weights, missing = _probe(cache_dir, lat, lon, GRID_M, RADIUS_M, source)
+    wide, _, ri, rw, far = _probe(cache_dir, centers[:, 0], centers[:, 1], REGIONAL_GRID_M, REGIONAL_RADIUS_M, source)
+    if max(missing, far) == 2:      # (one tile of it: neutral all over, no edge between coloured and grey)
+        return np.tile(ROCK_NEUTRAL, (len(lat), 1)), 2
     nodes, sure = _stone_nodes(rgb, False)
     # A mostly dark neighbourhood may be a shadow with a few bright specks: ask the region.
     sure = sure * (1. - _ramp(_dark_stone(rgb)[0]))
-    short = np.flatnonzero(sure < 1. - 1e-9)
-    if len(short):
-        wide, _, ri, rw, far = _probe(cache_dir, centers[short, 0], centers[short, 1], REGIONAL_GRID_M,
-                                      REGIONAL_RADIUS_M, chain, texel)
-        missing = max(missing, far)
-        base, found = _stone_nodes(wide, True)
-        base = ROCK_NEUTRAL + found[:, None] * (base - ROCK_NEUTRAL)
-        share, light = _dark_stone(wide)
-        base = base + _ramp(share)[:, None] * (light[:, None] - base)
-        base = _between(base, ri, rw)
-        nodes[short] = base + sure[short, None] * (nodes[short] - base)
-    return _between(nodes, indices, weights), missing
+    base, found = _stone_nodes(wide, True)
+    base = ROCK_NEUTRAL + found[:, None] * (base - ROCK_NEUTRAL)
+    share, dark = _dark_stone(wide)
+    base = base + _ramp(share)[:, None] * (dark - base)
+    base = _between(base, ri, rw)
+    nodes = base + sure[:, None] * (_like_region(nodes, base) - base)
+    return _between(nodes, indices, weights), max(missing, far)
 
 
 def rock_tint(rgb):

@@ -1122,7 +1122,7 @@ def _cut_skirt_offsets(p, sides):
 
 
 def _shape_geometry(built, material, uvs, uvs2, cliff_frame=None, cliff_surface=None, cliff_texture=None,
-                    cliff_cache=None, tex_px=None):
+                    cliff_cache=None):
     """Shared geometry for direct writes and cached shape restoration. cliff_cache: the cache folder whose photos
     colour projected rock."""
     from cliffsettings import SETTINGS
@@ -1131,7 +1131,7 @@ def _shape_geometry(built, material, uvs, uvs2, cliff_frame=None, cliff_surface=
         import farcliffs
         uvs, uvs2 = _skirt_uvs(built, uvs, uvs2)
         cliff = farcliffs.projected(built, cliff_frame, uvs, uvs2, material, cliff_surface, cliff_texture,
-                                    cliff_cache, built.size / tex_px if tex_px else None)
+                                    cliff_cache)
         if cliff is not None:
             built.cliff_colors = True
             return cliff
@@ -1159,7 +1159,7 @@ def write_built(path, built, fmt="cdae", material=MATERIAL, textured=False, tex_
     uvs2 = built.detail_uvs if textured else None
     if fmt == "cdae":
         geometry = _shape_geometry(built, material, uvs, uvs2, cliff_frame, cliff_surface, cliff_texture,
-                                   cliff_cache, tex_px)
+                                   cliff_cache)
         return cdae.write(path, **geometry, close=False)    # (terrain: a heightfield)
     dae.write_grid_dae(path, built.positions.ravel(), uvs.ravel(), built.tris.ravel(),
                        material=material, normals=built.normals.ravel(),
@@ -1173,7 +1173,7 @@ def built_shape(built, material, tex_px=None, packed=None,
     placeholder name, the session's name stamped in when it is put back)."""
     uvs = built.planar if tex_px is None else imagery.gutter_uv(built.planar, tex_px)
     geometry = _shape_geometry(built, material, uvs, built.detail_uvs, cliff_frame, cliff_surface, cliff_texture,
-                               cliff_cache, tex_px)
+                               cliff_cache)
     return cdae.encode(**geometry, close=False, open_tris=None, packed=packed)
 
 

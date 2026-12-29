@@ -50,37 +50,26 @@ def _rise_squared(h):
     return dx * dx + dy * dy
 
 
-def _photo_wait(cache_dir, lat, lon, seen, waiting, until, missing=0):
+def _photo_wait(missing, waiting, until):
     """A wall coloured before its photo was on disk is not kept, else it stays grey beside coloured neighbours (its
-    fault also goes on the list waiting: the wall alone is short). Where the sources hold none the grey is the answer
+    fault also goes on the list waiting: the wall alone is short). Where there is no photo the grey is the answer
     for NO_PHOTO_KEEP_S: that time goes on the list until, not to the open builds (revisit.expires), whose road skin
-    does not read the rock. With imagery off (no chain, in the key) it is final. missing: the same of the ground around
-    the wall that its colour also reads (cliffcolors.rock_field)."""
-    import cliffcolors
+    does not read the rock. missing: cliffcolors.rock_field's."""
     import revisit
-    chain = cliffcolors.photo_chain() if cache_dir else ()
-    if not chain or (seen.all() and not missing):
-        return
-    step = (lat.shape[1] - 1) // COLOUR_CELLS
-    sample = np.s_[::step, ::step]
-    if missing == 2 or cliffcolors.photo_expected(cache_dir, lat[sample], lon[sample], seen, chain):
+    if missing == 2:
         revisit.fault(here=True)
         if waiting is not None:
             waiting.append(1)
-    elif until is not None:
+    elif missing and until is not None:
         until.append(time.time() + NO_PHOTO_KEEP_S)
 
 
-def _tint(cache_dir, lat, lon, used, seen=None):
-    """(RGB tint as floats, what is missing of its photos: cliffcolors.rock_field) of the used vertices: a coarse,
+def _tint(cache_dir, lat, lon):
+    """(RGB tint as floats, what is missing of its photo: cliffcolors.rock_field) of the vertices: a coarse,
     geographically continuous colour field, never the high-frequency tree/road detail that would streak down the
-    wall. The same on steep and gentle faces. seen: set where the near ground's photo is on disk."""
+    wall. The same on steep and gentle faces."""
     import cliffcolors
-    if cache_dir and seen is not None:
-        step = (lat.shape[1] - 1) // COLOUR_CELLS
-        sample = np.s_[::step, ::step]
-        cliffcolors._samples(cache_dir, lat[sample], lon[sample], cliffcolors.photo_chain(), seen)
-    rgb, missing = cliffcolors.rock_field(cache_dir, lat.ravel()[used], lon.ravel()[used])
+    rgb, missing = cliffcolors.rock_field(cache_dir, lat, lon)
     return cliffcolors.rock_tint(rgb), missing
 
 
@@ -226,8 +215,7 @@ def _mesh(tile, lat, lon, h, keep, cache_dir, halo, steps, rise, waiting=None, u
     if not np.isfinite(normals).all():
         np.nan_to_num(normals, copy=False)
     normals /= dnp.norm(normals, axis=1, keepdims=True)
-    seen = np.zeros((COLOUR_CELLS + 1, COLOUR_CELLS + 1), bool)
-    tint, missing = _tint(cache_dir, grid_lat, grid_lon, used, seen)
+    tint, missing = _tint(cache_dir, grid_lat.ravel()[used], grid_lon.ravel()[used])
     # The smoothed normal is for shading. At a sharp bend it can
     # underestimate the clearance needed by the finer terrain. Use
     # the four incident cells, including those across the tile edge.
@@ -240,7 +228,7 @@ def _mesh(tile, lat, lon, h, keep, cache_dir, halo, steps, rise, waiting=None, u
     tris = tris[np.any(weight[tris] > 0., axis=1)]
     if not len(tris):
         return None
-    _photo_wait(cache_dir, grid_lat, grid_lon, seen, waiting, until, missing)
+    _photo_wait(missing, waiting, until)
     # Mineral variation in geographic metres, independent of the chart and
     # tile. Bake it once into existing vertex colours, including at UV splits.
     gain, patina, vein = mineral(lat, lon, z)

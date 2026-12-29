@@ -266,12 +266,12 @@ def _ledge_weight(built, step, up):
 ROCK_FACTOR = 1.6      # the far rock layer's baseColorFactor (cliffmaterials.lua); the near wall's is 1
 
 
-def _rock_tint(cache_dir, lat, lon, texel):
+def _rock_tint(cache_dir, lat, lon):
     """The near wall's own colour (cliffcolors.rock_field) for the far rock layer. A photo still to come: the tile is
-    not kept; one no source promises: kept for a day."""
+    not kept; none there: kept for a day."""
     import cliffcolors
     import revisit
-    rgb, missing = cliffcolors.rock_field(cache_dir, lat, lon, texel)
+    rgb, missing = cliffcolors.rock_field(cache_dir, lat, lon)
     if missing == 2:
         revisit.fault(here=True)
     elif missing:
@@ -280,9 +280,9 @@ def _rock_tint(cache_dir, lat, lon, texel):
     return cliffcolors.rock_tint(rgb) / ROCK_FACTOR
 
 
-def projected(built, frame, uv, uv2, material, surface, texture, cache_dir=None, texel=None):
+def projected(built, frame, uv, uv2, material, surface, texture, cache_dir=None):
     """Use the existing far surface beyond the streamed wall, never its skirts. cache_dir: the photo cache the rock's
-    colour comes from (None: neutral); texel: the tile's photo's, metres."""
+    colour comes from (None: neutral)."""
     import fast
     import sheerrock
     import cliffcolors
@@ -354,7 +354,7 @@ def projected(built, frame, uv, uv2, material, surface, texture, cache_dir=None,
     vtx, rock, chart = sheerrock.chart(pos, tris, normals, lat, lon, height, np.zeros_like(pos))
     photo = cliffcolors.srgb(rgb) * 255 if broad else rgb
     gain = weight[:, None]
-    target = _rock_tint(cache_dir, lat, lon, texel or built.size / 256)
+    target = _rock_tint(cache_dir, lat, lon)
     if broad:
         bands, _, _ = sheerrock.mineral(lat, lon, height)
         target = cliffcolors.hold_hue(target * bands[:, None], 255. / ROCK_FACTOR)
