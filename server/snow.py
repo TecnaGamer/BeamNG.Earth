@@ -52,7 +52,7 @@ RETRY_FAST_S = 15.0         # ... from this, doubling (netfetch's background req
                             # teleport loads: Pikes Peak's first state waited the whole 300 s, 2026-11-27)
 TIMEOUT_S = weather.TIMEOUT_S
 PACK_ANCHOR_WAIT_S = 1.0
-PACK_ROADS_AGAIN_S = 60.0       # after an error in the road job itself
+PACK_AGAIN_S = 60.0             # after an error in the pack's ring or road job itself
 # A teleport: the player this far from its last pose AND from the place of the shared table (its state's site): the
 # table is that other place's, dropped until this place's state is in (no snow rather than another place's snow: Valdez,
 # Alaska's deep snow drawn over Pikes Peak for 5 min, 2026-11-27). A rebase or a short hop keeps it.
@@ -554,6 +554,8 @@ class Service:
                         staged = await loop.run_in_executor(None, f.update, la, lo, ring)
                     except Exception as e:      # (update keeps its own retry; a bug here must not stop the rings)
                         log.warning("snow field %s ring: %s: %s", ring, type(e).__name__, e)
+                        if self.pack is not None:       # (the same ring is still due: not again at once)
+                            await asyncio.sleep(PACK_AGAIN_S)
                         continue
                     if staged is not None:
                         Service._publish(server, f, staged)
@@ -580,7 +582,7 @@ class Service:
                         Service._publish(server, f, staged, f.publish_roads)
             except Exception:       # (a pass keeps its own retries: a bug here, not again at every pose)
                 log.exception("snow pack road shares")
-                await asyncio.sleep(PACK_ROADS_AGAIN_S)
+                await asyncio.sleep(PACK_AGAIN_S)
             finally:
                 self.roads_task = None
         self.roads_task = loop.create_task(run())

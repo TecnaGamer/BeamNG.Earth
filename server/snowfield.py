@@ -958,6 +958,9 @@ class PackField:
         except NativePanic as e:
             self.pack.fail_shard(key, e)
             return {}
+        except Exception as e:      # (a bug: this shard late, the others drawn)
+            log.warning("snow pack: shard %s: %s: %s", key, type(e).__name__, e)
+            return None
         return tables
 
     @property
@@ -1068,12 +1071,13 @@ class PackField:
         return bool(self._due())
 
     def rings_due(self, lat, lon):
-        """(event loop) (lat, lon, ring) for update, one after another as they are due by then, each once an hour: first
-        those of the place at (lat, lon); a place's far ring after its near one, whatever is asked for meanwhile."""
-        done, at = set(), pack_cell_of(lat, lon)
-        while todo := [k for k in self._due() if (*k, self.pack.hour()) not in done]:
+        """(event loop) (lat, lon, ring) for update, one after another as they are due by then, until none is: first
+        those of the place at (lat, lon); a place's far ring after its near one, whatever is asked for meanwhile. It
+        ends: a ring published leaves none of its shards due (they are there, or late), unless the hour or the places
+        changed. So one comes again whose place was committed while it ran, for the shards it had no room for."""
+        at = pack_cell_of(lat, lon)
+        while todo := self._due():
             at, ring = min(todo, key=lambda k: k[0] != at)
-            done.add((at, ring, self.pack.hour()))
             yield *self._middle(at), ring
 
     def update(self, lat, lon, ring):

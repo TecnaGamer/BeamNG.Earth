@@ -1405,6 +1405,30 @@ class PackGameTest(unittest.TestCase):
             with self.subTest(end=end):
                 asyncio.run(check(end))
 
+    def test_a_commit_while_the_prepared_places_far_ring_runs(self):
+        """Codex: the shards there was no room for are asked for by the ring job that runs, whose first pose finds it
+        busy; no other pose follows."""
+        async def check(part):
+            B = (-88.25, 0.125)
+            game = self.game(self.A, B, more=every_shard(self.A, B))
+            await game.teleport(self.A)
+            await game.rest()
+            await game.prepare(B)
+            at = middle(B)
+            while not (game.jobs[0][1].__name__ == "update" and game.jobs[0][2] == (*at, "far")):
+                await game.step()
+            if part == "computed":
+                game.compute(game.jobs[0])
+            await game.commit()
+            while game.jobs:
+                await game.step()
+            self.assertEqual(set(self.reach(game.pack, B)) - set(game.field.snapshot[1]), set())
+            self.snowed(game, B)
+            self.assertEqual(game.shares(), await self.fresh(game))
+        for part in ("started", "computed"):
+            with self.subTest(part=part):
+                asyncio.run(check(part))
+
     def test_a_place_come_back_to_has_its_snow(self):
         """Its shards were pushed out by places visited since, in one hour: they are asked for again."""
         async def check():
@@ -2184,6 +2208,42 @@ class PackGameTest(unittest.TestCase):
             self.assertEqual(game.shares(), await self.fresh(game))
         asyncio.run(check())
 
+    def test_a_shard_that_raises_is_late_and_holds_no_other_back(self):
+        """A bug's exception, not a failed download: no job at every pose, the other shards drawn."""
+        async def check():
+            game = self.game(self.A, more=every_shard(self.A))
+            home, shard = game.pack.shard_of(*snowfield.pack_cell_of(*self.A)), game.pack.shard
+            asked, bug = [], [True]
+
+            def broken(key, kind="demand"):
+                asked.append(key)
+                got = shard(key, kind)
+                return SimpleNamespace(cells=Mock(side_effect=KeyError("a bug"))) if bug[0] and key == home else got
+            game.pack.shard = broken
+            with self.assertLogs(snowfield.log, "WARNING"):
+                await game.teleport(self.A)
+                await game.rest()
+                for _ in range(20):
+                    await game.pose()
+                    self.assertEqual(game.jobs, [])
+            self.assertEqual(asked.count(home), 1)
+            self.assertEqual(set(game.field.snapshot[1]), set(self.reach(game.pack, self.A)) - {home})
+            bug[0] = False
+            await self.pass_time(game, 60)
+            self.assertEqual(game.shares(), await self.fresh(game))
+        asyncio.run(check())
+
+    def test_an_error_in_a_ring_is_not_repeated_at_every_pose(self):
+        async def check():
+            game = self.game(self.A, more=every_shard(self.A))
+            bug = Mock(side_effect=KeyError("a bug"), __name__="update")
+            with patch.object(game.field, "update", bug), self.assertLogs(snow.log, "WARNING"):
+                await game.teleport(self.A)
+                await game.rest()
+                for _ in range(20):
+                    await game.pose()
+                self.assertEqual((bug.call_count, game.jobs), (1, []))
+        asyncio.run(check())
 
     def test_a_settled_place_costs_nothing(self):
         async def check():
