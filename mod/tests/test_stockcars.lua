@@ -34,6 +34,10 @@ fleet.trim(1,false)
 local pieces=cfg.details[1]
 T.check(g.obj.hidden and not pieces[1].hidden and not pieces[2].hidden,'hide the complete shape during wheel detail')
 T.check(math.abs(pieces[2].pos.y-5.28)<1e-6 and math.abs(pieces[3].pos.z-2.31)<1e-6,'axle offsets')
+g.x=g.x+1
+fleet.wheels(g,1,f,u,false)
+fleet.trim(1,false)
+T.check(pieces[1].pos.x==g.x and not pieces[1].hidden,'existing wheel set moves on a deferred frame')
 fleet.trim(0,false)
 T.check(not g.obj.hidden and pieces[1].hidden,'return to combined mesh')
 fleet.wheels(g,1,f,u)

@@ -84,7 +84,7 @@ local function surface(g,x,y,z)
   return z+g.lift
 end
 
-function M.place(g,dt,snap,camera)
+function M.place(g,dt,snap,camera,forward)
   local e=g.e
   local offset=roads.laneLat(e,g.s,g.lane)
   local x,y,z,tx,ty=curves.position(g)
@@ -116,11 +116,11 @@ function M.place(g,dt,snap,camera)
   local mag=max(.001,sqrt(tx*tx+ty*ty))
   g.x,g.y,g.z=x,y,z
   g.hx,g.hy,g.pitch=tx/mag,ty/mag,g.pitch+(e.dz-g.pitch)*ease
-  -- Keep road coordinates current for steering and handoffs. Only thin
-  -- distant TSStatic writes, staggered by car so they never all land at once.
+  -- Never thin visible traffic by distance. Only stagger writes for cars
+  -- well behind the camera, and refresh them as soon as the camera turns.
   if camera then
-    local d2=(x-camera.x)^2+(y-camera.y)^2+(z-camera.z)^2
-    if d2>160^2 and (renderTick+g.id)%3~=0 then return end
+    if forward and (x-camera.x)*forward.x+(y-camera.y)*forward.y < -80
+        and (renderTick+g.id)%3~=0 then return end
     if g.v==0 and g.drawX==x and g.drawY==y and g.drawZ==z and
         g.drawHX==g.hx and g.drawHY==g.hy and g.drawPitch==g.pitch then return end
   end
@@ -411,9 +411,10 @@ local function consider(g,d2,k)
   detail[j],g.range,g.detailed=g,d2,true
 end
 
-function M.update(dt,focus,cam,opts,vehicles)
+function M.update(dt,focus,cam,opts,vehicles,room)
+  local work=room~=false
   M.time=M.time+dt
-  groundBudget=14
+  groundBudget=work and 14 or 0
   if M.time>=decisionTime then
     decisionTime=M.time+.10
     -- Link-local queues avoid an all-pairs driver scan.
@@ -426,7 +427,7 @@ function M.update(dt,focus,cam,opts,vehicles)
   renderTick=renderTick+1
   local beams=M.night and opts.beams or 0
   local k=min(16,max(opts.wheels,beams))
-  local rank=k>0 and M.time>=rankAt
+  local rank=work and k>0 and M.time>=rankAt
   if rank or k==0 then
     for j=#detail,1,-1 do detail[j].detailed,detail[j]=nil,nil end
     rankAt=rank and M.time+.10 or 0
@@ -449,17 +450,20 @@ function M.update(dt,focus,cam,opts,vehicles)
     if g.s>=g.e.len or g.deadEnd or (g.x-focus.x)^2+(g.y-focus.y)^2>(opts.radius+25)^2 then
       M.removeGhost(i)
     else
-      M.place(g,dt,false,camera)
+      M.place(g,dt,false,camera,cam.fwd)
       if rank then
         local d2=(g.x-camera.x)^2+(g.y-camera.y)^2+(g.z-camera.z)^2
         if d2<145^2 then consider(g,d2,k) end
       end
     end
   end
-  local count=min(#detail,opts.wheels,wheelCount+1)
-  for i=1,count do fleet.wheels(detail[i],i,vectors(detail[i])) end
+  local count=min(#detail,opts.wheels,wheelCount+(work and 1 or 0))
+  for i=1,count do
+    local f,u=vectors(detail[i])
+    fleet.wheels(detail[i],i,f,u,work)
+  end
   fleet.trim(count,false)
   wheelCount=count
-  lamps.update(detail,beams)
+  lamps.update(detail,beams,work)
 end
 return M

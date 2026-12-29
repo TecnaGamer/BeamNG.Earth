@@ -11,7 +11,8 @@ local planned,hour,modelBand
 local opts={source='stock',living=false,parked=20,adaptive=false,enabled=true,ghosts=72,radius=320,physicsCars=6,promoteDist=100,beams=6,wheels=6}
 local clock=os.clockhp or os.clock
 local interval=1/60
-local phase,wall,elapsed,skipped,updates=0,0,0,0,0
+local phase,skipped,updates,motionFrames=0,0,0,0
+local motionMs,settingsTime,workTime=0,0,0
 local nextExternal,external,timeFactor=0,false,1
 local job,prepared,filled,initial,warning,failed
 local pending,quiet,reloads,goal,stepTime,hasProfile={},0,0,nil,0,false
@@ -46,7 +47,7 @@ local function clearMap(keepPool)
 end
 local function reset(levelGone)
   resetAmount()
-  phase,wall,elapsed,timeFactor=0,0,0,1
+  phase,timeFactor,settingsTime,workTime=0,1,0,0
   curb.clear(levelGone)
   planned,hour,modelBand=nil,nil,nil
   physics.reset(levelGone)
@@ -96,7 +97,7 @@ local function readOptions(dt,first)
 end
 function M.onExtensionLoaded()
   reset(false)
-  reloads,quiet,skipped,updates,nextExternal,external=0,0,0,0,0,false
+  reloads,quiet,skipped,updates,motionFrames,nextExternal,external=0,0,0,0,0,0,false
   readOptions(0,true)
 end
 
@@ -143,7 +144,7 @@ function M.onClientEndMission() reset(true) end
 function M.onExtensionUnloaded() reset(false) end
 function M.restart() reset(false) end
 
-local function view()
+local function view(snapshot)
   -- The camera only controls detail and visibility. Even in free camera
   -- mode physics loading follows the player's actual speed and position.
   cam.pos = core_camera.getPosition()
@@ -159,6 +160,7 @@ local function view()
   if lastX and (point.x-lastX)^2+(point.y-lastY)^2>120^2 then clearMap(true) end
   lastX,lastY = point.x,point.y
   focus.x,focus.y,focus.z = point.x,point.y,point.z
+  if not snapshot then return end
   local count, extent = 0, (opts.radius+80)^2
   for index=be:getObjectCount()-1,0,-1 do
     local vehicle = be:getObject(index)
@@ -208,13 +210,31 @@ local function sync(graph,nav)
   until clock()-start>0.0008
 end
 
-local function tick(dt,sim)
+-- The governor can postpone streaming. An existing car must keep driving,
+-- including on frames between the 60 Hz maintenance requests.
+local function move(sim,api,room)
+  local start=clock()
+  if brain.decisionDue(sim) then
+    local controller=extensions.core_trafficSignals
+    brain.signals=controller and controller.getMapNodeSignals and controller.getMapNodeSignals()
+  end
+  brain.update(sim,focus,cam,opts,vehicles,room)
+  motionMs=(clock()-start)*1000
+  motionFrames=motionFrames+1
+  physics.update(sim,focus,vehicles,opts,api,room)
+end
+
+local function tick(dt,sim,room,due)
   local api=rawget(_G,'beamngEarth_api')
   if not opts.enabled and not prepared and not failed and not job and not roads.source then
     local settings=rawget(_G,'beamngEarth_settings')
     if not settings or not settings.get('ghostTraffic') then return end
   end
-  readOptions(dt,false)
+  settingsTime=settingsTime+dt
+  if due then
+    readOptions(settingsTime,false)
+    settingsTime=0
+  end
   if failed then return end
   if not opts.enabled or not (api and api.inWorld()) then
     if prepared or job or roads.source then reset(false) end
@@ -261,14 +281,21 @@ local function tick(dt,sim)
     return
   end
   if sim<=0 and not job and roads.source==graph and status=='Driving' and opts.activeLimit~=nil then return end
-  view()
-  sync(graph,nav)
+  if not room and (sim<=0 or (not filled and #brain.ghosts==0) or not roads.ready or status~='Driving') then return end
+  view(due or brain.decisionDue(sim))
+  if room then sync(graph,nav) end
   if roads.source and graph.anchor~=roads.source.anchor then return end
   if not roads.ready then
     status=job and 'Building road network' or 'Waiting for drivable roads'
     return
   end
   sinceNight=sinceNight+dt
+  workTime=math.min(1,workTime+sim)
+  if not room then
+    -- Still on the installed snapshot, and never across a changed anchor.
+    move(sim,api,false)
+    return
+  end
   if sinceNight>=1 then
     local lights=require('beamngEarth/nightlights')
     local night=lights.isNight()==true
@@ -287,7 +314,9 @@ local function tick(dt,sim)
     warn(api,'Missing Earth ambient shapes or BeamNG simple_traffic configurations.')
     return
   end
-  local limit=amount(nav,sim)
+  local workDt=workTime
+  workTime=0
+  local limit=amount(nav,workDt)
   local band=opts.living and (hour and hour>=7 and hour<18 and 'day' or 'night') or 'standard'
   if opts.living and modelBand and modelBand.source~=roads.source then modelBand=nil end
   if not planned or not modelBand or modelBand.period~=band then
@@ -302,22 +331,16 @@ local function tick(dt,sim)
   if filled~=limit then
     if fleet.fill(brain.cfgs,limit,opts.physicsCars>0,opts.wheels) then
       filled=limit
-    elseif not filled then status='Preparing Earth models' return end
+    elseif not filled and #brain.ghosts==0 then status='Preparing Earth models' return end
   end
   if status~='Driving' then
     status='Driving'
     note('I',string.format('Using %d local shapes in %d configurations',fleet.nativeCount,#brain.cfgs))
   end
   if sim<=0 then return end
-  sim=math.min(sim,0.10)
-  if brain.decisionDue(sim) then
-    local controller=extensions.core_trafficSignals
-    brain.signals=controller and controller.getMapNodeSignals and controller.getMapNodeSignals()
-  end
-  brain.update(sim,focus,cam,opts,vehicles)
-  physics.update(sim,focus,vehicles,opts,api)
+  move(sim,api,true)
   local target=math.max(0,limit-physics.count())
-  curb.update(sim,focus,vehicles,opts,api,target)
+  curb.update(workDt,focus,vehicles,opts,api,target)
   while #brain.ghosts>target do
     local far,dist=1,-1
     for i,g in ipairs(brain.ghosts) do
@@ -326,7 +349,7 @@ local function tick(dt,sim)
     end
     brain.removeGhost(far)
   end
-  spawnDelay=spawnDelay-sim
+  spawnDelay=spawnDelay-workDt
   if #brain.ghosts<target and spawnDelay<=0 then
     local added=brain.populate(focus,cam,target,initial and 32 or 55,opts.radius,initial and 8 or 3,initial,vehicles)
     warmup=warmup+1
@@ -342,7 +365,7 @@ function M.stats()
     poolTarget=opts.enabled and math.min(opts.physicsCars,opts.ghosts) or 0,recycled=physics.recycled,loads=physics.loads,reuses=physics.reuses,promoted=physics.promoted,demoted=physics.demoted,ghosts=#brain.ghosts,models=#brain.cfgs,links=#roads.edges,
     adaptive=opts.adaptive,goal=goal,target=opts.activeLimit,reloads=reloads,pending=quiet>0,capacity=filled or 0,
     graphs=rebuilds,kept=retained,left=roads.left,night=brain.night,lights=lamps.n,nativeModels=fleet.nativeCount,
-    source=opts.source,agentModels=fleet.agentCount or 0,updates=updates,deferred=skipped}
+    source=opts.source,agentModels=fleet.agentCount or 0,updates=updates,deferred=skipped,motionFrames=motionFrames}
 end
 -- Core calls this after roads and before far-field streaming. No independent
 -- onUpdate hook: a denied frame must never run a second copy of the work.
@@ -357,32 +380,33 @@ function M.advanceFrame(dtReal,dtSim,gov)
   local enabled=settings and settings.get('ghostTraffic')
   if not enabled and not opts.enabled then return end
   dtReal=math.max(0,dtReal or 0)
-  dtSim=math.max(0,dtSim or 0)
-  wall=math.min(1,wall+dtReal)
-  elapsed=math.min(.1,elapsed+dtSim)
+  local sim=math.min(.10,math.max(0,dtSim or 0))
   phase=phase+dtReal
-  -- Never defer disabling traffic. Other edits still debounce in real time.
-  if enabled then
-    if phase+1e-9<interval then return end
-    local kind=(not prepared or not filled) and 'hybridSetup' or 'hybridTraffic'
-    if gov and not gov:try(kind,'near') then
-      skipped=skipped+1
-      phase=interval
-      return
+  local due=not enabled or phase+1e-9>=interval
+  if due then phase=math.max(0,phase-interval)%interval end
+  local kind=(not prepared or not filled) and 'hybridSetup' or 'hybridTraffic'
+  local room=enabled and due and (not gov or gov:try(kind,'near'))
+  if enabled and due and not room then skipped=skipped+1 end
+  if not due and (sim==0 or (not filled and #brain.ghosts==0)) then return end
+  local before,loads=clock(),physics.loads
+  motionMs=0
+  local ok,err=xpcall(tick,debug.traceback,dtReal,sim,room,due)
+  if enabled and gov then
+    local total=math.max(0,(clock()-before)*1000)
+    -- Motion is time based. Debit the frame directly, like Earth's other
+    -- moving scenery, without teaching the streaming estimator to skip it.
+    local motion=room and math.min(total,motionMs) or total
+    -- Cover a slow frame without driving the token balance ever more
+    -- negative. The remaining time still counts against the frame cap.
+    local debit=math.min(motion,math.max(0,gov.tokens or motion))
+    if debit>0 then gov:chargeMotion(debit) end
+    if motion>debit then gov:noteOther(motion-debit) end
+    if room then
+      if physics.loads~=loads then kind='hybridSetup' end
+      gov:charge(kind,total-motion,'near')
     end
   end
-  local real,sim=wall,dtSim>0 and elapsed or 0
-  phase,wall,elapsed=math.max(0,phase-interval)%interval,0,0
-  local before,loads=clock(),physics.loads
-  local setup=not prepared or not filled
-  local ok,err=xpcall(tick,debug.traceback,real,sim)
-  if enabled and gov then
-    -- Synchronous vehicle creation is stopped-only. Keep its one-off cost
-    -- out of the estimate for an ordinary moving frame.
-    local kind=(setup or physics.loads~=loads) and 'hybridSetup' or 'hybridTraffic'
-    gov:charge(kind,(clock()-before)*1000,'near')
-  end
-  updates=updates+1
+  if room then updates=updates+1 end
   if not ok then
     note('E',tostring(err))
     pcall(reset,false)

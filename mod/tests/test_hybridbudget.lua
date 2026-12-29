@@ -10,7 +10,7 @@ local nav=require('beamngEarth/navgraph')
 math.randomseed(800)
 be={getSurfaceHeightBelow=function() return 0 end}
 local focus={x=0,y=0,z=0}
-local cam={pos=focus}
+local cam={pos=focus,fwd=vec3(1,0,0)}
 local opts={radius=500,wheels=0,beams=0}
 local graph={nodes={},edges={}}
 for i=0,201 do
@@ -30,13 +30,21 @@ end
 local before=S.calls.setPosRot
 local oldSort=table.sort
 table.sort=function() error('unexpected full sort in the driving loop') end
-for i=1,3 do tick() end
+local distant=sim.ghosts[190]
+for i=1,3 do
+  local old=distant.obj.pos.x
+  tick()
+  T.check(distant.obj.pos.x~=old,'visible distant vehicle moves each frame')
+end
 table.sort=oldSort
 local writes=S.calls.setPosRot-before
-T.check(#sim.ghosts==200 and writes>=200 and writes<500,'far cars stagger writes while keeping nearby cars smooth')
+T.check(#sim.ghosts==200 and writes>=450 and writes<500,'only distant cars behind the camera stagger writes')
 for _,g in ipairs(sim.ghosts) do
   T.check(g.s>1 and g.drawX~=nil,'all cars advance even when skipping their visual write')
 end
+cam.fwd=vec3(-1,0,0)
+tick()
+T.check(sim.ghosts[1].obj.pos.x==sim.ghosts[1].x,'turning the camera refreshes the newly visible side')
 sim.night=true
 opts.beams=6
 local ranked

@@ -11,7 +11,7 @@ local checks={}
 local roll={checked=0, lost=0, corrected=0, confirmed=0, lastTarget=0, lastForward=0}
 M.roll=roll
 local clock, nextPass, nextSpawn, nextWarning, serial = 0, 0, 0, 0, 0
-local stoppedFor = 0
+local stoppedFor, preloadWaiting = 0, false
 local function clear(t) for key in pairs(t) do t[key]=nil end end
 local available,loaded,donors,demand,failedUntil={},{},{},{},{}
 local field = 'beamngEarthAmbientOwner'
@@ -73,7 +73,7 @@ function M.reset(gone)
   for id,c in pairs(cars) do
     if gone then M.forget(id) else retire(c) end
   end
-  nextPass, nextSpawn, stoppedFor = 0, 0, 0
+  nextPass, nextSpawn, stoppedFor, preloadWaiting = 0, 0, 0, false
   clear(available)
   clear(loaded)
   clear(donors)
@@ -483,11 +483,14 @@ local function assignment(cfg,full,far)
   end
 end
 
-function M.update(dt,focus,vehicles,opts,api)
+function M.update(dt,focus,vehicles,opts,api,room)
   clock=clock+dt
   stoppedFor=focus.stopped and stoppedFor+dt or 0
   checkRolling(focus,vehicles,api)
-  if clock<nextPass then return end
+  -- A rolling check can land between two maintenance frames. Retry a
+  -- deferred stationary preload on the next grant, independent of cadence.
+  if clock<nextPass and not (preloadWaiting and room~=false) then return end
+  preloadWaiting=false
   nextPass=clock+(((focus.vx or 0)^2+(focus.vy or 0)^2>400) and 0.055 or 0.10)
   -- Adaptive traffic sets the active count. It does not reduce the reserve.
   local capacity=min(opts.physicsCars,opts.ghosts)
@@ -543,7 +546,11 @@ function M.update(dt,focus,vehicles,opts,api)
     if not c.active then available[c.cfg]=c end
   end
   -- New slots become eligible on the following pass, after deactivation.
-  preload(focus,vehicles,total,capacity,api)
+  if room~=false then
+    preload(focus,vehicles,total,capacity,api)
+  elseif total<capacity and stoppedFor>=1 and clock>=nextSpawn then
+    preloadWaiting=true
+  end
   local full=active>=limit
   if limit==0 or (full and not far) then return end
   local size,range=0,opts.promoteDist^2

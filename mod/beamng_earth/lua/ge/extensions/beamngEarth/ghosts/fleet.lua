@@ -224,13 +224,14 @@ local function detach(g,gone)
 end
 M.detach=detach
 
-local function animate(g,f,u)
+local function animate(g,f,u,work)
   local c=g.c
   local set=leases[g]
   if not set then
     for _,candidate in ipairs(c.details) do
       if not candidate.owner then set=candidate break end
     end
+    if not set and work==false then return end
     set=set or makeDetail(c)
     leases[g],set.owner=set,g
     g.obj:setHidden(true)
@@ -264,8 +265,9 @@ end
 
 -- Silhouette fallback for a missing game installation or unsupported shape.
 local rims,usedRims = {},0
-function M.wheels(g,slot,f,u)
-  if g.c.native then return animate(g,f,u) end
+function M.wheels(g,slot,f,u,work)
+  if g.c.native then return animate(g,f,u,work) end
+  if work==false and usedRims+4>#rims then return end
   local right = f:cross(u)
   local size = g.c.info
   local angle = g.odo/size.tyre

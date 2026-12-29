@@ -59,10 +59,10 @@ T.check(stats.ghosts==32 and stats.real==0 and stats.models==8,'fresh start with
 T.check(stats.parkedCars==1 and stats.lights==2,'parking and night detail')
 T.check(#S.liveOf('SpotLight')==2,'bounded lamp pool')
 for _,o in ipairs(S.liveOf('TSStatic')) do asset(o.fields.shapeName) end
--- The renderer and the roster must both remain untouched when the budget
--- is denied. Test this separately from the real-world FPS drive.
-local allow,tries,charges=false,0,0
-local gov={}
+-- Denying streaming cannot freeze an existing fleet. No extra meshes,
+-- population work, graph rebuild or physics preload may run on denied frames.
+local allow,tries,charges,motion=false,0,0,0
+local gov={tokens=0}
 function gov:try(kind,lane)
   assert(lane=='near' and (kind=='hybridTraffic' or kind=='hybridSetup'))
   tries=tries+1
@@ -72,16 +72,40 @@ function gov:charge(kind,ms,lane)
   assert(allow and ms>=0 and lane=='near')
   charges=charges+1
 end
+function gov:chargeMotion(ms) motion=motion+ms end
+function gov:noteOther(ms) motion=motion+ms end
 local writes,at=S.calls.setPosRot,sim.time
-for i=1,8 do main.advanceFrame(.05,.05,gov) end
-T.check(tries==8 and charges==0 and sim.time==at and S.calls.setPosRot==writes,'no work when denied')
+local moving
+for _,g in ipairs(sim.ghosts) do
+  if g.x>0 and (not moving or g.v>moving.v) then moving=g end
+end
+assert(moving,'expected traffic in front of the camera')
+local start,frames=moving.odo,main.stats().motionFrames
+local rendered=moving.obj.pos.x
+local graphCount=stats.graphs
+data=graph(0,false)
+local count=#S.liveOf('TSStatic')
+for i=1,120 do
+  main.advanceFrame(1/120,1/120,gov)
+  T.check(moving.obj.pos.x~=rendered,'visible car moves on every denied render frame')
+  rendered=moving.obj.pos.x
+end
+T.check(math.abs(sim.time-at-1)<1e-6 and moving.odo-start>4,'a full second without starvation')
+T.check(main.stats().motionFrames-frames==120 and tries==60 and charges==0,'separate motion and maintenance')
+T.check(main.stats().graphs==graphCount and #S.liveOf('TSStatic')==count,'no denied graph or model work')
+T.check(S.calls.setPosRot>writes and motion>0,'motion is still billed')
+at=sim.time
+for i=1,12 do main.advanceFrame(1/60,0,gov) end
+T.check(sim.time==at,'paused simulation stays paused')
 allow=true
+gov.tokens=2
 main.advanceFrame(.05,.05,gov)
-T.check(charges==1 and sim.time-at<.101,'one bounded step after a stall')
+T.check(charges==1 and math.abs(sim.time-at-.05)<.00001,'no movement replay on recovery')
+T.check(main.stats().graphs>graphCount,'deferred snapshot installed on grant')
 local runs=main.stats().updates
 for i=1,120 do main.advanceFrame(1/120,1/120,gov) end
-T.check(main.stats().updates-runs==60 and charges==61,'one traffic tick per two 120 Hz frames')
-T.check(math.abs(sim.time-at-1.1)<.00001,'retain elapsed simulation time')
+T.check(main.stats().updates-runs==60 and charges==61,'maintenance capped at 60 Hz')
+T.check(math.abs(sim.time-at-1.05)<.00001,'retain elapsed simulation time')
 local real=require('beamngEarth/governor').new({clock=function() return 0 end})
 local seen=false
 for i=1,70 do

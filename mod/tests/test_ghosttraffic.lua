@@ -99,8 +99,10 @@ local function step(x,dt,others) ph.update(dt or 0.2,{x=x,y=-1.7,z=0,stopped=sto
 add(70)
 step(0)
 T.check(spawned==0,'initial delay')
+ph.update(1,{x=0,y=-1.7,z=0,stopped=true},{},opts,api,false)
+T.check(spawned==0,'no loading on a denied frame')
 blocked=true
-step(0,1)
+step(0,.01)
 T.check(#brain.ghosts==1 and ph.count()==0,'failed preload leaves ghost')
 blocked=false
 step(0,1)

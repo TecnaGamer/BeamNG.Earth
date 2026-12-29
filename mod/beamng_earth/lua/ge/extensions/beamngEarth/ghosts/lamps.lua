@@ -14,8 +14,8 @@ local function add()
   return lamp
 end
 
-function M.update(candidates,count)
-  local used=math.min(#candidates,count,#beams+1)
+function M.update(candidates,count,work)
+  local used=math.min(#candidates,count,#beams+(work==false and 0 or 1))
   for i=1,used do
     local car=candidates[i]
     local light=beams[i] or add()

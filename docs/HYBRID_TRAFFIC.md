@@ -20,9 +20,9 @@ Switch sources while stopped. The change clears the old fleet and preloads the n
 
 ## Frame budget and compatibility
 
-The core schedules traffic after nearby roads and before distant terrain. The frame governor can defer work. Simulation uses elapsed game time, with at most one step per frame and a 0.1 second catch-up limit. A separate timing estimate covers initial loading. The controller requests at most 60 updates per second. When the governor defers a frame no population scan, vehicle load or detail selection runs. Disabling the setting releases the fleet immediately.
+The core schedules traffic after nearby roads and before distant terrain. Once the fleet is running, cars advance on every simulation frame, with a 0.1 second limit on a single step. Pausing stops motion. The governor accounts for movement separately and can defer road graph updates, population changes, surface probes, detail selection and new vehicle loads. These tasks request time at most 60 times per second. Existing vehicles can still change between visual and physical modes. Disabling traffic releases the fleet immediately.
 
-The wheel and beam selection keeps up to 16 nearby cars, refreshed every 0.1 seconds of simulation. Beyond 160 metres the renderer updates a third of the visual poses per tick. The lane position and physical handoff logic continue to use the current simulated positions. Adaptive Traffic uses Earth's time factor once. Living Cities supplies its own daily density curve only when there is no adaptive profile.
+The wheel and beam selection keeps up to 16 nearby cars, refreshed every 0.1 seconds of simulation. Cars ahead of the camera update their visual poses every simulation frame. Cars more than 80 metres behind the camera update their poses every third frame. The lane position and physical handoff logic continue to use the current simulated positions. Adaptive Traffic uses Earth's time factor once. Living Cities supplies its own daily density curve only when there is no adaptive profile.
 
 Build 800 supports a separate Ghost Traffic extension. While that extension is preparing or running its fleet, Earth suspends its own hybrid traffic. Agent Traffic is a vehicle source and can stay enabled.
 
@@ -52,4 +52,4 @@ For an in-game check, start with a fresh user folder, launch the server and ente
 4. Cross a streamed graph boundary and a world origin shift. Teleport to a new area. Check that old lights and cars disappear.
 5. Take control of a traffic vehicle, then disable traffic. Confirm that the occupied vehicle remains.
 
-For performance comparisons disable Hybrid road traffic for the zero-car pass. A physical limit of zero keeps visual cars enabled. For the other passes set the total to 50 and 200, hold the source and physical limit constant, and disable Adaptive Traffic and Living Cities to keep the target fixed. Check the actual count with `ghosts + real` in the stats. The `updates` and `deferred` counters track traffic ticks and governor refusals, respectively.
+For performance comparisons disable Hybrid road traffic for the zero-car pass. A physical limit of zero keeps visual cars enabled. For the other passes set the total to 50 and 200, hold the source and physical limit constant, and disable Adaptive Traffic and Living Cities to keep the target fixed. Check the actual count with `ghosts + real` in the stats. The `motionFrames` counter tracks motion steps. The `updates` and `deferred` counters track granted and refused maintenance requests, respectively.
