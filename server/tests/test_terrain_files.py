@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+import threading
 from types import SimpleNamespace
 import unittest
 from unittest import mock
@@ -103,7 +104,10 @@ class TerrainFilesTest(unittest.IsolatedAsyncioTestCase):
         await asyncio.gather(*c.tasks)
         self.assertEqual([(m["type"], m["anchorId"], m["ter"]) for m in sent], [("terrain_refresh", 1, first["ter"])])
         self.assertEqual(sent[0]["cutBanks"], s.vfs_dir + "/hm_1_0_0_5_banks.cdae")
-        # a block built while it was off, sent after
+        # a block built while it was off, sent after: its ground at once, then named again with its rock
+        self.assertNotIn("cutBanks", c.terrain_msg((1, 256, 0), ahead))
+        await asyncio.gather(*c.tasks)
+        self.assertEqual(sent.pop()["cutBanks"], s.vfs_dir + "/hm_1_0_0_6_banks.cdae")
         self.assertEqual(c.terrain_msg((1, 256, 0), ahead)["cutBanks"], s.vfs_dir + "/hm_1_0_0_6_banks.cdae")
         c.set_rim_skirt(True)
         c.set_rim_skirt(False)
@@ -112,6 +116,58 @@ class TerrainFilesTest(unittest.IsolatedAsyncioTestCase):
         c.set_rim_skirt(True)
         await asyncio.gather(*c.tasks)
         self.assertEqual(len(sent), 1)
+
+    def late_banks(self, active=1):
+        """A connection with "Fill terrain gaps" on, a block built before it in hm, and cutbanks.add held at a gate."""
+        gate, threads = threading.Event(), []
+        self.addCleanup(gate.set)
+
+        def add(info, out_dir):
+            threads.append(threading.get_ident())
+            gate.wait(10)
+            info["cutBanks"] = info["ter"][:-4] + "_banks.cdae"
+            Path(out_dir, info["cutBanks"]).write_bytes(b"mesh")
+        self.projected(add)
+        key, (info, _) = (1, 0, 0), self.revision(7)
+        s = self.s
+        s.hm, s.hm_committed, s.ui_pool, s.anchors = {key: info}, deque(), None, {1: SimpleNamespace()}
+        c, sent = self.game(), []
+        c.active, c.tasks, c.loop, c.send, c.rim_skirt = active, set(), asyncio.get_running_loop(), sent.append, True
+        return c, key, info, sent, gate, threads
+
+    async def test_late_banks_are_made_off_the_event_loop_once(self):
+        c, key, info, sent, gate, threads = self.late_banks()
+        for _ in range(2):
+            self.assertNotIn("cutBanks", c.terrain_msg(key, info), "the ground is not held up")
+        self.assertEqual(len(c.tasks), 1, "asked twice, made once")
+        await asyncio.sleep(0.05)           # (the loop runs on meanwhile)
+        self.assertEqual(sent, [])
+        gate.set()
+        await asyncio.gather(*c.tasks)
+        self.assertEqual(len(threads), 1)
+        self.assertNotIn(threading.get_ident(), threads)
+        self.assertEqual([m["cutBanks"] for m in sent], [self.s.vfs_dir + "/hm_1_0_0_7_banks.cdae"])
+
+    async def test_late_banks_of_a_block_replaced_meanwhile_go(self):
+        c, key, info, sent, gate, _ = self.late_banks()
+        c.terrain_msg(key, info)
+        await asyncio.sleep(0.05)
+        self.s.hm[key] = self.revision(8)[0]
+        gate.set()
+        await asyncio.gather(*c.tasks)
+        self.s.removes_flush()
+        self.assertEqual(sent, [])
+        self.assertFalse(Path(self.s.out_dir, "hm_1_0_0_7_banks.cdae").exists())
+
+    async def test_late_banks_wait_for_the_anchors_commit(self):
+        c, key, info, sent, gate, _ = self.late_banks(active=None)
+        gate.set()
+        c.terrain_msg(key, info)
+        await asyncio.sleep(0.2)
+        self.assertEqual(sent, [], "the mod would load the ground a second time")
+        c.active = 1
+        await asyncio.gather(*c.tasks)
+        self.assertEqual([m["type"] for m in sent], ["terrain_refresh"])
 
     def test_release_requires_every_delivery_and_cache_retirement(self):
         a, b = self.game(), self.game()

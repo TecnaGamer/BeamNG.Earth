@@ -97,6 +97,29 @@ class BankTest(unittest.TestCase):
             with patch.object(cutbanks, 'write', side_effect=AssertionError('made twice')):
                 cutbanks.add(info, tmp)
 
+    def test_two_adds_on_one_block_at_once_make_it_once(self):
+        import cutbanks
+        import tempfile
+        import threading
+        import time
+        made, write = [], cutbanks.write
+
+        def slow(*a):
+            made.append(1)
+            time.sleep(.2)
+            write(*a)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(cutbanks, 'write', slow), \
+                patch.object(cliffsettings, 'SETTINGS', cliffsettings.CliffSettings(projected=True)):
+            info, seen = self.block(tmp), []
+            threads = [threading.Thread(target=lambda: (cutbanks.add(info, tmp), seen.append(info.get('cutBanks'))))
+                       for _ in range(3)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+        self.assertEqual(made, [1])
+        self.assertEqual(seen, ['hm_1_0_0_1_banks.cdae']*3, "each returns with the block's rock there")
+
     def test_a_block_without_banks_is_looked_at_once(self):
         import cutbanks
         import tempfile

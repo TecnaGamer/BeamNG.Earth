@@ -978,6 +978,7 @@ def prefetch_procs():
     import budget
     gb = budget.total_gb() or 0.0
     return 2 if (os.cpu_count() or 0) >= PREFETCH_PROCS_CPUS and gb >= PREFETCH_PROCS_GB and not budget.small() else 1
+BANKS_COMMIT_S = 120.0      # s a block's late rock waits for its anchor's commit at most (Connection.banks_later)
 READY_SET_M = 3000.0        # m: the built blocks round the player the mod is told of (terrain_ready_set)
 # The mod's terrain-follow rule (mod follow.lua): it asks once the player is more than
 # FOLLOW_PREPARE (Chebyshev) from the block centre, for snap256(player + v * FOLLOW_LEAD),
@@ -11966,17 +11967,38 @@ class Connection:
         s = self.s
         key = next((k for k in reversed(s.hm_committed) if k[0] == self.active), None)
         info = s.hm.get(key)
+        if on and info is not None:
+            self.banks_later(key, info)
+
+    def banks_later(self, key, info):
+        """Block key's short banks' rock made in a thread (cutbanks.add reads its .ter and builds the mesh: never on the
+        event loop), then the block named again with it (terrain_refresh of the same .ter); a block of an anchor not
+        committed yet once it is. Once at a time for a revision."""
         import cliffsettings
-        if not on or info is None or not cliffsettings.SETTINGS.projected:
+        ter = info.get("ter")
+        making = self.__dict__.setdefault("_banks_making", set())
+        if info.get("provisional") or ter in making or not cliffsettings.SETTINGS.projected:
             return
         import cutbanks
+        s = self.s
+        making.add(ter)
 
         async def run():
-            await self.loop.run_in_executor(s.ui_pool, cutbanks.add, info, s.out_dir)
+            try:
+                await self.loop.run_in_executor(s.ui_pool, cutbanks.add, info, s.out_dir)
+            finally:
+                making.discard(ter)
+            end = time.monotonic() + BANKS_COMMIT_S
+            while (key[0] != self.active and self.rim_skirt and info.get("cutBanks") and s.hm.get(key) is info
+                    and time.monotonic() < end):
+                await asyncio.sleep(0.5)
             anchor = s.anchors.get(key[0])
-            if (self.rim_skirt and info.get("cutBanks") and s.hm.get(key) is info and key[0] == self.active
-                    and not getattr(anchor, "stale", ())
-                    and getattr(anchor, "swap_gate", None) is None):
+            if not info.get("cutBanks") or getattr(anchor, "swap_gate", None) is not None:
+                return
+            if (s.hm.get(key) or {}).get("ter") != ter:     # (retired meanwhile, its other files without this one)
+                s.retire_terrain([info["cutBanks"]])
+            elif (self.rim_skirt and s.hm.get(key) is info and key[0] == self.active
+                    and not getattr(anchor, "stale", ())):
                 self.send({"type": "terrain_refresh", "anchorId": key[0], **self.terrain_msg(key, info)})
         self.spawn(run())
 
@@ -12234,8 +12256,8 @@ class Connection:
         out = fast._ef.terrain_message(self, key, info, heightmap.SQUARE,
                                        surfacemod.message_materials(info.get("layers")))
         if getattr(self, "rim_skirt", False):
-            import cutbanks             # (a block built before the setting was turned on: added now, once)
-            cutbanks.add(info, self.s.out_dir)
+            if "cutBanks" not in info:  # (built before the setting was turned on: the ground now, its rock after it)
+                self.banks_later(key, info)
             if info.get("cutBanks"):
                 out["cutBanks"] = self.s.vfs_dir + "/" + info["cutBanks"]
         cover = self.far_cover(key, info)
@@ -13614,6 +13636,9 @@ class Connection:
                 fresh[key] = (info, False)
                 d1 = await self.loop.run_in_executor(s.ui_pool, self._block_digest, info)
                 fresh[key] = (info, d0 == d1)
+                if d0 != d1 and getattr(self, "rim_skirt", False):
+                    import cutbanks     # (built before the setting was turned on: a swap's block is named only once)
+                    await self.loop.run_in_executor(s.ui_pool, cutbanks.add, info, s.out_dir)
             if self.closing or s.is_abandoned(anchor.id) or anchor.id != self.active:
                 raise RuntimeError("the anchor was left")
             # 2. the barrier
