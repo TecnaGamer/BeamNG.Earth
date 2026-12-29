@@ -289,6 +289,21 @@ class GeotileWaitsTest(unittest.TestCase):
             done.add("%d_%d_%d" % cell)
             self.assertFalse(s.late_waits(("g", *tile)))
 
+    def test_a_short_seat_goes_to_the_late_pool_only_once_published(self):
+        s = server()
+        cell = tuple(int(v) for v in mapcells.cell_of(*(float(v) for v in FRAME.enu_to_geodetic(0.0, 0.0, 0.0)[:2])))
+        s.late_pool, normal = object(), object()
+        s.block_pools, s.hm[KEY] = {earthd.LANE_PREFETCH: [normal]}, {"seatComplete": False}
+        s.cache_dir, short, done = "x", [], set()
+        s.late_scan = lambda: short
+        with mock.patch.object(earthd.plancachemod, "published", lambda p: done):
+            for cells, published, want in (([], (), s.late_pool), ([cell], (), normal), ([cell], [cell], s.late_pool),
+                                           ([(cell[0], cell[1] + 9, cell[2])], (), s.late_pool)):
+                short[:] = [("c", *c) for c in cells]
+                done.clear()
+                done.update("%d_%d_%d" % c for c in published)
+                self.assertIs(s.block_pool(KEY, earthd.LANE_PREFETCH, None), want, (cells, published))
+
 
 if __name__ == "__main__":
     unittest.main()

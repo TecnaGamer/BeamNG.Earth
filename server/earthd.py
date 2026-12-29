@@ -4005,17 +4005,34 @@ class Server:
             out.append(("c", z, x, y))
         return out
 
+    def late_unpublished(self, short):
+        """Those of the map cells short (z, x, y; planned short in this run) the processes still read so."""
+        if not short:
+            return frozenset()
+        done = plancachemod.published(blockworker.late_file(self.cache_dir))
+        return frozenset(k for k in short if "%d_%d_%d" % k not in done)
+
     def late_waits(self, item):
         """Does a geotile stand on a cell the session still reads short plans of? Its content, kept, would go to the
         game on ground built from those (the late-work thread; the run's folder looked at every LOOK_S at most)."""
         now = time.monotonic()
         if now - self.late_short[0] >= lateground.LOOK_S:
             self.late_short = (now, frozenset(c[1:] for c in self.late_scan()))
-        if not self.late_short[1]:
+        short = Server.late_unpublished(self, self.late_short[1])
+        return bool(short) and not short.isdisjoint(Server.late_cells(item))
+
+    def late_under(self, key):
+        """Does block key read a cell the session still reads short plans of? The late pool reads the complete ones
+        already: a block from there would stand beside road tiles of the short ones. (The run's folder looked at now.)"""
+        short = Server.late_unpublished(self, {c[1:] for c in self.late_scan()})
+        anchor = self.anchors.get(key[0]) if short else None
+        if anchor is None:
             return False
-        done = plancachemod.published(blockworker.late_file(self.cache_dir))
-        return any(k in self.late_short[1] and "%d_%d_%d" % k not in done
-                   for k in (tuple(int(v) for v in c) for c in Server.late_cells(item)))
+        half = self.layout.block * heightmap.SQUARE / 2 + latework.LATE_PAD_M
+        la, lo, _ = anchor.frame.enu_to_geodetic(key[1] + np.array([-half, half, -half, half]),
+                                                 key[2] + np.array([-half, -half, half, half]), 0.0)
+        return not short.isdisjoint(mapcells.cells_for_bbox(float(np.min(la)), float(np.min(lo)), float(np.max(la)),
+                                                            float(np.max(lo))))
 
     def late_build(self, item):
         """latework's build of an item in the late pool (its own plan and lidar-decision run, the lidar waited for):
@@ -5484,10 +5501,11 @@ class Server:
         to the late pool, its lidar waited for; never a block the mod asks for, which waited 38-72 s there behind the
         late work (tq187). Decided on the cached block itself (a short seat in hm now), not on roads_need, which outlives
         the block (eviction, an anchor's pruning, a swap's pops): a first build or a swap's rebuild of a block once short
-        went to the late pool, and a request for it then waited there (Codex r294-livelate P2 #2)."""
+        went to the late pool, and a request for it then waited there (Codex r294-livelate P2 #2). Nor one on short plans
+        not published yet (late_under)."""
         cached = getattr(self, "hm", {}).get(key) if lane != LANE_REQUEST and progress is None else None
         if (cached is not None and cached.get("seatComplete") is False
-                and getattr(self, "late_pool", None) is not None):
+                and getattr(self, "late_pool", None) is not None and not Server.late_under(self, key)):
             return self.late_pool
         return self.block_pools[lane][0] if self.block_pools and progress is None else None
 
