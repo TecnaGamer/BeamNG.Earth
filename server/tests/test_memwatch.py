@@ -219,6 +219,17 @@ class WatchTest(unittest.TestCase):
         self.assertEqual(self.w.step(small, sum(small.values()), 8000, []), "wait")
         self.assertEqual(len(self.asks), 1)
 
+    def test_nobody_asked_who_would_not_answer(self):
+        """Eleven processes: an equal share's 1.25 times is under budget.SHED_FLOOR_MB, below which none drops."""
+        eff, floor = 5035.0, budget.SHED_FLOOR_MB
+        mbs = {pid: floor - 20.0 for pid in range(11)}
+        share = memwatch.SHED_SHARE * eff / len(mbs)
+        self.assertLess(share, floor - 20.0)
+        self.assertIsNone(memwatch.shed_from(mbs, sum(mbs.values()), eff))
+        self.assertIsNone(memwatch.shed_from({}, 0.0, eff))
+        mbs[3] = floor                                  # (one that answers: asked, over the share as before)
+        self.assertEqual(memwatch.shed_from(mbs, sum(mbs.values()), eff), share)
+
     def test_burst_stopped_before_any_replacement(self):
         """tq248: over the limit for HARD_HOLD_S with a burst running, the burst stops ("burst"), in place of the
         replacement; no pool's processes are replaced while the stopped burst's processes are alive (Codex r248a

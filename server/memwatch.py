@@ -53,9 +53,11 @@ SHED_LARGEST = 0.97
 def shed_from(mbs, total, eff):
     """MB from which a process is asked to drop its caches (mbs: pid -> MB), or None: nobody to ask (no request)."""
     share, largest = SHED_SHARE * eff / max(1, len(mbs)), max(mbs.values(), default=0.0)
+    if largest < budget.SHED_FLOOR_MB:      # (a process answers no request under it: eleven of 580 MB, a share of 572)
+        return None
     if largest >= share:
         return share
-    return SHED_LARGEST * largest if total >= eff and largest >= budget.SHED_FLOOR_MB else None
+    return SHED_LARGEST * largest if total >= eff else None
 
 
 ON = os.environ.get("BNGE_MEMWATCH", "on").lower() not in ("off", "0", "false", "no")
