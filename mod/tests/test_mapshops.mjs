@@ -25,11 +25,17 @@ test("the more notable first, by zoom, on the screen, apart from each other, a b
 })
 
 test("a view that moves on a little needs no new question", () => {
-  const a = { lat: 48.1, lon: 11.5, z: 16 }
+  const a = { lat: 48.1, lon: 11.5, z: 16, r: mh.radiusKm({ lat: 48.1, lon: 11.5, z: 16 }, 1280, 720) }
   assert.ok(mh.sameView(a, { ...a, lat: 48.1002 }, 1280, 720))
   assert.ok(!mh.sameView(a, { ...a, lat: 48.105 }, 1280, 720))
   assert.ok(!mh.sameView(a, { ...a, z: 17 }, 1280, 720))
   assert.ok(!mh.sameView(null, a, 1280, 720))
+  assert.ok(!mh.sameView(a, { ...a, z: 15.5 }, 1280, 720), "a wheel notch out: more to show")
+  assert.ok(!mh.sameView(a, a, 1920, 1080), "a larger map too")
+  // the border is of the middle: 100 px at zoom 12 can be the next town
+  const c = { ...a, z: 12, r: mh.radiusKm({ ...a, z: 12 }, 1280, 720) }, next = { ...c, lon: c.lon + 100 * 360 / (256 * 2 ** 12) }
+  assert.ok(mh.sameView(c, next, 1280, 720) && !mh.sameView(c, next, 1280, 720, mh.MOVE_POINT))
+  assert.ok(mh.sameView(c, { ...c, lon: c.lon + 0.0002 }, 1280, 720, mh.MOVE_POINT))
 })
 
 test("a border is drawn between its zooms, and a hole is outside", () => {

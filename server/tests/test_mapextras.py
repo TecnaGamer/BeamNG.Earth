@@ -57,6 +57,9 @@ class Md:
     def __init__(self, **layers):
         self.layers, self.asked = layers, []
 
+    def has(self, key, layer):
+        return False
+
     def cell(self, key, layers, kind):
         self.asked.append((layers, kind))
         got = self.layers[layers[0]]
@@ -244,12 +247,25 @@ class MessageTest(unittest.TestCase):
         with mock.patch.object(mapextras, "ANSWER_S", 0.2):
             got = self.ask(md, {**ask, "id": 1}, answered=go.set)
         self.assertEqual([(m["id"], m["partial"]) for m in got], [(1, True)])
+        # the cells that are here already are shown meanwhile
+        go.clear()
+        near = maplabels.near_cells(48.1, 11.5, 1800.0)
+        self.assertGreater(len(near), 1)
+
+        class Partly(Slow):
+            def has(self, key, layer):
+                return key == near[-1]
+
+            def cell(self, key, layers, kind):
+                return Md.cell(self, key, layers, kind) if self.has(key, "") else super().cell(key, layers, kind)
+        with mock.patch.object(mapextras, "ANSWER_S", 0.5):
+            got, = self.ask(Partly(places=md.layers["places"]), {**ask, "id": 1}, answered=go.set)
+        self.assertEqual((len(got["rows"]), got["partial"]), (1, True))
         go.clear()
         del loads[:]
         got = self.ask(md, {**ask, "id": 2}, {**ask, "id": 3}, {**ask, "id": 4}, asked=go.set)
         self.assertEqual([(m["id"], len(m["rows"])) for m in got], [(4, 1)])       # (2 and 3: nobody waits for them)
-        cells = len(maplabels.near_cells(48.1, 11.5, 1800.0))
-        self.assertEqual(len(loads), 1 + cells)
+        self.assertEqual(len(loads), 1 + len(near))
 
     def test_every_ask_gets_one_answer(self):
         md = Md(places=places_cell(("Cafe Uno", "cafe", 0.9)),

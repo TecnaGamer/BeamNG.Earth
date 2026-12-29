@@ -18,12 +18,14 @@ export const items = rows => (Array.isArray(rows) ? rows : [])
   .filter(r => Array.isArray(r) && typeof r[0] === "string" && r[0] && typeof r[1] === "number" && typeof r[2] === "number")
   .map(r => ({ name: r[0], lat: r[1], lon: r[2], minZ: Number(r[3]) || 0, rank: Number(r[4]) || 0, group: String(r[5] || "") }))
 
-// Is the view v still about the one asked for (a {lat, lon, z}; w x h px)? Then its answer does: the map follows the car,
-// its view moves every second.
-export function sameView(a, v, w, h) {
-  if (!a || Math.abs(a.z - v.z) > 0.5) return false
+// Is the view v still about the one asked for (a {lat, lon, z, r: km}; w x h px)? Then its answer does: the map follows the
+// car, its view moves every second. part: how far it may have moved, of the smaller side.
+export const MOVE_VIEW = 0.15       // the places: asked for a little past the view
+export const MOVE_POINT = 0.01      // the border: of the very middle
+export function sameView(a, v, w, h, part = MOVE_VIEW) {
+  if (!a || Math.abs(a.z - v.z) >= 0.5 || radiusKm(v, w, h) > a.r * 1.1) return false
   const px = 256 * 2 ** v.z / 360
-  return Math.hypot((v.lon - a.lon) * px, (v.lat - a.lat) * px / Math.max(0.05, Math.cos(v.lat * Math.PI / 180))) < Math.min(w, h) * 0.15
+  return Math.hypot((v.lon - a.lon) * px, (v.lat - a.lat) * px / Math.max(0.05, Math.cos(v.lat * Math.PI / 180))) < Math.min(w, h) * part
 }
 
 // The places to draw: those the zoom allows and that are on the screen, the lowest rank first, none within GAP_PX of one

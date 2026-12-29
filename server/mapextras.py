@@ -111,14 +111,29 @@ def _cells(md, keys, layer, stale):
     return out, partial
 
 
-def query(md, names, what, lat, lon, zoom, r_km, stale=lambda: False):
+def _rows(md, layer, lat, lon, r, stale, sofar, make):
+    """{"rows": make(cells), "partial"} of the cells within r metres; those already here first, and their rows said to
+    sofar() before one that is missing is waited for."""
+    keys = maplabels.near_cells(lat, lon, r)
+    here = [k for k in keys if md.has(k, layer)]
+    rest = [k for k in keys if k not in here]
+    cells, partial = _cells(md, here, layer, stale)
+    if rest:
+        if cells:
+            sofar({"rows": make(cells), "partial": True})
+        more, late = _cells(md, rest, layer, stale)
+        cells, partial = cells + more, partial or late
+    return {"rows": make(cells), "partial": partial}
+
+
+def query(md, names, what, lat, lon, zoom, r_km, stale=lambda: False, sofar=lambda out: None):
     """answer(), in a build scope of its own: what it finds missing is no world build's gap (revisit.fault).
-    stale(): has a newer ask come? Then Superseded, before the next cell."""
+    stale(): has a newer ask come? Then Superseded, before the next cell. sofar(answer): what can be said meanwhile."""
     with revisit.scope():
-        return answer(md, names, what, lat, lon, zoom, r_km, stale)
+        return answer(md, names, what, lat, lon, zoom, r_km, stale, sofar)
 
 
-def answer(md, names, what, lat, lon, zoom, r_km, stale):
+def answer(md, names, what, lat, lon, zoom, r_km, stale, sofar):
     """The answer's fields for one ask (worker thread): what "places" or "streets" -> {"rows", "partial"}; "border" -> {"name",
     "kind", "rings", "partial"} (kind: its subtype; name "" and no rings where there is no town). md: mapdata.MapData; names: placenames.PlaceNames."""
     lat, lon, zoom = float(lat), float(lon), float(zoom)
@@ -129,10 +144,8 @@ def answer(md, names, what, lat, lon, zoom, r_km, stale):
             return {"rows": [], "partial": False}
         r = max(0.1, min(float(r_km), PLACES_RADIUS_M / 1000.0)) * 1000.0
         if what == "streets":
-            cells, partial = _cells(md, maplabels.near_cells(lat, lon, r), "roads", stale)
-            return {"rows": streets(cells, lat, lon, zoom, r), "partial": partial}
-        cells, partial = _cells(md, maplabels.near_cells(lat, lon, r), "places", stale)
-        return {"rows": places(cells, lat, lon, r), "partial": partial}
+            return _rows(md, "roads", lat, lon, r, stale, sofar, lambda c: streets(c, lat, lon, zoom, r))
+        return _rows(md, "places", lat, lon, r, stale, sofar, lambda c: places(c, lat, lon, r))
     if what != "border":
         raise ValueError("unknown layer")
     none = {"name": "", "kind": "", "rings": [], "partial": False}

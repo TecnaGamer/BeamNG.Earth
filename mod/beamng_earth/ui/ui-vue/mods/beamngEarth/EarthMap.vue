@@ -1688,7 +1688,7 @@ const extraSlot = () => ({ seq: 0, timer: null, tries: 0, at: null, since: 0 })
 const shopSlot = extraSlot(), citySlot = extraSlot()
 function askExtra(slot, what, cb) {
   const seq = ++slot.seq, v = view.value
-  slot.at = { lat: v.lat, lon: v.lon, z: v.z }
+  slot.at = { lat: v.lat, lon: v.lon, z: v.z, r: mh.radiusKm(v, w.value, h.value) }
   slot.since = 0
   clearTimeout(slot.timer)
   const failed = () => { if (seq === slot.seq) slot.at = null }      // (the next move of the view asks again)
@@ -1713,7 +1713,7 @@ function askExtra(slot, what, cb) {
 }
 function stopExtra(slot) { slot.seq++; slot.tries = 0; slot.at = null; slot.since = 0; clearTimeout(slot.timer) }
 function askSoon(slot, wait, what, cb) {
-  if (mh.sameView(slot.at, view.value, w.value, h.value)) return
+  if (mh.sameView(slot.at, view.value, w.value, h.value, what === "border" ? mh.MOVE_POINT : mh.MOVE_VIEW)) return
   const now = Date.now(), since = slot.since || now
   stopExtra(slot)
   slot.since = since
