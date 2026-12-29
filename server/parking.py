@@ -15,6 +15,7 @@ faces (degrees, counter-clockwise from +x); lot spots carry a fifth value, 1 (th
 spots: either way in, no "street" tracking). Cars park along the curb facing the traffic on their side
 (right-hand traffic). Deterministic: the stations are arc lengths along the road, as furniture.py's.
 """
+import dataclasses
 import math
 
 import numpy as np
@@ -156,9 +157,51 @@ def lot_unpaved(feats, i):
     return (_pk_api or _pk_native()).pk_lot_unpaved(_pk_ctx, feats, i)
 
 
+def _buried_tags(tags):
+    """Do an OSM car park's tags put it under the ground? parking= says so itself (underground; any other value is a lot,
+    a deck or a building at or over it); without it location=underground, or a layer or every level under 0."""
+    kind = str(tags.get("parking") or "").strip().lower()
+    if kind:
+        return kind == "underground"
+    if str(tags.get("location") or "").strip().lower() == "underground":
+        return True
+    for key in ("layer", "level"):
+        try:
+            vals = [float(v) for v in str(tags.get(key) or "").split(";") if v.strip()]
+        except ValueError:              # ("-3-0", a range: not all under the ground, or unknown)
+            continue
+        if vals and max(vals) < 0:
+            return True
+    return False
+
+
+def buried(feats):
+    """Bool array: the parking polygons of Features feats that are underground car parks (_buried_tags); None when there
+    are none. Mapped as an area, such a car park was a lot at the surface over whatever lies on top of it: asphalt,
+    stall lines and parked cars on a square's lawns. Kept on feats (immutable, as decoded)."""
+    if "_buried_lots" not in feats.__dict__:
+        import streetfront
+        cls = feats.attrs.get("class")
+        out = np.zeros(len(feats), bool)
+        if cls is not None and feats.attrs.get("tags") is not None:
+            for i in np.flatnonzero(np.isin(cls.astype(str), list(LOT_CLASSES)) & (feats.kind == 3)):
+                out[i] = _buried_tags(streetfront.tags_of(feats, i))
+        feats.__dict__["_buried_lots"] = out if out.any() else None
+    return feats.__dict__["_buried_lots"]
+
+
+def _surface_lots(feats):
+    """feats with its underground car parks no polygons (kind 0), itself without any."""
+    if feats is None or not len(feats):
+        return feats
+    under = buried(feats)
+    return feats if under is None else dataclasses.replace(feats, kind=np.where(under, 0, feats.kind))
+
+
 def lot_rings(frame, feats_list, paved_only=False, bay_rings=None):
-    """The parking lot polygons (outer rings) of Overture infrastructure Features, in the anchor frame.
-    paved_only: grass and gravel lots left out (the stall lines)."""
+    """The parking lot polygons (outer rings) of Overture infrastructure Features, in the anchor frame, without the
+    underground car parks (buried). paved_only: grass and gravel lots left out (the stall lines)."""
+    feats_list = [_surface_lots(f) for f in feats_list]
     return (_pk_api or _pk_native()).pk_lot_rings(_pk_ctx, frame, feats_list, paved_only, bay_rings)
 
 
