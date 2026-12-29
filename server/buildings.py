@@ -509,8 +509,10 @@ class RoofPhotoFuture:
 # Maryland's own six-inch photo (md6in) first, then the regional ones. md6in was left out: Baltimore lies inside
 # Virginia's box (south of 39.47 N), so its tiles read Virginia's service, blank outside that state, and no roof or
 # square there was ever coloured (Fells Point's red-brick Broadway Square drawn grey pavers, the user's report 14,
-# 2026-11-12)
-PHOTO_EXTRA_SOURCES = ("md6in", "nzortho")
+# 2026-11-12). New Zealand's (nzortho) is not among them: its picture takes many reads of a far bucket, and a road tile
+# would wait ROOF_PHOTO_WAIT_S for it, fault and be built again (2026-12-28); the roofs there keep their mapped or
+# procedural colours
+PHOTO_EXTRA_SOURCES = ("md6in",)
 
 
 def _photo_sources(frame, x0, y0, x1, y1):
