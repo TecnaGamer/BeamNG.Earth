@@ -4,6 +4,7 @@ native/earthfast/world-host/src/pack/cache.rs server/snowpack.py:Pack._remember 
 native/earthfast/world-host/src/pack/cache.rs server/snowpack.py:Pack.fail_shard dc7369a647b9
 native/earthfast/world-host/src/pack/cache.rs server/snowpack.py:Pack.pin_home f609514debfd
 native/earthfast/world-host/src/pack/cache.rs server/snowpack.py:Pack.retryable 14fc923fcb4f
+native/earthfast/world-host/src/pack/disk.rs server/snowpack.py:Pack._path unchecked
 native/earthfast/world-host/src/pack/disk.rs server/snowpack.py:_pin_text ee9eabd0fc13
 native/earthfast/world-host/src/pack/field.rs server/snowfield.py:FAR_KM 817523e4fc38
 native/earthfast/world-host/src/pack/field.rs server/snowfield.py:NEAR_KM 3a86a87d7b1e
