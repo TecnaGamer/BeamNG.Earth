@@ -459,6 +459,42 @@ class LookTest(unittest.TestCase):
         self.assertLess(lake[1], 90)
         self.assertTrue(land - 40 < lake[3] and land - 25 < lake[4] < land + 40, (lake, land))
 
+    def test_the_pack_window_has_all_a_texture_reads(self):
+        """A lake whose bay or arm comes in at the texture's east edge, a pond, a river, the lake any number of cells away:
+        the texture's own window of the water share pack draws what a far larger one does (else neighbours part at the
+        edge: snowcover.WATER_PAD)."""
+        size, px = 1500.0, 64
+        sq = (self.frame, -size / 2, -size / 2, size)
+        photo = np.full((px, px, 3), (40, 46, 52), np.uint8)
+        c0 = (int((90.0 - PLAINS[0]) * 250), int((PLAINS[1] + 180.0) * 250))
+
+        def world(j, i, off):                   # (off: the bay's first cell east of the texture's middle)
+            v = np.zeros(j.shape, int)
+            v[(np.abs(j) <= 3) & (i >= off + 13) & (i < off + 21)] = 245    # the lake ...
+            v[(j == 0) & (i >= off + 8) & (i < off + 13)] = 200             # ... its arm ...
+            v[(j == 0) & (i >= off) & (i < off + 8)] = 110                  # ... and that one's bay
+            v[(j == 2) & (i >= off + 1) & (i < off + 9)] = 180              # a pond
+            v[j == -2] = 90                                                 # a river
+            return v
+        drawn = set()
+        with winter("real") as sc:
+            self.s1(sc, 8, 8)
+            for off in range(-14, 12):
+                at = lambda la, lo: world(*np.broadcast_arrays(np.floor((90.0 - la) * 250).astype(int) - c0[0],
+                                                               np.floor((lo + 180.0) * 250).astype(int) - c0[1]), off)
+                pack = self.water_packs(at)
+                sc.set_packs(pack)
+                sp = sc.spec_for_square(*sq, water=False)
+                far = pack.water_grid(PLAINS[0] - 0.2, PLAINS[1] - 0.2, PLAINS[0] + 0.2, PLAINS[1] + 0.2)
+                whole = sp._replace(wsh=(far.values, far.north, far.west, far.res, 250.0, 255))
+                self.assertGreater(far.values.size, 2 * sp.wsh[0].size)
+                pics = [sc.look(s, *sq, np.full((33, 33), 300.0), -size / 2, -size / 2, size / 32).apply(photo)
+                        for s in (sp, whole)]
+                self.assertTrue((pics[0] == pics[1]).all(), off)
+                drawn.add(pics[0].tobytes())
+            sc.set_packs(None)
+        self.assertGreater(len(drawn), 12, "the lake reaches the texture's edge from many cells away")
+
     def test_lake_selftest(self):
         """The lakes' drawing (snowlook/check.rs): the same bytes on every platform; its copy of PARAMS is this one."""
         ef = snowcover.fast._ef
