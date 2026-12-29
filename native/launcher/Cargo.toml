@@ -13,7 +13,7 @@ ureq = { version = "=3.6.0", default-features = false, features = ["rustls-no-pr
 rustls = { version = "=0.23.49", default-features = false, features = ["ring", "std", "tls12"], optional = true }
 earth-texdds = { path = "../texdds", optional = true }
 earth-world = { path = "../world-server" }
-serde_json = { version = "1", features = ["raw_value", "float_roundtrip"] }
+serde_json = { version = "1.0.157", features = ["raw_value", "float_roundtrip"] }
 serde = { version = "1", default-features = false, features = ["std"] }
 sha2 = { version = "0.10", optional = true }
 earth-world-host = { path = "../earthfast/world-host", optional = true }
