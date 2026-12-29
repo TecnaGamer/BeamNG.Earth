@@ -123,6 +123,23 @@ class MappedTreesTest(unittest.TestCase):
         self.assertEqual(veg.GROUPS[trees.group[k]], "oak")
         self.assertAlmostEqual(float(trees.height[k]), natural.DEFAULT_H["oak"], places=3)
 
+    def test_mapped_palms_by_the_climate(self):
+        """A mapped palm is a coconut or royal palm in the tropics' climates, a fan or date palm elsewhere (as the
+        canopy's, species.rs), a beach's on the climate map's sea pixels as the coast behind it."""
+        for name, lat, lon, want in (("Los Angeles", 34.05, -118.25, "palm_dry"), ("Nice", 43.70, 7.26, "palm_dry"),
+                                     ("Dubai", 25.10, 55.20, "palm_dry"), ("Miami Beach", 25.79, -80.13, "palm"),
+                                     ("Waikiki", 21.276, -157.827, "palm"), ("Singapore", 1.30, 103.85, "palm")):
+            with self.subTest(name):
+                got = veg._palm_kind(np.full(3, lat), np.full(3, lon))
+                self.assertEqual([veg.GROUPS[g] for g in got], [want] * 3)
+                self.assertEqual(got.dtype, np.uint8)
+        x, y = veg._to3857(np.array([-118.25, 103.85]), np.array([34.05, 1.30]))
+        palm = natural.SPECIES.index("palm")
+        mapped = (x, y, np.full(2, 9.0), np.full(2, 2.0), np.full(2, palm, np.uint8), np.zeros(2, bool),
+                  np.zeros(2, np.uint8))
+        it = veg.Vegetation(FakeMapData(), None)._mapped_items(mapped, None, None, None, None, 34.05)
+        self.assertEqual([veg.GROUPS[g] for g in it.group], ["palm_dry", "palm"])
+
     def test_on_a_road_moved_out_of_it(self):
         md = FakeMapData()
         lon, lat = md.lonlat(100, 400)                       # on the residential road's centreline

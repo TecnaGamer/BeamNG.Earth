@@ -295,8 +295,39 @@ class Items:
         return out
 
 
+HASH_RUN = 8192         # points hashed at a time (_hash01s: its work arrays stay in the processor's cache)
+
+
+def _hash01s(a, b, salts):
+    """[_hash01(a, b, salt) for salt in salts] of two 1-D integer arrays of one length, the same bits: the products
+    shared by the salts ((b + salt) * K = b * K + salt * K in 64 bits), HASH_RUN points at a time."""
+    a, b, n = np.asarray(a), np.asarray(b), len(a)
+    u = np.uint64
+    adds = [u((int(salt) * 0xC2B2AE3D27D4EB4F) & 0xFFFFFFFFFFFFFFFF) for salt in salts]
+    out = [np.empty(n) for _ in adds]
+    for i in range(0, n, HASH_RUN):
+        ak = a[i:i + HASH_RUN].astype(u) * u(0x9E3779B97F4A7C15)
+        bk = b[i:i + HASH_RUN].astype(u) * u(0xC2B2AE3D27D4EB4F)
+        for o, add in zip(out, adds):
+            o[i:i + HASH_RUN] = _hash_mix(ak ^ (bk + add))
+    for o in out:
+        o *= 2.0 ** -53
+    return out
+
+
+def _hash_mix(x):
+    """_hash01's last steps on its uint64 array x (changed): 53 random bits."""
+    x ^= x >> np.uint64(31)
+    x *= np.uint64(0xBF58476D1CE4E5B9)
+    x ^= x >> np.uint64(29)
+    x >>= np.uint64(11)
+    return x
+
+
 def _hash01(a, b, salt):
     """Deterministic uniform [0, 1) from two integer arrays and a salt."""
+    if np.ndim(a) == 1 and np.shape(a) == np.shape(b) and len(a) > HASH_RUN:
+        return _hash01s(a, b, (salt,))[0]
     a = np.asarray(a, np.uint64)
     b = np.asarray(b, np.uint64)
     x = a * np.uint64(0x9E3779B97F4A7C15) ^ (b + np.uint64(salt)) * np.uint64(0xC2B2AE3D27D4EB4F)
@@ -541,12 +572,14 @@ def _med_fringe(lat, lon):
     return out
 
 
-def eco_med(lat, lon):
+def eco_med(lat, lon, eco=None):
     """ecoregion.eco_many, a Mediterranean coast's points under a mountain ecoregion given the Mediterranean one's
-    (MED_FRINGE_*): the ecoregion the vegetation's Mediterranean rules read. Pure."""
+    (MED_FRINGE_*): the ecoregion the vegetation's Mediterranean rules read. eco: eco_many's where the caller has it
+    (not changed). Pure."""
     import ecoregion
     lat, lon = np.atleast_1d(np.asarray(lat, np.float64)), np.atleast_1d(np.asarray(lon, np.float64))
-    eco = ecoregion.eco_many(lat, lon)
+    if eco is None:
+        eco = ecoregion.eco_many(lat, lon)
     cand = np.flatnonzero(_in(eco, MED_FRINGE_ECO))
     if len(cand):
         f = np.asarray(_on_grid(_med_fringe, lat[cand], lon[cand]), np.int64).reshape(-1)
@@ -581,17 +614,33 @@ def _north_america(lat, lon):
 MAP_Q = 0.0025      # the 0.05 degree maps read at this grid's points (~250 m): a tile's trees share a few hundred
 
 
-def _on_grid(fn, lat, lon):
-    """fn(lat, lon) (a smooth map's per point values, (n,) or (n, k)) read once per MAP_Q grid point the points round to,
-    not once per tree (a tile's 50-120 thousand trees, the maps read several times each: 13 ms a read). Pure."""
+def _grid_of(lat, lon):
+    """The MAP_Q grid points the points round to, each once: (their lat, their lon, per point its grid point's place in
+    them), for the maps read at the same points (_on_grid's grid)."""
     lat, lon = np.atleast_1d(np.asarray(lat, np.float64)), np.atleast_1d(np.asarray(lon, np.float64))
     qi = np.round(lat / MAP_Q).astype(np.int64)
     qj = np.round(lon / MAP_Q).astype(np.int64)
-    u, inv = np.unique(qi * 1000003 + qj, return_inverse=True)
-    first = np.zeros(len(u), np.int64)
-    first[inv[::-1]] = np.arange(len(inv))[::-1]
-    v = fn(qi[first] * MAP_Q, qj[first] * MAP_Q)
-    return np.asarray(v)[inv.reshape(-1)]
+    if len(qi):
+        i0, j0 = int(qi.min()), int(qj.min())
+        h, w = int(qi.max()) - i0 + 1, int(qj.max()) - j0 + 1
+        if h * w <= 4 * len(qi) + 4096:     # (a cell's: a small box, its points marked, nothing sorted)
+            at = (qi - i0) * w + (qj - j0)
+            seen = np.zeros(h * w, bool)
+            seen[at] = True
+            u = np.flatnonzero(seen)        # (by qi, then qj: np.unique's order of the key below)
+            place = np.zeros(h * w, np.int64)
+            place[u] = np.arange(len(u))
+            return (u // w + i0) * MAP_Q, (u % w + j0) * MAP_Q, place[at]
+    _, first, inv = np.unique(qi * 1000003 + qj, return_index=True, return_inverse=True)
+    return qi[first] * MAP_Q, qj[first] * MAP_Q, inv.reshape(-1)
+
+
+def _on_grid(fn, lat, lon, grid=None):
+    """fn(lat, lon) (a smooth map's per point values, (n,) or (n, k)) read once per MAP_Q grid point the points round to,
+    not once per tree (a tile's 50-120 thousand trees, the maps read several times each: 13 ms a read). grid: _grid_of
+    the points where the caller has it. Pure."""
+    glat, glon, inv = _grid_of(lat, lon) if grid is None else grid
+    return np.asarray(fn(glat, glon))[inv]
 
 
 def _conifer_share(lat, lon, north=True):
@@ -812,14 +861,15 @@ def stand_u(mx, my, gx, gy, lat, salt):
 STAND_SHARED_SALT = 50      # the species' stands (salts 51, 61, 91) share one ragged grid (stand_cells)
 
 
-def stand_cells(mx, my, gx, gy, lat, salt):
+def stand_cells(mx, my, gx, gy, lat, salt, jitter=None):
     """Per tree: its stand's (cx, cy) on STAND_CELL_M squares, the edges ragged by the tree's hashed jitter (salt + 1,
     salt + 2). The species' stands share STAND_SHARED_SALT's (one grid, three hashes of it: 9 hashes a tile were
-    5; their own values still independent)."""
+    5; their own values still independent). jitter: those two hashes where the caller has them."""
     s = STAND_CELL_M * _merc_k(lat)
     j = STAND_JITTER * s
-    cx = np.floor((np.asarray(mx, np.float64) + (_hash01(gx, gy, salt + 1) - 0.5) * j) / s).astype(np.int64)
-    cy = np.floor((np.asarray(my, np.float64) + (_hash01(gx, gy, salt + 2) - 0.5) * j) / s).astype(np.int64)
+    jx, jy = (_hash01(gx, gy, salt + 1), _hash01(gx, gy, salt + 2)) if jitter is None else jitter
+    cx = np.floor((np.asarray(mx, np.float64) + (jx - 0.5) * j) / s).astype(np.int64)
+    cy = np.floor((np.asarray(my, np.float64) + (jy - 0.5) * j) / s).astype(np.int64)
     return cx, cy
 
 
@@ -862,7 +912,7 @@ def _sea_callback(lat, lon, deg):
 
 
 def species_groups(group, height, lat, lon, lcls, koppen, elev, u_broad, u_conifer, u_snag, u_palm, u_alt=None,
-                   u_stand=None):
+                   u_stand=None, eco_raw=None):
     """The groups after regional(): Eurasia's species (birch / oak / beech, pine_eu / spruce), dead trees, the warm
     towns' palms, the eucalypt plantations and the biome rules (the rainforests', the savannas', the laurel forests',
     the south's trees), by the native kernel. koppen: the class at each tree (climate.koppen_many); elev: its height
@@ -870,7 +920,8 @@ def species_groups(group, height, lat, lon, lcls, koppen, elev, u_broad, u_conif
     mixed); u_snag, u_palm, u_alt: hashed [0, 1) per tree (u_alt None: u_snag's); u_stand: a stand's [0, 1) for the
     eucalypt plantations and the laurel forests (stand_u, not mixed; None: neither). Its lookups here: the ecoregions
     (the raw and the Mediterranean fringe's), their biomes and realms, the leaf type map's conifer share and evergreen
-    broadleaves and the genus map's shares, the sea within the rings (the kernel's callback). Pure."""
+    broadleaves and the genus map's shares, the sea within the rings (the kernel's callback). eco_raw: the points'
+    ecoregions (ecoregion.eco_many) where the caller has them. Pure."""
     fast.require(702, "species_groups")
     import ecoregion
     import leaftype
@@ -880,13 +931,14 @@ def species_groups(group, height, lat, lon, lcls, koppen, elev, u_broad, u_conif
     lo = np.ascontiguousarray(lon, f64)
     n = len(group)
     ea = eurasia(la, lo)
-    eco = eco_med(la, lo)
-    eco_raw = np.ascontiguousarray(ecoregion.eco_many(la, lo), np.int64)
+    eco_raw = np.ascontiguousarray(ecoregion.eco_many(la, lo) if eco_raw is None else eco_raw, np.int64)
+    eco = eco_med(la, lo, eco_raw)
+    grid = _grid_of(la, lo)
     bio = np.ascontiguousarray(ecoregion.biome_of(eco), np.int64)
     realm = np.ascontiguousarray(ecoregion.realm_of(eco), np.int64)
-    cg = np.ascontiguousarray(np.reshape(_on_grid(leaftype.conifer_share, la, lo), la.shape), f64)
-    tg = np.ascontiguousarray(_on_grid(treegenus.shares, la, lo) if ea.any() else np.full((n, 7), np.nan), f64)
-    evb = np.ascontiguousarray(np.nan_to_num(_on_grid(leaftype.evergreen_broad_share, la, lo), nan=0.0), f64)
+    cg = np.ascontiguousarray(np.reshape(_on_grid(leaftype.conifer_share, la, lo, grid), la.shape), f64)
+    tg = np.ascontiguousarray(_on_grid(treegenus.shares, la, lo, grid) if ea.any() else np.full((n, 7), np.nan), f64)
+    evb = np.ascontiguousarray(np.nan_to_num(_on_grid(leaftype.evergreen_broad_share, la, lo, grid), nan=0.0), f64)
     has_elev = elev is not None
     z = np.zeros(n) if elev is None else np.ascontiguousarray(elev, f64)
     ua = u_snag if u_alt is None else u_alt
@@ -943,6 +995,25 @@ def coast_palms(group, lat, lon, lcls, coast, u):
     return fast._ef.coast_palms(np.ascontiguousarray(group, np.uint8), np.ascontiguousarray(lat, f64),
                                 np.ascontiguousarray(lon, f64), np.ascontiguousarray(lcls, np.uint8),
                                 np.ascontiguousarray(coast, bool), np.ascontiguousarray(u, f64), koppen)
+
+
+K_TROPICS = (1, 2, 3)       # (species.rs K_TROPICS)
+
+
+def _palm_kind(lat, lon):
+    """The palms' group per point: the coconut and royal palms (G_PALM) in the tropics' climates, the fan and date palms
+    elsewhere, as species.rs splits them; on the sea's pixels of the climate map (a beach's palms) the nearest coast's
+    climate (climate.koppen_at). Pure."""
+    import climate
+
+    def near(a, b):
+        return np.array([climate.koppen_at(p, q) for p, q in zip(a.tolist(), b.tolist())], np.int64)
+
+    k = np.array(climate.koppen_many(lat, lon), np.int64)
+    sea = np.flatnonzero(k == 0)
+    if len(sea):
+        k[sea] = _on_grid(near, lat[sea], lon[sea])
+    return np.where(np.isin(k, K_TROPICS), G_PALM, G_PALM_DRY).astype(np.uint8)
 
 
 EUC_FROM = (G_DECIDUOUS, G_CONIFER, G_MEDITERRANEAN, G_BIRCH, G_OAK, G_BEECH, G_PINE_EU, G_SPRUCE, G_PINE_MARITIME)
@@ -1653,6 +1724,9 @@ class Vegetation:
                 share = _leaf_share(code, share)
             name = np.where(unknown, np.where(u[:, 0] < share, "conifer", "deciduous"), name)
         group = np.array([GROUPS.index(str(v)) for v in name], np.uint8)
+        palm = np.flatnonzero(group == G_PALM)
+        if len(palm):                       # (a mapped palm's kind by the climate, as species_groups' palms)
+            group[palm] = _palm_kind(lat[palm], lon[palm])
         generic = np.isin(group, (G_DECIDUOUS, G_CONIFER))
         if generic.any():
             lcls = lc.sample(lon, lat) if lc is not None else np.zeros(n, np.uint8)
@@ -1801,25 +1875,29 @@ class Vegetation:
         if not len(group):
             return group
         import climate
+        import ecoregion
         k = climate.koppen_many(tlat, tlon)
+        eco = ecoregion.eco_many(tlat, tlon)
         need = eurasia(tlat, tlon) & np.isin(group, (G_CONIFER, G_DECIDUOUS))
         need |= _north_america(tlat, tlon) & (group == G_DECIDUOUS)      # the Appalachians' beeches uphill
         euc = np.isin(group, EUC_FROM) & ~need
         if euc.any():               # the plantations' uplands
-            need[np.flatnonzero(euc)[_in_eco(tlat[euc], tlon[euc], EUC_ECO)]] = True
+            need[np.flatnonzero(euc)[_in_eco(None, None, EUC_ECO, eco[euc])]] = True
         elev = None
         if need.any():
             e = self._elev(tlat[need], tlon[need])
             if e is not None:
                 elev = np.zeros(len(group))
                 elev[need] = e
-        u_single = _hash01(gx, gy, 32)
-        cx, cy = stand_cells(tmx, tmy, gx, gy, clat, STAND_SHARED_SALT)
-        u_broad = _mixed(_hash01(cx, cy, 51), u_single, u_mix, BROAD_STAND_MIX)
-        u_con = _mixed(_hash01(cx, cy, 61), u_single, u_mix)
-        return species_groups(group, th, tlat, tlon, lcls, k, elev, u_broad, u_con, _hash01(gx, gy, 33),
-                              _hash01(gx, gy, 34), _hash01(gx, gy, 35),
-                              u_stand=_hash01(cx, cy, 91))
+        # (hashes 32-35 per tree, and the two of stand_cells' jitter)
+        u_single, u_snag, u_palm, u_alt, jx, jy = _hash01s(gx, gy, (32, 33, 34, 35, STAND_SHARED_SALT + 1,
+                                                                    STAND_SHARED_SALT + 2))
+        cx, cy = stand_cells(tmx, tmy, gx, gy, clat, STAND_SHARED_SALT, (jx, jy))
+        s_broad, s_con, u_stand = _hash01s(cx, cy, (51, 61, 91))
+        u_broad = _mixed(s_broad, u_single, u_mix, BROAD_STAND_MIX)
+        u_con = _mixed(s_con, u_single, u_mix)
+        return species_groups(group, th, tlat, tlon, lcls, k, elev, u_broad, u_con, u_snag, u_palm, u_alt,
+                              u_stand=u_stand, eco_raw=eco)
 
     def _nz(self, group, lat, lon, lcls, u, town_u, leaf=None):
         """nz_groups, with its palms on high ground (NZ_PALM_MAX_M, from the DEM) made dark evergreens. A DEM that
@@ -2017,15 +2095,11 @@ def _thin_trunks(jj, ii, hs, valid, dx, lat, mx, my):
     if not short.any():
         return np.concatenate([jj[~tall], kj]), np.concatenate([ii[~tall], ki])
     c = max(1, int(round(TRUNK_CAND_M / px_m)))
-    sy, sx = np.meshgrid(np.arange(0, n_r, c), np.arange(0, n_c, c), indexing="ij")
-    sy, sx = sy.ravel(), sx.ravel()
+    sy, sx = np.arange(0, n_r, c), np.arange(0, n_c, c)
     gx = np.floor((mx[sx] + 20037508.342789244) / dx).astype(np.int64) // c
     gy = np.floor((20037508.342789244 - my[sy]) / dx).astype(np.int64) // c
-    cj = np.minimum(sy + (_hash01(gx, gy, 37) * c).astype(np.int64), n_r - 1)
-    ci_ = np.minimum(sx + (_hash01(gx, gy, 38) * c).astype(np.int64), n_c - 1)
-    ok = valid[cj, ci_] & short[(cj // blk) * bw + ci_ // blk]
-    cj, ci_ = cj[ok], ci_[ok]
-    v_c = _trunk_v(hs[cj, ci_].astype(np.float64), _hash01(gx[ok], gy[ok], 39))
+    cj, ci_, at = _trunk_spots(sy, sx, gy, gx, c, valid, short, blk, bw)
+    v_c = _trunk_v(hs[cj, ci_].astype(np.float64), _hash01(gx[at % len(sx)], gy[at // len(sx)], 39))
     # the kept trees stay: a candidate within the trunk distance of one is out, then the candidates thin each other
     free = _clear_of(cj, ci_, _trunk_px(v_c, px_m), kj, ki, _trunk_px(v_d[first], px_m), hs.shape)
     cj, ci_, v_c = cj[free], ci_[free], v_c[free]
@@ -2044,6 +2118,42 @@ def _thin_trunks(jj, ii, hs, valid, dx, lat, mx, my):
     return np.concatenate([jj[~tall], kj, cj[o]]), np.concatenate([ii[~tall], ki, ci_[o]])
 
 
+def _trunk_spots(sy, sx, gy, gx, c, valid, short, blk, bw):
+    """_thin_trunks' candidates: the pixel at _hash01(gx, gy, 37 and 38)'s spot of every c x c square (first rows sy,
+    first columns sx, the squares' global numbers gy, gx) that is valid and in a block that is short. (rows, columns,
+    the squares' places in the grid sy x sx), by square. A few rows of squares at a time (most of a cell's half a
+    million squares are no candidates: whole arrays of them cost more than the rest)."""
+    n_r, n_c = valid.shape
+    u = np.uint64
+    k_b = u(0xC2B2AE3D27D4EB4F)
+    ax = gx.astype(u) * u(0x9E3779B97F4A7C15)
+    by = gy.astype(u)
+    b37, b38 = ((by + u(salt)) * k_b for salt in (37, 38))
+    rows = max(1, HASH_RUN // len(sx))
+    flat, out = valid.ravel(), []
+
+    def spot(b, first, last):
+        at = _hash_mix(ax ^ b[:, None]).astype(np.float64)
+        at *= 2.0 ** -53
+        at *= c
+        at = at.astype(np.int64)
+        at += first
+        return np.minimum(at, last, out=at).ravel()
+
+    for r in range(0, len(sy), rows):
+        cj = spot(b37[r:r + rows], sy[r:r + rows, None], n_r - 1)
+        ci = spot(b38[r:r + rows], sx, n_c - 1)
+        ok = np.flatnonzero(flat[cj * n_c + ci])
+        if len(ok):
+            cj, ci = cj[ok], ci[ok]
+            s = short[(cj // blk) * bw + ci // blk]
+            out.append((cj[s], ci[s], ok[s] + r * len(sx)))
+    if not out:
+        none = np.zeros(0, np.int64)
+        return none, none, none
+    return tuple(np.concatenate(v) for v in zip(*out))
+
+
 def _trunk_px(v, px_m):
     """The trunk distance in pixels of px_m ground m of _trunk_v's values (thin_tops' own radius for them)."""
     return (0.12 * np.asarray(v, np.float64) + 1.0) / px_m
@@ -2055,17 +2165,31 @@ def _clear_of(cj, ci, cr, kj, ki, kr, shape):
     if not len(cj) or not len(kj):
         return np.ones(len(cj), bool)
     reach = int(math.ceil(max(float(cr.max()), float(kr.max()))))
-    at = np.full((shape[0] + 2 * reach, shape[1] + 2 * reach), -1.0, np.float32)
-    at[kj + reach, ki + reach] = kr
-    flat, w = at.ravel(), at.shape[1]
-    pos = (cj + reach) * w + ci + reach
-    left = np.arange(len(cj))               # (the candidates still clear: most go at the nearest offsets)
-    near = sorted((dj * dj + di * di, dj * w + di) for dj in range(-reach, reach + 1) for di in range(-reach, reach + 1))
+    w = shape[1] + 2 * reach
+    near = sorted((dj * dj + di * di, dj * w + di) for dj in range(-reach, reach + 1) for di in range(-reach, reach + 1)
+                  if dj * dj + di * di <= reach * reach)
+    pos, at = (cj + reach) * w + ci + reach, (kj + reach) * w + ki + reach
+    # within every candidate's own distance the kept one's does not matter: those pixels round the kept ones marked
+    # (they are the fewer), each candidate read once
+    close = dnp.sq(float(cr.min()))
+    taken = np.zeros((shape[0] + 2 * reach) * w, bool)
     for d2, off in near:
-        if d2 > reach * reach or not len(left):
-            break
-        r = flat[pos[left] + off]
-        left = left[~((r >= 0.0) & (dnp.sq(np.maximum(r, cr[left])) >= d2))]
+        if d2 <= close:
+            taken[at + off] = True
+    left = np.flatnonzero(~taken[pos])      # (the candidates still clear)
+    far = [(d2, off) for d2, off in near if d2 > close]
+    if len(left) and far:
+        own = np.full(len(taken), -1.0, np.float32)
+        own[at] = kr
+        pos, cr = pos[left], cr[left]
+        for d2, off in far:
+            r = own[pos + off]
+            hit = (r >= 0.0) & (dnp.sq(np.maximum(r, cr)) >= d2)
+            if hit.any():
+                stay = ~hit
+                left, pos, cr = left[stay], pos[stay], cr[stay]
+                if not len(left):
+                    break
     clear = np.zeros(len(cj), bool)
     clear[left] = True
     return clear
