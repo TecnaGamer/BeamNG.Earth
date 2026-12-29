@@ -10416,6 +10416,7 @@ BREAK_GRADE = 0.12          # ... and a raised road climbing faster than this (a
 RAMP_GRADE = 0.06            # the steepest a road is left climbing to a raised junction or approach (ramp_envelope)
 RAMP_NODE_M = 1.5           # m: road ends this close are one node
 RAMP_REACH_M = 400.0        # m along the roads from a raised one the envelope goes at most
+RAMP_OVER_M = 2.5           # m: a motorway's bridge end this much over a street passes over it, no node of theirs
 
 
 RAMP_FLOOR_NOW = os.environ.get("BNE_RAMP_FLOOR_NOW", "on") != "off"
@@ -10463,6 +10464,11 @@ def ramp_envelope(plans, specs, seeds, held=(), floor=None):
     cand = np.flatnonzero(near).tolist()
     arcs = [np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(xy, axis=0).T))] if len(xy) >= 2 and near[i] else
             np.zeros(max(len(xy), 1)) for i, xy in enumerate(xys)]
+
+    def before(i, v):
+        f = floor[i] if floor is not None and i < len(floor) else None
+        return float((plans[i][1].z if f is None or len(f) != len(xys[i]) else f)[v])
+
     # nodes: clusters of road ends (a grid of RAMP_NODE_M cells, its neighbours looked in); members (plan, arc position,
     # vertex index)
     centres, members, grid = [], [], {}
@@ -10498,7 +10504,9 @@ def ramp_envelope(plans, specs, seeds, held=(), floor=None):
     mid_lo, mid_hi = lo[mid], hi[mid]
     for c, ms in zip(centres, members):
         own = {i for i, _a, _v in ms}
-        at_deck = all((plans[i][1].abut or (False, False))[0 if v == 0 else 1] for i, _a, v in ms)
+        # (a motorway or trunk that ends at its bridge's abutment: how high it stands before any ramp)
+        deck = min((before(i, v) if (plans[i][1].abut or (False, False))[0 if v == 0 else 1] and _never_raised(specs[i])
+                    else -math.inf for i, _a, v in ms), default=-math.inf)
         inside = ((mid_lo <= (c + RAMP_NODE_M)[None, :] + mid_half).all(axis=1)
                   & (mid_hi >= (c - RAMP_NODE_M)[None, :] - mid_half).all(axis=1))
         for i in mid[inside].tolist():
@@ -10506,9 +10514,10 @@ def ramp_envelope(plans, specs, seeds, held=(), floor=None):
                 continue
             d = dnp.hypot(*(xys[i] - c).T)
             v = int(np.argmin(d))
-            # (a road that ends at its bridge's abutment beside a street passes over it, it does not meet it: Perth's
-            # Mitchell Freeway, 8 m off the street under it, held that street's one vertex down while the rest rose 3 m)
-            wide = 0.0 if at_deck else float(plans[i][1].half)
+            # (one that ends at its bridge beside a street and over it passes over it, it does not meet it: Perth's
+            # Mitchell Freeway, 8 m off the street under it, held that street's one vertex down while the rest rose 3 m.
+            # Not one at the street's level: it does meet it there, Porte Maillot)
+            wide = 0.0 if deck - before(i, v) >= RAMP_OVER_M else float(plans[i][1].half)
             if 0 < v < len(xys[i]) - 1 and d[v] <= RAMP_NODE_M + wide:
                 ms.append((i, float(arcs[i][v]), v))
     plan_nodes = [[] for _ in range(n)]

@@ -183,9 +183,12 @@ impl Pt {
         // the approach's height. The approach's last metres are left out of the highest road's search, so the next piece
         // of the same road held the lanes half its width back toward the bridge at its own line carried on: where the
         // grade changes there, a step of 0.5 m across the lanes 10 m from the bridge, GitHub #511. Not where the two stand
-        // further apart: a ramp over its own loop, whose lanes below were raised 4 m, GitHub #1457)
+        // further apart: a ramp over its own loop, whose lanes below were raised 4 m, GitHub #1457; nor less than
+        // OWN_STEP_M, no step anyone feels, whose edge then lies elsewhere in the lanes: Vienna, Porte Maillot; nor past
+        // that piece's own carriageway, Capitol Crossing)
         if self.hid >= 0 && self.aid == self.hid && self.ad < self.hd && (self.ahz - self.hz).abs() <= OWN_APART_M {
-            self.hz = self.ahz;
+            let step = smooth((self.ahz - self.hz).abs() / OWN_STEP_M - 1.0);
+            self.hz += (self.ahz - self.hz) * step * smooth(self.hrh + 1.0 - self.hd);
         }
         if sharp {
             self.beff = self.bs.max(self.raised);
@@ -223,6 +226,10 @@ const ARANK_NEAR_M: f64 = 12.0;
 const ARANK_DZ_M: f64 = 0.3;
 /// m a road's approach and the next piece of it stand apart at most where the one goes on into the other (between)
 const OWN_APART_M: f64 = 1.0;
+/// ... and more than this, whole from twice as much
+const OWN_STEP_M: f64 = 0.2;
+/// m from its bridge's end a road's lanes are kept from a trench that ends under them (pair1), evenly less over the last
+const TRENCH_END_M: f64 = 3.0;
 /// ... and less than this: an approach this much over the road is another level, a deck over it (a lid's deck over
 /// Vienna's Suedtiroler Platz trench, 4.3 m over the street in it), not a deck end the road's junction cuts off
 const ARANK_LEVEL_M: f64 = 2.5;
@@ -599,9 +606,11 @@ fn pair1(st: &mut Pt, g: &Seg, q: &Pre, p: &Prm, far1: f64) {
     // (nor is a lower road's carriageway what its round end reaches past where it ends: a trench ending at its tunnel 5 m
     // from the street over it took that street 0.4 m down at its bridge's end, half the trench's width off, GitHub #1753.
     // Of every piece of it that reaches there, or a short last piece leaves the one behind it pulling, #1292; at a bend
-    // the road goes on, and beside its other pieces it is a carriageway, #1371)
-    let over = if st.carid >= 0 && st.carid != g.rid && target < st.carz && !g.abut {
-        let past = smooth(past_end(st, g.rid) / ramp);
+    // the road goes on, and beside its other pieces it is a carriageway, #1371. Only right at the bridge's end, where the
+    // trench goes on as the tunnel under the deck: further along its side the street's edge has to come down to it, held
+    // up there it stood 6 m sheer over it, Porte Maillot)
+    let over = if st.carid >= 0 && st.carid != g.rid && target < st.carz && !g.abut && st.aid == st.carid && st.aend < TRENCH_END_M {
+        let past = smooth(past_end(st, g.rid) / ramp) * smooth(TRENCH_END_M - st.aend);
         over.max(((q.rh - d).max(0.0) + ramp) * past)
     } else {
         over
@@ -684,12 +693,16 @@ fn pair1(st: &mut Pt, g: &Seg, q: &Pre, p: &Prm, far1: f64) {
     // (nor does a built road that runs along an approach and lies lower take the lanes of the approach that the point lies
     // deeper in: two carriageways 9.4 m apart whose widths lie over each other, the one coming down from its bridge had
     // its inner lane 0.65 m under the deck's end, GitHub #1371. Whole at the deck's end, evenly less up to ARANK_NEAR_M
-    // before it: given up over the last 6 m of those, it left a hump of 0.3 m in the street there, Perth, #514)
-    if !g.open && !st.hopen && g.rk >= RANK_BUILT && st.aid >= 0 && st.aid != g.rid && st.aend < ARANK_NEAR_M && target < st.ahz {
+    // before it: given up over the last 6 m of those, it left a hump of 0.3 m in the street there, Perth, #514. Not one
+    // that leads onto a bridge there itself, each has its own deck to meet, Prague's trunk road, unless the point is held
+    // to it: Manila's other carriageway, down from its own bridge; nor one more than its
+    // shoulder beside the point, Vienna's Breitenleer Strasse)
+    if !g.open && (!g.abut || st.hid == g.rid) && !st.hopen && g.rk >= RANK_BUILT && st.aid >= 0 && st.aid != g.rid && st.aend < ARANK_NEAR_M && target < st.ahz {
         let c = ((g.abx * st.adx + g.aby * st.ady) / g.len.max(1e-9)).abs();
         let far = st.aend / ARANK_NEAR_M;       // (far / (2 - far): two roads of one weight, the height then changes evenly)
         yf = yf.max(smooth((c - 0.866) / (0.966 - 0.866)) * smooth((st.ahz - target - ARANK_DZ_M) / ramp)
-                    * smooth(0.5 * (d - q.rh - st.adeep)) * smooth(-st.adeep / ramp) * (1.0 - far / (2.0 - far)));
+                    * smooth(0.5 * (d - q.rh - st.adeep)) * smooth(-st.adeep / ramp) * smooth(1.0 - (d - q.rh))
+                    * (1.0 - far / (2.0 - far)));
     }
     if w > 0.0 && !drop && yf < 1.0 && !(d > hs && ahead < side && target < st.top - p.wall_cut) {
         let w = w * (1.0 - yf);
@@ -1294,13 +1307,15 @@ mod tests {
         assert!(cross == was && cross < -1.0, "a crossing road keeps its ground: {cross} {was}");
     }
 
-    /// (#511) A street 13 m wide down from a bridge's end at y = 0 (27 m), 6 % to y = 12 and level from there on, in
-    /// pieces of 4 m, the ones within 14 m of the end marked as its approach: the ground along its line.
+    /// (#511) A street 13 m wide down from a bridge's end at y = 0 (27 m), 6 or 10 % to y = 12 and level from there on, in
+    /// pieces of 4 m, the ones within 14 m of the end marked as its approach: the ground along its line. What is left off
+    /// that line is under 0.25 m (OWN_STEP_M), the same at both slopes; without the rule it was 0.39 m at 6 %.
     #[test]
     fn a_street_keeps_its_slope_down_from_a_bridge() {
         let nan = f64::NAN;
         let n = 10;
-        let zat = |y: f64| 27.0 - 0.06 * y.min(12.0);
+        for slope in [0.06, 0.10] {
+        let zat = |y: f64| 27.0 - slope * y.min(12.0);
         let a = Array2::from_shape_fn((n, 2), |(i, k)| if k == 1 { 4.0 * i as f64 } else { 0.0 });
         let b = Array2::from_shape_fn((n, 2), |(i, k)| if k == 1 { 4.0 * (i + 1) as f64 } else { 0.0 });
         let (za, zb) = (Array1::from_shape_fn(n, |i| zat(4.0 * i as f64)), Array1::from_shape_fn(n, |i| zat(4.0 * (i + 1) as f64)));
@@ -1320,8 +1335,9 @@ mod tests {
             let got = bucketed(px.view(), py.view(), base.view(), &s, &prm(), None);
             let bins = binned(px.view(), py.view(), base.view(), &s, &prm(), None, 8.0);
             assert!(got.iter().zip(&bins).all(|(u, v)| u.to_bits() == v.to_bits()));
-            for (y, z) in ys.iter().zip(&got) { assert!((z - zat(*y)).abs() < 0.13, "{x} {y}: {z} not {}", zat(*y)); }
-            for w in got.windows(2) { assert!((w[1] - w[0]).abs() < 0.08, "{x}: {got:?}"); }
+            for (y, z) in ys.iter().zip(&got) { assert!((z - zat(*y)).abs() < 0.25, "{x} {y}: {z} not {}", zat(*y)); }
+            for w in got.windows(2) { assert!((w[1] - w[0]).abs() < 0.2, "{x}: {got:?}"); }
+        }
         }
     }
 

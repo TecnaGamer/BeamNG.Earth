@@ -58,14 +58,15 @@ class SideRoadOnAMiddleTest(unittest.TestCase):
 
 
 class StreetUnderABridgeTest(unittest.TestCase):
-    # a motorway that ends at its bridge's abutment 4 m from the street it crosses, over it (Perth's Mitchell Freeway):
-    # the street, raised past its own steep end, is not held down at the one vertex beside that abutment
-    def z(self, abut, y=4.0):
-        motorway = plan([(50.0, y), (50.0, 30.0), (50.0, 60.0)], [0.0] * 3, 6.0, (abut, False))
+    # a motorway that ends at its bridge's abutment 4 m from the street it crosses, 3.5 m over it (Perth's Mitchell
+    # Freeway): the street, raised past its own steep end, is not held down at the one vertex beside that abutment
+    def z(self, abut, y=4.0, over=3.5, cls="motorway", raised=0.0):
+        motorway = plan([(50.0, y), (50.0, 30.0), (50.0, 60.0)], [over + raised] * 3, 6.0, (abut, False))
         street = along_x(0.0)
         street.z[0] = 8.0
-        plans = [("street", street), ("motorway", motorway)]
-        grading.ramp_envelope(plans, [STREET, types.SimpleNamespace(cls="motorway")], [0], (), [np.zeros(11), np.zeros(3)])
+        plans = [("street", street), (cls, motorway)]
+        grading.ramp_envelope(plans, [STREET, types.SimpleNamespace(cls=cls)], [0], (),
+                              [np.zeros(11), np.full(3, over)])
         return np.asarray(plans[0][1].z)
 
     def test_not_held_down_under_the_bridge(self):
@@ -75,6 +76,13 @@ class StreetUnderABridgeTest(unittest.TestCase):
     def test_a_road_joining_it_there_holds_it_down(self):
         self.assertEqual(self.z(False)[5], 0.0)
         self.assertEqual(self.z(True, 0.5)[5], 0.0)     # (its end on the street: a junction at the bridge)
+
+    def test_a_bridge_end_at_the_streets_level_meets_it(self):
+        # (Porte Maillot: also where the approach was raised since; its height before any ramp counts)
+        self.assertEqual(self.z(True, over=0.0)[5], 0.0)
+        self.assertEqual(self.z(True, over=0.0, raised=3.0)[5], 0.0)
+        # (an approach that is raised with the streets round it stays joined to them)
+        np.testing.assert_array_equal(self.z(True, cls="primary"), self.z(False, cls="primary"))
 
 
 class DippedSlipRoadTest(unittest.TestCase):
