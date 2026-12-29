@@ -1968,6 +1968,7 @@ class Server:
         self.late_task = None           # the last late_switch's
         self.late_switching = None      # while one publishes cells and their road tiles are built again: its boxes
         #                                 (degrees), until (time.monotonic(): no block waits longer), told (late_wait)
+        self.late_old = set()           # keys of blocks started while one published: maybe of the old plans (terrain)
         self.late_short = (-math.inf, frozenset())      # (when, the run's cells planned short: late_waits)
         self.late = None                # latework.LateWork (start_late: road content built short, built again later)
         self.late_pool = None
@@ -3894,6 +3895,10 @@ class Server:
             gone = {id(e) for e in go}
             self.late_log[:] = [e for e in self.late_log if id(e) not in gone]
             self.late_switching.told = True
+            # (started meanwhile for a car in a hurry (late_hurry), maybe on the old plans: built again when asked for
+            # again. The next block on this ground is of the new ones)
+            self.late_old |= {k for k in (*self.hm, *self.hm_inflight)
+                              if Server.late_over(self, self.anchors.get(k[0]), k)}
             Server.seat_input(self)         # (a short deck seat may read them now)
             left = []
             for c in list(self.connections):
@@ -7256,18 +7261,24 @@ class Server:
         if getattr(self, "late_switching", None) is not None:
             await Server.late_wait(self, anchor, key, first=progress is not None)
         cached = self.hm.get(key)
+        # (one that may stand on plans replaced while it was built (late_switch): not where a game stands on it, nor
+        # while a car needs ground soon)
+        old = (cached is not None and key in getattr(self, "late_old", ())
+               and all(c.hm_key != key for c in list(self.connections)) and not Server.late_hurry(self))
         # (a block built with a short deck seat: kept until its retry is due (seat_retry_due), and always for a block
         # the mod asks for, which never waits behind a rebuild in the late pool; the block in use is built again by
         # roads_refresh, tq187)
-        if cached is not None and not force and (cached.get("seatComplete") is not False or lane == LANE_REQUEST
-                                                 or not Server.seat_retry_due(self, key, cached)):
+        if cached is not None and not force and not old and (
+                cached.get("seatComplete") is not False or lane == LANE_REQUEST
+                or not Server.seat_retry_due(self, key, cached)):
             self.hm.move_to_end(key)
             return cached
         fut = self.hm_inflight.get(key)
         if cached is not None or (force and fut is not None):   # (one line for each block built again, and why)
             log.info("block %s: built again%s: %s", key, "" if fut is None else " asked, the build under way taken",
-                     why or Server.rebuild_why(self, key))
+                     why or ("its cells were planned again meanwhile" if old else Server.rebuild_why(self, key)))
         if fut is None:
+            getattr(self, "late_old", set()).discard(key)
             loop = asyncio.get_running_loop()
             pool = self.hm_req_pool if lane == LANE_REQUEST and progress is None and self.block_pools else self.hm_pool
             if progress is not None and getattr(self, "hm_first_pool", None) is not None:

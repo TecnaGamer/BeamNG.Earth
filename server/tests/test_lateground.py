@@ -3,6 +3,7 @@ and no block on them is started meanwhile (lateground.py)."""
 import asyncio
 import concurrent.futures
 import sys
+import threading
 import types
 import unittest
 from collections import OrderedDict, deque
@@ -91,7 +92,7 @@ class SwitchTest(unittest.TestCase):
 
     def server(self, boxes=None):
         s = server(boxes)
-        s.late_look_at, s.late_task, s.late_switching = float("-inf"), None, None
+        s.late_look_at, s.late_task, s.late_switching, s.late_old = float("-inf"), None, None, set()
         s.block_pools, s.hm_removing = None, {}
         s.hm_pool = concurrent.futures.ThreadPoolExecutor(1)
         self.addCleanup(s.hm_pool.shutdown)
@@ -135,6 +136,33 @@ class SwitchTest(unittest.TestCase):
             self.assertEqual(await job, {"ter": "new"})
             await s.late_task
             self.assertIsNone(s.late_switching)
+            self.assertEqual(s.late_old, set(), "built after the publish")
+        self.go(go())
+
+    def test_a_block_built_during_the_publish_is_not_kept(self):
+        async def go():
+            s = self.server()
+            c = self.game(s, OFF, vel=(45.0, 0.0))
+            c.focus = (OFF[1] + HALF - 300.0, 0.0)          # (in a hurry: waits for nothing)
+            told, builds = threading.Event(), []
+            s.late_publish = lambda cells: told.wait(10.0)
+            s.make_heightmap = lambda *_a: builds.append(told.is_set()) or {"ter": len(builds)}
+            ask = lambda: s.terrain(s.anchors[1], *OVER[1:])        # noqa: E731
+            s.late_look()
+            while s.late_switching is None:
+                await asyncio.sleep(0.005)
+            self.assertEqual((await ask(), s.late_switching.told), ({"ter": 1}, False))
+            told.set()
+            await s.late_task
+            self.assertEqual((builds, s.late_old), ([False], {OVER}))
+            self.assertEqual(await ask(), {"ter": 1}, "still in a hurry")
+            c.hm_key, c.focus = OVER, OVER[1:]
+            self.assertEqual(await ask(), {"ter": 1}, "the block in use is never built again")
+            nxt = (1, OVER[1] + 256.0, 0.0)
+            self.assertEqual(await s.terrain(s.anchors[1], *nxt[1:]), {"ter": 2}, "the next block: the new plans")
+            c.hm_key, c.focus = nxt, nxt[1:]
+            self.assertEqual([await ask(), await ask()], [{"ter": 3}] * 2, "back on it: built again, once")
+            self.assertEqual((builds, s.late_old), ([False, True, True], set()))
         self.go(go())
 
     def test_the_wait_ends_after_its_time(self):
