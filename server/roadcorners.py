@@ -464,7 +464,8 @@ def tile(rows, box, draw_pavement, country=None, left_hand=False, rings=(), no_d
     arc and, where both roads have edge lines, the curved edge line, clipped to box; cuts {(fid, side): [(node xy, u,
     t)]}: the straight edge lines and decals of those road sides end at the tangents (junctions.apply_cuts). rows: the
     tile's roads [(fid, spec, pts (k, 3), lon)]; no_decal: fids whose edges have no gravel decal (parking aisles).
-    kerb_corners collects corners with a kerbed approach so the kerb can follow the same pavement edge."""
+    kerb_sides: the kerbed (fid, side)s without a gravel edge; kerb_corners: a list that gets the corners, so the kerbs
+    follow the same pavement edge."""
     import roads
     import markings
     chunks, cuts = [], {}
@@ -479,7 +480,7 @@ def tile(rows, box, draw_pavement, country=None, left_hand=False, rings=(), no_d
         sides = c["road_sides"]
         for side, cut in zip(sides, c["edge_cuts"]):
             cuts.setdefault(side, []).append(cut)       # (every corner's: its cut reaches past its arc)
-        if kerb_corners is not None and any(side in kerb_sides for side in sides):
+        if kerb_corners is not None:
             kerb_corners.append(c)
         polys = polygons(c)
         arc = np.array(c["arc"], np.float64)

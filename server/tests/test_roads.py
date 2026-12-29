@@ -420,6 +420,93 @@ class BuildTileTest(unittest.TestCase):
         for key, arc in arcs.items():
             np.testing.assert_allclose(kerbs[key][:, :2], arc[:, :2])
 
+    def _kerbs_at_a_tee(self, country, sidewalk, kerb=("", "")):
+        """(corners, bare kerb runs, bare corner kerbs) of a street ("id000") and its side street, tagged in that order;
+        no point of a kerb may lie on a corner's asphalt."""
+        import roadcorners
+        import sidewalks
+
+        f = features([[(20, 100), (120, 100), (220, 100)], [(120, 100), (120, 210)]], ["residential"] * 2)
+        f.attrs.update(osm_sidewalk=np.array(sidewalk, object), osm_kerb=np.array(kerb, object))
+        walks, rows = [], []
+        roads.build_tile(FRAME, 0, 0, [f], flat, lambda la, lo: np.ones(np.shape(la), bool), walks=walks,
+                         roads_out=rows, country=country, left_hand=country == "AU")
+        corners = roadcorners.find(rows)
+        self.assertEqual(len(corners), 2)
+        bare = [w for w in walks if w.get("kerb_only")]
+        self.assertTrue(bare)
+        self.assertEqual({w.get("h") for w in bare}, {roads.AU_SUBURBAN_KERB_H if country == "AU" else None})
+        runs, arcs = [w for w in bare if "pts" in w], [w for w in bare if "corner" in w]
+        lines = [w["pts"] for w in runs] + [sidewalks.run_geometry(w["pts"], w["side"], 2 * w["w"])[1] for w in runs]
+        lines += [np.asarray(w["corner"]["outer"]) for w in arcs]
+        q = np.vstack([roads.densify(np.c_[np.asarray(p)[:, :2], np.zeros(len(p))], 0.25)[:, :2] for p in lines])
+        for c in corners:
+            for poly in roadcorners.polygons(c):
+                a, b = poly[:, None, :2], np.roll(poly, -1, axis=0)[:, None, :2]
+                with np.errstate(divide="ignore", invalid="ignore"):
+                    x = a[..., 0] + (q[:, 1] - a[..., 1]) * (b[..., 0] - a[..., 0]) / (b[..., 1] - a[..., 1])
+                hit = ((a[..., 1] > q[:, 1]) != (b[..., 1] > q[:, 1])) & (q[:, 0] < x)
+                self.assertFalse((hit.sum(axis=0) % 2).any(), "a kerb on the corner's asphalt")
+        return corners, runs, arcs
+
+    def _assert_kerbs_go_round(self, country, sidewalk):
+        corners, _, arcs = self._kerbs_at_a_tee(country, sidewalk)
+        drawn = {w["corner"]["road_sides"]: w["corner"]["arc"] for w in arcs}
+        self.assertEqual(set(drawn), {c["road_sides"] for c in corners})
+        for c in corners:
+            np.testing.assert_allclose(drawn[c["road_sides"]][:, :2], c["arc"][:, :2])
+
+    def test_kerbs_go_round_a_rounded_corner_outside_australia(self):
+        self._assert_kerbs_go_round("US", ("separate", "separate"))
+
+    def test_kerbs_go_round_a_rounded_corner_in_australia(self):
+        self._assert_kerbs_go_round("AU", ("no", "separate"))
+
+    def _assert_kerbs_stop(self, country, kerbed, sidewalk, kerb=("", "")):
+        """Only the street kerbed has kerbs: closed ends at the tangents of its corners, nothing round them."""
+        corners, runs, arcs = self._kerbs_at_a_tee(country, sidewalk, kerb)
+        self.assertFalse(arcs)
+        self.assertEqual({w["fid"] for w in runs}, {kerbed})
+        for c in corners:
+            for (fid, side), tangent in zip(c["road_sides"], (c["arc"][0], c["arc"][-1])):
+                if fid != kerbed:
+                    continue
+                gap, cap = min((float(np.hypot(*(w["pts"][i, :2] - np.asarray(tangent)[:2]))), w["caps"][i])
+                               for w in runs if w["side"] == side for i in (0, -1))
+                self.assertAlmostEqual(gap, roads.SEPARATE_KERB_W / 2, delta=0.02)
+                self.assertTrue(cap)
+
+    def test_a_kerb_on_one_street_stops_at_the_corner_outside_australia(self):
+        self._assert_kerbs_stop("US", "id000", ("separate", "no"))
+        self._assert_kerbs_stop("US", "id001", ("no", "separate"))
+
+    def test_a_kerb_on_one_street_stops_at_the_corner_in_australia(self):
+        self._assert_kerbs_stop("AU", "id000", ("separate", "separate"), ("", "flush"))
+        self._assert_kerbs_stop("AU", "id001", ("separate", "separate"), ("flush", ""))
+
+    def test_neighbouring_cells_draw_the_same_turning_circle(self):
+        import drivefeat
+        import roadcorners
+        import roadends
+
+        # (two streets of other widths end at the circle's node, each in its own cell only: the pad's street is a tie)
+        lat, lon, _ = FRAME.enu_to_geodetic(80., 80., 0.)
+        node = (123, float(lon), float(lat), {"highway": "turning_circle", "diameter": "20 m"})
+
+        def pads(first):
+            west = features([[(20, 80), (80, 80)]], ["residential"], ids=["west"], widths=[(0, 6.5)])
+            east = features([[(80, 80), (140, 80)]], ["residential"], ids=["east"], widths=[(0, 8.0)])
+            cells = [west, east] if first == "west" else [east, west]
+            return [p for p in roadcorners.source(cells, frame=FRAME, bounds=(0, 0, 160, 160))[2] if "drive_pad" in p]
+
+        with mock.patch.object(drivefeat, "ENDS", True), mock.patch.object(roadends, "_nodes_ll", return_value=[node]):
+            a, b = pads("west"), pads("east")
+        self.assertEqual(len(a), 1)
+        self.assertEqual([p["fid"] for p in a], [p["fid"] for p in b])
+        for p, q in zip(a, b):
+            self.assertEqual(p["radius"], q["radius"])
+            np.testing.assert_array_equal(p["fills"][0], q["fills"][0])
+
     def test_mapped_turning_circle_keeps_its_centre_and_diameter_in_the_road_tile(self):
         import drivefeat
         import roadends

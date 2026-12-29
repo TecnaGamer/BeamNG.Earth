@@ -18792,8 +18792,9 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
         australian = line_country == "AU" and suburban and spec.cls in AU_SUBURBAN_KERB_CLASSES
         sides = tuple(side for side in allowed if side in attached or side in kerbs_by_road.get(fid, ()))
         circle_profiles[fid] = (sides, AU_SUBURBAN_KERB_H if australian else None)
-    au_kerb_sides = {(fid, side) for fid, sides in kerbs_by_road.items() for side in sides
-                     if (fid, side) not in inner} if walks is not None and line_country == "AU" else set()
+    kerbed = {(fid, side) for fid, sides in kerbs_by_road.items() for side in sides
+              if (fid, side) not in inner} if walks is not None else set()
+    au_kerb_sides = kerbed if line_country == "AU" else set()       # (no gravel edge decal along these)
     # rounded corners where curbless paved roads meet (roadcorners.py, from PR #363): their fills when the roads are
     # meshes (else painted into the ground: surface.py), the gravel edge decal along each arc and a curved edge line
     # where both roads have them; corner_cuts end those road sides' straight edge lines and decals at the tangents
@@ -18802,17 +18803,23 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
     corner_chunks, corner_cuts = roadcorners.tile(
         roads, box, not ROADS_IN_GROUND, line_country, left_hand,
         rings={fid for fid, (f, i, sp) in seen.items() if is_ring(f, i)}, no_decal=no_edge, exact=wexact,
-        kerb_sides=au_kerb_sides, kerb_corners=kerb_corners if au_kerb_sides else None)
+        kerb_sides=au_kerb_sides, kerb_corners=kerb_corners if kerbed else None)
     chunks.extend(corner_chunks)
-    kerb_cuts, kerb_tangents = {}, {}
+    # a bare kerb ends at the arc of each rounded corner of its road (it ran on across the corner's asphalt), and goes
+    # round it where the other road's side has one too; kerb_ends: where it stops with nothing to join
+    kerb_cuts, kerb_tangents, kerb_ends = {}, {}, {}
     for c in kerb_corners:
         sides = c["road_sides"]
-        if not all(key in au_kerb_sides for key in sides):
-            continue
-        for key, cut in zip(sides, c["edge_cuts"]):
-            kerb_cuts.setdefault(key, []).append(cut)
         arc = np.asarray(c["arc"], np.float64)
         normals = roadcorners.edge_normals(c)
+        both = all(key in kerbed for key in sides)
+        for key, cut, i in zip(sides, c["edge_cuts"], (0, -1)):
+            if key in kerbed:
+                kerb_cuts.setdefault(key, []).append(cut)
+                if not both:
+                    kerb_ends.setdefault(key, []).append(arc[i, :2] + SEPARATE_KERB_W / 2 * normals[i])
+        if not both:
+            continue
         for key, i in zip(sides, (0, -1)):
             kerb_tangents.setdefault(key, []).append((arc[i, :2], normals[i]))
         back = arc.copy()
@@ -18820,7 +18827,8 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
         both_edges = np.vstack((arc, back))
         if skin_own(*arc[len(arc) // 2, :2]) or (sm and _sw_v2() and _box_meets(both_edges, wexact)):
             corner = {"arc": arc.copy(), "inward": normals, "outer": back[::-1].tolist(), "road_sides": sides}
-            walks.append({"corner": corner, "kerb_only": True, "h": AU_SUBURBAN_KERB_H, "w": SEPARATE_KERB_W})
+            walks.append({"corner": corner, "kerb_only": True, "w": SEPARATE_KERB_W,
+                          **({"h": AU_SUBURBAN_KERB_H} if line_country == "AU" else {})})     # (as extras' runs)
     import drivefeat
     driveway_ids = {fid for fid, (f, i, spec) in seen.items() if is_driveway(f, i, spec)}
     circle_cuts = []
@@ -19165,9 +19173,12 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
                 last = dnp.hypot(*(run[-1, :2] - run0[-1, :2])) < 1e-6
                 at_j0 = first and rn["j"][0]
                 at_j1 = last and rn["j"][1]
-                caps = (first and not at_j0 and not _on_box(run[0], clip_box),
-                        last and not at_j1 and not _on_box(run[-1], clip_box))
-                rl = [r for key in rn.get("ramp_keys", [(fid, side)]) for r in jramps.get(key, [])]
+                keys = rn.get("ramp_keys", [(fid, side)])
+                loose = [q for key in keys for q in kerb_ends.get(key, ())] if rn.get("kerb_only") else ()
+                caps = tuple(whole and not _on_box(end, clip_box)
+                             and (not at_j or any(dnp.hypot(*(end[:2] - q)) < 0.6 for q in loose))
+                             for whole, at_j, end in ((first, at_j0, run[0]), (last, at_j1, run[-1])))
+                rl = [r for key in keys for r in jramps.get(key, [])]
                 ramps = [] if detached else junctions.ramp_ranges(run, rl)
                 walks.append({"pts": run, "side": side, "caps": caps, "ramps": ramps, "w": w, "fid": fid,
                               "median": rn.get("median", False), **style, **v2_extra,
