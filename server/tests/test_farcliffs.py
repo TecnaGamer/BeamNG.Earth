@@ -473,6 +473,25 @@ class FarCliffsTest(unittest.TestCase):
             self.assertEqual(len(seen), 2)
             self.assertEqual(rock['tri_materials'].sum(), np.isin(tile.tris, patch).any(axis=1).sum())
 
+    def test_detail_ledge_interpolates_midpoint_opacity_on_parent_edge(self):
+        tile = built(-128, 0)
+        tile.sink = 0.
+        grid = np.zeros((65, 65), np.float32)
+        grid[:, -2] = 12.
+        tile.grid = grid
+        y, x = np.indices(grid.shape)
+        tile.planar = np.column_stack((x.ravel(), y.ravel())) / 64
+        # An isolated opaque midpoint on the east (parent) edge would
+        # otherwise form a triangle against a smooth opposite tile.
+        up = np.full_like(grid, .45)
+        up[2, -1] = .8
+        w = fc._ledge_weight(tile, 2., up.ravel()).reshape(grid.shape)
+        np.testing.assert_allclose(w[:5, -1], [1., .5, 0., .5, 1.])
+        np.testing.assert_allclose(w[:5, -2], 1.)
+        grid[1, -1] = 8.
+        w = fc._ledge_weight(tile, 2., up.ravel()).reshape(grid.shape)
+        self.assertEqual(w[1, -1], 1.)
+
     def test_short_cut_unwrap_keeps_winding_and_shared_edge_phase(self):
         ids = np.arange(81)
         fine, coarse = built(-16, 0), built(0, 0)

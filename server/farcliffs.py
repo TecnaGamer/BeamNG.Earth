@@ -265,7 +265,7 @@ def _ledge_weight(built, step, up):
     # by the actual vertex slope. Keep full coverage at 2x stretch.
     last = len(built.grid) - 1
     edge = (x == 0) | (y == 0) | (x == last) | (y == last)
-    fade = np.clip((.62 - up[edge]) / .12, 0., 1.)
+    fade = np.clip((.56 - up[edge]) / .06, 0., 1.)
     # Opposite LODs can disagree on the normal at the same ledge.
     # The uphill run along their shared edge is independent of each
     # tile's interior. Retain detail below it even on a smoothed tile.
@@ -276,6 +276,19 @@ def _ledge_weight(built, step, up):
                       built.grid[np.maximum(j - dy, 0), np.maximum(i - dx, 0)])
     grade = (high - built.grid[j, i]) / step
     weight[edge] *= np.maximum(fade * fade, np.clip((grade - .65) / .85, 0., 1.))
+    # A fine vertex halfway along a coarse edge also needs the
+    # interpolated *material* of its endpoints. Only use parent edges
+    # that have actually been straightened, never a natural ridge.
+    if built.sink is not None and built.size == 128 and step == 2:
+        field = np.zeros_like(built.grid)
+        field[j, i] = weight[edge]
+        for axis, origin in enumerate(built.pos[:2]):
+            side = 0 if origin % (2 * built.size) == 0 else -1
+            h = built.grid[:, side] if axis == 0 else built.grid[side]
+            w = field[:, side] if axis == 0 else field[side]
+            if np.array_equal(h[1::2], .5 * (h[:-2:2] + h[2::2])):
+                w[1::2] = .5 * (w[:-2:2] + w[2::2])
+        weight[edge] = field[j, i]
     return weight
 
 
@@ -390,7 +403,12 @@ def projected(built, frame, uv, uv2, material, surface, texture):
         # colour and illumination as the detail rises out of the photo.
         # Only sustained steep slopes approach the main wall's albedo.
         target = 128.
-        gain = gain * np.clip((.59 - normals[:, 2:3]) / .28, .12, 1.)
+        light = np.clip((.59 - normals[:, 2:3]) / .28, .12, 1.)
+        # Normals are one-sided at the perimeter. Use the local photo's
+        # tint there so a change in tessellation cannot brighten one side.
+        edge = built.planar[ids]
+        light[((edge == 0) | (edge == 1)).any(axis=1)] = .12
+        gain = gain * light
     tint = np.rint(photo * (1 - gain) + gain * target)
     colors = np.full((len(ids), 4), 255, np.uint8)
     colors[:, :3] = np.clip(tint, 0, 255)
