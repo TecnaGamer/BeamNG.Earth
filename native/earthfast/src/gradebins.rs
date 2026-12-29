@@ -704,9 +704,13 @@ fn pair1(st: &mut Pt, g: &Seg, q: &Pre, p: &Prm, far1: f64) {
         // over a tunnel without any cover, whose roof the elevation leaves out: Vienna's Kennedybruecke)
         // (all by degrees, its line from the ramp's edge to a metre past it and the point half a metre: where it runs
         // into the ramp at a narrow angle its lane stepped the whole height from one metre to the next)
-        let own = if st.hramp && !st.hopen && !g.ramp && d < q.rh && !st.hcar {
+        let own = if st.hramp && !st.hopen && !g.ramp && !st.hcar {
+            // (its own lanes by the distance to its line, not to this piece of it: the pieces ahead and behind held
+            // nothing and eased down, a bump at every vertex)
+            let (x, y) = off_line(g, q.qx, q.qy);
             smooth((target - st.hz - p.wall_cut) / RAMP_FADE_M) * beside(g, st.hdx, st.hdy, RAMP_ALONG_COS)
-                * smooth(past_edge(g, q, st.hox, st.hoy, st.hrh)) * smooth(((st.hox * st.hox + st.hoy * st.hoy).sqrt() - st.hrh) / RAMP_FADE_M)
+                * smooth(past_edge(g, q, st.hox, st.hoy, st.hrh)) * smooth((q.rh + RAMP_FADE_M - (x * x + y * y).sqrt()) / RAMP_FADE_M)
+                * smooth(((st.hox * st.hox + st.hoy * st.hoy).sqrt() - st.hrh) / RAMP_FADE_M)
         } else {
             0.0
         };
