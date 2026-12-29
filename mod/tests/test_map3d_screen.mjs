@@ -65,6 +65,48 @@ assert.equal(height({ metric: false }, 7050), '4.4 mi up')
 assert.equal(height({ metric: false, gps: { metric: false } }, 300), '984 ft up')
 assert.equal(height({}, 7050), '4.4 mi up', 'before the first answer: as the GPS distances')
 
+// a watch runs its source at once: one on the map's state above that state's own line stopped the whole screen
+for (const m of script.matchAll(/^watch\((.*)$/gm)) {
+  if (/\bms\./.test(m[1])) assert.ok(m.index > script.indexOf('const ms = ref('), `after the state: ${m[0].slice(0, 60)}`)
+}
+
+// ---- the movement keys: not while typing, but with the focus on a Layers checkbox, and a key let go always lets go
+{
+  const code = piece('function onKey(', 'function keyStep(')
+  const held = new Set()
+  const onKey = new Function('KEYS', 'held', 'setInterval', 'clearInterval', 'keyStep', 'let keyTimer = null\n' + code + '\nreturn onKey')(
+    { d: 'right' }, held, () => 1, () => {}, () => {})
+  const ev = (tagName, type) => ({ key: 'd', target: { tagName, type }, preventDefault() {} })
+  onKey(ev('INPUT', 'text'), true); assert.equal(held.size, 0, 'typing')
+  onKey(ev('TEXTAREA'), true); assert.equal(held.size, 0, 'typing')
+  onKey(ev('INPUT', 'checkbox'), true); assert.equal(held.size, 1, 'a checkbox takes no text')
+  onKey(ev('INPUT', 'text'), false); assert.equal(held.size, 0, 'let go in the search box')
+}
+
+// ---- the Layers panel: each switch reaches map3dlayers.lua by a name it knows, and is remembered
+{
+  const lua = readFileSync(new URL('../beamng_earth/lua/ge/extensions/beamngEarth/map3dlayers.lua', import.meta.url), 'utf8')
+  const names = [...lua.match(/M\.NAMES = \{([^}]*)\}/)[1].matchAll(/'(\w+)'/g)].map(m => m[1])
+  const code = piece('const LAYER_KEYS = ', 'const airFeature')
+  const run = (kept) => {
+    const sent = [], watched = []
+    const store = { ...kept }
+    const localStorage = { getItem: k => (k in store ? store[k] : null), setItem: (k, v) => { store[k] = v } }
+    const out = new Function('reactive', 'watch', 'engineLua', 'localStorage', code + '\nreturn { layerOn, sendLayers }')(
+      o => o, (_, fn) => watched.push(fn), s => sent.push(s), localStorage)
+    return { ...out, sent, store, changed: () => watched.forEach(fn => fn()) }
+  }
+  const p = run({ 'beamngEarth.map.fuel': '0' })
+  assert.deepEqual(Object.keys(p.layerOn).sort(), [...names].sort())
+  assert.equal(p.layerOn.fuel, false, "the 2D map's own switch")
+  assert.equal(p.layerOn.streets, true, 'on until turned off')
+  p.layerOn.streets = false
+  p.changed()
+  assert.equal(p.store['beamngEarth.map3d.streets'], '0')
+  assert.match(p.sent[0], /setLayers\(\{streets=false,places=true,fuel=false,ev=true,air=true,players=true\}\)/)
+  for (const n of names) assert.ok(template.includes(`v-model="layerOn.${n}"`), `${n} has a switch`)
+}
+
 // ---- everything the screen says is in the player's language
 // Saving the view: the default name and the answer were English
 function saveView(locale, st, place = '', res = { ok: true }) {
@@ -91,5 +133,6 @@ const mapMessages = readFileSync(new URL('../mapMessages.js', assets), 'utf8')
 const lua = readFileSync(new URL('../beamng_earth/lua/ge/extensions/beamngEarth/map3d.lua', import.meta.url), 'utf8')
 for (const m of lua.matchAll(/error = '([^']*)'/g)) assert.ok(mapMessages.includes(`["${m[1]}", `), `"${m[1]}" has a translation`)
 for (const key of ['map3d.gpsChanged', 'map3d.savedName', 'map3d.savedView']) {
-  for (const locale of Object.keys(catalog('catalogs.json'))) assert.ok(catalog(locale + '.json')[key], `${key} in ${locale}`)
+  // (a partial catalog's missing texts show in English, on purpose)
+  for (const [locale, meta] of Object.entries(catalog('catalogs.json'))) if (!meta.partial) assert.ok(catalog(locale + '.json')[key], `${key} in ${locale}`)
 }

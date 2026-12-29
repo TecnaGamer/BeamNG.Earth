@@ -11,6 +11,7 @@ from unittest import mock
 import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+import fast
 import roads  # noqa: E402
 from test_approaches import flat_elev, FLAT  # noqa: E402
 from test_roads import features, rules, FRAME  # noqa: E402
@@ -164,6 +165,17 @@ class LaneTaperScenarios(unittest.TestCase):
         self.assertEqual(list(roads.road_tapers(f))[:2], [(), ()], "across a junction: as real streets, no taper")
         f = chain([10.0, 16.0], classes=["primary", "secondary"])
         self.assertEqual(roads.road_tapers(f)[0], (), "another class: a junction, not the same road")
+
+    def test_v3_a_street_going_on_as_another_class_tapers(self):
+        import lanegraph
+        with mock.patch.object(lanegraph, "MODE", "surface"):
+            f = chain([10.0, 16.0], classes=["residential", "living_street"])
+            self.assertAlmostEqual(width_at(f, 0, 0.0), 13.0, delta=0.05)
+            self.assertAlmostEqual(width_at(f, 1, 0.0), 13.0, delta=0.05)
+            f = chain([10.0, 16.0], classes=["service", "residential"])
+            self.assertEqual(list(roads.road_tapers(f)), [(), ()], "a driveway at a street's end")
+            f = chain([10.0, 16.0], classes=["primary", "tertiary"], extra=[([(0.0, 0.0), (0.0, 200.0)], "residential")])
+            self.assertEqual(list(roads.road_tapers(f))[:2], [(), ()], "across a junction: no taper")
 
     def test_edge_lines_follow_the_taper(self):
         f = chain([10.0, 16.0], classes=["trunk", "trunk"])
@@ -401,6 +413,30 @@ class RampTieScenarios(unittest.TestCase):
         _, rz, _ = roads._tie_beside([main, ramp, nxt], [main_z, ramp_z, np.full(22, 11.6)], [mspec, rspec, rspec])
         self.assertAlmostEqual(float(rz[-1]), 11.6, places=6, msg="its joint at its own height")
 
+    @unittest.skipUnless(hasattr(fast._ef, "deck_follow_held"), "a kernel from before the rule")
+    def test_the_deck_a_held_ramp_joins_onto_starts_at_its_height(self):
+        # two ramps held at the motorway's height to their end, where a short wider deck goes on from them: it kept
+        # its own height there, a 1.1 m wall across the road (the Mitchell Freeway in Perth, GitHub #514)
+        xs = np.arange(-100.0, 0.1, 5.0)
+        main = np.c_[np.arange(-100.0, 60.1, 5.0), np.zeros(33)]
+        ramps = [np.c_[xs, np.interp(xs, [-100.0, 0.0], [far, -7.0])] for far in (-22.0, -14.0)]
+        nxt = np.c_[np.linspace(0.0, 13.0, 6), np.full(6, -7.0)]
+        main_z = np.full(33, 8.0)
+        ramp_z = np.interp(xs, [-100.0, 0.0], [8.0, 9.1])
+        nxt_z = np.linspace(9.1, 7.7, 6)
+        mspec = roads.Spec(width=13.0, kind="paved", urban=False, cls="motorway", oneway=True)
+        rspec = roads.Spec(width=8.0, kind="paved", urban=False, cls="motorway", oneway=True, link=True)
+        nspec = roads.Spec(width=13.0, kind="paved", urban=False, cls="motorway", oneway=True)
+        got = roads._tie_beside([main, *ramps, nxt], [main_z, ramp_z, ramp_z, nxt_z], [mspec, rspec, rspec, nspec])
+        ends = [float(z[-1]) for z in got[1:3]]
+        self.assertLess(max(ends), 8.9, "the ramps' ends held toward the motorway's height")
+        self.assertAlmostEqual(float(got[3][0]), float(np.mean(ends)), places=6, msg="no step onto the next deck")
+        self.assertAlmostEqual(float(got[3][-1]), 7.7, places=6, msg="its far end at its own height")
+        # (a deck starting there 10 m over them, on another level, stays: Pittsburgh)
+        got = roads._tie_beside([main, *ramps, nxt], [main_z, ramp_z, ramp_z, nxt_z + 10.0],
+                                [mspec, rspec, rspec, nspec])
+        np.testing.assert_allclose(got[3], nxt_z + 10.0)
+
     def test_measured_ramp_kept_a_level_apart(self):
         # a ramp whose heights the lidar measured: held at its road's only within TIE_MEASURED_M
         xs = np.arange(0.0, 301.0, 5.0)
@@ -486,6 +522,87 @@ class MedianScenarios(unittest.TestCase):
         a, b = roadmesh._travel_vec(left, right, 1), roadmesh._travel_vec(left, right, -1)
         np.testing.assert_allclose(a[0], [1.0, 0.0], atol=1e-9)
         self.assertTrue(((a * b).sum(1) < -0.5).all())
+
+
+class OnewayStreetDecks(unittest.TestCase):
+    """A one-way street's bridge has room for a lane and shoulders between its parapets (roads.ONEWAY_DECK_M: Chestnut
+    Street's in New Britain were 4 m wide, 3.1 m with a lane count of one)."""
+
+    def deck(self, cls, lanes=None, width=None, oneway=(0,), level=1):
+        f = features([[(0, -100), (0, 100)]], [cls], levels=[(0, level)], widths=[(0, width)] if width else ())
+        f.rules["oneway"] = rules([(i, 1.0) for i in oneway], "float")
+        if lanes:
+            f.attrs["osm_lanes"] = np.array([str(lanes)])
+        return (roads.bridge_specs(f) if level > 0 else roads.tunnel_specs(f))[0].width
+
+    def test_least_widths(self):
+        self.assertEqual(self.deck("tertiary"), roads.ONEWAY_DECK_TERTIARY_M)
+        for cls in ("primary", "secondary", "tertiary", "unclassified", "residential", "living_street"):
+            self.assertGreaterEqual(self.deck(cls), roads.ONEWAY_DECK_M, cls)
+            self.assertGreaterEqual(self.deck(cls, lanes=1), roads.ONEWAY_DECK_M, cls)
+
+    def pair(self, gap, classes=("tertiary", "tertiary"), y=0.0, levels=((0, 1), (1, 1))):
+        f = features([[(0, -100), (0, 100)], [(gap, 100 + y), (gap, -100 + y)]], list(classes), levels=list(levels))
+        f.rules["oneway"] = rules([(0, 1.0), (1, 1.0)], "float")
+        return f
+
+    def test_two_sides_of_a_street_do_not_lie_over_each_other(self):
+        for gap, wide in ((3.0, roads.ONEWAY_STYLE["tertiary"]), (5.0, 5.0), (6.0, 6.0),
+                          (12.0, roads.ONEWAY_DECK_TERTIARY_M)):
+            with self.subTest(gap=gap):
+                f = self.pair(gap)
+                for got in ([s.width for s in roads.bridge_specs(f)], [roads._structure_width(f, i) for i in (0, 1)]):
+                    np.testing.assert_allclose(got, wide, atol=0.05)
+
+    def test_only_a_bridge_beside_it_counts(self):
+        inf = [np.inf, np.inf]
+        room = lambda f: roads._deck_room(f, roads._spec_inputs(f)).tolist()        # noqa: E731
+        self.assertEqual(room(self.pair(5.0, levels=((0, 1),)))[0], np.inf, "a road on the ground")
+        self.assertEqual(room(self.pair(0.0, y=200.0)), inf, "its own next piece")
+        self.assertEqual(room(self.pair(5.0, y=300.0)), inf, "one further on")
+        f = self.pair(5.0)
+        f.rules["oneway"] = rules([(0, 1.0)], "float")
+        self.assertEqual(room(f), inf, "a two-way road's bridge")
+
+    def test_the_room_is_the_same_from_every_map_cell(self):
+        import mapcells
+        from test_roads import LAT, LON, M_LON
+        west = mapcells.cell_of(LAT, LON)
+        lon1 = west.bounds()[2]
+        edge = (lon1 - LON) * M_LON
+        east = mapcells.cell_of(LAT, lon1 + 1e-5)
+
+        def layer(cell, lines):
+            f = features(lines, ["tertiary"] * len(lines), levels=[(i, 1) for i in range(len(lines))])
+            f.rules["oneway"] = rules([(i, 1.0) for i in range(len(lines))], "float")
+            f.ids = np.array([str(line[0][0]) for line in lines])
+            f.__dict__["_bnge_cell"] = (str(cell), "test")
+            return f
+        a, b = [(edge - 2.0, -20.0), (edge - 2.0, 20.0)], [(edge + 3.0, -20.0), (edge + 3.0, 20.0)]
+        across = [(edge - 20.0, -15.0), (edge + 20.0, -15.0)]
+        beside = [(edge + 1.0, -9.0), (edge + 25.0, -9.0)]
+        w, e = layer(west, [a, across]), layer(east, [b, across, beside])
+        w.__dict__["_bnge_neighbours"], e.__dict__["_bnge_neighbours"] = (lambda: [e]), (lambda: [w])
+        rw, re = (roads._deck_room(f, roads._spec_inputs(f)) for f in (w, e))
+        np.testing.assert_allclose([rw[0], re[0]], 5.0, atol=0.05, err_msg="either side of the cells' edge")
+        np.testing.assert_allclose([rw[1], re[1], re[2]], 6.0, atol=0.05)
+        self.assertEqual(rw[1], re[1], "the copies of one road")
+
+    def test_a_ground_road_keeps_its_own_width_beside_the_rule(self):
+        """_structure_width: the least width is a bridge's, not the ground roads' _mapped_rows reads there too."""
+        f = features([[(0, -100), (0, 100)], [(50, -100), (50, 100)]], ["tertiary", "tertiary"], levels=[(0, 1)])
+        f.rules["oneway"] = rules([(0, 1.0), (1, 1.0)], "float")
+        self.assertEqual(roads._structure_width(f, 0), roads.ONEWAY_DECK_TERTIARY_M)
+        self.assertAlmostEqual(roads._structure_width(f, 1), roads.ONEWAY_STYLE["tertiary"])
+
+    def test_what_the_map_says_stands(self):
+        self.assertAlmostEqual(self.deck("tertiary", width=4.0), 4.0)
+        self.assertAlmostEqual(self.deck("tertiary", lanes=2), 2 * roads.LANE_W["tertiary"])
+        self.assertAlmostEqual(self.deck("tertiary", oneway=()), roads.STYLE["tertiary"][0])
+
+    def test_service_ways_and_tunnels_keep_theirs(self):
+        self.assertAlmostEqual(self.deck("service"), roads.ONEWAY_STYLE["service"])
+        self.assertAlmostEqual(self.deck("tertiary", level=-1), roads.ONEWAY_STYLE["tertiary"])
 
 
 class DeckTaperScenarios(unittest.TestCase):

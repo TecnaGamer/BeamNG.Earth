@@ -574,6 +574,37 @@ class ModelsPrefetchTest(unittest.TestCase):
                 self.assertFalse(s._models_busy)
                 self.assertEqual(near.call_count, int(enabled))
 
+    def test_the_look_ahead_asks_nothing_offline_or_without_buildings(self):
+        import threedmr
+        any_use = AssertionError("a request")
+        for offline, buildings, asks in ((True, True, 0), (False, False, 0), (True, False, 0), (False, True, 1)):
+            with self.subTest(offline=offline, buildings=buildings), tempfile.TemporaryDirectory() as d, \
+                    mock.patch.object(threedmr, "_run_dirs", {}), mock.patch.object(threedmr, "_region_backoff", {}), \
+                    mock.patch("threedmr.enabled", return_value=True), \
+                    mock.patch("threedmr._curl_fetch", side_effect=any_use) as curl, \
+                    mock.patch("threedmr._urllib_fetch", side_effect=OSError("x") if asks else any_use) as asked:
+                s = SimpleNamespace(root=d, out_dir=d + "/x", buildings=buildings,
+                                    net=SimpleNamespace(offline_flag=offline))
+                a = earthd.make_models_ahead(s)
+                a.look(48.1, 2.1)
+                a.look(10.1, 2.1)
+                if not asks:
+                    earthd.Server.models_prefetch(s, 48.1, 2.1)
+                    self.assertNotIn("_models_busy", s.__dict__)
+                    self.assertFalse(a.running)
+                    self.assertIsNone(a.at)
+                for t in threading.enumerate():
+                    if t.name == "3dmr-ahead":
+                        t.join(30)
+                (self.assertGreater if asks else self.assertEqual)(asked.call_count, 0)
+                curl.assert_not_called()
+                self.assertTrue(threedmr._live(d), "the road tiles do not ask OpenStreetMap themselves")
+
+    def test_no_look_ahead_with_the_models_off(self):
+        with mock.patch("threedmr.enabled", return_value=False), mock.patch("threedmr.Ahead") as made:
+            self.assertIsNone(earthd.make_models_ahead(SimpleNamespace(root="/nowhere")))
+            made.assert_not_called()
+
 
 class AnchorIdTest(unittest.TestCase):
     def test_ids_are_never_shared(self):

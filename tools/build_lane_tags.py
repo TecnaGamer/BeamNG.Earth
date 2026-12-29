@@ -31,7 +31,10 @@ The rules and sign nodes are restricted to the box; the lane ways are kept world
 with a node inside, can add a rules-only shard in the tile next door).
 Design of the rules and the nodes (A2): docs/research/2026-11-06-german-junctions-design.md
 A way is placed, in "ways" and "rules" alike, by its first, middle and last nodes (enough for a way: they are short),
-so the second pass looks up three nodes a way instead of all of them. Data: (c) OpenStreetMap contributors, ODbL 1.0.
+so the second pass looks up three nodes a way instead of all of them. A motorway's or trunk road's way is in every
+shard within HIGHWAY_REACH_M of those nodes: Overture merges such ways to segments many km long, and a cell reads one
+shard, so the cells on both sides of a shard's edge need every way of a segment across it.
+Data: (c) OpenStreetMap contributors, ODbL 1.0.
 """
 import argparse
 import os
@@ -154,6 +157,14 @@ NODE_KEYS = SIGN_KEYS
 
 def _codes(value):
     return [c.strip() for c in re.split(r"[;,]", value) if c.strip()]
+
+
+HIGHWAY_REACH_M = 20_000.0      # m; a merged motorway segment is rarely longer (15 km: GitHub #1020, roads._home_far)
+
+
+def reach(tags):
+    """How far (m) from its nodes a way of the shards' "ways" is still written (rail.write's reach)."""
+    return HIGHWAY_REACH_M if tags.get("highway") in ("motorway", "trunk") else 0.0
 
 
 def lane_way(tags):
@@ -316,9 +327,9 @@ def main():
     rules = rules_in_box(rules, nid, nlon, nlat)
     print(f"{len(rules):,} road rules in Germany's box", flush=True)
     if xsec is None:
-        rail.write(a.out, ways, nodes, nid, nlon, nlat, rules=rules)
+        rail.write(a.out, ways, nodes, nid, nlon, nlat, rules=rules, reach=reach)
     else:
-        rail.write(a.out, ways, nodes, nid, nlon, nlat, rules=rules, xsec=xsec)
+        rail.write(a.out, ways, nodes, nid, nlon, nlat, rules=rules, xsec=xsec, reach=reach)
     print(f"done in {time.time() - t0:.0f} s")
 
 

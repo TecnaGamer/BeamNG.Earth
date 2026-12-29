@@ -638,7 +638,8 @@
    "fields": {
     "id": {"type": "str"},
     "consent": {"type": "bool"},
-    "mp": {"type": "bool", "optional": true}
+    "mp": {"type": "bool", "optional": true},
+    "offer": {"type": "str", "optional": true, "doc": "the card's offer (its file's SHA-256) the player approved: another release by now is refused; absent: an add-on's own call"}
    }
   },
   "addon_applied": {
@@ -848,7 +849,8 @@
     "elev": {"type": ["list", "dict"], "optional": true, "doc": "OSRM; elev: the map's profile (routing.resample, dem.sample)"},
     "legs": {"type": "list", "optional": true, "doc": "with via: [[dist_m, dur_s], ...] per leg"},
     "steps": {"type": "list", "optional": true, "doc": "OSRM maneuvers (routing.parse; the API's gpsRoute().steps)"},
-    "avoided": {"type": "bool", "optional": true, "doc": "with avoid: true Valhalla's route without motorways, false it has none (the normal route), absent: not reached"}
+    "avoided": {"type": "bool", "optional": true, "doc": "with avoid: true Valhalla's route without motorways, false it has none (the normal route), absent: not reached"},
+    "slack": {"type": "num", "optional": true, "doc": "m the line may lie off its road (a very long route, drawn coarser: routing.parse); gps.lua counts a car this near as on it"}
    }
   },
   "route_download": {
@@ -1040,6 +1042,7 @@
     "apiCaps": {"type": "list", "optional": true, "doc": "the modding API calls this server answers (earthd API_CAPS, from 1.14: placeDetails; 1.16: placePhotos); api.has() is false for them without it. placePhotosToken: the player's street photo key may be sent too (not while BNGE_HOST_RECORD records the connection). Optional: protocol stays 4"},
     "radioTest": {"type": "str", "optional": true, "doc": "BNE_RADIO_TEST on or fixture for this session"},
     "cliffs": {"type": "dict", "optional": true},
+    "boundaries": {"type": "bool", "optional": true, "doc": "true: the mapped fences, walls and hedges are drawn (fences.py, BNE_MAPPED_BOUNDARIES); absent: off"},
     "runtimeProfiler": {"type": "int", "optional": true},
     "waterguard": {"type": "int", "optional": true},
     "protocol": {"type": "int"},
@@ -1373,7 +1376,8 @@
    "doc": "the loading line's counts (Connection.send_progress, the mod's loadprogress.lua): [done, wanted] each the server writes where the game does not look (Server.check_user_dir, GitHub #770)",
    "fields": {
     "game": {"type": "str"},
-    "server": {"type": "str"}
+    "server": {"type": "str"},
+    "kept": {"type": "bool"}
    }
   },
   "load_progress": {
