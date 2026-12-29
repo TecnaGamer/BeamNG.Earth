@@ -288,7 +288,7 @@ joined with other flights and other imagery, corrected in colour and brightness,
 
 ## Audio assets
 
-- `mod/beamng_earth/levels/beamng_earth/art/sound/rumble_strip.ogg`: original recording created and supplied by ProxyFirewall202, converted to mono OGG and cross-faded for looping. Copyright © ProxyFirewall202; permission granted to include and redistribute it as part of BeamNG.Earth. No standalone reuse license is granted.
+- `mod/beamng_earth/levels/beamng_earth/art/sound/rumble_strip.ogg`: original recording created and supplied by ProxyFirewall202, converted to mono OGG and cross-faded for looping. Copyright © ProxyFirewall202; permission granted to include and redistribute it as part of BeamNG.Earth. No standalone reuse license is granted. This file is not covered by the project's MIT license: leave it out if you reuse the code elsewhere.
 
 ## Software and libraries
 
