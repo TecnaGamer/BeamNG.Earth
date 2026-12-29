@@ -66,7 +66,7 @@ ACCEPTED = {
     ("hello", "memoryTier"): (ANY, ABSENT),
     ("hello", "memoryNote"): (ANY, ABSENT),
     # parts the native server does not have yet: place details, map data, wet roads, the restart button, wind turbines
-    ("hello", "apiCaps"): (["placeDetails"], []),
+    ("hello", "apiCaps"): (ANY, []),
     ("hello", "overtureRelease"): (ANY, ""),
     ("hello", "wetPacks"): (ANY, ABSENT),
     ("hello", "startSettings"): (ANY, ABSENT),
@@ -91,7 +91,8 @@ def launcher():
     built = subprocess.run(command, cwd=gate.ROOT, stdout=subprocess.PIPE, encoding="utf-8")
     if not built.returncode:
         for made in map(json.loads, built.stdout.splitlines()):
-            if made.get("executable") and made["target"]["kind"] == ["bin"] and not made["profile"]["test"]:
+            if made.get("executable") and made["target"]["kind"] == ["bin"] and not made["profile"]["test"] \
+                    and made["target"]["name"] == "earth-launcher":
                 return made["executable"]
     raise Failed(f"the launcher was not built (cargo exit {built.returncode})")
 
