@@ -1030,24 +1030,6 @@ class PierSitesTest(unittest.TestCase):
         self.assertEqual(roads.pier_sites(xy, z, 10.0, flat, beside, road_half=[4.0]), [])
 
     @unittest.skipUnless(hasattr(fast._ef, "bridge_pier_arcs"), "a kernel without bridge_pier_arcs")
-    def test_clear_of_a_tunnels_road_open_under_the_bridge(self):
-        # Washington, E Street over I-395: the map calls the road a tunnel right under the bridge, where it lies open
-        import roads
-        xy = np.c_[np.arange(0.0, 200.1, 4.0), np.zeros(51)]
-        z = np.full(51, 20.0)
-        flat = lambda q: np.zeros(len(q))          # noqa: E731
-        free = [p[0] for p in roads.pier_sites(xy, z, 10.0, flat)]
-        x = free[1]
-        tube = [(np.array([[x, -50.0], [x, 50.0]]), 6.0)]
-        cut = lambda q: np.where(np.abs(np.asarray(q)[:, 0] - x) < 30.0, -6.0, 0.0)     # noqa: E731
-        self.assertTrue(any(abs(p[0] - x) < 6.0 for p in roads.pier_sites(xy, z, 10.0, cut)))
-        open_ = roads.pier_sites(xy, z, 10.0, cut, tunnels=tube)
-        self.assertTrue(all(abs(p[0] - x) >= 6.0 + roads.PIER_SIDE_M for p in open_))
-        self.assertGreaterEqual(len(open_), 3, "moved, not left out")
-        # buried there: in no pier's way
-        self.assertEqual([p[0] for p in roads.pier_sites(xy, z, 10.0, flat, tunnels=tube)], free)
-
-    @unittest.skipUnless(hasattr(fast._ef, "bridge_pier_arcs"), "a kernel without bridge_pier_arcs")
     def test_clear_of_a_lower_deck(self):
         import roads
         xy = np.c_[np.arange(0.0, 200.1, 4.0), np.zeros(51)]

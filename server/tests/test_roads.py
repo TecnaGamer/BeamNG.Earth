@@ -2983,5 +2983,55 @@ class MergedSurfaceTest(unittest.TestCase):
         self.assertEqual(str(f.attrs["osm_surface"][0]), "grass", "the layer's own column unchanged")
 
 
+class PiersOverOpenTunnelsTest(unittest.TestCase):
+    """A bridge's piers off a road the map calls a tunnel where it lies open (Washington, E Street over I-395)."""
+
+    def _piers(self, ground, cell_fn=None, flags=((0, "is_tunnel", 0.45, 0.9),), mid=20.0):
+        """The bridge's piers, its open tunnels and whether all was read: a motorway along x = mid from y = -200 to 200,
+        in a tunnel over the bridge's crossing at y = 0; ground(x, y) m."""
+        from types import SimpleNamespace
+        import geodesy
+        import revisit
+        feats = features([[(mid, -200), (mid, 200)]], ["motorway"], flags=list(flags))
+        frame = geodesy.EnuFrame(LAT, LON)
+        here = roads.mapcells.cell_of(LAT, LON)
+
+        def elev(la, lo):
+            e, n, _ = frame.geodetic_to_enu(np.asarray(la), np.asarray(lo), 0.0)
+            return np.array([ground(float(a), float(b)) for a, b in zip(np.ravel(e), np.ravel(n))])
+        bp = roads.BridgeProfiles(frame, cell_fn or (lambda k: feats if k == here else None), elev)
+        x = np.arange(-60.0, 61.0, 4.0)
+        part = (SimpleNamespace(width=9.0), np.c_[x, np.zeros(len(x))], np.full(len(x), 24.0), LON)
+        with revisit.scope() as read:
+            got = bp._precommit("k", part, {})
+        return [p[0] for p in got], read.complete
+
+    def test_in_an_open_cut_and_buried(self):
+        half = roads.tunnel_specs(features([[(0, -200), (0, 200)]], ["motorway"], flags=[(0, "is_tunnel")]))[0].width / 2
+        cut = lambda x, y: 4.0 if abs(x - 20) < 15 and y < 60 else 12.0           # noqa: E731
+        plain, _ = self._piers(cut, flags=())
+        self.assertTrue(any(abs(x - 20) < half for x in plain), plain)
+        got, whole = self._piers(cut)
+        self.assertTrue(whole)
+        self.assertTrue(got)
+        self.assertTrue(all(abs(x - 20) >= half + roads.PIER_SIDE_M for x in got), got)
+        # buried under the bridge (its mouth in a cut south of it), whatever the bridge's own ends lie on
+        for ends in (12.0, 18.0):
+            hill = lambda x, y, ends=ends: 4.0 if abs(x - 20) < 15 and y < -18 else ends if abs(x) > 50 else 12.0  # noqa: E731
+            self.assertEqual(self._piers(hill)[0], self._piers(hill, flags=())[0])
+        # no mouth known: as before
+        whole_tube = ((0, "is_tunnel", 0.0, 1.0),)
+        self.assertEqual(self._piers(cut, flags=whole_tube)[0], plain)
+
+    def test_a_failed_read_keeps_the_piers(self):
+        def broken(_key):
+            raise ValueError("no cell")
+        ground = lambda x, y: 12.0          # noqa: E731
+        got, whole = self._piers(ground, cell_fn=broken)
+        self.assertEqual(got, self._piers(ground, flags=())[0])
+        self.assertTrue(got)
+        self.assertFalse(whole, "read again, not kept")
+
+
 if __name__ == "__main__":
     unittest.main()

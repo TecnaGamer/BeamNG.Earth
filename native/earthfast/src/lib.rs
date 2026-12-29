@@ -7259,7 +7259,8 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("DECK_CAP_ABUT", true)?;
     m.add_function(wrap_pyfunction!(underdeck::bank_top, m)?)?;
     m.add_function(wrap_pyfunction!(underdeck::bank_top_of, m)?)?;
-    m.add("BRIDGE_ENDS_ABI", 1)?;    // (bank_top_of: grading._bridge_ends)
+    m.add_function(wrap_pyfunction!(bridgepiers::open_road, m)?)?;
+    m.add("BRIDGE_ENDS_ABI", 1)?;    // (bank_top_of: grading._bridge_ends; open_road: roads._open_tunnels)
     m.add("RAIL_DECKS_ABI", 1)?;     // (rail_seam_couple_decks, rail_deck_rooms: railways.decks_native)
     m.add_function(wrap_pyfunction!(girders::girder_tops, m)?)?;
     m.add_function(wrap_pyfunction!(surveyage::survey_older, m)?)?;

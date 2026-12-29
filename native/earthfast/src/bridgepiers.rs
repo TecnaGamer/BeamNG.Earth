@@ -120,6 +120,52 @@ pub fn clear_sites(deck: &Deck, foot: &Foot, obstacles: &[Obstacle], n: usize, r
     }).collect()
 }
 
+/// Where a road the map has in a tunnel lies open to the sky: the runs (first, last point) of its line pts whose ground z
+/// (NaN: not asked) is less than `roof` over the road, no room for a tunnel's roof. The road's height: straight between
+/// the ground at its two mouths; from one mouth (the other NaN) that height, at most `near` m from it. I-395 under E
+/// Street in Washington: a mapped tunnel in an open cut, two bridge piers in its lanes.
+pub fn open_runs(pts: &[P2], z: &[f64], mouths: P2, roof: f64, near: f64) -> Vec<(usize, usize)> {
+    let mut s = vec![0.0; pts.len()];
+    for i in 1..pts.len() {
+        s[i] = s[i - 1] + (pts[i][0] - pts[i - 1][0]).dhypot(pts[i][1] - pts[i - 1][1]);
+    }
+    let len = s.last().copied().unwrap_or(0.0);
+    let open = |i: usize| {
+        let road = match (mouths[0].is_finite(), mouths[1].is_finite()) {
+            (true, true) if len > 0.0 => mouths[0] + s[i] / len * (mouths[1] - mouths[0]),
+            (true, _) if s[i] <= near => mouths[0],
+            (_, true) if len - s[i] <= near => mouths[1],
+            _ => return false,
+        };
+        z[i] < road + roof
+    };
+    let (mut out, mut from) = (vec![], None);
+    for i in 0..=pts.len() {
+        match (i < pts.len() && open(i), from) {
+            (true, None) => from = Some(i),
+            (false, Some(a)) => {
+                if i - 1 > a {
+                    out.push((a, i - 1));
+                }
+                from = None;
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// open_runs for Python: a line's points with the ground over them, the ground at its mouths (NaN: none).
+#[pyfunction]
+pub fn open_road(pts: PyReadonlyArray2<'_, f64>, z: PyReadonlyArray1<'_, f64>, mouth0: f64, mouth1: f64, roof: f64,
+                 near: f64) -> PyResult<Vec<(usize, usize)>> {
+    let (p, z) = (rows(&pts)?, col(&z));
+    if p.len() != z.len() {
+        return Err(pyo3::exceptions::PyValueError::new_err("open_road: mismatched lengths"));
+    }
+    Ok(open_runs(&p, &z, [mouth0, mouth1], roof, near))
+}
+
 /// A deck truss's stations: across it from l to r, its top chord at `top`, the ground under it at `ground`.
 pub struct Station {
     pub l: P2,
@@ -304,5 +350,20 @@ mod tests {
         assert_eq!(truss(&[road(49.0, 4.0, Some([14.0, 14.0]))])[3..5], [0.0, 0.0]);
         // a deck over the truss is not under it
         assert_eq!(truss(&[road(42.0, 4.0, Some([25.0, 25.0]))]), vec![12.0; 7]);
+    }
+
+    #[test]
+    fn a_mapped_tunnel_is_open_where_its_road_has_no_room_for_a_roof() {
+        let pts: Vec<P2> = (0..=20).map(|i| [0.0, 10.0 * i as f64]).collect();
+        // the road falls from 5 to 1 m; the ground over it lies on it up to 60 m, then 8 m over it
+        let z: Vec<f64> = (0..=20).map(|i| 5.0 - 0.2 * i as f64 + if i <= 6 { -0.5 } else { 8.0 }).collect();
+        assert_eq!(open_runs(&pts, &z, [5.0, 1.0], 3.0, 100.0), [(0, 6)]);
+        // one mouth: only near it; none: nothing known, nothing open; ground not asked: not open
+        let low = vec![1.0; 21];
+        assert_eq!(open_runs(&pts, &low, [5.0, f64::NAN], 3.0, 100.0), [(0, 10)]);
+        assert_eq!(open_runs(&pts, &low, [f64::NAN, 5.0], 3.0, 100.0), [(10, 20)]);
+        assert!(open_runs(&pts, &low, [f64::NAN; 2], 3.0, 100.0).is_empty());
+        assert!(open_runs(&pts, &[f64::NAN; 21], [5.0, 1.0], 3.0, 100.0).is_empty());
+        assert!(open_runs(&[], &[], [5.0, 1.0], 3.0, 100.0).is_empty());
     }
 }

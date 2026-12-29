@@ -9717,8 +9717,11 @@ PIER_MOVE_STEP_M = 1.0
 PIER_APART = 0.4        # ... and two of one part stand at least this share of a span from each other
 PIER_DECK_OVER_M = 3.0  # a deck at least this far under the bridge's own is in its piers' way (not the bridge itself,
                         # its other carriageway or a ramp leaving it)
-PIER_CUT_M = 3.0        # a mapped tunnel's road is in the piers' way where the ground is this far under the lower abutment's
-                        # (an open cut the map calls a tunnel right under the bridge; a buried tube is in no pier's way)
+PIER_ROOF_M = 3.0       # a mapped tunnel is open to the sky where the ground over it lies less than this over its road, no
+                        # room for a roof: there its road is in the piers' way as any (_open_tunnels)
+PIER_MOUTH_M = 100.0    # m from a tunnel's one known mouth its road's height is taken for the mouth's
+NODE_JOIN_M = 0.75      # m between the ends of two roads that meet there
+PIER_MOUTH_OUT_M = 10.0     # m out along its road from a mouth the road's height is read (clear of the portal)
 PIER_CHANNEL_CLEAR = 15.0   # no pier in water whose run wants this much clearance (water_clear): a ship channel
 PIER_IN_WATER_M = 8.0   # m a pier in water reaches under its surface
 
@@ -9788,17 +9791,28 @@ def _on_line(s, xy, sc):
     return p, t / max(float(dnp.hypot(*t)), 1e-9)
 
 
-def pier_sites(xy, z, width, ground_fn, road_lines=(), wet_fn=None, depth=None, road_half=None, decks=(),
-               tunnels=()):
+def _both_ways(lines):
+    """The lines (k, 2) from each of their ends."""
+    return [w for ln in (np.asarray(v, np.float64)[:, :2] for v in lines) if len(ln) >= 2 for w in (ln, ln[::-1])]
+
+
+def _starting_at(ways, p, reach):
+    """The way that starts nearest to p, within reach m (the first of equals); None."""
+    if not ways:
+        return None
+    d = dnp.hypot(*(np.array([w[0] for w in ways]) - p).T)
+    k = int(np.argmin(d))
+    return ways[k] if d[k] < reach else None
+
+
+def pier_sites(xy, z, width, ground_fn, road_lines=(), wet_fn=None, depth=None, road_half=None, decks=()):
     """The piers under a bridge deck (xy (k, 2), deck top z (k,), width m): [(x, y, ux, uy, z_top, z_bottom, width)],
     (ux, uy) along the deck, z_top under its girders (roadmesh.DECK_DEPTH + GIRDER_D), z_bottom in the ground (or
     PIER_IN_WATER_M under water); evenly spaced inside the part (its ends are abutments or joints) at PIER_SPAN_M,
     longer under a higher deck; none where the deck is within PIER_MIN_CLEAR of the ground, moved along up to PIER_MOVE
     of a span off what is under it or left out; none in a ship channel. Under it: the roads and tracks road_lines, each
     with its half width in road_half (None: not known), and the bridges' decks [(xy, top z, half width)], those that lie
-    lower (GitHub #1744: piers in a motorway's outer lanes, and through the lower decks of a stack), and the mapped
-    tunnels' roads [(line, half width)] where the ground lies PIER_CUT_M in a cut: the map calls I-395 a tunnel right
-    under E Street in Washington, open there, and a pier stood on its lane's edge line. The official maps'
+    lower (GitHub #1744: piers in a motorway's outer lanes, and through the lower decks of a stack). The official maps'
     bridges stand on piers (Italy's tapered walls, East Coast's) where ours floated (the user, 2026-10-17: "Bridges
     need a lot of work in general"). Pure given ground_fn(xy) -> heights, wet_fn(xy) -> bool."""
     import roadmesh
@@ -9818,15 +9832,8 @@ def pier_sites(xy, z, width, ground_fn, road_lines=(), wet_fn=None, depth=None, 
     if wet_fn is not None:
         w = np.asarray(wet_fn(xy), bool)
         wet_runs = (w, s)
-    sites = _pier_arcs(s, xy, z, width, n, span, road_lines, road_half, decks)
-    off = sites
-    if tunnels:
-        rh = list(road_half) if road_half is not None else [None] * len(road_lines)
-        off = _pier_arcs(s, xy, z, width, n, span, list(road_lines) + [ln for ln, _h in tunnels],
-                         rh + [h for _ln, h in tunnels], decks)
-    cut = min(float(g_all[0]), float(g_all[-1])) - PIER_CUT_M
     out, last = [], -np.inf
-    for arcs, clear in zip(sites, off):
+    for arcs in _pier_arcs(s, xy, z, width, n, span, road_lines, road_half, decks):
         placed = None
         for sc in arcs:
             if sc - last < PIER_APART * span:
@@ -9834,7 +9841,7 @@ def pier_sites(xy, z, width, ground_fn, road_lines=(), wet_fn=None, depth=None, 
             p, t = _on_line(s, xy, sc)
             zt = float(dnp.interp(sc, s, z)) - under
             g = float(ground_fn(p[None])[0])
-            if zt - g < PIER_MIN_CLEAR or (g < cut and sc not in clear):
+            if zt - g < PIER_MIN_CLEAR:
                 continue
             zb = g - roadmesh.FOOTING_M
             if wet_runs is not None:
@@ -11424,9 +11431,15 @@ class BridgeProfiles:
         hw = self.__dict__.get("_ghw", {})
         under = [(ln, hw.get(gk)) for gk, v in (ground or {}).items() if gk[1] in ("g", "r") for ln in v]
         try:
+            under += self._open_tunnels(xy)
+        except Exception as ex:             # (the piers without them, not kept: read again)
+            import revisit
+            log.debug("tunnels under %s: %s: %s", k, type(ex).__name__, ex)
+            revisit.fault(here=True)
+        try:
             return pier_sites(np.asarray(xy, np.float64), np.asarray(z, np.float64), spec.width, self._ground,
                               [ln for ln, _h in under], self._wet_at, self.__dict__.get("depth", {}).get(k),
-                              [h for _ln, h in under], decks, self._tunnels_near(xy))
+                              [h for _ln, h in under], decks)
         except Exception as ex:             # no piers rather than no bridge
             log.debug("piers of %s: %s: %s", k, type(ex).__name__, ex)
             return []
@@ -11459,9 +11472,49 @@ class BridgeProfiles:
                         out.append((np.stack([e, n], axis=1), rs[i].width / 2))
         return out
 
-    def _tunnels_near(self, xy):
-        """The mapped tunnels' roads (line (k, 2), half width) of the map cells along the deck xy, those near it; none
-        in a store without map cells."""
+    def _cell_tunnels(self, key):
+        """[(line, half width, (mouth, mouth))] of cell key's mapped tunnel parts, this frame; a mouth: the point
+        PIER_MOUTH_OUT_M out along the road's own ground part that goes on from that end, None where none does. Made
+        once a cell, kept only when read whole."""
+        import revisit
+        memo = self.__dict__.setdefault("_tunnel_lines", {})
+        with self.lock:
+            got = memo.get(str(key))
+        if got is not None:
+            return got
+        got = []
+        with revisit.scope() as read:
+            feats = self.cell_fn(key)
+            if feats is not None and len(feats):
+                specs, ways = tunnel_specs(feats), None
+                for i in range(len(feats)):
+                    rings = tunnel_parts(feats, i) if specs[i] is not None else ()
+                    if not rings:
+                        continue
+                    own = _both_ways(mapgeom.enu_rings(feats, self.frame, ground_parts(feats, i)))
+                    for ln in mapgeom.enu_rings(feats, self.frame, rings):
+                        ln = np.asarray(ln, np.float64)[:, :2]
+                        mouths = []
+                        for e in (ln[0], ln[-1]):
+                            # (a tube made longer at its portal, _clear_portals, ends on the road's ground part)
+                            on = _starting_at(own, e, PORTAL_EXTEND_MAX_M + PORTAL_JOIN_M)
+                            if on is None:      # (or the road goes on as another one)
+                                if ways is None:
+                                    ways = _both_ways([ring for n in range(len(feats)) if n != i for ring in
+                                                       mapgeom.enu_rings(feats, self.frame, ground_parts(feats, n))])
+                                on = _starting_at(ways, e, NODE_JOIN_M)
+                            mouths.append(None if on is None else _along(on, PIER_MOUTH_OUT_M))
+                        got.append((ln, specs[i].width / 2, tuple(mouths)))
+        if read.complete:
+            with self.lock:
+                memo[str(key)] = got
+        return got
+
+    def _open_tunnels(self, xy):
+        """The roads (line (2, 2), half width) of the mapped tunnels near the deck xy where they lie open: the map calls
+        I-395 a tunnel right under E Street in Washington, in an open cut, and two piers stood in its lanes. Open is
+        where the ground over the tunnel is no higher than its road, as its own mouths give it (bridgepiers.rs
+        open_road); a tube in the ground is in no pier's way. None in a store without map cells."""
         if self.__dict__.get("cell_fn") is None:
             return []
         xy = np.asarray(xy, np.float64)[:, :2]
@@ -11470,16 +11523,20 @@ class BridgeProfiles:
         out = []
         for key in sorted(mapcells.cells_for_bbox(float(la.min()), float(lon.min()), float(la.max()),
                                                   float(lon.max())), key=str):
-            feats = self.cell_fn(key)
-            if feats is None or len(feats) == 0:
-                continue
-            specs = tunnel_specs(feats)
-            for i in range(len(feats)):
-                if specs[i] is not None:
-                    for ring in tunnel_parts(feats, i):
-                        line = np.stack(mapgeom.enu_xy(feats, self.frame, ring), axis=1)
-                        if not ((line.max(0) < lo).any() or (line.min(0) > hi).any()):
-                            out.append((line, specs[i].width / 2))
+            for line, half, mouths in self._cell_tunnels(key):
+                if all(m is None for m in mouths) or (line.max(0) < lo).any() or (line.min(0) > hi).any():
+                    continue
+                pts = densify(line, DECK_STEP)
+                near = ((pts >= lo) & (pts <= hi)).all(1)
+                if not near.any():
+                    continue
+                z = np.full(len(pts), np.nan)
+                z[near] = self._ground(pts[near])
+                floor = [math.nan if m is None else float(self._ground(m[None])[0]) for m in mouths]
+                import fast
+                fast.require_abi("BRIDGE_ENDS_ABI", 1, "open_road")
+                for a, b in fast._ef.open_road(pts, z, floor[0], floor[1], PIER_ROOF_M, PIER_MOUTH_M):
+                    out.append((pts[a:b + 1], half))
         return out
 
     def _waterways(self, comp, pool):
