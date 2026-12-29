@@ -343,6 +343,34 @@ class Archive(unittest.TestCase):
         with np.load(path, allow_pickle=False) as z:
             self.assertEqual(z["attr.tags"].tobytes(), tags.tobytes())
 
+    def test_the_licence_texts_go_with_the_places(self):
+        """build_cip's last step writes the texts the places ask for beside ATTRIBUTION.txt, and only with places; the
+        build's id is its inputs' alone and the index names no texts."""
+        tools = Path(__file__).resolve().parents[2] / "tools"
+        with mock.patch.dict(os.environ), mock.patch.object(sys, "path", [str(tools), *sys.path]):
+            import build_bnwt
+            import build_cip
+        self.assertEqual(len(build_bnwt.PLACES_TEXTS), 3)
+        inputs = {"code": cip.code_inputs("R"), "data": {}}
+        build = cip.build_id(inputs)
+        for layers, texts in ((build_cip.WORLD_LAYERS, build_bnwt.PLACES_TEXTS), (None, build_bnwt.PLACES_TEXTS),
+                              (("roads", "landcover"), ())):
+            with self.subTest(layers=layers):
+                out = os.path.join(tempfile.mkdtemp(dir=self.tmp), build)
+                os.makedirs(out)
+                index = build_cip.write_index(out, {"format": "cip", "version": cip.FORMAT, "release": "R",
+                                                    "build": build}, inputs, [(0, 0, 1, 1)], [], 0, 0, self.tmp, None, layers)
+                self.assertEqual(sorted(os.listdir(out)), sorted(["ATTRIBUTION.txt", "cells.index.json", *texts]))
+                att = Path(out, "ATTRIBUTION.txt").read_text(encoding="utf-8")
+                self.assertEqual("beside this file" in att, bool(texts))
+                for n in texts:
+                    self.assertEqual(Path(out, n).read_bytes().decode("utf-8"),
+                                     (tools.parent / "docs" / "licenses" / n).read_text(encoding="utf-8"))
+                    self.assertIn(n, att)
+                self.assertEqual(cip.build_id(index["inputs"]), build)
+                self.assertEqual(set(index) - {"layers"}, {"format", "version", "release", "build", "archive", "inputs",
+                                                           "coverage", "parts", "cells", "contents"})
+
     def test_builder_packs_lidar_from_roadz_path(self):
         import netfetch
         import roads
