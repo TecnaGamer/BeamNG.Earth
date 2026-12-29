@@ -1049,7 +1049,7 @@ class Addons:
             except (AddonError, OSError) as err:
                 if self.runner.removes(aid) == removes:
                     raise
-                _remove(part)                       # (its folder went with the Remove: what was made since goes too)
+                _remove(part)                       # (what was made since the Remove goes too; a folder with data stays)
                 with contextlib.suppress(OSError):
                     os.rmdir(d)
                 raise AddonError(REMOVED) from err
@@ -1283,7 +1283,8 @@ class Addons:
 
     def forget(self, aid):
         """An entry the player added taken off the local list (not while installed). An install under way ends with
-        nothing put in place, a question open for it with no Yes kept. Raises AddonError."""
+        nothing put in place, a question open for it with no Yes kept. A program's folder can still hold the player's
+        own data (its file missing, its record damaged): only the record goes. Raises AddonError."""
         with self.runner.starting:              # (an install begins before all of this, or finds no entry)
             e = self.entry(aid)
             if not e["added"]:
@@ -1295,7 +1296,7 @@ class Addons:
             try:
                 if e["kind"] == "companion":
                     self._take_back(e)          # (first: when that cannot be saved, it stays on the list for a new try)
-                    self.runner.remove(aid)
+                    self.runner.drop_record(aid)
                 elif e["kind"] == "beamng-mod":
                     _remove(os.path.join(self.mods, e["modFile"] + TMP))    # (one the game has not taken yet)
                 doc = self._read_local()

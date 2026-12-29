@@ -679,6 +679,73 @@ class PermissionTest(unittest.TestCase):
         self.assertFalse(a.approvals.allowed(key))
         self.assertEqual(a.entries, [])
 
+    def off_the_list_keeps_data(self, damage):
+        """An installed, running program that starts with the app, damaged by damage(its folder), taken off the list
+        and added again."""
+        self.release(self.REPO, "v1")
+        a = self.make()
+        aid, key = a.add_repo(self.REPO), apppaths.addon_key(self.REPO)
+        d = a.runner.dir(aid)
+        a.stage(aid, consent=True)
+        a.run_op(aid, "autostart_on")
+        a.run_op(aid, "start")
+        data = {"drives.json": "its own data", addons.OPTIONS_FILE: "{}"}
+
+        def kept():
+            for name, text in data.items():
+                with open(os.path.join(d, name)) as f:
+                    self.assertEqual(f.read(), text)
+        for name, text in data.items():
+            with open(os.path.join(d, name), "w") as f:
+                f.write(text)
+        damage(d)
+        self.assertIsNone(a.runner.installed(aid))
+        with mock.patch.object(addonrun.os, "remove", side_effect=PermissionError("in use")):
+            self.refused("not taken off the list.*in use", a.forget, aid)
+        self.assertEqual(a.entry(aid)["repo"], self.REPO)
+        a.forget(aid)
+        kept()
+        self.assertEqual(a.entries, [])
+        self.assertFalse(a.runner.running(aid))
+        self.assertFalse(a.approvals.allowed(key))
+        self.assertFalse(os.path.exists(os.path.join(d, addonrun.STATE)))
+        with open(os.path.join(d, "tool.py"), "wb") as f:       # (the same file there, or back again)
+            f.write(b"print(1)")
+        self.assertEqual(a.add_repo(self.REPO), aid)
+        self.refused("not installed", a.run_op, aid, "start")
+        n = self.popen.call_count
+        a.autostart()
+        self.assertEqual((self.popen.call_count, len(self.window.texts)), (n, 1))
+        a.stage(aid, consent=True)
+        self.assertEqual(len(self.window.texts), 2, "asked again")
+        self.assertFalse(a.runner.info(aid)["autostart"])
+        kept()
+
+    def test_off_the_list_with_its_program_file_missing(self):
+        self.off_the_list_keeps_data(lambda d: os.remove(os.path.join(d, "tool.py")))
+
+    def test_off_the_list_with_a_damaged_record(self):
+        def damage(d):
+            with open(os.path.join(d, addonrun.STATE), "w") as f:
+                f.write("{")
+        self.off_the_list_keeps_data(damage)
+
+    def test_off_the_list_during_an_install_over_kept_data(self):
+        self.release(self.REPO, "v1")
+        a = self.make()
+        aid = a.add_repo(self.REPO)
+        d, fetch = a.runner.dir(aid), a._fetch
+        os.makedirs(d)
+        with open(os.path.join(d, "drives.json"), "w") as f:
+            f.write("its own data")
+
+        def fetched(*b):
+            fetch(*b)
+            a.forget(aid)
+        with mock.patch.object(a, "_fetch", side_effect=fetched):
+            self.refused(f"^{addons.REMOVED}$", a.stage, aid, consent=True)
+        self.assertEqual(os.listdir(d), ["drives.json"])
+
     def test_remove_before_an_update_starts_it_again(self):
         self.release(self.REPO, "v1", b"print(1)")
         a = self.make(self.entry())

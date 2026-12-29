@@ -739,7 +739,9 @@ the files stay and the page says to press Remove again. A **Remove** pressed whi
 answer: no Yes is kept and nothing starts. Pressed during an **Install** or **Update** (GitHub being read, the
 download), it ends that too: no question opens after it and no file is put in place, also when the Yes could not be
 taken back (the copy installed before stays, stopped). Taking an added entry off the list ends its question and its
-install in the same way and keeps no Yes; when that cannot be saved, the entry stays on the list. After a No the
+install in the same way and keeps no Yes; when that cannot be saved, the entry stays on the list. Files still in the
+program's folder then (its own data, when its program file is missing or `installed.json` is damaged) stay, without
+`installed.json`: added again, it is not installed and is asked about as if new. After a No the
 same question comes again only once BeamNG.Earth itself was closed and started again, and that program's **Starts with
 BeamNG.Earth** is turned off if the No was given at the app's start; a question left unanswered can be asked once more.
 The notice's agreement in the game (`consent`) is separate and does not count as this permission.
