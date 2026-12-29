@@ -2986,13 +2986,15 @@ class MergedSurfaceTest(unittest.TestCase):
 class PiersOverOpenTunnelsTest(unittest.TestCase):
     """A bridge's piers off a road the map calls a tunnel where it lies open (Washington, E Street over I-395)."""
 
-    def _piers(self, ground, cell_fn=None, flags=((0, "is_tunnel", 0.45, 0.9),), mid=20.0):
+    def _piers(self, ground, cell_fn=None, flags=((0, "is_tunnel", 0.45, 0.9),), mid=20.0, wet=None,
+                split=False):
         """The bridge's piers, its open tunnels and whether all was read: a motorway along x = mid from y = -200 to 200,
-        in a tunnel over the bridge's crossing at y = 0; ground(x, y) m."""
+        in a tunnel over the bridge's crossing at y = 0 (split: its ground part there another road); ground(x, y) m."""
         from types import SimpleNamespace
         import geodesy
         import revisit
-        feats = features([[(mid, -200), (mid, 200)]], ["motorway"], flags=list(flags))
+        feats = features([[(mid, -200), (mid, 200)]], ["motorway"], flags=list(flags)) if not split else \
+            features([[(mid, -200), (mid, -20)], [(mid, -20), (mid, 60)]], ["motorway"] * 2, flags=[(1, "is_tunnel")])
         frame = geodesy.EnuFrame(LAT, LON)
         here = roads.mapcells.cell_of(LAT, LON)
 
@@ -3000,6 +3002,11 @@ class PiersOverOpenTunnelsTest(unittest.TestCase):
             e, n, _ = frame.geodetic_to_enu(np.asarray(la), np.asarray(lo), 0.0)
             return np.array([ground(float(a), float(b)) for a, b in zip(np.ravel(e), np.ravel(n))])
         bp = roads.BridgeProfiles(frame, cell_fn or (lambda k: feats if k == here else None), elev)
+        if wet is not None:
+            def is_wet(la, lo):
+                e, n, _ = frame.geodetic_to_enu(np.asarray(la), np.asarray(lo), 0.0)
+                return np.array([float(wet(float(a), float(b))) for a, b in zip(np.ravel(e), np.ravel(n))])
+            bp.wet = is_wet
         x = np.arange(-60.0, 61.0, 4.0)
         part = (SimpleNamespace(width=9.0), np.c_[x, np.zeros(len(x))], np.full(len(x), 24.0), LON)
         with revisit.scope() as read:
@@ -3022,6 +3029,17 @@ class PiersOverOpenTunnelsTest(unittest.TestCase):
         # no mouth known: as before
         whole_tube = ((0, "is_tunnel", 0.0, 1.0),)
         self.assertEqual(self._piers(cut, flags=whole_tube)[0], plain)
+
+    def test_the_road_goes_on_as_another_one(self):
+        cut = lambda x, y: 4.0 if abs(x - 20) < 15 and y < 60 else 12.0      # noqa: E731
+        self.assertEqual(self._piers(cut, split=True), self._piers(cut))
+
+    def test_under_a_river(self):
+        # the bed lies lower than the tunnel's mouths; the tube is under it all the same
+        bed = lambda x, y: 1.0 if abs(y) < 18 else 4.0          # noqa: E731
+        river = lambda x, y: abs(y) < 18                        # noqa: E731
+        self.assertEqual(self._piers(bed, wet=river), self._piers(bed, wet=river, flags=()))
+        self.assertNotEqual(self._piers(bed), self._piers(bed, flags=()))
 
     def test_a_failed_read_keeps_the_piers(self):
         def broken(_key):

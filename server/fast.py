@@ -195,7 +195,7 @@ ROAD_ABIS = {"SNAP_JUNCTIONS_ABI": 2, "OSM_WAY_LANES_ABI": 1, "AUTOBAHN_LANE_M":
              # an older module has tunnel_sections_buried and tunnel_chain_nodes too, with other floors
              "TUNNEL_SHAPE_ABI": 1,
              # an older module has gradebins, railprofile, railseam and roadsys too, with other bridge ends and tracks
-             "BRIDGE_ENDS_ABI": 1, "RAIL_DECKS_ABI": 1}
+             "BRIDGE_ENDS_ABI": 2, "RAIL_DECKS_ABI": 1}
 
 
 def require_abi(name, want, what):

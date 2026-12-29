@@ -9792,17 +9792,19 @@ def _on_line(s, xy, sc):
 
 
 def _both_ways(lines):
-    """The lines (k, 2) from each of their ends."""
-    return [w for ln in (np.asarray(v, np.float64)[:, :2] for v in lines) if len(ln) >= 2 for w in (ln, ln[::-1])]
+    """(the lines (k, 2) from each of their ends, those ends (n, 2))."""
+    ways = [w for ln in (np.asarray(v, np.float64)[:, :2] for v in lines) if len(ln) >= 2 for w in (ln, ln[::-1])]
+    return ways, np.array([w[0] for w in ways], np.float64).reshape(-1, 2)
 
 
 def _starting_at(ways, p, reach):
-    """The way that starts nearest to p, within reach m (the first of equals); None."""
-    if not ways:
+    """The way (_both_ways) that starts nearest to p, within reach m (the first of equals); None."""
+    lines, ends = ways
+    if not lines:
         return None
-    d = dnp.hypot(*(np.array([w[0] for w in ways]) - p).T)
+    d = dnp.hypot(*(ends - p).T)
     k = int(np.argmin(d))
-    return ways[k] if d[k] < reach else None
+    return lines[k] if d[k] < reach else None
 
 
 def pier_sites(xy, z, width, ground_fn, road_lines=(), wet_fn=None, depth=None, road_half=None, decks=()):
@@ -11500,13 +11502,15 @@ class BridgeProfiles:
                             on = _starting_at(own, e, PORTAL_EXTEND_MAX_M + PORTAL_JOIN_M)
                             if on is None:      # (or the road goes on as another one)
                                 if ways is None:
-                                    ways = _both_ways([ring for n in range(len(feats)) if n != i for ring in
+                                    ways = _both_ways([ring for n in range(len(feats)) for ring in
                                                        mapgeom.enu_rings(feats, self.frame, ground_parts(feats, n))])
                                 on = _starting_at(ways, e, NODE_JOIN_M)
                             mouths.append(None if on is None else _along(on, PIER_MOUTH_OUT_M))
                         got.append((ln, specs[i].width / 2, tuple(mouths)))
         if read.complete:
             with self.lock:
+                if len(memo) > 64:
+                    memo.clear()
                 memo[str(key)] = got
         return got
 
@@ -11514,7 +11518,8 @@ class BridgeProfiles:
         """The roads (line (2, 2), half width) of the mapped tunnels near the deck xy where they lie open: the map calls
         I-395 a tunnel right under E Street in Washington, in an open cut, and two piers stood in its lanes. Open is
         where the ground over the tunnel is no higher than its road, as its own mouths give it (bridgepiers.rs
-        open_road); a tube in the ground is in no pier's way. None in a store without map cells."""
+        open_road); a tube in the ground or under water is in no
+        pier's way. None in a store without map cells."""
         if self.__dict__.get("cell_fn") is None:
             return []
         xy = np.asarray(xy, np.float64)[:, :2]
@@ -11532,9 +11537,11 @@ class BridgeProfiles:
                     continue
                 z = np.full(len(pts), np.nan)
                 z[near] = self._ground(pts[near])
+                z[near] = np.where(np.asarray(self._wet_at(pts[near]), bool), np.nan, z[near])     # (a tube under water,
+                                                                    # its bed lower than its mouths: not open)
                 floor = [math.nan if m is None else float(self._ground(m[None])[0]) for m in mouths]
                 import fast
-                fast.require_abi("BRIDGE_ENDS_ABI", 1, "open_road")
+                fast.require_abi("BRIDGE_ENDS_ABI", 2, "open_road")
                 for a, b in fast._ef.open_road(pts, z, floor[0], floor[1], PIER_ROOF_M, PIER_MOUTH_M):
                     out.append((pts[a:b + 1], half))
         return out
