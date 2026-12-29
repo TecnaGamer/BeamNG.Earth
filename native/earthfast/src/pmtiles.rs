@@ -1296,14 +1296,22 @@ const FAR_AHEAD: f64 = 4.0;
 /// the tile's grid, so its place is good to about one grid step)
 const TIE_MAX_ERR_M: f64 = 5.0;
 
-/// The tiles the open ends of a line's chains run into, FAR_AHEAD tiles on along each end's heading (from the point a
-/// tile's length back along the chain). An end inside a fetched tile, or at one that holds nothing more, asks for none.
+/// The tiles the open ends of a line's chains run into: the ones past the tile edge an end lies on, and those FAR_AHEAD
+/// tiles on along its heading (from the point a tile's length back along the chain; a winding line's heading points back
+/// into a tile already read, the edge does not). An end inside a fetched tile, or on an edge with nothing more past it,
+/// asks for none.
 fn far_tiles(lines: &[Vec<Vec<P>>], have: &BTreeSet<(i64, i64)>, out: &mut BTreeSet<(i64, i64)>) {
     let tile = |x: f64, y: f64| ((x / EXT).floor() as i64, (y / EXT).floor() as i64);
     for c in lines.iter().filter_map(|l| l.first()).filter(|c| c.len() >= 2) {
         for rev in [false, true] {
             let at = |k: usize| if rev { c[k] } else { c[c.len() - 1 - k] };
             let e = at(0);
+            let past: Vec<(i64, i64)> = [(-1.0, -1.0), (-1.0, 1.0), (1.0, -1.0), (1.0, 1.0)].iter()
+                .map(|&(x, y)| tile(e[0] + x, e[1] + y)).filter(|t| !have.contains(t)).collect();
+            if past.is_empty() {
+                continue;
+            }
+            out.extend(past);
             let (mut run, mut back) = (0.0, at(1));
             for k in 1..c.len() {
                 let (a, b) = (at(k - 1), at(k));
@@ -1315,7 +1323,7 @@ fn far_tiles(lines: &[Vec<Vec<P>>], have: &BTreeSet<(i64, i64)>, out: &mut BTree
             }
             let (dx, dy) = (e[0] - back[0], e[1] - back[1]);
             let l = (dx * dx + dy * dy).sqrt();
-            if l <= 0.0 || have.contains(&tile(e[0] + dx / l, e[1] + dy / l)) {
+            if l <= 0.0 {
                 continue;
             }
             for k in 0..=(FAR_AHEAD * 4.0) as i64 {

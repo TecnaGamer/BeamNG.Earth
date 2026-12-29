@@ -215,6 +215,13 @@ W = [world(A, 3000, 2000), world(A, 4000, 2050), world(EAST, 904, 2100)]
 SRC_REL = {"dataset": "OpenStreetMap", "license": "ODbL-1.0", "record_id": "r1@1", "property": "/routes"}
 
 
+def world_of(p):
+    """lonlat's inverse: (wx, wy) in the tile grid's units of (lon, lat) p."""
+    n = EXT * 2 ** 14
+    s = math.sin(math.radians(float(p[1])))
+    return (float(p[0]) + 180.0) / 360.0 * n, (0.5 - math.log((1 + s) / (1 - s)) / (4 * math.pi)) * n
+
+
 def road_props():
     return {"id": "seg-a", "subtype": "road", "class": "motorway", "names": {"primary": "Harbor Rd"}, "version": 2,
             "connectors": [{"connector_id": "c0", "at": 0.0}, {"connector_id": "c1", "at": 0.5},
@@ -555,6 +562,62 @@ class LongRoadTest(Base):
         md, _ = self.md()
         self.assertIs(md.predownload(self.keys[2], "roads"), True)
         self.assertIn("whole", np.load(md.path(self.keys[2], "roads")))
+
+    def test_an_area_saved_before_is_made_whole_when_downloaded_again(self):
+        """A roads file of an earlier version, its long road cut: not whole, and predownload follows it. Once whole it is
+        left alone, as is a cell without such a road."""
+        key = self.keys[2]
+        md, _ = self.md()
+        with mock.patch.object(md, "_made_whole", return_value=None):
+            self.assertIs(md.predownload(key, "roads"), True)
+        self.assertNotIn("whole", np.load(md.path(key, "roads")), "the case: saved cut")
+        self.assertIs(md.roads_whole(key), False)
+        self.assertIs(md.predownload(key, "roads"), True)
+        self.assertIs(md.roads_whole(key), True)
+        self.assertIn("whole", np.load(md.path(key, "roads")))
+        self.assertIs(md.predownload(key, "roads"), False)
+        again, _ = self.md()            # (played offline then: an ordinary layer, no tile asked for)
+        with mock.patch.object(again.pmtiles, "whole_lines", side_effect=netfetch.HostUnavailable("down", "u", "h")):
+            arrays, hit = again.layer_arrays(key, "roads")
+        self.assertTrue(hit)
+        self.assertNotIsInstance(arrays, mapdata.StandIn)
+
+    def test_a_winding_road_is_followed_to_its_end(self):
+        """Its way on from an open end is over the tile edge the end lies on, not on its heading, which here points back
+        into a tile already read: from the first cell it stayed cut there, whole from the others."""
+        way = [(.5, .5), (8.4, .5), (8.4, .9), (7.9, .9), (7.9, 1.1), (16.5, 1.1)]       # (in tiles)
+        length = sum(math.dist(a, b) for a, b in zip(way, way[1:]))
+        props = {"id": "road-winds", "subtype": "road", "class": "primary",
+                 "connectors": [{"connector_id": "k0", "at": 0.0}, {"connector_id": "k1", "at": 1.0}],
+                 "road_flags": [{"values": ["is_bridge"], "between": [0.6, 0.62]}],
+                 "sources": [{"dataset": "OpenStreetMap", "license": "ODbL-1.0", "record_id": "w7@1"}]}
+        tiles = {}
+        for tx in range(17):
+            for ty in range(2):
+                lines = []
+                for (x0, y0), (x1, y1) in zip(way, way[1:]):        # (along an axis each: clipped to the tile's buffer)
+                    lo, hi = -64 / EXT, 1 + 64 / EXT
+                    a, b = [min(max(v, lo), hi) for v in (x0 - tx, x1 - tx)], [min(max(v, lo), hi) for v in (y0 - ty, y1 - ty)]
+                    if (x0 == x1 and a[0] != x0 - tx) or (y0 == y1 and b[0] != y0 - ty) or (a[0] == a[1] and b[0] == b[1]):
+                        continue
+                    pts = [(round(u * EXT), round(v * EXT)) for u, v in zip(a, b)]
+                    if lines and lines[-1][-1] == pts[0]:
+                        lines[-1].append(pts[1])
+                    else:
+                        lines.append(pts)
+                if lines:
+                    tiles[(14, CELL.x + tx, CELL.y + ty)] = mvt({"segment": [(2, lines, props)]})
+        r, _ = self.reader({"transportation.pmtiles": archive(tiles)})
+        for k in (0, 3, 9, 12):
+            key = mapcells.CellKey(14, CELL.x + k, CELL.y + (k > 8))
+            f, _ = r.query("roads", key)
+            i = f.index("road-winds")
+            self.assertEqual(r.cut_lines(key, f), [i], str(key))
+            g = r.whole_lines(key, ["road-winds"])
+            self.assertEqual(len(g.parts(0, g.lonlat)), 1, "one piece")
+            line = [world_of(p) for p in np.concatenate(g.parts(0, g.lonlat)[0]).reshape(-1, 2)]
+            got = sum(math.dist(a, b) for a, b in zip(line, line[1:]))
+            self.assertAlmostEqual(got / EXT, length, delta=0.01, msg=str(key))
 
     def test_tiles_down_the_cut_one_stands_in(self):
         md, _ = self.md()

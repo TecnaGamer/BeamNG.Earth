@@ -613,6 +613,15 @@ class Areas:
             out += self.phase_steps(phase, box, route)
         return out
 
+    def _whole(self, step):
+        """Is a present map cell complete as this version saves it (mapdata.roads_whole: an area saved earlier has long
+        roads cut)? It reads the cell's roads: on the areas' own thread, not in an estimate."""
+        whole = getattr(self.s.mapdata, "roads_whole", None)
+        if step[0] != "cell" or step[4] != "roads" or whole is None:
+            return True
+        import mapcells
+        return whole(mapcells.CellKey(step[1], step[2], step[3]))
+
     def _present(self, step, done_imgs=None):
         """Is a step's data on disk already (no network; but a world tile near Germany, with its junction signs on,
         fetches Germany's border data once: geo_prebuilt's key names it, earthd.Server.geo_content_key)?"""
@@ -1093,7 +1102,7 @@ class Areas:
                     a["done"] += 1
                     continue
                 todo.append(st)
-            elif self._present(st, done_imgs):
+            elif self._present(st, done_imgs) and self._whole(st):
                 a["done"] += 1
             else:
                 todo.append(st)

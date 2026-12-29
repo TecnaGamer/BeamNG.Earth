@@ -71,7 +71,7 @@ CAP = {14: 6, 13: 3}        # rings of tiles round the cell's a feature is follo
 POINT_LAYERS = ("connectors", "places")    # (their cell's tile alone; the others ask its 8 neighbours with it: most
                                            # features that cross its edges end in them, one round instead of two)
 MAX_ROUNDS = 8              # fetch rounds per layer (each the tiles the features still need)
-FAR_ROUNDS = 16             # the same for whole_lines, which follows them past CAP (about four tiles a round)
+FAR_ROUNDS = 48             # the same for whole_lines, which follows them past CAP (about four tiles a round, one where a line winds)
 HEAD_BYTES = 16384          # the first read of an archive: header (127 B) + root directory
 PART_RULES = ("flags", "level", "surface", "width", "src_ways")     # (what a cut line's lost place spoils: cut_lines)
 MERGE_GAP = 64 * 1024       # tiles closer than this in the archive are read in one range
@@ -519,6 +519,9 @@ class Reader:
                                clip=bool(spec["clip"]), road_rules=True, src_own=True, cap=CAP[tz], fetch=fetch,
                                max_rounds=FAR_ROUNDS, cache_key=f"{self.release}/{theme}/{arch.head(kind)[2] or ''}",
                                only=[str(i) for i in ids])
+        if r["partial_ids"]:
+            log.info("pmtiles roads %s: still cut after %d rounds (longer than FAR_CAP, or FAR_ROUNDS spent): %s", cell,
+                     r["rounds"], ", ".join(r["partial_ids"][:5]))
         return self._features("roads", spec, r)[0]
 
     @staticmethod

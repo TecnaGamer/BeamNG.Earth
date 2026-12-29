@@ -465,6 +465,12 @@ def _savez_deflated(path, arrays, level):
             with zf.open(key + ".npy", "w", force_zip64=True) as fh:
                 np.lib.format.write_array(fh, np.asanyarray(val), allow_pickle=True)
 
+def _roads_of(arrays):
+    """The roads Features of a cell file's arrays."""
+    return mapgeom.Features.from_arrays("roads", {k: v for k, v in arrays.items()
+                                                  if k not in ("provenance", "en.local", "whole")}, "")
+
+
 class StandIn(dict):
     """A layer's arrays from the parquet cell standing in for the tiles' (MapData.layer_arrays): a dict, marked.
     since: the monotonic time its fallback ended, when served from the kept ones (MapData._stand_in_get)."""
@@ -1868,8 +1874,7 @@ class MapData:
         lines, so they are looked for here, after any of them. Raises what the tiles' reads raise."""
         if isinstance(arrays, StandIn) or "whole" in arrays or "ids" not in arrays or not self._pmt("roads"):
             return None
-        f = mapgeom.Features.from_arrays("roads", {k: v for k, v in arrays.items()
-                                                   if k not in ("provenance", "en.local")}, "")
+        f = _roads_of(arrays)
         cut = self.pmtiles.cut_lines(key, f)
         if not cut:
             return None
@@ -1879,6 +1884,18 @@ class MapData:
         out = _layer_arrays(mapgeom.swap(f, g))
         out["provenance"], out["whole"] = arrays["provenance"], np.array(True)
         return out
+
+    def roads_whole(self, key):
+        """False where cell key's roads on disk (its file, or its CIP cell) have cut lines that nothing has followed yet
+        (_made_whole): a saved area of an earlier version, repaired by predownload. Never fetches."""
+        key = _key(key)
+        if not self._pmt("roads"):
+            return True
+        arrays = self._load(self.path(key, "roads"))
+        r = getattr(self, "cip", None)
+        if arrays is None and r is not None and _cip_layer("roads") and self.has(key, "roads"):
+            arrays = cip.layer_arrays(r, key, self.layer_name("roads"), "background")
+        return arrays is None or "whole" in arrays or not self.pmtiles.cut_lines(key, _roads_of(arrays))
 
     def _whole_roads(self, key, arrays, hit, kind):
         """layer_arrays' answer for the roads: arrays, or _made_whole's, stored as the cell's file (read before its CIP
@@ -2597,6 +2614,16 @@ class MapData:
         Raises the sources' netfetch errors. (France's measured buildings are a step of their own: areas.py "bdtopo".)"""
         key = _key(key)
         path = self.path(key, layer)
+        if layer == "roads" and self.has(key, layer) and not self.roads_whole(key):
+            arrays = self._load(path)       # (saved by an earlier version, its long roads cut: followed to their ends)
+            if arrays is None:
+                arrays = cip.layer_arrays(self.cip, key, self.layer_name(layer), "background")
+            with self._key_lock(key, layer):
+                made = None if arrays is None else self._made_whole(key, arrays, "predownload")
+                if made is not None:
+                    self._store(path, made)
+                    self._stand_in_drop(path + "#whole")
+                    return True
         if os.path.exists(path):
             return False
         with self._key_lock(key, layer):

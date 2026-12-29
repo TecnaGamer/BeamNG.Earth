@@ -94,7 +94,6 @@ class Week:
         self.manifest = json.dumps(m).encode()
 
 
-@unittest.skipIf(ts.duckdb is None, "DuckDB not installed")
 class OwnWaysLanesTest(unittest.TestCase):
     """A segment of several ways whose main one lies outside the cell takes its lanes from its ways in the cell
     (osmjoin.rs osm_own_way_lanes; GitHub #1768: three lanes were two in one cell and four in the next)."""
@@ -130,6 +129,7 @@ class OwnWaysLanesTest(unittest.TestCase):
         self.assertTrue(np.isnan(self.lanes("primary", ways, {2: {"lanes": 4}, 3: {}})[1]))
 
 
+@unittest.skipIf(ts.duckdb is None, "DuckDB not installed")
 class JoinAtDecodeTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

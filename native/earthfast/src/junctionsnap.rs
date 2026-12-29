@@ -149,6 +149,8 @@ pub fn snap_junctions<'py>(
             let e = if end == 0 { 0 } else { len - 1 };
             let (x, y) = (p[e][0], p[e][1]);
             let mut best: Option<(f64, f64)> = None;
+            let mut moved: Option<(f64, f64)> = None; // (the nearest two-way of its class a moved one-way ends beside)
+            let mut goes_on = false; // (a road of its class goes on from this very end: it was not moved off it)
             for k in 0..np {
                 let b = boxes[k];
                 if k == j || rank[k] < rank[j] || !(b[0] <= x && x <= b[2] && b[1] <= y && y <= b[3]) {
@@ -162,12 +164,20 @@ pub fn snap_junctions<'py>(
                 if dist > half[k] + reach {
                     continue;
                 }
-                if rank[k] == rank[j] && from_end < end_m && !(oneway[j] && !oneway[k] && dist > SAME_NODE_M) {
-                    continue; // the same class end to end: a road's continuation, not a junction
+                if rank[k] == rank[j] && from_end < end_m {
+                    // the same class end to end: a road's continuation, not a junction
+                    goes_on |= dist <= SAME_NODE_M;
+                    if oneway[j] && !oneway[k] && moved.map_or(true, |m| dist < m.0) {
+                        moved = Some((dist, zq));
+                    }
+                    continue;
                 }
                 if best.map_or(true, |bst| dist < bst.0) {
                     best = Some((dist, zq));
                 }
+            }
+            if let Some(m) = moved.filter(|m| !goes_on && best.map_or(true, |b| m.0 < b.0)) {
+                best = Some(m);
             }
             let Some((_, zq)) = best else { continue };
             let delta = zq - zz[o0 + e];

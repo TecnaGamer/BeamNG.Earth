@@ -1726,6 +1726,11 @@ class JunctionTest(unittest.TestCase):
         self.assertAlmostEqual(end(one), 10.0, delta=0.05)
         self.assertEqual(end(two), 11.8, "a two-way's end there: a continuation, as before")
         self.assertEqual(end(one, y=0.5), 11.8, "at the node itself: the chains' and the pins' matter")
+        # one that goes on into a two-way from its own end was not moved: another trunk's end beside it is not its road
+        link, on = plan((0.0, 0.0), (0.0, -50.0), 10.0, 10.0), plan((0.0, 0.0), (60.0, 0.0), 10.0, 10.0)
+        other = plan((0.0, 3.0), (-60.0, 30.0), 11.5, 11.5)
+        grading.snap_junctions([link, on, other], [one, two, two])
+        self.assertEqual((float(link.z[0]), float(on.z[0]), float(other.z[0])), (10.0, 10.0, 11.5))
 
 
 class DirtEndsTest(unittest.TestCase):
