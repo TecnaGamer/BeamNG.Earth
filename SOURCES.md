@@ -132,7 +132,7 @@ Rhineland-Palatinate (`geo4.service24.rlp.de`), Japan (`cyberjapandata.gsi.go.jp
 
 The SR16 fetch uses WMS 1.3.0 `GetMap` with `CRS=EPSG:3857`, a map cell's bounds and a 256 × 256
 transparent PNG. The server requests these on demand through `netfetch` and caches them locally under
-`mapdata/sr16-wms-v1/`. The [published legend](https://register.geonorge.no/data/documents/tegneregler_sr16_v2_presentasjonsregler-nibio-sr16-20220128_.pdf)
+`mapdata/sr16-wms-v1-<half-year>/`, reading them again each half-year. The [published legend](https://register.geonorge.no/data/documents/tegneregler_sr16_v2_presentasjonsregler-nibio-sr16-20220128_.pdf)
 defines the three solid colours the native kernel reads. Mixed stands and cells without coverage
 keep the existing tree groups. The project uses its existing Overture country index to check the
 cell and tree locations. No SR16 data is bundled.
