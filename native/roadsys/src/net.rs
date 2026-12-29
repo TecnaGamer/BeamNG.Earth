@@ -226,10 +226,10 @@ impl Stroke {
 
     /// The row's boundary points at station s (row_offsets).
     pub fn row_points(&self, s: f64, off: &[f64], out: &mut Vec<P2>) {
-        let mut ts = Vec::new();
+        let mut ts = Vec::with_capacity(off.len());
         let (p, n) = self.row_offsets(s, off, &mut ts);
         out.clear();
-        for &t in &ts { out.push(add(p, scale(n, t))); }
+        out.extend(ts.iter().map(|&t| add(p, scale(n, t))));
     }
 
     /// Boundary offsets t_0 >= t_1 >= ... >= t_S (m, + left of the stroke) at station s (with its mapped areas'
@@ -244,7 +244,9 @@ impl Stroke {
     pub fn offsets_raw(&self, s: f64, area: Option<[f64; 5]>, out: &mut Vec<f64>) {
         out.clear();
         let n = self.slots.len();
-        let mut ws: Vec<f64> = self.slots.iter().map(|k| k.w(s)).collect();
+        let (mut few, mut many) = ([0.0f64; 24], Vec::new());       // (no allocation for a row: asked by the million)
+        let ws: &mut [f64] = if n <= few.len() { &mut few[..n] } else { many.resize(n, 0.0); &mut many };
+        for (w, k) in ws.iter_mut().zip(&self.slots) { *w = k.w(s); }
         if let Some(a) = area {
             for k in 0..n { if self.slots[k].kind == K_LANE { ws[k] *= a[0]; } }
             if a[4] != 1.0 { for k in 0..n { if is_strip(self.slots[k].kind) { ws[k] *= a[4]; } } }
@@ -252,14 +254,14 @@ impl Stroke {
             if let Some(k) = (0..n).rev().find(|&k| ws[k] > 1e-6) { if self.slots[k].kind == K_SHOULDER { ws[k] = (ws[k] + a[2]).max(0.0); } }
         }
         let dt = area.map(|a| a[3]).unwrap_or(0.0);
-        self.offsets_ws(s, &ws, area.map(|a| a[0]).unwrap_or(1.0), out);
+        self.offsets_ws(s, ws, area.map(|a| a[0]).unwrap_or(1.0), out);
         if dt != 0.0 { for t in out.iter_mut() { *t += dt; } }
     }
 
-    /// lane_f: the factor the lanes of ws0 already have (the areas').
-    fn offsets_ws(&self, s: f64, ws0: &[f64], mut lane_f: f64, out: &mut Vec<f64>) {
+    /// ws: the slots' widths at s (squeezed here). lane_f: the factor its lanes already have (the areas').
+    fn offsets_ws(&self, s: f64, ws: &mut [f64], mut lane_f: f64, out: &mut Vec<f64>) {
         let n = self.slots.len();
-        let mut ws: Vec<f64> = ws0.to_vec();
+        out.reserve(n + 1);
         let mut squeeze = 1.0;
         if !self.lane_scale.is_empty() {
             let c = &self.lane_scale;
@@ -1763,6 +1765,13 @@ pub const SIGN_MARGIN_M: f64 = 0.25;     // roads.SIGN_MARGIN_M
 pub const SIGN_MIN_M: f64 = 2.0;         // roads.SIGN_MIN_M
 pub const SIGN_MAX_M: f64 = 8.0;         // roads.SIGN_MAX_M
 
+/// The box of points p with a metre round it.
+fn padded_box(p: &[P2]) -> (P2, P2) {
+    let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+    for v in p { for x in 0..2 { lo[x] = lo[x].min(v[x] - 1.0); hi[x] = hi[x].max(v[x] + 1.0); } }
+    (lo, hi)
+}
+
 /// (M5) The structure strokes' crossings of the railway lines round the read (place.rails: lines at ground level),
 /// each a floor of the line's clearance + the structure's depth; strokes in index order, crossings along each in
 /// station order.
@@ -1771,11 +1780,17 @@ fn rail_floors(net: &mut Net) {
     for (si, st) in net.strokes.iter().enumerate() {
         if !st.sup.iter().any(|u| u.kind == SUP_STRUCT) { continue; }
         let mut here: Vec<RailFloor> = Vec::new();
+        // (a rail piece away from the stroke's box, then a piece of the stroke away from the rail piece's, crosses
+        // nothing: most of the read's pairs)
+        let (slo, shi) = padded_box(&st.line.p);
         for (rp, clear) in &net.rails {
             for w in rp.windows(2) {
+                let (c, d) = (w[0], w[1]);
+                let (lo, hi) = padded_box(w);
+                if (0..2).any(|x| hi[x] < slo[x] || lo[x] > shi[x]) { continue; }
                 for k in 0..st.line.p.len().saturating_sub(1) {
                     let (a, b) = (st.line.p[k], st.line.p[k + 1]);
-                    let (c, d) = (w[0], w[1]);
+                    if (0..2).any(|x| a[x].max(b[x]) < lo[x] || a[x].min(b[x]) > hi[x]) { continue; }
                     let r = sub(b, a);
                     let q = sub(d, c);
                     let den = cross(r, q);

@@ -442,54 +442,106 @@ fn rcm(adj: &[Vec<usize>]) -> Vec<usize> {
     order
 }
 
-/// heights.rs ldl_solve's loops on envelope rows (rows[i] holds columns first[i]..=i).
-fn ldl(n: usize, first: &[usize], rows: &mut [Vec<f64>], rhs: &[f64]) -> Option<Vec<f64>> {
+/// heights.rs ldl_solve's loops on envelope rows, one after another in rows: row i, at start[i], holds columns
+/// first[i]..=i. Every sum runs in column order.
+fn ldl(first: &[usize], start: &[usize], rows: &mut [f64], mut y: Vec<f64>) -> Option<Vec<f64>> {
+    let n = y.len();
     let mut d = vec![0.0f64; n];
+    let mut ld = vec![0.0f64; n];       // (row i's entries by their column's d, from column first[i] on)
     for i in 0..n {
         let fi = first[i];
+        let (done, rest) = rows.split_at_mut(start[i]);
+        let ri = &mut rest[..=i - fi];
         for j in fi..i {
             let fj = first[j];
-            let k0 = fi.max(fj);
-            let mut acc = rows[i][j - fi];
-            for k in k0..j { acc -= rows[i][k - fi] * d[k] * rows[j][k - fj]; }
-            rows[i][j - fi] = acc / d[j];
+            let k0 = fi.max(fj).min(j);
+            let rj = &done[start[j] + k0 - fj..start[j] + j - fj];
+            let mut acc = ri[j - fi];
+            for (a, b) in ld[k0 - fi..j - fi].iter().zip(rj) { acc -= a * b; }
+            let l = acc / d[j];
+            ri[j - fi] = l;
+            ld[j - fi] = l * d[j];
         }
-        let mut acc = rows[i][i - fi];
-        for k in fi..i { let l = rows[i][k - fi]; acc -= l * l * d[k]; }
+        let mut acc = ri[i - fi];
+        for (l, dk) in ri[..i - fi].iter().zip(&d[fi..i]) { acc -= l * l * dk; }
         if !(acc > 0.0) || !acc.is_finite() { return None; }
         d[i] = acc;
     }
-    let mut y = rhs.to_vec();
     for i in 0..n {
         let fi = first[i];
         let mut acc = y[i];
-        for k in fi..i { acc -= rows[i][k - fi] * y[k]; }
+        for (l, yk) in rows[start[i]..start[i] + i - fi].iter().zip(&y[fi..i]) { acc -= l * yk; }
         y[i] = acc;
     }
     for i in 0..n { y[i] /= d[i]; }
     for i in (0..n).rev() {
         let fi = first[i];
         let yi = y[i];
-        for k in fi..i { y[k] -= rows[i][k - fi] * yi; }
+        for (l, yk) in rows[start[i]..start[i] + i - fi].iter().zip(&mut y[fi..i]) { *yk -= l * yi; }
     }
     if y.iter().all(|v| v.is_finite()) { Some(y) } else { None }
 }
 
-/// Solve (sum_terms) on n variables in factor order pos: trip (i, j, v) for every (i, j) and (j, i) term pair.
-fn solve_sym(n: usize, pos: &[usize], trip: &[(usize, usize, f64)], rhs: &[f64]) -> Option<Vec<f64>> {
-    let mut low: Vec<(usize, usize, f64)> = trip.iter().filter_map(|&(i, j, v)| {
-        let (a, b) = (pos[i], pos[j]);
-        if a >= b { Some((a, b, v)) } else { None }
-    }).collect();
-    low.sort_by(|x, y| (x.0, x.1).cmp(&(y.0, y.1)));
-    let mut first: Vec<usize> = (0..n).collect();
-    for &(r, c, _) in &low { if c < first[r] { first[r] = c; } }
-    let mut rows: Vec<Vec<f64>> = (0..n).map(|i| vec![0.0; i - first[i] + 1]).collect();
-    for &(r, c, v) in &low { rows[r][c - first[r]] += v; }
-    let mut b = vec![0.0; n];
-    for i in 0..n { b[pos[i]] = rhs[i]; }
-    let y = ldl(n, &first, &mut rows, &b)?;
-    Some((0..n).map(|i| y[pos[i]]).collect())
+/// The normal equations of a problem's objective in factor order pos, kept for its rounds: each adds its own limits to
+/// a copy (an entry's terms summed in the order given, the objective's first).
+struct Sym<'a> { pos: &'a [usize], first: Vec<usize>, start: Vec<usize>, rows: Vec<f64>, rhs: &'a [f64] }
+
+/// Where each envelope row starts, and their length together.
+fn row_starts(first: &[usize]) -> (Vec<usize>, usize) {
+    let mut at = 0;
+    let start = first.iter().enumerate().map(|(i, &f)| { let a = at; at += i - f + 1; a }).collect();
+    (start, at)
+}
+
+impl<'a> Sym<'a> {
+    /// trip: (i, j, v) for every (i, j) and (j, i) term pair of the objective.
+    fn new(pos: &'a [usize], trip: &[(usize, usize, f64)], rhs: &'a [f64]) -> Sym<'a> {
+        let mut first: Vec<usize> = (0..pos.len()).collect();
+        for &(i, j, _) in trip {
+            let (r, c) = (pos[i], pos[j]);
+            if c < first[r] { first[r] = c; }
+        }
+        let (start, len) = row_starts(&first);
+        let mut rows = vec![0.0; len];
+        for &(i, j, v) in trip {
+            let (r, c) = (pos[i], pos[j]);
+            if r >= c { rows[start[r] + c - first[r]] += v; }
+        }
+        Sym { pos, first, start, rows, rhs }
+    }
+
+    /// The solution with w (form - bound)^2 of every limit in held added.
+    fn solve<'b>(&self, held: impl Iterator<Item = &'b Ineq> + Clone) -> Option<Vec<f64>> {
+        let (n, pos) = (self.pos.len(), self.pos);
+        let mut first = self.first.clone();
+        for c in held.clone() {
+            let t = &c.f.t[..c.f.n];
+            let lo = t.iter().map(|x| pos[x.0]).min().unwrap_or(0);
+            for x in t { let r = pos[x.0]; if lo < first[r] { first[r] = lo; } }
+        }
+        let (start, len) = row_starts(&first);
+        let mut rows = vec![0.0; len];
+        for i in 0..n {
+            let k = i - self.first[i] + 1;
+            let end = start[i] + i - first[i] + 1;
+            rows[end - k..end].copy_from_slice(&self.rows[self.start[i]..self.start[i] + k]);
+        }
+        let mut b = vec![0.0; n];
+        for i in 0..n { b[pos[i]] = self.rhs[i]; }
+        for c in held {
+            let t = &c.f.t[..c.f.n];
+            for &(ia, ca) in t {
+                let r = pos[ia];
+                b[r] += c.w * ca * c.bound;
+                for &(ib, cb) in t {
+                    let k = pos[ib];
+                    if r >= k { rows[start[r] + k - first[r]] += c.w * ca * cb; }
+                }
+            }
+        }
+        let y = ldl(&first, &start, &mut rows, b)?;
+        Some(pos.iter().map(|&p| y[p]).collect())
+    }
 }
 
 /// Add w (form - r)^2 to the normal equations.
@@ -578,16 +630,14 @@ impl Qp {
         let order = rcm(&adj);
         let mut pos = vec![0usize; n];
         for (k, &v) in order.iter().enumerate() { pos[v] = k; }
+        let sym = Sym::new(&pos, &self.trip, &self.rhs);
         let mut active = vec![false; self.cons.len()];
         let mut released = vec![0u8; self.cons.len()];
         let mut zz = self.guess.clone();
         let mut rounds = 0;
         for _r in 0..ROUNDS {
             rounds += 1;
-            let mut trip = self.trip.clone();
-            let mut rhs = self.rhs.clone();
-            for (k, c) in self.cons.iter().enumerate() { if active[k] { add_sq(&mut trip, &mut rhs, &c.f, c.bound, c.w); } }
-            match solve_sym(n, &pos, &trip, &rhs) {
+            match sym.solve(self.cons.iter().zip(&active).filter(|x| *x.1).map(|x| x.0)) {
                 Some(v) => zz = v,
                 None => { stats.factor_fail += 1; break; }
             }
@@ -616,7 +666,7 @@ impl Qp {
             let slack = if c.ge { v - c.bound } else { c.bound - v };
             if active[k] { 2.0 * c.w * slack > RELEASE_MULT } else { slack < -1e-3 }
         });
-        if unfinished { rounds += self.finish(&pos, &mut zz, stats); }
+        if unfinished { rounds += self.finish(&sym, &mut zz, stats); }
         if rounds > stats.rounds_max { stats.rounds_max = rounds; }
         for v in zz.iter_mut() { *v = (*v * 1000.0).round() / 1000.0; }
         let mut s = store().lock().unwrap();
@@ -634,12 +684,11 @@ impl Qp {
     /// its bound costs w short^2) is convex and piecewise quadratic: from zz, each round goes to the solution of the
     /// limits short there, as far as the objective falls on the way (Newton with an exact line search: no limit can
     /// cycle), until that set is the solution's own. Returns the rounds.
-    fn finish(&self, pos: &[usize], zz: &mut Vec<f64>, stats: &mut ProfStats) -> usize {
+    fn finish(&self, sym: &Sym, zz: &mut Vec<f64>, stats: &mut ProfStats) -> usize {
         let short = |c: &Ineq, v: f64| if c.ge { c.bound - v } else { v - c.bound };
         for r in 0..FINISH_ROUNDS {
-            let (mut trip, mut rhs) = (self.trip.clone(), self.rhs.clone());
-            for c in &self.cons { if short(c, c.f.val(zz)) > 0.0 { add_sq(&mut trip, &mut rhs, &c.f, c.bound, c.w); } }
-            let Some(to) = solve_sym(self.n, pos, &trip, &rhs) else { stats.factor_fail += 1; return r; };
+            let held: Vec<&Ineq> = self.cons.iter().filter(|c| short(c, c.f.val(zz)) > 0.0).collect();
+            let Some(to) = sym.solve(held.iter().copied()) else { stats.factor_fail += 1; return r; };
             let d: Vec<f64> = to.iter().zip(zz.iter()).map(|(a, b)| a - b).collect();
             // half the objective's slope along d at zz + t d: a + t b from the terms, and each limit's own
             let (mut a, mut b) = (0.0, 0.0);
@@ -2027,6 +2076,70 @@ fn lin_sec(sp: &Span, h: f64, s: f64, sign: f64, t: &mut Vec<(usize, f64)>) {
 mod tests {
     use super::*;
 
+    /// A problem's rows kept from round to round (Sym) give every bit of the solution by the matrix entries sorted and
+    /// summed anew: base terms, limits that widen a row's envelope, limits on one variable twice.
+    #[test]
+    fn rounds_from_kept_rows_equal_the_entries_summed_anew() {
+        let anew = |pos: &[usize], trip: &[(usize, usize, f64)], rhs: &[f64]| -> Option<Vec<f64>> {
+            let n = pos.len();
+            let mut low: Vec<(usize, usize, f64)> = trip.iter().map(|&(i, j, v)| (pos[i], pos[j], v)).filter(|x| x.0 >= x.1).collect();
+            low.sort_by(|x, y| (x.0, x.1).cmp(&(y.0, y.1)));
+            let mut first: Vec<usize> = (0..n).collect();
+            for &(r, c, _) in &low { if c < first[r] { first[r] = c; } }
+            let mut m = vec![vec![0.0; n]; n];
+            for &(r, c, v) in &low { m[r][c] += v; }
+            let mut d = vec![0.0; n];
+            for i in 0..n {
+                for j in first[i]..i {
+                    let mut acc = m[i][j];
+                    for k in first[i].max(first[j])..j { acc -= m[i][k] * d[k] * m[j][k]; }
+                    m[i][j] = acc / d[j];
+                }
+                let mut acc = m[i][i];
+                for k in first[i]..i { acc -= m[i][k] * m[i][k] * d[k]; }
+                if !(acc > 0.0) || !acc.is_finite() { return None; }
+                d[i] = acc;
+            }
+            let mut y = vec![0.0; n];
+            for i in 0..n { y[pos[i]] = rhs[i]; }
+            for i in 0..n { for k in first[i]..i { y[i] -= m[i][k] * y[k]; } }
+            for i in 0..n { y[i] /= d[i]; }
+            for i in (0..n).rev() { for k in first[i]..i { y[k] -= m[i][k] * y[i]; } }
+            Some((0..n).map(|i| y[pos[i]]).collect())
+        };
+        let mut seed = 7u64;
+        let mut rnd = |m: usize| { seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); (seed >> 33) as usize % m };
+        let mut solved = 0;
+        for case in 0..200 {
+            let n = 2 + rnd(30);
+            let mut pos: Vec<usize> = (0..n).collect();
+            for i in (1..n).rev() { pos.swap(i, rnd(i + 1)); }
+            let (mut trip, mut rhs) = (Vec::new(), vec![0.0; n]);
+            // (one variable in ten cases without a term of its own: not solvable until a limit holds it, if one does)
+            for i in 0..n {
+                if case % 10 == 0 && i == 0 { continue; }
+                add_sq(&mut trip, &mut rhs, &mklin(&[(i, 1.0)]), rnd(1000) as f64 * 0.013, 0.1 + rnd(9) as f64 * 0.37);
+            }
+            for _ in 0..n {
+                let (a, b) = (1 + rnd(n - 1), 1 + rnd(n - 1));
+                add_sq(&mut trip, &mut rhs, &mklin(&[(a, 1.0), (b, -0.7)]), 0.3, 1.0 / (1 + rnd(7)) as f64);
+            }
+            let cons: Vec<Ineq> = (0..rnd(12)).map(|_| Ineq {
+                f: mklin(&[(rnd(n), 0.3), (rnd(n), 0.7), (rnd(n), -1.0)]), bound: rnd(50) as f64 * 0.11, ge: true, w: 1e3 * (1 + rnd(5)) as f64, kind: 1, orig: f64::NAN }).collect();
+            let sym = Sym::new(&pos, &trip, &rhs);
+            for round in 0..3 {
+                let held: Vec<&Ineq> = cons.iter().enumerate().filter(|(k, _)| round == 0 || (k + round) % 3 == 0).map(|x| x.1).collect();
+                let (mut t, mut r) = (trip.clone(), rhs.clone());
+                for c in &held { add_sq(&mut t, &mut r, &c.f, c.bound, c.w); }
+                let bits = |v: Option<Vec<f64>>| v.map(|v| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>());
+                let want = bits(anew(&pos, &t, &r));
+                solved += want.is_some() as usize;
+                assert_eq!(bits(sym.solve(held.iter().copied())), want, "case {} round {}", case, round);
+            }
+        }
+        assert!(solved > 500 && solved < 600, "{}", solved);
+    }
+
     /// (M3) The active set lets a limit go once the solution leaves it on its feasible side: x0 >= 1 and x0 - x1 >= 3
     /// with both pulled to 0 end at (1.5, -1.5) (only the second binds), not with x0 held at 1 as penalty rounds kept it.
     #[test]
@@ -2065,6 +2178,23 @@ mod tests {
         let (z1, n1) = solve_with(vec![(vec![[0.0, -50.0], [0.0, 50.0]], 7.0)]);
         assert_eq!(n1, 1);
         assert!(z1 >= 4.0 + 7.0 + crate::net::DECK_FULL_M - 0.1, "{z1}");
+    }
+
+    /// The railway pieces and stroke pieces passed over by their boxes cross nothing: a line that ends right on the
+    /// deck's axis, one that crosses at the deck's corner of a bend and one along a skew count; one that stops 1 cm
+    /// short of the axis, or crosses where the road is on the ground, does not.
+    #[test]
+    fn a_railway_that_just_reaches_the_deck_counts() {
+        let floors = |rail: Vec<P2>| {
+            let place = crate::io::Place { segs: vec![seg("p", &[[-600.0, 0.0], [0.0, 0.0], [600.0, 80.0]], Some((0.4, 0.6)))], rails: vec![(rail, 7.0)], ..Default::default() };
+            crate::net::build(&place, &[0]).rail_floors.len()
+        };
+        assert_eq!(floors(vec![[-50.0, -40.0], [-50.0, 0.0]]), 1);
+        assert_eq!(floors(vec![[-50.0, -40.0], [-50.0, -0.01]]), 0);
+        assert!(floors(vec![[0.0, -40.0], [0.0, 40.0]]) >= 1);
+        assert_eq!(floors(vec![[-900.0, -900.0], [-700.0, -800.0], [-60.0, -20.0], [-20.0, 20.0], [700.0, 900.0]]), 1);
+        assert_eq!(floors(vec![[-400.0, -40.0], [-400.0, 40.0]]), 0);
+        assert_eq!(floors(vec![[-900.0, 300.0], [900.0, 300.0]]), 0);
     }
 
     /// (QP 14, #1457) A lower deck passes under another one and leads into a tunnel; past the crossing the survey saw the
@@ -2133,7 +2263,7 @@ mod tests {
                 + qp.cons.iter().map(|c| { let v = c.f.val(z); let s = if c.ge { c.bound - v } else { v - c.bound }; if s > 0.0 { c.w * s * s } else { 0.0 } }).sum::<f64>();
             let pos: Vec<usize> = (0..n).collect();
             let mut z: Vec<f64> = (0..n).map(|_| 5.0 * rnd()).collect();
-            let rounds = qp.finish(&pos, &mut z, &mut ProfStats::default());
+            let rounds = qp.finish(&Sym::new(&pos, &qp.trip, &qp.rhs), &mut z, &mut ProfStats::default());
             assert!(rounds < FINISH_ROUNDS, "{rounds}");
             let least = cost(&z);
             for i in 0..n { for d in [-1e-3, 1e-3] { let mut y = z.clone(); y[i] += d; assert!(cost(&y) > least, "{i}"); } }

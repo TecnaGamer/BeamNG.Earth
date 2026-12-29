@@ -7492,6 +7492,10 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // (bridgepiers: roads.pier_sites; a pier clear of the widths of the roads and the decks under its bridge)
     m.add_function(wrap_pyfunction!(bridgepiers::bridge_pier_arcs, m)?)?;
     m.add_function(wrap_pyfunction!(bridgepiers::deck_truss_depths, m)?)?;
+    m.add("BRIDGE_SUPPORTS_ABI", bridgepiers::SUPPORTS_ABI)?;    // (the next three; bridgetypes.supports_api)
+    m.add_function(wrap_pyfunction!(bridgepiers::lines_near_box, m)?)?;
+    m.add_function(wrap_pyfunction!(bridgepiers::clear_of_lines, m)?)?;
+    m.add_function(wrap_pyfunction!(bridgepiers::pier_obstacles, m)?)?;
     // (railpiers: rail_pier_sites; railways._sited counted only the roads the track crosses at grade)
     m.add_function(wrap_pyfunction!(railpiers::rail_pier_sites, m)?)?;
     // 267: 266 and the in-game reports' privacy scrub, log tails and upload body (reportpack: report_scrub, report_scrub_json,
