@@ -11967,7 +11967,7 @@ class Connection:
     def set_rim_skirt(self, on):
         """"Fill terrain gaps" switched (message graphics, rimSkirt). On: the block in use, sent without its short banks'
         rock, is named again with it (terrain_refresh of the same .ter: the mod takes the rock alone, no ground is
-        loaded). Not while an older version's world is swapped out: only the swap replaces its blocks."""
+        loaded). Not while an older version's world is swapped out: stale_swap names it once it is committed."""
         if on == self.rim_skirt:
             return
         self.rim_skirt = on
@@ -13659,12 +13659,14 @@ class Connection:
                     tr.swap_begin(token)
             self.send({"type": "swap_begin", "anchorId": anchor.id, "gen": token})
             # 3. what changed, staged
-            blocks = 0
+            blocks, banked = 0, set()       # (banked: the blocks named with their short banks' rock)
             for key, (info, same) in fresh.items():
                 if not same:
                     blocks += 1
-                    self.send({"type": "terrain_refresh", "anchorId": key[0], "swap": token,
-                               **self.terrain_msg(key, info)})
+                    msg = self.terrain_msg(key, info)
+                    if "cutBanks" in msg:
+                        banked.add(key)
+                    self.send({"type": "terrain_refresh", "anchorId": key[0], "swap": token, **msg})
             if getattr(tr, "geo", False) and hasattr(tr, "redo_all"):
                 tr.redo_all()
                 local_swap = getattr(self, "road_patch", False)
@@ -13718,6 +13720,10 @@ class Connection:
                 s.hm_sent.append(key)
                 # (the older block's own files: once the mod no longer needs them for a rollback)
                 s.retire_terrain(block_files(old))
+        if getattr(self, "rim_skirt", False):
+            for key in fresh:           # (the setting turned on while the older version was shown: banks_later held
+                if key not in banked:   # its rock back, and a block that came out the same was not named again)
+                    self.banks_later(key, s.hm[key])
         for k in [k for k, info in list(s.hm.items()) if k[0] == anchor.id and info.get("stale")]:
             if k not in s.hm_committed and k not in list(s.hm_sent)[-2:]:
                 info = s.hm.pop(k)       # (older blocks nobody shows: built again when asked for)
