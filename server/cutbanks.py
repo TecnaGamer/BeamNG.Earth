@@ -5,6 +5,7 @@ second terrain sample, land-cover lookup or full-resolution float height grid.
 """
 import logging
 import os
+import threading
 
 import numpy as np
 
@@ -13,6 +14,7 @@ log = logging.getLogger('earthd.cutbanks')
 REPEAT_M = 48.
 MAX_CELLS = 5120
 MAX_BYTES = 320 * 1024
+_ADDING = tuple(threading.Lock() for _ in range(16))    # add(): one at a time a block (two may share a lock: a wait)
 
 
 def _seeds(q, scale):
@@ -130,10 +132,16 @@ def mesh(qgrid, idx, square, quantum, origin):
 def add(info, out_dir):
     """The rock on a finished block's short banks, once: info["cutBanks"], None when it has none. Only for a player
     with "Fill terrain gaps" on (rimskirt.lua draws it), so not part of the block's build: the heights and materials
-    are read back from its .ter."""
+    are read back from its .ter (never on the event loop). Asked twice at once, the second waits for the first's."""
     import cliffsettings
     if "cutBanks" in info or info.get("provisional") or not cliffsettings.SETTINGS.projected:
         return
+    with _ADDING[hash(info.get("ter")) % len(_ADDING)]:
+        if "cutBanks" not in info:
+            _add(info, out_dir)
+
+
+def _add(info, out_dir):
     if info.get("ter") and info.get("mats"):
         try:
             with open(os.path.join(out_dir, info["ter"]), 'rb') as f:
