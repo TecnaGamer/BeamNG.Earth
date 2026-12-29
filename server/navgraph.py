@@ -415,7 +415,7 @@ class _Roads(dict):
 
     def reach(self, fid):
         """m a node of fid's family may stand off its family's other deck lines: SECTION_DECK_M past the furthest its
-        sections are placed (a four-lane motorway's section placed right_of:1 stands 4 m off, five lanes 6 m: Codex
+        sections are placed (a four-lane motorway's section placed right_of:1 stands 3.7 m off, five lanes 5.55 m: Codex
         review of PR #1395)."""
         return SECTION_DECK_M + self.shifts.get(_road_id(fid), 0.0)
 
