@@ -3,6 +3,7 @@
 // as indexes into a list of https URLs) and downloads a release; addons.lua hands the file to the game's mod manager.
 // The game's UI browser cannot fetch anything itself: everything comes through Lua.
 import { ref, computed } from "vue"
+import { t, criticalText, confirmationShown, date, notice, number } from "./i18n.js"
 import { engineLua, openLink } from "./earthSettingsStore.js"
 
 export const cards = ref([])
@@ -16,6 +17,7 @@ export const consentFor = ref("")      // the add-on whose notice is showing (In
 export const actionMsg = ref({})       // id -> the last refusal from Lua ("needs your agreement first", ...)
 export const adding = ref(null)        // Add from GitHub: { state, text, id } (addons.lua)
 let detailSerial = -1
+let consentOffer = ""                  // ... and the offer that notice is about
 let timer = null
 let users = 0
 
@@ -33,7 +35,7 @@ function call(script, cb) {
 export function poll() {
   call("uiAddons()", res => {
     if (!res || res.ok === false) {
-      listError.value = (res && res.error) || "BeamNG.Earth is not loaded"
+      listError.value = (res && res.error) || notice("addons.modUnavailable")
       return
     }
     cards.value = Array.isArray(res.addons) ? res.addons : []
@@ -73,27 +75,88 @@ export function open(id) {
 export function back() {
   openId.value = ""
   detail.value = null
-  consentFor.value = ""
+  cancelConsent()
 }
 
-// Install / Update: the first time for an add-on, its notice first (the author, not made by BeamNG.Earth)
+// The file an Install press is about: its version and name, shown beside the button and in the notice
+export function offerRelease(card) {
+  return criticalText("addons.offerRelease", "Version {version} · {file}", { version: card.latest, file: card.assetName })
+}
+
+// The notice before the first install. "warning" is empty when a part of it could not be shown: then nothing can be agreed to
+export function installCopy(card) {
+  if (!card) return null
+  const review = card.reviewed
+    ? criticalText("addons.beamNGEarthHasLookedThrough", "BeamNG.Earth has looked through this version's files.")
+    : criticalText("addons.beamNGEarthHasNotReviewed", "BeamNG.Earth has not reviewed this version.")
+  const access = card.kind === "companion"
+    ? criticalText("addons.itIsAProgramThat", "It is a program that runs on this computer beside the game (with BeamNG.Earth's own Python), with the same access as any program you run.")
+    : criticalText("addons.itRunsInsideYourGame", "It runs inside your game like any other mod you install, with the same access.")
+  const source = card.local
+    ? criticalText("addons.itIsAFileOn", "It is a file on this computer (the local list).")
+    : criticalText("addons.itIsDownloadedFromGithub", "It is downloaded from github.com/{repo}", { repo: card.repo })
+  const parts = [
+    offerRelease(card),
+    criticalText("addons.madeByNotUs", "This add-on is made by {author}, not by BeamNG.Earth.", { author: card.author }),
+  ]
+  if (card.added) {
+    parts.push(
+      criticalText("addons.youAddedItYourselfIt", "You added it yourself: it is not on BeamNG.Earth's list and nobody has checked it."),
+      criticalText("addons.installItOnlyIfYou", "Install it only if you trust its author."))
+  }
+  parts.push(review, access, source)
+  const older = lines(card.oldFiles)
+  if (older.length) {
+    parts.push(criticalText("addons.olderCopiesRemoved", "The older copies {lines} in your mods folder are removed.", { lines: older.join(", ") }))
+  }
+  return {
+    title: criticalText("addons.install", "Install {name}?", { name: card.name }),
+    warning: card.author && parts.every(Boolean) ? parts.join("\n") : "",
+    accept: criticalText("addons.iAgreeInstall", "I agree, install"),
+    cancel: criticalText("addons.cancel", "Cancel"),
+  }
+}
+
+export function removeCopy(card) {
+  if (!card) return ""
+  return card.kind === "companion"
+    ? criticalText("addons.removeAndItsOwnData", "Remove {name} and its own data (its recorded drives) from this computer?", { name: card.name })
+    : criticalText("addons.removeFromYourModsFolder", "Remove {name} from your mods folder? Its own saves stay.", { name: card.name })
+}
+
+// Install / Update: the first time for an add-on, its notice first (the author, not made by BeamNG.Earth). The card's
+// offer (the file on show) goes with it: the server installs that file or none
 export function install(card) {
-  if (!card.consented && consentFor.value !== card.id) {
+  if (!card.consented) {
     consentFor.value = card.id
+    consentOffer = card.offer
     return
   }
-  const agreed = consentFor.value === card.id
-  consentFor.value = ""
-  call(`uiAddonInstall(${luaStr(card.id)}, ${agreed ? "true" : "false"})`, res => answer(card.id, res))
+  sendInstall(card, false, card.offer)
 }
 
-export function cancelConsent() { consentFor.value = "" }
+// "I agree, install": only with the whole notice on the screen (root: its element), for the offer it was opened with
+export function confirmInstall(card, root) {
+  if (consentFor.value !== card.id || !confirmationShown(root, installCopy(card))) return
+  const offer = consentOffer
+  cancelConsent()
+  sendInstall(card, true, offer)
+}
+
+function sendInstall(card, agreed, offer) {
+  call(`uiAddonInstall(${luaStr(card.id)}, ${agreed}, ${luaStr(offer || "")})`, res => answer(card.id, res))
+}
+
+export function cancelConsent() {
+  consentFor.value = ""
+  consentOffer = ""
+}
 
 // Add from GitHub: the pasted repository put on the player's own list (the server reads it on GitHub)
 export function addRepo(text) {
-  const t = String(text || "").trim()
-  if (!t) return
-  call(`uiAddonAdd(${luaStr(t)})`, res => {
+  const repo = String(text || "").trim()
+  if (!repo) return
+  call(`uiAddonAdd(${luaStr(repo)})`, res => {
     if (res && res.ok === false) adding.value = { state: "error", text: res.error || "Could not add it" }
     setTimeout(poll, 300)
   })
@@ -137,17 +200,17 @@ export function openDownload(url) { openLink(url) }
 // The card's state line: "Installed build-141 (update: build-142)", "Not installed", ...
 export function stateLine(c) {
   if (c.kind === "companion") {
-    if (!c.installed) return c.latest ? `Runs beside the game (latest: ${c.latest})` : "Runs beside the game"
-    let t = `Installed ${c.version || ""}`.trim() + (c.running ? ", running" : ", not running")
-    if (c.update && c.latest) t += ` (update: ${c.latest})`
-    return t
+    if (!c.installed) return c.latest ? t('addons.companionLatest', { version: c.latest }) : t('addons.runsBesideGame')
+    let label = t('addons.installed', { version: c.version || "" }).trim() + (c.running ? t("addons.running") : t("addons.notRunning"))
+    if (c.update && c.latest) label += t('addons.availableUpdate', { version: c.latest })
+    return label
   }
-  if (c.kind !== "beamng-mod") return "Download"
-  if (!c.installed) return c.latest ? `Not installed (latest: ${c.latest})` : "Not installed"
-  let t = `Installed ${c.version || ""}`.trim()
-  if (c.active === false) t += ", turned off"
-  if (c.update && c.latest) t += ` (update: ${c.latest})`
-  return t
+  if (c.kind !== "beamng-mod") return t('addons.download')
+  if (!c.installed) return c.latest ? t('addons.notInstalledLatest', { version: c.latest }) : t('addons.notInstalled')
+  let label = t('addons.installed', { version: c.version || "" }).trim()
+  if (c.active === false) label += t("addons.inactive")
+  if (c.update && c.latest) label += t('addons.availableUpdate', { version: c.latest })
+  return label
 }
 
 // A list from Lua: an array, or (Lua's tables reach the page as objects when empty or sparse) the object's values
@@ -159,19 +222,24 @@ export function lines(v) {
 
 export function size(n) {
   if (!n) return ""
-  if (n >= 1 << 20) return `${(n / (1 << 20)).toFixed(1)} MB`
+  if (n >= 1 << 20) return `${number(n / (1 << 20), 1)} MB`
   return `${Math.max(1, Math.round(n / 1024))} KB`
 }
 
 export function day(iso) {
-  const d = typeof iso === "string" ? iso.slice(0, 10) : ""
-  return d
+  return typeof iso === "string" && iso ? date(iso.slice(0, 10)) : ""
+}
+
+// A message of the server or the Lua side: the one about a changed offer in the player's language (addons.py OFFER_CHANGED)
+const OFFER_CHANGED = "The add-on offer changed or expired. Review the current offer and try again."
+export function actionText(text) {
+  return text === OFFER_CHANGED ? criticalText("addons.offerChanged", OFFER_CHANGED) : text || ""
 }
 
 export function progressText(st) {
   if (!st) return ""
   if (st.state === "progress" && st.total > 0) return `${st.text} ${Math.floor((100 * st.done) / st.total)} %`
-  return st.text || ""
+  return actionText(st.text)
 }
 
 export function start() {

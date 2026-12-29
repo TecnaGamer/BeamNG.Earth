@@ -176,6 +176,62 @@ class ServerTest(unittest.TestCase):
 
         asyncio.run(run())
 
+    def test_renew_slot_waits_for_warm_without_blocking_event_loop(self):
+        """Regression (PR #1328 review #1): renew_slot runs staging.replace + warm off the event loop and awaits
+        antivirus warm completion before resolving so the tile is never sent unwarmed."""
+        import asyncio
+        import threading
+        from types import SimpleNamespace
+        from unittest import mock
+        import staging
+
+        with tempfile.TemporaryDirectory() as d:
+            game = os.path.join(d, "BeamNG.drive", "current", "temp", "beamngEarth", "s")
+            os.makedirs(game)
+            s = earthd.Server(game, d)
+            try:
+                ck = (1, "0_0_0")
+                name = s.matslots.take(ck)
+                with open(os.path.join(s.out_dir, s.tile_name(*ck)), "wb") as fh:
+                    fh.write(b"head" + name.encode() + b"tail")
+                info = earthd.TileInfo([0, 0, 0], 0.0, None, 0.0, None, 0, 0.0, name, s.texture_name(1, "0_0_0"))
+                s.tiles[ck] = info
+                s.matslots.release(ck)
+                s.matslots.take("other")
+
+                entered, release = threading.Event(), threading.Event()
+                warm_paths, warm_threads = [], []
+
+                def held_warm(p):
+                    warm_paths.append(p)
+                    warm_threads.append(threading.current_thread().ident)
+                    entered.set()
+                    if not release.wait(5):
+                        raise AssertionError("warm not released")
+
+                async def run():
+                    loop_tid = threading.get_ident()
+                    anchor, tile = SimpleNamespace(id=ck[0]), SimpleNamespace(key=ck[1])
+                    s.anchors[ck[0]] = anchor
+                    fut = s.renew_slot(ck, info, anchor, tile)
+                    self.assertTrue(await asyncio.to_thread(entered.wait, 5))
+                    # Event loop stays responsive while warm is held open, and renewal waits for warm
+                    for _ in range(3):
+                        await asyncio.sleep(0.01)
+                        self.assertFalse(fut.done())
+                    release.set()
+                    renewed = await fut
+                    self.assertTrue(renewed.shape.startswith("slot_"))
+                    self.assertEqual(len(warm_paths), 1)
+                    self.assertEqual(os.path.basename(warm_paths[0]), renewed.shape)
+                    self.assertNotEqual(warm_threads[0], loop_tid)
+
+                with mock.patch.object(staging, "WARM_READ", True), mock.patch.object(staging, "warm", held_warm):
+                    asyncio.run(run())
+            finally:
+                s.tile_pool.shutdown(wait=True)
+                s.hm_pool.shutdown(wait=True)
+
     def test_reslot_again_restamps_the_files_own_name(self):
         """A tile renamed twice (a global far tile kept across rebases, its name reclaimed at each): the second rename
         restamps the name its own file carries, not the first rename's (that failed, and the tile was sent under a

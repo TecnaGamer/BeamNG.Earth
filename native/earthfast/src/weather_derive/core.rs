@@ -188,7 +188,8 @@ impl Requests {
         }
         url
     }
-    pub fn hourly_url(&self, lat_lon: Point, past: i64, forecast: i64) -> String {
+    pub fn hourly_url(&self, lat_lon: Point, past: i64, ahead: i64) -> String {
+        let forecast = i128::from(ahead) + 1;
         format!(
             "{}&hourly={}&past_hours={past}&forecast_hours={forecast}&{OPTIONS}",
             self.location(lat_lon),

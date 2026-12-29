@@ -32,7 +32,9 @@ RANK = {"motorway": 7, "trunk": 6, "primary": 5, "secondary": 4, "tertiary": 3, 
 MARGIN_M = 900.0                # the roads this far round a tile: its junctions and the nearby signs that thin it out
 REPEAT_M = (1609.344, 3218.688)  # a reminder about every mile in town and every two out of it (PR #363's 2 miles)
 CELL_FRAMES = 4                 # anchors a cell keeps its rows for
-STYLE_MUTCD, STYLE_VIENNA, STYLE_CANADA, STYLE_SWEDEN = 0, 1, 2, 3     # (the kernels draw STYLE_SWEDEN as STYLE_VIENNA)
+STYLE_MUTCD, STYLE_VIENNA, STYLE_CANADA, STYLE_SWEDEN, STYLE_POLAND, STYLE_BULGARIA = 0, 1, 2, 3, 4, 5
+# (the kernels place STYLE_SWEDEN, STYLE_POLAND and STYLE_BULGARIA as STYLE_VIENNA; their faces are drawn here:
+# sweden_mesh, poland_mesh, bulgaria_mesh)
 # speed_sign_mesh's material indices: white, red, metal, lettering, black (exit.materials.json's)
 MATERIALS = ['bne_exit_white', 'bne_guide_red', 'bne_exit_metal', 'bne_guide_letters_black', 'bne_guide_black']
 # C31 (sweden_mesh): Transportstyrelsen's artwork of the sign, tools/build_swedish_signs.py's sheet of 4 x 4 cells of
@@ -48,6 +50,10 @@ C31_POLE_X = -0.05
 C31_D = (0.60, 0.60, 0.90, 0.90)
 # m from the road to the lower edge: the Vienna mesh's mount(), within 1.0-2.0 m (TSFS 2019:74 1 kap. 13 §)
 C31_MOUNT_RURAL, C31_MOUNT_TOWN, C31_MIN_GROUND = 1.52, 2.0, 1.2
+# B-33 (poland_mesh): the road sign atlas's cells speed.pl_<value> (sign_roles.json), drawn by tools/build_sign_atlas.py
+# in the regulation's own digits (Dz.U. 2019 poz. 2311 zał. 1 rys. 9.2.41); 20 to 140 km/h, to 10 (pkt 3.2.34)
+B33_MIN, B33_MAX = 20.0, 140.0
+LAWS = {"BE", "BG"} # the countries whose limits by law the signs post where none is mapped (navgraph.road_mph; as SE's)
 _lock = threading.Lock()
 
 
@@ -55,24 +61,42 @@ NO_SIGN_CLASSES = {"track"}     # in the AI's graph (navgraph.DRIVE, GitHub #756
 
 def posted(mph_value, mph=True, face=STYLE_VIENNA):
     """The number on the sign of a limit of mph_value mph: mph (to 5) where mph are posted, else km/h (to 5), in Sweden
-    to 10 from 30 to 120 (slower: no sign); 0 for none."""
+    to 10 from 30 to 120 (slower: no sign), in Poland the limit itself where it is one the B-33 has (a ten from 20 to
+    140; any other, a mapped 25 or 15: no sign, never a rounded number above the limit the AI drives); 0 for none."""
     if mph_value is None or not np.isfinite(mph_value) or mph_value <= 0:
         return 0.0
     v = mph_value if mph else mph_value * 1.609344
     if face == STYLE_SWEDEN:
         return min(120.0, float(int(v / 10.0 + 0.5) * 10)) if v >= 25.0 else 0.0
+    if face == STYLE_POLAND:
+        k = float(int(v + 0.5))
+        return k if B33_MIN <= k <= B33_MAX and k % 10.0 == 0.0 else 0.0
+    if face == STYLE_BULGARIA:
+        # Art. 86(1): В26 displays a multiple of 10 km/h. Do not post a limit above the mapped value.
+        # Nothing below 20: the atlas has no such face (sign_roles.json speed.bg_<value>).
+        k = float(min(140, int((v + 1e-6) / 10.0) * 10))
+        return k if k >= 20.0 else 0.0
     return float(max(5, int(v / 5.0 + 0.5) * 5))
 
 
 def style(country, us):
-    """The sign face: MUTCD where a US state is (signstates), Canada's Rb-1, Sweden's C31, else the Vienna's."""
+    """The sign face: MUTCD where a US state is (signstates), Canada's Rb-1, Sweden's C31, Poland's B-33,
+    Bulgaria's В26, else the Vienna's."""
     if us:
         return STYLE_MUTCD
-    return {"CA": STYLE_CANADA, "SE": STYLE_SWEDEN}.get((country or "").upper(), STYLE_VIENNA)
+    return {"CA": STYLE_CANADA, "SE": STYLE_SWEDEN, "PL": STYLE_POLAND,
+            "BG": STYLE_BULGARIA}.get((country or "").upper(), STYLE_VIENNA)
 
 
-def _limits(feats, i, spec, mph, face):
-    """[(fraction, posted value)] of feature i from 0 on: road_mph (the AI's) on each piece of its speed rules."""
+def law_of(country):
+    """The country whose limits by law the signs post where none is mapped, or None (LAWS)."""
+    code = str(country or "").upper()
+    return code if code in LAWS else None
+
+
+def _limits(feats, i, spec, mph, face, law=None):
+    """[(fraction, posted value)] of feature i from 0 on: road_mph (the AI's) on each piece of its speed rules. law: the
+    country whose limits by law hold where none is mapped (LAWS; Sweden's come with its face)."""
     cuts = {0.0}
     table = feats.rules.get("max_speed_kmh")
     if table is not None:
@@ -82,7 +106,7 @@ def _limits(feats, i, spec, mph, face):
                     cuts.add(round(f, 6))
     cuts = sorted(cuts) + [1.0]
     out = []
-    country = "SE" if face == STYLE_SWEDEN else None
+    country = "SE" if face == STYLE_SWEDEN else law
     for a, b in zip(cuts[:-1], cuts[1:]):
         v = posted(navgraph.road_mph(feats, i, spec, mph, at=(a + b) / 2, country=country), mph, face)
         if not out or out[-1][1] != v:
@@ -90,14 +114,14 @@ def _limits(feats, i, spec, mph, face):
     return out
 
 
-def _cell_rows(feats, frame, urban, widths, left_hand, mph, face=STYLE_VIENNA):
+def _cell_rows(feats, frame, urban, widths, left_hand, mph, face=STYLE_VIENNA, law=None):
     """{fid: (lon/lat line, xy line, meta [half width, dir, rank, urban, link], [(fraction, connector)],
     [(fraction, value)], [(start, end)] off the ground, (zone km/h or 0, class without _link))} of a decoded map cell in
     frame (kept on the cell, made again when the lane shards join it later: their zones, mapdata._lanes). Rows made
     short of something (a level_ranges fault: a stand-in home copy, the lidar rule; a stand-in layer itself) are kept on
     the layer's short side instead (roads._short_put: their fault replayed to every reader), CELL_FRAMES of them at
     most."""
-    key = (frame.lat0, frame.lon0, frame.h0, bool(left_hand), urban, widths, bool(mph), face,
+    key = (frame.lat0, frame.lon0, frame.h0, bool(left_hand), urban, widths, bool(mph), face, law,
            feats.__dict__.get("_lanes_built"))
     st = feats.__dict__
     with _lock:
@@ -109,7 +133,7 @@ def _cell_rows(feats, frame, urban, widths, left_hand, mph, face=STYLE_VIENNA):
     if got is not roads._MISS:
         return got
     with roads._making(st) as mk:
-        got = _cell_rows_made(feats, frame, urban, widths, left_hand, mph, face)
+        got = _cell_rows_made(feats, frame, urban, widths, left_hand, mph, face, law)
     reason = mk.reason
     if reason is None and "_bnge_fallback" in st:
         # (a stand-in layer: mapdata faulted its taker before this making began, so the making itself may end clean;
@@ -132,7 +156,7 @@ def _cell_rows(feats, frame, urban, widths, left_hand, mph, face=STYLE_VIENNA):
     return got
 
 
-def _cell_rows_made(feats, frame, urban, widths, left_hand, mph, face):
+def _cell_rows_made(feats, frame, urban, widths, left_hand, mph, face, law=None):
     """_cell_rows' rows, made now."""
     specs = signroads.cell_specs(feats, urban, widths, left_hand)
     bspecs = roads.bridge_specs(feats)
@@ -167,7 +191,7 @@ def _cell_rows_made(feats, frame, urban, widths, left_hand, mph, face):
             meta = (sp.width / 2, (int(sp.dir) or 1) if sp.oneway else 0, RANK.get(sp.cls, 0),
                     1.0 if sp.urban else 0.0, 1.0 if getattr(sp, "link", False) else 0.0)
             z = zone_kmh.get(zone[i]) if zone is not None and isinstance(zone[i], str) else None
-            got[str(feats.ids[i])] = (line, pts, meta, cons, _limits(feats, i, sp, mph, face), skips,
+            got[str(feats.ids[i])] = (line, pts, meta, cons, _limits(feats, i, sp, mph, face, law), skips,
                                       (z or 0, str(sp.cls).removesuffix("_link")))
     return got
 
@@ -218,7 +242,7 @@ def _outlines(pavements):
     return got
 
 
-def _tile_rows(frame, box, context, left_hand, mph, face, margin=MARGIN_M):
+def _tile_rows(frame, box, context, left_hand, mph, face, margin=MARGIN_M, law=None):
     """The rows (_cell_rows') of the map cells within margin (m) of box, each feature once."""
     x0, y0, x1, y1 = box
     m = margin
@@ -228,20 +252,20 @@ def _tile_rows(frame, box, context, left_hand, mph, face, margin=MARGIN_M):
         feats = context.cell(key)
         if feats is None or not len(feats):
             continue
-        for fid, row in _cell_rows(feats, frame, context.urban, context.widths, left_hand, mph, face).items():
+        for fid, row in _cell_rows(feats, frame, context.urban, context.widths, left_hand, mph, face, law).items():
             if fid not in seen:         # (a line is whole in every cell it crosses)
                 seen.add(fid)
                 rows.append(row)
     return rows
 
 
-def place(frame, box, context, left_hand=False, mph=True, face=STYLE_VIENNA):
+def place(frame, box, context, left_hand=False, mph=True, face=STYLE_VIENNA, law=None):
     """The speed-limit signs of box (x0, y0, x1, y1): (k, 12) [x, y, travel x, travel y, value, size class, road x,
     road y, urban, kind (0 a change, 1 a merge, 2 past a junction, 3 a reminder), a change's limit before it (0 not
     known), the road's rank] (speed_sign_place's)."""
     fast.require(KERNEL, "speed-limit signs")
     x0, y0, x1, y1 = box
-    rows = _tile_rows(frame, box, context, left_hand, mph, face)
+    rows = _tile_rows(frame, box, context, left_hand, mph, face, law=law)
     arrays = _arrays(rows, box)
     if arrays is None:
         return np.zeros((0, 12))
@@ -254,7 +278,7 @@ def place(frame, box, context, left_hand=False, mph=True, face=STYLE_VIENNA):
 
 
 def _kernel_style(face):
-    return STYLE_VIENNA if face == STYLE_SWEDEN else int(face)
+    return STYLE_VIENNA if face in (STYLE_SWEDEN, STYLE_POLAND, STYLE_BULGARIA) else int(face)
 
 
 @lru_cache(maxsize=1)
@@ -273,6 +297,80 @@ def c31_uv(value, cos, sin):
     u = ((k % 4) + 0.5) * C31_CELL + cos * C31_R
     v = ((k // 4) + 0.5) * C31_CELL - sin * C31_R
     return u / C31_SHEET, 1.0 - v / C31_SHEET
+
+
+def b33_diameter(value, size, rank, urban):
+    """m: B-33's disc (Dz.U. 2019 poz. 2311 zał. 1 tabela 1.1, B: W 1.0, D 0.9, S 0.8, M 0.6) by the road. W on a
+    motorway; D on an expressway and a dual carriageway out of town (in town over 60 km/h); S on the other roads of the
+    state, the voivodeships and the powiats (taken as tertiary and up) and on any multi-lane road; M on the gminas'."""
+    if size >= 3 or rank >= RANK["motorway"]:
+        return 1.0
+    if size >= 2 or (size >= 1 and (not urban or value > 60.0)):
+        return 0.9
+    if size >= 1 or rank >= RANK["tertiary"]:
+        return 0.8
+    return 0.6
+
+
+def poland_table(table, rank):
+    """road_sign_mesh's rows (roadsigns.table's) of B-33s: _speed_mesh's table, rank the roads' (place()'s col 11)."""
+    import roadsigns
+    roles, systems, by_id = roadsigns.tables()
+    mount = systems["countries"]["PL"]["mount"]
+    out = []
+    for row, r in zip(table, rank):
+        value = float(row[6])               # (posted km/h already: place()'s)
+        role = by_id.get("speed.pl_%d" % int(round(value)))
+        if role is None:
+            continue
+        urban = row[8] != 0.0
+        out.append((row[0], row[1], row[2], row[3], row[4], row[5], role[0], roadsigns.SHAPES["circle"],
+                    b33_diameter(value, int(row[7]), int(r), urban), mount[0 if urban else 1]))
+    return np.ascontiguousarray(np.asarray(out, np.float64).reshape(-1, 10))
+
+
+def poland_mesh(table, rank, origin):
+    """(positions, triangles, uvs, materials, material of each triangle) of B-33s, or None: the road signs' mesh
+    (roadsigns.rs road_sign_mesh) with the atlas's speed.pl_<value> cells."""
+    import roadsigns
+    rows = poland_table(table, rank)
+    if not len(rows):
+        return None
+    roles = roadsigns.tables()[0]
+    p, t, uv, mi = fast._ef.road_sign_mesh(rows, roles["cols"], roles["rows"], [float(v) for v in origin])
+    if not len(t):
+        return None
+    return p, t, uv, ["bne_signs_vienna_y", roadsigns.METAL], mi
+
+
+def bulgaria_mesh(table, ranks, origin):
+    """Bulgarian В26 discs in BDS sizes, using the same mesh as other textured road signs."""
+    import roadsigns
+
+    roles, systems, by_id = roadsigns.tables()
+    town_mount, rural_mount = systems["countries"]["BG"]["mount"]
+    rows = []
+    for row, rank in zip(table, ranks):
+        x, y, ground_z, road_z, tx, ty, value, size, urban = row
+        face = by_id.get(f"speed.bg_{int(value)}")
+        if face is None:
+            continue
+        # Art. 8 and draft BDS 1517 Table Б.2. Road rank approximates the Bulgarian road class.
+        if size >= 3 or (not urban and rank >= RANK["trunk"]):
+            diameter = 0.90
+        elif size >= 2 or (not urban and rank >= RANK["secondary"]):
+            diameter = 0.70
+        elif size >= 1 or not urban or rank >= RANK["secondary"]:
+            diameter = 0.60
+        else:
+            diameter = 0.45
+        rows.append((x, y, ground_z, road_z, tx, ty, face[0], roadsigns.SHAPES["circle"], diameter,
+                     town_mount if urban else rural_mount))
+    if not rows:
+        return None
+    pts, tris, uvs, materials = fast._ef.road_sign_mesh(np.asarray(rows, np.float64), roles["cols"], roles["rows"],
+                                                        list(origin))
+    return pts, tris, uvs, ["bne_signs_vienna_w", roadsigns.METAL], materials
 
 
 def sweden_mesh(table, origin):
@@ -344,13 +442,13 @@ def general(signs, towns):
 
 
 def build_tile(frame, tx, ty, elev, context, decks=(), left_hand=False, mph=True, face=STYLE_VIENNA, de_on=False,
-               towns=None):
+               towns=None, country=None):
     """The mesh (signstream.write_tile's) of road tile (tx, ty)'s speed-limit signs, or None (none). de_on (the German
     junction signs, designs.enabled's): near Germany its zone signs too, in one mesh, and not the 274s they replace
     (dezones.tile); otherwise today's. towns: the town signs' towns (townentry.Towns.town_state) when they are on:
-    Germany's general limits are then not posted (general)."""
+    Germany's general limits are then not posted (general). country: the tile's (LAWS)."""
     box = roads.tile_bbox(tx, ty)
-    signs = place(frame, box, context, left_hand, mph, face)
+    signs = place(frame, box, context, left_hand, mph, face, law_of(country))
     if towns is not None and len(signs) and not mph:
         signs = signs[general(signs, towns)]
     extra = None
@@ -375,6 +473,10 @@ def _speed_mesh(frame, box, elev, signs, decks, face):
     table = np.column_stack([signs[:, 0:2], z[:n], z[n:], signs[:, 2:4], signs[:, 4:6], signs[:, 8]])
     if face == STYLE_SWEDEN:
         return sweden_mesh(table, (float(box[0]), float(box[1]), 0.0))
+    if face == STYLE_POLAND:
+        return poland_mesh(table, signs[:, 11], (float(box[0]), float(box[1]), 0.0))
+    if face == STYLE_BULGARIA:
+        return bulgaria_mesh(table, signs[:, 11], (float(box[0]), float(box[1]), 0.0))
     cp, glyph, cap = _glyphs()
     p, t, uv, mi = fast._ef.speed_sign_mesh(np.ascontiguousarray(table), _kernel_style(face), cp, glyph, cap,
                                             [float(box[0]), float(box[1]), 0.0])

@@ -9,7 +9,7 @@ use pyo3::{exceptions::PyValueError, prelude::*};
 type Tile = (String, f64, f64, f64, f64, f64, f64);
 type Output = (usize, f64, bool); // tile limit, Earth radius, batch ENU projection
 type Area = (f64, f64, f64, f64);
-type SeaConfig = (usize, (usize, usize), f64, f64, f64, f64, f64, f64);
+type SeaConfig = (usize, (usize, usize), f64, f64, f64, f64, f64, f64, f64);
 type LakeConfig = (usize, f64, f64, f64, f64, f64, f64);
 
 fn invalid() -> PyErr {
@@ -197,8 +197,17 @@ fn sea_plan<'py>(
     ground_at: &Bound<'py, PyAny>,
     low_roads: &Bound<'py, PyAny>,
 ) -> PyResult<Vec<Tile>> {
-    let (samples, (min_samples, max_samples), near, far, poly_max, flood_share, floor, floor_k) =
-        config;
+    let (
+        samples,
+        (min_samples, max_samples),
+        near,
+        far,
+        poly_max,
+        flood_share,
+        floor,
+        floor_k,
+        mut low_floor,
+    ) = config;
     if min_samples == 0 || min_samples > max_samples || samples == 0 || !(floor > 0.) {
         return Err(invalid());
     }
@@ -213,63 +222,89 @@ fn sea_plan<'py>(
         floor,
         floor_k,
     };
-    let mut plan = Plan {
-        todo: roots(player, area)?.1,
-        kept: Vec::new(),
+    // Only road splits can generate children below the ordinary flood
+    // floor. Their dry land must not trigger further flood refinement.
+    let dry = Sea {
+        flood_share: 1.0,
+        ..sea
     };
     let mut points = None;
-    while !plan.todo.is_empty() {
-        let mut batches = std::mem::take(&mut plan.todo);
-        batches.sort_by(|a, b| a.2.total_cmp(&b.2));
-        for group in batches.chunk_by(|a, b| a.2 == b.2) {
-            let size = group[0].2;
-            let (lat, lon) = coords(py, frame, group, sea.samples)?;
-            let stride = sea.samples * sea.samples;
-            let n = sea.split_samples(size);
-            let saved = if output.2 && n == sea.samples && !ground_at.is_none() {
-                Some(Projection::save(&lat, &lon, group.len() * stride)?)
-            } else {
-                None
-            };
-            let wet = values::<bool>(&sea_at.call1((lat, lon, size))?, group.len() * stride)?;
-            let indices: Vec<_> = wet
-                .chunks_exact(stride)
-                .enumerate()
-                .filter_map(|(i, w)| w.contains(&true).then_some(i))
-                .collect();
-            let tiles: Vec<_> = indices.iter().map(|&i| group[i]).collect();
-            if tiles.is_empty() {
-                continue;
+    loop {
+        let mut children = false;
+        let mut plan = Plan {
+            todo: roots(player, area)?.1,
+            kept: Vec::new(),
+        };
+        while !plan.todo.is_empty() {
+            let mut batches = std::mem::take(&mut plan.todo);
+            batches.sort_by(|a, b| a.2.total_cmp(&b.2));
+            for group in batches.chunk_by(|a, b| a.2 == b.2) {
+                let size = group[0].2;
+                let (lat, lon) = coords(py, frame, group, sea.samples)?;
+                let stride = sea.samples * sea.samples;
+                let n = sea.split_samples(size);
+                let saved = if output.2 && n == sea.samples && !ground_at.is_none() {
+                    Some(Projection::save(&lat, &lon, group.len() * stride)?)
+                } else {
+                    None
+                };
+                let wet = values::<bool>(&sea_at.call1((lat, lon, size))?, group.len() * stride)?;
+                let indices: Vec<_> = wet
+                    .chunks_exact(stride)
+                    .enumerate()
+                    .filter_map(|(i, w)| w.contains(&true).then_some(i))
+                    .collect();
+                let tiles: Vec<_> = indices.iter().map(|&i| group[i]).collect();
+                if tiles.is_empty() {
+                    continue;
+                }
+                if ground_at.is_none() {
+                    plan.kept
+                        .extend(tiles.into_iter().map(|t| (t, (0., 0., 0.))));
+                    continue;
+                }
+                let (lat, lon) = match saved {
+                    Some(p) => p.select(py, &indices, stride),
+                    None => coords(py, frame, &tiles, n)?,
+                };
+                let count = tiles.len() * n * n;
+                let wet = values::<bool>(&sea_at.call1((&lat, &lon, size))?, count)?;
+                let ground = values::<f64>(&ground_at.call1((lat, lon, size))?, count)?;
+                for ((t, w), z) in tiles
+                    .into_iter()
+                    .zip(wet.chunks_exact(n * n))
+                    .zip(ground.chunks_exact(n * n))
+                {
+                    let policy = if children && size < floor { &dry } else { &sea };
+                    let action = policy.classify(
+                        t,
+                        t.distance(player, py_hypot),
+                        w,
+                        z,
+                        || -> PyResult<_> {
+                            if points.is_none() {
+                                points = Some(roads(low_roads)?);
+                            }
+                            Ok((points.as_deref().unwrap_or_default(), low_floor))
+                        },
+                    )?;
+                    plan.apply(t, action);
+                }
             }
-            if ground_at.is_none() {
-                plan.kept
-                    .extend(tiles.into_iter().map(|t| (t, (0., 0., 0.))));
-                continue;
-            }
-            let (lat, lon) = match saved {
-                Some(p) => p.select(py, &indices, stride),
-                None => coords(py, frame, &tiles, n)?,
+            children = true;
+        }
+        if plan.kept.len() > output.0 && low_floor < floor {
+            let retry = match &points {
+                Some(rows) => !rows.is_empty(),
+                None => !low_roads.is_callable() && !low_roads.is_none() && low_roads.len()? != 0,
             };
-            let count = tiles.len() * n * n;
-            let wet = values::<bool>(&sea_at.call1((&lat, &lon, size))?, count)?;
-            let ground = values::<f64>(&ground_at.call1((lat, lon, size))?, count)?;
-            for ((t, w), z) in tiles
-                .into_iter()
-                .zip(wet.chunks_exact(n * n))
-                .zip(ground.chunks_exact(n * n))
-            {
-                let action =
-                    sea.classify(t, t.distance(player, py_hypot), w, z, || -> PyResult<_> {
-                        if points.is_none() {
-                            points = Some(roads(low_roads)?);
-                        }
-                        Ok(points.as_deref().unwrap_or_default())
-                    })?;
-                plan.apply(t, action);
+            if retry {
+                low_floor = floor;
+                continue;
             }
         }
+        return finish(py, frame, plan, player, output, false);
     }
-    finish(py, frame, plan, player, output, false)
 }
 
 #[pyfunction]
@@ -349,7 +384,7 @@ fn lake_plan<'py>(
 }
 
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add("SEA_TILES_ABI", 1)?;
+    m.add("SEA_TILES_ABI", 2)?;
     m.add_function(wrap_pyfunction!(sea_square_of, m)?)?;
     m.add_function(wrap_pyfunction!(sea_square_distance, m)?)?;
     m.add_function(wrap_pyfunction!(sea_squares, m)?)?;

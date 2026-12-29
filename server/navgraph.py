@@ -47,9 +47,19 @@ KMH_DEFAULT = {"motorway": 120, "trunk": 100, "primary": 80, "secondary": 70}
 # primary's 35 mph cap 55 too (the player's report KK25CFD8, 2026-11-18: "there is no 55 in Germany")
 URBAN_KMH_CAP = {"primary": 50, "secondary": 50, "tertiary": 50}
 KMH_STEP = 10
-# Sweden's limits by law where no sign says otherwise, whatever the class: 50 km/h in a built-up area, 70 outside it
-# (bashastighet, Trafikförordningen 1998:1276 3 kap. 17 §), 110 on a motorway (9 kap. 1 §). Slower classes as above.
-SE_ROADS = {"trunk", "primary", "secondary", "tertiary", "unclassified", "residential"}
+# Limits by law where no sign says otherwise, whatever the class: (built-up area, outside it, motorway) km/h, on
+# LEGAL_ROADS (slower classes as above). Sweden: 50 / 70 (bashastighet, Trafikförordningen 1998:1276 3 kap. 17 §), 110 on a
+# motorway (9 kap. 1 §). Bulgaria: 50 / 90 / 140 for cars (Закон за движението по пътищата чл. 21 (1), as amended by ДВ
+# 64/2025); its 120 on an expressway (скоростен път) is not here: Overture's classes do not tell one from a trunk road.
+LEGAL_KMH = {"SE": (50.0, 70.0, 110.0), "BG": (50.0, 90.0, 140.0)}
+LEGAL_ROADS = {"trunk", "primary", "secondary", "tertiary", "unclassified", "residential"}
+# Belgium's limits by law where no sign says otherwise (belgium.py: they differ by region). In a built-up area on every
+# ordinary road (BE_ROADS); outside one on the through roads only (BE_THROUGH): a narrow lane keeps its class's default,
+# as does a trunk road. One carriageway of a dual road takes the same limit as the others (120 by law where the two are
+# separated by more than paint, but usually signed lower; and a junction's short one-way pieces would otherwise post
+# another limit than the road they belong to)
+BE_ROADS = {"primary", "secondary", "tertiary", "unclassified", "residential"}
+BE_THROUGH = {"primary", "secondary", "tertiary"}
 MPH = 0.44704
 LANE_W_M = 3.3
 SIMPLIFY_M = 0.6            # a shape point is kept where the chord would be off by more than this
@@ -161,6 +171,38 @@ def _us_place(feats, i):
     return got
 
 
+_be_memo = {}
+
+
+def _be_kmh(feats, i, spec):
+    """Belgium's limit by law (km/h) of road feature i without a mapped one, or None (not a road of BE_ROADS,
+    belgium.limit_kmh has none, or its middle lies across the border). Memoized by place."""
+    if getattr(spec, "link", False) or spec.cls not in BE_ROADS:
+        return None
+    cx, cy = feats.attrs.get("cx"), feats.attrs.get("cy")
+    if cx is None or cy is None:
+        return None
+    try:
+        lon, lat = float(cx[i]), float(cy[i])
+    except (TypeError, ValueError):
+        return None
+    if not (math.isfinite(lon) and math.isfinite(lat)):
+        return None
+    through = spec.cls in BE_THROUGH
+    key = (lon, lat, bool(spec.urban), through)     # (the place itself, not rounded: a border may run by)
+    got = _be_memo.get(key, _be_memo)       # (_be_memo itself: not there. One lookup: another thread may clear it)
+    if got is _be_memo:
+        import belgium
+        code = border_country(lat, lon)
+        got = belgium.limit_kmh(lat, lon, spec.urban, through) if code in (None, "BE") else None
+        if code is None:            # (no border data yet, a lookup that raised, or the sea: asked again)
+            return got
+        if len(_be_memo) > 50000:
+            _be_memo.clear()
+        _be_memo[key] = got
+    return got
+
+
 def mapped_limit(feats, i, at=0.5):
     """Is road feature i's speed limit at fraction at the map's own (max_speed_kmh), not its class's default?"""
     speed = feats.rules.get("max_speed_kmh")
@@ -246,10 +288,15 @@ def road_mph(feats, i, spec, mph=True, at=0.5, country=None, de_on=False):
             return float(US_MOTORWAY_MPH[state][1 if spec.urban and city else 0])
     if country == "US" and not spec.urban and spec.cls in US_RURAL_MPH and not getattr(spec, "link", False):
         return float(US_RURAL_MPH[spec.cls])
-    if country == "SE" and spec.cls == "motorway":
-        return 110.0 / 1.609344
-    if country == "SE" and spec.cls in SE_ROADS:
-        return (50.0 if spec.urban else 70.0) / 1.609344
+    legal = LEGAL_KMH.get(country)
+    if legal is not None and spec.cls == "motorway":
+        return legal[2] / 1.609344
+    if legal is not None and spec.cls in LEGAL_ROADS:
+        return (legal[0] if spec.urban else legal[1]) / 1.609344
+    if country == "BE":
+        law = _be_kmh(feats, i, spec)
+        if law is not None:
+            return law / 1.609344
     if not mph:
         return kmh_default(spec.cls, spec.urban) / 1.609344
     v = DRIVE[spec.cls][1]
@@ -514,8 +561,11 @@ def build(frame, feats_list, elev, centre, urban_fn=None, window=WINDOW_M, decks
     copies = roads.copies_of(feats_list)
     placement = roads.placement_context(feats_list, urban_fn, widths, left_hand)    # (as the road tiles draw them)
     prop_arms = {}          # connector name -> [(fid, spec, unit vector away, point, end, length)] (the props' view)
+    road_marks = {}         # fid -> [(node name, x, y)] along the road, start to end
+    service_fids = set()    # service/driveway roads: interior points of the road they touch, not real junctions
     pieces = {}             # fid -> [ground part (k, 2)]: the road tiles' roads (designs._arm_line: an arm's own road)
     ring_cands = []         # the roads the road tiles draw (fid, spec, pts, None): roundabout rings (islands.ring_fids)
+    ring_ground, ring_cut = [], False   # their ground parts alone, and whether any of them is cut by a deck or tunnel
     approaches = {}         # (connector, fid, end) -> (graph node next to it, traffic comes in)
     pending = {}            # name -> (x, y) of nodes whose z is still to sample
     node_fid = {}           # name -> the feature it was made on (its deck, if any)
@@ -531,16 +581,17 @@ def build(frame, feats_list, elev, centre, urban_fn=None, window=WINDOW_M, decks
     open_node = {}          # mapped tunnels rendered as open roads: their floor is drivable without tube/portal opt-in
     tube_edges = set()      # id() of the edges through a tunnel (portal_taper)
     mainline = _mainline_connectors(feats_list)     # (CROSSOVER_M)
-    density_lines = []      # [(centreline xy, spec)] of the drivable roads near, for the traffic profile (_traffic_profile)
+    density_lines = []      # [(fid, centreline xy, spec)] of the drivable roads near, for the traffic profile (_traffic_profile)
     import traffic
     density_r = traffic.SAMPLE_RADIUS_M
     for feats in feats_list:
         if feats is None or len(feats) == 0:
             continue
         rspecs = roads.road_specs(feats, urban_fn, widths, left_hand)      # the roads the road tiles (and their props) see
+        navspecs = roads.navigation_specs(feats, rspecs, left_hand)        # (the way traffic runs on them)
         bspecs = roads.bridge_specs(feats)
         tspecs = roads.tunnel_specs(feats)
-        specs = [sp if sp is not None else bs if bs is not None else ts for sp, bs, ts in zip(rspecs, bspecs, tspecs)]
+        specs = [sp if sp is not None else bs if bs is not None else ts for sp, bs, ts in zip(navspecs, bspecs, tspecs)]
         rules = feats.rules
         sub = rules.get("subclass")
         con = rules.get("connectors")
@@ -564,6 +615,8 @@ def build(frame, feats_list, elev, centre, urban_fn=None, window=WINDOW_M, decks
                 continue
             # A distant copy can share the ID of a longer road through this window.
             seen.add(fid)
+            if spec.cls == "service":
+                service_fids.add(fid)
             if rspecs[i] is not None:
                 ring_cands.append((fid, rspecs[i], np.column_stack([p, np.zeros(len(p))]), None))
             seg = dnp.hypot(*np.diff(p, axis=0).T)
@@ -574,7 +627,10 @@ def build(frame, feats_list, elev, centre, urban_fn=None, window=WINDOW_M, decks
             if rspecs[i] is not None:
                 tp = roads.joint_desc(copies.get(fid, [(feats, i)]),
                                       lambda f: roads.road_tapers(f, urban_fn, widths, left_hand))
-                for ring_ll in roads.ground_parts(feats, i):
+                grounds = roads.ground_parts(feats, i)
+                whole = bool(grounds) and np.array_equal(grounds[0], parts[0][0])   # (the line the edges are made on)
+                ring_cut |= not whole
+                for k, ring_ll in enumerate(grounds):
                     ring_ll = placement.ring(frame, feats, i, np.asarray(ring_ll, np.float64), rspecs[i], fid)
                     if len(ring_ll) < 2:
                         continue
@@ -582,6 +638,11 @@ def build(frame, feats_list, elev, centre, urban_fn=None, window=WINDOW_M, decks
                     ws = roads.taper_widths(rspecs[i].width, tp, ring_ll[:, 0], ring_ll[:, 1])
                     half = rspecs[i].width / 2 if ws is None else (ws[:-1] + ws[1:]) / 4
                     carriage.append((half, np.column_stack([ge, gn])))
+                    # (a piece that is not the whole line gets an id of its own: a loop it closes says nothing of the
+                    # direction of the feature's other pieces, nor of its first part, the only one with edges;
+                    # zero-padded: ring_directions sorts by id, and the pieces keep their order)
+                    ring_ground.append((fid if whole and k == 0 else f"{fid}\n{k:06d}", rspecs[i],
+                                        np.column_stack([ge, gn, np.zeros(len(ge))]), None))
                     carriage_ll.append(ring_ll)
                     pieces.setdefault(fid, []).append(carriage[-1][1])
             if bspecs[i] is not None and _has_parts(decks, fid):
@@ -617,7 +678,7 @@ def build(frame, feats_list, elev, centre, urban_fn=None, window=WINDOW_M, decks
                 continue
             if spec.cls not in DENSITY_SKIP and pmax[0] >= cx - density_r and pmin[0] <= cx + density_r and \
                     pmax[1] >= cy - density_r and pmin[1] <= cy + density_r:
-                density_lines.append((p, spec))      # (adaptive traffic: _traffic_profile)
+                density_lines.append((fid, p, spec))      # (adaptive traffic: _traffic_profile)
             tunnel_ranges = [(a_, b_) for a_, b_, k_ in roads.level_ranges(feats, i) if k_ == "tunnel"]
             # the nodes along it: connectors at their arc length, shape points that bend it, long gaps split
             marks = {}
@@ -670,6 +731,7 @@ def build(frame, feats_list, elev, centre, urban_fn=None, window=WINDOW_M, decks
             if abs(offset) > 1e-6:
                 xy = roads.offset_polyline(np.c_[xy, np.zeros(len(xy))], offset)[:, :2]
             names = [marks[v] for v in full]
+            road_marks[fid] = [(nm, float(xy[j][0]), float(xy[j][1])) for j, nm in enumerate(names)]
             section_width = None
             if lanesections.profile(feats, i):
                 la, lon, _ = frame.enu_to_geodetic(xy[:, 0], xy[:, 1], 0.)
@@ -727,7 +789,8 @@ def build(frame, feats_list, elev, centre, urban_fn=None, window=WINDOW_M, decks
                     if open_tunnels and _open_floor_of(open_tunnels, fid, checks):
                         for nm_, _q in ends_in:
                             open_node[nm_] = fid
-                    elif AI_TUNNELS and _has_parts(tunnels, fid) and w >= TUNNEL_AI_MIN_W and all(
+                    elif AI_TUNNELS and _has_parts(tunnels, fid) and \
+                            (w >= TUNNEL_AI_MIN_W or spec.cls in TUNNEL_AI_ONE_LANE) and all(
                             _deck_z(tunnels, fid, float(q_[0]), float(q_[1])) is not None for _, q_ in ends_in):
                         for nm_, _q in ends_in:
                             tunnel_node[nm_] = fid      # (the AI's too: through the built tunnel)
@@ -799,6 +862,12 @@ def build(frame, feats_list, elev, centre, urban_fn=None, window=WINDOW_M, decks
 
     import islands
     ring = islands.ring_directions(ring_cands, left_hand)
+    if ring_cut:
+        # and the rings on the ground parts, as the road tiles find them: with whole lines a viaduct over a roundabout
+        # ran "through" it and the ring was left two-way (GitHub #1703). The whole lines' answer goes first: a ring
+        # partly on a bridge is closed only there
+        ground = islands.ring_directions(ring_ground, left_hand)
+        ring = {**{f: d for f, d in ground.items() if f in seen}, **ring}
     ring_nodes = {nm for fid, e in zip(edge_fids, edges) if fid in ring for nm in e[:2]}
     for fid, e in zip(edge_fids, edges):
         if fid in ring:
@@ -814,7 +883,9 @@ def build(frame, feats_list, elev, centre, urban_fn=None, window=WINDOW_M, decks
             e[5] = min(e[5], round(RING_MS, 2))
     # keep the edges with both ends in the window; z of their nodes from the ground
     inside = {nm for nm, (x, y) in pending.items() if abs(x - cx) <= window and abs(y - cy) <= window}
-    edges = [e for e in edges if e[0] in inside and e[1] in inside]
+    old_edges = edges
+    edges = [e for e in old_edges if e[0] in inside and e[1] in inside]
+    edge_fids = [fid for fid, e in zip(edge_fids, old_edges) if e[0] in inside and e[1] in inside]
     used = sorted({e[0] for e in edges} | {e[1] for e in edges})
     if used:
         X = np.array([pending[nm][0] for nm in used])
@@ -848,13 +919,18 @@ def build(frame, feats_list, elev, centre, urban_fn=None, window=WINDOW_M, decks
                                             cy + window + 200)):
             de_ctx = _de_context(frame, feats_list, urban_fn, left_hand, de_routes, priority)
     yields, priorities = [], []
+    mapped_yields = []
     signals = _signals(prop_arms, approaches, nodes, left_hand, set(ring), carriage, signals, country, priority,
                        decks=signal_decks, ground=signal_ground, de_ctx=de_ctx, pieces=pieces, yields=yields,
-                       priorities=priorities)
+                       priorities=priorities, mapped_yields=mapped_yields, road_marks=road_marks,
+                       road_service=service_fids,
+                       road_edges=[(fid, e[0], e[1], int(e[2])) for fid, e in zip(edge_fids, edges)])
     if yields:
         _give_way(edges, approaches, yields)
     if priorities:
         _priority_way(edges, approaches, priorities)
+    if mapped_yields:
+        _mapped_give_way(edges, approaches, mapped_yields)
     # one edge per node pair (two segments joining the same connectors: keep the first)
     uniq, pairs = [], set()
     for e in edges:
@@ -891,8 +967,8 @@ _profile_warned = []
 
 
 def _traffic_profile(frame, lines, cx, cy):
-    """traffic.calculate's profile at the graph's centre (cx, cy) from lines [(xy (k, 2), spec)]: one vectorised pass
-    over all their segments (the length inside the sample circle, the nearest segment); never raises."""
+    """traffic.calculate's profile at the graph's centre (cx, cy) from lines [(fid, xy (k, 2), spec)]: one vectorised pass
+    over all their segments in sorted id order (length inside the sample circle, aggregated nearby road capacity); never raises."""
     import logging
     import settlements
     import traffic
@@ -908,43 +984,65 @@ def _traffic_profile(frame, lines, cx, cy):
                 logging.getLogger("earthd.navgraph").warning("adaptive traffic: no settlement lookup (%s: %s)",
                                                              type(e).__name__, e)
         total = urban = major = local = 0.0
-        near = (math.inf, None)
+        nearest_dist = math.inf
+        nearby_roads = []
         if lines:
-            # every line's points end to end; the segments between two lines (owner changes) left out
-            pts = np.concatenate([np.asarray(xy, np.float64)[:, :2] for xy, _ in lines])
-            owner = np.repeat(np.arange(len(lines)), [len(xy) for xy, _ in lines])
+            norm = [(str(item[0]), item[1], item[2]) if len(item) == 3 else (f"_{idx}", item[0], item[1])
+                    for idx, item in enumerate(lines)]
+            norm.sort(key=lambda item: item[0])
+            # every line's points end to end in sorted id order; the segments between two lines (owner changes) left out
+            pts = np.concatenate([np.asarray(xy, np.float64)[:, :2] for _, xy, _ in norm])
+            owner = np.repeat(np.arange(len(norm)), [len(xy) for _, xy, _ in norm])
             same = owner[1:] == owner[:-1]
             a, d, owner = pts[:-1][same] - (cx, cy), np.diff(pts, axis=0)[same], owner[:-1][same]
             aa = dnp.vecdot(d, d)
             ok = aa > 1e-12
             aa_ = np.where(ok, aa, 1.0)
-            # the length of each segment inside the circle (the chord's parameter range [lo, hi] clipped to [0, 1])
             bb = 2.0 * dnp.vecdot(a, d)
-            cc = dnp.vecdot(a, a) - radius * radius
-            disc = bb * bb - 4.0 * aa_ * cc
-            root = np.sqrt(np.maximum(disc, 0.0))
-            lo_ = np.maximum(0.0, (-bb - root) / (2.0 * aa_))
-            hi_ = np.minimum(1.0, (-bb + root) / (2.0 * aa_))
-            inside = np.where(ok & (disc >= 0.0), np.sqrt(aa_) * np.maximum(0.0, hi_ - lo_), 0.0)
-            per = np.bincount(owner, inside, minlength=len(lines))
+            a2 = dnp.vecdot(a, a)
+
+            def _in_circle(rad):
+                cc = a2 - rad * rad
+                disc = bb * bb - 4.0 * aa_ * cc
+                root = np.sqrt(np.maximum(disc, 0.0))
+                lo_ = np.maximum(0.0, (-bb - root) / (2.0 * aa_))
+                hi_ = np.minimum(1.0, (-bb + root) / (2.0 * aa_))
+                inside = np.where(ok & (disc >= 0.0), np.sqrt(aa_) * np.maximum(0.0, hi_ - lo_), 0.0)
+                return np.bincount(owner, inside, minlength=len(norm))
+
+            per = _in_circle(radius)
+            per_near = _in_circle(NEAR_ROAD_M)
             flags = np.array([(bool(getattr(sp, "urban", False)), sp.cls in traffic.MAJOR_CLASSES,
-                               sp.cls in traffic.LOCAL_CLASSES) for _, sp in lines], np.float64).reshape(-1, 3)
-            total = float(per.sum())
+                               sp.cls in traffic.LOCAL_CLASSES) for _, _, sp in norm], np.float64).reshape(-1, 3)
+            total = float(math.fsum(per.tolist()))
             urban, major, local = (float(v) for v in dnp.matmul(per, flags))
-            # the segment nearest the centre (its closest point)
+            # minimum distance from graph centre to each candidate road (XY)
             t = np.clip(-dnp.vecdot(a, d) / aa_, 0.0, 1.0)
             q = a + t[:, None] * d
-            dist = dnp.hypot(q[:, 0], q[:, 1])
-            if len(dist):
-                j = int(np.argmin(dist))
-                near = (float(dist[j]), lines[int(owner[j])][1])
-        dist, sp = near
-        cls = sp.cls if sp is not None and dist <= NEAR_ROAD_M else "unknown"
-        divided = sp is not None and dist <= NEAR_ROAD_M and traffic.is_divided_road(
-            sp.cls, getattr(sp, "median", 0.0), getattr(sp, "link", False), getattr(sp, "oneway", False))
-        prof = traffic.calculate(total, urban, major, local, settlement=place, road_class=cls, divided=divided,
-                                 sample_radius_m=radius, max_traffic=traffic.SERVER_TARGET_MAX)
-        prof["roadDistanceM"] = round(dist, 1) if dist < math.inf else None
+            seg_dist = dnp.hypot(q[:, 0], q[:, 1])
+            line_dist = np.full(len(norm), math.inf, np.float64)
+            if len(seg_dist):
+                np.minimum.at(line_dist, owner, seg_dist)
+                nearest_dist = float(line_dist.min())
+            for k, (fid, _xy, sp) in enumerate(norm):
+                d_k = float(line_dist[k])
+                if d_k > NEAR_ROAD_M:
+                    continue
+                is_link = bool(getattr(sp, "link", False))
+                divided_k = traffic.is_divided_road(
+                    sp.cls, getattr(sp, "median", 0.0), is_link, getattr(sp, "oneway", False))
+                nearby_roads.append({
+                    "id": fid,
+                    "distanceM": d_k,
+                    "lengthM": float(per_near[k]),
+                    "roadClass": sp.cls,
+                    "lanes": getattr(sp, "lanes", None),
+                    "divided": divided_k,
+                    "link": is_link,
+                })
+        prof = traffic.calculate(total, urban, major, local, settlement=place, sample_radius_m=radius,
+                                 max_traffic=traffic.SERVER_TARGET_MAX, nearby_roads=nearby_roads)
+        prof["roadDistanceM"] = round(nearest_dist, 1) if nearest_dist < math.inf else None
         return prof
     except Exception as e:          # (a graph without a profile rather than none: the mod keeps the player's amount)
         logging.getLogger("earthd.navgraph").warning("adaptive traffic profile: %s: %s", type(e).__name__, e)
@@ -1164,8 +1262,41 @@ def _priority_way(edges, approaches, priorities):
                     e[5] = round(min(e[5], max(PRIORITY_SLOW_FLOOR_MS, e[5] - PRIORITY_SLOW_MS)), 2)
 
 
+def _mapped_give_way(edges, approaches, mapped_yields):
+    """In place (the US, furniture.MAPPED_PRIORITY_COUNTRIES): the approach edge of each incoming arm a mapped give-way
+    sign stands on (mapped_yields: _signals' [(junction node, its arms, the giving-way arms)]) takes drivability
+    min(its own, the lowest of the junction's other incoming arms - DE_YIELD_STEP): the stock AI gives way on an
+    incoming edge of lower drivability than another at the node (_give_way's method), so the mapped arm's traffic
+    yields to the junction's other arms without a stop controller (a visible give-way prop and its AI behavior agree).
+    None where the arm's edge or the junction's other approaches are not in the graph; one pass only (a mapped
+    give-way has no priority pair to chain from, unlike the German 205), its steps all from the values before it: the
+    junctions' order changes nothing."""
+    by = {}
+    for e in edges:
+        by.setdefault((e[0], e[1]) if e[0] <= e[1] else (e[1], e[0]), []).append(e)
+
+    def incoming(name, a):
+        nb, inc = approaches.get((name, a[0], 0 if a[4] else -1), (None, False))
+        if nb is None or not inc:
+            return []
+        return by.get((nb, name) if nb <= name else (name, nb), [])
+
+    steps = []
+    for name, arms, give in mapped_yields:
+        give_ids = {id(a) for a in give}
+        ref = [es for a in arms if id(a) not in give_ids for es in (incoming(name, a),) if es]
+        if not ref:
+            continue            # nothing else comes in: no arm to yield to
+        to = round(min(e[6] for es in ref for e in es) - DE_YIELD_STEP, 4)
+        for a in give:
+            steps.extend((e, to) for e in incoming(name, a))
+    for e, to in steps:
+        e[6] = min(e[6], to)
+
+
 def _signals(arms, approaches, nodes, left_hand=False, ring=None, lines=(), signals=None, country=None, priority=None,
-             decks=(), ground=None, de_ctx=None, pieces=None, yields=None, priorities=None):
+             decks=(), ground=None, de_ctx=None, pieces=None, yields=None, priorities=None, mapped_yields=None,
+             road_marks=None, road_edges=(), road_service=()):
     """[{"j": junction node, "kind": "signal" | "stop", "app": [[approach node, x, y, z, dir x, dir y, phase, prop x,
     prop y, prop z, prop yaw, left shape?]]}] of the urban junctions furniture.junction_controls controls, decided on the arms
     the road tiles' props see (arms) and built for the graph's approaches into them (approaches): per incoming
@@ -1179,23 +1310,105 @@ def _signals(arms, approaches, nodes, left_hand=False, ring=None, lines=(), sign
     its 205 and exit arms appended with the junction to yields for _give_way (their drivability step); nothing else
     there (a 306 / 301; a node the kernel does not decide: no US stop either, as the road tiles').
     Its roundabouts and signalised junctions as everywhere. priorities: the junctions road-class right of way decides
-    (furniture.priority_controls) appended as (junction node, its arms), for _priority_way."""
+    (furniture.priority_controls) appended as (junction node, its arms), for _priority_way. mapped_yields: the
+    junctions a mapped US give-way node signs, appended as (junction node, its arms, the giving-way arms), for
+    _mapped_give_way (their approach edges come in below the junction's other arms; no stop controller). The road
+    tiles' short-link guard (furniture._stop_link_check, GitHub #1756) is passed to furniture.junction_controls, so a
+    mapped or class sign the props leave off a short link is left out of the AI's controllers too; a separate
+    SHORT_APPROACH_M skip below still drops a stop point whose approach comes from another connector under 15 m away."""
     import furniture
     out = []
     # furniture's arm tuples (fid, spec, u, point, at its start, length): the same decision as the road tiles' props
     farms = {name: [(x[0], x[1], x[2], x[3], x[4] == 0, x[5] if len(x) > 5 else math.inf) for x in a]
              for name, a in arms.items()}
     link_ok = furniture._link_check(farms, signals)
+    stop_link = furniture._stop_link_check(farms)
+    toward = furniture._toward_check(farms)     # (an untagged mapped sign on a two-arm vertex: as the props)
     # Restrict index construction to this graph's nodes (some source ways extend many kilometres beyond it).
     xy = np.asarray([v[:2] for v in nodes.values()], np.float64).reshape(-1, 2)
     bounds = (*xy.min(0), *xy.max(0)) if len(xy) else (0.0, 0.0, 0.0, 0.0)
     clearance = furniture.RoadClearance(lines, decks, bounds=bounds)
+    if str(country or "").upper() != "US":      # (the stops looked past a crosswalk's connector are the US's: below)
+        road_marks, road_edges = {}, ()
+    road_marks = road_marks or {}
+    road_service = set(road_service or ())
+    mark_xy = {}
+    for ms in road_marks.values():
+        for nm, x, y in ms:
+            mark_xy.setdefault(nm, (x, y))
+    edge_at = {}
+    edge_arrays = None
+    if road_edges:
+        ef, ea, eb, ew = [], [], [], []
+        for f2, a2, b2, ow2 in road_edges:
+            if a2 not in nodes or b2 not in nodes:
+                continue
+            edge_at.setdefault(a2, set()).add(f2)
+            edge_at.setdefault(b2, set()).add(f2)
+            ef.append(f2)
+            ea.append(a2)
+            eb.append(b2)
+            ew.append(ow2)
+        if ea:
+            ax = np.array([nodes[x][0] for x in ea], np.float64)
+            ay = np.array([nodes[x][1] for x in ea], np.float64)
+            bx = np.array([nodes[x][0] for x in eb], np.float64)
+            by = np.array([nodes[x][1] for x in eb], np.float64)
+            ra = np.array([nodes[x][3] for x in ea], np.float64)
+            rb = np.array([nodes[x][3] for x in eb], np.float64)
+            ow = np.array(ew, np.int8)
+            ex, ey = bx - ax, by - ay
+            el = dnp.hypot(ex, ey)
+            reach = max(8.0, float(ra.max()), float(rb.max()))      # (no edge farther from a point is its: below)
+            edge_box = (np.minimum(ax, bx) - reach, np.maximum(ax, bx) + reach,
+                        np.minimum(ay, by) - reach, np.maximum(ay, by) + reach)
+            edge_arrays = (ax, ay, bx, by, ra, rb, ow, ex, ey, el, el > 0.1)
+
+    def real_road_junction(nm, fid):
+        # (a service road's connector inside the approach has no stop line of its own: only roads that end there are its
+        # arms, and a service road is neither MAJOR nor MINOR)
+        return any(f2 != fid and f2 not in road_service for f2 in edge_at.get(nm, ()))
+
+    def nearest_edge(qx, qy, incx, incy):
+        if edge_arrays is None:
+            return None
+        near = np.flatnonzero((edge_box[0] <= qx) & (edge_box[1] >= qx) & (edge_box[2] <= qy) & (edge_box[3] >= qy))
+        if not len(near):
+            return None
+        ax, ay, bx, by, ra, rb, ow, ex, ey, el, good = (v[near] for v in edge_arrays)
+        den = np.where(good, el, 1.0)
+        dot = ex / den * incx + ey / den * incy
+        s = np.where(dot > 0.5, 1, np.where((ow == 0) & (dot < -0.5), -1, 0))
+        ok = good & (s != 0)
+        sx = np.where(s == 1, ax, bx)
+        sy = np.where(s == 1, ay, by)
+        tx = np.where(s == 1, bx, ax)
+        ty = np.where(s == 1, by, ay)
+        rs = np.where(s == 1, ra, rb)
+        rt = np.where(s == 1, rb, ra)
+        dx, dy = tx - sx, ty - sy
+        l2 = dx * dx + dy * dy
+        t = np.clip(((qx - sx) * dx + (qy - sy) * dy) / np.maximum(l2, 1e-12), 0.0, 1.0)
+        px, py = sx + t * dx, sy + t * dy
+        d = dnp.hypot(qx - px, qy - py)
+        ok = ok & (d < np.maximum(8.0, rs + t * (rt - rs)))
+        if not ok.any():
+            return None
+        k = int(np.argmin(np.where(ok, d, np.inf)))
+        i = int(near[k])
+        return float(d[k]), ef[i], ea[i], eb[i]
+
     german = {}
     if de_ctx is not None:
         import designs
         german = _de_decide(farms, nodes, de_ctx, pieces or {}, link_ok, ring, signals, country, priority)
     for name, a in arms.items():
-        if name not in nodes or len(a) < 3:
+        if name not in nodes:
+            continue
+        # (a mapped stop or give-way sign is reason enough for the AI too, in town or not and on a two-arm junction, as
+        # the road tiles' props; the same list both outputs read)
+        mapped = furniture.mapped_priority_arms(farms[name], priority, country, stop_link, toward)
+        if len(a) < 3 and not mapped:
             continue
         prop = True             # (the head's prop transform: today's signals and stops)
         if name in german:
@@ -1207,14 +1420,25 @@ def _signals(arms, approaches, nodes, left_hand=False, ring=None, lines=(), sign
         else:
             # (road-class right of way, furniture.PRIORITY_STOPS: in the country too, as the road tiles' props)
             prio = furniture.priority_controls(farms[name], ring, signals, country)
-            if not prio and not furniture._controlled_here(farms[name], signals):
+            if not prio and not mapped and not furniture._controlled_here(farms[name], signals):
                 continue
-            put = [(arm, what) for arm, what in furniture.junction_controls(farms[name], None, link_ok, ring=ring,
-                                                                             signals=signals, country=country,
-                                                                             priority=priority)
-                   if what != furniture.G_YIELD]    # give-way uses edge priority; a stop controller would force a stop
+            # (a junction node's own picks and the class rule's signs must not stand on a short link: the road tiles'
+            # #1756 guard, passed to junction_controls so the AI reads the same guard as the props. The separate
+            # SHORT_APPROACH_M skip below still drops a stop point whose approach comes from another connector)
+            # (give-way uses edge priority; a stop controller would force a stop)
+            controls = furniture.junction_controls(farms[name], None, link_ok, ring=ring, signals=signals,
+                                                   country=country, priority=priority, stop_link=stop_link,
+                                                   toward=toward)
+            put = [(arm, what) for arm, what in controls if what != furniture.G_YIELD]
             if prio and priorities is not None:
                 priorities.append((name, farms[name]))
+            # (a mapped give-way yields by edge priority too, the German 205's method, so no stop controller: where the
+            # sign stands, so not under traffic lights; a ring's entries give way already, ENTRY_DRIVABILITY)
+            signed = {id(arm) for arm, _what in mapped}
+            on_ring = bool(ring) and sum(1 for x in farms[name] if x[0] in ring) >= 2
+            give = [] if on_ring else [arm for arm, what in controls if what == furniture.G_YIELD and id(arm) in signed]
+            if give and mapped_yields is not None:
+                mapped_yields.append((name, farms[name], give))
         if not put:
             continue
         kind = "signal" if put[0][1] == furniture.G_SIGNAL else "stop"
@@ -1228,15 +1452,82 @@ def _signals(arms, approaches, nodes, left_hand=False, ring=None, lines=(), sign
             nb, incoming = approaches.get((name, fid, end), (None, False))
             if not incoming or nb not in nodes:
                 continue
-            if str(nb).startswith("c") and math.hypot(nodes[nb][0] - nodes[name][0],
-                                                      nodes[nb][1] - nodes[name][1]) < SHORT_APPROACH_M:
-                continue            # from another connector a few metres away (a road vertex there is no reason)
+            skip = (str(nb).startswith("c") and
+                    math.hypot(nodes[nb][0] - nodes[name][0], nodes[nb][1] - nodes[name][1]) < SHORT_APPROACH_M)
+            interior_fix = False
+            names = None
+            m_idx = m_step = 0
+            if skip and kind == "stop" and str(country or "").upper() == "US" and road_marks:
+                marks = road_marks.get(fid)
+                names = [m[0] for m in marks] if marks else []
+                m_step = 1 if end == 0 else -1
+                m_idx = 0 if end == 0 else len(names) - 1
+                if names and 0 <= m_idx < len(names) and names[m_idx] == name:
+                    far_idx = len(names) - 1 if m_step > 0 else 0
+                    nb_idx = m_idx + m_step
+                    if (nb_idx != far_idx and 0 < nb_idx < len(names) - 1 and names[nb_idx] == nb
+                            and not real_road_junction(nb, fid)):
+                        prev = None
+                        k = nb_idx
+                        while (k <= far_idx) if m_step > 0 else (k >= far_idx):
+                            nm = names[k]
+                            if str(nm).startswith("c") and (
+                                    k == far_idx or real_road_junction(nm, fid)):
+                                prev = nm
+                                break
+                            k += m_step
+                        pv = nodes.get(prev) if prev is not None else None
+                        px, py = (pv[0], pv[1]) if pv is not None else mark_xy.get(prev, (math.inf, math.inf))
+                        if prev is None or math.hypot(px - nodes[name][0], py - nodes[name][1]) >= SHORT_APPROACH_M:
+                            skip = False
+                            interior_fix = True
+            if skip:
+                continue
             inc = -u
             right = np.array([inc[1], -inc[0]]) * (-1 if left_hand else 1)     # the side traffic keeps to
             q = np.array([jx, jy]) + u * (wide + STOP_BACK_M) + right * (spec.width / 4)
+            app_node = nb
+            if interior_fix and names:
+                chain = []
+                k0 = m_idx
+                while True:
+                    k1 = k0 + m_step
+                    if k1 < 0 or k1 >= len(names):
+                        break
+                    na, nb2 = names[k0], names[k1]
+                    if na not in nodes or nb2 not in nodes:
+                        break
+                    ax_, ay_ = nodes[na][0], nodes[na][1]
+                    bx_, by_ = nodes[nb2][0], nodes[nb2][1]
+                    sx, sy = bx_ - ax_, by_ - ay_
+                    l2 = sx * sx + sy * sy
+                    if l2 > 1e-12:
+                        t = ((q[0] - ax_) * sx + (q[1] - ay_) * sy) / l2
+                        tc = min(1.0, max(0.0, t))
+                        px, py = ax_ + tc * sx, ay_ + tc * sy
+                        chain.append((math.hypot(q[0] - px, q[1] - py), len(chain), na, nb2, px, py, sx, sy))
+                    k0 = k1
+                if chain:
+                    _, _, near_nm, far_nm, px, py, sx, sy = min(chain, key=lambda c: (c[0], c[1]))
+                    app_node = far_nm
+
+                    def own(at):
+                        """Is the approach's edge the one the game takes the stop for at this point?"""
+                        win = nearest_edge(float(at[0]), float(at[1]), float(inc[0]), float(inc[1]))
+                        return win is None or (win[1] == fid and {win[2], win[3]} == {near_nm, far_nm})
+                    if not own(q):          # (another road lies nearer: in on the approach, on its incoming side still)
+                        side = np.array([-sy, sx]) / math.sqrt(sx * sx + sy * sy) * (-1 if left_hand else 1)
+                        q = next((at for at in (np.array([px, py]) + side * (spec.width / 4 * share)
+                                                for share in (1.0, 0.75, 0.5, 0.25)) if own(at)), np.array([px, py]))
             phase = 0 if abs(float(dnp.matmul(u, axis))) > 0.7 else 1
+            last = []               # ((x, y), its height): the spot taken is the last one asked
+
             def support(x, y):
-                return float(np.asarray(ground(x, y)).reshape(-1)[0]) + 0.15 if ground is not None else jz + 0.15
+                if ground is None:
+                    return jz + 0.15
+                if not last or last[0] != (x, y):
+                    last[:] = [(x, y), float(np.asarray(ground(x, y)).reshape(-1)[0]) + 0.15]
+                return last[1]
             # the head's prop where furniture.junction_props stands it (the switchable stock boom replaces it); none
             # where no spot is clear of the carriageways (no prop there either)
             pp = None
@@ -1247,7 +1538,7 @@ def _signals(arms, approaches, nodes, left_hand=False, ring=None, lines=(), sign
                                            base_z=jz + 0.15, ground=support, clearance=clearance, yaw=yaw)
             head = [None] * 4 if pp is None else [round(float(pp[0]), 2), round(float(pp[1]), 2), round(support(*pp), 2),
                                                   yaw]
-            approach = [nb, round(float(q[0]), 2), round(float(q[1]), 2), round(jz, 2),
+            approach = [app_node, round(float(q[0]), 2), round(float(q[1]), 2), round(jz, 2),
                         round(float(inc[0]), 4), round(float(inc[1]), 4), phase] + head
             if left_hand and what == furniture.G_SIGNAL:
                 approach.append(1)       # optional app[12]: the reflected left-kerb signal shape
@@ -1271,8 +1562,9 @@ TURN_ON_RED = {"US", "CA"}
 MPH_COUNTRIES = {"US", "PR", "VI", "GU", "AS", "MP", "UM", "GB", "IM", "JE", "GG", "LR", "MM",
                  "AG", "BS", "BZ", "DM", "GD", "KN", "LC", "VC", "MH", "FM", "PW"}
 # (the red + amber phase before green; not the Netherlands, whose signals go from red straight to green: from
-# svenegaming-glitch's PR #1214)
-RED_YELLOW = {"GB", "IE", "DE", "AT", "CH", "LI", "BE", "LU", "DK", "NO", "SE", "FI", "IS", "PL", "CZ", "SK",
+# svenegaming-glitch's PR #1214; nor Belgium: KB 1 December 1975 art. 61.3.1, amber after green, red after amber, green
+# after red)
+RED_YELLOW = {"GB", "IE", "DE", "AT", "CH", "LI", "LU", "DK", "NO", "SE", "FI", "IS", "PL", "CZ", "SK",
               "HU", "SI", "HR", "BA", "RS", "ME", "MK", "AL", "RO", "BG", "LT", "LV", "EE", "UA", "BY", "RU", "IL"}
 
 
@@ -1284,6 +1576,7 @@ def road_rules(country):
             "country": c, "mph": c in MPH_COUNTRIES}
 
 
+NEAREST_LOOK_M = 100e3      # _nearest_runway looks among the runways this near first (the database's latitude index)
 _NEAREST = {}       # (id(db), lat, lon) -> (db, runway index): geo_rules asks country_near then region_near there
 
 
@@ -1294,7 +1587,16 @@ def _nearest_runway(db, lat, lon):
     if hit is not None and hit[0] is db:
         return hit[1]
     import airports
-    i = int(np.argmin(airports._hav(lat, lon, db._mid[:, 0], db._mid[:, 1])))
+    i = None
+    near = getattr(db, "_near_mid", None)
+    c = near(lat, lon, NEAREST_LOOK_M) if near is not None else None
+    if c is not None and len(c):        # (in ascending order: the first of two as near stays the first)
+        d = airports._hav(lat, lon, db._mid[c, 0], db._mid[c, 1])
+        k0 = int(np.argmin(d))
+        if d[k0] <= NEAREST_LOOK_M - 1000.0:       # (none outside the look can be nearer)
+            i = int(c[k0])
+    if i is None:                       # (none that near: all of them)
+        i = int(np.argmin(airports._hav(lat, lon, db._mid[:, 0], db._mid[:, 1])))
     if len(_NEAREST) > 64:
         _NEAREST.clear()
     _NEAREST[k] = (db, i)
@@ -1374,14 +1676,18 @@ def tunnel_floors(profiles, feats, box):
     return collect(profiles.parts(feats, box) if AI_TUNNELS else ()), collect(profiles.open_parts(feats, box))
 
 
-# The AI through built tunnels: off until their portals fit the roads leading in (Fort Pitt Tunnel, 2026-11-05: the
-# approach carriageways, shoulders and all, are wider than the tube openings and lead into the pier between the twin
-# tubes; an AI car hit it at 38-56 mph three times). Off, every tunnel stretch is the minimap's line only, as before.
+# The AI through built tunnels: off since an AI car hit the pier between the Fort Pitt Tunnel's twin tubes at 38-56 mph
+# three times (2026-11-05: the approach carriageways, shoulders and all, are wider than the tube openings). portal_taper
+# answers that; tools/tunneltraffic.py drives every lane against the concrete as built and finds nothing in the way at
+# Fort Pitt's mouths now (2026-12-22, offline: no game drive since). Off, every tunnel stretch is the minimap's only.
 AI_TUNNELS = os.environ.get("BNE_AI_TUNNELS", "off") == "on"     # (off by default; on for the Fort Pitt drive tests)
 TUNNEL_AI_WALL_M = 2.5     # m the AI's road half width in a tunnel stays inside the tube's walls (a car's half width + room)
 TUNNEL_AI_MIN_W = 5.0       # m of driving width a tunnel needs to be the AI's: a one-lane one (3.4 m, the Park Avenue
                             # Tunnel's south portal in Manhattan) was entered at an angle off the wider approach and the
-                            # car hit the portal's pier (2026-11-05); narrower ones stay the minimap's only
+                            # car hit the portal's pier (2026-11-05); narrower ones stay the minimap's only ...
+TUNNEL_AI_ONE_LANE = {"motorway", "trunk"}      # ... but these roads' (a ramp or a bore of one lane: no street corner at
+                            # its mouth; most of Zurich's Milchbucktunnel and Cincinnati's Fort Washington Way ramps
+                            # were left out)
 REBUILD_M = 400.0           # a new graph once the player is this far from the last one's centre
 
 

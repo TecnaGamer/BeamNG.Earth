@@ -194,31 +194,85 @@ impl Banks {
 }
 
 impl Transects {
-    /// Only probe across nodes actually in an outline. Each side is
-    /// visited separately so at most one side's samples are live.
-    pub fn probes(&self, points: &[Point], sign: f64) -> Option<Vec<Point>> {
+    /// Keep the query order stable while retiring nodes as their bank is found.
+    pub fn scan<E>(
+        &self,
+        points: &[Point],
+        sign: f64,
+        look: [usize; 2],
+        mut inside: impl FnMut(&[Point]) -> Result<Vec<bool>, E>,
+        invalid: impl Fn() -> E,
+    ) -> Result<Vec<f64>, E> {
+        let mut result = vec![*self.distances.last().ok_or_else(&invalid)?; self.nodes.len()];
+        let mut active: Vec<_> = (0..self.nodes.len()).collect();
+        let mut start = 0;
+        for end in look.into_iter().chain([self.distances.len()]) {
+            let end = end.min(self.distances.len());
+            if active.is_empty() || end <= start {
+                break;
+            }
+            let steps = &self.distances[start..end];
+            let samples = self
+                .samples(points, sign, &active, steps)
+                .ok_or_else(&invalid)?;
+            let hits = inside(&samples)?;
+            if hits.len() != samples.len() {
+                return Err(invalid());
+            }
+            let mut rows = hits.chunks_exact(steps.len());
+            active.retain(|&idx| {
+                if let Some(d) = first_exit(steps, rows.next().unwrap()) {
+                    result[idx] = d;
+                    false
+                } else {
+                    true
+                }
+            });
+            start = end;
+        }
+        Ok(result)
+    }
+
+    fn samples(
+        &self,
+        points: &[Point],
+        sign: f64,
+        active: &[usize],
+        steps: &[f64],
+    ) -> Option<Vec<Point>> {
         let mut q = Vec::new();
-        q.try_reserve_exact(self.nodes.len().checked_mul(self.distances.len())?)
+        q.try_reserve_exact(active.len().checked_mul(steps.len())?)
             .ok()?;
-        for &i in &self.nodes {
+        for &idx in active {
+            let i = self.nodes[idx];
             let (p, n) = (points[i], self.normals[i]);
-            for &d in &self.distances {
+            for &d in steps {
                 q.push([p[0] + sign * n[0] * d, p[1] + sign * n[1] * d]);
             }
         }
         Some(q)
     }
 
-    pub fn first_out(&self, inside: &[bool]) -> Vec<f64> {
-        let count = self.distances.len();
+    #[cfg(test)]
+    fn probes(&self, points: &[Point], sign: f64) -> Option<Vec<Point>> {
+        self.samples(
+            points,
+            sign,
+            &(0..self.nodes.len()).collect::<Vec<_>>(),
+            &self.distances,
+        )
+    }
+    #[cfg(test)]
+    fn first_out(&self, inside: &[bool]) -> Vec<f64> {
         inside
-            .chunks_exact(count)
-            .map(|row| {
-                let k = row.iter().position(|&b| !b).unwrap_or(count - 1);
-                self.distances[k]
-            })
+            .chunks_exact(self.distances.len())
+            .map(|row| first_exit(&self.distances, row).unwrap_or(*self.distances.last().unwrap()))
             .collect()
     }
+}
+
+fn first_exit(steps: &[f64], row: &[bool]) -> Option<f64> {
+    row.iter().position(|&b| !b).map(|k| steps[k])
 }
 
 pub struct Bed {

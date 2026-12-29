@@ -35,6 +35,9 @@ impl RiverRoadGrid {
     #[new]
     fn new(py: Python<'_>, segs: Array<'_>, step: f64) -> PyResult<Self> {
         let s = rows(&segs)?;
+        if s.iter().flatten().any(|v| !v.is_finite()) {
+            return Err(PyValueError::new_err("a road segment that is not finite"));
+        }
         py.detach(|| Grid::build(s, step))
             .map(Self)
             .ok_or_else(invalid)
@@ -134,7 +137,6 @@ fn river_road_segments<'py>(
     features: &Bound<'py, PyAny>,
     ground: &Bound<'py, PyAny>,
     widths: HashMap<String, f64>,
-    batch: bool,
 ) -> PyResult<Bound<'py, PyArray2<f64>>> {
     let mut out = Vec::new();
     let mut project = Projection::default();
@@ -154,15 +156,10 @@ fn river_road_segments<'py>(
             };
             for part in ground.call1((&f, i))?.try_iter()? {
                 project.append(&part?, hw)?;
-                if !batch {
-                    project.flush(py, frame, &mut out)?;
-                }
             }
         }
-        // Standard ENU frames can project every vertex in a map cell at
-        // once. Preserve per-part callbacks for custom frames.
-        project.flush(py, frame, &mut out)?;
     }
+    project.flush(py, frame, &mut out)?;
     Ok(Array2::from_shape_vec((out.len(), 5), out.into_flattened())
         .map_err(|_| invalid())?
         .into_pyarray(py))
@@ -217,7 +214,7 @@ fn river_chains<'py>(
 }
 
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add("RIVER_INDEX_ABI", 1)?;
+    m.add("RIVER_INDEX_ABI", 2)?;
     m.add_class::<RiverRoadGrid>()?;
     m.add_function(wrap_pyfunction!(river_road_segments, m)?)?;
     m.add_function(wrap_pyfunction!(river_chains, m)?)

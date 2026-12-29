@@ -12,7 +12,7 @@ type XY<'py> = PyReadonlyArray2<'py, f64>;
 type Coords<'py> = Bound<'py, PyArray2<f64>>;
 type Heights<'py> = Bound<'py, PyArray1<f64>>;
 type Mask<'py> = Bound<'py, PyArray1<bool>>;
-type BankConfig = (f64, f64, f64, usize, usize);
+type BankConfig = (f64, f64, f64, usize, usize, [usize; 2]);
 type BedConfig = (f64, (f64, f64), (f64, f64), (f64, f64), f64);
 type ChannelInput<'py> = (String, Vec<String>, XY<'py>, PyReadonlyArray1<'py, f64>);
 
@@ -105,7 +105,7 @@ fn project<'py>(
     Ok((ll.get_item(0)?, ll.get_item(1)?))
 }
 
-fn banks((base, max, step, window, average): BankConfig) -> PyResult<Banks> {
+fn banks((base, max, step, window, average, _): BankConfig) -> PyResult<Banks> {
     if !(max >= 1. && step > 0.) || window == 0 || average == 0 {
         return Err(invalid());
     }
@@ -124,6 +124,7 @@ fn measure<'py>(
     p: &[Point],
     outline: &Bound<'py, PyAny>,
     cfg: &Banks,
+    look: [usize; 2],
 ) -> PyResult<(Vec<f64>, Option<Coords<'py>>)> {
     if outline.is_none() || p.len() < 2 {
         return Ok((vec![cfg.base; p.len()], None));
@@ -131,13 +132,7 @@ fn measure<'py>(
     let inside = |q: &[Point]| values::<bool>(&outline.call1(project(py, frame, q)?)?, q.len());
     let here = inside(p)?;
     let cross = cfg.transects(p, &here, libm::hypot).ok_or_else(invalid)?;
-    let side = |sign| -> PyResult<_> {
-        let q = py.detach(|| cross.probes(p, sign)).ok_or_else(invalid)?;
-        if q.is_empty() {
-            return Ok(Vec::new());
-        }
-        Ok(cross.first_out(&inside(&q)?))
-    };
+    let side = |sign| cross.scan(p, sign, look, inside, invalid);
     let left = side(1.)?;
     let right = side(-1.)?;
     let (w, c) = py.detach(|| cfg.shape(p, &cross, &left, &right));
@@ -152,7 +147,7 @@ fn river_widths<'py>(
     outline: &Bound<'py, PyAny>,
     config: BankConfig,
 ) -> PyResult<(Heights<'py>, Option<Coords<'py>>)> {
-    let (w, c) = measure(py, frame, points(&xy)?, outline, &banks(config)?)?;
+    let (w, c) = measure(py, frame, points(&xy)?, outline, &banks(config)?, config.5)?;
     Ok((w.into_pyarray(py), c))
 }
 
@@ -201,7 +196,7 @@ fn river_nodes<'py>(
         let heights = values::<f64>(&dem.call1(project(py, frame, &probes)?)?, probes.len())?;
         py.detach(|| core::levels(&heights, cfg.window, channel.1))
     };
-    let (mut width, centre) = measure(py, frame, p, outline, &cfg)?;
+    let (mut width, centre) = measure(py, frame, p, outline, &cfg, config.5)?;
     let centre_array = centre.as_ref().unwrap_or(&xy);
     if !carved.is_none() {
         let c = centre_array.extract::<XY>()?;
@@ -257,7 +252,7 @@ fn river_confluences<'py>(
 }
 
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add("RIVER_LINES_ABI", 1)?;
+    m.add("RIVER_LINES_ABI", 2)?;
     m.add_function(wrap_pyfunction!(river_resample, m)?)?;
     m.add_function(wrap_pyfunction!(river_smooth, m)?)?;
     m.add_function(wrap_pyfunction!(river_widths, m)?)?;

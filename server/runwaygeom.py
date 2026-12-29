@@ -196,19 +196,23 @@ def footprint_polygon(rw, frame, margin_m=None):
 
 
 # --- the longitudinal profile -------------------------------------------------------------------
-def _smooth(r, ds, lam):
-    """Whittaker smoother of r with both ends pinned to 0: argmin |x - r|^2 + lam |D2 x|^2 over the
-    interior, D2 the second difference / ds^2 (curvature, 1/m)."""
-    n = len(r)
-    if n < 3:
-        return np.zeros(n)
-    k = n - 2
+def _bending(n, ds):
+    """D2' D2 over the interior of n points (n >= 3), D2 the second difference / ds^2 (curvature, 1/m)."""
     d2 = np.zeros((n - 2, n))
     i = np.arange(n - 2)
     d2[i, i], d2[i, i + 1], d2[i, i + 2] = 1.0, -2.0, 1.0
     d2 /= ds * ds
     di = d2[:, 1:-1]                    # x_0 = x_{n-1} = 0
-    a = np.eye(k) + lam * (dnp.matmul(di.T, di))
+    return dnp.matmul(di.T, di)
+
+
+def _smooth(r, ds, lam, bending=None):
+    """Whittaker smoother of r with both ends pinned to 0: argmin |x - r|^2 + lam |D2 x|^2 over the
+    interior (bending: _bending(len(r), ds) when the caller has it, the same for every lam: nearly all of the time)."""
+    n = len(r)
+    if n < 3:
+        return np.zeros(n)
+    a = np.eye(n - 2) + lam * (_bending(n, ds) if bending is None else bending)
     x = np.zeros(n)
     x[1:-1] = dnp.solve(a, r[1:-1])
     return x
@@ -303,10 +307,11 @@ def plan(rw, elev_fn, order=0, dem_res=None):
         r_relaxed = max(r_relaxed, COARSE_RADIUS_PER_M * dem_res)
     line = z_le + (z_he - z_le) * s / L
     r = d - line
+    bending = _bending(n, ds) if n >= 3 else None      # (once a runway, not once a trial of fit's bisection)
 
     def fit(rmin, gmax):
         def ok(i):
-            x = _smooth(r, ds, LAMBDAS[i])
+            x = _smooth(r, ds, LAMBDAS[i], bending)
             z = line + x
             curv = np.abs(np.diff(z, 2)) / (ds * ds) if n >= 3 else np.zeros(1)
             grade = np.abs(np.diff(z)) / ds

@@ -95,19 +95,23 @@ SNOW_HOURLY = ("temperature_2m", "dew_point_2m", "wet_bulb_temperature_2m", "pre
                "snowfall_water_equivalent", "wind_speed_10m", "shortwave_radiation", "soil_temperature_0cm",
                "freezing_level_height", "snow_depth", "relative_humidity_2m", "cloud_cover")
 
-
-def hourly_url(lat, lon, past_hours=240, forecast_hours=6):
-    """The road-surface / snow kernel's request: past_hours before now and forecast_hours after (snow.py: 240 + 6
-    with winter, the pack's memory; 24 + 6 for wet roads alone)."""
-    return _model().hourly_url(lat, lon, int(past_hours), int(forecast_hours))
+# The hours after the current one that the road crews look ahead (snow.rs SNOW_LOOKAHEAD, the pack's too)
+SNOW_AHEAD_H = 6
 
 
-def fetch_hourly(lat, lon, past_hours=240, forecast_hours=6, net=None):
+def hourly_url(lat, lon, past_hours=240, ahead=SNOW_AHEAD_H):
+    """The road-surface / snow kernel's request: past_hours before the current hour and ahead after it (snow.py:
+    240 + 6 with winter, the pack's memory; 24 + 6 for wet roads alone). Open-Meteo's forecast_hours start with the
+    current hour: one more."""
+    return _model().hourly_url(lat, lon, int(past_hours), int(ahead))
+
+
+def fetch_hourly(lat, lon, past_hours=240, ahead=SNOW_AHEAD_H, net=None):
     """The kernel's hourly forcing at (lat, lon): one Open-Meteo GET (blocking) through net, the parsed JSON, under the
     same "background" limits as fetch (10 s apart, the 500-a-day cap)."""
     net = net if net is not None else netfetch.default_fetcher()
     with netfetch.stale_ok():
-        return json.loads(net.get(hourly_url(lat, lon, past_hours, forecast_hours), kind="background").body
+        return json.loads(net.get(hourly_url(lat, lon, past_hours, ahead), kind="background").body
                           .decode("utf-8"))
 
 
@@ -115,9 +119,9 @@ def fetch_hourly(lat, lon, past_hours=240, forecast_hours=6, net=None):
 def _model():
     """Load on first use so a disabled weather service needs no native initialization."""
     import fast
-    fast.require(703, "weather observations")
-    if getattr(fast._ef, "WEATHER_DERIVE_ABI", None) != 1:
-        raise fast.NativeMissing("weather needs WEATHER_DERIVE_ABI 1: " + fast.REBUILD)
+    fast.require(716, "weather observations")
+    if getattr(fast._ef, "WEATHER_DERIVE_ABI", None) != 2:
+        raise fast.NativeMissing("weather needs WEATHER_DERIVE_ABI 2: " + fast.REBUILD)
     atmosphere = (LAPSE, LCL_M_PER_K, MID_BASE_M, BASE_MIN_AGL, BASE_MAX_AGL, FOG_VIS_M)
     return fast._ef.WeatherDerive(API, ",".join(CURRENT), ",".join(HOURLY), ",".join(HIST_HOURLY),
                                   ",".join(SNOW_HOURLY), HIST_HOURS, VERSION, CREDIT, CELL_DEG,

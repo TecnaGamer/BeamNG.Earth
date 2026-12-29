@@ -216,9 +216,8 @@ impl WeatherDerive {
     fn url(&self, lat: f64, lon: f64, history: bool) -> String {
         self.requests.current_url((lat, lon), history)
     }
-    fn hourly_url(&self, lat: f64, lon: f64, past_hours: i64, forecast_hours: i64) -> String {
-        self.requests
-            .hourly_url((lat, lon), past_hours, forecast_hours)
+    fn hourly_url(&self, lat: f64, lon: f64, past_hours: i64, ahead: i64) -> String {
+        self.requests.hourly_url((lat, lon), past_hours, ahead)
     }
     fn cell(&self, lat: f64, lon: f64) -> PyResult<Point> {
         if lat.is_nan() || lon.is_nan() {
@@ -363,6 +362,6 @@ impl WeatherDerive {
     }
 }
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add("WEATHER_DERIVE_ABI", 1)?;
+    m.add("WEATHER_DERIVE_ABI", 2)?;
     m.add_class::<WeatherDerive>()
 }

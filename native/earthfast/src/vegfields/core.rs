@@ -97,6 +97,7 @@ pub struct Rules {
 }
 
 pub struct Item {
+    pub olive: bool,
     pub pos: Point,
     pub height: f32,
     pub radius: f32,
@@ -109,6 +110,7 @@ pub struct Item {
 // Keep a bounded buffer across parcels. The tie-break is the original
 // concatenation order, including the float32 rounding of the sort key.
 pub struct Cell {
+    pub olive: bool,
     pub items: Vec<Item>,
     limit: usize,
     order: usize,
@@ -117,6 +119,7 @@ impl Cell {
     pub fn new(limit: usize) -> Self {
         Self {
             items: Vec::new(),
+            olive: false,
             limit,
             order: 0,
         }
@@ -143,6 +146,7 @@ impl Cell {
             )
         };
         self.items.push(Item {
+            olive: self.olive,
             pos,
             height,
             radius,

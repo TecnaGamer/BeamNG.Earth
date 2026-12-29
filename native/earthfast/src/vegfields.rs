@@ -19,10 +19,11 @@ type Rows<'py> = (
     Column<'py, f32>,
     Column<'py, f32>,
     Column<'py, f64>,
+    Column<'py, bool>,
 );
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add("VEG_FIELDS_ABI", 1)?;
+    m.add("VEG_FIELDS_ABI", 2)?;
     m.add_function(wrap_pyfunction!(veg_fields, m)?)?;
     m.add_function(wrap_pyfunction!(veg_orchard_axis, m)?)?;
     m.add_function(wrap_pyfunction!(veg_field_key, m)?)
@@ -62,6 +63,7 @@ fn veg_fields<'py>(
     blocked: Option<PyReadonlyArray2<'py, bool>>,
     geo: Option<[f64; 4]>,
     bounds: Option<[f64; 4]>,
+    olive: Option<&Bound<'py, PyAny>>,
 ) -> PyResult<Option<Rows<'py>>> {
     let (along, across, furrow) = spacing;
     let (min_area, poly_max, cell_max) = limits;
@@ -128,6 +130,10 @@ fn veg_fields<'py>(
         } else {
             0.
         };
+        cell.olive = match olive {
+            Some(flags) => flags.get_item(i)?.is_truthy()?,
+            None => false,
+        };
         py.detach(|| field.plant(rules, key, offset, mask.as_ref(), bounds, &mut cell));
     }
     let items = cell.finish();
@@ -147,5 +153,6 @@ fn veg_fields<'py>(
         column!(rank),
         column!(yaw),
         column!(choice),
+        column!(olive),
     )))
 }

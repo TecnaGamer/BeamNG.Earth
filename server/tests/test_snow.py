@@ -27,7 +27,11 @@ ICY = ("ice", "black_ice", "wet_ice", "frost")
 # snow.rs selftest(seed 1, 10,000 records): Linux (rustc, the .so) and Windows (the same file cross-built, run under
 # Wine) gave this number (~/bnge-tests/winter/w1/snowdet/build_win.sh); a kernel change that is meant to change the
 # state changes it too: run the harness on both, then update it here
-SELFTEST_1_10000 = 0xA84BF5DBABA3307A   # (656: the road water film cap, evaporation, black ice from 0.05 mm: grip pass 2)
+SELFTEST_1_10000 = 0x90320BF7245AFA7F   # (656: the road water film cap, evaporation, black ice from 0.05 mm: grip pass 2; #1641: frost and ice sublimate below 0 degC,
+                                        # wet roads are salted before a freeze, brine takes the dew as water, an ice storm
+                                        # beats the salt, unsalted roads start under the window's lying snow,
+                                        # the plowed ones of them under the layer the plow leaves,
+                                        # the look-ahead takes the glaze and freezing drizzle as the road does)
 
 NATIVE = getattr(fast._ef, "VERSION", 0) >= snow.NATIVE if fast._ef is not None else False
 
@@ -147,6 +151,17 @@ class MessageTest(unittest.TestCase):
     def test_regime_from_climate(self):
         self.assertEqual(snow.regime_at(44.97, -93.26), 2)        # Minneapolis-St Paul: Dfa
         self.assertEqual(snow.regime_at(1.35, 103.82), 0)         # Singapore: Af
+
+    def test_a_missing_climate_map_is_said_once(self):
+        """The snow field asks for every near cell's regime every hour: one warning a process, M2 and not complete each
+        time."""
+        import climate
+        from unittest import mock
+        with mock.patch.object(climate, "koppen_at", side_effect=FileNotFoundError("koppen")), \
+                mock.patch.object(snow, "_regime_warned", False), self.assertLogs(snow.log, "WARNING") as said:
+            for k in range(5):
+                self.assertEqual(snow.regime_lookup(40.0 + k, -105.0), (2, False))
+        self.assertEqual(len(said.output), 1, said.output)
 
 
 class FakeCover:
@@ -295,9 +310,64 @@ class ServiceTest(unittest.TestCase):
         self.assertTrue(all(r[0] in ("dry", "damp", "wet") and r[3] in ("dry", "damp", "wet")
                             for r in m["roads"] + m["bridges"]), m["roads"])
         self.assertEqual((m["bands"], m["lake"], m["ground"][0], m["ground"][1]), ([], [], 0, 0))
+        # snow lying from before the window: winter's unplowed streets are under it, the water film knows none of it
+        recs = snow.records(RESPONSES["minneapolis"])[0][:24].copy()
+        recs[:, snow.F["F_T2M"]] = recs[:, snow.F["F_TSURF"]] = -600
+        recs[:, snow.F["F_PRECIP"]] = recs[:, snow.F["F_SNOWWE"]] = 0
+        conds = {}
+        for depth in (0, 400):
+            recs[0, snow.F["F_DEPTH"]] = depth
+            for winter in (False, True):
+                m = snow.message(recs, 23, 0, 45.0, -93.0, 250, 250, 2, winter=winter)
+                conds[depth, winter] = [r[0] for r in m["roads"] + m["bridges"]]
+        self.assertEqual(conds[400, False], conds[0, False])
+        self.assertIn(conds[400, True][4], ("loose", "packed"))
+        self.assertEqual(int(recs[0, snow.F["F_DEPTH"]]), 400)      # (the caller's records untouched)
         w = snow.Service(fetch=f, mode="real", clock=lambda: now[0], winter=True)
         self.assertTrue(w.get(46.79, 9.84, 1560)["winter"])
         self.assertEqual(f.window, snow.WINDOW_WINTER)
+
+    def test_the_sixth_hour_is_in_the_records(self):
+        """The records reach the road crews' whole look-ahead: Open-Meteo's forecast_hours count the current hour
+        (asked for 6, it gave 5 after it), whether the hour turns between the ask and the answer or not."""
+        from urllib.parse import parse_qs, urlsplit
+        utc = 1768910400
+        self.assertEqual({snow.WINDOW_WINTER[1], snow.WINDOW_WET[1]}, {weather.SNOW_AHEAD_H})
+        for winter in (True, False):
+            for local, paired, turned in ((False, False, 0), (True, False, 0), (True, True, 0), (True, True, 1),
+                                          (True, False, -1)):
+                def fetch(lat, lon, past, ahead):
+                    q = parse_qs(urlsplit(weather.hourly_url(lat, lon, past, ahead)).query)
+                    h = utc + 3600 * turned
+                    times = list(range(h - 3600 * int(q["past_hours"][0]), h + 3600 * int(q["forecast_hours"][0]), 3600))
+                    return {"elevation": 300, "hourly": {"time": times, "temperature_2m": [1.0] * len(times),
+                                                         "precipitation": [0.0] * len(times)}}
+                svc = snow.Service(fetch=fetch, mode="real", clock=lambda: utc + 600, winter=winter)
+                svc.local_roads = local
+                recs, times = svc.forcing(46.79, 9.84, paired=paired)[:2]
+                what = (winter, local, paired, turned)
+                self.assertEqual((times[0] - utc) // 3600, -svc.window[0] - int(paired), what)
+                self.assertEqual((times[-1] - utc) // 3600, weather.SNOW_AHEAD_H, what)
+                self.assertEqual(len(recs), len(times), what)
+
+    def test_the_road_kernel_reads_that_many_hours_ahead(self):
+        """weather.SNOW_AHEAD_H is the kernel's own look-ahead (snow.rs SNOW_LOOKAHEAD): a road with some ice left is
+        salted for snow in the last of those hours, not for the hour after."""
+        def roads(at, p, gap, ahead):
+            r = np.full((48 + ahead + 1, len(snow.F)), snow.MISSING, np.int32)
+            for name, v in (("T2M", -700), ("TD", -1300), ("TSURF", -700), ("WIND", 20), ("SW", 0), ("CLOUD", 100),
+                            ("RH", 70), ("MONTH", 1), ("DEPTH", 0), ("PRECIP", 0), ("SNOWWE", 0)):
+                r[:, snow.F["F_" + name]] = v
+            r[:, snow.F["F_HOUR"]] = (np.arange(len(r)) + 12) % 24
+            r[48 - gap, snow.F["F_PRECIP"]] = p                         # (freezing drizzle, some hours ago)
+            if at is not None:
+                r[48 + at, [snow.F["F_PRECIP"], snow.F["F_SNOWWE"]]] = 200
+            m = snow.message(r, 48, 0, 45.0, 8.0, 300, 300, 2)
+            return m["roads"], m["bridges"]
+        n = weather.SNOW_AHEAD_H
+        cases = [(p, gap) for p in (5, 10, 20, 30) for gap in range(1, 25)]
+        self.assertTrue(any(roads(n, *c, n) != roads(None, *c, n) for c in cases))
+        self.assertTrue(all(roads(n + 1, *c, n + 1) == roads(None, *c, n + 1) for c in cases))
 
     def test_preset_needs_no_network(self):
         f = FakeHourly(fail=True)

@@ -125,7 +125,7 @@ impl Sea {
         distance: f64,
         wet: &[bool],
         ground: &[f64],
-        roads: impl FnOnce() -> Result<&'a [Point], E>,
+        roads: impl FnOnce() -> Result<(&'a [Point], f64), E>,
     ) -> Result<Action, E> {
         let limit = if tile.2 <= self.poly_max {
             self.near
@@ -137,17 +137,22 @@ impl Sea {
             .zip(ground)
             .filter(|(w, z)| !**w && **z < limit)
             .count();
-        Ok(
-            if low as f64 / wet.len() as f64 <= self.flood_share && !tile.holds(roads()?) {
-                Action::Keep((0., 0., 0.))
-            } else if tile.2 / 2. >= self.floor.max(self.floor_k * distance) {
-                Action::Split
-            } else if wet.iter().filter(|&&w| w).count() * 2 >= wet.len() {
-                Action::Keep((0., 0., 0.))
-            } else {
-                Action::Skip
-            },
-        )
+        let floor = if low as f64 / wet.len() as f64 <= self.flood_share {
+            let (points, low_floor) = roads()?;
+            if !tile.holds(points) {
+                return Ok(Action::Keep((0., 0., 0.)));
+            }
+            low_floor
+        } else {
+            self.floor.max(self.floor_k * distance)
+        };
+        Ok(if tile.2 / 2. >= floor {
+            Action::Split
+        } else if wet.iter().filter(|&&w| w).count() * 2 >= wet.len() {
+            Action::Keep((0., 0., 0.))
+        } else {
+            Action::Skip
+        })
     }
 }
 

@@ -41,6 +41,7 @@ WIDTH_M = {"river": 12.0, "stream": 4.0, "canal": 8.0}         # without an outl
 WIDTH_MAX_M = 2000.0        # m: wide rivers (the Susquehanna at Harrisburg: ~1 km)
 WIDTH_OUTLIER = 4.0         # a node at most this times its river's median width (_nodes)
 WIDTH_STEP_M = 4.0          # the banks searched this finely
+WIDTH_LOOK = (12, 60)       # samples looked at first, then next (then all the others): _widths
 WIDTH_PAD, WIDTH_PAD_M = 1.1, 2.0   # a River this much wider than the bed: no carved edge left uncovered
 CHANNEL_PROBE_M = 3.0
 MEDIAN_N = 5
@@ -63,9 +64,9 @@ CLEAR_GRID_M = 64.0
 
 
 def _river_index():
-    fast.require(703, "river road clearance and way chains")
-    if getattr(fast._ef, "RIVER_INDEX_ABI", None) != 1:
-        raise fast.NativeMissing(f"river index needs RIVER_INDEX_ABI 1: {fast.REBUILD}")
+    fast.require(716, "river road clearance and way chains")
+    if getattr(fast._ef, "RIVER_INDEX_ABI", None) != 2:
+        raise fast.NativeMissing(f"river index needs RIVER_INDEX_ABI 2: {fast.REBUILD}")
     return fast._ef
 
 
@@ -84,10 +85,8 @@ class RoadClearance:
 
     @classmethod
     def from_features(cls, frame, feats_list):
-        import geodesy
         import roads as roadsmod
-        segs = _river_index().river_road_segments(frame, feats_list, roadsmod.ground_parts, ROAD_HALF_M,
-                                                  type(frame) is geodesy.EnuFrame)
+        segs = _river_index().river_road_segments(frame, feats_list, roadsmod.ground_parts, ROAD_HALF_M)
         return cls(segs)
 
     def __call__(self, pts, search_m=60.0):
@@ -134,9 +133,9 @@ def chains(ways):
 
 
 def _native():
-    fast.require(703, "river surfaces")
-    if getattr(fast._ef, "RIVER_LINES_ABI", None) != 1:
-        raise fast.NativeMissing(f"river surfaces need RIVER_LINES_ABI 1: {fast.REBUILD}")
+    fast.require(716, "river surfaces")
+    if getattr(fast._ef, "RIVER_LINES_ABI", None) != 2:
+        raise fast.NativeMissing(f"river surfaces need RIVER_LINES_ABI 2: {fast.REBUILD}")
     return fast._ef
 
 
@@ -173,7 +172,7 @@ def _confluences(rivers):
 
 
 def _banks(kind):
-    return WIDTH_M[kind], WIDTH_MAX_M, WIDTH_STEP_M, MEDIAN_N, SMOOTH_N
+    return WIDTH_M[kind], WIDTH_MAX_M, WIDTH_STEP_M, MEDIAN_N, SMOOTH_N, WIDTH_LOOK
 
 
 def _nodes(frame, ids, kind, pts, water_at, dem_at, outline_at, level_at=None, road_clear=None):

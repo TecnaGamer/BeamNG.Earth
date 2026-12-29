@@ -9,7 +9,7 @@ type Input<'py, T> = PyReadonlyArray1<'py, T>;
 type Array<'py, T> = Bound<'py, PyArray1<T>>;
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add("VEG_REGIONS_ABI", 1)?;
+    m.add("VEG_REGIONS_ABI", 2)?;
     m.add_class::<VegRegions>()
 }
 
@@ -96,6 +96,30 @@ impl VegRegions {
                 .collect::<Vec<_>>()
         });
         Ok(shares.into_pyarray(py))
+    }
+
+    fn mapped_conifers<'py>(
+        &self,
+        py: Python<'py>,
+        regional: Input<'py, f64>,
+        evergreen: Input<'py, f64>,
+    ) -> PyResult<Array<'py, f64>> {
+        let (a, b) = (regional.as_slice()?, evergreen.as_slice()?);
+        check(a.len(), b.len())?;
+        // Keep the regional value where forest maps have no coverage.
+        let result = py.detach(|| {
+            a.iter()
+                .zip(b)
+                .map(|(&share, &mapped)| {
+                    if mapped.is_nan() {
+                        share
+                    } else {
+                        share.min((1.5 * mapped).max(0.04))
+                    }
+                })
+                .collect::<Vec<_>>()
+        });
+        Ok(result.into_pyarray(py))
     }
 
     fn zones<'py>(
