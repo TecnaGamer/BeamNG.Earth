@@ -202,6 +202,8 @@ class PlacesTest(unittest.TestCase):
         kept = places.clear_of_tubes(got, tube(z), BOX)         # the tunnel's floor is the ground: an open cut
         self.assertFalse([r for r in in_lanes if r in kept])
         self.assertLessEqual(len(got) - len(kept), len(in_lanes) + 5)       # the rest of the hoarding stays
+        opened = [{"open_lane": True, "w": 14.0, "n": tube(z)[0]["n"]}]     # as roads._tunnel_chunks gives an open part
+        self.assertEqual(places.clear_of_tubes(got, opened, BOX), kept)
         self.assertEqual(places.clear_of_tubes(got, tube(z - 7.0), BOX), got)       # on the ground over its roof: stays
         self.assertEqual(places.clear_of_tubes(got, [{**tube(z)[0], "tunnel": False}], BOX), got)
         self.assertEqual(places.clear_of_tubes(got, [], BOX), got)

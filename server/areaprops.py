@@ -1157,7 +1157,9 @@ def clear_of_tubes(rows, chunks, box):
         return rows
     lines = []
     for ch in chunks or ():
-        pts = np.asarray(ch.get("n") if ch.get("n") is not None else (), np.float64) if ch.get("tunnel") else np.zeros(0)
+        if not (ch.get("tunnel") or ch.get("open_lane")):       # (open_lane: a mapped tunnel's part built in the open)
+            continue
+        pts = np.asarray(ch.get("n") if ch.get("n") is not None else (), np.float64)
         if pts.ndim == 2 and len(pts) >= 2 and pts.shape[1] >= 3 and float(ch.get("w") or 0.0) > 0.0:
             lines.append((float(ch["w"]) / 2.0, pts[:, :3]))
     if not lines:
