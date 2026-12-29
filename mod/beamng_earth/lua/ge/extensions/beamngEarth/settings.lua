@@ -314,6 +314,9 @@ M.SCHEMA = {
   navHud = { kind = 'bool', default = true, label = 'Turn-by-turn display' },
   navLimit = { kind = 'enum', default = 'route', values = { 'off', 'route', 'always' }, label = 'Speed limit sign' },
   navVoice = { kind = 'enum', default = 'voice', values = { 'off', 'chime', 'voice' }, label = 'Turn announcements' },
+  -- the game's minimap (minimapview.lua): how much it shows, and the streets' names on it
+  minimapZoom = { kind = 'enum', default = 'normal', values = { 'closest', 'closer', 'normal', 'farther', 'farthest' }, label = 'Minimap zoom' },
+  minimapNames = { kind = 'bool', default = true, label = 'Street names on the minimap' },
   -- town / state / country names from Photon (komoot), sent the position rounded to ~1 km
   placeNamesOnline = { kind = 'bool', default = true, label = 'Place names in the status bar' },
   -- photos of places for add-ons (api.placePhotos, server placephotos.py): each lookup sends the place's position to
@@ -383,7 +386,7 @@ M.ORDER = { 'quality', 'naturalCliffs', 'cliffRoadCuts', 'cliffDetail', 'cliffTe
   'weatherLightning', 'weatherStreaks', 'weatherWetLook', 'weatherWetGrip', 'weatherPuddleLook', 'weatherSoundSource', 'weatherThunderSound', 'weatherRainSound', 'weatherWindSound', 'realClouds',
   'realFog', 'realWind', 'realPrecip', 'fogLimit', 'realGravity', 'lowFuelPrompt', 'groundCover', 'groundCoverDensity', 'rocks', 'powerPlants', 'plumeDetail', 'roads', 'highwaySigns', 'directionSigns', 'roadSigns', 'germanJunctionSigns', 'rumbleStrips', 'softDrag', 'deckGuard', 'townSigns', 'adaptiveTraffic', 'stationBuses', 'airTraffic', 'airTrafficRoutes', 'airTrafficRangeNm', 'airTrafficLabels', 'airTrafficContrails', 'airTrafficSounds', 'airTrafficVolume', 'airTrafficGround', 'airTrafficSizeBoost', 'airTrafficMaxModels', 'airTrafficMap', 'narrowRoadAvoidance', 'reversingYield', 'autodriveObstacles', 'autodriveOncomingPass', 'models3dmr',
   'dashboardSatellite', 'autodriveSpeedOffsetMph',
-  'hudVisible', 'statusBar', 'navHud', 'navLimit', 'navVoice', 'profilerMode', 'runtimeProfiler',
+  'hudVisible', 'statusBar', 'navHud', 'navLimit', 'navVoice', 'minimapZoom', 'minimapNames', 'profilerMode', 'runtimeProfiler',
   'placeNamesOnline', 'addonPhotos', 'telemetry', 'telemetryPerf', 'telemetryNet', 'mapStyle', 'mapPause', 'creditsVisible', 'beammpOnLaunch',
   'creditsCorner', 'creditsSize', 'mainMenuTile', 'cacheCapGb', 'routeDownload', 'routeAvoidHighways', 'serverCores', 'serverCoreClass', 'serverPriority', 'serverBorrowCores',
   'teleportPriority', 'maxRamGb', 'devOutlineKm',
@@ -1050,6 +1053,8 @@ M.APPLY = {
   navHud = function(v) require('beamngEarth/navhud').enabled = v and true or false end,
   navLimit = function(v) require('beamngEarth/navhud').limit = v end,
   navVoice = function(v) require('beamngEarth/navhud').voice = v end,
+  minimapZoom = function(v) require('beamngEarth/minimapview').zoom = v end,
+  minimapNames = function(v) require('beamngEarth/minimapview').names = v and true or false end,
   autodriveSpeedOffsetMph = function(v) require('beamngEarth/gps').setSpeedOffsetMph(v) end,
   creditsCorner = function(v) credits.setCorner(v) end,
   creditsSize = function(v) credits.setSize(v) end,
@@ -1447,6 +1452,9 @@ local function localWeatherBadge()
 end
 
 -- The GPS's state for the maps with the guidance's part (navhud.mapState).
+-- (a key: the minimap a step closer, d -1, or farther, d 1; kept as the setting)
+function M.minimapZoom(d) M.set('minimapZoom', require('beamngEarth/minimapview').step(M.get('minimapZoom'), d)) end
+
 function M._gpsState()
   local gps = require('beamngEarth/gps')
   return require('beamngEarth/navhud').mapState(gps.status(), gps.guide())
@@ -1564,6 +1572,25 @@ end
 function M.uiPlantsResult(id)
   local core = ext('beamngEarth_core')
   return core and core.takePlants and core.takePlants(tonumber(id)) or nil
+end
+
+-- The 2D map's shops and places, and the border of the city at its middle (server mapextras.py): ask (what 'places' |
+-- 'border', lat, lon, zoom, rKm -> { id } or { error }) and poll (id -> nil while waiting, else { rows } or { name,
+-- rings }, with partial, error).
+local extrasAskId = 0
+function M.uiMapExtras(what, lat, lon, zoom, rKm)
+  local core = ext('beamngEarth_core')
+  if not core or not core.requestMapExtras then return { error = 'BeamNG.Earth is not loaded' } end
+  extrasAskId = extrasAskId + 1
+  if not core.requestMapExtras(extrasAskId, what == 'border' and 'border' or 'places', tonumber(lat), tonumber(lon),
+      tonumber(zoom), tonumber(rKm)) then
+    return { error = 'Companion server not connected' }
+  end
+  return { id = extrasAskId }
+end
+function M.uiMapExtrasResult(id)
+  local core = ext('beamngEarth_core')
+  return core and core.takeMapExtras and core.takeMapExtras(tonumber(id)) or nil
 end
 
 -- The station finder's map layers (finder.lua, server stationindex.py): ask (lat, lon, rKm, kinds {'fuel', 'ev'}, mode

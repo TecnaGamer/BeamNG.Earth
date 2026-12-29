@@ -55,6 +55,17 @@ class NativeFieldsTest(unittest.TestCase):
         self.assertIs(events[1][1], bus)
         self.assertIs(events[2][1], photos)
 
+    def test_map_extras_forwards_the_original_message(self):
+        c = earthd.Connection.__new__(earthd.Connection)
+        c.lease = object()
+        events = []
+        c.spawn = events.append
+        c.map_extras = lambda msg: msg
+        msg = {"type": "map_extras", "what": "border", "zoom": 13}
+        c.dispatch(msg)
+        self.assertEqual(len(events), 1)
+        self.assertIs(events[0], msg)
+
     def test_unknown_and_closed_requests_do_nothing(self):
         c = earthd.Connection.__new__(earthd.Connection)
         c.lease = object()

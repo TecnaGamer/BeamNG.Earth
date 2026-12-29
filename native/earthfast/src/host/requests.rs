@@ -45,7 +45,7 @@ fn world_request(
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add("WORLD_REQUEST_ABI", 2)?;
+    m.add("WORLD_REQUEST_ABI", 3)?;
     m.add_function(wrap_pyfunction!(world_request, m)?)?;
     Ok(())
 }

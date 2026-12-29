@@ -61,6 +61,7 @@ routes! {
     "preload_place" => Inline preload_place Message;
     "stations" => Task stations Message;
     "plants" => Task plants_query Message;
+    "map_extras" => Task map_extras Message;
     "route" => Task route Message;
     "where" => Task where Message;
     "map_labels" => Task map_labels Message;
@@ -100,7 +101,7 @@ mod tests {
             serde_json::from_str(include_str!("../../../../../server/protocol_table.json"))
                 .unwrap();
         let messages = &table["mod_to_server"];
-        assert_eq!(KINDS.len(), 46);
+        assert_eq!(KINDS.len(), 47);
         for &kind in KINDS {
             let fields = &messages[kind]["fields"];
             assert!(fields.is_object(), "{kind}");
