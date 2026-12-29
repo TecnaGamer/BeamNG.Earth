@@ -47,6 +47,22 @@
 "title": "beamngEarth.controls.nearestStation.title",
 "desc": "beamngEarth.controls.nearestStation.desc"
 },
+"beamngEarth_minimapZoomIn": {
+"cat": "gameplay",
+"order": 101,
+"ctx": "tlua",
+"onDown": "if beamngEarth_settings then beamngEarth_settings.minimapZoom(-1) end",
+"title": "beamngEarth.controls.minimapZoomIn.title",
+"desc": "beamngEarth.controls.minimapZoomIn.desc"
+},
+"beamngEarth_minimapZoomOut": {
+"cat": "gameplay",
+"order": 101,
+"ctx": "tlua",
+"onDown": "if beamngEarth_settings then beamngEarth_settings.minimapZoom(1) end",
+"title": "beamngEarth.controls.minimapZoomOut.title",
+"desc": "beamngEarth.controls.minimapZoomOut.desc"
+},
 "beamngEarth_mapToggle": {
 "cat": "gameplay",
 "order": 99,
