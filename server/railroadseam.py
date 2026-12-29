@@ -47,7 +47,7 @@ def couple(xy, z, half, roads, lowered=(), lower_m=0.0, decks=None):
             if j is not None:
                 rxy, rz, _rh = roads[k]
                 zs[off[j]:off[j + 1]] = (np.asarray(rz, np.float64) - lower_m)[:off[j + 1] - off[j]]
-    if decks is not None and hasattr(fast._ef, "rail_seam_couple_decks"):
+    if decks is not None:
         return _couple_decks(xy, z, z, half, pts, zs, zs, zs, off, hw, False, _deck_flags(decks, at))
     out = fast.rail_seam_couple(xy, z, half, pts, zs, off, hw, REACH_M, SEAM_SLOPE, SEAM_TOL_M, MAX_MOVE_M,
                                 SPREAD_GRADE)
@@ -64,11 +64,12 @@ def _deck_flags(decks, at):
 
 
 def _couple_decks(xy, z, ground, half, pts, zs, own, rdem, off, hw, natural, flags):
-    import fast
+    import railways
     a = lambda v, t=np.float64: np.ascontiguousarray(np.asarray(v, t))      # noqa: E731
-    out = fast._ef.rail_seam_couple_decks(a(xy), a(z), a(ground), float(half), a(pts), a(zs), a(own), a(rdem),
-                                          a(off, np.int64), a(hw), REACH_M, SEAM_SLOPE, SEAM_TOL_M, MAX_MOVE_M,
-                                          SPREAD_GRADE, natural, flags)
+    ef = railways.decks_native()
+    out = ef.rail_seam_couple_decks(a(xy), a(z), a(ground), float(half), a(pts), a(zs), a(own), a(rdem),
+                                    a(off, np.int64), a(hw), REACH_M, SEAM_SLOPE, SEAM_TOL_M, MAX_MOVE_M,
+                                    SPREAD_GRADE, natural, flags)
     return z if out is None else out
 
 
@@ -96,7 +97,7 @@ def couple_ground(xy, z, ground, half, roads, rdem, lowered=(), lower_m=0.0, dec
             if j is not None:
                 _rxy, rz, _rh = roads[k]
                 zs[off[j]:off[j + 1]] = (np.asarray(rz, np.float64) - lower_m)[:off[j + 1] - off[j]]
-    if decks is not None and hasattr(fast._ef, "rail_seam_couple_decks"):
+    if decks is not None:
         return _couple_decks(xy, z, ground, half, pts, zs, own, rdem, off, hw, True, _deck_flags(decks, at))
     fast.require(423, "rail_seam_couple_ground")
     out = fast._ef.rail_seam_couple_ground(np.ascontiguousarray(xy), np.ascontiguousarray(z),

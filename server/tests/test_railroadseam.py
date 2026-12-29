@@ -76,7 +76,6 @@ class CoupleTest(unittest.TestCase):
         got = rs.couple(xy, zb, self.HALF, road)
         np.testing.assert_allclose(got, zb)
 
-    @unittest.skipUnless(hasattr(fast._ef, "rail_seam_couple_decks"), "the compiled module predates it")
     def test_a_road_that_ends_on_its_bridge_over_the_track(self):
         # Prague, a street at 40 deg to a track, ending 8 m from it at the abutment of its bridge over the track, 5 m up:
         # the street's last metres are nearest, so the track was raised to them (and the bridge over the track with it)

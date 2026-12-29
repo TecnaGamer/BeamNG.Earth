@@ -1491,9 +1491,17 @@ def clear_roads(frame, cells, box, rails, ground, zb, reach=REACH_M):
     road_z = np.ascontiguousarray(np.asarray(ground(pts), np.float64).ravel())
     args = (xy, off, np.ascontiguousarray(zb, np.float64), part, arc, side, road_z, need,
             [LINE_GRADE.get(r[1], GRADE) for r in rails])
-    if hasattr(fast._ef, "rail_deck_rooms"):        # (and the decks leaving a longer one go with it)
-        return fast._ef.rail_deck_rooms(*args, [r[2] == "bridge" for r in rails])
-    return fast._ef.rail_deck_room(*args)
+    # (and the decks leaving a longer one go with it)
+    return decks_native().rail_deck_rooms(*args, [r[2] == "bridge" for r in rails])
+
+
+def decks_native():
+    """The native module with the kernels of tracks round decks (railprof.rs rail_deck_rooms, railseam.rs
+    rail_seam_couple_decks: RAIL_DECKS_ABI)."""
+    fast.require(0, "tracks round decks")
+    if getattr(fast._ef, "RAIL_DECKS_ABI", None) != 1:
+        raise fast.NativeMissing(f"tracks round decks need RAIL_DECKS_ABI 1. {fast.REBUILD}")
+    return fast._ef
 
 
 RAIL_TOP_M = BALLAST_H - SLEEPER_SINK + SLEEPER_H + RAIL_H    # the rails' top over the bed

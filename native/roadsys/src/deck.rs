@@ -22,7 +22,7 @@
 use crate::geom::*;
 use crate::io::Place;
 use crate::net::{self, Net, Opts, K_ZONE, SUP_STRUCT};
-use crate::{gorecut, mark, part, prof, product};
+use crate::{gorecut, mark, nosefill, part, prof, product};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const K_STRIP: u8 = 9;
@@ -100,6 +100,9 @@ fn bbox_of(p: &[P2]) -> [f64; 4] {
 fn grow(b: [f64; 4], d: f64) -> [f64; 4] { [b[0] - d, b[1] - d, b[2] + d, b[3] + d] }
 
 fn inside(b: [f64; 4], p: P2) -> bool { p[0] >= b[0] && p[0] <= b[2] && p[1] >= b[1] && p[1] <= b[3] }
+
+/// A chain's edge line as drawn: its vertices and their outer ones (in Decks::v), these in the plane, their normals.
+struct Edged { inner: Vec<u32>, outer: Vec<u32>, pts3: Vec<[f64; 3]>, nrm: Vec<P2>, ledge: Vec<bool>, first: i32 }
 
 /// A deck line's height at q: (lateral offset, height) of the nearest point (past an end: the end grade carried on,
 /// up to EXT_M), or None.
@@ -690,6 +693,7 @@ pub fn build_with_skews<S: AsRef<[[f64; 4]]>, E>(place: &Place, quad: [[f64; 2];
     let mut free: BTreeMap<u32, Vec<FreeE>> = BTreeMap::new();
     let mut ledges: BTreeSet<(u32, u32)> = BTreeSet::new();      // (a twin's edges, start and end, over the other deck)
     let mut incoming: BTreeMap<u32, usize> = BTreeMap::new();
+    let mut ends: BTreeMap<u32, Vec<u32>> = BTreeMap::new();       // (the decks' own ends: edges with no strip, nosefill.rs)
     for &(ti, fi, dep) in &kept {
         let tr = m.t[ti as usize];
         let i2 = |i: u32| { let q = m.v[i as usize]; [q[0], q[1]] };
@@ -701,14 +705,15 @@ pub fn build_with_skews<S: AsRef<[[f64; 4]]>, E>(place: &Place, quad: [[f64; 2];
             if a == b { continue; }
             if !ccw { std::mem::swap(&mut a, &mut b); }
             let e = ekey(a, b);
-            if uses.get(&e).copied().unwrap_or(0) != 1 || row_edges.contains(&e) { continue; }
+            if uses.get(&e).copied().unwrap_or(0) != 1 { continue; }
+            if row_edges.contains(&e) { ends.entry(a).or_default().push(b); continue; }
             let (pa, pb) = (pv(a), pv(b));
             let Some(dir) = unit(sub(pb, pa)) else { continue };
             let out = [dir[1], -dir[0]];
             let mid = scale(add(pa, pb), 0.5);
             let zm = (m.v[a as usize][2] + m.v[b as usize][2]) as f64 / 2000.0;
             grid.heights(&m.v, &m.t, add(mid, scale(out, COVER_OUT_M)), &mut hs);
-            if hs.iter().any(|&(_t, z)| absf(z - zm) <= COVER_DZ_M) { continue; }
+            if hs.iter().any(|&(_t, z)| absf(z - zm) <= COVER_DZ_M) { ends.entry(a).or_default().push(b); continue; }
             // (M5: a twin is a kept face across a gap of at most TWIN_M once both decks are widened to their map's
             // paved half widths (the strips below): two 14 m carriageways 12 m apart are twins, the gap filled, not
             // two parapets each 2.5 m into the other's mapped lanes)
@@ -806,6 +811,14 @@ pub fn build_with_skews<S: AsRef<[[f64; 4]]>, E>(place: &Place, quad: [[f64; 2];
     }
     let mut strip_tris = 0usize;
     let mut twin_m = 0.0f64;
+    // the pockets where two decks part, filled whole (nosefill.rs): their edges have no halves of their own
+    let ledge_of: Vec<Vec<bool>> = chains.iter().map(|c| (0..c.1.len()).map(|e| ledges.contains(&(c.0[e], c.0[(e + 1) % c.0.len()]))).collect()).collect();
+    let sides: Vec<nosefill::Side> = chains.iter().zip(&ledge_of).map(|(c, l)| nosefill::Side { v: &c.0, gap: &c.1, ledge: l, closed: c.3 }).collect();
+    let mut taken: Vec<Vec<bool>> = chains.iter().map(|c| vec![false; c.1.len()]).collect();
+    if dbg_free { for (i, c) in chains.iter().enumerate() { eprintln!("CHAIN {} closed {} :: {}", i, c.3, c.0.iter().enumerate().map(|(k, &v)| format!("{:.1},{:.1},{:.1}/{}{:.2}", pv(v)[0], pv(v)[1], m.v[v as usize][2] as f64 / 1000.0, if ledge_of[i].get(k).copied().unwrap_or(false) { "L" } else { "" }, c.1.get(k).copied().unwrap_or(-1.0))).collect::<Vec<_>>().join(" ")); }
+        for (a, l) in &ends { for b in l { eprintln!("END {:.1},{:.1} {:.1},{:.1} z {:.2}", pv(*a)[0], pv(*a)[1], pv(*b)[0], pv(*b)[1], m.v[*a as usize][2] as f64 / 1000.0); } } }
+    let tries = [nosefill::find(&sides, &ends, &pv, nosefill::FILL_M), nosefill::find(&sides, &ends, &pv, nosefill::FILL_LEDGE_M)];
+    let mut lines3: Vec<Edged> = Vec::with_capacity(chains.len());
     for (ch, gaps, _sis, closed, own) in &chains {
         // (each edge's strip is its own face's structure, #1749: a chain running on over several bridges took the first
         // one's name and the thickest depth, a girder hung into the road under the next; none of its own: the chain's first)
@@ -920,7 +933,48 @@ pub fn build_with_skews<S: AsRef<[[f64; 4]]>, E>(place: &Place, quad: [[f64; 2];
             out.v.push([q[0], q[1], z]);
             pts3.push([q[0], q[1], z]);
         }
+        lines3.push(Edged { inner, outer, pts3, nrm, ledge, first });
+    }
+    drop(sides);
+    let mut fill: Vec<([u32; 3], i32, f64)> = Vec::new();
+    let mut pockets: Vec<&nosefill::Pocket> = Vec::new();
+    for n in 0..tries[0].len() {
+        // (the whole of it, else its last metres: never over a face that lies in it, a third deck between the two)
+        for q in [&tries[0][n], &tries[1][n]] {
+            let (a, b) = (&lines3[q.x], &lines3[q.y]);
+            let nx = chains[q.x].1.len();
+            if (q.xi..nx).any(|e| taken[q.x][e]) || (0..q.yi).any(|e| taken[q.y][e]) { break; }
+            // along x to the road's end, across it, back along y, and over the two halves' outer line
+            let mut ids: Vec<u32> = a.inner[q.xi..nx].to_vec();
+            for &c in &q.end { ids.push(vid(c, &mut out)); }
+            if q.ring { ids.pop(); } else {
+                ids.extend_from_slice(&b.inner[1..=q.yi]);
+                ids.push(b.outer[q.yi]);
+                ids.push(a.outer[q.xi]);
+            }
+            let p: Vec<I2> = ids.iter().map(|&i| { let v = out.v[i as usize]; [mm(v[0]), mm(v[1])] }).collect();
+            let Some(tris) = nosefill::triangles(&p) else { continue };
+            let bare = tris.iter().all(|t| nosefill::inside(t.map(|i| out.v[ids[i] as usize])).iter().all(|c| {
+                kgrid.heights(&m.v, &m.t, [c[0], c[1]], &mut hs);
+                !hs.iter().any(|&(_t, z)| absf(z - c[2]) <= TWIN_DZ_M)
+            }));
+            if !bare { continue; }
+            let (f, d) = chains[q.x].4[nx - 1];
+            for t in tris { fill.push(([ids[t[0]], ids[t[1]], ids[t[2]]], if f >= 0 { f } else { a.first }, d)); }
+            for e in q.xi..nx { taken[q.x][e] = true; }
+            for e in 0..q.yi { taken[q.y][e] = true; }
+            pockets.push(q);
+            break;
+        }
+    }
+    for (ci, (ch, gaps, _sis, closed, own)) in chains.iter().enumerate() {
+        let Edged { inner, outer, pts3, nrm, ledge, first } = &lines3[ci];
+        let first = *first;
+        let k = ch.len();
+        let nseg = gaps.len();
+        let p: Vec<P2> = ch.iter().map(|&i| pv(i)).collect();
         for s in 0..nseg {
+            if taken[ci][s] { continue; }
             let (a, b) = (s, (s + 1) % k);
             for t in [[inner[a], outer[a], outer[b]], [inner[a], outer[b], inner[b]]] {
                 out.t.push(t);
@@ -935,7 +989,7 @@ pub fn build_with_skews<S: AsRef<[[f64; 4]]>, E>(place: &Place, quad: [[f64; 2];
         // the parapet runs: the chain's edges with no twin beside them at their height
         let mut s = 0;
         while s < nseg {
-            let bare = |s: usize| gaps[s] > 0.0 && !ledge[s];
+            let bare = |s: usize| (gaps[s] > 0.0 && !ledge[s]) || taken[ci][s];
             if bare(s) { s += 1; continue; }
             let s0 = s;
             while s < nseg && !bare(s) { s += 1; }
@@ -943,6 +997,30 @@ pub fn build_with_skews<S: AsRef<[[f64; 4]]>, E>(place: &Place, quad: [[f64; 2];
             let idx: Vec<usize> = if whole { (0..k).collect() } else { (s0..=s).map(|i| i % k).collect() };
             out.runs.push(Run { p: idx.iter().map(|&i| pts3[i]).collect(), out: idx.iter().map(|&i| nrm[i]).collect(), closed: whole, feat: first });
         }
+    }
+    for (t, f, d) in &fill {
+        out.t.push(*t);
+        out.kind.push(K_MEDIAN);
+        out.feat.push(*f);
+        out.depth.push(*d);
+    }
+    for q in &pockets {
+        // (the gap goes on open past a pocket shut on both sides: the parapets of its two decks meet across it)
+        let (a, b) = (lines3[q.x].pts3[q.xi], lines3[q.y].pts3[q.yi]);
+        let Some(d) = unit([b[0] - a[0], b[1] - a[1]]) else { continue };
+        if q.shut {
+            out.runs.push(Run { p: vec![a, b], out: vec![[d[1], -d[0]]; 2], closed: false, feat: lines3[q.x].first });
+        }
+    }
+    if !pockets.is_empty() {
+        // (the halves' outer vertices nothing uses any more)
+        let mut to = vec![u32::MAX; out.v.len()];
+        for t in &out.t { for &i in t { to[i as usize] = 0; } }
+        let mut n = 0u32;
+        for q in to.iter_mut() { if *q == 0 { *q = n; n += 1; } }
+        let mut i = 0;
+        out.v.retain(|_| { i += 1; to[i - 1] != u32::MAX });
+        for t in out.t.iter_mut() { for i in t.iter_mut() { *i = to[*i as usize]; } }
     }
     // markings on the kept faces
     let mut mremap: BTreeMap<u32, u32> = BTreeMap::new();
@@ -967,8 +1045,8 @@ pub fn build_with_skews<S: AsRef<[[f64; 4]]>, E>(place: &Place, quad: [[f64; 2];
     out.fallback = fallback.into_iter().collect();
     let t4 = crate::cpu_now();
     out.json = format!(
-        "{{\"strokes\":{},\"skews\":{},\"skews_dropped\":{},\"rail_floors\":{},\"delivered\":{},\"knots_fixed\":{},\"blends\":{},\"blend_max_mm\":{:.1},\"gore_cuts\":{},\"mouth_rows\":{},\"faces\":{},\"dropped\":{},\"fallback\":{},\"runs\":{},\"twin_m\":{:.1},\"strip_tris\":{},\"marks\":{},\"cpu_ms\":{{\"profile\":{:.3},\"heights\":{:.3},\"surface\":{:.3},\"decks\":{:.3},\"total\":{:.3}}}}}",
-        ns, skews_set, skews_dropped, net.rail_floors.len(), d.iter().filter(|&&x| x).count(), knots_fixed, blends, blend_max_mm, gore_cuts.len(), mouth_rows, kept.len(), dropped, out.fallback.len(), out.runs.len(), twin_m, strip_tris, out.mt.len(),
+        "{{\"strokes\":{},\"skews\":{},\"skews_dropped\":{},\"rail_floors\":{},\"delivered\":{},\"knots_fixed\":{},\"blends\":{},\"blend_max_mm\":{:.1},\"gore_cuts\":{},\"mouth_rows\":{},\"faces\":{},\"dropped\":{},\"fallback\":{},\"runs\":{},\"twin_m\":{:.1},\"strip_tris\":{},\"pockets\":{},\"marks\":{},\"cpu_ms\":{{\"profile\":{:.3},\"heights\":{:.3},\"surface\":{:.3},\"decks\":{:.3},\"total\":{:.3}}}}}",
+        ns, skews_set, skews_dropped, net.rail_floors.len(), d.iter().filter(|&&x| x).count(), knots_fixed, blends, blend_max_mm, gore_cuts.len(), mouth_rows, kept.len(), dropped, out.fallback.len(), out.runs.len(), twin_m, strip_tris, pockets.len(), out.mt.len(),
         (t1 - t0) * 1e3, (t2 - t1) * 1e3, (t3 - t2) * 1e3, (t4 - t3) * 1e3, (t4 - t0) * 1e3);
     Ok(out)
 }
@@ -1461,6 +1539,62 @@ mod tests {
         assert!(wide.runs.iter().all(|r| r.p.iter().all(|q| absf(q[1]) > 12.0)), "{}", wide.json);
         let narrow = build_pair(7.0);
         assert!(narrow.runs.iter().any(|r| r.p.iter().all(|q| absf(q[1]) < 3.0)), "{}", narrow.json);
+    }
+
+    /// A bridge of four lanes parting into two, as at the Fort Pitt Bridge: the gap between them is filled whole up to the
+    /// road's end across it, at one height and with one deck a ledge over the other (which keeps its parapet, and only
+    /// where the ledge is); past the fill, where both decks have their parapets, one closes the gap between them.
+    #[test]
+    fn the_gap_where_two_decks_part_has_no_hole() {
+        for low in [0.0, 0.9] {
+            let p = [[0.0, 0.0], [40.0, 3.0], [100.0, 14.0], [160.0, 30.0], [400.0, 100.0]];
+            let q = [[0.0, 0.0], [40.0, -3.0], [100.0, -12.0], [160.0, -26.0], [400.0, -90.0]];
+            let mut segs = vec![seg("a", &[[-400.0, 0.0], [0.0, 0.0]], &[("m", 1)], Some((0.0, 1.0))), seg("p", &p, &[("m", 0)], Some((0.0, 1.0))),
+                                seg("q", &q, &[("m", 0)], Some((0.0, 1.0)))];
+            for (s, lanes) in segs.iter_mut().zip([4i64, 2, 1]) {
+                s.cls_s = "motorway".into(); s.cls = 1; s.dir = 1; s.lanes = lanes; s.kmh = 80.0;
+                s.pave = 4.0 * lanes as f64 + 6.0; s.drive = 4.0 * lanes as f64;
+            }
+            // (the lower deck goes down over the 60 m before the gap opens)
+            let l = |f: &str, p: &[[f64; 2]], d: f64| DeckLine { feat: f.into(), p: p.iter().map(|q| [q[0], q[1], 20.0 - d * clampf(q[0] / 40.0, 0.0, 1.0)]).collect() };
+            let ls = [l("a", &[[-400.0, 0.0], [0.0, 0.0]], 0.0), l("p", &p, 0.0), l("q", &q, low)];
+            let o = build(&Place { segs, ..Default::default() }, Q, &|p: &[P2]| vec![0.0; p.len()], &ls, Opts::default());
+            assert!(o.fallback.is_empty(), "{:?}", o.fallback);
+            // the faces on a grid of 0.1 m, and what of the rest no way leads out of
+            let (x0, y0, w, h) = (-20.0, -40.0, 1200usize, 800usize);
+            let mut full = vec![false; w * h];
+            for t in &o.t {
+                let v = t.map(|i| o.v[i as usize]);
+                let ix = |f: fn(f64, f64) -> f64, a: usize, o: f64, n: usize| clampf((f(f(v[0][a], v[1][a]), v[2][a]) - o) * 10.0, 0.0, n as f64 - 1.0) as usize;
+                let e = |a: [f64; 3], b: [f64; 3], q: P2| (b[0] - a[0]) * (q[1] - a[1]) - (b[1] - a[1]) * (q[0] - a[0]);
+                for j in ix(f64::min, 1, y0, h)..=ix(f64::max, 1, y0, h) { for i in ix(f64::min, 0, x0, w)..=ix(f64::max, 0, x0, w) {
+                    let c = [x0 + i as f64 * 0.1, y0 + j as f64 * 0.1];
+                    if e(v[0], v[1], c) >= -1e-9 && e(v[1], v[2], c) >= -1e-9 && e(v[2], v[0], c) >= -1e-9 { full[j * w + i] = true; }
+                } }
+            }
+            let mut todo: Vec<usize> = (0..w * h).filter(|&k| !full[k] && (k < w || k >= w * (h - 1) || k % w == 0 || k % w == w - 1)).collect();
+            for &k in &todo { full[k] = true; }
+            while let Some(k) = todo.pop() {
+                for n in [k.wrapping_sub(1), k + 1, k.wrapping_sub(w), k + w] { if n < w * h && !full[n] { full[n] = true; todo.push(n); } }
+            }
+            let holes: Vec<P2> = (0..w * h).filter(|&k| !full[k]).map(|k| [x0 + (k % w) as f64 * 0.1, y0 + (k / w) as f64 * 0.1]).collect();
+            // (three cells of the partition's own, a sliver 2 cm wide)
+            assert!(holes.len() <= 5, "{low}: {} at {:?}", holes.len(), &holes);
+            assert!(o.json.contains("\"pockets\":1"), "{}", o.json);
+            assert!(o.t.iter().all(|t| t.iter().all(|&i| (i as usize) < o.v.len())));
+            // the outer edges have their parapets still
+            for (f, y) in [("left", 1.0), ("right", -1.0)] {
+                assert!(o.runs.iter().any(|r| r.p.iter().any(|q| absf(q[0] + 100.0) < 8.0 && q[1] * y > 7.0) && r.p.iter().any(|q| absf(q[0] - 100.0) < 8.0 && q[1] * y > 15.0)), "{f}");
+            }
+            // between them a parapet starts past the fill only: at one height the two decks' own, closed across the gap
+            let inner: Vec<&Run> = o.runs.iter().filter(|r| r.p.iter().any(|q| q[0] > 0.0 && q[0] < 120.0 && absf(q[1] - 0.01 * q[0]) < 6.0)).collect();
+            let from = inner.iter().flat_map(|r| &r.p).map(|q| q[0]).fold(f64::INFINITY, f64::min);
+            if low == 0.0 {
+                assert!(from > 60.0 && inner.len() == 3, "{from} {}", inner.len());
+                let shut = inner.iter().find(|r| r.p.len() == 2).unwrap();
+                for e in &shut.p { assert!(inner.iter().any(|r| r.p.len() > 2 && (r.p[0] == *e || r.p[r.p.len() - 1] == *e))); }
+            } else { assert!(from > 53.0 && from < 60.0 && inner.len() == 2, "{from} {}", inner.len()); }
+        }
     }
 
     #[test]

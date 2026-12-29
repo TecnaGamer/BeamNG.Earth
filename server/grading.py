@@ -10958,19 +10958,23 @@ def _slope_ends(prof, abut):
     return out
 
 
+def _bridge_ends():
+    """The native module with the bridge ends' kernels (underdeck.rs bank_top_of: BRIDGE_ENDS_ABI)."""
+    import fast
+    fast.require(0, "bridge ends")
+    if getattr(fast._ef, "BRIDGE_ENDS_ABI", None) != 1:
+        raise fast.NativeMissing(f"bridge ends need BRIDGE_ENDS_ABI 1. {fast.REBUILD}")
+    return fast._ef
+
+
 def _bank_filled(z, at_end, step, past, cls=None):
     """The profile z with the samples of the slope a bridge ends on at its top's height (roadsys banks.rs: past the
     end the ground climbs 2 to 10 m, steeper than a road can), or z itself."""
-    import fast
-    fast.require(708, "bank_top")
     p = z[::-1] if at_end else z
     if past is not None:
         p = np.concatenate([p, past])
     p = np.ascontiguousarray(p)
-    if cls and hasattr(fast._ef, "bank_top_of"):
-        n = fast._ef.bank_top_of(p, float(step), past is not None, str(cls))
-    else:
-        n = fast._ef.bank_top(p, float(step), past is not None)
+    n = _bridge_ends().bank_top_of(p, float(step), past is not None, str(cls or ""))
     if not n:
         return z
     out = z.copy()
