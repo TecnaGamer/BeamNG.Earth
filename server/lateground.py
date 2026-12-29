@@ -117,7 +117,8 @@ def box_dist(b, x, y):
     return math.hypot(max(b[0] - x, 0.0, x - b[2]), max(b[1] - y, 0.0, y - b[3]))
 
 
-BINS = 16               # squares a side of a cell the changed roads and decks are put in (~120 m)
+BINS = 16               # squares a side of a cell the changed roads and decks are put in (~120 m); the outer ones' are
+#                         cut to the changed stretches
 STEP_M = 40.0           # m between the points of a changed stretch put in them
 
 
@@ -201,13 +202,23 @@ def changed_boxes(old, new, frame, cell):
         return []
     p = np.concatenate(pts)
     la, lo, _ = frame.enu_to_geodetic(p[:, 0], p[:, 1], 0.0)
+    la, lo = np.asarray(la, np.float64), np.asarray(lo, np.float64)
     s, w, n, e = cell_degrees(cell)
     dy, dx = (n - s) / BINS, (e - w) / BINS
+    jj, ii = np.floor((la - s) / dy).astype(int), np.floor((lo - w) / dx).astype(int)
+    rim = (jj <= 0) | (jj >= BINS - 1) | (ii <= 0) | (ii >= BINS - 1)
     rows = {}
-    for j, i in set(zip(np.floor((np.asarray(la) - s) / dy).astype(int).tolist(),
-                        np.floor((np.asarray(lo) - w) / dx).astype(int).tolist())):
+    for j, i in set(zip(jj[~rim].tolist(), ii[~rim].tolist())):
         rows.setdefault(j, []).append(i)
     out = []
+    py = STEP_M / 2 / 111320.0              # (between two points of a stretch too)
+    px = py / max(0.01, math.cos(math.radians(s)))
+    for j, i in sorted(set(zip(jj[rim].tolist(), ii[rim].tolist()))):
+        # (at the cell's edge no more than the changed stretch itself: two cells are one area only where the ground
+        # at their edge moved in both, not where it moved ~100 m from it: areas would chain up over a whole city)
+        m = (jj == j) & (ii == i)
+        out.append((float(la[m].min()) - py, float(lo[m].min()) - px, float(la[m].max()) + py,
+                    float(lo[m].max()) + px))
     for j in sorted(rows):          # (the squares side by side in a row as one box)
         run = sorted(rows[j])
         a = b = run[0]

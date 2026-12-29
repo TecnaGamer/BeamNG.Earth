@@ -290,6 +290,24 @@ class AreaTest(unittest.TestCase):
                          sorted([sorted([CELL, (z, x + 1, y)]), [(z, x, y + 1)], [(z, x + 1, y + 1)]]))
         self.assertEqual(len(lateground.areas(log[1:])), 3, "its partner gone")
 
+    def test_a_change_away_from_the_edge_does_not_chain_the_next_cell(self):
+        """Two cells of one road over their edge: one area only when it moved at the edge in both."""
+        from test_roads import FRAME as frame
+        s, w, n, e = lateground.cell_degrees(CELL)
+        z, x, y = CELL
+        mid, dx = (s + n) / 2, e - w
+
+        def cell_boxes(cell, lons):
+            ex, ny, _ = frame.geodetic_to_enu(np.full(len(lons), mid), np.array(lons), 0.0)
+            deck = ("k", np.column_stack([ex, ny]), 5.0, np.array([[0.0, 3.0, 1.0]]))
+            none = ([], [], [], [], [], None)
+            return lateground.changed_boxes(none, none[:4] + ([deck], None), frame, cell)
+        east = (z, x + 1, y)
+        for start, chained in ((e, True), (e + dx * 0.04, False)):      # (0.04 cell: ~70 m, in the edge's square)
+            log = [lateground.entry(CELL, cell_boxes(CELL, [e - dx * 0.3, e]), [])]
+            log.append(lateground.entry(east, cell_boxes(east, [start, start + dx * 0.3]), log))
+            self.assertEqual(len(lateground.areas(log)), 1 if chained else 2)
+
     def test_near(self):
         b = np.array([box(0.0, 0.0)])
         for x, y, want in ((0.0, 0.0, True), (415.0, 0.0, True), (425.0, 0.0, False), (0.0, -425.0, False)):
