@@ -9,10 +9,11 @@ next job (blockworker.late_refresh) and reads the complete plans, so the bytes a
 the start. The road geotiles there are built again at once and sent where they differ (roads.GeoTracker.compare); until
 they are out no block there is started. A block in use is never built again for late data: a car that stays within about
 a kilometre keeps the ground it has. Nothing here runs while no data was late."""
-import math
 
 import numpy as np
 
+import dmath
+import dnp
 import geotiles
 import heightmap
 
@@ -113,7 +114,7 @@ def _stretches(xy, moved):
     a, b = xy[:-1][seg], xy[1:][seg]
     if not len(a):
         return a
-    n = int(np.max(np.hypot(*(b - a).T)) // STEP_M) + 2
+    n = int(np.max(dnp.hypot(*(b - a).T)) // STEP_M) + 2
     t = np.linspace(0.0, 1.0, n)[None, :, None]
     return (a[:, None] * (1.0 - t) + b[:, None] * t).reshape(-1, 2)
 
@@ -187,7 +188,7 @@ def changed_boxes(old, new, frame, cell):
         rows.setdefault(j, []).append(i)
     out = []
     py = STEP_M / 2 / 111320.0              # (between two points of a stretch too)
-    px = py / max(0.01, math.cos(math.radians(s)))
+    px = py / max(0.01, dmath.cos(dmath.radians(s)))
     for j, i in sorted(set(zip(jj[rim].tolist(), ii[rim].tolist()))):
         # (at the cell's edge no more than the changed stretch itself: two cells are one area only where the ground
         # at their edge moved in both, not where it moved ~100 m from it: areas would chain up over a whole city)
