@@ -98,11 +98,12 @@ def _pack_plans(arrays, plans, pre=""):
 
 
 def _plans_from(meta, f, pre=""):
-    """[(fid, Plan)] of the JSON fields meta and the npz f's groups (pre before each name): _pack_plans' inverse."""
+    """[(fid, Plan)] of the JSON fields meta and the groups of f, an npz or a dict (pre before each name):
+    _pack_plans' inverse."""
     from grading import Plan, set_widen
     xys, zs = _split(f, pre + "p"), _split(f, pre + "z")
-    cuts, banks = iter(_split(f, pre + "c")), iter(_split(f, pre + "b") if pre + "b_n" in f.files else [])
-    widens = iter(_split(f, pre + "w") if pre + "w_n" in f.files else [])
+    cuts, banks = iter(_split(f, pre + "c")), iter(_split(f, pre + "b") if pre + "b_n" in f else [])
+    widens = iter(_split(f, pre + "w") if pre + "w_n" in f else [])
     plans = []
     for m, xy, z in zip(meta, xys, zs):
         pl = Plan(xy, z, m["half"], tuple(m["abut"]), next(cuts) if m["cut"] else None, m["road_half"])
@@ -756,21 +757,11 @@ class PlanCache:
             token = self._stage_tokens.get(tuple(int(v) for v in key), 0)
         if not token:
             return False
-        meta = {"plans": [{"fid": fid, "half": p.half, "abut": list(p.abut), "road_half": p.road_half,
-                           "rid": int(p.rid), "rank": int(getattr(p, "rank", -1)),
-                           "max_wall": float(p.max_wall), "cut": p.cut is not None,
-                           "bank": getattr(p, "bank", None) is not None, "steep": bool(getattr(p, "steep", False)),
-                           **({"surface_width": True} if getattr(p, "surface_width", False) else {}),
-                           "widen": getattr(p, "widen", None) is not None}
-                          for fid, p in plans],
+        meta = {"plans": _plans_meta(plans),
                 "keeps": [float(hw) for _xy, hw in keeps], "short": bool(short), "decks": decks}
         arrays = {}
         try:
-            _pack(arrays, "p", [p.xy for _f, p in plans])
-            _pack(arrays, "z", [p.z for _f, p in plans])
-            _pack(arrays, "c", [p.cut for _f, p in plans if p.cut is not None])
-            _pack(arrays, "b", [p.bank for _f, p in plans if getattr(p, "bank", None) is not None])
-            _pack(arrays, "w", [p.widen for _f, p in plans if getattr(p, "widen", None) is not None])
+            _pack_plans(arrays, plans)
             _pack(arrays, "k", [xy for xy, _hw in keeps])
             rows = [(n, a.dtype.str, [int(d) for d in a.shape], np.ascontiguousarray(a).tobytes())
                     for n, a in arrays.items()]
@@ -786,7 +777,6 @@ class PlanCache:
     def stage_load(self, key):
         """(plans, keeps, short, the identity of the corrected decks it was made under) of cell key's road stage as
         a process of this run made it, or None."""
-        from grading import Plan, set_widen
         ef = _stage_ef()
         if ef is None:
             return None
@@ -797,21 +787,11 @@ class PlanCache:
             meta = json.loads(bytes(got[0]).decode("utf-8"))
             f = {n: np.frombuffer(data, np.dtype(dt)).reshape([int(d) for d in shape])
                  for n, dt, shape, data in got[1]}
-            lists = {g: (_split(f, g) if g + "_n" in f else []) for g in ("p", "z", "c", "b", "w", "k")}
-            plans, cuts, banks, widens = [], iter(lists["c"]), iter(lists["b"]), iter(lists["w"])
-            for m, xy, z in zip(meta["plans"], lists["p"], lists["z"]):
-                pl = Plan(xy, z, m["half"], tuple(m["abut"]), next(cuts) if m["cut"] else None, m["road_half"])
-                pl.rid, pl.max_wall = m["rid"], m["max_wall"]
-                pl.rank = int(m.get("rank", -1))
-                pl.steep = bool(m.get("steep", False))
-                pl.surface_width = bool(m.get("surface_width", False))
-                pl.bank = next(banks) if m.get("bank") else None
-                if m.get("widen"):
-                    set_widen(pl, next(widens))
-                plans.append((m["fid"], pl))
-            if len(plans) != len(meta["plans"]) or len(lists["k"]) != len(meta["keeps"]):
+            plans = _plans_from(meta["plans"], f)
+            kept = _split(f, "k") if "k_n" in f else []
+            if len(plans) != len(meta["plans"]) or len(kept) != len(meta["keeps"]):
                 return None
-            keeps = list(zip(lists["k"], meta["keeps"]))
+            keeps = list(zip(kept, meta["keeps"]))
         except (OSError, ValueError, KeyError, TypeError, StopIteration):   # (damaged: made here)
             return None
         with self._lock:
