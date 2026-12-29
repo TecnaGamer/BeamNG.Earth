@@ -1103,6 +1103,9 @@ class Ept:
         return LIDAR_MAX_DEPTH
 
 
+_ASK = object()          # (an argument not given)
+
+
 class RoadZ:
     """The heights the sources know, per cell (see the module docstring). md: the server's MapData (its fetcher, its
     road cells and its DEM)."""
@@ -1778,7 +1781,7 @@ class RoadZ:
         parts, cands = self._bridge_parts(key), self._gap_candidates(key)
         if not cands:
             return parts, cands, None, set()
-        feats = self.md.cell(key, layers=("roads",), kind="demand").layers.get("roads")
+        feats = self._measured_roads(key)
         return parts, cands, feats, _covered(feats)
 
     def _hk_kept_ok(self, key, lines):
@@ -2042,16 +2045,23 @@ class RoadZ:
             staging.replace_cached(tmp, p)
         return d
 
+    def _measured_roads(self, key):
+        """The cell's roads layer everything measured is measured along: decoded by the measuring rules
+        (MapData.measuring, roads.MEASURING_LANES_2026_12_28), never the layer the world is drawn from. (A map data without measuring rules, a test's or a tool's: its roads.)"""
+        view = getattr(self.md, "measuring", None)
+        return (view() if view is not None else self.md).cell(key, layers=("roads",), kind="demand").layers.get("roads")
+
     def _bridges(self, key):
         """[(lonlat (k, 2), half width)] of the cell's road bridge parts within CLIP_PAD_M of its box."""
         return [(ring, half) for ring, half, _level in self._bridge_parts(key)]
 
-    def _bridge_parts(self, key):
+    def _bridge_parts(self, key, feats=_ASK):
         """[(lonlat (k, 2), half width, the map's level)] of _bridges' parts. The level (roads._bridge_level_spans: the
         map's level rule, 1 for a bridge without one) as roads.bridge_levels has it; 1 where a part's pieces do not
-        line up with the spans."""
+        line up with the spans. feats: the roads layer (default the measuring one, _measured_roads)."""
         import roads
-        feats = self.md.cell(key, layers=("roads",), kind="demand").layers.get("roads") if self.md else None
+        if feats is _ASK:
+            feats = self._measured_roads(key) if self.md else None
         if feats is None or not len(feats):
             return []
         lon0, lat0, lon1, lat1 = key.bounds()
@@ -2083,7 +2093,7 @@ class RoadZ:
         import roads
         if not roads.LIDAR_GAPS_ON or not self.md:
             return []
-        feats = self.md.cell(key, layers=("roads",), kind="demand").layers.get("roads")
+        feats = self._measured_roads(key)
         if feats is None or not len(feats):
             return []
         return _box_candidates(feats, key)
@@ -2838,7 +2848,9 @@ class RoadZ:
                     ll = np.asarray(ll, np.float64)
                     e, n, _ = frame.geodetic_to_enu(ll[:, 1], ll[:, 0], 0.0)
                     return np.ascontiguousarray(np.stack([e, n], 1), np.float64)
-                tips = [p for ring, _h in self._bridges(key) for p in (ring[0], ring[-1])]
+                # (the drawn layer's bridge ends, not the measuring one's: this is asked of kept heights too, which must
+                # not decode the cell again; an end moved by its road's lanes stays within RAIL_TOP_JOINT_M)
+                tips = [p for ring, _h, _l in self._bridge_parts(key, feats) for p in (ring[0], ring[-1])]
                 line, z, past = fast._ef.rail_deck_ends(
                     xy(ln.lonlat), np.ascontiguousarray(ln.z), ln.off,
                     [xy(r) for r in rails], xy(tips) if tips else np.zeros((0, 2)), RAIL_TOP_REACH_M, RAIL_TOP_SHARE,

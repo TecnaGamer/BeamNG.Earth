@@ -288,6 +288,22 @@ ROADS_IN_GROUND = os.environ.get("BNGE_ROADS_IN_GROUND", "1") != "0"
 # too wide, and its outer lane ran in under the ramps' bridges beside it (Chicago's Kennedy Expressway, GitHub #1785)
 LANE_W = {"motorway": 3.7, "trunk": 3.8, "primary": 3.3, "secondary": 3.3, "tertiary": 3.1}
 LANE_W_DEFAULT = 3.0
+# The measuring rules (MEASURING_LANES_2026_12_28): the roads layer the lidar bridge heights are measured along
+# (roadz._bridge_parts, _gap_candidates) is decoded by the lane rules from before PRs #2309 and #2310 of 2026-12-29: a
+# motorway's lane 4.0 m, a merged road's lanes without those of its other ways (osmtags.join's own_ways). Its bridge
+# lines, half widths and candidates are then what every height file made until then was measured along, the players' and
+# those in the CIP files alike: they stay what a fresh measuring gives, and nobody measures again for lanes drawn 0.3 m
+# narrower. Such a layer is MapData.measuring()'s, marked MEASURING in its __dict__; nothing is drawn, planned or kept
+# from it (_fact_cell). To be lifted only together with a new roadz.VERSION and rebuilt CIP files.
+MEASURING = "_bnge_measuring"
+MEASURING_LANES_2026_12_28 = dict(LANE_W, motorway=4.0)
+
+
+def lane_widths(feats=None):
+    """LANE_W, or the measuring rules' for a layer of MapData.measuring()."""
+    return MEASURING_LANES_2026_12_28 if feats is not None and MEASURING in feats.__dict__ else LANE_W
+
+
 OSM_LANES = (1, 12)     # validated lane counts (also used by regional surface classification)
 OSM_WIDTH_M = (2.0, 40.0)
 
@@ -1060,7 +1076,7 @@ FACTS_LOG = bool(os.environ.get("BNGE_FACTS_LOG"))
 
 def _fact_cell(state, *, run_ranges=False):
     """A shared facts ID. Only run-local ranges can reuse a fixed missing-lidar decision."""
-    if "_bnge_fallback" in state:
+    if "_bnge_fallback" in state or MEASURING in state:     # (the measuring layer: its facts stay on it)
         return None
     if _marked(state):                  # (a layer something was made short on: nothing keyed through it, tq456 C1)
         return None
@@ -1867,7 +1883,7 @@ def _structure_pair(feats, idx, short=False):
         inp = _spec_inputs(feats)
         # (a deck's least width, ONEWAY_DECK_M, for the roads the map gives a bridge: _mapped_rows reads the ground
         # roads' widths here too)
-        w = _road_rules().structure_widths(inp["geo"], dict(inp["cols"], deck_room=_deck_room(feats, inp)), inp["built"],
+        w = _road_rules(feats).structure_widths(inp["geo"], dict(inp["cols"], deck_room=_deck_room(feats, inp)), inp["built"],
                                            _tag_decks(feats), miss, _flow_fn(feats, inp))
     none = np.isnan(w)
     if mk.reason is None:
@@ -3323,7 +3339,7 @@ def _ramp_junction(feats):
 
     def make():
         inp = _spec_inputs(feats)
-        return np.asarray(_road_rules().ramp_junction(inp["geo"], inp["cols"], inp["built"]), bool)
+        return np.asarray(_road_rules(feats).ramp_junction(inp["geo"], inp["cols"], inp["built"]), bool)
     return _layer_memo(feats, "_ramp_junction", make)
 
 
@@ -3477,7 +3493,7 @@ def dual_carriageways(feats, specs, left_hand=False, alongside=False):
     prm = _spec_prm(feats)
     if alongside:
         prm["STREET_DUAL_OVERLAP"] = 1.0
-    d = _road_rules().dual_carriageways(inp["geo"], inp["cols"], inp["built"], cols, prm,
+    d = _road_rules(feats).dual_carriageways(inp["geo"], inp["cols"], inp["built"], cols, prm,
                                         europewalks.enabled(), bool(left_hand))
     return fast._ef.dual_apply(list(specs), d)
 
@@ -4711,7 +4727,7 @@ def _road_specs(feats, urban_fn, left_hand, towns=None):
     inp = _spec_inputs(feats)
     off, rng, _k = _raw_flat(feats)
     uf = None if urban_fn is None else (lambda la, lo: np.asarray(urban_fn(la, lo), bool))   # (one call: per-call cost)
-    d = _road_rules().road_specs(inp["geo"], inp["cols"], inp["built"], off, rng, _flow_fn(feats, inp),
+    d = _road_rules(feats).road_specs(inp["geo"], inp["cols"], inp["built"], off, rng, _flow_fn(feats, inp),
                                  lambda: sorted(regional_unpaved(feats)), uf, _spec_prm(feats), european, bool(left_hand),
                                  _width_table() if WIDTH_MODEL_ON else None)
     out = _specs_of(d, inp, _marking_states(feats))
@@ -4846,23 +4862,25 @@ def _width_regions(feats):
 
 
 _ROAD_RULES = None
+_MEASURING_RULES = None      # (the measuring rules': MEASURING_LANES_2026_12_28)
 _KINDS = ("paved", "cobble", "gravel", "dirt")      # (the spec kernels' kind codes)
 _KIND_CODE = {k: c for c, k in enumerate(_KINDS)}
 _SIDES_OF = ((1, -1), (1,), (-1,), ())               # (SIDEWALK_TAG's sides, by the kernels' code)
 
 
-def _road_rules():
-    """earthfast.RoadRules of this module's width constants (classes, carriageway, rings, divided roads), made once
-    per process; the town / pairing / pass-road thresholds go with each call (_spec_prm)."""
-    global _ROAD_RULES
-    got = _ROAD_RULES
+def _road_rules(feats=None):
+    """earthfast.RoadRules of this module's width constants (classes, carriageway, rings, divided roads) with feats'
+    lane widths (lane_widths), made once per process and rule set; the town / pairing / pass-road thresholds go with each call (_spec_prm)."""
+    global _ROAD_RULES, _MEASURING_RULES
+    lane_w = lane_widths(feats)
+    got = _ROAD_RULES if lane_w is LANE_W else _MEASURING_RULES
     if got is None:
         import fast
         import roadlanes
         fast.require(260, "RoadRules")      # (260: URBAN_HIGHWAY_BESIDE_M; 228: the regional gravel rule's built-up-beside test)
         names = list(STYLE)
         nan = float("nan")
-        tab = np.array([[STYLE[c][0], ONEWAY_STYLE.get(c, nan), LANE_W.get(c, nan), URBAN_ARTERIAL.get(c, nan),
+        tab = np.array([[STYLE[c][0], ONEWAY_STYLE.get(c, nan), lane_w.get(c, nan), URBAN_ARTERIAL.get(c, nan),
                          EDGE_STRIP_CLASS_M.get(c, nan), c in roadlanes.HIGHWAYS, c in PARKING_CLASSES,
                          c in DUAL_CLASSES, c in MOUNTAIN_CLASSES, c in REGIONAL_CLASSES, c in SE_GRAVEL_CLASSES,
                          c in SE_NO_STRIPS] for c in names], np.float64)
@@ -4876,8 +4894,12 @@ def _road_rules():
                "URBAN_MEDIAN_GAP_M": URBAN_MEDIAN_GAP_M, "URBAN_DUAL_MAX_W": URBAN_DUAL_MAX_W,
                "RAMP_JOIN_DEG": RAMP_JOIN_DEG,
                "ONEWAY_DECK_M": ONEWAY_DECK_M, "ONEWAY_DECK_TERTIARY_M": ONEWAY_DECK_TERTIARY_M}
-        got = _ROAD_RULES = fast._ef.RoadRules(names, tab, STYLE["unknown"][0], prm,
-                                               [(int(k), float(v)) for k, v in sorted(LINK_M.items())])
+        got = fast._ef.RoadRules(names, tab, STYLE["unknown"][0], prm,
+                                 [(int(k), float(v)) for k, v in sorted(LINK_M.items())])
+        if lane_w is LANE_W:
+            _ROAD_RULES = got
+        else:
+            _MEASURING_RULES = got
     return got
 
 
@@ -4964,7 +4986,7 @@ def _width_rejected_made(feats):
         raise TypeError(f"width_rejected: a {type(wt).__name__} width rule (the road layer contract: RuleTable)")
     return fast._ef.width_rejected(
         feats, n, list(STYLE), feats.attrs, lambda: _rule_cols(feats.rules.get("oneway"), n)[0],
-        lambda: roadlanes.links(feats), _road_rules, wt if nw else None, nw, ow,
+        lambda: roadlanes.links(feats), lambda: _road_rules(feats), wt if nw else None, nw, ow,
         lambda: _osm_values(feats, "width", None, None), float(WIDTH_PLATFORM_X), _lane_evidence, home_copy)
 
 
@@ -5749,7 +5771,7 @@ def _bridge_specs(feats, want="bridge", ground_fallback=None):
     import lanegraph
     if lanegraph.MODE == "surface":     # (a divided road's deck as wide as its road: earthfast roadnet::dualpair)
         cols = dict(cols, ground_w=np.array([np.nan if s is None else float(s.width) for s in ground], np.float64))
-    d = _road_rules().bridge_specs(inp["geo"], cols, inp["built"], has, gmed, gdir, _flow_fn(feats, inp),
+    d = _road_rules(feats).bridge_specs(inp["geo"], cols, inp["built"], has, gmed, gdir, _flow_fn(feats, inp),
                                    {**_spec_prm(feats), "TUNNEL": float(want == "tunnel")})
     out = _specs_of(d, inp, _marking_states(feats))
     import germanroads          # (Germany's surveyed widths on decks and in tunnels too: a 6.5 m Kreisstraße's
