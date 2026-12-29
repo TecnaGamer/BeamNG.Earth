@@ -30,6 +30,8 @@ PHOTO_CHAIN_ENV = "BNGEARTH_PHOTO_CHAIN"
 # rock_field: stone without a photo, and what counts as dark rock (light; its share of the ground, from .. to)
 ROCK_NEUTRAL = (151.0, 151.0, 151.0)
 DARK_LIGHT = 56.0
+DIM_LIGHT = 110.0       # (a grey this dim)
+REGIONAL_FULL = 24.0    # of a region's 81 probes: this many of rock settle its colour
 DARK_SHARE = (.5, .8)
 ROCK_TINT_MAX = 230.0   # (room for the mineral bands above it)
 NEAR_TEXEL_M = 1.0    # the block photo's texel (areas.IMG_TEXEL_M): which zoom of a source the near ground shows
@@ -259,31 +261,45 @@ def _ramp(share):
     return np.clip((share - DARK_SHARE[0]) / (DARK_SHARE[1] - DARK_SHARE[0]), 0., 1.)
 
 
-def _dark_stone(rgb):
-    """(share, light) per lattice node of probes (nodes, 81, 3): how much of the photo is as dark as a shadow yet
-    without the blue of one or the green of trees, and that part's median light (0: none)."""
+def _shade(rgb):
+    """Pixels that are a shadow or dark rock, which one the ground around tells: black without the blue of the sky
+    or the green of trees, or a dim grey (open shade on red rock is grey)."""
     r, g, b = rgb[..., 0], rgb[..., 1], rgb[..., 2]
     light = (r + g + b) / 3.
-    some = light > 0
-    dark = some & (light <= DARK_LIGHT) & (b < 1.08 * r) & (g <= 1.05 * r)
+    return light, (light > 0) & (b < 1.08 * r) & (g <= 1.05 * r) & (
+        (light <= DARK_LIGHT) | ((light <= DIM_LIGHT) & (b > .8 * r)))
+
+
+def _dark_stone(rgb):
+    """(share, light) per lattice node of probes (nodes, 81, 3): how much of the photo is _shade, and that part's
+    median light (0: none)."""
+    light, dark = _shade(rgb)
     n = dark.sum(axis=1)
     order = np.sort(np.where(dark, light, np.inf), axis=1)
     median = order[np.arange(len(order)), np.maximum(n - 1, 0) // 2]
-    return n / np.maximum(some.sum(axis=1), 1), np.where(n > 0, median, 0.)
+    return n / np.maximum((light > 0).sum(axis=1), 1), np.where(n > 0, median, 0.)
 
 
 def _stone_nodes(rgb, regional):
     """The native mineral median per lattice node, (colour, confidence 0..1). Leaves out what the photo clipped (its
-    hue is not the rock's) and snow, which the kernel's own limits (green, blue, shadow, white) let through."""
+    hue is not the rock's), snow and grey shade, which the kernel's own limits (green, blue, shadow, white) let
+    through. The kernel trusts a region from 3 bright pixels on: a few dry fields in a green valley are not its rock,
+    so a region's confidence grows with the pixels left."""
     import fast
     r, g, b = rgb[..., 0], rgb[..., 1], rgb[..., 2]
-    clean = np.where(((r >= 250) | (g >= 250) | ((b >= r) & (r + g + b >= 600)))[..., None], 0., rgb)
+    clean = np.where(((r >= 250) | (g >= 250) | ((b >= r) & (r + g + b >= 600)) | _shade(rgb)[1])[..., None], 0., rgb)
     n = len(clean)
     each = np.repeat(np.arange(n)[:, None], 4, axis=1)
     alone = np.tile([1., 0., 0., 0.], (n, 1))
     colour = fast._ef.cliff_photo_tints(clean, each, alone, regional=regional)
     held = fast._ef.cliff_photo_tints(clean, each, alone, np.zeros((n, 3)), regional=regional)
-    return colour, held[:, 0] / np.maximum(colour[:, 0], 1.)
+    sure = held[:, 0] / np.maximum(colour[:, 0], 1.)
+    if regional:
+        r, g, b = clean[..., 0], clean[..., 1], clean[..., 2]
+        warm = (r > 0) & (g <= r - .2 * np.maximum(r - b, 0.)) & (b < 1.08 * r)
+        part = np.minimum(warm.sum(axis=1) / REGIONAL_FULL, 1.)
+        sure = sure * (part * part * (3. - 2. * part))
+    return colour, sure
 
 
 def _between(nodes, indices, weights):
@@ -339,7 +355,7 @@ def rock_field(cache_dir, lat, lon, texel=NEAR_TEXEL_M):
                                       REGIONAL_RADIUS_M, chain, texel)
         missing = max(missing, far)
         base, found = _stone_nodes(wide, True)
-        base = np.where(found[:, None] > .5, base, ROCK_NEUTRAL)
+        base = ROCK_NEUTRAL + found[:, None] * (base - ROCK_NEUTRAL)
         share, light = _dark_stone(wide)
         base = base + _ramp(share)[:, None] * (light[:, None] - base)
         base = _between(base, ri, rw)
