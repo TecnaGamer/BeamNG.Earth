@@ -169,6 +169,25 @@ def model_yaw_api(host=None):
     return api
 
 
+ROAD_ABIS = {"SNAP_JUNCTIONS_ABI": 2, "OSM_WAY_LANES_ABI": 1}  # the road kernels' interfaces by name (require_abi)
+
+
+def require_abi(name, want, what):
+    """Raise NativeMissing unless the module's interface constant `name` is `want` (a module with a high enough VERSION
+    can still be another branch's build, without the kernel or with its older arguments)."""
+    have = getattr(_ef, name, None) if _ef is not None else None
+    if have != want:
+        raise NativeMissing(f"{what} needs {name} {want}, this native module (earthfast) has "
+                            f"{'none' if have is None else have}: {REBUILD}{_loaded()}")
+
+
+def road_api():
+    """The road kernels' interfaces, all of ROAD_ABIS (the server's start: refused there, or every cell of a mixed install
+    was planned without its junctions, one warning each)."""
+    for name, want in ROAD_ABIS.items():
+        require_abi(name, want, "road planning")
+
+
 def require_far_lease(what):
     """Raise NativeMissing unless the module speaks exactly the far slot lease interface this server's Python does
     (earthfast's FAR_LEASE_ABI: restore_batches' publish callable, restore_publish / restore_finished by lease,

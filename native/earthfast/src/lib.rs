@@ -7013,6 +7013,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(meshparts::mesh_parts, m)?)?;
     m.add_function(wrap_pyfunction!(meshparts::mesh_slots, m)?)?;
     m.add("MESH_VERTICES_MAX", meshparts::MAX_VERTICES)?;
+    m.add("SNAP_JUNCTIONS_ABI", 2)?;        // (2: snap_junctions' oneway; grading._Junctions checks it)
     m.add_function(wrap_pyfunction!(mesh_part_ends, m)?)?;
     m.add_function(wrap_pyfunction!(near_crossers, m)?)?;
     m.add_function(wrap_pyfunction!(clip_polyline, m)?)?;
@@ -7863,6 +7864,8 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(textcol::text_column, m)?)?;
     // 454: the full port's mapgeom.text_column (textcol: the decode's text attributes as one "<U" array)
     m.add_function(wrap_pyfunction!(osmjoin::osm_join, m)?)?;
+    m.add_function(wrap_pyfunction!(osmjoin::osm_own_way_lanes, m)?)?;
+    m.add("OSM_WAY_LANES_ABI", 1)?;         // (osm_own_way_lanes' interface; osmtags.join checks it)
     // 455: the full port's osmtags.join columns (osmjoin: way ids, the same-named ways, the float and text columns,
     // the lanes of the same-named way going the same way; roadlanes.join stays Python)
     m.add_function(wrap_pyfunction!(lanesjoin::lane_count, m)?)?;

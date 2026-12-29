@@ -114,6 +114,19 @@ class RequireTest(unittest.TestCase):
         self.assertEqual(re.findall(r'm\.add\("SPECIES_ABI", (\d+)\)', (src / "species.rs").read_text(encoding="utf-8")),
                          [str(getattr(fast, "SPECIES_ABI", None))])
 
+    def test_road_interfaces_by_name(self):
+        """A module of another branch with the same VERSION is refused at the server's start, not cell by cell."""
+        old = types.SimpleNamespace(VERSION=fast.MIN_VERSION, SNAP_JUNCTIONS_ABI=2)
+        with mock.patch.object(fast, "_ef", old), self.assertRaisesRegex(fast.NativeMissing, "OSM_WAY_LANES_ABI 1.*none"):
+            fast.road_api()
+        old.OSM_WAY_LANES_ABI = 1
+        with mock.patch.object(fast, "_ef", old):
+            fast.road_api()
+        with mock.patch.object(fast, "_ef", None), self.assertRaises(fast.NativeMissing):
+            fast.road_api()
+        earthd = (Path(fast.__file__).parent / "earthd.py").read_text(encoding="utf-8")
+        self.assertIn("        fast.road_api()\n", earthd)
+
     def test_require(self):
         saved = fast._ef
         try:
