@@ -4,6 +4,8 @@
 !LICENSE
 !CREDITS.md
 !modtextures.py
+!apppaths.py
+!server/fast.py
 !tools/package.py
 !tools/build_host.py
 !mod/beamng_earth
