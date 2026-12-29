@@ -453,7 +453,7 @@ class LookTest(unittest.TestCase):
         U = np.full((65, 65), 300.0)
         with winter("real") as sc:
             box = sc.box_of(*sq)
-            for name, share, wide in (("ponds", 200, False), ("a great lake", 250, True), ("no pack", None, False)):
+            for name, share, wide in (("ponds", 190, False), ("a great lake", 250, True), ("no pack", None, False)):
                 sc.set_packs(None if share is None else
                              self.water_packs(lambda la, lo: np.full(np.broadcast(la, lo).shape, share)))
                 sigs, fields, pics = set(), [], []
