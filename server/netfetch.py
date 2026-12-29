@@ -59,6 +59,7 @@ import weakref
 import time
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
+from functools import cached_property
 from dataclasses import dataclass, field, replace
 import base64
 import errno
@@ -1790,12 +1791,6 @@ class Fetcher:
 
     def __init__(self, clock=time.monotonic, sleep=time.sleep, rng=None, transport=None, stats_dir=None,
                  policies=None, default_policy=DEFAULT_POLICY, offline=False, wall=time.time):
-        import fast
-        fast.require(717, "network response classification")
-        if (getattr(fast._ef, "NET_REPLY_ABI", 0) != 1
-                or not callable(getattr(fast._ef, "net_classify", None))):
-            raise fast.NativeMissing("network response classification needs NET_REPLY_ABI 1. " + fast.REBUILD)
-        self._net_classify = fast._ef.net_classify
         self.clock, self.sleep, self.wall = clock, sleep, wall
         self.rng = rng if rng is not None else random.Random()
         self.transport = transport if transport is not None else HttpsTransport()
@@ -1998,10 +1993,22 @@ class Fetcher:
             raise Deferred(f"{h.name}: bucket low, {kind} dropped", url, h.name)
         return h.sem
 
+    @cached_property
+    def _net_classify(self):
+        import fast
+        fast.require(717, "network response classification")
+        if (getattr(fast._ef, "NET_REPLY_ABI", 0) != 1
+                or not callable(getattr(fast._ef, "net_classify", None))):
+            raise fast.NativeMissing("network response classification needs NET_REPLY_ABI 1. " + fast.REBUILD)
+        return fast._ef.net_classify
+
     def _admit(self, url, kind, lane=None):
         """Everything before the network: (Host, is_probe). The caller then _acquire()s per attempt."""
         if self.offline_flag:
             raise Offline(f"offline: {url}", url, host_of(url))
+        # Offline builders only inspect local files. Require the response kernel
+        # before spending a token, claiming a circuit probe or doing any I/O.
+        _ = self._net_classify
         h = self.host(host_of(url) + ("#" + lane if lane else ""))
         self._check_policy(h, url, kind)
         self._check_budget(h, url, kind)

@@ -777,8 +777,7 @@ class Archives:
         self._lock = threading.Lock()
         self._demoted = {}
         self._pruned = False
-        self._bind = {"at": -1e18, "failed_at": -1e18, "doc": None,
-                      "backoff": netfetch.Backoff(BIND_RETRY_S, BIND_MAX_AGE_S / 4)}
+        self._bind = {"at": -1e18, "failed_at": -1e18, "doc": None, "backoff": None}
         self.pool = ThreadPoolExecutor(READ_THREADS, thread_name_prefix="dem-archive")
         self.stats = {"reads": 0, "tiles": 0, "missing": 0}
 
@@ -857,6 +856,9 @@ class Archives:
                 return old
             # (an older copy in hand: its refresh failing is no build's, stale-if-error, netfetch.stale_ok; asked again
             # after BIND_RETRY_S, doubling to BIND_MAX_AGE_S / 4. Without one: the endpoint, a fault, as before)
+            # Local-only DEM readers never need a refresh timer.
+            if st["backoff"] is None:
+                st["backoff"] = netfetch.Backoff(BIND_RETRY_S, BIND_MAX_AGE_S / 4)
             backoff = st["backoff"]
             wait = BIND_RETRY_S
             if now - st["failed_at"] >= BIND_RETRY_S and (old is None or backoff.due(now)):
