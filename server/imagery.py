@@ -809,6 +809,7 @@ class Imagery:
         self._far_warm = {}                 # far_warm(): tag -> (priority, frame, x0, y0, size, px, done callback)
         self._far_keys = {}                 # ... tag -> (its item, its lazy keys, [any fetched]) (the warm thread's)
         self._warm_failed = OrderedDict()   # warm thread: key -> (failures, not asked before: monotonic s)
+        self._damaged_wait = {}             # export parent with a damaged photo -> not rendered before (monotonic s)
         self._warm_host_wait = {}           # ... source name -> not asked before (its host down / no prefetch now)
         self._inflight = {}
         self._lock = threading.RLock()     # RLock: a done future's callback runs at once
@@ -1077,6 +1078,9 @@ class Imagery:
         """by_kind: its render takes the request's kind (netfetch), so a download ahead gives way to the photos round the
         car."""
         k = src.export
+        parent = (src.name, z - k, x >> k, y >> k)
+        if time.monotonic() < self._damaged_wait.get(parent, 0.0):      # (its good tiles are written already)
+            raise ImageryError(f"imagery render failed: {src.name} {z}/{x}/{y}: a damaged photo", damaged=True)
         bo = getattr(self, attr, None)
         if bo is None:
             with self._lock:
@@ -1092,6 +1096,7 @@ class Imagery:
             rgb, ok = bo.render(mb, TILE << k, kind=kind) if by_kind else bo.render(mb, TILE << k)
         except nzorthomod.Damaged as e:
             rgb, ok, bad = e.rgb, e.ok, e.bad
+            self._damaged_wait[parent] = time.monotonic() + WARM_RETRY_S[-1]
         except (netfetch.FetchError, rangeread.RangeError) as e:        # (a bad range answer too: the next source stands in)
             deferred = kind not in ("demand", "urgent") and isinstance(e, _DEFERRED)
             down = isinstance(e, netfetch.HostUnavailable)
