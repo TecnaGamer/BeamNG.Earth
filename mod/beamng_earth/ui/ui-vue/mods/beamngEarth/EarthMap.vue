@@ -1676,50 +1676,65 @@ onUnmounted(() => {
   clearTimeout(stationTimer); clearTimeout(mapSlot.timer); clearTimeout(nearSlot.timer); clearTimeout(nearSearchState.retry)
 })
 // ---- shops and places, and the border of the city at the view's middle (mapshops.js; server mapextras.py): asked
-// EXTRA_ASK_MS after the view stops moving, again while map data is on its way (at most EXTRA_RETRIES times a view). The
+// EXTRA_ASK_MS after the view stops moving (or keeps moving for EXTRA_MOVING_MS: a player followed), again while map data is on its way (at most EXTRA_RETRIES times a view). The
 // border is off at first: a new area's outlines can take a large download.
 const shopsOn = ref(stored("beamngEarth.map.shops", "1") === "1")
 const cityOn = ref(stored("beamngEarth.map.cityBorder", "0") === "1")
 watch(shopsOn, on => store("beamngEarth.map.shops", on ? "1" : "0"), { flush: "sync" })
 watch(cityOn, on => store("beamngEarth.map.cityBorder", on ? "1" : "0"), { flush: "sync" })
 const shopItems = shallowRef([]), city = shallowRef(null)
-const EXTRA_ASK_MS = 500, EXTRA_PARTIAL_MS = 2500, EXTRA_RETRIES = 40
-const shopSlot = { seq: 0, timer: null, tries: 0 }, citySlot = { seq: 0, timer: null, tries: 0 }
+const EXTRA_ASK_MS = 500, EXTRA_MOVING_MS = 3000, EXTRA_PARTIAL_MS = 2500, EXTRA_RETRIES = 40
+const extraSlot = () => ({ seq: 0, timer: null, tries: 0, at: null, since: 0 })
+const shopSlot = extraSlot(), citySlot = extraSlot()
 function askExtra(slot, what, cb) {
   const seq = ++slot.seq, v = view.value
+  slot.at = { lat: v.lat, lon: v.lon, z: v.z }
+  slot.since = 0
   clearTimeout(slot.timer)
+  const failed = () => { if (seq === slot.seq) slot.at = null }      // (the next move of the view asks again)
   engineLua(`beamngEarth_settings and beamngEarth_settings.uiMapExtras and beamngEarth_settings.uiMapExtras(${luaStr(what)}, ${luaNum(v.lat)}, ${luaNum(v.lon)}, ${luaNum(v.z)}, ${luaNum(mh.radiusKm(v, w.value, h.value))}) or nil`, r => {
-    if (seq !== slot.seq || !r || !r.id) return
+    if (seq !== slot.seq) return
+    if (!r || !r.id) return failed()
     let tries = 0
     const poll = () => {
       engineLua(`beamngEarth_settings and beamngEarth_settings.uiMapExtrasResult(${r.id}) or nil`, res => {
         if (seq !== slot.seq) return
         if (res) {
-          cb(res)
-          if (res.partial && slot.tries++ < EXTRA_RETRIES) slot.timer = setTimeout(() => askExtra(slot, what, cb), EXTRA_PARTIAL_MS)
+          if (!res.error) cb(res)
+          if (!res.partial && !res.error) return
+          if (slot.tries++ < EXTRA_RETRIES) slot.timer = setTimeout(() => askExtra(slot, what, cb), EXTRA_PARTIAL_MS)
+          else failed()
         } else if (++tries < STATION_POLL_TRIES) slot.timer = setTimeout(poll, STATION_POLL_MS)
+        else failed()
       })
     }
     slot.timer = setTimeout(poll, STATION_POLL_MS)
   })
 }
-function stopExtra(slot) { slot.seq++; slot.tries = 0; clearTimeout(slot.timer) }
+function stopExtra(slot) { slot.seq++; slot.tries = 0; slot.at = null; slot.since = 0; clearTimeout(slot.timer) }
+function askSoon(slot, wait, what, cb) {
+  if (mh.sameView(slot.at, view.value, w.value, h.value)) return
+  const now = Date.now(), since = slot.since || now
+  stopExtra(slot)
+  slot.since = since
+  slot.timer = setTimeout(() => askExtra(slot, what, cb), now - since > EXTRA_MOVING_MS ? 0 : wait)
+}
 function scheduleShops(wait) {
-  stopExtra(shopSlot)
-  if (!shopsOn.value || view.value.z < mh.ICON_Z) { shopItems.value = []; return }
-  shopSlot.timer = setTimeout(() => askExtra(shopSlot, "places", res => {
+  if (!shopsOn.value || view.value.z < mh.ICON_Z) { stopExtra(shopSlot); shopItems.value = []; return }
+  askSoon(shopSlot, wait, "places", res => {
     // (a partial answer after a whole one for nearly the same view: keep what is there)
     const got = mh.items(toArray(res.rows))
     const there = shopItems.value.filter(p => onScreen(screen(p.lat, p.lon))).length
     if (!res.partial || got.length >= there) shopItems.value = got
-  }), wait)
+  })
 }
 function scheduleCity(wait) {
   const v = view.value
   if (!cityOn.value || !mh.borderShown(v.z)) { stopExtra(citySlot); if (!cityOn.value) city.value = null; return }
-  stopExtra(citySlot)
-  if (mh.inside(city.value, v.lat, v.lon)) return
-  citySlot.timer = setTimeout(() => askExtra(citySlot, "border", res => { if (!res.partial) city.value = mh.border({ name: res.name, rings: toArray(res.rings).map(toArray) }) }), wait)
+  if (mh.covers(city.value, v.lat, v.lon)) { stopExtra(citySlot); return }
+  askSoon(citySlot, wait, "border", res => {
+    if (!res.partial) city.value = mh.border({ name: res.name, kind: res.kind, rings: toArray(res.rings).map(toArray) })
+  })
 }
 watch([view, w, h], () => { scheduleShops(EXTRA_ASK_MS); scheduleCity(EXTRA_ASK_MS) })
 watch(shopsOn, () => scheduleShops(0), { immediate: true })

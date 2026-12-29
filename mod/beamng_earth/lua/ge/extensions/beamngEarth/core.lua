@@ -2097,10 +2097,11 @@ local function onMessage(msg)
       M._plantResults[msg.id] = { items = msg.items or {}, error = msg.error }
     end
   elseif t == 'map_extras_result' then       -- the 2D map's places and city border (settings.uiMapExtras), the minimap's names
-    if msg.id then
+    -- (the answer to the layer's newest ask only: nobody takes an older one)
+    if msg.id and M._mapExtrasAsked and msg.what and M._mapExtrasAsked[msg.what] == msg.id then
       M._mapExtras = M._mapExtras or {}
-      M._mapExtras[msg.id] = { rows = msg.rows, name = msg.name, rings = msg.rings, partial = msg.partial,
-        error = msg.error }
+      M._mapExtras[msg.id] = { rows = msg.rows, name = msg.name, kind = msg.kind, rings = msg.rings,
+        partial = msg.partial, error = msg.error }
     end
   elseif t == 'bldfar_tile' then
     -- far buildings (server buildings.far_tile, --buildings on): render-only, roads.lua

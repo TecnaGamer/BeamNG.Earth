@@ -288,7 +288,7 @@
   "map.categoryHelp": "このカテゴリで周辺の地点と世界各地の名所を検索します。",
   "map.centreOnTheCarAnd": "車両を中央に表示して追跡",
   "map.chooseEnterASetsGPS": "↑ ↓ 選択 · Enter / A でGPS設定 · X でテレポート",
-  "map.cityBorder": "市街地の境界",
+  "map.cityBorder": "市・町の境界",
   "map.cityBorderHelp": "地図の中央にある市や町の境界です。新しい地域では大きなダウンロードが必要になることがあります。",
   "map.clear": "クリア",
   "map.clearGPS": "GPS の目的地を解除",

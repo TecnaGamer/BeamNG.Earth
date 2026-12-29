@@ -29,6 +29,14 @@ T.check(V.hook() and ui_apps_minimap_vehicles.drawPlayer ~= stock and ui_apps_mi
   'the module loaded anew: hooked again, once')
 V.unhook()
 T.check(ui_apps_minimap_vehicles.drawPlayer == stock, 'unhooked: the original back')
+V.hook()
+local ours = ui_apps_minimap_vehicles.drawPlayer
+ui_apps_minimap_vehicles.drawPlayer = function(...) return ours(...) end
+V.hook()
+T.check(ui_apps_minimap_vehicles.drawPlayer(0.1, 0.2) == 0.25, "another mod's wrapper between: zoomed once")
+ui_apps_minimap_vehicles.drawPlayer = function(...) return ours(...) end
+V.unhook()
+T.check(ui_apps_minimap_vehicles.drawPlayer(0.1, 0.2) == 0.5, 'unhooked under it: the stock scale')
 V.zoom = 'normal'
 
 -- ---- when to ask
@@ -84,6 +92,12 @@ V.draw(core, st, 8)
 T.check(#put == 2 and #sent == 2, 'both streets: ' .. #put)
 T.check(put[1].t == 'E PRATT ST' and near(put[1].x, 1200) and near(put[1].y, 700) and math.abs(put[1].ang) < 1e-3, 'in its place, level')
 T.check(put[2].t == 'S BOND ST' and math.abs(put[2].y - 640) < 1e-3 and math.abs(math.abs(put[2].ang) - math.pi / 2) < 1e-3, 'along its road')
+put = {}
+ui_apps_minimap_utils = { getWorldToMapTransform = function() return 0, 1, -1, 0, 200, 200 end }     -- (turned)
+V.draw(core, st, 8.1)
+T.check(near(put[1].x, 1200) and #put == 2 and math.abs(put[2].x - 1260) < 1e-3 and math.abs(put[2].y - 700) < 1e-3,
+  'the transform as the compass reads it: x from xx, xy')
+ui_apps_minimap_utils = { getWorldToMapTransform = function() return 1, 0, 0, -1, 200, 200 end }
 put = {}
 answer = { partial = true, rows = {} }
 st.player = { lat = 48.004, lon = 11 }

@@ -2,16 +2,20 @@
 import asyncio
 import json
 import sys
+import threading
 import types
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import mapdata  # noqa: E402
+import netfetch  # noqa: E402
+import revisit  # noqa: E402
 import mapextras  # noqa: E402
 import maplabels  # noqa: E402
 
@@ -138,6 +142,40 @@ class QueryTest(unittest.TestCase):
                 mapextras.query(Md(), Names(), bad[0], bad[1], bad[2], 16, 1.0)
 
 
+class FailureTest(unittest.TestCase):
+    def test_one_failed_cell_does_not_take_the_others_away(self):
+        class Flaky(Md):
+            def cell(self, key, layers, kind):
+                if len(self.asked) == 0:
+                    self.asked.append(key)
+                    raise netfetch.FetchFailed("timeout")
+                return super().cell(key, layers, kind)
+        got = mapextras.query(Flaky(places=places_cell(("Cafe Uno", "cafe", 0.9))), None, "places", 48.1, 11.5, 16, 1.8)
+        many = len(maplabels.near_cells(48.1, 11.5, 1800.0)) > 1
+        self.assertEqual((len(got["rows"]), got["partial"]), (1 if many else 0, True))
+
+    def test_what_is_missing_here_is_no_gap_in_a_world_build(self):
+        class Missing(Md):
+            def cell(self, key, layers, kind):
+                revisit.fault()
+                raise mapdata.DEFERRED[0]("later")
+        with revisit.scope() as build:
+            t = threading.Thread(target=mapextras.query, args=(Missing(), None, "places", 48.1, 11.5, 16, 1.0))
+            t.start()
+            t.join()
+        self.assertTrue(build.complete)
+
+    def test_a_small_town_the_list_of_the_largest_leaves_out(self):
+        class Dense(Names):
+            def labels(self, lat, lon, radius_m, fetch=False):
+                return [("Bigtown", lat, lon, "city", 1e6)] + ([("Smallville", lat, lon, "town", 9.0)]
+                                                              if radius_m < 10000 else [])
+        md = Md(town_areas=Areas(("county", "Bigtown", [[square(11.5, 48.1, 0.3)]]),
+                                 ("locality", "Smallville", [[square(11.5, 48.1, 0.02)]])))
+        got = mapextras.query(md, Dense(), "border", 48.1, 11.5, 12, 1)
+        self.assertEqual((got["name"], got["kind"]), ("Smallville", "locality"))
+
+
 class StreetsTest(unittest.TestCase):
     """The minimap's street names (minimapview.lua)."""
 
@@ -159,18 +197,59 @@ class StreetsTest(unittest.TestCase):
 
 
 class MessageTest(unittest.TestCase):
-    def answer(self, msg, md):
+    def ask(self, md, *msgs, asked=None, answered=None):
+        """The answers to msgs, asked on one connection a moment apart; asked() after the last ask, answered() after
+        the last answer."""
         import earthd
         from test_protocol_agreement import SERVER_TO_MOD
         sent = []
-        with ThreadPoolExecutor(1) as pool:
-            me = types.SimpleNamespace(s=types.SimpleNamespace(place_pool=pool, mapdata=md, place_names=lambda: Names("Ort")),
-                                       send=sent.append)
-            asyncio.run(earthd.Connection.map_extras(me, msg))
-        self.assertEqual(len(sent), 1)
-        self.assertLessEqual(set(sent[0]) - {"type"}, set(SERVER_TO_MOD["map_extras_result"]))
-        json.dumps(sent[0], allow_nan=False)
-        return sent[0]
+        pools = {k: ThreadPoolExecutor(1) for k in mapextras.LAYERS}
+        me = types.SimpleNamespace(s=types.SimpleNamespace(extras_pools=pools, mapdata=md,
+                                                           place_names=lambda: Names("Ort")), send=sent.append)
+
+        async def run():
+            asks = []
+            for m in msgs:
+                asks.append(asyncio.create_task(earthd.Connection.map_extras(me, m)))
+                await asyncio.sleep(0.05)
+            if asked:
+                asked()
+            await asyncio.gather(*asks)
+            if answered:
+                answered()
+        try:
+            asyncio.run(run())
+        finally:
+            for p in pools.values():
+                p.shutdown()
+        for m in sent:
+            self.assertLessEqual(set(m) - {"type"}, set(SERVER_TO_MOD["map_extras_result"]))
+            json.dumps(m, allow_nan=False)
+        return sent
+
+    def answer(self, msg, md):
+        got, = self.ask(md, msg)
+        return got
+
+    def test_a_long_download_is_answered_partial_and_a_newer_ask_ends_the_older(self):
+        go, loads = threading.Event(), []
+
+        class Slow(Md):
+            def cell(self, key, layers, kind):
+                loads.append(key)
+                go.wait(10)
+                return super().cell(key, layers, kind)
+        md = Slow(places=places_cell(("Cafe Uno", "cafe", 0.9)))
+        ask = {"type": "map_extras", "what": "places", "lat": 48.1, "lon": 11.5, "zoom": 16, "r_km": 1.8}
+        with mock.patch.object(mapextras, "ANSWER_S", 0.2):
+            got = self.ask(md, {**ask, "id": 1}, answered=go.set)
+        self.assertEqual([(m["id"], m["partial"]) for m in got], [(1, True)])
+        go.clear()
+        del loads[:]
+        got = self.ask(md, {**ask, "id": 2}, {**ask, "id": 3}, {**ask, "id": 4}, asked=go.set)
+        self.assertEqual([(m["id"], len(m["rows"])) for m in got], [(4, 1)])       # (2 and 3: nobody waits for them)
+        cells = len(maplabels.near_cells(48.1, 11.5, 1800.0))
+        self.assertEqual(len(loads), 1 + cells)
 
     def test_every_ask_gets_one_answer(self):
         md = Md(places=places_cell(("Cafe Uno", "cafe", 0.9)),

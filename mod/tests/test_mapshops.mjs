@@ -24,6 +24,14 @@ test("the more notable first, by zoom, on the screen, apart from each other, a b
   assert.equal(mh.markers(many, 15, flat, all).length, mh.MAX)
 })
 
+test("a view that moves on a little needs no new question", () => {
+  const a = { lat: 48.1, lon: 11.5, z: 16 }
+  assert.ok(mh.sameView(a, { ...a, lat: 48.1002 }, 1280, 720))
+  assert.ok(!mh.sameView(a, { ...a, lat: 48.105 }, 1280, 720))
+  assert.ok(!mh.sameView(a, { ...a, z: 17 }, 1280, 720))
+  assert.ok(!mh.sameView(null, a, 1280, 720))
+})
+
 test("a border is drawn between its zooms, and a hole is outside", () => {
   const b = mh.border({ name: "Ort", rings: [square(11.5, 48.1, 0.1), square(11.5, 48.1, 0.02), [1, 2]] })
   assert.equal(b.rings.length, 2)
@@ -34,6 +42,7 @@ test("a border is drawn between its zooms, and a hole is outside", () => {
   assert.equal(at(8).length, 0)
   assert.equal(at(16).length, 0)
   assert.equal(mh.borderLines(null, { z: 12 }).length, 0)
+  assert.ok(!mh.covers(b, 48.15, 11.5) && mh.covers({ ...b, kind: "locality" }, 48.15, 11.5) && !mh.covers(null, 1, 1))
   assert.ok(mh.inside(b, 48.15, 11.5))
   assert.ok(!mh.inside(b, 48.1, 11.5) && !mh.inside(b, 49, 11.5) && !mh.inside(null, 48.1, 11.5))
 })

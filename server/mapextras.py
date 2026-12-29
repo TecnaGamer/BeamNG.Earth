@@ -11,19 +11,25 @@ border of the city or town at its middle; and the names of the streets on the ga
   streets the 3D map's names of the streets round the car (maplabels.street_labels).
 
 All read map cells as background jobs, as the 3D map's labels do: what is missing is asked for and the answer says
-"partial", so the map asks again."""
+"partial", so the map asks again. A download that is allowed is waited for here (worker thread): earthd answers "partial"
+itself after ANSWER_S and lets it go on."""
 import math
 
 import numpy as np
 
 import dmath
+import dnp
 import maplabels
-import mapdata
+import netfetch
+import revisit
 import townentry
 
 PLACES_MIN_Z = maplabels.POI_MIN_Z      # the view's zoom from which places are read (EarthMap.vue: mapshops.js ICON_Z)
 PLACES_RADIUS_M = maplabels.POI_RADIUS_M
 TOWNS_RADIUS_M = 30000.0                # towns whose names a county may have
+TOWN_NEAR_M = 6000.0                    # and the small ones close by, which a dense area's list of the largest leaves out
+LAYERS = ("places", "border", "streets")
+ANSWER_S = 6.0                          # an ask is answered within this, "partial" where its data is still loading
 RING_POINTS_MAX = 1500                  # points sent of an outline's ring at most: ~a point a pixel on the screen
 RINGS_MAX = 60                          # rings sent at most, the longest first (a city's islets)
 AREA_KINDS = ("locality", "localadmin", "county")
@@ -45,13 +51,13 @@ def _size(rings):
     out = 0.0
     for k, r in enumerate(rings):
         x, y = r[:, 0] - r[0, 0], r[:, 1] - r[0, 1]
-        a = abs(float(np.dot(x, np.roll(y, -1)) - np.dot(y, np.roll(x, -1)))) / 2.0
+        a = abs(float(dnp.dot(x, np.roll(y, -1)) - dnp.dot(y, np.roll(x, -1)))) / 2.0
         out += a if k == 0 else -a
     return max(0.0, out) * max(0.05, dmath.cos(math.radians(float(rings[0][0, 1]))))
 
 
 def pick_border(feats, towns, lat, lon):
-    """(name, parts) of the city or town at (lat, lon), or None: feats a town_areas cell's Features, towns the names of
+    """(name, parts, kind) of the city or town at (lat, lon), or None: feats a town_areas cell's Features, towns the names of
     the towns round it; parts: polygons, each its rings (lon, lat), outer first. Pure."""
     if feats is None or not len(feats):
         return None
@@ -71,8 +77,8 @@ def pick_border(feats, towns, lat, lon):
         # (a town's own locality ahead of the county of its name: the whole outline, not the coarser one)
         key = (not named, AREA_KINDS.index(sub), sum(_size(p) for p in parts), str(feats.ids[i]))
         if best is None or key < best[0]:
-            best = (key, name, parts)
-    return None if best is None else (best[1], best[2])
+            best = (key, name, parts, sub)
+    return None if best is None else best[1:]
 
 
 def rings_out(parts):
@@ -87,20 +93,34 @@ def rings_out(parts):
     return out
 
 
-def _cells(md, keys, layer):
-    """(that layer of the cells that are there, whether all were): the missing ones asked for as background jobs."""
+class Superseded(Exception):
+    """The map asked again meanwhile: nobody waits for this answer."""
+
+
+def _cells(md, keys, layer, stale):
+    """(that layer of the cells that are there, whether some are missing): those are asked for as background jobs. One
+    that failed (a timeout, no network) is missing too: the others are shown, and the next ask tries it again."""
     out, partial = [], False
     for k in keys:
+        if stale():
+            raise Superseded
         try:
             out.append(md.cell(k, layers=(layer,), kind="background").layers.get(layer))
-        except mapdata.DEFERRED:
+        except netfetch.FetchError:
             partial = True
     return out, partial
 
 
-def query(md, names, what, lat, lon, zoom, r_km):
+def query(md, names, what, lat, lon, zoom, r_km, stale=lambda: False):
+    """answer(), in a build scope of its own: what it finds missing is no world build's gap (revisit.fault).
+    stale(): has a newer ask come? Then Superseded, before the next cell."""
+    with revisit.scope():
+        return answer(md, names, what, lat, lon, zoom, r_km, stale)
+
+
+def answer(md, names, what, lat, lon, zoom, r_km, stale):
     """The answer's fields for one ask (worker thread): what "places" or "streets" -> {"rows", "partial"}; "border" -> {"name",
-    "rings", "partial"} (name "" and no rings where there is no town). md: mapdata.MapData; names: placenames.PlaceNames."""
+    "kind", "rings", "partial"} (kind: its subtype; name "" and no rings where there is no town). md: mapdata.MapData; names: placenames.PlaceNames."""
     lat, lon, zoom = float(lat), float(lon), float(zoom)
     if not (math.isfinite(lat) and math.isfinite(lon) and math.isfinite(zoom) and abs(lat) <= 90.0):
         raise ValueError("not a place")
@@ -109,21 +129,21 @@ def query(md, names, what, lat, lon, zoom, r_km):
             return {"rows": [], "partial": False}
         r = max(0.1, min(float(r_km), PLACES_RADIUS_M / 1000.0)) * 1000.0
         if what == "streets":
-            cells, partial = _cells(md, maplabels.near_cells(lat, lon, r), "roads")
+            cells, partial = _cells(md, maplabels.near_cells(lat, lon, r), "roads", stale)
             return {"rows": streets(cells, lat, lon, zoom, r), "partial": partial}
-        cells, partial = _cells(md, maplabels.near_cells(lat, lon, r), "places")
+        cells, partial = _cells(md, maplabels.near_cells(lat, lon, r), "places", stale)
         return {"rows": places(cells, lat, lon, r), "partial": partial}
     if what != "border":
         raise ValueError("unknown layer")
+    none = {"name": "", "kind": "", "rings": [], "partial": False}
     if md is None:
-        return {"name": "", "rings": [], "partial": False}
-    cells, partial = _cells(md, maplabels.near_cells(lat, lon, 1.0)[:1], "town_areas")
+        return none
+    cells, partial = _cells(md, maplabels.near_cells(lat, lon, 1.0)[:1], "town_areas", stale)
     if partial:
-        return {"name": "", "rings": [], "partial": True}
+        return {**none, "partial": True}
     try:
-        towns = [t[0] for t in names.labels(lat, lon, TOWNS_RADIUS_M, fetch=True)]
-    except mapdata.DEFERRED:
-        return {"name": "", "rings": [], "partial": True}
+        towns = {t[0] for r in (TOWNS_RADIUS_M, TOWN_NEAR_M) for t in names.labels(lat, lon, r, fetch=True)}
+    except netfetch.FetchError:
+        return {**none, "partial": True}
     got = pick_border(cells[0], towns, lat, lon)
-    return {"name": got[0], "rings": rings_out(got[1]), "partial": False} if got else {"name": "", "rings": [],
-                                                                                       "partial": False}
+    return {"name": got[0], "kind": got[2], "rings": rings_out(got[1]), "partial": False} if got else none

@@ -17,6 +17,7 @@ M.ASK_MOVE_M = 250          -- asked again this far from the last place
 M.ASK_RADIUS_KM = 0.9
 M.ASK_EVERY_S = 2           -- no closer together
 M.ASK_PARTIAL_S = 5         -- again while map data is still on its way
+M.ASK_PARTIAL_MAX_S = 60    -- (twice as long each time: no network, no data there)
 M.ASK_LOST_S = 20           -- an answer that never came
 M.NAMES_MAX = 7
 M.SAME_NAME_PX = 170        -- (at 400 px of minimap)
@@ -56,8 +57,14 @@ function M.hook()
     if type(scale) == 'number' then scale = scale * M.factor() end      -- (nil: no player's car to draw)
     return scale, ...
   end
-  wrap = function(...) return scaled(stock(...)) end
-  mv.drawPlayer = wrap
+  local mine
+  -- (another mod wrapped it after us: hooked again over that one, and this one, still inside, only passes on)
+  mine = function(...)
+    if mine ~= wrap then return stock(...) end
+    return scaled(stock(...))
+  end
+  wrap = mine
+  mv.drawPlayer = mine
   return true
 end
 
@@ -82,7 +89,7 @@ function M.due(a, lat, lon, now)
   if now < a.t then return true end                                     -- (the clock began again)
   if now - a.t < M.ASK_EVERY_S then return false end
   if not a.done then return now - a.t > M.ASK_LOST_S end
-  if a.partial and now - a.t >= M.ASK_PARTIAL_S then return true end
+  if a.partial and now - a.t >= (a.wait or M.ASK_PARTIAL_S) then return true end
   return metres({ lat = lat, lon = lon }, a) > M.ASK_MOVE_M
 end
 
@@ -104,10 +111,12 @@ local function ask(core, player, now)
     end
   end
   if player and player.lat and player.lon and M.due(asked, player.lat, player.lon, now) then
-    askId = askId + 1
-    local id = 'mini' .. askId
+    askId = askId - 1             -- (below 0: the maps' own asks count up, settings.uiMapExtras)
+    local id = askId
+    local again = asked and asked.partial and metres(player, asked) <= M.ASK_MOVE_M
     if core.requestMapExtras(id, 'streets', player.lat, player.lon, 16, M.ASK_RADIUS_KM) then
-      asked = { id = id, t = now, lat = player.lat, lon = player.lon }
+      asked = { id = id, t = now, lat = player.lat, lon = player.lon,
+        wait = again and math.min(M.ASK_PARTIAL_MAX_S, (asked.wait or M.ASK_PARTIAL_S) * 2) or nil }
     end
   end
 end
@@ -214,9 +223,9 @@ local function drawNames(core, st, now)
   local view = { w = win.w, h = win.h, scale = math.min(win.w, win.h) / 400 }
   local list = {}
   for _, p in ipairs(rows) do
-    local sx, sy = xx * p.x + yx * p.y + ox, xy * p.x + yy * p.y + oy
+    local sx, sy = xx * p.x + xy * p.y + ox, yx * p.x + yy * p.y + oy
     if sx > 0 and sy > 0 and sx < win.w and sy < win.h then
-      local dx, dy = xx * (p.x2 - p.x) + yx * (p.y2 - p.y), xy * (p.x2 - p.x) + yy * (p.y2 - p.y)
+      local dx, dy = xx * (p.x2 - p.x) + xy * (p.y2 - p.y), yx * (p.x2 - p.x) + yy * (p.y2 - p.y)
       list[#list + 1] = { t = p.t, r = p.r, sx = sx, sy = sy, ang = M.readable(math.atan2(dy, dx), shown[p]),
         was = shown[p] ~= nil, row = p }
     end

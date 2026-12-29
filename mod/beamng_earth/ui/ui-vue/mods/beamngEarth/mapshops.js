@@ -18,6 +18,14 @@ export const items = rows => (Array.isArray(rows) ? rows : [])
   .filter(r => Array.isArray(r) && typeof r[0] === "string" && r[0] && typeof r[1] === "number" && typeof r[2] === "number")
   .map(r => ({ name: r[0], lat: r[1], lon: r[2], minZ: Number(r[3]) || 0, rank: Number(r[4]) || 0, group: String(r[5] || "") }))
 
+// Is the view v still about the one asked for (a {lat, lon, z}; w x h px)? Then its answer does: the map follows the car,
+// its view moves every second.
+export function sameView(a, v, w, h) {
+  if (!a || Math.abs(a.z - v.z) > 0.5) return false
+  const px = 256 * 2 ** v.z / 360
+  return Math.hypot((v.lon - a.lon) * px, (v.lat - a.lat) * px / Math.max(0.05, Math.cos(v.lat * Math.PI / 180))) < Math.min(w, h) * 0.15
+}
+
 // The places to draw: those the zoom allows and that are on the screen, the lowest rank first, none within GAP_PX of one
 // already there, at most MAX.
 export function markers(list, z, screen, onScreen) {
@@ -36,14 +44,15 @@ export function markers(list, z, screen, onScreen) {
 // An answer's border { name, rings: [[lon, lat, ...], ...] } ready to draw, or null (no town there).
 export function border(res) {
   const rings = (res && Array.isArray(res.rings) ? res.rings : []).filter(r => Array.isArray(r) && r.length >= 8)
-  return res && res.name && rings.length ? { name: res.name, rings, boxes: lineBoxes(rings), norm: normLines(rings) } : null
+  return res && res.name && rings.length ? { name: res.name, kind: String(res.kind || ""), rings, boxes: lineBoxes(rings), norm: normLines(rings) } : null
 }
 export const borderShown = z => z >= BORDER_MIN_Z && z <= BORDER_MAX_Z
 export const borderLines = (b, a) => b && a && borderShown(a.z)
   ? visibleLines(b.rings, b.boxes, a.lat, a.lon, a.z, a.w + 2 * a.pad, a.h + 2 * a.pad, 200, b.norm) : []
 
 // Is (lat, lon) inside the border (even-odd over all its rings: a hole is outside)? Then a view moved there needs no new
-// question.
+// question, unless it is a county named like its city: other towns lie in one.
+export const covers = (b, lat, lon) => !!b && b.kind === "locality" && inside(b, lat, lon)
 export function inside(b, lat, lon) {
   let hit = false
   for (const r of b ? b.rings : []) {
