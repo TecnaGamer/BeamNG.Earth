@@ -309,10 +309,10 @@ class MallocTest(unittest.TestCase):
             self.assertEqual((slept, libc.malloc_trim.call_count), ([every] * 3, 2))
 
     def test_an_idle_process_is_not_trimmed(self):
-        """Small tiers: only after TRIM_CPU_S of work since the last trim, added up over the waits."""
-        for small, want in ((True, [1, 4, 6]), (False, [1, 2, 3, 4, 5, 6, 7])):
+        """Small tiers: after TRIM_CPU_S of work since the last trim, added up over the waits, and once after that."""
+        for small, want in ((True, [1, 2, 4, 5, 6, 7]), (False, list(range(1, 10)))):
             libc, started = self.run_it("linux", small)
-            used = [0.0, 1.0, 1.0, 1.02, 1.06, 1.08, 3.0, 3.0]      # (the CPU time at each wait's end)
+            used = [0.0, 1.0, 1.0, 1.02, 1.06, 1.08, 3.0, 3.0, 3.0, 3.01]      # (the CPU time at each wait's end)
             at, trims = [0], []
             libc.malloc_trim.side_effect = lambda _n: trims.append(at[0])
 
