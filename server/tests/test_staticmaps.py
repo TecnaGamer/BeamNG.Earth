@@ -234,14 +234,13 @@ class CheckTest(unittest.TestCase):
 
 
 class ForestMapTest(unittest.TestCase):
-    """Trees now read the forest type map. Its loader is part of the vegetation tile code key."""
+    """Trees read the species maps. Their loaders are part of the vegetation tile code key."""
 
     def test_forest_map_in_code_key(self):
         import revisit
         closure = revisit.source_closure(str(Path(__file__).resolve().parents[1]))
-        for name in ("staticmaps.py", "leaftype.py", "treegenus.py"):
+        for name in ("staticmaps.py", "leaftype.py", "treegenus.py", "ecoregion.py"):
             self.assertIn(name, closure)
-        self.assertNotIn("ecoregion.py", closure)
 
     def test_worker_shares_the_map_folder(self):
         import blockworker

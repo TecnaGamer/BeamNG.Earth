@@ -66,6 +66,7 @@ import dnp
 import fast
 import lod2roofs
 import mapcells
+import pitches
 import revisit
 import season as seasonmod
 
@@ -603,7 +604,8 @@ def _axis_rings(frame, fid, f, i, key, more):
 
 def polygons(frame, x0, y0, size, px, feats_list, more=None):
     """(poly (px, px) uint32: 0 or 1 + the index of the polygon over each texel, kinds (polygons,) uint8, dirs
-    (polygons, 2) each one's rows' direction (east, north), phases (polygons,) m) of the land-use, water and
+    (polygons, 2) each one's rows' direction (east, north; with BNE_PITCHES=on a third column, 1 where a pitch has its
+    own lines), phases (polygons,) m) of the land-use, water and
     infrastructure Features in feats_list ([(layer name, Features, its map cell or None)]), drawn in polygon_kind's
     order (land use by area, largest first: a park inside a bigger farm area wins). more(cell): the land_use Features
     of another cell, for a clipped polygon's other pieces (_axis_rings)."""
@@ -648,6 +650,7 @@ def polygons(frame, x0, y0, size, px, feats_list, more=None):
     pts, ring_off, poly_off, kinds, phases = [], [0], [0], [], []
     apts, askip, aring, apoly = [], [], [0], [0]
     axes_memo = {}
+    own_lines = []          # (pitches.marked: the pitches whose real lines the road mesh draws get no painted outline)
     for _o, _a, fid, _pi, k, rings, (layer, f, i, key) in items:
         for r in rings:
             pts.append(r)
@@ -665,6 +668,8 @@ def polygons(frame, x0, y0, size, px, feats_list, more=None):
                 askip.append(sk)
                 aring.append(aring[-1] + len(r))
         apoly.append(len(aring) - 1)
+        pitch = pitches.ON and layer == "land_use" and i in pitches.rows(f)
+        own_lines.append((pitch, pitches.lines_of(f, i, key, more) if pitch else None, rings))
     pts = np.ascontiguousarray(np.concatenate(pts), np.float64)
     ring_off = np.asarray(ring_off, np.int64)
     poly_off = np.asarray(poly_off, np.int64)
@@ -673,7 +678,11 @@ def polygons(frame, x0, y0, size, px, feats_list, more=None):
         np.ascontiguousarray(np.concatenate(apts) if apts else np.zeros((0, 2)), np.float64),
         np.asarray(aring, np.int64), np.asarray(apoly, np.int64),
         np.ascontiguousarray(np.concatenate(askip) if askip else np.zeros(0, np.uint8))), np.float64)
-    return poly, np.asarray(kinds, np.uint8), np.ascontiguousarray(dirs), np.asarray(phases, np.float64)
+    if pitches.ON:
+        dirs = np.ascontiguousarray(np.column_stack([dirs, np.asarray(pitches.marked(own_lines), np.float64)]))
+    else:
+        dirs = np.ascontiguousarray(dirs)
+    return poly, np.asarray(kinds, np.uint8), dirs, np.asarray(phases, np.float64)
 
 
 def _memo(f, name, make):
@@ -813,19 +822,28 @@ def lines(frame, x0, y0, size, px, roads_list, water_list, infra_list):
     return line, np.asarray(kinds, np.uint8)
 
 
+GRID_BAND_ROWS = 64
+
+
 def canopy_grid(mx, my, rasters):
     """The canopy height (m, uint8; CANOPY_NODATA where none) at the texels (Web-Mercator metres mx, my: _grid's)
     from the cells' canopy Rasters (EPSG:3857, nearest pixel)."""
     out = np.full(mx.shape, CANOPY_NODATA, np.uint8)
-    if not rasters:
-        return out
+    # Bound the masks and gathered float64 coordinates even when a single raster
+    # covers the whole block. Keep the raster order (the last overlap wins).
     for r in rasters:
         if r is None:
             continue
         h, w = r.data.shape
-        inside = (mx >= r.x0) & (mx < r.x0 + w * r.dx) & (my <= r.y0) & (my > r.y0 - h * r.dy)
-        if inside.any():
-            out[inside] = r.sample(mx[inside], my[inside])
+        right, bottom = r.x0 + w * r.dx, r.y0 - h * r.dy
+        for start in range(0, len(out), GRID_BAND_ROWS):
+            band = slice(start, start + GRID_BAND_ROWS)
+            x, y = mx[band], my[band]
+            inside = (x >= r.x0) & (x < right) & (y <= r.y0) & (y > bottom)
+            if inside.all():
+                out[band] = r.sample(x, y)
+            elif inside.any():
+                out[band][inside] = r.sample(x[inside], y[inside])
     return out
 
 
@@ -841,6 +859,10 @@ def canopy_grid(mx, my, rasters):
 #   SHADOW_MIN texels); the shadow / lit ratio k measured across the predicted shadows' edges;
 # - per block (gg_relight): the matte (geometry where a shadow may be, the image how dark), the relight, the lost
 #   texels filled from the kind's lit texels (gen_ground's gap table). Roofs, crowns and water are not relit; roads are.
+# In play the block and the far rings both keep the satellite terrain shading. Only the block
+# used to undo mountain shadows and slope lighting, creating a moving rectangle. The block
+# still fits local building and canopy shadows (dem=None). Explicit DEM relighting remains
+# available for comparison in tools/genground_compare.py.
 SHADE_VERSION = 1
 SHADE_DEM_Z = 12                # (Mapterhorn is complete on land to here: the far field's tiles)
 SHADE_NODE = 16                 # texels between the block's terrain nodes (16 m at its 1 m texels)
@@ -967,14 +989,21 @@ def _occluders(frame, x0, y0, size, px, md, missing, inner=None, seen=None):
     rasters = [_layer(md, k, "canopy", missing) for k in keys]
     if seen is not None:
         seen.extend((str(k), "canopy", r) for k, r in zip(keys, rasters))
-    canopy = np.full((px, px), CANOPY_NODATA, np.uint8)
+
+    # Merge straight into the private building grid. The inner canopy belongs to
+    # the caller and is also used by gen_ground, so leave its nodata intact.
+    def merge(dst, heights):
+        np.maximum(dst, heights, out=dst, where=heights != CANOPY_NODATA)
+
     top = y0 + size
     if inner is None:
         rects = [(0, 0, px, px)]
     else:
         m, cin = inner
-        canopy[m:px - m, m:px - m] = cin
+        merge(occ[m:px - m, m:px - m], cin)
         rects = [(0, 0, m, px), (px - m, 0, m, px), (m, 0, px - 2 * m, m), (m, px - m, px - 2 * m, m)]
+    if not any(r is not None for r in rasters):
+        return occ
     for r0, c0, nr, nc in rects:            # (row, col, rows, cols)
         if nr <= 0 or nc <= 0:
             continue
@@ -984,9 +1013,8 @@ def _occluders(frame, x0, y0, size, px, md, missing, inner=None, seen=None):
             q = max(nr, nc)         # (a stand-in frame: a square's grid, cut)
             sub = _grid(frame, x0 + c0 * t, top - r0 * t - q * t, q * t, q)
             mx, my = sub[2][:nr, :nc], sub[3][:nr, :nc]
-        canopy[r0:r0 + nr, c0:c0 + nc] = canopy_grid(mx, my, rasters)
-    ch = np.where(canopy != CANOPY_NODATA, canopy, 0).astype(np.float32)
-    return np.ascontiguousarray(np.maximum(occ, ch))
+        merge(occ[r0:r0 + nr, c0:c0 + nc], canopy_grid(mx, my, rasters))
+    return occ
 
 
 def shade_margin(t):
@@ -1368,17 +1396,24 @@ def _cell_sun(key, imagery, md, dem, now, b, pending, missing):
     return row, info, "fit_made", entry
 
 
-def shade(rgb, frame, x0, y0, size, px, kind, region, canopy, md, dem, imagery, pending, missing, gr, gc,
-          surface=None):
-    """The square's photo (rgb, (px, px, 3) uint8: a relit copy) with the capture sun's shadows taken out, and the
-    region with LOST on the texels it could not recover (gg_relight). The sun of each texel's data cell (cell_sun)."""
-    fields, _complete = texel_fields(frame, x0, y0, size, px, surface)
-    mx, my = fields["mx"], fields["my"]
+def _shade_codes(mx, my):
+    """Pack z14 cell coordinates into 28 bits. Keep the original float64 operations
+    through floor and clipping, with temporary arrays bounded to a band of rows."""
     nz = 1 << mapcells.ZOOM
     span = 2 * np.pi * R_MERC
-    tx = np.clip(np.floor((mx + np.pi * R_MERC) / span * nz), 0, nz - 1).astype(np.int64)
-    ty = np.clip(np.floor((np.pi * R_MERC - my) / span * nz), 0, nz - 1).astype(np.int64)
-    code = tx * nz + ty
+    code = np.empty(mx.shape, np.int32)
+    for start in range(0, len(code), GRID_BAND_ROWS):
+        band = slice(start, start + GRID_BAND_ROWS)
+        code[band] = np.clip(np.floor((mx[band] + np.pi * R_MERC) / span * nz), 0, nz - 1)
+        code[band] *= nz
+        code[band] += np.clip(np.floor((np.pi * R_MERC - my[band]) / span * nz), 0, nz - 1).astype(np.int32)
+    return code
+
+
+def shade(rgb, frame, x0, y0, size, px, kind, region, canopy, md, dem, imagery, pending, missing, gr, gc, code):
+    """The square's photo (rgb, (px, px, 3) uint8: a relit copy) with the capture sun's shadows taken out, and the
+    region with LOST on the texels it could not recover (gg_relight). The sun of each texel's data cell (cell_sun)."""
+    nz = 1 << mapcells.ZOOM
     cells = np.unique(code)
     cellmap = np.full((px, px), 255, np.uint8)
     rows = []
@@ -1390,6 +1425,7 @@ def shade(rgb, frame, x0, y0, size, px, kind, region, canopy, md, dem, imagery, 
             continue
         cellmap[code == cd] = len(rows)
         rows.append(row)
+    del code
     if not rows:
         return rgb, region
     suns = np.ascontiguousarray(np.stack(rows), np.float32)
@@ -1450,9 +1486,10 @@ def shade_ready(frame, x0, y0, size, keys, dem):
     return ready
 
 
-def inputs(frame, x0, y0, size, px, md, surface, widths=None, veg=None):
-    """(kind, region, canopy, complete, poly, dirs, phases) of the square for gen_ground, from the cached map data
-    (never waits: what is missing is queued, a revisit fault, and complete is False)."""
+def inputs(frame, x0, y0, size, px, md, surface, widths=None, veg=None, *, shade_out=None):
+    """(kind, region, canopy, complete, poly, dirs, phases, floor, mode) for gen_ground.
+    Append the cell codes for relighting to shade_out when requested. Missing map
+    data is queued, a revisit fault, and complete is False."""
     import buildings as buildingsmod
     import surface as surfacemod
     fast.require(NEED, "generated ground")
@@ -1515,6 +1552,10 @@ def inputs(frame, x0, y0, size, px, md, surface, widths=None, veg=None):
         floor, mode = tree_floor(frame, x0, y0, size, px, veg, missing)
     kind, region = fast._ef.gg_regions(np.ascontiguousarray(base), poly, pkinds, line, lkinds, canopy, cover,
                                        float(size / px), floor, mode == 0)
+    if shade_out is not None:
+        # Reuse this grid. A second texel_fields call would copy all six arrays
+        # on a cache hit and repeat the entire warp on incomplete data.
+        shade_out.append(_shade_codes(mx, my))
     return kind, region, canopy, bool(complete) and not missing, poly, dirs, phases, floor, mode
 
 
@@ -1535,17 +1576,18 @@ def generate(rgb, frame, x0, y0, size, px, md, surface, widths=None, veg=None, d
     if rgb.shape[:2] != (px, px):
         raise ValueError(f"generated ground: a {rgb.shape[:2]} photo for {px} px")
     t0 = time.perf_counter()
-    kind, region, canopy, complete, poly, dirs, phases, floor, mode = inputs(frame, x0, y0, size, px, md, surface,
-                                                                             widths, veg)
+    shade_out = [] if imagery is not None and relight else None
+    kind, region, canopy, complete, poly, dirs, phases, floor, mode = inputs(
+        frame, x0, y0, size, px, md, surface, widths, veg, shade_out=shade_out)
     _timed("inputs", t0)
     t = size / px
     # (the global texel grid of the anchor frame: the blocks' texels lie on it, so their lattices agree)
     gc, gr = int(np.floor(x0 / t + 0.5)), int(np.floor(-(y0 + size) / t + 0.5))
-    if imagery is not None and relight:  # (stage 5) the capture sun's shadows out of the photo (shade())
+    if shade_out is not None:  # (stage 5) the capture sun's shadows out of the photo (shade())
         miss = []
         t0 = time.perf_counter()
         rgb, region = shade(rgb, frame, x0, y0, size, px, kind, region, canopy, md, dem, imagery, pending, miss, gr,
-                            gc, surface)
+                            gc, shade_out.pop())
         _timed("shade", t0)
         complete = complete and not miss
     args = (rgb, kind, region, canopy, poly, dirs, phases, float(x0 + t / 2), float(y0 + size - t / 2), float(t), gr,
@@ -1643,7 +1685,7 @@ def _render(imagery, frame, x0, y0, size, px, md, surface, widths, pending, veg,
 # square from above, nothing player-dependent in the keys (per-level steps,
 # c18ac2f5, showed as nested squares). No GEN_PENDING (a square made without all of its map data is a revisit fault
 # and made again after FAR_RETRY_S).
-FAR_VERSION = 3
+FAR_VERSION = 5                 # shared slope grid for rock colour (4: two outputs, here and in PR #2250)
 # The pavement's tone over the generated ground (surface.GEN_PAVED_TONE): in the far tiles' key (far_key) and the block
 # photo's (earthd.Server.base_revisit_key, whose stale lookup sees past the code key). 1: no light band, a grey cap
 PAINT_VERSION = 1
@@ -1681,6 +1723,11 @@ def far_texel(size, px):
     return ts
 
 
+def far_enabled(level, size, px):
+    """Use the same generated-ground coverage for paint and cache keys (size includes the gutter)."""
+    return far_strength(level) is not None and far_texel(size, px) is not None
+
+
 def far_key(md, trees):
     """The far tiles' key part for the generated ground (their revisit keys: blockworker._far_tile_key): its version,
     the map data's versions and whether the game's trees are drawn. None when off."""
@@ -1690,8 +1737,10 @@ def far_key(md, trees):
         ver = json.dumps(md.versions(), sort_keys=True, default=str) if md is not None else None
     except Exception:
         ver = None
-    return ("genfar", FAR_VERSION, FAR_SQ_M, FAR_MIN_T, FAR_MAX_T, FAR_MAX_LEVEL, tuple(sorted(FAR_STRENGTH.items())),
-            FADE_NEAR_M, FADE_FAR_M, ver, bool(trees), ("paint", PAINT_VERSION))
+    import rockface
+    return ("genfar", FAR_VERSION, rockface.COLOUR_STEP_M, FAR_SQ_M, FAR_MIN_T, FAR_MAX_T, FAR_MAX_LEVEL,
+            tuple(sorted(FAR_STRENGTH.items())), FADE_NEAR_M, FADE_FAR_M, ver, bool(trees),
+            ("paint", PAINT_VERSION))
 
 
 def _far_square(imagery, frame, i, j, ts, md, surface, widths, veg, share=1.0):

@@ -3,7 +3,8 @@
     x, y = forward(epsg, lat, lon)      # WGS84 degrees (arrays) -> the CRS's easting / northing (m)
 
 Supported: UTM zones 8-11 on NAD83(CSRS) / NAD83 (EPSG 3155-3158, 26908-26911; with CGVD2013 heights: 6651-6654)
-and WGS84 (32608-32611),
+and WGS84 (32608-32611), New Zealand Transverse Mercator 2000 (EPSG 2193: LINZ's photos and elevation models; NZGD2000
+is taken as WGS84, they differ by under a metre),
 BC Albers (3005, 3153), Canada Atlas Lambert (3979). All on GRS80. The NAD83 datums are taken as WGS84 (they differ
 by ~1-2 m on the BC coast). UTM: Krueger's series to n^6 (Karney 2011; sub-millimetre in the zone); Albers and the
 Lambert conic: Snyder's ellipsoidal formulas. Checked against PROJ in tests/test_bcproj.py.
@@ -22,6 +23,7 @@ E = math.sqrt(E2)
 UTM_ZONE = {3155: 8, 3156: 9, 3157: 10, 3158: 11, 26908: 8, 26909: 9, 26910: 10, 26911: 11,
             6651: 8, 6652: 9, 6653: 10, 6654: 11,
             32608: 8, 32609: 9, 32610: 10, 32611: 11}     # WGS84 UTM (WGS84 vs GRS80 ellipsoid: < 0.1 mm here)
+NZTM = {2193}          # central meridian 173 E, scale 0.9996, false origin 1,600,000 E / 10,000,000 N (GRS80)
 ALBERS = {3005, 3153}
 LAMBERT = {3979}
 
@@ -43,9 +45,17 @@ def _points(lat, lon):
 
 
 def utm(lat, lon, zone, k0=0.9996, fe=500000.0, fn=0.0):
+    return _transverse(lat, lon, zone * 6 - 183, k0, fe, fn)
+
+
+def _transverse(lat, lon, lon0, k0, fe, fn):
     fast.require(565, "BC UTM projection")
-    x, y = fast._ef.dem_utm(*_points(lat, lon), zone * 6 - 183, k0 * _A1, fe, fn, E, _ALPHA)
+    x, y = fast._ef.dem_utm(*_points(lat, lon), lon0, k0 * _A1, fe, fn, E, _ALPHA)
     return x[()], y[()]
+
+
+def nztm(lat, lon):
+    return _transverse(lat, lon, 173.0, 0.9996, 1600000.0, 10000000.0)
 
 
 def _conic(lat, lon, parallels, origin, offset, albers=False, hrdem=False):
@@ -63,13 +73,15 @@ def lambert(lat, lon, lat1=49.0, lat2=77.0, lat0=49.0, lon0=-95.0, fe=0.0, fn=0.
 
 
 def supported(epsg):
-    return epsg in UTM_ZONE or epsg in ALBERS or epsg in LAMBERT
+    return epsg in UTM_ZONE or epsg in NZTM or epsg in ALBERS or epsg in LAMBERT
 
 
 def forward(epsg, lat, lon):
     """(x, y) in EPSG:epsg of WGS84 lat / lon (degrees)."""
     if epsg in UTM_ZONE:
         return utm(lat, lon, UTM_ZONE[epsg])
+    if epsg in NZTM:
+        return nztm(lat, lon)
     if epsg in ALBERS:
         return albers(lat, lon)
     if epsg in LAMBERT:

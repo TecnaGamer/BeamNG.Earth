@@ -8,7 +8,9 @@ use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, SystemTime};
 
 use pyo3::exceptions::{PyFileNotFoundError, PyPermissionError};
+use pyo3::intern;
 use pyo3::prelude::*;
+use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyDict, PyString};
 use sha2::{Digest, Sha256};
 
@@ -169,20 +171,45 @@ fn staging_replace(
     unreachable!()
 }
 
-#[pyfunction]
-fn staging_link(py: Python<'_>, src: PathBuf, tmp: PathBuf) -> PyResult<()> {
-    py.detach(|| -> io::Result<()> {
-        match fs::remove_file(&tmp) {
-            Ok(()) => (),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
-            Err(e) => return Err(e),
-        }
-        if fs::hard_link(&src, &tmp).is_err() {
-            fs::copy(src, tmp)?;
-        }
-        Ok(())
-    })?;
+// Publish through the existing staging policy. In particular, the event loop delegates
+// the replace to the I/O worker, and a held game file may need retries on Windows.
+fn link_slot(src: &Path, tmp: &Path) -> io::Result<()> {
+    match fs::remove_file(tmp) {
+        Ok(()) => (),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+        Err(e) => return Err(e),
+    }
+    if fs::hard_link(src, tmp).is_err() {
+        fs::copy(src, tmp)?;
+    }
     Ok(())
+}
+
+fn place(dst: &Bound<'_, PyAny>, source: impl FnOnce() -> PyResult<PathBuf>) -> PyResult<()> {
+    let py = dst.py();
+    static STAGING: PyOnceLock<Py<PyModule>> = PyOnceLock::new();
+    let staging = STAGING
+        .get_or_try_init(py, || py.import("staging").map(Bound::unbind))?
+        .bind(py);
+    let tmp = staging.call_method1(intern!(py, "tmp_for"), (dst,))?;
+    // The temporary path must be chosen before a Python source can run __fspath__.
+    let source = source()?;
+    let temporary = tmp.extract::<PathBuf>()?;
+    py.detach(|| link_slot(&source, &temporary))?;
+    staging.call_method1(intern!(py, "replace"), (tmp, dst))?;
+    Ok(())
+}
+
+#[pyfunction]
+fn slot_place(src: &Bound<'_, PyAny>, dst: &Bound<'_, PyAny>) -> PyResult<()> {
+    place(dst, || {
+        crate::rock_inputs::argument(src.py(), "src", src.extract())
+    })
+}
+
+// Only the destination crosses the Python staging boundary.
+pub(super) fn place_shape(py: Python<'_>, src: PathBuf, dst: PathBuf) -> PyResult<()> {
+    place(&dst.into_pyobject(py)?, || Ok(src))
 }
 
 #[pyfunction]
@@ -686,6 +713,7 @@ pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(staging_tmp, m)?)?;
     m.add_function(wrap_pyfunction!(staging_warm, m)?)?;
     m.add_function(wrap_pyfunction!(staging_replace, m)?)?;
-    m.add_function(wrap_pyfunction!(staging_link, m)?)?;
+    m.add("SLOT_PLACE_ABI", 1)?;
+    m.add_function(wrap_pyfunction!(slot_place, m)?)?;
     m.add_function(wrap_pyfunction!(staging_read_held, m)?)
 }

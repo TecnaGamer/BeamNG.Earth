@@ -47,6 +47,11 @@ jsonDecode = function(s)
   return d
 end
 local trees = require('beamngEarth/trees')
+-- (the passes' counts and goldens below were recorded with these groups' shapes of before the young temperate trees
+-- and low bushes, which have their own test, test_shapes_temperate.lua: run on that catalogue)
+for g, n in pairs({ deciduous = 14, conifer = 7, shrub = 7 }) do
+  for i = #trees.CATALOG[g], n + 1, -1 do table.remove(trees.CATALOG[g], i) end
+end
 -- The detail keep-up defaults (2026-11-13: PROP_LEAD_S 4, NEAR_URGENT_MS 8, POOL_SPARE_DRIVE 2, NEW_SHAPES_PER_FRAME 2)
 -- checked once here; the tests below exercise the base behaviour with them off and turn each on where they test it.
 T.check(trees.PROP_LEAD_S == 4 and trees.NEAR_URGENT_MS == 8 and trees.POOL_SPARE_DRIVE == 2
@@ -1678,5 +1683,46 @@ do -- New Zealand's trees are trees: their saplings under TREE_SOLID_MIN_M pass 
   T.check(count() == 2 and sap and tall and sap.fields.collidable == '0' and tall.fields.collidable == '1',
     'update: the 3.5 m nz_pine in collision range passes through, the 13 m one collides')
   trees.clear()
+end
+-- the tall firs (Snowy Mountain, game 0.41+): added only when the game has them, only for trees of about 25 m or more
+do
+  local groups = { 'conifer', 'fir', 'pine_west', 'spruce' }
+  local function tallPicks(g, h)
+    local n = 0
+    for i = 0, 99 do
+      if (trees.pick(g, h, i / 100)):find('/levels/snowy_mountain/', 1, true) then n = n + 1 end
+    end
+    return n
+  end
+  local before = {}
+  for _, g in ipairs(groups) do     -- (setup ran above with a stub FS that has every file: without them again)
+    for i = #trees.CATALOG[g], 1, -1 do
+      if trees.CATALOG[g][i][1]:find('/levels/snowy_mountain/', 1, true) then table.remove(trees.CATALOG[g], i) end
+    end
+    before[g] = #trees.CATALOG[g]
+  end
+  T.check(trees.addTall(function() return false end) == 0, 'an older game has none')
+  for _, g in ipairs(groups) do
+    T.check(#trees.CATALOG[g] == before[g] and tallPicks(g, 34) == 0, g .. ': the catalogue as it was')
+  end
+  T.check(trees.addTall(function(p) return p:sub(-4) == '.dae' end) == 2, 'both found by their .dae')
+  trees.addTall(function() return true end)
+  for _, g in ipairs(groups) do
+    T.check(#trees.CATALOG[g] == before[g] + 2, g .. ': each added once')
+    for _, h in ipairs({ 4, 10, 18, 24 }) do T.check(tallPicks(g, h) == 0, g .. ': none for a ' .. h .. ' m tree') end
+    T.check(tallPicks(g, 34) > 0, g .. ': a 34 m tree can be one')
+  end
+  T.check(tallPicks('fir', 34) == 100 and tallPicks('conifer', 34) == 100 and tallPicks('spruce', 34) == 100,
+    'a 34 m fir or spruce is always one')
+  T.check(tallPicks('spruce_open', 34) == 0, 'none by a road or in town')
+  T.check(tallPicks('pine_west', 36) == 100 and tallPicks('redwood', 36) == 0,
+    "the west's giants: the tall firs, the redwoods in their own group (their fog belt's, server species_groups)")
+  for h = 26, 44 do
+    local _, sc = trees.pick('fir', h, 0.4)
+    T.check(sc > 0.79 and sc < 1.26, 'a ' .. h .. ' m fir is near its own size')
+  end
+  for _, g in ipairs(groups) do     -- (as found)
+    for i = #trees.CATALOG[g], before[g] + 1, -1 do table.remove(trees.CATALOG[g], i) end
+  end
 end
 T.done('test_trees')

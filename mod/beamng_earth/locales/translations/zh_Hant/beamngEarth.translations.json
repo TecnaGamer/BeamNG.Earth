@@ -5,6 +5,10 @@
   "beamngEarth.hud.banner.description": "顯示世界伺服器的問題及處理方式。運作正常時隱藏。",
   "beamngEarth.hud.credits.name": "BeamNG.Earth：資料來源",
   "beamngEarth.hud.credits.description": "顯示周邊地圖資料的來源。相關授權條款要求清楚標示來源。",
+  "beamngEarth.hud.place.description": "在小地圖座標上方顯示你所在的城市和地區。",
+  "beamngEarth.hud.place.name": "BeamNG.Earth：城市",
+  "beamngEarth.hud.navigation.name": "BeamNG.Earth：導航",
+  "beamngEarth.hud.navigation.description": "顯示 GPS 路線的下一個轉彎及其道路和車道、剩餘距離和時間，以及速限。",
   "beamngEarth.hud.status.name": "BeamNG.Earth：狀態列",
   "beamngEarth.hud.status.description": "顯示 BeamNG.Earth 中的道路、城鎮、國家及世界載入進度。",
   "beamngEarth.controls.devToggle.title": "BeamNG.Earth：切換開發偵錯圖層",
@@ -19,6 +23,10 @@
   "beamngEarth.controls.busLines.desc": "開啟公車路線視窗：尋找附近的真實路線（來自 OpenStreetMap）並駕駛其中一條，各站依序顯示在市區公車的顯示器上。",
   "beamngEarth.controls.nearestStation.title": "BeamNG.Earth：導航至最近的加油站或充電站",
   "beamngEarth.controls.nearestStation.desc": "將 GPS 目的地設為最近的加油站；駕駛電動車時則設為最近的充電站（Ctrl+Shift+Q）。燃油不足提示會顯示此快速鍵。",
+  "beamngEarth.controls.minimapZoomIn.title": "BeamNG.Earth：放大小地圖",
+  "beamngEarth.controls.minimapZoomIn.desc": "小地圖顯示的範圍更小，但更大更清楚。預設未綁定按鍵。",
+  "beamngEarth.controls.minimapZoomOut.title": "BeamNG.Earth：縮小小地圖",
+  "beamngEarth.controls.minimapZoomOut.desc": "小地圖顯示更大的範圍。預設未綁定按鍵。",
   "beamngEarth.controls.mapToggle.title": "BeamNG.Earth：世界地圖",
   "beamngEarth.controls.mapToggle.desc": "開啟或關閉 BeamNG.Earth 世界地圖，可查看目前位置和已儲存的地點，或點一下進行傳送。在專用關卡內，M 鍵和暫停選單的地圖選項也能開啟地圖。此操作預設未綁定按鍵。",
   "beamngEarth.controls.map3dToggle.title": "BeamNG.Earth：3D 地圖",
@@ -34,5 +42,9 @@
   "beamngEarth.controls.airTrafficSounds.title": "即時空中交通：開啟或關閉飛機音效",
   "beamngEarth.controls.airTrafficSounds.desc": "開啟或關閉附近飛機的聲音（Ctrl+Alt+S）。",
   "beamngEarth.controls.airTrafficFollow.title": "即時空中交通：跟隨飛機或進入機艙",
-  "beamngEarth.controls.airTrafficFollow.desc": "按一次跟隨距畫面中央最近的飛機，再按一次進入機艙並可用滑鼠環顧，第三次恢復鏡頭（Ctrl+Alt+F）。"
+  "beamngEarth.controls.airTrafficFollow.desc": "按一次跟隨距畫面中央最近的飛機，再按一次進入機艙並可用滑鼠環顧，第三次恢復鏡頭（Ctrl+Alt+F）。",
+  "beamngEarth.controls.railPlace.title": "BeamNG.Earth：將列車放到鐵軌上",
+  "beamngEarth.controls.railPlace.desc": "開啟「具碰撞體的鐵軌」時，將列車及其連掛的車輛放到最近的空閒軌道上，再按一次則放到下一條軌道。也可在輪盤選單中使用。預設未綁定按鍵。",
+  "beamngEarth.controls.railSwitch.title": "BeamNG.Earth：扳動下一個道岔",
+  "beamngEarth.controls.railSwitch.desc": "在鐵軌上（開啟「具碰撞體的鐵軌」時），將列車前方的下一個道岔切換到另一方向。預設未綁定按鍵。"
 }

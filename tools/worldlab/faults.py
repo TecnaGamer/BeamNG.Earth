@@ -38,6 +38,15 @@ WHY = {NO_ROAD: "no road for it there, at this height", NO_FLOOR: "no floor ther
 STATES = ("new", "worse", "only_b", "only_a", "better", "fixed", "same")
 SAYS = {"new": "new in b", "worse": "worse in b", "only_b": "in b, where a did not drive", "only_a": "in a, where b did not drive",
         "better": "better in b", "fixed": "fixed in b", "same": "the same"}
+STEP = int(1.0 / drive.DS)    # samples a metre
+GONE_M = 8.0                # a road the other capture has no driven road this near to, at its height, is not there any more
+DRAWN_M = 0.5               # a road drawn this near the wheels' height is the one they are on;
+HIDDEN_M = 0.005            # further than this under it, one does not see it
+PAVED = ("bngEarthGroundAsphalt", "bngEarthGroundCobble", "bngEarthGroundPavers", "bngEarthGroundBrick")    # (server/surface.py MATERIALS)
+# what is drawn over a road's surface or the ground's paving: paint, gutters, wear, soft edges (server/roadmesh.py layer_of, v2_rank)
+OVERLAY = re.compile(r"(bne_snow_)?(line_|crossing|roadmarkings|gutter|bne_(wear|crack|spot|edge)_)|road_tramline|m_metal_grid_drain|.*road_edge_")
+HERE_M = 0.7                # a wheel this near is in the same place (its other side's is twice as far away)
+OVERLAY_M = 30.0            # it is a strip or a spot, which a lane's middle may just touch: it is there if there is some this near
 MOST = 12                   # places of each state in the text
 
 
@@ -270,8 +279,141 @@ def _grave(e):
     return e["kind"] in drive.ERRORS and e["drivability"] >= drive.MAJOR
 
 
+def overlay(shape):
+    """Which triangles of a road's shape are not its surface."""
+    return np.array([bool(OVERLAY.match(str(m))) for m in shape.materials] + [False])[shape.tri_mat]           # (-1: no material)
+
+
+def _near(p, q, r):
+    """For each point of p: is one of q within r of it on the ground (or in the square of side 2 r round it), and within
+    drive.LOST_M in height?"""
+    out = np.zeros(len(p), bool)
+    if not len(p) or not len(q):
+        return out
+    low = np.floor(np.minimum(p[:, :2].min(0), q[:, :2].min(0)) / r) - 2
+    wide = int(max(p[:, 1].max(), q[:, 1].max()) / r - low[1]) + 4
+
+    def cell(xy):
+        i = (np.floor(xy[:, :2] / r) - low).astype(np.int64)
+        return i[:, 0] * wide + i[:, 1]
+    ids = cell(q)
+    order = np.argsort(ids, kind="stable")
+    ids, own = ids[order], cell(p)
+    for step in (i * wide + j for i in (-1, 0, 1) for j in (-1, 0, 1)):
+        k = np.nonzero(~out)[0]
+        for k in np.array_split(k, len(k) // 20_000 + 1):
+            lo, hi = np.searchsorted(ids, own[k] + step, "left"), np.searchsorted(ids, own[k] + step, "right")
+            m = hi - lo
+            if m.sum():
+                i = np.repeat(k, m)
+                j = order[np.repeat(lo - np.r_[0, np.cumsum(m)[:-1]], m) + np.arange(int(m.sum()))]
+                out[i[(np.abs(p[i] - q[j]) <= (r, r, drive.LOST_M)).all(1)]] = True
+    return out
+
+
+def gone(a, b):
+    """{vehicle: {"road_m": metres of lane driven in a with no road driven near by in b, "floor_m": of those where b has the
+    road without a floor, "tunnel_m": of the others in a tunnel that b did not build, or has a road over the hill for, "at":
+    where, in lat, lon, "undrawn_m": metres driven in both where the surface of the road that was drawn (or, of
+    one without, its markings) is not there or under the ground now, "unpaved_m":
+    where the ground was paved and is not now, "undrawn_at", "unpaved_at"}}: a road that is not there has no fault to tell. One
+    that is only higher or lower in b is there."""
+    names = {}
+
+    def look(sc, lanes, off=0.0, wheel=None):
+        """For every metre of the lanes, or for a wheel's way off m to their left: [how far over the wheels the drawn road's surface is, and what is drawn over a road (-inf: there is
+        none), are they on the ground, on a paved part of it]."""
+        x = np.concatenate([(ln["x"] - ln["ty"] * off)[::STEP] for ln in lanes])
+        y = np.concatenate([(ln["y"] + ln["tx"] * off)[::STEP] for ln in lanes])
+        z = np.concatenate([(np.full(len(ln["x"]), np.nan) if "mid" not in ln else ln["mid"] if wheel is None else ln["z"][wheel])[::STEP]
+                            for ln in lanes])                                       # (none: a lane that was not judged)
+        roads = [o for o in sc.objs if o.id.startswith(("roads:", "skin:")) and o.what == "road"]
+        drawn = np.full((len(x), 2), -np.inf)
+        for n, pick in enumerate((lambda s: ~overlay(s), overlay)):
+            pt, h, on, up = drive.Solid(sc, x, y, roads, pick).over(x, y)
+            d = h - z[pt]
+            k = (on > 0) & up & (np.abs(d) <= DRAWN_M)                              # (on 0: the terrain)
+            np.maximum.at(drawn[:, n], pt[k], d[k])
+        blk = sc.block
+        ground = np.abs(drive.terrain_height(blk, x, y) - z) < 0.02
+        paved = np.zeros(len(x), bool)
+        if blk.ground is not None:
+            k = np.nonzero(ground)[0]
+            names = np.isin(np.array([*blk.materials] + [""] * (256 - len(blk.materials))), PAVED)
+            i, j = (np.floor((q[k] - q0) / blk.s).astype(int) for q, q0 in ((x, blk.x0), (y, blk.y0)))
+            paved[k] = names[blk.ground[j, i]]
+        return np.c_[drawn, ground, paved]
+
+    def points(side, vehicle):
+        """(place, [state, in a tunnel, driven back, the graph's height, a number for the graph's road], look()) every metre, and
+        (place, look()) of the two wheels there, the left ones first."""
+        rows, half = [(np.zeros((0, 3)), np.zeros((0, 5)), np.zeros((0, 2)))], drive.VEHICLES[vehicle].track / 2
+        lanes = list({id(ln): ln for (v, _, _), ps in side.lanes.items() if v == vehicle for ln, _, _ in ps}.values())
+        for ln in lanes:
+            x, y, z = ln["at"]
+            road = np.array([names.setdefault(tuple(sorted(map(str, e[:2]))), len(names)) for e in ln["edge"]])[ln["which"]]
+            rows.append((np.c_[x, y, z][::STEP], np.c_[ln["state"], ln["bore"], np.full(len(x), ln["back"]), np.where(
+                np.isfinite(ln["road_z"]), ln["road_z"], z), road][::STEP], np.c_[-ln["ty"], ln["tx"]][::STEP]))
+        at, had, left = map(np.concatenate, zip(*rows))
+        if not lanes:
+            return at, had, np.zeros((0, 4)), at, np.zeros((0, 4))
+        ways = [at + np.c_[left * s * half, np.zeros(len(at))] for s in (1, -1)]
+        return at, had, look(side.sc, lanes), np.concatenate(ways), np.concatenate([look(side.sc, lanes, s * half, w) for w, s in enumerate((1, -1))])
+
+    def as_high(p, z):
+        return np.c_[p[:, :2], np.broadcast_to(z, len(p))]
+    out = {}
+    for v in a.drove:
+        (p, had, was, wp, wwas), (q, has, now, wq, wnow) = points(a, v), points(b, v)
+        k = (had[:, 0] == DRIVEN) & (had[:, 2] == 0)
+        p, had, was, bore, wp, wwas = p[k], had[k], was[k], had[k, 1] > 0, wp[np.tile(k, 2)], wwas[np.tile(k, 2)]
+        # what is higher or lower now: the graph's same road, or one that a has none at the height of. The wheels have to be on
+        # it, not on the ground under a bridge that is gone, and a tunnel has to be one still
+        on = (has[:, 0] == DRIVEN) & (np.abs(q[:, 2] - has[:, 3]) <= drive.LOST_M)
+        new = np.zeros(len(q), bool)
+        new[on] = ~_near(q[on], p, GONE_M)
+
+        def without(some, r_m=GONE_M):
+            """The points of p with none of these samples of b for them, r_m near."""
+            r = q[some & (has[:, 0] == DRIVEN)]
+            # (at the graph's height too: a bridge that was missing in a, driven under, is back)
+            out = ~_near(p, r, r_m) & ~_near(as_high(p, had[:, 3]), r, r_m)
+            for t in (False, True):
+                m, s = np.nonzero(out & (bore == t))[0], some & on & ((has[:, 1] > 0) | (not t))
+                out[m] = ~_near(as_high(p[m], 1e3 * had[m, 4]), as_high(q[s], 1e3 * has[s, 4]), r_m) \
+                    & ~_near(as_high(p[m], 0.0), as_high(q[s & new], 0.0), r_m)
+            return out
+
+        def here(had_it, has_it):
+            """The metres where a wheel of a had it, and b has a wheel in the same place, but none there that has it: 8 m further on, or
+            in the lane beside it, all may be well."""
+            there = np.tile(has[:, 0] == DRIVEN, 2)
+            return (had_it & _near(wp, wq[there], HERE_M) & ~_near(wp, wq[there & has_it], HERE_M)).reshape(2, -1).any(0)
+        lost = without(np.ones(len(q), bool))
+        surface, over = was[:, 0] >= 0, was[:, 1] >= 0
+        shown = now[:, :2] >= -HIDDEN_M
+
+        def paved(look):
+            return (look[:, 3] > 0) | (look[:, 2] == 0)                             # (on a deck now: no ground)
+        # (a surface by a surface: the lines of a road that is gone are no road. Where there was none, the ground's paving is the road)
+        undrawn = ~lost & (surface & without(shown[:, 0]) | here(wwas[:, 0] >= 0, wnow[:, 0] >= -HIDDEN_M)
+                           | over & ~surface & without(shown.any(1), OVERLAY_M))
+        unpaved = ~lost & ((was[:, 3] > 0) & without(paved(now)) | here(wwas[:, 3] > 0, paved(wnow)))
+        bare = (has[:, 0] == NO_FLOOR) | (has[:, 0] == DRIVEN) & ~on
+        floor = lost & _near(p, as_high(q[bare], has[bare, 3]), GONE_M)
+        hill = (has[:, 0] == NOT_BUILT) & (has[:, 1] > 0) | new
+        tunnel = lost & ~floor & bore & _near(as_high(p, 0.0), as_high(q[hill], 0.0), GONE_M)
+        out[v] = {"road_m": int(lost.sum()), "floor_m": int(floor.sum()), "tunnel_m": int(tunnel.sum()), "undrawn_m": int(undrawn.sum()),
+                  "unpaved_m": int(unpaved.sum())}
+        for name, k in (("at", lost), ("undrawn_at", undrawn), ("unpaved_at", unpaved)):
+            if k.any():
+                at = p[k][np.argmin(np.hypot(*(p[k, :2] - np.median(p[k, :2], 0)).T))]
+                out[v][name] = [round(c, 6) for c in a.sc.latlon_of(at[0], at[1])]
+    return out
+
+
 def compare(a, b, vehicles=("car", "truck"), near=None):
-    """{"vehicles": {"a": what each drove, "b"}, "notes", "counts": {state: {"error", "warning"}}, "faults": {state: [place]}}
+    """{"vehicles": {"a": what each drove, "b"}, "gone": as gone(), "notes", "counts": {state: {"error", "warning"}}, "faults": {state: [place]}}
     of two captures. "only_b" and "only_a": the other did not drive there, so nobody knows if it is new or fixed."""
     worlds = []
     for name, cap in (("a", a), ("b", b)):
@@ -301,7 +443,7 @@ def compare(a, b, vehicles=("car", "truck"), near=None):
     for state, events in found.items():
         places = [_told(state, p) for ps in drive._places(events).values() for p in ps]
         out[state] = sorted(places, key=lambda p: checks.ORDER[p["severity"]])
-    return {"vehicles": {"a": a.drove, "b": b.drove}, "notes": [f"{n}: {t}" for n, s in (("a", a), ("b", b)) for t in s.notes],
+    return {"vehicles": {"a": a.drove, "b": b.drove}, "gone": gone(a, b), "notes": [f"{n}: {t}" for n, s in (("a", a), ("b", b)) for t in s.notes],
             "counts": {s: {g: sum(p["severity"] == g for p in ps) for g in ("error", "warning")} for s, ps in out.items()}, "faults": out}
 
 
@@ -342,6 +484,12 @@ def text(d):
         L.append(f"{v}, a -> b: {x['driven_km']} -> {y['driven_km']} km of lanes driven, {x['not_there_km']} -> {y['not_there_km']} km not judged"
                  + (f", {x['tunnel_km']} -> {y['tunnel_km']} km in tunnels and {x['tunnel_without_floor_km']} -> "
                     f"{y['tunnel_without_floor_km']} km of tunnel without a floor" if x["tunnel_km"] or y["tunnel_km"] else ""))
+    L += [f"{v}: {g['road_m']} m of lanes driven in a have no road driven near by in b" + (f", {g['floor_m']} m of them because the road has no floor now"
+          if g["floor_m"] else "") + (f", {g['tunnel_m']} m of them in a tunnel that is not built any more" if g["tunnel_m"] else "") + ", for one at {}, {}".format(*g["at"]) for v, g in d["gone"].items() if g["road_m"]]
+    L += [f"{v}: {g['undrawn_m']} m of lanes with a drawn road in a are driven in b with none to be seen, for one at " + "{}, {}".format(*g["undrawn_at"])
+          for v, g in d["gone"].items() if g["undrawn_m"]]
+    L += [f"{v}: {g['unpaved_m']} m of lanes on paved ground in a are on other ground in b, for one at " + "{}, {}".format(*g["unpaved_at"])
+          for v, g in d["gone"].items() if g["unpaved_m"]]
     L += [f"note: {n}" for n in d["notes"]]
     L.append("road faults (errors + warnings): " + ", ".join(f"{d['counts'][s]['error']}+{d['counts'][s]['warning']} {SAYS[s]}" for s in STATES))
     for s in STATES[:-1]:

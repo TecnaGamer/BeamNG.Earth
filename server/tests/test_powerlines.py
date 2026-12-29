@@ -8,6 +8,7 @@ import sys
 import unittest
 from unittest import mock
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 
@@ -469,6 +470,53 @@ class OffRoadsTest(unittest.TestCase):
         roads = [(np.array([[-300.0, 0.0], [300.0, 0.0]]), 5.0), (np.array([[0.0, -300.0], [0.0, 300.0]]), 5.0)]
         e2, n2 = self.moved(roads, [3.0], [4.0])
         self.assertGreaterEqual(road_margin(np.array([[e2[0], n2[0]]]), roads, powerlines.TOWER_ROAD_CLEAR_M)[0], -1e-6)
+
+
+class NearLayersTest(unittest.TestCase):
+    def test_the_road_cells_left_out_hold_no_road_near(self):
+        """_off_roads asks drive_lines for the cells with a road near the tower alone: the same lines, in order."""
+        import gasstations
+        import geodesy
+        import mapcells
+        from test_roads import features
+        lat, lon = 40.0, -105.0
+        frame, rng = geodesy.EnuFrame(lat, lon), np.random.default_rng(8)
+        import test_roads
+        cells = {}
+
+        def roads_in(key):
+            if key not in cells:
+                k = len(cells)
+                f = None
+                if k % 7 != 3:              # (some without the layer)
+                    la, lo = key.center()
+                    x, y, _ = frame.geodetic_to_enu(la, lo, 0.0)
+                    # (features takes metres round test_roads' own place: moved to the cell's)
+                    f = features([[tuple(p) for p in rng.uniform(-700, 700, (3, 2)) * 0.6] for _ in range(4)],
+                                 ["residential", "primary", "service", "tertiary"])
+                    f.lonlat[:] += (lo - test_roads.LON, la - test_roads.LAT)
+                    f.ids = np.array([f"{k}_{i}" for i in range(4)])
+                cells[key] = f
+            return cells[key]
+        md = SimpleNamespace(cell=lambda key, layers, kind: SimpleNamespace(layers={"roads": roads_in(key)}))
+        e, n = rng.uniform(-3000, 3000, 60), rng.uniform(-3000, 3000, 60)
+        la, lo, _ = frame.enu_to_geodetic(e, n, np.zeros(60))
+        real, seen = gasstations.drive_lines, []
+
+        def lines(frame_, layers, x, y, r):
+            got = real(frame_, layers, x, y, r)
+            i = len(seen)
+            key = mapcells.cell_of(float(la[i]), float(lo[i]))
+            want = real(frame_, [roads_in(k) for k in [key] + key.neighbours()], x, y, r)
+            self.assertEqual([(ln.tobytes(), h) for ln, h in got], [(ln.tobytes(), h) for ln, h in want])
+            seen.append((len(layers), len(got)))
+            return got
+        with mock.patch.object(gasstations, "drive_lines", lines):
+            powerlines._off_roads(frame, md, e, n, np.stack([lo, la], -1))
+        self.assertEqual(len(seen), 60)
+        self.assertLess(max(k for k, _n in seen), 8)
+        self.assertTrue(any(k for _k, k in seen))
+
 
 class TowerFootprintTest(unittest.TestCase):
     """The native layout decides yaw; check its emitted rows against the tile's authoritative solved roads."""

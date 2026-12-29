@@ -60,7 +60,7 @@ def _run_pool():
         return _pool
 
 
-def _quiet_call(quiet, fn, *a):
+def quiet_call(quiet, fn, *a):
     """fn(*a) on a pool thread with the caller's netfetch "quiet" state (a predownload's errors are no build's)."""
     prev = getattr(netfetch._quiet, "on", False)
     netfetch._quiet.on = quiet
@@ -367,6 +367,24 @@ class RemoteFile:
     def _remember(self, i, b):
         _mem_put((self._key, i), b)
 
+    def forget(self):
+        """The cached blocks and size deleted (a damaged file: a new RemoteFile fetches it again; this one is done with)."""
+        global _mem_used
+        with _mem_lock:
+            for k in [k for k in _mem if k[0] == self._key]:
+                _mem_used -= len(_mem.pop(k))
+                _mem_at.pop(k, None)
+        try:
+            names = os.listdir(self.cache_dir)
+        except OSError:
+            return
+        for n in names:
+            if n == "size" or n.endswith(".blk"):
+                try:
+                    os.remove(os.path.join(self.cache_dir, n))
+                except OSError:         # (Windows, still mapped by another process: tried again by the next one)
+                    pass
+
     def _block_len(self, i):
         return max(0, min(self.block, self.size - i * self.block))
 
@@ -386,7 +404,7 @@ class RemoteFile:
                 out.update(self._fetch_run(i0, i1, kind))
             return out
         quiet = getattr(netfetch._quiet, "on", False)
-        futs = [_run_pool().submit(_quiet_call, quiet, self._fetch_run, i0, i1, kind) for i0, i1 in runs]
+        futs = [_run_pool().submit(quiet_call, quiet, self._fetch_run, i0, i1, kind) for i0, i1 in runs]
         out, err = {}, None
         for f in futs:
             try:

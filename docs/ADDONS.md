@@ -90,7 +90,10 @@ folder's real files:
 1. **Install / Update** the first time for an add-on shows a notice: who made it, that BeamNG.Earth did not make it
    (and whether it reviewed that version), that it runs like any mod with the same access, where it comes from, and
    which older copies are removed. The agreement is kept per add-on and author (`/settings/beamngEarth_addons.json`);
-   a new author in the registry asks again. The server refuses an install without it too.
+   a new author in the registry asks again. The server refuses an install without it too. Install and Update carry the card's
+   `offer`, the SHA-256 of the file on show: if GitHub offers another file by then, nothing is downloaded and the list is
+   sent again. A program that runs beside the game and was added from GitHub also needs a Yes in a window outside the
+   game: see "Permission to run a program".
 2. The server picks the newest release that is not a pre-release and has the file (with `trust: reviewed`: a reviewed
    file only), downloads it to `<mods>/<modFile>.bnge-part`, checks its size and the SHA-256 digest GitHub publishes
    for the asset, that it is a readable zip with no absolute or `..` names and the game's folders at its top, then
@@ -203,6 +206,7 @@ Each step has:
 | `exit` | optional roundabout/rotary exit number |
 | `bearingBefore`, `bearingAfter` | optional direction of travel before/after the maneuver, compass degrees |
 | `ref`, `destinations`, `rotary_name`, `driving_side` | optional OSRM road reference, destination text, rotary name and `'left'`/`'right'` driving side |
+| `exits`, `mode` | optional: the numbers of a motorway exit (`'12A'`, several with `;`); `'ferry'` where the step is on a ferry |
 | `lanes` | optional `{ {valid = bool, indications = {'straight', 'right', ...}}, ... }`, left to right in travel direction, at the maneuver's own intersection |
 
 These fields describe the whole planned trip, including stops already passed. They are not a live instruction
@@ -715,13 +719,57 @@ server's own workers only (`childenv.WORKER_ONLY`: the DEM answer ledger's key).
 it when the server starts. A companion
 entry without `run` is downloads only.
 
+### Permission to run a program
+
+| where the entry comes from | asked |
+|---|---|
+| BeamNG.Earth's own list (online or bundled) | no |
+| the local list, written by hand or by a setup program | no |
+| Add from GitHub (`added: true` in the local list) | once per repository |
+
+The question is a window of the system's, outside the game (`apppaths.confirm`: a small form on Windows, a text box
+in zenity or kdialog on Linux), before the download, at **Start**, or when the app starts for a program that starts with
+it. It names the repository and the file; no answer within 75 seconds counts as no. To allow it on Windows, tick the
+box, then press **Allow** (the window takes input from 3 seconds after it opens). On Linux, type the word `allow` and
+press Enter; anything else, or an empty box, is a No (on a Steam Deck in Desktop Mode, Steam + X opens the keyboard).
+A Yes covers that repository's later installs, updates and starts, and is kept in `<data>/approvals.json`
+(`apppaths.Approvals`).
+**Remove** stops the program, forgets the Yes, then deletes the files; when the Yes cannot be taken back (a full disk),
+the files stay and the page says to press Remove again. A **Remove** pressed while the question is open wins over its
+answer: no Yes is kept and nothing starts. Pressed during an **Install** or **Update** (GitHub being read, the
+download), it ends that too: no question opens after it and no file is put in place, also when the Yes could not be
+taken back (the copy installed before stays, stopped). Taking an added entry off the list ends its question and its
+install in the same way and keeps no Yes; when that cannot be saved, the entry stays on the list. Files still in the
+program's folder then (its own data, when its program file is missing or `installed.json` is damaged) stay, without
+`installed.json`: added again, it is not installed and is asked about as if new. After a No the
+same question comes again only once BeamNG.Earth itself was closed and started again, and that program's **Starts with
+BeamNG.Earth** is turned off if the No was given at the app's start; a question left unanswered can be asked once more.
+The notice's agreement in the game (`consent`) is separate and does not count as this permission.
+
+Where no window can be shown (Steam's Game Mode, a desktop without zenity and kdialog), start BeamNG.Earth once in
+Desktop Mode and press the button there, or start it once with `--allow-addon OWNER/NAME`. A permission given once
+holds there too.
+
+Each install records the file's source in the add-on's `installed.json` (`source`: repository, SHA-256, `added`), and
+every start (`addonrun.Runner.start`, its `allow` check) compares the file on disk with it and with the entry's
+repository. A copy without a matching record (installed by an older version, changed since, or its entry replaced by
+another repository's) gets one when its SHA-256 is that of the entry's local file or of one of its repository's last
+releases; otherwise it does not start until **Update**, which the page offers for a changed file of the latest release
+too (the add-on's own data stays). While GitHub cannot be reached for that check, the copy stays off and **Start** says
+so; it is checked again at the next **Start**, or when the app starts for a program that starts with it. When GitHub has
+no such repository any more, **Start** says that instead.
+
+For authors: `uiAddonInstall(id, true)` and `uiAddonManage(id, 'start')` work as before. While the window waits the
+add-on's status stays `progress` (with a text that says so), for up to about 80 seconds more than the download takes; a
+No arrives as `error` with a readable text.
+
 ## The local list (try an add-on first)
 
 `<data>/addons/local.json` (Linux: `~/.cache/beamng-earth/addons/local.json`; Windows:
 `%LOCALAPPDATA%\beamng-earth\addons\local.json`), the registry's format, each entry with `local: {file, tag}`
 (an absolute path on this computer). Shown with a **Local** badge; an entry with a registry id takes that one's place
 (a changed copy tried before its author releases it); its file is installed with its own SHA-256, and GitHub's releases
-still make its changelog. Only that file can add local entries.
+still make its changelog. Only that file can add local entries. The file must be outside the game's user folder.
 
 Example: Live GPS with its `--feed` mode (reads the position from the companion feed instead of the relay, so no
 `-bngeport` launch option):
@@ -753,7 +801,7 @@ added from GitHub: at its root):
 | field | meaning |
 |---|---|
 | `key` | `[a-z][A-Za-z0-9_]*`, at most 16 options |
-| `type` | `int` (with `min` / `max`), `bool`, `text` (200 characters), `choice` (with `choices`) |
+| `type` | `int` (with `min` / `max`), `bool`, `text` (200 characters; with `arg`, not one that begins with `-`), `choice` (with `choices`) |
 | `label`, `help` | what the tab shows |
 | `default` | its value until the player changes it (checked like any value) |
 | `arg` | a program beside the game gets `arg value` (a bool: `arg` alone when on) |

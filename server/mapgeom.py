@@ -18,6 +18,10 @@ order dependence (features come sorted by id from the reader).
 """
 import math
 import struct
+import threading
+import time
+import weakref
+from collections import OrderedDict
 from dataclasses import dataclass, field, replace
 
 import numpy as np
@@ -31,6 +35,52 @@ POINT, LINE, POLYGON = 1, 2, 3
 
 
 _NO_ROWS = np.zeros(0, np.int64)
+
+# Features.xy_in's arrays kept per process, bytes over every layer together (least recently asked out, made again from
+# lonlat when asked for). Without it each layer kept its last two frames' and its ECEF, in
+# no limit's count: 107 MB of arrays in a road worker after one Yokohama map cell (2026-12-23).
+XY_MEMO_MB = 16.0
+# ... but an array asked for in the last XY_IDLE_S stays, over the limit or not: enu_xy asks once per ring, so a loop going
+# back and forth between two city cells' buildings (8 MB each) converted a whole layer again at every ring.
+XY_IDLE_S = 2.0
+_xy_kept = OrderedDict()            # (id(layer), frame key, "_ecef" for the ECEF) -> (weak reference to it, bytes, asked at)
+_xy_bytes = [0]
+_xy_last = [None]                   # the key asked last (a loop over one layer's rings asks for the same one)
+_xy_lock = threading.Lock()
+
+
+def _xy_keep(f, key, nbytes):
+    """Count layer f's converted coordinates under key as just used; past XY_MEMO_MB the least recently used go."""
+    k = (id(f), key)
+    if _xy_last[0] == k:
+        had = _xy_kept.get(k)
+        if had is not None and had[0]() is f:
+            return
+    now = time.monotonic()
+    with _xy_lock:
+        old = _xy_kept.pop(k, None)
+        _xy_kept[k] = (weakref.ref(f), nbytes, now)
+        _xy_last[0] = k
+        _xy_bytes[0] += nbytes - (old[1] if old is not None else 0)
+        while _xy_bytes[0] > XY_MEMO_MB * 1e6 and len(_xy_kept) > 1:
+            first = next(iter(_xy_kept))
+            ref, n, at = _xy_kept[first]
+            g = ref()
+            if g is not None and now - at < XY_IDLE_S:
+                break                   # (all the others were asked for later still)
+            del _xy_kept[first]
+            _xy_bytes[0] -= n
+            if g is not None:
+                gone = first[1]
+                (g.__dict__ if gone == "_ecef" else g.__dict__.get("_xy_in", {})).pop(gone, None)
+
+
+def _xy_gone(f, key):
+    """Layer f's converted coordinates under key were dropped by the layer itself: no longer counted."""
+    with _xy_lock:
+        old = _xy_kept.pop((id(f), key), None)
+        if old is not None:
+            _xy_bytes[0] -= old[1]
 
 
 @dataclass
@@ -138,13 +188,17 @@ class Features:
                 ecef = self.__dict__.get("_ecef")
                 if ecef is None:
                     ecef = self.__dict__["_ecef"] = fast._ef.lonlat_to_ecef(self.lonlat)
+                _xy_keep(self, "_ecef", ecef.nbytes)
                 got = fast._ef.ecef_to_frame(ecef, frame.origin, frame.rot)
             else:
                 e, n, _ = frame.geodetic_to_enu(self.lonlat[:, 1], self.lonlat[:, 0], 0.0)
                 got = np.stack([e, n], axis=1)
             if len(memo) >= 2:                  # an anchor or two at a time
-                memo.pop(next(iter(memo)))
+                first = next(iter(memo), None)
+                memo.pop(first, None)
+                _xy_gone(self, first)
             memo[key] = got
+        _xy_keep(self, key, got.nbytes)
         return got
 
     def outer_centres(self, frame):
@@ -421,6 +475,30 @@ def concat(a, b):
     return out
 
 
+_nones = np.full(4096, None, object)
+_nones.flags.writeable = False
+
+
+def none_column(n):
+    """An object column of n rows, every one None: read only, a piece of one array all of the process's share. (Most
+    joined tag columns are None all the way down: 30 of the 40 MB of object columns of 102 Yokohama road cells.)"""
+    global _nones
+    a = _nones
+    if len(a) < n:
+        a = np.full(max(n, 2 * len(a)), None, object)
+        a.flags.writeable = False
+        _nones = a
+    return a[:n]
+
+
+def share_nones(attrs):
+    """attrs' object columns holding None alone replaced by none_column's."""
+    for k, v in attrs.items():
+        if (isinstance(v, np.ndarray) and v.dtype == object and v.ndim == 1 and v.base is None and len(v)
+                and v[0] is None and v[-1] is None and all(x is None for x in v.tolist())):
+            attrs[k] = none_column(len(v))
+
+
 def text_column(values):
     """Python strings (None = missing) -> a fixed-width unicode array ("" = missing): np.array of str() of each value,
     "<U" as wide as the longest (1 at least) (earthfast textcol::text_column)."""
@@ -656,6 +734,14 @@ def _reduce(ufunc, v, a, b):
         idx = np.repeat(a - starts, n) + np.arange(int(n.sum()))
         return ufunc.reduceat(v[idx], starts)
     return ufunc.reduceat(v, a)
+
+
+def rows_near(boxes, box, pad=0.0, also=False):
+    """The rows whose box (boxes (n, 4) x0, y0, x1, y1: Features.boxes) comes within pad of box or touches that edge,
+    or is unknown (NaN), or is in the mask also; ascending."""
+    x0, y0, x1, y1 = box
+    return np.flatnonzero(~((boxes[:, 2] < x0 - pad) | (boxes[:, 0] > x1 + pad) | (boxes[:, 3] < y0 - pad)
+                            | (boxes[:, 1] > y1 + pad)) | also).tolist()
 
 
 def enu_xy(feats, frame, ring):

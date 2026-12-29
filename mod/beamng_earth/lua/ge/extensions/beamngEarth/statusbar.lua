@@ -74,8 +74,9 @@ function M.dist(lat1, lon1, lat2, lon2)
   return math.sqrt(dx * dx + ((lat2 - lat1) * k) ^ 2)
 end
 
-function M.request(now, player, online)
-  if not M.enabled or not player or not player.lat then return nil end
+-- wanted: something else shows the place (the City HUD app), also with the bar off
+function M.request(now, player, online, wanted)
+  if not (M.enabled or wanted) or not player or not player.lat then return nil end
   -- moved: in lat / lon, not the anchor frame's x, y (a teleport lands at x, y ~ 0 again: the bar kept the old
   -- place's street, "John Muir Trail" in Provence, 2026-10-15; a rebase shifts x, y too)
   local moved = last and M.dist(last.lat, last.lon, player.lat, player.lon) or math.huge

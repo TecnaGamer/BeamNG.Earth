@@ -282,11 +282,11 @@ def objects(scene):
     return objs, {r.id: r for r in scene.rows}
 
 
-def compare(a, b):
+def compare(a, b, scenes=None):
     """What differs on screen between two captures of one place (their ends): objects by id, moved or changed, and in
     what (_differs); placed items; the ground's height and holes; load times; the settings they were made with. Shapes
-    are compared by what they draw, not their files' bytes."""
-    sa, sb = scenemod.Scene(a), scenemod.Scene(b)
+    are compared by what they draw, not their files' bytes. scenes: the two at their ends, where they are at hand."""
+    sa, sb = scenes or (scenemod.Scene(a), scenemod.Scene(b))
     (oa, ra), (ob, rb) = objects(sa), objects(sb)
     kinds = collections.defaultdict(lambda: {"only_a": 0, "only_b": 0, "changed": 0, "same": 0, "triangles_a": 0, "triangles_b": 0,
                                              "changed_in": collections.Counter()})

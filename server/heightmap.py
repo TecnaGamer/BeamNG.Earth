@@ -155,6 +155,7 @@ class ChunkCache:
         self.geo = OrderedDict()                # (kx, ky) lattice chunk -> ((CHUNK, CHUNK) lat, (CHUNK, CHUNK) lon)
         self.dirty = set()                      # chunks computed in a build that read something short (blockcache.py:
                                                 # never kept on disk, nor any block made with them)
+        self.wet = OrderedDict()                # (kx, ky) lattice chunk -> (CHUNK, CHUNK) bool: under water (WetGrid)
         self.lock = threading.Lock()
 
     def get(self, k):
@@ -209,11 +210,63 @@ class ChunkCache:
                 self.dirty.discard(evicted)
             self._trim_geo()
 
+    def drop(self, ks):
+        """The chunks ks computed again when next asked for."""
+        with self.lock:
+            for k in ks:
+                self.chunks.pop(k, None)
+                self.geo.pop(k, None)
+                self.dirty.discard(k)
+
     def clear(self):
         with self.lock:
             self.chunks.clear()
             self.geo.clear()
             self.dirty.clear()
+            self.wet.clear()
+
+
+class WetGrid:
+    """The sea carver as a block's paint asks it (terrainblock build_block: depth(lat, lon) > min_depth over the block's
+    grid), through its anchor's ChunkCache: the lookup is each point's own, and a 1 km block that moved by a grid step
+    shares 7/8 of them with the last (0.2 s each over a harbour; of a 2 km block's 256 chunks only half are kept). A
+    lookup that read something short is not kept."""
+
+    def __init__(self, sea, chunks, cx, cy, size, min_depth):
+        self.sea, self.chunks, self.at, self.min_depth = sea, chunks, block_chunks(cx, cy, size), min_depth
+
+    def depth(self, lat, lon):
+        """True where the floor lies deeper than min_depth (True > min_depth, False is not: build_block's test)."""
+        if self.at is None:
+            return self.sea.depth(lat, lon)
+        import revisit
+        wet, c = self.chunks.wet, CHUNK
+        with self.chunks.lock:
+            got = {k: wet[k] for _, _, k in self.at if k in wet}
+        out, need = np.empty(lat.shape, bool), []
+        for ci, cj, k in self.at:
+            s = np.s_[cj * c:(cj + 1) * c, ci * c:(ci + 1) * c]
+            if k in got:
+                out[s] = got[k]
+            else:
+                need.append((k, s))
+        with revisit.scope(local=True) as b:
+            if len(need) == len(self.at):       # (nothing kept: the block as it is)
+                out = self.sea.depth(lat, lon) > self.min_depth
+            elif need:
+                d = self.sea.depth(np.concatenate([lat[s].ravel() for _, s in need]),
+                                   np.concatenate([lon[s].ravel() for _, s in need]))
+                for (_, s), w in zip(need, (d > self.min_depth).reshape(-1, c, c)):
+                    out[s] = w
+        with self.chunks.lock:
+            if b.complete:
+                wet.update((k, out[s].copy()) for k, s in need)
+            for _, _, k in self.at:
+                if k in wet:
+                    wet.move_to_end(k)
+            while len(wet) > CHUNK_GEO_CACHE:
+                wet.popitem(last=False)
+        return out
 
 
 def block_chunks(cx, cy, size=SIZE):
@@ -290,17 +343,26 @@ def block_params(u_min, u_max, q):
 def write_png(path, u, q=Q_DEFAULT):
     """Quantise on the global Q lattice and write the PNG atomically.
     Returns (Q, zBase, maxHeight, qgrid)."""
-    q, z_base, max_height = block_params(float(u.min()), float(u.max()), q)
+    return write_png_with_range(path, u, q)[:4]
+
+
+def write_png_with_range(path, u, q):
+    """Also return the sampled range for the block metadata without scanning the grid again."""
+    lo, hi = float(u.min()), float(u.max())
+    q, z_base, max_height = block_params(lo, hi, q)
     fast.require(564, "terrain height quantization")
     qgrid = fast._ef.block_quantize(np.asarray(u, np.float64), q, z_base)
-    img = Image.fromarray(np.ascontiguousarray(qgrid[::-1]))   # flip: row 0 = north (max gy)
+    # The native grid starts in the south. Pillow can read its rows from
+    # the end without a second, flipped 16-bit image in each worker.
+    h, w = qgrid.shape
+    img = Image.frombuffer("I;16", (w, h), np.ascontiguousarray(qgrid), "raw", "I;16", 0, -1)
     # Deflate level 1: 1.2 MB in 29 ms here, level 0 2.1 MB in 55 ms (1024², 2026-11-04). The game decodes it only
     # when it imports a block (an anchor's first, or when the .ter swap cannot be used: terrain.lua swap); level 0
     # imported ~7 ms faster (43 vs 50 ms) when every commit imported, now a few per session. The rest of the time it
     # was ~0.3 GB of SSD writes in a warm 8 min drive at 150 mph.
     with staging.staged_write(path) as tmp:
         img.save(tmp, format="PNG", compress_level=1)
-    return q, z_base, max_height, qgrid
+    return q, z_base, max_height, qgrid, lo, hi
 
 
 TER_VERSION = 9
@@ -350,11 +412,11 @@ def generate(frame, elev_fn, path, cx=0.0, cy=0.0, ground_at=(0.0, 0.0), q=Q_DEF
             keep["new_share"] = share       # (the share of samples computed: the rest from earlier blocks' chunks)
     if post is not None and keep is not None:
         u = post(u if chunks is None else u.copy(), keep)
-    q, z_base, max_height, qgrid = write_png(path, u, q)
+    q, z_base, max_height, qgrid, lo, hi = write_png_with_range(path, u, q)
     if keep is not None:
         keep["u"] = u
         keep["qgrid"] = qgrid
     gz = height_at(qgrid, z_base, max_height, cx, cy, *ground_at) if ground_at else None
     return {"heightmap": os.path.basename(path), "cx": cx, "cy": cy, "zBase": z_base, "maxHeight": max_height, "q": q,
             "groundZ": None if gz is None else round(gz, 3),
-            "minU": float(u.min()), "maxU": float(u.max())}
+            "minU": lo, "maxU": hi}

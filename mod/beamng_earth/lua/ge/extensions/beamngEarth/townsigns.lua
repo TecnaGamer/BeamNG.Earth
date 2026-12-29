@@ -31,7 +31,11 @@ M.CLEAR_M = 6.0
 M.TREE_GROUPS = { deciduous = true, conifer = true, shrub = true, pine_west = true, oak_west = true, palm = true,
   juniper = true, tropical = true, desert_shrub = true, mediterranean = true,
   nz_broadleaf = true, nz_evergreen = true, nz_pine = true, nz_palm = true, nz_shrub_north = true,
-  nz_shrub_south = true }
+  nz_shrub_south = true, eucalyptus = true, poplar = true, birch = true, oak = true, beech = true, pine_eu = true,
+  spruce = true, snag_broad = true, snag_conifer = true, palm_dry = true, redwood = true, savanna = true, laurel = true,
+  pine_maritime = true, oak_veteran = true, deciduous_open = true, oak_open = true, birch_open = true, beech_open = true,
+  pine_west_open = true, mediterranean_open = true, tropical_open = true, conifer_open = true, spruce_open = true,
+  pine_eu_open = true }
 M.ANCHORS_KEPT = 3     -- the signs of this many latest anchors are kept (an older anchor's tiles are gone)
 
 local faces = {}       -- group -> true: the face groups registered

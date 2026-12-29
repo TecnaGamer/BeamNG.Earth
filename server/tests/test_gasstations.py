@@ -1540,8 +1540,11 @@ class SwitchTest(unittest.TestCase):
         s.hm_committed.append(key)
         built = []
 
+        whys = []
+
         async def terrain(anchor, cx, cy, *args, **kw):
             built.append((cx, cy))
+            whys.append(kw.get("why"))
             s.hm[(anchor.id, cx, cy)] = info = {"ter": "new.ter"}
             return info
         s.terrain = terrain
@@ -1569,6 +1572,7 @@ class SwitchTest(unittest.TestCase):
             await asyncio.sleep(0.05)
             return fast, early, list(built), w.msgs
         fast, early, done, msgs = asyncio.run(go())
+        self.assertEqual(whys, ["new pads on it (gas station pad)"])
         self.assertEqual((fast, early), ([], []))
         self.assertEqual(done, [(0.0, 0.0)])
         self.assertEqual([m["type"] for m in msgs if m["type"] == "terrain_refresh"], ["terrain_refresh"])

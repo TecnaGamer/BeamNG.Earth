@@ -303,5 +303,34 @@ class DistrictTest(unittest.TestCase):
         self.assertAlmostEqual(before[4], after[3], places=10)
 
 
+@unittest.skipUnless(hasattr(fast._ef, "town_fit"), "an older native module")
+class PavedAreaTest(unittest.TestCase):
+    @mock.patch.object(sidewalks, "V2", True)
+    def test_a_paved_area_meets_the_sidewalk_beside_it(self):
+        def ground(x, y):       # (falling away from the road: ground + CURB_H stood off the walk's level cross fall)
+            return 10. - .02 * np.asarray(y)
+        walk = {"pts": np.array([[0., 3., 0.], [30., 3., 0.]]), "side": 1, "caps": (False, False), "ramps": [],
+                "w": 2.5, "fid": "a"}
+        line = [[0., 4.25], [30., 4.25], [30., 12.], [0., 12.]]
+        area = {"town": {"pts": np.array([[*p, 0.] for p in line]), "tri": np.array([[0, 1, 2], [0, 2, 3]]),
+                         "mat": [1, 1], "edges": []}}
+        for walks, beside in (([walk, area], ()), ([area], None)):
+            if beside is None:
+                beside = [walk]         # (already on the ground: the round before)
+            roads.drape_walks(None, None, walks, ground, beside=beside)
+            top = sidewalks.back_tops([walk])[0]
+            z = area["town"]["pts"][:, 2] + sidewalks.CURB_H
+            self.assertLess(abs(float(np.interp(0., top[:, 0], top[:, 2])) - z[0]), 1e-6)
+            self.assertLess(abs(float(np.interp(30., top[:, 0], top[:, 2])) - z[1]), 1e-6)
+            np.testing.assert_allclose(z[2:], ground(0., 12.) + sidewalks.CURB_H)      # (away from it: as before)
+            self.assertGreater(abs(ground(0., 4.25) + sidewalks.CURB_H - z[0]), .01)
+
+    def test_a_patch_corner_on_a_side_splits_it(self):
+        pts = np.array([[0., 0.], [4., 0.], [4., 4.], [2., 0.], [3., -1.]])
+        tri, mat, edges = fast._ef.town_conform(pts, np.array([[0, 1, 2], [3, 4, 1]]), [5, 6], [[0, 1]])
+        self.assertEqual((sorted(map(sorted, tri.tolist())), sorted(mat), edges),
+                         ([[0, 2, 3], [1, 2, 3], [1, 3, 4]], [5, 5, 6], [[0, 3], [3, 1]]))
+
+
 if __name__ == "__main__":
     unittest.main()

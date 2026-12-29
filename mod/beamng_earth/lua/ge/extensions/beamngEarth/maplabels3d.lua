@@ -5,7 +5,8 @@
 -- The rules are the screen's: every label the zoom allows (its min / max zoom, server maplabels.py), the most
 -- important first, none overlapping (the ones shown last frame a little ahead: no flicker), fading in and out; white
 -- text with a dark halo; towns with a dot, places with a coloured disc, regions and districts in spaced capitals,
--- water in light blue, streets along their road (letter by letter: ImGui draws no turned text).
+-- water in light blue, streets turned along their road (GitHub #1464: "some text-direction issues"). ImGui draws no
+-- turned text: a street's name is drawn level and the corners it just put in the draw list are turned (M.turn).
 
 local M = {}
 
@@ -21,13 +22,16 @@ M.STREETS_MAX = 28
 M.SAME_TEXT_PX = 520
 M.POIS_MAX = 16
 M.POI_GAP_PX = 150
+M.STATIONS_MAX = 24                     -- gas stations and EV chargers: counted on their own, closer together
+M.STATION_GAP_PX = 60
+M.UPRIGHT = math.rad(84)
 M.LONGER = {state = true, country = true, water = true, land = true, continent = true}
 M.LONGER_Z = 1.5
 M.RESERVED_TOP, M.RESERVED_BOTTOM = 86, 44      -- (UI px: the screen's controls)
 
 local POI_COL = {food = {1, 0.62, 0.26}, shop = {0.96, 0.77, 0.09}, lodging = {0.71, 0.55, 1}, culture = {1, 0.49, 0.71},
   park = {0.3, 0.85, 0.48}, education = {0.85, 0.63, 0.4}, health = {1, 0.42, 0.42}, transit = {0.29, 0.66, 1},
-  fuel = {0.5, 0.7, 1}}
+  fuel = {0.5, 0.7, 1}, ev = {0.2, 0.82, 0.8}}
 
 local function fontIndex(names)
   for i = 0, im.IoFontsGetCount() - 1 do
@@ -57,6 +61,7 @@ local function styleOf(it)
   if k == 'land' then return 'regular', 13, true, true, {0.94, 0.89, 0.81} end
   if k == 'district' then return 'bold', 14, true, true, {1, 1, 1, 0.92} end
   if k == 'street' then return 'bold', 13, true, false, {1, 1, 1} end
+  if k == 'player' then return 'bold', 15, false, false, {1, 0.72, 0.1}, 'icon' end
   if k == 'poi' then return 'bold', 14, false, false, POI_COL[it.e] or {0.9, 0.9, 0.9}, 'icon' end
   local r = it.r or 40
   if r <= 33.4 or it.e == 'capital' then return 'bold', 21, false, false, {1, 1, 1}, 'dot' end
@@ -96,14 +101,59 @@ local function col(c, a)
 end
 
 -- text with a halo at (x, y) top-left
+-- (n: how many copies make the halo, all eight unless given; the last four are the corners)
 local HALO = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}, {0.7, 0.7}, {-0.7, 0.7}, {0.7, -0.7}, {-0.7, -0.7}}
-local function haloText(dl, x, y, text, c, a, scale)
+local function haloText(dl, x, y, text, c, a, scale, n)
   local hc = im.GetColorU322(im.ImVec4(0, 0, 0, 0.75 * a))
   local d = 1.3 * scale
-  for _, o in ipairs(HALO) do
+  for i = 9 - (n or 8), 8 do
+    local o = HALO[i]
     im.ImDrawList_AddText1(dl, im.ImVec2(x + o[1] * d, y + o[2] * d), hc, text)
   end
   im.ImDrawList_AddText1(dl, im.ImVec2(x, y), col(c, a), text)
+end
+
+-- The corners (vertices) in a draw list now, or nil where this game's ImGui does not show them to Lua.
+local function corners(dl)
+  local n = dl.VtxBuffer.Size
+  if n > 0 then local _ = dl.VtxBuffer.Data[0].pos.x end
+  return tonumber(n)
+end
+
+-- The corners from number n0 on, drawn round (x0, y0), turned by the angle of (ca, sa) and moved to (x, y).
+-- box: half the size they must lie in; false, and nothing changed, when one does not (not the text just drawn).
+function M.turn(dl, n0, x0, y0, ca, sa, x, y, box)
+  local buf = dl.VtxBuffer
+  local n, v = buf.Size, buf.Data
+  if n <= n0 then return true end        -- (nothing was drawn: a font without its letters)
+  for i = n0, n - 1 do
+    local p = v[i].pos
+    if not (math.abs(p.x - x0) <= box[1] and math.abs(p.y - y0) <= box[2]) then return false end
+  end
+  for i = n0, n - 1 do
+    local p = v[i].pos
+    local dx, dy = p.x - x0, p.y - y0
+    local tx, ty = x + ca * dx - sa * dy, y + sa * dx + ca * dy
+    p.x, p.y = tx, ty
+    -- (a copy of the corner handed to Lua: writing it moves nothing)
+    if i == n0 and not (math.abs(v[i].pos.x - tx) < 0.1 and math.abs(v[i].pos.y - ty) < 0.1) then return false end
+  end
+  return true
+end
+
+-- Text turned by ang round its middle (x, y); (mx, my): the screen's middle, where it is drawn level first (ImGui leaves
+-- out letters that would be off the screen before they are turned). false: this game cannot (found out on the first name, which shows there for one frame).
+M.canTurn = nil                         -- (nil: not tried yet)
+local function turnedText(dl, x, y, ang, d, a, scale, mx, my)
+  if M.canTurn == false then return false end
+  local ok, n0 = pcall(corners, dl)
+  if not ok or type(n0) ~= 'number' then M.canTurn = false; return false end
+  mx, my = math.floor(mx), math.floor(my)
+  haloText(dl, mx - d.tw / 2, my - d.th / 2, d.text, d.c, a, scale, d.halo)
+  local fine, turned = pcall(M.turn, dl, n0, mx, my, math.cos(ang), math.sin(ang), x, y,
+    {d.tw / 2 + d.th + 4, d.th * 2 + 4})
+  M.canTurn = fine and turned or false
+  return M.canTurn
 end
 
 -- view: {p, f, u, r (vec3), fov (deg), zoom, O (earth centre vec3)}; rows: map3d's label rows (x, y, z, k, t, mz, xz,
@@ -155,6 +205,7 @@ function M._draw(view, rows, dt, W, H, scale, ox, oy)
         local sx = ox + W / 2 + F * (dx * r.x + dy * r.y + dz * r.z) / zc
         local sy = oy + H / 2 - F * (dx * u.x + dy * u.y + dz * u.z) / zc
         if sx > ox - 200 and sx < ox + W + 200 and sy > oy - 100 and sy < oy + H + 100 then
+          local was = s.shown and s.ang or nil
           s.sx, s.sy, s.ang = sx, sy, 0
           if it.k == 'street' and it.dx then
             local ex, ey, ez = dx + it.dx, dy + it.dy, dz + it.dz
@@ -164,6 +215,10 @@ function M._draw(view, rows, dt, W, H, scale, ox, oy)
               local sy2 = oy + H / 2 - F * (ex * u.x + ey * u.y + ez * u.z) / z2
               local a = math.atan2(sy2 - sy, sx2 - sx)
               if a > math.pi / 2 then a = a - math.pi elseif a < -math.pi / 2 then a = a + math.pi end
+              -- (a road straight up the screen: the way it read last frame, or it flips with every small turn)
+              if was and math.abs(a) > M.UPRIGHT and was * a < 0 and math.abs(was) > M.UPRIGHT - 0.1 then
+                a = a - (a > 0 and math.pi or -math.pi)
+              end
               s.ang = a
             end
           end
@@ -175,7 +230,7 @@ function M._draw(view, rows, dt, W, H, scale, ox, oy)
     end
   end
   table.sort(cands, function(a, b) return a.prio < b.prio end)
-  local placed, written, pois = {}, {}, {}
+  local placed, written, pois, stations = {}, {}, {}, {}
   local streets = 0
   local top, bottom = oy + M.RESERVED_TOP * scale, oy + H - M.RESERVED_BOTTOM * scale
   for _, s in ipairs(cands) do
@@ -204,9 +259,11 @@ function M._draw(view, rows, dt, W, H, scale, ox, oy)
       end
     end
     if ok and it.k == 'poi' then
-      if #pois >= M.POIS_MAX then ok = false end
-      for _, q in ipairs(pois) do
-        if ok and math.abs(q[1] - s.sx) + math.abs(q[2] - s.sy) < M.POI_GAP_PX * scale then ok = false end
+      local list, most, gap = pois, M.POIS_MAX, M.POI_GAP_PX
+      if it.station then list, most, gap = stations, M.STATIONS_MAX, M.STATION_GAP_PX end
+      if #list >= most then ok = false end
+      for _, q in ipairs(list) do
+        if ok and math.abs(q[1] - s.sx) + math.abs(q[2] - s.sy) < gap * scale then ok = false end
       end
     end
     if ok and it.k == 'street' then
@@ -217,7 +274,10 @@ function M._draw(view, rows, dt, W, H, scale, ox, oy)
     end
     if ok then
       placed[#placed + 1] = {x0, x1, y0, y1}
-      if it.k == 'poi' then pois[#pois + 1] = {s.sx, s.sy} end
+      if it.k == 'poi' then
+        local list = it.station and stations or pois
+        list[#list + 1] = {s.sx, s.sy}
+      end
       if it.k == 'street' then
         streets = streets + 1
         written[text] = written[text] or {}
@@ -252,8 +312,10 @@ function M._draw(view, rows, dt, W, H, scale, ox, oy)
           im.ImDrawList_AddCircleFilled(dl, im.ImVec2(s.sx, s.sy), 9 * scale, col({1, 1, 1}, s.a * 0.9), 16)
           im.ImDrawList_AddCircleFilled(dl, im.ImVec2(s.sx, s.sy), 7.5 * scale, col(d.c, s.a), 16)
           haloText(dl, s.sx + 12 * scale, s.sy - d.th / 2, d.text, d.c, s.a, scale)
+        elseif math.abs(s.ang) > 0.01 and turnedText(dl, s.sx, s.sy, s.ang, d, s.a, scale, ox + W / 2, oy + H / 2) then
+          -- (turned along its road)
         elseif math.abs(s.ang) > 0.08 then
-          -- along the road: each letter on the turned baseline, upright
+          -- a game whose draw list Lua cannot reach: each letter on the turned baseline, upright
           local n = 0
           local chars = {}
           for ch in d.text:gmatch('[%z\1-\127\194-\244][\128-\191]*') do n = n + 1; chars[n] = ch end
@@ -275,6 +337,41 @@ function M._draw(view, rows, dt, W, H, scale, ox, oy)
         end
         endFont()
       end
+    end
+  end
+end
+
+-- ---- the names of streets on the game's minimap (minimapview.lua). Its picture is put in its ImGui window after our turn
+-- to draw, over anything drawn in that window: the names go on the foreground list, above the windows
+-- The top left of the current ImGui window's first item, on the desktop: x, y. (Not the cursor: the game has put an empty
+-- item of a pixel there before our turn.)
+function M.itemCorner()
+  if not im and not init() then return nil end
+  local w, c = im.GetWindowPos(), im.GetCursorStartPos()
+  return w.x + c.x, w.y + c.y
+end
+
+function M.streetFont(px) useFont('bold', px) end       -- (then endFont, whatever happens)
+M.endFont = endFont
+
+function M.streetSize(t)
+  local s = im.CalcTextSize(t)
+  return s.x, s.y
+end
+
+-- list: { t, sx, sy (its middle from (x0, y0)), ang, w, h }; level where this game cannot turn text
+local STREET = {tw = 0, th = 0, text = '', c = {1, 1, 1}, halo = 4}
+function M.streetTexts(list, x0, y0, scale)
+  if #list == 0 then return end
+  local dl, vp = im.GetForegroundDrawList1(), im.GetMainViewport()
+  local mx, my = vp.Pos.x + vp.Size.x / 2, vp.Pos.y + vp.Size.y / 2
+  local d = STREET
+  for i = 1, #list do
+    local p = list[i]
+    d.text, d.tw, d.th = p.t, p.w, p.h
+    local x, y = x0 + p.sx, y0 + p.sy
+    if math.abs(p.ang) <= 0.01 or not turnedText(dl, x, y, p.ang, d, 1, scale, mx, my) then
+      haloText(dl, x - p.w / 2, y - p.h / 2, p.t, d.c, 1, scale, d.halo)
     end
   end
 end
