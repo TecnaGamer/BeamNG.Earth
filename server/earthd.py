@@ -3837,9 +3837,8 @@ class Server:
         its next job (blockworker.late_refresh), this process here. A worker thread."""
         p = blockworker.late_file(self.cache_dir)
         if p:
-            os.makedirs(os.path.dirname(p), exist_ok=True)
-            with open(p, "a", encoding="ascii") as f:
-                f.write("".join("%d_%d_%d\n" % tuple(c) for c in cells))
+            plancachemod.late_append(p, cells)
+            plancachemod.published_look(p)
         blockworker._forget_short(self.mapdata)
         with self.grader_lock:
             if getattr(self, "plan_store", None) is None:

@@ -211,9 +211,21 @@ class PlanUpgradeTest(unittest.TestCase):
             keys = self.keys(late)
             self.assertTrue(all(revisit.has(self.dir, "plans", late.shared._revisit_key(k)) for k in keys), "kept")
         self.assertFalse(np.array_equal(z_short, z_late))
-        b = self.grader(99.0)                           # (another process of the first run, reading from disk)
+        c = self.grader(99.0)                           # (another process of the first run, reading from disk)
         for k in keys:
-            self.assertTrue(os.path.exists(b.shared._path(k) + ".short"), "the run's own file stays short")
+            self.assertTrue(os.path.exists(c.shared._path(k) + ".short"), "the run's own file stays short")
+        with revisit.scope() as s:
+            z_c = c.apply(self.la, self.lo, np.zeros(50))
+        np.testing.assert_array_equal(z_c, z_short, "read complete before the server published the cells")
+        self.assertFalse(s.complete)
+        path = blockworker.late_file(self.dir)
+        self.assertEqual(path, c.shared.late_path)
+        plancache.late_append(path, keys)
+        self.assertIsNotNone(c.shared.load(keys[0]))
+        self.assertTrue(c.shared.is_short(keys[0]), "one job, one state: not before the next look")
+        self.assertTrue(plancache.published_look(path))
+        self.assertFalse(plancache.published_look(path))
+        b = self.grader(99.0)
         with revisit.scope() as s:
             z_b = b.apply(self.la, self.lo, np.zeros(50))
         np.testing.assert_array_equal(z_b, z_late, "the complete copy read")
@@ -222,6 +234,18 @@ class PlanUpgradeTest(unittest.TestCase):
             self.assertIsNotNone(b.shared.load(k))      # (as is_short's callers: in the thread that read them)
             self.assertFalse(b.shared.is_short(k))
             self.assertTrue(b.shared.known_complete(k))
+
+    def test_a_late_process_reads_complete_unpublished(self):
+        self.grader(10.0, rule=True).apply(self.la, self.lo, np.zeros(50))
+        with mock.patch.dict(os.environ):
+            blockworker.late_env()
+            late = self.grader(12.0)
+            late.apply(self.la, self.lo, np.zeros(50))
+        b = self.grader(99.0)
+        b.shared.fresh = True
+        for k in self.keys(late):
+            self.assertIsNotNone(b.shared.load(k))
+            self.assertFalse(b.shared.is_short(k))
 
     def test_another_threads_short_read_stays_short(self):
         short = self.grader(10.0, rule=True)
@@ -232,10 +256,33 @@ class PlanUpgradeTest(unittest.TestCase):
         with mock.patch.dict(os.environ):
             blockworker.late_env()
             self.grader(12.0).apply(self.la, self.lo, np.zeros(50))
+        plancache.late_append(b.shared.late_path, [k])
+        self.assertTrue(plancache.published_look(b.shared.late_path))
         t = threading.Thread(target=b.shared.load, args=(k,))     # (another thread reads the complete copy)
         t.start()
         t.join()
         self.assertTrue(b.shared.is_short(k), "this thread read the short plans: still short")
+
+
+class LateFileTest(unittest.TestCase):
+    def test_half_a_line_is_not_read(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        p = os.path.join(d, "run", plancache.LATE_CELLS)
+        self.assertEqual(plancache.published(p), frozenset())
+        self.assertFalse(plancache.published_look(p), "nothing late")
+        plancache.late_append(p, {(14, 1, 2), (14, 1, 3)})
+        self.assertEqual(plancache.published(p), frozenset(), "a job's state stays its own")
+        self.assertTrue(plancache.published_look(p))
+        self.assertEqual(plancache.published(p), {"14_1_2", "14_1_3"})
+        with open(p, "ab") as f:
+            f.write(b"14_7_7 14_7")                 # (an append under way)
+        self.assertFalse(plancache.published_look(p))
+        self.assertNotIn("14_7_7", plancache.published(p))
+        with open(p, "ab") as f:
+            f.write(b"_8\n")
+        self.assertTrue(plancache.published_look(p))
+        self.assertEqual(plancache.published(p), {"14_1_2", "14_1_3", "14_7_7", "14_7_8"})
 
 
 class LateWorkTest(unittest.TestCase):
@@ -453,13 +500,11 @@ class LiveRefreshTest(PlanUpgradeTest):
             z_all = self.grader(12.0).apply(self.la, self.lo, np.zeros(50))
         np.testing.assert_array_equal(short.apply(self.la, self.lo, np.zeros(50)), z_short, "(memory: still short)")
         path = blockworker.late_file(self.dir)
-        with mock.patch.object(blockworker, "_s", s), mock.patch.object(blockworker, "_LATE_SEEN", [0]), \
+        with mock.patch.object(blockworker, "_s", s), \
                 mock.patch.object(s, "late_refresh", wraps=s.late_refresh) as did:
             blockworker.late_refresh()
             self.assertEqual(did.call_count, 0, "nothing was late")
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-            with open(path, "a") as f:
-                f.write("14_1_2\n")
+            plancache.late_append(path, self.keys(short))
             blockworker.late_refresh()
             blockworker.late_refresh()
             self.assertEqual(did.call_count, 1)

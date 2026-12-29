@@ -510,10 +510,9 @@ def init(cache_dir, offline, roads, grading, road_widths, surface, warm_q, log_l
     xproc.PRIORITY = nice
     _s = _State(cache_dir, offline, roads, grading, road_widths, surface, airports, sea, gas_stations)
     _s.regional_poles = regional_poles
-    try:                        # (a process started after a late cell came has planned nothing yet)
-        _LATE_SEEN[0] = os.stat(late_file(cache_dir) or "").st_size
-    except OSError:
-        _LATE_SEEN[0] = 0
+    late = late_file(cache_dir)
+    if late:                    # (a process started after a late cell came has planned nothing yet)
+        plancache.published_look(late)
     pools.BEFORE_JOB = late_refresh
     # (tq255, Codex r238a #4: the road system's squares and pins memos are of the last state's ground: let go, keyed by
     # this one's optional inputs; the disk key carries them too, _square_disk)
@@ -597,24 +596,17 @@ def _forget_short(md, every=False):
 
 def late_file(cache_dir):
     """The file the server names the cells in that were planned again (Server.late_publish), or None outside a run."""
-    import plancache
     run = os.environ.get(plancache.RUN_ENV)
-    return os.path.join(cache_dir, "plans", run, "late_cells") if run and cache_dir else None
-
-
-_LATE_SEEN = [0]            # the late file's size when this process last let go of its short plans
+    return os.path.join(cache_dir, "plans", run, plancache.LATE_CELLS) if run and cache_dir else None
 
 
 def late_refresh():
-    """pools.BEFORE_JOB: has the late file grown since (one stat a job; no file while nothing was late)?"""
+    """pools.BEFORE_JOB: has the late file grown since (one stat a job; no file while nothing was late)? Then this
+    process reads the cells it names complete from here on (plancache.published: the job sees one state)."""
     if _s is None or _LATE[0]:
         return
-    try:
-        n = os.stat(late_file(_s.cache_dir) or "").st_size
-    except OSError:
-        return
-    if n != _LATE_SEEN[0]:
-        _LATE_SEEN[0] = n
+    p = late_file(_s.cache_dir)
+    if p and plancache.published_look(p):
         _s.late_refresh()
 
 

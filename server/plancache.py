@@ -217,6 +217,49 @@ def versions_tag(versions):
     return hashlib.sha256(json.dumps(versions, sort_keys=True, default=str).encode("utf-8")).hexdigest()[:12]
 
 
+LATE_CELLS = "late_cells"   # in the run's folder: the cells planned again complete that its processes may read so
+_LATE_SEEN = {}             # such a file -> (the size read, its cells "z_x_y"): this process's snapshot (published)
+
+
+def late_append(path, cells):
+    """The server alone: cells (z, x, y) published in the late file path, one line for all of them: a reader takes
+    whole lines only, so the area comes at once or not yet."""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    data = (" ".join("%d_%d_%d" % tuple(c) for c in sorted(cells)) + "\n").encode("ascii")
+    with open(path, "ab", buffering=0) as f:
+        n = f.seek(0, os.SEEK_END)
+        if f.write(data) != len(data):          # (a full disk: no half line left for the next one to finish)
+            f.truncate(n)
+            raise OSError(f"{path}: not written whole")
+
+
+def published_look(path):
+    """The late file read again when its size changed (one stat; between two jobs: one job sees one state). Did it
+    name more cells since this process's last look?"""
+    was = _LATE_SEEN.get(path)
+    try:
+        if was is not None and os.stat(path).st_size == was[0]:
+            return False
+        with open(path, "rb") as f:
+            data = f.read()
+    except OSError:                             # (nothing was late, or not to be read now: looked at again)
+        if was is None:
+            _LATE_SEEN[path] = (0, frozenset())
+        return False
+    data = data[:data.rfind(b"\n") + 1]         # (the whole lines; the rest at a later look)
+    if was is not None and len(data) == was[0]:
+        return False
+    _LATE_SEEN[path] = (len(data), frozenset(data.decode("ascii", "replace").split()))
+    return bool(data)
+
+
+def published(path):
+    """The cells named in the late file as this process last looked (published_look; its first look here)."""
+    if path not in _LATE_SEEN:
+        published_look(path)
+    return _LATE_SEEN[path][1]
+
+
 class PlanCache:
     def __init__(self, root, signature, versions=None):
         """root: the run's folder; versions: the map data's versions the run's plans are of (None: a folder of the
@@ -224,6 +267,7 @@ class PlanCache:
         self.dir = os.path.join(frames_dir(root), signature if versions is None else
                                 f"{signature}.v{versions_tag(versions)}")
         self.signature = signature
+        self.late_path = os.path.join(root, LATE_CELLS)
         self._planned_with = {}     # cell key -> the versions when this process began planning it (claim; store)
         self._refused = set()       # cell keys whose complete plans store kept as short (refused)
         self._persist = None    # (cache dir, key parts) of the revisit cache's copy (for_grader), or None: persist
@@ -255,8 +299,10 @@ class PlanCache:
                     return None
             elif os.path.exists(src + ".short"):
                 # (made short in this run, and complete since in the revisit cache (latework.py: planned again once
-                # its lidar was in, in a process of the late pool): that copy, read as complete, is_short)
-                got = self._kept(key)
+                # its lidar was in, in a process of the late pool): that copy, read as complete, is_short; but only
+                # once the server published the cell, for all its processes, blocks and road tiles together)
+                late = self.fresh or "%d_%d_%d" % (int(key[0]), int(key[1]), int(key[2])) in published(self.late_path)
+                got = self._kept(key) if late else None
                 if got is not None:
                     src = got
                 elif self.fresh:
