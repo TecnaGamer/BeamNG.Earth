@@ -101,20 +101,33 @@ pub fn level_joined(r: &Row, z: &[f64], joint: &[[i64; 2]]) -> Vec<f64> {
     let smooth = |x: f64| { let x = x.clamp(0.0, 1.0); x * x * (3.0 - 2.0 * x) };
     let mut low = z.to_vec();
     for b in 0..nb {
+        // how far each end's joint comes down, and its share of the way to the floor beside it
+        let mut share = [0.0f64; 2];
         for e in 0..2 {
-            let drop = match nodes.get(&joint[b][e]) {
-                Some(&(n, d, most)) if joint[b][e] >= 0 && n >= 2 => d.min(most),
-                _ => 0.0,
+            let (drop, all) = match nodes.get(&joint[b][e]) {
+                Some(&(n, d, most)) if joint[b][e] >= 0 && n >= 2 => (d.min(most), d),
+                _ => (0.0, 0.0),
             };
             if drop <= 1e-3 {
                 continue;
             }
+            share[e] = drop / all;
             let (at, l) = (end(b, e), len(b).max(1e-9));
             for g in r.starts[b]..r.starts[b + 1] {
                 low[g] = low[g].min(z[g] - drop * smooth(1.0 - (r.s[g] - r.s[at]).abs() / l));
             }
         }
+        if share == [0.0; 2] {
+            continue;
+        }
+        // from a lowered joint on the bore keeps to the floor beside it: the way down from the joint's old height and
+        // level's own ease from the end left a hump of a quarter of the drop between them
+        for g in r.starts[b]..r.starts[b + 1] {
+            let held = |e: usize| share[e] + (1.0 - share[e]) * smooth((r.s[g] - r.s[end(b, e)]).abs() / r.ease_m);
+            low[g] = low[g].min(z[g] - (z[g] - full[g]) * held(0) * held(1));
+        }
     }
+    let low = spread(r, z, &low);
     if low == z {
         return plain;
     }
