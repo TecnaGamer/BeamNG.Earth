@@ -127,6 +127,28 @@ def mesh(qgrid, idx, square, quantum, origin):
                 colors=tint, material=sheerrock.MATERIAL, close=False)
 
 
+def add(info, out_dir):
+    """The rock on a finished block's short banks, once: info["cutBanks"], None when it has none. Only for a player
+    with "Fill terrain gaps" on (rimskirt.lua draws it), so not part of the block's build: the heights and materials
+    are read back from its .ter."""
+    import cliffsettings
+    if "cutBanks" in info or info.get("provisional") or not cliffsettings.SETTINGS.projected:
+        return
+    if info.get("ter") and info.get("mats"):
+        try:
+            with open(os.path.join(out_dir, info["ter"]), 'rb') as f:
+                n = int.from_bytes(f.read(5)[1:], 'little')
+                q = np.fromfile(f, '<u2', n*n).reshape(n, n)
+                local = np.fromfile(f, np.uint8, n*n).reshape(n, n)
+        except (OSError, ValueError) as err:
+            log.warning('Cut bank detail unavailable: %s', err)
+            return
+        ids = np.full(256, 255, np.uint8)       # (255: a hole)
+        ids[:len(info["mats"])] = info["mats"]
+        write(info, out_dir, q, ids[local])
+    info.setdefault("cutBanks", None)
+
+
 def write(info, out_dir, qgrid, idx):
     """Publish a companion only for this .ter revision, leaving collision independent."""
     import cliffsettings

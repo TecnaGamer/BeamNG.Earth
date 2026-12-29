@@ -921,6 +921,30 @@ class GeotileTest(unittest.TestCase):
         res, _ = self.build("again", "c5", src)
         self.assertNotIn("picnic_pending", res[2])
 
+    def test_a_rock_face_waiting_for_its_photo_leaves_the_rest_whole(self):
+        """The near rock coloured before its photo was on disk (sheerrock._photo_wait): the content is not kept and the
+        late pool makes it again, with no live rebuild and a whole skin; once the photo is there it is kept."""
+        import cliffsettings
+        import sheerrock
+        early = [True]
+
+        def wall(*a):
+            if early:
+                revisit.fault(here=True)
+                a[-1].append(1)
+        with mock.patch.object(cliffsettings, "SETTINGS", cliffsettings.CliffSettings(projected=True)), \
+                mock.patch.object(sheerrock, "tile_mesh", wall):
+            res, files = self.build("grey", "c20")
+            self.assertIsNot(res[2].get("complete"), False)
+            self.assertEqual((res[2].get("photo_pending"), res[2].get("picnic_pending")), (1, None))
+            self.assertEqual(self.bw._picnic_pending_of(res), 1, "not the skin's fault either")
+            self.assertNotIn("surface_short", pickle.loads(files[self.bw.geo_names(self.tile.key)["inputs"]]))
+            self.assertFalse(self.kept("c20"))
+            early.clear()
+            res, _ = self.build("coloured", "c20")
+            self.assertNotIn("photo_pending", res[2])
+            self.assertTrue(self.kept("c20"))
+
     def test_picnic_and_another_fault_is_short_as_before(self):
         """A content short of its picnic cells AND of something else is short (class S): "complete" False, no
         picnic_pending marker, not kept: dev's scheduling for the other fault."""

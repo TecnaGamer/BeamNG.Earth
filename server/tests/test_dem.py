@@ -121,6 +121,28 @@ class DemCacheTest(unittest.TestCase):
                 self.assertEqual(probe()[0, 0], 1)
                 self.assertEqual(codec.call_count, 7)
 
+    def test_a_probe_says_when_it_read_heights_as_the_source_sent_them(self):
+        with tempfile.TemporaryDirectory() as directory:
+            dem = demmod.Dem(directory)
+            self.addCleanup(dem.pool.shutdown)
+            key, tile = (14, 10, 20), np.zeros((demmod.TILE, demmod.TILE), np.float32)
+
+            def raw_read(mirror=None, raw=None, aws=None):
+                decoded = demmod.ProbeTiles()
+                with mock.patch.object(dem, '_mirror_get', return_value=mirror), \
+                     mock.patch.object(dem, '_cached_raw', return_value=raw), \
+                     mock.patch.object(demmod.fast, '_ef', mock.Mock(dem_aws=lambda *a: aws)), \
+                     mock.patch.object(demmod, 'decode_terrarium', side_effect=lambda *a: tile.copy()):
+                    dem._cached_sample_tiles([key], decoded)
+                return decoded.raw
+
+            self.assertTrue(raw_read(raw=b'1'), "Mapterhorn's file, without the lidar the terrain has")
+            self.assertTrue(raw_read(aws=tile), "the AWS tile")
+            self.assertFalse(raw_read(mirror=tile), "the terrain's own copy")
+            self.assertFalse(raw_read(), "nothing on disk: NaN says so")
+            dem._lru[key] = tile
+            self.assertFalse(raw_read(raw=b'1'), "in memory: the terrain's own")
+
     def test_failed_fetch_is_retried(self):
         with tempfile.TemporaryDirectory() as d:
             dem = FlakyDem(d)

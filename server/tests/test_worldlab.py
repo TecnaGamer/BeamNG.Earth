@@ -1983,7 +1983,7 @@ class CaptureTest(Base):
         s = capture.Settings(capture.SERVER)
         out = {m["type"]: m for m in s.after_hello()}
         self.assertEqual(out["graphics"], {"type": "graphics", "lodScale": 1.0, "treeScale": 1.0, "buildingScale": 1.0, "photoPx": 2048,
-                                           "viewM": 0, "lodPx": 0})
+                                           "viewM": 0, "lodPx": 0, "rimSkirt": False})
         self.assertTrue(out["direction_signs"]["on"] and out["road_signs"]["on"] and out["town_signs"]["on"])
         self.assertFalse(s.values["expRoadRevamp"])
         core = (LUA / "core.lua").read_text(encoding="utf-8")

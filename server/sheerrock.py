@@ -2,9 +2,12 @@
 
 The ordinary top-down photo has little information here (a single pixel can
 span most of a wall). Give only sustained steep faces a sideways UV chart,
-shared across terrain swaps. No road grading, collision, or online requests.
+shared across terrain swaps. No road grading or collision, and no photo or elevation
+tile is asked for that the cache lacks altogether.
 """
 import logging
+import time
+
 import numpy as np
 
 import dnp
@@ -28,6 +31,7 @@ FEATHER = 4
 GAP = 1
 BORDER = 2 + SHOULDER + APRON + 2 * GAP + FEATHER
 REPEAT = 168.0
+NO_PHOTO_KEEP_S = 86400.0   # a wall where the sources hold no photo is kept this long at most
 log = logging.getLogger('earthd.sheerrock')
 
 
@@ -44,14 +48,35 @@ def _rise_squared(h):
     return dx * dx + dy * dy
 
 
-def _tint(cache_dir, lat, lon, used, up):
+def _photo_wait(cache_dir, lat, lon, seen, waiting):
+    """A wall coloured before its photo was on disk is not kept, else it stays grey beside coloured neighbours (its
+    fault also goes on the list waiting: the wall alone is short). Where the sources hold none the grey is the answer
+    for NO_PHOTO_KEEP_S. With imagery off (no chain, in the key) it is final."""
+    import cliffcolors
+    import revisit
+    chain = cliffcolors.photo_chain() if cache_dir else ()
+    if not chain or seen.all():
+        return
+    step = (lat.shape[1] - 1) // COLOUR_CELLS
+    sample = np.s_[::step, ::step]
+    if cliffcolors.photo_expected(cache_dir, lat[sample][~seen], lon[sample][~seen], chain):
+        revisit.fault(here=True)
+        if waiting is not None:
+            waiting.append(1)
+    else:
+        revisit.expires(time.time() + NO_PHOTO_KEEP_S, here=True)
+
+
+def _tint(cache_dir, lat, lon, used, up, seen=None):
     """Use a coarse, geographically continuous colour field, never the
-    high-frequency tree/road detail that would streak down the wall."""
+    high-frequency tree/road detail that would streak down the wall.
+    seen: set where a photo is on disk (cliffcolors._samples)."""
     import cliffcolors
     from cliffmaterial import FAR_STRATA_MEDIAN_SRGB
     step = (lat.shape[1] - 1) // COLOUR_CELLS
     sample = np.s_[::step, ::step]
-    rgb = cliffcolors._samples(cache_dir, lat[sample], lon[sample]) if cache_dir else None
+    rgb = (cliffcolors._samples(cache_dir, lat[sample], lon[sample], cliffcolors.photo_chain(), seen)
+           if cache_dir else None)
     reference = FAR_STRATA_MEDIAN_SRGB * 255
     if rgb is None or not rgb.any():
         return np.full((len(used), 4), [207, 207, 207, 255], np.uint8)
@@ -191,7 +216,7 @@ def chart(pos, tris, normals, lat, lon, z, offset):
     return vtx, out.reshape(-1, 3), uv
 
 
-def _mesh(tile, lat, lon, h, keep, cache_dir, halo, steps, rise):
+def _mesh(tile, lat, lon, h, keep, cache_dir, halo, steps, rise, waiting=None):
     if np.count_nonzero(keep) < 24:
         return None
     j, i = np.nonzero(keep)
@@ -219,7 +244,8 @@ def _mesh(tile, lat, lon, h, keep, cache_dir, halo, steps, rise):
     if not np.isfinite(normals).all():
         np.nan_to_num(normals, copy=False)
     normals /= dnp.norm(normals, axis=1, keepdims=True)
-    colors = _tint(cache_dir, grid_lat, grid_lon, used, normals[:, 2])
+    seen = np.zeros((COLOUR_CELLS + 1, COLOUR_CELLS + 1), bool)
+    colors = _tint(cache_dir, grid_lat, grid_lon, used, normals[:, 2], seen)
     # The smoothed normal is for shading. At a sharp bend it can
     # underestimate the clearance needed by the finer terrain. Use
     # the four incident cells, including those across the tile edge.
@@ -235,6 +261,7 @@ def _mesh(tile, lat, lon, h, keep, cache_dir, halo, steps, rise):
     tris = tris[np.any(weight[tris] > 0., axis=1)]
     if not len(tris):
         return None
+    _photo_wait(cache_dir, grid_lat, grid_lon, seen, waiting)
     vtx, out, uv = chart(pos, tris, normals, lat, lon, z, offset)
     # Mineral variation in geographic metres, independent of the chart and
     # tile. Bake it once into existing vertex colours, including at UV splits.
@@ -285,7 +312,8 @@ def stream_shape(mesh):
     return raw, [at, count, CELLS, band, mask]
 
 
-def build(tile, dem, zoom, surface, cells, widths, cache_dir=None):
+def build(tile, dem, zoom, surface, cells, widths, cache_dir=None, waiting=None):
+    import dem as demmod
     import geotiles
     if surface is None or tile.z != geotiles.Z or abs(tile.frame.lat0) >= 75:
         return None
@@ -294,7 +322,7 @@ def build(tile, dem, zoom, surface, cells, widths, cache_dir=None):
 
     # The detailed grid usually reads the same elevation tiles as the
     # probe. Keep their raw decodes only through this pair of samples.
-    decoded = {}
+    decoded = demmod.ProbeTiles()
 
     def sample(n, border=0, inset=0.):
         steps = np.arange(-border, n + 1 + border) / n
@@ -305,7 +333,12 @@ def build(tile, dem, zoom, surface, cells, widths, cache_dir=None):
         lon = np.empty_like(lat)
         lat[:] = (south + (north - south) * steps)[:, None]
         lon[:] = west + (east - west) * steps
+        decoded.raw = False
         h = dem.sample(lat, lon, zoom, cached_only=True, decoded=decoded)
+        if decoded.raw and np.isfinite(h).all():
+            # A tile as its source sent it: the terrain's own copy can differ
+            # (Canadian and Hong Kong lidar). Stand on the terrain's heights.
+            h = dem.sample(lat, lon, zoom)
         if not np.isfinite(h).all():
             import revisit
             revisit.fault(here=True)
@@ -371,7 +404,7 @@ def build(tile, dem, zoom, surface, cells, widths, cache_dir=None):
     keep[j, i] = allowed
     steps = _edge_field(keep)
     keep = keep[FEATHER:-FEATHER, FEATHER:-FEATHER]
-    return _mesh(tile, lat, lon, h, keep, cache_dir, halo, steps, rise[BORDER-1:1-BORDER, BORDER-1:1-BORDER])
+    return _mesh(tile, lat, lon, h, keep, cache_dir, halo, steps, rise[BORDER-1:1-BORDER, BORDER-1:1-BORDER], waiting)
 
 
 def tile_mesh(*args):

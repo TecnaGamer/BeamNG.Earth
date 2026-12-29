@@ -72,6 +72,48 @@ class BankTest(unittest.TestCase):
             self.assertEqual(info['cutBanks'], 'hm_1_0_0_1_banks.cdae')
             self.assertLessEqual((Path(tmp)/info['cutBanks']).stat().st_size, cutbanks.MAX_BYTES)
 
+    def block(self, folder, idx=None):
+        """A finished block's files as a build leaves them: its .ter, no bank mesh."""
+        import surface
+        self.idx[4, 4] = 255        # (a tunnel's hole)
+        info = dict(heightmap='hm_1_0_0_1.png', cx=0, cy=0, maxHeight=256, zBase=-10.)
+        info['ter'], info['mats'] = surface.write_ter(folder, 'hm_1_0_0_1.ter', self.q, self.idx)
+        return info
+
+    def test_a_finished_block_gets_the_same_banks_from_its_terrain_file(self):
+        import cutbanks
+        import surface
+        import tempfile
+        self.idx[:20] = surface.ROCK
+        self.idx[40:44] = surface.ASPHALT
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as direct, \
+                patch.object(cliffsettings, 'SETTINGS', cliffsettings.CliffSettings(projected=True)):
+            info = self.block(tmp)
+            want = {k: v for k, v in info.items() if k != 'ter'}
+            cutbanks.write(want, direct, self.q, self.idx)
+            cutbanks.add(info, tmp)
+            self.assertEqual(info['cutBanks'], info['ter'][:-4] + '_banks.cdae', "the name the mod checks")
+            self.assertEqual((Path(tmp)/info['cutBanks']).read_bytes(), (Path(direct)/want['cutBanks']).read_bytes())
+            with patch.object(cutbanks, 'write', side_effect=AssertionError('made twice')):
+                cutbanks.add(info, tmp)
+
+    def test_a_block_without_banks_is_looked_at_once(self):
+        import cutbanks
+        import tempfile
+        self.q[:] = 33000
+        with tempfile.TemporaryDirectory() as tmp:
+            info = self.block(tmp)
+            cutbanks.add(info, tmp)
+            self.assertNotIn('cutBanks', info, "below High: nothing read, nothing noted")
+            with patch.object(cliffsettings, 'SETTINGS', cliffsettings.CliffSettings(projected=True)):
+                first = dict(info, provisional=True)
+                cutbanks.add(first, tmp)
+                self.assertNotIn('cutBanks', first, "a first block without its roads: never")
+                cutbanks.add(info, tmp)
+                self.assertIsNone(info['cutBanks'])
+                Path(tmp, info['ter']).unlink()
+                cutbanks.add(info, tmp)
+
 
 class WallTest(unittest.TestCase):
     def setUp(self):
@@ -358,6 +400,97 @@ class WallTest(unittest.TestCase):
                 patch('revisit.fault') as fault:
             self.assertIsNone(self.build())
             fault.assert_called_once_with(here=True)
+
+    def test_heights_as_the_source_sent_them_are_read_again_as_the_terrain_has_them(self):
+        """The cached-only lookup fell back on a raw tile: the terrain's own heights stand in, no fault, no raw rock."""
+        own, reads = self.sample, []
+
+        def sample(lat, lon, zoom, *, cached_only=False, decoded=None):
+            reads.append(cached_only)
+            h = own(lat, lon, zoom, cached_only=True, decoded=decoded)
+            if cached_only:
+                decoded.raw = True
+                return h - 30.
+            return h
+
+        want = self.build()
+        with patch.object(self, 'sample', side_effect=sample), patch('revisit.fault') as fault:
+            got = self.build()
+        self.assertEqual(reads, [True, False, True, False])
+        fault.assert_not_called()
+        np.testing.assert_array_equal(got['positions'], want['positions'])
+
+    def photo_wall(self, cache, chain='bngs2,bngs2fine,eox2016'):
+        """(the wall, its revisit Build, its waiting list) with this photo cache and these sources."""
+        import os
+        import cliffcolors
+        import revisit
+        waiting = []
+        with patch.dict(os.environ, {cliffcolors.PHOTO_CHAIN_ENV: chain}), revisit.scope() as b:
+            wall = sheerrock.build(self.tile, self, 15, self, [], None, cache, waiting)
+        self.assertIsNotNone(wall)
+        return wall, b, waiting
+
+    def photos(self, cache, store, missing=False):
+        """The z14 to z8 photo tiles over the wall's tile in the store's folder, or their remembered misses."""
+        import imagery
+        import missindex
+        from PIL import Image
+        _, _, south, west, north, east = geotiles.info(self.tile.gx, self.tile.gy, self.tile.z)
+        for z in range(14, 7, -1):
+            x0, y0 = imagery.mercator_px(float(north), float(west), z)
+            x1, y1 = imagery.mercator_px(float(south), float(east), z)
+            for x in range(int(x0 // 256), int(x1 // 256) + 1):
+                for y in range(int(y0 // 256), int(y1 // 256) + 1):
+                    folder = Path(cache, 'imagery', store, str(z), str(x))
+                    folder.mkdir(parents=True, exist_ok=True)
+                    if missing:
+                        missindex.record(str(folder / f'{y}.404'))
+                    else:
+                        Image.new('RGB', (8, 8), (150, 100, 60)).save(folder / f'{y}.jpg')
+
+    def test_a_wall_built_before_its_photo_is_not_kept(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as cache:
+            grey, b, waiting = self.photo_wall(cache)
+            self.assertFalse(b.kept_until()[0], "its photo is still to come")
+            self.assertEqual((b.n, len(waiting)), (1, 1), "the wall's photo is all it lacks")
+            self.photos(cache, 'bngs2')     # (the default ground's photos: Sentinel-2)
+            wall, b, waiting = self.photo_wall(cache)
+            self.assertEqual((b.kept_until(), waiting), ((True, None), []))
+            self.assertGreater(np.ptp(wall['colors'][:, :3].mean(axis=0)), 5, "the local colour")
+            self.assertLess(np.ptp(grey['colors'][:, :3].mean(axis=0)), 1)
+            np.testing.assert_array_equal(wall['positions'], grey['positions'])
+
+    def test_a_place_without_any_photo_is_kept_for_a_day(self):
+        import tempfile
+        import time
+        with tempfile.TemporaryDirectory() as cache:
+            self.photos(cache, 'bngs2', missing=True)
+            _, b, waiting = self.photo_wall(cache)
+            self.assertEqual(len(waiting), 1, "the other worldwide source was not asked yet")
+            self.photos(cache, 'eox2016', missing=True)
+            _, b, waiting = self.photo_wall(cache)
+            keep, until = b.kept_until()
+            self.assertTrue(keep)
+            self.assertEqual(waiting, [])
+            self.assertAlmostEqual(until, time.time() + sheerrock.NO_PHOTO_KEEP_S, delta=60)
+
+    def test_imagery_off_expects_no_photo(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as cache:
+            _, b, waiting = self.photo_wall(cache, chain='')
+            self.assertEqual((b.kept_until(), waiting), ((True, None), []))
+
+    def test_the_photo_sources_are_in_the_content_key(self):
+        import os
+        import cliffcolors
+        wall, keys = cliffsettings.CliffSettings(projected=True), set()
+        for chain in ('', 'bngs2,bngs2fine,eox2016', 'usgs,eox2016'):
+            with patch.dict(os.environ, {cliffcolors.PHOTO_CHAIN_ENV: chain}):
+                keys.add(wall.content_parts)
+        self.assertEqual(len(keys), 3)
+        self.assertEqual(cliffsettings.CliffSettings().content_parts, ())
 
     def test_exclusions(self):
         for self.cover in (0, 40, 50, 70, 80):

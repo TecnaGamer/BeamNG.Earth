@@ -629,8 +629,6 @@ class Build:
             ter = np.zeros(holes.shape, np.uint8) if idx is None else idx.copy()
             ter[holes] = heightmap.TER_HOLE
             info["tunnelHoles"] = int(holes.sum())
-        import cutbanks
-        cutbanks.write(info, out_dir, qgrid, ter)
         info["ter"], mats = surfacemod.write_ter(out_dir, ter_name, qgrid, ter)
         if mats is not None:
             info["mats"] = mats

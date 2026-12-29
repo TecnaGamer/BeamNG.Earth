@@ -520,6 +520,16 @@ function M._groundCurrent()
     and st.groundAid == st.anchorId and st.groundSession == st.anchorSession
     and st.block ~= nil and st.block.cx == tr.cx and st.block.cy == tr.cy
 end
+-- The recorded block named again with its short banks' rock (the setting turned on after it came: server
+-- set_rim_skirt): only the rim takes it, the ground stays as it is.
+function M._banksLate(msg)
+  local tr = st.groundMsg
+  if type(msg.cutBanks) ~= 'string' or type(tr) ~= 'table' or tr.ter ~= msg.ter or tr.cutBanks then return end
+  tr.cutBanks = msg.cutBanks
+  if M._rim and st.inOurLevel and st.groundHoled == true and M._groundCurrent() then
+    M._rimLastGen = M._rimCall('onInstall', M._rimInfo())
+  end
+end
 -- The rimSkirt setting (settings.lua APPLY): on requires the module (here, never per frame) and gives the block in use
 -- its rim if it is holed; off clears every object, the material and the pool files, and drops the module.
 function M.setRimSkirt(on)
@@ -1969,6 +1979,8 @@ local function onMessage(msg)
       -- it again, an extra reloadCollision hitch, tq187 final review #6)
       if not (type(msg.ter) == 'string' and st.blockMsg and st.blockMsg.ter == msg.ter) then
         if windowMinimized() then st.deferredRefresh = msg else commitTerrain(msg) end
+      else
+        M._banksLate(msg)
       end
     elseif p and p.ready and p.msg and msg.cx == p.cx and msg.cy == p.cy and msg.size == terrain.SIZE then
       p.msg = msg
@@ -4911,11 +4923,11 @@ function M.sendGraphics()
   local settings = rawget(_G, 'beamngEarth_settings')
   local g = settings and settings.serverGraphics and settings.serverGraphics()
   if type(g) ~= 'table' or not net.isConnected() or not st.sessionId then return false end
-  local sig = string.format('%s/%s/%s/%s/%s/%s', tostring(g.lodScale), tostring(g.treeScale), tostring(g.buildingScale),
-    tostring(g.photoPx), tostring(g.viewM), tostring(g.lodPx))
+  local sig = string.format('%s/%s/%s/%s/%s/%s/%s', tostring(g.lodScale), tostring(g.treeScale), tostring(g.buildingScale),
+    tostring(g.photoPx), tostring(g.viewM), tostring(g.lodPx), tostring(g.rimSkirt))
   if sig == M.graphicsSent then return false end
   net.send({ type = 'graphics', lodScale = g.lodScale, treeScale = g.treeScale, buildingScale = g.buildingScale,
-    photoPx = g.photoPx, viewM = g.viewM, lodPx = g.lodPx })
+    photoPx = g.photoPx, viewM = g.viewM, lodPx = g.lodPx, rimSkirt = g.rimSkirt })
   M.graphicsSent = sig
   return true
 end

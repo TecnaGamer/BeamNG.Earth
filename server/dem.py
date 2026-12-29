@@ -657,6 +657,13 @@ def decode_terrarium(data, size):
     return fast._ef.dem_decode(bytes(data), size, _read_image)
 
 
+class ProbeTiles(dict):
+    """One build's raw decodes (Dem.sample's decoded). raw: a cached-only read since it was last cleared took a tile as
+    the source sent it (Mapterhorn or AWS), without what the terrain's own copy gets (_make_tile: the Canadian and
+    Hong Kong lidar, filled holes)."""
+    raw = False
+
+
 def _probe_height(raw, size):
     """Read-only elevation for cached probes. Only exact source bytes can hit."""
     tile = decode_terrarium(raw, size)
@@ -2148,7 +2155,8 @@ class Dem:
         (polardem.py; 0 m on the Arctic Ocean). earthfast.dem_sample does the work (pixel coordinates, the box of
         tiles or its groups, the tiles the bilinear reads: only those are asked, the bilinear on them in place); this
         keeps the tile store and the polar DEM. For consecutive cached-only probes in one build, pass the same
-        empty dict as decoded to reuse up to four raw decodes. Never share it between builds."""
+        empty dict as decoded to reuse up to four raw decodes (a ProbeTiles also says when raw heights were read).
+        Never share it between builds."""
         if zoom > max(MAX_ZOOM, FINE_ZOOM):
             raise ValueError(f"zoom {zoom} > {max(MAX_ZOOM, FINE_ZOOM)}")
         lat = np.asarray(lat, dtype=np.float64)
@@ -2202,6 +2210,8 @@ class Dem:
                         tile = fast._ef.dem_aws(self, AWS, k, MAX_ZOOM, TILE, True)
                 except (OSError, ValueError):
                     pass
+                if tile is not None and isinstance(decoded, ProbeTiles):
+                    decoded.raw = True
             if tile is None and missing is None:
                 missing = np.full((TILE, TILE), np.nan, np.float32)
             out.append(missing if tile is None else np.asarray(tile, np.float32))

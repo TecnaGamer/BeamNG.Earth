@@ -5632,10 +5632,7 @@ class Server:
             return idx
 
         def holes(idx, info):
-            import cutbanks
-            idx = self._tunnel_holes(anchor, elev, keep, cx, cy, idx, info)
-            cutbanks.write(info, self.out_dir, keep["qgrid"], idx)
-            return idx
+            return self._tunnel_holes(anchor, elev, keep, cx, cy, idx, info)
 
         fast.require(564, "terrain block build")
         info = fast._ef.build_block(heights, paint, None if provisional else holes, anchor.frame, (cx, cy),
@@ -6346,6 +6343,9 @@ class Server:
         """_finish_heightmap_now; a block the game asked for (urgent) waiting for its photo: urgent work (urgency.py),
         the background jobs in this process wait to start meanwhile (its stand-in photo, 0.2 s of work, took 5 s and
         more beside the far tiles' and the vegetation's, the edge guard holding the car at 130-175 mph, 2026-10-31)."""
+        if any(getattr(c, "rim_skirt", False) for c in list(getattr(self, "connections", ()))):
+            import cutbanks             # (its short banks' rock, drawn only with "Fill terrain gaps" on)
+            cutbanks.add(info, self.out_dir)
         if urgent and base is not None and not base.done():
             with urgencymod.urgent():
                 return self._finish_heightmap_now(anchor, cx, cy, info, t0, base, lane, base_wait, ground)
@@ -11954,6 +11954,32 @@ class Connection:
         else:
             log.debug("ignoring message type %r", kind)
 
+    rim_skirt = False       # the mod's "Fill terrain gaps" (set_graphics): its blocks then come with their banks' rock
+
+    def set_rim_skirt(self, on):
+        """"Fill terrain gaps" switched (message graphics, rimSkirt). On: the block in use, sent without its short banks'
+        rock, is named again with it (terrain_refresh of the same .ter: the mod takes the rock alone, no ground is
+        loaded). Not while an older version's world is swapped out: only the swap replaces its blocks."""
+        if on == self.rim_skirt:
+            return
+        self.rim_skirt = on
+        s = self.s
+        key = next((k for k in reversed(s.hm_committed) if k[0] == self.active), None)
+        info = s.hm.get(key)
+        import cliffsettings
+        if not on or info is None or not cliffsettings.SETTINGS.projected:
+            return
+        import cutbanks
+
+        async def run():
+            await self.loop.run_in_executor(s.ui_pool, cutbanks.add, info, s.out_dir)
+            anchor = s.anchors.get(key[0])
+            if (self.rim_skirt and info.get("cutBanks") and s.hm.get(key) is info and key[0] == self.active
+                    and not getattr(anchor, "stale", ())
+                    and getattr(anchor, "swap_gate", None) is None):
+                self.send({"type": "terrain_refresh", "anchorId": key[0], **self.terrain_msg(key, info)})
+        self.spawn(run())
+
     def set_graphics(self, msg):
         """The settings page's graphics (the user, 2026-10-28: "give player much more control in the graphics settings
         (view distance, LOD quality, ETC."), message 'graphics' {lodScale, treeScale, buildingScale, photoPx}, each
@@ -11991,6 +12017,8 @@ class Connection:
                 self.brfar.drop_m = self.brfar.send_m + (buildingsmod.BRIDGE_FAR_DROP_M - buildingsmod.BRIDGE_FAR_SEND_M)
         if msg.get("photoPx") is not None:
             self.s.set_base_px(msg.get("photoPx"))
+        if isinstance(msg.get("rimSkirt"), bool):
+            self.set_rim_skirt(msg["rimSkirt"])
         v = msg.get("lodPx")
         if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v):
             v = min(LOD_PX_MAX, max(0.0, float(v)))
@@ -12205,8 +12233,11 @@ class Connection:
         fast.require(578, "terrain message")
         out = fast._ef.terrain_message(self, key, info, heightmap.SQUARE,
                                        surfacemod.message_materials(info.get("layers")))
-        if info.get("cutBanks"):
-            out["cutBanks"] = self.s.vfs_dir + "/" + info["cutBanks"]
+        if getattr(self, "rim_skirt", False):
+            import cutbanks             # (a block built before the setting was turned on: added now, once)
+            cutbanks.add(info, self.s.out_dir)
+            if info.get("cutBanks"):
+                out["cutBanks"] = self.s.vfs_dir + "/" + info["cutBanks"]
         cover = self.far_cover(key, info)
         if cover:
             out["cover"] = cover
@@ -15591,6 +15622,8 @@ def run(ap, args):
         if genground.ON:            # (the generated ground: Sentinel-2 alone, no 1 m photo fetched anywhere)
             args.imagery = genground.chain(args.imagery)
             log.info("generated ground on: imagery chain %s", ",".join(args.imagery))
+    import cliffcolors              # (the rock faces' colour, in the road processes: from the photos fetched here)
+    os.environ[cliffcolors.PHOTO_CHAIN_ENV] = ",".join(args.imagery or ())
     if "BNGE_DEM_CDN" not in os.environ:     # (Mapterhorn's z0-12 from the tile host where the switch says: dem.py)
         import cdn as cdnmod
         try:
