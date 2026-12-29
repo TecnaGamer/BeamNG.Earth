@@ -11542,8 +11542,9 @@ class Connection:
             self.traffic_on = self.traffic_visuals and msg.get("enabled") is True
             if self.traffic_on and msg.get("reset") is True:
                 # The connection outlives levels; a reloaded client discarded its route cache.
-                self.distant_traffic.sent.clear()
-                self.distant_traffic_far.sent.clear()
+                for tr in (self.distant_traffic, self.distant_traffic_far):
+                    tr.sent.clear()
+                    tr.fails.clear()
         elif kind == "terrain_release":
             if getattr(self, "terrain_files", False) and self.lease.connection is self:
                 if msg.get("unloaded") is True:

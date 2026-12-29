@@ -50,6 +50,10 @@ def tasks_per_child_kw(n, keep_mb=0):
     return {"tasks_per_child": int(n), **({"tasks_keep_mb": float(keep_mb)} if keep_mb and keep_mb > 0 else {})}
 
 
+class NeverRan(BrokenProcessPool):
+    """A job its broken pool ended before any process took it (BrokenProcessPool: one that may have run): not its fault."""
+
+
 class Abandoned(Exception):
     """A queued job its caller no longer wants (result_running's abandon: a teleport left its place), cancelled."""
 
@@ -954,7 +958,7 @@ class RespawningPool:
                 if cell.unusable():
                     # (its submit would raise this; asked anyway from the executor's own thread breaking it, a done
                     # callback there, it would wait for good for the lock that thread holds: rule 8)
-                    raise BrokenProcessPool(f"{self.name} executor broken")
+                    raise NeverRan(f"{self.name} executor broken")
                 called = True
                 fut = runtimeprofiler.collector.submit(_shedding(cell.ex.submit), self.name, fn, args, kwargs)
                 if not _dispatching(cell.ex):
@@ -1252,7 +1256,7 @@ class RespawningPool:
             self._cv.notify_all()
         outer = job.outer
         if inner.cancelled():               # (a recycle / a broken pool's shutdown cancelled it in the executor)
-            outer.set_exception(BrokenProcessPool(f"{self.name} job cancelled with its pool") if job.gen
+            outer.set_exception(NeverRan(f"{self.name} job cancelled with its pool") if job.gen
                                 else concurrent.futures.CancelledError())
         elif inner.exception() is not None:
             outer.set_exception(inner.exception())
@@ -1335,9 +1339,9 @@ class RespawningPool:
         if self._cell is not cell and self._state != SHUT:
             return self._cell
         if self._fixed():           # (SHUT: the executor in use is shut down, or about to be: rule 4)
-            raise BrokenProcessPool(f"{self.name} pool broken and stopped: not made again")
+            raise NeverRan(f"{self.name} pool broken and stopped: not made again")
         if now - self._last < RESPAWN_S:
-            raise BrokenProcessPool(f"{self.name} pool broken again within {RESPAWN_S:.0f} s")
+            raise NeverRan(f"{self.name} pool broken again within {RESPAWN_S:.0f} s")
         if self._spare is None:
             return None
         self._last = now
@@ -1363,7 +1367,7 @@ class RespawningPool:
                 return got
             if not self._stock():
                 break
-        raise BrokenProcessPool(f"{self.name} pool broken: no new executor could be made")
+        raise NeverRan(f"{self.name} pool broken: no new executor could be made")
 
     WATCH_S = 5.0
 
