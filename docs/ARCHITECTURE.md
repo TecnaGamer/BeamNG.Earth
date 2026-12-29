@@ -1708,17 +1708,29 @@ position; vehicles see water they drive into, but not water that appears around 
   a thickness (2, 5, 10, 15 cm: 2, 4, 6, 8), not an area: `ICE_WHITE` draws a lake almost white from 6 and thinner ice
   darker. The two shares are blended by the greatest water share of 3 x 3 pack cells within two cells of a texel (from
   0.8 to 0.92; open water has 0.96 to 0.98 in JRC's data), and up to six cells on along its arms: a wide lake to its
-  shore. Far photos have no water map, so the pack also decides what is still water at all: 3 x 3 cells at least 0.3
-  to 0.5 water, a wide lake's arms (cells at least half water), and ponds (`PackGrid::ponds`: water that touches no
-  other within 8 x 8 cells of 445 m; a river runs on past any such box; the fuller a body's fullest cell, the more of
-  a link to the next one counts as none, `POND_LEVELS`). In a cell that is only part water the ice is drawn where the
-  photo is no greener than blue and smooth, so dark forest beside a pond stays dark, and nowhere if the pack has next
-  to no water there. A pond the pack does not show stays dark, and so does a long lake narrower than about 700 m away
-  from a wide one. Rivers and the sea stay open, and so does a lake where no snow lies. The snow pack's rows have no
-  lake ice yet (six columns: read as open). A texture's key has only the ice it can show (`snowcover._look_of`): none
-  for a texture without a water mask and without a lake in the water share pack (`snow_lakes_in`), no wide lakes'
-  share without a wide lake, and no row more than 300 m of height from its ground (`snow_ice_as_read`); the picture is
-  made from the same clamped rows. The water objects near the player do not freeze.
+  shore. Far photos have no water map, so the pack also decides what is still water at all (`snowlook.rs`
+  `WaterShare`): 3 x 3 cells at least 0.3 to 0.5 water, a wide lake's arms (cells at least half water), ponds (water
+  that touches no other within 8 x 8 cells of 445 m; a river runs on past any such box; the fuller a body's fullest
+  cell, the more of a link to the next one counts as none, `POND_LEVELS`), and a wide lake's bays (such enclosed water
+  beside the lake or an arm, `BAY_LEVELS`). So the window of the pack a texture reads is 17 cells larger on each side
+  (`snowcover.WATER_PAD`): a bay of 8 cells, an arm of 6 and the lake they are told from.
+  **One rule** (`pack_water`, `water_split`): a texel is asked once how far it is water, and its body how far it is still;
+  what of the water is frozen is ice, the rest of it open, the rest of the texel land. Two tests, a loose one for open
+  water and a strict one for ice, had left all between them dark: rings at the shores, cuts across bays, lines on photo
+  seams. Under ice a lake is also what the photo has as dark as water and little greener than blue (`LAKE_GB`), which
+  the snow would take for a wood; with the lake open such texels keep their look. A texel whose cell has next to no
+  water itself (`LAKE_SOME`) is no lake's: it is a brook or a wood's shade.
+  Known limits, all of the 445 m cells: dark woods and shade in a cell that is part water turn white with its frozen
+  lake; a pond the pack does not show stays dark, and so does a long lake narrower than about 700 m away from a wide
+  one; and a river whose own 3 x 3 cells are 0.3 to 0.5 water or more (reaches wider than about half a kilometre: the
+  lower Danube, the Mississippi at St. Louis) counts as still water, wholly or partly. Counting every cell within two
+  of a wide body as its shore was tried and dropped: it froze the Rhine at Cologne and the Danube at Vienna. A pack of
+  the same JRC data at about 55 m would place the shores; it is not built. The sea and other rivers stay open, and so
+  does a lake where no snow lies. The snow pack's rows have no lake ice yet (six columns: read as open). A texture's
+  key has only the ice it can show (`snowcover._look_of`): none for a texture without a water mask and without a lake
+  in the water share pack (`snow_lakes_in`), no wide lakes' share without a wide lake, and no row more than 300 m of
+  height from its ground (`snow_ice_as_read`); the picture is made from the same clamped rows. The water objects near
+  the player do not freeze.
 - **Rivers (2026-10-13):** Overture `river` / `stream` polygons (not drains or ditches; canals with
   locks broke into dozens of 16 m tiles, so they wait for River objects). Their level follows the DEM
   pixel by pixel: the DEM every 4th pixel, the lowest of the 3 x 3 samples around (the flattened
