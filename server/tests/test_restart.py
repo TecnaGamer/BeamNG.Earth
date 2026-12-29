@@ -835,6 +835,33 @@ class LeakedPacksTest(unittest.TestCase):
             self.assertNotIn(key, s.hm)
             self.assertFalse(any(os.path.exists(p) for p in packs), "every photo of the block goes with it")
 
+    def test_blocks_built_ahead_stay_until_asked_for(self):
+        """With the cache full of blocks the player used, the ones built ahead of the car went first: each dropped when
+        the next was built, and built again when the car got there. One no longer predicted still goes before them."""
+        with tempfile.TemporaryDirectory() as root, mock.patch.object(earthd, "HM_CACHE", 12):
+            s = self.server(root)
+            c = mock.Mock(active=1, chain_wanted_at={})
+            s.connections = [c]
+            used = [(1, 256.0 * i, 0.0) for i in range(20)]
+            for key in used:
+                s.hm[key] = {}
+                s.hm_sent.append(key)
+                s.hm_committed.append(key)
+                s.evict_heightmaps(fresh=key)
+            guess = (1, 0.0, 9999.0)
+            ahead = [(1, 256.0 * i, 0.0) for i in range(20, 24)]
+            now = time.monotonic()
+            c.chain_wanted_at = {k[1:]: now for k in ahead}
+            c.chain_wanted_at[guess[1:]] = now - earthd.reachmod.UNWANTED_GRACE_S - 1
+            for key in [guess, *ahead]:
+                s.hm[key] = {}
+                s.evict_heightmaps(fresh=key)
+            self.assertEqual([k for k in ahead if k not in s.hm], [])
+            self.assertNotIn(guess, s.hm)
+            self.assertEqual(len(s.hm), 12)
+            self.assertIn(used[-1], s.hm)
+            s.removes_flush()
+
     def test_eviction_never_deletes_a_rebuilt_blocks_files(self):
         """A block evicted (its files removed in the "remove" thread) and built again while that removal is under way
         (Codex review: the rebuild started after the removal's check and its files were deleted under it): the new
