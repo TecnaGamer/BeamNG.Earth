@@ -923,20 +923,16 @@ pub fn natural_cliff_probes<'py>(py: Python<'py>, e: PyReadonlyArray1<'py, f64>,
         return Err(PyValueError::new_err("natural_cliff_probes: two shapes of 5"));
     }
     let m = ev.len();
+    if nv.len() != m || yv.len() != m || hv.len() != m {
+        return Err(PyValueError::new_err("natural_cliff_probes: column lengths differ"));
+    }
     let mut out = Array2::<f64>::zeros((3 * m, 2));
     for i in 0..m {
-        let k = if hv[i] >= tall_m { 5 } else { 0 };
-        let sc = hv[i] / shapes[k];
-        let front = shapes[k + 2] * sc;
-        let (c, s) = (yv[i].to_radians().dcos(), yv[i].to_radians().dsin());
-        let (bx, by) = (-s, c);          // local +y: back into the cliff
-        let (fx, fy) = (ev[i] - bx * front, nv[i] - by * front);
-        out[[i, 0]] = fx;
-        out[[i, 1]] = fy;
-        out[[m + i, 0]] = fx - bx * probe;
-        out[[m + i, 1]] = fy - by * probe;
-        out[[2 * m + i, 0]] = fx + bx * probe;
-        out[[2 * m + i, 1]] = fy + by * probe;
+        let probes = crate::vegtiles::geometry::cliff_probes(ev[i], nv[i], yv[i], hv[i], &shapes, tall_m, probe);
+        for (j, [x, y]) in probes.into_iter().enumerate() {
+            out[[j * m + i, 0]] = x;
+            out[[j * m + i, 1]] = y;
+        }
     }
     Ok(out.into_pyarray(py))
 }
@@ -956,13 +952,8 @@ pub fn natural_cliff_fit<'py>(py: Python<'py>, h: PyReadonlyArray1<'py, f64>, z:
     }
     let (mut oz, mut oh) = (vec![0.0; m], vec![0.0; m]);
     for i in 0..m {
-        let (zf, zb, zt) = (zv[i], zv[m + i], zv[2 * m + i]);
-        let bottom = zf.min(zb) - sink - jv[i] * 0.5;
-        let top = zt.max(bottom + hv[i] * 0.5) + over;
-        let hh = (top - bottom).clamp(1.0, max_h);
-        let k = if hh >= tall_m { 5 } else { 0 };
-        oz[i] = bottom + shapes[k + 1] * hh;
-        oh[i] = hh;
+        let probes = [zv[i], zv[m + i], zv[2 * m + i]];
+        (oz[i], oh[i]) = crate::vegtiles::geometry::cliff_fit(hv[i], probes, jv[i], &shapes, [tall_m, sink, over, max_h]);
     }
     Ok((oz.into_pyarray(py), oh.into_pyarray(py)))
 }
