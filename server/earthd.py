@@ -4937,7 +4937,8 @@ class Server:
     def _new_plan_store(self, active=True):
         store = gradingmod.PlanStore(
             self.mapdata, self._plan_elev if getattr(self, "lids", None) is not None
-            else (lambda la, lo: self.dem.sample(la, lo, gradingmod.PROFILE_ZOOM)), self.road_widths, active=active)
+            else (lambda la, lo: self.dem.sample(la, lo, gradingmod.PROFILE_ZOOM)), self.road_widths, active=active,
+            roadend_urban=getattr(getattr(self, "surface", None), "urban", None))
         if PLAN_ELSEWHERE and getattr(self, "plan_elsewhere", None) is not None:
             store.delegate = self.plan_elsewhere
         return store

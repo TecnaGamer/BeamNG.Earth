@@ -193,7 +193,8 @@ def model_yaw_api(host=None):
 # (roads.LANE_W's motorway, deautobahn.LANE_M)
 ROAD_ABIS = {"SNAP_JUNCTIONS_ABI": 2, "OSM_WAY_LANES_ABI": 1, "AUTOBAHN_LANE_M": 3.7,
              # an older module has tunnel_sections_buried and tunnel_chain_nodes too, with other floors
-             "TUNNEL_SHAPE_ABI": 1}
+             "TUNNEL_SHAPE_ABI": 1,
+             "ROADEND_CIRCLES_ABI": 1}
 
 
 def require_abi(name, want, what):

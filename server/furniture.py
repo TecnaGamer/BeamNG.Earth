@@ -843,7 +843,8 @@ def _vertex_half(half, k):
 
 
 def junction_props(roads, box, curb_h=0.15, left_hand=False, decks=(), signals=None, country=None, priority=None,
-                   ground=None, clearance=None, sign_obstacles=None, de_on=False, de_ctx=None, de_ctl=None):
+                   ground=None, clearance=None, sign_obstacles=None, de_on=False, de_ctx=None, de_ctl=None,
+                   driveways=(), turning_circles=()):
     """Signals at the junctions with a mapped traffic signal (signals: mapped_signals'; None: at urban junctions of
     two or more major roads), stop signs at urban junctions
     of minor roads (the minor arms meeting a major road; the stem of a T; half the four-way ones, hashed).
@@ -861,7 +862,9 @@ def junction_props(roads, box, curb_h=0.15, left_hand=False, decks=(), signals=N
     sweden = str(country or "").upper() in GIVE_WAY_COUNTRIES      # (the rules of Sweden and the others there)
     yellow_b1 = str(country or "").upper() in YELLOW_B1_COUNTRIES   # (Sweden's and Finland's yellow give-way sign)
     rows = []
-    junctions = _arms(roads)
+    junctions = _arms([row for row in roads if row[0] not in driveways]) if driveways else _arms(roads)
+    if driveways and signals is not None and len(signals):
+        junctions.update((key, arms) for key, arms in _arms(roads).items() if _is_signalled(arms, signals))
     link_ok = _link_check(junctions, signals)
     stop_link = _stop_link_check(junctions)
     toward = _toward_check(junctions)
@@ -877,6 +880,10 @@ def junction_props(roads, box, curb_h=0.15, left_hand=False, decks=(), signals=N
     if german:
         import designs
         exits = designs.ring_exits(junctions, ring) if ring else {}
+
+    def in_circle(point):
+        return any(dnp.hypot(point[0] - xy[0], point[1] - xy[1]) <= radius
+                   for xy, radius in turning_circles)
 
     def spot(arm, group, side, yaw, back=0.0, wide=0.0):
         """(x, y, z) of a sign of group on arm at the junction's edge (signal_spot; wide: half the junction's widest
@@ -896,6 +903,8 @@ def junction_props(roads, box, curb_h=0.15, left_hand=False, decks=(), signals=N
             return float(_at(own_line, at)[0][0, 2]) + curb_h
         q = signal_spot(c, u, side, wide + back, spec.width / 2, lines, group, float(c[2] + curb_h), support,
                         clearance, yaw)
+        if q is not None and group.startswith(("de_z205", "de_z206")) and in_circle(q):
+            return None
         return None if q is None else (round(float(q[0]), 2), round(float(q[1]), 2), round(support(q[0], q[1]), 2))
 
     def decided(k, arms, p):
@@ -959,6 +968,8 @@ def junction_props(roads, box, curb_h=0.15, left_hand=False, decks=(), signals=N
             else:
                 at = spot(arm, group, side, yaw, wide=wide)
             if at is None or not (x0 - 20 <= at[0] < x1 + 20 and y0 - 20 <= at[1] < y1 + 20):
+                continue
+            if what in (G_STOP, G_YIELD) and in_circle(at):
                 continue
             rows.append([group, *at, yaw, 1.0, B1_TOP if b1 else 9.4 if what == G_SIGNAL else 3.0, 0.0])
     return rows
@@ -1539,7 +1550,7 @@ def place(roads, walks, box, curb_h=0.15, wires=None, town=False, left_hand=Fals
           signals=None, buried=0.0, region=None, lighting=None, country=None, priority=None, ground=None,
           clearance=None, development=None, pole_profile=None, pole_frame=None,
           sign_obstacles=None, defer_gore=False, obstacles=(), mapped_poles=None, de_on=False, de_ctx=None,
-          de_ctl=None, mapped_lamps=None, bands=None):
+          de_ctl=None, mapped_lamps=None, bands=None, driveways=(), turning_circles=()):
     """Rows [group, x, y, z, yaw, scale, height, rank] (trees.lua's tile rows) of the lamps and poles of a
     tile box (x0, y0, x1, y1). roads: build_tile's (fid, spec, centreline (k, 3), lon); walks: its sidewalk
     runs (dicts with fid, pts, side, w); decks: the bridge decks over the tile [(centreline (k, 3), half
@@ -1600,6 +1611,8 @@ def place(roads, walks, box, curb_h=0.15, wires=None, town=False, left_hand=Fals
             continue
         if wk.get("median"):        # a divided road's median: no lamps, poles, benches or bins on it (Boston
             continue                # Street's is a bare curb, Mapillary 2026-10-17)
+        if wk.get("kerb_only"):     # a bare kerb, no footpath behind it (PR #1595): nothing stands on it, and the road
+            continue                # is not lit by it: its lamps and poles come from its edge, below
         spec, line = by_fid[fid]
         run = np.asarray(wk["pts"], np.float64)
         if len(run) < 2:
@@ -1721,7 +1734,8 @@ def place(roads, walks, box, curb_h=0.15, wires=None, town=False, left_hand=Fals
             put(G_BIN, BIN_SPACING, _h01(fid, side, "bin") * BIN_SPACING, 0.7, 1.1,
                 lambda out: _yaw(-out[0], -out[1]), optional=True)
     rows.extend(junction_props(roads, box, curb_h, left_hand, decks, signals, country, priority, ground, clearance,
-                                sign_obstacles=sign_obstacles, de_on=de_on, de_ctx=de_ctx, de_ctl=de_ctl))
+                                sign_obstacles=sign_obstacles, de_on=de_on, de_ctx=de_ctx, de_ctl=de_ctl,
+                                driveways=driveways, turning_circles=turning_circles))
     for fid, spec, line, _ in roads:
         if fid in lit or len(line) < 2:
             continue

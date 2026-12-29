@@ -56,8 +56,10 @@ GOLDEN_STANDIN = "9ecc3310c85609b4ee666ff2b33e30d3496ad566943d0c0222c44b93eab733
 # 4458d6ea08e52de78bd078b53ec78b8b27b96937; FACTS_FORMAT 47 (one-way street bridges' least width, 2026-12-27) to
 # daa8b1d219a4d002c5001d023c911f84466fdbe6; FACTS_FORMAT 60 (a merged road's own lanes, GitHub #1768) to
 # ea209e9c08b5d026ff843e07df502889829e101b; FACTS_FORMAT 62 (motorway lanes 3.7 m wide, GitHub #1785) to
-# e535bb3a02f8a2441de011ccc3e14b0f9badca73; FACTS_FORMAT 63 (India's road profile, PR #1799) to:
-GOLDEN_FACTS_KEY = "ded3c7d94b24838ac0815da0b1196e51b347fa85"
+# e535bb3a02f8a2441de011ccc3e14b0f9badca73; FACTS_FORMAT 63 (India's road profile, PR #1799) to
+# ded3c7d94b24838ac0815da0b1196e51b347fa85; FACTS_FORMAT 64 (sidewalk and kerb tags per side, PR #1595) to
+# 1409fd46c3d15506ebccdcc1018748a1892822c7; FACTS_FORMAT 65 (63 and 64 together) to:
+GOLDEN_FACTS_KEY = "fa71fcc10bb111ee70114291474f24336f69a9fc"
 
 
 def own_layer():
@@ -578,9 +580,9 @@ class Guards(Base):
                 self.assertNotEqual(hashlib.sha256(data).hexdigest(), GOLDEN_STANDIN)
 
     def test_golden_facts_key(self):
-        """code_key_change_is_the_expected_one: the cellfacts key is the format key (FACTS_FORMAT 63, the switches), the
+        """code_key_change_is_the_expected_one: the cellfacts key is the format key (FACTS_FORMAT 65, the switches), the
         same as dev's whatever the code key; the code key's closure holds admit.py."""
-        self.assertEqual(roads.FACTS_FORMAT, 63)
+        self.assertEqual(roads.FACTS_FORMAT, 65)
         old_sw, old_code = list(revisit._switches), list(revisit._code)
         try:
             revisit._switches[:] = ["s", "s"]

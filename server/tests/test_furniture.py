@@ -66,6 +66,25 @@ class LampTest(unittest.TestCase):
         d = np.array([np.cos(np.radians(lamp[4])), np.sin(np.radians(lamp[4]))])
         self.assertGreater(float(d @ np.array([0.0, 50.0 - lamp[2]])), 0)
 
+    def test_a_bare_kerb_carries_nothing_and_does_not_light_the_road(self):
+        """A kerb-only run (PR #1595) is no footpath: the street is furnished as one without runs, from its edge."""
+        for fid in ("a", "b", "c", "d"):
+            for town in (False, True):
+                r = road(fid, "residential", True)
+                kerbs = [{"fid": fid, "pts": roads.offset_polyline(r[2], side * (r[1].width / 2 + .15)), "side": side,
+                          "w": roads.SEPARATE_KERB_W, "caps": (False, False), "kerb_only": True} for side in (1, -1)]
+                with self.subTest(fid=fid, town=town):
+                    wires, own = [], []
+                    bare = furniture.place([r], [], (0, 0, 256, 256), town=town, wires=wires)
+                    got = furniture.place([r], kerbs, (0, 0, 256, 256), town=town, wires=own)
+                    self.assertTrue(bare, "lit from its edge")
+                    self.assertEqual((got, repr(own)), (bare, repr(wires)))
+                    self.assertFalse([x for x in got if x[0] in (furniture.G_STREET_TREE, furniture.G_HYDRANT)])
+                    walk = [dict(k) for k in kerbs]
+                    for k in walk:
+                        del k["kerb_only"]
+                    self.assertNotEqual(furniture.place([r], walk, (0, 0, 256, 256), town=town), bare)
+
     def test_same_stations_in_neighbouring_tiles(self):
         r = road("b", "residential", True)
         side = 1 if furniture._h01("b", "side") < 0.5 else -1
@@ -615,6 +634,19 @@ class JunctionTest(unittest.TestCase):
         self.assertEqual(rows[0][0], furniture.G_STOP)
         self.assertLess(rows[0][2], 100.0, "on the southern stem")
         self.assertGreater(rows[0][1], 100.0, "on its right for northbound drivers (east side)")
+
+    def test_driveways_and_turning_circle_do_not_get_inferred_junction_signs(self):
+        roads = [self.arm("e", "residential", 1, 0), self.arm("w", "residential", -1, 0),
+                 self.arm("s", "residential", 0, -1)]
+        box = (0, 0, 256, 256)
+        sign, = furniture.junction_props(roads, box)
+        self.assertEqual(furniture.junction_props(roads, box, driveways={"s"}), [])
+        self.assertEqual(furniture.junction_props(roads, box, turning_circles=[(sign[1:3], 3.0)]), [])
+        self.assertEqual(furniture.junction_props(roads, box, turning_circles=[((120., 120.), 3.0)]), [sign])
+        mapped = np.array([[100., 100.]])
+        signals = furniture.junction_props(roads, box, signals=mapped)
+        self.assertTrue(any(r[0] == furniture.G_SIGNAL for r in signals))
+        self.assertEqual(furniture.junction_props(roads, box, signals=mapped, driveways={"s"}), signals)
 
     def test_sweden_has_give_way_where_a_street_meets_a_main_road(self):
         rs = [self.arm("e", "primary", 1, 0), self.arm("w", "primary", -1, 0), self.arm("s", "residential", 0, -1)]
