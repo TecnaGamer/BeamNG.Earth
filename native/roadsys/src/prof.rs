@@ -716,6 +716,7 @@ fn chord(st: &crate::net::Stroke, sup: crate::net::Sup, h: f64, gs: &[f64], s: f
 /// (QP 12) Past each structure's end that lies on the side of what it crosses (banks.rs), the ground samples gs (h m
 /// apart along st) up to the slope's top are set to the top's height.
 fn level_banks(st: &crate::net::Stroke, h: f64, gs: &mut [f64]) {
+    let grade = crate::banks::grade_of(&st.cls_s);
     let kind = |i: i64| st.support_at((i as f64 * h).min(st.len())).kind;
     for u in st.sup.iter().filter(|u| u.kind == SUP_STRUCT) {
         for (e, dir) in [(u.s0, -1i64), (u.s1, 1i64)] {
@@ -724,14 +725,14 @@ fn level_banks(st: &crate::net::Stroke, h: f64, gs: &mut [f64]) {
             let mut i = if dir > 0 { (e / h).floor() as i64 + 1 } else { (e / h).ceil() as i64 - 1 };
             let mut run: Vec<usize> = Vec::new();
             let mut ends = false;
-            while i >= 0 && i < gs.len() as i64 && absf(i as f64 * h - e) <= crate::banks::REACH_M && !ends {
+            while i >= 0 && i < gs.len() as i64 && absf(i as f64 * h - e) <= crate::banks::reach_of(grade) && !ends {
                 ends = kind(i) == SUP_STRUCT && !run.is_empty();
                 if kind(i) != SUP_GROUND && !ends { break; }
                 run.push(i as usize);
                 i += dir;
             }
             let z: Vec<f64> = run.iter().map(|&i| gs[i]).collect();
-            let Some(top) = crate::banks::top(&z, h, ends) else { continue };
+            let Some(top) = crate::banks::top(&z, h, ends, grade) else { continue };
             for &i in &run[..top] { gs[i] = z[top]; }
         }
     }

@@ -403,6 +403,15 @@ class AbutmentTest(unittest.TestCase):
         level = 5.2 - 0.25 * np.maximum(d - 14.0, 0.0) + 0.1 * np.sin(d)
         self.assertIs(grading.fill_abutment(level, False), level)
 
+    @unittest.skipUnless(hasattr(fast._ef, "bank_top_of"), "the compiled module predates it")
+    def test_a_tram_line_ending_down_its_embankment(self):
+        # (Prague, 1.7 m apart from the bridge's end outward, up to where the line forks: 22 %, no tram climbs that)
+        z = np.array([195.0, 195.1, 195.2, 195.4, 195.6, 196.0, 196.6, 197.4, 198.3, 199.2, 200.1, 200.8, 201.3, 201.6])
+        got = grading.fill_abutment(z[::-1], True, 1.89, None, "busway")[::-1]
+        np.testing.assert_allclose(got[:12], 201.3)
+        np.testing.assert_array_equal(got[12:], z[12:])
+        np.testing.assert_array_equal(grading.fill_abutment(z[::-1], True, 1.89, None, "tertiary")[::-1], z)
+
     @unittest.skipUnless(hasattr(fast._ef, "bank_top"), "the compiled module predates it")
     def test_slope_between_two_bridges(self):
         # two bridges over a cutting with only its side between them (GitHub #1670): the ground climbs 8 m in 16 m to

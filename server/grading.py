@@ -1269,7 +1269,7 @@ def plan_roads(frame, parts, elev, abut=None, ext=None, pins=None, cuts=True, co
             # part on the other side of that junction) is filled the same, so the two parts meet.
             for at_end, n_ext in ((False, nb), (True, na)):
                 if ab[int(at_end)] or (n_ext and onto[int(at_end)]):
-                    zx = fill_abutment(zx, at_end, step, slope.get((j, not at_end)))
+                    zx = fill_abutment(zx, at_end, step, slope.get((j, not at_end)), spec.cls)
         pin = pins[j] if pins is not None else (None, None)
         if pin[0] is not None and not nb and not ab[0]:     # (the end sample held: the smoothing keeps an end's height)
             zx = zx.copy()
@@ -10176,16 +10176,17 @@ def gap_fill(z, d, zb):
     return gap_apply(z, np.stack([d, np.zeros(len(d))], axis=1), np.array([[0.0, 0.0], [far, 0.0]]), line)
 
 
-def fill_abutment(z, at_end, step=PROFILE_STEP, past=None):
+def fill_abutment(z, at_end, step=PROFILE_STEP, past=None, cls=None):
     """The raw profile z (a sample every step m) of a road leading onto a bridge at its first (at_end False) or last
     sample, its last ABUT_NEAR_M filled up to the straight grade of the stretch from there to ABUT_FAR_M where they
     fall at least ABUT_STEEP more steeply than it toward the bridge (ABUT_FILL_ON). Else a bridge that ends on the side
     of the cutting it crosses: the slope filled to the height of its top (_bank_filled), also where the next bridge
     begins there and no road is left to take a grade from (past: z's other end is that bridge's, and the ground on
-    from it, a sample every step m; GitHub #1670). Returns z itself when nothing is filled. Pure."""
+    from it, a sample every step m; GitHub #1670). cls: the road's
+    class (a busway or tram line climbs less than a street: a gentler slope is no road of its). Returns z itself when nothing is filled. Pure."""
     z = np.asarray(z, np.float64)
     q = _grade_filled(z, at_end, step)
-    return _bank_filled(z, at_end, step, past) if q is z else q
+    return _bank_filled(z, at_end, step, past, cls) if q is z else q
 
 
 SLOPE_PAST_M = 5.0      # m onto the next bridge the top of the slope between the two is looked for (roadsys prof.rs: a
@@ -10215,7 +10216,7 @@ def _slope_ends(prof, abut):
     return out
 
 
-def _bank_filled(z, at_end, step, past):
+def _bank_filled(z, at_end, step, past, cls=None):
     """The profile z with the samples of the slope a bridge ends on at its top's height (roadsys banks.rs: past the
     end the ground climbs 2 to 10 m, steeper than a road can), or z itself."""
     import fast
@@ -10224,7 +10225,11 @@ def _bank_filled(z, at_end, step, past):
     p = z[::-1] if at_end else z
     if past is not None:
         p = np.concatenate([p, past])
-    n = fast._ef.bank_top(np.ascontiguousarray(p), float(step), past is not None)
+    p = np.ascontiguousarray(p)
+    if cls and hasattr(fast._ef, "bank_top_of"):
+        n = fast._ef.bank_top_of(p, float(step), past is not None, str(cls))
+    else:
+        n = fast._ef.bank_top(p, float(step), past is not None)
     if not n:
         return z
     out = z.copy()
