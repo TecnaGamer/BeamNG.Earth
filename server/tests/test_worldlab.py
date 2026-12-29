@@ -2180,12 +2180,13 @@ class PackTest(Base):
             f"mapdata/raw/bnwt/{self.REL}/transportation/tiles/12/1/2.bnwt": "overture", "mapdata/raw/osmtags/pinned": "osm",
             f"mapdata/raw/osmtags/{self.H32}_5565/3.blk": "osm", "mapdata/raw/worldcover/v200-2021/N36W099/0.blk": "worldcover",
             "mapdata/raw/chm/v2-ml3/23/404": "canopy", f"pagesdata/fra/{self.AT}/29_48.json.gz": "fra",
-            f"pagesdata/osmtags/{self.AT}/tiles/9_-1.otg": "osm", "airports/ourairports/current.json": "ourairports",
+            f"pagesdata/osmtags/{self.AT}/tiles/9_-1.otg": "osm", "pagesdata/routes/manifest.json": "osm", f"pagesdata/routes/{self.H32 * 2}.sqlite": "osm",
+            "airports/ourairports/current.json": "ourairports",
             f"airports/ourairports/{self.GEN}/airports.csv": "ourairports", f"airports/ourairports/{self.GEN}/runways.csv": "ourairports"}
 
     MADE = ("VERSION", "index.tsv", "telemetry_id", "blocks/02/x.npz", "plans/a/b.npz", "dem/decoded/v5m3/12/1/2.npy", "imagery/fin1-aa/9/1/2.jpg",
             "mapdata/v2/x/y.npz", "airports/run/a.pickle", "netgate/a.gate", "revisit/a", "dem/mapterhorn/0.0.13/_misses_migrated",
-            "roadz/v3/a.npz", "pagesdata/session/x.json")
+            "roadz/v3/a.npz", "pagesdata/session/x.json", "pagesdata/routes/verified.json")
 
     def cache(self, more=(), **contents):
         root = tempfile.mkdtemp(dir=self.tmp)
@@ -2208,7 +2209,8 @@ class PackTest(Base):
         self.assertEqual(pack.select(self.cache(self.MADE)), self.raw())          # (empty files too: they say nothing is there)
         self.assertEqual(set(self.raw().values()) - set(pack.SOURCES), set())
         for p in ("decisions/a.npz", "gravity/egm2008.tar.bz2", "dem/aws-terrarium/7/1/2.png", "seacarve/bathy/a.tif", "threedmr_cache/1.glb",
-                  "mapdata/raw/osmtags/unreachable", "roadz/v3/ept/a.laz", f"airports/ourairports/{self.GEN}/x.pickle", "something/new.bin"):
+                  "mapdata/raw/osmtags/unreachable", "roadz/v3/ept/a.laz", f"airports/ourairports/{self.GEN}/x.pickle", "something/new.bin",
+                  "pagesdata/routes/x.sqlite", f"pagesdata/routes/route_relations-{self.H32 * 2}.sqlite.gz"):
             with self.assertRaisesRegex(pack.Refused, re.escape(p)):
                 pack.select(self.cache([p]))
         with self.assertRaisesRegex(pack.Refused, "one build, not of 2"):

@@ -63,7 +63,7 @@ SOURCES = {
             "Institute (WRI); USGS 3DEP; OurAirports"),
     "overture": ("Overture Maps, packed by BeamNG.Earth", f"{ODBL}; parts of it CC BY 4.0, PDDL and CC0: https://docs.overturemaps.org/attribution/",
                  f"{OSM}, Overture Maps Foundation"),
-    "osm": ("OpenStreetMap tags, signs and stations", ODBL, OSM),
+    "osm": ("OpenStreetMap tags, signs, stations and road routes", ODBL, OSM),
     "worldcover": ("ESA WorldCover 10 m 2021 v200", CC_BY,
                    "© ESA WorldCover project 2021 / Contains modified Copernicus Sentinel data (2021) processed by ESA WorldCover consortium"),
     "canopy": ("Meta / WRI High Resolution Canopy Height Maps v2", CC_BY,
@@ -87,6 +87,7 @@ RULES = [(source, re.compile(pattern, re.A)) for source, pattern in (
     ("osm", rf"mapdata/raw/(osmtags|osmfuel|picnicsource)/(pinned|{_HEX}{{32}}_\d+/\d+\.blk)"),
     ("osm", rf"pagesdata/(osmtags|osmyears|osmcolours|osmareas)/(manifest\.json|{_AT}/(p\d+/(head\.(bin|json)|leaf/\d+_\d+)|tiles/-?\d+_-?\d+\.otg))"),
     ("osm", rf"pagesdata/(signs|stations)/(manifest\.json|{_AT}/-?\d+_-?\d+\.json\.gz)"),
+    ("osm", rf"pagesdata/routes/(manifest\.json|{_HEX}{{64}}\.sqlite)"),
     ("worldcover", r"mapdata/raw/worldcover/v200-2021/[NS]\d\d[EW]\d{3}/(\d+\.blk|size|404)"),
     ("canopy", r"mapdata/raw/chm/v2-ml3/\d+/(\d+\.blk|size|404)"),
     ("fra", rf"pagesdata/fra/(manifest\.json|{_AT}/-?\d+_-?\d+\.json\.gz)"),
@@ -96,7 +97,7 @@ RULES = [(source, re.compile(pattern, re.A)) for source, pattern in (
 LEFT_OUT = re.compile(          # results of the server's code, and its own notes
     r"(VERSION|index\.tsv|telemetry_id|terrainpacks[\w.]*|(blocks|plans|revisit|roadwidth|roadz/(?!v\d+/ept)[^/]+|vegetation|staticmaps|"
     r"turbines|mapdata-mirror|mapdata/v\d+|mapdata/raw/(stationindex|overture/[^/]+/stac)|mapdata/raw/osm(tags|fuel)/[^/]+/groups\.json|"
-    r"cdn/overture_[^/]*|dem/(decoded|locks|bngmt/[^/]+/claims|mtarchive/v2/start)|imagery/fin\d[^/]*|seacarve/v\d+|pagesdata/session|"
+    r"cdn/overture_[^/]*|dem/(decoded|locks|bngmt/[^/]+/claims|mtarchive/v2/start)|imagery/fin\d[^/]*|seacarve/v\d+|pagesdata/(session|routes/verified\.json)|"
     r"airports/run|airports/ourairports/[^/]+/parsed[^/]*|netgate|netstats|xproc-servers|paintmaking)(/.*)?|.*/_misses_migrated)", re.A)
 LICENCES = {"ODbL-1.0", "CDLA-Permissive-2.0", "Apache-2.0", "CC0-1.0", "CC-BY-4.0"}        # a compact cell's features may have
 CLEARED = {("USGS Lidar", "LicenseRef-Public-Domain-US")}        # one data set's own terms (building heights; CREDITS.md: USGS 3DEP)
