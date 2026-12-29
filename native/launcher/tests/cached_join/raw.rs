@@ -427,8 +427,12 @@ fn a_teleport_ends_the_raw_blocks_of_the_old_place() {
         }
         assert_eq!(msg["type"], "terrain_error");
     }
-    assert_eq!((s.files("1_512"), s.files("1_0_512")), (0, 0));
+    // The worker can have begun the first block before the teleport came. A raw one has 2 files.
+    let begun = s.files("1_512");
+    assert!([0, 3].contains(&begun), "{begun} files");
+    assert_eq!(s.files("1_0_512"), 0);
     s.go();
+    wait("the files of the old place go", 5, || s.files("1_512") == 0);
     stop(&mut s.server);
 }
 
