@@ -1168,7 +1168,7 @@
   "settings.item.routeAvoidHighways.name": "GPS: vyhnout se dálnicím",
   "settings.item.routeDownload.desc": "Když naplánujete trasu GPS, její výšky a data silnic a budov se stáhnou předem na pozadí, takže se jízda načítá rychleji. Vpředu: dalších 20 km. Celá trasa: celá (až 480 km). Chcete-li si trasu ponechat natrvalo i s leteckými snímky, použijte Trasa předem v panelu GPS na mapě.",
   "settings.item.routeDownload.name": "Stahovat podél trasy GPS",
-  "settings.item.rumbleStrips.desc": "Přehraje krátké hrčení, když auto najede na pravděpodobný vibrační pruh na vybraných typech dálnic v Austrálii, na Novém Zélandu a v USA. Vnitřní dělicí čáry se ignorují. Pokrytí je přibližné, protože tyto pruhy nejsou zmapovány jednotně.",
+  "settings.item.rumbleStrips.desc": "Přehrává nahrané drnčení, dokud se pneumatika dotýká pravděpodobného zvukového pruhu na vybraných typech silnic v Austrálii, na Novém Zélandu a v USA; zvuk vychází od této pneumatiky. Čáry mezi pruhy se nepočítají. Pokrytí je přibližné, protože tyto pruhy nejsou mapovány jednotně.",
   "settings.item.rumbleStrips.name": "Zvuk vibračních pruhů",
   "settings.item.runtimeProfiler.desc": "Nepřetržitě sbírá živá data snímků, workerů a sítě/disku v okně s měnitelnou velikostí. Zavření okna ponechá kompaktní stavový panel; zmrazení jen podrží zobrazení. Vyberte Základní pro základní měření nebo Úplný pro podrobné stopy. Vyp. sběr zastaví.",
   "settings.item.runtimeProfiler.name": "Podrobný profiler výkonu",

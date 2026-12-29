@@ -1154,7 +1154,7 @@
   "settings.item.routeAvoidHighways.name": "GPS: Autobahnen meiden",
   "settings.item.routeDownload.desc": "Beim Planen lädt GPS Höhen-, Straßen- und Gebäudedaten im Hintergrund vorab, damit die Fahrt schneller lädt. Voraus: nächste 12 mi. Ganze Route: bis 300 mi. Dauerhaft inklusive Luftbildern über „Route vorab herunterladen“ im GPS-Bereich der Karte.",
   "settings.item.routeDownload.name": "Entlang der GPS-Route herunterladen",
-  "settings.item.rumbleStrips.desc": "Kurzes Rattern beim Überfahren eines wahrscheinlichen Randrüttelstreifens bestimmter Fernstraßen in Australien, Neuseeland und den USA. Innere Fahrstreifenmarkierungen zählen nicht. Die Abdeckung ist wegen uneinheitlicher Kartierung nur ungefähr.",
+  "settings.item.rumbleStrips.desc": "Spielt ein aufgenommenes Rattern, solange ein Reifen einen wahrscheinlichen Randrüttelstreifen bestimmter Fernstraßen in Australien, Neuseeland und den USA berührt; der Ton kommt von diesem Reifen. Innere Fahrstreifenmarkierungen zählen nicht. Die Abdeckung ist wegen uneinheitlicher Kartierung nur ungefähr.",
   "settings.item.rumbleStrips.name": "Rüttelstreifengeräusch",
   "settings.item.runtimeProfiler.desc": "Erfasst fortlaufend Frame-, Prozess-, Netzwerk- und Festplattendaten in einem skalierbaren Fenster. Schließen lässt ein kleines Statusfeld, Einfrieren hält nur die Anzeige an. Wesentlich für Grundwerte, Vollständig für Detailaufzeichnungen. Aus beendet die Erfassung.",
   "settings.item.runtimeProfiler.name": "Detaillierte Leistungsmessung",

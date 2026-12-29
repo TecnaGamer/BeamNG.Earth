@@ -1161,7 +1161,7 @@
   "settings.item.routeAvoidHighways.name": "GPS : éviter les autoroutes",
   "settings.item.routeDownload.desc": "Lors du calcul GPS, relief, routes et bâtiments sont téléchargés en arrière-plan pour accélérer le trajet. Devant : 12 miles. Itinéraire entier : jusqu’à 300 miles. Pour le garder durablement avec les photos aériennes, utilisez Précharger l’itinéraire dans le volet GPS de la carte.",
   "settings.item.routeDownload.name": "Télécharger le long de l’itinéraire GPS",
-  "settings.item.rumbleStrips.desc": "Produit un bref grondement si la voiture mord une bande rugueuse de rive probable sur certaines routes rapides d’Australie, de Nouvelle-Zélande et des États-Unis. Ignore les séparations intérieures. Couverture approximative faute de cartographie homogène.",
+  "settings.item.rumbleStrips.desc": "Joue un grondement enregistré tant qu'un pneu touche une bande rugueuse probable sur certains types de routes d'Australie, de Nouvelle-Zélande et des États-Unis ; le son vient de ce pneu. Les lignes entre voies sont ignorées. La couverture est approximative, car ces bandes ne sont pas cartographiées de façon uniforme.",
   "settings.item.rumbleStrips.name": "Son des bandes rugueuses",
   "settings.item.runtimeProfiler.desc": "Collecte en direct les mesures d’image, tâches, réseau et disque dans une fenêtre redimensionnable. La fermer laisse un panneau compact. Geler ne bloque que l’affichage. Essentiel pour les mesures de base, Complet pour les traces. Désactivé arrête la collecte.",
   "settings.item.runtimeProfiler.name": "Profileur de performances détaillé",

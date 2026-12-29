@@ -1154,7 +1154,7 @@
   "settings.item.routeAvoidHighways.name": "GPS: avoid highways",
   "settings.item.routeDownload.desc": "When you plan a GPS route, its elevation and road and building data are downloaded ahead in the background, so the drive loads faster. Ahead: the next 12 miles. Whole route: all of it (up to 300 miles). To keep a route for good, with its aerial photos, use Pre-cache route on the map's GPS box.",
   "settings.item.routeDownload.name": "Download along the GPS route",
-  "settings.item.rumbleStrips.desc": "Plays a brief rumble when your car drifts onto a likely lane-departure strip on selected Australian, New Zealand and US highway types. Internal lane dividers are ignored. Corridor coverage is approximate because these strips are not mapped consistently.",
+  "settings.item.rumbleStrips.desc": "Plays a recorded rumble while a tire touches a likely lane-departure strip on selected Australian, New Zealand and US highway types; the sound comes from that tire. Internal lane dividers are ignored. Coverage is approximate because these strips are not mapped consistently.",
   "settings.item.rumbleStrips.name": "Rumble strip sound",
   "settings.item.runtimeProfiler.desc": "Continuously collects live frame, worker and network/disk feedback in a resizable window. Closing the window leaves a compact status panel; freezing only holds the display. Choose Essential for basic measurements or Full for detailed traces. Off stops collection.",
   "settings.item.runtimeProfiler.name": "Detailed performance profiler",

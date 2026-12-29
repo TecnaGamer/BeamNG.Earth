@@ -1168,7 +1168,7 @@
   "settings.item.routeAvoidHighways.name": "GPS: unikaj autostrad",
   "settings.item.routeDownload.desc": "Po wyznaczeniu trasy GPS aplikacja pobiera w tle dane wysokości, dróg i budynków, aby przyspieszyć wczytywanie podczas jazdy. „Do przodu” obejmuje kolejne 12 mil, a „Cała trasa” do 300 mil. Aby zachować trasę wraz ze zdjęciami lotniczymi, użyj przycisku „Pobierz trasę” w panelu GPS.",
   "settings.item.routeDownload.name": "Pobieranie danych wzdłuż trasy GPS",
-  "settings.item.rumbleStrips.desc": "Odtwarza krótkie drganie dźwiękowe, gdy pojazd najeżdża na prawdopodobny pas ostrzegawczy przy krawędzi jezdni na wybranych rodzajach dróg w Australii, Nowej Zelandii i USA. Oznaczenia dzielące pasy są pomijane. Zasięg jest przybliżony, ponieważ mapy nie rejestrują tych pasów jednolicie.",
+  "settings.item.rumbleStrips.desc": "Odtwarza nagrany turkot, gdy opona dotyka prawdopodobnego pasa wibracyjnego na wybranych typach dróg w Australii, Nowej Zelandii i USA; dźwięk dochodzi od tej opony. Linie między pasami są pomijane. Zasięg jest przybliżony, bo takie pasy są mapowane niejednolicie.",
   "settings.item.rumbleStrips.name": "Dźwięk pasów wibracyjnych",
   "settings.item.runtimeProfiler.desc": "Na bieżąco rejestruje klatki, procesy robocze, sieć i dysk w oknie o zmiennym rozmiarze. Zamknięcie okna zostawia mały panel stanu, a zatrzymanie podglądu jedynie zamraża obraz. Wybierz Podstawowy dla najważniejszych pomiarów lub Pełne dla szczegółowych śladów. Wyłączenie zatrzymuje pomiary.",
   "settings.item.runtimeProfiler.name": "Szczegółowy profiler wydajności",

@@ -1147,7 +1147,7 @@
   "settings.item.routeAvoidHighways.name": "GPS: 고속도로 피하기",
   "settings.item.routeDownload.desc": "GPS 경로를 계산하면 고도, 도로, 건물 데이터를 백그라운드에서 미리 다운로드해 주행 중 로드를 빠르게 합니다. 앞 구간은 12마일, 전체 경로는 최대 300마일입니다. 항공사진과 함께 보관하려면 지도 GPS 패널에서 경로 미리 캐시를 선택하세요.",
   "settings.item.routeDownload.name": "GPS 경로를 따라 다운로드",
-  "settings.item.rumbleStrips.desc": "호주, 뉴질랜드, 미국의 일부 고속도로에서 차가 도로 가장자리의 이탈 방지 요철로 추정되는 곳을 밟으면 짧은 진동음이 납니다. 차로 사이 구분선은 무시합니다. 지도 기록이 일정하지 않아 적용 범위는 대략적입니다.",
+  "settings.item.rumbleStrips.desc": "호주, 뉴질랜드, 미국의 일부 간선도로에서 차로 이탈 방지 럼블 스트립으로 추정되는 곳에 타이어가 닿아 있는 동안 녹음된 진동음을 재생하며, 소리는 해당 타이어에서 납니다. 차로 사이의 선은 제외됩니다. 지도 데이터가 일정하지 않아 범위는 대략적입니다.",
   "settings.item.rumbleStrips.name": "요철 경고음",
   "settings.item.runtimeProfiler.desc": "크기를 조절할 수 있는 창에서 프레임, 작업자, 네트워크와 디스크 상태를 계속 수집합니다. 창을 닫으면 작은 상태 패널이 남으며, 고정은 화면만 멈춥니다. 필수로 주요 수치, 전체로 상세 추적을 기록합니다. 끄면 수집이 멈춥니다.",
   "settings.item.runtimeProfiler.name": "상세 성능 프로파일러",

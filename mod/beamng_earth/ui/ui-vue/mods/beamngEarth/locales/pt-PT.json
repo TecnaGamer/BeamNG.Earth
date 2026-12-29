@@ -1161,7 +1161,7 @@
   "settings.item.routeAvoidHighways.name": "GPS: evitar autoestradas",
   "settings.item.routeDownload.desc": "Ao planear o percurso GPS, descarrega elevação, estradas e edifícios em segundo plano para acelerar o carregamento durante a viagem. À frente: 12 milhas. Percurso completo: até 300 milhas. Para guardar com fotografias aéreas, use «Descarregar dados do percurso antecipadamente» no painel GPS do mapa.",
   "settings.item.routeDownload.name": "Descarregar dados ao longo do percurso GPS",
-  "settings.item.rumbleStrips.desc": "Emite um ruído breve ao pisar uma provável banda sonora de berma em certas autoestradas da Austrália, Nova Zelândia e EUA. Ignora separações interiores. A cobertura é aproximada porque a cartografia é irregular.",
+  "settings.item.rumbleStrips.desc": "Reproduz um ruído gravado enquanto um pneu toca numa provável banda sonora de saída de via em certos tipos de estrada da Austrália, Nova Zelândia e EUA; o som vem desse pneu. As linhas entre vias são ignoradas. A cobertura é aproximada porque estas bandas não são cartografadas de forma uniforme.",
   "settings.item.rumbleStrips.name": "Som das bandas sonoras",
   "settings.item.runtimeProfiler.desc": "Recolhe continuamente dados de fotogramas, processos auxiliares, rede e disco numa janela ajustável. Ao fechar, fica um painel compacto. Fixar suspende só a apresentação. Essencial para medições, Completo para rastreios. Desativar interrompe a recolha.",
   "settings.item.runtimeProfiler.name": "Analisador de desempenho detalhado",

@@ -1161,7 +1161,7 @@
   "settings.item.routeAvoidHighways.name": "GPS: evitar rodovias",
   "settings.item.routeDownload.desc": "Ao planejar a rota GPS, baixa elevação, vias e prédios em segundo plano para acelerar a viagem. À frente: 12 milhas. Rota inteira: até 300 milhas. Para guardar com fotos aéreas, use “Baixar dados da rota com antecedência” no painel GPS do mapa.",
   "settings.item.routeDownload.name": "Baixar dados ao longo da rota do GPS",
-  "settings.item.rumbleStrips.desc": "Toca um ronco breve ao passar sobre uma faixa sonora provável na borda de certas rodovias da Austrália, Nova Zelândia e EUA. Ignora divisões internas de faixas. A cobertura é aproximada porque o mapeamento é irregular.",
+  "settings.item.rumbleStrips.desc": "Toca um ronco gravado enquanto um pneu encosta em uma provável faixa sonora de saída de pista em certos tipos de rodovia da Austrália, Nova Zelândia e EUA; o som vem desse pneu. As divisórias entre faixas são ignoradas. A cobertura é aproximada porque essas faixas não são mapeadas de forma uniforme.",
   "settings.item.rumbleStrips.name": "Som de faixa sonora",
   "settings.item.runtimeProfiler.desc": "Coleta continuamente dados de quadros, processos auxiliares, rede e disco em uma janela redimensionável. Ao fechar, fica um painel compacto. Congelar só segura a exibição. Essencial para medições, Completo para rastros. Desativar encerra a coleta.",
   "settings.item.runtimeProfiler.name": "Analisador de desempenho detalhado",

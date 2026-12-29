@@ -1147,7 +1147,7 @@
   "settings.item.routeAvoidHighways.name": "GPS：避开高速公路",
   "settings.item.routeDownload.desc": "规划 GPS 路线时在后台预先下载高程、道路和建筑数据，加快行驶时加载。前方：接下来的 12 英里。整条路线：最多 300 英里。若要长期保留路线及航拍照片，请在地图 GPS 面板预缓存路线。",
   "settings.item.routeDownload.name": "下载 GPS 路线沿途数据",
-  "settings.item.rumbleStrips.desc": "车辆驶上澳大利亚、新西兰和美国部分公路边缘可能存在的防偏离振动带时，播放短促的隆隆声。忽略内部车道分隔线。由于地图标注不一致，覆盖范围为估算。",
+  "settings.item.rumbleStrips.desc": "在澳大利亚、新西兰和美国的部分公路上，轮胎压到可能的车道偏离振动带时播放录制的隆隆声，声音来自该轮胎。车道之间的分隔线不计入。由于此类振动带的地图数据不统一，覆盖范围仅为近似。",
   "settings.item.rumbleStrips.name": "振动带音效",
   "settings.item.runtimeProfiler.desc": "在可调整大小的窗口持续收集帧、工作进程、网络和磁盘数据。关闭后保留紧凑状态面板，冻结只暂停显示。仅必要项模式用于基本测量，完整模式用于详细跟踪。关闭会停止收集。",
   "settings.item.runtimeProfiler.name": "详细性能分析器",

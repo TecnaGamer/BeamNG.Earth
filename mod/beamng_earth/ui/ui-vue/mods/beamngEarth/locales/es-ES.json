@@ -1161,7 +1161,7 @@
   "settings.item.routeAvoidHighways.name": "GPS: evitar autopistas",
   "settings.item.routeDownload.desc": "Al planificar, el GPS descarga en segundo plano la elevación, las carreteras y los edificios para acelerar la carga al conducir. Por delante: 12 millas. Ruta completa: hasta 300 millas. Para guardarla con fotos aéreas, usa Precargar ruta en el recuadro GPS del mapa.",
   "settings.item.routeDownload.name": "Descargar datos de la ruta GPS",
-  "settings.item.rumbleStrips.desc": "Emite un breve retumbo al pisar una banda sonora probable en el borde de algunas autopistas de Australia, Nueva Zelanda y EE. UU. No cuenta las separaciones entre carriles. La cobertura es aproximada porque el mapa es irregular.",
+  "settings.item.rumbleStrips.desc": "Reproduce un retumbo grabado mientras un neumático toca una probable banda sonora de salida de carril en ciertos tipos de carretera de Australia, Nueva Zelanda y EE. UU.; el sonido procede de ese neumático. Se ignoran las líneas entre carriles. La cobertura es aproximada porque estas bandas no se cartografían de forma uniforme.",
   "settings.item.rumbleStrips.name": "Sonido de bandas sonoras",
   "settings.item.runtimeProfiler.desc": "Registra en directo fotogramas, procesos auxiliares, red y disco en una ventana redimensionable. Al cerrarla queda un panel compacto. Congelar solo detiene la vista. Esencial para mediciones y Completo para trazas. Desactivar detiene la captura.",
   "settings.item.runtimeProfiler.name": "Analizador de rendimiento detallado",
