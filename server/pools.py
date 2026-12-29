@@ -296,6 +296,9 @@ def _arm_dump():
         return False
 
 
+BEFORE_JOB = None       # () -> None, called in a worker before each job (blockworker.init: late_refresh)
+
+
 def _call(fn, args, kwargs):
     """A job in the worker, then its memory ceiling (budget.maybe_shed: on a small machine a worker over it drops its
     caches between jobs); never during an idle shed (budget.JOB_LOCK), whose clock it starts again. A job still running
@@ -305,6 +308,8 @@ def _call(fn, args, kwargs):
     try:
         with budget.job_lock():
             try:
+                if BEFORE_JOB is not None:
+                    BEFORE_JOB()
                 if not jobtrace.ON:
                     return fn(*args, **kwargs)
                 return jobtrace.job(fn, args, kwargs)       # (BNGE_JOBTRACE: the same call, its run recorded)

@@ -7416,9 +7416,9 @@ TUNNEL_WET_RUN_M = 20.0 # ... and a tunnel chain passing under water this far aw
 # shorter than UNDERWATER_FULL_MIN_M a box too. Off (the default mode): open below TUNNEL_COVER as before (Fort
 # McHenry's 1,100-1,250 ft open trenches from both portals, 2026-11-26)
 UNDERWATER_BOX = roadsys.SURFACE
-# (BNE_ROADSYS=surface) Through roads side by side in one dry tunnel lie at one height (TunnelProfiles._level_bores, GitHub
-# #1535): the second exception, after the box above, to one tunnel floor in every road system mode.
-LEVEL_BORES = roadsys.SURFACE
+# Through roads side by side in one dry tunnel lie at one height (TunnelProfiles._level_bores, GitHub #1535), in every road
+# system mode: with standard roads the one's wall stood 3 m inside the other's lanes in Washington's 3rd Street Tunnel.
+LEVEL_BORES = os.environ.get("BNE_LEVEL_BORES", "on") != "off"
 UNDERWATER_FULL_MIN_M = 30.0
 # (standard roads) an underwater tunnel on land is covered from where a box fits under the ground (LAND_BOX_M), not only
 # where a full tube has TUNNEL_COVER over it: the ramps between were open trenches under the streets over them.
@@ -7430,6 +7430,8 @@ LAND_BOX_M = 5.0        # m of ground over its floor there from which it is roof
 TUNNEL_CANON = roadsys.SURFACE
 TUNNEL_COPY_TOL_M = 1.0     # m: a copy's points this near another copy's line lie on it (copies differ by <= 0.33 m)
 TUNNEL_COPY_SHARE = 0.5     # ... for this share of the shorter one's points: one piece
+TUNNEL_SECTION_TOL_M = 8.0  # ... of a road's lane sections against the road whole (_copy_name): placed up to two lanes off it
+TUNNEL_COPY_MISS = 0.1      # the share of a piece another copy may leave out and still name it (_copy_name; 2 points at least)
 TUNNEL_HALO_M = 20.0        # m round a network's parts whose cells are read too (a part beside or crossing them)
 TUNNEL_CANON_PASSES = 8
 TUNNEL_CANON_CELLS = 24
@@ -10826,20 +10828,33 @@ class BridgeProfiles:
                     continue
             if not solved_only and retry and self.__dict__.get("profile_retry"):
                 self._retry_due(key)    # (P3c: a short profile's chain asked again when due; Codex review of P3c)
+            named = () if solved_only or feats is None else self._name_copy(key, feats, i)
+            if named is None:
+                continue
+            if named:                   # (from here on by that name alone: another asker's copy can share this key)
+                key = named[0]
             got = self._take(self._canon_key(key))  # (with its note: whoever builds on a solve made short is short too)
             if got is None and not solved_only:
-                if ring is None:
-                    ring = dict(_keyed(self.keys_of, self.parts_of, feats, i))[key[1]]
-                # (CANON_LOAD: from every cell the piece lies in, not its ends' alone)
-                pts = ring if self.CANON_LOAD else (ring[0], ring[-1])
-                got = self._chain_of(key, [(float(p[1]), float(p[0])) for p in pts])
+                if named:
+                    got = self._chain_of(*named)
+                else:
+                    if ring is None:
+                        ring = dict(_keyed(self.keys_of, self.parts_of, feats, i))[key[1]]
+                    # (CANON_LOAD: from every cell the piece lies in, not its ends' alone)
+                    pts = ring if self.CANON_LOAD else (ring[0], ring[-1])
+                    got = self._chain_of(key, [(float(p[1]), float(p[0])) for p in pts],
+                                         **({} if self.CANON_LOAD or feats is None else {"copy": (feats, i)}))
+                if got is None and not self.CANON_LOAD:
+                    # (a tunnel part no solve has: what is built without it is short, never complete. Not a deck: one
+                    # whose block's window of a long causeway has no such copy is not found on any visit)
+                    import revisit
+                    revisit.fault()
             if got is not None:
                 spec, xy, z, lon = got
                 ck = self._canon_key(key)       # (TunnelProfiles' merged copies: one piece once, by its network's key)
-                if ck != key:
-                    if ck in seen:
-                        continue
-                    key = ck
+                if ck in seen:
+                    continue
+                key = ck
                 seen.add(key)
                 out.append((key if part_ids else self._part_id(key), spec, xy, z, lon))
         return out
@@ -10847,6 +10862,28 @@ class BridgeProfiles:
     def _canon_key(self, key):
         """The key a part's network published it under (TunnelProfiles: a copy merged into another copy's key)."""
         return key
+
+    def _name_copy(self, key, feats, i):
+        """(TunnelProfiles) The part another copy's key names, where part key, asked by the copy of its road in feats
+        (feature i), goes by that one's: (that key, its ends (lat, lon)); (): by its own; None: no part, other pieces of
+        its road are there."""
+        return ()
+
+    def _copy_into(self, key, pool, copy):
+        """Part key into pool from the asking cell's own copy of its road (copy: (feats, i)) where no cell its ends lie in
+        gave it: a road's copies have their own level ranges, so the piece can have another key there."""
+        if key in pool or copy is None:
+            return
+        feats, i = copy
+        spec = self.specs_of(feats)[i]
+        kd = _keyed(self.keys_of, self.parts_of, feats, i)
+        j = next((n for n, (pk, _r) in enumerate(kd) if pk == key[1]), None)
+        if spec is None or j is None:
+            return
+        ring, lvls, names = kd[j][1], self.levels_of(feats, i), feats.attrs.get("name")
+        pool[key] = (spec, densify(_dedupe(np.column_stack(mapgeom.enu_xy(feats, self.frame, ring))), DECK_STEP),
+                     float(np.mean(ring[:, 0])), lvls[j] if j < len(lvls) else 1.0, len(ring),
+                     str(names[i]) if names is not None else "")
 
     @staticmethod
     def _block_of_cell(c):
@@ -10892,8 +10929,9 @@ class BridgeProfiles:
                 return True
         return False
 
-    def _chain_of(self, key, ends, adopt=True, needed=()):
+    def _chain_of(self, key, ends, adopt=True, needed=(), copy=None):
         """Solve the chain of part key (its ring's ends (lat, lon) say where to start loading): its parts into done.
+        copy: (feats, i), the asking cell's own copy of the part's road (_copy_into).
         Returns done[key] or None. A chain another store owns (owner_of) is solved there and its result taken in, its
         geometry mapped into this frame (one deck profile per chain, whichever store a tile asks)."""
         if self.__dict__.get("profile_retry"):
@@ -10911,7 +10949,7 @@ class BridgeProfiles:
         import revisit
         comp = []
         with revisit.scope() as short:
-            return self._chain_solve(key, ends, adopt, comp, short, needed)
+            return self._chain_solve(key, ends, adopt, comp, short, needed, copy)
 
     def _retry_due(self, key):
         """BNE_ROADSHAPE=profile (P3c, Codex review of P3b): a chain published while its joint profile read short (a
@@ -11007,7 +11045,7 @@ class BridgeProfiles:
         with self.lock:
             return key in self.done
 
-    def _chain_solve(self, key, ends, adopt, comp_out, short, needed=()):
+    def _chain_solve(self, key, ends, adopt, comp_out, short, needed=(), copy=None):
         """_chain_of's work (comp_out: the chain's parts, for its caller; short: the solve's revisit scope, whose
         faults so far are noted with the parts in the same hold of the lock that publishes them)."""
         pool, ground, loaded = {}, {}, set()
@@ -11016,7 +11054,11 @@ class BridgeProfiles:
             if str(ck) not in loaded:
                 loaded.add(str(ck))
                 self._load(ck, pool, ground)
-        if key not in pool:
+        had, own = key in pool, None
+        if short is None or not short.n:        # (a cell not read may have it: asked again)
+            self._copy_into(key, pool, copy)
+            own = key if not had and key in pool else None
+        if key not in pool:             # (parts_todo: said short)
             return None
         block = None
         try:
@@ -11051,6 +11093,8 @@ class BridgeProfiles:
             except Exception as ex:         # (solved here rather than not at all)
                 log.debug("chain %s from its owner: %s: %s", key, type(ex).__name__, ex)
         mine = {k for k in comp if block is None or self._block_of_xy(pool[k][1]) == block}
+        if own in mine:                 # (the asker's own copy beside its cells' copies of the piece: theirs solved with
+            mine = {own}                # that line in the network are not what their own cells get)
         if needed and block is not None:
             # An adopter can only take the complete chain. This window will
             # publish its own block; other requested parts must already exist.
@@ -11532,6 +11576,7 @@ def tunnel_sections(s, g, open_cover=None, full_cover=None, min_m=SECTION_MIN_M,
     import fast
     if sides is not None and BURY_ON:
         fast.require(248, "tunnel_sections_buried")
+        fast.require_abi("TUNNEL_SHAPE_ABI", 1, "tunnel_sections_buried")
         gc = g if cover_g is None else np.ascontiguousarray(cover_g, np.float64)
         f, k, buried = fast._ef.tunnel_sections_buried(
             s, g, gc, np.ascontiguousarray(sides[0], np.float64), np.ascontiguousarray(sides[1], np.float64),
@@ -11763,6 +11808,96 @@ class TunnelProfiles(BridgeProfiles):
         # (its own lock, never held while another is taken: callers hold self.lock, grading's _tunnel_sections)
         with _ALIAS_LOCK:
             return self.__dict__.get("_alias", {}).get(key, key)
+
+    def _name_copy(self, key, feats, i):
+        """BridgeProfiles._name_copy: a part no cell its ends lie in has under this key, though one has its piece under
+        another (the asking cell's copy of the road has its own ranges: I-395's 81bf71fa, 7 m outside cell 14/4686/6267,
+        1793824 there and 1793968 in the cell it lies in), goes by that one's key. It was in no pool, so the asking cell
+        had no plan for it, unless a neighbour's solve had named it first. From the map alone, before anything
+        published is looked at: the same whichever cell is planned first. (TUNNEL_CANON: _merged_pool names the
+        copies, the asked one among them.) The answer is the asker's own, never put in the store's table (_alias): copies
+        cut at different places can share a key, and two threads would take each other's name.
+        One cell can have the road whole and the next one its lane sections, each an id of its own (roadsys.feature): the
+        cells the part lies in say which. I-95 east of the Fort McHenry Tunnel (39.2637, -76.5639) had a second tunnel
+        through its first one. That name is taken with TUNNEL_CANON too: _merged_pool's copies are one id's."""
+        ring = dict(_keyed(self.keys_of, self.parts_of, feats, i))[key[1]]
+        ends = tuple((float(p[1]), float(p[0])) for p in (ring[0], ring[-1]))
+        memo = self.__dict__.setdefault("_named", {})
+        got = memo.get((key, ends), 0)  # (copies cut at different places can share a key; 0: not asked yet)
+        if got == 0:
+            import revisit
+            with revisit.scope() as read:
+                got = self._copy_name(key, ends, feats, i)
+            if TUNNEL_CANON and got and got[0][0] == key[0]:
+                got = ()
+            if read.complete:           # (else named again by the next ask: the caller's build has the fault)
+                memo[key, ends] = got
+        return got
+
+    def _copy_name(self, key, ends, feats, i):
+        """_name_copy's answer: of the piece's copies (tunnel_copy_groups) in the cells its ends lie in, the one over most
+        of it, then the one with the most map vertices; that one's in the cells of its own ends where those do not have it
+        under its key either (a tunnel over several cells), until one is at home. A copy that leaves out more than
+        TUNNEL_COPY_MISS of the asked piece is not taken for it (one cut a few km into a long tunnel: the asking cell's
+        own metres were not in it): the piece then goes by its own key, or by the last one that did; None where the road
+        is there under other ids, no one of them over the piece (its lane sections change inside it): those are its tunnels,
+        when together they cover it and every point of it lies in the cells they are of."""
+        import fast
+        fast.require(667, "tunnel_copy_groups")
+        fast.require(0, "points_near_segments")
+        at, line, found = key, None, {}     # (found: each copy named so far -> the ends in whose cells it is)
+        road = roadsys.feature(key[0])      # (one id is one carriageway of the map; its sections lie end on along it)
+        tol = lambda k: float(TUNNEL_COPY_TOL_M if k[0] == key[0] else TUNNEL_SECTION_TOL_M)     # noqa: E731
+        while True:
+            cells = {str(c): c for c in (mapcells.cell_of(*p) for p in ends)}
+            pool = {}
+            for c in sorted(cells):
+                for k, v in self._cell_entries(cells[c])[0]:
+                    if roadsys.feature(k[0]) == road and len(v[1]) >= 2 and (k not in pool or v[4] > pool[k][4]):
+                        pool[k] = v
+            if at in pool and at == key:
+                return ()
+            if line is None:
+                mine = {}
+                self._copy_into(key, mine, (feats, i))
+                if key not in mine or len(mine[key][1]) < 2:
+                    return ()
+                line = asked = np.ascontiguousarray(np.asarray(mine[key][1], np.float64)[:, :2])
+            out, there = {}, False      # (each copy -> how many points of the asked piece it leaves out)
+            cov = np.zeros(len(asked), bool)    # (its points some other id of the road has)
+            for k, v in pool.items():
+                ln = np.ascontiguousarray(np.asarray(v[1], np.float64)[:, :2])
+                near = np.asarray(fast._ef.points_near_segments(asked, ln[:-1], ln[1:],
+                                                                np.full(len(ln) - 1, tol(k))), bool)
+                if k[0] != key[0]:
+                    cov |= near
+                if len(asked) - int(near.sum()) <= max(TUNNEL_COPY_MISS * len(asked), 2.0):
+                    out[k] = len(asked) - int(near.sum())
+            if (~cov).sum() <= max(TUNNEL_COPY_MISS * len(asked), 2.0):
+                # (the sections together have it, and no point lies in a cell they were not asked of: that cell's own plans
+                # would have no tunnel there)
+                la, lo, _ = self.frame.enu_to_geodetic(asked[:, 0], asked[:, 1], 0.0)
+                there = {str(mapcells.cell_of(float(p), float(q))) for p, q in zip(la, lo)} <= set(cells)
+            if at in pool:              # (at home: another copy under its key there, off the asked piece: not that one)
+                return (at, ends) if at in out else ()
+            to = None
+            for k in sorted(out, key=lambda q: (out[q], -pool[q][4], str(q))):
+                ln = np.ascontiguousarray(np.asarray(pool[k][1], np.float64)[:, :2])
+                one = np.asarray(fast._ef.tunnel_copy_groups(
+                    np.zeros(2, np.int64), np.array([0, len(ln), len(ln) + len(line)], np.int64),
+                    np.concatenate([ln, line]).reshape(-1), tol(k), float(TUNNEL_COPY_SHARE)))
+                if one[1] == 0:
+                    to = k
+                    break
+            if to is None:
+                return (at, found[at]) if at in found else None if there else ()
+            if to in found:             # (round in a circle: one of them, the same from each)
+                names = list(found)
+                at = min(names[names.index(to):], key=str)
+                return (at, found[at]) if at != key else ()
+            found[to] = ends
+            at, line = to, np.ascontiguousarray(np.asarray(pool[to][1], np.float64)[:, :2])
+            ends = tuple(self._ends_ll(line))
 
     def _alias_of(self, comp):
         with _ALIAS_LOCK:
@@ -11997,15 +12132,17 @@ class TunnelProfiles(BridgeProfiles):
                 break
         return wet
 
-    def drowned(self, key, ring):
+    def drowned(self, key, ring, copy=None):
         """Is tunnel part key (fid, j) (ring: its lon/lat points) in a network with a part under water (_chain_wet)? For
         the grader's approaches (grading._Planner._mouth_ramps). Told from the map and the water alone, kept apart from
         the solves' marks (_drowned): a solve takes the dry tunnels that merely cross the wet one out again, so a cell
         planned before it and one planned after it got other ramps. Kept only when nothing was read short: the retry of
-        a cell planned without the water took the same dry answer, with no fault."""
+        a cell planned without the water took the same dry answer, with no fault. copy: as _chain_of's."""
         import revisit
         if self.wet is None:
             return False
+        named = () if copy is None else self._name_copy(key, *copy)
+        key, ends = named or (key, [(float(p[1]), float(p[0])) for p in (ring[0], ring[-1])])
         pid = self._part_id(self._canon_key(key))
         with self.lock:
             got = self._net_wet.get(pid)
@@ -12013,12 +12150,15 @@ class TunnelProfiles(BridgeProfiles):
             return got
         with revisit.scope() as read:
             pool, ground, loaded = {}, {}, set()
-            for p in (ring[0], ring[-1]):
-                ck = mapcells.cell_of(float(p[1]), float(p[0]))
+            for la_, lo_ in ends:
+                ck = mapcells.cell_of(la_, lo_)
                 if str(ck) not in loaded:
                     loaded.add(str(ck))
                     self._load(ck, pool, ground)
-            if key not in pool:
+            if not read.n:              # (a cell not read may have it: asked again)
+                self._copy_into(key, pool, copy)
+            if key not in pool:         # (not known: the asker is short)
+                revisit.fault()
                 return False
             comp = self._resolve(key, pool, ground, loaded)
             wet = bool(self._chain_wet(comp, pool))
@@ -12042,6 +12182,7 @@ class TunnelProfiles(BridgeProfiles):
             return out
         import fast
         fast.require(248, "tunnel_chain_nodes")
+        fast.require_abi("TUNNEL_SHAPE_ABI", 1, "tunnel_chain_nodes")
         gfn = self._raw_ground if self.raw is not None else self._ground
         nk = _EndJoin(CHAIN_JOIN_M)     # (wider than the chain's own 0.5 m: Tromsø's roundabout pieces end ~1 m apart)
         ea, eb, starts, ss, gs, ends_xy = [], [], [0], [], [], {}
@@ -12303,7 +12444,9 @@ class TunnelProfiles(BridgeProfiles):
             if str(ck) not in loaded:
                 loaded.add(str(ck))
                 self._load(ck, pool, ground)
-        if key not in pool:
+        if key not in pool:             # (not known: the asker is short)
+            import revisit
+            revisit.fault()
             return None
         comp = self._resolve(key, pool, ground, loaded)
         self._chain_pins(comp, pool, ground)
@@ -12465,7 +12608,7 @@ class TunnelProfiles(BridgeProfiles):
         uw_pre = self._underwater_kinds(comp, pool, gfn, underwater_floors) if uw_box else {}
         laid = {k: self._dry_floor(k, pool, ground, gfn, pins) for k in dry if len(pool[k][1]) >= 2}
         if LEVEL_BORES:
-            self._level_bores(laid, pool)
+            self._level_bores(laid, pool, {k: v for k, v in jends.items() if k in laid}, jdeg)
         bare = self._open_beside(laid, pool)
         measured, meet = self._measured_joints(laid, pool, jends, jdeg)
         for k in comp:
@@ -12751,29 +12894,49 @@ class TunnelProfiles(BridgeProfiles):
     LEVEL_WORSE_M = 0.3         # m further apart than before two bores may end up (else one of them keeps its own floor)
     LEVEL_GRADE = 0.03          # the steepest a levelled floor goes back to its own where two bores part
 
-    def _level_bores(self, laid, pool):
-        """(BNE_ROADSYS=surface) The floors of laid ({part: _dry_floor's}) of parts whose carriageways run side by side
+    def _level_bores(self, laid, pool, jends=None, jdeg=None):
+        """The floors of laid ({part: _dry_floor's}) of parts whose carriageways run side by side
         in one tube at one height, the lower's, eased to each one's own ends (earthfast tunnellevel.rs, on the
         underwater bores' tunnel_twin_hold): the Milchbucktunnel's two one-way roads, one bore in Zurich, lay up to
         2.8 m apart (GitHub #1535). Two levels (HOLD_DZ_OFF_M apart) stay two. Through roads only (BURY_CLASSES):
-        service roads side by side are ramps and bays, each at a level of its own (Vienna, Suedtiroler Platz)."""
+        service roads side by side are ramps and bays, each at a level of its own (Vienna, Suedtiroler Platz).
+        jends, jdeg (_solve's): the nodes of the parts' ends and how many ends meet there: a joint of through roads
+        beside another carriageway comes down with them (one a service road ends on too stays)."""
         import fast
         import subsea
-        keys = sorted((k for k in laid if pool[k][0].cls in BURY_CLASSES), key=str)
-        if len(keys) < 2:
+        # (each covered stretch a bore of its own: where a part lies open there is no tube to share, and its floor lowered
+        # made the avenue over the open cutting at Porte Maillot step down 4 m more)
+        runs = []                                       # (part, its first station, one past its last)
+        for k in sorted((k for k in laid if pool[k][0].cls in BURY_CLASSES), key=str):
+            shut = np.r_[False, np.asarray(laid[k][4]) > 0, False]
+            at = np.flatnonzero(shut[1:] != shut[:-1])
+            runs += [(k, int(a), int(b)) for a, b in zip(at[::2], at[1::2]) if b - a >= 2]
+        if len(runs) < 2:
             return
-        xys = [np.asarray(pool[k][1], np.float64)[:, :2] for k in keys]
+        xys = [np.asarray(pool[k][1], np.float64)[a:b, :2] for k, a, b in runs]
         pack = lambda a: np.ascontiguousarray(np.concatenate(a), np.float64)        # noqa: E731
         offs = np.r_[0, np.cumsum([len(v) for v in xys])].astype(np.int64)
-        z = np.asarray(fast._ef.tunnel_level_bores(
-            pack([v.reshape(-1) for v in xys]), pack([laid[k][3] for k in keys]),
+        ends = [node if at else None for k, a, b in runs
+                for node, at in zip((jends or {}).get(k, (None, None)), (a == 0, b == len(laid[k][3])))]
+        met = {}
+        for q in ends:
+            met[q] = met.get(q, 0) + 1
+        number = {}
+        joint = [number.setdefault(q, len(number)) if q is not None and met[q] >= 2 and met[q] == (jdeg or {}).get(q)
+                 else -1 for q in ends]
+        fast.require(0, "tunnel_level_joined")
+        fast.require_abi("TUNNEL_SHAPE_ABI", 1, "tunnel_level_joined")
+        z = np.asarray(fast._ef.tunnel_level_joined(
+            pack([v.reshape(-1) for v in xys]), pack([laid[k][3][a:b] for k, a, b in runs]),
             pack([np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(v, axis=0).T))] for v in xys]), offs,
-            np.asarray([pool[k][0].width / 2 for k in keys], np.float64),
+            np.asarray([pool[k][0].width / 2 for k, _a, _b in runs], np.float64), np.asarray(joint, np.int64),
             [float(v) for v in (subsea.TWIN_GAP_M, subsea.TWIN_COS, subsea.HOLD_DZ_FULL_M, subsea.HOLD_DZ_OFF_M,
                                 self.LEVEL_EASE_M,
                                 self.LEVEL_WORSE_M, self.LEVEL_GRADE)]), np.float64)
-        for n, k in enumerate(keys):
-            laid[k][3] = z[offs[n]:offs[n + 1]].copy()
+        for n, (k, a, b) in enumerate(runs):
+            floor = np.array(laid[k][3], np.float64)
+            floor[a:b] = z[offs[n]:offs[n + 1]]
+            laid[k][3] = floor
 
     LANE_FLOOR_CLEAR_M = 0.5    # m over a box's floor a lane rides above it (on its floor it is in the box)
     LANE_ROOF_TOL_M = 0.01      # m under the roof's underside a lane counts as under it (float noise only)
@@ -17907,6 +18070,34 @@ def _deck_clearance(ch):
     return np.asarray(ch["n"], np.float64), half, float(ch.get("dd") or DECK_FULL_DEPTH)
 
 
+DECK_OVER_TUBE_MIN = 0.3    # m: the thinnest slab drawn over a tunnel's roof
+
+
+def _decks_over_tubes(decks, tunnel_chunks):
+    """The deck chunks right over a tunnel's roof made no deeper than the room over its ceiling ("dd"): their slab and
+    girders, as deep as the span asks (deck_depth), hung into the tunnel's lanes (D Street over the 3rd Street Tunnel's
+    mouth in Washington, 38.89486,-77.01409: 3.9 m left of 5). The tunnel's roof carries the street there."""
+    tubes = []
+    for c in tunnel_chunks:
+        if c.get("tunnel") and not c.get("no_tube") and len(c["n"]) >= 2:
+            n = np.array(c["n"], np.float64)[:, :3]
+            n[:, 2] += float(c.get("tunnel_h") or roadmesh.TUNNEL_H)
+            tubes.append(np.c_[n[:-1], n[1:], np.full(len(n) - 1, float(c["w"]) / 2 + roadmesh.TUNNEL_SHOULDER)])
+    if not tubes:
+        return
+    tubes = np.ascontiguousarray(np.concatenate(tubes))
+    fast.require(0, "deck_tube_room")
+    fast.require_abi("TUNNEL_SHAPE_ABI", 1, "deck_tube_room")
+    for ch in decks:
+        if not ch.get("deck") or ch.get("tunnel") or len(ch["n"]) < 2:
+            continue
+        dd = float(ch.get("dd") or DECK_FULL_DEPTH)
+        room = fast._ef.deck_tube_room(np.ascontiguousarray(np.asarray(ch["n"], np.float64)[:, :3]),
+                                       float(np.max(ch.get("ws") or ch["w"])) / 2, tubes, dd)
+        if room is not None:
+            ch["dd"] = round(max(DECK_OVER_TUBE_MIN, room), 3)
+
+
 def _box_meets(pts, box):
     """Do the points' box and box (x0, y0, x1, y1) meet?"""
     p = np.asarray(pts, np.float64)
@@ -18391,6 +18582,7 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
     if tunnels is not None:                     # TunnelProfiles: road surfaces and lines through tunnels
         tch = _tunnel_chunks(tunnels, cells, (x0, y0, x1, y1), terrain_paint, survey_markings)
         chunks.extend(tch)
+        _decks_over_tubes(bridge_out, tch)
         import roadmesh
         # (retaining walls: none in a tube either, its vault over them; between twin tunnels' carriageways one stood in
         # their shared mouth, GitHub #84)
@@ -19740,6 +19932,7 @@ class GeoTracker:
                       "content_cpu": 0.0, "skin_cpu": 0.0, "redo": 0, "redo_same": 0}
         self.closed = False
         self.redo = set()       # (gx, gy) sent, to be asked for again (redo_all): sent again only where they changed
+        self.compared = set()   # those of redo whose ground may have moved too (compare): their deck is looked at alone
         self.swap, self.swap_held, self.swap_staged = None, {}, 0      # (swap_begin)
         self.swap_versions = {}
         self.swap_prior = {}
@@ -19949,6 +20142,19 @@ class GeoTracker:
             self.skin_kept.discard(k)
             self.need = {nk: v for nk, v in self.need.items() if nk[0] != k}
 
+    def compare(self, keys):
+        """As again (their plans are others now: earthd.Server.late_switch), but what comes back the same as the
+        mod has is not sent (redo). A job running now began before: dropped, built again. Not in a swap: again."""
+        keys = set(keys)
+        if self.swap is not None or self.swap_sealed:
+            self.again(keys)
+            return
+        self.invalidated_jobs.update(self.futs[k] for k in keys.intersection(self.futs))
+        for k in keys & self.sent:
+            self.redo.add(k)
+            self.compared.add(k)
+            self.retry.pop(k, None)
+
     def exact_need(self, key, aid=None, frame=None):
         """({what: {pivot}} of tile key's parts whose exact variant for the anchor must be made, [what] of those
         whose base shape is exact enough again while the mod shows a variant)."""
@@ -20146,6 +20352,7 @@ class GeoTracker:
         self.deck_follow.pop(k, None)
         self.reskinning.discard(k)
         self.redo.discard(k)
+        self.compared.discard(k)
         self.info.pop(k, None)
         self.shown.pop(k, None)
         self.need = {nk: v for nk, v in self.need.items() if nk[0] != k}
@@ -20298,7 +20505,10 @@ class GeoTracker:
                     same_deck = (res.get("exact_deck_hash") is not None
                                  and res["exact_deck_hash"] == previous.get("exact_deck_hash")
                                  and (self.shown.get(key) or {}).get("deck") == aid)
-                    ex = {w: path for w, path in ex.items() if managed and w == "deck" and not same_deck}
+                    ex = {w: path for w, path in ex.items()
+                          if (managed or key in self.compared) and w == "deck" and not same_deck}
+        if content and not res.get("stale"):
+            self.compared.discard(key)
         if stage_deck and content:
             self.swap_decks.pop(key, None)
         if stage_deck and "deck" in ex:

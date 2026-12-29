@@ -188,6 +188,26 @@ class PlacesTest(unittest.TestCase):
         self.assertEqual(len(cranes), 1)
         self.assertTrue(places.TC_H * places.TC_SCALE[0] - 1e-6 <= cranes[0][6] <= places.TC_H * places.TC_SCALE[1] + 1e-6)
 
+    def test_hoarding_stands_in_no_tunnel_lanes(self):
+        # (Washington, I-395 at E Street: a site mapped over a tunnel the DEM shows open had its hoarding across both
+        # carriageways; near_roads has no tunnels)
+        got = self.rows(FakeMD(land_use=feats("land_use", [("c1", mapgeom.POLYGON, [rect(-60, -40, 60, 40)],
+                                                            "construction", {"landuse": "construction"})])))
+        fence = [r for r in got if r[0] == places.G_HOARD]
+        z = fence[0][3] - places.HOARD_LIFT
+        def tube(floor):
+            return [{"tunnel": True, "deck": True, "w": 14.0, "n": np.array([[5.0, -300.0, floor], [5.0, 300.0, floor]])}]
+        in_lanes = [r for r in fence if abs(r[2]) > 39.0 and -2.0 < r[1] < 12.0]
+        self.assertGreaterEqual(len(in_lanes), 12)              # both sides of the site cross the lanes
+        kept = places.clear_of_tubes(got, tube(z), BOX)         # the tunnel's floor is the ground: an open cut
+        self.assertFalse([r for r in in_lanes if r in kept])
+        self.assertLessEqual(len(got) - len(kept), len(in_lanes) + 5)       # the rest of the hoarding stays
+        opened = [{"open_lane": True, "w": 14.0, "n": tube(z)[0]["n"]}]     # as roads._tunnel_chunks gives an open part
+        self.assertEqual(places.clear_of_tubes(got, opened, BOX), kept)
+        self.assertEqual(places.clear_of_tubes(got, tube(z - 7.0), BOX), got)       # on the ground over its roof: stays
+        self.assertEqual(places.clear_of_tubes(got, [{**tube(z)[0], "tunnel": False}], BOX), got)
+        self.assertEqual(places.clear_of_tubes(got, [], BOX), got)
+
     def _crane_site(self):
         land = feats("land_use", [("c1", mapgeom.POLYGON, [rect(-60, -40, 60, 40)], "construction",
                                    {"landuse": "construction"})])
