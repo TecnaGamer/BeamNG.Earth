@@ -487,7 +487,7 @@ fn a_game_that_reads_late_gets_the_finished_block_and_no_raw_one() {
     wait("no finished block", 20, || s.files("") == RAW + FILES);
     thread::sleep(Duration::from_millis(500));
     let (mut answer, mut refused) = (None, 0);
-    while refused < count {
+    while refused < count || answer.is_none() {
         let msg = player.read();
         match msg["type"].as_str().unwrap() {
             "terrain_error" => refused += 1,
@@ -497,6 +497,7 @@ fn a_game_that_reads_late_gets_the_finished_block_and_no_raw_one() {
     }
     asks.join().unwrap();
     assert!(s.finished(&answer.unwrap()["terrain"]));
+    assert_eq!(player.rest(0.5), [json!(null); 0]);
     wait("the raw block is kept", 5, || s.files("") == FILES);
     stop(&mut s.server);
 }
