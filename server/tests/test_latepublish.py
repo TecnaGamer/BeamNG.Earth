@@ -1,5 +1,7 @@
 """earthd.Server.late_publish: the server's plan store exchanged whole while its threads read it."""
 import concurrent.futures
+import logging
+import multiprocessing
 import os
 import shutil
 import sys
@@ -18,9 +20,66 @@ import blockworker  # noqa: E402
 import earthd  # noqa: E402
 import grading  # noqa: E402
 import latework  # noqa: E402
+import mapcells  # noqa: E402
 import plancache  # noqa: E402
+import revisit  # noqa: E402
+import xproc  # noqa: E402
 from test_grading import FakeMD  # noqa: E402
 from test_roads import features, FRAME  # noqa: E402
+
+
+LINES = ([[(-300, 20), (300, 20)], [(0, -300), (0, 300)]], ["residential", "secondary"])
+
+
+def _worker(late, cache):
+    """A session's block process whose lidar is not in (ground 10 m, planned short), or a late one (12 m, complete)."""
+    def elev(la, lo):
+        if not late:
+            revisit.fault(lidar=True)
+        return (12.0 if late else 10.0) + 0.0 * np.asarray(la)
+    (blockworker.init_late if late else blockworker.init)(cache, True, True, True, False, False, None, logging.WARNING)
+    blockworker._s.md, blockworker.plan_elev = FakeMD(features(*LINES)), elev
+    blockworker._s.dem = types.SimpleNamespace(sample=lambda la, lo, z: elev(la, lo))      # (none offline)
+
+
+def _places():
+    la, lo, _ = FRAME.enu_to_geodetic(np.linspace(-200, 200, 50), np.linspace(-30, 60, 50), 0.0)
+    return np.asarray(la), np.asarray(lo)
+
+
+def _heights():
+    return blockworker._s.anchor(1, 0.0, 0.0)[0].apply(*_places(), np.zeros(50))
+
+
+def _rss():
+    import budget
+    return budget.resident_mb()
+
+
+class TwoProcessTest(unittest.TestCase):
+    def test_the_next_job_after_the_publish_reads_complete(self):
+        """Real processes, started as on Windows (spawn): the run's file is all that tells the session's."""
+        cache = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, cache, True)
+        ctx = multiprocessing.get_context("spawn")
+        with mock.patch.dict(os.environ, {plancache.RUN_ENV: "run1", xproc.RUN_ENV: "run1"}):
+            live, late = (earthd.poolsmod.RespawningPool(name, 1, mp_context=ctx, initializer=_worker,
+                                                         initargs=(name == "late", cache)) for name in ("live", "late"))
+            try:
+                short = live.submit(_heights).result(120)
+                cells = sorted({tuple(int(v) for v in mapcells.cell_of(a, b)) for a, b in zip(*_places())})
+                boxes = [late.submit(blockworker.late_plan, *c).result(120) for c in cells]
+                self.assertTrue(all(isinstance(b, list) and b for b in boxes), boxes)
+                if os.environ.get("BNGE_TEST_RSS"):
+                    print("late process: %.0f MB" % late.submit(_rss).result(60))
+                np.testing.assert_array_equal(live.submit(_heights).result(120), short, "read before the publish")
+                plancache.late_append(blockworker.late_file(cache), cells)
+                after = live.submit(_heights).result(120)
+                self.assertFalse(np.array_equal(after, short))
+                np.testing.assert_array_equal(after, late.submit(_heights).result(120), "not the complete plans")
+            finally:
+                live.shutdown(wait=True)
+                late.shutdown(wait=True)
 
 
 class SwapTest(unittest.TestCase):
