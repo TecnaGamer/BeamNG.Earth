@@ -1574,9 +1574,12 @@ def place(roads, walks, box, curb_h=0.15, wires=None, town=False, left_hand=Fals
     def mapped_along(fid):      # are there mapped poles along this road (mappedpoles.py draws those instead)?
         return fid in poles_along
 
-    def overhead(fid):          # does this road's line run on poles (not buried)?
+    def overhead(fid):          # may this road get guessed utility poles?
         import franceroads
+        import mappedpoles
         sp = by_fid.get(fid, (None, None))[0]
+        if mappedpoles.mapped_only(country, sp is not None and sp.urban):
+            return False
         if sp is not None and franceroads.enabled(sp) and not sp.urban:
             return False
         if mapped_along(fid):
