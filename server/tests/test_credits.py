@@ -109,7 +109,7 @@ class WordingTest(unittest.TestCase):
         """The overlay names every source with the attribution CREDITS.md lists for it (and the
         settings page's line, earthd.ELEVATION_CREDIT, uses): word for word, so the licences'
         required wording is not paraphrased on screen."""
-        text = (Path(__file__).resolve().parents[2] / "CREDITS.md").read_text()
+        text = (Path(__file__).resolve().parents[2] / "CREDITS.md").read_text(encoding="utf-8")
         for i in ("img:usgs", "dem:mapterhorn"):
             kind = "Imagery: " if i.startswith("img:") else "Elevation: "
             self.assertIn(f'"{kind}{credits.full_label(i)}"', text, i)
@@ -214,7 +214,7 @@ class WordingTest(unittest.TestCase):
     def test_imagery_credits_match_credits_md(self):
         """Each imagery credit the settings page shows (hello.attribution: the chain's own wordings) is quoted word
         for word in a CREDITS.md row, which names its --imagery source."""
-        text = (Path(__file__).resolve().parents[2] / "CREDITS.md").read_text()
+        text = (Path(__file__).resolve().parents[2] / "CREDITS.md").read_text(encoding="utf-8")
         for name in [*imagery_regional.REGIONAL, "bcortho", "nzortho"]:
             if name in imagery.DEFAULT_CHAIN:       # (BNE_BCORTHO=0 leaves bcortho out of the chain, not the docs)
                 self.assertIn(imagery.SOURCES[name].attribution, imagery.ATTRIBUTION, name)
@@ -821,7 +821,7 @@ class FeatureSourcesTest(unittest.TestCase):
                     self.assertNotIn("model:3dmr", credits.feature_ids(conn))
                 conn.focus = (0.0, -5000.0)
                 self.assertNotIn("model:3dmr", credits.feature_ids(conn))
-        text = (Path(__file__).resolve().parents[2] / "CREDITS.md").read_text()
+        text = (Path(__file__).resolve().parents[2] / "CREDITS.md").read_text(encoding="utf-8")
         self.assertIn(f'"3D models: {credits.full_label("model:3dmr")}"', text)
 
     def test_position_index_tracks_add_remove_and_incomplete_files(self):
@@ -898,7 +898,7 @@ class FeatureSourcesTest(unittest.TestCase):
             self.assertEqual(credits.line({"lamps:hk"}), "Street lamps: HK Gov HyD (DATA.GOV.HK, CSDI)")
             with mock.patch.object(hklamps, "ON", False):
                 self.assertNotIn("lamps:hk", credits.feature_ids(conn))
-        text = (Path(__file__).resolve().parents[2] / "CREDITS.md").read_text()
+        text = (Path(__file__).resolve().parents[2] / "CREDITS.md").read_text(encoding="utf-8")
         self.assertIn(f'"{credits.line({"lamps:hk"})}"', text)
         self.assertIn(credits.full_label("lamps:hk"), text)
 
