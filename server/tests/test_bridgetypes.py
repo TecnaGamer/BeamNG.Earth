@@ -8,6 +8,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import bridgetypes as bt  # noqa: E402
+import fast  # noqa: E402
 import geodesy  # noqa: E402
 import roadmesh  # noqa: E402
 
@@ -189,6 +190,35 @@ class TrussTest(unittest.TestCase):
         _, moved = bt.truss_members([long], info, lambda xy: np.zeros(len(xy)), wet, with_piers=True,
                                     road_lines=road)
         self.assertTrue(all(abs(p[0] - x_end) > bt.ROAD_GAP_M for p in moved))
+
+    @unittest.skipUnless(hasattr(fast._ef, "deck_truss_depths"), "a kernel without deck_truss_depths")
+    def test_deck_truss_over_a_motorway(self):
+        # GitHub #1744: a truss an eighth of its span deep hung into the lanes of the motorway under it
+        info = {"type": bt.NBI_DECK_TRUSS, "span": 100.0}
+        flat = lambda xy: np.zeros(len(xy))                         # noqa: E731
+        road = [(np.array([[7.0, -80.0], [7.0, 80.0]]), 10.0)]      # (its line and half its width)
+
+        def low(beams, inside):
+            z = [p[2] for b in beams for p in b[:2] if inside(abs(p[0] - 7.0))]
+            return min(z) if z else None
+
+        part = [deck(z=17.0)]
+        plain = bt.truss_members(part, info, flat)
+        self.assertLess(low(plain, lambda d: d < 10.0), bt.HEADROOM_M, "the case: into the lanes")
+        beams = bt.truss_members(part, info, flat, road_lines=road)
+        self.assertGreaterEqual(low(beams, lambda d: d < 10.0), bt.HEADROOM_M - 1e-6)
+        self.assertAlmostEqual(low(beams, lambda d: d > 60.0), low(plain, lambda d: d > 60.0), msg="its full depth away")
+        # no room for one over the road: none there, the rest stays
+        part = [deck(z=17.0)]
+        high = [(np.array([[7.0, -80.0], [7.0, 80.0]]), 10.0)]
+        bank = lambda xy: np.where(np.abs(np.asarray(xy)[:, 0] - 7.0) < 12.0, 10.0, 0.0)     # noqa: E731
+        beams = bt.truss_members(part, info, bank, road_lines=high)
+        self.assertIsNone(low(beams, lambda d: d < 10.0))
+        self.assertGreater(len(beams), 10)
+        # a lower deck of the same chain counts too
+        under = (np.array([[7.0, -80.0], [7.0, 80.0]]), np.array([4.0, 4.0]), 12.0)
+        beams = bt.truss_members([deck(z=17.0), under], info, flat)
+        self.assertGreaterEqual(low(beams, lambda d: d < 6.0), 4.0 + bt.HEADROOM_M - 1e-6)
 
     def test_mesh(self):
         info = {"type": bt.NBI_THROUGH_TRUSS, "span": 180.0}

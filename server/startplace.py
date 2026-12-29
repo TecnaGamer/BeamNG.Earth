@@ -5,10 +5,10 @@ game's own files in its user folder): the server loads that place while the game
 The mod's order: the place picked in the level select (settings/cloud/game-state.json, levels.beamng_earth's
 defaultSpawnPointName: "bne_place_<id>", one of the saved places in settings/beamngEarth_places.json; "bne_random": a
 random road, unknown here), else where the car was last (settings/beamngEarth_lastpos.json, places.notePosition),
-else the newest recent place. The game writes its file names in lower case on Linux (cpupin.player_settings).
+else the newest recent place, else its default start (DEFAULT: preload_point only). The game writes its file names in
+lower case on Linux (cpupin.player_settings).
 """
 import json
-import math
 import os
 
 GAME_STATE = ("settings", "cloud", "game-state.json")
@@ -18,6 +18,18 @@ MAX_BYTES = 1 << 20     # a file larger than this is not read (none of the three
 LEVEL = "beamng_earth"
 RANDOM = "bne_random"
 PREFIX = "bne_place_"
+DEFAULT = (36.596718, -118.169991)      # core.lua's DEFAULT_LAT, DEFAULT_LON (test_preload_place.py compares them)
+
+
+def start_point(user_dir):
+    """(lat, lon, why) of the level start's teleport, or None (no user folder, a random start, nothing saved yet)."""
+    if not user_dir:
+        return None
+    import fast
+    fast.require(726, "level start place")
+    if getattr(fast._ef, "START_PLACE_ABI", None) != 1:
+        raise fast.NativeMissing(f"level start needs START_PLACE_ABI 1: {fast.REBUILD}")
+    return fast._ef.start_place(user_dir, MAX_BYTES)
 
 
 def _read(user_dir, parts):
@@ -38,44 +50,18 @@ def _read(user_dir, parts):
     return None
 
 
-def _latlon(d):
-    if not isinstance(d, dict):
-        return None
-    try:
-        lat, lon = float(d["lat"]), float(d["lon"])
-    except (KeyError, TypeError, ValueError, OverflowError):    # (an integer past float's range: no place)
-        return None
-    if not (math.isfinite(lat) and math.isfinite(lon) and -90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0):
-        return None
-    return lat, lon
-
-
-def start_point(user_dir):
-    """(lat, lon, why) of the level start's teleport, or None (no user folder, a random start, nothing saved yet)."""
-    if not user_dir:
-        return None
+def _chosen(user_dir):
+    """The spawn point picked in the level select (levelinfo.lua chosen), or None. For preload_point alone: the kernel
+    answers None both for a random start and with nothing saved."""
     gs = _read(user_dir, GAME_STATE)
     lv = gs.get("levels", {}).get(LEVEL) if isinstance(gs, dict) and isinstance(gs.get("levels"), dict) else None
-    name = lv.get("defaultSpawnPointName") if isinstance(lv, dict) else None
-    places = _read(user_dir, PLACES)
-    places = places if isinstance(places, dict) else {}
-    if name == RANDOM:
-        return None
-    if isinstance(name, str) and name.startswith(PREFIX):
-        try:
-            pid = int(name[len(PREFIX):])
-        except ValueError:
-            pid = None
-        for p in places.get("places") or []:
-            if isinstance(p, dict) and p.get("id") == pid:
-                got = _latlon(p)
-                if got:
-                    return got[0], got[1], "the level select's place"
-    got = _latlon(_read(user_dir, LASTPOS))
-    if got:
-        return got[0], got[1], "where the car was last"
-    recent = places.get("recent") or []
-    got = _latlon(recent[0]) if recent else None
-    if got:
-        return got[0], got[1], "the newest recent place"
-    return None
+    return lv.get("defaultSpawnPointName") if isinstance(lv, dict) else None
+
+
+def preload_point(user_dir):
+    """start_point, and with nothing saved yet the mod's default start: the place to load ahead (preload.py). The
+    elevation session's mode is chosen by start_point alone (earthd.run: a player's first start stays pinned)."""
+    got = start_point(user_dir)
+    if got is not None or not user_dir or not os.path.isdir(user_dir) or _chosen(user_dir) == RANDOM:
+        return got
+    return DEFAULT + ("the mod's default start",)

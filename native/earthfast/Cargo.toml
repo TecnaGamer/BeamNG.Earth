@@ -9,10 +9,19 @@ license = "MIT"
 name = "earthfast"
 crate-type = ["cdylib"]
 
+[workspace]
+members = ["transport"]
+default-members = [".", "transport"]
+# (the new server's crates have their own lock files)
+exclude = ["vendor", "float-cache", "ground-query", "world-host"]
+
 [dependencies]
+earth-transport = { path = "transport" }
 # The road surface + bridge rewrite (BNE_ROADSYS): the lane graph, profiles, partition, product and M0 audit kernels, a
 # crate of this repo (no dependencies of its own)
 roadsys = { path = "../roadsys" }
+# Without its default features: app_paths and steam only, no dependencies. The rest is the native launcher's.
+earth-launcher = { path = "../launcher", default-features = false }
 # Earth Radio's station DB, propagation and tuner (native/radio, feature `db`: serde / serde_json, already in this lock),
 # included in every version 668 module.
 radio = { path = "../radio", default-features = false, features = ["db"] }
@@ -34,6 +43,12 @@ turbojpeg-sys = { version = "=1.2.0", path = "vendor/turbojpeg-sys-1.2.0", defau
 zstd = { version = "0.13", default-features = false }
 # Stable traffic-piece priority, compatible with the original route stream's BLAKE2s-64 priorities.
 blake2 = "0.10"
+# BeamMP's wire format uses a modified Base64 alphabet and SHA-1 item IDs.
+# These versions implement the existing plugin protocol (MIT or Apache-2.0).
+base64 = "0.23.1"
+sha1 = { version = "0.10.7", default-features = false }
+# Decode one bounded plan stream using the existing locked zlib-rs (Zlib).
+zlib-rs = { version = "0.6.8", default-features = false, features = ["std"] }
 # Coupled road profiles: native sparse convex QP solver (Apache-2.0); no BLAS or Python optimizer at runtime.
 clarabel = { version = "0.11.1", default-features = false, features = ["serde"] }
 # The direction signs' faces drawn in the kernel (dirsigns_face.rs): glyphs rasterised by fontdue (pure Rust, MIT /
@@ -46,10 +61,12 @@ pulldown-cmark = { version = "0.13", default-features = false }
 # Overture's PMTiles (pmtiles.rs): gzip directories and tiles (flate2's pure-Rust miniz_oxide backend, MIT / Apache-2.0)
 # and the tiles' JSON-string properties (serde_json, MIT / Apache-2.0); both were in the lock file already (png, clarabel)
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
-# raw_value (host/merge.rs, the pose merge: a pose's values kept as their raw text): adds the RawValue type only, no
-# dependency, no change to how anything else parses; serde itself (already in the lock file through serde_json and
-# clarabel, 1.0.229) named directly for its Deserializer / MapAccess traits. 2026-11-16.
-serde_json = { version = "1", features = ["raw_value"] }
+# raw_value (transport/src/merge.rs, the pose merge: a pose's values kept as their raw text): adds the RawValue type, no
+# dependency. It also gives one object key a meaning when anything is parsed into a Value: before 1.0.157, text nested
+# under that key got past the depth limit and overflowed the stack (RUSTSEC-2026-0650), so nothing older. serde itself
+# (already in the lock file through serde_json and clarabel, 1.0.229) named directly for its Deserializer / MapAccess
+# traits. 2026-11-16.
+serde_json = { version = "1.0.157", features = ["raw_value"] }
 serde = { version = "1", default-features = false, features = ["std"] }
 # Deterministic maths (dm.rs): sin / cos / atan2 / hypot / exp / pow ... in pure Rust, the same bits on every platform
 # (the C library's differ between glibc versions, mingw and the UCRT: GitHub #1169). rust-lang's port of musl's libm,
@@ -138,7 +155,8 @@ libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
 # SharedGate locks byte zero, like the workers using msvcrt.locking. Already in Cargo.lock.
-windows-sys = { version = "=0.61.2", features = ["Win32_Storage_FileSystem", "Win32_System_IO"] }
+# privacyregion reads local time zone and country settings with the same Windows API crate.
+windows-sys = { version = "=0.61.2", features = ["Win32_Storage_FileSystem", "Win32_System_IO", "Win32_Globalization", "Win32_System_Registry"] }
 pyo3 = { version = "0.30", features = ["generate-import-lib"] }   # links python3.dll without a Python install (cross builds)
 # gpu.rs dxgi_preemption: the adapter's DXGI_ADAPTER_DESC2 preemption granularity for the server's log (2026-11-27).
 # Microsoft's windows crate at the version wgpu-hal's DX12 backend already builds (Cargo.lock), with the DXGI feature
@@ -148,8 +166,10 @@ windows = { version = "=0.58.0", default-features = false, features = ["Win32_Gr
 [patch.crates-io]
 anyhow = { version = "=1.0.104", path = "vendor/anyhow-1.0.104" }
 cmake = { version = "=0.1.58", path = "vendor/cmake-0.1.58" }
-# PyO3 0.30.1 (crates.io archive sha256 229ca13b..., as Cargo.lock) with one patch: src/internal/exit_guard.rs, threads
+# PyO3 0.30.1 (crates.io archive sha256 229ca13b..., as Cargo.lock) with two local patches
+# 1. In src/internal/exit_guard.rs, threads
 # that would attach while the interpreter shuts down park instead of being ended by CPython < 3.14's pthread_exit
 # (a forced unwind through Rust frames: crashes / hangs at exit, 2026-11-24); hooked into its two attach points
 # (SuspendAttach::drop, AttachGuard::do_attach_unchecked in src/internal/state.rs)
+# 2. In src/types/slice.rs, release the three integers borrowed by PySlice_New.
 pyo3 = { version = "=0.30.1", path = "vendor/pyo3-0.30.1" }

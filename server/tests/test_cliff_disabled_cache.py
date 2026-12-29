@@ -88,6 +88,11 @@ class DisabledKeysTest(unittest.TestCase):
             self.assertFalse(_has_cliff_part(off))
             self.assertEqual(off, _without_one(on, ON.cache_key))
 
+    def test_projection_only_changes_geo_content(self):
+        wall = cliffsettings.CliffSettings(projected=True)
+        self.assertEqual(_roads_parts(OFFS[0]), _roads_parts(wall))
+        self.assertEqual(_roadsg_parts(OFFS[0]), _without_one(_roadsg_parts(wall), wall.content_parts[0]))
+
     def test_finished_far_key(self):
         with mock.patch.object(revisit, "code_key", return_value="same-generation"):
             for settings in OFFS:

@@ -53,6 +53,16 @@ class ViewTest(unittest.TestCase):
             self.assertIs(v[sid], sid in experimental.DEFAULT_ON, sid)      # (on by default: tq279)
         self.assertEqual(srvrestart.view(None), v, "no file: the defaults")
 
+    def test_season_date(self):
+        for bad in (None, "01-00", "1-01", "02-30", "04-31", "13-01", "00-15", "01-01x", "manual", 101, False, {}):
+            self.assertEqual(srvrestart.view({"seasonDate": bad})["seasonDate"], "real")
+        for date in ("real", "02-29", "10-27", "12-31"):
+            start, _ = srvrestart.start_view(None, environ={}, settings={"seasonDate": date})
+            self.assertEqual(start["seasonDate"], date)
+            self.assertEqual(srvrestart.season_mode("auto", start), date if date != "real" else "auto")
+            for option in ("off", "spring", "fall", "winter"):
+                self.assertEqual(srvrestart.season_mode(option, start), option)
+
     def test_a_run_without_a_supervisor_shows_what_it_runs(self):
         # (earthd --user-dir by hand: the file's default-on switches were never applied, Codex r277 #5)
         v, _ = srvrestart.start_view(None, environ={}, settings={"version": 5})
@@ -399,6 +409,15 @@ from netclient import Client  # noqa: E402
 
 class SessionTest(test_server.ServerHarness):
     """In a session: hello names the start-time values and the supervisor; the request's answers."""
+
+    def test_hello_with_manual_date(self):
+        self.server.start_settings = srvrestart.view({"seasonDate": "10-27"})
+        self.server.season_mode = srvrestart.season_mode("auto", self.server.start_settings)  # imagery off
+        self.c.send({"type": "hello", "protocol": 4, "format": self.MOD_FORMAT, "modVersion": "0.4.0"})
+        m, _ = self.c.until(lambda m: m["type"] == "hello", 10)
+        self.assertEqual(m["season"], "auto")
+        self.assertEqual(m["startSettings"]["seasonDate"], "10-27")
+        self.assertEqual(self.server.wear_arg()["season"], "10-27")
 
     def test_hello_and_request(self):
         self.server.start_settings = srvrestart.view({"version": 3, "expDropRails": True})

@@ -96,12 +96,16 @@ do
     if want then hid = hid + 1 end
   end
   T.check(ok and hid > 100, 'every tree within CLEAR_M of a sign hidden, no other (' .. hid .. ' hidden of 20,000)')
+  -- (the compiler off: count() has its traces' memory too, up to 22 KB here in 1 run of 30, and it hides garbage the
+  -- compiled code avoids)
+  if jit then jit.off(); jit.flush() end
   collectgarbage('collect')
   collectgarbage('stop')
   local kb = collectgarbage('count')
   for i = 1, 20000 do townsigns.hides('deciduous', (i % 200) - 100.5, (i % 170) - 85.25, A) end
   kb = collectgarbage('count') - kb
   collectgarbage('restart')
+  if jit then jit.on() end
   T.check(kb < 16, ('20,000 tree rows checked: %.1f KB of garbage'):format(kb))
 end
 

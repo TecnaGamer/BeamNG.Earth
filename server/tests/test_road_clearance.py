@@ -4,6 +4,7 @@ blocking the road", GitHub #523 #543 #1184 #433 #74."""
 import os
 import sys
 import unittest
+from unittest import mock
 
 import numpy as np
 
@@ -36,15 +37,46 @@ def street(half=4.0, y=100.0):
     return np.array([[-100.0, y, 400.0, y]]), np.array([half])
 
 
-def items_of(rings, cw, ml=None, heights=None, classes=None, roofs=None):
+def items_of(rings, cw, ml=None, heights=None, classes=None, roofs=None, decks=None, ground=flat, levels=None,
+             stations=None, min_heights=None, roads_xy=None):
     n = len(rings)
     attrs = {"class": classes or ["house"] * n, "height": heights or [7.0] * n, "roof_shape": roofs or ["flat"] * n}
     if ml is not None:
         attrs["src_dataset"] = ["Microsoft ML Buildings" if m else "OpenStreetMap" for m in ml]
+    if levels is not None:
+        attrs["level"] = levels
+    if min_heights is not None:
+        attrs["min_height"] = min_heights
     f = Feats([f"b{i}" for i in range(n)], rings, **attrs)
     stats = {}
-    out = bld.tile_buildings(FRAME, 0, 0, 256, 256, [f], flat, carriageways=cw, clear_stats=stats)
+    out = bld.tile_buildings(FRAME, 0, 0, 256, 256, [f], ground, carriageways=cw, clear_stats=stats,
+                             decks=decks, stations=stations, roads_xy=roads_xy)
     return out, stats
+
+
+def line(*pts):
+    e, n = np.array(pts, np.float64).T
+    la, lo, _ = FRAME.enu_to_geodetic(e, n, 0.0)
+    return np.stack([lo, la], 1)
+
+
+def stations_of(tracks=(), marks=(), track_classes=None, mark_classes=None):
+    """bld.station_marks over a roads layer of railway tracks (polylines, tile metres) and an infrastructure layer of
+    transit features (rings), as the cells give them."""
+    rl = Feats([f"r{i}" for i in range(len(tracks))] or ["none"], [line(*t) for t in tracks] or [line((0, 0), (1, 0))],
+               subtype=["rail"] * len(tracks) or ["road"], **{"class": track_classes or ["subway"] * len(tracks)
+                                                             or ["residential"]})
+    il = Feats([f"m{i}" for i in range(len(marks))] or ["none"], list(marks) or [ll(0, 0, 1, 1)],
+               **{"class": mark_classes or ["platform"] * len(marks) or ["kerb"]})
+    return bld.station_marks(FRAME, [rl], [il], 0, 0)
+
+
+LENOX = ll(20, 10, 137, 197)        # (Lenox MARTA's outline: 137 x 197 m over the junction, the street through it)
+LENOX_TRACK = ((80, -40), (80, 260))      # (the North Line through it, under the streets)
+LENOX_PLATFORM = ll(75, 130, 10, 60)
+# (the public streets round it, as road_lines gives them: on the real tile none runs inside the outline (road_through 0
+# m); the carriageway the cut can't clear is the station's own drive, a service road road_lines doesn't take)
+LENOX_STREETS = [np.array([[-100.0, -30.0], [400.0, -30.0]]), np.array([[-10.0, -100.0], [-10.0, 400.0]])]
 
 
 def depth(items, cw):
@@ -106,6 +138,127 @@ class RoadClearanceTest(unittest.TestCase):
             if s.min_h <= 0.5:
                 self.assertAlmostEqual(bld.base_z(s, a, b) + s.height, under, places=6)
 
+    def test_a_station_complex_outline_the_road_runs_through_is_left_out(self):
+        """Lenox MARTA station, Atlanta: building=train_station drawn 137 x 197 m over the open junction, the North
+        Line's tracks and the platform inside it (2026-11-21), its drive's carriageway through it and the public streets
+        round it (as the real tile has them: road_tile_items passes roads_xy)."""
+        cw = street()
+        st = stations_of([LENOX_TRACK], [LENOX_PLATFORM])
+        for given in ("marks", "a call"):
+            with self.subTest(given), mock.patch.object(bld, "ROAD_CLEAR_STATION_ON", True):
+                out, stats = items_of([LENOX], cw, heights=[15.0], classes=["train_station"], roads_xy=LENOX_STREETS,
+                                      stations=st if given == "marks" else (lambda: st))
+                self.assertEqual(stats, {"osm_station_dropped": 1})
+                self.assertEqual(out, [])
+        with mock.patch.object(bld, "ROAD_CLEAR_STATION_ON", False):
+            out, stats = items_of([LENOX], cw, heights=[15.0], classes=["train_station"], roads_xy=LENOX_STREETS,
+                                  stations=st)
+        self.assertEqual(stats, {"osm_passage": 1})
+
+    def test_a_real_terminus_over_its_own_tracks_stays_by_default(self):
+        """The review of #1556 (2026-12-27): the rule's evidence (a large outline, its tracks and a platform inside it)
+        describes a real terminus hall too, and one service road no cut clears then deleted it. The sizes and heights
+        are the map's of the buildings that went; no switch patched: what a player gets."""
+        for name, w, d, h in (("London Paddington", 120.0, 252.0, 6.6), ("Kyoto", 100.0, 206.0, 24.0),
+                              ("Amsterdam Centraal", 100.0, 168.0, 6.6)):
+            hall = ll(10, 100.0 - d / 2, w, d)
+            st = stations_of([((30, -60), (30, 300)), ((40, -60), (40, 300))], [ll(32, 40, 6, 100)])
+            with self.subTest(name):
+                out, stats = items_of([hall], street(), heights=[h], classes=["train_station"], stations=st)
+                self.assertNotIn("osm_station_dropped", stats)
+                self.assertGreater(sum(abs(bld._area2(np.asarray(s.ring)[:, :2])) / 2 for s, _a, _b in out), 0.8 * w * d)
+                # (its evidence is the rule's: with it on the hall goes, why it is in no setting)
+                with mock.patch.object(bld, "ROAD_CLEAR_STATION_ON", True):
+                    self.assertEqual(items_of([hall], street(), heights=[h], classes=["train_station"], stations=st)[1],
+                                     {"osm_station_dropped": 1})
+
+    def test_the_station_rule_is_in_no_setting(self):
+        import experimental
+        self.assertNotIn("BNE_ROAD_CLEAR_STATION", open(experimental.__file__, encoding="utf-8").read())
+
+    def test_a_station_a_public_street_runs_through_stands_over_it_as_before(self):
+        """A public street through the outline for ROAD_THROUGH_M or more makes it a structure over the street
+        (tile_buildings' over-road lift), before road_clearance: the station rule never sees it."""
+        cw = street()
+        st = stations_of([LENOX_TRACK], [LENOX_PLATFORM])
+        calls = []
+        orig = bld._station_outline
+        with mock.patch.object(bld, "ROAD_CLEAR_STATION_ON", True), \
+                mock.patch.object(bld, "_station_outline", lambda *a: calls.append(1) or orig(*a)):
+            out, stats = items_of([LENOX], cw, heights=[15.0], classes=["train_station"], stations=st,
+                                  roads_xy=LENOX_STREETS + [np.array([[-100.0, 100.0], [400.0, 100.0]])])
+        self.assertNotIn("osm_station_dropped", stats)
+        self.assertEqual(calls, [])
+        self.assertTrue(out and all(s.min_h > 0.5 for s, _a, _b in out))
+
+    def test_a_pitched_station_is_measured_on_its_footprint_not_its_roof_box(self):
+        """An L-shaped pitched-roof station of 1,900 m2 (its drawn roof: the 3,600 m2 box) with the tracks in the box's
+        empty corner: not an outline."""
+        ring = line((20, 10), (80, 10), (80, 30), (40, 30), (40, 70), (20, 70), (20, 10))
+        self.assertLess(abs(bld._area2(np.c_[np.array([20, 80, 80, 40, 40, 20.0]), np.array([10, 10, 30, 30, 70, 70.0])]))
+                        / 2, bld.ROAD_CLEAR_STATION_MIN_M2)
+        st = stations_of([((65, -40), (65, 260))], [ll(60, 40, 10, 20)])
+        with mock.patch.object(bld, "ROAD_CLEAR_STATION_ON", True):
+            out, stats = items_of([ring], street(y=20.0), heights=[12.0], classes=["train_station"], roofs=["gabled"],
+                                  stations=st)
+        self.assertNotIn("osm_station_dropped", stats)
+        self.assertTrue(out)
+
+    def test_a_station_with_only_a_road_crossing_keeps_its_passage(self):
+        """The review of #1556: a failed trim or a road crossing is no evidence of a complex outline: no tracks or no
+        platform inside it (or none near the tile) keeps the passage / pieces rule, tall or low."""
+        cw = street()
+        for name, st in (("no evidence passed", None), ("none near", stations_of()),
+                         ("tracks only", stations_of([LENOX_TRACK])), ("platform only", stations_of(marks=[LENOX_PLATFORM])),
+                         ("tracks beside it", stations_of([((200, -40), (200, 260))], [LENOX_PLATFORM])),
+                         # (300 m of track over a 20 m wide outline is 20 m inside it, wherever the segment's middle lies)
+                         ("a track across", stations_of([((-110, 100), (190, 100))], [ll(35, 90, 10, 10)])),
+                         ("a tram", stations_of([LENOX_TRACK], [LENOX_PLATFORM], track_classes=["tram"])),
+                         ("a bus stop's kerb", stations_of([LENOX_TRACK], [LENOX_PLATFORM], mark_classes=["kerb"])),
+                         ("a stop position", stations_of([LENOX_TRACK], [LENOX_PLATFORM],
+                                                         mark_classes=["stop_position"]))):
+            with self.subTest(name), mock.patch.object(bld, "ROAD_CLEAR_STATION_ON", True):
+                own = ll(30, 10, 20, 197) if name == "a track across" else LENOX
+                out, stats = items_of([own], cw, heights=[15.0], classes=["train_station"], stations=st)
+                self.assertEqual(stats, {"osm_passage": 1})
+                self.assertTrue(out)
+                out, stats = items_of([own], cw, heights=[3.0], classes=["train_station"], stations=st)
+                self.assertNotIn("osm_station_dropped", stats)
+
+    def test_a_real_concourse_over_a_street_keeps_its_passage(self):
+        """The review of #1556: a station concourse mapped over the street (level 1: Buckhead's over GA-400, its
+        tracks and platform under it; or a min_height) is a building over the road, not an outline: as before."""
+        cw = street()
+        st = stations_of([LENOX_TRACK], [LENOX_PLATFORM])
+        with mock.patch.object(bld, "ROAD_CLEAR_STATION_ON", True):
+            out, stats = items_of([LENOX], cw, heights=[15.0], classes=["train_station"], levels=[1.0], stations=st,
+                                  roads_xy=LENOX_STREETS)
+            self.assertEqual(stats, {"osm_passage": 1})
+            self.assertEqual(len([s for s, _a, _b in out if s.min_h > 0.5]), 1, "its passage over the road")
+            out, stats = items_of([LENOX], cw, heights=[15.0], classes=["train_station"], min_heights=[6.0],
+                                  stations=st, roads_xy=LENOX_STREETS)
+            self.assertEqual(stats, {})
+            self.assertEqual([round(s.min_h, 1) for s, _a, _b in out], [6.0], "the whole of it over the road")
+
+    def test_a_small_station_or_a_bus_terminal_a_road_runs_through_keeps_its_passage(self):
+        cw = street()
+        st = stations_of([LENOX_TRACK], [LENOX_PLATFORM])
+        with mock.patch.object(bld, "ROAD_CLEAR_STATION_ON", True):
+            for cls, ring in (("train_station", ll(60, 80, 30, 60)), ("transportation", LENOX)):
+                out, stats = items_of([ring], cw, heights=[15.0], classes=[cls], stations=st)
+                self.assertEqual(stats, {"osm_passage": 1}, cls)
+
+    def test_station_marks(self):
+        """Tracks at every level but trams, transit platforms / stations only, each feature once."""
+        tracks, marks = stations_of([LENOX_TRACK, ((0, 0), (10, 0))], [LENOX_PLATFORM, ll(5, 5, 2, 2)],
+                                    track_classes=["subway", "tram"], mark_classes=["platform", "bicycle_parking"])
+        self.assertEqual(len(tracks), 1)
+        self.assertAlmostEqual(float(tracks[0][0, 1]), -40.0, delta=0.01)
+        self.assertEqual(len(marks), 5)
+        self.assertTrue((np.abs(marks[:, 0] - 80) <= 5.01).all())
+        far = stations_of([((2000, 0), (2100, 0))], [ll(2000, 0, 5, 5)])
+        self.assertEqual((len(far[0]), len(far[1])), (0, 0))
+
     def test_a_low_shed_on_the_roads_line_is_left_out_a_low_house_keeps_its_pieces(self):
         cw = street()
         out, stats = items_of([ll(20, 97, 6, 6), ll(60, 85, 10, 40)], cw, heights=[3.0, 3.0])
@@ -133,6 +286,18 @@ class RoadClearanceTest(unittest.TestCase):
         self.assertTrue(np.allclose(seg[:, [1, 3]], 100.0, atol=0.5), "the driveway left out, the street once")
         self.assertAlmostEqual(float(half[0]), roads.road_specs(f)[0].width / 2, places=6)
 
+    def test_roads_of_unknown_class_are_cleared_like_streets(self):
+        # (Overture's "unknown" roads are drawn; buildings stood 2.5 m into one at Beja, GitHub #1500)
+        f = features([[(-200, 100), (300, 100)]], ["unknown"], ids=["osm-unknown-1500"])
+        cw = bld.carriageway_segments(FRAME, [f], 0, 0)
+        self.assertIsNotNone(cw, "its carriageway is cleared")
+        seg, half = cw
+        self.assertAlmostEqual(float(half[0]), roads.road_specs(f)[0].width / 2, places=6)
+        edge = float(seg[0, 1]) + float(half[0])
+        out, stats = items_of([ll(20, edge - 0.6, 12, 10)], (seg, half))       # a house 0.6 m over the edge
+        self.assertEqual(stats, {"osm_trimmed": 1})
+        self.assertLessEqual(depth(out, (seg, half)), 0.0)
+
     def test_raceways_are_cleared_like_streets(self):
         # Spa-Francorchamps: machine-learned footprints 4-5 m from the track's centre line, on its 12 m asphalt
         f = features([[(-200, 100), (300, 100)]], ["raceway"], ids=["osm-raceway-126835638"])
@@ -148,6 +313,33 @@ class RoadClearanceTest(unittest.TestCase):
         out, stats = items_of([ll(20, edge - 0.6, 12, 10)], (seg, half))       # a pit building 0.6 m over the edge
         self.assertEqual(stats, {"osm_trimmed": 1})
         self.assertLessEqual(depth(out, (seg, half)), 0.0)
+
+
+def inland(la, lo):
+    return np.full(np.shape(la), 10.0)          # (at sea level a building beside a deck stands on it: on_deck)
+
+
+def bridge(z, y=100.0, width=8.0):
+    """A bridge deck along y, z over the inland ground, as blockworker._tile_decks gives it."""
+    return [(np.array([[-100.0, y], [400.0, y]]), np.array([10 + z, 10 + z], np.float64), width)]
+
+
+@unittest.skipUnless(hasattr(fast._ef, "footprint_deck_clear"), "the loaded earthfast has no footprint_deck_clear")
+class DeckClearanceTest(unittest.TestCase):
+    """GitHub #1437: a building stands up through the road of a bridge's low end."""
+
+    def test_a_mapped_wall_through_the_deck_is_cut_to_its_edge(self):
+        out, stats = items_of([ll(20, 102, 12, 10)], None, decks=bridge(2.5), ground=inland)
+        self.assertEqual(stats, {"osm_trimmed": 1})
+        self.assertGreaterEqual(out[0][0].ring[:, 1].min(), 104.0 + bld.ROAD_CLEAR_MARGIN_M - 1e-6)
+
+    def test_a_machine_learned_block_deep_in_the_deck_is_left_out(self):
+        self.assertEqual(items_of([ll(20, 102, 12, 10)], None, ml=[True], decks=bridge(2.5), ground=inland), ([], {"ml_dropped": 1}))
+
+    def test_a_building_under_or_beside_the_deck_stays(self):
+        for ring, z in ((ll(20, 102, 12, 10), 7.5), (ll(20, 104.2, 12, 10), 2.5)):
+            out, stats = items_of([ring], None, ml=[True], decks=bridge(z), ground=inland)
+            self.assertEqual((len(out), stats), (1, {}), f"deck at {z}")
 
 
 def tunnel(points, width=5.5):

@@ -34,7 +34,7 @@ OUTPUT_MODULES = (
     "decisions", "l0roads", "sidewalks", "guardrails", "tunnellids", "subsea", "deckspans", "railroadseam",
     "junctions", "roadcorners", "medians", "medianbarriers", "railprofile", "railbridges", "portals", "germanroads",
     "franceroads", "europewalks", "roadsurf", "lidarz", "pmtiles", "hrdem", "lidarbc", "mtarchive", "polardem",
-    "bdtopo", "blockworker", "specs", "tapers", "experimental")
+    "bdtopo", "hkbuildings", "hklamps", "blockworker", "specs", "tapers", "experimental")
 
 # BNGE_* reads of those modules that change no output, and why.
 NO_OUTPUT = {
@@ -91,6 +91,8 @@ NO_OUTPUT = {
     "BNGE_PMT_BASE": "where Overture's tiles are read",
     "BNGE_MT_BINDINGS": "where Mapterhorn's archive list is read",
     "BNGE_BDTOPO_WAIT": "a wait (when a tile is built, not what)",
+    "BNGE_HK_LAMPS_WAIT": "a wait (when a tile is built, not what)",
+    "BNGE_HK_BUILDINGS_WAIT": "a wait (when a tile is built, not what)",
     "BNGE_DEM_STATS": "statistics",
     "BNGE_FARTRACE": "a trace",
     "BNGE_JOBTRACE": "tq384's opt-in job trace (jobtrace.py): records only; no argument, order, lock or output "
@@ -142,6 +144,7 @@ class EnvReadTest(unittest.TestCase):
         self.assertFalse(revisit.keyed_env("BNGE_DEM_CDN"))
         self.assertFalse(revisit.keyed_env("BNE_TELEMETRY"))
         self.assertFalse(revisit.keyed_env("BNE_LANGUAGE"), "the launcher's interface language builds no different world")
+        self.assertFalse(revisit.keyed_env("BNE_START_PRELOAD"), "a test tool without it finds a player's kept items")
         self.assertTrue(revisit.keyed_env("BNE_ROADSURF"))
 
     def test_retired_tunnels_switch_keys_as_unset(self):
@@ -170,9 +173,25 @@ class EnvReadTest(unittest.TestCase):
         self.assertNotIn(name, revisit.SWITCH_VERSIONS)
         self.assertNotIn(name, revisit.UNKEYED_VALUES)
 
+    def test_the_launchers_notes_are_no_switches(self):
+        """What the launcher tells the server of the packaged app (selfupdate: the AppImage's path and file, a copy an
+        update restarted) is in no key: the Linux app keeps in its first session after an update, and before its
+        file is replaced, what later sessions find."""
+        import selfupdate
+        notes = {selfupdate.APP_PATH_ENV: "/d/BeamNG.Earth.AppImage", selfupdate.APP_ID_ENV: "1:2",
+                 selfupdate.RESTARTED_ENV: "1"}
+
+        def keys(more):
+            env = {k: v for k, v in os.environ.items() if k not in notes}
+            with mock.patch.dict(os.environ, dict(env, **more), clear=True), \
+                    mock.patch.object(revisit, "_switches", []), mock.patch.object(revisit, "_code", []):
+                return revisit.code_key(), revisit.switches_key(), revisit.plans_switches_key()
+        self.assertEqual(keys(notes), keys({}))
+        self.assertNotEqual(keys({"BNE_ANOTHER": "1"}), keys({}))
+
     def test_on_only_switch(self):
-        """BNE_MT_ENDPOINT, the one on-only name left: keyed only when on (one spelling for every on value)."""
-        self.assertEqual(revisit.ON_ONLY, ("BNE_MT_ENDPOINT",))
+        """BNE_MT_ENDPOINT and BNE_MAPPED_FOOTPATHS (PR #1614): keyed only when on (one spelling for every on value)."""
+        self.assertEqual(revisit.ON_ONLY, ("BNE_MT_ENDPOINT", "BNE_MAPPED_FOOTPATHS"))
 
 # Every BNGE_* name the server (server/**/*.py but its tests), the native module (native/earthfast/src/**/*.rs) and
 # launcher.py read, as the terrain blocks' and chunks' base key (blockcache.env_key) treats it: KEYED (in the key: any
@@ -182,7 +201,6 @@ class EnvReadTest(unittest.TestCase):
 # PLANCACHE, ... that change output). The route-only set is 1.11.0's (v1.11.0-beta, a335e9730) plus NEW_ROUTE: a
 # default install's env_key and place-note filenames (_latest_path) stay 1.11.0's (Codex r294b-livelate P2).
 KEYED, ROUTE = "keyed", "route-only"
-_PER_RUN = "pre-existing, tracked separately (per-run value set by earthd; tq293-envkey-pernrun-names)"
 _KEPT = "keyed as in 1.11.0 (Codex r294b-livelate P1: output or accepted-answer identity not shown unchanged)"
 ENV_INVENTORY = {
     # --- route-only: 1.11.0's own (a335e9730's _ENV_IGNORED) ---
@@ -193,6 +211,7 @@ ENV_INVENTORY = {
     "BNGE_BLOCK_NOTE_LOG": (ROUTE, "a log line of what a place's note is keyed by"),
     "BNGE_BUDGET": (ROUTE, "budget: the memory tier forced (process counts and caches)"),
     "BNGE_CACHE_DIR": (ROUTE, "the cache folder (launcher sets it)"),
+    "BNGE_CACHE_WALK_BACKGROUND": (ROUTE, "cache: the I/O priority of the start-up walk and prunes on Windows (when, not what)"),
     "BNGE_CACHE_WALK_DELAY_S": (ROUTE, "cache: when the eviction walk starts"),
     "BNGE_CATCHUP_LEND": (ROUTE, "earthd: the game's cores lent while catching up (scheduling)"),
     "BNGE_CATCHUP_LEND_NORMAL": (ROUTE, "earthd: ... also at normal priority (scheduling)"),
@@ -277,6 +296,7 @@ ENV_INVENTORY = {
     "BNGE_WARM_READ": (ROUTE, "staging: files read ahead to warm the OS cache"),
     "BNGE_WIN_TRIM": (ROUTE, "budget: Windows working-set trim"),
     # --- route-only: new on this branch (NEW_ROUTE); none is set by any server start ---
+    "BNGE_RANGE_MAP": (ROUTE, "rangeread: a worker keeps its blocks as their files' mappings or as copies, the same bytes"),
     "BNGE_LIVE_LATE": (ROUTE, "earthd build_roads_geo: which pool runs a live road rebuild (same job, same args)"),
     "BNGE_LATE_PROCS": (ROUTE, "latework.processes: the late pool's process count (which process runs a job)"),
     "BNGE_ROAD_SLOTS": (ROUTE, "earthd: the road pool as n 1-process pools or one n-process executor (same jobs)"),
@@ -288,6 +308,7 @@ ENV_INVENTORY = {
     "BNGE_LOCKS_LOCAL": (ROUTE, "xproc.local_locks: the switch for where the lock and claim files go (auto/on/off); which file a lock is, never what is made; stripped from BNGE_SERVER_ENV's key too"),
     "BNGE_XPROC_LOCAL": (ROUTE, "xproc: the run's folder for lock and claim files, set by earthd (where, not what); stripped from BNGE_SERVER_ENV's key too"),
     "BNGE_XPROC_ROOT": (ROUTE, "xproc: the cache folder whose locks go to that folder, set by earthd (where, not what); stripped from BNGE_SERVER_ENV's key too"),
+    "BNGE_XPROC_WAITS": (ROUTE, "xproc.py / pools.py: per-run external lock wait folder; watchdog scheduling only, changes no kept byte"),
     # --- keyed ---
     "BNGE_ROAD_ORDER": (KEYED, "earthd (tq528 D6, set by no start, default off): the default tier's road pool order (roads first, trees after a grace); not shown to change no kept byte (trees batch composition, who plans), and ROUTE would need blockcache._ENV_IGNORED, inside the closure"),
     "BNGE_3DMR_KEEP_WEDGES": (KEYED, "threedmr: skips the wedge clean-up (model geometry)"),
@@ -332,13 +353,16 @@ ENV_INVENTORY = {
     "BNGE_GPU_DECK": (KEYED, "gpu.rs: the Deck's GPU policy (GPU or CPU kernels)"),
     "BNGE_GPU_DRIVING": (KEYED, "gpu.rs: GPU while driving on the Deck (GPU or CPU kernels)"),
     "BNGE_GPU_LOG": (KEYED, "fast: GPU log lines; keyed as in 1.11.0"),
-    "BNGE_GPU_OWNER": (KEYED, _PER_RUN),
+    "BNGE_GPU_OWNER": (ROUTE, "the server's process id (fast.gpu_owner): which process may use the graphics card, never "
+                              "what a block holds"),
     "BNGE_GPU_PARK_S": (KEYED, "gpu.rs: when the GPU is parked (GPU or CPU kernels)"),
     "BNGE_GRADED_SHARE": (KEYED, _KEPT),
     "BNGE_GRAVITY_NMAX": (KEYED, "gravity: the EGM2008 degree (heights)"),
     "BNGE_GROUND_SQUARE": (KEYED, "heightmap: the ground square's size (block geometry)"),
     "BNGE_GUTTER_FETCH": (KEYED, "imagery: photo gutters fetched (photo pixels)"),
     "BNGE_HANDOVER_DUMP": (KEYED, "blockworker: a probe's dump; keyed as in 1.11.0"),
+    "BNGE_HK_BUILDINGS_WAIT": (KEYED, _KEPT),
+    "BNGE_HK_LAMPS_WAIT": (KEYED, _KEPT),
     "BNGE_HOST": (KEYED, "protocol: the native host on or off; keyed as in 1.11.0"),
     "BNGE_HOST_MERGE": (KEYED, _KEPT),
     "BNGE_HOST_RECORD": (KEYED, "protocol: a session recording; keyed as in 1.11.0"),
@@ -374,7 +398,8 @@ ENV_INVENTORY = {
     "BNGE_OVERTURE_DEDUP_ALWAYS": (KEYED, "overture: dedup policy; keyed as in 1.11.0"),
     "BNGE_OVERTURE_RELEASE": (KEYED, "overture: the map data release (launcher sets it)"),
     "BNGE_PADS_REFRESH": (KEYED, "earthd: pads refreshed while in use; keyed as in 1.11.0"),
-    "BNGE_PAGES_SESSION": (KEYED, _PER_RUN),
+    "BNGE_PAGES_SESSION": (ROUTE, "the run's folder of its weekly builds' names (pagesdata.start_session): the builds "
+                                  "are in the keys themselves (MapData.versions, else blockcache._own_run)"),
     "BNGE_PAINT_STATS": (KEYED, _KEPT),
     "BNGE_PAINT_WORKER": (KEYED, "earthd: which process paints; keyed as in 1.11.0"),
     "BNGE_PLANCACHE": (KEYED, _KEPT + ": also bypasses persisted and baked plans"),
@@ -417,11 +442,14 @@ IGNORED_UNREAD = {
 # (BNGE_XPROC_LOCAL and BNGE_XPROC_ROOT are the exception to "set by no start": earthd sets them for its own workers,
 # from BNGE_LOCKS_LOCAL; where lock files go, never what is made.)
 # Route-only on this branch, keyed in 1.11.0 (a user who set one by hand gets new keys once). The server start sets
-# only these: BNGE_XPROC_LOCAL and BNGE_XPROC_ROOT for its own workers (above), and BNGE_DEM_LEDGER_KEY in a tokened
-# session, whose keys are the start's own anyway; none of the others.
+# only these: BNGE_XPROC_LOCAL and BNGE_XPROC_ROOT for its own workers (above), BNGE_DEM_LEDGER_KEY in a tokened
+# session, and BNGE_PAGES_SESSION and BNGE_GPU_OWNER, whose values are new at every start (keyed, no start found a
+# block of an earlier one); none of the others.
 NEW_ROUTE = frozenset({"BNGE_LIVE_LATE", "BNGE_LATE_PROCS", "BNGE_ROAD_SLOTS", "BNGE_BRIDGE_LANE", "BNGE_JOBTRACE",
                        "BNGE_JOBTRACE_RUN", "BNGE_SHORT_CLIMB", "BNGE_MAPDATA_MB", "BNGE_DEM_LEDGER_KEY",
-                       "BNGE_LOCKS_LOCAL", "BNGE_XPROC_LOCAL", "BNGE_XPROC_ROOT", "BNGE_DEC_STATS"})
+                       "BNGE_LOCKS_LOCAL", "BNGE_XPROC_LOCAL", "BNGE_XPROC_ROOT", "BNGE_XPROC_WAITS",
+                       "BNGE_DEC_STATS", "BNGE_CACHE_WALK_BACKGROUND", "BNGE_PAGES_SESSION", "BNGE_GPU_OWNER",
+                       "BNGE_RANGE_MAP"})
 # 1.11.0's _ENV_IGNORED (v1.11.0-beta, a335e9730), frozen: the rest of the set must stay exactly this.
 A335_IGNORED = frozenset({
     "BNGE_AHEAD_BATCH", "BNGE_BAKE_FETCH", "BNGE_BLOCKCACHE", "BNGE_BLOCKCACHE_MB", "BNGE_BLOCK_NOTE_LOG", "BNGE_BUDGET",

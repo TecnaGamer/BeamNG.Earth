@@ -2,8 +2,8 @@
 beeches, oaks, other conifers and other broadleaves, from ForestPaths' European Tree Genus Map 2020 (early access,
 De Keersmaecker et al. 2025, Zenodo 10.5281/zenodo.13341104, CC BY 4.0), counted per 0.05 degree cell by
 tools/build_treegenus.py (treegenus_2020.npz beside the modules: uint16 counts (7, rows, columns) from its north-west
-corner; its layout checked when read, a missing file raises). Nothing reads it yet (PR #1545's maps land first,
-unused): the species rules are to read it for the conifers' share and Europe's species where it has a say."""
+corner; its layout checked when read, a missing file raises). The species rules
+(vegetation.py) read it for the conifers' share and Europe's species where it has a say."""
 import os
 import threading
 

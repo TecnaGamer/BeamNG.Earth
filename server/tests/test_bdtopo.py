@@ -8,6 +8,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 
@@ -144,6 +145,130 @@ class JoinTest(unittest.TestCase):
     def test_no_match_no_new_attrs(self):
         self.assertIsNone(bdtopo.join(layer([square(6.0, 44.0)]), self.recs))
         self.assertIsNone(bdtopo.join(layer([square(self.lon, self.lat)]), bdtopo.EMPTY))
+
+
+class UnmatchedTest(unittest.TestCase):
+    def setUp(self):
+        self.lon, self.lat = 5.4474, 43.5297
+        self.recs = bdtopo.Records(bdtopo.parse([
+            # 0: matches the first map footprint
+            feature(square(self.lon, self.lat), cleabs="BAT_MATCHED", hauteur=14.2,
+                    altitude_minimale_toit=209.0, altitude_maximale_toit=211.0, nombre_d_etages=4,
+                    materiaux_des_murs="10", materiaux_de_la_toiture="10", usage_1="Commercial et services"),
+            # 1 & 2: two cadastre buildings both inside the second map footprint (neither is unmatched)
+            feature(square(self.lon + 0.001, self.lat, 0.00004), cleabs="BAT_CAD_A", hauteur=5.0, nombre_d_etages=1),
+            feature(square(self.lon + 0.00104, self.lat, 0.00006), cleabs="BAT_CAD_B", hauteur=11.0, nombre_d_etages=3),
+            # 3 & 4: two unmatched rural buildings (given out of order to verify deterministic ~ign:<id> sort)
+            feature(square(self.lon + 0.003, self.lat), cleabs="BAT_RURAL_2", hauteur=7.5,
+                    altitude_minimale_toit=100.0, altitude_maximale_toit=102.0, nombre_d_etages=2,
+                    nombre_de_logements=1, materiaux_des_murs="10", materiaux_de_la_toiture="10",
+                    usage_1="Résidentiel"),
+            feature(square(self.lon + 0.002, self.lat), cleabs="BAT_RURAL_1", hauteur=6.0,
+                    nombre_d_etages=1, usage_1="Agricole", materiaux_des_murs="60", materiaux_de_la_toiture="10"),
+            # 5: outside the cell bounds -> not owned by this cell
+            feature(square(self.lon + 0.05, self.lat), cleabs="BAT_OUTSIDE", hauteur=8.0, nombre_d_etages=2),
+        ]))
+
+    def test_unmatched_sorted_and_the_map_untouched(self):
+        # the map has 3 footprints: 0 holds BAT_MATCHED's point, 1 both cadastre buildings', 2 no record
+        f = layer([square(self.lon, self.lat), square(self.lon + 0.001, self.lat), square(self.lon + 0.005, self.lat)],
+                  height=[np.nan, np.nan, 9.5])
+        bounds = (self.lon - 0.001, self.lat - 0.001, self.lon + 0.01, self.lat + 0.01)
+        got = bdtopo.unmatched([f, None], self.recs, bounds)
+        self.assertEqual(list(got.ids), ["~ign:BAT_RURAL_1", "~ign:BAT_RURAL_2"])
+        self.assertEqual(len(f), 3)
+        a = got.attrs
+        self.assertAlmostEqual(float(a["height"][0]), 6.0, places=3)
+        self.assertEqual([str(v) for v in a["height_src"]], ["ign_bdtopo_eave", "ign_bdtopo"])
+        self.assertEqual([str(v) for v in a["class"]], ["farm_auxiliary", "house"])
+        self.assertEqual([str(v) for v in a["facade_material"]], ["wood", "stone"])
+        self.assertEqual({str(v) for v in a["src_dataset"]}, {"IGN_BDTOPO"})
+        self.assertAlmostEqual(float(a["height"][1]), 9.5, places=3)
+
+    def _md(self, d, feats, layers, fail=()):
+        """A map data stand-in: layers {CellKey: buildings Features}; the cells of fail raise."""
+        def cell(k, layers=("buildings",), kind="demand"):
+            if k in fail:
+                raise IOError("offline")
+            return SimpleNamespace(layers={"buildings": lay[k]})
+        lay = layers
+        src = bdtopo.Source(d, FakeFetcher(feats))
+        return SimpleNamespace(bdtopo=src, cell=cell)
+
+    def test_a_building_over_the_seam_is_tested_against_the_cell_beyond(self):
+        key = mapcells.cell_of(*AIX)
+        lon0, lat0, lon1, lat1 = key.bounds()
+        lat = (lat0 + lat1) / 2
+        east = mapcells.cell_of(lat, lon1 + 1e-4)
+        self.assertNotEqual(east, key)
+        # its middle in this cell, a wing over the seam; the map has the wing alone, wholly in the next cell
+        wing = [[lon1 - 3e-4, lat], [lon1 + 1e-4, lat], [lon1 + 1e-4, lat + 1e-4], [lon1 - 3e-4, lat + 1e-4],
+                [lon1 - 3e-4, lat]]
+        inner = square(lon1 - 0.004, lat)
+        feats = [feature(wing, cleabs="SEAM", hauteur=5.0), feature(inner, cleabs="INNER", hauteur=5.0)]
+        mapped = layer([square(lon1 + 2e-5, lat + 2e-5, 6e-5)])
+        with tempfile.TemporaryDirectory() as d:
+            md = self._md(d, feats, {key: mapgeom.empty("buildings"), east: mapped})
+            self.assertTrue(md.bdtopo.wait([key]))
+            got = bdtopo.extras(md, [key])
+            self.assertEqual([list(f.ids) for f in got], [["~ign:INNER"]])
+            self.assertIs(bdtopo.extras(md, [key])[0], got[0])          # (kept while the footprints are the same)
+        with tempfile.TemporaryDirectory() as d:                        # nothing mapped beyond: drawn whole
+            md = self._md(d, feats, {key: mapgeom.empty("buildings"), east: mapgeom.empty("buildings")})
+            self.assertTrue(md.bdtopo.wait([key]))
+            self.assertEqual(list(bdtopo.extras(md, [key])[0].ids), ["~ign:INNER", "~ign:SEAM"])
+        with tempfile.TemporaryDirectory() as d:                        # the cell beyond not at hand: not kept
+            md = self._md(d, feats, {key: mapgeom.empty("buildings")}, fail=(east,))
+            self.assertTrue(md.bdtopo.wait([key]))
+            n = revisit.faults()
+            self.assertEqual(bdtopo.extras(md, [key]), [])
+            self.assertGreater(revisit.faults(), n)
+
+    def test_records_not_here_are_a_fault_and_none_outside_france(self):
+        key = mapcells.cell_of(*AIX)
+        with tempfile.TemporaryDirectory() as d:
+            md = self._md(d, [], {})
+            n = revisit.faults()
+            self.assertEqual(bdtopo.extras(md, [key]), [])
+            self.assertEqual(revisit.faults(), n + 1)
+            self.assertEqual(bdtopo.extras(md, [mapcells.cell_of(39.29, -76.61)]), [])
+            self.assertEqual(revisit.faults(), n + 1)
+
+    def test_drawn_by_the_building_tiles(self):
+        import buildings
+        import geodesy
+        frame = geodesy.EnuFrame(self.lat, self.lon, 0.0)
+        got = bdtopo.unmatched([], self.recs, (self.lon + 0.0015, self.lat - 0.001, self.lon + 0.01, self.lat + 0.01))
+        items = buildings.tile_buildings(frame, 0.0, -200.0, 400.0, 200.0, [None, got],
+                                         lambda la, lo: np.zeros(np.shape(la)))
+        self.assertEqual(len(items), 2)
+        # (a built item's height is its walls': 9.5 m to the ridge is 7.5 m to the eaves and a 2 m roof)
+        self.assertEqual(sorted(round(float(it[0].height), 1) for it in items), [6.0, 7.5])
+
+    def test_trees_keep_off_the_buildings_the_map_lacks(self):
+        f = layer([square(self.lon, self.lat), square(self.lon + 0.001, self.lat)])
+        got = bdtopo.tree_mask(self.recs, [f])
+        self.assertEqual(list(got.ids), ["~ign:BAT_OUTSIDE", "~ign:BAT_RURAL_1", "~ign:BAT_RURAL_2"])
+        self.assertIsNone(bdtopo.tree_mask(None, [f]))
+
+    def test_a_station_takes_the_place_of_its_measured_canopy(self):
+        import gasstations
+        import geodesy
+        frame = geodesy.EnuFrame(self.lat, self.lon + 0.002, 0.0)
+        got = bdtopo.unmatched([], self.recs, (self.lon + 0.0015, self.lat - 0.001, self.lon + 0.01, self.lat + 0.01))
+        e, n = frame.geodetic_to_enu(self.lat, self.lon + 0.002, 0.0)[:2]
+        pad = np.array([[-5.0, -5.0], [12.0, -5.0], [12.0, 12.0], [-5.0, 12.0]]) + [float(e), float(n)]
+        site = SimpleNamespace(station=SimpleNamespace(x=float(e), y=float(n)), pad=[pad])
+        reach = gasstations.reach_of
+        gasstations.reach_of = lambda st: 150.0
+        try:
+            self.assertEqual(gasstations._on_pad(site, frame, [got]), ["~ign:BAT_RURAL_1"])
+        finally:
+            gasstations.reach_of = reach
+
+    def test_bdtopo_cache_is_managed(self):
+        import cache
+        self.assertIn("bdtopo", cache.MANAGED)
 
 
 class PlanTest(unittest.TestCase):

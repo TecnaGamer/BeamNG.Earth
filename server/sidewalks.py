@@ -156,6 +156,8 @@ CURB_STRIPS = STRIPS[:3]
 # the curb height counted too, so ramps keep their shape).
 LEAN = (0, 2, 5, 6, 7)
 LEAN_STRIPS = tuple((i, i + 1, 0, 0.0, 0.0) for i in range(len(LEAN) - 1))
+SLAB_STRIPS = ((0, 1, 0, V_BAND_LOW, V_LIGHT_LOW), (1, 2, 1, V_SLAB_IN, V_SLAB_OUT),
+               (2, 3, 0, V_LIGHT_LOW, V_BAND_LOW))
 LEAN_TOL_M = 0.03
 END_TAPER_M = 1.35
 
@@ -166,29 +168,8 @@ def simplify(pts, tol=LEAN_TOL_M):
     k = len(pts)
     if k <= 2:
         return np.arange(k)
-    keep = np.zeros(k, bool)
-    keep[0] = keep[-1] = True
-    stack = [(0, k - 1)]
-    while stack:
-        a, b = stack.pop()
-        if b - a < 2:
-            continue
-        seg = pts[b] - pts[a]
-        rel = pts[a + 1:b] - pts[a]
-        L2 = float(dnp.matmul(seg, seg))
-        if L2 > 0:
-            t = np.clip(dnp.matmul(rel, seg) / L2, 0.0, 1.0)
-            d = rel - t[:, None] * seg
-        else:
-            d = rel
-        d2 = (d * d).sum(1)
-        i = int(np.argmax(d2))
-        if d2[i] > tol * tol:
-            m = a + 1 + i
-            keep[m] = True
-            stack.append((a, m))
-            stack.append((m, b))
-    return np.nonzero(keep)[0]
+    fast.require(713, "line_thin")      # (linethin.rs; under 8 columns: the callers' lines have 2 to 6)
+    return fast._ef.line_thin(pts, float(tol))
 
 
 def _soft_parts(p):
@@ -237,10 +218,17 @@ def _soft_parts(p):
         s = section(a, b, 6)
         tip, direction = sample(s)
         # (v2: the tip at the reveal and back drop where it meets the middle: one cross-section there)
-        pr = profile(h if hv is None else float(dnp.interp(b if start else a, stations, hv)), w)
+        end = b if start else a
+        reveal = h if hv is None else float(dnp.interp(end, stations, hv))
         drop = v2.get("drop") if v2 is not None else None
-        if hv is not None and drop is not None and len(drop) == len(stations):
-            d = float(dnp.interp(b if start else a, stations, np.asarray(drop, np.float64)))
+        d = float(dnp.interp(end, stations, np.asarray(drop, np.float64))) \
+            if hv is not None and drop is not None and len(drop) == len(stations) else np.nan
+        flat_slab = bool(v2 and v2.get("vertical_back"))
+        if flat_slab:
+            top = reveal + w * CROSS_SLOPE
+            pr = np.array([[0., -SINK], [0., reveal], [w, top], [w, top - d if np.isfinite(d) else -SINK]])
+        else:
+            pr = profile(reveal, w)
             if np.isfinite(d):
                 pr[7] = (w + BACK_RUN * d, pr[6][1] - d)
         points = tip[:, None, :] + np.concatenate(
@@ -248,7 +236,7 @@ def _soft_parts(p):
             axis=2)
         t = (s - a) / width if start else (b - s) / width
         weight = (t * t) * (3 - 2 * t)
-        tips.append((points, weight, s - lo, direction, pr, slab))
+        tips.append((points, weight, s - lo, direction, pr, slab, flat_slab))
     return centre, tips
 
 
@@ -307,8 +295,12 @@ class Builder:
         from europewalks import LOW_EDGE_HEIGHT
 
         h = walk.get("height", walk.get("h", CURB_H))
-        style = {"h": h, "europe": walk.get("europe", False), "surface": walk.get("surface")}
-        town_mat = walk.get("town_mat", 1) if V2 else 1
+        surface = walk.get("surface")
+        european = walk.get("europe", False)
+        roadside_concrete = walk.get("mapped_slab") and surface in {"concrete", "slabs"}
+        style = {"h": h, "europe": european and not roadside_concrete,
+                 "surface": None if roadside_concrete else surface}
+        town_mat = walk.get("town_mat", 1) if V2 and not roadside_concrete else 1
         if V2 and style["surface"]:
             town_mat = TOWN_FOOTWAY.get(style["surface"]) or _ef.town_slab(style["surface"], "", False)
         if "corner" in walk:
@@ -323,17 +315,20 @@ class Builder:
             return
         width = walk.get("w", default_width)
         curb, out = run_geometry(walk["pts"], walk["side"], width, walk.get("end_n") if V2 else None)
-        slab = BRICK if town_mat != 1 or (walk.get("brick") and style["surface"] is None and "town_mat" not in walk) else 1
+        slab = BRICK if not roadside_concrete and (town_mat != 1 or (
+            walk.get("brick") and style["surface"] is None and "town_mat" not in walk)) else 1
         ramps = walk.get("ramps", ()) if h > LOW_EDGE_HEIGHT else ()
-        self.add_run(curb, out, width, caps=walk["caps"], ramps=ramps, slab=slab, taper=style["europe"],
+        self.add_run(curb, out, width, caps=walk["caps"], ramps=ramps, slab=slab, taper=european,
                      mat=int(walk.get("mat", 0)) or (town_mat if town_mat != 1 else 0), **style)
-        if V2 and len(curb) >= 2:
+        # Independently mapped pavements need the sampled profile in either material palette.
+        profiled = walk.get("mapped_slab") and "hv" in walk
+        if (V2 or profiled) and len(curb) >= 2:
             k = len(curb)
             roll = walk.get("roll", 0.0)
             # (a rolled kerb is mountable: driveways cross it as it is, vanilla's suburbs; a vertical one is lowered)
             lowered = h > LOW_EDGE_HEIGHT and float(np.max(roll)) < 0.5
             drives = sorted(walk.get("drives", ())) if lowered else []
-            self._v2_last({"hv": walk.get("hv"), "drop": walk.get("drop"),
+            self._v2_last({"hv": walk.get("hv"), "drop": walk.get("drop"), "vertical_back": bool(profiled),
                            "roll": np.broadcast_to(np.asarray(roll, np.float64), (k,)) if np.ndim(roll) == 0 else roll,
                            "drives": drives, "marks": walk.get("marks", ()), "front_widths": walk.get("front_widths", ())})
 
@@ -442,6 +437,9 @@ class Builder:
                     return np.full(n, default, np.float64)
                 v = np.asarray(v, np.float64).reshape(-1)
                 return v if len(v) == n else np.full(n, default, np.float64)
+            if v2.get("vertical_back"):
+                fast.require(704, "mapped footpath slabs (sidewalk_mesh2 kind 2)")
+                kind = 2
             kinds.append(kind)
             pts.append(np.asarray(P, np.float64)[:, :3])
             dirs.append(np.asarray(D, np.float64)[:, :2])
@@ -492,17 +490,18 @@ class Builder:
         if self._built is None:
             # Keep contiguous batches to preserve the order of the mesh pieces.
             from itertools import groupby
-            batches = [(style, list(ps)) for style, ps in groupby(self.pieces, key=lambda p: p[9:12])]
+            batches = [(style, list(ps)) for style, ps in
+                       groupby(self.pieces, key=lambda p: (*p[9:12], V2 or len(p) > 13))]
             if not batches:
-                batches = [((False, 0, None), [])]
+                batches = [((False, 0, None, V2), [])]
             full, lean = [], []
-            for (european, mat, surface), ps in batches:
+            for (european, mat, surface, profiled), ps in batches:
                 pieces, tips = [], []
                 for p in ps:
                     middle, ends = _soft_parts(p)
                     pieces.append(middle)
                     tips.extend(ends)
-                drawn, collision = self._native2(pieces) if V2 else self._native(pieces)
+                drawn, collision = self._native2(pieces) if profiled else self._native(pieces)
                 if tips:
                     drawn, collision = self._with_tips(drawn, collision, tips)
                 if european and not V2:
@@ -546,14 +545,18 @@ class Builder:
         samples = np.concatenate([points.reshape(-1, 3) for points, *_ in tips])
         z = np.asarray(self.ground(samples[:, 0], samples[:, 1])) if self.ground is not None else None
         full, lean, k = [drawn], [collision], 0
-        for points, weight, stations, direction, pr, slab in tips:
+        for points, weight, stations, direction, pr, slab, flat_slab in tips:
             count = points.shape[0] * points.shape[1]
             ground = points[:, :1, 2] + SINK if z is None else z[k:k + count].reshape(points.shape[:2])
             ground = np.where(np.isfinite(ground), ground, points[:, :1, 2] + SINK)
             points[:, :, 2] = weight[:, None] * points[:, :, 2] + (1 - weight[:, None]) * (ground - .005)
-            full.append(_tip_mesh(points, stations, direction, pr, STRIPS, self.origin, slab))
+            strips = SLAB_STRIPS if flat_slab else STRIPS
+            full.append(_tip_mesh(points, stations, direction, pr, strips, self.origin, slab))
             if self.col is not None:
-                lean.append(_tip_mesh(points[:, LEAN], stations, direction, pr[list(LEAN)], LEAN_STRIPS, self.origin))
+                if flat_slab:
+                    lean.append(_tip_mesh(points, stations, direction, pr, strips, self.origin))
+                else:
+                    lean.append(_tip_mesh(points[:, LEAN], stations, direction, pr[list(LEAN)], LEAN_STRIPS, self.origin))
             k += count
         return self._join(full), self._join(lean)
 
@@ -563,12 +566,18 @@ class Builder:
 
     def write(self, path):
         P, T, UV, M = self.arrays()
-        return cdae.write(path, P, T, uvs=UV, material=list(self.materials), tri_materials=M, object_name="walk")
+        return write_mesh(path, P, T, UV, list(self.materials), M)
 
     def write_collision(self, path):
         """The lean collision mesh (Builder(collision=True)) as a never-drawn collision shape."""
         P, T, UV, M = self.col.arrays()
-        return cdae.write(path, P, T, uvs=UV, material=MATERIALS[0], collision_only=True)
+        return write_mesh(path, P, T, UV, MATERIALS[0], collision=True)
+
+
+def write_mesh(path, points, triangles, uv, materials, tri_materials=None, *, collision=False):
+    """Export the swept profiles. General mesh closure can span long kerb and tile-edge loops with planar faces."""
+    return cdae.write(path, points, triangles, uvs=uv, material=materials, tri_materials=tri_materials,
+                      object_name="walk", collision_only=collision, close=False)
 
 
 class _Lean:
@@ -616,6 +625,42 @@ def _slab_edges(walk):
         return a[:, :2], b[:, :2]
     curb, out = run_geometry(walk["pts"], walk.get("side", 1), walk["w"])
     return curb[:, :2], curb[:, :2] + walk["w"] * out
+
+
+def back_tops(walks):
+    """The back edges of the draped v2 runs and corners among walks, z the slab's top there: [(k, 3)]."""
+    out = []
+    for walk in walks:
+        if "corner" in walk:
+            if walk["corner"].get("abs"):
+                out.append(np.asarray(walk["corner"]["outer"], np.float64)[:, :3])
+            continue
+        if walk.get("hv") is None or len(walk["hv"]) != len(walk["pts"]):
+            continue
+        curb, direction = run_geometry(walk["pts"], walk["side"], walk["w"], walk.get("end_n"))
+        arc = np.r_[0., np.cumsum(dnp.hypot(*np.diff(curb[:, :2], axis=0).T))]
+        front, back = (_ef.town_outline(curb, direction, walk["front_widths"]) if walk.get("front_widths") else
+                       (curb, np.column_stack((curb[:, :2] + walk["w"] * direction, curb[:, 2]))))
+        at = arc if len(front) == len(arc) else np.r_[0., np.cumsum(dnp.hypot(*np.diff(front[:, :2], axis=0).T))]
+        width = dnp.hypot(*(back[:, :2] - front[:, :2]).T)
+        out.append(np.column_stack((back[:, :2], front[:, 2] + dnp.interp(at, arc, walk["hv"]) + width * CROSS_SLOPE)))
+    return out
+
+
+def fit_areas(areas, walks):
+    """The paved areas' (townwalk.paving) points on the ground raised or lowered to the tops of the walks they meet, in
+    place (earthfast town_fit): at the ground + CURB_H they stood 2-4 cm off them (Paris, Place de la Concorde)."""
+    if not areas or not hasattr(fast._ef, "town_fit"):      # (a kernel before it: as before)
+        return
+    edges = back_tops(walks)
+    if not edges:
+        return
+    off = np.r_[0, np.cumsum([len(e) for e in edges])].tolist()
+    edges = np.ascontiguousarray(np.concatenate(edges))
+    for area in areas:
+        p = area["pts"]
+        top = np.column_stack((p[:, :2], p[:, 2] + CURB_H))
+        p[:, 2] = fast._ef.town_fit(np.ascontiguousarray(top, np.float64), edges, off) - CURB_H
 
 
 def _slab_quads(curb, back):

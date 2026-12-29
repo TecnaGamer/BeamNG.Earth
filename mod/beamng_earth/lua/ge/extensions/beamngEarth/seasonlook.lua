@@ -18,6 +18,13 @@ M.SPECIES = {
   { mats = { 'Birch_Leaves_01', 'm_birch_leaves_distant' }, merged = {}, folders = { 'trees_birch', 'trees_aspen' },
     tint = { 1.7, 1.3, 0.3 }, days = 10,
     winter = { 1.0, 0.9, 0.7 } },           -- (a leafless birch is not possible with its shape: pale instead)
+  -- a constant tint (always: every season, whatever the mode): East Coast USA's seeded grasses (the hay
+  -- meadows' heads m_seeded_grass_01, the reeds and tall grass m_seeded_grass_03) pale yellow-green, brighter than the
+  -- grass round them, near and far (the grass has no imposters)
+  { mats = { 'm_seeded_grass_01', 'm_seeded_grass_03' }, merged = {}, folders = {}, always = { 0.78, 0.85, 0.7 } },
+  -- the dry grasses (West Coast USA's m_grass_dry_01, Automation Test Track's m_grass_dry_02: the summer-dry
+  -- climates' and the steppes' straw) a light straw that shone gold over whole hillsides in a low sun: darker and a little less warm
+  { mats = { 'm_grass_dry_01', 'm_grass_dry_02' }, merged = {}, folders = {}, always = { 0.74, 0.72, 0.7 } },
 }
 -- (oaks turn last; folders: the species' tree shapes, whose far imposters (the engine's flat pictures of a whole tree,
 -- materials 'imposter_mat__<shape path>') take the same tint: they kept their summer green while the 3D trees in front
@@ -64,6 +71,14 @@ function M.springAmount(doy, lat)
   return math.max(0, 1 - math.abs(doy - (112 + shift)) / 22)
 end
 
+-- Grass dries a little later than the trees turn, then greens up as winter recedes.
+function M.grassDormancy(m, doy, lat, factor)
+  if m == 'winter' then return factor end
+  if m == 'fall' then return 0.5 * factor end
+  if m ~= 'auto' or not lat then return 0 end
+  return math.min(1, 0.65 * M.fallAmount(doy - 10, lat) + M.winterAmount(doy, lat)) * factor
+end
+
 -- Pure: a factor {r, g, b, a} times the tint blended by amount t.
 function M.blend(orig, tint, t)
   return { orig[1] * (1 + (tint[1] - 1) * t), orig[2] * (1 + (tint[2] - 1) * t), orig[3] * (1 + (tint[3] - 1) * t),
@@ -78,12 +93,32 @@ local function parse(s)
   return { v[1] or 1, v[2] or 1, v[3] or 1, v[4] or 1 }
 end
 
+-- The World page saves one complete MM-DD or 'real'. As in server/srvrestart.py, Feb 29 and March 1
+-- share day 60 of the 365-day cycle. No clock or time-zone conversion for a fixed date.
+local monthDays = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 }
+function M.parseDate(value)
+  if type(value) ~= 'string' then return nil end
+  local m, d = value:match('^(%d%d)%-(%d%d)$')
+  m, d = tonumber(m), tonumber(d)
+  if not monthDays[m] or d < 1 or d > (m == 2 and 29 or monthDays[m]) then return nil end
+  for i = 1, m - 1 do d = d + monthDays[i] end
+  return { month = m, yday = d }
+end
+
+local fixedDate
+function M.date() return fixedDate or os.date('*t') end
+
 local mode = nil        -- the server's hello.season ('auto', 'fall'), nil = off
 local orig = {}         -- material name -> { field, factor } as found
 local applied = {}      -- material name -> the amount applied
 local lastCheck = -math.huge
 
-function M.setMode(m) mode = m end
+function M.setMode(m, date)
+  mode = m
+  fixedDate = m == 'auto' and M.parseDate(date) or nil
+  lastCheck = -math.huge
+end
+function M.getMode() return mode end     -- (groundcover.lua: the grass's season)
 
 -- Winter's snow (server BNE_WINTER: hello.snow, the 'snow' message; nil without): winterlook.lua and baretrees.lua (the
 -- bare deciduous trees), loaded only when the server has winter on (nothing otherwise, not even the modules).
@@ -94,7 +129,7 @@ function M.setSnow(s)
   require('beamngEarth/winterlook').set(s)
   if s ~= nil then bare = require('beamngEarth/baretrees') end
   if bare then
-    bare.set(s, mode)
+    bare.set(s, mode, M.date().yday)
     if s == nil then bare, bareLat = nil, nil end
   end
 end
@@ -106,6 +141,7 @@ end
 -- Pure: the tint of a species {tint, days, winter} on day doy at lat for mode: the strongest of its fall (its own
 -- timing, eased), winter and spring tints, as {r, g, b} multipliers and that amount.
 function M.speciesTint(sp, mode_, doy, lat)
+  if sp.always then return sp.always, 1 end
   local f, w, s
   if mode_ == 'fall' then f, w, s = 1, 0, 0
   elseif mode_ == 'winter' then f, w, s = 0, 1, 0
@@ -191,17 +227,19 @@ function M.update(inOurLevel, lat, koppen, leaf)
   local now = os.clock()
   if now - lastCheck < M.CHECK_S then return end
   lastCheck = now
-  if bare then bare.resume(mode) end      -- (a level started again in the same server session)
+  local doy, f = M.date().yday, M.climateFactor(koppen)
+  local grass = package.loaded['beamngEarth/groundcover']
+  if grass and grass.setDormancy then grass.setDormancy(M.grassDormancy(mode, doy, lat, f)) end
+  if bare then bare.resume(mode, doy) end      -- (a level started again in the same server session)
   -- winter's trees carry their season in their shapes, the same at every distance (baretrees.lua: bare, tinted
   -- copies or stock): the stock leaf materials are not tinted meanwhile
   if bare and bare.tinting and bare.tinting() then
     if next(applied) ~= nil then untintAll() end
     return
   end
-  local doy, f = tonumber(os.date('*t').yday), M.climateFactor(koppen)
   for _, sp in ipairs(M.SPECIES) do
     local tint, t = M.speciesTint(sp, mode, doy, lat)
-    t = t * f
+    if not sp.always then t = t * f end        -- (a constant tint: in climates without seasons too)
     for _, n in ipairs(sp.mats) do pcall(tintOne, n, 'baseColorFactor', tint, t) end
     for _, n in ipairs(sp.merged) do pcall(tintOne, n, 'diffuseColor', tint, t) end
   end
