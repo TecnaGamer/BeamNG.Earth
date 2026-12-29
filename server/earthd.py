@@ -3844,39 +3844,37 @@ class Server:
             pool.shutdown(wait=False, cancel_futures=True)
             log.info("late work: its process closed")
 
-    def late_cars(self):
-        """The cars' places [(lat, lon)], None for one that is not known: a game between two places, no pose since its
-        anchor was committed (its focus is a guess then). A game with no ground and no roads of ours (in the main menu)
-        has no car: a block on its way to it is marked with the others (late_mark)."""
-        out = []
-        for c in list(self.connections):
-            if c.hm_key is None and c.late_held is None and not c.roads.sent and not c.roads.building:
-                continue
-            anchor = self.anchors.get(c.active) if c.active is not None else None
-            if anchor is None or c.pose_aid != c.active or c.teleport_pending:
-                out.append(None)
-                continue
-            la, lo, _ = anchor.frame.enu_to_geodetic(*c.focus, 0.0)
-            out.append((float(la), float(lo)))
-        return out
+    def late_blocks(self):
+        """The keys of the blocks in use, of every connection: the one each game stands on, those committed and handed out
+        last, those being built or painted again. No late plans are published near them (late_clear), so that none of
+        them is ever built again for late data."""
+        return ({c.hm_key for c in list(self.connections) if c.hm_key is not None} | set(self.hm_committed)
+                | set(self.hm_sent) | set(self.hm_inflight) | set(getattr(self, "hm_repainting", ())))
 
-    def late_clear(self, boxes, cars=None):
-        """Is every connection's car NEAR_CLEAR_M from the degree boxes (one whose place is not known: near)?"""
-        cars = Server.late_cars(self) if cars is None else cars
-        return not len(boxes) or not any(p is None or lateground.near(boxes, *p, lateground.NEAR_CLEAR_M)
-                                         for p in cars)
+    def late_clear(self, boxes, blocks=None):
+        """Is every block in use lateground.LATE_PAD_M from the degree boxes? (One of an anchor gone: no car is there.)"""
+        near = {}
+        for key in Server.late_blocks(self) if blocks is None else blocks:
+            anchor = self.anchors.get(key[0])
+            if anchor is None:
+                continue
+            if key[0] not in near:
+                near[key[0]] = lateground.frame_boxes(anchor.frame, boxes, lateground.LATE_PAD_M)
+            if lateground.on_block(near[key[0]], lateground.block_box(key, self.layout.block)):
+                return False
+        return True
 
     def late_look(self, now):
         """The event loop, at a pose, once a cell came late: the areas of late_log every car is clear of are published
         (at most every LOOK_S, none while a block is built again). Is a publishing under way?"""
         if self.late_publishing is None and self.late_log and now >= self.late_look_at and not self.late_making:
             self.late_look_at = now + lateground.LOOK_S
-            cars = Server.late_cars(self)
+            blocks = Server.late_blocks(self)
             rest = self._late_rest(now)
             go = []
             for area in lateground.areas(list(self.late_log)):
                 boxes = np.concatenate([b for _c, b, _l in area])
-                if Server.late_clear(self, boxes, cars) and not any(
+                if Server.late_clear(self, boxes, blocks) and not any(
                         lateground.on_block(lateground.frame_boxes(f, boxes, lateground.BOX_PAD_M), b) for f, b in rest):
                     go += area
             if go:

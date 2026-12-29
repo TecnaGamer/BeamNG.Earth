@@ -24,7 +24,10 @@ LOOK_S = 2.0            # s between two looks whether the cars are clear of the 
 REBUILDS = 3            # late builds of one block a session: then no cell under it is published while a game is on it
 REBUILD_S = 60.0        # s (times its late builds so far) before cells under a block a game is on are published again
 FAILED_S = 30.0         # s before cells whose publishing failed are looked at again
-BOX_PAD_M = 100.0       # m round a changed box whose blocks are built again (a road's graded sides)
+BOX_PAD_M = 100.0       # m round a changed box whose blocks read it (a road's graded sides: BATTER_R_MAX 40 m past the
+#                         road's edge at most, grading.py)
+LATE_PAD_M = 700.0      # m round a changed box with no block in use, or its cells are not published: those BOX_PAD_M, and
+#                         600 m for the blocks a fast car asks for meanwhile (13 s at 45 m/s), so few have to wait
 TOUCH_DEG = 1e-4        # degrees (~10 m): changed boxes of two cells this close are one area
 POOL = 8                # samples a side of the squares the changed ground is looked at in
 

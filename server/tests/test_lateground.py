@@ -1,5 +1,5 @@
-"""Connection.late_refresh: a block built before its cells' lidar came, replaced once with its road geotiles, never near
-the car, and not at all when its ground is the same (lateground.py)."""
+"""Server.late_switch: cells planned again are published where no block is in use, their road geotiles replaced at once,
+and no block on them is started meanwhile (lateground.py)."""
 import asyncio
 import concurrent.futures
 import sys
@@ -27,9 +27,9 @@ def tile_at(x, y):
 
 
 HALF = lateground.block_box(KEY, 1024)[2]
-AT = (100.5 * earthd.heightmap.SQUARE - HALF,) * 2      # the changed ground, near the block's south-west corner
-FAR = (HALF - 100, HALF - 100)                          # ... and a car clear of it, on the block
-NEAR = (AT[0] + 60.0, AT[1])
+AT = (HALF + 200.0, 0.0)            # the changed ground, 200 m east of KEY's block
+OFF = (1, -2 * HALF - 1024.0, 0.0)  # ... and a block clear of it
+OVER = (1, AT[0], 0.0)              # ... one on it
 
 
 def box(x, y, r=20.0):
@@ -40,214 +40,45 @@ def box(x, y, r=20.0):
 CELL = tuple(int(v) for v in mapcells.cell_of(*(float(v) for v in FRAME.enu_to_geodetic(*AT, 0.0)[:2])))
 
 
-class LateRefreshTest(unittest.TestCase):
-    def setUp(self):
-        self.old, self.new = np.zeros((1024, 1024)), np.zeros((1024, 1024))
-        self.new[100, 100] = 4.0
-        self.builds, self.published, self.on_build = [], [], None
-        for p in (mock.patch.object(lateground, "NEAR_S", 0.0), mock.patch.object(lateground, "LOOK_S", 0.0),
-                  mock.patch.object(lateground, "REBUILD_S", 0.0),
-                  mock.patch.object(lateground, "read_heights",
-                                    lambda _p, info: self.old if info["ter"] == "old" else self.new)):
-            p.start()
-            self.addCleanup(p.stop)
+def server(boxes=None):
+    s = earthd.Server.__new__(earthd.Server)
+    s.hm, s.hm_inflight, s.hm_repainting = OrderedDict(), {}, {}
+    s.hm_committed, s.hm_sent = deque(maxlen=3), deque(maxlen=2)
+    s.late_log, s.late_on = [lateground.entry(CELL, [box(*AT)] if boxes is None else boxes, [])], True
+    s.late, s.out_dir, s.layout = None, "", types.SimpleNamespace(block=1024)
+    s.anchors, s.connections = {1: types.SimpleNamespace(id=1, frame=FRAME)}, set()
+    return s
 
-    def server(self, boxes, cell=CELL):
-        s = earthd.Server.__new__(earthd.Server)
-        s.hm, s.hm_inflight = OrderedDict({KEY: {"ter": "old"}}), {}
-        s.hm_committed, s.hm_sent = deque([KEY]), deque([KEY])
-        s.late_log, s.late_on = [lateground.entry(cell, boxes, [])], True
-        s.late_look_at, s.late_publishing, s.late_rebuild, s.late_making = float("-inf"), None, set(), {}
-        s.late_builds = {}
-        s.late, s.out_dir, s.layout = None, "", types.SimpleNamespace(block=1024)
-        s.anchors, s.connections = {1: types.SimpleNamespace(id=1, frame=FRAME)}, set()
-        s.late_publish = self.published.append
 
-        async def repaint(anchor, key, marks=None, why=None):
-            self.builds.append(key)
-            if self.on_build is not None:
-                self.on_build()
-            s.hm[key] = {"ter": "new"}
-            return s.hm[key]
-        s.repaint_terrain = repaint
-        return s
+def game(s, key, at=None, vel=(0.0, 0.0)):
+    c = earthd.Connection.__new__(earthd.Connection)
+    c.s, c.active, c.pose_aid, c.hm_key, c.terrain_wait = s, 1, 1, key, 0
+    c.focus, c.vel = at or key[1:], vel
+    c.roads = earthd.roadsmod.GeoTracker()
+    s.connections.add(c)
+    return c
 
-    def game(self, s, at):
-        c = earthd.Connection.__new__(earthd.Connection)
-        c.s, c.loop, c.active, c.pose_aid, c.focus, c.hm_key = s, asyncio.get_running_loop(), 1, 1, at, KEY
-        c.late_busy, c.late_held, c.late_tiles, c.late_at = False, None, set(), float("-inf")
-        c.roads_busy = c.pads_busy = False
-        c.roads = earthd.roadsmod.GeoTracker()
-        c.roads.sent = {tile_at(*AT), tile_at(HALF * 3, HALF * 3)}
-        c.out, c.asked = [], []
-        c.roads.compare = lambda ks: c.asked.extend(ks)
-        c.send = lambda m: c.out.append(m["type"])
-        c.terrain_msg = lambda key, info: {"ter": info["ter"]}
-        s.connections.add(c)
-        return c
 
-    async def poses(self, *games, n=8):
-        for _ in range(n):
-            for c in games:
-                c.late_refresh(1, *c.focus)
-            for _ in range(100):
-                await asyncio.sleep(0.002)
-                if not c.s.late_making and c.s.late_publishing is None:
-                    break
-
-    def test_not_published_near_then_sent_once_with_its_tiles(self):
-        async def go():
-            s = self.server([box(*AT)])
-            c = self.game(s, NEAR)
-            await self.poses(c)
-            self.assertEqual((self.published, self.builds, c.out), ([], [], []), "the car is on it")
-            c.focus = FAR
-            await self.poses(c)
-            self.assertEqual(self.published, [{CELL}], "told once")
-            self.assertEqual((self.builds, c.out), ([KEY], ["terrain_refresh"]))
-            self.assertIn(tile_at(*AT), c.asked, "the road tile with its ground")
-            self.assertEqual((s.late_log, s.late_rebuild), ([], set()))
-        asyncio.run(go())
-
-    def test_held_when_the_car_came_back(self):
-        async def go():
-            s = self.server([box(*AT)])
-            c = self.game(s, FAR)
-            self.on_build = lambda: setattr(c, "focus", NEAR)
-            await self.poses(c)
-            self.assertEqual((self.builds, c.out, c.asked), ([KEY], [], []), "sent under the car")
-            self.assertTrue(earthd.Connection.late_holds(c, KEY), "no other repaint brings it")
-            c.focus = FAR
-            await self.poses(c)
-            self.assertEqual((self.builds, c.out), ([KEY], ["terrain_refresh"]))
-            self.assertFalse(earthd.Connection.late_holds(c, KEY))
-        asyncio.run(go())
-
-    def test_same_ground_no_block_sent_its_deck_tiles_looked_at(self):
-        self.new[100, 100] = 0.05
-
-        async def go():
-            c = self.game(self.server([box(*AT)]), FAR)
-            await self.poses(c)
-            self.assertEqual((self.builds, c.out, c.asked), ([KEY], [], [tile_at(*AT)]))
-        asyncio.run(go())
-
-    def test_a_deck_tile_waits_for_the_block_and_the_car(self):
-        self.new[100, 100] = 0.0
-
-        async def go():
-            s = self.server([box(*AT)])
-            c = self.game(s, FAR)
-            self.on_build = lambda: (self.assertEqual(c.asked, []), setattr(c, "focus", NEAR))
-            await self.poses(c)
-            self.assertEqual((self.builds, c.out, c.asked), ([KEY], [], []), "the car is on it")
-            c.focus = FAR
-            await self.poses(c)
-            self.assertEqual((self.builds, c.out, c.asked), ([KEY], [], [tile_at(*AT)]))
-        asyncio.run(go())
-
-    def test_a_block_is_built_again_three_times_at_most_while_a_game_is_on_it(self):
-        async def go():
-            s = self.server([box(*AT)])
-            c = self.game(s, FAR)
-            for _ in range(5):
-                await self.poses(c, n=6)
-                s.late_log = s.late_log or [lateground.entry(CELL, [box(*AT)], [])]
-            self.assertEqual((len(self.builds), len(self.published)), (3, 3))
-            c.hm_key = (1, 9000.0, 0.0)     # (off the block: published, the block built again when it comes back)
-            await self.poses(c)
-            self.assertEqual((len(self.builds), len(self.published), s.late_rebuild), (3, 4, {KEY}))
-            c.hm_key = KEY
-            await self.poses(c)
-            self.assertEqual((len(self.builds), s.late_rebuild), (4, set()))
-        asyncio.run(go())
-
-    def test_not_published_right_after_a_build_of_its_block(self):
-        async def go():
-            s = self.server([box(*AT)])
-            c = self.game(s, FAR)
-            await self.poses(c)
-            s.late_log = [lateground.entry(CELL, [box(*AT)], [])]
-            with mock.patch.object(lateground, "REBUILD_S", 60.0):
-                await self.poses(c)
-                self.assertEqual(len(self.published), 1)
-                s.late_builds[KEY] = (1, earthd.time.monotonic() - 61.0)
-                await self.poses(c)
-            self.assertEqual((len(self.published), len(self.builds)), (2, 2))
-        asyncio.run(go())
-
-    def test_a_game_in_the_menu_holds_nothing_up(self):
-        async def go():
-            s = self.server([box(*AT)])
-            a, b = self.game(s, FAR), self.game(s, NEAR)
-            b.active = b.pose_aid = None
-            await self.poses(a)
-            self.assertEqual(self.published, [], "it has a block and tiles, its place not known")
-            b.hm_key = None
-            await self.poses(a)
-            self.assertEqual(self.published, [], "it has tiles")
-            b.roads = earthd.roadsmod.GeoTracker()
-            await self.poses(a)
-            self.assertEqual((self.published, a.out, b.out), ([{CELL}], ["terrain_refresh"], []))
-        asyncio.run(go())
-
-    def test_no_change_published_at_once_nothing_built(self):
-        async def go():
-            c = self.game(self.server([]), NEAR)
-            await self.poses(c)
-            self.assertEqual((self.published, self.builds, c.out, c.asked), ([{CELL}], [], [], []))
-        asyncio.run(go())
-
-    def test_two_games_one_near_or_nowhere_known(self):
-        async def go():
-            s = self.server([box(*AT)])
-            a, b = self.game(s, FAR), self.game(s, NEAR)
-            await self.poses(a, b)
-            self.assertEqual(self.published, [], "the other game's car is on it")
-            b.focus, b.pose_aid = FAR, None
-            await self.poses(a)
-            self.assertEqual(self.published, [], "no pose of the other since its anchor's commit")
-            b.pose_aid, b.teleport_pending = 1, True
-            await self.poses(a)
-            b.teleport_pending, b.active = False, None
-            await self.poses(a)
-            self.assertEqual(self.published, [])
-            b.active = 1
-            await self.poses(a, b)
-            self.assertEqual((self.published, self.builds), ([{CELL}], [KEY]))
-            for c in (a, b):
-                self.assertEqual(c.out, ["terrain_refresh"], "each game on the block gets it")
-                self.assertIn(tile_at(*AT), c.asked)
-        asyncio.run(go())
-
-    def test_published_while_the_block_builds_builds_it_once_more(self):
-        async def go():
-            s = self.server([box(*AT)])
-            c = self.game(s, FAR)
-
-            def publish_more():
-                self.on_build = None
-                earthd.Server.late_mark(s, np.array([box(*AT)]))
-            self.on_build = publish_more
-            await self.poses(c)
-            self.assertEqual(self.builds, [KEY, KEY])
-        asyncio.run(go())
-
-    def test_a_failed_publishing_is_tried_again(self):
-        async def go():
-            s = self.server([box(*AT)])
-            c = self.game(s, FAR)
-
-            def fail(cells):
-                raise OSError("disk full")
-            s.late_publish = fail
-            with self.assertLogs("earthd", "ERROR"):
-                await self.poses(c, n=1)
-            self.assertEqual(len(s.late_log), 1)
-            s.late_publish, s.late_look_at = self.published.append, float("-inf")
-            await self.poses(c)
-            self.assertEqual((self.published, c.out), ([{CELL}], ["terrain_refresh"]))
-        asyncio.run(go())
+class InUseTest(unittest.TestCase):
+    def test_each_kind_of_block_in_use_holds_the_area(self):
+        boxes = np.array([box(*AT)])
+        s = server()
+        game(s, OFF)
+        self.assertTrue(earthd.Server.late_clear(s, boxes))
+        b = game(s, KEY)                # (the other game: its block is in none of the server's lists any more)
+        self.assertFalse(earthd.Server.late_clear(s, boxes), "only a game's hm_key")
+        b.hm_key = None
+        for name in ("hm_committed", "hm_sent"):
+            getattr(s, name).append(KEY)
+            self.assertFalse(earthd.Server.late_clear(s, boxes), name)
+            getattr(s, name).clear()
+        for name in ("hm_inflight", "hm_repainting"):
+            getattr(s, name)[KEY] = 1
+            self.assertFalse(earthd.Server.late_clear(s, boxes), name)
+            getattr(s, name).clear()
+        s.hm[KEY] = {}
+        s.hm_sent.append((7, *KEY[1:]))
+        self.assertTrue(earthd.Server.late_clear(s, boxes), "cached only, and one of an anchor gone")
 
 
 class CompareTest(unittest.TestCase):
