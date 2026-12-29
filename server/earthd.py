@@ -3813,7 +3813,8 @@ class Server:
     def late_look(self, now=None):
         """The event loop, at a pose, once a cell came late: late_switch, one at a time, every lateground.LOOK_S."""
         now = time.monotonic() if now is None else now
-        if self.late_log and now >= self.late_look_at and (self.late_task is None or self.late_task.done()):
+        if lateground.ON and self.late_log and now >= self.late_look_at and (
+                self.late_task is None or self.late_task.done()):
             self.late_look_at = now + lateground.LOOK_S
             self.late_task = asyncio.ensure_future(Server.late_switch(self))
 
@@ -3976,6 +3977,8 @@ class Server:
     def late_waits(self, item):
         """Does a geotile stand on a cell the session still reads short plans of? Its content, kept, would go to the
         game on ground built from those (the late-work thread; the run's folder looked at every LOOK_S at most)."""
+        if not lateground.ON:               # (nothing is published: nothing to wait for)
+            return False
         now = time.monotonic()
         if now - self.late_short[0] >= lateground.LOOK_S:
             self.late_short = (now, frozenset(c[1:] for c in self.late_scan()))
@@ -3985,6 +3988,8 @@ class Server:
     def late_under(self, key):
         """Does block key read a cell the session still reads short plans of? The late pool reads the complete ones
         already: a block from there would stand beside road tiles of the short ones. (The run's folder looked at now.)"""
+        if not lateground.ON:
+            return False
         short = Server.late_unpublished(self, {c[1:] for c in self.late_scan()})
         anchor = self.anchors.get(key[0]) if short else None
         if anchor is None:
@@ -4026,7 +4031,7 @@ class Server:
             log.info("late work: %s: %s: %s", latework._name(item), type(e).__name__, e)
             return None
         kept = bool(got) or isinstance(got, list)       # (a cell's: its changed boxes, none of them maybe: late_plan)
-        if kept and item[0] == "c":
+        if kept and item[0] == "c" and lateground.ON:
             with self.late_lock:
                 self.late_log.append(lateground.entry(item[1:4], got, list(self.late_log)))
         elif kept:
@@ -14886,7 +14891,7 @@ async def main_async(args, restart=None):
                       args.surface == "on", None, logging.getLogger().level,
                       airports_run, args.sea == "on", NICE_FAR_BUILDINGS, roadsmod.ROADS_IN_GROUND))
     late_pool = make_late_pool = None
-    if road_pool is not None and latework.ON and revisitmod.ON:
+    if road_pool is not None and late_builds(compact):
         # road content built short, built again once its lidar is in (latework.py): the lowest priority
         def make_late_pool(n=1):
             return poolsmod.RespawningPool(
@@ -15521,6 +15526,12 @@ FAST_POOL_FREE_GB = 1.5     # ... and one per this much of the memory free when 
 
 
 LATE_FREE_GB = 2.0          # GB free on the computer below which no late process is started (Server.late_open)
+
+
+def late_builds(compact):
+    """Does this server build late data again (latework)? With little memory (compact) only for lateground.ON, in a
+    process that is there while it has something to build (Server.late_open)."""
+    return latework.ON and revisitmod.ON and (lateground.ON or not compact)
 
 
 def fast_pool_size(cpus=None, gb=None, free=None):

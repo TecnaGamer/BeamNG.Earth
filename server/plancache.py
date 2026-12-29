@@ -328,8 +328,11 @@ class PlanCache:
             elif os.path.exists(src + ".short"):
                 # (made short in this run, and complete since in the revisit cache (latework.py: planned again once
                 # its lidar was in, in a process of the late pool): that copy, read as complete, is_short; but only
-                # once the server published the cell, for all its processes, blocks and road tiles together)
-                late = self.fresh or "%d_%d_%d" % (int(key[0]), int(key[1]), int(key[2])) in published(self.late_path)
+                # once the server published the cell, for all its processes, blocks and road tiles together;
+                # lateground.ON off: nothing is published, it is read as soon as it is there)
+                import lateground
+                late = self.fresh or not lateground.ON or (
+                    "%d_%d_%d" % (int(key[0]), int(key[1]), int(key[2])) in published(self.late_path))
                 got = self._kept(key) if late else None
                 if got is not None:
                     src = got

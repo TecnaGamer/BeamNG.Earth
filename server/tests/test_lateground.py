@@ -2,6 +2,8 @@
 and no block on them is started meanwhile (lateground.py)."""
 import asyncio
 import concurrent.futures
+import os
+import subprocess
 import sys
 import threading
 import types
@@ -18,6 +20,18 @@ import geotiles  # noqa: E402
 import lateground  # noqa: E402
 import mapcells  # noqa: E402
 from test_roads import FRAME  # noqa: E402
+
+
+_DEFAULT, _ON = lateground.ON, mock.patch.object(lateground, "ON", True)     # (the switch is off by default)
+
+
+def setUpModule():
+    _ON.start()
+
+
+def tearDownModule():
+    _ON.stop()
+
 
 KEY = (1, 0.0, 0.0)
 
@@ -314,6 +328,65 @@ class SwitchTest(unittest.TestCase):
             await s.late_task
             self.assertEqual((self.log, s.late_log), ([("published", {CELL})], []))
         self.go(go())
+
+
+class OffTest(unittest.TestCase):
+    """Without BNGE_LATE_GROUND: late builds are made and kept, the session is left alone."""
+    server, game = SwitchTest.server, SwitchTest.game
+
+    def setUp(self):
+        SwitchTest.setUp(self)
+        p = mock.patch.object(lateground, "ON", _DEFAULT)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_off_unless_turned_on(self):
+        def on(**env):
+            env = {**{k: v for k, v in os.environ.items() if k != "BNGE_LATE_GROUND"}, **env}
+            return subprocess.run([sys.executable, "-B", "-c", "import lateground; print(lateground.ON)"], env=env,
+                                  cwd=Path(__file__).resolve().parents[1], capture_output=True, text=True,
+                                  timeout=60).stdout.strip()
+        self.assertEqual([on(), on(BNGE_LATE_GROUND="off"), on(BNGE_LATE_GROUND="on")], ["False", "False", "True"])
+
+    def test_late_builds_kept_none_noted_nothing_waited_for(self):
+        s, seats, jobs = self.server(), [], []
+        s.late_log, s.late_lock, s.mapdata = [], threading.Lock(), object()
+        s.late_short, s.cache_dir = (float("-inf"), frozenset()), "x"
+        s.seat_input = lambda: seats.append(1)
+        s.late_scan = lambda: [("c", *CELL)]        # (short in this run, never published)
+
+        def submit(fn, *a):
+            jobs.append(a)
+            f = concurrent.futures.Future()
+            f.set_running_or_notify_cancel()
+            f.set_result([box(*AT)])
+            return f
+        s.late_pool = types.SimpleNamespace(submit=submit)
+        self.assertIs(s.late_build(("c", *CELL)), True)
+        self.assertEqual((jobs, seats, s.late_log), ([CELL], [1], []))
+        self.assertFalse(s.late_waits(("g", *tile_at(*AT))), "a geotile there is built")
+        s.block_pools, s.hm[OVER] = {earthd.LANE_PREFETCH: [None]}, {"seatComplete": False}
+        self.assertIs(s.block_pool(OVER, earthd.LANE_PREFETCH, None), s.late_pool)
+
+    def test_no_publish_and_no_block_waits(self):
+        async def go():
+            s = self.server()                       # (a cell noted all the same)
+            c = self.game(s, OFF, [tile_at(*AT)])
+            s.hm[OVER] = {"ter": "old"}
+            s.late_look()
+            self.assertIsNone(s.late_task)
+            await asyncio.sleep(0.05)
+            self.assertEqual((s.late_switching, c.roads.redo, s.hm[OVER]), (None, set(), {"ter": "old"}))
+            del s.hm[OVER]
+            self.assertEqual(await s.terrain(s.anchors[1], *OVER[1:]), {"ter": "new"})
+            self.assertEqual((self.log, len(s.late_log)), ([("built", OVER)], 1))
+        SwitchTest.go(self, go())
+
+    def test_no_late_process_on_a_small_computer(self):
+        with mock.patch.object(earthd.latework, "ON", True), mock.patch.object(earthd.revisitmod, "ON", True):
+            self.assertEqual((earthd.late_builds(True), earthd.late_builds(False)), (False, True))
+            with mock.patch.object(lateground, "ON", True):
+                self.assertTrue(earthd.late_builds(True))
 
 
 class CompareTest(unittest.TestCase):
