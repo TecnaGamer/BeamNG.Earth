@@ -1368,14 +1368,8 @@ STEAM_WATCH_S = 900.0       # how long Steam's later steps are still echoed (a g
 
 def windows_steam():
     """The Windows Steam executable and console log, each None when unknown."""
-    kernel = _location_kernel()
-    try:
-        import winreg
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam") as key:
-            exe, root = kernel.launch_steam_values(winreg.QueryValueEx, key)
-    except (OSError, ImportError):
-        return None, None
-    return kernel.launch_steam_paths(exe, root, os.path)
+    return apppaths.launcher_kernel("LAUNCH_REGISTRY_ABI", "Windows installation registry").launch_registry_paths(
+        os.path)
 
 
 def windows_steam_running():
