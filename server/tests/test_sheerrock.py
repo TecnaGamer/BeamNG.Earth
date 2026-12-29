@@ -25,7 +25,17 @@ class ProjectionTest(unittest.TestCase):
         charts = np.array([0, 1, 1, 1])
         self.assertEqual(sheerrock._join_charts(pos, tris, charts.copy()).tolist(), [1]*4)
         pos[1, 2] = -1.
-        np.testing.assert_array_equal(sheerrock._join_charts(pos, tris, charts.copy()), charts)
+        # The two west-facing triangles now need the opposite tilt.
+        # The old chart 0 compressed the centre to a third of its area
+        # and chart 1 folded the adjacent face back over itself.
+        np.testing.assert_array_equal(sheerrock._join_charts(pos, tris, charts.copy()), [3, 3, 1, 1])
+
+    def test_reversed_projection_on_a_saddle(self):
+        pos = np.array([[0., 0., 0.], [2., 0., -.5], [2., 2., 1.2], [2., -2., 1.4]])
+        tris = np.array([[0, 1, 2], [1, 0, 3]])
+        # Identical averaged normals can hide a reversal in actual slope.
+        charts = sheerrock._join_charts(pos, tris, np.array([2, 2]))
+        np.testing.assert_array_equal(charts, [0, 2])
 
 
 class BankTest(unittest.TestCase):
@@ -243,6 +253,9 @@ class WallTest(unittest.TestCase):
         dv = wall['uvs'][b, 1] - wall['uvs'][a, 1]
         ratio = dv[dz > 20] * sheerrock.REPEAT / dz[dz > 20]
         self.assertGreater(len(ratio), 0)
+        # Even the fifth percentile should resolve at least 20 source
+        # texels per vertical metre on the 2048 px rock atlas.
+        self.assertGreater(np.percentile(dv[dz > 20] * 2048 / dz[dz > 20], 5), 20.)
         self.assertTrue(((ratio > .55) & (ratio < 1.45)).all())
 
     def test_apron_keeps_surface_scale_in_all_four_directions(self):

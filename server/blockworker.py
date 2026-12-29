@@ -5058,6 +5058,7 @@ def _far_key(lat, lon, tile, zoom, q, ref_zoom, with_sink, layout):
     return (*revisit.frame_parts(lat, lon), (tile.level, tile.i, tile.j), zoom,
             None if q is None else float(q), ref_zoom, bool(with_sink), repr(layout),
             _s.md.versions() if _s.md is not None else None, _s.sea is not None,
+            *farfield.edge_key(tile, with_sink),
             far_tag(_s.airports, lat, lon, tile, grading=bool(getattr(_s, "grading", False)), rules=_ground_rules))
 
 

@@ -473,6 +473,30 @@ class FarCliffsTest(unittest.TestCase):
             self.assertEqual(len(seen), 2)
             self.assertEqual(rock['tri_materials'].sum(), np.isin(tile.tris, patch).any(axis=1).sum())
 
+    def test_short_cut_unwrap_keeps_winding_and_shared_edge_phase(self):
+        ids = np.arange(81)
+        fine, coarse = built(-16, 0), built(0, 0)
+        charts = []
+        for tile, step in ((fine, 2), (coarse, 4)):
+            tile.size = 8 * step
+            tile.positions[:, :2] = tile.planar * tile.size
+            tile.grid[:, 4] += step * 3
+            chart = fc._ledge_uv(tile, ids, step)
+            charts.append(chart.reshape(9, 9, 2))
+            # The two faces of the ridge need extra width. Adjacent
+            # triangles share vertices and must still have positive area.
+            a, b, c = chart[tile.tris[:-2]].transpose(1, 0, 2)
+            u, v = (b - a).T
+            r, s = (c - a).T
+            self.assertTrue((u*s > v*r).all())
+            span = np.diff(charts[-1][4, :, 0])
+            self.assertTrue((span[3:5] > span[0]).all())
+        # A negative anchor-relative origin must wrap by a whole repeat.
+        edge = charts[0][:, -1]
+        delta = edge[::2] - charts[1][:5, 0]
+        np.testing.assert_allclose(delta, np.rint(delta), atol=1e-7)
+        np.testing.assert_allclose(edge[1::2], (edge[:-2:2] + edge[2::2]) * .5)
+
     def test_fine_cut_with_opposing_slopes_and_soft_normals(self):
         from PIL import Image
         # A four-metre grid. The two opposing slopes meet at a sharp
@@ -487,6 +511,12 @@ class FarCliffsTest(unittest.TestCase):
         weight = fc._ledge_weight(b, 4., up)
         self.assertTrue((weight[up == .46] == 1.).all())
         self.assertFalse(weight[up == 1.].any())
+        # At an otherwise gentle tile edge a single incident ridge
+        # must not leave a sharp line against a photo-only neighbour.
+        soft = up.copy()
+        soft[[4, 13, 76]] = [.78, .78, .5]
+        feather = fc._ledge_weight(b, 4., soft)
+        np.testing.assert_allclose(feather[[4, 13, 76]], [0., 1., 1.])
         with tempfile.TemporaryDirectory() as directory:
             photo = Path(directory) / 'ground.png'
             Image.new('RGB', (32, 32), (65, 85, 94)).save(photo)

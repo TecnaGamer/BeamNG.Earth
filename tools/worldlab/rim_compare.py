@@ -162,6 +162,20 @@ def rock_maps(mod):
     return rock, ramp
 
 
+def rock_density(view, item, mask, texture):
+    """Area-equivalent source texels per surface metre, weighted by visible
+    pixels. Measures the UV chart before mip selection and filtering."""
+    faces, inverse = np.unique(view.tri[mask], return_inverse=True)
+    corners = item.tris[faces]
+    a, b, c = item.pos[corners].transpose(1, 0, 2)
+    area = np.linalg.norm(np.cross(b - a, c - a), axis=1)
+    u, v, w = item.uv[corners].astype(float).transpose(1, 0, 2) * texture.shape[1::-1]
+    x, y = (v - u).T
+    r, s = (w - u).T
+    texels = np.abs(x * s - r * y)
+    return np.sqrt(np.divide(texels, area, out=np.zeros_like(area), where=area > 0))[inverse]
+
+
 def projected(sc, view, maps):
     """Replay the streamed shapes. No normal maps or texture anisotropy."""
     rock, ramp = maps
@@ -251,10 +265,20 @@ def main():
         collapsed = raster.collapsed_uvs(view, vertical)
         first = len(view.items)
         alpha = np.zeros_like(view.depth)
+        density = []
         for i, item in enumerate(view.items):
             if item.rock_blend is not None:
                 pixels, weight = raster.ground_opacity(view, item, view.owner == i)
                 alpha[pixels] = weight
+                if pixels.any():
+                    pixels[pixels] = weight >= .5
+                    pixels &= distant & (stretch >= 2) & ~vertical
+                    if pixels.any():
+                        density.append(rock_density(view, item, pixels, maps[0]))
+        if density:
+            values = np.concatenate(density)
+            print(f'2x+ distant ground with at least 50% rock before overlays: {values.size} pixels, '
+                  f'median {np.median(values):.1f} source texels/m')
         streamed = np.zeros_like(alpha)
         projected(sc, view, maps)
         for i in np.unique(view.owner):

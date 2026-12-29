@@ -27,7 +27,9 @@ APRON = 6
 FEATHER = 4
 GAP = 1
 BORDER = 2 + SHOULDER + APRON + 2 * GAP + FEATHER
-REPEAT = 168.0
+# Shared near/far colour and normal atlas. Keep the geographic bedding
+# continuous while putting more source texels on each metre of steep rock.
+REPEAT = 84.0
 log = logging.getLogger('earthd.sheerrock')
 
 
@@ -156,24 +158,34 @@ def _compact(indices):
 
 
 def _join_charts(pos, tris, charts):
-    """Remove a one-face UV island only when all three corners already
-    use the same alternative on neighbouring faces. Keep steep turns
-    where the inclined projection would fold or flatten the triangle."""
+    """Keep neighbouring faces on one chart unless that folds the texture.
+
+    Smoothed normals can point uphill on the other side of a narrow V.
+    Check the tilted projection against each actual triangle there.
+    """
+    first, second, third = pos[tris].transpose(1, 0, 2)
+    norm = np.cross(second - first, third - first)
+    nx, ny, nz = norm.T
+    length2 = nx * nx + ny * ny + nz * nz
+
+    def safe(candidate):
+        grade = np.where(candidate % 2, nx, ny)
+        area = .94 * np.where(candidate < 2, -grade, grade) + .47 * nz
+        return (area > 0) & (area * area >= .16 * length2)
+
+    # A face with a bad projection needs its own dominant uphill direction
+    # even if the surrounding vertices all vote for the same chart.
+    bad = ~safe(charts)
+    if bad.any():
+        axis = np.abs(nx[bad]) > np.abs(ny[bad])
+        charts[bad] = axis + 2 * (np.where(axis, nx[bad], ny[bad]) > 0)
     counts = np.bincount((4 * tris + charts[:, None]).ravel(), minlength=len(pos)*4).reshape(-1, 4)
     preferred = counts.argmax(axis=1)
     a, b, c = preferred[tris].T
-    take = np.flatnonzero((a != charts) & (a == b) & (a == c))
-    if not len(take):
-        return charts
-    candidate = a[take]
-    first, second, third = pos[tris[take]].transpose(1, 0, 2)
-    norm = np.cross(second - first, third - first)
-    # Projected area of the tilted chart, before its gentle variation
-    # of bed thickness. Reject a reversal, including on a sharp saddle.
-    grade = norm[np.arange(len(take)), 1 - candidate % 2]
-    area = .94 * np.where(candidate < 2, -grade, grade) + .47 * norm[:, 2]
-    safe = (area > 0) & (area * area >= .16 * (norm * norm).sum(axis=1))
-    charts[take[safe]] = candidate[safe]
+    candidate = np.where(a == b, a, c)
+    majority = (a == b) | (a == c) | (b == c)
+    take = majority & (candidate != charts) & safe(candidate)
+    charts[take] = candidate[take]
     return charts
 
 
@@ -205,7 +217,7 @@ def chart(pos, tris, normals, lat, lon, z, offset, *, join=False):
     # Vary bed thickness and lateral scale over several repeats. Smooth
     # long waves avoid kinks on triangles spanning a large height change.
     a = along / REPEAT
-    uv = np.column_stack((u + .23 * dnp.sin(1.63*a) + .048 * dnp.sin(3.2*a + .47*v),
+    uv = np.column_stack((u + .16 * dnp.sin(1.63*a + .67*v) + .078 * dnp.sin(1.4*a - 2.2*v),
                           v + .064 * dnp.sin(1.53*a + .63*v) + .032 * dnp.sin(4.3*a - .21*v)))
 
     # Remove whole repeats per chart before converting to float32.

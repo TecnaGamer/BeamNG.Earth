@@ -459,6 +459,41 @@ class TileGeometryTest(unittest.TestCase):
         wb = b[:m * m].reshape(m, m, 3)[:, 0]
         np.testing.assert_allclose(ea, wb, atol=1e-6)
 
+    def test_detail_join_matches_coarse_surface_and_preserves_mesh_mode(self):
+        from unittest.mock import patch
+        import cliffsettings
+        settings = cliffsettings.CliffSettings(projected=True)
+        level = self.LAYOUT.exact_level
+        stride = 1 << -level
+        tile = ff.Tile(level, -stride, -1)
+
+        def build(t, sink=True):
+            return ff.build_tile(self.frame, RoughDem(), t, 15, 1 / 64, with_sink=sink, layout=self.LAYOUT)
+
+        with patch.object(cliffsettings, "SETTINGS", cliffsettings.CliffSettings()):
+            original = build(tile)
+            self.assertFalse(ff.edge_key(tile, True))
+        with patch.object(cliffsettings, "SETTINGS", settings):
+            fine = build(tile)
+            west = build(ff.Tile(0, -2, -1))
+            north = build(ff.Tile(0, -1, 0))
+            self.assertTrue(ff.edge_key(tile, True))
+            self.assertFalse(ff.edge_key(tile, False))
+            self.assertFalse(ff.edge_key(ff.Tile(0, 0, 0), True))
+            np.testing.assert_array_equal(build(tile, False).grid, original.grid)
+            # The fine neighbour on the same side of the parent boundary
+            # must use the same rule, even if it is built independently.
+            np.testing.assert_array_equal(build(ff.Tile(level, tile.i - 1, -1)).grid[:, -1], fine.grid[:, 0])
+        self.assertFalse(np.array_equal(fine.grid, original.grid))
+        np.testing.assert_array_equal(fine.tris, original.tris)
+        np.testing.assert_array_equal(fine.grid[:-1, 1:], original.grid[:-1, 1:])
+        n = self.n // stride
+        for edge, coarse in ((fine.grid[:, 0], west.grid[-n-1:, -1]), (fine.grid[-1], north.grid[0, :n+1])):
+            expected = np.interp(np.arange(self.n + 1) / stride, np.arange(n + 1), coarse)
+            np.testing.assert_array_equal(edge, expected)
+        z = fine.positions[:fine.grid.size, 2].reshape(fine.grid.shape) + fine.pos[2]
+        np.testing.assert_allclose(z, fine.grid, rtol=0, atol=1e-4)
+
     def test_l0_on_terrain_lattice(self):
         """§1.4: L0 vertices are Q-rounded terrain samples, bit-identical to the heightmap's (every
         8th 1 m sample with 32 cells, every 4th with 64)."""

@@ -8015,13 +8015,15 @@ class Server:
         with grading and joint bridge profiles on (blockworker.far_policy_r) the geometry's ("rules", ...): this
         server's ground rules, the whole snapshot."""
         ag = getattr(self, "airports", None)
+        edge = ()
         if isinstance(tile, farfield.GTile):
             tag = blockworker.far_global_tag(ag, tile.z, tile.x, tile.y)
         else:
             tag = blockworker.far_tag(ag, anchor.lat, anchor.lon, tile,
                                       grading=bool(getattr(self, "grading", False)),
                                       rules=lambda: Server.ground_rules(self))
-        return (tag,) if isinstance(tag, tuple) else ()
+            edge = farfield.edge_key(tile, getattr(self, "near_visual", None) in BLOCK_DRAWN)
+        return (*edge, tag) if isinstance(tag, tuple) else edge
 
     def keep_texture(self, tk, texture, tex_bytes, used, pending, f0, mask=None):
         """A far texture rendered here kept in the revisit cache when it is final: no colour-match or de-shadow region

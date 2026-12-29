@@ -259,7 +259,40 @@ def _ledge_weight(built, step, up):
     x, y = np.rint(built.planar * (len(built.grid) - 1)).astype(np.intp).T
     corner = step / np.sqrt(step * step + peak[y, x])
     # Protect level shelves and the roadway at the lip of a cutting.
-    return np.clip((.99 - up) / .21, 0., 1.) * np.clip((.61 - corner) / .11, 0., 1.)
+    weight = np.clip((.99 - up) / .21, 0., 1.) * np.clip((.61 - corner) / .11, 0., 1.)
+    # A single steep cell can paint an entire edge even when the adjacent
+    # tile is gentle enough to have no rock pass. At the perimeter feather
+    # by the actual vertex slope. Keep full coverage at 2x stretch.
+    last = len(built.grid) - 1
+    edge = (x == 0) | (y == 0) | (x == last) | (y == last)
+    fade = np.clip((.62 - up[edge]) / .12, 0., 1.)
+    weight[edge] *= fade * fade
+    return weight
+
+
+def _ledge_uv(built, ids, step):
+    """Flatten short, folded cuts as one patch. A separate wall axis for
+    every turn leaves triangular seams. Give long uphill edges more
+    texture space at the expense of their shorter neighbours. Pin the
+    perimeter so both LODs interpolate the same texture on a shared edge.
+    """
+    grid = built.grid
+    x, y = np.rint(built.planar[ids] * (len(grid) - 1)).astype(np.intp).T
+    interior = (x > 0) & (y > 0) & (x < len(grid) - 1) & (y < len(grid) - 1)
+    x, y = x[interior], y[interior]
+    h = grid[y, x]
+    heights = grid[y[:, None] + [0, 0, -1, 1], x[:, None] + [-1, 1, 0, 0]]
+    rise = heights - h[:, None]
+    lengths = np.sqrt(step * step + rise * rise)
+    # At most .2 cells per component. Even a right triangle with all
+    # three corners displaced towards its centre cannot fold over.
+    offset = np.clip(.35 * (lengths[:, ::2] - lengths[:, 1::2]), -.2 * step, .2 * step)
+    # Keep coordinates small for float UVs, using the same phase across
+    # the anchor's tiles. These cuts have much less relief than full walls.
+    period = 40.
+    uv = built.positions[ids, :2] + np.remainder(built.pos[:2], period)
+    uv[interior] += offset
+    return uv / period
 
 
 def projected(built, frame, uv, uv2, material, surface, texture):
@@ -332,7 +365,10 @@ def projected(built, frame, uv, uv2, material, surface, texture):
     pos = p[ids]
     local = np.searchsorted(sample, ids)
     lat, lon, height = lat[local], lon[local], height[local]
-    vtx, rock, chart = sheerrock.chart(pos, tris, normals, lat, lon, height, np.zeros_like(pos), join=not broad)
+    if not broad and np.max(np.ptp(pos[tris, 2], axis=1)) <= 6 * step:
+        vtx, rock, chart = np.arange(len(ids)), tris, _ledge_uv(built, ids, step)
+    else:
+        vtx, rock, chart = sheerrock.chart(pos, tris, normals, lat, lon, height, np.zeros_like(pos), join=not broad)
     photo = cliffcolors.srgb(rgb) * 255 if broad else rgb
     gain = weight[:, None]
     # The rock layer uses a 1.6 multiplier, so 128 gives a tint of

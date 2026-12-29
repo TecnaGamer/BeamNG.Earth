@@ -153,7 +153,7 @@ class CliffSettings:
 
     @property
     def content_parts(self):
-        return (("sheer-rock", 20),) if self.projected else self.cache_parts
+        return (("sheer-rock", 23),) if self.projected else self.cache_parts
 
     @property
     def profile(self):

@@ -41,9 +41,10 @@ keeps its size so its vertex spacing halves, and the exact level is L-1). Vertex
 positions; z is the ENU z of the DEM surface point under it (curvature included). Tiles of level
 <= 0 use the terrain block's DEM zoom and height quantum, so their vertices (every 4th / 2nd /
 every lattice sample for L0 / L-1 / L-2 with 32 cells; every 2nd / every sample for L0 / L-1 with
-64) equal the terrain's samples bit for bit. Cells are split along the diagonal the Torque
+64) equal the terrain's samples bit for bit, except at projected detail-mode joins. There
+the drawn block retains the lattice and fine tile edges follow their coarser neighbours. Cells are split along the diagonal the Torque
 TerrainBlock uses for the same square (torque_split45()), so an exact-level tile (L-2 with 32
-cells, L-1 with 64) is the TerrainBlock's surface exactly at its vertices. Per tile the builder also measures `err` (max deviation
+cells, L-1 with 64) in mesh mode is the TerrainBlock's surface exactly at its vertices. Per tile the builder also measures `err` (max deviation
 from a 2x finer reference surface) and, for L0 in terrain mode, `sink` (how far the tile must go
 down to be under the terrain block everywhere).
 
@@ -981,11 +982,38 @@ class Built:
         return self.planar * (self.size / DETAIL_M)
 
 
+def edge_key(tile, with_sink):
+    """Only detail mode draws a block above fine tiles. In mesh mode the
+    exact tiles themselves must still follow the physics samples."""
+    if with_sink and tile.level < 0:
+        from cliffsettings import SETTINGS
+        if SETTINGS.projected:
+            return ("detail-edges-v1",)
+    return ()
+
+
+def _match_edges(tile, samples):
+    """Match every potential coarser neighbour through L0, independent of
+    streaming order. A parent boundary can also face another fine tile,
+    so both sides use the same coarsest aligned lattice. Preserve the
+    original samples for the sink reference and the terrain block."""
+    grid = samples.copy()
+    for coord, edge in zip(tile.bbox, (grid[:, 0], grid[0], grid[:, -1], grid[-1])):
+        for level in range(0, tile.level, -1):
+            if coord % level_size(level) == 0:
+                stride = 1 << (level - tile.level)
+                anchors = edge[::stride]
+                for i in range(1, stride):
+                    edge[i::stride] = anchors[:-1] + (anchors[1:] - anchors[:-1]) * (i / stride)
+                break
+    return grid
+
+
 def build_tile(frame, dem, tile, zoom, q=None, ref_zoom=None, with_sink=True, layout=V131):
     """Geometry of one tile with layout.cells cells per edge. zoom: DEM zoom of its vertices;
     ref_zoom: zoom of the 2x finer reference used for `err` (default zoom). For levels <= 0 pass q
     (the anchor's height quantum) and the heightmap zoom: vertices are then Q-rounded 2 m lattice
-    samples, the same values the terrain block stores, and (L0, with_sink) `sink` is measured
+    samples (detail mode can interpolate boundary samples, see _match_edges). Sink is measured
     against the terrain's 2 m lattice."""
     fast.require(578, "far tile geometry")
     cells = layout.cells
@@ -1011,6 +1039,8 @@ def build_tile(frame, dem, tile, zoom, q=None, ref_zoom=None, with_sink=True, la
         lq = lu if q is None else heightmap.quantise(lu, q) * q
         xs, ys = lxs[::step], lys[::step]
         elev, U = lelev[::step, ::step], lq[::step, ::step]
+        if edge_key(tile, with_sink):
+            U = _match_edges(tile, U)
         if step >= 2:
             ref = lu[::step // 2, ::step // 2]
         else:                           # the exact level: the vertices are the lattice; reference at 1 m
