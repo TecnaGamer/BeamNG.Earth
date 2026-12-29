@@ -19880,7 +19880,7 @@ class GeoTracker:
             self.need = {nk: v for nk, v in self.need.items() if nk[0] != k}
 
     def compare(self, keys):
-        """As again (their plans are others now: earthd Connection.late_refresh), but what comes back the same as the
+        """As again (their plans are others now: earthd.Server.late_switch), but what comes back the same as the
         mod has is not sent (redo). A job running now began before: dropped, built again. Not in a swap: again."""
         keys = set(keys)
         if self.swap is not None or self.swap_sealed:
