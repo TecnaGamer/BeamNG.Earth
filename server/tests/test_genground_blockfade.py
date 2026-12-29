@@ -314,6 +314,8 @@ class PairTest(unittest.TestCase):
 
     def test_pair_across_worker_boundaries(self):
         ef = gg.fast._ef
+        if getattr(ef, "VERSION", 0) < gg.PAIR_NEED:
+            self.skipTest("earthfast without gen_ground_pair")
         args, floor, mode = self.inputs(2, px=461)
         try:
             ef.set_native_threads(1)

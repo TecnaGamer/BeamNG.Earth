@@ -895,6 +895,8 @@ def canopy_grid(mx, my, rasters):
     """The canopy height (m, uint8; CANOPY_NODATA where none) at the texels (Web-Mercator metres mx, my: _grid's)
     from the cells' canopy Rasters (EPSG:3857, nearest pixel)."""
     out = np.full(mx.shape, CANOPY_NODATA, np.uint8)
+    if not rasters:  # None as well as []: all nodata
+        return out
     # Bound the masks and gathered float64 coordinates even when a single raster
     # covers the whole block. Keep the raster order (the last overlap wins).
     for r in rasters:
