@@ -896,6 +896,24 @@ class RoadShareTest(test_snowfield.FieldFakes, unittest.TestCase):
         self.assertEqual(got[:len(clean)], clean, "first those on none of its tiles, nearest first")
 
 
+    def test_which_record_stays(self):
+        """publish_roads by hand: a batch of the last hour is taken where nothing newer is; in one hour with the same rows
+        the final record stays, or the one that failed last."""
+        rows, cell = ((0, 8, 0, 8, 0, 0),), (299, 200)
+        record = snowfield._Road(7, rows, 900, (8,) * 15, None, 0, 0.0)
+        failed, again = record._replace(tries=1, retry_at=5.0), record._replace(tries=2, retry_at=9.0)
+        for have, new, stays in (
+                (None, record, False), (record, record._replace(hour=6), True), (record, failed._replace(hour=6), True),
+                (failed._replace(hour=6), record, False), (record._replace(hour=6), failed, False), (record, failed, True),
+                (failed, record, False), (failed, again, False), (again, failed, True),
+                (record, failed._replace(rows=rows * 2), False)):
+            field = snowfield.PackField(SimpleNamespace(shard_of=Weather.shard_of), None, "unused")
+            field.roads = {} if have is None else {cell: have}
+            self.assertEqual(field.publish_roads((new.hour, {cell: new})), [])
+            with self.subTest(have=have, new=new):
+                self.assertEqual(field.roads[cell], have if stays else new)
+
+
 class Weather:
     """A pack with snow in the cells given: rows that change at some of a cell's hours (still: never), and shares by
     cell, hour and height alone (kernel)."""
