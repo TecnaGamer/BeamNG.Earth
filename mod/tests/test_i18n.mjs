@@ -324,6 +324,59 @@ function runtime(t, { fetchCatalog, bridge, manifestFetch } = {}) {
 
 const response = entries => ({ ok: true, json: async () => entries })
 
+test("the 2D map shows no English of its own: texts, tooltips, messages and credits come from the catalogs", async () => {
+  const folder = new URL("../beamng_earth/ui/ui-vue/mods/beamngEarth/", import.meta.url)
+  const vue = readFileSync(new URL("EarthMap.vue", folder), "utf8").replaceAll("\r\n", "\n")
+  const script = vue.split("<script setup>")[1].split("</script>")[0]
+  // (the cliff debug overlay, a developer's, stays in English)
+  const template = vue.slice(0, vue.indexOf("<script setup>")).replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/<template v-if="debugAvail">[\s\S]*?<\/template>/, "")
+    .replace(/<div v-if="debugOn" class="debug-legend"[\s\S]*?\n    <\/div>/, "")
+  assert.doesNotMatch(template, /Debug/)
+  const tag = /<\/?[a-zA-Z](?:"[^"]*"|[^">])*>/g
+  const found = []
+  for (const text of template.split(tag)) {
+    const plain = text.replace(/\{\{[\s\S]*?\}\}/g, "").replace(/&#?\w+;/g, "").trim()
+    if (/\p{L}/u.test(plain)) found.push(plain)
+  }
+  const expressions = [...template.matchAll(/\{\{([\s\S]*?)\}\}/g)].map(m => m[1])
+  for (const [element] of template.matchAll(tag)) {
+    for (const [, bound, value] of element.matchAll(/\s(:?)(?:title|placeholder|aria-label)="([^"]*)"/g)) {
+      if (bound) expressions.push(value)
+      else if (/\p{L}/u.test(value)) found.push(value)
+    }
+    for (const [, value] of element.matchAll(/="(setGps\([^"]*)"/g)) expressions.push(value)      // (a destination's name)
+  }
+  for (const expression of expressions) {
+    const rest = expression.replace(/\b(?:criticalText|areaButton)\(\s*(["'])[^"']*\1,\s*(["'])[^"']*\2/g, "(")
+      .replace(/\bt\(\s*(["'])[a-zA-Z0-9.]+\1/g, "(").replace(/[!=]==\s*(["'])[^"']*\1/g, "")
+    for (const [literal, , text] of rest.matchAll(/(["'`])([^"'`]*)\1/g)) {
+      if (/\p{L}{2}/u.test(text) && text !== " km") found.push(literal)      // (one letter: a pad's button)
+    }
+  }
+  assert.deepEqual(found, [], "English written into the template")
+  assert.doesNotMatch(script, /`zoom \$|"Map "|`\((?:over|under) |"Not (?:possible|saved)"/, "English written into the script")
+
+  const de = createTranslator(manifest, en)
+  de.load("de-DE", read("de-DE"))
+  de.select("de-DE")
+  const mm = await import(new URL("mapmath.js", folder))
+  assert.equal(mm.creditsFor([["EOX"]], "Elevation: X", [0, 0, 1, 1], de.t), "Kartenbilder: EOX; Elevation: X")
+  assert.match(mm.layerCredits("map", true, de.t), /^Karte: Terrain Light and Overlay by EOX/)
+  assert.match(mm.layerCredits("sat", true, de.t), /^Beschriftungen: Overlay by EOX/)
+  assert.equal(mm.fmtRes(1.6, true, de.number), "1,6 m")
+  // each error of mapstops.js has its translation (mapMessage)
+  const st = await import(new URL("mapstops.js", folder))
+  const mapMessage = new Function("t", "messageText", readFileSync(new URL("mapMessages.js", folder), "utf8")
+    .replace(/^import .*$/gm, "").replace("export function", "function") + "\nreturn mapMessage")(de.t, value => value)
+  const a = { lat: 40, lon: -75 }, b = { lat: 41, lon: -75 }
+  const full = Array.from({ length: st.MAX_STOPS }, (_, i) => ({ lat: 10 + i, lon: 10 }))
+  assert.deepEqual([st.addStop([], a, null), st.addStop([], {}, a), st.addStop(full, a, b), st.addStop([], a, a),
+    st.checkDest([], {}), st.checkDest([a], a)].map(r => mapMessage(r.error)),
+  [de.t("map.stops.setDestination"), de.t("map.stops.invalidPlace"), de.t("map.stops.maximum", { limit: st.MAX_STOPS }),
+    de.t("map.stops.duplicate"), de.t("map.stops.invalidPlace"), de.t("map.stops.destinationOnStop", { stop: 1 })])
+})
+
 test("the in-game selector lists all 15 catalogs and can override automatic language detection", async t => {
   const host = runtime(t, { fetchCatalog: locale => response(read(locale)) })
   const ui = await host.copy()
@@ -705,6 +758,51 @@ test("statistics switches keep an English name and disclosure, and cannot turn o
   full.select("pl-PL")
   assert.equal(build(full.critical).settingText("settings.item.telemetry.desc"), pl["settings.item.telemetry.desc"],
     "a readable translation is kept")
+})
+
+test("add-ons: the notice names the file and the approved offer goes with the install (PR #1484)", () => {
+  const page = uiSource("EarthAddons.vue"), keys = Object.keys(en).filter(key => key.startsWith("addons."))
+  assert.ok(keys.every(key => (page + uiSource("earthAddonsStore.js")).includes(key)), "no unused text")
+  const ui = createTranslator(manifest, en)
+  ui.load("pl-PL", pl)
+  ui.select("pl-PL")
+  const build = critical => {
+    const calls = []
+    const store = new Function("ref", "computed", "t", "criticalText", "confirmationShown", "date", "notice", "number",
+      "engineLua", "openLink", "setTimeout", withoutImports("earthAddonsStore.js") +
+      "\nreturn { consentFor, install, confirmInstall, cancelConsent, installCopy, actionText, stateLine }")
+      (ref, computed, ui.t, critical, (root, copy) => root === "shown" && Object.values(copy).every(text => text.trim()),
+       ui.date, ui.t, ui.number, script => calls.push(script), () => {}, () => {})
+    return { store, installs: () => calls.filter(script => script.includes("uiAddonInstall")) }
+  }
+  const card = { id: "truck", name: "Truck", author: "Merick", repo: "m/truck", kind: "beamng-mod", latest: "build-2",
+    assetName: "truck.zip", offer: "aa11", oldFiles: {}, reviewed: false, consented: false }
+
+  let { store, installs } = build(ui.critical)
+  const copy = store.installCopy(card)
+  for (const part of ["build-2", "truck.zip", "Merick", "github.com/m/truck"]) assert.ok(copy.warning.includes(part), part)
+  assert.equal(copy.accept, pl["addons.iAgreeInstall"])
+  store.install(card)
+  assert.equal(store.consentFor.value, "truck")
+  store.confirmInstall(card, "hidden")
+  assert.equal(installs().length, 0, "nothing is agreed to before the notice is on the screen")
+  store.confirmInstall({ ...card, offer: "cc33" }, "shown")
+  assert.match(installs()[0], /uiAddonInstall\("truck", true, "aa11"\)/, "the offer the notice was opened with")
+  store.install({ ...card, consented: true, offer: "cc33" })
+  assert.match(installs()[1], /uiAddonInstall\("truck", false, "cc33"\)/, "agreed before: the offer on show")
+
+  ;({ store, installs } = build((key, fallback) => key === "addons.beamNGEarthHasNotReviewed" ? "" : fallback))
+  store.install(card)
+  assert.equal(store.installCopy(card).warning, "", "a part of the notice is missing: no notice")
+  store.confirmInstall(card, "shown")
+  assert.equal(installs().length, 0)
+
+  const lua = readFileSync(new URL("../beamng_earth/lua/ge/extensions/beamngEarth/addons.lua", import.meta.url), "utf8")
+  const server = readFileSync(new URL("../../server/addons.py", import.meta.url), "utf8")
+  const changed = en["addons.offerChanged"]
+  assert.ok(lua.includes(changed) && server.includes(changed), "one text in the server, Lua and the page")
+  assert.equal(store.actionText(changed), changed)
+  assert.equal(build(ui.critical).store.actionText(changed), pl["addons.offerChanged"])
 })
 
 test("a temporarily unavailable selected language recovers without changing the preference again", async t => {

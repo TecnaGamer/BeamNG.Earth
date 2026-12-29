@@ -61,10 +61,13 @@ def valley(shared):
     kind = np.full((n, n), gg.GRASS, np.uint8)
     # Fix the sun fit to a 45 degree sun in the east. No buildings or trees to fit.
     sun = np.array([1, 0, 1, 2**-0.5, 2**-0.5, 2, 0, .4, .4, .4], np.float32)
+    # The texels' data cells, from the same grid as the server's (genground.inputs).
+    _, _, mx, my = gg._grid(FRAME, 0., 0., float(n), n)
+    code = gg._shade_codes(mx, my)
     with patch.object(gg, "cell_sun", return_value=(None if shared else sun, {})):
         near, _ = gg.shade(photo, FRAME, 0., 0., float(n), n, kind, kind.astype(np.uint32),
                            np.full_like(kind, gg.CANOPY_NODATA), None, None if shared else Ridge(),
-                           None, set(), [], -n, 0)
+                           None, set(), [], -n, 0, code)
     # The far generator skips the relight pass. Measure the valley in the ridge's shadow.
     return near[:, 220:280], photo[:, 220:280]
 

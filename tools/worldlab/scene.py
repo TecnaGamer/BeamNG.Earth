@@ -30,9 +30,12 @@ KIND_OF = {"deck": "deck", "bld": "building", "bld2": "building", "bld3": "build
            "exits": "sign", "mileposts": "sign", "merges": "sign", "speeds": "sign", "dirs": "sign", "rsigns": "sign",
            "autobahn": "sign", "road": "road", "walk": "sidewalk", "puddle": "puddle", "bank": "snowbank",
            "bldcol": "collision", "walkcol": "collision", "railcol": "collision", "railcol2": "collision",
-           "railcol3": "collision", "buscol": "collision"}
-NUMBERED = re.compile(r"(deckCol|cliffCol|cliffStrip|cliff)\d*")
-NUMBERED_KIND = {"deckCol": "collision", "cliffCol": "collision", "cliffStrip": "cliff", "cliff": "cliff"}
+            "railcol3": "collision", "buscol": "collision",
+            "boundary": "fence", "boundary2": "fence", "boundary3": "fence", "boundary4": "fence",
+            "hedge": "hedge", "hedge2": "hedge", "hedge3": "hedge", "hedge4": "hedge",
+            "hedgeStock": "hedge", "hedgeStock2": "hedge", "hedgeStock3": "hedge", "hedgeStock4": "hedge"}
+NUMBERED = re.compile(r"(deckCol|railcolS|railcolX|cliffCol|cliffStrip|cliff)\d*")
+NUMBERED_KIND = {"deckCol": "collision", "railcolS": "collision", "railcolX": "collision", "cliffCol": "collision", "cliffStrip": "cliff", "cliff": "cliff"}
 FAR_KINDS = {"bldfar": "F", "bldsky": "S", "brfar": "B", "bldpack": "P", "bldhz": "H"}
 FAR_KIND_OF = {"F": "far building", "P": "far building", "S": "skyline", "H": "skyline", "B": "far bridge"}
 # what a road tile lists for the mod to place that has no shape in the message: said, not drawn (left_out)
@@ -443,6 +446,7 @@ class Scene:
         self.anchors, self.aid = {}, None       # aid -> (lat, lon)
         self.ground_z = None
         self.objs, self.rows, self.block = [], [], None
+        self.rail_routes = {}                   # {road tile: (its railRoutes, frame, pivot)} (solid railway rails)
         self.water, self.rivers, self.swaps_waiting, self.boxes = [], [], [], {}
         self.left_out = collections.Counter()   # {what: how many}: sent to be shown, not drawn by this tool
         self.pose, self.near_visual, self.covered = None, "detail", 0
@@ -684,6 +688,12 @@ class Scene:
             if isinstance(data.get(what), list) and data[what]:
                 self.left_out[n] += len(data[what])
 
+    def rail_piece(self, key, what):
+        """[(junction, side)] a tile's switch rail is solid for (railparts.lua), or None (another part)."""
+        got = self.rail_routes.get(key)
+        k = int(what[8:]) - 1 if got and what.startswith("railcolS") else -1
+        return got[0]["pieces"][k] if 0 <= k < len(got[0]["pieces"]) else None
+
     def _road(self, key, r):
         at = r["at"]
         data = self.cap.json_of(at[1]) or {}
@@ -691,7 +701,7 @@ class Scene:
         slots = at[1]["m"].get("slots") or {}
         pivots = []
         for what, e in parts_of(data).items():
-            if not what.startswith("deckCol"):          # (the deck once, not its pieces too)
+            if not what.startswith(("deckCol", "railcolS", "railcolX")):       # (the deck once, not its pieces too)
                 pivots.append(float(e.get("pivot") or 0.0))
             blob, where = self._file(at[1], e["shape"], slots.get(what)), at
             path, erec, slot = r["exact"].get(what) or (None, None, None)
@@ -701,6 +711,8 @@ class Scene:
                     blob, where = got, erec
             self._add(f"roads:{key}:{what}", part_kind(what), blob, src, e["pos"], e.get("pivot"), where, key, what)
         pivot = sum(pivots) / len(pivots) if pivots else 0.0
+        if isinstance(data.get("railRoutes"), dict) and src is not None:
+            self.rail_routes[key] = (data["railRoutes"], src, pivot)
         self._props(key, data, src, pivot, at, key)
         for n, e in enumerate(data.get("b3dmr") or []):         # (3D models from 3dmr.eu)
             blob = (at[1].get("f") or {}).get(e.get("shape")) if isinstance(e, dict) else None

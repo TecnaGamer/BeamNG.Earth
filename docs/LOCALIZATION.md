@@ -25,10 +25,10 @@ The language picker covers the 13 official BeamNG.drive interface variants, plus
 | Русский (Россия) | `ru-RU` | `ru_RU`, `ru_community`, `ruru_com` |
 | 中文（简体） | `zh-Hans` | `zh_Hans` |
 | 中文（繁體） | `zh-Hant` | `zh_Hant` |
-| Українська (partial) | `uk-UA` | `uk` (community translations mod) |
-| Čeština (partial) | `cs-CZ` | `cs` (community translations mod) |
+| Українська | `uk-UA` | `uk` (community translations mod) |
+| Čeština | `cs-CZ` | `cs` (community translations mod) |
 
-Each of the 13 catalogs covers all 1,260 shared keys. The Ukrainian and Czech catalogs cover 1,027 of them; the other 233 show in English. Such a catalog is marked `"partial": true` in `catalogs.json`, and `python tools/check_locales.py` lists its missing keys. Remove the mark when the catalog is complete. A few newer settings (the three street lamp settings) have no keys yet and show English in every language. The translated catalogs were prepared with AI assistance and need community language review, especially for regional wording, specialist terminology and layout. The validator reports the exact coverage and missing keys for each language.
+All 15 catalogs cover the 1,430 shared keys. A catalog that lacks some (those messages show in English) is marked `"partial": true` in `catalogs.json`, and `python tools/check_locales.py` lists its missing keys. Remove the mark when the catalog is complete. A few newer settings (the three street lamp settings) have no keys yet and show English in every language. The translated catalogs were prepared with AI assistance and need community language review, especially for regional wording, specialist terminology and layout. The validator reports the exact coverage and missing keys for each language.
 
 Language IDs are matched case-insensitively and accept both hyphens and underscores. The manifest also records aliases. For example, `es-MX` selects `es-419`, `pt` selects `pt-BR`, `zh-CN` selects `zh-Hans`, and `zh-TW` or `zh-HK` selects `zh-Hant`. The unqualified `es` defaults to `es-ES`, and `zh` defaults to `zh-Hans`.
 

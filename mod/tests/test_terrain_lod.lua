@@ -63,11 +63,13 @@ beamngEarth_core = { setRimSkirt = function(on) rim = on end }
 local saved = { version = 5, quality = 'high', rimSkirt = false }
 jsonReadFile = function() return saved end
 jsonWriteFile = function(_, data) saved = data; return true end
-T.check(settings.load().rimSkirt, 'existing High file migrates from the hidden default')
+T.check(settings.load().rimSkirt == false, 'the rim is opt-in: no quality level turns it on')
+settings.set('rimSkirt', true)
+T.check(rim == true and settings.get('quality') == 'high', 'the player turns it on beside the quality level')
 settings.setQuality('medium')
 local child = S.objects[far._tile(kids[1]).id]
 local waiting = S.objects[far._pending(other[1]).id]
-T.check(rim == false and not terrain.castShadows, 'Medium keeps the lighter block')
+T.check(rim == true and not terrain.castShadows, 'Medium keeps the lighter block, and the rim as chosen')
 T.check(child.fields.castShadows == '0' and waiting.fields.castShadows == '0', 'shown and pending tiles follow Medium')
 frame(1)
 T.check(S.objects[far._pending(other[2]).id].fields.castShadows == '0', 'new tiles inherit Medium')
@@ -75,9 +77,9 @@ tile(0, 0, -2)
 frame(1)
 T.check(far._pending(parent).id == p.id and p.fields.castShadows == '0', 'revived spare follows Medium')
 settings.setQuality('high')
-T.check(rim and terrain.castShadows and child.fields.castShadows == '1' and p.fields.castShadows == '1',
-  'High covers the rim and restores shadows on both surfaces')
+T.check(terrain.castShadows and child.fields.castShadows == '1' and p.fields.castShadows == '1',
+  'High restores shadows on both surfaces')
 settings.set('rimSkirt', false)
-T.check(rim == false and settings.get('quality') == 'custom', 'player can turn the rim off independently')
-T.check(settings.load().rimSkirt == false, 'manual opt-out survives reload')
+T.check(rim == false and settings.get('quality') == 'high', 'player can turn the rim off independently')
+T.check(settings.load().rimSkirt == false, 'the choice survives a reload')
 T.done('test_terrain_lod')

@@ -6,6 +6,7 @@ sides (Rust: earthfast deckground.rs), for the plans' own elevation and the grou
 import os
 import sys
 import unittest
+from types import SimpleNamespace
 from unittest import mock
 
 import numpy as np
@@ -500,6 +501,42 @@ class DeckGroundTest(unittest.TestCase):
         np.testing.assert_array_equal(again, first)
         np.testing.assert_array_equal(part, first[:4])
 
+    def test_portal_corrections_kept_for_the_next_process(self):
+        """Those made complete are read by another process (its own planners, the same revisit cache) instead of made
+        again: the same ground. Ones made short are not kept."""
+        import tempfile
+        import plancache
+        import revisit
+        la, lo, base = self.deck_points()
+        real = grading._Planner._cell_deck_patches
+
+        def ground(cache_dir, short=False):
+            def cell(pl, key):
+                if short:
+                    revisit.fault(here=True)
+                return real(pl, key)
+            g = grading.Grader(FRAME, FakeMD(deck_road()), ridge)
+            if cache_dir is not None:
+                pc = plancache.PlanCache(os.path.join(cache_dir, "run"), "s", versions=("a",))
+                pc.persist = (cache_dir, (plancache.FRAMES, pc.signature, ("a",)))
+                for pl, _i in g.store.planners_of(la, lo):
+                    pl.shared = SimpleNamespace(portal_load=pc.portal_load, portal_store=pc.portal_store,
+                                                load=lambda *a, **k: None, store=lambda *a, **k: False,
+                                                claim=lambda *a, **k: None)
+            with mock.patch.object(grading._Planner, "_cell_deck_patches", cell):
+                got = g.apply(la, lo, base, grading.ROAD_LIFT, roads_only=True)
+            return got, sum(pl.__dict__["_dg_stats"]["portal_made"] if "_dg_stats" in pl.__dict__ else 0
+                            for pl, _i in g.store.planners_of(la, lo))
+        with mock.patch.object(grading, "DECK_GROUND_ON", True), tempfile.TemporaryDirectory() as d:
+            want, n = ground(None)
+            self.assertGreater(n, 0)
+            short, n1 = ground(d, short=True)
+            first, n2 = ground(d)
+            again, n3 = ground(d)
+            self.assertEqual((n1, n2, n3), (n, n, 0), "short: made again; complete: read")
+        for got in (short, first, again):
+            np.testing.assert_array_equal(got, want)
+
     def test_roads_only_by_a_region_edge_reads_the_foreign_cell_the_same(self):
         """tq425: a portal within PORTAL_REACH_M of a planning region's edge, beside a deck in the next region's cells:
         its ground the same before and after that foreign cell is planned and read in (_import: its corrected decks
@@ -537,7 +574,10 @@ class DeckGroundTest(unittest.TestCase):
         root = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, root, True)
         env = mock.patch.dict(os.environ, {plancache.RUN_ENV: "deckground-edge"})
-        with env, mock.patch.object(grading, "DECK_GROUND_ON", True):
+        import revisit
+        # (each read makes the portal's decks: none from the revisit cache, or they would be compared with themselves)
+        with env, mock.patch.object(grading, "DECK_GROUND_ON", True), \
+                mock.patch.object(revisit, "SKIP", {"portaldecks"}):
             g = grading.Grader(FRAME, EdgeMD(), elev)
             g.shared = plancache.for_grader(root, g, None, None)
             before = g.apply(la, lo, base, grading.ROAD_LIFT, roads_only=True)

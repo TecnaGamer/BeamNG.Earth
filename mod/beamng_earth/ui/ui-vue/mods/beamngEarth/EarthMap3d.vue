@@ -37,7 +37,7 @@
                    @focus="typing(true)" @blur="typing(false)" @keydown.stop @keydown.enter="saveView" />
             <button class="map-btn small" @click="saveView">{{ t('map3d.save') }}</button>
           </div>
-          <div v-if="placesMsg" class="panel-empty">{{ placesMsg }}</div>
+          <div v-if="placesMsg" class="panel-empty">{{ mapMessage(placesMsg) }}</div>
           <div class="panel-sub">{{ t('map3d.saved') }}</div>
           <div v-for="p in savedPlaces" :key="'p' + p.id" class="panel-item">
             <div class="item-text" @click="goPlace(p)"><div class="item-name">&#9733; {{ p.name }}</div>
@@ -53,20 +53,48 @@
           </template>
         </div>
       </div>
+      <!-- the other players of a BeamMP session, nearest first: fly to one, or a GPS route to them -->
+      <div v-if="ms.others" class="layers-wrap">
+        <button class="map-btn" :class="{ on: panel === 'players' }" @click="panel = panel === 'players' ? '' : 'players'"
+                :title="t('map.playersHelp')">{{ t('map.players', { length: playerRows.length }) }}</button>
+        <div v-if="panel === 'players'" class="layers-panel m3-places" @mousedown.stop @wheel.stop>
+          <div class="panel-sub">{{ t('map.otherPlayers') }}</div>
+          <div v-for="p in playerRows" :key="p.pid" class="panel-item">
+            <div class="item-text" @click="flyTo(p.lat, p.lon)"><div class="item-name">{{ p.name }}</div>
+              <div class="item-sub">{{ p.dist == null ? "" : t('map.playerDistance', { distance: fmtMiles(p.dist) }) }}</div></div>
+            <div class="item-btns">
+              <button class="map-btn small" @click="flyTo(p.lat, p.lon)">{{ t('map3d.show') }}</button>
+              <button class="map-btn small" @click="setGps(p.lat, p.lon, p.name)" :title="t('map.routeToPlayerTooltip')">{{ t('map.routeToPlayer') }}</button>
+            </div>
+          </div>
+          <div v-if="!playerRows.length" class="panel-empty">{{ t('map.noOtherPlayersOnThe') }}</div>
+        </div>
+      </div>
+      <!-- what the map shows (map3dlayers.lua) -->
+      <div class="layers-wrap">
+        <button class="map-btn" :class="{ on: panel === 'layers' }" @click="toggleLayers" :title="t('map3d.layersHelp')">{{ t('map.layers') }}</button>
+        <div v-if="panel === 'layers'" class="layers-panel m3-layers" @mousedown.stop @wheel.stop>
+          <label class="layer-opt"><input type="checkbox" v-model="layerOn.streets" /> {{ t('map3d.streetNames') }}
+            <span class="layer-hint">{{ t('map.zoomIn2') }}</span></label>
+          <label class="layer-opt"><input type="checkbox" v-model="layerOn.places" /> {{ t('map3d.placeNames') }}
+            <span class="layer-hint">{{ t('map.zoomIn2') }}</span></label>
+          <label class="layer-opt" :title="t('map.gasStationsWhereTheMap')">
+            <input type="checkbox" v-model="layerOn.fuel" /> {{ t('map.gasStations') }} <span class="layer-hint">{{ t('map.zoomIn2') }}</span></label>
+          <label class="layer-opt" :title="t('map.eVChargersWhereTheMap')">
+            <input type="checkbox" v-model="layerOn.ev" /> {{ t('map.eVChargers') }} <span class="layer-hint">{{ t('map.zoomIn2') }}</span></label>
+          <label v-if="airFeature" class="layer-opt" :title="t('map.aircraft.help')">
+            <input type="checkbox" v-model="layerOn.air" /> {{ t('map.aircraft.layer') }} <span class="layer-hint">{{ t('map.aircraft.live') }}</span></label>
+          <label v-if="ms.others" class="layer-opt"><input type="checkbox" v-model="layerOn.players" /> {{ t('map.otherPlayers') }}</label>
+          <div v-if="ms.mapDate" class="map-date">{{ t('map.worldDate', { date: date(ms.mapDate) }) }}
+            <div class="layer-hint">{{ t('map.worldDateHelp') }}</div></div>
+        </div>
+      </div>
       <button class="map-btn" @click="to2d" :title="t('map3d.theFlatWorldMap')">{{ t('map3d.switchTo2D') }}</button>
       <button class="map-btn close" @click="back" :title="t('map3d.flyBackDownToThe')">{{ t('map3d.close') }}</button>
     </div>
 
-    <!-- where the view is (the 3D map's own: place, coordinates, height) -->
-    <div class="m3-place" @mousedown.stop>
-      <div class="m3-name">{{ place || "—" }}</div>
-      <div class="m3-sub">{{ latlon }} &middot; {{ height }}</div>
-    </div>
-
-    <div v-if="toast" class="map-toast">{{ mapMessage(toast) }}</div>
-
     <!-- right-click menu (the 2D map's) -->
-    <div v-if="ctx" class="ctx-menu" :style="{ left: ctx.x + 'px', top: ctx.y + 'px' }" @mousedown.stop @contextmenu.prevent>
+    <div v-if="ctx" ref="ctxEl" class="ctx-menu" :style="{ left: ctx.x + 'px', top: ctx.y + 'px' }" @mousedown.stop @contextmenu.prevent>
       <div class="ctx-where">{{ fmt(ctx.lat, ctx.lon) }}</div>
       <div class="ctx-item" :class="{ disabled: !!ms.cannotGo }" @click="ctxTeleport">{{ criticalText("map3d.teleportHere", "Teleport here") }}</div>
       <div class="ctx-item" @click="ctxGps">{{ t('map3d.setGPSDestination') }}</div>
@@ -84,16 +112,21 @@
           <span v-if="ms.gps.planning" class="gps-dist">{{ t('map3d.planningRoute') }}</span>
           <span v-else-if="ms.gps.remaining != null" class="gps-dist">{{ fmtMiles(ms.gps.remaining) }}<template
             v-if="ms.gps.eta != null">, {{ fmtDur(ms.gps.eta) }}</template><template
+            v-if="ms.gps.arrival">, {{ t('map.arrival', { time: ms.gps.arrival }) }}</template><template
             v-if="ms.gps.queue"> {{ t('map.stops.next') }}</template></span>
           <span v-if="ms.gps.routeRetryAt" class="gps-warn" :title="ms.gps.routeError">{{ t('map.dailyRoutingLimit') }}</span>
           <span v-else-if="ms.gps.routeError" class="gps-warn" :title="ms.gps.routeError">{{ t('map3d.noRoadRouteHeadingStraight') }}</span>
+          <span v-else-if="ms.gps.avoidHighways && ms.gps.avoided === false && !ms.gps.planning" class="gps-warn"
+                :title="t('map.onlyAMotorwayReachesThis')">{{ t('map.noRouteWithoutHighways') }}</span>
+          <button class="map-btn small" :class="{ primary: ms.gps.avoidHighways }" @click="toggleAvoidHighways">{{ t('map.avoidHighways') }}</button>
           <button class="map-btn small" @click="flyTo(ms.gps.lat, ms.gps.lon)">{{ t('map3d.show') }}</button>
           <button class="map-btn small" :disabled="!!ms.cannotGo || busy" @click="teleportTo(ms.gps.lat, ms.gps.lon, ms.gps.name)">{{ criticalText("map3d.teleport", "Teleport") }}</button>
           <button class="map-btn small" :class="{ primary: ms.gps.autodrive }" @click="setAutodrive(!ms.gps.autodrive)"
                   :title="ms.gps.autodrive ? t('map.autodriveStop') : t('map.autodriveHelp')">
-            {{ ms.gps.autodrive ? t('map.autodriveOn') : t('welcome.autodrive') }}</button>
+            {{ ms.gps.autodrive ? (ms.gps.autodriveWaiting ? t('map.autodriveWaiting') : t('map.autodriveOn')) : t('welcome.autodrive') }}</button>
           <button class="map-btn small" @click="clearGps">{{ t('map3d.clear') }}</button>
         </div>
+        <GpsGuide :gps="ms.gps" :fmt="fmtMiles" @show="p => flyTo(p.lat, p.lon)" />
         <!-- the stops on the way (right-click "Add stop here"), in the order driven; a stop passed leaves the list -->
         <div v-if="stops.length" class="gps-stops">
           <div v-for="(s, i) in stops" :key="'gs' + i" class="gps-stop">
@@ -114,42 +147,56 @@
       </div>
     </div>
 
-    <!-- a clicked spot: the 2D map's confirmation (its pin stands on the ground: map3d.setMarker) -->
-    <div v-if="target" class="confirm" @mousedown.stop>
-      <div class="confirm-title">{{ t('map3d.teleportHere2') }}</div>
-      <div class="confirm-where">{{ fmt(target.lat, target.lon) }}</div>
-      <div v-if="ms.cannotGo" class="confirm-warn">{{ ms.cannotGo }}</div>
-      <div v-if="msg" class="confirm-warn">{{ mapMessage(msg) }}</div>
-      <div class="confirm-btns">
-        <button class="map-btn primary" :disabled="!!ms.cannotGo || busy" @click="teleportTo(target.lat, target.lon, '')">{{ criticalText("map3d.teleport", "Teleport") }}</button>
-        <button class="map-btn" @click="setGps(target.lat, target.lon, ''); setTarget(null)">{{ t(ms.gps ? 'map3d.setGPSDestination' : 'map3d.setGPS') }}</button>
-        <button v-if="ms.gps" class="map-btn" @click="addStopAt(target.lat, target.lon, ''); setTarget(null)">{{ t('map.stops.add') }}</button>
-        <button class="map-btn" @click="setTarget(null)">{{ criticalText("map3d.cancel", "Cancel") }}</button>
+    <!-- the bottom: the place on the left, the boxes and the help in the middle, the compass on the right, in columns:
+         a long place name or a language's longer words wrap inside their own and cover nothing -->
+    <div class="m3-bottom">
+      <!-- where the view is (the 3D map's own: place, coordinates, height) -->
+      <div class="m3-place" @mousedown.stop>
+        <div class="m3-name" :title="place">{{ place || "—" }}</div>
+        <div class="m3-sub">{{ latlon }} &middot; {{ height }}</div>
+      </div>
+      <div class="m3-mid">
+        <div v-if="toast" class="map-toast">{{ mapMessage(toast) }}</div>
+        <!-- a clicked spot: the 2D map's confirmation (its pin stands on the ground: map3d.setMarker) -->
+        <div v-if="target" class="confirm" @mousedown.stop>
+          <div class="confirm-title">{{ t('map3d.teleportHere2') }}</div>
+          <div class="confirm-where">{{ fmt(target.lat, target.lon) }}</div>
+          <div v-if="ms.cannotGo" class="confirm-warn">{{ mapMessage(ms.cannotGo) }}</div>
+          <div v-if="msg" class="confirm-warn">{{ mapMessage(msg) }}</div>
+          <div class="confirm-btns">
+            <button class="map-btn primary" :disabled="!!ms.cannotGo || busy" @click="teleportTo(target.lat, target.lon, '')">{{ criticalText("map3d.teleport", "Teleport") }}</button>
+            <button class="map-btn" @click="setGps(target.lat, target.lon, ''); setTarget(null)">{{ t(ms.gps ? 'map3d.setGPSDestination' : 'map3d.setGPS') }}</button>
+            <button v-if="ms.gps" class="map-btn" @click="addStopAt(target.lat, target.lon, ''); setTarget(null)">{{ t('map.stops.add') }}</button>
+            <button class="map-btn" @click="setTarget(null)">{{ criticalText("map3d.cancel", "Cancel") }}</button>
+          </div>
+        </div>
+        <div class="m3-msg" v-else-if="msg" @mousedown.stop>{{ mapMessage(msg) }}</div>
+        <div class="m3-help" @mousedown.stop>{{ t('map3d.clickPickASpotRight') }}</div>
+      </div>
+      <div class="m3-compass" @mousedown.stop @click="north" :title="t('map3d.faceNorth')">
+        <!-- a compass needle: its red half points north, the "N" at its tip (the user, 2026-11-08: "add an arrow to the compass") -->
+        <svg class="m3-needle" viewBox="-26 -26 52 52" :style="{ transform: `rotate(${-headingDeg}deg)` }">
+          <polygon points="0,-15 5,0 -5,0" fill="#ff5a4a" />
+          <polygon points="0,15 5,0 -5,0" fill="#e6eaee" />
+          <circle r="2" fill="#1b1f24" />
+          <text x="0" y="-17" text-anchor="middle" font-size="8.5" font-weight="700" fill="#ff7a6b">N</text>
+        </svg>
       </div>
     </div>
-    <div class="m3-msg" v-else-if="msg" @mousedown.stop>{{ mapMessage(msg) }}</div>
-    <div class="m3-compass" @mousedown.stop @click="north" :title="t('map3d.faceNorth')">
-      <!-- a compass needle: its red half points north, the "N" at its tip (the user, 2026-11-08: "add an arrow to the compass") -->
-      <svg class="m3-needle" viewBox="-26 -26 52 52" :style="{ transform: `rotate(${-headingDeg}deg)` }">
-        <polygon points="0,-15 5,0 -5,0" fill="#ff5a4a" />
-        <polygon points="0,15 5,0 -5,0" fill="#e6eaee" />
-        <circle r="2" fill="#1b1f24" />
-        <text x="0" y="-17" text-anchor="middle" font-size="8.5" font-weight="700" fill="#ff7a6b">N</text>
-      </svg>
-    </div>
-    <div class="m3-help" @mousedown.stop>{{ t('map3d.clickPickASpotRight') }}</div>
     <div class="m3-cross"></div>
   </div>
 </template>
 
 <script setup>
 import { mapMessage } from "./mapMessages.js"
-import { t, criticalText, direction, notice, messageText, number } from "./i18n.js"
+import { t, criticalText, direction, notice, messageText, number, date } from "./i18n.js"
 import AutodriveSpeed from "./AutodriveSpeed.vue"
-import { ref, computed, watch, onMounted, onUnmounted, nextTick } from "vue"
+import { ref, reactive, computed, watch, onMounted, onUnmounted, nextTick } from "vue"
 import { useEvents } from "@/services/events"
-import { LabelLayer } from "./map3dLabels.js"
+import GpsGuide from "./GpsGuide.vue"
+import { LabelLayer, heightText } from "./map3dLabels.js"
 import * as stp from "./mapstops.js"
+import { distanceM } from "./mapmath.js"
 
 const rootEl = ref(null)
 const labelsEl = ref(null)
@@ -231,6 +278,40 @@ function togglePlaces() {
     engineLua("beamngEarth_settings and beamngEarth_settings.uiPlaces and beamngEarth_settings.uiPlaces() or nil", loadPlaces)
   }
 }
+// ---- the Layers panel (map3dlayers.lua), remembered; the stations' and aircraft's switches are the 2D map's own
+const LAYER_KEYS = { streets: "beamngEarth.map3d.streets", places: "beamngEarth.map3d.places", fuel: "beamngEarth.map.fuel", ev: "beamngEarth.map.ev",
+  air: "beamngEarth.map.air", players: "beamngEarth.map3d.players" }
+function storedOn(key) { try { return localStorage.getItem(key) !== "0" } catch (e) { return true } }
+const layerOn = reactive(Object.fromEntries(Object.entries(LAYER_KEYS).map(([name, key]) => [name, storedOn(key)])))
+function sendLayers() {
+  const list = Object.keys(LAYER_KEYS).map(name => `${name}=${layerOn[name] ? "true" : "false"}`).join(",")
+  engineLua(`if beamngEarth_map3d and beamngEarth_map3d.setLayers then beamngEarth_map3d.setLayers({${list}}) end`)
+}
+watch(layerOn, () => {
+  for (const [name, key] of Object.entries(LAYER_KEYS)) {
+    try { localStorage.setItem(key, layerOn[name] ? "1" : "0") } catch (e) { /* storage blocked: not kept */ }
+  }
+  sendLayers()
+})
+const airFeature = ref(false)
+function toggleLayers() {
+  panel.value = panel.value === "layers" ? "" : "layers"
+  if (panel.value !== "layers") return
+  engineLua("beamngEarth_settings and beamngEarth_settings.uiAirTraffic and beamngEarth_settings.uiAirTraffic(false) or nil",
+    r => { airFeature.value = !!(r && r.status && r.status.on) })
+}
+const playerRows = computed(() => {
+  const me = ms.value.player
+  const rows = toArray(ms.value.others).map(o => ({ ...o, pid: o.pid != null ? o.pid : "name:" + o.name,
+    dist: me && me.lat != null ? distanceM(me.lat, me.lon, o.lat, o.lon) : null }))
+  return rows.sort((a, b) => (a.dist || 0) - (b.dist || 0))
+})
+function toggleAvoidHighways() {          // (the GPS plans the route again by itself: gps.lua)
+  const g = ms.value.gps
+  if (!g) return
+  engineLua(`beamngEarth_settings.uiSet('routeAvoidHighways', ${!g.avoidHighways})`)
+  ms.value = { ...ms.value, gps: { ...g, avoidHighways: !g.avoidHighways } }
+}
 function goPlace(p) {
   let lat = p.lat, lon = p.lon
   if (lat == null && p.text) { const m = String(p.text).match(/(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)/); if (m) { lat = Number(m[1]); lon = Number(m[2]) } }
@@ -238,11 +319,11 @@ function goPlace(p) {
 }
 function saveView() {
   if (st.value.lat == null) return
-  const name = saveName.value.trim() || (place.value || "").split(",")[0] || "Saved view"
+  const name = saveName.value.trim() || (place.value || "").split(",")[0] || t('map3d.savedView')
   const text = `${st.value.lat.toFixed(6)}, ${st.value.lon.toFixed(6)}`
   engineLua(`beamngEarth_settings and beamngEarth_settings.uiPlaceAdd and beamngEarth_settings.uiPlaceAdd(${luaStr(name)}, ${luaStr(text)}) or nil`, res => {
     loadPlaces(res)
-    if (res && res.ok !== false) { placesMsg.value = `Saved "${name}"`; saveName.value = "" }
+    if (res && res.ok !== false) { placesMsg.value = notice('map3d.savedName', { name }); saveName.value = "" }
   })
 }
 // the screen's GPS buttons: a route to the view's target (map3d.gpsHere: a plain destination) / none; both through the
@@ -261,7 +342,18 @@ function clearRoute() { sendGps([], null) }
 
 // ---- the 2D map's state, menus and boxes (settings.uiMapState: the GPS, whether a teleport may go now, the car)
 const ms = ref({})
+watch(() => !!ms.value.others, there => {
+  if (there) return
+  if (panel.value === "players") panel.value = ""
+  keepFocus()
+})
+watch(() => !!ms.value.gps, there => { if (!there) keepFocus() })
+// The button or box with the focus went away: the keys work on
+function keepFocus() {
+  nextTick(() => { if (document.activeElement === document.body && rootEl.value) rootEl.value.focus() })
+}
 const ctx = ref(null)
+const ctxEl = ref(null)
 const target = ref(null)
 const toast = ref("")
 let toastTimer = null
@@ -285,8 +377,10 @@ function copyText(text) {
   if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(() => showToast(notice("map.clipboardCopied")), fallback)
   else fallback()
 }
+// (the game's length unit, Options > Display: uiMapState says it with or without a GPS route)
+const metric = computed(() => !!(ms.value.metric || (ms.value.gps && ms.value.gps.metric)))
 function fmtMiles(m) {
-  if (ms.value.metric || (ms.value.gps && ms.value.gps.metric)) {
+  if (metric.value) {
     const km = m / 1000
     return km < 1 ? `${Math.round(m / 10) * 10} m` : `${km < 10 ? number(km, 1) : number(Math.round(km))} km`
   }
@@ -317,7 +411,7 @@ function sendGps(points, gps, then) {
   gpsWrites++
   engineLua(call, r => {
     if (!r || !r.ok) {
-      showToast((r && r.error) || notice('map.stops.rejected'))
+      showToast(r && r.stale ? notice('map3d.gpsChanged') : (r && r.error) || notice('map.stops.rejected'))
       if (r && r.stale) pollMap()
       return
     }
@@ -413,10 +507,7 @@ const latlon = computed(() => st.value.lat != null
   : "")
 const height = computed(() => {
   const d = st.value.dist || 0
-  const up = d * Math.sin(st.value.pitch || 0.9)
-  const mi = up / 1609.344
-  const distance = mi >= 0.5 ? `${number(mi, mi < 10 ? 1 : 0)} mi` : `${number(Math.round(up * 3.28084))} ft`
-  return t("map3d.heightAbove", { distance })
+  return t("map3d.heightAbove", { distance: heightText(d * Math.sin(st.value.pitch || 0.9), metric.value, number) })
 })
 
 function poll() {
@@ -454,7 +545,11 @@ function onUp(e) {
   const x = d.x0, y = d.y0
   if (d.button === 0) pick(x, y, r => setTarget({ lat: r.lat, lon: r.lon }))
   else if (d.button === 2) pick(x, y, r => {
-    ctx.value = { x: Math.min(x, window.innerWidth - 210), y: Math.min(y, window.innerHeight - 240), lat: r.lat, lon: r.lon }
+    const at = (w, h) => ({ x: Math.max(0, Math.min(x, window.innerWidth - w - 8)),
+      y: Math.max(0, Math.min(y, window.innerHeight - h - 8)), lat: r.lat, lon: r.lon })
+    ctx.value = at(202, 232)
+    // (inside the screen by its real size: a language's longer words make it wider, a GPS route two items longer)
+    nextTick(() => { if (ctx.value && ctxEl.value) ctx.value = at(ctxEl.value.offsetWidth, ctxEl.value.offsetHeight) })
   })
 }
 
@@ -469,7 +564,9 @@ const KEYS = { w: "up", arrowup: "up", s: "down", arrowdown: "down", a: "left", 
   pageup: "in", pagedown: "out" }
 let keyTimer = null
 function onKey(e, down) {
-  if (e.target && (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA")) return
+  // (typing in a text box moves nothing; the Layers panel's boxes take no text, and a key let go is always let go)
+  const el = e.target
+  if (down && el && (el.tagName === "TEXTAREA" || (el.tagName === "INPUT" && el.type !== "checkbox"))) return
   const k = KEYS[(e.key || "").toLowerCase()]
   if (!k) return
   e.preventDefault()
@@ -506,6 +603,7 @@ function to2d() { engineLua("beamngEarth_map3d.to2d()") }
 onMounted(() => {
   layer = new LabelLayer(labelsEl.value)
   onResize()
+  sendLayers()
   window.addEventListener("resize", onResize)
   // (the labels the map has already: sent again for this screen)
   engineLua("if beamngEarth_map3d and beamngEarth_map3d.resendLabels then beamngEarth_map3d.resendLabels() end")
@@ -554,7 +652,6 @@ onUnmounted(() => {
   justify-content: center; flex: none; box-shadow: 0 0 0 1.5px rgba(255, 255, 255, 0.9), 0 1px 3px rgba(0, 0, 0, 0.6); }
 .m3-labels :deep(.lb-icon svg) { width: 11px; height: 11px; fill: #fff; }
 /* the 2D map's (EarthMap.vue): copied so both screens look alike */
-.confirm { bottom: calc(6.5vh + 48px) !important; }
 .map-top {
   position: absolute; left: 12px; right: 12px; top: 12px; display: flex; gap: 8px; align-items: flex-start; z-index: 10;
 }
@@ -707,19 +804,40 @@ onUnmounted(() => {
 .m3-mode { margin-left: 6px; padding: 1px 6px; font-size: 11px; font-weight: 600; color: #1d2228; background: #ffb347;
   border-radius: 3px; vertical-align: 1px; }
 .m3-row { display: flex; gap: 6px; align-items: center; margin-bottom: 4px; }
+.m3-row .search-input { min-width: 0; }
+.m3-row .map-btn { flex: none; }
 .m3-places { min-width: 280px; max-height: 60vh; overflow-y: auto; }
-.m3-place { position: absolute; left: 12px; bottom: calc(6.5vh + 12px); padding: 6px 12px; color: #fff; background: rgba(0, 0, 0, 0.6);
-  border-radius: 5px; min-width: 220px; }
-.m3-name { font-size: 15px; font-weight: 600; }
+.m3-places { right: auto; inset-inline-end: 0; }
+.m3-layers { right: auto; inset-inline-start: 0; box-sizing: border-box; width: max-content; max-width: 260px; max-height: 60vh; overflow-y: auto; }
+.m3-layers .layer-opt { white-space: normal; padding-inline-start: 20px; text-indent: -20px; }
+.layer-opt { display: block; padding: 4px 0; font-size: 13px; white-space: nowrap; cursor: pointer; }
+.layer-opt input { margin: 0 6px 0 0; vertical-align: -2px; cursor: pointer; }
+.layer-hint { font-size: 11px; color: #9aa4ae; }
+.map-date { max-width: 250px; margin-top: 8px; padding-top: 7px; font-size: 12px; border-top: 1px solid rgba(255, 255, 255, 0.12); }
+.gps-stack { max-width: calc(100% - 20px); }
+.gps-chip-row { flex-wrap: wrap; }
+/* (three columns, the outer two as wide as each other: the middle one stays in the middle of the screen) */
+.m3-bottom { position: absolute; left: 12px; right: 12px; bottom: calc(6.5vh + 6px); display: grid; align-items: end;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); column-gap: 12px; pointer-events: none; }
+.m3-bottom > *, .m3-mid > * { pointer-events: auto; }
+.m3-mid { display: flex; flex-direction: column; align-items: center; pointer-events: none; }
+.m3-mid .confirm, .m3-mid .map-toast { position: static; transform: none; }
+.m3-mid .confirm { max-width: 60vw; box-sizing: border-box; margin-bottom: 19px; }
+.m3-mid .confirm-btns { flex-wrap: wrap; }
+.m3-mid .map-toast { max-width: 50vw; margin-bottom: 11px; pointer-events: none; }
+.m3-place { justify-self: start; box-sizing: border-box; min-width: min(244px, 100%); max-width: 100%; margin-bottom: 6px; padding: 6px 12px; color: #fff;
+  background: rgba(0, 0, 0, 0.6); border-radius: 5px; }
+.m3-name { font-size: 15px; font-weight: 600; overflow-wrap: anywhere; overflow: hidden; display: -webkit-box;
+  -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
 .m3-sub { font-size: 12px; opacity: 0.8; margin-top: 2px; }
-.m3-msg { position: absolute; left: 50%; bottom: calc(6.5vh + 48px); transform: translateX(-50%); padding: 7px 14px; color: #fff;
+.m3-msg { max-width: 60vw; box-sizing: border-box; margin-bottom: 19px; padding: 7px 14px; color: #fff;
   background: rgba(15, 17, 20, 0.92); border: 1px solid rgba(255, 255, 255, 0.25); border-radius: 6px; }
 .gps-stack, .ctx-menu, .confirm, .map-toast { color: #eee; }
-.m3-compass { position: absolute; right: 24px; bottom: calc(6.5vh + 60px); width: 52px; height: 52px; border-radius: 50%; cursor: pointer;
+.m3-compass { justify-self: end; margin: 0 12px 54px; width: 52px; height: 52px; border-radius: 50%; cursor: pointer;
   background: rgba(0, 0, 0, 0.6); border: 1px solid rgba(255, 255, 255, 0.3); display: flex; align-items: center; justify-content: center; }
 .m3-needle { width: 100%; height: 100%; transition: transform 0.1s linear; overflow: visible; }
 .m3-zoom { position: absolute; right: 24px; bottom: 190px; display: flex; flex-direction: column; gap: 6px; }
-.m3-help { position: absolute; left: 50%; bottom: calc(6.5vh + 6px); transform: translateX(-50%); padding: 4px 12px; font-size: 13px; color: #fff;
+.m3-help { max-width: 50vw; box-sizing: border-box; padding: 4px 12px; font-size: 13px; color: #fff;
   background: rgba(0, 0, 0, 0.5); border-radius: 4px; }
 .m3-cross { position: absolute; left: 50%; top: 50%; width: 14px; height: 14px; margin: -7px 0 0 -7px; pointer-events: none;
   border: 2px solid rgba(255, 255, 255, 0.85); border-radius: 50%; box-shadow: 0 0 3px rgba(0, 0, 0, 0.8); }
