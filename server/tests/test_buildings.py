@@ -2621,10 +2621,10 @@ class CustomModelSuppressionTest(unittest.TestCase):
         self.f = geodesy.EnuFrame(39.28, -76.59)
 
     @staticmethod
-    def _gltf_mesh(pos_bbox):
+    def _gltf_mesh(pos_bbox, height=1.0):
         """A fake threedmr.gltf_mesh returning a one-triangle mesh whose horizontal bbox is pos_bbox (dx, dy)."""
         dx, dy = pos_bbox
-        pos = np.array([[0.0, 0.0, 0.0], [dx, 0.0, 0.0], [0.0, dy, 1.0]])
+        pos = np.array([[0.0, 0.0, 0.0], [dx, 0.0, 0.0], [0.0, dy, height]])
         return (pos, np.zeros((3, 2)), np.array([[0, 1, 2]]), None, [(None, None, None, False, None)],
                np.zeros(1, np.int64))
 
@@ -2674,7 +2674,7 @@ class CustomModelSuppressionTest(unittest.TestCase):
         with (tempfile.TemporaryDirectory() as tmp,
               mock.patch.dict(os.environ, {threedmr.LOD_ENV: "on"}),
               mock.patch.object(threedmr, "_model_lod_kernel", return_value=ask),
-              mock.patch("buildings._model_mesh", return_value=self._gltf_mesh((7., 7.))),
+              mock.patch("buildings._model_mesh", return_value=self._gltf_mesh((7., 7.), 6.)),
               mock.patch("threedmr.update_materials")):
             entries, radii, _ = bld.custom_models(
                 self.f, [dict({"id": 90011, "xy": (110., 212.)}, **model)], lambda la, lo: np.zeros(np.shape(la)),
@@ -2731,7 +2731,7 @@ class CustomModelSuppressionTest(unittest.TestCase):
         custom = [{"id": 90011, "xy": (110., 212.)}, {"id": 90012, "xy": (110., 212.)}]
         ground = lambda la, lo: np.zeros(np.shape(la))
         with (tempfile.TemporaryDirectory() as tmp,
-              mock.patch("buildings._model_mesh", return_value=self._gltf_mesh((7., 7.))),
+              mock.patch("buildings._model_mesh", return_value=self._gltf_mesh((7., 7.), 6.)),
               mock.patch("threedmr.update_materials")):
             def bake(flag):
                 with mock.patch.dict(os.environ, {threedmr.LOD_ENV: flag}):
@@ -2743,6 +2743,45 @@ class CustomModelSuppressionTest(unittest.TestCase):
 
             self.assertEqual(bake("off"), [2., 2.])
             self.assertEqual(bake("on"), [1., 2.])
+
+    def test_far_version_only_where_the_footprints_resemble_the_model(self):
+        # at (110, 210), 10 x 10 m; the circle it clears is wider than its box
+        ground = lambda la, lo: np.zeros(np.shape(la))
+        plan = lambda ring, h: (bld.plan(ring, {"class": "house", "height": h}, 0, 39.28, -76.59), 0., 0.)
+        house, kiosk = plan(rect(5, 5, 10, 10), 9.), plan(rect(8, 8, 3, 3), 3.)
+        beside = plan(rect(15.5, 6, 4, 4), 9.)
+        halves = [plan(rect(5, 5, 5, 10), 9.), plan(rect(10, 5, 5, 10), 9.)]
+
+        def far(items, height):
+            seen = []
+
+            def write_model(*_a, procedural_lod=None, **_kw):
+                seen.append(procedural_lod)
+                return {"shape": "threedmr_x.cdae", "texture": None, "material": "threedmr_x", "has_alpha": False,
+                        "alpha_cutoff": None}
+
+            with (mock.patch.dict(os.environ, {threedmr.LOD_ENV: "on"}),
+                  mock.patch.object(threedmr, "_model_lod_kernel", return_value=lambda *_: (2, 64)),
+                  mock.patch("buildings._model_mesh", return_value=self._gltf_mesh((10., 10.), height)),
+                  mock.patch("threedmr.write_model", side_effect=write_model),
+                  mock.patch("threedmr.update_materials", return_value=None)):
+                _e, radii, _b = bld._custom_tile_entries(
+                    self.f, [{"id": 90013, "xy": (110., 210.)}], ground, "/tmp/s1", "/temp/beamngEarth/s1",
+                    items=items, origin=(100., 200.))
+            self.assertEqual(bld._suppress_under_models(items, radii, 100., 200.), [], "all of them are replaced")
+            self.assertEqual(len(seen), 1)
+            return seen[0]
+
+        for items, height in (([house], 9.), (halves, 9.), ([house, beside], 9.)):
+            mesh = far(items, height)
+            self.assertIsNotNone(mesh)
+            self.assertLess(np.abs(mesh[0][:, :2]).max(), 7., "round the model's own place, nothing from beside it")
+        self.assertIsNone(far([kiosk], 60.), "a tower over a kiosk")
+        self.assertIsNone(far([kiosk], 3.), "a kiosk's plan is too small")
+        self.assertIsNone(far([house], 60.), "the same plan, far lower")
+        self.assertIsNone(far([house], 3.), "the same plan, far higher")
+        self.assertIsNone(far([beside], 9.), "only a footprint beside the model")
+        self.assertIsNone(far(halves[:1], 9.), "half of its plan")
 
     def test_suppress_radius_clamped(self):
         custom = [{"id": 41, "xy": (10.0, 10.0)}, {"id": 3, "xy": (20.0, 20.0)}]

@@ -2343,7 +2343,7 @@ class FeatureVersionTest(unittest.TestCase):
                   mock.patch.object(threedmr, "_lod_checked", False), mock.patch.object(threedmr, "_lod_kernel", None),
                   mock.patch.object(threedmr.fast, "_ef", native), mock.patch.object(threedmr.log, "warning")):
                 self.assertEqual(threedmr.lod_enabled(), used)
-                self.assertEqual(threedmr.lod_cache_parts(), ("3dmr-lod", abi) if used else ())
+                self.assertEqual(threedmr.lod_cache_parts(), ("3dmr-lod", abi, threedmr.LOD_FAR_RULE) if used else ())
 
 
 @unittest.skipUnless(hasattr(threedmr.fast._ef, "model_lod_sizes"), "requires the locally rebuilt model LOD kernel")

@@ -7877,6 +7877,38 @@ def _model_footprints(items, cx, cy, radius, x0, y0):
     return kept, replaced
 
 
+LOD_ALIKE = (0.6, 1.6)      # a model's far version: its plan box and height, in parts of the model's own
+
+
+def _far_version(replaced, pos, at, gz, support, x0, y0):
+    """The mesh (build's; x, y relative to at) drawn for a baked model from afar, made of the mapped footprints it
+    replaces (replaced; rings relative to (x0, y0)), or None where they do not resemble it: only footprints whose
+    centre lies in the model's own plan box count (the circle it clears is wider: a tower's takes the kiosk beside it),
+    and their joint box and their height must be within LOD_ALIKE of the model's. pos: the model's mesh, turned as
+    placed; at: the world (x, y) of its box's centre; gz: the ground there; support: its own z that stands on gz."""
+    import threedmr
+
+    if not replaced:
+        return None
+    lo, hi = LOD_ALIKE
+    size = pos[:, :2].max(0) - pos[:, :2].min(0)
+    off = np.array([x0 - at[0], y0 - at[1]])
+    own = [it for it in replaced if (np.abs(it[0].ring.mean(0) + off) <= size / 2.0).all()]
+    if not own:
+        return None
+    rings = np.concatenate([it[0].ring for it in own])
+    joint = rings.max(0) - rings.min(0)
+    if not ((joint >= lo * size) & (joint <= hi * size)).all():
+        return None
+    mesh = build(own, lite=True)
+    if mesh is None or len(mesh[0]) > threedmr.SPLIT_VERTEX_LIMIT:
+        return None
+    height = float(pos[:, 2].max()) - support
+    if not lo * height <= float(mesh[0][:, 2].max()) - gz <= hi * height:
+        return None
+    return (mesh[0] + [off[0], off[1], 0.0], *mesh[1:])
+
+
 def _suppress_under_models(items, radii, x0, y0):
     """items (tile_buildings', rings relative to (x0, y0)) with every footprint whose centre falls inside one
     of radii's circles dropped: a baked 3dmr.eu model (_custom_tile_entries' radii, [(id, cx, cy, radius)]
@@ -8206,10 +8238,13 @@ def _custom_tile_entries(frame, custom, ground, out_dir, vfs_dir, road_ends=None
                 # (a storefront is part of its building, not a stand-in for it: always its own mesh)
                 if (replaced and not is_bridge and not authored and c.get("storefront_host") is None
                         and len(pos) <= threedmr.SPLIT_VERTEX_TRIGGER):
-                    mesh = build(replaced, lite=True)
-                    if mesh is not None and len(mesh[0]) <= threedmr.SPLIT_VERTEX_LIMIT:
-                        local = mesh[0] + [origin[0] - pos_xy[0], origin[1] - pos_xy[1], 0.]
-                        procedural_lod = (local, *mesh[1:])
+                    # (the box's centre: pos_xy, and beside it where stairs were cut off, write_model's offset_xy)
+                    ox, oy = bed.get("offset_xy", (0.0, 0.0))
+                    procedural_lod = _far_version(
+                        replaced, pos, (pos_xy[0] + ox, pos_xy[1] + oy), gz,
+                        bed["support_z"] if bed else threedmr._support_z(pos[:, 2]), *origin)
+                    if procedural_lod is not None:      # (relative to pos_xy, where the entry stands)
+                        procedural_lod = (procedural_lod[0] + [ox, oy, 0.0], *procedural_lod[1:])
             pngs = [_tex_to_png(t[0], t[1]) for t in textures]
             factors = [t[2] for t in textures]
             has_alphas = [t[3] for t in textures]

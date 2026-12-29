@@ -79,6 +79,7 @@ FEATURE_VERSION = 35  # what a baked model is made of: in the roads revisit-cach
 ENABLE_ENV = "BNE_3DMR"
 LOD_ENV = "BNE_3DMR_LOD"
 MODEL_LOD_ABI = 1       # native model_lod.rs' interface and weights (in lod_cache_parts: they decide the shapes)
+LOD_FAR_RULE = 1        # which footprints make a model's far version (buildings._far_version, LOD_ALIKE): one up with it
 _lod_lock = threading.Lock()
 _lod_checked = False
 _lod_kernel = None
@@ -349,7 +350,7 @@ def _model_lod_kernel():
 
 def lod_cache_parts():
     """Only road tiles with working adaptive LOD get a separate cache key."""
-    return ("3dmr-lod", MODEL_LOD_ABI) if lod_enabled() else ()
+    return ("3dmr-lod", MODEL_LOD_ABI, LOD_FAR_RULE) if lod_enabled() else ()
 
 
 def search_ids(lat, lon, range_m, cache_dir, iface=None, timeout=30.0):
