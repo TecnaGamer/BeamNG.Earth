@@ -343,6 +343,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - New Zealand (off by default, needs a key of your own): farm fences (5 or 7 wires, drawn only: no collision) along the paddock fences and both sides of the country roads through farmland, and rows of tall trees along the shelter belts, from the LINZ Topo50 fence and shelter belt lines (Source: Land Information New Zealand (LINZ), CC BY 4.0). Needs a free LINZ Data Service key (https://data.linz.govt.nz/, account menu, API keys) in the LINZ_API_KEY environment variable or in .config/beamng-earth/linz_api_key.txt in your home folder; without one nothing changes (thanks thrashcardiom, #2214). Checked in a game by the author.
 - Revamped roads: reduced the chance of a street under a bridge on low ground by the sea being dug below sea level and
   flooded (Bal Harbour, Miami, under the Haulover bridge). The bridge can keep less headroom instead.
+- Safety: a specially made answer from an online service (live aircraft, for example) should no longer be able to stop the server. Checked in tests, not in a game.
 
 ## 1.11.6 beta (2026-12-21)
 
