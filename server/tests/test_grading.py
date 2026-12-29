@@ -519,11 +519,12 @@ class AbutmentTest(unittest.TestCase):
         # a street climbing 25 % out of a dip, level for its last 14 m (Breakfast Creek, Brisbane): it falls nowhere
         level = 5.2 - 0.25 * np.maximum(d - 14.0, 0.0) + 0.1 * np.sin(d)
         self.assertIs(grading.fill_abutment(level, False), level)
-        # a wall 25 m out is no climb: past it the survey shows the road below, and the end left on its ground went
-        # down to that road, 6 m under its bridge (Pittsburgh, GitHub #1457; the survey's own heights, 1.976 m apart)
+        # a street that comes up a wall to a junction level with it (Pittsburgh, GitHub #1457; the survey's own heights,
+        # 1.976 m apart): its end stays at the junction's height, where it was carried on to 5.4 m over the other roads
         wall = np.array([223.49, 223.51, 223.54, 223.57, 223.6, 223.63, 223.67, 223.71, 223.74, 223.76, 223.78, 223.79,
                          223.79, 218.28, 218.24, 218.25, 218.25, 218.23, 218.22, 218.19, 218.19, 218.18, 218.16])
-        self.assertGreater(float(grading.fill_abutment(wall, False, 1.976)[0]), 226.0, "kept above the road below")
+        for step in (1.976, 2.0):
+            self.assertIs(grading.fill_abutment(wall, False, step), wall)
 
     def test_a_tram_line_ending_down_its_embankment(self):
         # (Prague, 1.7 m apart from the bridge's end outward, up to where the line forks: 22 %, no tram climbs that)

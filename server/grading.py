@@ -848,7 +848,6 @@ ABUT_FAR_M = 40.0           # ... against its grade from ABUT_NEAR_M to this far
 ABUT_STEEP = 0.15           # a fall this much steeper than that grade, near the end: the valley's side, not the road
 ABUT_CLIMB = 0.1            # a climb onto a bridge steeper than this is no grade to carry on over level ground
 BANK_FAR_M = 60.0           # m past a tram bridge's end its ground is read, past the slope's top (banks.rs TRAM_REACH_M)
-ABUT_WALL = 1.0             # a step of the ground this steep is a wall, no road's climb
 ABUT_MIN_M = 0.3            # m: a smaller fill at the end is left out
 ABUT_MAX_M = 8.0            # m filled at most
 # A fast road near a deck end reads its own line across the elevation's gap (ski ramps, 2026-11-17): at each landing
@@ -11181,9 +11180,7 @@ def _grade_filled(z, at_end, step):
     # (after a climb steeper than ABUT_CLIMB the ground itself has to fall: a street that climbs 25 % out of a dip and is
     # level for its last 14 m falls away from that grade too, and went on climbing to 4.6 m over its bridge, Breakfast
     # Creek in Brisbane)
-    # (not where that climb is a wall's edge, ABUT_WALL: beyond it the survey shows another road below, and the end left on
-    # its ground was pulled down to that road, 6 m under its bridge, Pittsburgh, GitHub #1457)
-    if b < -ABUT_CLIMB and p[:n + 1].max() - p[0] < ABUT_MIN_M and np.abs(np.diff(p[far])).max() < ABUT_WALL * step:
+    if b < -ABUT_CLIMB and p[:n + 1].max() - p[0] < ABUT_MIN_M:
         return z
     q = p.copy()
     q[:n] = np.minimum(np.maximum(p[:n], e), p[:n] + ABUT_MAX_M)
