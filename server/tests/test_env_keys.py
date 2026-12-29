@@ -232,7 +232,7 @@ ENV_INVENTORY = {
                            "\"off\" keys as unset (blockcache._ENV_UNSET_AT): archive-off keys stay db446ba51's, "
                            "\"dec:N\" / \"decseen:N\" keep keys of their own (DecNamespaceEnvKeyTest)"),
     "BNGE_ES_BORDERS": (KEYED, "spainhouses: the border data the Spanish look goes by this run (earthd sets it with "
-                               "BNE_ES_HOUSES on only; in revisit.code_key too)"),
+                               "BNE_ES_HOUSES on only, and it keys then only; in revisit.code_key too)"),
     "BNGE_FARTRACE": (ROUTE, "blockworker: a trace"),
     "BNGE_FAST_BASE_V": (ROUTE, "earthd: the fast base speed for scheduling (A/B)"),
     "BNGE_FIN_WORKER": (ROUTE, "earthd: which process renders the finishes (A/B)"),
@@ -532,7 +532,9 @@ class BlockEnvKeyTest(unittest.TestCase):
     def test_keyed_names_move_the_key(self):
         """Each keyed name set, to '' too, gives its own env_key (from an environment with no BNGE_* at all)."""
         import blockcache
-        with mock.patch.dict(os.environ, self._clean(), clear=True):
+        import spainhouses
+        with mock.patch.dict(os.environ, self._clean(), clear=True), mock.patch.object(spainhouses, "ON", True):
+            # (BNGE_ES_BORDERS: keyed with the look on only, test_spains_borders_key_only_with_the_look_on)
             base = blockcache.env_key()
             self.assertEqual(base, ())
             for name, (kind, _) in sorted(ENV_INVENTORY.items()):
@@ -549,6 +551,18 @@ class BlockEnvKeyTest(unittest.TestCase):
                             continue
                         self.assertNotIn(k, seen)
                         seen.add(k)
+
+    def test_spains_borders_key_only_with_the_look_on(self):
+        """BNGE_ES_BORDERS left by another run, or set by hand, with BNE_ES_HOUSES off: the key as without it."""
+        import blockcache
+        import spainhouses
+        with mock.patch.dict(os.environ, self._clean(), clear=True):
+            base = blockcache.env_key()
+            with mock.patch.dict(os.environ, {"BNGE_ES_BORDERS": "x"}):
+                with mock.patch.object(spainhouses, "ON", False):
+                    self.assertEqual(blockcache.env_key(), base)
+                with mock.patch.object(spainhouses, "ON", True):
+                    self.assertNotEqual(blockcache.env_key(), base)
 
     def test_route_only_names_leave_the_key(self):
         """Each route-only (and ignored-unread) name, for every value, alone and all at once, keys as unset; set beside
