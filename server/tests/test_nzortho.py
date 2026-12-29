@@ -578,6 +578,26 @@ class DamagedTest(unittest.TestCase):
                 self.assertEqual(missindex.when(im._paths(*k)[1]) is None, have, k[1:])
             self.assertTrue(im._warm_done(tiles[-1]))
 
+    def test_a_damaged_photo_is_not_rendered_at_every_ask(self):
+        """Its parent, never done, is rendered again only after WARM_RETRY_S[-1]; until then every asker hears so."""
+        src = imagery.SOURCES["nzortho"]
+        _, x, y = _tile_inside(17)
+        with tempfile.TemporaryDirectory() as tmp:
+            no, _ = self.photos(tmp, self.broken, os.path.join("imagery", "nzortho-src"))
+            im = imagery.Imagery(os.path.join(tmp, "imagery"), ("nzortho", "eox2016"), fetcher=no.fetcher)
+            self.addCleanup(im.close)
+            im._nzortho = no
+            now = [1000.0]
+            with mock.patch.object(no, "render", wraps=no.render) as render, \
+                    mock.patch.object(imagery.time, "monotonic", lambda: now[0]):
+                wait = imagery.WARM_RETRY_S[-1]
+                for t, renders in ((0.0, 1), (1.0, 1), (wait - 1, 1), (wait, 2)):
+                    now[0] = 1000.0 + t
+                    with self.assertRaises(imagery.ImageryError) as got:
+                        im.raw(src, 17, x | 3, y | 3)
+                    self.assertTrue(got.exception.damaged)
+                    self.assertEqual(render.call_count, renders, t)
+
 
 class AreaTest(unittest.TestCase):
     """Saved areas (areas.py): an area from before the photos never downloads them by itself; a new one says their size."""
