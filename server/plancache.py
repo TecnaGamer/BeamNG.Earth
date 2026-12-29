@@ -792,7 +792,7 @@ class PlanCache:
             if len(plans) != len(meta["plans"]) or len(kept) != len(meta["keeps"]):
                 return None
             keeps = list(zip(kept, meta["keeps"]))
-        except (OSError, ValueError, KeyError, TypeError, StopIteration):   # (damaged: made here)
+        except (OSError, ValueError, LookupError, OverflowError, TypeError, StopIteration):  # (damaged: made here)
             return None
         with self._lock:
             self.stats["stage_read"] = self.stats.get("stage_read", 0) + 1
