@@ -417,6 +417,18 @@ class BordersTest(On):
             self.assertEqual(start(Net(d))[1], "17")
             self.assertEqual(kept[0].read_bytes(), whole)
 
+    def test_borders_of_another_build_are_not_the_runs(self):
+        """A process that reads another build of the borders than the decision it was handed: the outlines alone, and
+        what it builds is not kept."""
+        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as d2:
+            with borders(border_folder(d)):
+                es.start_run()
+                run = os.environ["BNGE_ES_BORDERS"]
+            with borders(border_folder(d2, "es-test-2"), env=run):
+                got, n = self.faults(lambda: es.province(*LE_PERTHUS_ES))
+                self.assertIsNone(got)
+                self.assertGreater(n, 0)
+
     def test_a_key_made_too_early_keeps_its_decision(self):
         """start_run after a key of this process was made: said as an error, and the workers get the decision that key
         was made with, not another."""

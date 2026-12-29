@@ -176,13 +176,13 @@ def start_run():
 
 def _fine(lat, lon):
     """The country code of a point by the fine borders; None: no hit there, or none this run (borders). Where the run
-    has them and they cannot be read now, None too, and the build asking is not kept (revisit.fault: its key names
+    has them and they cannot be read now (or this process reads another build of them), None too, and the build asking is not kept (revisit.fault: its key names
     them), with germany's back-off after a lookup that raised."""
     import germany
     if borders().endswith(ABSENT):
         return None
     idx = germany._index()
-    if idx is not None and not isinstance(idx, countrybounds.Absent):
+    if idx is not None and not isinstance(idx, countrybounds.Absent) and countrybounds.signature() == borders():
         try:
             code = idx.codes_at([(lat, lon)])[0]        # (not at(): it takes a ValueError, a damaged file's, as no hit)
         except Exception as e:
