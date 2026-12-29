@@ -33,11 +33,13 @@ GAP = 1
 BORDER = 2 + SHOULDER + APRON + 2 * GAP + FEATHER
 GROUNDED = .28             # metres over the terrain up to which the skin may be see-through
 SHELF = .014               # the up over which the skin fades towards a level shelf: _offset reaches GROUNDED there
+SOLID = .97                # the up from which on it is opaque
+RIDGE = .3, .3             # fall to both sides, as rise over run: from the first on a ridge, the second more: wholly
 DIVE = .3                  # metres below the terrain of the skin's border vertices, and
 DIVE_SAG = 2.              # the most more where the ground bends between them
 FOOT = .05, .30            # rise over run (_foot): up to the first the skin's border is a crest or a side and dives,
                            # from the second on it is a foot and fades
-NEAR = .5, .5, .12         # weight of a border vertex 0 to 2 cells away along each axis, for the kind of border
+NEAR = 1., .5, .12         # weight of a border vertex 0 to 2 cells away along each axis, for the kind of border
 FOOT_LIFT = .7             # share of the clearance one cell in from a foot
 REPEAT = 168.0
 NO_PHOTO_KEEP_S = 86400.0   # a wall where the sources hold no photo is kept this long at most
@@ -181,7 +183,7 @@ def _foot(mask, h, step):
         np.nan_to_num(foot, copy=False)
     near, side, far = NEAR
     for _ in range(2):
-        foot, border = ((2. * near * a[2:-2] + side * (a[1:-3] + a[3:-1]) + far * (a[:-4] + a[4:])).T
+        foot, border = ((near * a[2:-2] + side * (a[1:-3] + a[3:-1]) + far * (a[:-4] + a[4:])).T
                         for a in (foot, border))
     foot /= np.maximum(border, 1e-9)
     return np.minimum(np.maximum((foot - FOOT[0]) / (FOOT[1] - FOOT[0]), 0.), 1.)
@@ -261,13 +263,13 @@ def _mesh(tile, lat, lon, h, keep, cache_dir, halo, steps, rise, foot, waiting=N
     grid_lat, grid_lon = lat, lon
     lat, lon, z = lat.ravel()[used], lon.ravel()[used], h.ravel()[used]
     pos = np.column_stack(tile.frame.geodetic_to_enu(lat, lon, z))
-    # Central differences from a shared one-sample border. An edge vertex
+    # Central differences from a shared border (halo: two samples). An edge vertex
     # gets the same offset on both tiles even if one chart ends at the join.
     # Evaluate the Mercator scale at each vertex. Using tile.box here
     # gives the same border two slightly different normals and opacities.
     step = (2 * np.pi * 6378137. / (1 << tile.z)) * dnp.cos(np.radians(lat)) / (width - 1)
     j, i = np.divmod(used, width)
-    east, west, north, south = halo[j+1, i+2], halo[j+1, i], halo[j+2, i+1], halo[j, i+1]
+    east, west, north, south = halo[j+2, i+3], halo[j+2, i+1], halo[j+3, i+2], halo[j+1, i+2]
     dx = (east - west) / (2 * step)
     dy = (north - south) / (2 * step)
     normals = np.column_stack((-dx, -dy, np.ones_like(dx)))
@@ -282,9 +284,20 @@ def _mesh(tile, lat, lon, h, keep, cache_dir, halo, steps, rise, foot, waiting=N
     up = normals[:, 2]
     corner = step / np.sqrt(step * step + peak)
     clearance = up + np.clip((1. - up) * 5., 0., .8) * (corner - up)
+    across, along = east + west - 2. * z, north + south - 2. * z
+    # On a sharp ridge the slopes either side cancel out in the central difference: it reads as a level shelf, and
+    # a clear vertex on the ground between lifted rock is a see-through notch before the sky. There the skin takes
+    # at least the slope from which on it is opaque. Two cells each way as well: a crest can be level for a cell
+    # either side. A shelf in a face has ground behind it, its bends cancel out, and it stays clear.
+    level = np.flatnonzero(clearance > SOLID)
+    if len(level):
+        j, i = j[level], i[level]
+        wide = halo[j+2, i+4] + halo[j+2, i] + halo[j+4, i+2] + halo[j, i+2] - 4. * z[level]
+        bend = np.minimum((across + along)[level], .5 * wide) / step[level]
+        ridge = np.nan_to_num(np.minimum(np.maximum((-RIDGE[0] - bend) / RIDGE[1], 0.), 1.))
+        clearance[level] = np.minimum(clearance[level], 1. - ridge * (1. - SOLID))
     weight, lift = _skin(steps.ravel()[used], up, clearance, _offset(clearance, step),
-                         np.nan_to_num(np.maximum(np.abs(east + west - 2. * z), np.abs(north + south - 2. * z))),
-                         foot.ravel()[used])
+                         np.nan_to_num(np.maximum(np.abs(across), np.abs(along))), foot.ravel()[used])
     # Invisible primitives can still write depth on the translucent path,
     # and a triangle between border vertices alone lies under the ground.
     tris = tris[np.any((weight[tris] > 0.) & (lift[tris] > 0.), axis=1)]
@@ -392,7 +405,7 @@ def build(tile, dem, zoom, surface, cells, widths, cache_dir=None, waiting=None,
     la, lo, heights = sample(CELLS, border=BORDER)
     decoded.clear()
     lat, lon, h = (a[BORDER:-BORDER, BORDER:-BORDER] for a in (la, lo, heights))
-    halo = heights[BORDER-1:1-BORDER, BORDER-1:1-BORDER]
+    halo = heights[BORDER-2:2-BORDER, BORDER-2:2-BORDER]
     rise = _rise_squared(heights)
     g = rise / dnp.sq(width / CELLS)
     steep = (g >= MIN_GRADE * MIN_GRADE) & np.isfinite(g)

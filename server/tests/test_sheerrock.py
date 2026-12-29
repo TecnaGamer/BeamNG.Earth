@@ -416,8 +416,10 @@ class WallTest(unittest.TestCase):
             height = (lift * wall['normals']).sum(axis=1)
             np.testing.assert_allclose(np.abs(height), np.linalg.norm(lift, axis=1), atol=1e-9)
             faded = alpha < .96
-            self.assertGreater(np.count_nonzero(faded), 2)
-            self.assertLessEqual(height[faded].max(), sheerrock.GROUNDED)
+            if ground is not crest:     # that one is a ridge from side to side: opaque all over
+                self.assertGreater(np.count_nonzero(faded), 2)
+            self.assertLessEqual(height[faded].max(initial=0.), sheerrock.GROUNDED)
+            self.assertEqual(self.glass(wall, alpha, ground), 0)
             face = (height > 0) & (alpha == 1)
             self.assertGreater(np.count_nonzero(face), 100)
             # At its full clearance, but for the last cell before a foot.
@@ -438,6 +440,60 @@ class WallTest(unittest.TestCase):
             # Every triangle shows some of itself over the ground.
             self.assertTrue(((height > 0) & (alpha > 0))[wall['tris']].any(axis=1).all())
 
+    def glass(self, wall, alpha, ground):
+        """How many points along the skin's edges are see-through, off the ground and before the sky: a level look at
+        them, up to 50 degrees off the way they face, meets no ground before or behind them. Between two vertices,
+        too: a clear one on the ground beside an opaque one at full height leaves a notch that no vertex shows."""
+        a, b = wall['tris'].ravel(), np.roll(wall['tris'], -1, axis=1).ravel()
+        share = np.arange(8)[:, None] / 8.
+        clear = (1. - share) * alpha[a] + share * alpha[b]
+        share, some = share[..., None], (clear > .04) & (clear < .9)
+        (x, y, z), normal = (((1. - share) * v[a] + share * v[b])[some].T for v in (wall['positions'], wall['normals']))
+        lat, lon, z = self.tile.frame.enu_to_geodetic(x + self.tile.box[0], y + self.tile.box[1], z)
+        x, y = (lon - self.origin[0]) * 77000, (lat - self.origin[1]) * 111320
+        seen = np.zeros(len(z), bool)
+        for turn in np.arctan2(normal[1], normal[0]) + np.radians([-50, -25, 0, 25, 50])[:, None]:
+            free = z - ground(x, y) > .3
+            for far in (2., 5., 10., 20., 40., 80.):
+                for way in (-far, far):
+                    free &= ground(x + way * np.cos(turn), y + way * np.sin(turn)) < z
+            seen |= free
+        return np.count_nonzero(seen)
+
+    def test_a_sharp_ridge_has_no_see_through_notch(self):
+        # The slopes either side of a crest cancel out in the central difference: a crest vertex read as a level
+        # shelf, clear and on the ground beside opaque ones up to 4.9 m over it.
+        self.origin = self.tile.frame.lon0, self.tile.frame.lat0
+        cell = (self.tile.box[2] - self.tile.box[0]) / sheerrock.CELLS
+
+        def askew(x, y):
+            return 1300 - 2 * np.abs(x + .5 * y) + 4 * np.sin(y / 21)
+
+        def saddle(x, y):
+            return 1300 - 1.8 * np.abs(x) + 30 * np.cos(y / 25)
+
+        def level(x, y):        # a crest level for a cell on both sides
+            return 1300 - 2 * np.maximum(np.abs(x) - cell, 0)
+
+        for ground in (askew, saddle, level):
+            with self.subTest(ground.__name__):
+                wall, _, alpha, _, _ = self.lifts(ground)
+                self.assertEqual(self.glass(wall, alpha, ground), 0)
+                self.assertGreater(alpha.min(), .9)
+
+    def test_a_level_shelf_in_a_face_stays_clear(self):
+        self.origin = self.tile.frame.lon0, self.tile.frame.lat0
+        cell = (self.tile.box[2] - self.tile.box[0]) / sheerrock.CELLS
+
+        def shelf(x, y):        # level for a cell on both sides of its middle, the face goes on above and below
+            return 1300 + 2 * np.sign(x) * np.maximum(np.abs(x) - cell, 0)
+
+        wall, at, alpha, lift, _ = self.lifts(shelf)
+        middle = at % (sheerrock.CELLS + 1) == sheerrock.CELLS // 2
+        self.assertGreater(np.count_nonzero(middle), sheerrock.CELLS)
+        self.assertLess(alpha[middle].max(), .1)
+        self.assertLess(np.abs(lift[middle]).max(), sheerrock.GROUNDED)
+
     def test_neighbours_lift_their_shared_edge_alike(self):
         self.origin = self.tile.frame.lon0, self.tile.frame.lat0
         first, n = self.tile, sheerrock.CELLS
@@ -455,6 +511,12 @@ class WallTest(unittest.TestCase):
         def north(x, y):
             return east(y, x)
 
+        # And a sharp ridge across it, level for a cell on both sides of its crest.
+        cell = (first.box[2] - first.box[0]) / n
+
+        def ridge(x, y):
+            return 1300 - 2 * np.maximum(np.abs(y) - cell, 0) + 6 * np.sin(x / 40)
+
         def edge(tile, side, ground):
             self.tile = tile
             _, at, alpha, lift, _ = self.lifts(ground)
@@ -465,13 +527,17 @@ class WallTest(unittest.TestCase):
         sides = (((1, 0), lambda j, i: (i == n, j), lambda j, i: (i == 0, j)),
                  ((0, -1), lambda j, i: (j == n, i), lambda j, i: (j == 0, i)))
         for (step, mine, theirs), ground, foot in ((sides[0], corner, False), (sides[1], corner, False),
-                                                   (sides[0], east, True), (sides[1], north, True)):
+                                                   (sides[0], east, True), (sides[1], north, True),
+                                                   (sides[0], ridge, False)):
             a = edge(first, mine, ground)
             b = edge(geotiles.geobox(first.gx + step[0], first.gy + step[1]), theirs, ground)
             both = sorted(a.keys() & b.keys())
             self.assertGreater(len(both), 8, step)
             ours, others = (np.array([e[k] for k in both]) for e in (a, b))
-            self.assertTrue(((ours[:, 2] < 0) & (ours[:, 3] == 1)).any(), step)     # a dived, opaque border vertex
+            if ground is ridge:
+                self.assertGreater(ours[:, 3].min(), .99)                           # its crest is opaque on both
+            else:
+                self.assertTrue(((ours[:, 2] < 0) & (ours[:, 3] == 1)).any(), step)     # a dived, opaque border vertex
             self.assertTrue((ours[:, 2] > 1).any(), step)                           # the face
             if foot:
                 self.assertTrue((ours[:, 3] < .05).any(), step)                     # and a clear one at the foot
