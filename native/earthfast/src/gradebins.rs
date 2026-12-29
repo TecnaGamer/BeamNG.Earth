@@ -165,7 +165,8 @@ pub struct Pt {
     hdeep: f64, hrank: i64, hrank2: i64, hid: i64, hz: f64, hyield: f64, hcar: bool, hdx: f64, hdy: f64,
     // (rank) that road is a tunnel's open section (OPEN_TUNNEL)
     hopen: bool,
-    hramp: bool,        // (that road is the open ramp of a tunnel)
+    // (that road is the open ramp of a tunnel; its line's nearest point off the point, its half carriageway)
+    hramp: bool, hox: f64, hoy: f64, hrh: f64,
     // the lowest tunnel ramp (TUNNEL_RAMP) whose carriageway holds the point: its floor there (NaN: none)
     rampz: f64,
     // ... and its rank
@@ -192,7 +193,7 @@ impl Pt {
             num: 0.0, den: 0.0, wmax: 0.0, top: f64::NEG_INFINITY, cmax: 0.0, csum: 0.0, cz: 0.0,
             raised: f64::NEG_INFINITY, bs: base, beff: base, cdeep: 0.0, carz: f64::NAN, carid: -1, bdeep: 0.0,
             bz: f64::NAN, bid: -1, hdeep: f64::INFINITY, hrank: i64::MIN, hrank2: i64::MIN, hid: -1, hz: f64::NAN,
-            hyield: 0.0, hcar: false, hdx: 0.0, hdy: 0.0, hopen: false, hramp: false, rampz: f64::NAN, ramprk: -1, rampdx: 0.0, rampdy: 0.0, ramprh: 0.0, rampox: 0.0, rampoy: 0.0, rampid: -1, overz: f64::NAN, largez: f64::NAN, arank: i64::MIN, az: f64::NAN,
+            hyield: 0.0, hcar: false, hdx: 0.0, hdy: 0.0, hopen: false, hramp: false, hox: 0.0, hoy: 0.0, hrh: 0.0, rampz: f64::NAN, ramprk: -1, rampdx: 0.0, rampdy: 0.0, ramprh: 0.0, rampox: 0.0, rampoy: 0.0, rampid: -1, overz: f64::NAN, largez: f64::NAN, arank: i64::MIN, az: f64::NAN,
         }
     }
 
@@ -469,6 +470,10 @@ fn pair0(st: &mut Pt, g: &Seg, q: &Pre, p: &Prm) {
         st.hcar = d <= q.rh;
         st.hopen = g.open;
         st.hramp = g.ramp;
+        if g.ramp {
+            (st.hox, st.hoy) = off_line(g, qx, qy);
+            st.hrh = q.rh;
+        }
         st.hdx = g.abx / g.len.max(1e-9);       // (its direction there: the side ease below)
         st.hdy = g.aby / g.len.max(1e-9);
     }
@@ -617,9 +622,16 @@ fn pair1(st: &mut Pt, g: &Seg, q: &Pre, p: &Prm, far1: f64) {
         };
         // (nor on its own lanes onto a tunnel's ramp it runs beside, a wall's height under it: Brisbane's Inner City
         // Bypass, a street mapped 3 m over the edge of the ramp 3.5 m below: the bank took its whole right lane)
-        let own = if st.hramp && !g.ramp && d < q.rh && !st.hcar {
-            let c = ((g.abx * st.hdx + g.aby * st.hdy) / g.len.max(1e-9)).abs();
-            smooth((target - st.hz - p.wall_cut) / RAMP_FADE_M) * smooth((c - 0.5) / (0.866 - 0.5))
+        // (one that crosses the ramp, or whose own line lies over its lanes, eases onto it as before, and so does one
+        // over a tunnel without any cover, whose roof the elevation leaves out: Vienna's Kennedybruecke)
+        let own = if st.hramp && !st.hopen && !g.ramp && d < q.rh && !st.hcar
+            && (g.abx * st.hdx + g.aby * st.hdy).abs() >= RAMP_BESIDE_COS * g.len
+            && {
+                let (ox, oy) = off_line(g, q.qx, q.qy);
+                let (x, y) = (ox - st.hox, oy - st.hoy);
+                x * x + y * y >= st.hrh * st.hrh
+            } {
+            smooth((target - st.hz - p.wall_cut) / RAMP_FADE_M)
         } else {
             0.0
         };

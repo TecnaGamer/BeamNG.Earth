@@ -2900,17 +2900,17 @@ mod tests {
 
     #[test]
     fn a_short_line_in_the_open_under_a_street_goes_below_it() {
-        // New York, West Street: 169 m from one cutting to another, the ground between them flat and 3.5 m over it
-        let s: Vec<f64> = (0..85).map(|i| 2.0 * i as f64).collect();
-        let g: Vec<f64> = s.iter().map(|&v| (v.min(168.0 - v) / 3.0).min(3.5)).collect();
+        // New York, West Street: from one cutting to another, the ground between them flat and 3.5 m over it
+        let s: Vec<f64> = (0..71).map(|i| 2.0 * i as f64).collect();
+        let g: Vec<f64> = s.iter().map(|&v| (v.min(140.0 - v) / 3.0).min(3.5)).collect();
         let run = |at: &[f64]| {
             let street: Vec<f64> =
                 s.iter().map(|&v| if at.iter().any(|&c| (v - c).abs() <= 6.0) { 1.0 } else { 0.0 }).collect();
             let roof = Some(super::Roof { covered: 6.0, max_grade: 0.08, street: &street });
             super::buried_floor_flag(&s, &g, &g, &g, &g, 4.0, 6.5, 0.06, 2.0, 150.0, (true, true), roof)
         };
-        let (f, b) = run(&[75.0, 96.0]);
-        assert!(b && s.iter().zip(&f).all(|(&v, &z)| (v - 85.0).abs() > 16.0 || 3.5 - z >= 6.0), "{:?}", f);
+        let (f, b) = run(&[60.0, 80.0]);
+        assert!(b && s.iter().zip(&f).all(|(&v, &z)| (v - 70.0).abs() > 16.0 || 3.5 - z >= 6.0), "{:?}", f);
         assert!((1..f.len()).all(|q| (f[q] - f[q - 1]).abs() <= 0.08 * 2.0 + 1e-9), "{:?}", f);
         // (a mound near its end, 4.5 m over the hull there, had a lid: it keeps it)
         let gc: Vec<f64> = s.iter().zip(&g).map(|(&v, &z)| if (v - 16.0).abs() <= 6.0 { 4.5 } else { z }).collect();
@@ -2920,7 +2920,7 @@ mod tests {
             assert!(if mound { lids[q] - f[q] >= 6.0 } else { lids[q] == gc[q] }, "{}", s[q]);
         }
         // no street over it, or one so near its mouth that no ramp gets below it: as it was
-        for at in [&[][..], &[20.0][..], &[20.0, 85.0][..]] {
+        for at in [&[][..], &[20.0][..], &[20.0, 70.0][..]] {
             let (f, b) = run(at);
             assert!(!b && f.iter().all(|&v| v.abs() < 1e-9), "{:?}: {:?}", at, f);
         }
