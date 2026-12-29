@@ -220,15 +220,32 @@ class WatchTest(unittest.TestCase):
         self.assertEqual(len(self.asks), 1)
 
     def test_nobody_asked_who_would_not_answer(self):
-        """Eleven processes: an equal share's 1.25 times is under budget.SHED_FLOOR_MB, below which none drops."""
+        """Eleven processes: an equal share's 1.25 times is under budget.SHED_FLOOR_MB, below which none drops, by its own
+        count: that has the pages it shares with the others whole (Linux), the watch's only a part."""
         eff, floor = 5035.0, budget.SHED_FLOOR_MB
         mbs = {pid: floor - 20.0 for pid in range(11)}
         share = memwatch.SHED_SHARE * eff / len(mbs)
         self.assertLess(share, floor - 20.0)
-        self.assertIsNone(memwatch.shed_from(mbs, sum(mbs.values()), eff))
-        self.assertIsNone(memwatch.shed_from({}, 0.0, eff))
-        mbs[3] = floor                                  # (one that answers: asked, over the share as before)
-        self.assertEqual(memwatch.shed_from(mbs, sum(mbs.values()), eff), share)
+
+        def ask(own):
+            return memwatch.shed_from(mbs, sum(mbs.values()), eff, own)
+        self.assertIsNone(ask(mbs.get))
+        self.assertIsNone(ask(lambda pid: None), "gone meanwhile")
+        self.assertEqual(ask(lambda pid: mbs[pid] + 26.0), share, "they would answer")
+        self.assertIsNone(memwatch.shed_from({}, 0.0, eff, mbs.get))
+        mbs[3] = floor                                  # (over it by the watch's count already)
+        self.assertEqual(ask(mbs.get), share)
+
+    def test_a_process_asked_answers(self):
+        """This one's own count (budget.memory_mb), with the floor just under it and the watch's count of it."""
+        mine, pid = budget.memory_mb(), os.getpid()
+        if mine is None:
+            self.skipTest("no count of this process")
+        with mock.patch.object(budget, "SHED_FLOOR_MB", mine - 2.0):
+            mbs = {pid: mine - 5.0, **{k: 1.0 for k in range(-20, 0)}}
+            ask = memwatch.shed_from(mbs, 10.0, 100.0)
+            self.assertIsNotNone(ask)
+            self.assertGreaterEqual(mine, max(budget.SHED_FLOOR_MB, ask))
 
     def test_burst_stopped_before_any_replacement(self):
         """tq248: over the limit for HARD_HOLD_S with a burst running, the burst stops ("burst"), in place of the
