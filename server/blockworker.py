@@ -225,7 +225,7 @@ class _State:
         budget.register_shed(railprofile.clear_memory)
         import roadcorners          # (its entries pin their road cells: ~65 MB of a road process, tq444)
         budget.register_shed(roadcorners.clear_memory)
-        budget.register_shed(gradingmod.clear_plan_sets)    # (up to 255 MB of a 16 GB machine's road process)
+        budget.register_shed(gradingmod.clear_plan_sets)    # (up to grading.PLAN_SETS_MB)
         import genground            # (the last block's texel fields, the far tiles' squares: ~90 MB in no list before)
         budget.register_shed(genground.clear_memory)
 
