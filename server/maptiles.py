@@ -36,6 +36,7 @@ HTTP (GET only, one request per connection):
 No Google or Cesium tiles; every source is credited by imagery.attribution().
 """
 import asyncio
+import dataclasses
 import errno
 import hashlib
 import io
@@ -200,17 +201,17 @@ _SKIP_ERRNO = {errno.ELOOP, errno.ENOTDIR, errno.ENOENT, getattr(errno, "EMLINK"
 
 
 def _sat_tiles_fd(root, visit, fail=None):
-    """visit(name, stat, dir_fd) for every <root>/<z>/<x>/<y>.jpg regular file (z, x, y digits), each level opened
-    relative to its parent's descriptor with O_NOFOLLOW: a symlinked root, zoom or column folder is never entered and a
-    folder swapped for a link meanwhile is not followed (review of a9a978a9). fail(): a folder or file of ours that
-    could not be read (not a link, not gone), so the walk did not see everything."""
+    """visit(name, stat, dir_fd, (z, x) as named) for every <root>/<z>/<x>/<y>.jpg regular file (z, x, y digits), each
+    level opened relative to its parent's descriptor with O_NOFOLLOW: a symlinked root, zoom or column folder is never
+    entered and a folder swapped for a link meanwhile is not followed (review of a9a978a9). fail(): a folder or file of
+    ours that could not be read (not a link, not gone), so the walk did not see everything."""
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 
     def subdirs(fd):
         for name in os.listdir(fd):
             if name.isdigit():
                 try:
-                    yield os.open(name, flags, dir_fd=fd)
+                    yield name, os.open(name, flags, dir_fd=fd)
                 except OSError as e:        # (a link: ELOOP; a file: ENOTDIR)
                     if e.errno not in _SKIP_ERRNO and fail is not None:
                         fail()
@@ -218,9 +219,9 @@ def _sat_tiles_fd(root, visit, fail=None):
 
     rfd = os.open(root, flags)
     try:
-        for zfd in subdirs(rfd):
+        for zn, zfd in subdirs(rfd):
             try:
-                for xfd in subdirs(zfd):
+                for xn, xfd in subdirs(zfd):
                     try:
                         for name in os.listdir(xfd):
                             if not _TILE_FILE.match(name):
@@ -232,7 +233,7 @@ def _sat_tiles_fd(root, visit, fail=None):
                                     fail()
                                 continue
                             if stat.S_ISREG(st.st_mode):
-                                visit(name, st, xfd)
+                                visit(name, st, xfd, (zn, xn))
                     finally:
                         os.close(xfd)
             finally:
@@ -317,19 +318,58 @@ def _sat_tiles_paths(root, visit, fail=None):
                             if err.errno not in _SKIP_ERRNO and fail is not None:
                                 fail()
                             continue
-                        visit(e.path, st, None)
+                        visit(e.path, st, None, os.path.split(xr))
 
 
 def chain_digest(names):
-    """The map chain's digest in the format file: sha1 of its source names in chain order, 12 hex digits."""
-    return hashlib.sha1("\n".join(names).encode("utf-8")).hexdigest()[:12]
+    """The map chain's digest in the format file: sha1 of its source names in chain order, 12 hex digits. The names of
+    imagery.PLACE_KEYED are not in it but after it, each with the number of digested names before it ("0123456789ab
+    nzortho@31"), so one that joins, moves or leaves sweeps only its own place (_changed_places). Without one it is what
+    released versions wrote; with one, three words, which they read as garbled: a downgrade sweeps everything."""
+    base, places = [], []
+    for name in names:
+        if name in imagerymod.PLACE_KEYED:
+            places.append(f"{name}@{len(base)}")
+        else:
+            base.append(name)
+    return " ".join([hashlib.sha1("\n".join(base).encode("utf-8")).hexdigest()[:12], *places])
 
 
 _DIGEST = re.compile(r"[0-9a-f]{12}\Z")
+_PLACE = re.compile(r"[a-z0-9]+@([0-9]+|-)\Z")       # (chain_digest's; "-": a sweep of its place under way, _begin)
+
+
+def _changed_places(have, want):
+    """The PLACE_KEYED names in whose bounds "sat" tiles of the chain `have` may differ from those of `want` (both
+    chain_digest's); None: any tile may (another chain, two such names swapped, a name not known here)."""
+    (base, *old), (want_base, *new) = have.split(), want.split()
+    if base != want_base or [p for p in old if p in new] != [p for p in new if p in old]:
+        return None
+    names = {p.split("@")[0] for p in set(old) ^ set(new)}
+    return names if names <= set(imagerymod.PLACE_KEYED) else None
+
+
+def _drawn_by(names, z, x, y):
+    """Whether a source of `names` can have drawn map tile z/x/y (as in its path): the tile, or the source's tile it is
+    enlarged from (MapTiles.tile), overlaps or touches its bounds. True for what is no tile of the map."""
+    try:
+        z, x, y = check_tile(z, x, y)
+    except BadTile:
+        return True
+    for name in names:
+        src = imagerymod.SOURCES[name]
+        if not src.bounds:
+            return True
+        s, w, n, e = src.bounds
+        near = dataclasses.replace(src, bounds=(s - 1e-6, w - 1e-6, n + 1e-6, e + 1e-6))
+        sz = min(z, imagerymod.zoom_caps(src, imagerymod.tile_lat(z, y + 0.5))[0])
+        if imagerymod.in_bounds(near, sz, x >> z - sz, y >> z - sz):
+            return True
+    return False
 
 
 def _read_marker(marker):
-    """(number, chain digest or None) in a format marker file ("4 <digest>", or a bare number written before); (0, None)
+    """(number, chain_digest or None) in a format marker file ("4 <digest>", or a bare number written before); (0, None)
     when it is missing, unreadable, garbled or not a regular file (so it is swept: never kept as if it matched): opened
     without following a link or blocking on a FIFO (O_NOFOLLOW | O_NONBLOCK where the system has them), then checked on
     the open descriptor, so a file swapped in between is never followed or waited on."""
@@ -349,8 +389,8 @@ def _read_marker(marker):
         parts = raw.decode("ascii").split()
         if len(parts) == 1:
             return int(parts[0]), None
-        if len(parts) == 2 and _DIGEST.match(parts[1]):
-            return int(parts[0]), parts[1]
+        if len(parts) >= 2 and _DIGEST.match(parts[1]) and all(_PLACE.match(p) for p in parts[2:]):
+            return int(parts[0]), " ".join(parts[1:])
         return 0, None
     except (OSError, ValueError):       # (UnicodeDecodeError is a ValueError)
         return 0, None
@@ -382,6 +422,8 @@ def _write_marker(marker, text):
 # leaves no marker valid for any chain: the next sweep (the next start, or this process's next prune) sweeps every file
 # written before its own start again, whichever chain wrote it (Codex r1 P2-3 and P2-4 on slice M of #1613). One file
 # for both states: never a final marker beside a pending one.
+# Where only a PLACE_KEYED source joined, moved or left, the sweep under way is "4 <digest> nzortho@-" instead: the
+# tiles elsewhere stay certified, and as no chain has "@-" the next sweep, whatever its chain, does that place again.
 PENDING = "migrating"
 
 
@@ -402,32 +444,50 @@ def begin_sweep(root, digest=None):
     "pending": due a sweep (sweep_sat), and FORMAT_FILE says PENDING before this returns, so no tile written from now on
     can sit under the old chain's marker; "unmarked": due a sweep, but FORMAT_FILE could not be replaced (an older
     marker may still be valid: no final "sat" tile may be written, TileFiles._certify)."""
+    return _begin(root, digest)[0]
+
+
+def _begin(root, digest):
+    """(begin_sweep's state, the PLACE_KEYED names whose places alone are due the sweep, or None: every tile)."""
     # (the root checked before anything under it is opened: a linked root's marker is outside it, and a FIFO there
     # would block the read)
     if not plain_root(root):
-        return None
+        return None, None
     marker = os.path.join(root, FORMAT_FILE)
     have, have_digest = _read_marker(marker)
-    if have >= SAT_FORMAT and (digest is None or have_digest == digest):
-        return "clean"
-    return "pending" if _write_marker(marker, f"{PENDING} {digest or '-'}") else "unmarked"
+    places = None
+    if have >= SAT_FORMAT:
+        if digest is None:
+            places = None if "@-" in (have_digest or "") else set()
+        elif have_digest is not None:
+            places = _changed_places(have_digest, digest)
+        if places is not None and not places:
+            return "clean", places
+    text = f"{PENDING} {digest or '-'}"
+    if places:
+        base, *new = digest.split()
+        kept = [p for p in new if p in have_digest.split()]
+        text = " ".join([str(SAT_FORMAT), base, *kept, *(f"{name}@-" for name in sorted(places))])
+    return "pending" if _write_marker(marker, text) else "unmarked", places
 
 
 def sweep_sat(root, before, gap_s=PRUNE_GAP_S, sleep=time.sleep, digest=None):
     """The "sat" tile files under root (<root>/<z>/<x>/<y>.jpg, digits: not the other layers' or PROV_DIR's) last
     written before `before` (unix s) deleted, a file at a time gap_s apart (the game's file watcher never sees a burst),
-    when begin_sweep says so (the marker then PENDING); FORMAT_FILE says SAT_FORMAT and the digest only once every such
+    when begin_sweep says so (the marker then PENDING), only those a PLACE_KEYED source can have drawn (_drawn_by) when
+    no more than its part in the chain changed; FORMAT_FILE says SAT_FORMAT and the digest only once every such
     file was deleted (one that could not be, or a folder that could not be read: left PENDING, swept again next time).
     The number deleted. Nothing outside root: a root that is a symlink, junction or other reparse point is refused, such
     a folder or file inside is skipped (_sat_tiles_fd, _sat_tiles_paths)."""
-    if begin_sweep(root, digest) in (None, "clean"):
+    state, places = _begin(root, digest)
+    if state in (None, "clean"):
         return 0
     marker = os.path.join(root, FORMAT_FILE)
     n, failed = 0, []
 
-    def visit(name, st, dir_fd):
+    def visit(name, st, dir_fd, zx):
         nonlocal n
-        if st.st_mtime >= before:
+        if st.st_mtime >= before or (places and not _drawn_by(places, *zx, os.path.basename(name)[:-len(".jpg")])):
             return
         try:
             if dir_fd is None:
@@ -938,7 +998,8 @@ class TileFiles:
         """Whether this run may write final "sat" tiles (the tile's own file) here. The invariant: a final FORMAT_FILE
         ("4 <digest>") certifies every "sat" tile file under the folder as built from that chain. So the first final
         "sat" tile waits for begin_sweep (once a run): "clean" (the marker names this chain) or "pending" (the older one
-        withdrawn) allow them; "unmarked" (the marker could not be replaced: Windows, held open) or a refused root (a
+        withdrawn, for a changed PLACE_KEYED source's place at least) allow them;
+        "unmarked" (the marker could not be replaced: Windows, held open) or a refused root (a
         link) do not, and this run's "sat" tiles are stand-ins (PROV_DIR, never certified; Codex r2 P2 on slice M of
         #1613). The other layers do not depend on the chain."""
         with self._cert_lock:

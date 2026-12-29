@@ -2,6 +2,7 @@
 coverage fall-through, overzoom, errors, and the HTTP server on 127.0.0.1. Also runs the map's
 tile math test (test_mapmath.mjs) when node is installed."""
 import asyncio
+import hashlib
 import io
 import os
 import shutil
@@ -1103,6 +1104,116 @@ class TileFilesTest(unittest.TestCase):
         self.assertEqual(maptiles.sweep_sat(self.root, time.time() + 5, gap_s=0, digest=da), 3, "restarted with A")
         self.assertFalse(os.path.exists(b_tile), "B's tile does not survive under A")
         self.assertEqual(maptiles._read_marker(marker), (maptiles.SAT_FORMAT, da))
+
+    # New Zealand's photos (imagery.PLACE_KEYED) joining, moving in or leaving the chain: only the tiles they can have
+    # drawn are swept, not every player's worldwide
+    PLAIN, PHOTOS, MOVED = (("bngs2", "usgs", "eox2016"), ("bngs2", "nzortho", "usgs", "eox2016"),
+                            ("nzortho", "bngs2", "usgs", "eox2016"))
+    NZ_TILES = ((0, 0, 0), (5, 31, 20), (12, 4036, 2564), (17, 129171, 82069), (18, 258342, 164139))     # (Wellington)
+    FAR_TILES = ((5, 16, 10), (12, 2100, 1300), (17, 67000, 44000), (17, 1, 2), (18, 0, 0))
+
+    def _marker(self, text=None):
+        p = os.path.join(self.root, maptiles.FORMAT_FILE)
+        if text is not None:
+            with open(p, "w") as f:
+                f.write(text)
+        with open(p) as f:
+            return f.read()
+
+    def _put_places(self):
+        return [self._old_sat(*t) for t in self.NZ_TILES], [self._old_sat(*t) for t in self.FAR_TILES]
+
+    def _sweep(self, chain, **kw):
+        return maptiles.sweep_sat(self.root, time.time(), **{"gap_s": 0, "digest": maptiles.chain_digest(chain), **kw})
+
+    def _left(self, paths):
+        return [os.path.relpath(p, self.root) for p in paths if os.path.exists(p)]
+
+    def test_a_place_source_sweeps_only_its_place(self):
+        base = hashlib.sha1("\n".join(self.PLAIN).encode()).hexdigest()[:12]      # (what released versions wrote)
+        self.assertEqual(maptiles.chain_digest(self.PLAIN), base)
+        for fd in (True, False):
+            if fd and not maptiles._DIR_FD:
+                continue
+            with mock.patch.object(maptiles, "_DIR_FD", fd):
+                self._marker(f"4 {base}")
+                for chain, want in ((self.PHOTOS, f"4 {base} nzortho@1"), (self.MOVED, f"4 {base} nzortho@0"),
+                                    (self.PLAIN, f"4 {base}")):
+                    with self.subTest(fd=fd, chain=chain):
+                        near, far = self._put_places()
+                        self.assertEqual(self._sweep(chain), len(near))
+                        self.assertEqual((self._left(near), len(self._left(far))), ([], len(far)))
+                        self.assertEqual(self._marker(), want)
+                        near, far = self._put_places()
+                        self.assertEqual(self._sweep(chain), 0, "once")
+
+    def test_any_other_change_sweeps_everything(self):
+        base = maptiles.chain_digest(self.PLAIN)
+        old_full = hashlib.sha1("\n".join(self.PHOTOS).encode()).hexdigest()[:12]     # (DEV builds with the photos)
+        other = maptiles.chain_digest(("flanders", *self.PLAIN))
+        for have in (f"4 {other}", f"4 {other} nzortho@1", f"3 {base}", f"3 {base} nzortho@1", f"4 {old_full}", "4",
+                     f"migrating {base}", f"4 {base} nzortho", f"4 {base} elsewhere@1", f"4 {base} nzortho@1 junk"):
+            with self.subTest(have=have):
+                near, far = self._put_places()
+                self._marker(have)
+                self.assertEqual(self._sweep(self.PHOTOS), len(near) + len(far))
+                self.assertEqual(self._marker(), f"4 {base} nzortho@1")
+
+    def test_a_stopped_place_sweep_goes_on(self):
+        # stopped after its first file: the next start, whatever its chain, sweeps the place again and nothing else
+        base = maptiles.chain_digest(self.PLAIN)
+
+        def killed(_s):
+            raise SystemExit("server stopped")
+        for first, then in ((self.PHOTOS, self.PHOTOS), (self.PHOTOS, self.PLAIN), (self.PLAIN, self.PHOTOS),
+                            (self.PHOTOS, self.MOVED)):
+            with self.subTest(first=first, then=then):
+                near, far = self._put_places()
+                self._marker(f"4 {base}" if first is self.PHOTOS else f"4 {base} nzortho@1")
+                with self.assertRaises(SystemExit):
+                    self._sweep(first, gap_s=1, sleep=killed)
+                self.assertEqual(self._marker(), f"4 {base} nzortho@-")
+                self.assertEqual(len(self._left(near)), len(near) - 1)
+                near, _ = self._put_places()                    # (one of them built meanwhile, by either chain)
+                self.assertEqual(maptiles.begin_sweep(self.root, maptiles.chain_digest(then)), "pending")
+                self.assertEqual(self._sweep(then), len(near))
+                self.assertEqual((self._left(near), len(self._left(far))), ([], len(far)))
+                self.assertEqual(self._marker(), "4 " + maptiles.chain_digest(then))
+        self._marker(f"4 {base} nzortho@-")
+        self.assertEqual(maptiles.begin_sweep(self.root), "pending", "certified for no chain")
+
+    def test_a_downgrade_and_the_upgrade_after_it(self):
+        # A released version reads one or two words: more is garbled to it, so it sweeps everything and marks its own
+        def released(text):
+            parts = text.split()
+            return int(parts[0]) if len(parts) in (1, 2) and parts[0].isdigit() else 0
+        base = maptiles.chain_digest(self.PLAIN)
+        for text in (f"4 {base} nzortho@1", f"4 {base} nzortho@-"):
+            self.assertEqual(released(text), 0)
+        near, far = self._put_places()
+        self._marker(f"4 {base}")                               # (its sweep done: tiles without the photos)
+        self._sweep(self.PHOTOS)
+        self.assertEqual((self._left(near), len(self._left(far))), ([], len(far)))
+        near, far = self._put_places()
+        self._marker(f"migrating {base}")                       # (its sweep stopped: any tile may be there)
+        self.assertEqual(self._sweep(self.PHOTOS), len(near) + len(far))
+
+    def test_the_place_s_edge(self):
+        # Tiles that only touch the bounds are in, the tiles beside those not; and z18 tiles outside them that are a
+        # quarter of a z17 photo inside
+        src = S["nzortho"]
+        with mock.patch.dict(S, nzortho=dc_replace(src, bounds=(0.0, 0.0, imagery.tile_lat(3, 2), 45.0))):
+            def drawn(z, x, y):
+                return maptiles._drawn_by({"nzortho"}, z, x, y)
+            self.assertTrue(all(drawn(3, x, y) for x in (3, 4, 5) for y in (1, 2, 3, 4)))
+            self.assertFalse(any(drawn(3, *t) for t in ((2, 2), (6, 2), (4, 0), (4, 5))))
+            self.assertTrue(drawn(0, 0, 0) and drawn(1, 0, 1))
+        k, x = 2 ** 18, 258342                                  # (even: its z17 tile's west half)
+        with mock.patch.dict(S, nzortho=dc_replace(src, bounds=(-47.4, (x + 1.5) / k * 360 - 180, -34.3, 178.7))):
+            self.assertFalse(imagery.in_bounds(S["nzortho"], 18, x, 164139))
+            self.assertTrue(maptiles._drawn_by({"nzortho"}, 18, x, 164139))
+            self.assertFalse(maptiles._drawn_by({"nzortho"}, 18, x - 1, 164139))
+        self.assertTrue(maptiles._drawn_by({"nzortho"}, "99", "1", "2"), "no tile of the map: swept as before")
 
     def test_marker_parsing_edges(self):
         db = maptiles.chain_digest(["flanders", "eox2016"])

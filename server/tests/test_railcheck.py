@@ -10,7 +10,8 @@ import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, ".."))
-sys.path.append(os.path.join(HERE, "..", "..", "tools", "worldlab"))
+sys.path.insert(1, os.path.join(HERE, "..", "..", "tools", "worldlab"))     # (before tools/, run_tests.py's own folder:
+#                                                                            tools/drive.py is another module)
 import railcheck  # noqa: E402
 
 GAUGE = 1.435
