@@ -159,6 +159,66 @@ class RockHealTest(unittest.TestCase):
         self.photo([(11, 20)])
         self.assertTrue(self.im.photo_settled((*key[:2], 11, 20)))
 
+    def missed(self, tile):
+        return missindex.known(str(self.path(tile, '404')))
+
+    def test_a_photo_that_cannot_be_read_now_is_kept(self):
+        import builtins
+        import errno
+        key, path = (self.im.chain[0], self.source[1], 10, 20), self.path((10, 20))
+        self.photo([(10, 20)])
+        real = builtins.open
+        for err in (PermissionError(errno.EACCES, "held"), OSError(errno.EMFILE, "too many open files")):
+            def held(p, *a, **k):
+                if str(p) == str(path):
+                    raise err
+                return real(p, *a, **k)
+            with self.subTest(err=err), patch.object(builtins, 'open', held):
+                for _ in range(3):
+                    self.assertFalse(self.im.photo_settled(key))
+            self.assertTrue(path.exists())
+            self.assertFalse(self.missed((10, 20)))
+            self.assertFalse(self.im._photo_bad)
+        self.assertTrue(self.im.photo_settled(key))
+
+    def test_a_good_photo_clears_the_damage_before_it(self):
+        key = (self.im.chain[0], self.source[1], 10, 20)
+        for data, want in ((b'bad', False), (None, True), (b'bad again', False)):
+            self.photo([(10, 20)], data)
+            self.assertEqual(self.im.photo_settled(key), want)
+        self.assertFalse(self.missed((10, 20)), "not two in a row")
+
+    def test_a_damaged_photo_that_cannot_be_dropped_now_is_not_counted(self):
+        key = (self.im.chain[0], self.source[1], 10, 20)
+        self.photo([(10, 20)], b'not a picture')
+        with patch.object(imagery.os, 'remove', side_effect=PermissionError("held")):
+            for _ in range(3):
+                self.assertFalse(self.im.photo_settled(key))
+        self.assertFalse(self.missed((10, 20)))
+        self.assertFalse(self.im.photo_settled(key))
+        self.assertFalse(self.path((10, 20)).exists())
+
+    def test_two_threads_at_one_damaged_photo_drop_it_once(self):
+        """The second thread read the damaged bytes too; before it acts the first dropped the file (and, the second
+        time round, a good copy came)."""
+        key, path = (self.im.chain[0], self.source[1], 10, 20), self.path((10, 20))
+        act = self.im._photo_damaged
+        for refetched in (False, True):
+            with self.subTest(refetched=refetched):
+                self.im._photo_bad.clear()
+                self.photo([(10, 20)], b'not a picture')
+
+                def second(*a):
+                    self.assertFalse(act(*a))           # (the first thread's)
+                    if refetched:
+                        self.photo([(10, 20)])
+                    return act(*a)
+                with patch.object(self.im, '_photo_damaged', second):
+                    self.assertFalse(self.im.photo_settled(key))
+                self.assertFalse(self.missed((10, 20)))
+                self.assertEqual(path.exists(), refetched)
+        self.assertTrue(self.im.photo_settled(key))
+
     def test_a_tile_nobody_has_any_more_is_forgotten_and_the_thread_sleeps(self):
         s = self.server()
         key, tracker = self.near(s)

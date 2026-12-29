@@ -618,7 +618,7 @@ class Areas:
                     err, (netfetch.Deferred, netfetch.RateLimited, netfetch.Offline, netfetch.BudgetExceeded))):
                 raise
             raise Short(f"the cliffs' colour photo: {reason(err)}") from e
-        raise Short("the cliffs' colour photo: damaged")
+        raise Short("the cliffs' colour photo: not readable")
 
     def _wall_waits(self, gx, gy):
         """Is a photo tile that geotile (gx, gy)'s rock reads still to come?"""

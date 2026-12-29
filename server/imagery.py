@@ -805,6 +805,7 @@ class Imagery:
         self._export_locks = {}             # export parent -> its fetch lock (_download_export)
         self._rock_near = (None, [])        # rock_keys' last answer
         self._photo_ok, self._photo_bad = {}, set()     # photo_settled: key -> the file read whole; damaged once
+        self._photo_lock = threading.Lock()             # ... held to drop a damaged one
         self._rock_again = 0.0              # warm(): an unchanged list of rock photos is looked at again then
         self._warm_want = []                # warm(): lazy tiles ahead of the player, nearest first
         self._warm_cv = threading.Condition()
@@ -1278,35 +1279,57 @@ class Imagery:
 
     def photo_settled(self, key):
         """on_disk_or_missing for the rock's photo, its file read once: a damaged one is dropped, to be fetched again;
-        damaged again, it is remembered as missing (asked for again after the host's miss_ttl)."""
+        damaged again, it is remembered as missing (asked for again after the host's miss_ttl). Damaged: its bytes, read
+        whole, are no picture. One that cannot be read now (Windows: held by another process or thread; no file handle
+        left) is kept and says nothing: False, looked at again later."""
         path, miss = self._paths(*key)
         try:
-            stamp = os.stat(path).st_mtime_ns
-        except OSError:
-            return missindex.known(miss)
-        if self._photo_ok.get(key) == stamp:
-            return True
-        try:
-            with Image.open(path) as im:
-                im.convert("RGB")
-        except FileNotFoundError:           # (evicted a moment ago)
+            stamp = self._photo_stamp(path)
+            if stamp is None:
+                return missindex.known(miss)
+            if self._photo_ok.get(key) == stamp:
+                return True
+            data = self.disk.read(path)
+        except OSError as e:
+            log.debug("imagery: %s not readable now: %s", path, e)
             return False
-        except (OSError, ValueError, SyntaxError):
-            again = key in self._photo_bad
-            self._photo_bad.add(key)
-            if again:
-                missindex.record(miss, self.disk)
-            self._drop_file(path)
-            return again
+        if data is None:                    # (held, or evicted a moment ago)
+            return False
+        try:
+            with Image.open(io.BytesIO(data)) as im:
+                im.convert("RGB")
+        except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
+            return self._photo_damaged(key, path, miss, stamp)
         self._photo_ok[key] = stamp
+        self._photo_bad.discard(key)
         return True
 
-    def _drop_file(self, path):
+    @staticmethod
+    def _photo_stamp(path):
+        """Which copy of a file is at path (None: no file)."""
         try:
-            os.remove(path)
-        except OSError:
-            pass
-        self.disk.forget(path)
+            st = os.stat(path)
+        except FileNotFoundError:
+            return None
+        return st.st_mtime_ns, st.st_size, st.st_ino
+
+    def _photo_damaged(self, key, path, miss, stamp):
+        """photo_settled's answer for the damaged copy `stamp`, dropped: True when it was the second in a row (now
+        remembered as missing). Another thread dropped it first, or a new copy is there: nothing is done."""
+        with self._photo_lock:
+            try:
+                if self._photo_stamp(path) != stamp:
+                    return False
+                os.remove(path)
+            except OSError:                 # (held: dropped at a later look)
+                return False
+            self.disk.forget(path)
+            if key not in self._photo_bad:
+                self._photo_bad.add(key)
+                return False
+            self._photo_bad.discard(key)
+            missindex.record(miss, self.disk)
+            return True
 
     def _on_disk(self, key):
         src, z, x, y = key
