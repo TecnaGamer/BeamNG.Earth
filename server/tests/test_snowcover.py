@@ -792,12 +792,20 @@ class IslandTest(unittest.TestCase):
                 self.assertEqual((d, h.shape[0]), (step, h.shape[1]))
                 self.assertTrue(240.0 <= x0 - x < 240.0 + step and x0 - x == -900.0 - y)
                 self.assertEqual((h.shape[0] - 1) * step, size + 2.0 * (x0 - x))
-                self.assertEqual(self.asked, [(h.shape, 11 if step < 50.0 else 10)])
+                self.assertEqual(self.asked, [(h.shape, 11 if step < 40.0 else 10)])
                 got[x0, size] = {(x + i * d, y + j * d): v for (j, i), v in np.ndenumerate(h)}
             whole = got.pop((100.0, 12000.0))
             for k in ((100.0, 6000.0), (6100.0, 6000.0)):
                 self.assertTrue(all(whole[p] == v for p, v in got[k].items()))
             self.assertIsNone(sc.lake_ground(self.frame, 0.0, 0.0, 26000.0, self.heights))
+            # (the sizes of global tiles: their spacing is a DEM pixel's, and rounds to either side of it)
+            for z in (10, 11, 12, 13):
+                self.asked.clear()
+                for lat in np.arange(61.0, 63.0, 0.13):
+                    size = 40075016.686 / 2 ** z * np.cos(np.radians(lat))
+                    for off in (-1e-4, 0.0, 1e-4):
+                        sc.lake_ground(geodesy.EnuFrame(lat + off, 28.0), -size / 2, -size / 2, size, self.heights)
+                self.assertEqual(len({zoom for _, zoom in self.asked}), 1, z)
 
     def test_read_only_for_a_frozen_lake(self):
         with winter("real") as sc:

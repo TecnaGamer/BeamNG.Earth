@@ -678,7 +678,8 @@ def lake_ground(frame, x0, y0, size, heights):
     pad = int(np.ceil(WOOD_PAD_M / step))
     k = (np.arange(n + 2 * pad + 1) - pad) * step
     lat = float(frame.enu_to_geodetic(x0 + 0.5 * size, y0 + 0.5 * size, 0.0)[0])
-    zoom = dem.zoom_for(lat, step, WOOD_ZOOM_MAX)
+    # (a global tile's spacing is a DEM pixel of some zoom to the last digits: well past it, or two neighbours read two zooms)
+    zoom = dem.zoom_for(lat, 1.25 * step, WOOD_ZOOM_MAX)
     h, _ = heightmap.surface(frame, lambda la, lo: heights(la, lo, zoom), x0 + k, y0 + k)
     return np.ascontiguousarray(h, np.float64), float(x0 - pad * step), float(y0 - pad * step), float(step)
 
