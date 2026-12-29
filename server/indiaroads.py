@@ -34,10 +34,11 @@ codes draw instead of the European and US measurements the general rules fall ba
   width measured between the buildings, roadwidth.py, stays).
 
 Markings are markings.STYLES["IN"] (IRC:35-2015) and speed humps calming.TALL["IN"] (IRC:99-2018): both apply by
-the anchor's country, not through this module. The flag is read at process start and is in every cache key
+the anchor's country, not through this module, and are left out with the flag off. The flag is read at process start and is in every cache key
 (revisit.code_key); VERSION is in the specs' facts key and the vegetation ident while the flag is on (bump
 FACTS_FORMAT with it: the plans and packs hold that, not VERSION). Without the border data (countrybounds Absent:
-offline, a first start) the features in BOX are a revisit fault, so nothing made then is kept as the Indian result.
+offline, a first start) the features in BOX are a revisit fault each time they are asked for, so nothing made then is
+kept as the Indian result, and the borders are asked again.
 Scenery estimates from the codes, not surveyed roads.
 """
 import os
@@ -45,7 +46,7 @@ import os
 import numpy as np
 
 ON = os.environ.get("BNE_IN_ROADS", "on").lower() not in ("off", "0", "false")
-VERSION = "in-roads-v4"
+VERSION = "in-roads-v5"    # v5: the twin carriageway measured at half the length; wall-to-wall paving on minor streets only
 # (lat0, lon0, lat1, lon1): India and its waters; the country test (countrybounds) decides inside it
 BOX = (6.0, 68.0, 37.5, 97.5)
 RURAL_WIDTH = {"primary": 7.0, "secondary": 7.0, "tertiary": 5.5, "unclassified": 3.75, "residential": 3.75}
@@ -63,12 +64,17 @@ def indian_features(feats):
     """Per feature of the layer: whether it lies wholly in India, every vertex and segment midpoint inside BOX and in
     "IN" by the country borders (countrybounds; a road crossing a border or on unknown ground keeps the stock rules).
     One batched border lookup a layer, remembered on it. Without the border data (Absent) the features in BOX are a
-    revisit fault (module docstring) and none is Indian."""
+    revisit fault (module docstring) and none is Indian: that answer is never remembered as the layer's, only that it
+    was short, so every later ask is a fault too until the borders are there."""
     got = feats.__dict__.get("_indian")
     if got is not None:
         return got
     import countrybounds
     import revisit
+    short = feats.__dict__.get("_indian_short")
+    if short is not None and isinstance(countrybounds.bundled(), countrybounds.Absent):
+        revisit.fault(here=True)
+        return short
     n = len(feats)
     out = np.zeros(n, bool)
     ll = np.asarray(feats.lonlat, np.float64).reshape(-1, 2)
@@ -89,6 +95,8 @@ def indian_features(feats):
             idx = countrybounds.bundled()
             if isinstance(idx, countrybounds.Absent):
                 revisit.fault(here=True)
+                feats.__dict__["_indian_short"] = out
+                return out
             else:
                 codes = idx.codes_at(pts)
                 for i in range(n):
@@ -152,6 +160,20 @@ def _travel_lines(feats, idx):
     return out
 
 
+def _midpoint(xy):
+    """The point at half the length of the line xy (n, 2) (n >= 2, longer than nothing)."""
+    import dnp
+    seg = xy[1:] - xy[:-1]
+    run = [0.0]
+    for d in dnp.hypot(seg[:, 0], seg[:, 1]).tolist():       # (summed in order: the same on every machine)
+        run.append(run[-1] + d)
+    half = run[-1] / 2.0
+    k = 0
+    while k < len(seg) - 1 and run[k + 1] < half:
+        k += 1
+    return xy[k] + seg[k] * ((half - run[k]) / max(run[k + 1] - run[k], 1e-9))
+
+
 def twin_lanes(feats, specs, indian):
     """{i: lanes} for the Indian one-way highway carriageways whose map lane count is one, from the parallel carriageway
     of the same class driven the other way TWIN_GAP_M off (the dual carriageway's twin: lanes:forward on one way of a
@@ -172,7 +194,7 @@ def twin_lanes(feats, specs, indian):
         if i not in lines:
             continue
         xy, u = lines[i]
-        mid = xy[len(xy) // 2]
+        mid = _midpoint(xy)
         for j, tw in cands:
             if j == i or tw.cls != sp.cls or int(tw.lanes) < TWIN_LANES_MIN or j not in lines:
                 continue
@@ -218,8 +240,9 @@ def adjust_specs(feats, specs):
 def measured_width(feats, i, sp, m):
     """(carriageway m, footpath m) feature i's spec sp takes from roadwidth's measurement m = (carriageway, footpath)
     of the street between its walls: the wall-to-wall width less WALL_MARGIN_M a side, at most GALI_MAX_M, where an
-    Indian street has no footpath (sides == ()), else m (module docstring). m when the flag is off."""
-    if not ON or sp.sides != () or not indian_feature(feats, i):
+    Indian minor street (NO_WALK_CLASSES) has no footpath (sides == ()), else m (module docstring). m when the flag is
+    off, and on a main street tagged sidewalk=no."""
+    if not ON or sp.sides != () or sp.cls not in NO_WALK_CLASSES or not indian_feature(feats, i):
         return m
     row = m[0] + 2.0 * m[1]                 # (roadwidth.split: carriageway + both footpaths = wall to wall)
     return (min(row - 2.0 * WALL_MARGIN_M, GALI_MAX_M), m[1])

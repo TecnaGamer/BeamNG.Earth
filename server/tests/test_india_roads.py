@@ -1,6 +1,7 @@
 """India's road profile: IRC:35 markings, IRC:73 / IRC:86 widths, footpaths only on the main streets (indiaroads.py)."""
 import os
 os.environ.setdefault("BNE_REGIONAL_DIR", os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "regional"))
+import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -254,6 +255,38 @@ class SpecsTest(IndiaTest):
         with patch.object(indiaroads, "VERSION", indiaroads.VERSION + "-next"):
             self.assertNotIn(roads._street_spec_key(None, None, False), memo, "a new VERSION: made again")
 
+    def test_the_twin_is_measured_at_the_middle(self):
+        """A two-point road whose twin runs beside its middle but has left it (80 m) at its end; and the reverse."""
+        def lanes(twin):
+            f = indian_features([[(0, 0), (400, 0)], twin], ["trunk", "trunk"])
+            f.rules["oneway"] = rules([(0, 1.0), (1, 1.0)], "float")
+            f.attrs["osm_lanes"] = np.array([1, 2], object)
+            return roads.road_specs(f)[0].lanes
+        self.assertEqual(lanes([(400, 80), (300, 12), (0, 12)]), 2)
+        self.assertEqual(lanes([(400, 12), (390, 12), (300, 90), (0, 90)]), 1)
+        mid = indiaroads._midpoint(np.array([[0., 0.], [10., 0.], [10., 0.], [10., 30.]]))
+        self.assertEqual(mid.tolist(), [10., 10.])
+
+    def test_borders_missing_then_there(self):
+        """Two asks of one layer without the borders: both a fault, nothing remembered or stored as India's; with the
+        borders the same layer is Indian."""
+        import revisit
+        f = indian_features([[(0, 0), (200, 0)]], ["residential"])
+        stored = []
+        with patch.object(countrybounds, "bundled", lambda: countrybounds._ABSENT), \
+                patch.object(roads, "_facts_store", lambda *a, **k: stored.append(a)):
+            for _ in range(2):
+                n0 = revisit.faults()
+                self.assertFalse(indiaroads.indian_features(f).any())
+                self.assertEqual(revisit.faults(), n0 + 1)
+                n0 = revisit.faults()
+                self.assertIsNone(roads.road_specs(f)[0].sides)
+                self.assertGreater(revisit.faults(), n0)
+        self.assertEqual(stored, [])
+        self.assertNotIn(roads._street_spec_key(None, None, False), f.__dict__.get("_road_specs", {}))
+        self.assertTrue(indiaroads.indian_features(f).all())
+        self.assertEqual(roads.road_specs(f)[0].sides, ())
+
     def test_without_the_borders_nothing_is_kept(self):
         """countrybounds Absent (offline, a first start): the features in BOX are a revisit fault, so the stock result
         made then is not stored as India's; none counts as Indian."""
@@ -305,6 +338,12 @@ class WalledStreetTest(IndiaTest):
         with patch.object(indiaroads, "ON", False):
             self.assertEqual(roads.road_specs(f, TOWN, widths=lambda fid, ll: (4.2, 1.8))[0].width, 4.2)
 
+    def test_a_main_road_without_sidewalks_is_not_a_gali(self):
+        f = indian_features([[(0, 0), (200, 0)]], ["primary"])
+        f.attrs["osm_sidewalk"] = np.array(["no"], object)
+        got = roads.road_specs(f, TOWN, widths=lambda fid, ll: (11.0, 2.0))
+        self.assertEqual((got[0].sides, got[0].width), ((), 11.0), "as measured, not capped at GALI_MAX_M")
+
     def test_wide_compound_walls_do_not_make_a_sheet(self):
         """Compound walls 15 m apart: a lane with earth verges (GALI_MAX_M), not a 14 m sheet of asphalt."""
         f = indian_features([[(0, 0), (200, 0)]], ["residential"])
@@ -333,6 +372,17 @@ class WalledStreetTest(IndiaTest):
 class CalmingTest(unittest.TestCase):
     def test_indian_humps_are_10_cm(self):
         self.assertAlmostEqual(calming.KINDS["hump"][0] * calming.TALL["IN"], 0.10, places=9)
+
+
+class SwitchTest(unittest.TestCase):
+    def test_off_takes_markings_and_humps_away_too(self):
+        """BNE_IN_ROADS=off (read at process start): India's marking style and hump height are the stock ones."""
+        code = ("import calming, indiaroads, markings; print(indiaroads.ON, markings.style('IN') == markings.style('PK'), "
+                "calming.profile_of({'traffic_calming': 'hump'}, 'IN', 0.)[0] == calming.KINDS['hump'][0])")
+        for flag, want in (("off", "False True True"), ("on", "True False False")):
+            got = subprocess.run([sys.executable, "-B", "-c", code], cwd=str(ROOT / "server"), capture_output=True,
+                                 text=True, env=dict(os.environ, BNE_IN_ROADS=flag))
+            self.assertEqual(got.stdout.strip(), want, got.stderr[-500:])
 
 
 if __name__ == "__main__":

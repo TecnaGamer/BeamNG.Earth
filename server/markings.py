@@ -13,6 +13,7 @@ import numpy as np  # noqa: F401  (used by markrules.rs)
 
 import fast
 import dnp  # noqa: F401  (used by markrules.rs)
+import indiaroads
 
 # colour: the centre line's material; widths in m; patterns (dash, gap) in m. centre_rural / centre_urban: the centre
 # line of a two-way road (None: solid); lane_* the lines between lanes of one direction; edge: the edge line's width;
@@ -146,7 +147,9 @@ _BG = Style(centre="line_white", w=0.10, w_motorway=0.15, edge=0.15, edge_motorw
 _NZ = _AU._replace(solid_centre="line_yellow")
 STYLES = {"US": _US, "CA": _CA, "GB": _GB, "IE": _GB, "IM": _GB, "JE": _GB, "GG": _GB, "DE": _DE, "AT": _DE,
           "CH": _DE, "LI": _DE, "LU": _DE, "FR": _FR, "MC": _FR, "BE": _BE, "NL": _NL, "JP": _JP, "AU": _AU, "NZ": _NZ,
-          "SE": _SE, "NO": _NO, "HK": _HK, "PL": _PL, "BG": _BG, "IN": _IN}
+          "SE": _SE, "NO": _NO, "HK": _HK, "PL": _PL, "BG": _BG}
+if indiaroads.ON:                # (BNE_IN_ROADS=off: the stock style)
+    STYLES["IN"] = _IN
 # where centre lines are yellow (outside the US and Canada): the Americas, Norway, Finland, South Korea, China, Taiwan,
 # Thailand (research table 4.4)
 YELLOW_CENTRE = {"MX", "GT", "BZ", "HN", "SV", "NI", "CR", "PA", "CU", "DO", "HT", "PR", "JM", "BS", "TT", "CO", "VE",
