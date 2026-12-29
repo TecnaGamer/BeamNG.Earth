@@ -342,14 +342,15 @@ def _water_window(south, west, north, east, level_m):
     j0, j1 = max(j0, 0), min(j1, rows - 1)
     if j1 < j0 or i1 - i0 + 1 > min(WATER_WIDE_MAX, cols):
         return None, False
-    # (read a part at a time, from the middles of the pack's cells, each made blocks at once: a wide box never all in memory)
-    half = 0.5 / winterpacks.WATER_PER_DEG
+    # (read a part at a time, each made blocks at once: a wide box never all in memory. A box's ends are the middles of its
+    # first and last cells, both by one expression: of a single column they are one number, and never the west past the east)
+    lat = lambda row: 90.0 - (row + 0.5) / winterpacks.WATER_PER_DEG
+    lon = lambda col: (col + 0.5) / winterpacks.WATER_PER_DEG - 180.0
     parts, short, i = [], False, i0
     while i <= i1:
         turn = i // cols * cols
         last = min(i1, i + WATER_PART // k - 1, turn + cols - 1)
-        g = _packs.water_grid(90.0 - (j1 + 1) / per + half, (i - turn) / per - 180.0 + half,
-                              90.0 - j0 / per - half, (last - turn + 1) / per - 180.0 - half)
+        g = _packs.water_grid(lat((j1 + 1) * k - 1), lon((i - turn) * k), lat(j0 * k), lon((last - turn + 1) * k - 1))
         if g is None:
             return None, False
         short |= bool(getattr(g, "short", False))

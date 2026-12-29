@@ -43,7 +43,17 @@ def winter(snow=None, on=True):
 ALPS = (46.55, 7.95)        # a polar / alpine Koppen class near (permanent snow possible)
 PLAINS = (40.0, -89.0)      # Illinois: none
 # snowlook/check.rs both(1, 8, 96) (its GOLDEN is the same number)
-LOOK_SELFTEST = 8736454209109378390
+LOOK_SELFTEST = 2435466772393123087
+
+
+def pack_cells(south, west, north, east):
+    """(first row, first column, rows, columns) of the water share pack's cells a made-up pack is asked for; it refuses the
+    boxes winterpacks.Packs.water_grid refuses."""
+    if not (-90.0 <= south <= north <= 90.0 and west <= east and -180.0 <= west and east <= 180.0):
+        raise ValueError(f"bad box {(south, west, north, east)}")
+    j0, j1 = (min(int((90.0 - lat) * 250), 22499) for lat in (north, south))
+    i0, i1 = (min(int((lon + 180.0) * 250), 89999) for lon in (west, east))
+    return j0, i0, j1 - j0 + 1, i1 - i0 + 1
 
 
 def ramp(lo, hi, n=65, axis=0):
@@ -86,6 +96,15 @@ class OffTest(unittest.TestCase):
 class KeyTest(unittest.TestCase):
     def box(self, at=PLAINS, d=0.05):
         return (at[0] - d, at[1] - d, at[0] + d, at[1] + d)
+
+    def test_the_look_s_version_is_in_the_key(self):
+        """A texture of another version of the look is never taken for this one's; 3 was the last that dev or a release had."""
+        with winter("heavy") as sc:
+            now = sc.spec_for_box(*self.box()).sig
+            self.assertGreater(sc.LOOK_VERSION, 3)
+            with mock.patch.object(sc, "LOOK_VERSION", sc.LOOK_VERSION - 1):
+                self.assertNotEqual(sc.spec_for_box(*self.box()).sig, now)
+            self.assertEqual(sc.spec_for_box(*self.box()).sig, now)
 
     def test_presets_differ(self):
         sigs = {}
@@ -339,8 +358,7 @@ class LookTest(unittest.TestCase):
                 return None
 
             def water_grid(self, south, west, north, east):
-                j0, i0 = int((90.0 - north) * 250), int((west + 180.0) * 250)
-                rows, cols = int((90.0 - south) * 250) - j0 + 1, min(int((east + 180.0) * 250), 89999) - i0 + 1
+                j0, i0, rows, cols = pack_cells(south, west, north, east)
                 la = 90.0 - (j0 + np.arange(rows) + 0.5) / 250
                 lo = (i0 + np.arange(cols) + 0.5) / 250 - 180.0
                 v = np.broadcast_to(at(la[:, None], lo[None, :]), (rows, cols)).astype(np.uint8)
@@ -691,8 +709,7 @@ class LookTest(unittest.TestCase):
                                             np.full((3600, 7200), 200, np.uint8), 0.05, -180.0, 90.0, 250)
 
             def water_grid(self, south, west, north, east):
-                j0, i0 = int((90.0 - north) * 250), int((west + 180.0) * 250)
-                rows, cols = int((90.0 - south) * 250) - j0 + 1, int((east + 180.0) * 250) - i0 + 1
+                j0, i0, rows, cols = pack_cells(south, west, north, east)
                 v = np.zeros((rows, cols), np.uint8)
                 v[:, cols // 2] = self.water_v       # (a river one cell wide, ~210 m here, down the middle)
                 return winterpacks.WaterGrid(v, 90.0 - j0 / 250, i0 / 250 - 180.0, 1 / 250, 250, 255)
@@ -845,6 +862,22 @@ class IslandTest(unittest.TestCase):
                         self.assertTrue(all(got[0][q] == other[q] for q in both))
                     self.assertEqual(len({zoom for _, zoom in self.asked}), 1)
                     self.asked.clear()
+
+    def test_one_zoom_of_heights_a_frame(self):
+        """... and from one zoom of the DEM: where the latitude at which it steps runs between two tiles of a frame, both have
+        the frame's own."""
+        import dem
+        size = 4096.0
+        zoom = lambda lat: dem.zoom_for(lat, 1.25 * size / 128, snowcover.WOOD_ZOOM_MAX)
+        step = min((k * 0.01 for k in range(3000, 7500)), key=lambda lat: (zoom(lat + 0.01) == zoom(lat), lat))
+        for lat0 in (step - 0.02, step + 0.03):
+            frame = geodesy.EnuFrame(lat0, PLAINS[1])
+            self.asked.clear()
+            for j in (-3, -1, 0, 2):
+                foot = (0.0, j * size, size)
+                snowcover.lake_ground(frame, foot, foot, self.heights)
+            self.assertEqual({z for _, z in self.asked}, {zoom(lat0)})
+        self.assertNotEqual(zoom(step - 0.02), zoom(step + 0.03))
 
     def test_no_heights_for_a_dry_texture(self):
         """Round 6's review: a pond past the texture made it read heights, whose failure kept a dry texture from being kept."""
@@ -1034,13 +1067,27 @@ class GlobalTileTest(unittest.TestCase):
 
     def test_a_plain_photo_s_snow_is_a_far_photo_s(self):
         """finish_tile_texture's two ways, a FarPhoto's look (look_from_rock) and an RGB picture's (apply_kept): the same spec,
-        square, heights and ground, the same bytes."""
+        square, heights and ground, the same bytes. Of a frame's tile, and of a global one (its own size, whatever the anchor)."""
         import earthd
         import farfield
         import imagery
-        frame = geodesy.EnuFrame(*PLAINS)
         rgb = np.random.default_rng(4).integers(20, 90, (256, 256, 3)).astype(np.uint8)
         node = SimpleNamespace(size=4096.0, bbox=(4096.0, -4096.0, 8192.0, 0.0), key=(5, 1, -1), level=5)
+        x, y = int((PLAINS[1] + 180.0) / 360.0 * 8192), 3000
+        lat, lon = farfield.global_frame_ll(13, x, y)
+        far = geodesy.EnuFrame(lat + 0.7, lon)
+        quad = self.quad(lat + 0.7, lon, x, y, 13)
+        side = float(np.linalg.norm(np.diff(np.vstack([quad, quad[:1]]), axis=0), axis=1).mean())
+        world = farfield.GTile(13, x, y, 0, tuple(quad.ravel()), side)
+        self.assertNotEqual(world.own_size, side)
+        for tile, frame in ((node, geodesy.EnuFrame(*PLAINS)), (world, far)):
+            with self.subTest(tile=type(tile).__name__):
+                self.both_ways(tile, frame, rgb)
+
+    def both_ways(self, node, frame, rgb):
+        import earthd
+        import farfield
+        import imagery
         dem = SimpleNamespace(sample=lambda la, lo, zoom: 300.0 + 12.0 * np.sin(np.asarray(la) * 4000.0) * np.sin(np.asarray(lo) * 3000.0))
         grid = 300.0 + np.add.outer(np.arange(33.0), np.arange(33.0))
         with winter("heavy") as sc, mock.patch.object(earthd, "snowcovermod", sc):
@@ -1049,7 +1096,8 @@ class GlobalTileTest(unittest.TestCase):
             server = SimpleNamespace(out_dir="", dem=dem, _pad_rings=lambda p: [], snow_masks=lambda *_: (None, None), surface=None,
                                      rock_faces=lambda a, t, p, photo, g: photo, road_faces=lambda a, n, p, x, q: x,
                                      write_road_mask=lambda *_: None, road_widths=None, far_pool=None)
-            server.tile_where = lambda a, t: (frame, t.bbox[0], t.bbox[1], t.size)
+            server.tile_where = (lambda a, t: earthd.Server.tile_where(None, a, t)) if isinstance(node, farfield.GTile) else \
+                lambda a, t: (frame, t.bbox[0], t.bbox[1], t.size)
             server.snow_where = lambda a, t: earthd.Server.snow_where(server, a, t)
             spec = earthd.Server.far_snow(server, SimpleNamespace(frame=frame), node, 256)
             self.assertTrue(spec.woods)
@@ -1062,7 +1110,9 @@ class GlobalTileTest(unittest.TestCase):
         (a, given), (b, other) = looks
         self.assertEqual([given[k] for k in (2, 3, 4, 6, 7, 8)], [other[k] for k in (2, 3, 4, 6, 7, 8)])
         self.assertTrue(np.array_equal(given[5], other[5]) and given[11] == other[11] == dem.sample)
-        x, y = (np.random.default_rng(1).uniform(lo, lo + 4096.0, 500) for lo in (4096.0, -4096.0))
+        _, x0, y0, size = server.snow_where(SimpleNamespace(frame=frame), node)
+        self.assertEqual(given[2:5], imagery.gutter_square(x0, y0, size, 256))
+        x, y = (np.random.default_rng(1).uniform(lo, lo + size, 500) for lo in (x0, y0))
         self.assertTrue(np.array_equal(a.lake_at(x, y), b.lake_at(x, y)) and np.isfinite(a.lake_at(x, y)).all())
         self.assertTrue(np.array_equal(a.apply(rgb), b.apply(rgb)))
 
@@ -1119,10 +1169,9 @@ class DateLineTest(unittest.TestCase):
                 return None
 
             def water_grid(self, south, west, north, east):
-                assert -90.0 <= south <= north <= 90.0 and -180.0 <= west <= east <= 180.0
-                j0, j1 = int((90.0 - north) * 250), int((90.0 - south) * 250)
-                i0, i1 = int((west + 180.0) * 250), min(int((east + 180.0) * 250), 89999)
-                asked.append(((j1 - j0 + 1, i1 - i0 + 1), (j1 // 500 - j0 // 500 + 1) * (i1 // 500 - i0 // 500 + 1)))
+                j0, i0, rows, cols = pack_cells(south, west, north, east)
+                j1, i1 = j0 + rows - 1, i0 + cols - 1
+                asked.append(((rows, cols), (j1 // 500 - j0 // 500 + 1) * (i1 // 500 - i0 // 500 + 1)))
                 if asked[-1][0][0] * asked[-1][0][1] > 4e6:
                     return None
                 import winterpacks
@@ -1144,6 +1193,39 @@ class DateLineTest(unittest.TestCase):
                 self.assertLessEqual(max(np.abs(np.subtract(g, got[0])).max() for g in got), 2, (lat, size, got))
             sc.set_packs(None)
 
+    def test_a_window_ending_a_column_past_it(self):
+        """Round 7's check: a window whose last column is the first one past the date line asked the pack for a west end greater
+        than its east one, by a float's last digit: refused, so its texture had no lakes and was never kept. Every window
+        about the date line, and one whose last row is the pack's last, is read by winterpacks' own reader."""
+        import tempfile
+        import winterpacks
+        with tempfile.TemporaryDirectory() as cache, winter("heavy") as sc:
+            packs = winterpacks.Packs(cache, None)
+            packs.water.manifest = lambda: {"uniform": {f"{x}/{y}": 10 + x for x in range(180) for y in range(45)}, "shards": {}}
+            packs.versions = lambda: {"leaftype": None, "watershare": "v1-0000000000000001"}
+            packs.leaf_grid = lambda: None
+            sc.set_packs(packs)
+            self.addCleanup(sc.set_packs, None)
+            past = set()
+            for lat in (52.0, 67.056, 70.0):
+                for k in range(-90, 91):        # (squares of 512 m, a third of a column apart or so)
+                    frame = geodesy.EnuFrame(lat, (k * 0.0041 + 360.0) % 360.0 - 180.0)
+                    sp = sc.spec_for_square(frame, -256.0, -256.0, 512.0)
+                    self.assertFalse(sp.short, (lat, k))
+                    v, _, west, res, _, _ = sp.wsh
+                    first = round((west + 180.0) / res)
+                    want = 10 + (first + np.arange(v.shape[1])) % 90000 // 500
+                    self.assertTrue((v == want).all(), (lat, k))
+                    past.add(first + v.shape[1] - 90000)
+            self.assertTrue(set(range(-20, 21)) <= past, sorted(past))
+            seen = set()
+            for k in range(200):                # (the pack's last row: the equator's)
+                box = (-0.3 + k * 0.0013 - 0.01, 20.0, -0.3 + k * 0.0013, 20.01)
+                got, short = sc._water_window(*box, 1000.0)
+                self.assertFalse(short)
+                seen.add(0 if got is None else got[0].shape[0])
+            self.assertTrue({0, 1, 2, 3} <= seen, sorted(seen))
+
     def test_the_window_of_every_level(self):
         """How many cells one of a window stands for follows from the texture's level alone, whatever its place; the window is at
         most WATER_SIDE_MAX north to south, and as long as it is wide where lakes freeze (JRC has none past 78 north)."""
@@ -1157,11 +1239,9 @@ class DateLineTest(unittest.TestCase):
 
             def water_grid(self, south, west, north, east):
                 import winterpacks
-                j0, j1 = int((90.0 - north) * 250), int((90.0 - south) * 250)
-                i0, i1 = int((west + 180.0) * 250), int((east + 180.0) * 250)
-                asked.append((j1 - j0 + 1) * (i1 - i0 + 1))
-                return winterpacks.WaterGrid(np.zeros((j1 - j0 + 1, i1 - i0 + 1), np.uint8), 90.0 - j0 / 250, i0 / 250 - 180.0, 1 / 250,
-                                             250, 255)
+                j0, i0, rows, cols = pack_cells(south, west, north, east)
+                asked.append(rows * cols)
+                return winterpacks.WaterGrid(np.zeros((rows, cols), np.uint8), 90.0 - j0 / 250, i0 / 250 - 180.0, 1 / 250, 250, 255)
         with winter("heavy") as sc:
             sc.set_packs(Packs())
             self.addCleanup(sc.set_packs, None)
@@ -1203,9 +1283,8 @@ class DateLineTest(unittest.TestCase):
             leaf_grid = staticmethod(lambda: None)
 
             def water_grid(self, south, west, north, east):
-                j0, j1 = int((90.0 - north) * 250), int((90.0 - south) * 250)
-                i0, i1 = int((west + 180.0) * 250), int((east + 180.0) * 250)
-                j, i = np.meshgrid(np.arange(j0, j1 + 1), np.arange(i0, i1 + 1), indexing="ij")
+                j0, i0, rows, cols = pack_cells(south, west, north, east)
+                j, i = np.meshgrid(j0 + np.arange(rows), i0 + np.arange(cols), indexing="ij")
                 v = np.where(lakes(i) & (abs(j - row) < 20), 245, np.where((j < row - 90) & ((i + 3 * j) % 97 == 0), 255, (i * 7 + j * 13) % 5))
                 return winterpacks.WaterGrid(v.astype(np.uint8), 90.0 - j0 / 250, i0 / 250 - 180.0, 1 / 250, 250, 255)
         with winter("heavy") as sc:

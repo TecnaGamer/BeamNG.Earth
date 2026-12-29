@@ -95,8 +95,12 @@ const ALONG_CELLS: usize = 3;
 const ALONG_SHARE: f64 = 0.5;
 /// ... and beside a wide lake or its arm it is a bay of it, whatever its fullest cell has: by the cells of (at least) each
 /// of these shares, up to ARM_SHARE. (44 rivers' JRC windows: none turns to ice by it, where a reach of two cells round
-/// every wide lake froze the Rhine at Cologne and the Danube at Vienna, whose own wide reaches count as lakes.)
+/// every wide lake froze the Rhine at Cologne and the Danube at Vienna, whose own wide reaches count as lakes.) Within a box
+/// of BAY_CELLS a side (7.1 km north to south): the sounds between a lake's islands are longer than a pond, and black
+/// pools in its ice when they are none of it. (104 windows of the pack, 8 to 32: from 20 on reaches of rivers turn to ice,
+/// up to 16 hardly a cell of them: 43.9 % of 44 rivers' water still, with 8 43.8.)
 const BAY_LEVELS: [f64; 4] = [0.1, 0.2, 0.3, 0.4];
+const BAY_CELLS: usize = 16;
 const PACK_RES: f64 = 1.0 / 250.0;
 /// The same share from which the pack's water is a lake at all (still water: its ice is drawn), and wholly so.
 const PACK_LAKE: (f64, f64) = (0.3, 0.5);
@@ -795,8 +799,8 @@ impl WaterShare {
     }
 
     /// The bodies' ice (held, 0 where none is) and that on the cells round them: on water, and on land (less than the
-    /// least of POND_LEVELS), but not where the land touches water too that no body holds: that is a river's bank, whose
-    /// texels its cell and the river's share.
+    /// least of POND_LEVELS), but not where the land touches water that no body holds and that joins none beside it
+    /// (joined_here): that is a river's bank, whose texels its cell and the river's share.
     fn shore(held: &Array2<u8>, v: &Array2<u8>, scale: f64) -> Array2<u8> {
         let wet = water_from(v, POND_LEVELS[0].0, scale);
         let mut other = wet.clone();
@@ -804,8 +808,33 @@ impl WaterShare {
         let mut bank = greatest(&other, 1);
         bank.zip_mut_with(&wet, |x, &w| *x &= !w);
         let mut out = greatest(held, 1);
-        out.zip_mut_with(&bank, |x, &b| if b > 0 { *x = 0 });
+        let ni = v.dim().1.max(1);
+        for (k, _) in flat(&bank).iter().enumerate().filter(|(_, &b)| b > 0) {
+            let q = (k / ni, k % ni);
+            if out[q] > 0 && !WaterShare::joined_here(q, held, &wet) {
+                out[q] = 0;
+            }
+        }
         out
+    }
+
+    /// Whether all the water (wet) in the 3 x 3 cells round the dry cell q joins, in these cells (corners touch too), to
+    /// water of theirs that a body holds: then it is that body's own, however poor its cells are (a sound between a lake's
+    /// islands), and no river on the other side of a bank. The 3 x 3 alone: as far as the shore's step reads anyway (REACH).
+    fn joined_here(q: (usize, usize), held: &Array2<u8>, wet: &Array2<u8>) -> bool {
+        let (mut water, mut got) = (0u16, 0u16);        // (three rows of 4 bits, the last of each none)
+        for c in around(q, wet.dim()).filter(|&c| wet[c] > 0) {
+            let bit = 1 << (4 * (c.0 + 1 - q.0) + c.1 + 1 - q.1);
+            water |= bit;
+            got |= if held[c] > 0 { bit } else { 0 };
+        }
+        let mut last = 0;
+        while got != last {
+            last = got;
+            got |= got << 1 | got >> 1;
+            got = (got | got << 4 | got >> 4) & water;
+        }
+        got == water
     }
 
     /// The ponds and the whole lakes: the greatest share of each enclosed water of POND_LEVELS, and of WHOLE_LEVELS of them
@@ -849,7 +878,7 @@ impl WaterShare {
         let left: Vec<u8> = v.iter().zip(&lakes).map(|(&x, &lake)| if lake == 0 { x } else { 0 }).collect();
         let mut out = flat(&lakes).to_vec();
         for share in BAY_LEVELS {
-            let found = WaterShare::bodies(&left, v.dim(), least(share, scale).max(1), POND_CELLS);
+            let found = WaterShare::bodies(&left, v.dim(), least(share, scale).max(1), BAY_CELLS);
             let mut top = vec![0u8; found.sides.len()];
             found.runs.iter().for_each(|&(from, to, b)| top[b] = beside[from..to].iter().fold(top[b], |m, &x| m.max(x)));
             for &(from, to, b) in &found.runs {

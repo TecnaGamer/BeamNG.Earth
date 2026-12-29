@@ -939,6 +939,51 @@ mod tests {
     }
 
     #[test]
+    fn a_lake_s_own_scraps_are_no_river() {
+        // round 7's pictures: a sound between the wooded islands of a frozen lake, one of its cells too poor in water to be the
+        // lake's. The dry cell beside it, where it joins the lake, has the lake's ice: no black pool with a straight edge there
+        let v = Array2::from_shape_fn((181, 181), |(j, i)| match (j, i) {
+            (..=88, _) | (92.., _) | (91, ..=90) => 245,
+            (90, 91) | (90, 100..) => 20,       // (that cell, less than a bay has: BAY_LEVELS; and a brook)
+            _ => 0,
+        });
+        let (g, own) = (grids(&v), mean3(&v));
+        assert_eq!((g.body[(90, 90)], held_of(&v, 250.0)[(90, 91)]), (245, 0), "the sound");
+        // the brook, a dry row on from the lake: the row between is its bank
+        assert!((102..178).all(|i| g.body[(91, i)] == own[(91, i)] && g.body[(89, i)] == own[(89, i)]), "{:?}", g.body.row(91));
+        // ... whatever the water there: a dry cell takes a body's ice only if all the water round it joins to that beside it
+        let mut r = Random(77);
+        let (mut banks, mut shores) = (0, 0);
+        for _ in 0..40 {
+            let v = shares(&mut r, 60);
+            let (wet, scale) = (least(POND_LEVELS[0].0, 250.0), 250.0);
+            let full = v.mapv(|x| if x == 255 { 250 } else { x });
+            let held = held_of(&full, scale);
+            let shore = WaterShare::shore(&held, &full, scale);
+            for (q, &x) in full.indexed_iter().filter(|&(_, &x)| x < wet) {
+                let round: Vec<_> = around(q, full.dim()).filter(|&c| full[c] >= wet).collect();
+                let mut mine: Vec<_> = round.iter().copied().filter(|&c| held[c] > 0).collect();
+                let mut k = 0;
+                while k < mine.len() {
+                    let c = mine[k];
+                    round.iter().filter(|p| p.0.abs_diff(c.0) <= 1 && p.1.abs_diff(c.1) <= 1).for_each(|p| if !mine.contains(p) { mine.push(*p) });
+                    k += 1;
+                }
+                let top = around(q, full.dim()).map(|c| held[c]).max().unwrap();
+                assert_eq!(shore[q], if mine.len() == round.len() { top } else { 0 }, "{q:?} {x}");
+                banks += (top > 0 && mine.len() < round.len()) as usize;
+                shores += (top > 0 && round.iter().any(|&c| held[c] == 0) && mine.len() == round.len()) as usize;
+            }
+        }
+        assert!(banks > 20 && shores > 100, "{banks} {shores}");
+    }
+
+    /// The bodies' shares on their own cells, as WaterShare::new has them for shore.
+    fn held_of(v: &Array2<u8>, scale: f64) -> Array2<u8> {
+        most(WaterShare::bays(v, WaterShare::arms(v, &mean3(v), scale), scale), &WaterShare::enclosed(v, scale))
+    }
+
+    #[test]
     fn wide_ice_stops_at_a_bank() {
         // round 6's review: the sea to column 88, a dry bank, a lake of two columns: not the sea's ice on it
         let v = Array2::from_shape_fn((181, 181), |(j, i)| match (j, i) { (_, ..=88) => 255, (70..=109, 90 | 91) => 180, _ => 0 });
@@ -1011,6 +1056,17 @@ mod tests {
     }
 
     #[test]
+    fn the_box_of_a_bay() {
+        // a wide lake to the grid's edge, a sound of 0.4 water off it, a cell wide: no arm (ARM_SHARE), a river's share by its
+        // 3 x 3 cells. Of 16 cells it is the lake's to its end (round 7's pictures: such sounds between the islands of frozen
+        // lakes stood black in the ice), of 17 it goes on as a river does
+        for (long, body) in [(8, 245), (16, 245), (17, 33)] {
+            let v = Array2::from_shape_fn((181, 181), |(j, i)| if i <= 40 { 245 } else if j == 90 && i <= 40 + long { 100 } else { 0 });
+            assert_eq!(grids(&v).body[(90, 39 + long)], body, "{long}");
+        }
+    }
+
+    #[test]
     fn the_mean_along_a_river() {
         // ALONG_CELLS: a river a cell wide (its 3 x 3 cells: 50) into a reach of three (from column 40 on): the first cell
         // whose mean is more has it three cells on, not four
@@ -1065,7 +1121,7 @@ mod tests {
         assert_eq!(h, GOLDEN, "the lakes' drawing changed (or this platform draws it differently)");
     }
 
-    const LAKES: u64 = 13407543114313269930;
+    const LAKES: u64 = 16349108563132324595;
     /// snowlook_selftest(1, 8, 96), the same number on Linux and Windows (test_snowcover.py LOOK_SELFTEST is the same one).
-    const GOLDEN: u64 = 8736454209109378390;
+    const GOLDEN: u64 = 2435466772393123087;
 }
