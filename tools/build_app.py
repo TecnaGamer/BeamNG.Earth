@@ -250,6 +250,8 @@ def pyinstaller(work, ico, onefile, ver=None, boot=None):
         p = os.path.join(server, lib)
         if os.path.isfile(p) and (lib.endswith(".pyd") == IS_WIN):
             cmd += ["--add-binary", f"{p}{SEP}."]
+    if IS_WIN:
+        cmd += ["--add-binary", f"{PICKER}{SEP}."]
     gc = os.path.join(ROOT, "tools", "gcpatch", "build", "libbngearth_gcpatch.so")
     if not IS_WIN and os.path.isfile(gc):
         cmd += ["--add-binary", f"{gc}{SEP}gcpatch"]
@@ -269,6 +271,7 @@ def pyinstaller(work, ico, onefile, ver=None, boot=None):
     return os.path.join(work, "dist")
 
 
+PICKER = os.path.join(ROOT, "build", "picker", "earth-picker.exe")
 WEATHERSYNTH = os.path.join(ROOT, "build", "weathersynth", "weathersynth.exe" if IS_WIN else "weathersynth")
 # the thunder grain bank (`weathersynth grainbank-pack`; the release workflow's grains job packs it once)
 GRAIN_BANK = os.path.join(ROOT, "build", "weathersynth", "thunder_grains.bin")
@@ -327,6 +330,11 @@ def verify_server_modules(executable):
     """Check the module archive inside each executable before signing or AppImage assembly."""
     from PyInstaller.archive.readers import CArchiveReader
     archive = CArchiveReader(executable)
+    if IS_WIN:
+        name = os.path.basename(PICKER)
+        with open(PICKER, "rb") as f:
+            if name not in archive.toc or archive.extract(name) != f.read():
+                sys.exit(f"Missing or changed packaged Windows picker: {name}")
     modules = set()
     for name, entry in archive.toc.items():
         if entry[-1] == "z":

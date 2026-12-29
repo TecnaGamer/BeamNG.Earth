@@ -99,26 +99,26 @@ pub struct Command {
     pub env: Vec<(&'static str, String)>,
 }
 
-pub fn windows_command(ps: &str, title: &str, start: &str, name: &str, script: String) -> Command {
+pub fn windows_command(
+    helper: &str,
+    title: &str,
+    start: &str,
+    name: &str,
+    kind: String,
+) -> Command {
     let filter = if name.is_empty() {
         "All files|*.*".to_string()
     } else {
         format!("{name}|{name}|Programs (*.exe)|*.exe|All files|*.*")
     };
-    // The script is static. User data reaches the dialog only via its environment.
+    // The helper receives only data. Keep user strings off the command line.
     Command {
-        argv: vec![
-            ps.into(),
-            "-NoProfile".into(),
-            "-NonInteractive".into(),
-            "-STA".into(),
-            "-EncodedCommand".into(),
-            script,
-        ],
+        argv: vec![helper.into()],
         env: vec![
             ("BNGE_PICK_TITLE", title.into()),
             ("BNGE_PICK_START", start.into()),
             ("BNGE_PICK_FILTER", filter),
+            ("BNGE_PICK_KIND", kind),
         ],
     }
 }
@@ -256,13 +256,37 @@ mod tests {
         assert_eq!(cmd.env[0], ("BNGE_PICK_TITLE", "$title".into()));
     }
     #[test]
+    fn isolated_windows_picker() {
+        let exe = r"C:\BeamNG Earth\earth-picker.exe";
+        let file = windows_command(exe, "$title", "D:\\", "Game.exe", "file".into());
+        assert_eq!(file.argv, [exe]);
+        assert_eq!(
+            file.env,
+            [
+                ("BNGE_PICK_TITLE", "$title".into()),
+                ("BNGE_PICK_START", "D:\\".into()),
+                (
+                    "BNGE_PICK_FILTER",
+                    "Game.exe|Game.exe|Programs (*.exe)|*.exe|All files|*.*".into()
+                ),
+                ("BNGE_PICK_KIND", "file".into()),
+            ]
+        );
+        let folder = windows_command(exe, "", "", "", "folder".into());
+        assert_eq!(folder.env[2].1, "All files|*.*");
+        assert_eq!(folder.env[3].1, "folder");
+    }
+    #[test]
     fn no_desktop_or_cancel() {
         assert!(tools(true, false, "KDE:gamescope").is_empty());
         assert_eq!(tools(true, false, "KDE")[0], "kdialog");
         assert!(tools(false, false, "").is_empty());
         let zenity_first = || Some(vec!["zenity".to_string(), "kdialog".to_string()]);
         assert_eq!(tools_in_order(true, false, "KDE", None)[0], "kdialog");
-        assert_eq!(tools_in_order(true, false, "KDE", zenity_first())[0], "zenity");
+        assert_eq!(
+            tools_in_order(true, false, "KDE", zenity_first())[0],
+            "zenity"
+        );
         assert!(tools_in_order(true, true, "KDE", zenity_first()).is_empty());
         assert!(tools_in_order(false, false, "KDE", zenity_first()).is_empty());
         assert_eq!(result(-1, "old data"), ("cancel", None));

@@ -6,7 +6,7 @@ fallback"): the game's folder, the download cache's folder (GitHub #254) and the
 The launcher's remembered choices are app.json in data_dir() ({"cacheDir": ..., "gameDir": ..., "launchMode": ...}:
 launchMode is written by the launcher only, gameinstall.py); the launcher reads
 them at its start, the world server writes them from the settings page (they apply at the next start). pick() opens
-the system's own file or folder window: PowerShell's dialogs on Windows, kdialog or zenity on Linux; ("none", None) when
+the system's own file or folder window: a native Explorer dialog on Windows, kdialog or zenity on Linux; ("none", None) when
 there is none (Wine, Steam's Game Mode, no desktop), and the caller asks for the path as text (ask_path in a console,
 the settings page's text box in the game). confirm() asks a yes / no question in a window of the system's, and
 Approvals keeps the answers (approvals.json in data_dir(): docs/ADDONS.md, "Permission to run a program"). Beside
@@ -284,92 +284,18 @@ def _linux_tools(order=None):
                                       env.get("XDG_CURRENT_DESKTOP", ""), order, shutil.which)
 
 
-# Windows' own folder window (the Explorer-style one: IFileOpenDialog with FOS_PICKFOLDERS; WinForms'
-# FolderBrowserDialog is the old tree, 2026-10-25), owned by a hidden topmost window so it opens in front
-PS_FOLDER = r"""
-[Console]::OutputEncoding = [Text.Encoding]::UTF8
-Add-Type -AssemblyName System.Windows.Forms
-Add-Type -TypeDefinition @'
-using System;
-using System.Runtime.InteropServices;
-public static class BnePickFolder {
-    [ComImport, Guid("DC1C5A9C-E88A-4dde-A5A1-60F82A20AEF7")] class FileOpenDialog {}
-    [ComImport, Guid("43826D1E-E718-42EE-BC55-A1E261C37BFE"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    interface IShellItem {
-        void BindToHandler(IntPtr pbc, ref Guid bhid, ref Guid riid, out IntPtr ppv);
-        void GetParent(out IShellItem ppsi);
-        void GetDisplayName(uint sigdn, [MarshalAs(UnmanagedType.LPWStr)] out string name);
-        void GetAttributes(uint mask, out uint attribs);
-        void Compare(IShellItem psi, uint hint, out int order);
-    }
-    [ComImport, Guid("42f85136-db7e-439c-85f1-e4075d135fc8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    interface IFileDialog {
-        [PreserveSig] int Show(IntPtr parent);
-        void SetFileTypes(uint count, IntPtr specs);
-        void SetFileTypeIndex(uint index);
-        void GetFileTypeIndex(out uint index);
-        void Advise(IntPtr events, out uint cookie);
-        void Unadvise(uint cookie);
-        void SetOptions(uint fos);
-        void GetOptions(out uint fos);
-        void SetDefaultFolder(IShellItem psi);
-        void SetFolder(IShellItem psi);
-        void GetFolder(out IShellItem psi);
-        void GetCurrentSelection(out IShellItem psi);
-        void SetFileName([MarshalAs(UnmanagedType.LPWStr)] string name);
-        void GetFileName([MarshalAs(UnmanagedType.LPWStr)] out string name);
-        void SetTitle([MarshalAs(UnmanagedType.LPWStr)] string title);
-        void SetOkButtonLabel([MarshalAs(UnmanagedType.LPWStr)] string text);
-        void SetFileNameLabel([MarshalAs(UnmanagedType.LPWStr)] string text);
-        void GetResult(out IShellItem psi);
-    }
-    [DllImport("shell32.dll", CharSet = CharSet.Unicode, PreserveSig = false)]
-    static extern void SHCreateItemFromParsingName(string path, IntPtr pbc, ref Guid riid, out IShellItem item);
-    public static string Pick(IntPtr owner, string title, string start) {
-        IFileDialog d = (IFileDialog)new FileOpenDialog();
-        uint fos; d.GetOptions(out fos);
-        d.SetOptions(fos | 0x20 | 0x40 | 0x800);       // FOS_PICKFOLDERS, FOS_FORCEFILESYSTEM, FOS_PATHMUSTEXIST
-        if (!String.IsNullOrEmpty(title)) d.SetTitle(title);
-        if (!String.IsNullOrEmpty(start)) {
-            try { Guid g = typeof(IShellItem).GUID; IShellItem it; SHCreateItemFromParsingName(start, IntPtr.Zero, ref g, out it); d.SetFolder(it); } catch {}
-        }
-        if (d.Show(owner) != 0) return null;           // cancelled (HRESULT_FROM_WIN32(ERROR_CANCELLED))
-        IShellItem r; d.GetResult(out r);
-        string path; r.GetDisplayName(0x80058000, out path);      // SIGDN_FILESYSPATH
-        return path;
-    }
-}
-'@
-$owner = New-Object System.Windows.Forms.Form -Property @{TopMost = $true; ShowInTaskbar = $false}
-$start = if ($env:BNGE_PICK_START -and (Test-Path -LiteralPath $env:BNGE_PICK_START)) { $env:BNGE_PICK_START } else { "" }
-$path = [BnePickFolder]::Pick($owner.Handle, $env:BNGE_PICK_TITLE, $start)
-if ($path) { [Console]::Out.Write($path) }
-"""
-
-PS_FILE = r"""
-[Console]::OutputEncoding = [Text.Encoding]::UTF8
-Add-Type -AssemblyName System.Windows.Forms
-$owner = New-Object System.Windows.Forms.Form -Property @{TopMost = $true; ShowInTaskbar = $false}
-$d = New-Object System.Windows.Forms.OpenFileDialog
-$d.Title = $env:BNGE_PICK_TITLE
-$d.Filter = $env:BNGE_PICK_FILTER
-if ($env:BNGE_PICK_START -and (Test-Path -LiteralPath $env:BNGE_PICK_START)) { $d.InitialDirectory = $env:BNGE_PICK_START }
-if ($d.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($d.FileName) }
-"""
-
-
-def _dialog_script(folder):
-    script = PS_FOLDER if folder else PS_FILE
-    return base64.b64encode(script.encode("utf-16-le")).decode("ascii")
-
-
 def pick_command(want, title, start, name=None, tool=None):
     """Return argv and extra environment, or None if this desktop has no supported dialog."""
     start = start if start and os.path.isdir(start) else os.path.expanduser("~")
-    if not IS_WIN and not tool:
+    if IS_WIN:
+        # Only our bundled helper or the source build. Never search PATH or the working directory.
+        root = getattr(sys, "_MEIPASS", None) or os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                                            "build", "picker")
+        tool = os.path.join(root, "earth-picker.exe")
+    elif not tool:
         tool = next(iter(_linux_tools()), None)
-    return _native().app_dialog_command(IS_WIN, want, title, os.fspath(start), name or "", tool or "",
-                                        shutil.which, _dialog_script)
+    return launcher_kernel("APP_PICKER_ABI", "file picker").app_picker_command(
+        IS_WIN, want, title, os.fspath(start), name or "", tool or "")
 
 
 def pick(want, title, start=None, name=None, run=None):

@@ -113,8 +113,25 @@ def _host_glibc():
         return (0, 0)
 
 
+def build_picker(cross):
+    """Build the Windows desktop picker independently of Python and the server."""
+    crate = os.path.join(ROOT, "native", "picker")
+    out = os.path.join(ROOT, "build", "picker")
+    target = os.path.join(ROOT, "build", "picker-target")
+    cmd = ["cargo", "zigbuild" if cross else "build", "--locked", "--release", "--target-dir", target]
+    if cross:
+        cmd += ["--target", WIN_TARGET]
+    subprocess.run(cmd, cwd=crate, check=True)
+    os.makedirs(out, exist_ok=True)
+    exe = "earth-picker.exe"
+    install(os.path.join(target, WIN_TARGET if cross else "", "release", exe), os.path.join(out, exe))
+
+
 def main():
     _zig_on_path()
+    cross = "--windows" in sys.argv[1:] and "--fast" not in sys.argv[1:]
+    if cross or sys.platform == "win32":
+        build_picker(cross)
     if "--fast" in sys.argv[1:]:
         fast_build()
         return

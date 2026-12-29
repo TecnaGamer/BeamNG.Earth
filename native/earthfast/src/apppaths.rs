@@ -21,7 +21,10 @@ fn app_path_typed<'py>(path: &Bound<'py, PyString>) -> PyResult<Bound<'py, PyAny
 #[pyfunction]
 fn app_path_reset(path: &Bound<'_, PyAny>, cache: bool) -> PyResult<bool> {
     if path.is_exact_instance_of::<PyString>() {
-        return Ok(core::reset(&path.cast::<PyString>()?.to_string_lossy(), cache));
+        return Ok(core::reset(
+            &path.cast::<PyString>()?.to_string_lossy(),
+            cache,
+        ));
     }
     // The settings API accepts Python objects. Let their string operations
     // preserve the caller's exceptions before any directory is touched.
@@ -94,7 +97,7 @@ fn app_dialog_tools(
 }
 
 #[pyfunction]
-fn app_dialog_command<'py>(
+fn app_picker_command<'py>(
     py: Python<'py>,
     windows: bool,
     want: &str,
@@ -102,27 +105,13 @@ fn app_dialog_command<'py>(
     start: &Bound<'py, PyString>,
     name: &str,
     tool: &str,
-    which: &Bound<'py, PyAny>,
-    script: &Bound<'py, PyAny>,
 ) -> PyResult<Option<(Vec<String>, Bound<'py, PyDict>)>> {
     let folder = want == "folder";
     let start = start.to_string_lossy();
     let start = start.as_ref();
     let cmd = if windows {
-        let mut ps = which.call1(("powershell",))?;
-        if !ps.is_truthy()? {
-            ps = which.call1(("powershell.exe",))?;
-        }
-        if !ps.is_truthy()? {
-            return Ok(None);
-        }
-        core::windows_command(
-            ps.extract()?,
-            title,
-            start,
-            name,
-            script.call1((folder,))?.extract()?,
-        )
+        let kind = if folder { "folder" } else { "file" };
+        core::windows_command(tool, title, start, name, kind.into())
     } else {
         let Some(c) = core::linux_command(tool, folder, title, start) else {
             return Ok(None);
@@ -156,7 +145,9 @@ impl<'py> core::Console for Console<'_, 'py> {
         if answer.is_none() {
             return Ok(None);
         }
-        Ok(Some(answer.cast::<PyString>()?.to_string_lossy().into_owned()))
+        Ok(Some(
+            answer.cast::<PyString>()?.to_string_lossy().into_owned(),
+        ))
     }
     fn browse(&mut self) -> PyResult<(String, Option<String>)> {
         self.browse.call0()?.extract()
@@ -192,6 +183,7 @@ fn app_path_prompt<'py>(
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("APP_PATHS_ABI", 1)?;
+    m.add("APP_PICKER_ABI", 1)?;
     m.add_function(wrap_pyfunction!(app_path_typed, m)?)?;
     m.add_function(wrap_pyfunction!(app_path_reset, m)?)?;
     m.add_function(wrap_pyfunction!(app_path_problem, m)?)?;
@@ -199,7 +191,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(app_steam_library, m)?)?;
     m.add_function(wrap_pyfunction!(app_launch_mode, m)?)?;
     m.add_function(wrap_pyfunction!(app_dialog_tools, m)?)?;
-    m.add_function(wrap_pyfunction!(app_dialog_command, m)?)?;
+    m.add_function(wrap_pyfunction!(app_picker_command, m)?)?;
     m.add_function(wrap_pyfunction!(app_dialog_result, m)?)?;
     m.add_function(wrap_pyfunction!(app_path_prompt, m)?)?;
     Ok(())
