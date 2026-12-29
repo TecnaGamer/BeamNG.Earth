@@ -11176,8 +11176,7 @@ def _bridge_ends():
     """The native module with the bridge ends' kernels (underdeck.rs bank_top_of: BRIDGE_ENDS_ABI)."""
     import fast
     fast.require(0, "bridge ends")
-    if getattr(fast._ef, "BRIDGE_ENDS_ABI", None) != 1:
-        raise fast.NativeMissing(f"bridge ends need BRIDGE_ENDS_ABI 1. {fast.REBUILD}")
+    fast.require_abi("BRIDGE_ENDS_ABI", 1, "bank_top_of")
     return fast._ef
 
 

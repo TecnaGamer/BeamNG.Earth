@@ -1501,8 +1501,7 @@ def decks_native():
     """The native module with the kernels of tracks round decks (railprof.rs rail_deck_rooms, railseam.rs
     rail_seam_couple_decks: RAIL_DECKS_ABI)."""
     fast.require(0, "tracks round decks")
-    if getattr(fast._ef, "RAIL_DECKS_ABI", None) != 1:
-        raise fast.NativeMissing(f"tracks round decks need RAIL_DECKS_ABI 1. {fast.REBUILD}")
+    fast.require_abi("RAIL_DECKS_ABI", 1, "tracks round decks")
     return fast._ef
 
 

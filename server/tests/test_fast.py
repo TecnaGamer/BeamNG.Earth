@@ -149,6 +149,14 @@ class RequireTest(unittest.TestCase):
                     self.assertRaisesRegex(fast.NativeMissing, f"TUNNEL_SHAPE_ABI 1.*{'none' if shape is None else shape}"):
                 fast.road_api()
         old.TUNNEL_SHAPE_ABI = 1
+        for name in ("BRIDGE_ENDS_ABI", "RAIL_DECKS_ABI"):      # (a module before the eighth bridge batch)
+            for have in (None, 0):
+                if have is not None:
+                    setattr(old, name, have)
+                with mock.patch.object(fast, "_ef", old), \
+                        self.assertRaisesRegex(fast.NativeMissing, f"{name} 1.*{'none' if have is None else have}"):
+                    fast.road_api()
+            setattr(old, name, 1)
         with mock.patch.object(fast, "_ef", old):
             fast.road_api()
         with mock.patch.object(fast, "_ef", None), self.assertRaises(fast.NativeMissing):
