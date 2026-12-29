@@ -1102,8 +1102,7 @@ class PackField:
         hour, tables, ring_of = staged
         if hour != self.pack.hour():
             return []
-        kept = self._kept() or ({ring_of: self._round(ring_of)} if ring_of else {})
-        kept = {key for shards in kept.values() for key in shards}
+        kept = {key for shards in self._kept().values() for key in shards}
         again = time.monotonic() + PACK_RETRY_S
         self.late = {**{key: v for key, v in self.late.items() if v[0] == hour and key not in tables},
                      **{key: (hour, again) for key, value in tables.items() if value is None}}
@@ -1125,13 +1124,16 @@ class PackField:
 
     def _show(self, hour, visible):
         """The snapshot of these shards' tables, the records of the places' near cells laid over them (a cell without
-        one has NO_ROAD; one of the last hour is drawn until its next); returns the cells changed."""
+        one has NO_ROAD; one of the last hour is drawn until its next); returns the cells changed. Without a place
+        there is no snow: none of an hour that no job would replace."""
         from snowcover import FIELD_PAD_CELLS
 
         field = self.snapshot[2]
         old = field.cells if field is not None else {}
         cells = {cell: t for key in sorted(visible) for cell, t in visible[key][1].items()}
         self.shown = self.cells()
+        if not self.shown:
+            visible, cells = {}, {}
         for cell in self._near(*self.shown):
             if cell in cells and cell in self.roads:
                 cells[cell] = cells[cell]._replace(road=self.roads[cell].road)
@@ -1177,8 +1179,8 @@ class PackField:
     def roads_due(self):
         """Is there a road share to make, or to draw or take away, round the places?"""
         hour, places = self.pack.hour(), self.cells()
-        return hour is not None and (self.shown != places or bool(
-            self._missing(places, hour, self.snapshot[1], self.roads, time.monotonic())))
+        return self.shown != places or bool(
+            self._missing(places, hour, self.snapshot[1], self.roads, time.monotonic()))
 
     def _step(self, shard, cell, rows, hour, old, z):
         """(road shares as ROAD_LEVELS, what waits) of a near cell's table with these rows at the pack's hour, its roads
@@ -1271,7 +1273,7 @@ class PackField:
         if todo and not download:
             (ci, cj), n = places[0], FIELD_PAD_CELLS + 1
             todo = [k for k in todo if (k[0][0] - ci + n) % 1440 <= 2 * n and abs(k[0][1] - cj) <= n]
-        if hour is None or not todo and self.shown == places:
+        if not todo and self.shown == places:
             return None
         made = {}
         for cell, key, rows in todo:

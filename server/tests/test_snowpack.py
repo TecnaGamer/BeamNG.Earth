@@ -282,6 +282,7 @@ class ReaderTest(unittest.TestCase):
         svc = snow.make(None, self.net, self.cache, pack)
         invalidations = []
         server = SimpleNamespace(snow_changed=lambda **kw: invalidations.append(kw["cells"]))
+        svc.field.prepare(lat, lon, 1)
         svc._publish(server, svc.field, svc.field.anchor(lat, lon))
         field = svc.provider(-90, -180, 90, 180)
         expected = {cell: snowcover.Table(tuple(map(tuple, shard.look(*cell, 20))), snowcover.NO_ROAD)
@@ -323,6 +324,7 @@ class ReaderTest(unittest.TestCase):
         self.assertEqual(shard.info(*cell)[5], 2, "regime M2")
         self.assertEqual(self.ef.snow_conditions()[shard.point(*cell, 17, 1200)[1][0][0]], "dry")
         field = snow.make(FlatDem(), self.net, self.cache, pack).field
+        field.prepare(*self.point(cell), 1)
         field.publish(field.anchor(*self.point(cell)))
         self.assertEqual(field.snapshot[2].cells[cell].road, snowcover.NO_ROAD)
         arrive(field, *self.point(cell))
@@ -402,6 +404,7 @@ class ReaderTest(unittest.TestCase):
             svc = snow.make(None, self.net, self.cache, held)
             self.assertEqual(svc.get(lat, lon, 2800)["t"], (self.h0 + self.hours - 1) * 3600)
             self.assertEqual(svc.get(*self.point((43, 57)), 2800)["ground"][:3], [0, 0, 0])
+            svc.field.prepare(lat, lon, 1)
             svc.field.publish(svc.field.anchor(lat, lon))
             self.assertIsNotNone(svc.provider(-90, -180, 90, 180))
             self.now += 3600
@@ -655,6 +658,7 @@ class ReaderTest(unittest.TestCase):
             cell = near_cell if key == near else far_cell
             return {cell: hour} if key == near or finished else None
 
+        field.pin_home(lat, lon)
         with patch.object(field, "_read", side_effect=read_tables):
             field.publish(field.update(lat, lon, "near"))
             field.publish(field.update(lat, lon, "far"))
@@ -680,7 +684,9 @@ class ReaderTest(unittest.TestCase):
         cells = {visited: visited_cell, near: near_cell}
 
         with patch.object(field, "_read", side_effect=lambda key, hour, kind: {cells[key]: hour}) as read:
+            field.pin_home(*self.point(visited_cell))
             field.publish(field.update(*self.point(visited_cell), "near"))
+            field.pin_home(*self.point(near_cell))
             field.publish(field.update(*self.point(near_cell), "near"))
             self.assertEqual(field.snapshot[2].cells, {visited_cell: 20, near_cell: 20})
             self.now += 3600
@@ -1938,6 +1944,36 @@ class PackGameTest(unittest.TestCase):
                 await game.step()
             self.assertEqual(game.shares(), {})
         asyncio.run(check())
+
+    def test_no_snow_stays_of_a_first_request_that_fails(self):
+        """Codex: with no place left no job is due, so the tables of its hour would stay for good. The hour rolls, the
+        clock leaves the pack's hours or stays, before the request fails, at any step of its jobs; or after."""
+        async def check(steps, t, first):
+            game = self.game(self.A, still=False)
+            game.pack.hours = 50
+            await game.prepare(self.A)
+            for _ in range(steps):
+                if game.jobs:
+                    await game.step()
+            if first:
+                game.pack.t = t
+            await game.fail()
+            game.pack.t = t
+            while game.jobs:
+                await game.step()
+            for back in (t, game.pack.first):
+                game.pack.t = back
+                self.assertEqual((game.field.snapshot[1:], game.svc.provider(0, 0, 1, 1)), (({}, None), None))
+                self.assertEqual(game.jobs, [])
+            await game.teleport(self.A)
+            await game.rest()
+            self.snowed(game, self.A)
+            self.assertEqual(game.shares(), await self.fresh(game))
+        for steps in (0, 1, 2, 3, 30):
+            for t in (5, 6, 90, -2):
+                for first in (True, False):
+                    with self.subTest(steps=steps, t=t, first=first):
+                        asyncio.run(check(steps, t, first))
 
     def test_a_texture_across_the_cells_edge_has_its_key_at_once(self):
         """Its ground on disk: a texture over the player reads a cell more past the next one's."""
