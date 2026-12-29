@@ -11518,8 +11518,8 @@ class BridgeProfiles:
         """The roads (line (2, 2), half width) of the mapped tunnels near the deck xy where they lie open: the map calls
         I-395 a tunnel right under E Street in Washington, in an open cut, and two piers stood in its lanes. Open is
         where the ground over the tunnel is no higher than its road, as its own mouths give it (bridgepiers.rs
-        open_road); a tube in the ground or under water is in no
-        pier's way. None in a store without map cells."""
+        open_road); a tube in the ground or under water is in no pier's way. None in a store
+        without map cells."""
         if self.__dict__.get("cell_fn") is None:
             return []
         xy = np.asarray(xy, np.float64)[:, :2]
