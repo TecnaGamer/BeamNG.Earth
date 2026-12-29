@@ -77,16 +77,15 @@ def _split(f, g):
     return np.split(f[g], np.cumsum(n)[:-1])
 
 
-def _plans_meta(plans, *, stage=False):
-    """The JSON fields of plans [(fid, Plan)] (store; _plans_from reads them back). stage: a road stage's, without the
-    tunnel flags."""
+def _plans_meta(plans):
+    """The JSON fields of plans [(fid, Plan)] (store, stage_store; _plans_from reads them back)."""
     return [{"fid": fid, "half": p.half, "abut": list(p.abut), "road_half": p.road_half,
              "rid": int(p.rid), "rank": int(getattr(p, "rank", -1)),
              "max_wall": float(p.max_wall), "cut": p.cut is not None,
              "bank": getattr(p, "bank", None) is not None, "steep": bool(getattr(p, "steep", False)),
-             **({} if stage else {"open_tunnel": bool(getattr(p, "open_tunnel", False))}),
-             **({"tunnel_ramp": True} if not stage and getattr(p, "tunnel_ramp", False) else {}),
-             **({"tunnel_mouth": True} if not stage and getattr(p, "tunnel_mouth", False) else {}),
+             "open_tunnel": bool(getattr(p, "open_tunnel", False)),
+             **({"tunnel_ramp": True} if getattr(p, "tunnel_ramp", False) else {}),
+             **({"tunnel_mouth": True} if getattr(p, "tunnel_mouth", False) else {}),
              **({"surface_width": True} if getattr(p, "surface_width", False) else {}),
              "widen": getattr(p, "widen", None) is not None}
             for fid, p in plans]
@@ -749,7 +748,7 @@ class PlanCache:
             token = self._stage_tokens.get(tuple(int(v) for v in key), 0)
         if not token:
             return False
-        meta = {"plans": _plans_meta(plans, stage=True),
+        meta = {"plans": _plans_meta(plans),
                 "keeps": [float(hw) for _xy, hw in keeps], "short": bool(short), "decks": decks}
         arrays = {}
         try:
@@ -768,7 +767,7 @@ class PlanCache:
 
     def stage_load(self, key):
         """(plans, keeps, short, the identity of the corrected decks it was made under) of cell key's road stage as
-        a process of this run made it, or None."""
+        a process of this run made it, or None (none, a damaged file, one without the tunnel flags)."""
         ef = _stage_ef()
         if ef is None:
             return None
@@ -777,6 +776,8 @@ class PlanCache:
             if got is None:
                 return None
             meta = json.loads(bytes(got[0]).decode("utf-8"))
+            if any("open_tunnel" not in m for m in meta["plans"]):
+                return None     # (written before 2026-12-29, without the tunnel flags: stale, made here)
             f = {n: np.frombuffer(data, np.dtype(dt)).reshape([int(d) for d in shape])
                  for n, dt, shape, data in got[1]}
             plans = _plans_from(meta["plans"], f, stage=True)

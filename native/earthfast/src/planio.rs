@@ -103,7 +103,8 @@ fn flag(meta: &Bound<'_, PyDict>, name: &str) -> PyResult<bool> {
 }
 
 /// f maps group names to arrays already in memory: plancache._plans_from reads
-/// the file first, so no file access runs under this frame.
+/// the file first, so no file access runs under this frame. stage: every
+/// group of f is optional (the plans' fields are the same).
 #[pyfunction]
 fn plan_cache_restore<'py>(
     meta: &Bound<'py, PyAny>,
@@ -157,12 +158,11 @@ fn plan_cache_restore<'py>(
         }
         p.setattr("steep", flag(m, "steep")?)?;
         p.setattr("surface_width", flag(m, "surface_width")?)?;
-        // The road stages never carried these (plancache._plans_meta stage=True).
-        if !stage {
-            p.setattr("open_tunnel", flag(m, "open_tunnel")?)?;
-            p.setattr("tunnel_ramp", flag(m, "tunnel_ramp")?)?;
-            p.setattr("tunnel_mouth", flag(m, "tunnel_mouth")?)?;
-        }
+        // A road stage's too: its approaches beside a climbing road have
+        // tunnel_ramp already (grading._approach_plans).
+        p.setattr("open_tunnel", flag(m, "open_tunnel")?)?;
+        p.setattr("tunnel_ramp", flag(m, "tunnel_ramp")?)?;
+        p.setattr("tunnel_mouth", flag(m, "tunnel_mouth")?)?;
         let slopes = if flag(m, "bank")? {
             Some(bank.next()?)
         } else {

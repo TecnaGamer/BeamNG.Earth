@@ -54,11 +54,10 @@ class PlanCacheTest(unittest.TestCase):
                 self._plan(3, steep=True, surface_width=True, max_wall=2.5, widen=np.array([0.0, 1.5, 0.0])),
                 self._plan(4, cut=cut + 9.0, bank=np.zeros(3), widen=np.ones(3))]
 
-    def _same_plan(self, a, b, skip=()):
+    def _same_plan(self, a, b):
         for name in grading.Plan.__slots__:         # (every field: a later one cannot be lost unnoticed)
-            if name in skip:
-                continue
-            x, y = getattr(a, name), getattr(b, name)
+            # (mouth has no value but while a road stage is made: grading.Plan)
+            x, y = (getattr(p, name, None) if name == "mouth" else getattr(p, name) for p in (a, b))
             if isinstance(x, np.ndarray):
                 self.assertEqual((x.dtype, x.shape, x.tobytes()), (y.dtype, y.shape, y.tobytes()), name)
             else:
@@ -67,7 +66,7 @@ class PlanCacheTest(unittest.TestCase):
     def test_every_plan_field_comes_back(self):
         """Through the JSON fields and an npz as store writes them, under a prefix too."""
         plans = self._plans()
-        flags = {n for n in grading.Plan.__slots__ if isinstance(getattr(plans[0][1], n), bool)}
+        flags = {n for n in grading.Plan.__slots__ if isinstance(getattr(plans[0][1], n, None), bool)}
         for n in flags:                 # (a new flag must be set in _plans, so that its loss shows)
             self.assertTrue(any(getattr(p, n) for _f, p in plans), n)
         for pre in ("", "s"):
@@ -83,17 +82,33 @@ class PlanCacheTest(unittest.TestCase):
                 self._same_plan(a, b)
 
     def test_road_stage_fields(self):
-        """A road stage carries every field but the tunnel flags, as before the kernel."""
-        plans, tunnel = self._plans(), ("tunnel_ramp", "tunnel_mouth", "open_tunnel")
+        """Every plan field comes back from a road stage too, the tunnel flags with them (tunnel_ramp is set while the
+        stage is made: a process that adopted one planned the cell without it), through the stage's file as well."""
+        plans = self._plans()
         arrays = {}
         plancache._pack_plans(arrays, plans)
-        meta = json.loads(json.dumps(plancache._plans_meta(plans, stage=True)))
-        self.assertFalse(set(tunnel) & {k for m in meta for k in m})
-        got = plancache._plans_from(meta, arrays, stage=True)
-        self.assertEqual(len(got), len(plans))
-        for (_f, a), (_g, b) in zip(plans, got):
-            self._same_plan(a, b, skip=tunnel)
-            self.assertFalse(any(getattr(b, n) for n in tunnel))
+        meta = json.loads(json.dumps(plancache._plans_meta(plans)))
+        cache = plancache.PlanCache(self.dir, "s")
+        self.assertEqual(cache.stage_claim(KEY), (None, True))
+        self.assertTrue(cache.stage_store(KEY, plans, [], False))
+        cache.stage_release(KEY)
+        for got in (plancache._plans_from(meta, arrays, stage=True), cache.stage_load(KEY)[0]):
+            self.assertEqual([f for f, _p in got], [f for f, _p in plans])
+            for (_f, a), (_g, b) in zip(plans, got):
+                self._same_plan(a, b)
+
+    def test_road_stage_without_tunnel_flags_is_stale(self):
+        """A stage file from before the flags were written is refused whole, not read with the flags off."""
+        def before(plans, real=plancache._plans_meta):
+            tunnel = ("open_tunnel", "tunnel_ramp", "tunnel_mouth")
+            return [{k: v for k, v in m.items() if k not in tunnel} for m in real(plans)]
+        cache = plancache.PlanCache(self.dir, "s")
+        self.assertEqual(cache.stage_claim(KEY), (None, True))
+        with mock.patch.object(plancache, "_plans_meta", before):
+            self.assertTrue(cache.stage_store(KEY, self._plans(), [], False))
+        cache.stage_release(KEY)
+        self.assertIsNone(cache.stage_load(KEY))
+        self.assertEqual(cache.stage_claim(KEY), (None, False), "made here")
 
     def test_pack_refuses_mixed_arrays(self):
         with self.assertRaises(ValueError):
