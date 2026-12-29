@@ -12,13 +12,23 @@ import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import fast  # noqa: E402
 import railways  # noqa: E402
 import roads  # noqa: E402
 from test_roads import FRAME, features  # noqa: E402
 
 
+DRIVE = hasattr(fast._ef, "RAIL_DRIVE")         # (a kernel that makes the rails' boxes only when they are solid)
+
+
 def flat(xy):
     return np.full(len(xy), 10.0)
+
+
+def solid_mesh(feats, ground=flat):
+    """tile_mesh with the rails solid (BNE_RAIL_COLLIDE=on), its five first members."""
+    with mock.patch.object(railways, "RAIL_COLLIDE", True):
+        return railways.tile_mesh(FRAME, 0, 0, feats, ground)[:5]
 
 
 class RailwayTest(unittest.TestCase):
@@ -89,7 +99,8 @@ class RailwayTest(unittest.TestCase):
         mesh = railways.tile_mesh(FRAME, 0, 0, [f], flat, "fi")
         self.assertIsNotNone(mesh)
         P, T, UV, mats, M = mesh
-        self.assertEqual(mats, [railways.BALLAST, railways.CONCRETE, railways.STEEL, railways.SLEEPER, railways.COLLIDER])
+        self.assertEqual(mats, [railways.BALLAST, railways.CONCRETE, railways.STEEL, railways.SLEEPER]
+                         + ([] if DRIVE else [railways.COLLIDER]))
         self.assertLess(len(P), railways.VERTS_MAX)
         self.assertEqual(int(T.max()) + 1, len(P))
         steel = P[np.unique(T[M == 2])]
@@ -105,7 +116,7 @@ class RailwayTest(unittest.TestCase):
     def test_lean_collider_without_the_sleepers(self):
         # (PR #41) the collider is the bed alone; BNE_RAIL_COLLIDE=on adds the rails' own boxes (plan 035)
         f = features([[(-50.0, 100.0), (300.0, 100.0)]], ["standard_gauge"], subtypes=["rail"])
-        mesh = railways.tile_mesh(FRAME, 0, 0, [f], flat)
+        mesh = solid_mesh([f])
         P, T, UV, mats, M = mesh
         ball, coll = mats.index(railways.BALLAST), mats.index(railways.COLLIDER)
         self.assertFalse(railways.RAIL_COLLIDE, "the rails collide only with BNE_RAIL_COLLIDE=on (2.7x the collider)")
@@ -140,7 +151,7 @@ class RailwayTest(unittest.TestCase):
 
     def test_rail_collider_boxes_hold_the_gauge_and_are_thick(self):
         f = features([[(-50.0, 100.0), (300.0, 100.0)]], ["standard_gauge"], subtypes=["rail"])
-        P, T, UV, mats, M = railways.tile_mesh(FRAME, 0, 0, [f], flat)
+        P, T, UV, mats, M = solid_mesh([f])
         v = P[np.unique(T[M == mats.index(railways.COLLIDER)])]
         y = np.sort(v[:, 1])
         cl = [y[0]]
@@ -156,17 +167,18 @@ class RailwayTest(unittest.TestCase):
     def test_collider_runs_through_a_level_crossing_and_stops_in_a_switch(self):
         f = features([[(-50.0, 100.0), (300.0, 100.0)], [(120.0, 0.0), (120.0, 250.0)]],
                      ["standard_gauge", "secondary"], subtypes=["rail", "road"])
-        P, T, UV, mats, M = railways.tile_mesh(FRAME, 0, 0, [f], flat)
+        P, T, UV, mats, M = solid_mesh([f])
         c = P[np.unique(T[M == mats.index(railways.COLLIDER)])]
         self.assertTrue(((c[:, 0] > 112) & (c[:, 0] < 128)).any(), "boxes across the road: the flange has its inner face")
         self.assertGreater(float(c[:, 0].max() - c[:, 0].min()), 250.0, "the boxes run the tile's length")
         # a side track leaving the main one at 20 degrees: the boxes of both stop where they meet
         g = features([[(-50.0, 100.0), (300.0, 100.0)], [(100.0, 100.0), (300.0, 190.0)]],
                      ["standard_gauge", "standard_gauge"], subtypes=["rail", "rail"])
-        P, T, UV, mats, M = railways.tile_mesh(FRAME, 0, 0, [g], flat)
+        P, T, UV, mats, M = solid_mesh([g])
         c = P[np.unique(T[M == mats.index(railways.COLLIDER)])]
         near = (c[:, 0] > 101) & (c[:, 0] < 105) & (np.abs(c[:, 1] - 100.0) < 3.0)
-        self.assertFalse(near.any(), "no box in the switch")
+        if not DRIVE:       # (the drivable rails keep the ones outside both gauges: test_raildrive)
+            self.assertFalse(near.any(), "no box in the switch")
         self.assertTrue(((c[:, 0] > 200) & (np.abs(c[:, 1] - 100.0) < 2.0)).any(), "the through track goes on")
 
     def test_a_rail_tunnel_is_a_tube_over_a_flat_bed_with_portals(self):
@@ -484,11 +496,31 @@ class RailwayTest(unittest.TestCase):
         f = features([[(0.0, 100.0), (250.0, 100.0)], [(120.0, 0.0), (120.0, 250.0)]], ["standard_gauge", "secondary"],
                      subtypes=["rail", "road"])
         P, T, UV, mats, M = railways.tile_mesh(FRAME, 0, 0, [f], flat)
-        drawn = np.asarray(M) != mats.index(railways.COLLIDER)       # (the physics boxes run on across it: see below)
+        drawn = np.array([m != railways.COLLIDER for m in mats])[np.asarray(M)]      # (the physics boxes run on across it)
         x = P[np.unique(T[drawn])][:, 0]
         hw = roads.road_specs(f)[1].width / 2
         self.assertFalse(((x > 120 - hw) & (x < 120 + hw)).any(), "nothing drawn on the road")
 
+    def test_an_abandoned_line_has_no_track_and_a_disused_one_does(self):
+        """The user, 2026-12-22 (GitHub #837, #1652, #498): an abandoned line's rails are gone. No track, no bridge deck, no
+        gap in the sidewalks; the road plans' parts keep it (no plan moves); BNE_ABANDONED_RAILS=on draws it."""
+        f = features([[(0.0, 60.0), (250.0, 60.0)], [(0.0, 120.0), (250.0, 120.0)]], ["standard_gauge"] * 2,
+                     subtypes=["rail"] * 2, flags=[(0, "is_abandoned"), (0, "is_bridge", 0.4, 0.6), (1, "is_disused")])
+
+        def ys(on):
+            with mock.patch.object(railways, "ABANDONED_ON", on):
+                mesh, decks = railways.tile_mesh(FRAME, 0, 0, [f], flat, return_decks=True)
+                cuts = railways.walk_cut_lines(FRAME, [f], roads.tile_bbox(0, 0))
+            y = mesh[0][np.unique(mesh[1])][:, 1]
+            return [bool((abs(y - at) < 5.0).any()) for at in (60.0, 120.0)], len(decks), len(cuts)
+        self.assertEqual(ys(False), ([False, True], 0, 1))
+        on = ys(True)
+        self.assertEqual(on[0], [True, True])
+        self.assertEqual(on[1], 1)
+        self.assertGreater(on[2], 1)
+        self.assertEqual({fid for fid, *_ in railways.parts(FRAME, [f], roads.tile_bbox(0, 0))}, {"id000", "id001"})
+
+    @mock.patch.object(railways, "ABANDONED_ON", True)
     def test_abandoned_lines_are_drawn_but_not_graded(self):
         """GitHub #706 / #837: an abandoned line's bed graded to a 2 % line cut walls into mountainsides. It gets no
         grading plan (the ground stays as it is) but is still drawn, worn, on the ground; a disused one is graded."""
@@ -631,6 +663,26 @@ class RailwayTest(unittest.TestCase):
             self.assertEqual(z, 10.0)
         left = railways.crossing_props(FRAME, 0, 0, [f], lambda xy: np.full(len(xy), 10.0), left_hand=True)
         self.assertTrue(all(r[0].endswith("_l") for r in left if r[0].startswith("rrgate")))
+
+    def test_a_double_track_is_one_crossing_beside_the_drawn_road(self):
+        """GitHub #667, #1428: one device per approach before the outer tracks, off the road at its drawn (town) width."""
+        f = features([[(0.0, 100.0), (250.0, 100.0)], [(0.0, 104.5), (250.0, 104.5)], [(120.0, 0.0), (120.0, 250.0)]],
+                     ["standard_gauge", "standard_gauge", "secondary"], subtypes=["rail", "rail", "road"])
+        flat = lambda xy: np.zeros(len(xy))       # noqa: E731
+        town = lambda la, lo: np.ones(len(la), bool)    # noqa: E731
+        for urban in (None, town):
+            width = roads.road_specs(f, urban)[2].width
+            rows = railways.crossing_props(FRAME, 0, 0, [f], flat, urban=urban)
+            self.assertEqual(len(rows), 2, rows)
+            for r in rows:
+                self.assertFalse(97.0 < r[2] < 107.5, "never between the tracks")
+                self.assertGreater(abs(r[1] - 120.0), width / 2 + 1.0, "beside the carriageway")
+
+    def test_a_motorway_has_no_level_crossing(self):
+        """GitHub #1777: Interstate 94 over a line with no bridge in the map had gates across it."""
+        f = features([[(0.0, 100.0), (250.0, 100.0)], [(120.0, 0.0), (120.0, 250.0)]], ["standard_gauge", "motorway"],
+                     subtypes=["rail", "road"])
+        self.assertEqual(railways.crossing_props(FRAME, 0, 0, [f], lambda xy: np.zeros(len(xy))), [])
 
     def test_light_rail_crossings_only_with_data(self):
         f = features([[(0.0, 100.0), (250.0, 100.0)], [(120.0, 0.0), (120.0, 250.0)]], ["light_rail", "secondary"],
@@ -805,6 +857,64 @@ class RailwayTest(unittest.TestCase):
             return np.where(x < 100, 10.0 + 0.08 * (100 - x), np.where(x > 150, 10.0 + 0.08 * (x - 150), 7.0))
         self.assertEqual(railways.approach_levels(np.array([[100.0, 100.0], [150.0, 100.0]]), valley), (None, None))
 
+    @unittest.skipUnless(hasattr(fast._ef, "rail_deck_room"), "needs earthfast rail_deck_room")
+    def test_a_track_keeps_its_level_over_a_deep_cutting(self):
+        """8.4 m from the track down to a motorway's cutting under a bridge mapped down in it (GitHub #1761): the track
+        lies as high past both ends, so the deck runs on at that level; as high past one end alone, it does not."""
+        def cutting(xy):
+            return np.where((xy[:, 0] > 98.0) & (xy[:, 0] < 152.0), 1.6, 10.0)
+
+        def cliff(xy):
+            return np.where(xy[:, 0] > 98.0, 1.6, 10.0)
+        _f, x, z = self._line(cutting)
+        deck = (x >= 100) & (x <= 150)
+        self.assertGreater(float(z[deck].min()), 10.0 - railways.GRADE * railways.APPROACH_REACH_M)
+        self.assertLess(float(z.max()), 10.05)
+        bridge = np.array([[100.0, 100.0], [150.0, 100.0]])
+        (a, _ra), (b, _rb) = railways.approach_levels(bridge, cutting)
+        self.assertEqual((a, b), (10.0, 10.0), "the dip under it reads the same deck")
+        self.assertEqual(railways.approach_levels(bridge, cliff), (None, None))
+        _f, x, z = self._line(cliff)
+        self.assertLess(float(z[x > 140].max()), 10.0 - 5.0, "no raise from one end alone")
+
+    @unittest.skipUnless(hasattr(fast._ef, "rail_lowest_limits"), "needs earthfast rail_lowest_limits")
+    def test_the_lowest_limit_near_each_point(self):
+        """lowest_limits: the lowest of the height limits limit_near finds at each point, asked for all at once."""
+        rng = np.random.default_rng(7)
+        limits = [(np.cumsum(rng.uniform(-30.0, 30.0, (n, 2)), axis=0) + rng.uniform(-150.0, 150.0, 2), float(h))
+                  for n, h in zip(rng.integers(1, 9, 60), rng.uniform(2.0, 5.0, 60))]
+        limits += [(np.array([[0.0, 0.0], [0.0, 0.0]]), 1.5), (np.array([[200.0, 0.0], [260.0, 0.0]]), 3.0)]
+        pts = np.concatenate([rng.uniform(-200.0, 200.0, (400, 2)), [[230.0, railways.LIMIT_NEAR_M], [230.0, 4.001], [2.0, 2.0]]])
+        want = [min([h for xy, h in limits if railways.limit_near([(xy, h)], p)], default=float("inf")) for p in pts]
+        self.assertTrue(np.isfinite(want).any() and np.isinf(want).any())
+        self.assertEqual(want[-3:-1], [3.0, float("inf")])
+        self.assertEqual(railways.lowest_limits(limits, pts), want)
+        self.assertEqual(railways.lowest_limits([], pts[:2]), [float("inf")] * 2)
+
+    @unittest.skipUnless(hasattr(fast._ef, "rail_deck_room"), "needs earthfast rail_deck_room")
+    def test_a_long_viaduct_clears_the_road_under_it(self):
+        """A 700 m viaduct on flat ground over a road half way (GitHub #1789, 1.5 m over Interstate 95): up over it at the
+        track's grade, its ends where they were; a 40 m bridge there rises no more than its grade allows."""
+        for x0, x1 in ((-250.0, 450.0), (80.0, 120.0)):
+            f = features([[(-700.0, 100.0), (x0, 100.0)], [(x0, 100.0), (x1, 100.0)], [(x1, 100.0), (900.0, 100.0)],
+                          [(100.0, -300.0), (100.0, 500.0)]], ["standard_gauge"] * 3 + ["motorway"],
+                         subtypes=["rail"] * 3 + ["road"], flags=[(1, "is_bridge")])
+            box = (-300.0, -300.0, 500.0, 500.0)
+            rails = railways.parts(FRAME, [f], box)
+            was = np.concatenate([zb for zb, _zg in railways.profile(rails, flat)])
+            z = railways.clear_roads(FRAME, [f], box, rails, flat, was)
+            xy = np.concatenate([r[3] for r in rails])
+            deck = np.concatenate([np.full(len(r[3]), r[2] == "bridge") for r in rails])
+            np.testing.assert_array_equal(z[~deck], was[~deck])
+            top = float(z[deck & (np.abs(xy[:, 0] - 100.0) <= 5.0)].min())
+            need = 10.0 + railways.OVER_ROAD_CLEAR_M + railways.DECK_D - railways.BALLAST_H
+            self.assertAlmostEqual(top, min(need, 10.0 + railways.GRADE * (100.0 - x0)), delta=0.11)
+            order = np.argsort(xy[deck][:, 0])
+            on = z[deck][order]
+            run = np.maximum(np.diff(xy[deck][order][:, 0]), 1e-9)
+            self.assertLessEqual(float((np.abs(np.diff(on)) - railways.GRADE * run).max()), 1e-6)
+            self.assertAlmostEqual(float(on[0]), 10.0, delta=0.01)
+
     def test_piers_stand_beside_a_road_under_the_bridge_on_the_ground(self):
         """A rail bridge over a road in a 5 m dip: no pier in the road's lanes, every pier's foot under the ground at
         all its corners (one stood in the lanes, one hung in the air, 2026-10-25)."""
@@ -844,6 +954,21 @@ class RailwayTest(unittest.TestCase):
         clear = street + railways.PIER_ROAD_M
         self.assertFalse((np.abs(feet[:, 0] - 100.0) < clear).any(), "none on the street or its kerb")
         self.assertFalse((np.abs(feet[:, 0] - 108.0) < 1.0 + railways.PIER_ROAD_M).any(), "none on the footway")
+
+    def test_no_pier_stands_in_a_road_tunnel_near_its_portal(self):
+        """Baltimore's Harbor Tunnel: a pier of the track over its portal went down through the roof into the lanes."""
+        f = features([[(-300.0, 100.0), (0.0, 100.0)], [(0.0, 100.0), (300.0, 100.0)], [(100.0, -200.0), (100.0, 110.0)]],
+                     ["standard_gauge", "standard_gauge", "primary"], subtypes=["rail", "rail", "road"],
+                     flags=[(1, "is_bridge"), (2, "is_tunnel")])
+        oa, ob, half = railways.pier_obstacles(FRAME, [f], roads.tile_bbox(0, 0))
+        y = np.r_[oa[:, 1], ob[:, 1]]
+        self.assertTrue(((y > 69.0) | (y < -159.0)).all(), "only near the portals")
+        self.assertGreater(half.min(), roads.tunnel_specs(f)[2].width / 2)
+        P, T, UV, mats, M = railways.tile_mesh(FRAME, 0, 0, [f], lambda xy: np.where(np.abs(xy[:, 0] - 150) < 149, 0.0, 10.0))
+        feet = P[np.unique(T[M == 1])]
+        feet = feet[feet[:, 2] < 1.0]
+        self.assertTrue(len(feet), "piers there")
+        self.assertFalse((np.abs(feet[:, 0] - 100.0) < roads.tunnel_specs(f)[2].width / 2).any(), "none in the tunnel")
 
     def test_ground_through_a_deck_raises_it_on_gentle_ramps(self):
         """Ground under a bridge's middle higher than its ends (bad data, or a ridge): the deck over it, the line
@@ -1256,6 +1381,23 @@ class CoarseUnderpassTest(unittest.TestCase):
         with mock.patch.object(railways, "SEG_HITS_PAIRS", 1000):          # (two of a's segments per run)
             self.assertEqual(railways._seg_hits(a, b), want)
         self.assertEqual(railways._seg_hits(a, b), want)
+
+    def test_sparse_crossing_avoids_dense_pair_arrays(self):
+        a = np.c_[np.arange(4097.), np.zeros(4097)]
+        b = np.c_[np.full(2049, 2048.), np.arange(-1024., 1025.)]
+        with mock.patch.object(railways.np, "nonzero", side_effect=AssertionError("dense pair mask")):
+            self.assertEqual(railways._seg_hits(a, b), [2048.] * 4)
+
+    def test_run_boundaries_match_dense_bits(self):
+        x = np.arange(98.)
+        a = np.c_[x, np.zeros_like(x)]
+        # Cross shared vertices and their immediate neighbours, including the last partial run.
+        y = np.arange(-32., 35.)
+        for at in (32., np.nextafter(32., 0.), np.nextafter(32., 33.), 96., 97.):
+            b = np.c_[np.full_like(y, at), y]
+            with mock.patch.object(railways, "SEG_HITS_PAIRS", 1):
+                got = railways._seg_hits(a, b)
+            self.assertEqual(np.asarray(got).tobytes(), np.asarray(railways._seg_hits(a, b)).tobytes())
 
     def test_parts_away_from_a_road_change_nothing(self):
         import geodesy

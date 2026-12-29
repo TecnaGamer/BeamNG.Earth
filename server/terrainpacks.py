@@ -67,7 +67,7 @@ class Ledger:
 
 def prune(ledger, pdir, live_sids):
     """Every recorded pack of a session not in live_sids deleted, its line dropped; lines of packs gone dropped too.
-    Returns (files deleted, bytes)."""
+    A pack that could not be deleted (locked) keeps its line: the next start tries again. Returns (files deleted, bytes)."""
     n, freed, notes = _ef().tpacks_prune(ledger.path, os.fspath(pdir), list(live_sids))
     _debug(notes)
     return n, freed

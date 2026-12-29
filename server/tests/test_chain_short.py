@@ -43,7 +43,7 @@ class _Store(roads.BridgeProfiles):
             revisit.fault(lidar=True)
         return [np.zeros(2) for _ in comp]
 
-    def _precommit(self, k, part, ground=None):
+    def _precommit(self, k, part, ground=None, decks=()):
         if self.fault == "commit":      # (a part's piers: the ground under them read short)
             revisit.fault()
         return []

@@ -61,6 +61,8 @@ import threading
 import time
 import unicodedata
 from collections import Counter
+import dataclasses
+import operator
 from dataclasses import dataclass
 
 import numpy as np
@@ -71,6 +73,7 @@ import geodesy
 import airportsmooth
 import mapcells
 import netfetch
+import plainpickle
 import runwaygeom
 
 log = logging.getLogger("earthd.airports")
@@ -617,7 +620,9 @@ class AirportDB:
         self._group_of = {}                             # group memo: (quality, closed) -> {runway id: its group}
         self._infl = {}                                 # influence_box memo: frozenset of runway ids -> box
         self._sel = {}                                  # _select memo: (quality, closed) -> read-only mask
-        self._ids = np.array([r.id for r in self.runways], np.int64)                # ascending (runways sorted by id)
+        # ascending (runways sorted by id)
+        self._ids = (self.runways.ids if isinstance(self.runways, RunwayRows)
+                     else np.array([r.id for r in self.runways], np.int64))
         if len(self._ids) > 1 and not (np.diff(self._ids) > 0).all():
             # (an older parsed copy kept every row of a repeated id: Store._parsed refuses it, Codex r2 #10)
             raise ValueError("airports: runway ids not unique and ascending")
@@ -1055,6 +1060,11 @@ def snapshot_id(airports_csv, runways_csv):
     return "oa-" + h.hexdigest()[:12]
 
 
+# what the parsed copy holds besides plain values (Store._parsed, plainpickle.load)
+PARSED_TYPES = {("collections", "Counter"): plainpickle.COUNTER,
+                **{("airports", c.__name__): c for c in (AirportDB, Airport, Runway, RunwayEnd, Helipad)}}
+
+
 # --- download, cache, refresh -------------------------------------------------------------------
 class AirportsUnavailable(IOError):
     """No copy on disk and the download failed (or --offline)."""
@@ -1201,7 +1211,7 @@ class Store:
         path = os.path.join(d, f"parsed.v{self.PARSED_V}.pickle")
         try:
             with open(path, "rb") as f:
-                db = pickle.load(f)
+                db = plainpickle.load(f, PARSED_TYPES)
             return db if isinstance(db, AirportDB) else None
         except (OSError, EOFError, pickle.UnpicklingError, AttributeError, ImportError, TypeError, ValueError,
                 OverflowError):         # (OverflowError: a row id past int64 in an older copy, Codex r2 #9)
@@ -1312,15 +1322,69 @@ def release_run(path):
         _remove(path)       # (Windows: an open file cannot be removed)
 
 
+_END_OF = operator.attrgetter(*(f.name for f in dataclasses.fields(RunwayEnd)))
+_ROW_OF = operator.attrgetter(*(f.name for f in dataclasses.fields(Runway)))
+_LE, _HE = (next(i for i, f in enumerate(dataclasses.fields(Runway)) if f.name == n) for n in ("le", "he"))
+
+
+class RunwayRows:
+    """The run file's runways (write_run): a read-only sequence whose Runway i is made when it is first asked for, the
+    same object from then on. A worker grades on the few near its tiles, found in the table's arrays, and making the
+    world's ~20,000 of them (and 40,000 ends) was most of every worker process's start-up work here."""
+    __slots__ = ("blob", "at", "ids", "_made")
+
+    def __init__(self, runways):
+        import pickle
+        rows = []
+        for r in runways:
+            t = list(_ROW_OF(r))
+            t[_LE], t[_HE] = _END_OF(r.le), _END_OF(r.he)
+            rows.append(pickle.dumps(tuple(t), protocol=pickle.HIGHEST_PROTOCOL))
+        self.blob = b"".join(rows)
+        self.at = np.cumsum([0] + [len(b) for b in rows], dtype=np.int64)      # (row i: blob[at[i]:at[i + 1]])
+        self.ids = np.array([r.id for r in runways], np.int64)
+        self._made = {}
+
+    def __getstate__(self):
+        return self.blob, self.at, self.ids
+
+    def __setstate__(self, state):
+        self.blob, self.at, self.ids = state
+        self._made = {}
+
+    def __len__(self):
+        return len(self.ids)
+
+    def __getitem__(self, i):
+        i = operator.index(i)
+        n = len(self.ids)
+        if not -n <= i < n:
+            raise IndexError(i)
+        i %= n
+        r = self._made.get(i)
+        if r is None:
+            import pickle
+            t = list(pickle.loads(self.blob[int(self.at[i]):int(self.at[i + 1])]))
+            t[_LE], t[_HE] = RunwayEnd(*t[_LE]), RunwayEnd(*t[_HE])
+            r = self._made.setdefault(i, Runway(*t))       # (two threads at once: one object, the first's)
+        return r
+
+    def __iter__(self):
+        return (self[i] for i in range(len(self)))
+
+
 def write_run(cache_dir, db):
     """db (the lean AirportDB the workers grade on) pickled to <cache>/airports/run/<pid>-<start>-<token>.pickle: a new
     file (O_EXCL), locked by this process from before its first byte until release_run (at exit). Its path is handed
     out only once it is whole. Returns (path, sha256 hex); raises OSError when it cannot be made, locked or written
     (nothing of it left then)."""
     import atexit
+    import copy
     import pickle
     d = run_dir(cache_dir)
     os.makedirs(d, exist_ok=True)
+    db = copy.copy(db)
+    db.runways = RunwayRows(db.runways)
     body = pickle.dumps(db, protocol=pickle.HIGHEST_PROTOCOL)
     path = os.path.join(d, f"{os.getpid()}-{int(time.time())}-{secrets.token_hex(8)}.pickle")
     fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_RDWR | getattr(os, "O_BINARY", 0), 0o644)

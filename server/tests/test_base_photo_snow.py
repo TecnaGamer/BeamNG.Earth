@@ -190,6 +190,41 @@ class BasePhotoSnowSnapshotTest(unittest.TestCase):
         self.assertIsNotNone(got[0])
         self.assertEqual(got[3].sig, self.snowy_sig)
 
+    def test_kept_photo_is_rechecked_when_its_block_enters_hm(self):
+        """The snow changes after a kept photo was read, before its block is in hm (snow_changed walks hm only)."""
+        S._base_photo(self.srv, self.anchor, 0.0, 0.0, Pool(self.srv))
+        for change in (False, True):
+            name = S._base_kept_photo(self.srv, self.anchor, 0.0, 0.0)[0]
+            self.assertIsNotNone(name)
+            if change:
+                self.srv.snow_gen = getattr(self.srv, "snow_gen", 0) + 1    # (a generation no longer kept: a change)
+            S._base_snow_recheck(self.srv, KEY, {"base": name})
+            self.assertEqual(KEY in self.srv.base_stale, change)
+
+    def test_pads_repaint_keeps_the_new_photos_mark(self):
+        """The block in use built again for its pads: its new photo's own mark (the snow changed before the block was in
+        hm, _base_snow_recheck) stays for base_refresh."""
+        import asyncio
+        for changed in (False, True):
+            srv, tasks = self.srv, []
+            srv.hm_committed, srv.hm_sent, srv.pads_rebuild, srv.pads_changed_at = [KEY], [], {KEY}, 0.0
+            srv.anchors = {1: self.anchor}
+            srv.base_stale.discard(KEY)
+
+            async def repaint(anchor, key, marks=None, why=None):
+                if changed:
+                    srv.base_stale.add(key)
+                return {}
+            srv.repaint_terrain = repaint
+            loop = asyncio.new_event_loop()
+            self.addCleanup(loop.close)
+            conn = SimpleNamespace(s=srv, pads_busy=False, vel=(0.0, 0.0), send=lambda m: None,
+                                   terrain_msg=lambda key, info: {}, spawn=lambda c: tasks.append(loop.create_task(c)))
+            earthd.Connection.pads_refresh(conn, 1, now=1e6)
+            loop.run_until_complete(asyncio.gather(*tasks))
+            self.assertEqual(srv.hm_sent, [KEY])
+            self.assertEqual(KEY in srv.base_stale, changed)
+
     def test_refresh_takes_one_snapshot(self):
         """base_refresh: its key (on the loop) and its render (in the executor) one snapshot; a field update between
         them never keeps a snowy photo under the dry key."""

@@ -52,6 +52,7 @@ import numpy as np
 import bnwt
 import fast
 import mapcells
+import mapgeom
 import netfetch
 import pmtiles
 
@@ -80,7 +81,17 @@ ORDER = ("q", "m:connectors", "m:roads", "m:road_routes", "m:water", "m:land_use
          "m:places", "m:canopy", "m:land", "m:bathymetry")   # (the natural layers last: natural.py)
 ROADZ_SRCS = ("lidar", "lidar-nogaps", "hk3", "ign", "nvdb")
 DECODED_MB = 96            # decoded sections kept per process (MapData keeps its own decoded layers: these are the
-                           # side reads, slices, lidar answers, rows, and layers between their reads)
+                           # side reads, slices, lidar answers, rows, and layers between their reads; budget.apply:
+                           # SMALL_CIP_DECODED_MB on the small tiers)
+TILES_MB = 96              # the cells' files as stored kept in memory (at most pmtiles.MEM_TILES_MB): a cell's sections
+                           # are asked one after another, reading the file again is ~0.1 ms (budget.apply:
+                           # SMALL_CIP_TILES_MB on the small tiers)
+# The text columns kept in memory as distinct values and row numbers (mapgeom.TextCol), by layer: as wide as their
+# longest text, most rows empty or repeated. Over a city's 189 cells 392 MB, 29 so. Not the roads' (their readers take
+# whole columns, some in native code) nor the water's
+TEXT_COLS = {"infrastructure": ("attr.tags", "attr.name"), "land_use": ("attr.tags", "attr.name"), "land": ("attr.tags",),
+             "buildings": ("attr.name",), "places": ("attr.name", "attr.brand_name")}
+TEXT_COL_MIN = 64 * 1024    # bytes of a column worth it
 LANE = "cip"                # netfetch's lane of the build's host (its policy: the CDN's, given up quickly)
 
 
@@ -173,6 +184,28 @@ def decode_cell(key, cell, names=None):
     return out
 
 
+def compact(name, arrs):
+    """Decoded section name with its wide, mostly repeated text columns as TextCols (TEXT_COLS), or arrs itself. The other
+    arrays are then copies: a view would keep the section's whole buffer, those columns in it."""
+    cols = TEXT_COLS.get(name[2:].split(".", 1)[0], ()) if name.startswith("m:") and isinstance(arrs, dict) else ()
+    small = {}
+    for c in cols:
+        a = arrs.get(c)
+        if a is not None and a.nbytes >= TEXT_COL_MIN:
+            got = mapgeom.TextCol.of(a)
+            if got is not a:
+                small[c] = got
+    if not small:
+        return arrs
+    out = {}
+    for k, a in arrs.items():
+        out[k] = small.get(k)
+        if out[k] is None:
+            out[k] = a.copy()
+            out[k].setflags(write=False)        # (as decoded)
+    return out
+
+
 def cell_sections(cell):
     """[(name, codec, raw bytes)] of a cell file."""
     return fast._ef.cip_cell_info(cell)[1]
@@ -191,8 +224,7 @@ class Archive(bnwt.Archive):
         self.dir = os.path.join(reader.root, reader.release, reader.build, name)
         self.meta = None
         self._cover = []
-        self._parts = []
-        self._firsts = []
+        self._no_parts()
         self._down = None
         self._lock = threading.Lock()
 
@@ -213,6 +245,12 @@ class Archive(bnwt.Archive):
 
     def has_layer(self, layer):
         return True
+
+
+class _Decode(threading.Event):
+    """A section's decode under way: set when it is over; got: the section, None when it failed. Handed to those who
+    waited: kept a few MB at a time, it may be out of _dec again before they wake."""
+    got = None
 
 
 class Reader(bnwt.Reader):
@@ -240,10 +278,22 @@ class Reader(bnwt.Reader):
         self._dec = pmtiles.OrderedDict()   # (cell, section) -> decoded section (DECODED_MB)
         self._dec_sizes = {}
         self._dec_bytes = 0
-        self._decoding = {}                 # (cell, section) -> Event of the decode under way
+        self._decoding = {}                 # (cell, section) -> _Decode under way
         self._dec_lock = threading.Lock()
         self._noted = set()
         self._heads = {}                    # cell -> its tile's section names (has_section)
+
+    def _mem_mb(self):
+        return min(TILES_MB, super()._mem_mb())
+
+    def clear_memory(self):
+        """The decoded sections and the cells' files let go (MapData.clear_memory); read and decoded again when asked. A
+        decode under way is kept when it is done."""
+        with self._dec_lock:
+            self._dec.clear()
+            self._dec_sizes.clear()
+            self._dec_bytes = 0
+        super().clear_memory()
 
     def _resolve(self, kind):
         """The build in use (BNE_V2_CIP_BUILD, else latest.json of the release), or Unavailable."""
@@ -310,7 +360,9 @@ class Reader(bnwt.Reader):
         if b is None:
             path = arch._tile_path(*k)
             b = pmtiles._read(path)
-            if b is None:
+            for _ in range(2):              # (again when another thread's batch with this cell in it failed)
+                if b is not None:
+                    break
                 self.fetch_squares(arch, [k], kind)
                 b = pmtiles._read(path)
             if b is None:
@@ -347,28 +399,36 @@ class Reader(bnwt.Reader):
             ev = self._decoding.get(k)
             mine = ev is None
             if mine:
-                ev = self._decoding[k] = threading.Event()
+                ev = self._decoding[k] = _Decode()
         if not mine:
             ev.wait(60.0)
             with self._dec_lock:
                 got = self._dec.get(k)
+            if got is None:
+                got = ev.got
             if got is not None:
                 return got
+        got = None
         try:
             names = self.names(key, kind)
             if names is None or name not in names:
                 return None
             b = self._cell_bytes(key, kind)
             t0 = time.perf_counter()
-            got = decode_cell(key, b, [name]).get(name)
+            got = compact(name, decode_cell(key, b, [name]).get(name))
             self.stats["decode_s"] += time.perf_counter() - t0
             self.stats["cells"] += 1
             if got is not None:
                 n = len(got) if isinstance(got, bytes) else sum(a.nbytes for a in got.values())
                 with self._dec_lock:
-                    self._dec[k] = got
-                    self._dec_bytes += n
-                    self._dec_sizes[k] = n
+                    kept = self._dec.get(k)
+                    if kept is not None:        # (decoded by two at once, the first caller's having failed or taken
+                        self._dec.move_to_end(k)        # over 60 s: the one kept for both, counted once)
+                        got = kept
+                    else:
+                        self._dec[k] = got
+                        self._dec_sizes[k] = n
+                        self._dec_bytes += n
                     while self._dec_bytes > DECODED_MB * 1e6 and len(self._dec) > 1:
                         old, _ = self._dec.popitem(last=False)
                         self._dec_bytes -= self._dec_sizes.pop(old, 0)
@@ -388,6 +448,7 @@ class Reader(bnwt.Reader):
             if mine:
                 with self._dec_lock:
                     self._decoding.pop(k, None)
+                ev.got = got
                 ev.set()
 
     def sections(self, key, kind="demand"):
@@ -413,6 +474,24 @@ class Reader(bnwt.Reader):
             return None
         self.stats["cells"] += 1
         return got
+
+    def fetch_squares(self, arch, squares, kind, stats=None, progress=None):
+        squares = list(squares)
+        try:
+            return super().fetch_squares(arch, squares, kind, stats, progress)
+        finally:
+            for fn in list(listeners):
+                for sq in squares:
+                    try:
+                        fn(arch._tile_path(*sq))
+                    except Exception:       # (a view's bookkeeping never fails a download)
+                        log.debug("cip listener failed", exc_info=True)
+
+    def opened(self):
+        """The build's cell archive when this process has opened it (accepted its index), else None: nothing read."""
+        with self._lock:
+            arch = self._arch.get(ARCHIVE)
+        return None if arch is None or arch.meta is None else arch
 
     def has_section(self, key, name):
         """Is section name of cell key's tile on disk already (no network, no decode: its head only; for MapData.has,
@@ -513,6 +592,7 @@ class Reader(bnwt.Reader):
 # --- the readers' hooks ----------------------------------------------------------------------------------------------------
 _READERS = {}
 _RLOCK = threading.Lock()
+listeners = []                      # fn(path): a cell file this process downloaded (the map's cache view: covermap.py)
 
 
 def switched(fetcher, cache_dir, release):

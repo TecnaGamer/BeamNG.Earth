@@ -510,7 +510,7 @@ fn report<T: Fl>(py: Python<'_>, ops: &[u8], k: usize) -> PyResult<()> {
 
 /// A new array of shape (C order) by numpy (PyArray_Zeros / PyArray_Empty: numpy checks the size and raises its own
 /// ValueError / MemoryError).
-fn new_array<'py, T: Fl>(py: Python<'py>, shape: &[usize], zero: bool) -> PyResult<Bound<'py, PyArrayDyn<T>>> {
+pub(crate) fn new_array<'py, T: Element>(py: Python<'py>, shape: &[usize], zero: bool) -> PyResult<Bound<'py, PyArrayDyn<T>>> {
     let mut dims: Vec<npyffi::npy_intp> = shape.iter().map(|&s| s as npyffi::npy_intp).collect();
     let d = numpy::dtype::<T>(py).into_dtype_ptr();
     // SAFETY: PyArray_Zeros / PyArray_Empty steal the descriptor's reference (into_dtype_ptr gave one) and read
@@ -523,6 +523,38 @@ fn new_array<'py, T: Fl>(py: Python<'py>, shape: &[usize], zero: bool) -> PyResu
         };
         Ok(Bound::from_owned_ptr_or_err(py, p)?.cast_into_unchecked())
     }
+}
+
+// Sizes that come from a downloaded file: std aborts and rust-numpy panics where numpy raises MemoryError, but a caller
+// that skips one bad file catches an Exception only. These raise it.
+pub(crate) fn no_memory(_: std::collections::TryReserveError) -> PyErr {
+    PyMemoryError::new_err("native kernel: out of memory")
+}
+
+/// items as a Vec.
+pub(crate) fn collected<T>(items: impl ExactSizeIterator<Item = T>) -> PyResult<Vec<T>> {
+    let mut v = Vec::new();
+    v.try_reserve_exact(items.len()).map_err(no_memory)?;
+    v.extend(items);
+    Ok(v)
+}
+
+/// values (shape's product of them, C order) as an array that owns its copy.
+pub(crate) fn array_of<'py, T: Element + Copy>(py: Python<'py>, shape: &[usize], values: &[T])
+    -> PyResult<Bound<'py, PyArrayDyn<T>>> {
+    let a = new_array::<T>(py, shape, false)?;
+    // SAFETY: the new array's data, C-contiguous and aligned, held only here
+    unsafe { a.as_slice_mut()? }.copy_from_slice(values);
+    Ok(a)
+}
+
+/// For loops that keep small objects, as many as a file asks for: PyO3 panics on the first one that does not fit. The
+/// probe is larger than a round's objects and freed at once, so they fit after it.
+pub(crate) fn headroom() -> PyResult<()> {
+    let mut probe = Vec::<u8>::new();
+    probe.try_reserve_exact(1 << 16).map_err(no_memory)?;
+    std::hint::black_box(&probe); // (or the unused allocation is optimised away)
+    Ok(())
 }
 
 /// v as a numpy scalar of T's dtype.

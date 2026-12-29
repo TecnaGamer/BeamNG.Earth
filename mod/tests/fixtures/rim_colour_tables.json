@@ -16,7 +16,8 @@
   "bngEarthGroundLoose": [146, 136, 118],
   "bngEarthGroundMud": [96, 88, 72],
   "bngEarthGroundRock": [122, 118, 110],
-  "bngEarthGroundSnow": [232, 236, 240]
+  "bngEarthGroundSnow": [232, 236, 240],
+  "bngEarthGroundWet": [96, 88, 72]
  },
  "ROAD": ["bngEarthGroundAsphalt", "bngEarthGroundPavers"]
 }

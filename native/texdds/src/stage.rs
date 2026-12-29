@@ -1,6 +1,7 @@
 //! Prepare the DDS files in a private, writable mod staging directory.
 //! The caller owns activation, old-file removal and optional pack downloads.
 use crate::{encode_files, install, manifest, plan, stamp, TEXDDS_ID};
+use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     fs,
@@ -129,6 +130,17 @@ pub(crate) struct Plan {
     pub current: bool,
 }
 
+/// The key `plan::build` gives an entry whose source has this digest.
+fn content_key(entry: &plan::Entry, digest: &str) -> String {
+    let mut key = Sha256::new();
+    key.update(TEXDDS_ID);
+    for field in [&entry.format[..], &entry.role, &entry.derive, digest] {
+        key.update([0]);
+        key.update(field);
+    }
+    format!("{:x}", key.finalize())
+}
+
 pub(crate) fn inspect(
     sources: &Path,
     stage: &Path,
@@ -166,16 +178,18 @@ pub(crate) fn inspect(
         }
         index.plan(sources, input)?
     } else {
-        plan::plan(sources, input, overrides, TEXDDS_ID).map_err(|m| {
-            Error::new(
-                m.error.kind(),
-                format!(
-                    "{} texture {} could not be read ({})",
-                    if m.fallback { "Fallback" } else { "Selected" },
-                    m.path.display(),
-                    m.error
-                ),
-            )
+        let mut buffer = vec![0; 128 * 1024];
+        plan::build(sources, input, overrides, TEXDDS_ID, |path, fallback| {
+            plan::digest(path, &mut buffer).map_err(|e| {
+                Error::new(
+                    e.kind(),
+                    format!(
+                        "{} texture {} could not be read ({e})",
+                        if fallback { "Fallback" } else { "Selected" },
+                        path.display()
+                    ),
+                )
+            })
         })?
     };
     let prior = json(&stamp_file).ok().and_then(|b| {
