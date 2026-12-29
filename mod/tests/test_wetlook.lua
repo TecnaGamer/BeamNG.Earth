@@ -435,6 +435,12 @@ do
   end
   check(texels(255, 1) > 5000, 'the threshold 255 alone does not hide the atlas (' .. texels(255, 1) .. ' texels)')
   check(texels(def.alphaRef, def.Stages[1].opacityFactor or 1) == 0, 'the material\'s own definition: unseen as well')
+  local d1 = def.Stages[1]
+  check(W.V1_LOOK and W.V1_LOOK.base == table.concat(d1.baseColorFactor, ' ') and tonumber(W.V1_LOOK.rough) == d1.roughnessFactor
+    and tonumber(W.V1_LOOK.metal) == d1.metallicFactor and d1.cubemap == nil, 'the old look: the definition\'s own fields')
+  fh = assert(io.open(dir .. '/../beamng_earth/levels/beamng_earth/main/MissionGroup/Sky/items.level.json', 'r'))
+  check(fh:read('*a'):match('"globalEnviromentMap":"([^"]*)"') == W.LEVEL_ENV, 'and the level\'s own environment map')
+  fh:close()
   local pm = scenetree.findObject(W.PUDDLE_MAT)
   -- (the engine can put a material back to its definition when a shape loads later: winterroad.lua's check)
   local function engineReset(factor)
@@ -631,13 +637,59 @@ do
     check(shown and drawnNow() == full and lookOn() and W.writes == w0 + 1, 'back at its definition in the rain: mended, one write')
     for _ = 1, 10 do W._setOwn(1); frame(W.CHECK_S, 20) end
     check(W.writes == w0 + 1, 'steady rain: no more writes')
-    -- ... where the engine does not take it: tried once a step, not every 2 s
+    -- ... where it does not keep what is written: tried again, ever less often, up to about a minute apart
+    local function refuse(on)
+      pm.setField = nil
+      pm.setField = on and function(o, k, i, v) if k ~= 'opacityFactor' then return setF(o, k, i, v) end end or setF
+    end
+    local function soak(n)     -- n checks in steady full rain -> the checks at which something was written
+      local at = {}
+      for i = 1, n do
+        local w1 = W.writes
+        W._setOwn(1)
+        frame(W.CHECK_S, 20)
+        if W.writes > w1 then at[#at + 1] = i end
+      end
+      return at
+    end
     engineReset()
-    pm.setField = function(o, k, i, v) if k ~= 'opacityFactor' then return setF(o, k, i, v) end end
-    for _ = 1, 10 do W._setOwn(1); frame(W.CHECK_S, 20) end
-    pm.setField = nil
-    pm.setField = setF
-    check(W.writes == w0 + 2, 'not to be mended: tried once (' .. W.writes - w0 .. ')')
+    refuse(true)
+    local at = soak(600 / W.CHECK_S)
+    local widest = 0
+    for i = 2, #at do
+      widest = math.max(widest, at[i] - at[i - 1])
+      check(at[i] - at[i - 1] >= math.max(2, i > 2 and at[i - 1] - at[i - 2] or 0), 'try ' .. i .. ': after no shorter a wait')
+    end
+    check(at[1] == 1 and #at >= 10 and #at <= 16 and widest * W.CHECK_S <= 70,
+      'not kept for 10 min: ' .. #at .. ' tries, at most ' .. widest * W.CHECK_S .. ' s apart')
+    -- ... a working one again (Codex, 2026-12-29: it stayed unseen for the rest of the rain): in full within that minute
+    refuse(false)
+    engineReset()
+    at = soak(70 / W.CHECK_S)
+    check(#at == 1 and drawnNow() == full and lookOn(), 'kept again: the puddles in full, by one write (' .. #at .. ')')
+    engineReset()
+    at = soak(5)
+    check(#at == 1 and at[1] == 1 and drawnNow() == full, 'and a later reset is mended at the next check again')
+    -- ... one that keeps it only until the next look: ever less often too
+    at = {}
+    for i = 1, 100 do
+      engineReset()
+      if #soak(1) > 0 then at[#at + 1] = i end
+    end
+    check(#at <= 10, 'put back at every look: ' .. #at .. ' writes in 100 looks')
+    soak(70 / W.CHECK_S)
+    -- ... and the look switched meanwhile: tried at the next check, whatever the wait had grown to
+    engineReset()
+    refuse(true)
+    soak(100)
+    W.setV2(not v2)
+    refuse(false)
+    engineReset()
+    soak(1)
+    check(drawnNow() > 5000 and lookOn(), 'the look switched while it was not kept: tried at once')
+    W.setV2(v2)
+    soak(20)
+    check(drawnNow() == full and lookOn(), 'and back')
     -- ... and the look switched before the next check: the other look's real puddles at once
     engineReset()
     W.setV2(not v2)
@@ -653,6 +705,42 @@ do
     for _ = 1, 2 do W._setOwn(1); frame(W.CHECK_S, 20) end
     scenetree.findObject = find
     check(shown and drawnNow() == full and lookOn(), 'the material loaded late in the rain: the puddles in full')
+
+    -- puddles near, but no material: looked for less often, as where no puddle is near; found when it comes
+    fresh()
+    gone = true
+    scenetree.findObject = function(n) if gone and n == W.PUDDLE_MAT then return nil end return find(n) end
+    run(600)
+    check(calls == 0 and looks > 3 and looks < 40, 'no material for 10 min: ' .. looks .. ' looks')
+    gone = false
+    untilShown(W.WARM_RETRY_S + 3 * S2)
+    scenetree.findObject = find
+    check(shown and seen == 0, 'the material there at last: drawn')
+
+    -- a reload of the extension with the scene left as it is (its state gone, the material as it was): the other look
+    -- must not take the applied one for the material's own
+    fresh()
+    run(2 * S2)
+    check(shown and lookOn(), 'drawn with the look')
+    W.reset()
+    run(2 * S2)
+    W.setV2(not v2)
+    run(2 * S2)
+    check(lookOn(), 'reloaded while dry, then the other look: its own fields')
+    -- ... and one that comes up with the other look
+    W.setV2(true)
+    fresh()
+    local li = scenetree.findObject('theLevelInfo')
+    li:setField('globalEnviromentMap', 0, W.LEVEL_ENV)
+    for _ = 1, 15 do W._setOwn(1); frame(W.CHECK_S, 20) end
+    check(li.fields.globalEnviromentMap == 'bne_wetsky_overcast_city', 'the storm\'s sky on the level')
+    W.reset()
+    W.v2 = v2
+    for _ = 1, 15 do W._setOwn(1); frame(W.CHECK_S, 20) end
+    check(lookOn() and drawnNow() == full, 'reloaded in the new look\'s rain: the look of the setting')
+    W.setV2(false)
+    check(lookOn() and (not v2 or li.fields.globalEnviromentMap == W.LEVEL_ENV), 'and off: the material\'s and the level\'s own')
+    W.setV2(v2)
 
     -- rain while it is on: the puddles stay, never hidden and shown again
     fresh()

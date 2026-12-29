@@ -200,6 +200,16 @@ do  -- the puddles: made hidden while dry, shown and hidden again as the ground 
     and not roads.puddleAhead(vec3(1050, 950, 11), south, 80), 'before it: ahead only; looking away: none')
   T.check(not roads.puddleAhead(vec3(1050, 1050, 400), north, 80) and roads.puddleAhead(vec3(1050, 1050, 60), vec3(0, 0, -1), 80),
     'far above: none; just above looking down: there')
+  -- (Codex, 2026-12-29) the pitch: the ground must be in the view, not the sky over the tile
+  local over = vec3(1050, 1050, 11)
+  for _, d in ipairs({ vec3(0, 0, 1), vec3(0, 0.01, 1), vec3(0, 0.3, 0.95), vec3(0, 0.7, 0.7) }) do
+    T.check(not roads.puddleAhead(over, d, 80, false) and not roads.puddleAhead(over, d, 80, true), 'over a tile, looking up: none')
+  end
+  T.check(roads.puddleAhead(over, vec3(0, 1, 0), 80, true) and roads.puddleAhead(over, vec3(0, 1, 0.1), 80, true)
+    and roads.puddleAhead(over, vec3(0, 0.6, -0.8), 80), 'level, a little up, steeply down: there')
+  T.check(not roads.puddleAhead(vec3(1050, 950, 11), vec3(0, 0.1, -1), 80), 'before it, looking at the feet: none')
+  T.check(not roads.puddleAhead(vec3(1050, 1095, 85), vec3(0, 1, 0), 80), 'high above its end, looking level: none')
+  T.check(roads.puddleAhead(vec3(1050, 950, 0), vec3(0, 1, 0), 80), 'on a road above: there')
   pz[1].getWorldBox = boxWas
   T.check(not roads.puddleAhead(vec3(1050, 1050, 11), north, 80) and pz[1].hidden == true, 'no box: none; nothing shown by asking')
   T.check(roads.setPuddles(true) == 1 and pz[1].hidden == false, 'wet: shown')
