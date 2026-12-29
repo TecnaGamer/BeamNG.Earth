@@ -1052,6 +1052,9 @@ def code_key():
             for k in sorted(os.environ):                # (the build switches: BNE_*, OUTPUT_ENV)
                 if keyed_env(k):
                     h.update(keyed_value(k, os.environ[k]).encode())
+            import spainhouses      # (the Spanish look's tables, server/data/: they change what is built)
+            if spainhouses.ON:
+                h.update(spainhouses.signature().encode())
             import heightmap        # (the lighter ground's 2 m squares: road tiles drape on its lattice; 1 m keys as before)
             if heightmap.SQUARE != 1.0:
                 h.update(f"square={heightmap.SQUARE:g}".encode())
@@ -1186,6 +1189,9 @@ def _switch_keys():
                     full.update(keyed_value(k, os.environ[k]).encode())
                     if k not in PLAN_NEUTRAL:
                         plans.update(keyed_value(k, os.environ[k]).encode())
+            import spainhouses      # (the Spanish look's tables, as in code_key: an older generation built from other tables
+            if spainhouses.ON:      # under the same switches is no stand-in; they change buildings, no plan)
+                full.update(("es=" + spainhouses.signature()).encode())
             _switches.extend((full.hexdigest()[:16], plans.hexdigest()[:16]))
         return _switches[0], _switches[-1]
 

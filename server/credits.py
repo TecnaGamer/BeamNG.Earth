@@ -131,6 +131,7 @@ FEATURES = {
     "veg:haie-fr": "IGN BD TOPO", "veg:rpg-fr": "IGN RPG",
     "bld:landsd-hk": "HK Gov LandsD (CSDI)",
     "bld:nyc-3d": "NYC 3-D Building Model (OTI)",
+    "bld:spain-es": "IGN Spain (es-atlas)",
     "roadz:hk": "HK Gov TD and CEDD (DATA.GOV.HK, CSDI)",
     "lamps:hk": "HK Gov HyD (DATA.GOV.HK, CSDI)",
     "air:ourairports": "OurAirports", "grav:egm2008": "NGA EGM2008", "climate:beck-kg": "Beck et al. (Koppen-Geiger)",
@@ -167,6 +168,8 @@ LONG = {
     "bld:landsd-hk": "Building heights and storeys in Hong Kong: Building layer of the Lands Department, (c) "
                      "Government of the Hong Kong SAR, from the CSDI Portal, data changed",
     "bld:nyc-3d": "NYC Office of Technology and Innovation, 3-D Building Model (2014); NYC Building Footprints",
+    "bld:spain-es": "Building styles in Spain by province: (c) Instituto Geografico Nacional (CC BY 4.0, as TopoJSON by "
+                    "es-atlas), data changed",
     "roof:lod2-de": "Roof shapes and heights: changed data from the German states' LoD2 building models: "
                     "Datenquelle: LGL, www.lgl-bw.de, dl-de/by-2-0; Bayerische Vermessungsverwaltung - "
                     "www.geodaten.bayern.de (CC BY 4.0); Geoportal Berlin (dl-de/zero-2.0); GeoBasis-DE / LGB "

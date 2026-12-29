@@ -33,6 +33,7 @@ import osmyears
 import ships
 import staging
 import francehouses
+import spainhouses
 
 FLOOR_M = 3.0               # m per storey (residential)
 GROUND_FLOOR_SHOP_M = 4.2   # m, a shop's ground floor
@@ -159,7 +160,7 @@ MATERIALS = (FACADE, SHOP, OFFICE, ROOF_FLAT, ROOF_SLATE, ROOF_SHINGLE, SIDING, 
              STONE, MARBLE, BRICK_WALL, CONCRETE, SKY_WALL, LANDMARK_IRON, LANDMARK_STONE, LANDMARK_LAMP,
              LANDMARK_FLOODLIT, LANDMARK_DIAL) + francehouses.MATERIALS + (GLASSHOUSE, ROOF_TILES, LOBBY, ROOF_SLATE_ROUND,
                                                                   ROOF_SLATE_DARK, ROOF_WOOD, STONE_RUBBLE, CINDER,
-                                                                  SKY_WALL_DAY, ROOF_CORRUGATED)
+                                                                  SKY_WALL_DAY, ROOF_CORRUGATED) + spainhouses.MATERIALS
 LOOKS = {
     "bne_bridge_steel": (METALWALL, (0.50, 0.52, 0.54)),
     "bne_marble": (MARBLE, (1.0, 1.0, 1.0)),
@@ -717,7 +718,7 @@ class _Looks:
     def __getitem__(self, name):
         if name in LOOKS:
             mat, c = LOOKS[name]
-        elif name.startswith("bne_fr_house_") and "|c_" in name:
+        elif name.startswith(("bne_fr_house_", "bne_es_house_")) and "|c_" in name:
             mat, rgb = name.split("|c_", 1)
             c = tuple(float(v) for v in rgb.split("_"))
         elif "|p_" in name:                 # (paint_look's: the colour is its key)
@@ -1107,6 +1108,9 @@ def region_style(lat, lon):
     """The Style of the region around (lat, lon) (None: the US East's)."""
     if lat is None or lon is None:
         return STYLES["us_east"]
+    es = spainhouses.style(lat, lon) if spainhouses.ON else None
+    if es is not None:
+        return es
     if 24.0 <= lat <= 72.0 and -170.0 <= lon <= -52.0:          # North America (and Canada)
         if lon < -100.0:
             return STYLES["us_west"]
@@ -1238,7 +1242,10 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
         return ships.spec(ring, attrs, seed)
     if attrs.get("pier"):           # a quay structure alongside one (ships.pier_alongside): a low deck
         return ships.pier_spec(ring, seed)
-    style = region_style(lat, lon)
+    # (Spain's zones go by the building's own place and height, tile_buildings' _fr_location and _fr_altitude: by the
+    # tile's centre a whole tile took one zone, up to a tile off at a province's or a zone's edge)
+    style = (spainhouses.style(*attrs.get("_fr_location", (lat, lon)), attrs.get("_fr_altitude")) if spainhouses.ON
+             else None) or region_style(lat, lon)
     # a long footprint's piece (ground_pieces': tile_buildings' _piece): the style its region had before its own rules
     # (Style.pieces), which read the tile's coverage, different either side of a tile seam: a piece takes dev's path
     # as it was, inputs and all (Codex r1-r3 on #1574: steps of 3-6 m at the seam)
@@ -1890,7 +1897,7 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
                                           and not attrs.get("_parts_drawn")
                                           and (STEEPLE_KIND.get(style.name, "spire") if
                                                _hash01(seed, "tower") < STEEPLE_SHARE.get(style.name, 1.0) else False))
-                or (steeple_top(STEEPLE_TOP_LOW if STEEPLE_KIND.get(style.name) == "campanile" else STEEPLE_TOP,
+                or (steeple_top(STEEPLE_TOP_LOW if STEEPLE_KIND.get(style.name) in ("campanile", "espadana") else STEEPLE_TOP,
                                 attrs["_steeple_part"])
                     if attrs.get("_steeple_part") and roof == "flat" else False),
                 porch=porch, cls=cls,
@@ -1902,7 +1909,7 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
                 skel_cap=skel_cap, slope_dir=_slope_dir(roof, attrs.get("roof_direction")), eave=eave)
     if skel:
         spec.pitch = skel_pitch
-    return francehouses.adapt(spec, attrs, lat, lon)
+    return spainhouses.adapt(francehouses.adapt(spec, attrs, lat, lon), attrs, lat, lon)
 
 
 _BLDMESH_V = 519             # earthfast's bldmesh (BldMesh and the bld_* pieces: the full Rust port's r2a19)
@@ -2510,6 +2517,10 @@ def _steeple(m, spec, z_eave, mat_idx):
         return
     if spec.steeple == "campanile":
         _campanile(m, spec, z_eave, mat_idx)
+        return
+    if spec.steeple == "espadana":
+        import spainhouse_mesh
+        spainhouse_mesh.espadana(m, spec, z_eave, mat_idx)
         return
     c, u, hl, hw = oriented_box(spec.ring)
     if _hash01(spec.seed, "steeple") < 0.5:
@@ -3618,6 +3629,13 @@ GARAGE_DRIVE_MAX_M = 25.0   # m from the outline to a road's edge at most
 
 
 def build(specs_and_ground, lite=False):
+    """build_(), with Spain's models kept from taking a tile down: one that raises is drawn plain (spainhouse_mesh.
+    guarded) and the tile built again."""
+    import spainhouse_mesh
+    return spainhouse_mesh.guarded(build_, specs_and_ground, lite)
+
+
+def build_(specs_and_ground, lite=False):
     """The tile's mesh from [(Spec, ground z min, ground z max)] with rings in the tile's local frame:
     (positions, uvs, tris, tri material indices, MATERIALS) or None if empty. lite (far tiles): no
     cornices, whole walls instead of one quad per bay."""
@@ -3728,6 +3746,12 @@ def _steel_frame(m, spec, gmin, mat, lite=False, legs_only=False):
 
 
 def collision_mesh(specs_and_ground):
+    """collision_mesh_(), guarded as build() is."""
+    import spainhouse_mesh
+    return spainhouse_mesh.guarded(lambda items, _lite: collision_mesh_(items), specs_and_ground, False)
+
+
+def collision_mesh_(specs_and_ground):
     """The tile's buildings for physics only: one quad per wall and a flat lid at the eaves (pitched roofs on their
     oriented box), parking decks as drawn; (positions, uvs, tris, tri materials, MATERIALS, colours) or None.
     The drawn mesh (windows a quad per bay and floor, cornices, signs) cost the game's collision rebuild ~30 ms of
@@ -6626,7 +6650,8 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
     if ok.any():
         up_all[ok] = np.asarray(frame.geodetic_to_enu(la_all[ok], lo_all[ok], g_all[ok])[2], np.float64)
     out = []
-    house_land = francehouses.ResidentialLand(house_land_layers) if francehouses.ON and francehouses.INFER else None
+    regional = francehouses.ON or spainhouses.ON
+    house_land = francehouses.ResidentialLand(house_land_layers) if regional and francehouses.INFER else None
     house_res = None
     if house_land is not None and len(rings):      # (every building's centre at once: ResidentialLand.at_many)
         starts = np.concatenate(([0], np.asarray(ends[:-1], np.int64)))
@@ -6684,7 +6709,7 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
                                                      abs(_area2(ring)) / 2, at.get("bag_id")))
         if mh > 0.5 and at.get("height") is not None and np.isfinite(at["height"]) and look is None:
             at = dict(at, height=max(2.5, float(at["height"]) - mh))     # a building's own height range
-        if francehouses.ON:
+        if regional:
             if not valid_ground:
                 continue
             hlat, hlon = float(la_all[i0:i1].mean()), float(lo_all[i0:i1].mean())
@@ -7181,6 +7206,8 @@ def doors(items, lines, x0, y0, drives=None, infer_fences=True, bands=None, driv
             else:
                 spec.stoop = (edge, Le * f)
         spec.door = (edge, Le * f)          # _walls leaves the ground floor's band plain there
+        if spec.fr_house and spec.fr_house.get("kit") == "es":
+            continue                    # (its own door; Spain's houses stand on the street: no front fence, no drive)
         stock_drive = drives is not None and spec.wall and Le >= 7.0
         house_drive = (infer_drives and not stock_drive and spec.cls in {"house", "detached", "bungalow"}
                        and Le >= 7.0 and local_streets[kseg] and DK[edge] - SHALF[kseg] <= 14.)
@@ -7929,7 +7956,8 @@ def road_tile_items(
     nyc = nycmassing.Fetch(frame, x0, y0, x1, y1, getattr(md, "cache_dir", None))   # (New York's setbacks, likewise)
     years = osmyears.Fetch(frame, x0, y0, x1, y1, md)   # (OSM's construction years, likewise)
     colours = osmcolours.Fetch(frame, x0, y0, x1, y1, md)   # (OSM's colours Overture dropped, likewise)
-    house_layers = ("land_use",) if francehouses.needs_residential_land(frame, box) else ()
+    house_layers = ("land_use",) if francehouses.needs_residential_land(frame, box) \
+        or spainhouses.needs_residential_land(frame, box) else ()
     keys = roads.cells_of_tile(frame, tx, ty, margin=0.0)
     measured_wait(md, keys)
     cds = [
@@ -8698,7 +8726,8 @@ def far_needs(frame, tile, ty):
     """The map cells and layers far_items reads for road tile (tile, ty) (blockworker: fetched together first)."""
     import roads
     box = roads.tile_bbox(tile, ty)
-    house_layers = ("land_use",) if francehouses.needs_residential_land(frame, box) else ()
+    house_layers = ("land_use",) if francehouses.needs_residential_land(frame, box) \
+        or spainhouses.needs_residential_land(frame, box) else ()
     return list(roads.cells_of_tile(frame, tile, ty, margin=0.0)), FAR_LAYERS + house_layers
 
 

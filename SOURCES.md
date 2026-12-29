@@ -177,6 +177,8 @@ Rhineland-Palatinate (`geo4.service24.rlp.de`), Japan (`cyberjapandata.gsi.go.jp
 
 - **Country and state borders, big town names** (Natural Earth): the world map.
 - **US Interstates and US routes** (Natural Earth): the world map's Highways layer.
+- **Spain's provinces** (IGN's administrative limits through es-atlas, simplified to ~200 m; `server/data/es_provinces.json`):
+  which regional building style a place in Spain takes (`BNE_ES_HOUSES=on`).
 - **Climate zones** (Beck et al. Köppen-Geiger map): which trees grow where and which landscape sounds play.
 - **Ecoregions, forest leaf types, European tree genera** (RESOLVE Ecoregions 2017; Copernicus Global Land Cover
   100 m, 2019; ForestPaths European Tree Genus Map 2020, early access). The trees' species are chosen by
