@@ -14,6 +14,7 @@ import dem as demmod  # noqa: E402
 import farfield as ff  # noqa: E402
 import geodesy as g  # noqa: E402
 import heightmap  # noqa: E402
+import revisit  # noqa: E402
 
 LAT0, LON0 = 36.5785, -118.2923
 
@@ -26,6 +27,18 @@ def rough(lat, lon):
 
 
 class GeometryTest(unittest.TestCase):
+    def test_png_reads_north_first_and_retains_the_original_grid(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "block.png")
+            source = (np.arange(60, dtype=np.float64) - 30).reshape(6, 10)
+            for u in (source, source.T, source[::-1, ::2]):
+                q, base, height, grid, low, high = heightmap.write_png_with_range(path, u, 1 / 512)
+                self.assertEqual((low, high), (float(u.min()), float(u.max())))
+                self.assertEqual(height, 65536 * q)
+                np.testing.assert_array_equal(grid * q + base, u)
+                with Image.open(path) as png:
+                    np.testing.assert_array_equal(np.asarray(png), grid[::-1])
+
     def test_constants(self):
         self.assertEqual(heightmap.SIZE, 1024)
         self.assertEqual(heightmap.SQUARE, 1.0)
@@ -260,6 +273,73 @@ class Heightmap2kmTest(HeightmapTest):
     """The 2 km block (2048² at 1 m, mesh mode's --block 2048) of the (64 cells, 2048) layout, on a 256 m grid."""
     layout = ff.Layout(64, 2048)
     ORIENT_C = (768.0, -256.0)
+
+
+class FakeSea:
+    """A sea floor: some of it deeper than 0.05 m, some at it exactly, some unknown (NaN)."""
+
+    def __init__(self, short=None):
+        self.short, self.asked = short, 0
+
+    def depth(self, lat, lon):
+        self.asked += lat.size
+        if self.short is not None:
+            self.short()
+        d = np.where((lat * 7 + lon * 3) % 5 < 2, 2.0, 0.05)
+        d[lat % 97 == 0] = np.nan
+        return d
+
+
+class WetGridTest(unittest.TestCase):
+    """heightmap.WetGrid: a moved block asks the sea for its new chunks alone and gets the mask of asking it all."""
+    N = 1024
+
+    def ask(self, sea, chunks, cx, cy):
+        lat, lon = np.meshgrid(cy + np.arange(float(self.N)), cx + np.arange(float(self.N)), indexing="ij")
+        sea.asked = 0
+        got = heightmap.WetGrid(sea, chunks, cx, cy, self.N, 0.05).depth(lat, lon)
+        np.testing.assert_array_equal(got > 0.05, FakeSea().depth(lat, lon) > 0.05)
+        return sea.asked
+
+    def test_a_moved_block_asks_only_for_its_new_part(self):
+        sea, chunks, all_ = FakeSea(), heightmap.ChunkCache(), self.N * self.N
+        self.assertEqual(self.ask(sea, chunks, 0.0, 0.0), all_)
+        self.assertEqual(self.ask(sea, chunks, 0.0, 0.0), 0)
+        self.assertEqual(self.ask(sea, chunks, 128.0, 0.0), all_ // 8)
+        self.assertEqual(self.ask(sea, chunks, 128.0, -128.0), all_ // 8)
+        chunks.clear()
+        self.assertEqual(self.ask(sea, chunks, 128.0, -128.0), all_)
+        for k in range(1, 12):
+            self.ask(sea, chunks, 1024.0 * k, 0.0)
+        self.assertLessEqual(len(chunks.wet), heightmap.CHUNK_GEO_CACHE)
+
+    def test_a_block_off_the_chunks_asks_for_all_of_it(self):
+        sea, chunks = FakeSea(), heightmap.ChunkCache()
+        for _ in range(2):
+            self.assertEqual(self.ask(sea, chunks, 1.0, 0.0), self.N * self.N)
+        self.assertFalse(chunks.wet)
+
+    def test_a_short_lookup_is_not_kept_and_is_said(self):
+        for short in (revisit.fault, lambda: revisit.fault(lidar=True), lambda: revisit.expires(2e9)):
+            chunks = heightmap.ChunkCache()
+            sea = FakeSea()
+            self.ask(sea, chunks, 0.0, 0.0)
+            kept = len(chunks.wet)
+            sea.short = short
+            for _ in range(2):
+                with revisit.scope() as b:
+                    self.assertEqual(self.ask(sea, chunks, 128.0, 0.0), self.N * self.N // 8)
+                self.assertFalse(b.complete)
+                self.assertEqual(len(chunks.wet), kept)
+
+    def test_a_short_lookup_outside_a_build_is_the_processs(self):
+        import threading
+        chunks, before = heightmap.ChunkCache(), revisit._orphans[0]
+        t = threading.Thread(target=self.ask, args=(FakeSea(revisit.fault), chunks, 0.0, 0.0))
+        t.start()
+        t.join()
+        self.assertGreater(revisit._orphans[0], before)
+        self.assertFalse(chunks.wet)
 
 
 if __name__ == "__main__":

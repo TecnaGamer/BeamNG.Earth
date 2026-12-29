@@ -174,7 +174,8 @@ def run_session(a, name, place, work, out):
         + PINNED_ARGS
     if not a.online:
         cmd.append("--offline")
-    env = dict(os.environ, PYTHONUNBUFFERED="1", BNE_REVISIT="off", **pcommon.PINNED_ENV)
+    # (BNE_START_PRELOAD: an empty user folder, the mod's default start would load beside the place)
+    env = dict(os.environ, PYTHONUNBUFFERED="1", BNE_REVISIT="off", BNE_START_PRELOAD="off", **pcommon.PINNED_ENV)
     if a.budget:
         env["BNGE_BUDGET"] = a.budget
     with ExitStack() as cleanup:

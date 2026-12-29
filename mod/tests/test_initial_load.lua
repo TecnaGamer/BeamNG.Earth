@@ -165,4 +165,55 @@ T.check(lp.line(1000, { failure = failure }) == failure and not failure:find('Lo
   'the loading HUD retains the terminal error instead of hiding it behind Loading ground or its expiry')
 T.check(policy.text(2, { purpose = 'teleport', sentAt = 0, stage = 'land_cover', progressAt = 1 }) == 'Loading land cover (2 s)',
   'phase identifiers become useful user-facing progress')
+
+-- The level load begins: the server is told where the level start will teleport to (preload_place), the same place
+-- startTeleport then asks for, whatever chose it; nothing for a random start, in BeamMP or for another level.
+do
+  local places, levelinfo = require('beamngEarth/places'), require('beamngEarth/levelinfo')
+  local ui = require('beamngEarth/ui')
+  terrain.load = load
+  core.SNAP_TELEPORTS = false      -- (the anchor asked for is the place itself)
+  local case
+  levelinfo.chosen = function() return case.chosen end
+  places.find = function(id) return id == 7 and { id = 7, name = 'Seven', lat = 39.28, lon = -76.59 } or nil end
+  places.lastPosition = function() return case.last end
+  places.recentList = function() return { case.recent } end
+  ui.hasLatLon = function() return case.window ~= nil end
+  ui.getLatLon = function(lat, lon) return case.window or lat, case.window or lon end
+  local last, recent = { lat = 40.7426, lon = -73.993, heading = 90 }, { lat = 46.5, lon = 7.9 }
+  local function start(c, path)
+    case = c
+    core.onExtensionUnloaded()     -- (the main menu)
+    incoming, sent = {}, {}
+    core.onClientPreStartMission(path or '/levels/beamng_earth/info.json')
+    local told, n = received('preload_place')[1], #sent
+    core.onExtensionLoaded()
+    return told, received('prepare_anchor')[1], n
+  end
+  for _, c in ipairs({
+    { what = 'the picked place', chosen = 'bne_place_7', last = last, recent = recent, lat = 39.28, lon = -76.59 },
+    { what = 'a picked place since deleted', chosen = 'bne_place_8', last = last, recent = recent, lat = 40.7426,
+      lon = -73.993 },
+    { what = 'where the car was last', chosen = levelinfo.DEFAULT, last = last, recent = recent, window = 10,
+      lat = 40.7426, lon = -73.993 },
+    { what = 'the newest recent place', recent = recent, lat = 46.5, lon = 7.9 },
+    { what = 'the window\'s', recent = recent, window = 10, lat = 10, lon = 10 },
+    { what = 'the default start', lat = 36.596718, lon = -118.169991 },
+  }) do
+    local told, asked = start(c)
+    T.check(told and told.lat == c.lat and told.lon == c.lon and told.hover == nil, 'level load: told ' .. c.what)
+    T.check(asked and asked.lat == c.lat and asked.lon == c.lon, 'level start: goes to the place told, ' .. c.what)
+  end
+  local told = start({ chosen = levelinfo.RANDOM, last = last })
+  T.check(told == nil and #received('random_place') == 1, 'a random start: nothing told, the server picks')
+  local _, _, n = start({ last = last }, '/levels/west_coast_usa/info.json')
+  T.check(n == 0, 'another level: nothing told')
+  MPCoreNetwork = { isMPSession = function() return true end }
+  _, _, n = start({ last = last })
+  MPCoreNetwork = nil
+  T.check(n == 0, 'a BeamMP session: nothing told')
+  sent, core._state().releaseHold = {}, true
+  core.onClientPreStartMission('/levels/beamng_earth/info.json')
+  T.check(#sent == 0, 'a server of other map data: nothing told')
+end
 T.done('test_initial_load')

@@ -805,10 +805,12 @@ type Job = (Vec<u8>, String, String, String);
 fn encode_batch(jobs: &[Job], threads: usize) -> Vec<Result<Vec<u8>, String>> {
     let threads = if threads == 0 { std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4) } else { threads };
     // Bound the number of live decoded mip chains independently of the outer
-    // installer's file batch. All workers can still encode strips of a single
-    // large image. Keep the input and output order, including failed jobs.
+    // installer's file batch: one per worker. (At most 8 on any machine made a
+    // 16-thread one wait more between groups, ~10 % on a batch of 24.) All workers
+    // can still encode strips of a single large image. Keep the input and output
+    // order, including failed jobs.
     let mut files = Vec::with_capacity(jobs.len());
-    for group in jobs.chunks(threads.clamp(2, 8)) {
+    for group in jobs.chunks(threads.max(2)) {
         files.extend(encode_group(group, threads));
     }
     files

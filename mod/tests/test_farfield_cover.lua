@@ -460,10 +460,10 @@ for _, nilAnchor in ipairs({ false, true }) do
   local tag = nilAnchor and 'c12 nil anchor: ' or 'c12: '
   local lat, lon = geotile.centre(10, 294, 381)
   local a2 = geodesy.newAnchor(lat, lon)
-  rebased({ { 2, 0, 0 }, { 2, 100, 100 } }, a2)
-  local O, Q = '2_0_0', '2_100_100' -- O inside JK's box, Q 100 km away
+  rebased({ { 2, 0, 0 }, { 2, 60, 60 } }, a2)
+  local O, Q = '2_0_0', '2_60_60' -- O inside JK's box, Q 87 km away (inside OLD_REACH_M: the sweep's)
   local JK, G2 = 'm10_294_381', '2_50_50'
-  local W = tile(lmsg(2, 2, 120, 120)).key
+  local W = tile(lmsg(2, 2, 70, 70)).key
   swap(2, 1, { W })
   run(3, {})
   lateGroup(2, { JK, G2 }, {})

@@ -1,11 +1,13 @@
 """Minimum usable headroom: profiles, actual slab/girder mesh, approaches and diagnostics."""
 import os
 import sys
+import unittest
 from unittest import TestCase, mock
 
 import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+import fast
 import roads
 import roadmesh
 import test_approaches as approaches
@@ -50,6 +52,25 @@ class MinimumBridgeClearanceTest(TestCase):
             self.assertAlmostEqual(heights[at[0]], p[2])
             self.assertTrue(np.any(np.isclose(vertices[:, 0], p[0]) & np.isclose(vertices[:, 2], p[2])))
         np.testing.assert_allclose(left[:, 0], right[:, 0])
+
+    @unittest.skipUnless(hasattr(fast._ef, "girder_tops"), "earthfast girders.rs")
+    def test_girders_stay_under_a_road_drawn_lower_than_its_line(self):
+        """GitHub #2172: the drawn deck comes down to the ground over its last metres, 0.6 m under the bridge's height line; the
+        girders followed the line and stood up through the lanes."""
+        n = [[float(x), 0.0, 10.0] for x in range(0, 61, 2)]
+        x = np.arange(0.0, 61.0, 2.0)
+        top = 10.0 - 0.6 * np.clip(1.0 - x / 14.0, 0.0, 1.0)
+        xy = np.r_[np.c_[x, np.full(31, 6.0)], np.c_[x, np.full(31, -6.0)]]
+        tri = [t for i in range(30) for t in ([i, 31 + i, i + 1], [i + 1, 31 + i, 32 + i])]
+
+        line = dict(roads.DECK, w=12.0, deck=True, fixed=True, n=n, dd=0.4, surface_ref=True)
+        face = dict(roads.DECK, deck=True, fixed=True, w=12.0, n=n[:1], xy=xy, deck_z=np.r_[top, top], T=np.array(tri),
+                    deck_depth=0.4, surface_ref=True)
+        v = np.asarray(roadmesh.deck([line, face], (0.0, 0.0, 0.0))[0])
+        v = v[(np.abs(v[:, 1]) < 5.6) & (v[:, 0] > 0.5) & (v[:, 0] < 13.5)]
+        self.assertGreater(len(v), 20)
+        over = v[:, 2] - np.interp(v[:, 0], x, top)     # (0.6 - 0.22 m over the road at the end before)
+        self.assertLess(float(over.max()), 0.02)
 
     def test_default_counts_slab_and_girders_below_six_metres(self):
         self.assertEqual(roads.MIN_BRIDGE_HEADROOM_M, 6.0)

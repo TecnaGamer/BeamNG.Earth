@@ -183,7 +183,7 @@ def pyinstaller(work, ico, onefile, ver=None, boot=None):
            "--add-data", f"{os.path.join(server, 'bridges_us.npz')}{SEP}.",     # (bridgetypes.DB_PATH: beside the modules)
            "--add-data", f"{os.path.join(server, 'bridges_wd.npz')}{SEP}.",     # (bridgetypes.WD_PATH)
            "--add-data", f"{os.path.join(server, 'koppen_1991_2020_0p1.png')}{SEP}.",  # (climate.PATH)
-           # (PR #1545's species maps: shipped, nothing reads them yet; a CCI map joins leaftype.PATHS and here once built)
+           # (PR #1545's species maps. Vegetation reads the forest type map in leaftype.PATHS.)
            "--add-data", f"{os.path.join(server, 'ecoregions_2017_0p05.png')}{SEP}.",  # (ecoregion.PATH)
            "--add-data", f"{os.path.join(server, 'ecoregions_2017.json')}{SEP}.",  # (ecoregion.META_PATH)
            "--add-data", f"{os.path.join(server, 'leaftype_2019.png')}{SEP}.",  # (leaftype.PATH, leaftype.PATHS)
@@ -201,6 +201,7 @@ def pyinstaller(work, ico, onefile, ver=None, boot=None):
            "--add-data", f"{os.path.join(server, 'lidarbc_index.json.gz')}{SEP}.",     # (lidarbc.INDEX_PATH)
            "--add-data", f"{os.path.join(server, 'lidarbc_dsm_index.json.gz')}{SEP}.",     # (lidarbc.DSM_INDEX_PATH)
            "--add-data", f"{os.path.join(server, 'lidarbc_ortho_index.json.gz')}{SEP}.",     # (bcortho.INDEX_PATH)
+           "--add-data", f"{os.path.join(server, 'nzortho_index.json.gz')}{SEP}.",     # (nzortho.INDEX_PATH)
            "--add-data", f"{os.path.join(server, 'usgs3dep_index.json.gz')}{SEP}.",     # (roadz.LIDAR_INDEX_PATH)
            # the highway signs' lettering metrics and US state outlines (exitsigns.GLYPHS, signstates.DATA)
            "--add-data", f"{os.path.join(server, 'sign_glyphs.json')}{SEP}.",
@@ -322,6 +323,19 @@ def appimage(dist, png, out, tool):
                    [tool, appdir, out], check=True, env=env)
 
 
+def verify_server_modules(executable):
+    """Check the module archive inside each executable before signing or AppImage assembly."""
+    from PyInstaller.archive.readers import CArchiveReader
+    archive = CArchiveReader(executable)
+    modules = set()
+    for name, entry in archive.toc.items():
+        if entry[-1] == "z":
+            modules.update(archive.open_embedded_archive(name).toc)
+    missing = {"earthd", "blockworker", "threedmr", "fast", "jobtrace"} - modules
+    if missing:
+        sys.exit(f"Missing packaged server modules: {sorted(missing)}")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--appimagetool", default=shutil.which("appimagetool") or "appimagetool",
@@ -363,9 +377,11 @@ def main():
                   "run tools/build_bootloader.py first")
         dist = pyinstaller(work, ico, onefile=True, ver=ver, boot=boot)
         out = os.path.join(a.out, f"{NAME}-{ver}.exe")
+        verify_server_modules(os.path.join(dist, NAME + ".exe"))
         shutil.copyfile(os.path.join(dist, NAME + ".exe"), out)
     else:
         dist = pyinstaller(work, ico, onefile=False)
+        verify_server_modules(os.path.join(dist, NAME, NAME))
         if os.path.isfile(WEATHERSYNTH):
             print(f"bundled {bundle_weathersynth(dist)}")
         out = os.path.join(a.out, f"{NAME}-{ver}-x86_64.AppImage")

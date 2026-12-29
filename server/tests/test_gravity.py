@@ -274,6 +274,25 @@ class FixtureFieldTest(unittest.TestCase):
                 i = n * (n + 1) // 2 + m
                 self.assertEqual(d["c"][i], cvals.get((n, m), 0.0))
                 self.assertEqual(d["s"][i], svals.get((n, m), 0.0))
+        # read_archive: the member out of the archive, wherever it stands in it
+        import tarfile
+        cof = buf.getvalue()
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        arc = os.path.join(tmp.name, "t.tar.bz2")
+        for names in (("a", "g/x.cof", "z"), ("g/x.cof", "z"), ("a", "g/x.cof")):
+            with tarfile.open(arc, "w:bz2") as tf:
+                for n in names:
+                    body = cof if n == "g/x.cof" else b"other" * 9000
+                    ti = tarfile.TarInfo(n)
+                    ti.size = len(body)
+                    tf.addfile(ti, io.BytesIO(body))
+            got = G.read_archive(arc, "g/x.cof")
+            self.assertEqual((got["id"], got["nmax"], got["corr_nmax"]), (d["id"], d["nmax"], d["corr_nmax"]))
+            for k in ("c", "s", "corr_c", "corr_s"):
+                np.testing.assert_array_equal(got[k], d[k])
+        with self.assertRaises(KeyError):
+            G.read_archive(arc, "g/none.cof")
 
 
 @unittest.skipUnless(REAL, "set BNGE_GRAVITY_REAL=1 for the full EGM2008 checks (74 MB download once)")
@@ -385,6 +404,35 @@ class ProviderTest(unittest.TestCase):
             m = p.message(36.5785, -118.2923, 4400.0)
             self.assertEqual(m["source"], "egm2008")
             self.assertAlmostEqual(m["g"], self.model.field(36.5785, -118.2923, 4400.0, msl=True).g, places=6)
+
+    def test_download_waits_for_the_world_to_load(self):
+        """The first download starts after QUIET_POLLS looks in a row found the live world idle, or QUIET_MAX_S."""
+        looks = [True, False, True, False, False, False]
+        p, now, seen = G.Provider(self.tmp.name), [0.0], []
+
+        def sleep(s):
+            now[0] += s
+
+        p.busy = lambda: (seen.append(1), looks.pop(0))[1]
+        p._wait_quiet(clock=lambda: now[0], sleep=sleep)
+        self.assertEqual((len(seen), looks), (6, []))
+        now[0], p.busy = 0.0, lambda: True              # never quiet: not for ever
+        p._wait_quiet(clock=lambda: now[0], sleep=sleep)
+        self.assertAlmostEqual(now[0], G.QUIET_MAX_S, delta=G.QUIET_POLL_S)
+        now[0], p.busy = 0.0, mock.Mock(side_effect=ValueError("a bug"))       # (a look that fails: waited out)
+        p.log = mock.Mock()
+        p._wait_quiet(clock=lambda: now[0], sleep=sleep)
+        p.log.warning.assert_called_once()
+        self.assertAlmostEqual(now[0], G.QUIET_MAX_S, delta=G.QUIET_POLL_S)
+        now[0], p.busy = 0.0, None                      # (no live world: at once)
+        p._wait_quiet(clock=lambda: now[0], sleep=sleep)
+        self.assertEqual(now[0], 0.0)
+
+        order = []
+        with mock.patch.object(p, "_wait_quiet", lambda: order.append("wait")), \
+                mock.patch.object(G, "ensure_egm2008", lambda *a, **kw: order.append("download")):
+            p._fetch()
+        self.assertEqual(order, ["wait", "download"])
 
     def test_failed_download_retried_later(self):
         calls = []

@@ -19,7 +19,7 @@ A layer of its own is not needed: mapdata joins the tags into the roads layer wh
 since roads 10; the cell file is Overture's alone), from the server run's one build of the weekly tag shards
 (osmtagshards.py, pagesdata's session), so a road's lanes and width agree in every cell and process of a run, and that
 build is in every key made of them (MapData.versions() "osmtags"). This file is read when the run has no shard build
-(the decode is then keyed "layercake"), or stands in for a shard that could not be read (a stand-in: nothing kept is
+(the decode is then keyed "layercake", with standalone paths on by its version too), or stands in for a shard that could not be read (a stand-in: nothing kept is
 made of it). Unreachable: no tags, the roads use their width guesses (roads.carriageway), as before.
 """
 import json
@@ -27,11 +27,12 @@ import logging
 import os
 import zipfile
 import re
+import sys
 import threading
 import time
 
 import numpy as np
-import dnp
+import dnp  # noqa: F401  (native OSM numeric operations)
 
 import netfetch
 import overture
@@ -105,10 +106,23 @@ ONEWAY_YES = ("yes", "1", "-1", "true")
 RACEWAY_COLUMNS = ("id", "highway", "name", "surface", "width", "lanes", "layer", "bridge", "tunnel", "oneway")
 
 
+_ot_api = None
+_ot_ctx = sys.modules[__name__]
+
+
+def _ot_native():
+    global _ot_api
+    import fast
+    fast.require(711,"OSM tile decoding and road tags")
+    if getattr(fast._ef, "OSM_TILE_ABI", None) != 2:
+        raise fast.NativeMissing("Rebuild earthfast for OSM tile decoding. " + fast.REBUILD)
+    _ot_api = fast._ef
+    return _ot_api
+
+
 def way_id(record):
     """The OSM way id of an Overture source record ("w1360453999@2" -> 1360453999), else None."""
-    m = re.match(r"^w(\d+)", record or "")
-    return int(m.group(1)) if m else None
+    return (_ot_api or _ot_native()).ot_way_id(_ot_ctx, record)
 
 
 class OsmTags:
@@ -120,10 +134,28 @@ class OsmTags:
         self.raw_dir, self.fetcher, self.url = raw_dir, fetcher, url
         self._lock = threading.Lock()
         self._remote = None         # (etag, RemoteFile)
+        # A fresh on-disk pin identifies cached products even before this process reads a cell.
+        try:
+            with open(os.path.join(raw_dir, self.DIR, "pinned")) as pin:
+                etag, size, when = pin.read().splitlines()[:3]
+            self._pin = (etag, float(when)) if etag and int(size) > 0 else None
+        except (OSError, ValueError):
+            self._pin = None
         self._checked = 0.0
         self._reader = overture.Reader(raw_dir, fetcher)
         self._meta = None           # (RemoteFile, row groups) of the version in use: _groups
         self._tables = {}           # (id(RemoteFile), row group) -> its decoded ways (_table), least recent first
+
+    def known_build(self):
+        """"layercake:<etag>" of the version in use, without asking the network; None: none yet. This process's own
+        version stays the answer until version() replaces it (a server that cannot be asked keeps it past its time:
+        the keys must not lapse meanwhile); the disk's pin, before any read, only while fresh."""
+        remote, pin = self._remote, self._pin      # (no lock: version() may hold it while it asks the server)
+        if remote is not None:
+            return "layercake:" + remote[0]
+        if pin is not None and time.time() - pin[1] < VERSION_TTL_S:
+            return "layercake:" + pin[0]
+        return None
 
     def version(self, kind="demand"):
         """(etag, RemoteFile) of the version in use: the one pinned on disk while fresh, else the server's."""
@@ -137,11 +169,12 @@ class OsmTags:
             d = os.path.join(self.raw_dir, self.DIR, re.sub(r"[^A-Za-z0-9]+", "_", etag).strip("_"))
             self._remote = (etag, rangeread.RemoteFile([self.url], size, d, self.fetcher, if_match=etag))
             self._checked = time.time() - VERSION_TTL_S + fresh_for     # (asked again after fresh_for)
+            self._pin = (etag, self._checked)
             return self._remote
 
     def _forget(self):
         with self._lock:
-            self._remote = None
+            self._remote = self._pin = None
             try:
                 os.remove(os.path.join(self.raw_dir, self.DIR, "pinned"))
             except OSError:
@@ -151,25 +184,29 @@ class OsmTags:
         """({way id: {column: value}} of the OSM highways whose bbox touches bounds (lon0, lat0, lon1, lat1), [the
         highway=raceway and highway=busway ways among them: {"id", "coords" (k, 2) lon/lat, tags...}]): one pass for
         both. A version that changed under the reads is dropped and the cell asked once more on the new one."""
+        return self.versioned_cell(bounds, kind)[0]
+
+    def versioned_cell(self, bounds, kind):
+        """The rows and the exact file version that supplied them, including after a retry."""
         for attempt in (0, 1):
             etag, remote = self.version(kind)
             try:
-                return self._cell(remote, bounds, kind)
+                return self._cell(remote, bounds, kind), etag, remote
             except rangeread.Changed:
                 if attempt:
                     raise
                 log.info("osmtags: %s changed (was %s), taking the new version", self.url, etag)
                 self._forget()
-        return {}, []
 
-    def highway_geometry(self, bounds, kind="demand", need=None):
+    def highway_geometry(self, bounds, kind="demand", need=None, *, remote=None):
         """{way id: (k, 2) lon/lat} of the tagged motorways / trunks (and their links) with a lane count whose bbox
         touches bounds: PR #471's match for a highway whose Overture way id OSM no longer has (roadlanes.join). Asked
         only then (roadlanes.join's geometry callback): the geometry column of their row groups was ~33 MB more of a
         cold downtown Los Angeles visit (4 road tiles, 2026-11-04) when every cell read it. need: [(lon0, lat0, lon1,
         lat1)] of the highways to match: only the ways whose bbox (GEOMETRY_MARGIN_M round it) holds one of them
         (roadlanes.join's own first test) and their row groups' geometry are read; none: nothing is read."""
-        etag, remote = self.version(kind)
+        if remote is None:
+            _, remote = self.version(kind)
         rd = self._reader
         files = {PATH: remote}
         con, proto, errors = rd._connect(files, kind)
@@ -225,16 +262,7 @@ class OsmTags:
 
     @staticmethod
     def _candidates(groups, bounds):
-        lon0, lat0, lon1, lat1 = bounds
-
-        def stat(g, leaf, i, default):
-            try:
-                return float(g["bbox"][leaf][i])
-            except (KeyError, TypeError, ValueError):
-                return default
-        return [rg for rg, g in sorted(groups.items())
-                if stat(g, "xmin", 0, -1e9) <= lon1 and stat(g, "xmax", 1, 1e9) >= lon0
-                and stat(g, "ymin", 0, -1e9) <= lat1 and stat(g, "ymax", 1, 1e9) >= lat0]
+        return (_ot_api or _ot_native()).ot_candidates(_ot_ctx, groups, bounds)
 
     def _table(self, con, uri, groups, rg, remote, kind):
         """Row group rg's ways with a tag the roads use (or highway=raceway): {"id", "race", "frn", COLUMNS..., and for
@@ -403,42 +431,18 @@ OUTLINE_CLEAR_M = 5.0       # m an enclosed raceway keeps from the outline
 def _maybe_outline(r):
     """Whether raceway row r (a _rows tuple) has none of the tags a drawn track carries (surface, width, lanes, oneway:
     Suzuka's ene-1 kart track, a closed ring round another kart track, has oneway=yes only)."""
-    return all(r[_ROW_VAL + _NAMES.index(c)] is None for c in ("osm_surface", "width", "lanes", "osm_oneway"))
+    return (_ot_api or _ot_native()).ot_maybe_outline(_ot_ctx, r)
 
 
 def is_outline(ring, others):
     """Whether lon/lat line ring is closed, wholly encloses one of others (lon/lat lines: the raceways in its box) and
     comes within OUTLINE_CLEAR_M of none of them. Pure."""
-    from polygon import Path
-    ring = np.asarray(ring, np.float64)
-    if len(ring) < 4:
-        return False
-    kx = 111320.0 * dnp.cos(np.radians(float(ring[:, 1].mean())))
-    scale = np.array([kx, 110540.0])
-    R = (ring - ring[0]) * scale
-    if dnp.hypot(*(R[-1] - R[0])) > OUTLINE_CLOSED_M:
-        return False
-    poly = Path(R)
-    enclosed = False
-    for o in others:
-        P = (np.asarray(o, np.float64) - ring[0]) * scale
-        if not len(P):
-            continue
-        if min(_seg_dist(P, R), _seg_dist(R, P)) <= OUTLINE_CLEAR_M:
-            return False                # (a raceway joins it or runs along it: a track)
-        enclosed = enclosed or bool(np.all(poly.contains_points(P)))
-    return enclosed
+    return (_ot_api or _ot_native()).ot_is_outline(_ot_ctx, ring, others)
 
 
 def _seg_dist(pts, line):
     """The least distance from points pts (k, 2) to polyline line (n, 2)."""
-    a, b = line[:-1], line[1:]
-    if not len(a):
-        return float(np.min(dnp.hypot(*(pts - line[0]).T)))
-    ab = b - a
-    t = np.clip(dnp.vecdot(pts[:, None, :] - a[None], ab) / np.maximum((ab * ab).sum(1), 1e-12), 0, 1)
-    d = pts[:, None, :] - (a[None] + t[..., None] * ab[None])
-    return float(np.sqrt((d * d).sum(-1)).min())
+    return (_ot_api or _ot_native()).ot_seg_dist(_ot_ctx, pts, line)
 _ROW_VAL = 4
 
 
@@ -447,95 +451,43 @@ def _rows(t, idx):
     (earthfast osmrows::osm_rows). Input contract (R2a): t an exact dict of OsmTags._decode's arrays (int64 id / frn,
     bool race / bus, a text column's uint8 bytes with int32 / int64 offsets and bool NULL flags, float32 / float64
     numbers), idx an int64 array; anything else TypeError."""
-    import fast
-    fast.require(453, "osm_rows")
-    if not isinstance(idx, np.ndarray):
-        if type(idx) not in (list, tuple) or any(type(i) is not int for i in idx):
-            raise TypeError("osmtags._rows: idx is an int64 array or a list / tuple of ints (the contract)")
-        idx = np.array(idx, np.int64)
-    return fast._ef.osm_rows(t, idx, list(COLUMNS),
-                             sorted(TEXT_COLUMNS), sorted(INT_COLUMNS))
+    return _ot_native().ot_rows(_ot_ctx, t, idx)
 
 
 def _tags_of(rows):
     """{way id: {column: value}} of rows (_rows' tuples), the None values left out (earthfast osmrows::osm_tags)."""
-    import fast
-    fast.require(453, "osm_tags")
-    return fast._ef.osm_tags(rows if type(rows) is list else list(rows), list(COLUMNS))
+    return _ot_native().ot_tags_of(_ot_ctx, rows)
 
 
 def cell_rows(t, bounds):
     """The rows (_rows tuples) of decoded table t (a Layercake row group's, or a tag shard tile's) whose bbox touches
     bounds (lon0, lat0, lon1, lat1): in float32, as the file's bbox and DuckDB's comparison with it (a way whose box
     ends on the cell's edge)."""
-    if t is None or not len(t["id"]):
-        return []
-    gone = [c for c in OPTIONAL_TEXT if c + "_ok" not in t]
-    if gone:                            # (a shard build from before the column: NULL in every row)
-        n = len(t["id"])
-        t = dict(t)
-        for c in gone:
-            t[c + "_ok"], t[c + "_off"], t[c] = np.zeros(n, bool), np.zeros(n + 1, np.int32), np.zeros(0, np.uint8)
-    lon0, lat0, lon1, lat1 = bounds
-    b = np.float32
-    m = np.flatnonzero((t["bx0"].astype(b) <= b(lon1)) & (t["bx1"].astype(b) >= b(lon0))
-                       & (t["by0"].astype(b) <= b(lat1)) & (t["by1"].astype(b) >= b(lat0)))
-    return _rows(t, m)
+    return (_ot_api or _ot_native()).ot_cell_rows(_ot_ctx, t, bounds)
 
 
 def tags_and_ways(rows, extra, inside, lines):
     """OsmTags.cell's answer from the cell's rows (cell_rows), the file rows of its raceways and busways (extra), of the
     raceways inside each raceway that may be a facility's outline (inside: {file row: [file rows]}) and the raceway /
     busway lines {file row: {RACEWAY_COLUMNS..., "coords"}}: ({way id: tags}, [the drawn raceways and busways])."""
-    tags = _tags_of(rows)
-    outlines = {f for f, ins in inside.items() if f in lines
-                and is_outline(lines[f]["coords"], [lines[g]["coords"] for g in ins if g in lines])}
-    if outlines:
-        log.info("osmtags: %d raceway(s) taken for a facility's outline, not drawn: %s", len(outlines),
-                 ", ".join(str(lines[f].get("id")) for f in sorted(outlines)))
-    return tags, [lines[f] for f in extra if f in lines and f not in outlines]
+    return (_ot_api or _ot_native()).ot_tags_and_ways(_ot_ctx, rows, extra, inside, lines)
 
 
 def _lane_rows(rows, need):
     """[(file row, way id)] of rows (cell_rows) with a lane count and a motorway / trunk class (lane_hw) whose bbox,
     GEOMETRY_MARGIN_M round it, holds one of need's boxes (None: all of them): OsmTags.highway_geometry's ways."""
-    lanes, hw = _ROW_VAL + _NAMES.index("lanes"), _ROW_VAL + _NAMES.index("lane_hw")
-    box = [_ROW_VAL + _NAMES.index(c) for c in ("bx0", "by0", "bx1", "by1")]
-    out = []
-    for r in rows:
-        if r[lanes] is None or r[hw] is None:
-            continue
-        if need is not None:
-            x0, y0, x1, y1 = (r[i] for i in box)
-            dx = GEOMETRY_MARGIN_M / (111320.0 * max(0.1, float(dnp.cos(np.radians((y0 + y1) / 2)))))
-            dy = GEOMETRY_MARGIN_M / 110574.0
-            if not any(x0 - dx <= a0 and x1 + dx >= a1 and y0 - dy <= b0 and y1 + dy >= b1
-                       for a0, b0, a1, b1 in need):
-                continue
-        out.append((r[_ROW_FRN], r[0]))
-    return out
+    return (_ot_api or _ot_native()).ot_lane_rows(_ot_ctx, rows, need)
 
 
 def from_tile(t, bounds):
     """OsmTags.cell's answer for bounds from a decoded tag shard tile (osmtagshards.TagShards.tile; None: a tile
     without rows): the same rows, raceways, outlines and tags as the Layercake row groups give."""
-    rows = cell_rows(t, bounds)
-    if not rows:
-        return {}, []
-    extra = [r[_ROW_FRN] for r in rows if r[1] or r[2]]
-    inside = {r[_ROW_FRN]: list(t["inside"].get(r[_ROW_FRN], [])) for r in rows if r[1] and _maybe_outline(r)}
-    want = set(extra).union(*inside.values()) if extra else set()
-    lines = {}
-    for f, wid, cols, coords in t["lines"]:
-        if f in want:
-            lines[f] = {"id": int(wid), **cols, "coords": coords}
-    return tags_and_ways(rows, extra, inside, lines)
+    return (_ot_api or _ot_native()).ot_from_tile(_ot_ctx, t, bounds)
 
 
 def geometry_from_tile(t, bounds, need=None):
     """OsmTags.highway_geometry's answer for bounds from a decoded tag shard tile: {way id: (k, 2) lon/lat}."""
-    geom = t["geom"] if t is not None else {}
-    return {int(w): geom[f] for f, w in _lane_rows(cell_rows(t, bounds), need) if f in geom}
+    return (_ot_api or _ot_native()).ot_geometry_from_tile(_ot_ctx, t, bounds, need)
 
 
 RACEWAY_PAVED = {"", "asphalt", "concrete", "paved", "chipseal"}
@@ -545,102 +497,47 @@ def raceway_features(ways):
     """The raceways (raceways()) as road Features: class "raceway", ids "osm-raceway-<way id>" (after every Overture
     GERS id: mapgeom.concat appends them), OSM's surface / width / lanes / layer / bridge / tunnel as Overture's rules
     and the osm_* columns."""
-    return _appended_features(ways, "raceway")
+    return (_ot_api or _ot_native()).ot_raceway_features(_ot_ctx, ways)
 
 
 def busway_features(ways):
     """The busways as road Features: class "busway", ids "osm-busway-<way id>" (these sort before osm-raceway ids, and
     both after an Overture id, so mapgeom.concat keeps the cell ascending). Seven metres unless a width is mapped.
     OSM's surface / width / lanes / layer / bridge / tunnel / oneway become Overture's rules."""
-    return _appended_features(ways, "busway", default_width=7.0, oneway=True)
+    return (_ot_api or _ot_native()).ot_busway_features(_ot_ctx, ways)
 
 
 def _appended_features(ways, cls, default_width=None, oneway=False):
     """OSM ways Overture does not emit, as road Features of class cls and ids "osm-<cls>-<way id>"."""
-    import mapgeom as mg
-    ways = sorted(ways, key=lambda w: int(w["id"]))
-    if not ways:
-        return mg.empty("roads")
-    coords, coord_off, flags, levels, surfaces, widths, oneways = [], [0], [], [], [], [], []
-    for i, w in enumerate(ways):
-        c = np.asarray(w["coords"], np.float64)
-        coords.append(c)
-        coord_off.append(coord_off[-1] + len(c))
-        if str(w.get("bridge") or "no") not in ("no", ""):
-            flags.append((i, "is_bridge", None))
-        if str(w.get("tunnel") or "no") not in ("no", ""):
-            flags.append((i, "is_tunnel", None))
-        try:
-            lv = float(w.get("layer"))
-            if lv:
-                levels.append((i, lv, None))
-        except (TypeError, ValueError):
-            pass
-        sf = str(w.get("surface") or "").lower()
-        surfaces.append((i, "paved" if sf in RACEWAY_PAVED else sf, None))
-        try:
-            wd = float(re.match(r"^\s*([0-9]+(?:\.[0-9]+)?)", str(w.get("width") or "")).group(1))
-        except (AttributeError, ValueError):
-            wd = default_width
-        if wd is not None:
-            widths.append((i, wd, None))
-        ow = str(w.get("oneway") or "").lower()
-        if oneway and ow in ONEWAY_YES:
-            oneways.append((i, -1.0 if ow == "-1" else 1.0, None))
-    n = len(ways)
-    lonlat = np.concatenate(coords)
-    f = mg.Features("roads", mg.text_column([f"osm-{cls}-{int(w['id']):012d}" for w in ways]),
-                    np.full(n, mg.LINE, np.uint8), np.arange(n + 1, dtype=np.int64), np.arange(n + 1, dtype=np.int64),
-                    np.array(coord_off, np.int64), lonlat)
-    f.attrs = {"class": mg.text_column([cls] * n), "subtype": mg.text_column(["road"] * n),
-               "subclass": mg.text_column([""] * n), "name": mg.text_column([w.get("name") for w in ways]),
-               "src_dataset": mg.text_column(["OpenStreetMap"] * n),
-               "src_record": mg.text_column([f"w{int(w['id'])}@0" for w in ways]),
-               "cx": np.array([float(c[:, 0].min() + c[:, 0].max()) / 2 for c in coords]),
-               "cy": np.array([float(c[:, 1].min() + c[:, 1].max()) / 2 for c in coords])}
-    f.rules = {"flags": mg.rule_table(flags), "level": mg.rule_table(levels, "float"),
-               "surface": mg.rule_table(surfaces), "width": mg.rule_table(widths, "float")}
-    if oneway:
-        f.rules["oneway"] = mg.rule_table(oneways, "float")
-    f.clipped = np.zeros(n, bool)
-    # the mapped lane count, so a busway's dashes can see it. join() writes this same column from the cell's tags.
-    import roadlanes
-    counted = [roadlanes.count(w.get("lanes")) for w in ways]
-    f.attrs["osm_lanes"] = np.array([np.nan if v is None else float(v) for v in counted], np.float64)
-    return f
+    return (_ot_api or _ot_native()).ot_appended_features(_ot_ctx, ways, cls, default_width, oneway)
 
 
 def _linestring(wkb):
     """(k, 2) lon/lat of a WKB LineString (2D, either byte order), else None."""
-    import struct
-    if len(wkb) < 9:
-        return None
-    end = "<" if wkb[0] == 1 else ">"
-    typ = struct.unpack_from(end + "I", wkb, 1)[0]
-    if typ % 1000 != 2 or typ >= 1000 or typ & 0x20000000:
-        return None
-    n = struct.unpack_from(end + "I", wkb, 5)[0]
-    if 9 + 16 * n > len(wkb):
-        return None
-    return np.frombuffer(wkb, dtype=end + "f8", count=2 * n, offset=9).reshape(n, 2).astype(np.float64)
+    return (_ot_api or _ot_native()).ot_linestring(_ot_ctx, wkb)
 
 
-def join(feats, tags, geometry=None):
+def join(feats, tags, geometry=None, own_ways=True):
     """The tags of each road feature (its source record's way id) as attrs columns: floats (NaN where unknown) for
     FLOATS, text ('' where unknown) for TEXTS. feats: an Overture roads Features (attrs src_record). A segment without a
     known way (from a relation) takes the tags of the same-named way around it (_named_way), but its oneway: that way may
     be one carriageway of the road the segment draws. A way without a lane count takes the count of the same-named way
     around it going the same way (one-way or not): OpenStreetMap's lanes ahead of the class's width (Portland's
     arterials carry lanes on some of their ways only, the rest were drawn at the class's guess, the user 2026-10-27).
-    earthfast osmjoin::osm_join; roadlanes.join after it. Input contract (R2a): feats.attrs an exact dict whose
+    A segment of several ways whose main one is not in the cell takes the count of those that are (osm_own_way_lanes);
+    own_ways False: not asked, as before 2026-12-29 (the measuring rules, roads.MEASURING_LANES_2026_12_28).
+    earthfast osmjoin::osm_join; the lit tags of standalone paths (path_lighting) and roadlanes.join after it. Input contract (R2a): feats.attrs an exact dict whose
     src_record / name / class columns are of the contract, tags osm_tags' exact dict of int way ids -> exact dicts,
     int64 offsets and a float64 (k, 2) lonlat; anything else TypeError."""
-    import fast
-    import mapgeom as mg
     import roadlanes
-    fast.require(455, "osm_join")
-    ids = fast._ef.osm_join(feats.attrs, tags, len(feats), feats.part_off, feats.ring_off, feats.coord_off,
-                            feats.lonlat, list(FLOATS), list(TEXTS), sorted(roadlanes.HIGHWAYS), list(ONEWAY_YES),
-                            way_id, mg.text_column)
-    roadlanes.join(feats, tags, ids, geometry)
+    import fast
+    ids = _ot_native().ot_join(_ot_ctx, feats, tags)
+    src = feats.rules.get("src_ways")
+    if own_ways and src is not None and len(src):
+        fast.require(726, "osm_own_way_lanes")
+        fast.require_abi("OSM_WAY_LANES_ABI", 1, "a merged road's lanes")
+        ids = fast._ef.osm_own_way_lanes(feats.attrs, tags, ids, np.ascontiguousarray(src.feature, np.int32),
+                                         src.value, np.ascontiguousarray(src.start, np.float32),
+                                         np.ascontiguousarray(src.end, np.float32), way_id)
+    roadlanes.join(feats, tags, ids, geometry)      # (geometry() may wait for the network: not under a native call)
     return feats

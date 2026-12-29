@@ -88,6 +88,15 @@ class CurbTest(unittest.TestCase):
         self.assertTrue(spots)
         self.assertEqual(len({s[1] > 50 for s in spots}), 1)
 
+    def test_no_parking_along_a_median_without_a_street_profile(self):
+        # a divided road's median curb band is no curb to park at, with or without a street-edge profile (#1704)
+        r = eligible()
+        self.assertIsNone(getattr(r[1], "street", None))
+        self.assertTrue(parking.curb_spots([r], walks(r), (0, 0, 256, 256)))
+        for flag in ("median", "detached"):
+            marked = [{**wk, flag: True} for wk in walks(r)]
+            self.assertEqual(parking.curb_spots([r], marked, (0, 0, 256, 256)), [], flag)
+
     def test_clear_of_hydrants_and_driveways(self):
         r = eligible()
         spots = parking.curb_spots([r], walks(r), (0, 0, 256, 256))
@@ -102,6 +111,14 @@ class CurbTest(unittest.TestCase):
         self.assertGreater(len(kept), len(spots) - 6)
         for s in kept:
             self.assertGreaterEqual(math.hypot(s[0] - h[0], s[1] - 56.0), parking.HYDRANT_CLEAR_M)
+
+    def test_clear_of_a_new_zealand_hydrant_plate(self):
+        r = eligible()
+        spots = parking.curb_spots([r], walks(r), (0, 0, 256, 256))
+        north = sorted((s for s in spots if s[1] > 50), key=lambda s: s[0])
+        h = north[5]
+        kept = parking.clear_of(spots, [[furniture.G_HYDRANT_NZ, h[0], 54.0, 0.0, 0.0, 1.0, 0.014, 0.0]], [])
+        self.assertNotIn(h, kept)
 
 
 class LotTest(unittest.TestCase):
@@ -138,6 +155,30 @@ class LotTest(unittest.TestCase):
         self.assertTrue(spots, "the stalls away from it stay")
         self.assertTrue(all(abs(s[1] - 20.0) >= parking.LOT_ROAD_CLEAR_M for s in spots))
         self.assertLess(len(spots), len(parking.lot_spots([self.LOT], (0, 0, 256, 256), z)))
+
+
+@unittest.skipUnless(hasattr(parking.dmath._ef, "parked_in_way"), "a kernel from before the check")
+class WayTest(unittest.TestCase):
+    def test_a_service_road_through_a_lot_stays_free(self):
+        lot = np.array([[0.0, 0.0], [80.0, 0.0], [80.0, 41.0], [0.0, 41.0]])
+        rows = parking.lot_spots([lot], (-10, -10, 100, 100), lambda x, y: np.full(len(x), 5.0))
+        road = lambda x, z=5.0, cls="service": [(*street("r", cls, 4.0)[:2],
+                                                 np.array([[x, -20.0, z], [x, 60.0, z]]), 0.0)]
+        got = parking.clear_ways(rows, road(40.0))
+        self.assertLess(len(got), len(rows))
+        self.assertTrue(all(abs(r[0] - 40.0) >= 1.3 + 0.95 for r in got), "a 2.6 m path along the road")
+        self.assertTrue(all(abs(r[0] - 40.0) < 1.3 + 2.6 for r in rows if r not in got), "the cars beside it stay")
+        self.assertEqual(parking.clear_ways(rows, road(40.0, 9.0)), rows, "a road over the lot")
+        self.assertEqual(parking.clear_ways(rows, road(40.0, cls="footway")), rows, "a footpath")
+
+    def test_the_kerbside_cars_stay_where_the_street_has_room_for_them(self):
+        """At the curb of the narrowest street with parking a car leaves the way free; where the pavement narrows and the
+        sidewalk brings it to the middle, it goes."""
+        line = [(*street("r", "residential", parking.MIN_WIDTH_M)[:2], np.array([[-20.0, 0.0, 5.0], [20.0, 0.0, 5.0]]), 0.0)]
+        at = parking.MIN_WIDTH_M / 2 - parking.CURB_OFF_M
+        curb = [[0.0, side * at, 5.0, 0.0] for side in (1, -1)]
+        middle = [[8.0, 0.6, 5.0, 0.0], [8.0, 1.9, 5.0, 0.0]]
+        self.assertEqual(parking.clear_ways(curb + middle, line), curb)
 
 
 class AisleTest(unittest.TestCase):
@@ -275,6 +316,14 @@ class HitsTest(unittest.TestCase):
     def test_empty(self):
         self.assertEqual(parking._hits([], np.zeros((3, 2))).tolist(), [False] * 3)
         self.assertEqual(len(parking._hits([], [])), 0)
+
+
+class CurbCountriesTest(unittest.TestCase):
+    def test_no_curbside_spots_in_japan_by_default(self):
+        self.assertFalse(parking.curb_parking("JP"))
+        self.assertFalse(parking.curb_parking("jp"))
+        self.assertTrue(parking.curb_parking("US"))
+        self.assertTrue(parking.curb_parking(None))
 
 
 if __name__ == "__main__":

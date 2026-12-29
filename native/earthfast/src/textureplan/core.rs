@@ -24,14 +24,8 @@ pub struct Item {
     pub selected: FileKey,
     pub fallback: Option<FileKey>,
 }
-#[derive(Debug)]
-pub struct Missing {
-    pub path: PathBuf,
-    pub error: io::Error,
-    pub fallback: bool,
-}
 
-fn digest(path: &Path, buffer: &mut [u8]) -> io::Result<String> {
+pub fn digest(path: &Path, buffer: &mut [u8]) -> io::Result<String> {
     let mut file = File::open(path)?;
     let mut hash = Sha256::new();
     loop {
@@ -44,54 +38,34 @@ fn digest(path: &Path, buffer: &mut [u8]) -> io::Result<String> {
     }
 }
 
-pub(crate) fn content_key(encoder: &str, entry: &Entry, digest: &str) -> String {
-    let mut key = Sha256::new();
-    key.update(encoder.as_bytes());
-    for field in [&entry.format[..], &entry.role, &entry.derive, digest] {
-        key.update([0]);
-        key.update(field.as_bytes());
-    }
-    format!("{:x}", key.finalize())
-}
-
-pub fn plan(
-    root: &Path,
-    entries: Vec<Entry>,
-    overrides: HashMap<String, PathBuf>,
-    encoder: &str,
-) -> Result<Vec<Item>, Missing> {
-    let mut buf = vec![0; 128 * 1024];
-    build(root, entries, overrides, encoder, |path| {
-        digest(path, &mut buf)
-    })
-}
-
-fn build(
+pub fn build<E>(
     root: &Path,
     mut entries: Vec<Entry>,
     overrides: HashMap<String, PathBuf>,
     encoder: &str,
-    mut hash: impl FnMut(&Path) -> io::Result<String>,
-) -> Result<Vec<Item>, Missing> {
+    mut hash: impl FnMut(&Path, bool) -> Result<String, E>,
+) -> Result<Vec<Item>, E> {
     entries.sort_unstable_by(|a, b| a.name.cmp(&b.name));
     let mut hashes = HashMap::new();
     let mut out = Vec::with_capacity(entries.len());
     for e in entries {
-        let mut resolve = |path: PathBuf, fallback: bool| -> Result<FileKey, Missing> {
+        let mut resolve = |path: PathBuf, fallback: bool| -> Result<FileKey, E> {
             let digest = match hashes.entry(path.clone()) {
                 std::collections::hash_map::Entry::Occupied(item) => item.into_mut(),
                 std::collections::hash_map::Entry::Vacant(item) => {
-                    let value = hash(&path).map_err(|error| Missing {
-                        path: path.clone(),
-                        error,
-                        fallback,
-                    })?;
+                    let value = hash(&path, fallback)?;
                     item.insert(value)
                 }
             };
+            let mut key = Sha256::new();
+            key.update(encoder.as_bytes());
+            for field in [&e.format, &e.role, &e.derive, digest] {
+                key.update([0]);
+                key.update(field.as_bytes());
+            }
             Ok(FileKey {
                 path,
-                key: content_key(encoder, &e, digest),
+                key: format!("{:x}", key.finalize()),
             })
         };
         let bundled = root.join(e.source.split('/').collect::<PathBuf>());
@@ -131,9 +105,9 @@ mod tests {
             vec![entry("b"), entry("a")],
             alt,
             "enc",
-            |p| {
+            |p, _| {
                 calls.push(p.to_owned());
-                Ok(calls.len().to_string())
+                Ok::<_, ()>(calls.len().to_string())
             },
         )
         .unwrap();

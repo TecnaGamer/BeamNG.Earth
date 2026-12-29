@@ -46,4 +46,20 @@ plan = rebase.recoupleTick(rebase.recoupleStart(cs, 0), 0)
 T.check(#sent == 0, 'no attempt for a deleted trailer')
 core_trailerRespawn = nil
 
+-- a wagon attached at its front: its rear coupling is attached again when it is looked at by itself (c.both)
+do
+  local calls = 0
+  local env = { tostring = tostring, type = type, math = math, extensions = {}, v = { data = { nodes = { [cs[1].node] = {} } } },
+    obj = { attachExternalCoupler = function() calls = calls + 1 end },
+    beamstate = { isCouplerAttached = function() return true end, attachedCouplers = { [99] = {} } } }
+  local function run(c) local f = assert(loadstring(rebase.recoupleCommand(c))) setfenv(f, env) f() end
+  run(cs[1])
+  T.check(calls == 0, 'attached somewhere: left alone')
+  local c = { node = cs[1].node, trailer = cs[1].trailer, trailerNode = cs[1].trailerNode, both = true }
+  run(c)
+  T.check(calls == 1, 'in a train: this end is free, attached')
+  env.beamstate.attachedCouplers[c.node] = {}
+  run(c)
+  T.check(calls == 1, '... and not twice')
+end
 T.done('test_recouple')
