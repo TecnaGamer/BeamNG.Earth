@@ -7473,8 +7473,9 @@ class _Planner:
         Its pieces are made here from the published level ranges of the very layers they come from (the layer's own,
         or its features' home copies' as they are now), read only once every one of them is done and not short (never
         a row made here, never the pieces or specs another reader left in the layer's memory). Kept per cell when read
-        complete; a read with any of those layers busy (another thread making its ranges), short (roads._cell_ranges'
-        _ranges_short_until, marked before done) or on the lidar rule is said short every time and not kept."""
+        complete; a layer another thread is making (busy) is waited for (roads.ranges_settled), and a read with any of
+        them still busy after that, short (roads._cell_ranges' _ranges_short_until, marked before done) or on the lidar
+        rule is said short every time and not kept."""
         got, res = self._memo_get("_raw_lines_memo", str(k))
         if got:
             return res
@@ -7501,8 +7502,11 @@ class _Planner:
             # the plans of the cell differed by which thread had touched the layer first, and the bridge chains' end
             # heights on those plans by ~0.2 mm, railramp and Seal Beach, M5 round 6)
             mapped = roadsmod.MAPPED_RANGES()
-            for _i, lay in ([] if mapped else sorted(layers.items(), key=lambda kv: kv[0])):
-                roadsmod._cell_ranges(lay, wait=False)     # (its own rule: "not done" is short, no wait)
+            if not mapped:
+                # (a layer another thread is making waited for. Read short, a cell planned while a road tile's thread was
+                # making them had no landings, and so no freeway ramps (_freeway_ramps): the A1's deck at Pitesti 1.3 m
+                # over its slip roads again, #1496, for the session)
+                roadsmod.ranges_settled([lay for _i, lay in sorted(layers.items(), key=lambda kv: kv[0])])
             with roadsmod._FACTS_LOCK:
                 short = not mapped and any(lay.__dict__.get("_ranges_state") != "done"
                                            or lay.__dict__.get("_ranges_short_until") is not None
