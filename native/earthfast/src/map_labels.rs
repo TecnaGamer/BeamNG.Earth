@@ -96,28 +96,21 @@ fn street_text<'py>(name: &Obj<'py>) -> PyResult<Obj<'py>> {
 // characters in that block, and compose combining marks after casing.
 fn capitals<'py>(text: &Obj<'py>) -> PyResult<Obj<'py>> {
     let py = text.py();
-    let value = text.extract::<&str>()?;
-    if value.is_ascii() {
+    // Python labels may contain unpaired surrogate code points. Compare
+    // those as Python characters without requiring valid UTF-8.
+    if text.call_method0(intern!(py, "isascii"))?.is_truthy()? {
         return text.call_method0(intern!(py, "upper"));
     }
-    let cased = if value
-        .chars()
-        .any(|c| (0x10d0..=0x10ff).contains(&(c as u32)))
-    {
-        let parts = PyList::empty(py);
-        for ch in text.try_iter()? {
-            let ch = ch?;
-            let c = ch.extract::<char>()? as u32;
-            parts.append(if (0x10d0..=0x10ff).contains(&c) {
-                ch
-            } else {
-                ch.call_method0(intern!(py, "upper"))?
-            })?;
-        }
-        intern!(py, "").call_method1("join", (parts,))?
-    } else {
-        text.call_method0(intern!(py, "upper"))?
-    };
+    let parts = PyList::empty(py);
+    for ch in text.try_iter()? {
+        let ch = ch?;
+        parts.append(if ch.ge("\u{10d0}")? && ch.le("\u{10ff}")? {
+            ch
+        } else {
+            ch.call_method0(intern!(py, "upper"))?
+        })?;
+    }
+    let cased = intern!(py, "").call_method1("join", (parts,))?;
     py.import("unicodedata")?
         .call_method1("normalize", ("NFC", cased))
 }
