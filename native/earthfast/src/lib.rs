@@ -191,6 +191,7 @@ pub mod snowpack_inputs;
 #[cfg(feature = "cloudmodel")]
 pub mod cloudmodel;
 mod roadstate; // local road state L1 (BNE_ROAD_STATE=local): road state per road geotile (server/roadstate.py)
+mod snow_clock;
 mod snowroad; // winter W3 (BNE_WINTER): snowy roads by plow class, sidewalks, snowbanks (server/snowroad.py)
 mod photomesh;
 mod deshadow;
@@ -8282,6 +8283,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // W2 snow on the ground photos, server/snowcover.py)
     snow::py::register(m)?;
     // 640 (W3, see the end): snowroad.rs, server/snowroad.py
+    snow_clock::py::register(m)?;
     snowroad::py::register(m)?;
     // 626: road M5 rounds 2-3 (roadsys: twins, widen_out, class / sign / rail clearance floors, mapped ranges,
     // RoadsysSegments(rails=), RSTILE06) on top of 624 and 625

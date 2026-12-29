@@ -7,6 +7,7 @@ what is missing when it cannot be loaded.
 """
 import os
 import sys
+from functools import cache
 
 # Keep NumPy local to the array adapters. CPU placement needs require() before BLAS starts.
 try:
@@ -275,6 +276,13 @@ class _Missing:
         def missing(*_a, **_k):
             require(self.version, f"{self.what} ({name})")
         return missing
+
+
+@cache
+def snow_clock():
+    require(728, "snow refresh times")
+    require_abi("SNOW_CLOCK_ABI", 1, "snow refresh times")
+    return _ef
 
 
 def slot_api():
