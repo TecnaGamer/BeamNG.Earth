@@ -219,7 +219,7 @@ class StoreClosure(Base):
         self.addCleanup(lambda: [shutil.rmtree(t, ignore_errors=True) for t in self.tmps])
         store, run_store = rs.stores(self.rec, revisit.store, roads._run_facts_store)
         roads.LIDAR_GAPS_ON = True      # (Base's tearDown puts the caller's back; a patch would undo it to Base's)
-        patches = [mock.patch.object(roads, "_lidar_cell", lambda c: True),
+        patches = [mock.patch.object(roads, "_lidar_cell", lambda c: ["lidar"]),
                    mock.patch.object(roadz, "PROVIDER", PROV), mock.patch.object(revisit, "store", store),
                    mock.patch.object(roads, "_run_facts_store", run_store)]
         if getattr(fast, "_ef", None) is not None:
@@ -383,7 +383,9 @@ class ShortSideLiterals(unittest.TestCase):
                            # reader / writer of its own entry, none a second path to a clean publish)
                            ("roads.py", "_short_rows_entry"), ("roads.py", "_short_rows_get"),
                            ("roads.py", "_raw_memo"), ("roads.py", "_structure_pair"), ("roads.py", "_level_twin"),
-                           ("roadsys.py", "_rails_in"), ("speedsigns.py", "_cell_rows")},
+                           ("roadsys.py", "_rails_in"), ("speedsigns.py", "_cell_rows"),
+                           # (one lets short values go, one gives a layer's copy a short side of its own)
+                           ("roads.py", "_short_drop"), ("roads.py", "_short_copy")},
                "_raw_level_ranges": {("roadlanes.py", "invalidate")},
                "_rule_level_ranges": {("roadlanes.py", "invalidate")},
                "_level_ranges": {("roadlanes.py", "invalidate")}}

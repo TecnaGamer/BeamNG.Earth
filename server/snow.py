@@ -37,8 +37,8 @@ WINTER = _RAW in _YES or _RAW in PRESETS
 MODE = ("real" if _RAW in _YES else _RAW) if WINTER else ("real" if WET_ROADS else None)
 ON = MODE is not None
 # the request's window (hours before the current one, after it): the pack's memory with winter, a day for wet roads
-WINDOW_WINTER = (240, 6)
-WINDOW_WET = (24, 6)
+WINDOW_WINTER = (240, weather.SNOW_AHEAD_H)
+WINDOW_WET = (24, weather.SNOW_AHEAD_H)
 VERSION = 1                 # snowstate.v: the message layout
 NATIVE = 624                # earthfast: snow_state / snow_preset / snow_regime
 NATIVE_RELIEF = 644         # earthfast: snow_band_table_relief
@@ -116,13 +116,22 @@ def regime_at(lat, lon):
     return regime_lookup(lat, lon)[0]
 
 
+_regime_warned = False
+
+
 def regime_lookup(lat, lon):
+    """(the plow regime at a point, whether the climate map had it): M2 without the map, said once a process (the snow
+    field asks for every near cell, every hour)."""
+    global _regime_warned
     import climate
     fast.require(NATIVE, "snow regime")
     try:
         k = climate.koppen_at(lat, lon)
     except Exception as e:      # (the climate map missing: a source install without it)
-        log.warning("snow: no climate class at %.3f, %.3f (%s): regime M2", lat, lon, e)
+        if not _regime_warned:
+            _regime_warned = True
+            log.warning("snow: no climate class at %.3f, %.3f (%s): regime M2, there and wherever it is missing",
+                        lat, lon, e)
         return 2, False
     return int(fast._ef.snow_regime(int(k))), True
 
@@ -140,6 +149,9 @@ def message(recs, upto, t, lat, lon, z_site, z_cell, regime, prev_bin=-1, src="r
     wet-road part only (conditions dry / damp / wet: snow.rs wet_only; no ground snow, bands or lake ice)."""
     fast.require(NATIVE, "snow state")
     lat_e2 = int(round(lat * 100))
+    if not winter:              # (snow lying from before the window is winter's: the water film starts on clean roads)
+        recs = np.array(recs, np.int32)
+        recs[:1, F["F_DEPTH"]] = 0
     g, roads, bands, lake = fast._ef.snow_state(np.ascontiguousarray(recs, np.int32), int(upto), int(z_site),
                                                 int(z_cell), lat_e2, int(built), 0, False, int(regime), int(prev_bin))
     return _message_parts(g, roads, bands, lake, t, lat, lon, z_site, z_cell, regime, src, raw, winter, prev_banks)
@@ -397,7 +409,7 @@ class Service:
 
     def backoff(self, fails):
         """Seconds before another try after `fails` failed fetches in a row: retry_fast_s doubling, at most retry_s."""
-        return min(float(self.retry_s), float(self.retry_fast_s) * 2.0 ** max(0, int(fails) - 1))
+        return min(float(self.retry_s), float(self.retry_fast_s) * 2.0 ** min(max(0, int(fails) - 1), 60))
 
     def commit(self, conn, raw):
         """(event loop) The W2 table of a new state: when it differs from the last, the provider's Field changes, the
@@ -623,12 +635,12 @@ class Service:
             # the captured UTC hour's window even if the HTTP call crosses it.
             response = self.fetch(k[0], k[1], past + 2 * int(local), ahead + int(local))
             recs, times, z_cell, _off = records(response)
-            if not times:
-                raise IOError("snow: no hourly data")
+            if not times or times[0] > k[2] * 3600:     # (one that only starts later says nothing of now)
+                raise IOError("snow: no hourly data for this hour")
             if local:
                 utc = k[2] * 3600
                 row = hour_index(times, utc)
-                start, end = row - past - 1, row + ahead
+                start, end = row - past - 1, row + ahead + 1
                 if not (times[row] <= utc < times[row] + 3600 and start >= 0 and end <= len(times)):
                     raise IOError("snow: incomplete forcing window for requested UTC hour")
                 times, recs = times[start:end], recs[start:end]

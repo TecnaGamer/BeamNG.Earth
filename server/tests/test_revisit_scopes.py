@@ -6,7 +6,9 @@ import sys
 import tempfile
 import threading
 import unittest
+import unittest.mock
 from concurrent.futures import ThreadPoolExecutor as StdPool
+from types import SimpleNamespace
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import revisit  # noqa: E402
@@ -307,6 +309,164 @@ class LidarRuleMemoTest(unittest.TestCase):
             roads._cell_memo(g, "_x", lambda: ["clean"])
             roads._cell_memo(g, "_x", lambda: ["again"])
         self.assertTrue(b.complete)
+
+
+class ShortCellMemoTest(unittest.TestCase):
+    """A cell product made short on a layer already marked short is made once until the layer is decoded again, its
+    fault handed to every reader (each rail node of a cell made the whole cell's tunnel specs anew while the OSM road
+    tags could not be reached)."""
+
+    def layer(self):
+        from test_roads import features
+        return features([[(0, 0), (100, 0)]], ["residential"])
+
+    def read(self, f, made, fault=True):
+        import roads
+
+        def make():
+            made.append(1)
+            if fault:
+                revisit.fault(here=True)
+            return ["made"]
+        with revisit.scope() as b:
+            self.assertEqual(roads._cell_memo(f, "_x", make), ["made"])
+        return b
+
+    def test_made_once_and_every_reader_faulted(self):
+        import roads
+        f, made = self.layer(), []
+        roads._mark(f.__dict__)
+        for _ in range(3):
+            self.assertFalse(self.read(f, made).complete, "a short product read as a whole one")
+        self.assertEqual(len(made), 1)
+        self.assertNotIn("_x", f.__dict__, "a short product kept as a clean one")
+        self.assertTrue(self.read(self.layer(), made, fault=False).complete)    # (the layer decoded again)
+        self.assertEqual(len(made), 2)
+
+    def test_an_unmarked_layer_asks_again(self):
+        import roads
+        f, made = self.layer(), []
+        self.assertFalse(self.read(f, made).complete)
+        self.assertFalse(roads._marked(f.__dict__), "the memo itself marks no layer")
+        self.assertTrue(self.read(f, made, fault=False).complete)
+        self.assertEqual(len(made), 2)
+
+    def specs(self, f, made, fault=True):
+        """road_specs(f) in a build of its own, its makes counted in made, each short of an input where fault."""
+        import roads
+        real = roads._road_specs
+
+        def make(*a, **k):
+            made.append(1)
+            if fault:
+                revisit.fault(here=True)
+            return real(*a, **k)
+        with unittest.mock.patch.object(roads, "_road_specs", make), revisit.scope() as b:
+            got = roads.road_specs(f)
+        return got, b
+
+    def test_road_specs_made_once_and_every_reader_faulted(self):
+        # (each rail node's window asks the specs of every cell round it: railways._road_crossings)
+        import roads
+        f, made = self.layer(), []
+        roads._mark(f.__dict__)
+        whole, _b = self.specs(self.layer(), [], fault=False)
+        for _ in range(3):
+            got, b = self.specs(f, made)
+            self.assertEqual(got, whole)
+            self.assertFalse(b.complete, "short specs read as whole ones")
+        self.assertEqual(len(made), 1)
+        self.assertFalse(f.__dict__["_road_specs"], "short specs kept as clean ones")
+        self.assertTrue(self.specs(self.layer(), made, fault=False)[1].complete)    # (the layer decoded again)
+        self.assertEqual(len(made), 2)
+
+    def test_road_specs_of_an_unmarked_layer_ask_again(self):
+        f, made = self.layer(), []
+        self.assertFalse(self.specs(f, made)[1].complete)
+        self.assertTrue(self.specs(f, made, fault=False)[1].complete)
+        self.assertEqual(len(made), 2)
+
+    def test_tags_joined_later_drop_the_short_specs(self):
+        import drivefeat
+        import drivetags
+        import mapcells
+        import roadlanes
+        import roads
+        tags = SimpleNamespace(version=lambda: 1, way_values=lambda _k, ids, _la, _lo: [None] * len(ids))
+
+        def join(f):
+            with unittest.mock.patch.object(drivefeat, "UNPAVED", True):
+                self.assertTrue(drivetags.join(tags, f, mapcells.CellKey(14, 0, 0)))
+        for drop in (roadlanes.invalidate, join):
+            f, made = self.layer(), []
+            roads._mark(f.__dict__)
+            self.specs(f, made)
+            roads._short_put(f.__dict__, "_tunnel_specs", [None], "ordinary")
+            roads._short_put(f.__dict__, "_lane_flow", [None], "ordinary")
+            drop(f)
+            self.assertIs(roads._short_get(f.__dict__, "_tunnel_specs"), roads._MISS)
+            roads._mark(f.__dict__)
+            self.specs(f, made)
+            self.assertEqual(len(made), 2, "specs of before the join handed back")
+
+    def test_a_fallback_copys_short_values_stay_off_the_original(self):
+        # (a layer on the lidar rule has a short side and, by design, no mark: nothing would age the copy's value there)
+        import roads
+        import roadsys
+        f = self.layer()
+        roads._short_put(f.__dict__, "_lane_flow", ["rule"], "lidar-rule")
+
+        def cell(_key):
+            revisit.fault(lidar=True, here=True)
+            return f
+        with revisit.scope():
+            copy = roadsys._road_layer(cell, "k", {})
+            self.assertIsNot(copy, f)
+            self.assertEqual(roads._short_get(copy.__dict__, "_lane_flow"), ["rule"])
+            roads._mark(copy.__dict__)
+            made = []
+            self.specs(copy, made)
+            self.specs(copy, made)
+        self.assertEqual(len(made), 1)
+        self.assertFalse(roads._marked(f.__dict__))
+        self.assertTrue(self.specs(f, made, fault=False)[1].complete, "the original handed out its copy's short specs")
+        self.assertEqual(len(made), 2)
+
+    def test_a_fallback_copys_rows_and_widths_stay_off_the_original(self):
+        # (the short side's two entries filled in place: a row the copy made short of a source reached the original,
+        # which handed it out as short of its own lidar rule only)
+        import numpy as np
+        import roads
+        import roadsys
+        f = self.layer()
+        st = f.__dict__
+        roads._short_rows_entry(st, "lidar-rule").raw[7] = ["rule"]
+        roads._short_put(st, "_structure_w", (np.zeros(1, np.uint8), np.full(1, np.nan)), "lidar-rule")
+        for name in ("_level_layer", "_level_layer@twin"):
+            roads._short_put(st, name, (object(),), "lidar-rule")
+
+        def cell(_key):
+            revisit.fault(lidar=True, here=True)
+            return f
+        with revisit.scope():
+            copy = roadsys._road_layer(cell, "k", {})
+            ct = copy.__dict__
+            self.assertEqual(roads._short_rows_get(ct, "raw", [7]), {7: ["rule"]}, "the copy starts with the rows made")
+            for part in ("raw", "rul", "lvl"):
+                roads._rows_put(ct, None, part, [0], [["short"]], "ordinary")
+                self.assertEqual(roads._short_rows_get(ct, part, [0]), {0: ["short"]})
+                self.assertEqual(roads._short_rows_get(st, part, [0]), {}, part)
+            sk, sw = roads._short_get(ct, "_structure_w")
+            sw[0], sk[0] = 9.0, 2
+            sk, sw = roads._short_get(st, "_structure_w")
+            self.assertEqual(int(sk[0]), 0)
+            self.assertTrue(np.isnan(sw[0]))
+            for name in ("_level_layer", "_level_layer@twin"):
+                self.assertIs(roads._short_get(ct, name), roads._MISS)
+                self.assertIsNot(roads._short_get(st, name), roads._MISS)
+        self.assertEqual(st["_faulty"]["rows"][1], "lidar-rule")
+        self.assertTrue(roads._marked(ct))
+        self.assertFalse(roads._marked(st))
 
 
 if __name__ == "__main__":

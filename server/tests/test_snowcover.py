@@ -476,10 +476,12 @@ class LayersTest(unittest.TestCase):
         there and leaves the roads; off, the listing is today's."""
         import tempfile
         import surface as sf
+        from PIL import Image
         n = 64
         idx = np.full((n, n), sf.GRASS, np.uint8)
         idx[:, 20:24] = sf.ASPHALT
         idx[40:, :10] = sf.FOREST
+        idx[40:, 50:] = sf.WET                      # (a marsh: a layer past the first 20, its mask rewritten too)
         q = np.zeros((n, n), np.uint16)
         frame = geodesy.EnuFrame(*PLAINS)
         with tempfile.TemporaryDirectory() as d:
@@ -498,10 +500,12 @@ class LayersTest(unittest.TestCase):
                     k = sf.snow_layers(d, name, masks, look, 0.0, 0.0, 1.0)
                     _, _, _, lay, _ = sf._read_ter(f"{d}/{name}")
                     if want:
-                        land = np.isin(was, (sf.GRASS, sf.FOREST))
+                        land = np.isin(was, (sf.GRASS, sf.FOREST, sf.WET))
                         self.assertEqual(k, int(land.sum()))
                         self.assertTrue((lay[was == sf.ASPHALT] == sf.ASPHALT).all(), "the roads stay theirs")
                         self.assertTrue((lay[land] == sf.SNOW).all())
+                        with Image.open(f"{d}/{masks[sf.WET]}") as im:
+                            self.assertFalse(np.asarray(im).any(), "no marsh left in its mask")
                     else:
                         self.assertEqual(k, 0, "D2: not deep, the land layers stay")
 

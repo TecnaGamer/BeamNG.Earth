@@ -35,6 +35,12 @@ struct Work {
     cancelled: Flag,
 }
 
+struct Pending {
+    id: u64,
+    cancelled: Flag,
+    follow: bool,
+}
+
 pub struct Pool {
     submit: Option<mpsc::SyncSender<Work>>,
     results: mpsc::Receiver<(Flag, Box<Completion>)>,
@@ -44,7 +50,7 @@ pub struct Pool {
     wake: Wake,
     reuse: Arc<OnceLock<Mutex<Reuse>>>,
     clock: (f64, Instant),
-    pending: Vec<(u64, Flag)>,
+    pending: Vec<Pending>,
 }
 
 /// The queue as the only worker sees it, also in the middle of a job.
@@ -270,18 +276,23 @@ impl Pool {
     pub fn can_submit(&self, id: u64) -> bool {
         self.submit.is_some()
             && self.pending() < self.capacity
-            && self.pending.iter().filter(|(c, _)| *c == id).count() < self.credits
+            && self.of(id).count() < self.credits
     }
 
-    /// Submit in request order. A newer anchor preparation supersedes older
-    /// builds from this client. Finish a rejected reservation on the host.
+    fn of(&self, id: u64) -> impl Iterator<Item = &Pending> {
+        self.pending.iter().filter(move |p| p.id == id)
+    }
+
+    /// Submit in request order. A newer anchor preparation supersedes older ones
+    /// from this client, a teleport also its follow blocks. Finish a rejected
+    /// reservation on the host.
     pub fn try_submit(&mut self, job: First) -> Result<(), Box<Completion>> {
         let id = job.connection();
         if !self.can_submit(id) {
             return Err(Box::new(job.cancel()));
         }
         let cancelled = Arc::new(AtomicBool::new(false));
-        let follow = job.is_follow();
+        let (follow, teleport) = (job.is_follow(), job.is_teleport());
         let work = Work {
             job,
             cancelled: cancelled.clone(),
@@ -295,25 +306,44 @@ impl Pool {
         if follow {
             // A follow request must not cancel a pending teleport or another
             // block still being loaded for the current drive.
-            self.pending.push((id, cancelled));
+            self.push(id, cancelled);
         } else {
+            if teleport {
+                self.cancel(id);
+            }
             self.admit(id, cancelled);
         }
+        self.pending.last_mut().expect("just added").follow = follow;
         Ok(())
     }
 
     fn admit(&mut self, id: u64, flag: Flag) {
-        self.cancel(id);
-        self.pending.push((id, flag));
+        self.supersede(id);
+        self.push(id, flag);
     }
 
-    /// Signal queued and running work. A finished revision may still need
-    /// retirement, so pass every result to finish_raw_first after disconnect.
+    fn push(&mut self, id: u64, cancelled: Flag) {
+        self.pending.push(Pending {
+            id,
+            cancelled,
+            follow: false,
+        });
+    }
+
+    /// Cancel older anchor preparations only. Until the game commits a rebase or
+    /// a map view, it drives in the current frame and still needs its next block.
+    pub fn supersede(&mut self, id: u64) {
+        for own in self.of(id).filter(|p| !p.follow) {
+            own.cancelled.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Signal all queued and running work of a client that leaves its place.
+    /// A finished revision may still need retirement, so pass every result to
+    /// finish_raw_first after disconnect.
     pub fn cancel(&mut self, id: u64) {
-        for (connection, flag) in &self.pending {
-            if *connection == id {
-                flag.store(true, Ordering::Relaxed);
-            }
+        for own in self.of(id) {
+            own.cancelled.store(true, Ordering::Relaxed);
         }
     }
 
@@ -327,7 +357,7 @@ impl Pool {
         let index = self
             .pending
             .iter()
-            .position(|(_, token)| Arc::ptr_eq(token, flag))
+            .position(|own| Arc::ptr_eq(&own.cancelled, flag))
             .expect("one credit per terrain result");
         self.pending.swap_remove(index);
     }
@@ -335,8 +365,8 @@ impl Pool {
     /// Stop admitting work and join all workers. Drain remaining completions
     /// before dropping the pool so the host can release outstanding files.
     pub fn shutdown(&mut self) {
-        for (_, flag) in &self.pending {
-            flag.store(true, Ordering::Relaxed);
+        for own in &self.pending {
+            own.cancelled.store(true, Ordering::Relaxed);
         }
         self.submit.take();
         for worker in self.workers.drain(..) {
@@ -401,6 +431,35 @@ mod tests {
         assert!(!pool.can_submit(44));
         pool.release(&other);
         assert_eq!(pool.pending(), 0);
+    }
+
+    #[test]
+    fn a_new_frame_keeps_the_follow_block_until_the_player_leaves() {
+        let mut pool = Pool::new(session(), PathBuf::new(), 4, 1, 4).unwrap();
+        let [block, old, rebase, other] = [(); 4].map(|()| Flag::default());
+        for (id, flag) in [(42, &block), (43, &other)] {
+            pool.push(id, flag.clone());
+            pool.pending.last_mut().unwrap().follow = true;
+        }
+        pool.admit(42, old.clone());
+        pool.admit(42, rebase.clone());
+        let set = |flags: [&Flag; 4]| flags.map(|f| f.load(Ordering::Relaxed));
+        assert_eq!(
+            set([&block, &old, &rebase, &other]),
+            [false, true, false, false]
+        );
+        pool.supersede(42);
+        assert_eq!(
+            set([&block, &old, &rebase, &other]),
+            [false, true, true, false]
+        );
+        pool.cancel(42);
+        assert_eq!(
+            set([&block, &old, &rebase, &other]),
+            [true, true, true, false]
+        );
+        pool.shutdown();
+        assert!(other.load(Ordering::Relaxed));
     }
 
     #[test]

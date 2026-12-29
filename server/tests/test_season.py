@@ -11,6 +11,16 @@ import season  # noqa: E402
 
 
 class AmountsTest(unittest.TestCase):
+    def test_manual_date_is_exact_and_independent_of_today(self):
+        today = datetime.date(2026, 7, 1)
+        for mode, day in (("01-01", 1), ("02-29", 60), ("03-01", 60), ("10-27", 300), ("12-31", 365)):
+            date = datetime.date(2001, 1, 1) + datetime.timedelta(days=day - 1)
+            for lat in (40.0, -40.0, 5.0):
+                self.assertEqual(season.amounts_for(mode, lat, today), season.season_amounts(date, lat))
+                self.assertEqual(season.season_key(mode, lat, today), (mode, season.WINTER_GRADE_REV))
+        self.assertEqual(season.amounts_for("10-27", 40.0)["fall"], 1.0)
+        self.assertEqual(season.amounts_for("01-15", -40.0)["winter"], 0.0)
+
     def test_fall_by_date_and_latitude(self):
         md = season.season_amounts(datetime.date(2026, 10, 14), 39.2)["fall"]
         self.assertGreater(md, 0.3)
@@ -121,6 +131,11 @@ class FarTexKeyTest(unittest.TestCase):
             november = earthd.Server.tex_key(srv, anchor, tile, 256)
             self.assertNotEqual(october, november)
             self.assertEqual(earthd.Server.tex_key(srv, anchor, tile, 256), november)
+            im.season_mode = "10-27"
+            manual = earthd.Server.tex_key(srv, anchor, tile, 256)
+            self.assertNotIn(manual, (october, november))
+            im.season_mode = "10-28"
+            self.assertNotEqual(earthd.Server.tex_key(srv, anchor, tile, 256), manual)
         finally:
             season.utc_today = real
 

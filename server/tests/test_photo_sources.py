@@ -23,6 +23,20 @@ class PhotoSourcesTest(unittest.TestCase):
         self.assertIn("virginia", got)          # (its box reaches Baltimore: the next in the chain)
         self.assertNotIn("md6in", buildings._photo_sources(geodesy.EnuFrame(40.7, -74.0), -50, -50, 50, 50))
 
+    def test_new_zealands_roofs_never_wait_for_linz(self):
+        """LINZ's photos are the ground's only: a road tile there asks for no roof photo, waits for none and is not
+        built again for want of one (its picture takes many reads: 8 s a tile while the bucket did not answer)."""
+        import revisit
+        wellington, box = geodesy.EnuFrame(-41.2865, 174.7762), (-128, -128, 128, 128)
+        with mock.patch.object(imagery, "DEFAULT_CHAIN", ("md6in", "nzortho", "eox2016")), \
+                mock.patch.object(buildings, "_photo_reader_live", side_effect=AssertionError("a photo was asked for")):
+            self.assertEqual(buildings._photo_sources(wellington, *box), ())
+            with revisit.scope() as build:
+                fut = buildings.RoofPhotoFuture(wellington, *box, "/nowhere")
+                self.assertIsNone(fut.fut)
+                self.assertIsNone(fut.colours([np.zeros((4, 2))]))
+            self.assertTrue(build.complete)
+
     def test_any_size_asked_is_rendered_in_whole_cells(self):
         asked = []
 

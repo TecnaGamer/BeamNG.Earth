@@ -11,8 +11,10 @@ import logging
 import math
 import os
 import struct
+import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 import urllib.error
@@ -21,7 +23,8 @@ from unittest import mock
 
 import numpy as np
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+SERVER = str(Path(__file__).resolve().parents[1])
+sys.path.insert(0, SERVER)
 import blockworker  # noqa: E402
 import cdae  # noqa: E402
 import jobtrace  # noqa: E402
@@ -952,6 +955,276 @@ class FetchModelTest(unittest.TestCase):
             self.assertEqual(data, payload)
 
 
+class FetchedOnceTest(unittest.TestCase):
+    """_fetched_once: one request for all who start together, none waits for ever; prefetch_near fills the same files."""
+    XML = (b'<osm><node id="1" lat="48.0" lon="2.0"/><node id="2" lat="48.0" lon="2.001"/>'
+           b'<node id="3" lat="48.001" lon="2.001"/><node id="4" lat="48.001" lon="2.0"/><way id="9">'
+           b'<nd ref="1"/><nd ref="2"/><nd ref="3"/><nd ref="4"/><nd ref="1"/><tag k="3dmr" v="7"/></way></osm>')
+
+    def net(self, slow=0.0):
+        urls = []
+
+        def fetch(url, timeout):
+            urls.append(url)
+            time.sleep(slow)
+            if "/search/" in url:
+                return b"[7]" if url.endswith("/1") else b"[]"
+            return b'{"id": 7, "lat": 48.0004, "lon": 2.0004}' if "/info/" in url else self.XML
+        return urls, mock.patch("threedmr._urllib_fetch", side_effect=fetch)
+
+    def test_tiles_that_start_together_ask_once(self):
+        with tempfile.TemporaryDirectory() as d:
+            urls, net = self.net(slow=0.1)
+            got = []
+
+            def tile():
+                got.append([threedmr.model_position(m, d) for m in threedmr.region_ids(48.0, 2.0, d)])
+            with net:
+                ts = [threading.Thread(target=tile) for _ in range(4)]
+                [t.start() for t in ts]
+                [t.join(30) for t in ts]
+            self.assertEqual(len(got), 4)
+            self.assertTrue(all(g == got[0] for g in got))
+            self.assertEqual(got[0][0][3], "osm")
+            self.assertEqual(len(urls), len(set(urls)), "no request twice")
+            self.assertEqual(len(urls), 4, "two search pages, the record, the map")
+            self.assertEqual([f for f in os.listdir(os.path.join(d, "threedmr_cache")) if f.endswith(".lock")], [])
+
+    def test_prefetch_then_no_request_and_no_fault(self):
+        with tempfile.TemporaryDirectory() as d:
+            urls, net = self.net()
+            with net:
+                self.assertEqual(threedmr.prefetch_near(48.0, 2.0, d), 1)       # (its own square only)
+                n = len(urls)
+                self.assertEqual(len(set(urls)), n)
+                self.assertEqual(n, 4, "one square: two search pages, the record, the map")
+                mid, = threedmr.region_ids(48.01, 2.01, d)
+                self.assertEqual(threedmr.model_position(mid, d)[3], "osm")
+                self.assertEqual(len(urls), n, "the tile finds the files")
+        with tempfile.TemporaryDirectory() as d, mock.patch("threedmr._urllib_fetch", side_effect=OSError("down")), \
+                mock.patch("revisit.fault", side_effect=AssertionError("no build here")):
+            self.assertEqual(threedmr.prefetch_near(48.2, 2.2, d), 0)
+
+    def test_a_hung_or_dead_or_failed_holder_holds_nobody(self):
+        import xproc
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "a.json")
+            lock = threedmr._lock_path(path)
+
+            def kept():
+                return open(path).read() if os.path.exists(path) else None
+            self.assertTrue(xproc.take(lock))          # (alive, never done)
+            try:
+                t0, left = time.monotonic(), []
+                self.assertEqual(threedmr._fetched_once(path, kept, lambda s, mine: left.append((s, mine)) or "own", 1.0), "own")
+                self.assertLess(time.monotonic() - t0, 10.0)
+                self.assertTrue(0.05 < left[0][0] <= 0.55 and left[0][1] is False, left)
+                self.assertTrue(os.path.exists(xproc.where(lock)), "the holder's lock is left alone")
+            finally:
+                xproc.release(lock)
+            with mock.patch("xproc.alive", return_value=False):
+                self.assertTrue(xproc.take(lock))
+                self.assertEqual(threedmr._fetched_once(path, kept, lambda s, mine: "after", 60.0), "after")
+            with self.assertRaises(OSError):
+                threedmr._fetched_once(path, kept, mock.Mock(side_effect=OSError("down")), 60.0)
+            self.assertEqual(threedmr._fetched_once(path, kept, lambda s, mine: "next", 60.0), "next", "its lock released")
+
+
+    def test_a_process_that_dies_holding_the_request(self):
+        import xproc
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "a.json")
+            lock = threedmr._lock_path(path)
+            code = "import os, sys, xproc; assert xproc.take(sys.argv[1]); os._exit(0)"
+            subprocess.run([sys.executable, "-c", code, lock], cwd=SERVER, check=True, timeout=60)
+            self.assertTrue(os.path.exists(xproc.where(lock)), "left behind")
+            t0 = time.monotonic()
+            self.assertEqual(threedmr._fetched_once(path, lambda: None, lambda s, mine: "own", 120.0), "own")
+            self.assertLess(time.monotonic() - t0, 15.0)
+            self.assertFalse(os.path.exists(xproc.where(lock)))
+
+    def test_several_processes_ask_once(self):
+        code = """
+import sys, time, os
+from unittest import mock
+import threedmr
+from tests.test_threedmr import FetchedOnceTest
+d, log, go = sys.argv[1:]
+def fetch(url, timeout):
+    with open(log, "a") as f:
+        f.write(url + chr(10))
+    time.sleep(0.5)
+    if "/search/" in url:
+        return b"[7]" if url.endswith("/1") else b"[]"
+    return b'{"id": 7, "lat": 48.0004, "lon": 2.0004}' if "/info/" in url else FetchedOnceTest.XML
+while not os.path.exists(go):
+    time.sleep(0.01)
+with mock.patch("threedmr._urllib_fetch", side_effect=fetch):
+    print([threedmr.model_position(m, d)[3] for m in threedmr.region_ids(48.0, 2.0, d)])
+"""
+        with tempfile.TemporaryDirectory() as d:
+            log, go = os.path.join(d, "urls"), os.path.join(d, "go")
+            ps = [subprocess.Popen([sys.executable, "-c", code, d, log, go], cwd=SERVER, stdout=subprocess.PIPE,
+                                   stderr=subprocess.DEVNULL, text=True) for _ in range(4)]
+            time.sleep(3.0)
+            open(go, "w").close()
+            out = [p.communicate(timeout=90)[0].strip() for p in ps]
+            self.assertEqual(out, ["['osm']"] * 4)
+            with open(log) as f:
+                urls = f.read().split()
+            self.assertEqual(len(urls), 4, urls)
+            self.assertEqual(len(set(urls)), 4)
+
+    def test_a_hung_server_keeps_no_answer(self):
+        def hang(url, timeout):
+            time.sleep(min(timeout, 0.5))
+            raise TimeoutError("timed out")
+        for offset, what in enumerate(("search", "info")):
+            with tempfile.TemporaryDirectory() as d, mock.patch("threedmr._urllib_fetch", side_effect=hang), \
+                    mock.patch("revisit.fault"):
+                got, lat = [], 49.0 + offset
+
+                def ask():
+                    try:
+                        if what == "search":
+                            got.append(threedmr.region_ids(lat, 2.0, d, timeout=1.0))
+                        else:
+                            got.append(threedmr.model_info(7, d, timeout=1.0))
+                    except ValueError:
+                        got.append("failed")
+                t0 = time.monotonic()
+                ts = [threading.Thread(target=ask) for _ in range(2)]
+                [t.start() for t in ts]
+                [t.join(30) for t in ts]
+                self.assertEqual(got, [{"search": [], "info": "failed"}[what]] * 2, what)
+                self.assertLess(time.monotonic() - t0, 10.0)
+                self.assertEqual([f for _r, _d, fs in os.walk(d) for f in fs], [], what + ": nothing kept, no lock")
+
+    def test_a_slow_answer_to_the_first_request_serves_all(self):
+        # (3dmr.eu answers after more than half the timeout: the requests made beside the first one fail, its file is there)
+        for hang in (True, False):      # (theirs run out of time / are refused at once)
+            with self.subTest(hang=hang), tempfile.TemporaryDirectory() as d:
+                asked, got, lock = [], [], threading.Lock()
+
+                def fetch(url, timeout):
+                    with lock:
+                        asked.append(timeout)
+                        first = len(asked) == 1
+                    if first:
+                        time.sleep(3.0)
+                        return b'{"id": 7, "lat": 48.0, "lon": 2.0}'
+                    time.sleep(timeout if hang else 0.0)
+                    raise TimeoutError("timed out")
+
+                def tile():
+                    t0 = time.monotonic()
+                    try:
+                        r = threedmr.model_info(7, d, timeout=4.0)["lat"]
+                    except ValueError:
+                        r = "failed"
+                    got.append((r, time.monotonic() - t0))
+                with mock.patch("threedmr._urllib_fetch", side_effect=fetch):
+                    ts = [threading.Thread(target=tile) for _ in range(3)]
+                    [t.start() for t in ts]
+                    [t.join(30) for t in ts]
+                self.assertEqual([g[0] for g in got], [48.0] * 3)
+                self.assertEqual(len(asked), 3, "the others asked for themselves after half the time")
+                self.assertTrue(all(t <= 2.1 for t in asked[1:]), asked)
+                self.assertLess(max(g[1] for g in got), 5.0)
+
+    def test_a_hung_osm_holder(self):
+        # (a ring asked for beside it is kept; no answer: the holder's late ring counts, else nothing is kept)
+        import xproc
+        for late in (False, True):
+            for reply in (self.XML, b""):
+                with self.subTest(late=late, reply=len(reply)), tempfile.TemporaryDirectory() as d, \
+                        mock.patch.object(threedmr, "_osm_down_until", 0.0), \
+                        mock.patch("threedmr._urllib_fetch", return_value=reply) as fetch:
+                    path = threedmr._ring_cache_path(d, 48.0, 2.0, 7)[1]
+                    lock = threedmr._lock_path(path)
+                    self.assertTrue(xproc.take(lock))
+                    ring = [[0.0, 0.0], [9.0, 0.0], [9.0, 9.0], [0.0, 9.0]]
+                    t = threading.Timer(1.5, threedmr._write_cached,
+                                        (path, json.dumps({"ring": ring, "tagged": True}).encode()))
+                    if late:
+                        t.start()
+                    try:
+                        t0 = time.monotonic()
+                        got, tagged = threedmr._osm_ring_cached(48.0, 2.0, 7, d, timeout=2.0)
+                        self.assertLess(time.monotonic() - t0, 3.0)
+                    finally:
+                        xproc.release(lock)
+                        if late:
+                            t.join()
+                    self.assertLessEqual(fetch.call_args[0][1], 1.0)
+                    self.assertEqual(got is not None and tagged, bool(reply) or late)
+                    self.assertEqual("ring" in threedmr._read_ring(path), bool(reply) or late)
+
+    def test_writers_of_one_file_never_share_a_temporary_name(self):
+        with tempfile.TemporaryDirectory() as d:
+            ring, errors = np.array([[0.0, 0.0], [9.0, 0.0], [9.0, 9.0], [0.0, 9.0]] * 200), []
+            together = threading.Barrier(6, timeout=30)
+
+            def write():
+                try:
+                    for k in range(60):
+                        together.wait()
+                        threedmr._seed_ring_cache(d, 48.0 + k * 0.01, 2.0, 7, ring, True)
+                        with open(threedmr._ring_cache_path(d, 48.0 + k * 0.01, 2.0, 7)[1]) as f:
+                            self.assertEqual(len(json.load(f)["ring"]), 800)
+                except Exception as e:
+                    errors.append(repr(e))
+                    together.abort()
+            ts = [threading.Thread(target=write) for _ in range(6)]
+            [t.start() for t in ts]
+            [t.join(60) for t in ts]
+            self.assertEqual(errors, [])
+            self.assertEqual(len(os.listdir(os.path.join(d, "threedmr_cache"))), 60, "no temporary file left")
+
+    def test_the_lock_is_not_in_the_games_folder(self):
+        with tempfile.TemporaryDirectory() as d:
+            seen = []
+
+            def fetch(url, timeout):
+                seen.extend(f for _r, _d, fs in os.walk(d) for f in fs)
+                self.assertTrue(os.path.exists(threedmr._lock_path(os.path.join(d, "threedmr_cache", "info_7.json"))))
+                return b'{"id": 7}'
+            with mock.patch("threedmr._urllib_fetch", side_effect=fetch):
+                threedmr.model_info(7, d)
+            self.assertEqual(seen, [])
+
+    def test_prefetch_stops_when_another_place_is_wanted(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch("threedmr.region_ids", return_value=list(range(20))), \
+                mock.patch("threedmr.model_position") as pos:
+            threedmr.prefetch_near(48.0, 2.0, d, wanted=lambda: pos.call_count < 4)
+            self.assertLess(pos.call_count, 8)
+        self.assertTrue(threedmr.same_region((48.1, 2.1), (48.4, 2.4)))
+        self.assertFalse(threedmr.same_region((48.1, 2.1), (48.1, 2.6)))
+        self.assertFalse(threedmr.same_region((0.1, 0.1), (-0.1, 0.1)))
+
+    def test_two_places_at_once(self):
+        first_two = threading.Barrier(2, timeout=10)
+
+        def fetch(url, timeout):
+            if "/search/" in url:
+                if url.endswith("/1"):
+                    first_two.wait()        # (both places' requests are in flight together: neither waits for the other)
+                    return b"[7]" if "/48." in url else b"[8]"
+                return b"[]"
+            if "/info/" in url:
+                return b'{"lat": 48.0004, "lon": 2.0004}' if url.endswith("/7") else b'{"lat": 40.0004, "lon": -73.9996}'
+            return b"<osm/>"
+        with tempfile.TemporaryDirectory() as d, mock.patch("threedmr._urllib_fetch", side_effect=fetch):
+            got = {}
+            ts = [threading.Thread(target=lambda p=p: got.__setitem__(p, threedmr.prefetch_near(*p, d)))
+                  for p in ((48.2, 2.2), (40.2, -73.8))]
+            [t.start() for t in ts]
+            [t.join(30) for t in ts]
+            self.assertEqual(sorted(got.values()), [1, 1])
+            self.assertEqual(threedmr.model_info(7, d)["lat"], 48.0004)
+            self.assertEqual(threedmr.model_info(8, d)["lat"], 40.0004)
+
+
 class RegionIdsTest(unittest.TestCase):
     """region_ids: one cached, paged search per REGION_DEG square (not two per road tile)."""
 
@@ -1038,9 +1311,7 @@ class SearchIdsTest(unittest.TestCase):
                 ids = threedmr.search_ids(1.0, 2.0, 100, d)
             self.assertEqual(ids, [])
             cache = os.path.join(d, "threedmr_cache")
-            self.assertFalse(
-                os.path.isdir(cache), "a failed search leaves nothing cached"
-            )
+            self.assertEqual(os.listdir(cache) if os.path.isdir(cache) else [], [], "a failed search leaves nothing cached")
 
     def test_failed_fetch_faults_the_revisit_build(self):
         calls = []
@@ -1071,9 +1342,7 @@ class ModelInfoTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     threedmr.model_info("24", d)
             cache = os.path.join(d, "threedmr_cache")
-            self.assertFalse(
-                os.path.isdir(cache), "a failed info fetch leaves nothing cached"
-            )
+            self.assertEqual(os.listdir(cache) if os.path.isdir(cache) else [], [], "a failed info fetch leaves nothing cached")
 
     def test_an_error_record_is_kept_and_read_back_as_on_dev(self):
         # (tq515 fallback D, Codex g1: an info reply with no coordinates, {"error": ...}, is stored as dev stores it, so
@@ -1420,6 +1689,19 @@ class SupportZTest(unittest.TestCase):
         # one vertex per 0.5 m layer: the cumulative SUPPORT_SHARE share is reached 50 m up the mesh -
         # far past SUPPORT_DZ_CAP, so the bare minimum stands (an openwork tower's legs, not debris)
         self.assertAlmostEqual(threedmr._support_z(z), float(z.min()), places=6)
+
+    def test_authored_storefront_beds_its_floor_when_roof_vertices_dominate(self):
+        roof, triangles = self._grid_plate(11, 3.)
+        vertices = np.vstack([roof, [[0., 0., 0.], [1., 0., 0.]]])
+        triangles = np.vstack([triangles, [[0, len(roof), len(roof) + 1]]])
+        self.assertEqual(threedmr._support_z(vertices[:, 2]), 3.)
+        with tempfile.TemporaryDirectory() as directory:
+            result = threedmr.write_model(directory, "store", vertices, triangles,
+                                          vertices[:, :2], None, None, 10., authored_floor=True)
+            decoded = cdae.read(os.path.join(directory, result["shape"]))
+            verts = cdae.mesh_arrays(decoded["meshes"][0])["verts"]
+            self.assertAlmostEqual(float(verts[:, 2].min()), 9.8, places=3)
+            self.assertAlmostEqual(float(verts[:, 2].max()), 12.8, places=3)
 
     def test_write_model_beds_the_plate_not_the_debris_below_it(self):
         plate, plate_tris = self._grid_plate(
@@ -1936,8 +2218,8 @@ def _http_error(code):
 
 
 class FetchFailureTest(unittest.TestCase):
-    """tq515 (fallback D): the failure cases of the OSM /map and 3dmr.eu lookups behave as before tq515 (backlog: a
-    durable failure record with an expiry, ~/bnge-aiops/handoffs/tq515-backlog-real-fix.md)."""
+    """tq515 (fallback D): the failure cases of the 3dmr.eu lookups behave as before tq515; of the OSM /map ones only a
+    refusal is an answer (a failure: test_threedmr_fit.FailedLookupTest)."""
 
     def test_a_4xx_is_an_answer_stored(self):
         # (OSM's 4xx for a box - 400 for too many nodes, say - is its answer: "no ring", stored, not asked again)
@@ -1949,7 +2231,7 @@ class FetchFailureTest(unittest.TestCase):
                 self.assertIsNone(threedmr.osm_polygon_position(0.0, 0.0, 7, d))
                 self.assertEqual(fetch.call_count, 1)
                 self.assertTrue(b.complete)
-                with open(threedmr._ring_cache_path(d, 0.0, 0.0)[1]) as f:
+                with open(threedmr._ring_cache_path(d, 0.0, 0.0, 7)[1]) as f:
                     self.assertEqual(json.load(f), {"ring": None, "tagged": False})
 
     def test_a_cut_search_reply_raises_as_on_dev(self):
@@ -1993,8 +2275,8 @@ class FeatureVersionTest(unittest.TestCase):
     """FEATURE_VERSION in the roads revisit-cache key: a tile built before 3dmr geo-search existed must not
     come back from the cache without it running."""
 
-    def test_version_is_29(self):
-        self.assertEqual(threedmr.FEATURE_VERSION, 29)
+    def test_version_is_35(self):
+        self.assertEqual(threedmr.FEATURE_VERSION, 35)
 
     def test_revisit_key_changes_with_feature_version(self):
         base = (

@@ -291,5 +291,21 @@ class NavPlausible(unittest.TestCase):
         self.assertTrue(bridgetypes.nav_plausible(5.0, 20.0, 2))        # a short span: only 3-80 m
 
 
+class ShortestCurveTest(unittest.TestCase):
+    def test_a_shorter_try_is_the_same_curve(self):
+        """curve_profile's shortest curve (0.12 of DECK_CURVE_K) is DECK_CURVE_KMIN's already: a shorter one, tried too
+        until 2026-12-27, is the same line to the last bit."""
+        self.assertLessEqual(roads.DECK_CURVE_K * 0.12, roads.DECK_CURVE_KMIN)
+        rng = np.random.default_rng(11)
+        for _ in range(40):
+            L = float(rng.uniform(20, 900))
+            s = np.linspace(0, L, max(int(L / 4), 3))
+            want = np.interp(s, np.linspace(0, L, 6), rng.uniform(0, 14, 6))
+            cap = np.minimum(0.08 * s, 0.08 * (L - s)) + rng.uniform(1, 9)
+            args = (s, np.minimum(want, cap), cap, 0.0, 0.0, 0.01, -0.02, L / (len(s) - 1), L)
+            a, b = (roads._curve_try(*args, roads.DECK_CURVE_K * k, 20) for k in (0.12, 0.067))
+            self.assertEqual(a.tobytes(), b.tobytes())
+
+
 if __name__ == "__main__":
     unittest.main()

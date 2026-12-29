@@ -73,12 +73,43 @@ class Seat:
                 for node, z in hits.items():
                     tops.setdefault(node, z)
         self._tops = [(i, j, tops[i, j]) for i, j in sorted(tops)]
+        self._set_extent()
+        self.cacheable = reads.complete
+        self.key = ("deckseat", FORMAT, inputs.hexdigest()) if reads.inputs_complete else None
+
+    def snapshot(self):
+        """This seat as plain data for Seat.again, in another process of this session (blockworker._build's seat_kept):
+        None unless every input was there (cacheable)."""
+        if self.key is None or not self.cacheable:
+            return None
+        r = self._raises
+        return {"key": self.key, "q": self.q, "box": tuple(map(float, self.box)),
+                "raises": (np.array(list(r), np.int64).reshape(-1, 2), np.array(list(r.values()), np.float64)),
+                "tops": (np.array([t[:2] for t in self._tops], np.int64).reshape(-1, 2),
+                         np.array([t[2] for t in self._tops], np.float64))}
+
+    @classmethod
+    def again(cls, frame, cell_fn, q, box, kept):
+        """The seat snapshot() was taken of, nothing read or solved: the caller has checked that no input changed
+        (blockcache.ground_guard). None when it is another box's or quantum's."""
+        import heightmap
+        if kept["q"] != float(q) or kept["box"] != tuple(map(float, box)):
+            return None
+        self = cls.__new__(cls)
+        self.frame, self.cell_fn, self.box = frame, cell_fn, box
+        self.q, self.s = float(q), float(heightmap.SQUARE)
+        (at, dz), (top_at, z) = kept["raises"], kept["tops"]
+        self._raises = {(i, j): d for (i, j), d in zip(at.tolist(), dz.tolist())}
+        self._tops = [(i, j, t) for (i, j), t in zip(top_at.tolist(), z.tolist())]
+        self._set_extent()
+        self.cacheable, self.key = True, kept["key"]
+        return self
+
+    def _set_extent(self):
         self._raise_extent = None
         if self._raises:
             indices = np.asarray(list(self._raises))
             self._raise_extent = ((indices.min(axis=0) - 1) * self.s, (indices.max(axis=0) + 1) * self.s)
-        self.cacheable = reads.complete
-        self.key = ("deckseat", FORMAT, inputs.hexdigest()) if reads.inputs_complete else None
 
     def _end_boxes(self, box):
         """The canonical boxes of the hand-over ends round the frame box (their own, snapped out to the lattice)."""
@@ -224,7 +255,9 @@ class ContentBands:
         self.frame, self.cell_fn = frame, cell_fn
         self.short = False
         self._windows = {}
+        self._window_ends = {}          # _windows' key -> its deck ends (earthfast.RoadsysEnds)
         self.kept_supports = set()
+        self._last = None
 
     @functools.cached_property
     def layers(self):
@@ -302,8 +335,11 @@ class ContentBands:
                 ends = roadsys._ends_from(frame, self.cell_fn, keys, region, snapshot=dict(self.layers))
             self.short |= not reads.inputs_complete
             if len(self._windows) >= 64:
+                self._window_ends.pop(next(iter(self._windows)), None)
                 self._windows.pop(next(iter(self._windows)))
+            self._window_ends[cache_key] = ends
             self._windows[cache_key] = ends.boxes(2.0 * heightmap.SQUARE) if ends is not None else ()
+        self._last = cache_key
         return frame, self._windows[cache_key]
 
     def candidates(self, xy, pad):
@@ -353,6 +389,35 @@ class ContentBands:
             for i in np.flatnonzero(~hit):
                 hit[i] = self.intersects(xy[i], pad)
         return hit
+
+    def modules(self, xy, pad):
+        """[bool] of a barrier run's modules (their middles (n, 2), each reaching pad): its ground is one a deck's seat
+        can raise for some anchor (RoadsysEnds.seat_band), so a content tile leaves it out. Only those modules: the rest
+        of the run stands (GitHub #1650: one bridge on a mountain road took all of the road's rails with it)."""
+        xy = np.asarray(xy, np.float64).reshape(-1, 2)
+        hit = np.zeros(len(xy), bool)
+        if not len(xy) or not self.nearby:
+            return hit
+        if np.isfinite(xy).all():       # (a run with no end's box near its bounds: one look)
+            corners = np.array([xy.min(axis=0), xy.max(axis=0)])
+            if self.window(corners, pad)[1] is not None and next(self.candidates(corners, pad), None) is None:
+                return hit
+        hit = self.points(xy, pad)
+        for i in np.flatnonzero(hit):
+            hit[i] = self._seated(xy[i], pad)
+        return hit
+
+    def _seated(self, p, pad):
+        """Does p, or a point pad from it, lie in a deck end's seat band (True where the ends are not known)?"""
+        import geotiles
+        self._last = None
+        frame, _boxes = self.window(p[None], pad)
+        ends = self._window_ends.get(self._last)
+        if ends is None:
+            return True
+        q = p + np.array([[0., 0.], [pad, 0.], [-pad, 0.], [0., pad], [0., -pad]])
+        q = np.round(geotiles.world_xy_map(self.frame, frame, q), 6)
+        return any(ends.seat_band(q[:, 0].tolist(), q[:, 1].tolist()))
 
     def clear_wires(self, props, wires, context):
         """Decide each physical span once, with every conductor and both supports present.

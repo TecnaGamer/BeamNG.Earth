@@ -14,6 +14,54 @@ class RockFaceTest(unittest.TestCase):
     def setUp(self):
         self.frame = geodesy.EnuFrame(46.59, 7.91, 0.0)
 
+    def test_block_axes_follow_the_active_photo_source(self):
+        from unittest.mock import patch
+        import genground
+        for enabled in (True, False):
+            with patch.object(genground, "ON", enabled):
+                got = rockface.block_axes(-512.5, -513., 1024)
+                expected = rockface.block_axes(-512.5, -513., 1024, enabled)
+                for axis, reference in zip(got, expected):
+                    np.testing.assert_array_equal(axis, reference)
+
+    def test_shifted_block_and_mesh_paint_the_same_cliff(self):
+        def hills(x, y):
+            return x + ((x + y[:, None]) % 48) * 0.5
+
+        rgb = np.full((128, 128, 3), (60, 140, 50), np.uint8)
+        for step in (2, 4, 8):
+            axis = np.arange(0, 129, step)
+            mesh = hills(axis, axis)
+            grid = rockface.tile_grid(mesh, 128, True)
+            self.assertTrue(np.shares_memory(mesh, grid))
+            self.assertIs(rockface.tile_grid(mesh, 128, False), mesh)
+            far = rockface.rock(rgb, self.frame, 0, 0, 128, grid, 0, 0, 128 / (len(grid) - 1))
+            self.assertFalse(np.array_equal(far, rgb))
+            for origin in (-512.5, -385.0, -0.5):
+                xs, ys, spacing = rockface.block_axes(origin, origin, 1024, True)
+                self.assertLessEqual(xs[0], origin)
+                self.assertGreaterEqual(xs[-1], origin + 1024)
+                near = rockface.rock(rgb, self.frame, 0, 0, 128, hills(xs, ys), xs[0], ys[0], spacing)
+                np.testing.assert_array_equal(near, far)
+
+    def test_gutter_preserves_a_uniform_slope_at_the_edge(self):
+        rgb = np.full((256, 256, 3), (60, 140, 50), np.uint8)
+        sq = (-8., -8., 144.)
+        tile = np.tile(np.arange(17) * 10., (17, 1))
+        wider = np.tile(np.arange(-1, 18) * 10., (19, 1))
+        near = rockface.rock(rgb, self.frame, *sq, wider, -8., -8., 8.)
+        far = rockface.tile_rock(rgb, self.frame, sq, tile, 0., 0., 128., True)
+        np.testing.assert_array_equal(near, far)
+        old = rockface.tile_rock(rgb, self.frame, sq, tile, 0., 0., 128., False)
+        self.assertFalse(np.array_equal(near[:, 14], old[:, 14]))
+
+    def test_plain_photo_and_coarse_tiles(self):
+        xs, ys, step = rockface.block_axes(-512.5, -513., 1024, False)
+        self.assertEqual((len(xs), xs[0], ys[-1], step), (65, -512.5, 511., 16.))
+        for n in (9, 24, 26):
+            grid = np.zeros((n, n))
+            self.assertIs(rockface.tile_grid(grid, 128, True), grid)
+
     def test_flat_ground_unchanged(self):
         rgb = np.full((64, 64, 3), (60, 140, 50), np.uint8)
         U = np.zeros((9, 9), np.float32)

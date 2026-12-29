@@ -827,6 +827,129 @@ class AreasTest(unittest.TestCase):
         self.assertEqual(b.message()["areas"][0]["msg"], "")
         self.assertEqual(src.disk, set(cells))
 
+    def test_hong_kongs_street_lamps_are_steps_of_their_own(self):
+        """Hong Kong's street lamp records (hklamps, the world tiles' lamps) were asked inside the infrastructure cell's
+        step, which GitHub #1573 took out for France's: a step per cell there, after the cells, short when the host
+        refuses (the cell's map data stored, asked again later), counted by the estimate under the CSDI host."""
+        s = StubServer()
+
+        class Src:
+            def __init__(self):
+                self.disk, self.calls, self.fail = set(), [], netfetch.HostUnavailable("down", "u", "portal.csdi.gov.hk")
+
+            def wanted(self, key):
+                return True
+
+            def on_disk(self, key):
+                return tuple(key) in self.disk
+
+            def load(self, key, kind="demand", raise_errors=False):
+                self.calls.append((tuple(key), kind, raise_errors))
+                if self.fail is not None:
+                    raise self.fail
+                self.disk.add(tuple(key))
+        s.mapdata.hklamps = src = Src()
+        a, _ = self.make(server=s)
+        steps = a.steps(BOX)
+        hk = [st for st in steps if st[0] == "hklamps"]
+        cells = sorted({st[1:4] for st in steps if st[0] == "cell"})
+        self.assertEqual(sorted(st[1:4] for st in hk), cells, "one per cell")
+        self.assertGreater(steps.index(hk[0]), max(i for i, st in enumerate(steps) if st[0] == "cell"))
+        p = a.plan(*BOX)
+        self.assertEqual(p["missing"], sum(1 for st in steps if st[0] in ("cell", "dem", "hklamps")))
+        self.assertIn("portal.csdi.gov.hk", [h[0] for h in p["hosts"]])
+        with mock.patch.object(areas, "PASS_RETRY_S", 1e6), mock.patch.object(areas, "PASS_RETRY_MIN_S", 1e6):
+            a.start()
+            a.add(*BOX)
+            self.assertTrue(wait_for(lambda: "short" in a.message()["areas"][0]["msg"]))
+            a.close()
+        self.assertIn("Hong Kong's street lamps", a.message()["areas"][0]["msg"])
+        self.assertEqual({(c[1], c[2]) for c in src.calls}, {("predownload", True)})
+        src.fail = None
+        with mock.patch.object(areas, "PASS_RETRY_S", 0.0):
+            b, _ = self.make(server=s, start=True)
+            self.assertTrue(wait_for(lambda: b.message()["areas"][0]["state"] == "done"))
+        self.assertEqual(b.message()["areas"][0]["msg"], "")
+        self.assertEqual(src.disk, set(cells))
+
+    def test_hong_kongs_measured_buildings_are_steps_of_their_own_as_frances_are(self):
+        """The Lands Department's heights (hkbuildings.py) follow bdtopo's flow: a step per buildings cell in Hong Kong,
+        counted under its own name and host in the estimate; one that cannot be had is short (the cell's map data
+        stored, asked again later) and done once the records are on disk."""
+        s = StubServer()
+
+        class Src:
+            def __init__(self):
+                self.disk, self.calls = set(), []
+                self.fail = netfetch.HostUnavailable("down", "u", "portal.csdi.gov.hk")
+
+            def wanted(self, key):
+                return True
+
+            def on_disk(self, key):
+                return tuple(key) in self.disk
+
+            def load(self, key, kind="demand", raise_errors=False):
+                self.calls.append((tuple(key), kind, raise_errors))
+                if self.fail is not None:
+                    raise self.fail
+                self.disk.add(tuple(key))
+        s.mapdata.hkbuildings = src = Src()
+        a, _ = self.make(server=s)
+        steps = a.steps(BOX)
+        hk = [st for st in steps if st[0] == "hkbuildings"]
+        cells = sorted({st[1:4] for st in steps if st[0] == "cell"})
+        self.assertEqual(sorted(st[1:4] for st in hk), cells, "one per buildings cell")
+        p = a.plan(*BOX)
+        self.assertEqual(p["missing"], sum(1 for st in steps if st[0] in ("cell", "dem", "hkbuildings")))
+        self.assertIn(["portal.csdi.gov.hk", len(hk)], [[h, r] for h, r, _d in p["hosts"]])
+        with mock.patch.object(areas, "PASS_RETRY_S", 1e6), mock.patch.object(areas, "PASS_RETRY_MIN_S", 1e6):
+            a.start()
+            a.add(*BOX)
+            self.assertTrue(wait_for(lambda: "short" in a.message()["areas"][0]["msg"]))
+            a.close()
+        self.assertIn("Hong Kong's measured buildings:", a.message()["areas"][0]["msg"])
+        self.assertEqual({(c[1], c[2]) for c in src.calls}, {("predownload", True)})
+        self.assertEqual(len(s.mapdata.got), sum(1 for st in steps if st[0] == "cell"), "the cells' data stored")
+        src.fail = None
+        with mock.patch.object(areas, "PASS_RETRY_S", 0.0):
+            b, _ = self.make(server=s, start=True)
+            self.assertTrue(wait_for(lambda: b.message()["areas"][0]["state"] == "done"))
+        self.assertEqual(src.disk, set(cells))
+
+    def test_hkbuildings_load_says_why_for_a_saved_area(self):
+        """hkbuildings.Source.load(raise_errors=True) raises the request's error (the area's note says why); without
+        it None as before; on_disk tells a kept record set (an empty one too) without reading it."""
+        import hkbuildings
+        import mapcells
+
+        class Down:
+            def get(self, url, **kw):
+                raise netfetch.HostUnavailable("down", url, "portal.csdi.gov.hk")
+        with tempfile.TemporaryDirectory() as d:
+            src = hkbuildings.Source(d, Down())
+            key = mapcells.cell_of(22.2967, 114.2696)       # (in Hong Kong)
+            self.assertTrue(src.wanted(key))
+            with netfetch.stale_ok(True):
+                self.assertIsNone(src.load(key, "predownload"))
+                with self.assertRaises(netfetch.HostUnavailable):
+                    src.load(key, "predownload", raise_errors=True)
+            self.assertFalse(src.on_disk(key))
+
+    def test_the_stamp_names_both_measured_buildings_folders(self):
+        import mapdata as mapdatamod
+        with tempfile.TemporaryDirectory() as d:
+            md = mapdatamod.MapData(d, fetcher=netfetch.Fetcher(offline=True))
+            self.addCleanup(md.close)
+            s = StubServer()
+            s.mapdata = md
+            a = areas.Areas(self.tmp.name, s)
+            area = {"id": "a1", "s": BOX[0], "w": BOX[1], "n": BOX[2], "e": BOX[3], "route": None, "mode": "data"}
+            v = a.validity(area)
+            self.assertIsNotNone(v)
+            md.hkbuildings.dir = os.path.join(d, "hkbuildings", "v2")
+            self.assertNotEqual(a.validity(area), v)
+
     def test_a_queued_area_says_what_it_waits_for(self):
         """One area downloads at a time: one queued behind another says so, and a running one held by live play
         says that (GitHub #1573: "Queued" and nothing else)."""
@@ -1205,6 +1328,369 @@ class PredownloadShareTest(unittest.TestCase):
                     src.load(key, "predownload", raise_errors=True)
             self.assertFalse(src.on_disk(key))
 
+
+
+class PhotoSquares:
+    """An Imagery of LINZ's photos (a z15 parent of 16 z17 tiles a request) over a source that has every tile. bad: the
+    parents (x, y) with a damaged file: their tiles but the first are never written."""
+
+    def __init__(self, bad=(), parents=2):
+        import imagery
+        self.nz, self.eox = imagery.SOURCES["nzortho"], imagery.SOURCES["eox2016"]
+        self.error, self.bad, self.parents = imagery.ImageryError, set(bad), parents
+        self.lock = threading.Lock()
+        self.disk, self.asked = set(), []
+
+    def predownload_sources(self, pz, px, py, zw, fetch_probes=True, excluded=None, without=()):
+        x0, y0 = px << 17 - pz, py << 17 - pz
+        yield self.nz, [(self.nz, 17, x0 + x, y0 + y) for y in range(4) for x in range(4 * self.parents)]
+        yield self.eox, [(self.eox, 14, px, py)]
+
+    def on_disk(self, k):
+        with self.lock:
+            return k in self.disk
+
+    on_disk_or_missing = on_disk
+
+    def raw(self, src, z, x, y, kind="demand"):
+        k = (src, z, x, y)
+        with self.lock:
+            self.asked.append((src.name, z, x, y))
+        if src is self.eox:
+            with self.lock:
+                self.disk.add(k)
+            return b"tile"
+        px, py = x >> 2, y >> 2
+        tiles = [(src, z, (px << 2) + i, (py << 2) + j) for j in range(4) for i in range(4)]
+        good = tiles[:1] if (px, py) in self.bad else tiles
+        with self.lock:
+            self.disk.update(good)
+        if k not in good:
+            raise self.error("a damaged photo", damaged=True)
+        return b"tile"
+
+
+class DamagedPhotoTest(unittest.TestCase):
+    """A damaged LINZ file (imagery.ImageryError.damaged) leaves its own hole in a saved square, nothing else."""
+    setUp = AreasTest.setUp
+    make = AreasTest.make
+    STEP = ("img", 14, 100, 200, 17)
+
+    def fetch(self, im):
+        a, s = self.make()
+        s.imagery = im
+        os.makedirs(a.dir, exist_ok=True)
+        area = {"id": "a1", "paused": False}
+        a.areas.append(area)
+        return a, area
+
+    def test_the_rest_of_the_square_is_fetched(self):
+        im = PhotoSquares(bad=[(200, 400)])             # (the square's first parent)
+        a, area = self.fetch(im)
+        with self.assertRaisesRegex(areas.Short, "damaged"):
+            a._fetch(area, self.STEP)
+        nz = [k for k in im.asked if k[0] == "nzortho"]
+        self.assertEqual([k[2] >> 2 for k in nz], [200, 200, 201], "the damaged parent given up, the next one had")
+        self.assertEqual(sum(k[0] is im.nz for k in im.disk), 1 + 16)
+        self.assertIn((im.eox, 14, 100, 200), im.disk, "the next source stands in for the hole")
+        self.assertFalse(a._done_set("a1"), "asked again by the next pass")
+        im.asked.clear()
+        with self.assertRaises(areas.Short):            # (the same pass tries the step again: not rendered again)
+            a._fetch(area, self.STEP)
+        self.assertEqual(im.asked, [])
+        im.bad.clear()
+        area["_damaged"] = set()                        # (the next pass, the file whole again)
+        a._fetch(area, self.STEP)
+        self.assertIn(areas.img_key(self.STEP), a._done_set("a1"))
+        self.assertEqual(sum(k[0] is im.nz for k in im.disk), 32)
+
+    def test_a_whole_square_asks_no_other_source(self):
+        im = PhotoSquares()
+        a, area = self.fetch(im)
+        a._fetch(area, self.STEP)
+        self.assertEqual({k[0] for k in im.asked}, {"nzortho"})
+        self.assertIn(areas.img_key(self.STEP), a._done_set("a1"))
+
+    def test_any_other_failure_still_ends_the_step(self):
+        im = PhotoSquares()
+        a, area = self.fetch(im)
+        with mock.patch.object(im, "raw", side_effect=im.error("no answer")) as raw, \
+                self.assertRaises(im.error):
+            a._fetch(area, self.STEP)
+        self.assertEqual(raw.call_count, 1)
+
+
+class RockPhotoTest(unittest.TestCase):
+    """A saved area's cliffs under aerial ground: the one Sentinel-2 picture the rock takes its hue from is fetched too
+    (the imagery squares stop at the aerial photos), and a wall without it never holds the area up."""
+    BOX = (37.0, -112.004, 37.004, -112.0)
+    RED = (180, 115, 80)
+
+    def setUp(self):
+        AreasTest.setUp(self)
+        import cliffcolors
+        import imagery
+        import roadz
+        roadz.PROVIDER = None           # (another test's server's; setUp puts it back)
+        self.imagery, self.cliffcolors = imagery, cliffcolors
+        cliffcolors._tile.cache_clear()
+
+    make = AreasTest.make
+
+    def tile(self, rgb, noise=0):
+        import io
+        import numpy as np
+        from PIL import Image
+        px = np.full((256, 256, 3), rgb, np.int16) + np.random.default_rng(1).integers(-noise, noise + 1, (256, 256, 3))
+        out = io.BytesIO()
+        Image.fromarray(px.astype(np.uint8)).save(out, format="PNG")
+        return out.getvalue()
+
+    def area(self, chain="usgs,bngs2,bngs2fine", rock=True, fail=None, bad=0):
+        """(Areas, server, the URLs asked). fail: what Sentinel-2's host answers; bad: its first packs are damaged."""
+        import geotiles
+        import numpy as np
+        import revisit
+        import sheerrock
+        import tilepack
+        env = mock.patch.dict(os.environ, {self.cliffcolors.PHOTO_CHAIN_ENV: chain})
+        env.start()
+        self.addCleanup(env.stop)
+        s = StubServer()
+        asked, lock, bads = [], threading.Lock(), [bad]
+        aerial, red = self.tile((90, 110, 90), 20), self.tile(self.RED)
+        net = netfetch.Fetcher(offline=True)
+
+        def get(url, *, kind="demand", **_):
+            with lock:
+                asked.append(url)
+            if "/s2wc/" not in url:
+                return netfetch.Response(200, aerial)
+            if fail is not None:
+                raise fail(url)
+            z, px, py = (int(v) for v in url.rsplit(".", 1)[0].split("/")[-3:])
+            with lock:
+                bads[0] -= 1
+                data = b"no picture" if bads[0] >= 0 else red
+            k = self.imagery.SOURCES["bngs2"].pack
+            return netfetch.Response(200, tilepack.build(z, px, py, k, {i: data for i in range(4 ** k)}))
+        net.get = get
+        s.imagery = self.imagery.Imagery(os.path.join(self.tmp.name, "imagery"), chain.split(","), fetcher=net)
+        self.addCleanup(s.imagery.close)
+        s.rock_photo = self.cliffcolors.rock_source() if rock else ()
+        s.tints, s.builds = {}, []
+
+        def prebuild_geo(gx, gy):       # (every tile has a wall: its colour from the disk alone)
+            s.builds.append((gx, gy))
+            _, _, south, west, north, east = geotiles.info(gx, gy)
+            n = len(asked)
+            with revisit.scope():
+                tint, missing = sheerrock._tint(self.tmp.name, np.array([south, north]), np.array([west, east]))
+            self.assertEqual(len(asked), n)
+            if missing == 2:
+                return areas.NO_PHOTO
+            s.tints[gx, gy] = tint
+            s.built = (s.built or set()) | {(gx, gy)}
+            return f"k{gx}_{gy}"
+        s.prebuild_geo = prebuild_geo
+        a, _ = self.make(server=s)
+        return a, s, asked
+
+    def run_area(self, a):
+        with mock.patch.object(areas, "PASS_RETRY_MIN_S", 0.0):
+            a.start()
+            self.addCleanup(a.close)
+            ok, aid = a.add(*self.BOX, mode="world")
+            self.assertTrue(ok, aid)
+            self.assertTrue(wait_for(lambda: a.message()["areas"][0]["state"] == "done", 60.0), a.message())
+        return a.message()["areas"][0]
+
+    def s2(self, asked):
+        return [u for u in asked if "/s2wc/" in u]
+
+    def packs(self, a, s):
+        k = self.imagery.SOURCES["bngs2"].pack
+        return {(st[1] - k, st[2] >> k, st[3] >> k) for st in a.steps(self.BOX) if st[0] == "rock"}
+
+    def hue(self, s):
+        return {round(float(t[0, 2] / t[0, 0]), 1) for t in s.tints.values()}
+
+    def test_aerial_ground_fetches_the_rocks_photo_once_and_the_walls_have_the_hue(self):
+        import geotiles
+        a, s, asked = self.area()
+        steps = a.steps(self.BOX, "world")
+        rock = {st[2:] for st in steps if st[0] == "rock"}
+        geo = [st[2:] for st in steps if st[0] == "geo"]
+        for g in geo:
+            self.assertLessEqual(set(self.cliffcolors.rock_tiles(*geotiles.info(*g)[2:])), rock, "the hue's margin too")
+        kinds = [st[0] for st in steps]
+        self.assertLess(max(i for i, k in enumerate(kinds) if k == "rock"), kinds.index("geo"))
+        packs = self.packs(a, s)
+        with_rock = a.plan(*self.BOX)
+        s.rock_photo, was = (), s.rock_photo
+        without = a.plan(*self.BOX)
+        s.rock_photo = was
+        self.assertEqual(with_rock["missing"] - without["missing"], len(rock))
+        self.assertEqual(with_rock["downloadBytes"] - without["downloadBytes"], len(packs) * 64 * 25000)
+        m = self.run_area(a)
+        self.assertEqual((m["done"], m["msg"]), (m["total"], ""))
+        self.assertEqual(len(self.s2(asked)), len(packs), "each pack once")
+        self.assertEqual(sorted(s.builds), sorted(geo), "no wall built twice")
+        self.assertEqual(self.hue(s), {round(80 / 180, 1)})
+        self.assertEqual([st for st in steps if st[0] == "rock" and not a._present(st)], [])
+
+    def test_rock_off_asks_for_nothing_more(self):
+        a, s, asked = self.area(rock=False)
+        self.assertFalse([st for st in a.steps(self.BOX, "world") if st[0] == "rock"])
+        s.prebuild_geo = lambda gx, gy: StubServer.prebuild_geo(s, gx, gy)
+        self.assertEqual(self.run_area(a)["msg"], "")
+        self.assertEqual(self.s2(asked), [])
+
+    def test_the_default_ground_fetches_no_more_than_the_margins_packs(self):
+        got = []
+        for rock in (False, True):
+            self.tmp = tempfile.TemporaryDirectory()
+            self.addCleanup(self.tmp.cleanup)
+            a, s, asked = self.area("bngs2,bngs2fine", rock=rock)
+            s.prebuild_geo = lambda gx, gy, s=s: StubServer.prebuild_geo(s, gx, gy)
+            packs = self.packs(a, s) if rock else set()
+            self.run_area(a)
+            urls = self.s2(asked)
+            self.assertEqual(len(urls), len(set(urls)))
+            got.append(set(urls))
+        self.assertLessEqual(got[0], got[1])
+        inside = {(z - 3, x >> 3, y >> 3) for z in (self.cliffcolors.rock_source()[1],)
+                  for x, y in areas.box_tiles(self.BOX)(z, 0)}
+        self.assertEqual(len(got[1] - got[0]), len(packs - inside))
+
+    def test_no_photo_there_is_no_failure(self):
+        a, s, asked = self.area(fail=lambda url: netfetch.NotFound("404", url=url))
+        packs = self.packs(a, s)
+        self.assertEqual(self.run_area(a)["msg"], "")
+        self.assertEqual(len(self.s2(asked)), len(packs))
+        self.assertEqual(self.hue(s), {1.0}, "neutral rock")
+
+    def test_a_photo_that_cannot_come_is_noted_and_the_area_completes(self):
+        a, s, asked = self.area(fail=lambda url: netfetch.FetchError("500", url=url, host="s2"))
+        with self.assertRaisesRegex(areas.Short, "colour photo: s2 failed"):
+            a._fetch({"id": "x"}, next(st for st in a.steps(self.BOX) if st[0] == "rock"))
+        m = self.run_area(a)
+        self.assertEqual(m["done"], m["total"])
+        photos = sum(st[0] == "rock" for st in a.steps(self.BOX))
+        self.assertTrue(m["msg"].startswith(f"{photos} items unavailable (the cliffs' colour photo: s2 failed; "),
+                        f"the photo's tiles, not the grey walls too: {m['msg']}")
+        self.assertEqual(len(s.builds), len(set(s.builds)), "a wall is not built again before its photo is there")
+
+    def test_a_damaged_photo_is_asked_for_again(self):
+        a, s, asked = self.area(bad=1)
+        packs = self.packs(a, s)
+        self.assertEqual(self.run_area(a)["msg"], "")
+        self.assertEqual(len(self.s2(asked)), len(packs) + 1)
+        self.assertEqual(self.hue(s), {round(80 / 180, 1)})
+
+    def test_the_stamp_names_the_photo_only_with_the_rock_on(self):
+        a, s, _ = self.area()
+        area = dict(zip("swne", self.BOX), id="a1", mode="world", photos=[], route=None)
+        on = a.validity(area)
+        s.rock_photo = ()
+        off = a.validity(area)
+        del s.rock_photo
+        self.assertEqual(a.validity(area), off)
+        self.assertNotIn(None, (on, off))
+        self.assertNotEqual(on, off)
+
+
+class LinzTurnsTest(unittest.TestCase):
+    """Fast mode's many steps render at most LINZ_RENDERS of LINZ's photos at once; nothing else waits for a turn."""
+    setUp = AreasTest.setUp
+    make = AreasTest.make
+    fetch = DamagedPhotoTest.fetch
+
+    def start(self, a, area, n, errors):
+        def one(i):
+            try:
+                a._fetch(area, ("img", 14, 100 + i, 200, 17))
+            except Exception as e:
+                errors.append(e)
+        threads = [threading.Thread(target=one, args=(i,), daemon=True) for i in range(n)]
+        for t in threads:
+            t.start()
+        return threads
+
+    def held(self):
+        """An Imagery whose saved-area requests of LINZ's wait for go; now / most: how many are in it."""
+        im = PhotoSquares()
+        im.go, im.now, im.most = threading.Event(), 0, 0
+        self.addCleanup(im.go.set)
+        real = im.raw
+
+        def raw(src, z, x, y, kind="demand"):
+            if src is not im.nz or kind != "predownload":
+                return real(src, z, x, y, kind)
+            with im.lock:
+                im.now += 1
+                im.most = max(im.most, im.now)
+            try:
+                im.go.wait(20.0)
+                time.sleep(0.002)
+                return real(src, z, x, y, kind)
+            finally:
+                with im.lock:
+                    im.now -= 1
+        im.raw = raw
+        return im
+
+    def test_two_at_once_and_the_photos_round_the_car_go_through(self):
+        im = self.held()
+        a, area = self.fetch(im)
+        a.fast_id = "a1"
+        errors = []
+        threads = self.start(a, area, 12, errors)
+        self.assertTrue(wait_for(lambda: im.now == areas.LINZ_RENDERS))
+        # (with every turn taken: a live request of a parent that a waiting step wants)
+        self.assertEqual(im.raw(im.nz, 17, 111 << 3, 200 << 3), b"tile")
+        self.assertEqual(im.now, areas.LINZ_RENDERS)
+        im.go.set()
+        for t in threads:
+            t.join(20.0)
+        self.assertFalse(any(t.is_alive() for t in threads))
+        self.assertEqual(errors, [])
+        self.assertEqual(im.most, areas.LINZ_RENDERS)
+        self.assertEqual(len(a._done_set("a1")), 12)
+
+    def test_a_paused_area_stops_waiting(self):
+        im = self.held()
+        a, area = self.fetch(im)
+        a.fast_id = "a1"
+        errors = []
+        with mock.patch.object(areas, "LINZ_WAIT_S", 0.01):
+            threads = self.start(a, area, 5, errors)
+            self.assertTrue(wait_for(lambda: im.now == areas.LINZ_RENDERS))
+            area["paused"] = True
+            self.assertTrue(wait_for(lambda: len(errors) == 5 - areas.LINZ_RENDERS), "the waiting steps end")
+            im.go.set()
+            for t in threads:
+                t.join(20.0)
+        self.assertTrue(all(isinstance(e, netfetch.Deferred) for e in errors), errors)
+        for _ in range(areas.LINZ_RENDERS):             # (every turn given back)
+            self.assertTrue(a.linz.acquire(blocking=False))
+
+    def test_a_failed_request_gives_its_turn_back(self):
+        im = PhotoSquares()
+        a, area = self.fetch(im)
+        with mock.patch.object(im, "raw", side_effect=im.error("no answer")):
+            for _ in range(areas.LINZ_RENDERS + 1):
+                with self.assertRaises(im.error):
+                    a._fetch(area, DamagedPhotoTest.STEP)
+
+    def test_other_sources_take_no_turn(self):
+        im = PhotoSquares()
+        a, area = self.fetch(im)
+        for _ in range(areas.LINZ_RENDERS):
+            a.linz.acquire()
+        with mock.patch.object(im, "predownload_sources", lambda *_, **kw: [(im.eox, [(im.eox, 14, 100, 200)])]):
+            a._fetch(area, DamagedPhotoTest.STEP)
+        self.assertEqual([k[0] for k in im.asked], ["eox2016"])
 
 
 class FastPoolSizeTest(unittest.TestCase):

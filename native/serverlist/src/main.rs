@@ -15,7 +15,7 @@
 //! IP to Country Lite table (CC BY 4.0, https://db-ip.com), downloaded next to the binary and fetched again weekly.
 //!
 //! Player reports from the game's reporter: reports.rs (POST /report; private GET /reports/list and
-//! /reports/<id>/<file> with the token).
+//! /reports/<id>/<file> with the token or the read-only key).
 //!
 //! On-demand builds of the 1 m aerial packs: aerial.rs (POST /aerial/request, GET /aerial/status; BNGE_AERIAL_SPOOL).
 //!
@@ -338,6 +338,21 @@ fn main() {
         std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.join("telemetry"))).unwrap_or_else(|| PathBuf::from("telemetry"))
     });
     let token = std::env::var("BNGE_TELEMETRY_TOKEN").ok().filter(|t| t.len() >= 16);
+    // the reports' keys (reports.rs): the token and, when set, the read-only one, which opens the reports alone
+    let (mut keys, mut refused) = reports::Keys::new(token.clone(), std::env::var("BNGE_REPORTS_READ_TOKEN").ok());
+    // (the read key's oldest version: a value that is none must not open every report)
+    let from_text = std::env::var_os("BNGE_REPORTS_READ_FROM_VERSION").map(|v| v.to_string_lossy().trim().to_string());
+    let reader_from = from_text.as_deref().and_then(reports::Version::parse);
+    if from_text.is_some() && reader_from.is_none() && keys.has_reader() {
+        keys = reports::Keys::new(token.clone(), None).0;
+        refused = Some("BNGE_REPORTS_READ_FROM_VERSION is not a version like 1.12.0-beta");
+    }
+    match (refused, &from_text) {
+        (Some(why), _) => eprintln!("reports: BNGE_REPORTS_READ_TOKEN refused ({why}): the read key is off"),
+        _ if !keys.has_reader() => eprintln!("reports: the read key is off"),
+        (_, Some(v)) => eprintln!("reports: the read key is on, for reports from version {v} on"),
+        _ => eprintln!("reports: the read key is on, for every stored report"),
+    }
     // the performance totals (perf.rs); the key of the installs' daily keyed hashes lives in memory only, new each start
     let salt = {
         let mut buf = [0u8; 8];
@@ -374,6 +389,7 @@ fn main() {
         lim.disk_cap = (gb * (1u64 << 30) as f64) as u64;
     }
     let reps = Arc::new(Mutex::new(reports::Reports::new(rep_dir.clone(), lim)));
+    reps.lock().unwrap().set_reader_from(reader_from);
     {
         let r = reps.lock().unwrap();
         eprintln!("reports: {} kept in {} ({} MB)", r.count(), rep_dir.display(), r.used() >> 20);
@@ -391,6 +407,7 @@ fn main() {
         });
     }
     let slots = Arc::new(Slots::default());
+    let reads = Arc::new(Mutex::new(reports::Reads::default()));
     let mut workers = Vec::new();
     // the Cloudflare Tunnel's own listener (loopback only), when BNGE_TUNNEL_ADDR is set: same handlers, client
     // addresses from CF-Connecting-IP (client_ip)
@@ -404,6 +421,7 @@ fn main() {
     for (server, tunnel) in listeners.into_iter().flat_map(|l| std::iter::repeat_n(l, WORKERS)) {
         let (st, geo, token) = (state.clone(), geo.clone(), token.clone());
         let (reps, slots) = (reps.clone(), slots.clone());
+        let (keys, reads) = (keys.clone(), reads.clone());
         workers.push(std::thread::spawn(move || loop {
             TUNNEL.with(|t| t.set(tunnel));
             let mut req = match server.recv() {
@@ -417,7 +435,7 @@ fn main() {
                 continue;
             }
             if path == "/reports/list" || path.starts_with("/reports/") {
-                let resp = private_reports(&req, &path, &reps, &token);
+                let resp = private_reports(&req, &path, &reps, &keys, &reads);
                 let _ = req.respond(resp);
                 continue;
             }
@@ -570,27 +588,46 @@ fn upload(req: Request, reps: Arc<Mutex<reports::Reports>>, slots: Arc<Slots>, g
     });
 }
 
-/// GET /reports/list and /reports/<id>/<file>: the token only (404 without one configured, 401 with a wrong one).
-fn private_reports(req: &Request, path: &str, reps: &Arc<Mutex<reports::Reports>>, token: &Option<String>)
-                   -> Response<std::io::Cursor<Vec<u8>>> {
-    let nf = || json(404, "{\"error\":\"not found\"}".into());
-    if token.is_none() {
-        return nf();
+/// GET /reports/list and /reports/<id>/<file>: a key only (404 without one configured, 401 with a wrong one), each read
+/// logged. The read key opens a GET here and nothing else, READS_HOUR times an hour and READS_DAY a day (then 429 with
+/// Retry-After).
+fn private_reports(req: &Request, path: &str, reps: &Arc<Mutex<reports::Reports>>, keys: &reports::Keys,
+                   reads: &Arc<Mutex<reports::Reads>>) -> Response<std::io::Cursor<Vec<u8>>> {
+    if keys.none() {
+        return json(404, "{\"error\":\"not found\"}".into());
     }
     let auth = req.headers().iter().find(|h| h.field.equiv("Authorization")).map(|h| h.value.as_str().to_string());
-    if !reports::authorized(token, auth.as_deref()) {
-        return json(401, "{\"error\":\"token\"}".into());
+    let get = *req.method() == Method::Get;
+    let key = match keys.which(auth.as_deref()) {
+        Some(reports::Key::Main) if !get => return json(405, "{\"error\":\"method\"}".into()),
+        Some(k) if get => k,
+        _ => return json(401, "{\"error\":\"token\"}".into()),
+    };
+    let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    if key == reports::Key::Reader {
+        if let Err((wait, log)) = reads.lock().unwrap_or_else(|e| e.into_inner()).take(now) {
+            if log {
+                eprintln!("reports: the read key is over its limit ({} reads an hour, {} a day): refused",
+                          reports::READS_HOUR, reports::READS_DAY);
+            }
+            return json(429, "{\"error\":\"too many reads\"}".into())
+                .with_header(Header::from_bytes(&b"Retry-After"[..], wait.to_string().as_bytes()).unwrap());
+        }
     }
-    if *req.method() != Method::Get {
-        return json(405, "{\"error\":\"method\"}".into());
-    }
+    let resp = read_report(req, path, key, reps);
+    eprintln!("{}", reports::read_line(now, key, path, resp.status_code().0));
+    resp
+}
+
+fn read_report(req: &Request, path: &str, key: reports::Key, reps: &Arc<Mutex<reports::Reports>>)
+               -> Response<std::io::Cursor<Vec<u8>>> {
+    let nf = || json(404, "{\"error\":\"not found\"}".into());
     let r = reps.lock().unwrap_or_else(|e| e.into_inner());
     if path == "/reports/list" {
-        return json(200, r.list(&reports::query(req.url())).to_string());
+        return json(200, r.list(key, &reports::query(req.url())).to_string());
     }
-    let mut parts = path.trim_start_matches("/reports/").splitn(2, '/');
-    let (Some(id), Some(name)) = (parts.next(), parts.next()) else { return nf() };
-    let Some((p, ctype)) = r.file(id, name) else { return nf() };
+    let Some((id, name)) = reports::split_path(path) else { return nf() };
+    let Some((p, ctype)) = r.file(key, id, name) else { return nf() };
     drop(r);
     match std::fs::read(&p) {
         Ok(bytes) => Response::from_data(bytes)
@@ -688,7 +725,7 @@ fn handle(s: &mut State, req: &Request, read: std::io::Result<usize>, body: &[u8
         (Method::Get, "/stats/private") => {
             let auth = req.headers().iter().find(|h| h.field.equiv("Authorization")).map(|h| h.value.as_str().to_string());
             match (token, auth) {
-                (Some(t), Some(a)) if a == format!("Bearer {t}") => json(200, s.tel.private(now, unix_now).to_string()),
+                (Some(_), a) if reports::authorized(token, a.as_deref()) => json(200, s.tel.private(now, unix_now).to_string()),
                 (Some(_), _) => json(401, "{\"error\":\"token\"}".into()),
                 (None, _) => json(404, "{\"error\":\"not found\"}".into()),
             }
