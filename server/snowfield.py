@@ -781,13 +781,13 @@ class SnowField:
     def publish(self, staged):
         """(event loop) A staged update in effect: the cells gone dropped, the new tables and bin states taken, the
         ring's refresh noted. Returns the cells whose drawn table changed (the caller invalidates their renders in the
-        same step: Service._publish); a cell without a table that came in or went counts beside one whose model ice would
-        reach into a lake in it (snowlook.rs wide_ice)."""
+        same step: Service._publish); a cell without a table that came in or went counts beside one with wide lakes' ice,
+        the model's or the maps': how far that reaches into it depends on whether it is known (snowlook.rs wide_ice)."""
         import snowcover
         changed, blank = [], []
         with self.lock:
             tables = staged.get("tables", {})
-            iced = {k for k, c in self.cells.items() if self._model_ice(c.table)}
+            iced = {k for k, c in self.cells.items() if self._wide_ice(c.table)}
             for k in staged.get("gone", ()):
                 if k in tables:
                     continue            # (its fresh table replaces the expired one: Codex on a656188c)
@@ -808,7 +808,7 @@ class SnowField:
                     c.table = table
                     changed.append(k)
             if blank:
-                iced |= {k for k, c in self.cells.items() if self._model_ice(c.table)}
+                iced |= {k for k, c in self.cells.items() if self._wide_ice(c.table)}
                 wrap = int(360 / CELL_DEG)
                 changed += [(ci, cj) for ci, cj in blank if any(
                     ((ci + i) % wrap, cj + j) in iced for i in (-1, 0, 1) for j in (-1, 0, 1))]
@@ -821,9 +821,9 @@ class SnowField:
         return changed
 
     @staticmethod
-    def _model_ice(table):
-        """Has a table wide lakes' ice of the model's (no lake on the maps in its cell)?"""
-        return table is not None and not table.ice and any(r[-1] > 0 for r in table.rows)
+    def _wide_ice(table):
+        """Has a table any wide lakes' ice, the model's or seen on the maps?"""
+        return table is not None and any(r[-1] > 0 for r in table.rows)
 
     def _ims_box(self, lat, lon):
         """The IMS window (r0, r1, c0, c1) round the rings, or None (the southern hemisphere); from the anchor cell's
