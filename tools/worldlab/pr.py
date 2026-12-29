@@ -47,7 +47,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 FORMAT = 1                  # of report.json
 SIDES = ("base", "head")
 # the crates the server's checked-in module is made of (native/earthfast/Cargo.toml): the module is not rebuilt in a pull request
-KERNEL = ("native/earthfast/", "native/roadsys/", "native/radio/", "native/wxsky_frames/")
+KERNEL = ("native/earthfast/", "native/roadsys/", "native/radio/", "native/wxsky_frames/", "native/launcher/")
 # where cargo and rustup also look for settings, from the crate's folder upwards
 KERNEL_SETTINGS = tuple(d + n for d in ("", "native/") for n in (".cargo/", "rust-toolchain", "rust-toolchain.toml"))
 KERNEL_CACHE = "~/.cache/beamng-earth-worldlab-kernels"
