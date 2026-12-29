@@ -52,10 +52,6 @@ pub const OPEN_TUNNEL: u8 = 2;
 /// out, and giving way it fell 8 to 10 m into the trench (F Street over I-395 in Washington, Porte Maillot in Paris).
 /// The small street stays where such a road lies over the ramp too. A small tunnel's own open section gives way on a
 /// larger one's lanes from any height over them.
-/// An arm of the ramp's own road that runs beside it (within 30 degrees, its line outside the ramp's lanes) gives way past
-/// its own carriageway, whatever its size: its ground there is the slope between the two, which leaned 2 m into the lanes
-/// before a mouth where the map draws them edge to edge, 5 m apart in height (Prague, GitHub #2202). The two fork from one
-/// road and have its id, so that the rule for two roads (carid) leaves them. Not where a carriageway lies over the ramp.
 pub const TUNNEL_RAMP: u8 = 8;
 /// ... and a tunnel's floor from a mouth inwards (grading.PLAN_TUNNEL_MOUTH: Grader._mouth_plans' plans, which hold no
 /// rank). Round a mouth the road's ground ends: a road a level over it there (from sep_from, fully from sep_full) is
@@ -66,8 +62,6 @@ pub const TUNNEL_RAMP: u8 = 8;
 pub const TUNNEL_MOUTH: u8 = 16;
 /// m past wall_cut over a ramp's lanes where a road gives way whole.
 const RAMP_FADE_M: f64 = 0.5;
-/// The cosines from and to which a road comes to run beside a ramp (30 and 15 degrees).
-const RAMP_BESIDE_COS: (f64, f64) = (0.866, 0.966);
 /// The highest rank that gives way so: an unclassified road's (grading.grade_rank).
 const RAMP_MINOR: i64 = RANK_BUILT + 8;
 /// the steepest a segment's line is carried on past its end (extrap): steeper than any road's grade; a steeper
@@ -183,12 +177,6 @@ pub struct Pt {
     rampz: f64,
     // ... and its rank
     ramprk: i64,
-    // ... its direction there, its carriageway's half width and the way from its line to the point
-    rampdx: f64, rampdy: f64, ramprh: f64, rampox: f64, rampoy: f64,
-    // ... and its road id
-    rampid: i64,
-    // the highest road, not a ramp, whose carriageway holds the point: its height there (NaN: none)
-    overz: f64,
     // the highest road larger than RAMP_MINOR, or railway, whose core holds the point: its height there (NaN: none)
     largez: f64,
     // the highest rank of a plan leading onto a bridge (abut) whose carriageway holds the point within ARANK_NEAR_M of
@@ -208,7 +196,7 @@ impl Pt {
             num: 0.0, den: 0.0, wmax: 0.0, top: f64::NEG_INFINITY, cmax: 0.0, csum: 0.0, cz: 0.0,
             raised: f64::NEG_INFINITY, bs: base, beff: base, cdeep: 0.0, carz: f64::NAN, carid: -1, bdeep: 0.0,
             bz: f64::NAN, bid: -1, hdeep: f64::INFINITY, hrank: i64::MIN, hrank2: i64::MIN, hid: -1, hz: f64::NAN,
-            hyield: 0.0, hcar: false, hdx: 0.0, hdy: 0.0, hlat: 0.0, hrh: 0.0, hopen: false, mouth: 0.0, rampz: f64::NAN, ramprk: -1, rampdx: 0.0, rampdy: 0.0, ramprh: 0.0, rampox: 0.0, rampoy: 0.0, rampid: -1, overz: f64::NAN, largez: f64::NAN, arank: i64::MIN, az: f64::NAN,
+            hyield: 0.0, hcar: false, hdx: 0.0, hdy: 0.0, hlat: 0.0, hrh: 0.0, hopen: false, mouth: 0.0, rampz: f64::NAN, ramprk: -1, largez: f64::NAN, arank: i64::MIN, az: f64::NAN,
             adeep: f64::INFINITY, aid: -1, ark: i64::MIN, ahz: f64::NAN, adx: 0.0, ady: 0.0,
         }
     }
@@ -406,29 +394,6 @@ fn target(g: &Seg, qx: f64, qy: f64, tu: f64, t: f64, along: f64, rh: f64, p: &P
     (target, past, g.cut[co], g.cut[co + 1], g.cut[co + 2])
 }
 
-/// The way from the segment's line (carried on past its ends) to the point (qx, qy from its start).
-#[inline(always)]
-fn off_line(g: &Seg, qx: f64, qy: f64) -> (f64, f64) {
-    let (x, y) = (g.abx / g.len.max(1e-9), g.aby / g.len.max(1e-9));
-    let side = qx * y - qy * x;
-    (side * y, -side * x)
-}
-
-/// How far the segment runs beside a ramp of unit way dx, dy: 0 from the one cosine down, 1 from the other up.
-#[inline(always)]
-fn beside(g: &Seg, dx: f64, dy: f64, cos: (f64, f64)) -> f64 {
-    smooth(((g.abx * dx + g.aby * dy).abs() / g.len.max(1e-9) - cos.0) / (cos.1 - cos.0))
-}
-
-/// How far (m) the segment's line lies past a ramp's carriageway edge (rh off the ramp's line, whose nearest point off
-/// the point is ox, oy); negative inside it.
-#[inline(always)]
-fn past_edge(g: &Seg, q: &Pre, ox: f64, oy: f64, rh: f64) -> f64 {
-    let (x, y) = off_line(g, q.qx, q.qy);
-    let (x, y) = (x - ox, y - oy);
-    (x * x + y * y).sqrt() - rh
-}
-
 /// Pass 0 of one pair: the carriageway, rank, abutment, cutting and core state.
 #[inline(always)]
 fn pair0(st: &mut Pt, g: &Seg, q: &Pre, p: &Prm) {
@@ -486,14 +451,6 @@ fn pair0(st: &mut Pt, g: &Seg, q: &Pre, p: &Prm) {
     if g.ramp && car && d <= q.rh && (g.rk > st.ramprk || (g.rk == st.ramprk && !(st.rampz <= target))) {
         st.rampz = target;
         st.ramprk = g.rk;
-        st.rampid = g.rid;
-        st.rampdx = g.abx / g.len.max(1e-9);
-        st.rampdy = g.aby / g.len.max(1e-9);
-        st.ramprh = q.rh;
-        (st.rampox, st.rampoy) = off_line(g, qx, qy);
-    }
-    if !g.ramp && d <= q.rh && !(st.overz >= target) {
-        st.overz = target;
     }
     if !g.ramp && !(0..=RAMP_MINOR).contains(&g.rk) && d <= q.h && !(st.largez >= target) {
         st.largez = target;
@@ -648,13 +605,6 @@ fn pair1(st: &mut Pt, g: &Seg, q: &Pre, p: &Prm, far1: f64) {
     if (0..=RAMP_MINOR).contains(&g.rk) && st.ramprk - g.rk > RANK_SIDE_MAX_DIFF && target - st.rampz > lift
         && !(st.largez - st.rampz > p.wall_cut) {
         yf = yf.max(smooth((target - st.rampz - lift) / RAMP_FADE_M));
-    }
-    // (an arm of its own road beside it: past its own carriageway)
-    if !g.ramp && g.rk >= 0 && g.rid >= 0 && g.rid == st.rampid && d > q.rh && target - st.rampz > p.wall_cut
-        && !(st.overz - st.rampz > p.wall_cut) {
-        yf = yf.max(smooth((target - st.rampz - p.wall_cut) / RAMP_FADE_M) * smooth((d - q.rh) / RAMP_FADE_M)
-                    * beside(g, st.rampdx, st.rampdy, RAMP_BESIDE_COS)
-                    * smooth(past_edge(g, q, st.rampox, st.rampoy, st.ramprh)));
     }
     // (a lower-ranked road gives way over a higher-ranked one's ground (grading.grade_rank): a built (paved / cobble)
     // road keeps its own ground where an unpaved dirt road or track runs beside it, and a built side road eases onto
