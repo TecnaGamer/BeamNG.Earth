@@ -401,6 +401,80 @@ do
   for nm, m in pairs(many) do m:delete(); many[nm] = nil end
   W.reset()
 end
+-- The first rain with an empty shader cache (tq 757: 1.6-1.8 s in one frame on the Steam Deck, the puddle material's shaders built when a
+-- view first drew it): the puddles must have been drawn, invisible (threshold 255, the look's own cubemap on), in the
+-- view of the moment before the rain shows them; nothing more once both views are done.
+do
+  local pm = scenetree.findObject(W.PUDDLE_MAT)
+  pm:setField('alphaRef', 0, '255')
+  if not scenetree.findObject('bne_wetsky_clear_city') then S.newObject('CubemapData'):registerObject('bne_wetsky_clear_city') end
+  local cam, made, loading, shown, calls = 'orbit', false, false, false, 0
+  local warmS = W.WARM_S or 8
+  local drawn = {}          -- the views that drew the puddles, and the lowest threshold they were drawn at while dry
+  local ambience, ambWas = require('beamngEarth/ambience'), nil
+  ambWas, ambience.cabinCam = ambience.cabinCam, function() return cam == 'cabin' end
+  package.loaded['beamngEarth/roads'] = { hasPuddles = function() return made end,
+    setPuddles = function(on) shown = on; calls = calls + 1 end }
+  package.loaded['beamngEarth/loadprogress'] = { active = function() return loading end }
+  local function run(seconds, rain, on)
+    for _ = 1, seconds * 10 do
+      W.update(0.1, rain or 0, on ~= false, false)
+      if shown then drawn[cam] = math.min(drawn[cam] or 255, tonumber(pm.fields.alphaRef)) end
+    end
+  end
+  for _, v2 in ipairs({ true, false }) do
+    W.reset()
+    W.setV2(v2)
+    cam, made, loading, drawn, calls = 'orbit', false, true, {}, 0
+    run(6)
+    check(calls == 0, 'no puddles in the world yet: nothing done')
+    made = true
+    run(warmS + 6)
+    check(drawn.orbit == 255 and shown, 'loading: the puddles drawn, no pixel passing')
+    check(not v2 or (pm.fields.cubemap or '') ~= '', 'the new look: drawn with its own cubemap (its shaders)')
+    loading = false
+    run(4)
+    check(not shown and not W.active(), 'loaded: hidden again, nothing left')
+    cam = 'cabin'
+    run(4)
+    check(drawn.cabin == 255 and shown, 'the first look from the seat: drawn there too')
+    run(warmS)
+    check(not shown and calls == 4, 'hidden again')
+    local writes = W.writes
+    for _ = 1, 3 do cam = 'orbit'; run(20); cam = 'cabin'; run(20) end
+    check(calls == 4 and W.writes == writes and not W.active(), 'dry and steady, any view: nothing more')
+    -- rain while it is on: the puddles stay, never hidden and shown again
+    W.reset()
+    cam, calls, shown = 'orbit', 0, false
+    run(3)
+    check(shown and calls == 1, 'drawn before the rain')
+    W._setOwn(1)
+    if v2 then
+      W.setV2(false)              -- (the other look: ended, begun again)
+      check(not shown, 'the look changed: hidden, its shaders from the start')
+      calls, shown = 0, false
+      W._setOwn(1)
+    end
+    W.update(W.CHECK_S, 10, true, false)
+    run(warmS + 6, 10)
+    check(shown and tonumber(pm.fields.alphaRef) < 255, 'the rain shows them, and they stay')
+    -- the wet look switched off meanwhile, or the weather
+    W.reset()
+    W._setOwn(0)
+    shown, calls = false, 0
+    run(3)
+    check(shown, 'drawn')
+    run(3, 0, false)
+    check(not shown, 'the wet look off: hidden at once')
+    run(3)
+    W.restoreAll()
+    check(not shown, 'the weather off: hidden')
+  end
+  ambience.cabinCam = ambWas
+  package.loaded['beamngEarth/roads'], package.loaded['beamngEarth/loadprogress'] = nil, nil
+  W.setV2(false)
+  W.reset()
+end
 check(W.puddleRefV2(0, 12) == 255 and W.puddleRefV2(1, 12) == W.V2_REF[1] and W.puddleRefV2(12, 12) == W.V2_REF[2],
   'new steps: thresholds')
 check(W.skyCube({ rainMmH = 1 }, true) == 'bne_wetsky_overcast_city' and W.skyCube({ cover = { low = 10 } }, false)

@@ -448,6 +448,49 @@ local function setPuddles(k)
   if roads and roads.setPuddles then pcall(roads.setPuddles, k > 0) end
 end
 
+-- The puddles' shaders built before the first rain (tq 757). The puddle material's shaders and driver pipelines are its
+-- own, and the engine builds them when a view draws it for the first time, with the game waiting, unless its shader
+-- cache has them from an earlier start: on the Steam Deck with an empty cache the first rain froze for 1.6-1.8 s seen
+-- from the driver's seat (the mirrors draw with two more shaders), 0.3 s from outside; every later rain nothing. So
+-- while it is dry the puddles are shown once for WARM_S per kind of view, at the alpha threshold 255 (no pixel passes:
+-- nothing to see): outside while the world loads, the cabin when the camera first goes there (that first look builds the
+-- engine's own shaders for the mirrors anyway). Looked at with the checks (CHECK_S), not at all once both are done.
+M.WARM_S = 8
+local warm = { done = {}, view = nil, t = 0 }
+local function endWarm()
+  if not warm.view then return end
+  warm.view = nil
+  local roads = package.loaded['beamngEarth/roads']
+  if puddle == 0 and roads and roads.setPuddles then pcall(roads.setPuddles, false) end
+end
+local function warmPuddles(on, dt)
+  if not on or puddle > 0 then endWarm() return end       -- (rain: shown by setPuddles from now on)
+  if warm.done.out and warm.done.cabin then return end
+  local okv, cabin = pcall(function() return require('beamngEarth/ambience').cabinCam() end)
+  local view = okv and cabin and 'cabin' or 'out'
+  if warm.view then
+    if warm.view ~= view then warm.view, warm.t = view, 0 return end      -- (the new view from its start)
+    warm.t = warm.t + dt
+    local lp = package.loaded['beamngEarth/loadprogress']
+    if warm.t < M.WARM_S or (lp and lp.active()) then return end
+    warm.done[view] = true
+    endWarm()
+    return
+  end
+  local roads = package.loaded['beamngEarth/roads']
+  if warm.done[view] or not (roads and roads.hasPuddles and roads.hasPuddles()) then return end
+  -- (the new look first: its own cubemap makes other shaders)
+  if M.v2 and not applyLook(M.skyCube(nil, true)) then return end
+  local m = scenetree and scenetree.findObject(M.PUDDLE_MAT)
+  if not m then return end
+  if tostring(m:getField('alphaRef', 0)) ~= '255' then      -- (left by a wet world before this one: it would be seen)
+    pcall(function() m:setField('alphaRef', 0, '255'); m:flush(); m:reload() end)
+    M.writes = M.writes + 1
+  end
+  warm.view, warm.t = view, 0
+  pcall(roads.setPuddles, true)
+end
+
 local function parse(s)
   local t = {}
   for v in tostring(s or ''):gmatch('[-%d%.eE]+') do t[#t + 1] = tonumber(v) end
@@ -664,7 +707,9 @@ function M.update(dt, rainMmH, on, gripOn, src, env)
     if #queue == 0 then queue = nil end
   end
   timer, rescan = timer + dt, rescan + dt
-  if timer < M.CHECK_S then return queue ~= nil or level > 0 or own > 0 or grip ~= nil or puddle > 0 end
+  if timer < M.CHECK_S then
+    return queue ~= nil or level > 0 or own > 0 or grip ~= nil or puddle > 0 or warm.view ~= nil
+  end
   local step = nil
   local dtCheck = timer
   if M.v2 then
@@ -686,6 +731,7 @@ function M.update(dt, rainMmH, on, gripOn, src, env)
   local w, wsrc = M.wetOf(on, road, own)
   M.source = wsrc
   setPuddles(step or M.puddleStep(w))
+  warmPuddles(on, dtCheck)
   -- (aquaplaning's water: the old look's server road wetness only while the server's rain film may set the grip,
   -- winter.serverWet / weather.serverWetGrip; else the own model's, the rain shown. The puddles drawn keep the raw rows.
   -- The new look's step is the wet state of the weather shown already. Codex r279-round2 P2)
@@ -713,6 +759,8 @@ function M.setV2(on)
   on = on and true or false
   if on == M.v2 then return end
   M.v2 = on
+  endWarm()
+  warm.done = {}               -- (the other look's shaders)
   if not on then
     restoreLook()
     if ws then ws.reset() end
@@ -753,7 +801,7 @@ function M.level() return level end
 -- after an update that threw, tq265)?
 function M.active()
   return level > 0 or own > 0 or queue ~= nil or grip ~= nil or puddle > 0 or (M.v2 and ws ~= nil and ws.active())
-    or (road or 0) > 0
+    or (road or 0) > 0 or warm.view ~= nil
 end
 function M.wetness() return own end
 function M.roadWetness() return road end      -- (W1's road wetness shown, nil: none)
@@ -770,6 +818,7 @@ function M.reset()
   classes = {}
   road, roadPlace = nil, nil
   look, horizon, env = nil, { timer = 0, city = nil, pending = nil }, nil   -- (the material and the level info load again)
+  warm = { done = {}, view = nil, t = 0 }
   if ws then ws.reset() end
   setGrip(nil)
   local roads = package.loaded['beamngEarth/roads']
@@ -792,6 +841,7 @@ function M.restoreAll()
   for name in pairs(orig) do pcall(writeOne, name, 0) end
   orig, queue, level = {}, nil, 0
   setPuddles(0)
+  endWarm()
   restoreLook()
   if ws then ws.reset() end
   local ter = package.loaded['beamngEarth/terrain']

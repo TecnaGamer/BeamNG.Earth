@@ -1964,6 +1964,14 @@ function M.puddleParts(out)
   return out
 end
 
+-- (wetlook.lua) is any puddle object made?
+function M.hasPuddles()
+  for _, t in pairs(tiles) do
+    if t.puddle then return true end
+  end
+  return false
+end
+
 -- (probes) tiles whose skin has a puddle part, those made, and the made ones shown; one made object's id and shape
 function M.puddleStats()
   local parts, made, shown, any = 0, 0, 0, nil
