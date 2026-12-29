@@ -131,25 +131,33 @@ class CornerShedTest(_Shedding):
 
     def test_registered_in_the_main_and_the_workers_lists(self):
         """(3) budget.register_shed(roadcorners.clear_memory) in earthd's own shed block (the TREE_MB / LOW_FREE_GB
-        one, with the map data's) and in the workers' list (blockworker, with railprofile's)."""
-        def calls(path):
+        one, with the map data's) and in the workers' list (blockworker, with railprofile's); so the kept Placements
+        and the generated ground's memos, and the sweep of the entries whose layers the map data dropped."""
+        def calls(path, name="budget.register_shed"):
             with open(os.path.join(HERE, path), encoding="utf-8") as fh:
                 tree = ast.parse(fh.read())
             out = []
             for node in ast.walk(tree):
                 if isinstance(node, ast.If):
                     for sub in ast.walk(node):
-                        if isinstance(sub, ast.Call) and ast.unparse(sub.func) == "budget.register_shed":
+                        if isinstance(sub, ast.Call) and ast.unparse(sub.func) == name:
                             out.append((ast.unparse(node.test), ast.unparse(sub.args[0])))
             return out, [ast.unparse(n.args[0]) for n in ast.walk(tree) if isinstance(n, ast.Call)
-                         and ast.unparse(n.func) == "budget.register_shed"]
+                         and ast.unparse(n.func) == name]
         in_ifs, _all = calls("earthd.py")
         main = {arg for test, arg in in_ifs if "LOW_FREE_GB" in test}
         self.assertIn("mapdata.clear_memory", main, "(the block found)")
         self.assertIn("roadcorners.clear_memory", main, "the server's own shed list")
+        self.assertIn("roadsmod.clear_placements", main, "the kept Placements pin road layers too")
+        self.assertIn("genground.clear_memory", main)
+        swept = {arg for test, arg in calls("earthd.py", "budget.register_sweep")[0] if "LOW_FREE_GB" in test}
+        self.assertEqual(swept, {"mapdata.sweep_memos"})
         _, workers = calls("blockworker.py")
         self.assertIn("railprofile.clear_memory", workers, "(the list found)")
         self.assertIn("roadcorners.clear_memory", workers, "the workers' shed list")
+        self.assertIn("_roads.clear_placements", workers)
+        self.assertIn("genground.clear_memory", workers)
+        self.assertEqual(calls("blockworker.py", "budget.register_sweep")[1], ["md.sweep_memos"])
 
     def test_no_clear_without_a_shed(self):
         """(4) memory fine: no shed, no clear; the corner calls themselves never clear."""

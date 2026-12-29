@@ -63,6 +63,50 @@ class WorldPropsTest(unittest.TestCase):
         rows, _ = wp.tile_props(FRAME, tx, ty, md, elev, lamps=out)
         return rows, out
 
+    def test_lamp_halo_reads_the_adjacent_map_cell(self):
+        import mapcells
+        import roads
+        from unittest.mock import patch
+        # Put the tile origin just east of a map-cell seam. The western cell
+        # contains one lamp 39 m from the tile and another just outside the halo.
+        west, south, _, north = mapcells.cell_of(FRAME.lat0, FRAME.lon0).bounds()
+        frame = geodesy.EnuFrame((south + north) / 2, west + .0002)
+        with patch(__name__ + ".FRAME", frame):
+            lamps = feats("infrastructure", [
+                ("inside", (-39., 80.), {"class": "street_lamp", "src_record": "n1@1"}),
+                ("outside", (-41., 80.), {"class": "street_lamp", "src_record": "n2@1"}),
+            ], mg.POINT)
+            lat, lon, _ = frame.enu_to_geodetic(-39., 80., 0.)
+            owner = mapcells.cell_of(lat, lon)
+            self.assertNotIn(owner, roads.cells_of_tile(frame, 0, 0))
+            md = FakeMD({})
+            md.cell = lambda k, layers, kind: FakeMD({"infrastructure": lamps} if k == owner else {}).cell(k, layers)
+            _, rows = self.lamps(md)
+            self.assertEqual([row[1] for row in rows], [-39.])
+
+    def test_the_lamp_halo_cell_gives_lamps_alone(self):
+        """A tower the halo's cell has too (its outline clipped there: another centre) is placed from the tile's own
+        cells, as without the halo: each once, at the same place, in the same order."""
+        import mapcells
+        import roads
+        from unittest.mock import patch
+        west, south, _, north = mapcells.cell_of(FRAME.lat0, FRAME.lon0).bounds()
+        frame = geodesy.EnuFrame((south + north) / 2, west + .0002)
+        with patch(__name__ + ".FRAME", frame):
+            own = feats("infrastructure", [("tower", box(6., 80., 12., 12.), {"class": "communication_tower"})], mg.POLYGON)
+            clipped = feats("infrastructure", [("tower", box(3., 80., 6., 12.), {"class": "communication_tower"})],
+                            mg.POLYGON)
+            keys = roads.cells_of_tile(frame, 0, 0)
+            halo = [k for k in roads.cells_of_tile(frame, 0, 0, margin=wp.LAMP_NEAR_M) if k not in keys]
+            self.assertTrue(halo)
+            by_cell = {k: own for k in keys} | {k: clipped for k in halo}
+            md = FakeMD({})
+            md.cell = lambda k, layers, kind: FakeMD({"infrastructure": by_cell[k]} if k in by_cell else {}).cell(k, layers)
+            with_lamps, _ = self.lamps(md)
+            without, _ = wp.tile_props(FRAME, 0, 0, md, elev)
+            self.assertEqual(len(without), 1)
+            self.assertEqual(with_lamps, without)
+
     def test_mapped_lamps_guess_none_along_their_road_only(self):
         import furniture
         from test_furniture import LampTest, road
@@ -305,6 +349,22 @@ class WorldPropsTest(unittest.TestCase):
         self.assertAlmostEqual(abs(local_y[1]), 1.0, places=2)
         self.assertAlmostEqual(boxes[0][6], wp.CONT_H, places=2)
 
+    def test_a_yard_across_two_tiles_has_each_container_once(self):
+        def boxes_of(cy):
+            md = self.md()
+            md.layers["land_use"] = feats("land_use", [
+                ("yard", box(40.0, cy, 36.0, 72.0), {"class": "industrial", "tags": ""})], mg.POLYGON)
+            md.layers["buildings"] = None
+            out = []
+            for ty in (0, 1):
+                got = self.by(wp.tile_props(FRAME, 0, ty, md, elev)[0], "container")
+                out.append(sorted((round(r[1], 2), round(r[2], 2)) for r in got))
+            return out
+        whole, cut = boxes_of(200.0), boxes_of(256.0)
+        self.assertFalse(whole[1])
+        self.assertTrue(cut[0] and cut[1])
+        self.assertFalse(set(cut[0]) & set(cut[1]))
+
     def test_billboard_faces_the_road(self):
         rows, _ = self.rows()
         signs = self.by(rows, "billboard")
@@ -336,3 +396,19 @@ class WorldPropsTest(unittest.TestCase):
         self.assertAlmostEqual(barns[0][3], 5.0 + wp.BARN_LIFT, delta=0.05)
         yaw = math.radians(barns[0][4])
         self.assertAlmostEqual(abs(math.cos(yaw)), 1.0, places=2)
+
+
+class LayerTest(unittest.TestCase):
+    """_layer: each id over the cells once, the first cell's."""
+
+    def test_rows_not_in_an_earlier_cell(self):
+        def layer(ids):
+            return mg.build("buildings", np.array(ids), [(mg.POLYGON, [[_ll(box(9.0 * k, 0.0, 4.0, 4.0))]])
+                                                         for k in range(len(ids))])
+        cells = {"a": layer(["b1", "b2", "b3"]), "gap": None, "b": layer(["b2", "b4", "b5"]),
+                 "c": layer(["b1", "b5"]), "d": layer(["b6", "b7"]), "e": layer(["b0", "b4", "b7", "b9"])}
+        md = type("M", (), {"cell": lambda self, key, layers=None, kind=None:
+                            type("C", (), {"layers": {"buildings": cells[key]}})()})()
+        got = wp._layer(md, list(cells), "buildings")
+        self.assertEqual([(next(k for k, v in cells.items() if v is f), None if r is None else r.tolist())
+                          for f, r in got], [("a", None), ("b", [1, 2]), ("d", None), ("e", [0, 3])])

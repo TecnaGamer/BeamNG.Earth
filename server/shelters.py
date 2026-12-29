@@ -407,13 +407,10 @@ def rows(frame, infra_fn, box, elev, roads=(), road_cell_fn=None, country=None):
             continue
         if feats is None or not len(feats) or feats.attrs.get("class") is None and feats.attrs.get("tags") is None:
             continue
-        boxes = feats.boxes(frame)
-        for i in range(len(feats)):
+        b = feats.boxes(frame)          # (the features by the tile first, all at once: few of a cell's)
+        for i in np.flatnonzero(~((b[:, 2] < x0) | (b[:, 0] >= x1) | (b[:, 3] < y0) | (b[:, 1] >= y1))).tolist():
             fid = str(feats.ids[i])
             if fid in seen or not is_shelter(feats, i):
-                continue
-            b = boxes[i]
-            if b[2] < x0 or b[0] >= x1 or b[3] < y0 or b[1] >= y1:
                 continue
             spot = _spot(feats, frame, i)
             if spot is None or not (x0 <= spot[0] < x1 and y0 <= spot[1] < y1):

@@ -265,7 +265,7 @@ def z17_sources(lat, lon):
     out = []
     for name in imagerymod.DEFAULT_CHAIN:
         s = imagerymod.SOURCES.get(name)
-        if s is None or s.min_zoom > ZOOM or s.max_zoom < ZOOM or s.pack or name == "bcortho":
+        if s is None or s.min_zoom > ZOOM or s.max_zoom < ZOOM or s.pack or name in ("bcortho", "nzortho"):
             continue
         if s.bounds and not (s.bounds[0] <= lat <= s.bounds[2] and s.bounds[1] <= lon <= s.bounds[3]):
             continue

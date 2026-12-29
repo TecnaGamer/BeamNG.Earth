@@ -120,6 +120,20 @@ terrain.setRenderEnabled(not was)
 T.check(count('setShown') == n + 1, 'unchanged: no call')
 terrain.setRenderEnabled(was)
 
+-- the block in use named again with its short banks' rock (the setting turned on after it came): the rim alone takes it
+local lb = block(1152, '/temp/beamngEarth/s1/hm_7_1152_0_9.ter')
+install(lb, true)
+n = count('onInstall')
+local banks = '/temp/beamngEarth/s1/hm_7_1152_0_9_banks.cdae'
+core._banksLate({ ter = '/temp/beamngEarth/s1/hm_7_0_0_1.ter', cutBanks = banks })
+core._banksLate({ ter = lb.ter })
+T.check(count('onInstall') == n and lb.cutBanks == nil, 'another block\'s, or none: nothing')
+core._banksLate({ ter = lb.ter, cutBanks = banks })
+T.check(count('onInstall') == n + 1 and lb.cutBanks == banks and core._rimLastGen == fake.gen,
+  'its banks: a new rim generation, no ground load')
+core._banksLate({ ter = lb.ter, cutBanks = banks })
+T.check(count('onInstall') == n + 1, 'again: nothing new')
+
 -- a raising module never raises into core
 fake.onInstall = function() error('boom') end
 local okI = pcall(install, block(1280, '/temp/beamngEarth/s1/hm_7_1280_0_6.ter'), true)

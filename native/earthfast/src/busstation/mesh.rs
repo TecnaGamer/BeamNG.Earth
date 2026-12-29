@@ -152,14 +152,14 @@ fn bus_gable<'p>(
 }
 
 // polygon.contains_points uses an edge slope first, distinct from station_contains.
-struct Sdf {
+pub(crate) struct Sdf {
     ring: Ring,
     slopes: Vec<f64>,
     lo: Point,
     hi: Point,
 }
 impl Sdf {
-    fn new(r: &[Point]) -> Self {
+    pub(crate) fn new(r: &[Point]) -> Self {
         let r = open(r);
         let (lo, hi) = bounds(r);
         Self {
@@ -169,7 +169,7 @@ impl Sdf {
             slopes: edges(r).map(|(a, b)| (b.0 - a.0) / (b.1 - a.1)).collect(),
         }
     }
-    fn at(&self, p: Point) -> f64 {
+    pub(crate) fn at(&self, p: Point) -> f64 {
         let mut best = f64::INFINITY;
         let mut inside = false;
         for ((a, b), slope) in edges(&self.ring).zip(&self.slopes) {

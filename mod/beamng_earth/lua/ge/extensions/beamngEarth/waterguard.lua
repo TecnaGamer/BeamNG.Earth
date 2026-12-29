@@ -31,12 +31,50 @@ function M.segments(records)
   return out
 end
 
+-- How far from its centre a tile's water can touch a bore, each way in x and y. Rotation moves a deep block's bottom
+-- sideways; include it as well as the surface overlap.
+local function reach(t, nx, ny, nz, depth)
+  return (t.size / 2 + .5) * (1 + math.abs(nx * ny) / (1 + nz))
+    + depth * math.sqrt(nx * nx + ny * ny)
+end
+
+-- The segments M.cap may count for water inside this box, in their order (each grown by its own radius, and by 1 cm:
+-- far more than the rounding, so none it counts is missed). M.cap passes over every other one, so leaving them out
+-- first changes no depth. The loaded road tiles name every tunnel, most of them nowhere near water: each water tile,
+-- its up to 256 parts and each river piece went through all of them whenever a road tile brought or took one.
+local function near(segments, x0, y0, x1, y1)
+  local out = {}
+  for _, s in ipairs(segments) do
+    local r = s.r + .01
+    if interval(s.a, s.b, x0 - r, y0 - r, x1 + r, y1 + r) then out[#out + 1] = s end
+  end
+  return out
+end
+
+-- ... for a tile (and so for every part split off it: a part's own reach stays inside its parent's).
+local function nearTile(t, segments, depth)
+  local nx, ny = t.nx or 0, t.ny or 0
+  local h = reach(t, nx, ny, math.sqrt(math.max(0, 1 - nx * nx - ny * ny)), depth)
+  return near(segments, t.x - h, t.y - h, t.x + h, t.y + h)
+end
+
+-- ... for a river: the box of its nodes grown by half its longest piece and its largest width (M.rivers' boxes).
+local function nearRiver(nodes, segments)
+  local x0, y0, x1, y1, long, wide = math.huge, math.huge, -math.huge, -math.huge, 0, 0
+  for i, n in ipairs(nodes) do
+    x0, y0, x1, y1 = math.min(x0, n[1]), math.min(y0, n[2]), math.max(x1, n[1]), math.max(y1, n[2])
+    wide = math.max(wide, n[4])
+    local m = nodes[i - 1]
+    if m then long = math.max(long, math.sqrt((n[1] - m[1]) ^ 2 + (n[2] - m[2]) ^ 2)) end
+  end
+  local h = (long + wide) / 2 + .5
+  return near(segments, x0 - h, y0 - h, x1 + h, y1 + h)
+end
+
 function M.cap(t, segments, depth)
   local nx, ny = t.nx or 0, t.ny or 0
   local nz = math.sqrt(math.max(0, 1 - nx * nx - ny * ny))
-  -- Rotation moves a deep block's bottom sideways; include it as well as the surface overlap.
-  local half = (t.size / 2 + .5) * (1 + math.abs(nx * ny) / (1 + nz))
-    + depth * math.sqrt(nx * nx + ny * ny)
+  local half = reach(t, nx, ny, nz, depth)
   local result = depth
   for _, s in ipairs(segments) do
     local r = s.r
@@ -64,10 +102,11 @@ end
 
 function M.blocks(tiles, segments, depth)
   if #segments == 0 then return tiles end
-  local out, count = {}, 0
+  local out, count, around = {}, 0, {}        -- (around: key -> the segments near that tile)
   for key, t in pairs(tiles) do
+    around[key] = nearTile(t, segments, depth)
     out[key] = { x = t.x, y = t.y, z = t.z, size = t.size, nx = t.nx, ny = t.ny,
-      depth = M.cap(t, segments, depth) }
+      depth = M.cap(t, around[key], depth) }
     count = count + 1
   end
   -- Largest affected cell first, zero-depth cells first. A bounded object count; when full, the coarser
@@ -81,12 +120,13 @@ function M.blocks(tiles, segments, depth)
       end
     end
     if not best then break end
-    local t = out[best]
-    out[best] = nil
+    local t, mine = out[best], around[best]
+    out[best], around[best] = nil, nil
     for i = 0, 3 do
-      local c = child(t, i % 2 == 0 and -1 or 1, i < 2 and -1 or 1)
-      c.depth = M.cap(c, segments, depth)
-      out[best .. 'q' .. i] = c
+      local c, k = child(t, i % 2 == 0 and -1 or 1, i < 2 and -1 or 1), best .. 'q' .. i
+      around[k] = nearTile(c, mine, depth)
+      c.depth = M.cap(c, around[k], depth)
+      out[k] = c
     end
     count = count + 3
   end
@@ -95,10 +135,11 @@ end
 
 -- A spline can overshoot node depths. Affected source pieces use two-node spans with constant depth;
 -- both linear and endpoint-clamped Catmull-Rom stay in the same straight corridor. Long affected spans: <=16 m.
-function M.rivers(rivers, segments)
-  if #segments == 0 then return rivers end
+function M.rivers(rivers, all)
+  if #all == 0 then return rivers end
   local out = {}
   for key, r in pairs(rivers) do
+    local segments = nearRiver(r.nodes, all)
     local nodes, touched = {}, false
     for i = 2, #r.nodes do
       local a, b = r.nodes[i - 1], r.nodes[i]

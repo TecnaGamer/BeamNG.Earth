@@ -34,6 +34,55 @@ struct Run {
     end: u32,
     west: i32,
     east: i32,
+    south: i32,
+    north: i32,
+}
+
+impl Run {
+    fn new(ring: u32, start: u32, end: u32, pts: &[(i32, i32)]) -> Self {
+        let (mut west, mut east, mut south, mut north) = (i32::MAX, i32::MIN, i32::MAX, i32::MIN);
+        for &(x, y) in pts {
+            (west, east) = (west.min(x), east.max(x));
+            (south, north) = (south.min(y), north.max(y));
+        }
+        Self {
+            ring,
+            start,
+            end,
+            west,
+            east,
+            south,
+            north,
+        }
+    }
+
+    /// Whether an odd number of its edges cross the ray from (x, y) (microdegrees) eastward.
+    /// `pts`: the points of this run, two or more.
+    fn odd(&self, pts: &[(i32, i32)], x: f64, y: f64) -> bool {
+        // A run wholly west, north or south of the ray contributes nothing. Wholly east, internal
+        // vertices toggle twice so only the endpoints matter. Use a microdegree margin to
+        // preserve the original arithmetic at rounded edges.
+        if y < f64::from(self.south) || y >= f64::from(self.north) || x > f64::from(self.east) + 1.
+        {
+            return false;
+        }
+        if x < f64::from(self.west) - 1. {
+            return (f64::from(pts[0].1) > y) != (f64::from(pts[pts.len() - 1].1) > y);
+        }
+        walked(pts, x, y)
+    }
+}
+
+fn walked(pts: &[(i32, i32)], x: f64, y: f64) -> bool {
+    let mut odd = false;
+    for w in pts.windows(2) {
+        let (y0, y1) = (f64::from(w[0].1), f64::from(w[1].1));
+        if (y0 > y) != (y1 > y) {
+            let (x0, x1) = (f64::from(w[0].0), f64::from(w[1].0));
+            odd ^= x0 + (y - y0) * (x1 - x0) / (y1 - y0) > x;
+        }
+    }
+    odd
 }
 
 #[derive(Default)]
@@ -209,18 +258,10 @@ impl Map {
             }
             let pts = &b.points[start..];
             if pts.len() >= 2 {
-                let (west, east) = pts.iter().fold((i32::MAX, i32::MIN), |(lo, hi), p| {
-                    (lo.min(p.0), hi.max(p.0))
-                });
-                b.runs.push(Run {
-                    ring,
-                    start: start as u32,
-                    end: u32::try_from(b.points.len()).map_err(|_| {
-                        io::Error::new(io::ErrorKind::InvalidData, "oversized country band")
-                    })?,
-                    west,
-                    east,
-                });
+                let end = u32::try_from(b.points.len()).map_err(|_| {
+                    io::Error::new(io::ErrorKind::InvalidData, "oversized country band")
+                })?;
+                b.runs.push(Run::new(ring, start as u32, end, pts));
             }
         }
         // Finish the decoder to check the end of the frame, including checksum.
@@ -258,25 +299,7 @@ impl Map {
                 let x = (lon + 360. * ((self.ring_centre[i] - lon) / 360.).round()) * 1e6;
                 let mut odd = false;
                 for r in ring {
-                    // A run wholly west of the ray contributes nothing.
-                    // Wholly east, internal vertices toggle twice so only
-                    // the endpoints matter. Use a microdegree margin to
-                    // preserve the original arithmetic at rounded edges.
-                    if x > f64::from(r.east) + 1. {
-                        continue;
-                    }
-                    let pts = &band.points[r.start as usize..r.end as usize];
-                    if x < f64::from(r.west) - 1. {
-                        odd ^= (f64::from(pts[0].1) > y) != (f64::from(pts[pts.len() - 1].1) > y);
-                        continue;
-                    }
-                    for w in pts.windows(2) {
-                        let (y0, y1) = (f64::from(w[0].1), f64::from(w[1].1));
-                        if (y0 > y) != (y1 > y) {
-                            let (x0, x1) = (f64::from(w[0].0), f64::from(w[1].0));
-                            odd ^= x0 + (y - y0) * (x1 - x0) / (y1 - y0) > x;
-                        }
-                    }
+                    odd ^= r.odd(&band.points[r.start as usize..r.end as usize], x, y);
                 }
                 if odd {
                     if self.ring_hole[i] {
@@ -382,6 +405,29 @@ mod tests {
 
     fn sq(x0: f64, y0: f64, x1: f64, y1: f64) -> Vec<(f64, f64)> {
         vec![(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)]
+    }
+
+    #[test]
+    fn a_run_to_one_side_is_counted_without_a_walk() {
+        let mut s = 5u64;
+        let mut rnd = |n: u64| {
+            s = s
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((s >> 33) % n) as i32
+        };
+        let mut odd = 0;
+        for _ in 0..20000 {
+            // (a run of one point is not kept)
+            let n = 2 + rnd(8);
+            let at = rnd(60);
+            let pts: Vec<_> = (0..n).map(|_| (at + rnd(20), rnd(12))).collect();
+            let run = Run::new(0, 0, n as u32, &pts);
+            let (x, y) = (f64::from(rnd(160)) / 2., f64::from(rnd(26)) / 2.);
+            assert_eq!(run.odd(&pts, x, y), walked(&pts, x, y));
+            odd += u32::from(run.odd(&pts, x, y));
+        }
+        assert!(odd > 1000, "{odd}");
     }
 
     #[test]

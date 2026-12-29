@@ -52,6 +52,7 @@ import missindex
 import os
 import struct
 import threading
+import time
 from collections import OrderedDict
 from runtimeprofiler import ThreadPoolExecutor
 from dataclasses import dataclass, replace as dc_replace
@@ -66,6 +67,7 @@ import fast     # Rust kernels (earthfast): the warp, mips and BC1 blocks
 import dmath
 import dnp
 import netfetch
+import rangeread
 import revisit
 import season
 import staging
@@ -127,6 +129,9 @@ class Source:
     # (the parent at z - export, (TILE << export)² px), split into z tiles on disk; url takes {bbox}
     # (EPSG:3857) and {size}. 0: an XYZ source (url takes {z}, {x}, {y}).
     export: int = 0
+    # An export source that burns a mark into its images' top-left corner (imagery_regional.MARGIN): px its request
+    # reaches past the parent's top and left edges, cut off before the split. 0: the parent's box as it is.
+    margin: int = 0
     # Never fetched by a render: a tile not on disk yet is missing there this time (the next source fills
     # it); warm() fetches them ahead of the player, one request at a time (slow hosts: USGS's NAIP
     # service took ~10 s a request in-game, 512 or 1024 px alike, and 5xx'd under parallel requests).
@@ -204,6 +209,7 @@ SOURCES["md6in"] = Source(
 BASE_CHAIN = ("md6in", "naipusda", "naip", "usgs", "eox2016")     # the chain before the regional sources
 # Regional aerial imagery (imagery_regional.py: state and national orthophoto services, each within its box)
 import bcortho as bcorthomod  # noqa: E402
+import nzortho as nzorthomod  # noqa: E402
 import imagery_regional
 import tilepack as tilepackmod  # noqa: E402
 import aerialpacks as aerialpacksmod  # noqa: E402
@@ -286,12 +292,18 @@ for _n, (_url, _attr, _bounds, _kind, _leaf) in imagery_regional.REGIONAL.items(
                              leaf_off=_leaf)
     else:                       # a WMS / ArcGIS export: one 1024 px image per z15 parent, ahead of the player
         SOURCES[_n] = Source(_n, _url, 17, _attr, min_zoom=17, export=2, lazy=True, bounds=_bounds, nodata="white",
-                             leaf_off=_leaf)
+                             leaf_off=_leaf, margin=imagery_regional.MARGIN.get(_n, 0))
 # British Columbia's lidar-programme orthophotos (bcortho.py: 10-15 cm, rendered from the Province's GeoTIFFs, not
 # fetched as images): after the regional services, like an export source
 SOURCES["bcortho"] = Source("bcortho", bcorthomod.URL, 17, bcorthomod.ATTRIBUTION, min_zoom=17, export=2, lazy=True,
                             bounds=(47.9, -130.1, 51.1, -121.9), nodata="black")
+# New Zealand's aerial photos (nzortho.py: LINZ's flights, rendered from its open GeoTIFFs): the same way. On by default
+# (the user, 2026-12-28, once every flight's licence was checked); BNE_NZORTHO=0 (off, false, no) leaves it out of the
+# chain. Not for the roofs' colours (buildings.PHOTO_EXTRA_SOURCES)
+SOURCES["nzortho"] = Source("nzortho", nzorthomod.URL, 17, nzorthomod.ATTRIBUTION, min_zoom=17, export=2, lazy=True,
+                            bounds=nzorthomod.BOUNDS, nodata="black")
 DEFAULT_CHAIN = ("md6in", *imagery_regional.REGIONAL, *(("bcortho",) if os.environ.get("BNE_BCORTHO", "1") != "0" else ()),
+                 *(() if revisit.keyed_env("BNE_NZORTHO") else ("nzortho",)),     # (keyed only when off)
                  "naipusda", "naip", "usgs", "eox2016")
 # Names --imagery still accepts and leaves out: EOX's 2023 mosaic (CC BY-NC-SA 4.0, dropped 2026-11-23)
 RETIRED = ("eox2023",)
@@ -312,12 +324,14 @@ ATTRIBUTION = _attribution(SOURCES[n] for n in DEFAULT_CHAIN)
 
 class ImageryError(IOError):
     """Imagery could not be fetched (network or server errors, not a missing tile). deferred: a
-    prefetch / background request the limiter dropped (a demand fetch may still get it)."""
+    prefetch / background request the limiter dropped (a demand fetch may still get it). damaged: the photo's file is
+    broken at its source (its export parent's good tiles are written)."""
 
-    def __init__(self, msg, deferred=False, unavailable=False):
+    def __init__(self, msg, deferred=False, unavailable=False, damaged=False):
         super().__init__(msg)
         self.deferred = deferred
         self.unavailable = unavailable      # the host's circuit breaker was open (netfetch logged that once)
+        self.damaged = damaged
 
 
 # netfetch errors of a non-demand request that a demand request would not get
@@ -326,13 +340,8 @@ _DEFERRED = (netfetch.Deferred, netfetch.PolicyDenied, netfetch.BudgetExceeded)
 
 def parse_chain(text):
     """--imagery value -> tuple of source names, or None for 'off'."""
-    if text.strip().lower() == "off":
-        return None
-    chain = tuple(s.strip().lower() for s in text.split(",") if s.strip() and s.strip().lower() not in RETIRED)
-    bad = [s for s in chain if s not in SOURCES]
-    if bad or not chain:
-        raise ValueError(f"unknown imagery source(s) {bad or text!r}; choose from {', '.join(SOURCES)} or off")
-    return chain
+    import earthargs
+    return earthargs.parse_chain(text, SOURCES, RETIRED)
 
 
 def tone_lut(strength=1.0, lift=1.0):
@@ -355,6 +364,23 @@ def tone_lut(strength=1.0, lift=1.0):
 FAR_LAZY = os.environ.get("BNGE_FAR_LAZY", "1") != "0"
 FAR_WARM_MAX = 400                  # far tiles queued at most (the farthest dropped)
 FAR_BUDGET_SHARE = 0.5              # ... fetched only while the host's daily budget is less used than this
+# An export answer is read only up to EXPORT_MAX_BYTES (a 1024 px JPEG is ~0.1-0.5 MB, the DGT PNG ~2 MB) and decoded
+# only when it is the asked format at no more than EXPORT_MAX_SIDE times the asked size per side: a faulty or hostile
+# endpoint must not exhaust the server's memory (review of #1542).
+EXPORT_MAX_BYTES = 8 * 1024 * 1024
+EXPORT_MAX_SIDE = 2
+# warm()'s thread and a lazy key that failed (not a missing tile: that is remembered by missindex): asked again after
+# WARM_RETRY_S[fails - 1] s, and its host's other keys after WARM_HOST_RETRY_S when the host is down (its circuit
+# breaker open) or WARM_DEFERRED_S when it takes no prefetch now. The keys after it (the next source of the chain where
+# the failing one has no photo on disk) go on meanwhile; a key that failed len(WARM_RETRY_S) times is left out of
+# every list for the last of them (then asked again). Before (review of #1542): a failing Hamburg or Bremen host was
+# asked for the same key every 30 s, and nothing after it on the list (Lower Saxony's photo there) was ever fetched.
+WARM_RETRY_S = (30.0, 120.0, 600.0)
+WARM_HOST_RETRY_S = 120.0
+WARM_DEFERRED_S = 5.0
+ROCK_WARM_M = 12000.0               # the rock's photo is fetched this far round the player (warm: rock)
+ROCK_AGAIN_S = 60.0
+WARM_RETRY_MAX = 4096               # failed keys remembered at most (the oldest dropped)
 SHARP_FALLBACK_ZOOM = 14            # Imagery.sharp_zoom while unknown (Sentinel-2's native zoom, everywhere)
 SHARP_PROBE_ALL = os.environ.get("BNGE_SHARP_PROBE_ALL") == "1"
 # (Imagery._needed; BNGE_PREFETCH_PAST_REGIONAL=1: on. Off by default: measured 2026-11-11 it made a cold French
@@ -376,6 +402,11 @@ def zoom_for(lat, texel_m, max_zoom=19):
 
 def mercator_px(lat, lon, z):
     """Global pixel coordinates (x right, y down; pixel centres at +0.5) of lat/lon at zoom z."""
+    if isinstance(lat, (int, float)) and isinstance(lon, (int, float)):
+        w = float(TILE * (1 << int(z)))
+        x = (float(lon) / 360.0 + 0.5) * w
+        y = (0.5 - dmath.asinh(dmath.tan(math.radians(float(lat)))) / (2.0 * math.pi)) * w
+        return x, y
     w = TILE * 2 ** z
     x = (np.asarray(lon, np.float64) / 360.0 + 0.5) * w
     y = (0.5 - dnp.arcsinh(dnp.tan(np.radians(lat))) / (2 * np.pi)) * w
@@ -465,6 +496,37 @@ def in_bounds(src, z, x, y):
     return lon1 > w and lon0 < e and lat1 > s and lat0 < n
 
 
+# Sources that joined the default chain after places were saved: named in a kept picture's key only where they can have
+# drawn it, so everywhere else the key, and the picture saved under it, stays the one of before
+PLACE_KEYED = ("nzortho",)
+PLACE_PAD_DEG = 0.5             # (past a picture's own reach: its gutter, the frame's curvature)
+
+
+def place_chain(names, lat, lon, reach_deg):
+    """The chain's names (a list) as a kept picture's key holds them: without the PLACE_KEYED sources whose bounds lie
+    beyond reach_deg degrees (of latitude; a longitude's are wider by the latitude) of (lat, lon), the middle of what
+    the picture shows. Outside its bounds a source is never asked (in_bounds), so the picture is the same."""
+    dlat = float(reach_deg) + PLACE_PAD_DEG
+    far = min(abs(float(lat)) + dlat, 89.0)
+    dlon = dlat / dmath.cos(math.radians(far))
+    out = []
+    for name in names:
+        b = SOURCES[name].bounds if name in PLACE_KEYED else None
+        if b:
+            s, w, n, e = b
+            off = abs((float(lon) - (w + e) / 2 + 180.0) % 360.0 - 180.0)       # (across the antimeridian too)
+            if lat + dlat < s or lat - dlat > n or off > (e - w) / 2 + dlon:
+                continue
+        out.append(name)
+    return out
+
+
+def box_reach_deg(*metres):
+    """place_chain's reach of a picture in an anchor's frame: its coordinates (m from the anchor), the largest twice (a
+    corner is at most 1.42 of it away)."""
+    return 2.0 * max(abs(float(m)) for m in metres) / 111000.0
+
+
 # The US federal sources have no bounds (their coverage probes find where they have data); for the world map's
 # credits their area is the US: (s, w, n, e), the lower 48 for NAIP, with Alaska and Hawaii for USGS
 US_CREDIT_BOXES = {"naip": (24.0, -125.0, 50.0, -66.0), "naipusda": (24.0, -125.0, 50.0, -66.0),
@@ -507,6 +569,38 @@ def mercator_bbox(z, x, y):
     size = EARTH_CIRC / 2 ** z
     x0, y1 = -EARTH_CIRC / 2 + x * size, EARTH_CIRC / 2 - y * size
     return x0, y1 - size, x0 + size, y1
+
+
+def export_format(url):
+    """The image format (PIL's name) an export source's URL asks for: PNG for the DGT's, JPEG for every other."""
+    u = url.lower()
+    return "PNG" if "image/png" in u or "format=png" in u else "JPEG"
+
+
+def _open_export(body, fmt, want, what):
+    """An export answer (bytes) as an RGB image, after its header is checked: the format asked for (fmt), and no side
+    past EXPORT_MAX_SIDE times the size asked for (want px), before any pixel is decoded; ImageryError otherwise."""
+    try:
+        im = Image.open(io.BytesIO(body))       # (lazy: the header only)
+    except (OSError, ValueError, Image.DecompressionBombError) as e:
+        raise ImageryError(f"undecodable {what}: {e}") from None
+    if im.format != fmt:
+        raise ImageryError(f"{what}: {im.format} where {fmt} was asked")
+    w, h = im.size
+    if not (0 < w <= want * EXPORT_MAX_SIDE and 0 < h <= want * EXPORT_MAX_SIDE):
+        raise ImageryError(f"{what}: {w}x{h} px where {want} px was asked")
+    try:
+        return im.convert("RGB")
+    except (OSError, ValueError, Image.DecompressionBombError) as e:
+        raise ImageryError(f"undecodable {what}: {e}") from None
+
+
+def margin_bbox(mb, size, m):
+    """An EPSG:3857 extent (minx, miny, maxx, maxy) drawn at size px, widened by m px to the west and the north: the
+    box of a (size + m)² request whose bottom-right size² px are mb's (Source.margin)."""
+    x0, y0, x1, y1 = mb
+    d = (x1 - x0) / size * m
+    return x0 - d, y0, x1, y1 + d
 
 
 def _box_any(a, k):
@@ -704,12 +798,20 @@ class Imagery:
         self._fin_sigs = {}                 # source name -> its finished tiles' settings hash (_fin_sig)
         self._lru = OrderedDict()           # (source, z, x, y) -> Tile, or None (404)
         self._export_locks = {}             # export parent -> its fetch lock (_download_export)
+        self._rock_near = (None, [])        # rock_keys' last answer
+        self._photo_ok, self._photo_bad = {}, set()     # photo_settled: key -> the file read whole; damaged once
+        self._photo_lock = threading.Lock()             # ... held to drop a damaged one
+        self._rock_again = 0.0              # warm(): an unchanged list of rock photos is looked at again then
         self._warm_want = []                # warm(): lazy tiles ahead of the player, nearest first
         self._warm_cv = threading.Condition()
         self._warm_thread = None
-        self._closed = False                # close(wait=True): the warm thread returns
+        self._closed = False                # close(): the warm thread returns
+        self._fetch_closed = False          # under _lock, before any queued fetch is cancelled
         self._far_warm = {}                 # far_warm(): tag -> (priority, frame, x0, y0, size, px, done callback)
         self._far_keys = {}                 # ... tag -> (its item, its lazy keys, [any fetched]) (the warm thread's)
+        self._warm_failed = OrderedDict()   # warm thread: key -> (failures, not asked before: monotonic s)
+        self._damaged_wait = {}             # export parent with a damaged photo -> not rendered before (monotonic s)
+        self._warm_host_wait = {}           # ... source name -> not asked before (its host down / no prefetch now)
         self._inflight = {}
         self._lock = threading.RLock()     # RLock: a done future's callback runs at once
         self._sharp = {}                    # sharp_zoom: (lat, lon) ~5 km square -> zoom
@@ -928,12 +1030,18 @@ class Imagery:
             mb = mercator_bbox(z - k, x >> k, y >> k)
             if src.url == bcorthomod.URL:
                 return self._render_bcortho(src, z, x, y, mb)
-            url = src.url.format(bbox=",".join(f"{v:.3f}" for v in mb), bbox4326=lat_lon_bbox(mb), size=TILE << k)
+            if src.url == nzorthomod.URL:
+                return self._render_nzortho(src, z, x, y, mb)
+            m = src.margin
+            if m:                               # (the mark lands in the strip cut off below)
+                mb = margin_bbox(mb, TILE << k, m)
+            url = src.url.format(bbox=",".join(f"{v:.3f}" for v in mb), bbox4326=lat_lon_bbox(mb),
+                                 size=(TILE << k) + m)
             if self.fetcher.miss_alive(miss, url):
                 return None
             kind = getattr(self._local, "kind", "demand")
             try:
-                r = self.fetcher.get(url, kind=kind)
+                r = self.fetcher.get(url, kind=kind, max_bytes=EXPORT_MAX_BYTES)
             except netfetch.NotFound:
                 missindex.record(miss, self.disk)
                 self._count(src.name + ":404")
@@ -947,10 +1055,11 @@ class Imagery:
             with self._lock:
                 self.fetch_ms.append(r.elapsed * 1000)
                 del self.fetch_ms[:-2000]
-            try:
-                im = Image.open(io.BytesIO(r.body)).convert("RGB")
-            except (OSError, ValueError) as e:
-                raise ImageryError(f"undecodable {src.name} image {parent}: {e}") from None
+            im = _open_export(r.body, export_format(src.url), (TILE << k) + m, f"{src.name} image {parent}")
+            if m:
+                if im.size != ((TILE << k) + m, (TILE << k) + m):
+                    im = im.resize(((TILE << k) + m, (TILE << k) + m), Image.BILINEAR)
+                im = im.crop((m, m, m + (TILE << k), m + (TILE << k)))
             if im.size != (TILE << k, TILE << k):
                 im = im.resize((TILE << k, TILE << k), Image.BILINEAR)
             out = self._split_export(src, z, x, y, np.asarray(im))
@@ -960,34 +1069,57 @@ class Imagery:
     def _render_bcortho(self, src, z, x, y, mb):
         """The bcortho source's export parent rendered from the LidarBC orthophotos (bcortho.py) instead of fetched,
         split like an export's (texels it has no photo for are black: the next source fills those tiles)."""
+        return self._render_photos(src, z, x, y, mb, "_bcortho", "bcortho-src", bcorthomod.BCOrtho)
+
+    def _render_nzortho(self, src, z, x, y, mb):
+        """The nzortho source's export parent rendered from LINZ's aerial photos (nzortho.py): as _render_bcortho."""
+        return self._render_photos(src, z, x, y, mb, "_nzortho", "nzortho-src", nzorthomod.NZOrtho, by_kind=True)
+
+    def _render_photos(self, src, z, x, y, mb, attr, folder, factory, by_kind=False):
+        """by_kind: its render takes the request's kind (netfetch), so a download ahead gives way to the photos round the
+        car."""
         k = src.export
-        bo = getattr(self, "_bcortho", None)
+        parent = (src.name, z - k, x >> k, y >> k)
+        if time.monotonic() < self._damaged_wait.get(parent, 0.0):      # (its good tiles are written already)
+            raise ImageryError(f"imagery render failed: {src.name} {z}/{x}/{y}: a damaged photo", damaged=True)
+        bo = getattr(self, attr, None)
         if bo is None:
             with self._lock:
-                bo = getattr(self, "_bcortho", None)
+                bo = getattr(self, attr, None)
                 if bo is None:
                     root = os.path.dirname(os.path.abspath(self.cache_dir))     # <cache>/imagery -> <cache>
-                    bo = self._bcortho = bcorthomod.BCOrtho(os.path.join(root, "imagery", "bcortho-src"), self.fetcher)
+                    bo = factory(os.path.join(root, "imagery", folder), self.fetcher)
+                    setattr(self, attr, bo)
         path, miss = self._paths(src, z, x, y)
+        kind = getattr(self._local, "kind", "demand")
+        bad = None
         try:
-            rgb, ok = bo.render(mb, TILE << k)
-        except netfetch.FetchError as e:
-            kind = getattr(self._local, "kind", "demand")
-            deferred = kind != "demand" and isinstance(e, _DEFERRED)
-            self._count(src.name + (":deferred" if deferred else ":error"))
-            raise ImageryError(f"imagery render failed: {src.name} {z}/{x}/{y}: {e}", deferred) from None
+            rgb, ok = bo.render(mb, TILE << k, kind=kind) if by_kind else bo.render(mb, TILE << k)
+        except nzorthomod.Damaged as e:
+            rgb, ok, bad = e.rgb, e.ok, e.bad
+            self._damaged_wait[parent] = time.monotonic() + WARM_RETRY_S[-1]
+        except (netfetch.FetchError, rangeread.RangeError) as e:        # (a bad range answer too: the next source stands in)
+            deferred = kind not in ("demand", "urgent") and isinstance(e, _DEFERRED)
+            down = isinstance(e, netfetch.HostUnavailable)
+            self._count(src.name + (":deferred" if deferred else ":skipped" if down else ":error"))
+            raise ImageryError(f"imagery render failed: {src.name} {z}/{x}/{y}: {e}", deferred, unavailable=down) from None
         if rgb is None:
             missindex.record(miss, self.disk)
             self._count(src.name + ":404")
             return None
         rgb = np.where(ok[..., None], rgb, 0).astype(np.uint8)          # (the export's black: outside the photos)
-        out = self._split_export(src, z, x, y, rgb)
+        out = self._split_export(src, z, x, y, rgb, bad)
+        if bad is not None and out is None and not self.on_disk_or_missing((src, z, x, y)):
+            self._count(src.name + ":error")
+            raise ImageryError(f"imagery render failed: {src.name} {z}/{x}/{y}: a damaged photo", damaged=True)
         self._count(src.name + ":net")
         return out
 
-    def _split_export(self, src, z, x, y, a):
+    def _split_export(self, src, z, x, y, a, bad=None):
         """An export parent's image a ((TILE << export)² RGB) written as its children's tiles; tile (x, y)'s bytes, or
-        None when it is outside the data (a miss remembered: missindex)."""
+        None when it is outside the data (a miss remembered: missindex). bad: the texels a damaged file left without
+        photo: a tile with any is neither written nor remembered as missing, nor is the last one (_warm_done: the
+        parent is asked for again)."""
         k = src.export
         out = None
         misses = []
@@ -996,6 +1128,9 @@ class Imagery:
                 cx, cy = ((x >> k) << k) + i, ((y >> k) << k) + j
                 cpath, cmiss = self._paths(src, z, cx, cy)
                 child = a[j * TILE:(j + 1) * TILE, i * TILE:(i + 1) * TILE]
+                if bad is not None and (i == j == (1 << k) - 1
+                                        or bad[j * TILE:(j + 1) * TILE, i * TILE:(i + 1) * TILE].any()):
+                    continue
                 if (child.max(axis=2) <= NODATA_MAX).mean() > NODATA_SHARE or (
                         src.nodata == "white" and (child.min(axis=2) >= NODATA_WHITE_MIN).mean() > NODATA_WHITE_SHARE):
                     # outside the flights (the image is black there): missing, the next source fills it
@@ -1030,7 +1165,7 @@ class Imagery:
         finally:
             self._local.kind = "demand"
 
-    def predownload_sources(self, pz, px, py, zw, fetch_probes=True, excluded=None):
+    def predownload_sources(self, pz, px, py, zw, fetch_probes=True, excluded=None, without=()):
         """A saved area's square (areas.py): per source of the chain in order, (src, [(src, z, x, y)]) of the tiles a
         render at zoom zw would ask for under tile (pz, px, py): its zoom capped at the source's, inside its bounds.
         Sources whose host takes no pre-download (the regional services) are left out (their names added to
@@ -1038,11 +1173,11 @@ class Imagery:
         "predownload"; else only a probe known on disk). Lazy sources (NAIP, Maryland's 6-inch photos: only warm()
         fetches them while driving) are in: a render uses their tiles once they are on disk; one request of an export
         source writes 4 ** export tiles (raw: _download_export). The caller fetches a source's tiles and stops at the
-        first that had any."""
+        first that had any. without: names of sources left out (a place saved before they joined the chain)."""
         plat = math.degrees(dmath.atan(dmath.sinh(math.pi * (1 - 2 * (py + 0.5) / 2 ** pz))))
         for src in self.chain:
             mz, mv = zoom_caps(src, plat)
-            if not view_ok(src, zw, mz, mv):
+            if src.name in without or not view_ok(src, zw, mz, mv):
                 continue
             z = min(zw, mz)
             p = self.fetcher.policy(netfetch.host_of(src.url))
@@ -1067,6 +1202,22 @@ class Imagery:
                 elif missindex.known(self._paths(*probe)[1]):
                     continue
             yield src, keys
+
+    def predownload_cost(self, src, keys):
+        """(tiles, requests, bytes downloaded, bytes kept) of fetching a source's tiles keys (none on disk) ahead, where
+        it is not one small file per request: LINZ's photos (nzortho.py), rendered from blocks that are kept too, the
+        places without a flight left out. None: any other source."""
+        if src.url != nzorthomod.URL:
+            return None
+        k = src.export
+        index = self._nzindex = getattr(self, "_nzindex", None) or nzorthomod.NZOrtho(None, None)
+        have = {}
+        for _, z, x, y in keys:
+            p = (z - k, x >> k, y >> k)
+            have[p] = have.get(p, 0) + 1
+        have = {p: n for p, n in have.items() if index.covers(mercator_bbox(*p))}
+        tiles, raw = sum(have.values()), len(have) * nzorthomod.PARENT_BYTES
+        return tiles, len(have) * nzorthomod.PARENT_REQUESTS, raw, raw + tiles * nzorthomod.TILE_BYTES
 
     def sharp_zoom(self, lat, lon, reach=None):
         """The finest zoom the chain's photos hold at (lat, lon): the most of its sources' whose coverage there is known
@@ -1120,6 +1271,60 @@ class Imagery:
         """A source tile is on disk or known to be missing there (a remembered 404: missindex)."""
         jpg, miss = self._paths(*key)
         return os.path.exists(jpg) or missindex.known(miss)
+
+    def photo_settled(self, key):
+        """on_disk_or_missing for the rock's photo, its file read once: a damaged one is dropped, to be fetched again;
+        damaged again, it is remembered as missing (asked for again after the host's miss_ttl). Damaged: its bytes, read
+        whole, are no picture. One that cannot be read now (Windows: held by another process or thread; no file handle
+        left) is kept and says nothing: False, looked at again later."""
+        path, miss = self._paths(*key)
+        try:
+            stamp = self._photo_stamp(path)
+            if stamp is None:
+                return missindex.known(miss)
+            if self._photo_ok.get(key) == stamp:
+                return True
+            data = self.disk.read(path)
+        except OSError as e:
+            log.debug("imagery: %s not readable now: %s", path, e)
+            return False
+        if data is None:                    # (held, or evicted a moment ago)
+            return False
+        try:
+            with Image.open(io.BytesIO(data)) as im:
+                im.convert("RGB")
+        except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
+            return self._photo_damaged(key, path, miss, stamp)
+        self._photo_ok[key] = stamp
+        self._photo_bad.discard(key)
+        return True
+
+    @staticmethod
+    def _photo_stamp(path):
+        """Which copy of a file is at path (None: no file)."""
+        try:
+            st = os.stat(path)
+        except FileNotFoundError:
+            return None
+        return st.st_mtime_ns, st.st_size, st.st_ino
+
+    def _photo_damaged(self, key, path, miss, stamp):
+        """photo_settled's answer for the damaged copy `stamp`, dropped: True when it was the second in a row (now
+        remembered as missing). Another thread dropped it first, or a new copy is there: nothing is done."""
+        with self._photo_lock:
+            try:
+                if self._photo_stamp(path) != stamp:
+                    return False
+                os.remove(path)
+            except OSError:                 # (held: dropped at a later look)
+                return False
+            self.disk.forget(path)
+            if key not in self._photo_bad:
+                self._photo_bad.add(key)
+                return False
+            self._photo_bad.discard(key)
+            missindex.record(miss, self.disk)
+            return True
 
     def _on_disk(self, key):
         src, z, x, y = key
@@ -1239,6 +1444,8 @@ class Imagery:
         fetch queued as another kind: it fetches on the urgent threads."""
         fut = self._inflight.get(key)
         if fut is None or fut is stale or (kind == "urgent" and not getattr(fut, "urgent", False)):
+            if self._fetch_closed:
+                raise RuntimeError("cannot schedule new futures after shutdown")
             pool = self.urgent_pool if kind == "urgent" else self.pool
             if isinstance(pool, HostPools):
                 pool = pool.of(netfetch.host_of(key[0].url))
@@ -1476,6 +1683,8 @@ class Imagery:
         if not missing:
             return []
         with self._lock:
+            if self._closed:
+                return []
             self._later_seq += 1
             bid = self._later_seq
             self._later[bid] = None
@@ -1497,7 +1706,11 @@ class Imagery:
                     fn(token, True)
                 except Exception:
                     log.exception("fetch_later listener")
-        self._later_pool.submit(run)
+        with self._lock:
+            if self._closed:
+                self._later.pop(bid, None)
+                return []
+            self._later_pool.submit(run)
         return [token]
 
     def fetch_needed(self, frame, x0, y0, size, px, last_only=False, gutter=False):
@@ -1517,17 +1730,40 @@ class Imagery:
                 return True
         return True
 
-    def warm(self, frame, points, radius, texel_m):
+    def rock_keys(self, lat, lon, rock):
+        """The tiles (src, z, x, y), nearest first, of the photo rock (cliffcolors.rock_source) within ROCK_WARM_M of a
+        place. [] where the chain has no such source."""
+        store, z = rock
+        src = next((s for s in self.chain if store_of(s) == store), None)
+        if src is None or abs(lat) > MAX_LAT - 1.0:
+            return []
+        fx, fy = mercator_px(lat, lon, z)
+        x, y = int(fx // TILE), int(fy // TILE)
+        if self._rock_near[0] != (src, z, x, y):
+            r = int(ROCK_WARM_M / (ground_res(lat, z) * TILE)) + 1
+            n = 1 << z
+            around = sorted((dnp.sq(i) + dnp.sq(j), j, i) for j in range(-r, r + 1) for i in range(-r, r + 1))
+            self._rock_near = (src, z, x, y), [(src, z, (x + i) % n, y + j) for _, j, i in around if 0 <= y + j < n]
+        return self._rock_near[1]
+
+    def warm(self, frame, points, radius, texel_m, rock=None):
         """Fetch the lazy sources' tiles ahead of the player (one background thread, nearest first): the
         tiles at the zoom of `texel_m` m texels (the block's base photo) within `radius` m of the ENU
-        points (the player's path, in order). Replaces the previous list (the player moved on)."""
+        points (the player's path, in order). Replaces the previous list (the player moved on). rock: the photo of the
+        rock's colour (cliffcolors.rock_source), its tiles round the first point before the others: one pack holds
+        some 20 miles of it, and what the ground or the far field fetched already is not fetched again."""
         if not points:
             return
         pts = np.asarray(points, float)
         lat, lon, _ = frame.enu_to_geodetic(pts[:, 0], pts[:, 1], np.zeros(len(pts)))
-        want = self.route_keys(lat, lon, radius, texel_m)
+        lazy = self.route_keys(lat, lon, radius, texel_m)
+        want = (self.rock_keys(float(lat[0]), float(lon[0]), rock) if rock else []) + lazy
         if not want:
             return
+        now = time.monotonic()
+        if not lazy and want == self._warm_want and now < self._rock_again:
+            return                          # (the same rock photos as at the last pose: looked at a moment ago)
+        self._rock_again = now + ROCK_AGAIN_S
         with self._warm_cv:
             self._warm_want = want
             if self._warm_thread is None:
@@ -1560,9 +1796,9 @@ class Imagery:
                     continue
                 k = src.export
                 r_px = radius / ground_res(float(la), z)
-                fx, fy = mercator_px(np.array([la]), np.array([lo]), z)
-                for ty in range(int((fy[0] - r_px) // TILE), int((fy[0] + r_px) // TILE) + 1):
-                    for tx in range(int((fx[0] - r_px) // TILE), int((fx[0] + r_px) // TILE) + 1):
+                fx, fy = mercator_px(float(la), float(lo), z)
+                for ty in range(int((fy - r_px) // TILE), int((fy + r_px) // TILE) + 1):
+                    for tx in range(int((fx - r_px) // TILE), int((fx + r_px) // TILE) + 1):
                         key = (src, z, (tx >> k) << k, (ty >> k) << k)   # one child per parent
                         if key not in seen and in_bounds(*key) and not (cov and self._pack_covers(*key[1:])):
                             seen.add(key)
@@ -1776,23 +2012,40 @@ class Imagery:
                         want.append(key)
         return want
 
-    def _far_next(self):
-        """warm()'s thread with its near list done: the next lazy key of the far queue's first tile (nearest), or
-        None; a tile with nothing (more) to fetch leaves the queue (its callback when any was fetched)."""
+    def _far_next(self, now=None, later=None):
+        """warm()'s thread with its near list done: the next lazy key of the far queue's first tile (nearest) that may
+        be asked now, or None; a tile with nothing (more) to fetch leaves the queue (its callback when any was
+        fetched). A tile whose only keys left failed a moment ago (_warm_fail) stays queued, their next ask added to
+        later, and the tiles after it go on."""
+        if now is None:
+            now = time.monotonic()
+        skip = set()
         while True:
             with self._warm_cv:
-                if not self._far_warm:
+                tags = [t for t in self._far_warm if t not in skip]
+                if not tags:
                     return None
-                tag = min(self._far_warm, key=lambda t: self._far_warm[t][0])
+                tag = min(tags, key=lambda t: self._far_warm[t][0])
                 item = self._far_warm[tag]
             prio, frame, x0, y0, size, px, done = item
             got = self._far_keys.get(tag)
             if got is None or got[0] is not item:
                 got = self._far_keys[tag] = (item, self.lazy_keys(frame, x0, y0, size, px),
                                              got[2] if got is not None else [False])
+            waiting = False
             for k in got[1]:
-                if not self._warm_done(k):
+                if self._warm_done(k):
+                    continue
+                t = self._warm_not_before(k, now)
+                if t is None:
                     return tag, k
+                if t != math.inf:
+                    waiting = True
+                    if later is not None:
+                        later.append(t)
+            if waiting:
+                skip.add(tag)
+                continue
             with self._warm_cv:
                 if self._far_warm.get(tag) is item:
                     del self._far_warm[tag]
@@ -1815,6 +2068,8 @@ class Imagery:
             # (the disk looked at outside the lock: warm(), on the server's event loop, waits for it, and 28 of the 40
             # stalls over a second at 200 mph were this list being read, A13 2026-11-04)
             key = None
+            now = time.monotonic()
+            later = []                      # (a failed key's next ask: the wait when nothing else is left)
             for k in want:
                 if self._warm_want is not want:
                     break
@@ -1823,17 +2078,27 @@ class Imagery:
                 if self._warm_done(k):
                     done.add(k)
                     continue
+                t = self._warm_not_before(k, now)
+                if t is not None:           # (failed: the keys after it go on meanwhile)
+                    if t == math.inf:
+                        done.add(k)
+                    else:
+                        later.append(t)
+                    continue
                 key = k
                 break
             far = None
             if key is None:
-                far = self._far_next()      # (the near list done: the far tiles' best photos, nearest first)
+                far = self._far_next(now, later)    # (the near list done: the far tiles' best photos, nearest first)
                 if far is not None:
                     key = far[1]
             if key is None:
                 with self._warm_cv:
-                    if self._warm_want is want and not self._far_warm and not self._closed:
-                        self._warm_cv.wait()
+                    if self._warm_want is want and not self._closed:
+                        if later:
+                            self._warm_cv.wait(max(0.05, min(later) - time.monotonic()))
+                        elif not self._far_warm:
+                            self._warm_cv.wait()
                 continue
             src, z, x, y = key
             last = (1 << src.export) - 1
@@ -1857,18 +2122,46 @@ class Imagery:
                     got = self._far_keys.get(far[0])
                     if got is not None:
                         got[2][0] = True
-            except ImageryError as e:       # the host takes no prefetch now / failed: later
-                with self._warm_cv:
-                    self._warm_cv.wait(5.0 if e.deferred else 30.0)
+            except ImageryError as e:       # the host takes no prefetch now / failed: this key (or host) later
+                self._warm_fail(key, e)
                 continue
             except Exception:
                 log.exception("imagery warm %s", key[1:])
+            self._warm_failed.pop(key, None)
             with self._warm_cv:             # fetched (or no use asking again): never the same key in a loop
                 done.add(key)
             if far is not None and not self._warm_done(key):    # (a failed one: not again for this tile)
                 got = self._far_keys.get(far[0])
                 if got is not None:
                     got[1].remove(key)
+
+    def _warm_fail(self, key, e):
+        """warm()'s thread: key's fetch raised ImageryError e. Nothing is written to the disk (a transient failure is
+        not a missing tile: missindex keeps those); the key is asked again after WARM_RETRY_S, its host's other keys
+        after WARM_HOST_RETRY_S (down) or WARM_DEFERRED_S (no prefetch now)."""
+        now = time.monotonic()
+        name = key[0].name
+        if e.deferred or e.unavailable:
+            self._warm_host_wait[name] = now + (WARM_DEFERRED_S if e.deferred else WARM_HOST_RETRY_S)
+            if e.deferred:
+                return                      # (not the key's fault: not counted)
+        fails = self._warm_failed.pop(key, (0, 0.0))[0] + 1
+        self._warm_failed[key] = (fails, now + WARM_RETRY_S[min(fails, len(WARM_RETRY_S)) - 1])
+        while len(self._warm_failed) > WARM_RETRY_MAX:
+            self._warm_failed.popitem(last=False)
+        self._count(name + ":warm-retry")
+
+    def _warm_not_before(self, key, now):
+        """None when warm()'s thread may ask key now; else the monotonic time it may, after its own failures or its
+        host's (math.inf: it failed len(WARM_RETRY_S) times, left out of the lists until WARM_RETRY_S[-1] has
+        passed)."""
+        t = self._warm_host_wait.get(key[0].name, 0.0)
+        got = self._warm_failed.get(key)
+        if got is not None:
+            if got[0] >= len(WARM_RETRY_S) and got[1] > now:
+                return math.inf
+            t = max(t, got[1])
+        return t if t > now else None
 
     def _warm_done(self, key):
         """Nothing (more) to fetch for key's parent: it was fetched (its last child, the one written last, is
@@ -2355,20 +2648,30 @@ class Imagery:
         """Stop fetching: the fetches queued are dropped. wait: instead the warm thread stops and every fetch already
         queued (urgent and fetch_later's too) is done before this returns: nothing writes in cache_dir after (a
         test's folder removed right after, gate 293: "Directory not empty" with a prefetch still writing)."""
+        with self._warm_cv:
+            self._closed = True
+            self._warm_cv.notify_all()
         if wait:
-            with self._warm_cv:
-                self._closed = True
-                self._warm_cv.notify_all()
             if self._warm_thread is not None:
                 self._warm_thread.join()
-            for pool in (self._later_pool, self.urgent_pool, self.pool):     # (fetch_later's batches use the pool)
-                if pool is not None:
-                    pool.shutdown(wait=True)
+            with self._lock:
+                later = self._later_pool
+            if later is not None:
+                later.shutdown(wait=True)
         if self.deshadow is not None:
             self.deshadow.close()
         if self.colormatch is not None:
             self.colormatch.close()
-        self.pool.shutdown(wait=False, cancel_futures=True)
+        # _future holds _lock while submitting. shutdown(cancel_futures=True)
+        # holds the executor lock while calling _finish, which takes _lock.
+        # Finish any submit and bar new ones before entering the executor.
+        # Keep this after the optional drain: queued batches can submit tiles.
+        with self._lock:
+            self._fetch_closed = True
+        if not wait and self._later_pool is not None:
+            self._later_pool.shutdown(wait=False, cancel_futures=True)
+        for pool in (self.urgent_pool, self.pool):
+            pool.shutdown(wait=wait, cancel_futures=not wait)
 
 
 _FAR_RENDERERS = (Imagery.render, Imagery.render_merc)

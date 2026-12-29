@@ -207,12 +207,29 @@ def _off_roads(frame, md, e, n, ll, clear_m=None):
                     got.append(None)
             layers[key] = got
         return got
+
+    def near(fs, x, y, r):
+        """The layers of fs with any road box within r of (x, y) (drive_lines finds none in the others: most of the 8
+        cells around, each road's box asked for at every tower)."""
+        out = []
+        for f in fs:
+            if f is None or not len(f):
+                continue
+            box = whole.get(id(f))
+            if box is None:
+                bb = f.boxes(frame)
+                box = whole[id(f)] = (*bb[:, :2].min(0).tolist(), *bb[:, 2:].max(0).tolist())
+            if not (box[0] > x + r or box[2] < x - r or box[1] > y + r or box[3] < y - r):
+                out.append(f)
+        return out
+    whole = {}                  # id of a layer (all of them in layers) -> the box of all its roads
     ang = 2.0 * np.pi * np.arange(CLEAR_DIRS) / CLEAR_DIRS
     rings = np.arange(CLEAR_STEP_M, CLEAR_SEARCH_M + 1e-6, CLEAR_STEP_M)
     around = (rings[:, None, None] * np.stack([dnp.cos(ang), dnp.sin(ang)], -1)[None]).reshape(-1, 2)
     for i in range(len(e)):
-        lines = gasstations.drive_lines(frame, roads_of(mapcells.cell_of(float(ll[i, 1]), float(ll[i, 0]))),
-                                        float(e[i]), float(n[i]), 30.0 + CLEAR_SEARCH_M)
+        at_, r_ = (float(e[i]), float(n[i])), 30.0 + CLEAR_SEARCH_M
+        lines = gasstations.drive_lines(
+            frame, near(roads_of(mapcells.cell_of(float(ll[i, 1]), float(ll[i, 0]))), *at_, r_), *at_, r_)
         if not lines:
             continue
         # One native call per tower: pack its nearby segments once, then test the ordered search without
