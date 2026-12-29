@@ -3318,11 +3318,12 @@ class Server:
 
     PREFETCH_CELLS = 8          # prefetch_place's rings: cells a batch (a read of one of them waits for its batch)
 
-    def prefetch_place(self, anchor, x, y, radius=None, rings=False):
+    def prefetch_place(self, anchor, x, y, radius=None, rings=False, wanted=None):
         """A preload's map cells as their raw archive files alone, in batches (MapData.tiles_prefetch: nothing decoded,
         so also where mapdata.WARM_THREADS is 0 and warm_place fetches no cell): those under the road tiles around
         (x, y), or with rings the others those tiles read, nearest first. The preloader's thread, never warm_place's
-        own: at a teleport that one must not wait for downloads. Returns the files asked for."""
+        own: at a teleport that one must not wait for downloads. wanted (a callable): asked before each batch, the rest
+        left out once it says no. Returns the files asked for."""
         if self.mapdata is None:
             return 0
         own = {k for tx, ty in roadsmod.tiles_near(x, y, roadsmod.SEND_M if radius is None else radius)
@@ -3339,6 +3340,8 @@ class Server:
         n = 0
         try:
             for i in range(0, len(order), Server.PREFETCH_CELLS):
+                if wanted is not None and not wanted():
+                    break
                 n += self.mapdata.tiles_prefetch([kl for k in order[i:i + Server.PREFETCH_CELLS] for kl in cells[k]],
                                                  kind="prefetch")
         except Exception as e:          # (the cells' own reads go on without it)

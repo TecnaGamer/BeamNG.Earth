@@ -195,7 +195,7 @@ class PreloaderTest(unittest.TestCase):
         self.assertEqual(self.s.models, [NYC[0]])
 
     def test_the_cells_files_first_in_batches(self):
-        self.s.prefetch_place = lambda spot, x, y, radius=None, rings=False: (
+        self.s.prefetch_place = lambda spot, x, y, radius=None, rings=False, wanted=None: (
             self.s.calls.append(("files", radius, rings)) or 9)
         self.on_loop(self.pl.request, *NYC, "hover")
         self.run_all()
@@ -208,7 +208,7 @@ class PreloaderTest(unittest.TestCase):
         self.assertEqual(self.s.calls[6:8], [("files", None, False), ("files", None, True)])
 
     def test_another_place_asked_for_does_not_wait_for_the_rings(self):
-        self.s.prefetch_place = lambda spot, x, y, radius=None, rings=False: (
+        self.s.prefetch_place = lambda spot, x, y, radius=None, rings=False, wanted=None: (
             self.s.calls.append(("files", rings)) or 1)
         self.on_loop(self.pl.request, *NYC, "pick")
         while ("files", False) not in self.s.calls:
@@ -218,6 +218,20 @@ class PreloaderTest(unittest.TestCase):
         self.run_all()
         self.assertEqual([c for c in self.s.calls if c[0] == "files"],
                          [("files", False), ("files", False), ("files", True)])
+
+    def test_a_part_under_way_hears_that_its_place_is_no_longer_wanted(self):
+        asked = []
+
+        def files(spot, x, y, radius=None, rings=False, wanted=None):
+            asked.append(wanted())
+            self.on_loop(self.pl.teleport, *FELLS)      # (between two batches)
+            asked.append(wanted())
+            return 1
+        self.s.prefetch_place = files
+        self.on_loop(self.pl.request, *NYC, "pick")
+        self.run_all()
+        self.assertEqual(asked, [True, False], "asked once: the rings were not begun")
+        self.assertNotIn("cells", [c[0] for c in self.s.calls])
 
     def test_start_plans_recorded_and_handed_out_on_the_loop(self):
         self.on_loop(self.pl.request, *FELLS, "start")

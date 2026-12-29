@@ -279,9 +279,13 @@ class Preloader:
                 spot = SimpleNamespace(frame=_frame(la, lo))
                 if getattr(s, "prefetch_place", None) is not None:      # (their files, in batches, on every machine)
                     reach = HOVER_M if job.mode == "hover" else None
-                    job.done["files"] = await self._part(job, s.prefetch_place, spot, 0.0, 0.0, reach)
+
+                    def wanted():       # (asked between the batches: a teleport elsewhere ends the part there)
+                        return not (job.dead or self.closed)
+                    job.done["files"] = await self._part(job, s.prefetch_place, spot, 0.0, 0.0, reach, False, wanted)
                     if job.mode != "hover":     # (a part of its own: another place asked for meanwhile goes first)
-                        job.done["files"] += await self._part(job, s.prefetch_place, spot, 0.0, 0.0, None, True)
+                        job.done["files"] += await self._part(job, s.prefetch_place, spot, 0.0, 0.0, None, True,
+                                                              wanted)
                 if job.mode == "hover":
                     job.done["cells"] = await self._part(job, s.warm_place, spot, 0.0, 0.0, HOVER_M, "prefetch")
                 else:

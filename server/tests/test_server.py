@@ -1652,6 +1652,11 @@ class WarmPlaceTest(unittest.TestCase):
         self.assertTrue({k for k, _ly in got[0][0]} <= cells)
         self.assertEqual(earthd.Server.prefetch_place(SimpleNamespace(mapdata=None), anchor, 0.0, 0.0), 0)
 
+        got.clear()
+        self.assertEqual(earthd.Server.prefetch_place(s, anchor, 0.0, 0.0, None, True, lambda: len(got) < 1),
+                         len(got[0][0]), "no longer wanted: no batch after the one under way")
+        self.assertEqual(len(got), 1)
+
         def refused(needs, kind):
             raise OSError("busy")
         s.mapdata.tiles_prefetch = refused
