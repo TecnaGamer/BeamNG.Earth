@@ -54,12 +54,12 @@ impl Beside {
     /// anchor is prepared, and until the game commits it, it drives on in the current frame.
     fn leave(&mut self, id: u64, all: bool) {
         let old = |job: &First| all || !(job.is_follow() || job.pair().answered());
-        let line = self.lines.get_mut(&id);
-        let waiting = line.and_then(|line| line.supersede(old));
-        if all {
+        let waiting = if all {
             // (another connection never gets this number)
-            self.lines.remove(&id);
-        }
+            self.lines.remove(&id).and_then(|mut line| line.clear())
+        } else {
+            self.lines.get_mut(&id).and_then(|line| line.supersede(old))
+        };
         let later = self
             .later
             .extract_if(.., |job| job.connection() == id && old(job));

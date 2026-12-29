@@ -635,6 +635,39 @@ fn two_players_and_a_repeated_request_each_get_their_own_blocks() {
 }
 
 #[test]
+fn raw_blocks_that_are_to_come_need_room_for_their_files() {
+    let words = [vec!["good"; 15], vec!["fault failed"; 11], vec!["held"; 9]].concat();
+    let mut s = session(&words, Some("30"), "1");
+    let mut player = s.player();
+    player.anchor(1, "teleport", 0., 0.);
+    player.expect("anchor_ready", 1);
+    player.commit(1);
+    for request in 2..26 {
+        player.next(request, 1, (512, 0));
+        player.expect("terrain_ready", request);
+    }
+    assert_eq!(s.files(""), 14 * FILES + 11 * RAW);
+    // A finished block takes 23 of 17 * 23 names. With two more of them one is left, and the raw
+    // block of the first needs two.
+    player.next(26, 1, (512, 0));
+    player.next(27, 1, (512, 0));
+    player.expect("terrain_error", 27);
+    // (the survey, 25 blocks before, and this one has begun to write)
+    wait("no job", 5, || s.jobs() == 27);
+    player.release([player.ticket]);
+    let begun = 3;
+    wait("the raw block is kept", 5, || {
+        s.files("") == 14 * FILES + 10 * RAW + begun
+    });
+    player.next(28, 1, (0, 512));
+    assert_eq!(player.rest(0.5), [json!(null); 0]);
+    s.go();
+    player.expect("terrain_ready", 26);
+    player.expect("terrain_ready", 28);
+    stop(&mut s.server);
+}
+
+#[test]
 fn a_close_race_of_both_builders_loses_no_file_and_no_answer() {
     let mut s = session(&held(20), Some("0.001"), "1");
     s.go();
