@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 CRATES = {
     "native/world-server": ("",),
     "native/elevation": ("",),
-    "native/earthfast/transport": ("",),
+    "native/earthfast/transport": ("", "cancel-blocked"),
     "native/earthfast/float-cache": ("",),
     "native/earthfast/ground-query": ("",),
     "native/texdds": ("",),

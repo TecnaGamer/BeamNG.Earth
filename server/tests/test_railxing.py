@@ -223,7 +223,7 @@ class RailXingTest(unittest.TestCase):
 
     def test_clusters_a_tie_on_arc_and_track_does_not_raise(self):
         """A track met twice at one arc (its vertex on the road: both its segments hit there) tied on (arc, rail
-        index) and the sort compared the point arrays: ValueError, the tile's roads lost (XQ16XARW, tq287)."""
+        index) and the sort compared the point arrays: ValueError, the tile's roads lost (tq287)."""
         line = np.array([[0.0, 0.0], [0.0, 400.0]])
         hits = [(3, (0.0, 100.0)), (1, (0.0, 140.0)), (3, (0.0, 100.0)), (2, (0.0, 100.0))]
         cs = railxing.clusters(line, hits)

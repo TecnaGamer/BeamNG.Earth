@@ -19,14 +19,21 @@ pub struct Texture {
 }
 
 impl Texture {
-    fn job(&self, source: &str) -> Job {
-        (
+    // The codec takes text paths. A lossy one would write into another folder.
+    fn job(&self, source: &str) -> io::Result<Job> {
+        let dest = self.dest.to_str().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("not a Unicode path: {}", self.dest.display()),
+            )
+        })?;
+        Ok((
             source.to_owned(),
-            self.dest.to_string_lossy().into_owned(),
+            dest.to_owned(),
             self.format.clone(),
             self.role.clone(),
             self.derive.clone(),
-        )
+        ))
     }
 }
 
@@ -35,6 +42,15 @@ pub struct Stamp {
     pub key: String,
     pub size: u64,
     pub sha256: String,
+}
+
+fn read(file: &mut File, buf: &mut [u8]) -> io::Result<usize> {
+    loop {
+        match file.read(buf) {
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            n => return n,
+        }
+    }
 }
 
 // Don't retain a full DDS in either direction. Reuse a single buffer for
@@ -49,7 +65,7 @@ impl Files {
         let mut file = File::open(path)?;
         let mut h = Sha256::new();
         loop {
-            let n = file.read(&mut self.0)?;
+            let n = read(&mut file, &mut self.0)?;
             if n == 0 {
                 break;
             }
@@ -66,7 +82,7 @@ impl Files {
     fn copy(&mut self, from: &Path, to: &Path) -> io::Result<()> {
         let mut src = File::open(from)?;
         crate::texture_output::publish(to, |mut dst| loop {
-            let n = src.read(&mut self.0)?;
+            let n = read(&mut src, &mut self.0)?;
             if n == 0 {
                 return Ok(());
             }
@@ -129,7 +145,7 @@ pub fn build<E: Encoder>(
         let inputs = batch
             .iter()
             .map(|&i| plan[i].job(&plan[i].source))
-            .collect();
+            .collect::<io::Result<Vec<_>>>()?;
         let errs = encoder.encode(inputs, threads)?;
         if errs.len() != batch.len() {
             return Err(io::Error::new(
@@ -146,7 +162,7 @@ pub fn build<E: Encoder>(
             if let Some((source, key)) = t.fallback.take() {
                 encoder.retry(&t.name)?;
                 err = encoder
-                    .encode(vec![t.job(&source)], 1)?
+                    .encode(vec![t.job(&source)?], 1)?
                     .into_iter()
                     .next()
                     .ok_or_else(|| {

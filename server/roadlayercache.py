@@ -31,7 +31,7 @@ import mapgeom
 log = logging.getLogger("earthd.roadlayercache")
 
 ON = os.environ.get("BNE_ROADS_DEC", "on") not in ("off", "0", "false")
-FORMAT = 2                  # (2: the OSM road tags' build in the key, joined at the decode: mapdata roads 10)
+FORMAT = 3                  # (3: a long road's lanes from its ways in the cell, osmtags.join, GitHub #1768; 2: the OSM road tags' build in the key, joined at the decode: mapdata roads 10)
 # kept on the layer beside its arrays (_lane_section_joints: lanesections' joints as the split made them, before
 # the bends were rounded: read from the rounded lines instead, a slip road's mouth stood elsewhere and one building of
 # an I-83 tile was cut differently, 2026-11-12)
@@ -225,6 +225,17 @@ def has(d, want):
                 return False
         return os.path.isfile(os.path.join(d, BLOB))
     except OSError:
+        return False
+
+
+def same_ctx(d, ctx):
+    """Does the layer kept in folder d name the neighbour cells' stamps ctx ([(cell, stamp)])? Else load refuses it for
+    good, a neighbour's file fetched again (the same bytes, a new time), while has says it is there."""
+    try:
+        with open(os.path.join(d, "ok"), encoding="utf-8") as fh:
+            fh.readline()
+            return json.loads(fh.read())["meta"]["ctx"] == [[c, s] for c, s in ctx]
+    except (OSError, ValueError, KeyError, TypeError):
         return False
 
 

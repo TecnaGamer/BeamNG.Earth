@@ -286,4 +286,33 @@ do
   T.check(objsWith('bp_' .. SK)[1].hidden, 'a late pack is hidden in its first frame')
 
 end
+-- A tile the server left out (its build keeps failing: vegetation.Tracker._failed) never comes, only its drop does: one
+-- of a square's 16 far tiles missing, the pack stays over the square and the drops of what never came change nothing.
+do
+  local sq = geotile.key(sx + 3, sy + 3, 15)
+  local sc = centreOf(sq)
+  car.x, car.y = A:geodeticToWorld(sc[1], sc[2], 0)
+  roads.LAZY_FAR_PARTS, roads.FAR_CHECKS_PER_FRAME = true, 80
+  roads.onFarTile(farMsg(sq, sc, { shape = '/s/lopack.cdae', pos = { 0, 0, 0 }, h = 'lp' }), 1, 'P')
+  local ks = keysOf(sq)
+  for i = 2, #ks do
+    roads.onFarTile(farMsg(ks[i], centreOf(ks[i]), { shape = '/s/locell' .. i .. '_.cdae', pos = { 0, 0, 0 }, h = 'l' .. i }), 1)
+  end
+  for _ = 1, 4 do run(1, A) end
+  local pack = objsWith('lopack.cdae')[1]
+  local cells = objsWith('/s/locell')
+  local hidden = 0
+  for _, o in ipairs(cells) do if o.hidden then hidden = hidden + 1 end end
+  T.check(pack and not pack.hidden and #cells == 15 and hidden == 15, 'fifteen far tiles of sixteen: the pack still shows, alone')
+  local n = 0
+  for _ in pairs(roads.debugFar()) do n = n + 1 end
+  roads.onFarDrop({ anchorId = 1, key = ks[1] })
+  for _, kind in ipairs({ 'P', 'S', 'B' }) do roads.onFarDrop({ anchorId = 1, key = geotile.key(sx + 9, sy, 15) }, kind) end
+  roads.onFarDrop({ anchorId = 1, key = geotile.key(hx + 5, hy, 12) }, 'H')
+  roads.onFarDrop({ anchorId = 1, key = '77_77' })        -- (an anchor's tiles, without geotiles)
+  run(1, A)
+  local m = 0
+  for _ in pairs(roads.debugFar()) do m = m + 1 end
+  T.check(m == n and not pack.hidden and #objsWith('/s/locell') == 15, 'the drop of a tile that never came changes nothing')
+end
 T.done('test_farpack')

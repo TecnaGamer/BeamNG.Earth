@@ -149,7 +149,7 @@ def photo_roads(rgb, frame, x0, y0, size, feats_list, urban_fn=None, widths=None
     else:
         colors = np.array([PHOTO_ROAD_RGBA[k] for k in PHOTO_ROAD_RGBA], np.float32)
         fast.require(231, "roads in the photo's own tone, concrete's light")
-        tone = np.array([PHOTO_ROAD_TONE[k] for k in PHOTO_ROAD_RGBA], np.float32)
+        tone = np.array([photo_road_tones()[k] for k in PHOTO_ROAD_RGBA], np.float32)
         radius = max(1, int(round(PHOTO_TONE_RADIUS_M * w / size)))
         out = fast._ef.paint_lines_toned(np.ascontiguousarray(filled, np.uint8), *got, colors, tone, radius,
                                          PHOTO_TONE_SAMPLE_LUMA, PHOTO_TONE_SAMPLE_SAT, PHOTO_TONE_GREEN)
@@ -259,7 +259,7 @@ def photo_pads(rgb, frame, x0, y0, size, pads):
     radius = max(1, int(round(PHOTO_TONE_RADIUS_M * w / size)))
     return fast._ef.paint_cover_toned(np.ascontiguousarray(rgb, np.uint8), np.ascontiguousarray(cov, np.float32),
                                       np.array(PHOTO_ROAD_RGBA["paved"], np.float32),
-                                      np.array(PHOTO_ROAD_TONE["paved"], np.float32), radius,
+                                      np.array(photo_road_tones()["paved"], np.float32), radius,
                                       PHOTO_TONE_SAMPLE_LUMA, PHOTO_TONE_SAMPLE_SAT, PHOTO_TONE_GREEN)
 
 

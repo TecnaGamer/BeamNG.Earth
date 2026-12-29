@@ -28,6 +28,7 @@ of tile ids; tiles of the same bytes (open sea) are kept once per part (consecut
     OUT/bnwt<FORMAT>/<release>/<archive>.c<CONTENT>.p<NNN>.pmtiles  the parts (PMTiles v3, clustered)
     OUT/bnwt<FORMAT>/<release>/<archive>.c<CONTENT>.manifest.json  the index + sizes, sha256s, licence section
     OUT/bnwt<FORMAT>/<release>/ATTRIBUTION-<section>.txt            the attribution and licence of each section
+    OUT/bnwt<FORMAT>/<release>/<licence or notice>.txt              places: the texts that go with them (PLACES_TEXTS)
 
 A matrix of jobs: each runs --shard I/N (its units' parts only: the I-th of N contiguous runs of the units in Hilbert
 order, so a shard reads one region's source files), the parts folders are merged, one --assemble writes the archive
@@ -81,6 +82,9 @@ SECTIONS = {
     "overture-places": dict(themes=("places",), licence="CDLA-Permissive-2.0 (and per source: Apache-2.0, CC0-1.0)",
                             url="https://cdla.dev/permissive-2-0/"),
 }
+# Who passes Overture's places on passes these on with them (docs/licenses/<name>, the same files as in a worldlab pack):
+# the licences' texts and Foursquare's notice. The data repo's bnwt_ci.py and cip_ci.py let exactly these names through
+PLACES_TEXTS = ("Apache-2.0.txt", "CDLA-Permissive-2.0.txt", "Foursquare-OS-Places-NOTICE.txt")
 
 
 # --- units ----------------------------------------------------------------------------------------
@@ -342,6 +346,18 @@ def shards_assembled(outdir, name, sn, plan, ap):
     return plist, sum(int(r["tiles"]) for r in recs), sum(int(r["contents"]) for r in recs)
 
 
+def write_texts(outdir, layers):
+    """The licence texts and notices the map layers ask for, written into outdir; their names (none without places)."""
+    if not any(overture.LAYERS.get(ly, {}).get("theme") == "places" for ly in layers):
+        return []
+    for n in PLACES_TEXTS:
+        with open(os.path.join(ROOT, "docs", "licenses", n), encoding="utf-8") as f:
+            text = f.read()
+        with open(os.path.join(outdir, n), "wb") as f:      # (the same bytes whatever line ends the checkout has)
+            f.write(text.encode())
+    return list(PLACES_TEXTS)
+
+
 def attribution_text(archive):
     layers = bnwt.ARCHIVES[archive]["layers"]
     themes = sorted({overture.LAYERS[ly]["theme"] for ly in layers})
@@ -350,7 +366,10 @@ def attribution_text(archive):
              f"[{bnwt.ARCHIVES[archive]['section']}] archive {archive}, layers: " + ", ".join(layers),
              f"Licence: {sec['licence']} ({sec['url']})", f"Attribution: {overture.ATTRIBUTION}"]
     lines += [f"Sources ({t}): {overture.THEME_LICENCES.get(t, '')}" for t in themes]
-    lines += ["https://docs.overturemaps.org/attribution/", ""]
+    lines.append("https://docs.overturemaps.org/attribution/")
+    if "places" in themes:
+        lines.append("The licences' texts and Foursquare's notice, beside this file: " + ", ".join(PLACES_TEXTS))
+    lines.append("")
     return "\n".join(lines)
 
 
@@ -498,6 +517,7 @@ def main(argv=None):
     else:
         os.makedirs(outdir, exist_ok=True)
         meta["shards"] = a.from_shards
+    texts = write_texts(outdir, spec["layers"])     # (before the index)
     index = dict(meta, parts=[{k: p[k] for k in ("file", "first", "last")} for p in plist])
     with open(os.path.join(outdir, name + ".index.json"), "w", encoding="utf-8") as f:
         json.dump(index, f, sort_keys=True, separators=(",", ":"))
@@ -507,7 +527,7 @@ def main(argv=None):
     themes = sorted({overture.LAYERS[ly]["theme"] for ly in spec["layers"]})
     sec = SECTIONS[spec["section"]]
     manifest = dict(index, parts=plist, tiles=n, contents=contents, bytes=sum(p["bytes"] for p in plist),
-                    native=bnwt.NATIVE, files=[att],
+                    native=bnwt.NATIVE, files=[att, *texts],
                     licence=dict(section=spec["section"], licence=sec["licence"], url=sec["url"],
                                  themes={t: overture.THEME_LICENCES.get(t, "") for t in themes}))
     with open(os.path.join(outdir, name + ".manifest.json"), "w", encoding="utf-8") as f:

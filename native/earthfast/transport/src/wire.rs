@@ -225,7 +225,7 @@ impl WireCore {
         let _ = self.sock.shutdown(Shutdown::Both);
         // (Linux wakes them itself. Windows leaves them blocked until the peer closes too, or for 120 s. A call that
         // starts after the shutdown fails at once, so cancelling after it misses none.)
-        #[cfg(windows)]
+        #[cfg(all(windows, feature = "cancel-blocked"))]
         cancel_blocked(&self.sock);
     }
 
@@ -386,7 +386,7 @@ impl WireCore {
 }
 
 /// Ends the calls that any thread of this process is blocked in on this socket (its clones included).
-#[cfg(windows)]
+#[cfg(all(windows, feature = "cancel-blocked"))]
 fn cancel_blocked(sock: &TcpStream) {
     use std::os::windows::io::{AsRawSocket, RawHandle};
     #[link(name = "kernel32")]
