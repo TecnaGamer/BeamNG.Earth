@@ -1922,8 +1922,8 @@ local function onMessage(msg)
     if msg.saved == false then
       -- A session-only launcher leaves preferences untouched. Restarting with the same arguments cannot fix this.
       notice = 'The map cannot load because the server and game use different BeamNG user folders. '
-        .. 'Close the game and BeamNG.Earth. Relaunch BeamNG.Earth with --user-dir set to '
-        .. tostring(msg.game)
+        .. 'Close the game and BeamNG.Earth. Relaunch BeamNG.Earth with the option --user-dir "'
+        .. tostring(msg.game) .. '".'
       log('E', 'beamngEarth', detail .. '. ' .. notice)
       msg.relaunch = notice
     else
