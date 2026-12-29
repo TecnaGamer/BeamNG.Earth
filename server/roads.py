@@ -4639,15 +4639,18 @@ def clear_placements():
 
 def sweep_placements(gone, idle_s):
     """The kept Placements nobody asked for in idle_s with a cell the map data let go of (gone: mapdata.let_go) let go
-    themselves (MapData.sweep_memos: any thread, builds running; a build keeps the Placement it was given)."""
+    themselves (MapData.sweep_memos: any thread, builds running; a build keeps the Placement it was given). Returns
+    how many."""
     now = time.monotonic()
     with _PLACEMENT_LOCK:
         out = [e for e in _PLACEMENT_LRU if now - e[1].used >= idle_s and any(gone(f) for f in e[1].asked or ())]
         if out:
             drop = {id(e) for e in out}
             _PLACEMENT_LRU[:] = [e for e in _PLACEMENT_LRU if id(e) not in drop]
+    n = len(out)
     while out:                      # (freed outside the lock and one at a time: other threads run in between)
         out.pop()
+    return n
 
 
 def placement_context(cells, urban_fn=None, widths=None, left_hand=False):

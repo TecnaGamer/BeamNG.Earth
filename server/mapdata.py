@@ -2524,13 +2524,14 @@ class MapData:
         alone (16 each), and an 8 GB machine's server process held 18-20 road layers here past MEM_MB, ~85-98 MB of
         arrays and ~73-82 MB of what is kept on them. Only those nobody asked for in SWEEP_IDLE_S: a build under way
         that still holds the old layers asks about a dozen times, and makes its Placement again (12-79 ms) at most
-        once per gap that long. Freed by their reference counts, no collection needed."""
-        gone = None
+        once per gap that long. Freed by their reference counts, no collection needed. Returns how many it let go."""
+        gone, n = None, 0
         for name, fn in (("roads", "sweep_placements"), ("roadcorners", "sweep")):
             mod = sys.modules.get(name)             # (not imported by anyone: no memo to sweep)
             if mod is not None and hasattr(mod, fn):    # (hasattr: another thread is importing it right now)
                 gone = gone or self.let_go()
-                getattr(mod, fn)(gone, SWEEP_IDLE_S)
+                n += getattr(mod, fn)(gone, SWEEP_IDLE_S) or 0
+        return n
 
     def _remember(self, k, entry):
         """Keep a decoded layer for the next cell() of it (at most MEM_MB in all, least recently used out)."""

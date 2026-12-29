@@ -458,6 +458,7 @@ def _libc():
 
 
 _trimming = False
+_trim_small = False         # (_malloc_small: a small tier on glibc, where an idle process is not trimmed)
 
 # A worker process over SHED_MB (resident + swapped) after a job drops its caches (each module registers how:
 # register_shed) and gives the memory back: on a Steam Deck two Manhattan drives took a road worker to 1.6 GB and the
@@ -497,16 +498,19 @@ _sweepers = []
 
 
 def register_sweep(fn):
-    """fn(): let go of memo entries that no new asker can hit (any thread, jobs running)."""
+    """fn(): let go of memo entries that no new asker can hit (any thread, jobs running); returns whether it let go of any."""
     _sweepers.append(fn)
 
 
 def sweep():
+    """The registered sweeps; returns whether one of them let go of anything."""
+    dropped = False
     for fn in list(_sweepers):
         try:
-            fn()
+            dropped = bool(fn()) or dropped
         except Exception:
             pass
+    return dropped
 
 
 SWAP_WEIGHT_S = 10.0         # s a swap weight read is used again (swap_weight)
@@ -819,8 +823,10 @@ def _idle_loop():
     import time
     while True:
         time.sleep(IDLE_CHECK_S)
-        sweep()
+        dropped = sweep()
         try:
+            if dropped and _trim_small:     # (an idle process's malloc-trim thread leaves it alone: what the sweep
+                trim()                      # freed would stay in its heap)
             idle_shed_now()
             asked_idle_shed()
             if TREE_MB:
@@ -1161,7 +1167,7 @@ def _malloc_small(is_small=False):
     HeapOptimizeResources and HeapCompact on every heap every 30 s left the processes' private bytes where they were
     (12.60 GB for 12.65) and took up to 39 ms a call; ucrt's _heapmin gave nothing back in a test of 48 threads' mixed
     allocations. (trim()'s HeapCompact runs only at a shed, after its caches are dropped.)"""
-    global _trimming
+    global _trimming, _trim_small
     if not sys.platform.startswith("linux") or _trimming:
         return
     libc = _libc()
@@ -1189,7 +1195,7 @@ def _malloc_small(is_small=False):
             except Exception:
                 return
             done = time.process_time()
-    _trimming = True
+    _trimming, _trim_small = True, bool(is_small)
     threading.Thread(target=loop, daemon=True, name="malloc-trim").start()
 
 
