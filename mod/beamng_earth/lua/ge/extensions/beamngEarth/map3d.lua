@@ -9,6 +9,7 @@
 -- the server streams for the camera (the mod's pose messages carry the camera: eye height, horizon).
 
 local M = {}
+local layers = require('beamngEarth/map3dlayers')
 
 M.CAMERA = 'earthGlobe'
 M.START_DIST = 1800            -- m from the car when the orbit starts
@@ -81,6 +82,12 @@ local function play(markers, done)
     done()
   end
 end
+
+-- Can the 3D map open now? It starts at the car: none yet while the game or the level is still loading.
+function M.canEnter() return vehicleFrame() ~= nil end
+
+-- What the map shows (EarthMap3d.vue's Layers panel): { streets, places, fuel, ev, air, players = true / false }
+function M.setLayers(t) layers.set(t) end
 
 function M.enter()
   if active or transitioning then return end
@@ -554,7 +561,7 @@ local function groundLabels()
     local p = todo[i]
     local z = be:getSurfaceHeightBelow(vec3(p.x, p.y, p.z + 9000))
     if z and z == z and z ~= 0 and z > p.z - 600 and z < p.z + 9000 then
-      p.z = z + 2
+      p.z, p.ground = z + 2, true
       moved = true
     else
       labels.again[#labels.again + 1] = p
@@ -568,9 +575,33 @@ local function groundLabels()
   if moved then labels.version = labels.version + 1 end
 end
 
+-- The stations of the Layers panel (map3dlayers.lua): the new ones placed as the near labels, those already there left.
+local function placeStations(a)
+  local rows = layers.stations()
+  if rows == labels.stations and a == labels.stationsAnchor then return end
+  local again = a ~= labels.stationsAnchor
+  labels.stations, labels.stationsAnchor = rows, a
+  local new = false
+  for _, p in ipairs(rows or {}) do
+    if again or not p.x then
+      p.x, p.y, p.z = a:geodeticToEnu(p.lat, p.lon, 0)
+      p.ground = nil
+      labels.todo[#labels.todo + 1] = p
+      new = true
+    end
+  end
+  if new then labels.askAt, labels.wait = 0, M.GROUND_RETRY_S end
+end
+
 local function placeLabels(a)
   if labels.anchor ~= a then
     labels.todo, labels.again, labels.asked, labels.askAt, labels.wait = {}, {}, 0, 0, M.GROUND_RETRY_S
+    -- (a new list of labels: the stations still without their ground are asked for again with it)
+    if labels.stationsAnchor == a then
+      for _, p in ipairs(labels.stations or {}) do
+        if p.x and not p.ground then labels.todo[#labels.todo + 1] = p end
+      end
+    end
     for _, p in ipairs(labels.rows) do
       p.x, p.y, p.z = a:geodeticToEnu(p.lat, p.lon, 0)
       if NEAR_KINDS[p.k] then labels.todo[#labels.todo + 1] = p end      -- (far kinds stay at sea level)
@@ -584,6 +615,7 @@ local function placeLabels(a)
     labels.anchor = a
     labels.version = labels.version + 1
   end
+  placeStations(a)
   groundLabels()
 end
 
@@ -665,7 +697,7 @@ function M.drawLabels(pos, rot, fov)
   local q = quat(rot)
   local ok, err = pcall(require('beamngEarth/maplabels3d').draw, {p = vec3(pos), f = q * vec3(0, 1, 0),
     u = q * vec3(0, 0, 1), r = q * vec3(1, 0, 0), fov = fov, zoom = viewZoom(g, s), O = vec3(ox, oy, oz)},
-    airRows(labels.rows), dt)
+    layers.rows(layers.get('air') and airRows(labels.rows) or labels.rows, a, t), dt)
   if not ok and not labels.drawErr then labels.drawErr = true; log_('E', 'labels: ' .. tostring(err)) end
 end
 
@@ -1012,13 +1044,18 @@ function M.onUpdate(dtReal)
       if ok then log_('I', string.format('origin moved to the view: %.4f, %.4f', sLat, sLon)) end
     end
   end
-  if s.lat then requestLabels(g, s, clock) end
+  if s.lat then
+    requestLabels(g, s, clock)
+    local zoom, eye = viewZoom(g, s)
+    layers.update(clock, s.lat, s.lon, M.viewRadius(eye, g.pitch, g.fov), zoom)
+  end
 end
 
 -- a level change or a vehicle switch ends the mode at once (no path)
 function M.onClientEndMission()
   if active then unpause() end
   active, transitioning, returning = false, false, nil
+  layers.reset()
 end
 
 return M

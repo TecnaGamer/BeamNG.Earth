@@ -181,9 +181,11 @@ def _steps(legs):
                 step["modifier"] = m["modifier"]
             if type(m.get("exit")) is int and m["exit"] > 0:
                 step["exit"] = m["exit"]
-            for key in ("ref", "destinations", "rotary_name", "driving_side"):
+            for key in ("ref", "destinations", "exits", "rotary_name", "driving_side"):
                 if isinstance(s.get(key), str) and s[key]:
                     step[key] = s[key]
+            if s.get("mode") == "ferry":            # (no ferry sails in the game: the GPS says so)
+                step["mode"] = "ferry"
             for src, dst in (("bearing_before", "bearingBefore"), ("bearing_after", "bearingAfter")):
                 value = _nonnegative(m.get(src), None)
                 if value is not None and value < 360:
@@ -208,13 +210,15 @@ def parse(data):
     r = data["routes"][0]
     coords = r["geometry"]["coordinates"]
     pts = [(float(c[1]), float(c[0])) for c in coords]
-    pts = simplify(pts)
+    fine = pts = simplify(pts)
     tol = SIMPLIFY_M
     while len(pts) > MAX_POINTS:            # very long routes: coarser
         tol *= 2
-        pts = simplify(pts, tol)
+        pts = simplify(fine, tol)
     out = {"points": [[round(a, 6), round(b, 6)] for a, b in pts], "dist": float(r.get("distance") or 0),
            "dur": float(r.get("duration") or 0)}
+    if tol > SIMPLIFY_M:            # (the line may be this far off the road: gps.lua takes no car on the road for a stray)
+        out["slack"] = tol
     legs = r.get("legs") or []
     steps = _steps(legs)
     if steps is not None:
@@ -364,8 +368,18 @@ _VALHALLA_TYPES = {
     20: ("off ramp", "slight right"), 21: ("off ramp", "slight left"),
     22: ("fork", "straight"), 23: ("fork", "slight right"), 24: ("fork", "slight left"),
     25: ("merge", "straight"), 26: ("roundabout", None), 27: ("exit roundabout", None),
+    28: ("continue", "straight"), 29: ("continue", "straight"),     # (onto a ferry, off it)
     37: ("merge", "slight right"), 38: ("merge", "slight left"),
 }
+
+
+def _sign_text(sign, key, limit=3):
+    """The first texts of a Valhalla sign's elements ("exit_number_elements": [{"text": "12"}, ...]), joined; "" without
+    them. Pure."""
+    rows = sign.get(key) if isinstance(sign, dict) else None
+    texts = [e["text"] for e in rows if isinstance(e, dict) and isinstance(e.get("text"), str) and e["text"]] \
+        if isinstance(rows, list) else []
+    return ", ".join(texts[:limit])
 
 
 def valhalla_steps(maneuvers, pts):
@@ -393,6 +407,19 @@ def valhalla_steps(maneuvers, pts):
             step["modifier"] = kind[1]
         if kind[0] == "roundabout" and type(m.get("roundabout_exit_count")) is int and m["roundabout_exit_count"] > 0:
             step["exit"] = m["roundabout_exit_count"]
+        if m.get("type") == 28:
+            step["mode"] = "ferry"
+        for src, dst in (("bearing_before", "bearingBefore"), ("bearing_after", "bearingAfter")):
+            value = _nonnegative(m.get(src), None)
+            if value is not None and value < 360:
+                step[dst] = value
+        # (the signs as OSRM's steps have them: the exit's number, "road: places")
+        exits = _sign_text(m.get("sign"), "exit_number_elements")
+        roads, places = (_sign_text(m.get("sign"), k) for k in ("exit_branch_elements", "exit_toward_elements"))
+        if exits:
+            step["exits"] = exits
+        if roads or places:
+            step["destinations"] = f"{roads}: {places}" if roads and places else roads or places
         out.append(step)
     return out
 
