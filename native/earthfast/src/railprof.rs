@@ -1032,32 +1032,36 @@ fn branches(parts: &Parts, z: &mut [f64], decks: &[bool], over: &BTreeMap<usize,
     let deck = |p: usize| decks[p] && parts.xy(p).len() >= 3;
     let end = |p: usize, e: usize| { let v = parts.xy(p); let k = v.len() - 1; if e == 0 { (v[0], v[1.min(k)]) } else { (v[k], v[k.saturating_sub(1)]) } };
     let near = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).dhypot(a[1] - b[1]) <= JOINT_M;
-    // (per part and end the height and the length of the longer deck it leaves)
-    let leaves = |z: &[f64], p: usize, e: usize| -> Option<(f64, f64)> {
+    // (per part and end the height and the length of the longer deck it leaves, and that deck)
+    let leaves = |z: &[f64], p: usize, e: usize| -> Option<(f64, f64, usize)> {
         let (a, b) = end(p, e);
         let l = (a[0] - b[0]).dhypot(a[1] - b[1]);
         if (0..n).any(|q| !decks[q] && (0..2).any(|f| near(a, end(q, f).0))) { return None; }       // (its track goes on)
-        let mut got: Option<(f64, f64, f64)> = None;
+        let mut got: Option<(f64, f64, f64, usize)> = None;
         for q in (0..n).filter(|&q| q != p && deck(q) && len(q) > len(p)) {
             let (x, d, u) = on_line(a, parts.xy(q), &arcs[q]);
             let c = ((a[0] - b[0]) * u[0] + (a[1] - b[1]) * u[1]).abs();
             if d <= SWITCH_M && x > SWITCH_INTERIOR_M && x < len(q) - SWITCH_INTERIOR_M && c >= SWITCH_COS * l {
                 let h = at_arc(&arcs[q], &z[parts.off[q]..parts.off[q + 1]], x);
                 // (the nearest; of two as near the higher, whatever their order)
-                if got.is_none_or(|g| d < g.0 || (d == g.0 && h > g.1)) { got = Some((d, h, len(q))); }
+                if got.is_none_or(|g| d < g.0 || (d == g.0 && h > g.1)) { got = Some((d, h, len(q), q)); }
             }
         }
-        got.map(|g| (g.1, g.2))
+        got.map(|g| (g.1, g.2, g.3))
     };
     let mut left: Vec<bool> = (0..n).map(deck).collect();
-    // (the branches of the longest deck first: a branch's own branches leave it at its new height, and a group's size is
-    // the same whichever of its decks comes first)
-    let mut firsts: Vec<(f64, usize)> = (0..n).filter(|&p| deck(p)).filter_map(|p| {
-        let main = [leaves(z, p, 0), leaves(z, p, 1)].iter().flatten().fold(0.0f64, |m, o| m.max(o.1));
-        (main > 0.0).then_some((main, p))
+    // (the branches of the longest deck first, but none before a branch it leaves: that one's own branches leave it at its
+    // new height, and a group's size is the same whichever of its decks comes first)
+    let mut firsts: Vec<(f64, usize, Vec<usize>)> = (0..n).filter(|&p| deck(p)).filter_map(|p| {
+        let of = [leaves(z, p, 0), leaves(z, p, 1)];
+        let main = of.iter().flatten().fold(0.0f64, |m, o| m.max(o.1));
+        (main > 0.0).then(|| (main, p, of.iter().flatten().map(|o| o.2).collect()))
     }).collect();
     firsts.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
-    for (main, first) in firsts {
+    while !firsts.is_empty() {
+        let waits = |f: &(f64, usize, Vec<usize>)| f.2.iter().any(|&q| left[q] && firsts.iter().any(|g| g.1 == q));
+        let next = firsts.iter().position(|f| !waits(f)).unwrap_or(0);
+        let (main, first, _) = firsts.remove(next);
         if !left[first] { continue; }
         // the group: the decks joined to this one end to end, shorter than the one it leaves
         let mut group = vec![first];
@@ -1074,7 +1078,7 @@ fn branches(parts: &Parts, z: &mut [f64], decks: &[bool], over: &BTreeMap<usize,
             }
         }
         group.sort_unstable();
-        let on: Vec<[Option<(f64, f64)>; 2]> = group.iter().map(|&p| [leaves(z, p, 0), leaves(z, p, 1)]).collect();
+        let on: Vec<[Option<(f64, f64, usize)>; 2]> = group.iter().map(|&p| [leaves(z, p, 0), leaves(z, p, 1)]).collect();
         let mut start = Vec::new();
         let mut size = 0;
         for &p in &group { start.push(size); size += arcs[p].len(); }
@@ -1102,7 +1106,7 @@ fn branches(parts: &Parts, z: &mut [f64], decks: &[bool], over: &BTreeMap<usize,
                 }
                 // (a track that goes on there beside the group's: its height is the ground's)
                 let track = (0..n).any(|q| !group.contains(&q) && (0..2).any(|f| near(a, end(q, f).0)));
-                if let Some((v, _)) = on[g][e] {
+                if let Some((v, ..)) = on[g][e] {
                     held.push((node(g, e), v));
                 } else if !free || track {
                     held.push((node(g, e), z[parts.off[p] + if e == 0 { 0 } else { arcs[p].len() - 1 }]));
@@ -1278,6 +1282,24 @@ mod tests {
         assert!((z[1][0] - 6.0).abs() < 1e-9 && z[1][60] > 0.5, "{:?}", z[1]);
         assert!((z[2][0] - z[1][60]).abs() < 0.05, "one height where the second leaves the first: {} {}", z[2][0], z[1][60]);
         for o in [[0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]] { assert_eq!(run(o), z, "{o:?}"); }
+    }
+
+    /// A crossover from a long viaduct into a branch of a shorter one waits for that branch.
+    #[test]
+    fn a_crossover_waits_for_the_branch_it_leaves() {
+        let straight = |a: [f64; 2], b: [f64; 2], n: usize| -> Vec<[f64; 2]> {
+            (0..=n).map(|i| { let t = i as f64 / n as f64; [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])] }).collect()
+        };
+        // (600 m at 0 m; 400 m, 6 m up; the branch of the second; the crossover between the first and that branch)
+        let lines = [straight([-300.0, 60.0], [300.0, 60.0], 300), straight([-200.0, 0.0], [200.0, 0.0], 200),
+                     straight([0.0, 0.0], [240.0, 30.0], 120), straight([120.0, 15.0], [250.0, 60.0], 65)];
+        let mut off = vec![0];
+        for l in &lines { off.push(off[off.len() - 1] + l.len()); }
+        let parts = Parts { pts: lines.concat(), off: off.clone() };
+        let mut z = vec![0.0; off[4]];
+        for v in &mut z[off[1]..off[2]] { *v = 6.0; }
+        branches(&parts, &mut z, &[true; 4], &BTreeMap::new(), &[0.02; 4]);
+        assert!(z[off[2] + 60] > 0.5 && (z[off[3]] - z[off[2] + 60]).abs() < 0.05, "{} {}", z[off[2] + 60], z[off[3]]);
     }
 
     fn line(n: usize) -> Vec<f64> { (0..n).map(|i| 2.0 * i as f64).collect() }

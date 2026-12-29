@@ -733,7 +733,7 @@ fn level_banks(st: &crate::net::Stroke, h: f64, gs: &mut [f64]) {
             let mut i = if dir > 0 { (e / h).floor() as i64 + 1 } else { (e / h).ceil() as i64 - 1 };
             let mut run: Vec<usize> = Vec::new();
             let mut ends = false;
-            while i >= 0 && i < gs.len() as i64 && absf(i as f64 * h - e) <= crate::banks::reach_of(grade) && !ends {
+            while i >= 0 && i < gs.len() as i64 && absf(i as f64 * h - e) <= crate::banks::look_of(grade) && !ends {
                 ends = kind(i) == SUP_STRUCT && !run.is_empty();
                 if kind(i) != SUP_GROUND && !ends { break; }
                 run.push(i as usize);

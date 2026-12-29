@@ -9,6 +9,7 @@ pub const TOE_M: f64 = 10.0;        // m past the end the slope's foot is looked
 pub const GRADE: f64 = 0.25;        // a slope no road climbs, over the whole of it ...
 pub const TRAM_GRADE: f64 = 0.15;   // ... and no busway or tram line (Prague, the bridge west of Albertov: 22 %) ...
 pub const NEAR_M: f64 = 0.5;         // m from its lowest and its highest point a tram line's slope begins and ends
+pub const LEVEL_M: f64 = 10.0;      // m past the top of a tram line's slope that have to be seen, level
 pub const TOE_FLAT_M: f64 = 5.0;    // m of level ground at the end, for a tram line's slope whose top was not seen
 pub const RISE_M: f64 = 2.0;        // ... at least this high ...
 pub const RISE_MAX_M: f64 = 10.0;   // ... and at most (a cutting deep enough for a railway and its bridge; more: a valley's side)
@@ -19,6 +20,9 @@ pub fn grade_of(cls: &str) -> f64 { if cls == "busway" { TRAM_GRADE } else { GRA
 
 /// How far past the bridge's end the top of such a slope is looked for (m). Pure.
 pub fn reach_of(grade: f64) -> f64 { if grade < GRADE { TRAM_REACH_M } else { REACH_M } }
+
+/// How far past the bridge's end the ground has to be read to tell (m): top takes a shorter z for one whose line ends there.
+pub fn look_of(grade: f64) -> f64 { reach_of(grade) + if grade < GRADE { LEVEL_M } else { 0.0 } }
 
 /// The index of the slope's top in z, the ground heights h m apart from the bridge's end outward (the first within h of
 /// it); None: no such slope. ends: z's last is known to be the road's own ground (the next bridge's abutment), so a
@@ -35,8 +39,10 @@ pub fn top(z: &[f64], h: f64, ends: bool, grade: f64) -> Option<usize> {
         toe = (toe..n.min((TOE_M / h).floor() as usize + 1)).filter(|&i| z[i] <= z[toe] + NEAR_M).last()?;
         let high = z[toe..n].iter().fold(z[toe], |m, &v| if v > m { v } else { m });
         let k = (toe..n).find(|&k| z[k] >= high - NEAR_M)?;
-        let seen = k + 1 < n && z[n - 1] - z[k] < TOP_GRADE * h * (n - 1 - k) as f64;
-        if !seen && !(n == z.len() && (ends || toe as f64 * h >= TOE_FLAT_M)) { return None; }
+        let (level, all) = ((LEVEL_M / h).ceil() as usize, (look_of(grade) / h).floor() as usize + 1);
+        let seen = k + level < z.len() && z[k + level] - z[k] < TOP_GRADE * h * level as f64;
+        let line_ends = z.len() < all;
+        if !seen && !(line_ends && ((ends && n == z.len()) || toe as f64 * h >= TOE_FLAT_M)) { return None; }
         k
     } else {
         let k = (toe..n).find(|&k| k + 1 >= n || z[k + 1] - z[k] < TOP_GRADE * h)?;
@@ -82,6 +88,25 @@ mod tests {
             for n in [5, 9, 24] {
                 let hill: Vec<f64> = (0..n).map(|i| 100.0 + grade * 5.0 * i as f64).collect();
                 assert_eq!(top(&hill, 5.0, false, grade_of("busway")), None, "{grade} {n}");
+            }
+        }
+    }
+
+    /// The solver (a sample every 5 m, some first metres on) and the plans (every 2 m) find the same top, or both none.
+    #[test]
+    fn a_tram_lines_slope_is_told_alike_by_solver_and_plans() {
+        let found = |g: &dyn Fn(f64) -> f64, h: f64, first: f64| {
+            let z: Vec<f64> = (0..).map(|i| first + h * i as f64).take_while(|&x| x <= look_of(TRAM_GRADE) + h).map(g).collect();
+            top(&z, h, false, TRAM_GRADE).map(|k| z[k])
+        };
+        for (flat, grade, up, want) in [(8.0, 0.18, 100.0, None), (6.0, 0.20, 100.0, None), (0.0, 0.17, 40.0, Some(6.8)), (0.0, 0.17, 42.0, Some(7.14)),
+                                        (0.0, 0.22, 40.0, Some(8.8)), (8.0, 0.22, 27.0, Some(4.18))] {
+            let g = |x: f64| grade * (x.min(up) - flat).max(0.0);
+            assert_eq!(found(&g, 2.0, 0.0).is_some(), want.is_some(), "plans {flat} {grade} {up}");
+            for i in 0..20 {
+                let got = found(&g, 5.0, 0.25 * i as f64);
+                assert_eq!(got.is_some(), want.is_some(), "solver {flat} {grade} {up} from {i}");
+                if let (Some(a), Some(b)) = (got, want) { assert!((a - b).abs() <= NEAR_M + 1e-9, "{a} {b}"); }
             }
         }
     }
