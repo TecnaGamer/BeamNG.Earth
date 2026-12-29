@@ -11579,7 +11579,8 @@ class Connection:
             self.closing = True
             self.route_dl_version += 1          # (a running route_download stops: no one to show its bar to)
             self.s.connections.discard(self)
-            self.__dict__.get("anchor_pins", {}).clear()    # (its prepare requests' anchors: no reply is committed now)
+            for aid in list(self.__dict__.get("anchor_pins", ())):  # (its prepare requests': no reply is committed now)
+                self._unpin(aid)
             if getattr(self.s, "roadstate", None) is not None:
                 self.s.roadstate.drop_connection(self)
             if self.radio is not None:
@@ -12574,6 +12575,9 @@ class Connection:
                           if q is not None and isinstance(r, (int, float, str))}
         self.__dict__.setdefault("_prep_running", set()).add(self._prep_seq)
         self._unpin_stale()
+        for aid, seq in self.anchor_pins.items():       # (an older one still running keeps its anchor, not its snow)
+            if not self._prep_wanted(seq):
+                self._snow_end(aid)
         return self._prep_seq
 
     def _prep_end(self, progress):
@@ -12586,7 +12590,17 @@ class Connection:
         aid = progress.get("aid")
         pins = self.__dict__.setdefault("anchor_pins", {})
         if aid is not None and (not progress["done"] or not self._prep_wanted(seq)) and pins.get(aid) == seq:
-            del pins[aid]
+            self._unpin(aid)
+
+    def _unpin(self, aid, committed=False):
+        """The pin of an anchor goes, and with it the snow prepared for its place (committed: the player's from now)."""
+        self.__dict__.setdefault("anchor_pins", {}).pop(aid, None)
+        self._snow_end(aid, committed)
+
+    def _snow_end(self, aid, committed=False):
+        snow = getattr(self.s, "snow", None)
+        if snow is not None:
+            snow.anchor_end(self, aid, committed)
 
     def _prep_wanted(self, seq):
         """May the mod still commit the anchor of prepare request seq (the newest, or the one it asks again for)?"""
@@ -12600,14 +12614,14 @@ class Connection:
 
     def _commit_unpin(self, aid):
         """A commit's handoff done (aid active from here on, or unknown): its pin and the finished older ones go."""
-        self.__dict__.setdefault("anchor_pins", {}).pop(aid, None)
+        self._unpin(aid, True)
         self._prep_kept = None              # (one of the two answers is in use: the other's not wanted)
         self._unpin_stale()
 
     def _unpin_stale(self):
         pins, running = self.__dict__.setdefault("anchor_pins", {}), self.__dict__.get("_prep_running", ())
         for aid in [aid for aid, seq in pins.items() if seq not in running and not self._prep_wanted(seq)]:
-            del pins[aid]
+            self._unpin(aid)
 
     async def _prepare_anchor(self, msg, progress):
         req = msg.get("requestId")
@@ -12693,7 +12707,8 @@ class Connection:
                     pass
         self.preparing_aid = anchor.id
         if msg.get("purpose") != "view" and snow is not None and snow.pack is not None:
-            await snow.prepare_pack(self, lat, lon)
+            at = (lat, lon) if place is None else anchor.frame.enu_to_geodetic(*place, 0.0)[:2]
+            await snow.prepare_pack(self, float(at[0]), float(at[1]), anchor.id)
         if getattr(self, "road_geo", False) and getattr(self, "swap_gen", False) and Server.stale_allowed(self.s):
             # (its last version shown while this one is built, when this one has no first block yet: stale_run)
             self.veg.digests = True
