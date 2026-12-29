@@ -205,6 +205,8 @@ def do_compare(a):
 
 def _told(s, stream):
     """Print for do_pr: whatever comes of it (a reader that has gone, a full disk), the verdict is the exit status."""
+    if stream is None:                  # (closed before Python began: print would take stdout)
+        return
     with contextlib.suppress(AttributeError, ValueError, OSError):
         stream.reconfigure(errors="backslashreplace")
     try:

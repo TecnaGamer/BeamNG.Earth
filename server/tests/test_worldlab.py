@@ -2185,7 +2185,10 @@ class PrTest(Base):
         """A recording of drive()'s world, or of tunnel()'s with these floors, its block shaped for the roads (raw: not yet)."""
         n, raw, ground = len(os.listdir(self.tmp)), world.pop("raw", False), {k: world.pop(k) for k in ("paved", "masks") if k in world}
 
+        more = world.pop("more", lambda w: None)
+
         def shaped(w):
+            more(w)
             if not raw:
                 w.add({"type": "terrain_refresh", "anchorId": 1, **w.block(*w.last, **ground)})
         (self.tunnel if floors else self.drive)(*floors, more=shaped, **world)
@@ -2485,6 +2488,41 @@ class PrTest(Base):
             self.assertRegex(r["places"][0]["why"][0], "^2\\d\\d m of lanes the car drives in both worlds had a drawn road")
         self.assertEqual((self.pr(none, good)[0], self.pr(none, none)[0]), (pr.PASS, pr.PASS))
 
+    def test_a_road_with_only_its_lines_left(self):
+        """Lines are no road where there was a surface under them; where there was none, they are what is drawn of the road."""
+        self.made()
+
+        def world(asphalt=None, line=None, material="asphalt"):
+            """A road 10 m wide, and a line 1 m wide under the wheels all along it, each so high over the ground."""
+            p, t, m = [], [], []
+            for z, half, k in ((asphalt, 5, 0), (line, 0.5, 1)):
+                if z is not None:
+                    t += [[len(p) + i for i in tri] for tri in ((0, 1, 2), (0, 2, 3))]
+                    p += [[x, y + (-1.75 if k else 0), z] for x, y in ((-120, -half), (120, -half), (120, half), (-120, half))]
+                    m += [k, k]
+            road = cdae.encode(np.array(p, float), np.array(t), material=[material, "line_white"], tri_materials=np.array(m))
+            return self.captured(parts={"road": (road, (0, 10, Z))}, nodes=self.ROAD)
+        good, line = world(0.02, 0.025), world(None, 0.025)
+        for bad in (line, world(-0.015, 0.025)):
+            code, r = self.pr(good, bad)
+            self.assertEqual(code, pr.UNSURE)
+            self.assertRegex(r["places"][0]["why"][0], "^2\\d\\d m of lanes the car drives in both worlds had a drawn road")
+        self.assertEqual((self.pr(line, line)[0], self.pr(line, good)[0]), (pr.PASS, pr.PASS))
+        self.assertEqual(self.pr(line, world(None, -0.02))[0], pr.UNSURE)
+        # another material, or no paint on the asphalt, is no fault, and is told
+        for other, told in ((world(0.02, 0.025, "grass"), "asphalt 2400 -> 0, grass 0 -> 2400"), (world(0.02), "line_white 240 -> 0")):
+            code, r = self.pr(good, other)
+            self.assertEqual((code, r["places"][0]["notes"]), (pr.PASS, ["m2 of the drawn roads by material: " + told]))
+            self.assertIn(told, pr.text(r, "out"))
+
+    def test_what_the_server_does_not_send_any_more(self):
+        self.made()
+        far = {"type": "brfar_tile", "anchorId": 1, "key": "far"}
+        good, less = (self.captured(more=(lambda w, on=on: w.add(far) if on else None)) for on in (True, False))
+        code, r = self.pr(good, less)
+        self.assertEqual((code, r["places"][0]["notes"]), (pr.PASS, ["the head's server sent nothing of these kinds any more: brfar_tile"]))
+        self.assertEqual(self.pr(less, good)[1]["places"][0]["notes"], [])
+
     def test_a_road_whose_paving_is_gone(self):
         """A road on the ground is painted into the terrain block, not drawn: grass in its place has no fault and moves no surface."""
         self.made()
@@ -2635,6 +2673,24 @@ class PrTest(Base):
             self.assertEqual(Path(said).read_text(), "clean")
             os.remove(said)
 
+    def test_a_vendored_crate_is_built_anew(self):
+        """cargo would take the other side's build of it: it has the same identity in both checkouts, and goes by the files' times."""
+        crate = Path(self.tmp, "tree", "native", "earthfast")
+        for f in ("vendor/tj/src/lib.rs", "src/lib.rs"):
+            (crate / f).parent.mkdir(parents=True)
+            (crate / f).write_text("x")
+            os.utime(crate / f, (1e9, 1e9))
+        times = []
+
+        def child(*_, **__):
+            times.extend((crate / f).stat().st_mtime > 1e9 for f in ("vendor/tj/src/lib.rs", "src/lib.rs"))
+            return 1, "no"
+        with mock.patch.object(pr, "KERNEL_CACHE", os.path.join(self.tmp, "kernels")), mock.patch.object(pr, "child", child), \
+                mock.patch.object(pr, "git", return_value="0"), mock.patch.object(pr.shutil, "which", side_effect=lambda n: n if n == "cargo" else None), \
+                self.assertRaisesRegex(pr.Unsure, "does not build"):
+            pr.build_kernel(os.path.join(self.tmp, "tree"), "0" * 40, lambda s: None)
+        self.assertEqual(times, [True, False])
+
     def test_exit_status_of_the_command(self):
         main = worldlab_main().main
         args = ["pr", "--pack", "p.zip", "--out", os.path.join(self.tmp, "out")]
@@ -2664,6 +2720,20 @@ class PrTest(Base):
                 self.assertEqual(main(args), code, did)
             with contextlib.suppress(OSError):
                 err.close()
+        # the same as a process of its own, whose last flush counts too, and with a stream that was closed before it began
+        code = f"import sys; sys.path[:0] = {[str(ROOT / 'tools' / 'worldlab'), str(ROOT / 'server')]!r}; import runpy, pr\n" \
+               "def run(a, say):\n    [say('building') for _ in range(9)]\n    return 1, {'verdict': 'new fault', 'exit': 1, 'why': ['x' * 99] * 999, 'notes': [], 'places': []}\n" \
+               f"pr.run = run; sys.argv = ['worldlab', *{args!r}, *sys.argv[1:]]\n" \
+               "if 'shut' in sys.argv: sys.argv.remove('shut'); sys.stderr = None\n" \
+               f"runpy.run_path({str(ROOT / 'tools' / 'worldlab')!r}, run_name='__main__')"
+        for gone in ("stdout", "stderr"):
+            read, write = os.pipe()
+            os.close(read)
+            kw = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL, gone: write}
+            self.assertEqual(subprocess.run([sys.executable, "-c", code], **kw).returncode, 1, gone)
+            os.close(write)
+        done = subprocess.run([sys.executable, "-c", code, "--json", "shut"], capture_output=True, text=True)
+        self.assertEqual((done.returncode, json.loads(done.stdout)["verdict"]), (1, "new fault"))
         # a name the output's code page does not have
         r = {"verdict": "new fault", "exit": 1, "why": ["\u0418\u0432\u0430\u043d"], "notes": [], "places": []}
         out = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")

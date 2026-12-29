@@ -263,7 +263,7 @@ of others on `dev` is not counted. Nothing is fetched: `git fetch` first.
 |---|---|
 | 0, pass | Both worlds were built whole and driven, and the head has no new or worse error. Old faults and warnings do not count. |
 | 1, new fault | A new or worse road error, an error of `check` about something the base has no such error about, a tunnel that is not built any more, or over 20 m of lanes that lost their floor. |
-| 2, could not judge | Never a pass. Something was missing from the pack, a world did not settle, over 20 m of lanes the base drove have no road the head can drive near by (taken out on purpose, or lost?), over 20 m of lanes whose drawn road (or its markings) is gone or under the ground, or whose paved ground is not paved any more, an error is at a spot the base could not drive, or the change is one this cannot see. |
+| 2, could not judge | Never a pass. Something was missing from the pack, a world did not settle, over 20 m of lanes the base drove have no road the head can drive near by (taken out on purpose, or lost?), over 20 m of lanes whose drawn road surface is gone or under the ground, or whose markings are where the ground is the road's surface, or whose paved ground is not paved any more, an error is at a spot the base could not drive, or the change is one this cannot see. |
 
 With several packs, one new fault decides; otherwise one that could not be judged does.
 
@@ -290,8 +290,11 @@ What it cannot judge:
 - **A change that reads other map data** than the pack holds. Make a pack with that code.
 - **A road that lost one of its lanes**, or one of two roads within 8 m of each other. The kilometres driven, which it prints for
   both sides, show that; the verdict does not.
-- **What one does not drive on.** Buildings, trees, signs, water and the ground's photos are no part of the verdict, unless `check`
-  finds an error in them or they stand in a lane: a world that lost all its buildings passes. Look at the pictures.
+- **What a drawn road looks like.** Another material, or no paint on a road that has a drawn surface, passes. The report has a note
+  with the area of each road material that changed by more than a tenth and 50 m2.
+- **What one does not drive on.** Roads and bridges beyond the terrain block, buildings, trees, signs, water and the ground's
+  photos are no part of the verdict, unless `check` finds an error in them or they stand in a lane: a world that lost all its
+  buildings passes. A note names the kinds of message the head's server does not send any more. Look at the pictures.
 - Whether a surface that moved is meant: the report lists it, the verdict does not count it.
 
 It runs the code of both sides on your computer, with your rights. Read a stranger's change before you run it.

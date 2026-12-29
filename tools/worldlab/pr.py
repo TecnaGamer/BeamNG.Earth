@@ -22,6 +22,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+from pathlib import Path
 
 import numpy as np
 
@@ -46,6 +47,7 @@ KERNEL = ("native/earthfast/", "native/roadsys/", "native/radio/", "native/wxsky
 KERNEL_CACHE = "~/.cache/beamng-earth-worldlab-kernels"
 MOD = "mod/beamng_earth/"
 LUA = MOD + "lua/ge/extensions/beamngEarth/"
+AREA_M2 = 50.0              # a road material that has so much more or less of itself, and a tenth, is told
 LESS_M = 20                 # so many metres of lane that could be driven before and cannot now are told,
 UNBUILT_M = 5               # and so many in a tunnel that is not built any more are a fault
 SAME_HOLE_M = 150.0         # a hole in the ground this near one of the base's is that one
@@ -263,6 +265,11 @@ def build_kernel(tree, commit, say):
         os.makedirs(shared, exist_ok=True)
         with contextlib.suppress(OSError, NotImplementedError):         # (Windows without the right to make links: built apart)
             os.symlink(shared, os.path.join(crate, "target"), target_is_directory=True)
+        # cargo goes by the files' times, and takes a crate kept in the repository for the same one in both checkouts: this side's are
+        # older than what the other side's build of them left in the shared folder
+        for p in Path(crate, "vendor").rglob("*"):
+            if p.is_file() and not p.is_symlink():
+                os.utime(p)
         status, err = child([sys.executable, os.path.join(tree, "tools", "build_native.py"), "--fast"], everyone=True)
         if status:
             raise Unsure(f"the kernel of {commit[:9]} does not build: " + " / ".join(err.strip().splitlines()[-4:]))
@@ -397,6 +404,29 @@ def judge(driven, errors):
     if (n := driven["counts"]["only_b"]["error"]):
         unsure.append(f"{_n(n, 'road error')} where the base could not be driven: new or old, nobody knows")
     return FAULT if bad else UNSURE if unsure else PASS, bad + unsure
+
+
+def less(sa, sb):
+    """[what the head has less or more of], in words: no part of the verdict, but not to be passed over either."""
+    out = []
+    kinds = [{str(r["m"].get("type")) for r in sc.cap.records if r["d"] == "in"} - {"hello", "status", "load_progress", "anchor_progress"} for sc in (sa, sb)]
+    if (none := sorted(kinds[0] - kinds[1])):
+        out.append("the head's server sent nothing of these kinds any more: " + ", ".join(none))
+    area = [collections.Counter(), collections.Counter()]
+    for sc, m2 in zip((sa, sb), area):
+        for o in sc.objs:
+            s = sc.cap.shape(o.blob)
+            if o.what != "road" or isinstance(s, str) or not len(s.tris):
+                continue
+            p = s.pos[s.tris].astype(np.float64)
+            size = np.linalg.norm(np.cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0]), axis=1) / 2
+            for i, n in enumerate(np.bincount(s.tri_mat + 1, size, len(s.materials) + 1)):          # (-1: no material)
+                m2[str(s.materials[i - 1]) if i else "no material"] += float(n)
+    told = [f"{m} {area[0][m]:.0f} -> {area[1][m]:.0f}" for m in sorted(set(area[0]) | set(area[1]))
+            if abs(area[0][m] - area[1][m]) > max(AREA_M2, 0.1 * area[0][m])]
+    if told:
+        out.append("m2 of the drawn roads by material: " + ", ".join(told))
+    return out
 
 
 def worst(verdicts):
@@ -613,7 +643,8 @@ def place(pack, folder, trees, two, a, say):
         raw = [n for n, sc in zip(SIDES, (sa, sb)) if not sc.block.graded]
         if raw:                                         # (its steps are the raw ground's, not the change's)
             code, out["why"] = UNSURE, [f"{n}: the terrain block is the first one, not yet shaped for the roads" for n in raw] + out["why"]
-        out.update(verdict=SAYS[code], same_world=(same := not reportmod.differences(*caps)), checks=errors, drive=driven, surfaces=surf)
+        out.update(verdict=SAYS[code], same_world=(same := not reportmod.differences(*caps)), checks=errors, drive=driven, surfaces=surf,
+                   notes=[] if same else less(sa, sb))
         if not a.no_pictures:
             say("drawing")
             pics = os.path.join(folder, "pictures")
@@ -715,7 +746,7 @@ def text(r, out):
         for v in p["drive"]["vehicles"]["a"]:
             x, y = (p["drive"]["vehicles"][n][v] for n in "ab")
             L.append(f"  {v}, base -> head: {x['driven_km']} -> {y['driven_km']} km of lanes driven, {x['not_there_km']} -> {y['not_there_km']} km not judged")
-        L += [f"  note: {n}" for n in p["drive"]["notes"]]
+        L += [f"  note: {n}" for n in p["notes"] + p["drive"]["notes"]]
         L.append("  (below, a is the base and b the head)")
         c = p["drive"]["counts"]
         L.append("  road faults (errors + warnings): " + ", ".join(f"{c[s]['error']}+{c[s]['warning']} {s.replace('_', ' ')}" for s in faults.STATES))
