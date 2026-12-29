@@ -509,6 +509,42 @@ class FarCliffsTest(unittest.TestCase):
             b.grid[4, 4] += 10
             self.assertIsNone(project(30))
 
+    def test_far_wall_takes_the_near_walls_hue_from_the_cache_it_is_written_with(self):
+        import os
+        from unittest.mock import patch
+        from PIL import Image
+        import cliffcolors
+        import imagery
+        import cliffsettings
+        import farrestore
+        b = built(slope=4)
+        lat, lon = self.frame.lat0, self.frame.lon0
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.dict(os.environ, {cliffcolors.PHOTO_CHAIN_ENV: 'bngs2,bngs2fine'}), \
+                patch.object(cliffsettings, 'SETTINGS', cliffsettings.CliffSettings(projected=True)):
+            ground = Path(directory) / 'ground.png'
+            Image.new('RGB', (32, 32), (85, 99, 121)).save(ground)
+            for zoom in range(8, imagery.SOURCES['bngs2fine'].max_zoom + 1):
+                x0, y0 = (int(v // 256) for v in imagery.mercator_px(lat + .03, lon - .03, zoom))
+                x1, y1 = (int(v // 256) for v in imagery.mercator_px(lat - .03, lon + .03, zoom))
+                for x in range(x0, x1 + 1):
+                    for y in range(y0, y1 + 1):
+                        path = Path(directory, 'imagery', 'bngs2', str(zoom), str(x))
+                        path.mkdir(parents=True, exist_ok=True)
+                        Image.new('RGB', (8, 8), (180, 115, 80)).save(path / f'{y}.jpg', format='PNG')
+            context = dict(cliff_frame=self.frame, cliff_surface=Cover(60), cliff_texture=str(ground))
+            shape = ff._shape_geometry(b, 'g', b.planar, b.detail_uvs, *context.values(), directory)
+            rock = np.unique(shape['tris'][shape['tri_materials'] == 1])
+            solid = shape['colors'][rock[shape['uvs2'][rock, 0] == .5], :3].astype(float)
+            self.assertGreater(len(solid), 8)
+            np.testing.assert_allclose(solid[:, 1] / solid[:, 0], 115 / 180, atol=.012)
+            np.testing.assert_allclose(solid[:, 2] / solid[:, 0], 80 / 180, atol=.012)
+            # A worker's kept shape and the server's own write read the same cache.
+            farrestore.keep(directory, 'k', b, 32, 20, **context)
+            direct = ff.built_shape(b, farrestore.placeholder(20), 32, packed=False, cliff_cache=directory, **context)
+            self.assertEqual(b.shape_plain[0], direct)
+            self.assertNotEqual(direct, ff.built_shape(b, farrestore.placeholder(20), 32, packed=False, **context))
+
     def test_projected_preserves_ground_skirts_and_fades_to_photo(self):
         from PIL import Image
         b = built(slope=4)
@@ -551,7 +587,8 @@ class FarCliffsTest(unittest.TestCase):
         from types import SimpleNamespace
         from unittest.mock import patch
         from PIL import Image
-        import blockworker, cliffsettings, farrestore, revisit, revisitpack
+        import os
+        import blockworker, cliffcolors, cliffsettings, farrestore, revisit, revisitpack
         self.addCleanup(revisitpack.reset)
         with tempfile.TemporaryDirectory() as directory:
             texture = Path(directory) / 'ground.png'
@@ -562,6 +599,7 @@ class FarCliffsTest(unittest.TestCase):
             with patch.object(cliffsettings, 'SETTINGS', cliffsettings.CliffSettings()):
                 plain = farrestore.key('anchor', 32, 20)
             with patch.object(blockworker, '_s', state), \
+                 patch.dict(os.environ, {cliffcolors.PHOTO_CHAIN_ENV: ''}), \
                  patch.object(cliffsettings, 'SETTINGS', cliffsettings.CliffSettings(projected=True)):
                 blockworker._keep_fin('anchor', b, tex, None, (100, {}), 36.1, -112.1, revisit.Build())
                 self.assertTrue(b.cliff_colors)

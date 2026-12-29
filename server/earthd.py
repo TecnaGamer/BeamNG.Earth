@@ -1254,6 +1254,7 @@ class TileInfo:
     tex_px: int = 0                     # its texture's size (Server.tile_tex_px; 0: tex_size of its level)
     shape: str | None = None    # its shape file when not tile_name(): a copy under a new material name (reslot)
     cliff_colors: bool = False  # only these tiles need a mesh refresh when their photo changes
+    rock_pending: bool = False  # its rock is neutral: the photo was not on disk yet (rockheal.py)
     mesh_rev: int = 0           # latest immutable cliff-color mesh; survives material reslotting
     tile: object = None         # the farfield tile it was built for (Tile, GTile, Piece)
     coarse: bool = False        # a coarse cover's texture (Server.coarse_texture: rendered again when sent after it)
@@ -1961,6 +1962,7 @@ class Server:
         self.make_fast_pool = None      # n -> such a pool (main_async: the road pool's initializer), or None
         self.models_ahead = None        # threedmr.Ahead (main: the 3dmr models' outlines asked for ahead of the tiles)
         self.models_looked = -math.inf  # time.monotonic() of models_look's last look
+        self.rock_heal = None           # rockheal.RockHeal, from the first rock built without its photo (rock_wait)
         self.late = None                # latework.LateWork (start_late: road content built short, built again later)
         self.late_pool = None
         # the settings page's "Restart world server" (srvrestart.py): the start-time values of the settings read only
@@ -3334,6 +3336,10 @@ class Server:
         or radius), fetched at once, nearest first: the first block's grading and the road tiles wait for them, and on a
         fresh place they came one after another as each part of the work asked (GitHub #241). kind: the fetches'
         priority (netfetch; a hover's preload: "prefetch"). Returns how many were queued."""
+        rock = getattr(self, "rock_photo", ()) if kind == "demand" and getattr(self, "imagery", None) is not None else ()
+        if rock:        # (the photo of the rock's colour: asked for before the first walls and far tiles are built)
+            self.imagery.warm(anchor.frame, [(x, y)], self.layout.block * heightmap.SQUARE / 2 + IMG_WARM_MARGIN,
+                              self.layout.block * heightmap.SQUARE / BASE_RENDER_PX, rock=rock)
         if self.mapdata is None:
             return 0
         needs = Server.place_needs(self, anchor, x, y, radius)
@@ -3681,6 +3687,8 @@ class Server:
             late = getattr(self, "late", None)
             if content and late is not None:    # (built again later if it was not kept: latework.py)
                 late.note(gx, gy)
+            if content and (res["content"][2] or {}).get("photo_pending"):
+                Server.rock_wait(self, ("near", gx, gy), geotilesmod.info(gx, gy)[2:])
         if res is not None:
             short = (res.get("exact_short") or (res.get("content") and (res["content"][2] or {}).get("complete") is False) or
                      (res.get("skin") and res["skin"][1].get("complete") is False))
@@ -3754,7 +3762,8 @@ class Server:
 
     def prebuild_geo(self, gx, gy):
         """Saved areas' world phase: geotile (gx, gy)'s road content built into the revisit cache in a road process
-        (blockworker.prebuild_geo), the game sent nothing. -> its revisit key, or None (not complete: tried later)."""
+        (blockworker.prebuild_geo), the game sent nothing. -> its revisit key, or None (not complete: tried later),
+        blockworker.NO_PHOTO (short of its rock's photo alone)."""
         if self.mapdata is None or self.road_pool is None or not revisitmod.ON:
             return None
         import roadz
@@ -5084,7 +5093,87 @@ class Server:
             return
         reach = self.layout.block * heightmap.SQUARE / 2 + IMG_WARM_MARGIN
         pts = tree.points_at(WARM_STEPS_S) if tree is not None else [(x + vx * t, y + vy * t) for t in WARM_STEPS_S]
-        self.imagery.warm(anchor.frame, pts, reach, self.layout.block * heightmap.SQUARE / BASE_RENDER_PX)
+        rock = self.rock_photo
+        self.imagery.warm(anchor.frame, pts, reach, self.layout.block * heightmap.SQUARE / BASE_RENDER_PX,
+                          **({"rock": rock} if rock else {}))
+
+    @functools.cached_property
+    def rock_photo(self):
+        """The photo the rock's colour comes from (cliffcolors.rock_source), () with the rock off."""
+        import cliffcolors
+        import cliffsettings
+        return cliffcolors.rock_source() if cliffsettings.SETTINGS.projected else ()
+
+    def rock_wait(self, item, box):
+        """item (("near", gx, gy) or ("far", ck)) shows neutral rock over box (south, west, north, east): asked for
+        again once its photo is in (rockheal.py). Any thread; reads no disk."""
+        if getattr(self, "imagery", None) is None or not self.rock_photo:
+            return
+        import cliffcolors
+        store, zoom = self.rock_photo
+        src = next((s for s in self.imagery.chain if imagerymod.store_of(s) == store), None)
+        if src is None:
+            return
+        if self.rock_heal is None:
+            import rockheal
+            with _ABANDON_LOCK:         # (one healer: road worker threads and the event loop note)
+                if self.rock_heal is None:
+                    self.rock_heal = rockheal.RockHeal(
+                        lambda t: self.imagery.photo_settled((src, zoom, *t)),
+                        lambda k: self.loop.call_soon_threadsafe(self.rock_photo_in, k), wanted=self.rock_wanted,
+                        clear=self.rock_clear)
+        self.rock_heal.note(item, cliffcolors.rock_tiles(*box))
+
+    def rock_wanted(self, item):
+        """Does a game have rock_wait's item, or is it being built? (The healer's thread: looks alone.)"""
+        if item[0] == "far":
+            return item[1] in self.tiles or item[1] in self.far_owner
+        key = item[1:]
+        return any(key in roads.sent or key in roads.building for roads in
+                   [getattr(c, "roads", None) for c in list(self.connections)] if getattr(roads, "geo", False))
+
+    def rock_clear(self, item):
+        """Is the road geotile of a ("near", gx, gy) item at least rockheal.NEAR_CLEAR_M (its nearest edge) from the car
+        of every game that has it, by the last pose? No position known: no. (The healer's thread and the event loop:
+        looks alone.)"""
+        import rockheal
+        key = item[1:]
+        for c in list(self.connections):
+            roads = getattr(c, "roads", None)
+            if roads is None or not getattr(roads, "geo", False) or not (key in roads.sent or key in roads.building):
+                continue
+            anchor = self.anchors.get(getattr(c, "active", None))
+            if anchor is None:
+                return False
+            if geotilesmod.quad_dist(geotilesmod.quad(anchor.frame, *key), *c.focus) < rockheal.NEAR_CLEAR_M:
+                return False
+        return True
+
+    def rock_wait_far(self, ck, info):
+        """rock_wait of a far tile (event loop)."""
+        anchor = self.anchors.get(ck[0])
+        if anchor is None or info.tile is None:
+            return
+        frame, x0, y0, size = self.tile_where(anchor, info.tile)
+        lat, lon, _ = frame.enu_to_geodetic(np.array([x0, x0 + size, x0, x0 + size]),
+                                            np.array([y0, y0, y0 + size, y0 + size]), np.zeros(4))
+        self.rock_wait(("far", ck), (float(lat.min()), float(lon.min()), float(lat.max()), float(lon.max())))
+
+    def rock_photo_in(self, item):
+        """(event loop) The photo of a tile shown with neutral rock is in: a road geotile's content is built again for
+        the games that have it (sent as any whose content changed), a far tile's picture and shape as any whose photo
+        changed (far_stale: the retexture rate)."""
+        if item[0] == "far":
+            self.far_stale(item[1], event=True)
+            return
+        if not self.rock_clear(item):       # (the car came near, or the place changed, since the healer's look)
+            self.rock_heal.hold(item)
+            return
+        key = item[1:]
+        for conn in self.connections:
+            roads = getattr(conn, "roads", None)
+            if roads is not None and getattr(roads, "geo", False) and (key in roads.sent or key in roads.building):
+                roads.again({key})
 
     def _warm_loop(self):
         while True:
@@ -8203,7 +8292,8 @@ class Server:
             size = len(data)
         else:
             size = farfield.write_built(path, built, self.far_format, material or farfield.MATERIAL,
-                                        textured=material is not None, tex_px=px_t, **cliff_context)
+                                        textured=material is not None, tex_px=px_t, cliff_cache=self.cache_dir,
+                                        **cliff_context)
         dt = time.perf_counter() - t0
         self.build_stats.append(dt)
         tex_s = t2 - t1 - geo_wait
@@ -8220,6 +8310,7 @@ class Server:
                         grid_faults=grid_rec)
         info.tile = tile
         info.cliff_colors = bool(getattr(built, "cliff_colors", False))
+        info.rock_pending = bool(getattr(built, "rock_pending", False))
         info.tex_px = px_t
         info.coarse = coarse is not None
         if is_global:
@@ -8640,9 +8731,10 @@ class Server:
             size = len(data)
         else:
             size = farfield.write_built(path, built, "cdae", info.material,
-                                        textured=True, tex_px=info.tex_px, **context)
+                                        textured=True, tex_px=info.tex_px, cliff_cache=self.cache_dir, **context)
         return replace(info, shape=name, mesh_rev=info.rev, bytes=size,
-                       cliff_colors=bool(getattr(built, "cliff_colors", False)))
+                       cliff_colors=bool(getattr(built, "cliff_colors", False)),
+                       rock_pending=bool(getattr(built, "rock_pending", False)))
 
     def _retexture(self, anchor, tile, prev):
         """Worker thread: render a stale tile's texture again (its colour-match regions are ready now)
@@ -8952,6 +9044,8 @@ class Server:
             self._cm_unwait(ck, before.cm_pending)
         self.__dict__.get("renew_refused", {}).pop(ck, None)   # (a published write ends a run of refused restamps)
         self.note_lod_err(ck, info)
+        if info.rock_pending:
+            self.rock_wait_far(ck, info)
         recovered = False                   # (a degraded tile's new texture: its stale re-render count starts over)
         if before is not None and info.texture != before.texture:
             recovered = ck in self.degraded
@@ -15187,6 +15281,8 @@ async def main_async(args, restart=None):
             map_srv.close()
         if server.areas is not None:
             server.areas.close()
+        if server.rock_heal is not None:
+            server.rock_heal.close()
         net.close()                 # today's request counters
         disk.close()                # the cache's last uses
         try:

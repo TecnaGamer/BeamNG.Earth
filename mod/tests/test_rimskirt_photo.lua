@@ -41,11 +41,42 @@ for _, bytes in ipairs({ jpeg .. 'BNERIM01abc', jpeg .. 'BNERIM02', '\255\216\25
   T.check(not R.readPhoto(broken, ter, 's1', C.vopen), 'missing, unsupported or truncated marker')
 end
 
--- The generated DDS is one 1024 x 4 sRGB level. Check the bytes and the
--- template's actual UV vector, including both winding orders and return walls.
+-- The generated DDS is one sRGB level the engine can read. Its reader refuses uncompressed DX10 formats and the rim
+-- then shows the missing-texture yellow (game log, 2026-12-29), so only the formats of the game's own DX10 files pass:
+-- BC1 / BC4 / BC5 / BC6H / BC7; a colour map needs a _SRGB one.
+local ENGINE_SRGB = { [72] = 'BC1', [99] = 'BC7' }
+local function u32(s, at)
+  local a, b, c, d = s:byte(at + 1, at + 4)
+  return a + 256 * (b + 256 * (c + 256 * d))
+end
+-- (r, g, b, a) of texel x, y: a solid BC7 mode 6 block only (all indices 0: endpoint 0), nil for anything else
+local function texel(s, x, y)
+  local w = u32(s, 16)
+  local at = 148 + 16 * (math.floor(y / 4) * (w / 4) + math.floor(x / 4))
+  local bits, n = {}, 0
+  for k = 1, 16 do
+    local v = s:byte(at + k)
+    if not v then return nil end
+    for _ = 1, 8 do bits[n], n, v = v % 2, n + 1, math.floor(v / 2) end
+  end
+  for i = 0, 5 do if bits[i] ~= 0 then return nil end end
+  if bits[6] ~= 1 then return nil end
+  for i = 65, 127 do if bits[i] ~= 0 then return nil end end
+  local out = {}
+  for c = 0, 3 do
+    local v = bits[63]
+    for i = 0, 6 do v = v + bits[7 + 14 * c + i] * 2 ^ (i + 1) end
+    out[c + 1] = v
+  end
+  return out[1], out[2], out[3], out[4]
+end
 local dds = R.edgeDDS(lines)
-T.check(#dds == 16532 and dds:sub(1, 4) == 'DDS ' and dds:sub(85, 88) == 'DX10'
-  and dds:byte(129) == 29 and dds:byte(13) == 4 and dds:byte(18) == 4, 'DDS header')
+local texW, texH = u32(dds, 16), u32(dds, 12)
+T.check(dds:sub(1, 4) == 'DDS ' and u32(dds, 4) == 124 and dds:sub(85, 88) == 'DX10' and u32(dds, 132) == 3
+  and u32(dds, 140) == 1, 'DDS header')
+T.check(ENGINE_SRGB[u32(dds, 128)] ~= nil, 'a DX10 sRGB format the engine reads, not ' .. u32(dds, 128))
+T.check(texW == 4096 and texH == 16 and u32(dds, 28) == 1 and #dds == 148 + texW * texH and u32(dds, 20) == texW * texH,
+  'one level of 16 byte blocks')
 for _, n in ipairs({512, 1024, 2048}) do
   local stemT = C.TPL_DIR .. 'rim_' .. n
   local meta = J.decode(C.readReal(stemT .. '.json'))
@@ -62,8 +93,12 @@ for _, n in ipairs({512, 1024, 2048}) do
       if u < 0.5 / 1024 or u > 1023.5 / 1024 or v ~= (row - 0.5) / 4 then ok = false end
     end
     T.check(ok and #blob == t.nv * 8, 'UVs cannot wrap or cross rows ' .. n .. side)
-    local pixel = 149 + (row - 1) * 4096 + 4 * 19
-    T.check(dds:sub(pixel, pixel + 3) == string.char(71, row, 19, 255), 'DDS channel order ' .. side)
+    -- what the mapping samples: the texel at a slot's u and this side's v is the photo's sample there
+    for _, i in ipairs({ 0, 19, 254, 255, 1023 }) do
+      local r, g, b, a = texel(dds, math.floor((i + 0.5) / 1024 * texW), math.floor((row - 0.5) / 4 * texH))
+      T.check(r and math.abs(r - 71) <= 1 and math.abs(g - row) <= 1 and math.abs(b - i % 256) <= 1 and a == 255,
+        'DDS colour ' .. side .. i)
+    end
   end
 end
 
@@ -163,6 +198,7 @@ T.check(R.state().gen == gen and reads == 1 and visible() == 4, 'one read, no re
 local mat = scenetree.findObject(R.MATERIAL)
 local function texture() return mat.fields.baseColorMap end
 local first = texture()
+T.check(ENGINE_SRGB[u32(C.readReal(C.realOf(first)), 128)] ~= nil, 'the material is given a texture the engine reads')
 T.check(mat.fields.vertColor == '0' and C.readReal(C.realOf(first)) == R.edgeDDS(R.readPhoto(quick, ter, 's1', C.vopen)),
   'material uses the correct sRGB strip without multiplying vertex colours')
 R.sweepPool()
