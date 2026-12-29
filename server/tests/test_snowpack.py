@@ -1,10 +1,12 @@
 """Exercise the BSNP reader through the earthfast Python bindings."""
 import asyncio
+import contextlib
 import functools
 import hashlib
 import json
 import math
 import os
+import pickle
 import random
 import shutil
 import subprocess
@@ -1122,12 +1124,22 @@ class Game:
                 tuple(self.name(job) for job in sorted(self.jobs, key=self.name)))
 
 
-EVERY_SHARD = [(16 * x + 8, 16 * y + 8) for x in range(90) for y in range(45)]      # a cell of each
-
-
 def middle(at):
     south, west, north, east = snowfield.cell_box(*snowfield.pack_cell_of(*at))
     return 0.5 * (south + north), 0.5 * (west + east)
+
+
+def every_shard(*places):
+    """A cell of each shard within FAR_KM of the places, and some more."""
+    out = []
+    for x in range(90):
+        for y in range(45):
+            for lat, lon in places:
+                dx = max(abs((lon + 178 - 4 * x + 180) % 360 - 180) - 2, 0) * math.cos(math.radians(lat))
+                if math.hypot(max(abs(lat - 88 + 4 * y) - 2, 0), dx) * 111.2 < snowfield.FAR_KM + 100:
+                    out.append((16 * x + 8, 16 * y + 8))
+                    break
+    return out
 
 
 class PackGameTest(unittest.TestCase):
@@ -1146,6 +1158,10 @@ class PackGameTest(unittest.TestCase):
         self.enterContext(patch.object(snowfield, "GROUND_RES", 0.05))
         self.root = self.enterContext(tempfile.TemporaryDirectory())
         self.played = {}                # fresh's sessions
+        # (the ground files, thousands of them here, without numpy's zip: most of these tests' time)
+        self.enterContext(patch.object(np, "savez", lambda path, **arrays: Path(path).write_bytes(pickle.dumps(arrays))))
+        self.enterContext(patch.object(np, "load", lambda path: contextlib.nullcontext(
+            pickle.loads(Path(path).read_bytes()))))
 
     def near(self, *places):
         """The cells within NEAR_KM of places, nearest first."""
@@ -1206,7 +1222,7 @@ class PackGameTest(unittest.TestCase):
         """As without road shares: the anchor's shard is drawn by the first job, a stalled DEM is not asked before."""
         async def check():
             at = (40.125, -104.125)         # (near a shard's edge: the near ring has more to do than the anchor)
-            game = self.game(at, more=EVERY_SHARD)
+            game = self.game(at, more=every_shard(at))
             await game.teleport(at)
             self.assertEqual(await game.step(), "anchor")
             self.assertEqual(game.dem.read, [])
@@ -1341,7 +1357,7 @@ class PackGameTest(unittest.TestCase):
         prepared place has its nearest, the others are asked for once it is the player's, and none again and again."""
         async def check(end):
             B = (-88.25, 0.125)
-            game = self.game(self.A, B, more=EVERY_SHARD)
+            game = self.game(self.A, B, more=every_shard(self.A, B))
             await game.teleport(self.A)
             await game.rest()
             game.look(A=self.A)
@@ -1374,7 +1390,7 @@ class PackGameTest(unittest.TestCase):
         """Its shards were pushed out by places visited since, in one hour: they are asked for again."""
         async def check():
             places = [self.A, (40.125, -75.125), (40.125, 25.125), (52.125, 60.125), self.A]
-            game = self.game(*places, more=EVERY_SHARD)
+            game = self.game(*places, more=every_shard(*places))
             most = max(len(self.reach(game.pack, at)) for at in places) + 4
             with patch.object(snowfield, "PACK_VISIBLE_MAX", most):
                 for at in places:
@@ -1584,33 +1600,40 @@ class PackGameTest(unittest.TestCase):
 
         async def play(path):
             g, left = game(), list(events)
-            for i in path + (None,):
-                ways = ["player"] if left else []
-                ways += [("end" if job[3] else "start", job) for job in sorted(g.jobs, key=g.name)]
-                if i is None:
+
+            def ways():
+                return ["player"] * bool(left) + [("end" if job[3] else "start", job) for job in
+                                                  sorted(g.jobs, key=g.name)]
+
+            async def go(way):
+                if way != "player":
+                    part, job = way
+                    if part == "start":
+                        g.compute(job)
+                    if part == "end" or job[1].__name__ in whole:
+                        await g.deliver(job)
+                    return
+                event = left.pop(0)
+                if event == "roll":
+                    g.pack.t += 1
+                    event = "pose"
+                if event in ("pose", "commit", "fail"):
+                    await getattr(g, event)()
+                else:
+                    await (g.prepare(event[1]) if event[0] == "prepare" else g.teleport(event))
+            for i in path:
+                await go(ways()[i])
+            while True:                 # (the first way is gone on with, the others are played later)
+                state = len(left), g.state()
+                if state in seen:
+                    return
+                seen.add(state)
+                more = ways()
+                if not more:
                     break
-                if ways[i] == "player":
-                    event = left.pop(0)
-                    if event == "roll":
-                        g.pack.t += 1
-                        event = "pose"
-                    if event in ("pose", "commit", "fail"):
-                        await getattr(g, event)()
-                    else:
-                        await (g.prepare(event[1]) if event[0] == "prepare" else g.teleport(event))
-                    continue
-                part, job = ways[i]
-                if part == "start":
-                    g.compute(job)
-                if part == "end" or job[1].__name__ in whole:
-                    await g.deliver(job)
-            state = len(left), g.state()
-            if state in seen:
-                return
-            seen.add(state)
-            todo.extend(path + (i,) for i in range(len(ways)))
-            if ways:
-                return
+                todo.extend(path + (i,) for i in range(1, len(more)))
+                path += (0,)
+                await go(more[0])
             await g.rest()
             for _ in range(2):
                 self.now += 31.0
@@ -1685,12 +1708,13 @@ class PackGameTest(unittest.TestCase):
         jobs in random order; then a sound DEM and time to retry."""
         places = [self.A, (40.125, -104.375), (40.625, -105.125), (47.125, -112.125), (40.125, -104.875)]
         self.enterContext(patch.object(snowfield, "NEAR_KM", 45.0))
+        far = every_shard(*places)
 
         async def play(seed):
             rng = random.Random(seed)
             cells = self.near(*places)
             game = self.game(*places, still=seed % 3 == 0, sea=[c for c in cells if Weather.dice(c, "sea") % 6 == 0],
-                             more=EVERY_SHARD)
+                             more=far)
             await game.teleport(self.A)
             for _ in range(40):
                 todo = rng.choice(["go", "prepare", "commit", "fail", *["start"] * 4, *["end"] * 4, "pose", "pose",
