@@ -438,6 +438,32 @@ class LocalBundleTest(unittest.TestCase):
             self.assertEqual(got, want, "the same files from the kept index, no request")
             self.assertEqual(got, [("a.parquet", ["s3://o/a.parquet", "https://az/a.parquet"], 11)])
 
+    def test_a_shipped_index_is_kept_without_a_walk(self):
+        """A release this build ships the index of: kept from there, one request (its catalogue); a shipped file that
+        lacks a collection is not taken."""
+        import overture
+        rows = {"buildings/building": {"license": "ODbL-1.0", "files": [["s.parquet", [0.0, 0.0, 3.0, 3.0],
+                                                                         ["s3://o/s.parquet"], 7]]}}
+        for whole in (True, False):
+            stac, asked = FakeStac(), []
+            get = stac.get
+            stac.get = lambda url, **kw: (asked.append(url), get(url, **kw))[1]
+            with self.subTest(whole=whole), tempfile.TemporaryDirectory() as cache, \
+                    tempfile.TemporaryDirectory() as app, \
+                    mock.patch.object(overture, "BUNDLED", os.path.join(app, "overture_stac_{release}.json.gz")), \
+                    mock.patch.object(overture, "_stac_pairs", return_value=[("buildings", "building")]), \
+                    mock.patch.object(overture, "effective", return_value=NEW):
+                overture.write_bundle(overture.BUNDLED.format(release=NEW), NEW, rows if whole else {"places/place": {}})
+                self.assertEqual(overture.note_session(cache, stac), op.SUPPORTED_SCHEMAS[0])
+                kept = op.read_bundle(op.local_bundle_path(cache, NEW), NEW)
+                self.assertEqual(op.fallback(cache)[0], NEW)
+                if whole:
+                    self.assertEqual(asked, [f"{op.STAC_ROOT}/{NEW}/catalog.json"])
+                    self.assertEqual(kept, rows)
+                else:
+                    self.assertGreater(len(asked), 1)
+                    self.assertEqual(kept["buildings/building"]["files"][0][0], "a.parquet")
+
     def test_note_session_refuses_another_schema(self):
         import overture
         stac = FakeStac()

@@ -19,7 +19,10 @@ impl Writer<'_, '_> {
         Ok(())
     }
     fn walls(&self, mat: &str, rep: f64, r: &[Point], z0: &[f64], z1: &[f64]) -> PyResult<()> {
-        let r = ccw(r);
+        self.wall_edges(mat, rep, &ccw(r), z0, z1, true)
+    }
+    /// Walls along the points r in their order; closed: also from the last back to the first.
+    fn wall_edges(&self, mat: &str, rep: f64, r: &[Point], z0: &[f64], z1: &[f64], closed: bool) -> PyResult<()> {
         let n = r.len();
         for z in [z0, z1] {
             if z.len() != 1 && z.len() != n {
@@ -27,7 +30,7 @@ impl Writer<'_, '_> {
             }
         }
         let mut run = 0.0;
-        for (i, (a, b)) in edges(&r).enumerate() {
+        for (i, (a, b)) in edges(r).enumerate().take(if closed { n } else { n.saturating_sub(1) }) {
             let j = (i + 1) % n;
             let len = (b - a).norm();
             if len < 1e-3 {
@@ -135,6 +138,19 @@ fn bus_walls(
     z1: PyReadonlyArray1<'_, f64>,
 ) -> PyResult<()> {
     Writer { mesh }.walls(mat, rep, &points(xy)?, &z0.as_array().to_vec(), &z1.as_array().to_vec())
+}
+/// The walls along an open run of a ring's points (a platform's kerb where part of it is left out): none from its last
+/// point back to its first.
+#[pyfunction]
+fn bus_wall_run(
+    mesh: &Bound<'_, PyAny>,
+    mat: &str,
+    rep: f64,
+    xy: XY<'_>,
+    z0: PyReadonlyArray1<'_, f64>,
+    z1: PyReadonlyArray1<'_, f64>,
+) -> PyResult<()> {
+    Writer { mesh }.wall_edges(mat, rep, &points(xy)?, &z0.as_array().to_vec(), &z1.as_array().to_vec(), false)
 }
 #[pyfunction]
 fn bus_face(
@@ -507,6 +523,7 @@ pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(bus_add_chunk, m)?)?;
     m.add_function(wrap_pyfunction!(bus_top, m)?)?;
     m.add_function(wrap_pyfunction!(bus_walls, m)?)?;
+    m.add_function(wrap_pyfunction!(bus_wall_run, m)?)?;
     m.add_function(wrap_pyfunction!(bus_face, m)?)?;
     m.add_function(wrap_pyfunction!(bus_over_lane, m)?)?;
     m.add_function(wrap_pyfunction!(bus_roof_height, m)?)?;

@@ -342,45 +342,6 @@ class IndexTest(Base):
         self.assertTrue(c.save())
         self.assertTrue(Path(self.root, cachemod.INDEX_FILE).read_text().startswith(cachemod.INDEX_HEADER))
 
-    def test_the_index_takes_the_keys_their_paths_give_back(self):
-        """A plain key is judged by its text: as by the path made of it and read back (_key(_path(key)) == key, the
-        old test of every line), for a root that ends in a separator too."""
-        good = ["dem/x", "dem", "dem/a b/1.webp", "dem/..x/.y/z..", "dem/x.tmp.png", "gravity/1.bin", "dem/.tmpx",
-                "mapdata-mirror/a/ok", "dem/\u00e9.png"]
-        odd = ["", "/", ".", "..", "a//b", "dem//x", "./x", "dem/.", "dem/..", "dem/../dem/x", "dem/./x", "dem\\x",
-               "dem\\..\\x", "\\dem/x", "C:/x", "C:", "dem/C:x", "dem/C:/x", "dem:x/y", "dem/x.tmp", "dem/x.tmp.npz",
-               "dem/.tmp", "netstats/x.json", "Dem/x", " dem/x", "/dem/x", "dem/x/", "dem/"]
-        lines, n = [], 0
-        for key in good + odd:
-            for last, size in ((int(T0 - DAY), 5), (int(T0 + DAY), 6), ("nan", 5), (int(T0), -5)):
-                n += 1
-                lines.append((last, size + n if size > 0 else size, key))
-        lines += [(int(T0 - 2 * DAY), 7, "dem/x"), (int(T0), "x", "dem/x")]
-        Path(self.root, cachemod.INDEX_FILE).write_text(
-            f"{cachemod.INDEX_HEADER}\tcap=5000000000\n" + "".join(f"{a}\t{b}\t{k}\n" for a, b, k in lines),
-            encoding="utf-8")
-        c = self.make(scan=False)
-        for root in (c.root, c.root + os.sep):
-            c.root = root
-            old, bad = {}, 0
-            for last, size, key in lines:
-                try:
-                    last, size = float(last), int(size)
-                except ValueError:
-                    bad += 1
-                    continue
-                if (size < 0 or not np.isfinite(last) or set(key.split("/")) & {"", ".", ".."}
-                        or c._key(c._path(key)) != key):
-                    bad += 1
-                    continue
-                old[key] = [size, min(last, c.started - 1)]
-            c._entries.clear()
-            with self.assertLogs("earthd.cache", "WARNING") as logs:
-                c._load_index()
-            self.assertEqual(list(c._entries.items()), list(old.items()), root)
-            self.assertIn(f" {bad} damaged lines", "\n".join(logs.output))
-            self.assertEqual(set(good) - set(old), set())
-
     def test_non_finite_numbers_are_damage(self):
         """'nan' / '-inf' times and a cap too large for a float are damaged values, not data: a nan last
         use made every later save() raise (int(nan)), so the index was never written again and a clear

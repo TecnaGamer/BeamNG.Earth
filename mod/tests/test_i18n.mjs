@@ -760,6 +760,51 @@ test("statistics switches keep an English name and disclosure, and cannot turn o
     "a readable translation is kept")
 })
 
+test("add-ons: the notice names the file and the approved offer goes with the install (PR #1484)", () => {
+  const page = uiSource("EarthAddons.vue"), keys = Object.keys(en).filter(key => key.startsWith("addons."))
+  assert.ok(keys.every(key => (page + uiSource("earthAddonsStore.js")).includes(key)), "no unused text")
+  const ui = createTranslator(manifest, en)
+  ui.load("pl-PL", pl)
+  ui.select("pl-PL")
+  const build = critical => {
+    const calls = []
+    const store = new Function("ref", "computed", "t", "criticalText", "confirmationShown", "date", "notice", "number",
+      "engineLua", "openLink", "setTimeout", withoutImports("earthAddonsStore.js") +
+      "\nreturn { consentFor, install, confirmInstall, cancelConsent, installCopy, actionText, stateLine }")
+      (ref, computed, ui.t, critical, (root, copy) => root === "shown" && Object.values(copy).every(text => text.trim()),
+       ui.date, ui.t, ui.number, script => calls.push(script), () => {}, () => {})
+    return { store, installs: () => calls.filter(script => script.includes("uiAddonInstall")) }
+  }
+  const card = { id: "truck", name: "Truck", author: "Merick", repo: "m/truck", kind: "beamng-mod", latest: "build-2",
+    assetName: "truck.zip", offer: "aa11", oldFiles: {}, reviewed: false, consented: false }
+
+  let { store, installs } = build(ui.critical)
+  const copy = store.installCopy(card)
+  for (const part of ["build-2", "truck.zip", "Merick", "github.com/m/truck"]) assert.ok(copy.warning.includes(part), part)
+  assert.equal(copy.accept, pl["addons.iAgreeInstall"])
+  store.install(card)
+  assert.equal(store.consentFor.value, "truck")
+  store.confirmInstall(card, "hidden")
+  assert.equal(installs().length, 0, "nothing is agreed to before the notice is on the screen")
+  store.confirmInstall({ ...card, offer: "cc33" }, "shown")
+  assert.match(installs()[0], /uiAddonInstall\("truck", true, "aa11"\)/, "the offer the notice was opened with")
+  store.install({ ...card, consented: true, offer: "cc33" })
+  assert.match(installs()[1], /uiAddonInstall\("truck", false, "cc33"\)/, "agreed before: the offer on show")
+
+  ;({ store, installs } = build((key, fallback) => key === "addons.beamNGEarthHasNotReviewed" ? "" : fallback))
+  store.install(card)
+  assert.equal(store.installCopy(card).warning, "", "a part of the notice is missing: no notice")
+  store.confirmInstall(card, "shown")
+  assert.equal(installs().length, 0)
+
+  const lua = readFileSync(new URL("../beamng_earth/lua/ge/extensions/beamngEarth/addons.lua", import.meta.url), "utf8")
+  const server = readFileSync(new URL("../../server/addons.py", import.meta.url), "utf8")
+  const changed = en["addons.offerChanged"]
+  assert.ok(lua.includes(changed) && server.includes(changed), "one text in the server, Lua and the page")
+  assert.equal(store.actionText(changed), changed)
+  assert.equal(build(ui.critical).store.actionText(changed), pl["addons.offerChanged"])
+})
+
 test("a temporarily unavailable selected language recovers without changing the preference again", async t => {
   let recover = false
   const host = runtime(t, { fetchCatalog: locale => locale === "en" ? response(en) :

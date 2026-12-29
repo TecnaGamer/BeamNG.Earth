@@ -474,6 +474,21 @@ local function writePos(o, inst, off)
   end
 end
 
+-- Ground shadows must agree on both sides of the block. Only visit existing shapes on a setting
+-- change. Hidden spares take the current setting when revived.
+M.castShadows = true
+function M.setCastShadows(on)
+  if M.castShadows == on then return end
+  M.castShadows = on
+  local value = on and '1' or '0'
+  for _, set in ipairs({ live, pending, old }) do
+    for _, inst in pairs(set) do
+      local o = getObj(inst)
+      if o then o:setField('castShadows', 0, value) end
+    end
+  end
+end
+
 -- Revive a spare of this tile (same key and shape file, same anchor and session): no import.
 local function revive(inst)
   local k = inst.key .. '|' .. inst.shape
@@ -483,6 +498,7 @@ local function revive(inst)
   spares[k], nSpares = nil, nSpares - 1
   if not o then return false end
   if sp.mat then satmat.unref(sp.mat) end      -- the new instance holds its own reference
+  o:setField('castShadows', 0, M.castShadows and '1' or '0')
   inst.id, inst.loaded, inst.off, inst.hidden = sp.id, true, 0, true
   if objSlot[sp.id] and inst.slotSerial then objSlot[sp.id].serial = inst.slotSerial end -- the newer send's
   inst.slotSerial = nil
@@ -516,6 +532,7 @@ local function spawn(inst)
   require('beamngEarth/texdbg').log('farShape', inst.shape, inst.material)
   local o = createObject('TSStatic')
   o:setField('shapeName', 0, inst.shape)
+  if not M.castShadows then o:setField('castShadows', 0, '0') end
   o:setField('collisionType', 0, 'None')
   o:setField('decalType', 0, 'None')
   -- dynamic (as the game's own runtime traffic signals): a static object added redraws the sun's cached shadow map
@@ -1207,7 +1224,8 @@ local function startGroup(g, cam)
     end
   end
   local mode, dIn, dOut = 'instant', 0, 0
-  if #visAdds > 0 or #visRems > 0 then
+  -- Instant swaps need neither the amplitude bound nor a frustum test for every shape.
+  if crossover.CROSS ~= 0 and (#visAdds > 0 or #visRems > 0) then
     local bound = crossover.delta(errN, errO)
     if #visAdds > 0 and #visRems > 0 and g.msgIn and g.msgOut then
       dIn, dOut = g.msgIn, g.msgOut
@@ -1222,8 +1240,6 @@ local function startGroup(g, cam)
       mode = 'instant' -- nothing visible to cross over with (first fill)
     elseif not vis then
       mode = 'instant' -- C1: off-screen
-    elseif crossover.CROSS == 0 then
-      mode = 'instant' -- C1 in view too: the old tiles hide in the frame the new ones show (crossover.CROSS)
     elseif activeGroups >= crossover.MAX_GROUPS then
       if nearest <= crossover.NEAR_POP_M then
         counters.capWaits = counters.capWaits + 1
@@ -1243,6 +1259,7 @@ local function startGroup(g, cam)
     pendSet(a.key, nil)
     if a.queued then a.queued = false; nQueued = nQueued - 1 end -- failed before its import
     live[a.key] = a
+    a.split = nil
     a.shown = true
     a.cover = coverOf(a)
     a.coverOff, a.coverHide = coverTarget(a, a.cover)
@@ -1389,6 +1406,14 @@ function M.onSwap(msg)
     wanted(k)
   end
   for _, k in ipairs(type(msg.remove) == 'table' and msg.remove or {}) do g.remove[#g.remove + 1] = tostring(k) end
+  -- A quadtree split reveals all four children together. A hidden child can hold up the three
+  -- visible ones. Rank them together, leaving large fills and unrelated groups in their usual order.
+  if #g.remove == 1 and #g.add == 4 then
+    for _, k in ipairs(g.add) do
+      local p = pending[k]
+      if p and p.queued then p.split = g end
+    end
+  end
   groups[#groups + 1] = g
 end
 
@@ -1914,7 +1939,23 @@ local function buildPick(cam)
   for i = mH, mT do
     local inst = mainQ[i]
     if pending[inst.key] == inst and inst.queued then
-      local d = pickKey(inst, cam, fx, fy, cosmax, screen, pen2, cov2)
+      local g = screen and inst.split
+      local d
+      if g and g.state == 'wait' then
+        -- Include already imported siblings: they are still hidden until this split is ready.
+        if g.pickFrame ~= frameN then
+          g.pickFrame, g.rank = frameN, huge
+          for _, k in ipairs(g.add) do
+            local p = pending[k]
+            if p and not p.failed then
+              g.rank = min(g.rank, pickKey(p, cam, fx, fy, cosmax, screen, pen2, cov2))
+            end
+          end
+        end
+        d = g.rank
+      else
+        d = pickKey(inst, cam, fx, fy, cosmax, screen, pen2, cov2)
+      end
       -- the PICK_KEEP smallest, ascending (ties keep the scan order, as the old rescan's `d < bd` did). Only a
       -- finite key is eligible, as in the old rescan (bd started at huge): a camera at math.huge (or NaN)
       -- selects nothing rather than importing in scan order
