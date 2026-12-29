@@ -69,12 +69,13 @@ DEM_KEYS = 64               # DEM detail keys a report holds at most (the rest s
                             # collector takes 16 KB a report)
 REJECTED = "rejected"       # send()'s answer for a report the collector refused outright (True: taken; False: no
                             # answer, perhaps taken: sent again unchanged)
-KEYS = {"req": ("requests",), "mb": ("bytes",), "ok": ("s2xx",), "e4xx": ("s4xx",), "e404": ("s404",),
-        "e429": ("s429",), "e5xx": ("s5xx",), "err": ("errors",), "retry": ("retries",),
-        # our own limits: background requests dropped (deferred), demand ones that waited (and ms) or were refused,
-        # daily-budget refusals (netfetch COUNTERS)
-        "deferred": ("deferred",), "waited": ("waited",), "waitMs": ("wait_ms",), "limitFail": ("limit_fail",),
-        "budget": ("budget",)}
+
+
+def _counts():
+    import fast
+    fast.require(726, "report counters")
+    fast.require_abi("REPORT_COUNTS_ABI", 1, "report counters")
+    return fast._ef
 
 
 def install_id(cache_dir):
@@ -226,44 +227,22 @@ class Reporter:
     def deltas(self):
         """{host: {key: n}} counted since the last call (every process), plus what has not been in a report yet;
         the DEM detail counts likewise in self.carry_dem."""
-        out = {h: dict(v) for h, v in self.carry.items()}
-        dem = dict(self.carry_dem)
         self._gone = []
-        for k, (hosts, detail) in self._process_totals().items():
-            last, last_d = self.seen.get(k, ({}, {}))
-            for host, c in hosts.items():
-                prev = last.get(host, {})
-                d = out.setdefault(host, dict.fromkeys(KEYS, 0))
-                for key, (counter,) in KEYS.items():
-                    n = max(0, int(c.get(counter, 0)) - int(prev.get(counter, 0)))
-                    d[key] = d.get(key, 0) + n
-            for key, v in detail.items():
-                try:
-                    n = max(0, int(v) - int(last_d.get(key, 0)))
-                except (TypeError, ValueError):
-                    continue
-                if n:
-                    dem[str(key)] = dem.get(str(key), 0) + n
-            self.seen[k] = ({h: dict(c) for h, c in hosts.items()}, dict(detail))
+        out, dem = _counts().report_deltas(self._process_totals(), self.seen, self.carry, self.carry_dem)
         for path, k in self._gone:          # (counted above: removed now, and forgotten)
             try:
                 os.remove(path)
             except OSError:
                 pass
             self.seen.pop(k, None)
-        self.carry_dem = {key: n for key, n in dem.items() if n}
-        return {h: d for h, d in out.items() if any(d.values())}
+        self.carry_dem = dem
+        return out
 
     def take_dem(self):
         """The DEM detail counts deltas() gathered (cleared): {key: n}, at most DEM_KEYS of them, the rest summed
         under "other"."""
         dem, self.carry_dem = self.carry_dem, {}
-        if len(dem) <= DEM_KEYS:
-            return dem
-        top = sorted(dem.items(), key=lambda kv: (-kv[1], kv[0]))
-        out = dict(top[:DEM_KEYS - 1])
-        out["other"] = out.get("other", 0) + sum(n for _, n in top[DEM_KEYS - 1:])
-        return out
+        return _counts().report_details(dem, DEM_KEYS)
 
     def body(self, sources):
         game, mp = self.state()

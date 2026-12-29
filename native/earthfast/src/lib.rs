@@ -232,6 +232,7 @@ mod steamoptions;
 mod steamlaunch;
 mod localization;
 mod reportpack;
+mod report_counts;
 mod farrestore;
 mod roadlanes;
 mod laneclear;
@@ -7702,6 +7703,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // colour from Sentinel-2 and the map's regions instead of a 1 m aerial photo; server/genground.py)
     farowner::register(m)?;
     genground::register(m)?;
+    report_counts::register(m)?;
     host::register(m)?;
     server_flags::register(m)?;
     netfetch::register(m)?;
