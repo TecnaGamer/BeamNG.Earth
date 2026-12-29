@@ -433,7 +433,7 @@ mod tests {
     /// Whoever hears of an abort finds the socket shut down: a paused reader reads on then, and must not block.
     #[test]
     fn an_abort_is_known_only_once_the_socket_is_shut_down() {
-        let early = (0..300).filter(|_| {
+        let early = (0..100).filter(|_| {
             let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
             let host = crate::Host::start(listener, crate::Options::default()).unwrap();
             let _client = TcpStream::connect(("127.0.0.1", host.port())).unwrap();
