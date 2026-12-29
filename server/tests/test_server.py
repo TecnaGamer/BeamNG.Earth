@@ -1623,6 +1623,45 @@ class WarmPlaceTest(unittest.TestCase):
         self.assertLessEqual(len(towns), 9)
         self.assertEqual(earthd.Server.warm_place(SimpleNamespace(mapdata=None), anchor, 0.0, 0.0), 0)
 
+    def test_a_preloads_files_in_batches_the_cells_under_the_tiles_first(self):
+        """prefetch_place: the cells and layers warm_place starts from, as raw files (mapdata.tiles_prefetch)."""
+        got = []
+
+        class MD:
+            def tiles_prefetch(self, needs, kind="demand"):
+                got.append((set(needs), kind))
+                return len(needs)
+        s = SimpleNamespace(mapdata=MD(), sea=object(), buildings=True, road_widths=None)
+        anchor = SimpleNamespace(frame=geodesy.EnuFrame(LAT, LON))
+        n = earthd.Server.prefetch_place(s, anchor, 0.0, 0.0)
+        self.assertEqual(len(got), 1)
+        first = got[0][0]
+        n += earthd.Server.prefetch_place(s, anchor, 0.0, 0.0, None, True)
+        rest = set().union(*(needs for needs, _kind in got[1:]))
+        self.assertEqual((n, {kind for _needs, kind in got}), (len(first) + len(rest), {"prefetch"}))
+        self.assertEqual(first | rest, earthd.Server.place_needs(s, anchor, 0.0, 0.0))
+        batches = [{k for k, _ly in needs} for needs, _kind in got]
+        self.assertEqual(sum(map(len, batches)), len(set().union(*batches)), "a cell's layers in one batch")
+        self.assertLessEqual(max(map(len, batches)), earthd.Server.PREFETCH_CELLS)
+        cells = {k for k, _ly in first}
+        self.assertIn(mapcells.cell_of(LAT, LON), cells)
+        self.assertTrue(rest, "the rings round them after")
+        got.clear()
+        earthd.Server.prefetch_place(s, anchor, 0.0, 0.0, 256.0)
+        self.assertEqual(len(got), 1, "a hover: the cells under its tiles alone")
+        self.assertTrue({k for k, _ly in got[0][0]} <= cells)
+        self.assertEqual(earthd.Server.prefetch_place(SimpleNamespace(mapdata=None), anchor, 0.0, 0.0), 0)
+
+        got.clear()
+        self.assertEqual(earthd.Server.prefetch_place(s, anchor, 0.0, 0.0, None, True, lambda: len(got) < 1),
+                         len(got[0][0]), "no longer wanted: no batch after the one under way")
+        self.assertEqual(len(got), 1)
+
+        def refused(needs, kind):
+            raise OSError("busy")
+        s.mapdata.tiles_prefetch = refused
+        self.assertEqual(earthd.Server.prefetch_place(s, anchor, 0.0, 0.0), 0, "a refused fetch ends no preload")
+
 
 class FlagsTest(unittest.TestCase):
     def test_texture_and_radii_flags(self):

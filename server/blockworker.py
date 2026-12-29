@@ -203,6 +203,7 @@ class _State:
         budget.register_shed(self.dem.clear_memory)
         if md is not None:
             budget.register_shed(md.clear_memory)
+            budget.register_sweep(md.sweep_memos)
         rw = getattr(self.widths, "__self__", None)
         if rw is not None:
             budget.register_shed(rw.clear_memory)
@@ -224,6 +225,8 @@ class _State:
         budget.register_shed(railprofile.clear_memory)
         import roadcorners          # (its entries pin their road cells: ~65 MB of a road process, tq444)
         budget.register_shed(roadcorners.clear_memory)
+        import genground            # (the last block's texel fields, the far tiles' squares: ~90 MB in no list before)
+        budget.register_shed(genground.clear_memory)
 
     def _clear_chunks(self):
         with self.lock:

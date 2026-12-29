@@ -8,7 +8,7 @@ machine free. Every CHECK_S, in a thread of the server's main process, this meas
 process's PSS and its swapped PSS at the RAM that holds (zram: compressed), the shared pages split fairly; Windows:
 private bytes) and hands the numbers to the native
 step (fast.ram_watch), which answers:
-  - "shed": every process over its share of the limit drops its caches (budget.shed_ask: the workers between jobs or
+  - "shed": every process over its share of the limit, or the largest, drops its caches (budget.shed_ask: the workers between jobs or
     when idle, the main process in its tree_publisher thread);
   - "rotate": the pool holding the largest process gets fresh processes (pools.RespawningPool.rotate: its jobs finish
     in the old ones, which then exit and give everything back);
@@ -44,6 +44,25 @@ LOG_EVERY_S = float(os.environ.get("BNGE_MEMWATCH_LOG_S", "") or 300.0)   # a su
 # A shed request goes to the processes holding more than this times an equal share of the limit: a shed costs a worker
 # its warm caches (map data cells read again: +17-47 % a road tile, 2026-11-04), so the small ones keep theirs
 SHED_SHARE = 1.25
+# ... and past the limit itself those of about the largest's size at least: five processes of one size (a 16 GB PC's usual
+# state) are all under that share, so a request asked nobody and only started the minute's gap (4642 MB of 5035, the
+# largest process 1099 MB against 1259 asked for: 6564 MB twenty seconds later). Under the limit such a request is not made
+SHED_LARGEST = 0.97
+
+
+def shed_from(mbs, total, eff, own=None):
+    """MB from which a process is asked to drop its caches (mbs: pid -> MB), or None: nobody to ask (no request). own: a
+    process's memory as it counts it itself (budget.process_mb)."""
+    share, largest = SHED_SHARE * eff / max(1, len(mbs)), max(mbs.values(), default=0.0)
+    ask = share if largest >= share else SHED_LARGEST * largest if total >= eff else None
+    if ask is None or largest >= budget.SHED_FLOOR_MB:
+        return ask
+    # (a process answers no request under the floor: eleven of 560 MB, a share of 572. It counts the pages it shares with
+    # the others whole there, which mbs split between them: 20 MB more in a new worker)
+    own = own or budget.process_mb
+    return ask if any((own(pid) or 0.0) >= budget.SHED_FLOOR_MB for pid, mb in mbs.items() if mb >= ask) else None
+
+
 ON = os.environ.get("BNGE_MEMWATCH", "on").lower() not in ("off", "0", "false", "no")
 # The watchdog never holds the server below this (MB), whatever the setting, Auto or the system's own shortage
 # (ram_effective_mb's floor): the lean layout's server process alone holds ~1-1.8 GB and a fresh road process ~0.5 GB, so
@@ -426,6 +445,9 @@ class _Watch:
         else:
             action, idx, eff = fast.ram_watch(w_limit, total, w_avail, reserve, over_s, now - self.last_shed,
                                               now - self.last_rotate, cands)
+            share = shed_from(mbs, total, eff) if action == "shed" else None
+            if action == "shed" and share is None:
+                action = "wait"         # (no gap started: asked at the next check that finds one)
             if action == "rotate" and any(_draining(b) for b in bursts):
                 # (a stopped burst's processes still finish their jobs: new processes beside them would add to the
                 # memory they are about to give back. Not counted as a replacement: asked again at the next check)
@@ -456,7 +478,6 @@ class _Watch:
                 b.stop_burst(f"the server at {total:.0f} MB of its {eff:.0f} MB limit for {over_s:.0f} s", burst=burst)
         elif action == "shed":
             self.last_shed = now
-            share = SHED_SHARE * eff / max(1, len(mbs))    # (the biggest processes: a shed costs a worker its warm caches)
             budget.shed_ask(share)
             log.info("memory: the server at %.0f MB of %.0f (%d processes): caches dropped where over %.0f MB (%s)",
                      total, eff, len(mbs), share, by_pool(mbs, pools, bursts))
