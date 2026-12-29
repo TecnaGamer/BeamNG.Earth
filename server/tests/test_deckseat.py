@@ -887,7 +887,10 @@ class WireSeatTest(unittest.TestCase):
         self.mapped_span(-40., 0., [(-40., 10.), (0., 10.)])
 
     def test_old_binary_fails_at_wire_cull(self):
-        with patch.object(fast._ef, "VERSION", 669), self.assertRaisesRegex(fast.NativeMissing, "wire_assembly_cull"):
+        real = fast.require         # (the span's frames ask for a newer module first, geodesy: let through here)
+        with patch.object(fast._ef, "VERSION", 669), \
+                patch.object(fast, "require", lambda v, what: None if what == "local coordinate frames" else real(v, what)), \
+                self.assertRaisesRegex(fast.NativeMissing, "wire_assembly_cull"):
             self.mapped_span(-40., 0., [(-40., 10.), (0., 10.)])
 
     def test_two_geotiles_decide_before_ownership(self):

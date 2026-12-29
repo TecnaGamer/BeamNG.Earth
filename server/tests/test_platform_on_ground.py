@@ -26,6 +26,13 @@ def kerb_low(m):
     return float(V[np.unique(T[np.asarray(idx) == k])][:, 2].min())
 
 
+def tops_over(m, x0, half):
+    """How many triangles of the platforms' tops have their middle within half of x0 (rm.mesh's tuple)."""
+    V, T, _UV, mats, idx = m
+    k = mats.index(rm.TOP[0])
+    return int((np.abs(V[T[np.asarray(idx) == k]][:, :, 0].mean(axis=1) - x0) < half).sum())
+
+
 class OnGroundTest(unittest.TestCase):
     def test_on_ground(self):
         with mock.patch.object(rm, "ON_GROUND", True):
@@ -51,7 +58,10 @@ class OnGroundTest(unittest.TestCase):
         self.assertGreater(kerb_low(on), 95.0)          # (no kerb wall reaches down into the drop)
         with mock.patch.object(rm, "ON_GROUND", False):
             off = rm.mesh(None, BIG, [st], drop, (0.0, 0.0, 0.0))
-        self.assertLess(kerb_low(off), 90.0)            # (as before: the kerb wall from the drop's floor)
+        # off: a deck over the drop (_slab's cuts), its kerb wall not down into it either; on: no slab there
+        self.assertGreater(kerb_low(off), 95.0)
+        self.assertGreater(tops_over(off, x0, 5.0), 0)
+        self.assertEqual(tops_over(on, x0, 5.0), 0)
         with mock.patch.object(rm, "ON_GROUND", True):
             flat_m = rm.mesh(None, BIG, [st], flat, (0.0, 0.0, 0.0))
         with mock.patch.object(rm, "ON_GROUND", False):

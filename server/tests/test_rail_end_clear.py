@@ -177,7 +177,7 @@ class CarryBridgeEndsTest(unittest.TestCase):
         rails = [("a", "standard_gauge", "bridge", bridge), ("b", "standard_gauge", "ground", ground)]
         with mock.patch.object(railways, "END_CLEAR_ON", True), \
                 mock.patch.object(railways, "_spanned_roads", lambda frame, cells, box: ROAD), \
-                mock.patch.object(railways, "_drop_stubs", lambda r: r), \
+                mock.patch.object(railways, "_drop_stubs", lambda r, links=False: r), \
                 mock.patch.object(railways, "level_bridges", lambda f, c, r, n: r), \
                 mock.patch.object(fast._ef, "rail_parts_select", lambda *a: list(rails)), \
                 mock.patch.object(railways, "_rail_index", lambda f, fr: None):
@@ -219,7 +219,7 @@ class SwitchTest(unittest.TestCase):
         with mock.patch.object(railways, "END_CLEAR_ON", False), \
                 mock.patch.object(railways, "_carry_bridge_ends", lambda *a: calls.append(a) or a[0]), \
                 mock.patch.object(fast, "require", lambda *a: None), \
-                mock.patch.object(railways, "_drop_stubs", lambda r: r), \
+                mock.patch.object(railways, "_drop_stubs", lambda r, links=False: r), \
                 mock.patch.object(railways, "level_bridges", lambda f, c, r, n: r), \
                 mock.patch.object(railways, "_cut_worn_at_motorways", lambda *a: a[0]), \
                 mock.patch.object(fast._ef, "rail_parts_select", lambda *a: list(rails), create=True), \
