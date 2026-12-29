@@ -931,7 +931,7 @@ class GeotileTest(unittest.TestCase):
         def wall(*a):
             if early:
                 revisit.fault(here=True)
-                a[-1].append(1)
+                a[-2].append(1)
         with mock.patch.object(cliffsettings, "SETTINGS", cliffsettings.CliffSettings(projected=True)), \
                 mock.patch.object(sheerrock, "tile_mesh", wall):
             res, files = self.build("grey", "c20")
@@ -944,6 +944,42 @@ class GeotileTest(unittest.TestCase):
             res, _ = self.build("coloured", "c20")
             self.assertNotIn("photo_pending", res[2])
             self.assertTrue(self.kept("c20"))
+
+    def test_a_rock_face_without_any_photo_leaves_the_skin_without_an_end(self):
+        """The grey rock where no source has a photo is the answer for a day (sheerrock._photo_wait): the content is
+        kept until then, the road skin, which does not read it, without an end."""
+        import os
+        import time
+        import cliffsettings
+        import sheerrock
+        bw, ends = self.bw, {}
+        end = time.time() + 1000.
+        bw._s.cache_dir = str(self.root / "c21")
+        bw._s.md.picnic_osm = None
+        folder = self.root / "nophoto"
+        folder.mkdir()
+        store = revisit.store
+
+        def stored(cache_dir, kind, k, *a, until=None, **kw):
+            ends[kind] = until
+            return store(cache_dir, kind, k, *a, until=until, **kw)
+
+        def content():
+            return bw._geo_content(self.gx, self.gy, 15, str(folder), '/test', True, False, False, False, 0., None,
+                                   'FR', self.profile)
+        lat, lon = self.tile.frame.lat0, self.tile.frame.lon0
+        with mock.patch.object(cliffsettings, "SETTINGS", cliffsettings.CliffSettings(projected=True)), \
+                mock.patch.object(sheerrock, "tile_mesh", lambda *a: a[-1].append(end)), \
+                mock.patch.object(revisit, "store", stored):
+            ckey = bw._geo_content_key(self.tile.key, 15, True, False, False, False, 0., None, 'FR',
+                                       pole_profile=self.profile, models_dir=os.path.dirname(str(folder)))
+            with revisit.scope() as job:
+                bw._geo_skin(1, lat, lon, 15, self.gx, self.gy, str(folder), '/test', True, 0., 1 / 32, content, ckey)
+        self.assertEqual(ends["roadsg"], end)
+        self.assertIsNone(ends["rskin"], "the skin is kept, without the rock's end")
+        self.assertEqual(job.kept_until(), (True, None))
+        inputs = (folder / bw.geo_names(self.tile.key)["inputs"]).read_bytes()
+        self.assertNotIn("surface_until", pickle.loads(inputs))
 
     def test_picnic_and_another_fault_is_short_as_before(self):
         """A content short of its picnic cells AND of something else is short (class S): "complete" False, no

@@ -50,10 +50,11 @@ def _rise_squared(h):
     return dx * dx + dy * dy
 
 
-def _photo_wait(cache_dir, lat, lon, seen, waiting):
+def _photo_wait(cache_dir, lat, lon, seen, waiting, until):
     """A wall coloured before its photo was on disk is not kept, else it stays grey beside coloured neighbours (its
     fault also goes on the list waiting: the wall alone is short). Where the sources hold none the grey is the answer
-    for NO_PHOTO_KEEP_S. With imagery off (no chain, in the key) it is final."""
+    for NO_PHOTO_KEEP_S: that time goes on the list until, not to the open builds (revisit.expires), whose road skin
+    does not read the rock. With imagery off (no chain, in the key) it is final."""
     import cliffcolors
     import revisit
     chain = cliffcolors.photo_chain() if cache_dir else ()
@@ -65,8 +66,8 @@ def _photo_wait(cache_dir, lat, lon, seen, waiting):
         revisit.fault(here=True)
         if waiting is not None:
             waiting.append(1)
-    else:
-        revisit.expires(time.time() + NO_PHOTO_KEEP_S, here=True)
+    elif until is not None:
+        until.append(time.time() + NO_PHOTO_KEEP_S)
 
 
 def _tint(cache_dir, lat, lon, used, up, seen=None):
@@ -218,7 +219,7 @@ def chart(pos, tris, normals, lat, lon, z, offset):
     return vtx, out.reshape(-1, 3), uv
 
 
-def _mesh(tile, lat, lon, h, keep, cache_dir, halo, steps, rise, waiting=None):
+def _mesh(tile, lat, lon, h, keep, cache_dir, halo, steps, rise, waiting=None, until=None):
     if np.count_nonzero(keep) < 24:
         return None
     j, i = np.nonzero(keep)
@@ -263,7 +264,7 @@ def _mesh(tile, lat, lon, h, keep, cache_dir, halo, steps, rise, waiting=None):
     tris = tris[np.any(weight[tris] > 0., axis=1)]
     if not len(tris):
         return None
-    _photo_wait(cache_dir, grid_lat, grid_lon, seen, waiting)
+    _photo_wait(cache_dir, grid_lat, grid_lon, seen, waiting, until)
     vtx, out, uv = chart(pos, tris, normals, lat, lon, z, offset)
     # Mineral variation in geographic metres, independent of the chart and
     # tile. Bake it once into existing vertex colours, including at UV splits.
@@ -314,7 +315,8 @@ def stream_shape(mesh):
     return raw, [at, count, CELLS, band, mask]
 
 
-def build(tile, dem, zoom, surface, cells, widths, cache_dir=None, waiting=None):
+def build(tile, dem, zoom, surface, cells, widths, cache_dir=None, waiting=None, until=None):
+    """waiting, until: lists that take what the wall's photo holds back (_photo_wait)."""
     import dem as demmod
     import geotiles
     if surface is None or tile.z != geotiles.Z or abs(tile.frame.lat0) >= 75:
@@ -407,7 +409,8 @@ def build(tile, dem, zoom, surface, cells, widths, cache_dir=None, waiting=None)
     keep[j, i] = allowed
     steps = _edge_field(keep)
     keep = keep[FEATHER:-FEATHER, FEATHER:-FEATHER]
-    return _mesh(tile, lat, lon, h, keep, cache_dir, halo, steps, rise[BORDER-1:1-BORDER, BORDER-1:1-BORDER], waiting)
+    return _mesh(tile, lat, lon, h, keep, cache_dir, halo, steps, rise[BORDER-1:1-BORDER, BORDER-1:1-BORDER],
+                 waiting, until)
 
 
 def tile_mesh(*args):

@@ -2597,8 +2597,10 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
         mark("cliffs")
     if cliff_settings.projected and hasattr(tile, "box"):
         import sheerrock
-        waiting = []
-        P.sheer = sheerrock.tile_mesh(tile, _s.dem, zoom, _s.surface, cells, _s.widths, _s.cache_dir, waiting)
+        waiting, photo_until = [], []
+        P.sheer = sheerrock.tile_mesh(tile, _s.dem, zoom, _s.surface, cells, _s.widths, _s.cache_dir, waiting,
+                                      photo_until)
+        P.photo_until = min(photo_until, default=None)  # (no photo there: the content's end alone, not the skin's)
         P.photo_faults = len(waiting)   # (its photo not on disk yet: not kept, the rest whole, as the picnic cells)
     rground = railways.point_ground(frame, elev, rkey)
     fra_kits = None                 # (the US: the FRA inventory's gates and lamps, else the road classes')
@@ -3290,6 +3292,9 @@ def _geo_content(gx, gy, zoom, out_dir, vfs_dir, buildings, left_hand, mph, gas_
         mark("write")
         _geo_stats["content_built"] += 1
         keep, until = f0.kept_until()      # (keep: nothing it read failed or was missing; until: an answer it read expires)
+        rock_until = getattr(P, "photo_until", None)
+        if rock_until is not None:         # (its rock's, which no scope saw)
+            until = rock_until if until is None else min(until, rock_until)
         if revisit.ON and not keep and revisit.SITES:
             log.info("revisit: road geotile %s not kept: %s", tile.key, f0.why_not())
         # Every file here belongs to this invocation, including referenced models and town faces.

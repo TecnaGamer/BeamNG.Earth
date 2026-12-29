@@ -440,13 +440,14 @@ class WallTest(unittest.TestCase):
                 self.assertEqual(wall is not None, len(want) == 4)
 
     def photo_wall(self, cache, chain='bngs2,bngs2fine,eox2016'):
-        """(the wall, its revisit Build, its waiting list) with this photo cache and these sources."""
+        """(the wall, its revisit Build, its waiting list) with this photo cache and these sources; self.until: the
+        times it is kept until."""
         import os
         import cliffcolors
         import revisit
-        waiting = []
+        waiting, self.until = [], []
         with patch.dict(os.environ, {cliffcolors.PHOTO_CHAIN_ENV: chain}), revisit.scope() as b:
-            wall = sheerrock.build(self.tile, self, 15, self, [], None, cache, waiting)
+            wall = sheerrock.build(self.tile, self, 15, self, [], None, cache, waiting, self.until)
         self.assertIsNotNone(wall)
         return wall, b, waiting
 
@@ -602,10 +603,9 @@ class WallTest(unittest.TestCase):
             self.assertEqual(len(waiting), 1, "the other worldwide source was not asked yet")
             self.photos(cache, 'eox2016', missing=True)
             _, b, waiting = self.photo_wall(cache)
-            keep, until = b.kept_until()
-            self.assertTrue(keep)
-            self.assertEqual(waiting, [])
-            self.assertAlmostEqual(until, time.time() + sheerrock.NO_PHOTO_KEEP_S, delta=60)
+            self.assertEqual((b.kept_until(), waiting), ((True, None), []), "no open build is told: the road skin's")
+            self.assertEqual(len(self.until), 1)
+            self.assertAlmostEqual(self.until[0], time.time() + sheerrock.NO_PHOTO_KEEP_S, delta=60)
 
     def test_imagery_off_expects_no_photo(self):
         import tempfile
