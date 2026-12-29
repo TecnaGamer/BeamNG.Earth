@@ -679,7 +679,9 @@ fn rt_xsec_table<'py>(ctx: &Obj<'py>, shard: &Obj<'py>, key: &Obj<'py>) -> PyRes
             let shard = shard.cast::<PyDict>().map_err(|_| bad())?;
             match shard.get_item("xsec")? {
                 None => Ok(py.None().into_bound(py)),
-                Some(doc) if doc.is_instance_of::<PyDict>() => ctx.call_method1("XsecTable", (doc,)),
+                Some(doc) if doc.is_instance_of::<PyDict>() => {
+                    ctx.call_method1("XsecTable", (doc,))
+                }
                 Some(_) => Err(bad()),
             }
         };
