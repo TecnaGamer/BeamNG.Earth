@@ -1537,7 +1537,6 @@ GFX_ARG = {"dx11": "dx11", "dx12": "d3d12", "vk": "vk"}
 STEER_VARS = ("DRI_PRIME", "__NV_PRIME_RENDER_OFFLOAD", "__GLX_VENDOR_LIBRARY_NAME", "MESA_VK_DEVICE_SELECT",
               "VK_DRIVER_FILES", "VK_ICD_FILENAMES")     # one set: the player (or their launch options) steer
 _DRM_DIRECTORY = "/sys/class/drm"
-_PROC_DIRECTORY = "/proc"
 
 
 def _launch_gpu():
@@ -1676,16 +1675,15 @@ class ShaderStore:
     """One start's answer to "may the game load its shader store": left_out (the flag is not passed) and why, one plain
     sentence. Any doubt or error passes the flag. native_game_argv asks before the spawn (it takes the last start's
     record away, nothing else), run() calls started() once the game is known to run (the store then goes, the game
-    writes it anew when it ends), alive() watches for other games, ended() records this start when it ended well and
-    nothing changed meanwhile."""
+    writes it anew when it ends), ended() records this start when it ended well and nothing changed meanwhile."""
 
     def __init__(self, user_dir):
         self.user_dir, self.left_out, self.why = user_dir, False, "nothing was checked"
-        self._what = self._record = self._proc = None
+        self._what = self._record = None
 
     @staticmethod
     def _native():
-        return apppaths.launcher_kernel("SHADER_STAMP_ABI", "the shader store check", 2)
+        return apppaths.launcher_kernel("SHADER_STAMP_ABI", "the shader store check", 3)
 
     def may_load(self, prefix, exe, options, env=None):
         self.left_out, self._record = False, None
@@ -1711,45 +1709,27 @@ class ShaderStore:
         return self.left_out
 
     def started(self, proc):
-        """start_game is done. proc runs: the old store goes, and the watch begins. None or ended: the start failed or
-        Steam made it; nothing is recorded, nothing was touched."""
+        """start_game is done. proc runs: the old store goes. None or ended: the start failed or Steam made it; nothing
+        is recorded, nothing was touched."""
         if proc is None or proc.poll() is not None:
             self._record = None
         if self._record is not None:
-            self._proc = proc
-            self._look(self._record.started)
-
-    def alive(self):
-        """game_alive for wait_for_game. When this start may be recorded, the same one query of the processes also shows
-        a game that is not this start's (it could write this store too)."""
-        return game_alive() if self._record is None else self._look(self._record.look)
-
-    def _look(self, note):
-        since = time.monotonic()
-        ours = self._proc.pid if self._proc.poll() is None else None    # (first: its number is its own until then)
-        pids = game_pids()
-        seen = _game_lifecycle().game_alive(pids, game_connected)
-        try:
-            note((ours, pids or [], seen is not False, since, time.monotonic(), _PROC_DIRECTORY))
-        except Exception as e:      # (never in the way of the game)
-            self._not_recorded(f"{type(e).__name__}: {e}")
-        return seen
-
-    def _not_recorded(self, why):
-        self._record = None
-        say(f"  (the next start builds the game's shaders again: {why})")
+            self._step(self._record.started)
 
     def ended(self, proc):
         """After the game's end, seen by this launcher: record this start for the next one. Says why when it cannot."""
         record, self._record = self._record, None
-        if proc is None or record is None:
-            return
+        if proc is not None and record is not None:
+            self._step(record.end, self._what, proc.poll(), SHADER_WALK_END_S)
+
+    def _step(self, step, *what):
         try:
-            why = record.end(self._what, proc.poll(), SHADER_WALK_END_S)
-        except Exception as e:
+            why = step(*what)
+        except Exception as e:      # (never in the way of the game)
             why = f"{type(e).__name__}: {e}"
         if why:
-            self._not_recorded(why)
+            self._record = None
+            say(f"  (the next start builds the game's shaders again: {why})")
 
 
 def native_game_argv(prefix, exe, options, shaders=None, env=None):
@@ -2088,12 +2068,11 @@ def server_stopped_text(server, code):
     return _launch_crash().launch_stopped_text(server, code, signal.Signals, localized_prompt, t)
 
 
-def wait_for_game(proc, server=None, alive=None):
-    """Follow the actual game, with bounded failed startup and cleanup when our server exits. alive: instead of
-    game_alive (ShaderStore.alive, which also notes other games)."""
+def wait_for_game(proc, server=None):
+    """Follow the actual game, with bounded failed startup and cleanup when our server exits."""
     timing = GAME_START_S, GAME_GONE_S, WINDOWS_GAME_GONE_S, GAME_RESTART_WINDOW_S, GAME_CLOSED_S
     return _game_lifecycle().game_wait(
-        proc, server, IS_WIN, timing, time.monotonic, time.sleep, alive or game_alive, game_launcher_running,
+        proc, server, IS_WIN, timing, time.monotonic, time.sleep, game_alive, game_launcher_running,
         server_stopped_text, say)
 
 
@@ -3212,9 +3191,9 @@ def run(args):
         say()
         say(t("launcher.game.freeroam"))
         say()
-        if shaders is not None:         # (right before the wait: between the two looks nothing takes time)
+        if shaders is not None:
             shaders.started(proc)
-        if wait_for_game(proc, server, shaders.alive if shaders is not None else None):
+        if wait_for_game(proc, server):
             row(t("launcher.label.game"), t("launcher.game.closed"))
             closed = True
     finally:

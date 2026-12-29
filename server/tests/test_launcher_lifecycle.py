@@ -1950,13 +1950,11 @@ class RunFlagTest(unittest.TestCase):
         popens, rows, ended = [], [], []
         self.order = []         # (what is stopped and recorded at the end)
 
-        def wait_for_game(proc, server, alive=None):
-            self.watched = alive
+        def wait_for_game(proc, server):
             if session is not None:
                 self.assertFalse(os.path.exists(os.path.join(self.user, "temp", "shaders", "shaders.vk.db")))
                 session(popens[0])
                 ended.append(True)
-                alive()
             return closed
 
         def popen(argv, **kw):
@@ -1994,8 +1992,6 @@ class RunFlagTest(unittest.TestCase):
             p("gpu_plan", return_value=({}, None))
             p("game_still_running", return_value=running)
             p("game_alive", return_value=False)     # (not this machine's own processes)
-            p("game_pids", side_effect=lambda: [] if ended else [7])
-            p("game_connected", return_value=False)
             p("resolve_launch", return_value=launch)
             p("game_install_dir", return_value=game_root)
             p("linux_game_exe", return_value=self.exe)
@@ -2069,7 +2065,8 @@ class RunFlagTest(unittest.TestCase):
                 f"0.1|D|logging| -- Log started - v 0.41.0.0 - x64 - build {self.n} - {when} -----\n"
                 + (f"0.5|I|shaderCache| {F262}: skipping shader cache load\n" if F262 in argv else "")
                 + "9.5|D|GELua.core_modmanager.initDB| Notification : took 1ms to callback\n"
-                "90.0|I|shutdown| This part of shutdown procedure took 1.3 seconds.\n")
+                "9.5|D|shutdown| *** shutdown ***\n"
+                "10.8|I|shutdown| This part of shutdown procedure took 1.3 seconds.\n")
 
         self.assertEqual(self.run_launcher(session=session)[2], self.PASSED)
         game, steam, shader = self.run_launcher(session=session, flags=0)
@@ -2107,7 +2104,6 @@ class RunFlagTest(unittest.TestCase):
         with mock.patch.object(launcher.ShaderStore, "ended", side_effect=lambda p: self.order.append("recorded")):
             self.run_launcher(beammp=mock.Mock(), session=lambda argv: None)
             self.assertEqual(self.order, ["BeamMP", "server", "recorded"])
-            self.assertIs(self.watched.__func__, launcher.ShaderStore.alive, "other games are noticed while it runs")
             self.run_launcher(session=lambda argv: None, closed=False)
             self.assertEqual(self.order, ["server"], "the server ended first: how the game ended is not known")
 

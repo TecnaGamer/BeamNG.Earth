@@ -5,11 +5,16 @@
 //! module proves the one case where that is not needed: nothing that feeds the store changed since a start that
 //! ended well and wrote it. Every doubt and every error ends in "pass the flag".
 //!
-//! Who wrote the store is never argued from file times or names. Once a start is known to run, the store is deleted
-//! (Record::started), so one that is there at the end was written after that; and from then on every process of the
-//! game that is seen must come from the one the launcher spawned (Record::look). Nothing is renamed or given back, and
-//! all of it happens in one folder, opened before the start (Place). What is left to show at the end is that the game's
-//! files, the mods and the game itself were the same all through the session.
+//! The contract: temp/shaders belongs to this one profile. Any game of this profile writes its beamng.log too, and there a
+//! second one shows (session). A shader folder linked by hand into another profile, and files put there or given another
+//! time by hand, are not covered.
+//!
+//! No old store can pass for a new one: once a start is known to run, the store is deleted (Record::started), and at the
+//! end only one written after the game began to quit counts (end), for then it writes the whole of it (a weaker test after
+//! a sleep or a clock set forward: the log counts its own seconds). Nothing is renamed or given back, and all of it
+//! happens in one folder, opened before the start (Place); the path must lead there when a start is called proven and when
+//! it is recorded. What is left to show at the end is that the game's files, the mods and the game itself were the same all
+//! through the session.
 use sha2::{Digest, Sha256};
 use std::ffi::{CStr, OsStr};
 use std::fmt::Write as _;
@@ -22,7 +27,7 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
 
-pub const FORMAT: &str = "bnge-shader-stamp 3";
+pub const FORMAT: &str = "bnge-shader-stamp 4";
 /// The store's folder in the user folder, one step after the other, and the names in it that are ours to touch.
 const FOLDERS: [&CStr; 2] = [c"temp", c"shaders"];
 const STORE: &CStr = c"shaders.vk.db";
@@ -52,13 +57,9 @@ const LOG_MAX: u64 = 64 << 20;
 const PIECE: u64 = 1 << 20;
 /// The game writes mods/db.json at the end of its mod start-up; 0 to 1 s after the log line in 34 kept sessions.
 const MOD_WRITE_S: f64 = 5.;
-/// The launcher looks every 3 s. After a longer hole a game that came and went could have been missed; the fastest
-/// start kept so far had its menu after 6 s.
-const LOOK_GAP_S: f64 = 8.;
-const PARENTS: usize = 64;
-/// A start without the flag loses its store too once it runs: the game has loaded it long before, and should write it
-/// whole when it quits. Should a game check show that it does not: false. Such a start then keeps its proven store, and
-/// for the time before it is known to run rests on "our game writes the whole store at a clean quit".
+/// A start without the flag loses its store too once it runs: the game has loaded it long before, and writes it whole
+/// when it quits (seen in two such starts on a Deck). Should a game be found that does not: false. Such a start then
+/// keeps its proven store until the game writes over it.
 const PROVEN_STORE_GOES_TOO: bool = true;
 
 /// What one start gives the game, and where its files are.
@@ -90,7 +91,7 @@ pub struct State {
     changed: i128,
 }
 
-/// One start under watch: what was true just before it, and what was seen since.
+/// One start to be recorded: what was true just before it.
 #[derive(Debug)]
 pub struct Record {
     digest: [u8; 32],
@@ -98,29 +99,6 @@ pub struct Record {
     previous_log: Option<String>,
     place: Place,
     proven: bool,
-    /// Why this session cannot be recorded any more.
-    spoilt: Option<String>,
-    /// A process of our own game was there.
-    seen: bool,
-    /// When the last look began.
-    looked: Option<f64>,
-    /// The store at the last look with our start ended and no game there.
-    left: Option<State>,
-}
-
-/// What the launcher's one query of the processes gave.
-pub struct Look<'a> {
-    /// The process the launcher spawned, None once it has ended (asked before the query).
-    pub ours: Option<u32>,
-    /// The game's processes, whoever started them.
-    pub games: &'a [u32],
-    /// A game is there: one of these, or one only known by its connection to the world server.
-    pub seen: bool,
-    /// Seconds before and after the query, by a clock that never goes back.
-    pub from: f64,
-    pub to: f64,
-    /// /proc
-    pub proc: &'a Path,
 }
 
 pub struct Start {
@@ -190,8 +168,8 @@ fn done(r: libc::c_int) -> io::Result<libc::c_int> {
 struct Place(File);
 
 impl Place {
-    /// Each folder is opened in the one before it, a link never followed: through one another profile's game could write
-    /// the store, and we would delete or write somebody else's files. make: a missing one is made.
+    /// Each folder is opened in the one before it, a link never followed: we would delete or write somebody else's
+    /// files. make: a missing one is made.
     fn open(user: &Path, make: bool) -> io::Result<Self> {
         let mut at = fs::OpenOptions::new()
             .read(true)
@@ -795,19 +773,18 @@ pub fn begin<E>(
         return flag(format!("the last start's record cannot be removed ({e})"));
     }
     let digest = digest(i, limits);
-    // (after the walk, which can take seconds, and before the store is looked at: a game begun meanwhile is seen, and what
-    // one that ended meanwhile wrote shows as a change)
+    // (the logs first: a game that begins its own after this line shows at the end, one that had begun it and still runs is
+    // seen by the question. Asked after the walk, which can take seconds, and before the store is looked at: what a game
+    // that ended meanwhile wrote shows as a change)
+    let logs = [LOG, PREVIOUS_LOG].map(|name| header(&i.user.join(name)));
     if !alone()? {
         return flag("another game seems to be running".into());
     }
     let look = || -> io::Result<_> {
-        let logs = [
-            header(&i.user.join(LOG))?,
-            header(&i.user.join(PREVIOUS_LOG))?,
-        ];
-        Ok((digest?, logs, place.store()?))
+        let [log, previous_log] = logs;
+        Ok((digest?, log?, previous_log?, place.store()?))
     };
-    let (digest, [log, previous_log], store) = match look() {
+    let (digest, log, previous_log, store) = match look() {
         Err(e) => return flag(format!("not everything could be checked ({e})")),
         Ok(all) => all,
     };
@@ -816,6 +793,16 @@ pub fn begin<E>(
         (_, None) => Some("the game's shader store is not there"),
         (Ok(text), Some(s)) => difference(text, &stamp_text(&digest, s)),
     };
+    // (the last question: all this was read in the folder opened above, but the game takes its store by the path)
+    if why.is_none() {
+        match place.still_there(&i.user) {
+            Ok(true) => (),
+            Ok(false) => {
+                return flag("the shader store's folder was replaced during the check".into())
+            }
+            Err(e) => return flag(format!("the shader store's place cannot be used ({e})")),
+        }
+    }
     Ok(Start {
         proven: why.is_none(),
         why: why
@@ -827,96 +814,19 @@ pub fn begin<E>(
             previous_log,
             place,
             proven: why.is_none(),
-            spoilt: None,
-            seen: false,
-            looked: None,
-            left: None,
         }),
     })
 }
 
-/// The parent of a process: the second field after its name, which can hold spaces and brackets.
-fn parent(proc: &Path, pid: u32) -> io::Result<u32> {
-    let text = fs::read(proc.join(pid.to_string()).join("stat"))?;
-    let name_ends = text.iter().rposition(|&b| b == b')').unwrap_or(0);
-    String::from_utf8_lossy(&text[name_ends..])
-        .split_ascii_whitespace()
-        .nth(2)
-        .and_then(|p| p.parse().ok())
-        .ok_or_else(|| other("not understood"))
-}
-
-/// Does its chain of parents lead to ours? None: the process itself is gone.
-fn comes_from(proc: &Path, pid: u32, ours: Option<u32>) -> Option<bool> {
-    let mut at = pid;
-    for _ in 0..PARENTS {
-        if Some(at) == ours {
-            return Some(true);
-        }
-        match parent(proc, at) {
-            Ok(p) if p > 1 => at = p,
-            Ok(_) => return Some(false),
-            Err(e) if at == pid => {
-                let gone =
-                    e.kind() == io::ErrorKind::NotFound || e.raw_os_error() == Some(libc::ESRCH);
-                return if gone { None } else { Some(false) };
-            }
-            Err(_) => at = pid, // (that parent ended meanwhile: its child has another one now)
-        }
-    }
-    Some(false)
-}
-
 impl Record {
-    fn spoil(&mut self, why: impl Into<String>) {
-        self.spoilt.get_or_insert(why.into());
-    }
-
-    /// The start is known to run: the first look, and the store of before goes, unless somebody else's game is there.
-    /// (A store that is there by now says nothing: the game writes it as soon as a level is loaded.)
-    pub fn started(&mut self, l: &Look) {
-        self.look(l);
-        if l.ours.is_none() {
-            self.spoil("the game ended as soon as it had started");
+    /// The start is known to run: the store of before goes. (One that is there by now says nothing: the game writes it as
+    /// soon as a level is loaded.) An error: this start cannot be recorded.
+    pub fn started(&self) -> Result<(), String> {
+        if self.proven && !PROVEN_STORE_GOES_TOO {
+            return Ok(());
         }
-        if self.spoilt.is_none() && (!self.proven || PROVEN_STORE_GOES_TOO) {
-            if let Err(e) = self.place.delete(STORE) {
-                self.spoil(format!("the old shader store cannot be deleted ({e})"));
-            }
-        }
-    }
-
-    /// Any game may write this store (another profile's folder can lead here). So every one seen must come from the
-    /// process we spawned while that one runs: a wrapper may outlive our game, and an id can be used again.
-    pub fn look(&mut self, l: &Look) {
-        if self.spoilt.is_some() {
-            return;
-        }
-        // (what no look could have shown lies between the start of the last query and the end of this one)
-        if self
-            .looked
-            .replace(l.from)
-            .is_some_and(|last| l.to - last > LOOK_GAP_S)
-        {
-            return self.spoil("the launcher could not watch all the time");
-        }
-        let mut foreign = l.ours.is_none() && l.seen && l.games.is_empty();
-        for &pid in l.games {
-            match comes_from(l.proc, pid, l.ours) {
-                Some(true) => self.seen = true,
-                Some(false) => foreign = true,
-                None => (),
-            }
-        }
-        if foreign {
-            return self.spoil("another game ran meanwhile");
-        }
-        if l.ours.is_none() && !l.seen {
-            match self.place.store() {
-                Ok(left) => self.left = left,
-                Err(e) => self.spoil(format!("the shader store cannot be used ({e})")),
-            }
-        }
+        let gone = self.place.delete(STORE);
+        gone.map_err(|e| format!("the old shader store cannot be deleted ({e})"))
     }
 }
 
@@ -973,9 +883,14 @@ fn seconds(line: &str) -> Option<f64> {
     line.split('|').next()?.trim().parse().ok()
 }
 
+/// Seconds from the start (its time in the log, which has no fraction: never too few) to a file's time.
+fn since(start: i64, time: i128) -> f64 {
+    (time - i128::from(start) * SECOND) as f64 / SECOND as f64
+}
+
 /// The session's own log, read to its end: one start, ours, ended by the game itself. Gives (start in s since 1970,
-/// s from there to the game's mod start-up).
-fn session(user: &Path, before: &Record) -> Result<(i64, f64), String> {
+/// s from there to the game's mod start-up, s to the begin of its quit).
+fn session(user: &Path, before: &Record) -> Result<(i64, f64, f64), String> {
     const STARTED: &str = "Log started - ";
     let path = user.join(LOG);
     let unread = |e: io::Error| format!("the game's log cannot be read ({e})");
@@ -986,7 +901,7 @@ fn session(user: &Path, before: &Record) -> Result<(i64, f64), String> {
     let mut log = BufReader::with_capacity(1 << 16, f.take(LOG_MAX));
     let (mut title, mut end) = (String::new(), String::new());
     let (mut starts, mut ready, mut line) = (0, Vec::new(), Vec::new());
-    let mut all_off = false;
+    let (mut all_off, mut quit) = (false, None);
     for n in 0.. {
         line.clear();
         if log.read_until(b'\n', &mut line).map_err(unread)? == 0 {
@@ -995,6 +910,9 @@ fn session(user: &Path, before: &Record) -> Result<(i64, f64), String> {
         let text = String::from_utf8_lossy(&line);
         starts += u32::from(text.contains(STARTED));
         all_off |= text.contains("Mods disabled by setting disableModsAfterUpdate");
+        if text.contains("|shutdown| *** shutdown ***") {
+            quit = seconds(&text);
+        }
         if text.contains("initDB|") && text.contains("Notification") && text.contains("to callback")
         {
             ready.push(seconds(&text));
@@ -1031,8 +949,9 @@ fn session(user: &Path, before: &Record) -> Result<(i64, f64), String> {
         .rsplit(" - ")
         .find_map(|p| stamp_time(p.trim_end_matches(['-', ' '])))
         .ok_or("the start's time in the game's log is not understood")?;
+    let quit = quit.ok_or("the game's log does not show its quit")?;
     match ready[..] {
-        [Some(s)] => Ok((start, s)),
+        [Some(s)] => Ok((start, s, quit)),
         [] | [None] => Err("the game's log does not show its mods being loaded".into()),
         _ => Err("the game loaded its mods again while it ran".into()),
     }
@@ -1044,7 +963,7 @@ fn session(user: &Path, before: &Record) -> Result<(i64, f64), String> {
 fn mods_quiet(user: &Path, start: i64, ready: f64) -> Result<(), String> {
     let time = |p: &str| -> io::Result<f64> {
         let m = fs::metadata(user.join(p))?;
-        Ok((state(&m).changed - i128::from(start) * SECOND) as f64 / SECOND as f64)
+        Ok(since(start, state(&m).changed))
     };
     let read = |p: &str| time(p).map_err(|e| format!("{p} cannot be checked ({e})"));
     let (list, folder) = (read("mods/db.json")?, read("mods")?);
@@ -1056,22 +975,23 @@ fn mods_quiet(user: &Path, start: i64, ready: f64) -> Result<(), String> {
 }
 
 /// After the game's end, seen by the launcher: record the store as good, or say why not. code: the exit code of the
-/// process the launcher spawned. The stamp names the store as the last look saw it, so whatever wrote it later shows at
-/// the next start.
+/// process the launcher spawned.
 pub fn end(i: &Inputs, before: &Record, code: Option<i32>, limits: Limits) -> Result<(), String> {
-    if let Some(why) = &before.spoilt {
-        return Err(why.clone());
-    }
     match code {
         Some(0) => (),
         Some(c) => return Err(format!("the game ended with code {c}")),
         None => return Err("how the game ended is not known".into()),
     }
-    if !before.seen {
-        return Err("no process of the game was seen".into());
+    // (first the store, then the log: a later game that wrote this one shows in that log, and one written after this line
+    // is not the one the stamp names)
+    let store = before.place.store();
+    let store = store.map_err(|e| format!("the shader store cannot be used ({e})"))?;
+    let store = store.ok_or("the game left no shader store")?;
+    let (start, ready, quit) = session(&i.user, before)?;
+    // (the game writes it again and again while it runs, and whole when it quits: an older one is unfinished)
+    if !(quit..).contains(&since(start, store.modified)) {
+        return Err("the shader store was not written when the game quit".into());
     }
-    let store = before.left.ok_or("the game left no shader store")?;
-    let (start, ready) = session(&i.user, before)?;
     mods_quiet(&i.user, start, ready)?;
     match digest(i, limits) {
         Ok(d) if d == before.digest => (),
