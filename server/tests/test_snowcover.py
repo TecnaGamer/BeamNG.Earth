@@ -6,6 +6,7 @@ import unittest
 from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 import numpy as np
 
@@ -41,8 +42,8 @@ def winter(snow=None, on=True):
 
 ALPS = (46.55, 7.95)        # a polar / alpine Koppen class near (permanent snow possible)
 PLAINS = (40.0, -89.0)      # Illinois: none
-# snowlook/check.rs selftest(1, 8, 96) (its GOLDEN is the same number)
-LOOK_SELFTEST = 7910895183259493197
+# snowlook/check.rs both(1, 8, 96) (its GOLDEN is the same number)
+LOOK_SELFTEST = 4816011033728749426
 
 
 def ramp(lo, hi, n=65, axis=0):
@@ -734,6 +735,121 @@ class LookTest(unittest.TestCase):
             of = f.apply(np.ascontiguousarray(np.tile(g[:1, :1], (1000, 1000, 1))))
             self.assertIsNotNone(ob)
             self.assertLessEqual(int(np.abs(ob.astype(int) - of[750:, :250].astype(int)).max()), 3)
+
+
+class IslandTest(unittest.TestCase):
+    """Woods in a frozen lake (snowlook.rs wood), through the spec, the DEM's sampler and the look: the made-up lake is
+    flat at 100 m, 9 km wide, with a round wooded island 12 m high in it."""
+    R = 350.0           # (the island's radius, m)
+
+    def setUp(self):
+        self.frame = geodesy.EnuFrame(*PLAINS)
+        self.asked = []
+
+    def out(self, la, lo):
+        """Metres from the island's middle."""
+        return np.hypot((np.asarray(la) - PLAINS[0]) * 111035.0, (np.asarray(lo) - PLAINS[1]) * 85394.0)
+
+    def heights(self, la, lo, zoom):
+        self.asked.append((np.shape(la), zoom))
+        return 100.0 + 12.0 * np.clip((self.R - self.out(la, lo)) / 60.0, 0.0, 1.0)
+
+    def drawn(self, sc, x0, y0, size, px, heights, ice=8, mask=None):
+        """The texture over [x0, y0; size] of the frozen lake: its brightness, how far each texel is from the island."""
+        self.addCleanup(sc.set_packs, None)
+        sc.set_packs(LookTest.water_packs(lambda la, lo: np.full(np.broadcast(la, lo).shape, 240)))
+        LookTest.s1(self, sc, ice, ice)
+        t = (np.arange(px) + 0.5) * size / px
+        d = np.hypot(*np.meshgrid(x0 + t, y0 + size - t))
+        photo = np.where((d < self.R)[..., None], (30, 41, 38), (36, 42, 52)).astype(np.uint8)
+        sp = sc.spec_for_square(self.frame, x0, y0, size, water=mask is not None)
+        got = sc.apply(sp, photo, self.frame, x0, y0, size, np.full((17, 17), 100.0), x0, y0, size / 16, None, mask, heights)
+        return got.astype(int).sum(2) / 3.0, d
+
+    def test_a_wooded_island_stays_wood(self):
+        with winter("real") as sc:
+            for size, px in ((3000.0, 256), (2000.0, 512), (8000.0, 512)):
+                a, d = self.drawn(sc, -size / 2, -size / 2, size, px, self.heights)
+                b, _ = self.drawn(sc, -size / 2, -size / 2, size, px, None)
+                inside, ice = d < self.R - 70.0, (d > self.R + 40.0) & (d < size / 2)
+                self.assertGreater(b[inside].min(), 150, "white with its lake when no heights tell it")
+                self.assertLess(a[inside].max(), 130, (size, px))
+                land, _ = self.drawn(sc, -size / 2, -size / 2, size, px, None, mask=np.zeros((px, px), np.uint8))
+                self.assertLess(np.abs(a - land)[inside].max(), 3, "as any wood with this snow")
+                self.assertGreater(a[ice].min(), 150, "the lake's own ice")
+                self.assertTrue((a[ice] == b[ice]).all(), "the ice round it as it was")
+
+    def test_the_ground_read_for_it(self):
+        """Close enough together to tell a shore from the lake, past the texture's edge, no finer than its size asks; none
+        for a texture too wide to show it. A tile's points are its neighbour's and its parent's."""
+        with winter("real") as sc:
+            got = {}
+            for x0, size, step in ((100.0, 1000.0, 31.25), (100.0, 6000.0, 46.875), (6100.0, 6000.0, 46.875),
+                                   (100.0, 12000.0, 46.875), (0.0, 20000.0, 78.125)):
+                self.asked.clear()
+                h, x, y, d = sc.lake_ground(self.frame, x0, -900.0, size, self.heights)
+                self.assertEqual((d, h.shape[0]), (step, h.shape[1]))
+                self.assertTrue(240.0 <= x0 - x < 240.0 + step and x0 - x == -900.0 - y)
+                self.assertEqual((h.shape[0] - 1) * step, size + 2.0 * (x0 - x))
+                self.assertEqual(self.asked, [(h.shape, 11 if step < 50.0 else 10)])
+                got[x0, size] = {(x + i * d, y + j * d): v for (j, i), v in np.ndenumerate(h)}
+            whole = got.pop((100.0, 12000.0))
+            for k in ((100.0, 6000.0), (6100.0, 6000.0)):
+                self.assertTrue(all(whole[p] == v for p, v in got[k].items()))
+            self.assertIsNone(sc.lake_ground(self.frame, 0.0, 0.0, 26000.0, self.heights))
+
+    def test_read_only_for_a_frozen_lake(self):
+        with winter("real") as sc:
+            sq = (-1500.0, -1500.0, 3000.0, 128)
+            self.drawn(sc, *sq, self.heights, ice=0)
+            self.drawn(sc, *sq, self.heights, mask=np.full((128, 128), 2, np.uint8))
+            self.assertEqual(self.asked, [])
+            self.drawn(sc, *sq, self.heights)
+            self.assertEqual(len(self.asked), 1)
+            self.asked.clear()
+            sc.set_packs(LookTest.water_packs(lambda la, lo: np.zeros(np.broadcast(la, lo).shape)))
+            LookTest.s1(self, sc, 8, 8)
+            sp = sc.spec_for_square(self.frame, *sq[:3], water=False)
+            sc.apply(sp, np.zeros((128, 128, 3), np.uint8), self.frame, *sq[:3], np.zeros((17, 17)), *sq[:2], 187.5,
+                     heights=self.heights)
+            self.assertEqual(self.asked, [], "no lake")
+
+    def test_neighbours_agree_on_an_island(self):
+        """An island on the edge of two textures, and in one across that edge."""
+        with winter("real") as sc:
+            west, _ = self.drawn(sc, -2000.0, -1000.0, 2000.0, 256, self.heights)
+            east, d = self.drawn(sc, 0.0, -1000.0, 2000.0, 256, self.heights)
+            both, _ = self.drawn(sc, -1000.0, -1000.0, 2000.0, 256, self.heights)
+            two = np.hstack((west[:, 128:], east[:, :128]))
+            wood = np.hypot(*np.meshgrid(*[np.abs(np.arange(256) - 127.5) * 7.8125] * 2)) < self.R - 70.0
+            self.assertLess(two[wood].max(), 130)
+            self.assertLess((np.abs(two - both) > 12).mean(), 0.01)
+            self.assertLess(np.abs(west[:, -1] - east[:, 0]).max(), 40, "no step at the edge")
+
+    def test_every_render_hands_its_dem_on(self):
+        """Each texture's snow in the server and its workers is made with the DEM's sampler (without it the woods are white)."""
+        import ast
+        import blockworker
+        import earthd
+        asked = []
+        for mod in (blockworker, earthd):
+            for n in ast.walk(ast.parse(Path(mod.__file__).read_text(encoding="utf-8"))):
+                if isinstance(n, ast.Call) and getattr(n.func, "attr", "") in ("look_from_rock", "apply_kept"):
+                    last = ast.unparse((n.args + [k.value for k in n.keywords])[-1])
+                    self.assertTrue(last == "heights" or ".sampler(" in last, (mod.__name__, n.lineno, last))
+                    asked.append(mod.__name__)
+        self.assertEqual((asked.count("blockworker"), asked.count("earthd")), (4, 3))
+
+    def test_unread_heights_are_asked_again(self):
+        """Heights that cannot be had: the island white with the lake, and the texture is not kept."""
+        def fails(*_):
+            raise OSError("no tile")
+        with winter("real") as sc:
+            with mock.patch.object(revisit, "fault") as fault:
+                a, _ = self.drawn(sc, -1500.0, -1500.0, 3000.0, 128, fails)
+            fault.assert_called_once_with(here=True)
+            b, _ = self.drawn(sc, -1500.0, -1500.0, 3000.0, 128, None)
+            self.assertTrue((a == b).all())
 
 
 class DateLineTest(unittest.TestCase):
