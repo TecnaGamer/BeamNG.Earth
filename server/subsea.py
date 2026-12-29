@@ -60,6 +60,8 @@ APPROACH_M = 120.0
 APPROACH_MIN_M = 12.0
 PORTAL_ROAD_M = 60.0        # m out of a portal the road before it is read (_road_portals)
 LAND_NEED_M = 6.2           # m of ground its floor aims at having over it on land (roads.BURY_OPEN_M: a box fits)
+UNDER_TUBE_M = 7.8          # m an underwater bore's floor lies under the floor of a dry tunnel it crosses: its tube
+                            # (roadmesh.TUNNEL_H) and a metre for its vault and the other's slab (_under_dry)
 APPROACH_JOIN_M = 2.0
 APPROACH_NODE_M = 1.0
 APPROACH_COS = 0.866
@@ -390,6 +392,7 @@ def _one_solve(owner, chains, active, ends, ext, mid):
         sl = slice(n0, n0 + m)
         olds.append(np.asarray(got[4], bool)[sl])
         t[sl], w[sl], up[sl] = _survey(owner, c, s, np.asarray(c["wet"], bool), t[sl], w[sl], up[sl])
+        up[sl] = np.minimum(up[sl], c["under"])
         targets.append(t); weights.append(w); lowers.append(lo); uppers.append(up)
         params.append([GRADE, K, 2.e4, h, 200.])
         xys.append(xy); ss.append(sx); spans.append((n0, m))
@@ -470,6 +473,35 @@ def _opened(parts, sequences):
         ring = node(parts[i][1][-1 if rev else 0]) == node(parts[j][1][0 if back else -1])
         out += [seq[:1], seq[1:]] if ring and len(seq) > 1 else [seq]
     return out
+
+
+def _under_dry(chains, active):
+    """Sets each active chain's "under": the height its floor must keep under where it crosses a dry tunnel of the
+    network's (inf elsewhere). The bore has to go deep all the same, so it passes below: the Hugh L. Carey Tunnel and the
+    Battery Park Underpass in New York crossed 2-3 m apart in height, each tube's wall and roof in the other's lanes
+    (GitHub #1059). The dry one's floor is taken where its own rule puts it, roads.BURY_NEED_M under the ground (it is
+    solved on its own); only through roads (roads.BURY_CLASSES), not a garage. True: some chain has one."""
+    import roadmesh
+    import roads
+    dry = [c for i, c in enumerate(chains) if i not in active and c["spec"].cls in roads.BURY_CLASSES]
+    some = False
+    for i in active:
+        c = chains[i]
+        c["under"] = np.full(len(c["s"]), np.inf)
+        lo, hi = c["xy"].min(0), c["xy"].max(0)
+        near = [d for d in dry if (d["xy"].min(0) <= hi).all() and (d["xy"].max(0) >= lo).all()]
+        if not near:
+            continue
+        on = np.asarray(fast._ef.tunnel_street_marks(
+            np.ascontiguousarray(c["xy"]), np.ascontiguousarray(c["s"]),
+            np.ascontiguousarray(np.concatenate([d["xy"] for d in near])),
+            np.r_[0, np.cumsum([len(d["xy"]) for d in near])].astype(np.int64),
+            np.asarray([d["width"] / 2 + roadmesh.TUNNEL_SHOULDER for d in near], np.float64),
+            float(c["width"] / 2 + roadmesh.TUNNEL_SHOULDER), float(roads.TUNNEL_ROAD_MIN_SIN),
+            float(roads.TUNNEL_PORTAL_END_M))) > 0
+        c["under"][on] = c["ground"][on] - roads.BURY_NEED_M - UNDER_TUBE_M
+        some = some or bool(on.any())
+    return some
 
 
 def _profiles(owner, comp, pool, roads_ground=None):
@@ -573,8 +605,14 @@ def _profiles(owner, comp, pool, roads_ground=None):
     offsets = np.r_[0, np.cumsum([len(chains[i]["s"]) for i in active])].astype(np.int64)
     pack = lambda a: np.ascontiguousarray(np.concatenate(a), np.float64)
     import roads
+    under = _under_dry(chains, set(active))
     if roads.UNDERWATER_BOX and ONE_PROFILE and roads_ground is not None:
         got = _one_profile(owner, chains, active, ends, roads_ground, mid)
+        if got is None and under:       # (no room to pass below: as if nothing crossed)
+            for i in active:
+                chains[i]["under"][:] = np.inf
+            under = False
+            got = _one_profile(owner, chains, active, ends, roads_ground, mid)
         if got is not None:
             z, appr, old = got
             result, olds = {}, {}
@@ -638,8 +676,15 @@ def _profiles(owner, comp, pool, roads_ground=None):
     fast.require(677, "subsea profiles")
     solve = lambda up, k=K: fast._ef.carriageway_profiles(pack(targets), pack(weights), pack(lowers), up, offsets,
         np.asarray([[g, k, *q] for g, _, *q in params], np.float64), np.asarray(rows, np.int64).reshape(-1, 5), np.zeros(len(rows)), carriageways.ROUNDS, math.inf)
-    z, info = solve(pack(uppers))
     ok = lambda info: info["converged"] and info["feasible"]
+    below = [np.minimum(u, chains[i]["under"]) for i, u in zip(active, uppers)] if under else []
+    if below and not any((lo > up).any() for lo, up in zip(lowers, below)):
+        for k in (K, *APPROACH_K):      # (below the dry tunnels it crosses, on a tighter curve if need be; else as ever)
+            z, info = solve(pack(below), k)
+            if ok(info) or info["timed_out"] or not info["infeasible"]:
+                break
+    if not below or any((lo > up).any() for lo, up in zip(lowers, below)) or not ok(info):
+        z, info = solve(pack(uppers))
     if RELAX and not ok(info) and info["infeasible"] and not info["timed_out"]:
         # A dry ground falling inward from a portal faster than the grade (the Fort McHenry Tunnel's bore 2: its west
         # portal's point on the DEM's wall of the approach cut, 4.8 m, the street over the bore 28 m in 2.5 m: 8.2 %

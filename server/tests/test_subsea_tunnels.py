@@ -48,6 +48,35 @@ class SubseaProfileTest(unittest.TestCase):
         self.assertTrue(len(inside))
         self.assertLessEqual(float(inside.max()), -30. - roads.TUNNEL_COVER + .02)
 
+    def test_a_bore_passes_below_a_dry_tunnel_it_crosses(self):
+        # (GitHub #1059, New York: the Hugh L. Carey Tunnel 2-3 m under the Battery Park Underpass, walls in the lanes)
+        def ground(lat, lon):
+            return np.where(np.abs((np.asarray(lon) - LON) * M_LON) < 600., -6., 5.)
+
+        def water(lat, lon):
+            d = np.where(np.abs((np.asarray(lon) - LON) * M_LON) < 600., 6., 0.)
+            return d, np.where(d > 0, 0., np.nan)
+
+        def floors(cls, x=-900.0):
+            f = features([[(-1200., 0.), (1200., 0.)], [(x, -300.), (x, 300.)]], ["primary", cls],
+                         flags=[(i, "is_tunnel") for i in range(2)])
+            tp = roads.TunnelProfiles(FRAME, lambda key: f, ground)
+            tp.raw, tp.wet, tp.water = ground, lambda lat, lon: water(lat, lon)[0], water
+            tp.parts([f], (-1300., -400., 1300., 400.))
+            (_s, xy, z, _lo), dry = [tp.done[(str(fid), 0)] for fid in f.ids]
+            return xy, z, (np.interp(0., dry[1][:, 1], dry[2]) if dry is not None else np.nan)
+
+        xy, z, over = floors("motorway")
+        at = float(np.interp(-900., xy[:, 0], z))
+        self.assertLess(at + roadmesh.TUNNEL_H, over - 0.5)                 # its vault under the other's floor
+        s = np.r_[0., np.cumsum(np.hypot(*np.diff(xy, axis=0).T))]
+        self.assertLessEqual(np.max(np.abs(np.diff(z) / np.diff(s))), .08001)
+        # a garage's way over it changes nothing, nor does a crossing too near the portal to get below
+        _xy, plain, _o = floors("service")
+        self.assertGreater(float(np.interp(-900., xy[:, 0], plain)), at + 1.)
+        _xy, near, _o = floors("motorway", -1180.0)
+        np.testing.assert_allclose(near, plain, atol=1e-6)
+
     def test_reversed_source_parts_have_one_floor_and_no_internal_portals(self):
         tp, f = self.setup_bay(reverse=True)
         tp.parts([f], (-1300., -100., 1300., 100.))

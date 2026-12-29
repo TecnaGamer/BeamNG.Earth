@@ -155,6 +155,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - A block of ground up to 6 m high should no longer stand in the last metres of a lane before a tunnel entrance where another tunnel runs close beside it (Prague). Measured offline; not seen in a game yet (GitHub #2202).
 - A slip road that runs edge to edge beside the ramp down to a tunnel should no longer lean its slope into the ramp's lanes (Prague, about 1 m at the entrance). Measured offline; not seen in a game yet (GitHub #2202).
 - The road should no longer have a slit of up to half a metre across the lanes where the ground ends and a tunnel's floor begins (the grooves at Fort McHenry's entrances). Measured offline; not seen in a game yet.
+- A road tunnel under water that crosses another road tunnel on its way down should now pass below it, instead of the two running into each other with walls and roofs in the lanes (Hugh L. Carey Tunnel and Battery Park Underpass, New York). Measured offline; not seen in a game yet (GitHub #1059).
 
 ## 1.11.6 beta (2026-12-21)
 
