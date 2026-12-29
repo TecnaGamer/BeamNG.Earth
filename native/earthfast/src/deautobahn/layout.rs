@@ -175,13 +175,16 @@ pub(crate) struct Assembly {
     pub anchor: f64,                     // y of the assembly's foot on the right verge (tile ownership)
 }
 
-/// The drawn lanes (roads.py: motorway lanes 4.0 m wide, the shoulder s = clip((W - n x 4) / 2, 0, 3) taken 0.5 s
+/// m a drawn motorway lane is wide (roads.LANE_W).
+const LANE_M: f64 = 3.7;
+
+/// The drawn lanes (roads.py: motorway lanes LANE_M wide, the shoulder s = clip((W - n x LANE_M) / 2, 0, 3) taken 0.5 s
 /// inside and 1.5 s outside, edge_margin / motorway_shoulder): (first lane's left edge, lane width, lanes).
 fn lane_layout(g: &Geo) -> (f64, f64, usize) {
     // (caller data: an absurd or missing count saturates, never sizes an allocation)
     let n = if g.lanes.is_finite() { g.lanes.round().clamp(1.0, 8.0) as usize } else { 3 };
     let w = (g.edge_r - g.edge_l).max(1.0);
-    let s = ((w - n as f64 * 4.0) / 2.0).clamp(0.0, 3.0);
+    let s = ((w - n as f64 * LANE_M) / 2.0).clamp(0.0, 3.0);
     let (start, end) = (g.edge_l + 0.5 * s, g.edge_r - 1.5 * s);
     (start, ((end - start) / n as f64).max(0.5), n)
 }
@@ -921,13 +924,13 @@ mod tests {
 
     #[test]
     fn lanes_follow_the_drawn_road() {
-        // roads.py: motorway lanes 4.0 m, shoulder s = clip((W - n x 4) / 2, 0, 3), 0.5 s inside, 1.5 s outside
+        // roads.py: motorway lanes LANE_M, shoulder s = clip((W - n x LANE_M) / 2, 0, 3), 0.5 s inside, 1.5 s outside
         let mut g = geo(3.0, f64::NAN);
-        g.edge_l = -9.0;
-        g.edge_r = 9.0;
+        g.edge_l = -8.55;                  // 17.1 m, as roads.py draws three lanes: 3 x 3.7 m and two shoulders of 3 m
+        g.edge_r = 8.55;
         let c: Vec<f64> = (0..3).map(|i| lane_centre(&g, i)).collect();
-        assert!(c.iter().zip([-5.5, -1.5, 2.5]).all(|(a, b)| (a - b).abs() < 1e-9), "{c:?}");
-        assert!((right_edge_line(&g) - 4.5).abs() < 1e-9);
+        assert!(c.iter().zip([-5.2, -1.5, 2.2]).all(|(a, b)| (a - b).abs() < 1e-9), "{c:?}");
+        assert!((right_edge_line(&g) - 4.05).abs() < 1e-9);
     }
 
     #[test]

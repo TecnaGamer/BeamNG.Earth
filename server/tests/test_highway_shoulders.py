@@ -14,7 +14,7 @@ from test_roads import FRAME, flat, rules
 class HighwayShouldersTest(unittest.TestCase):
     def test_dimensions_paint_and_bridges_use_same_travel_lanes(self):
         for direction in (1, -1):
-            for link, lanes, lane_w, left, right in ((False, 3, 4., 1.5, 4.5), (True, 1, 4.8, .875, 2.625),
+            for link, lanes, lane_w, left, right in ((False, 3, 3.7, 1.5, 4.5), (True, 1, 4.8, .875, 2.625),
                                                      (True, 2, 4.8, .875, 2.625)):
                 f = highway(link=link, direction=direction)
                 osmtags.join(f, {1: {'lanes': lanes}})
@@ -43,8 +43,9 @@ class HighwayShouldersTest(unittest.TestCase):
             f=highway(direction=direction)
             osmtags.join(f,{1:{'lanes':3}})
             sp=roads.road_specs(f,lambda la,lo: np.ones_like(la,bool))[0]
-            self.assertEqual(sp.width,18.)
-            self.assertEqual(roads.lane_layout(sp),(12.,3))
+            self.assertAlmostEqual(sp.width,17.1)
+            self.assertAlmostEqual(roads.lane_layout(sp)[0],11.1)
+            self.assertEqual(roads.lane_layout(sp)[1],3)
             graph=navgraph.build(FRAME,[f],flat,(0.,0.))
             self.assertTrue(graph['nodes'])
             for node in graph['nodes'].values():
