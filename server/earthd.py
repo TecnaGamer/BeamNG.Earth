@@ -1962,7 +1962,6 @@ class Server:
         self.make_fast_pool = None      # n -> such a pool (main_async: the road pool's initializer), or None
         self.models_ahead = None        # threedmr.Ahead (main: the 3dmr models' outlines asked for ahead of the tiles)
         self.models_looked = -math.inf  # time.monotonic() of models_look's last look
-        self.late_on = False            # a cell was planned again complete, this session (late_build)
         self.late_log = []              # [lateground.entry]: those the processes are not told of yet (late_look)
         self.late_lock = threading.Lock()       # (late_build's appends to it)
         self.late_look_at = -math.inf   # time.monotonic() before which late_look does not look again
@@ -4050,7 +4049,6 @@ class Server:
         if kept and item[0] == "c":
             with self.late_lock:
                 self.late_log.append(lateground.entry(item[1:4], got, list(self.late_log)))
-            self.late_on = True         # (late_look)
         elif kept:
             self.seat_input()           # (kept: a short deck seat may read it now)
         return None if got is None and item[0] == "c" else kept
@@ -13453,7 +13451,7 @@ class Connection:
             self.s.bake_sync(self.s.anchors[aid], *self.focus)
             self.s.models_look(self.s.anchors[aid], *self.focus)
             self.base_refresh(aid)
-            if self.s.late_on:
+            if self.s.late_log:
                 self.s.late_look()
             self.pads_refresh(aid)
             self.roads_refresh(aid)

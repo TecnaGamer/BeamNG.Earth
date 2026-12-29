@@ -44,7 +44,7 @@ def server(boxes=None):
     s = earthd.Server.__new__(earthd.Server)
     s.hm, s.hm_inflight, s.hm_repainting = OrderedDict(), {}, {}
     s.hm_committed, s.hm_sent = deque(maxlen=3), deque(maxlen=2)
-    s.late_log, s.late_on = [lateground.entry(CELL, [box(*AT)] if boxes is None else boxes, [])], True
+    s.late_log = [lateground.entry(CELL, [box(*AT)] if boxes is None else boxes, [])]
     s.late, s.out_dir, s.layout = None, "", types.SimpleNamespace(block=1024)
     s.anchors, s.connections = {1: types.SimpleNamespace(id=1, frame=FRAME)}, set()
     return s
@@ -266,15 +266,6 @@ class AreaTest(unittest.TestCase):
             log = [lateground.entry(CELL, cell_boxes(CELL, [e - dx * 0.3, e]), [])]
             log.append(lateground.entry(east, cell_boxes(east, [start, start + dx * 0.3]), log))
             self.assertEqual(len(lateground.areas(log)), 1 if chained else 2)
-
-    def test_near(self):
-        b = np.array([box(0.0, 0.0)])
-        for x, y, want in ((0.0, 0.0, True), (415.0, 0.0, True), (425.0, 0.0, False), (0.0, -425.0, False)):
-            la, lo, _ = FRAME.enu_to_geodetic(x, y, 0.0)
-            self.assertIs(lateground.near(b, float(la), float(lo), 400.0), want, (x, y))
-        date = np.array([[10.0, 179.99, 10.01, 180.0]])
-        self.assertTrue(lateground.near(date, 10.0, -179.999, 400.0))
-        self.assertFalse(lateground.near(date, 10.0, -179.99, 400.0))
 
 
 class GeotileWaitsTest(unittest.TestCase):

@@ -259,20 +259,17 @@ class _State:
 
     def late_refresh(self):
         """What this process planned short let go, between two jobs (late_refresh below): the next one reads the
-        complete plans from the disk. The chunks of whole builds stay."""
+        complete plans from the disk."""
         with self.lock:
             store = self.__dict__.pop("plan_store", None)
             if store is not None and gradingmod._ACTIVE_STORE is store:
                 gradingmod._ACTIVE_STORE = None
             self.__dict__.pop("chain_stores", None)
             self.graders.clear()
-            kept, self.chunks = self.chunks, {}
+            self.chunks = {}
         with _geo_lock:
             _geo_graders.clear()
         _forget_short(self.md)
-        for aid, chunks in kept.items():    # (its grader and its chunks come as a pair: anchor)
-            chunks.drop_dirty()
-            self.__dict__.setdefault("kept_chunks", {})[aid] = chunks
 
     def anchor(self, aid, lat, lon):
         """(Grader or None, ChunkCache) of an anchor; only the last few anchors are kept."""
@@ -295,8 +292,7 @@ class _State:
                     grader.dem = self.dem          # (its urgent lane: _plan_missing)
                     grader.shared = _plan_cache(self.cache_dir, grader, self.widths)
                 self.graders[aid] = grader
-                chunks = self.__dict__.get("kept_chunks", {}).pop(aid, None)    # (late_refresh)
-                self.chunks[aid] = heightmap.ChunkCache() if chunks is None else chunks     # no cached unpinned state after a failed setup
+                self.chunks[aid] = heightmap.ChunkCache()    # no cached unpinned state after a failed setup
                 # (never the anchor just set up: a late job of an older anchor, after two newer ones, evicted its own
                 # and failed with KeyError, "Future exception was never retrieved" in a BeamMP player's log 2026-11-10)
                 for old in [a for a in sorted(self.chunks)[:-ANCHORS_KEPT] if a != aid]:

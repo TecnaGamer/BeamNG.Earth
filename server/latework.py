@@ -16,7 +16,7 @@ in the revisit cache as a pre-cache's is (blockworker.prebuild_geo), so:
   - the next visit (a teleport back, the next game) reads it: warm where the session had time;
   - this session's processes read the kept plans of a cell they had not planned, and of one they planned short once
     the server published it (plancache.PlanCache.load; earthd.Server.late_look: every car clear of what changed);
-  - nothing is swapped under the player: the block in use and its road tiles then follow (lateground.py). A geotile
+  - nothing is swapped under the player: a block in use keeps its ground (lateground.py). A geotile
     waits for its cells to be published (Server.late_waits): its content would stand on the short ground.
 Never kept when still short (the build's own faults): tried again LATE_RETRY_S later, LATE_TRIES times at most in a
 session, however often it is noted again. A build made while the lidar of one of its cells had failed is not one of

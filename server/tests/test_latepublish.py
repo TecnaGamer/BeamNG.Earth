@@ -152,7 +152,7 @@ class OwnProcessTest(unittest.TestCase):
     def server(self):
         s = earthd.Server.__new__(earthd.Server)
         s.late_pool = s.late_own = s.road_pool = None
-        s.anchors_preparing, s.late_lock, s.late_log, s.late_on = 0, threading.Lock(), [], False
+        s.anchors_preparing, s.late_lock, s.late_log = 0, threading.Lock(), []
         s.mapdata, self.made, self.shut, self.jobs = object(), [], [], []
 
         def submit(fn, *a):

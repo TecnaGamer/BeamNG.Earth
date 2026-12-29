@@ -489,11 +489,7 @@ class LiveRefreshTest(PlanUpgradeTest):
         s.lock, s.cache_dir, s.md = th.Lock(), self.dir, FakeMD(self.f)
         short = self.grader(10.0, rule=True)
         z_short = short.apply(self.la, self.lo, np.zeros(50))
-        chunks = blockworker.heightmap.ChunkCache()
-        chunks.put((0, 0), np.zeros(1))
-        chunks.put((1, 0), np.zeros(1))
-        chunks.mark_dirty([(1, 0)])
-        s.plan_store, s.graders, s.chunks = short.store, {1: short}, {1: chunks}
+        s.plan_store, s.graders, s.chunks = short.store, {1: short}, {1: blockworker.heightmap.ChunkCache()}
         with mock.patch.dict(os.environ):
             blockworker.late_env()
             z_all = self.grader(12.0).apply(self.la, self.lo, np.zeros(50))
@@ -508,25 +504,8 @@ class LiveRefreshTest(PlanUpgradeTest):
             blockworker.late_refresh()
             self.assertEqual(did.call_count, 1)
         self.assertNotIn("plan_store", s.__dict__)
-        self.assertEqual(list(s.kept_chunks[1].chunks), [(0, 0)], "the short build's chunk alone goes")
+        self.assertEqual((s.graders, s.chunks), ({}, {}))
         np.testing.assert_array_equal(self.grader(99.0).apply(self.la, self.lo, np.zeros(50)), z_all)
-
-
-class ChangedGroundTest(unittest.TestCase):
-    def test_tiles_of_the_changed_ground(self):
-        import geotiles
-        import lateground
-        old = np.zeros((1024, 1024))
-        key = (1, 0.0, 0.0)
-        self.assertEqual(lateground.changed_tiles(old, old + 0.09, key, FRAME), set(), "unchanged: nothing sent")
-        new = old.copy()
-        new[1000, 1000] = 4.0
-        at = (1000.5 - 512) * blockworker.heightmap.SQUARE
-        la, lo, _ = FRAME.enu_to_geodetic(at, at, 0.0)
-        got = lateground.changed_tiles(old, new, key, FRAME)
-        self.assertIn(tuple(geotiles.tile_of(float(la), float(lo))), got)
-        self.assertLessEqual(len(got), 4)
-        self.assertIsNone(lateground.changed_tiles(None, new, key, FRAME))
 
 
 class ChangedBoxesTest(PlanUpgradeTest):

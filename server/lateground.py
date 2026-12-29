@@ -16,7 +16,7 @@ import numpy as np
 import geotiles
 import heightmap
 
-SAME_M = 0.10           # m: a block whose heights moved no more than this is not sent again
+SAME_M = 0.10           # m: plans that moved no more than this stand the same
 LOOK_S = 2.0            # s between two looks whether the blocks in use are clear of the cells planned again
 SWITCH_S = 30.0         # s a block on the published ground waits at most for its road tiles (earthd.Server.late_wait)
 POLL_S = 0.1            # s between two looks whether they are out
@@ -28,7 +28,6 @@ BOX_PAD_M = 100.0       # m round a changed box whose blocks read it (a road's g
 LATE_PAD_M = 700.0      # m round a changed box with no block in use, or its cells are not published: those BOX_PAD_M, and
 #                         600 m for the blocks a fast car asks for meanwhile (13 s at 45 m/s), so few have to wait
 TOUCH_DEG = 1e-4        # degrees (~10 m): changed boxes of two cells this close are one area
-POOL = 8                # samples a side of the squares the changed ground is looked at in
 
 
 def touch(a, b):
@@ -68,19 +67,6 @@ def areas(log):
     return list(out.values())
 
 
-def near(boxes, la, lo, m):
-    """Is a place within m metres of any of the degree boxes?"""
-    if not len(boxes):
-        return False
-
-    def lon(d):                 # (over the date line too)
-        return (d + 540.0) % 360.0 - 180.0
-    dy = np.maximum(np.maximum(boxes[:, 0] - la, la - boxes[:, 2]), 0.0) * 111320.0
-    dx = np.maximum(np.maximum(lon(boxes[:, 1] - lo), lon(lo - boxes[:, 3])), 0.0) * 111320.0 * max(
-        0.01, math.cos(math.radians(la)))
-    return bool((np.hypot(dx, dy) < m).any())
-
-
 def tiles_on(tiles, boxes):
     """The geotiles (gx, gy) of tiles on any of the degree boxes."""
     if not len(boxes):
@@ -95,10 +81,6 @@ def tiles_on(tiles, boxes):
     return out
 
 
-def overlap(a, b):
-    return a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
-
-
 def on_block(boxes, box):
     """Does any of (n, 4) frame boxes (frame_boxes) meet a block's (block_box)?"""
     x0, y0, x1, y1 = box
@@ -108,15 +90,6 @@ def on_block(boxes, box):
 def block_box(key, size):
     half = size * heightmap.SQUARE / 2
     return key[1] - half, key[2] - half, key[1] + half, key[2] + half
-
-
-def tile_box(frame, t):
-    q = np.asarray(geotiles.quad(frame, *t), np.float64).reshape(-1, 2)
-    return float(q[:, 0].min()), float(q[:, 1].min()), float(q[:, 0].max()), float(q[:, 1].max())
-
-
-def box_dist(b, x, y):
-    return math.hypot(max(b[0] - x, 0.0, x - b[2]), max(b[1] - y, 0.0, y - b[3]))
 
 
 BINS = 16               # squares a side of a cell the changed roads and decks are put in (~120 m); the outer ones' are
@@ -241,34 +214,3 @@ def frame_boxes(frame, boxes, pad=0.0):
     x, y, _ = frame.geodetic_to_enu(b[:, [0, 0, 2, 2]].ravel(), b[:, [1, 3, 1, 3]].ravel(), 0.0)
     x, y = np.asarray(x).reshape(-1, 4), np.asarray(y).reshape(-1, 4)
     return np.stack([x.min(1) - pad, y.min(1) - pad, x.max(1) + pad, y.max(1) + pad], axis=1)
-
-
-def read_heights(path, info):
-    """The block's heights (row 0 = south) from its .ter, or None."""
-    from l0roads import read_ter
-    try:
-        return heightmap.heights(read_ter(path)[0], info["zBase"], info["maxHeight"])
-    except Exception:       # (gone, or no whole file: compared as changed)
-        return None
-
-
-def changed_tiles(old, new, key, frame):
-    """The road geotiles {(gx, gy)} on the ground that moved more than SAME_M between a block's two builds; None when
-    they cannot be compared."""
-    if old is None or new is None or old.shape != new.shape:
-        return None
-    moved = np.abs(new - old) > SAME_M
-    if not moved.any():
-        return set()
-    n = moved.shape[0]
-    pad = -n % POOL
-    sq = np.pad(moved, ((0, pad), (0, pad))).reshape((n + pad) // POOL, POOL, (n + pad) // POOL, POOL).any(axis=(1, 3))
-    j, i = np.nonzero(sq)
-    x0, y0, _x1, _y1 = block_box(key, n)
-    out = set()
-    for a in (0, POOL):         # (each square's four corners: a geotile it only touches is taken too)
-        for b in (0, POOL):
-            la, lo, _ = frame.enu_to_geodetic(x0 + (i * POOL + a) * heightmap.SQUARE,
-                                              y0 + (j * POOL + b) * heightmap.SQUARE, 0.0)
-            out |= {tuple(int(v) for v in geotiles.tile_of(p, q)) for p, q in zip(np.atleast_1d(la), np.atleast_1d(lo))}
-    return out
