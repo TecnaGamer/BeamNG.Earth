@@ -11,7 +11,8 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
 mod grid;
-use grid::{cell_xy, exact_col, exact_row, tile_xy, MAX_LAT};
+pub(crate) use grid::tile_xy;
+use grid::{cell_xy, exact_col, exact_row, MAX_LAT};
 
 /// mapcells.cell_of(lat, lon, z) as (x, y): ValueError beyond MAX_LAT. wrap false: the column before it wraps
 /// (mapcells.owner's: a point at 180 E has column 2^z there, the last column's).

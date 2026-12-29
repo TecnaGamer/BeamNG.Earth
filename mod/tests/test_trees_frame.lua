@@ -98,6 +98,11 @@ package.loaded['beamngEarth/roads'] = {
 }
 
 local trees = require('beamngEarth/trees')
+-- (the passes' counts and goldens below were recorded with these groups' shapes of before the young temperate trees
+-- and low bushes, which have their own test, test_shapes_temperate.lua: run on that catalogue)
+for g, n in pairs({ deciduous = 14, conifer = 7, shrub = 7 }) do
+  for i = #trees.CATALOG[g], n + 1, -1 do table.remove(trees.CATALOG[g], i) end
+end
 
 -- the world: a deterministic generator (an LCG), no math.random
 local seed = 12345
@@ -208,12 +213,14 @@ p.speed, p.vx = 0, 0
 for _ = 1, 3000 do step(p) end
 local idleLog = nLog
 local e0 = engineCalls
+-- (the compiler off: count() has its traces' memory too; 63 KB in all once on a CI runner)
+if jit then jit.off(); jit.flush() end
 collectgarbage('collect')
 collectgarbage('stop')
 local kb0 = collectgarbage('count')
 local IDLE = 300
 -- (the skipped passes - the car within RECHECK_M of the last pass - apart from the once-a-second recheck passes;
--- under 2 KB in all: the JIT's own allocations, 0-0.3 KB, are counted too; the code before tq549 made 9.6 KB)
+-- under 2 KB in all; the code before tq549 made 9.6 KB)
 local skipped, skipKb, rechecks = trees.skipped or 0, 0, 0
 for _ = 1, IDLE do
   local k0, s0 = collectgarbage('count'), trees.skipped or 0
@@ -224,6 +231,7 @@ end
 skipped = (trees.skipped or 0) - skipped
 local dkb = collectgarbage('count') - kb0
 collectgarbage('restart')
+if jit then jit.on() end
 local idleEngine = engineCalls - e0
 if BENCH then
   print(string.format('idle: %d frames, %.1f KB garbage (skipped passes %.1f KB of it, %d recheck passes), %d engine '

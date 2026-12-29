@@ -957,6 +957,64 @@ fn disabling_gravity_suppresses_pose_and_hello_updates() {
 }
 
 #[test]
+fn only_a_teleport_ends_the_next_block_of_the_current_frame() {
+    // All requests in one write, so the blocks are still being built when the server
+    // reads the last one. Returns the types of all replies but the progress.
+    fn together(s: &mut TcpStream, blocks: &[f64], purpose: &str, lat: f64) -> Vec<String> {
+        let mut bytes = vec![];
+        for cx in blocks {
+            let msg = json!({"type":"prepare_terrain","requestId":cx,"anchorId":1,"cx":cx,"cy":0});
+            bytes.extend(frame::frame(&serde_json::to_vec(&msg).unwrap()));
+        }
+        let msg =
+            json!({"type":"prepare_anchor","requestId":1,"lat":lat,"lon":0.,"purpose":purpose});
+        bytes.extend(frame::frame(&serde_json::to_vec(&msg).unwrap()));
+        s.write_all(&bytes).unwrap();
+        let mut replies = vec![];
+        while replies.len() <= blocks.len() {
+            let msg: Value =
+                serde_json::from_slice(&frame::read_frame(s).unwrap().unwrap()).unwrap();
+            if msg["type"] != "anchor_progress" {
+                replies.push(msg["type"].as_str().unwrap().to_owned());
+            }
+        }
+        replies.sort();
+        replies
+    }
+
+    let root = fixture();
+    let (mut server, port, sid) = launch(&root.0);
+    let mut driver = connect(port);
+    let lease = hello(&mut driver, &sid);
+    prepare(&mut driver, 7, "", 0., "anchor_ready");
+    commit(&mut driver, 1);
+    assert_eq!(hello(&mut driver, &sid), lease);
+    // The game drives on in frame 1, because it commits none of the others.
+    for (blocks, purpose, lat, expected) in [
+        (&[256.][..], "rebase", 0.002, "anchor_ready"),
+        (&[256.], "view", 49., "anchor_ready"),
+        (&[256.], "rebase", 95., "anchor_error"),
+        // No free worker for a third job of the same driver
+        (&[256., 512.], "rebase", 0.002, "anchor_error"),
+    ] {
+        let mut wanted = vec![expected];
+        wanted.resize(1 + blocks.len(), "terrain_ready");
+        assert_eq!(together(&mut driver, blocks, purpose, lat), wanted);
+    }
+    for (blocks, purpose, lat, expected) in [
+        (&[256.][..], "teleport", 0.002, "anchor_ready"),
+        (&[256., 512.], "teleport", 0.002, "anchor_error"),
+        // Too far away for a drive, whatever the game calls it
+        (&[256.], "rebase", 0.5, "anchor_error"),
+    ] {
+        let mut wanted = vec![expected];
+        wanted.resize(1 + blocks.len(), "terrain_error");
+        assert_eq!(together(&mut driver, blocks, purpose, lat), wanted);
+    }
+    stop(&mut server);
+}
+
+#[test]
 fn pose_and_terrain_commit_adopt_only_the_drivers_pending_frames() {
     fn follow(s: &mut TcpStream, id: u64, aid: u64, expected: &str) -> Value {
         send(

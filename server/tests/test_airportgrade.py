@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import airportfixtures as fx  # noqa: E402
 import airportgrade  # noqa: E402
+import airports  # noqa: E402
 import revisit  # noqa: E402
 import runwaygeom  # noqa: E402
 
@@ -56,6 +57,30 @@ class AirportGradeTest(unittest.TestCase):
             self.assertAlmostEqual(float(max(sides)), rw.length_m, delta=1.0)
             self.assertAlmostEqual(float(min(sides)), rw.width_m + 2 * airportgrade.RUNWAY_PAD_SHOULDER_M, delta=0.5)
         self.assertEqual(self.ag.runway_pads(*self.grid(46.0, 8.0)), [], "no runway: no pads")
+
+    def test_which_runway_rows_are_painted(self):
+        """What the filters do with one 3 km runway's row: painted and marked, or left to the ground's picture."""
+        def painted(aptype="medium_airport", second=False, **row):
+            lat, lon = 45.0, 7.0
+            le = airports._offset(lat, lon, 270.0, 1500.0)
+            ap = fx.airport(1, "TEST", lat, lon, type=aptype, name="Test Air Force Base")
+            rows = [fx.runway(10, ap, *le, 90.0, 3000.0, **row)]
+            if second:
+                rows.append(fx.runway(11, ap, *le, 90.0, 3000.0, le="01", he="19", ends=()))
+            db = airports.AirportDB.from_csv(fx.to_csv([ap], fx.AIRPORT_COLS), fx.to_csv(rows, fx.RUNWAY_COLS))
+            ag = airportgrade.AirportGrader(db, self.dem)
+            la, lo = np.array([lat - 0.001, lat + 0.001]), np.array([lon - 0.001, lon + 0.001])
+            pads = ag.runway_pads(la, lo)
+            marks = sum(len(ag._marks(r)) for g in ag._groups(la, lo) for r in g)
+            self.assertEqual(bool(pads), bool(marks), "the surface and its markings together")
+            return bool(pads)
+        for row in ({}, {"surface": "CON"}, {"surface": "", "lighted": 1}, {"width_ft": ""}, {"length_ft": ""},
+                    {"ends": ("le",)}, {"lighted": 0}):
+            self.assertTrue(painted(**row), row)
+        for row in ({"surface": "TURF"}, {"surface": "GVL"}, {"surface": "", "lighted": 0}, {"closed": 1},
+                    {"aptype": "closed"}, {"ends": ()}, {"ends": (), "second": True},
+                    {"ends": ("le",), "headings": False}):
+            self.assertFalse(painted(**row), row)
 
     def test_far_from_airports_untouched(self):
         la, lo = self.grid(46.0, 8.0)
@@ -561,6 +586,31 @@ class RunFileTest(unittest.TestCase):
         z = self.dem.sample(la, lo, 15)
         np.testing.assert_array_equal(g.apply(la, lo, z), want.apply(la, lo, z))
         self.assertEqual(airportgrade.area_tags(g, la, lo), airportgrade.area_tags(want, la, lo))
+
+    def test_the_run_files_rows_are_the_table(self):
+        """The run file's runways are made when asked for (airports.RunwayRows): each the table's own, value and type,
+        the same object every time, and none made by reading the file."""
+        import airports
+        db = one_runway(45.0, 7.0, more=((102, 45.004, 7.0), (103, 46.0, 8.0)))
+        rows = airports.read_run(*airports.write_run(self.tmp.name, db.lean())).runways
+        self.assertIsInstance(rows, airports.RunwayRows)
+        self.assertEqual(rows._made, {})
+        self.assertTrue(rows)
+        self.assertEqual(len(rows), 3)
+        self.assertIs(rows[np.int64(1)], rows[1])
+        self.assertIs(rows[-1], rows[2])
+        self.assertEqual(sorted(rows._made), [1, 2])
+        self.assertEqual(repr(list(rows)), repr(list(db.runways)))
+        self.assertEqual(list(rows), list(db.runways))
+        with self.assertRaises(IndexError):
+            rows[3]
+        self.assertIsInstance(db.runways, list, "the server's own table as it was")
+        import pickle
+        bad = db.lean()
+        bad.runways = airports.RunwayRows(db.runways[::-1])
+        body = pickle.dumps(bad)
+        with self.assertRaisesRegex(ValueError, "not unique and ascending"):
+            pickle.loads(body)      # (as read_run does: ids not ascending are refused by the reader)
 
     def test_a_bad_hash_raises_loudly(self):
         import airports
@@ -1933,6 +1983,7 @@ AIRPORT_POLICY = {
     "bldpack": ("tag", "far geotile building pack's feet in tile.box: _airport_area (far_geo); a long one's axis airport-free"),
     "bldhz": ("tag", "far geotile horizon buildings' feet in tile.box: _airport_area (far_geo); a long one's axis airport-free"),
     # none: reads no airport ground
+    "portaldecks": ("none", "a cell's corrected decks for tunnel portals on plan_elev (DEM + lids); no airport ground"),
     "plans": ("none", "road plans on plan_elev (DEM + lids); tunnel grounds airports=False (AirportPlanGuardTest)"),
     "rssq": ("none", "roadsys profile squares on roadsys.GROUND = plan_elev (DEM + lids, _ground_state in the key)"),
     "cellfacts": ("none", "per-cell road specs and level ranges from map data + lidar answers; no heights"),
@@ -1942,7 +1993,8 @@ AIRPORT_POLICY = {
 
 # The call sites, (file, the function they stand in (dotted, "<module>" at the top), op, kind): a new site of a known
 # kind must be listed here too, so a new store or key is looked at once. revisit.store / .key / .format_key and
-# farrestore.keep / .key (farfin: farrestore.KIND).
+# farrestore.keep / .key (farfin: farrestore.KIND). Python only: the plans another player sends are kept from Rust
+# (mpshare/receive.rs mp_keep, kind 'plans').
 STORE_SITES = {
     ('blockworker.py', '_far_tile_key', 'revisit.key', 'far'),
     ('blockworker.py', '_geo_content', 'revisit.store', 'roadsg'),
@@ -1998,13 +2050,18 @@ STORE_SITES = {
     ('farrestore.py', 'key', 'revisit.key', 'farfin'),
     ('genground.py', '_fit_store', 'revisit.store', 'sunfit'),
     ('genground.py', 'fit_disk_key', 'revisit.key', 'sunfit'),
-    ('mpshare.py', 'Hub._keep', 'revisit.store', 'plans'),
     ('paintlist.py', '_Set._shared', 'revisit.key', 'paint'),
     ('paintlist.py', '_Set._shared', 'revisit.store', 'paint'),
+    ('plancache.py', 'PlanCache._portal_key', 'revisit.key', 'portaldecks'),
     ('plancache.py', 'PlanCache._revisit_key', 'revisit.format_key', 'plans'),
+    ('plancache.py', 'PlanCache.portal_store', 'revisit.store', 'portaldecks'),
     ('plancache.py', 'PlanCache.store', 'revisit.store', 'plans'),
     ('roads.py', '_facts_key', 'revisit.format_key', 'cellfacts'),
     ('roads.py', '_facts_store', 'revisit.store', 'cellfacts'),
+    ('roadz.py', 'RoadZ._hk_kept_ok', 'revisit.format_key', 'cellfacts'),
+    ('roadz.py', 'RoadZ._hk_kept_ok', 'revisit.store', 'cellfacts'),
+    ('roadz.py', 'RoadZ._measured', 'revisit.store', 'cellfacts'),
+    ('roadz.py', 'RoadZ._measured_key', 'revisit.format_key', 'cellfacts'),
 }
 
 

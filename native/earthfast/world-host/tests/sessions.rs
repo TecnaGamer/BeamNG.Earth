@@ -205,3 +205,52 @@ fn late_job_cannot_target_a_reconnected_game() {
     s.shutdown();
     assert_eq!(s.poll(WAIT), 0);
 }
+
+/// JSON inside JSON strings: each layer starts a parser of its own in serde_json's raw_value support. Before 1.0.157
+/// their depths did not add up, so a frame well under MAX_FRAME overflowed the stack and ended the server
+/// (RUSTSEC-2026-0650). In a process of its own, as an overflow cannot be caught.
+#[test]
+fn deeply_nested_json_is_an_error_not_the_end_of_the_server() {
+    const CHILD: &str = "EARTH_TEST_NESTED_JSON";
+    if std::env::var_os(CHILD).is_none() {
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "--nocapture"])
+            .arg("deeply_nested_json_is_an_error_not_the_end_of_the_server")
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success() && text.contains("the server answered after the nested frames"),
+            "{}\n{text}\n{}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr)
+        );
+        return;
+    }
+    let mut hidden = "1".to_owned();
+    for _ in 0..300 {
+        let list = format!("{}{hidden}{}", "[".repeat(120), "]".repeat(120));
+        let text = list.replace('\\', r"\u005c").replace('"', r"\u0022");
+        hidden = format!(r#"{{"$serde_json::private::RawValue":"{text}"}}"#);
+    }
+    let plain = format!("{}1{}", "[".repeat(100_000), "]".repeat(100_000));
+    let mut s = server();
+    for (n, value) in [hidden, plain].iter().enumerate() {
+        let body = format!(r#"{{"type":"pose","x":{value}}}"#);
+        assert!(body.len() < frame::MAX_FRAME);
+        let mut client = open(&s);
+        client.write_all(&frame::frame(body.as_bytes())).unwrap();
+        until(&mut s, |p| p.closed.len() > n);
+        let end = s.service().closed[n].2.as_ref().unwrap();
+        assert!(end.protocol, "{}", end.text);
+        assert!(end.text.starts_with("bad JSON frame: "), "{}", end.text);
+        println!("{}", end.text);
+    }
+    assert!(s.service().seen.is_empty());
+    let mut healthy = open(&s);
+    send(&mut healthy, "hello");
+    until(&mut s, |p| p.seen.len() == 1);
+    assert!(!next(&mut healthy).is_empty());
+    println!("the server answered after the nested frames");
+}

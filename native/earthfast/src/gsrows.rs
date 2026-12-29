@@ -7,7 +7,7 @@
 //! union's distance test, Python's min (the first of equals).
 use crate::dm::Dm;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use numpy::ndarray::{ArrayView1, ArrayView2};
 use numpy::{IntoPyArray, PyArray1, PyReadonlyArray1, PyReadonlyArray2};
@@ -98,15 +98,18 @@ pub fn gradesep_styles<'py>(py: Python<'py>, f: &Bound<'py, PyAny>, styles: &Bou
 /// gradesep._layer_rows' pieces of every feature (gradesep._pieces): kinds (n,) a feature's crossing line kind (-1
 /// none, 0 a drawn road, 1 a drawn railway); its map ranges (roads.tag_level_ranges: tag_off (n + 1,), tag_rng (m, 2),
 /// tag_kind (m,): 1 bridge, 2 tunnel). Ground pieces of its kind, its bridges as decks (-1), a railway's short tunnels
-/// (2: shorter than short_m by its length, roads._feature_length_m), a road's tunnels (3). Returns (piece_off (n + 1,),
-/// pk, pa, pb).
+/// (2: shorter than short_m by its length, roads._feature_length_m), a road's tunnels (3), or 4 for
+/// one no longer than lid.0 with a longer tunnel of the road within lid.1 m of it: a lid before that tunnel's portal, not
+/// an underpass (a 49 m piece 28 m before the Harbor Tunnel's lid in Baltimore was made ground, the motorway climbed
+/// 4 m to the service road over it). Returns (piece_off (n + 1,), pk, pa, pb).
 #[pyfunction]
+#[pyo3(signature = (kinds, tag_off, tag_rng, tag_kind, lonlat, coord_off, ring_off, part_off, min_part, short_m, lid=(0.0, 0.0)))]
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn gradesep_layer_rows<'py>(py: Python<'py>, kinds: PyReadonlyArray1<'py, i64>, tag_off: PyReadonlyArray1<'py, i64>,
                                 tag_rng: PyReadonlyArray2<'py, f64>, tag_kind: PyReadonlyArray1<'py, i8>,
                                 lonlat: PyReadonlyArray2<'py, f64>, coord_off: PyReadonlyArray1<'py, i64>,
                                 ring_off: PyReadonlyArray1<'py, i64>, part_off: PyReadonlyArray1<'py, i64>,
-                                min_part: f64, short_m: f64)
+                                min_part: f64, short_m: f64, lid: (f64, f64))
                                 -> PyResult<(Bound<'py, PyArray1<i64>>, Bound<'py, PyArray1<i64>>,
                                              Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>)> {
     let (kinds, toff, trng, tkind) = (kinds.as_array(), tag_off.as_array(), tag_rng.as_array(), tag_kind.as_array());
@@ -148,7 +151,17 @@ pub fn gradesep_layer_rows<'py>(py: Python<'py>, kinds: PyReadonlyArray1<'py, i6
                                 pb.push(b);
                             }
                         } else if k == 0 {
-                            pk.push(3);
+                            let long = |u: usize| tkind[u] == tkind[t] && (trng[[u, 1]] - trng[[u, 0]]) > (b - a);
+                            let mut is_lid = false;
+                            if lid.0 > 0.0 && ((t > t0 && long(t - 1)) || (t + 1 < t1 && long(t + 1))) {
+                                let l = *length.get_or_insert_with(|| feature_length(&ll, &co, &ro, &po, i));
+                                is_lid = (b - a) * l <= lid.0
+                                    && ((t > t0 && long(t - 1) && (trng[[t - 1, 1]] - trng[[t - 1, 0]]) * l > lid.0
+                                         && (a - trng[[t - 1, 1]]) * l <= lid.1)
+                                        || (t + 1 < t1 && long(t + 1) && (trng[[t + 1, 1]] - trng[[t + 1, 0]]) * l > lid.0
+                                            && (trng[[t + 1, 0]] - b) * l <= lid.1));
+                            }
+                            pk.push(if is_lid { 4 } else { 3 });
                             pa.push(a);
                             pb.push(b);
                         }
@@ -390,15 +403,21 @@ pub fn gradesep_underpasses<'py>(py: Python<'py>, pts: PyReadonlyArray2<'py, f64
             x
         }
         let mut grid: HashMap<(i64, i64), Vec<(usize, [f64; 2])>> = HashMap::new();
+        let mut joins: Vec<[bool; 2]> = vec![[false; 2]; cand.len()];     // (each end: another tunnel end there)
         for p in 0..cand.len() {
             let lp = line(cand[p]);
-            for e in [lp[0], lp[lp.len() - 1]] {
+            for (side, e) in [lp[0], lp[lp.len() - 1]].into_iter().enumerate() {
                 let (gx, gy) = ((e[0] / touch).floor() as i64, (e[1] / touch).floor() as i64);
                 for dx in -1..=1 {
                     for dy in -1..=1 {
                         if let Some(v) = grid.get(&(gx + dx, gy + dy)) {
                             let near: Vec<usize> = v.iter().filter(|(_, f)| py_hypot(e[0] - f[0], e[1] - f[1]) < touch)
-                                .map(|(q, _)| *q).collect();
+                                .map(|(q, f)| {
+                                    let lq = line(cand[*q]);
+                                    joins[*q][usize::from(*f != lq[0])] = true;
+                                    joins[p][side] = true;
+                                    *q
+                                }).collect();
                             for q in near {
                                 let rp = find(&mut parent, p);
                                 let rq = find(&mut parent, q);
@@ -420,6 +439,30 @@ pub fn gradesep_underpasses<'py>(py: Python<'py>, pts: PyReadonlyArray2<'py, f64
             let r = find(&mut parent, p);
             total[&r] >= short_tunnel
         }).collect();
+        // a group of them closed on itself, each end at another's and no ground line going on from any: a roundabout
+        // inside a hill. It has no portal, so it is no underpass, however little higher the hill is over it than 10 m
+        // on (Tromsø's upper roundabout, 79 m round and 55 m down: two of its six pieces were a street on the hill)
+        let mut portal_ends: Vec<(usize, [f64; 2])> = Vec::new();
+        let mut open: HashSet<usize> = HashSet::new();
+        for p in 0..cand.len() {
+            let r = find(&mut parent, p);
+            if joins[p] != [true, true] {
+                open.insert(r);
+            } else {
+                let lp = line(cand[p]);
+                portal_ends.extend([(r, lp[0]), (r, lp[lp.len() - 1])]);
+            }
+        }
+        portal_ends.retain(|(r, _)| !open.contains(r));
+        if !portal_ends.is_empty() {
+            for l in (0..nl).filter(|&l| kinds[l] == 0 && st[l + 1] > st[l]) {
+                for k in [st[l] as usize, st[l + 1] as usize - 1] {
+                    let g = [xy[[k, 0]], xy[[k, 1]]];
+                    open.extend(portal_ends.iter().filter(|(_, e)| (e[0] - g[0]).dhypot(e[1] - g[1]) < touch).map(|(r, _)| *r));
+                }
+            }
+        }
+        let closed: Vec<bool> = (0..cand.len()).map(|p| !open.contains(&find(&mut parent, p))).collect();
         // the ground lines crossing them: those whose box meets a tunnel's (1 m round)
         let mut over: Vec<usize> = (0..nl).filter(|&l| kinds[l] == 0 || kinds[l] == 1).collect();
         let bx = |l: usize| -> [f64; 4] {
@@ -502,7 +545,7 @@ pub fn gradesep_underpasses<'py>(py: Python<'py>, pts: PyReadonlyArray2<'py, f64
                     owners.push(o);
                 }
             }
-            if ptv.is_empty() {
+            if ptv.is_empty() || closed[p] {
                 drop.push(c);
                 continue;
             }

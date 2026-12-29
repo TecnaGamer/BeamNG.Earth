@@ -2,7 +2,38 @@
 //! File-chooser discovery never starts a program or reads an environment here.
 use std::path::{Path, PathBuf};
 
-pub use earth_world::server_flags::paths::{drive_message, drive_relative, reset, space, typed};
+fn space(c: char) -> bool {
+    c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c)
+}
+
+pub fn typed(input: &str) -> &str {
+    input
+        .trim_matches(space)
+        .trim_matches('"')
+        .trim_matches('\'')
+        .trim_matches(space)
+}
+
+// The original reset command accepts double quotes only. In particular,
+// 'default' can still denote an actual folder.
+pub fn reset(input: &str, cache: bool) -> bool {
+    let value = input.trim_matches(space).trim_matches('"');
+    (cache && value.is_empty()) || value.eq_ignore_ascii_case("default")
+}
+
+pub fn drive_relative(path: &str, letter: impl FnOnce(char) -> bool) -> bool {
+    let mut chars = typed(path).chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    chars.next() == Some(':') && !matches!(chars.next(), Some('\\' | '/')) && letter(first)
+}
+
+pub fn drive_message(input: &str) -> String {
+    let p = typed(input);
+    let drive = &p[..p.find(':').unwrap_or_default()];
+    format!("{p} has no \\ or / after the drive letter, so Windows would put it in the current folder (were the backslashes removed by the terminal?). Write it with / (e.g. {drive}:/games/beamng-cache) or in quotes")
+}
 
 pub fn game_folder(path: &Path, windows: bool) -> Option<PathBuf> {
     if path.as_os_str().is_empty() {
@@ -44,6 +75,22 @@ pub fn tools(display: bool, gamescope: bool, desktop: &str) -> &'static [&'stati
         &["kdialog", "zenity"]
     } else {
         &["zenity", "kdialog"]
+    }
+}
+
+/// The dialog programs to try, first to last: order when the caller names one (the yes / no window), else the
+/// desktop's own first. None without a desktop or in Steam's Game Mode, whatever the order.
+pub fn tools_in_order(
+    display: bool,
+    gamescope: bool,
+    desktop: &str,
+    order: Option<Vec<String>>,
+) -> Vec<String> {
+    let own = tools(display, gamescope, desktop);
+    match order {
+        Some(_) if own.is_empty() => Vec::new(),
+        Some(names) if !names.is_empty() => names,
+        _ => own.iter().map(|&name| name.to_string()).collect(),
     }
 }
 
@@ -213,6 +260,11 @@ mod tests {
         assert!(tools(true, false, "KDE:gamescope").is_empty());
         assert_eq!(tools(true, false, "KDE")[0], "kdialog");
         assert!(tools(false, false, "").is_empty());
+        let zenity_first = || Some(vec!["zenity".to_string(), "kdialog".to_string()]);
+        assert_eq!(tools_in_order(true, false, "KDE", None)[0], "kdialog");
+        assert_eq!(tools_in_order(true, false, "KDE", zenity_first())[0], "zenity");
+        assert!(tools_in_order(true, true, "KDE", zenity_first()).is_empty());
+        assert!(tools_in_order(false, false, "KDE", zenity_first()).is_empty());
         assert_eq!(result(-1, "old data"), ("cancel", None));
         assert_eq!(result(0, "warn\r\n /tmp/雪 \r\n"), ("ok", Some("/tmp/雪")));
         assert_eq!(result(2, ""), ("none", None));

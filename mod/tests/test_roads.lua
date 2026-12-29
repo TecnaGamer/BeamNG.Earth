@@ -1619,6 +1619,18 @@ do
   roads.requestCollision({ 148, 100, 0, 160, 140, 0 })        -- (20 m ahead)
   upd7()
   T.check(S.calls.reloadCollision == r0 + 1, 'trees made 20 m off (the car turned back): rebuilt at once')
+  -- within URGENT_GAP_S of that rebuild no distance is measured, after it they are
+  do
+    local real, asked = roads.urgentColliders, 0
+    roads.urgentColliders = function() asked = asked + 1; return real() end
+    roads.requestCollision({ 628, 100, 0, 640, 140, 0 })
+    for _ = 1, 10 do upd7() end
+    T.check(asked == 0, 'just rebuilt: no collider\'s distance asked for: ' .. asked)
+    for _ = 1, 80 do upd7() end
+    T.check(asked > 0 and S.calls.reloadCollision == r0 + 1, '... past URGENT_GAP_S they are, the far trees not due')
+    roads.urgentColliders = real
+    roads.collisionRebuilt()
+  end
   -- made 150 m ahead (beyond needReach): no rebuild; due as the car drives up to them, nothing asked again
   for _ = 1, 80 do upd7() end
   r0 = S.calls.reloadCollision

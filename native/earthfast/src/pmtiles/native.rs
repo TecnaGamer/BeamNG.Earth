@@ -1483,14 +1483,20 @@ fn junction_vertices(lines: &mut [Vec<Vec<P>>], p: &Props, conns: &HashMap<Strin
     }
 }
 
+/// The least share of our line its anchors must span to say where the rest of a cut one lies: tile coordinates are whole
+/// 0.6 m steps, so two junctions 25 m apart put the far end of a 12 km line hundreds of metres off.
+pub(super) const ANCHOR_SPAN_MIN: f64 = 0.1;
+
 /// The anchors (Anchors) of a line made of lines[..][0] in order: its connectors with 0 <= at <= 1 that are vertices of
 /// it (junction_vertices put the mid-line ones in), in `at` order, each at its arc along the line. None where there
-/// are fewer than two, or where they agree with the identity to ANCHOR_MIN_DEV_M (a line that came whole).
+/// are fewer than two, or where they agree with the identity to ANCHOR_MIN_DEV_M (a line that came whole). known: set
+/// when they span enough of the line (ANCHOR_SPAN_MIN) to place its ranges, whether or not they agree.
 fn line_anchors(
     lines: &[Vec<Vec<P>>],
     p: &Props,
     conns: &HashMap<String, P>,
     tz: u8,
+    known: &mut bool,
 ) -> Option<Anchors> {
     let js = p.json("connectors");
     let mut cs: Vec<(f64, P)> = vec![];
@@ -1551,6 +1557,7 @@ fn line_anchors(
     if n < 2 || at[n - 1] - at[0] <= 0.0 || fr[n - 1] - fr[0] <= 0.0 {
         return None;
     }
+    *known = fr[n - 1] - fr[0] >= ANCHOR_SPAN_MIN;
     // metres per world unit at the line's first vertex (Web Mercator)
     let lat = lonlat(pts[0], tz)[1].to_radians();
     let m_unit = 2.0 * std::f64::consts::PI * 6378137.0 * lat.dcos() / ((1u64 << tz) as f64 * EXT);
@@ -1627,12 +1634,21 @@ pub struct Spec {
 #[allow(clippy::type_complexity)]
 struct Out {
     need: Vec<(i64, i64)>,
+    /// past the cap: the tiles the lines without a place for their ranges go on in (Request::far)
+    beyond: Vec<(i64, i64)>,
     feats: Vec<Built>,
     partial: usize,
     partial_ids: Vec<String>,
 }
 
-fn build(tiles: &[Tile], cell: (u8, i64, i64), tz: u8, spec: &Spec, cap: i64) -> Out {
+fn build(
+    tiles: &[Tile],
+    cell: (u8, i64, i64),
+    tz: u8,
+    spec: &Spec,
+    cap: i64,
+    far: i64,
+) -> Out {
     let sh = cell.0 as i64 - tz as i64;
     let center = (cell.1 >> sh, cell.2 >> sh);
     let cs = EXT / (1i64 << sh) as f64;
@@ -1680,6 +1696,7 @@ fn build(tiles: &[Tile], cell: (u8, i64, i64), tz: u8, spec: &Spec, cap: i64) ->
         want: BTreeSet::new(),
         have: tiles.iter().map(|t| (t.x, t.y)).collect(),
     };
+    let mut lost: BTreeSet<(i64, i64)> = BTreeSet::new();
     let mut feats = vec![];
     let mut partial = 0usize;
     let mut partial_ids: Vec<String> = vec![];
@@ -1713,7 +1730,10 @@ fn build(tiles: &[Tile], cell: (u8, i64, i64), tz: u8, spec: &Spec, cap: i64) ->
                 )
             }
             LINE => {
+                let others = std::mem::take(&mut need.want);
                 let mut l = whole_line(occ, tiles, &mut parts_of, &mut need);
+                let open = std::mem::replace(&mut need.want, others);
+                let mut known = false;
                 if let Some(cp) = &conns {
                     let lay = tiles[ti0].lay().unwrap();
                     let p = Props {
@@ -1722,9 +1742,17 @@ fn build(tiles: &[Tile], cell: (u8, i64, i64), tz: u8, spec: &Spec, cap: i64) ->
                     };
                     junction_vertices(&mut l, &p, cp);
                     if spec.road_rules && anchors_on() {
-                        anchors = line_anchors(&l, &p, cp, tz);
+                        anchors = line_anchors(&l, &p, cp, tz, &mut known);
+                    }
+                    if !known
+                        && far > cap
+                        && spec.road_rules
+                        && p.s("subtype").as_deref() != Some("water")
+                    {
+                        lost.extend(open.iter().copied());
                     }
                 }
+                need.want.extend(open);
                 (l, false)
             }
             POLYGON if spec.clip => {
@@ -1788,21 +1816,22 @@ fn build(tiles: &[Tile], cell: (u8, i64, i64), tz: u8, spec: &Spec, cap: i64) ->
     }
     let have: BTreeSet<(i64, i64)> = tiles.iter().map(|t| (t.x, t.y)).collect();
     let n = 1i64 << tz;
-    let nd: Vec<(i64, i64)> = need
-        .want
-        .into_iter()
-        .filter(|&(x, y)| {
-            x >= 0
-                && y >= 0
-                && x < n
-                && y < n
-                && !have.contains(&(x, y))
-                && (x - center.0).abs() <= cap
-                && (y - center.1).abs() <= cap
-        })
-        .collect();
+    let within = |want: BTreeSet<(i64, i64)>, rings: i64| -> Vec<(i64, i64)> {
+        want.into_iter()
+            .filter(|&(x, y)| {
+                x >= 0
+                    && y >= 0
+                    && x < n
+                    && y < n
+                    && !have.contains(&(x, y))
+                    && (x - center.0).abs() <= rings
+                    && (y - center.1).abs() <= rings
+            })
+            .collect()
+    };
     Out {
-        need: nd,
+        need: within(need.want, cap),
+        beyond: within(lost, far),
         feats,
         partial,
         partial_ids,
@@ -1820,6 +1849,11 @@ pub struct Request {
     pub cell: Key,
     pub tz: u8,
     pub cap: i64,
+    /// 0: none. The ring a line cut at the cap is followed into while too few of its junctions are in the tiles read
+    /// to say where its ranges lie (line_anchors): a motorway of 13 km between two exits has a junction at each end
+    /// only, so a copy cut short at one of them took its fractions as they are, and its bridges stood where no road
+    /// crosses (GitHub #1767: 30 m off, half over the road below). At most far more rounds.
+    pub far: i64,
     pub max_rounds: usize,
     /// A release, theme and immutable archive identity. Leave empty to bypass sharing.
     pub cache_key: String,
@@ -1844,7 +1878,10 @@ pub struct Columns {
 }
 
 pub struct Output {
+    /// what the features still need within the cap
     pub need: Vec<Key>,
+    /// what the next round reads: need first, then past the cap (Request::far). Empty when done.
+    pub(super) next: Vec<Key>,
     pub partial: usize,
     pub partial_ids: Vec<String>,
     pub rounds: usize,
@@ -1858,6 +1895,8 @@ pub struct Output {
 pub(super) struct Session {
     tiles: Vec<Tile>,
     rounds: usize,
+    /// rounds past the cap (Request::far)
+    more: i64,
 }
 
 fn valid((z, x, y): Key) -> bool {
@@ -1874,17 +1913,13 @@ impl Request {
         let mut next = tiles;
         loop {
             let out = self.advance(&mut session, next, fetch.is_some())?;
-            if let Some(get) = fetch.as_deref_mut().filter(|_| self.more(&out)) {
-                let bodies = get(&out.need)?;
+            if let Some(get) = fetch.as_deref_mut().filter(|_| out.more()) {
+                let bodies = get(&out.next)?;
                 next = out.follow(bodies)?;
             } else {
                 return Ok(out);
             }
         }
-    }
-
-    pub(super) fn more(&self, out: &Output) -> bool {
-        !out.need.is_empty() && out.rounds < self.max_rounds
     }
 
     pub(super) fn advance(
@@ -1914,11 +1949,24 @@ impl Request {
             .sort_unstable_by_key(|t| ((t.x, t.y) != center, t.z, t.x, t.y));
         session.rounds += 1;
         let ts = &session.tiles;
-        let out = build(ts, self.cell, self.tz, &self.spec, self.cap);
-        let need: Vec<_> = out.need.into_iter().map(|(x, y)| (self.tz, x, y)).collect();
-        let complete = !can_fetch || need.is_empty() || session.rounds >= self.max_rounds;
+        let out = build(ts, self.cell, self.tz, &self.spec, self.cap, self.far);
+        let keys = |v: Vec<_>| -> Vec<Key> { v.into_iter().map(|(x, y)| (self.tz, x, y)).collect() };
+        let need = keys(out.need);
+        // (the lines within the cap first; then the ones whose ranges have no place yet, past it)
+        let next = if !can_fetch {
+            Vec::new()
+        } else if !need.is_empty() && session.rounds < self.max_rounds {
+            need.clone()
+        } else if !out.beyond.is_empty() && session.more < self.far {
+            session.more += 1;
+            keys(out.beyond)
+        } else {
+            Vec::new()
+        };
+        let complete = next.is_empty();
         Ok(Output {
             need,
+            next,
             partial: out.partial,
             partial_ids: out.partial_ids,
             rounds: session.rounds,
@@ -1933,12 +1981,16 @@ impl Request {
 }
 
 impl Output {
+    pub(super) fn more(&self) -> bool {
+        !self.next.is_empty()
+    }
+
     pub(super) fn follow(self, bodies: Vec<Vec<u8>>) -> Result<Vec<Body>, String> {
-        if bodies.len() != self.need.len() {
+        if bodies.len() != self.next.len() {
             return Err("fetch gave another number of tiles than asked".into());
         }
         Ok(self
-            .need
+            .next
             .into_iter()
             .zip(bodies)
             .map(|((z, x, y), b)| (z, x, y, b))

@@ -51,13 +51,14 @@ is never read again, so it ages out through the LRU instead of being deleted at 
 
 Memory: about 200 bytes per tracked file (a 20 GB cache of 30 KB imagery tiles: ~130 MB).
 """
+from contextlib import contextmanager
 import logging
-import math
 import os
 import ioprofiler
 import missindex
 from mtrelease import mapterhorn_cache_prefix
 import shutil
+import sys
 import threading
 import time
 
@@ -71,12 +72,18 @@ INDEX_FILE = "index.tsv"
 # loading (py-spy, a cold teleport 2026-11-11), beside the far textures and plans that share the interpreter
 WALK_DELAY_S = float(os.environ.get("BNGE_CACHE_WALK_DELAY_S", "90"))
 WALK_YIELD_N = 500
+# On Windows the start-up walk and the sweep after it run with very low I/O priority (background_io; their CPU priority
+# stays), so on a slow disk their tens of thousands of directory reads and deletes queue behind the join's reads
+# instead of in front of them. On a slow external hard disk the walk took minutes
+# and ran right through a join (the first block late). A walk a caller waits for (walk_soon: a clear, the map's cache
+# view) leaves the mode, and so does the walk before it rebuilds the index under the lock that reads take. "0": off
+WALK_BACKGROUND = os.environ.get("BNGE_CACHE_WALK_BACKGROUND", "1") != "0"
 INDEX_HEADER = "# beamng-earth cache index 1"
 # evicted and cleared. The app's built caches too (2026-11-03, a player's cache 25 GB under a 20 GB cap: they were
 # left out of the count and of "Clear cache"): a missing file of theirs is a miss, made again; their own limits stay
 MANAGED = ("dem", "imagery", "colormatch", "deshadow", "mapdata", "revisit", "seacarve", "roadwidth", "peercache",
            "raw", "plans", "roadz", "vegetation", "pagesdata", "decoded", "mapterhorn", "blocks", "decisions",
-           "lidarz", "radio")
+           "lidarz", "radio", "buslines", "bdtopo", "rpg")
 CLEAR_KEEP_S = 600.0        # "Clear cache" keeps the files used this recently (the place around the player now)
 # Downloads that are dear to fetch again and small beside what is made from them: the elevation tiles (Mapterhorn: one
 # maintainer on donations, 53 M requests a day from players, 2026-11-11). A cold place's are ~160 MB of its ~2.8 GB in
@@ -115,9 +122,65 @@ RADIO_FRESH_DAYS = {"rb": 7, "fcc": 7, "wd": 30, "yp": 1, "nwr": 14, "db": 30,
 RADIO_KEEP_DAYS = dict(RADIO_FRESH_DAYS, rb=28, fcc=60)
 LIFETIMES = {f"radio/{folder}/": days * 86400 for folder, days in RADIO_KEEP_DAYS.items()}
 LIFETIMES["radio/health.json"] = 86400
+LIFETIMES["buslines/"] = 30 * 86400     # (buslines.CACHE_TTL_S: a place's bus lines from OpenStreetMap)
 MISS_TOPS = ("dem", "imagery")      # their source folders get missindex.MIGRATED after the start-up migration
 MSG_VERSION = 1
 READ_WAITS = (0.02, 0.05, 0.1, 0.25)   # s between the tries of a read held up on Windows (NoCache.read)
+
+
+# NtSetInformationThread's class for a thread's I/O priority hint (winternl / wdm.h: ThreadIoPriority) and its values
+_THREAD_IO_PRIORITY = 22
+_IO_VERY_LOW, _IO_NORMAL = 0, 2
+
+
+def background_io(on=True):
+    """The calling thread's I/O to Windows' very low priority (on) or back to normal: that alone, as the background
+    mode (THREAD_MODE_BACKGROUND_BEGIN) gives it. That mode also lowers the thread's CPU priority: on a busy PC such a
+    thread is not scheduled while it holds Python's GIL, and the event loop waits for it (native host/sched.rs).
+    True when set; False elsewhere, when WALK_BACKGROUND is off, or when Windows refused."""
+    if sys.platform != "win32" or not WALK_BACKGROUND:
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+        thread = ctypes.WinDLL("kernel32").GetCurrentThread
+        thread.restype = wintypes.HANDLE
+        put = ctypes.WinDLL("ntdll").NtSetInformationThread
+        put.argtypes = (wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.ULONG)
+        put.restype = ctypes.c_long
+        hint = wintypes.ULONG(_IO_VERY_LOW if on else _IO_NORMAL)
+        return put(thread(), _THREAD_IO_PRIORITY, ctypes.byref(hint), ctypes.sizeof(hint)) == 0
+    except (OSError, AttributeError):
+        return False
+
+
+class BackgroundIO:
+    """The calling thread with very low I/O priority (background_io) until end(), unless `wanted` (an Event: something
+    waits for this thread's work) is set: not entered if it is set already, left at the next poll() (between batches)
+    if it is set later. Begin and end balanced on the thread; nothing elsewhere than Windows."""
+
+    def __init__(self, wanted=None):
+        self.wanted = wanted
+        self.on = not (wanted is not None and wanted.is_set()) and background_io(True)
+
+    def poll(self):
+        if self.on and self.wanted is not None and self.wanted.is_set():
+            self.end()
+
+    @contextmanager
+    def normal(self):
+        """Normal priority for a step that holds a lock others wait on; after it as before, unless wanted by then."""
+        was = self.on
+        self.end()
+        try:
+            yield
+        finally:
+            self.on = was and not (self.wanted is not None and self.wanted.is_set()) and background_io(True)
+
+    def end(self):
+        if self.on:
+            background_io(False)
+            self.on = False
 
 
 def _marker(key, size):
@@ -127,11 +190,8 @@ def _marker(key, size):
 
 
 def cap_bytes(gb):
-    """A cap in GB (float, 0 = unlimited) as bytes; None / negative / not finite -> ValueError."""
-    gb = float(gb)
-    if not 0 <= gb <= MAX_CAP_GB:
-        raise ValueError(f"cache cap {gb!r} GB: a number from 0 to {MAX_CAP_GB:g} (0 = unlimited)")
-    return int(round(gb * GB))
+    """Convert GB to bytes, with zero indicating no limit."""
+    return _ci_native().ci_cap_bytes(sys.modules[__name__], gb)
 
 
 class NoCache:
@@ -178,6 +238,38 @@ def _inside(path, root):
         return False
 
 
+_ci_api = None
+
+
+def _ci_native():
+    global _ci_api
+    if _ci_api is not None:
+        return _ci_api
+    import fast
+    fast.require(711, "cache index")
+    if getattr(fast._ef, "CACHE_INDEX_ABI", None) != 1:
+        raise fast.NativeMissing(f"Cache index needs CACHE_INDEX_ABI 1. {fast.REBUILD}")
+    _ci_api = fast._ef
+    return _ci_api
+
+
+def _ci_read(path):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return f.read()
+    except OSError as error:
+        return _ci_native().ci_io_failure(log, None, error)
+
+
+def _ci_write(cache, tmp, path, cap, rows):
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            _ci_native().ci_emit(f, INDEX_HEADER, cap, rows)
+        os.replace(tmp, path)
+    except OSError as error:
+        return _ci_native().ci_io_failure(log, cache, error)
+
+
 class Cache(NoCache):
     """Bookkeeping, cap and eviction for one cache root. used() / wrote() / read() are thread-safe and
     cheap (any producer thread); evict(), clear() and save() take a while (the background thread, or
@@ -201,6 +293,7 @@ class Cache(NoCache):
         self._dirty = False
         self.ready = False          # the start-up walk is done
         self._walk_now = threading.Event()      # the start-up walk wanted now (walk_soon), not after WALK_DELAY_S
+        self._walk_bg = False                   # the walk's I/O has very low priority now (background_io)
         self._ready_ev = threading.Event()
         self._last_evict = None
         self._last_save = self.started
@@ -262,22 +355,11 @@ class Cache(NoCache):
         return False
 
     def _key(self, path):
-        """The tracked key ("dem/..." with '/') of a path under the root, or None (outside, not tracked)."""
-        if not path.startswith(self._prefix):
-            path = os.path.abspath(path)
-            if not path.startswith(self._prefix):
-                return None
-        key = path[len(self._prefix):]
-        if os.sep != "/":
-            key = key.replace(os.sep, "/")
-        top = key.split("/", 1)[0]
-        # a file being written: "<path>.<pid>.<thread>.tmp", or mapdata's "....tmp.npz" (numpy appends .npz)
-        if top not in MANAGED and top not in KEPT and top not in MIRRORED or key.endswith((".tmp", ".tmp.npz")):
-            return None
-        return key
+        """Return the tracked slash-separated key under this root, if any."""
+        return _ci_native().ci_key(sys.modules[__name__], self, path)
 
     def _path(self, key):
-        return os.path.join(self.root, *key.split("/"))
+        return _ci_native().ci_path(sys.modules[__name__], self, key)
 
     @staticmethod
     def _evictable(key, size):
@@ -289,130 +371,29 @@ class Cache(NoCache):
 
     # --- the producers' hooks (any thread) --------------------------------------------------------
     def used(self, path, size=None):
-        """A disk hit: last use = now (size if the caller knows it)."""
-        key = self._key(path)
-        if key is None:
-            return
-        t = self.now()
-        with self._lock:
-            e = self._entries.get(key)
-            if e is None:
-                self._entries[key] = [size, t]
-                if size is not None:
-                    self._used += size
-                if self.on_change is not None:
-                    self.on_change(key, True)
-            else:
-                e[1] = t
-                if size is not None and e[0] != size:
-                    self._used += size - (e[0] or 0)
-                    e[0] = size
-            self._dirty = True
+        """Record a hit, including its size if known."""
+        _ci_native().ci_used(self, path, size)
 
     def wrote(self, path, size=None):
-        """A file written (or replaced): its size (stat'ed when not given) and last use = now."""
-        if size is None:
-            try:
-                size = os.path.getsize(path)
-            except OSError:
-                return
-        ioprofiler.monitor.record_write(size)
-        self.used(path, size)
-        if self._cap and self._used > self._cap:
-            self._wake.set()
+        """Record a write and wake eviction if over budget."""
+        _ci_native().ci_wrote(sys.modules[__name__], self, path, size)
 
     def read(self, path):
-        """A disk hit: marked used first (a pass running now keeps it), then read; a miss leaves no entry."""
-        self.used(path)
-        data = super().read(path)
-        if data is None:
-            self.forget(path)
-        else:
-            self.used(path, len(data))
-        return data
+        """Protect the entry before the profiled disk read, then reconcile it."""
+        return _ci_native().ci_read(self, path, super())
 
     def forget(self, path):
-        """A file the producer removed itself (an undecodable tile)."""
-        key = self._key(path)
-        if key is None:
-            return
-        with self._lock:
-            e = self._entries.pop(key, None)
-            if e is not None:
-                self._used -= e[0] or 0
-                self._dirty = True
-                if self.on_change is not None:
-                    self.on_change(key, False)
+        """Drop a file removed by the producer."""
+        _ci_native().ci_forget(self, path)
 
     # --- index -----------------------------------------------------------------------------------
     def _load_index(self):
-        """Last uses from index.tsv (a damaged line is skipped, a damaged header drops the file: the
-        walk then takes the files' mtimes). Returns the saved cap (bytes) or None."""
-        path = os.path.join(self.root, INDEX_FILE)
-        try:
-            with open(path, encoding="utf-8", errors="replace") as f:
-                lines = f.read().split("\n")
-        except FileNotFoundError:
-            return None
-        except OSError as e:
-            log.warning("cache: index unreadable (%s): last uses from the files' times", e)
-            return None
-        head = lines[0].split("\t")
-        if head[0] != INDEX_HEADER:
-            log.warning("cache: index %s damaged (header %r): last uses from the files' times", path, lines[0][:60])
-            return None
-        cap = None
-        for item in head[1:]:
-            if item.startswith("cap="):
-                try:
-                    cap = cap_bytes(int(item[4:]) / GB)
-                except (ValueError, OverflowError):     # (a digit run too long for a float)
-                    cap = None
-        bad = 0
-        for line in lines[1:]:
-            if not line:
-                continue
-            parts = line.split("\t", 2)
-            try:
-                last, size, key = float(parts[0]), int(parts[1]), parts[2]
-            except (ValueError, IndexError):
-                bad += 1
-                continue
-            # a non-finite time ("nan", "-inf") would break the sort and every later save (int(nan))
-            if (size < 0 or not math.isfinite(last) or set(key.split("/")) & {"", ".", ".."}
-                    or self._key(self._path(key)) != key):
-                bad += 1
-                continue
-            # sizes are checked by the walk; a time from a clock that ran ahead must not protect a file
-            self._entries[key] = [size, min(last, self.started - 1)]
-        if bad:
-            log.warning("cache: index: %d damaged lines skipped", bad)
-        return cap
+        """Load the last uses and return the saved cap in bytes, if any."""
+        return _ci_native().ci_load_index(sys.modules[__name__], self)
 
     def save(self):
-        """Write index.tsv (atomically) if anything changed. Never for a cache left alone."""
-        if not self.managed:
-            return False
-        with self._lock:
-            if not self._dirty:
-                return False
-            rows = [f"{int(e[1])}\t{e[0]}\t{k}\n" for k, e in self._entries.items() if e[0] is not None]
-            cap = self._cap
-            self._dirty = False
-        path = os.path.join(self.root, INDEX_FILE)
-        tmp = f"{path}.{threading.get_ident()}.tmp"
-        try:
-            with open(tmp, "w", encoding="utf-8") as f:
-                f.write(f"{INDEX_HEADER}\tcap={cap}\n")
-                f.writelines(rows)
-            os.replace(tmp, path)
-        except OSError as e:
-            log.warning("cache: index not saved: %s", e)
-            with self._lock:
-                self._dirty = True
-            return False
-        self._last_save = self.now()
-        return True
+        """Publish the changed index atomically, outside the cache lock."""
+        return _ci_native().ci_save(sys.modules[__name__], self)
 
     # --- the start-up walk -----------------------------------------------------------------------
     def scan(self):
@@ -434,6 +415,9 @@ class Cache(NoCache):
                         n_seen += 1
                         if n_seen % WALK_YIELD_N == 0:
                             time.sleep(0.001)       # (the interpreter to the world's threads: WALK_YIELD_N)
+                            if self._walk_bg and self._walk_now.is_set():   # a caller waits for it now
+                                background_io(False)
+                                self._walk_bg = False
                         try:
                             if de.is_dir(follow_symlinks=False):
                                 stack.append(de.path)
@@ -456,6 +440,9 @@ class Cache(NoCache):
                         found[key] = (st.st_size, st.st_mtime)
                         if de.name.endswith(missindex.SUFFIX) and de.name[:-len(missindex.SUFFIX)].isdigit():
                             legacy.setdefault(d, []).append((int(de.name[:-len(missindex.SUFFIX)]), st.st_mtime))
+        if self._walk_bg:       # (the index rebuilt under self._lock at normal I/O priority: Cache.read / used wait on it)
+            background_io(False)
+            self._walk_bg = False
         with self._lock:
             entries = {}
             for key, (size, mtime) in found.items():
@@ -487,20 +474,11 @@ class Cache(NoCache):
     # --- cap, eviction, clear --------------------------------------------------------------------
     @property
     def cap(self):
-        return self._cap
+        return _ci_native().ci_cap(self)
 
     def set_cap(self, gb):
-        """A new cap (GB, 0 = unlimited): kept in the index, applied by the next eviction pass (at
-        once if that is due). True if it changed."""
-        b = cap_bytes(gb)
-        with self._lock:
-            if b == self._cap:
-                return False
-            self._cap = b
-            self._dirty = True
-        self._last_save = -1e18         # the cap is saved on the next tick
-        self._wake.set()
-        return True
+        """Queue a save and wake the worker if the cap changes."""
+        return _ci_native().ci_set_cap(sys.modules[__name__], self, gb)
 
     def evict(self, target=None):
         """Remove least recently used files until the tracked bytes are at most target (default:
@@ -583,16 +561,9 @@ class Cache(NoCache):
             return list(self._entries)
 
     def sizes(self, keys=None):
-        """[(key, bytes)] of the tracked files with a known size (all, or those of keys)."""
+        """Snapshot known sizes, preserving the requested key order."""
         with self._lock:
-            if keys is None:
-                return [(k, e[0]) for k, e in self._entries.items() if e[0] is not None]
-            out = []
-            for k in keys:
-                e = self._entries.get(k)
-                if e is not None and e[0] is not None:
-                    out.append((k, e[0]))
-            return out
+            return _ci_native().ci_sizes(self, keys)
 
     def _remove(self, key, floor, empty_too, mirrored_too=False):
         """Delete one tracked file unless it was used since `floor` (checked under the lock, so a
@@ -653,21 +624,11 @@ class Cache(NoCache):
 
     # --- status ----------------------------------------------------------------------------------
     def usage(self):
-        """(bytes, files) tracked now. No lock: the event loop asks (the 'cache' message), and an
-        eviction pass or an index save holds the lock for a few tenths of a second on a full cache;
-        two reads of a moment apart are good enough for the page."""
-        return self._used, len(self._entries)
+        """Read the latest byte and file counts without blocking the event loop."""
+        return _ci_native().ci_usage(self)
 
     def message(self, cleared=None):
-        """The `cache` message for the mod's settings page (cleared: bytes freed by a clear)."""
-        used, files = self.usage()
-        m = {"type": "cache", "v": MSG_VERSION, "usedBytes": int(used), "capBytes": int(self._cap),
-             "files": files, "ready": self.ready, "managed": self.managed}
-        if cleared is not None:
-            m["clearedBytes"] = int(cleared)
-        if self.pinned_bytes is not None:
-            m["pinnedBytes"] = int(self.pinned_bytes)
-        return m
+        return _ci_native().ci_message(sys.modules[__name__], self, cleared)
 
     # --- the background thread -------------------------------------------------------------------
     def disk_short(self, wait=False):
@@ -753,14 +714,19 @@ class Cache(NoCache):
         return n
 
     def _run(self):
-        self._walk_now.wait(WALK_DELAY_S)       # (at once when something needs it: walk_soon)
+        urgent = self._walk_now.wait(WALK_DELAY_S)      # (at once when something needs it: walk_soon)
         if self._closed:
             return
+        self._walk_bg = not urgent and background_io(True)     # (WALK_BACKGROUND: behind the join's reads)
         try:
             self.scan()
         except Exception:
             log.exception("cache: start-up walk failed; no eviction this session")
             return
+        finally:
+            if self._walk_bg:       # (scan left it before its lock; a walk that failed before that leaves it here)
+                background_io(False)
+                self._walk_bg = False
         # (its own thread: deleting ~200k old marker files, or a cleared cache, takes minutes on Windows; eviction must
         # not wait for it)
         threading.Thread(target=self._background, name="cache-sweep", daemon=True).start()
@@ -774,7 +740,8 @@ class Cache(NoCache):
 
     def _background(self):
         """After the start-up walk, on a thread of its own: the old 404 markers migrated, then what a clear_all moved
-        aside deleted."""
+        aside deleted (at very low I/O priority too, WALK_BACKGROUND: a thread of its own that nothing waits for)."""
+        bg = BackgroundIO()
         try:
             self.migrate_misses()
         except Exception:
@@ -784,6 +751,8 @@ class Cache(NoCache):
                 sweep_trash(self.root)
         except Exception:
             log.exception("cache: cleared folders not deleted")
+        finally:
+            bg.end()
 
     def close(self):
         """Stop the thread and save the index (the server's shutdown)."""

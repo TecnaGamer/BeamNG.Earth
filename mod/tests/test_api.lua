@@ -58,9 +58,10 @@ extensions = { hook = function(name, info) hooks[#hooks + 1] = { name, info } en
 
 local api = require('beamngEarth/api')
 
-T.check(api.version() == 1 and select(2, api.version()) == 14,
-  'version 1.14 (placeDetails; 1.13 groundHeight, frameChange; 1.12 contentChanged ...; 1.9-1.11 held, unused)')
+T.check(api.version() == 1 and select(2, api.version()) == 16,
+  'version 1.16 (placePhotos; 1.15 shapes; 1.14 placeDetails; 1.13 groundHeight, frameChange; 1.12 contentChanged ...; 1.9-1.11 unused)')
 T.check(api.has('groundHeight') and api.has('frameChange'), '1.13 features')
+T.check(api.has('shapes'), '1.15 features')
 T.check(api.has('pose') and api.has('events') and not api.has('flying'), 'features')
 T.check(api.earthVersion() == '1.8.2-beta', 'the app version from the server hello')
 
@@ -590,6 +591,79 @@ do
   T.check(n3 == nil and why3 == 'Companion server not connected', 'placeDetails: awaiting the hello: not connected, not older')
   ready = true
   beamngEarth_core.apiCaps = saved
+end
+
+-- 1.16: place photos (the app's place_photos_result, server placephotos.py; evengineer1ng, #1566)
+do
+  api._reset()
+  sent = {}
+  local row = { id = 'p1', name = 'Aberdeen Pavilion', lat = 45.4, lon = -75.69 }
+  local caps = hello.apiCaps
+  hello.apiCaps = { 'placeDetails', 'placePhotos', 'placePhotosToken' }
+  T.check(api.has('placePhotos'), 'placePhotos: has()')
+  -- off until the player allows them (settings addonPhotos): refused, nothing sent
+  local savedSettings, on = package.loaded['beamngEarth/settings'], false
+  package.loaded['beamngEarth/settings'] = { get = function(k) if k == 'addonPhotos' then return on end end }
+  local offId, offWhy = api.placePhotos({ row }, {}, print)
+  T.check(offId == nil and offWhy == api.PHOTOS_OFF and #sent == 0 and not api.placePhotosAllowed(),
+    'placePhotos: off by default: refused, nothing sent')
+  on = true
+  T.check(api.placePhotosAllowed(), 'placePhotos: allowed once the player turns them on')
+  local got
+  local id = api.placePhotos({ row, { id = 'p2', lat = 45.41, lon = -75.68 } }, { mapillaryToken = 'MLY|1|ab' },
+    function(r) got = r end)
+  local q = sent[#sent]
+  T.check(id and q.type == 'place_photos' and q.id == id and #q.places == 2 and q.places[1].name == row.name
+    and q.places[2].name == '' and q.mapillaryToken == 'MLY|1|ab', 'placePhotos: id, lat, lon, name and the token sent')
+  api._onPlacePhotos({ id = id, photos = { { id = 'p1', file = '/temp/beamngEarth/photos/a.jpg' } }, missing = { 'p2' } })
+  T.check(got and got.photos[1].id == 'p1' and got.missing[1] == 'p2' and got.error == nil, 'placePhotos: the answer')
+  got = nil
+  api._onPlacePhotos({ id = id, photos = {} })
+  T.check(got == nil, 'placePhotos: one answer only')
+  -- an app that records its connection does not list placePhotosToken: the token stays here
+  hello.apiCaps = { 'placePhotos' }
+  T.check(api.placePhotos({ row }, { mapillaryToken = 'MLY|1|ab' }, print) and sent[#sent].mapillaryToken == nil,
+    'placePhotos: no token to an app that does not take it')
+  hello.apiCaps = { 'placeDetails' }
+  local n = #sent
+  local _, older = api.placePhotos({ row }, {}, print)
+  T.check(not api.has('placePhotos') and older == 'the app is older than this mod' and #sent == n, 'placePhotos: an older app')
+  hello.apiCaps = { 'placePhotos', 'placePhotosToken' }
+  local many = {}
+  for i = 1, api.PHOTOS_MAX + 1 do many[i] = { id = 'p' .. i, lat = 1, lon = 2 } end
+  T.check(api.placePhotos(many, {}, print) == nil and api.placePhotos({ { id = 'p1', lat = 1 } }, {}, print) == nil
+    and api.placePhotos({ row }, {}) == nil and #sent == n, 'placePhotos: bad arguments refused')
+
+  -- each add-on (its Lua file) has its own share: PHOTOS_PENDING requests waiting, PHOTOS_WINDOW_PLACES a window
+  api._reset()
+  local function addon(file)
+    return assert(loadstring('local api, places, cb = ... local id, why = api.placePhotos(places, {}, cb) return id, why',
+      '@/lua/ge/extensions/' .. file))
+  end
+  local a, b = addon('a/main.lua'), addon('b/main.lua')
+  local late = {}
+  local function heard(r) late[#late + 1] = r end
+  for _ = 1, api.PHOTOS_PENDING do T.check(a(api, { row }, heard), 'placePhotos: within the share') end
+  n = #sent
+  local id3, why3 = a(api, { row }, heard)
+  T.check(id3 == nil and why3:find('^busy') and #sent == n, 'placePhotos: too many waiting refused')
+  local ok, id4 = pcall(a, api, { row }, heard)
+  T.check(ok and id4 == nil, 'placePhotos: a pcall does not hide the caller')
+  T.check(b(api, { row }, heard), 'placePhotos: another add-on is not held up')
+  api.onUpdate(api.PHOTOS_TIMEOUT_S + 1)
+  T.check(#late == api.PHOTOS_PENDING + 1 and late[1].error == 'timed out', 'placePhotos: timed out once each')
+  many[#many] = nil
+  local places = api.PHOTOS_PENDING
+  while true do
+    local nid, why = a(api, many, heard)
+    if not nid then T.check(why:find('^busy') ~= nil, 'placePhotos: the window is full') break end
+    places = places + #many
+    api._onPlacePhotos({ id = nid })
+  end
+  T.check(places <= api.PHOTOS_WINDOW_PLACES and places + #many > api.PHOTOS_WINDOW_PLACES, 'placePhotos: places a window')
+  api.onUpdate(api.PHOTOS_WINDOW_S)
+  T.check(a(api, many, heard), 'placePhotos: a new window')
+  package.loaded['beamngEarth/settings'], hello.apiCaps = savedSettings, caps
 end
 
 T.done('test_api')

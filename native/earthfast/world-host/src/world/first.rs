@@ -81,6 +81,23 @@ impl Request<'_> {
         })
     }
 
+    fn active(&self) -> Option<&Arc<Anchor>> {
+        self.client
+            .active
+            .and_then(|id| self.resources.anchors.get(id))
+    }
+
+    fn plan(&self, world: &Description) -> Option<Plan> {
+        let grid = f64::from(world.block) * world.square / 8.;
+        let frame = self.active().map(|a| (a.frame(), self.client.view.focus));
+        prepare::parse(self.msg, grid, frame).ok()
+    }
+
+    /// The player leaves the current place. This needs no free worker.
+    pub fn is_teleport(&self, world: &Description) -> bool {
+        self.kind == "prepare_anchor" && self.plan(world).is_some_and(|plan| plan.teleport)
+    }
+
     /// Call only when the backend accepts an unpainted, ungraded first
     /// revision. None leaves the request to the normal validation and
     /// provider path, including legacy clients and unsupported purposes.
@@ -99,15 +116,10 @@ impl Request<'_> {
             return Ok(None);
         }
         let side = f64::from(world.block) * world.square;
-        let old = self
-            .client
-            .active
-            .and_then(|id| self.resources.anchors.get(id));
-        let frame = old.as_ref().map(|a| (a.frame(), self.client.view.focus));
-        let Ok(plan) = prepare::parse(self.msg, side / 8., frame) else {
+        let Some(plan) = self.plan(world) else {
             return Ok(None);
         };
-        if old.is_some() && !(plan.declared || plan.carback || plan.rebase) {
+        if self.active().is_some() && !(plan.declared || plan.carback || plan.rebase) {
             return Ok(None);
         }
         self.progress(&plan.request_id)?;
@@ -140,6 +152,9 @@ impl Request<'_> {
 impl First {
     pub(super) fn is_follow(&self) -> bool {
         matches!(self.target, Target::Follow { .. })
+    }
+    pub(super) fn is_teleport(&self) -> bool {
+        matches!(&self.target, Target::Anchor(_, plan) if plan.teleport)
     }
     pub fn connection(&self) -> u64 {
         self.connection

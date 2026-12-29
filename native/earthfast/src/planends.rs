@@ -106,18 +106,25 @@ fn pts2(a: &numpy::ndarray::ArrayView2<f64>) -> Vec<[f64; 2]> {
     (0..a.nrows()).map(|i| [a[[i, 0]], a[[i, 1]]]).collect()
 }
 
-/// np.array_equal of two lines: their first two columns (cols2), or the whole arrays (shape and every value).
+/// m: two map cells' copies of one line lie this near each other, point for point (each cell keeps its points to its own
+/// rounding, some 0.04 mm apart). Compared exactly, a bridge on two cells took its own copy for another bridge that goes
+/// on from both its ends: no abutment, its approaches never raised (GitHub #2156, two of three new bridges over I-94).
+const COPY_M: f64 = 0.005;
+
+/// Are two lines one: the same number of points, each within COPY_M of the other's in every column (the first two:
+/// cols2, or all, the shapes equal)?
 fn same(a: &numpy::ndarray::ArrayView2<f64>, b: &numpy::ndarray::ArrayView2<f64>, cols2: bool) -> bool {
+    let near = |x: f64, y: f64| (x - y).abs() <= COPY_M;
     if a.nrows() != b.nrows() {
         return false;
     }
     if cols2 {
         if a.ncols() < 2 || b.ncols() < 2 {
-            return a.ncols().min(2) == b.ncols().min(2) && a.iter().zip(b.iter()).all(|(x, y)| x == y);
+            return a.ncols().min(2) == b.ncols().min(2) && a.iter().zip(b.iter()).all(|(x, y)| near(*x, *y));
         }
-        (0..a.nrows()).all(|i| a[[i, 0]] == b[[i, 0]] && a[[i, 1]] == b[[i, 1]])
+        (0..a.nrows()).all(|i| near(a[[i, 0]], b[[i, 0]]) && near(a[[i, 1]], b[[i, 1]]))
     } else {
-        a.ncols() == b.ncols() && a.iter().zip(b.iter()).all(|(x, y)| x == y)
+        a.ncols() == b.ncols() && a.iter().zip(b.iter()).all(|(x, y)| near(*x, *y))
     }
 }
 
@@ -188,4 +195,28 @@ pub fn plan_bridge_chain<'py>(bridges: Vec<PyReadonlyArray2<'py, f64>>, line: Py
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use numpy::ndarray::arr2;
+
+    /// (GitHub #2156: 44.94881, -92.95299)
+    #[test]
+    fn two_cells_copies_of_a_line_are_one() {
+        let a = arr2(&[[2727.2, -1889.6, 310.0], [2789.8, -1744.1, 312.6]]);
+        let mut b = a.clone();
+        b[[1, 0]] += 4e-5;
+        b[[0, 1]] -= 4e-5;
+        assert!(same(&a.view(), &b.view(), true) && same(&a.view(), &b.view(), false));
+        // (a twin carriageway, a line with another point, one that ends 0.5 m on: others)
+        b[[1, 0]] += 0.5;
+        assert!(!same(&a.view(), &b.view(), true) && !same(&a.view(), &b.view(), false));
+        assert!(!same(&a.view(), &arr2(&[[2727.2, -1889.6, 310.0]]).view(), true));
+        // (another height: another line only where the heights are asked)
+        let mut c = a.clone();
+        c[[0, 2]] += 5.0;
+        assert!(same(&a.view(), &c.view(), true) && !same(&a.view(), &c.view(), false));
+    }
 }
