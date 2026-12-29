@@ -469,6 +469,12 @@ Works with BeamNG.drive 0.40.6 (driven and tested on 0.40.6.0.312033 with tools/
 - Roads where map cells meet should no longer mix older and newer map data, or keep lane splits, lane rows or road heights made from a neighbouring cell whose data had not fully loaded (a stand-in cell, lane tags that could not be joined, or rail, lane or road-detail data that became available only after the roads were first loaded); such roads should now be built again from the complete, current data. Most players should never have seen this. Not seen in a game yet; found in a code review.
 - Tunnel entrance heights near bridges should be more consistent across build orders and saved areas. Roads near such tunnel entrances may be planned again once after the update. Some differences at tunnel entrances may remain.
 - **Games with the download cache on an external hard disk (Windows) should keep up better on new ground.** The server's lock and claim files, about a quarter to a third of the cache drive's file creates and deletes, now go to the temporary folder when the cache is on a local hard disk of its own and the temporary folder is on another local drive (`BNGE_LOCKS_LOCAL`: `auto` by default, `on`, `off`). Modelled, not yet measured on a hard disk. With `auto`, nothing changes on a drive that reports itself as an SSD; a drive that does not answer the question (some USB adapters) is treated as a hard disk, and `on` moves the files whatever the drive type. Neither `auto` nor `on` moves them when the cache is on a network drive, its drive is shared with other PCs (a Windows share), another PC's server used it in the last 30 days, or another server is already running on it (a second server on this PC follows the first one). A server that cannot tell where the cache's other servers keep these files keeps its own in the cache and says why in its log; one that sees another PC's server running on the same cache with its files moved should refuse to start and say why, rather than repeat that server's work. Thanks to Iliyarne.
+### Added
+- Rumble-strip playback uses the supplied recording, loops with per-tyre positional audio and fades, catches fast swept crossings between samples, and unloads its wheel sensor when disabled. See `docs/RUMBLE_STRIPS.md`.
+
+### Fixed
+- **Rumble-strip edge placement and timing.** Outside-line detection now targets a narrow band just beyond the inferred road edge instead of triggering inboard. Wheel contacts are sampled about every 20 ms with interpolated crossings for fast passes.
+- Rumble-strip wheel samples retain stable tyre indices when a node cannot be read; sensor startup retries after queue failures or a missing first report.
 - Revamped roads (preview): ramps that merge into a motorway at an angle should keep their own lanes up to the merge. Not a full fix; some gaps remain.
 - Road heights at tunnel entrances near places whose map data was briefly incomplete should no longer be saved from that incomplete data; they are built again once the data is complete. Not seen in a game yet; found in a code review.
 - Gas stations and EV chargers near places whose map data was briefly incomplete should no longer be kept in the wrong place afterwards; they are placed again once the data is complete. Not seen in a game yet; found in a code review.
@@ -1060,6 +1066,7 @@ Works with BeamNG.drive 0.40.5.
   30 s to 2 s, tunnel sides 3.9 s to 0.75 s, stations 55.6 s to 44.4 s) (PR #1283, #1315 and #1314, crunchdomo).
 
 ### New
+- **Rumble-strip audio** now uses a recording supplied by ProxyFirewall202, fades in, loops while a tyre remains on the marking, and fades out after leaving it. Detection uses each tyre's road-contact point and positional audio comes from the touching tyre(s), improving line alignment and cabin audibility.
 - **Epic Games and no-Steam launch** (new; please tell us how it goes): on Windows the app now finds BeamNG.drive
   installed from the Epic Games Store, and it can start the game without Steam on Windows and Linux (`--launch direct`, kept for later
   starts; it uses the same user folder, so your mods and settings stay put). With several copies installed it asks
