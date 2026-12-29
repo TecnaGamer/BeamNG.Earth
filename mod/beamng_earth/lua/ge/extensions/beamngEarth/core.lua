@@ -4204,6 +4204,7 @@ local function onClientEndMission()
   parking.reset()
   navgraph.reset()
   M._trafficvisuals.reset()
+  if M._rumble then M._rumble.reset() end       -- (its sounds loop until stopped)
   M._resetKeepingConnection()
 end
 
@@ -4242,6 +4243,7 @@ M.onFilesChanged = onFilesChanged
 local function onExtensionUnloaded()
   pcall(require('beamngEarth/ground').setLevel, false)     -- (the stock terrain query back)
   M._trafficvisuals.reset()
+  if M._rumble then pcall(M._rumble.reset) end
   hudapps.unhookCityZone()
   hudapps.unhookMinimapNorth()
   require('beamngEarth/minimaproads').unhook()

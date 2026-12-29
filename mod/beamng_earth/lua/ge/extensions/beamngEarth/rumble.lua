@@ -5,6 +5,14 @@ local M = {}
 
 M.ON = true
 M.SAMPLE_S = 0.02
+-- The cost: one road lookup every PROBE_S at the car while no strip road is near, and nothing else (the vehicle's
+-- sensor is stopped). Near one the sensor runs, and all tyres together look up at most one road every LOOKUP_S: each
+-- keeps its segment for SEGMENT_S or to the segment's end, and its offset is worked out from that in between.
+M.PROBE_S = 0.25
+M.PROBE_MARGIN_M = 12              -- the car this far beyond a strip road's edge still counts as near it
+M.NEAR_HOLD_S = 1.0                -- the sensor runs on this long after the last strip road
+M.LOOKUP_S = 0.05
+M.SEGMENT_S = 0.25
 M.SENSOR_STALE_S = 0.35
 M.SENSOR_START_TIMEOUT_S = 0.45
 M.SENSOR_RETRY_DELAY_S = 0.5
@@ -27,14 +35,20 @@ M.VOLUME = 1.35
 M.REFERENCE_DISTANCE_M = 1.8
 M.MAX_DISTANCE_M = 8.0
 M.SENSOR_ENABLE_COMMAND = 'if not beamngEarth_rumbleSensor then extensions.load("beamngEarth_rumbleSensor") end; if beamngEarth_rumbleSensor then beamngEarth_rumbleSensor.setEnabled(true) end'
+M.SENSOR_PAUSE_COMMAND = 'if beamngEarth_rumbleSensor then beamngEarth_rumbleSensor.setEnabled(false) end'
 M.SENSOR_DISABLE_COMMAND = 'if beamngEarth_rumbleSensor then beamngEarth_rumbleSensor.setEnabled(false); extensions.unload("beamngEarth_rumbleSensor") end'
 
 local sample, sinceTick = 0, 0        -- the sampling clock's phase; the real time since the last processed tick
-local sensorVehicleId, sensorVehicle = nil, nil
-local wheelPositions, wheelPositionsAt = nil, nil
-local lastProcessedAt, previousRoads, activeLines = nil, {}, {}
+local sensorVehicleId, sensorVehicle, armed = nil, nil, false     -- the car the sensor is loaded in; is it running
+-- wheel index -> { x, y, z, serial = the report it was in; px, py, pz, prev = its place and road at the last processed
+-- report; road = a spare road table; seg, segAt = the road segment looked up for it and when; line = the line it is on }
+local tyres = {}
+local serial, reportAt, processed = 0, nil, 0
+local nearUntil, nextLookupAt, nextProbeAt = -math.huge, -math.huge, -math.huge
+local lastGraph
+local contacts, NONE = {}, {}
 local emitters = {}
-local warnedMissingSound, warnedEmitter, warnedSensor = false, false, false
+local warnedMissingSound, warnedEmitter, warnedSensor, warnedProbe = false, false, false, false
 local sensorStart = { started = false, inFlight = false, attempts = 0, retryAt = 0, deadline = 0 }
 
 local function finite(n)
@@ -94,19 +108,23 @@ function M.confirmSensorStart(state)
   state.started, state.inFlight, state.attempts, state.retryAt = true, false, 0, 0
 end
 
--- Invoked by the vehicle-VM sensor. Reject messages from a replaced/old player vehicle.
-function M.receiveWheelPositions(id, positions)
-  if tonumber(id) ~= tonumber(sensorVehicleId) or type(positions) ~= 'table' then return false end
-  local result = {}
-  for _, p in ipairs(positions) do
-    if type(p) == 'table' then
-      local index, x, y, z = tonumber(p.index), tonumber(p.x), tonumber(p.y), tonumber(p.z)
-      if finite(index) and index >= 1 and index % 1 == 0 and finite(x) and finite(y) and finite(z) then
-        result[index] = { x = x, y = y, z = z }
+-- Invoked by the vehicle-VM sensor: index, x, y, z of each wheel in one flat list. Reject messages from a
+-- replaced/old player vehicle, and those still on their way when the sensor was stopped.
+function M.receiveWheelPositions(id, list)
+  if not armed or tonumber(id) ~= sensorVehicleId or type(list) ~= 'table' then return false end
+  serial = serial + 1
+  for i = 1, #list - 3, 4 do
+    local index, x, y, z = list[i], list[i + 1], list[i + 2], list[i + 3]
+    if finite(index) and index >= 1 and index % 1 == 0 and finite(x) and finite(y) and finite(z) then
+      local tyre = tyres[index]
+      if not tyre then
+        tyre = {}
+        tyres[index] = tyre
       end
+      tyre.x, tyre.y, tyre.z, tyre.serial = x, y, z, serial
     end
   end
-  wheelPositions, wheelPositionsAt = result, os.clockhp()
+  reportAt = os.clockhp()
   M.confirmSensorStart(sensorStart)
   return true
 end
@@ -120,30 +138,41 @@ local function queueSensor(vehicle, command)
   return ok and result ~= false
 end
 
-local function disarmSensor()
-  if sensorVehicle and sensorVehicleId then queueSensor(sensorVehicle, M.SENSOR_DISABLE_COMMAND) end
-  sensorVehicleId, sensorVehicle = nil, nil
-  wheelPositions, wheelPositionsAt, lastProcessedAt = nil, nil, nil
-  previousRoads, activeLines = {}, {}
+local function clear(t)
+  for k in pairs(t) do t[k] = nil end
+end
+
+local function forgetReports()
+  clear(tyres)
+  reportAt, processed = nil, serial
+end
+
+-- Stops the sensor, which stays loaded for the next strip road; unload: takes it out of the vehicle.
+local function disarmSensor(unload)
+  if sensorVehicle and (armed or unload) then
+    queueSensor(sensorVehicle, unload and M.SENSOR_DISABLE_COMMAND or M.SENSOR_PAUSE_COMMAND)
+  end
+  if unload then sensorVehicleId, sensorVehicle = nil, nil end
+  if not armed then return end
+  armed, nearUntil = false, -math.huge
+  forgetReports()
   sensorStart.started, sensorStart.inFlight, sensorStart.attempts, sensorStart.retryAt = false, false, 0, 0
 end
 
-local function ensureSensor(vehicle, now)
-  local ok, id = pcall(function() return vehicle:getID() end)
-  id = ok and tonumber(id) or nil
-  if not id then return false end
+local function ensureSensor(vehicle, id, now)
   if id ~= sensorVehicleId then
-    disarmSensor()
+    disarmSensor(true)
     sensorVehicleId, sensorVehicle = id, vehicle
   end
-  if sensorStart.started and wheelPositionsAt and now - wheelPositionsAt > M.SENSOR_STALE_S then
+  armed = true
+  if sensorStart.started and reportAt and now - reportAt > M.SENSOR_STALE_S then
     sensorStart.started, sensorStart.inFlight, sensorStart.attempts = false, false, 0
     sensorStart.retryAt = now + M.SENSOR_RETRY_DELAY_S
-    wheelPositions, wheelPositionsAt, lastProcessedAt = nil, nil, nil
-    previousRoads, activeLines = {}, {}
+    forgetReports()
   end
-  M.advanceSensorStart(sensorStart, now, function() return queueSensor(vehicle, M.SENSOR_ENABLE_COMMAND) end)
-  return true
+  if not sensorStart.started then
+    M.advanceSensorStart(sensorStart, now, function() return queueSensor(vehicle, M.SENSOR_ENABLE_COMMAND) end)
+  end
 end
 
 local function emitterPosition(object, pos)
@@ -205,8 +234,8 @@ local function newEmitter(index, pos)
   return nil
 end
 
-local function advanceEmitters(dt, contacts, now)
-  for index, contact in pairs(contacts) do
+local function advanceEmitters(dt, touching, now)
+  for index, contact in pairs(touching) do
     local state = emitters[index]
     if not state then
       state = newEmitter(index, contact.pos)
@@ -220,7 +249,7 @@ local function advanceEmitters(dt, contacts, now)
     end
   end
   for index, state in pairs(emitters) do
-    if not contacts[index] then
+    if not touching[index] then
       if now < (state.holdUntil or 0) then
         setGain(state, M.fadeGain(state.gain, true, dt))
       else
@@ -272,26 +301,110 @@ function M.sweptWheelContact(previousPos, previousRoad, currentPos, currentRoad)
 end
 
 -- The exact per-sample decision used by update(): prefer measured contact, then recover a fast swept crossing.
-function M.contactForSample(previousPos, previousRoad, currentPos, currentRoad, activeLine)
+-- out: a table to put a measured contact in (update() keeps one per tyre), or a new one.
+function M.contactForSample(previousPos, previousRoad, currentPos, currentRoad, activeLine, out)
   if type(currentRoad) ~= 'table' then return nil end
   local tolerance = activeLine and M.LINE_EXIT_M or M.LINE_ENTER_M
   local edgeTolerance = activeLine == 'edge' and M.EDGE_LINE_EXIT_M or M.EDGE_LINE_ENTER_M
   local line = M.wheelLineAt(currentRoad.lateral, currentRoad.halfWidth, currentRoad.oneWay,
     tolerance, edgeTolerance)
-  if line then return { line = line, pos = currentPos, swept = false } end
+  if line then
+    out = out or {}
+    out.line, out.pos, out.swept = line, currentPos, false
+    return out
+  end
   return M.sweptWheelContact(previousPos, previousRoad, currentPos, currentRoad)
 end
 
-function M.setEnabled(on)
-  M.ON = on == true
-  if not M.ON then
-    disarmSensor()
-    activeLines = {}
+-- Pure: the road at (x, y) from a kept segment (navgraph.rumbleLineAt), written into out; and how far (m) the point is
+-- past the segment's ends (0: beside it). False when the point is off that road.
+function M.roadOnSegment(seg, x, y, out)
+  local rx, ry = x - seg.x0, y - seg.y0
+  local along = rx * seg.dx + ry * seg.dy
+  local lateral = seg.dx * ry - seg.dy * rx
+  local past = math.max(0, -along, along - seg.len)
+  local halfWidth = seg.r0 + (seg.r1 - seg.r0) * math.max(0, math.min(1, along / seg.len))
+  out.lateral, out.halfWidth, out.oneWay, out.dx, out.dy = lateral, halfWidth, seg.oneWay, seg.dx, seg.dy
+  return math.abs(lateral) <= math.max(3, halfWidth + 1.5), past
+end
+
+local probeRoad = {}
+-- At most one road lookup, for the tyre that needs one most: past the end of its segment first, then the oldest. The
+-- others past the end of theirs take the new segment too where they are beside it.
+local function lookUp(nav, now)
+  if now < nextLookupAt then return end
+  local worst, most = nil, M.SEGMENT_S
+  for _, tyre in pairs(tyres) do
+    if tyre.serial == serial then
+      local need = tyre.segAt and now - tyre.segAt or math.huge
+      if tyre.seg then
+        local _, past = M.roadOnSegment(tyre.seg, tyre.x, tyre.y, probeRoad)
+        tyre.past = past
+        if past > 0 then need = need + M.SEGMENT_S + past end
+      end
+      if need >= most then worst, most = tyre, need end
+    end
   end
+  if not worst then return end
+  nextLookupAt = now + M.LOOKUP_S
+  local ok, seg = pcall(nav.rumbleLineAt, worst.x, worst.y, worst.z)
+  seg = ok and seg or nil
+  worst.seg, worst.segAt = seg, now
+  if not seg then return end
+  nearUntil = now + M.NEAR_HOLD_S
+  for _, tyre in pairs(tyres) do
+    if tyre ~= worst and tyre.serial == serial and (not tyre.segAt or tyre.seg and tyre.past > 0) then
+      local on, past = M.roadOnSegment(seg, tyre.x, tyre.y, probeRoad)
+      if on and past == 0 then tyre.seg, tyre.segAt = seg, now end
+    end
+  end
+end
+
+local function updateContacts(nav, now)
+  clear(contacts)
+  lookUp(nav, now)
+  for index, tyre in pairs(tyres) do
+    local road = tyre.road or {}
+    tyre.road = nil
+    if tyre.serial == serial and tyre.seg and M.roadOnSegment(tyre.seg, tyre.x, tyre.y, road) then
+      tyre.contact, tyre.last = tyre.contact or {}, tyre.last or {}
+      local last = tyre.last
+      local contact = M.contactForSample(last, tyre.prev, tyre, road, tyre.line, tyre.contact)
+      contacts[index] = contact
+      tyre.line = contact and not contact.swept and contact.line or nil
+      last.x, last.y, last.z = tyre.x, tyre.y, tyre.z
+      tyre.prev, tyre.road = road, tyre.prev
+    else
+      tyre.road, tyre.prev, tyre.line = tyre.prev or road, nil, nil
+    end
+  end
+  processed = serial
+end
+
+function M.setEnabled(on)
+  on = on == true
+  if M.ON and not on then M.reset() end
+  M.ON = on
+end
+
+-- Is the car driving near a road with strips? Looked up every PROBE_S unless a tyre's own lookup just told.
+local function probe(vehicle, nav, now)
+  if now < nextProbeAt or now < nextLookupAt then return end
+  nextProbeAt = now + M.PROBE_S
+  local speed = vehicle:getVelocity():length()
+  if not finite(speed) or speed < M.MIN_SPEED_MS then
+    nearUntil = -math.huge
+    return
+  end
+  if nearUntil - now > M.NEAR_HOLD_S - M.PROBE_S then return end       -- (a tyre just found it)
+  nextLookupAt = now + M.LOOKUP_S
+  local p = vehicle:getPosition()
+  if nav.rumbleLineAt(p.x, p.y, p.z, M.PROBE_MARGIN_M) then nearUntil = now + M.NEAR_HOLD_S end
 end
 
 -- The player-vehicle VM reports each wheel's ground contact point; this side maps each tyre independently.
 function M.update(dtReal, graph, running)
+  if not M.ON then return end
   local dt = math.max(0, tonumber(dtReal) or 0)
   sample, sinceTick = sample + dt, sinceTick + dt
   if sample < M.SAMPLE_S then return end
@@ -301,74 +414,47 @@ function M.update(dtReal, graph, running)
   dt, sinceTick = sinceTick, 0
 
   local now = os.clockhp()
-  if not M.ON or running == false or not graph then
+  if not armed and now < nextProbeAt and next(emitters) == nil then return end
+  local vehicle = running ~= false and graph and getPlayerVehicle and getPlayerVehicle(0) or nil
+  local id = vehicle and tonumber(vehicle:getID())
+  if not id then
     disarmSensor()
-    advanceEmitters(dt, {}, now)
+    advanceEmitters(dt, NONE, now)
     return
   end
+  if graph ~= lastGraph then      -- (new roads, or the origin moved: the kept segments and places are the old ones')
+    lastGraph = graph
+    clear(tyres)
+    processed = serial
+  end
+  if armed and id ~= sensorVehicleId then disarmSensor(true) end
 
-  local vehicle = getPlayerVehicle and getPlayerVehicle(0)
-  if not vehicle then
+  local nav = require('beamngEarth/navgraph')
+  local ok, err = pcall(probe, vehicle, nav, now)
+  if not ok and not warnedProbe then
+    log('W', 'beamngEarth', 'rumble strips, road lookup: ' .. tostring(err))
+    warnedProbe = true
+  end
+  if now >= nearUntil then
     disarmSensor()
-    advanceEmitters(dt, {}, now)
+    advanceEmitters(dt, NONE, now)
     return
   end
-  if not ensureSensor(vehicle, now) then
-    advanceEmitters(dt, {}, now)
+  ensureSensor(vehicle, id, now)
+  if not reportAt or processed == serial then
+    advanceEmitters(dt, NONE, now)
     return
   end
-
-  local speed = 0
-  local okSpeed = pcall(function() speed = vehicle:getVelocity():length() end)
-  if not okSpeed or not finite(speed) or speed < M.MIN_SPEED_MS then
-    activeLines = {}
-    previousRoads = {}
-    advanceEmitters(dt, {}, now)
-    return
-  end
-
-  if not wheelPositions or not wheelPositionsAt or now - wheelPositionsAt > M.SENSOR_STALE_S then
-    activeLines = {}
-    previousRoads = {}
-    advanceEmitters(dt, {}, now)
-    return
-  end
-
-  if lastProcessedAt == wheelPositionsAt then
-    advanceEmitters(dt, {}, now)
-    return
-  end
-
-  local nav
-  local okNav, result = pcall(require, 'beamngEarth/navgraph')
-  if okNav then nav = result end
-  local contacts = {}
-  if nav and nav.rumbleLineAt then
-    for index, pos in pairs(wheelPositions) do
-      local okRoad, road = pcall(nav.rumbleLineAt, pos.x, pos.y, pos.z)
-      local previous = previousRoads[index]
-      local contact = okRoad and road and M.contactForSample(previous and previous.pos, previous and previous.road,
-        pos, road, activeLines[index])
-      if contact and not contact.swept then
-        contacts[index] = contact
-        activeLines[index] = contact.line
-      else
-        if contact then contacts[index] = contact end
-        activeLines[index] = nil
-      end
-      if okRoad and road then previousRoads[index] = { pos = pos, road = road }
-      else previousRoads[index] = nil end
-    end
-  end
-  lastProcessedAt = wheelPositionsAt
+  updateContacts(nav, now)
   advanceEmitters(dt, contacts, now)
 end
 
+-- Everything stopped at once: the setting off, the level's end, the mod unloaded (the emitters loop on by themselves).
 function M.reset()
-  disarmSensor()
-  sample, sinceTick = 0, 0
+  disarmSensor(true)
+  sample, sinceTick, nearUntil, nextProbeAt, nextLookupAt = 0, 0, -math.huge, -math.huge, -math.huge
+  lastGraph = nil
   for index in pairs(emitters) do deleteEmitter(index) end
-  emitters = {}
 end
 
 return M

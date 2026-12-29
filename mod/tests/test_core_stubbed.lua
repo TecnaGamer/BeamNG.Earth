@@ -1078,7 +1078,11 @@ local refused = false
 for _, w in ipairs(statusLog) do if w:match('Unexpected terrain_ready %(size 1024%)') then refused = true end end
 T.check(refused and #received('prepare_terrain') > 0, 'a 1024² terrain in a 512 session is refused')
 -- a level change in a 512 session: the flat start block is the 512² one
+local rumbleResets, rumbleReset = 0, core._rumble.reset
+core._rumble.reset = function() rumbleResets = rumbleResets + 1; rumbleReset() end
 core.onClientEndMission()
+T.check(rumbleResets == 1, 'the level ends: the rumble strip sounds, which loop, are stopped')
+core._rumble.reset = rumbleReset
 local impFlat = calls.importMaps
 core.onClientStartMission()
 T.check(calls.importMaps == impFlat + 1 and tb.lastImport.path:match('beamngEarth_flat_512%.png$') ~= nil,

@@ -12,13 +12,19 @@ local positions = {
   ['front-left'] = { x = 1, y = 2, z = 0.5 },
   ['rear-left'] = { x = 3, y = 4, z = 0.5 },
 }
-local samples = Sensor.collectWheelContacts(wheels, function(id) return positions[id] end,
-  { x = 0, y = 0, z = 1 }, 16)
-T.check(#samples == 2, 'unavailable wheel node is skipped')
-T.check(samples[1] and samples[1].index == 1 and samples[2] and samples[2].index == 3,
-  'missing sample preserves each later tyre index')
-if samples[1] then T.near(samples[1].z, 0, 1e-9, 'front tyre contact uses radius') end
-if samples[2] then T.near(samples[2].z, 0, 1e-9, 'rear tyre contact uses radius') end
+local function nodeAt(id)
+  local p = positions[id]
+  if p then return p.x, p.y, p.z end
+end
+local out = {}
+T.check(Sensor.collectWheelContacts(wheels, nodeAt, 0, 0, 1, out, 16) == 8, 'unavailable wheel node is skipped')
+T.check(out[1] == 1 and out[5] == 3, 'missing sample preserves each later tyre index')
+T.near(out[4], 0, 1e-9, 'front tyre contact uses radius')
+T.near(out[8], 0, 1e-9, 'rear tyre contact uses radius')
+-- node1 and node2 are the hub's two ends: the tyre is between them, not at one of them.
+positions.inner, positions.outer = { x = 0, y = 0.7, z = 0.3 }, { x = 0, y = 0.9, z = 0.3 }
+Sensor.collectWheelContacts({ { node1 = 'inner', node2 = 'outer', radius = 0.3 } }, nodeAt, 0, 0, 1, out, 16)
+T.near(out[3], 0.8, 1e-9, 'the contact is under the middle of the hub')
 
 local previousObj = obj
 obj = setmetatable({}, { __index = function() error('disabled sensor touched vehicle API') end })

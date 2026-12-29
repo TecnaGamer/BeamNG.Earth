@@ -79,6 +79,21 @@ do
   T.check(r1 and r2 and r1.lateral * r2.lateral < 0, 'fixture: the second segment runs the opposite way')
   T.check(R.contactForSample({ x = 99, y = -1.8, z = 0 }, r1, { x = 101, y = -1.8, z = 0 }, r2) == nil,
     'keeping the lane over a node where the segments turn round: no crossing')
+  -- A tyre placed on the kept segment gets what a lookup there gives, also where the road widens.
+  nodes.a.links.b.outRadius = 5
+  for _, p in ipairs({ { 30, 2.5 }, { 80, -4 }, { 150, 3.9 }, { 199, -0.2 } }) do
+    local x, y = p[1], p[2]
+    local seg = N.rumbleLineAt(x < 100 and 10 or 110, 0, 0)
+    local kept = {}
+    local on, past = R.roadOnSegment(seg, x, y, kept)
+    local asked = N.rumbleLineAt(x, y, 0)
+    T.check(on and past == 0, 'the kept segment covers the tyre at ' .. x)
+    T.near(kept.lateral, asked.lateral, 1e-9, 'kept segment: lateral at ' .. x)
+    T.near(kept.halfWidth, asked.halfWidth, 1e-9, 'kept segment: half-width at ' .. x)
+  end
+  local _, past = R.roadOnSegment(N.rumbleLineAt(10, 0, 0), 103, 0, {})
+  T.near(past, 3, 1e-9, 'past the end of the segment')
+  T.check(not N.rumbleLineAt(50, 12, 0) and N.rumbleLineAt(50, 12, 0, R.PROBE_MARGIN_M), 'the car probe reaches further')
   map = was
 end
 
@@ -130,7 +145,7 @@ end
 function getPlayerVehicle() return car end
 local nav = require('beamngEarth/navgraph')
 -- what a wheel at (x, y) reports: rumbleSensor.lua's format
-local function wheelAt(x, y) return { { index = 1, x = x, y = y, z = 0 } } end
+local function wheelAt(x, y) return { 1, x, y, 0 } end
 local function drive(fps, seconds, each)
   for i = 1, math.floor(fps * seconds + 0.5) do
     clock = clock + 1 / fps
@@ -146,7 +161,7 @@ for _, fps in ipairs({ 30, 60, 144, 240 }) do
   local lookup = nav.rumbleLineAt
   local wheelY = 0          -- on the centre line, then in the lane
   nav.rumbleLineAt = function(x, y) return { lateral = y, halfWidth = 3.8, oneWay = false, edgeKey = 'a:b', dist = math.abs(y),
-    dx = 1, dy = 0, x = -1000, y = 0, len = 1e5, r0 = 3.8, r1 = 3.8 } end
+    dx = 1, dy = 0, x0 = -1000, y0 = 0, len = 1e5, r0 = 3.8, r1 = 3.8 } end
   local full, silent, from
   drive(fps, 1, function()
     if car.sensor then R.receiveWheelPositions(car.id, wheelAt(0, wheelY)) end

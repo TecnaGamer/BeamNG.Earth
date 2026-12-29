@@ -8,11 +8,29 @@ BeamNG.Earth plays a recorded tyre rumble while a player's tyre touches a likely
 - Volume fades in on contact and fades out after leaving. A narrow contact band plus a wider release band prevents flicker at line edges.
 - Outer-line placement uses a narrow trigger band about 0.2 m outside the graph's inferred road half-width. OSM road width is only an approximation of painted-line geometry; this offset avoids the prior clearly inboard trigger.
 - Wheel positions are sampled about every 20 ms. If a tyre crosses a candidate line between samples, the crossing point is interpolated and the cue is held briefly so the fade can rise at highway speed.
-- The game-side graph check uses wheel contact positions sampled by a small player-vehicle Lua extension; no AI or other vehicles are scanned. The contact point is estimated from each wheel node and radius.
-- Each sample carries its stable wheel index. A missing node leaves a gap in the indices rather than shifting the remaining tyres. Sensor startup retries after queue failure or a missing report; disabling the option unloads the vehicle sensor extension so it adds no per-frame vehicle-sampling work while off.
-- An offline test checks the disabled sensor callback does not access vehicle state. Full BeamNG profiler measurements still need an in-game run on the target build.
+- The game-side graph check uses wheel contact positions sampled by a small player-vehicle Lua extension; no AI or other vehicles are scanned. The contact point is the middle of the wheel's hub (between its two nodes), down by the wheel's radius.
+- Each sample carries its stable wheel index. A missing node leaves a gap in the indices rather than shifting the remaining tyres. Sensor startup retries after queue failure or a missing report.
+- A crossing between two samples compares the directions of the two road segments first: the sideways offset is signed by its segment's direction, and the next segment may run the opposite way.
+- The sounds loop until stopped: the end of the level, unloading the mod and switching the setting off stop them at once.
 - The trigger does not modify tyres, suspension, road collision or vehicle forces. It is an audio cue only.
 - Controller vibration is not included. BeamNG exposes player-configured gamepad vibration/force feedback, but no supported Lua call was found for injecting a brief mod-triggered haptic pulse. The setting therefore does not claim to provide controller vibration.
+
+## Cost
+
+- Setting off: `rumble.update` returns at once and the vehicle sensor is unloaded.
+- On, no strip road within about 12 m of the road's edge: one road lookup every 0.25 s at the car while it moves (`PROBE_S`). The sensor is stopped, so the vehicle sends nothing.
+- On, near a strip road and for 1 s after it: the sensor sends one message about 50 times a second, and all tyres together look up at most one road every 0.05 s (`LOOKUP_S`, so at most 20 a second). Each tyre keeps its road segment in between and its offset is worked out from that.
+
+`mod/tests/test_rumble_cost.lua` drives both modules at 60 fps and 30 m/s with four wheels and counts, per second (before: PR #1673 as sent):
+
+| | Road lookups | Tables made | Messages |
+|---|---|---|---|
+| Off | 0 (before: 0) | 0 (150) | 0 (0) |
+| On, far from strips | 3.7 (200) | 0 (1450) | 0 (50) |
+| On, in the lane of a strip road | 15 (200) | 50 (1650) | 50 (50) |
+| On, two tyres on the strip | 15 (200) | 50 (1750) | 50 (50) |
+
+The tables a lookup itself makes are not in these numbers. The time in the game is not measured yet.
 
 ## Where it plays
 

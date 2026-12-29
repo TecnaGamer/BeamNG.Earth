@@ -1,5 +1,6 @@
 -- Reports only the player vehicle's tyre contact points to the GE rumble-strip cue.
--- Loaded on demand by beamngEarth/rumble.lua; it does not inspect traffic vehicles or apply physics forces.
+-- Loaded and started by beamngEarth/rumble.lua near a road with strips, stopped after it (updateGFX then returns at
+-- once), unloaded with the setting off. It does not inspect traffic vehicles or apply physics forces.
 local M = {}
 
 M.SAMPLE_S = 0.02
@@ -12,92 +13,74 @@ local function finite(n)
   return type(n) == 'number' and n == n and n ~= math.huge and n ~= -math.huge
 end
 
--- wheel.node1 is the wheel centre. Moving down by its radius gives a stable approximation of the tyre's road contact.
-function M.contactPoint(center, up, radius)
-  if type(center) ~= 'table' or type(up) ~= 'table' then return nil end
+-- The tyre's road contact: the hub's middle (node1 and node2 are its two ends), down by the wheel's radius.
+function M.contactPoint(x, y, z, ux, uy, uz, radius)
   local r = tonumber(radius)
   if not finite(r) or r < 0.1 or r > 2.5 then r = 0.3 end
-  return { x = center.x - up.x * r, y = center.y - up.y * r, z = center.z - up.z * r }
+  return x - ux * r, y - uy * r, z - uz * r
 end
 
--- Keep wheel identity stable even when one node cannot be sampled. Using #entries + 1 here would
--- shift every later tyre into the missing wheel's slot and make GE-side contact/emitter state swap.
-function M.collectWheelContacts(wheelSet, getNodePosition, up, maxWheels)
-  if type(wheelSet) ~= 'table' or type(getNodePosition) ~= 'function' then return {} end
-  local keys = {}
-  for key in pairs(wheelSet) do keys[#keys + 1] = key end
-  table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
-  local entries = {}
-  for slot, key in ipairs(keys) do
+-- The wheels in a stable order. A wheel keeps its slot even when its nodes cannot be read: counting only the readable
+-- ones would shift every later tyre into the missing wheel's slot and make GE-side contact/emitter state swap.
+local slots, slotsOf = {}, nil
+local function slotKeys(wheelSet)
+  if wheelSet == slotsOf then return slots end
+  slots, slotsOf = {}, wheelSet
+  for key in pairs(wheelSet) do slots[#slots + 1] = key end
+  table.sort(slots, function(a, b) return tostring(a) < tostring(b) end)
+  return slots
+end
+
+-- Fills out with index, x, y, z of each wheel in turn; returns how many numbers. getNodePosition(id): x, y, z or nil.
+function M.collectWheelContacts(wheelSet, getNodePosition, ux, uy, uz, out, maxWheels)
+  local n = 0
+  for slot, key in ipairs(slotKeys(wheelSet)) do
     if slot > (maxWheels or M.MAX_WHEELS) then break end
     local wheel = wheelSet[key]
     if type(wheel) == 'table' and wheel.node1 ~= nil then
-      local center = getNodePosition(wheel.node1)
-      local contact = center and M.contactPoint(center, up, wheel.radius)
-      if contact then
-        entries[#entries + 1] = { index = slot, x = contact.x, y = contact.y, z = contact.z }
+      local x, y, z = getNodePosition(wheel.node1)
+      if x and wheel.node2 ~= nil then
+        local x2, y2, z2 = getNodePosition(wheel.node2)
+        if x2 then x, y, z = (x + x2) * 0.5, (y + y2) * 0.5, (z + z2) * 0.5 end
+      end
+      if x then
+        out[n + 1] = slot
+        out[n + 2], out[n + 3], out[n + 4] = M.contactPoint(x, y, z, ux, uy, uz, wheel.radius)
+        n = n + 4
       end
     end
   end
-  return entries
+  return n
 end
 
 local function nodePosition(nodeId)
-  if not obj or nodeId == nil then return nil end
-  local getter = obj.getAbsNodePosition or obj.getNodePosition
-  if type(getter) ~= 'function' then return nil end
-  local ok, a, b, c = pcall(getter, obj, nodeId)
-  if not ok then return nil end
-  -- BeamNG's vec3 values are LuaJIT cdata, so excluding cdata silently drops every wheel sample.
-  if (type(a) == 'table' or type(a) == 'userdata' or type(a) == 'cdata')
-      and finite(a.x) and finite(a.y) and finite(a.z) then
-    return { x = a.x, y = a.y, z = a.z }
-  end
-  if finite(a) and finite(b) and finite(c) then return { x = a, y = b, z = c } end
+  local ok, p = pcall(obj.getAbsNodePosition, obj, nodeId)
+  if ok and p and finite(p.x) and finite(p.y) and finite(p.z) then return p.x, p.y, p.z end
   return nil
 end
 
-local function vehicleId()
-  if not obj then return nil end
-  for _, name in ipairs({ 'getID', 'getId' }) do
-    local getter = obj[name]
-    if type(getter) == 'function' then
-      local ok, id = pcall(getter, obj)
-      id = ok and tonumber(id) or nil
-      if finite(id) and id >= 0 and id % 1 == 0 then return id end
-    end
-  end
-  return nil
-end
-
+local list, parts = {}, {}
 local function report()
   if not (obj and obj.queueGameEngineLua and wheels and type(wheels.wheels) == 'table') then return end
-  local id = vehicleId()
-  if not id then return end
+  local okId, id = pcall(obj.getID, obj)
+  if not okId or not finite(id) then return end
+  local ux, uy, uz = 0, 0, 1
+  local okUp, up = pcall(obj.getDirectionVectorUp, obj)
+  if okUp and up and finite(up.x) and finite(up.y) and finite(up.z) then ux, uy, uz = up.x, up.y, up.z end
 
-  local up = { x = 0, y = 0, z = 1 }
-  pcall(function()
-    local directionUp = obj:getDirectionVectorUp()
-    if directionUp and finite(directionUp.x) and finite(directionUp.y) and finite(directionUp.z) then
-      up = { x = directionUp.x, y = directionUp.y, z = directionUp.z }
-    end
-  end)
-
-  local contacts = M.collectWheelContacts(wheels.wheels, nodePosition, up, M.MAX_WHEELS)
-  local entries = {}
-  for _, p in ipairs(contacts) do
-    entries[#entries + 1] = string.format('{index=%d,x=%.3f,y=%.3f,z=%.3f}', p.index, p.x, p.y, p.z)
+  local n = M.collectWheelContacts(wheels.wheels, nodePosition, ux, uy, uz, list, M.MAX_WHEELS)
+  for i = 1, n, 4 do
+    parts[(i + 3) / 4] = string.format('%d,%.3f,%.3f,%.3f', list[i], list[i + 1], list[i + 2], list[i + 3])
   end
-
   -- core.lua is loaded as the beamngEarth_core GE extension, so its API is a GE global rather than a required module.
-  local code = string.format("local c=rawget(_G,'beamngEarth_core');if c and c.rumbleSensorData then c.rumbleSensorData(%d,{%s}) end",
-    id, table.concat(entries, ','))
-  pcall(obj.queueGameEngineLua, obj, code)
+  obj:queueGameEngineLua(string.format(
+    "local c=rawget(_G,'beamngEarth_core');if c and c.rumbleSensorData then c.rumbleSensorData(%d,{%s}) end",
+    id, table.concat(parts, ',', 1, n / 4)))
 end
 
 function M.setEnabled(on)
   enabled = on == true
-  elapsed = 0
+  elapsed, slotsOf = 0, nil
   if enabled then report() end
 end
 
