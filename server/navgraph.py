@@ -47,9 +47,12 @@ KMH_DEFAULT = {"motorway": 120, "trunk": 100, "primary": 80, "secondary": 70}
 # primary's 35 mph cap 55 too (the player's report KK25CFD8, 2026-11-18: "there is no 55 in Germany")
 URBAN_KMH_CAP = {"primary": 50, "secondary": 50, "tertiary": 50}
 KMH_STEP = 10
-# Sweden's limits by law where no sign says otherwise, whatever the class: 50 km/h in a built-up area, 70 outside it
-# (bashastighet, Trafikförordningen 1998:1276 3 kap. 17 §), 110 on a motorway (9 kap. 1 §). Slower classes as above.
-SE_ROADS = {"trunk", "primary", "secondary", "tertiary", "unclassified", "residential"}
+# Limits by law where no sign says otherwise, whatever the class: (built-up area, outside it, motorway) km/h, on
+# LEGAL_ROADS (slower classes as above). Sweden: 50 / 70 (bashastighet, Trafikförordningen 1998:1276 3 kap. 17 §), 110 on a
+# motorway (9 kap. 1 §). Bulgaria: 50 / 90 / 140 for cars (Закон за движението по пътищата чл. 21 (1), as amended by ДВ
+# 64/2025); its 120 on an expressway (скоростен път) is not here: Overture's classes do not tell one from a trunk road.
+LEGAL_KMH = {"SE": (50.0, 70.0, 110.0), "BG": (50.0, 90.0, 140.0)}
+LEGAL_ROADS = {"trunk", "primary", "secondary", "tertiary", "unclassified", "residential"}
 # Belgium's limits by law where no sign says otherwise (belgium.py: they differ by region). In a built-up area on every
 # ordinary road (BE_ROADS); outside one on the through roads only (BE_THROUGH): a narrow lane keeps its class's default,
 # as does a trunk road. One carriageway of a dual road takes the same limit as the others (120 by law where the two are
@@ -285,10 +288,11 @@ def road_mph(feats, i, spec, mph=True, at=0.5, country=None, de_on=False):
             return float(US_MOTORWAY_MPH[state][1 if spec.urban and city else 0])
     if country == "US" and not spec.urban and spec.cls in US_RURAL_MPH and not getattr(spec, "link", False):
         return float(US_RURAL_MPH[spec.cls])
-    if country == "SE" and spec.cls == "motorway":
-        return 110.0 / 1.609344
-    if country == "SE" and spec.cls in SE_ROADS:
-        return (50.0 if spec.urban else 70.0) / 1.609344
+    legal = LEGAL_KMH.get(country)
+    if legal is not None and spec.cls == "motorway":
+        return legal[2] / 1.609344
+    if legal is not None and spec.cls in LEGAL_ROADS:
+        return (legal[0] if spec.urban else legal[1]) / 1.609344
     if country == "BE":
         law = _be_kmh(feats, i, spec)
         if law is not None:
@@ -584,9 +588,10 @@ def build(frame, feats_list, elev, centre, urban_fn=None, window=WINDOW_M, decks
         if feats is None or len(feats) == 0:
             continue
         rspecs = roads.road_specs(feats, urban_fn, widths, left_hand)      # the roads the road tiles (and their props) see
+        navspecs = roads.navigation_specs(feats, rspecs, left_hand)        # (the way traffic runs on them)
         bspecs = roads.bridge_specs(feats)
         tspecs = roads.tunnel_specs(feats)
-        specs = [sp if sp is not None else bs if bs is not None else ts for sp, bs, ts in zip(rspecs, bspecs, tspecs)]
+        specs = [sp if sp is not None else bs if bs is not None else ts for sp, bs, ts in zip(navspecs, bspecs, tspecs)]
         rules = feats.rules
         sub = rules.get("subclass")
         con = rules.get("connectors")
@@ -1515,8 +1520,14 @@ def _signals(arms, approaches, nodes, left_hand=False, ring=None, lines=(), sign
                         q = next((at for at in (np.array([px, py]) + side * (spec.width / 4 * share)
                                                 for share in (1.0, 0.75, 0.5, 0.25)) if own(at)), np.array([px, py]))
             phase = 0 if abs(float(dnp.matmul(u, axis))) > 0.7 else 1
+            last = []               # ((x, y), its height): the spot taken is the last one asked
+
             def support(x, y):
-                return float(np.asarray(ground(x, y)).reshape(-1)[0]) + 0.15 if ground is not None else jz + 0.15
+                if ground is None:
+                    return jz + 0.15
+                if not last or last[0] != (x, y):
+                    last[:] = [(x, y), float(np.asarray(ground(x, y)).reshape(-1)[0]) + 0.15]
+                return last[1]
             # the head's prop where furniture.junction_props stands it (the switchable stock boom replaces it); none
             # where no spot is clear of the carriageways (no prop there either)
             pp = None
@@ -1565,6 +1576,7 @@ def road_rules(country):
             "country": c, "mph": c in MPH_COUNTRIES}
 
 
+NEAREST_LOOK_M = 100e3      # _nearest_runway looks among the runways this near first (the database's latitude index)
 _NEAREST = {}       # (id(db), lat, lon) -> (db, runway index): geo_rules asks country_near then region_near there
 
 
@@ -1575,7 +1587,16 @@ def _nearest_runway(db, lat, lon):
     if hit is not None and hit[0] is db:
         return hit[1]
     import airports
-    i = int(np.argmin(airports._hav(lat, lon, db._mid[:, 0], db._mid[:, 1])))
+    i = None
+    near = getattr(db, "_near_mid", None)
+    c = near(lat, lon, NEAREST_LOOK_M) if near is not None else None
+    if c is not None and len(c):        # (in ascending order: the first of two as near stays the first)
+        d = airports._hav(lat, lon, db._mid[c, 0], db._mid[c, 1])
+        k0 = int(np.argmin(d))
+        if d[k0] <= NEAREST_LOOK_M - 1000.0:       # (none outside the look can be nearer)
+            i = int(c[k0])
+    if i is None:                       # (none that near: all of them)
+        i = int(np.argmin(airports._hav(lat, lon, db._mid[:, 0], db._mid[:, 1])))
     if len(_NEAREST) > 64:
         _NEAREST.clear()
     _NEAREST[k] = (db, i)

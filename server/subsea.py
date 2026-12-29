@@ -78,6 +78,10 @@ MID_JOIN_M = 0.5            # m past a bore's half width an end may lie to be a 
 MID_JOIN_SKIP = 3           # ... its nearest sample at least this many (STEP m each) from the bore's ends
 APPROACH_K = (10., 5.)      # m per %: the curve limits tried after K where the network cannot be solved on it
 APPROACH_HOLD_M = 90.0
+# (one shorter than grading.APPROACH_BLEND_M: its road goes back to its own height over its last quarter alone where that
+# climbs no more than this mean grade there and the road would go over a bank at the mouth otherwise, or where another
+# tunnel begins at its end; else over its whole length)
+APPROACH_BACK_GRADE = 0.10
 HOLD_ROUNDS = 8             # the hold and the approaches' second solve at most this often, till nothing moves HOLD_DONE_M
 # (the floors apart the hold still makes one, fully / not at all: bores side by side in one row are one level whatever
 # each one's own ground asked (the Burnley Tunnel's west bores solved 1.9 m apart: held by halves, a 5 % ramp inside
@@ -172,11 +176,17 @@ def _survey(owner, c, s, wet, t, w, upper):
 
 def _road_portals(owner, chains, active, ends, ground):
     """(standard roads) The chains' "portal" heights where their road comes to them well under the ground of the portal
-    itself: {(chain, end): height}. The elevation has the top of the portal's wall there: Fort McHenry's east portals stood
-    8 m over their approach's last metres, so the road climbed the wall, the mouth was covered, and the 370 m behind it
-    had too little ground over them for a roof. The dry tunnels' rule (grading.MOUTH_RULES, earthfast tunnel_mouth_ramps:
-    the highest line under the approach's ground no steeper than its class of road) on the raw ground, its roads read
-    from every cell in reach, so every process gets the same."""
+    itself: {(chain, end): height}, the first of _road_lines'."""
+    return {k: float(line[0]) for k, line in _road_lines(owner, chains, active, ends, ground).items()}
+
+
+def _road_lines(owner, chains, active, ends, ground):
+    """{(chain, end): the heights of the road's own line every grading.MOUTH_STEP_M from the portal outward} where the
+    road comes to a free portal well under the ground of the portal itself. The elevation has the top of the portal's
+    wall there: Fort McHenry's east portals stood 8 m over their approach's last metres, so the road climbed the wall,
+    the mouth was covered, and the 370 m behind it had too little ground over them for a roof. The dry tunnels' rule
+    (grading.MOUTH_RULES, earthfast tunnel_mouth_ramps: the highest line under the approach's ground no steeper than its
+    class of road) on the raw ground, its roads read from every cell in reach, so every process gets the same."""
     import grading
     import mapcells
     import roads
@@ -233,8 +243,7 @@ def _road_portals(owner, chains, active, ends, ground):
         np.asarray([pair.get((i, 1 - e), -1) for i, e, _g, _r in free], np.int64),
         np.asarray([chains[f[0]]["s"][-1] for f in free], np.float64), lxy, lst, [float(v) for v in grading.MOUTH_RULES], own)
     z, zs = np.asarray(z, np.float64), np.asarray(zs, np.int64)
-    return {(i, e): float(z[zs[n]]) for n, (i, e, _g, _r) in enumerate(free)
-            if zs[n + 1] > zs[n]}
+    return {(i, e): z[zs[n]:zs[n + 1]] for n, (i, e, _g, _r) in enumerate(free) if zs[n + 1] > zs[n]}
 
 
 def _one_profile(owner, chains, active, ends, ground, mid=None):
@@ -242,7 +251,7 @@ def _one_profile(owner, chains, active, ends, ground, mid=None):
     tunnels' floors, one array over the active chains' samples as the solves below give them; {(chain, end): (xy (n, 2)
     from the portal outward, the solved heights there, the road's own surface there)}; the tunnels' samples on a pinned portal's side), or None: no free portal has an approach to carry it on, a
     free end lies under water, or the network cannot be solved so (the caller solves it as before)."""
-    import roads
+    import grading
     mid = mid or {}
     lines = []
     for gk in sorted(ground or {}, key=str):
@@ -293,13 +302,62 @@ def _one_profile(owner, chains, active, ends, ground, mid=None):
             steep.add((i, e))
     if not ext:
         return None
-    for trial in ([ext] if not steep else [ext, {k: v for k, v in ext.items() if k not in steep}]):
-        if not trial:
-            break
-        got = _one_solve(owner, chains, active, ends, trial, mid)
+    got = _one_solve(owner, chains, active, ends, ext, mid)
+    if got is not None or not steep:
+        return got
+    # (a steep end's surface is the bank the elevation has over the mouth, a railway's or the hill's: its road runs under
+    # it on the line it comes in on, _road_lines. Pinned on top of that bank the Harbor Tunnel's north mouths stood 6 m
+    # over their road, which climbed the bank in 20 m, and no tunnel was built for the 190 m behind them)
+    lines = _road_lines(owner, chains, active, ends, ground)
+    under = {k: v for k, v in ext.items() if k not in steep}
+    for k in sorted(steep & lines.keys()):
+        pts, g = ext[k]
+        at = float(chains[k[0]]["s"][1] - chains[k[0]]["s"][0]) * np.arange(len(g))
+        line = dnp.interp(at, grading.MOUTH_STEP_M * np.arange(len(lines[k])), lines[k])
+        under[k] = (pts, np.where(at <= grading.MOUTH_STEP_M * (len(lines[k]) - 1), np.minimum(g, line), g))
+    for trial in ([under] if steep & lines.keys() else []) + [{k: v for k, v in ext.items() if k not in steep}]:
+        got = _one_solve(owner, chains, active, ends, trial, mid) if trial else None
         if got is not None:
-            return got
+            # (the cut is the one under the road's own surface, bank and all)
+            return got[0], {k: (xy, za, ext[k][1]) for k, (xy, za, _g) in got[1].items()}, got[2]
     return None
+
+
+def _approach_blends(owner, approaches):
+    """{(chain, end): the metres before its outer end over which the solved approach's road goes back to its own height}
+    of approaches (_one_solve's; earthfast tunnel_approach_blends), said once here for the grading that lays them on the
+    road plans and for the lane check that reads them there (grading._approach_plans, roads._lanes_in_box). The tunnels at
+    a short one's end are read from the cells round that end, so every process gets the same."""
+    import grading
+    import mapcells
+    keys = sorted(approaches)
+    if not keys:
+        return {}
+    xys = [np.asarray(approaches[k][0], np.float64)[:, :2] for k in keys]
+    cells, pool = {}, {}
+    r = STEP + APPROACH_NODE_M
+    for xy in xys:
+        if hasattr(owner, "_load") and float(dnp.hypot(*np.diff(xy, axis=0).T).sum()) < grading.APPROACH_BLEND_M:
+            q = xy[-1] + np.array([(-r, -r), (-r, r), (r, -r), (r, r)])
+            la, lo, _ = owner.frame.enu_to_geodetic(q[:, 0], q[:, 1], np.zeros(len(q)))
+            for a, b in zip(np.asarray(la), np.asarray(lo)):
+                ck = mapcells.cell_of(float(a), float(b))
+                cells[str(ck)] = ck
+    for k in sorted(cells):
+        owner._load(cells[k], pool, {})
+    tunnels = [xy for xy in (np.asarray(pool[k][1], np.float64)[:, :2] for k in sorted(pool, key=str))
+               if len(xy) >= 2 and np.isfinite(xy).all()]
+    fast.require(710, "tunnel_approach_blends")
+    got = np.asarray(fast._ef.tunnel_approach_blends(
+        np.ascontiguousarray(np.concatenate(xys).reshape(-1)),
+        np.ascontiguousarray(np.concatenate([np.asarray(approaches[k][1], np.float64) for k in keys])),
+        np.ascontiguousarray(np.concatenate([np.minimum(np.asarray(approaches[k][1], np.float64)
+                                                        - np.asarray(approaches[k][2], np.float64), 0.0) for k in keys])),
+        np.r_[0, np.cumsum([len(xy) for xy in xys])].astype(np.int64),
+        np.ascontiguousarray(np.concatenate(tunnels).reshape(-1)) if tunnels else np.zeros(0),
+        np.r_[0, np.cumsum([len(xy) for xy in tunnels])].astype(np.int64), float(grading.APPROACH_BLEND_M),
+        float(APPROACH_BACK_GRADE), float(STEP), float(APPROACH_NODE_M), float(APPROACH_COS)), np.float64)
+    return {k: float(v) for k, v in zip(keys, got)}
 
 
 def _approaches_again(z, held, k0, targets, weights, lowers, uppers, params, offsets, spans):
@@ -622,11 +680,12 @@ def _profiles(owner, comp, pool, roads_ground=None):
                     result[k] = dnp.interp(s, chains[i]["s"], z[offsets[j]:offsets[j + 1]])
                     # (the part's points on a pinned portal's side: no box there, roads.TunnelProfiles._solve)
                     olds[k] = dnp.interp(s, chains[i]["s"], old[offsets[j]:offsets[j + 1]].astype(np.float64)) > .5
-            # (each approach under the part its portal is an end of: (is it the part's last point, xy, z))
-            approaches = {}
+            # (each approach under the part its portal is an end of: (is it the part's last point, xy, z, the road's own
+            # surface, the metres before its outer end over which the road goes back to it))
+            approaches, blends = {}, _approach_blends(owner, appr)
             for (i, e), (xy, za, ga) in sorted(appr.items()):
                 key, rev = chains[i]["keys"][e]
-                approaches.setdefault(key, []).append((bool((e == 1) != rev), xy, za, ga))
+                approaches.setdefault(key, []).append((bool((e == 1) != rev), xy, za, ga, blends[(i, e)]))
             # (the ends joined to another bore inside the tunnel: no mouth there, roads.TunnelProfiles._solve)
             joins = set()
             for (i, at) in sorted(mid):

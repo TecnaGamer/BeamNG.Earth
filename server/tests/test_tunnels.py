@@ -231,6 +231,34 @@ class LowArch(unittest.TestCase):
         self.assertLess(P[:, 2].max(), 15.0 + max(roads.PORTAL_GROUND_M, portals.LOOKS[3][4] if portals.ON else 0) + 0.01)
 
 
+    def test_a_tube_too_low_for_its_way_stays_under_a_road(self):
+        # GitHub #1688, #1292 (roads.MAPPED_RANGES): a farm track's 40 m under a motorway's 5 m bank, too short for its
+        # floor to go down the 0.9 m its clearance asks for. Opened, its trench ran 4 m deep through the motorway.
+        from test_roads import features, FRAME, LON, M_LON
+
+        def bank(la, lo):
+            e = (np.asarray(lo) - LON) * M_LON
+            return 10.0 + np.where(np.abs(e) < 15.0, 5.0, 0.0)
+
+        def tubes(over):
+            lines, cls, fl = [[(-20, 0), (20, 0)]], ["service"], [(0, "is_tunnel")]
+            if over:
+                lines, cls = lines + [[(0, -100), (0, 100)]], cls + ["motorway"]
+            f = features(lines, cls, flags=fl)
+            tp = roads.TunnelProfiles(FRAME, lambda key: f, bank)
+            return [c for c in roads._tunnel_chunks(tp, [f], (-128.0, -128.0, 128.0, 128.0)) if c.get("tunnel")]
+        with mock.patch.object(roads, "MAPPED_RANGES", lambda: True):
+            self.assertFalse(tubes(False), "(no road over it: an open cutting, as before)")
+            tube = tubes(True)
+        self.assertTrue(tube, "covered under the motorway")
+        self.assertLess(max(c["tunnel_h"] for c in tube) + 10.0 + roads.UNDER_ROAD_SOIL_M, 15.0, "under its lanes")
+
+    def test_the_lowest_tube_under_a_road(self):
+        room = lambda h: h + roads.UNDER_ROAD_SOIL_M - roads.BORE_FIT_M      # noqa: E731
+        self.assertEqual(roads.low_tube_under(room(5.0), 3.6), 3.6)
+        self.assertAlmostEqual(roads.low_tube_under(room(3.0), 3.6), 3.0)
+        self.assertIsNone(roads.low_tube_under(room(2.5), 3.6), "no room for one")
+
     def test_a_motorway_s_low_arch_is_concrete(self):
         # the Gotthard road tunnel's portal at Goeschenen (a cut-and-cover box under a meadow) stood as a park's stone arch
         from test_roads import features, FRAME, LON, M_LON
@@ -538,6 +566,31 @@ class TwinTunnels(unittest.TestCase):
         self.assertFalse(m[mid_row, (xs > 20) & (xs < 200)].any())
 
 
+class LineNearTest(unittest.TestCase):
+    def test_many_points_at_once_are_the_same_as_one_by_one(self):
+        r = np.random.default_rng(1)
+        for k in range(60):
+            xy, ln = (np.cumsum(r.normal(0, 3, (int(n), 2)), 0) for n in (r.integers(1, 90), r.integers(2, 60)))
+            if k % 3 == 0:                      # (ties: the first of equal segments)
+                xy, ln = np.round(xy), np.round(ln)
+            with mock.patch.object(roads, "LINE_NEAR_CELLS", int(r.choice([1, 100, 1 << 16]))):
+                d, q = roads._line_near(xy, ln)
+            one = [roads._line_near(xy[i:i + 1], ln) for i in range(len(xy))]
+            self.assertEqual(d.tobytes(), b"".join(o[0].tobytes() for o in one))
+            self.assertEqual(q.tobytes(), b"".join(o[1].tobytes() for o in one))
+            a, v = ln[:-1], np.diff(ln, axis=0)
+            for p, e in zip(xy, d):
+                t = np.clip(((p - a) * v).sum(1) / np.maximum((v * v).sum(1), 1e-12), 0.0, 1.0)
+                self.assertAlmostEqual(np.hypot(*(a + t[:, None] * v - p).T).min(), e, places=9)
+
+    def test_lines_apart_by_their_boxes(self):
+        a, b, c = line(0, 100), line(0, 100, y=30.0) + [150.0, 0.0], line(0, 10)
+        c[1] = np.nan
+        g = roads._box_gaps([a, b, c, a[:0]])
+        self.assertEqual((g[0, 1], g[1, 0], g[0, 0]), (50.0, 50.0, 0.0))
+        self.assertTrue(np.isnan(g[2:]).all() and np.isnan(g[:, 2:]).all(), "not known: looked at")
+
+
 class FloorAt(unittest.TestCase):
     def test_in_the_tube_and_beside_it(self):
         # a teleport into a park arch: the car on its floor, not the soil over it
@@ -681,7 +734,7 @@ class MeetingTubes(unittest.TestCase):
         found = []
         for z in (0.0, 9.0):            # (the approach at the tube's level; one far over it is no neighbour)
             tunnels = types.SimpleNamespace(parts=lambda cells, box: parts, height=lambda fid: roadmesh.TUNNEL_H,
-                                            mouth=lambda fid: (False, True), frame=FRAME,
+                                            mouth=lambda fid: (False, True), frame=FRAME, cell_fn=lambda key: f,
                                             elev=lambda la, lo, z=z: np.full(np.shape(la), z))
             mesh = roadmesh.tunnel(roads._tunnel_chunks(tunnels, [f], (-100.0, -100.0, 100.0, 100.0)), (0.0, 0.0, 0.0))
             tri = np.asarray(mesh[0])[np.asarray(mesh[1])]
@@ -776,7 +829,8 @@ class MeetingTubes(unittest.TestCase):
             gaps = self._open_rays(self._mesh(parts), parts)
             self.assertGreater(gaps, 0, "the test sees the gaps beside the arms")
             # (the walls at the tubes' ends close these too since they reach the next tube's)
-            with mock.patch.object(roads, "_is_fork", lambda *_: False):
+            # (the ring's pieces first: by id the arms take other partners then, and these rays miss their gaps)
+            with mock.patch.object(roads, "_is_fork", lambda *_: False), mock.patch.object(roads, "_by_id", list):
                 self.assertGreater(self._open_rays(self._mesh(parts), parts), gaps, "and those of one straight tube round both")
 
     def test_a_tube_that_gets_lower_is_closed_over_the_lower_one(self):
@@ -818,6 +872,11 @@ class MeetingTubes(unittest.TestCase):
         self.assertTrue(self._roofed(self._mesh([a, b]), [(0.6, 3.4), (1.2, 3.0)]).all())
 
 
+class Flat:
+    """A frame whose roads are drawn by the test's own mapgeom.enu_xy."""
+    geodetic_to_enu = None
+
+
 class MouthsKeptOpen(unittest.TestCase):
     def test_a_mouth_whose_last_metres_are_a_cutting_stays_open(self):
         # (Tromso's Breivik mouth, seen in the game: the tunnel's last 3.3 m in the open, its road from there on: that
@@ -840,7 +899,7 @@ class MouthsKeptOpen(unittest.TestCase):
             with mock.patch.object(roads, "road_specs", return_value=[sp]), \
                     mock.patch.object(roads, "ground_parts", return_value=[road]), \
                     mock.patch.object(roads.mapgeom, "enu_xy", lambda feats, frame, ring: (ring[:, 0], ring[:, 1])):
-                got = roads.spare_carriageways(mask, [tube], [Feats()], None, 0.0, 0.0, 1.0, ends)
+                got = roads.spare_carriageways(mask, [tube], [Feats()], Flat(), 0.0, 0.0, 1.0, ends)
             self.assertEqual(bool((got == mask).all()), kept)
         self.assertEqual(roads._open_ends(types.SimpleNamespace(), [], None), [])
 
@@ -863,8 +922,8 @@ class MouthsKeptOpen(unittest.TestCase):
         with mock.patch.object(roads, "road_specs", return_value=[Spec(7.4, "paved", False, "residential")]), \
                 mock.patch.object(roads, "ground_parts", return_value=[street]), \
                 mock.patch.object(roads.mapgeom, "enu_xy", lambda feats, frame, ring: (ring[:, 0], ring[:, 1])):
-            got = roads.spare_carriageways(mask, [tube], [Feats()], None, 0.0, 0.0, 1.0, (), u)
-            old = roads.spare_carriageways(mask, [tube], [Feats()], None, 0.0, 0.0, 1.0)
+            got = roads.spare_carriageways(mask, [tube], [Feats()], Flat(), 0.0, 0.0, 1.0, (), u)
+            old = roads.spare_carriageways(mask, [tube], [Feats()], Flat(), 0.0, 0.0, 1.0)
         self.assertFalse(old[20, 15], "the test sees the wall")
         self.assertTrue(got[15:25, 15].all(), "open where the ground falls across the lanes")
         self.assertFalse(got[15:25, 9:15].any(), "closed under the street")
@@ -892,7 +951,8 @@ class RoadsAtTubes(unittest.TestCase):
             def __len__(self):
                 return 1
         tunnels = types.SimpleNamespace(parts=lambda cells, box: [tube], elev=lambda la, lo: np.full(len(la), 6.0),
-                                        heights={"t.0#0": tube_h} if tube_h else {}, mouths={})
+                                        heights={"t.0#0": tube_h} if tube_h else {}, mouths={},
+                                        cell_fn=lambda key: None)       # (the street runs into no tunnel)
         x, y = np.asarray(x, float), np.asarray(y, float)
         with mock.patch.object(roads, "road_specs", return_value=[Spec(8.0, "paved", False, "residential")]), \
                 mock.patch.object(roads, "ground_parts", return_value=[street]), \
@@ -938,6 +998,87 @@ class RoadsAtTubes(unittest.TestCase):
                     self.assertTrue(mask[j, i], (i, j, q.tolist()))
 
 
+class StreetsByBoxes(unittest.TestCase):
+    """roads._street_runs and _hold_streets ask the kernels about what is near only: the same bytes as all of it asked."""
+
+    def _place(self, seed):
+        rng = np.random.default_rng(seed)
+        size = float(rng.choice([128.0, 512.0]))
+
+        def line(n, step):
+            a = np.cumsum(rng.normal(0.0, 0.3, n)) + rng.uniform(0.0, 2 * np.pi)
+            p = np.c_[np.cumsum(np.cos(a)), np.cumsum(np.sin(a))] * step
+            return p - p[n // 2] + rng.uniform(-size / 2, size / 2, 2)
+        parts = [line(int(rng.integers(2, 40)), 12.0) for _ in range(int(rng.integers(1, 9)))]
+        starts = np.cumsum([0] + [len(p) for p in parts]).astype(np.int64)
+        tubes = (np.concatenate([np.c_[p, rng.uniform(-9.0, -5.0, len(p))] for p in parts]), starts,
+                 rng.uniform(5.0, 12.0, len(parts)), rng.uniform(4.0, 7.0, len(parts)),
+                 rng.choice([0.0, 4.75], (len(parts), 2)))
+        return rng, size, line, tubes
+
+    def test_same_bytes(self):
+        import fast
+        held = found = 0
+        for seed in range(60):
+            rng, size, line, tubes = self._place(seed)
+            runs, widths = [], []
+            for _ in range(12):
+                xy, w = line(int(rng.integers(2, 30)), float(rng.choice([1.0, 9.0, 40.0]))), float(rng.uniform(2.0, 9.0))
+                want = fast._ef.street_runs_over_tubes(np.ascontiguousarray(xy), w, roads.STREET_OVER_STEP_M, *tubes)
+                got = roads._street_runs(xy, w, tubes)
+                self.assertEqual([r.tobytes() for r in got], [r.tobytes() for r in want], seed)
+                runs += want
+                widths += [w] * len(want)
+            found += len(runs)
+            if not runs:
+                continue
+            xy = np.concatenate(runs)
+            streets = (np.c_[xy, rng.uniform(-1.0, 1.0, len(xy))], np.cumsum([0] + [len(r) for r in runs]).astype(np.int64),
+                       np.asarray(widths), *tubes)
+            at = np.arange(-size / 2, size / 2, 2.0)
+            e, n = (v.ravel() + rng.normal(0.0, 1e-9, v.size) for v in np.meshgrid(at, at))
+            z = rng.uniform(-9.0, 1.0, len(e))
+            opened = [(line(5, 20.0), 4.0) for _ in range(int(rng.integers(0, 3)))]
+            want, got = z.copy(), z.copy()
+            fast._ef.hold_streets_over_tubes(want, e, n, *streets, *roads._joined([p[0] for p in opened], 2),
+                                             np.array([p[1] for p in opened], np.float64))
+            roads._hold_streets(got, e, n, streets, opened)
+            self.assertEqual(got.tobytes(), want.tobytes(), seed)
+            held += int((want != z).sum())
+        self.assertGreater(found, 100)
+        self.assertGreater(held, 1000)
+
+    def test_holes_filled_by_the_roads_near_them(self):
+        every, filled, left = roads._ground_roads, 0, 0
+        for seed in range(40):
+            rng, size, line, _tubes = self._place(seed)
+            rings = [line(int(rng.integers(2, 12)), float(rng.choice([4.0, 30.0]))) for _ in range(25)]
+            specs = [Spec(float(rng.uniform(3.0, 14.0)), "paved", False, "primary") for _ in rings]
+
+            class Feats:
+                ids = [f"r{i}" for i in range(len(rings))]
+
+                def __len__(self):
+                    return len(rings)
+            at = line(2, 1.0)[0] * 0.5
+            iy, ix = (int(v + size / 2) for v in (at[1], at[0]))
+            mask = np.zeros((int(size), int(size)), bool)
+            mask[max(iy - 9, 0):iy + 9, max(ix - 12, 0):ix + 12] = True
+            tube = ("t.0#0", Spec(10.0, "paved", False, "primary"), line(3, 9.0), np.zeros(3), 0.0)
+            with mock.patch.object(roads, "road_specs", return_value=specs), \
+                    mock.patch.object(roads, "ground_parts", lambda feats, i: [rings[i]]), \
+                    mock.patch.object(roads.mapgeom, "enu_xy", lambda feats, frame, ring: (ring[:, 0], ring[:, 1])):
+                got = roads.spare_carriageways(mask, [tube], [Feats()], Flat(), 0.0, 0.0, 1.0)
+                with mock.patch.object(roads, "_ground_roads", lambda p, c, f, ends, box: every(p, c, f, ends)):
+                    want = roads.spare_carriageways(mask, [tube], [Feats()], Flat(), 0.0, 0.0, 1.0)
+                holes = (at[0] - 12, at[1] - 9, at[0] + 12, at[1] + 9)
+                left += 25 - len(every([tube], [Feats()], Flat(), (), holes))
+            self.assertEqual(got.tobytes(), want.tobytes(), seed)
+            filled += int((want != mask).sum())
+        self.assertGreater(filled, 100)
+        self.assertGreater(left, 100)
+
+
 class SectionFloors(unittest.TestCase):
     def test_a_floor_is_not_cut_by_the_section_before_it(self):
         # (Fort McHenry, seen in the game: 14 m bores 14 m apart on a 5 % slope, each in two sections that meet end on:
@@ -948,7 +1089,9 @@ class SectionFloors(unittest.TestCase):
                   for y in (0.0, 14.0) for x0 in (-60.0, 0.0)]
         for r, c in roadmesh.trim_overlaps(roadmesh.ribbon_pairs(chunks)):
             self.assertAlmostEqual(float(np.min(np.hypot(*(r[0] - r[1]).T))), 14.6, places=6)
-        got = roadmesh.trim_overlaps(roadmesh.ribbon_pairs([{**c, "tunnel": False} for c in chunks]))
+        # (a deck that runs on from another's end is not cut past it either, TRIM_RUN_ON_M: off here, to see the cut)
+        with mock.patch.object(roadmesh, "TRIM_RUN_ON_M", 0.0):
+            got = roadmesh.trim_overlaps(roadmesh.ribbon_pairs([{**c, "tunnel": False} for c in chunks]))
         self.assertLess(min(float(np.min(np.hypot(*(r[0] - r[1]).T))) for r, c in got), 12.0, "the test sees the cut")
 
 
@@ -1431,6 +1574,68 @@ class Underwater(unittest.TestCase):
         box = (-256.0, -64.0, 256.0, 64.0)
         self.assertTrue(tp.parts([f], box) or tp.open_parts([f], box))
         self.assertFalse(self.fresh(tp, f).drowned((str(f.ids[0]), 0), roads.tunnel_parts(f, 0)[0]))
+
+    def test_the_graders_answer_is_the_same_before_and_after_a_solve(self):
+        """A solve takes the dry tunnels that only cross the wet one out of its marks again (subsea's membership): a cell
+        planned after a neighbour's solve got another answer, so other ramps, than one planned before it."""
+        import subsea
+        tp, f = self.setup(20.0)
+        dry, ring = (str(f.ids[0]), 0), roads.tunnel_parts(f, 0)[0]
+        before = self.fresh(tp, f).drowned(dry, ring)
+
+        def profiles(owner, comp, pool, ground):
+            return {}, {k: str(k[0]) != dry[0] for k in comp}       # (the first piece is a dry tunnel of its own)
+        solved = self.fresh(tp, f)
+        with mock.patch.object(subsea, "profiles", profiles):
+            solved.parts([f], (-256.0, -64.0, 256.0, 64.0))
+        self.assertFalse(solved._drowned[solved._part_id(solved._canon_key(dry))], "(the solve's own mark)")
+        self.assertEqual(solved.drowned(dry, ring), before)
+        asked = self.fresh(tp, f)
+        asked.drowned(dry, ring)
+        self.assertEqual(asked._drowned, {}, "a question marks nothing for the solves")
+
+    def test_an_answer_from_water_read_short_is_not_kept(self):
+        import revisit
+        tp, f = self.setup(20.0)
+        key, ring, water = (str(f.ids[0]), 0), roads.tunnel_parts(f, 0)[0], tp.wet
+
+        def short(la, lo):
+            revisit.fault()
+            return np.zeros(np.shape(la))
+        t = self.fresh(tp, f)
+        t.wet = short
+        for _ in range(2):              # (every plan made with it has the fault, not the first alone)
+            with revisit.scope() as read:
+                self.assertFalse(t.drowned(key, ring))
+            self.assertFalse(read.complete)
+        t.wet = water
+        with revisit.scope() as read:
+            self.assertTrue(t.drowned(key, ring), "the water is there now")
+        self.assertTrue(read.complete)
+        t.wet = short
+        with revisit.scope() as read:
+            self.assertTrue(t.drowned(key, ring), "a complete answer is kept")
+        self.assertTrue(read.complete)
+
+    def test_a_bridge_ahead_whose_heights_fail_is_a_fault(self):
+        import revisit
+        import roadz
+        from test_roads import features, FRAME
+        f = features([[(-200, 0), (0, 0)], [(0, 0), (200, 0)]], ["motorway", "motorway"],
+                     flags=[(0, "is_tunnel"), (1, "is_bridge")])
+        tp = roads.TunnelProfiles(FRAME, lambda key: f, lambda la, lo: np.full(np.shape(la), 30.0))
+
+        def ask(observed):
+            with mock.patch.object(roadz, "PROVIDER", types.SimpleNamespace(enabled=True, lidar=False, observed=observed)), \
+                    revisit.scope() as read:
+                return tp._deck_ahead_z(np.zeros(2), np.array([1.0, 0.0])), read.complete
+
+        def broken(*_a):
+            raise OSError("cut short")
+        z, complete = ask(lambda frame, q, *_a: np.full(len(q), 36.0))
+        self.assertIsNotNone(z)
+        self.assertTrue(complete)
+        self.assertEqual(ask(broken), (None, False), "the ground there this time, and nothing made of it is kept")
 
     def one_piece(self, wet_fn):
         from test_roads import features, FRAME
@@ -2116,6 +2321,39 @@ class WetPortalLines(unittest.TestCase):
         self.assertEqual([q for q in self.lines_(False) if abs(q[0][0]) < 1.0], [], "(two dry ones: one surface)")
 
 
+class OpenCutBetweenLids(unittest.TestCase):
+    """Both mouths at the ends of a short open cut start at its road, a street over one of the lids or not: Baltimore's
+    I-895 climbed 3 m in 12 m there, one end cut down to the road and the other held at its lid's edge (measured offline)."""
+
+    def mouths(self, hill, street=True):
+        from test_roads import FRAME, features, LON, LAT, M_LON, M_LAT
+        lines = [[(-200.0, 0.0), (0.0, 0.0)], [(0.0, 0.0), (30.0, 0.0)], [(30.0, 0.0), (230.0, 0.0)]]
+        # (at 24 degrees over the eastern lid, 10 m behind its portal)
+        lines += [[(-60.0, 44.5), (100.0, -26.7)]] * street
+        f = features(lines, ["motorway"] * 3 + ["primary"] * street, flags=[(0, "is_tunnel"), (2, "is_tunnel")])
+
+        def elev(la, lo):
+            e = (np.asarray(lo) - LON) * M_LON
+            out = np.maximum(-e, e - 30.0)      # (m behind the portals)
+            low = np.maximum(-3.0, 0.3 + 0.33 * out) if hill else -3.0      # (hill: smeared over 10 m before them)
+            return np.where(out > -0.5, 0.3, low)
+        md = types.SimpleNamespace(cell=lambda key, layers=(), kind=None: types.SimpleNamespace(layers={"roads": f}))
+        g = grading._Planner(FRAME, md, elev)
+        store = types.SimpleNamespace(drowned=lambda k, ring: False)
+        with mock.patch.object(type(g), "_tunnel_chains", lambda *_: types.SimpleNamespace(store_at=lambda la, lo: store)):
+            got = g._mouth_ramps(roads.mapcells.cell_of(LAT, LON))
+        return {round(float(a[0][0][0])): round(float(a[1][0]), 1) for a in got}
+
+    def test_a_street_over_one_lid_does_not_hold_its_mouth_up(self):
+        free = self.mouths(False, street=False)
+        self.assertEqual(sorted(free), [0, 30])
+        self.assertLess(max(free.values()), -2.5)
+        self.assertEqual(self.mouths(False), free)
+
+    def test_a_street_on_a_hill_before_the_mouth_still_does(self):
+        self.assertIn(30, self.mouths(True, street=False))
+        self.assertNotIn(30, self.mouths(True))
+
 
 class NoRecordTunnels(unittest.TestCase):
     """(tq259 round 14, THE CUT, after Codex r259k-roadfix) The record-built tunnel is REMOVED from the server, not
@@ -2310,6 +2548,7 @@ class BlockHolesShortTest(unittest.TestCase):
         import revisit
         import roads
         from unittest import mock
+        from test_roads import FRAME
         keep = {"lat": np.zeros((2, 2)), "lon": np.zeros((2, 2)), "u": np.zeros((2, 2))}
         whole = mock.Mock(parts=mock.Mock(return_value=[]))
         broken = mock.Mock(parts=mock.Mock(side_effect=RuntimeError("left")))
@@ -2317,7 +2556,7 @@ class BlockHolesShortTest(unittest.TestCase):
                                               (whole, mock.Mock(side_effect=OSError), None, False),
                                               (whole, lambda k: None, mock.Mock(side_effect=OSError), False)):
             with revisit.scope() as b:
-                self.assertIsNone(roads.block_tunnel_holes(tunnels, cell, None, keep, 0.0, 0.0, 1.0, rail))
+                self.assertIsNone(roads.block_tunnel_holes(tunnels, cell, FRAME, keep, 0.0, 0.0, 1.0, rail))
             self.assertEqual(b.complete, complete)
 
 

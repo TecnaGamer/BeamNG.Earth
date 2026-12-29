@@ -8,6 +8,8 @@
 use numpy::{IntoPyArray, PyArray1, PyArray2, PyReadonlyArray1, PyReadonlyArray2};
 use pyo3::prelude::*;
 
+use crate::tunnelapproach::{arm_heights, Walked};
+
 /// The rules of one portal: the grade its road keeps, the climb toward the portal that no such road has.
 #[derive(Clone, Copy)]
 pub struct Class {
@@ -98,6 +100,21 @@ pub fn deeper(line: &[f64], cut: usize, d: &[f64], g: &[f64], low: f64, grade: f
     Some((to, m.max(cut)))
 }
 
+/// How many times its class's grade a fork's arm may climb at from its portal, to be up under a road that crosses it (arm)
+const ARM_STEEPER: [f64; 4] = [1.0, 1.25, 1.5, 2.0];
+
+/// The line of ramp for the other arm of a road that forks at a portal (its cut's number of samples): from the portal's
+/// own height z0 on (arm_heights), as gently as no other road holds it up (`free`, by the line and the samples of the cut
+/// it makes in the ground g). None: one does at any grade, as over a road that is not forked; the arm keeps its height.
+pub fn arm<T>(line: &[f64], cut: usize, d: &[f64], g: &[f64], z0: f64, grade: f64, mut free: impl FnMut(&[f64], usize) -> Option<T>)
+              -> Option<(Vec<f64>, T)> {
+    ARM_STEEPER.iter().find_map(|k| {
+        let to = arm_heights(d, line, z0, k * grade);
+        let m = (0..to.len()).rev().find(|&i| g[i] - to[i] > 0.05).map_or(0, |i| i + 1).max(cut);
+        free(&to, m).map(|t| (to, t))
+    })
+}
+
 /// Per approach whether the road stands `least` m or more over its line at the portal p (z: the line there): the
 /// plans' vertices within 1.5 m of it, the highest. True where no plan comes to it.
 pub fn high(p: &[[f64; 2]], z: &[f64], q: &[[f64; 2]], h: &[f64], least: f64) -> Vec<bool> {
@@ -112,13 +129,14 @@ pub fn high(p: &[[f64; 2]], z: &[f64], q: &[[f64; 2]], h: &[f64], least: f64) ->
 
 /// Does another road cross the approach p where it is cut by more than `deep`? It would be left hanging over the cut or
 /// be cut through: a street over a road just before its tunnel is none of this. Lines along it (its own road, the other
-/// carriageway) cross it at no angle.
-pub fn crossed(p: &[[f64; 2]], cut: &[f64], lines: &[Vec<[f64; 2]>], deep: f64) -> bool {
-    p.windows(2).zip(cut.windows(2)).filter(|(_, c)| c[0].max(c[1]) > deep).any(|(s, _)| {
+/// carriageway) cross it at no angle; `own` (step of p, line): the line p itself was read from there, which its straight
+/// step leaves at any angle where that line bends (on_walk).
+pub fn crossed(p: &[[f64; 2]], cut: &[f64], lines: &[Vec<[f64; 2]>], deep: f64, own: impl Fn(usize, usize) -> bool) -> bool {
+    p.windows(2).zip(cut.windows(2)).enumerate().filter(|(_, (_, c))| c[0].max(c[1]) > deep).any(|(i, (s, _))| {
         let r = [s[1][0] - s[0][0], s[1][1] - s[0][1]];
         let (x0, x1) = (s[0][0].min(s[1][0]), s[0][0].max(s[1][0]));
         let (y0, y1) = (s[0][1].min(s[1][1]), s[0][1].max(s[1][1]));
-        lines.iter().any(|l| l.windows(2).any(|q| {
+        lines.iter().enumerate().any(|(k, l)| l.windows(2).any(|q| {
             if q[0][0].max(q[1][0]) < x0 || q[0][0].min(q[1][0]) > x1 || q[0][1].max(q[1][1]) < y0 || q[0][1].min(q[1][1]) > y1 {
                 return false;
             }
@@ -132,9 +150,17 @@ pub fn crossed(p: &[[f64; 2]], cut: &[f64], lines: &[Vec<[f64; 2]>], deep: f64) 
             let (t, u) = ((w[0] * e[1] - w[1] * e[0]) / den, (w[0] * r[1] - w[1] * r[0]) / den);
             // (a side road that ends on it is a junction: it comes down with the road)
             let long = (e[0] * e[0] + e[1] * e[1]).sqrt();
-            (0.0..=1.0).contains(&t) && u * long > 1.0 && (1.0 - u) * long > 1.0
+            (0.0..=1.0).contains(&t) && u * long > 1.0 && (1.0 - u) * long > 1.0 && !own(i, k)
         }))
     })
+}
+
+/// Is `line` one that the approach itself (its samples d m from the portal) follows on its step i or the one before or
+/// after it (walked: tunnelapproach's approach_walks)? By the line's index: another street at the same place is none. Nor
+/// is a line it only comes to further out: a street over the cut that a loop joins past it crosses the cut like any other.
+pub fn on_walk(d: &[f64], walked: &[Walked], i: usize, line: usize) -> bool {
+    let (from, to) = (d[i.saturating_sub(1)], d[(i + 2).min(d.len() - 1)]);
+    walked.iter().any(|&(k, a, b)| k == line && a <= to && b >= from)
 }
 
 /// m behind a portal where the roads beside its tunnel are looked for
@@ -294,6 +320,14 @@ pub fn goes_on(q: &[[f64; 2]], lines: &[Vec<[f64; 2]>], on: f64, wide: f64, besi
     })
 }
 
+/// The `beside` of goes_on for a cut of m samples (ramp's): 0 where it takes down the portal's own alone. The ground a step
+/// before the mouth is the road's own there and the sample the lid's edge: a street over the lid is no matter, as over an
+/// underwater mouth. One at a slant held two of the four mouths between the Harbor Tunnel's lids at that edge, and the
+/// road climbed 3 m in 12 m from the level of the other two (Baltimore's I-895).
+pub fn in_width(m: usize, beside: f64) -> f64 {
+    if m == 2 { 0.0 } else { beside }
+}
+
 /// The approaches within `wide` m of a held one keep their height with it, and those beside these: the carriageways of
 /// one road before its portals are one surface, and one cut alone took the other's edge down with it. Not where the held
 /// one's ground (grounds, per sample) lies no more than LEVEL_M over the cut: both are down there already (its portal's
@@ -366,9 +400,12 @@ pub fn lowered(p: &[[f64; 2]], z: &[f64], to: &[f64], half: f64) -> Vec<f64> {
 /// hill behind it (NaN: it is its own), sides rows [approach, line, a height of that line's ground
 /// past the portal, the metres between the two roads' middles from which they have room beside each other]
 /// (tunnel_mouth_sides; the lowest counts), deep per approach the height its portal needs for the streets over its tunnel
-/// (tunnel_portal_room; NaN: none). Also per approach whether such a road keeps its own height beside the cut. (the lines' heights one after another, their n + 1 offsets).
+/// (tunnel_portal_room; NaN: none), fork per approach the height of the portal it forks off at (arm; NaN: it is no fork's
+/// other arm), walked rows [approach, line, from this many m from its portal, to this many] of the lines an approach was
+/// read from (tunnel_approach_walks), which do not cross it there (on_walk). Also per approach whether such a road keeps its own height beside the cut. (the lines' heights one after
+/// another, their n + 1 offsets).
 #[pyfunction]
-#[pyo3(signature = (xy, d, g, starts, classes, other, long, lxy, lstarts, rules, own=None, sides=None, deep=None))]
+#[pyo3(signature = (xy, d, g, starts, classes, other, long, lxy, lstarts, rules, own=None, sides=None, deep=None, fork=None, walked=None))]
 #[allow(clippy::too_many_arguments)]
 #[allow(clippy::type_complexity)]
 pub fn tunnel_mouth_ramps<'py>(py: Python<'py>, xy: PyReadonlyArray1<'py, f64>, d: PyReadonlyArray1<'py, f64>,
@@ -377,7 +414,8 @@ pub fn tunnel_mouth_ramps<'py>(py: Python<'py>, xy: PyReadonlyArray1<'py, f64>, 
                                long: PyReadonlyArray1<'py, f64>, lxy: PyReadonlyArray1<'py, f64>,
                                lstarts: PyReadonlyArray1<'py, i64>, rules: [f64; 9],
                                own: Option<PyReadonlyArray1<'py, f64>>, sides: Option<PyReadonlyArray2<'py, f64>>,
-                               deep: Option<PyReadonlyArray1<'py, f64>>)
+                               deep: Option<PyReadonlyArray1<'py, f64>>, fork: Option<PyReadonlyArray1<'py, f64>>,
+                               walked: Option<PyReadonlyArray2<'py, f64>>)
                                -> PyResult<(Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<i64>>, Bound<'py, PyArray1<bool>>)> {
     let bad = |m: &str| pyo3::exceptions::PyValueError::new_err(format!("tunnel_mouth_ramps: {m}"));
     let pairs = |a: PyReadonlyArray1<'py, f64>| -> Vec<[f64; 2]> {
@@ -397,7 +435,9 @@ pub fn tunnel_mouth_ramps<'py>(py: Python<'py>, xy: PyReadonlyArray1<'py, f64>, 
                                                 |a| a.as_array().iter().map(|&v| v.is_finite().then_some(v)).collect());
     let deep: Vec<Option<f64>> = deep.map_or_else(|| vec![None; cls.len()],
                                                   |a| a.as_array().iter().map(|&v| v.is_finite().then_some(v)).collect());
-    if deep.len() != cls.len() || d.len() != xy.len() || g.len() != xy.len() || cls.len() + 1 != st.len() || other.len() != cls.len()
+    let fork: Vec<Option<f64>> = fork.map_or_else(|| vec![None; cls.len()],
+                                                  |a| a.as_array().iter().map(|&v| v.is_finite().then_some(v)).collect());
+    if deep.len() != cls.len() || fork.len() != cls.len() || d.len() != xy.len() || g.len() != xy.len() || cls.len() + 1 != st.len() || other.len() != cls.len()
         || long.len() != cls.len() || own.len() != cls.len() || other.iter().any(|&o| o >= cls.len() as i64) || st.windows(2).any(|w| w[0] == w[1]) {
         return Err(bad("the approaches' arrays do not fit"));
     }
@@ -412,22 +452,33 @@ pub fn tunnel_mouth_ramps<'py>(py: Python<'py>, xy: PyReadonlyArray1<'py, f64>, 
         }
         low
     });
+    let mut on: Vec<Vec<Walked>> = vec![Vec::new(); ways.len()];
+    for r in walked.iter().flat_map(|a| a.as_array().outer_iter().map(|r| r.to_vec()).collect::<Vec<_>>()) {
+        if r.len() != 4 || !(r[0] >= 0.0 && r[0] < on.len() as f64 && r[1] >= 0.0 && r[1] < lines.len() as f64) {
+            return Err(bad("the followed lines' rows do not fit"));
+        }
+        on[r[0] as usize].push((r[1] as usize, r[2], r[3]));
+    }
     let mut kept: Vec<Option<Vec<f64>>> = Vec::with_capacity(ways.len());
     let mut apart = vec![false; ways.len()];
-    let mut plain: Vec<Option<Vec<f64>>> = vec![None; ways.len()];      // (the line of an approach made deeper, without that)
+    // (of an approach made deeper: its line without that and its `apart`; Some(None): a road holds that line up)
+    let mut plain: Vec<Option<Option<(Vec<f64>, bool)>>> = vec![None; ways.len()];
     let mut held = Vec::new();              // (the approaches that keep their height though the ground climbs)
     for (n, (w, c)) in st.windows(2).zip(&cls).enumerate() {
         let (q, h) = (ways[n], &g[w[0]..w[1]]);
-        let mut free = |line: &[f64], m: usize| {
+        // (None: a road holds the line up; else whether one keeps its own height beside its cut)
+        let free = |line: &[f64], m: usize| {
+            let mut kept = false;
             let cut: Vec<f64> = line[..m].iter().zip(h).map(|(a, b)| b - a).collect();
-            !(crossed(&q[..m], &cut, &lines, rules[6]) || goes_on(&q[..line.len()], &lines, rules[7], rules[8], c[2],
+            let held = crossed(&q[..m], &cut, &lines, rules[6], |i, l| on_walk(&d[w[0]..w[1]], &on[n], i, l)) || goes_on(&q[..line.len()], &lines, rules[7], rules[8], in_width(m, c[2]),
                 |l| sides.get(&(n, l)).is_some_and(|&(v, room)| {
                     // (nearer the road that is cut than the ground it is cut out of)
                     let low = m > 1 && v - line[0] < 0.5 * (h[0] - line[0]);
                     let beside = !low && m > 1 && clear(&q[..m], &lines[l], room);
-                    apart[n] |= beside;
+                    kept |= beside;
                     low || beside
-                })))
+                }));
+            (!held).then_some(kept)
         };
         let arcs = &d[w[0]..w[1]];
         kept.push(match ramp(arcs, h, Class { grade: c[0], climb: c[1] }, &r, own[n]) {
@@ -437,13 +488,23 @@ pub fn tunnel_mouth_ramps<'py>(py: Python<'py>, xy: PyReadonlyArray1<'py, f64>, 
                 }
                 None
             }
+            Ok((line, m)) if fork[n].is_some() => {
+                let to = fork[n].and_then(|z0| arm(&line, m, arcs, h, z0, c[0], &free));
+                to.map(|(line, beside)| {
+                    apart[n] = beside;
+                    line
+                })
+            }
             Ok((line, m)) => {
                 // (the deeper one first; where a road holds it up, the line as it was)
-                let low = deep[n].and_then(|v| deeper(&line, m, arcs, h, v, c[0])).filter(|(l, m)| free(l, *m));
-                if let Some((to, _)) = low {
-                    plain[n] = Some(line);
-                    Some(to)
-                } else if free(&line, m) {
+                let flat = free(&line, m).map(|beside| (line.clone(), beside));
+                let low = deep[n].and_then(|v| deeper(&line, m, arcs, h, v, c[0]))
+                    .and_then(|(to, m)| free(&to, m).map(|beside| (to, beside)));
+                if low.is_some() {
+                    plain[n] = Some(flat.clone());
+                }
+                if let Some((line, beside)) = low.or(flat) {
+                    apart[n] = beside;
                     Some(line)
                 } else {
                     if m > 1 {
@@ -460,8 +521,12 @@ pub fn tunnel_mouth_ramps<'py>(py: Python<'py>, xy: PyReadonlyArray1<'py, f64>, 
         let (from, z) = ([at(n), at(m)], |i: usize| kept[i].as_ref().map_or(at(i), |l| l[0]));
         if (plain[n].is_some() || plain[m].is_some()) && tilts(from, [z(n), z(m)], long[n], cls[n][1]) {
             for k in [n, m] {
-                if let Some(line) = plain[k].take() {
-                    kept[k] = Some(line);
+                if let Some(flat) = plain[k].take() {
+                    if flat.is_none() {
+                        held.push(k);
+                    }
+                    apart[k] = flat.as_ref().is_some_and(|f| f.1);
+                    kept[k] = flat.map(|f| f.0);
                 }
             }
         }
@@ -621,6 +686,7 @@ pub fn tunnel_squares_across<'py>(py: Python<'py>, squares: PyReadonlyArray2<'py
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tunnelapproach::approach_walks;
 
     const R: Rules = Rules { window: 20.0, near: 60.0, least: 1.0, most: 20.0, past: 90.0, radius: 600.0 };
     const MOTORWAY: Class = Class { grade: 0.06, climb: 0.09 };
@@ -731,10 +797,11 @@ mod tests {
     fn a_street_over_the_cut_and_a_side_road_into_it() {
         let p: Vec<[f64; 2]> = (0..5).map(|i| [5.0 * i as f64, 0.0]).collect();
         let cut = [6.0, 4.0, 2.0, 0.5, 0.0];
-        assert!(crossed(&p, &cut, &[vec![[7.0, -20.0], [7.0, 20.0]]], 1.0));
-        assert!(!crossed(&p, &cut, &[vec![[18.0, -20.0], [18.0, 20.0]]], 1.0));
-        assert!(!crossed(&p, &cut, &[vec![[7.0, 0.0], [7.0, 20.0]]], 1.0));
-        assert!(!crossed(&p, &cut, &[vec![[-5.0, 0.2], [40.0, -0.2]]], 1.0));
+        let over = |l: [[f64; 2]; 2]| crossed(&p, &cut, &[l.to_vec()], 1.0, |_, _| false);
+        assert!(over([[7.0, -20.0], [7.0, 20.0]]));
+        assert!(!over([[18.0, -20.0], [18.0, 20.0]]));
+        assert!(!over([[7.0, 0.0], [7.0, 20.0]]));
+        assert!(!over([[-5.0, 0.2], [40.0, -0.2]]));
     }
 
     #[test]
@@ -750,6 +817,85 @@ mod tests {
         assert!(!on(vec![[-50.0, 12.5], [50.0, 12.5]]));                  // (a street beside it all along)
         assert!(!on(vec![[9.0, -40.0], [12.0, 40.0]]));                 // (a street over the tunnel)
         assert!(!on(vec![[-10.0, -40.0], [-10.0, 0.0]]));               // (a side road)
+    }
+
+    #[test]
+    fn a_street_over_a_lids_edge_does_not_hold_one_end_of_an_open_cut_up() {
+        // (30 m of level road between two mouths, each portal's own sample on its lid's edge; a street at 24 degrees over
+        // the lid behind the second one, 10 m behind its portal)
+        let street = [vec![[60.0, -8.93], [0.0, 17.79]]];
+        let g = [0.3, -3.0, -3.1, -3.0, -3.1, -3.0, -3.0];
+        let d: Vec<f64> = (0..7).map(|i| 5.0 * i as f64).collect();
+        let held = |q: &[[f64; 2]], g: &[f64]| {
+            let (line, m) = ramp(&d, g, MOTORWAY, &R, None).unwrap();
+            let cut: Vec<f64> = line[..m].iter().zip(g).map(|(a, b)| b - a).collect();
+            let own = |b| crossed(&q[..m], &cut, &street, 1.5, |_, _| false) || goes_on(&q[..line.len()], &street, 1.75, 20.0, b, |_| false);
+            (m, line[0], own(in_width(m, 12.0)), own(12.0))
+        };
+        let west: Vec<[f64; 2]> = d.iter().map(|x| [*x, 0.0]).collect();
+        let east: Vec<[f64; 2]> = d.iter().map(|x| [30.0 - x, 0.0]).collect();
+        for (q, near) in [(&west, false), (&east, true)] {
+            let (m, z, now, was) = held(q, &g);
+            assert!(m == 2 && z < -2.6 && !now && was == near, "{m} {z} {now} {was}");
+        }
+        // (a hill smeared over the metres before the mouth: the street on it holds the road up as before)
+        let (m, _, now, was) = held(&east, &[2.0, 0.3, -1.4, -3.0, -3.0, -3.0, -3.0]);
+        assert!(m > 2 && now && was, "{m}");
+    }
+
+    #[test]
+    fn a_street_across_a_forks_arm_holds_its_cut_up() {
+        // (level ground 3.5 m over the portal, which its main road is cut down to; a street across the arm)
+        let d: Vec<f64> = (0..24).map(|i| 5.0 * i as f64).collect();
+        let q: Vec<[f64; 2]> = d.iter().map(|x| [-x, 0.0]).collect();
+        let g = [15.0; 24];
+        let (line, m) = ramp(&d, &g, MOTORWAY, &R, None).unwrap();
+        assert!(m == 1 && line[0] == 15.0);
+        let with = |x: Option<f64>| {
+            let street: Vec<_> = x.iter().map(|x| vec![[-x, -50.0], [-x, 50.0]]).collect();
+            arm(&line, m, &d, &g, 11.5, MOTORWAY.grade, |l, m| {
+                let cut: Vec<f64> = l[..m].iter().zip(&g).map(|(a, b)| b - a).collect();
+                (!crossed(&q[..m], &cut, &street, 1.5, |_, _| false)).then_some(m)
+            })
+        };
+        let (free, m) = with(None).unwrap();
+        assert!(free[0] == 11.5 && (free[4] - 11.5 - 20.0 * MOTORWAY.grade).abs() < 1e-9 && m > 8, "{m} {free:?}");
+        let (held, _) = with(Some(22.0)).unwrap();      // (steeper, to be up under the street)
+        assert!(held[0] == 11.5 && 15.0 - free[4] > 1.5 && 15.0 - held[4] <= 1.5, "{held:?}");
+        assert_eq!(with(Some(60.0)).unwrap().0, free);  // (it is up there as it is)
+        assert!(with(Some(7.0)).is_none());             // (right at the mouth: no way up)
+    }
+
+    #[test]
+    fn a_forks_arm_is_not_held_up_by_its_own_bend() {
+        // (as above, the arm's own line among the lines: it turns 45 degrees 11.5 m out, between two samples)
+        let g = [15.0; 24];
+        let turn = |x: f64| vec![[-x, 0.0], [-11.5, 0.0], [-111.5, 100.0]];
+        // (the lines beside the one from the portal; do they hold the arm up?)
+        let held = |lines: &[Vec<[f64; 2]>], own: bool| {
+            let (q, walked) = approach_walks(&[[0.0, 0.0, -1.0, 0.0, 5.0]], lines, 115.0, 2.0, 1.0, 0.866).remove(0);
+            let q: Vec<[f64; 2]> = std::iter::once([0.0, 0.0]).chain(q).collect();
+            let d: Vec<f64> = (0..q.len()).map(|i| 5.0 * i as f64).collect();
+            assert_eq!(q.len(), 24);
+            let (line, m) = ramp(&d, &g, MOTORWAY, &R, None).unwrap();
+            arm(&line, m, &d, &g, 11.5, MOTORWAY.grade, |l, m| {
+                let cut: Vec<f64> = l[..m].iter().zip(&g).map(|(a, b)| b - a).collect();
+                (!crossed(&q[..m], &cut, lines, 1.5, |i, k| own && on_walk(&d, &walked, i, k))).then_some(m)
+            }).is_none()
+        };
+        let one = vec![turn(0.0)];
+        assert!(held(&one, false) && !held(&one, true));
+        // (the bend on the line that goes on from the arm's first one)
+        let two = vec![turn(6.0), vec![[0.0, 0.0], [-6.0, 0.0]]];
+        assert!(held(&two, false) && !held(&two, true));
+        // (another street drawn just there, and one across it)
+        assert!(held(&[turn(0.0), turn(0.0)], true));
+        assert!(held(&[turn(0.0), vec![[-7.0, -50.0], [-7.0, 50.0]]], true));
+        // (one over the cut that the arm joins further out)
+        let d: Vec<f64> = (0..24).map(|i| 5.0 * i as f64).collect();
+        let loops = [(0, 0.0, 60.0), (1, 60.0, 115.0)];
+        assert!(on_walk(&d, &loops, 1, 0) && !on_walk(&d, &loops, 1, 1) && on_walk(&d, &loops, 12, 1));
+        assert!(on_walk(&d, &loops, 12, 0) && !on_walk(&d, &loops, 14, 0) && on_walk(&d, &loops, 22, 1));
     }
 
     #[test]

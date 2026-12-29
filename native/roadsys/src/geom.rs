@@ -54,8 +54,11 @@ pub fn seg_x(p0: P2, p1: P2, q0: P2, q1: P2) -> Option<(f64, f64)> {
     let den = cross(r, s);
     if absf(den) < 1e-12 { return None; }
     let qp = sub(q0, p0);
-    let u = cross(qp, s) / den;
-    let v = cross(qp, r) / den;
+    let (nu, nv) = (cross(qp, s), cross(qp, r));
+    // (well outside either piece: out before the divisions, which most pairs need not; the rest as they always were)
+    if nu * den < 0.0 || nv * den < 0.0 || absf(nu) > 1.5 * absf(den) || absf(nv) > 1.5 * absf(den) { return None; }
+    let u = nu / den;
+    let v = nv / den;
     if u >= 0.0 && u <= 1.0 && v >= 0.0 && v <= 1.0 { Some((u, v)) } else { None }
 }
 
@@ -167,10 +170,14 @@ impl Line {
     /// (arc, signed offset + left) of the nearest point to q over arcs [t0, t1]; ties: the first segment.
     pub fn project(&self, q: P2, t0: f64, t1: f64) -> (f64, f64) {
         let mut best = (f64::INFINITY, 0.0, 0.0);
+        let mut far = f64::INFINITY;        // (a segment whose box is this far, squared, is no nearer: best and a margin)
         let n = self.p.len();
         for k in 0..n.saturating_sub(1) {
             if self.s[k + 1] < t0 || self.s[k] > t1 { continue; }
             let (a, b) = (self.p[k], self.p[k + 1]);
+            let dx = (a[0].min(b[0]) - q[0]).max(q[0] - a[0].max(b[0])).max(0.0);
+            let dy = (a[1].min(b[1]) - q[1]).max(q[1] - a[1].max(b[1])).max(0.0);
+            if dx * dx + dy * dy > far { continue; }
             let ab = sub(b, a);
             let l2 = dot(ab, ab);
             let u = if l2 > 0.0 { clampf(dot(sub(q, a), ab) / l2, 0.0, 1.0) } else { 0.0 };
@@ -179,6 +186,7 @@ impl Line {
             if d < best.0 {
                 let side = if cross(ab, sub(q, a)) < 0.0 { -1.0 } else { 1.0 };
                 best = (d, self.s[k] + (self.s[k + 1] - self.s[k]) * u, side * d);
+                far = (d + 1e-6) * (d + 1e-6);
             }
         }
         (best.1, best.2)
@@ -190,4 +198,104 @@ pub fn fnv(bytes: &[u8]) -> u64 {
     let mut h: u64 = 0xcbf29ce484222325;
     for &b in bytes { h ^= b as u64; h = h.wrapping_mul(0x100000001b3); }
     h
+}
+
+/// The side of a fork's branch, from its mapped line on the through road's (station on the branch, on the through
+/// road, offset): the sign of the first offset of a lane's width or more. Two mapped lines can cross in their last
+/// metres before the node (I-70/71, Columbus: the joining carriageway's lane was drawn on the far side of the road,
+/// GitHub #1753), so a smaller offset counts only where none is that large, from 1 m. 0: no offset says.
+pub fn branch_side(samples: &[(f64, f64, f64)], lane_w: f64) -> f64 {
+    let first = |least: f64| samples.iter().map(|x| x.2).find(|&d| absf(d) >= least);
+    match first(lane_w).or_else(|| first(1.0)) {
+        Some(d) if d < 0.0 => -1.0,
+        Some(_) => 1.0,
+        None => 0.0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_branch_crossing_near_the_node_keeps_its_own_side() {
+        let at = |d: &[f64]| -> Vec<(f64, f64, f64)> { d.iter().enumerate().map(|(i, &d)| (i as f64, i as f64, d)).collect() };
+        assert_eq!(branch_side(&at(&[0.4, 1.9, 0.5, -1.2, -3.7, -9.0]), 3.6), -1.0);
+        assert_eq!(branch_side(&at(&[0.4, 1.9, 4.0, 9.0]), 3.6), 1.0);
+        assert_eq!(branch_side(&at(&[0.4, -1.5, -2.0]), 3.6), -1.0);       // (never a lane apart: the first metre)
+        assert_eq!(branch_side(&at(&[0.4, -0.9]), 3.6), 0.0);
+        assert_eq!(branch_side(&[], 3.6), 0.0);
+    }
+
+    /// Numbers in [-1, 1), the same every run.
+    fn rnd(state: &mut u64) -> f64 {
+        *state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (*state >> 11) as f64 / (1u64 << 52) as f64 - 1.0
+    }
+
+    /// The early way out of seg_x changes no answer: the plain solution's, bit for bit, on pairs that cross, miss,
+    /// touch, and lie along one line up to rounding (where the plain solution's answer is the rounding's own).
+    #[test]
+    fn seg_x_is_the_plain_solution() {
+        let plain = |p0: P2, p1: P2, q0: P2, q1: P2| -> Option<(f64, f64)> {
+            let (r, s) = (sub(p1, p0), sub(q1, q0));
+            let den = cross(r, s);
+            if absf(den) < 1e-12 { return None; }
+            let qp = sub(q0, p0);
+            let (u, v) = (cross(qp, s) / den, cross(qp, r) / den);
+            if u >= 0.0 && u <= 1.0 && v >= 0.0 && v <= 1.0 { Some((u, v)) } else { None }
+        };
+        let bits = |x: Option<(f64, f64)>| x.map(|(u, v)| (u.to_bits(), v.to_bits()));
+        let (mut st, mut hits) = (7u64, 0);
+        for k in 0..200_000 {
+            let mut p = || [rnd(&mut st) * 3.0 + 700.0, rnd(&mut st) * 3.0 - 900.0];
+            let (a, b, mut c, mut d) = (p(), p(), p(), p());
+            match k % 4 {
+                1 => { c = lerp(a, b, 0.3); }                               // (touching)
+                2 => { c = lerp(a, b, 1.2); d = lerp(a, b, 1.9); }          // (further along the same line)
+                3 => { c = b; }                                             // (end to end)
+                _ => {}
+            }
+            let got = seg_x(a, b, c, d);
+            assert_eq!(bits(got), bits(plain(a, b, c, d)), "{a:?} {b:?} {c:?} {d:?}");
+            hits += got.is_some() as usize;
+        }
+        assert!(hits > 20_000, "{hits}");
+    }
+
+    /// Line::project leaves out segments too far to be the nearest: the answer of asking every one, bit for bit.
+    #[test]
+    fn project_is_the_nearest_of_every_segment() {
+        let every = |l: &Line, q: P2, t0: f64, t1: f64| -> (f64, f64) {
+            let mut best = (f64::INFINITY, 0.0, 0.0);
+            for k in 0..l.p.len().saturating_sub(1) {
+                if l.s[k + 1] < t0 || l.s[k] > t1 { continue; }
+                let (a, b) = (l.p[k], l.p[k + 1]);
+                let ab = sub(b, a);
+                let l2 = dot(ab, ab);
+                let u = if l2 > 0.0 { clampf(dot(sub(q, a), ab) / l2, 0.0, 1.0) } else { 0.0 };
+                let d = norm(sub(q, lerp(a, b, u)));
+                if d < best.0 {
+                    let side = if cross(ab, sub(q, a)) < 0.0 { -1.0 } else { 1.0 };
+                    best = (d, l.s[k] + (l.s[k + 1] - l.s[k]) * u, side * d);
+                }
+            }
+            (best.1, best.2)
+        };
+        let mut st = 11u64;
+        for n in 0..400 {
+            let mut p = vec![[500.0 * rnd(&mut st), 500.0 * rnd(&mut st)]];
+            for _ in 0..n % 40 { let q = p[p.len() - 1]; p.push([q[0] + 12.0 * rnd(&mut st), q[1] + 12.0 * rnd(&mut st)]); }
+            if n % 5 == 0 { let q = p[0]; p.push(q); p.push(q); }           // (a loop's end, and a piece of no length)
+            let l = Line::new(p.clone());
+            for k in 0..40 {
+                let v = p[k % p.len()];
+                let q = match k % 3 { 0 => v, 1 => lerp(v, p[(k + 1) % p.len()], 0.5),
+                                      _ => [v[0] + 30.0 * rnd(&mut st), v[1] + 30.0 * rnd(&mut st)] };
+                let (t0, t1) = if k % 2 == 0 { (0.0, l.len()) } else { (l.len() * 0.3, l.len() * 0.6) };
+                let (a, b) = (l.project(q, t0, t1), every(&l, q, t0, t1));
+                assert_eq!((a.0.to_bits(), a.1.to_bits()), (b.0.to_bits(), b.1.to_bits()), "line {n} point {q:?}");
+            }
+        }
+    }
 }

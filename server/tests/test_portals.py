@@ -204,6 +204,143 @@ class Entrance(unittest.TestCase):
         self.assertEqual(ef.portal_style(True, 6.8, 10.0, 9.5), 1)    # out of a trough deeper than the opening
 
 
+def _trough(xy, twin=False, left=7.5):
+    """The ground round the test mouth: 19 m, 10 m (the floor) in the approach's trough before the mouth's plane (to
+    `left` m left of the axis: less than the tube's width where the trough is covered there)."""
+    xy = np.asarray(xy, np.float64)
+    low = (xy[:, 0] < -50.0) & (xy[:, 1] >= -7.5) & (xy[:, 1] <= left)
+    if twin:                # (a second carriageway in its own trough beside the mouth, on into its own tube further in)
+        low |= (xy[:, 1] >= 8.0) & (xy[:, 1] <= 18.0)
+    return np.where(low, 10.0, 19.0)
+
+
+def _mouth_fit(lines, classes, lanes_on=True, ground=None):
+    """portals.fit's fit of a 10 m wide tube's west mouth at (-50, 0), floor 10 m, a cut-and-cover mouth: the ground
+    19 m (9 m over the floor) but in the approach's trough before the mouth's plane, with the ground roads `lines` round it."""
+    import types
+    from unittest import mock
+    from test_roads import features, FRAME
+    f = features(lines or [[(300, 300), (310, 300)]], classes or ["service"])
+    chunk = {"tunnel": True, "n": [[float(x), 0.0, 10.0] for x in range(-50, 51, 10)], "w": 10.0,
+             "portal": (True, False), "cls": "primary"}
+    hill = ground or _trough
+    with mock.patch.object(portals, "LANES_ON", lanes_on), mock.patch.object(portals, "ROAD_OVER_ON", False):
+        return portals.fit(roads, types.SimpleNamespace(frame=FRAME, _ground=hill), [f], [chunk], [])[0]["fit"][0]
+
+
+def _wall_top(fitd, y0, y1):
+    """The highest point of the mouth's structure over the floor with y0 <= its place along the mouth's plane <= y1,
+    within the headwall's thickness of the plane."""
+    sec = roadmesh._tunnel_section(5.0 + roadmesh.TUNNEL_SHOULDER, roadmesh.TUNNEL_H)
+    P = portals.structure(fitd, np.zeros(3), np.array([0.0, 1.0]), np.array([-1.0, 0.0]), sec, roadmesh.TUNNEL_H,
+                          5.0 + roadmesh.TUNNEL_SHOULDER, 4.0)[0]
+    on = (P[:, 1] >= y0) & (P[:, 1] <= y1) & (P[:, 0] >= -1e-6) & (P[:, 0] <= 0.7)
+    return float(P[on, 2].max())
+
+
+@unittest.skipUnless(portals.ON, "BNE_PORTALS=0")
+class LaneOverMouth(unittest.TestCase):
+    """2026-12-27, the Harbor Tunnel's north mouth (39.262575,-76.565443, the default roads): the headwall's parapet
+    stood 0.79 m high across the whole service lane that runs along over the tube, and a wing wall 0.4 m high in it."""
+
+    ALONG = [[(-90.0, 3.0), (60.0, 6.0)]]         # (a lane along the tube, 3.8 m left of its axis at the mouth)
+
+    @staticmethod
+    def covered(xy):                                # (the trough covered left of the axis: ground under the lane)
+        return _trough(xy, left=0.5)
+
+    def test_the_wall_is_down_across_a_lane_along_the_tube_and_whole_beside_it(self):
+        bare = _mouth_fit([], [], ground=self.covered)
+        off = _mouth_fit(self.ALONG, ["service"], lanes_on=False, ground=self.covered)
+        self.assertEqual(off, bare, "BNE_PORTAL_LANES=off: the mouth as before")
+        self.assertIsNone(bare.get("cap"))
+        on = _mouth_fit(self.ALONG, ["service"], ground=self.covered)
+        road = 9.0                                  # (the lane's ground over the floor)
+        # the lane: 4 m wide, its edges at 1.8 and 5.8 m: before, the parapet across all of it
+        self.assertGreater(_wall_top(off, 1.8, 5.8), road + 0.25, "(without the rule: the parapet across the lane)")
+        self.assertLessEqual(_wall_top(on, 1.8, 5.8), road + 1e-6)
+        # beside the lane the wall is as it was: its full height a metre from the lane's edges on, and on the far side
+        for y0, y1 in ((-8.0, 0.8), (6.8, 8.0)):
+            self.assertAlmostEqual(_wall_top(on, y0, y1), _wall_top(off, y0, y1), places=6)
+        self.assertGreater(_wall_top(on, -8.0, 0.8), road + 0.25)
+        self.assertGreater(_wall_top(on, 6.8, 8.0), road + 0.25)
+
+    def test_a_farm_track_over_the_mouth_counts_as_a_road_does(self):
+        on = _mouth_fit(self.ALONG, ["track"], ground=self.covered)
+        self.assertTrue(on.get("cap") and any(c is not None for c in on["cap"]))
+        self.assertLessEqual(_wall_top(on, 2.1, 5.5), 9.0 + 1e-6)
+        self.assertIsNone(_mouth_fit(self.ALONG, ["footway"], ground=self.covered).get("cap"), "a foot way: no lane")
+
+    def test_a_road_along_the_wall_out_over_the_cutting_keeps_its_parapet(self):
+        # the street on the Harbor Tunnel's lid (39.26374,-76.56407): it runs along the mouth's plane, its edge 1.3 m
+        # out over the wall, the open cutting beyond: the wall is the street's parapet there, not a wall across it.
+        # (Here: a street along the plane, the wall under it, the trough before it: no ground past the wall but
+        # beside the trough, where the street does go on over the wall's ends)
+        street = [[(-49.7, -40.0), (-49.7, 40.0)]]
+        on = _mouth_fit(street, ["residential"])
+        off = _mouth_fit(street, ["residential"], lanes_on=False)
+        self.assertAlmostEqual(_wall_top(on, -7.0, 7.0), _wall_top(off, -7.0, 7.0), places=6)
+        self.assertGreater(_wall_top(on, -7.0, 7.0), 9.0 + 0.25, "the parapet over the cutting")
+        capped = [x for x, c in zip(on["fx"], on.get("cap") or []) if c is not None]
+        self.assertTrue(capped and all(abs(x) >= 7.5 - 1e-9 for x in capped), "only beside the trough")
+
+    def test_the_mouth_s_own_road_is_no_lane_over_it(self):
+        # the approach ends in the opening, its round end on the wall's footprint, the hill's face behind it; a road
+        # joining it there likewise; a twin's road passing beside the mouth lies at the floor's level
+        bare = _mouth_fit([], [])
+        self.assertEqual(_mouth_fit([[(-100.0, 0.0), (-50.0, 0.0)]], ["primary"]), bare)
+        self.assertEqual(_mouth_fit([[(-100.0, 0.0), (-48.5, 0.0)]], ["primary"]), bare)
+        self.assertEqual(_mouth_fit([[(-100.0, 30.0), (-51.0, 2.0)]], ["service"]), bare)
+        twin = _mouth_fit([[(-100.0, 13.0), (60.0, 13.0)]], ["primary"], ground=lambda xy: _trough(xy, True))
+        self.assertIsNone(twin.get("cap"))
+
+    def test_a_wing_wall_ends_before_a_lane_on_its_line(self):
+        # (a track: a paved road beside the mouth already leaves the wing out, fit's wing_ok)
+        on = _mouth_fit([[(-58.0, 6.0), (-58.0, 40.0)]], ["track"])
+        off = _mouth_fit([[(-58.0, 6.0), (-58.0, 40.0)]], ["track"], lanes_on=False)
+        self.assertTrue(all(v > -1.0 for v in off["wl"]))
+        self.assertEqual(on["wr"], off["wr"], "the other wing as it was")
+        self.assertEqual(on["wl"][:3], off["wl"][:3])
+        self.assertTrue(all(v == portals.WING_END for v in on["wl"][3:]), "from 6 m out: the track from 6.25 m")
+        sec = roadmesh._tunnel_section(5.0 + roadmesh.TUNNEL_SHOULDER, roadmesh.TUNNEL_H)
+        args = (np.zeros(3), np.array([0.0, 1.0]), np.array([-1.0, 0.0]), sec, roadmesh.TUNNEL_H,
+                5.0 + roadmesh.TUNNEL_SHOULDER, 4.0)
+        for fitd, reach in ((off, 15.0), (on, 6.0)):
+            P = portals.structure(fitd, *args)[0]
+            left = P[(P[:, 1] > 5.0 + roadmesh.TUNNEL_SHOULDER + 2.0) & (P[:, 0] < -1.0)]
+            self.assertTrue(len(left))
+            self.assertAlmostEqual(float(-left[:, 0].min()), reach, delta=1.01)
+        self.assertLessEqual(float(-left[:, 0].min()), 6.0 + 1e-6, "no wall on the track")
+        # a lane along the wing's line with only its outer edge on it (its line 1.75 m off the wall, the lane 3.5 m
+        # wide): the wall stays, the kerb between the lane and the cutting
+        y = 5.0 + roadmesh.TUNNEL_SHOULDER + 3.0 + 1.75
+        beside = _mouth_fit([[(-80.0, y), (-51.0, y)]], ["track"])
+        self.assertEqual(beside["wl"], off["wl"])
+
+    def test_lane_columns(self):
+        fx, face = [-8.0, -4.0, 0.0, 4.0, 8.0], [9.0, 9.0, 8.0, 9.0, 9.0]
+        lx = np.arange(-40, 41) * 0.25
+        h = np.where((lx >= 1.0) & (lx <= 3.0), 6.0 + 0.1 * lx, np.nan)
+        x, g, cap = portals.lane_columns(fx, face, None, lx, h)
+        self.assertTrue((np.diff(x) > 0.049).all())
+        self.assertTrue(set(fx) <= set(x.tolist()))
+        np.testing.assert_allclose(g, np.interp(x, fx, face))
+        got = {round(float(a), 2): c for a, c in zip(x, cap)}
+        # the lane's stations 1 .. 3 m: capped from 0.75 to 3.25 (a step outside), the columns beside at 0.45 / 0.15 and
+        # 3.55 / 3.85
+        self.assertEqual(sorted(k for k, c in got.items() if c is not None), [0.75, 1.58, 2.42, 3.25])
+        self.assertTrue({0.15, 0.45, 3.55, 3.85} <= set(got))
+        for k, c in got.items():
+            if c is not None:       # no higher than the lane's lowest ground near the column
+                self.assertLessEqual(c, 6.0 + 0.1 * max(k, 1.0) + 1e-9)
+        # a road's cap already on a column: the lower of the two; and nothing to add without a lane
+        _x, _g, both = portals.lane_columns(fx, face, [None, None, 5.0, 5.5, None], lx, np.where(lx >= 3.9, 6.0, np.nan))
+        self.assertEqual(both[list(_x).index(0.0)], 5.0)
+        self.assertEqual(both[list(_x).index(4.0)], 5.5)
+        same = portals.lane_columns(fx, face, None, lx, np.full(len(lx), np.nan))
+        self.assertEqual((list(same[0]), list(same[1]), same[2]), (fx, face, None))
+
+
 class Box(unittest.TestCase):
     def test_a_major_road_s_low_tube_is_a_box(self):
         sec = roadmesh._tunnel_section(9.0, 5.0, low=True, box=True)

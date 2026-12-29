@@ -34,6 +34,7 @@ import hashlib
 import json
 import math
 from concurrent.futures import ProcessPoolExecutor
+from contextlib import contextmanager
 import os
 import re
 import sys
@@ -72,7 +73,9 @@ SITES = {       # name: (fixture prefix, what was reported)
     "dc_capitol_crossing_1083": ("drive", "GitHub #1083, Washington DC: F Street over I-395 at Capitol Crossing"),
     "boston_bowker": ("drive", "Boston: the Bowker Overpass over Storrow Drive under its 3.2-3.35 m height limits"),
     "boston_storrow_massave": ("drive", "Boston: Storrow and Memorial Drives under Mass Ave, 2.74-3.66 m height limits"),
+    "harbor_tunnel_lid": ("drive", "Baltimore: the street over the Harbor Tunnel's lid sags toward I-895's cut"),
     **{name: ("interchange", what) for name, (_issue, what) in interchanges.SITES.items()},
+    "pitesti_a1_1496": ("drive", "GitHub #1496, Pitesti: the A1's slip roads run into the side of its viaduct, 1.3 m under it"),
 }
 RADIUS_M = 200.0
 KEEP_M = 600.0          # m of roads round a place the replay plans (interchanges.load keep_m): the planner plans whole
@@ -91,8 +94,8 @@ TRACK_IN_M = 0.8        # m from the carriageway's edge to the outer wheel track
 LEAD_M = 10             # m of the road measured before and after a deck or a tunnel
 JOIN_M = 5.0            # m: a deck or tunnel end this near another's end goes on onto it (a deck runs ~3 m past its map end)
 JOIN_SAME_M = 10.0      # ... this near for the same road's next part (Casagranda's tunnel ends 5.5 m from its bridge; a
-JOIN_MIDDLE_M = 0.5     # m from its end to the line of another tunnel whose middle it joins (not a deck: decks cross in levels)
                         # parallel carriageway's twin structure is another feature, 10 m or more off)
+JOIN_MIDDLE_M = 0.5     # m from its end to the line of another tunnel whose middle it joins (not a deck: decks cross in levels)
 
 
 def _step(z, cls):
@@ -116,13 +119,11 @@ METRICS = {
 }
 
 
-def measure(name, threads=1, approach=None):
-    """The site's drivability (the module's docstring). threads: cells planned at once (grading.PLAN_THREADS); approach:
-    (east, north) m of a place graded first, as a session arriving from there would (test_drivability: neither may
-    change the result)."""
+@contextmanager
+def replay(name, threads=1):
+    """(the site's replay, a fresh Grader on it). threads: cells planned at once (grading.PLAN_THREADS)."""
     import grading
     import revisit
-    import roads
     import roadsurf
     prefix = SITES[name][0]
     # One planning thread by default. On main (1.9.1-beta) cells planned at once gave Silistra's bridge a 1.9 m step in
@@ -140,7 +141,26 @@ def measure(name, threads=1, approach=None):
         _hook_cells(site, md, name)
         store = grading.PlanStore(md, site.sample)
         store.frame_of = lambda region: site.frame
-        grader = grading.Grader(site.frame, md, site.sample, store=store)
+        yield site, grading.Grader(site.frame, md, site.sample, store=store)
+
+
+def _tunnels(site, grader, elev):
+    """The replay's TunnelProfiles on its graded ground elev, as the game's (its portals on the roads alone)."""
+    import grading
+    import roads
+    tunnels = roads.TunnelProfiles(site.frame, lambda k: site.cells.get(str(k)), elev)
+    tunnels.raw = site.sample
+    tunnels.ends = lambda la, lo: grader.apply(la, lo, site.sample(la, lo), grading.ROAD_LIFT, roads_only=True)
+    return tunnels
+
+
+def measure(name, threads=1, approach=None):
+    """The site's drivability (the module's docstring). threads: cells planned at once (grading.PLAN_THREADS); approach:
+    (east, north) m of a place graded first, as a session arriving from there would (test_drivability: neither may
+    change the result)."""
+    import grading
+    import roads
+    with replay(name, threads) as (site, grader):
         if approach is not None:
             _grade_around(grader, site.frame, approach)
 
@@ -152,9 +172,7 @@ def measure(name, threads=1, approach=None):
             return np.asarray(elev(la, lo), np.float64)
         cells = list(site.cells.values())
         box = (-RADIUS_M, -RADIUS_M, RADIUS_M, RADIUS_M)
-        tunnels = roads.TunnelProfiles(site.frame, lambda k: site.cells.get(str(k)), elev)
-        tunnels.raw = site.sample
-        tunnels.ends = lambda la, lo: grader.apply(la, lo, site.sample(la, lo), grading.ROAD_LIFT, roads_only=True)
+        tunnels = _tunnels(site, grader, elev)
         report = Report()
         _measure_ground(report, cells, site.frame, ground, roads)
         structures = [s for surface, profiles in
@@ -165,6 +183,164 @@ def measure(name, threads=1, approach=None):
         for st in structures:
             _measure_structure(report, st, structures, ground)
     return {"site": name, **report.result()}
+
+
+BATCH_POINTS = 2400     # points a site's replay is asked at by batch_faults: a third each round its tunnels, round its roads
+BATCH_BESIDE_M = 14.0   # ... (this far beside their lines at most) and anywhere within RADIUS_M
+BATCH_TUNNEL_POINTS = 8000      # ... and round its tunnels alone for the ground raised over them
+
+
+def _batch_points(site, rng):
+    """(BATCH_POINTS, 2) east, north (its tunnels and roads are where the ground's rules meet), then BATCH_TUNNEL_POINTS
+    round its tunnels (none without one)."""
+    import roads
+    lines = {"tunnel": [], "ground": []}
+    for feats in site.cells.values():
+        for kind, specs, parts in (("tunnel", roads.tunnel_specs(feats), roads.tunnel_parts),
+                                   ("ground", roads.road_specs(feats), roads.ground_parts)):
+            for i, spec in enumerate(specs):
+                for ring in parts(feats, i) if spec is not None else ():
+                    xy = _resample(np.c_[mapgeom.enu_xy(feats, site.frame, ring)])
+                    if xy is not None and _inside(xy).any():
+                        lines[kind].append(xy[_inside(xy)])
+    k = BATCH_POINTS // 3
+    out = [rng.uniform(-RADIUS_M, RADIUS_M, (BATCH_POINTS - 2 * k, 2))]
+
+    def beside(on, k):
+        on = np.concatenate(on)
+        return on[rng.integers(0, len(on), k)] + rng.uniform(-BATCH_BESIDE_M, BATCH_BESIDE_M, (k, 2))
+    for kind in ("tunnel", "ground"):
+        out.append(beside(lines[kind] or lines["ground"] or [np.zeros((1, 2))], k))
+    more = beside(lines["tunnel"], BATCH_TUNNEL_POINTS) if lines["tunnel"] else np.zeros((0, 2))
+    return tuple(np.clip(v, -RADIUS_M, RADIUS_M) for v in (np.concatenate(out), more))
+
+
+def batch_faults(name):
+    """[what differs] of a site's ground asked in one call and the same points asked in others, to the bit: a tile holds
+    its own points alone, and its neighbour's must stand at the same heights. The graded ground, the roads' alone (what
+    the tunnels' portals stand on), the ground raised over the tunnels (a block's own box) and their openings."""
+    import grading
+    import roads
+    rng = np.random.default_rng(1227)
+    out = []
+
+    def check(what, xy, one, ask, sets):
+        got = np.full(len(one), np.nan)
+        for idx in sets:
+            got[idx] = ask(idx)
+        bad = np.flatnonzero(one.view(np.uint64) != got.view(np.uint64))
+        if len(bad):
+            k = bad[np.argmax(np.abs(one[bad] - got[bad]))]
+            out.append(f"{what}: {len(bad)} of {len(one)} points differ, most at {np.round(xy[k], 2).tolist()}: "
+                       f"{one[k]:.3f} in one call, {got[k]:.3f}")
+
+    def boxes(xy, size):
+        c = np.floor(xy / size).astype(int)
+        return [(np.flatnonzero((c == b).all(axis=1)), (*(b * size).tolist(), *((b + 1) * size).tolist()))
+                for b in np.unique(c, axis=0)]
+    with replay(name) as (site, grader):
+        def ground(xy, roads_only=False):
+            la, lo, _ = site.frame.enu_to_geodetic(xy[:, 0], xy[:, 1], 0.0)
+            la, lo = np.asarray(la), np.asarray(lo)
+            raw = np.asarray(site.sample(la, lo), np.float64)
+
+            def ask(idx):
+                return np.asarray(grader.apply(la[idx], lo[idx], raw[idx], grading.ROAD_LIFT, roads_only=roads_only), np.float64)
+            return la, lo, ask
+        xy, beside = _batch_points(site, rng)
+        n, every = len(xy), np.arange(len(xy))
+        ways = {"in small chunks": np.array_split(rng.permutation(n), n // 12), "shuffled": [rng.permutation(n)],
+                "in halves": [every[: n // 2], every[n // 2:]], "west and east": [every[xy[:, 0] < 0], every[xy[:, 0] >= 0]],
+                "in 50 m tiles": [idx for idx, _box in boxes(xy, 50.0)]}
+        for what, roads_only in (("ground", False), ("the roads' ground", True)):
+            ask = ground(xy, roads_only)[2]
+            one = ask(every)
+            for way, sets in ways.items():
+                check(f"{what} {way}", xy, one, ask, sets)
+        if not len(beside):
+            return out
+        la, lo, ask = ground(beside)
+        graded = ask(np.arange(len(beside)))
+        tunnels = _tunnels(site, grader, lambda a, o: grader.apply(a, o, site.sample(a, o), grading.ROAD_LIFT))
+
+        def raised(idx, box):
+            return np.array(roads._block_arch_raise(tunnels, lambda k: site.cells.get(str(k)), site.frame, la[idx], lo[idx],
+                                                    graded[idx], box), np.float64)
+        one = raised(np.arange(len(beside)), (-RADIUS_M, -RADIUS_M, RADIUS_M, RADIUS_M))
+        for size in (100.0, 16.0):
+            tiles = boxes(beside, size)
+            of = {int(idx[0]): box for idx, box in tiles}
+            check(f"ground over tunnels in {size:.0f} m boxes", beside, one, lambda idx, of=of: raised(idx, of[int(idx[0])]),
+                  [idx for idx, _box in tiles])
+        return out + _tunnel_seam_faults(site, grader, tunnels)
+
+
+TUNNEL_SEAM_TILE_M = 128        # m: _tunnel_seam_faults' tiles ...
+TUNNEL_SEAM_TILES = 8           # ... and how many a side its block has (Harbor Tunnel's fault was 226 m from the middle)
+TUNNEL_SEAM_NEAR_M = 30.0       # ... only those this near a tunnel are asked
+
+
+def _tunnel_seam_faults(site, grader, tunnels):
+    """[what differs] between a terrain block and its 128 m tiles, sample by sample round the tunnels: the ground raised
+    over them (roads._block_arch_raise) and their openings (roads.block_tunnel_holes). A tile's last row and column have
+    no terrain square of their own (heightmap.py), so no hole is compared there."""
+    import grading
+    import heightmap
+    import roads
+    sq, size, k = float(heightmap.SQUARE), float(TUNNEL_SEAM_TILE_M), TUNNEL_SEAM_TILES
+    half, m = size * k / 2, int(size / sq)
+    n = m * k
+    big = (-half, -half, half, half)
+
+    def cell(key):
+        return site.cells.get(str(key))
+    parts = tunnels.parts([cell(c) for c in roads.mapcells.cells_for_frame_box(site.frame, big)], big)
+    lines = [np.asarray(p[2], np.float64)[:, :2] for p in parts if len(p[2]) > 1 and np.isfinite(np.asarray(p[3])).all()]
+    if not lines:
+        return []
+    near = np.zeros((k, k), bool)
+    for xy in np.concatenate([_resample(line) for line in lines]):
+        a = np.floor((xy - TUNNEL_SEAM_NEAR_M + half) / size).astype(int)
+        b = np.floor((xy + TUNNEL_SEAM_NEAR_M + half) / size).astype(int)
+        if (b >= 0).all() and (a < k).all():
+            near[max(a[1], 0):b[1] + 1, max(a[0], 0):b[0] + 1] = True
+    at = -half + np.arange(n) * sq
+    x, y = np.meshgrid(at, at)
+    la, lo, _ = site.frame.enu_to_geodetic(x.ravel(), y.ravel(), 0.0)
+    la, lo = np.asarray(la).reshape(n, n), np.asarray(lo).reshape(n, n)
+    z = np.array(site.sample(la.ravel(), lo.ravel()), np.float64).reshape(n, n)
+    tiles = [((slice(iy * m, iy * m + m), slice(ix * m, ix * m + m)),
+              (-half + ix * size, -half + iy * size, -half + (ix + 1) * size, -half + (iy + 1) * size))
+             for iy, ix in np.argwhere(near)]
+    for s, _box in tiles:
+        z[s] = np.reshape(grader.apply(la[s].ravel(), lo[s].ravel(), z[s].ravel(), grading.ROAD_LIFT), (m, m))
+
+    def raised(s, box):
+        return np.array(roads._block_arch_raise(tunnels, cell, site.frame, la[s], lo[s], z[s], box), np.float64)
+
+    def holes(s, box, u):
+        got = roads.block_tunnel_holes(tunnels, cell, site.frame, {"lat": la[s], "lon": lo[s], "u": u},
+                                       (box[0] + box[2]) / 2, (box[1] + box[3]) / 2, sq)
+        return np.zeros(u.shape, bool) if got is None else np.asarray(got)
+    every = (slice(None), slice(None))
+    block = raised(every, big)
+    tiled = block.copy()
+    for s, box in tiles:
+        tiled[s] = raised(s, box)
+    cut = holes(every, big, block)
+    cut_tiled = cut.copy()
+    for s, box in tiles:
+        cut_tiled[s] = holes(s, box, block[s])
+        cut_tiled[s][-1], cut_tiled[s][:, -1] = cut[s][-1], cut[s][:, -1]
+    out = []
+    for what, bad in (("ground over tunnels", block.view(np.uint64) != tiled.view(np.uint64)),
+                      ("tunnel openings", cut != cut_tiled)):
+        if bad.any():
+            off = np.where(bad, np.abs(block - tiled), -1.0)
+            iy, ix = np.unravel_index(int(np.argmax(off)), off.shape)
+            out.append(f"{what} in {size:.0f} m tiles: {int(bad.sum())} samples differ from the block's, by "
+                       f"{off[iy, ix]:.2f} m of ground at [{at[ix]:.0f}, {at[iy]:.0f}]")
+    return out
 
 
 def _hook_cells(site, md, name):

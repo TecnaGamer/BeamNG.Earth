@@ -88,6 +88,33 @@ class RegionalGeoTest(unittest.TestCase):
                             {m['name'] for m in shape['materials']})
         self.assertEqual((out / names['signs']).read_bytes(), sign_bytes)
 
+    def test_inputs_not_read_are_built_anew_with_the_content(self):
+        """roads_geo with content and skin together, the content restored from the revisit cache with inputs that
+        plainpickle does not take: built anew once, and the cached one replaced."""
+        name = bw.geo_names(self.tile.key)['inputs']
+        real, kept = revisit.store, []
+
+        def store(cache_dir, kind, k, blobs, *args, **kw):
+            if kind == 'roadsg':
+                kept.append(k)
+                blobs = dict(blobs, **{name: pickle.dumps({'h': len})})
+            return real(cache_dir, kind, k, blobs, *args, **kw)
+        with patch.object(revisit, 'store', store):
+            self.content(self.root / 'first', self.profile)
+        self.assertEqual(len(kept), 1)
+        for folder, anew in (('second', 1), ('third', 0)):
+            with self.subTest(folder):
+                out = self.root / folder
+                out.mkdir()
+                bw._geo_inputs.clear()
+                before = bw._geo_stats['content_built']
+                got = bw.roads_geo(1 if anew else 2, 49.026, 7.816, 15, self.gx, self.gy, 15, str(out), '/test', True, 0.,
+                                   True, False, False, 1 / 32, False, 0., None, 'FR', pole_profile=self.profile)
+                self.assertIsNotNone(got['skin'], 'the tile has its road skin')
+                self.assertEqual(bw._geo_stats['content_built'] - before, anew)
+                self.assertIn('signs', got['content'][2]['parts'])
+                self.assertTrue(pickle.loads((out / name).read_bytes())['walks'])
+
     def test_skin_renders_the_actual_material_and_height_from_walk_records(self):
         out = self.root / 'retained'
         out.mkdir()

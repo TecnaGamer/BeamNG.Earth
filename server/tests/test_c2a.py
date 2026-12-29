@@ -319,7 +319,7 @@ class LidarAnswers(Base):
         roads.LIDAR_GAPS_ON = True              # (Base puts it back)
         self.patches = [mock.patch.object(roadz, "PROVIDER", prov),
                         mock.patch.object(roads, "lidar_gap_candidates", lambda f: cands),
-                        mock.patch.object(roads, "_lidar_cell", lambda cid: True)]
+                        mock.patch.object(roads, "_lidar_cell", lambda cid: ["lidar"])]
         for p in self.patches:
             p.start()
             self.addCleanup(p.stop)
@@ -538,7 +538,7 @@ class CachedRuleAnswer(Base):
             return real(f, idx, memo=memo)
         with mock.patch.object(roadz, "PROVIDER", prov), \
                 mock.patch.object(roads, "lidar_gap_candidates", lambda f: cands), \
-                mock.patch.object(roads, "_lidar_cell", lambda c: True), \
+                mock.patch.object(roads, "_lidar_cell", lambda c: ["lidar"]), \
                 mock.patch.object(roads, "_level_many", many), \
                 mock.patch.object(roads, "RANGE_OWNERS", False):
             roads._cell_ranges(lay)
