@@ -7394,12 +7394,13 @@ class _Planner:
         """[(k, 2)]: the stretches of a covered tunnel (xy (n, 2), its floor z) whose ground a road's cutting could cut
         down to the tube. Over the Gotthard road tunnel, some 100 m down, a slip road in a cutting at Hospental kept its
         bare ground for the tunnel's width, a 1.8 m step at each edge (GitHub #1648). All of the tunnel, not the cell's
-        part of it: a block's points take the covers of every cell they reach (_zones_of)."""
+        part of it: a block's points take the covers of every cell they reach (_zones_of). On the elevation as it is
+        (elev_raw): self.elev takes the bridges out of it, and read the roads of every cell along the tunnel for that."""
         xy, z = np.asarray(xy, np.float64), np.asarray(z, np.float64)
         if len(xy) < 2:
             return [xy]
         la, lo, _ = self.frame.enu_to_geodetic(xy[:, 0], xy[:, 1], 0.0)
-        deep = np.asarray(self.elev(la, lo), np.float64) - z > TUNNEL_DEEP_M        # (NaN: kept)
+        deep = np.asarray(self.elev_raw(la, lo), np.float64) - z > TUNNEL_DEEP_M    # (NaN: kept)
         if not deep.any():
             return [xy]
         seg = np.r_[False, ~(deep[1:] & deep[:-1]), False]      # (a segment with an end that is not deep stays whole)
