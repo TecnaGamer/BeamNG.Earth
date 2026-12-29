@@ -60,6 +60,23 @@ for _, N in ipairs({ 512, 1024, 2048 }) do
   local holed = '/temp/beamngEarth/fix/hm_1_1_0_' .. N .. '.ter'
   C.writeTer(solid, N, q, nil)
   C.writeTer(holed, N, q, mfn)
+  -- Read the two columns together in chunks, including a non-aligned final chunk.
+  local east, heights, materials, seeks = { hq = {}, mat = {} }, {}, {}, 0
+  local function counted(path, mode)
+    local f = C.vopen(path, mode)
+    return { read = function(_, n) return f:read(n) end, close = function() f:close() end,
+      seek = function(_, w, offset) seeks = seeks + 1; return f:seek(w, offset) end }
+  end
+  for j = 0, N - 1, 301 do
+    R.readTerLines(holed, N, 'W', counted, j, math.min(j + 301, N), heights, materials, nil, east)
+  end
+  T.check(seeks == 2 * (N + 1) + math.ceil(N / 301), 'one height and material seek per boundary plus file sizes')
+  local westH, westM = R.readTerLines(holed, N, 'W', C.vopen)
+  local eastH, eastM = R.readTerLines(holed, N, 'E', C.vopen)
+  for j = 0, N - 1 do
+    T.check(heights[j] == westH[j] and materials[j] == westM[j] and east.hq[j] == eastH[j]
+      and east.mat[j] == eastM[j], 'paired columns match individual reads at row ' .. j)
+  end
   for _, sq in ipairs({ 1, 2 }) do
     local far = N * sq - R.INSET
     local scale = MAXH / 65536

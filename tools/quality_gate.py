@@ -18,6 +18,7 @@ MODULES = (
     "test_connection_cleanup", "test_initial_loading", "test_tile_ownership", "test_matslots", "test_stream_reconnect",
     "test_netfetch", "test_mapdata", "test_rangeread", "test_grading", "test_deck_ground", "test_roadz", "test_roadz_inputs",
     "test_road_seams", "test_drivability", "test_determinism", "test_npyguard", "test_roadgeo", "test_fast", "test_snowpack", "test_restart",
+    "test_rule_row_slice_refs",
     "test_revisit", "test_revisit_side", "test_revisitpack", "test_plancache", "test_bake_formats", "test_chunkcache", "test_pools",
     "test_plan_neutral", "test_seamprobe", "test_ground_rules", "test_cip_pin",
     "test_prefetch_chain", "test_demand", "test_roadwidth", "test_roadcorners",
@@ -27,6 +28,7 @@ MODULES = (
     "test_rail_crossing_assets",
     "test_native_stress",
     "test_bridge_level_spans",
+    "test_barriers", "test_boundary_rendering",
     "test_container",
     "test_designs", "test_de_signs", "test_germany", "test_lane_rules", "test_regionaldata", "test_bdtopo",
     "test_check_locales_tool", "test_i18n_readable",
@@ -35,6 +37,7 @@ MODULES = (
     "test_hkbuildings",
     "test_worldlab",
     "test_pull_reports", "test_check_player_reports",
+    "test_stock_hedges",
 )
 
 
@@ -68,8 +71,8 @@ def main():
         [sys.executable, "tools/run_lua_tests.py"],
         [sys.executable, "tools/native_server_gate.py"],
         ["node", "--test", "mod/tests/test_mapmath.mjs", "server/tests/test_mapmath.mjs", "mod/tests/test_ui_lifecycle.mjs",
-         "mod/tests/test_restart_box.mjs", "mod/tests/test_mainmenu_tile.mjs", "mod/tests/test_mapstops.mjs", "mod/tests/test_airconsent.mjs", "mod/tests/test_i18n.mjs",
-         "mod/tests/test_map3d_screen.mjs", "mod/tests/test_autodrive_speed.mjs"],
+         "mod/tests/test_restart_box.mjs", "mod/tests/test_mainmenu_tile.mjs", "mod/tests/test_mapstops.mjs", "mod/tests/test_airconsent.mjs", "mod/tests/test_i18n.mjs", "mod/tests/test_autodrive_speed.mjs",
+         "mod/tests/test_map3d_screen.mjs"],
         ["cargo", "test", "--locked", "--manifest-path", "native/serverlist/Cargo.toml"],
         [sys.executable, "tools/package.py", "--beammp", "--out", "build/quality-packages"],
     ]

@@ -247,6 +247,9 @@ impl Layer {
             cell,
             tz,
             cap: if tz == 13 { 3 } else { 6 },
+            // Follow a road between two distant junctions far enough to
+            // place its bridges (server/pmtiles.py FAR).
+            far: if self == Self::Roads { 40 } else { 0 },
             max_rounds: 8,
             cache_key,
         }

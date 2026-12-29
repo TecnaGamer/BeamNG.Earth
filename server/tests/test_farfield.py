@@ -5,6 +5,8 @@ import tempfile
 import unittest
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 import numpy as np
 from PIL import Image
@@ -602,6 +604,31 @@ class AdaptiveTileTest(unittest.TestCase):
 
     def test_near_levels_stay_the_lattice(self):
         self.assertEqual(ff.ADAPT_MIN_LEVEL, 1)
+
+
+class ExactLevelOnceTest(unittest.TestCase):
+    """The exact level's lattice is taken out of its 1 m reference, not read a second time: the same tile."""
+
+    def test_same_tile_read_once(self):
+        frame, layout = g.EnuFrame(LAT0, LON0), ff.Layout(64)
+        level = layout.exact_level
+        size = 64 * heightmap.FAR_SQUARE
+        tile = SimpleNamespace(level=level, size=size, bbox=(3 * size, -5 * size, 4 * size, -4 * size))
+        real, asked = heightmap.surface, []
+
+        def surface(fr, fn, xs, ys, keep=None):
+            asked.append((len(xs), len(ys)))
+            return real(fr, fn, xs, ys, keep)
+        got = []
+        for same in (True, False):
+            with mock.patch.object(heightmap, "surface", surface), \
+                    mock.patch.object(ff.np, "array_equal", (lambda a, b: False) if not same else np.array_equal):
+                got.append(ff.build_tile(frame, RoughDem(), tile, 15, q=1 / 64, layout=layout))
+        self.assertEqual(asked, [(129, 129), (65, 65), (129, 129)])
+        a, b = vars(got[0]), vars(got[1])
+        self.assertEqual(sorted(a), sorted(b))
+        for k in a:
+            self.assertEqual(np.asarray(a[k]).tobytes(), np.asarray(b[k]).tobytes(), k)
 
 
 if __name__ == "__main__":

@@ -383,7 +383,7 @@
         <button class="map-btn small" :disabled="!!state.cannotGo" @click="teleportNow(state.gps.lat, state.gps.lon, state.gps.name)">{{ criticalText("map.teleport", "Teleport") }}</button>
         <button class="map-btn small" :class="{ primary: state.gps.autodrive }" @click="setAutodrive(!state.gps.autodrive)"
                 :title="state.gps.autodrive ? t('map.autodriveStop') : t('map.autodriveHelp')">
-          {{ state.gps.autodrive ? t('map.autodriveOn') : t('welcome.autodrive') }}
+          {{ state.gps.autodrive ? (state.gps.autodriveWaiting ? t('map.autodriveWaiting') : t('map.autodriveOn')) : t('welcome.autodrive') }}
         </button>
         <button class="map-btn small" @click="clearGps">{{ t('map.clear') }}</button>
       </div>

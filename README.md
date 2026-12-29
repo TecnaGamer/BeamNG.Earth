@@ -104,7 +104,7 @@ Before sending code, read [CONTRIBUTING.md](https://github.com/TecnaGamer/BeamNG
   stop signs, traffic lights and sidewalks where OpenStreetMap maps them (where traffic drives on the left, the
   signal poles stand on the left kerb with their arm over the road and the stop lines across the incoming lanes);
   railway lines as 3D track (ballast, sleepers and rails, rail bridges on piers, the ground cut and filled for the
-  line; abandoned and disused lines overgrown and rusty; lines not built yet left out), level crossings with the rails
+  line; disused lines overgrown and rusty; abandoned lines, whose rails are gone, and lines not built yet left out), level crossings with the rails
   flush in the road and crossbucks, flashing lights or gates (in the US as the FRA's crossing inventory lists them),
   and tram tracks (street track where trams run on the road). Opt-in (Settings > Experimental > Grouped level crossings, or `BNE_RAIL_XING=1`): a level crossing as
   one place (a barrier kit per approach, a rubber deck between the rails), crushed-stone ballast on tracks in use,
@@ -126,6 +126,10 @@ Before sending code, read [CONTRIBUTING.md](https://github.com/TecnaGamer/BeamNG
   tank.
 - Golf courses: mapped greens, fairways, rough and bunkers painted into the ground, and a flag at each mapped hole
   (from AnthonyGraceffa's contribution).
+- Sports pitches: the white lines of mapped football, tennis, basketball and volleyball pitches (from Robitnik's
+  contribution; off by default, Settings > Experimental > Sports pitch markings).
+- Storefronts: made-up signs, painted fronts and entrances for mapped shops, restaurants and malls (from doichoiboi's
+  contribution; off by default, Settings > Experimental > Storefronts).
 - Worn dirt and gravel roads: potholes, broken patches, the odd deep pit and a lean to one side on minor dirt roads,
   rougher forest tracks, smoother main gravel roads (from RiDexSS's contribution).
 - Street trees, fire hydrants, benches and bins along sidewalks where the street is really built up (its buildings,
@@ -509,12 +513,13 @@ Before sending code, read [CONTRIBUTING.md](https://github.com/TecnaGamer/BeamNG
   **Local road state** are on by default as well, from the same update (New puddles (server) stays off: it is in the
   shared world data's key), and so is the Weather page's **New puddle look**. With a switch away from its default, the server may build some places itself (the
   shared prebuilt world data is made for the defaults) and rebuilds places you visited. **Road signs** and **Dutch road
-  signs**; **Revamped roads** (an experimental Preview, off by default; the road revamp is still in progress and some places may look worse than with it off. One switch for all its parts: lane and width changes that aim to follow what the road's speed needs, deck curves by speed, footbridges that should not block the road, abandoned railways that should not cross roads, racetracks that aim to keep their surface and get no street poles along them); **French and European road scenery** (each European country's guardrails, sign faces, bus stops and street
+  signs**; **Revamped roads** (an experimental Preview, off by default; the road revamp is still in progress and some places may look worse than with it off. One switch for all its parts: lane and width changes that aim to follow what the road's speed needs, deck curves by speed, footbridges that should not block the road, abandoned railways that should not cross roads, racetracks that aim to keep their surface and get no street poles along them; and, where there is lidar elevation, roads that aim for the real road's height, hills and sideways tilt); **French and European road scenery** (each European country's guardrails, sign faces, bus stops and street
   edges; in France also its markings, bend and traffic signs, speed cameras, utility poles and regional houses);
   **Guard rails at drops**; **Widened entrances**; **Right of way by road class** (stop signs and stopping AI at
-  unsignalised junctions); **Bumpy road surfaces**; **Rough dirt roads**; **Tyre polish, crack networks and
+  unsignalised junctions); **Bumpy road surfaces**; **Rough dirt roads**; **Banked country roads**
+  (country roads take the sideways tilt of the real road, read from lidar elevation); **Tyre polish, crack networks and
   manholes**; **Road steepness limit**; **Rougher land off the roads**; **Rock
-  faces in deep road cuts**; **Ground over shallow tunnels**; **More undersea tunnels**; **Traffic through tunnels**;
+  faces in deep road cuts**; **Ground over shallow tunnels**; **Traffic through tunnels**;
   **Solid railway rails**; **Overhead railway wires**; **Grouped level crossings**; **Railway tunnels**; **Rounded
   railway curves**; **Closed 3D models**; **Detailed Canadian lidar** (Generated ground left this page: it is the
   default now, the Graphics page's **Ground**);
@@ -623,7 +628,8 @@ downloaded file (or this folder); the map cache is `.cache/beamng-earth` in your
 `C:\Users\<you>\.cache\beamng-earth` on Windows).
 
 **The map cache on another drive:** in the game, settings page > Download cache > **Cache folder**: **Change...** opens
-your system's folder window, or type or paste a folder and press **Use**. Or start the app once with `--cache-dir PATH`
+your system's folder window, or type or paste a folder and press **Use** (a window outside the game then asks you to
+confirm it). Or start the app once with `--cache-dir PATH`
 (e.g. a shortcut to `BeamNG.Earth-<version>.exe --cache-dir "D:\BeamNG.Earth cache"`). It is used from the next start
 and remembered; `default` goes back. Move the old cache folder there first to keep what is already downloaded.
 
@@ -708,7 +714,8 @@ BeamNG.Earth runs on [BeamMP](https://beammp.com/) servers (in testing): drive t
    launcher, unchanged (BeamMP's code is AGPL-3.0, [github.com/BeamMP](https://github.com/BeamMP)). If BeamMP isn't
    installed, the app asks once: **Yes / No / Don't ask again / Have it already** (the last one asks where your
    launcher is: Enter opens your system's file window, or type or paste the path; `--beammp-launcher PATH` sets it
-   too, and it is kept for the next starts). To change it later: settings page > Multiplayer > **BeamMP launcher**.
+   too, and it is kept for the next starts). To change it later: settings page > Multiplayer > **BeamMP launcher** (a
+   path typed there is confirmed in a window outside the game).
    - **Windows:** Yes downloads BeamMP's official launcher from BeamMP's GitHub releases (checked against the checksum
      BeamMP publishes; Windows Firewall then asks once whether it may use the network: allow it).
    - **Linux and Steam Deck:** BeamMP publishes no Linux download, so Yes builds its launcher on your computer from

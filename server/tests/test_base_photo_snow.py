@@ -211,7 +211,7 @@ class BasePhotoSnowSnapshotTest(unittest.TestCase):
             srv.anchors = {1: self.anchor}
             srv.base_stale.discard(KEY)
 
-            async def repaint(anchor, key, marks=None):
+            async def repaint(anchor, key, marks=None, why=None):
                 if changed:
                     srv.base_stale.add(key)
                 return {}

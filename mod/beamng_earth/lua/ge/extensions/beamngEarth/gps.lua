@@ -465,12 +465,15 @@ M.metric = metric
 
 function M.status()
   if not dest then return nil end
+  -- (on, but the car has no path to drive: no route yet, the server away, the road ahead or its graph not loaded)
+  local waiting = auto and (route == nil or paused or pathWait ~= nil or autoBlocked or surfaceGap or autoPath == nil
+    or autoFinished ~= nil)
   return { lat = dest.lat, lon = dest.lon, name = dest.name, dist = info and info.dist, bearing = info and info.bearing,
            metric = metric(),
            remaining = info and info.remaining, eta = info and info.eta, routeVersion = route and route.version or 0,
            progress = progress, along = info and info.along, planning = pendingId ~= nil, routeError = routeError, routeRetryAt = routeRetryAt,
            pendingId = pendingId,
-           autodrive = auto, speedOffsetMph = speedOffsetMph, autoNodes = autoPath and #autoPath or nil, off = info and info.off, arrows = routedTo,
+           autodrive = auto, autodriveWaiting = waiting or nil, speedOffsetMph = speedOffsetMph, autoNodes = autoPath and #autoPath or nil, off = info and info.off, arrows = routedTo,
            avoided = route and route.avoided, avoidHighways = avoidHighways(),
            routeDownload = downloadProgress, replans = M.noProgressReplans, recoveries = M.autoRecoveries,
            waypoints = #vias > 0 and M.waypoints() or nil, legs = route and route.legs or nil,

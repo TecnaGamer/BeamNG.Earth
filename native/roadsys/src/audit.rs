@@ -41,6 +41,7 @@
 //!   (10) "CLS1", u32 lines (= the lines above), each u8 length + the road class's bytes (the clearance floor by the
 //!   class of the lane under a structure; an input without it: every lane 4.25 m).
 //! Output: a JSON object of metrics (numbers only), stable key order.
+use crate::lanetrack::Cand;
 use std::collections::BTreeMap;
 
 pub const KIND_ROAD: u8 = 0;
@@ -612,7 +613,10 @@ pub struct Metrics { pub m: BTreeMap<&'static str, f64> }
 ///    audit_version). Bridge and tunnel lanes are not scored by class: still blind, a bridge lane's drive height is
 ///    the highest deck top at its cell, so the lower deck of a stack (a ramp under a flyover, a double-deck bridge) is
 ///    read on the upper deck there and its clearance (like its other checks) is not measured on its own deck.
-pub const AUDIT_VERSION: f64 = 10.0;
+/// 11: a ground or bridge lane's drive height is followed along it (lanetrack.rs): a ground lane on a deck lying in the
+///    road over a passage under it is driven on that deck, not on the passage's floor, and a bridge lane on its own deck,
+///    not on another over it. Every count on such lanes moves; the lower deck of a stack is measured on itself now.
+pub const AUDIT_VERSION: f64 = 11.0;
 const LIP_OUT: f64 = 0.02;      // m outside a free edge the surface it hands over to is looked for in its own entry (9)
 const NEAR_ENTRY: u32 = 1 << 30;    // the neighbour tiles' entries are numbered from here (9)
 const LIP_NEAR_XY: f64 = 1.0;   // m round a free edge's sample its lane cells are looked for (the cells stop 0.5 m in)
@@ -790,6 +794,47 @@ fn tunnel_floors(sc: &Scene, ss: &[Sample], deck_top: &Grid, floors: &Grid, vaul
     out
 }
 
+/// A ground or bridge lane's surface per sample (NaN for tunnel lanes and in a hole), followed along each row of cells
+/// (lanetrack.rs): the terrain (in a hole of it every colliding top) and the deck tops over it, or the deck tops.
+fn lane_surfaces(sc: &Scene, ss: &[Sample], deck_top: &Grid, col_flat: &Grid) -> Vec<f64> {
+    let tris = &sc.tris;
+    let mut out = vec![f64::NAN; ss.len()];
+    let mut rows: BTreeMap<(u32, i64), Vec<(i64, usize)>> = BTreeMap::new();
+    for (i, s) in ss.iter().enumerate() {
+        if s.level < 2 { rows.entry((s.line, s.across)).or_default().push((s.station, i)); }
+    }
+    for (_, mut row) in rows {
+        row.sort();
+        let ground = ss[row[0].1].level == 0;
+        // (a gap in the row, the tile's edge or a bend: an empty cell between, a new start)
+        let (mut at, mut cells, mut gap): (Vec<usize>, Vec<Vec<Cand>>, Vec<f64>) = (Vec::new(), Vec::new(), Vec::new());
+        for (j, &(station, i)) in row.iter().enumerate() {
+            let step = if j > 0 { station - row[j - 1].0 } else { 1 };
+            if step > 2 { at.push(usize::MAX); cells.push(Vec::new()); gap.push(0.0); }
+            let (x, y) = (ss[i].x, ss[i].y);
+            let zt = if ground { sc.terrain.at(x, y) } else { f64::NAN };
+            let mut c: Vec<Cand> = Vec::new();
+            if zt.is_finite() { c.push(Cand { z: zt, deck: false }); }
+            for &k in deck_top.at(x, y).iter() {
+                if let Some(z) = ray(&tris[k as usize], x, y) { if !zt.is_finite() || z > zt { c.push(Cand { z, deck: true }); } }
+            }
+            if ground && !zt.is_finite() {
+                for &k in col_flat.at(x, y).iter() {
+                    let t = &tris[k as usize];
+                    if t.cls == UP { if let Some(z) = ray(t, x, y) { c.push(Cand { z, deck: false }); } }
+                }
+            }
+            at.push(i);
+            cells.push(c);
+            gap.push(step as f64 * CELL);
+        }
+        for ((k, c), i) in crate::lanetrack::follow(&cells, &gap, ground).into_iter().zip(&cells).zip(&at) {
+            if let Some(k) = k { out[*i] = c[k].z; }
+        }
+    }
+    out
+}
+
 /// The audit of one scene.
 pub fn audit(sc: &Scene) -> Metrics {
     let mut m = Metrics::default();
@@ -804,6 +849,7 @@ pub fn audit(sc: &Scene) -> Metrics {
     let vaults = Grid::new(tris, keep_vaults);
     let ss = samples(sc);
     let track = tunnel_floors(sc, &ss, &deck_top, &floors, &vaults);
+    let lane = lane_surfaces(sc, &ss, &deck_top, &col_flat);
     let mut roofed: BTreeMap<(u32, i64, i64), bool> = BTreeMap::new();     // (tunaudit: the built portals)
     let area = CELL * CELL;
     let mut cand: Vec<u32> = Vec::new();
@@ -835,15 +881,12 @@ pub fn audit(sc: &Scene) -> Metrics {
             if let Some(z) = ray(t, x, y) { hits.push((z, t.entry)); }
         }
         // the drivable reference at the line's level
-        let zref = match s.level {
-            0 => if zt.is_finite() { zt } else {
-                // a hole in the terrain (a portal, a cut-out): the highest colliding top there
-                hits.iter().map(|h| h.0).fold(f64::NAN, f64::max)
-            },
-            1 => deck_top.at(x, y).iter().filter_map(|&k| ray(&tris[k as usize], x, y)).fold(f64::NAN, f64::max),
-            // a tunnel lane: its floor traced along it, as a car drives it (tunnel_floors)
-            _ => track[si],
+        let zref = if s.level < 2 {
+            lane[si]
+        } else {
+            track[si]       // a tunnel lane: its floor traced along it, as a car drives it (tunnel_floors)
         };
+        let on_ground = s.level == 0 && zt.is_finite() && zref == zt;
         if !zref.is_finite() {
             m.add("hole_cells", 1.0);
             heights.insert((s.line, s.station, s.across), (f64::NAN, x, y, s.level));
@@ -855,7 +898,7 @@ pub fn audit(sc: &Scene) -> Metrics {
             continue;
         }
         let win = if s.level == 0 { 0.5 } else { 0.3 };
-        let mut drive = if s.level == 0 && zt.is_finite() { zt } else { f64::NEG_INFINITY };
+        let mut drive = if on_ground { zt } else { f64::NEG_INFINITY };
         for &(z, _) in &hits { if z >= zref - win && z <= zref + win && z > drive { drive = z; } }
         if !drive.is_finite() { drive = zref; }
         heights.insert((s.line, s.station, s.across), (drive, x, y, s.level));
@@ -1425,6 +1468,27 @@ mod tests {
         sc.terrain = flat_terrain(80, 12.0);
         let m = audit(&sc);
         assert!(m.m.get("envelope_intrusion_terrain_m2").copied().unwrap_or(0.0) > 100.0, "{:?}", m.m);
+    }
+
+    #[test]
+    fn lanes_are_driven_on_their_own_surface_in_a_stack() {
+        // (11) a ground lane at 10 m whose terrain drops to 4 m under a deck lying in the road (a passage under it): on
+        // the deck, nothing over it
+        let line = |level: u8| Line { level, width: 7.0, xy: vec![[-25.0, 0.0], [25.0, 0.0]], cls: String::new() };
+        let mut ter = flat_terrain(80, 10.0);
+        for (i, z) in ter.z.iter_mut().enumerate() { if (37..=43).contains(&(i % 80)) { *z = 4.0; } }
+        let mut sc = Scene { quad: quad(30.0), terrain: ter, tris: vec![], lines: vec![line(0)], near: vec![] };
+        sc.tris = rect(0, KIND_DECK, true, FLAG_DECK_TOP, -6.0, -6.0, 6.0, 6.0, 10.01);
+        let m = audit(&sc);
+        assert_eq!(m.m.get("clearance_short_cells"), None, "{:?}", m.m);
+        assert_eq!(m.m.get("lane_step_cells"), None, "{:?}", m.m);
+        // a bridge lane on its deck at 10 m, another bridge 7 m over it: no step up onto that one and down again
+        sc.lines = vec![line(1)];
+        sc.terrain = flat_terrain(80, 0.0);
+        sc.tris = rect(0, KIND_DECK, true, FLAG_DECK_TOP, -30.0, -4.0, 30.0, 4.0, 10.0);
+        sc.tris.extend(rect(1, KIND_DECK, true, FLAG_DECK_TOP, -4.0, -30.0, 4.0, 30.0, 17.0));
+        let m = audit(&sc);
+        assert_eq!(m.m.get("lane_step_cells"), None, "{:?}", m.m);
     }
 
     #[test]

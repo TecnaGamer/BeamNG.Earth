@@ -862,7 +862,7 @@ local function finishRebase()
   -- the skins moved and lifted until the new anchor's come (roads.lua M.replace)
   roads.replace(rb.newAnchor, msg.anchorId)
   sea.transform(xf, msg.anchorId, rb.newAnchor)
-  navgraph.transform(xf, msg.anchorId)    -- (the AI's road graph too: applied again at once, the AI planning afresh)
+  navgraph.transform(xf, msg.anchorId, viewMove)  -- (the AI's road graph too: applied again at once, the AI planning afresh)
   -- a resync with a restarted server keeps the previous session's tiles the same way (st.sessionId
   -- is the new session's): they go once the new session's tiles cover them
   farfield.switchAnchor(msg.anchorId, true, tr and { cx = tr.cx, cy = tr.cy, zBase = tr.zBase, cover = tr.cover } or false,
@@ -1650,6 +1650,7 @@ local function onMessage(msg)
     require('beamngEarth/cliffmaterials').configure(msg.cliffs)
     require('beamngEarth/cliffcontact').configure(msg.cliffs)
     roads.configureCliffs(msg.cliffs)     -- (the cliff parts in the tile loops: only when on)
+    roads.configureBoundaries(msg.boundaries)     -- (the mapped boundaries' parts, the same)
     if msg.streamLease == 1 and type(msg.leaseId) == 'string' then
       net.serverHello(msg.sessionId, msg.leaseId, msg)
     else
@@ -1843,6 +1844,8 @@ local function onMessage(msg)
     if msg.radius ~= nil then M.setFarRadius(msg.radius) end
   elseif t == 'user_dir_mismatch' then  -- the server writes its files where this game does not look (GitHub #770)
     st.userDirMismatch = msg
+    -- two servers, two fields: the Python server's kept says whether it saved the game's folder for its next start, the
+    -- native launcher sends saved = false, as it saves nothing; an older server sends neither and saved it
     local detail = 'the world server writes to ' .. tostring(msg.server) .. ' but the game uses ' .. tostring(msg.game)
     local notice
     if msg.saved == false then
@@ -1853,11 +1856,14 @@ local function onMessage(msg)
       log('E', 'beamngEarth', detail .. '. ' .. notice)
       msg.relaunch = notice
     else
-      log('E', 'beamngEarth', detail .. ': close BeamNG.Earth and the game and start it again (it uses the game\'s folder then)')
-      notice = 'BeamNG.Earth is writing the world to a different BeamNG user folder than the game uses, so the map '
-        .. 'cannot load. Close the game and BeamNG.Earth and start BeamNG.Earth again: it will use the game\'s folder '
-        .. '(' .. tostring(msg.game) .. ').'
+      log('E', 'beamngEarth', detail .. (msg.kept == false and ': start BeamNG.Earth with --user-dir and that folder'
+        or ': close BeamNG.Earth and the game and start it again (it uses the game\'s folder then)'))
       msg.relaunch = M.RELAUNCH_TEXT
+      if msg.kept == false then msg.relaunch = M.notKeptText(msg.game) end
+      notice = 'BeamNG.Earth is writing the world to a different BeamNG user folder than the game uses, so the map '
+        .. 'cannot load. ' .. (msg.kept == false and msg.relaunch
+          or 'Close the game and BeamNG.Earth and start BeamNG.Earth again: it will use the game\'s folder '
+          .. '(' .. tostring(msg.game) .. ').')
     end
     guihooks.trigger('Message', { ttl = 60, category = 'bngEarthUserDir', icon = 'warning', msg = notice })
   elseif t == 'load_progress' then      -- the loading line's counts (server Connection.send_progress)
@@ -2699,6 +2705,10 @@ local function updateWorld(dt)
   local gate = b and function(ncx, ncy)
     local tp = st.terrainPending
     return farfield.uncoverReady(b.cx, b.cy, ncx, ncy) and M.photoGateOpen(tp and tp.msg, not st.photoMissing and terrain.base() or nil, nearVisual)
+  end
+  local tp0 = st.terrainPending
+  if tp0 then
+    tp0.worse = tp0.ready and tp0.msg and tp0.msg.provisional == true and st.blockMsg ~= nil and st.blockMsg.provisional ~= true
   end
   local fa, tx, ty, preferred = follow.decide(pl.x, pl.y, pl.vx, pl.vy, b and b.cx, b and b.cy, st.terrainPending,
     st.clock, st.terrainRetryAt, gate, st.terrainLatency)
@@ -4787,13 +4797,13 @@ function M.restartServer()
   local r, sr = M._restart, M._srvrestart
   if sr.BUSY[r.phase] then return false, 'a restart is under way' end
   if not (net.isConnected() and st.sessionId) then return false, 'the world server is not connected' end
-  if st.userDirMismatch and st.userDirMismatch.saved == false then return false, st.userDirMismatch.relaunch end
+  if st.userDirMismatch and st.userDirMismatch.saved == false then return false, M.relaunchText() end
   if not st.restartable then
     return false, 'this world server was not started by the BeamNG.Earth app: restart it by hand'
   end
   -- (the server reads a different user folder's settings file: a restart would start it with that file again, so a
   -- choice made here stays pending; close the game and BeamNG.Earth and start again, Codex r277 #6)
-  if st.userDirMismatch then return false, M.RELAUNCH_TEXT end
+  if st.userDirMismatch then return false, M.relaunchText() end
   -- (the key the server wrote in our own folder: only the game can ask, server srvrestart.write_key)
   local key = M.restartKey()
   if not key then
@@ -4805,6 +4815,17 @@ function M.restartServer()
   return true
 end
 M.RELAUNCH_TEXT = 'The world server uses a different BeamNG user folder: close the game and BeamNG.Earth and start BeamNG.Earth again.'
+-- (user_dir_mismatch kept == false: the server did not keep the game's folder, so a new start alone changes nothing; an
+-- older server says nothing)
+function M.notKeptText(game)
+  return 'BeamNG.Earth does not switch to the game\'s folder by itself here: close the game and BeamNG.Earth, then start '
+    .. 'BeamNG.Earth with the option --user-dir "' .. tostring(game) .. '".'
+end
+-- (what the mismatch message said to do: onMessage)
+function M.relaunchText()
+  local m = st.userDirMismatch
+  return m and m.relaunch or M.RELAUNCH_TEXT
+end
 -- For the settings page (settings.uiState): the settings waiting for a restart (values: the player's, as in effect;
 -- order: theirs; needs: settings.NEEDS),
 -- whether the button can be offered (never while this connection's server reads another user folder's settings file:
@@ -4826,7 +4847,7 @@ function M.restartState(values, order, needs)
   return { pending = sr.pending(values, st.startSettings, mem and mem.restart, order, st.startFixed, needs),
     fixedParents = fp,
     restartable = st.restartable == true and net.isConnected() and st.sessionId ~= nil and not st.userDirMismatch,
-    relaunch = st.userDirMismatch and st.userDirMismatch.relaunch or nil,
+    relaunch = st.userDirMismatch and M.relaunchText() or nil,
     phase = r.phase, busy = sr.BUSY[r.phase] == true, text = sr.text(r, r.ours),
     mp = require('beamngEarth/simhold').mpSession() }
 end

@@ -87,9 +87,9 @@ M.SCHEMA = {
   -- the settings page (earthSettingsStore.js has its own list), the file's version unchanged; 'normal' is the old code
   propDistance = { kind = 'enum', default = 'normal', values = { 'normal', 'far', 'farther' },
     label = 'Prop draw distance' },
-  -- the terrain rim skirt (rimskirt.lua, tq566: the block's edge ring of holes filled by draw-only shapes): opt-in, set
-  -- by settings.set or a prepared file only, as propDistance (not in a preset, not on the page, the version unchanged)
-  rimSkirt = { kind = 'bool', default = false, label = 'Terrain rim skirt' },
+  -- Draw-only strips over the block's outer ring of holes (rimskirt.lua), budgeted by the governor. Opt-in, in no
+  -- quality preset: not yet judged in a game with every quality level
+  rimSkirt = { kind = 'bool', default = false, label = 'Fill terrain gaps' },
   nightLights = { kind = 'enum', default = 'normal', values = { 'few', 'normal', 'many' }, label = 'Street lamp lights' },
   -- the road surface's wear (server roadwear.py, the message road_wear): off; basic (a concrete road's joints, grassy
   -- edges on country roads); full (also crack lines, patches, potholes, oil spots, autumn leaves; the tyre polish, crack
@@ -262,18 +262,20 @@ M.SCHEMA = {
   expEuScenery = { kind = 'bool', default = false, label = 'French and European road scenery' },
   standalonePaths = { kind = 'bool', default = false, label = 'Standalone paths and residential driveways' },
   localPois = { kind = 'bool', default = false, label = 'Trail and roadside landmarks' },
+  expStorefronts = { kind = 'bool', default = false, label = 'Storefronts' },
+  expPitches = { kind = 'bool', default = false, label = 'Sports pitch markings' },
   expDropRails = { kind = 'bool', default = true, label = 'Guard rails at drops' },
   expEntranceFlares = { kind = 'bool', default = false, label = 'Widened entrances' },
   expPriorityStops = { kind = 'bool', default = false, label = 'Right of way by road class' },
   expRoadBumps = { kind = 'bool', default = false, label = 'Bumpy road surfaces' },
   expRoughDirt = { kind = 'bool', default = false, label = 'Rough dirt roads' },
+  expRuralBank = { kind = 'bool', default = false, label = 'Banked country roads' },
   expWearStrips = { kind = 'bool', default = false, label = 'Tyre polish, crack networks and manholes' },
   expGradeGuard = { kind = 'bool', default = false, label = 'Road steepness limit' },
   expTerrainBumps = { kind = 'bool', default = false, label = 'Rougher land off the roads' },
   expRoadFollow = { kind = 'bool', default = false, label = 'Roads follow the land' },
   expCliffWalls = { kind = 'bool', default = true, label = 'Rock faces in deep road cuts' },
   expTunnelLids = { kind = 'bool', default = false, label = 'Ground over shallow tunnels' },
-  expSubseaTunnels = { kind = 'bool', default = false, label = 'More undersea tunnels' },
   expAiTunnels = { kind = 'bool', default = false, label = 'Traffic through tunnels' },
   expRailCollide = { kind = 'bool', default = false, label = 'Solid railway rails' },
   expCatenary = { kind = 'bool', default = false, label = 'Overhead railway wires' },
@@ -386,10 +388,10 @@ M.ORDER = { 'quality', 'naturalCliffs', 'cliffRoadCuts', 'cliffDetail', 'cliffTe
   'creditsCorner', 'creditsSize', 'mainMenuTile', 'cacheCapGb', 'routeDownload', 'routeAvoidHighways', 'serverCores', 'serverCoreClass', 'serverPriority', 'serverBorrowCores',
   'teleportPriority', 'maxRamGb', 'devOutlineKm',
   'devMapKm',
-  'standalonePaths', 'localPois',
+  'standalonePaths', 'localPois', 'expStorefronts', 'expPitches',
   -- (the Experimental page's: server/experimental.py FEATURES, in its order; roadSigns is above)
-  'expNlRoadSigns', 'expRoadRevamp', 'expSurfaceOverlay', 'expNewSidewalks', 'expEuScenery', 'expDropRails', 'expEntranceFlares', 'expPriorityStops', 'expRoadBumps', 'expRoughDirt',
-  'expWearStrips', 'expGradeGuard', 'expTerrainBumps', 'expRoadFollow', 'expCliffWalls', 'expTunnelLids', 'expSubseaTunnels',
+  'expNlRoadSigns', 'expRoadRevamp', 'expSurfaceOverlay', 'expNewSidewalks', 'expEuScenery', 'expDropRails', 'expEntranceFlares', 'expPriorityStops', 'expRoadBumps', 'expRoughDirt', 'expRuralBank',
+  'expWearStrips', 'expGradeGuard', 'expTerrainBumps', 'expRoadFollow', 'expCliffWalls', 'expTunnelLids',
   'expAiTunnels', 'expRailCollide', 'expCatenary', 'expRailCrossings', 'expRailTunnels', 'expRailCurves', 'expWatertight',
   'expCanadaLidar', 'expStaleRevisit', 'expWinter', 'expWetRoads', 'expPuddlesV2',
   'expLeafCycle', 'expLocalSnow', 'expLocalRoadState' }
@@ -488,7 +490,7 @@ values = defaults() -- until load(): the defaults (= today's behaviour)
 -- always on since the user's 2026-10-25 "make gas station always enabled and remove the toggle"; framePacing: the
 -- engine patch dtsmooth keeps game speed steady instead, 2026-11-11 "make consistent performance the default";
 -- expGenGround: the Experimental "Generated ground" is the default since 2026-11-27, the Graphics page's groundSource)
-M.RETIRED = { gasStations = true, framePacing = true, expGenGround = true }
+M.RETIRED = { gasStations = true, framePacing = true, expGenGround = true, expSubseaTunnels = true }
 
 -- The settings the world server reads only at its start (the page's "Restart world server": server srvrestart.view's
 -- keys, SERVER_KEYS + SUPERVISOR_KEYS + cliffsettings.KEYS + experimental.IDS, and the memory limit, budget.py;
@@ -497,11 +499,11 @@ M.RETIRED = { gasStations = true, framePacing = true, expGenGround = true }
 -- applies nothing.
 M.RESTART_KEYS = { 'groundGrid', 'groundSource', 'seasonDate', 'serverCores', 'serverCoreClass', 'serverPriority', 'models3dmr',
   'serverBorrowCores',
-  'standalonePaths', 'localPois',
+  'standalonePaths', 'localPois', 'expStorefronts', 'expPitches',
   'maxRamGb', 'naturalCliffs', 'cliffRoadCuts', 'cliffDetail', 'cliffTextures', 'roadSigns', 'expNlRoadSigns',
   'expRoadRevamp', 'expSurfaceOverlay', 'expNewSidewalks', 'expEuScenery', 'expDropRails', 'expEntranceFlares',
-  'expPriorityStops', 'expRoadBumps', 'expRoughDirt', 'expWearStrips', 'expGradeGuard', 'expTerrainBumps',
-  'expRoadFollow', 'expCliffWalls', 'expTunnelLids', 'expSubseaTunnels', 'expAiTunnels', 'expRailCollide',
+  'expPriorityStops', 'expRoadBumps', 'expRoughDirt', 'expRuralBank', 'expWearStrips', 'expGradeGuard', 'expTerrainBumps',
+  'expRoadFollow', 'expCliffWalls', 'expTunnelLids', 'expAiTunnels', 'expRailCollide',
   'expCatenary', 'expRailCrossings', 'expRailTunnels', 'expRailCurves', 'expWatertight', 'expCanadaLidar',
   'expStaleRevisit', 'expWinter', 'expWetRoads', 'expPuddlesV2', 'expLeafCycle', 'expLocalSnow', 'expLocalRoadState' }
 M.SAVE_FAILED = 'the settings file could not be written: the change is not kept'
@@ -979,7 +981,10 @@ M.APPLY = {
     sendGraphics()
   end,
   grassDistance = function(v) require('beamngEarth/groundcover').setDistance(v) end,
-  terrainShadows = function(v) require('beamngEarth/terrain').setCastShadows(v) end,
+  terrainShadows = function(v)
+    require('beamngEarth/terrain').setCastShadows(v)
+    require('beamngEarth/farfield').setCastShadows(v)
+  end,
   objectDetail = function(v) require('beamngEarth/enginepref').setLevel(v, inOurLevel()) end,
   streetLampBrightness = function(v) require('beamngEarth/nightlights').setBrightness(v) end,
   streetLampGlow = function(v) require('beamngEarth/nightlights').setGlow(v) end,
@@ -1316,7 +1321,7 @@ function M.uiAddons() return M.addonsCall('uiState') end
 function M.uiAddonsRefresh() return M.addonsCall('request', true) end
 function M.uiAddonOpen(id, refresh) return M.addonsCall('requestDetail', id, refresh) end
 function M.uiAddonDetail(id) return M.addonsCall('uiDetail', id) end
-function M.uiAddonInstall(id, agreed) return M.addonsCall('install', id, agreed) end
+function M.uiAddonInstall(id, agreed, offer) return M.addonsCall('install', id, agreed, offer) end
 function M.uiAddonManage(id, op) return M.addonsCall('manage', id, op) end
 function M.uiAddonAdd(repo) return M.addonsCall('add', repo) end
 function M.uiAddonForget(id) return M.addonsCall('forget', id) end

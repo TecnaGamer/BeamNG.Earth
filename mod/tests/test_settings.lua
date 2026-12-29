@@ -830,14 +830,16 @@ files[settings.FILE] = nil
 -- file's false is the player's); road signs a real switch since version 3
 do
   local exp = { 'roadSigns', 'expNlRoadSigns', 'expRoadRevamp', 'expSurfaceOverlay', 'expNewSidewalks', 'expEuScenery', 'expDropRails', 'expEntranceFlares', 'expPriorityStops',
-    'expRoadBumps', 'expRoughDirt', 'expWearStrips', 'expGradeGuard', 'expTerrainBumps', 'expRoadFollow', 'expCliffWalls',
-    'expTunnelLids', 'expSubseaTunnels', 'expAiTunnels', 'expRailCollide', 'expCatenary', 'expRailCrossings', 'expRailTunnels',
+    'expRoadBumps', 'expRoughDirt', 'expRuralBank', 'expWearStrips', 'expGradeGuard', 'expTerrainBumps', 'expRoadFollow', 'expCliffWalls',
+    'expTunnelLids', 'expAiTunnels', 'expRailCollide', 'expCatenary', 'expRailCrossings', 'expRailTunnels',
     'expRailCurves', 'expWatertight', 'expCanadaLidar', 'expStaleRevisit', 'expWinter', 'expWetRoads', 'expPuddlesV2',
     'expLeafCycle', 'expLocalSnow', 'expLocalRoadState' }
   local inOrder, defaultOn = {}, {}
   for _, k in ipairs(settings.ORDER) do inOrder[k] = true end
   exp[#exp + 1] = 'standalonePaths'
   exp[#exp + 1] = 'localPois'
+  exp[#exp + 1] = 'expStorefronts'
+  exp[#exp + 1] = 'expPitches'
   for k, since in pairs(settings.DEFAULT_ON) do defaultOn[k] = true; T.check(since == 5, 'default on since version 5: ' .. k) end
   T.check(defaultOn.roadSigns and defaultOn.expDropRails and defaultOn.expCliffWalls, 'default on: the three plan-neutral switches')
   T.check(defaultOn.expWinter and defaultOn.expWetRoads and defaultOn.expLeafCycle and defaultOn.expLocalSnow
@@ -953,6 +955,8 @@ do
   T.check(inOrder.groundSource and not settings.HIDDEN.groundSource, 'groundSource on the page')
   T.check(settings.SCHEMA.expGenGround == nil and not inOrder.expGenGround and settings.RETIRED.expGenGround,
     'expGenGround retired')
+  T.check(settings.SCHEMA.expSubseaTunnels == nil and not inOrder.expSubseaTunnels and settings.RETIRED.expSubseaTunnels,
+    'expSubseaTunnels retired: these tunnels are always built')
   T.check(settings.VERSION >= 4, 'settings version 4: the generated ground by default')
   files[settings.FILE] = nil
   T.check(settings.load().groundSource == 'generated', 'no file: generated')
