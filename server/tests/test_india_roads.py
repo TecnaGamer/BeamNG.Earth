@@ -220,6 +220,18 @@ class SpecsTest(IndiaTest):
         with patch.object(indiaroads, "ON", False):
             self.assertNotIn(indiaroads.VERSION, roads._street_spec_key(None, None, False))
 
+    def test_the_switch_is_in_the_facts_and_plans_keys(self):
+        """The level ranges and plans hold India's deck widths and not VERSION: BNE_IN_ROADS is in their key's switches."""
+        import revisit
+        got = []
+        for v in ("on", "off"):
+            with patch.dict(os.environ, {"BNE_IN_ROADS": v}):
+                revisit._switches.clear()
+                got.append([revisit.format_marker(k, 1) for k in ("cellfacts", "plans")])
+        revisit._switches.clear()
+        self.assertNotEqual(got[0][0], got[1][0])
+        self.assertNotEqual(got[0][1], got[1][1])
+
     def test_version_change_misses_the_stored_facts(self):
         """CONTRIBUTING: the cache filled, the input changed, the old result not served: the specs' facts key moves
         with VERSION (a stored cellfacts entry made with an older rule is not read)."""

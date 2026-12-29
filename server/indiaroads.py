@@ -38,7 +38,8 @@ codes draw instead of the European and US measurements the general rules fall ba
 Markings are markings.STYLES["IN"] (IRC:35-2015) and speed humps calming.TALL["IN"] (IRC:99-2018): both apply by
 the anchor's country, not through this module, and are left out with the flag off. The flag is read at process start and is in every cache key
 (revisit.code_key); VERSION is in the specs' facts key and the vegetation ident while the flag is on (bump
-FACTS_FORMAT with it: the plans and packs hold that, not VERSION). Without the border data (countrybounds Absent:
+FACTS_FORMAT with it: the level ranges, plans and packs hold that, not VERSION). The border data's build is in none of
+these keys: a new country_bands.bin that moves India's border needs both bumped too. Without the border data (countrybounds Absent:
 offline, a first start) the features in BOX are a revisit fault each time they are asked for, so nothing made then is
 kept as the Indian result, and the borders are asked again.
 Scenery estimates from the codes, not surveyed roads.
