@@ -2285,7 +2285,7 @@ class PrTest(Base):
     def test_what_a_file_reaches(self):
         lua = "mod/beamng_earth/lua/ge/extensions/beamngEarth/"
         for path, to in (("server/roads.py", "world"), ("server/earthfast.abi3.so", "world"), ("server/tests/test_a.py", None), ("docs/A.md", None),
-                         (pr.CLIENT, "world"), (pr.PACKAGES, "packages"),
+                         (".cargo/config.toml", "kernel"), ("native/rust-toolchain.toml", "kernel"), (pr.CLIENT, "world"), (pr.PACKAGES, "packages"),
                          ("README.md", None), ("tools/worldlab/pr.py", None), ("native/roadsys/src/lib.rs", "kernel"), ("native/earthfast/README.md", None),
                          ("native/viewer/src/main.rs", None), (lua + "settings.lua", "world"), (lua + "roads.lua", "world"), (lua + "follow.lua", "game"), (lua + "rebase.lua", "world"),
                          ("mod/texture_sources/textures.json", "world"),
@@ -2425,16 +2425,16 @@ class PrTest(Base):
 
     def test_the_other_code_gets_no_keys(self):
         self.made()
-        keys = {"MYSQL_PWD": "x", "AZURE_STORAGE_CONNECTION_STRING": "x", "ALL_PROXY": "me:pw@host:1", "GIT_CONFIG_PARAMETERS": "'http.extraheader=x'",
+        keys = {"MYSQL_PWD": "x", "AZURE_STORAGE_CONNECTION_STRING": "x", "ALL_PROXY": "me:pw@host:1", "DBPWD": "x", "DATABASE_DSN": "x", "CONN": "Server=a;Password=b", "GIT_CONFIG_PARAMETERS": "'http.extraheader=x'",
                 "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "http.extraheader", "GIT_CONFIG_VALUE_0": "x"}
-        env = {**keys, "PWD": "/here", "GH_TOKEN": "t", "AWS_SECRET_ACCESS_KEY": "k", "SSH_AUTH_SOCK": "/s", "DB_URL": "db://me:pw@host/x", "http_proxy": "http://me:pw@host:1",
+        env = {**keys, "PWD": "/here", "OLDPWD": "/there", "GH_TOKEN": "t", "AWS_SECRET_ACCESS_KEY": "k", "SSH_AUTH_SOCK": "/s", "DB_URL": "db://me:pw@host/x", "http_proxy": "http://me:pw@host:1",
                "HTTPS_PROXY": "http://host:1", "NO_PROXY": "a.org", "BNE_UNDERPASS": "0", "GIT_DIR": "/g", "CARGO_HOME": "/c"}
         with mock.patch.dict(os.environ):
             for k in [k for k in os.environ if k.upper().endswith("PROXY")]:       # (this machine's own)
                 del os.environ[k]
             os.environ.update(env)
             got = {k.upper(): v for k, v in pr.theirs().items() if k.upper() in {n.upper() for n in env}}
-            self.assertEqual(got, {"NO_PROXY": "a.org", "BNE_UNDERPASS": "0", "CARGO_HOME": "/c", "HTTPS_PROXY": "http://host:1", "PWD": "/here"})
+            self.assertEqual(got, {"NO_PROXY": "a.org", "BNE_UNDERPASS": "0", "CARGO_HOME": "/c", "HTTPS_PROXY": "http://host:1", "PWD": "/here", "OLDPWD": "/there"})
             # git still runs with it, and says which commit a capture is of
             with mock.patch.dict(os.environ, pr.theirs(), clear=True):
                 self.assertEqual(capture.git_state(os.path.join(self.repo, "server"))["commit"], self.mine)
@@ -2451,7 +2451,7 @@ class PrTest(Base):
                     pr.capture("p.zip", "s", tree, {"commit": "a" * 40, "code": "1", "kernel": "x"}, os.path.join(self.tmp, "cap"), 5.0, lambda s: None)
                 with self.assertRaisesRegex(pr.Unsure, "does not build"):
                     pr._build(tree, "a" * 40, os.path.join(self.tmp, "kernels", "key", "x.so"), lambda s: None)
-            self.assertEqual(given, [pr.theirs()] * 2)
+            self.assertEqual(given, [pr.theirs(), {**pr.theirs(), "CARGO_TARGET_DIR": os.path.join(tree, "native", "earthfast", "target")}])
         said = os.path.join(self.tmp, "env")
         pr.child([sys.executable, "-c", "import os, sys; open(sys.argv[1], 'w').write(str('GH_TOKEN' in os.environ))", said],
                  env={k: v for k, v in os.environ.items() if k != "GH_TOKEN"})
@@ -2487,7 +2487,8 @@ class PrTest(Base):
     def test_a_kernel_hangs_on_its_builder_and_a_capture_on_the_kernel(self):
         self.made()
         flags = {"native__roadsys__a_dot_rs": "1", "tools__build_native_dot_py": "1"}
-        for change, same in (({"docs__x_dot_md": "3"}, True), ({"tools__build_native_dot_py": "2"}, False), ({"native__roadsys__a_dot_rs": "2"}, False)):
+        for change, same in (({"docs__x_dot_md": "3"}, True), ({"tools__build_native_dot_py": "2"}, False),
+                             ({"native___dot_cargo__config_dot_toml": "2"}, False), ({"rust-toolchain": "2"}, False), ({"native__roadsys__a_dot_rs": "2"}, False)):
             self.git("checkout", "-q", "-B", "other", self.mine)
             one, two = self.commit(**flags), self.commit(**change)
 
@@ -2497,6 +2498,18 @@ class PrTest(Base):
             with mock.patch.object(pr, "KERNEL_CACHE", os.path.join(self.tmp, "kernels")), mock.patch.object(pr, "_build", build), \
                     mock.patch.object(pr.shutil, "which", side_effect=lambda n: n if n == "cargo" else None):
                 keys = [pr.build_kernel(self.repo, c, lambda s: None) for c in (one, two)]
+                run, version = subprocess.run, "2"
+
+                def rustc(cmd, **kw):
+                    return SimpleNamespace(stdout=version) if cmd[0] == "rustc" else run(cmd, **kw)
+                with mock.patch.object(pr.shutil, "which", return_value="x"), mock.patch.object(pr.subprocess, "run", rustc):
+                    other = pr.build_kernel(self.repo, one, lambda s: None)
+                    version = "3"
+                    self.assertEqual(len({keys[0], other, pr.build_kernel(self.repo, one, lambda s: None)}), 3)
+                    # --out in the kernels' own folder: it does not wait for itself
+                    version = "4"
+                    with pr.alone(pr.KERNEL_CACHE):
+                        pr.build_kernel(self.repo, one, self.fail)
             self.assertEqual(keys[0] == keys[1], same, change)
             shutil.rmtree(os.path.join(self.tmp, "kernels"))
             self.git("clean", "-qfd")
@@ -2504,6 +2517,23 @@ class PrTest(Base):
         with mock.patch.object(pr, "build_kernel", side_effect=["k1", "k2"]):
             two = self.pr(good, good, build=True)[1]
         self.assertEqual((two["base"]["kernel"], two["head"]["kernel"]), ("built k1", "built k2"))
+
+    def test_an_older_kernel_is_not_taken_for_the_new_one(self):
+        """The builder takes what lies in target/fast, also when cargo was set to put the new one somewhere else."""
+        tree, kernels = os.path.join(self.tmp, "tree"), os.path.join(self.tmp, "kernels")
+        os.makedirs(os.path.join(tree, "native", "earthfast"))
+        old = [Path(kernels, "target", "fast", n) for n in ("libearthfast.so", "earthfast.dll", "libearthfast.dylib")]
+        old[0].parent.mkdir(parents=True)
+        for p in old:
+            p.write_text("old")
+
+        def child(cmd, everyone=False, env=None):
+            self.assertEqual([p.exists() for p in old], [False] * 3)
+            self.assertNotIn("CARGO_BUILD_TARGET", env)
+            return 1, "no"
+        with mock.patch.object(pr, "child", child), mock.patch.dict(os.environ, {"CARGO_TARGET_DIR": "/x", "CARGO_BUILD_TARGET": "y"}), \
+                self.assertRaisesRegex(pr.Unsure, "does not build"):
+            pr._build(tree, "a" * 40, os.path.join(kernels, "key", "x.so"), lambda s: None)
 
     def test_a_repository_in_the_checkout(self):
         """git takes a link to it, not its files."""

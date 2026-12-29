@@ -48,6 +48,8 @@ FORMAT = 1                  # of report.json
 SIDES = ("base", "head")
 # the crates the server's checked-in module is made of (native/earthfast/Cargo.toml): the module is not rebuilt in a pull request
 KERNEL = ("native/earthfast/", "native/roadsys/", "native/radio/", "native/wxsky_frames/")
+# where cargo and rustup also look for settings, from the crate's folder upwards
+KERNEL_SETTINGS = tuple(d + n for d in ("", "native/") for n in (".cargo/", "rust-toolchain", "rust-toolchain.toml"))
 KERNEL_CACHE = "~/.cache/beamng-earth-worldlab-kernels"
 BUILDER = "tools/build_native.py"
 CLIENT = "server/tests/netclient.py"        # (a capture talks to its side's server with that side's own)
@@ -251,6 +253,8 @@ def reach(path):
     ones: both sides run with those installed here), "game" (only the game runs it) or None. What is not known here counts as the world's."""
     if path.startswith(KERNEL):
         return None if path.startswith("native/earthfast/tests/") or path.endswith(".md") else "kernel"
+    if path.startswith(KERNEL_SETTINGS):
+        return "kernel"
     if path in (PACKAGES, CLIENT):
         return "packages" if path == PACKAGES else "world"
     if path.startswith("mod/"):
@@ -315,7 +319,12 @@ def _build(tree, commit, kept, say):
     for p in Path(crate, "vendor").rglob("*"):
         if p.is_file() and not p.is_symlink():
             os.utime(p)
-    status, err = child([sys.executable, os.path.join(tree, "tools", "build_native.py"), "--fast"], everyone=True, env=theirs())
+    # the builder takes the module from target/fast. Where cargo is set to build into another folder, an older one would lie there
+    for p in Path(shared, "fast").glob("*earthfast.*"):
+        p.unlink()
+    env = {k: v for k, v in theirs().items() if k.upper() != "CARGO_BUILD_TARGET"}
+    status, err = child([sys.executable, os.path.join(tree, "tools", "build_native.py"), "--fast"], everyone=True,
+                        env={**env, "CARGO_TARGET_DIR": os.path.join(crate, "target")})
     if status:
         raise Unsure(f"the kernel of {commit[:9]} does not build: " + " / ".join(err.strip().splitlines()[-4:]))
     os.makedirs(os.path.dirname(kept), exist_ok=True)
@@ -327,8 +336,9 @@ def build_kernel(tree, commit, say):
     """The server's module of a checkout from its own Rust source (tools/build_native.py --fast), or as an earlier run built it.
     -> which one it is"""
     cache = os.path.expanduser(KERNEL_CACHE)
-    ids = [git("rev-parse", "--quiet", "--verify", f"{commit}:{k.rstrip('/')}", root=tree, ok=False) or "" for k in (*KERNEL, BUILDER)]
-    ids.append(subprocess.run(["rustc", "--version"], capture_output=True, text=True).stdout if shutil.which("rustc") else "")
+    ids = [git("rev-parse", "--quiet", "--verify", f"{commit}:{k.rstrip('/')}", root=tree, ok=False) or "" for k in (*KERNEL, *KERNEL_SETTINGS, BUILDER)]
+    ids.append(subprocess.run(["rustc", "--version"], capture_output=True, text=True, env=theirs(),
+                              cwd=os.path.join(tree, "native", "earthfast")).stdout if shutil.which("rustc") else "")
     name = "earthfast.pyd" if sys.platform == "win32" else "earthfast.abi3.so"
     key = hashlib.sha256("\n".join(ids).encode()).hexdigest()[:24]
     kept = os.path.join(cache, key, name)

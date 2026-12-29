@@ -309,7 +309,7 @@ What it cannot judge:
 An error of the log that the base has too is no new one, however often it comes; a note tells when it comes ten times as often.
 
 It runs the code of both sides on your computer, with your rights. Read a stranger's change before you run it. Environment
-variables whose name or value looks like a key or a login are not handed to that code, but it can read your files.
+variables that look like a key or a login, mostly by their names, are not handed to that code, but it can read your files.
 
 No automatic test runs a server on two commits: the tests of `worldlab pr` put recorded worlds in the captures' place.
 
