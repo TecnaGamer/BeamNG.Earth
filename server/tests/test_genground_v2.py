@@ -27,6 +27,7 @@ class _F:
         names = sorted({k for r in rows for k in r[2]} | {"class", "tags"})
         self.attrs = {n: np.array([(r[1] if n == "class" else json.dumps(r[3]) if n == "tags" else r[2].get(n))
                                    for r in rows], object) for n in names}
+        self.rules = {}
         self._xy = [np.asarray(r[4], np.float64) for r in rows]
 
     def __len__(self):
@@ -249,10 +250,10 @@ class CodexRound2Test(unittest.TestCase):
                                             more=lambda k2: cells.get(k2))
             got.append(dirs[0])
         for d in got:
-            self.assertAlmostEqual(abs(float(d @ u)), 1.0, places=6, msg=str(d))
+            self.assertAlmostEqual(abs(float(d[:2] @ u)), 1.0, places=6, msg=str(d))
         # (before: each piece alone; the west piece's longest edge is the 60 m clip, north-south)
         alone = gg.polygons(None, -400.0, -400.0, 800.0, 200, [("land_use", fa, None)])[2][0]
-        self.assertLess(abs(float(alone @ u)), 0.9, "the test sees the old fault")
+        self.assertLess(abs(float(alone[:2] @ u)), 0.9, "the test sees the old fault")
 
     def test_missing_layer_retried_with_backoff_then_given_up(self):
         # [high] a layer whose fetch failed was never asked again (the block stale for good); asked at every photo it

@@ -4,8 +4,7 @@ tools/build_ecoregions.py (ecoregions_2017_0p05.png beside the modules: 7200 x 3
 0 the open sea, the ice; the coasts grown 3 pixels out) with ecoregions_2017.json ({ECO_ID: [name, biome, realm]}).
 Both are checked when read (the raster's size and mode on its header before decode, the names file's layout); a
 missing file raises.
-Nothing reads it yet (PR #1545's maps land first, unused); the species rules (vegetation.py) are to name ecoregions
-by ECO_ID where a box of coordinates stands now."""
+The trees' species rules (vegetation.py) name ecoregions by it."""
 import json
 import os
 import threading

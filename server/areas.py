@@ -62,6 +62,12 @@ PIN_SHARE = 0.9             # saved areas may pin at most this share of the cach
 NAME_MAX = 60
 CELL_Z = 14                 # map data cells (mapcells.ZOOM)
 CELL_RING = 2               # cells round the box (roads, bridges and buildings reaching in)
+# The measured buildings that come per map cell, a step each (the MapData attribute is the step's kind): the label of
+# the area's note and the host (netfetch lane) their downloads count against.
+MEASURED = {"bdtopo": ("France's measured buildings", "data.geopf.fr#ign_wfs"),
+            "haie": ("France's mapped hedgerows", "data.geopf.fr#ign_wfs"),
+            "rpg": ("France's vineyards and orchards", "data.geopf.fr#ign_wfs"),
+            "hkbuildings": ("Hong Kong's measured buildings", "portal.csdi.gov.hk")}
 DEM_ZOOMS_FAR = (12, 13, 14)    # the far rings' and the ground filter's zooms (dem.GLOBAL_ZOOM ..)
 DEM_RING = 1                # z12 tiles round the box (the ground filter's neighbours)
 IMG_PARENT_Z = 13           # the imagery is walked in squares of this zoom
@@ -89,6 +95,8 @@ MAPDATA_DL_BYTES = 6e6      # downloaded per new cell, all its layers (Overture'
                             # share them)
 REQUEST_S = 0.35            # one request at a time
 FAST_THREADS = 24           # fast mode: a data phase's steps at once (each host still at its netfetch max_conc)
+LINZ_RENDERS = 2            # LINZ's aerial photos rendered at once (nzortho.py: many reads and some CPU a parent)
+LINZ_WAIT_S = 0.5           # ... a step waiting for its turn looks this often whether the area still goes on
 FAST_DEFER_S = 0.25         # ... a refused request (its host's slots or tokens taken) asked again after this
 FAST_DEFER_TRIES = 240      # ... this often (a minute), then skipped
 CELL_S = 3.0                # a cell's layers built from the downloads
@@ -253,21 +261,30 @@ def world_too_big(km2):
             f"{MAX_WORLD_KM2 / 2.59:,.0f} (or download its data only)")
 
 
-def pinned_world(cache_dir):
+def pinned_world(cache_dir, strict=False):
     """The revisit keys the saved areas' world phases built (their <id>.world lists): kept out of the revisit cache's
-    trim (earthd.prune_own_caches). Never raises."""
+    trim (earthd.prune_own_caches). Never raises; strict: an OSError when a list cannot be read (a trim that would
+    take a saved area's items for unpinned ones: revisitpack.live_prune), no areas folder still an empty set."""
     out = set()
     d = os.path.join(cache_dir, SUBDIR)
     try:
         names = os.listdir(d)
+    except FileNotFoundError:
+        return out
     except OSError:
+        if strict:
+            raise
         return out
     for n in names:
         if n.endswith(".world"):
             try:
                 with open(os.path.join(d, n), encoding="utf-8") as f:
                     out.update(line.strip() for line in f if line.strip())
+            except FileNotFoundError:       # (its area deleted since the listing)
+                continue
             except OSError:
+                if strict:
+                    raise
                 continue
     return out
 
@@ -327,6 +344,7 @@ class Areas:
         self.areas = []                 # dicts (the store's fields + the runtime's)
         self.next_id = 1
         self.wake = threading.Event()
+        self.linz = threading.BoundedSemaphore(LINZ_RENDERS)
         self.closed = False
         self.current = None             # the area id the thread works on
         self.fast_id = None             # the area running fast (fast mode, above), or None
@@ -363,7 +381,8 @@ class Areas:
                                    "retry_at": 0.0, "mode": a.get("mode") if a.get("mode") in MODES else DEFAULT_MODE,
                                    "failedPasses": int(a.get("failedPasses", 0)),
                                    "unavailable": int(a.get("unavailable", 0)),
-                                   "valid": str(a.get("valid", "")), "why": str(a.get("why", ""))[:120]})
+                                   "valid": str(a.get("valid", "")), "why": str(a.get("why", ""))[:120],
+                                   "photos": [str(n) for n in a.get("photos") or ()]})
             except (KeyError, TypeError, ValueError):
                 continue
         self.next_id = max([int(doc.get("next", 1))] + [int(a["id"][1:]) + 1 for a in self.areas
@@ -378,7 +397,7 @@ class Areas:
         doc = {"v": STORE_VERSION, "next": self.next_id,
                "areas": [{k: a[k] for k in ("id", "name", "s", "w", "n", "e", "created", "paused", "complete", "total",
                                             "diskBytes", "mode", "route", "failedPasses", "unavailable", "valid",
-                                            "why")
+                                            "why", "photos")
                           if k in a and (k != "route" or a[k] is not None)}
                          for a in self.areas]}
         try:
@@ -428,6 +447,23 @@ class Areas:
             pass
 
     # --- a done area's validity -----------------------------------------------------------------------
+    @staticmethod
+    def _chain_at(im, box, without=()):
+        """The imagery chain's names that count for the box (imagery.place_chain), those of `without` left out."""
+        import imagery as imagerymod
+        s, w, n, e = box
+        wide = (e - w) % 360.0
+        return imagerymod.place_chain([src.name for src in im.chain if src.name not in without], (s + n) / 2,
+                                      w + wide / 2, max(n - s, wide) / 2)
+
+    @staticmethod
+    def _unasked(a):
+        """The photo sources that joined the chain after area a was saved ("photos": the ones its estimate had): never
+        downloaded for it, so an update starts no large download the player was not shown (New Zealand's photos,
+        2026-12-28). Saving the area anew takes them."""
+        import imagery as imagerymod
+        return tuple(n for n in imagerymod.PLACE_KEYED if n not in (a.get("photos") or ()))
+
     def validity(self, a):
         """The stamp of what decides whether area a's files, once done, are still the ones this server reads and
         fetches: the code's key (revisit.code_key: every update, the build switches), where the map data's cells live
@@ -460,8 +496,11 @@ class Areas:
                                for ly in area_layers()]
             cip = getattr(md, "cip", None)
             parts["cip"] = getattr(cip, "release", None) if cip is not None else None
-            src = getattr(md, "bdtopo", None)
-            parts["bdtopo"] = os.path.basename(src.dir) if src is not None and getattr(src, "dir", None) else None
+            for name in MEASURED:
+                src = getattr(md, name, None)
+                parts[name] = os.path.basename(src.dir) if src is not None and getattr(src, "dir", None) else None
+            src = getattr(md, "hklamps", None)
+            parts["hklamps"] = os.path.basename(src.dir) if src is not None and getattr(src, "dir", None) else None
         box = (a["s"], a["w"], a["n"], a["e"])
         tiles = route_tiles(a["route"]) if a.get("route") else box_tiles(box)
         try:
@@ -471,7 +510,7 @@ class Areas:
             parts["dem_release"] = demmod.pinned_release()
             parts["dem"] = [hm(x, y) for x, y in tiles(6, 0)]
             im = self.s.imagery
-            parts["img"] = ([[s.name for s in im.chain], self._img_zoom(box)] if im is not None
+            parts["img"] = ([self._chain_at(im, box, self._unasked(a)), self._img_zoom(box)] if im is not None
                             and hasattr(im, "chain") else None)
         except Exception as e:      # (an input that cannot be read now: not decided)
             log.debug("areas: %s stamp: %s: %s", a.get("id"), type(e).__name__, e)
@@ -567,8 +606,10 @@ class Areas:
         """The data phase's optional per-cell records (after the cells), each a step of its own so one that cannot be
         had is asked again later without holding the cell's map data: the OSM road tags joined into the roads at their
         decode ("osmtags", CELL_Z, x, y: the run's weekly tag shard tile; a tag host down left the roads cell done
-        without them), France's measured buildings for the buildings cells there ("bdtopo"; GitHub #1573: asked inside
-        the buildings cell's step at a kind the WFS's policy refused, and that never told the area)."""
+        without them), the measured buildings for the buildings cells in France ("bdtopo") and Hong Kong ("hkbuildings";
+        GitHub #1573: asked inside the buildings cell's step at a kind the WFS's policy refused, and that never told
+        the area) and Hong Kong's street lamps for the infrastructure cells there ("hklamps": the world tiles' lamps,
+        asked inside the infrastructure cell's step before GitHub #1573)."""
         md = self.s.mapdata
         if md is None:
             return []
@@ -577,9 +618,14 @@ class Areas:
         layers = area_layers()
         if "roads" in layers and hasattr(md, "osm_tags_predownload"):
             out += [("osmtags", CELL_Z, x, y) for x, y in tiles(CELL_Z, CELL_RING)]
-        src = getattr(md, "bdtopo", None)
-        if src is not None and "buildings" in layers:
-            out += [("bdtopo", CELL_Z, x, y) for x, y in tiles(CELL_Z, CELL_RING)
+        for name in MEASURED:
+            src = getattr(md, name, None)
+            if src is not None and "buildings" in layers:
+                out += [(name, CELL_Z, x, y) for x, y in tiles(CELL_Z, CELL_RING)
+                        if src.wanted(mapcells.CellKey(CELL_Z, x, y))]
+        src = getattr(md, "hklamps", None)
+        if src is not None and "infrastructure" in layers:
+            out += [("hklamps", CELL_Z, x, y) for x, y in tiles(CELL_Z, CELL_RING)
                     if src.wanted(mapcells.CellKey(CELL_Z, x, y))]
         return out
 
@@ -606,9 +652,12 @@ class Areas:
             return self.s.geo_prebuilt(step[2], step[3]) is not None
         if kind == "lidar":
             return roadz.PROVIDER is None or roadz.PROVIDER.lidar_on_disk(step[1:4])
-        if kind == "bdtopo":
+        if kind in MEASURED:
             import mapcells
-            return self.s.mapdata.bdtopo.on_disk(mapcells.CellKey(step[1], step[2], step[3]))
+            return getattr(self.s.mapdata, kind).on_disk(mapcells.CellKey(step[1], step[2], step[3]))
+        if kind == "hklamps":
+            import mapcells
+            return self.s.mapdata.hklamps.on_disk(mapcells.CellKey(step[1], step[2], step[3]))
         if kind == "osmtags":
             import mapcells
             return self.s.mapdata.osm_tags_on_disk(mapcells.CellKey(step[1], step[2], step[3]))
@@ -653,7 +702,8 @@ class Areas:
         im = self.s.imagery
         sizes = self._sizes()
         req = {}
-        missing = {"cell": set(), "layer": 0, "dem": 0, "img": 0, "fuel": 0, "bdtopo": 0, "osmtags": 0}
+        missing = {"cell": set(), "layer": 0, "dem": 0, "img": 0, "fuel": 0, **{n: 0 for n in MEASURED},
+                   "hklamps": 0, "osmtags": 0}
         dl = disk = 0.0
         for st in steps:
             if st[0] == "cell":
@@ -674,11 +724,17 @@ class Areas:
                 if not self._present(st):
                     missing["osmtags"] += 1
                     dl += 2e4
-            elif st[0] == "bdtopo":     # (France's measured buildings: a WFS page or two a cell, ~0.3 MB)
+            elif st[0] in MEASURED:     # (the measured buildings: a page or two a cell, ~0.3 MB)
                 if not self._present(st):
-                    missing["bdtopo"] += 1
-                    req["data.geopf.fr#ign_wfs"] = req.get("data.geopf.fr#ign_wfs", 0) + 1
+                    missing[st[0]] += 1
+                    host = MEASURED[st[0]][1]
+                    req[host] = req.get(host, 0) + 1
                     dl += 3e5
+            elif st[0] == "hklamps":    # (Hong Kong's street lamps: a page or two a cell, ~30 KB on the wire)
+                if not self._present(st):
+                    missing["hklamps"] += 1
+                    req["portal.csdi.gov.hk"] = req.get("portal.csdi.gov.hk", 0) + 2
+                    dl += 6e4
         cells = len(missing["cell"])
         if cells:
             req["overturemaps-us-west-2.s3.us-west-2.amazonaws.com"] = cells * 4     # (a few range reads a cell)
@@ -694,7 +750,17 @@ class Areas:
                                                         excluded=excluded):
                     host = netfetch.host_of(src.url)
                     todo = [k for k in keys if not im.on_disk_or_missing(k)]
-                    if todo:
+                    cost = im.predownload_cost(src, todo) if todo else None
+                    if cost is not None:
+                        n, asks, fetched, kept = cost
+                        if n:
+                            req[host] = req.get(host, 0) + asks
+                            missing["img"] += n
+                            dl += fetched
+                            disk += kept
+                        elif not any(im.on_disk(k) for k in keys):
+                            continue            # (none of its photos here: the next source's)
+                    elif todo:
                         req[host] = req.get(host, 0) + math.ceil(len(todo) / 4 ** src.export)
                         missing["img"] += len(todo)
                         dl += len(todo) * sizes.get(src.name, sizes["img"])
@@ -714,8 +780,8 @@ class Areas:
             hosts.append([host, int(r), round(d, 2)])
         seconds = n_req * REQUEST_S + cells * CELL_S + geo_missing * WORLD_TILE_S
         return {"ok": True, "km2": round(km2, 2), "items": len(steps),
-                "missing": missing["layer"] + missing["dem"] + missing["img"] + missing["fuel"] + missing["bdtopo"]
-                + missing["osmtags"],
+                "missing": missing["layer"] + missing["dem"] + missing["img"] + missing["fuel"]
+                + sum(missing[n] for n in MEASURED) + missing["hklamps"] + missing["osmtags"],
                 "downloadBytes": int(dl), "diskBytes": int(disk), "seconds": int(seconds), "days": round(days, 2),
                 "hosts": hosts, "excluded": sorted(excluded), "worldTiles": len(geo), "worldMissing": geo_missing}
 
@@ -788,12 +854,18 @@ class Areas:
                                "e": box[3],
                                "created": time.time(), "paused": False, "complete": False, "total": est.get("items", 0),
                                "diskBytes": est.get("diskBytes", 0), "done": 0, "state": "queued", "msg": "",
-                               "retry_at": 0.0, "mode": mode})
+                               "retry_at": 0.0, "mode": mode, "photos": self._photos_asked()})
             self._save()
         self.pin_at = -1e18
         self.wake.set()
         self._changed(force=True)
         return True, aid
+
+    def _photos_asked(self):
+        """What a new area's "photos" says (_unasked): the chain's sources of imagery.PLACE_KEYED."""
+        import imagery as imagerymod
+        chain = getattr(self.s.imagery, "chain", None) or ()
+        return [src.name for src in chain if src.name in imagerymod.PLACE_KEYED]
 
     def _disk_room(self, need):
         """None, or why an area needing `need` bytes is refused for the disk: with no cache cap ("0: no limit") nothing
@@ -1048,6 +1120,7 @@ class Areas:
         with self.lock:
             a["total"], a["done"], a["state"], a["msg"] = len(steps), 0, "checking", ""
             a["_why"] = {}
+            a["_damaged"] = set()
         self._changed(force=True)
         failed = short = 0
         todo = []
@@ -1265,20 +1338,23 @@ class Areas:
                 import mapcells
                 fetch(mapcells.CellKey(st[1], st[2], st[3]), kind="predownload")
             return
-        if kind in ("bdtopo", "osmtags"):
+        if kind in MEASURED or kind in ("hklamps", "osmtags"):
             # (optional: a refusal that passes is waited for as any; any other failure leaves the cell short, its map
             # data kept, asked again later: never a reason for the whole area to wait)
             import mapcells
             key = mapcells.CellKey(st[1], st[2], st[3])
             try:
-                if kind == "bdtopo":
-                    self.s.mapdata.bdtopo.load(key, "predownload", raise_errors=True)
+                if kind in MEASURED:
+                    getattr(self.s.mapdata, kind).load(key, "predownload", raise_errors=True)
+                elif kind == "hklamps":
+                    self.s.mapdata.hklamps.load(key, "predownload", raise_errors=True)
                 else:
                     self.s.mapdata.osm_tags_predownload(key)
             except (netfetch.Deferred, netfetch.RateLimited, netfetch.Offline):
                 raise
             except Exception as e:
-                what = "France's measured buildings" if kind == "bdtopo" else "OpenStreetMap road tags"
+                what = (MEASURED[kind][0] if kind in MEASURED else
+                        "Hong Kong's street lamps" if kind == "hklamps" else "OpenStreetMap road tags")
                 raise Short(f"{what}: {reason(e)}") from e
             return
         if kind == "cell":
@@ -1295,21 +1371,49 @@ class Areas:
         else:
             im = self.s.imagery
             if im is not None:
-                for src, keys in im.predownload_sources(st[1], st[2], st[3], st[4], fetch_probes=True):
-                    got = False
+                import nzortho
+                # (export parents with a damaged file: asked for once a pass, however often a step of it is tried)
+                damaged = a.setdefault("_damaged", set())
+                short = False
+                for src, keys in im.predownload_sources(st[1], st[2], st[3], st[4], fetch_probes=True,
+                                                        without=self._unasked(a)):
+                    got = hole = False
                     for k in keys:
                         if not self._alive(a):
                             raise netfetch.Deferred("area paused")
                         if im.on_disk_or_missing(k):
                             got = got or im.on_disk(k)
                             continue
-                        if not self._gate(a):
-                            raise netfetch.Deferred("area paused")
+                        e = getattr(src, "export", 0) or 0
+                        parent = (src.name, k[1] - e, k[2] >> e, k[3] >> e)
+                        if parent in damaged:
+                            hole = True         # (its good tiles are on disk)
+                            continue
+                        # (LINZ's: the turn is taken here, before imagery's lock of the parent: photos round the car
+                        # never wait behind a step that waits)
+                        turn = self.linz if getattr(src, "url", None) == nzortho.URL else None
+                        while True:
+                            if not self._gate(a):
+                                raise netfetch.Deferred("area paused")
+                            if turn is None or turn.acquire(timeout=LINZ_WAIT_S):
+                                break
                         t0 = time.monotonic()
-                        got = im.raw(*k, kind="predownload") is not None or got
+                        try:
+                            got = im.raw(*k, kind="predownload") is not None or got
+                        except Exception as err:
+                            if not getattr(err, "damaged", False):
+                                raise
+                            damaged.add(parent)
+                            hole = True
+                        finally:
+                            if turn is not None:
+                                turn.release()
                         self._pace(t0, a)
-                    if got:
+                    short = short or hole
+                    if got and not hole:        # (a hole: the next source's tiles stand in there)
                         break
+                if short:
+                    raise Short("a damaged aerial photo")       # (not marked done: the next pass asks again)
             self._mark_done(a["id"], img_key(st))
 
     def _fallback_why(self):

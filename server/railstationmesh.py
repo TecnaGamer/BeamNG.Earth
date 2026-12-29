@@ -10,10 +10,12 @@ HEIGHT over that (the mapped `height`, else the country's norm: railstations.nor
 the edge's points, smoothed along it, weighted by distance for the points inside.
 """
 import math
+import os
 
 import numpy as np
 import dnp
 
+import fast
 import busstationmesh as bm
 import busstations as bs
 import railbridges
@@ -122,11 +124,12 @@ def _ref_tracks(pl):
     return [best[1]] if best else []
 
 
-def reference(frame, elev, pl):
+def reference(frame, elev, pl, cuts=None):
     """[(poly (k, 2), z (k,))] the rail head's height along each track the platform stands by: the drawn ground at points
     every REF_STEP_M of the track within REF_NEAR_M of the platform (and a window past its ends), smoothed along the track (the
     DEM's noise out of it; the ground under a track is graded to its bed, so it is the bed), plus the rail head over the bed.
-    [] without a track. top_z reads it as a profile along the track: a platform is as flat across as a track is."""
+    [] without a track. top_z reads it as a profile along the track: a platform is as flat across as a track is.
+    cuts: a list that gets [(poly (k, 2), 1 near a street's cutting the track crosses on a bridge, else 0)]."""
     out = []
     ring = pl.ring[::max(1, len(pl.ring) // 160)]
     for xy in _ref_tracks(pl):
@@ -142,7 +145,12 @@ def reference(frame, elev, pl):
         sel = q[lo:hi + 1]
         if len(sel) < 2:
             continue
-        z = _smooth(_smooth(bm.ground(frame, elev, sel), SMOOTH_N), SMOOTH_N) + RAIL_TOP_M
+        zg = bm.ground(frame, elev, sel)
+        fast.require(711, "station_track_ground")     # (over a street's cutting: the bridge's level, not its floor)
+        zg, near = (np.asarray(v, np.float64) for v in fast._ef.station_track_ground(zg.tolist(), REF_STEP_M))
+        if cuts is not None:
+            cuts.append((sel, near))
+        z = _smooth(_smooth(zg, SMOOTH_N), SMOOTH_N) + RAIL_TOP_M
         out.append((sel, z))
     return out
 
@@ -233,21 +241,83 @@ def bands(ring, step=BAND_M):
     return out
 
 
-def _slab(mesh, frame, elev, ref, ring, height):
+# A platform stands on the ground beside its track: where its top would stand more than PLATFORM_DROP_MAX_M over the
+# ground under it, the track runs on a bridge or a viaduct there (or over water) and no platform is drawn (its slab, kerb
+# walls and strips). The platform mapped at Atlanta's Peachtree Station (OSM railway=platform, 370 m) runs on along the
+# Norfolk Southern line onto its bridge over I-75 / I-85; drawn as a slab with kerb walls from the ground to the track's
+# height, it stood as a 13 m concrete wall across the motorway's lanes (the user's reports 2026-11-20 and 2026-12-02).
+# BNE_PLATFORM_ON_GROUND=on (with the Revamped roads setting); off by default: drawn wherever mapped, over a street's
+# cutting as a deck (_slab's cuts), as it is with the switch on where the drop is no deeper than this.
+ON_GROUND = os.environ.get("BNE_PLATFORM_ON_GROUND", "off") == "on"
+PLATFORM_DROP_MAX_M = 5.0   # m (a platform on a station's embankment stands 1-4 m over the land beside it)
+
+
+def _on_ground(zt, zd):
+    """(k,) bool: where a platform top zt stands no more than PLATFORM_DROP_MAX_M over the ground zd (all True when off)."""
+    zt, zd = np.asarray(zt, np.float64), np.asarray(zd, np.float64)
+    return np.ones(len(zt), bool) if not ON_GROUND else ~(zt - zd > PLATFORM_DROP_MAX_M)
+
+
+def _slab(mesh, frame, elev, ref, ring, height, cuts=()):
     """The slab of a platform: its top in bands across the platform (bands), every point at the reference height + height
-    (the same function along the cut lines on both sides: no cracks); the kerb wall from below the ground to the top."""
+    (the same function along the cut lines on both sides: no cracks); the kerb wall from below the ground to the top.
+    Over a street's cutting (cuts: reference's) the slab is a deck: its walls end under the track bed, with an underside
+    between them."""
     dense = bm._densify(ring, bm.SLAB_STEP_M)
     fb = lambda xy: bm.ground(frame, elev, xy) + RAIL_TOP_M
+    bed = RAIL_TOP_M + height
+    crossed = any(near.any() for _, near in cuts)
+
+    def foot(xy, zg, zt):
+        if not crossed:
+            return np.minimum(zg, zt - 0.3) - bm.SLAB_FOOT_M, np.zeros(len(zg), bool)
+        near = top_z(cuts, xy, lambda q: np.zeros(len(q)))
+        z0, over = fast._ef.station_slab_foot(zg.tolist(), zt.tolist(), near.tolist(), float(bed), bm.SLAB_FOOT_M)
+        return np.asarray(z0, np.float64), np.asarray(over, bool)
+    zd = bm.ground(frame, elev, dense)
+    zt = top_z(ref, dense, fb) + height
+    z0, over = foot(dense, zd, zt)
     for piece in bands(dense):
         T = bm._triangulate(piece)
         if not len(T):
             continue
-        zt = top_z(ref, piece, fb) + height
-        mesh.add(TOP[0], np.column_stack((piece, zt)), piece / TOP[1], T)
-    zd = bm.ground(frame, elev, dense)
-    zt = top_z(ref, dense, fb) + height
-    bm.walls(mesh, KERB[0], KERB[1], dense, np.minimum(zd, zt - 0.3) - bm.SLAB_FOOT_M, zt)
+        zp, zg = top_z(ref, piece, fb) + height, bm.ground(frame, elev, piece)
+        if not _on_ground(zp, zg).all():
+            continue                    # (over a bridge's drop: no slab, _on_ground)
+        mesh.add(TOP[0], np.column_stack((piece, zp)), piece / TOP[1], T)
+        if over.any():
+            zu, out = foot(piece, zg, zp)
+            T = np.asarray(T)
+            T = T[out[T].any(axis=1)]
+            if len(T):
+                mesh.add(KERB[0], np.column_stack((piece, zu)), piece / KERB[1], T[:, ::-1])
+    ok = _on_ground(zt, zd)
+    if ok.all():
+        bm.walls(mesh, KERB[0], KERB[1], dense, z0, zt)
+    else:                               # (the kerb wall along the runs on the ground only: none over a drop)
+        for run in _ground_runs(ok):
+            if len(run) >= 2:
+                bm.wall_run(mesh, KERB[0], KERB[1], dense[run], z0[run], zt[run])
     return dense, zt
+
+
+def _ground_runs(ok):
+    """[index arrays]: the runs of a closed ring's points where ok, each in order (a run across the ring's start
+    joined), at least one point off."""
+    ok = np.asarray(ok, bool)
+    n = len(ok)
+    start = int(np.flatnonzero(~ok)[0])
+    order = (np.arange(n) + start + 1) % n          # (from just after an off point round to it)
+    out, cur = [], []
+    for i in order:
+        if ok[i]:
+            cur.append(int(i))
+        elif cur:
+            out.append(np.array(cur, np.int64))
+            cur = []
+    if cur:
+        out.append(np.array(cur, np.int64))
+    return out
 
 
 def _strips(mesh, ref, pl, height, frame, elev):
@@ -270,11 +340,15 @@ def _strips(mesh, ref, pl, height, frame, elev):
             a, b = pts + nrm * off, pts + nrm * (off + w)
             za = top_z(ref, a, fb) + height + LIFT_M
             zb = top_z(ref, b, fb) + height + LIFT_M
+            ok = _on_ground(za, bm.ground(frame, elev, a))
             P = np.vstack((np.column_stack((a, za)), np.column_stack((b, zb))))
             m = len(pts)
             T = []
             for i in range(m - 1):
-                T += [[i, i + 1, m + i + 1], [i, m + i + 1, m + i]]
+                if ok[i] and ok[i + 1]:         # (none over a bridge's drop: _on_ground)
+                    T += [[i, i + 1, m + i + 1], [i, m + i + 1, m + i]]
+            if not T:
+                continue
             s = np.concatenate(([0.0], np.cumsum(dnp.hypot(*np.diff(pts, axis=0).T))))
             UV = np.vstack((np.c_[s / mat[1], np.zeros(m)], np.c_[s / mat[1], np.full(m, w / mat[1])]))
             mesh.add(mat[0], P, UV, T)
@@ -412,8 +486,9 @@ def build(frame, box, stations, elev, mesh, tactile=True, collide=False):
             if not _near(pl, box) or len(pl.ring) < 3:
                 continue
             h = platform_height(pl, st.country, len(st.platforms))
-            ref = reference(frame, elev, pl)
-            _slab(mesh, frame, elev, ref, pl.ring, h)
+            cuts = []
+            ref = reference(frame, elev, pl, cuts)
+            _slab(mesh, frame, elev, ref, pl.ring, h, cuts)
             if tactile and ref:
                 _strips(mesh, ref, pl, h, frame, elev)
             if ref:

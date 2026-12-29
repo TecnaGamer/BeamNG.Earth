@@ -29,6 +29,11 @@ class MountableTest(unittest.TestCase):
         for g in ("polelamp", "pylon", "signal", "stop", "lamplens", "bench", "gantry", "giveway"):
             self.assertFalse(citysigns.mountable(g), g)
 
+    def test_australias_own_lamps_carry_a_board_too(self):
+        import citylamps
+        for g in citylamps.AU_LAMP_H:
+            self.assertTrue(citysigns.mountable(g), g)
+
 
 class PickTest(unittest.TestCase):
     JUNCTION = (80.0, 0.0)

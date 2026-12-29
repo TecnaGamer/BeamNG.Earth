@@ -44,10 +44,16 @@ local R = require('beamngEarth/rimskirt')
 local TS = '/temp/beamngEarth/s1/hm_1_0_0_1.ter'
 C.writeTer(TS, N, function(i, j) return 2000 + i + j end)
 local renderOn, pendLog = true, {}
+local bank = TS:gsub('%.ter$', '_banks.cdae')
+local data
+local function read(path)
+  if path == bank then return data end
+  return C.readReal(path)
+end
 local function init()
   R.init({ isRenderEnabled = function() return renderOn end, inViewFrame = function() return false end,
     onPending = function(v) pendLog[#pendLog + 1] = v end, open = C.vopen, templateDir = C.TPL_DIR,
-    readFile = C.readReal, decodeJson = J.decode })
+    readFile = read, decodeJson = J.decode })
 end
 init()
 local function info(aid, maxH) return { terPath = TS, N = N, sq = 2, x0 = -512, y0 = -512, zBase = -20, maxH = maxH or 2048, session = 's1', aid = aid or 1 } end
@@ -124,6 +130,28 @@ pump(1)
 T.check(R.state().retired == 0 and live() == 4 and not R._rimPending, 'retired deleted, pending cleared')
 T.check(pendLog[#pendLog] == false, 'onPending mirrors the flag')
 
+R.clear(true)
+local with = info()
+with.banks = bank
+data = 'draw-only test mesh'
+R.onInstall(with)
+sides(5)
+T.check(live() == 5 and R.state().cur.sides.banks, 'one bank overlay shared with this revision')
+local bankId = R.state().cur.sides.banks
+R.setShown(false)
+T.check(scenetree.findObjectById(bankId).hidden, 'bank hidden with terrain')
+R.setShown(true)
+R.onInstall(with)
+sides(5)
+T.check(R.state().cur.sides.banks == bankId, 'same revision reuses its bank')
+R.clear(true)
+data = nil
+R.onInstall(with)
+sides(5)
+T.check(live() == 4 and R.state().cur.done, 'missing optional mesh keeps all seam fillers')
+with.banks = '/temp/beamngEarth/s2/hm_1_0_0_1_banks.cdae'
+R.onInstall(with)
+T.check(R.state().cur.queued == 4, 'no other session can supply bank geometry')
 R.clear(true)
 T.check(live() == 0 and #S.liveOf('Material') == 0, 'clear(true) leaves nothing')
 T.check(S.calls.reloadCollision == nil, 'never reloads collision')

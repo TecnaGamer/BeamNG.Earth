@@ -675,7 +675,7 @@ def clip_built(built, poly):
         np.ascontiguousarray(built.positions, np.float64), np.ascontiguousarray(built.normals, np.float64),
         np.ascontiguousarray(built.uvs, np.float64), np.ascontiguousarray(built.planar, np.float64),
         np.ascontiguousarray(built.tris, np.int64), np.ascontiguousarray(q), float(built.skirt))
-    return replace(built, positions=P, normals=nrm, uvs=uv, planar=planar, tris=tris)
+    return replace(built, positions=P, normals=nrm, uvs=uv, planar=planar, tris=tris, clipped=True)
 
 
 # --- horizon mode (M1h) ------------------------------------------------------------------
@@ -968,6 +968,7 @@ class Built:
     # the same along the surface's normal (m; earthfast normal_err: vertical x cos(slope)): the screen-space LOD's
     # metric (View); None: not measured (an older cache entry; View then uses err)
     err_n: float | None = None
+    clipped: bool = False   # cut skirts can be diagonal and share lower corners
 
     @property
     def lod_err(self):
@@ -1006,15 +1007,22 @@ def build_tile(frame, dem, tile, zoom, q=None, ref_zoom=None, with_sink=True, la
         k0x, k0y = int(x0 // heightmap.FAR_SQUARE), int(y0 // heightmap.FAR_SQUARE)
         lxs = (k0x + np.arange(n, dtype=np.int64)).astype(np.float64) * heightmap.FAR_SQUARE
         lys = (k0y + np.arange(n, dtype=np.int64)).astype(np.float64) * heightmap.FAR_SQUARE
-        lelev, lu = heightmap.surface(frame, elev_fn, lxs, lys)
+        rxs = rys = None
+        if step == 1:                   # the exact level: the vertices are the lattice; reference at 1 m
+            rxs, rys = x0 + np.arange(2 * cells + 1) * (sp / 2), y0 + np.arange(2 * cells + 1) * (sp / 2)
+        if step == 1 and np.array_equal(rxs[::2], lxs) and np.array_equal(rys[::2], lys):
+            # (the lattice is every second point of the reference, a point's height the same whichever grid it is part
+            # of, heightmap.surface_u: read once)
+            relev, ref = heightmap.surface(frame, elev_fn, rxs, rys)
+            lelev, lu = np.ascontiguousarray(relev[::2, ::2]), np.ascontiguousarray(ref[::2, ::2])
+        else:
+            lelev, lu = heightmap.surface(frame, elev_fn, lxs, lys)
+            ref = None if step >= 2 else heightmap.surface_u(frame, elev_fn, rxs, rys)
         lq = lu if q is None else heightmap.quantise(lu, q) * q
         xs, ys = lxs[::step], lys[::step]
         elev, U = lelev[::step, ::step], lq[::step, ::step]
         if step >= 2:
             ref = lu[::step // 2, ::step // 2]
-        else:                           # the exact level: the vertices are the lattice; reference at 1 m
-            r = x0 + np.arange(2 * cells + 1) * (sp / 2), y0 + np.arange(2 * cells + 1) * (sp / 2)
-            ref = heightmap.surface_u(frame, elev_fn, *r)
         if with_sink:                   # L0 (terrain mode) or any near level (detail mode)
             # (on the far lattice, not the block's own 1 m samples: a dip at an odd metre can show a sliver of the tile
             # at the drawn block's edge ring; measuring at 1 m made every near tile ~4x the surface work and the
@@ -1047,10 +1055,83 @@ def build_tile(frame, dem, tile, zoom, q=None, ref_zoom=None, with_sink=True, la
     return Built([float(x0), float(y0), pz], P, nrm, uv, planar, tris, grid, err, sink, depth, S, err_n)
 
 
+def _skirt_uvs(built, uv, detail):
+    """Fold the edge photo down the stitching strip at its original metre scale.
+
+    Each strip retains the top edge of the ground. Move only its lowered
+    copies, towards the tile interior. A cut through a tile may create new
+    edges in any direction, with several heights at the same horizontal point.
+    """
+    if built.skirt <= 0 or built.grid is None or built.size <= 0:
+        return uv, detail
+    # far_local_mesh emits the skirts last. Only a polygon cut can interleave
+    # them with real surface triangles.
+    t = built.tris if built.clipped else built.tris[-8*(len(built.grid)-1):]
+    p = built.positions
+    a, b, c = t.T
+    x, y = p[:, 0], p[:, 1]
+    area = (x[b]-x[a])*(y[c]-y[a]) - (x[c]-x[a])*(y[b]-y[a])
+    sides = t[np.abs(area) < 1.e-10]
+    if not len(sides):
+        return uv, detail
+    if built.clipped or len(sides) % 2:
+        ids, delta = _cut_skirt_offsets(p, sides)
+    else:
+        # The regular mesh ends with quads (A a B, B a b). Lowercase
+        # vertices belong to one run only. Adjacent quads agree exactly.
+        a, low, b = sides[::2].T
+        end = sides[1::2, 2]
+        start = np.r_[True, low[1:] != end[:-1]]
+        ids = np.concatenate((low[start], end))
+        direction = np.sign(p[b, :2] - p[a, :2])
+        inward = np.column_stack((-direction[:, 1], direction[:, 0]))
+        delta = np.vstack((inward[start], inward)) * built.skirt
+    # Derive the gutter scale from the existing affine UV transform.
+    # Keep only the photo inside its bounds. The detail map repeats.
+    xy = built.planar[ids]
+    span = np.max(np.abs(2*xy-1), initial=0.)
+    if span > 0:
+        scale = np.max(np.abs(2*uv[ids]-1)) / span
+        if np.shares_memory(uv, built.planar):
+            uv = uv.copy()
+        uv[ids] = .5 + scale * (np.clip(xy + delta / built.size, 0., 1.) - .5)
+        detail[ids] += delta / DETAIL_M
+    return uv, detail
+
+
+def _cut_skirt_offsets(p, sides):
+    # Include fragments along an original side as well as fresh cut edges.
+    # Accumulate the inward normals at a shared corner instead of giving it
+    # two incompatible UVs. Top vertices never move.
+    a, b, c = p[sides].transpose(1, 0, 2)
+    inward = np.cross(c-a, b-a)[:, :2]
+    ids, inv = np.unique(sides.ravel(), return_inverse=True)
+    dirs = np.column_stack([np.bincount(inv, np.repeat(v, 3)) for v in inward.T])
+    x, y, z = p[ids].T
+    order = np.lexsort((-z, y, x))
+    first = np.r_[True, (np.diff(x[order]) != 0) | (np.diff(y[order]) != 0)]
+    tops = np.empty_like(z)
+    # The first height in each (x, y) group is its top, including cuts
+    # where a vertex can lie halfway down the original strip.
+    tops[order] = z[order[first]][np.cumsum(first) - 1]
+    length = np.sqrt((dirs*dirs).sum(axis=1))
+    move = (tops > z) & (length > 0)
+    ids = ids[move]
+    delta = dirs[move] * ((tops[move]-z[move]) / length[move])[:, None]
+    return ids, delta
+
+
 def _shape_geometry(built, material, uvs, uvs2, cliff_frame=None, cliff_surface=None, cliff_texture=None):
     """Shared geometry for direct writes and cached shape restoration."""
     from cliffsettings import SETTINGS
     built.cliff_colors = False
+    if SETTINGS.projected and cliff_frame is not None and cliff_texture is not None and uvs2 is not None:
+        import farcliffs
+        uvs, uvs2 = _skirt_uvs(built, uvs, uvs2)
+        cliff = farcliffs.projected(built, cliff_frame, uvs, uvs2, material, cliff_surface, cliff_texture)
+        if cliff is not None:
+            built.cliff_colors = True
+            return cliff
     if SETTINGS.natural and cliff_frame is not None:
         import farcliffs
         cliff = farcliffs.geometry(built, cliff_frame, uvs, uvs2, material,

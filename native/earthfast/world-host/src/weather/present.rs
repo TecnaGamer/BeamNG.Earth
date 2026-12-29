@@ -3,7 +3,7 @@
 //! and road consumers without building or parsing a second JSON tree.
 use super::{derive::CREDIT, hourly::core::Parts};
 use crate::{
-    snow::{self, RoadOut, Site, CLASSES, NF},
+    snow::{self, RoadOut, Site, CLASSES, F_DEPTH, NF},
     snowroad::{self, Look},
 };
 use serde_json::{json, Value};
@@ -49,6 +49,12 @@ pub fn message(
     let parts = if output.winter {
         Parts::compute(rows.as_flattened(), upto, &site, output.regime, prev_bin)
     } else {
+        // Snow from before the window belongs to winter. The water
+        // film starts on clean roads.
+        let mut rows = rows.to_vec();
+        if let Some(first) = rows.first_mut() {
+            first[F_DEPTH] = 0;
+        }
         Parts::wet(rows.as_flattened(), upto, &site, output.regime)
     };
     encode(parts, output)
@@ -205,6 +211,7 @@ pub(crate) fn encode(parts: Parts, output: Output<'_>) -> Result<State, &'static
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::snow::{F_HOUR, F_MONTH, F_PRECIP, F_T2M, MISSING};
 
     #[test]
     fn fixed_preset_preserves_player_coordinates_and_raw_look() {
@@ -221,6 +228,38 @@ mod tests {
         assert!(second.message.get("look").is_none());
         assert!(second.look.is_none());
         assert!(preset_message("unknown", 0., 0., -1, None, false).is_err());
+    }
+
+    #[test]
+    fn lying_snow_from_before_the_window_is_left_out_of_wet_roads() {
+        let mut dry = [[MISSING; NF]; 25];
+        for (i, row) in dry.iter_mut().enumerate() {
+            row[F_T2M] = -600;
+            row[F_PRECIP] = 0;
+            row[F_HOUR] = (i % 24) as i32;
+            row[F_MONTH] = 1;
+        }
+        let mut lying = dry;
+        lying[0][F_DEPTH] = 400;
+        let roads = |rows: &[[i32; NF]], winter| {
+            let output = Output {
+                t: 3600,
+                lat: 47.,
+                lon: 11.,
+                z_site: 500,
+                z_cell: 500,
+                regime: 2,
+                src: "real",
+                winter,
+                look: false,
+                prev_banks: None,
+            };
+            message(rows, rows.len() - 1, -1, 0, output)
+                .unwrap()
+                .message
+        };
+        assert_eq!(roads(&lying, false), roads(&dry, false));
+        assert_ne!(roads(&lying, true)["roads"], roads(&dry, true)["roads"]);
     }
 
     #[test]

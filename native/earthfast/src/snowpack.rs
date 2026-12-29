@@ -1027,7 +1027,7 @@ impl Shard {
             }).sum::<usize>()
     }
 
-    /// The cell (ci, cj), or None (absent: no snow there).
+    /// The cell (ci, cj), or None (absent: no snow, no icy road there).
     pub fn cell(&self, ci: u16, cj: u16) -> Option<&Cell> {
         self.cells.binary_search_by_key(&(cj, ci), |c| (c.cj, c.ci)).ok().map(|i| &self.cells[i])
     }
@@ -1154,7 +1154,7 @@ fn road_outputs(roads: &[Road; ROADS], last: &snow::Hour) -> [RoadOut; ROADS] {
 }
 
 /// One hour of the road classes at a site from record i (snow.rs run_roads' step: the 6 records after i say whether
-/// snow is ahead).
+/// snow or a wet road's freeze is ahead).
 pub fn step_roads(roads: &mut [Road; ROADS], recs: &[&[i32]], i: usize, site: &snow::Site, regime: i64) {
     let h = snow::downscale(recs[i], site);
     step_roads_at(roads, recs, i, site, regime, &h);
@@ -1162,10 +1162,16 @@ pub fn step_roads(roads: &mut [Road; ROADS], recs: &[&[i32]], i: usize, site: &s
 
 fn step_roads_at(roads: &mut [Road; ROADS], recs: &[&[i32]], i: usize, site: &snow::Site, regime: i64,
                  h: &snow::Hour) {
-    let ahead = snow::snow_ahead(recs, i, site);
+    let treat = snow::look_ahead(h, recs[i + 1..].iter().map(|r| snow::downscale(r, site)), regime, roads);
     for (k, road) in roads.iter_mut().enumerate() {
-        road.step(h, k % CLASSES, k >= CLASSES, regime, ahead);
+        road.step(h, k % CLASSES, k >= CLASSES, regime, treat[k]);
     }
+}
+
+/// The roads of a row at a cold start, before its first record (the builder's and the sample's): the region's seed profile
+/// under the live replays' own rule (snow::start_roads), its depth where it stands (snowfield::seed_source).
+pub fn cold_roads(seed: &snowfield::SeedProfile, first: &[i32], site: &snow::Site, regime: i64) -> [Road; ROADS] {
+    snow::start_roads(snowfield::seed_source(seed, site.z as i64), first, site, regime)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -1215,8 +1221,8 @@ pub fn sample_inputs(x: &mut u64) -> SampleInputs {
 
 /// A cell as the builder would make it from at least SAMPLE_LEAD + hours + SNOW_LOOKAHEAD forcing records
 /// and drawn inputs: the S1 field's tables hour by hour (cell_table with its settling chain, warmed 4 evaluations before H0),
-/// the state entering H0 (run_band_state's packs at the record before H0, the chain's bins, the roads from clean
-/// pavement at the window's start), the window's forcing; satellite days from `x`.
+/// the state entering H0 (run_band_state's packs at the record before H0, the chain's bins, the roads from the same
+/// seed profile at the window's start: cold_roads), the window's forcing; satellite days from `x`.
 pub fn sample_cell(recs_flat: &[i32], hours: usize, ci: u16, cj: u16, inp: &SampleInputs, x: &mut u64) -> Cell {
     let recs = snow::rows(recs_flat);
     let lat_e2 = lat_e2_of(cj);
@@ -1239,9 +1245,9 @@ pub fn sample_cell(recs_flat: &[i32], hours: usize, ci: u16, cj: u16, inp: &Samp
     let state = (0..n).map(|i| {
         let z = (k_lo + i as i32) * BAND_M;
         let site = band_site(z, z_cell, lat_e2);
-        let (ground, _) = snowfield::run_band_state(&recs, SAMPLE_LEAD - 1, z, z_cell, lat_e2,
-                                                    snowfield::seed_at(&inp.seed, z as i64));
-        let mut roads = [Road::default(); ROADS];
+        let seed = snowfield::seed_at(&inp.seed, z as i64);
+        let (ground, _) = snowfield::run_band_state(&recs, SAMPLE_LEAD - 1, z, z_cell, lat_e2, seed);
+        let mut roads = cold_roads(&inp.seed, recs[0], &site, inp.regime as i64);
         for r in 0..SAMPLE_LEAD {
             step_roads(&mut roads, &recs, r, &site, inp.regime as i64);
         }
@@ -1685,7 +1691,7 @@ mod tests {
     #[test]
     fn replay_from_state_is_the_full_run() {
         // S + F replayed to hour h is the kernel run from the window's start to H0 + h: the ground packs (snowfield's
-        // run_band) and the roads (snow.rs run_roads at the row's site)
+        // run_band) and the roads (snow.rs run_roads' loop at the row's site, from the profile's seed)
         let mut x = 99u64;
         for k in 0..3 {
             let f = sample_records(sample_seed(3, k), SAMPLE_LEAD + 48);
@@ -1700,13 +1706,17 @@ mod tests {
             for row in 0..c.n_rows() {
                 let z = (c.k_lo as i32 + row as i32) * BAND_M;
                 let site = band_site(z, c.z_cell as i32, c.lat_e2());
+                let mut roads = cold_roads(&inp.seed, recs[0], &site, c.regime as i64);
+                let full: Vec<_> = (0..SAMPLE_LEAD + 36).map(|i| {
+                    step_roads(&mut roads, &recs, i, &site, c.regime as i64);
+                    road_outputs(&roads, &snow::downscale(recs[i], &site))
+                }).collect();
                 for h in [0usize, 1, 17, 30, 31, 32, 33, 34, 35] {
                     let (g, _roads, _last) = c.replay(row, h).unwrap();
                     let (g_full, _) = snowfield::run_band_state(&recs, SAMPLE_LEAD + h, z, inp.z_cell, c.lat_e2(),
                                                                 snowfield::seed_at(&inp.seed, z as i64));
                     assert_eq!(g, g_full, "row {row} hour {h}");
-                    let full = snow::run_roads(&recs, SAMPLE_LEAD + h, &site, c.regime as i64);
-                    assert_eq!(c.roads_out(row, h).unwrap(), full, "row {row} hour {h}");
+                    assert_eq!(c.roads_out(row, h).unwrap(), full[SAMPLE_LEAD + h], "row {row} hour {h}");
                 }
             }
             assert!(c.replay(c.n_rows(), 0).is_none() && c.replay(0, 36).is_none());
@@ -1714,22 +1724,142 @@ mod tests {
     }
 
     #[test]
+    fn a_cold_starts_roads_enter_under_the_lying_snow() {
+        // 40 cm at the cold start, ten dry days at -6 degC: S and the replayed window have the unplowed P4 covered, the
+        // plowed but unsalted P3 packed (3 cm at most), the salted classes (M2) clean
+        let f: Vec<i32> = (0..SAMPLE_LEAD + 48).flat_map(|i| {
+            let mut r = [MISSING; NF];
+            (r[snow::F_T2M], r[snow::F_HOUR], r[snow::F_MONTH]) = (-600, (i % 24) as i32, 1);
+            r
+        }).collect();
+        let mut x = 17;
+        let inp = SampleInputs { zmin: 0, zmax: 0, z_cell: 0, regime: 2, seed: snowfield::seed_profile(&[(0, 400)]),
+                                 ..sample_inputs(&mut x) };
+        let c = sample_cell(&f, 36, 640, 200, &inp, &mut x);
+        let row = (-c.k_lo) as usize;
+        for k in 0..ROADS {
+            let (s, o) = (c.state[row].roads[k], c.roads_out(row, 35).unwrap()[k]);
+            let depth = [0..=0, 0..=0, 0..=0, 250..=350, 501..=4000][k % CLASSES].clone();
+            assert_eq!((s.loose + s.packed > 0, depth.contains(&o.depth)), (k % CLASSES >= 3, true), "{k} {s:?} {o:?}");
+        }
+        assert!(check_state(&c.state[row]).is_ok());
+    }
+
+    #[test]
+    fn a_cold_starts_first_fall_counts_once() {
+        // 80 mm at the cold start, all of them that hour's fall (6 mm of water at -6 degC): the roads enter as over bare
+        // ground (snow::start_roads), not under the fall twice
+        let f: Vec<i32> = (0..SAMPLE_LEAD + 48).flat_map(|i| {
+            let mut r = [MISSING; NF];
+            (r[snow::F_T2M], r[snow::F_HOUR], r[snow::F_MONTH]) = (-600, (i % 24) as i32, 1);
+            r[snow::F_PRECIP] = if i == 0 { 600 } else { 0 };
+            r
+        }).collect();
+        let roads = |depth: i32| {
+            let mut x = 17;
+            let inp = SampleInputs { zmin: 0, zmax: 0, z_cell: 0, regime: 2, seed: snowfield::seed_profile(&[(0, depth)]),
+                                     ..sample_inputs(&mut x) };
+            let c = sample_cell(&f, 36, 640, 200, &inp, &mut x);
+            c.state.iter().map(|s| s.roads).collect::<Vec<_>>()
+        };
+        assert_eq!(roads(80), roads(0));
+        assert_ne!(roads(400), roads(0));
+    }
+
+    #[test]
+    fn a_cold_start_below_the_cell_keeps_the_live_old_snow() {
+        // Codex's fourth review: a road at 300 m, the cell at 500 m under 136 mm, 6 mm of water falling in the first hour at
+        // -10 degC, then dry. 88 mm of the depth are that fall, 48 are old, 24 of them 200 m down: the pack moved the
+        // depth first, took the fall off after it and had none left (M2 P4 read 28.7 mm for the live 39.6)
+        let f: Vec<i32> = (0..SAMPLE_LEAD + 48).flat_map(|i| {
+            let mut r = [MISSING; NF];
+            (r[snow::F_T2M], r[snow::F_HOUR], r[snow::F_MONTH]) = (-1000, (i % 24) as i32, 1);
+            (r[snow::F_PRECIP], r[snow::F_DEPTH]) = if i == 0 { (600, 136) } else { (0, 0) };
+            r
+        }).collect();
+        let mut bare = f.clone();
+        bare[snow::F_DEPTH] = 0;
+        let (recs, none) = (snow::rows(&f), snow::rows(&bare));
+        for regime in 0..5u8 {
+            let mut x = 17;
+            let inp = SampleInputs { zmin: 300, zmax: 300, z_cell: 500, regime, seed: snowfield::seed_profile(&[(500, 136)]),
+                                     ..sample_inputs(&mut x) };
+            let c = sample_cell(&f, 36, 640, 200, &inp, &mut x);
+            let (row, site) = ((2 - c.k_lo as i32) as usize, band_site(300, 500, c.lat_e2()));
+            assert_eq!(cold_roads(&inp.seed, recs[0], &site, regime as i64)[4].edge, 240, "M{regime}"); // (24 mm)
+            for h in [0, 35] {
+                let live = snow::run_roads(&recs, SAMPLE_LEAD + h, &site, regime as i64);
+                assert_eq!(c.roads_out(row, h).unwrap(), live, "M{regime} hour {h}");
+                assert!(live[4].depth > snow::run_roads(&none, SAMPLE_LEAD + h, &site, regime as i64)[4].depth);
+            }
+        }
+    }
+
+    #[test]
+    fn a_cold_start_is_the_live_replays() {
+        // the pack's cold start from a profile of one height (the cell's own depth) is the live replay's start bit for bit,
+        // so every road field is the same from the first hour on: any height within 2,000 m of the cell's, no depth, none, a
+        // little, much or a bad value, any first-hour fall up to 60 mm of water, any weather, every regime and class
+        const HOURS: usize = 6;
+        let (mut x, mut seeded) = (712u64, 0);
+        for case in 0..4000 {
+            let z_cell = mix(&mut x, 3001) as i32;
+            let z = z_cell + mix(&mut x, 4001) as i32 - 2000;
+            let mut f = snow::random_records(mix(&mut x, 1 << 40), HOURS + SNOW_LOOKAHEAD);
+            f[snow::F_DEPTH] = match mix(&mut x, 5) {
+                0 => MISSING,
+                1 => 0,
+                2 => 1 + mix(&mut x, 60) as i32,
+                3 => 60 + mix(&mut x, 1500) as i32,
+                _ => i32::MAX - mix(&mut x, 2_147_000_000) as i32,
+            };
+            let p = mix(&mut x, 6001);
+            f[snow::F_PRECIP] = p as i32;
+            f[snow::F_SNOWWE] = if mix(&mut x, 4) == 0 { MISSING } else { (p * mix(&mut x, 1001) / 1000) as i32 };
+            let recs = snow::rows(&f);
+            let site = band_site(z, z_cell, lat_e2_of(mix(&mut x, CELLS_Y as u64) as u16));
+            let seed = snowfield::seed_profile(&[(z_cell, f[snow::F_DEPTH])]);
+            for regime in 0..5 {
+                let mut pack = cold_roads(&seed, recs[0], &site, regime);
+                let mut live = snow::start_roads(snow::Lying::of_record(recs[0], &site), recs[0], &site, regime);
+                assert_eq!(pack, live, "case {case} M{regime} start: {site:?} {:?}", recs[0]);
+                if z != z_cell && snow::downscale(recs[0], &site).snow > 0 && live != [Road::default(); ROADS] {
+                    seeded += 1;
+                }
+                for h in 0..HOURS {
+                    step_roads(&mut pack, &recs, h, &site, regime);
+                    step_roads(&mut live, &recs, h, &site, regime);
+                    assert_eq!(pack, live, "case {case} M{regime} hour {h}: {site:?} {:?}", recs[0]);
+                }
+                let last = snow::downscale(recs[HOURS - 1], &site);
+                assert_eq!(road_outputs(&pack, &last), snow::run_roads(&recs, HOURS - 1, &site, regime),
+                           "case {case} M{regime}: {site:?} {:?}", recs[0]);
+            }
+        }
+        assert!(seeded > 1000, "{seeded} starts with a fall on old snow at another height");
+    }
+
+    #[test]
     fn last_hour_sees_snow_six_hours_later() {
-        // History ends with snow too cold for salt. A thaw washes the road clean, then freezing rain
-        // at H0+35 makes a salted road observably different if the forecast sees snow at H0+41.
+        // History ends with snow too cold for salt. A thaw washes the road clean and dries it, then a trace of freezing
+        // drizzle at H0+35 (under a black-ice film, so no reason to salt by itself: snow::look_ahead) makes a salted road
+        // observably different if the forecast sees snow at H0+41.
         let mut f = Vec::new();
         for i in 0..SAMPLE_LEAD + 48 {
             let mut r = [MISSING; NF];
-            let t = if i < SAMPLE_LEAD { -1200 } else if i < SAMPLE_LEAD + 12 { 800 } else { -200 };
+            let t = if i < SAMPLE_LEAD { -1200 } else if i < SAMPLE_LEAD + 30 { 800 } else { -200 };
             r[snow::F_T2M] = t;
             r[snow::F_TW] = t;
+            if i >= SAMPLE_LEAD + 30 {
+                r[snow::F_TD] = t; // (saturated: the drizzle's film stays)
+            }
             r[snow::F_HOUR] = (i % 24) as i32;
             r[snow::F_MONTH] = 11;
             r[snow::F_PRECIP] = if i == SAMPLE_LEAD - 1 || i == SAMPLE_LEAD + 41 { 500 }
                                 else if (SAMPLE_LEAD..SAMPLE_LEAD + 12).contains(&i) { 1500 }
-                                else if i == SAMPLE_LEAD + 35 { 100 } else { 0 };
+                                else if i == SAMPLE_LEAD + 35 { 4 } else { 0 };
             if i == SAMPLE_LEAD + 35 {
-                r[snow::F_SNOWWE] = 0; // freezing rain at the cell elevation
+                r[snow::F_SNOWWE] = 0; // freezing drizzle at the cell elevation
             }
             f.extend_from_slice(&r);
         }
@@ -1757,7 +1887,7 @@ mod tests {
         assert!(c.replay(row, 35).unwrap().1[0].salt > 0);
         c.forcing[41][snow::F_PRECIP] = 0;
         assert_eq!(c.replay(row, 35).unwrap().1[0].salt, 0);
-        assert_ne!(c.roads_out(row, 35).unwrap()[0], full[0]);
+        assert_ne!(c.roads_out(row, 35).unwrap()[1], full[1]); // (P1: P0's traffic sprays the trace off)
     }
 
     #[test]
@@ -2057,8 +2187,9 @@ mod tests {
         assert!(parse_index(b"{\"builds\":[],\"format\":\"bsnp\",\"version\":1").is_err());
     }
 
-    /// Shared with the Python binding test on both CI platforms.
-    const SELFTEST_1_6: u64 = 5_819_819_621_169_965_330;
+    /// Shared with the Python binding test on both CI platforms. Was 6581596832940474639 until tq712: the sample's roads
+    /// start by the live replays' rule (cold_roads), and the start under another depth moves their bytes.
+    const SELFTEST_1_6: u64 = 3_874_082_706_092_066_711;
 
     #[test]
     fn point_requires_the_whole_window_and_clamps_the_site() {

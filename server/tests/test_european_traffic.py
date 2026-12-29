@@ -128,6 +128,70 @@ class RoundaboutTraffic(unittest.TestCase):
         self.assertEqual(a["nodes"], b["nodes"])
         self.assertEqual(sorted(a["edges"]), sorted(b["edges"]))
 
+    def test_ring_under_a_viaduct_is_still_one_way(self):
+        """A motorway viaduct over a roundabout (GitHub #1703, the A3 over a ring in Larnaca): the graph's ring takes
+        the road tiles' ground parts, so the deck over it is no through road and the ring stays one-way."""
+        for flags, one_way in (([(0, "is_bridge", 0.2, 0.8)], True), ([], False)):
+            with self.subTest(bridge=bool(flags)):
+                over = features([[(0.0, -60.0), (0.0, 60.0)]], ["motorway"], flags=flags, ids=["viaduct"])
+                g = navgraph.build(FRAME, [roundabout(), over], flat, (0, 0), mph=False)
+                self.assert_arcs(g, one_way)
+
+    def assert_arcs(self, g, one_way):
+        """Every edge of all six of roundabout()'s arcs is one-way, or every one is two-way."""
+        for k in range(6):
+            arc_edges = [e for e in g["edges"] if any(f"sid00{k}_" in str(n) for n in e[:2])]
+            self.assertTrue(arc_edges, f"arc {k} has edges")
+            self.assertEqual({e[2] == 1 for e in arc_edges}, {one_way}, f"arc {k}")
+
+    def test_ring_partly_on_a_bridge_or_in_a_tunnel_is_still_one_way(self):
+        """The gap in the ring's ground parts must not lose the ring (Codex review of PR #1724)."""
+        for flag in ("is_bridge", "is_tunnel"):
+            with self.subTest(flag=flag):
+                f = roundabout()
+                f.rules["flags"] = rules([(0, flag, 0.2, 0.8)])
+                floor = np.array([(18.0, 0.0), (9.0, 15.6)]), np.array([10.0, 10.0])
+                g = navgraph.build(FRAME, [f], flat, (0, 0), mph=False,
+                                   tunnels={"id000": [floor]} if flag == "is_tunnel" else None)
+                self.assert_arcs(g, True)
+
+    def test_loop_of_another_piece_leaves_the_road_two_way(self):
+        """A loop closed by a later line part, or by the ground piece past a bridge, says nothing of the rest of its
+        feature (Codex review of PR #1724)."""
+        circle = [tuple(q) for q in arc(18, 0, 2 * math.pi, 73)[:, :2]]
+        circle[-1] = circle[0]
+        far = features([[(0.0, 200.0), (50.0, 200.0)]], ["primary"], flags=[(0, "is_bridge", 0.2, 0.8)], ids=["far"])
+        multi = features([[(60.0, 0.0), (100.0, 0.0)], circle], ["primary"] * 2)
+        multi.ids, multi.kind = np.array(["multi"]), multi.kind[:1]
+        multi.part_off = np.array([0, 2], np.int64)
+        multi.attrs = {k: v[:1] for k, v in multi.attrs.items()}
+        self.assertEqual(len(multi.parts(0)), 2)
+        total = 82.0 + 2 * math.pi * 18
+        tail = features([[(100.0, 0.0), *circle]], ["primary"], ids=["tail"],
+                        flags=[(0, "is_bridge", 20.0 / total, 82.0 / total)])
+        for f, name in ((multi, "smulti_"), (tail, "stail_")):
+            with self.subTest(name):
+                g = navgraph.build(FRAME, [f, far], flat, (0, 0), mph=False)
+                edges = [e for e in g["edges"] if any(name in str(n) for n in e[:2])]
+                self.assertTrue(edges)
+                self.assertEqual({e[2] for e in edges}, {0})
+
+    def test_ground_pieces_meet_the_ring_ends_in_their_source_order(self):
+        """Piece 10 sorted before piece 2 joined the two ends of an open loop (Codex review of PR #1724)."""
+        def multipart(lines, fid, flags=()):
+            f = features(lines, ["primary"] * len(lines), flags=flags)
+            f.ids, f.kind, f.part_off = np.array([fid]), f.kind[:1], np.array([0, len(lines)], np.int64)
+            f.attrs = {k: v[:1] for k, v in f.attrs.items()}
+            return f
+        far = multipart([[(218.0, y), (268.0, y)] for y in (200.0, -1.0, 250.0, 300.0, 350.0, 1.0)], "far",
+                        [(0, "is_bridge", 0.2, 0.8)])
+        multi = multipart([arc(18, 0, -2 * math.pi + 1 / 9, 73, cx=200)[:, :2], [(60.0, 0.0), (100.0, 0.0)]], "multi")
+        for order in ([far, multi], [multi, far]):
+            g = navgraph.build(FRAME, order, flat, (0, 0), mph=False)
+            edges = [e for e in g["edges"] if any("smulti_" in str(n) for n in e[:2])]
+            self.assertTrue(edges)
+            self.assertEqual({e[2] for e in edges}, {0})
+
     def test_loop_crossed_by_a_road_keeps_its_two_way_connections(self):
         spec = roads.Spec(5.0, "paved", False, "residential", False)
         ring = [(f"r{k}", spec, arc(18, k * math.pi / 3, (k + 1) * math.pi / 3, 9), None) for k in range(6)]

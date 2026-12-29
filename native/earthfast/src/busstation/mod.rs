@@ -3,6 +3,7 @@
 mod features;
 mod layout;
 mod mesh;
+pub(crate) use mesh::Sdf;
 
 use crate::{dm::Dm, dmmatmul::dot1, roadnet::pyfloat::py_round};
 use numpy::{ndarray::Array2, Element, IntoPyArray, PyArray1, PyArray2, PyReadonlyArray2};

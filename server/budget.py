@@ -28,6 +28,14 @@ SMALL_MAPDATA_MB = 384      # decoded map data layers (mapdata.MEM_MB, 256; 160 
                             # (a machine of 13.0 up to, not including, 14.0 GB, or an unknown RAM, keeps SMALL_LOW_MAPDATA_MB)
 SMALL_BIG_GB = 14.0         # from this much RAM the small tier's SMALL_MAPDATA_MB (below, down to TINY_GB: the old size)
 SMALL_LOW_MAPDATA_MB = 160  # (the small tier's size before 2026-12-10)
+# CIP's decoded sections kept per process (cip.DECODED_MB, 96), every small tier. In a road process nearly all were the raw
+# m:roads sections beside the decoded roads (roadlayercache's copy); one is asked again after 59-81 other sections
+# (median), so less than ~64 MB finds hardly any (of 224 repeats in a cold road tile on lean: 209 hits at 96 MB, 112 at
+# 64, 28 at 32, 10 at 16) and a hit saves only a decode, 2-4 ms (at most 10): small, then, not half
+SMALL_CIP_DECODED_MB = 16
+SMALL_CIP_TILES_MB = 8      # cip.TILES_MB (96; the lean tiers' pmtiles.MEM_TILES_MB 32): its cells' files, ~0.3 MB each,
+                            # on disk too. A desktop keeps both sizes: it has the memory, and on Windows a virus scanner
+                            # may look at each file opened again
 TINY_DEM_TILES = 128
 TINY_MAPDATA_MB = 128       # (a Baltimore road tile's cells: ~124 MB)
 SMALL_ROAD_PROCESSES = 2    # road-tile processes (earthd ROAD_PROCESSES; with one the road tiles never caught up)
@@ -44,6 +52,14 @@ SMALL_FAR_TEX = 256         # px of the far tiles' textures at every level (512 
 ARENA_MAX = 2               # glibc malloc arenas a process (every profile): one per thread kept freed memory ...
 TRIM_S = 20.0               # ... and every TRIM_S the freed memory is given back (malloc_trim): a worker held ~1 GB
                             # for ~0.3 GB of Python and numpy objects (traced, a Steam Deck 2026-10-20)
+SMALL_TRIM_S = 5.0          # ... on the small tiers (a call is 2-15 ms), where the process worked meanwhile ...
+TRIM_CPU_S = 0.05           # ... this much of CPU since the last one, and once more when it no longer does (what it
+                            # freed last took no CPU); an idle one is left alone
+MMAP_THRESHOLD = 2 * 2 ** 20    # ... and there, glibc: a block of this size or more is its own mapping, given back as soon as it is
+                                # freed. glibc's own rule raises the size to 32 MB as such blocks are freed: the map
+                                # data's arrays then stayed in the heap, free, until the next trim. (1 MB: three times
+                                # the system time)
+TRIM_THRESHOLD = 16 * 2 ** 20   # ... the free top of the heap kept (its rule off with the other: 128 KB, else)
 SMALL_FAR_WORKERS = 2       # far-tile worker processes (earthd --workers)
 SMALL_SERVER_SHARE = 0.5    # of the physical cores for the server (cpupin.SERVER_SHARE): one of four was too few
 # The imagery's background analyses (de-shadowing, colour seams) off: on a Steam Deck they kept one of the server's
@@ -63,8 +79,9 @@ SMALL_FIN_DECODED = 96
 # everything swaps: the small profile's eight processes held ~6 GB + 2 GB of swap after 2 minutes of a cold Baltimore
 # in a 6 GB scope (drive_mem, 2026-11-12), and the players' reports showed 8 GB machines at 1,493 hitches over 100 ms an
 # hour (16 GB 540). Fewest processes (earthd LEAN_PROCS: the server and one road-tile process that also builds the far
-# buildings and the trees, replaced every LEAN_TASKS_PER_CHILD jobs; the blocks and the far tiles in the server's own
-# threads), smaller caches, a coarser far field; the emergency tier's extras off too (earthd EMERGENCY_OFF).
+# buildings and the trees, replaced after LEAN_TASKS_PER_CHILD jobs once grown, tasks_keep_mb; the blocks and the far
+# tiles in the server's own threads), smaller caches, a coarser far field; the emergency tier's extras off too (earthd
+# EMERGENCY_OFF).
 # BNGE_LEAN=off: the small profile's tiny sizes below LEAN_GB as before; BNGE_BUDGET=lean / emergency forces one.
 LEAN_ON = os.environ.get("BNGE_LEAN", "on").lower() not in ("off", "0", "false", "no")
 LEAN_GB = 10.0              # below this much RAM: the lean tier (an 8 GB PC shows ~7.7-8.4 GB)
@@ -97,6 +114,10 @@ TIERS = ("desktop", "small", "lean", "emergency")
 # process would finish the whole queue beside the new one), and it grew to 1.58 GB in 8 minutes of Baltimore + I-95
 # (drive_mem, 2026-11-12). BNGE_TASKS_PER_CHILD=<n>, 0 off.
 LEAN_TASKS_PER_CHILD = 40
+# ... unless it is still small then (tasks_keep_mb: this part of its ceiling SHED_MB, 1,000 MB on a 16 GB PC): it goes
+# on, looked at after each further job. A road process that had made its 40 tiles held up to ~1 GB, one that had read
+# them from disk ~170 MB (Baltimore, 2026-12-27)
+TASKS_KEEP_FRAC = 5.0 / 7.0
 
 
 def tasks_per_child():
@@ -106,6 +127,11 @@ def tasks_per_child():
         return max(0, int(v)) if v != "" else LEAN_TASKS_PER_CHILD
     except ValueError:
         return LEAN_TASKS_PER_CHILD
+
+
+def tasks_keep_mb():
+    """MB under which a road process goes on past tasks_per_child() jobs (TASKS_KEEP_FRAC); 0 without a ceiling."""
+    return TASKS_KEEP_FRAC * SHED_MB if SHED_MB > 0 else 0.0
 
 
 # The player's Max RAM for BeamNG.Earth (the settings page's maxRamGb; cpupin.apply_player_settings or earthd
@@ -429,6 +455,9 @@ def apply(is_small=None):
             TINY_MAPDATA_MB if tiny else \
             SMALL_MAPDATA_MB if gb is not None and gb >= SMALL_BIG_GB else SMALL_LOW_MAPDATA_MB
         roadwidth.WALL_CELLS = LEAN_WALL_CELLS if leanest else SMALL_WALL_CELLS
+        import cip
+        cip.DECODED_MB = min(cip.DECODED_MB, SMALL_CIP_DECODED_MB)
+        cip.TILES_MB = min(cip.TILES_MB, SMALL_CIP_TILES_MB)
         import roads
         roads.FACTS_MEM_KEPT = LEAN_FACTS_CELLS if leanest else SMALL_FACTS_CELLS   # (~0.5 MB a city cell's facts)
         import imagery
@@ -476,7 +505,7 @@ def apply(is_small=None):
             mapdata.MEM_MB = mb
     # every machine: a desktop's server held 13-17 GB in its eleven processes (1-1.5 GB a worker, mostly freed memory
     # its 40-65 threads' arenas kept), next to the game; a 32 GB PC with 4 cores swapped (GitHub #496, 2026-10-30)
-    _malloc_small()
+    _malloc_small(is_small)
     return is_small
 
 
@@ -524,6 +553,26 @@ _last_shed = None
 def register_shed(fn):
     """fn(): drop a cache of this process (called between jobs, in the worker's own thread)."""
     _shedders.append(fn)
+
+
+# Memo entries nobody new can hit (keyed by the ids of map layers the map data dropped: MapData.sweep_memos), which a
+# count cap alone kept: let go all the time, whatever the memory, every profile. Run by the server's own mem-table
+# thread (tree_publisher, every 10 s) and a worker's idle-shed thread (_idle_loop, every 30 s; not with
+# BNGE_IDLE_SHED_S=0) while jobs run in the others.
+_sweepers = []
+
+
+def register_sweep(fn):
+    """fn(): let go of memo entries that no new asker can hit (any thread, jobs running)."""
+    _sweepers.append(fn)
+
+
+def sweep():
+    for fn in list(_sweepers):
+        try:
+            fn()
+        except Exception:
+            pass
 
 
 SWAP_WEIGHT_S = 10.0         # s a swap weight read is used again (swap_weight)
@@ -845,6 +894,7 @@ def _idle_loop():
     import time
     while True:
         time.sleep(IDLE_CHECK_S)
+        sweep()
         try:
             idle_shed_now()
             asked_idle_shed()
@@ -1164,12 +1214,13 @@ def tree_total(now=None):
 def tree_publisher():
     """The server's own process: its memory into the block every TREE_PUBLISH_S / 3 (a thread), and its own registered
     caches (earthd: its DEM tiles and map data cells) dropped as a worker's are, by the whole server's budget or the
-    free memory (not by a worker's ceiling: SHED_MB; no full collection)."""
+    free memory (not by a worker's ceiling: SHED_MB; no full collection); its sweeps run each time (register_sweep)."""
     import threading
     import time
 
     def loop():
         while True:
+            sweep()
             try:
                 if _shedders:
                     maybe_shed(ceiling=False, collect=False)
@@ -1181,8 +1232,9 @@ def tree_publisher():
     threading.Thread(target=loop, daemon=True, name="mem-table").start()
 
 
-def _malloc_small():
-    """Linux (glibc): at most ARENA_MAX malloc arenas, and the freed memory given back every TRIM_S (a thread).
+def _malloc_small(is_small=False):
+    """Linux (glibc): at most ARENA_MAX malloc arenas, and the freed memory given back every TRIM_S (a thread); on the
+    small tiers every SMALL_TRIM_S, and large blocks mapped alone (MMAP_THRESHOLD).
 
     Nothing like it on Windows, measured there (josh-abrams' PR #1216; a 32-thread PC, four teleports round
     Manhattan, the server's 17 processes two minutes after the last): its heaps keep little freed memory (7.0 GB in
@@ -1198,18 +1250,26 @@ def _malloc_small():
         return
     try:
         libc.mallopt(-8, ARENA_MAX)         # M_ARENA_MAX
+        if is_small:
+            libc.mallopt(-1, TRIM_THRESHOLD)    # M_TRIM_THRESHOLD
+            libc.mallopt(-3, MMAP_THRESHOLD)    # M_MMAP_THRESHOLD
     except Exception:
         pass
     import threading
     import time
 
     def loop():
+        done, idle = 0.0, False     # (the process's CPU time after the last trim; it had not worked before that one)
         while True:
-            time.sleep(TRIM_S)
+            time.sleep(SMALL_TRIM_S if is_small else TRIM_S)
+            was, idle = idle, time.process_time() - done < TRIM_CPU_S
+            if is_small and was and idle:
+                continue
             try:
                 libc.malloc_trim(0)
             except Exception:
                 return
+            done = time.process_time()
     _trimming = True
     threading.Thread(target=loop, daemon=True, name="malloc-trim").start()
 

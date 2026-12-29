@@ -12,10 +12,12 @@ from types import SimpleNamespace
 from unittest import mock
 
 import numpy as np
+from PIL import Image
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
 import earthd  # noqa: E402
+import genground  # noqa: E402
 import revisit  # noqa: E402
 import revisitpack  # noqa: E402
 import terraincache  # noqa: E402
@@ -42,7 +44,7 @@ def painted(srv, anchor, cx, cy, rgb):
     """What write_base leaves: the photo file and its packed copy in the game's cache folder."""
     name = srv.base_name((anchor.id, cx, cy))
     with open(os.path.join(srv.out_dir, name), "wb") as f:
-        f.write(terraincache.stored_photo(rgb))
+        terraincache.write_photo(f, rgb)
     os.makedirs(terraincache.cache_dir(srv.user_dir), exist_ok=True)
     with open(srv._base_pack_path(name), "wb") as f:
         f.write(b"DDS packed")
@@ -58,27 +60,49 @@ class BasePhotoRevisitTest(unittest.TestCase):
         revisit.ON = True
         self.addCleanup(setattr, revisit, "ON", self.on)
 
+    def test_rim_lines_follow_the_terrain_axes_without_changing_pixels(self):
+        rgb = np.zeros((2048, 2048, 3), np.uint8)
+        rgb[:, :, 0] = np.arange(2048, dtype=np.uint8)
+        rgb[:, :, 1] = np.arange(2048, dtype=np.uint8)[:, None]
+        rgb[0, :, 2] = 200
+        for png in (False, True):
+            with self.subTest(png=png), mock.patch.object(terraincache, "PHOTO_PNG", png):
+                original = terraincache.stored_photo(rgb)
+                out = io.BytesIO()
+                terraincache.write_photo(out, rgb)
+                data = out.getvalue()
+                at = 41 if png else 24 if original[6:10] == b"JFIF" else 6
+                self.assertEqual(data[at:at + 8], b"BNERIM01")
+                self.assertEqual(data[at + 8:at + 8 + 12288], rgb[-1, 1::2].tobytes() + rgb[0, 1::2].tobytes()
+                                 + rgb[-2::-2, 0].tobytes() + rgb[-2::-2, -1].tobytes())
+                with Image.open(out) as got, Image.open(io.BytesIO(original)) as before:
+                    self.assertEqual(got.tobytes(), before.tobytes())
+
     def test_kept_and_taken_in_a_new_session(self):
-        srv = fake_server(self.tmp.name)
+        srv = fake_server(self.tmp.name, 1024)
         a1 = SimpleNamespace(id=1, lat=39.28, lon=-76.59, zooms=[17])
-        rgb = np.zeros((64, 64, 3), np.uint8)
+        rgb = np.zeros((1024, 1024, 3), np.uint8)
         rgb[:, :32] = (40, 160, 40)
         name = painted(srv, a1, 0.0, 384.0, rgb)
         bk = srv.base_revisit_key(a1, 0.0, 384.0)
         srv._base_kept(a1, 0.0, 384.0, ())
         srv._base_keep(a1, 0.0, 384.0, bk, name, (revisit.Build(),))
+        with mock.patch.object(earthd, "BASE_PHOTO_VERSION", 5):
+            older = srv.base_revisit_key(a1, 0.0, 384.0)
+            self.assertIsNone(revisit.load(srv.cache_dir, "basephoto", older))
         # a fresh server process: another session folder, the same place as anchor 3
-        srv2 = fake_server(os.path.join(self.tmp.name, "2"))
+        srv2 = fake_server(os.path.join(self.tmp.name, "2"), 1024)
         srv2.cache_dir = srv.cache_dir
         a3 = SimpleNamespace(id=3, lat=39.28, lon=-76.59, zooms=[17])
         self.assertEqual(srv2.base_revisit_key(a3, 0.0, 384.0), bk)
         photo = []
         got = srv2._base_revisited(a3, 0.0, 384.0, bk, photo)
         self.assertEqual(got, srv2.base_name((3, 0.0, 384.0)))
-        self.assertTrue(os.path.exists(os.path.join(srv2.out_dir, got)))
+        with open(os.path.join(srv2.out_dir, got), "rb") as f:
+            self.assertIn(b"BNERIM01", f.read(64))
         with open(srv2._base_pack_path(got), "rb") as f:
             self.assertEqual(f.read(), b"DDS packed")
-        self.assertEqual(photo[0].shape, (64, 64, 3))
+        self.assertEqual(photo[0].shape, (1024, 1024, 3))
         self.assertLess(abs(int(photo[0][10, 10, 1]) - 160), 8)        # (the JPEG's own: near enough)
         self.assertEqual(len(srv2.recent_full), 1)
         self.assertNotIn((3, 0.0, 384.0), srv2.base_stale)
@@ -88,6 +112,35 @@ class BasePhotoRevisitTest(unittest.TestCase):
                                                   384.0), bk)
         srv2.base_px = 128
         self.assertNotEqual(srv2.base_revisit_key(a3, 0.0, 384.0), bk)
+
+    @mock.patch.object(earthd.genground, "ON", True)
+    def test_slope_spacing_invalidates_both_photos(self):
+        srv = fake_server(self.tmp.name)
+        anchor = SimpleNamespace(id=1, lat=40.0, lon=-75.0, zooms=[17])
+        name = painted(srv, anchor, 0, 0, np.zeros((64, 64, 3), np.uint8))
+        key = srv.base_revisit_key(anchor, 0, 0)
+        far = earthd.genground.far_key(None, False)
+        srv._base_keep(anchor, 0, 0, key, name, (revisit.Build(),))
+        self.assertIsNotNone(revisit.load(srv.cache_dir, "basephoto", key))
+        with mock.patch.object(earthd.rockfacemod, "COLOUR_STEP_M", 16.0):
+            other = srv.base_revisit_key(anchor, 0, 0)
+            self.assertNotEqual(other, key)
+            self.assertIsNone(srv._base_revisited(anchor, 0, 0, other, []))
+            self.assertNotEqual(far, earthd.genground.far_key(None, False))
+
+    def test_changing_the_season_date_does_not_reuse_a_painted_block(self):
+        srv = fake_server(self.tmp.name)
+        anchor = SimpleNamespace(id=1, lat=40.0, lon=-75.0, zooms=[17])
+        srv.imagery.season_mode = "10-27"
+        name = painted(srv, anchor, 0, 0, np.zeros((64, 64, 3), np.uint8))
+        key = srv.base_revisit_key(anchor, 0, 0)
+        srv._base_keep(anchor, 0, 0, key, name, (revisit.Build(),))
+        self.assertIsNotNone(revisit.load(srv.cache_dir, "basephoto", key))
+        for mode in ("10-28", "07-01", "auto"):
+            srv.imagery.season_mode = mode
+            other = srv.base_revisit_key(anchor, 0, 0)
+            self.assertNotEqual(other, key)
+            self.assertIsNone(srv._base_revisited(anchor, 0, 0, other, []))
 
     def test_not_kept_unless_final(self):
         srv = fake_server(self.tmp.name)
@@ -218,6 +271,24 @@ class BasePhotoRevisitTest(unittest.TestCase):
         with mock.patch.object(earthd, "BASE_PAINT_PARTS", ()), revisit.stale([old_gen]):
             bk0 = srv.base_revisit_key(a1, 0.0, 0.0)
             self.assertIn(old_key, [k for _, k in revisit._stale_alts("basephoto", bk0)])
+
+    def test_a_photo_with_another_pavement_tone_is_not_reused(self):
+        """A photo kept with the generated ground's earlier pavement tone (genground.PAINT_VERSION) is not taken again,
+        by its key or as the stale revisit's stand-in."""
+        srv = fake_server(self.tmp.name)
+        a1 = SimpleNamespace(id=1, lat=39.28, lon=-76.59, zooms=[17])
+        old_gen = {"id": "g1", "code": "old-code", "read": revisit.generation()["read"]}
+        with mock.patch.object(genground, "ON", True):
+            k = srv.base_revisit_key(a1, 0.0, 0.0)
+            revisit.store(self.tmp.name, "basephoto", k, {"photo": b"old tone"})
+            self.assertIsNotNone(revisit.load(self.tmp.name, "basephoto", srv.base_revisit_key(a1, 0.0, 0.0)))
+            with mock.patch.object(revisit, "code_key", return_value="old-code"):
+                old = srv.base_revisit_key(a1, 0.0, 0.0)
+            with mock.patch.object(genground, "PAINT_VERSION", genground.PAINT_VERSION + 1):
+                self.assertIsNone(revisit.load(self.tmp.name, "basephoto", srv.base_revisit_key(a1, 0.0, 0.0)))
+                with revisit.stale([old_gen]):
+                    alts = revisit._stale_alts("basephoto", srv.base_revisit_key(a1, 0.0, 0.0))
+                self.assertNotIn(old, [x for _, x in alts])
 
     def test_off(self):
         revisit.ON = False
