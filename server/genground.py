@@ -494,6 +494,13 @@ def base_kinds(classes, lat, lon):
         sub = base[urban]
         sub[surfacemod.lawns(lat[urban], lon[urban])] = LAWN
         base[urban] = sub
+        import spainhouses      # (Spain's towns paved: surface.spain_paving's samples, the same lawns)
+        if spainhouses.ON:
+            lat, lon, _ = np.broadcast_arrays(lat, lon, urban)
+            es = np.zeros(urban.shape, bool)
+            es[urban] = spainhouses.in_spain(lat[urban], lon[urban])
+            if es.any():
+                base[es] = np.where(spainhouses.urban_lawns(lat[es], lon[es]), np.uint8(LAWN), np.uint8(CONCRETE))
     return base
 
 

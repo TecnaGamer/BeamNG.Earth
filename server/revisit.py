@@ -1035,9 +1035,17 @@ def keyed_value(k, v):
     return f"{k}={v}" if n is None else f"{k}={v}@v{n}"
 
 
+def _es_tables():
+    """What the Spanish look is built from (spainhouses.signature), "" with it off. Asked before _lock is taken: in a
+    process that decides the look's borders itself it may read or fetch them."""
+    import spainhouses
+    return spainhouses.signature() if spainhouses.ON else ""
+
+
 def code_key():
     """A hash of the code the cached items depend on (source_id; a packaged app's REVISIT_ID, written by its build) and
     the build switches (BNE_*), once per process."""
+    es = _es_tables() if not _code else ""
     with _lock:
         if not _code:
             here = os.path.dirname(os.path.abspath(__file__))
@@ -1058,6 +1066,7 @@ def code_key():
             for k in sorted(os.environ):                # (the build switches: BNE_*, OUTPUT_ENV)
                 if keyed_env(k):
                     h.update(keyed_value(k, os.environ[k]).encode())
+            h.update(es.encode())   # (the Spanish look's tables and borders: they change what is built)
             import heightmap        # (the lighter ground's 2 m squares: road tiles drape on its lattice; 1 m keys as before)
             if heightmap.SQUARE != 1.0:
                 h.update(f"square={heightmap.SQUARE:g}".encode())
@@ -1184,6 +1193,7 @@ def plans_switches_key():
 def _switch_keys():
     """(switches_key, plans_switches_key), made together once a process (tests clear _switches: both again; one value
     put there stands for both)."""
+    es = _es_tables() if not _switches else ""
     with _lock:
         if not _switches:
             full, plans = hashlib.sha1(), hashlib.sha1()
@@ -1192,6 +1202,8 @@ def _switch_keys():
                     full.update(keyed_value(k, os.environ[k]).encode())
                     if k not in PLAN_NEUTRAL:
                         plans.update(keyed_value(k, os.environ[k]).encode())
+            if es:                  # (the Spanish look's tables, as in code_key: an older generation built from other
+                full.update(("es=" + es).encode())  # tables is no stand-in; they change buildings, no plan)
             _switches.extend((full.hexdigest()[:16], plans.hexdigest()[:16]))
         return _switches[0], _switches[-1]
 

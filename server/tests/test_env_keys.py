@@ -231,6 +231,8 @@ ENV_INVENTORY = {
     "BNGE_DEC_NS": (KEYED, "revisit (tq557 D3 S7): earthd's archive namespace handed to its workers; keyed but "
                            "\"off\" keys as unset (blockcache._ENV_UNSET_AT): archive-off keys stay db446ba51's, "
                            "\"dec:N\" / \"decseen:N\" keep keys of their own (DecNamespaceEnvKeyTest)"),
+    "BNGE_ES_BORDERS": (KEYED, "spainhouses: the border data the Spanish look goes by this run (earthd sets it with "
+                               "BNE_ES_HOUSES on only; in revisit.code_key too)"),
     "BNGE_FARTRACE": (ROUTE, "blockworker: a trace"),
     "BNGE_FAST_BASE_V": (ROUTE, "earthd: the fast base speed for scheduling (A/B)"),
     "BNGE_FIN_WORKER": (ROUTE, "earthd: which process renders the finishes (A/B)"),

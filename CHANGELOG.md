@@ -8,6 +8,8 @@ What changed in each release of BeamNG.Earth, newest first.
 
 ### Added
 - New setting **Road color** (Settings, World; off by default): the paved roads painted into the ground should take a color and strength you choose, after a restart of the world server. Bridge decks and the most distant ground keep their usual color (thanks antslake, #1669). Not yet checked in a game by us.
+- Spain: regional houses (experimental, off by default; set BNE_ES_HOUSES=on): houses should take the walls, roofs, plinths, balconies and galleries of their part of Spain, 26 zones by province and height, and small churches a bell gable. What the map says of a building still wins. Not yet checked in a game on this version.
+- Spain: with BNE_ES_HOUSES=on, the ground between a town's buildings should be paved instead of mown lawn; mapped parks and gardens stay green. Not yet checked in a game on this version.
 - Bulgaria should now have its own road signs (speed limits, crossings, roundabouts, motorway, living street and tunnel signs, bend boards, level crossing beacons, and place-name boards while Town signs are on), road markings and roadside posts, and roads without a mapped limit should use the legal 50, 90 and 140 km/h for signs and AI traffic (thanks Mob1K7105, #1509). Not yet checked in a game by us.
 - France: mapped hedgerows and windbreaks should stand along the field edges, with cypresses and olives in the Mediterranean south and leafy hedges elsewhere (thanks Madderose, #1425). Not yet checked in a game by us.
 - France: vineyards, olive groves and orchards the map is missing should be planted in rows, from the fields the farmers register each year (thanks Madderose, #1424). Not yet checked in a game by us.
