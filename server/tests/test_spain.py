@@ -218,9 +218,11 @@ class GroundTest(On):
 def borders(folder=None, env=None):
     """regionaldata, countrybounds and the look's own decision as a fresh process has them: the border data of folder
     (None: none), the run's decision env (None: this process decides); as they were afterwards."""
+    import blockcache
     import countrybounds
     import germany
     import regionaldata
+    import revisit
     keep = {k: v for k, v in os.environ.items() if k not in ("BNE_REGIONAL_DIR", "BNGE_ES_BORDERS")}
     keep.update({"BNGE_ES_BORDERS": env} if env else {})
 
@@ -232,6 +234,8 @@ def borders(folder=None, env=None):
     fresh()
     try:
         with patch.dict(os.environ, keep, clear=True), patch.object(regionaldata, "LOCAL", str(folder) if folder else None), \
+                patch.object(revisit, "_code", []), patch.object(revisit, "_switches", []), \
+                patch.object(blockcache, "_code", []), \
                 patch.object(regionaldata, "_state", {"cache": None, "fetcher": None, "pages": None, "cells": {}}):
             yield
     finally:
@@ -412,6 +416,27 @@ class BordersTest(On):
             self.assertEqual((got[0].endswith(":absent"), got[1]), (True, None))
             self.assertEqual(start(Net(d))[1], "17")
             self.assertEqual(kept[0].read_bytes(), whole)
+
+    def test_a_key_made_too_early_keeps_its_decision(self):
+        """start_run after a key of this process was made: said as an error, and the workers get the decision that key
+        was made with, not another."""
+        import blockcache
+        import revisit
+        with tempfile.TemporaryDirectory() as d:
+            border_folder(d)
+            for early in (revisit.code_key, revisit.switches_key, blockcache._code_id):
+                with borders(), patch.object(revisit, "_code", []), patch.object(revisit, "_switches", []), \
+                        patch.object(blockcache, "_code", []):
+                    import countrybounds
+                    import regionaldata
+                    early()
+                    key, first = revisit.code_key(), es.borders()
+                    countrybounds._loaded.cache_clear()
+                    with patch.object(regionaldata, "LOCAL", d), self.assertLogs("spainhouses", "ERROR"):
+                        es.start_run()                      # (the file there by now)
+                    self.assertEqual((os.environ["BNGE_ES_BORDERS"], es.borders()), (first, first))
+                    revisit._code.clear()
+                    self.assertEqual(revisit.code_key(), key)       # (a worker's)
 
     def test_the_server_decides_before_its_first_key(self):
         """earthd: before the block cache's warm-up and the generation's record (threads that ask revisit.code_key),

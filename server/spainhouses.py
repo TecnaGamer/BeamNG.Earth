@@ -149,7 +149,15 @@ def start_run():
     environment they inherit, BORDERS_WAIT_S at most: a border file that comes later is the next start's. Off: nothing
     asked, and no name of another run's left there."""
     os.environ.pop(BORDERS_ENV, None)
-    if ON:
+    if not ON:
+        return
+    import blockcache
+    import revisit
+    if revisit._code or revisit._switches or blockcache._code:
+        # (never in earthd's order: a key made before this holds a decision already, and the workers' must be the same)
+        log.error("Spain's houses: a cache key was made before the run's borders were decided: that key's kept")
+        os.environ[BORDERS_ENV] = borders()
+    else:
         got = []
         t = threading.Thread(target=_read_borders, args=(got,), daemon=True, name="es-borders")
         t.start()
