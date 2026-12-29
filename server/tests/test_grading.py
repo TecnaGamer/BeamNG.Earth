@@ -891,6 +891,24 @@ class ShoulderTest(unittest.TestCase):
         self.assertEqual(grading.shoulder(roads.Spec(4.0, "dirt", False, "track")), 0.0)
 
 
+class SlipRoadWidthTest(unittest.TestCase):
+    """A one-lane slip road's ground holds no more than its own width: its class's 13.4 m cut into the edge of the ramp
+    beside it (Boston's Bowker Overpass)."""
+
+    def _halves(self, **kw):
+        xy = np.stack([np.arange(0.0, 200.0, 2.0), np.zeros(100)], axis=1)
+        p = grading._plan(xy, np.zeros(100), roads.Spec(8.3, "paved", False, "motorway", True)._replace(**kw))
+        return p.half, p.road_half
+
+    def test_with_its_lanes_known_it_holds_its_own_width(self):
+        core, held = self._halves(link=True, lanes=1)
+        self.assertAlmostEqual(held, 4.15)
+        plain = self._halves(link=True, lanes=None)        # (lanes not known: its class's width, as a main carriageway)
+        self.assertGreater(plain[1], 6.0)
+        self.assertEqual(core, plain[0])                   # (the flat ground stays as wide)
+        self.assertEqual(self._halves(link=False, lanes=1), plain)
+
+
 class FakeMD:
     def __init__(self, feats):
         self.feats, self.calls = feats, 0
