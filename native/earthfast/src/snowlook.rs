@@ -557,15 +557,23 @@ fn greatest(a: &Array2<u8>, r: usize) -> Array2<u8> {
     Array2::from_shape_fn((nj, ni), |(j, i)| (j.saturating_sub(r)..(j + r + 1).min(nj)).fold(0, |m, k| m.max(rows[(k, i)])))
 }
 
+/// The mean of the 3 x 3 cells round each (those there are), rounded.
+fn mean3(a: &Array2<u8>) -> Array2<u8> {
+    let (nj, ni) = a.dim();
+    let span = |k: usize, n: usize| k.saturating_sub(1)..(k + 2).min(n);
+    let rows = Array2::from_shape_fn((nj, ni), |(j, i)| span(i, ni).map(|k| a[(j, k)] as u32).sum::<u32>());
+    Array2::from_shape_fn((nj, ni), |(j, i)| {
+        let n = (span(j, nj).len() * span(i, ni).len()) as u32;
+        ((span(j, nj).map(|k| rows[(k, i)]).sum::<u32>() + n / 2) / n) as u8
+    })
+}
+
 impl WaterShare {
     fn new(grid: PackGrid) -> WaterShare {
         // (no data is the sea past the mapped coast: all water)
         let full = grid.scale.round().clamp(0.0, 254.0) as u8;
         let v = grid.v.mapv(|x| if Some(x) == grid.nodata { full } else { x });
-        let wide = Array2::from_shape_fn(v.dim(), |q| {
-            let (sum, n) = around(q, v.dim()).fold((0u32, 0u32), |(sum, n), c| (sum + v[c] as u32, n + 1));
-            ((sum + n / 2) / n) as u8
-        });
+        let wide = mean3(&v);
         let whole = grid.res < 1.5 * PACK_RES;      // (not strided)
         let mut lakes = WaterShare::arms(&v, &wide, grid.scale);
         if whole {
@@ -606,7 +614,7 @@ impl WaterShare {
     fn ponds(v: &Array2<u8>, scale: f64) -> Array2<u8> {
         let mut out = Array2::zeros(v.dim());
         for (share, full) in POND_LEVELS {
-            WaterShare::bodies(v.mapv(|x| x as f64 >= share * scale), |cells| {
+            WaterShare::bodies(v.mapv(|x| x as f64 >= share * scale), |_| true, |cells| {
                 let top = cells.iter().map(|&q| v[q]).max().unwrap_or(0);
                 if top as f64 >= full * scale {
                     for q in cells.iter().flat_map(|&q| around(q, v.dim())) {
@@ -628,7 +636,7 @@ impl WaterShare {
         let mut out = lakes.clone();
         for share in BAY_LEVELS {
             let left = Array2::from_shape_fn(v.dim(), |q| v[q] as f64 >= share * scale && lakes[q] == 0);
-            WaterShare::bodies(left, |cells| {
+            WaterShare::bodies(left, |q| beside[q] > 0, |cells| {
                 let top = cells.iter().map(|&q| beside[q]).max().unwrap_or(0);
                 for &q in cells {
                     out[q] = top.max(out[q]);
@@ -638,24 +646,29 @@ impl WaterShare {
         out
     }
 
-    /// Each body of wet cells (corners touch too) that fits a box of POND_CELLS cells a side and ends inside the grid.
-    fn bodies(mut wet: Array2<bool>, mut each: impl FnMut(&[(usize, usize)])) {
+    /// Each body of wet cells (corners touch too) with one of `from` that fits a box of POND_CELLS cells a side and ends
+    /// inside the grid.
+    fn bodies(mut wet: Array2<bool>, from: impl Fn((usize, usize)) -> bool, mut each: impl FnMut(&[(usize, usize)])) {
         let (nj, ni) = wet.dim();
         let mut cells = Vec::new();
         for j0 in 0..nj {
             for i0 in 0..ni {
-                if !std::mem::take(&mut wet[(j0, i0)]) {
+                if !(wet[(j0, i0)] && from((j0, i0))) {
                     continue;
                 }
                 cells.clear();
                 cells.push((j0, i0));
+                wet[(j0, i0)] = false;
                 let (mut lo, mut hi, mut at) = ((j0, i0), (j0, i0), 0);
                 while at < cells.len() {
-                    let q: (usize, usize) = cells[at];
-                    (lo, hi) = ((lo.0.min(q.0), lo.1.min(q.1)), (hi.0.max(q.0), hi.1.max(q.1)));
-                    for q in around(q, (nj, ni)) {
-                        if std::mem::take(&mut wet[q]) {
-                            cells.push(q);
+                    let (j, i): (usize, usize) = cells[at];
+                    (lo, hi) = ((lo.0.min(j), lo.1.min(i)), (hi.0.max(j), hi.1.max(i)));
+                    // (plain loops: this is most of a window's time)
+                    for j in j.saturating_sub(1)..(j + 2).min(nj) {
+                        for i in i.saturating_sub(1)..(i + 2).min(ni) {
+                            if std::mem::take(&mut wet[(j, i)]) {
+                                cells.push((j, i));
+                            }
                         }
                     }
                     at += 1;
