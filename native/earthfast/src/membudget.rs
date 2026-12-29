@@ -20,6 +20,7 @@
 
 use pyo3::prelude::*;
 
+mod host;
 mod profile;
 pub mod py;
 

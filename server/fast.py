@@ -210,6 +210,21 @@ def road_api():
         require_abi(name, want, "road planning")
 
 
+def _host_memory_module():
+    """The OS readers need a rebuilt 726 even on machines with no cgroup."""
+    require(726, "host memory")
+    require_abi("HOST_MEMORY_ABI", 1, "host memory")
+    return _ef
+
+# Keep the validated provider for this interpreter. Tools can still import fast
+# without a local build until a caller needs the memory counters.
+_HOST_MEMORY = _host_memory_module() if getattr(_ef, "HOST_MEMORY_ABI", None) == 1 else None
+
+
+def host_memory_api():
+    return _HOST_MEMORY if _HOST_MEMORY is not None else _host_memory_module()
+
+
 def require_far_lease(what):
     """Raise NativeMissing unless the module speaks exactly the far slot lease interface this server's Python does
     (earthfast's FAR_LEASE_ABI: restore_batches' publish callable, restore_publish / restore_finished by lease,

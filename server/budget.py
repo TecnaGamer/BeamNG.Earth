@@ -207,35 +207,9 @@ def memory_notice(gb=None, tier_=None):
 
 
 def total_gb():
-    """The machine's RAM in GB (None if unknown). BNGE_TOTAL_GB: taken as this much (tests of the smaller tiers on a
-    bigger machine)."""
-    if os.environ.get("BNGE_TOTAL_GB"):
-        try:
-            return float(os.environ["BNGE_TOTAL_GB"])
-        except ValueError:
-            pass
-    try:
-        phys = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 1e9
-        lim = cgroup_limit_gb() if CGROUP_MEM else None
-        return min(phys, lim) if lim else phys      # (a container's or a scope's memory limit: CGROUP_MEM)
-    except (ValueError, OSError, AttributeError):
-        pass
-    try:                                    # Windows
-        import ctypes
-
-        class MS(ctypes.Structure):
-            _fields_ = [("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong),
-                        ("ullTotalPhys", ctypes.c_ulonglong), ("ullAvailPhys", ctypes.c_ulonglong),
-                        ("ullTotalPageFile", ctypes.c_ulonglong), ("ullAvailPageFile", ctypes.c_ulonglong),
-                        ("ullTotalVirtual", ctypes.c_ulonglong), ("ullAvailVirtual", ctypes.c_ulonglong),
-                        ("ullAvailExtendedVirtual", ctypes.c_ulonglong)]
-        m = MS()
-        m.dwLength = ctypes.sizeof(MS)
-        if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m)):
-            return m.ullTotalPhys / 1e9
-    except Exception:
-        pass
-    return None
+    """Physical RAM in decimal GB, with the test override and cgroup limit."""
+    import fast
+    return fast.host_memory_api().host_memory_total(CGROUP_MEM, cgroup_limit_gb, os.environ.get("BNGE_TOTAL_GB"))
 
 
 # Linux: a memory limit on the server's control group (a container, systemd's MemoryMax, the low-memory tests' capped
@@ -247,17 +221,10 @@ _cg_dir = None
 
 
 def _cgroup_dir():
-    """This process's cgroup v2 folder (cached), or "" when there is none."""
+    """This process's cached cgroup v2 directory, or an empty string."""
     global _cg_dir
-    if _cg_dir is None:
-        _cg_dir = ""
-        try:
-            with open("/proc/self/cgroup") as f:
-                for line in f:
-                    if line.startswith("0::"):
-                        _cg_dir = CG_ROOT + line[3:].strip()
-        except OSError:
-            pass
+    import fast
+    _cg_dir = fast.host_memory_api().host_memory_dir(_cg_dir)
     return _cg_dir
 
 
@@ -265,83 +232,21 @@ CG_ROOT = "/sys/fs/cgroup"
 
 
 def cgroup_limit_gb(d=None, root=CG_ROOT):
-    """The tightest memory.max of this process's cgroup (folder d under root) and its parents in GB; None when none is
-    limited."""
-    d = _cgroup_dir() if d is None else d
-    best = None
-    while d and d.startswith(root) and len(d) > len(root):
-        try:
-            with open(os.path.join(d, "memory.max")) as f:
-                mx = f.read().strip()
-            if mx != "max":
-                best = int(mx) / 1e9 if best is None else min(best, int(mx) / 1e9)
-        except (OSError, ValueError):
-            pass
-        d = os.path.dirname(d)
-    return best
+    """Tightest hard limit in this cgroup or its parents, in decimal GB."""
+    import fast
+    return fast.host_memory_api().host_memory_scope(_cgroup_dir() if d is None else d, root, False)
 
 
 def cgroup_free_gb(d=None, root=CG_ROOT):
-    """The memory left under the tightest limit of this process's cgroup (folder d under root) and its parents
-    (memory.max less what is charged, the inactive file cache counted free), in GB; None when none is limited (or not
-    Linux)."""
-    d = _cgroup_dir() if d is None else d
-    best = None
-    while d and d.startswith(root) and len(d) > len(root):
-        try:
-            with open(os.path.join(d, "memory.max")) as f:
-                mx = f.read().strip()
-            if mx != "max":
-                with open(os.path.join(d, "memory.current")) as f:
-                    cur = int(f.read())
-                inactive = 0
-                try:
-                    with open(os.path.join(d, "memory.stat")) as f:
-                        for line in f:
-                            if line.startswith("inactive_file "):
-                                inactive = int(line.split()[1])
-                                break
-                except (OSError, ValueError):
-                    pass
-                left = max(0, int(mx) - cur + inactive) / 1e9
-                best = left if best is None else min(best, left)
-        except (OSError, ValueError):
-            pass
-        d = os.path.dirname(d)
-    return best
+    """Tightest remaining room including reclaimable inactive file cache."""
+    import fast
+    return fast.host_memory_api().host_memory_scope(_cgroup_dir() if d is None else d, root, True)
 
 
 def free_gb():
-    """The RAM free for new work now, in GB (Linux MemAvailable, or the room under a cgroup memory limit when smaller:
-    CGROUP_MEM; Windows ullAvailPhys; None if unknown)."""
-    try:
-        with open("/proc/meminfo") as f:
-            for line in f:
-                if line.startswith("MemAvailable:"):
-                    free = int(line.split()[1]) * 1024 / 1e9
-                    if CGROUP_MEM:
-                        cg = cgroup_free_gb()
-                        if cg is not None:
-                            free = min(free, cg)
-                    return free
-    except (OSError, ValueError, IndexError):
-        pass
-    try:                                    # Windows
-        import ctypes
-
-        class MS(ctypes.Structure):
-            _fields_ = [("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong),
-                        ("ullTotalPhys", ctypes.c_ulonglong), ("ullAvailPhys", ctypes.c_ulonglong),
-                        ("ullTotalPageFile", ctypes.c_ulonglong), ("ullAvailPageFile", ctypes.c_ulonglong),
-                        ("ullTotalVirtual", ctypes.c_ulonglong), ("ullAvailVirtual", ctypes.c_ulonglong),
-                        ("ullAvailExtendedVirtual", ctypes.c_ulonglong)]
-        m = MS()
-        m.dwLength = ctypes.sizeof(MS)
-        if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m)):
-            return m.ullAvailPhys / 1e9
-    except Exception:
-        pass
-    return None
+    """Memory available to this server in decimal GB."""
+    import fast
+    return fast.host_memory_api().host_memory_free(CGROUP_MEM, cgroup_free_gb)
 
 
 def small(gb=None, setting=None):
@@ -518,36 +423,10 @@ _swap_w = [None, -1e9]
 
 
 def swap_weight():
-    """The RAM one MB of swapped pages holds on this machine now (native ram_swap_weight: zram's compression ratio
-    for its share of the swap in use, a disk's pages whole), read every SWAP_WEIGHT_S at most; 1.0 off Linux or
-    when unknown."""
+    """RAM charged per swapped MiB, refreshed every SWAP_WEIGHT_S."""
+    import fast
     import time
-    now = time.monotonic()
-    if _swap_w[0] is not None and now - _swap_w[1] < SWAP_WEIGHT_S:
-        return _swap_w[0]
-    w = 1.0
-    try:
-        used_kb = 0
-        with open("/proc/swaps") as f:
-            for line in f.readlines()[1:]:
-                parts = line.split()
-                if len(parts) >= 4:
-                    used_kb += int(parts[3])
-        orig = ram = 0
-        if used_kb > 0:
-            import glob
-            for path in glob.glob("/sys/block/zram*/mm_stat"):
-                with open(path) as f:
-                    v = f.read().split()
-                if len(v) >= 3:
-                    orig += int(v[0])
-                    ram += int(v[2])
-        import fast
-        w = float(fast._ef.ram_swap_weight(used_kb / 1024.0, orig / 2 ** 20, ram / 2 ** 20))
-    except (OSError, ValueError, AttributeError):
-        w = 1.0
-    _swap_w[0], _swap_w[1] = w, now
-    return w
+    return fast.host_memory_api().host_memory_weight(time.monotonic(), _swap_w, SWAP_WEIGHT_S)
 
 
 def counted_mb(resident_mb, swapped_mb):
