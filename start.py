@@ -11,7 +11,7 @@ It uses the Python in .venv (made by install.py) and the BeamNG.drive user folde
 
 import argparse
 import os
-import re
+from functools import cache
 import subprocess
 import sys
 
@@ -40,8 +40,14 @@ def server_flags(py):
     return r.stdout
 
 
+@cache
+def _native():
+    import apppaths
+    return apppaths.launcher_kernel("SOURCE_SUPERVISOR_ABI", "source supervisor")
+
+
 def has_flag(help_text, flag):
-    return re.search(re.escape(flag) + r"(?![\w-])", help_text) is not None
+    return _native().source_flag(help_text, flag)
 
 
 def main():
@@ -125,22 +131,7 @@ def server_command(py, user_dir, args_extra, help_text, telemetry=False):
     option table, nothing of the player's rewritten: tq259 round 7, design review r259g F5; the start's settings read,
     the lines below and every restart use the profile), the recommended flags this server version does not have, and
     (text, status) when earthd would refuse the command or answer its --help instead of serving (profile None then)."""
-    from launcher import server_profile
-    extra = list(args_extra[1:] if args_extra[:1] == ["--"] else args_extra)
-    options, skipped = [], []
-    for flag, value in RECOMMENDED:
-        if has_flag(help_text, flag):
-            options += [flag, value]
-        else:
-            skipped.append(flag)
-    options += extra
-    parsed = server_profile(user_dir, options, root=ROOT)
-    if parsed.refused is None and telemetry and has_flag(help_text, "--telemetry") and not parsed.args.offline \
-            and parsed.args.telemetry is None:
-        options += ["--telemetry", "on"]
-        parsed = server_profile(user_dir, options, root=ROOT)
-    refused = None if parsed.refused is None else (parsed.refused, parsed.status)
-    return [py, EARTHD, "--user-dir", parsed.user_dir] + options, parsed.profile, extra, skipped, refused
+    return _native().source_command(sys.modules[__name__], py, user_dir, args_extra, help_text, bool(telemetry))
 
 
 def install_env(server_env_, options=()):
@@ -150,9 +141,7 @@ def install_env(server_env_, options=()):
     START_ENV (round 9, Codex r259n P3 #6; round 8, r259j #6); the preparation's offline flag when earthd's parse of
     the child's options says --offline (round 8, r259j #4c)."""
     env = dict(os.environ)
-    name = "BNGEARTH_CLIFF_CHOICES"
-    env[name] = server_env_.get(name, "{}")
-    _prep_offline(env, options)
+    _native().source_install(env, server_env_, options)
     return env
 
 
@@ -210,11 +199,7 @@ def run_restarting(cmd, user_dir, base_env, run=None, limiter=None, pick=None, m
 def _prep_offline(env, options):
     """The cliff preparation's offline flag (clifftextures.OFFLINE_ENV = "1" when earthd's parse of the child's options
     says --offline; tq259 round 8, Codex r259j #4c): put into the preparation's env, popped before the child starts."""
-    from launcher import server_profile
-    import childenv
-    parsed = server_profile("", list(options))
-    if parsed.refused is None and parsed.args.offline:
-        childenv.put(env, "BNGEARTH_PREP_OFFLINE", "1")
+    _native().source_offline(env, options)
 
 
 def _srvrestart():
@@ -242,70 +227,14 @@ def server_env(user_dir, base_env, times=(), overture_release=None):
     the app's launcher applies them (the Experimental switches, the ground grid, the Ground's source: a variable set by
     hand wins), marked
     as a server this script starts again when it asks (srvrestart.supervisor_env, from what was applied)."""
-    here = os.path.join(ROOT, "server")
-    if here not in sys.path:
-        sys.path.insert(0, here)
-    import childenv     # (one key per case-folded name on Windows, the last of base_env's as Windows would keep: the
-    env = childenv.canonical(base_env)  # writes below are the ones the child sees, tq259 round 7, Codex r259f #1)
-    if overture_release:        # (the run's map data release: overture_pick)
-        childenv.put(env, "BNGE_OVERTURE_RELEASE", overture_release)
-    try:
-        import experimental
-    except Exception:
-        experimental = None
-    try:
-        settings = experimental.read_settings(user_dir) if experimental else {}    # (read once: tq259)
-    except Exception:
-        settings = {}
-    if not isinstance(settings, dict):  # ({} is the snapshot of a failed read, never None: no helper reads a newer
-        settings = {}                   # file, round 4 #3; START_ENV below is of the same {})
-    try:                                # (the server applies this same read, {} included: cpupin.start_snapshot,
-        import cpupin                   # round 5, Codex r259d #3; too large for the variable: {} here as well)
-        text, fits = cpupin.snapshot_text(settings)
-        if not fits:
-            settings = {}
-        childenv.put(env, cpupin.SNAPSHOT_ENV, text)
-    except Exception:
-        settings = {}
-        childenv.put(env, "BNGEARTH_SETTINGS_SNAPSHOT", "{}")
-    ids = experimental_env(user_dir, env, settings)
-    try:
-        if experimental is None:        # (the restart button's status, apart from the snapshot)
-            raise ValueError("the settings reader did not load")
-        sr = _srvrestart()
-        sr.apply_ground(env, settings)
-        sr.apply_ground_source(env, settings)     # (the Ground setting: the photos' BNE_GEN_GROUND=off)
-        sr.supervisor_env(env, settings, base_env=childenv.canonical(base_env), times=times)   # (hand-set names
-        # folded as the child's: a lowercase override is fixed on Windows too, tq259 round 8, Codex r259j #7)
-    except Exception:                   # (no restart button then: no marks, none inherited, tq259 round 7)
-        for k in ("BNGEARTH_RESTARTABLE", "BNGEARTH_START_SETTINGS", "BNGEARTH_RESTART_TIMES"):
-            env.pop(k, None)
-    try:            # (the cliff choice of the same read, frozen for the preparation and the server: tq259 round 6)
-        import cliffsettings
-        env = cliffsettings.frozen_env(env, settings)
-    except Exception:           # (the defaults published: no inherited choice, CHOICES_ENV or START_ENV's values, can
-        # be taken instead; put: the canonical key, ASCII fold only, tq259 round 9, Codex r259n P3 #6)
-        childenv.put(env, "BNGEARTH_CLIFF_CHOICES", "{}")
-    return env, ids
+    return _native().source_env(sys.modules[__name__], user_dir, base_env, times, overture_release)
 
 
 def experimental_env(user_dir, env, settings=None):
     """The settings page's Experimental switches (server/experimental.py) into env before the server starts, as the
     app's launcher does (launcher.experimental_env): its modules read them at import, in every process alike. Returns
     the ids turned on (the defaults' when the file cannot be read)."""
-    try:
-        here = os.path.join(ROOT, "server")
-        if here not in sys.path:
-            sys.path.insert(0, here)
-        import experimental
-        return experimental.apply(env, user_dir, d=settings)
-    except Exception:
-        try:                    # (the defaults, the default-on switches too: experimental.DEFAULT_ON)
-            import experimental
-            experimental.apply_defaults(env)
-            return [sid for sid in experimental.chosen({}) if experimental.env_effective(env, sid)]   # (in force only)
-        except Exception:
-            return []
+    return _native().source_experiments(user_dir, env, settings)
 
 
 def server_log_path(rotate=True):

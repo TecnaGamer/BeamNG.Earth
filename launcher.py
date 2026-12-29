@@ -455,12 +455,15 @@ def run_addon(argv):
     runpy.run_path(script, run_name="__main__")
 
 
+def _profile_kernel():
+    return apppaths.launcher_kernel("LAUNCH_PROFILE_ABI", "supervisor profile")
+
+
 def telemetry_on():
-    """Anonymous usage reports (server/telemetry.py): on for players unless BNE_TELEMETRY=off; never under CI or a test
-    run (the first night's 'players' were mostly the release workflow's Windows test servers: each a new install)."""
-    if os.environ.get("CI") or "unittest" in sys.modules:
-        return False
-    return os.environ.get("BNE_TELEMETRY", "on").lower() not in ("off", "0", "false", "no")
+    """The launcher's default switch. CI, tests and the environment opt-out always suppress it."""
+    kernel = _profile_kernel()
+    import earthargs
+    return kernel.launch_profile_default("unittest" in sys.modules, os.environ, earthargs.reports_allowed)
 
 
 SNAPSHOT_ENV = "BNGEARTH_SETTINGS_SNAPSHOT"     # (cpupin.SNAPSHOT_ENV, for when cpupin cannot load: a test keeps them one)
@@ -468,18 +471,19 @@ class _Refused(Exception):
     """earthd's parser refusing a command, or answering its --help: (text, exit status) as earthd would print them."""
 
 
-def _probe_class():
-    """earthargs.build_parser's parser class for a supervisor: what earthd would print and exit with is raised."""
-    class Probe(argparse.ArgumentParser):
-        def error(self, message):
-            raise _Refused(f"{self.format_usage()}{self.prog}: error: {message}\n", 2)
+class _Probe(argparse.ArgumentParser):
+    """Supervisors need the server's help or error text without printing or exiting."""
+    def __init__(self, **kwargs):
+        super().__init__(prog="earthd", **kwargs)
 
-        def exit(self, status=0, message=None):
-            raise _Refused(message or "", status)
+    def error(self, message):
+        raise _Refused(f"{self.format_usage()}{self.prog}: error: {message}\n", 2)
 
-        def print_help(self, file=None):
-            raise _Refused(self.format_help(), 0)
-    return Probe
+    def exit(self, status=0, message=None):
+        raise _Refused(message or "", status)
+
+    def print_help(self, file=None):
+        raise _Refused(self.format_help(), 0)
 
 
 class ServerArgs(tuple):
@@ -497,76 +501,29 @@ class ServerArgs(tuple):
 
 
 def server_profile(user_dir, options, root=None):
-    """ServerArgs of the command ["--user-dir", <user_dir>] + options (RECOMMENDED, the player's forwarded options and
-    the appended ones: the final argv after the supervisor's folder), parsed with earthd's own option table
-    (earthargs.build_parser; tq259 round 7, design review r259g F5): the player's options are never rewritten, the
-    folder served is the one earthd's argparse takes (the last --user-dir in any form it accepts, none after a "--"),
-    and a command earthd refuses or answers with --help is refused here, so no supervisor reads or prepares a folder
-    for a server that never serves it. A relative folder among the player's options is the child's (it runs in ROOT;
-    before round 7 it was the supervisor's cwd's, rewritten); the supervisor's own folder is joined to its cwd. No
-    abspath/normpath: "/bin/.." is the folder the kernel opens through the link (/usr), not "/". On Windows a folder
-    relative to a drive's own current folder ("D:profile") is refused (the supervisor and the server could resolve it
-    differently); UNC and "\\\\?\\" paths are kept as given."""
-    server = os.path.join(ROOT, "server")
-    if server not in sys.path:
-        sys.path.insert(0, server)
+    """Use earthd's option table and refusal messages. Preserve literal folder components through symlinks.
+    The supervisor's own path is relative to its cwd. Forwarded paths are relative to the child's root."""
+    kernel = _profile_kernel()
     import earthargs
-    import functools
-    own = os.path.join(os.getcwd(), user_dir) if user_dir else user_dir
-    ap = earthargs.build_parser(earthargs.LIGHT, parser_class=functools.partial(_probe_class(), prog="earthd"))
-    ap.set_defaults(cache_dir=None, telemetry=None)     # (given or not: the supervisors' decisions on them)
-    try:
-        args = ap.parse_args(["--user-dir", own] + [str(x) for x in options])
-        try:                    # (earthd.run's own refusals, before it fetches anything: the same text and status)
-            bad = apppaths.drive_relative_problem(args.cache_dir) if args.cache_dir is not None else None
-        except Exception:
-            bad = None
-        if bad:
-            ap.error(f"--cache-dir: {bad}")
-        lay = earthargs.layout_problem(args, earthargs.LIGHT)
-        if lay:
-            ap.error(lay)
-    except _Refused as e:
-        return ServerArgs((own, None, None, e.args[0], e.args[1]))
-    except Exception as e:      # (a converter failing otherwise: earthd's start would end in the same exception)
-        return ServerArgs((own, None, None, f"earthd: error: {type(e).__name__}: {e}\n", 1))
-    served = args.user_dir
-    if IS_WIN:      # (the raw tokens, before any join, on any drive: tq259 round 8, Codex r259j #5: the old check of
-        import ntpath   # the joined folder passed "C:profile" when ROOT was on C:, the join having made it absolute)
-        for raw in (user_dir, served):
-            if raw and ntpath.splitdrive(raw)[0] and not ntpath.isabs(raw):
-                return ServerArgs((own, None, None, f"earthd: error: --user-dir {raw}: a folder relative to "
-                                   "a drive's current folder; give the full path\n", 2))
-    if served:
-        served = os.path.join(ROOT if root is None else root, served)
-    return ServerArgs((own, served, args, None, None))
+    import ntpath
+    parser = earthargs.build_parser(earthargs.LIGHT, parser_class=_Probe)
+    parser.set_defaults(cache_dir=None, telemetry=None)
+    return ServerArgs(kernel.launch_profile(
+        user_dir, options, ROOT if root is None else root, IS_WIN, os.getcwd, os.path.join, ntpath,
+        parser, _Refused, apppaths.drive_relative_problem, earthargs))
 
 
 def reports_on(parsed, env=None):
-    """Whether a server started with these parsed options (ServerArgs.args) in env (default server_base_env(): the
-    child's base) sends usage reports at all: earthd's own rule, earthargs.reports_allowed (--telemetry on, not
-    --offline, no CI, BNE_TELEMETRY not off; tq259 round 8, Codex r259j #8: CI and BNE_TELEMETRY were left out); the
-    welcome page's choice still gates every report (telemetry.choices). The startup lines say this (tq259 round 7 own
-    pass: a player's "--telemetry off" was shown as on)."""
-    if parsed is None:
-        return False
-    import earthargs        # (server/ is on the path: parsed came from server_profile)
-    return earthargs.reports_allowed(getattr(parsed, "telemetry", None), getattr(parsed, "offline", False),
-                                     server_base_env() if env is None else env)
+    """Use earthd's reporting rule with the child's environment. The welcome page still gates every report."""
+    kernel = _profile_kernel()
+    import earthargs
+    return kernel.launch_profile_reports(parsed, env, server_base_env, earthargs.reports_allowed)
 
 
 def server_options(user_dir, extra, telemetry=None):
-    """(ServerArgs, options): the server's options after its --user-dir for this start (RECOMMENDED, then the
-    player's extra, then "--telemetry on" when telemetry (default telemetry_on()) and the parsed options neither
-    say --offline nor give --telemetry), and the ServerArgs of that final argv."""
-    options = RECOMMENDED + list(extra)
-    first = server_profile(user_dir, options)
-    if first.refused is not None:
-        return first, options
-    if (telemetry_on() if telemetry is None else telemetry) and not first.args.offline and first.args.telemetry is None:
-        options = options + ["--telemetry", "on"]
-        return server_profile(user_dir, options), options
-    return first, options
+    """The final (ServerArgs, options), keeping the player's tokens and respecting explicit and offline choices."""
+    return _profile_kernel().launch_profile_options(
+        user_dir, RECOMMENDED, extra, telemetry, telemetry_on, server_profile)
 
 
 def served_folder(user_dir, extra):
@@ -1163,35 +1120,22 @@ def stop_server(proc):
 
 # --- the game -------------------------------------------------------------------------------------
 
+def _location_kernel():
+    return apppaths.launcher_kernel("LAUNCH_LOCATION_ABI", "launcher game location")
+
+
 def game_install_dir():
-    """The game's install folder (its shaders/, BinLinux/ ...), or None: the chosen one, Windows' registry / Steam
-    libraries, else the Steam libraries' BeamNG.drive (the Linux build or the Windows one under Proton)."""
+    """The chosen game folder, first Windows installation or first Steam copy with shaders."""
     import install
-    own = apppaths.saved_game_dir()
-    if own:
-        return own
-    if os.name == "nt":
-        try:
-            return windows_game_dir()
-        except Exception:
-            return None
-    for lib in install._steam_roots():
-        d = os.path.join(lib, "steamapps", "common", "BeamNG.drive")
-        if os.path.isdir(os.path.join(d, "shaders")):
-            return d
-    return None
+    return _location_kernel().launch_game_location(
+        apppaths.saved_game_dir, os.name == "nt", windows_game_dir, install._steam_roots, os.path, None)
 
 
 def linux_game_exe():
+    """Prefer the chosen game directory, then look for the first native executable."""
     import install
-    own = apppaths.saved_game_dir()         # (the folder the player chose: --game-dir, the start's question)
-    if own:
-        return os.path.join(own, GAME_EXE_LINUX)
-    for lib in install._steam_roots():
-        exe = os.path.join(lib, "steamapps", "common", "BeamNG.drive", GAME_EXE_LINUX)
-        if os.path.isfile(exe):
-            return exe
-    return None
+    return _location_kernel().launch_game_location(
+        apppaths.saved_game_dir, False, windows_game_dir, install._steam_roots, os.path, GAME_EXE_LINUX)
 
 
 def _game_lifecycle():
@@ -1423,21 +1367,15 @@ STEAM_WATCH_S = 900.0       # how long Steam's later steps are still echoed (a g
 
 
 def windows_steam():
-    """(steam.exe, its console log) on Windows from the registry (HKCU\\Software\\Valve\\Steam), each None if unknown."""
+    """The Windows Steam executable and console log, each None when unknown."""
+    kernel = _location_kernel()
     try:
         import winreg
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam") as k:
-            def get(name):
-                try:
-                    return winreg.QueryValueEx(k, name)[0]
-                except OSError:
-                    return None
-            exe, root = get("SteamExe"), get("SteamPath")
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam") as key:
+            exe, root = kernel.launch_steam_values(winreg.QueryValueEx, key)
     except (OSError, ImportError):
         return None, None
-    exe = os.path.normpath(exe) if exe and os.path.isfile(exe) else None
-    log = os.path.normpath(os.path.join(root, "logs", "console_log.txt")) if root else None
-    return exe, log
+    return kernel.launch_steam_paths(exe, root, os.path)
 
 
 def windows_steam_running():
@@ -1447,7 +1385,7 @@ def windows_steam_running():
                            capture_output=True, timeout=PROCESS_QUERY_S)
     except (OSError, subprocess.TimeoutExpired):
         return None
-    return '"steam.exe"' in (r.stdout or b"").decode("utf-8", errors="replace").lower()
+    return _location_kernel().launch_steam_running(r.stdout)
 
 
 def _steam_watch_kernel():
@@ -1507,7 +1445,7 @@ def steam_handoff(ask, retry, direct, alive, steam_log, steam_up=None, clock=tim
     (proc: the direct start), "none" (nothing worked: the player is told what to do)."""
     report = report or (lambda text: row("Steam", text))
     return _steam_watch_kernel().steam_watch(APP_ID, _steam_times(), steam_log, alive, clock, sleep, report,
-                                              None, (ask, retry, direct), steam_up, meanwhile, say)
+                                              (ask, retry, direct), steam_up, meanwhile, say)
 
 
 def steam_echo(steam_log, alive, until_s=STEAM_WATCH_S, clock=time.monotonic, sleep=time.sleep, report=None):
@@ -1516,8 +1454,12 @@ def steam_echo(steam_log, alive, until_s=STEAM_WATCH_S, clock=time.monotonic, sl
     report = report or (lambda text: row("Steam", text))
 
     def run():
-        _steam_watch_kernel().steam_watch(APP_ID, _steam_times(), steam_log, alive, clock, sleep, report,
-                                           until_s, None, None, None, None)
+        # (the loop and the sleep stay here: the exit hook would wait for a thread inside the native module)
+        echo, start = _steam_watch_kernel().SteamEcho(APP_ID, _steam_times()), clock()
+        while (now := clock() - start) < until_s and not alive():
+            for text in echo.poll(now, steam_log.read()):
+                report(text)
+            sleep(2)
 
     threading.Thread(target=run, name="steam-echo", daemon=True).start()
 
@@ -1558,49 +1500,27 @@ def windows_steam_start(win_args=(), meanwhile=None):
 
 
 def _ini(path):
-    """key = value lines of an ini file (BeamNG's own, with a BOM)."""
-    out = {}
+    """Read BeamNG's key/value pairs, preserving Windows ANSI folder names and UTF-8 BOM handling."""
     try:
         with open(path, "rb") as f:
             raw = f.read()
     except OSError:
-        return out
-    # UTF-8, else the Windows ANSI code page (a user folder named in it, "C:\Users\Mikołaj\..." in cp1250, read with
-    # errors="replace" named a folder that did not exist: GitHub #770)
-    for enc in ("utf-8-sig", "mbcs", "cp1252"):
-        try:
-            text = raw.decode(enc)
-            break
-        except (UnicodeDecodeError, LookupError):
-            continue
-    else:
-        text = raw.decode("utf-8", errors="replace")
-    for line in text.splitlines():
-        if "=" in line and not line.lstrip().startswith((";", "#", "[")):
-            k, v = line.split("=", 1)
-            out[k.strip()] = os.path.expandvars(v.strip())
-    return out
+        return {}
+    return _location_kernel().launch_read_ini(raw, os.path.expandvars)
 
 
 def windows_beamng_ini():
-    base = os.environ.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Local")
-    return _ini(os.path.join(base, "BeamNG", "BeamNG.drive.ini"))
+    return _location_kernel().launch_beamng_ini(os.environ, os.path, _ini)
 
 
 def windows_installs():
-    """Every BeamNG.drive copy on Windows (also inside a Proton prefix), in the search order (gameinstall.find_windows):
-    the folder the player chose, installPath in %LOCALAPPDATA%\\BeamNG\\BeamNG.drive.ini (as BeamMP's launcher finds
-    it), the game's registry key, Steam's libraries, the Epic Games Launcher's manifests."""
-    return gameinstall.find_windows(saved=apppaths.saved_game_dir(), ini=windows_beamng_ini(),
-                                    registry=gameinstall.read_registry_values(),
-                                    steam_path=gameinstall.read_steam_path(),
-                                    manifest_dir=gameinstall.epic_manifest_dir())
+    """All Windows installations in gameinstall's search order, including those inside a Proton prefix."""
+    return _location_kernel().launch_windows_installs(gameinstall, apppaths.saved_game_dir, windows_beamng_ini)
 
 
 def windows_game_dir():
-    """The game's folder on Windows: the first copy found (windows_installs), or None."""
-    found = windows_installs()
-    return found[0].root if found else None
+    """The first discovered Windows copy's root, or None."""
+    return _location_kernel().launch_first_game(windows_installs())
 
 
 # --gfx -> the game's -gfx value. The game knows "dx11" and "vk" but not "dx12" (2026-10-24, a Windows 10 / RTX 3060
@@ -2323,12 +2243,14 @@ def hand_over():
         if code == 0:
             return True
     sac = smart_app_control_on() or "4551" in str(code)
+    # (problem()'s words come from the native module: without it the plain text, and main then says what is missing)
+    tell = problem if native_problem() is None else (lambda msg, hint: _out(f"\n  {msg}\n  {hint}\n"))
     if sac:
-        problem(f"Windows Smart App Control blocked the updated BeamNG.Earth ({os.path.basename(new)}).",
+        tell(f"Windows Smart App Control blocked the updated BeamNG.Earth ({os.path.basename(new)}).",
                 "It only runs apps from a verified publisher, and BeamNG.Earth is not code-signed yet (it is "
                 "planned). This version keeps working, and that version will not be offered again.")
     else:
-        problem(f"The updated BeamNG.Earth ({os.path.basename(new)}) closed right after starting ({code}).",
+        tell(f"The updated BeamNG.Earth ({os.path.basename(new)}) closed right after starting ({code}).",
                 "Starting this version instead. An antivirus may have blocked it: the in-game Update now (Settings, "
                 "About) downloads it again.")
     try:
