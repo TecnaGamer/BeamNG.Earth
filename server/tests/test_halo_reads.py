@@ -121,12 +121,13 @@ class LaneFlowReadsTest(unittest.TestCase):
 class HomeLanesTest(unittest.TestCase):
     """Revamped roads: a road's copies in several cells without a lane count take the one mapped in its home cell."""
 
-    def pair(self, cls, here, home):
+    def pair(self, cls, here, home, link=False):
         # one road from the east cell (its home) into KEY's, `here` / `home` lanes tagged on its copies
         e = east_edge()
         line = [[(e + 200, 10), (e - 300, 10)]]
         md = Md()
-        f, east = features(line, [cls], ids=["a"]), features(line, [cls], ids=["a"])
+        sub = [(0, "link")] if link else ()
+        f, east = (features(line, [cls], ids=["a"], subclasses=sub) for _ in range(2))
         for g, n in ((f, here), (east, home)):
             g.rules["oneway"] = rules([(0, 1.0)], "float")
             g.attrs["osm_lanes"] = np.array([n])
@@ -155,6 +156,43 @@ class HomeLanesTest(unittest.TestCase):
         with mock.patch.object(lanegraph, "MODE", "surface"):
             roads._home_lanes(f, ["motorway"], np.array([np.nan]))
         self.assertEqual(md.asked, [])
+
+    def test_a_width_taken_out_leaves_every_copy_one_width(self):
+        # (a one-way motorway ramp mapped 31 m wide with 4 lanes: that width is taken out in every cell, by the home copy's
+        # lanes, so each is drawn by those lanes: with none of its own a copy was its class's width beside the 4 lanes')
+        nan = np.nan
+        for mode in ("off", "surface"):
+            for here, home, want in ((nan, 4.0, 4), (2.0, 4.0, 4), (4.0, 4.0, 4), (4.0, nan, 4)):
+                for wide in (31.0, 25.0):
+                    with self.subTest(mode=mode, here=here, home=home, wide=wide), \
+                            mock.patch.object(lanegraph, "MODE", mode):
+                        f, east = self.pair("motorway", here, home, link=True)
+                        for layer in (f, east):
+                            layer.attrs["osm_width"] = np.array([wide])
+                        self.md.layers[KEY] = f
+                        off = [bool(roads._width_off(x)[0]) for x in (f, east)]
+                        a, b = roads.road_specs(f)[0], roads.road_specs(east)[0]
+                        self.assertEqual(off[0], off[1])
+                        if home == 4.0:
+                            self.assertEqual(off[0], wide == 31.0)
+                        self.assertEqual(a.width, b.width)
+                        if off[0]:
+                            self.assertEqual((a.lanes, b.lanes), (want, want))
+                            self.assertLess(a.width, 25.0)
+
+    def test_a_width_taken_out_by_the_lanes_of_one_way_alone(self):
+        # (home: lanes:forward=2 and no lanes tag, nothing in the next cell: two lanes in both)
+        import railtags
+        for mode in ("off", "surface"):
+            with self.subTest(mode=mode), mock.patch.object(lanegraph, "MODE", mode):
+                f, east = self.pair("motorway", np.nan, np.nan, link=True)
+                for layer in (f, east):
+                    layer.attrs["osm_width"] = np.array([31.0])
+                east.attrs[railtags.lane_attr("lanes:forward")] = np.array(["2"], object)
+                self.md.layers[KEY] = f
+                a, b = roads.road_specs(f)[0], roads.road_specs(east)[0]
+                self.assertEqual((a.lanes, a.width), (b.lanes, b.width))
+                self.assertEqual(a.lanes, 2)
 
     def test_others_keep_their_own(self):
         nan = np.nan        # (no count at home: the one here stays; off, and a small road: as before)

@@ -133,7 +133,7 @@ class LoweredUnderDecksTest(TestCase):
     ground roads are read in every switch's branch (three of them read an entry the record no longer had, the review of
     PR 2161: with that switch on, the cell's roads stayed as high as they were under their bridges)."""
 
-    def _lowered(self, cls, deck_z=None, across=None, **switches):
+    def _lowered(self, cls, deck_z=None, across=None, pins=None, **switches):
         """The road's (x, z), or with across = (class, link) those of a road along y through a junction at x = 32."""
         import contextlib
         from types import SimpleNamespace
@@ -150,6 +150,7 @@ class LoweredUnderDecksTest(TestCase):
             cell["ground_ids"].append(("s", 0, how))
             cell["ground_box"] = np.array([[-400.0, 0.0, 400.0, 0.0], [32.0, -300.0, 32.0, 300.0]])
             cell["ground_link"] = [False, across[1]]
+        cell.update(pins or {})
         empty = {"bridges": [], "ground": [], "ground_ids": [], "ground_box": np.zeros((0, 4))}
         key = grading.mapcells.cell_of(40.0, -75.0)
         g = grading._Planner(geodesy.EnuFrame(40.0, -75.0), SimpleNamespace(dem=None),
@@ -207,6 +208,17 @@ class LoweredUnderDecksTest(TestCase):
             self.assertEqual((s[0], s[-1]), (20.0, 20.0))
         for held in ("motorway", "trunk"):
             np.testing.assert_array_equal(self._lowered("primary", across=(held, False))[1], 20.0)
+
+    def test_a_street_through_the_dip_keeps_its_height_at_its_own_bridge_or_tunnel(self):
+        across = ("residential", False)
+        y, free = self._lowered("primary", across=across)
+        for name in ("ends", "mouths"):
+            _y, z = self._lowered("primary", across=across, pins={name: np.array([[32.0, 24.0]])})
+            self.assertLess(free[y == 24.0][0], 19.0)
+            self.assertEqual(z[y == 24.0][0], 20.0, name)
+            np.testing.assert_array_equal(z[y <= 4.0], free[y <= 4.0], err_msg="on the lowered road and before it")
+            # (level 6 m past the road, then evenly up to the bridge)
+            self.assertLessEqual(np.abs(np.diff(z)).max() / 4.0, (20.0 - z.min()) / (24.0 - 6.0) + 1e-9)
 
     def test_under_a_carriageways_deck(self):
         """(CW_ON, BNE_INTERCHANGE) A street goes down under a deck solved at 23 m; a motorway there is solved with it."""

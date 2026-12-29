@@ -125,15 +125,14 @@ def ref_width_rejected(feats):
     guess = np.fromiter((c == "trunk" for c in cls_s), bool, n) & ~link
     maybe &= (lanes > 0) | guess
     one_way = oneway.astype(bool)
-    fast_ = np.fromiter((c in ("trunk", "motorway") for c in cls_s), bool, n)
-    maybe &= ~one_way | ((lanes > 0) & (link | fast_) & (roads.MEASURING not in feats.__dict__))
+    maybe &= ~one_way | ((lanes > 0) & link & (roads.MEASURING not in feats.__dict__))
     if not maybe.any():
         feats.__dict__["_ref_width_rejected"] = out
         return out
     res = []
     for f_, v_ in srcs:
         bad = np.asarray(rr.width_rejects(cls, oneway, link, lanes, f_, v_, WIDTH_PLATFORM_X), bool)
-        res.append(bad & maybe[f_])
+        res.append(bad & np.append(maybe, False)[np.clip(f_, -1, n)])      # (a row of no feature: never)
     k = 0
     rule_bad = res[k] if nw else out[0]
     k += 1 if nw else 0
@@ -420,7 +419,7 @@ class ContractTest(unittest.TestCase):
 
 
 class RampWidthTest(unittest.TestCase):
-    """The mapped width of a one-way ramp, motorway or trunk with lane data (Bowker Overpass, Boston, 42.35017 -71.09200:
+    """The mapped width of a one-way ramp with lane data (Bowker Overpass, Boston, 42.35017 -71.09200:
     two-lane ramps mapped 33.5 m, 110 ft)."""
 
     def layer(self, cls="motorway", link=True, oneway=True, lanes="2", width=33.5):
@@ -437,7 +436,6 @@ class RampWidthTest(unittest.TestCase):
     def test_a_ramp_as_wide_as_its_structure(self):
         self.assertTrue(self.rejected())
         self.assertTrue(self.rejected(cls="primary", lanes="1", width=21.3), "the one-lane link beside them")
-        self.assertTrue(self.rejected(link=False), "a one-way motorway")
         spec = roads.road_specs(self.layer())[0]
         self.assertLess(spec.width, 14.0)
         self.assertEqual(spec.lanes, 2)
@@ -446,6 +444,7 @@ class RampWidthTest(unittest.TestCase):
         for lanes, width in (("1", 8.5), ("1", 11.0), ("2", 14.2), ("3", 18.0), ("6", 33.5)):
             self.assertFalse(self.rejected(lanes=lanes, width=width), (lanes, width))
         self.assertFalse(self.rejected(lanes=None), "no lane data")
+        self.assertFalse(self.rejected(link=False), "a one-way motorway: test_width_repair's Storrow Drive")
         self.assertFalse(self.rejected(cls="primary", link=False, width=21.6), "a one-way street: parking, bus bays")
 
     def test_the_lanes_are_the_home_copys(self):
@@ -453,6 +452,11 @@ class RampWidthTest(unittest.TestCase):
         home, copies = self.layer(lanes="2"), [self.layer(lanes=v) for v in ("2", None, "6")]
         with mock.patch.object(roads, "home_copy", lambda feats, i: (home, 0)):
             self.assertEqual([bool(roads.width_rejected(f)[0][0]) for f in copies], [True] * 3)
+
+    def test_a_width_rows_feature_past_the_layer(self):
+        f = self.layer()
+        f.rules["width"] = rules([(0, 33.5), (1, 33.5)], "float")
+        self.assertEqual(roads.width_rejected(f)[0].tolist(), [True, False])
 
     def test_the_measuring_layer_keeps_it(self):
         """The lidar bridge heights are measured by the rules of 2026-12-28 (roads.MEASURING): no height again for this."""

@@ -170,7 +170,7 @@ pub struct Pt {
     hdeep: f64, hrank: i64, hrank2: i64, hid: i64, hz: f64, hyield: f64, hcar: bool, hdx: f64, hdy: f64, hlat: f64, hrh: f64,
     // (rank) the next deepest other road of that rank: how deep, its road, height, hyield and direction there (pass 1's
     // side ease turns from the one road to the other)
-    h2deep: f64, h2id: i64, h2z: f64, h2yield: f64, h2dx: f64, h2dy: f64,
+    h2deep: f64, h2id: i64, h2z: f64, h2yield: f64, h2dx: f64, h2dy: f64, h2open: bool,
     // (rank) that road is a tunnel's open section (OPEN_TUNNEL)
     hopen: bool,
     // how near a tunnel's mouth the point lies (TUNNEL_MOUTH): 1 within t_max / 2 of a mouth plan's core, 0 from t_max
@@ -199,7 +199,7 @@ impl Pt {
             num: 0.0, den: 0.0, wmax: 0.0, top: f64::NEG_INFINITY, cmax: 0.0, csum: 0.0, cz: 0.0,
             raised: f64::NEG_INFINITY, bs: base, beff: base, cdeep: 0.0, carz: f64::NAN, carid: -1, bdeep: 0.0,
             bz: f64::NAN, bid: -1, hdeep: f64::INFINITY, hrank: i64::MIN, hrank2: i64::MIN, hid: -1, hz: f64::NAN,
-            h2deep: f64::INFINITY, h2id: -1, h2z: f64::NAN, h2yield: 0.0, h2dx: 0.0, h2dy: 0.0,
+            h2deep: f64::INFINITY, h2id: -1, h2z: f64::NAN, h2yield: 0.0, h2dx: 0.0, h2dy: 0.0, h2open: false,
             hyield: 0.0, hcar: false, hdx: 0.0, hdy: 0.0, hlat: 0.0, hrh: 0.0, hopen: false, mouth: 0.0, rampz: f64::NAN, ramprk: -1, largez: f64::NAN, arank: i64::MIN, az: f64::NAN,
             adeep: f64::INFINITY, aid: -1, ark: i64::MIN, ahz: f64::NAN, adx: 0.0, ady: 0.0,
         }
@@ -472,7 +472,7 @@ fn pair0(st: &mut Pt, g: &Seg, q: &Pre, p: &Prm) {
             (st.h2deep, st.h2id) = (f64::INFINITY, -1);
         } else if st.hid != g.rid {
             (st.h2deep, st.h2id, st.h2z) = (st.hdeep, st.hid, st.hz);
-            (st.h2yield, st.h2dx, st.h2dy) = (st.hyield, st.hdx, st.hdy);
+            (st.h2yield, st.h2dx, st.h2dy, st.h2open) = (st.hyield, st.hdx, st.hdy, st.hopen);
         }
         st.hdeep = d - hs0;
         if g.rk > st.hrank || (st.hid != g.rid && g.rk == st.hrank) {
@@ -492,7 +492,7 @@ fn pair0(st: &mut Pt, g: &Seg, q: &Pre, p: &Prm) {
         st.hrh = q.rh;
     } else if g.rk >= 0 && !g.abut && !drop0 && g.rk == st.hrank && g.rid != st.hid && d - hs0 < p.rank_fade.min(st.h2deep) {
         (st.h2deep, st.h2id, st.h2z, st.h2yield) = (d - hs0, g.rid, target, rank_yield(d, hs0, q.rh, p));
-        (st.h2dx, st.h2dy) = (g.abx / g.len.max(1e-9), g.aby / g.len.max(1e-9));
+        (st.h2dx, st.h2dy, st.h2open) = (g.abx / g.len.max(1e-9), g.aby / g.len.max(1e-9), g.open);
     }
     // (past the other effects' reach only the rank's own: the rest of pass 0 changes nothing there, and running it
     // for the rank's wider reach cost ~10 % of a city block's grading)
@@ -677,7 +677,7 @@ fn pair1(st: &mut Pt, g: &Seg, q: &Pre, p: &Prm, far1: f64) {
         let raise = ease(st.hz, st.hyield, st.hdx, st.hdy);
         if st.hcar {
             yf = yf.max(raise);
-        } else if ranked && !st.hopen && st.h2id >= 0 && st.h2id != g.rid && st.h2yield > 0.0 {
+        } else if ranked && !st.hopen && !st.h2open && st.h2id >= 0 && st.h2id != g.rid && st.h2yield > 0.0 {
             // (between two higher roads: by how near each is, whole the one whose painted edge the point comes to. Onto
             // the nearer one alone the side road's ground jumped where they are equally near: a slip road between the two
             // ends of a trunk road's junction 2 m apart in height had a step of 1.4 m across it, Bran, GitHub #1681)
@@ -1355,7 +1355,7 @@ mod tests {
         let edge = at(4.99, &[-20.0, 20.0]);
         assert!(edge[0].abs() < 0.02 && (edge[1] - 2.0).abs() < 0.02, "{edge:?}");
         // (a second higher road on another level on the other side: 9 m off the side road's height 4 % of its ease is left)
-        let aside = |z2: Option<f64>| {
+        let aside = |z2: Option<f64>, open: bool| {
             let a = arr2(&[[0.0, -60.0], [9.0, -60.0], [-9.0, -60.0]]);
             let b = arr2(&[[0.0, 60.0], [9.0, 60.0], [-9.0, 60.0]]);
             let z = arr1(&[1.0, 0.0, z2.unwrap_or(0.0)]);
@@ -1365,18 +1365,23 @@ mod tests {
                                           c(&z), c(&h), c(&rh), c(&flat));
             let (zero, cut, abut_d) = (numpy::ndarray::Array1::from_elem(n, 0u8), numpy::ndarray::Array2::from_elem((n, 6), nan), numpy::ndarray::Array2::from_elem((n, 2), nan));
             let (rid, rk) = (rid.slice(numpy::ndarray::s![..n]).to_owned(), rk.slice(numpy::ndarray::s![..n]).to_owned());
+            let st = numpy::ndarray::Array1::from_shape_fn(n, |i| if open && i == 2 { OPEN_TUNNEL } else { 0 });
             let s = Segs { a: a.view(), b: b.view(), za: z.view(), zb: z.view(), width_delta: None, h: h.view(),
                            rh: rh.view(), rid: rid.view(), rk: rk.view(), abut: zero.view(), cut: cut.view(),
-                           ba: flat.view(), bb: flat.view(), steep: zero.view(), link: zero.view(), abut_d: abut_d.view() };
+                           ba: flat.view(), bb: flat.view(), steep: st.view(), link: zero.view(), abut_d: abut_d.view() };
             let (px, py, base) = (arr1(&[0.0, 1.0, 2.0]), arr1(&[0.0; 3]), arr1(&[1.0; 3]));
             bucketed(px.view(), py.view(), base.view(), &s, &prm(), None)
         };
-        let alone = aside(None);
+        let alone = aside(None, false);
         // (an ease ends at wall_cut + rank_height_fade, 10 m of height difference: past it nothing is left of the second's)
         for (z2, most) in [(-9.5, 1e-9), (11.5, 1e-9), (-8.0, 0.1), (10.0, 0.1)] {
-            let got = aside(Some(z2));
+            let got = aside(Some(z2), false);
             assert!(got.iter().zip(&alone).all(|(a, b)| (a - b).abs() < most), "{z2}: {got:?} {alone:?}");
         }
+        // (a tunnel's open section as the second one: nothing of its height, nearer the other)
+        let (road, cut) = (aside(Some(2.0), false), aside(Some(2.0), true));
+        assert!(road[1] > alone[1] + 0.05 && (cut[1] - alone[1]).abs() < 1e-9 && (cut[2] - alone[2]).abs() < 1e-9,
+                "{road:?} {cut:?} {alone:?}");
     }
 
     /// A motorway's open cut (0 m, rank 118) along +y to a tunnel's mouth at (0, 0), the tunnel's floor 4 m on from it

@@ -105,6 +105,10 @@ const THROUGH_SHARE: f64 = 0.5;
 const BESIDE_M: f64 = 10.0;
 /// ... read every so many m.
 const BESIDE_STEP_M: f64 = 2.0;
+/// m: a line's point this near a bridge's end or a tunnel's mouth is at it (`held_at`).
+const PIN_M: f64 = 1.0;
+/// m either side of a lowered road's middle where a line through it lies at its height, whatever its bridge near by.
+const PIN_CORE_M: f64 = 6.0;
 /// m per m: how steeply at most a line that follows leaves a held line it meets (`through`).
 const HELD_GRADE: f64 = 0.15;
 
@@ -123,14 +127,16 @@ struct Taken {
 type Side = (f64, f64, f64, f64);
 
 /// What a line takes from the lowered ones it meets, and where it meets a line that is held, that one's own drop there:
-/// held = [(arc, m)]. beside: the stretches it runs beside a lowered line, that one's drops there
+/// held = [(arc, m, m per m)]: how steeply at most it leaves that, NaN where it does not count (`give_way`). beside: the stretches it runs beside a lowered line, that one's drops there
 /// (which, [(arc, m, metres of road from it: Taken.far, the arc on that one)]), arcs rising.
 #[derive(Default)]
 struct Follow {
     at: Vec<Taken>,
     beside: Vec<(usize, Vec<Side>)>,
-    held: Vec<(f64, f64)>,
+    held: Vec<Held>,
 }
+
+type Held = (f64, f64, f64);
 
 /// A drop c, d metres of road on from where it is taken: held for flat m, then a cosine ramp back up whose steepest grade
 /// is grade. By the way from the lowered road, over however many roads: each road's end lies at the height of the next
@@ -166,8 +172,8 @@ fn followed_from(f: &Follow, s: f64, flat: f64, grade: f64) -> (f64, Taken) {
         let mut v = ramp(t.deep, far, flat, grade);
         let mut on = Taken { arc: s, deep: t.deep, far, way: 0.0, by: None };
         // (not on past a held line: come up to that one's height it went straight back down behind it)
-        for &(s0, c) in &f.held {
-            if c < v && (s0 - t.arc) * (s - s0) > 0.0 {
+        for &(s0, c, grade) in &f.held {
+            if !grade.is_nan() && c < v && (s0 - t.arc) * (s - s0) > 0.0 {
                 v = c;
                 on = Taken { deep: c, far: 0.0, ..on };
             }
@@ -176,7 +182,7 @@ fn followed_from(f: &Follow, s: f64, flat: f64, grade: f64) -> (f64, Taken) {
             best = (v, on);
         }
     }
-    let cap = f.held.iter().fold(f64::INFINITY, |cap, &(s0, c)| cap.min(c + HELD_GRADE * (s - s0).abs()));
+    let cap = f.held.iter().fold(f64::INFINITY, |cap, &(s0, c, grade)| cap.min(c + grade * (s - s0).abs()));
     if cap < best.0 {
         // (as far up the ramp as the held line leaves of it)
         let c = best.1.deep;
@@ -221,7 +227,7 @@ fn beside(
     l: (&[(f64, f64)], &[f64]),
     m: (&[(f64, f64)], &[f64]),
     (c, t, way): (f64, &Taken, f64),
-    stops: &[(f64, f64)],
+    stops: &[Held],
     own: &mut impl FnMut(usize, f64) -> f64,
     flat: f64,
 ) -> (Vec<Side>, Taken) {
@@ -230,7 +236,7 @@ fn beside(
     let mut run = vec![(t.arc, c, t.far, sm)];
     loop {
         let (at, v, _, _) = run[run.len() - 1];
-        let next = (at + way * BESIDE_STEP_M).clamp(0.0, len);
+        let next = (at + way * BESIDE_STEP_M).max(0.0).min(len);
         if next == at || stops.iter().any(|h| (h.0 - t.arc) * way > 0.0 && (h.0 - next) * way <= 0.0) {
             break;
         }
@@ -263,32 +269,54 @@ fn shares(pts: &[(f64, f64)], p: (f64, f64), tol: f64) -> bool {
     pts.iter().any(|q| (q.0 - p.0).sq() + (q.1 - p.1).sq() <= 0.25 * tol * tol)
 }
 
-/// Where line l meets the held ones, and how deep each lies there itself: Follow.held.
+/// Where line l meets the held ones, and how deep each lies there itself, and where it has a point at one of pins, its own
+/// drop there: Follow.held.
 fn held_at(
     pts: &[Vec<(f64, f64)>],
     arcs: &[Vec<f64>],
     boxes: &[[f64; 4]],
     hold: &[bool],
     l: usize,
+    pins: &[(f64, f64)],
     own: &mut impl FnMut(usize, f64) -> f64,
     tol: f64,
-) -> Vec<(f64, f64)> {
+) -> (Vec<Held>, usize) {
     let mut held = Vec::new();
+    // (a bridge's end or a tunnel's mouth stands at the height the road meets it at: no drop of another road's there)
+    let b = &boxes[l];
+    for p in pins.iter().filter(|p| meets(b, &[p.0, p.1, p.0, p.1], PIN_M)) {
+        for (k, q) in pts[l].iter().enumerate() {
+            if (q.0 - p.0).sq() + (q.1 - p.1).sq() <= PIN_M * PIN_M {
+                held.push((arcs[l][k], own(l, arcs[l][k]), HELD_GRADE));
+            }
+        }
+    }
+    let pinned = held.len();
     for h in (0..pts.len()).filter(|&h| hold[h] && pts[h].len() > 1 && meets(&boxes[l], &boxes[h], tol)) {
         for (k, &p) in pts[l].iter().enumerate() {
             let (d, sh) = nearest(&pts[h], &arcs[h], p);
             if d <= tol * tol && (k == 0 || k + 1 == pts[l].len() || shares(&pts[h], p, tol)) {
-                held.push((arcs[l][k], own(h, sh)));
+                held.push((arcs[l][k], own(h, sh), HELD_GRADE));
             }
         }
         for (p, sh) in [(pts[h][0], 0.0), (pts[h][pts[h].len() - 1], arcs[h][arcs[h].len() - 1])] {
             let (d, s) = nearest(&pts[l], &arcs[l], p);
             if d <= tol * tol {
-                held.push((s, own(h, sh)));
+                held.push((s, own(h, sh), HELD_GRADE));
             }
         }
     }
-    held
+    (held, pinned)
+}
+
+/// The pins among a line's held places (`held_at`'s first ones) where it meets a lowered road at arc s, c deep: the road's
+/// lanes come first. A pin on the road itself (tol) does not count, or the line stood as a bank across it; one near it is
+/// left as steeply as it takes to be c deep PIN_CORE_M from the road's middle (half the way to a nearer pin).
+fn give_way(pins: &mut [Held], s: f64, c: f64, tol: f64) {
+    for (s0, own, grade) in pins {
+        let room = (s - *s0).abs();
+        *grade = if room <= tol || grade.is_nan() { f64::NAN } else { grade.max((c - *own) / (room - PIN_CORE_M.min(0.5 * room))) };
+    }
 }
 
 /// {line: Follow}: the drops lines take where they meet a lowered one other than end to end. The dips' graph joins
@@ -300,6 +328,7 @@ fn held_at(
 fn through(
     pts: &[Vec<(f64, f64)>],
     hold: &[bool],
+    pins: &[(f64, f64)],
     lowered: Vec<usize>,
     own: &mut impl FnMut(usize, f64) -> f64,
     tol: f64,
@@ -325,12 +354,16 @@ fn through(
         })
         .collect();
     let mut follow: HashMap<usize, Follow> = HashMap::new();
-    let mut held: HashMap<usize, Vec<(f64, f64)>> = HashMap::new();
+    let mut held: HashMap<usize, (Vec<Held>, usize)> = HashMap::new();
+    // (line, the arc on it, m): where a line meets a lowered one, for its pins
+    let mut met: Vec<(usize, f64, f64)> = Vec::new();
     let mut from = lowered;
     for round in 0..THROUGH_ROUNDS {
         let mut new: Vec<(usize, Taken)> = Vec::new();
         // (line, arc it leaves the lowered one at, that one, its stretch beside that, its ramp from there on)
         let mut leave: Vec<(usize, f64, usize, Vec<Side>, Taken)> = Vec::new();
+        // (line, arc, the lowered one it runs beside from there, m, ..)
+        let mut off: Vec<(usize, f64, usize, f64, Taken)> = Vec::new();
         for &m in &from {
             if pts[m].len() < 2 {
                 continue;
@@ -374,18 +407,26 @@ fn through(
                     };
                     if c > more && c > own(l, s).max(follow.get(&l).map_or(0.0, |f| followed(f, s, flat, grade))) + more {
                         let t = Taken { arc: s, ..t };
+                        met.push((l, s, c));
                         // (beside the lowered road still, also where one that left it goes on as another line)
-                        let Some((by, _)) = t.by else {
-                            new.push((l, t));
-                            continue;
-                        };
-                        let stops = held.entry(l).or_insert_with(|| held_at(pts, &arcs, &boxes, hold, l, own, tol));
-                        for way in [-1.0, 1.0] {
-                            let (run, t) = beside((&pts[l], &arcs[l]), (&pts[by], &arcs[by]), (c, &t, way), stops, own, flat);
-                            leave.push((l, s, by, run, t));
+                        match t.by {
+                            Some((by, _)) => off.push((l, s, by, c, t)),
+                            None => new.push((l, t)),
                         }
                     }
                 }
+            }
+        }
+        for &(l, s, by, c, t) in &off {
+            let (stops, pinned) = held.entry(l).or_insert_with(|| held_at(pts, &arcs, &boxes, hold, l, pins, own, tol));
+            // (not at a pin on a lowered road itself (`give_way`): the same ones for all the places it meets them at, or
+            // the stretches of two close by left a gap between them)
+            let stops: Vec<Held> = stops.iter().enumerate()
+                .filter(|(k, h)| k >= pinned || !met.iter().any(|m| m.0 == l && (h.0 - m.1).abs() <= tol))
+                .map(|(_, h)| *h).collect();
+            for way in [-1.0, 1.0] {
+                let (run, t) = beside((&pts[l], &arcs[l]), (&pts[by], &arcs[by]), (c, &t, way), &stops, own, flat);
+                leave.push((l, s, by, run, t));
             }
         }
         // (one lowered road in several pieces, equally deep there: each way the piece the line runs beside the longest. Two
@@ -415,13 +456,18 @@ fn through(
         from.dedup();
         for (k, (l, t)) in new.into_iter().enumerate() {
             if !follow.contains_key(&l) {
-                let held = held.entry(l).or_insert_with(|| held_at(pts, &arcs, &boxes, hold, l, own, tol)).clone();
+                let held = held.entry(l).or_insert_with(|| held_at(pts, &arcs, &boxes, hold, l, pins, own, tol)).0.clone();
                 follow.insert(l, Follow { held, ..Follow::default() });
             }
             let f = follow.entry(l).or_default();
             f.at.push(t);
             if let Some(run) = runs[k].take() {
                 f.beside.push(run);
+            }
+        }
+        for (l, s, c) in met.drain(..) {
+            if let (Some(f), Some((_, pinned))) = (follow.get_mut(&l), held.get(&l)) {
+                give_way(&mut f.held[..*pinned], s, c, tol);
             }
         }
     }
@@ -447,14 +493,15 @@ enum Req {
 /// - At a junction of 3+ lines (no loose end within jflat + jfade, no crossing within jflat + jfade + flat): every
 ///   line there takes the deepest drop within jflat of it, blended back over jfade (smoothstep).
 /// - With prm's 8th value (grade_through > 0): a line that goes on THROUGH a place where another line is lowered (its
-///   middle, or an end no join took) takes that line's drop there: `through`. hold: 1 per line that never does.
+///   middle, or an end no join took) takes that line's drop there: `through`. hold: 1 per line that never does; pins (k, 2): the bridges' ends
+///   and tunnels' mouths, where none does.
 /// The queries (qxy, qline) are points on those lines: each is placed at the nearest point of its line.
 /// prm: [flat, grade, max_grade, max_drop, jflat, jfade, tol(, grade_through)]. req may carry a 4th column: that dip's own grade in
 /// place of grade (at most grade, at least depth * grade / max_drop; 0 or NaN: grade); a joined dip on its own grade
 /// ends before the nearest junction it reaches (never shorter than at grade). Pure and deterministic for a given input
 /// order.
 #[pyfunction]
-#[pyo3(signature = (xy, starts, req, qxy, qline, prm, hold=None))]
+#[pyo3(signature = (xy, starts, req, qxy, qline, prm, hold=None, pins=None))]
 #[allow(clippy::too_many_arguments)]
 pub fn underpass_offsets<'py>(
     py: Python<'py>,
@@ -465,6 +512,7 @@ pub fn underpass_offsets<'py>(
     qline: PyReadonlyArray1<'py, i64>,
     prm: PyReadonlyArray1<'py, f64>,
     hold: Option<PyReadonlyArray1<'py, u8>>,
+    pins: Option<PyReadonlyArray2<'py, f64>>,
 ) -> Bound<'py, PyArray1<f64>> {
     let (xy, starts, req, qxy, qline, prm) =
         (xy.as_array(), starts.as_array(), req.as_array(), qxy.as_array(), qline.as_array(), prm.as_array());
@@ -684,7 +732,8 @@ pub fn underpass_offsets<'py>(
         }
         lowered.sort_unstable();
         lowered.dedup();
-        through(&pts, &hold, lowered, &mut own_drop, tol, jflat, grade_through)
+        let pins: Vec<(f64, f64)> = pins.map_or(Vec::new(), |p| p.as_array().rows().into_iter().map(|r| (r[0], r[1])).collect());
+        through(&pts, &hold, &pins, lowered, &mut own_drop, tol, jflat, grade_through)
     } else {
         HashMap::new()
     };
@@ -764,7 +813,7 @@ mod tests {
 
     /// `through` with line 0 lowered by dip(arc) and every other line at its own height.
     fn follow(pts: &[Vec<(f64, f64)>], hold: &[bool], dip: impl Fn(f64) -> f64) -> HashMap<usize, Follow> {
-        through(pts, hold, vec![0], &mut |l, s| if l == 0 { dip(s) } else { 0.0 }, TOL, FLAT, GRADE)
+        through(pts, hold, &[], vec![0], &mut |l, s| if l == 0 { dip(s) } else { 0.0 }, TOL, FLAT, GRADE)
     }
 
     fn drop_at(f: &HashMap<usize, Follow>, l: usize, s: f64) -> f64 {
@@ -800,7 +849,7 @@ mod tests {
             }
             let mut own = |k: usize, s: f64| match k { 0 => dip(s), 2 => dip(from + s), _ => 0.0 };
             let low = if cut.is_some() { vec![0, 2] } else { vec![0] };
-            let f = through(&l, &[false; 3][..l.len()], low, &mut own, TOL, FLAT, GRADE);
+            let f = through(&l, &[false; 3][..l.len()], &[], low, &mut own, TOL, FLAT, GRADE);
             for at in [0.0, 5.0, 15.0, 30.0, 50.0] {
                 if cut == Some(106.0) && at > 5.0 { continue; }     // (cut beside it: level up to there)
                 let (z, road) = (drop_at(&f, 1, at), dip(100.0 + way * at * 80.0 / 80f64.dhypot(12.0)));
@@ -854,7 +903,7 @@ mod tests {
             let l = [vec![(0.0, 0.0), (100.0, 0.0), (200.0, 0.0)], vec![(85.0, -58.0), (100.0, 0.0), (115.0, 58.0)],
                      vec![(100.0, 0.0), (100.0 + x, y)]];
             let mut own = |k: usize, s: f64| match k { 0 => dip(s), 2 => 0.45 + 0.01 * s, _ => 0.0 };
-            let f = through(&l, &[false; 3], vec![0, 2], &mut own, TOL, FLAT, GRADE);
+            let f = through(&l, &[false; 3], &[], vec![0, 2], &mut own, TOL, FLAT, GRADE);
             let z: Vec<f64> = (0..1190).map(|s| drop_at(&f, 1, 0.1 * s as f64)).collect();
             assert!(z.windows(2).all(|w| (w[1] - w[0]).abs() < 0.02), "{deg}: {z:?}");
             assert!((drop_at(&f, 1, 15f64.dhypot(58.0)) - dip(100.0)).abs() < 1e-9, "{deg}");
@@ -868,6 +917,89 @@ mod tests {
         let f = follow(&[vec![(0.0, 0.0), (100.0, 0.0), (1400.0, 0.0)], vec![(100.0, 0.0), (180.0, 12.0)]], &[false; 2], dip);
         for d in [0.0, 10.0, 30.0, 50.0] {
             assert!((drop_at(&f, 1, d) - dip(100.0 + d * 80.0 / 80f64.dhypot(12.0))).abs() < 0.03, "{d}");
+        }
+    }
+
+    /// A street through a lowered road that ends at a bridge 40 m on: at the bridge it keeps its height, 3 to 6 m down on
+    /// the road, and comes up no steeper than HELD_GRADE where that is far enough.
+    #[test]
+    fn a_street_keeps_its_height_at_its_bridge() {
+        for c in [3.0, 4.0, 6.0] {
+            let l = [vec![(0.0, -200.0), (0.0, 0.0), (0.0, 200.0)], vec![(-90.0, 0.0), (0.0, 0.0), (40.0, 0.0)]];
+            let run = |pins: &[(f64, f64)]| through(&l, &[false; 2], pins, vec![0], &mut |k, _| if k == 0 { c } else { 0.0 }, TOL, FLAT, GRADE);
+            let (free, held) = (run(&[]), run(&[(40.0, 0.4)]));
+            assert!(drop_at(&free, 1, 130.0) > 1.5, "a dead end may stay down");
+            assert_eq!(drop_at(&held, 1, 130.0), 0.0);
+            assert!((drop_at(&held, 1, 90.0) - f64::min(c, 40.0 * HELD_GRADE)).abs() < 1e-9, "on the lowered road: its height");
+            for s in 0..90 {
+                assert!(drop_at(&held, 1, s as f64) == drop_at(&free, 1, s as f64), "the other way as before");
+            }
+        }
+    }
+
+    /// Its bridge nearer than that slope needs: the street still lies level across the lowered road, and climbs to its
+    /// bridge from there; a bridge's end on the lowered road itself changes nothing.
+    #[test]
+    fn a_street_meets_the_lowered_road_beside_its_bridge() {
+        for (d, c) in [(3.0, 3.0), (5.0, 3.0), (10.0, 3.0), (10.0, 5.0), (20.0, 5.0)] {
+            let l = [vec![(0.0, -200.0), (0.0, 0.0), (0.0, 200.0)], vec![(-90.0, 0.0), (0.0, 0.0), (d, 0.0), (90.0, 0.0)]];
+            let run = |p: f64| through(&l, &[false; 2], &[(p, 0.4)], vec![0], &mut |k, _| if k == 0 { c } else { 0.0 }, TOL, FLAT, GRADE);
+            let held = run(d);
+            let level = f64::min(6.0, 0.5 * d);
+            for s in 0..=10 {
+                assert!((drop_at(&held, 1, 90.0 + 0.1 * s as f64 * level) - c).abs() < 1e-9, "{d} {c}: no bank on the road");
+            }
+            assert_eq!(drop_at(&held, 1, 90.0 + d), 0.0, "{d} {c}");
+            let z: Vec<f64> = (0..=180).map(|s| drop_at(&held, 1, s as f64)).collect();
+            assert!(z.windows(2).all(|w| (w[1] - w[0]).abs() <= f64::max(HELD_GRADE, c / (d - level)) + 1e-9), "{d} {c}: {z:?}");
+            let (on, free) = (run(0.0), run(500.0));
+            assert!((0..=180).all(|s| drop_at(&on, 1, s as f64) == drop_at(&free, 1, s as f64)), "{d} {c}: a pin on the road");
+        }
+    }
+
+    /// A bridge's end on one of two lowered carriageways a street crosses, whichever the map lists first, and one where
+    /// the street has several points within a lane's width: no bank on either road.
+    #[test]
+    fn a_bridge_end_on_a_lowered_road_never_lifts_the_street_there() {
+        let road = |x: f64| vec![(x, -200.0), (x, 0.0), (x, 200.0)];
+        for gap in [15.0, 25.0] {
+            let street = vec![(-90.0, 0.0), (0.0, 0.0), (gap, 0.0), (100.0, 0.0)];
+            for l in [[road(0.0), road(gap), street.clone()], [road(gap), road(0.0), street.clone()]] {
+                for pin in [0.0, gap] {
+                    let f = through(&l, &[false; 3], &[(pin, 0.0)], vec![0, 1], &mut |k, _| if k < 2 { 3.0 } else { 0.0 }, TOL, FLAT, GRADE);
+                    for s in [90.0, 90.0 + gap] {
+                        assert!(drop_at(&f, 2, s) > 2.5, "{gap} {pin} {s}: {}", drop_at(&f, 2, s));
+                    }
+                }
+            }
+        }
+        for more in [vec![0.0, 0.5], vec![0.0, 0.8], vec![0.0, 1.0], vec![-0.8, 0.0, 0.8], vec![-1.0, 0.0, 1.0]] {
+            let mut street = vec![(-90.0, 0.0)];
+            street.extend(more.iter().map(|&x| (x, 0.0)));
+            street.push((100.0, 0.0));
+            for &pin in &more {
+                let l = [road(0.0), street.clone()];
+                let f = through(&l, &[false; 2], &[(pin, 0.0)], vec![0], &mut |k, _| if k == 0 { 3.0 } else { 0.0 }, TOL, FLAT, GRADE);
+                for s in -20..=20 {
+                    let z = drop_at(&f, 1, 90.0 + 0.1 * s as f64);
+                    assert!(z > 2.8, "{more:?} {pin} {s}: {z}");
+                }
+            }
+            // (one near by: level between the points, whatever the lowered road is cut into)
+            for q in 5..=15 {
+                let pin = 0.25 * q as f64;
+                let mut street = street.clone();
+                street.insert(street.len() - 1, (pin, 0.0));
+                for l in [vec![road(0.0), street.clone()], vec![vec![(0.0, -200.0), (0.0, 0.0)], street, vec![(0.0, 0.0), (0.0, 200.0)]]] {
+                    let low = if l.len() == 2 { vec![0] } else { vec![0, 2] };
+                    let f = through(&l, &[false; 3][..l.len()], &[(pin, 0.0)], low, &mut |k, _| if k != 1 { 3.0 } else { 0.0 }, TOL, FLAT, GRADE);
+                    let (a, b) = (more[0].min(0.0), more[more.len() - 1].min(0.5 * pin));
+                    for s in 0..=20 {
+                        let z = drop_at(&f, 1, 90.0 + a + (b - a) * 0.05 * s as f64);
+                        assert!(z > 2.8, "{more:?} {pin} {s} {}: {z}", l.len());
+                    }
+                }
+            }
         }
     }
 
@@ -905,7 +1037,7 @@ mod tests {
         let l = [vec![(0.0, -60.0), (0.0, 0.0)], vec![(-40.0, 0.0), (0.0, 0.0), (4.0, 0.0)],
                  vec![(4.0, 0.0), (80.0, 30.0)], vec![(4.0, 0.0), (80.0, -30.0)]];
         let own = |l: usize, _s: f64| if l == 0 { 3.05 } else { 1.52 };
-        let f = through(&l, &[false; 4], vec![0], &mut { own }, TOL, FLAT, GRADE);
+        let f = through(&l, &[false; 4], &[], vec![0], &mut { own }, TOL, FLAT, GRADE);
         assert!((drop_at(&f, 1, 40.0) - 3.05).abs() < 1e-9);
         for k in [2, 3] {
             assert!((drop_at(&f, k, 0.0) - 3.05).abs() < 1e-9, "{k}: {}", drop_at(&f, k, 0.0));
@@ -944,7 +1076,7 @@ mod tests {
     fn a_held_road_and_one_in_the_dip_keep_theirs() {
         let l = [vec![(0.0, -60.0), (0.0, 0.0)], vec![(-100.0, 0.0), (100.0, 0.0)]];
         assert!(follow(&l, &[false, true], |_| 3.0).is_empty());
-        let own = |mine: f64| through(&l, &[false; 2], vec![0], &mut |l, _| if l == 0 { 3.0 } else { mine }, TOL, FLAT, GRADE);
+        let own = |mine: f64| through(&l, &[false; 2], &[], vec![0], &mut |l, _| if l == 0 { 3.0 } else { mine }, TOL, FLAT, GRADE);
         assert!(own(1.6).is_empty());
         assert_eq!(drop_at(&own(1.4), 1, 100.0), 3.0);
     }
