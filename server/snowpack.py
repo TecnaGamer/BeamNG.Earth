@@ -107,7 +107,9 @@ class Pack:
             raise ValueError("the index host must use HTTPS")
         self.ef = fast._ef
         self.namespace = hashlib.sha256(str(local if local is not None else self.base).encode()).hexdigest()
-        self.cache = Path(cache_dir) / "snowpack" / VERSION / self.namespace
+        # (short names: a player's folder may be deep, and Windows takes no path of 260 characters. The digests' first
+        # digits only tell files apart; what is read is checked against the whole ones)
+        self.cache = Path(cache_dir) / "snowpack" / VERSION / self.namespace[:8]
         self.lock = threading.Lock()
         self.decoded = OrderedDict()
         self.decoded_bytes = 0
@@ -136,6 +138,10 @@ class Pack:
         except OSError as e:
             self._warn("cache", e)
 
+    def _path(self, build, name, digest, suffix):
+        """A build's file in the cache."""
+        return self.cache / build / f"{name}-{digest[:12]}.{suffix}"
+
     def _index(self, cached=False):
         try:
             data = _read(self.cache / "index.json", INDEX_MAX) if cached else self._get("index.json", INDEX_MAX, "demand")
@@ -149,7 +155,7 @@ class Pack:
     def _manifest(self, entry, cache_only=False):
         build, _, _, size, digest = entry
         rel = f"{build}/manifest.json"
-        path = self.cache / build / f"{digest}.json"
+        path = self._path(build, "manifest", digest, "json")
         if self.local is None:
             try:
                 data = _read(path, size)
@@ -284,7 +290,7 @@ class Pack:
     def _load_shard(self, ref, kind):
         x, y, size, digest = ref
         rel = f"{self.build}/{x}/{y}.bsp"
-        path = self.cache / self.build / str(x) / f"{y}-{digest}.bsp"
+        path = self._path(self.build, f"{x}-{y}", digest, "bsp")
 
         def decode(data):
             if len(data) != size or hashlib.sha256(data).hexdigest() != digest:

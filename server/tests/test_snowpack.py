@@ -6,6 +6,7 @@ import json
 import math
 import os
 import random
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -521,7 +522,7 @@ class ReaderTest(unittest.TestCase):
             pack = self.open()
             self.assertEqual(pack.hour(), self.hours - 1)
             self.assertEqual(requested, list(resources))
-            (pack.cache / pack.build / f"{self.entry[-1]}.json").unlink()
+            pack._path(pack.build, "manifest", self.entry[-1], "json").unlink()
             requested.clear()
             del resources["index.json"]
             pagesdata.start_session(self.cache)
@@ -547,7 +548,7 @@ class ReaderTest(unittest.TestCase):
         with patch.dict(os.environ, {"BNGE_SNOWPACK": "v1"}):
             pack = self.open()
             self.assertEqual(pack.build, b3[0])
-            self.assertTrue((pack.cache / b3[0] / f"{b3[-1]}.json").is_file())
+            self.assertTrue(pack._path(b3[0], "manifest", b3[-1], "json").is_file())
 
             index["builds"].pop()
             resources["index.json"] = json.dumps(index).encode()
@@ -561,6 +562,61 @@ class ReaderTest(unittest.TestCase):
             del resources["index.json"]
             pagesdata.start_session(self.cache)
             self.assertIsNone(self.open())
+
+    def test_the_files_of_a_pack_have_short_names(self):
+        """tq754: Windows takes no path of 260 characters or more, and a build's shards and manifest are first written
+        under a temporary name. The longest here leaves 160 characters for the player's cache folder."""
+        resources = {"index.json": self.index, f"{self.entry[0]}/manifest.json": self.manifest,
+                     "{}/{}/{}.bsp".format(self.entry[0], *self.ref[:2]): self.file}
+        self.net = SimpleNamespace(get=lambda url, **kw: SimpleNamespace(body=resources[url.split("/snowpack/v1/")[1]]))
+        written = []
+        real = pagesdata.write_atomic
+        with patch.dict(os.environ, {"BNGE_SNOWPACK": "v1"}), patch.object(
+                pagesdata, "write_atomic", lambda path, data: (written.append(Path(path)), real(path, data))):
+            self.assertIsNotNone(self.open().shard(self.ref[:2]))
+        files = [path for path in written if "snowpack" in path.relative_to(self.cache).parts]
+        self.assertEqual(sorted(path.suffix for path in files), [".bsp", ".json", ".json"])
+        x, y = self.ref[:2]
+        longest = max(len(str(path.relative_to(self.cache))) for path in files) + len("89-44") - len(f"{x}-{y}")
+        longest += len(f".{2 ** 32 - 1}-{2 ** 32 - 1}.part")
+        user = "C:\\Users\\" + "n" * 64 + "\\"
+        for folder in (user + ".cache\\beamng-earth", user + "AppData\\Local\\beamng-earth\\cache", "n" * 160):
+            self.assertLess(len(folder) + 1 + longest, 260, folder)
+        self.assertTrue(all(self.entry[0] in str(path) for path in files if path.name != "index.json"))
+        (shard,) = [path for path in files if path.suffix == ".bsp"]
+        self.assertTrue(shard.name.startswith(f"{x}-{y}-"), "readable")
+
+    def test_folders_of_other_names_in_the_cache_do_no_harm(self):
+        """The long names of before, and files or folders where the pack's own should be."""
+        resources = {"index.json": self.index, f"{self.entry[0]}/manifest.json": self.manifest,
+                     "{}/{}/{}.bsp".format(self.entry[0], *self.ref[:2]): self.file}
+        self.net = SimpleNamespace(get=lambda url, **kw: SimpleNamespace(body=resources[url.split("/snowpack/v1/")[1]]))
+        x, y, _, digest = self.ref
+        with patch.dict(os.environ, {"BNGE_SNOWPACK": "v1"}):
+            pack = self.open()
+            old = pack.cache.parent / pack.namespace / self.entry[0]
+            (old / str(x)).mkdir(parents=True)
+            (old / str(x) / f"{y}-{digest}.bsp").write_bytes(b"old")
+            (old / f"{self.entry[-1]}.json").write_bytes(b"old")
+            (old.parent / "index.json").write_bytes(b"old")
+            self.assertIsNotNone(pack.shard((x, y)))
+            for harm in ("a file for the folder", "folders for the files", "other bytes"):
+                with self.subTest(harm=harm):
+                    shutil.rmtree(pack.cache)
+                    files = [pack.cache / "index.json", pack._path(pack.build, "manifest", self.entry[-1], "json"),
+                             pack._path(pack.build, f"{x}-{y}", digest, "bsp")]
+                    if harm == "a file for the folder":
+                        pack.cache.write_bytes(b"x")
+                    for path in files if harm != "a file for the folder" else ():
+                        path.parent.mkdir(parents=True, exist_ok=True)
+                        path.mkdir() if harm == "folders for the files" else path.write_bytes(b"x")
+                    pagesdata.start_session(self.cache)
+                    again = self.open()
+                    self.assertIsNotNone(again.shard((x, y)))
+                    if pack.cache.is_file():
+                        pack.cache.unlink()
+                        pack.cache.mkdir()
+            self.assertEqual((old / str(x) / f"{y}-{digest}.bsp").read_bytes(), b"old")
 
     def test_decoded_cache_bounds_keep_pinned_home(self):
         pack = self.open()
