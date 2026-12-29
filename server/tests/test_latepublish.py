@@ -19,6 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import blockworker  # noqa: E402
 import earthd  # noqa: E402
 import grading  # noqa: E402
+import lateground  # noqa: E402
 import latework  # noqa: E402
 import mapcells  # noqa: E402
 import plancache  # noqa: E402
@@ -26,6 +27,17 @@ import revisit  # noqa: E402
 import xproc  # noqa: E402
 from test_grading import FakeMD  # noqa: E402
 from test_roads import features, FRAME  # noqa: E402
+
+
+_DEFAULT, _ON = lateground.ON, mock.patch.object(lateground, "ON", True)     # (the switch is off by default)
+
+
+def setUpModule():
+    _ON.start()
+
+
+def tearDownModule():
+    _ON.stop()
 
 
 LINES = ([[(-300, 20), (300, 20)], [(0, -300), (0, 300)]], ["residential", "secondary"])
@@ -51,6 +63,10 @@ def _heights():
     return blockworker._s.anchor(1, 0.0, 0.0)[0].apply(*_places(), np.zeros(50))
 
 
+def _before_job():
+    return repr(earthd.poolsmod.BEFORE_JOB)
+
+
 def _rss():
     import budget
     return budget.resident_mb()
@@ -62,7 +78,7 @@ class TwoProcessTest(unittest.TestCase):
         cache = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, cache, True)
         ctx = multiprocessing.get_context("spawn")
-        with mock.patch.dict(os.environ, {plancache.RUN_ENV: "run1", xproc.RUN_ENV: "run1"}):
+        with mock.patch.dict(os.environ, {plancache.RUN_ENV: "run1", xproc.RUN_ENV: "run1", "BNGE_LATE_GROUND": "on"}):
             live, late = (earthd.poolsmod.RespawningPool(name, 1, mp_context=ctx, initializer=_worker,
                                                          initargs=(name == "late", cache)) for name in ("live", "late"))
             try:
@@ -80,6 +96,18 @@ class TwoProcessTest(unittest.TestCase):
             finally:
                 live.shutdown(wait=True)
                 late.shutdown(wait=True)
+
+    def test_off_a_process_looks_for_nothing_before_a_job(self):
+        cache = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, cache, True)
+        env = {k: v for k, v in os.environ.items() if k != "BNGE_LATE_GROUND"}
+        with mock.patch.dict(os.environ, {**env, plancache.RUN_ENV: "run1", xproc.RUN_ENV: "run1"}, clear=True):
+            live = earthd.poolsmod.RespawningPool("live", 1, mp_context=multiprocessing.get_context("spawn"),
+                                                  initializer=_worker, initargs=(False, cache))
+            try:
+                self.assertEqual(live.submit(_before_job).result(120), "None")
+            finally:
+                live.shutdown(wait=True)
 
 
 class SwapTest(unittest.TestCase):

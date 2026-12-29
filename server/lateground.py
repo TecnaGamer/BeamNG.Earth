@@ -8,7 +8,16 @@ go and the cells are named in the run's late file (late_publish): every process 
 next job (blockworker.late_refresh) and reads the complete plans, so the bytes are those of a run that had all data from
 the start. The road geotiles there are built again at once and sent where they differ (roads.GeoTracker.compare); until
 they are out no block there is started. A block in use is never built again for late data: a car that stays within about
-a kilometre keeps the ground it has. Nothing here runs while no data was late."""
+3.5 to 5.6 km (2.2 to 3.5 miles, by the direction) of the changed ground keeps the ground it has. Nothing here runs
+while no data was late.
+Off by default, experimental: BNGE_LATE_GROUND=on turns it on (ON). It is not reliable yet: on a small computer the road
+processes may never be idle enough for it to start. Off, the complete plans are made and kept for the next visit all the
+same (latework.py), and nothing is compared, noted or published. ON is read in blockworker.init and _late_boxes (the
+processes' look, the comparison), plancache.PlanCache.load (a kept copy waits for its publishing) and earthd.py
+(late_build, late_look, late_waits, late_under, late_builds: noting, publishing, what waits for it, a small computer's
+own process)."""
+
+import os
 
 import numpy as np
 
@@ -17,6 +26,7 @@ import dnp
 import geotiles
 import heightmap
 
+ON = os.environ.get("BNGE_LATE_GROUND", "off").strip().lower() == "on"
 SAME_M = 0.10           # m: plans that moved no more than this stand the same
 LOOK_S = 2.0            # s between two looks whether the blocks in use are clear of the cells planned again
 SWITCH_S = 30.0         # s a block on the published ground waits at most for its road tiles (earthd.Server.late_wait)

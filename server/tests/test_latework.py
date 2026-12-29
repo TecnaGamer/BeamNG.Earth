@@ -17,6 +17,7 @@ import numpy as np
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import blockworker  # noqa: E402
 import grading  # noqa: E402
+import lateground  # noqa: E402
 import latework  # noqa: E402
 import mapcells  # noqa: E402
 import plancache  # noqa: E402
@@ -25,6 +26,18 @@ import roadz  # noqa: E402
 import xproc  # noqa: E402
 from test_grading import FakeMD  # noqa: E402
 from test_roads import features, FRAME  # noqa: E402
+
+
+_DEFAULT, _ON = lateground.ON, mock.patch.object(lateground, "ON", True)     # (the switch is off by default)
+
+
+def setUpModule():
+    _ON.start()
+
+
+def tearDownModule():
+    _ON.stop()
+
 
 CELL = mapcells.CellKey(14, 1, 2)
 
@@ -234,6 +247,24 @@ class PlanUpgradeTest(unittest.TestCase):
             self.assertIsNotNone(b.shared.load(k))      # (as is_short's callers: in the thread that read them)
             self.assertFalse(b.shared.is_short(k))
             self.assertTrue(b.shared.known_complete(k))
+
+    def test_off_late_plans_kept_not_compared_and_read_from_disk(self):
+        """lateground.ON's default: the kept copy is read by the next process that takes the cell from the disk."""
+        import types
+        short = self.grader(10.0, rule=True)
+        z_short = short.apply(self.la, self.lo, np.zeros(50))
+        keys = self.keys(short)
+        with mock.patch.object(lateground, "ON", _DEFAULT):
+            with mock.patch.dict(os.environ):
+                blockworker.late_env()
+                late = self.grader(12.0)
+                s = types.SimpleNamespace(cache_dir=self.dir, anchor=lambda *a: (late, None), late_reset=lambda: None)
+                with mock.patch.object(blockworker, "_s", s):
+                    self.assertEqual([blockworker.late_plan(*k) for k in keys * 2], [True] * 2 * len(keys))
+                z_late = late.apply(self.la, self.lo, np.zeros(50))
+            np.testing.assert_array_equal(self.grader(99.0).apply(self.la, self.lo, np.zeros(50)), z_late)
+            np.testing.assert_array_equal(short.apply(self.la, self.lo, np.zeros(50)), z_short, "its memory stays")
+        self.assertFalse(os.path.exists(blockworker.late_file(self.dir)))
 
     def test_a_late_process_reads_complete_unpublished(self):
         self.grader(10.0, rule=True).apply(self.la, self.lo, np.zeros(50))
