@@ -9,7 +9,7 @@
 // A new file under a new ShaderData name (bngEarthPrecipNearShader, weather.lua): no stock file is overridden.
 //*****************************************************************************
 
-#include "../common/precip.h.hlsl"
+#include "shaders/beamngEarth/precip.h.hlsl"
 
 #ifdef BNE_CABIN_RAIN
 #define NEAR_START 2.5
@@ -19,21 +19,24 @@
 #define NEAR_END 3.2
 #endif
 
+// The engine's vertex is position, colour, texture coordinate, and Vulkan hands them out in that order: a struct without
+// the colour gets it as its texture coordinate. The colour itself is not filled in (random): never use it.
 struct Vert
 {
-    float4 position    : POSITION;
-    float4 texCoord    : TEXCOORD0;
+    float3 position : POSITION;
+    float4 unset    : COLOR;
+    float2 texCoord : TEXCOORD0;
 };
 
 Conn main(Vert In)
 {
     Conn Out;
 
-    Out.position = mul(modelview, In.position);
+    Out.position = mul(modelview, float4(In.position, 1));
     Out.texCoord = In.texCoord;
     Out.color = float4(ambient.r, ambient.g, ambient.b, 1);
 
-    float distance = length(cameraPos - In.position.xyz);
+    float distance = length(cameraPos - In.position);
     if (fadeStartEnd.x < fadeStartEnd.y) {
         Out.color.a = abs(clamp((distance - fadeStartEnd.x) / (fadeStartEnd.y - fadeStartEnd.x), 0, 1) - 1);
     }

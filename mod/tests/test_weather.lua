@@ -463,6 +463,8 @@ check(rain.hidden == false and rain.fields.numDrops == tostring(W.poolFor(W.RAIN
   'rain pool, collision and shader applied in one rebuild')
 check(scenetree.findObject(W.NEAR_SHADER) ~= nil and scenetree.findObject(W.NEAR_SHADER).DXVertexShaderFile == 'shaders/beamngEarth/precipNearV.hlsl',
   'the near-fade drop shader made at the first drops')
+check(scenetree.findObject(W.NEAR_SHADER).DXPixelShaderFile == 'shaders/beamngEarth/precipP.hlsl',
+  'with our own pixel shader: the game\'s does not compile when it is named (#1597)')
 check(rain.drawn == W.NEAR_SHADER and rain.fields.dataBlock == 'bngEarthRainDrop',
   'the rain is drawn with it (#1597: named in the datablock, never loaded): ' .. tostring(rain.drawn))
 check(rain.pct > 0.9 * W.precipPct(8), 'rain fraction approached its share: ' .. tostring(rain.pct))

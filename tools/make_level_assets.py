@@ -101,14 +101,16 @@ lines(os.path.join(L, "main/MissionGroup/Sky/items.level.json"), [
 # still a line across the screen. Weather phase C: 0.14 with the near-fade drop shader
 # (weather.lua NEAR_FADE): at 0.2 the nearest drops still read as white flakes in the broker shots (wc1).
 # The weather plan 2026-11-24, phase A (its bugs B3, B4, B6, P10): every drop fades out inside its box (fadeDistEnd
-# under the half width: the 50 m box faded only at 65 m, so drops popped in and out at its faces 25-35 m away, still
+# under its front face, see below: the 50 m box faded only at 65 m, so drops popped in and out at its faces 25-35 m away, still
 # 50-70 % opaque, and followCam wrapped them onto the front face while driving), a smaller box for a denser rain where it
 # is seen; no splashes (the star sprites hung in the air at drops' cut-offs on invisible colliders, GitHub #615, also on
 # DX11); no turbulence on the rain (drops stretched into lines near the camera); snow collides (it fell through every
 # roof, bridge and tunnel) and draws real flakes (bngEarthSnowflake: art/weather/precipitation.datablocks.json,
 # tools/make_precip_textures.py; Snow_menu's sheet of specks drew centimetre dots: invisible). weather.lua sets the
 # flake size and speeds by temperature (M.FLAKES) and fades both out under roofs. fadeDist (#1597): the drop shader, and
-# with it this fade, was never loaded before; from 2 m on it would halve the rain and snow that were tuned without it.
+# with it this fade, never worked before 2026-12-29. The box is pushed ahead of the camera: its front face was measured in
+# the game at about 24 m (snow) and 28 m (rain), and more than half of the drops seen are past 10 m. So the fade ends
+# there and takes the last quarter; at 10-14 m it cut the snow to 0.45 of what it was, at 18-24 m to 0.8.
 os.makedirs(os.path.join(L, "art/weather"), exist_ok=True)
 with open(os.path.join(L, "art/weather/precipitation.datablocks.json"), "w") as f:
     json.dump({"bngEarthSnowflake": {"name": "bngEarthSnowflake", "class": "PrecipitationData",
@@ -131,11 +133,11 @@ lines(os.path.join(L, "main/MissionGroup/Weather/items.level.json"), [
     # four times a second) fades the rain out under roofs and decks and in tunnels instead.
     {"name": "bngEarthRain", "class": "Precipitation", "persistentId": "3b0f6f0e-8f5e-4a51-9a59-0b8e2f6a1c22", "__parent": "Weather",
      "dataBlock": "bngEarthRainDrop", "numDrops": 0, "boxWidth": 36, "boxHeight": 24, "dropSize": 0.14, "splashSize": 0,
-     "fadeDist": 12, "fadeDistEnd": 17, "followCam": True, "useWind": True, "useTurbulence": False, "doCollision": False,
+     "fadeDist": 21, "fadeDistEnd": 28, "followCam": True, "useWind": True, "useTurbulence": False, "doCollision": False,
      "hitVehicles": False, "rotateWithCamVel": False},
     {"name": "bngEarthSnow", "class": "Precipitation", "persistentId": "3b0f6f0e-8f5e-4a51-9a59-0b8e2f6a1c23", "__parent": "Weather",
      "dataBlock": "bngEarthSnowflake", "numDrops": 0, "boxWidth": 30, "boxHeight": 20, "dropSize": 0.08, "splashSize": 0,
-     "minSpeed": 0.7, "maxSpeed": 1.1, "fadeDist": 10, "fadeDistEnd": 14, "followCam": True, "useWind": True,
+     "minSpeed": 0.7, "maxSpeed": 1.1, "fadeDist": 18, "fadeDistEnd": 24, "followCam": True, "useWind": True,
      "useTurbulence": True, "maxTurbulence": 0.45, "turbulenceSpeed": 0.2, "doCollision": False, "hitVehicles": False,
      "rotateWithCamVel": False},
     {"name": "bngEarthWind", "class": "ForestWindEmitter", "persistentId": "3b0f6f0e-8f5e-4a51-9a59-0b8e2f6a1c24", "__parent": "Weather",

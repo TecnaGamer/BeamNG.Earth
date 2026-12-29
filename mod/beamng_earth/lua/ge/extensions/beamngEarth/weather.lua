@@ -1175,7 +1175,7 @@ local function bindDropShader(o, shader)
     if not sd then return end
     sd.DXVertexShaderFile = shader == M.CABIN_SHADER and 'shaders/beamngEarth/precipCabinV.hlsl'
       or 'shaders/beamngEarth/precipNearV.hlsl'
-    sd.DXPixelShaderFile = 'shaders/common/precipP.hlsl'
+    sd.DXPixelShaderFile = 'shaders/beamngEarth/precipP.hlsl'
     sd.pixVersion = 5.0
     sd:registerObject(shader)
   end
