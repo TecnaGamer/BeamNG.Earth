@@ -2629,7 +2629,7 @@ fn tunnel_sections_buried<'py>(py: Python<'py>, s: PyReadonlyArray1<'py, f64>, g
         Some(r) if prm[11] > 0.5 => r.covered.max(prm[0]),
         _ => prm[0],
     };
-    let (floor, buried) = tunnelchain::buried_floor_flag(s, g, gc, side_l.as_slice().unwrap(),
+    let (floor, buried, short) = tunnelchain::buried_floor_short(s, g, gc, side_l.as_slice().unwrap(),
                                                          side_r.as_slice().unwrap(), bare, prm[2], prm[3], prm[4],
                                                          prm[5], ends, roof);
     // (a part of a buried network, prm[11]: joined inside to a floor the burial lowered, it is the ramp up from it:
@@ -2638,7 +2638,8 @@ fn tunnel_sections_buried<'py>(py: Python<'py>, s: PyReadonlyArray1<'py, f64>, g
     // a network's part between joints keeps the hull's own measure: under ground that undulates it was open in places)
     let open = if buried && prm.len() >= 9 { prm[8] } else { prm[0] };
     let buried = buried || (prm.len() >= 12 && prm[11] > 0.5);
-    let mut kinds = kinds_of(gc, &floor, open, prm[1], min_n);
+    let lids = if short { tunnelchain::keep_lids(s, g, gc, &floor, prm[0], open) } else { gc.to_vec() };
+    let mut kinds = kinds_of(&lids, &floor, open, prm[1], min_n);
     if prm.len() >= 8 {
         tunnelchain::close_gaps(s, gc, side_l.as_slice().unwrap(), side_r.as_slice().unwrap(), &mut kinds, prm[6],
                                 prm[7]);

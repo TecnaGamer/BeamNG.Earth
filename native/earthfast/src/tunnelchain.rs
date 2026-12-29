@@ -239,10 +239,21 @@ fn roofless(s: &[f64], gc: &[f64], floor: &[f64], out: &[f64], covered: f64, por
 pub fn buried_floor_flag(s: &[f64], g: &[f64], gc: &[f64], side_l: &[f64], side_r: &[f64], open_cover: f64,
                          need: f64, grade: f64, flat_m: f64, min_run: f64, portals: (bool, bool),
                          roof: Option<Roof<'_>>) -> (Vec<f64>, bool) {
+    let (floor, buried, _) =
+        buried_floor_short(s, g, gc, side_l, side_r, open_cover, need, grade, flat_m, min_run, portals, roof);
+    (floor, buried)
+}
+
+/// buried_floor_flag, and whether only stretches shorter than min_run were dug (Porte d'Italie in Paris, GitHub #1172:
+/// the streets nearer its ends, with a lid over the hull and still short of a buried line's cover, keep it: keep_lids).
+#[allow(clippy::too_many_arguments)]
+pub fn buried_floor_short(s: &[f64], g: &[f64], gc: &[f64], side_l: &[f64], side_r: &[f64], open_cover: f64,
+                          need: f64, grade: f64, flat_m: f64, min_run: f64, portals: (bool, bool),
+                          roof: Option<Roof<'_>>) -> (Vec<f64>, bool, bool) {
     let n = s.len();
     let floor = lower_hull(s, g);
     if n < 3 || !(need > 0.0) || gc.len() != n || side_l.len() != n || side_r.len() != n {
-        return (floor, false);
+        return (floor, false, false);
     }
     // the stretches under flat ground the hull leaves shallower than need, where it leaves min_run of the road in the
     // open (less than open_cover over it): a ramp climbing from a trench to the street under a few streets has its
@@ -285,12 +296,12 @@ pub fn buried_floor_flag(s: &[f64], g: &[f64], gc: &[f64], side_l: &[f64], side_
         i = j + 1;
     }
     if !any && short.is_empty() {
-        return (floor, false);
+        return (floor, false, false);
     }
     // (and no lower than `grade` from where a road on the ground joins it: HELD)
     let mut held: Vec<usize> = (0..n).filter(|&i| side_l[i] == HELD && side_r[i] == HELD && gc[i].is_finite()).collect();
     let Some(r) = roof else {
-        return (ramped(s, gc, &floor, &target, &held, grade, grade, portals), true);
+        return (ramped(s, gc, &floor, &target, &held, grade, grade, portals), true, false);
     };
     // (a portal's ramp down to a joint the network holds deeper than `grade` reaches: as steep as that takes)
     let fall = match portals {
@@ -333,6 +344,7 @@ pub fn buried_floor_flag(s: &[f64], g: &[f64], gc: &[f64], side_l: &[f64], side_
         }
         (target, out, cut, bad)
     };
+    let long = any;
     for (i, j) in short {
         let mut t = target.clone();
         for q in i..=j {
@@ -347,7 +359,7 @@ pub fn buried_floor_flag(s: &[f64], g: &[f64], gc: &[f64], side_l: &[f64], side_
         }
     }
     if !any {
-        return (floor, false);
+        return (floor, false, false);
     }
     loop {
         let (t, mut out, cut, bad) = solve(target, &held);
@@ -360,8 +372,15 @@ pub fn buried_floor_flag(s: &[f64], g: &[f64], gc: &[f64], side_l: &[f64], side_
             out[i..=j].copy_from_slice(&floor[i..=j]);
         }
         let buried = (0..n).any(|q| floor[q] - out[q] > 1e-9);
-        return (out, buried);
+        return (out, buried, buried && !long);
     }
+}
+
+/// The ground gc over a line's floor `out` as its sections are to be read, a lid from `covered` of it on: where the hull
+/// alone had open_cover of it, a lid, it still has one.
+pub fn keep_lids(s: &[f64], g: &[f64], gc: &[f64], out: &[f64], open_cover: f64, covered: f64) -> Vec<f64> {
+    let hull = lower_hull(s, g);
+    (0..gc.len()).map(|q| if gc[q] - hull[q] >= open_cover { gc[q].max(out[q] + covered) } else { gc[q] }).collect()
 }
 
 /// The targets of a buried line laid deeper round the samples `cut`, streets over the floor `out` with less than
@@ -2893,6 +2912,13 @@ mod tests {
         let (f, b) = run(&[75.0, 96.0]);
         assert!(b && s.iter().zip(&f).all(|(&v, &z)| (v - 85.0).abs() > 16.0 || 3.5 - z >= 6.0), "{:?}", f);
         assert!((1..f.len()).all(|q| (f[q] - f[q - 1]).abs() <= 0.08 * 2.0 + 1e-9), "{:?}", f);
+        // (a mound near its end, 4.5 m over the hull there, had a lid: it keeps it)
+        let gc: Vec<f64> = s.iter().zip(&g).map(|(&v, &z)| if (v - 16.0).abs() <= 6.0 { 4.5 } else { z }).collect();
+        let lids = super::keep_lids(&s, &g, &gc, &f, 4.0, 6.0);
+        for q in 0..s.len() {
+            let mound = (s[q] - 16.0).abs() <= 6.0;
+            assert!(if mound { lids[q] - f[q] >= 6.0 } else { lids[q] == gc[q] }, "{}", s[q]);
+        }
         // no street over it, or one so near its mouth that no ramp gets below it: as it was
         for at in [&[][..], &[20.0][..], &[20.0, 85.0][..]] {
             let (f, b) = run(at);

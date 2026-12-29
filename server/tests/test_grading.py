@@ -341,6 +341,19 @@ class GradePointsTest(unittest.TestCase):
             np.testing.assert_array_equal(self.ramp_case(True, up, offset, street="trunk", ids=(1, 1))[1],
                                           self.ramp_case(False, up, offset, street="trunk", ids=(1, 1))[1])
 
+    def test_a_street_beside_a_tunnels_ramp_keeps_its_own_lanes(self):
+        # Brisbane's Inner City Bypass: a large street 3.5 m over the ramp, mapped a little over its edge. It eased onto
+        # the ramp's ground as a side road does onto a larger road beside it: the bank took its whole nearer lane.
+        y, old = self.ramp_case(False, 3.5, 8.0, street="trunk")
+        lane = y >= 7.5
+        self.assertLess(float(old[lane].min()), 12.5, "(the bank this fixes)")
+        z = self.ramp_case(True, 3.5, 8.0, street="trunk")[1]
+        self.assertTrue(np.allclose(z[lane], 13.5, atol=0.01), z[lane])
+        self.assertTrue(np.allclose(z[y <= 7.0], 10.0, atol=0.01), z[y <= 7.0])
+        # (no wall's height over it: as before)
+        np.testing.assert_array_equal(self.ramp_case(True, 1.2, 8.0, street="trunk")[1],
+                                      self.ramp_case(False, 1.2, 8.0, street="trunk")[1])
+
     def test_a_deeper_dirt_road_still_leaves_the_paved_carriageway_whole(self):
         # A dirt path 1.8 m under the asphalt's level beside it (the height rule's fade starts at 1.5 m): the paved
         # carriageway is still held whole, and only the shoulder starts to fall toward the dirt.
