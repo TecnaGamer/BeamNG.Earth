@@ -510,7 +510,9 @@ end
 function M._rimInfo()
   local tr = st.groundMsg
   if type(tr) ~= 'table' or type(tr.ter) ~= 'string' then return nil end
-  return { terPath = tr.ter, N = terrain.SIZE, sq = st.groundSq, x0 = st.groundX, y0 = st.groundY,
+  return { terPath = tr.ter, banks = M._rockReady and nearVisual == 'detail' and tr.cutBanks or nil,
+    base = nearVisual == 'detail' and terrain.base() or nil,
+    N = terrain.SIZE, sq = st.groundSq, x0 = st.groundX, y0 = st.groundY,
     zBase = tonumber(tr.zBase), maxH = st.groundMaxH, session = st.groundSession, aid = st.groundAid }
 end
 -- The anchor switch (teleport, rebase): gen = the generation this switch's own load installed, nil clears the rim.
@@ -523,6 +525,16 @@ function M._groundCurrent()
   return type(tr) == 'table' and st.groundMsg == tr and st.groundLoads == st.blockLoads and type(tr.ter) == 'string'
     and st.groundAid == st.anchorId and st.groundSession == st.anchorSession
     and st.block ~= nil and st.block.cx == tr.cx and st.block.cy == tr.cy
+end
+-- The recorded block named again with its short banks' rock (the setting turned on after it came: server
+-- set_rim_skirt): only the rim takes it, the ground stays as it is.
+function M._banksLate(msg)
+  local tr = st.groundMsg
+  if type(msg.cutBanks) ~= 'string' or type(tr) ~= 'table' or tr.ter ~= msg.ter or tr.cutBanks then return end
+  tr.cutBanks = msg.cutBanks
+  if M._rim and st.inOurLevel and st.groundHoled == true and M._groundCurrent() then
+    M._rimLastGen = M._rimCall('onInstall', M._rimInfo())
+  end
 end
 -- The rimSkirt setting (settings.lua APPLY): on requires the module (here, never per frame) and gives the block in use
 -- its rim if it is holed; off clears every object, the material and the pool files, and drops the module.
@@ -1529,7 +1541,7 @@ function M.applyBaseLater()
   M._baseLater = nil
   local b = st.block
   if bl.anchorId ~= st.anchorId or not b or b.cx ~= bl.cx or b.cy ~= bl.cy or not FS:fileExists(bl.base) then return false end
-  terrain.setBase(bl.base, bl.size)
+  if terrain.setBase(bl.base, bl.size) and M._rim then M._rimCall('onPhoto', bl.base) end
   st.baseRefreshes = (st.baseRefreshes or 0) + 1
   return true
 end
@@ -1691,9 +1703,10 @@ local function onMessage(msg)
     M._cliffsAvailable = msg.cliffs and msg.cliffs.available == true or false
     M._cliffsDebug = msg.cliffs and msg.cliffs.debug == true or false     -- (server BNE_CLIFFS_DEBUG)
     require('beamngEarth/clifftalus').configure(msg.cliffs)
-    require('beamngEarth/cliffmaterials').configure(msg.cliffs)
+    local rockReady = require('beamngEarth/cliffmaterials').configure(msg.cliffs)
     require('beamngEarth/cliffcontact').configure(msg.cliffs)
-    roads.configureCliffs(msg.cliffs)     -- (the cliff parts in the tile loops: only when on)
+    M._rockReady = rockReady == true
+    roads.configureCliffs(msg.cliffs, rockReady)     -- (the cliff parts in the tile loops: only when on)
     roads.configureBoundaries(msg.boundaries)     -- (the mapped boundaries' parts, the same)
     if msg.streamLease == 1 and type(msg.leaseId) == 'string' then
       net.serverHello(msg.sessionId, msg.leaseId, msg)
@@ -2010,6 +2023,8 @@ local function onMessage(msg)
       -- it again, an extra reloadCollision hitch, tq187 final review #6)
       if not (type(msg.ter) == 'string' and st.blockMsg and st.blockMsg.ter == msg.ter) then
         if windowMinimized() then st.deferredRefresh = msg else commitTerrain(msg) end
+      else
+        M._banksLate(msg)
       end
     elseif p and p.ready and p.msg and msg.cx == p.cx and msg.cy == p.cy and msg.size == terrain.SIZE then
       p.msg = msg
@@ -2111,6 +2126,7 @@ local function onMessage(msg)
           M._baseLater = nil
           if terrain.setBase(msg.base, tonumber(msg.baseSize)) then
             M._blockPhotoInstalled(msg.base)
+            if M._rim then M._rimCall('onPhoto', msg.base) end
             st.baseRefreshes = (st.baseRefreshes or 0) + 1
           end
         end
@@ -4967,11 +4983,11 @@ function M.sendGraphics()
   local settings = rawget(_G, 'beamngEarth_settings')
   local g = settings and settings.serverGraphics and settings.serverGraphics()
   if type(g) ~= 'table' or not net.isConnected() or not st.sessionId then return false end
-  local sig = string.format('%s/%s/%s/%s/%s/%s', tostring(g.lodScale), tostring(g.treeScale), tostring(g.buildingScale),
-    tostring(g.photoPx), tostring(g.viewM), tostring(g.lodPx))
+  local sig = string.format('%s/%s/%s/%s/%s/%s/%s', tostring(g.lodScale), tostring(g.treeScale), tostring(g.buildingScale),
+    tostring(g.photoPx), tostring(g.viewM), tostring(g.lodPx), tostring(g.rimSkirt))
   if sig == M.graphicsSent then return false end
   net.send({ type = 'graphics', lodScale = g.lodScale, treeScale = g.treeScale, buildingScale = g.buildingScale,
-    photoPx = g.photoPx, viewM = g.viewM, lodPx = g.lodPx })
+    photoPx = g.photoPx, viewM = g.viewM, lodPx = g.lodPx, rimSkirt = g.rimSkirt })
   M.graphicsSent = sig
   return true
 end

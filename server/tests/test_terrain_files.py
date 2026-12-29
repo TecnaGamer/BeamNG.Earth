@@ -50,6 +50,69 @@ class TerrainFilesTest(unittest.IsolatedAsyncioTestCase):
             p.write_bytes(p.name.encode())
         return info, paths
 
+    def test_optional_bank_mesh_follows_the_heightmap_ticket(self):
+        c = self.game()
+        c.rim_skirt = True
+        info, _ = self.revision(2)
+        name = info["cutBanks"] = "hm_1_0_0_2_banks.cdae"
+        bank = Path(self.s.out_dir, name)
+        bank.write_bytes(b"mesh")
+        msg = c.terrain_msg((1, 0, 0), info)
+        self.assertEqual(msg["cutBanks"], self.s.vfs_dir + "/" + name)
+        self.assertTrue(earthd.BLOCK_REVISION.fullmatch(name))
+        self.s.retire_terrain(earthd.block_files(info))
+        self.s.removes_flush()
+        self.assertTrue(bank.exists())
+        c.dispatch(dict(type="terrain_release", tickets=[msg["terrainTicket"]]))
+        self.s.removes_flush()
+        self.assertFalse(bank.exists())
+
+    def projected(self, add):
+        import cliffsettings
+        import cutbanks
+        for p in (mock.patch.object(cliffsettings, "SETTINGS", cliffsettings.CliffSettings(projected=True)),
+                  mock.patch.object(cutbanks, "add", add)):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_the_bank_mesh_is_made_only_with_fill_terrain_gaps_on(self):
+        made = []
+        self.projected(lambda info, out_dir: made.append(info))
+        self.s._finish_heightmap_now = lambda *a: a[3]
+        c, (info, _) = self.game(), self.revision(4)
+        self.assertIs(self.s._finish_heightmap(None, 0, 0, info, 0.0), info)
+        self.assertNotIn("cutBanks", c.terrain_msg((1, 0, 0), info))
+        self.assertEqual(made, [], "off: no work for it")
+        c.rim_skirt = True
+        self.s._finish_heightmap(None, 0, 0, info, 0.0)
+        self.assertEqual(made, [info])
+
+    async def test_fill_terrain_gaps_turned_on_later_names_the_block_in_use_again(self):
+        def add(info, out_dir):
+            info["cutBanks"] = info["ter"][:-4] + "_banks.cdae"
+        self.projected(add)
+        key, (info, _), (ahead, _) = (1, 0, 0), self.revision(5), self.revision(6)
+        s = self.s
+        s.hm, s.hm_committed, s.ui_pool = {key: info, (1, 256, 0): ahead}, deque([key]), None
+        s.anchors = {1: SimpleNamespace()}
+        c, sent = self.game(), []
+        c.active, c.tasks, c.loop, c.send = 1, set(), asyncio.get_running_loop(), sent.append
+        first = c.terrain_msg(key, info)
+        self.assertNotIn("cutBanks", first)
+        c.set_rim_skirt(True)
+        await asyncio.gather(*c.tasks)
+        self.assertEqual([(m["type"], m["anchorId"], m["ter"]) for m in sent], [("terrain_refresh", 1, first["ter"])])
+        self.assertEqual(sent[0]["cutBanks"], s.vfs_dir + "/hm_1_0_0_5_banks.cdae")
+        # a block built while it was off, sent after
+        self.assertEqual(c.terrain_msg((1, 256, 0), ahead)["cutBanks"], s.vfs_dir + "/hm_1_0_0_6_banks.cdae")
+        c.set_rim_skirt(True)
+        c.set_rim_skirt(False)
+        self.assertNotIn("cutBanks", c.terrain_msg(key, info), "off again")
+        s.anchors[1].stale = (1,)           # (an older version's world being swapped out: only the swap sends blocks)
+        c.set_rim_skirt(True)
+        await asyncio.gather(*c.tasks)
+        self.assertEqual(len(sent), 1)
+
     def test_release_requires_every_delivery_and_cache_retirement(self):
         a, b = self.game(), self.game()
         key = 1, 0, 0

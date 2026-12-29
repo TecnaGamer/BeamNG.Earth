@@ -7,6 +7,7 @@ path changes surface geometry or initiates imagery downloads.
 """
 from cliffsettings import CLIFF_KERNEL
 from functools import lru_cache
+import os
 from pathlib import Path
 
 import numpy as np
@@ -23,6 +24,19 @@ METRES_PER_DEGREE = 111320.0
 # toward the darker authored texture when matching distant cliffs.
 CANYON_LIGHT_BLEND = 1.0
 CANYON_HUE_BLEND = .85
+# The server's photo sources in order (earthd's main, before its workers start; "" = imagery off). Not a BNGE_ name:
+# those key every terrain block (blockcache.env_key), and only the rock face's colour reads this.
+PHOTO_CHAIN_ENV = "BNGEARTH_PHOTO_CHAIN"
+MISS_MIN_ZOOM = 8
+
+
+def photo_chain():
+    """The sources this server fetches photos from (the default ground takes Sentinel-2 alone: genground.SOURCES)."""
+    import imagery
+    text = os.environ.get(PHOTO_CHAIN_ENV)
+    if text is None:
+        return tuple(imagery.DEFAULT_CHAIN)
+    return tuple(n for n in text.split(",") if n in imagery.SOURCES)
 
 
 @lru_cache(maxsize=96)
@@ -31,33 +45,55 @@ def _tile(path, stamp):
         return np.asarray(im.convert('RGB')).copy()
 
 
-def _samples(cache_dir, lat, lon):
-    """First available cached photo in the normal source order, RGB or zero."""
+def _samples(cache_dir, lat, lon, chain=None, seen=None):
+    """First available cached photo in the normal source order (chain: only these sources), RGB or zero. seen (a bool
+    array, optional): set where a photo is on disk, also where its pixel is a void."""
     import imagery
     result = np.zeros((*lat.shape, 3), float)
     remaining = np.ones(lat.shape, bool)
+    if not lat.size:
+        return result
+    bottom, top = lat.min(), lat.max()
+    left, right = lon.min(), lon.max()
     root = Path(cache_dir)/'imagery'
-    for name in imagery.DEFAULT_CHAIN:
+    stores = set()
+    for name in imagery.DEFAULT_CHAIN if chain is None else chain:
         src = imagery.SOURCES[name]
+        store = getattr(src, "store", "") or name
+        if store in stores:         # (bngs2fine: bngs2's own tiles)
+            continue
+        stores.add(store)
         if src.bounds:
             south, west, north, east = src.bounds
-            if lat.max() < south or lat.min() > north or lon.max() < west or lon.min() > east:
+            if top < south or bottom > north or right < west or left > east:
                 continue
         # Near photos first, then cached coarser coverage. Never initiate a fetch.
         for zoom in range(src.max_zoom, max(src.min_zoom, src.max_zoom-3)-1, -1):
+            # Most regional providers and zooms are absent. Check once
+            # before projecting and grouping samples. Never cache a miss
+            # across builds, since the next tile can finish downloading.
+            folder = os.path.join(root, store, str(zoom))
+            if not os.path.isdir(folder):
+                continue
             indices = np.flatnonzero(remaining)
-            if not len(indices):
-                return result
             x, y = imagery.mercator_px(lat.flat[indices], lon.flat[indices], zoom)
             tx, ty = np.floor(x/256).astype(int), np.floor(y/256).astype(int)
-            keys, inverse = np.unique(np.column_stack((tx, ty)), axis=0, return_inverse=True)
-            for k, (ix, iy) in enumerate(keys):
-                path = root/name/str(zoom)/str(ix)/f'{iy}.jpg'
+            # Group a photo lattice by scalar tile ID. Avoid building
+            # and sorting structured rows at every source and zoom.
+            first_y = int(ty.min())
+            stride = int(ty.max()) - first_y + 1
+            keys, inverse = np.unique(tx.astype(np.int64) * stride + (ty - first_y), return_inverse=True)
+            for k, key in enumerate(keys):
+                ix, dy = divmod(int(key), stride)
+                iy = first_y + dy
+                path = os.path.join(folder, str(ix), f'{iy}.jpg')
                 try:
-                    im = _tile(str(path), path.stat().st_mtime_ns)
+                    im = _tile(path, os.stat(path).st_mtime_ns)
                 except (OSError, ValueError):
                     continue
                 take = inverse == k
+                if seen is not None:
+                    seen.flat[indices[take]] = True
                 px = np.clip(((x[take]/256-ix)*im.shape[1]).astype(int), 0, im.shape[1]-1)
                 py = np.clip(((y[take]/256-iy)*im.shape[0]).astype(int), 0, im.shape[0]-1)
                 rgb = im[py, px]
@@ -66,7 +102,36 @@ def _samples(cache_dir, lat, lon):
                 target = indices[take][valid]
                 result.reshape(-1, 3)[target] = rgb[valid]
                 remaining.flat[target] = False
+            if not remaining.any():
+                return result
     return result
+
+
+def photo_expected(cache_dir, lat, lon, chain):
+    """Is a photo still to come for some of these points, which have none on disk (_samples: seen)? Yes while a
+    worldwide source of chain has no remembered "nothing there" over one. Sources with an area, a coverage file or
+    probes, and the ones fetched only round the player, may never be asked there: they promise nothing."""
+    import imagery
+    import missindex
+    root = os.path.join(cache_dir, 'imagery')
+    points = list(zip(np.ravel(lat), np.ravel(lon)))
+    known = {}
+    for name in chain:
+        src = imagery.SOURCES[name]
+        if any(getattr(src, k, None) for k in ("bounds", "coverage", "probe_zooms", "lazy")):
+            continue
+        folder = os.path.join(root, getattr(src, "store", "") or name)
+        for la, lo in points:
+            for zoom in range(src.max_zoom, min(MISS_MIN_ZOOM, src.max_zoom) - 1, -1):
+                x, y = imagery.mercator_px(la, lo, zoom)
+                tile = folder, zoom, int(x // 256), int(y // 256)
+                if tile not in known:
+                    known[tile] = missindex.known(os.path.join(folder, str(zoom), str(tile[2]), f'{tile[3]}.404'))
+                if known[tile]:
+                    break
+            else:
+                return True
+    return False
 
 
 def sample(cache_dir, lat, lon, *, grid_m=GRID_M, radius_m=RADIUS_M):
