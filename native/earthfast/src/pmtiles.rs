@@ -19,6 +19,7 @@ pub fn pmt_tile_id(z: u8, x: u64, y: u64) -> u64 {
     tile_id(z, x, y)
 }
 
+/// The archive header's fields (bytes: at least its first 127 bytes).
 #[pyfunction]
 pub fn pmt_header<'py>(py: Python<'py>, data: &[u8]) -> PyResult<Bound<'py, PyDict>> {
     let header = archive::Header::parse(data).map_err(PyValueError::new_err)?;
@@ -29,6 +30,8 @@ pub fn pmt_header<'py>(py: Python<'py>, data: &[u8]) -> PyResult<Bound<'py, PyDi
     Ok(d)
 }
 
+/// Tile id t in a directory (its bytes as stored: gzip or plain): None, or (offset, length, is_leaf) of the tile's
+/// data (relative to the data section) or of the leaf directory to look in next (relative to the leaf section).
 #[pyfunction]
 pub fn pmt_find(py: Python<'_>, dir: &[u8], t: u64) -> PyResult<Option<(u64, u64, bool)>> {
     py.detach(|| archive::lookup(dir, t))
@@ -36,6 +39,9 @@ pub fn pmt_find(py: Python<'_>, dir: &[u8], t: u64) -> PyResult<Option<(u64, u64
         .map_err(PyValueError::new_err)
 }
 
+/// Many tile ids in one directory (its bytes as stored), the directory decoded once: for each id None, or (offset,
+/// length, is_leaf) as pmt_find gives it (server/mtarchive.py: Mapterhorn's regional elevation archives, a batch of
+/// tiles of one leaf directory; the z13 lidar test answered from the index alone).
 #[pyfunction]
 pub fn pmt_find_many(
     py: Python<'_>,
@@ -47,6 +53,10 @@ pub fn pmt_find_many(
         .map_err(PyValueError::new_err)
 }
 
+/// The range reads for tiles at (offsets[i], lengths[i]) of an archive's data section: runs of tiles whose bytes lie
+/// within gap of each other merged into one read of at most max_len bytes (a single tile longer than that is a read
+/// of its own); tiles sharing their bytes (PMTiles run-length / deduplicated entries) in the same read. Each run:
+/// (start, end, [indices into the inputs]), in offset order. Pure.
 #[pyfunction]
 pub fn pmt_ranges(
     offsets: Vec<u64>,
@@ -214,7 +224,9 @@ pub fn pmt_unplaced(
 /// says which tiles were read ("tiles"), the rounds, and the features still cut at the end ("partial_ids").
 ///
 /// far (0: none): the ring a line cut at the cap is followed into while too few of its junctions are in the tiles read
-/// to say where its ranges lie (native Request::far). At most far more rounds.
+/// to say where its ranges lie (line_anchors): a motorway of 13 km between two exits has a junction at each end only,
+/// so a copy cut short at one of them took its fractions as they are, and its bridges stood where no road crosses
+/// (GitHub #1767: 30 m off, half over the road below). At most far more rounds.
 #[pyfunction]
 #[pyo3(signature = (layer, mvt_layer, tiles, cell, tz, text, float, boolean, clip, road_rules, src_own, cap,
                     fetch=None, max_rounds=8, cache_key=String::new(), far=0))]

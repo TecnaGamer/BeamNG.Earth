@@ -340,6 +340,38 @@ T.check(not objs('cliffold').cliffStrip1.hidden and objs('cliffold').cliffStrip1
 T.check(count(objs('cliffnew'))==0, 'rolled-back cliff contact is removed')
 roads.configureCliffs(nil)
 
+-- ---- puddles over a swap (Codex, 2026-12-29): only the skin that is drawn counts, and only it is shown ----------
+do
+  local at = vec3(car.x, car.y, 1)
+  local north = vec3(0, 1, -0.2)
+  local function box(o) o.getWorldBox = function()
+    return { minExtents = vec3(car.x - 100, car.y - 100, 0), maxExtents = vec3(car.x + 100, car.y + 100, 2) } end end
+  roads.onSkin({ anchorId = 1, key = key, path = skinOf('wet', { 'road', 'puddle' }) }, 1)
+  run()
+  local was = objs('wet').puddle
+  box(was)
+  T.check(was.hidden and roads.puddleAhead(at, north, 80), 'a puddle there, hidden while dry')
+  roads.swapBegin(50)
+  roads.onSkin({ anchorId = 1, key = key, path = skinOf('bare', { 'road' }), swap = 50 }, 1)
+  run()
+  T.check(roads.puddleAhead(at, north, 80), 'staged: the old skin still is the one drawn')
+  T.check(roads.swapCommit(50) and not roads.puddleAhead(at, north, 80), 'committed: the outgoing puddle is not there any more')
+  T.check(roads.setPuddles(true) == 0 and was.hidden, 'the rain starts before the swap is finished: it stays hidden')
+  T.check(roads.swapUndo(50) and not was.hidden and roads.puddleAhead(at, north, 80), 'taken back: there, and shown in the rain')
+  run()
+  roads.swapBegin(51)
+  roads.onSkin({ anchorId = 1, key = key, path = skinOf('wet2', { 'road', 'puddle' }), swap = 51 }, 1)
+  run()
+  roads.swapCommit(51)
+  box(objs('wet2').puddle)
+  T.check(was.hidden and not objs('wet2').puddle.hidden and roads.puddleAhead(at, north, 80), 'a new skin with a puddle: that one')
+  T.check(roads.setPuddles(false) == 1 and objs('wet2').puddle.hidden, 'dry: hidden')
+  T.check(roads.setPuddles(true) == 1 and was.hidden and not objs('wet2').puddle.hidden, 'wet again: only the new one')
+  roads.setPuddles(false)
+  roads.swapFinish(51)
+  run()
+end
+
 -- ---- the level ends with a swap under way: nothing of it is left ------------------------------------------------
 roads.swapBegin(40)
 roads.onSkin({ type = 'roads_skin', anchorId = 1, key = key, path = skinOf('end'), swap = 40 }, 1)

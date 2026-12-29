@@ -739,7 +739,11 @@ in 2026-10-10-weather-probe-results.md.
   (roadwear.rs: sags of the centre line's profile, kerb gutters, worn wheel paths; seeded per road) -> chunks marked
   `puddle` that `roadmesh.build` leaves out of the road mesh; the geotile skin draws them as its own `puddle` part
   (`bne_puddle`: alpha-tested depth atlas `bne_puddle_o`, roughness 0.06, sky-grey), hidden while dry (`roads.setPuddles`), its
-  alphaRef stepped by wetness (`wetlook.puddleStep`). The new puddle look (puddle plan R1, setting `weatherPuddleLook`,
+  alphaRef stepped by wetness (`wetlook.puddleStep`). Before the first rain `wetlook.warmPuddles` draws
+  them unseen (alphaRef 255 with opacityFactor 0.5: at 255 alone the atlas's full texels pass) so that their shaders are
+  built during the load; the material's definition has the same two values, and while the puddles are drawn (warm-up or
+  rain) three fields are read back every 2 s and written again if the engine put the definition's back
+  (in the rain, where that does not take: again after 4 s, 8 s ... 60 s). The new puddle look (puddle plan R1, setting `weatherPuddleLook`,
   default off, `wetlook.v2`): `wetstate.lua` owns one integer wet state (film w per mille, lagged flow i um/h, standing
   water h in 1/120 um) stepped on 30 s ticks of the UTC clock (`os.time`), adds and floor divisions only (the same on
   every CPU, any frame rate); inputs the weather SHOWN (weather.lua `wetInputs`, at wetlook's 2 s checks): liquid rain
