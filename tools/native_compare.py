@@ -5,7 +5,7 @@ Writes a synthetic elevation mirror with server/dem.py, starts both servers of t
 copy, and asks both for the first terrain block, a neighbour block and ground heights at the PLACES below. Any
 difference that is not in ACCEPTED, a missing answer or a time-out is reported. While no release has the native server,
 the report is only a warning, also in the summary of the CI job, and the exit code stays 0; --strict makes it 1. A Python
-server that does not start or ends on the way always fails: it is the one that players have.
+server that ends before or during the comparison always fails: it is the one that players have.
 
 Needs Rust and the server's Python packages. Runs in tools/quality_gate.py after tools/native_server_gate.py, whose
 launcher build it uses.
@@ -127,7 +127,7 @@ def write_mirror(cache):
                                         + .03 * np.sin(u / 11) * np.sin(v / 13))
                     h += np.where(np.abs(u + .4 * v - 200) < 14, min(35, hills), 0)
                     if store._mirror_put((zoom, x % n, y), (np.round(h * 256) / 256).astype(np.float32)) is None:
-                        raise Failed("the elevation mirror could not be written")
+                        raise Failed("server/dem.py wrote no tile", "The elevation for both servers was not written")
                     count += 1
     return count
 
@@ -179,7 +179,10 @@ class Server:
                     self.port.put(int(line.split(b"127.0.0.1:")[1].split()[0]))
         self.port.put(None)
 
-    def fail(self, what, ended=False):
+    def fail(self, what, ended=False, closed=False):
+        if closed:      # (its connection or output is gone: mostly a server that is ending)
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                self.process.wait(10)
         code = None if ended else self.process.poll()
         state = "no process" if ended else "still running" if code is None else f"exit code {code}"
         lines = self.log.read_text(encoding="utf-8", errors="replace").splitlines() if self.log.exists() else []
@@ -200,19 +203,17 @@ class Server:
         except queue.Empty:
             self.fail(f"not listening after {wait:.0f} s")
         if port is None:
-            with contextlib.suppress(subprocess.TimeoutExpired):
-                self.process.wait(10)       # (its output has ended: it is ending)
-            self.fail("ended before it listened")
+            self.fail("ended before it listened", closed=True)
         try:
             self.client = netclient.Client(port)
         except OSError as e:
-            self.fail(f"no connection: {e}")
+            self.fail(f"no connection: {e}", closed=True)
 
     def send(self, message):
         try:
             self.client.send(message)
         except OSError as e:
-            self.fail(f"{message['type']} not sent: {e}")
+            self.fail(f"{message['type']} not sent: {e}", closed=True)
 
     def answer(self, kind, error=None):
         """The next reply of this kind. (other messages, such as progress, do not make the wait longer)"""
@@ -223,9 +224,7 @@ class Server:
         except TimeoutError:
             self.fail(f"no {kind} within {wait:.0f} s")
         except OSError as e:
-            with contextlib.suppress(subprocess.TimeoutExpired):
-                self.process.wait(10)       # (a closed connection: mostly a server that is ending)
-            self.fail(f"no {kind}: {e}")
+            self.fail(f"no {kind}: {e}", closed=True)
         if message["type"] == error:
             self.fail(f"refused: {json.dumps(message)}")
         return message

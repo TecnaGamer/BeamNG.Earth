@@ -11,7 +11,7 @@ never fails: the native copy may need the same change. Bring the copy in line, o
 the new hash with --update.
 
     python3 tools/native_drift.py
-    python3 tools/native_drift.py --update restart_view.rs      # the lines with this text only
+    python3 tools/native_drift.py --update gravity.py:_q_series # the lines with this text only
 """
 import argparse
 import ast
