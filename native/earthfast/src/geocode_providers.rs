@@ -68,7 +68,8 @@ fn list<'py>(d: &Dict<'py>, k: &str) -> PyResult<List<'py>> {
 fn text(d: &Dict<'_>, key: &str) -> PyResult<String> {
     if let Some(v) = d.get_item(field(d.py(), key))? {
         if v.is_truthy()? {
-            return v.extract();
+            // (a name sent as a number is its text, as str() made it)
+            return Ok(v.str()?.to_str()?.to_owned());
         }
     }
     Ok(String::new())

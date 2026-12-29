@@ -108,7 +108,6 @@ WEAK = _ranker.WEAK            # the best match below this: look further (varian
 KEEP = _ranker.KEEP            # with a good match in the list, weaker ones than this are left out
 NEAR_DEG = 0.75                 # a street's name alone is also looked for this far around the player
 WIKI_KINDS = {"wikipedia", "wikidata"}
-STREET_WORD = re.compile(r"(?:strasse|gasse|weg|pfad|allee|platz|steig|chaussee|street|road|avenue|lane|drive|rue|via)\b")
 FLOOR = _ranker.FLOOR          # less than this has nothing to do with the text (a word deep in an article)
 
 _pool = concurrent.futures.ThreadPoolExecutor(8, thread_name_prefix="place-search")
