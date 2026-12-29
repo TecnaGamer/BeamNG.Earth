@@ -7430,6 +7430,7 @@ LAND_BOX_M = 5.0        # m of ground over its floor there from which it is roof
 TUNNEL_CANON = roadsys.SURFACE
 TUNNEL_COPY_TOL_M = 1.0     # m: a copy's points this near another copy's line lie on it (copies differ by <= 0.33 m)
 TUNNEL_COPY_SHARE = 0.5     # ... for this share of the shorter one's points: one piece
+TUNNEL_SECTION_TOL_M = 8.0  # ... of a road's lane sections against the road whole (_copy_name): placed up to two lanes off it
 TUNNEL_COPY_MISS = 0.1      # the share of a piece another copy may leave out and still name it (_copy_name; 2 points at least)
 TUNNEL_HALO_M = 20.0        # m round a network's parts whose cells are read too (a part beside or crossing them)
 TUNNEL_CANON_PASSES = 8
@@ -10828,6 +10829,8 @@ class BridgeProfiles:
             if not solved_only and retry and self.__dict__.get("profile_retry"):
                 self._retry_due(key)    # (P3c: a short profile's chain asked again when due; Codex review of P3c)
             named = () if solved_only or feats is None else self._name_copy(key, feats, i)
+            if named is None:
+                continue
             if named:                   # (from here on by that name alone: another asker's copy can share this key)
                 key = named[0]
             got = self._take(self._canon_key(key))  # (with its note: whoever builds on a solve made short is short too)
@@ -10862,7 +10865,8 @@ class BridgeProfiles:
 
     def _name_copy(self, key, feats, i):
         """(TunnelProfiles) The part another copy's key names, where part key, asked by the copy of its road in feats
-        (feature i), goes by that one's: (that key, its ends (lat, lon)); (): by its own."""
+        (feature i), goes by that one's: (that key, its ends (lat, lon)); (): by its own; None: no part, other pieces of
+        its road are there."""
         return ()
 
     def _copy_into(self, key, pool, copy):
@@ -11812,17 +11816,20 @@ class TunnelProfiles(BridgeProfiles):
         had no plan for it, unless a neighbour's solve had named it first. From the map alone, before anything
         published is looked at: the same whichever cell is planned first. (TUNNEL_CANON: _merged_pool names the
         copies, the asked one among them.) The answer is the asker's own, never put in the store's table (_alias): copies
-        cut at different places can share a key, and two threads would take each other's name."""
-        if TUNNEL_CANON:
-            return ()
+        cut at different places can share a key, and two threads would take each other's name.
+        One cell can have the road whole and the next one its lane sections, each an id of its own (roadsys.feature): the
+        cells the part lies in say which. I-95 east of the Fort McHenry Tunnel (39.2637, -76.5639) had a second tunnel
+        through its first one. That name is taken with TUNNEL_CANON too: _merged_pool's copies are one id's."""
         ring = dict(_keyed(self.keys_of, self.parts_of, feats, i))[key[1]]
         ends = tuple((float(p[1]), float(p[0])) for p in (ring[0], ring[-1]))
         memo = self.__dict__.setdefault("_named", {})
-        got = memo.get((key, ends))     # (copies cut at different places can share a key)
-        if got is None:
+        got = memo.get((key, ends), 0)  # (copies cut at different places can share a key; 0: not asked yet)
+        if got == 0:
             import revisit
             with revisit.scope() as read:
                 got = self._copy_name(key, ends, feats, i)
+            if TUNNEL_CANON and got and got[0][0] == key[0]:
+                got = ()
             if read.complete:           # (else named again by the next ask: the caller's build has the fault)
                 memo[key, ends] = got
         return got
@@ -11832,17 +11839,21 @@ class TunnelProfiles(BridgeProfiles):
         of it, then the one with the most map vertices; that one's in the cells of its own ends where those do not have it
         under its key either (a tunnel over several cells), until one is at home. A copy that leaves out more than
         TUNNEL_COPY_MISS of the asked piece is not taken for it (one cut a few km into a long tunnel: the asking cell's
-        own metres were not in it): the piece then goes by its own key, or by the last one that did."""
+        own metres were not in it): the piece then goes by its own key, or by the last one that did; None where the road
+        is there under other ids, no one of them over the piece (its lane sections change inside it): those are its tunnels,
+        when together they cover it and every point of it lies in the cells they are of."""
         import fast
         fast.require(667, "tunnel_copy_groups")
         fast.require(0, "points_near_segments")
         at, line, found = key, None, {}     # (found: each copy named so far -> the ends in whose cells it is)
+        road = roadsys.feature(key[0])      # (one id is one carriageway of the map; its sections lie end on along it)
+        tol = lambda k: float(TUNNEL_COPY_TOL_M if k[0] == key[0] else TUNNEL_SECTION_TOL_M)     # noqa: E731
         while True:
             cells = {str(c): c for c in (mapcells.cell_of(*p) for p in ends)}
             pool = {}
             for c in sorted(cells):
                 for k, v in self._cell_entries(cells[c])[0]:
-                    if k[0] == key[0] and len(v[1]) >= 2 and (k not in pool or v[4] > pool[k][4]):
+                    if roadsys.feature(k[0]) == road and len(v[1]) >= 2 and (k not in pool or v[4] > pool[k][4]):
                         pool[k] = v
             if at in pool and at == key:
                 return ()
@@ -11852,13 +11863,21 @@ class TunnelProfiles(BridgeProfiles):
                 if key not in mine or len(mine[key][1]) < 2:
                     return ()
                 line = asked = np.ascontiguousarray(np.asarray(mine[key][1], np.float64)[:, :2])
-            out = {}                    # (each copy -> how many points of the asked piece it leaves out)
+            out, there = {}, False      # (each copy -> how many points of the asked piece it leaves out)
+            cov = np.zeros(len(asked), bool)    # (its points some other id of the road has)
             for k, v in pool.items():
                 ln = np.ascontiguousarray(np.asarray(v[1], np.float64)[:, :2])
                 near = np.asarray(fast._ef.points_near_segments(asked, ln[:-1], ln[1:],
-                                                                np.full(len(ln) - 1, float(TUNNEL_COPY_TOL_M))), bool)
+                                                                np.full(len(ln) - 1, tol(k))), bool)
+                if k[0] != key[0]:
+                    cov |= near
                 if len(asked) - int(near.sum()) <= max(TUNNEL_COPY_MISS * len(asked), 2.0):
                     out[k] = len(asked) - int(near.sum())
+            if (~cov).sum() <= max(TUNNEL_COPY_MISS * len(asked), 2.0):
+                # (the sections together have it, and no point lies in a cell they were not asked of: that cell's own plans
+                # would have no tunnel there)
+                la, lo, _ = self.frame.enu_to_geodetic(asked[:, 0], asked[:, 1], 0.0)
+                there = {str(mapcells.cell_of(float(p), float(q))) for p, q in zip(la, lo)} <= set(cells)
             if at in pool:              # (at home: another copy under its key there, off the asked piece: not that one)
                 return (at, ends) if at in out else ()
             to = None
@@ -11866,12 +11885,12 @@ class TunnelProfiles(BridgeProfiles):
                 ln = np.ascontiguousarray(np.asarray(pool[k][1], np.float64)[:, :2])
                 one = np.asarray(fast._ef.tunnel_copy_groups(
                     np.zeros(2, np.int64), np.array([0, len(ln), len(ln) + len(line)], np.int64),
-                    np.concatenate([ln, line]).reshape(-1), float(TUNNEL_COPY_TOL_M), float(TUNNEL_COPY_SHARE)))
+                    np.concatenate([ln, line]).reshape(-1), tol(k), float(TUNNEL_COPY_SHARE)))
                 if one[1] == 0:
                     to = k
                     break
             if to is None:
-                return (at, found[at]) if at in found else ()
+                return (at, found[at]) if at in found else None if there else ()
             if to in found:             # (round in a circle: one of them, the same from each)
                 names = list(found)
                 at = min(names[names.index(to):], key=str)
