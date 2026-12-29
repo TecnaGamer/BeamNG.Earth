@@ -1485,5 +1485,71 @@ class FreezeAfterInitTest(Base):
         self.assertEqual(self._run(md=False), ["init", "anchor"])
         self.assertEqual(self._run(retry="14/1/2", md=False), ["init_late", "anchor"])
 
+class OneWeek(unittest.TestCase):
+    """build.py: one week for every place of a fill (keep_pins), and a corpus short of an input told apart from a
+    failure (INCOMPLETE; 2026-12-29)."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(__import__("shutil").rmtree, self.tmp, ignore_errors=True)
+        self.cache = os.path.join(self.tmp, "cache")
+        os.makedirs(self.cache)
+
+    def _pin(self, name, week):
+        d = os.path.join(self.cache, "pagesdata", name)
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, "manifest.json"), "w") as f:
+            json.dump({"built": week}, f)
+
+    def _weeks(self):
+        return {p.parent.name: json.loads(b)["built"] for p, (b, _m) in build.read_pins(self.cache).items()}
+
+    def test_a_refreshed_pin_is_put_back_and_a_new_dataset_kept(self):
+        self._pin("osmtags", "w1")
+        pins = build.read_pins(self.cache)
+        self._pin("osmtags", "w2")
+        self._pin("lanes", "w2")
+        pins, back = build.keep_pins(self.cache, pins)
+        self.assertEqual((self._weeks(), back), ({"osmtags": "w1", "lanes": "w2"}, ["osmtags"]))
+        self._pin("lanes", "w3")
+        self.assertEqual(build.keep_pins(self.cache, pins)[1], ["lanes"])
+        self.assertEqual(self._weeks(), {"osmtags": "w1", "lanes": "w2"})
+
+    def _build(self, rcs, online=False, new_week=False):
+        """build() with the place processes' exit codes rcs, each refreshing the pin: (exit code, weeks each read)."""
+        import types
+        read = []
+
+        def run(cmd, **k):
+            read.append(self._weeks().get("osmtags"))
+            self._pin("osmtags", f"new{len(read)}")
+            return types.SimpleNamespace(returncode=rcs[len(read) - 1])
+        a = types.SimpleNamespace(online=online, new_week=new_week, cache=self.cache, out=os.path.join(self.tmp, "o"),
+                                  places="", server_dir=self.tmp, warm=None, fanout=None, stage_share=None,
+                                  revisit="off", tiles=None, script=None)
+        os.makedirs(a.out)
+        with mock.patch.object(pcommon, "places", lambda n: [(f"p{i}", {}) for i in range(len(rcs))]), \
+                mock.patch.object(pcommon, "work_copy", lambda s, d: self.cache if online else os.path.join(self.tmp, "w")), \
+                mock.patch.object(pcommon, "publish_place", lambda *x: None), \
+                mock.patch.object(build, "tree_iso_tag", lambda d: None), \
+                mock.patch.object(build.subprocess, "run", run), mock.patch("builtins.print"):
+            return build.build(a, self.tmp), read
+
+    def test_every_place_of_a_fill_reads_one_week(self):
+        self._pin("osmtags", "w1")
+        self.assertEqual(self._build([0, 0, 0], online=True), (0, ["w1"] * 3))
+        self.assertEqual(self._weeks(), {"osmtags": "w1"})
+
+    def test_new_week_drops_the_pins_once(self):
+        self._pin("osmtags", "w1")
+        self.assertEqual(self._build([0, 0, 0], online=True, new_week=True), (0, [None, "new1", "new1"]))
+
+    def test_exit_codes(self):
+        self.assertEqual(self._build([0, build.INCOMPLETE])[0], build.INCOMPLETE)
+
+    def test_a_failure_beside_a_short_place_is_a_failure(self):
+        self.assertEqual(self._build([1, build.INCOMPLETE])[0], 1)
+
+
 if __name__ == "__main__":
     unittest.main()
