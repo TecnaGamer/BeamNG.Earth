@@ -545,3 +545,71 @@ pub fn underpass_offsets<'py>(
     }
     out.into_pyarray(py)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TOL: f64 = 2.0;
+    const FLAT: f64 = 12.0;
+    const GRADE: f64 = 0.08;
+
+    /// `through` with line 0 lowered by dip(arc) and every other line at its own height.
+    fn follow(pts: &[Vec<(f64, f64)>], hold: &[bool], dip: impl Fn(f64) -> f64) -> HashMap<usize, Vec<(f64, f64)>> {
+        through(pts, hold, vec![0], &mut |l, s| if l == 0 { dip(s) } else { 0.0 }, TOL, FLAT, GRADE)
+    }
+
+    fn drop_at(f: &HashMap<usize, Vec<(f64, f64)>>, l: usize, s: f64) -> f64 {
+        f.get(&l).map_or(0.0, |at| followed(at, s, FLAT, GRADE))
+    }
+
+    /// (Hospental) A driveway whose middle passes the end of a road lowered 1.8 m: it lies at the road's height there and
+    /// climbs back at 8 % at most.
+    #[test]
+    fn a_road_through_the_junction_follows_the_lowered_one() {
+        let road = vec![(0.0, -60.0), (0.0, 0.0)];
+        let drive = vec![(-100.0, 1.0), (0.5, 1.0), (100.0, 1.0)];
+        let f = follow(&[road, drive], &[false; 2], |_| 1.8);
+        assert_eq!(drop_at(&f, 1, 100.0), 1.8);
+        assert_eq!(drop_at(&f, 1, 0.0), 0.0);
+        let z: Vec<f64> = (0..201).map(|s| drop_at(&f, 1, s as f64)).collect();
+        assert!(z.windows(2).all(|w| (w[1] - w[0]).abs() <= GRADE + 1e-9), "{z:?}");
+    }
+
+    /// Two roads crossing: with a point both have there (the map's junction) the other follows, without one it is a
+    /// bridge the map does not name.
+    #[test]
+    fn a_crossing_needs_the_maps_junction() {
+        let joined = |both: bool| {
+            let mut other = vec![(-50.0, 0.0), (50.0, 0.0)];
+            if both { other.insert(1, (0.0, 0.0)); }
+            follow(&[vec![(0.0, -50.0), (0.0, 0.0), (0.0, 50.0)], other], &[false; 2], |_| 3.0)
+        };
+        assert_eq!(drop_at(&joined(true), 1, 50.0), 3.0);
+        assert!(joined(false).is_empty());
+    }
+
+    /// A street that ends on the lowered road's middle comes down to it; the street joined to that one's far end, 30 m
+    /// on, takes what is left there. One 5 m off meets neither.
+    #[test]
+    fn a_street_ending_on_the_lowered_road_hands_it_on() {
+        let road = vec![(0.0, -80.0), (0.0, 80.0)];
+        let l = [road, vec![(1.0, 0.0), (31.0, 0.0)], vec![(31.0, 0.0), (31.0, 90.0)], vec![(5.0, 20.0), (60.0, 20.0)]];
+        let f = follow(&l, &[false; 4], |_| 3.0);
+        assert_eq!(drop_at(&f, 1, 0.0), 3.0);
+        let left = drop_at(&f, 1, 30.0);
+        assert!(left > 1.0 && left < 3.0, "{left}");
+        assert!((drop_at(&f, 2, 0.0) - left).abs() < 1e-9);
+        assert!(!f.contains_key(&3));
+    }
+
+    /// A road held (a motorway's) never follows, nor one already most of the way down.
+    #[test]
+    fn a_held_road_and_one_in_the_dip_keep_theirs() {
+        let l = [vec![(0.0, -60.0), (0.0, 0.0)], vec![(-100.0, 0.0), (100.0, 0.0)]];
+        assert!(follow(&l, &[false, true], |_| 3.0).is_empty());
+        let own = |mine: f64| through(&l, &[false; 2], vec![0], &mut |l, _| if l == 0 { 3.0 } else { mine }, TOL, FLAT, GRADE);
+        assert!(own(1.6).is_empty());
+        assert_eq!(drop_at(&own(1.4), 1, 100.0), 3.0);
+    }
+}

@@ -155,16 +155,17 @@ fn too_short() -> PyErr {
 /// OSM's (osm_fn(), where has_osm). A value is a candidate where the rule rejects it with one lane (maybe); with none,
 /// no lanes asked. Each candidate's lanes: lane_evidence(home)[j] of home_copy(feats, i) -> (home, j), else
 /// lane_evidence(feats)[i] (asked once, before the first). Tested: candidates with lanes, or trunks (not links) without,
-/// not one-way; with none left, none rejected; else each source's rule rejects with those lanes, among them.
+/// two-way, and (ramps) one-way links, motorways and trunks with lanes; with none left, none rejected; else each
+/// source's rule rejects with those lanes, among them.
 #[pyfunction]
 #[pyo3(signature = (feats, n, names, attrs, oneway_fn, links_fn, rules_fn, wt, nw, ow, osm_fn, factor,
-                    lane_evidence, home_copy))]
+                    lane_evidence, home_copy, ramps))]
 #[allow(clippy::too_many_arguments)]
 pub fn width_rejected<'py>(py: Python<'py>, feats: Bound<'py, PyAny>, n: usize, names: Vec<String>,
                            attrs: Bound<'py, PyAny>, oneway_fn: Bound<'py, PyAny>, links_fn: Bound<'py, PyAny>,
                            rules_fn: Bound<'py, PyAny>, wt: Option<Bound<'py, PyAny>>, nw: usize,
                            ow: Option<Bound<'py, PyAny>>, osm_fn: Bound<'py, PyAny>, factor: f64,
-                           lane_evidence: Bound<'py, PyAny>, home_copy: Bound<'py, PyAny>)
+                           lane_evidence: Bound<'py, PyAny>, home_copy: Bound<'py, PyAny>, ramps: bool)
                            -> PyResult<(Bound<'py, PyAny>, Bound<'py, PyAny>)> {
     let np = py.import("numpy")?;
     // (the input contract: attrs an exact dict, each column read checked where it is read; nw the facade's
@@ -279,12 +280,19 @@ pub fn width_rejected<'py>(py: Python<'py>, feats: Bound<'py, PyAny>, n: usize, 
         };
         lanes.set_item(i, v)?;
     }
-    // (no lane data anywhere on the road: only a trunk is tested, as two lanes; a one-way carriageway keeps its width)
+    // (no lane data anywhere on the road: only a trunk is tested, as two lanes; a one-way street keeps its width: parking
+    // and room beside its lanes)
     let guess: Vec<bool> = (0..n).map(|k| cls_s[k] == "trunk").collect();
     let guess = guess.into_pyarray(py).into_any().bitand(link.call_method0("__invert__")?)?;
     let lanes_pos = lanes.rich_compare(0i64, pyo3::basic::CompareOp::Gt)?;
     let maybe = maybe.call_method1("__iand__", (lanes_pos.bitor(&guess)?,))?;
-    let maybe = maybe.call_method1("__iand__", (oneway.call_method1("astype", (&pybool,))?.call_method0("__invert__")?,))?;
+    let one_way = oneway.call_method1("astype", (&pybool,))?;
+    let fast: Vec<bool> = (0..n).map(|k| cls_s[k] == "trunk" || cls_s[k] == "motorway").collect();
+    let mut tested = one_way.call_method0("__invert__")?;
+    if ramps {
+        tested = tested.bitor(lanes_pos.bitand(link.bitor(fast.into_pyarray(py))?)?)?;
+    }
+    let maybe = maybe.call_method1("__iand__", (tested,))?;
     if !maybe.call_method0("any")?.is_truthy()? {
         return Ok(out());
     }

@@ -64,6 +64,22 @@ class UnderpassProfilesTest(TestCase):
         self.assertLess(float(offsets[0].min()), -4.9)
         np.testing.assert_array_equal(offsets[1], np.zeros(len(nearby)))
 
+    def test_road_through_the_junction_follows_the_lowered_one(self):
+        """A driveway whose middle passes the junction of two lowered roads (Hospental, 46.62053 8.57108: it stood 1.8 m
+        over their lanes) comes down to them; one held (a motorway) does not, and the lowered roads' dip is the same."""
+        lines = [line((-300, 0), (0, 0)), line((0, 0), (300, 0)), line((1, -150), (1, 150))]
+        reqs = [(0, 290.0, 4.0)]
+        got = grading.underpass_offsets(lines, reqs)
+        held = grading.underpass_offsets(lines, reqs, None, [False, False, True])
+        for a, b in zip(got[:2], held[:2]):
+            np.testing.assert_array_equal(a, b)
+        np.testing.assert_array_equal(held[2], np.zeros(len(lines[2])))
+        y = lines[2][:, 1]
+        self.assertAlmostEqual(float(got[2][np.argmin(np.abs(y))]), float(got[1][0]), delta=0.05)
+        self.assertLess(float(got[1][0]), -3.5)
+        self.assertLessEqual(float(np.max(np.abs(np.diff(got[2]) / np.diff(y)))), grading.UNDER_THROUGH_GRADE + 1e-6)
+        np.testing.assert_array_equal(got[2][[0, -1]], [0.0, 0.0])
+
     def test_true_loose_ends_stay_pinned(self):
         xy = line((0, 0), (100, 0))
         offset, = grading.underpass_offsets([xy], [(0, 50.0, 4.0)])

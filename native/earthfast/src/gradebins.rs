@@ -1319,6 +1319,40 @@ mod tests {
         assert!(cross == was && cross < -1.0, "a crossing road keeps its ground: {cross} {was}");
     }
 
+    /// (#1681, Bran) A slip road (rank 112, 1 m) along +y, two pieces of a trunk road 9 m to its right: up to y = 0 at
+    /// 0 m, from there at 2 m. The ground along the slip road's middle goes from the one to the other with no step, and
+    /// at a piece's painted edge it is that piece's.
+    #[test]
+    fn a_slip_road_turns_from_one_higher_road_to_the_other() {
+        let nan = f64::NAN;
+        let a = arr2(&[[0.0, -60.0], [9.0, -60.0], [9.0, 0.5]]);
+        let b = arr2(&[[0.0, 60.0], [9.0, -0.5], [9.0, 60.0]]);
+        let z = arr1(&[1.0, 0.0, 2.0]);
+        let (h, rh, flat) = (arr1(&[4.5, 5.0, 5.0]), arr1(&[3.5, 4.0, 4.0]), arr1(&[0.0; 3]));
+        let (rid, rk) = (arr1(&[1i64, 2, 3]), arr1(&[RANK_BUILT + 12, RANK_BUILT + 16, RANK_BUILT + 16]));
+        let zero = arr1(&[0u8; 3]);
+        let (cut, abut_d) = (arr2(&[[nan; 6]; 3]), arr2(&[[nan; 2]; 3]));
+        let s = Segs { a: a.view(), b: b.view(), za: z.view(), zb: z.view(), width_delta: None, h: h.view(), rh: rh.view(),
+                       rid: rid.view(), rk: rk.view(), abut: zero.view(), cut: cut.view(), ba: flat.view(), bb: flat.view(),
+                       steep: zero.view(), link: zero.view(), abut_d: abut_d.view() };
+        let at = |x: f64, ys: &[f64]| {
+            let (px, py) = (arr1(&vec![x; ys.len()]), arr1(ys));
+            let base = arr1(&vec![1.0; ys.len()]);
+            let got = bucketed(px.view(), py.view(), base.view(), &s, &prm(), None);
+            let bins = binned(px.view(), py.view(), base.view(), &s, &prm(), None, 8.0);
+            assert!(got.iter().zip(&bins).all(|(u, v)| u.to_bits() == v.to_bits()));
+            got
+        };
+        let ys: Vec<f64> = (-80..=80).map(|i| 0.25 * i as f64).collect();
+        for x in [0.0, 1.5, 3.0] {
+            let z = at(x, &ys);
+            assert!(z.windows(2).all(|w| (w[1] - w[0]).abs() < 0.2), "{x}: {z:?}");
+            assert!(z[0] < 0.9 && z[160] > 1.1, "{x}: beside one piece alone it leans to it: {} {}", z[0], z[160]);
+        }
+        let edge = at(4.99, &[-20.0, 20.0]);
+        assert!(edge[0].abs() < 0.02 && (edge[1] - 2.0).abs() < 0.02, "{edge:?}");
+    }
+
     /// A motorway's open cut (0 m, rank 118) along +y to a tunnel's mouth at (0, 0), the tunnel's floor 4 m on from it
     /// (no rank; flagged TUNNEL_MOUTH or not) and a street (rank 114) up m over the motorway along it, 16 m to its
     /// left: the ground off m right of the street's middle line, y m past the mouth.
