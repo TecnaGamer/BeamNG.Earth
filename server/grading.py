@@ -3664,8 +3664,19 @@ class _Planner:
             if drivefeat.ENDS and plans:
                 # the mapped turning circles' bulbs and passing places held at their roads' heights (roadends.py)
                 try:
+                    import roadcorners
                     import roadends
-                    epads = roadends.corner_pads(roadends.rows_of(pparts, self.frame), self.frame)
+                    # Read the same urban-road specs and neighbouring road candidates as the renderer.
+                    import countrybounds
+                    import europeinfra
+                    import navgraph
+                    urban = getattr(self.store, "roadend_urban", None)
+                    country = countrybounds.bundled().at(*key.center())
+                    left_hand = country in navgraph.LEFT_HAND or country in europeinfra.LEFT_HAND
+                    cells = [feats] + [cell.layers.get("roads") for cell in
+                                       mapcells.load_cells(self.md, key.neighbours(), ("roads",))]
+                    _, _, corners = roadcorners.source(cells, urban, self.widths, self.frame, left_hand, bounds=box)
+                    epads = [pad for pad in corners if pad.get("drive_pad")]
                     eplans = roadends.grade(epads, plans[:len(pspecs)])
                     plans.extend(eplans)
                     pclip.extend([True] * len(eplans))
@@ -9625,8 +9636,9 @@ class PlanStore:
     first use. mapdata, elev (lat, lon -> m at PROFILE_ZOOM, raw), widths as the Grader's; wet, dem, shared (the
     planners' settings) set after it is made, as on a Grader (which forwards them here)."""
 
-    def __init__(self, mapdata, elev, widths=None):
+    def __init__(self, mapdata, elev, widths=None, roadend_urban=None):
         self.md, self.elev, self.widths = mapdata, elev, widths
+        self.roadend_urban = roadend_urban
         global _ACTIVE_STORE
         _ACTIVE_STORE = self
         self.wet = None

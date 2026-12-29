@@ -13,6 +13,7 @@ import hashlib
 import io
 import itertools
 import json
+from functools import lru_cache
 import zipfile
 import logging
 import os
@@ -551,6 +552,33 @@ XSEC_DIR = os.environ.get("BNE_LANES_XSEC_DIR") or None
 XSEC_ATTR = "osm_xsec"
 
 
+@lru_cache(maxsize=8)
+def _local_xsec_build(path):
+    """Pin the manifest from the local --xsec build for this server run."""
+    try:
+        with open(os.path.join(path, "manifest.json"), "rb") as fh:
+            data = fh.read(1_000_001)
+        manifest = json.loads(data) if len(data) <= 1_000_000 else None
+        if not isinstance(manifest, dict) or not isinstance(manifest.get("built"), str) or not manifest["built"]:
+            raise ValueError("invalid cross-section build manifest")
+    except (FileNotFoundError, ValueError) as exc:
+        log.warning("Ignoring local lane cross-sections until restart. Rebuild their manifest in %s (%s)", path, exc)
+        return None
+    return hashlib.sha256(data).hexdigest()
+
+
+def xsec_identity():
+    if not XSEC_ON or not XSEC_DIR:
+        return None
+    try:
+        return _local_xsec_build(os.path.abspath(XSEC_DIR))
+    except (OSError, ValueError) as exc:
+        import revisit
+        revisit.fault()
+        log.debug("local lane cross-section manifest: %s", exc)
+        return None
+
+
 class XsecTable:
     """A shard's "xsec" table: {"keys": [k...], "sets": [[value or None per key]...], "ids": way ids sorted and
     delta-coded, "set": the set of each}: get_many(way ids) -> [{key: value} or None]."""
@@ -562,7 +590,7 @@ class XsecTable:
         return _tag_index().rt_xsec_get_many(sys.modules[__name__], self, ids)
 
 
-_XSEC_LOCAL = {}            # (x, y) -> XsecTable or None (BNE_LANES_XSEC_DIR's shards)
+_XSEC_LOCAL = {}            # (manifest digest, x, y) -> XsecTable or None
 
 
 def xsec_table(sh, key):
@@ -581,6 +609,8 @@ LANE_COLUMNS = ("lanes", "turn:lanes", "turn:lanes:forward", "turn:lanes:backwar
 # Germany's road rules (tools/build_lane_tags.py: the lane shards' "rules", never in their "ways"), attrs lane_attr(k):
 # kept apart from LANE_COLUMNS, which the markings read as lane data (roads.lane_tags, LANE_PARTS)
 RULE_COLUMNS = ("priority_road", "zone:maxspeed")
+SIDEWALK_COLUMNS = ("sidewalk:left", "sidewalk:right", "sidewalk:both")
+KERB_COLUMNS = ("kerb", "kerb:left", "kerb:right", "kerb:both")
 
 
 # per road feature of several ways: [(start, end, way id, its tags)], else None. The tags are the shard's own (Ways'
@@ -804,7 +834,8 @@ class LaneTags(Shards):
         ways = sh.get("ways", {})
         rec = feats.attrs.get("src_record")
         n = len(feats)
-        cols = {c: np.empty(n, object) for c in LANE_COLUMNS}     # (all None)
+        columns = LANE_COLUMNS + SIDEWALK_COLUMNS + KERB_COLUMNS
+        cols = {c: np.empty(n, object) for c in columns}     # (all None)
         if rec is not None and ways:
             if isinstance(ways, Ways):          # (each distinct tag set once: the rows of its roads)
                 recs = rec[road] if isinstance(rec, np.ndarray) else [str(rec[i]) for i in road]
@@ -828,7 +859,7 @@ class LaneTags(Shards):
             if keep.any():
                 m = keep[inv]
                 rows, inv = rows[m], inv[m]
-                for c in LANE_COLUMNS:
+                for c in columns:
                     vals = [t[c] if c in t else None for t in ts]
                     if all(v is None for v in vals):
                         continue
@@ -836,8 +867,9 @@ class LaneTags(Shards):
                     for j, v in enumerate(vals):
                         tab[j] = v
                     cols[c][rows] = tab[inv]
-        for c in LANE_COLUMNS:
-            feats.attrs[lane_attr(c)] = cols[c]
+        for c in columns:
+            if c in LANE_COLUMNS or any(v is not None for v in cols[c]):
+                feats.attrs[lane_attr(c)] = cols[c]
         # (the road rules of the way covering most of a feature, as the columns above: kept apart from them and from
         # LANE_PARTS, which the markings read as lane data)
         rules = sh.get("rules")
@@ -891,6 +923,8 @@ class LaneTags(Shards):
                      if lon0 - pad <= lo <= lon1 + pad and lat0 - pad <= la <= lat1 + pad]
         feats.__dict__["_sign_nodes"] = found
         if XSEC_ON:             # (the road system's cross-sections: the street tags of the way covering most of a road)
+            import revisit
+            faults = revisit.thread_faults()
             col = np.full(n, None, object)
             xs = xsec_table(sh, key)
             if xs is not None and rec is not None:
@@ -899,6 +933,8 @@ class LaneTags(Shards):
             feats.attrs[XSEC_ATTR] = col
         import roadlanes
         roadlanes.invalidate(feats)
+        if XSEC_ON and revisit.thread_faults() != faults:
+            return False        # the local fallback could not be read, so MapData retries the join
 
 
 def sign_nodes(feats):
