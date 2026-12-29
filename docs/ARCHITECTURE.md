@@ -1738,8 +1738,11 @@ position; vehicles see water they drive into, but not water that appears around 
   **Woods in a lake's cells** (`Ground::wood`): an island or a wooded shore in a cell that is part water is as dark
   and as smooth in the summer photo as the lake, but it stands out of it. A texel is wood where the ground lies more
   than about 3 m above the lowest within 235 m and is not as level as water (a green lake above a dam or a lower lake is
-  no wood) and its photo is greener than red and hardly bluer than green: the texel's own colour, at coarse texels the mean
-  of the 5 x 5 round it, as the crowns' rule has it. No texel farther off counts. Once the lake freezes such a texel is
+  no wood) and its photo is greener than red and hardly bluer than green, both over half of the texels there (`Woods`):
+  blocks of 8 x 8 texels (4, 2 where 8 are wider than 40 m), blended. By the texel alone a wood had white squares (a
+  photo's colour is a JPEG's blocks) and its shore a ragged edge. The blocks are counted along the frame's texels, and
+  a far texture's gutter holds a whole one, so two neighbours have the same; coarser texels than 20 m go by their own
+  colour, the 5 x 5 mean of the crowns' rule. Once the lake freezes such a texel is
   land, with the land's snow; as long as it is open nothing changes. A global tile's texels are measured in its own frame,
   so its snow is the same from every anchor and in a worker (`earthd.Server.snow_where`).
   The heights are a read of their own (`snowcover.lake_ground`, an array: elevations 30 to 60 m apart, as far past the

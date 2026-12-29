@@ -150,7 +150,7 @@ fn islands(seed: u64, scenes: usize, px: usize, p: SnowParams) -> u64 {
     let mut h = crate::snow::Fnv::new();
     let mut r = Random(seed);
     for _ in 0..scenes {
-        let size = [3000.0, 6000.0][r.next(2) as usize];
+        let size = [400.0, 1200.0, 3000.0, 6000.0][r.next(4) as usize];     // (blocks of 8 and of 2 texels, and none: Woods)
         let v = Array2::from_shape_fn((60, 60), |(j, i)| if (18..42).contains(&j) && (20..44).contains(&i) { r.within(60, 245) } else { 0 } as u8);
         let half = (size * 0.5) as i64;
         let all: Vec<Island> = (0..9).map(|_| (r.within(-half, half) as f64, r.within(-half, half) as f64, r.within(40, 500) as f64,
@@ -705,9 +705,8 @@ mod tests {
     }
 
     #[test]
-    fn a_wood_is_told_by_its_own_texel() {
-        // round 6's review: a mean over the texels near by was another in each of two textures. A wood is asked of a point, its
-        // colour and the heights round it: nothing of the texture's, not its corner nor its size
+    fn a_wood_is_told_by_its_place_and_its_colour() {
+        // a point, its colour and the heights round it: nothing of the texture's, not its corner nor its size
         let islands = [(-100.0, 60.0, 260.0, 7.0), (1500.0, 40.0, 180.0, 5.0), (-1400.0, -1500.0, 500.0, 9.0)];
         let h = |x: f64, y: f64| 120.0 + island_height(&islands, x, y);
         let colour = |c: [u8; 3]| (c[0] as f64, c[1] as f64, c[2] as f64);
@@ -729,7 +728,58 @@ mod tests {
         }
         assert!(woods > 50, "{woods}");
         assert!(whole.wood(-100.0, 60.0, colour(WOOD)) == 1.0 && whole.wood(700.0, 700.0, colour(WOOD)) == 0.0);
-        assert_eq!(ground(6000.0, 120.0, h).wood(-100.0, 60.0, colour(WOOD)), 0.0, "heights too far apart to tell");
+        assert_eq!(ground(6000.0, 120.0, h).known, 0.0, "heights too far apart to tell");
+    }
+
+    #[test]
+    fn a_wood_s_blocks_are_the_frame_s() {
+        // round 6's review: a mean over the texels near by, cut by the texture's edge, was another in each of two textures. Of
+        // two neighbours with a gutter of 8 texels, each has the same wood at every texel both show but its 4 outermost,
+        // whatever the photo; a clearing of a few texels makes no hole in it and one of many does
+        let h = |x: f64, y: f64| 120.0 + 10.0 * (x / 120.0).dsin() * (y / 95.0 + 1.5).dsin();
+        let g = ground(4000.0, 45.0, h);
+        let photo = |i: i64, j: i64| {
+            let mut r = Random(((i / 5) * 7919 + (j / 3) * 104729 + (1 << 40)) as u64);
+            if r.next(100) < 55 { WOOD } else { [120, 100, 80] }
+        };
+        for (t, k) in [(1.0, 8), (2.0, 8), (4.0, 8), (8.5, 4), (17.0, 2), (34.0, 1)] {
+            let px = 80i64;
+            // (texel (0, 0) of a texture whose corner is world texel (north row, west column))
+            let make = |row: i64, col: i64| -> Vec<u8> {
+                (0..px * px).flat_map(|q| photo(row + q / px, col + q % px)).collect()
+            };
+            let side = |row: i64, col: i64| (col as f64 * t, -(row + px) as f64 * t, px as f64 * t);
+            let (row, col) = (-40i64, -56i64);                     // (tiles of 64 texels, 8 past their edges)
+            let (own, east, south) = (make(row, col), make(row, col + 64), make(row + 64, col));
+            let mut a = Woods::new(&g, &own, px as usize, side(row, col));
+            let mut b = Woods::new(&g, &east, px as usize, side(row, col + 64));
+            let mut c = Woods::new(&g, &south, px as usize, side(row + 64, col));
+            assert_eq!((a.k, b.k, c.k), (k, k, k), "{t}");
+            assert_eq!(Woods::new(&g, &own, px as usize, side(-43, -53)).first, [43 % k, 53 % k], "the frame's blocks: {t}");
+            let mut seen = (0, 0);
+            for u in 4..12usize {
+                for v in 0..px as usize {
+                    let of = |i: i64, j: i64| { let p = photo(i, j); (p[0] as f64, p[1] as f64, p[2] as f64) };
+                    let e = of(row + v as i64, col + 64 + u as i64);
+                    let (x, y) = (a.at(v, 64 + u, e), b.at(v, u, e));
+                    assert!((x - y).abs() < 1e-6, "east {t} {v} {u}: {x} {y}");
+                    let e = of(row + 64 + u as i64, col + v as i64);
+                    let (z, w) = (a.at(64 + u, v, e), c.at(u, v, e));
+                    assert!((z - w).abs() < 1e-6, "south {t} {v} {u}: {z} {w}");
+                    seen = (seen.0 + (x > 0.9) as usize, seen.1 + (x < 0.1) as usize);
+                }
+            }
+            assert!(seen.0 > 20 && seen.1 > 20, "{t}: woods and clearings {seen:?}");
+        }
+        let holed = |n: usize| {
+            let px = 128usize;
+            let src: Vec<u8> = (0..px * px).flat_map(|q| {
+                let (i, j) = (q / px, q % px);
+                if i.abs_diff(64) < n && j.abs_diff(64) < n { [120, 100, 80] } else { WOOD }
+            }).collect();
+            Woods::new(&g, &src, px, (-128.0, -128.0, 256.0)).at(64, 64, (0.0, 0.0, 0.0))
+        };
+        assert_eq!((holed(3), holed(16)), (1.0, 0.0));
     }
 
     fn grids(v: &Array2<u8>) -> WaterShare {
@@ -1017,5 +1067,5 @@ mod tests {
 
     const LAKES: u64 = 13407543114313269930;
     /// snowlook_selftest(1, 8, 96), the same number on Linux and Windows (test_snowcover.py LOOK_SELFTEST is the same one).
-    const GOLDEN: u64 = 14404491643488296179;
+    const GOLDEN: u64 = 4310434289982723571;
 }

@@ -106,7 +106,8 @@ const LAKE_SOME: (f64, f64) = (0.05, 0.1);
 const LAKE_GB: (f64, f64) = (0.03, 0.06);
 /// Wood in a frozen lake's cells (Ground::wood): the ground at least this much (m) above the lowest within WOOD_LOW_M and
 /// not as level as water (WOOD_LEVEL, m between the highest and the lowest of the 3 x 3 heights: a lake above a dam), and
-/// the photo (the colour the crown rule reads there) greener than red (G - R) and hardly bluer than green (G - B, 0..1).
+/// the photo greener than red (G - R) and hardly bluer than green (G - B, 0..1), and all that over WOOD_SHARE of the block of
+/// texels there (Woods; coarse texels: of the texel itself, by the colour the crown rule reads).
 /// Told from heights up to WOOD_NODES apart (less and less, the farther), and from none coarser: there a steep shore's
 /// height reaches out over the lake. (Lakes are flat to 0.1 to 0.35 m in the DEM, the woods beside
 /// them 3 to 20 m up; ten lakes tuned on, six held out.)
@@ -116,6 +117,11 @@ const WOOD_LEVEL: (f64, f64) = (0.4, 1.0);
 const WOOD_GR: (f64, f64) = (0.02, 0.04);
 const WOOD_GB: (f64, f64) = (-0.045, -0.025);
 const WOOD_NODES: (f64, f64) = (60.0, 120.0);
+const WOOD_SHARE: (f64, f64) = (0.4, 0.6);
+/// A wood's blocks: at most this wide (m), and at most this many texels, a power of two: as many as a far texture has past
+/// its tile's edge (imagery.gutter), so the edge between two tiles cuts none.
+const WOOD_BLOCK_M: f64 = 40.0;
+const WOOD_BLOCK: usize = 8;
 /// How white a lake is by its share frozen (snowice.rs: 2, 4, 6, 8 eighths from 2, 5, 10 and 15 cm of ice): a smooth
 /// step from 0 to this. The share is a thickness, not an area: from 10 cm the lake is closed and carries the snow
 /// that lies beside it (winter Sentinel-2: Gull Lake, Lake Sils as white as the fields); thinner ice stays darker.
@@ -1358,7 +1364,75 @@ impl Ground {
     /// it is green.
     fn wood(&self, x: f64, y: f64, (r, g, b): (f64, f64, f64)) -> f64 {
         let green = smooth((g - r) / 255.0, WOOD_GR.0, WOOD_GR.1) * smooth((g - b) / 255.0, WOOD_GB.0, WOOD_GB.1);
-        if green * self.known <= 0.0 { 0.0 } else { self.known * green * smooth(self.rise_at(x, y), WOOD_RISE.0, WOOD_RISE.1) }
+        if green <= 0.0 { 0.0 } else { green * smooth(self.rise_at(x, y), WOOD_RISE.0, WOOD_RISE.1) }
+    }
+}
+
+/// The woods of one texture's frozen lakes: Ground::wood over blocks of k x k texels, blended between the four round a texel.
+/// The photo's colour is coarser than its texels (a JPEG's blocks, a clearing of ten metres), and by the texel alone a wood
+/// had white squares and its shore a ragged edge. The blocks are counted along the frame's own texels, not the texture's:
+/// two textures of a frame that share a block have the same one, and one the texture's edge cuts is not used.
+struct Woods<'a> {
+    ground: &'a Ground,
+    src: &'a [u8],
+    px: usize,
+    t: f64,
+    west: f64,
+    north: f64,
+    k: usize,
+    first: [usize; 2],      // the first whole block's texel: row, column
+    n: [usize; 2],          // whole blocks: rows, columns
+    mean: Vec<f64>,         // (made when asked for: NaN before)
+}
+
+impl<'a> Woods<'a> {
+    fn new(ground: &'a Ground, src: &'a [u8], px: usize, (x0, y0, size): (f64, f64, f64)) -> Woods<'a> {
+        let t = size / px as f64;
+        let mut k = WOOD_BLOCK;
+        while k > 1 && k as f64 * t > WOOD_BLOCK_M {
+            k /= 2;
+        }
+        let first = [-(y0 + size), x0].map(|at| (-(at / t).round() as i64).rem_euclid(k as i64) as usize);
+        let n = first.map(|a| px.saturating_sub(a) / k);
+        let k = if n[0] * n[1] == 0 { 1 } else { k };
+        let mean = if k > 1 { vec![f64::NAN; n[0] * n[1]] } else { Vec::new() };
+        Woods { ground, src, px, t, west: x0, north: y0 + size, k, first, n, mean }
+    }
+
+    fn block(&mut self, a: usize, b: usize) -> f64 {
+        let q = a * self.n[1] + b;
+        if self.mean[q].is_nan() {
+            let (i0, j0, mut sum) = (self.first[0] + a * self.k, self.first[1] + b * self.k, 0.0);
+            for i in i0..i0 + self.k {
+                for j in j0..j0 + self.k {
+                    let c = &self.src[(i * self.px + j) * 3..][..3];
+                    sum += self.ground.wood(self.west + (j as f64 + 0.5) * self.t, self.north - (i as f64 + 0.5) * self.t,
+                                            (c[0] as f64, c[1] as f64, c[2] as f64));
+                }
+            }
+            self.mean[q] = sum / (self.k * self.k) as f64;
+        }
+        self.mean[q]
+    }
+
+    /// How far texel (i, j) is a wood, 0..1; own: the colour the crown rule reads there, for texels too coarse for blocks.
+    fn at(&mut self, i: usize, j: usize, own: (f64, f64, f64)) -> f64 {
+        let g = self.ground;
+        if g.known <= 0.0 {
+            return 0.0;
+        }
+        if self.k == 1 {
+            return g.known * g.wood(self.west + (j as f64 + 0.5) * self.t, self.north - (i as f64 + 0.5) * self.t, own);
+        }
+        let node = |q: usize, d: usize| {
+            let v = ((q as f64 + 0.5 - self.first[d] as f64) / self.k as f64 - 0.5).clamp(0.0, (self.n[d] - 1) as f64);
+            let a = v.floor() as usize;
+            (a, (a + 1).min(self.n[d] - 1), v - a as f64)
+        };
+        let ((a0, a1, fa), (b0, b1, fb)) = (node(i, 0), node(j, 1));
+        let north = self.block(a0, b0) * (1.0 - fb) + self.block(a0, b1) * fb;
+        let south = self.block(a1, b0) * (1.0 - fb) + self.block(a1, b1) * fb;
+        g.known * smooth(north * (1.0 - fa) + south * fa, WOOD_SHARE.0, WOOD_SHARE.1)
     }
 }
 
@@ -1610,6 +1684,7 @@ impl SnowLook {
         // texel window, not the texel alone (one texel's JPEG block decided a crown and showed as squares)
         let coarse_w = smooth(t, p.struct_texel.0, p.struct_texel.1);
         let win = (coarse_w > 0.0).then(|| window_stats(src, px, 2));
+        let mut woods = self.ground.as_ref().filter(|_| wmask.is_none()).map(|g| Woods::new(g, src, px, self.area));
         let mut out = src.to_vec();
         let road_own = road.map(|r| r.as_standard_layout().into_owned());
         let road_s = road_own.as_ref().map(|r| r.as_slice().expect("standard layout"));
@@ -1760,11 +1835,8 @@ impl SnowLook {
                 // sky, darker than the summer photo's
                 let frozen = if still > 0.0 { ice() } else { 0.0 };
                 // (a wood in the lake is no part of it)
-                let lake = match &self.ground {
-                    Some(ground) if still * frozen > 0.0 && wmask.is_none() => {
-                        let (x, y) = (x0 + (j as f64 + 0.5) * t, y0 + size - (i as f64 + 0.5) * t);
-                        lake * (1.0 - ground.wood(x, y, (cr, cgg, cb)))
-                    }
+                let lake = match &mut woods {
+                    Some(woods) if still * frozen > 0.0 => lake * (1.0 - woods.at(i, j, (cr, cgg, cb))),
                     _ => lake,
                 };
                 let (ice_w, open_w) = water_split(water, lake, still, frozen);
