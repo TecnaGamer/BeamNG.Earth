@@ -1000,14 +1000,14 @@ ROADSYS_SURFACE_VERSION = 34
 #  - GitHub #514: a bridge that joins another is drawn at its own height up to the join (part.rs join_at), and a fork's
 #    nose stands where the trunk's bridge has begun (net.rs nose_past).
 # BNE_ROADSYS 28 (QP_FORMAT 17, 2026-12-28): no road dug under the sea for a crossing's floor (prof.rs off_sea, PR 2137).
-# BNE_ROADSYS 29 (SQ_FORMAT 15, QP_FORMAT 18; 28 is below), the eighth bridge batch, 2026-12-29:
+# BNE_ROADSYS 31 (SQ_FORMAT 15, QP_FORMAT 18; 29 and 30 are other branches'), the eighth bridge batch, 2026-12-29:
 #  - GitHub #511: that approach takes three quarters of the climb, not half (square.rs FILL_LIFT_SHARE);
 #  - a tram or bus road's bridge whose end lies down its embankment's slope begins at the slope's top (banks.rs, prof.rs
 #    level_banks), as the ground it is laid on does (grading.fill_abutment);
 #  - GitHub #896: the gap where two decks part is filled up to their noses (nosefill.rs), no hole in the lanes there.
 SWITCH_VERSIONS = {"BNE_LEVEL_SPACING": 5, "BNE_FAST_DECK_GROUND": 2, "BNE_UNDER_SPEED": 2, "BNE_FAST_GAP": 5,
                    "BNE_RACEWAY_DIG": 2, "BNE_DIRT_BUMP": 2, "BNE_DIRT_BANK": 2, "BNE_DECK_STRUCT": 5,
-                   "BNE_ROADSHAPE": 14, "BNE_DECK_SKEW": 1, "BNE_ROADSYS": 29, "BNE_ROADSYS_XSEC": 1,
+                   "BNE_ROADSHAPE": 14, "BNE_DECK_SKEW": 1, "BNE_ROADSYS": 31, "BNE_ROADSYS_XSEC": 1,
                    "BNE_ROADSYS_EMBANK": 1, "BNE_RURAL_BANK": 1, "BNE_ROAD_LIDAR": 1}
 
 

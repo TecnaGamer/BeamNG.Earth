@@ -694,6 +694,7 @@ pub fn build_with_skews<S: AsRef<[[f64; 4]]>, E>(place: &Place, quad: [[f64; 2];
     let mut ledges: BTreeSet<(u32, u32)> = BTreeSet::new();      // (a twin's edges, start and end, over the other deck)
     let mut incoming: BTreeMap<u32, usize> = BTreeMap::new();
     let mut ends: BTreeMap<u32, Vec<u32>> = BTreeMap::new();       // (the decks' own ends: edges with no strip, nosefill.rs)
+    let mut end_of: BTreeMap<u32, (i32, f64)> = BTreeMap::new();     // (a face at each: its feature and depth)
     for &(ti, fi, dep) in &kept {
         let tr = m.t[ti as usize];
         let i2 = |i: u32| { let q = m.v[i as usize]; [q[0], q[1]] };
@@ -706,14 +707,14 @@ pub fn build_with_skews<S: AsRef<[[f64; 4]]>, E>(place: &Place, quad: [[f64; 2];
             if !ccw { std::mem::swap(&mut a, &mut b); }
             let e = ekey(a, b);
             if uses.get(&e).copied().unwrap_or(0) != 1 { continue; }
-            if row_edges.contains(&e) { ends.entry(a).or_default().push(b); continue; }
+            if row_edges.contains(&e) { ends.entry(a).or_default().push(b); end_of.entry(a).or_insert((fi, dep)); continue; }
             let (pa, pb) = (pv(a), pv(b));
             let Some(dir) = unit(sub(pb, pa)) else { continue };
             let out = [dir[1], -dir[0]];
             let mid = scale(add(pa, pb), 0.5);
             let zm = (m.v[a as usize][2] + m.v[b as usize][2]) as f64 / 2000.0;
             grid.heights(&m.v, &m.t, add(mid, scale(out, COVER_OUT_M)), &mut hs);
-            if hs.iter().any(|&(_t, z)| absf(z - zm) <= COVER_DZ_M) { ends.entry(a).or_default().push(b); continue; }
+            if hs.iter().any(|&(_t, z)| absf(z - zm) <= COVER_DZ_M) { ends.entry(a).or_default().push(b); end_of.entry(a).or_insert((fi, dep)); continue; }
             // (M5: a twin is a kept face across a gap of at most TWIN_M once both decks are widened to their map's
             // paved half widths (the strips below): two 14 m carriageways 12 m apart are twins, the gap filled, not
             // two parapets each 2.5 m into the other's mapped lanes)
@@ -935,9 +936,15 @@ pub fn build_with_skews<S: AsRef<[[f64; 4]]>, E>(place: &Place, quad: [[f64; 2];
         }
         lines3.push(Edged { inner, outer, pts3, nrm, ledge, first });
     }
+    let slits = nosefill::slits(&sides, &ends, &pv);
     drop(sides);
     let mut fill: Vec<([u32; 3], i32, f64)> = Vec::new();
     let mut pockets: Vec<&nosefill::Pocket> = Vec::new();
+    let mut slits_n = 0usize;
+    let is_bare = |t: [[f64; 3]; 3], hs: &mut Vec<_>| nosefill::inside(t).iter().all(|c| {
+        kgrid.heights(&m.v, &m.t, [c[0], c[1]], hs);
+        !hs.iter().any(|&(_t, z): &(u32, f64)| absf(z - c[2]) <= TWIN_DZ_M)
+    });
     for n in 0..tries[0].len() {
         // (the whole of it, else its last metres: never over a face that lies in it, a third deck between the two)
         for q in [&tries[0][n], &tries[1][n]] {
@@ -954,11 +961,7 @@ pub fn build_with_skews<S: AsRef<[[f64; 4]]>, E>(place: &Place, quad: [[f64; 2];
             }
             let p: Vec<I2> = ids.iter().map(|&i| { let v = out.v[i as usize]; [mm(v[0]), mm(v[1])] }).collect();
             let Some(tris) = nosefill::triangles(&p) else { continue };
-            let bare = tris.iter().all(|t| nosefill::inside(t.map(|i| out.v[ids[i] as usize])).iter().all(|c| {
-                kgrid.heights(&m.v, &m.t, [c[0], c[1]], &mut hs);
-                !hs.iter().any(|&(_t, z)| absf(z - c[2]) <= TWIN_DZ_M)
-            }));
-            if !bare { continue; }
+            if !tris.iter().all(|t| is_bare(t.map(|i| out.v[ids[i] as usize]), &mut hs)) { continue; }
             let (f, d) = chains[q.x].4[nx - 1];
             for t in tris { fill.push(([ids[t[0]], ids[t[1]], ids[t[2]]], if f >= 0 { f } else { a.first }, d)); }
             for e in q.xi..nx { taken[q.x][e] = true; }
@@ -966,6 +969,17 @@ pub fn build_with_skews<S: AsRef<[[f64; 4]]>, E>(place: &Place, quad: [[f64; 2];
             pockets.push(q);
             break;
         }
+    }
+    for (v, on) in &slits {
+        if on.iter().any(|&(c, e)| taken[c][e]) { continue; }
+        let ids: Vec<u32> = v.iter().map(|&c| vid(c, &mut out)).collect();
+        let p: Vec<I2> = ids.iter().map(|&i| { let v = out.v[i as usize]; [mm(v[0]), mm(v[1])] }).collect();
+        let Some(tris) = nosefill::triangles(&p) else { continue };
+        if !tris.iter().all(|t| is_bare(t.map(|i| out.v[ids[i] as usize]), &mut hs)) { continue; }
+        let (f, d) = on.first().map(|&(c, e)| (chains[c].4[e].0.max(lines3[c].first), chains[c].4[e].1)).or_else(|| v.iter().find_map(|a| end_of.get(a).copied())).unwrap_or((-1, 0.0));
+        for t in tris { fill.push(([ids[t[0]], ids[t[1]], ids[t[2]]], f, d)); }
+        for &(c, e) in on { taken[c][e] = true; }
+        slits_n += 1;
     }
     for (ci, (ch, gaps, _sis, closed, own)) in chains.iter().enumerate() {
         let Edged { inner, outer, pts3, nrm, ledge, first } = &lines3[ci];
@@ -1012,7 +1026,7 @@ pub fn build_with_skews<S: AsRef<[[f64; 4]]>, E>(place: &Place, quad: [[f64; 2];
             out.runs.push(Run { p: vec![a, b], out: vec![[d[1], -d[0]]; 2], closed: false, feat: lines3[q.x].first });
         }
     }
-    if !pockets.is_empty() {
+    if !fill.is_empty() {
         // (the halves' outer vertices nothing uses any more)
         let mut to = vec![u32::MAX; out.v.len()];
         for t in &out.t { for &i in t { to[i as usize] = 0; } }
@@ -1045,8 +1059,8 @@ pub fn build_with_skews<S: AsRef<[[f64; 4]]>, E>(place: &Place, quad: [[f64; 2];
     out.fallback = fallback.into_iter().collect();
     let t4 = crate::cpu_now();
     out.json = format!(
-        "{{\"strokes\":{},\"skews\":{},\"skews_dropped\":{},\"rail_floors\":{},\"delivered\":{},\"knots_fixed\":{},\"blends\":{},\"blend_max_mm\":{:.1},\"gore_cuts\":{},\"mouth_rows\":{},\"faces\":{},\"dropped\":{},\"fallback\":{},\"runs\":{},\"twin_m\":{:.1},\"strip_tris\":{},\"pockets\":{},\"marks\":{},\"cpu_ms\":{{\"profile\":{:.3},\"heights\":{:.3},\"surface\":{:.3},\"decks\":{:.3},\"total\":{:.3}}}}}",
-        ns, skews_set, skews_dropped, net.rail_floors.len(), d.iter().filter(|&&x| x).count(), knots_fixed, blends, blend_max_mm, gore_cuts.len(), mouth_rows, kept.len(), dropped, out.fallback.len(), out.runs.len(), twin_m, strip_tris, pockets.len(), out.mt.len(),
+        "{{\"strokes\":{},\"skews\":{},\"skews_dropped\":{},\"rail_floors\":{},\"delivered\":{},\"knots_fixed\":{},\"blends\":{},\"blend_max_mm\":{:.1},\"gore_cuts\":{},\"mouth_rows\":{},\"faces\":{},\"dropped\":{},\"fallback\":{},\"runs\":{},\"twin_m\":{:.1},\"strip_tris\":{},\"pockets\":{},\"slits\":{},\"marks\":{},\"cpu_ms\":{{\"profile\":{:.3},\"heights\":{:.3},\"surface\":{:.3},\"decks\":{:.3},\"total\":{:.3}}}}}",
+        ns, skews_set, skews_dropped, net.rail_floors.len(), d.iter().filter(|&&x| x).count(), knots_fixed, blends, blend_max_mm, gore_cuts.len(), mouth_rows, kept.len(), dropped, out.fallback.len(), out.runs.len(), twin_m, strip_tris, pockets.len(), slits_n, out.mt.len(),
         (t1 - t0) * 1e3, (t2 - t1) * 1e3, (t3 - t2) * 1e3, (t4 - t3) * 1e3, (t4 - t0) * 1e3);
     Ok(out)
 }

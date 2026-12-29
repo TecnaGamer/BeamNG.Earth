@@ -18,6 +18,9 @@ pub const FILL_LEDGE_M: f64 = 3.0;
 /// m and edges at most of the road's end across the gap (the widest gap of twins: deck.rs TWIN_M and both decks widened)
 pub const END_M: f64 = 20.0;
 const END_EDGES: usize = 40;
+/// m2 and m round of a hole with the decks' faces all round it, filled whatever stands on its edges
+pub const SLIT_M2: f64 = 1.5;
+const SLIT_M: f64 = 30.0;
 const SAMPLE_M: f64 = 0.5;
 const EDGE_M: f64 = 0.15;
 
@@ -98,6 +101,46 @@ pub fn find(sides: &[Side], ends: &BTreeMap<u32, Vec<u32>>, at: &dyn Fn(u32) -> 
         let shut = i > 0 && j < t.gap.len() && railed(s, i - 1) && railed(t, j);
         out.push(Pocket { x, xi: i, y, yi: j, end, shut, ring: false });
     }
+    out
+}
+
+/// The small holes with decks all round (a slit where the edges of two roads that part do not quite meet, 1.8 m by 0.15 m
+/// at the Fort Pitt Bridge): each its vertices, clockwise, and the chains' edges on it (chain, edge). ends: as find's.
+pub fn slits(sides: &[Side], ends: &BTreeMap<u32, Vec<u32>>, at: &dyn Fn(u32) -> P2) -> Vec<(Vec<u32>, Vec<(usize, usize)>)> {
+    type Edge = (u32, Option<(usize, usize)>);
+    let mut next: BTreeMap<u32, Vec<Edge>> = BTreeMap::new();
+    for (&a, l) in ends { for &b in l { next.entry(a).or_default().push((b, None)); } }
+    for (i, s) in sides.iter().enumerate() { for e in 0..s.gap.len() {
+        next.entry(s.v[e]).or_default().push((s.v[(e + 1) % s.v.len()], Some((i, e))));
+    } }
+    let mut seen: std::collections::BTreeSet<(u32, u32)> = Default::default();
+    let mut out = Vec::new();
+    for (&a, l) in &next { for &(b, own) in l {
+        if seen.contains(&(a, b)) { continue; }
+        let (mut v, mut on, mut to) = (vec![a], own.into_iter().collect::<Vec<_>>(), b);
+        let mut round = norm(sub(at(b), at(a)));
+        while to != a && round <= SLIT_M && v.len() < END_EDGES && !v.contains(&to) {
+            let Some(d) = unit(sub(at(to), at(*v.last().unwrap()))) else { break };
+            v.push(to);
+            // (the outline of the hole, on the right: at a vertex the edge turning farthest right, as in find)
+            let mut best: Option<(f64, Edge)> = None;
+            for &q in next.get(&to).into_iter().flatten() {
+                let Some(e) = unit(sub(at(q.0), at(to))) else { continue };
+                let (w, u) = (dot(d, [e[1], -e[0]]), dot(d, e));
+                let turn = if w <= 0.0 { 1.0 - u } else { u - 1.0 };
+                if best.map(|b| turn > b.0).unwrap_or(true) { best = Some((turn, q)); }
+            }
+            let Some((_, (c, o))) = best else { break };
+            round += norm(sub(at(c), at(to)));
+            on.extend(o);
+            to = c;
+        }
+        if to != a || v.len() < 3 { continue; }
+        for k in 0..v.len() { seen.insert((v[k], v[(k + 1) % v.len()])); }
+        let q = |e: usize| sub(at(v[e]), at(a));
+        let two: f64 = (1..v.len() - 1).map(|e| q(e + 1)[0] * q(e)[1] - q(e + 1)[1] * q(e)[0]).sum();
+        if two > 0.0 && two <= 2.0 * SLIT_M2 { out.push((v, on)); }
+    } }
     out
 }
 
@@ -183,6 +226,20 @@ fn simple(p: &[I2], id: &[usize]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_slit_with_decks_all_round() {
+        let p = [[-58.143, 72.240], [-59.641, 71.283], [-59.722, 71.411], [-70.0, 60.0]];
+        let at = |i: u32| p[i as usize];
+        let ends = |e: &[(u32, u32)]| { let mut m: BTreeMap<u32, Vec<u32>> = BTreeMap::new(); for &(a, b) in e { m.entry(a).or_default().push(b); } m };
+        assert_eq!(slits(&[], &ends(&[(0, 1), (1, 2), (2, 0)]), &at), [(vec![0, 1, 2], vec![])]);
+        // (one of its edges a chain's, and another road's edge leaving a corner)
+        let side = Side { v: &[1, 2], gap: &[0.0], ledge: &[false], closed: false };
+        assert_eq!(slits(&[side], &ends(&[(0, 1), (2, 0), (2, 3)]), &at), [(vec![0, 1, 2], vec![(0, 0)])]);
+        assert!(slits(&[], &ends(&[(0, 2), (2, 1), (1, 0)]), &at).is_empty(), "a small deck of its own is no hole");
+        let big = |i: u32| [[0.0, 0.0], [0.0, 2.0], [2.0, 0.0]][i as usize];
+        assert!(slits(&[], &ends(&[(0, 1), (1, 2), (2, 0)]), &big).is_empty(), "2 m2 are no slit");
+    }
 
     #[test]
     fn a_pocket_is_cut_into_triangles_that_cover_it() {
