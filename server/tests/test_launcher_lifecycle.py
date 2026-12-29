@@ -1535,6 +1535,35 @@ def steam_line(text):
     return "[2026-11-12 16:34:25] GameAction [AppID 284160, ActionID 3] : " + text
 
 
+class SteamEchoTest(unittest.TestCase):
+    """The background thread keeps its loop and its sleep in Python: inside the native module it held the exit up."""
+
+    def test_one_native_call_per_poll(self):
+        polls, said, slept = [], [], []
+
+        class Echo:
+            def __init__(self, app, times):
+                pass
+
+            def poll(self, now, lines):
+                polls.append((now, lines))
+                return [f"text {len(polls)}"]
+
+        class Now:                              # (the thread's work done at once, on this thread)
+            def __init__(self, target, **kw):
+                self.start = target
+
+        kernel = mock.Mock(SteamEcho=Echo)
+        log = mock.Mock(read=mock.Mock(return_value=["line"]))
+        with mock.patch.object(launcher, "_steam_watch_kernel", return_value=kernel), \
+                mock.patch.object(launcher.threading, "Thread", Now):
+            launcher.steam_echo(log, lambda: False, until_s=5, clock=lambda: 10.0 + sum(slept), sleep=slept.append,
+                                report=said.append)
+        self.assertEqual(polls, [(0.0, ["line"]), (2.0, ["line"]), (4.0, ["line"])])
+        self.assertEqual(said, ["text 1", "text 2", "text 3"])
+        kernel.steam_watch.assert_not_called()
+
+
 class SteamHandoffTest(unittest.TestCase):
     """The Windows start through Steam is watched (a player's dev 401 start stopped at "starting through Steam" with no
     game, four times, Discord 2026-11-12): Steam silent -> asked again -> the game started directly; Steam working on the
@@ -2199,6 +2228,21 @@ class NativeModuleMissingTest(unittest.TestCase):
 
     def test_no_problem_with_it(self):
         self.assertIsNone(launcher.native_problem())
+
+    def test_a_failed_update_is_said_without_the_module(self):
+        import fast
+        import selfupdate
+        with mock.patch.object(fast, "_ef", None), mock.patch.object(launcher, "FROZEN", True), \
+                mock.patch.object(launcher, "clean_env", return_value={}), \
+                mock.patch.object(launcher, "smart_app_control_on", return_value=False), \
+                mock.patch.object(selfupdate, "staged", return_value="/new/BeamNG.Earth"), \
+                mock.patch.object(selfupdate, "packaged_path", return_value=None), \
+                mock.patch.object(selfupdate, "drop_staged") as drop, \
+                mock.patch.object(launcher.subprocess, "Popen", side_effect=OSError("blocked")), \
+                mock.patch.object(launcher, "_out") as out:
+            self.assertFalse(launcher.hand_over())
+        self.assertIn("closed right after starting (blocked)", out.call_args[0][0])
+        drop.assert_called_once()
 
 
 class SpawnSitesTest(unittest.TestCase):
