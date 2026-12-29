@@ -515,6 +515,7 @@ NOT_SWITCHES = ("BNE_CW_BUDGET_S",  # retired wall-clock solver budget
                 "BNE_REVISIT", "BNE_REVISIT_MB", "BNE_REVISIT_SKIP", "BNE_ROADS_SEND_M", "BNE_ROADS_DROP_M",
                 "BNE_ROADS_LEAD_S", "BNE_ROADS_LEAD_M", "BNE_NETSTATS_PROC", "BNE_LIDAR_GAPS_WAIT",
                 "BNE_TELEMETRY",
+                "BNE_START_PRELOAD",        # (the level start's place loaded ahead or not, preload.py: caches only)
                 "BNE_LANGUAGE",             # (PR #1484: the launcher's interface language, forwarded to the server; no world output)
                 "BNE_NVDB_MARKINGS",        # road tile content keys include it only in Norway
                 "BNE_PHOTO_SURFACE",        # (retired 2026-11-26: a player's old setting is ignored, the default's keys)
@@ -1000,7 +1001,9 @@ ROADSYS_SURFACE_VERSION = 34
 #  - GitHub #514: a bridge that joins another is drawn at its own height up to the join (part.rs join_at), and a fork's
 #    nose stands where the trunk's bridge has begun (net.rs nose_past).
 # BNE_ROADSYS 28 (QP_FORMAT 17, 2026-12-28): no road dug under the sea for a crossing's floor (prof.rs off_sea, PR 2137).
-# BNE_ROADSYS 31 (SQ_FORMAT 15, QP_FORMAT 18; 29 and 30 are other branches'), the eighth bridge batch, 2026-12-29:
+# BNE_ROADSYS 30, the fourth tunnel batch, 2026-12-29: tunnel floors side by side come down with their joints, a short open
+# stretch under a street goes below it, and a tunnel's floor goes on under the ground before its mouth.
+# BNE_ROADSYS 31 (SQ_FORMAT 15, QP_FORMAT 18; 29 is another branch's), the eighth bridge batch, 2026-12-29:
 #  - GitHub #511: that approach takes three quarters of the climb, not half (square.rs FILL_LIFT_SHARE);
 #  - a tram or bus road's bridge whose end lies down its embankment's slope begins at the slope's top (banks.rs, prof.rs
 #    level_banks), as the ground it is laid on does (grading.fill_abutment);

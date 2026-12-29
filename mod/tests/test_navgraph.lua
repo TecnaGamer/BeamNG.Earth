@@ -690,9 +690,13 @@ do
     for i, e in ipairs(data.edges) do local c = {} for j = 1, 8 do c[j] = e[j] end d.edges[i] = c end
     return d
   end
-  readFile = function() return '{}' end
-  writeFile = function() end
-  jsonEncode = function() return '{}' end
+  local rulesFile, rulesWrites = nil, 0
+  readFile = function(p) if p == N.RULES_FILE then return rulesFile end return '{}' end
+  writeFile = function(p, s) if p == N.RULES_FILE then rulesFile, rulesWrites = s, rulesWrites + 1 end end
+  jsonEncode = function(t)
+    local r = t.roadRules
+    return r and tostring(r.rightHandDrive) .. ' ' .. tostring(r.turnOnRed) or '{}'
+  end
   path = { getPathLevelInfo = function() return '' end }
   core_trafficSignals = nil
   extensions = nil
@@ -747,13 +751,17 @@ do
   T.check(resets == 5, 'skip: other signals on the same nodes: reset')
   send()
   T.check(resets == 5, 'skip: the same signals decoded again: none')
+  T.check(rulesWrites == 1 and rulesFile == 'false true', 'rules file: written once for five resets, the same rules')
   data.rules = { rightHandDrive = true, turnOnRed = false }
   send()
   T.check(resets == 6, 'skip: other road rules: reset')
+  T.check(rulesWrites == 2 and rulesFile == 'true false', 'rules file: other rules: written')
+  rulesFile = nil                          -- (the temp folder emptied)
   N.onReloaded()                           -- someone else rebuilt the map
   now = now + 2
   N.update(1, box)
   T.check(resets == 7, 'skip: a foreign reset is undone, the same graph or not')
+  T.check(rulesWrites == 3 and rulesFile == 'true false', 'rules file: gone: written again')
   N.transform({ apply = function(_, x, y, z) return x, y, z end }, 1)   -- a rebase (here, the same frame)
   now = now + 0.1
   N.update(1, box)

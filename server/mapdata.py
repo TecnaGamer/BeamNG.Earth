@@ -334,6 +334,9 @@ MEM_MB = 256        # (192 before 2026-11-10: with places slimmed, a Manhattan 3
                     # A road tile's layers of Baltimore's 4 cells are ~124 MB by _nbytes (the infrastructure 65):
                     # at 64 every tile decoded them again, 446 loads for 36 tiles (7.5 s of 87 on a Steam Deck)
 
+MEASURING_CELLS = 16 # roads layers MapData.measuring() keeps: a cell's nine and the next one's
+SWEEP_IDLE_S = 20.0 # s without an asker before a memo of layers MEM_MB dropped goes (MapData.sweep_memos)
+
 
 # The road tiles read a cell's places (gas stations, EV chargers, the development context's pedestrian places) through
 # places_slim: only the rows they use, each at its first point, with their readers' findings made on the whole layer
@@ -634,6 +637,7 @@ def _fresh(arrays, since):
 class MapData:
     """See the module docstring. fetcher: the server's netfetch.Fetcher (None: one of its own);
     release: the Overture release (default: overture.effective(), the process's own)."""
+    MEASURING = False           # (_Measuring: the roads by the measuring rules)
 
     def __init__(self, cache_dir=DEFAULT_CACHE, fetcher=None, release=None,
                  threads=overture.DUCKDB_THREADS, use_switch=False):
@@ -819,7 +823,8 @@ class MapData:
         layer with rail segments; _lanes: one with features): a layer without rails must not fetch the rail tags'
         manifest for its key."""
         import roadlayercache
-        if not roadlayercache.ON or MIRROR_MB <= 0 or joinwit.ON:   # (the builder's witness: no decode without one)
+        # (the builder's witness: no decode without one; the measuring layer stays in memory)
+        if not roadlayercache.ON or MIRROR_MB <= 0 or joinwit.ON or self.MEASURING:
             return None, {}
         stamp = self._dec_stamp(layer, str(key))
         if stamp is None:
@@ -1016,7 +1021,7 @@ class MapData:
                         kept.move_to_end(ck)
                 if other is None:
                     ok = False
-                    wc = joinwit.begin(owner, full=False) if joinwit.ON else None   # (its own: never the decode's)
+                    wc = joinwit.begin(owner, full=False) if joinwit.ON and not self.MEASURING else None   # (its own: never the decode's)
                     try:
                         # (tq523: the memo's own scope round the neighbour's reads and joins (revisit.scope(local=True),
                         # as tunnellids and buildings.bridge_align): an answer in them that holds only for a while
@@ -1734,7 +1739,7 @@ class MapData:
             deferred = True
         if ident is None:
             ident = self.osm_tags_build(network=False)  # first Layercake read established its ETag
-        if joinwit.ON:          # (the builder's witness, tq557: what this join reads, before osmtags.join changes it)
+        if joinwit.ON and not self.MEASURING:   # (the builder's witness, tq557: what this join reads, before osmtags.join changes it)
             self._osm_witness(key, tags, ways, geometry, src, ident, deferred)
         n0 = len(f)
         # (as _build joined them before roads 10: busways first, "osm-busway-..." sorting before "osm-raceway-...", as
@@ -1743,7 +1748,7 @@ class MapData:
             picked = [w for w in ways if str(w.get("highway") or "raceway") == cls]
             if picked:
                 f = mg.concat(f, build(picked))
-        osmtags.join(f, tags, geometry)
+        osmtags.join(f, tags, geometry, own_ways=not self.MEASURING)
         orig = f.lonlat
         if len(f) == n0 and orig is not None:
             # (oneway_joins moves ends in place: a copy of the caller's lonlat, never its arrays, which a mirror's
@@ -1763,7 +1768,7 @@ class MapData:
         f.attrs = {k: f.attrs[k] for k in sorted(f.attrs)}     # (from_arrays' order: a stored file's decode)
         f.rules = {k: f.rules[k] for k in sorted(f.rules)}
         f.__dict__["_osm_built"] = src
-        return f, src == ident, moved
+        return self._ruled(f), src == ident, moved
 
     @staticmethod
     def _osm_witness(key, tags, ways, geometry, src, ident, deferred):
@@ -2182,7 +2187,7 @@ class MapData:
                     if layer == "roads":
                         # (OpenStreetMap's road tags of the run's build: the file is Overture's alone, roads 10)
                         n0 = len(f)
-                        if joinwit.ON:
+                        if joinwit.ON and not self.MEASURING:
                             wc = joinwit.begin(key, full=True)
                         f, osm_ok, moved = self._osm_join(key, f, kind, vers.get("osm_tags", _ASK))
                         # (tq557 D3-3: the OSM build joined, in the evidence lanesections' KEPT carries to a split
@@ -2199,13 +2204,13 @@ class MapData:
                     self._rails(key, layer, f, **({"built": vers["rail_tags"]} if "rail_tags" in vers else {}))
                     self._lanes(key, layer, f, **({"built": vers["lane_tags"]} if "lane_tags" in vers else {}))
                 if made and layer == "roads":
-                    f = levelways.promote(f, frame)         # (a street mapped as a footway over a level crossing: a road)
+                    f = self._ruled(levelways.promote(f, frame))    # (a street mapped as a footway over a level crossing: a road)
                     # (a merged highway's own lane sections as their own pieces, before the bends are rounded:
                     # lanesections.py, from PR #880)
                     ctx, bad, read = [], [], {}
                     f = self._lane_sections(key, layer, kind, frame, f, ctx, bad, read)
                     osm_ok = osm_ok and not bad
-                    f = roadsmooth.smooth(f, frame)         # (bends as arcs, not corners: roadsmooth.py)
+                    f = self._ruled(roadsmooth.smooth(f, frame))    # (bends as arcs, not corners: roadsmooth.py)
                     f.__dict__["_bnge_ctx"] = tuple(ctx)    # (tq557 D3 S4: the lane-section context read, for the archive)
                     if v0 is not None and _joins(self.versions()) != _joins(v0):
                         revisit.fault(here=True)    # (another join build in use since its reader's: not stored)
@@ -2290,6 +2295,20 @@ class MapData:
                 cur = self._loading.get(k)
                 if cur is not None and cur[2] is token:     # (not a more urgent load that took its place)
                     del self._loading[k]
+
+    def measuring(self):
+        """This map data with its roads layers by the measuring rules (roads.MEASURING_LANES_2026_12_28): what the lidar
+        bridge heights are measured along, roadz._bridge_parts and _gap_candidates alone. A second decode of the cell and
+        of those round it, so only asked when something is measured or a kept file's inputs are checked."""
+        m = self.__dict__.get("_measuring")
+        return m if m is not None else self.__dict__.setdefault("_measuring", _Measuring(self))
+
+    def _ruled(self, f):
+        """Roads layer f, marked as one of the measuring rules' when this is measuring()'s map data."""
+        if self.MEASURING and f is not None:
+            import roads
+            f.__dict__[roads.MEASURING] = True
+        return f
 
     def cell(self, key, layers=LAYERS, kind="demand"):
         """CellData of one cell with the given layers (fetched / built / cached as needed)."""
@@ -2503,6 +2522,37 @@ class MapData:
                      getattr(self, "osm_shards", None)):
             if tags is not None:
                 tags.clear_memory()
+        m = self.__dict__.get("_measuring")
+        if m is not None:
+            m.clear_memory()
+        # (the archives' tiles as stored and CIP's decoded sections: up to ~130 MB a process stayed after a shed, the
+        # sections holding on to the arrays of the layers just dropped)
+        for r in (getattr(self, "cip", None), getattr(self, "bnwt", None), getattr(self, "pmtiles", None)):
+            if r is not None:
+                r.clear_memory()
+
+    def let_go(self):
+        """gone(f): is f a decoded layer of this map data's that its memory cache does not keep now? A memo keyed by its
+        id can only be hit again by a build that still holds it: the next cell() decodes a new object (sweep_memos)."""
+        with self._mem_lock:
+            kept = {id(v[0]) for v in self._mem.values()}
+        return lambda f: "_bnge_cell" in getattr(f, "__dict__", {}) and id(f) not in kept
+
+    def sweep_memos(self):
+        """The memos keyed by the ids of map layers (roads' Placements, roadcorners' entries) let go of the ones made of
+        layers the memory cache dropped (budget.register_sweep: any thread, builds running): they were kept by count
+        alone (16 each), and an 8 GB machine's server process held 18-20 road layers here past MEM_MB, ~85-98 MB of
+        arrays and ~73-82 MB of what is kept on them. Only those nobody asked for in SWEEP_IDLE_S: a build under way
+        that still holds the old layers asks about a dozen times, and makes its Placement again (12-79 ms) at most
+        once per gap that long. Freed by their reference counts, no collection needed. Returns how many it let go."""
+        m = self.__dict__.get("_measuring")
+        gone, n = None, m.sweep_memos() if m is not None else 0
+        for name, fn in (("roads", "sweep_placements"), ("roadcorners", "sweep")):
+            mod = sys.modules.get(name)             # (not imported by anyone: no memo to sweep)
+            if mod is not None and hasattr(mod, fn):    # (hasattr: another thread is importing it right now)
+                gone = gone or self.let_go()
+                n += getattr(mod, fn)(gone, SWEEP_IDLE_S) or 0
+        return n
 
     def _remember(self, k, entry):
         """Keep a decoded layer for the next cell() of it (at most MEM_MB in all, least recently used out)."""
@@ -2655,6 +2705,81 @@ class MapData:
 PACK_FILE = "pack.bin"
 PACK_MARK = "#pack1"
 PACK_ALIGN = 64
+
+
+class _Measuring(MapData):
+    """MapData.measuring(): map data base's roads layers decoded by the measuring rules. Files, fetches and tag sources
+    are base's; the decoded layers its own, in memory only (no roadlayercache, no facts kept: roads._fact_cell) and under
+    their own cell id (versions), so none is ever taken for a layer the world is made of. The last MEASURING_CELLS are
+    kept, for the measuring of the cells beside them (a cell reads up to eight round it)."""
+    MEASURING = True
+
+    def __init__(self, base):
+        self._base = base
+        self._locks = {}
+        self._lock = threading.Lock()
+        self._mem = OrderedDict()
+        self._mem_bytes = 0
+        self._mem_lock = threading.Lock()
+        self._loading = {}
+        self._cell_stats = dict(memory_hits=0, loads=0, coalesced=0, wait_s=0.0, load_s=0.0, decode_s=0.0)
+        self._slim = OrderedDict()
+        self._slim_bytes = 0
+        self._lane_context = OrderedDict()
+        self._none_stamps = {}
+        self._used = 0.0
+
+    def __getattr__(self, name):        # (what is not its own, base's as it is now: dem is set after __init__)
+        if name == "_base":
+            raise AttributeError(name)
+        return getattr(self._base, name)
+
+    def measuring(self):
+        return self
+
+    def layer_arrays(self, key, layer, kind="demand"):
+        return self._base.layer_arrays(key, layer, kind)
+
+    def osm_tags_build(self, network=True):
+        return self._base.osm_tags_build(network)
+
+    def _osm_read(self, key, kind):
+        return self._base._osm_read(key, kind)
+
+    def versions(self, buildings=False):
+        return dict(self._base.versions(buildings), measuring="lanes-2026-12-28")
+
+    def _cell_submit(self, key, layers, kind):
+        if tuple(layers) != ("roads",):     # (the other layers know no rules: base's)
+            raise ValueError(f"the measuring map data holds roads alone, not {layers}")
+        self._used = time.monotonic()
+        return super()._cell_submit(key, layers, kind)
+
+    def _remember(self, k, entry):
+        super()._remember(k, entry)
+        with self._mem_lock:
+            while len(self._mem) > MEASURING_CELLS:
+                _, (_, _, n) = self._mem.popitem(last=False)
+                self._mem_bytes -= n
+
+    def clear_memory(self):
+        """Its own layers only (base's clear_memory asks for it too)."""
+        with self._mem_lock:
+            self._mem.clear()
+            self._mem_bytes = 0
+        with self._lock:
+            self._lane_context.clear()
+
+    def sweep_memos(self):
+        """The layers of a measuring that ended SWEEP_IDLE_S ago let go. Returns how many."""
+        n = len(self._mem)
+        if not n or time.monotonic() - self._used < SWEEP_IDLE_S:
+            return 0
+        self.clear_memory()
+        return n
+
+    def close(self):
+        self.clear_memory()                 # (the sources are base's)
 
 
 def _pack(dst, arrays):

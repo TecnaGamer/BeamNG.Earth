@@ -2175,8 +2175,9 @@ mod tests {
     }
 
     /// Shared with the Python binding test on both CI platforms. Was 6581596832940474639 until tq712: the sample's roads
-    /// start by the live replays' rule (cold_roads), and the start under another depth moves their bytes.
-    const SELFTEST_1_6: u64 = 3_874_082_706_092_066_711;
+    /// start by the live replays' rule (cold_roads), and the start under another depth moves their bytes. Was
+    /// 3874082706092066711 until tq719: its salted roads get no dose for a film that traffic clears (snow::look_ahead).
+    const SELFTEST_1_6: u64 = 123_051_874_231_218_456;
 
     #[test]
     fn selftest_golden() {

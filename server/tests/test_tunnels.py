@@ -57,6 +57,31 @@ class Profile(unittest.TestCase):
         self.assertTrue((z >= 5.0 - roads.TUNNEL_GRADE * np.minimum(s, s[-1] - s) - 0.5).all())
 
 
+
+class SillTest(unittest.TestCase):
+    """The ground is cut away in whole 1 m squares, the floor ends at the mouth's own line: a slit across the lanes."""
+
+    def tops(self, portal):
+        n = [[0.0, 0.0, 10.0], [10.0, 0.0, 9.5], [20.0, 0.0, 9.0]]
+        ch = {"m": "asphalt", "w": 8.0, "tl": 10.0, "p": 1, "n": n, "fixed": True, "deck": True, "tunnel": True, "portal": portal}
+        P, T, _uv, _mats, _m = roadmesh.deck([ch], (0.0, 0.0, 0.0))
+        tri = P[T]
+        nz = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])[:, 2]
+        return tri[nz > 1e-6]
+
+    def test_a_floor_goes_on_under_the_ground_before_its_mouth_alone(self):
+        self.assertAlmostEqual(self.tops([False, False])[:, :, 0].min(), 0.0, places=3)
+        tops = self.tops([True, False])
+        self.assertAlmostEqual(tops[:, :, 0].min(), -roadmesh.SILL_M, places=3)
+        self.assertAlmostEqual(tops[:, :, 0].max(), 20.0, places=3)
+        out = tops.reshape(-1, 3)
+        out = out[out[:, 0] < -1e-3]
+        # on along the floor's grade (5 %) and SILL_FALL_M under it, as wide as the floor
+        np.testing.assert_allclose(out[:, 2], 10.0 + 0.05 * roadmesh.SILL_M - roadmesh.SILL_FALL_M, atol=1e-3)
+        self.assertGreaterEqual(np.ptp(out[:, 1]), 8.0 - 1e-3)
+        self.assertGreater(roadmesh.SILL_M, 2 ** 0.5 * 1.0)         # (a square's diagonal)
+
+
 class Holes(unittest.TestCase):
     def test_a_cut_into_a_cliff_opens(self):
         # GitHub #403 (Malibu Canyon Road): the road at the cliff's foot, the next sample far over the vault: no sample
@@ -2057,7 +2082,7 @@ class BuriedStreets(unittest.TestCase):
 
 
 class LevelBores(unittest.TestCase):
-    """(BNE_ROADSYS=surface) Two carriageways side by side in one tube lie at one height (TunnelProfiles._level_bores):
+    """Two carriageways side by side in one tube lie at one height (TunnelProfiles._level_bores):
     each bore's floor followed its own portals, so the Milchbucktunnel's two one-way roads lay up to 2.8 m apart in the
     one tube they share (GitHub #1535)."""
 
@@ -2084,6 +2109,23 @@ class LevelBores(unittest.TestCase):
         self.assertAlmostEqual(a[0], a0[0], places=3)                   # (each portal at its own ground)
         self.assertAlmostEqual(a[-1], a0[-1], places=3)
         self.assertLess(float(np.abs(np.diff(a)).max()) / 4.0, 0.04)    # (no step where it comes down)
+
+    def test_an_open_stretch_keeps_its_floor(self):
+        # (Porte Maillot, GitHub #1083: the avenue over the open cutting stepped down 4 m more)
+        import geodesy
+        t = roads.TunnelProfiles(geodesy.EnuFrame(46.6, 8.6), lambda key: None, None)
+        spec = Spec(8.0, "paved", False, "trunk")
+        a, b = line(0.0, 1000.0), line(0.0, 1000.0, y=9.0)
+        pool = {("A", 0): (spec, a), ("B", 0): (spec, b)}
+        shut = np.ones(len(a), int)
+        shut[:60] = 0                                   # (A's first 240 m lie open)
+        laid = {("A", 0): [None, None, None, np.full(len(a), 100.0), shut, False],
+                ("B", 0): [None, None, None, np.full(len(b), 98.0), np.ones(len(b), int), False]}
+        t._level_bores(laid, pool)
+        z = laid[("A", 0)][3]
+        np.testing.assert_array_equal(z[:61], 100.0)
+        self.assertAlmostEqual(z[150], 98.0, places=6)
+        np.testing.assert_array_equal(laid[("B", 0)][3], 98.0)
 
     def test_two_levels_bores_apart_and_service_roads_stay_as_they_are(self):
         for case in ((5.0, 9.0), (2.0, 30.0), (2.0, 9.0, "service")):
@@ -2516,3 +2558,41 @@ class BlockHolesShortTest(unittest.TestCase):
             with revisit.scope() as b:
                 self.assertIsNone(roads.block_tunnel_holes(tunnels, cell, FRAME, keep, 0.0, 0.0, 1.0, rail))
             self.assertEqual(b.complete, complete)
+
+
+class ShortDigTest(unittest.TestCase):
+    """tunnelchain.rs buried_floor_short."""
+
+    def test_no_step_at_a_joint_inside(self):
+        # A short part between two joints of a buried network, a street over its middle: dug below the street it dropped
+        # its whole depth in the first metres after the joint, which keeps its height (up to 60 %).
+        for length, cover in ((80, 5.0), (80, 5.8), (140, 4.5), (80, 3.0)):
+            s = np.arange(0.0, length + 1.0, 4.0)
+            top = np.zeros(len(s))
+            g = top.copy()
+            g[0] = g[-1] = -cover
+            street = (np.abs(s - length / 2) <= 6.0).astype(float)
+            floor = np.asarray(roads.tunnel_sections(s, g, cover_g=top, sides=(top, top), portals=(False, False),
+                                                     net_buried=True, street=street)[0])
+            self.assertLessEqual(float(np.abs(np.diff(floor)).max() / 4.0), roads.BURY_MAX_GRADE + 1e-6, (length, cover))
+
+
+class DeckOverTubeTest(unittest.TestCase):
+    """(Washington, D Street over the 3rd Street Tunnel's mouth: a 60 m bridge's 2.2 m of slab and girders hung through
+    the tunnel's roof, 3.9 m left over the lanes)"""
+
+    def _dd(self, deck_z, **tube):
+        ch = {"deck": True, "w": 10.0, "dd": 2.2, "n": [[-30.0, 0.0, deck_z], [30.0, 0.0, deck_z]]}
+        roads._decks_over_tubes([ch], [{"tunnel": True, "w": 14.0, "tunnel_h": 5.0,
+                                        "n": [[0.0, -50.0, 0.0], [0.0, 50.0, 0.0]], **tube}])
+        return ch["dd"]
+
+    def test_deck_ends_in_the_roof(self):
+        self.assertAlmostEqual(self._dd(6.5), 1.5, places=3)    # its underside at the ceiling, 5 m over the floor
+        self.assertEqual(self._dd(5.1), roads.DECK_OVER_TUBE_MIN)
+
+    def test_other_levels_keep_their_depth(self):
+        self.assertEqual(self._dd(8.0), 2.2)                    # room for all of it
+        self.assertEqual(self._dd(-3.0), 2.2)                   # a bridge under the tunnel
+        self.assertEqual(self._dd(6.5, no_tube=True), 2.2)      # a floor without a tube of its own
+        self.assertEqual(self._dd(6.5, n=[[0.0, 20.0, 0.0], [0.0, 50.0, 0.0]]), 2.2)     # it starts past the bridge

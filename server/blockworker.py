@@ -203,6 +203,7 @@ class _State:
         budget.register_shed(self.dem.clear_memory)
         if md is not None:
             budget.register_shed(md.clear_memory)
+            budget.register_sweep(md.sweep_memos)
         rw = getattr(self.widths, "__self__", None)
         if rw is not None:
             budget.register_shed(rw.clear_memory)
@@ -224,6 +225,8 @@ class _State:
         budget.register_shed(railprofile.clear_memory)
         import roadcorners          # (its entries pin their road cells: ~65 MB of a road process, tq444)
         budget.register_shed(roadcorners.clear_memory)
+        import genground            # (the last block's texel fields, the far tiles' squares: ~90 MB in no list before)
+        budget.register_shed(genground.clear_memory)
 
     def _clear_chunks(self):
         with self.lock:
@@ -252,6 +255,21 @@ class _State:
             self.late_resets = self.__dict__.get("late_resets", 0) + 1
         with _geo_lock:
             _geo_graders.clear()
+        _forget_short(self.md, every=True)
+
+    def late_refresh(self):
+        """What this process planned short let go, between two jobs (late_refresh below): the next one reads the
+        complete plans from the disk."""
+        with self.lock:
+            store = self.__dict__.pop("plan_store", None)
+            if store is not None and gradingmod._ACTIVE_STORE is store:
+                gradingmod._ACTIVE_STORE = None
+            self.__dict__.pop("chain_stores", None)
+            self.graders.clear()
+            self.chunks = {}
+        with _geo_lock:
+            _geo_graders.clear()
+        _forget_short(self.md)
 
     def anchor(self, aid, lat, lon):
         """(Grader or None, ChunkCache) of an anchor; only the last few anchors are kept."""
@@ -488,6 +506,10 @@ def init(cache_dir, offline, roads, grading, road_widths, surface, warm_q, log_l
     xproc.PRIORITY = nice
     _s = _State(cache_dir, offline, roads, grading, road_widths, surface, airports, sea, gas_stations)
     _s.regional_poles = regional_poles
+    late = late_file(cache_dir)
+    if late:                    # (a process started after a late cell came has planned nothing yet)
+        plancache.published_look(late)
+    pools.BEFORE_JOB = late_refresh
     # (tq255, Codex r238a #4: the road system's squares and pins memos are of the last state's ground: let go, keyed by
     # this one's optional inputs; the disk key carries them too, _square_disk)
     _ground_changed()
@@ -555,13 +577,43 @@ def init_late(*initargs):
     init(*initargs)
 
 
+def _forget_short(md, every=False):
+    """This process's memory of the map layers, their facts and the lidar decisions, any of which may hold values made
+    on a cell's rule: asked again when next needed (every: roadz.RoadZ.forget_rules)."""
+    import roads as roadsmod
+    import roadz
+    if hasattr(md, "clear_memory"):
+        md.clear_memory()
+    roadsmod.clear_facts_memory()
+    _roadsys.clear_memory()
+    if roadz.PROVIDER is not None and hasattr(roadz.PROVIDER, "forget_rules"):
+        roadz.PROVIDER.forget_rules(every)
+
+
+def late_file(cache_dir):
+    """The file the server names the cells in that were planned again (Server.late_publish), or None outside a run."""
+    run = plancache.run_id()
+    return os.path.join(cache_dir, "plans", run, plancache.LATE_CELLS) if run and cache_dir else None
+
+
+def late_refresh():
+    """pools.BEFORE_JOB: has the late file grown since (one stat a job; no file while nothing was late)? Then this
+    process reads the cells it names complete from here on (plancache.published: the job sees one state)."""
+    if _s is None or _LATE[0]:
+        return
+    p = late_file(_s.cache_dir)
+    if p and plancache.published_look(p):
+        _s.late_refresh()
+
+
 LATE_AID = -2       # (the late pool's planning anchor: the plans are the planning regions', whatever the anchor)
 
 
 def late_plan(z, x, y):
     """latework: map cell (z, x, y)'s road plans made here (the late pool: its own plan and lidar-decision run, the
-    lidar waited for), kept in the revisit cache when complete. True when they are kept (made now or before), False
-    when still short, None when this process does not grade."""
+    lidar waited for), kept in the revisit cache when complete. When they are kept (made now or before): the ground
+    where they differ from the session's short ones, [(south, west, north, east) degrees] ([]: nowhere;
+    lateground.changed_boxes); False when still short, None when this process does not grade."""
     import mapcells
     import revisit
     import roadz
@@ -572,14 +624,29 @@ def late_plan(z, x, y):
         return None
     rk = g.shared._revisit_key(k)
     if revisit.has(_s.cache_dir, "plans", rk):
-        return True
+        return _late_boxes(g, k)
 
     def plan():
         with roadz.precache_gaps_wait():
             g.store.planner_of_cell(k)._cell_plans(k)
     # (a job of its own planning state: dropped whole after a try that read anything short, late_job)
     late_job(lambda: revisit.has(_s.cache_dir, "plans", rk), plan)
-    return revisit.has(_s.cache_dir, "plans", rk)
+    return _late_boxes(g, k) if revisit.has(_s.cache_dir, "plans", rk) else False
+
+
+def _late_boxes(g, k):
+    """late_plan's answer for cell k, kept complete: the changed boxes; the whole cell's when either file is not to be
+    read. The session's own file is found by its run (without LATE_RUN) and this process's settings and versions."""
+    import lateground
+    run = plancache.run_id()
+    try:
+        was = plancache.PlanCache(os.path.join(_s.cache_dir, "plans", run.removesuffix(LATE_RUN)), g.shared.signature,
+                                  versions=g.shared.persist[1][2])
+        return lateground.changed_boxes(plancache.read_file(was._path(k)), plancache.read_file(g.shared._kept(k)),
+                                        g.store.planner_of_cell(k).frame, k)
+    except Exception as e:          # (a file gone, damaged or None: all of the cell)
+        log.debug("late cell %s: its plans not compared: %s: %s", k, type(e).__name__, e)
+        return [lateground.cell_degrees(k)]
 
 
 def late_env():
@@ -695,7 +762,8 @@ def _warm_next(want, read_only):
     plans are in the run's plan cache is read; one that is not is planned here, unless read_only (the requested
     blocks' process while it builds a block and the prefetch lane's plans them: Server.warm_roads; idle between two
     blocks of a drive it plans ahead as before) or another process is planning it now
-    (the next one instead of waiting for that one: plancache.PlanCache.busy)."""
+    (the next one instead of waiting for that one: plancache.PlanCache.busy). Python, not Rust: a daemon thread runs it,
+    and the planner's lock and the caches it asks may wait (test_exit_network: warm_next)."""
     for g, k in want:
         if g.planned(k):
             continue
@@ -2750,6 +2818,7 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
         try:           # (solar farms, container terminals, marinas, trailer parks, construction sites)
             props.extend(places.tile_rows(frame, box, _s.md, elev, near_roads, country,
                                           clearance=clearance[0] if clearance else None))
+            props[:] = places.clear_of_tubes(props, chunks, box)     # (none stands in a tunnel's lanes)
         except fast.NativeMissing:
             raise
         except Exception as ex:
@@ -3134,14 +3203,19 @@ def _geo_content_key(key, zoom, buildings, left_hand, mph, gas_stations, buried,
                        *(_india_key(tile.frame, tile.box) if buildings else ()))
 
 
+NO_PHOTO = ""        # (prebuild_geo: not kept for its rock's photo alone; false, as None is)
+
+
 def prebuild_geo(gx, gy, zoom, scratch, buildings, left_hand, mph, gas_stations, buried=0.0, lamp_region=None,
                  country=None, scratch_vfs="/x", pole_profile=None, wait_gaps=False, de_junctions=False, towns_on=False, wear=None):
     """Saved areas' world phase (areas.py, the user 2026-10-29: "pre generate along a route or area"): geotile (gx, gy)'s
     road content (_geo_content: roads, sidewalks, bridges, buildings, street furniture) built into the revisit cache
     ahead of play; nothing for the game (its files written to a folder beside scratch, then removed). The revisit key when the content
-    is in the cache after (built now or before), else None (something it read was missing: tried again later)."""
+    is in the cache after (built now or before), else None (something it read was missing: tried again later), NO_PHOTO
+    when that was its rock's photo and nothing else."""
     import geotiles
     import revisit
+    res = None
     tile_key = geotiles.geobox(gx, gy).key
     k = _geo_content_key(tile_key, zoom, buildings, left_hand, mph, gas_stations, buried, lamp_region, country,
                          pole_profile=pole_profile, models_dir=os.path.dirname(scratch), de_junctions=de_junctions, towns_on=towns_on, wear=wear)
@@ -3163,17 +3237,20 @@ def prebuild_geo(gx, gy, zoom, scratch, buildings, left_hand, mph, gas_stations,
                 if wait_gaps:       # (the fast mode's own road processes, the game paused: no live tile waits on them)
                     import roadz
                     with roadz.precache_gaps_wait():
-                        _geo_content(gx, gy, zoom, tmp_scratch, scratch_vfs, buildings, left_hand, mph, gas_stations,
-                                     buried, lamp_region, country, pole_profile=pole_profile,
-                                     de_junctions=de_junctions, towns_on=towns_on, wear=wear)
+                        res = _geo_content(gx, gy, zoom, tmp_scratch, scratch_vfs, buildings, left_hand, mph,
+                                           gas_stations, buried, lamp_region, country, pole_profile=pole_profile,
+                                           de_junctions=de_junctions, towns_on=towns_on, wear=wear)
                 else:               # (the live road pool: keep its short lidar wait, live play shares these processes)
-                    _geo_content(gx, gy, zoom, tmp_scratch, scratch_vfs, buildings, left_hand, mph, gas_stations,
-                                 buried, lamp_region, country, pole_profile=pole_profile, de_junctions=de_junctions,
-                                 towns_on=towns_on, wear=wear)
+                    res = _geo_content(gx, gy, zoom, tmp_scratch, scratch_vfs, buildings, left_hand, mph, gas_stations,
+                                       buried, lamp_region, country, pole_profile=pole_profile,
+                                       de_junctions=de_junctions, towns_on=towns_on, wear=wear)
         finally:
             with _geo_lock:
                 _geo_inputs.pop(tile_key, None)
-    return k if revisit.has(_s.cache_dir, "roadsg", k) else None
+    if revisit.has(_s.cache_dir, "roadsg", k):
+        return k
+    info = res[2] if isinstance(res, tuple) and len(res) > 2 and isinstance(res[2], dict) else {}
+    return NO_PHOTO if info.get("photo_pending") and not info.get("picnic_pending") else None
 
 
 def _tile_seat(aid, lat, lon, zoom, tile, q):

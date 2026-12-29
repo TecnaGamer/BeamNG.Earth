@@ -21,7 +21,6 @@ PROBE = CELLS + 2
 PROBE_INSET = .008
 PROBE_GRADE = 1.7
 RAW_PROBE_GRADE = 1.2   # the probe on heights as the source sent them: from here the terrain's own decide
-COLOUR_CELLS = 8
 MAX_CELLS = CELLS * CELLS
 MIN_GRADE = 1.15
 APRON_GRADE = .58
@@ -32,6 +31,16 @@ APRON = 6
 FEATHER = 4
 GAP = 1
 BORDER = 2 + SHOULDER + APRON + 2 * GAP + FEATHER
+GROUNDED = .28             # metres over the terrain up to which the skin may be see-through
+SHELF = .014               # the up over which the skin fades towards a level shelf: _offset reaches GROUNDED there
+SOLID = .97                # the up from which on it is opaque
+RIDGE = .3, .3             # fall to both sides, as rise over run: from the first on a ridge, the second more: wholly
+DIVE = .3                  # metres below the terrain of the skin's border vertices, and
+DIVE_SAG = 2.              # the most more where the ground bends between them
+FOOT = .05, .30            # rise over run (_foot): up to the first the skin's border is a crest or a side and dives,
+                           # from the second on it is a foot and fades
+NEAR = 1., .5, .12         # weight of a border vertex 0 to 2 cells away along each axis, for the kind of border
+FOOT_LIFT = .7             # share of the clearance one cell in from a foot
 REPEAT = 168.0
 NO_PHOTO_KEEP_S = 86400.0   # a wall where the sources hold no photo is kept this long at most
 log = logging.getLogger('earthd.sheerrock')
@@ -50,60 +59,27 @@ def _rise_squared(h):
     return dx * dx + dy * dy
 
 
-def _photo_wait(cache_dir, lat, lon, seen, waiting, until):
+def _photo_wait(missing, waiting, until):
     """A wall coloured before its photo was on disk is not kept, else it stays grey beside coloured neighbours (its
-    fault also goes on the list waiting: the wall alone is short). Where the sources hold none the grey is the answer
+    fault also goes on the list waiting: the wall alone is short). Where there is no photo the grey is the answer
     for NO_PHOTO_KEEP_S: that time goes on the list until, not to the open builds (revisit.expires), whose road skin
-    does not read the rock. With imagery off (no chain, in the key) it is final."""
-    import cliffcolors
+    does not read the rock. missing: cliffcolors.rock_field's."""
     import revisit
-    chain = cliffcolors.photo_chain() if cache_dir else ()
-    if not chain or seen.all():
-        return
-    step = (lat.shape[1] - 1) // COLOUR_CELLS
-    sample = np.s_[::step, ::step]
-    if cliffcolors.photo_expected(cache_dir, lat[sample], lon[sample], seen, chain):
+    if missing == 2:
         revisit.fault(here=True)
         if waiting is not None:
             waiting.append(1)
-    elif until is not None:
+    elif missing and until is not None:
         until.append(time.time() + NO_PHOTO_KEEP_S)
 
 
-def _tint(cache_dir, lat, lon, used, up, seen=None):
-    """Use a coarse, geographically continuous colour field, never the
-    high-frequency tree/road detail that would streak down the wall.
-    seen: set where the near ground's photo is on disk (cliffcolors._samples)."""
+def _tint(cache_dir, lat, lon):
+    """(RGB tint as floats, what is missing of its photo: cliffcolors.rock_field) of the vertices: a coarse,
+    geographically continuous colour field, never the high-frequency tree/road detail that would streak down the
+    wall. The same on steep and gentle faces."""
     import cliffcolors
-    from cliffmaterial import FAR_STRATA_MEDIAN_SRGB
-    step = (lat.shape[1] - 1) // COLOUR_CELLS
-    sample = np.s_[::step, ::step]
-    rgb = (cliffcolors._samples(cache_dir, lat[sample], lon[sample], cliffcolors.photo_chain(), seen)
-           if cache_dir else None)
-    reference = FAR_STRATA_MEDIAN_SRGB * 255
-    if rgb is None or not rgb.any():
-        return np.full((len(used), 4), [207, 207, 207, 255], np.uint8)
-    rgb[~rgb.any(axis=2)] = reference * .81
-    j, i = np.divmod(used, lat.shape[1])
-
-    def weights(k):
-        base = np.minimum(k // step, COLOUR_CELLS - 1)
-        return base, (k / step - base)[:, None]
-
-    y, v = weights(j)
-    x, u = weights(i)
-    photo = ((1 - v) * ((1 - u) * rgb[y, x] + u * rgb[y, x+1])
-             + v * ((1 - u) * rgb[y+1, x] + u * rgb[y+1, x+1]))
-    # Retain some neutral mineral colour under canopy and in deep shadows.
-    # Raw tiles precede terrain shadow removal. Recover the ambient light
-    # in deep shade without painting the wall blue from indirect skylight.
-    light = photo.mean(axis=1, keepdims=True)
-    ambient = .64 + .29 * np.sqrt(light / reference.mean())
-    # Pick up more of the local hue on the approach to the ground.
-    # Keep the near-vertical part neutral in deep satellite shadows.
-    blend = np.clip((up[:, None] - .25) / .55, 0., 1.)
-    gain = np.clip(ambient - .075 * blend + (.32 + .86 * blend) * (photo - light) / reference, .50, 1.)
-    return np.column_stack((np.rint(255 * gain), np.full(len(used), 255))).astype(np.uint8)
+    rgb, missing = cliffcolors.rock_field(cache_dir, lat, lon)
+    return cliffcolors.rock_tint(rgb), missing
 
 
 def _apron(keep, grade):
@@ -146,20 +122,71 @@ def _edge_field(mask):
 
 
 def _coverage(steps, up):
-    """Carry the height-mapped material down a continuous steep face.
-    Fade over gentler slopes and at the edge of the supported region.
-    A hollow at the foot is not evidence of flat ground: feeding the
-    overhead photo back into a tall triangle stretches it vertically."""
-    wall = np.clip((.82 - up) / .63, 0., 1.)
-    depth = np.minimum(1., steps / FEATHER * (1. + 3.2 * wall))
+    """Opacity of the skin: whole on every slope that lifts it off the ground, to its outer border. The skin stands
+    1.75 to 6 m over the terrain (_offset): let through there, on a skyline it is a glassy strip before the sky.
+    It fades only over nearly level ground, where it lies within GROUNDED of the terrain: flat shelves stay clear,
+    even inside a gap. A hollow at the foot is not evidence of flat ground: feeding the overhead photo back into
+    a tall triangle stretches it vertically. steps: kept in the signature for the border rule (_skin)."""
+    apron = np.clip((.985 - up) / SHELF, 0., 1.)
+    apron *= apron * (3. - 2. * apron)
     # One-cell-wide vertical jumps can span hundreds of metres and have
     # no interior vertices. Preserve their cover even at the last vertex.
     vertical = np.clip((.17 - up) / .10, 0., 1.)
-    # Smoothly ease out on the grass, keeping detail where the grade
-    # is still high. Flat shelves stay clear even inside a gap.
-    apron = np.clip((.985 - up) / .18, 0., 1.)
-    apron *= apron * (3. - 2. * apron)
-    return np.maximum((1. - .17 * (1. - wall) * (1. - wall)) * depth * apron, vertical)
+    return np.maximum(apron, vertical)
+
+
+def _skin(steps, up, slope, full, sag, foot):
+    """(opacity, metres along the normal) of the skin's vertices: the face apart from its outer border.
+
+    On the face (steps > 0: every cell round the vertex is the skin's) the skin stands at its full clearance
+    and is opaque; where it fades (nearly level, _coverage) it lies within GROUNDED of the terrain. Its border
+    vertices (steps 0: crest, sides, holes) go below the terrain as opaque as the face, so the skin ends where
+    rock and ground intersect and nothing see-through stands before the sky. They go as deep as the terrain can
+    sag between two of them (sag: the larger second difference, metres), else a gap shows under the edge.
+    At a wall's foot (foot: _foot, 0 to 1) the border is clear and on the ground instead, and the vertices
+    one cell in stand at FOOT_LIFT of the clearance: the rock fades out over the last cell. Opaque and diving there,
+    a border in stairs shows as teeth of rock. A fade over more cells is see-through where the skin stands high.
+    A wall one cell wide has only border vertices: it keeps its clearance. slope: the up that the clearance
+    was taken with (lower at a sharp bend)."""
+    weight = _coverage(steps, slope)
+    face = np.where(weight < 1., np.minimum(full, GROUNDED * up), full)
+    vertical = np.clip((.17 - up) / .10, 0., 1.)
+    border = steps == 0
+    lift = np.where(border, vertical * face - (1. - vertical) * (DIVE + np.minimum(.125 * sag, DIVE_SAG)), face)
+    clear = np.where(border, np.minimum(vertical, weight), weight)
+    low = np.maximum(np.where(border, 0., np.where(steps == 1, FOOT_LIFT, 1.)), vertical) * face
+    return weight + foot * (clear - weight), lift + foot * (low - lift)
+
+
+def _foot(mask, h, step):
+    """How far the skin's border near each vertex is a lower one: 0 (a crest, a side, no border within two cells)
+    to 1 (a wall's foot, or rock cut out by a road on the slope above it). Seen from below, solid ground lies behind
+    the skin there, not the sky. Two signs added up: the ground is steeper above the border than below it, and it
+    falls out of the skin. The mean over the border vertices near by: no step where the kinds meet.
+
+    mask: the skin's cells, 3 more than the tile's on each side; h: the heights of their corners and one more all
+    round; step: metres of a cell in each row of the corners inside the mask's edge. All of it is ground that both
+    tiles at a shared edge sample alike, so they find the same value on it."""
+    cells = mask.view(np.uint8)
+    count = cells[:-1, :-1] + cells[1:, :-1] + cells[:-1, 1:] + cells[1:, 1:]
+    border = ((count > 0) & (count < 4)).astype(float)
+    # Two cells each way: a border runs in stairs, and its corners must not take turns.
+    bend = h[2:-2, 4:] + h[2:-2, :-4] + h[4:, 2:-2] + h[:-4, 2:-2] - 4. * h[2:-2, 2:-2]
+    # The fall towards the bare side of the four cells.
+    signed = cells.view(np.int8)
+    east = signed[:-1, 1:] + signed[1:, 1:] - signed[:-1, :-1] - signed[1:, :-1]
+    north = signed[1:, :-1] + signed[1:, 1:] - signed[:-1, :-1] - signed[:-1, 1:]
+    fall = east * (h[2:-2, 3:-1] - h[2:-2, 1:-3]) + north * (h[3:-1, 2:-2] - h[1:-3, 2:-2])
+    # Bounded alike both ways, so that the stairs of a side cancel out in the mean.
+    foot = border * np.minimum(np.maximum((bend + .5 * fall) / (2. * step[:, None]), -1.), 1.)
+    if not np.isfinite(foot).all():
+        np.nan_to_num(foot, copy=False)
+    near, side, far = NEAR
+    for _ in range(2):
+        foot, border = ((near * a[2:-2] + side * (a[1:-3] + a[3:-1]) + far * (a[:-4] + a[4:])).T
+                        for a in (foot, border))
+    foot /= np.maximum(border, 1e-9)
+    return np.minimum(np.maximum((foot - FOOT[0]) / (FOOT[1] - FOOT[0]), 0.), 1.)
 
 
 def _offset(up, step):
@@ -219,7 +246,8 @@ def chart(pos, tris, normals, lat, lon, z, offset):
     return vtx, out.reshape(-1, 3), uv
 
 
-def _mesh(tile, lat, lon, h, keep, cache_dir, halo, steps, rise, waiting=None, until=None):
+def _mesh(tile, lat, lon, h, keep, cache_dir, halo, steps, rise, foot, waiting=None, until=None):
+    import cliffcolors
     if np.count_nonzero(keep) < 24:
         return None
     j, i = np.nonzero(keep)
@@ -235,20 +263,20 @@ def _mesh(tile, lat, lon, h, keep, cache_dir, halo, steps, rise, waiting=None, u
     grid_lat, grid_lon = lat, lon
     lat, lon, z = lat.ravel()[used], lon.ravel()[used], h.ravel()[used]
     pos = np.column_stack(tile.frame.geodetic_to_enu(lat, lon, z))
-    # Central differences from a shared one-sample border. An edge vertex
+    # Central differences from a shared border (halo: two samples). An edge vertex
     # gets the same offset on both tiles even if one chart ends at the join.
     # Evaluate the Mercator scale at each vertex. Using tile.box here
     # gives the same border two slightly different normals and opacities.
     step = (2 * np.pi * 6378137. / (1 << tile.z)) * dnp.cos(np.radians(lat)) / (width - 1)
     j, i = np.divmod(used, width)
-    dx = (halo[j+1, i+2] - halo[j+1, i]) / (2 * step)
-    dy = (halo[j+2, i+1] - halo[j, i+1]) / (2 * step)
+    east, west, north, south = halo[j+2, i+3], halo[j+2, i+1], halo[j+3, i+2], halo[j+1, i+2]
+    dx = (east - west) / (2 * step)
+    dy = (north - south) / (2 * step)
     normals = np.column_stack((-dx, -dy, np.ones_like(dx)))
     if not np.isfinite(normals).all():
         np.nan_to_num(normals, copy=False)
     normals /= dnp.norm(normals, axis=1, keepdims=True)
-    seen = np.zeros((COLOUR_CELLS + 1, COLOUR_CELLS + 1), bool)
-    colors = _tint(cache_dir, grid_lat, grid_lon, used, normals[:, 2], seen)
+    tint, missing = _tint(cache_dir, grid_lat.ravel()[used], grid_lon.ravel()[used])
     # The smoothed normal is for shading. At a sharp bend it can
     # underestimate the clearance needed by the finer terrain. Use
     # the four incident cells, including those across the tile edge.
@@ -256,24 +284,40 @@ def _mesh(tile, lat, lon, h, keep, cache_dir, halo, steps, rise, waiting=None, u
     up = normals[:, 2]
     corner = step / np.sqrt(step * step + peak)
     clearance = up + np.clip((1. - up) * 5., 0., .8) * (corner - up)
-    offset = normals * _offset(clearance, step)[:, None]
-    pos += offset
-    pos -= [*tile.box[:2], 0]
-    weight = _coverage(steps.ravel()[used], normals[:, 2])
-    # Invisible primitives can still write depth on the translucent path.
-    tris = tris[np.any(weight[tris] > 0., axis=1)]
+    across, along = east + west - 2. * z, north + south - 2. * z
+    # On a sharp ridge the slopes either side cancel out in the central difference: it reads as a level shelf, and
+    # a clear vertex on the ground between lifted rock is a see-through notch before the sky. There the skin takes
+    # at least the slope from which on it is opaque. Two cells each way as well: a crest can be level for a cell
+    # either side. A shelf in a face has ground behind it, its bends cancel out, and it stays clear.
+    level = np.flatnonzero(clearance > SOLID)
+    if len(level):
+        j, i = j[level], i[level]
+        wide = halo[j+2, i+4] + halo[j+2, i] + halo[j+4, i+2] + halo[j, i+2] - 4. * z[level]
+        bend = np.minimum((across + along)[level], .5 * wide) / step[level]
+        ridge = np.nan_to_num(np.minimum(np.maximum((-RIDGE[0] - bend) / RIDGE[1], 0.), 1.))
+        clearance[level] = np.minimum(clearance[level], 1. - ridge * (1. - SOLID))
+    weight, lift = _skin(steps.ravel()[used], up, clearance, _offset(clearance, step),
+                         np.nan_to_num(np.maximum(np.abs(across), np.abs(along))), foot.ravel()[used])
+    # Invisible primitives can still write depth on the translucent path,
+    # and a triangle between border vertices alone lies under the ground.
+    tris = tris[np.any((weight[tris] > 0.) & (lift[tris] > 0.), axis=1)]
     if not len(tris):
         return None
-    _photo_wait(cache_dir, grid_lat, grid_lon, seen, waiting, until)
-    vtx, out, uv = chart(pos, tris, normals, lat, lon, z, offset)
+    _photo_wait(missing, waiting, until)
     # Mineral variation in geographic metres, independent of the chart and
     # tile. Bake it once into existing vertex colours, including at UV splits.
     gain, patina, vein = mineral(lat, lon, z)
-    colors[:, :3] = np.clip(np.rint(colors[:, :3] * gain[:, None]), 0, 255)
+    # A bright band is held as a colour, not per channel: the hue stays the rock's.
+    colors = np.full((len(used), 4), 255, np.uint8)
+    colors[:, :3] = np.rint(cliffcolors.hold_hue(tint * gain[:, None]))
 
     # Break up the fade along the same mineral bands, with no change
     # at either endpoint. The maximum adjustment is .196 at half opacity.
     weight += .49 * (patina + .6 * vein) * weight * (1. - weight)
+    offset = normals * lift[:, None]
+    pos += offset
+    pos -= [*tile.box[:2], 0]
+    vtx, out, uv = chart(pos, tris, normals, lat, lon, z, offset)
     # The shared road fade map's U goes from clear (0) to solid (.5).
     # Vertex alpha alone tints BeamNG's base colour.
     # The centre rows of the ramp are identical. Store the unshifted grid address in
@@ -361,7 +405,7 @@ def build(tile, dem, zoom, surface, cells, widths, cache_dir=None, waiting=None,
     la, lo, heights = sample(CELLS, border=BORDER)
     decoded.clear()
     lat, lon, h = (a[BORDER:-BORDER, BORDER:-BORDER] for a in (la, lo, heights))
-    halo = heights[BORDER-1:1-BORDER, BORDER-1:1-BORDER]
+    halo = heights[BORDER-2:2-BORDER, BORDER-2:2-BORDER]
     rise = _rise_squared(heights)
     g = rise / dnp.sq(width / CELLS)
     steep = (g >= MIN_GRADE * MIN_GRADE) & np.isfinite(g)
@@ -384,6 +428,7 @@ def build(tile, dem, zoom, surface, cells, widths, cache_dir=None, waiting=None,
     j, i = np.nonzero(keep)
     if len(i) < 24:
         return None
+    south_north = la[:, 0]
     row, col = j + BORDER - FEATHER, i + BORDER - FEATHER
     la = (la[row, col] + la[row + 1, col]) * .5
     lo = (lo[row, col] + lo[row, col + 1]) * .5
@@ -408,9 +453,12 @@ def build(tile, dem, zoom, surface, cells, widths, cache_dir=None, waiting=None,
         allowed &= ~segs.near(xy, 10. + radius + MAX_OFFSET)
     keep[j, i] = allowed
     steps = _edge_field(keep)
+    ring = BORDER - 4       # three more cells than the tile's, and one more
+    metres = 2 * np.pi * 6378137. / (1 << tile.z) * dnp.cos(np.radians(south_north[ring+2:-ring-2])) / CELLS
+    foot = _foot(keep[FEATHER-3:3-FEATHER, FEATHER-3:3-FEATHER], heights[ring:-ring, ring:-ring], metres)
     keep = keep[FEATHER:-FEATHER, FEATHER:-FEATHER]
     return _mesh(tile, lat, lon, h, keep, cache_dir, halo, steps, rise[BORDER-1:1-BORDER, BORDER-1:1-BORDER],
-                 waiting, until)
+                 foot, waiting, until)
 
 
 def tile_mesh(*args):

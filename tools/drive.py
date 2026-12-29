@@ -11,6 +11,18 @@ far.* / gov.* / perfmon / the server backlog). The frames in which that MCP work
 left out of the frame statistics. Timing runs take no screenshots; --shots S makes a separate visual
 run (same profile) that takes one every S seconds and is marked visual in its summary.
 
+The car: a stock test car is spawned at the player, the player's own vehicle is frozen meanwhile and given
+back (with a teleport to where it was) at the end.
+  --keep-test-car       when the drive reaches its end, the test car stays the player's car where it is: no
+                        teleport, so the tiles there stay loaded. The own vehicle stays frozen until a later
+                        run without this option (it drives the kept car, then gives the own one back) or
+                        --restore-car. A later run with the option drives the kept car again. An error,
+                        Ctrl-C or a drive that stops early gives the own vehicle back as usual.
+  --restore-car         only give the own vehicle back (needs no --out). Do it before reloading the game's Lua
+                        (what is kept is only noted there) and before entering a third car (that one is not frozen).
+  --use-player-vehicle  drive the player's own vehicle instead. Not advised (summary "warning"): see
+                        PLAYER_VEHICLE_WARNING.
+
   python3 tools/drive.py --out docs/research/d40 --speed 40 --heading 37 --km 20      (D40)
   python3 tools/drive.py --out docs/research/f300 --profile f300.json
   python3 tools/drive.py --out docs/research/sim --step-mode mcp --speed 30 --km 5     (old stepping)
@@ -353,32 +365,60 @@ def poll_record(raw, t):
 # car is spawned at the player, the user's vehicle is frozen meanwhile (setActive(0), as vehicle
 # pooling does: it would fall once the physics block follows the test car away) and given back at
 # the end: test car deleted, user's vehicle woken, re-entered and teleported to where it was.
-TEST_VEHICLE = ("vivace", None)     # model, config (None = default); handled every run so far
+# BNGE_DRIVE_CAR (in the game) holds both until then; --keep-test-car leaves it there for a later run.
+# model, config (None = default). The vivace had no stop on the road paths compared for tq 731
+# (4 x 9.4 km on I-70 and some long drives), but did stop on straight cross-country lines at 40 to 60 m/s.
+TEST_VEHICLE = ("vivace", None)
+
+PLAYER_VEHICLE_WARNING = (
+    "--use-player-vehicle: the default pickup went unstable (NaN speed) in 7 of 16 saved drives, each at an "
+    "average of about 145 frames a second or more over the last 3 s, none in 1820 s below; the cause is likely "
+    "the per-frame placement, not proven. Prefer the test car (leave the option out).")
 
 SETUP_TEST_VEHICLE = r"""
-local car = getPlayerVehicle(0)
+local had = BNGE_DRIVE_CAR
+local user = had and getObjectByID(had.carId)
+local kept = had and getObjectByID(had.testId)
+if kept then  -- kept by --keep-test-car (or left by a dead harness): drive it again, no second one
+  kept:setActive(1)
+  be:enterVehicle(0, kept)
+  if user then user:setActive(0) end  -- (after the player left it, as after a spawn)
+  return jsonEncode({ carId = had.carId, testId = had.testId, lat = had.lat, lon = had.lon, reused = true })
+end
+local car = getPlayerVehicle(0) or user
 if not car then return jsonEncode({ error = 'no player vehicle' }) end
-local s = loadstring('return ' .. beamngEarth_core.status())()
+local s = not user and loadstring('return ' .. beamngEarth_core.status())()
 local p, d = car:getPosition(), car:getDirectionVector()
 local opts = { pos = vec3(p.x, p.y, p.z + 2), rot = quatFromDir(vec3(d.x, d.y, 0):normalized(), vec3(0, 0, 1)),
   autoEnterVehicle = true }
 if %s then opts.config = %s end
 local t = core_vehicles.spawnNewVehicle(%s, opts)
 if not t then return jsonEncode({ error = 'test vehicle spawn failed' }) end
-BNGE_DRIVE_CAR = { carId = car:getID(), testId = t:getID(), lat = s.player.lat, lon = s.player.lon }
-car:setActive(0)
+if user then had.testId = t:getID()  -- the kept car was deleted: the user's car and its place stay as saved
+else BNGE_DRIVE_CAR = { carId = car:getID(), testId = t:getID(), lat = s.player.lat, lon = s.player.lon } end
+local frozen = user or car
+frozen:setActive(0)
 return jsonEncode(BNGE_DRIVE_CAR)"""
+
+KEEP_TEST_VEHICLE = r"""
+local st = BNGE_DRIVE_CAR
+local t = st and getObjectByID(st.testId)
+if not t then return 'no test car to keep (give the user vehicle back: tools/drive.py --restore-car)' end
+t:queueLuaCommand("input.event('parkingbrake', 1, 2)")  -- it stays where it is
+return 'test car ' .. tostring(st.testId) .. ' kept; user vehicle ' .. tostring(st.carId) ..
+  ' stays frozen (give it back: tools/drive.py --restore-car)'"""
 
 RESTORE_USER_VEHICLE = r"""
 local st = BNGE_DRIVE_CAR
 if not st then return 'no test vehicle' end
 local t = st.testId and getObjectByID(st.testId)
-if t then t:delete() end
 local car = getObjectByID(st.carId)
+if t and car then t:delete() end  -- without the user's car the test car is the only one left: it stays
 if car then car:setActive(1); be:enterVehicle(0, car) end
 commands.setGameCamera()
 local ok = car and beamngEarth_core.teleport(st.lat, st.lon)
 BNGE_DRIVE_CAR = nil
+if not car then return 'user vehicle ' .. tostring(st.carId) .. ' is gone, nothing to restore' end
 return 'user vehicle ' .. tostring(st.carId) .. ' restored, teleport ' .. tostring(ok)"""
 
 
@@ -407,6 +447,8 @@ def run_ge(a, profile, call=None, clock=time):
     samples = frames_out = None
     interval = max(MIN_POLL_S, a.poll)
     test_car = not getattr(a, "use_player_vehicle", False)
+    keep = test_car and getattr(a, "keep_test_car", False)
+    ended = False                           # the driver reached the drive's end, without an error
     try:
         if test_car:
             model, config = TEST_VEHICLE
@@ -445,6 +487,7 @@ def run_ge(a, profile, call=None, clock=time):
                   f"max {line['maxMs']:6.1f} ms  queued {far.get('queued')}  live {far.get('live')}  "
                   f"under {far.get('underLevel')}  backlog {(rec.get('mod') or {}).get('serverBacklog')}", flush=True)
             if d.get("done") or d.get("error"):
+                ended = d.get("reason") == "end" and not d.get("error")
                 break
             if now - t0 > a.max_s:
                 print("timeout", flush=True)
@@ -457,11 +500,19 @@ def run_ge(a, profile, call=None, clock=time):
             print(lua_("return BNGE_DRIVE and BNGE_DRIVE.uninstall() or 'no driver'"), flush=True)
         except Exception as e:      # the game went away: the driver's watchdog parks the car
             print("uninstall failed:", e, flush=True)
-        if test_car:
+        if keep and ended:
+            try:
+                print(lua_(KEEP_TEST_VEHICLE), flush=True)
+            except Exception as e:
+                print("no answer about the kept test car (tools/drive.py --restore-car gives yours back):", e,
+                      flush=True)
+        elif test_car:
+            if keep:
+                print("test car not kept: the drive did not reach its end", flush=True)
             try:
                 print(lua_(RESTORE_USER_VEHICLE), flush=True)
             except Exception as e:
-                print("restoring the user's vehicle failed (run BNGE_DRIVE_CAR restore by hand):", e, flush=True)
+                print("restoring the user's vehicle failed (run tools/drive.py --restore-car):", e, flush=True)
         for f in (samples, frames_out):
             if f is not None:
                 f.close()
@@ -470,7 +521,7 @@ def run_ge(a, profile, call=None, clock=time):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--out", required=True)
+    ap.add_argument("--out", help="directory for the results (every drive needs it)")
     ap.add_argument("--profile", help="profile JSON (see the module doc)")
     ap.add_argument("--speed", type=float, help="m/s (straight profile)")
     ap.add_argument("--heading", type=float, default=None, help="deg, 0 = north (default: the car's heading)")
@@ -489,9 +540,23 @@ def main(argv=None):
     ap.add_argument("--use-player-vehicle", action="store_true",
                     help="drive the player's own vehicle (default: spawn a stock test car, freeze the "
                          "player's vehicle and restore it at the end)")
+    ap.add_argument("--keep-test-car", action="store_true",
+                    help="at the drive's end leave the test car as the player's car, with no teleport back; "
+                         "the player's vehicle stays frozen (see --restore-car)")
+    ap.add_argument("--restore-car", action="store_true",
+                    help="only give the player's vehicle back after --keep-test-car, then exit")
     ap.add_argument("--step-mode", choices=("ge", "mcp"), default="ge",
                     help="ge: the per-frame driver (default); mcp: the old sim_drive.py set_position stepping")
     a = ap.parse_args(argv)
+    if a.keep_test_car and (a.use_player_vehicle or a.step_mode == "mcp"):
+        ap.error("--keep-test-car needs the test car: not with --use-player-vehicle or --step-mode mcp")
+    if a.restore_car:
+        if a.keep_test_car or a.use_player_vehicle:
+            ap.error("--restore-car does only that: not with --keep-test-car or --use-player-vehicle")
+        print(lua(RESTORE_USER_VEHICLE), flush=True)
+        return 0
+    if not a.out:
+        ap.error("the following arguments are required: --out")
     # a fresh game shows our welcome page over the whole screen: closed and kept away for this game session (the
     # drive measures the world, not our UI)
     _mcp().quiet_ui()
@@ -516,8 +581,12 @@ def main(argv=None):
     if profile.get("km") is None and len(profile["points"]) < 2:
         raise SystemExit("a one-point profile needs --km (or \"km\" in the file)")
     nominal(profile)                            # rejects a profile that never ends
+    if a.use_player_vehicle:
+        print("warning: " + PLAYER_VEHICLE_WARNING, flush=True)
     polls = run_ge(a, profile)
     summary = summarize(polls, profile, a.label, visual=a.shots > 0)
+    if a.use_player_vehicle:
+        summary["warning"] = PLAYER_VEHICLE_WARNING
     with open(os.path.join(a.out, "summary.json"), "w") as f:
         json.dump(summary, f, indent=1)
     print(json.dumps(summary, indent=1))

@@ -144,6 +144,7 @@ class EnvReadTest(unittest.TestCase):
         self.assertFalse(revisit.keyed_env("BNGE_DEM_CDN"))
         self.assertFalse(revisit.keyed_env("BNE_TELEMETRY"))
         self.assertFalse(revisit.keyed_env("BNE_LANGUAGE"), "the launcher's interface language builds no different world")
+        self.assertFalse(revisit.keyed_env("BNE_START_PRELOAD"), "a test tool without it finds a player's kept items")
         self.assertTrue(revisit.keyed_env("BNE_ROADSURF"))
 
     def test_retired_tunnels_switch_keys_as_unset(self):

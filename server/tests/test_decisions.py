@@ -730,7 +730,7 @@ class SliceRuleKeyTest(unittest.TestCase):
                             "a rule-2 archive never mixes with a rule-1 one")
 
     VKEY_RULE2 = "f2527037db973eff93a4785778ba1603"      # (the frozen 1.11.4 doc + slice_rule 2; tq557, pinned once)
-    VKEY_LIVE = "8275e095bd7893b862014b2f9375720a"      # (the same with PLANS_FORMAT 173 and FACTS_FORMAT 47)
+    VKEY_LIVE = "01c51610874d4d93a57db59b043464af"      # (the same with PLANS_FORMAT 185 and FACTS_FORMAT 62)
 
     def test_vkey_doc_live_default_env(self):
         """PLAN-v6 8 / 9: in a fresh interpreter with a default player's environment (build_decisions.player_env,
@@ -753,9 +753,11 @@ class SliceRuleKeyTest(unittest.TestCase):
                            capture_output=True, text=True, timeout=300)
         self.assertEqual(p.returncode, 0, p.stderr[-3000:])
         doc, vk = json.loads(p.stdout.strip().splitlines()[-1])
-        # (PLANS_FORMAT 173 and FACTS_FORMAT 47, one-way street bridges' least width; the archives made before them are not read)
+        # (PLANS_FORMAT 185, the fourth tunnel batch; FACTS_FORMAT 62 and PLANS_FORMAT 183: a merged road's own lanes,
+        # GitHub #1768, and motorway lanes
+        # 3.7 m wide, GitHub #1785; the archives made before them are not read)
         self.assertEqual((rule2["plans"], rule2["facts"]), ("114.35", 35))
-        live = dict(rule2, plans="173.47", facts=47)
+        live = dict(rule2, plans="185.62", facts=62)
         self.assertEqual(doc, live, "the live doc moved from 1.11.4's by more than slice_rule and the two formats "
                                     "(a moved golden: stop)")
         self.assertEqual(vk, self.VKEY_LIVE)

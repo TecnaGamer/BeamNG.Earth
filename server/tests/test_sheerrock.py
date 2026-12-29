@@ -282,14 +282,83 @@ class WallTest(unittest.TestCase):
     def test_foot_keeps_detail_until_slope_levels_out(self):
         # A hollow at the bottom used to lose its height projection even
         # when the slope was still close to vertical. Fade by slope instead.
-        up = np.array([.02, .09, .15, .30, .45, .82, .97, 1.])
-        weight = sheerrock._coverage(np.array([0, 3, 3, 3, 3, 3, 3, 3]), up)
-        self.assertTrue((weight[:3] > .9).all())
-        self.assertTrue((np.diff(weight[2:]) < 0).all())
-        self.assertGreater(weight[5], .6)
-        self.assertLess(weight[6], .02)
-        self.assertEqual(weight[-1], 0.)
-        self.assertEqual(sheerrock._coverage(0, .55), 0.)
+        # Since the see-through rim: whole on every slope that lifts the skin over GROUNDED, at the border too
+        # (the old rule faded from 36 degrees and by the distance to the border, with the skin held up).
+        up = np.array([.02, .09, .15, .30, .45, .82, .96, .975, .98, .985, 1.])
+        weight = sheerrock._coverage(np.array([0, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3]), up)
+        np.testing.assert_array_equal(weight[:7], 1.)
+        self.assertTrue((np.diff(weight[6:10]) < 0).all())
+        np.testing.assert_array_equal(weight[-2:], 0.)
+        self.assertEqual(sheerrock._coverage(0, .55), 1.)
+        # Where it is see-through, the clearance of its slope is within GROUNDED.
+        up = np.linspace(.9, 1., 201)
+        faded = sheerrock._coverage(3, up) < 1.
+        self.assertLessEqual(sheerrock._offset(up, 10.)[faded].max(), sheerrock.GROUNDED)
+
+    def test_border_dives_opaque_on_a_crest_and_fades_at_a_foot(self):
+        steps = np.array([2, 0, 0, 0, 0, 2, 0, 1, 0, 1])
+        up = np.array([.6, .9, .9, .9, .05, .98, .5, .6, .9, .6])
+        full = sheerrock._offset(up, 10.)
+        sag = np.array([0., 3., 0., 3., 0., 0., 40., 0., 0., 0.])
+        foot = np.array([1., 0., 0., 1., 1., 0., 0., 1., .5, 0.])
+        weight, lift = sheerrock._skin(steps, up, up, full, sag, foot)
+        # Face: opaque at its full clearance, beside a crest to its last vertex.
+        np.testing.assert_array_equal(weight[[0, 9]], 1.)
+        np.testing.assert_array_equal(lift[[0, 9]], full[[0, 9]])
+        # Border on a crest and on an even slope: opaque, below the terrain, deeper where the ground bends.
+        np.testing.assert_array_equal(weight[1:3], 1.)
+        np.testing.assert_allclose(lift[1:3], [-sheerrock.DIVE - .375, -sheerrock.DIVE])
+        # At a foot it is clear, on the ground, and the skin comes down towards it still opaque.
+        self.assertEqual((weight[3], lift[3]), (0., 0.))
+        self.assertEqual(weight[7], 1.)
+        np.testing.assert_allclose(lift[7], sheerrock.FOOT_LIFT * full[7])
+        # Half way between the kinds: the mean of both.
+        np.testing.assert_allclose((weight[8], lift[8]), (.5, -.5 * sheerrock.DIVE))
+        # A wall one cell wide has border vertices alone: it keeps its clearance.
+        self.assertEqual((weight[4], lift[4]), (1., full[4]))
+        # See-through on the face: within GROUNDED of the terrain.
+        self.assertTrue(0. < weight[5] < 1.)
+        self.assertLessEqual(lift[5], sheerrock.GROUNDED * up[5])
+        # The dive for a bend is bounded.
+        self.assertEqual(lift[6], -sheerrock.DIVE - sheerrock.DIVE_SAG)
+
+    def test_a_foot_in_stairs_has_no_teeth(self):
+        # A bank that crosses the grid askew: its border runs in stairs. Opaque and diving at the foot, as on the
+        # crest, every stair was a pointed tooth of rock with bare ground beside it.
+        self.origin = self.tile.frame.lon0, self.tile.frame.lat0
+
+        def bank(x, y):
+            return 1000 + np.clip(1.6 * (x + .4 * y), -45, 45)
+
+        wall, at, alpha, lift, full = self.lifts(bank)
+        height = (lift * wall['normals']).sum(axis=1)
+        ends = np.bincount(np.sort(wall['tris'], axis=None), minlength=len(at)) > 0
+        x, y, z = (wall['positions'] - lift).T
+        border = ends & (height <= 0)
+        # The skin's lower and upper border, away from the tile's edge.
+        foot, crest = border & (z < 975), border & (z > 1025)
+        self.assertGreater(len(set(at[foot])), 12)
+        self.assertGreater(len(set(at[crest])), 12)
+        np.testing.assert_allclose(alpha[foot], 0., atol=1e-6)
+        np.testing.assert_allclose(height[foot], 0., atol=1e-6)
+        np.testing.assert_allclose(alpha[crest], 1., atol=1e-6)
+        self.assertLessEqual(height[crest].max(), -sheerrock.DIVE)
+
+    def test_the_kind_of_border_is_the_terrains(self):
+        # Rock on the cells east of a line askew to the grid. Ground level west of it: a foot. Falling on west: rock
+        # cut out above a foot (a road), its border fades too. Level or falling to the east: a crest. Along the
+        # slope: a side.
+        j, i = np.mgrid[:33, :33]
+        far = 10. * (i + .4 * j - 21.)
+        rock = far[1:31, 1:31] > -5.
+        near = sheerrock._edge_field(np.pad(rock, 1, mode='edge')) == 0
+        near &= rock[3:28, 3:28]
+        self.assertGreater(np.count_nonzero(near), 10)
+        for ground, kind in ((1.2 * np.maximum(far, 0.), 1.), (1.2 * far, 1.),
+                             (-1.2 * np.maximum(far, 0.), 0.), (12. * (j - .4 * i), 0.)):
+            got = sheerrock._foot(rock, ground, np.full(29, 10.))
+            self.assertTrue(((got >= 0.) & (got <= 1.)).all())
+            np.testing.assert_allclose(got[near], kind, atol=.35)
 
     def test_extra_clearance_is_limited_to_steep_faces(self):
         up = np.array([.01, .05, .2, .62, .85, 1.])
@@ -301,6 +370,179 @@ class WallTest(unittest.TestCase):
         self.assertEqual(offsets[-1], 0.)
         self.assertTrue((np.diff(offsets) <= 0.).all())
         self.assertLess(sheerrock._offset(.01, 2.), offsets[0])
+
+    def lifts(self, ground):
+        """The wall on this ground (metres east and north of the first tile), with each vertex's grid address, opacity,
+        lift and the lift its slope alone asks for."""
+        lon0, lat0 = self.origin
+        chart, offset, got = sheerrock.chart, sheerrock._offset, {}
+
+        def sample(lat, lon, zoom, *, cached_only=False, decoded=None):
+            return ground((lon - lon0) * 77000, (lat - lat0) * 111320)
+
+        def full(*args):
+            got['full'] = offset(*args)
+            return got['full']
+
+        def charted(*args):
+            out = chart(*args)
+            got.update(vtx=out[0], lift=args[-1])
+            return out
+
+        with (patch.object(self, 'sample', side_effect=sample), patch.object(sheerrock, '_offset', side_effect=full),
+              patch.object(sheerrock, 'chart', side_effect=charted)):
+            wall = self.build()
+        uv, vtx = wall['uvs2'], got['vtx']
+        return (wall, np.rint((.5 - uv[:, 1]) * 1048576).astype(int), 2 * uv[:, 0], got['lift'][vtx],
+                got['full'][vtx])
+
+    def test_nothing_see_through_stands_off_the_ground(self):
+        # Replaces test_the_skin_comes_down_to_the_ground_as_it_fades (lift = full * opacity): that rule left a
+        # see-through strip up to 6 m over a crest. Now the face is opaque at its full height, what fades lies
+        # within GROUNDED of the terrain, and the border goes below it.
+        self.origin = self.tile.frame.lon0, self.tile.frame.lat0
+
+        def crest(x, y):
+            return 1200 - 1.6 * np.sqrt((x + .4 * y)**2 + 225) + 5 * np.sin(y / 21)
+
+        def steep(x, y):
+            return 1000 + np.clip(8 * (x + 20 * np.sin(y / 35)), -160, 160)
+
+        def waves(x, y):
+            return 1000 + 80 * np.tanh((x + .4 * y - 60) / 25) + 80 * np.tanh((y + .4 * x - 60) / 25)
+
+        for ground in (crest, steep, waves):
+            wall, _, alpha, lift, full = self.lifts(ground)
+            height = (lift * wall['normals']).sum(axis=1)
+            np.testing.assert_allclose(np.abs(height), np.linalg.norm(lift, axis=1), atol=1e-9)
+            faded = alpha < .96
+            if ground is not crest:     # that one is a ridge from side to side: opaque all over
+                self.assertGreater(np.count_nonzero(faded), 2)
+            self.assertLessEqual(height[faded].max(initial=0.), sheerrock.GROUNDED)
+            self.assertEqual(self.glass(wall, alpha, ground), 0)
+            face = (height > 0) & (alpha == 1)
+            self.assertGreater(np.count_nonzero(face), 100)
+            # At its full clearance, but for the last cell before a foot.
+            share = height[face] / full[face]
+            self.assertGreaterEqual(share.min(), sheerrock.FOOT_LIFT - 1e-9)
+            self.assertLessEqual(share.max(), 1. + 1e-9)
+            self.assertGreater(np.count_nonzero(share > 1. - 1e-9), .6 * len(share))
+            self.assertGreater(full[face].max(), 1.7)
+            if ground is crest:
+                continue        # steep all over: no border in the tile
+            border = height < 0
+            self.assertGreater(np.count_nonzero(border), 5)
+            self.assertGreater(np.count_nonzero(border & (alpha == 1)), 3)
+            x, y, z = wall['positions'][border].T
+            lat, lon, _ = self.tile.frame.enu_to_geodetic(x + self.tile.box[0], y + self.tile.box[1], z)
+            on = ground((lon - self.origin[0]) * 77000, (lat - self.origin[1]) * 111320)
+            self.assertLess((z - on)[alpha[border] > .5].max(), -.1)
+            # Every triangle shows some of itself over the ground.
+            self.assertTrue(((height > 0) & (alpha > 0))[wall['tris']].any(axis=1).all())
+
+    def glass(self, wall, alpha, ground):
+        """How many points along the skin's edges are see-through, off the ground and before the sky: a level look at
+        them, up to 50 degrees off the way they face, meets no ground before or behind them. Between two vertices,
+        too: a clear one on the ground beside an opaque one at full height leaves a notch that no vertex shows."""
+        a, b = wall['tris'].ravel(), np.roll(wall['tris'], -1, axis=1).ravel()
+        share = np.arange(8)[:, None] / 8.
+        clear = (1. - share) * alpha[a] + share * alpha[b]
+        share, some = share[..., None], (clear > .04) & (clear < .9)
+        (x, y, z), normal = (((1. - share) * v[a] + share * v[b])[some].T for v in (wall['positions'], wall['normals']))
+        lat, lon, z = self.tile.frame.enu_to_geodetic(x + self.tile.box[0], y + self.tile.box[1], z)
+        x, y = (lon - self.origin[0]) * 77000, (lat - self.origin[1]) * 111320
+        seen = np.zeros(len(z), bool)
+        for turn in np.arctan2(normal[1], normal[0]) + np.radians([-50, -25, 0, 25, 50])[:, None]:
+            free = z - ground(x, y) > .3
+            for far in (2., 5., 10., 20., 40., 80.):
+                for way in (-far, far):
+                    free &= ground(x + way * np.cos(turn), y + way * np.sin(turn)) < z
+            seen |= free
+        return np.count_nonzero(seen)
+
+    def test_a_sharp_ridge_has_no_see_through_notch(self):
+        # The slopes either side of a crest cancel out in the central difference: a crest vertex read as a level
+        # shelf, clear and on the ground beside opaque ones up to 4.9 m over it.
+        self.origin = self.tile.frame.lon0, self.tile.frame.lat0
+        cell = (self.tile.box[2] - self.tile.box[0]) / sheerrock.CELLS
+
+        def askew(x, y):
+            return 1300 - 2 * np.abs(x + .5 * y) + 4 * np.sin(y / 21)
+
+        def saddle(x, y):
+            return 1300 - 1.8 * np.abs(x) + 30 * np.cos(y / 25)
+
+        def level(x, y):        # a crest level for a cell on both sides
+            return 1300 - 2 * np.maximum(np.abs(x) - cell, 0)
+
+        for ground in (askew, saddle, level):
+            with self.subTest(ground.__name__):
+                wall, _, alpha, _, _ = self.lifts(ground)
+                self.assertEqual(self.glass(wall, alpha, ground), 0)
+                self.assertGreater(alpha.min(), .9)
+
+    def test_a_level_shelf_in_a_face_stays_clear(self):
+        self.origin = self.tile.frame.lon0, self.tile.frame.lat0
+        cell = (self.tile.box[2] - self.tile.box[0]) / sheerrock.CELLS
+
+        def shelf(x, y):        # level for a cell on both sides of its middle, the face goes on above and below
+            return 1300 + 2 * np.sign(x) * np.maximum(np.abs(x) - cell, 0)
+
+        wall, at, alpha, lift, _ = self.lifts(shelf)
+        middle = at % (sheerrock.CELLS + 1) == sheerrock.CELLS // 2
+        self.assertGreater(np.count_nonzero(middle), sheerrock.CELLS)
+        self.assertLess(alpha[middle].max(), .1)
+        self.assertLess(np.abs(lift[middle]).max(), sheerrock.GROUNDED)
+
+    def test_neighbours_lift_their_shared_edge_alike(self):
+        self.origin = self.tile.frame.lon0, self.tile.frame.lat0
+        first, n = self.tile, sheerrock.CELLS
+
+        # Two rounded banks, one across each edge: the skin's border (dived on the crests, fading at the feet)
+        # crosses them. (The old ground was steep all over: its skin has no border, and the fade it checked on
+        # the edge came from the cap on gentler slopes, which is gone.)
+        def corner(x, y):
+            return 1000 + 80 * np.tanh((x + .4 * y - 60) / 25) + 80 * np.tanh((y + .4 * x - 60) / 25)
+
+        # One bank alone, whose foot crosses the edge as well.
+        def east(x, y):
+            return 1000 + 80 * np.tanh((y + .4 * x - 60) / 25)
+
+        def north(x, y):
+            return east(y, x)
+
+        # And a sharp ridge across it, level for a cell on both sides of its crest.
+        cell = (first.box[2] - first.box[0]) / n
+
+        def ridge(x, y):
+            return 1300 - 2 * np.maximum(np.abs(y) - cell, 0) + 6 * np.sin(x / 40)
+
+        def edge(tile, side, ground):
+            self.tile = tile
+            _, at, alpha, lift, _ = self.lifts(ground)
+            j, i = np.divmod(at, n + 1)
+            on, along = side(j, i)
+            return {k: (*v, a) for k, v, a in zip(along[on], lift[on], alpha[on])}
+
+        sides = (((1, 0), lambda j, i: (i == n, j), lambda j, i: (i == 0, j)),
+                 ((0, -1), lambda j, i: (j == n, i), lambda j, i: (j == 0, i)))
+        for (step, mine, theirs), ground, foot in ((sides[0], corner, False), (sides[1], corner, False),
+                                                   (sides[0], east, True), (sides[1], north, True),
+                                                   (sides[0], ridge, False)):
+            a = edge(first, mine, ground)
+            b = edge(geotiles.geobox(first.gx + step[0], first.gy + step[1]), theirs, ground)
+            both = sorted(a.keys() & b.keys())
+            self.assertGreater(len(both), 8, step)
+            ours, others = (np.array([e[k] for k in both]) for e in (a, b))
+            if ground is ridge:
+                self.assertGreater(ours[:, 3].min(), .99)                           # its crest is opaque on both
+            else:
+                self.assertTrue(((ours[:, 2] < 0) & (ours[:, 3] == 1)).any(), step)     # a dived, opaque border vertex
+            self.assertTrue((ours[:, 2] > 1).any(), step)                           # the face
+            if foot:
+                self.assertTrue((ours[:, 3] < .05).any(), step)                     # and a clear one at the foot
+            # North and south neighbours space their rows a hair apart (Mercator), so not to the last bit.
+            np.testing.assert_allclose(ours, others, atol=1e-3)
 
     def test_apron_closes_small_dents_but_preserves_open_ground_and_missing_data(self):
         n = 40
@@ -345,21 +587,12 @@ class WallTest(unittest.TestCase):
                 keep = mesh.call_args.args[4]
                 np.testing.assert_array_equal(keep.sum(axis=1), width)
 
-    def test_apron_picks_up_local_colour_without_tinting_the_whole_wall(self):
-        n = sheerrock.CELLS + 1
-        grid = np.zeros((n, n))
-        photo = np.tile([65., 98., 71.], (sheerrock.COLOUR_CELLS + 1, sheerrock.COLOUR_CELLS + 1, 1))
-        with patch('cliffcolors._samples', return_value=photo):
-            rgb = sheerrock._tint('cached', grid, grid, np.array([0, n-1]), np.array([.05, .8]))
-        green = rgb[:, 1].astype(int) - rgb[:, 0]
-        self.assertGreater(green[1], green[0])
-        np.testing.assert_array_equal(rgb[:, 3], 255)
-
     def test_blend_and_colour_are_baked(self):
-        # A sharp wall ending in a sloping apron, then level ground.
+        # A sharp wall ending in an apron that eases out to level ground. (It ended in a sharp bend before the
+        # skin's border became opaque: there a border vertex stands on a slope, and nothing of the skin fades.)
         def shoulder(lat, lon, zoom, cached_only, decoded):
             x = (lon - self.tile.frame.lon0) * 77000
-            return 1000 + np.clip(22 * x, -160, 160) + np.clip(2 * x, -70, 70)
+            return 1000 + np.clip(22 * x, -160, 160) + 70 * np.tanh(x / 35)
 
         with patch.object(self, 'sample', side_effect=shoulder):
             wall = self.build()
@@ -368,9 +601,11 @@ class WallTest(unittest.TestCase):
         # A grid address fits within the two identical central mask rows.
         self.assertTrue((np.abs(uv[:, 1] - .5) < 1 / 256).all())
         self.assertTrue(((uv[:, 0] >= 0.) & (uv[:, 0] <= .5)).all())
+        # The fade at the foot lies between its clear border and the opaque face, across the last cells.
         self.assertEqual(uv[:, 0].min(), 0)
         self.assertEqual(uv[:, 0].max(), .5)
-        self.assertTrue(((uv[:, 0] > 0) & (uv[:, 0] < .5)).any())
+        corners = uv[:, 0][wall['tris']]
+        self.assertTrue(((corners.min(axis=1) == 0) & (corners.max(axis=1) == .5)).any())
         self.assertGreater(np.ptp(wall['colors'][:, 0]), 25)
         self.assertTrue((wall['colors'][:, 3] == 255).all())
         self.assertTrue((uv[wall['tris'], 0] > 0.).any(axis=1).all())
@@ -475,11 +710,13 @@ class WallTest(unittest.TestCase):
         return wall, b, waiting
 
     def photos(self, cache, store, missing=False, zooms=range(14, 7, -1), colour=(150, 100, 60)):
-        """The photo tiles over the wall's tile in the store's folder (z14 to z8), or their remembered misses."""
+        """The photo tiles over the wall's tile and the ground its colour reads around it, in the store's folder (z14 to
+        z8), or their remembered misses."""
         import imagery
         import missindex
         from PIL import Image
         _, _, south, west, north, east = geotiles.info(self.tile.gx, self.tile.gy, self.tile.z)
+        south, west, north, east = south - .016, west - .016, north + .016, east + .016
         for z in zooms:
             x0, y0 = imagery.mercator_px(float(north), float(west), z)
             x1, y1 = imagery.mercator_px(float(south), float(east), z)
@@ -505,126 +742,26 @@ class WallTest(unittest.TestCase):
             self.assertLess(np.ptp(grey['colors'][:, :3].mean(axis=0)), 1)
             np.testing.assert_array_equal(wall['positions'], grey['positions'])
 
-    def test_the_edge_of_a_regional_photo_waits_for_the_worldwide_one(self):
-        """New Zealand's aerial photos (nzortho) come first in the chain and are black past a flight's edge: such a tile
-        on disk is no photo of the wall. The worldwide photo fills it, and is waited for."""
+    def test_a_wall_takes_its_colour_from_sentinel_2_behind_aerial_photos_too(self):
         import tempfile
-        import imagery
-        from PIL import Image
-        chain = 'nzortho,eox2016'
-        _, _, south, west, north, east = geotiles.info(self.tile.gx, self.tile.gy, self.tile.z)
-
-        def regional(cache, colour):
-            x0, y0 = imagery.mercator_px(float(north), float(west), 17)
-            x1, y1 = imagery.mercator_px(float(south), float(east), 17)
-            for x in range(int(x0 // 256), int(x1 // 256) + 1):
-                for y in range(int(y0 // 256), int(y1 // 256) + 1):
-                    folder = Path(cache, 'imagery', 'nzortho', '17', str(x))
-                    folder.mkdir(parents=True, exist_ok=True)
-                    Image.new('RGB', (8, 8), colour).save(folder / f'{y}.jpg')
-
-        everywhere = imagery.dc_replace(imagery.SOURCES['nzortho'], bounds=(-90.0, -180.0, 90.0, 180.0))
-        with patch.dict(imagery.SOURCES, nzortho=everywhere):
-            with tempfile.TemporaryDirectory() as cache:
-                regional(cache, (0, 0, 0))
-                _, b, waiting = self.photo_wall(cache, chain)
-                self.assertFalse(b.kept_until()[0])
-                self.assertEqual(len(waiting), 1)
-                self.photos(cache, 'eox2016')
-                wall, b, waiting = self.photo_wall(cache, chain)
-                self.assertEqual((b.kept_until(), waiting), ((True, None), []))
-                self.assertGreater(np.ptp(wall['colors'][:, :3].mean(axis=0)), 5, "the worldwide photo's colour")
-            with tempfile.TemporaryDirectory() as cache:
-                regional(cache, (150, 100, 60))     # (a flight over the whole wall: nothing to wait for)
-                _, b, waiting = self.photo_wall(cache, chain)
-                self.assertEqual((b.kept_until(), waiting), ((True, None), []))
-
-    def test_only_the_photo_the_near_ground_shows_ends_the_wait(self):
-        """A coarser zoom or a later source colours the wall meanwhile. Kept is one answer, whatever else came first."""
-        import tempfile
-        import imagery
-        finest = imagery.SOURCES['bngs2fine'].max_zoom
-        blue = (60, 100, 150)
         with tempfile.TemporaryDirectory() as cache:
-            self.photos(cache, 'bngs2', zooms=[finest])
-            want, b, waiting = self.photo_wall(cache)
+            self.photos(cache, 'bngs2')
+            want, _, _ = self.photo_wall(cache)
+            self.photos(cache, 'usgs', colour=(60, 100, 150))
+            wall, b, waiting = self.photo_wall(cache, 'naipusda,bngs2,usgs,bngs2fine,eox2016')
             self.assertEqual((b.kept_until(), waiting), ((True, None), []))
-        for early in (dict(store='bngs2', zooms=[finest - 1]), dict(store='eox2016')):
-            with self.subTest(early=early), tempfile.TemporaryDirectory() as cache:
-                self.photos(cache, colour=blue, **early)
-                wall, b, waiting = self.photo_wall(cache)
-                self.assertFalse(b.kept_until()[0], "its own photo is still to come")
-                self.assertEqual(len(waiting), 1)
-                self.assertGreater(np.ptp(wall['colors'][:, :3].mean(axis=0)), 5, "coloured meanwhile")
-                self.photos(cache, 'bngs2', zooms=[finest])
-                wall, b, waiting = self.photo_wall(cache)
-                self.assertEqual((b.kept_until(), waiting), ((True, None), []))
-                np.testing.assert_array_equal(wall['colors'], want['colors'])
-        with tempfile.TemporaryDirectory() as cache:    # (the first has none there: the second's is the answer)
-            self.photos(cache, 'bngs2', missing=True)
+            np.testing.assert_array_equal(wall['colors'], want['colors'])
+        with tempfile.TemporaryDirectory() as cache:    # (without the project's packs: EOX's mosaic)
             self.photos(cache, 'eox2016')
-            _, b, waiting = self.photo_wall(cache)
+            wall, b, waiting = self.photo_wall(cache, 'usgs,eox2016')
             self.assertEqual((b.kept_until(), waiting), ((True, None), []))
-
-    def test_a_source_that_does_not_draw_the_near_ground_is_not_waited_for(self):
-        """Without the generated ground, in the US: USGS stands before Sentinel-2's enlarged tiles (bngs2fine), and
-        bngs2 before it draws only the far rings: its finest tile may never come."""
-        import tempfile
-        chain = 'bngs2,usgs,bngs2fine,eox2016'
-        with tempfile.TemporaryDirectory() as cache:
-            self.photos(cache, 'bngs2', zooms=[10], colour=(60, 100, 150))
-            _, b, waiting = self.photo_wall(cache, chain)
-            self.assertEqual(len(waiting), 1)
-            self.photos(cache, 'usgs', zooms=[16])
-            wall, b, waiting = self.photo_wall(cache, chain)
-            self.assertEqual((b.kept_until(), waiting), ((True, None), []))
-            mean = wall['colors'][:, :3].mean(axis=0)
-            self.assertGreater(mean[0], mean[2], "USGS's colour, not the coarse tile's")
-
-    def test_lone_dark_and_bright_pixels_are_the_photos_own(self):
-        """A regional photo has black shadows and white rock: only a whole area of it is past the flight's edge."""
-        import tempfile
-        import cliffcolors
-        import imagery
-        from PIL import Image
-        photo = np.full((64, 64, 3), (150, 100, 60), np.uint8)
-        photo[20, 20] = 0
-        photo[40, 40] = 255
-        gone = photo.copy()
-        gone[:32] = 0
-        lit = photo.copy()
-        lit[:32] = 255
-        south, west, north, east = (float(v) for v in geotiles.info(self.tile.gx, self.tile.gy, self.tile.z)[2:])
-        x, y = np.floor(np.array(imagery.mercator_px((south + north) / 2, (west + east) / 2, 17)) / 256)
-        # (the texel centres of rows 20, 40 and 10 at columns 20, 40 and 10, as latitudes and longitudes)
-        at = np.array([20.5, 40.5, 10.5]) / 64
-        size = 2. ** 17
-        lon = ((x + at) / size * 360. - 180.)[None]
-        lat = np.degrees(np.arctan(np.sinh(np.pi * (1. - 2. * (y + at) / size))))[None]
-        for nodata, image, want in (("black", photo, [1, 1, 1]), ("black", gone, [0, 1, 0]), ("black", lit, [1, 1, 1]),
-                                    ("white", photo, [1, 1, 1]), ("white", lit, [0, 1, 0])):
-            src = imagery.dc_replace(imagery.SOURCES['nzortho'], bounds=(-90.0, -180.0, 90.0, 180.0), nodata=nodata)
-            with self.subTest(nodata=nodata, want=want), patch.dict(imagery.SOURCES, nzortho=src), \
-                    tempfile.TemporaryDirectory() as cache:
-                folder = Path(cache, 'imagery', 'nzortho', '17', str(int(x)))
-                folder.mkdir(parents=True)
-                Image.fromarray(image).save(folder / f'{int(y)}.png')
-                (folder / f'{int(y)}.png').rename(folder / f'{int(y)}.jpg')     # (exact pixels: read by content)
-                seen = np.zeros((1, 3), bool)
-                rgb = cliffcolors._samples(cache, lat, lon, ('nzortho', 'eox2016'), seen)
-                np.testing.assert_array_equal(seen, np.array([want], bool))
-                self.assertFalse(rgb[0, :2].any(), "no colour from a black or a white pixel")
-                self.assertEqual(cliffcolors.photo_expected(cache, lat, lon, seen, ('nzortho', 'eox2016')),
-                                 not all(want), "past the edge the worldwide photo is waited for")
+            np.testing.assert_array_equal(wall['colors'], want['colors'])
 
     def test_a_place_without_any_photo_is_kept_for_a_day(self):
         import tempfile
         import time
         with tempfile.TemporaryDirectory() as cache:
             self.photos(cache, 'bngs2', missing=True)
-            _, b, waiting = self.photo_wall(cache)
-            self.assertEqual(len(waiting), 1, "the other worldwide source was not asked yet")
-            self.photos(cache, 'eox2016', missing=True)
             _, b, waiting = self.photo_wall(cache)
             self.assertEqual((b.kept_until(), waiting), ((True, None), []), "no open build is told: the road skin's")
             self.assertEqual(len(self.until), 1)

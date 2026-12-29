@@ -653,7 +653,9 @@ local function apply(b, pre, xf)
   local ts = signalsSystem()
   -- before the reset: its onNavgraphReloaded would place the old instances on the new graph (research §2.8)
   if ts then pcall(ts.resetSignals) end
-  writeFile(M.RULES_FILE, jsonEncode({ roadRules = M.rules }))
+  -- (written only when it changes, with the country: on Windows the reset's read of a file just written is slow)
+  local text = jsonEncode({ roadRules = M.rules })
+  if readFile(M.RULES_FILE) ~= text then writeFile(M.RULES_FILE, text) end
   local orig = path.getPathLevelInfo
   path.getPathLevelInfo = function() return M.RULES_FILE end
   -- the reset sends the whole map to the UI (NavigationMapChanged, research §2.3): only the big map uses it,

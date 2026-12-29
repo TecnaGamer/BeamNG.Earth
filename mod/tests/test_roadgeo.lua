@@ -186,6 +186,32 @@ T.check(#objsWith('rs_1_road') == 1 and #objsWith('rs_1_walk.') == 1, 'skin made
 do  -- the puddles: made hidden while dry, shown and hidden again as the ground gets wet and dries (wetlook.lua)
   local pz = objsWith('rs_1_puddle')
   T.check(#pz == 1 and pz[1].hidden == true and pz[1].fields.collisionType == 'None', 'the puddles made, hidden, render only')
+  -- where the camera draws them (wetlook.lua's warm-up), hidden or not: the object's box on the camera's line
+  local ahead, B = roads.boxAhead, { 0, 0, 0, 200, 100, 5 }
+  T.check(ahead(B, 50, 50, 0, 1, 80) and ahead(B, 50, -70, 0, 1, 80) and ahead(B, 50, 50, 0, 0, 80), 'in it, before it, straight down in it')
+  T.check(not ahead(B, 50, -90, 0, 1, 80) and not ahead(B, 50, -70, 0, -1, 80) and not ahead(B, 250, -70, 0, 1, 80)
+    and not ahead(B, 250, 50, 0, 0, 80), 'too far, behind, beside it, straight down beside it')
+  local boxWas = pz[1].getWorldBox
+  pz[1].getWorldBox = function() return { minExtents = vec3(1000, 1000, 9), maxExtents = vec3(1200, 1100, 12) } end
+  local north, south = vec3(0, 1, -0.2), vec3(0, -1, 0)
+  T.check(roads.puddleAhead(vec3(1050, 1050, 11), north, 80, false) and roads.puddleAhead(vec3(1050, 1050, 11), north, 80, true),
+    'over a puddle tile: ahead, and behind')
+  T.check(roads.puddleAhead(vec3(1050, 950, 11), north, 80) and not roads.puddleAhead(vec3(1050, 950, 11), north, 80, true)
+    and not roads.puddleAhead(vec3(1050, 950, 11), south, 80), 'before it: ahead only; looking away: none')
+  T.check(not roads.puddleAhead(vec3(1050, 1050, 400), north, 80) and roads.puddleAhead(vec3(1050, 1050, 60), vec3(0, 0, -1), 80),
+    'far above: none; just above looking down: there')
+  -- (Codex, 2026-12-29) the pitch: the ground must be in the view, not the sky over the tile
+  local over = vec3(1050, 1050, 11)
+  for _, d in ipairs({ vec3(0, 0, 1), vec3(0, 0.01, 1), vec3(0, 0.3, 0.95), vec3(0, 0.7, 0.7) }) do
+    T.check(not roads.puddleAhead(over, d, 80, false) and not roads.puddleAhead(over, d, 80, true), 'over a tile, looking up: none')
+  end
+  T.check(roads.puddleAhead(over, vec3(0, 1, 0), 80, true) and roads.puddleAhead(over, vec3(0, 1, 0.1), 80, true)
+    and roads.puddleAhead(over, vec3(0, 0.6, -0.8), 80), 'level, a little up, steeply down: there')
+  T.check(not roads.puddleAhead(vec3(1050, 950, 11), vec3(0, 0.1, -1), 80), 'before it, looking at the feet: none')
+  T.check(not roads.puddleAhead(vec3(1050, 1095, 85), vec3(0, 1, 0), 80), 'high above its end, looking level: none')
+  T.check(roads.puddleAhead(vec3(1050, 950, 0), vec3(0, 1, 0), 80), 'on a road above: there')
+  pz[1].getWorldBox = boxWas
+  T.check(not roads.puddleAhead(vec3(1050, 1050, 11), north, 80) and pz[1].hidden == true, 'no box: none; nothing shown by asking')
   T.check(roads.setPuddles(true) == 1 and pz[1].hidden == false, 'wet: shown')
   T.check(roads.setPuddles(true) == 0, 'the same state: nothing touched')
   roads.setPuddles(false)
@@ -430,6 +456,30 @@ do
   local n = roads.needDistance(1e9, { x = cx, y = cy, z = 0 })
   T.check(n < 200, 'its colliders pending, measured from the focus (' .. tostring(n) .. ' m)')
   T.check(due == true, 'due for the other player\'s car at the tile')
+  -- several foci: each asked for at its own place (a far car's height the player's), in one table; no table a collider
+  car.z = 7
+  roads.setFoci({ { x = 1, y = 2, z = 3, trees = true }, { x = 4, y = 5, trees = true }, { x = 6, y = 7, z = 8 } })
+  local asked, tables = {}, {}
+  roads.focusDue(function(cut, p)
+    local hard = cut == roads.hardReach(roads.FOCUS_NEED_MS)
+    asked[#asked + 1] = string.format('%g,%g,%g', p.x, p.y, p.z) .. (hard and 'h' or 'n')
+    tables[p] = true
+    return math.huge
+  end, true)
+  local got = table.concat(asked, ' ')
+  T.check(got == '1,2,3n 4,5,7n 6,7,8h', 'focusDue: every focus at its own place: ' .. got)
+  T.check(next(tables, next(tables)) == nil, 'focusDue: one position table for all of them')
+  car.z = 0
+  local at = { x = cx, y = cy, z = 0 }
+  if jit then jit.off() end                -- (compiled, the tables may be optimised away)
+  collectgarbage('collect')
+  collectgarbage('stop')
+  local kb = collectgarbage('count')
+  for _ = 1, 1000 do roads.needDistance(1e9, at) end
+  kb = collectgarbage('count') - kb
+  collectgarbage('restart')
+  if jit then jit.on() end
+  T.check(kb < 16, ('needDistance: 1000 calls, %.1f KB of garbage'):format(kb))
   roads.setFoci({})
   roads.RELOAD_EVERY_S = every
   roads.reset()

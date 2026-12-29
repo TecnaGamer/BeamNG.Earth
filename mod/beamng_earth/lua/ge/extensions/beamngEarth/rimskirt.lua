@@ -18,7 +18,7 @@
 -- be:reloadCollision or touches Forest.
 -- Flag off: core never requires this module (PART 2 wiring), so nothing here runs, allocates or touches files. The
 -- module allocates nothing at load: ffi buffers, templates and the material come with the first piece.
--- Disk: one 16 KiB DDS (+ a replacement during a swap) and 8 pooled shapes in POOL_DIR.
+-- Disk: one 64 KiB DDS (+ a replacement during a swap) and 8 pooled shapes in POOL_DIR.
 -- clear(true) (level end, setting off) and sweepPool (setting on) delete them, so nothing stays between runs but a crash's, swept at the next turn-on; a file
 -- that cannot be deleted stays counted in the bound. Volume: ~3.8 MB per block load at N = 2048 (4 sides), ~160 MB per
 -- 8-minute drive over the same 8 files; footprint <= ~8.6 MB.
@@ -254,21 +254,33 @@ local function edgeColour(line, i, N)
   return pack(line:byte(at, at + 2))
 end
 
--- Four scanlines, one per side. A single mip keeps filtering within a side even at
--- grazing angles. DX10 R8G8B8A8_UNORM_SRGB (29), texture2D (3), pitch 4096.
--- Stored in the rim pool only while needed. No full terrain texture decode or upload.
+-- Four scanlines, one per side. A single mip keeps filtering within a side even at grazing angles.
+-- BC7_UNORM_SRGB (99) under a DX10 header, the format and header of the game's own colour maps (server/bc7.py header).
+-- The engine's DDS reader refuses uncompressed DX10 formats ("fourcc['DX10'] unsuported format", game log 2026-12-29:
+-- R8G8B8A8_UNORM_SRGB) and then draws the material in its bright yellow missing-texture colour.
+-- Each photo sample is one solid 4 x 4 block (4096 x 16 texels, a side is one block row), so no colour bleeds between
+-- samples or sides: mode 6, both endpoints the colour (7 bits + a shared low bit of 1: within 1/255, alpha 255), all
+-- indices 0. Stored in the rim pool only while needed. No full terrain texture decode or upload.
 function M.edgeDDS(edges)
   local header = ffi.new('uint32_t[37]')
-  header[0], header[1], header[2] = 0x20534444, 124, 0x100F
-  header[3], header[4], header[5], header[7] = 4, 1024, 4096, 1
-  header[19], header[20], header[21], header[27] = 32, 4, 0x30315844, 0x1000
-  header[32], header[33], header[35] = 29, 3, 1
-  local pixels = ffi.new('uint32_t[4096]')
+  header[0], header[1], header[2] = 0x20534444, 124, 0xA1007
+  header[3], header[4], header[5], header[6], header[7] = 16, 4096, 65536, 1, 1
+  header[19], header[20], header[21], header[27] = 32, 4, 0x30315844, 0x401008
+  header[32], header[33], header[35] = 99, 3, 1
+  local blocks = ffi.new('uint32_t[16384]')
   for row, side in ipairs(M.SIDES) do
     local line = edges[side]
-    for i = 0, 1023 do pixels[(row - 1) * 1024 + i] = pack(line:byte(i * 3 + 1, i * 3 + 3)) end
+    for i = 0, 1023 do
+      local r, g, b = line:byte(i * 3 + 1, i * 3 + 3)
+      r, g, b = floor(r / 2), floor(g / 2), floor(b / 2)
+      local at = 4 * ((row - 1) * 1024 + i)
+      -- (bits, low first: mode 7, then R0 R1 G0 G1 B0 B1 A0 A1 of 7 each, P0 P1, the indices)
+      blocks[at] = 64 + r * 0x4080 + g * 0x200000 + (g % 16) * 0x10000000
+      blocks[at + 1] = floor(g / 16) + b * 0x408 + 0xFFFE0000
+      blocks[at + 2] = 1
+    end
   end
-  return ffi.string(header, 148) .. ffi.string(pixels, 16384)
+  return ffi.string(header, 148) .. ffi.string(blocks, 65536)
 end
 
 -- The template already has a full UV0 stream. Its mapping depends only on the

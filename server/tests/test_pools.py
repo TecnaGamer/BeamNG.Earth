@@ -2080,7 +2080,7 @@ class OverLimitTest(unittest.TestCase):
             before = src[:m.start()]
             gated.add(re.findall(r"(far_kw = dict\(|\"[a-z ]+\", )", before)[-1])
         self.assertEqual(gated, {"far_kw = dict(", '"far building", '})
-        late = src.index('poolsmod.RespawningPool(\n            "late"')
+        late = src.index('poolsmod.RespawningPool(\n                "late"')
         self.assertNotIn("over_limit_gate", src[late:src.index(")", src.index("initargs=", late))])
         # (the late pool still carries work the player can wait on: if either route goes, this test's reason does)
         self.assertIn("return self.late_pool", src)
