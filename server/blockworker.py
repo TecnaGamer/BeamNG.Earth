@@ -2872,6 +2872,7 @@ def _write_geo_content(out_dir, vfs_dir, tile, P):
     the JSON, chunk count, its info for the tracker: {"h", "parts": {what: {pivot, relief, col}}})."""
     import json
     import pickle
+    import railways
     import roads as roadsmod
     names = geo_names(tile.key)
     # (written aside in the staging folder, outside the game's user folder: in the session folder each of its files was
@@ -2905,7 +2906,9 @@ def _write_geo_content(out_dir, vfs_dir, tile, P):
                 shape = fh.read()
             # Pieces follow the drawn deck's rigid placement. Their own z range
             # determines whether that placement needs an exact variant.
-            pivot = parts["deck"]["pivot"] if what.startswith("deckCol") else None
+            # (a rail's pieces the mod turns on and off stand in line with the track's own collider)
+            pivot = parts["deck"]["pivot"] if what.startswith("deckCol") else (
+                parts["railcol"]["pivot"] if what in railways.GATES and "railcol" in parts else None)
             info = _shape_info(src, e["pos"], what, shape, pivot)
             _write_bytes(os.path.join(out_dir, dst), shape)
             e["shape"] = f"{vfs_dir}/{dst}"
@@ -2925,7 +2928,7 @@ def _write_geo_content(out_dir, vfs_dir, tile, P):
         lean = "bldcol" in parts
         import cliffscene
         for what, info in parts.items():
-            info["col"] = (what in GEO_COLLIDING or what.startswith("deckCol") or cliffscene.is_collision(what)
+            info["col"] = (what in GEO_COLLIDING or what in railways.GATES or what.startswith("deckCol") or cliffscene.is_collision(what)
                            or (what.startswith("bld") and not lean))
         import roadsys
         if roadsys.STRUCTURES and "deck" in parts:
@@ -5458,17 +5461,22 @@ def far_restore_find(aid, lat, lon, specs):
     """The far tiles of specs that the revisit cache holds finished (farrestore.py): per spec (loc, {side: kept
     file}, texture px) or None. A spec: ("tile", tile, zoom, q, ref_zoom, with_sink, layout, tex, pxs) (far_tile's
     arguments; tex with keep_fin) or ("global", z, x, y, zoom, ref_zoom, layout, pxs, name_len, photo_identity); pxs: the texture
-    sizes to look for, the first found. Nothing is read but the packs' indexes."""
+    sizes to look for, the first found, each by its own snow: tex["snow"] has the road shares (earthd.Server.far_snow),
+    a size that draws no roads is keyed without them. Nothing is read but the packs' indexes."""
     import farrestore
     import revisit
+    import snowcover
+    import surface as surfacemod
     out = []
     for sp in specs:
         got = None
         try:
             if sp[0] == "tile":
                 _, tile, zoom, q, ref_zoom, with_sink, layout, tex, pxs = sp
+                snow = tex.get("snow")
+                bare = snowcover.without_roads(snow)
                 for px in pxs:
-                    t = dict(tex, px=px)
+                    t = dict(tex, px=px, snow=snow if surfacemod.far_snow_roads(tile.size, px) else bare)
                     k = _far_tile_key(lat, lon, tile, zoom, q, ref_zoom, with_sink, layout, t)
                     got = farrestore.locate(_s.cache_dir, farrestore.key(k, px, tex["keep_fin"]))
                     if got is not None:

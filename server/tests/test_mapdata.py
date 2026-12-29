@@ -1151,7 +1151,7 @@ class ProvenanceTest(Sources, SmallBlocks, unittest.TestCase):
 
     def test_theme_licences_are_whole(self):
         """Overture's per-theme licence texts word for word (docs.overturemaps.org/attribution/, read
-        2026-10-11), not cut off with '...': the CC BY sources at the end need their credit too."""
+        2026-12-28), not cut off with '...': the CC BY sources at the end need their credit too."""
         text = " ".join((REPO / "CREDITS.md").read_text(encoding="utf-8").split())
         for theme, lic in overture.THEME_LICENCES.items():
             self.assertNotIn("...", lic, theme)
@@ -1159,6 +1159,8 @@ class ProvenanceTest(Sources, SmallBlocks, unittest.TestCase):
         self.assertIn("Data from GLOBathy. Available under CC0 1.0 (assumed).", overture.THEME_LICENCES["base"])
         self.assertIn("Work derived from BTN 2024 ign.es. Available under CC BY 4.0",
                       overture.THEME_LICENCES["buildings"])
+        self.assertIn("Open Government Licence – Vancouver", overture.THEME_LICENCES["buildings"])
+        self.assertIn("Maps Entity Variant Names", overture.THEME_LICENCES["divisions"])
 
 
 @needs_duckdb
