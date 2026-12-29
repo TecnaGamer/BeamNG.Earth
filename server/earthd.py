@@ -8232,7 +8232,8 @@ class Server:
             size = len(data)
         else:
             size = farfield.write_built(path, built, self.far_format, material or farfield.MATERIAL,
-                                        textured=material is not None, tex_px=px_t, **cliff_context)
+                                        textured=material is not None, tex_px=px_t, cliff_cache=self.cache_dir,
+                                        **cliff_context)
         dt = time.perf_counter() - t0
         self.build_stats.append(dt)
         tex_s = t2 - t1 - geo_wait
@@ -8669,7 +8670,7 @@ class Server:
             size = len(data)
         else:
             size = farfield.write_built(path, built, "cdae", info.material,
-                                        textured=True, tex_px=info.tex_px, **context)
+                                        textured=True, tex_px=info.tex_px, cliff_cache=self.cache_dir, **context)
         return replace(info, shape=name, mesh_rev=info.rev, bytes=size,
                        cliff_colors=bool(getattr(built, "cliff_colors", False)))
 

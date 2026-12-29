@@ -12,6 +12,7 @@ import logging
 from functools import lru_cache
 from pathlib import Path
 import sys
+import time
 import numpy as np
 import cliffmaterial as cm
 import clifftypes
@@ -262,8 +263,26 @@ def _ledge_weight(built, step, up):
     return np.clip((.99 - up) / .21, 0., 1.) * np.clip((.61 - corner) / .11, 0., 1.)
 
 
-def projected(built, frame, uv, uv2, material, surface, texture):
-    """Use the existing far surface beyond the streamed wall, never its skirts."""
+ROCK_FACTOR = 1.6      # the far rock layer's baseColorFactor (cliffmaterials.lua); the near wall's is 1
+
+
+def _rock_tint(cache_dir, lat, lon, texel):
+    """The near wall's own colour (cliffcolors.rock_field) for the far rock layer. A photo still to come: the tile is
+    not kept; one no source promises: kept for a day."""
+    import cliffcolors
+    import revisit
+    rgb, missing = cliffcolors.rock_field(cache_dir, lat, lon, texel)
+    if missing == 2:
+        revisit.fault(here=True)
+    elif missing:
+        import sheerrock
+        revisit.expires(time.time() + sheerrock.NO_PHOTO_KEEP_S, here=True)
+    return cliffcolors.rock_tint(rgb) / ROCK_FACTOR
+
+
+def projected(built, frame, uv, uv2, material, surface, texture, cache_dir=None, texel=None):
+    """Use the existing far surface beyond the streamed wall, never its skirts. cache_dir: the photo cache the rock's
+    colour comes from (None: neutral); texel: the tile's photo's, metres."""
     import fast
     import sheerrock
     import cliffcolors
@@ -335,16 +354,14 @@ def projected(built, frame, uv, uv2, material, surface, texture):
     vtx, rock, chart = sheerrock.chart(pos, tris, normals, lat, lon, height, np.zeros_like(pos))
     photo = cliffcolors.srgb(rgb) * 255 if broad else rgb
     gain = weight[:, None]
-    # The rock layer uses a 1.6 multiplier, so 128 gives a tint of
-    # roughly 205 on the same 255 scale as the near skin.
+    target = _rock_tint(cache_dir, lat, lon, texel or built.size / 256)
     if broad:
         bands, _, _ = sheerrock.mineral(lat, lon, height)
-        target = 128. * bands[:, None]
+        target = cliffcolors.hold_hue(target * bands[:, None], 255. / ROCK_FACTOR)
     else:
         # Narrow cuts sit among trees and grass. Preserve their local
         # colour and illumination as the detail rises out of the photo.
         # Only sustained steep slopes approach the main wall's albedo.
-        target = 128.
         gain = gain * np.clip((.59 - normals[:, 2:3]) / .28, .12, 1.)
     tint = np.rint(photo * (1 - gain) + gain * target)
     colors = np.full((len(ids), 4), 255, np.uint8)

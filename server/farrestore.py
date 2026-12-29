@@ -78,7 +78,8 @@ def keep(cache_dir, k, built, px, name_len, sides=None, extra=None,
         import farfield
         with revisit.scope() as inputs:
             plain = farfield.built_shape(built, placeholder(name_len), px, packed=False,
-                                         cliff_frame=cliff_frame, cliff_surface=cliff_surface, cliff_texture=cliff_texture)
+                                         cliff_frame=cliff_frame, cliff_surface=cliff_surface, cliff_texture=cliff_texture,
+                                         cliff_cache=cache_dir)
         built.shape_plain = (plain, int(name_len), int(px))
         from cliffsettings import SETTINGS
         built.shape_photo = photo_identity(cliff_texture) if SETTINGS.natural and cliff_texture is not None else None
