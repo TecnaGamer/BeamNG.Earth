@@ -1,5 +1,6 @@
 """PR #1263's "Avoid highways": Valhalla's answer decoded (shape, summary, maneuvers as the GPS's turn-by-turn steps)
 and routing.plan's order (Valhalla, again without the heading on "no route", OSRM; the service down: OSRM at once)."""
+import copy
 import json
 import os
 import sys
@@ -64,6 +65,23 @@ class ValhallaTest(unittest.TestCase):
             self.assertAlmostEqual(b, d, places=6)
         with self.assertRaises(ValueError):
             routing.decode_polyline(encode(PTS)[:-1] + "\x7f"[:0] + "_")
+
+    def test_exit_signs_and_ferries_as_osrms_steps_have_them(self):
+        trip = copy.deepcopy(TRIP)
+        m = trip["trip"]["legs"][0]["maneuvers"]
+        m[1].update(type=20, bearing_before=10, bearing_after=400, sign={
+            "exit_number_elements": [{"text": "12A"}],
+            "exit_branch_elements": [{"text": "I 95 North"}, {"text": 5}, None],
+            "exit_toward_elements": [{"text": "New York"}, {"text": "Newark"}]})
+        s = routing.parse_valhalla(trip)["steps"]
+        self.assertEqual((s[1]["type"], s[1]["exits"], s[1]["destinations"]), ("off ramp", "12A", "I 95 North: New York, Newark"))
+        self.assertEqual(s[1]["bearingBefore"], 10)
+        self.assertNotIn("bearingAfter", s[1], "no compass bearing")
+        self.assertNotIn("destinations", s[0])
+        m[1].update(type=28, sign={"exit_toward_elements": "x"})
+        s = routing.parse_valhalla(trip)["steps"]
+        self.assertEqual(s[1]["mode"], "ferry")
+        self.assertNotIn("destinations", s[1])
 
     def test_parse_valhalla_with_steps(self):
         r = routing.parse_valhalla(TRIP)

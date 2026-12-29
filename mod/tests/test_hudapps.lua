@@ -61,4 +61,23 @@ do
   T.check(ui_apps_minimap_utils.getWorldToMapTransform == plainOrig, 'unhooked: the original back')
   ui_apps_minimap_utils = nil
 end
+-- the city and region over the minimap (GitHub #2235)
+do
+  local P = H.placeLabel
+  T.check(P({ street = 'Thames Street', place = 'Baltimore', region = 'Maryland', country = 'United States' }) == 'Baltimore, Maryland',
+    'city and region')
+  T.check(P({ place = '', region = 'Nevada', country = 'United States' }) == 'Nevada, United States', 'outside a town')
+  T.check(P({ place = 'Monaco', region = 'Monaco', country = 'Monaco' }) == 'Monaco', 'said once')
+  T.check(P({ place = 'Berlin', region = 'Berlin', country = 'Germany' }) == 'Berlin, Germany', 'a city that is its own region')
+  T.check(P(nil) == '' and P({ street = 'X' }) == '', 'nothing known')
+  T.check(H.payload({ place = 'Baltimore, Maryland' }).place == 'Baltimore, Maryland' and H.payload({}).place == '', 'handed to the app')
+  H._reset()
+  local sent = {}
+  guihooks = { trigger = function(_, d) sent[#sent + 1] = d.place end }
+  T.check(H.setMounted('place', true) and H.any(), 'the app says it is there')
+  H.update(1, function() return { place = 'A' } end); H.update(2, function() return { place = 'A' } end)
+  H.update(3, function() return { place = 'B' } end)
+  T.check(table.concat(sent, ',') == 'A,B', 'sent when it changes: ' .. table.concat(sent, ','))
+  H._reset()
+end
 T.done('test_hudapps')

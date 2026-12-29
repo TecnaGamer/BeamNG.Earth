@@ -306,6 +306,9 @@
           <BngSelect v-if="debugOn" class="cache-select" :value="debugMode" :options="debugOptions"
                      :config="cacheSelectConfig" @valueChanged="v => (debugMode = v)" />
           </template>
+          <!-- the world's own data can be older than the map's pictures and the GPS routes (GitHub #1689, #1690) -->
+          <div v-if="state.mapDate" class="map-date">{{ t('map.worldDate', { date: date(state.mapDate) }) }}
+            <div class="layer-hint">{{ t('map.worldDateHelp') }}</div></div>
         </div>
       </div>
       <button v-if="!embedded" class="map-btn" @click="open3d" :title="t('map.the3DMapExperimentalFly')">{{ t('map.3DMap') }}</button>
@@ -361,6 +364,7 @@
         <span v-if="state.gps.planning && !routePts.length" class="gps-dist">{{ t('map.planningRoute') }}</span>
         <span v-else-if="state.gps.remaining != null" class="gps-dist">{{ fmtMiles(state.gps.remaining) }}<template
           v-if="state.gps.eta != null">, {{ fmtDur(state.gps.eta) }}</template><template
+          v-if="state.gps.arrival">, {{ t('map.arrival', { time: state.gps.arrival }) }}</template><template
           v-if="state.gps.queue"> {{ t('map.stops.next') }}</template></span>
         <span v-if="state.gps.routeRetryAt" class="gps-warn" :title="state.gps.routeError">{{ t('map.dailyRoutingLimit') }}</span>
         <span v-else-if="state.gps.routeError && !routePts.length" class="gps-warn" :title="state.gps.routeError">{{ t('map.noRoadRouteHeadingStraight') }}</span>
@@ -383,6 +387,7 @@
         </button>
         <button class="map-btn small" @click="clearGps">{{ t('map.clear') }}</button>
       </div>
+      <GpsGuide :gps="state.gps" :fmt="fmtMiles" @show="showOnMap" />
       <!-- the stops on the way (right-click "Add stop here", a search result's "+ Stop"): in the order driven, each
            with its leg; a stop passed leaves the list -->
       <div v-if="stops.length" class="gps-stops">
@@ -578,10 +583,11 @@
 </template>
 
 <script setup>
-import { t, criticalText, direction, notice as translatedNotice, messageText, number } from "./i18n.js"
+import { t, criticalText, direction, notice as translatedNotice, messageText, number, date } from "./i18n.js"
 import AutodriveSpeed from "./AutodriveSpeed.vue"
 import { ref, shallowRef, computed, watch, onMounted, onUnmounted, nextTick } from "vue"
 import { useEvents } from "@/services/events"
+import GpsGuide from "./GpsGuide.vue"
 import { vBngOnUiNav } from "@/common/directives"
 import { paintDebugFeatures } from "./debugoverlay.js"
 import * as mm from "./mapmath.js"
@@ -2256,7 +2262,10 @@ function closeCtx() { ctx.value = null }
 // the 3D map instead (settings.uiOpen3d: remembered as the map key's style)
 // (a statement: without a callback the game runs the text as a chunk, where a bare "a and b() or nil" expression is a
 // syntax error, the "fatal Lua error" of the 3D map button, 2026-11-08)
-function open3d() { engineLua("if beamngEarth_settings and beamngEarth_settings.uiOpen3d then beamngEarth_settings.uiOpen3d() end") }
+function open3d() {
+  engineLua("beamngEarth_settings and beamngEarth_settings.uiOpen3d and beamngEarth_settings.uiOpen3d() or nil",
+    r => { if (r && r.ok === false && r.error) showToast(r.error) })
+}
 function ctxTeleport() {
   if (!ctx.value || state.value.cannotGo) return
   const c = ctx.value
@@ -3118,6 +3127,7 @@ const fmtLatLon = mm.fmtLatLon
 .layer-opt { display: block; padding: 4px 0; font-size: 13px; white-space: nowrap; cursor: pointer; }
 .layer-opt input { margin: 0 6px 0 0; vertical-align: -2px; cursor: pointer; }
 .layer-hint { font-size: 11px; color: #9aa4ae; }
+.map-date { max-width: 250px; margin-top: 8px; padding-top: 7px; font-size: 12px; border-top: 1px solid rgba(255, 255, 255, 0.12); }
 .players-panel { width: 300px; box-sizing: border-box; overflow-y: auto; }
 .map-btn .following { display: inline-block; max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   vertical-align: bottom; }
