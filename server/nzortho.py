@@ -69,7 +69,8 @@ TILE_CACHE_BYTES = 32 * 1024 * 1024     # decoded blocks: about two export paren
 PARALLEL = 6                    # range reads at once (the host's max_conc): a parent's 17-33 one after another took 6-30 s
 #                                 from the US (2026-12-28)
 RUN_BLOCKS = 8                  # blocks per request (rangeread.PAR_BLOCKS: it splits a longer one)
-PARALLEL_BEHIND = 3             # ... for downloads ahead (prefetch, predownload): slots left for the photos round the car
+PARALLEL_BEHIND = 3             # ... for downloads ahead (prefetch): slots left for the photos round the car
+PARALLEL_SAVED = 2              # ... for saved areas (predownload): areas.LINZ_RENDERS pictures at once leave slots too
 ROUNDS = 64                     # rounds of missing reads a render may take (a header, its blocks, the next flight's: ~3-9)
 BLOCK = 64 * 1024               # bytes per cached block: an overview's tiles are ~50 kB, scattered over a few rows
 MIN_DEN = 0.05                  # a texel needs this much valid photo in its four boxes (of 1)
@@ -241,9 +242,9 @@ class NZOrtho:
 
     def _fetch(self, reads, got, kind):
         """The blocks of the reads [(held, start, end)] into got, neighbours in one request, several requests at once
-        (PARALLEL; PARALLEL_BEHIND for what gives way to the photos round the car). A file that is not there: its error
-        under got[held]; else the first failed request's error is raised once all are back. Quiet (netfetch): builds
-        read these photos from disk only, so none is short for want of one."""
+        (PARALLEL; PARALLEL_BEHIND or PARALLEL_SAVED for what gives way to the photos round the car). A file that is
+        not there: its error under got[held]; else the first failed request's error is raised once all are back. Quiet
+        (netfetch): builds read these photos from disk only, so none is short for want of one."""
         want = {}
         for held, a, b in reads:
             b = b if held.remote.size is None else min(b, held.remote.size)
@@ -267,7 +268,8 @@ class NZOrtho:
                 return {(held, i): b for i, b in rangeread.quiet_call(True, held.remote.blocks, i0, i1, kind).items()}
             except rangeread.Missing as e:
                 return {held: e}
-        width = min(len(runs), PARALLEL if kind in ("demand", "urgent") else PARALLEL_BEHIND)
+        width = min(len(runs), PARALLEL if kind in ("demand", "urgent") else
+                    PARALLEL_SAVED if kind == "predownload" else PARALLEL_BEHIND)
         if width <= 1:
             for r in runs:
                 got.update(one(r))

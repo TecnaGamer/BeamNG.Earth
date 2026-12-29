@@ -413,6 +413,7 @@ class ReadsTest(unittest.TestCase):
     def test_downloads_ahead_leave_slots_and_keep_their_kind(self):
         limit = netfetch.POLICIES[nzortho.HOST].max_conc
         self.assertLess(nzortho.PARALLEL_BEHIND, limit)
+        self.assertLess(nzortho.PARALLEL_SAVED * areas.LINZ_RENDERS, limit)     # (a saved area's pictures together)
         for kind in ("prefetch", "predownload", "demand", "urgent"):
             kinds, real = [], netfetch.Fetcher.get
 
@@ -424,7 +425,8 @@ class ReadsTest(unittest.TestCase):
             self.assertEqual(set(kinds), {kind})
             self.assertEqual(len(kinds), len(bucket.asked))
             if kind in ("prefetch", "predownload"):
-                self.assertLessEqual(bucket.most, nzortho.PARALLEL_BEHIND, kind)
+                most = nzortho.PARALLEL_SAVED if kind == "predownload" else nzortho.PARALLEL_BEHIND
+                self.assertLessEqual(bucket.most, most, kind)
 
     def test_what_is_on_disk_is_not_asked_for_again(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -561,6 +563,7 @@ class DamagedTest(unittest.TestCase):
                     im.raw(*k)
                 except imagery.ImageryError as e:
                     self.assertFalse(e.deferred or e.unavailable)
+                    self.assertTrue(e.damaged)
                     bad.append(k)
             self.assertIn(tiles[-1], bad)                       # (its parent is asked for again: _warm_done)
             self.assertGreater(len(bad), 1)

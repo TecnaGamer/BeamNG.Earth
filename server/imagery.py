@@ -324,12 +324,14 @@ ATTRIBUTION = _attribution(SOURCES[n] for n in DEFAULT_CHAIN)
 
 class ImageryError(IOError):
     """Imagery could not be fetched (network or server errors, not a missing tile). deferred: a
-    prefetch / background request the limiter dropped (a demand fetch may still get it)."""
+    prefetch / background request the limiter dropped (a demand fetch may still get it). damaged: the photo's file is
+    broken at its source (its export parent's good tiles are written)."""
 
-    def __init__(self, msg, deferred=False, unavailable=False):
+    def __init__(self, msg, deferred=False, unavailable=False, damaged=False):
         super().__init__(msg)
         self.deferred = deferred
         self.unavailable = unavailable      # the host's circuit breaker was open (netfetch logged that once)
+        self.damaged = damaged
 
 
 # netfetch errors of a non-demand request that a demand request would not get
@@ -1103,7 +1105,7 @@ class Imagery:
         out = self._split_export(src, z, x, y, rgb, bad)
         if bad is not None and out is None and not self.on_disk_or_missing((src, z, x, y)):
             self._count(src.name + ":error")
-            raise ImageryError(f"imagery render failed: {src.name} {z}/{x}/{y}: a damaged photo")
+            raise ImageryError(f"imagery render failed: {src.name} {z}/{x}/{y}: a damaged photo", damaged=True)
         self._count(src.name + ":net")
         return out
 

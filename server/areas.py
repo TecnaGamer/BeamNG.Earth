@@ -95,6 +95,8 @@ MAPDATA_DL_BYTES = 6e6      # downloaded per new cell, all its layers (Overture'
                             # share them)
 REQUEST_S = 0.35            # one request at a time
 FAST_THREADS = 24           # fast mode: a data phase's steps at once (each host still at its netfetch max_conc)
+LINZ_RENDERS = 2            # LINZ's aerial photos rendered at once (nzortho.py: many reads and some CPU a parent)
+LINZ_WAIT_S = 0.5           # ... a step waiting for its turn looks this often whether the area still goes on
 FAST_DEFER_S = 0.25         # ... a refused request (its host's slots or tokens taken) asked again after this
 FAST_DEFER_TRIES = 240      # ... this often (a minute), then skipped
 CELL_S = 3.0                # a cell's layers built from the downloads
@@ -342,6 +344,7 @@ class Areas:
         self.areas = []                 # dicts (the store's fields + the runtime's)
         self.next_id = 1
         self.wake = threading.Event()
+        self.linz = threading.BoundedSemaphore(LINZ_RENDERS)
         self.closed = False
         self.current = None             # the area id the thread works on
         self.fast_id = None             # the area running fast (fast mode, above), or None
@@ -1117,6 +1120,7 @@ class Areas:
         with self.lock:
             a["total"], a["done"], a["state"], a["msg"] = len(steps), 0, "checking", ""
             a["_why"] = {}
+            a["_damaged"] = set()
         self._changed(force=True)
         failed = short = 0
         todo = []
@@ -1367,22 +1371,49 @@ class Areas:
         else:
             im = self.s.imagery
             if im is not None:
+                import nzortho
+                # (export parents with a damaged file: asked for once a pass, however often a step of it is tried)
+                damaged = a.setdefault("_damaged", set())
+                short = False
                 for src, keys in im.predownload_sources(st[1], st[2], st[3], st[4], fetch_probes=True,
                                                         without=self._unasked(a)):
-                    got = False
+                    got = hole = False
                     for k in keys:
                         if not self._alive(a):
                             raise netfetch.Deferred("area paused")
                         if im.on_disk_or_missing(k):
                             got = got or im.on_disk(k)
                             continue
-                        if not self._gate(a):
-                            raise netfetch.Deferred("area paused")
+                        e = getattr(src, "export", 0) or 0
+                        parent = (src.name, k[1] - e, k[2] >> e, k[3] >> e)
+                        if parent in damaged:
+                            hole = True         # (its good tiles are on disk)
+                            continue
+                        # (LINZ's: the turn is taken here, before imagery's lock of the parent: photos round the car
+                        # never wait behind a step that waits)
+                        turn = self.linz if getattr(src, "url", None) == nzortho.URL else None
+                        while True:
+                            if not self._gate(a):
+                                raise netfetch.Deferred("area paused")
+                            if turn is None or turn.acquire(timeout=LINZ_WAIT_S):
+                                break
                         t0 = time.monotonic()
-                        got = im.raw(*k, kind="predownload") is not None or got
+                        try:
+                            got = im.raw(*k, kind="predownload") is not None or got
+                        except Exception as err:
+                            if not getattr(err, "damaged", False):
+                                raise
+                            damaged.add(parent)
+                            hole = True
+                        finally:
+                            if turn is not None:
+                                turn.release()
                         self._pace(t0, a)
-                    if got:
+                    short = short or hole
+                    if got and not hole:        # (a hole: the next source's tiles stand in there)
                         break
+                if short:
+                    raise Short("a damaged aerial photo")       # (not marked done: the next pass asks again)
             self._mark_done(a["id"], img_key(st))
 
     def _fallback_why(self):
