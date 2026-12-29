@@ -615,8 +615,9 @@ LATE_AID = -2       # (the late pool's planning anchor: the plans are the planni
 
 def late_plan(z, x, y):
     """latework: map cell (z, x, y)'s road plans made here (the late pool: its own plan and lidar-decision run, the
-    lidar waited for), kept in the revisit cache when complete. True when they are kept (made now or before), False
-    when still short, None when this process does not grade."""
+    lidar waited for), kept in the revisit cache when complete. When they are kept (made now or before): the ground
+    where they differ from the session's short ones, [(south, west, north, east) degrees] ([]: nowhere;
+    lateground.changed_boxes); False when still short, None when this process does not grade."""
     import mapcells
     import revisit
     import roadz
@@ -627,14 +628,29 @@ def late_plan(z, x, y):
         return None
     rk = g.shared._revisit_key(k)
     if revisit.has(_s.cache_dir, "plans", rk):
-        return True
+        return _late_boxes(g, k)
 
     def plan():
         with roadz.precache_gaps_wait():
             g.store.planner_of_cell(k)._cell_plans(k)
     # (a job of its own planning state: dropped whole after a try that read anything short, late_job)
     late_job(lambda: revisit.has(_s.cache_dir, "plans", rk), plan)
-    return revisit.has(_s.cache_dir, "plans", rk)
+    return _late_boxes(g, k) if revisit.has(_s.cache_dir, "plans", rk) else False
+
+
+def _late_boxes(g, k):
+    """late_plan's answer for cell k, kept complete: the changed boxes; the whole cell's when either file is not to be
+    read. The session's own file is found by its run (without LATE_RUN) and this process's settings and versions."""
+    import lateground
+    run = os.environ.get(plancache.RUN_ENV) or ""
+    try:
+        was = plancache.PlanCache(os.path.join(_s.cache_dir, "plans", run.removesuffix(LATE_RUN)), g.shared.signature,
+                                  versions=g.shared.persist[1][2])
+        return lateground.changed_boxes(plancache.read_file(was._path(k)), plancache.read_file(g.shared._kept(k)),
+                                        g.store.planner_of_cell(k).frame, k)
+    except Exception as e:          # (a file gone, damaged or None: all of the cell)
+        log.debug("late cell %s: its plans not compared: %s: %s", k, type(e).__name__, e)
+        return [lateground.cell_degrees(k)]
 
 
 def late_env():

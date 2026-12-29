@@ -120,6 +120,29 @@ def _plans_from(meta, f, pre=""):
     return plans
 
 
+def read_file(src):
+    """A plan file's (path or file-like) content as PlanCache.load gives it; raises when it is damaged."""
+    from roads import spec_from_json
+    with np.load(src, allow_pickle=False) as f:
+        meta = json.loads(bytes(f["meta"]).decode("utf-8"))
+        lists = {g: _split(f, g) for g in ("k", "v", "o")}
+        plans = _plans_from(meta["plans"], f)
+        # (the road stage, where the plans replaced some of its plans: a tunnel's portals are graded by it)
+        stage = _plans_from(meta["stage"], f, "s") if "stage" in meta else None
+        # (grading.DECK_GROUND_*: the decks over a bridge the elevation holds, their lines and stations)
+        lists["g"] = _split(f, "g") if "g_n" in f.files else None
+        lists["r"] = _split(f, "r") if "r_n" in f.files else None
+    keeps = list(zip(lists["k"], meta["keeps"]))
+    covers = list(zip(lists["v"], meta["covers"]))
+    opens = [(xy, spec_from_json(sp)) for xy, sp in zip(lists["o"], meta["opens"])]
+    decks = None
+    if lists["g"] is not None and lists["r"] is not None and "decks" in meta:
+        from grading import deck_key
+        decks = [(deck_key(line, half), line, float(half), rows)
+                 for line, rows, half in zip(lists["g"], lists["r"], meta["decks"])]
+    return plans, keeps, covers, opens, decks, stage
+
+
 def start_run(cache_dir, run_id=None):
     """earthd, before its worker processes start: this run's id in the environment they inherit; old runs pruned.
     run_id: the caller's own (the decisions builder's "<attempt>_p<pass>", tq557: two attempts in one process second
@@ -287,7 +310,6 @@ class PlanCache:
         """(plans, keeps, covers, opens, corrected decks or None, road stage or None) of cell key from the cache, or
         None. The road stage: its roads' plans as the road stage made them, kept where the cell's plans replaced some
         (grading._Planner._make_cell)."""
-        from roads import spec_from_json
         try:
             src = self._path(key)
             short = None            # (_note_read: the marker as it was BEFORE the file is opened)
@@ -312,35 +334,16 @@ class PlanCache:
             else:
                 short = False
             self._note_read(key, short)
-            with np.load(src, allow_pickle=False) as f:
-                meta = json.loads(bytes(f["meta"]).decode("utf-8"))
-                lists = {g: _split(f, g) for g in ("k", "v", "o")}
-                plans = _plans_from(meta["plans"], f)
-                # (the road stage, where the plans replaced some of its plans: a tunnel's portals are graded by it)
-                stage = _plans_from(meta["stage"], f, "s") if "stage" in meta else None
-                # (grading.DECK_GROUND_*: the decks over a bridge the elevation holds, their lines and stations)
-                lists["g"] = _split(f, "g") if "g_n" in f.files else None
-                lists["r"] = _split(f, "r") if "r_n" in f.files else None
+            out = read_file(src)
             if short is False and os.path.exists(src + ".short"):
                 # (the marker after the read too, one more stat per load: a short store between the check above and
                 # the open put its marker before its plans; tq431)
                 self._note_read(key, True)
         except (OSError, ValueError, KeyError, TypeError, EOFError, StopIteration, zipfile.BadZipFile):
             return None         # (damaged: planned again)
-        keeps = list(zip(lists["k"], meta["keeps"]))
-        covers = list(zip(lists["v"], meta["covers"]))
-        try:
-            opens = [(xy, spec_from_json(sp)) for xy, sp in zip(lists["o"], meta["opens"])]
-        except (TypeError, ValueError, KeyError):
-            return None
-        decks = None
-        if lists["g"] is not None and lists["r"] is not None and "decks" in meta:
-            from grading import deck_key
-            decks = [(deck_key(line, half), line, float(half), rows)
-                     for line, rows, half in zip(lists["g"], lists["r"], meta["decks"])]
         with self._lock:
             self.stats["read"] += 1
-        return plans, keeps, covers, opens, decks, stage
+        return out
 
     def known_complete(self, key):
         """Were cell key's plans as load() reads them made complete? This run's file only with its ".complete" marker

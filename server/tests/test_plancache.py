@@ -790,11 +790,11 @@ class RoadStageTest(unittest.TestCase):
         tried = st.late_resets
         state["fail"] = False                       # (the elevation is there now)
         for key in keys:
-            self.assertIs(blockworker.late_plan(*key), True, "kept after the late retry")
+            self.assertEqual(blockworker.late_plan(*key), [], "kept after the late retry, the same ground")
         self.assertEqual(st.late_resets, tried, "nothing short: the state is kept and used again")
         self.assertTrue(st.plan_store.shared.fresh)
         self.assertFalse(g.shared.fresh)
-        self.assertIs(blockworker.late_plan(*keys[0]), True, "kept before: answered at once")
+        self.assertEqual(blockworker.late_plan(*keys[0]), [], "kept before: answered at once")
         os.environ[plancache.RUN_ENV] = "next"      # (a later run reads the kept plans)
         z2 = self.grader(FakeMD(features([[(-300, 20), (300, 20)], [(0, -300), (0, 300)]],
                                          ["residential", "secondary"]))).apply(la, lo, np.zeros(50))
@@ -838,7 +838,7 @@ class RoadStageTest(unittest.TestCase):
             return got
         with mock.patch.object(plancache.PlanCache, "load", load):
             for key in keys:
-                self.assertIs(blockworker.late_plan(*key), True)
+                self.assertIsInstance(blockworker.late_plan(*key), list)
             # (a late geotile's build: its frame's grader, the process's store)
             seen = []
 

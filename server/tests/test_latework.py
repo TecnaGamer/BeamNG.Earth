@@ -530,6 +530,65 @@ class ChangedGroundTest(unittest.TestCase):
         self.assertIsNone(lateground.changed_tiles(None, new, key, FRAME))
 
 
+class ChangedBoxesTest(PlanUpgradeTest):
+    """late_plan's boxes: where the complete plans stand otherwise than the run's short ones."""
+
+    def boxes(self, z_late):
+        """(late_plan's answer, the cell)s of the late pool's process, its elevation z_late, after a short session."""
+        import types
+        short = self.grader(10.0, rule=True)
+        short.apply(self.la, self.lo, np.zeros(50))
+        with mock.patch.dict(os.environ):
+            blockworker.late_env()
+            late = self.grader(z_late)
+            s = types.SimpleNamespace(cache_dir=self.dir, anchor=lambda *a: (late, None), late_reset=lambda: None)
+            with mock.patch.object(blockworker, "_s", s):
+                first = [blockworker.late_plan(*k) for k in self.keys(short)]
+                again = [blockworker.late_plan(*k) for k in self.keys(short)]
+        self.assertEqual(first, again, "kept before: the same answer")
+        self.assertFalse(plancache.published(short.shared.late_path))
+        return list(zip(first, self.keys(short))), short
+
+    def test_the_same_plans_give_none(self):
+        got, _ = self.boxes(10.0)
+        self.assertTrue(got)
+        self.assertEqual([b for b, _k in got], [[]] * len(got))
+
+    def test_moved_roads_give_the_ground_they_are_on(self):
+        got, _ = self.boxes(12.0)
+        got = [b for bs, _k in got for b in bs]
+        inside = lambda la, lo: any(s <= la <= n and w <= lo <= e for s, w, n, e in got)     # noqa: E731
+        for x, y in ((-190.0, 20.0), (190.0, 20.0), (0.0, -25.0), (0.0, 55.0)):
+            la, lo, _ = FRAME.enu_to_geodetic(x, y, 0.0)
+            self.assertTrue(inside(float(la), float(lo)), (x, y))
+        la, lo, _ = FRAME.enu_to_geodetic(280.0, 280.0, 0.0)
+        self.assertFalse(inside(float(la), float(lo)), "no road there")
+
+    def test_an_unreadable_file_gives_the_cell(self):
+        import lateground
+        with mock.patch.object(plancache, "read_file", side_effect=ValueError):
+            for b, k in self.boxes(10.0)[0]:
+                self.assertEqual(b, [lateground.cell_degrees(k)])
+
+    def test_a_deck_only_move_gives_its_box(self):
+        import lateground
+        la, lo, _ = FRAME.enu_to_geodetic(0.0, 0.0, 0.0)
+        cell = tuple(mapcells.cell_of(float(la), float(lo)))
+        line = np.array([[-300.0, 50.0], [300.0, 50.0]])
+
+        def plans(z, nan=np.nan):
+            rows = np.array([[0.0, z, nan], [600.0, z, 1.0]])
+            return [], [], [], [], [("k", line, 5.0, rows)], None
+        self.assertEqual(lateground.changed_boxes(plans(3.0), plans(3.05), FRAME, cell), [])
+        got = lateground.frame_boxes(FRAME, lateground.changed_boxes(plans(3.0), plans(3.2), FRAME, cell))
+        self.assertGreater(len(got), 0)
+        self.assertLess(got[:, 0].min(), -299.0)
+        self.assertGreater(got[:, 2].max(), 299.0)
+        self.assertLess(got[:, 3].max(), 50.0 + 200.0)
+        self.assertTrue(lateground.changed_boxes(plans(3.0), plans(3.0, nan=0.0), FRAME, cell), "a number from none")
+        self.assertTrue(lateground.changed_boxes(plans(3.0), ([], [], [], [], None, None), FRAME, cell), "a deck gone")
+
+
 class LateIdleTest(unittest.TestCase):
     def test_waits_for_room(self):
         built, room = [], {"ok": False}

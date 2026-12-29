@@ -3919,11 +3919,12 @@ class Server:
         except Exception as e:
             log.info("late work: %s: %s: %s", latework._name(item), type(e).__name__, e)
             return None
-        if got:
+        kept = bool(got) or isinstance(got, list)       # (a cell's: its changed boxes, none of them maybe: late_plan)
+        if kept:
             self.seat_input()           # (kept: a short deck seat may read it now)
             if item[0] == "c":
                 self.late_log.append((time.monotonic(), tuple(item[1:4])))      # (Connection.late_refresh)
-        return None if got is None and item[0] == "c" else bool(got)
+        return None if got is None and item[0] == "c" else kept
 
     def late_focus(self, anchor, x, y):
         """The player's place (anchor frame x, y) for the lidar prefetch and the late work: nearest first. Returns
