@@ -155,7 +155,7 @@ mod tests {
             assert_eq!((lat,lon), first.pose.point);
             2
         }, |lat,lon,past,ahead| {
-            assert_eq!((lat,lon,past,ahead),(1.,2.,24,6));
+            assert_eq!((lat,lon,past,ahead),(1.,2.,24,7));
             Ok(json!({"hourly":{"time":[0,3600],"temperature_2m":[-4,8]},"elevation":120.5}))
         }).unwrap();
         let msg = state.message;
@@ -200,7 +200,7 @@ mod tests {
         let a = job((44.01, 6.99), 320.);
         let b = job((44.02, 7.01), 1420.);
         let state=winter.get(&a,Some(&[-1;5]),||1.,|_,_|2,|lat,lon,past,ahead| {
-            assert_eq!((lat,lon,past,ahead),(44.,7.,240,6));
+            assert_eq!((lat,lon,past,ahead),(44.,7.,240,7));
             Ok(json!({"hourly":{"time":[0,3600],"temperature_2m":[-10.,3.],"snowfall":[9.,0.]},"elevation":520}))
         }).unwrap();
         assert_eq!(state.message["winter"], true);

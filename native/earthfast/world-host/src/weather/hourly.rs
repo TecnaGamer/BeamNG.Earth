@@ -96,7 +96,8 @@ pub struct Window<'a> {
     pub cell: Point,
 }
 
-const AHEAD: usize = 6;
+// Open-Meteo counts forecast hours from the current one: it, and the 6 that the road crews look ahead.
+const AHEAD: usize = 7;
 
 impl Request {
     pub fn new(lat: f64, lon: f64, now: f64, winter: bool, local: bool) -> Self {
@@ -201,8 +202,8 @@ mod tests {
     #[test]
     fn local_windows_share_the_captured_hour() {
         let request = Request::new(1.01, 2.01, 3599.5, false, true);
-        assert_eq!(request.hours(), (26, 7));
-        assert_eq!(request.url(), hourly_url(1., 2., 26, 7));
+        assert_eq!(request.hours(), (26, 8));
+        assert_eq!(request.url(), hourly_url(1., 2., 26, 8));
         let stamps: Vec<_> = (-25..8).map(|h| h * 3600).collect();
         let mut om = json!({"elevation":0, "hourly":{
             "time":stamps, "temperature_2m": vec![5;33], "precipitation": vec![0;33]
@@ -210,8 +211,8 @@ mod tests {
         let data = request.parse(&om).unwrap();
         let both = data.window(true);
         let single = data.window(false);
-        assert_eq!(both.times, &stamps[..31]);
-        assert_eq!(single.times, &stamps[1..31]);
+        assert_eq!(both.times, &stamps[..32]);
+        assert_eq!(single.times, &stamps[1..32]);
         assert_eq!(single.rows.as_ptr(), both.rows[1..].as_ptr());
         om["hourly"]["precipitation"][0] = Value::Null;
         assert_eq!(
