@@ -746,12 +746,6 @@ mod tests {
         WaterShare::new(PackGrid { v: v.clone(), north: 0.0, west: 0.0, res: PACK_RES, scale: 250.0, nodata: Some(255) })
     }
 
-    /// (one frozen, one open: how white each texel of the first is between them, of those that lie in cells f names)
-    fn whiter(size: f64, open: &Array3<u8>, frozen: &Array3<u8>, f: impl Fn((usize, usize)) -> bool) -> Vec<i32> {
-        (0..PX * PX).map(|q| (q / PX, q % PX)).filter(|&(i, j)| f(cell_of(size, PX, (N, N), i, j)))
-            .map(|(i, j)| top(frozen, i, j) - top(open, i, j)).collect()
-    }
-
     #[test]
     fn a_narrow_lake_is_drawn_evenly() {
         // 24 cells long and about two wide, slanting: by its 3 x 3 cells it is still water in one and none in the next
@@ -915,6 +909,117 @@ mod tests {
             }
         }
         assert!(short > 0, "the pad is wide enough for nothing");
+    }
+
+    /// How still the water is at a point of a grid (rows, columns, whole numbers in the cells' middles), as pack_water has it.
+    fn still_at(g: &WaterShare, j: f64, i: f64) -> f64 {
+        let (lat, lon) = (g.grid.north - (j + 0.5) * g.grid.res, g.grid.west + (i + 0.5) * g.grid.res);
+        smooth(g.body_at(lat, lon).unwrap(), PACK_LAKE.0, PACK_LAKE.1)
+            * smooth(g.grid.at(lat, lon).unwrap().0, LAKE_SOME.0, LAKE_SOME.1)
+    }
+
+    #[test]
+    fn a_river_beside_a_lake_keeps_its_mean() {
+        // round 6's review: a river in column 90, one dry column, a lake beside it: the river's own 3 x 3 mean, 50. And its
+        // texels as far as the cell goes: the bank between them hands no ice of the lake over (round 7's refuting look, 1)
+        let v = Array2::from_shape_fn((181, 181), |(j, i)| match (j, i) { (_, 90) => 150, (70..=109, 92 | 93) => 245, _ => 0 });
+        let g = grids(&v);
+        assert_eq!((g.body[(90, 90)], g.body[(90, 92)], g.body[(90, 94)]), (50, 245, 245));
+        for (off, most) in [(0.0, 0.0), (0.2, 0.0), (0.3, 0.0), (0.4, 0.1), (0.5, 0.3)] {
+            let still = still_at(&g, 90.0, 90.0 + off);
+            assert!(still <= most, "{off} cells from the river's middle: {still:.2}");
+        }
+        assert!((0..=5).all(|k| still_at(&g, 90.0, 92.0 + 0.3 * k as f64) == 1.0), "the lake to its shores");
+    }
+
+    #[test]
+    fn wide_ice_stops_at_a_bank() {
+        // round 6's review: the sea to column 88, a dry bank, a lake of two columns: not the sea's ice on it
+        let v = Array2::from_shape_fn((181, 181), |(j, i)| match (j, i) { (_, ..=88) => 255, (70..=109, 90 | 91) => 180, _ => 0 });
+        let g = grids(&v);
+        assert_eq!((g.lake[(90, 88)], g.lake[(90, 89)], g.lake[(90, 90)]), (230, 230, 120));
+    }
+
+    #[test]
+    fn a_dry_wall_parts_the_water() {
+        // one dry column: no water left of it changes with what lies right of it, and beside a river it takes no lake's ice
+        let mut r = Random(51);
+        let n = 80;
+        for round in 0..60 {
+            let (left, right) = (shares(&mut r, n), shares(&mut r, n));
+            let river: Vec<u8> = (0..n).map(|_| r.within(90, 160) as u8).collect();
+            let c = 40;
+            let of = |right: &dyn Fn((usize, usize)) -> u8| Array2::from_shape_fn((n, n), |q| match q.1 {
+                i if i == c => 0,
+                i if i > c => right(q),
+                i if round % 2 == 1 => if i == c - 1 { river[q.0] } else { 0 },
+                _ => left[q],
+            });
+            let v = of(&|q| right[q]);
+            let (a, b) = (grids(&v), grids(&of(&|_| 0)));
+            for (q, &x) in a.body.indexed_iter().filter(|(q, _)| q.1 < c) {
+                assert_eq!((x, a.lake[q]), (b.body[q], b.lake[q]), "round {round}, {q:?}");
+            }
+            if round % 2 == 1 {
+                let own = mean3(&v);
+                assert!((0..n).all(|j| a.body[(j, c)] == own[(j, c)]), "round {round}: the wall beside the river");
+            }
+        }
+    }
+
+    #[test]
+    fn one_rule_at_every_level() {
+        // a wide texture's cells stand for 2 x 2 or more of the pack's: they are read by the same rule
+        let mut r = Random(52);
+        for _ in 0..10 {
+            let v = shares(&mut r, 90);
+            let at = |res: f64| WaterShare::new(PackGrid { v: v.clone(), north: 0.0, west: 0.0, res, scale: 250.0, nodata: Some(255) });
+            let one = at(PACK_RES);
+            for k in [2.0, 4.0, 16.0] {
+                let g = at(k * PACK_RES);
+                assert!(g.lake == one.lake && g.body == one.body, "cells of {k}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_box_of_a_whole_lake() {
+        // WHOLE_CELLS: a lake a cell wide is whole at 64 cells, a river at 65; its 3 x 3 mean is a third of it
+        for (long, body) in [(WHOLE_CELLS, 250), (WHOLE_CELLS + 1, 83)] {
+            let v = Array2::from_shape_fn((9, 90), |(j, i)| if j == 4 && (10..10 + long).contains(&i) { 250 } else { 0 });
+            assert_eq!((grids(&v).body[(4, 40)], WHOLE_CELLS), (body, 64), "{long}");
+        }
+        // WHOLE_LEVELS: with a brook of 0.08 water it ends at the second level of POND_LEVELS, of 0.2 at the third: too late
+        for (brook, body) in [(20, 250), (50, 83)] {
+            let v = Array2::from_shape_fn((9, 90), |(j, i)| match (j, i) { (4, 10..=39) => 250, (4, 40..) => brook, _ => 0 });
+            assert_eq!(grids(&v).body[(4, 20)], body, "a brook of {brook}");
+        }
+        // WHOLE_FULL: of ten cells five of half and two of 0.8 water are enough, four or one are not
+        for (half, full, whole) in [(5, 2, true), (4, 2, false), (5, 1, false)] {
+            let v = Array2::from_shape_fn((9, 90), |(j, i)| match (j, i) {
+                (4, 10..=19) => if i < 10 + full { 210 } else if i < 10 + half { 130 } else { 60 },
+                _ => 0,
+            });
+            assert_eq!(grids(&v).body[(4, 18)] == 210, whole, "{half} {full}");
+        }
+    }
+
+    #[test]
+    fn the_mean_along_a_river() {
+        // ALONG_CELLS: a river a cell wide (its 3 x 3 cells: 50) into a reach of three (from column 40 on): the first cell
+        // whose mean is more has it three cells on, not four
+        let v = Array2::from_shape_fn((30, 90), |(j, i)| match (j, i) { (15, ..=39) => 150, (14..=16, 40..) => 180, _ => 0 });
+        let body = grids(&v).body;
+        assert_eq!((body[(15, 35)], body[(15, 36)], body[(15, 37)]), (50, 56, 75), "{:?}", body.row(15));
+        // ... joined to it inside its box of 7 x 7: a second river two columns off is no part of it, but where they meet
+        let v = Array2::from_shape_fn((60, 60), |(j, i)| match (j, i) {
+            (_, 20) => 150,
+            (..=40, 22) | (40, 21) => 250,
+            _ => 0,
+        });
+        let (body, own) = (grids(&v).body, mean3(&v));
+        assert_eq!((body[(20, 20)], own[(20, 20)]), (50, 50));
+        assert!(body[(20, 22)] == own[(20, 22)] && body[(40, 20)] > 60, "{} {}", body[(20, 22)], body[(40, 20)]);
     }
 
     #[test]
