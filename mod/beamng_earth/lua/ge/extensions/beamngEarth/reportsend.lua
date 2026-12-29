@@ -284,7 +284,8 @@ function M.clickSend(choices)
   return true
 end
 
-M.PRIVACY ='Sent privately to the BeamNG.Earth developers (the project\'s own server); not published. Kept 90 days. '
+M.PRIVACY ='Sent privately to the BeamNG.Earth developers (the project\'s own server); not published. '
+  .. 'The developers read reports with the help of AI tools, including cloud-hosted ones. Kept 90 days. '
   .. 'Nothing is sent until you click Send, and sending works with anonymous usage statistics off too: each report '
   .. 'is your own choice. User names and home folders are removed; a random install id (no name or account) is sent '
   .. 'with it so we can tell reports from one computer apart.'

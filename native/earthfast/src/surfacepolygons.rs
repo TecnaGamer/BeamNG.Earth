@@ -105,6 +105,7 @@ fn outer_rings<'py>(
     features: &Bound<'py, PyAny>,
     select: &Bound<'py, PyAny>,
     layers: usize,
+    ground: Option<u8>,
     mut visit: impl FnMut(usize, Bound<'py, PyAny>) -> PyResult<()>,
 ) -> PyResult<()> {
     let numpy = py.import("numpy")?;
@@ -116,7 +117,10 @@ fn outer_rings<'py>(
         if f.is_none() || f.len()? == 0 {
             continue;
         }
-        let selection = select.call1((&f,))?;
+        let selection = match ground {
+            Some(g) => select.call1((&f, g))?,
+            None => select.call1((&f,))?,
+        };
         if selection.is_none() {
             continue;
         }
@@ -159,7 +163,7 @@ fn surface_outer_rings<'py>(
     select: &Bound<'py, PyAny>,
 ) -> PyResult<Vec<Bound<'py, PyAny>>> {
     let mut rings = Vec::new();
-    outer_rings(py, features, select, 1, |_, ring| {
+    outer_rings(py, features, select, 1, None, |_, ring| {
         if ring.len()? >= 3 {
             rings.push(ring);
         }
@@ -168,7 +172,7 @@ fn surface_outer_rings<'py>(
     Ok(rings)
 }
 
-#[pyfunction]
+#[pyfunction(signature=(idx, affine, features, select, materials, pitch=None))]
 fn surface_polygons<'py>(
     py: Python<'py>,
     idx: PyReadonlyArray2<'py, u8>,
@@ -176,6 +180,7 @@ fn surface_polygons<'py>(
     features: &Bound<'py, PyAny>,
     select: &Bound<'py, PyAny>,
     materials: Vec<u8>,
+    pitch: Option<(Bound<'py, PyAny>, [u8; 2], [u8; 2])>,
 ) -> PyResult<Option<Bound<'py, PyArray2<u8>>>> {
     let (coef, lon0, lat0) = affine;
     let coef = coef.as_array();
@@ -191,42 +196,58 @@ fn surface_polygons<'py>(
     let (h, w) = idx.dim();
     let mut output: Option<Vec<u8>> = None;
     let mut pixels = Vec::new();
-    outer_rings(py, features, select, materials.len(), |layer, ring| {
-        let ring = ring.extract::<PyReadonlyArray2<f64>>()?;
-        let ring = ring.as_array();
-        if ring.ncols() < 2 {
-            return Err(PyValueError::new_err("expected lon/lat pairs"));
-        }
-        if ring.nrows() == 0 {
-            return Err(PyValueError::new_err(
-                "zero-size array to reduction operation maximum which has no identity",
-            ));
-        }
-        if !projection.project(
-            ring.rows().into_iter().map(|r| (r[0], r[1])),
-            w,
-            h,
-            &mut pixels,
-        ) {
-            return Ok(());
-        }
-        if pixels.len() < 2 {
-            return Err(PyTypeError::new_err(
-                "coordinate list must contain at least 2 coordinates",
-            ));
-        }
-        let px = output.get_or_insert_with(|| idx.iter().copied().collect());
-        pil::polygon(
-            &mut pil::Canvas {
-                px,
-                w: w as i32,
-                h: h as i32,
+    let mut paint = |selector: &Bound<'py, PyAny>, materials: &[u8], ground: Option<u8>| {
+        outer_rings(
+            py,
+            features,
+            selector,
+            materials.len(),
+            ground,
+            |layer, ring| {
+                let ring = ring.extract::<PyReadonlyArray2<f64>>()?;
+                let ring = ring.as_array();
+                if ring.ncols() < 2 {
+                    return Err(PyValueError::new_err("expected lon/lat pairs"));
+                }
+                if ring.nrows() == 0 {
+                    return Err(PyValueError::new_err(
+                        "zero-size array to reduction operation maximum which has no identity",
+                    ));
+                }
+                if !projection.project(
+                    ring.rows().into_iter().map(|r| (r[0], r[1])),
+                    w,
+                    h,
+                    &mut pixels,
+                ) {
+                    return Ok(());
+                }
+                if pixels.len() < 2 {
+                    return Err(PyTypeError::new_err(
+                        "coordinate list must contain at least 2 coordinates",
+                    ));
+                }
+                let px = output.get_or_insert_with(|| idx.iter().copied().collect());
+                pil::polygon(
+                    &mut pil::Canvas {
+                        px,
+                        w: w as i32,
+                        h: h as i32,
+                    },
+                    &pixels,
+                    materials[layer],
+                );
+                Ok(())
             },
-            &pixels,
-            materials[layer],
-        );
-        Ok(())
-    })?;
+        )
+    };
+    paint(select, &materials, None)?;
+    // A marked hard court wins over overlapping turf. Keep the same output buffer for all passes.
+    if let Some((mask, grounds, surfaces)) = pitch {
+        for (ground, surface) in grounds.into_iter().zip(surfaces) {
+            paint(&mask, &[surface], Some(ground))?;
+        }
+    }
     Ok(output.map(|v| {
         Array2::from_shape_vec((h, w), v)
             .expect("grid size")
@@ -235,7 +256,7 @@ fn surface_polygons<'py>(
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add("SURFACE_POLYGON_ABI", 1)?;
+    m.add("SURFACE_POLYGON_ABI", 2)?;
     m.add_function(wrap_pyfunction!(surface_selection, m)?)?;
     m.add_function(wrap_pyfunction!(surface_polygons, m)?)?;
     m.add_function(wrap_pyfunction!(surface_outer_rings, m)?)?;

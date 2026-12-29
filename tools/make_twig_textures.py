@@ -357,18 +357,16 @@ def preview(rgb, op, sky=(170, 195, 225), levels=5):
     return sheet
 
 
-# The opacity maps' mips (texdds.rs derive "coverage:REF[:SCALE]", Castano 2010): every mip keeps level 0's share of
-# texels at the material's alphaRef (baretrees.lua ALPHA_REF / ALPHA_REF_FAR), so a crown keeps its twig density from
-# near to far instead of fading into a haze the alpha test drops (and then popping to the denser far LOD). The far
-# LODs' atlases (bigger cards, coarser texels) are scaled so their crowns draw the near cards' area at the switch
-# (tools/twig_lodcheck.py: drawn area far / near 2.51 -> 1.06 for tree_oak_large_a; the birch's far cards 0.5).
+# Leave more sky between winter branches. Target 65% of the original twig coverage at every mip, including
+# level zero. Keep the distant cards' correction for their larger footprint (oak and beech x0.7, birch x0.5)
+# so switching detail levels does not fill the crown back in (tools/twig_lodcheck.py).
 COVERAGE_REF = {"near": 100, "far": 50}
-COVERAGE_SCALE = {"oak_distant": "0.7", "beech_distant": "0.7", "birch_distant": "0.5"}
+COVERAGE_SCALE = {"oak_distant": "0.455", "beech_distant": "0.455", "birch_distant": "0.325"}
 
 
 def coverage_derive(name):
     ref = COVERAGE_REF["far" if name.endswith("_distant") else "near"]
-    return f"coverage:{ref}" + (f":{COVERAGE_SCALE[name]}" if name in COVERAGE_SCALE else "")
+    return f"coverage:{ref}:{COVERAGE_SCALE.get(name, '0.65')}"
 
 
 def webp_bytes(im):

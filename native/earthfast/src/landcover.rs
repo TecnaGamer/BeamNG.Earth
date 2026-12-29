@@ -63,7 +63,12 @@ pub fn landcover_dry_west<'py>(
         return Err(PyValueError::new_err("region coordinates must match"));
     }
     Ok(py
-        .detach(|| lat.iter().zip(lon).map(|(&a, &b)| dry_west(a, b)).collect::<Vec<_>>())
+        .detach(|| {
+            lat.iter()
+                .zip(lon)
+                .map(|(&a, &b)| dry_west(a, b))
+                .collect::<Vec<_>>()
+        })
         .into_pyarray(py))
 }
 
@@ -71,7 +76,8 @@ fn lawn(lat: f64, lon: f64, settings: (f64, f64, f64)) -> bool {
     let (size, dry_share, humid_share) = settings;
     let x = lon * M_PER_DEG * lat.to_radians().dcos();
     let y = lat * M_PER_DEG;
-    let n = 0.65 * value_noise(x / size, y / size, 5) + 0.35 * value_noise(x / (size / 3.), y / (size / 3.), 6);
+    let n = 0.65 * value_noise(x / size, y / size, 5)
+        + 0.35 * value_noise(x / (size / 3.), y / (size / 3.), 6);
     let dry = dry_west(lat, lon);
     n > (0.5 - if dry { dry_share } else { humid_share }) * 1.1
 }
@@ -111,7 +117,11 @@ pub fn landcover_needs_climate(py: Python<'_>, classes: PyReadonlyArray2<'_, u8>
     py.detach(|| contains(classes, 30))
 }
 
-fn beaches(classes: ArrayView2<u8>, square: f64, distances: (f64, f64, f64)) -> Option<Array2<bool>> {
+fn beaches(
+    classes: ArrayView2<u8>,
+    square: f64,
+    distances: (f64, f64, f64),
+) -> Option<Array2<bool>> {
     let (h, w) = classes.dim();
     // Even a grassy berm requires bare ground nearby.
     if h.min(w) < 2 || !contains(classes, 60) || !contains(classes, 80) {
@@ -120,12 +130,16 @@ fn beaches(classes: ArrayView2<u8>, square: f64, distances: (f64, f64, f64)) -> 
     let (open, shore, bare) = distances;
     let radius = |metres: f64| (metres / square).round_ties_even().max(1.) as usize;
     let mut scratch = vec![false; classes.len()];
-    neighbourhood::<true>(&mut scratch, w, radius(open / 2.), |y, x| classes[[y, x]] == 80);
+    neighbourhood::<true>(&mut scratch, w, radius(open / 2.), |y, x| {
+        classes[[y, x]] == 80
+    });
     if !scratch.contains(&true) {
         return None;
     }
     let mut sand = vec![false; classes.len()];
-    neighbourhood::<false>(&mut sand, w, radius(shore + open / 2.), |y, x| scratch[y * w + x]);
+    neighbourhood::<false>(&mut sand, w, radius(shore + open / 2.), |y, x| {
+        scratch[y * w + x]
+    });
     // The open-water mask is dead once shore proximity is known. Reuse it for bare ground.
     if contains(classes, 30) {
         neighbourhood::<false>(&mut scratch, w, radius(bare), |y, x| classes[[y, x]] == 60);
@@ -209,7 +223,7 @@ pub fn landcover_classify<'py>(
     slope: f64,
     lawn_settings: (f64, f64, f64),
     distances: (f64, f64, f64),
-    bush: Option<([f64; 4], u8, u8, u8, f64)>,
+    bush: Option<([f64; 4], u8, u8, u8, u8, f64)>,
 ) -> PyResult<Bound<'py, PyArray2<u8>>> {
     let (c, u, lut) = (classes.as_array(), u.as_array(), lut.as_array());
     let (lat, lon, grid) = (
@@ -226,7 +240,18 @@ pub fn landcover_classify<'py>(
         return Err(PyValueError::new_err("invalid land-cover grids"));
     }
     let [lawn_id, dry_id, sand_id, rock, snow] = materials;
-    let bush = bush.map(|(bounds, tree, forest, floor, slope)| Bush { bounds, tree, forest, floor, slope });
+    let bush = bush.map(|(bounds, tree, shrub, forest, floor, slope)| {
+        (
+            Bush {
+                bounds,
+                tree,
+                forest,
+                floor,
+                slope,
+            },
+            shrub,
+        )
+    });
     let out = py.detach(|| {
         let sand = beaches(c, square, distances);
         // (each sample from its own class, position and neighbours' heights: over par's threads, the same on any number)
@@ -243,10 +268,28 @@ pub fn landcover_classify<'py>(
                     if class == 50 && lawn(lat[i], lon[i], lawn_settings) {
                         m = lawn_id;
                     }
-                    if class == 30 && grid.is_some_and(|g| dry.contains(&koppen(g, lat[i], lon[i], res))) {
+                    if class == 30
+                        && grid.is_some_and(|g| dry.contains(&koppen(g, lat[i], lon[i], res)))
+                    {
                         m = dry_id;
                     }
-                    if let Some(region) = bush {
+                    if let Some((region, shrub)) = bush {
+                        // NZ scrub uses the tree lookup and slope, without copying the class grid.
+                        let class = if class == shrub {
+                            let [south, west, north, east] = region.bounds;
+                            if south <= lat[i]
+                                && lat[i] <= north
+                                && west <= lon[i]
+                                && lon[i] <= east
+                            {
+                                m = lut[region.tree as usize];
+                                region.tree
+                            } else {
+                                class
+                            }
+                        } else {
+                            class
+                        };
                         if class == region.tree || m == region.forest {
                             (m, limit) = region.apply(lat[i], lon[i], class, m, slope);
                         }
@@ -287,7 +330,9 @@ pub fn landcover_samples<'py>(
 ) -> PyResult<(Bound<'py, PyArray1<u8>>, bool)> {
     let (lat, lon) = (lat.as_array(), lon.as_array());
     if lat.len() != lon.len() {
-        return Err(PyValueError::new_err("land-cover sample coordinates must match"));
+        return Err(PyValueError::new_err(
+            "land-cover sample coordinates must match",
+        ));
     }
     let mut out = vec![0u8; lat.len()];
     let mut complete = true;
@@ -295,8 +340,13 @@ pub fn landcover_samples<'py>(
         let key = key?;
         let lookup = source.call1((&key,))?;
         let (raster, status) = if queued.is_none() {
-            (lookup.get_item(0)?, Some(lookup.get_item(1)?.extract::<bool>()?))
-        } else { (lookup, None) };
+            (
+                lookup.get_item(0)?,
+                Some(lookup.get_item(1)?.extract::<bool>()?),
+            )
+        } else {
+            (lookup, None)
+        };
         let (w, s, e, n): (f64, f64, f64, f64) = key.call_method0("bounds")?.extract()?;
         let indices: Vec<_> = py.detach(|| {
             (0..lat.len())
@@ -318,7 +368,8 @@ pub fn landcover_samples<'py>(
             }
             continue;
         }
-        let (x, y): (Vec<_>, Vec<_>) = py.detach(|| indices.iter().map(|&i| (lon[i], lat[i])).unzip());
+        let (x, y): (Vec<_>, Vec<_>) =
+            py.detach(|| indices.iter().map(|&i| (lon[i], lat[i])).unzip());
         let values = raster.call_method1("sample", (x.into_pyarray(py), y.into_pyarray(py)))?;
         let np = py.import("numpy")?;
         let values = np.call_method1("asarray", (values, "uint8"))?;

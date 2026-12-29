@@ -2,13 +2,16 @@
 them): a lake's whole edge as one loop, a pond under min_px none, the sea always, only the edges of a cell's own
 pixels (its neighbour has the rest)."""
 import sys
+import threading
 import unittest
+from collections import OrderedDict
 from pathlib import Path
 
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import fast  # noqa: E402
+import seacarve  # noqa: E402
 
 
 def lines(kind, min_px, box):
@@ -43,6 +46,42 @@ class ShoreLinesTest(unittest.TestCase):
         rest = lines(k, 1, (20, 40, 0, 40))
         both = sum(float(np.hypot(*np.diff(g[0], axis=0).T).sum()) for g in got + rest)
         self.assertAlmostEqual(both, 80.0)                      # the whole edge, once
+
+
+class Carver:
+    """A SeaCarver's rasters for cell_shores: one lake per cell, counted."""
+
+    def __init__(self, complete=True, short=False):
+        n = seacarve.CELL_PX + 2
+        self.depth = np.zeros((n, n), np.float32)
+        self.depth[20:220, 30:230] = 2.0
+        self.level = np.where(self.depth > 0, 12.5, np.nan).astype(np.float32)
+        self._lock, self._mem, self._shores = threading.Lock(), {}, OrderedDict()
+        self.complete, self._heights_short, self.asked = complete, {(4705, 6244)} if short else set(), 0
+
+    def raster(self, x, y):
+        self.asked += 1
+        r = (self.depth, self.level, np.zeros(self.depth.shape, bool))
+        self._mem[(x, y)] = (r, self.complete, 0.0)
+        return r
+
+
+class CellShoresTest(unittest.TestCase):
+    def test_kept_while_whole(self):
+        c = Carver()
+        a, b = seacarve.cell_shores(c, 4705, 6244), seacarve.cell_shores(c, 4705, 6244)
+        self.assertEqual(c.asked, 1)
+        self.assertIs(a, b)
+        self.assertEqual([(k, lv) for k, lv, _, _ in a], [("lake", 12.5)])
+        for x in range(seacarve.SHORE_CELLS + 8):
+            seacarve.cell_shores(c, 100 + x, 6244)
+        self.assertEqual(len(c._shores), seacarve.SHORE_CELLS)
+
+    def test_not_kept_of_a_short_raster(self):
+        for c in (Carver(complete=False), Carver(short=True)):
+            seacarve.cell_shores(c, 4705, 6244)
+            self.assertEqual(len(seacarve.cell_shores(c, 4705, 6244)), 1)
+            self.assertEqual(c.asked, 2)
 
 
 if __name__ == "__main__":

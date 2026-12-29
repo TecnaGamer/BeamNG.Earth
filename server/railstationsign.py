@@ -27,7 +27,12 @@ import roads
 
 KERNEL = 204
 SUBTITLE = {"UA": "Залізнична станція", "RU": "Железнодорожная станция", "CZ": "Železniční stanice", "SK": "Železničná stanica",
-            "PL": "Stacja kolejowa", "DE": "Bahnhof", "AT": "Bahnhof", "default": "Railway station"}
+            "PL": "Stacja kolejowa", "DE": "Bahnhof", "AT": "Bahnhof", "FR": "Gare", "MC": "Gare", "LU": "Gare",
+            "NL": "Station", "BE": "Station - Gare", "IT": "Stazione ferroviaria", "ES": "Estación de tren",
+            "PT": "Estação ferroviária", "HU": "Vasútállomás", "RO": "Gară", "BG": "Железопътна гара", "DK": "Station",
+            "SE": "Järnvägsstation", "NO": "Jernbanestasjon", "FI": "Rautatieasema", "HR": "Željeznički kolodvor",
+            "SI": "Železniška postaja", "LT": "Geležinkelio stotis", "LV": "Dzelzceļa stacija", "EE": "Raudteejaam",
+            "default": "Railway station"}       # (Greece: the signs' font has no Greek letters)
 FACE_VERSION = 1
 MIN_PLATFORM_M = 40.0           # a platform shorter than this has no name board
 NAME_IN_M = 0.9                 # the board's post stands this far in from the track edge (the safety line is 1.0 m)

@@ -9,6 +9,7 @@ park with neither is left empty. A picnic area bigger than a clearing is left to
 city park is not filled with furniture. A table or grill that lands inside a drawn building is left
 out; a courtyard (a hole in the footprint) is not inside.
 """
+import functools
 import hashlib
 import json
 import logging
@@ -411,16 +412,19 @@ def rows(frame, infra_fn, land_fn, box, elev, osm_fn=None, bld_fn=None):
             loaded.extend(f for f in (osm_fn(keys) or ()) if f is not None and len(f))
         except Exception as ex:
             log.warning("picnic tables: %s: %s", type(ex).__name__, ex)
-    parks = []
-    seen_park = set()
-    for feats in loaded:
-        if feats.attrs.get("class") is None and feats.attrs.get("tags") is None:
-            continue
-        for key, ring in _kept(feats, "parks", frame, lambda: _layer_parks(frame, feats)):
-            if key in seen_park:
+
+    @functools.cache
+    def parks():            # (made when a mapped spot in the tile first asks: most tiles have none)
+        rings, seen_park = [], set()
+        for feats in loaded:
+            if feats.attrs.get("class") is None and feats.attrs.get("tags") is None:
                 continue
-            seen_park.add(key)
-            parks.append(ring)
+            for key, ring in _kept(feats, "parks", frame, lambda: _layer_parks(frame, feats)):
+                if key in seen_park:
+                    continue
+                seen_park.add(key)
+                rings.append(ring)
+        return rings
     tables, sites, grills = [], [], []
     seen = set()
     for feats in loaded:
@@ -459,7 +463,7 @@ def rows(frame, infra_fn, land_fn, box, elev, osm_fn=None, bld_fn=None):
             if mark == "site":
                 if kind == mapgeom.POINT:
                     for x, y in spot:
-                        if _in_box(x, y, box) and _in_park(parks, x, y):
+                        if _in_box(x, y, box) and _in_park(parks(), x, y):
                             tables.append((fid, x, y))
                 elif 0.0 < area <= SITE_AREA_MAX:
                     sites.append((fid, rings[0]))
@@ -467,7 +471,7 @@ def rows(frame, infra_fn, land_fn, box, elev, osm_fn=None, bld_fn=None):
             if mark is None:
                 continue
             for x, y in spot:
-                if not _in_box(x, y, box) or not _in_park(parks, x, y):
+                if not _in_box(x, y, box) or not _in_park(parks(), x, y):
                     continue
                 (tables if mark == "table" else grills).append((fid, x, y))
     taken = [(x, y) for _, x, y in tables]
@@ -477,7 +481,7 @@ def rows(frame, infra_fn, land_fn, box, elev, osm_fn=None, bld_fn=None):
         pending.extend(_emit(fid, x, y, True, True, covers))
     for fid, ring in sites:
         for x, y in _scatter(ring, box, _phase(fid), SITE_MAX):
-            if not _in_park(parks, x, y):
+            if not _in_park(parks(), x, y):
                 continue
             if any(dnp.sq(x - tx) + dnp.sq(y - ty) < NEAR_TABLE_M * NEAR_TABLE_M for tx, ty in taken):
                 continue

@@ -22,6 +22,7 @@ terrain block's square, heightmap.SQUARE), the ground's source (generated or the
 
 Glue only: no world-building logic here (the rules for the values are the settings' own: cpupin, experimental).
 """
+import datetime
 import json
 import os
 
@@ -38,7 +39,7 @@ CHILD_JOIN_S = 5.0                      # s each worker process gets to end afte
 # The settings whose start-time values the server reports: those a supervisor applies (put in the environment before
 # the server starts) and those the server applies itself at its start (cpupin.apply_player_settings)
 SUPERVISOR_KEYS = ("groundGrid", "groundSource")     # (+ every experimental.IDS)
-SERVER_KEYS = ("serverCores", "serverCoreClass", "serverPriority", "models3dmr", "serverBorrowCores")
+SERVER_KEYS = ("serverCores", "serverCoreClass", "serverPriority", "models3dmr", "serverBorrowCores", "seasonDate")
 GROUND_ENV = "BNGE_GROUND_SQUARE"       # (heightmap.ground_square)
 # The Graphics page's Ground (the user, 2026-11-27: "Also I want to make generated ground default"): "generated" (the
 # default: nothing in the environment, genground.ON) or "photos" (GEN_GROUND_ENV=off: the 1 m aerial photos as before).
@@ -64,6 +65,8 @@ def view(settings, environ=None):
         grid = "2"
     out["groundGrid"] = "2" if experimental.saved_enum(grid, ("2",)) else "1"
     out["groundSource"] = ground_source(d)
+    date = d.get("seasonDate")
+    out["seasonDate"] = date if season_date(date) else "real"
     out["serverCores"] = experimental.saved_enum(d.get("serverCores"), cpupin.CORE_CHOICES) or "auto"
     out["serverCoreClass"] = experimental.saved_enum(d.get("serverCoreClass"), cpupin.CORE_CLASSES) or "auto"
     out["serverPriority"] = experimental.saved_enum(d.get("serverPriority"), ("normal",)) or "low"
@@ -77,6 +80,22 @@ def view(settings, environ=None):
     if cliffsettings.available(environ):
         out.update(cliffsettings.choices(d))
     return out
+
+
+def season_date(value):
+    """World's fixed MM-DD on the leaf cycle's 365-day calendar. Feb 29 shares day 60 with March 1."""
+    if not isinstance(value, str) or len(value) != 5 or value[2] != "-":
+        return None
+    try:
+        return datetime.date.fromisoformat(("2000-" if value == "02-29" else "2001-") + value)
+    except ValueError:
+        return None
+
+
+def season_mode(option, start):
+    """Only --season auto follows the World page. A fixed date travels with every imagery job."""
+    date = (start or {}).get("seasonDate")
+    return date if option == "auto" and season_date(date) else option
 
 
 def ground_source(settings):

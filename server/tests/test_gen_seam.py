@@ -774,6 +774,7 @@ class LaneContext(unittest.TestCase):
         md._lock = threading.Lock()
         md.lane_tags = lt or StubLaneTags()
         md.osm_tags_build = lambda: "osm1"
+        md._dec_stamp = lambda layer, cell: "stamp"
         md._osm_join = lambda owner, other, kind, osm: (other, osm_ok, False)
         made = []
 

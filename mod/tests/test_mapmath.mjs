@@ -1,6 +1,7 @@
 // node mod/tests/test_mapmath.mjs  (mapmath.js: the world map's stand-in tiles while zooming)
 import * as mm from "../beamng_earth/ui/ui-vue/mods/beamngEarth/mapmath.js"
 import assert from "node:assert"
+import { readFileSync } from "node:fs"
 const tiles = mm.visibleTiles(39.28, -76.59, 10.5, 1280, 720)
 const z = tiles[0].z
 // nothing ready: no stand-ins
@@ -79,4 +80,62 @@ console.log("mapmath fallback ok:", fb.length, "stand-ins for", tiles.length, "t
   assert.strictEqual(mm.weatherIcon(2, false), "🌤️")
   assert.strictEqual(mm.weatherIcon(61, true), mm.weatherIcon(61))
   console.log("mapmath night icon ok")
+}
+
+// the 2D map's boxes under its top bar: on a 1280 px wide window the bar takes two rows, and the GPS box, Places and
+// the open menu lay under or over it (a fixed 56 px, each menu under its button whatever was there)
+{
+  assert.equal(mm.panelTop(36), 56, "one row: where they always were")
+  assert.equal(mm.panelTop(20), 56)
+  assert.equal(mm.panelTop(77), 97, "two rows: under the second")
+  // 1920 px: the menu under its button, Places beside it
+  assert.deepEqual(mm.menuPlace({ left: 1285, right: 1353 }, 247, 729, 1920), { x: 1106, overPlaces: false })
+  // (a longer language: a little left of its button's edge rather than over Places)
+  assert.deepEqual(mm.menuPlace({ left: 1476, right: 1554 }, 297, 895, 1920), { x: 1239, overPlaces: false })
+  // 1280 px: no room beside Places
+  assert.deepEqual(mm.menuPlace({ left: 1047, right: 1115 }, 247, 729, 1280), { x: 868, overPlaces: true })
+  // a wider GPS box: the menu moves right to be clear of it, never off its button or the window
+  assert.equal(mm.menuPlace({ left: 1007, right: 1082 }, 298, 878, 1280).x, 886)
+  assert.equal(mm.menuPlace({ left: 700, right: 760 }, 250, 900, 1920).x, 730)
+  assert.equal(mm.menuPlace({ left: 1200, right: 1268 }, 300, 1000, 1280).x, 970)
+  assert.equal(mm.menuPlace({ left: 40, right: 110 }, 300, 0, 800).x, 8)
+  // the controller's hint: under the bar, under the GPS box, or under the crosshair when that box reaches down to it
+  assert.equal(mm.hintTop(0, 56, 1080), 49)
+  assert.equal(mm.hintTop(92, 56, 1080), 100)
+  assert.equal(mm.hintTop(311, 97, 720), 394)
+
+  // the real layout() of EarthMap.vue on stand-in elements: 1280 px, the buttons on a second row, Layers open
+  const vue = readFileSync(new URL("../beamng_earth/ui/ui-vue/mods/beamngEarth/EarthMap.vue", import.meta.url), "utf8")
+  const from = vue.indexOf("const barEl = ref("), to = vue.indexOf("let layoutObs = null")
+  assert.ok(from > 0 && to > from, "EarthMap.vue places its boxes by the bar's height")
+  const ref = value => ({ value })
+  const make = (menu, w, h, gps) => {
+    const names = { w: ref(w), h: ref(h), state: ref({ gps }), panelOpen: ref(true), layersPanel: ref(!!menu), playersPanel: ref(false) }
+    const api = new Function("mm", "ref", "computed", ...Object.keys(names), vue.slice(from, to)
+      + "\nreturn { barEl, buttonsEl, gpsEl, placesBtnEl, panelTop, barWrapped, menuRight, menuOverPlaces, menuOverButton, placesShown, hintTop, showPlaces, layout }")(
+      mm, ref, get => ({ get value() { return get() } }), ...Object.values(names))
+    return { ...api, ...names }
+  }
+  const menu = { offsetWidth: 247, parentElement: { offsetLeft: 1035, offsetWidth: 68 } }
+  const m = make(menu, 1280, 720, { lat: 1, lon: 2 })
+  m.barEl.value = { offsetHeight: 77, offsetLeft: 12, querySelector: () => (m.layersPanel.value || m.playersPanel.value ? menu : null) }
+  m.buttonsEl.value = { offsetTop: 44 }
+  m.gpsEl.value = { offsetLeft: 10, offsetWidth: 719, offsetHeight: 129 }
+  m.placesBtnEl.value = { offsetWidth: 76 }
+  m.layout()
+  assert.equal(m.panelTop.value, 97)
+  assert.equal(m.barWrapped.value, true)
+  assert.equal(m.hintTop.value, 234)
+  assert.equal(m.placesShown.value, false, "Places makes room while the menu over it is open")
+  assert.equal(m.menuOverButton.value, false)
+  assert.equal(m.panelOpen.value, true, "and stays the player's choice")
+  m.showPlaces()                         // the Places button: the list back, the menu closed
+  m.layout()
+  assert.equal(m.layersPanel.value, false)
+  assert.equal(m.placesShown.value, true)
+  assert.equal(vue.match(/panelOpen\.value = true/g).length, 1, "Places is opened by showPlaces() only (else it can stay hidden under a menu)")
+  assert.doesNotMatch(vue.slice(vue.indexOf("<style")), /top: (56|60|100)px|100% - 56px/, "no box at a fixed height under the bar")
+  // the distance driven: the weather badge's look (it was pale blue on a see-through box, unreadable on a photo)
+  assert.match(vue, /<div v-if="state\.roadsDriven && [^\n]*class="weather-badge"/)
+  console.log("mapmath bar layout ok")
 }

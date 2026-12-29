@@ -43,9 +43,10 @@ def _lists(plain, extended):
         import railways
         import sidewalks
         import speedsigns
+        import bgsigns
         # Only explicit building materials. Its "bne_bld_fac_..." looks add tints to a base material.
         tables = ((buildings.MATERIALS, sidewalks.MATERIALS, exitsigns.GUIDE_MATERIALS,
-                   milemarkers.MATERIALS, mergesigns.MATERIALS, speedsigns.MATERIALS), rails, railways)
+                   milemarkers.MATERIALS, mergesigns.MATERIALS, speedsigns.MATERIALS, bgsigns.MATERIALS), rails, railways)
     if extended:
         import plazas
     return _native().prewarm_materials((roads, junctions, airportgrade), roadmesh,

@@ -103,6 +103,42 @@ for _, reply in ipairs({ { error = 'temporary' }, { 'temporary' }, { ['Error mes
   assert(hostError.t('test.greeting', { name = 'Łódź' }) == 'Cześć Łódź')
 end
 
+do
+local savedManifest, savedGame = messages['catalogs.json'], game
+-- the game's own ids that are not language tags (the community translation mod's folders) pick a catalog exactly,
+-- through catalogs.json gameLocales; Ukrainian and Czech plural rules
+messages['catalogs.json'] = {en = {name = 'English'},
+  ['ru-RU'] = {name = 'Русский', aliases = {'ru'}, gameLocales = {'ru_RU', 'ru_community', 'ruru_com'}},
+  ['uk-UA'] = {name = 'Українська', aliases = {'uk'}, gameLocales = {'uk'}},
+  ['cs-CZ'] = {name = 'Čeština', aliases = {'cs'}, gameLocales = {'cs'}}}
+messages['ru-RU.json'] = {['test.base'] = 'По-русски'}
+messages['uk-UA.json'] = {['test.base'] = 'Українською', ['test.files'] = {one = '{count} файл', few = '{count} файли', many = '{count} файлів', other = '{count} файлу'}}
+messages['cs-CZ.json'] = {['test.base'] = 'Česky', ['test.files'] = {one = '{count} soubor', few = '{count} soubory', many = '{count} souboru', other = '{count} souborů'}}
+game = 'ru_community'
+local community = dofile('../beamng_earth/lua/ge/extensions/beamngEarth/i18n.lua')
+assert(community.setPreference('auto'))
+assert(community.language() == 'ru-RU', community.language())
+assert(community.t('test.base') == 'По-русски')
+for _, id in ipairs({'ruru_com', 'RU_RU'}) do
+  game = id
+  community.gameLanguageChanged()
+  assert(community.language() == 'ru-RU', id)
+end
+game = 'uk'
+community.gameLanguageChanged()
+assert(community.language() == 'uk-UA')
+for count, expected in pairs({[1] = 'файл', [3] = 'файли', [5] = 'файлів', [11] = 'файлів', [21] = 'файл', [22] = 'файли'}) do
+  assert(community.t('test.files', { count = count }) == count .. ' ' .. expected, 'uk ' .. count)
+end
+game = 'cs'
+community.gameLanguageChanged()
+assert(community.language() == 'cs-CZ')
+for count, expected in pairs({[1] = 'soubor', [3] = 'soubory', [5] = 'souborů', [21] = 'souborů', [1.5] = 'souboru'}) do
+  assert(community.t('test.files', { count = count }) == count .. ' ' .. expected, 'cs ' .. count)
+end
+messages['catalogs.json'], game = savedManifest, savedGame
+end
+
 local manifest = messages['catalogs.json']
 messages['catalogs.json'] = nil
 local boot = dofile('../beamng_earth/lua/ge/extensions/beamngEarth/i18n.lua')
