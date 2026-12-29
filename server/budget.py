@@ -957,85 +957,70 @@ def _retire_at(k):
     return (TREE_SLOTS + 1 + k) * _tree_struct().size
 
 
+@functools.cache
+def _records():
+    import fast
+    fast.require(726, "worker memory records")
+    fast.require_abi("MEM_RECORD_ABI", 1, "worker memory records")
+    if fast._ef.MEM_RECORD_LAYOUT != (TREE_SLOTS, RETIRE_SLOTS, _tree_struct().size):
+        raise fast.NativeMissing("Incompatible worker memory records. " + fast.REBUILD)
+    return fast._ef
+
+
 def shed_retired(procs):
-    """The server's main process: the processes of a replaced executor ((pid, birth) each, read with its sample;
-    a None birth skipped) are asked to drop their caches once, between jobs. False without the block."""
+    """Request one shed per replaced worker with a known birth. Keep completed writes on errors."""
     global _retire_next
     shm = _tree_attach()
     if shm is None:
         return False
     import time
-    st, now = _retire_struct(), time.time()
-    try:
-        for pid, birth in procs:
-            if birth is None:
-                continue
-            st.pack_into(shm.buf, _retire_at(_retire_next % RETIRE_SLOTS), int(pid), int(birth), now)
-            _retire_next += 1
-        return True
-    except Exception:
-        return False
-
-
-def _retired_ask(shm, mb):
-    """A worker: the reason when a record names it (its pid and birth: proc_birth) and no shed has run in it since it
-    met it (pending: _shed answers it) and it holds SHED_FLOOR_MB, else None."""
-    global _retire
-    pid = os.getpid()
-    r = _retire
-    if r is None or r[0] != pid:        # (first look, or forked: the parent's state is not this one's)
-        r = _retire = [pid, proc_birth(pid), False, False]
-    if r[2] or r[1] is None:
-        return None
-    if not r[3]:
-        st = _retire_struct()
-        try:
-            r[3] = any(p == pid and b == r[1]
-                       for p, b, _t in (st.unpack_from(shm.buf, _retire_at(k)) for k in range(RETIRE_SLOTS)))
-        except Exception:
-            return None
-        if not r[3]:
-            return None
-    if mb < SHED_FLOOR_MB:
-        return None                     # (kept: it may hold more after its next job)
-    return "its pool replaced: it finishes its jobs and exits"
+    ok, _retire_next = _records().memory_retire(shm.buf, procs, time.time(), _retire_next)
+    return ok
 
 
 def shed_ask(target_mb):
-    """The server's main process: every worker holding target_mb or more is asked to drop its caches (a new epoch in
-    the header). False without the block."""
+    """Publish a new watchdog epoch to all workers."""
     shm = _tree_attach()
     if shm is None:
         return False
     import time
-    st = _tree_struct()
+    return _records().memory_ask(shm.buf, target_mb, time.time)
+
+
+def _poll_records(shm, mb, worker=None):
+    global _asked_seen
+    native = _records()
     try:
-        epoch = st.unpack_from(shm.buf, TREE_SLOTS * st.size)[0]
-        st.pack_into(shm.buf, TREE_SLOTS * st.size, epoch + 1, float(target_mb), time.time())
-        return True
-    except Exception:
-        return False
+        if worker is None or worker[1] is None or worker[2] or worker[3]:
+            # Without a retirement scan only the epoch header is needed.
+            data = bytes(shm.buf[:_retire_at(0)])
+        else:
+            data = bytes(shm.buf)
+    except (ValueError, TypeError, BufferError):
+        # The table can close during shutdown. A request already seen still applies.
+        data = b""
+    _asked_seen, held, reason = native.memory_asked(
+        data, _asked_seen, mb, SHED_FLOOR_MB, tuple(worker) if worker is not None else None)
+    if held:
+        worker[3] = True
+    return reason
+
+
+def _retired_ask(shm, mb):
+    """Include the worker identity in this poll only when shedding is enabled."""
+    global _retire
+    pid = os.getpid()
+    if _retire is None or _retire[0] != pid:
+        _retire = [pid, proc_birth(pid), False, False]
+    return _poll_records(shm, mb, _retire)
 
 
 def shed_asked(mb):
-    """A worker holding mb: the reason when the watchdog asked for a shed it has not answered and mb is over its
-    target, else None (the epoch is taken as seen either way); or when its executor was replaced (_retired_ask)."""
-    global _asked_seen
+    """Consume a watchdog request and keep a retirement pending until this process sheds."""
     shm = _tree_attach() if os.environ.get(TREE_ENV) else None
     if shm is None:
         return None
-    retired = _retired_ask(shm, mb) if shed_on() else None
-    st = _tree_struct()
-    try:
-        epoch, target, _t = st.unpack_from(shm.buf, TREE_SLOTS * st.size)
-    except Exception:
-        return retired
-    if epoch <= _asked_seen:
-        return retired
-    _asked_seen = epoch
-    if mb < max(SHED_FLOOR_MB, target):
-        return retired
-    return f"the server over its memory limit, this process over {target:.0f} MB"
+    return _retired_ask(shm, mb) if shed_on() else _poll_records(shm, mb)
 
 
 def tree_init():
@@ -1087,53 +1072,33 @@ def _tree_attach():
 
 
 def tree_publish(mb, now=None):
-    """This process's memory (MB) into its slot (taken at the first write: its own pid's, else a free or stale one).
-    Best effort: False when there is no block or no slot."""
+    """Write this process's reading. A missing block or a full fresh table returns False."""
     global _tree_slot
     shm = _tree_attach()
     if shm is None or mb is None:
         return False
     import time
     now = time.time() if now is None else now
-    st, pid = _tree_struct(), os.getpid()
+    native = _records()
     try:
-        if _tree_slot is None or st.unpack_from(shm.buf, _tree_slot * st.size)[0] != pid:
-            _tree_slot = None
-            start = pid % TREE_SLOTS
-            for i in range(TREE_SLOTS):
-                k = (start + i) % TREE_SLOTS
-                p, _, t = st.unpack_from(shm.buf, k * st.size)
-                if p in (0, pid) or now - t > TREE_FRESH_S:
-                    st.pack_into(shm.buf, k * st.size, pid, float(mb), now)
-                    if st.unpack_from(shm.buf, k * st.size)[0] == pid:
-                        _tree_slot = k
-                        break
-            if _tree_slot is None:
-                return False
-        st.pack_into(shm.buf, _tree_slot * st.size, pid, float(mb), now)
-        return True
-    except Exception:
+        ok, _tree_slot = native.memory_publish(shm.buf, os.getpid(), mb, now, TREE_FRESH_S, _tree_slot)
+        return ok
+    except (ValueError, TypeError, OverflowError, BufferError):
         return False
 
 
 def tree_total(now=None):
-    """(MB, processes) of the slots written within TREE_FRESH_S; (0.0, 0) without the block."""
+    """Sum fresh process readings in slot order using a private copy of the shared bytes."""
     shm = _tree_attach()
     if shm is None:
         return 0.0, 0
     import time
     now = time.time() if now is None else now
-    st = _tree_struct()
-    total, n = 0.0, 0
+    native = _records()
     try:
-        for k in range(TREE_SLOTS):
-            p, mb, t = st.unpack_from(shm.buf, k * st.size)
-            if p and now - t <= TREE_FRESH_S:
-                total += mb
-                n += 1
-    except Exception:
+        return native.memory_total(bytes(shm.buf), now, TREE_FRESH_S)
+    except (ValueError, TypeError, OverflowError, BufferError):
         return 0.0, 0
-    return total, n
 
 
 def tree_publisher():
