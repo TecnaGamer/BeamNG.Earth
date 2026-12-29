@@ -393,7 +393,8 @@ class LookTest(unittest.TestCase):
     def country(self, sc, share, ice, size=8000.0, px=256, photo=None):
         """A far texture (no mask) over the water shares `share` (dy, dx cells of the pack from the middle -> 0..250), snow
         everywhere and the lakes' ice as given: (picture, at(dy, dx): the mean of the texels round a cell's middle).
-        photo: the summer photo, dark water where the shares are, light fields elsewhere without one."""
+        photo: the summer photo (or a function of dy, dx), dark water where the shares are, light fields elsewhere without
+        one."""
         c0 = (int((90.0 - PLAINS[0]) * 250), int((PLAINS[1] + 180.0) * 250))
         cell = lambda la, lo: (np.floor((90.0 - la) * 250).astype(int) - c0[0], np.floor((lo + 180.0) * 250).astype(int) - c0[1])
         sc.set_packs(self.water_packs(lambda la, lo: share(*np.broadcast_arrays(*cell(la, lo)))))
@@ -403,6 +404,8 @@ class LookTest(unittest.TestCase):
         dy, dx = (a.reshape(px, px) for a in cell(np.asarray(lat), np.asarray(lon)))
         if photo is None:
             photo = np.where((share(dy, dx) >= 100)[..., None], (40, 46, 52), (130, 128, 100)).astype(np.uint8)
+        elif callable(photo):
+            photo = photo(dy, dx)
         sq = (self.frame, -size / 2, -size / 2, size)
         sp = sc.spec_for_square(*sq, water=False)
         out = sc.look(sp, *sq, np.full((65, 65), 300.0), -size / 2, -size / 2, size / 64).apply(photo)
@@ -463,9 +466,14 @@ class LookTest(unittest.TestCase):
             bare, frozen = (self.country(sc, share, ice, photo=photo) for ice in ((0, 0), (8, 8)))
             self.assertLess(np.abs(frozen[0].astype(int) - bare[0]).mean(axis=2).max(), 40)
             self.assertLess(frozen[1](0, 0), bare[1](0, 0) + 8)
-            water = photo.copy()
-            water[116:140, 118:138] = (36, 42, 48)
-            self.assertGreater(self.country(sc, share, (8, 8), photo=water)[0][122:134, 124:132].mean(), 170, "its water does")
+
+            def water(dy, dx):              # (the share's 56 %: three quarters of the cell each way)
+                r, c = np.nonzero((dy == 0) & (dx == 0))
+                k = (np.abs(r - r.mean()) < 0.375 * np.ptp(r)) & (np.abs(c - c.mean()) < 0.375 * np.ptp(c))
+                got = photo.copy()
+                got[r[k], c[k]] = (36, 42, 48)
+                return got
+            self.assertGreater(self.country(sc, share, (8, 8), photo=water)[1](0, 0), 170, "its water does")
 
     def test_s1_rows_without_ice_are_open_lakes(self):
         with winter("real") as sc:

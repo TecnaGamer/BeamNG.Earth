@@ -13,8 +13,9 @@
 //!   - a wide lake needs WIDE_FDD times the degree-days (its size and, unknown to us, its depth), and where the IMS maps
 //!     saw it on both of the newest two days, open water or ice, they beat the model. That answer outlives the maps by
 //!     SEEN_KEEP_D days (observe): a day's map missing, or two that disagree, move no lake;
+//!   - seen frozen, the small ones are too: they freeze first;
 //!   - and it stands beyond its cell: a cell in which the maps have no lake (Lakes.known) does not bring the model's ice
-//!     into a lake next door (snowlook.rs wide_ice, by the flag in the cell's table).
+//!     into a lake next door (snowlook.rs wide_ice, by the flag in the cell's table, which a cell without snow has too).
 //!
 //! The rule (the user, 2026-11-27) holds: never from the season, the calendar or the climate.
 //!
@@ -44,8 +45,9 @@ pub const OBS_MIN_PIX: i64 = 4;
 /// ... open at most at this share of ice (permille), frozen at least at that one [guess]; between them the model stands.
 pub const OPEN_MAX: i64 = 400;
 pub const FROZEN_MIN: i64 = 600;
-/// The least share of a wide lake seen frozen.
-pub const SEEN_ICE: i64 = 6;
+/// The least share of a cell's lakes when the maps saw its wide ones frozen: two days running most of the lakes' pixels
+/// were ice, so they are closed over, whatever ten days of frost can tell of a winter's ice; the small ones freeze first.
+pub const SEEN_ICE: i64 = 8;
 /// Days the maps' last answer stands after the newer of its two maps, while they give no other. The newest map is mostly
 /// a day old, and one up to 4 days old still counts as the newest (snowfield.py IMS_DAYS_BACK), so an answer from maps
 /// the snow itself would use never lapses, and one more day: one missing map (it takes two days to have an agreeing pair
@@ -177,10 +179,10 @@ pub fn lake_rows(recs: &[&[i32]], upto: usize, z_cell: i32, lat_e2: i32, k_lo: i
         let snowy = bin >= SNOW_BIN;
         let small = lake_share(ice_mm(fdd, snowy), old[0]);
         let wide = lake_share(ice_mm(fdd / WIDE_FDD, snowy), old[1]);
-        let wide = match seen {
-            Some(Seen::Open) => 0,
-            Some(Seen::Frozen) => wide.max(SEEN_ICE),
-            None => wide,
+        let (small, wide) = match seen {
+            Some(Seen::Open) => (small, 0),
+            Some(Seen::Frozen) => (small.max(SEEN_ICE), wide.max(SEEN_ICE)),
+            None => (small, wide),
         };
         (k, [small, wide])
     }).collect()
@@ -331,7 +333,7 @@ mod tests {
     use crate::snow::{lake_ice, rows, F_HOUR, F_MONTH, NF};
 
     /// selftest(1, 24), the same number on Linux and Windows (test_snowfield.py ICE_SELFTEST is the same one).
-    const GOLDEN: u64 = 9558337356593231162;
+    const GOLDEN: u64 = 18160971306896616766;
 
     /// 6 sin over a day, 0.01 degC (its sum is 0).
     const DAY: [i32; 24] = [0, 155, 300, 424, 520, 580, 600, 580, 520, 424, 300, 155, 0, -155, -300, -424, -520, -580,
@@ -442,10 +444,10 @@ mod tests {
         let f = series(&[-1000; 240]);
         assert_eq!(at_cell(&f, 239, None, &[]), [(0, [8, 6])]);
         assert_eq!(at_cell(&f, 239, seen(&[(900, 10), (880, 30)]), &[]), [(0, [8, 0])]);
-        // ... and ice seen where the model has little: the wide lakes at least 6, the small ones the model's
+        // ... and ice seen where the model has little: closed, the wide lakes and with them the small ones
         let g = series(&[-50; 240]);
         assert_eq!(at_cell(&g, 239, None, &[]), [(0, [4, 2])]);
-        assert_eq!(at_cell(&g, 239, seen(&[(10, 900), (30, 880)]), &[]), [(0, [4, 6])]);
+        assert_eq!(at_cell(&g, 239, seen(&[(10, 900), (30, 880)]), &[]), [(0, [8, 8])]);
         assert_eq!(at_cell(&series(&[-2500; 240]), 239, Some(Seen::Frozen), &[]), [(0, [8, 8])], "at least");
     }
 

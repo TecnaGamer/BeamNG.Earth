@@ -20,7 +20,7 @@ F = {"t": 0, "td": 1, "p": 3, "swe": 4, "wind": 5, "sw": 6, "ts": 7, "depth": 9,
 # a golden hash of snowfield.rs selftest(1, 24): the same number on Linux and Windows (the kernel is integer-only)
 SELFTEST = 16759692160481620274     # (Linux release build, 2026-11-27)
 # ... and of snowice.rs selftest(1, 24) (its GOLDEN is the same number)
-ICE_SELFTEST = 9558337356593231162  # (Linux and Windows release builds, 2026-12-28)
+ICE_SELFTEST = 18160971306896616766  # (Linux and Windows release builds, 2026-12-28)
 
 
 def window(spec, depth_mm=0, month=1):

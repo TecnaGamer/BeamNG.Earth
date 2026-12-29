@@ -241,7 +241,7 @@ Spec = namedtuple("Spec", "sig field perm leaf wsh credits trees short head dry"
 # The winter packs (winterpacks.py, the data repo's leaftype / watershare: ESA CCI's evergreen share, JRC's water share),
 # set by the server's main process (set_packs); without them the climate's evergreen share and the photo's water.
 _packs = None
-PACK_SIDE_MAX = 256         # cells a side of a pack window a spec carries (a far global tile's box: strided)
+PACK_SIDE_MAX = 272         # cells a side of a pack window a spec carries (a far global tile's box: strided)
 
 
 def set_packs(p):
@@ -293,8 +293,9 @@ def _pack_grids(south, west, north, east):
     try:
         if west <= east:
             # (all a render reads: past the window the photo's own water counts, and a lake's edge there is a seam)
-            # (4: a texel's share is blended of two cells, a wide lake's from 2 + 1 cells round each: snowlook.rs)
-            cells = int(np.ceil(RENDER_REACH * max(north - south, east - west) * winterpacks.WATER_PER_DEG)) + 4
+            # (12: a texel's share is blended of two cells, a pond's from the 1 + 8 and one more round each, a wide
+            # lake's arm's from 1 + 6 + 1: snowlook.rs PackGrid)
+            cells = int(np.ceil(RENDER_REACH * max(north - south, east - west) * winterpacks.WATER_PER_DEG)) + 12
             pad = cells / winterpacks.WATER_PER_DEG
             g = _packs.water_grid(max(south - pad, -90.0), max(west - pad, -180.0), min(north + pad, 90.0),
                                   min(east + pad, 180.0))
