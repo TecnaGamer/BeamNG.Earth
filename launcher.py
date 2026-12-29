@@ -1195,23 +1195,9 @@ def windows_visible_window(pids):
     saying "already running" and never started the game (GitHub #1038)."""
     if not IS_WIN or not pids:
         return None
+    desktop = _desktop_kernel()
     try:
-        import ctypes
-        from ctypes import wintypes
-        user32 = ctypes.WinDLL("user32")
-        want, found = set(int(p) for p in pids), []
-        proto = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
-
-        def each(hwnd, _lp):
-            if user32.IsWindowVisible(hwnd):
-                pid = wintypes.DWORD()
-                user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-                if pid.value in want:
-                    found.append(pid.value)
-                    return False
-            return True
-        user32.EnumWindows(proto(each), 0)
-        return bool(found)
+        return desktop.desktop_visible(pids)
     except Exception:
         return None
 
@@ -2009,6 +1995,10 @@ TERMINALS = [("konsole", ["-e"]), ("kgx", ["--"]), ("gnome-terminal", ["--"]), (
              ("wezterm", ["start", "--"]), ("x-terminal-emulator", ["-e"]), ("xterm", ["-e"])]
 
 
+def _desktop_kernel():
+    return apppaths.launcher_kernel("LAUNCH_DESKTOP_ABI", "launcher desktop")
+
+
 def _console_kernel():
     return apppaths.launcher_kernel("LAUNCH_CONSOLE_ABI", "launcher console")
 
@@ -2068,11 +2058,8 @@ def windows_console():
 
 def own_window():
     """Whether this console window closes with us (opened for us): then wait before closing on an error."""
-    def process_count():
-        import ctypes
-        return ctypes.windll.kernel32.GetConsoleProcessList((ctypes.c_uint * 8)(), 8)
-
-    return _console_kernel().launch_console_owned(bool(os.environ.get("BNGEARTH_TERMINAL")), IS_WIN, process_count)
+    return _console_kernel().launch_console_owned(
+        bool(os.environ.get("BNGEARTH_TERMINAL")), IS_WIN, _desktop_kernel().desktop_console_count)
 
 
 def pause(msg):
@@ -2125,13 +2112,7 @@ def stop_without_native(why):
 # --- main -----------------------------------------------------------------------------------------
 
 def under_wine():
-    if not IS_WIN:
-        return False
-    try:
-        import ctypes
-        return hasattr(ctypes.WinDLL("ntdll"), "wine_get_version")
-    except (OSError, AttributeError):
-        return False
+    return IS_WIN and _desktop_kernel().desktop_wine()
 
 
 def _folder_kernel():
@@ -2309,10 +2290,9 @@ def update_popup(text, run=None, which=None, windows=None):
     title = localized_prompt("launcher.title.update") or "BeamNG.Earth update"
     windows = IS_WIN if windows is None else windows
     if windows:
+        desktop = _desktop_kernel()
         try:
-            import ctypes
-            # MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND | MB_TOPMOST; IDYES = 6
-            return ctypes.windll.user32.MessageBoxW(None, text, title, 0x4 | 0x20 | 0x10000 | 0x40000) == 6
+            return desktop.desktop_update(text, title)
         except Exception:
             return None
     which, run = which or shutil.which, run or subprocess.run
