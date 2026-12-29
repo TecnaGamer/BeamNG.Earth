@@ -407,6 +407,47 @@ class VerandahTest(unittest.TestCase):
             self.assertEqual((mine.signwritten, mine.verandah), (False, None) if worn else (True, "posts"), at)
             self.assertEqual((other.signwritten, other.verandah), (True, "posts"))
 
+    def signs(self, cls, size, where=WELLINGTON, seeds=60, worn=False):
+        """For each seed: (spec, its stock wall sign rows, its mesh wears lettering)."""
+        ring = rect(0.0, self.KERB + 3.0, *size)
+        line = np.array([(-30.0, 0.0), (70.0, 0.0)])
+        for k in range(seeds):
+            spec = bld.plan(ring, {"class": cls, "seed_id": f"w{k}"}, 1, *where)
+            items = [(spec, 0.0, 0.0)]
+            if worn:
+                bld.yield_to_storefronts(items, [{"xy": (size[0] / 2, self.KERB + 3.0)}], 0.0, 0.0)
+            rows = [r for r in bld.doors(items, [(line, self.KERB, "primary", True)], 0.0, 0.0)
+                    if str(r[0]).startswith("wallsign_")]
+            yield spec, rows, bld.MATERIALS.index(bld.LETTERS) in np.asarray(bld.build(items)[3])
+
+    def test_a_painted_shop_takes_no_stock_wall_sign(self):
+        for cls, size in (("retail", (40.0, 40.0)), ("supermarket", (40.0, 40.0)), ("restaurant", (12.0, 10.0))):
+            got = list(self.signs(cls, size))
+            self.assertTrue(any(lettered for _, _, lettered in got), cls)
+            self.assertEqual([r for spec, rows, lettered in got if lettered for r in rows], [], cls)
+
+    def test_a_storefront_models_shop_takes_no_stock_wall_sign(self):
+        for cls, size in (("retail", (40.0, 40.0)), ("restaurant", (12.0, 10.0))):
+            self.assertEqual([r for _, rows, _ in self.signs(cls, size, worn=True) for r in rows], [], cls)
+
+    def test_warehouses_and_works_keep_the_stock_sign_and_plain_bands(self):
+        for cls in ("warehouse", "industrial"):
+            got = list(self.signs(cls, (40.0, 40.0)))
+            self.assertFalse(any(lettered for _, _, lettered in got), cls)
+            self.assertTrue(any(rows for _, rows, _ in got), cls)
+
+    def test_a_hotel_has_no_painted_shop_names(self):
+        for size in ((36.0, 15.0), (40.0, 40.0)):
+            got = list(self.signs("hotel", size))
+            self.assertTrue(any(spec.verandah_walls for spec, _, _ in got), size)
+            self.assertFalse(any(lettered for _, _, lettered in got), size)
+
+    def test_sydneys_big_boxes_keep_the_stock_sign(self):
+        for worn in (False, True):
+            got = list(self.signs("retail", (40.0, 40.0), self.SYDNEY, worn=worn))
+            self.assertTrue(any(rows for _, rows, _ in got))
+            self.assertFalse(any(lettered for _, _, lettered in got))
+
     def test_the_catalogue_is_in_the_road_tiles_key(self):
         """The names are painted with the storefronts off too, and no code key covers their data file."""
         import blockworker

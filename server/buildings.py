@@ -951,7 +951,8 @@ class Spec:
                  "roof_h", "hf", "holes", "skel", "skel_cap", "tank", "street", "slope_dir", "ml", "eave", "pp",
                  "foot", "roof_of", "raised", "storefront", "retail_front", "retail_doors", "mall_cladding",
                  "mall_sign_parent",
-                 "verandah", "verandah_walls", "shopfront", "signwritten", "one_business")
+                 "verandah", "verandah_walls", "shopfront", "signwritten", "one_business",
+                 "modelled")
 
     def __init__(self, **kw):
         for k in self.__slots__:
@@ -1931,8 +1932,8 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
                 across=across, hi=hi,
                 roof_h=mapped_roof_h(roof, attrs.get("roof_height")) if vault_h is None else vault_h, hf=hf, skel=skel,
                 skel_cap=skel_cap, slope_dir=_slope_dir(roof, attrs.get("roof_direction")), eave=eave,
-                verandah=verandah, shopfront=shopfront, signwritten=style.verandah is not None,
-                one_business=windows is False or cls in ONE_BUSINESS_CLASSES)
+                verandah=verandah, shopfront=shopfront, signwritten=style.verandah is not None and cls != "hotel",   # (no catalogue shop is one)
+                                one_business=windows is False or cls in ONE_BUSINESS_CLASSES)
     if skel:
         spec.pitch = skel_pitch
     return francehouses.adapt(spec, attrs, lat, lon)
@@ -2294,7 +2295,7 @@ def yield_to_storefronts(items, models, x0, y0):
     signs, verandah or shopfront of this file's own as well (in place)."""
     at = np.array([m["xy"] for m in models], np.float64).reshape(-1, 2) - np.array([x0, y0])
     for spec, _, _ in items if len(at) else ():
-        if not spec.signwritten:
+        if not (spec.signwritten or spec.verandah or spec.shopfront):
             continue
         ring = np.ascontiguousarray(np.asarray(spec.ring, np.float64)[:, :2])
         near = ((at >= ring.min(0) - STOREFRONT_NEAR_M) & (at <= ring.max(0) + STOREFRONT_NEAR_M)).all(1)
@@ -2305,6 +2306,7 @@ def yield_to_storefronts(items, models, x0, y0):
         _k, dist, _q = fast._ef.nearest_segments(np.ascontiguousarray(at[near]), ring, e,
                                                  np.maximum((e * e).sum(1), 1e-12))
         if (np.asarray(dist) <= STOREFRONT_NEAR_M).any() or any(_inside(ring, p) for p in at[near]):
+            spec.modelled = spec.signwritten            # (the model is its sign: no stock wall sign either, doors())
             spec.signwritten, spec.verandah, spec.shopfront = False, None, None
 
 
@@ -2479,13 +2481,14 @@ def _verandah(m, spec, ring, gmax, mat_idx, z_eave):
                 for t in (tm - seg / 4, tm + seg / 4):
                     p0, p1 = a + d * t + out * (depth - 0.08), a + d * t + out * 0.02
                     _rod(m, (p0[0], p0[1], zt), (p1[0], p1[1], zw), VERANDAH_TIE_R, 4, paint)
-        shops = shopfronts_along(length, spec.one_business)
+        shops = shopfronts_along(length, spec.one_business) if spec.signwritten else 0
         for k in range(shops):                  # the front board, painted shop by shop
             t = (k + 0.5) * length / shops
             z = unders[min(n - 1, int(t / seg))]
             _paint(m, a + d * t + out * depth, out, z - 0.06, z + VERANDAH_FASCIA_M - 0.1, length / shops - 0.1,
                    shop_sign(spec, edge, k), mat_idx)
-        _under_signs(m, spec, edge, a, d, out, length, depth, unders, mat_idx)
+        if spec.signwritten:
+            _under_signs(m, spec, edge, a, d, out, length, depth, unders, mat_idx)
         if spec.verandah == "posts":
             count = max(2, int(math.ceil((length - 0.6) / VERANDAH_POST_SPACING_M)) + 1)
             for i in range(count):
@@ -4084,7 +4087,7 @@ def build(specs_and_ground, lite=False):
                 z_top = min(gmax + GROUND_FLOOR_SHOP_M + 1.15, z_eave)
             else:
                 z_top = z_eave - (spec.floors - 1) * spec.floor_h if spec.floors > 1 else z_eave
-            if spec.signwritten:
+            if spec.signwritten and spec.shop:     # (a warehouse or a works keeps plain bands)
                 _painted_boards(m, spec, ring, gmax, z_top, z_eave, mat_idx)
             else:
                 _signs(m, spec, ring, z_top, mat_idx)
@@ -7544,6 +7547,8 @@ def doors(items, lines, x0, y0, drives=None, infer_fences=True, bands=None, driv
         if best is None:
             continue
         _, a, d, Le, out, edge, on_main, kseg = best
+        # a New Zealand shop whose signs are painted (or a storefront model's) takes no stock company sign as well
+        painted = spec.shop and (spec.signwritten or spec.modelled) and bool(storefront or spec.verandah)
         if spec.windows is False:
             if spec.retail_front and spec.front is not None:
                 continue  # The named frontage already shares its wall with the entrance sign.
@@ -7552,9 +7557,10 @@ def doors(items, lines, x0, y0, drives=None, infer_fences=True, bands=None, driv
                 continue
             if storefront:
                 spec.sign = edge
-            rows.extend(_sign_in_open(_wall_sign(spec, a, d, Le, out, gmax), spec, d, out, others))
+            if not painted:
+                rows.extend(_sign_in_open(_wall_sign(spec, a, d, Le, out, gmax), spec, d, out, others))
             continue
-        if spec.cls in RESTAURANT_CLASSES and spec.floors == 1:
+        if spec.cls in RESTAURANT_CLASSES and spec.floors == 1 and not painted:
             rows.extend(_sign_in_open(_wall_sign(spec, a, d, Le, out, gmax), spec, d, out, others))
         if spec.shop:
             if storefront and not spec.wall:
