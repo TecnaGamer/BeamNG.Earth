@@ -199,10 +199,14 @@ def set_cache_dir(path, dd=None):
     path = clean(path)
     try:
         os.makedirs(path, exist_ok=True)
-        probe = os.path.join(path, ".bnge-write-test")
-        with open(probe, "w") as f:
-            f.write("ok")
-        os.remove(probe)
+        # A fresh random name, made only if nothing is there ("x": neither a file nor a link is opened)
+        probe = os.path.join(path, ".bnge-write-test-" + os.urandom(16).hex())
+        f = open(probe, "x")
+        try:
+            with f:
+                f.write("ok")
+        finally:
+            os.remove(probe)
     except OSError as e:
         return None, f"cannot use {path}: {e.strerror or e}"
     save_app_settings(dd, cacheDir=path)
