@@ -1607,6 +1607,8 @@ def place(roads, walks, box, curb_h=0.15, wires=None, town=False, left_hand=Fals
             continue
         if wk.get("median"):        # a divided road's median: no lamps, poles, benches or bins on it (Boston
             continue                # Street's is a bare curb, Mapillary 2026-10-17)
+        if wk.get("kerb_only"):     # a bare kerb, no footpath behind it (PR #1595): nothing stands on it, and the road
+            continue                # is not lit by it: its lamps and poles come from its edge, below
         spec, line = by_fid[fid]
         run = np.asarray(wk["pts"], np.float64)
         if len(run) < 2:
