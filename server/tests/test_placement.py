@@ -102,6 +102,22 @@ class ShiftTest(unittest.TestCase):
         np.testing.assert_allclose(sh[xs >= 50.0], -2.0, atol=1e-9)
         np.testing.assert_allclose(ws / 2 + sh, 7.0, atol=1e-6)
 
+    def test_overlapping_tapers_do_not_add_up(self):
+        """A 10.7 m street onto a 4 m bridge 49 m long and off it again, each taper 80 m: never narrower than the bridge
+        (added up it was 1.9 m wide at the bridge's end); a wider joint near a narrower one still counts."""
+        import dmath
+        lon = LON + np.linspace(-150.0, 150.0, 61) / (111320.0 * dmath.cos(np.radians(LAT)))
+        end = 24.5 / (111320.0 * dmath.cos(np.radians(LAT)))
+        lat = np.full(lon.shape, LAT)
+        ends = ((LON - end, LAT, 4.0, 80.0), (LON + end, LAT, 4.0, 80.0))
+        ws = roads.taper_widths(10.7, ends, lon, lat)
+        self.assertGreaterEqual(ws.min(), 4.0)
+        self.assertLess(ws.min(), 4.2)
+        np.testing.assert_allclose(ws[[0, -1]], 10.7)
+        both = roads.taper_widths(10.7, (ends[0], (LON + end, LAT, 12.7, 80.0)), lon, lat)
+        alone = roads.taper_widths(10.7, ends[:1], lon, lat)
+        self.assertTrue((both >= alone).all() and (both > alone).any())
+
     def test_joint_moves_an_unplaced_feature(self):
         """The 2-lane neighbour: no shift of its own, -1 at the joint while it widens to 16 m, its left edge at 7."""
         sp = spec(width=14.0, lanes=2)

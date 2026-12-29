@@ -2216,6 +2216,7 @@ class SpawnSitesTest(unittest.TestCase):
         ("bmplaunch.py", "build_linux", "subprocess.run"): (1, "podman / docker building BeamMP's launcher (alias)"),
         ("bmplaunch.py", "system_too_old", "subprocess.run"): (1, "BeamMP's launcher --help (alias; never the game)"),
         ("apppaths.py", "pick", "subprocess.run"): (1, "a folder picker (zenity / kdialog / PowerShell; alias)"),
+        ("apppaths.py", "confirm", "subprocess.run"): (1, "a yes / no question (zenity / kdialog / PowerShell; alias)"),
         ("server/npyguard.py", "_child", "subprocess.run"): (1, "python -I -c (numpy check)"),
         ("server/npyguard.py", "has_avx512", "subprocess.run"): (1, "sysctl (macOS)"),
         ("server/updates.py", "open_page", "os.startfile"): (1, "the default browser (Windows)"),

@@ -76,6 +76,9 @@ packages into it once: `.venv/bin/python -m pip install -r server/requirements.t
 Always run the test modules for the area you changed and for the code that imports it. CI does not run them all:
 its Python gate selects 64 of the 600+ server test modules (`test_areas` and `test_addons`, for example, are outside).
 
+To see, check and compare what a server change does to a place without the game: `tools/worldlab`
+([docs/WORLDLAB.md](docs/WORLDLAB.md)). It does not replace a drive in the game.
+
 **What CI runs** is defined in `.github/workflows/quality.yml`, the source of truth; every job in it must pass. Its
 `regression` job (Linux and Windows) checks the checked-in Rust module, rebuilds it, then runs `tools/quality_gate.py`
 (the selected server modules, the Lua tests, some `.mjs` tests, one Rust crate's tests and a package build); other

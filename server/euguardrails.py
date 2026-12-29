@@ -197,9 +197,6 @@ def extend(frame,roads,box,elev,mapped,decks=(),*,context=None):
         identity=(str(fid),tuple(np.round(line[0,:2],2)),tuple(np.round(line[-1,:2],2)))
         if identity in seen:continue
         seen.add(identity)
-        bands = getattr(elev, "content_bands", None)
-        if bands and bands.intersects(line, spec.width / 2 + 3.0):
-            continue
         length=f._arclen(line)[-1]
         if length<4:continue
         count=max(1,int(math.ceil(length/2.8)))
@@ -207,10 +204,13 @@ def extend(frame,roads,box,elev,mapped,decks=(),*,context=None):
         # Existing source direction is preserved; dir chooses the driving side.
         pts,tans=f._at(line,stations);before,_=f._at(line,stations-1.5);after,_=f._at(line,stations+1.5)
         side=(1 if country_at(frame,pts[len(pts)//2]) in LEFT_HAND else -1)*(spec.dir or 1)
-        for p,t,a,b in zip(pts,tans,before,after):
+        bands=getattr(elev,"content_bands",None)
+        rail_xy=pts[:,:2]+np.c_[-tans[:,1],tans[:,0]]*side*(spec.width/2+1.0)
+        banded=bands.modules(rail_xy,1.5) if bands else np.zeros(len(pts),bool)
+        for p,t,a,b,at_end in zip(pts,tans,before,after,banded):
             n=np.array([-t[1],t[0]])*side
             q=p.copy();q[:2]+=n*(spec.width/2+1.0)
-            if not geotiles.box_owns(box,*q[:2]):continue
+            if at_end or not geotiles.box_owns(box,*q[:2]):continue
             country=country_at(frame,q)
             if country not in PROFILES:continue
             # All carriageways protect against longitudinal overlap and junction closure.

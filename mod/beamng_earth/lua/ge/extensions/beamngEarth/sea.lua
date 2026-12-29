@@ -216,6 +216,18 @@ local function makePhys(p, z, size, depth)
   M.physMade = M.physMade + 1
 end
 
+-- Tile t's up axis onto the local vertical (nx, ny, nz): the standard rotation of asin(|n|) about (-ny, nx, 0). The
+-- engine's axis-angle 'rotation' field turns the other way, as BeamNG's quaternions do (geodesy.lua
+-- Transform:beamngQuat; mathlib's LuaQuat:toTorqueQuat hands a quaternion's axis and angle to this field unchanged),
+-- so the axis goes in negated. With (-ny, nx, 0) every tile rose away from the anchor instead of following the curve,
+-- up to ~4 m over low coasts 13 km out (GitHub #1705).
+local function tilt(o, t)
+  local n = math.sqrt(t.nx * t.nx + t.ny * t.ny)
+  if n > 1e-9 then
+    o:setField('rotation', 0, string.format('%.9f %.9f 0 %.6f', t.ny / n, -t.nx / n, math.deg(math.asin(math.min(n, 1)))))
+  end
+end
+
 local function create(key, t)
   if (t.depth or M.DEPTH_M / 2) <= .01 then made[key] = { t = t }; return end
   local o = createObject('WaterBlock')
@@ -226,11 +238,7 @@ local function create(key, t)
   end
   for _, x in ipairs(TEXTURES) do o:setField(x[1], 0, exists(x[2]) and x[2] or x[3]) end
   o:setField('cubemap', 0, 'BNG_Sky_01_cubemap')
-  -- the local vertical: a tilt of |n| radians about (-ny, nx, 0)
-  local n = math.sqrt(t.nx * t.nx + t.ny * t.ny)
-  if n > 1e-9 then
-    o:setField('rotation', 0, string.format('%.9f %.9f 0 %.6f', -t.ny / n, t.nx / n, math.deg(math.asin(math.min(n, 1)))))
-  end
+  tilt(o, t)
   o:setPosition(vec3(t.x, t.y, t.z))
   -- a little larger than its square: tilted neighbours meet without a hairline gap (2026-10-13)
   o:setScale(vec3(t.size + M.TILE_OVERLAP_M, t.size + M.TILE_OVERLAP_M, 2 * (t.depth or M.DEPTH_M / 2)))
@@ -350,6 +358,35 @@ function M.onMessage(msg)
   end
   rawWant = { anchorId = msg.anchorId, tiles = tiles, rivers = rivers, shores = shores }
   replan(false)
+end
+
+-- The highest water surface over (x, y) of the server's set for anchorId (sea and lake tiles, rivers), or nil: none
+-- there. The tiles are whole squares, so land they cover counts only where it lies under this height (core.deckCheck).
+function M.surfaceZ(anchorId, x, y)
+  if not want or want.anchorId ~= anchorId then return nil end
+  local best = nil
+  for _, t in pairs(want.tiles or {}) do
+    if math.abs(x - t.x) <= t.size / 2 and math.abs(y - t.y) <= t.size / 2 then
+      local nx, ny = t.nx or 0, t.ny or 0
+      local z = t.z - (nx * (x - t.x) + ny * (y - t.y)) / math.sqrt(math.max(0.01, 1 - nx * nx - ny * ny))
+      if not best or z > best then best = z end
+    end
+  end
+  for _, r in pairs(want.rivers or {}) do
+    for i = 1, #r.nodes - 1 do
+      local a, b = r.nodes[i], r.nodes[i + 1]
+      local ex, ey = b[1] - a[1], b[2] - a[2]
+      local l2 = ex * ex + ey * ey
+      local t = l2 > 0 and math.max(0, math.min(1, ((x - a[1]) * ex + (y - a[2]) * ey) / l2)) or 0
+      local dx, dy = x - a[1] - t * ex, y - a[2] - t * ey
+      local half = (a[4] + t * (b[4] - a[4])) / 2
+      if dx * dx + dy * dy <= half * half then
+        local z = a[3] + t * (b[3] - a[3])
+        if not best or z > best then best = z end
+      end
+    end
+  end
+  return best
 end
 
 -- The server's rivers (key -> { kind, flow, nodes = { {x, y, z, width, depth}, ... } }) and their anchor, or nil.
@@ -527,10 +564,7 @@ function M.transform(xf, newAnchorId, anchor)
     local o = m.id and scenetree.findObjectById(m.id)
     if o then
       local t = m.t
-      local n = math.sqrt(t.nx * t.nx + t.ny * t.ny)
-      if n > 1e-9 then
-        o:setField('rotation', 0, string.format('%.9f %.9f 0 %.6f', -t.ny / n, t.nx / n, math.deg(math.asin(math.min(n, 1)))))
-      end
+      tilt(o, t)
       o:setPosition(vec3(t.x, t.y, t.z))
     end
   end

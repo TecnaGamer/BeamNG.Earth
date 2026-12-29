@@ -25,6 +25,11 @@ import junctions
 
 M15, M16 = 1, 2                 # paint: bits of paint()
 CLASSES = ("crossing", "give_way", "stop", "traffic_signals")
+# The direction tag, priority's column 3: which way along its OpenStreetMap way a mapped stop or give-way governs traffic
+DIRECTION_CODE = {"forward": 1, "backward": 2, "both": 3}
+# The stop tag, priority's column 4: which arms of its junction the sign stops (all: every one, minor / major: that
+# class's, none: every incoming arm)
+STOP_CODE = {"all": 1, "minor": 2, "major": 3}
 UNPAINTED = ("unmarked", "informal", "no")
 NODE_NEAR_M = 2.0               # m from a carriageway's centreline a crossing is on that road (95% of them, above)
 SIGNALS_NEAR_M = 15.0           # m from a set of signals a crossing is under them, whatever its own tags say
@@ -40,13 +45,26 @@ M15_L, M15_FAST_L, M15_FAST_KMH = junctions.CROSSWALK["w"], 4.0, 60.0
 # that is 2.5 m wide (its råd for a two-way cycle crossing, 9.3.8.1)
 M16_SIDE, M16_GAP, M16_RIDE = 0.50, 0.50, 2.5
 
+SIGNS_ONLY = ("BE", "US")       # countries whose stop and give-way nodes alone are read for the junctions (tile_nodes)
+
 
 def wanted(country, de=False):
     """Whether a place's road tiles and road graph read the map's crossing, stop and give-way nodes (read): Sweden's
     always (its paint and signs are the map's), Germany's when its junction signs are on (de: the setting on and the
     junctions the tile decides, or the graph's window, reaching into Germany: designs.reads_here; the country code
-    alone is the nearest airport's). Nowhere else: no read, the guesses as before."""
-    return str(country or "").upper() == "SE" or bool(de)
+    alone is the nearest airport's). SIGNS_ONLY's always, for their priority signs: a stop sign is only ever the map's
+    in Belgium (furniture.GIVE_WAY_COUNTRIES), and the United States' junctions have the map's stop and give-way points
+    (furniture.mapped_priority_arms). Nowhere else: no read, the guesses as before."""
+    return str(country or "").upper() == "SE" or str(country or "").upper() in SIGNS_ONLY or bool(de)
+
+
+def tile_nodes(md, frame, keys, country, de=False):
+    """read's nodes of map cells keys for a road tile, or None where it reads none (wanted). A country of SIGNS_ONLY
+    reads them for its stop and give-way signs: no splitter islands from its refuges (roads.build_tile), as before."""
+    got = read(md, frame, keys) if wanted(country, de) else None
+    if got is not None and not de and str(country or "").upper() in SIGNS_ONLY:
+        got = {**got, "islands": []}
+    return got
 
 
 def _marks(tags):
@@ -78,6 +96,27 @@ def marked(tags):
     return tags.get("crossing") == "zebra" or tags.get("crossing_ref") == "zebra"
 
 
+# BNE_NODE_MARKINGS (drivefeat.restyle): what a mapped crossing says its paint looks like, for the crosswalk drawn at a
+# junction arm (junctions.find guesses one on every arm with two corners). "none": no white paint (crossing:markings=no
+# or surface: a plain or coloured crossing; crossing=unmarked / no / informal); "zebra": bars across the road; "ladder":
+# bars between two lines; "lines": the two lines alone (MUTCD 3C.07's standard crosswalk, most of the US's). None: the
+# map does not say how (no tag, crossing:markings=yes, dots / dashes: a cycle crossing's, kept as drawn).
+STYLE_OF_MARKINGS = {"no": "none", "surface": "none", "zebra": "zebra", "ladder": "ladder", "ladder:skewed": "ladder",
+                     "ladder:paired": "ladder", "lines": "lines", "lines:paired": "lines", "lines:dashed": "lines"}
+
+
+def mapped_style(tags):
+    """"none" | "zebra" | "ladder" | "lines" | None (STYLE_OF_MARKINGS): how a crossing node's tags say it is painted."""
+    m = str(tags.get("crossing:markings", "")).strip().lower()
+    if m:
+        return STYLE_OF_MARKINGS.get(m)
+    if tags.get("crossing") in UNPAINTED:
+        return "none"
+    if tags.get("crossing") == "zebra" or tags.get("crossing_ref") == "zebra":
+        return "zebra"
+    return None
+
+
 DE_MARKED = ("zebra", "marked", "uncontrolled")     # crossing=: a marked crossing without signals
 
 
@@ -102,11 +141,13 @@ def de_paint(tags):
 
 def nodes(frame, infra_list):
     """{"crossings": [(x, y, paint)], "zebras": [(x, y)] of those painted M15 and no signal's (sesigns' B3),
+    "styles": [(x, y, mapped_style)] of the crossings whose tags say how they are painted (signals' too),
     "de_crossings": [(x, y, de_paint)] Germany's reading of the same crossings, M15 none within SIGNALS_NEAR_M of a
     mapped signal (designs.junction_paint), "stop_lines": (n, 2) xy of the mapped stop lines (road_marking=stop_line on
-    a signal or stop node), "priority": (n, 3) x, y, 1 at a stop sign and 0 at a give-way sign} of infrastructure
-    Features of map cells, each node once; None when none could be read or they have no tags (the road tiles then
-    guess, as elsewhere)."""
+    a signal or stop node), "priority": (n, 5) x, y, 1 at a stop sign and 0 at a give-way sign, and the node's own tags
+    (DIRECTION_CODE: which way along its way the sign governs; STOP_CODE: which arms of its junction it stops, 0 where
+    the map does not say)} of infrastructure Features of map cells, each node once; None when none could be read or
+    they have no tags (the road tiles then guess, as elsewhere)."""
     if not infra_list or all(f is None for f in infra_list):
         return None
     seen, found = set(), []
@@ -138,7 +179,7 @@ def nodes(frame, infra_list):
         ll = np.array([q[1] for q in found], np.float64)
         e, n, _ = frame.geodetic_to_enu(ll[:, 1], ll[:, 0], 0.0)
         xy = np.column_stack([np.asarray(e), np.asarray(n)])
-    crossings, lines, priority, zebras, signals, de, refuges, striped = [], [], [], [], [], [], [], []
+    crossings, lines, priority, zebras, signals, de, refuges, striped, styles = [], [], [], [], [], [], [], [], []
     for (cls, _, tag), p in zip(found, xy if found else ()):
         if cls == "crossing":
             crossings.append((float(p[0]), float(p[1]), paint(tag)))
@@ -149,10 +190,14 @@ def nodes(frame, infra_list):
                 zebras.append((float(p[0]), float(p[1])))
             if marked(tag):
                 striped.append((float(p[0]), float(p[1])))
+            if mapped_style(tag) is not None:
+                styles.append((float(p[0]), float(p[1]), mapped_style(tag)))
         elif cls == "traffic_signals":
             signals.append((float(p[0]), float(p[1])))
         elif cls in ("give_way", "stop"):
-            priority.append((float(p[0]), float(p[1]), float(cls == "stop")))
+            priority.append((float(p[0]), float(p[1]), float(cls == "stop"),
+                             float(DIRECTION_CODE.get(str(tag.get("direction", "")).strip().lower(), 0)),
+                             float(STOP_CODE.get(str(tag.get("stop", "")).strip().lower(), 0))))
         if cls != "crossing" and tag.get("road_marking") == "stop_line":
             lines.append((float(p[0]), float(p[1])))
 
@@ -161,8 +206,9 @@ def nodes(frame, infra_list):
     zebras = [z for z in zebras if not lit(z)]
     de = [(x, y, 0 if w and lit((x, y)) else w) for x, y, w in de]
     return {"crossings": crossings, "zebras": zebras, "de_crossings": de, "islands": refuges, "striped": striped,
+            "styles": styles,
             "stop_lines": np.array(lines, np.float64).reshape(-1, 2),
-            "priority": np.array(priority, np.float64).reshape(-1, 3)}
+            "priority": np.array(priority, np.float64).reshape(-1, 5)}
 
 
 def read(md, frame, keys):

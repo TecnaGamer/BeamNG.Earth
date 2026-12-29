@@ -262,12 +262,12 @@ def install_mod(user_dir, assume_yes, dry_run, quiet=False, game_running=False, 
         user_dir, (assume_yes, dry_run, quiet, game_running), env,
         (MOD_SRC, MOD_NAME, os, shutil, modtextures),
         (native.profile_start, ensure_mods_not_disabled, ensure_mod_active),
-        (tree_hash, _unchanged_times, _clear_tree, _stamp_times), (say, fail, ask))
+        (tree_hash, _sync_tree_in_place, GENERATED), (say, fail, ask))
 
 
-def _clear_tree(dest, keep):
-    """Keep reusable textures, remove obsolete files, then prune empty folders and directory links."""
-    return _profile_native("INSTALL_TREE_ABI").install_clear_tree(dest, keep, os)
+def _sync_tree_in_place(src, dest, keep=()):
+    """Update a live mod without removing unchanged files or the level description."""
+    return _profile_native("INSTALL_TREE_ABI").install_sync_tree(src, dest, keep, os, shutil)
 
 
 # The game packs a terrain material's textures into its own cache (temp/art/terrainMaterialCache) and packs them again,

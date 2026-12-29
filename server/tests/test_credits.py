@@ -134,12 +134,22 @@ class WordingTest(unittest.TestCase):
         self.assertEqual(server.attribution_rest(), expected)
         self.assertEqual(server.attribution(), expected)
 
+    def test_forest_type_credit(self):
+        server = earthd.Server.__new__(earthd.Server)
+        server.weather = server.snow = server.veg = None
+        citation = credits.full_label("leaf:lc100")
+        self.assertNotIn(citation, server.attribution_rest())
+        server.veg = object()
+        self.assertIn(citation, server.attribution_rest())
+
     # Every imagery provider credited before the credit pass (2026-12-14): the pass changes wordings, never the list
-    PROVIDERS = {"au_nsw", "au_tas", "austria", "bcortho", "bngaer", "bngs2", "ct2023", "czechia", "dc2025", "de_bayern",
-                 "de_berlin", "de_bw", "de_hessen", "de_nds", "de_nrw", "delaware", "eox2016", "estonia", "flanders",
-                 "france", "hongkong", "indiana", "it_bolzano", "it_pcn", "japan", "luxembourg", "ma2025", "md6in",
-                 "naip", "naipusda", "ncarolina", "netherlands", "newjersey", "newyork", "ohio", "ontario", "penn",
-                 "poland", "pt_dgt2018", "pt_dgt2021", "spain", "swiss", "usgs", "vermont", "virginia"}
+    # (and the ten German states of #1542)
+    PROVIDERS = {"au_nsw", "au_tas", "austria", "bcortho", "bngaer", "bngs2", "ct2023", "czechia", "dc2025",
+                 "de_bayern", "de_bb", "de_berlin", "de_bremen", "de_bw", "de_hamburg", "de_hessen", "de_mv", "de_nds",
+                 "de_nrw", "de_rp", "de_saarland", "de_sh", "de_sn", "de_st", "de_th", "delaware", "eox2016", "estonia",
+                 "flanders", "france", "hongkong", "indiana", "it_bolzano", "it_pcn", "japan", "luxembourg", "ma2025",
+                 "md6in", "naip", "naipusda", "ncarolina", "netherlands", "newjersey", "newyork", "ohio", "ontario",
+                 "penn", "poland", "pt_dgt2018", "pt_dgt2021", "spain", "swiss", "usgs", "vermont", "virginia"}
     # What each licence asks the credit to carry (~/bnge-aiops/handoffs/tq-provider-terms.md, 2026-12-14): the
     # modification note (CC BY 4.0 3(a)(1)(B), dl-de/by-2-0 clause 3, Hesse's HVGG section 18, GSI's processed note,
     # CUZK's description of the changes, Bavaria's "whether changes were made"), the years / dates and the forms
@@ -159,6 +169,17 @@ class WordingTest(unittest.TestCase):
         "de_bw": ["LGL-BW (2026) dl-de/by-2-0, www.lgl-bw.de", "data changed"],
         "de_nds": ["LGLN (2026) CC BY 4.0", "data changed"],
         "de_hessen": ["HVBG Hessen", "HVGG", "data changed"],
+        # (the ten states of #1542: CC BY 4.0 and dl-de/by-2-0 both ask for the change note; RP's own form for it)
+        "de_hamburg": ["LGV", "DOP 2024", "dl-de/by-2-0", "data changed"],
+        "de_bremen": ["Landesamt GeoInformation Bremen", "CC BY 4.0", "data changed"],
+        "de_sh": ["LVermGeo SH", "CC BY 4.0", "data changed"],
+        "de_mv": ["GeoBasis-DE/M-V 2025", "CC BY 4.0", "data changed"],
+        "de_bb": ["GeoBasis-DE/LGB", "dl-de/by-2-0", "data changed"],
+        "de_st": ["LVermGeo ST", "dl-de/by-2-0", "data changed"],
+        "de_sn": ["GeoSN", "dl-de/by-2-0", "data changed"],
+        "de_th": ["GDI-Th", "CC BY 4.0", "data changed"],
+        "de_saarland": ["LVGL-SL (2026)", "dl-de/by-2-0", "data changed"],
+        "de_rp": ["LVermGeoRP (2026)", "dl-de/by-2-0", "[Daten bearbeitet]"],
         "japan": ["Made by processing", "Geospatial Information Authority of Japan", "(c) Axelspace"],
         "hongkong": ["Aerial Photograph from Lands Department"],
         # (licence not confirmed: the service's own text, quoted, or none claimed; tq-credits-open-licences.md)
@@ -763,6 +784,7 @@ class FeatureSourcesTest(unittest.TestCase):
         self.assertTrue({"map:Overture", "map:OpenStreetMap", "map:Microsoft ML Buildings", "land:esa-worldcover",
                          "canopy:meta-wri-chm", "sea:noaa", "grav:egm2008"} <= ids, ids)
         self.assertNotIn("map:TomTom", ids)                 # (no features of it here)
+        self.assertIn("Forest type: Copernicus Land Cover 100 m", credits.line(ids))
         # no road tiles shown yet: no map data credited; no trees shown: no canopy
         conn.roads.sent, conn.veg.sent = set(), set()
         ids = credits.feature_ids(conn)
@@ -842,6 +864,38 @@ class FeatureSourcesTest(unittest.TestCase):
                 os.utime(folder, ns=(stamp, stamp))
                 self.assertFalse(threedmr.credited_near(39, -76, 50, root))
                 self.assertTrue(threedmr.credited_near(42, -76, 0, root))
+
+    def test_hong_kong_lamps_near(self):
+        # the Highways Department's lamp records on disk within FEATURE_NEAR_M of the player (an empty cell is none), with
+        # road tiles shown: the department is named, as CREDITS.md words it; never a download
+        import geodesy
+        import hklamps
+        import mapcells
+        import numpy as np
+        from unittest import mock
+
+        lat, lon = 22.3000, 114.1700
+        with tempfile.TemporaryDirectory() as root:
+            key = mapcells.cells_for_bbox(lat, lon, lat, lon)[0]
+            md = types.SimpleNamespace(cache_dir=root, hklamps=hklamps.Source(root, None))
+            s = types.SimpleNamespace(anchors={1: types.SimpleNamespace(frame=geodesy.EnuFrame(lat, lon))},
+                                      mapdata=md, surface=None, veg=None, airports=None)
+            conn = types.SimpleNamespace(s=s, active=1, focus=(0.0, 0.0), roads=types.SimpleNamespace(aid=1, sent={1}),
+                                         veg=None, sea_sent=None, gravity=None)
+            self.assertNotIn("lamps:hk", credits.feature_ids(conn))
+            path = md.hklamps.path(key)
+            os.makedirs(os.path.dirname(path))
+            np.savez_compressed(path, empty=np.zeros(0))
+            self.assertNotIn("lamps:hk", credits.feature_ids(conn))
+            lon_s = lon + np.arange(30) * 1e-4
+            np.savez_compressed(path, lon=lon_s, lat=np.full(30, lat), no=np.array([f"AA{k:04d}" for k in range(30)]))
+            self.assertIn("lamps:hk", credits.feature_ids(conn))
+            self.assertEqual(credits.line({"lamps:hk"}), "Street lamps: HK Gov HyD (DATA.GOV.HK, CSDI)")
+            with mock.patch.object(hklamps, "ON", False):
+                self.assertNotIn("lamps:hk", credits.feature_ids(conn))
+        text = (Path(__file__).resolve().parents[2] / "CREDITS.md").read_text()
+        self.assertIn(f'"{credits.line({"lamps:hk"})}"', text)
+        self.assertIn(credits.full_label("lamps:hk"), text)
 
     def test_leaf_off_share_is_no_source(self):
         ids = credits.tile_sources(None, (0, 0, 1, 1), None, None, {"usgs": 5, "leafon": 5})

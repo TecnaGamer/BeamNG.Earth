@@ -7,7 +7,7 @@ use super::profileprefs::mkdir;
 use pyo3::{
     exceptions::PyValueError,
     prelude::*,
-    types::{PyDict, PySet, PyString, PyTuple},
+    types::{PyDict, PySet, PyString},
 };
 
 type Obj<'py> = Bound<'py, PyAny>;
@@ -47,27 +47,6 @@ fn texture_result<'py>(
     }
 }
 
-// Keep the original times of reusable DDS files as well as unchanged
-// source assets. The game uses these to decide whether to repack terrain.
-fn preserve<'py>(
-    os: &Obj<'py>,
-    dest: &Obj<'py>,
-    keep: &Obj<'py>,
-    times: &Obj<'py>,
-) -> PyResult<()> {
-    let path = os.getattr("path")?;
-    for rel in keep.try_iter()? {
-        let parts = rel?.call_method1("split", ("/",))?;
-        let mut args = vec![dest.clone()];
-        args.extend(parts.try_iter()?.collect::<PyResult<Vec<_>>>()?);
-        let full = path.getattr("join")?.call1(PyTuple::new(os.py(), args)?)?;
-        let st = os.call_method1("stat", (&full,))?;
-        let pair = (st.getattr("st_atime")?, st.getattr("st_mtime")?);
-        times.set_item(path.call_method1("relpath", (full, dest))?, pair)?;
-    }
-    Ok(())
-}
-
 fn counts<'py>(result: &Obj<'py>) -> PyResult<Three<'py>> {
     let mut values = result.try_iter()?;
     let mut next = |i| {
@@ -92,14 +71,14 @@ fn install_apply<'py>(
     env: &Obj<'py>,
     sources: Sources<'py>,
     activation: Three<'py>,
-    files: Four<'py>,
+    files: Three<'py>,
     ui: Three<'py>,
 ) -> PyResult<Option<&'static str>> {
     let py = user.py();
     let (yes, dry, quiet, running) = flags;
     let (src, name, os, shutil, textures) = sources;
     let (start, disable, activate) = activation;
-    let (hash, unchanged, clear, stamp) = files;
+    let (hash, sync, generated) = files;
     let (say, fail, ask) = ui;
     let path = os.getattr("path")?;
     let note = |text: Obj<'py>| -> PyResult<()> {
@@ -187,23 +166,22 @@ fn install_apply<'py>(
         }
         Action::Copy { replace } => replace,
     };
-    let (keep, old) = if replace {
-        let times = unchanged.call1((&dest, &src))?;
+    let keep = if replace {
         let keep = textures.call_method1("reusable", (&dest, &todo))?;
-        preserve(&os, &dest, &keep, &times)?;
-        clear.call1((&dest, &keep))?;
-        (keep, Some(times))
+        let flags = py.get_type::<PySet>().call1((generated,))?;
+        sync.call1((&src, &dest, keep.call_method1("__or__", (flags,))?))?;
+        keep
     } else {
-        (PySet::empty(py)?.into_any(), None)
+        mkdir(&os, &path.call_method1("dirname", (&dest,))?)?;
+        let copy = PyDict::new(py);
+        copy.set_item(
+            "ignore",
+            shutil.call_method1("ignore_patterns", ("__pycache__", "*.pyc", ".DS_Store"))?,
+        )?;
+        copy.set_item("dirs_exist_ok", true)?;
+        shutil.call_method("copytree", (&src, &dest), Some(&copy))?;
+        PySet::empty(py)?.into_any()
     };
-    mkdir(&os, &path.call_method1("dirname", (&dest,))?)?;
-    let copy = PyDict::new(py);
-    copy.set_item(
-        "ignore",
-        shutil.call_method1("ignore_patterns", ("__pycache__", "*.pyc", ".DS_Store"))?,
-    )?;
-    copy.set_item("dirs_exist_ok", true)?;
-    shutil.call_method("copytree", (src, &dest), Some(&copy))?;
     if keep.len()? < todo.len()? {
         let pending = todo.len()? as i128 - keep.len()? as i128;
         say.call1((format!(
@@ -226,15 +204,12 @@ fn install_apply<'py>(
             (encoded, seconds, reused),
         )?)?;
     }
-    if let Some(times) = old {
-        stamp.call1((&dest, times))?;
-    }
     note(message(py, "Mod: installed to {}", (dest,))?)?;
     Ok(Some(if replace { "updated" } else { "installed" }))
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add("INSTALL_FLOW_ABI", 1)?;
+    m.add("INSTALL_FLOW_ABI", 2)?;
     m.add_function(wrap_pyfunction!(install_apply, m)?)?;
     Ok(())
 }
