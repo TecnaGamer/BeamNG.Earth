@@ -3964,6 +3964,7 @@ class Server:
             for a, g in new:
                 a.grader = g
                 a.bridges = a.tunnels = None
+                a.chunks = heightmap.ChunkCache()       # (its blocks built here: heights on the short plans, _chunks_of)
 
     def late_idle(self):
         """Room for the late work: no anchor's first block building, the road processes not all busy (a cold visit's
@@ -5784,7 +5785,7 @@ class Server:
             return z
         import deckseat
         seat = tun = None
-        chunks = None if provisional else anchor.chunks
+        chunks = None if provisional else Server._chunks_of(self, anchor, g)
         import roadsys
         missed0 = roadsys.MISSED[0]
         if self.mapdata is not None and not provisional and deckseat.active():
@@ -5906,6 +5907,12 @@ class Server:
                 got = self.chain_view(anchor, kind, elev, g if kind == "tunnels" else None)
                 setattr(anchor, kind, got)
             return got
+
+    def _chunks_of(self, anchor, g):
+        """anchor's chunk memory for a build on its Grader g (or None), taken before; None for one still on the grader
+        from before late_publish: its heights are of the short plans, and no later block may take them."""
+        with self.grader_lock:
+            return anchor.chunks if g is anchor.grader else None
 
     def tunnel_floor(self, anchor, e=0.0, n=0.0):
         """The floor of a tunnel tube at (e, n) of the anchor's frame (roads.tunnel_floor_at), or None: a teleport into a

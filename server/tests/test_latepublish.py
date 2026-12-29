@@ -92,7 +92,8 @@ class SwapTest(unittest.TestCase):
         s.dem = types.SimpleNamespace(sample=lambda la, lo, z: 10.0 + 0.0 * np.asarray(la))
         s.cache_dir, s.grading, s.road_widths, s.sea, s.lids, s.surface = tmp, True, None, None, None, None
         s.grader_lock, s.plan_store, s.airports_db = threading.RLock(), None, None
-        a = types.SimpleNamespace(id=1, lat=0.0, lon=0.0, frame=FRAME, grader=None, bridges=None, tunnels=None)
+        a = types.SimpleNamespace(id=1, lat=0.0, lon=0.0, frame=FRAME, grader=None, bridges=None, tunnels=None,
+                                  chunks=earthd.heightmap.ChunkCache())
         s.anchors = {1: a}
         bad, seen, stop = [], set(), threading.Event()
         elev = lambda la, lo: 0.0 * np.asarray(la)      # noqa: E731
@@ -119,6 +120,8 @@ class SwapTest(unittest.TestCase):
             blockworker.attach_main(s)
             old = s.grader_for(a)
             kept = s.bridges_of(a, elev, old)
+            chunks = s._chunks_of(a, old)
+            self.assertIs(chunks, a.chunks)
             ts = [threading.Thread(target=read) for _ in range(3)]
             switch = sys.getswitchinterval()
             sys.setswitchinterval(1e-5)
@@ -136,6 +139,9 @@ class SwapTest(unittest.TestCase):
             self.assertGreater(len(seen), 1, "the readers saw no swap")
             self.assertIsNot(s.grader_for(a), old)
             self.assertIs(s.plan_store, s.grader_for(a).store)
+            self.assertIsNot(a.chunks, chunks, "heights on the short plans stay for a later block")
+            self.assertIs(s._chunks_of(a, s.grader_for(a)), a.chunks)
+            self.assertIsNone(s._chunks_of(a, old), "a build on the old grader leaves its heights to nobody")
             # a job still on the old grader: chains of its own, none of them left for the next
             s.__dict__.pop("chain_stores", None)
             a.bridges = None
