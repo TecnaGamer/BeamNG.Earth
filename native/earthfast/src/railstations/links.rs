@@ -328,7 +328,7 @@ fn on_bridge(samples: &[(f64, f64)]) -> bool {
 }
 
 /// Whether a station's walkway (path) passes under one of the tracks it crosses in the open, below a railway bridge:
-/// no passage is dug for it (GitHub #2138: at Baldham it went 3 m under the floor of the road's cutting, its lid over
+/// no passage is dug for it (GitHub #2138: it went 3 m under the floor of the road's cutting, its lid over
 /// the lanes). crosses: [(track index, arc along path)]; ground((k, 2) points) -> their heights.
 #[pyfunction]
 fn underpass_in_open<'p>(

@@ -24,7 +24,7 @@
 //!   wholly outside the main's lanes). Until there the ramp is a lane of the main road, wherever OSM put the node. The
 //!   PAINTED GORE runs from s_g to the PHYSICAL NOSE s_g +/- gore_m (the TaperRule table by region and branch lanes),
 //!   or, where the mapped branch is clearly gone before that (gore_open), where its line is a nose's width out: its
-//!   lanes went on beside the main road and ended in the grass (GitHub #2173, I-94 / I-694 in Maple Grove).
+//!   lanes went on beside the main road and ended in the grass (GitHub #2173).
 //!   The branch lane's other end, by evidence:
 //!   * "lanes": the trunk carries the branch's lanes (lT >= lM + lB): the lane runs through the trunk's pieces to
 //!     where a piece has fewer (an add: its own taper, add_place of it before that joint; a merge: an auxiliary
@@ -524,15 +524,14 @@ fn fork_event(c: &Ctx, n: usize) -> Option<String> {
     let half = &pm_;
     let mut samples: Vec<(f64, f64, f64)> = Vec::new();
     let mut t = prm[P_STEP];
-    let mut side = 0.0;
     while t <= pb_.len() {
         let (p, _) = pb_.at(t);
         let (s, d) = half.project(p);
         if s >= half.len() - 1e-6 { break; }
-        if side == 0.0 && (if d < 0.0 { -d } else { d }) >= 1.0 { side = if d < 0.0 { -1.0 } else { 1.0 }; }
         samples.push((t, s, d));
         t += prm[P_STEP];
     }
+    let mut side = roadsys::geom::branch_side(&samples, w);
     if side == 0.0 {
         let (gm, vm, fm) = arms[mi];
         let (gb, vb, fb) = arms[bi];

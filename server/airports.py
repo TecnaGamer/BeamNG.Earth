@@ -73,6 +73,7 @@ import geodesy
 import airportsmooth
 import mapcells
 import netfetch
+import plainpickle
 import runwaygeom
 
 log = logging.getLogger("earthd.airports")
@@ -1059,6 +1060,11 @@ def snapshot_id(airports_csv, runways_csv):
     return "oa-" + h.hexdigest()[:12]
 
 
+# what the parsed copy holds besides plain values (Store._parsed, plainpickle.load)
+PARSED_TYPES = {("collections", "Counter"): plainpickle.COUNTER,
+                **{("airports", c.__name__): c for c in (AirportDB, Airport, Runway, RunwayEnd, Helipad)}}
+
+
 # --- download, cache, refresh -------------------------------------------------------------------
 class AirportsUnavailable(IOError):
     """No copy on disk and the download failed (or --offline)."""
@@ -1205,7 +1211,7 @@ class Store:
         path = os.path.join(d, f"parsed.v{self.PARSED_V}.pickle")
         try:
             with open(path, "rb") as f:
-                db = pickle.load(f)
+                db = plainpickle.load(f, PARSED_TYPES)
             return db if isinstance(db, AirportDB) else None
         except (OSError, EOFError, pickle.UnpicklingError, AttributeError, ImportError, TypeError, ValueError,
                 OverflowError):         # (OverflowError: a row id past int64 in an older copy, Codex r2 #9)

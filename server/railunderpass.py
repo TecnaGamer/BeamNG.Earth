@@ -54,14 +54,14 @@ def levels(frame, elev, st, link):
 
 def in_open(frame, elev, st, link):
     """Whether the way passes under a railway bridge in the open (earthfast.underpass_in_open): the ground is already a
-    walkway's depth under the track, nothing is dug or built. False with a kernel without it."""
+    walkway's depth under the track, nothing is dug or built."""
     import fast
-    f = getattr(fast._ef, "underpass_in_open", None)
-    if f is None or not link.crosses:
+    if not link.crosses:
         return False
+    fast.require(711, "underpass_in_open")
     line = lambda xy: np.ascontiguousarray(np.asarray(xy, np.float64)[:, :2])      # noqa: E731
-    return f(line(link.xy), [(int(k), float(a)) for k, a in link.crosses], [line(t[1]) for t in st.tracks],
-             lambda q: np.asarray(bm.ground(frame, elev, q), np.float64).tolist())
+    return fast._ef.underpass_in_open(line(link.xy), [(int(k), float(a)) for k, a in link.crosses], [line(t[1]) for t in st.tracks],
+                                       lambda q: np.asarray(bm.ground(frame, elev, q), np.float64).tolist())
 
 
 def flights(link, path):

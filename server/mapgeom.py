@@ -336,11 +336,7 @@ def take(f, keep):
         raise ValueError("take: keep needs a value per feature")
     if keep.all():
         return f
-    return pick(f, np.flatnonzero(keep))
-
-
-def pick(f, rows):
-    """The features rows (each at most once) of f, in that order, as take gives them; the rules by feature. Pure."""
+    rows = np.flatnonzero(keep)
     part_off = np.asarray(f.part_off, np.int64)
     ring_off = np.asarray(f.ring_off, np.int64)
     coord_off = np.asarray(f.coord_off, np.int64)
@@ -363,39 +359,10 @@ def pick(f, rows):
     new_index[rows] = np.arange(len(rows))
     for k, r in f.rules.items():
         fi = new_index[np.asarray(r.feature, np.int64)] if len(r.feature) else np.zeros(0, np.int64)
-        m = np.flatnonzero(fi >= 0)
-        if len(m) and np.any(np.diff(fi[m]) < 0):
-            m = m[np.argsort(fi[m], kind="stable")]
+        m = fi >= 0
         out.rules[k] = RuleTable(fi[m].astype(np.int32), np.asarray(r.value)[m], np.asarray(r.start)[m],
                                  np.asarray(r.end)[m])
     return out
-
-
-def swap(f, g):
-    """f with its features of g's ids replaced by g's (their geometry, own, clipped, attrs and rules), in f's order; an
-    id of g f has not is left out. No en (localize it again). Pure."""
-    pos = {str(v): i for i, v in enumerate(f.ids)}
-    at = [pos.get(str(v), -1) for v in g.ids]
-    if -1 in at:
-        g = take(g, [i >= 0 for i in at])
-        at = [i for i in at if i >= 0]
-    if not at:
-        return f
-    n = len(f)
-    rows = np.arange(n)
-    rows[at] = n + np.arange(len(at))
-    off = lambda name: np.r_[getattr(f, name), getattr(g, name)[1:] + getattr(f, name)[-1]]     # noqa: E731
-    both = Features(f.layer, np.r_[f.ids, g.ids], np.r_[f.kind, g.kind].astype(np.uint8), off("part_off"),
-                    off("ring_off"), off("coord_off"),
-                    np.concatenate([f.lonlat.reshape(-1, 2), g.lonlat.reshape(-1, 2)]), None,
-                    None if f.own is None else np.r_[f.own, g.own],
-                    None if f.clipped is None else np.r_[f.clipped, g.clipped])
-    both.attrs = {k: np.r_[v, g.attrs[k]] for k, v in f.attrs.items()}
-    for k, r in f.rules.items():
-        q = g.rules[k]
-        both.rules[k] = RuleTable(np.r_[r.feature, q.feature + n].astype(np.int32), np.r_[r.value, q.value],
-                                  np.r_[r.start, q.start], np.r_[r.end, q.end])
-    return pick(both, rows)
 
 
 def empty(layer):
@@ -689,6 +656,14 @@ def _reduce(ufunc, v, a, b):
         idx = np.repeat(a - starts, n) + np.arange(int(n.sum()))
         return ufunc.reduceat(v[idx], starts)
     return ufunc.reduceat(v, a)
+
+
+def rows_near(boxes, box, pad=0.0, also=False):
+    """The rows whose box (boxes (n, 4) x0, y0, x1, y1: Features.boxes) comes within pad of box or touches that edge,
+    or is unknown (NaN), or is in the mask also; ascending."""
+    x0, y0, x1, y1 = box
+    return np.flatnonzero(~((boxes[:, 2] < x0 - pad) | (boxes[:, 0] > x1 + pad) | (boxes[:, 3] < y0 - pad)
+                            | (boxes[:, 1] > y1 + pad)) | also).tolist()
 
 
 def enu_xy(feats, frame, ring):

@@ -753,7 +753,7 @@ class SliceRuleKeyTest(unittest.TestCase):
                            capture_output=True, text=True, timeout=300)
         self.assertEqual(p.returncode, 0, p.stderr[-3000:])
         doc, vk = json.loads(p.stdout.strip().splitlines()[-1])
-        # (FACTS_FORMAT 60 and PLANS_FORMAT 180, GitHub #1768: a long road comes whole, its bridges in their places; the
+        # (FACTS_FORMAT 60 and PLANS_FORMAT 180, GitHub #1768: a merged road's own lanes; the
         # archives made before it are not read)
         self.assertEqual((rule2["plans"], rule2["facts"]), ("114.35", 35))
         live = dict(rule2, plans="180.60", facts=60)

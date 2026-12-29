@@ -123,9 +123,8 @@ class LaneGraphTest(unittest.TestCase):
         self.assertEqual(ev["strips"], ["through"] * 3 + ["gore", "branch"])
         check_rows(self, ev)
 
-    @unittest.skipUnless(hasattr(fast._ef, "GORE_FOLLOWS"), "a kernel from before the rule")
     def test_gore_ends_where_the_branch_has_left(self):
-        """A ramp that turns away soon (I-94 / I-694, Maple Grove, #2173): its lane leaves the main road with it, at the
+        """A ramp that turns away soon (#2173): its lane leaves the main road with it, at the
         ramp's own place, and does not run on beside the main road for the table's gore."""
         for merge in (False, True):
             segs, cons = scene(merge=merge)

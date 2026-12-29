@@ -77,9 +77,8 @@ class PlatformMeshTest(unittest.TestCase):
         self.assertLess(V[:, 2].min(), 100.0 - bm.SLAB_FOOT_M + 0.01)
         self.assertGreater(V[:, 2].max(), 100.0 + rm.RAIL_TOP_M)
 
-    @unittest.skipUnless(hasattr(fast._ef, "station_slab_foot"), "needs the kernel with station_slab_foot")
     def test_a_platform_spans_a_streets_cutting(self):
-        """GitHub #2138 (Baldham): over the street under the station the platform sagged and its walls closed it."""
+        """GitHub #2138: over the street under the station the platform sagged and its walls closed it."""
         st = no_links(stations_of("vinnytsia")[0])
         st.roofs = []
         pl = max((p for p in st.platforms if rm._ref_tracks(p)), key=lambda p: float(np.ptp(p.ring, axis=0).max()))
@@ -331,9 +330,8 @@ class UnderpassTest(unittest.TestCase):
             self.assertAlmostEqual(lid, 100.0 - ru.SINK_M, delta=1e-6)
             self.assertAlmostEqual(lid - zf, ru.CEIL_D + ru.CLEAR_M, delta=1e-6)
 
-    @unittest.skipUnless(hasattr(fast._ef, "underpass_in_open"), "needs the kernel with underpass_in_open")
     def test_no_passage_under_a_railway_bridge(self):
-        """GitHub #2138 (Baldham): the walkway follows a road's cutting under the railway's bridge; its passage was dug
+        """GitHub #2138: the walkway follows a road's cutting under the railway's bridge; its passage was dug
         3 m under the cutting's floor, its lid over the lanes."""
         import railbridges as rb
         import railunderpass as ru

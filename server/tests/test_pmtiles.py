@@ -215,13 +215,6 @@ W = [world(A, 3000, 2000), world(A, 4000, 2050), world(EAST, 904, 2100)]
 SRC_REL = {"dataset": "OpenStreetMap", "license": "ODbL-1.0", "record_id": "r1@1", "property": "/routes"}
 
 
-def world_of(p):
-    """lonlat's inverse: (wx, wy) in the tile grid's units of (lon, lat) p."""
-    n = EXT * 2 ** 14
-    s = math.sin(math.radians(float(p[1])))
-    return (float(p[0]) + 180.0) / 360.0 * n, (0.5 - math.log((1 + s) / (1 - s)) / (4 * math.pi)) * n
-
-
 def road_props():
     return {"id": "seg-a", "subtype": "road", "class": "motorway", "names": {"primary": "Harbor Rd"}, "version": 2,
             "connectors": [{"connector_id": "c0", "at": 0.0}, {"connector_id": "c1", "at": 0.5},
@@ -488,172 +481,60 @@ class LongLineTest(Base):
                          [(float(np.float32(s)), float(np.float32(e))) for s, e in ((.05, .08), (.30, .35), (.70, .72))])
         self.assertEqual(len(f.rules["connectors"].for_feature(i)), 5)
 
-
-class LongRoadTest(Base):
-    """A motorway of 21 tiles between two junctions, its only connectors its two ends' (GitHub #1768, the Ohio Turnpike):
-    read from a cell in its middle it comes cut at CAP, and its bridge, a share of the whole segment, stood off its
-    place, another one in each cell. The roads layer has it whole."""
-    N, AT = 21, (0.52, 0.53)
-
-    def setUp(self):
-        super().setUp()
-        if not hasattr(fast._ef, "pmt_cut_lines"):
-            self.skipTest("an earthfast without pmt_cut_lines (cut lines stay as before)")
-        self.enterContext(mock.patch.object(mapdata, "MAP_SOURCE", "pmtiles"))
-        xs = [CELL.x + k for k in range(self.N)]
-        self.x0, self.x1 = xs[0] * EXT + 100, xs[-1] * EXT + 3996
+    def exitless_road(self, cap, far):
+        """A motorway across seven tiles with a junction at each end only and a bridge at 0.50-0.52, read from the
+        second tile's cell. Returns (features, its line's index, the cell, (its ends' x in world units))."""
+        xs = [CELL.x + k for k in range(7)]
+        x0, x1 = xs[0] * EXT + 100, xs[6] * EXT + 3996
         props = {"id": "road-long", "subtype": "road", "class": "motorway",
-                 "connectors": [{"connector_id": "k0", "at": 0.0}, {"connector_id": "k1", "at": 1.0}],
-                 "road_flags": [{"values": ["is_bridge"], "between": list(self.AT)}],
-                 "level_rules": [{"value": 1, "between": list(self.AT)}],
+                 "connectors": [{"connector_id": "k0", "at": 0.0}, {"connector_id": "k6", "at": 1.0}],
+                 "road_flags": [{"values": ["is_bridge"], "between": [0.50, 0.52]}],
+                 "level_rules": [{"value": 1, "between": [0.50, 0.52]}],
                  "sources": [{"dataset": "OpenStreetMap", "license": "ODbL-1.0", "record_id": "w9@1"}]}
-        short = {"id": "road-short", "subtype": "road", "class": "residential",
-                 "sources": [{"dataset": "OpenStreetMap", "license": "ODbL-1.0", "record_id": "w8@1"}]}
         tiles = {}
         for k, x in enumerate(xs):
-            a, b = 100 if k == 0 else -64, 3996 if k == self.N - 1 else 4160
-            seg = [(2, [[(a, 2048), (b, 2048)]], props), (2, [[(500, 500), (900, 700)]], dict(short, id=f"road-short-{k}"))]
-            tiles[(14, x, CELL.y)] = mvt({"segment": seg})
-        self.files = {"transportation.pmtiles": archive(tiles)}
-        self.keys = [mapcells.CellKey(14, xs[k], CELL.y) for k in (0, 9, 11)]
-
-    def md(self):
-        f = FakeFetcher(self.files)
-        md = mapdata.MapData(cache_dir=self.tmp, fetcher=f)
-        self.addCleanup(md.close)
-        md._osm_read = lambda key, kind: ({}, [], lambda need: {}, "layercake")
-        md._osm_warm = lambda key, kind: None
-        md.osmtags = mock.Mock()
-        return md, f
-
-    def bridge_x(self, arrays):
-        """x (world units) of the bridge's two ends as the layer puts them."""
-        f = mg.Features.from_arrays("roads", {k: v for k, v in arrays.items() if k != "provenance"}, "")
-        i = f.index("road-long")
-        a, b = LongLineTest.span(f, i)
-        (_, s, e), = f.rules["level"].for_feature(i)
-        return a + float(s) * (b - a), a + float(e) * (b - a)
-
-    def test_every_cell_has_the_bridge_in_its_place(self):
-        want = [self.x0 + v * (self.x1 - self.x0) for v in self.AT]
-        r, _ = self.reader(self.files)
-        f, _ = r.query("roads", self.keys[2])
-        a, b = LongLineTest.span(f, f.index("road-long"))
-        self.assertLess(b - a, self.x1 - self.x0 - EXT, "the case: the cell's own tiles give it cut")
-        self.assertEqual(r.cut_lines(self.keys[2], f), [f.index("road-long")])
-        md, _ = self.md()
-        for key in self.keys:
-            arrays, _hit = md.layer_arrays(key, "roads")
-            self.assertNotIsInstance(arrays, mapdata.StandIn)
-            for got, w in zip(self.bridge_x(arrays), want):
-                self.assertAlmostEqual(got, w, delta=EXT * 0.01, msg=str(key))
-
-    def test_kept_and_not_asked_again(self):
-        md, f = self.md()
-        first, _ = md.layer_arrays(self.keys[1], "roads")
-        n = len(f.seen)
-        again, hit = md.layer_arrays(self.keys[1], "roads")
-        self.assertTrue(hit)
-        self.assertEqual(len(f.seen), n)
-        self.assertEqual(self.bridge_x(first), self.bridge_x(again))
-        self.assertEqual(sorted(map(str, first["ids"])), ["road-long"] + [f"road-short-{k}" for k in (9,)])
-
-    def test_a_saved_area_has_it_whole(self):
-        md, _ = self.md()
-        self.assertIs(md.predownload(self.keys[2], "roads"), True)
-        self.assertIn("whole", np.load(md.path(self.keys[2], "roads")))
-
-    def test_an_area_saved_before_is_made_whole_when_downloaded_again(self):
-        """A roads file of an earlier version, its long road cut: not whole, and predownload follows it. Once whole it is
-        left alone, as is a cell without such a road."""
-        key = self.keys[2]
-        md, _ = self.md()
-        with mock.patch.object(md, "_made_whole", return_value=None):
-            self.assertIs(md.predownload(key, "roads"), True)
-        self.assertNotIn("whole", np.load(md.path(key, "roads")), "the case: saved cut")
-        self.assertIs(md.roads_whole(key), False)
-        self.assertIs(md.predownload(key, "roads"), True)
-        self.assertIs(md.roads_whole(key), True)
-        self.assertIn("whole", np.load(md.path(key, "roads")))
-        self.assertIs(md.predownload(key, "roads"), False)
-        again, _ = self.md()            # (played offline then: an ordinary layer, no tile asked for)
-        with mock.patch.object(again.pmtiles, "whole_lines", side_effect=netfetch.HostUnavailable("down", "u", "h")):
-            arrays, hit = again.layer_arrays(key, "roads")
-        self.assertTrue(hit)
-        self.assertNotIsInstance(arrays, mapdata.StandIn)
-
-    @staticmethod
-    def winding(way, nx, ny):
-        """The tiles (nx by ny from CELL's) of one road along way ([(x, y)] in tiles, along an axis each step), its only
-        connectors its ends', and its length in tiles."""
-        props = {"id": "road-winds", "subtype": "road", "class": "primary",
-                 "connectors": [{"connector_id": "k0", "at": 0.0}, {"connector_id": "k1", "at": 1.0}],
-                 "road_flags": [{"values": ["is_bridge"], "between": [0.6, 0.62]}],
-                 "sources": [{"dataset": "OpenStreetMap", "license": "ODbL-1.0", "record_id": "w7@1"}]}
-        lo, hi, tiles = -64 / EXT, 1 + 64 / EXT, {}         # (clipped to each tile's buffer)
-        clip = lambda v: min(max(v, lo), hi)                # noqa: E731
-        for tx in range(nx):
-            for ty in range(ny):
-                lines = []
-                for (x0, y0), (x1, y1) in zip(way, way[1:]):
-                    a, b = [clip(x0 - tx), clip(x1 - tx)], [clip(y0 - ty), clip(y1 - ty)]
-                    if (x0 == x1 and a[0] != x0 - tx) or (y0 == y1 and b[0] != y0 - ty) or (a[0] == a[1] and b[0] == b[1]):
-                        continue
-                    pts = [(round(u * EXT), round(v * EXT)) for u, v in zip(a, b)]
-                    if lines and lines[-1][-1] == pts[0]:
-                        lines[-1].append(pts[1])
-                    else:
-                        lines.append(pts)
-                if lines:
-                    tiles[(14, CELL.x + tx, CELL.y + ty)] = mvt({"segment": [(2, lines, props)]})
-        return tiles, sum(math.dist(a, b) for a, b in zip(way, way[1:]))
-
-    def length(self, f):
-        """The length in tiles of road-winds in Features f, one piece."""
-        parts = f.parts(f.index("road-winds"), f.lonlat)
-        self.assertEqual(len(parts), 1, "one piece")
-        line = [world_of(p) for p in np.concatenate(parts[0]).reshape(-1, 2)]
-        return sum(math.dist(a, b) for a, b in zip(line, line[1:])) / EXT
-
-    def test_a_winding_road_is_followed_to_its_end(self):
-        """Its way on from an open end is over the tile edge the end lies on, not on its heading, which here points back
-        into a tile already read: from the first cell it stayed cut there, whole from the others."""
-        tiles, length = self.winding([(.5, .5), (8.4, .5), (8.4, .9), (7.9, .9), (7.9, 1.1), (16.5, 1.1)], 17, 2)
+            a, b = (100 if k == 0 else -64, 2048), (3996 if k == 6 else 4160, 2048)
+            layers = {"segment": [(2, [[a, b]], props)]}
+            if k in (0, 6):
+                layers["connector"] = [(1, [[a if k == 0 else b]], {"id": f"k{k}",
+                                                                    "sources": [{"dataset": "OpenStreetMap"}]})]
+            tiles[(14, x, CELL.y)] = mvt(layers)
         r, _ = self.reader({"transportation.pmtiles": archive(tiles)})
-        for k in (0, 3, 9, 12):
-            key = mapcells.CellKey(14, CELL.x + k, CELL.y + (k > 8))
-            f, _ = r.query("roads", key)
-            self.assertEqual(r.cut_lines(key, f), [f.index("road-winds")], str(key))
-            self.assertAlmostEqual(self.length(r.whole_lines(key, ["road-winds"])), length, delta=0.01, msg=str(key))
+        cell = mapcells.CellKey(14, xs[1], CELL.y)
+        with mock.patch.dict(pmtiles.CAP, {14: cap}), mock.patch.dict(pmtiles.FAR, {14: far}):
+            f, _ = r.query("roads", cell)
+        return f, f.index("road-long"), cell, (x0, x1)
 
-    def test_a_road_that_spends_the_rounds_inside_the_ring_is_found(self):
-        """Up and down through a block of tiles: the query's MAX_ROUNDS end on an edge inside CAP's ring, no outer one."""
-        way = [(.5, .5)]
-        for x in range(9):          # (nine columns of nine tiles, the cell in their middle)
-            way += [(x + .5, 8.5 if x % 2 == 0 else .5), (x + 1.5, 8.5 if x % 2 == 0 else .5)][:2 if x < 8 else 1]
-        tiles, length = self.winding(way, 9, 9)
-        self.files = {"transportation.pmtiles": archive(tiles)}
-        key = mapcells.CellKey(14, CELL.x + 4, CELL.y + 4)
-        r, _ = self.reader(self.files)
-        f, _ = r.query("roads", key)
-        self.assertLess(self.length(f), length - 1, "the case: cut")
-        ends = [world_of(p) for p in np.concatenate(f.parts(f.index("road-winds"), f.lonlat)[0]).reshape(-1, 2)[[0, -1]]]
-        self.assertTrue(all(max(abs(e[0] / EXT - key.x), abs(e[1] / EXT - key.y)) < pmtiles.CAP[14] for e in ends), "inside the ring")
-        self.assertEqual(r.cut_lines(key, f), [f.index("road-winds")])
-        md, _ = self.md()
-        arrays, _hit = md.layer_arrays(key, "roads")
-        self.assertIn("whole", arrays)
-        self.assertAlmostEqual(self.length(mapdata._roads_of(arrays)), length, delta=0.01)
+    @unittest.skipUnless(pmtiles.follows(), "needs earthfast pmt_unplaced")
+    def test_a_road_without_exits_is_followed_until_its_bridges_have_a_place(self):
+        # (GitHub #1767: with a junction at its two ends only, a copy cut short said nothing of where its bridge is)
+        f, i, cell, (x0, x1) = self.exitless_road(2, 40)
+        a, b = self.span(f, i)
+        self.assertAlmostEqual(b - a, x1 - x0, delta=2.0)
+        (_, s, e), = f.rules["level"].for_feature(i)
+        self.assertAlmostEqual(a + float(s) * (b - a), x0 + 0.50 * (x1 - x0), delta=2.0)
+        self.assertAlmostEqual(a + float(e) * (b - a), x0 + 0.52 * (x1 - x0), delta=2.0)
+        with mock.patch.dict(pmtiles.CAP, {14: 2}):
+            self.assertFalse(pmtiles.unplaced(cell, mapdata._layer_arrays(f)))
 
-    def test_tiles_down_the_cut_one_stands_in(self):
-        md, _ = self.md()
-        import revisit
-        before = revisit.faults()
-        with mock.patch.object(md.pmtiles, "whole_lines", side_effect=netfetch.HostUnavailable("down", "u", "h")):
-            arrays, _hit = md.layer_arrays(self.keys[2], "roads")
-        self.assertIsInstance(arrays, mapdata.StandIn)
-        self.assertGreater(revisit.faults(), before)
-        self.assertNotIn("whole", np.load(md.path(self.keys[2], "roads")), "the cell's file stays to be made whole")
+    @unittest.skipUnless(pmtiles.follows(), "needs earthfast pmt_unplaced")
+    def test_a_stored_cell_with_such_a_road_cut_short_is_known(self):
+        f, i, cell, (x0, x1) = self.exitless_road(2, 0)
+        a, b = self.span(f, i)
+        self.assertLess(b - a, x1 - x0 - EXT)
+        arrays = dict(mapdata._layer_arrays(f), provenance=np.array("null"))
+        with mock.patch.dict(pmtiles.CAP, {14: 2}):
+            self.assertTrue(pmtiles.unplaced(cell, arrays))
+            self.assertFalse(mapdata._placed(cell, "roads", arrays))
+            # (a cell read by the rule is taken as it is, whatever is left of a road longer than FAR)
+            arrays["provenance"] = np.array(json.dumps({"follow": pmtiles.FOLLOW}))
+            self.assertTrue(mapdata._placed(cell, "roads", arrays))
+
+    @unittest.skipUnless(pmtiles.follows(), "needs earthfast pmt_unplaced")
+    def test_a_cut_line_with_its_junctions_is_not_read_again(self):
+        rail, _i, _span = self.cut_rail(1)
+        with mock.patch.dict(pmtiles.CAP, {14: 1}):
+            self.assertFalse(pmtiles.unplaced(mapcells.CellKey(14, CELL.x + 2, CELL.y), mapdata._layer_arrays(rail)))
 
 
 class BuildingsTest(Base):
@@ -764,6 +645,30 @@ class MapDataTest(Base):
         self.assertGreater(revisit.faults(), before)
         self.assertFalse(os.path.exists(md.path(key, "roads")))
         self.assertTrue(os.path.exists(md.path(key, "roads", parquet=True)))
+
+    @unittest.skipUnless(pmtiles.follows(), "needs earthfast pmt_unplaced")
+    def test_a_short_roads_cell_is_read_again_and_kept_where_the_tiles_fail(self):
+        # (GitHub #1767: a cell file or CIP cell made before pmtiles.FOLLOW, a long road cut short in it)
+        self.enterContext(mock.patch.object(mapdata, "MAP_SOURCE", "pmtiles"))
+        f = FakeFetcher({"transportation.pmtiles": archive(transportation())})
+        md = self.md(f)
+        self.assertEqual(md.versions()["follow"], pmtiles.FOLLOW)
+        arrays, _hit = md.layer_arrays(CELL, "roads")
+        self.assertEqual(json.loads(str(arrays["provenance"]))["follow"], pmtiles.FOLLOW)
+        old = dict(arrays, provenance=np.array(json.dumps({"format": "pmtiles"})))
+        path = md.path(CELL, "roads")
+        for short, failing in ((False, False), (True, True), (True, False)):
+            md._store(path, old)
+            md.__dict__.pop("_mirror", None)
+            with mock.patch.object(pmtiles, "unplaced", side_effect=lambda _k, a: short), \
+                    mock.patch.object(md, "_mirror_load", return_value=None), \
+                    mock.patch.object(md, "_build", side_effect=OSError("off") if failing else None,
+                                      return_value=dict(arrays)) as build:
+                before = revisit.faults()
+                got, _hit = md.layer_arrays(CELL, "roads")
+            self.assertEqual(build.call_count, int(short))
+            self.assertEqual("follow" in json.loads(str(got["provenance"])), short and not failing)
+            self.assertEqual(revisit.faults() > before, failing)
 
     def test_a_predownload_falls_back_as_live_play_does(self):
         """GitHub #1573: a saved area's pre-download with Overture's tiles down (every mirror unavailable, a circuit

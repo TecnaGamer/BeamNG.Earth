@@ -527,8 +527,30 @@ class DilateTest(unittest.TestCase):
         self.assertTrue(d[2:7, 2:7].all())
 
 
-if __name__ == "__main__":
-    unittest.main()
+@unittest.skipUnless(hasattr(veg.fast._ef, "veg_seat"), "needs a kernel with vegseat.rs")
+class SeatSteepTest(unittest.TestCase):
+    def seated(self, group, ground):
+        f = geodesy.EnuFrame(LAT, LON)
+        e, n = np.array([10.0, 20.0, 30.0]), np.zeros(3)
+        la, lo, _ = f.enu_to_geodetic(e, n, np.zeros(3))
+        it = veg.Items(lo, la, np.full(3, 8.0), np.ones(3), np.zeros(3, np.uint8), np.full(3, group, np.uint8),
+                       np.zeros(3), np.zeros(3), np.ones(3))
+
+        def elev(lat, lon):
+            x, _, _ = f.geodetic_to_enu(np.asarray(lat), np.asarray(lon), np.zeros(np.size(lat)))
+            return ground(np.asarray(x, np.float64))
+        return veg._seat_steep(f, it, e, n, ground(e), elev) - ground(e)
+
+    def test_a_tree_at_the_top_of_a_face_stands_on_the_drawn_ground(self):
+        """A 6 m face half a metre past the second tree: the terrain's 2 m squares cut its corner, the tree hung over
+        them. Trees on level ground or an even slope and rocks keep their height."""
+        def face(x):
+            return np.where(x > 20.5, 4.0, 10.0)
+        dz = self.seated(veg.G_CONIFER, face)
+        self.assertAlmostEqual(dz[1], -3.0, delta=0.02)
+        self.assertTrue(np.allclose(dz[[0, 2]], 0.0))
+        self.assertTrue(np.allclose(self.seated(veg.G_ROCK, face), 0.0))
+        self.assertTrue(np.allclose(self.seated(veg.G_CONIFER, lambda x: 0.8 * x), 0.0, atol=0.02))
 
 
 class RockSinkTest(unittest.TestCase):
@@ -750,19 +772,19 @@ class CellKeyTest(unittest.TestCase):
     # db446ba51's Vegetation._ident() / _folder() / _path() for CellKeyTest.md() with no BNE_* / BNGE_* variable set
     # (run in a scratch worktree of db446ba51, tq557 iso-C, Codex r5 P3): an independent baseline, not computed by
     # the code under test. A change here is a change of every archive-off player's vegetation cells: on purpose only.
-    BASE_446_IDENT = ('{"canopy":"v2-ml3","dem":null,"facts":[60,"measured2","de-roads-v4"],"layers":{"roads":10},'
+    BASE_446_IDENT = ('{"canopy":"v2-ml3","dem":null,"facts":[35,"measured2","de-roads-v4"],"layers":{"roads":10},'
                       '"md":{"osmtags":"layercake","overture":"t","pipeline":1},"natural":"",'
                       '"switches":"da39a3ee5e6b4b0d","urban":false,"widths":null}')
-    BASE_446_FOLDER = "b6bbc6fc398b8f02940e601b"
+    BASE_446_FOLDER = "1236904cf25d2336956796cf"
     # tq557 iso-F (Codex r7 P1-2, "RE-PLAN ONCE"): the identity of before plus "iso": revisit.ISO_EPOCH (a release
     # before may have masked a cell with the decision archive's road answers under the identity above).
     # And the bundled leaf type map's own hash (PR #1781, with vegetation.VERSION 36: every cell is made again then).
     FOREST = "ef16c485d6f6bfd4c919d28b5b9ce99ed05950769e98296ecd9c89c756ceaa0e"
-    ISO1_IDENT = ('{"canopy":"v2-ml3","dem":null,"facts":[60,"measured2","de-roads-v4"],"forest":["' + FOREST +
+    ISO1_IDENT = ('{"canopy":"v2-ml3","dem":null,"facts":[35,"measured2","de-roads-v4"],"forest":["' + FOREST +
                   '"],"iso":1,"layers":{"roads":10},'
                   '"md":{"osmtags":"layercake","overture":"t","pipeline":1},"natural":"",'
                   '"switches":"da39a3ee5e6b4b0d","urban":false,"widths":null}')
-    ISO1_FOLDER = "f26b302fa9cf848283266bee"
+    ISO1_FOLDER = "c887d3bb740cd146c3e5272f"
 
     def test_default_identity_is_db446ba51s_salted(self):
         """tq557 iso-C (Codex r5 P3): namespace () (archive off, a cache that never had it on): the cells' identity
@@ -771,9 +793,12 @@ class CellKeyTest(unittest.TestCase):
         import json
         from unittest import mock
         import revisit
+        import roads
         env = {k: v for k, v in os.environ.items() if not k.startswith(("BNE_", "BNGE_"))}
         with mock.patch.dict(os.environ, env, clear=True), \
-                mock.patch.object(revisit, "namespace", lambda cache_dir=None: ()):
+                mock.patch.object(revisit, "namespace", lambda cache_dir=None: ()), \
+                mock.patch.object(veg, "VERSION", 36), \
+                mock.patch.object(roads, "FACTS_FORMAT", 35):      # (the baseline's tree cells and road facts)
             revisit._switches.clear()
             v = veg.Vegetation(self.md(), self.tmp.name)
             text = json.dumps(v._ident(), sort_keys=True, separators=(",", ":"), default=veg._plain)
@@ -1876,3 +1901,7 @@ class NzLeafPriorTest(unittest.TestCase):
     def test_cells_from_before_the_fix_not_read(self):
         """Cells built while New Zealand still dropped the leaf prior (the S2 draft's VERSION 34) are not read."""
         self.assertGreaterEqual(veg.VERSION, 35)
+
+
+if __name__ == "__main__":
+    unittest.main()

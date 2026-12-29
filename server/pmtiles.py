@@ -68,12 +68,14 @@ BASE = os.environ.get("BNGE_PMT_BASE", "0") == "1"
 LAYERS = ("roads", "connectors", "road_routes", "buildings", "building_parts", "places") + (BASE_LAYERS if BASE else ())
 CAP = {14: 6, 13: 3}        # rings of tiles round the cell's a feature is followed into (beyond: as far as it got; a line
                             # is still owned by the cell holding its first vertex, so every cell agrees)
+FAR = {14: 40}              # rings a road or railway cut at the cap is followed into while too few of its junctions are in
+                            # the tiles read to say where its bridges and lanes lie along it (a motorway of 13 km
+                            # between two exits, GitHub #1767); beyond: placed as if what is there were all of it
+FOLLOW = 1                  # the rule above, in MapData.versions() and a followed cell's provenance ("follow")
 POINT_LAYERS = ("connectors", "places")    # (their cell's tile alone; the others ask its 8 neighbours with it: most
                                            # features that cross its edges end in them, one round instead of two)
 MAX_ROUNDS = 8              # fetch rounds per layer (each the tiles the features still need)
-FAR_ROUNDS = 48             # the same for whole_lines, which follows them past CAP (about four tiles a round, one where a line winds)
 HEAD_BYTES = 16384          # the first read of an archive: header (127 B) + root directory
-PART_RULES = ("flags", "level", "surface", "width", "src_ways")     # (what a cut line's lost place spoils: cut_lines)
 MERGE_GAP = 64 * 1024       # tiles closer than this in the archive are read in one range
 RANK_TTL_S = 6 * 3600.0
 DEMOTE_S = 300.0
@@ -84,6 +86,25 @@ FETCH_THREADS = 8
 def source_key():
     """MapData.versions()' "mapsrc": the tiles' format and which layers come from them."""
     return f"pmtiles{FORMAT}" + ("+base" if BASE else "")
+
+
+def follows():
+    """Does this server's kernel follow such a line (pmt_layer's far, pmt_unplaced)?"""
+    return hasattr(fast._ef, "pmt_unplaced")
+
+
+def unplaced(cell, arrays):
+    """Does a stored roads cell (mapdata's arrays) hold a road or railway cut short with its ranges still as fractions
+    of the whole segment (earthfast pmt_unplaced)? Its bridges, tunnels and lane changes stand in the wrong place."""
+    if cell.z != THEME_ZOOM["transportation"] or not len(arrays["ids"]):
+        return False
+    part, ring, coord = arrays["part_off"], arrays["ring_off"], arrays["coord_off"]
+    first, last = coord[ring[part[:-1]]], coord[ring[part[1:]]]
+    line = (arrays["kind"] == 2) & (arrays["attr.subtype"] != "water")
+    return bool(fast._ef.pmt_unplaced(
+        first.tolist(), np.where(line, last, first).tolist(), np.ascontiguousarray(arrays["lonlat"], np.float64),
+        np.ascontiguousarray(arrays["rule.connectors.feature"], np.int32),
+        np.ascontiguousarray(arrays["rule.connectors.start"], np.float32), (cell.x, cell.y), cell.z, CAP[cell.z]))
 
 
 class PmtilesError(IOError):
@@ -480,49 +501,11 @@ class Reader:
                                float=list(spec.get("float", ())), boolean=list(spec.get("bool", ())),
                                clip=bool(spec["clip"]), road_rules=layer == "roads",
                                src_own=layer in ("roads", "road_routes"), cap=CAP[tz], fetch=fetch,
-                               max_rounds=MAX_ROUNDS, cache_key=f"{self.release}/{theme}/{arch.head(kind)[2] or ''}")
+                               max_rounds=MAX_ROUNDS, cache_key=f"{self.release}/{theme}/{arch.head(kind)[2] or ''}",
+                               **({"far": FAR[tz]} if layer == "roads" and follows() else {}))
         log.debug("pmtiles %s %s: %d tiles in %d rounds, %.2f s, %d partial", layer, cell, len(r["tiles"]),
                   r["rounds"], time.perf_counter() - t0, len(r["partial_ids"]))
         return self._features(layer, spec, r)
-
-    def cut_lines(self, cell, f):
-        """The indices of roads Features f (cell's, as query gave it) cut (at CAP, or MAX_ROUNDS spent) whose bridges, surfaces and lanes lie
-        off their places: those are shares of the whole segment, and nothing says which part of it f has
-        (earthfast.pmt_cut_lines). [] with a kernel that cannot follow them."""
-        if not hasattr(fast._ef, "pmt_cut_lines") or not len(f):
-            return []
-        i64 = lambda a: np.ascontiguousarray(a, np.int64)       # noqa: E731
-        cat = lambda c, t: np.ascontiguousarray(                # noqa: E731
-            np.concatenate([np.asarray(getattr(f.rules[k], c)) for k in PART_RULES if k in f.rules] or [np.zeros(0)]), t)
-        con = f.rules.get("connectors")
-        con = (np.zeros(0, np.int32), np.zeros(0, np.float32)) if con is None else \
-            (np.ascontiguousarray(con.feature, np.int32), np.ascontiguousarray(con.start, np.float32))
-        tz = THEME_ZOOM["transportation"]
-        cut = fast._ef.pmt_cut_lines(i64(f.part_off), i64(f.ring_off), i64(f.coord_off),
-                                     np.ascontiguousarray(f.lonlat, np.float64).reshape(-1, 2), con,
-                                     (cat("feature", np.int32), cat("start", np.float32), cat("end", np.float32)),
-                                     (cell.z, cell.x, cell.y), tz, CAP[tz])
-        return [i for i in cut if str(f.attrs["subtype"][i]) in ("road", "rail")]
-
-    def whole_lines(self, cell, ids, kind="demand"):
-        """The roads Features ids of cell followed past CAP to their ends (pmtiles.rs FAR_CAP at most)."""
-        spec = overture.LAYERS["roads"]
-        theme, first = self.tiles_for("roads", cell)
-        arch, tz = self.archive(theme), THEME_ZOOM[theme]
-
-        def fetch(need):
-            got = arch.tiles([tuple(t) for t in need], kind)
-            return [got[tuple(t)] for t in need]
-        r = fast._ef.pmt_layer("roads", spec["type"], [(z, x, y, b) for (z, x, y), b in sorted(arch.tiles(first, kind).items())],
-                               (cell.z, cell.x, cell.y), tz, text=list(spec.get("text", ())),
-                               float=list(spec.get("float", ())), boolean=list(spec.get("bool", ())),
-                               clip=bool(spec["clip"]), road_rules=True, src_own=True, cap=CAP[tz], fetch=fetch,
-                               max_rounds=FAR_ROUNDS, cache_key=f"{self.release}/{theme}/{arch.head(kind)[2] or ''}",
-                               only=[str(i) for i in ids])
-        if r["partial_ids"]:
-            log.info("pmtiles roads %s: still cut after %d rounds (longer than FAR_CAP, or FAR_ROUNDS spent): %s", cell,
-                     r["rounds"], ", ".join(r["partial_ids"][:5]))
-        return self._features("roads", spec, r)[0]
 
     @staticmethod
     def _features(layer, spec, r):
