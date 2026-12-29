@@ -1291,10 +1291,9 @@ def _ranges_wait_env(v):
 # order reads: the maker's published rows, or its short rows with their fault replayed. At most RANGES_WAIT_S plus
 # roadz.LIDAR_GAPS_WAIT_S (a making may wait that long for its lidar; RANGES_WAIT_MAX_S in all at most), then dev's
 # behaviour (counted, logged once a layer). A thread inside any ranges making never waits (_RANGES_TL), nor does a
-# load_only read, grading._raw_lines
-# (wait=False) or a reader of a "busy" with no record (the wait off at the claim). Off (0): no record, no Event, no
-# lock or allocation beyond dev's on any path. Not a build switch (revisit.NOT_SWITCHES): the same rows, ranges and
-# facts in either order.
+# load_only read, grading._raw_lines (wait=False: its own wait, ranges_settled) or a reader of a "busy" with no record
+# (the wait off at the claim). Off (0): no record, no Event, no lock or allocation beyond dev's on any path. Not a
+# build switch (revisit.NOT_SWITCHES): the same rows, ranges and facts in either order.
 RANGES_WAIT_S = _ranges_wait_env(os.environ.get("BNE_RANGES_WAIT"))
 _RANGES_TL = threading.local()      # (depth: the ranges makings this thread is inside)
 _RANGES_SETTLED = threading.Event()     # (a settled claim's record's Event slot: a reader seeing it never waits)
@@ -1417,6 +1416,30 @@ def _cell_ranges(feats, load_only=False, wait=True):
     finally:
         _RANGES_TL.depth -= 1
         _ranges_settle(st, claim)
+
+
+RAW_LINES_WAIT_S = 10.0     # s grading._raw_lines waits for the ranges another thread is making, the lidar's wait added
+
+
+def ranges_settled(layers):
+    """The ranges of every one of the layers (features) made: here where nobody makes them (_cell_ranges), by the thread
+    making them otherwise ("busy"), waited for RAW_LINES_WAIT_S and the lidar's own wait at most for all of them, and
+    made here when that one only loaded them ("loadable"). grading._raw_lines' wait, whatever BNE_RANGES_WAIT says (a
+    "busy" has no record to wait on with it off: looked at every few ms). The maker holds no lock of a planner's and
+    waits for no plan. This thread's job slot is given back meanwhile and its cancel checked (_ranges_wait_on's way)."""
+    end = time.monotonic() + RAW_LINES_WAIT_S + _ranges_wait_total()
+    while True:
+        for f in layers:
+            _cell_ranges(f, wait=False)
+        busy = [f.__dict__ for f in layers if f.__dict__.get("_ranges_state") == "busy"]
+        if not busy or RAW_LINES_WAIT_S <= 0 or time.monotonic() >= end or getattr(_RANGES_TL, "depth", 0):
+            return
+        import v2host
+        import xproc
+        with v2host.blocked():
+            while any(st.get("_ranges_state") == "busy" for st in busy) and time.monotonic() < end:
+                xproc.check_cancel()
+                time.sleep(0.005)
 
 
 def _lidar_wait_s():
