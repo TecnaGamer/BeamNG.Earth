@@ -66,6 +66,18 @@ T.check(table.concat(sent, ' | ') == 'In 800 metres, Turn right onto US 1 Main S
   .. 'In 200 metres, Turn right onto US 1 Main Street, then Turn left | Turn right onto US 1 Main Street, then Turn left | '
   .. 'In 100 metres, Turn left onto Oak Road | Turn left onto Oak Road', 'said: ' .. table.concat(sent, ' | '))
 T.check(H.current().action == 'Turn left' and H.current().key ~= key, 'and shown: the left turn')
+do
+  local n = #sent
+  H.test(true); H.test(false)
+  T.check(sent[n + 1] == 'In 400 metres, Turn right' and sent[n + 2] == 'In a quarter mile, Turn right', 'the Test button: '
+    .. tostring(sent[n + 1]) .. ' | ' .. tostring(sent[n + 2]))
+  H.voice = 'chime'
+  local was = chimes
+  H.test(true)
+  T.check(chimes == was + 1 and #sent == n + 2, 'with the chime chosen: the chime')
+  H.voice = 'voice'
+  while #sent > n do sent[#sent] = nil end
+end
 s = along[2] - 300
 H.update(clock + 1, true, player, gps, api)
 v = H.current()
