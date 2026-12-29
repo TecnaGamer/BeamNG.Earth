@@ -90,6 +90,136 @@ fn clip01(v: f64) -> f64 {
     v.clamp(0.0, 1.0)
 }
 
+/// The rounds a drop is handed on in `through`: to the roads crossing a lowered one, and from those to theirs.
+const THROUGH_ROUNDS: usize = 3;
+/// m: a drop handed on when it is at least this much deeper than the line's own there.
+const THROUGH_MIN_M: f64 = 0.1;
+/// ... and at least this share of it: a line in the dip already (its ends joined) keeps its own ramps. Taken a little
+/// deeper at such a place, the streets of Vienna's Suedtiroler Platz, 3 m down, got a kink at each.
+const THROUGH_SHARE: f64 = 0.5;
+
+/// The drop at arc s of a line that takes the drops at = [(arc, m)]: each held for flat m either side, then a cosine
+/// ramp back up whose steepest grade is grade.
+fn followed(at: &[(f64, f64)], s: f64, flat: f64, grade: f64) -> f64 {
+    at.iter().fold(0.0f64, |deep, &(s0, c)| {
+        let u = clip01(((s - s0).abs() - flat) / (c * PI / (2.0 * grade)).max(1e-9));
+        deep.max(c * 0.5 * (1.0 + (PI * u).dcos()))
+    })
+}
+
+/// The point of a line (its points, their arcs) nearest to p: (squared distance, arc).
+fn nearest(pts: &[(f64, f64)], arc: &[f64], p: (f64, f64)) -> (f64, f64) {
+    let mut best = (f64::INFINITY, 0.0);
+    for (k, w) in pts.windows(2).enumerate() {
+        let ((ax, ay), (bx, by)) = (w[0], w[1]);
+        let (abx, aby) = (bx - ax, by - ay);
+        let t = clip01(((p.0 - ax) * abx + (p.1 - ay) * aby) / (abx * abx + aby * aby).max(1e-12));
+        let d = (ax + t * abx - p.0).sq() + (ay + t * aby - p.1).sq();
+        if d < best.0 {
+            best = (d, arc[k] + t * (arc[k + 1] - arc[k]));
+        }
+    }
+    best
+}
+
+/// {line: [(arc, m)]}: the drops lines take where they meet a lowered one other than end to end. The dips' graph joins
+/// ends alone, so a road through a junction with its middle kept its height there and lay as a bank across the lowered
+/// one (a driveway 1.8 m over the road under Hospental's bridge, 46.62053 8.57108). They meet at an end of either within
+/// tol of the other, or at a point both have within tol where they cross (the map's own junction: roads crossing with no
+/// common point are one over the other). A road that follows hands its drop on the same way (THROUGH_ROUNDS). hold: lines
+/// that never follow. The lowered lines' own dips stay as they are.
+fn through(
+    pts: &[Vec<(f64, f64)>],
+    hold: &[bool],
+    lowered: Vec<usize>,
+    own: &mut impl FnMut(usize, f64) -> f64,
+    tol: f64,
+    flat: f64,
+    grade: f64,
+) -> HashMap<usize, Vec<(f64, f64)>> {
+    let arcs: Vec<Vec<f64>> = pts
+        .iter()
+        .map(|p| {
+            let mut arc = vec![0.0];
+            for w in p.windows(2) {
+                arc.push(arc.last().unwrap() + (w[1].0 - w[0].0).dhypot(w[1].1 - w[0].1));
+            }
+            arc
+        })
+        .collect();
+    let boxes: Vec<[f64; 4]> = pts
+        .iter()
+        .map(|p| {
+            p.iter().fold([f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY], |b, q| {
+                [b[0].min(q.0), b[1].min(q.1), b[2].max(q.0), b[3].max(q.1)]
+            })
+        })
+        .collect();
+    let mut follow: HashMap<usize, Vec<(f64, f64)>> = HashMap::new();
+    let mut from = lowered;
+    for _ in 0..THROUGH_ROUNDS {
+        let mut new: Vec<(usize, f64, f64)> = Vec::new();
+        for &m in &from {
+            if pts[m].len() < 2 {
+                continue;
+            }
+            let (a, z) = (pts[m][0], pts[m][pts[m].len() - 1]);
+            for l in 0..pts.len() {
+                let (bl, bm) = (&boxes[l], &boxes[m]);
+                if l == m
+                    || hold[l]
+                    || pts[l].len() < 2
+                    || bl[0] > bm[2] + tol
+                    || bm[0] > bl[2] + tol
+                    || bl[1] > bm[3] + tol
+                    || bm[1] > bl[3] + tol
+                {
+                    continue;
+                }
+                let mut meet: Vec<(f64, f64)> = Vec::new(); // (arc on l, arc on m)
+                for (p, sm) in [(a, 0.0), (z, arcs[m][arcs[m].len() - 1])] {
+                    let (d, s) = nearest(&pts[l], &arcs[l], p);
+                    if d <= tol * tol {
+                        meet.push((s, sm));
+                    }
+                }
+                for (k, &p) in pts[l].iter().enumerate() {
+                    if p.0 < bm[0] - tol || p.0 > bm[2] + tol || p.1 < bm[1] - tol || p.1 > bm[3] + tol {
+                        continue;
+                    }
+                    let (d, s) = nearest(&pts[m], &arcs[m], p);
+                    let end = k == 0 || k + 1 == pts[l].len();
+                    // (l's middle on m's: only where m has a point there too)
+                    if d <= tol * tol
+                        && (end || pts[m].iter().any(|q| (q.0 - p.0).sq() + (q.1 - p.1).sq() <= 0.25 * tol * tol))
+                    {
+                        meet.push((arcs[l][k], s));
+                    }
+                }
+                for (s, sm) in meet {
+                    let mut at = |l: usize, s: f64| {
+                        own(l, s).max(follow.get(&l).map_or(0.0, |f| followed(f, s, flat, grade)))
+                    };
+                    let c = at(m, sm);
+                    if c > at(l, s) + THROUGH_MIN_M.max(THROUGH_SHARE * c) {
+                        new.push((l, s, c));
+                    }
+                }
+            }
+        }
+        if new.is_empty() {
+            break;
+        }
+        from = new.iter().map(|n| n.0).collect();
+        from.sort_unstable();
+        from.dedup();
+        for (l, s, c) in new {
+            follow.entry(l).or_default().push((s, c));
+        }
+    }
+    follow
+}
+
 enum Req {
     // a part joined to nothing: grading.under_dip's ramps, made shorter (up to max_grade) to end inside it
     Alone { sc: f64, depth: f64, r0: f64, r1: f64 },
@@ -108,12 +238,16 @@ enum Req {
 /// - Several dips: the 8-norm of their depths, capped at max_drop.
 /// - At a junction of 3+ lines (no loose end within jflat + jfade, no crossing within jflat + jfade + flat): every
 ///   line there takes the deepest drop within jflat of it, blended back over jfade (smoothstep).
+/// - With prm's 8th value (grade_through > 0): a line that goes on THROUGH a place where another line is lowered (its
+///   middle, or an end no join took) takes that line's drop there: `through`. hold: 1 per line that never does.
 /// The queries (qxy, qline) are points on those lines: each is placed at the nearest point of its line.
-/// prm: [flat, grade, max_grade, max_drop, jflat, jfade, tol]. req may carry a 4th column: that dip's own grade in
+/// prm: [flat, grade, max_grade, max_drop, jflat, jfade, tol(, grade_through)]. req may carry a 4th column: that dip's own grade in
 /// place of grade (at most grade, at least depth * grade / max_drop; 0 or NaN: grade); a joined dip on its own grade
 /// ends before the nearest junction it reaches (never shorter than at grade). Pure and deterministic for a given input
 /// order.
 #[pyfunction]
+#[pyo3(signature = (xy, starts, req, qxy, qline, prm, hold=None))]
+#[allow(clippy::too_many_arguments)]
 pub fn underpass_offsets<'py>(
     py: Python<'py>,
     xy: PyReadonlyArray2<'py, f64>,
@@ -122,6 +256,7 @@ pub fn underpass_offsets<'py>(
     qxy: PyReadonlyArray2<'py, f64>,
     qline: PyReadonlyArray1<'py, i64>,
     prm: PyReadonlyArray1<'py, f64>,
+    hold: Option<PyReadonlyArray1<'py, u8>>,
 ) -> Bound<'py, PyArray1<f64>> {
     let (xy, starts, req, qxy, qline, prm) =
         (xy.as_array(), starts.as_array(), req.as_array(), qxy.as_array(), qline.as_array(), prm.as_array());
@@ -311,6 +446,40 @@ pub fn underpass_offsets<'py>(
         c
     };
     let joint = |n: usize| degree[n] > 2 && terminal[n] > jflat + jfade && source[n] > jreach;
+    // a line's own drop: its dips and its junctions' common ones
+    let mut own_drop = |l: usize, s: f64| -> f64 {
+        let (ea, eb) = ends[l];
+        let mut nodes = [(ea, true), (eb, false)];
+        nodes.sort_by_key(|&(n, at)| (n, !at));
+        let mut drop = base(l, s);
+        for (n, at) in nodes {
+            if joint(n) {
+                let u = clip01(((if at { s } else { len[l] - s }) - jflat) / jfade);
+                let blend = u * u * (3.0 - 2.0 * u);
+                drop = common_of(n) * (1.0 - blend) + drop * blend;
+            }
+        }
+        drop
+    };
+    let grade_through = if prm.len() > 7 { prm[7] } else { 0.0 };
+    let follow = if grade_through > 0.0 {
+        let pts: Vec<Vec<(f64, f64)>> = (0..nl).map(|l| rng(l).map(|k| (xy[[k, 0]], xy[[k, 1]])).collect()).collect();
+        let hold: Vec<bool> = match &hold {
+            Some(h) => h.as_array().iter().map(|&v| v != 0).collect(),
+            None => vec![false; nl],
+        };
+        // (the lines a dip or a junction's common drop reaches)
+        #[allow(clippy::iter_over_hash_type)] // hash order: sorted and deduplicated after
+        let mut lowered: Vec<usize> = by_line.keys().copied().collect();
+        for l in lowered.clone() {
+            lowered.extend(inc[ends[l].0].iter().chain(&inc[ends[l].1]).copied());
+        }
+        lowered.sort_unstable();
+        lowered.dedup();
+        through(&pts, &hold, lowered, &mut own_drop, tol, jflat, grade_through)
+    } else {
+        HashMap::new()
+    };
     // the queries, line by line
     let mut order: Vec<usize> = (0..nq).collect();
     order.sort_by_key(|&q| qline[q]);
@@ -331,7 +500,8 @@ pub fn underpass_offsets<'py>(
         nodes.sort_by_key(|&(n, at)| (n, !at));
         let joints: Vec<(bool, f64)> =
             nodes.iter().filter(|&&(n, _)| joint(n)).map(|&(n, at)| (at, common_of(n))).collect();
-        if !by_line.contains_key(&l) && joints.iter().all(|&(_, c)| c <= 0.0) {
+        let fol = follow.get(&l);
+        if fol.is_none() && !by_line.contains_key(&l) && joints.iter().all(|&(_, c)| c <= 0.0) {
             k = e;
             continue;
         }
@@ -365,6 +535,9 @@ pub fn underpass_offsets<'py>(
                 let u = clip01(((if at { s } else { ll - s }) - jflat) / jfade);
                 let blend = u * u * (3.0 - 2.0 * u);
                 drop = c * (1.0 - blend) + drop * blend;
+            }
+            if let Some(f) = fol {
+                drop = drop.max(followed(f, s, jflat, grade_through));
             }
             out[q] = -drop;
         }

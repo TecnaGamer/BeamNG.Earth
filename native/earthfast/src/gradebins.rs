@@ -168,6 +168,9 @@ pub struct Pt {
     // second-highest rank there (equal to hrank when another road of its rank is at the point, so its carriageway
     // is not held over that one's)
     hdeep: f64, hrank: i64, hrank2: i64, hid: i64, hz: f64, hyield: f64, hcar: bool, hdx: f64, hdy: f64, hlat: f64, hrh: f64,
+    // (rank) the next deepest other road of that rank: how deep, its road, height, hyield and direction there (pass 1's
+    // side ease turns from the one road to the other)
+    h2deep: f64, h2id: i64, h2z: f64, h2yield: f64, h2dx: f64, h2dy: f64,
     // (rank) that road is a tunnel's open section (OPEN_TUNNEL)
     hopen: bool,
     // how near a tunnel's mouth the point lies (TUNNEL_MOUTH): 1 within t_max / 2 of a mouth plan's core, 0 from t_max
@@ -196,6 +199,7 @@ impl Pt {
             num: 0.0, den: 0.0, wmax: 0.0, top: f64::NEG_INFINITY, cmax: 0.0, csum: 0.0, cz: 0.0,
             raised: f64::NEG_INFINITY, bs: base, beff: base, cdeep: 0.0, carz: f64::NAN, carid: -1, bdeep: 0.0,
             bz: f64::NAN, bid: -1, hdeep: f64::INFINITY, hrank: i64::MIN, hrank2: i64::MIN, hid: -1, hz: f64::NAN,
+            h2deep: f64::INFINITY, h2id: -1, h2z: f64::NAN, h2yield: 0.0, h2dx: 0.0, h2dy: 0.0,
             hyield: 0.0, hcar: false, hdx: 0.0, hdy: 0.0, hlat: 0.0, hrh: 0.0, hopen: false, mouth: 0.0, rampz: f64::NAN, ramprk: -1, largez: f64::NAN, arank: i64::MIN, az: f64::NAN,
             adeep: f64::INFINITY, aid: -1, ark: i64::MIN, ahz: f64::NAN, adx: 0.0, ady: 0.0,
         }
@@ -229,6 +233,8 @@ impl Pt {
     }
 }
 
+/// m two higher roads on a side road's two sides stand apart where it keeps its own height between them (pair1)
+const SIDES_APART_M: f64 = 1.0;
 const OVERLAP_YIELD_M: f64 = 1.0;   // m (pass 1's overlap yield)
 /// m from its abutment end an approach's carriageway turns another road's hard hold off ...
 const ARANK_NEAR_M: f64 = 12.0;
@@ -462,6 +468,12 @@ fn pair0(st: &mut Pt, g: &Seg, q: &Pre, p: &Prm) {
     let drop0 = cwall.is_finite() && !ctop.is_finite() && d > cwall;
     if g.rk >= 0 && !g.abut && !drop0 && d - hs0 < p.rank_fade
         && (g.rk > st.hrank || (g.rk == st.hrank && d - hs0 < st.hdeep)) {
+        if g.rk > st.hrank {
+            (st.h2deep, st.h2id) = (f64::INFINITY, -1);
+        } else if st.hid != g.rid {
+            (st.h2deep, st.h2id, st.h2z) = (st.hdeep, st.hid, st.hz);
+            (st.h2yield, st.h2dx, st.h2dy) = (st.hyield, st.hdx, st.hdy);
+        }
         st.hdeep = d - hs0;
         if g.rk > st.hrank || (st.hid != g.rid && g.rk == st.hrank) {
             st.hrank2 = st.hrank;
@@ -471,15 +483,16 @@ fn pair0(st: &mut Pt, g: &Seg, q: &Pre, p: &Prm) {
         st.hz = target;
         // (its ground is held across the carriageway; the blend starts at the painted edge, reaches the lower road's
         // full weight its shoulder plus rank_fade out: gentle on the side road too, not a step at the shoulder's edge)
-        let shoulder = (hs0 - q.rh).max(0.0);
-        let reach = shoulder + p.rank_fade;
-        st.hyield = 1.0 - smooth(((d - q.rh) / reach).clamp(0.0, 1.0));
+        st.hyield = rank_yield(d, hs0, q.rh, p);
         st.hcar = d <= q.rh;
         st.hopen = g.open;
         st.hdx = g.abx / g.len.max(1e-9);       // (its direction there: the side ease below)
         st.hdy = g.aby / g.len.max(1e-9);
         st.hlat = qx * st.hdy - qy * st.hdx;    // (and how far beside its line the point lies, signed: pair1's end_clear)
         st.hrh = q.rh;
+    } else if g.rk >= 0 && !g.abut && !drop0 && g.rk == st.hrank && g.rid != st.hid && d - hs0 < p.rank_fade.min(st.h2deep) {
+        (st.h2deep, st.h2id, st.h2z, st.h2yield) = (d - hs0, g.rid, target, rank_yield(d, hs0, q.rh, p));
+        (st.h2dx, st.h2dy) = (g.abx / g.len.max(1e-9), g.aby / g.len.max(1e-9));
     }
     // (past the other effects' reach only the rank's own: the rest of pass 0 changes nothing there, and running it
     // for the rank's wider reach cost ~10 % of a city block's grading)
@@ -514,6 +527,13 @@ fn pair0(st: &mut Pt, g: &Seg, q: &Pre, p: &Prm) {
             st.cz += cn * target;
         }
     }
+}
+
+/// How far a lower road eases onto the higher one's ground d from its line (Pt.hyield): 1 at its painted edge rh, 0 its
+/// shoulder (to its core's edge hs) plus rank_fade out.
+#[inline(always)]
+fn rank_yield(d: f64, hs: f64, rh: f64, p: &Prm) -> f64 {
+    1.0 - smooth(((d - rh) / ((hs - rh).max(0.0) + p.rank_fade)).clamp(0.0, 1.0))
 }
 
 /// m the abutment nearest the point (its road's whole carriageway there, both edges) stands clear of the carriageway of
@@ -621,39 +641,54 @@ fn pair1(st: &mut Pt, g: &Seg, q: &Pre, p: &Prm, far1: f64) {
         // (on the higher road's own carriageway its ground is held whole, whatever the height difference: a dirt path
         // 1-2 m lower beside the asphalt still left a dip in it. Past the painted edge the height fade decides: a road
         // far above or below is not on its ground)
-        let rf = if st.hcar { 1.0 } else {
-            let dz = (target - st.hz).abs();
-            1.0 - smooth((dz - p.wall_cut).max(0.0) / p.rank_height_fade)
+        let ease = |hz: f64, hyield: f64, hdx: f64, hdy: f64| {
+            let rf = if st.hcar { 1.0 } else {
+                let dz = (target - hz).abs();
+                1.0 - smooth((dz - p.wall_cut).max(0.0) / p.rank_height_fade)
+            };
+            // (past the painted edge only a lower road running beside the higher one eases onto its ground: one leaving it,
+            // a side road's mouth, keeps its own plan, which trim_side_mouths already landed on the edge. Eased onto the
+            // shoulder too, a dirt road's mouth sat flat, then climbed at twice its grade to its plan: 0.9 g at 45 mph
+            // where dirt meets asphalt, Discord 2026-11-06)
+            // (an unpaved road only: paved side roads over Vienna's lids stepped 1-3 m without the ease, drivability)
+            let align = if st.hcar || g.rk >= RANK_BUILT { 1.0 } else {
+                let c = ((g.abx * hdx + g.aby * hdy) / g.len.max(1e-9)).abs();
+                smooth((c - 0.5) / (0.866 - 0.5))
+            };
+            // (a tunnel's open section only: a road crossing it, mapped over the tunnel, eases onto it whatever the class
+            // gap; one running beside it, a street along the top of its trench, keeps its own ground: a residential street
+            // over the A23's cover beside its portal stepped 1.2 m at the cover's edge, eased down to the open section)
+            let cross = if ranked { 1.0 } else {
+                let c = ((g.abx * hdx + g.aby * hdy) / g.len.max(1e-9)).abs();
+                1.0 - smooth((c - 0.5) / (0.866 - 0.5))
+            };
+            // (and none round a tunnel's mouth (TUNNEL_MOUTH) for a road a level over the higher road, from sep_from up,
+            // fully from sep_full: there it stands on the tunnel's cover or on the top of the cutting's wall, not on the
+            // road's ground, which ends at the mouth. The mouth's own plan holds no rank for that, but the open road's
+            // rank reaches rank_fade round its end and from beside the cut: a primary street over the Harbor Tunnel's lid,
+            // 7 m over I-895, sagged up to 1.9 m in its two outer lanes for 38 m, eased a third of the way down. A road
+            // under sep_from up, a slip road or a track joining at the mouth, eases as before (from wall_cut a track's
+            // step at Casagranda's portal grew from 0.45 to 0.73 m); on the higher road's own carriageway as before)
+            let covered = if st.hcar { 0.0 } else {
+                st.mouth * smooth((target - hz - p.sep_from) / (p.sep_full - p.sep_from).max(1e-6))
+            };
+            hyield * rf * align * cross * (1.0 - covered)
         };
-        // (past the painted edge only a lower road running beside the higher one eases onto its ground: one leaving it,
-        // a side road's mouth, keeps its own plan, which trim_side_mouths already landed on the edge. Eased onto the
-        // shoulder too, a dirt road's mouth sat flat, then climbed at twice its grade to its plan: 0.9 g at 45 mph
-        // where dirt meets asphalt, Discord 2026-11-06)
-        // (an unpaved road only: paved side roads over Vienna's lids stepped 1-3 m without the ease, drivability)
-        let align = if st.hcar || g.rk >= RANK_BUILT { 1.0 } else {
-            let c = ((g.abx * st.hdx + g.aby * st.hdy) / g.len.max(1e-9)).abs();
-            smooth((c - 0.5) / (0.866 - 0.5))
-        };
-        // (a tunnel's open section only: a road crossing it, mapped over the tunnel, eases onto it whatever the class
-        // gap; one running beside it, a street along the top of its trench, keeps its own ground: a residential street
-        // over the A23's cover beside its portal stepped 1.2 m at the cover's edge, eased down to the open section)
-        let cross = if ranked { 1.0 } else {
-            let c = ((g.abx * st.hdx + g.aby * st.hdy) / g.len.max(1e-9)).abs();
-            1.0 - smooth((c - 0.5) / (0.866 - 0.5))
-        };
-        // (and none round a tunnel's mouth (TUNNEL_MOUTH) for a road a level over the higher road, from sep_from up,
-        // fully from sep_full: there it stands on the tunnel's cover or on the top of the cutting's wall, not on the
-        // road's ground, which ends at the mouth. The mouth's own plan holds no rank for that, but the open road's
-        // rank reaches rank_fade round its end and from beside the cut: a primary street over the Harbor Tunnel's lid,
-        // 7 m over I-895, sagged up to 1.9 m in its two outer lanes for 38 m, eased a third of the way down. A road
-        // under sep_from up, a slip road or a track joining at the mouth, eases as before (from wall_cut a track's
-        // step at Casagranda's portal grew from 0.45 to 0.73 m); on the higher road's own carriageway as before)
-        let covered = if st.hcar { 0.0 } else {
-            st.mouth * smooth((target - st.hz - p.sep_from) / (p.sep_full - p.sep_from).max(1e-6))
-        };
-        let raise = st.hyield * rf * align * cross * (1.0 - covered);
+        let raise = ease(st.hz, st.hyield, st.hdx, st.hdy);
         if st.hcar {
             yf = yf.max(raise);
+        } else if ranked && !st.hopen && st.h2id >= 0 && st.h2id != g.rid && st.h2yield > 0.0 {
+            // (between two higher roads: by how near each is, whole the one whose painted edge the point comes to. Onto
+            // the nearer one alone the side road's ground jumped where they are equally near: a slip road between the two
+            // ends of a trunk road's junction 2 m apart in height had a step of 1.4 m across it, Bran, GitHub #1681)
+            let near = |y: f64| y / (1.0 - y).max(1e-9);
+            let (n1, n2) = (near(st.hyield), near(st.h2yield));
+            let r2 = ease(st.h2z, st.h2yield, st.h2dx, st.h2dy);
+            // (and where both claim it at heights SIDES_APART_M apart the side road keeps its own, which leads from one to
+            // the other)
+            let both = 4.0 * n1 * n2 / ((n1 + n2) * (n1 + n2));     // (1 where they are equally near)
+            let own = 1.0 - both * smooth((st.hz - st.h2z).abs() / SIDES_APART_M);
+            tgt = target + own * ((st.hz - target) * raise * n1 + (st.h2z - target) * r2 * n2) / (n1 + n2);
         } else {
             tgt = target + (st.hz - target) * raise;
         }

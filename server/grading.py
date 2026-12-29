@@ -638,6 +638,10 @@ UNDER_JOINT_FADE_M = 20.0   # ... blended back to its own over this
 # junction's other roads, 6.1 m down for the underpass: more than snap_junctions takes (JUNCTION_MAX_M), so it stood
 # as a 5 m step in 8 m (a 91 % grade) where it met them. Within a lane's width, as the junctions' own reach.
 UNDER_NODE_M = float(os.environ.get("BNE_UNDER_NODE", "2.0"))
+# A road going on through a junction with a lowered one (its middle there, not its end: the dip's network joins ends)
+# takes its drop there and climbs back at this grade at most: a driveway kept its height across the road lowered under
+# Hospental's bridge, a bank 1.8 m high over all its lanes (46.62053, 8.57108: a car flipped on it, 2026-12-29)
+UNDER_THROUGH_GRADE = 0.08
 # A dip never takes a road under the sea's surface (+ UNDER_SEA_M): the sea's WaterBlock tiles flood their whole square
 # (seatiles.py), so on low ground by the sea or a tidal river the dug road lay under water (Perth's Mitchell and Kwinana
 # Freeways by the Swan River, GitHub #515, #518: ground 1-3 m up, dug up to UNDER_MAX_DROP_M; rebuilt offline
@@ -5046,7 +5050,9 @@ class _Planner:
             net = [(i, sc, d, under_speed_grade(ground[gids[int(i)]][2],
                                                  smoothing_reach(ground[gids[int(i)]][1]), d))
                    for i, sc, d in net]
-        offsets = underpass_offsets(lines, net, queries)
+        # (a motorway or trunk never follows a lowered road it meets: _never_raised's, the other way round)
+        hold = [ground[g][2] in APPROACH_SKIP for g in gids]
+        offsets = underpass_offsets(lines, net, queries, hold)
         for rxy, members, reqs in runs:
             on = [k for k, (ln, _q) in enumerate(queries) if ln in members]
             if on:
@@ -11198,7 +11204,7 @@ def _limit_at(limits, pt):
     return roadsmod.limit_at(limits, pt, LIMIT_NEAR_M)
 
 
-def underpass_offsets(lines, requirements, queries=None):
+def underpass_offsets(lines, requirements, queries=None, hold=None):
     """Smooth underpass dips along joined ground roads, never across space (earthfast.underpass_offsets; after
     wyo-backroads' PR #374): m (<= 0) to add to the roads' heights.
 
@@ -11207,7 +11213,8 @@ def underpass_offsets(lines, requirements, queries=None):
     queries: [(line, points (k, 2) on it)] where the offsets are asked (default: every line's own points); one
     array per query (per line by default). Roads join where their ends meet; a node shared by several roads takes
     one offset in each, the eighth norm combines nearby dips without summing their depths, loose ends stay pinned
-    and only joined ground junctions carry a dip past the road under the bridge. Pure."""
+    and only joined ground junctions carry a dip past the road under the bridge; a road going on through a junction with
+    a lowered one takes its drop there (UNDER_THROUGH_GRADE), but for those of hold (per line, True: never). Pure."""
     import fast
     fast.require(85, "underpass_offsets")
     f64 = np.float64
@@ -11229,8 +11236,10 @@ def underpass_offsets(lines, requirements, queries=None):
     qxy = np.ascontiguousarray(np.vstack(qs)) if sum(len(q) for q in qs) else np.zeros((0, 2))
     qline = np.repeat(np.array([int(l) for l, _q in queries], np.int64), [len(q) for q in qs])
     prm = np.array([UNDER_FLAT_M, UNDER_GRADE, UNDER_MAX_GRADE, UNDER_MAX_DROP_M, UNDER_JOINT_FLAT_M,
-                    UNDER_JOINT_FADE_M, UNDER_NODE_M], f64)
-    out = fast._ef.underpass_offsets(xy, starts, req, qxy, qline, prm)
+                    UNDER_JOINT_FADE_M, UNDER_NODE_M, UNDER_THROUGH_GRADE], f64)
+    fast.require(0, "underpass_offsets' hold")     # (its interface: fast.ROAD_ABIS)
+    held = np.asarray([False] * len(pts) if hold is None else hold, np.uint8)
+    out = fast._ef.underpass_offsets(xy, starts, req, qxy, qline, prm, held)
     return np.split(out, np.cumsum([len(q) for q in qs])[:-1])
 
 
