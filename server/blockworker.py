@@ -1775,9 +1775,16 @@ def signs_tile(aid, lat, lon, zoom, tx, ty, out_dir, vfs_dir, left_hand=False, m
     if route_snapshot is not None:
         import routefaces
         route_key = (("shields", routefaces.VERSION, routefaces.signature()),)      # (their art is data, not code)
+    nvdb = ()
+    if dirs and os.environ.get("BNE_NVDB_SIGNS") == "on":       # (Norway's surveyed name signs, PR #1623)
+        import nvdb_signs
+        try:
+            nvdb = nvdb_signs.cache_parts(frame, roadsmod_tile_bbox(tx, ty))
+        except Exception:       # (no border data: the builder leaves these signs out by itself, and the tile is not kept)
+            return build()
     k = revisit.key("signs", *revisit.frame_parts(lat, lon), zoom, tx, ty, bool(left_hand), bool(mph),
                     country, bool(dirs), bool(rsigns), bool(dej), bool(towns_on), _md_versions(), repr(sv),
-                    ("rules", _ground_rules()), *_radar_key(frame, reach), *de, *route_key)
+                    ("rules", _ground_rules()), *_radar_key(frame, reach), *de, *route_key, *nvdb)
     return _revisit_tile("signs", k, aid, tx, ty, out_dir, vfs_dir, f"signs_{aid}_{tx}_{ty}.json",
                          build, lambda res: {"n": int(res[1])}, lambda path, extra: (path, int(extra.get("n", 0))),
                          files_of=_vfs_files)
@@ -1853,7 +1860,7 @@ def _roads_tile_cached(aid, lat, lon, zoom, tx, ty, out_dir, vfs_dir, sidewalks,
                     bool(buildings), bool(left_hand), bool(mph), None if q is None else float(q), bool(gas_stations),
                     lod2roofs.tile_versions(_md_versions(bool(buildings)), geodesy.EnuFrame(lat, lon),
                                             roadsmod_tile_bbox(tx, ty)), float(buried), lamp_region, country, *cliff_settings.cache_parts,
-                    pole_profile, threedmr.FEATURE_VERSION, threedmr.local_signature(os.path.dirname(out_dir)),
+                    pole_profile, threedmr.FEATURE_VERSION, threedmr.local_signature(os.path.dirname(out_dir)), *_shops_key(buildings),
                     *_radar_key(geodesy.EnuFrame(lat, lon), designs.tile_reach(roadsmod_tile_bbox(tx, ty))),
                     bool(towns_on), roadwear.wear_key(wear, lat), bool(roadsmod.ROADS_IN_GROUND),
                     *_surf_tags(geodesy.EnuFrame(lat, lon), *roadsmod_tile_bbox(tx, ty)),
@@ -1933,6 +1940,13 @@ def _lamps_key(frame, box, cache_dir=None):
     la, lo, _ = frame.enu_to_geodetic(np.array([x0 - pad, x1 + pad, x0 - pad, x1 + pad], np.float64),
                                       np.array([y0 - pad, y0 - pad, y1 + pad, y1 + pad], np.float64), 0.0)
     return hklamps.revision(cd, float(np.min(la)), float(np.min(lo)), float(np.max(la)), float(np.max(lo)))
+
+
+def _shops_key(buildings):
+    """The made-up shop names' part of a road tile's key: they are painted on New Zealand's shops with the storefronts
+    off too (buildings.shop_sign), from a data file that no code key covers."""
+    import storeidentity
+    return ("shops", storeidentity.CATALOG_DIGEST) if buildings else ()
 
 
 def _models_key(frame, box, models_dir, buildings=True):
@@ -2489,6 +2503,8 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
                        if standalone_enabled and items else ())
         props.extend(buildingsmod.doors(items, lines, x0, y0, drives, drive_rings=drive_rings,
                                       infer_fences=frontage_country != "FR", bands=bands))
+        props[:] = furniture.off_buildings(props, buildingsmod.verandah_rings(items, x0, y0),     # (no street
+                                          (furniture.G_STREET_TREE,), 0.5)                  # tree under a verandah)
         props.extend(buildingsmod.toll_booth_rows(items, x0, y0))
         drives.extend(buildingsmod.garage_drives(items, lines, x0, y0))
         chunks += drives
@@ -3193,7 +3209,7 @@ def _geo_content_key(key, zoom, buildings, left_hand, mph, gas_stations, buried,
                        lod2roofs.tile_versions(_md_versions(bool(buildings)) if md is None else md, tile.frame, tile.box),
                        float(buried), lamp_region, country,
                        GEO_SKIN_MARGIN_M, *cliff_settings.content_parts,
-                       pole_profile, threedmr.FEATURE_VERSION, threedmr.local_signature(models_dir),
+                       pole_profile, threedmr.FEATURE_VERSION, threedmr.local_signature(models_dir), *_shops_key(buildings),
                        *_radar_key(tile.frame, designs.tile_reach(tile.box, GEO_SKIN_MARGIN_M)),
                        bool(towns_on), roadwear.wear_key(wear, _geo_lat(key)), *_surf_tags(tile.frame, *tile.box[:4]),
                        # (the ground rules: rules, the server's own when it asks, earthd.Server.geo_content_key)

@@ -518,6 +518,7 @@ NOT_SWITCHES = ("BNE_CW_BUDGET_S",  # retired wall-clock solver budget
                 "BNE_START_PRELOAD",        # (the level start's place loaded ahead or not, preload.py: caches only)
                 "BNE_LANGUAGE",             # (PR #1484: the launcher's interface language, forwarded to the server; no world output)
                 "BNE_NVDB_MARKINGS",        # road tile content keys include it only in Norway
+                "BNE_NVDB_SIGNS",           # keyed only for Norwegian sign tiles
                 "BNE_PHOTO_SURFACE",        # (retired 2026-11-26: a player's old setting is ignored, the default's keys)
                 "BNE_ROADSYS_TUNNELS",      # (retired 2026-12-03, tq259 round 14: the record-built tunnels are removed;
                                             # nothing reads it, a leftover value keys as unset: the default's items)
@@ -547,6 +548,7 @@ NOT_SWITCHES = ("BNE_CW_BUDGET_S",  # retired wall-clock solver budget
                 "BNE_WINTER", "BNE_SNOW", "BNE_WET_ROADS",
                 # (the trees' leaf cycle, leafcycle.py: a field of the anchor's message only, the mod's trees by it)
                 "BNE_LEAF_CYCLE",
+                "BNE_SR16",                 # (in the trees' own key while on, Vegetation._ident: no other output has it)
                 # (the live air traffic's test switch, airtraffic.TEST_ON: a hello flag for the mod, nothing built)
                 "BNE_AIRTRAFFIC_TEST",
                 # (local weather, snowfield.py and the later parts: live weather only; S1's snow photos are keyed by

@@ -155,6 +155,21 @@ class StreamedStoresTest(unittest.TestCase):
                 model = threedmr.load_local_model(cache, entry["local"])
                 self.assertEqual(len(model[2]), 4)
 
+    def test_a_new_zealand_shop_has_the_storefronts_sign_or_its_own_never_both(self):
+        """(its painted boards and verandah signs, PR #1883)"""
+        frame = geodesy.EnuFrame(-41.29, 174.78)
+        md = tile(frame, "", ["Olive Books"], "retail")
+        md.cell(None).layers["places"].attrs["basic_category"] = np.array(["retail"])
+        for on in ("0", "1"):
+            with (self.subTest(storefronts=on), tempfile.TemporaryDirectory() as cache,
+                  patch.dict(os.environ, BNE_STOREFRONTS=on),
+                  patch("threedmr.region_ids", return_value=[]),
+                  patch("buildings.road_lines", return_value=[np.array([[0.,15.],[256.,15.]])])):
+                items, entries = buildings.road_tile_items(frame, 0, 0, md, lambda a,b: np.zeros(np.shape(a)),
+                                                           cache_dir=cache)
+                self.assertEqual(len(entries), int(on))
+                self.assertEqual([spec.signwritten for spec,_,_ in items], [on == "0"])
+
     def test_named_retail_sign_spans_parapet_and_keeps_selected_wall(self):
         frame = geodesy.EnuFrame(40., -83.)
         md = tile(frame, "Olive Books", [], "retail")

@@ -4283,6 +4283,8 @@ class Server:
                            if standalone_enabled and items else ())
             props.extend(buildingsmod.doors(items, lines, x0, y0, drives, drive_rings=drive_rings,
                                           infer_fences=frontage_country != "FR"))
+            props[:] = furnituremod.off_buildings(props, buildingsmod.verandah_rings(items, x0, y0),     # (no street
+                                              (furnituremod.G_STREET_TREE,), 0.5)                  # tree under a verandah)
             props.extend(buildingsmod.toll_booth_rows(items, x0, y0))
             drives.extend(buildingsmod.garage_drives(items, lines, x0, y0))
             if drives and walks is not None and any(walk.get("mapped_slab") for walk in walks):
