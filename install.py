@@ -61,18 +61,13 @@ def version():
 # --- finding the BeamNG.drive user folder -------------------------------------------------------
 
 def _installer_plan():
-    # Loading install.py and printing --help work before a kernel is installed.
-    ef = modtextures.native()
-    if "fast" in sys.modules:
-        import fast
-        fast.require(703, "installer user folder")
-    if getattr(ef, "VERSION", 0) < 703 or getattr(ef, "INSTALLER_PLAN_ABI", None) != 1:
-        raise RuntimeError("user folder discovery needs INSTALLER_PLAN_ABI 1: rebuild with python3 tools/build_native.py")
-    return ef
+    return _profile_native("INSTALLER_PLAN_ABI")
 
 
 def homes():
-    """The user's home followed by possible enclosing Steam or BeamNG homes (GitHub #709)."""
+    """This user's home folders, ~ first. In a container with a home of its own inside the real one (distrobox
+    --home, Bazzite: ~ was /home/<user>/distrobox/ubuntu, GitHub #709) Steam and the game use the real one, which the
+    container still sees: the folders above ~ that hold a Steam or BeamNG folder come too."""
     home = os.path.expanduser("~")
     return _installer_plan().installer_homes(home, os.path.abspath(home))
 
@@ -83,16 +78,20 @@ def _steam_roots():
 
 
 def native_user_dirs():
-    """Native Linux, Flatpak and Snap user folders in preference order, including missing ones."""
+    """Where the native Linux game keeps its user folder: ~/.local/share, or inside the Steam Flatpak's own home
+    (~/.var/app/com.valvesoftware.Steam: the game there never sees ~/.local/share, a player's report 2026-10-17)
+    or the Steam snap's. Default first; not checked for existence."""
     return _installer_plan().installer_native_dirs(homes())
 
 
 def flatpak_steam():
+    """Steam is the Flatpak (its data folder exists)."""
     return _installer_plan().installer_flatpak(homes())
 
 
 def candidate_user_dirs():
-    """Existing user folders. On Linux, prefer the most recent game log."""
+    """Every BeamNG.drive user folder that exists on this machine, best first: on Linux the folder the game ran from
+    last (the newest beamng.log; one only this app made, in a container's own home, has none: GitHub #709)."""
     ef = _installer_plan()
     if IS_WIN:
         local = os.environ.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Local")
@@ -111,10 +110,43 @@ def ask(prompt, assume_yes):
 
 
 def choose_user_dir(args):
-    given = os.path.abspath(os.path.expanduser(args.user_dir)) if args.user_dir else None
-    found = [] if given else candidate_user_dirs()
-    return _installer_plan().installer_choose(found, IS_WIN, STEAM_APP_ID, args.yes, args.dry_run,
-                                               say, fail, ask, input, os.makedirs, given)
+    if args.user_dir:
+        d = os.path.abspath(os.path.expanduser(args.user_dir))
+        if not os.path.isdir(d):
+            if args.dry_run:
+                say(f"(dry run) the folder {d} does not exist yet; it would be created.")
+            elif ask(f"The folder {d} does not exist. Create it?", args.yes):
+                os.makedirs(d, exist_ok=True)
+            else:
+                fail("no BeamNG.drive user folder.")
+        return d
+    found = candidate_user_dirs()
+    if not found:
+        where = (r"%LOCALAPPDATA%\BeamNG\BeamNG.drive\current" if IS_WIN else
+                 "~/.local/share/BeamNG/BeamNG.drive/current (native) or Steam's "
+                 f"compatdata/{STEAM_APP_ID}/pfx/.../AppData/Local/BeamNG/BeamNG.drive/current (Proton)")
+        fail("could not find your BeamNG.drive user folder.\n"
+             "  Start BeamNG.drive once (it creates the folder), then run this again.\n"
+             f"  It is usually {where}.\n"
+             "  In the game: Options > Other > 'User folder' shows where it is; or pass it with\n"
+             '  python install.py --user-dir "<that folder>"')
+    if len(found) == 1:
+        say(f"BeamNG.drive user folder: {found[0]}")
+        return found[0]
+    say("Found more than one BeamNG.drive user folder:")
+    for i, d in enumerate(found, 1):
+        say(f"  {i}. {d}")
+    if args.yes:
+        say(f"Using the first one (--yes): {found[0]}")
+        return found[0]
+    while True:
+        try:
+            pick = input(f"Which one does your game use? [1-{len(found)}, Enter = 1] ").strip() or "1"
+        except EOFError:
+            pick = "1"
+        if pick.isdigit() and 1 <= int(pick) <= len(found):
+            return found[int(pick) - 1]
+        say("Please type one of the numbers.")
 
 
 # --- the mod ------------------------------------------------------------------------------------
@@ -124,18 +156,8 @@ def choose_user_dir(args):
 GENERATED = ("lua/ge/extensions/beamngEarth/skypatch_flag.lua",)
 
 
-def _install_files():
-    ef = modtextures.native()
-    if "fast" in sys.modules:
-        import fast
-        fast.require(703, "mod file comparison")
-    if getattr(ef, "VERSION", 0) < 703 or getattr(ef, "INSTALL_FILES_ABI", None) != 2:
-        raise RuntimeError("mod comparison needs INSTALL_FILES_ABI 2: rebuild with python3 tools/build_native.py")
-    return ef
-
-
 def tree_hash(path, skip=()):
-    return _install_files().install_tree_hash(path, GENERATED, skip)
+    return _profile_native("INSTALL_FILES_ABI").install_tree_hash(path, GENERATED, skip)
 
 
 def ensure_mod_active(user_dir):

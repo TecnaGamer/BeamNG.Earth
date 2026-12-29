@@ -11,6 +11,7 @@ from pathlib import Path
 import sys
 import zipfile
 
+from apppaths import _profile_native, native_missing
 import modtextures
 
 RECIPE = "cliff-contact-1"
@@ -132,7 +133,11 @@ _RECIPES = {
 
 
 def _prepare(game_dir, user_dir, enabled, native, diagnostic, kind):
-    """Expose the private directory only after native validation or stamp-last publication."""
+    """Return the ready private directory, or None when disabled/unavailable.
+
+    The stamp is written last. Interrupted preparation is repaired on the next call;
+    callers must only expose the material after this function succeeds.
+    """
     if not enabled:
         return None
     root, label = _RECIPES[kind]
@@ -140,18 +145,12 @@ def _prepare(game_dir, user_dir, enabled, native, diagnostic, kind):
     try:
         if not game_dir:
             raise FileNotFoundError("BeamNG installation was not found")
-        ef = modtextures.native()
-        if getattr(ef, "VERSION", 0) < 703 or getattr(ef, "STOCK_ASSETS_ABI", None) != 1:
-            raise modtextures.TexturesError("private cliff stock needs STOCK_ASSETS_ABI 1, "
-                                            "rebuild with python3 tools/build_native.py")
-        if "fast" in sys.modules:
-            import fast
-            fast.require(703, "private cliff stock preparation")
+        ef = _profile_native("STOCK_ASSETS_ABI")
         with ExitStack() as archives:
             def open_archive(relative):
                 return archives.enter_context(zipfile.ZipFile(Path(game_dir) / relative))
             ef.stock_prepare(target, kind, sys.modules[__name__], native if native is not None else ef, open_archive)
         return target
-    except (OSError, ValueError, KeyError, zipfile.BadZipFile, modtextures.TexturesError) as error:
+    except (OSError, ValueError, KeyError, zipfile.BadZipFile, modtextures.TexturesError, native_missing()) as error:
         diagnostic(f"Dynamic cliffs: {label} unavailable: {error}")
         return None

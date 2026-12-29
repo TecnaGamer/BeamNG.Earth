@@ -33,11 +33,6 @@ class TexturesError(RuntimeError):
 
 
 def native():
-    """DDS codec used by the installer and caller-provided encoder callbacks."""
-    return _module()
-
-
-def _module():
     """The earthfast module (bundled in the app, else server/earthfast.abi3.so / .pyd beside this file) at NATIVE or newer."""
     try:
         import earthfast
@@ -65,16 +60,10 @@ def manifest(path=MANIFEST):
 
 
 def _installer():
-    # The installer can run before server dependencies (including NumPy)
-    # are installed. The running server additionally checks its own ABI.
-    ef = _module()
-    if "fast" in sys.modules:
-        import fast
-        fast.require(703, "texture installation")
-    for feature in ("TEXTURE_PLAN_ABI", "TEXTURE_INSTALL_ABI", "TEXTURE_STAMP_ABI"):
-        if getattr(ef, "VERSION", 0) < 703 or getattr(ef, feature, None) != 1:
-            raise TexturesError(f"texture installation needs {feature} 1: rebuild with python3 tools/build_native.py")
-    return ef
+    """The install kernels (texture_plan, texture_install, texture_stamp), loaded as install.py loads its own: without
+    them its one plain message, not a traceback."""
+    from apppaths import _profile_native
+    return _profile_native("TEXTURE_PLAN_ABI", "TEXTURE_INSTALL_ABI", "TEXTURE_STAMP_ABI")
 
 
 def _sha256_file(path, fallback, read):
@@ -132,12 +121,13 @@ def read_stamp(mod_dir):
 
 
 def reusable(mod_dir, todo):
-    """The Rust installer checks each matching key, file size and digest."""
+    """The DDS of `todo` already in mod_dir as they would be made now: the stamp's key the same and the file's own
+    SHA-256 as the stamp recorded it."""
     return _installer().texture_reusable(mod_dir, todo, read_stamp(mod_dir)) if todo else set()
 
 
 def current(mod_dir, todo):
-    """Check the same stamp snapshot for both the installed set and its file digests."""
+    """Every DDS of `todo` in mod_dir as it would be made now (and no other in the stamp, read once for both)."""
     stamp = read_stamp(mod_dir)
     if stamp.keys() != todo.keys():
         return False
@@ -145,7 +135,9 @@ def current(mod_dir, todo):
 
 
 def build(mod_dir, todo, keep=(), threads=0, cache_dir=None):
-    """Encode missing DDS in bounded batches, then publish the completed stamp."""
+    """Encode every DDS of `todo` not in `keep` into mod_dir (a copy of mod/beamng_earth), then write the stamp.
+    cache_dir: a folder of <key>.dds kept between builds (tools/package.py). A failed optional source is made from its
+    bundled one, and the stamp names that. Returns (encoded, reused, seconds)."""
     t0 = time.time()
     ef = _installer()
     if not todo:

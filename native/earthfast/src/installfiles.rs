@@ -3,7 +3,7 @@ mod core;
 use pyo3::{
     exceptions::PyOSError,
     prelude::*,
-    types::{PyBytes, PyDict, PyFrozenSet, PyList, PySet, PyString, PyTuple},
+    types::{PyBytes, PyFrozenSet, PyList, PySet, PyString, PyTuple},
 };
 use std::{collections::HashSet, path::PathBuf};
 
@@ -111,23 +111,8 @@ fn checked<T>(py: Python<'_>, result: Result<T, core::Error>) -> PyResult<T> {
     }
 }
 
-#[pyfunction]
-fn install_unchanged<'py>(
-    py: Python<'py>,
-    dest: PathBuf,
-    src: PathBuf,
-) -> PyResult<Bound<'py, PyDict>> {
-    let files = py.detach(|| core::unchanged(&dest, &src));
-    let out = PyDict::new(py);
-    for (path, times) in files {
-        out.set_item(path, times)?;
-    }
-    Ok(out)
-}
-
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add("INSTALL_FILES_ABI", 2)?;
+    m.add("INSTALL_FILES_ABI", 1)?;
     m.add_function(wrap_pyfunction!(install_tree_hash, m)?)?;
-    m.add_function(wrap_pyfunction!(install_unchanged, m)?)?;
     Ok(())
 }

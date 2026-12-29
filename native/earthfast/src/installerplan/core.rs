@@ -1,4 +1,4 @@
-//! BeamNG user folder discovery and the installer's selection policy.
+//! BeamNG user folder discovery.
 //! Home and library order is significant. When several Linux folders have
 //! logs with the same time, the first of those spellings still wins.
 use std::{
@@ -118,84 +118,6 @@ pub fn candidates(
         return ranked.into_iter().map(|(_, d)| d).collect();
     }
     native
-}
-
-pub trait Console {
-    type Error;
-    fn say(&self, message: &str) -> Result<(), Self::Error>;
-    fn fail(&self, message: &str) -> Result<(), Self::Error>;
-    fn confirm(&self, message: &str, yes: bool) -> Result<bool, Self::Error>;
-    fn create(&self, path: &Path) -> Result<(), Self::Error>;
-    fn number(&self, prompt: &str) -> Result<usize, Self::Error>;
-}
-
-pub struct Selection<'a> {
-    pub given: Option<PathBuf>,
-    pub candidates: Vec<PathBuf>,
-    pub windows: bool,
-    pub app_id: &'a str,
-    pub yes: bool,
-    pub dry_run: bool,
-}
-
-impl Selection<'_> {
-    pub fn choose<C: Console>(self, ui: &C) -> Result<Option<PathBuf>, C::Error> {
-        if let Some(dir) = self.given {
-            if !dir.is_dir() {
-                if self.dry_run {
-                    ui.say(&format!(
-                        "(dry run) the folder {} does not exist yet; it would be created.",
-                        dir.display()
-                    ))?;
-                } else if ui.confirm(
-                    &format!("The folder {} does not exist. Create it?", dir.display()),
-                    self.yes,
-                )? {
-                    ui.create(&dir)?;
-                } else {
-                    ui.fail("no BeamNG.drive user folder.")?;
-                    return Ok(None);
-                }
-            }
-            return Ok(Some(dir));
-        }
-        let found = self.candidates;
-        if found.is_empty() {
-            let usual = if self.windows {
-                r"%LOCALAPPDATA%\BeamNG\BeamNG.drive\current".to_owned()
-            } else {
-                format!("~/.local/share/BeamNG/BeamNG.drive/current (native) or Steam's compatdata/{}/pfx/.../AppData/Local/BeamNG/BeamNG.drive/current (Proton)",self.app_id)
-            };
-            ui.fail(&format!("could not find your BeamNG.drive user folder.\n  Start BeamNG.drive once (it creates the folder), then run this again.\n  It is usually {usual}.\n  In the game: Options > Other > 'User folder' shows where it is; or pass it with\n  python install.py --user-dir \"<that folder>\""))?;
-            return Ok(None);
-        }
-        if found.len() == 1 {
-            ui.say(&format!("BeamNG.drive user folder: {}", found[0].display()))?;
-            return Ok(found.into_iter().next());
-        }
-        ui.say("Found more than one BeamNG.drive user folder:")?;
-        for (i, d) in found.iter().enumerate() {
-            ui.say(&format!("  {}. {}", i + 1, d.display()))?;
-        }
-        if self.yes {
-            ui.say(&format!(
-                "Using the first one (--yes): {}",
-                found[0].display()
-            ))?;
-            return Ok(found.into_iter().next());
-        }
-        let prompt = format!(
-            "Which one does your game use? [1-{}, Enter = 1] ",
-            found.len()
-        );
-        loop {
-            let n = ui.number(&prompt)?;
-            if (1..=found.len()).contains(&n) {
-                return Ok(found.into_iter().nth(n - 1));
-            }
-            ui.say("Please type one of the numbers.")?;
-        }
-    }
 }
 
 #[cfg(test)]

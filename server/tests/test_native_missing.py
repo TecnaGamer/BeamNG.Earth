@@ -14,7 +14,7 @@ BLOCKED = ("import runpy, sys; sys.modules['earthfast'] = None; script = sys.arg
 
 
 class NativeMissingTest(unittest.TestCase):
-    def check(self, script, *args):
+    def check(self, script, *args, folder=True):
         with tempfile.TemporaryDirectory() as home:
             user = os.path.join(home, "user")
             old = os.path.join(user, "mods", "unpacked", "beamng_earth", "old.txt")
@@ -25,7 +25,7 @@ class NativeMissingTest(unittest.TestCase):
             env.update(HOME=home, USERPROFILE=home, LOCALAPPDATA=os.path.join(home, "local"), CI="1",
                        PYTHONDONTWRITEBYTECODE="1")
             r = subprocess.run([sys.executable, "-B", "-c", BLOCKED, os.path.join(ROOT, script), ROOT,
-                                "--user-dir", user, *args], env=env, cwd=home, stdin=subprocess.DEVNULL,
+                                *(["--user-dir", user] if folder else []), *args], env=env, cwd=home, stdin=subprocess.DEVNULL,
                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=120)
             out = r.stdout
             log = os.path.join(home, ".cache", "beamng-earth", "logs", "launcher.log")
@@ -42,6 +42,9 @@ class NativeMissingTest(unittest.TestCase):
 
     def test_installer(self):
         self.check("install.py", "--no-venv", "--yes")
+
+    def test_installer_looking_for_the_folder(self):
+        self.check("install.py", "--no-venv", "--yes", folder=False)
 
     def test_launcher(self):
         self.check("launcher.py", "--no-game", "--no-terminal", "--no-update-check")
