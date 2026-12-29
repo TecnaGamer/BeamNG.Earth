@@ -804,6 +804,7 @@ class Imagery:
         self._lru = OrderedDict()           # (source, z, x, y) -> Tile, or None (404)
         self._export_locks = {}             # export parent -> its fetch lock (_download_export)
         self._rock_near = (None, [])        # rock_keys' last answer
+        self._photo_ok, self._photo_bad = {}, set()     # photo_settled: key -> the file read whole; damaged once
         self._rock_again = 0.0              # warm(): an unchanged list of rock photos is looked at again then
         self._warm_want = []                # warm(): lazy tiles ahead of the player, nearest first
         self._warm_cv = threading.Condition()
@@ -1274,6 +1275,38 @@ class Imagery:
         """A source tile is on disk or known to be missing there (a remembered 404: missindex)."""
         jpg, miss = self._paths(*key)
         return os.path.exists(jpg) or missindex.known(miss)
+
+    def photo_settled(self, key):
+        """on_disk_or_missing for the rock's photo, its file read once: a damaged one is dropped, to be fetched again;
+        damaged again, it is remembered as missing (asked for again after the host's miss_ttl)."""
+        path, miss = self._paths(*key)
+        try:
+            stamp = os.stat(path).st_mtime_ns
+        except OSError:
+            return missindex.known(miss)
+        if self._photo_ok.get(key) == stamp:
+            return True
+        try:
+            with Image.open(path) as im:
+                im.convert("RGB")
+        except FileNotFoundError:           # (evicted a moment ago)
+            return False
+        except (OSError, ValueError, SyntaxError):
+            again = key in self._photo_bad
+            self._photo_bad.add(key)
+            if again:
+                missindex.record(miss, self.disk)
+            self._drop_file(path)
+            return again
+        self._photo_ok[key] = stamp
+        return True
+
+    def _drop_file(self, path):
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+        self.disk.forget(path)
 
     def _on_disk(self, key):
         src, z, x, y = key

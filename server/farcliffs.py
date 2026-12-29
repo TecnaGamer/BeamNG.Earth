@@ -266,14 +266,16 @@ def _ledge_weight(built, step, up):
 ROCK_FACTOR = 1.6      # the far rock layer's baseColorFactor (cliffmaterials.lua); the near wall's is 1
 
 
-def _rock_tint(cache_dir, lat, lon):
+def _rock_tint(cache_dir, lat, lon, built=None):
     """The near wall's own colour (cliffcolors.rock_field) for the far rock layer. A photo still to come: the tile is
-    not kept; none there: kept for a day."""
+    not kept, and says so (built.rock_pending: rockheal.py); none there: kept for a day."""
     import cliffcolors
     import revisit
     rgb, missing = cliffcolors.rock_field(cache_dir, lat, lon)
     if missing == 2:
         revisit.fault(here=True)
+        if built is not None:
+            built.rock_pending = True
     elif missing:
         import sheerrock
         revisit.expires(time.time() + sheerrock.NO_PHOTO_KEEP_S, here=True)
@@ -354,7 +356,7 @@ def projected(built, frame, uv, uv2, material, surface, texture, cache_dir=None)
     vtx, rock, chart = sheerrock.chart(pos, tris, normals, lat, lon, height, np.zeros_like(pos))
     photo = cliffcolors.srgb(rgb) * 255 if broad else rgb
     gain = weight[:, None]
-    target = _rock_tint(cache_dir, lat, lon)
+    target = _rock_tint(cache_dir, lat, lon, built)
     if broad:
         bands, _, _ = sheerrock.mineral(lat, lon, height)
         target = cliffcolors.hold_hue(target * bands[:, None], 255. / ROCK_FACTOR)

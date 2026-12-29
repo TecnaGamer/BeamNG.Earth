@@ -1126,7 +1126,7 @@ def _shape_geometry(built, material, uvs, uvs2, cliff_frame=None, cliff_surface=
     """Shared geometry for direct writes and cached shape restoration. cliff_cache: the cache folder whose photos
     colour projected rock."""
     from cliffsettings import SETTINGS
-    built.cliff_colors = False
+    built.cliff_colors = built.rock_pending = False
     if SETTINGS.projected and cliff_frame is not None and cliff_texture is not None and uvs2 is not None:
         import farcliffs
         uvs, uvs2 = _skirt_uvs(built, uvs, uvs2)

@@ -68,6 +68,21 @@ def rock_source():
     return ()
 
 
+def rock_tiles(south, west, north, east):
+    """The photo tiles (x, y) at rock_source's zoom that rock_field may read for points inside a box, sorted."""
+    import math
+    import dmath
+    import imagery
+    source = rock_source()
+    if not source:
+        return []
+    pad = (GRID_M + RADIUS_M + REGIONAL_GRID_M + REGIONAL_RADIUS_M) / 111000.
+    wide = pad / max(.05, dmath.cos(math.radians(max(abs(south), abs(north)))))
+    x0, y0 = imagery.mercator_px(north + pad, west - wide, source[1])
+    x1, y1 = imagery.mercator_px(south - pad, east + wide, source[1])
+    return [(x, y) for y in range(int(y0 // 256), int(y1 // 256) + 1) for x in range(int(x0 // 256), int(x1 // 256) + 1)]
+
+
 @lru_cache(maxsize=96)
 def _tile(path, stamp):
     with Image.open(path) as im:
