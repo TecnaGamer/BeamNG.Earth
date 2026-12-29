@@ -884,3 +884,8 @@ it affects).
 ## License
 Code: MIT, see [LICENSE](LICENSE). BeamNG.drive is a trademark of BeamNG GmbH; this is an unofficial
 fan project and contains no BeamNG assets.
+
+Not covered by the MIT license: the rumble strip recording
+`mod/beamng_earth/levels/beamng_earth/art/sound/rumble_strip.ogg`, Copyright © ProxyFirewall202, may be redistributed only
+as part of BeamNG.Earth (see [CREDITS.md](CREDITS.md#audio-assets)). Leave it out if you reuse this project's code
+elsewhere.

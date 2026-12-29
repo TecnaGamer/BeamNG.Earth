@@ -1078,7 +1078,11 @@ local refused = false
 for _, w in ipairs(statusLog) do if w:match('Unexpected terrain_ready %(size 1024%)') then refused = true end end
 T.check(refused and #received('prepare_terrain') > 0, 'a 1024² terrain in a 512 session is refused')
 -- a level change in a 512 session: the flat start block is the 512² one
+local rumbleResets, rumbleReset = 0, core._rumble.reset
+core._rumble.reset = function() rumbleResets = rumbleResets + 1; rumbleReset() end
 core.onClientEndMission()
+T.check(rumbleResets == 1, 'the level ends: the rumble strip sounds, which loop, are stopped')
+core._rumble.reset = rumbleReset
 local impFlat = calls.importMaps
 core.onClientStartMission()
 T.check(calls.importMaps == impFlat + 1 and tb.lastImport.path:match('beamngEarth_flat_512%.png$') ~= nil,
@@ -1601,6 +1605,15 @@ do -- the clearance helpers (PR #1281): the car whose map arrived gets the ones 
   T.check(#loads == 1 and loads[1] == 'beamngEarth_maneuverClearance', 'a traffic car loads the one that is on')
   extensions, ai = oldExt, oldAi
   st.inOurLevel, getObjectByID, gps.onVehicleMapmgrUpdate, S.get = wasWorld, oldGet, oldAck, oldS
+end
+do -- paused between a rebase's two phases: the rumble loop is told to stop, not left sounding for the whole pause
+  local st, old, calls = core._state(), core._rumble, {}
+  core._rumble = { update = function(_, _, running) calls[#calls + 1] = running end, reset = function() end }
+  local was, paused = st.rebasing, st.paused
+  st.rebasing = { wait = 2, waited = 0 }
+  core.onUpdate(0.05, 0)
+  T.check(#calls == 1 and calls[1] == false and st.rebasing.wait == 2, 'paused in a rebase: the rumble sound fades')
+  core._rumble, st.rebasing, st.paused = old, was, paused
 end
 -- the settings page's "Restart world server": the hello comes at the main menu, a level starts (and ends) after it;
 -- the server's start-time settings and its restart capability outlive both (the user, 2026-11-15: no button)

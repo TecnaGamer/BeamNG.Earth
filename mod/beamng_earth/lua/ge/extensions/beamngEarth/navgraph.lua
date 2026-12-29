@@ -908,10 +908,11 @@ local function closestRoad(x, y, z)
   -- (findClosestRoad's distance is 3D, the probe at the player's height: measured in the plane here)
   local t = math.max(0, math.min(1, ((x - i.pos.x) * ex + (y - i.pos.y) * ey) / (l * l)))
   local qx, qy = i.pos.x + t * ex, i.pos.y + t * ey
+  local r0 = e.inRadius or 3.5
   return { dist = math.sqrt((x - qx) ^ 2 + (y - qy) ^ 2), dx = ex / l, dy = ey / l, oneWay = e.oneWay,
     speedLimit = e.speedLimit, posted = e.posted, rough = e.rough == true, drivability = e.drivability,
-    lateral = (ex * (y - qy) - ey * (x - qx)) / l, halfWidth = (e.inRadius or 3.5) +
-      ((e.outRadius or e.inRadius or 3.5) - (e.inRadius or 3.5)) * t, rumble = e.rumble == true,
+    lateral = (ex * (y - qy) - ey * (x - qx)) / l, halfWidth = r0 + ((e.outRadius or r0) - r0) * t,
+    rumble = e.rumble == true, x0 = i.pos.x, y0 = i.pos.y, len = l, r0 = r0, r1 = e.outRadius or r0,
     edgeKey = tostring(e.inNode or n1) .. ':' .. tostring(e.outNode or n2) }
 end
 
@@ -925,10 +926,14 @@ end
 
 -- Lane-departure strip metadata for the rumble audio. The server only marks selected country/road classes; only the
 -- centerline of an undivided carriageway and its outer edges are candidates (never same-direction lane separators).
-function M.rumbleLineAt(x, y, z)
+-- margin: how far beyond the road's edge still counts (1.5 m). The segment comes with it (start x0, y0, direction dx, dy,
+-- length len, half-widths r0 to r1), so that rumble.lua can place a tyre on it again without another lookup.
+function M.rumbleLineAt(x, y, z, margin)
   local r = closestRoad(x, y, z)
-  if not r or not r.rumble or r.dist > 20 or r.halfWidth < 2 then return nil end
-  return { lateral = r.lateral, halfWidth = r.halfWidth, oneWay = r.oneWay, edgeKey = r.edgeKey }
+  -- Wheel-contact probes should stay within this road's footprint; the old 20 m gate could match a nearby
+  -- eligible road while the tyre was on a different surface and make the cue appear offset from the line.
+  if not r or not r.rumble or r.dist > math.max(3, r.halfWidth + (margin or 1.5)) or r.halfWidth < 2 then return nil end
+  return r
 end
 local oncomingTurn = false
 
