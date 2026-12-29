@@ -95,7 +95,7 @@ class ServerTest(unittest.TestCase):
         s.out_dir, s.layout, s.tone, s.far_pool = "out", LAY, 1.0, mock.Mock()
         s.imagery = types.SimpleNamespace(chain=[], leaf_on=True, season_mode="auto", fetch_needed=lambda *a, **k: True)
         s.tile_tex_px = lambda anchor, tile: 512
-        s.far_snow = lambda anchor, tile: None
+        s.far_snow = lambda anchor, tile, px=None: None
         s.worker_retex = lambda: False
         s.tex_rev = {}
         s.coarse_imagery = lambda: s.imagery
