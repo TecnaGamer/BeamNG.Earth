@@ -401,6 +401,379 @@ do
   for nm, m in pairs(many) do m:delete(); many[nm] = nil end
   W.reset()
 end
+-- The first rain with an empty shader cache (tq 757: 1.6-1.8 s in one frame on the Steam Deck, the puddle material's
+-- shaders built when a view first drew it): the puddles must have been drawn before it, in the view of the moment, with
+-- the look's own cubemap on and not one texel of the real atlas passing the game's alpha test; bounded, tried again
+-- where no puddle was near, nothing more once both views are done.
+do
+  -- the atlas as the game samples it (tools/make_puddle_atlas.py: every mip's texels by value, after the BC4 round trip)
+  local fh = assert(io.open(dir .. '/fixtures/puddle_atlas.json', 'r'))
+  local atlas = dofile(dir .. '/minijson.lua').decode(fh:read('*a'))
+  fh:close()
+  fh = assert(io.open(dir .. '/../beamng_earth/levels/beamng_earth/art/shapes/beamngEarth/puddles.materials.json', 'r'))
+  local def = dofile(dir .. '/minijson.lua').decode(fh:read('*a'))[W.PUDDLE_MAT]
+  fh:close()
+  local src = assert(io.open(dir .. '/../texture_sources/' .. atlas.source, 'rb'))
+  local bytes = src:read('*a')
+  src:close()
+  local bit = require('bit')
+  local crc = -1
+  for i = 1, #bytes do
+    crc = bit.bxor(crc, bytes:byte(i))
+    for _ = 1, 8 do crc = bit.bxor(bit.rshift(crc, 1), bit.band(0xEDB88320, -bit.band(crc, 1))) end
+  end
+  check(#bytes == atlas.bytes and bit.bnot(crc) % 2 ^ 32 == atlas.crc32,
+    'the atlas changed: tools/make_puddle_atlas.py --values-only')
+  -- (permutations.h.hlsl processVisibility: clip(material.opacity - alphaTestValue) keeps 0 and up; defaultMat.hlsl
+  -- processLayers: opacity = the layer's opacity factor x the opacity map)
+  local function texels(ref, factor)
+    local n = 0
+    for _, level in ipairs(atlas.levels) do
+      for v = 0, 255 do if factor * v / 255 - ref / 255 >= 0 then n = n + level[v + 1] end end
+    end
+    return n
+  end
+  check(texels(255, 1) > 5000, 'the threshold 255 alone does not hide the atlas (' .. texels(255, 1) .. ' texels)')
+  check(texels(def.alphaRef, def.Stages[1].opacityFactor or 1) == 0, 'the material\'s own definition: unseen as well')
+  local d1 = def.Stages[1]
+  check(W.V1_LOOK and W.V1_LOOK.base == table.concat(d1.baseColorFactor, ' ') and tonumber(W.V1_LOOK.rough) == d1.roughnessFactor
+    and tonumber(W.V1_LOOK.metal) == d1.metallicFactor and d1.cubemap == nil, 'the old look: the definition\'s own fields')
+  fh = assert(io.open(dir .. '/../beamng_earth/levels/beamng_earth/main/MissionGroup/Sky/items.level.json', 'r'))
+  check(fh:read('*a'):match('"globalEnviromentMap":"([^"]*)"') == W.LEVEL_ENV, 'and the level\'s own environment map')
+  fh:close()
+  local pm = scenetree.findObject(W.PUDDLE_MAT)
+  -- (the engine can put a material back to its definition when a shape loads later: winterroad.lua's check)
+  local function engineReset(factor)
+    pm:setField('alphaRef', 0, tostring(def.alphaRef))
+    pm:setField('opacityFactor', 0, tostring(factor or def.Stages[1].opacityFactor or 1))
+    pm:setField('baseColorFactor', 0, table.concat(def.Stages[1].baseColorFactor, ' '))
+    pm:setField('roughnessFactor', 0, tostring(def.Stages[1].roughnessFactor))
+    pm:setField('metallicFactor', 0, tostring(def.Stages[1].metallicFactor))
+    pm:setField('cubemap', 0, '')
+  end
+  local function lookOn()
+    return pm.fields.baseColorFactor == (W.v2 and W.V2_LOOK.base or '0.36 0.39 0.44 1')
+      and ((pm.fields.cubemap or '') ~= '') == W.v2
+  end
+  local function drawnNow() return texels(tonumber(pm.fields.alphaRef), tonumber(pm.fields.opacityFactor) or 1) end
+  if not scenetree.findObject('bne_wetsky_clear_city') then S.newObject('CubemapData'):registerObject('bne_wetsky_clear_city') end
+  local cam, near757, loading, shown, calls, hides, looks = 'orbit', false, false, false, 0, 0, 0
+  local shownS, seen, frames = 0, 0, {}     -- s drawn while dry; the most texels passing; frames drawn per view
+  local ambience, ambWas = require('beamngEarth/ambience'), nil
+  ambWas, ambience.cabinCam = ambience.cabinCam, function() return cam == 'cabin' end
+  local camWas = rawget(_G, 'core_camera')
+  core_camera = { getPosition = function() return vec3(5, 6, 7) end, getForward = function() return vec3(0, 1, 0) end }
+  local askedBehind = {}
+  package.loaded['beamngEarth/roads'] = {
+    puddleAhead = function(p, d, r, behind)
+      looks = looks + 1
+      askedBehind[cam] = behind == true
+      return near757 and p.x == 5 and d.y == 1 and r > 0
+    end,
+    setPuddles = function(on) shown = on; calls = calls + 1; if not on then hides = hides + 1 end end }
+  package.loaded['beamngEarth/loadprogress'] = { active = function() return loading end }
+  local function storm() return { msg = { rainMmH = 15, code = 95, tempC = 17, cover = { low = 100 } }, src = 'preset', key = 'storm@757', tC = 17 } end
+  local function frame(dt, rain, on)
+    W.update(dt, rain or 0, on ~= false, false, W.v2 and (rain or 0) > 0 and storm or nil)
+    if shown then
+      frames[cam], shownS = (frames[cam] or 0) + 1, shownS + dt
+      if (rain or 0) == 0 then seen = math.max(seen, drawnNow()) end
+    end
+  end
+  local function run(seconds, rain, on) for _ = 1, seconds * 10 do frame(0.1, rain, on) end end
+  local function untilShown(seconds) for _ = 1, seconds * 10 do if shown then return end; frame(0.1) end end
+  local function fresh()
+    W.reset()
+    W._setOwn(0)
+    engineReset(1)       -- (the engine's own default factor: the warm-up must not count on the definition's)
+    cam, near757, loading, shown, calls, looks, shownS, seen, frames = 'orbit', true, false, false, 0, 0, 0, 0, {}
+  end
+  local S2 = W.CHECK_S + 0.2
+  for _, v2 in ipairs({ true, false }) do
+    W.setV2(v2)
+    fresh()
+    near757, loading = false, true
+    run(6)
+    check(calls == 0, 'no puddle near yet: nothing drawn')
+    near757 = true
+    run(20)
+    check(shown and (frames.orbit or 0) > 50, 'loading: the puddles drawn')
+    check(seen == 0, 'and not one texel of the atlas passes (' .. seen .. ')')
+    check(lookOn(), 'the new look: drawn with its own cubemap (its shaders); the old one: without')
+    loading = false
+    run(2 * S2)
+    check(not shown and not W.active(), 'loaded: hidden again, nothing left')
+    cam = 'cabin'
+    run(S2)
+    check(shown and seen == 0, 'the first look from the seat: drawn there too, unseen')
+    run(10 * S2)
+    check(not shown and calls == 4 and (frames.cabin or 0) > 50, 'hidden again')
+    check(askedBehind.cabin and not askedBehind.orbit, 'from the seat: puddles behind too (the mirrors)')
+    local writes, looked = W.writes, looks
+    for _ = 1, 3 do cam = 'orbit'; run(20); cam = 'cabin'; run(20) end
+    check(calls == 4 and W.writes == writes and looks == looked and not W.active(), 'dry and steady, any view: nothing more')
+    -- the rain after it: every step's puddles as the atlas gives them at the factor 1
+    W._setOwn(1)
+    for _ = 1, 12 do
+      frame(W.CHECK_S, 20)
+      if shown then
+        check(drawnNow() == texels(W.puddleRefShown(), 1) and drawnNow() > 5000, 'rain: the real puddles in full')
+      end
+    end
+    check(shown and tonumber(pm.fields.alphaRef) < 255, 'the rain shows them')
+
+    -- one long freeze is one look, not the whole warm-up
+    fresh()
+    run(S2)
+    check(shown, 'drawn')
+    for _ = 1, W.WARM_N + 2 do frame(12) end
+    check(shown, '12 s frames: still drawn, however many')
+    run(2 * S2)
+    check(shown, 'and for some steady looks after it')
+    run(6 * S2)
+    check(not shown, 'then done')
+
+    -- a load that drags on: bounded
+    fresh()
+    loading = true
+    run(600)
+    check(not shown and shownS < 90, 'a 10 min load: drawn a bounded time (' .. shownS .. ' s)')
+    loading = false
+    local c0 = calls
+    run(120)
+    check(calls == c0, 'and done: the puddles were near')
+
+    -- no puddle near, or gone before the view had them: not done, looked for again, ever less often
+    fresh()
+    near757 = false
+    run(600)
+    check(calls == 0 and looks > 3 and looks < 40, 'no puddle near for 10 min: not drawn, ' .. looks .. ' looks')
+    near757 = true
+    untilShown(W.WARM_RETRY_S + 3 * S2)
+    check(shown and seen == 0, 'near at last: drawn')
+    near757 = false
+    run(600)
+    check(not shown and shownS < 90, 'driven away: given up')
+    near757 = true
+    untilShown(W.WARM_RETRY_S + 3 * S2)
+    check(shown, 'not done: tried again')
+    run(10 * S2)
+    c0 = calls
+    run(200)
+    check(not shown and calls == c0, 'and done')
+    -- never settling (on slow frames, no look counts): all tries together bounded
+    fresh()
+    for _ = 1, 4000 do frame(5) end
+    check(not shown and shownS / 5 < 200, 'no steady frame: given up (' .. shownS / 5 .. ' frames drawn)')
+
+    -- a material whose factor the engine does not give, or does not keep: not drawn at all, better the stall
+    fresh()
+    pm.fields.opacityFactor = nil
+    run(60)
+    check(calls == 0, 'no opacity factor: no warm-up')
+    fresh()
+    local set = pm.setField
+    pm.setField = function(o, k, i, v) if k ~= 'opacityFactor' then return set(o, k, i, v) end end
+    run(60)
+    check(calls == 0, 'a factor not kept: no warm-up')
+    pm.setField = nil
+    pm.setField = set
+    -- a wet world left behind: made unseen before it is drawn
+    fresh()
+    pm:setField('alphaRef', 0, '15')
+    run(S2)
+    check(shown and seen == 0, 'a wet world before: unseen all the same')
+
+    -- the engine puts the material back to its definition while the warm-up draws it (skins still loading): never seen,
+    -- the look (its shaders) on again at the next check, and looked at from the start
+    fresh()
+    loading = true
+    run(3)
+    check(shown and lookOn(), 'loading: drawn')
+    engineReset()
+    run(S2)
+    check(shown and seen == 0 and lookOn(), 'back at its definition: unseen all the same, the look on again')
+    -- ... shortly before its end: looked at from the start
+    fresh()
+    run(W.WARM_N * S2)
+    check(shown, 'nearly done')
+    engineReset(1)
+    run((W.WARM_N - 1) * S2)
+    check(shown and drawnNow() == 0, 'put back meanwhile: looked at from the start')
+    run(3 * S2)
+    check(not shown, 'then done')
+    fresh()
+    loading = true
+    run(S2)
+    -- ... to values that would be seen: unseen again at the next check, once
+    engineReset(1)
+    run(S2)
+    check(shown and drawnNow() == 0 and lookOn(), 'a visible state: unseen again at the next check')
+    local w0 = W.writes
+    run(5 * S2)
+    check(shown and W.writes == w0, 'and nothing written after it')
+    -- ... and an engine that does not take the factor any more: hidden, for good
+    local setF = pm.setField
+    engineReset(1)
+    pm.setField = function(o, k, i, v) if k ~= 'opacityFactor' then return setF(o, k, i, v) end end
+    run(S2)
+    check(not shown and not W.active(), 'visible and not to be mended: hidden')
+    c0, w0 = calls, W.writes
+    run(200)
+    pm.setField = nil
+    pm.setField = setF
+    check(calls == c0 and W.writes == w0, 'and not drawn again')
+
+    -- the engine puts the material back while it rains: the real puddles again at the next check
+    fresh()
+    W._setOwn(1)
+    for _ = 1, 15 do W._setOwn(1); frame(W.CHECK_S, 20) end
+    local full = drawnNow()
+    check(shown and full == texels(W.puddleRefShown(), 1) and full > 5000 and lookOn(), 'rain: the puddles in full')
+    w0 = W.writes
+    engineReset()
+    W._setOwn(1)
+    frame(W.CHECK_S, 20)
+    check(shown and drawnNow() == full and lookOn() and W.writes == w0 + 1, 'back at its definition in the rain: mended, one write')
+    for _ = 1, 10 do W._setOwn(1); frame(W.CHECK_S, 20) end
+    check(W.writes == w0 + 1, 'steady rain: no more writes')
+    -- ... where it does not keep what is written: tried again, ever less often, up to about a minute apart
+    local function refuse(on)
+      pm.setField = nil
+      pm.setField = on and function(o, k, i, v) if k ~= 'opacityFactor' then return setF(o, k, i, v) end end or setF
+    end
+    local function soak(n)     -- n checks in steady full rain -> the checks at which something was written
+      local at = {}
+      for i = 1, n do
+        local w1 = W.writes
+        W._setOwn(1)
+        frame(W.CHECK_S, 20)
+        if W.writes > w1 then at[#at + 1] = i end
+      end
+      return at
+    end
+    engineReset()
+    refuse(true)
+    local at = soak(600 / W.CHECK_S)
+    local widest = 0
+    for i = 2, #at do
+      widest = math.max(widest, at[i] - at[i - 1])
+      check(at[i] - at[i - 1] >= math.max(2, i > 2 and at[i - 1] - at[i - 2] or 0), 'try ' .. i .. ': after no shorter a wait')
+    end
+    check(at[1] == 1 and #at >= 10 and #at <= 16 and widest * W.CHECK_S <= 70,
+      'not kept for 10 min: ' .. #at .. ' tries, at most ' .. widest * W.CHECK_S .. ' s apart')
+    -- ... a working one again (Codex, 2026-12-29: it stayed unseen for the rest of the rain): in full within that minute
+    refuse(false)
+    engineReset()
+    at = soak(70 / W.CHECK_S)
+    check(#at == 1 and drawnNow() == full and lookOn(), 'kept again: the puddles in full, by one write (' .. #at .. ')')
+    engineReset()
+    at = soak(5)
+    check(#at == 1 and at[1] == 1 and drawnNow() == full, 'and a later reset is mended at the next check again')
+    -- ... one that keeps it only until the next look: ever less often too
+    at = {}
+    for i = 1, 100 do
+      engineReset()
+      if #soak(1) > 0 then at[#at + 1] = i end
+    end
+    check(#at <= 10, 'put back at every look: ' .. #at .. ' writes in 100 looks')
+    soak(70 / W.CHECK_S)
+    -- ... and the look switched meanwhile: tried at the next check, whatever the wait had grown to
+    engineReset()
+    refuse(true)
+    soak(100)
+    W.setV2(not v2)
+    refuse(false)
+    engineReset()
+    soak(1)
+    check(drawnNow() > 5000 and lookOn(), 'the look switched while it was not kept: tried at once')
+    W.setV2(v2)
+    soak(20)
+    check(drawnNow() == full and lookOn(), 'and back')
+    -- ... and the look switched before the next check: the other look's real puddles at once
+    engineReset()
+    W.setV2(not v2)
+    check(drawnNow() == texels(W.puddleRefShown(), 1) and drawnNow() > 5000, 'the look switched in the rain: real puddles at once')
+    W.setV2(v2)
+    -- the material loaded only after the rain's last step (the first skin made in the rain): from its definition to it
+    fresh()
+    local find, gone = scenetree.findObject, true
+    scenetree.findObject = function(n) if gone and n == W.PUDDLE_MAT then return nil end return find(n) end
+    for _ = 1, 15 do W._setOwn(1); frame(W.CHECK_S, 20) end
+    gone = false
+    engineReset()
+    for _ = 1, 2 do W._setOwn(1); frame(W.CHECK_S, 20) end
+    scenetree.findObject = find
+    check(shown and drawnNow() == full and lookOn(), 'the material loaded late in the rain: the puddles in full')
+
+    -- puddles near, but no material: looked for less often, as where no puddle is near; found when it comes
+    fresh()
+    gone = true
+    scenetree.findObject = function(n) if gone and n == W.PUDDLE_MAT then return nil end return find(n) end
+    run(600)
+    check(calls == 0 and looks > 3 and looks < 40, 'no material for 10 min: ' .. looks .. ' looks')
+    gone = false
+    untilShown(W.WARM_RETRY_S + 3 * S2)
+    scenetree.findObject = find
+    check(shown and seen == 0, 'the material there at last: drawn')
+
+    -- a reload of the extension with the scene left as it is (its state gone, the material as it was): the other look
+    -- must not take the applied one for the material's own
+    fresh()
+    run(2 * S2)
+    check(shown and lookOn(), 'drawn with the look')
+    W.reset()
+    run(2 * S2)
+    W.setV2(not v2)
+    run(2 * S2)
+    check(lookOn(), 'reloaded while dry, then the other look: its own fields')
+    -- ... and one that comes up with the other look
+    W.setV2(true)
+    fresh()
+    local li = scenetree.findObject('theLevelInfo')
+    li:setField('globalEnviromentMap', 0, W.LEVEL_ENV)
+    for _ = 1, 15 do W._setOwn(1); frame(W.CHECK_S, 20) end
+    check(li.fields.globalEnviromentMap == 'bne_wetsky_overcast_city', 'the storm\'s sky on the level')
+    W.reset()
+    W.v2 = v2
+    for _ = 1, 15 do W._setOwn(1); frame(W.CHECK_S, 20) end
+    check(lookOn() and drawnNow() == full, 'reloaded in the new look\'s rain: the look of the setting')
+    W.setV2(false)
+    check(lookOn() and (not v2 or li.fields.globalEnviromentMap == W.LEVEL_ENV), 'and off: the material\'s and the level\'s own')
+    W.setV2(v2)
+
+    -- rain while it is on: the puddles stay, never hidden and shown again
+    fresh()
+    run(3)
+    check(shown and calls == 1, 'drawn before the rain')
+    W._setOwn(1)
+    hides = 0
+    frame(W.CHECK_S, 10)
+    run(20, 10)
+    check(shown and drawnNow() > 5000 and hides == 0, 'the rain shows them, and they stay')
+    -- the other look: ended, begun again
+    fresh()
+    run(3)
+    W.setV2(not v2)
+    check(not shown, 'the look changed: hidden, its shaders from the start')
+    run(3)
+    check(shown and seen == 0, 'and drawn again')
+    W.setV2(v2)
+    -- the wet look switched off meanwhile, or the weather
+    fresh()
+    run(3)
+    check(shown, 'drawn')
+    run(3, 0, false)
+    check(not shown, 'the wet look off: hidden at once')
+    run(3)
+    W.restoreAll()
+    check(not shown, 'the weather off: hidden')
+  end
+  ambience.cabinCam, core_camera = ambWas, camWas
+  package.loaded['beamngEarth/roads'], package.loaded['beamngEarth/loadprogress'] = nil, nil
+  W.setV2(false)
+  W.reset()
+end
 check(W.puddleRefV2(0, 12) == 255 and W.puddleRefV2(1, 12) == W.V2_REF[1] and W.puddleRefV2(12, 12) == W.V2_REF[2],
   'new steps: thresholds')
 check(W.skyCube({ rainMmH = 1 }, true) == 'bne_wetsky_overcast_city' and W.skyCube({ cover = { low = 10 } }, false)

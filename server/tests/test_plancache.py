@@ -800,8 +800,13 @@ class RoadStageTest(unittest.TestCase):
         return g, self.cells(g, la, lo), la, lo, state
 
     def late_state(self, md):
-        """A process of the late pool (blockworker._State, _LATE): what late_plan and the late geotile builds run in."""
+        """A process of the late pool (blockworker._State, _LATE): what late_plan and the late geotile builds run in.
+        Late ground is on here (off by default): late_plan then compares, and answers with the changed boxes."""
         import blockworker
+        import lateground
+        on = mock.patch.object(lateground, "ON", True)
+        on.start()
+        self.addCleanup(on.stop)
 
         class Dem:
             def sample(self, lat, lon, zoom, progress=None):
@@ -837,11 +842,11 @@ class RoadStageTest(unittest.TestCase):
         tried = st.late_resets
         state["fail"] = False                       # (the elevation is there now)
         for key in keys:
-            self.assertIs(blockworker.late_plan(*key), True, "kept after the late retry")
+            self.assertEqual(blockworker.late_plan(*key), [], "kept after the late retry, the same ground")
         self.assertEqual(st.late_resets, tried, "nothing short: the state is kept and used again")
         self.assertTrue(st.plan_store.shared.fresh)
         self.assertFalse(g.shared.fresh)
-        self.assertIs(blockworker.late_plan(*keys[0]), True, "kept before: answered at once")
+        self.assertEqual(blockworker.late_plan(*keys[0]), [], "kept before: answered at once")
         os.environ[plancache.RUN_ENV] = "next"      # (a later run reads the kept plans)
         z2 = self.grader(FakeMD(features([[(-300, 20), (300, 20)], [(0, -300), (0, 300)]],
                                          ["residential", "secondary"]))).apply(la, lo, np.zeros(50))
@@ -885,7 +890,7 @@ class RoadStageTest(unittest.TestCase):
             return got
         with mock.patch.object(plancache.PlanCache, "load", load):
             for key in keys:
-                self.assertIs(blockworker.late_plan(*key), True)
+                self.assertIsInstance(blockworker.late_plan(*key), list)
             # (a late geotile's build: its frame's grader, the process's store)
             seen = []
 
@@ -2523,7 +2528,7 @@ class AirportTagTest(unittest.TestCase):
     earthd's tunnel_raw and the tunnel chain stores' raw: ground(..., airports=False), as tq410 left the bus yards out),
     so no road plan depends on the airports: every cell keeps dev's plans key with airports on or off, near a runway
     too, takes baked, decided and shared plans and shares its own as on dev (the per-cell tag of Codex r1 F2,
-    airportgrade.cell_tags / ACTIVE / plancache.airport_tags, is gone). PLANS_FORMAT 183 and FACTS_FORMAT 62."""
+    airportgrade.cell_tags / ACTIVE / plancache.airport_tags, is gone). PLANS_FORMAT 185 and FACTS_FORMAT 62."""
 
     def setUp(self):
         import airportgrade
@@ -2572,12 +2577,12 @@ class AirportTagTest(unittest.TestCase):
                              f"cell {k}: dev's key whatever the airports")
 
     def test_far_cells_keep_devs_pinned_key(self):
-        """PLANS_FORMAT 183 and FACTS_FORMAT 62 (GitHub #1768, #1785), and cells keep the very key dev gave them (literals made on dev
+        """PLANS_FORMAT 185 (the fourth tunnel batch) and FACTS_FORMAT 62 (GitHub #1768, #1785), and cells keep the very key dev gave them (literals made on dev
         d8f3237ec's plancache, the format marker pinned: plans_switches_key reads BNE_*); the runway's cells the dev
         formula above."""
         import revisit
         import roads
-        self.assertEqual((plancache.PLANS_FORMAT, roads.FACTS_FORMAT), (183, 62))
+        self.assertEqual((plancache.PLANS_FORMAT, roads.FACTS_FORMAT), (185, 62))
         want = {(14, 8465, 5957): "876996ba20b2cfce2ee3906f729522b807605eac",     # no airport near
                 (14, 8511, 5891): "a63ef6fee58fdaed2163221123a4c8a06fcbbfd4"}     # past the runway's reach
         self.assertEqual(sorted(want), sorted((self.key_far, self.key_out)))

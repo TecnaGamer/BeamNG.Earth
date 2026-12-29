@@ -8,6 +8,8 @@ mod geometry;
 pub(super) use geometry::length;
 
 /// Circle radius in metres from the first two columns of a ring's points.
+/// roads.ring_radius's circle of a ring's points ll (k, 2: lon, lat): its radius in m, None for fewer than 5 points, a
+/// fit off by more than 15 % of its radius, or a radius outside 3-80 m.
 #[pyfunction]
 pub fn ring_radius(ll: CArr2<'_, f64>) -> PyResult<Option<f64>> {
     let p = ll.as_array();
