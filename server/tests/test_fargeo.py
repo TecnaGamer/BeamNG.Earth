@@ -269,6 +269,10 @@ class TrackerTest(unittest.TestCase):
         c2.bldfar.close()
 
 
+def _crash(_n):
+    os._exit(11)
+
+
 class LeftOutTest(unittest.TestCase):
     """vegetation.Tracker and tiles whose builds keep failing: left out for a while after FAIL_TRIES failures, the others
     go on, then tried again; the network's errors never count."""
@@ -356,18 +360,42 @@ class LeftOutTest(unittest.TestCase):
         self.assertEqual(len(self.tiles(conn)), len(tr.car))
         self.assertFalse(tr.fails)
 
-    def test_the_network_and_a_broken_pool_never_count(self):
+    def test_the_network_and_jobs_that_never_ran_do_not_count(self):
         from concurrent.futures import CancelledError
         import netfetch
         import pools
         self.bad = set(self.nearest(1))
         for make in (lambda: netfetch.FetchFailed("503"), pools.Abandoned, netfetch.RequestCancelled, MemoryError,
-                     lambda: pools.BrokenProcessPool("far job cancelled with its pool"), CancelledError):
+                     lambda: pools.NeverRan("far job cancelled with its pool"), CancelledError):
             self.error, self.asks = make, []
             tr = self.tracker()
             self.drive(tr, Conn(), 60.0)
             self.assertEqual(self.asks.count(*self.bad), 120)
             self.assertFalse(tr.fails or self.bad & tr.sent)
+
+    def test_a_tile_that_kills_its_worker_is_left_out(self):
+        """A real pool: the nearest tile's job ends its process every time; the others come all the same."""
+        import multiprocessing
+        import pools
+        self.bad = set(self.nearest(1))
+        bad, = self.bad
+        with mock.patch.object(pools, "RESPAWN_S", 0.0), mock.patch.object(pools.log, "warning"):
+            pool = pools.RespawningPool("far test", 2, mp_context=multiprocessing.get_context("spawn"))
+            self.addCleanup(pool.shutdown, wait=False, cancel_futures=True)
+
+            def build(*k):
+                self.passed.wait(30.0)
+                self.asks.append(k)
+                pool.submit(_crash if k == bad else abs, 1).result(60)
+                return "/x/b.json", 1, geotiles.centre(*k, geotiles.BRIDGE_Z), 0.0, {}
+            tr, conn = self.tracker(), Conn()
+            with mock.patch.object(self, "build", build):
+                self.drive(tr, conn, 50.0, step=1.0)        # (its companion of the time left out too, for a while)
+                self.assertIn(bad, tr.sent)
+                self.assertLessEqual(self.asks.count(bad), 2 * self.v.FAIL_TRIES)
+                self.assertGreaterEqual(len(self.tiles(conn)), len(tr.car) - 2)
+                self.drive(tr, conn, 60.0, step=1.0)
+        self.assertEqual(len(set(self.tiles(conn))), len(tr.car) - 1, "every other one")
 
     def test_dropped_or_started_afresh(self):
         self.bad = set(self.nearest(1))

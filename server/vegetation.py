@@ -2981,16 +2981,18 @@ class Tracker:
         (LEFT_OUT_S): taken as sent, without a message. Before, it was asked for on the very next pose for good, and as
         the nearest go first, per_pose such tiles by the car held every place: two far bridge squares with a NaN deck
         height, and not one of the 44 round the car came (GitHub #2263). The network's errors never count (OSError:
-        netfetch.FetchError is one), nor a job given up or cancelled, nor one whose process or pool ended under it
-        (BrokenExecutor: every job of the pool gets it, whichever broke it).
+        netfetch.FetchError is one), nor a job given up or cancelled, nor one its pool ended before it ran
+        (pools.NeverRan). One whose process died or hung does count, though another's job may have broken the pool: a
+        tile that breaks it each time would be asked for without end, and none of the others' would come (3 of 46 in a
+        test); one left out for another's fault comes after LEFT_OUT_S.
         Taken as sent, to whoever reads it: progress() counts it done, so what waits for this kind goes on; the mod
         ignores the drop of a key it does not have, and keeps the square's coarser buildings (roads.lua squareFilled),
         as it did while the tile was asked for without end."""
-        from concurrent.futures import BrokenExecutor, CancelledError
+        from concurrent.futures import CancelledError
         import netfetch
         import pools
         log.debug("%s %s %s: %s: %s", self.kind, what, key, type(e).__name__, e)
-        if isinstance(e, (OSError, MemoryError, pools.Abandoned, netfetch.RequestCancelled, BrokenExecutor,
+        if isinstance(e, (OSError, MemoryError, pools.Abandoned, netfetch.RequestCancelled, pools.NeverRan,
                           CancelledError)):
             return
         f = self.fails.setdefault(key, _Fail())
