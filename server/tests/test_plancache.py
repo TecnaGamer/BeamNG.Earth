@@ -647,7 +647,8 @@ class RoadStageTest(unittest.TestCase):
         path = a._stage_path(KEY)
         with open(path + ".claim") as fh:
             f = fh.read().split()
-        f[5] = "0"                                      # (taken long ago on the uptime clock)
+        up = self.uptime_ms()       # (taken long ago on the uptime clock; a machine up for less than the lease, 300 s:
+        f[5] = "0" if up > 300_000 else str(up + 600_000)       # before its restart, past the lease as well)
         with open(path + ".claim", "w") as fh:
             fh.write(" ".join(f))
         self.assertEqual(b.stage_claim(KEY), (None, True), "past its lease: taken over")
@@ -1976,6 +1977,23 @@ class LockTest(unittest.TestCase):
                 return False
             time.sleep(0.02)
 
+    def test_a_full_disk_leaves_no_empty_lock(self):
+        """The lock's file could be made and its holder not written: left there it named no one, so every process that
+        wanted the work waited its whole time for it."""
+        real = os.write
+
+        def write(fd, data):
+            if data.startswith(b"0 ") or b" %d " % os.getpid() in data:
+                raise OSError(28, "No space left on device")
+            return real(fd, data)
+        with mock.patch.object(xproc.os, "write", write):
+            self.assertTrue(self.take(self.lock), "the work is done unlocked")
+        self.assertFalse(os.path.exists(self.lock))
+        self.assertNotIn(self.lock, xproc._HELD)
+        self.assertTrue(self.take(self.lock))
+        self.assertTrue(os.path.exists(self.lock))
+        xproc.release(self.lock)
+
     def test_release_tries_again_while_the_file_is_open_elsewhere(self):
         # Windows: a lock another process has open cannot be removed (WinError 32); a release that gave up at once left
         # the lock behind and every process after it waited (GitHub #435)
@@ -2458,7 +2476,7 @@ class AirportTagTest(unittest.TestCase):
     earthd's tunnel_raw and the tunnel chain stores' raw: ground(..., airports=False), as tq410 left the bus yards out),
     so no road plan depends on the airports: every cell keeps dev's plans key with airports on or off, near a runway
     too, takes baked, decided and shared plans and shares its own as on dev (the per-cell tag of Codex r1 F2,
-    airportgrade.cell_tags / ACTIVE / plancache.airport_tags, is gone). PLANS_FORMAT 114 and FACTS_FORMAT 35 stay."""
+    airportgrade.cell_tags / ACTIVE / plancache.airport_tags, is gone). PLANS_FORMAT 173 and FACTS_FORMAT 47 stay."""
 
     def setUp(self):
         import airportgrade
@@ -2507,12 +2525,12 @@ class AirportTagTest(unittest.TestCase):
                              f"cell {k}: dev's key whatever the airports")
 
     def test_far_cells_keep_devs_pinned_key(self):
-        """PLANS_FORMAT 114 and FACTS_FORMAT 35 stay, and cells keep the very key dev gave them (literals made on dev
+        """PLANS_FORMAT 173 (the branches of 2026-12-27 together) and FACTS_FORMAT 47, and at 114.35 cells keep the very key dev gave them (literals made on dev
         d8f3237ec's plancache, the format marker pinned: plans_switches_key reads BNE_*); the runway's cells the dev
         formula above."""
         import revisit
         import roads
-        self.assertEqual((plancache.PLANS_FORMAT, roads.FACTS_FORMAT), (114, 35))
+        self.assertEqual((plancache.PLANS_FORMAT, roads.FACTS_FORMAT), (173, 47))
         want = {(14, 8465, 5957): "876996ba20b2cfce2ee3906f729522b807605eac",     # no airport near
                 (14, 8511, 5891): "a63ef6fee58fdaed2163221123a4c8a06fcbbfd4"}     # past the runway's reach
         self.assertEqual(sorted(want), sorted((self.key_far, self.key_out)))
@@ -2768,6 +2786,69 @@ class AirportPlanGuardTest(unittest.TestCase):
         with self.assertRaises(AssertionError):
             blockworker._s = SimpleNamespace(airports=Boom(), lids=None, sea=None)
             blockworker.ground(None, la, lo, z, yards=False)        # (the guard is discriminating)
+
+
+class PortalDecksStoreTest(unittest.TestCase):
+    """A cell's corrected decks for the tunnel portals' ground in the revisit cache (portal_load / portal_store)."""
+
+    def setUp(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.dir = d.name
+
+    def cache(self, versions=("a",), signature="s"):
+        pc = plancache.PlanCache(os.path.join(self.dir, "run"), signature, versions=versions)
+        pc.persist = (self.dir, (plancache.FRAMES, pc.signature, versions))
+        return pc
+
+    def test_round_trip_and_what_it_is_kept_by(self):
+        rng = np.random.default_rng(3)
+        lines = [rng.normal(0, 900, (k, 2)) for k in (2, 7)]
+        decks = [(grading.deck_key(ln, 4.25), ln, 4.25, rng.normal(0, 50, (m, 6))) for ln, m in zip(lines, (3, 11))]
+        decks.sort()
+        region = (3, -4)
+        pc = self.cache()
+        item, got = pc.portal_load(KEY, region)
+        self.assertIsNotNone(item)
+        self.assertIsNone(got)
+        self.assertTrue(pc.portal_store(item, KEY, region, decks))
+        back = self.cache().portal_load(KEY, region)[1]
+        self.assertEqual([(k, h) for k, _l, h, _r in back], [(k, h) for k, _l, h, _r in decks])
+        for (_k, ln, _h, r), (_k2, ln2, _h2, r2) in zip(back, decks):
+            self.assertEqual((ln.dtype, ln.shape, ln.tobytes()), (ln2.dtype, ln2.shape, ln2.tobytes()))
+            self.assertEqual((r.dtype, r.shape, r.tobytes()), (r2.dtype, r2.shape, r2.tobytes()))
+        # another region's frame, map data or settings: none
+        self.assertIsNone(pc.portal_load(KEY, (3, -5))[1])
+        self.assertIsNone(self.cache(versions=("b",)).portal_load(KEY, region)[1])
+        self.assertIsNone(self.cache(signature="t").portal_load(KEY, region)[1])
+        # no decks near a cell is an answer too
+        item, _ = pc.portal_load(KEY, (9, 9))
+        self.assertTrue(pc.portal_store(item, KEY, (9, 9), []))
+        self.assertEqual(self.cache().portal_load(KEY, (9, 9))[1], [])
+
+    def test_not_kept(self):
+        pc = self.cache()
+        item, _ = pc.portal_load(KEY, (1, 1))
+        # (the map data changed while they were made: neither the old key nor the new one gets them)
+        pc.persist = (self.dir, (plancache.FRAMES, pc.signature, ("b",)))
+        self.assertFalse(pc.portal_store(item, KEY, (1, 1), []))
+        self.assertIsNone(self.cache().portal_load(KEY, (1, 1))[1])
+        self.assertIsNone(self.cache(versions=("b",)).portal_load(KEY, (1, 1))[1])
+        # without a revisit cache, or a planner without a region
+        self.assertEqual(plancache.PlanCache(self.dir, "s").portal_load(KEY, (1, 1)), (None, None))
+        self.assertEqual(pc.portal_load(KEY, None), (None, None))
+        self.assertFalse(pc.portal_store(None, KEY, None, []))
+        # rows that are not one table: made again, never an error in the reader's job
+        item, _ = pc.portal_load(KEY, (1, 1))
+        ln = np.zeros((2, 2))
+        self.assertFalse(pc.portal_store(item, KEY, (1, 1), [((1,), ln, 1.0, np.zeros((2, 6))), ((2,), ln, 1.0, np.zeros((2, 5)))]))
+
+    def test_an_unreadable_one_is_made_again(self):
+        import revisit
+        pc = self.cache()
+        item, _ = pc.portal_load(KEY, (1, 1))
+        self.assertTrue(revisit.store(self.dir, "portaldecks", item, {"decks.npz": b"not one"}))
+        self.assertEqual(pc.portal_load(KEY, (1, 1)), (item, None))
 
 
 if __name__ == "__main__":

@@ -11,6 +11,7 @@ and, with no mapped boundary, the hull of all that with an apron (the open groun
 import logging
 import math
 import threading
+import time
 
 import numpy as np
 import dmath
@@ -303,16 +304,20 @@ class YardGrader:
     def _plan(self, sid, rings):
         key = (sid, len(rings), round(float(np.asarray(rings[0][0], float).sum()), 6),
                round(float(np.asarray(rings[-1][1], float).sum()), 6))
-        with self._lock:
-            p = self._plans.get(key)
-            if p is not None:
-                return p
         import dem as demmod
+        import revisit
+        with self._lock:
+            p, short = self._plans.get(key, (None, None))
+        if p is not None and (short is None or time.monotonic() - short < demmod.SHORT_RETRY_S):
+            if short is not None:
+                revisit.fault()     # (laid on a failed DEM read: every reader's build is short, airportgrade._entry)
+            return p
         lat0 = float(np.mean(np.asarray(rings[0][0], float)))
         zoom = demmod.zoom_for(lat0, FLAT_ZOOM_M)
-        p = YardPlan(rings, lambda la, lo: self.dem.sample(la, lo, zoom))
+        with revisit.scope(local=True) as b:
+            p = YardPlan(rings, lambda la, lo: self.dem.sample(la, lo, zoom))
         with self._lock:
-            self._plans[key] = p
+            self._plans[key] = p, None if b.inputs_complete else time.monotonic()
             while len(self._plans) > 256:
                 self._plans.pop(next(iter(self._plans)))
         return p

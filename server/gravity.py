@@ -5,7 +5,7 @@
 Three layers, each usable on its own:
 
 * ``normal_gravity(lat, h)``: WGS84 normal gravity (Somigliana's closed formula on the ellipsoid
-  and the second-order free-air series in h, NIMA TR8350.2 eq. 4-1 and 4-3). Pure numpy, no data.
+  and the second-order free-air series in h, NIMA TR8350.2 eq. 4-1 and 4-3). No external data.
   ``normal_gravity_exact(lat, h)`` is the closed form in ellipsoidal coordinates (TR8350.2 §4.2),
   used as the reference in the tests.
 * ``GravityModel``: a spherical-harmonic geopotential model (EGM2008 by default) evaluated at one
@@ -79,6 +79,25 @@ CACHE_DIR = os.path.join(os.path.expanduser("~"), ".cache", "beamng-earth", "gra
 # Normal gravity
 # ================================================================================================
 
+# NumPy reports warnings at its Python caller. Keep distinct call sites
+# so the default per-line filter preserves duplicate warnings from different
+# ufunc steps. Rust selects the operation, operands and evaluation order.
+_warning_sites = (
+    lambda op, *args: op(*args),  # normal surface
+    lambda op, *args: op(*args),  # gradient surface
+    lambda op, *args: op(*args),  # q input
+    lambda op, *args: op(*args),  # q in-place update
+    lambda op, *args: op(*args),  # q-prime input
+)
+
+
+def _normal_kernel():
+    fast.require(711,"WGS84 normal gravity")
+    if getattr(fast._ef, "GRAVITY_NORMAL_ABI", None) != 1:
+        raise fast.NativeMissing(f"WGS84 normal gravity requires interface 1. {fast.REBUILD}")
+    return fast._ef
+
+
 def normal_gravity(lat, h=0.0):
     """WGS84 normal gravity in m/s^2 at geodetic latitude ``lat`` (deg), ellipsoidal height h (m).
 
@@ -88,34 +107,22 @@ def normal_gravity(lat, h=0.0):
     Exact on the ellipsoid (1e-12). The height series is first order in f and m: against the exact
     closed form it is 1.1e-10 m/s^2 per metre off (0.05 mGal at 4.4 km, 0.11 mGal at 10 km).
     """
-    s2 = dnp.sq(dnp.sin(np.radians(lat)))
-    g0 = GAMMA_E * (1 + K_SOMIGLIANA * s2) / np.sqrt(1 - E2 * s2)
-    h = np.asarray(h, dtype=np.float64)
-    return g0 * (1 - 2 / A * (1 + F + M_RATIO - 2 * F * s2) * h + 3 * h * h / (A * A))
+    return _normal_kernel().gravity_normal(np.radians(lat), h, _warning_sites[0])
 
 
 def free_air_gradient(lat):
     """d(normal gravity)/dh on the ellipsoid, s^-2 (about -3.086e-6, i.e. -0.3086 mGal/m)."""
-    s2 = dnp.sq(dnp.sin(np.radians(lat)))
-    g0 = GAMMA_E * (1 + K_SOMIGLIANA * s2) / np.sqrt(1 - E2 * s2)
-    return -2 * g0 / A * (1 + F + M_RATIO - 2 * F * s2)
+    return _normal_kernel().gravity_gradient(np.radians(lat), _warning_sites[1])
 
 
 def _q_series(x):
     """q(x) = 1/2 [(1 + 3/x^2) atan x - 3/x] without the cancellation (x = E/u < 0.09)."""
-    x2, term, s = x * x, x, 0.0
-    for k in range(1, 40):
-        term *= x2                                       # x^(2k+1)
-        s += (-1) ** (k + 1) * 2 * k * term / ((2 * k + 1) * (2 * k + 3))
-    return s
+    return _normal_kernel().gravity_q(x, _warning_sites[2], _warning_sites[3])
 
 
 def _qp_series(x):
     """q'(x) = 3 (1 + 1/x^2)(1 - atan(x)/x) - 1, same idea."""
-    x2, s = x * x, 0.0
-    for k in range(1, 40):
-        s += (-1) ** (k + 1) * 6 * dnp.power(x2, k) / ((2 * k + 1) * (2 * k + 3))
-    return s
+    return _normal_kernel().gravity_qp(x, _warning_sites[4])
 
 
 Q0 = _q_series(EP)               # q0 = q(E/b)
@@ -130,26 +137,7 @@ def normal_gravity_exact(lat, h=0.0, vector=False):
     magnitude: above the ellipsoid the normal plumb line is curved, so north is not 0 there.
     """
     x, y, z = geodetic_to_ecef(lat, 0.0, h)
-    p2, z2, e2 = float(x * x + y * y), float(z * z), LIN_ECC * LIN_ECC
-    rr = p2 + z2 - e2
-    u = math.sqrt(0.5 * rr * (1 + math.sqrt(1 + 4 * e2 * z2 / (rr * rr))))
-    beta = dmath.atan2(z * math.sqrt(u * u + e2), u * math.sqrt(p2))
-    sb, cb = dmath.sin(beta), dmath.cos(beta)
-    w = math.sqrt((u * u + e2 * sb * sb) / (u * u + e2))
-    q, qp = _q_series(LIN_ECC / u), _qp_series(LIN_ECC / u)
-    ue = u * u + e2
-    g_u = -(GM / ue + (OMEGA * OMEGA) * (A * A) * LIN_ECC / ue * (qp / Q0) * (0.5 * sb * sb - 1 / 6)
-            - (OMEGA * OMEGA) * u * cb * cb) / w
-    g_b = (-(OMEGA * OMEGA) * (A * A) / math.sqrt(ue) * (q / Q0) + (OMEGA * OMEGA) * math.sqrt(ue)) * sb * cb / w
-    if not vector:
-        return math.hypot(g_u, g_b)
-    # unit vectors of increasing u and beta in the meridian plane (p, z), then onto (north, up)
-    eu = np.array([u / math.sqrt(ue) * cb, sb])
-    eb = np.array([-math.sqrt(ue) * sb, u * cb])
-    eu, eb = eu / dnp.norm(eu), eb / dnp.norm(eb)
-    g = g_u * eu - g_b * eb       # TR8350.2's gamma_beta is the component towards decreasing beta
-    sp, cp = dmath.sin(math.radians(lat)), dmath.cos(math.radians(lat))
-    return float(-sp * g[0] + cp * g[1]), float(cp * g[0] + sp * g[1])
+    return _normal_kernel().gravity_exact(float(x), float(y), float(z), Q0, math.radians(lat) if vector else None)
 
 
 def _tables_kernel():
@@ -196,6 +184,13 @@ class GravityField(NamedTuple):
     eta: float
     geoid: float        # EGM2008 geoid height N above the ellipsoid, m
     h: float            # ellipsoidal height used, m
+
+
+def _field_kernel():
+    fast.require(711,"gravity field")
+    if getattr(fast._ef, "GRAVITY_FIELD_ABI", None) != 1:
+        raise fast.NativeMissing(f"Gravity field requires interface 1. {fast.REBUILD}")
+    return fast._ef
 
 
 class GravityModel:
@@ -253,71 +248,22 @@ class GravityModel:
         """Row sums along the direction of (lat, lon, h), then the radial factors at the final
         height. With ``msl`` the final height is h + N; the sums are not redone for it (the
         direction moves by 0.01" per 100 m of N, i.e. 0.3 m on the ground)."""
-        lat = float(np.clip(lat, -90 + 1e-9, 90 - 1e-9))   # 0.1 mm off the pole: ENU is defined
-        x, y, z = (float(v) for v in geodetic_to_ecef(lat, lon, h))
-        p = math.hypot(x, y)
-        r = math.hypot(p, z)
-        lam = dmath.atan2(y, x)
-        t, u = z / r, p / r
-        out, zon = self._row_sums(t, u, lam)
-        out = out.astype(np.float64)
-        cl, sl = dmath.cos(lam), dmath.sin(lam)
-        n = np.arange(self.nmax + 1, dtype=np.float64)
-        s = {"a": out[:, 0, 0] + out[:, 1, 1],                 # sum_m P (C cos + S sin)
-             "l": out[:, 0, 3] - out[:, 1, 2],                 # sum_m m P (S cos - C sin)
-             "d": -(cl * (out[:, 0, 4] + out[:, 1, 6]) + sl * (out[:, 0, 5] - out[:, 1, 7]))}
-        nz = np.arange(len(zon), dtype=np.float64)
-        za = zon[:, 0] * self.zonal[:len(zon)]                               # normal zonal part
-        zd = np.sqrt(nz * (nz + 1) / 2) * zon[:, 1] * self.zonal[:len(zon)]  # and its d/dphi
-
-        # geoid: T on the ellipsoid along the same radius, Bruns, plus NGA's correction and offset
-        re = A * B / math.hypot(B * u, A * t)
-        t0 = self.gm / re * float(dnp.matmul(dnp.power(self.a / re, n), s["a"])) - (self.gm - GM) / re  # NGA: no 1/r
-        lat_e = math.degrees(dmath.atan2(t, u * (1 - E2)))            # geodetic lat of that point
-        corr = float(np.sum(out[:, 0, 8] + out[:, 1, 9])) if out.shape[2] > 8 else 0.0
-        geoid = t0 / normal_gravity_exact(lat_e, 0.0) + corr + self.height_offset
-        if msl:
-            h = h + geoid
-            x, y, z = (float(v) for v in geodetic_to_ecef(lat, lon, h))
-            p = math.hypot(x, y)
-            r = math.hypot(p, z)
-            t, u = z / r, p / r
-        q = dnp.power(self.a / r, n)
-        gr = self.gm / r
-        pot = {"T": gr * float(dnp.matmul(q, s["a"])),
-               "dT_dr": -gr / r * float(dnp.matmul(q, (n + 1) * s["a"])),
-               "dT_dphi": gr * float(dnp.matmul(q, s["d"])),
-               "dT_dlam": gr * float(dnp.matmul(q, s["l"]))}
-        qz = q[:len(zon)]
-        du_dr = -gr / r * float(dnp.matmul(qz, (nz + 1) * za))
-        du_dphi = gr * float(dnp.matmul(qz, zd))
-        return lat, h, r, t, u, pot, du_dr, du_dphi, geoid
+        fast.require(711,"gravity radial synthesis")
+        if getattr(fast._ef, "GRAVITY_RADIAL_ABI", None) != 1:
+            raise fast.NativeMissing(f"Gravity radial synthesis requires interface 1. {fast.REBUILD}")
+        return fast._ef.gravity_radial(self, lat, lon, h, msl, geodetic_to_ecef, normal_gravity_exact)
 
     def disturbing_potential(self, lat, lon, h=0.0):
         """T (m^2/s^2) and its derivatives dT/dr, dT/dphi (geocentric latitude), dT/dlam at the
         point, plus the radius r and geocentric sin/cos latitude t, u: a dict."""
         _, _, r, t, u, pot, _, _, _ = self._evaluate(lat, lon, h, False)
-        return dict(pot, r=r, t=t, u=u)
+        return _field_kernel().gravity_potential(pot, r, t, u)
 
     def field(self, lat, lon, h=0.0, msl=False):
         """The full field at one point. ``h`` is ellipsoidal unless ``msl`` (then h_ell = h + N)."""
         lat, h, r, t, u, pot, du_dr, du_dphi, geoid = self._evaluate(lat, lon, h, msl)
-        # gradients in the geocentric spherical frame (east, north, radial); normal = U + centrifugal
-        gam = np.array([0.0, du_dphi / r - (OMEGA * OMEGA) * r * u * t, du_dr + (OMEGA * OMEGA) * r * u * u])
-        dlt = np.array([pot["dT_dlam"] / (r * u), pot["dT_dphi"] / r, pot["dT_dr"]])
-        d = math.radians(lat) - dmath.atan2(t, u)                    # geodetic - geocentric latitude
-        cd, sd = dmath.cos(d), dmath.sin(d)
-        rot = np.array([[1, 0, 0], [0, cd, -sd], [0, sd, cd]])      # (e, n_c, r) -> (e, n, up)
-        gvec = dnp.matmul(rot, gam + dlt)
-        dvec = dnp.matmul(rot, dlt)
-        g = float(dnp.norm(gvec))
-        normal = normal_gravity_exact(lat, h)
-        rad2as = 180 / math.pi * 3600
-        return GravityField(
-            g=g, east=float(gvec[0]), north=float(gvec[1]), up=float(gvec[2]), normal=normal,
-            disturbance=g - normal, anomaly=-pot["dT_dr"] - 2 * pot["T"] / r,
-            xi=float(-dvec[1] / normal * rad2as), eta=float(-dvec[0] / normal * rad2as),
-            geoid=geoid, h=float(h))
+        return GravityField(*_field_kernel().gravity_field(
+            lat, h, r, t, u, pot, du_dr, du_dphi, geoid, normal_gravity_exact))
 
     @classmethod
     def from_npz(cls, path, nmax=None, **kw):
@@ -413,6 +359,16 @@ def read_cof(fileobj):
     return kernel.gravity_read_cof(fileobj, _col_to_row)
 
 
+def read_archive(arc, name="gravity/egm2008.egm.cof"):
+    """read_cof of the archive's member. Read as a stream, up to that member: getmember reads the whole archive for its
+    list first and then unpacks it again from the start (10.6 s of CPU instead of 5.5 s, 2026-12-27)."""
+    with tarfile.open(arc, "r|bz2") as tf:
+        for member in tf:
+            if member.name == name:
+                return read_cof(tf.extractfile(member))
+    raise KeyError(f"gravity: no {name} in {arc}")
+
+
 def ensure_egm2008(cache_dir=CACHE_DIR, log=print, net=None):
     """Path of the converted coefficient cache, downloading (through net, a netfetch.Fetcher) and
     converting on first use."""
@@ -425,9 +381,7 @@ def ensure_egm2008(cache_dir=CACHE_DIR, log=print, net=None):
     if not os.path.exists(arc):
         log(f"gravity: downloading EGM2008 coefficients (74 MB, once) to {cache_dir}")
         _download(EGM2008_URL, arc, EGM2008_SHA256, EGM2008_SIZE, log=log, net=net)
-    with tarfile.open(arc, "r:bz2") as tf:
-        member = tf.getmember("gravity/egm2008.egm.cof")
-        d = read_cof(tf.extractfile(member))
+    d = read_archive(arc)
     if d["id"] != "EGM2008A" or d["nmax"] != EGM2008_NMAX:
         raise RuntimeError("gravity: unexpected coefficient file")
     L = tri_len(EGM2008_NMAX)
@@ -552,6 +506,12 @@ MSG_VERSION = 1             # gravity.v: the message layout
 RECOMPUTE_M = 2000.0        # a new value once the player moved this far from the last one ...
 RECOMPUTE_DH = 200.0        # ... or this much up or down (the mod follows the free-air gradient between)
 DOWNLOAD_RETRY_S = 600.0    # after a failed EGM2008 download
+# The server's download and unpacking (a retry too) wait for the world round the player to load (Provider.busy): 74 MB
+# and seconds of unpacking beside a first visit's own downloads and builds, for a value the normal formula stands in for
+# meanwhile.
+QUIET_POLL_S = 2.0
+QUIET_POLLS = 3             # looks in a row that found nothing being built
+QUIET_MAX_S = 900.0         # at most this long (a long drive is rarely quiet)
 
 
 def egm2008_cached(cache_dir=CACHE_DIR):
@@ -577,8 +537,9 @@ class Provider:
     message() blocks (45 ms with EGM2008): run it on ``pool``, never on the event loop. It uses
     EGM2008 (normal + anomaly at the point, MSL height) once the converted coefficients are on disk,
     loading them on first use; until then the normal formula, while a daemon thread downloads and
-    converts them (74 MB, once; a failure is retried after DOWNLOAD_RETRY_S). Nothing here waits
-    for the network. ``model``: a ready GravityModel (tests); ``download=False``: never fetch;
+    converts them (74 MB, once, when the live world is not busy or after QUIET_MAX_S; a failure is retried after
+    DOWNLOAD_RETRY_S). Nothing here waits for the network. ``model``: a ready GravityModel (tests); ``download=False``:
+    never fetch;
     ``net``: earthd's netfetch.Fetcher (None = the process-wide one; --offline: no download)."""
 
     def __init__(self, cache_dir=CACHE_DIR, model=None, nmax=None, download=True, log=None, net=None):
@@ -594,6 +555,7 @@ class Provider:
         self.lock = threading.Lock()
         self.fetcher = None             # the download thread while it runs
         self.failed_at = None           # monotonic time of the last failed download
+        self.busy = None                # callable: is the live world being built (earthd: Server.live_busy)?
         self.broken = False             # the cached coefficients could not be loaded: normal from now on
 
     def source(self):
@@ -602,8 +564,22 @@ class Provider:
             return "egm2008"
         return "egm2008" if not self.broken and egm2008_cached(self.cache_dir) else "normal"
 
+    def _wait_quiet(self, clock=time.monotonic, sleep=time.sleep):
+        """Wait (at most QUIET_MAX_S) until QUIET_POLLS looks in a row found the live world not busy."""
+        end, quiet, told = clock() + QUIET_MAX_S, 0, False
+        while self.busy is not None and quiet < QUIET_POLLS and clock() < end:
+            sleep(QUIET_POLL_S)
+            try:
+                quiet = 0 if self.busy() else quiet + 1
+            except Exception as e:      # a bug there: waited out, never the end of the download
+                if not told:
+                    self.log.warning("gravity: cannot tell whether the world is loading (%s: %s); the download waits at "
+                                     "most %.0f min", type(e).__name__, e, QUIET_MAX_S / 60)
+                quiet, told = 0, True
+
     def _fetch(self):
         try:
+            self._wait_quiet()
             ensure_egm2008(self.cache_dir, log=self.log.info, net=self.net)
             self.log.info("gravity: EGM2008 ready; real gravity from the next update")
         except Exception as e:      # network, checksum, disk: the normal formula stays

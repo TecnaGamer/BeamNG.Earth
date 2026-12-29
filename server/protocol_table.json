@@ -145,7 +145,8 @@
     "cy": {"type": "num", "optional": true},
     "px": {"type": "num", "optional": true, "doc": "2026-10-22: the player's spot when not the origin (BeamMP: onto another player's anchor)"},
     "py": {"type": "num", "optional": true},
-    "purpose": {"type": "str", "optional": true, "doc": "2026-10-25: 'teleport' (a declared teleport: provisional first block, boost) or 'rebase'"}
+    "purpose": {"type": "str", "optional": true, "doc": "2026-10-25: 'teleport' (a declared teleport: provisional first block, boost) or 'rebase'"},
+    "prevId": {"type": "int", "optional": true, "doc": "2026-12-27: a rebase asked again: the late request before it, whose answer is still wanted (its anchor kept until one of the two is committed)"}
    }
   },
   "commit_anchor": {
@@ -424,6 +425,13 @@
     "on": {"type": "bool"}
    }
   },
+  "bus_lines": {
+   "fields": {
+    "id": {"type": "int"},
+    "lat": {"type": "num"},
+    "lon": {"type": "num", "doc": "the bus lines near the player (busline.lua)"}
+   }
+  },
   "stations": {
    "fields": {
     "id": {"type": "int"},
@@ -499,7 +507,8 @@
     "bearing": {"type": "num", "optional": true, "doc": "the GPS (routing.py); bearing: the car's heading, the route starts that way"},
     "download": {"type": "str", "optional": true, "doc": "the \"Download along route\" setting: off / ahead / route (route_download)"},
     "via": {"type": "list", "optional": true, "doc": "[[lat, lon], ...] waypoints on the way (routing.MAX_VIA; GitHub #935)"},
-    "avoid": {"type": "bool", "optional": true, "doc": "the \"GPS: avoid highways\" setting (routing.plan avoid_highways; PR #1263)"}
+    "avoid": {"type": "bool", "optional": true, "doc": "the \"GPS: avoid highways\" setting (routing.plan avoid_highways; PR #1263)"},
+    "profile": {"type": "str", "optional": true, "doc": "\"bus\": a bus line's route through its stops (routing.plan profile; busline.lua)"}
    }
   },
   "where": {
@@ -550,6 +559,14 @@
    "fields": {
     "id": {"type": "int"},
     "places": {"type": "list", "doc": "[{id, lat, lon}]"}
+   }
+  },
+  "place_photos": {
+   "doc": "the modding API's place photos: a photo of each of up to 8 places, Wikimedia Commons or Mapillary (api.lua placePhotos; placephotos.py)",
+   "fields": {
+    "id": {"type": "int"},
+    "places": {"type": "list", "doc": "[{id, lat, lon, name}]"},
+    "mapillaryToken": {"type": "str", "optional": true, "doc": "the player's own client token, sent to Mapillary in a header only, kept nowhere"}
    }
   },
   "ground": {
@@ -621,7 +638,8 @@
    "fields": {
     "id": {"type": "str"},
     "consent": {"type": "bool"},
-    "mp": {"type": "bool", "optional": true}
+    "mp": {"type": "bool", "optional": true},
+    "offer": {"type": "str", "optional": true, "doc": "the card's offer (its file's SHA-256) the player approved: another release by now is refused; absent: an add-on's own call"}
    }
   },
   "addon_applied": {
@@ -758,6 +776,15 @@
     "error": {"type": "str", "optional": true, "doc": "powerplants.py"}
    }
   },
+  "bus_lines_result": {
+   "fields": {
+    "id": {"type": "int"},
+    "lines": {"type": "list"},
+    "attribution": {"type": "str"},
+    "error": {"type": "str", "optional": true, "doc": "buslines.py"},
+    "reason": {"type": "str", "optional": true, "doc": "offline, limited, busy or failed (buslines.LookupFailed)"}
+   }
+  },
   "stations_result": {
    "fields": {
     "id": {"type": "int"},
@@ -818,10 +845,12 @@
     "dist": {"type": "num"},
     "dur": {"type": "num"},
     "error": {"type": "str", "optional": true},
+    "retryAt": {"type": "int", "optional": true, "doc": "the daily routing quota resets at this Unix time"},
     "elev": {"type": ["list", "dict"], "optional": true, "doc": "OSRM; elev: the map's profile (routing.resample, dem.sample)"},
     "legs": {"type": "list", "optional": true, "doc": "with via: [[dist_m, dur_s], ...] per leg"},
     "steps": {"type": "list", "optional": true, "doc": "OSRM maneuvers (routing.parse; the API's gpsRoute().steps)"},
-    "avoided": {"type": "bool", "optional": true, "doc": "with avoid: true Valhalla's route without motorways, false it has none (the normal route), absent: not reached"}
+    "avoided": {"type": "bool", "optional": true, "doc": "with avoid: true Valhalla's route without motorways, false it has none (the normal route), absent: not reached"},
+    "slack": {"type": "num", "optional": true, "doc": "m the line may lie off its road (a very long route, drawn coarser: routing.parse); gps.lua counts a car this near as on it"}
    }
   },
   "route_download": {
@@ -960,6 +989,15 @@
     "error": {"type": "str", "optional": true}
    }
   },
+  "place_photos_result": {
+   "doc": "the modding API's place photos (placephotos.py: a JPEG file path and its credit per place; missing: the ids with none)",
+   "fields": {
+    "id": {"type": "int"},
+    "photos": {"type": "list"},
+    "missing": {"type": "list"},
+    "error": {"type": "str", "optional": true}
+   }
+  },
   "globe": {
    "fields": {
     "anchorId": {"type": "int"},
@@ -1001,9 +1039,10 @@
   "hello": {
    "fields": {
     "airTrafficTest": {"type": "bool", "optional": true},
-    "apiCaps": {"type": "list", "optional": true, "doc": "the modding API calls this server answers (earthd API_CAPS, from 1.14: placeDetails); api.has() is false for them without it. Optional: protocol stays 4"},
+    "apiCaps": {"type": "list", "optional": true, "doc": "the modding API calls this server answers (earthd API_CAPS, from 1.14: placeDetails; 1.16: placePhotos); api.has() is false for them without it. placePhotosToken: the player's street photo key may be sent too (not while BNGE_HOST_RECORD records the connection). Optional: protocol stays 4"},
     "radioTest": {"type": "str", "optional": true, "doc": "BNE_RADIO_TEST on or fixture for this session"},
     "cliffs": {"type": "dict", "optional": true},
+    "boundaries": {"type": "bool", "optional": true, "doc": "true: the mapped fences, walls and hedges are drawn (fences.py, BNE_MAPPED_BOUNDARIES); absent: off"},
     "runtimeProfiler": {"type": "int", "optional": true},
     "waterguard": {"type": "int", "optional": true},
     "protocol": {"type": "int"},
@@ -1337,7 +1376,8 @@
    "doc": "the loading line's counts (Connection.send_progress, the mod's loadprogress.lua): [done, wanted] each the server writes where the game does not look (Server.check_user_dir, GitHub #770)",
    "fields": {
     "game": {"type": "str"},
-    "server": {"type": "str"}
+    "server": {"type": "str"},
+    "kept": {"type": "bool"}
    }
   },
   "load_progress": {

@@ -133,7 +133,7 @@ M.BEHIND_HYST_M = 30
 -- ahead) ride the next rebuild, as before: a deadline for each of them doubled a Steam Deck drive's rebuilds (52 against
 -- 23-27 in Fells Point at 45 mph).
 M.CLOSE_M = 120
-M.NO_COLLIDE = { tuft = true, fern = true, nz_shrub_north = true, nz_shrub_south = true, fr_j1 = true, fr_j3 = true, fr_j6 = true, shrub = true, desert_shrub = true, door = true, lamplens = true, high_mast_light = true, fr_lantern_light = true, lampglow = true, wallsign_logistics = true, wallsign_rentabox = true,
+M.NO_COLLIDE = { mapped_hedge = true, tuft = true, fern = true, nz_shrub_north = true, nz_shrub_south = true, fr_j1 = true, fr_j3 = true, fr_j6 = true, shrub = true, desert_shrub = true, door = true, lamplens = true, high_mast_light = true, fr_lantern_light = true, lampglow = true, wallsign_logistics = true, wallsign_rentabox = true,
   wallsign_lemon = true, wallsign_turboburger = true, rooftank = true }
 -- BeamNG Forest items only support static rigid collision ('1') or none ('0'), never bendable saplings.
 -- Keep saplings under TREE_SOLID_MIN_M (vegetation.TREE_MIN_M is 3.0 m, scaled down from 8-11 m stock meshes,
@@ -240,6 +240,7 @@ local IT = '/levels/italy/art/shapes/'
 local ATT = '/levels/automation_test_track/art/shapes/'
 -- the stock shapes per group with their measured heights (m; TSStatic world boxes, 2026-10-13/14)
 M.CATALOG = {
+  mapped_hedge = { { IT .. 'trees/trees_italy/cypress_hedge_3m', 1.69180287 } },
   -- rock faces along rural road cuts (server roads.cliff_rows: Italy's rock-face kit, as its own cut slopes are made)
   cliff = {
     { IT .. 'rocks/italy_rockface_short_wide', 2.9 }, { IT .. 'rocks/italy_rockface_tall_wide', 13.2 },
@@ -356,6 +357,9 @@ M.CATALOG = {
   -- the local lamp posts of Europe and its neighbours (server citylamps.py; tools/build_city_lamps.py)
   eu_lamp_steel = { { '/levels/beamng_earth/art/shapes/beamngEarth/city_lamps/bne_lamp_eu_steel', 9.0 } },
   eu_lamp_concrete = { { '/levels/beamng_earth/art/shapes/beamngEarth/city_lamps/bne_lamp_eu_concrete', 9.0 } },
+  au_lamp_swept = { { '/levels/beamng_earth/art/shapes/beamngEarth/city_lamps/bne_lamp_au_swept', 6.5 } },
+  au_lamp_main = { { '/levels/beamng_earth/art/shapes/beamngEarth/city_lamps/bne_lamp_au_main', 10.5 } },
+  au_lamp_highway = { { '/levels/beamng_earth/art/shapes/beamngEarth/city_lamps/bne_lamp_au_highway', 13.7 } },
   pole = { { '/levels/automation_test_track/art/shapes/objects/s_powerpole_3wire', 9.2 } },
   -- optional French demo (server poleprofiles.py): original mesh, three LODs, one lean collision hull
   pole_concrete_recessed = { { '/levels/beamng_earth/art/shapes/beamngEarth/regional_poles/bne_pole_concrete_recessed', 8.5 } },
@@ -642,6 +646,49 @@ M.CATALOG.picnictable = { { UT .. 'buildings/ut_picnic_table_a', 0.85 } }
 M.CATALOG.picnicgrill = { { ECA .. 'buildings/eca_BBQ', 1.48 } }
 M.GROUP_MAX_M.picnictable = 400
 M.GROUP_MAX_M.picnicgrill = 400
+-- Local POIs outside the parks (server localpoi.py, tools/make_localpoi_models.py): a forest table with benches, a picnic
+-- hut (open at its local +Y end), a fire ring. Centred on the footprint, ground at z 0; their materials load from the folder.
+local LP = '/levels/beamng_earth/art/shapes/beamngEarth/localpoi/'
+M.CATALOG.lp_table = { { LP .. 'bne_lp_table_forest', 0.77 } }
+M.CATALOG.lp_altan = { { LP .. 'bne_lp_altan', 3.2 } }
+M.CATALOG.lp_firepit = { { LP .. 'bne_lp_firepit', 0.3 } }
+M.CATALOG.lp_cross_stone = { { LP .. 'bne_lp_cross_stone', 3.76 } }       -- roadside crosses, the front towards local -Y
+M.CATALOG.lp_cross_wood = { { LP .. 'bne_lp_cross_wood', 3.78 } }
+M.CATALOG.lp_cross_metal = { { LP .. 'bne_lp_cross_metal', 2.65 } }
+M.CATALOG.lp_shrine = { { LP .. 'bne_lp_shrine_column', 3.35 } }          -- a "Boží muka" column
+M.GROUP_MAX_M.lp_cross_stone = 700
+M.GROUP_MAX_M.lp_cross_wood = 700
+M.GROUP_MAX_M.lp_cross_metal = 600
+M.GROUP_MAX_M.lp_shrine = 700
+M.ONE_SPELLING.lp_cross_stone = true
+M.ONE_SPELLING.lp_cross_wood = true
+M.ONE_SPELLING.lp_cross_metal = true
+M.ONE_SPELLING.lp_shrine = true
+-- hiking guideposts' tube (its plates and arrows: the sign tile, server localpoisign.py) and memorials (stage D, F)
+M.CATALOG.lp_gp = { { LP .. 'bne_lp_gp_post', 2.64 } }
+M.CATALOG.lp_stele = { { LP .. 'bne_lp_stele', 1.92 } }
+M.CATALOG.lp_obelisk = { { LP .. 'bne_lp_obelisk', 3.5 } }
+M.CATALOG.lp_boulder = { { LP .. 'bne_lp_boulder', 1.3 } }
+M.CATALOG.lp_statue = { { LP .. 'bne_lp_statue', 3.75 } }
+M.CATALOG.lp_stone_cross = { { LP .. 'bne_lp_stone_cross', 1.05 } }
+M.GROUP_MAX_M.lp_gp = 500
+M.GROUP_MAX_M.lp_stele = 600
+M.GROUP_MAX_M.lp_obelisk = 700
+M.GROUP_MAX_M.lp_boulder = 400
+M.GROUP_MAX_M.lp_statue = 700
+M.GROUP_MAX_M.lp_stone_cross = 400
+M.ONE_SPELLING.lp_gp = true
+M.ONE_SPELLING.lp_stele = true
+M.ONE_SPELLING.lp_obelisk = true
+M.ONE_SPELLING.lp_boulder = true
+M.ONE_SPELLING.lp_statue = true
+M.ONE_SPELLING.lp_stone_cross = true
+M.GROUP_MAX_M.lp_table = 350
+M.GROUP_MAX_M.lp_altan = 600
+M.GROUP_MAX_M.lp_firepit = 250
+M.ONE_SPELLING.lp_table = true
+M.ONE_SPELLING.lp_altan = true
+M.ONE_SPELLING.lp_firepit = true
 -- Bus shelters (server shelters.py): East Coast's glass stop. Its signed face is local +x, its long
 -- side local y, and it sits 0.2 m below its origin.
 M.CATALOG.busshelter = { { '/art/shapes/objects/s_busstop_ecu', 2.90 } }
@@ -706,6 +753,10 @@ for _, g in ipairs({ 'portcrane', 'caravan', 'towercrane' }) do M.ONE_SPELLING[g
 -- above): Europe's pillar hydrant and post box (Italy's, global materials), the US post box, a bicycle stand (4.2 m of
 -- hoops along local x), a recycling bin
 M.CATALOG.hydrant_eu = { { IT .. 'buildings/italy_clutter_fire_hydrant', 0.79 } }
+-- New Zealand's hydrant: underground, shut by a flat yellow plate (40 cm, set in the road about a metre from the kerb;
+-- tools/build_nz_hydrant.py: the mod's own shape, 1.4 cm proud). Server furniture.place (guessed) and areaprops.street_rows
+-- (mapped) send it with its catalogue height as the row's, scale 1.
+M.CATALOG.hydrant_nz = { { '/levels/beamng_earth/art/shapes/beamngEarth/nz_street/bne_nz_hydrant_plate', 0.014 } }
 M.CATALOG.postbox_eu = { { IT .. 'buildings/italy_clutter_mailboxstand', 1.60 } }
 M.CATALOG.postbox_us = { { WCA .. 'objects/postbox_blue', 1.56 } }
 M.CATALOG.bikestand = { { ECA .. 'clutter/clutter_city_bike_stand', 1.16 } }
@@ -722,10 +773,11 @@ for _, g in ipairs({ 'warnlight', 'jetfan', 'jetfan_rotor' }) do
   M.ONE_SPELLING[g] = true
   M.NO_COLLIDE[g] = true
 end
-for _, g in ipairs({ 'hydrant_eu', 'postbox_eu', 'postbox_us', 'bikestand', 'recyclebin' }) do
+for _, g in ipairs({ 'hydrant_eu', 'hydrant_nz', 'postbox_eu', 'postbox_us', 'bikestand', 'recyclebin' }) do
   M.GROUP_MAX_M[g] = 250
   M.ONE_SPELLING[g] = true
 end
+M.NO_COLLIDE.hydrant_nz = true          -- (flat: a car drives over it)
 M.GROUP_MAX_M.celltower = 2500
 M.GROUP_MAX_M.watertower = 2000
 M.GROUP_MAX_M.container = 500
@@ -784,7 +836,7 @@ M.PROP_CLASS = {
   nz_shrub_north = 'shrub', nz_shrub_south = 'shrub',      -- (capped from their first tile on: M.NZ_CAPS)
   door = 'door',
   fence = 'furniture', hydrant = 'furniture', bin = 'furniture', bench = 'furniture', bench_metal = 'furniture',
-  hydrant_eu = 'furniture', postbox_eu = 'furniture', postbox_us = 'furniture', bikestand = 'furniture',
+  hydrant_eu = 'furniture', hydrant_nz = 'furniture', postbox_eu = 'furniture', postbox_us = 'furniture', bikestand = 'furniture',
   recyclebin = 'furniture', picnictable = 'furniture', picnicgrill = 'furniture', busshelter = 'furniture',
   busshelter_it = 'furniture', busshelter_jri = 'furniture', busshelter_wcu = 'furniture',
   stop = 'sign', giveway = 'sign', giveway_b1 = 'sign', signal = 'sign', signal_left = 'sign', speed30 = 'sign',
@@ -1039,6 +1091,21 @@ local function newForest()
 end
 
 -- The tile's Forest: its own, else one from the pool, else a new one; nil when this frame made its new ones already.
+local hedgeTiles, retiredHedges = {}, 0
+-- Stock hedges already have authored LODs. Keep them for the road tile's lifetime;
+-- switching the whole tile to a differently lit backstop at 150 m made a visible seam.
+-- The stock asset's authored wind parameters; mass is animation data, not contact physics.
+local HEDGE_PROFILE = { windScale = 0.2, branchAmp = 0.02, detailAmp = 0.07, detailFreq = 1.5,
+  trunkBendScale = 0.05, mass = 10, radius = 0.8, rigidity = 10.2, dampingCoefficient = 1, tightnessCoefficient = 1 }
+local function showHedge(t, on)
+  if t.visible == on then return end
+  if on and t.onVisible(true) == false then return end -- retry after the backstop mesh is ready
+  t.visible = on
+  local f = t.forestId and scenetree.findObjectById(t.forestId)
+  if f then f:setHidden(not on) end
+  if not on then t.onVisible(false) end
+end
+
 local function forest(t)
   local f = t.forestId and scenetree.findObjectById(t.forestId)
   while not f and #pool > 0 do
@@ -1050,6 +1117,7 @@ local function forest(t)
     f = newForest()
   end
   t.forestId = f:getID()
+  f:setHidden(t.onVisible and not t.visible or false)
   return f
 end
 
@@ -1101,7 +1169,7 @@ end
 
 -- Groups out of season off, in season on (SEASON); month: 1-12 (default the date's).
 function M.applySeason(month)
-  month = month or tonumber(os.date('%m'))
+  month = month or require('beamngEarth/seasonlook').date().month
   for g, months in pairs(M.SEASON) do
     local on = false
     for _, m in ipairs(months) do if m == month then on = true end end
@@ -1111,7 +1179,7 @@ function M.applySeason(month)
     local bare = false
     for _, m in ipairs(months) do if m == month then bare = true end end
     -- (with winter's bare trees on, baretrees.lua: the broadleaves, bare by its own rule, not the leafless snags)
-    M.CATALOG[g] = (bare and not M.bareMap) and M.BARE or M.CATALOG.deciduous
+    M.ownShapes(g, (bare and not M.bareMap) and M.BARE or M.CATALOG.deciduous)
   end
 end
 
@@ -1136,15 +1204,15 @@ end
 function M.setFoci(f) foci = f or {} end
 
 -- Pure: the item type's name of a shape, solid (collides) or not.
-function M.typeName(shape, solid)
-  return 'bngEarthTree_' .. shape:gsub('[^%w]', '_') .. (solid and '' or '_n')
+function M.typeName(shape, solid, profile)
+  return 'bngEarthTree_' .. shape:gsub('[^%w]', '_') .. (solid and '' or '_n') .. (profile and '_hedge' or '')
 end
 
-local function itemType(shape, solid)
-  local key = solid and shape or (shape .. '#n')
+local function itemType(shape, solid, profile)
+  local key = (solid and shape or (shape .. '#n')) .. (profile and '#hedge' or '')
   local d = types[key]
   if d then return d end
-  local name = M.typeName(shape, solid)
+  local name = M.typeName(shape, solid, profile)
   d = scenetree.findObject(name)
   if not d then
     d = (worldEditorCppApi and worldEditorCppApi.createObject) and worldEditorCppApi.createObject('TSForestItemData')
@@ -1153,9 +1221,13 @@ local function itemType(shape, solid)
     local compiled = shape:sub(-5) == '.cdae'     -- (the cliff rocks, winter's bare trees: compiled copies)
     d:setField('shapeFile', 0, compiled and shape or (shape .. '.dae'))
     d:setField('collidable', 0, solid and '1' or '0')
-    local rock = shape:find('cliff_talus_', 1, true) ~= nil
-    d:setField('windScale', 0, rock and '0' or '0.4')
-    d:setField('branchAmp', 0, rock and '0' or '0.1'); d:setField('detailAmp', 0, rock and '0' or '0.2')
+    if profile then
+      for k, v in pairs(HEDGE_PROFILE) do d:setField(k, 0, tostring(v)) end
+    else
+      local rock = shape:find('cliff_talus_', 1, true) ~= nil
+      d:setField('windScale', 0, rock and '0' or '0.4')
+      d:setField('branchAmp', 0, rock and '0' or '0.1'); d:setField('detailAmp', 0, rock and '0' or '0.2')
+    end
     d:registerObject(name)
     if Sim and Sim.getDataBlockSet then Sim.getDataBlockSet():addObject(d) end
   end
@@ -1343,7 +1415,7 @@ end
 local basis9 = { 0, 0, 0, 0, 0, 0, 0, 0, 0 }      -- (reused: no table an item)
 
 local function makeItem(fd, t, i, shape, sc, solid, group, variant)
-  local d = itemType(shape, vienna.faceSolid(group, townsigns.faceSolid(group, solid)))
+  local d = itemType(shape, vienna.faceSolid(group, townsigns.faceSolid(group, solid)), group == 'mapped_hedge')
   if not d then M.errors = M.errors + 1; return nil end
   if not itemMat then itemMat, itemVec, itemPos = MatrixF(true), vec3(0, 0, 0), vec3(0, 0, 0) end
   local m = itemMat
@@ -1457,7 +1529,8 @@ local function registerNzCaps()
   nzCapsOn = true
   for _, g in ipairs(NZ_CAP_GROUPS) do
     local cap = M.NZ_CAPS[g]
-    M.GROUP_MAX_M[g] = cap
+    M.ownCap(g, cap)
+    cap = M.GROUP_MAX_M[g]      -- (an add-on's own, where it registered one)
     if M.capsNow ~= M.GROUP_MAX_M then
       local f = (M.PROP_SCALE[M.propDistance] or {})[M.PROP_CLASS[g]] or 1.0
       if f ~= 1.0 then M.capsNow[g] = M.propCap(cap, f) end
@@ -1598,7 +1671,10 @@ end
 -- The tile "anchorId:key" goes (roads.lua's furniture).
 function M.dropKey(key)
   local t = tiles[key]
-  if t then t.drop, dirty, retirePending = true, true, true end
+  if t then
+    if t.onVisible then showHedge(t, false) end
+    t.drop, dirty, retirePending = true, true, true
+  end
 end
 
 -- A 'veg_drop' message: the tile's items go.
@@ -1619,6 +1695,9 @@ end
 -- beyond it every row but the trees they stand for (a negative scale).
 local function tileThreshold(d, t)
   local want = threshold(d)
+  -- Hedge payloads are already bounded to 256 items. Quality thinning must not
+  -- replace an entire continuous hedge with its differently lit backstop.
+  if t.onVisible then return want end
   local n = t.n or 0
   for _, r in ipairs(M.TILE_CAP) do
     if d <= r[1] then
@@ -2646,8 +2725,8 @@ function M.clear()
   if nzCapsOn then          -- (New Zealand's shrub caps: back to the registry as loaded, until an NZ tile comes again)
     nzCapsOn = false
     for _, g in ipairs(NZ_CAP_GROUPS) do
-      M.GROUP_MAX_M[g] = nil
-      if M.capsNow ~= M.GROUP_MAX_M then rawset(M.capsNow, g, nil) end
+      M.ownCap(g, nil)
+      if M.capsNow ~= M.GROUP_MAX_M and M.GROUP_MAX_M[g] == nil then rawset(M.capsNow, g, nil) end
     end
   end
 end
@@ -2776,6 +2855,196 @@ function M.status()
   end
   return { tiles = n, items = M.itemCount(), pending = pending, made = M.made, removed = M.removed, errors = M.errors,
     geoMoved = M.geoMoved, geoFlushed = M.geoFlushed }   -- (geotiles: placed again at a rebase, made again)
+end
+
+-- Other mods' shapes (a region's tree species, a country's street furniture; beamngEarth_api.registerShapes): an owner
+-- puts shapes in CATALOG for groups, with their draw distance (GROUP_MAX_M) and whether near items collide; the latest
+-- registration of a group wins, and unregistering puts back the one under it (another owner's, else the catalog's own).
+-- Tiles already shown keep the shapes they picked; tiles that arrive after take the registered ones (register before
+-- the world fills: the api's shapesCatalog event, at the module's load and after a codeswap reload).
+M.registered = {}       -- owner -> { seq, groups = { group -> { shapes, maxM, noCollide } } }
+local saved = {}        -- group -> { CATALOG, GROUP_MAX_M, NO_COLLIDE } without the registrations (false: none), while
+                        -- it has one: what the mod's own later writes change too (ownShapes, ownCap)
+local regSeq = 0
+
+-- Pure: a registered shape path as the catalog keeps it (itemType adds '.dae' to a plain name and takes a '.cdae' as
+-- it is), or nil: a path must end in .dae or .cdae and must not climb out of a folder ('..').
+function M.shapePath(p)
+  if type(p) ~= 'string' or p == '' or p:find('..', 1, true) then return nil end
+  if p:sub(-5) == '.cdae' and #p > 5 then return p end
+  if p:sub(-4) == '.dae' and #p > 4 then return p:sub(1, -5) end
+  return nil
+end
+
+-- the variants of a registration: nil (malformed) or the list, the ones whose file is not there left out (skipped:
+-- their paths added to skipped)
+local function shapeList(list, skipped)
+  if type(list) ~= 'table' or #list == 0 then return nil end
+  local out = {}
+  for _, v in ipairs(list) do
+    local p = type(v) == 'table' and M.shapePath(v[1])
+    if not p or type(v[2]) ~= 'number' or not (v[2] > 0 and v[2] < math.huge) then return nil end
+    if FS and FS.fileExists and not FS:fileExists(v[1]) then skipped[#skipped + 1] = v[1]
+    else out[#out + 1] = { p, v[2] } end
+  end
+  return out
+end
+
+-- The mod's own shapes / draw distance of a group, changed while the game runs (a town sign's face, the season's
+-- leafless trees, New Zealand's caps): under a registration of it, not over it, and what unregistering puts back.
+function M.ownShapes(g, shapes)
+  if saved[g] then saved[g][1] = shapes or false else M.CATALOG[g] = shapes end
+end
+function M.ownCap(g, maxM)
+  if saved[g] then saved[g][2] = maxM or false else M.GROUP_MAX_M[g] = maxM end
+end
+
+-- (called only by register / unregister, never from M.update's Forest row loop: the rows read CATALOG, capsNow and
+-- NO_COLLIDE as they always did, so a registration costs nothing per frame or per row)
+local function applyGroup(g)
+  local top, topSeq
+  for _, r in pairs(M.registered) do
+    if r.groups[g] and (not topSeq or r.seq > topSeq) then top, topSeq = r.groups[g], r.seq end
+  end
+  local b = saved[g]
+  if not b then return end
+  if top then
+    M.CATALOG[g] = top.shapes
+    M.GROUP_MAX_M[g] = top.maxM or (b[2] or nil)
+    if top.noCollide == nil then M.NO_COLLIDE[g] = b[3] or nil else M.NO_COLLIDE[g] = top.noCollide or nil end
+    M.unknownGroups[g] = nil
+  else
+    M.CATALOG[g], M.GROUP_MAX_M[g], M.NO_COLLIDE[g] = b[1] or nil, b[2] or nil, b[3] or nil
+    saved[g] = nil
+  end
+  if M.capsNow ~= M.GROUP_MAX_M then      -- (propDistance far / farther: its scaled cap, as setPropDistance)
+    local f, base = (M.PROP_SCALE[M.propDistance] or {})[M.PROP_CLASS[g]] or 1.0, M.GROUP_MAX_M[g]
+    rawset(M.capsNow, g, base and f ~= 1.0 and M.propCap(base, f) or nil)
+  end
+end
+
+-- (the tiles there: their quick-reject radius from the new draw distances, their rows looked at again)
+local function applied()
+  if #tileList == 0 then return end
+  for _, t in pairs(tiles) do t.maxCap = M.tileMaxCap(t) end
+  M.refresh()
+end
+
+-- groups: { group = { shapes = { { shape path (.dae / .cdae), its height m }, ... }, maxM = draw distance m (optional),
+-- noCollide = true / false (optional: the group's own, else collides near the player) } }. Returns true (and the
+-- paths skipped, their file not there, or nil), or false and why (nothing changes then). A group none of whose files
+-- are there is left as it was. Registering again under the same owner replaces its earlier registration.
+function M.register(owner, groups)
+  if type(owner) ~= 'string' or owner == '' then return false, 'owner: a non-empty string' end
+  if type(groups) ~= 'table' or next(groups) == nil then return false, 'groups: a table of group -> entry' end
+  local ok, skipped = {}, {}
+  for g, e in pairs(groups) do
+    local list = type(e) == 'table' and shapeList(e.shapes, skipped)
+    if type(g) ~= 'string' or g == '' or not list then
+      return false, 'group ' .. tostring(g) .. ': shapes = { { path ending .dae or .cdae, no "..", height > 0 }, ... }'
+    end
+    local maxM = e.maxM ~= nil and tonumber(e.maxM) or nil
+    if e.maxM ~= nil and not (maxM and maxM > 0 and maxM < math.huge) then return false, 'group ' .. g .. ': maxM > 0' end
+    local nc = nil
+    if e.noCollide ~= nil then nc = e.noCollide and true or false end
+    if #list > 0 then ok[g] = { shapes = list, maxM = maxM, noCollide = nc } end
+  end
+  if #skipped > 0 and log then
+    log('W', 'beamngEarth.trees', 'shapes of ' .. owner .. ': no such file, skipped: ' .. table.concat(skipped, ', '))
+  end
+  local before = M.registered[owner]
+  M.registered[owner] = nil
+  if before then for g in pairs(before.groups) do applyGroup(g) end end
+  regSeq = regSeq + 1
+  M.registered[owner] = { seq = regSeq, groups = ok }
+  for g in pairs(ok) do
+    if saved[g] == nil then saved[g] = { M.CATALOG[g] or false, M.GROUP_MAX_M[g] or false, M.NO_COLLIDE[g] or false } end
+    applyGroup(g)
+  end
+  applied()
+  return true, #skipped > 0 and skipped or nil
+end
+
+function M.unregister(owner)
+  local r = M.registered[owner]
+  if not r then return false end
+  M.registered[owner] = nil
+  for g in pairs(r.groups) do applyGroup(g) end
+  applied()
+  return true
+end
+
+-- Mapped hedges use the existing row/geotile placement, with a bounded whole-tile visibility handoff.
+do
+local function beginHedges(key, rows, onVisible)
+  local old = tiles[key]
+  if old then
+    showHedge(old, false)
+    old.drop, dirty, retirePending = true, true, true
+    retiredHedges = retiredHedges + 1
+    local retired = key .. ':retiredHedge' .. retiredHedges
+    setTile(key, nil)
+    setTile(retired, old)
+    hedgeTiles[retired], hedgeTiles[key] = old, nil
+  end
+  local shape = M.CATALOG.mapped_hedge[1][1] .. '.dae'
+  if #rows == 0 or #rows > 256 or (FS and not FS:fileExists(shape)) then
+    onVisible(false)
+    return false
+  end
+  return true
+end
+local function bindHedges(key, onVisible)
+  local t = tiles[key]
+  if not t then onVisible(false); return end
+  t.onVisible, t.visible = onVisible, false
+  hedgeTiles[key] = t
+  onVisible(false)
+end
+function M.onHedges(anchorId, tileKey, rows, groups, onVisible)
+  local key = anchorId .. ':' .. tostring(tileKey)
+  if not beginHedges(key, rows, onVisible) then return end
+  M.onRows(anchorId, tileKey, rows, groups)
+  bindHedges(key, onVisible)
+end
+function M.onGeoHedges(tileKey, gkey, rows, groups, frame, pivot, a, onVisible)
+  if not frame or not a then onVisible(false); return end
+  local key = 'g:' .. tostring(tileKey)
+  if not beginHedges(key, rows, onVisible) then return end
+  M.onGeoRows(tileKey, gkey, rows, groups, nil, frame, pivot, a)
+  bindHedges(key, onVisible)
+end
+local updateRows = M.update
+function M.update(...)
+  updateRows(...)
+  if not next(hedgeTiles) then return end       -- (the ordinary case: nothing mapped, or the switch off)
+  for key, t in pairs(hedgeTiles) do
+    if tiles[key] ~= t then hedgeTiles[key] = nil
+    elseif not t.visible or t.pending or t.drop or t.shown ~= t.hedgeShown then     -- (its items changed since)
+      local complete = t.n > 0 and not t.pending and not t.drop
+      if complete then for i = 1, t.n do if not t.made[i] then complete = false; break end end end
+      showHedge(t, complete)
+      t.hedgeShown = t.shown
+    end
+  end
+end
+local clearRows = M.clear
+function M.clear()
+  for _, t in pairs(hedgeTiles) do showHedge(t, false) end
+  clearRows()
+  hedgeTiles = {}
+end
+local resetRows = M.reset
+function M.reset()              -- (the level is gone with its objects: nothing to show again)
+  resetRows()
+  hedgeTiles, retiredHedges = {}, 0
+end
+end
+
+-- (the api hears of this module, new or loaded afresh, and gives it the registrations it keeps: api._treesLoaded)
+do
+  local api = rawget(_G, 'beamngEarth_api')
+  if type(api) == 'table' and api._treesLoaded then api._treesLoaded(M) end
 end
 
 return M

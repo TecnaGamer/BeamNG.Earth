@@ -1,0 +1,21 @@
+{
+  "domElement": "<beamng-earth-place></beamng-earth-place>",
+  "name": "beamngEarth.hud.place.name",
+  "types": [
+    "ui.apps.categories.utility"
+  ],
+  "description": "beamngEarth.hud.place.description",
+  "css": {
+    "bottom": "440px",
+    "left": "5px",
+    "height": "30px",
+    "width": "300px"
+  },
+  "author": "BeamNG.Earth",
+  "version": "1.0",
+  "directive": "beamngEarthPlace",
+  "appName": "beamngEarthPlace",
+  "category": "BeamNG.Earth",
+  "isAuxiliary": false,
+  "interactive": "no"
+}

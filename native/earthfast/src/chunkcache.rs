@@ -115,6 +115,54 @@ impl ChunkCache {
         }
         Ok(out)
     }
+    #[pyo3(name = "drop")]
+    fn invalidate(&self, ks: &Bound<'_, PyAny>) -> PyResult<()> {
+        let keys = ks
+            .try_iter()?
+            .map(|k| k?.extract::<Key>())
+            .collect::<PyResult<Vec<_>>>()?;
+        let mut c = self.inner.lock().unwrap();
+        let displaced: Vec<_> = keys.into_iter().map(|k| c.invalidate(k)).collect();
+        drop(c);
+        drop(displaced);
+        Ok(())
+    }
+
+    fn wet_lookup<'py>(&self, py: Python<'py>, keys: Vec<Key>) -> PyResult<Bound<'py, PyDict>> {
+        let c = self.inner.lock().unwrap();
+        let rows: Vec<_> = keys
+            .into_iter()
+            .filter_map(|k| c.wet_at(k).map(|v| (k, v.bind(py).clone())))
+            .collect();
+        drop(c);
+        let out = PyDict::new(py);
+        for (k, v) in rows {
+            out.set_item(k, v)?;
+        }
+        Ok(out)
+    }
+
+    fn wet_commit(&self, keys: Vec<Key>, fresh: Vec<(Key, Handle)>) {
+        let old = self.inner.lock().unwrap().wet_commit(&keys, fresh);
+        drop(old);
+    }
+
+    #[getter(wet)]
+    fn masks<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        let values: Vec<_> = self
+            .inner
+            .lock()
+            .unwrap()
+            .wet
+            .entries()
+            .map(|(k, v)| (k, v.bind(py).clone()))
+            .collect();
+        let out = PyDict::new(py);
+        for (k, v) in values {
+            out.set_item(k, v)?;
+        }
+        Ok(out)
+    }
     #[getter(geo)]
     fn coordinates<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         let values: Vec<_> = self
@@ -145,7 +193,7 @@ impl ChunkCache {
     }
 }
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add("CHUNK_CACHE_ABI", 1)?;
+    m.add("CHUNK_CACHE_ABI", 2)?;
     m.add("CHUNK_CACHE", core::HEIGHT_LIMIT)?;
     m.add("CHUNK_GEO_CACHE", core::GEO_LIMIT)?;
     m.add_class::<ChunkCache>()?;

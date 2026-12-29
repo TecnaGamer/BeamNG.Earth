@@ -1,4 +1,4 @@
-//! Two independent, bounded LRU lists. The hash table is only an index.
+//! Independent height, coordinate and water mask LRU lists. The hash table is only an index.
 //! Traversal and eviction follow explicit links from oldest to newest.
 use std::collections::HashMap;
 pub type Key = (i64, i64);
@@ -102,13 +102,47 @@ impl<T> Lru<T> {
 pub struct Cache<T> {
     pub chunks: Lru<(T, bool)>,
     pub geo: Lru<T>,
+    pub wet: Lru<T>,
 }
 impl<T> Cache<T> {
     pub fn new(limit: usize) -> Self {
         Self {
             chunks: Lru::new(limit),
             geo: Lru::new(GEO_LIMIT),
+            wet: Lru::new(usize::MAX), // trimmed after batch promotion
         }
+    }
+
+    /// Heights can be recomputed for underpasses. Sea masks do not depend
+    /// on those heights, and live until their own eviction or a full reset.
+    pub fn invalidate(&mut self, key: Key) -> (Option<T>, Option<T>) {
+        (
+            self.chunks.remove(key).map(|(v, _)| v),
+            self.geo.remove(key),
+        )
+    }
+
+    pub fn wet_at(&self, k: Key) -> Option<&T> {
+        self.wet.by_key.get(&k).map(|item| &item.value)
+    }
+
+    pub fn wet_commit(&mut self, keys: &[Key], fresh: Vec<(Key, T)>) -> Vec<T> {
+        // Promote the whole block in lattice order before trimming. A
+        // retained hit might otherwise be evicted by an earlier miss.
+        let mut old = Vec::new();
+        for (k, mask) in fresh {
+            if let Some((_, removed)) = self.wet.put(k, mask) {
+                old.push(removed);
+            }
+        }
+        for &k in keys {
+            self.wet.touch(k);
+        }
+        while self.wet.by_key.len() > GEO_LIMIT {
+            let k = self.wet.first.unwrap();
+            old.push(self.wet.remove(k).unwrap());
+        }
+        old
     }
 
     /// A missed clean lookup must not promote a dirty chunk.
@@ -161,6 +195,21 @@ impl<T> Cache<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn wet_promotion_precedes_eviction_and_survives_height_invalidation() {
+        let mut c = Cache::new(2);
+        let keys: Vec<_> = (0..GEO_LIMIT as i64).map(|i| (i, 0)).collect();
+        c.wet_commit(&keys, keys.iter().map(|&k| (k, k.0)).collect());
+        c.put(keys[0], 2, Some(4));
+        c.mark(keys[0]);
+        c.wet_commit(&[keys[0], (-1, 0)], vec![((-1, 0), 6)]);
+        assert_eq!(c.wet_at(keys[1]), None);
+        assert_eq!(c.invalidate(keys[0]), (Some(2), Some(4)));
+        assert!(!c.dirty(keys[0]));
+        assert_eq!(c.wet_at(keys[0]), Some(&0));
+        assert_eq!(c.wet.entries().count(), GEO_LIMIT);
+    }
+
     #[test]
     fn reinsert_promote_and_remove() {
         let mut c = Cache::new(2);

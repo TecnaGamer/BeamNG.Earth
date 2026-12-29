@@ -112,6 +112,55 @@ fn flag(meta: &Bound<'_, PyDict>, name: &str) -> PyResult<bool> {
     meta.get_item(name)?.map_or(Ok(false), |v| v.is_truthy())
 }
 
+// The dictionary insertion order is part of the JSON inside the NPZ.
+// The earlier road stage has no portal decisions or open_tunnel field.
+#[pyfunction]
+fn plan_cache_meta<'py>(plans: &Bound<'py, PyAny>, stage: bool) -> PyResult<Bound<'py, PyList>> {
+    let py = plans.py();
+    let out = PyList::empty(py);
+    let int = py.get_type::<PyInt>();
+    let float = py.get_type::<pyo3::types::PyFloat>();
+    let list = py.get_type::<PyList>();
+    for item in plans.try_iter()? {
+        let (fid, p): (Bound<'_, PyAny>, Bound<'_, PyAny>) = item?.extract()?;
+        let attr = |key: &str| match p.getattr(key) {
+            Ok(v) => Ok(Some(v)),
+            Err(e) if e.is_instance_of::<pyo3::exceptions::PyAttributeError>(py) => Ok(None),
+            Err(e) => Err(e),
+        };
+        let enabled = |key: &str| attr(key)?.map_or(Ok(false), |x| x.is_truthy());
+        let row = PyDict::new(py);
+        row.set_item("fid", fid)?;
+        row.set_item("half", p.getattr("half")?)?;
+        row.set_item("abut", list.call1((p.getattr("abut")?,))?)?;
+        row.set_item("road_half", p.getattr("road_half")?)?;
+        row.set_item("rid", int.call1((p.getattr("rid")?,))?)?;
+        if let Some(rank) = attr("rank")? {
+            row.set_item("rank", int.call1((rank,))?)?;
+        } else {
+            row.set_item("rank", -1)?;
+        }
+        row.set_item("max_wall", float.call1((p.getattr("max_wall")?,))?)?;
+        row.set_item("cut", !p.getattr("cut")?.is_none())?;
+        row.set_item("bank", attr("bank")?.is_some_and(|v| !v.is_none()))?;
+        row.set_item("steep", enabled("steep")?)?;
+        if !stage {
+            row.set_item("open_tunnel", enabled("open_tunnel")?)?;
+            for key in ["tunnel_ramp", "tunnel_mouth"] {
+                if enabled(key)? {
+                    row.set_item(key, true)?;
+                }
+            }
+        }
+        if enabled("surface_width")? {
+            row.set_item("surface_width", true)?;
+        }
+        row.set_item("widen", attr("widen")?.is_some_and(|v| !v.is_none()))?;
+        out.append(row)?;
+    }
+    Ok(out)
+}
+
 #[pyfunction]
 fn plan_cache_restore<'py>(
     meta: &Bound<'py, PyAny>,
@@ -172,6 +221,8 @@ fn plan_cache_restore<'py>(
         p.setattr("surface_width", flag(m, "surface_width")?)?;
         if !stage {
             p.setattr("open_tunnel", flag(m, "open_tunnel")?)?;
+            p.setattr("tunnel_ramp", flag(m, "tunnel_ramp")?)?;
+            p.setattr("tunnel_mouth", flag(m, "tunnel_mouth")?)?;
         }
         let slopes = if flag(m, "bank")? {
             Some(bank.next()?)
@@ -188,7 +239,8 @@ fn plan_cache_restore<'py>(
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add("PLAN_CACHE_IO_ABI", 1)?;
+    m.add("PLAN_CACHE_IO_ABI", 2)?;
+    m.add_function(wrap_pyfunction!(plan_cache_meta, m)?)?;
     m.add_function(wrap_pyfunction!(plan_cache_pack, m)?)?;
     m.add_function(wrap_pyfunction!(plan_cache_split, m)?)?;
     m.add_function(wrap_pyfunction!(plan_cache_restore, m)?)?;

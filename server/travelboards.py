@@ -173,10 +173,24 @@ def _state_edges():
         edges.append((np.minimum(a,b),np.maximum(a,b)))
     return polygons.lower,polygons.upper,edges
 
-def boundary_near(path):
-    """Does a state outline's edge come within the path's box?"""
-    lo=path.min(0);hi=path.max(0)
+@lru_cache(maxsize=2)
+def _outlines_near(place):
+    """_state_edges() with only what comes within the box place (x0, y0, x1, y1): boundary_near's answer for any path
+    inside it is the same with these (a place's few edges, not its states' thousands for every one of its roads)."""
+    lo=np.array(place[:2]);hi=np.array(place[2:])
     lower,upper,edges=_state_edges()
+    near=np.flatnonzero(~((lower>hi).any(1)|(upper<lo).any(1)))
+    kept=[]
+    for n in near.tolist():
+        el,eh=edges[n];m=np.all(el<=hi,axis=1)&np.all(eh>=lo,axis=1)
+        kept.append((el[m],eh[m]))
+    return lower[near],upper[near],kept
+
+def boundary_near(path,place=None):
+    """Does a state outline's edge come within the path's box? place: a box (x0, y0, x1, y1) round this path and the
+    others asked with it."""
+    lo=path.min(0);hi=path.max(0)
+    lower,upper,edges=_state_edges() if place is None else _outlines_near(place)
     for n in np.flatnonzero(~((lower>hi).any(1)|(upper<lo).any(1))).tolist():
         el,eh=edges[n]
         if np.any(np.all(el<=hi,axis=1)&np.all(eh>=lo,axis=1)):return True
@@ -374,8 +388,10 @@ def border_welcomes(rows):
             seen.add(signature)
             edge=(row,path);edges.append(edge);starts[tuple(np.round(path[0],6))].append(edge)
     found=[]
+    place=(*np.min([p.min(0) for _,p in edges],axis=0).tolist(),
+           *np.max([p.max(0) for _,p in edges],axis=0).tolist()) if edges else None
     for row,initial in edges:
-        if not boundary_near(initial):continue
+        if not boundary_near(initial,place):continue
         path=initial.copy();owners=[row]*(len(path)-1);used={row['fid']};added=0.
         for _ in range(32):
             if added>=1800:break

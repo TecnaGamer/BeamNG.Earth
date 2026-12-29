@@ -57,9 +57,9 @@ VALID = (SIZE - 1) * SQUARE         # 1023 m: collidable extent from the SW corn
 GRID_BY_M = {1024.0: 128.0, 2048.0: 256.0}  # the centre grid (m) by the block's width (m)
 GRID = GRID_BY_M[SIZE * SQUARE]     # block centres are multiples of this
 CHUNK = int(128 / SQUARE)           # samples: ChunkCache's chunk, 128 m (the block's follow grid)
-fast.require(703, "terrain chunk cache")
-if getattr(fast._ef, "CHUNK_CACHE_ABI", None) != 1:
-    raise fast.NativeMissing(f"terrain cache needs CHUNK_CACHE_ABI 1: {fast.REBUILD}")
+fast.require(716, "terrain chunk cache")
+if getattr(fast._ef, "CHUNK_CACHE_ABI", None) != 2:
+    raise fast.NativeMissing(f"terrain cache needs CHUNK_CACHE_ABI 2: {fast.REBUILD}")
 CHUNK_CACHE = fast._ef.CHUNK_CACHE
 CHUNK_GEO_CACHE = fast._ef.CHUNK_GEO_CACHE
 
@@ -136,6 +136,43 @@ def grid_u(frame, elev_fn, cx=0.0, cy=0.0, size=SIZE, keep=None):
 # Heights and coordinates use independent LRU lists. The Rust grid builder
 # accesses both directly. The diagnostic mappings are ordered snapshots.
 ChunkCache = fast._ef.ChunkCache
+
+
+class WetGrid:
+    """The sea carver as a block's paint asks it (terrainblock build_block: depth(lat, lon) > min_depth over the block's
+    grid), through its anchor's ChunkCache: the lookup is each point's own, and a 1 km block that moved by a grid step
+    shares 7/8 of them with the last (0.2 s each over a harbour; of a 2 km block's 256 chunks only half are kept). A
+    lookup that read something short is not kept."""
+
+    def __init__(self, sea, chunks, cx, cy, size, min_depth):
+        self.sea, self.chunks, self.at, self.min_depth = sea, chunks, block_chunks(cx, cy, size), min_depth
+
+    def depth(self, lat, lon):
+        """True where the floor lies deeper than min_depth (True > min_depth, False is not: build_block's test)."""
+        if self.at is None:
+            return self.sea.depth(lat, lon)
+        import revisit
+        c = CHUNK
+        keys = [k for _, _, k in self.at]
+        got = self.chunks.wet_lookup(keys)
+        out, need = np.empty(lat.shape, bool), []
+        for ci, cj, k in self.at:
+            s = np.s_[cj * c:(cj + 1) * c, ci * c:(ci + 1) * c]
+            if k in got:
+                out[s] = got[k]
+            else:
+                need.append((k, s))
+        with revisit.scope(local=True) as b:
+            if len(need) == len(self.at):       # (nothing kept: the block as it is)
+                out = self.sea.depth(lat, lon) > self.min_depth
+            elif need:
+                d = self.sea.depth(np.concatenate([lat[s].ravel() for _, s in need]),
+                                   np.concatenate([lon[s].ravel() for _, s in need]))
+                for (_, s), w in zip(need, (d > self.min_depth).reshape(-1, c, c)):
+                    out[s] = w
+        fresh = [(k, out[s].copy()) for k, s in need] if b.complete else []
+        self.chunks.wet_commit(keys, fresh)
+        return out
 
 
 def block_chunks(cx, cy, size=SIZE):
