@@ -7684,43 +7684,57 @@ class _Planner:
                 res = (ap, [lines[i] for i in used], [lines[i] for i in other], frozenset(fids[i] for i in used))
         return self._memo_put("_landing_memo", key, res)
 
-    @_marked("_freeway_ramp_memo", lambda self, key: str(key))
-    def _freeway_ramps(self, key):
-        """FREEWAY_LONG_LIFT: [(approach line (k, 2) from the deck's end, its arc lengths, m to add along it)] of the
-        motorways' and trunks' landings (_fast_landings: their decks' free ends, each followed back along its own road
-        by _landing_chain, FAST_GAP_CHAIN_M at most) round cell key whose deck chain is a viaduct (_deck_chain_m over
-        FREEWAY_LONG_DECK_M: no road under it dips) crossing a road near the end (_crossed_near_end,
-        FREEWAY_CROSS_NEAR_M), and whose abutment the clearance asks to raise (_end_lift: not over water, nor a measured
-        or solved deck, which keep their own rules): one cosine ramp from the lift at the deck's end along the whole
-        approach, whichever
-        plans its pieces are (the A1's at Pitesti: a 42 m and a 7 m piece between the junction and each abutment), the
-        same in every cell. No caps: the freeway's fill is its own, its links and the roads round them rise to it
-        (ramp_envelope). A function of the map round the cell, kept per cell when read complete (_memo_put)."""
-        got, res = self._memo_get("_freeway_ramp_memo", str(key))
-        if got:
-            return res
+    def _freeway_ramps(self, key, near):
+        """FREEWAY_LONG_LIFT: [(approach line (k, 2) from the deck's end, its arc lengths, m to add along it, its chain's
+        features)] of the motorways' and trunks' landings (_fast_landings: their decks' free ends, each followed back
+        along its own road by _landing_chain, FAST_GAP_CHAIN_M at most) round cell key that are raised (_freeway_ramp).
+        near(line, features) -> bool: whether the caller has a road on that landing; the others are not worked out (a
+        cell's landings reach FAST_GAP_CHAIN_M past it, and each one's lift reads the map round its deck, though most
+        cells have no motorway of their own on any)."""
         lon0, lat0, lon1, lat1 = (float(v) for v in key.bounds())
         out = []
         for ap, cls, _parts, _other, fids, _out in self._fast_landings(np.array([lat0, lat0, lat1, lat1]),
                                                                        np.array([lon0, lon1, lon0, lon1])):
-            end = np.asarray(ap[0], np.float64)
-            span = self._deck_chain_m(end, FREEWAY_LONG_DECK_M)
-            if span <= FREEWAY_LONG_DECK_M or not self._crossed_near_end(end, FREEWAY_CROSS_NEAR_M):
-                continue
-            got = self._end_lift(end)
-            if got is None or got[3] or (len(got) > 4 and got[4] is not None) or (len(got) > 5 and got[5]):
-                continue
-            half = max([float(h) for _l, h in got[2]] or [FREEWAY_RAMP_HALF_M])
-            add = approach_add(ap, False, float(got[0]), half, (), SLOPE_RUN)
-            if add is None:
-                continue
-            arc = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(ap, axis=0).T))]
-            la_, lo_, _ = self.frame.enu_to_geodetic(np.array([end[0]]), np.array([end[1]]), 0.0)
-            log.debug("grading: freeway ramp %s at (%.6f, %.6f): lift %.1f m over %.0f m of its approach, deck chain "
-                      "%.0f m+", cls, float(la_[0]), float(lo_[0]), float(got[0]), float(arc[-1]), span)
-            out.append((np.asarray(ap, np.float64), arc, np.asarray(add, np.float64),
-                        frozenset(_piece_feature(f) for f in fids or ())))
-        return self._memo_put("_freeway_ramp_memo", str(key), out, cap=1024)
+            ap = np.asarray(ap, np.float64)
+            chain = frozenset(_piece_feature(f) for f in fids or ())
+            got = self._freeway_ramp(ap, cls) if near(ap, chain) else None
+            if got is not None:
+                out.append((ap, *got, chain))
+        return out
+
+    @_marked("_freeway_ramp_memo", lambda self, ap, cls: ap.tobytes())
+    def _freeway_ramp(self, ap, cls):
+        """FREEWAY_LONG_LIFT: (arc lengths, m to add along it) of the landing with approach line ap (its deck's end first)
+        where its deck chain is a viaduct (_deck_chain_m over FREEWAY_LONG_DECK_M: no road under it dips) crossing a
+        road near the end (_crossed_near_end, FREEWAY_CROSS_NEAR_M), and its abutment one the clearance asks to raise
+        (_end_lift: not over water, nor a measured or solved deck, which keep their own rules): one cosine ramp from the
+        lift at the deck's end along the whole approach, whichever plans its pieces are (the A1's at Pitesti: a 42 m and
+        a 7 m piece between the junction and each abutment), the same in every cell; else None. No caps: the freeway's
+        fill is its own, its links and the roads round them rise to it (ramp_envelope). A function of the map round the
+        deck, kept per approach line when read complete (_memo_put)."""
+        mkey = ap.tobytes()
+        got, res = self._memo_get("_freeway_ramp_memo", mkey)
+        if got:
+            return res
+        return self._memo_put("_freeway_ramp_memo", mkey, self._freeway_ramp_calc(ap, cls), cap=1024)
+
+    def _freeway_ramp_calc(self, ap, cls):
+        end = ap[0]
+        span = self._deck_chain_m(end, FREEWAY_LONG_DECK_M)
+        if span <= FREEWAY_LONG_DECK_M or not self._crossed_near_end(end, FREEWAY_CROSS_NEAR_M):
+            return None
+        got = self._end_lift(end)
+        if got is None or got[3] or (len(got) > 4 and got[4] is not None) or (len(got) > 5 and got[5]):
+            return None
+        half = max([float(h) for _l, h in got[2]] or [FREEWAY_RAMP_HALF_M])
+        add = approach_add(ap, False, float(got[0]), half, (), SLOPE_RUN)
+        if add is None:
+            return None
+        arc = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(ap, axis=0).T))]
+        la_, lo_, _ = self.frame.enu_to_geodetic(np.array([end[0]]), np.array([end[1]]), 0.0)
+        log.debug("grading: freeway ramp %s at (%.6f, %.6f): lift %.1f m over %.0f m of its approach, deck chain "
+                  "%.0f m+", cls, float(la_[0]), float(lo_[0]), float(got[0]), float(arc[-1]), span)
+        return arc, np.asarray(add, np.float64)
 
     def _apply_freeway_ramps(self, key, plans, specs):
         """Raise, in place, the motorways' and trunks' own plans (not their links') lying on a long deck's landing
@@ -7729,8 +7743,19 @@ class _Planner:
         features, in every map cell's clipped or split copy of them): another carriageway or a freeway crossing over or
         under the approach within FREEWAY_RAMP_ON_M is not lifted (review of PR #1502). Never lowers. The indices of
         the plans raised."""
-        ramps = self._freeway_ramps(key)
-        raised = set()
+        raised, own = set(), {}         # (own: the boxes of the plans a ramp may raise, by feature)
+        for i, (fid, p) in enumerate(plans):
+            if specs[i] is not None and _never_raised(specs[i]) and len(p.xy) >= 2:
+                xy = np.asarray(p.xy, np.float64)[:, :2]
+                own.setdefault(_piece_feature(fid), []).append((xy.min(0), xy.max(0)))
+        if not own:
+            return raised
+
+        def near(ap, chain):
+            lo, hi = ap.min(0) - FREEWAY_RAMP_ON_M, ap.max(0) + FREEWAY_RAMP_ON_M
+            return any(not ((a > hi).any() or (b < lo).any()) for f in chain for a, b in own.get(f, ()))
+
+        ramps = self._freeway_ramps(key, near)
         if not ramps:
             return raised
         for i, (fid, p) in enumerate(plans):

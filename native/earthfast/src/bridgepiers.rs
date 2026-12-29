@@ -5,7 +5,7 @@
 //! through the decks below. And how deep a deck truss may hang under its bridge (bridgetypes.truss_members): a span's
 //! eighth whatever lay under it put its lower chord on the motorway below, eight metres down (GitHub #1744).
 
-use numpy::{PyReadonlyArray1, PyReadonlyArray2};
+use numpy::{IntoPyArray, PyArray1, PyArray2, PyReadonlyArray1, PyReadonlyArray2};
 use pyo3::prelude::*;
 
 use crate::dm::Dm;
@@ -225,6 +225,98 @@ pub fn deck_truss_depths<'py>(left: PyReadonlyArray2<'py, f64>, right: PyReadonl
     let under = obstacles(&a, &b, &half, &za, &zb)?;
     let st: Vec<Station> = (0..l.len()).map(|i| Station { l: l[i], r: r[i], top: tv[i], ground: gv[i] }).collect();
     Ok(truss_depths(&st, &under, depth, &Room { headroom, over_ground, along, slope, least }))
+}
+
+/// bridgetypes.SUPPORTS_ABI: lines_near_box, clear_of_lines and pier_obstacles as the server calls them.
+pub const SUPPORTS_ABI: u32 = 1;
+
+/// The segments of the lines (points xy, line k's from off[k] to off[k + 1]) whose boxes meet the box lo-hi: (the index
+/// of each one's first point, its line), in order.
+pub fn segments_in_box(xy: &[P2], off: &[usize], lo: P2, hi: P2) -> (Vec<usize>, Vec<usize>) {
+    let (mut first, mut line) = (Vec::new(), Vec::new());
+    for (k, w) in off.windows(2).enumerate() {
+        for i in w[0]..w[1].saturating_sub(1) {
+            let (a, b) = (xy[i], xy[i + 1]);
+            if (0..2).all(|c| !(a[c].max(b[c]) < lo[c] || a[c].min(b[c]) > hi[c])) {
+                first.push(i);
+                line.push(k);
+            }
+        }
+    }
+    (first, line)
+}
+
+/// segments_in_box for Python: (first points, lines, the points any of them has, once each, in order).
+#[pyfunction]
+#[allow(clippy::type_complexity)]
+pub fn lines_near_box<'py>(py: Python<'py>, xy: PyReadonlyArray2<'py, f64>, off: Vec<usize>, lo: P2, hi: P2)
+    -> PyResult<(Bound<'py, PyArray1<i64>>, Bound<'py, PyArray1<i64>>, Bound<'py, PyArray1<i64>>)> {
+    let xyv = rows(&xy)?;
+    if off.last().is_none_or(|&n| n != xyv.len()) || off.windows(2).any(|w| w[0] > w[1]) {
+        return Err(pyo3::exceptions::PyValueError::new_err("lines_near_box: offsets do not match the points"));
+    }
+    let (first, line) = segments_in_box(&xyv, &off, lo, hi);
+    let mut used: Vec<i64> = first.iter().flat_map(|&i| [i as i64, i as i64 + 1]).collect();
+    used.dedup();           // (the segments come in the points' order)
+    let ints = |v: Vec<usize>| v.into_iter().map(|i| i as i64).collect::<Vec<i64>>();
+    Ok((ints(first).into_pyarray(py), ints(line).into_pyarray(py), used.into_pyarray(py)))
+}
+
+/// bridge_pier_arcs' obstacles (a, b, clear, za, zb) of the lines (points (k, 2 or more), clear distance, tops (k,) or
+/// None: on the ground) under a deck: their segments, in order, that come within `reach` and their clear distance of
+/// the deck's box lo-hi. What lies farther changes no site.
+#[pyfunction]
+#[allow(clippy::type_complexity)]
+pub fn pier_obstacles<'py>(py: Python<'py>,
+                           lines: Vec<(PyReadonlyArray2<'py, f64>, f64, Option<PyReadonlyArray1<'py, f64>>)>,
+                           lo: P2, hi: P2, reach: f64)
+    -> PyResult<(Bound<'py, PyArray2<f64>>, Bound<'py, PyArray2<f64>>, Bound<'py, PyArray1<f64>>,
+                 Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>)> {
+    let bad = |what: &str| pyo3::exceptions::PyValueError::new_err(format!("pier_obstacles: {what}"));
+    let (mut a, mut b): (Vec<P2>, Vec<P2>) = (Vec::new(), Vec::new());
+    let (mut clear, mut za, mut zb) = (Vec::new(), Vec::new(), Vec::new());
+    for (xy, c, z) in &lines {
+        let v = xy.as_array();
+        if v.nrows() < 2 { continue; }
+        if v.ncols() < 2 { return Err(bad("points need two columns")); }
+        let z = z.as_ref().map(col);
+        if z.as_ref().is_some_and(|z| z.len() != v.nrows()) { return Err(bad("a top for every point")); }
+        let pad = reach + c;
+        let at = |i: usize| [v[[i, 0]], v[[i, 1]]];
+        for i in 0..v.nrows() - 1 {
+            let (p, q) = (at(i), at(i + 1));
+            if (0..2).any(|k| p[k].max(q[k]) < lo[k] - pad || p[k].min(q[k]) > hi[k] + pad) { continue; }
+            a.push(p);
+            b.push(q);
+            clear.push(*c);
+            za.push(z.as_ref().map_or(f64::NAN, |z| z[i]));
+            zb.push(z.as_ref().map_or(f64::NAN, |z| z[i + 1]));
+        }
+    }
+    let points = |v: Vec<P2>| numpy::ndarray::Array2::from_shape_fn((v.len(), 2), |(i, k)| v[i][k]).into_pyarray(py);
+    Ok((points(a), points(b), clear.into_pyarray(py), za.into_pyarray(py), zb.into_pyarray(py)))
+}
+
+/// Whether no line comes within gap of any of the points foot: each line's own half width added.
+#[pyfunction]
+pub fn clear_of_lines<'py>(foot: PyReadonlyArray2<'py, f64>, lines: Vec<(PyReadonlyArray2<'py, f64>, f64)>, gap: f64)
+    -> PyResult<bool> {
+    let foot = rows(&foot)?;
+    for (ln, half) in &lines {
+        let ln = rows(ln)?;
+        if ln.windows(2).any(|w| foot.iter().any(|&q| foot_dist(q, w[0], w[1]) < gap + half)) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// The distance of q from segment a-b, as bridgetypes._seg_dist has it (its least length and its order of operations:
+/// the same bits).
+fn foot_dist(q: P2, a: P2, b: P2) -> f64 {
+    let d = [b[0] - a[0], b[1] - a[1]];
+    let t = (((q[0] - a[0]) * d[0] + (q[1] - a[1]) * d[1]) / (d[0] * d[0] + d[1] * d[1]).max(1e-9)).clamp(0.0, 1.0);
+    (a[0] + t * d[0] - q[0]).dhypot(a[1] + t * d[1] - q[1])
 }
 
 fn rows(v: &PyReadonlyArray2<'_, f64>) -> PyResult<Vec<P2>> {

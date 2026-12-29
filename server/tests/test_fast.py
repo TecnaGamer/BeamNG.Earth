@@ -59,8 +59,8 @@ class RequireTest(unittest.TestCase):
         SPECIES_ABI: an older or species-less module refuses at start, not at the first conifer lookup. 703 (tq567 /
         tq557: the decision digests, decisions.SLICE_NATIVE) was the startup minimum of the isolation release, 704 (rail_seg_hits, PR #1718) the next
         one, 710 (the road train with its drives' and pictures' fixes, 2026-12-27; 708 and 709 were never released) the one after, 711 (that day's reviewed branches together) and 712 (the winter road kernels) never shipped alone, nor did 716 with both, 717 (the lanes of 2026-12-28 with it) came next, 718 (Rust wave 3) never
-        shipped alone, 726 (it with the joined lanes, PRs #2309 and #2310) came next, 727 was never
-        released, and 728 (the fourth tunnel batch, PR #2313) is it now."""
+        shipped alone, 726 (it with the joined lanes, PRs #2309 and #2310) came next, 727 (the bridge supports,
+        PR #2319) never shipped alone, and 728 (it with the fourth tunnel batch, PR #2313) is it now."""
         def ef(**kw):
             kw.update((name, lambda *_a: None) for name in fast.LATE_KERNELS)
             return types.SimpleNamespace(road_swap_snapshot=lambda: None, ROAD_SWAP_SNAPSHOT_VERSION=2,
