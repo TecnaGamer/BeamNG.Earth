@@ -1123,11 +1123,20 @@ class Game:
 
     async def rest(self):
         """Poses at the same place until no job is due at this time; returns the number of jobs."""
+        n = await self.finish()
+        while True:
+            await self.pose()
+            if not self.jobs:
+                return n
+            n += await self.finish()
+            if n > 2000:
+                raise AssertionError("the jobs never end")
+
+    async def finish(self):
+        """The jobs there are and those they start, without a pose; returns their number."""
         for n in range(2000):
             if not self.jobs:
-                await self.pose()
-                if not self.jobs:
-                    return n
+                return n
             await self.step()
         raise AssertionError("the jobs never end")
 
@@ -1426,8 +1435,7 @@ class PackGameTest(unittest.TestCase):
             if part == "computed":
                 game.compute(game.jobs[0])
             await game.commit()
-            while game.jobs:
-                await game.step()
+            await game.finish()
             self.assertEqual(set(self.reach(game.pack, B)) - set(game.field.snapshot[1]), set())
             self.snowed(game, B)
             self.assertEqual(game.shares(), await self.fresh(game))
@@ -1940,8 +1948,7 @@ class PackGameTest(unittest.TestCase):
             await game.rest()
             self.assertEqual(set(game.shares()), set(self.near(self.A)))
             await game.fail()
-            while game.jobs:
-                await game.step()
+            await game.finish()
             self.assertEqual(game.shares(), {})
         asyncio.run(check())
 
@@ -1959,8 +1966,7 @@ class PackGameTest(unittest.TestCase):
                 game.pack.t = t
             await game.fail()
             game.pack.t = t
-            while game.jobs:
-                await game.step()
+            await game.finish()
             for back in (t, game.pack.first):
                 game.pack.t = back
                 self.assertEqual((game.field.snapshot[1:], game.svc.provider(0, 0, 1, 1)), (({}, None), None))
