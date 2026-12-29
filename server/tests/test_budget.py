@@ -1,5 +1,6 @@
 """budget.py: the small-machine profile (a Steam Deck: 8.2 GB of server caches next to the game, the game killed by
 the system's out-of-memory guard, 2026-10-20)."""
+import itertools
 import os
 import sys
 import unittest
@@ -308,6 +309,63 @@ class LeanTierTest(unittest.TestCase):
         self.assertIn("close every other program", text)
         with mock.patch.object(budget, "LEAN_ON", False):
             self.assertIsNone(budget.memory_notice(4.1), "BNGE_LEAN=off: no notice either")
+
+
+class MallocTest(unittest.TestCase):
+    """budget._malloc_small: glibc's sizes set and the trims' interval by tier; nothing elsewhere."""
+
+    def run_it(self, platform, *a):
+        libc, started = mock.Mock(), []
+        with mock.patch.object(budget, "_trimming", False), mock.patch.object(budget, "_libc", lambda: libc), \
+                mock.patch.object(sys, "platform", platform), \
+                mock.patch("threading.Thread", lambda **k: started.append(k["target"]) or mock.Mock()):
+            budget._malloc_small(*a)
+        return libc, started
+
+    def test_linux(self):
+        for small, sizes, every in ((True, [(-8, 2), (-1, 16 << 20), (-3, 2 << 20)], 5.0), (False, [(-8, 2)], 20.0)):
+            libc, started = self.run_it("linux", small)
+            self.assertEqual([c.args for c in libc.mallopt.call_args_list], sizes)
+            slept = []
+
+            def sleep(s):
+                slept.append(s)
+                if len(slept) > 2:
+                    raise SystemExit
+            cpu = itertools.count(1.0)
+            with mock.patch("time.sleep", sleep), mock.patch("time.process_time", lambda: next(cpu)), \
+                    self.assertRaises(SystemExit):
+                started[0]()
+            self.assertEqual((slept, libc.malloc_trim.call_count), ([every] * 3, 2))
+
+    def test_an_idle_process_is_not_trimmed(self):
+        """Small tiers: after TRIM_CPU_S of work since the last trim, added up over the waits, and once after that."""
+        for small, want in ((True, [1, 2, 4, 5, 6, 7]), (False, list(range(1, 10)))):
+            libc, started = self.run_it("linux", small)
+            used = [0.0, 1.0, 1.0, 1.02, 1.06, 1.08, 3.0, 3.0, 3.0, 3.01]      # (the CPU time at each wait's end)
+            at, trims = [0], []
+            libc.malloc_trim.side_effect = lambda _n: trims.append(at[0])
+
+            def sleep(_s):
+                at[0] += 1
+                if at[0] == len(used):
+                    raise SystemExit
+            with mock.patch("time.sleep", sleep), mock.patch("time.process_time", lambda: used[at[0]]), \
+                    self.assertRaises(SystemExit):
+                started[0]()
+            self.assertEqual(trims, want)
+
+    def test_windows(self):
+        libc, started = self.run_it("win32")
+        self.assertFalse(libc.mock_calls or started)
+
+    def test_the_tier_is_passed_on(self):
+        import subprocess
+        code = "import budget; got = []; budget._malloc_small = got.append; budget.apply(%s); print(got == [%s])"
+        for small in (True, False):
+            out = subprocess.run([sys.executable, "-c", code % (small, small)], capture_output=True, text=True,
+                                 cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+            self.assertEqual(out.stdout.strip(), "True", out.stderr[-500:])
 
 
 class CgroupMemoryTest(unittest.TestCase):
