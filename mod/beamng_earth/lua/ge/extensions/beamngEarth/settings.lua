@@ -221,6 +221,16 @@ M.SCHEMA = {
   -- the traffic's amount by the place (navgraph.lua M.ADAPTIVE, server traffic.py; PR #728 / #773, ProxyFirewall202):
   -- more cars in cities, fewer in the country, never more than the player's own amount
   adaptiveTraffic = { kind = 'bool', default = false, label = 'Adaptive traffic amount' },
+  ghostTraffic = { kind = 'bool', default = true, label = 'Hybrid road traffic' },
+  ghostTrafficSource = { kind = 'enum', default = 'stock', values = { 'stock', 'agent', 'mixed' }, label = 'Traffic vehicles' },
+  ghostTrafficAmount = { kind = 'number', default = 72, min = 8, max = 240, debounceSave = true, label = 'Total traffic limit' },
+  ghostTrafficRadius = { kind = 'number', default = 320, min = 150, max = 500, debounceSave = true, label = 'Traffic radius (m)' },
+  ghostTrafficPhysics = { kind = 'number', default = 6, min = 0, max = 16, debounceSave = true, label = 'Physical car limit' },
+  ghostTrafficDistance = { kind = 'number', default = 100, min = 40, max = 150, debounceSave = true, label = 'Physics distance (m)' },
+  ghostTrafficBeams = { kind = 'number', default = 6, min = 0, max = 16, debounceSave = true, label = 'Headlight beams' },
+  ghostTrafficLiving = { kind = 'bool', default = false, label = 'Living Cities' },
+  ghostTrafficParked = { kind = 'number', default = 20, min = 0, max = 60, debounceSave = true, label = 'Parked cars' },
+  ghostTrafficWheels = { kind = 'number', default = 6, min = 0, max = 16, debounceSave = true, label = 'Wheel animation' },
   stationBuses = { kind = 'bool', default = true, label = 'Buses at bus stations' },
   -- the live air traffic (airtraffic.lua, server airtraffic.py; devo343's Live Air Traffic add-on, built in): OFF by
   -- default, and on only once its consent text was accepted (airTrafficConsent >= airtraffic.CONSENT_VERSION: the
@@ -384,7 +394,7 @@ M.ORDER = { 'quality', 'naturalCliffs', 'cliffRoadCuts', 'cliffDetail', 'cliffTe
   'viewDistanceMode', 'viewDistanceKm', 'hazeStrength', 'skyMode', 'seasonDate', 'clouds',
   'weatherMode', 'weatherPreset', 'weatherIntensity', 'weatherChange', 'weatherPrecip', 'rainVisibility', 'weatherStormLight',
   'weatherLightning', 'weatherStreaks', 'weatherWetLook', 'weatherWetGrip', 'weatherPuddleLook', 'weatherSoundSource', 'weatherThunderSound', 'weatherRainSound', 'weatherWindSound', 'realClouds',
-  'realFog', 'realWind', 'realPrecip', 'fogLimit', 'realGravity', 'lowFuelPrompt', 'groundCover', 'groundCoverDensity', 'rocks', 'powerPlants', 'plumeDetail', 'roads', 'highwaySigns', 'directionSigns', 'roadSigns', 'germanJunctionSigns', 'rumbleStrips', 'softDrag', 'deckGuard', 'townSigns', 'adaptiveTraffic', 'stationBuses', 'airTraffic', 'airTrafficRoutes', 'airTrafficRangeNm', 'airTrafficLabels', 'airTrafficContrails', 'airTrafficSounds', 'airTrafficVolume', 'airTrafficGround', 'airTrafficSizeBoost', 'airTrafficMaxModels', 'airTrafficMap', 'narrowRoadAvoidance', 'reversingYield', 'autodriveObstacles', 'autodriveOncomingPass', 'models3dmr',
+  'realFog', 'realWind', 'realPrecip', 'fogLimit', 'realGravity', 'lowFuelPrompt', 'groundCover', 'groundCoverDensity', 'rocks', 'powerPlants', 'plumeDetail', 'roads', 'highwaySigns', 'directionSigns', 'roadSigns', 'germanJunctionSigns', 'rumbleStrips', 'softDrag', 'deckGuard', 'townSigns', 'adaptiveTraffic', 'ghostTraffic', 'ghostTrafficSource', 'ghostTrafficAmount', 'ghostTrafficRadius', 'ghostTrafficPhysics', 'ghostTrafficDistance', 'ghostTrafficBeams', 'ghostTrafficWheels', 'ghostTrafficLiving', 'ghostTrafficParked', 'stationBuses', 'airTraffic', 'airTrafficRoutes', 'airTrafficRangeNm', 'airTrafficLabels', 'airTrafficContrails', 'airTrafficSounds', 'airTrafficVolume', 'airTrafficGround', 'airTrafficSizeBoost', 'airTrafficMaxModels', 'airTrafficMap', 'narrowRoadAvoidance', 'reversingYield', 'autodriveObstacles', 'autodriveOncomingPass', 'models3dmr',
   'dashboardSatellite', 'autodriveSpeedOffsetMph',
   'hudVisible', 'statusBar', 'navHud', 'navLimit', 'navVoice', 'minimapZoom', 'minimapNames', 'profilerMode', 'runtimeProfiler',
   'placeNamesOnline', 'addonPhotos', 'telemetry', 'telemetryPerf', 'telemetryNet', 'mapStyle', 'mapPause', 'creditsVisible', 'beammpOnLaunch',

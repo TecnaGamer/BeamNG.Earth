@@ -244,3 +244,7 @@ approximate bounding-box limits only, so border matches may be imperfect. Small 
 `near` searches use the named location as their origin. Large regions may have few results for sparsely mapped classes.
 Rally/gravel, off-road and rock crawling use terrain/sport tag proxies, not verified routes or access guarantees.
 OSM object centers and Wikidata coordinates identify the destination, not a verified drivable entrance.
+
+## Optional traffic vehicles
+
+The launcher reads the installed game and optional Agent Traffic ZIP locally to prepare vehicle shapes. See [Hybrid traffic](docs/HYBRID_TRAFFIC.md) and [credits](CREDITS.md).

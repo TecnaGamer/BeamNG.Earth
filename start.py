@@ -101,6 +101,9 @@ def main():
     # folder's packages, without running the installer again (2026-10-15: easy setup)
     if install_now:
         install.install_mod(mod_dir, True, dry_run=False, env=install_env(first[0], cmd[4:]))
+        import ambientstock
+        from launcher import game_install_dir
+        ambientstock.prepare(game_install_dir, mod_dir, install.say)
 
     install.say(f"BeamNG.Earth {install.version()}: starting the world server")
     install.say(f"  BeamNG.drive user folder: {user_dir}")

@@ -7,6 +7,7 @@ What changed in each release of BeamNG.Earth, newest first.
 (The bridge, tunnel, lane and street changes below come from several branches that were only just put together. The combination has not been checked in a game yet: where a line says something was seen in a game or in a test drive, that was one branch alone. Most need the new server module.)
 
 ### Added
+- Hybrid road traffic adds moving and parked vehicles, with nearby cars switching to physical AI. Choose BeamNG cars, locally installed Agent Traffic cars, or both in World settings. In-game performance on this build is unverified.
 - Bulgaria should now have its own road signs (speed limits, crossings, roundabouts, motorway, living street and tunnel signs, bend boards, level crossing beacons, and place-name boards while Town signs are on), road markings and roadside posts, and roads without a mapped limit should use the legal 50, 90 and 140 km/h for signs and AI traffic (thanks Mob1K7105, #1509). Not yet checked in a game by us.
 - France: mapped hedgerows and windbreaks should stand along the field edges, with cypresses and olives in the Mediterranean south and leafy hedges elsewhere (thanks Madderose, #1425). Not yet checked in a game by us.
 - France: vineyards, olive groves and orchards the map is missing should be planted in rows, from the fields the farmers register each year (thanks Madderose, #1424). Not yet checked in a game by us.
