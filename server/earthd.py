@@ -2283,39 +2283,10 @@ class Server:
         saved for the launcher's next start (apppaths.set_user_dir) when it is one the game has run in (its log is
         there), is apart from the app's own folder and is no other folder inside the present one. The message's "kept"
         says whether it was: only then does a new start put it right (the mod's text)."""
-        if not isinstance(game_path, str) or not game_path.strip():
-            return
-        game = os.path.normpath(game_path.strip())
-        apppaths = None
-        try:
-            apppaths, _ = _app_modules()
-            network = not apppaths.on_a_drive(game)     # (a network path: compared as text, never looked up or kept)
-        except Exception:           # (no apppaths: compared as text below)
-            network = False
-        if not network and not os.path.isdir(game):     # (a path we cannot see: Proton's C:/users/steamuser/..., a
-            return                                      # Flatpak sandbox's home: not ours to judge)
-        same = apppaths.same_dir(game, self.user_dir) if apppaths is not None and not network else \
-            os.path.normcase(game) == os.path.normcase(os.path.normpath(self.user_dir))
-        if same:
-            return
-        keep = False
-        if apppaths is not None and not network:
-            dd = apppaths.data_dir()
-            keep = (os.path.isfile(os.path.join(game, "beamng.log")) and not apppaths.inside(game, dd)
-                    and not apppaths.in_user_folder(dd, game)
-                    and not apppaths.other_user_folder(game, self.user_dir))
-        log.error("the game's user folder is %s, but this server writes into %s: the game cannot find the world's "
-                  "files (GitHub #770)%s", game, self.user_dir,
-                  "; the next start uses the game's folder" if keep else
-                  "; not kept (a network folder, no game log there, the app's folder, or a folder inside this one): start with "
-                  "--user-dir and that folder to use it")
-        if keep:
-            try:
-                apppaths.set_user_dir(game)
-            except OSError as e:
-                keep = False
-                log.warning("could not save the game's user folder: %s", e)
-        conn.send({"type": "user_dir_mismatch", "game": game, "server": self.user_dir, "kept": keep})
+        fast.require(718, "user folder check")
+        if getattr(fast._ef, "PROFILE_MSG_ABI", None) != 1:
+            raise fast.NativeMissing(f"user folder check needs PROFILE_MSG_ABI 1: {fast.REBUILD}")
+        return fast._ef.profile_check_user_dir(self, conn, game_path, os.path, _app_modules, log)
 
     def claim_sessions(self, conn, sessions):
         """hello / pose `sessions` of a connection: the session folders whose files the game's objects

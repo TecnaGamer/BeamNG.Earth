@@ -14,6 +14,7 @@ mod busbays;
 mod cliffsurface;
 mod cliffappearance;
 mod cliffphoto;
+mod lifetime;
 mod cliffplacement;
 mod clifffar;
 mod cliffstock;
@@ -41,6 +42,12 @@ mod followprof;
 mod raildeck;
 mod ruralbank;
 mod terrainready;
+mod profileenable;
+mod profilemsg;
+mod profileprefs;
+mod installflow;
+mod reloadfiles;
+mod reloadpipe;
 mod provisional;
 mod dembias;
 mod regionaldem;
@@ -147,6 +154,7 @@ mod geotiles;
 mod chaingraph;
 mod geocontent;
 mod farcontent;
+mod parkplan;
 mod sidewalks;
 mod townwalk;
 mod roadz;
@@ -6847,6 +6855,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(island_band_fit, m)?)?;
     m.add_function(wrap_pyfunction!(duplicate_island_bands, m)?)?;
     m.add_function(wrap_pyfunction!(dsm::dsm_ground, m)?)?;
+    lifetime::register(m)?;
     m.add_function(wrap_pyfunction!(dsm::dem_ground, m)?)?;
     m.add_function(wrap_pyfunction!(dsm::fill_holes, m)?)?;
     m.add_function(wrap_pyfunction!(roadgeom::dedupe_polyline, m)?)?;
@@ -7479,6 +7488,12 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     raildeck::register(m)?;
     farlocal::register(m)?;
     terrainready::register(m)?;
+    profileenable::register(m)?;
+    profilemsg::register(m)?;
+    profileprefs::register(m)?;
+    installflow::register(m)?;
+    reloadfiles::register(m)?;
+    reloadpipe::register(m)?;
     provisional::register(m)?;
     m.add_function(wrap_pyfunction!(dembias::dem_bias, m)?)?;
     regionaldem::register(m)?;
@@ -8115,6 +8130,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // (RoadsysEnds, roadsys_handover_zone: the deck ends' hand-over on the anchor's lattice, BNE_ROADSYS=structures;
     // road_exact's always-exact parts, "ho"); 606: M4's surface decks (roadsys_decks: decks from the road system's own
     // structure faces, BNE_ROADSYS=surface)
+    parkplan::register(m)?;
     roadsysbind::register(m)?;
     tunnelrec::register(m)?;
     // 599: unalign::collider_unalign (colliders off the axis-aligned lattice, cdae.COLLIDER_UNALIGN_M)
