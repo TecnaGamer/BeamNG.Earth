@@ -2,6 +2,7 @@
 roads.MEASURING_LANES_2026_12_28): every height file made until then stays valid. WANT was made once with the code of
 d2e448a5b (the last before those rules), by this file's inputs() run in that tree."""
 import hashlib
+import json
 import os
 import sys
 import tempfile
@@ -11,7 +12,9 @@ from unittest import mock
 import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+import cip  # noqa: E402
 import fast  # noqa: E402
+import lidarz  # noqa: E402
 import mapcells  # noqa: E402
 import mapdata  # noqa: E402
 import mapgeom as mg  # noqa: E402
@@ -249,6 +252,56 @@ class KeptTest(Base):
                 self.assertFalse(rz._hk_kept_ok(KEY, ln), "another format's yes: checked anew")
             ln.gaps = [(ln.gaps[0][0], ln.gaps[0][1], (0.0, 0.0))]
             self.assertFalse(rz._hk_kept_ok(KEY, ln), "other stretches: checked anew")
+
+
+class FirstVisitTest(Base):
+    """Which height files are checked against the measuring layer (a decode of the cell and those round it, ~0.1 s): the
+    ones that carry an identity (Hong Kong's, the lidarz product's while it is on). A cell measured on a PC and one of
+    the CIP build carry none: a first visit with them on disk or in the build decodes nothing."""
+
+    def lines_file(self, folder, identity=None):
+        ln = roadz.Lines.build([], corrected=True)
+        if identity is not None:
+            ln.lidarz = identity
+        p = os.path.join(folder, "made", "1.npz")
+        ln.save(p)
+        return p
+
+    def visit(self, identity=None, cip_cell=False, product="off"):
+        """(lines, inputs asked) of a first visit whose lidar file is kept (or the CIP cell's); no other source."""
+        md, rz = self.provider("motorway")
+        made, gaps = self.lines_file(md.cache_dir, identity), json.dumps([["mot", [-82.7, 41.2], [-82.71, 41.2]]]).encode()
+        with open(made, "rb") as fh:
+            npz = fh.read()
+        p = rz._path("lidar", KEY)
+        if not cip_cell:
+            os.makedirs(os.path.dirname(p))
+            for path, data in ((p, npz), (p + ".gaps.json", gaps)):
+                with open(path, "wb") as fh:
+                    fh.write(data)
+        with mock.patch.dict(os.environ, {lidarz.ENV: product}), \
+                mock.patch.object(cip, "any_reader", lambda: object() if cip_cell else None), \
+                mock.patch.object(cip, "roadz_files", lambda r, src, key: (npz, gaps)), \
+                mock.patch.object(rz, "_lidar", side_effect=OSError("offline")) as read, \
+                mock.patch.object(rz, "_measured", side_effect=rz._measured) as asked:
+            got = rz.lines("lidar", KEY)
+        return got, asked.call_count, read.call_count
+
+    def test_a_file_without_identity_asks_nothing(self):
+        for cip_cell in (False, True):
+            with self.subTest(cip_cell=cip_cell):
+                got, asked, read = self.visit(cip_cell=cip_cell)
+                self.assertEqual((asked, read), (0, 0))
+                self.assertEqual(got.gaps, [("mot", (-82.7, 41.2), (-82.71, 41.2))])
+
+    def test_a_product_file_is_checked(self):
+        """An identity of other inputs: checked while the product is on, and not taken; not taken unchecked when off."""
+        ident = (lidarz.lkey()[0], "c/14_4426_6122@00", b"")
+        got, asked, read = self.visit(ident, product="on")
+        self.assertGreater(asked, 0)
+        self.assertEqual((got, read), (None, 1))
+        got, asked, read = self.visit(ident)
+        self.assertEqual((got, asked, read), (None, 0, 1))
 
 
 class DrawnStartTest(unittest.TestCase):
