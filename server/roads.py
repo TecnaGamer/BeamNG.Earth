@@ -11417,6 +11417,8 @@ class BridgeProfiles:
         under = [(ln, hw.get(gk)) for gk, v in (ground or {}).items() if gk[1] in ("g", "r") for ln in v]
         try:
             under += self._open_tunnels(xy)
+        except fast.NativeMissing:          # (an older module: refused, never piers in the tunnel's lanes)
+            raise
         except Exception as ex:             # (the piers without them, not kept: read again)
             import revisit
             log.debug("tunnels under %s: %s: %s", k, type(ex).__name__, ex)

@@ -11511,8 +11511,9 @@ def ramp_envelope(plans, specs, seeds, held=(), floor=None, lifted=()):
     for c, ms in zip(centres, members):
         own = {i for i, _a, _v in ms}
         # (a motorway or trunk that ends at its bridge's abutment: how high it stands before any ramp)
-        deck = min((before(i, v) if (plans[i][1].abut or (False, False))[0 if v == 0 else 1] and _never_raised(specs[i])
-                    else -math.inf for i, _a, v in ms), default=-math.inf)
+        deck = min((before(i, v) if (plans[i][1].abut or (False, False))[0 if v == 0 else 1]
+                    and specs[i] is not None and _never_raised(specs[i]) else -math.inf
+                    for i, _a, v in ms), default=-math.inf)
         inside = ((mid_lo <= (c + RAMP_NODE_M)[None, :] + mid_half).all(axis=1)
                   & (mid_hi >= (c - RAMP_NODE_M)[None, :] - mid_half).all(axis=1))
         for i in mid[inside].tolist():
