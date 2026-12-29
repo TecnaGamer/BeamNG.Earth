@@ -864,24 +864,29 @@ class Backoff:
     failed() is True for the first failure in a row (log it at info, the others at debug: no log line per try)."""
 
     def __init__(self, base_s, max_s=None):
-        self.base_s = float(base_s)
-        self.max_s = float(max(base_s, max_s if max_s is not None else 8 * base_s))
-        self.failures = 0
-        self.at = None              # when the last failure was (the clock the caller passes)
-        self.until = None           # no try before this (None: due)
+        import fast
+        fast.require(717, "cached refresh backoff")
+        if getattr(fast._ef, "NET_ADMISSION_ABI", 0) != 1:
+            raise fast.NativeMissing("cached refresh backoff needs NET_ADMISSION_ABI 1. " + fast.REBUILD)
+        self._retry = fast._ef.NetBackoff(base_s, max_s)
+        self.at = None
+
+    base_s = property(lambda self: self._retry.base_s)
+    max_s = property(lambda self: self._retry.max_s)
+    failures = property(lambda self: self._retry.failures)
+    until = property(lambda self: self._retry.until, lambda self, value: setattr(self._retry, "until", value))
 
     def due(self, now):
-        return self.until is None or now >= self.until
+        return self._retry.due(now)
 
     def failed(self, now):
-        self.failures += 1
-        self.at = now
-        self.until = now + min(self.max_s, self.base_s * 2 ** min(self.failures - 1, 30))
-        return self.failures == 1
+        first = self._retry.failed(now)
+        self.at = now  # Keep the caller's original timestamp object.
+        return first
 
     def ok(self):
-        self.failures = 0
-        self.at = self.until = None
+        self._retry.ok()
+        self.at = None
 
 
 def refresh_failed(logger, backoff, now, what, e):
@@ -1785,6 +1790,12 @@ class Fetcher:
 
     def __init__(self, clock=time.monotonic, sleep=time.sleep, rng=None, transport=None, stats_dir=None,
                  policies=None, default_policy=DEFAULT_POLICY, offline=False, wall=time.time):
+        import fast
+        fast.require(717, "network response classification")
+        if (getattr(fast._ef, "NET_REPLY_ABI", 0) != 1
+                or not callable(getattr(fast._ef, "net_classify", None))):
+            raise fast.NativeMissing("network response classification needs NET_REPLY_ABI 1. " + fast.REBUILD)
+        self._net_classify = fast._ef.net_classify
         self.clock, self.sleep, self.wall = clock, sleep, wall
         self.rng = rng if rng is not None else random.Random()
         self.transport = transport if transport is not None else HttpsTransport()
@@ -2170,50 +2181,7 @@ class Fetcher:
         """A Response (success) or the error for this attempt; updates counters and the breaker. nbytes: the bytes on
         the wire (a gzip answer's, before decoding; default len(body)). fault: the error built faulting (revisit.fault);
         False from a get(retry_fault="final") only, whose exit faults once (_fault_final); session() keeps True."""
-        p = h.policy
-        self._count(h, "bytes", len(body or b"") if nbytes is None else nbytes)
-        cls = f"s{status // 100}xx" if 200 <= status < 600 else "errors"
-        self._count(h, cls)
-        if 200 <= status < 300:
-            ctype = rh.get("content-type", "")
-            head = (body or b"")[:64].lstrip().lower()
-            if p.binary and ("text/html" in ctype or head.startswith((b"<!doctype html", b"<html"))):
-                if getattr(_htmlmiss, "on", False):
-                    self._count(h, "s404")
-                    self._succeeded(h)      # (the host answered, with no file there: html_missing)
-                else:
-                    self._failed(h)
-                return HtmlPage(f"{url}: an HTML page instead of data", url, h.name, status=status, fault=fault)
-            if p.slow_ms is not None and elapsed * 1000 > p.slow_ms:
-                self._failed(h)
-            else:
-                self._succeeded(h)
-            return Response(status, body, rh, elapsed)
-        if status == 304:                   # "not modified": the answer to a request with If-None-Match (addons.py's
-            self._succeeded(h)              # GitHub pages); only such a request gets one
-            return Response(status, body or b"", rh, elapsed)
-        if status in (404, 410):
-            self._count(h, "s404")
-            self._succeeded(h)              # the host answered: it is healthy
-            return NotFound(f"{url}: HTTP {status}", url, h.name, status=status, fault=fault)
-        ra = parse_retry_after(rh.get("retry-after"), self.wall()) if status in (429, 503) else None
-        if status == 429:
-            self._count(h, "s429")
-        if ra is not None:                  # the host said when: pause it, no retries
-            h.bucket.pause(self.clock() + ra)
-            h.breaker.trip(ra)
-            self._count(h, "trips")
-            log.warning("net: %s answered %d, Retry-After %.0f s: paused", h.name, status, ra)
-            return RateLimited(f"{url}: HTTP {status}, retry after {ra:.0f} s", url, h.name, retry_after=ra,
-                               status=status, fault=fault)
-        if 300 <= status < 400 and p.redirect_limited:
-            self._failed(h)
-            return RateLimited(f"{url}: HTTP {status} redirect (rate limited)", url, h.name, status=status, fault=fault)
-        if status == 429:
-            self._failed(h)
-            return RateLimited(f"{url}: HTTP 429", url, h.name, status=status, fault=fault)
-        self._failed(h)
-        return FetchFailed(f"{url}: HTTP {status}", url, h.name, status=status, fault=fault)
+        return self._net_classify(self, h, url, status, rh, body, elapsed, nbytes, fault, globals())
 
     def _gate_admit(self, h, gate, url, kind):
         """The shared gate's slot for one attempt (None: no gate, or its files failed: this process's own limits
