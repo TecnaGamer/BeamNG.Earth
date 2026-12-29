@@ -448,8 +448,20 @@ class LevelObjectsTest(unittest.TestCase):
         # weather.lua shelterCheck, keeps rain and snow out from under roofs, bridges and tunnels instead)
         self.assertIs(names[rain]["doCollision"], False)
         self.assertIs(names[snow]["doCollision"], False)
-        self.assertLess(names[rain]["fadeDistEnd"], names[rain]["boxWidth"] / 2)   # (no pops at the box faces)
-        self.assertLess(names[snow]["fadeDistEnd"], names[snow]["boxWidth"] / 2)
+        # (no pops at the box faces: a drop jumps to the other side where the box ends. The engine pushes the box ahead of
+        # the camera, by about 0.3 of its width (front face measured in the game at 24 m of a 30 m box), so the half width
+        # is not the limit: it is the nearest place where a face is in the picture. That is a side face, by calculation at
+        # about 0.65 of the width in a 65 degree 16:9 view. There a drop may be a third opaque at most: carried at 45 mph with the
+        # camera ahead, to the side and back, 18-24 m (0.8 opaque there) still showed bright flakes come and go, 16-21 m
+        # (0.3) hardly any ahead; Steam Deck 2026-12-29, tq 721)
+        half_view = math.atan(math.tan(math.radians(65 / 2)) * 16 / 9)
+        near_face = min((0.5 + 0.3 * math.cos(math.radians(a))) / math.cos(max(0.0, math.radians(a) - half_view))
+                        for a in range(91))                            # (a: from the view to the way the face looks)
+        self.assertAlmostEqual(near_face, 0.645, delta=0.01)
+        for p in (names[rain], names[snow]):
+            start, end, width = p["fadeDist"], p["fadeDistEnd"], p["boxWidth"]
+            self.assertLess(start, near_face * width)
+            self.assertLessEqual((end - near_face * width) / (end - start), 0.35, p["name"])
         self.assertEqual(names[rain]["splashSize"], 0)                   # (GitHub #615's floating splash stars)
         for p in (names[rain], names[snow]):
             self.assertIs(p["followCam"], True)
