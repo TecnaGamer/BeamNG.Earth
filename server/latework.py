@@ -15,7 +15,9 @@ the player first, one at a time. What it makes complete (the cells' plans, their
 in the revisit cache as a pre-cache's is (blockworker.prebuild_geo), so:
   - the next visit (a teleport back, the next game) reads it: warm where the session had time;
   - this session's processes read the kept plans of a cell they had not planned, and of one they planned short once
-    the server published it (plancache.PlanCache.load; earthd.Server.late_look: every car clear of what changed);
+    the server published it (plancache.PlanCache.load; earthd.Server.late_look: every car clear of what changed).
+    Publishing is off by default (lateground.ON, BNGE_LATE_GROUND=on): without it they are read when one that was
+    planned short is read from disk again, and no geotile waits;
   - nothing is swapped under the player: a block in use keeps its ground (lateground.py). A geotile
     waits for its cells to be published (Server.late_waits): its content would stand on the short ground.
 Never kept when still short (the build's own faults): tried again LATE_RETRY_S later, LATE_TRIES times at most in a
@@ -23,7 +25,7 @@ session, however often it is noted again. A build made while the lidar of one of
 those tries: one such build at most, then the item waits (LATE_DOWN_S between looks, no build, no request of its own)
 until one of the failed cells is in (lidar_in: the prefetch read it after all), which also gives an item given up
 before its tries back. A cell comes in once a session, so an item's builds stay bounded with the source down for good.
-A computer whose memory is short (earthd's compact: under 20 GB) keeps no late process: one is started when an item is
+A computer whose memory is short (earthd's compact: under 20 GB) keeps no late process. With lateground.ON one is started when an item is
 ready and there is room for it (Server.late_open), and goes once nothing was built for LATE_CLOSE_S (rest); an item whose
 lidar failed waits for it there, with no build without it (blind_ok).
 BNGE_LATE=off: none. Glue only: the builds are the road processes' own code."""

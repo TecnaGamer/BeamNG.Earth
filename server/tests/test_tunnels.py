@@ -2228,6 +2228,351 @@ class CanonicalNetwork(unittest.TestCase):
             self.assertEqual(tp._canon_key(("f", 100)), tp._canon_key(("f", 116)))
 
 
+class PartJustPastACellsEdge(unittest.TestCase):
+    """A tunnel part a few metres past a map cell's edge is in that cell's plans too (grading.TUNNEL_OWN_MARGIN_M), whichever
+    of the two cells is planned first, or alone. The cell's own copy of the road has other extents, so another key for the
+    part, and the cell the part lies in had none by that key: I-395's 81bf71fa at Washington had its open ramp in cell
+    14/4686/6267 only where the neighbour had been planned before (Revamped roads), or never (standard)."""
+
+    def setUp(self):
+        import mapcells
+        from test_roads import FRAME, LAT, LON, M_LON, features
+        self.east = mapcells.cell_of(LAT, LON)
+        self.west = mapcells.CellKey(self.east.z, self.east.x - 1, self.east.y)
+        x = (mapcells._lon_of(self.east.x, 2 ** self.east.z) - LON) * M_LON + 7.0
+
+        def copy(y0, y1):               # (the road from y0 to y1, its tunnel on the same metres of it)
+            return features([[(x, y0), (x, 0.0), (x, 60.0), (x, y1)]], ["motorway"], ids=["i395"],
+                            flags=[(0, "is_tunnel", (0.0 - y0) / (y1 - y0), (60.0 - y0) / (y1 - y0))])
+        self.cells = {str(self.east): copy(-300.0, 300.0), str(self.west): copy(-250.0, 300.0)}
+        self.frame = FRAME
+        self.ground = lambda la, lo: np.full(np.shape(la), 10.0)
+        self.wet = None
+
+    def planner(self):
+        import types
+        import grading
+        md = types.SimpleNamespace(cell=lambda key, *a, **kw: types.SimpleNamespace(
+            layers={"roads": self.cells[str(key)]} if str(key) in self.cells else {}))
+        ground = self.ground
+        pl = grading._Planner(self.frame, md, ground)
+        pl.tunnel_raw, pl.wet = ground, self.wet
+        return pl
+
+    def sections(self, order):
+        """{cell: its tunnels' sections, whole or short} of a fresh process that plans the cells in this order."""
+        import revisit
+        pl, out = self.planner(), {}
+        for key in order:
+            with revisit.scope() as read:
+                got = pl._tunnel_sections(self.cells[str(key)], key)
+            out[str(key)] = ([(f, xy.tobytes(), z.tobytes(), k) for f, _sp, xy, z, k in got], read.complete)
+        return out
+
+    def test_the_two_cells_in_both_orders_and_each_alone(self):
+        w, e = self.west, self.east
+        keys = [roads._keyed(roads.TunnelProfiles.keys_of, roads.tunnel_parts, self.cells[str(c)], 0)[0][0] for c in (w, e)]
+        self.assertNotEqual(*keys, "(the two copies key the part apart, or this tests nothing)")
+        for canon in (False, True):         # (standard roads; BNE_ROADSYS=surface)
+            with self.subTest(canon=canon), mock.patch.object(roads, "TUNNEL_CANON", canon):
+                runs = [self.sections(o) for o in ((w,), (e,), (w, e), (e, w))]
+                for c in (w, e):
+                    got = [r[str(c)] for r in runs if str(c) in r]
+                    self.assertTrue(got[0][0], f"the part is in the plans of cell {c}")
+                    self.assertTrue(all(whole for _s, whole in got), "nothing is short: the map was read whole")
+                    for g in got[1:]:
+                        self.assertEqual(g, got[0], f"cell {c}'s plans depended on what was planned before")
+                self.assertEqual(runs[2][str(w)], runs[2][str(e)], "one piece, one floor, one name in both")
+
+    def road_in_sections(self, *cuts, off=0.0, road="i395"):
+        """The road of the eastern cell's copy as its lane sections (lanesections.split), cut at these metres north, each
+        with an id of its own; off: m its line is placed beside the road's."""
+        import mapcells
+        from test_roads import LON, M_LON, features
+        x = (mapcells._lon_of(self.east.x, 2 ** self.east.z) - LON) * M_LON + 7.0 + off
+        ys = (-300.0, *cuts, 300.0)
+        spans = list(zip(ys[:-1], ys[1:]))
+        lines = [[(x, y) for y in sorted({a, b, *[y for y in (0.0, 60.0) if a < y < b]})] for a, b in spans]
+        flags = [(n, "is_tunnel", (max(a, 0.0) - a) / (b - a), (min(b, 60.0) - a) / (b - a))
+                 for n, (a, b) in enumerate(spans) if b > 0.0 and a < 60.0]
+        return features(lines, ["motorway"] * len(lines), flags=flags,
+                        ids=[f"{road}~lanes{int((a + 300) * 1e6):09d}-{int((b + 300) * 1e6):09d}" for a, b in spans])
+
+    def of_both(self, order):
+        """The names of the parts a reader of both cells' copies gets, in either order."""
+        tp = roads.TunnelProfiles(self.frame, lambda key: self.cells.get(str(key)), self.ground)
+        todo = [((str(f.ids[i]), k), f, i) for f in (self.cells[str(c)] for c in order) for i in range(len(f))
+                for k, _r in roads._keyed(tp.keys_of, tp.parts_of, f, i)]
+        return sorted(p[0] for p in roads.BridgeProfiles.parts_todo(tp, todo))
+
+    def test_a_road_whole_in_one_cell_and_in_lane_sections_in_the_next(self):
+        """I-95 east of the Fort McHenry Tunnel (39.2637, -76.5639): whole in cell 14/4707/6245, in lane sections in 6246,
+        where the tunnel lies. The one cell's part got a second tunnel through the other's, its floor up to 5 m off."""
+        w, e, whole = self.west, self.east, dict(self.cells)
+        for off in (0.0, 3.7, 5.55):            # (a section's line is placed up to a lane and a half beside the road's)
+            for home_whole in (False, True):
+                parts = self.road_in_sections(-100.0, 200.0, off=off)
+                self.cells = {str(e): whole[str(e)], str(w): parts} if home_whole else {str(e): parts, str(w): whole[str(w)]}
+                for canon in (False, True):
+                    with self.subTest(off=off, home_whole=home_whole, canon=canon), \
+                            mock.patch.object(roads, "TUNNEL_CANON", canon):
+                        runs = [self.sections(o) for o in ((w,), (e,), (w, e), (e, w))]
+                        for c in (w, e):
+                            got = [r[str(c)] for r in runs if str(c) in r]
+                            self.assertTrue(got[0][0] and all(full for _s, full in got))
+                            self.assertTrue(all(g == got[0] for g in got), "the order changed nothing")
+                        self.assertEqual(runs[2][str(w)], runs[2][str(e)], "one tunnel, the home cell's, in both")
+                        both = [self.of_both(o) for o in ((w, e), (e, w))]
+                        self.assertEqual(len(both[0]), 1)
+                        self.assertEqual(*both)
+
+    def test_a_road_whose_lane_sections_change_inside_the_tunnel(self):
+        """No one section of the home cell's is the asked piece: its sections are the tunnel, once, whoever asks first."""
+        w, e, whole = self.west, self.east, dict(self.cells)
+        self.cells = {str(e): self.road_in_sections(30.0), str(w): whole[str(w)]}
+        for canon in (False, True):
+            with self.subTest(canon=canon), mock.patch.object(roads, "TUNNEL_CANON", canon):
+                runs = [self.sections(o) for o in ((w,), (e,), (w, e), (e, w))]
+                self.assertEqual([r[str(w)] for r in runs if str(w) in r], [([], True)] * 3)
+                got = [r[str(e)] for r in runs if str(e) in r]
+                self.assertTrue(all(g == got[0] for g in got))
+                self.assertEqual(len({q[0].split("#")[0] for q in got[0][0]}), 2)
+                self.assertEqual([len(self.of_both(o)) for o in ((w, e), (e, w))], [2, 2])
+        # (nine tenths in one section: that one names it, and the piece is in both cells' plans)
+        self.cells[str(e)] = self.road_in_sections(56.0)
+        with mock.patch.object(roads, "TUNNEL_CANON", False):
+            for o in ((w,), (w, e), (e, w)):
+                self.assertTrue(self.sections(o)[str(w)][0])
+
+    def test_a_tunnel_whose_middle_lies_in_the_cell_that_has_the_road_whole(self):
+        """Both ends in the eastern cell, whose lane sections change inside the tunnel, the middle in the western one, which
+        has the road whole: the western cell's plans have the tunnel over their own ground, whoever is planned first."""
+        import mapcells
+        from test_roads import LON, M_LON, features
+        w, e = self.west, self.east
+        edge = (mapcells._lon_of(e.x, 2 ** e.z) - LON) * M_LON
+        ys = [(-400.0, 60.0), (-200.0, 60.0), (-100.0, -60.0), (0.0, -60.0), (100.0, -60.0), (200.0, 60.0), (400.0, 60.0)]
+        pts = [(edge + dx, y) for y, dx in ys]
+
+        def layer(lines, ids):          # (the road is a tunnel from its second point to the last but one)
+            flags = []
+            for n, ln in enumerate(lines):
+                s = np.concatenate([[0.0], np.cumsum(np.hypot(*np.diff(np.asarray(ln), axis=0).T))])
+                on = [v for v, p in zip(s, ln) if -200.0 <= p[1] <= 200.0]
+                flags.append((n, "is_tunnel", on[0] / s[-1], on[-1] / s[-1]))
+            return features(lines, ["motorway"] * len(lines), flags=flags, ids=ids)
+        whole = layer([pts], ["i395"])
+        parts = layer([pts[:4], pts[3:]], ["i395~lanes000000000-500000000", "i395~lanes500000000-1000000000"])
+        self.cells = {str(e): parts, str(w): whole}
+        for canon in (False, True):
+            with self.subTest(canon=canon), mock.patch.object(roads, "TUNNEL_CANON", canon):
+                runs = [self.sections(o) for o in ((w,), (w, e), (e, w))]
+                for r in runs:
+                    xy = [np.frombuffer(q[1], np.float64).reshape(-1, 2) for q in r[str(w)][0]]
+                    self.assertTrue(xy, "the western cell has the tunnel")
+                    xy = np.concatenate(xy)
+                    for y in np.arange(-90.0, 91.0, 10.0):
+                        self.assertLess(np.hypot(xy[:, 0] - (edge - 60.0), xy[:, 1] - y).min(), 12.0, "no gap in it")
+                    self.assertTrue(r[str(w)][1])
+                self.assertTrue(all(r[str(w)] == runs[0][str(w)] for r in runs), "the order changed nothing")
+
+    def test_another_road_beside_it_is_not_its_copy(self):
+        """Two roads of the map (the other carriageway, one over the other) have two ids before the suffix too: they stay
+        two tunnels, though one lies within a lane of the other. One id's sections lie end on along one line."""
+        w, e, whole = self.west, self.east, dict(self.cells)
+        for off in (0.0, 3.7):
+            self.cells = {str(e): self.road_in_sections(-100.0, 200.0, off=off, road="i395n"), str(w): whole[str(w)]}
+            for canon in (False, True):
+                with self.subTest(off=off, canon=canon), mock.patch.object(roads, "TUNNEL_CANON", canon):
+                    for o in ((w, e), (e, w)):
+                        self.assertEqual(len(self.of_both(o)), 2)
+
+    def test_a_reader_of_both_copies_gets_the_part_once(self):
+        for canon in (False, True):
+            for order in ((self.west, self.east), (self.east, self.west)):
+                with self.subTest(canon=canon, order=order), mock.patch.object(roads, "TUNNEL_CANON", canon):
+                    tp = roads.TunnelProfiles(self.frame, lambda key: self.cells.get(str(key)),
+                                              lambda la, lo: np.full(np.shape(la), 10.0))
+                    todo = [((str(f.ids[0]), k), f, 0) for f in (self.cells[str(c)] for c in order)
+                            for k, _r in roads._keyed(tp.keys_of, tp.parts_of, f, 0)]
+                    self.assertEqual(len(roads.BridgeProfiles.parts_todo(tp, todo)), 1)
+
+    def test_a_long_tunnel_is_the_same_in_each_of_its_cells(self):
+        """A tunnel over several rows of cells, cut inside it in some copies: a copy's name for it is another copy's that
+        has yet another in its own cells. The same sections, by name and kind, whichever cells were planned before."""
+        import mapcells
+        from test_roads import LAT, LON, M_LAT, M_LON, features
+        rows = [mapcells.CellKey(self.east.z, self.east.x, self.east.y - n) for n in range(4)]
+        rows += [mapcells.CellKey(c.z, c.x - 1, c.y) for c in rows]
+        x = (mapcells._lon_of(self.east.x, 2 ** self.east.z) - LON) * M_LON + 7.0
+        a, b = 3600.9186911214424, 6028.232841928066           # (the tunnel, m north; each cell's copy of the road below)
+        self.cells = {}
+        for c, (y0, y1) in zip(rows, ((-1985, 4705), (-334, 5766), (2553, 8009), (2956, 8663),
+                                      (-861, 2685), (937, 5842), (3374, 6374), (4847, 9980))):
+            ys = sorted({y0, y1, *[y for y in (a, b) if y0 < y < y1], *np.arange(np.ceil(y0 / 200) * 200, y1, 200.0)})
+            self.cells[str(c)] = features([[(x, float(y)) for y in ys]], ["motorway"], ids=["i395"], flags=[
+                (0, "is_tunnel", (max(a, y0) - y0) / (y1 - y0), (min(b, y1) - y0) / (y1 - y0))] if y1 > a else ())
+        rows = [c for c in rows if c != rows[4]]        # (its copy ends before the tunnel)
+
+        def hills(la, lo):
+            y = (np.asarray(la) - LAT) * M_LAT
+            return 10.0 + 12.0 * np.sin(y / 130.0) + 15.0 * np.sin(y / 700.0)
+        self.ground = hills
+        for canon in (False, True):
+            with self.subTest(canon=canon), mock.patch.object(roads, "TUNNEL_CANON", canon):
+                alone = {str(c): self.sections((c,))[str(c)] for c in rows}
+                self.assertTrue(all(whole for _q, whole in alone.values()), "none short")
+                self.assertGreater(len(alone[str(rows[-1])][0]), 5, "open roads, low arches and full tunnels")
+                for order in (rows, rows[::-1], sorted(rows, key=lambda c: (-c.y, -c.x))):
+                    got = self.sections(order)
+                    for c in rows:
+                        self.assertEqual([(q[0], q[3]) for q in got[str(c)][0]],
+                                         [(q[0], q[3]) for q in alone[str(c)][0]], f"cell {c}: other sections")
+
+    def test_two_askers_of_one_key_keep_their_own_names(self):
+        """Copies cut inside the tunnel at different places share key 0, one at home under it and one named otherwise. The
+        other one asked in the middle of the first one's solve (two planning threads) changes neither answer."""
+        import mapcells
+        from test_roads import LAT, LON, M_LAT, M_LON, features
+        z, n = self.east.z, 2 ** self.east.z
+        x = (mapcells._lon_of(self.east.x, n) - LON) * M_LON + 7.0
+        top = [(float(np.degrees(np.arctan(np.sinh(np.pi * (1 - 2 * (self.east.y - r) / n))))) - LAT) * M_LAT
+               for r in range(4)]
+        a, b = top[0] + 300.0, top[2] + 900.0
+        cell = lambda w, r: mapcells.CellKey(z, self.east.x - w, self.east.y - r)       # noqa: E731
+        self.cells = {}
+        for c, y0, y1 in ((cell(0, 3), a - 500, b + 700), (cell(0, 1), a - 900, b + 300), (cell(1, 3), top[1] + 400, b + 400),
+                          (cell(0, 2), top[1] + 100, b + 200), (cell(1, 1), top[0] + 700, top[1] - 300)):
+            ys = sorted({y0, y1, *[y for y in (a, b) if y0 < y < y1], *np.arange(np.ceil(y0 / 200) * 200, y1, 200.0)})
+            self.cells[str(c)] = features([[(x, float(y)) for y in ys]], ["motorway"], ids=["i395"], flags=[
+                (0, "is_tunnel", (max(a, y0) - y0) / (y1 - y0), (min(b, y1) - y0) / (y1 - y0))])
+        self.ground = lambda la, lo: 10.0 + 12.0 * np.sin((np.asarray(la) - LAT) * M_LAT / 130.0)
+        two = (cell(1, 3), cell(1, 1))
+        got = lambda pl, c: [(q[0], q[2].tobytes(), q[4]) for q in pl._tunnel_sections(self.cells[str(c)], c)]  # noqa: E731
+        with mock.patch.object(roads, "TUNNEL_CANON", False):
+            keys = [roads._keyed(roads.TunnelProfiles.keys_of, roads.tunnel_parts, self.cells[str(c)], 0)[0][0] for c in two]
+            self.assertEqual(keys, [0, 0], "(one key, or this tests nothing)")
+            alone = {c: got(self.planner(), c) for c in two}
+            self.assertNotEqual(*[alone[c][0][0].split("#")[0] for c in two], "(two names)")
+            for first, other in (two, two[::-1]):
+                pl, solve, inside = self.planner(), roads.TunnelProfiles._chain_solve, []
+
+                def between(store, *args, **kw):
+                    if not inside:
+                        inside.append(None)
+                        inside[0] = got(pl, other)
+                    return solve(store, *args, **kw)
+                with mock.patch.object(roads.TunnelProfiles, "_chain_solve", between):
+                    mine = got(pl, first)
+                self.assertEqual(mine, alone[first])
+                self.assertEqual(inside[0], alone[other])
+
+    def test_a_cell_read_short_is_asked_again(self):
+        import revisit
+        whole = self.sections((self.west,))[str(self.west)]
+        for canon in (False, True):
+            with self.subTest(canon=canon), mock.patch.object(roads, "TUNNEL_CANON", canon):
+                pl, real = self.planner(), self.cells[str(self.east)]
+
+                def short(key, *a, **kw):
+                    if key != self.west:
+                        revisit.fault()
+                    return real_cell(key, *a, **kw)
+                real_cell, pl.md.cell = pl.md.cell, short
+                del self.cells[str(self.east)]
+                with revisit.scope() as read:
+                    pl._tunnel_sections(self.cells[str(self.west)], self.west)
+                self.assertFalse(read.complete)
+                pl.md.cell, self.cells[str(self.east)] = real_cell, real
+                with revisit.scope() as read:
+                    got = pl._tunnel_sections(self.cells[str(self.west)], self.west)
+                self.assertTrue(read.complete, "whole once its cells are")
+                self.assertEqual([(f, xy.tobytes(), z.tobytes(), k) for f, _sp, xy, z, k in got], whole[0])
+
+    def test_a_cell_read_short_leaves_no_tunnel_out(self):
+        """The plan is short then, but a tunnel at home in the cell is in it as ever: only its name is not kept."""
+        import revisit
+        from test_roads import LAT, LON
+        faults = {"lidar": lambda: revisit.fault(lidar=True), "plain": revisit.fault, "expires": lambda: revisit.expires(2e9)}
+        for canon in (False, True):
+            with mock.patch.object(roads, "TUNNEL_CANON", canon):
+                whole = self.sections((self.east,))[str(self.east)][0]
+                self.assertTrue(whole)
+                for name, fault in faults.items():
+                    with self.subTest(canon=canon, fault=name):
+                        pl = self.planner()
+                        real = pl.md.cell
+
+                        def cell(key, *a, **kw):
+                            fault()
+                            return real(key, *a, **kw)
+                        pl.md.cell = cell
+                        with revisit.scope() as read:
+                            got = pl._tunnel_sections(self.cells[str(self.east)], self.east)
+                        self.assertEqual([(f, xy.tobytes(), z.tobytes(), k) for f, _sp, xy, z, k in got], whole)
+                        self.assertFalse(read.complete)
+                        self.assertEqual(pl._tunnel_chains().store_at(LAT, LON).__dict__.get("_named", {}), {})
+
+    def test_a_very_long_tunnel_s_copy_covers_the_asking_cell(self):
+        """A tunnel longer than a road's copy (six cells each way of its own): the copy with the most vertices began
+        km past the asking cell, which got none of its tunnel, or a mouth in the middle of it."""
+        import mapcells
+        from test_roads import LAT, LON, M_LAT, M_LON, features
+        n, reach = 2 ** self.east.z, 6
+        y_of = lambda row: (mapcells._lat_of(row, n) - LAT) * M_LAT
+        x = (mapcells._lon_of(self.east.x, n) - LON) * M_LON + 300.0
+        for a, b in ((300.0, 20300.0), (1500.0, 17400.0)):
+            self.cells, rows = {}, []
+            for d in range(-8, 24):
+                y0, y1 = y_of(self.east.y - d + reach + 1), y_of(self.east.y - d - reach)
+                if y1 <= a or y0 >= b:
+                    continue
+                key = mapcells.CellKey(self.east.z, self.east.x, self.east.y - d)
+                ys = sorted({y0, y1, *[y for y in (a, b) if y0 < y < y1],
+                             *np.arange(np.ceil(y0 / 100) * 100, y1, 100.0)})
+                self.cells[str(key)] = features(
+                    [[(x, float(y)) for y in ys]], ["motorway"], ids=["t"],
+                    flags=[(0, "is_tunnel", (max(a, y0) - y0) / (y1 - y0), (min(b, y1) - y0) / (y1 - y0))])
+                if d in (1, 2, 3):
+                    rows.append(key)
+            for key in rows:
+                with self.subTest(tunnel=(a, b), cell=str(key)):
+                    pl = self.planner()
+                    got = pl._tunnel_sections(self.cells[str(key)], key)
+                    lo, hi = max(a, y_of(key.y + 1)), min(b, y_of(key.y))
+                    at = lo
+                    for y0, y1 in sorted((float(xy[:, 1].min()), float(xy[:, 1].max())) for _f, _sp, xy, _z, _k in got):
+                        if y0 <= at + 10.0:
+                            at = max(at, y1)
+                    self.assertGreaterEqual(at, hi - 10.0, "its own metres have the tunnel")
+            # the cell whose own copy is at home: the same after a neighbour that went by its own copy beside it
+            home, beside = self.east, rows[0]
+            with self.subTest(tunnel=(a, b), cell=str(home), after=str(beside)):
+                self.assertEqual(self.sections((beside, home))[str(home)], self.sections((home,))[str(home)])
+
+    def test_a_part_no_solve_finds_makes_the_plan_short(self):
+        import revisit
+        for canon in (False, True):
+            with self.subTest(canon=canon), mock.patch.object(roads, "TUNNEL_CANON", canon), \
+                    mock.patch.object(roads.TunnelProfiles, "_copy_into", lambda *a: None):
+                with revisit.scope() as read:
+                    got = self.planner()._tunnel_sections(self.cells[str(self.west)], self.west)
+                self.assertEqual(got, [])
+                self.assertFalse(read.complete, "never complete without it")
+
+    def test_an_underwater_part_is_one_for_both_cells(self):
+        import revisit
+        self.wet = lambda la, lo: np.full(np.shape(la), 8.0)
+        for canon in (False, True):
+            with self.subTest(canon=canon), mock.patch.object(roads, "TUNNEL_CANON", canon):
+                f = self.cells[str(self.west)]
+                k, ring = roads._keyed(roads.TunnelProfiles.keys_of, roads.tunnel_parts, f, 0)[0]
+                st = self.planner()._tunnel_chains().store_at(float(ring[0][1]), float(ring[0][0]))
+                with revisit.scope() as read:
+                    self.assertTrue(st.drowned((str(f.ids[0]), k), ring, (f, 0)))
+                self.assertTrue(read.complete)
+
+
 class MouthHandover(unittest.TestCase):
     """(t1i, roads.MOUTH_HANDOVER) an underwater box's mouth is a ground end of its floor slab: the ground under its
     first metres lowered as under a deck's (native/roadsys handover.rs), whatever the map's cells hold."""
@@ -2309,7 +2654,7 @@ class WetPortalLines(unittest.TestCase):
         md = types.SimpleNamespace(cell=lambda key, layers=(), kind=None: types.SimpleNamespace(layers={"roads": f}))
         g = grading._Planner(FRAME, md, elev)
         ids = {str(f.ids[0])} if wet else set()
-        store = types.SimpleNamespace(drowned=lambda k, ring: k[0] in ids)
+        store = types.SimpleNamespace(drowned=lambda k, ring, copy=None: k[0] in ids)
         with mock.patch.object(roads, "UNDERWATER_BOX", False), \
                 mock.patch.object(type(g), "_tunnel_chains", lambda *_: types.SimpleNamespace(store_at=lambda la, lo: store)):
             return [(a[0][0], a[1][0], a[3]) for a in g._mouth_ramps(roads.mapcells.cell_of(LAT, LON))]
@@ -2339,7 +2684,7 @@ class OpenCutBetweenLids(unittest.TestCase):
             return np.where(out > -0.5, 0.3, low)
         md = types.SimpleNamespace(cell=lambda key, layers=(), kind=None: types.SimpleNamespace(layers={"roads": f}))
         g = grading._Planner(FRAME, md, elev)
-        store = types.SimpleNamespace(drowned=lambda k, ring: False)
+        store = types.SimpleNamespace(drowned=lambda k, ring, copy=None: False)
         with mock.patch.object(type(g), "_tunnel_chains", lambda *_: types.SimpleNamespace(store_at=lambda la, lo: store)):
             got = g._mouth_ramps(roads.mapcells.cell_of(LAT, LON))
         return {round(float(a[0][0][0])): round(float(a[1][0]), 1) for a in got}

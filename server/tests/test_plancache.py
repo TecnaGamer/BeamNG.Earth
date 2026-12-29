@@ -814,8 +814,13 @@ class RoadStageTest(unittest.TestCase):
         return g, self.cells(g, la, lo), la, lo, state
 
     def late_state(self, md):
-        """A process of the late pool (blockworker._State, _LATE): what late_plan and the late geotile builds run in."""
+        """A process of the late pool (blockworker._State, _LATE): what late_plan and the late geotile builds run in.
+        Late ground is on here (off by default): late_plan then compares, and answers with the changed boxes."""
         import blockworker
+        import lateground
+        on = mock.patch.object(lateground, "ON", True)
+        on.start()
+        self.addCleanup(on.stop)
 
         class Dem:
             def sample(self, lat, lon, zoom, progress=None):
