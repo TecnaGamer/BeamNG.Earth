@@ -26,6 +26,7 @@ FILES = ["install.py", "modtextures.py", "cliffstock.py", "clifftextures.py", "s
          "docs/INITIAL_LOADING_VALIDATION.md",
          "docs/CLASS_GRID_CACHE.md",
          "docs/SUBSEA_TUNNEL_VALIDATION.md", "docs/licenses/Clarabel-LICENSE.txt",
+         "docs/licenses/es-atlas-LICENSE.txt",
          "docs/PLATFORM_STATUS.md", "docs/RELEASE_1_7_4.md", "docs/RELEASE_1_8_1.md",
          "docs/research/2026-11-02-range-cache.md", "docs/research/2026-11-02-world-bundle.md",
          "docs/research/2026-11-02-world-bundle.json", "docs/research/2026-11-02-release-1.8.1-world-bundle.json",
