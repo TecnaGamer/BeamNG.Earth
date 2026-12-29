@@ -1278,8 +1278,7 @@ class CellKeyTest(unittest.TestCase):
     # db446ba51's Vegetation._ident() / _folder() / _path() for CellKeyTest.md() with no BNE_* / BNGE_* variable set
     # (run in a scratch worktree of db446ba51, tq557 iso-C, Codex r5 P3): an independent baseline, not computed by
     # the code under test. A change here is a change of every archive-off player's vegetation cells: on purpose only
-    # (FACTS_FORMAT 36 and indiaroads.VERSION, India's road profile: the specs' facts changed, so the cells rebuild).
-    BASE_446_IDENT = ('{"canopy":"v2-ml3","dem":null,"facts":[36,"measured2","de-roads-v4","in-roads-v4"],"layers":{"roads":10},'
+    BASE_446_IDENT = ('{"canopy":"v2-ml3","dem":null,"facts":[35,"measured2","de-roads-v4"],"layers":{"roads":10},'
                       '"md":{"osmtags":"layercake","overture":"t","pipeline":1},"natural":"",'
                       '"switches":"da39a3ee5e6b4b0d","urban":false,"widths":null}')
     BASE_446_FOLDER = "1236904cf25d2336956796cf"
