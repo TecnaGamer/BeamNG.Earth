@@ -1690,23 +1690,35 @@ position; vehicles see water they drive into, but not water that appears around 
   to 16 m while one holds land more than 1 m lower than the lake (a valley below a dam) or two levels;
   at most 60, nearest first. Loch Raven: 61 tiles (before the cap), Patterson Park's boat lake: 21.
 - **Lake ice in the ground photos (winter, 2026-12-28):** a lake is drawn frozen and white by a share 0..8. A
-  `snowcover.Table` of the W2 kind (the presets, the single-site state) has one share for all its lakes, `ice`, the 17th
-  value of the spec's counts. The snow field's S1 tables (`server/snowfield.py`) have two in every 150 m row, for small and
-  for wide lakes (`snowice.rs`): the frost at the row's height that lasted the past 24 hours, three times as much of it
-  for a wide lake. It is worked out once a day, for the 24 hours to the last midnight UTC. A wide lake's share is 0 where
-  the two newest IMS maps of the last 4 days both show open water and at least 6 where both show ice. Without two such
-  maps the cell keeps its last answer for 5 days from the map it came from (`SEEN_KEEP_D`: the newest map is mostly a day
-  old, so a missing one never makes a lake jump, and a wide lake can freeze or break up within a week).
-  Slot 16 of an S1 cell's counts says if the maps know a lake there. `snowlook.rs` `wide_ice` lets only such cells speak
-  for the wide lakes in their own square and up to a sixth of a cell past it, with a smooth hand-over to the model's share
-  toward the middle of a cell without a lake: neither the model's ice nor the maps' stops at a cell's edge.
-  The two shares are blended by the greatest water share of 3 x 3 pack cells within two cells of a texel (from 0.8
-  to 0.92; open water has 0.96 to 0.98 in JRC's data): a wide lake to its shore. Rivers and the
-  sea stay open, and so does a lake where no snow lies. The snow pack's rows have no lake ice yet (six columns: read as
-  open). A texture's key has only the ice it can show (`snowcover._look_of`): none for a texture without a water mask and
-  without a lake in the water share pack (`snow_lakes_in`), no wide lakes' share without a wide lake, and no row more than
-  300 m of height from its ground (`snow_ice_as_read`); the picture is made from the same clamped rows. The water
-  objects near the player do not freeze.
+  `snowcover.Table` of the W2 kind (the presets, the single-site state) has one share for all its lakes, `ice`, the
+  17th value of the spec's counts. The snow field's S1 tables (`server/snowfield.py`) have two in every 150 m row, for
+  small and for wide lakes (`snowice.rs`): the frost at the row's height that lasted the past 24 hours, three times as
+  much of it for a wide lake. It is worked out once a day, for the 24 hours to the last midnight UTC. A wide lake's
+  share is 0 where the two newest IMS maps of the last 4 days both show open water; where both show ice it is 8, and
+  so is the small lakes', which freeze first. Without two such maps the cell keeps its last answer for 5 days from the
+  map it came from (`SEEN_KEEP_D`: the newest map is mostly a day old, so a missing one never makes a lake jump, and a
+  wide lake can freeze or break up within a week). Slot 16 of an S1 cell's counts says if the maps know a lake there.
+  `snowlook.rs` `wide_ice` lets only such cells speak for the wide lakes in their own square and up to a sixth of a
+  cell past it, with a smooth hand-over to the model's share toward the middle of a cell without a lake: neither the
+  model's ice nor the maps' stops at a cell's edge. Between two cells that know, the one with less ice holds in its
+  own square (a great open lake beside a cell of small frozen ones). This holds for a lake's cell without snow too: it
+  has a table without cover (`snowcover.lake_table`) that only the wide lakes' ice reads. A cell that is not loaded
+  yet is marked in the window's raster (`snowcover.UNKNOWN`, -2): a neighbour's model ice keeps out of it as out of a
+  lake's cell. Both are in a texture's key only where ice beside them makes them show (`snow_ice_as_read`). A share is
+  a thickness (2, 5, 10, 15 cm: 2, 4, 6, 8), not an area: `ICE_WHITE` draws a lake almost white from 6 and thinner ice
+  darker. The two shares are blended by the greatest water share of 3 x 3 pack cells within two cells of a texel (from
+  0.8 to 0.92; open water has 0.96 to 0.98 in JRC's data), and up to six cells on along its arms: a wide lake to its
+  shore. Far photos have no water map, so the pack also decides what is still water at all: 3 x 3 cells at least 0.3
+  to 0.5 water, a wide lake's arms (cells at least half water), and ponds (`PackGrid::ponds`: water that touches no
+  other within 8 x 8 cells of 445 m; a river runs on past any such box; the fuller a body's fullest cell, the more of
+  a link to the next one counts as none, `POND_LEVELS`). In a cell that is only part water the ice is drawn where the
+  photo is no greener than blue and smooth, so dark forest beside a pond stays dark, and nowhere if the pack has next
+  to no water there. A pond the pack does not show stays dark, and so does a long lake narrower than about 700 m away
+  from a wide one. Rivers and the sea stay open, and so does a lake where no snow lies. The snow pack's rows have no
+  lake ice yet (six columns: read as open). A texture's key has only the ice it can show (`snowcover._look_of`): none
+  for a texture without a water mask and without a lake in the water share pack (`snow_lakes_in`), no wide lakes'
+  share without a wide lake, and no row more than 300 m of height from its ground (`snow_ice_as_read`); the picture is
+  made from the same clamped rows. The water objects near the player do not freeze.
 - **Rivers (2026-10-13):** Overture `river` / `stream` polygons (not drains or ditches; canals with
   locks broke into dozens of 16 m tiles, so they wait for River objects). Their level follows the DEM
   pixel by pixel: the DEM every 4th pixel, the lowest of the 3 x 3 samples around (the flattened
