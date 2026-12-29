@@ -96,7 +96,7 @@ RULES = [(source, re.compile(pattern, re.A)) for source, pattern in (
 )]
 LEFT_OUT = re.compile(          # results of the server's code, and its own notes
     r"(VERSION|index\.tsv|telemetry_id|terrainpacks[\w.]*|(blocks|plans|revisit|roadwidth|roadz/(?!v\d+/ept)[^/]+|vegetation|staticmaps|"
-    r"turbines|mapdata-mirror|mapdata/v\d+|mapdata/raw/(stationindex|overture/[^/]+/stac)|mapdata/raw/osm(tags|fuel)/[^/]+/groups\.json|"
+    r"turbines|mapdata-mirror|mapdata/v\d+|mapdata/raw/(stationindex|route-candidates-v\d+|overture/[^/]+/stac)|mapdata/raw/osm(tags|fuel)/[^/]+/groups\.json|"
     r"cdn/overture_[^/]*|dem/(decoded|locks|bngmt/[^/]+/claims|mtarchive/v2/start)|imagery/fin\d[^/]*|seacarve/v\d+|pagesdata/(session|routes/verified\.json)|"
     r"airports/run|airports/ourairports/[^/]+/parsed[^/]*|netgate|netstats|xproc-servers|paintmaking)(/.*)?|.*/_misses_migrated)", re.A)
 LICENCES = {"ODbL-1.0", "CDLA-Permissive-2.0", "Apache-2.0", "CC0-1.0", "CC-BY-4.0"}        # a compact cell's features may have

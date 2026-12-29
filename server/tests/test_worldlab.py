@@ -2186,7 +2186,8 @@ class PackTest(Base):
 
     MADE = ("VERSION", "index.tsv", "telemetry_id", "blocks/02/x.npz", "plans/a/b.npz", "dem/decoded/v5m3/12/1/2.npy", "imagery/fin1-aa/9/1/2.jpg",
             "mapdata/v2/x/y.npz", "airports/run/a.pickle", "netgate/a.gate", "revisit/a", "dem/mapterhorn/0.0.13/_misses_migrated",
-            "roadz/v3/a.npz", "pagesdata/session/x.json", "pagesdata/routes/verified.json")
+            "roadz/v3/a.npz", "pagesdata/session/x.json", "pagesdata/routes/verified.json",
+            "mapdata/raw/route-candidates-v2/-830_400.json")
 
     def cache(self, more=(), **contents):
         root = tempfile.mkdtemp(dir=self.tmp)
