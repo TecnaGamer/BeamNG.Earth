@@ -7,8 +7,9 @@ and once every car is NEAR_CLEAR_M from that ground (earthd.Server.late_look) th
 (late_publish): every process drops what it planned short before its next job (blockworker.late_refresh) and reads the
 complete plans, so the bytes are those of a run that had all data from the start. The block in use is then built again
 and compared with the one the game has: up to SAME_M apart, nothing is sent; else it waits until the car is NEAR_CLEAR_M
-from all of the road geotiles on the changed ground, and goes with them in one step (Connection.late_refresh). Nothing
-here runs while no data was late."""
+from all of the road geotiles on the changed ground, and goes with them in one step (Connection.late_refresh). The other
+road geotiles on the changed boxes (a bridge deck's: the ground under it stays) are built again one by one after it, and
+sent where they differ (roads.GeoTracker.compare). Nothing here runs while no data was late."""
 import math
 
 import numpy as np
@@ -20,6 +21,8 @@ SAME_M = 0.10           # m: a block whose heights moved no more than this is no
 NEAR_CLEAR_M = 400.0    # m from the car to the changed area before it is replaced (as rockheal's)
 NEAR_S = 2.0            # s between two replacements (one block, or one road geotile outside it)
 LOOK_S = 2.0            # s between two looks whether the cars are clear of the cells planned again
+REBUILDS = 3            # late builds of one block a session: then no cell under it is published while a game is on it
+REBUILD_S = 60.0        # s (times its late builds so far) before cells under a block a game is on are published again
 FAILED_S = 30.0         # s before cells whose publishing failed are looked at again
 BOX_PAD_M = 100.0       # m round a changed box whose blocks are built again (a road's graded sides)
 TOUCH_DEG = 1e-4        # degrees (~10 m): changed boxes of two cells this close are one area
@@ -92,6 +95,12 @@ def tiles_on(tiles, boxes):
 
 def overlap(a, b):
     return a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
+
+
+def on_block(boxes, box):
+    """Does any of (n, 4) frame boxes (frame_boxes) meet a block's (block_box)?"""
+    x0, y0, x1, y1 = box
+    return bool(((boxes[:, 0] < x1) & (x0 < boxes[:, 2]) & (boxes[:, 1] < y1) & (y0 < boxes[:, 3])).any())
 
 
 def block_box(key, size):

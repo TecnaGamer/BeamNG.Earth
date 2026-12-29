@@ -19669,6 +19669,7 @@ class GeoTracker:
                       "content_cpu": 0.0, "skin_cpu": 0.0, "redo": 0, "redo_same": 0}
         self.closed = False
         self.redo = set()       # (gx, gy) sent, to be asked for again (redo_all): sent again only where they changed
+        self.compared = set()   # those of redo whose ground may have moved too (compare): their deck is looked at alone
         self.swap, self.swap_held, self.swap_staged = None, {}, 0      # (swap_begin)
         self.swap_versions = {}
         self.swap_prior = {}
@@ -19878,6 +19879,19 @@ class GeoTracker:
             self.skin_kept.discard(k)
             self.need = {nk: v for nk, v in self.need.items() if nk[0] != k}
 
+    def compare(self, keys):
+        """As again (their plans are others now: earthd Connection.late_refresh), but what comes back the same as the
+        mod has is not sent (redo). A job running now began before: dropped, built again. Not in a swap: again."""
+        keys = set(keys)
+        if self.swap is not None or self.swap_sealed:
+            self.again(keys)
+            return
+        self.invalidated_jobs.update(self.futs[k] for k in keys.intersection(self.futs))
+        for k in keys & self.sent:
+            self.redo.add(k)
+            self.compared.add(k)
+            self.retry.pop(k, None)
+
     def exact_need(self, key, aid=None, frame=None):
         """({what: {pivot}} of tile key's parts whose exact variant for the anchor must be made, [what] of those
         whose base shape is exact enough again while the mod shows a variant)."""
@@ -20075,6 +20089,7 @@ class GeoTracker:
         self.deck_follow.pop(k, None)
         self.reskinning.discard(k)
         self.redo.discard(k)
+        self.compared.discard(k)
         self.info.pop(k, None)
         self.shown.pop(k, None)
         self.need = {nk: v for nk, v in self.need.items() if nk[0] != k}
@@ -20227,7 +20242,10 @@ class GeoTracker:
                     same_deck = (res.get("exact_deck_hash") is not None
                                  and res["exact_deck_hash"] == previous.get("exact_deck_hash")
                                  and (self.shown.get(key) or {}).get("deck") == aid)
-                    ex = {w: path for w, path in ex.items() if managed and w == "deck" and not same_deck}
+                    ex = {w: path for w, path in ex.items()
+                          if (managed or key in self.compared) and w == "deck" and not same_deck}
+        if content and not res.get("stale"):
+            self.compared.discard(key)
         if stage_deck and content:
             self.swap_decks.pop(key, None)
         if stage_deck and "deck" in ex:

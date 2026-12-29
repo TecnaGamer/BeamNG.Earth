@@ -1,6 +1,7 @@
 """Connection.late_refresh: a block built before its cells' lidar came, replaced once with its road geotiles, never near
 the car, and not at all when its ground is the same (lateground.py)."""
 import asyncio
+import concurrent.futures
 import sys
 import types
 import unittest
@@ -45,6 +46,7 @@ class LateRefreshTest(unittest.TestCase):
         self.new[100, 100] = 4.0
         self.builds, self.published, self.on_build = [], [], None
         for p in (mock.patch.object(lateground, "NEAR_S", 0.0), mock.patch.object(lateground, "LOOK_S", 0.0),
+                  mock.patch.object(lateground, "REBUILD_S", 0.0),
                   mock.patch.object(lateground, "read_heights",
                                     lambda _p, info: self.old if info["ter"] == "old" else self.new)):
             p.start()
@@ -56,6 +58,7 @@ class LateRefreshTest(unittest.TestCase):
         s.hm_committed, s.hm_sent = deque([KEY]), deque([KEY])
         s.late_log, s.late_on = [lateground.entry(cell, boxes, [])], True
         s.late_look_at, s.late_publishing, s.late_rebuild, s.late_making = float("-inf"), None, set(), {}
+        s.late_builds = {}
         s.late, s.out_dir, s.layout = None, "", types.SimpleNamespace(block=1024)
         s.anchors, s.connections = {1: types.SimpleNamespace(id=1, frame=FRAME)}, set()
         s.late_publish = self.published.append
@@ -77,7 +80,7 @@ class LateRefreshTest(unittest.TestCase):
         c.roads = earthd.roadsmod.GeoTracker()
         c.roads.sent = {tile_at(*AT), tile_at(HALF * 3, HALF * 3)}
         c.out, c.asked = [], []
-        c.roads.again = lambda ks: c.asked.extend(ks)
+        c.roads.compare = lambda ks: c.asked.extend(ks)
         c.send = lambda m: c.out.append(m["type"])
         c.terrain_msg = lambda key, info: {"ter": info["ter"]}
         s.connections.add(c)
@@ -120,13 +123,72 @@ class LateRefreshTest(unittest.TestCase):
             self.assertFalse(earthd.Connection.late_holds(c, KEY))
         asyncio.run(go())
 
-    def test_same_ground_sends_nothing(self):
+    def test_same_ground_no_block_sent_its_deck_tiles_looked_at(self):
         self.new[100, 100] = 0.05
 
         async def go():
             c = self.game(self.server([box(*AT)]), FAR)
             await self.poses(c)
-            self.assertEqual((self.builds, c.out, c.asked), ([KEY], [], []))
+            self.assertEqual((self.builds, c.out, c.asked), ([KEY], [], [tile_at(*AT)]))
+        asyncio.run(go())
+
+    def test_a_deck_tile_waits_for_the_block_and_the_car(self):
+        self.new[100, 100] = 0.0
+
+        async def go():
+            s = self.server([box(*AT)])
+            c = self.game(s, FAR)
+            self.on_build = lambda: (self.assertEqual(c.asked, []), setattr(c, "focus", NEAR))
+            await self.poses(c)
+            self.assertEqual((self.builds, c.out, c.asked), ([KEY], [], []), "the car is on it")
+            c.focus = FAR
+            await self.poses(c)
+            self.assertEqual((self.builds, c.out, c.asked), ([KEY], [], [tile_at(*AT)]))
+        asyncio.run(go())
+
+    def test_a_block_is_built_again_three_times_at_most_while_a_game_is_on_it(self):
+        async def go():
+            s = self.server([box(*AT)])
+            c = self.game(s, FAR)
+            for _ in range(5):
+                await self.poses(c, n=6)
+                s.late_log = s.late_log or [lateground.entry(CELL, [box(*AT)], [])]
+            self.assertEqual((len(self.builds), len(self.published)), (3, 3))
+            c.hm_key = (1, 9000.0, 0.0)     # (off the block: published, the block built again when it comes back)
+            await self.poses(c)
+            self.assertEqual((len(self.builds), len(self.published), s.late_rebuild), (3, 4, {KEY}))
+            c.hm_key = KEY
+            await self.poses(c)
+            self.assertEqual((len(self.builds), s.late_rebuild), (4, set()))
+        asyncio.run(go())
+
+    def test_not_published_right_after_a_build_of_its_block(self):
+        async def go():
+            s = self.server([box(*AT)])
+            c = self.game(s, FAR)
+            await self.poses(c)
+            s.late_log = [lateground.entry(CELL, [box(*AT)], [])]
+            with mock.patch.object(lateground, "REBUILD_S", 60.0):
+                await self.poses(c)
+                self.assertEqual(len(self.published), 1)
+                s.late_builds[KEY] = (1, earthd.time.monotonic() - 61.0)
+                await self.poses(c)
+            self.assertEqual((len(self.published), len(self.builds)), (2, 2))
+        asyncio.run(go())
+
+    def test_a_game_in_the_menu_holds_nothing_up(self):
+        async def go():
+            s = self.server([box(*AT)])
+            a, b = self.game(s, FAR), self.game(s, NEAR)
+            b.active = b.pose_aid = None
+            await self.poses(a)
+            self.assertEqual(self.published, [], "it has a block and tiles, its place not known")
+            b.hm_key = None
+            await self.poses(a)
+            self.assertEqual(self.published, [], "it has tiles")
+            b.roads = earthd.roadsmod.GeoTracker()
+            await self.poses(a)
+            self.assertEqual((self.published, a.out, b.out), ([{CELL}], ["terrain_refresh"], []))
         asyncio.run(go())
 
     def test_no_change_published_at_once_nothing_built(self):
@@ -186,6 +248,35 @@ class LateRefreshTest(unittest.TestCase):
             await self.poses(c)
             self.assertEqual((self.published, c.out), ([{CELL}], ["terrain_refresh"]))
         asyncio.run(go())
+
+
+class CompareTest(unittest.TestCase):
+    """roads.GeoTracker.compare: a road geotile built again is sent only where it differs."""
+
+    def test_the_same_tile_is_not_sent_again(self):
+        tr, k = earthd.roadsmod.GeoTracker(), (5, 7)
+        tr.aid, tr.frame, tr.sent, tr.skins = 1, FRAME, {k}, {k}
+        tr.info[k], tr.skin_h[k] = {"h": "a", "parts": {}}, "s"
+        out = []
+        conn = types.SimpleNamespace(send=out.append, s=None)
+
+        def built(h, skin="s"):
+            tr.compare({k})
+            self.assertEqual((tr.redo, k in tr.sent), ({k}, True), "the mod keeps the one it has meanwhile")
+            f = concurrent.futures.Future()
+            f.set_result({"content": ("c.json", 1, {"h": h, "parts": {}}), "skin": ("s.json", {"h": skin})})
+            tr._built(conn, 1, k, f, True, True, "auto")
+            return [m["type"] for m in out]
+        self.assertEqual(built("a"), [])
+        self.assertEqual((tr.redo, tr.compared), (set(), set()))
+        self.assertEqual(built("b"), ["roads_tile", "roads_skin"])
+
+    def test_a_job_from_before_is_dropped(self):
+        tr, k = earthd.roadsmod.GeoTracker(), (5, 7)
+        f = tr.futs[k] = concurrent.futures.Future()
+        tr.building.add(k)
+        tr.compare({k})
+        self.assertEqual((tr.invalidated_jobs, tr.redo), ({f}, set()), "not sent yet: built as any tile")
 
 
 class AreaTest(unittest.TestCase):
