@@ -18,7 +18,7 @@ import mapcells
 import staging
 
 ON = os.environ.get("BNE_NVDB_SIGNS") == "on"
-KERNEL = 684
+ABI = 1             # nvdb_signs.rs' NVDB_SIGNS_ABI
 URL = "https://nvdbapiles.atlas.vegvesen.no/vegobjekter/api/v4/vegobjekter/96"
 SIGN_FILTER = "egenskap(5530)=7756 OR egenskap(5530)=10684"
 ZOOM = 15
@@ -26,7 +26,7 @@ PAGE_SIZE = 125
 MAX_PAGES = 6
 MAX_CELLS = 6
 MAX_SIGNS = 20
-CACHE_AGE = 14 * 24 * 60 * 60
+CACHE_AGE = 14 * 24 * 60 * 60        # the fortnights the tiles' keys count (cache_parts): a cell serves its own only
 PX_PER_M = 200.0
 CELL_PAD_M = 20.0
 COLOURS = {
@@ -38,10 +38,15 @@ COLOURS = {
 }
 
 
+def _fortnight(t):
+    return int(t // CACHE_AGE)
+
+
 def _cell(md, key):
     path = Path(md.cache_dir, "nvdb-signs-v1", f"{key}.json")
     try:
-        if time.time() - path.stat().st_mtime <= CACHE_AGE:
+        # (by the key's fortnight, not by age: a 13 day old cell in a new fortnight's tile would be kept for 27 days)
+        if _fortnight(path.stat().st_mtime) == _fortnight(time.time()):
             with path.open(encoding="utf-8") as stream:
                 cached = json.load(stream)
             if isinstance(cached, list):
@@ -110,7 +115,7 @@ def cache_parts(frame, box):
     """An opted-in sign tile in Norway has its own revisit-cache key."""
     if _coverage(frame, box) is None:
         return ()
-    return (("nvdb-signs-v1", countrybounds.signature(), int(time.time() // CACHE_AGE)),)
+    return (("nvdb-signs-v1", countrybounds.signature(), _fortnight(time.time())),)
 
 
 def build_tile(md, frame, box, elev, decks, out_dir, vfs_dir):
@@ -126,7 +131,7 @@ def build_tile(md, frame, box, elev, decks, out_dir, vfs_dir):
                                  z=ZOOM, max_cells=MAX_CELLS)
     if not keys:
         return None, {}
-    fast.require(KERNEL, "Norwegian NVDB signs")
+    fast.require_abi("NVDB_SIGNS_ABI", ABI, "Norwegian NVDB signs")
     rows = {}
     for key in keys:
         for row in _cell(md, key):
@@ -137,7 +142,9 @@ def build_tile(md, frame, box, elev, decks, out_dir, vfs_dir):
     dirsigns._set_fonts()
     signs, faces = [], {}
     materials = [dirsigns.METAL]
-    for _, (lat, lon, ref_lat, ref_lon), mode, colour, label, subtitle in sorted(rows.values()):
+    # (by the id alone, which is unique here: a cell read from the disk has lists, a fetched one tuples, and the two do
+    # not compare)
+    for _, (lat, lon, ref_lat, ref_lon), mode, colour, label, subtitle in sorted(rows.values(), key=lambda r: r[0]):
         if len(signs) >= MAX_SIGNS:
             break
         if not (lat0 <= lat <= lat1 and lon0 <= lon <= lon1):
