@@ -21,7 +21,6 @@ PROBE = CELLS + 2
 PROBE_INSET = .008
 PROBE_GRADE = 1.7
 RAW_PROBE_GRADE = 1.2   # the probe on heights as the source sent them: from here the terrain's own decide
-COLOUR_CELLS = 8
 MAX_CELLS = CELLS * CELLS
 MIN_GRADE = 1.15
 APRON_GRADE = .58

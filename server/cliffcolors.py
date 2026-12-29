@@ -33,6 +33,7 @@ DARK_LIGHT = 56.0
 DIM_LIGHT = 110.0       # (a grey this dim)
 REGIONAL_FULL = 24.0    # of a region's 81 probes: this many of rock settle its colour
 DARK_SHARE = (.5, .8)
+BARE_SHARE = (.3, .7)   # the bare pixels' share beside the green ones in a region: dry grass, .. rock
 DARK_HUE = (16.0, 36.0)  # (from this light on a dark pixel has a hue, .. all of it: below it is the photo's noise)
 YELLOW_OVER = .04       # how much more saturated than its region a yellowish spot may be (dry grass by grey rock)
 ROCK_TINT_MAX = 230.0   # (room for the mineral bands above it)
@@ -239,7 +240,7 @@ def _stone_nodes(rgb, regional):
     """The native mineral median per lattice node, (colour, confidence 0..1). Leaves out what the photo clipped (its
     hue is not the rock's), snow and grey shade, which the kernel's own limits (green, blue, shadow, white) let
     through. The kernel trusts a region from 3 bright pixels on: a few dry fields in a green valley are not its rock,
-    so a region's confidence grows with the pixels left."""
+    so a region's confidence grows with the pixels left, and with their share beside the green ones."""
     import fast
     r, g, b = rgb[..., 0], rgb[..., 1], rgb[..., 2]
     clean = np.where(((r >= 250) | (g >= 250) | ((b >= r) & (r + g + b >= 600)) | _shade(rgb)[1])[..., None], 0., rgb)
@@ -252,7 +253,11 @@ def _stone_nodes(rgb, regional):
     if regional:
         r, g, b = clean[..., 0], clean[..., 1], clean[..., 2]
         warm = (r > 0) & (g <= r - .2 * np.maximum(r - b, 0.)) & (b < 1.08 * r)
-        part = np.minimum(warm.sum(axis=1) / REGIONAL_FULL, 1.)
+        green = (g > r) & (g >= b) & (r + g + b > 3. * DARK_LIGHT)
+        n = warm.sum(axis=1)
+        bare = np.clip((n / np.maximum(n + green.sum(axis=1), 1) - BARE_SHARE[0]) / (BARE_SHARE[1] - BARE_SHARE[0]),
+                       0., 1.)
+        part = np.minimum(n / REGIONAL_FULL, 1.) * bare
         sure = sure * (part * part * (3. - 2. * part))
     return colour, sure
 
