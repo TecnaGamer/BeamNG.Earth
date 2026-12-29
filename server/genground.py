@@ -1685,7 +1685,7 @@ def _render(imagery, frame, x0, y0, size, px, md, surface, widths, pending, veg,
 # square from above, nothing player-dependent in the keys (per-level steps,
 # c18ac2f5, showed as nested squares). No GEN_PENDING (a square made without all of its map data is a revisit fault
 # and made again after FAR_RETRY_S).
-FAR_VERSION = 4                 # shared slope grid for rock colour
+FAR_VERSION = 5                 # shared slope grid for rock colour (4: two outputs, here and in PR #2250)
 # The pavement's tone over the generated ground (surface.GEN_PAVED_TONE): in the far tiles' key (far_key) and the block
 # photo's (earthd.Server.base_revisit_key, whose stale lookup sees past the code key). 1: no light band, a grey cap
 PAINT_VERSION = 1

@@ -44,6 +44,83 @@ class FlakyDem(demmod.Dem):
 
 
 class DemCacheTest(unittest.TestCase):
+    def test_cached_sample_only_allocates_missing_heights_on_a_miss(self):
+        with tempfile.TemporaryDirectory() as directory:
+            dem = demmod.Dem(directory)
+            self.addCleanup(dem.pool.shutdown)
+            key = (16, 10, 20)
+            tile = np.zeros((demmod.TILE, demmod.TILE), np.float32)
+            dem._lru[key] = tile
+            with mock.patch.object(demmod.np, 'full', side_effect=AssertionError('unneeded NaN tile')):
+                self.assertIs(dem._cached_sample_tiles([key])[0], tile)
+            with mock.patch.object(dem, '_mirror_get', return_value=None), \
+                 mock.patch.object(dem, '_cached_raw', return_value=None):
+                a, b = dem._cached_sample_tiles([(16, 11, 20), (16, 12, 20)])
+            self.assertIs(a, b)
+            self.assertTrue(np.isnan(a).all())
+
+    def test_raw_decode_reuse_is_bounded_and_tracks_the_actual_bytes(self):
+        with tempfile.TemporaryDirectory() as d:
+            dem = demmod.Dem(d)
+            self.addCleanup(dem.pool.shutdown)
+            decoded = {}
+
+            def sample():
+                return dem.sample([46.58], [7.92], 16, cached_only=True, decoded=decoded)[0]
+
+            def decode(raw, size):
+                return np.full((size, size), int(raw), np.float32)
+
+            with mock.patch.object(dem, '_mirror_get', return_value=None), \
+                    mock.patch.object(dem, '_cached_raw', return_value=b'1') as disk, \
+                    mock.patch.object(demmod, 'decode_terrarium', side_effect=decode) as codec:
+                self.assertEqual(sample(), 1)
+                self.assertEqual(sample(), 1)
+                self.assertEqual(codec.call_count, 1)
+                for n in range(2, 8):
+                    disk.return_value = str(n).encode()
+                    self.assertEqual(sample(), n)
+                self.assertEqual(len(decoded), 4)
+                disk.return_value = b'1'
+                self.assertEqual(sample(), 1)
+                self.assertEqual(codec.call_count, 7)
+
+    def test_neighbour_probes_reuse_only_the_same_raw_height_bytes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            dem = demmod.Dem(directory, mem_tiles=2)
+            self.addCleanup(dem.pool.shutdown)
+            key = (16, 10, 20)
+
+            def decode(raw, size):
+                if raw == b'bad':
+                    raise ValueError('bad tile')
+                return np.full((size, size), int(raw), np.float32)
+
+            def probe():
+                # A neighbouring build always has a fresh local dictionary.
+                return dem._cached_sample_tiles([key], decoded={})[0]
+
+            with mock.patch.object(dem, '_mirror_get', return_value=None), \
+                 mock.patch.object(dem, '_cached_raw', return_value=b'1') as source, \
+                 mock.patch.object(demmod, 'decode_terrarium', side_effect=decode) as codec:
+                first = probe()
+                self.assertIs(probe(), first)
+                self.assertFalse(first.flags.writeable)
+                self.assertEqual(source.call_count, 2)
+                self.assertEqual(codec.call_count, 1)
+                source.return_value = b'bad'
+                self.assertTrue(np.isnan(probe()).all())
+                self.assertTrue(np.isnan(probe()).all())
+                self.assertEqual(codec.call_count, 3)
+                for raw in (b'2', b'3', b'1'):
+                    source.return_value = raw
+                    self.assertEqual(probe()[0, 0], int(raw))
+                self.assertEqual(codec.call_count, 6)
+                self.assertNotIn(key, dem._lru)
+                dem.clear_memory()
+                self.assertEqual(probe()[0, 0], 1)
+                self.assertEqual(codec.call_count, 7)
+
     def test_failed_fetch_is_retried(self):
         with tempfile.TemporaryDirectory() as d:
             dem = FlakyDem(d)
