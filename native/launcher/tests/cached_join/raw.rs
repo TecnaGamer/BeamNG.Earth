@@ -536,6 +536,45 @@ fn a_player_has_only_so_many_open_requests_and_the_others_their_place() {
 }
 
 #[test]
+fn all_players_share_eight_requests_and_who_leaves_makes_room() {
+    let mut s = session(
+        &[vec!["good"; 10], vec!["held"; 9]].concat(),
+        Some("30"),
+        "1",
+    );
+    let mut players: Vec<_> = (0..5).map(|_| s.player()).collect();
+    let mut anchors = vec![];
+    for player in &mut players {
+        player.anchor(1, "teleport", 0., 0.);
+        let aid = player.expect("anchor_ready", 1)["anchorId"].as_u64();
+        anchors.push(aid.unwrap());
+        player.commit(*anchors.last().unwrap());
+    }
+    let (mut last, aid) = (players.pop().unwrap(), anchors[4]);
+    for (player, aid) in players.iter_mut().zip(anchors) {
+        player.next(2, aid, (512, 0));
+        player.next(3, aid, (0, 512));
+        assert_eq!(player.rest(0.1), [json!(null); 0]);
+    }
+    last.next(2, aid, (512, 0));
+    let error = last.expect("terrain_error", 2);
+    assert_eq!(error["error"], "terrain workers or file capacity busy");
+    drop(players.pop());
+    thread::sleep(Duration::from_millis(500));
+    for (request, block) in [(3, (512, 0)), (4, (0, 512))] {
+        last.next(request, aid, block);
+    }
+    assert_eq!(last.rest(0.5), [json!(null); 0]);
+    s.go();
+    for player in players.iter_mut().chain([&mut last]) {
+        for _ in 0..2 {
+            assert_eq!(player.read()["type"], "terrain_ready");
+        }
+    }
+    stop(&mut s.server);
+}
+
+#[test]
 fn who_leaves_gets_nothing_of_the_old_place() {
     let words = ["good", "held", "good", "good", "good", "held", "good"];
     let mut s = session(&words, None, "1");
