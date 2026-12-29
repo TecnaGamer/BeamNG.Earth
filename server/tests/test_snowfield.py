@@ -591,6 +591,145 @@ class FieldTest(FieldFakes, unittest.TestCase):
                 ends.append(end)
             self.assertEqual(ends[0], ends[1], snow)
 
+    def far_tiles(self, boxes):
+        """A Server of far tiles over boxes {name: (south, west, north, east)}, its snow_changed the real one's."""
+        import earthd
+        where = {}
+        srv = SimpleNamespace(tiles={}, near_visual="off", anchors={1: None}, hm={}, base_stale=set())
+        for name, square in boxes.items():
+            srv.tiles[1, name] = t = SimpleNamespace(material="m", texture="t", stale=False, tile=object())
+            where[id(t.tile)] = square
+        srv.tile_where = lambda anchor, tile: where[id(tile)]
+        srv.retex_request = lambda ck, pump=True: None
+        srv._retex_pump = lambda: None
+        srv.snow_changed = lambda **k: earthd.Server.snow_changed(srv, **k)
+        return srv
+
+    def test_a_late_bare_cell_beside_a_lake_seen_frozen(self):
+        """Mild weather, no model ice anywhere: the near ring has a lake the maps saw frozen, the far ring brings in the
+        cells round it, bare and without a lake. Until then nothing is known of a lake there and the ice keeps out
+        (snowlook.rs wide_ice): publish() must name those cells, or the renders stay as dark as they were. Through
+        Service._publish and Server.snow_changed: every texture whose key moved is made again."""
+        import geodesy
+        import snow
+        import snowcover
+        sf, f = self.field(0.4, 0.0, 0, near_km=22.0, far_km=60.0)
+        f.dem = SimpleNamespace(sample=lambda la, lo, zoom: np.full(np.broadcast(la, lo).shape, 183.0, np.float32))
+        near, far = sf.rings(46.375, -87.375, 22.0, 60.0)
+        near, lake = set(near), sf.cell_of(46.375, -87.375)
+        south = (lake[0], lake[1] + 1)
+        self.assertTrue(lake in near and south not in near and any(south in v for v in far.values()))
+        om = f.fetch_json
+
+        def by_place(url, kind="background"):       # (snow in the near ring's cells alone)
+            import urllib.parse
+            q = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)
+            at = zip(*([float(v) for v in q[k][0].split(",")] for k in ("latitude", "longitude")))
+            out = om(url, kind)
+            for (la, lo), o in zip(at, out):
+                if sf.cell_of(la, lo) in near:
+                    o["hourly"]["snow_depth"] = [0.4] + o["hourly"]["snow_depth"][1:]
+            return out
+        f.fetch_json = by_place
+
+        def pixels(k, m):
+            s, w, n, e = sf.cell_box(*k)
+            r, c = fast._ef.snowobs_ims_pixels(*(a.ravel() for a in np.meshgrid(
+                np.arange(s + m, n - m, 0.004), np.arange(w + m, e - m, 0.004), indexing="ij")))
+            return set(zip(np.asarray(r).tolist(), np.asarray(c).tolist()))
+        white, ice = set().union(*(pixels(k, 0.004) for k in near)), pixels(lake, 0.05)
+
+        def maps(r, c):
+            return np.reshape([3 if q in ice and sum(q) % 3 else 4 if q in white else 2
+                               for q in zip(r.ravel().tolist(), c.ravel().tolist())], r.shape)
+        self.maps_of(f, {18: maps, 19: maps})
+        from tests.test_snowcover import LookTest
+        for p in (mock.patch.multiple(snowcover, ON=True, MODE="real"),
+                  mock.patch.object(snowcover, "_provider", f.provider),
+                  mock.patch.object(snowcover, "_packs", LookTest.water_packs(
+                      lambda la, lo: np.full(np.broadcast(la, lo).shape, 240)))):
+            p.start()
+            self.addCleanup(p.stop)
+        s, w, n, e = sf.cell_box(*south)
+        squares = {(i, j): (geodesy.EnuFrame(n - 0.05 * j, w + 0.05 * i), -750.0, -750.0, 1500.0)
+                   for i in range(-3, 9) for j in range(-2, 6)}
+        srv = self.far_tiles(squares)
+        look = lambda: {k: snowcover.key_parts(snowcover.spec_for_square(*q, roads=False, water=False))
+                        for k, q in squares.items()}
+
+        def pic(q):
+            photo = np.full((32, 32, 3), (30, 40, 60), np.uint8)
+            lk = snowcover.look(snowcover.spec_for_square(*q, roads=False, water=False), *q, np.full((33, 33), 183.0),
+                                -750.0, -750.0, 1500.0 / 32)
+            out = None if lk is None else lk.apply(photo)
+            return float((photo if out is None else out).mean())
+        snow.Service._publish(srv, f, f.update(46.375, -87.375, "near"))
+        t = f.cells[lake].table
+        self.assertEqual((t.ice, {r[7] for r in t.rows}), (1, {8}), "seen frozen")
+        self.assertFalse(f.cells[south].made)
+        self.assertTrue(all(r[7] == 0 for c in f.cells.values() if c.table is not None and not c.table.ice
+                            for r in c.table.rows), "no model ice on wide lakes")
+        before, edges = look(), [squares[-2, -1], squares[-1, 1]]
+        was = [pic(q) for q in edges]
+        for tile in srv.tiles.values():
+            tile.stale = False
+        changed = snow.Service._publish(srv, f, f.update(46.375, -87.375, "far"))
+        self.assertTrue(f.cells[south].made and f.cells[south].table is None, "bare, no lake")
+        now = look()
+        moved = {k for k in squares if before[k] != now[k]}
+        self.assertTrue(all(abs(pic(q) - v) > 10 for q, v in zip(edges, was)), "the lake's bays past its cell's edges")
+        self.assertLessEqual({(-2, -1), (-1, 1)}, moved)
+        self.assertIn(south, changed)
+        self.assertEqual(moved - {k for (_, k), tile in srv.tiles.items() if tile.stale}, set())
+
+    def test_publish_names_every_cell_that_shows(self):
+        """Random tables, loads and drops: where a texture's look changes, a cell publish() names lies within
+        snow_changed's reach of it (its pre-filter: another cell is never compared)."""
+        import random
+        import geodesy
+        import snowcover
+        from tests.test_snowcover import LookTest
+        need()
+        rnd = random.Random(7)
+        sf, f0 = self.field(0.0, 0.0, 0)
+        at = sf.cell_of(46.375, -87.375)
+        keys = [(at[0] + i, at[1] + j) for i in range(-3, 4) for j in range(-3, 4)]
+        pad = (snowcover.FIELD_PAD_CELLS + 1) * sf.CELL_DEG
+
+        def table():
+            if rnd.random() < 0.4:
+                return None
+            known, wide = rnd.randrange(2), rnd.choice((0, 0, 2, 6, 8))
+            rows = tuple((z, 8, 4, 8, 4, 1, 8, wide) for z in (0, 150, 300))
+            return snowcover.lake_table(rows) if known and rnd.random() < 0.25 else snowcover.Table(rows, snowcover.NO_ROAD, known)
+        staged = lambda t: (t, [], 183, None, 1e9, None, ([], None, ()))
+        moved = 0
+        with mock.patch.multiple(snowcover, ON=True, MODE="real"), mock.patch.object(
+                snowcover, "_packs", LookTest.water_packs(lambda la, lo: np.full(np.broadcast(la, lo).shape, 240))):
+            for _ in range(80):
+                f = sf.SnowField(None, None, None, f0.dir, clock=lambda: 1e9)
+                kind = {k: table() for k in keys}
+                for k in keys:
+                    s, w, n, e = sf.cell_box(*k)
+                    f.cells[k] = sf._Cell(k, ((s + n) / 2, (w + e) / 2))
+                first = [k for k in keys if rnd.random() < rnd.choice((0.3, 0.6, 0.9))]
+                f.publish({"ring": "near", "tables": {k: staged(kind[k]) for k in first}})
+                old = f.provider(0, 0, 0, 0)
+                late = [k for k in keys if k not in first]
+                late = rnd.sample(late, min(len(late), rnd.choice((1, 2, 40))))
+                gone = [k for k in first if rnd.random() < 0.05] if rnd.random() < 0.3 else []
+                named = [sf.cell_box(*k) for k in f.publish(
+                    {"ring": "far", "tables": {k: staged(kind[k]) for k in late}, "gone": gone})]
+                new = f.provider(0, 0, 0, 0)
+                for _ in range(8):
+                    frame = geodesy.EnuFrame(46.375 + rnd.uniform(-0.3, 0.3), -87.375 + rnd.uniform(-0.3, 0.3))
+                    s, w, n, e = box = snowcover.box_of(frame, -750.0, -750.0, 1500.0)
+                    if snowcover.look_changes(old, new, box, False, False):
+                        moved += 1
+                        self.assertTrue(any(s <= b[2] + pad and n >= b[0] - pad and w <= b[3] + pad and e >= b[1] - pad
+                                            for b in named), (box, late, gone))
+        self.assertGreater(moved, 100)
+
     def test_the_maps_beat_the_model_on_wide_lakes(self):
         # (0: no map there; 1 open water, 3 ice: the lakes' pixels only)
         ice = {}
