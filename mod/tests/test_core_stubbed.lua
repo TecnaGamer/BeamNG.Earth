@@ -1684,4 +1684,24 @@ do
   T.check(core.headingDir(nil, x, y) == nil and core.headingDir(0 / 0, x, y) == nil, 'no heading: nothing to turn to')
   stH.anchor, veh.getDirectionVector = savedA, savedDir
 end
+
+-- the place's name shows once: the City HUD app is empty while the status bar is on, and says it while the bar is off
+do
+  local bar, hud, stH = require('beamngEarth/statusbar'), require('beamngEarth/hudapps'), core._state()
+  local oldGh, oldOn, oldLoc, oldLevel, oldActive = rawget(_G, 'guihooks'), bar.enabled, bar.location, stH.inOurLevel, stH.active
+  local got
+  guihooks = { trigger = function(name, d) if name == 'BeamNGEarthHud' then got = d end end }
+  bar.location = function() return { street = '', place = 'Baltimore', region = 'Maryland', country = 'United States' } end
+  stH.inOurLevel, stH.active = true, true
+  core.hudApp('status', true); core.hudApp('place', true)      -- (the status app on screen: nothing drawn by imgui)
+  local function placeWith(on)
+    bar.enabled, got = on, nil
+    for _ = 1, 160 do core.onUpdate(0.05, 0.05) if got then break end end
+    return got and got.place
+  end
+  T.check(placeWith(false) == 'Baltimore, Maryland', 'the status bar off: the City app says the place')
+  T.check(placeWith(true) == '', 'the status bar on: the City app stays empty')
+  core.hudApp('status', false); core.hudApp('place', false)
+  guihooks, bar.enabled, bar.location, stH.inOurLevel, stH.active = oldGh, oldOn, oldLoc, oldLevel, oldActive
+end
 T.done('test_core_stubbed')

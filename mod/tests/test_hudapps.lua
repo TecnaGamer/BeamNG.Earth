@@ -70,6 +70,8 @@ do
   T.check(P({ place = 'Monaco', region = 'Monaco', country = 'Monaco' }) == 'Monaco', 'said once')
   T.check(P({ place = 'Berlin', region = 'Berlin', country = 'Germany' }) == 'Berlin, Germany', 'a city that is its own region')
   T.check(P(nil) == '' and P({ street = 'X' }) == '', 'nothing known')
+  T.check(P({ place = 'Baltimore', region = 'Maryland' }, true) == '', 'the status bar says it: not a second time')
+  T.check(P({ place = 'Baltimore', region = 'Maryland' }, false) == 'Baltimore, Maryland', 'the status bar off: said here')
   T.check(H.payload({ place = 'Baltimore, Maryland' }).place == 'Baltimore, Maryland' and H.payload({}).place == '', 'handed to the app')
   H._reset()
   local sent = {}
