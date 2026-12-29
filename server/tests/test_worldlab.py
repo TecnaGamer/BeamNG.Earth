@@ -2535,6 +2535,48 @@ class PrTest(Base):
                 self.assertEqual(code, pr.UNSURE)
                 self.assertRegex(r["places"][0]["why"][0], "^1[0-4]\\d m of lanes the car drives in both worlds " + why)
 
+    def test_a_road_that_lost_its_edges(self):
+        """The middle of the lanes, 1.75 m from the road's, is sound, and the outer wheels are 0.8 m and more further out."""
+        self.made()
+
+        def drawn(sunk_from=9.0):
+            p = [[x, y + j, -0.02 if abs(y + 0.1) > sunk_from else 0.02] for y in np.arange(50) * 0.2 - 5       # (strips 0.2 m wide)
+                 for x, j in ((-120, 0), (120, 0), (120, 0.2), (-120, 0.2))]
+            t = [[4 * k + i for i in tri] for k in range(50) for tri in ((0, 1, 2), (0, 2, 3))]
+            return self.captured(parts={"road": (cdae.encode(np.array(p), np.array(t), material="asphalt"), (0, 10, Z))}, nodes=self.ROAD)
+
+        def paved(half=8.0):
+            return self.captured(paved=self.grid(lambda X, Y: np.abs(Y - 10) < half))
+        for world, narrow, wide, why in ((drawn, 2.2, 3.4, "had a drawn road"), (paved, 2.5, 4, "are on paved ground")):
+            good = world()
+            code, r = self.pr(good, world(narrow))
+            self.assertEqual(code, pr.UNSURE)
+            self.assertRegex(r["places"][0]["why"][0], "^[12]\\d\\d m of lanes the car drives in both worlds " + why)
+            code, r = self.pr(good, world(wide))                # (no wheel goes there)
+            self.assertEqual(code, pr.PASS)
+        good, narrow = (self.captured(paved=self.grid(lambda X, Y: np.abs(X - 10) < half), nodes={k: [10, v[0], *v[2:]] for k, v in self.ROAD.items()})
+                        for half in (8, 2.5))                   # (a road to the north, its left lane's outer wheel)
+        self.assertEqual((self.pr(good, good)[0], self.pr(good, narrow)[0]), (pr.PASS, pr.UNSURE))
+        self.assertRegex(r["places"][0]["notes"][0], r"^m2 of paved ground: \d+ -> \d+$")
+
+    def test_a_drawn_road_and_lanes_that_moved(self):
+        self.made()
+
+        def world(moved=0.0, sunk=lambda x: False):
+            p = [[x + i, j, -0.02 if sunk(x) else 0.02] for x in range(-120, 120, 12) for i, j in ((0, -5), (12, -5), (12, 5), (0, 5))]
+            t = [[4 * k + i for i in tri] for k in range(20) for tri in ((0, 1, 2), (0, 2, 3))]
+            nodes = {k: [v[0], v[1] + moved, *v[2:]] for k, v in self.ROAD.items()}
+            return self.captured(parts={"road": (cdae.encode(np.array(p, float), np.array(t), material="asphalt"), (0, 10, Z))}, nodes=nodes)
+        good = world()
+        self.assertEqual([self.pr(good, world(m))[0] for m in (0.4, 1.0)], [pr.PASS] * 2)
+        self.assertEqual(self.pr(good, world(0.4, lambda x: x % 24 < 12))[0], pr.UNSURE)
+        # no wheel of the car within 0.7 m of where one was: is there some within 8 m?
+        ground = [self.captured(paved=np.full((N, N), on), nodes={k: [v[0], v[1] + moved, *v[2:]] for k, v in self.ROAD.items()})
+                  for on, moved in ((True, 0.0), (True, 0.775), (False, 0.775))]
+        for a, sound, bad in ((good, world(0.775), world(0.775, lambda x: True)), ground):
+            self.assertEqual(self.pr(a, sound)[0], pr.PASS)
+            self.assertRegex(self.pr(a, bad)[1]["places"][0]["why"][0], r"^2\d\d m of lanes the car drives")
+
     def test_a_line_that_moved_a_little(self):
         """The middle of a lane may just touch it before, and now only further on."""
         self.made()

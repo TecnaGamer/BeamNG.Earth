@@ -292,8 +292,11 @@ What it cannot judge:
 - **A change that reads other map data** than the pack holds. Make a pack with that code.
 - **A road that lost one of its lanes**, or one of two roads within 8 m of each other. The kilometres driven, which it prints for
   both sides, show that; the verdict does not.
-- **Drawn road or paving lost in short pieces where the lanes moved too**, by more than 1 m: it then looks for them within 8 m, not
-  metre by metre. Under 20 m in all pass as well. Of markings on paved ground, some within 30 m are enough.
+- **Drawn road or paving where no wheel goes.** It looks under the middle of each lane and under the wheels of a car and a truck
+  there. What a road lost beside that passes. A note gives the area if over 1 % of the paved ground went, and the list of surfaces
+  has a drawn road that moved by over 5 cm.
+- **Drawn road or paving lost in short pieces where the lanes moved too**, by more than 0.7 m: it then looks for them within 8 m, not
+  wheel by wheel. Under 20 m in all pass as well. Of markings on paved ground, some within 30 m are enough.
 - **What a drawn road looks like.** Another material, or no paint on a road that has a drawn surface, passes. The report has a note
   with the area of each road material that changed by more than a tenth and 50 m2.
 - **What one does not drive on.** Roads and bridges beyond the terrain block, buildings, trees, signs, water and the ground's

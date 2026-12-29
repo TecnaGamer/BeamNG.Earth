@@ -412,6 +412,11 @@ def less(sa, sb):
     kinds = [{str(r["m"].get("type")) for r in sc.cap.records if r["d"] == "in"} - {"hello", "status", "load_progress", "anchor_progress"} for sc in (sa, sb)]
     if (none := sorted(kinds[0] - kinds[1])):
         out.append("the head's server sent nothing of these kinds any more: " + ", ".join(none))
+    blocks = [sc.block for sc in (sa, sb)]
+    if all(b is not None and b.ground is not None for b in blocks):
+        was, now = (float(np.isin(b.ground, [i for i, m in enumerate(b.materials) if m in faults.PAVED]).sum()) * b.s ** 2 for b in blocks)
+        if abs(was - now) > max(AREA_M2, 0.01 * was):
+            out.append(f"m2 of paved ground: {was:.0f} -> {now:.0f}")
     area = [collections.Counter(), collections.Counter()]
     for sc, m2 in zip((sa, sb), area):
         for o in sc.objs:
