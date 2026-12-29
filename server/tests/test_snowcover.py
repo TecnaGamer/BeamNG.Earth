@@ -339,7 +339,7 @@ class LookTest(unittest.TestCase):
 
             def water_grid(self, south, west, north, east):
                 j0, i0 = int((90.0 - north) * 250), int((west + 180.0) * 250)
-                rows, cols = int((90.0 - south) * 250) - j0 + 1, int((east + 180.0) * 250) - i0 + 1
+                rows, cols = int((90.0 - south) * 250) - j0 + 1, min(int((east + 180.0) * 250), 89999) - i0 + 1
                 la = 90.0 - (j0 + np.arange(rows) + 0.5) / 250
                 lo = (i0 + np.arange(cols) + 0.5) / 250 - 180.0
                 v = np.broadcast_to(at(la[:, None], lo[None, :]), (rows, cols)).astype(np.uint8)
@@ -734,6 +734,147 @@ class LookTest(unittest.TestCase):
             of = f.apply(np.ascontiguousarray(np.tile(g[:1, :1], (1000, 1000, 1))))
             self.assertIsNotNone(ob)
             self.assertLessEqual(int(np.abs(ob.astype(int) - of[750:, :250].astype(int)).max()), 3)
+
+
+class DateLineTest(unittest.TestCase):
+    """A texture across, or beside, longitude 180 is one like any other."""
+
+    def test_a_square_across_it_is_a_narrow_box(self):
+        """box_of gives the westmost and the eastmost longitude: across the date line the west one is the greater. A square
+        that does not cross it keeps the very floats it had (they cut its packs' windows)."""
+        for lat, lon, size, crosses in ((68.9, 179.99, 6000.0, True), (68.9, -179.99, 6000.0, True), (-16.85, 180.0, 1500.0, True),
+                                        (66.3, 179.2, 78000.0, True), (68.9, 179.87, 6000.0, False), (68.9, 0.01, 6000.0, False),
+                                        (45.0, -93.0, 128.0, False), (-16.85, -179.7, 24000.0, False)):
+            frame = geodesy.EnuFrame(lat, lon)
+            s, w, n, e = snowcover.box_of(frame, -size / 2, -size / 2, size)
+            t = np.array((0.0, 0.5, 1.0)) * size - size / 2
+            la, lo, _ = frame.enu_to_geodetic(*(a.ravel() for a in np.meshgrid(t, t)), 0.0)
+            self.assertEqual((s, n), (float(np.min(la)), float(np.max(la))))
+            self.assertEqual(w > e, crosses, (lat, lon, w, e))
+            wide = size / 111320.0 / np.cos(np.radians(lat))
+            self.assertLess((e - w) % 360.0, 1.2 * wide)
+            self.assertTrue(all((o - w) % 360.0 <= (e - w) % 360.0 for o in np.asarray(lo, np.float64)))
+            if not crosses:
+                self.assertEqual((w, e), (float(np.min(lo)), float(np.max(lo))))
+
+    def test_the_water_window_is_bounded(self):
+        """What a texture across the date line asks of the water share pack is what one elsewhere does (its box was once the
+        whole parallel, padded by 12 % of that: 1.5 GB and 6,000 shards)."""
+        asked = []
+
+        class Packs:
+            def versions(self):
+                return {"leaftype": None, "watershare": "v1-0000000000000001"}
+
+            def leaf_grid(self):
+                return None
+
+            def water_grid(self, south, west, north, east):
+                assert -90.0 <= south <= north <= 90.0 and -180.0 <= west <= east <= 180.0
+                j0, j1 = int((90.0 - north) * 250), int((90.0 - south) * 250)
+                i0, i1 = int((west + 180.0) * 250), min(int((east + 180.0) * 250), 89999)
+                asked.append(((j1 - j0 + 1, i1 - i0 + 1), (j1 // 500 - j0 // 500 + 1) * (i1 // 500 - i0 // 500 + 1)))
+                if asked[-1][0][0] * asked[-1][0][1] > 4e6:
+                    return None
+                import winterpacks
+                return winterpacks.WaterGrid(np.zeros(asked[-1][0], np.uint8), 90.0 - j0 / 250, i0 / 250 - 180.0, 1 / 250, 250, 255)
+
+        with winter("heavy") as sc:
+            sc.set_packs(Packs())
+            for lat, size in ((68.9, 6000.0), (-16.85, 1500.0), (-16.85, 24000.0), (66.3, 78000.0)):
+                got = []
+                for lon in (170.0, 179.99, -179.99, 180.0, 179.87, 179.2, -179.2):
+                    asked.clear()
+                    sp = sc.spec_for_square(geodesy.EnuFrame(lat, lon), -size / 2, -size / 2, size, water=False)
+                    self.assertLessEqual(len(asked), 2, (lat, lon, asked))
+                    self.assertLessEqual(sum(n for _, n in asked), 9, (lat, lon, asked))
+                    self.assertEqual(len({a[0][0] for a in asked}), 1)
+                    got.append((asked[0][0][0], sum(a[0][1] for a in asked)))
+                    self.assertLessEqual(max(sp.wsh[0].shape), sc.PACK_SIDE_MAX)
+                self.assertLessEqual(max(np.abs(np.subtract(g, got[0])).max() for g in got), 2, (lat, size, got))
+            sc.set_packs(None)
+
+    def test_a_world_moved_there_looks_the_same(self):
+        """One made-up world of snow cells, lakes, woods, climates and heights, and the same one turned by 180 degrees: a
+        texture anywhere about longitude 0 of the one has the pixels of its twin at the date line of the other."""
+        import climate
+        import winterpacks
+        size, px, lat = 6000.0, 128, 60.4       # (47 m a texel: too coarse for the patches, whose noise is the place's own)
+        near = lambda lo: (np.asarray(lo) + 180.0) % 360.0 - 180.0         # (degrees from the world's middle)
+
+        def shares(la, lo):
+            j, i = np.floor((lat - la) * 250).astype(int), np.floor(near(lo) * 250 + 1e-6).astype(int)
+            j, i = np.broadcast_arrays(j, i)
+            v = np.where((np.abs(j) < 9) & (i >= -11) & (i < 7), 240, 0)
+            v[(j == 0) & (i >= 7) & (i < 14)] = 130                         # (an arm)
+            v[(j % 11 == 5) & (i % 9 == 4)] = 200                           # (ponds)
+            return v
+        rng = np.random.default_rng(5)
+        cover = rng.integers(0, 9, (720, 1440))
+        ice = rng.integers(0, 9, (720, 1440))
+        kop = np.tile(np.repeat(rng.integers(1, 31, (1, 200)), 1800, 0), (1, 18)).astype(np.uint8)
+        trees = rng.integers(0, 251, (3600, 7200)).astype(np.uint8)
+
+        def drawn(turn, lon):
+            """The textures about longitude lon of the world turned by `turn` degrees."""
+            half = lambda a: np.roll(a, a.shape[1] // 2, axis=1) if turn else a
+            c, w = half(cover), half(ice)
+            cells = {}
+            for cj in range(int((90 - lat) * 4) - 3, int((90 - lat) * 4) + 4):
+                for ci in [int((turn + 180) * 4 + k) % 1440 for k in range(-6, 6)]:
+                    k = int(c[cj, ci])
+                    cells[ci, cj] = snowcover.Table(tuple((z, k, 3, k, 3, 0, int(w[cj, ci]), int(w[cj, ci])) for z in (0, 300)),
+                                                    snowcover.NO_ROAD, 1)
+            packs = LookTest.water_packs(lambda la, lo: shares(la, lo - turn))
+            packs.leaf_grid = lambda: winterpacks.LeafGrid(half(trees), half(trees[::-1]), 0.05, -180.0, 90.0, 250)
+            ground = {k: (np.array([150], np.int32), np.array([int(9e6 - (k[1] + 0.5) * 25000)], np.int32),
+                          np.array([int((k[0] + 0.5) * 25000 - 18e6)], np.int32)) for k in cells}
+            sc.set_provider(lambda *_: sc.Field(0.25, cells=cells, ground=ground, loaded=frozenset(cells)))
+            sc.set_packs(packs)
+            load, climate._load = climate._load, lambda: half(kop)
+            try:
+                lon = near(turn + lon) if turn + lon != 180.0 else 180.0
+                sq = (geodesy.EnuFrame(lat, float(lon)), -size / 2, -size / 2, size)
+                sp = sc.spec_for_square(*sq, water=False)
+                U = np.linspace(100.0, 220.0, 65)[None, :] + np.zeros((65, 1))
+                # (and with the gutter of a far texture, past the box of its spec)
+                return [sc.look(sp, sq[0], x, x, s, U, -size / 2, -size / 2, size / 64).apply(photo)
+                        for x, s in ((-size / 2, size), (-0.53 * size, 1.06 * size))], sp
+            finally:
+                climate._load = load
+                sc.set_packs(None)
+        photo = np.random.default_rng(1).integers(30, 90, (px // 8, px // 8, 3)).repeat(8, 0).repeat(8, 1).astype(np.uint8)
+        seen = set()
+        with winter("real") as sc:
+            for lon in (0.0, 0.0013, -0.0213, 0.0531, -0.0547, 0.0577, -0.0561, 0.081, -0.12, 0.31):
+                (a, sa), (b, sb) = drawn(0.0, lon), drawn(180.0, lon)
+                for k in ("wsh", "leaf", "trees"):
+                    self.assertTrue(np.array_equal(getattr(sa, k)[0], getattr(sb, k)[0]), (lon, k))
+                self.assertTrue(np.array_equal(sa.field[3], sb.field[3]) and np.array_equal(sa.field[4], sb.field[4]), lon)
+                for x, y in zip(a, b):
+                    self.assertTrue(np.array_equal(x, y), (lon, int((x != y).sum())))
+                    seen.add(x.tobytes())
+        self.assertEqual(len(seen), 20)
+
+    def test_a_change_of_snow_reaches_the_textures_there(self):
+        """Server.snow_changed by cells: a texture across the date line is near the cells of both sides, and only they are."""
+        import earthd
+        import snowfield
+        frame = geodesy.EnuFrame(68.9, 179.99)
+        where = {}
+        for name, (x, y) in {"across": (0.0, 0.0), "west": (-60000.0, 0.0), "east": (60000.0, 0.0)}.items():
+            where[name] = (frame, x - 1000.0, y - 1000.0, 2000.0)
+        rows = ((0, 8, 3, 8, 3, 0), (1500, 8, 3, 8, 3, 0))
+        west, east = snowfield.cell_of(68.9, 179.99), snowfield.cell_of(68.9, -179.99)
+        self.assertEqual((west[0], east[0]), (1439, 0))
+        for cell, want in ((west, {"across"}), (east, {"across"}), ((1300, west[1]), set())):
+            tiles = {(1, k): SimpleNamespace(material="m", texture="t", stale=False, tile=k) for k in where}
+            srv = SimpleNamespace(tiles=tiles, near_visual="off", anchors={1: None}, hm={}, base_stale=set(),
+                                  tile_where=lambda anchor, tile: where[tile], retex_request=lambda ck, pump=True: None,
+                                  _retex_pump=lambda: None)
+            new = snowcover.Field(0.25, cells={cell: snowcover.Table(rows, snowcover.NO_ROAD, 0)})
+            earthd.Server.snow_changed(srv, fields=(None, new), cells=[cell])
+            self.assertEqual({k[1] for k, t in tiles.items() if t.stale}, want, cell)
 
 
 class LiveTest(unittest.TestCase):
