@@ -179,11 +179,14 @@ def areas(frame, box, features):
     for feats in features:
         if feats is None or not len(feats) or "class" not in feats.attrs:
             continue
+        under = parking.buried(feats)   # (no bays on the ground over an underground car park)
         bounds = feats.boxes(frame)
         near = ((bounds[:, 2] >= x0 - 6.) & (bounds[:, 0] <= x1 + 6.) &
                 (bounds[:, 3] >= y0 - 6.) & (bounds[:, 1] <= y1 + 6.))
         for i in np.flatnonzero(near & (feats.kind == mapgeom.POLYGON) &
                                 np.isin(feats.attrs["class"], ["parking", "parking_space"])):
+            if under is not None and under[i]:
+                continue
             fid = str(feats.ids[i])
             if fid in seen:
                 continue
