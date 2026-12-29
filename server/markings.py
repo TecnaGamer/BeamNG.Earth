@@ -7,6 +7,7 @@ the stock dashed decal (3 m of paint and 9 m of a grey smear, its cycle restarti
 style(country, lon) -> a Style; roads.extras draws the lines with it. Pure.
 """
 import math
+import types
 from collections import namedtuple
 
 import numpy as np  # noqa: F401  (used by markrules.rs)
@@ -413,6 +414,9 @@ M13_W, M13_SIGNAL_CROSSWALK_M = 0.40, 2.0
 # (RMS 4.7.2), where a 205 stands (VwV-StVO zu Zeichen 341 Rn. 1)
 Z294_W = 0.50
 Z341_W, Z341_DASH, Z341_GAP = 0.50, 0.50, 0.25
+# Spain's give-way line, M-4.2 (Norma 8.2-IC, Orden de 16 de julio de 1987; BOE 233, 29 September 1987, page 28965): 0.40 m
+# wide, strokes of 0.80 m, 0.40 m apart. Another country's line: (width, stroke, gap); else the Wartelinie's
+WAIT_LINES = {"ES": (0.40, 0.80, 0.40)}
 
 
 def _way_in(line, s, at, spec, left_hand):
@@ -436,13 +440,20 @@ def stop_lines(arms, crosswalks, mapped=None, left_hand=False, w=M13_W):
     return (_mk_api or _mk_native()).mk_stop_lines(_mk_ctx, arms, crosswalks, mapped, left_hand, w)
 
 
-def wait_lines(arms, crosswalks, left_hand=False):
+def wait_lines(arms, crosswalks, left_hand=False, country=None):
     """(dashes [(4, 3) quads], line cuts {fid: [(junction point, u, m along)]}) of Germany's Wartelinie Z 341 on arms
     [(fid, spec, centreline from the junction, half the crossing road's width)] (designs.line_arms: the 205 arms and a
     roundabout's entries): where stop_lines stands a line (at least 1.0 m from the crossing road's edge, past a
     crosswalk with no room for a car before it; a stub none), across the half coming in, whole 0.50 m dashes 0.25 m
-    apart (markings.dashes) in the middle of it, each Z341_W wide. The road's lines end at it, as at a stop line."""
-    return (_mk_api or _mk_native()).mk_wait_lines(_mk_ctx, arms, crosswalks, left_hand)
+    apart (markings.dashes) in the middle of it, each Z341_W wide. The road's lines end at it, as at a stop line.
+    country: its own line's sizes instead, where it has them (WAIT_LINES)."""
+    api = _mk_api or _mk_native()
+    size = WAIT_LINES.get(str(country or "").upper())
+    ctx = _mk_ctx
+    if size is not None:        # (the kernel reads the line's sizes from the module it is given)
+        ctx = types.ModuleType(__name__)
+        vars(ctx).update(vars(_mk_ctx), Z341_W=size[0], Z341_DASH=size[1], Z341_GAP=size[2])
+    return api.mk_wait_lines(ctx, arms, crosswalks, left_hand)
 
 
 def teeth_gap(country):
@@ -503,6 +514,14 @@ def belgian_lines(giving, stopping, crosswalks, left_hand=False, arms=(), halts=
             if j in on_arm or not len(halts) or float(dnp.hypot(*(halts - mid).T).min()) > HALT_NEAR_M:
                 gone.add(j)
     return teeth, [cw for j, cw in enumerate(crosswalks) if j not in gone]
+
+
+def spanish_lines(giving, stopping, crosswalks, left_hand=False, arms=(), halts=None):
+    """(give-way dashes, crosswalks, line cuts) of Spain's junctions: belgian_lines' rule for the stop lines (none where
+    no driver must stop: Norma 8.2-IC 3.4.1), and M-4.2 (WAIT_LINES) in place of the triangles."""
+    _teeth, crosswalks = belgian_lines(giving, stopping, crosswalks, left_hand, arms, halts)
+    dashes, cuts = wait_lines(giving, crosswalks, left_hand, "ES")
+    return list(dashes), crosswalks, cuts
 
 
 # M20 at 7.5 m long, a road above 60 km/h (TSFS 2010:171 5 kap. 4 §; VGU 2024 figure 12.2.1.5.3-2, whose dimensions give

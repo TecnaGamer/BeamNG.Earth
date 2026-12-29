@@ -264,7 +264,9 @@ _SE_RANK = {"trunk": 4, "primary": 3, "secondary": 2, "tertiary": 1, "unclassifi
 # Belgium the same: priority to the right (koninklijk besluit of 1 December 1975, art. 12.3.1), B1 where drivers must
 # give way, and B5 (stop) "may only be placed" where the view is so limited that they could not without stopping
 # (ministerieel besluit of 11 October 1976, art. 8.1 and 8.3)
-GIVE_WAY_COUNTRIES = {"SE", "NO", "FI", "DK", "IS", "AX", "FO", "BE"}
+# Spain the same: priority to the right where no sign says otherwise (Reglamento General de Circulacion, Real Decreto
+# 1428/2003, art. 57.1), a give-way sign (R-1) on the lower road, a stop sign (R-2) only where the map has one
+GIVE_WAY_COUNTRIES = {"SE", "NO", "FI", "DK", "IS", "AX", "FO", "BE", "ES"}
 YELLOW_B1_COUNTRIES = {"SE", "FI", "AX"}       # (their give-way triangle is yellow inside: G_B1; Norway's white)
 # The United States' junctions: OpenStreetMap's own stop and give-way nodes stand on their approaches (mapped_priority_arms,
 # the priority rows secrossings.nodes reads), as the map's signs are the country's rule there (MUTCD). Additive: only a
