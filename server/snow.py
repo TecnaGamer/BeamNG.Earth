@@ -491,13 +491,15 @@ class Service:
             s.snow_roads_changed()
         return True
 
-    async def prepare_pack(self, conn, lat, lon):
-        """A new anchor's snow ahead of its first keys, waited for PACK_ANCHOR_WAIT_S at most: the pack's shard there
-        published as soon as it is read, then the road shares it needs no download for."""
+    async def prepare_pack(self, conn, lat, lon, aid=None):
+        """The snow at (lat, lon), where the player will be under the new anchor aid, ahead of its first keys, waited
+        for PACK_ANCHOR_WAIT_S at most: the pack's shard there published as soon as it is read, then the road shares
+        it needs no download for. The player's own place stays drawn meanwhile (field_tick at each pose); anchor_end
+        ends the other."""
         field = self.field
         if field is None:
             return
-        field.pin_home(lat, lon)
+        field.prepare(lat, lon, aid)
 
         async def load():
             try:
@@ -514,29 +516,41 @@ class Service:
         self.pack_anchor_tasks.add(task)
         task.add_done_callback(self.pack_anchor_tasks.discard)
         await asyncio.wait({task}, timeout=PACK_ANCHOR_WAIT_S)
-        self.field_tick(conn, lat, lon)
+        self.rings_tick(conn, lat, lon)
+
+    def anchor_end(self, aid, committed=False):
+        """(event loop) earthd: anchor aid is committed, or its request over without (Connection._commit_unpin, _unpin):
+        what the pack prepared for it is the player's place, or given up."""
+        if self.pack is not None and self.field is not None:
+            self.field.end(aid, committed)
 
     def field_tick(self, conn, lat, lon, arrived=False):
         """(event loop) The snow field's due work round the player at (lat, lon): the near ring (its own forcing a
         cell, the anchor's cell first), then the far ring, one job at a time in an executor; the cells whose tables
         changed are drawn again (Server.snow_changed with the field before and after and the changed cells: only the
-        textures whose look changed, at the live retexture's pace). arrived: a teleport (the new place's ring at once)."""
-        f = self.field
-        if f is None:
+        textures whose look changed, at the live retexture's pace). arrived: a teleport (the new place's ring at once).
+        The pack follows every pose, and draws its rings round a place being prepared too (snowfield.PackField)."""
+        if self.field is None:
             return
+        if self.pack is not None:
+            self.field.pin_home(lat, lon)
+        self.rings_tick(conn, lat, lon, arrived)
+
+    def rings_tick(self, conn, lat, lon, arrived=False):
+        """(event loop) field_tick's rings, when they are due and none runs, and the road shares."""
+        f = self.field
         if self.field_busy or not (arrived or f.due(lat, lon)):
             self.roads_tick(conn.loop, conn.s)
             return
-        if self.pack is not None:
-            f.pin_home(lat, lon)
         self.field_busy = True
         loop, server = conn.loop, conn.s
 
         async def run():
             try:
-                for ring in ("near", "far"):
+                for la, lo, ring in (((lat, lon, "near"), (lat, lon, "far")) if self.pack is None
+                                    else f.rings_due(lat, lon)):
                     try:
-                        staged = await loop.run_in_executor(None, f.update, lat, lon, ring)
+                        staged = await loop.run_in_executor(None, f.update, la, lo, ring)
                     except Exception as e:      # (update keeps its own retry; a bug here must not stop the rings)
                         log.warning("snow field %s ring: %s: %s", ring, type(e).__name__, e)
                         continue
@@ -551,7 +565,7 @@ class Service:
         self.roads_tick(loop, server)
 
     def roads_tick(self, loop, server):
-        """(event loop) The pack's road shares due at the player's place (snowfield.PackField.roads_pass), batch by
+        """(event loop) The pack's road shares due round its places (snowfield.PackField.roads_pass), batch by
         batch in an executor until none is: one job at a time, which no snow waits for."""
         f = self.field
         if self.pack is None or f is None or self.roads_task is not None or not f.roads_due():

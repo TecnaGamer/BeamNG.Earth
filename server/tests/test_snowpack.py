@@ -793,7 +793,7 @@ class RoadShareTest(test_snowfield.FieldFakes, unittest.TestCase):
         arrive(field, *self.AT)
         self.assertEqual(sorted(c.args[0] for c in pack.fail_shard.call_args_list), sorted(pack.refs))
         self.assertEqual({t.road for t in field.snapshot[2].cells.values()}, {snowcover.NO_ROAD})
-        self.assertEqual({r.final for r in field.roads.values()}, {True})
+        self.assertEqual({r.tries for r in field.roads.values()}, {0})
 
     def test_the_nearest_cells_at_the_poles(self):
         """The nearest PACK_ROAD_CELLS within NEAR_KM are the ones with shares, at a pole too, where the rings' span of
@@ -817,8 +817,9 @@ class RoadShareTest(test_snowfield.FieldFakes, unittest.TestCase):
         visible = {}
         for cell in near:
             visible.setdefault(cell[0] // 16, (7, {}))[1][cell] = table
-        record = snowfield._Road(7, rows, 900, True, (8,) * 15, None, 0, 0.0)
-        ask = lambda roads, hour=7, visible=visible: [c for c, _, _ in field._missing(place, hour, visible, roads, now)]
+        record = snowfield._Road(7, rows, 900, (8,) * 15, None, 0, 0.0)
+        ask = lambda roads, hour=7, visible=visible: [
+            c for c, _, _ in field._missing((place,), hour, visible, roads, now)]
         self.assertEqual(ask({}), near)
         done = dict.fromkeys(near, record)
         self.assertEqual(ask(done), [])
@@ -827,7 +828,7 @@ class RoadShareTest(test_snowfield.FieldFakes, unittest.TestCase):
         later = {key: (8, tables) for key, (_, tables) in visible.items()}
         self.assertEqual(ask(done, 8, later), near, "another hour")
         self.assertEqual(ask({**done, near[3]: record._replace(rows=rows * 2)}), [near[3]], "other rows")
-        failed = record._replace(final=False, tries=1, retry_at=now)
+        failed = record._replace(tries=1, retry_at=now)
         self.assertEqual(ask({**done, near[3]: failed}), [near[3]])
         self.assertEqual(ask({**done, near[3]: failed._replace(retry_at=now + 1)}), [])
         got = ask({near[0]: failed})
@@ -908,17 +909,47 @@ class CellDem:
         return np.full(np.broadcast(la, lo).shape, z, np.float32)
 
 
+class Frame:
+    """An anchor's frame, the player at its origin."""
+
+    def __init__(self, at):
+        self.lat0, self.lon0 = at
+
+    def enu_to_geodetic(self, x, y, z):
+        return self.lat0, self.lon0, z
+
+
 class Game:
-    """The real snow.Service over a pack, its executor's jobs run and handed back by hand, in any order."""
+    """The real snow.Service over a pack, its executor's jobs run and handed back by hand, in any order; the player's
+    poses through the real snow.Tracker. A teleport is the game's: an anchor is asked for (prepare), the poses go on at
+    the old place under the old anchor until it is committed (or fails: there is no other), then the new one's."""
 
     def __init__(self, pack, dem, cache):
         self.pack, self.dem, self.at, self.told = pack, dem, None, []
+        self.aid = self.ids = 0     # the anchor the poses are under, the last one asked for
+        self.asked = None           # (the anchor waited for, its place)
+        self.watch, self.keys = {}, {}  # name -> a place; the snow parts of its texture's key, one after another
         self.svc = snow.make(dem, None, cache, pack)
         self.field = self.svc.field
         self.jobs = []              # [future, function, arguments, its result or None before it ran]
-        self.conn = SimpleNamespace(loop=self, s=SimpleNamespace(snow_changed=lambda **kw: self.told.append(
-            (self.last, kw["cells"], self.shares()))))
+        self.conn = SimpleNamespace(loop=self, s=SimpleNamespace(snow_changed=self.changed, snow=self.svc))
+        self.tracker = snow.Tracker()
+        self.tracker.due = lambda *args: False      # (the state at the player's place is not played)
         self.last = None
+
+    def changed(self, fields, cells):
+        self.told.append((self.last, cells, self.shares()))
+        self.look()
+
+    def look(self, **watch):
+        """Notes the keys of the places watched (more, by name: from now on)."""
+        self.watch.update(watch)
+        for name, (lat, lon) in self.watch.items():
+            with patch.object(snowcover, "_provider", self.svc.provider):
+                spec = snowcover.spec_for_box(lat - 0.01, lon - 0.01, lat + 0.01, lon + 0.01, roads=True)
+            key, had = repr(snowcover.key_parts(spec)) if spec is not None else None, self.keys.setdefault(name, [])
+            if not had or had[-1] != key:
+                had.append(key)
 
     create_task = staticmethod(lambda co: asyncio.get_running_loop().create_task(co))
 
@@ -936,13 +967,31 @@ class Game:
         field = self.field.snapshot[2]
         return {c: t.road for c, t in (field.cells if field else {}).items() if t.road != snowcover.NO_ROAD}
 
-    async def teleport(self, at):
-        self.at = at
-        await self.svc.prepare_pack(self.conn, *at)
+    async def prepare(self, at):
+        self.ids += 1
+        self.asked = self.ids, at
+        await self.svc.prepare_pack(self.conn, *at, self.ids)
         await self.turn()
 
+    async def commit(self):
+        (self.aid, self.at), self.asked = self.asked, None
+        self.svc.anchor_end(self.aid, True)
+        await self.pose()
+
+    async def fail(self):
+        (aid, _), self.asked = self.asked, None
+        self.svc.anchor_end(aid)
+        await self.turn()
+
+    async def teleport(self, at):
+        """One whose ground is there at once."""
+        await self.prepare(at)
+        await self.pose()
+        await self.commit()
+
     async def pose(self):
-        self.svc.field_tick(self.conn, *self.at)
+        if self.at is not None:
+            self.tracker.on_pose(self.conn, Frame(self.at), 0.0, 0.0, 1500.0, self.aid)
         await self.turn()
 
     def compute(self, job):
@@ -988,10 +1037,11 @@ class Game:
         """Everything the next job can depend on, for the search of all orders."""
         f, s = self.field, self.svc
         extra = [repr(sorted(getattr(f, name).items())) for name in ("roads", "refreshed")]
-        extra += [repr(getattr(f, name, None)) for name in ("place", "shown", "pinned")]
+        extra += [repr(getattr(f, name)) for name in ("places", "shown")]
         hour, shards, _ = f.snapshot
         return (hour, repr(sorted((k, h, sorted(t.items())) for k, (h, t) in shards.items())), repr(self.shares()),
-                *extra, s.field_busy, getattr(s, "roads_task", None) is None, self.at, self.pack.t,
+                *extra, s.field_busy, s.roads_task is None, self.at, self.asked, self.pack.t,
+                self.tracker.pose, self.tracker.frame,
                 tuple(sorted(set(self.dem.read))),
                 tuple(self.name(job) for job in sorted(self.jobs, key=self.name)))
 
@@ -1096,9 +1146,11 @@ class PackGameTest(unittest.TestCase):
                     await asyncio.sleep(0.01)
                 self.fail("held back by the DEM")
             try:
-                for at in (self.A, B):
-                    await svc.prepare_pack(conn, *at)
+                for aid, at in enumerate((self.A, B)):
+                    await svc.prepare_pack(conn, *at, aid)
                     self.assertIn(snowfield.pack_cell_of(*at), drawn(), "its snow when the anchor's wait ends")
+                    svc.field_tick(conn, *self.A)
+                    svc.anchor_end(aid, True)
                     if at == self.A:
                         await until(stalled.is_set)
                     await until(lambda: not svc.field_busy)
@@ -1255,10 +1307,10 @@ class PackGameTest(unittest.TestCase):
 
     # -- the order of the jobs
     def every_order(self, game, events, whole=()):
-        """Plays events (teleports to a place, "roll": the hour, "pose") with the jobs' starts and ends in every order
-        (those named in whole: started and ended in one step): however it went, once all is done the player's place
-        looks as in a session that starts there. Orders that come to the same state are played on once. Returns the
-        number of states."""
+        """Plays events (teleports to a place, ("prepare", a place), "commit", "fail", "roll": the hour, "pose") with
+        the jobs' starts and ends in every order (those named in whole: started and ended in one step): however it went,
+        once all is done the player's place looks as in a session that starts there. Orders that come to the same state
+        are played on once. Returns the number of states."""
         want, seen, todo = {}, set(), [()]
 
         async def play(path):
@@ -1272,7 +1324,11 @@ class PackGameTest(unittest.TestCase):
                     event = left.pop(0)
                     if event == "roll":
                         g.pack.t += 1
-                    await (g.pose() if event in ("roll", "pose") else g.teleport(event))
+                        event = "pose"
+                    if event in ("pose", "commit", "fail"):
+                        await getattr(g, event)()
+                    else:
+                        await (g.prepare(event[1]) if event[0] == "prepare" else g.teleport(event))
                     continue
                 part, job = ways[i]
                 if part == "start":
@@ -1328,7 +1384,8 @@ class PackGameTest(unittest.TestCase):
             cell.ground = grounds[cell.key]
             return cell.ground
         with patch.object(snowfield.SnowField, "_ground", ground):
-            return self.every_order(game, [places.get(e, e) for e in events], whole)
+            return self.every_order(game, [places.get(e, ("prepare", places[e[-1]]) if e.startswith("prepare ") else e)
+                                           for e in events], whole)
 
     def test_there_and_back_in_every_order(self):
         """A, B, A: a ring of either ends when it will, before, between or after the teleports and the road jobs."""
@@ -1339,12 +1396,20 @@ class PackGameTest(unittest.TestCase):
         self.assertGreater(self.orders("AB", whole=("roads_pass",)), 40)
         self.assertGreater(self.orders("AB", whole=("anchor", "update")), 40)
 
+    def test_a_teleport_waited_for_in_every_order(self):
+        """The poses go on at A until B is committed, or its request fails and the player stays at A."""
+        for end in ("commit", "fail"):
+            with self.subTest(end=end):
+                events = ["A", "prepare B", "pose", end]
+                self.assertGreater(self.orders(events, whole=("anchor", "roads_pass", "update")), 40)
+
     def test_an_hour_roll_in_every_order(self):
         self.assertGreater(self.orders(["A", "roll", "pose"], whole=("anchor", "roads_pass"), still=False), 40)
         self.assertGreater(self.orders(["A", "roll", "pose"], whole=("anchor", "update"), still=False), 40)
 
     def test_any_play_ends_as_a_fresh_session(self):
-        """Random teleports, hours, waits and faults, the jobs in random order; then a sound DEM and time to retry."""
+        """Random teleports (waited for, committed, failed, asked again, never answered), hours, waits and faults, the
+        jobs in random order; then a sound DEM and time to retry."""
         places = [self.A, (40.125, -104.375), (40.625, -105.125), (47.125, -112.125), (40.125, -104.875)]
         self.enterContext(patch.object(snowfield, "NEAR_KM", 45.0))
 
@@ -1354,10 +1419,15 @@ class PackGameTest(unittest.TestCase):
             game = self.game(*places, still=seed % 3 == 0, sea=[c for c in cells if Weather.dice(c, "sea") % 6 == 0])
             await game.teleport(self.A)
             for _ in range(40):
-                todo = rng.choice(["go", *["start"] * 3, *["end"] * 3, "pose", "wait", "roll", "fault"])
+                todo = rng.choice(["go", "prepare", "commit", "fail", *["start"] * 4, *["end"] * 4, "pose", "pose",
+                                   "wait", "roll", "fault"])
                 jobs = [job for job in game.jobs if (job[3] is None) == (todo == "start")]
                 if todo == "go":
                     await game.teleport(rng.choice(places))
+                elif todo == "prepare":
+                    await game.prepare(rng.choice(places))
+                elif todo in ("commit", "fail") and game.asked:
+                    await getattr(game, todo)()
                 elif todo == "start" and jobs:
                     game.compute(rng.choice(jobs))
                 elif todo == "end" and jobs:
@@ -1397,6 +1467,178 @@ class PackGameTest(unittest.TestCase):
             await game.deliver(late)
             self.assertLessEqual(set(game.shares()), set(self.near(B)))
             await game.rest()
+            self.assertEqual(game.shares(), await self.fresh(game))
+        asyncio.run(check())
+
+    # -- the wait of a teleport: two places
+    FAR, NEXT, EDGE = (47.125, -112.625), (40.125, -104.375), (47.125, -112.125)
+
+    async def waits(self, game, to, name="B"):
+        """Asks for an anchor at to and waits, poses at the old place, until nothing is due; the keys there noted."""
+        game.look(**{name: to})
+        await game.prepare(to)
+        await game.rest()
+
+    async def settled(self, *places, still=True, cache=None, at=None):
+        """A game at A (at) with every job done, the key there watched."""
+        game = self.game(self.A, *places, still=still, cache=cache)
+        await game.teleport(at or self.A)
+        await game.rest()
+        game.look(A=at or self.A)
+        return game
+
+    def test_a_teleport_is_waited_for_at_the_old_place(self):
+        """A's keys stay while B is prepared; B's change once at most from its snow on (at a shard's edge again with the
+        next shard's snow and roads), and not at the commit. Then A's plowed roads go with the player."""
+        async def check(to, warm):
+            cache = tempfile.mkdtemp(dir=self.root)
+            if warm:
+                await self.settled(to, cache=cache, at=to)
+            game = await self.settled(to, cache=cache)
+            game.look(B=to)
+            await game.prepare(to)
+            for name in ("anchor", "roads_pass"):       # (prepare_pack's own two)
+                job = next(job for job in game.jobs if job[1].__name__ == name)
+                game.compute(job)
+                await game.deliver(job)
+                await game.pose()
+            ready = list(game.keys["B"])
+            await game.rest()
+            self.assertEqual(len(game.keys["A"]), 1, "A's key while waiting")
+            self.assertLessEqual(len([k for k in game.keys["B"] if k is not None]), 4 if to == self.EDGE else 2,
+                                 "B's snow, its roads")
+            if warm and to != self.EDGE:
+                self.assertEqual(game.keys["B"], ready, "B's last key when the anchor's wait ends")
+            self.assertEqual(set(game.shares()), set(self.near(self.A)) | set(self.near(to)))
+            before = list(game.keys["B"])
+            told = len(game.told)
+            await game.commit()
+            await game.rest()
+            self.assertEqual(game.keys["B"], before, "B's key at the commit")
+            self.assertLessEqual(len(game.told) - told, 1)
+            self.assertEqual(game.shares(), await self.fresh(game))
+            gone = set(self.near(self.A)) - set(self.near(to))
+            self.assertEqual({c for _, cells, _ in game.told[told:] for c in cells}, gone)
+            self.assertEqual(len(game.keys["A"]), 2 if snowfield.pack_cell_of(*self.A) in gone else 1)
+        for to in (self.FAR, self.NEXT, self.EDGE):
+            for warm in (False, True):
+                with self.subTest(to=to, warm=warm):
+                    asyncio.run(check(to, warm))
+
+    def test_a_teleport_that_never_comes(self):
+        """The request fails, or is never answered; at any step of A's or B's jobs. The player's place looks as if it
+        had not been, its key the same throughout."""
+        async def check(steps, busy, end):
+            game = self.game(self.A, self.FAR)
+            await game.teleport(self.A)
+            if busy:                        # (A's rings still run)
+                await game.step()
+            else:
+                await game.rest()
+                game.look(A=self.A)
+            await game.prepare(self.FAR)
+            for _ in range(steps):
+                if game.jobs:
+                    await game.step()
+                await game.pose()
+            if end == "fail":
+                await game.fail()
+            else:
+                self.assertEqual(game.field.places[1].cell, snowfield.pack_cell_of(*self.FAR))
+                self.now += snowfield.PACK_PREPARED_S
+            await game.rest()
+            self.assertEqual(game.field.places[1], None)
+            self.assertEqual(game.shares(), await self.fresh(game))
+            if not busy:
+                self.assertEqual(len(game.keys["A"]), 1, "A's key")
+        for steps in range(8):
+            for busy in (False, True):
+                for end in ("fail", "never answered"):
+                    with self.subTest(steps=steps, busy=busy, end=end):
+                        asyncio.run(check(steps, busy, end))
+
+    def test_two_requests_in_a_row(self):
+        """The later one's place takes the other's; the first one's end, which comes after, is not its."""
+        async def check(steps):
+            C = (44.125, -99.125)
+            game = await self.settled(self.FAR, C)
+            await game.prepare(self.FAR)
+            first = game.asked[0]
+            for _ in range(steps):
+                if game.jobs:
+                    await game.step()
+                await game.pose()
+            await self.waits(game, C, "C")
+            game.svc.anchor_end(first)
+            await game.rest()
+            self.assertEqual(set(game.shares()), set(self.near(self.A)) | set(self.near(C)))
+            before = list(game.keys["C"])
+            self.assertLessEqual(len([k for k in before if k is not None]), 2)
+            self.assertEqual(len(game.keys["A"]), 1)
+            await game.commit()
+            await game.rest()
+            self.assertEqual(game.keys["C"], before)
+            self.assertEqual(game.shares(), await self.fresh(game))
+        for steps in range(6):
+            with self.subTest(steps=steps):
+                asyncio.run(check(steps))
+
+    def test_the_hour_rolls_while_a_teleport_is_waited_for(self):
+        """Both places have the new hour's tables and shares, neither's snow goes meanwhile: unchanged weather changes
+        no key, else each changes with its snow and with its roads."""
+        async def check(still):
+            game = await self.settled(self.FAR, still=still)
+            await self.waits(game, self.FAR)
+            for _ in range(3):
+                had = {name: len(keys) for name, keys in game.keys.items()}
+                game.pack.t += 1
+                await game.rest()
+                for name, keys in game.keys.items():
+                    self.assertLessEqual(len(keys) - had[name], 0 if still else 2, name)
+                    self.assertNotIn(None, keys[had[name]:])
+                both = await self.fresh_at(game, self.FAR)
+                both.update(await self.fresh_at(game, self.A))
+                self.assertEqual(game.shares(), both)
+            before = list(game.keys["B"])
+            await game.commit()
+            await game.rest()
+            self.assertEqual(game.keys["B"], before)
+            self.assertEqual(game.shares(), await self.fresh(game))
+        for still in (True, False):
+            with self.subTest(still=still):
+                asyncio.run(check(still))
+
+    def test_poses_while_waiting_start_no_job(self):
+        async def check():
+            game = await self.settled(self.FAR)
+            await self.waits(game, self.FAR)
+            told = len(game.told)
+            for _ in range(20):
+                self.now += 1.0
+                await game.pose()
+                self.assertEqual(game.jobs, [])
+            self.assertEqual(len(game.told), told)
+        asyncio.run(check())
+
+    def test_places_never_reached_push_no_snow_out(self):
+        """Many requests given up in one hour, over PACK_VISIBLE_MAX shards in all: the player's snow stays."""
+        async def check():
+            asked = [(40.125 + 5 * i, -95.125 - 12 * j) for i in range(2) for j in range(3)]
+            game = await self.settled(*asked)
+            own = {game.pack.shard_of(*c) for c in self.near(self.A)}
+            reach = lambda at: {key for key in game.pack.refs if game.field._distance(
+                snowfield._Place(None, *at))(key)[0] <= snowfield.FAR_KM}
+            most = max(len(reach(self.A) | reach(at)) for at in asked)
+            self.assertLess(most, len(set().union(*map(reach, (self.A, *asked)))))
+            with patch.object(snowfield, "PACK_VISIBLE_MAX", most):
+                for at in asked:
+                    await game.prepare(at)
+                    await game.rest()
+                    self.assertLessEqual(len(game.field.snapshot[1]), most)
+                    await game.fail()
+                    await game.rest()
+                    self.assertLessEqual(own, set(game.field.snapshot[1]))
+            self.assertEqual(len(game.keys["A"]), 1)
             self.assertEqual(game.shares(), await self.fresh(game))
         asyncio.run(check())
 

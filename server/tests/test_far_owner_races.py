@@ -2508,6 +2508,76 @@ class AnchorPinLifetime(unittest.TestCase):
             self.assertNotIn(old, ca.anchor_pins)
         asyncio.run(run())
 
+    def test_the_snow_prepared_for_an_anchor_ends_with_its_request(self):
+        """tq717: the snow pack's second place (snowfield.PackField.places) is the player's spot under the anchor asked
+        for; it goes when the request fails, is cancelled, is not delivered or is followed by another, and is the
+        player's at the commit, before any pose."""
+        import snow
+        import snowcover
+        import snowfield
+        self.enterContext(mock.patch.multiple(snow, ON=True, WINTER=True, MODE="real"))
+        self.enterContext(mock.patch.multiple(snowcover, ON=True, MODE="real", _provider=None, _provider_climate=False,
+                                              _packs=None))
+        pack = SimpleNamespace(refs={}, clock=lambda: 0.0, hour=lambda: 0, pin_home=lambda key: None,
+                               shard_of=lambda ci, cj: (ci // 16, cj // 16))
+        self.s.snow = snow.make(None, None, self.enterContext(tempfile.TemporaryDirectory()), pack)
+        field = self.s.snow.field
+        places = lambda: tuple(p and p.cell for p in field.places)
+        B, C = (46.7525, -110.985), (44.8625, -107.985)
+        P, inB, inC = (snowfield.pack_cell_of(*at) for at in ((self.LAT, self.LON), B, C))
+
+        async def run():
+            ca = self.conn(self.anchor().id)
+            ca.loop = asyncio.get_running_loop()
+            field.pin_home(self.LAT, self.LON)
+
+            async def ask(req, at, **more):
+                before = set(self.gates)
+                task = asyncio.ensure_future(ca.prepare_anchor(
+                    {**self.msg(req, "teleport"), "lat": at[0], "lon": at[1], **more}))
+                for _ in range(200):
+                    if set(self.gates) - before:
+                        break
+                    await asyncio.sleep(0.01)
+                (aid,) = set(self.gates) - before
+                return task, aid
+            with self.assertLogs(earthd.log, "ERROR"):
+                task, aid = await ask(1, B)
+                self.assertEqual(places(), (P, inB))
+                self.gates[aid].set_result(False)
+                await task
+            self.assertEqual(places(), (P, None), "failed")
+            task, _ = await ask(2, B)
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            self.assertEqual(places(), (P, None), "cancelled")
+            task, aid = await ask(3, B)
+            send, ca.send = ca.send, lambda m: m.get("type") != "anchor_ready"
+            self.gates[aid].set_result(True)
+            await task
+            ca.send = send
+            self.assertEqual(places(), (P, None), "not delivered")
+            first, one = await ask(4, B)
+            second, two = await ask(5, C)
+            self.assertEqual(places(), (P, inC))
+            self.gates[one].set_result(True)
+            await first
+            self.assertEqual(places(), (P, inC), "the earlier request's end is not the later's")
+            self.gates[two].set_result(True)
+            await second
+            self.assertEqual(places(), (P, inC), "ready, not committed")
+            ca.commit_anchor(two)
+            self.assertEqual(places(), (inC, None), "committed")
+            task, aid = await ask(6, B, px=0.0, py=-1000.0)
+            south = snowfield.pack_cell_of(B[0] - 0.009, B[1])
+            self.assertNotEqual(south, inB)
+            self.assertEqual(places(), (inC, south), "the player's spot, not the anchor's origin")
+            self.gates[aid].set_result(True)
+            await task
+            await ca.prepare_anchor(self.msg(7, "view"))
+            self.assertEqual(places(), (inC, None), "the map's view asked for instead")
+        asyncio.run(run())
+
     def test_s4_failed_ground_prepare_unpins(self):
         """A ground prepare that fails after inserting its anchor (the awaited ground height): anchor_error sent, Lua
         drops the request; the anchor was pinned until a later ground prepare or the disconnect."""
