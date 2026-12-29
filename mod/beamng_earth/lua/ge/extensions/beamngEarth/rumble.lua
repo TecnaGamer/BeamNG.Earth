@@ -17,6 +17,7 @@ M.LINE_EXIT_M = 0.58
 M.EDGE_LINE_OUTSET_M = 0.20
 M.EDGE_LINE_ENTER_M = 0.20
 M.EDGE_LINE_EXIT_M = 0.40
+M.SWEEP_MIN_COS = 0.5             -- two samples' segments compare within 60 degrees of each other (either way round)
 M.FADE_IN_S = 0.14
 M.FADE_OUT_S = 0.22
 M.CONTACT_HOLD_S = 0.12
@@ -242,6 +243,15 @@ function M.sweptWheelContact(previousPos, previousRoad, currentPos, currentRoad)
   local a, b = tonumber(previousRoad.lateral), tonumber(currentRoad.lateral)
   local wa, wb = tonumber(previousRoad.halfWidth), tonumber(currentRoad.halfWidth)
   if not (finite(a) and finite(b) and finite(wa) and finite(wb) and wa >= 2 and wb >= 2) then return nil end
+
+  -- The sideways offset is signed by its segment's own direction, and the next segment may run the opposite way: a
+  -- tyre keeping to its lane then goes from -1.8 to +1.8. The directions are compared first; between roads that meet
+  -- at a wide angle the offsets do not compare at all.
+  if finite(previousRoad.dx) and finite(previousRoad.dy) and finite(currentRoad.dx) and finite(currentRoad.dy) then
+    local along = previousRoad.dx * currentRoad.dx + previousRoad.dy * currentRoad.dy
+    if math.abs(along) < M.SWEEP_MIN_COS then return nil end
+    if along < 0 then b = -b end
+  end
 
   if not previousRoad.oneWay and not currentRoad.oneWay
       and math.abs(a) > M.LINE_ENTER_M and math.abs(b) > M.LINE_ENTER_M and a * b < 0 then

@@ -53,6 +53,35 @@ T.check(R.contactForSample({ x = 0, y = 0, z = 0 },
   { lateral = 3.0, halfWidth = 3.8, oneWay = false }, nil) == nil,
   'ordinary inboard travel does not create an outer-edge swept contact')
 
+-- The next segment runs the opposite way: the offset's sign turns with it, the tyre has not moved sideways.
+local function road(lateral, dx, dy) return { lateral = lateral, halfWidth = 3.8, oneWay = false, dx = dx, dy = dy } end
+T.check(R.contactForSample(beforePos, road(-1.8, 1, 0), afterPos, road(1.8, -1, 0)) == nil,
+  'no crossing when only the segment direction turned')
+local turned = R.contactForSample(beforePos, road(-0.8, 1, 0), afterPos, road(-0.9, -1, 0))
+T.check(turned and turned.line == 'centre', 'a real crossing onto an opposite segment is found')
+if turned then T.near(turned.pos.x, 4.705882, 0.001, '... at the crossing point') end
+T.check(R.contactForSample(beforePos, road(-1.8, 1, 0), afterPos, road(1.8, 0, 1)) == nil,
+  'no crossing onto a road at a right angle')
+local edgeTurned = R.contactForSample(beforePos, road(3.7, 1, 0), afterPos, road(-4.5, -1, 0))
+T.check(edgeTurned and edgeTurned.line == 'edge', 'an edge crossing onto an opposite segment is found')
+
+-- navgraph gives the direction the offset is signed by.
+do
+  local was = map
+  local nodes = { a = { pos = vec3(0, 0, 0), links = {} }, b = { pos = vec3(100, 0, 0), links = {} },
+    c = { pos = vec3(200, 0, 0), links = {} } }
+  nodes.a.links.b = { inNode = 'a', outNode = 'b', inRadius = 3.8, outRadius = 3.8, rumble = true }
+  nodes.b.links.c = { inNode = 'c', outNode = 'b', inRadius = 3.8, outRadius = 3.8, rumble = true }
+  map = { getMap = function() return { nodes = nodes } end,
+    findClosestRoad = function(p) if p.x < 100 then return 'a', 'b' end return 'b', 'c' end }
+  local N = require('beamngEarth/navgraph')
+  local r1, r2 = N.rumbleLineAt(99, -1.8, 0), N.rumbleLineAt(101, -1.8, 0)
+  T.check(r1 and r2 and r1.lateral * r2.lateral < 0, 'fixture: the second segment runs the opposite way')
+  T.check(R.contactForSample({ x = 99, y = -1.8, z = 0 }, r1, { x = 101, y = -1.8, z = 0 }, r2) == nil,
+    'keeping the lane over a node where the segments turn round: no crossing')
+  map = was
+end
+
 local state = { started = false, inFlight = false, attempts = 0, retryAt = 0, deadline = 0 }
 local attempts = 0
 local failedQueue = R.advanceSensorStart(state, 0, function() attempts = attempts + 1; return false end)
