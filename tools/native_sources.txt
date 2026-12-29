@@ -131,6 +131,7 @@ native/world-server/src/host/blockfiles.rs native/earthfast/src/host/blockfiles/
 native/world-server/src/host/blockfiles.rs server/earthd.py:block_files unchecked
 native/world-server/src/host/control.rs native/earthfast/src/host/control/core.rs:* 498143587010
 native/world-server/src/host/late.rs server/latework.py:LateWork._farthest 9715b298a8aa
+native/world-server/src/host/late.rs server/latework.py:LateWork._one unchecked
 native/world-server/src/host/late.rs server/latework.py:LateWork._pick dee7ba41ff64
 native/world-server/src/host/late.rs server/latework.py:LateWork.ready 10b00e29f7d5
 native/world-server/src/host/pool.rs server/pools.py:CpuWatch 980f890df8e1
