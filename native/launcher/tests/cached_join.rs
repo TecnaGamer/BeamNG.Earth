@@ -189,10 +189,16 @@ fn send(s: &mut TcpStream, msg: Value) {
         .unwrap();
 }
 
+/// The next message that is not about progress alone. Those have their own tests (messages.rs).
 fn receive(s: &mut TcpStream, kind: &str) -> Value {
-    let msg: Value = serde_json::from_slice(&frame::read_frame(s).unwrap().unwrap()).unwrap();
-    assert_eq!(msg["type"], kind, "{msg}");
-    msg
+    loop {
+        let bytes = frame::read_frame(s).unwrap().unwrap();
+        let msg: Value = serde_json::from_slice(&bytes).unwrap();
+        if msg["type"] != "load_progress" && msg["stage"] != "terrain" {
+            assert_eq!(msg["type"], kind, "{msg}");
+            return msg;
+        }
+    }
 }
 
 fn hello(s: &mut TcpStream, sid: &str) -> String {
