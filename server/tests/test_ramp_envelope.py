@@ -13,8 +13,8 @@ import grading  # noqa: E402
 STREET = types.SimpleNamespace(cls="residential")
 
 
-def plan(xy, z, half=3.0):
-    return grading.Plan(np.asarray(xy, np.float64), np.asarray(z, np.float64), half)
+def plan(xy, z, half=3.0, abut=(False, False)):
+    return grading.Plan(np.asarray(xy, np.float64), np.asarray(z, np.float64), half, abut)
 
 
 def along_x(y, z=0.0, x0=0.0, x1=100.0):
@@ -55,6 +55,26 @@ class SideRoadOnAMiddleTest(unittest.TestCase):
         plans = [("side", plan([(50.0, 0.5), (50.0, 30.0)], [3.0, 3.0]))]
         grading.ramp_envelope(plans, [STREET], [0])
         np.testing.assert_array_equal(np.asarray(plans[0][1].z), [3.0, 3.0])
+
+
+class StreetUnderABridgeTest(unittest.TestCase):
+    # a motorway that ends at its bridge's abutment 4 m from the street it crosses, over it (Perth's Mitchell Freeway):
+    # the street, raised past its own steep end, is not held down at the one vertex beside that abutment
+    def z(self, abut, y=4.0):
+        motorway = plan([(50.0, y), (50.0, 30.0), (50.0, 60.0)], [0.0] * 3, 6.0, (abut, False))
+        street = along_x(0.0)
+        street.z[0] = 8.0
+        plans = [("street", street), ("motorway", motorway)]
+        grading.ramp_envelope(plans, [STREET, types.SimpleNamespace(cls="motorway")], [0], (), [np.zeros(11), np.zeros(3)])
+        return np.asarray(plans[0][1].z)
+
+    def test_not_held_down_under_the_bridge(self):
+        ramp = 8.0 - grading.RAMP_GRADE * np.arange(0.0, 101.0, 10.0)
+        np.testing.assert_allclose(self.z(True), ramp, atol=1e-9)
+
+    def test_a_road_joining_it_there_holds_it_down(self):
+        self.assertEqual(self.z(False)[5], 0.0)
+        self.assertEqual(self.z(True, 0.5)[5], 0.0)     # (its end on the street: a junction at the bridge)
 
 
 class DippedSlipRoadTest(unittest.TestCase):

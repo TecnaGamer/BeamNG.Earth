@@ -10490,6 +10490,7 @@ def ramp_envelope(plans, specs, seeds, held=(), floor=None):
     mid_lo, mid_hi = lo[mid], hi[mid]
     for c, ms in zip(centres, members):
         own = {i for i, _a, _v in ms}
+        at_deck = all((plans[i][1].abut or (False, False))[0 if v == 0 else 1] for i, _a, v in ms)
         inside = ((mid_lo <= (c + RAMP_NODE_M)[None, :] + mid_half).all(axis=1)
                   & (mid_hi >= (c - RAMP_NODE_M)[None, :] - mid_half).all(axis=1))
         for i in mid[inside].tolist():
@@ -10497,7 +10498,10 @@ def ramp_envelope(plans, specs, seeds, held=(), floor=None):
                 continue
             d = dnp.hypot(*(xys[i] - c).T)
             v = int(np.argmin(d))
-            if 0 < v < len(xys[i]) - 1 and d[v] <= RAMP_NODE_M + float(plans[i][1].half):
+            # (a road that ends at its bridge's abutment beside a street passes over it, it does not meet it: Perth's
+            # Mitchell Freeway, 8 m off the street under it, held that street's one vertex down while the rest rose 3 m)
+            wide = 0.0 if at_deck else float(plans[i][1].half)
+            if 0 < v < len(xys[i]) - 1 and d[v] <= RAMP_NODE_M + wide:
                 ms.append((i, float(arcs[i][v]), v))
     plan_nodes = [[] for _ in range(n)]
     for k, ms in enumerate(members):
