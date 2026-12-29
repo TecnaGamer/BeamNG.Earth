@@ -1295,6 +1295,9 @@ const FAR_AHEAD: f64 = 4.0;
 /// m the rules may be off by where connectors close together place those far along the line (a connector is a point of
 /// the tile's grid, so its place is good to about one grid step)
 const TIE_MAX_ERR_M: f64 = 5.0;
+/// m of a line that ends on a tile's edge inside the cap ring from which it is taken for cut there (pmt_cut_lines): the
+/// query's 8 rounds follow a line over about as many edges at least, and short ways do end on an edge now and then
+const CUT_MIN_M: f64 = 3000.0;
 
 /// The tiles the open ends of a line's chains run into: the ones past the tile edge an end lies on, and those FAR_AHEAD
 /// tiles on along its heading (from the point a tile's length back along the chain; a winding line's heading points back
@@ -1902,10 +1905,12 @@ pub fn pmt_layer<'py>(py: Python<'py>, layer: String, mvt_layer: String, tiles: 
 }
 
 /// The lines of a roads layer as pmt_layer gave it (part / ring / coord offsets, lon/lat; feat, start, end of its
-/// "connectors" rule and of the rules that hold for a part of a line) that were cut at the cap with nothing placing
-/// those rules: an end on the outer edge of the cell's cap ring of tiles, a rule on part of the length, and either all
+/// "connectors" rule and of the rules that hold for a part of a line) that were cut with nothing placing those rules: an
+/// end on the outer edge of the cell's cap ring of tiles, or on any tile's edge for a line of CUT_MIN_M and more (a
+/// winding one spends the query's rounds before it is there), a rule on part of the length, and either all
 /// of the segment's connectors still in the table (line_anchors drops those off a line it could place) or ones so close
 /// together that they place the rest worse than TIE_MAX_ERR_M. Ascending.
+/// (a line that really ends on a tile's edge is taken too, and comes back as it was: its tiles are read already)
 #[pyfunction]
 #[allow(clippy::too_many_arguments)]
 pub fn pmt_cut_lines(part_off: PyReadonlyArray1<i64>, ring_off: PyReadonlyArray1<i64>, coord_off: PyReadonlyArray1<i64>,
@@ -1923,11 +1928,12 @@ pub fn pmt_cut_lines(part_off: PyReadonlyArray1<i64>, ring_off: PyReadonlyArray1
     let sh = cell.0 - tz;
     let (cx, cy) = (cell.1 >> sh, cell.2 >> sh);
     let world = (1u64 << tz) as f64;
-    let at_cap = |k: usize| -> bool {
+    let on_edge = |k: usize| -> (bool, bool) { // (the cap ring's outer edge, any tile's edge)
         let (lon, lat) = (ll[[k, 0]], ll[[k, 1]].to_radians());
         let x = (lon + 180.0) / 360.0 * world;
         let y = (0.5 - (lat.dtan() + 1.0 / lat.dcos()).dln() / (2.0 * std::f64::consts::PI)) * world;
-        [(x, cx), (y, cy)].iter().any(|&(v, c)| (v - (c - cap) as f64).abs() < 1e-6 || (v - (c + cap + 1) as f64).abs() < 1e-6)
+        ([(x, cx), (y, cy)].iter().any(|&(v, c)| (v - (c - cap) as f64).abs() < 1e-6 || (v - (c + cap + 1) as f64).abs() < 1e-6),
+         (x - x.round()).abs() < 1e-6 || (y - y.round()).abs() < 1e-6)
     };
     let mut part_rule = vec![false; n];
     for k in 0..rf.len() {
@@ -1953,7 +1959,7 @@ pub fn pmt_cut_lines(part_off: PyReadonlyArray1<i64>, ring_off: PyReadonlyArray1
             continue;
         }
         let (r0, r1) = (ro[a] as usize, ro[b] as usize);
-        let (mut cut, mut len) = (false, 0.0);
+        let (mut cut, mut inner, mut len) = (false, false, 0.0);
         for r in r0..r1 {
             let (c0, c1) = (co[r] as usize, co[r + 1] as usize);
             if c1 > ll.nrows() || c1 < c0 {
@@ -1962,13 +1968,16 @@ pub fn pmt_cut_lines(part_off: PyReadonlyArray1<i64>, ring_off: PyReadonlyArray1
             if c1 - c0 < 2 {
                 continue;
             }
-            cut |= at_cap(c0) || at_cap(c1 - 1);
+            for e in [on_edge(c0), on_edge(c1 - 1)] {
+                cut |= e.0;
+                inner |= e.1;
+            }
             let k = ll[[c0, 1]].to_radians().dcos();
             for j in c0 + 1..c1 {
                 len += (((ll[[j, 0]] - ll[[j - 1, 0]]) * k).sq() + (ll[[j, 1]] - ll[[j - 1, 1]]).sq()).sqrt() * 111320.0;
             }
         }
-        if !cut || len <= 0.0 {
+        if !(cut || inner && len >= CUT_MIN_M) || len <= 0.0 {
             continue;
         }
         let (m, lo, hi) = ends[i];

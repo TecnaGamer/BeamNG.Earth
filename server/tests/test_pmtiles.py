@@ -582,22 +582,21 @@ class LongRoadTest(Base):
         self.assertTrue(hit)
         self.assertNotIsInstance(arrays, mapdata.StandIn)
 
-    def test_a_winding_road_is_followed_to_its_end(self):
-        """Its way on from an open end is over the tile edge the end lies on, not on its heading, which here points back
-        into a tile already read: from the first cell it stayed cut there, whole from the others."""
-        way = [(.5, .5), (8.4, .5), (8.4, .9), (7.9, .9), (7.9, 1.1), (16.5, 1.1)]       # (in tiles)
-        length = sum(math.dist(a, b) for a, b in zip(way, way[1:]))
+    @staticmethod
+    def winding(way, nx, ny):
+        """The tiles (nx by ny from CELL's) of one road along way ([(x, y)] in tiles, along an axis each step), its only
+        connectors its ends', and its length in tiles."""
         props = {"id": "road-winds", "subtype": "road", "class": "primary",
                  "connectors": [{"connector_id": "k0", "at": 0.0}, {"connector_id": "k1", "at": 1.0}],
                  "road_flags": [{"values": ["is_bridge"], "between": [0.6, 0.62]}],
                  "sources": [{"dataset": "OpenStreetMap", "license": "ODbL-1.0", "record_id": "w7@1"}]}
-        tiles = {}
-        for tx in range(17):
-            for ty in range(2):
+        lo, hi, tiles = -64 / EXT, 1 + 64 / EXT, {}         # (clipped to each tile's buffer)
+        clip = lambda v: min(max(v, lo), hi)                # noqa: E731
+        for tx in range(nx):
+            for ty in range(ny):
                 lines = []
-                for (x0, y0), (x1, y1) in zip(way, way[1:]):        # (along an axis each: clipped to the tile's buffer)
-                    lo, hi = -64 / EXT, 1 + 64 / EXT
-                    a, b = [min(max(v, lo), hi) for v in (x0 - tx, x1 - tx)], [min(max(v, lo), hi) for v in (y0 - ty, y1 - ty)]
+                for (x0, y0), (x1, y1) in zip(way, way[1:]):
+                    a, b = [clip(x0 - tx), clip(x1 - tx)], [clip(y0 - ty), clip(y1 - ty)]
                     if (x0 == x1 and a[0] != x0 - tx) or (y0 == y1 and b[0] != y0 - ty) or (a[0] == a[1] and b[0] == b[1]):
                         continue
                     pts = [(round(u * EXT), round(v * EXT)) for u, v in zip(a, b)]
@@ -607,17 +606,44 @@ class LongRoadTest(Base):
                         lines.append(pts)
                 if lines:
                     tiles[(14, CELL.x + tx, CELL.y + ty)] = mvt({"segment": [(2, lines, props)]})
+        return tiles, sum(math.dist(a, b) for a, b in zip(way, way[1:]))
+
+    def length(self, f):
+        """The length in tiles of road-winds in Features f, one piece."""
+        parts = f.parts(f.index("road-winds"), f.lonlat)
+        self.assertEqual(len(parts), 1, "one piece")
+        line = [world_of(p) for p in np.concatenate(parts[0]).reshape(-1, 2)]
+        return sum(math.dist(a, b) for a, b in zip(line, line[1:])) / EXT
+
+    def test_a_winding_road_is_followed_to_its_end(self):
+        """Its way on from an open end is over the tile edge the end lies on, not on its heading, which here points back
+        into a tile already read: from the first cell it stayed cut there, whole from the others."""
+        tiles, length = self.winding([(.5, .5), (8.4, .5), (8.4, .9), (7.9, .9), (7.9, 1.1), (16.5, 1.1)], 17, 2)
         r, _ = self.reader({"transportation.pmtiles": archive(tiles)})
         for k in (0, 3, 9, 12):
             key = mapcells.CellKey(14, CELL.x + k, CELL.y + (k > 8))
             f, _ = r.query("roads", key)
-            i = f.index("road-winds")
-            self.assertEqual(r.cut_lines(key, f), [i], str(key))
-            g = r.whole_lines(key, ["road-winds"])
-            self.assertEqual(len(g.parts(0, g.lonlat)), 1, "one piece")
-            line = [world_of(p) for p in np.concatenate(g.parts(0, g.lonlat)[0]).reshape(-1, 2)]
-            got = sum(math.dist(a, b) for a, b in zip(line, line[1:]))
-            self.assertAlmostEqual(got / EXT, length, delta=0.01, msg=str(key))
+            self.assertEqual(r.cut_lines(key, f), [f.index("road-winds")], str(key))
+            self.assertAlmostEqual(self.length(r.whole_lines(key, ["road-winds"])), length, delta=0.01, msg=str(key))
+
+    def test_a_road_that_spends_the_rounds_inside_the_ring_is_found(self):
+        """Up and down through a block of tiles: the query's MAX_ROUNDS end on an edge inside CAP's ring, no outer one."""
+        way = [(.5, .5)]
+        for x in range(9):          # (nine columns of nine tiles, the cell in their middle)
+            way += [(x + .5, 8.5 if x % 2 == 0 else .5), (x + 1.5, 8.5 if x % 2 == 0 else .5)][:2 if x < 8 else 1]
+        tiles, length = self.winding(way, 9, 9)
+        self.files = {"transportation.pmtiles": archive(tiles)}
+        key = mapcells.CellKey(14, CELL.x + 4, CELL.y + 4)
+        r, _ = self.reader(self.files)
+        f, _ = r.query("roads", key)
+        self.assertLess(self.length(f), length - 1, "the case: cut")
+        ends = [world_of(p) for p in np.concatenate(f.parts(f.index("road-winds"), f.lonlat)[0]).reshape(-1, 2)[[0, -1]]]
+        self.assertTrue(all(max(abs(e[0] / EXT - key.x), abs(e[1] / EXT - key.y)) < pmtiles.CAP[14] for e in ends), "inside the ring")
+        self.assertEqual(r.cut_lines(key, f), [f.index("road-winds")])
+        md, _ = self.md()
+        arrays, _hit = md.layer_arrays(key, "roads")
+        self.assertIn("whole", arrays)
+        self.assertAlmostEqual(self.length(mapdata._roads_of(arrays)), length, delta=0.01)
 
     def test_tiles_down_the_cut_one_stands_in(self):
         md, _ = self.md()

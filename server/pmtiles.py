@@ -486,7 +486,7 @@ class Reader:
         return self._features(layer, spec, r)
 
     def cut_lines(self, cell, f):
-        """The indices of roads Features f (cell's, as query gave it) cut at CAP whose bridges, surfaces and lanes lie
+        """The indices of roads Features f (cell's, as query gave it) cut (at CAP, or MAX_ROUNDS spent) whose bridges, surfaces and lanes lie
         off their places: those are shares of the whole segment, and nothing says which part of it f has
         (earthfast.pmt_cut_lines). [] with a kernel that cannot follow them."""
         if not hasattr(fast._ef, "pmt_cut_lines") or not len(f):

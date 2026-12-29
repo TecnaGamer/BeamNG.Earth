@@ -1891,11 +1891,20 @@ class MapData:
         key = _key(key)
         if not self._pmt("roads"):
             return True
-        arrays = self._load(self.path(key, "roads"))
+        path = self.path(key, "roads")
+        try:
+            with np.load(path, allow_pickle=False) as z:
+                if "whole" in z.files:      # (its names alone: the ~8 ms of its arrays spared)
+                    return True
+        except Exception:                   # (not there, or unreadable: _load says which)
+            pass
+        arrays = self._load(path)
         r = getattr(self, "cip", None)
         if arrays is None and r is not None and _cip_layer("roads") and self.has(key, "roads"):
             arrays = cip.layer_arrays(r, key, self.layer_name("roads"), "background")
-        return arrays is None or "whole" in arrays or not self.pmtiles.cut_lines(key, _roads_of(arrays))
+        if arrays is None:          # (a damaged CIP cell is dropped as it is read: the area has it no more)
+            return self.has(key, "roads")
+        return "whole" in arrays or not self.pmtiles.cut_lines(key, _roads_of(arrays))
 
     def _whole_roads(self, key, arrays, hit, kind):
         """layer_arrays' answer for the roads: arrays, or _made_whole's, stored as the cell's file (read before its CIP
