@@ -139,6 +139,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - GPS: on very long routes (across a continent) a car on the right road should not be taken for one that missed its turn; the route's line is drawn coarser there. Not yet checked in a game by us.
 - 3D map: looking at a place far away (more than about 600 miles) should no longer make the GPS take that place for your car: "Show" on a far destination counted as arriving and cleared the route, and the distance left jumped. Not yet checked in a game by us.
 - Credits that were missing for fixes of earlier releases: teddante also found and fixed the uncovered far terrain during swaps (GitHub #1560), and Madlykeanu the ground textures left behind by ended sessions (GitHub #1394); the releases have versions of their own of both.
+- Safety: a specially made answer from an online service (live aircraft, for example) should no longer be able to stop the server. Checked in tests, not in a game.
 
 ## 1.11.6 beta (2026-12-21)
 
