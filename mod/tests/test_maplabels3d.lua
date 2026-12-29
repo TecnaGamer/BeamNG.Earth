@@ -126,4 +126,20 @@ local s, p = 0, 0
 for _, t in ipairs(texts) do if t.t == 'S' then s = s + 1 elseif t.t == 'P' then p = p + 1 end end
 T.check(s == 90, 'every station 80 px apart: ' .. s / 9)
 T.check(p < 90 and p > 0, 'other places keep their distance: ' .. p / 9)
+-- the minimap's names (minimapview.lua): on the foreground list, turned round their middle, in whole pixels
+reachable, labels.canTurn = true, nil
+newList()
+im.GetForegroundDrawList1 = function() return dl end
+im.GetWindowPos = function() return { x = 20, y = 700 } end
+im.GetCursorStartPos = function() return { x = 5, y = 5 } end
+local bx, by = labels.itemCorner()
+T.check(bx == 25 and by == 705, 'where the minimap is')
+labels.streetFont(13)
+local w, h = labels.streetSize('MAIN ST')
+T.check(w == 70 and h == 16, 'its size')
+labels.streetTexts({ { t = 'MAIN ST', sx = 75, sy = 95, ang = math.rad(-60), w = w, h = h } }, bx, by, 1)
+labels.endFont()
+T.check(#texts == 5, 'a lighter halo there: ' .. #texts)
+local mx, my, ma = pose(dl.n - 28, 7)
+T.check(math.abs(mx - 100) < 1 and math.abs(my - 800) < 1 and math.abs(ma - 60) < 0.2, 'a name on the minimap: ' .. mx .. ', ' .. my .. ', ' .. ma)
 T.done('test_maplabels3d')
