@@ -15665,8 +15665,6 @@ def run(ap, args):
         fast.slot_api()
         fast.rockface_api()
         fast.far_owner_api()
-        import bridgetypes
-        bridgetypes.supports_api("the world server")    # (without it every bridge stood without its piers)
         import threedmr                     # (binds its kernels)
         fast.model_shape_api(threedmr)
         fast.model_yaw_api(threedmr)

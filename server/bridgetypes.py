@@ -665,43 +665,32 @@ DECK_TRUSS_GROUND_M = 1.0   # m a deck truss's lower chord keeps over the ground
 DECK_TRUSS_SLOPE = 0.25     # its depth changes by at most this per m along it (haunched toward a road under it)
 
 
-SUPPORTS_ABI = 1        # bridgepiers.rs' lines_near_box, clear_of_lines and pier_obstacles by name (not the counter)
-
-
-def supports_api(what):
-    """The native module, with the interface this server's Python calls for bridges' supports (no Python twin)."""
-    import fast
-    fast.require(0, what)
-    if getattr(fast._ef, "BRIDGE_SUPPORTS_ABI", None) != SUPPORTS_ABI:
-        raise fast.NativeMissing(f"{what} needs BRIDGE_SUPPORTS_ABI {SUPPORTS_ABI}. {fast.REBUILD}{fast._loaded()}")
-    return fast._ef
-
-
 def _room_under(run, depth, P, ground_fn, roads):
     """[(station, depth m)] of a deck truss's run of stations [(L, R, bot, top, t)]: at most depth, HEADROOM_M over the
     roads [(line, half width)] and the decks P under it, 0 where that leaves it no room (earthfast deck_truss_depths;
     GitHub #1744: a truss 8 m deep under a bridge 8 m over a motorway stood in its lanes)."""
-    ef = supports_api("lines_near_box")
+    import fast
+    if not hasattr(fast._ef, "deck_truss_depths"):
+        return [(r, depth) for r in run]
     L, R = (np.array([np.asarray(r[k], np.float64)[:2] for r in run]) for k in (0, 1))
     lo, hi = np.minimum(L, R).min(0) - 60.0, np.maximum(L, R).max(0) + 60.0
     segs = [(np.asarray(ln, np.float64)[:, :2], float(h), None) for ln, h in roads if len(ln) >= 2]
     segs += [(xy[:, :2], w / 2.0, z) for xy, z, w in P]
-    # (the ground under the roads' pieces near the truss alone, and all of it asked at once: a road runs on for
-    # kilometres, and its far points had their map cells planned for nothing)
-    off = [0] + np.cumsum([len(ln) for ln, _h, _z in segs]).tolist()
-    pts = np.concatenate([ln for ln, _h, _z in segs]) if segs else np.zeros((0, 2))
-    first, line, used = ef.lines_near_box(pts, off, tuple(lo.tolist()), tuple(hi.tolist()))
-    n_road = off[sum(1 for _ln, _h, z in segs if z is None)]
-    used = used[used < n_road]
-    mid = (L + R) / 2
-    g = np.asarray(ground_fn(np.concatenate([mid, pts[used]])), np.float64)
-    zs = np.concatenate([np.zeros(n_road)] + [np.asarray(z, np.float64) for _ln, _h, z in segs if z is not None])
-    zs[used] = g[len(mid):]
-    half = np.array([h for _ln, h, _z in segs], np.float64)
-    d = ef.deck_truss_depths(
-        np.ascontiguousarray(L), np.ascontiguousarray(R), np.array([float(r[3]) for r in run]), g[:len(mid)].copy(),
-        pts[first], pts[first + 1], half[line], zs[first], zs[first + 1], depth, HEADROOM_M, DECK_TRUSS_GROUND_M,
-        PANEL_M / 2, DECK_TRUSS_SLOPE * PANEL_M, DECK_TRUSS_LEAST_M)
+    a, b, half, za, zb = [np.zeros((0, 2))], [np.zeros((0, 2))], [np.zeros(0)], [np.zeros(0)], [np.zeros(0)]
+    for ln, h, z in segs:
+        k = ~((np.maximum(ln[:-1], ln[1:]) < lo).any(1) | (np.minimum(ln[:-1], ln[1:]) > hi).any(1))
+        if not k.any():
+            continue
+        z = np.asarray(ground_fn(ln) if z is None else z, np.float64)
+        a.append(ln[:-1][k])
+        b.append(ln[1:][k])
+        half.append(np.full(int(k.sum()), h))
+        za.append(z[:-1][k])
+        zb.append(z[1:][k])
+    d = fast._ef.deck_truss_depths(
+        np.ascontiguousarray(L), np.ascontiguousarray(R), np.array([float(r[3]) for r in run]),
+        np.asarray(ground_fn((L + R) / 2), np.float64).copy(), *(np.concatenate(v) for v in (a, b, half, za, zb)), depth,
+        HEADROOM_M, DECK_TRUSS_GROUND_M, PANEL_M / 2, DECK_TRUSS_SLOPE * PANEL_M, DECK_TRUSS_LEAST_M)
     return list(zip(run, d))
 
 
@@ -734,10 +723,12 @@ def _road(v):
 def _clear_of_roads(foot, road_lines, gap):
     """Whether no road (its line (k, 2), or (line, half width)) comes within gap m of any of the points foot (n, 2):
     of its line, or of its edge where its width is given."""
-    lines = [v if isinstance(v, tuple) else (v, 0.0) for v in road_lines]
-    return supports_api("clear_of_lines").clear_of_lines(
-        np.ascontiguousarray(foot, np.float64)[:, :2],
-        [(np.asarray(ln, np.float64)[:, :2], float(h)) for ln, h in lines], float(gap))
+    for ln in road_lines:
+        ln, half = ln if isinstance(ln, tuple) else (ln, 0.0)
+        ln = np.asarray(ln, np.float64)[:, :2]
+        if len(ln) >= 2 and min(_seg_dist(q, ln) for q in foot) < gap + half:
+            return False
+    return True
 
 
 SHAPED_ARM = 0.12       # (a lens / curved-chord / movable truss) this share of a span past the water

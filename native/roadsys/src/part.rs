@@ -479,8 +479,6 @@ pub fn layout(net: &mut Net) -> Layout {
         if pass == 2 { break; }
         // merge clusters joined by a stroke too short for both cut-backs (capped)
         let mut merged = false;
-        let mut size = vec![0usize; nn];        // (each cluster's junctions, at its root)
-        for n in 0..nn { if junction[n] { size[find(&mut cl, n)] += 1; } }
         for si in 0..ns {
             if absorbed[si] { continue; }
             let st = &net.strokes[si];
@@ -489,10 +487,10 @@ pub fn layout(net: &mut Net) -> Layout {
             if c0 + c1 <= st.len() - 1.0 { continue; }
             let (ra, rb) = (find(&mut cl, st.n0), find(&mut cl, st.n1));
             if ra == rb { if st.n0 != st.n1 { short[si] = true; } continue; }
-            if size[ra] + size[rb] > 12 || st.len() > 100.0 { stats.cluster_cap += 1; continue; }
+            let size = (0..nn).filter(|&n| junction[n] && { let r = find(&mut cl, n); r == ra || r == rb }).count();
+            if size > 12 || st.len() > 100.0 { stats.cluster_cap += 1; continue; }
             let (lo, hi) = if ra < rb { (ra, rb) } else { (rb, ra) };
             cl[hi] = lo;
-            size[lo] += size[hi];
             short[si] = true;
             merged = true;
         }
