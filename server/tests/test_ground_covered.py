@@ -86,6 +86,22 @@ class SquareLawnTest(unittest.TestCase):
         self.assertEqual(kinds[poly[150, 10] - 1], genground.PAVERS)
 
 
+    def test_a_big_park_round_a_small_square_stays_under_what_is_in_it(self):
+        # the park's middle lies in the square: it is not a lawn of the square, the orchard in the park stays drawn
+        rings = [sq(LON - .0016, LAT - .0016, .004), sq(LON - .0002, LAT - .0002, .0004),
+                 sq(LON + .0008, LAT + .0008, .0004)]
+        f = feats(rings, {"class": ["park", "plaza", "orchard"], "subtype": ["park", "pedestrian", "agriculture"]})
+        frame = geodesy.EnuFrame(LAT, LON)
+        poly, kinds, _dirs, _ph = genground.polygons(frame, -200., -200., 400., 400, [("land_use", f)])
+
+        def kind_at(lat, lon):
+            x, y, _ = frame.geodetic_to_enu(lat, lon, 0.)
+            return kinds[poly[int(200 - y), int(x + 200)] - 1]
+
+        self.assertEqual(kind_at(LAT, LON), genground.PAVERS)
+        self.assertEqual(kind_at(LAT + .001, LON + .001), genground.LAND_USE_KIND["orchard"])
+
+
 class BallastTest(unittest.TestCase):
     def rail(self, flags):
         f = feats([np.array([[LON, LAT], [LON + .002, LAT]])], {"class": ["standard_gauge"], "subtype": ["rail"]},

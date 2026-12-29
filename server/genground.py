@@ -618,8 +618,9 @@ def _axis_rings(frame, fid, f, i, key, more):
 
 def lawns_over_squares(items):
     """polygons' items with the lawns and grass whose middle lies in a square or pedestrian area drawn over it (its order,
-    a surface's): mapped as their own polygons and not the square's inner rings, they were paved over."""
-    squares = [it[5][0] for it in items if it[0] == 1 and it[6][0] == "land_use"
+    a surface's): mapped as their own polygons and not the square's inner rings, they were paved over. Only a lawn
+    smaller than that square (it[1] is -area): a big park round a small one would hide what is mapped in it."""
+    squares = [(it[1], it[5][0]) for it in items if it[0] == 1 and it[6][0] == "land_use"
                and (_attr(it[6][1], "class", it[6][2]) or "") in ("pedestrian", "plaza")]
     if not squares:
         return items
@@ -628,7 +629,7 @@ def lawns_over_squares(items):
     for it in items:
         if it[0] == 0 and it[4] in (LAWN, GRASS) and it[5]:
             c = np.asarray(it[5][0], np.float64)[:, :2].mean(0)[None]
-            if any(bool(plazas._inside_many(sq, c)[0]) for sq in squares):
+            if any(it[1] > big and bool(plazas._inside_many(sq, c)[0]) for big, sq in squares):
                 it = (1,) + it[1:]
         out.append(it)
     return out
