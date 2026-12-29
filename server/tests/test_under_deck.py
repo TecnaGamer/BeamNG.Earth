@@ -10,6 +10,7 @@ import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import dnp  # noqa: E402
+import fast  # noqa: E402
 import grading  # noqa: E402
 import roads  # noqa: E402
 from test_roads import features, FRAME  # noqa: E402
@@ -45,6 +46,43 @@ class DeckCappedTest(unittest.TestCase):
         end = (np.array([[-3.0, 0.0], [17.0, 0.0]]), 6.0)          # 3 m from the deck's end: a junction at grade
         self.assertIs(grading.deck_capped(self.pts, z, [end]), z)
         self.assertIs(grading.deck_capped(self.pts, z, []), z)
+
+
+@unittest.skipUnless(hasattr(fast._ef, "DECK_CAP_ABUT"), "needs a kernel with DECK_CAP_ABUT")
+class AbutmentUnderDeckTest(unittest.TestCase):
+    """GitHub #1599: Katy Freeway in Texas ends 12 m short of its embankment's top, under a ramp's deck. The ground beside
+    the deck on that side is the abutment's foot, and the freeway was cut down to it, 5 m, with its bridge."""
+    TOP, FOOT = 47.0, 40.4
+    pts = np.stack([np.zeros(76), np.arange(0.0, 151.0, 2.0)], axis=1)          # north from its bridge's end at y = 0
+    deck = (np.array([[-60.0, 14.0], [60.0, 14.0]]), 6.0)                       # a ramp's deck over it, 14 m on
+
+    def ground(self, y):
+        return np.interp(np.asarray(y, np.float64), [4.0, 12.0], [self.FOOT, self.TOP])
+
+    def test_the_abutments_foot_is_no_side_of_the_deck(self):
+        z = self.ground(self.pts[:, 1])
+        near = grading.ABUT_NEAR_M
+        self.assertLess(float(grading.deck_capped(self.pts, z, [self.deck])[10]), self.TOP - 2.0, "the fault")
+        np.testing.assert_allclose(grading.deck_capped(self.pts, z, [self.deck], (near, 0.0)), z)
+        np.testing.assert_allclose(grading.deck_capped(self.pts[::-1], z[::-1], [self.deck], (0.0, near)), z[::-1])
+
+    def test_a_deck_kept_as_ground_is_still_taken_off(self):
+        y = self.pts[:, 1]
+        z = self.ground(y) + 6.0 * (np.abs(y - 18.0) < 4.0)
+        got = grading.deck_capped(self.pts, z, [self.deck], (grading.ABUT_NEAR_M, 0.0))
+        self.assertLessEqual(float(got.max()), self.TOP + 1e-9)
+
+    def test_the_freeway_meets_its_bridge_at_its_embankments_top(self):
+        la, lo, _ = FRAME.enu_to_geodetic(self.pts[:, 0], self.pts[:, 1], 0.0)
+        spec = next(s for s in roads.road_specs(features([[(0.0, 0.0), (0.0, 150.0)]], ["motorway"])) if s is not None)
+
+        def elev(a, o):
+            return self.ground(FRAME.geodetic_to_enu(a, o, 0.0)[1])
+        for flip in (False, True):
+            ring = np.c_[lo, la][::-1] if flip else np.c_[lo, la]
+            p = grading.plan_roads(FRAME, [(ring, spec)], elev, abut=[(not flip, flip)], cuts=False,
+                                   decks=grading._Decks([self.deck]))[0]
+            self.assertAlmostEqual(float(p.z[-1 if flip else 0]), self.TOP, delta=0.2)
 
 
 def _line_hits_ref(a, b):

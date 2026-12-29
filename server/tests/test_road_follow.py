@@ -8,6 +8,7 @@ import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
+import fast  # noqa: E402
 import grading  # noqa: E402
 import roads  # noqa: E402
 
@@ -54,6 +55,42 @@ class FollowTest(unittest.TestCase):
             kept[on] = -float(zs.min()) / 2.0
         self.assertLess(kept[False], 0.7)
         self.assertGreater(kept[True], 0.85)
+
+    def lidar(self):
+        return mock.patch.multiple(grading, FOLLOW_ON=True, FOLLOW_LIDAR=True)
+
+    def test_lidar_follows_only_where_the_elevation_is_fine(self):
+        with self.lidar():
+            for cls in ("motorway", "trunk", "primary", "tertiary", "residential"):
+                self.assertEqual(grading.profile_sigma(spec(cls)), grading.FOLLOW_CLASS_SIGMA_M[cls])
+                far = grading.profile_sigma(spec(cls), True), grading.profile_median(spec(cls), True)
+                how = grading.road_smoothing(spec(cls), True)
+                self.assertEqual(how, (far[1], far[0]))         # (coarse elevation: as with the switch off)
+                with mock.patch.multiple(grading, FOLLOW_ON=False, FOLLOW_LIDAR=False):
+                    self.assertEqual(how, grading.road_smoothing(spec(cls)))
+            self.assertEqual(grading.profile_median(spec("motorway")), grading.MEDIAN_M)
+            dirt = roads.Spec(4.0, "gravel", False, "track")
+            self.assertEqual(grading.road_smoothing(dirt), (grading.DIRT_MEDIAN_M, grading.DIRT_SIGMA_MINOR_M))
+        with mock.patch.multiple(grading, FOLLOW_ON=True, FOLLOW_LIDAR=False):    # ("on": as before, everywhere)
+            self.assertEqual(grading.road_smoothing(spec("primary"), True), (grading.FOLLOW_MEDIAN_M, 12.0))
+
+    @unittest.skipUnless(hasattr(fast._ef, "follow_profile"), "the native module was built before follow_profile")
+    def test_lidar_keeps_a_hill_and_not_an_edge(self):
+        s = np.arange(0.0, 800.0, grading.PROFILE_STEP)
+        crest = 1.5 / (1.0 + ((s - 300.0) / 50.0) ** 2)
+        edge = np.where(s > 550.0, 0.8, 0.0)
+        with self.lidar():
+            how = grading.road_smoothing(spec("tertiary"))
+            self.assertEqual(grading.smoothing_reach(how), grading.CLASS_SIGMA_M["tertiary"])
+            z = grading.road_profile(crest + edge, grading.PROFILE_STEP, how)
+        at = int(300.0 / grading.PROFILE_STEP)
+        self.assertGreater(float(z[at]), 1.42)
+        bend = np.abs(z[4:] - 2.0 * z[2:-2] + z[:-4]) / (2.0 * grading.PROFILE_STEP) ** 2
+        self.assertLess(float(bend.max()), how[4] * 1.05)
+        short = grading.smooth_profile(grading.median_profile(crest + edge, grading.PROFILE_STEP, how[0]),
+                                       grading.PROFILE_STEP, how[1])
+        self.assertGreater(float((np.abs(short[4:] - 2.0 * short[2:-2] + short[:-4])
+                                  / (2.0 * grading.PROFILE_STEP) ** 2).max()), how[4])
 
 
 if __name__ == "__main__":

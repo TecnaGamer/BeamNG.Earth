@@ -438,6 +438,7 @@ class SeaCarver:
         self._mem = OrderedDict()       # (x, y) -> ((depth, level) or None, complete, built at)
         self._lock = threading.Lock()
         self._cell_locks = {}
+        self._shores = OrderedDict()    # (x, y) -> its shorelines (cell_shores), of a whole raster
         self._land = OrderedDict()      # (x, y) -> raster without the sea's bathymetry (land_raster)
         self._pre = OrderedDict()       # (x, y) -> such a cell's state before its sea floor (_build, _finish)
         self._band_short = set()        # (x, y) built without a neighbour's depth bands (natural.py): not kept
@@ -1475,13 +1476,32 @@ SHORE_EPS_PX = 1.5
 SHORE_MIN_LEN_PX = 8.0
 SHORE_RADIUS_M = 1500.0
 SHORE_KINDS = {1: "lake", 2: "sea"}
+SHORE_CELLS = 64            # cells whose shorelines a SeaCarver keeps
 
 
 def cell_shores(carver, x, y):
     """The shorelines of cell (x, y): [(kind "lake" / "sea", level m, lat (k,), lon (k,))], from its raster
-    (earthfast.shore_lines over its own pixels: a line on its edge is the neighbour's)."""
-    import fast
+    (earthfast.shore_lines over its own pixels: a line on its edge is the neighbour's). A whole raster's are kept (every
+    plan asks for the same few cells', and its rasters push each other out of memory)."""
+    with carver._lock:
+        kept = carver._shores.get((x, y))
+        if kept is not None:
+            carver._shores.move_to_end((x, y))
+            return kept
     r = carver.raster(x, y)
+    out = _raster_shores(r, x, y)
+    with carver._lock:
+        hit = carver._mem.get((x, y))       # (whole, and of whole heights: else built again, and its readers told)
+        if hit is not None and hit[1] and hit[0] is r and (x, y) not in carver._heights_short:
+            carver._shores[(x, y)] = out
+            while len(carver._shores) > SHORE_CELLS:
+                carver._shores.popitem(last=False)
+    return out
+
+
+def _raster_shores(r, x, y):
+    """cell_shores of cell (x, y)'s raster r."""
+    import fast
     if r is None:
         return []
     depth, level, outline = (np.asarray(a) for a in r)     # (all of it: block-stored ones too, _Blocks)

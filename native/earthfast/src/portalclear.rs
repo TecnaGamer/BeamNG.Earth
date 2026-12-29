@@ -91,7 +91,7 @@ fn portal_roads<'py>(
         if !classes.contains(&cls)? && !track {
             continue;
         }
-        for part in ground.call1((feats, j))?.try_iter()? {
+        for part in ground.call1((feats, j, "ground"))?.try_iter()? {
             let a = array(&part?)?;
             ids.push(j as i64);
             widths.push(
@@ -169,7 +169,7 @@ fn portal_crosses(py: Python<'_>, a: &Obj<'_>, b: &Obj<'_>) -> PyResult<bool> {
     Ok(py.detach(|| core::crosses(&a, &b)))
 }
 
-#[pyfunction(signature=(feats,i,parts,tunnel_specs,index,params,end=None))]
+#[pyfunction(signature=(feats,i,parts,tunnel_specs,index,params,continues,end=None))]
 fn portal_clear<'py>(
     feats: &Obj<'py>,
     i: i64,
@@ -177,6 +177,7 @@ fn portal_clear<'py>(
     tunnel_specs: &Obj<'py>,
     index: &Obj<'py>,
     params: (f64, f64, f64, bool, f64, f64, f64, f64, f64),
+    continues: &Obj<'py>,
     end: Option<(bool, f64, bool)>,
 ) -> PyResult<Obj<'py>> {
     let py = feats.py();
@@ -233,6 +234,25 @@ fn portal_clear<'py>(
             if end.is_some_and(|(first, _, _)| first != start) {
                 continue;
             }
+            // Consult the current ring, including an extension at the opposite end.
+            if ring.len() < 2 {
+                return Err(PyIndexError::new_err("tunnel part has no second point"));
+            }
+            let (tip, back) = if start {
+                (0, 1)
+            } else {
+                (ring.len() - 1, ring.len() - 2)
+            };
+            if continues
+                .call1((
+                    feats,
+                    PyArray1::from_slice(py, &ring[tip]),
+                    PyArray1::from_slice(py, &ring[back]),
+                ))?
+                .is_truthy()?
+            {
+                continue;
+            }
             let Some(mut portal) = Portal::at(&ring, start, half, &cfg) else {
                 continue;
             };
@@ -257,7 +277,7 @@ fn portal_clear<'py>(
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add("PORTAL_CLEAR_ABI", 1)?;
+    m.add("PORTAL_CLEAR_ABI", 2)?;
     m.add_function(wrap_pyfunction!(portal_roads, m)?)?;
     m.add_function(wrap_pyfunction!(portal_crosses, m)?)?;
     m.add_function(wrap_pyfunction!(portal_clear, m)?)

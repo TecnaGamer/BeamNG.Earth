@@ -82,7 +82,7 @@ class Bytes(unittest.TestCase):
     GOLDEN = {
         "ramp": "b30e05b8e080457f7d9389b6",
         "sheet": "a0998d9624505490057d0d5b",
-        "pins": "657e51a47f1fc45fa4fe592c",
+        "pins": "c99b642f28df62eda58399d0",      # (BNE_ROADSYS 22: 0.1 mm less where the change passes through 0, pins.rs changing)
     }
 
     def check(self, name, got):

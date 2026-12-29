@@ -201,7 +201,8 @@ pub(super) fn prepare_shapes(
             for (what, name) in names.call1((&k,))?.cast::<PyDict>()? {
                 // A late build may still send base content without its previous anchor's exact parts.
                 // Only prepare pieces actually delivered to this connection.
-                if what.extract::<&str>()?.starts_with("deckCol")
+                let piece = |p: &str| ["deckCol", "railcolS", "railcolX"].iter().any(|k| p.starts_with(k));
+                if piece(what.extract::<&str>()?)
                     && (parts.is_none() || !parts.contains(&what)?)
                 {
                     continue;

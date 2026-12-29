@@ -12,7 +12,15 @@ use pyo3::{
 };
 
 type Obj<'py> = Bound<'py, PyAny>;
-type Hooks<'py> = (Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>);
+type Hooks<'py> = (
+    Obj<'py>,
+    Obj<'py>,
+    Obj<'py>,
+    Obj<'py>,
+    Obj<'py>,
+    Obj<'py>,
+    Obj<'py>,
+);
 
 fn matrix<'py>(line: &Obj<'py>) -> PyResult<PyReadonlyArray2<'py, f64>> {
     let m = match line.extract::<PyReadonlyArray2<f64>>() {
@@ -49,13 +57,21 @@ fn heights<'py>(v: &Obj<'py>) -> PyResult<PyReadonlyArray1<'py, f64>> {
 
 fn check_size(n: usize, z: &[f64]) -> PyResult<()> {
     if n != z.len() {
-        return Err(PyValueError::new_err("deck line and profile lengths differ"));
+        return Err(PyValueError::new_err(
+            "deck line and profile lengths differ",
+        ));
     }
     Ok(())
 }
 
 #[pyfunction]
-fn deck_no_worse(lines: Obj<'_>, base: Obj<'_>, new: Obj<'_>, over: f64, grade: f64) -> PyResult<bool> {
+fn deck_no_worse(
+    lines: Obj<'_>,
+    base: Obj<'_>,
+    new: Obj<'_>,
+    over: f64,
+    grade: f64,
+) -> PyResult<bool> {
     if base.is_none() || new.is_none() || base.len()? != new.len()? {
         return Ok(false);
     }
@@ -101,7 +117,9 @@ fn deck_end_step(lines: Obj<'_>, zs: Obj<'_>, limit: f64) -> PyResult<f64> {
         let m = matrix(&line?)?;
         let path = geometry(&m)?;
         if path.len() == 0 {
-            return Err(PyIndexError::new_err("index 0 is out of bounds for axis 0 with size 0"));
+            return Err(PyIndexError::new_err(
+                "index 0 is out of bounds for axis 0 with size 0",
+            ));
         }
         ends.push(path.ends());
         paths.push(m);
@@ -128,7 +146,12 @@ fn converged(new: &Obj<'_>, old: &Obj<'_>) -> PyResult<bool> {
             a.extract::<PyReadonlyArray1<f64>>(),
             b.extract::<PyReadonlyArray1<f64>>(),
         ) {
-            if x.is_aligned() && y.is_aligned() && x.is_c_contiguous() && y.is_c_contiguous() && x.len() == y.len() {
+            if x.is_aligned()
+                && y.is_aligned()
+                && x.is_c_contiguous()
+                && y.is_c_contiguous()
+                && x.len() == y.len()
+            {
                 if !core::converged(x.as_slice()?, y.as_slice()?) {
                     return Ok(false);
                 }
@@ -184,6 +207,7 @@ fn deck_fit<'py>(
     crest: Obj<'py>,
     fast: Obj<'py>,
     level_clear: Obj<'py>,
+    use_curve: Obj<'py>,
     hooks: Hooks<'py>,
 ) -> PyResult<Obj<'py>> {
     let py = lines.py();
@@ -195,6 +219,7 @@ fn deck_fit<'py>(
             kw.set_item("levels", &levels)?;
         }
         kw.set_item("pins", &pins)?;
+        kw.set_item("curve", &use_curve)?;
         kw.set_item("crest", &crest)?;
         kw.set_item("fast", &fast)?;
         once.call((&lines, &ground, rows, &clear, &grade, &lift), Some(&kw))
@@ -268,7 +293,7 @@ fn deck_fit<'py>(
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add("DECK_FIT_ABI", 1)?;
+    m.add("DECK_FIT_ABI", 2)?;
     m.add_function(wrap_pyfunction!(deck_fit, m)?)?;
     m.add_function(wrap_pyfunction!(deck_no_worse, m)?)?;
     m.add_function(wrap_pyfunction!(deck_curve_grade, m)?)?;

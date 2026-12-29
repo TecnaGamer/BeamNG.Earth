@@ -43,7 +43,10 @@ fn peak(x: &[f64]) -> f64 {
     x.iter().copied().fold(f64::NEG_INFINITY, max)
 }
 fn shortage(want: &[f64], z: &[f64]) -> f64 {
-    want.iter().zip(z).map(|(h, y)| h - y).fold(f64::NEG_INFINITY, max)
+    want.iter()
+        .zip(z)
+        .map(|(h, y)| h - y)
+        .fold(f64::NEG_INFINITY, max)
 }
 
 /// A ground shelf contiguous with an abutment need only clear the actual ground.
@@ -221,7 +224,8 @@ impl Trial<'_> {
                 w.padded
                     .extend((1..=r).rev().map(|j| e.z0 - e.g0 * self.step * j as f64));
                 w.padded.extend_from_slice(&w.hull);
-                w.padded.extend((1..=r).map(|j| e.zl + e.gl * self.step * j as f64));
+                w.padded
+                    .extend((1..=r).map(|j| e.zl + e.gl * self.step * j as f64));
                 let scale = 1. / count as f64;
                 for sample in &mut w.padded {
                     *sample *= scale;
@@ -262,11 +266,15 @@ impl Trial<'_> {
             .fold(0., max))
     }
 
-    fn select(&self, iters: usize, crest: Option<f64>) -> Result<(Vec<f64>, Option<f64>), &'static str> {
+    fn select(
+        &self,
+        iters: usize,
+        crest: Option<f64>,
+    ) -> Result<(Vec<f64>, Option<f64>), &'static str> {
         let mut w = Workspace::default();
         let top = peak(self.want);
         let mut best = None;
-        for factor in [1., 0.5, 0.25, 0.12, 0.067] {
+        for factor in [1., 0.5, 0.25, 0.12] {
             let z = self.attempt(self.settings.k * factor, iters, &mut w)?;
             let gap = shortage(self.want, &z);
             // Prefer a profile meeting clearance within 5 cm. Among those
@@ -283,7 +291,11 @@ impl Trial<'_> {
         let (key, base) = best.expect("five trials");
         if let Some(radius) = crest.filter(|r| r.is_finite()) {
             let height = peak(&base);
-            let steep = if base.len() > 1 { self.steepness(&base)? } else { 0. };
+            let steep = if base.len() > 1 {
+                self.steepness(&base)?
+            } else {
+                0.
+            };
             for &f in &self.settings.rungs {
                 let k = radius * f;
                 if k <= self.settings.k {
@@ -395,7 +407,10 @@ mod tests {
     fn flat_chord_and_upper_cap() {
         let s = [0., 50., 100.];
         let g = [10., 10., 10.];
-        assert_eq!(chord(&s, &g, &g, flat(), 0.1, None, &cfg()), Some(vec![10.; 3]));
+        assert_eq!(
+            chord(&s, &g, &g, flat(), 0.1, None, &cfg()),
+            Some(vec![10.; 3])
+        );
         assert!(chord(&s, &g, &g, flat(), 0.1, Some(&[10., 9., 10.]), &cfg()).is_none());
     }
     #[test]

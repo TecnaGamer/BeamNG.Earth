@@ -90,7 +90,17 @@ fn deck_chord<'py>(
         ));
     }
     let (g, need, cap) = (values(g, n)?, values(need, n)?, ceiling(cap, n)?);
-    let y = py.detach(|| core::chord(s, &g, &need, approach.into(), grade, cap.as_deref(), &cfg.into()));
+    let y = py.detach(|| {
+        core::chord(
+            s,
+            &g,
+            &need,
+            approach.into(),
+            grade,
+            cap.as_deref(),
+            &cfg.into(),
+        )
+    });
     Ok(y.map(|v| PyArray1::from_slice(py, &v)))
 }
 
@@ -114,7 +124,9 @@ fn deck_curve_trial<'py>(
     let s = s.as_slice()?;
     let n = s.len();
     if n == 0 {
-        return Err(PyIndexError::new_err("index 0 is out of bounds for axis 0 with size 0"));
+        return Err(PyIndexError::new_err(
+            "index 0 is out of bounds for axis 0 with size 0",
+        ));
     }
     let (want, cap) = (values(want, n)?, values(cap, n)?);
     let trial = Trial {
@@ -126,7 +138,9 @@ fn deck_curve_trial<'py>(
         length,
         settings: &cfg.into(),
     };
-    let z = py.detach(|| trial.single(k, iters as usize)).map_err(error)?;
+    let z = py
+        .detach(|| trial.single(k, iters as usize))
+        .map_err(error)?;
     Ok(PyArray1::from_slice(py, &z).into_any())
 }
 
@@ -183,7 +197,7 @@ fn deck_curve_profile<'py>(
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add("DECK_CURVE_ABI", 1)?;
+    m.add("DECK_CURVE_ABI", 2)?;
     m.add_function(wrap_pyfunction!(deck_chord, m)?)?;
     m.add_function(wrap_pyfunction!(deck_curve_trial, m)?)?;
     m.add_function(wrap_pyfunction!(deck_curve_profile, m)?)?;

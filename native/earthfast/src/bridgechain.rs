@@ -205,7 +205,9 @@ fn bridge_tie<'py>(
     zs: &Obj<'py>,
     specs: &Obj<'py>,
     measured: &Obj<'py>,
+    levelled: &Obj<'py>,
     params: (f64, f64, f64, f64),
+    follow: (f64, f64, f64),
 ) -> PyResult<Bound<'py, PyList>> {
     let mut z = zs
         .try_iter()?
@@ -236,25 +238,52 @@ fn bridge_tie<'py>(
             measured: !measured.is_none() && measured.get_item(i)?.is_truthy()?,
         });
     }
+    let locked = (0..lines.len())
+        .map(|i| {
+            if levelled.is_none() || lines[i].s.len() < 2 {
+                Ok(false)
+            } else {
+                levelled.get_item(i)?.is_truthy()
+            }
+        })
+        .collect::<PyResult<Vec<_>>>()?;
     let (join, min_span, grade, measured) = params;
     py.detach(|| {
-        core::tie(
+        let before = z.clone();
+        let held = core::tie_ends(
             &lines,
             &mut z,
             &rules,
+            &locked,
             Tie {
                 join,
                 min_span,
                 grade,
                 measured,
             },
-        )
+        );
+        if held.iter().any(|&h| h) {
+            let pts = lines.iter().map(core::Line::points).collect::<Vec<_>>();
+            let (touch, meet, step) = follow;
+            let next = crate::decks::follow_held(
+                &pts,
+                &z,
+                &before,
+                &held,
+                [touch, meet, step, grade, min_span],
+            );
+            for ((row, next), fixed) in z.iter_mut().zip(next).zip(locked) {
+                if !fixed {
+                    *row = next;
+                }
+            }
+        }
     });
     profiles(py, z)
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add("BRIDGE_CHAIN_ABI", 1)?;
+    m.add("BRIDGE_CHAIN_ABI", 2)?;
     m.add_function(wrap_pyfunction!(bridge_tie, m)?)?;
     m.add_function(wrap_pyfunction!(bridge_pins, m)?)?;
     m.add_function(wrap_pyfunction!(bridge_distances, m)?)?;

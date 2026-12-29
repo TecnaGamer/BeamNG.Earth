@@ -167,6 +167,17 @@ def has(d, want):
         return False
 
 
+def same_ctx(d, ctx):
+    """Does the layer kept in folder d name the neighbour cells' stamps ctx ([(cell, stamp)])? Else load refuses it for
+    good, a neighbour's file fetched again (the same bytes, a new time), while has says it is there."""
+    try:
+        with open(os.path.join(d, "ok"), encoding="utf-8") as fh:
+            fh.readline()
+            return json.loads(fh.read())["meta"]["ctx"] == [[c, s] for c, s in ctx]
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
 def store(d, want, f, ctx):
     """Features f written to folder d under key want (ctx: [(neighbour cell string, its file's stamp)]): the bytes
     written, or 0 when it is not kept."""

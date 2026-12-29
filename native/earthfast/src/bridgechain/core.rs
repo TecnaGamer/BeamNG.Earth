@@ -33,6 +33,10 @@ impl Line {
         }
         Self { x, y, s, single }
     }
+    pub fn points(&self) -> Vec<P> {
+        (0..self.x.len()).map(|i| self.point(i)).collect()
+    }
+
     fn point(&self, k: usize) -> P {
         [self.x[k], self.y[k]]
     }
@@ -278,10 +282,22 @@ fn fixed(p: P, i: usize, j: usize, lines: &[Line], width: f64) -> bool {
     lines[j].project(p).0 > width / 2. + 1.
 }
 
+#[cfg(test)]
 pub fn tie(lines: &[Line], z: &mut [Vec<f64>], specs: &[Spec], cfg: Tie) {
+    tie_ends(lines, z, specs, &vec![false; lines.len()], cfg);
+}
+
+pub fn tie_ends(
+    lines: &[Line],
+    z: &mut [Vec<f64>],
+    specs: &[Spec],
+    locked: &[bool],
+    cfg: Tie,
+) -> Vec<bool> {
+    let mut held = vec![false; 2 * lines.len()];
     for (i, l) in lines.iter().enumerate() {
         let n = l.x.len();
-        if n < 2 {
+        if n < 2 || locked[i] {
             continue;
         }
         let mut own = None;
@@ -331,9 +347,13 @@ pub fn tie(lines: &[Line], z: &mut [Vec<f64>], specs: &[Spec], cfg: Tie) {
                 }
                 delta = h - z[i][k];
                 z[i][k] = h;
+                if t == 0 {
+                    held[2 * i + usize::from(last)] = true;
+                }
             }
         }
     }
+    held
 }
 
 #[cfg(test)]

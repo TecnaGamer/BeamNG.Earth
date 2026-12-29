@@ -17,6 +17,8 @@ broken or out of place"):
   blocked      the graded ground 3-15 m out of a mouth more than 1 m over the floor's line (terrain across the opening)
   mouth_step   the graded road 2 m out of a mouth vs the floor at the mouth, more than 0.5 m apart
   breaks_upper a ground road or a deck crossing over a covered section lower than the tube's top + 0.3 m
+  pit          a road for motor traffic crossing over a mapped tunnel built as an open road there, the ground more than
+               1.5 m over its floor: the open trench cuts through that road (GitHub #1656)
   untagged     a ground road (motorway..tertiary) with the DEM more than 8 m over its own lower hull for 40 m or more:
                ground over a road the map does not call a tunnel
 The entrances as built (2026-11-12, the user: "focus on tunnel entrances"; the road tile's tunnel mesh round each
@@ -86,6 +88,7 @@ ENTRANCES = {   # the entrance survey's extra places (2026-11-12, the user: "foc
 PLACES.update(ENTRANCES)
 TH_FULL = 6.8
 DUMP = False
+MOUTHS = False      # --mouths: every blocked mouth with what stands before it (_blocked_by)
 PROFILE = None      # --profile M: every built tunnel section within M m of the place printed sample by sample
 STEEP = 0.08
 UNTAGGED_CLASSES = {"motorway", "trunk", "primary", "secondary", "tertiary", "motorway_link", "trunk_link",
@@ -113,6 +116,10 @@ def main():
         global ENTRANCE
         ENTRANCE = False
         args.remove("--no-entrance")
+    if "--mouths" in args:
+        global MOUTHS
+        MOUTHS = True
+        args.remove("--mouths")
     if "--dump" in args:
         DUMP = True
         args.remove("--dump")
@@ -144,6 +151,63 @@ def _by_section(secs):
     can build the same section (one part clipped differently in two cells), and a plain sorted() then compares the
     Spec and the numpy arrays and raises (tq267). Ties keep the order they were built in (stable sort)."""
     return sorted(secs, key=lambda q: (q[0], q[1], bool(q[5])))
+
+
+PIT_M = 1.5         # m of ground over the open floor where a road crosses it: a pit in that road
+NO_CARS = {"footway", "path", "steps", "cycleway", "pedestrian", "bridleway", "track", "corridor", "service"}
+
+
+def _pits(roads, pid, cls, sxy, sz, ground_lines, raw_xy, ll):
+    """The pit rows of an open section (sxy, its floor sz) of tunnel part pid: [(m, part, class, "road:" class, ll)]."""
+    import numpy as np
+    out = []
+    s_ = np.r_[0.0, np.cumsum(np.hypot(*np.diff(sxy, axis=0).T))]
+    for gi, cr in enumerate(roads._crossings_by([sxy], [gl for *_x, gl in ground_lines])):
+        gfid, gcls, _hw, gl = ground_lines[gi]
+        if gfid == pid.split(".")[0] or gcls in NO_CARS:
+            continue
+        for _pi, a, pt in cr:
+            if min(np.hypot(*(gl[0] - pt)), np.hypot(*(gl[-1] - pt))) < 2.0:      # (a junction at that road's end)
+                continue
+            deep = float(raw_xy(np.asarray(pt)[None])[0] - np.interp(a, s_, sz))
+            if deep > PIT_M:
+                out.append((round(deep, 1), pid[:14], cls, "road:" + gcls, ll(pt)))
+    return out
+
+
+def _blocked_by(fid, spec_, p, ll, over, pts, zf, dd, graded_xy, raw_xy, subs, ground_lines):
+    """Print what stands before a blocked mouth (--mouths): the graded ground over the floor's line 3-15 m out, left,
+    middle and right; at its highest point the ground as graded and bare, and the roads and tunnel sections nearest."""
+    import numpy as np
+    rows = np.round(over.reshape(3, len(dd)), 1)
+    k = int(np.nanargmax(over))
+    q = np.asarray(pts, np.float64).reshape(-1, 2)[k]
+    print(f"MOUTH {fid} {spec_.cls} {ll(p)} floor {zf:.2f} half {spec_.width / 2:.1f}")
+    for name, r in zip(("left", "mid", "right"), rows):
+        print(f"   {name:5s} " + " ".join(f"{v:5.1f}" for v in r))
+    print(f"   highest at {ll(q)}: graded {float(graded_xy(q[None])[0]):.2f} bare {float(raw_xy(q[None])[0]):.2f}")
+    near = []
+    for gfid, gcls, hw, gl in ground_lines:
+        d = _line_dist(q, gl)
+        if d < 25.0:
+            near.append((d, f"ground {gcls} half {hw:.1f} {gfid[:16]}"))
+    for secs in subs.values():
+        for _n, f, sp, xy, z, is_open in secs:
+            d = _line_dist(q, xy)
+            if d < 25.0:
+                j = int(np.argmin(np.hypot(*(xy - q).T)))
+                near.append((d, f"{'open' if is_open else 'closed'} {sp.cls} half {sp.width / 2:.1f} floor "
+                                f"{float(z[j]):.2f} {f}"))
+    for d, what in sorted(near)[:8]:
+        print(f"     {d:5.1f} m  {what}")
+
+
+def _line_dist(q, xy):
+    """The distance (m) of point q from the line xy."""
+    import numpy as np
+    a, d = xy[:-1], np.diff(xy, axis=0)
+    t = np.clip(((q - a) * d).sum(1) / np.maximum((d * d).sum(1), 1e-9), 0.0, 1.0)
+    return float(np.hypot(*(a + t[:, None] * d - q).T).min())
 
 
 def scan(cache, lat, lon, R):
@@ -185,14 +249,10 @@ def scan(cache, lat, lon, R):
         la, lo = to_ll(xy)
         return enu_z(la, lo, elev(la, lo))
 
-    tun = roads.TunnelProfiles(frame, lambda key: s.md.cell(key, layers=("roads",), kind="demand").layers.get("roads"),
-                               elev)
-    sea = getattr(s, "sea", None)
-    tun.wet = sea.depth if sea is not None else None
-    tun.water = sea.water if sea is not None else None
-    tun.raw = lambda la, lo: blockworker.ground(None, la, lo, s.dem.sample(la, lo, gradingmod.PROFILE_ZOOM))
-    if g is not None:
-        tun.ends = lambda la, lo: g.apply(la, lo, tun.raw(la, lo), gradingmod.ROAD_LIFT, roads_only=True)
+    # (the process's own tunnel networks, as the road tiles, the blocks and the grading solve them: per region, in its
+    # frame. Solved again in this place's frame, a section at the edge of a rule came out open where the game's is roofed,
+    # and its mouth counted as blocked: Hamburg's service tunnels under the A7)
+    tun = blockworker.tunnel_profiles(1, frame, elev, g)
     bridges = blockworker._bridges(1, frame, elev)
 
     keys = set()
@@ -209,6 +269,7 @@ def scan(cache, lat, lon, R):
     box = (-R, -R, R, R)
     closed = tun.parts(cells, box)
     opened = tun.open_parts(cells, box)
+    drowned_of = {pid: v for st in tun._stores() for pid, v in st._drowned.items()}
     decks = bridges.parts(cells, box)
 
     # every mapped tunnel part near the place (to count the ones left out)
@@ -255,7 +316,7 @@ def scan(cache, lat, lon, R):
             if any(q2 in mapped and np.hypot(*(mapped[q2][1] - mid).T).min() < 3.0 for q2 in pids[:k]):
                 del mapped[q]
     res = {k: [] for k in ("left_out", "opened", "joint_rise", "joint_step", "steep", "thin", "portal_open",
-                           "portal_deep", "blocked", "mouth_step", "breaks_upper", "untagged") + ENTRANCE_CATS}
+                           "portal_deep", "blocked", "mouth_step", "breaks_upper", "pit", "untagged") + ENTRANCE_CATS}
     mouth_pts = []          # (p, out, fid, cls) of every mouth: entrance_checks
     res["parts"] = len(mapped)
     res["built"] = len(subs)
@@ -315,7 +376,7 @@ def scan(cache, lat, lon, R):
         L = float(arc(xy)[-1])
         res["length_m"] += L
         if DUMP:
-            line = [pid[:14], spec.cls, round(L), ll(xy[0]), ll(xy[-1]), "drowned" if tun._drowned.get(pid) else ""]
+            line = [pid[:14], spec.cls, round(L), ll(xy[0]), ll(xy[-1]), "drowned" if drowned_of.get(pid) else ""]
             for n, fid, _sp, sxy, sz, is_open in _by_section(subs.get(pid, [])):
                 kd = "open" if is_open else ("low%.1f" % tun.height(fid) if tun.height(fid) < TH_FULL - 0.05 else "full")
                 cv = raw_xy(sxy) - sz
@@ -324,7 +385,7 @@ def scan(cache, lat, lon, R):
             res["dump"].append(line)
             print("DUMP", *line)
         if pid not in subs:
-            drowned = tun._drowned.get(pid)
+            drowned = drowned_of.get(pid)
             res["left_out"].append((round(L), pid[:14], spec.cls, ll(xy[len(xy) // 2]), bool(drowned)))
             continue
         ss = _by_section(subs[pid])
@@ -347,6 +408,8 @@ def scan(cache, lat, lon, R):
                 res["joint_rise"].append((round(cv, 1), round(float(np.nanmax(covall))), pid[:14], spec.cls,
                                           ll(pxy[e])))
         for n, fid, spec_, sxy, sz, is_open in ss:
+            if is_open and len(sxy) >= 2:
+                res["pit"].extend(_pits(roads, pid, spec.cls, sxy, sz, ground_lines, raw_xy, ll))
             if is_open or len(sxy) < 2:
                 continue
             th = float(tun.height(fid))
@@ -394,8 +457,17 @@ def scan(cache, lat, lon, R):
                 pts = np.concatenate([p - tin * d + nrm * o for o in (-hw * 0.7, 0.0, hw * 0.7) for d in dd[:, None]])
                 lines_z = np.concatenate([zf - slope * dd for _o in range(3)])
                 over = graded_xy(pts) - lines_z
+                # (not past the next covered section of the road: the ground over that one is no block)
+                ahead = [d for d in dd for q in subs[pid] if not q[5] and q[1] != fid
+                         and _line_dist(p - tin * d, q[3]) < 2.0]
+                if ahead:
+                    over = np.where(np.tile(dd, 3) >= min(ahead) - 1.0, np.nan, over)
+                    if np.isnan(over).all():
+                        continue
                 if float(np.nanmax(over)) > 1.0:
                     res["blocked"].append((round(float(np.nanmax(over)), 1), fid[:16], spec_.cls, ll(p)))
+                    if MOUTHS:
+                        _blocked_by(fid, spec_, p, ll, over, pts, zf, dd, graded_xy, raw_xy, subs, ground_lines)
                 zo = float(graded_xy((p - tin * 2.0)[None])[0])
                 step = zo - (zf - slope * 2.0)
                 if abs(step) > 0.5:
@@ -709,7 +781,7 @@ def report(res):
     print(f"{name} {lat},{lon} R {R:.0f}: {res['parts']} tunnel parts ({res['length_m'] / 1000:.1f} km), "
           f"{res['built']} built")
     for k in ("left_out", "opened", "joint_rise", "joint_step", "steep", "thin", "portal_open", "portal_deep",
-              "blocked", "mouth_step", "breaks_upper", "untagged") + ENTRANCE_CATS:
+              "blocked", "mouth_step", "breaks_upper", "pit", "untagged") + ENTRANCE_CATS:
         if k not in res:
             continue
         v = res[k]

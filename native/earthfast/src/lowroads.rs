@@ -10,6 +10,7 @@ use pyo3::{exceptions::PyValueError, prelude::*};
 type Cell<'py> = (
     PyReadonlyArray2<'py, f64>,
     Option<PyReadonlyArray1<'py, f64>>,
+    Option<PyReadonlyArray1<'py, bool>>,
 );
 type Array<'py> = Bound<'py, PyArray2<f64>>;
 
@@ -99,6 +100,7 @@ fn probe<'py, T: numpy::Element + Copy + for<'a> FromPyObject<'a, 'py> + 'py>(
     pts: &[Point],
     shift: Option<Point>,
     broadcast: bool,
+    under: Option<&[bool]>,
 ) -> PyResult<Vec<T>> {
     let axis = |i: usize| {
         pts.iter()
@@ -124,6 +126,26 @@ fn probe<'py, T: numpy::Element + Copy + for<'a> FromPyObject<'a, 'py> + 'py>(
         }
     };
     let (lat, lon) = (coordinate(0)?, coordinate(1)?);
+    // Project the full shortlist together. Only the surface roads need
+    // grading; their geodetic coordinates must keep the original order.
+    if let Some(mask) = under {
+        let idx = mask
+            .iter()
+            .enumerate()
+            .filter_map(|(i, &b)| (!b).then_some(i as i64))
+            .collect::<Vec<_>>();
+        if idx.is_empty() {
+            return Ok(Vec::new());
+        }
+        let n = idx.len();
+        let idx = idx.into_pyarray(py);
+        let result = provider.call1((lat.get_item(&idx)?, lon.get_item(&idx)?))?;
+        let got = result.extract::<PyArrayLikeDyn<'_, T, AllowTypeChange>>()?;
+        if got.len() == 1 {
+            return Ok(vec![*got.as_array().iter().next().unwrap(); n]);
+        }
+        return values(&result, n);
+    }
     let result = provider.call1((lat, lon))?;
     if broadcast {
         let z = result.extract::<PyArrayLikeDyn<'_, T, AllowTypeChange>>()?;
@@ -148,7 +170,7 @@ fn low_road_raw<'py>(
         return Err(invalid());
     }
     let (points, _) = pts.as_slice()?.as_chunks::<2>();
-    let z = probe::<f64>(py, frame, provider, points, None, !require_finite)?;
+    let z = probe::<f64>(py, frame, provider, points, None, !require_finite, None)?;
     Ok((!require_finite || z.iter().all(|v| v.is_finite())).then(|| z.into_pyarray(py)))
 }
 
@@ -158,11 +180,11 @@ fn low_road_filter<'py>(
     frame: &Bound<'py, PyAny>,
     cells: Vec<Cell<'py>>,
     player: Point,
-    config: (f64, f64, f64, f64),
+    config: (f64, f64, f64, f64, f64, f64),
     ground_at: &Bound<'py, PyAny>,
     sea_at: &Bound<'py, PyAny>,
 ) -> PyResult<Array<'py>> {
-    let (radius, max_raw, max_grade, shore) = config;
+    let (radius, max_raw, max_grade, shore, max_tunnel, half) = config;
     let filter = Filter {
         player,
         radius,
@@ -172,33 +194,48 @@ fn low_road_filter<'py>(
     };
     let chunks = cells
         .iter()
-        .map(|(pts, raw)| {
+        .map(|(pts, raw, tunnel)| {
             if pts.shape()[1] != 2 || !pts.is_c_contiguous() {
                 return Err(invalid());
             }
             let heights = raw.as_ref().map(|r| r.as_slice()).transpose()?;
-            Ok((pts.as_slice()?, heights))
+            Ok((
+                pts.as_slice()?,
+                heights,
+                tunnel.as_ref().map(|v| v.as_slice()).transpose()?,
+            ))
         })
         .collect::<PyResult<Vec<_>>>()?;
-    let mut points = py
+    let (mut points, mut under) = py
         .detach(|| {
             let mut out = Vec::new();
-            for &(pts, raw) in &chunks {
-                filter.append(&mut out, pts, raw, libm::hypot)?;
+            let mut under = Vec::new();
+            for &(pts, raw, tunnel) in &chunks {
+                filter.append_masked(
+                    &mut out,
+                    &mut under,
+                    pts,
+                    raw,
+                    tunnel,
+                    max_tunnel,
+                    libm::hypot,
+                )?;
             }
-            Some(out)
+            Some((out, under))
         })
         .ok_or_else(invalid)?;
-    filter.probe(
+    filter.probe_masked(
         &mut points,
-        |p| probe(py, frame, ground_at, p, None, false),
-        |p, d| probe(py, frame, sea_at, p, Some(d), false),
+        &mut under,
+        half,
+        |p, m| probe(py, frame, ground_at, p, None, false, Some(m)),
+        |p, d| probe(py, frame, sea_at, p, Some(d), false, None),
     )?;
     array(py, points)
 }
 
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add("LOW_ROADS_ABI", 1)?;
+    m.add("LOW_ROADS_ABI", 2)?;
     m.add_function(wrap_pyfunction!(low_road_samples, m)?)?;
     m.add_function(wrap_pyfunction!(low_road_raw, m)?)?;
     m.add_function(wrap_pyfunction!(low_road_filter, m)?)

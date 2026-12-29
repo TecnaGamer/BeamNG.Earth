@@ -72,6 +72,17 @@ function priorityOf(it) {
   return it.r
 }
 
+// The view's height, up metres: in the game's length unit, as the GPS box's distances, to the metre or foot close to the
+// ground. number(value, digits): the language's number format (i18n.js)
+export function heightText(up, metric, number) {
+  if (metric) {
+    const km = up / 1000
+    return km >= 1 ? `${number(km, km < 10 ? 1 : 0)} km` : `${number(Math.round(up))} m`
+  }
+  const mi = up / 1609.344
+  return mi >= 0.5 ? `${number(mi, mi < 10 ? 1 : 0)} mi` : `${number(Math.round(up * 3.28084))} ft`
+}
+
 export class LabelLayer {
   constructor(el) {
     this.el = el
