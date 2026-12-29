@@ -31,7 +31,7 @@ import checks
 import report
 import scene as scenemod
 
-FORMAT = 1
+FORMAT = 2                                      # (2: the licence texts its data needs are in it)
 VIEW_KM = capturemod.QUICK_VIEW_KM
 MOST_KM = 30                                    # (a pack is of a small place)
 MOST_FILES, MOST_BYTES = 100_000, 4 << 30       # of a pack
@@ -100,7 +100,9 @@ LEFT_OUT = re.compile(          # results of the server's code, and its own note
     r"airports/run|airports/ourairports/[^/]+/parsed[^/]*|netgate|netstats|xproc-servers|paintmaking)(/.*)?|.*/_misses_migrated)", re.A)
 LICENCES = {"ODbL-1.0", "CDLA-Permissive-2.0", "Apache-2.0", "CC0-1.0", "CC-BY-4.0"}        # a compact cell's features may have
 CLEARED = {("USGS Lidar", "LicenseRef-Public-Domain-US")}        # one data set's own terms (building heights; CREDITS.md: USGS 3DEP)
-TEXT_GOES_WITH = ("CDLA-Permissive-2.0", "Apache-2.0")      # who passes these on passes on the licence's text (and a NOTICE)
+TEXT_GOES_WITH = ("CDLA-Permissive-2.0", "Apache-2.0")      # who passes these on passes on the licence's text: docs/licenses/<id>.txt
+NOTICE = "Foursquare-OS-Places-NOTICE"                       # (and Foursquare's notice, with its places)
+DEEP = re.compile(r"dem/(mapterhorn/[\d.]+/(1[3-9]|2\d)/|mtarchive/v2/[0-9a-f]{32}/leaf/)")       # Mapterhorn's detailed zooms (13 and up)
 PINNED = re.compile(r'"[\w\-]+"\n\d+\n[\d.]+\n?', re.A)
 
 
@@ -208,6 +210,27 @@ def attribution(m):
     return "\n".join(L)
 
 
+def texts(m):
+    """{name in the pack: text} of the licences and notices that have to go with the data, by the manifest's data sets."""
+    out, there = {}, m.get("cell_data") or ()
+    for x in [x for x in TEXT_GOES_WITH if any(d["licence"] == x for d in there)] + [NOTICE] * any(map(_foursquare, there)):
+        with open(os.path.join(capturemod.ROOT, "docs", "licenses", x + ".txt"), encoding="utf-8") as f:
+            out[f"licences/{x}.txt"] = f.read().encode()            # (the same bytes whatever line ends the checkout has)
+    return out
+
+
+def _foursquare(d):
+    return "foursquare" in d["dataset"].lower()
+
+
+def before_publishing(files, data):
+    """What is left to whoever publishes the pack. data: as cell_data gives it."""
+    out = [f"add the NOTICE of {d['dataset']}, if it has one (Apache-2.0)" for d in data if d["licence"] == "Apache-2.0" and not _foursquare(d)]
+    if any(DEEP.match(p) for p in files):
+        out.append("ask Mapterhorn whether its elevation tiles of zoom 13 and up may be passed on: only zooms 0 to 12 are cleared (CREDITS.md)")
+    return out
+
+
 # --- the file ---------------------------------------------------------------------------------------------------------------
 def write(path, cache, files, about):
     """The zip file (the same bytes for the same files and `about`)."""
@@ -223,6 +246,8 @@ def write(path, cache, files, about):
         m = {"format": FORMAT, **about, "sources": {s: dict(zip(("name", "licence", "credit"), SOURCES[s])) for s in used}, "files": listed}
         put("manifest.json", json.dumps(m, indent=1, ensure_ascii=False).encode())
         put("ATTRIBUTION.txt", attribution(m).encode())
+        for name, data in texts(m).items():
+            put(name, data)
 
 
 def _plain(v):
@@ -264,10 +289,10 @@ def manifest_of(z):
             raise ValueError("its builds")
         if set(m["sources"]) != {f["source"] for f in files.values()} or not all(v["licence"] and v["name"] for v in m["sources"].values()):
             raise ValueError("its sources")
-        text = attribution(m).encode()
-        with z.open("ATTRIBUTION.txt") as r:
-            if r.read(len(text) + 1) != text:
-                raise ValueError("the credits are not those of its manifest")
+        for name, text in {"ATTRIBUTION.txt": attribution(m).encode(), **texts(m)}.items():
+            with z.open(name) as r:
+                if r.read(len(text) + 1) != text:
+                    raise ValueError(f"{name} is not what its manifest asks for")
     except (KeyError, TypeError, ValueError, AttributeError, RecursionError, OSError, *BROKEN) as e:
         raise Refused(f"not a pack this worldlab can trust: {type(e).__name__}: {e}") from None
     return m
@@ -285,7 +310,7 @@ def unpack(path, cache):
         m = manifest_of(z)
         want = {"files/" + f["path"]: f for f in m["files"]}
         names = [i.filename for i in z.infolist()]
-        if sorted(names) != sorted([*want, *FIXED]):
+        if sorted(names) != sorted([*want, *FIXED, *texts(m)]):
             raise Refused("the pack holds other files than its manifest says")
         for name, f in want.items():
             info = z.getinfo(name)
@@ -503,9 +528,9 @@ def make(a, say=print):
         mapcells.cells_for_bbox(*_box(a.lat, a.lon, a.radius))
     except ValueError as e:
         raise SystemExit(f"a smaller --radius: {e}") from None
-    git = capturemod.git_state(capturemod.SERVER, ("server", "native", "mod", "start.py", "tools/worldlab"))
+    git = capturemod.git_state(capturemod.SERVER, ("server", "native", "mod", "start.py", "tools/worldlab", "docs/licenses"))
     if not git["commit"] or git["dirty"]:
-        raise SystemExit("a pack names the code it was made and proved with: commit the changes in server/, native/, mod/ and tools/worldlab/ first")
+        raise SystemExit("a pack names the code it was made and proved with: commit the changes in server/, native/, mod/, tools/worldlab/ and docs/licenses/ first")
     os.makedirs(os.path.dirname(out), exist_ok=True)
     if a.keep:
         a.keep = os.path.abspath(os.path.expanduser(a.keep))
@@ -565,7 +590,6 @@ def make(a, say=print):
         else:
             for d in glob.glob(os.path.join(glob.escape(work), "c[0-9]-*")):
                 _remove(d)
-    licences = {d["licence"] for d in data}
     return {"pack": out, "bytes": os.path.getsize(out), "sha256": sha256(out), "files": len(files), "overture_release": release, "cip_build": build,
             "sources": sorted(set(files.values())), "cell_data": data,
-            "before_you_publish": [f"add the text of {x}, and its NOTICE where there is one" for x in TEXT_GOES_WITH if x in licences]}
+            "before_you_publish": before_publishing(files, data)}
