@@ -1350,7 +1350,8 @@ class ShaderStoreTest(unittest.TestCase):
 
     def test_a_stop_during_the_check_is_no_failed_check(self):
         """Ctrl+C, SIGTERM and a closed window are a KeyboardInterrupt here: no game may start after one, and the old
-        store is where it was."""
+        store is where it was. One in Popen may come after the game's process began: the store stays aside then, as for a
+        killed launcher, and the next start of ours gives it back or deletes it."""
         exe = os.path.join(self.game, "BinLinux", "BeamNG.drive.x64")
         inst = launcher.gameinstall.Install(self.game, "steam", "steam")
         direct = launcher.gameinstall.Launch(inst, "native", os.path.dirname(self.user), "direct", "direct", exe)
@@ -1377,9 +1378,14 @@ class ShaderStoreTest(unittest.TestCase):
                                             shaders=launcher.ShaderStore(self.user))
                     self.assertEqual(popen_mock.call_count, asked)
                     steam.assert_not_called()
-                    with open(self.store) as f:
+                    there, gone = self.store, self.store + ".bnge-aside"
+                    if asked:
+                        there, gone = gone, there
+                    with open(there) as f:
                         self.assertEqual(f.read(), "the old one")
-                    self.assertFalse(os.path.exists(self.store + ".bnge-aside"))
+                    self.assertFalse(os.path.exists(gone))
+                    if asked:
+                        os.remove(there)
 
     def test_a_stop_after_the_last_question(self):
         """The signal comes when no Python code runs any more before the native check returns: the store is set aside by

@@ -1766,7 +1766,7 @@ def _spawn_native_game(argv, shaders=None, **kw):
     """subprocess.Popen of a native_game_argv argv, the process marked as started with the flag or not (the run's row)."""
     try:
         proc = subprocess.Popen(argv, **kw)
-    except BaseException:       # (Ctrl+C too: the old store goes back)
+    except Exception:           # (not a stop such as Ctrl+C: the game may run by then, so the old store stays aside)
         if shaders is not None:
             shaders.started(None)
         raise
