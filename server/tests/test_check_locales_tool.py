@@ -12,6 +12,7 @@ import tempfile
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
@@ -38,8 +39,24 @@ class MissingEnglishReferences(unittest.TestCase):
     def issues(self, catalogs):
         return cl.report(required="all", catalogs=catalogs)["issues"]
 
+    @staticmethod
+    def partial(*tags):
+        """catalogs.json with these catalogs marked partial (none of the shipped ones is)."""
+        real = cl.read_object
+
+        def read(path, issues):
+            got = real(path, issues)
+            if Path(path).name == "catalogs.json":
+                got = {tag: dict(meta, partial=True) if tag in tags else meta for tag, meta in got.items()}
+            return got
+        return mock.patch.object(cl, "read_object", read)
+
     def test_a_partial_catalog_may_lack_messages_and_no_other(self):
-        """"partial": true (catalogs.json) is what lets uk-UA and cs-CZ fall back to English; its other checks stay."""
+        """"partial": true (catalogs.json) is what lets a catalog fall back to English; its other checks stay."""
+        with self.partial("uk-UA"):
+            self.partial_uk()
+
+    def partial_uk(self):
         catalogs = copy.deepcopy(self.catalogs)
         key = next(k for k in catalogs["uk-UA"] if k in catalogs["de-DE"])
         del catalogs["uk-UA"][key]
@@ -54,8 +71,9 @@ class MissingEnglishReferences(unittest.TestCase):
 
     def test_a_complete_catalog_marked_partial_is_named(self):
         catalogs = copy.deepcopy(self.catalogs)
-        catalogs["cs-CZ"] = copy.deepcopy(catalogs["pl-PL"])
-        self.assertEqual(self.issues(catalogs), ["cs-CZ: marked partial in catalogs.json, but complete"])
+        with self.partial("cs-CZ"):
+            issues = self.issues(catalogs)
+        self.assertEqual(issues, ["cs-CZ: marked partial in catalogs.json, but complete"])
 
     def test_two_catalogs_cannot_claim_one_game_folder(self):
         with tempfile.TemporaryDirectory() as tmp:
