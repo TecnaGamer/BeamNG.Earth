@@ -99,7 +99,7 @@ work used AI assistance. The Polish in-game check covered the interface and key 
 | LidarBC bare-earth DEMs (1 m GeoTIFFs, https://nrs.objectstore.gov.bc.ca/gdwuts, product `dem`; index of Vancouver Island's NTS sheets in `server/lidarbc_index.json.gz`, `tools/build_lidarbc_index.py`) | Province of British Columbia (LidarBC, https://lidar.gov.bc.ca) | near terrain from z14 down in BC where flown, newest flight first (`server/lidarbc.py`) | Open Government Licence - British Columbia | "Contains information licensed under the Open Government Licence - British Columbia (LidarBC)" (credits.py) | branch (2026-10-23) |
 | LidarBC surface models (1 m DSM GeoTIFFs, same bucket, product `dsm`; index `server/lidarbc_dsm_index.json.gz`) | Province of British Columbia (LidarBC) | measured canopy height (DSM - DEM) for the trees in BC where flown, instead of Meta / WRI's estimate (`server/maprasters.py` bc_canopy) | Open Government Licence - British Columbia | "Canopy height: contains information licensed under the Open Government Licence - British Columbia (LidarBC); Meta and World Resources Institute (WRI)" (mapdata.LIDAR_CANOPY); overlay: "Canopy height: LidarBC (OGL-BC), Meta & WRI" | branch (2026-10-23) |
 | LidarBC orthophotos (10-15 cm GeoTIFFs, same bucket, product `orthophoto`; the streamable ones: JPEG or with overviews; index `server/lidarbc_ortho_index.json.gz`) | Province of British Columbia (LidarBC) | the near ground imagery where flown (`--imagery` source "bcortho", `server/bcortho.py`) | not confirmed: the Open Government Licence - British Columbia covers LidarBC's lidar; no record found puts these orthophotos under it, so none is claimed *(verify)* | "LidarBC orthophotos, (c) Province of British Columbia, data changed" | branch (2026-10-23) |
-| LINZ aerial photos (Cloud-Optimised GeoTIFFs of 274 colour urban and rural flights, 4 cm to 50 cm, in the open bucket `nz-imagery` on AWS, https://nz-imagery.s3-ap-southeast-2.amazonaws.com/; index of each flight's tiles `server/nzortho_index.json.gz`, `tools/build_nzortho_index.py`) | Land Information New Zealand (LINZ) and the councils that commissioned the flights (the licensor named in each flight's STAC collection) | the near ground imagery in New Zealand, only with BNE_NZORTHO=1, newest fine flight first (`--imagery` source "nzortho", `server/nzortho.py`) | CC BY 4.0 | "Aerial photos (c) Land Information New Zealand (LINZ) and the councils that commissioned them, CC BY 4.0, data changed" | branch (2026-12-21) |
+| LINZ aerial photos (Cloud-Optimised GeoTIFFs of 274 colour urban and rural flights, 4 cm to 50 cm, in the open bucket `nz-imagery` on AWS, https://nz-imagery.s3-ap-southeast-2.amazonaws.com/; index of each flight's tiles `server/nzortho_index.json.gz`, `tools/build_nzortho_index.py`) | Land Information New Zealand (LINZ) and the councils that commissioned the flights (each flight's licensors: "New Zealand aerial photos: licensors" below) | the near ground imagery in New Zealand with the Ground setting on aerial photos (BNE_NZORTHO=0: off), newest fine flight first (`--imagery` source "nzortho", `server/nzortho.py`) | CC BY 4.0 | "Aerial photos (c) Land Information New Zealand (LINZ) and the councils that commissioned them, CC BY 4.0, data changed" | in use (2026-12-28) |
 | HRDEM mosaic, 1 m DTM (Cloud-Optimised GeoTIFFs, https://canelevation-dem.s3.ca-central-1.amazonaws.com/hrdem-mosaic-1m/) | Natural Resources Canada (CanElevation series) | terrain from z13 down in Canada where LidarBC has none (`server/hrdem.py`) | Open Government Licence - Canada | "Contains information licensed under the Open Government Licence - Canada (Natural Resources Canada, HRDEM - CanElevation Series)" (credits.py) | branch (2026-10-23) |
 | Open-Meteo forecast API | Open-Meteo.com (weather models from national weather services) | real weather, time zone | CC BY 4.0 data, free non-commercial API use | "Weather data by Open-Meteo.com" | in use |
 | Photos of places for add-ons (`server/placephotos.py`, `api.placePhotos`; commons.wikimedia.org, upload.wikimedia.org) | the photographers, via Wikimedia Commons | a photo of a place an add-on shows, made smaller; only when the player turned the setting on | each file's own free licence (CC BY, CC BY-SA, CC0, public domain), passed on with its link | per photo: author, licence and link, shown by the add-on | off by default |
@@ -214,6 +214,77 @@ work used AI assistance. The Polish in-game check covered the interface and key 
 | Mapillary street-level imagery | Mapillary (Meta) | tuning the city generator against real photos | CC BY-SA 4.0, free API token | "Street-level imagery: Mapillary" | planned (reference) |
 | LINZ aerial imagery (`s3://nz-imagery`, read once while developing; not downloaded by the game) | Toitū Te Whenua Land Information New Zealand | New Zealand's roof colour proportions (`NZ_ROOF_PAINTS`): 5,359 roofs in nine towns; only the proportions and median colours are in the code | CC BY 4.0 | "LINZ aerial imagery (CC BY 4.0)" | in use (2026-11-27) |
 | Mapillary street-level imagery (viewed once while developing; no photos kept or distributed) | Mapillary (Meta) | New Zealand's wall colour and material proportions (`NZ_WALL_PAINTS`, `NZ_HOUSE_WALLS`, `NZ_HOUSE_BRICK`): noted by eye for 260 houses in nine towns' suburbs (colours from the 220 not brick) | photos CC BY-SA 4.0; viewing through the API for this use confirmed by Mapillary support (2026-11) | "Building colour proportions derived from street-level imagery on Mapillary (https://www.mapillary.com)" | in use (2026-11-28) |
+
+## New Zealand aerial photos: licensors
+
+The 274 photo flights in `server/nzortho_index.json.gz` (`server/nzortho.py`) are each licensed under CC BY 4.0
+(https://creativecommons.org/licenses/by/4.0/) by the licensors their own STAC collections in LINZ's bucket `nz-imagery` name (all
+274 checked 2026-12-28; the names as written there). The data was changed: the photos are cut, scaled down, reprojected,
+joined with other flights and other imagery, corrected in colour and brightness, and compressed again. The licensors, sorted:
+
+- AAM NZ
+- Auckland Council
+- BOPLASS
+- Buller District Council
+- Canterbury Aerial Imagery Consortium (CAI)
+- Carterton District Council
+- Central Hawke's Bay District Council
+- Central Otago District Council
+- Christchurch City Council
+- CoLAB
+- Dunedin City Council
+- Environment Canterbury
+- Environment Southland
+- Gisborne District Council
+- Greater Wellington Regional Council
+- Grey District Council
+- Hamilton City Council
+- Hastings District Council
+- Hawke's Bay Local Authority Shared Services (HB LASS)
+- Hawke's Bay Regional Council
+- Hurunui District Council
+- Hutt City Council
+- Invercargill City Council
+- Kāpiti Coast District Council
+- Landpro
+- Manawatū District Council
+- Manawatū-Whanganui LASS
+- Marlborough District Council
+- Masterton District Council
+- Napier City Council
+- National Institute of Water and Atmospheric Research
+- Nelson City Council
+- New Plymouth City Council
+- Northland Aerial Imagery Consortium (NAIC)
+- Otago Regional Council
+- Palmerston North City Council
+- Porirua City Council
+- Queenstown Lakes District Council
+- Queenstown-Lakes District Council
+- Rangitīkei District Council
+- Selwyn District Council
+- South Wairarapa District Council
+- Taranaki Regional Consortium
+- Taranaki Regional Council
+- Tararua District Council
+- Tasman District Council
+- Taupō District Council
+- Tauranga City Council
+- Terralink International
+- Thames-Coromandel District Council
+- Timaru District Council
+- Toitū Te Whenua Land Information New Zealand
+- Upper Hutt City Council
+- Waikato District Council
+- Waikato Local Authority Shares Services Limited (Waikato LASS)
+- Waikato Regional Aerial Photography Service (WRAPS)
+- Waimakariri District Council
+- Waimate District Council
+- Wairoa District Council
+- Wellington City Council
+- West Coast Regional Council
+- Westland District Council
+- Whanganui District Council
 
 ## Software and libraries
 

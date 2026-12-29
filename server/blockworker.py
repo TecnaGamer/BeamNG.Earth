@@ -5562,11 +5562,15 @@ def _far_tile_key(lat, lon, tile, zoom, q, ref_zoom, with_sink, layout, tex):
     _gx, _gy, gsize = imagerymod.gutter_square(0.0, 0.0, tile.size, int(tex["px"]))
     if genground.far_enabled(tile.level, gsize, int(tex["px"])) and not tex.get("quick"):
         surf = (*surf, genground.far_key(getattr(_s, "md", None), tex.get("gen_trees")))
+    # (a source that cannot reach the tile is in neither its chain nor its finished tiles' signatures)
+    chain = tuple(imagerymod.place_chain(tex["chain"], lat, lon, imagerymod.box_reach_deg(*tile.bbox)))
+    away = set(tex["chain"]) - set(chain)
+    fin = tuple(sorted((k, v) for k, v in (tex.get("fin") or {}).items() if k not in away))
     return revisit.key("far", *_far_key(lat, lon, tile, zoom, q, ref_zoom, with_sink, layout), tex["px"],
-                       mask[1] if mask else 0, tuple(tex["chain"]), tex["tone"], tex["leaf_on"],
+                       mask[1] if mask else 0, chain, tex["tone"], tex["leaf_on"],
                        seasonmod.season_key(tex["season_mode"], lat), *snowcover.key_parts(tex.get("snow")),
                        bool(tex.get("online")), _s.widths is not None, _s.surface is not None,
-                       *((tuple(sorted(tex["fin"].items())),) if tex.get("fin") else ()), *surf,
+                       *((fin,) if fin else ()), *surf,
                        # (the gas station / bus yard / runway pads painted: the server's snapshot handed in with the
                        # job, earthd.Server.tile_pads; a render before a station's road tile is another texture, tq276)
                        ("pads", surfacemod.pads_key(tex.get("pads"))))

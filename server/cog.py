@@ -464,6 +464,21 @@ class Cog:
     def _fill(self):
         return self.nodata if self.nodata is not None else 0
 
+    def window_reads(self, col0, row0, w, h):
+        """[(start, end)] of the file that read_window(col0, row0, w, h) would read now (its decoded tiles left out)."""
+        c0, r0 = max(0, col0), max(0, row0)
+        c1, r1 = min(self.width, col0 + w), min(self.height, row0 + h)
+        out = []
+        if c1 <= c0 or r1 <= r0:
+            return out
+        for ty in range(r0 // self.tile_h, (r1 - 1) // self.tile_h + 1):
+            idx = [ty * self.tiles_x + tx for tx in range(c0 // self.tile_w, (c1 - 1) // self.tile_w + 1)]
+            if self.tiles is not None:
+                idx = [i for i in idx if self.tiles.get((self.remote, self.level, i)) is None]
+            out += [(int(self.offsets[g[0]]), max(int(self.offsets[i] + self.counts[i]) for i in g))
+                    for g in self._groups(idx)]
+        return out
+
     def read_window(self, col0, row0, w, h, alpha=False):
         """Pixels [row0, row0 + h) x [col0, col0 + w) as a (h, w) array; outside the image: nodata. A multi-band image
         gives its first three bands (RGB), or with alpha its fourth too (0 outside the image: not there)."""

@@ -315,10 +315,14 @@ POLICIES = {
     # British Columbia's lidar DEMs (lidarbc.py): range reads of the Province's open bucket; optional
     "nrs.objectstore.gov.bc.ca": HostPolicy(rate=20.0, burst=40.0, max_conc=6, daily_budget=None, allow_prefetch=True,
                                             offline_ok=True, miss_ttl=None, binary=True, timeout=30.0, optional=True),
-    # New Zealand's aerial photos (nzortho.py): range reads of LINZ's open bucket; optional (the next photo source stands in)
+    # New Zealand's aerial photos (nzortho.py): range reads of LINZ's open bucket; optional (the next photo source stands
+    # in), so a host that does not answer is given up at once and left alone after 3 failures in a row (2026-12-28: with
+    # 30 s, 3 attempts and 5 failures in 30 s its breaker never opened)
     "nz-imagery.s3-ap-southeast-2.amazonaws.com": HostPolicy(rate=20.0, burst=40.0, max_conc=6, daily_budget=None,
                                                              allow_prefetch=True, offline_ok=True, miss_ttl=None,
-                                                             binary=True, timeout=30.0, optional=True),
+                                                             binary=True, timeout=15.0, connect_timeout=4.0,
+                                                             max_attempts=1, breaker_threshold=3, breaker_window=120.0,
+                                                             breaker_open=120.0, optional=True),
     # Canada's lidar terrain model (hrdem.py): range reads of NRCan's COG mosaic; optional (Mapterhorn stands in)
     "canelevation-dem.s3.ca-central-1.amazonaws.com": HostPolicy(rate=20.0, burst=40.0, max_conc=6, daily_budget=None,
                                                                  allow_prefetch=True, offline_ok=True, miss_ttl=None,
