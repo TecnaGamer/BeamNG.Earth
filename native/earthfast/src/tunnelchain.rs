@@ -232,7 +232,9 @@ fn roofless(s: &[f64], gc: &[f64], floor: &[f64], out: &[f64], covered: f64, por
 /// Obor underpass, 171 m under a crossroads, was dug 5.4 m and roofed nowhere, an open pit across it: GitHub #1656).
 /// The ramps are made steeper, up to max_grade, until every street over the line is over its box and each dug stretch
 /// has one; a street still over an open ramp then holds the road at the ground, as a road joining it does, and a
-/// stretch with no roof at all is not dug.
+/// stretch with no roof at all is not dug. A stretch in the open shorter than min_run, but with a street over it there,
+/// is dug too where every street over it then gets its cover (New York's ramp from the Carey Tunnel under West Street,
+/// 100 m of it 3.5 m under a junction: an open trench through the junction's streets).
 #[allow(clippy::too_many_arguments)]
 pub fn buried_floor_flag(s: &[f64], g: &[f64], gc: &[f64], side_l: &[f64], side_r: &[f64], open_cover: f64,
                          need: f64, grade: f64, flat_m: f64, min_run: f64, portals: (bool, bool),
@@ -254,6 +256,8 @@ pub fn buried_floor_flag(s: &[f64], g: &[f64], gc: &[f64], side_l: &[f64], side_
         .collect();
     let mut target = vec![f64::INFINITY; n];
     let mut any = false;
+    let mut short: Vec<(usize, usize)> = Vec::new();        // in the open under a street, but for less than min_run
+    let over = |q: usize| roof.as_ref().is_some_and(|r| r.street.get(q).is_some_and(|&v| v > 0.5));
     let mut i = 0;
     while i < n {
         if !cand[i] {
@@ -275,10 +279,12 @@ pub fn buried_floor_flag(s: &[f64], g: &[f64], gc: &[f64], side_l: &[f64], side_
                 target[q] = gc[q] - need;
             }
             any = true;
+        } else if (i..=j).any(|q| over(q) && gc[q] - floor[q] < open_cover) {
+            short.push((i, j));
         }
         i = j + 1;
     }
-    if !any {
+    if !any && short.is_empty() {
         return (floor, false);
     }
     // (and no lower than `grade` from where a road on the ground joins it: HELD)
@@ -298,11 +304,13 @@ pub fn buried_floor_flag(s: &[f64], g: &[f64], gc: &[f64], side_l: &[f64], side_
     let uncovered = |out: &[f64]| -> Vec<usize> {
         (0..n).filter(|&q| street(q) && floor[q] - out[q] > STREET_DUG_M && gc[q] - out[q] < r.covered).collect()
     };
-    loop {
+    // (the floor for these targets and held samples, the streets over it without their cover, the dug stretches without a
+    // roof, and the targets with the sag they were given)
+    let solve = |mut target: Vec<f64>, held: &[usize]| {
         let mut gr = first;
         let (mut out, mut cut, mut bad);
         loop {
-            out = ramped(s, gc, &floor, &target, &held, grade, gr, portals);
+            out = ramped(s, gc, &floor, &target, held, grade, gr, portals);
             cut = uncovered(&out);
             bad = roofless(s, gc, &floor, &out, r.covered, portals);
             if (cut.is_empty() && bad.is_empty()) || gr >= most - 1e-9 {
@@ -315,7 +323,7 @@ pub fn buried_floor_flag(s: &[f64], g: &[f64], gc: &[f64], side_l: &[f64], side_
         // 60 m beside the next one, in Prague, GitHub #2202)
         for _ in 0..SAG_TRIES {
             let Some(t) = deeper_sag(s, gc, &out, &target, &cut, r.covered) else { break };
-            let o = ramped(s, gc, &floor, &t, &held, grade, gr, portals);
+            let o = ramped(s, gc, &floor, &t, held, grade, gr, portals);
             let c = uncovered(&o);
             if c.len() >= cut.len() {
                 break;
@@ -323,6 +331,27 @@ pub fn buried_floor_flag(s: &[f64], g: &[f64], gc: &[f64], side_l: &[f64], side_
             bad = roofless(s, gc, &floor, &o, r.covered, portals);
             (target, out, cut) = (t, o, c);
         }
+        (target, out, cut, bad)
+    };
+    for (i, j) in short {
+        let mut t = target.clone();
+        for q in i..=j {
+            t[q] = gc[q] - need;
+        }
+        let (_, out, _, bad) = solve(t.clone(), &held);
+        // (a street over an open part of it left as it was, less than STREET_DUG_M deeper, is no gain)
+        let open = (i..=j).any(|q| street(q) && gc[q] - out[q] < r.covered);
+        if !open && !bad.iter().any(|&(a, b)| a <= j && b >= i) {
+            target = t;
+            any = true;
+        }
+    }
+    if !any {
+        return (floor, false);
+    }
+    loop {
+        let (t, mut out, cut, bad) = solve(target, &held);
+        target = t;
         if !cut.is_empty() {
             held.extend(cut);           // (each held once: a held sample is on the hull)
             continue;
@@ -2848,6 +2877,27 @@ mod tests {
             }
         }
         assert!(roofed >= 3, "{}", roofed);
+    }
+
+    #[test]
+    fn a_short_line_in_the_open_under_a_street_goes_below_it() {
+        // New York, West Street: 169 m from one cutting to another, the ground between them flat and 3.5 m over it
+        let s: Vec<f64> = (0..85).map(|i| 2.0 * i as f64).collect();
+        let g: Vec<f64> = s.iter().map(|&v| (v.min(168.0 - v) / 3.0).min(3.5)).collect();
+        let run = |at: &[f64]| {
+            let street: Vec<f64> =
+                s.iter().map(|&v| if at.iter().any(|&c| (v - c).abs() <= 6.0) { 1.0 } else { 0.0 }).collect();
+            let roof = Some(super::Roof { covered: 6.0, max_grade: 0.08, street: &street });
+            super::buried_floor_flag(&s, &g, &g, &g, &g, 4.0, 6.5, 0.06, 2.0, 150.0, (true, true), roof)
+        };
+        let (f, b) = run(&[75.0, 96.0]);
+        assert!(b && s.iter().zip(&f).all(|(&v, &z)| (v - 85.0).abs() > 16.0 || 3.5 - z >= 6.0), "{:?}", f);
+        assert!((1..f.len()).all(|q| (f[q] - f[q - 1]).abs() <= 0.08 * 2.0 + 1e-9), "{:?}", f);
+        // no street over it, or one so near its mouth that no ramp gets below it: as it was
+        for at in [&[][..], &[20.0][..], &[20.0, 85.0][..]] {
+            let (f, b) = run(at);
+            assert!(!b && f.iter().all(|&v| v.abs() < 1e-9), "{:?}: {:?}", at, f);
+        }
     }
 
     #[test]
