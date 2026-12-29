@@ -288,7 +288,8 @@ What it cannot judge:
 - **The game's side.** Changed Lua and UI files are named in a note, and a change of nothing else is exit status 2.
 - **The server's Rust kernel**, unless you pass `--build`: the module in the repository is not rebuilt in a pull request, so
   without it both sides would run the old one. `--build` compiles both sides (minutes the first time, kept in
-  `~/.cache/beamng-earth-worldlab-kernels`) and needs Rust.
+  `~/.cache/beamng-earth-worldlab-kernels`) and needs Rust. With rustup, a `rust-toolchain.toml` in one of the two commits picks the
+  compiler, which rustup may download.
 - **Other versions of the Python packages.** Both sides run with those installed here, so a change of `server/requirements.txt` is
   never a pass. To see what they do, `capture` a pack, install them, `capture` it again into another folder and `compare` the two.
 - **A change that reads other map data** than the pack holds. Make a pack with that code.

@@ -2425,7 +2425,7 @@ class PrTest(Base):
 
     def test_the_other_code_gets_no_keys(self):
         self.made()
-        keys = {"MYSQL_PWD": "x", "AZURE_STORAGE_CONNECTION_STRING": "x", "ALL_PROXY": "me:pw@host:1", "DBPWD": "x", "DATABASE_DSN": "x", "CONN": "Server=a;Password=b", "GIT_CONFIG_PARAMETERS": "'http.extraheader=x'",
+        keys = {"MYSQL_PWD": "x", "AZURE_STORAGE_CONNECTION_STRING": "x", "ALL_PROXY": "me:pw@host:1", "DBPWD": "x", "DB_PW": "x", "GITHUBPAT": "x", "JWT": "x", "AZURE_SAS": "x", "SLACK_HOOK_URL": "x", "DATABASE_DSN": "x", "CONN": "Server=a;Password=b", "GIT_CONFIG_PARAMETERS": "'http.extraheader=x'",
                 "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "http.extraheader", "GIT_CONFIG_VALUE_0": "x"}
         env = {**keys, "PWD": "/here", "OLDPWD": "/there", "GH_TOKEN": "t", "AWS_SECRET_ACCESS_KEY": "k", "SSH_AUTH_SOCK": "/s", "DB_URL": "db://me:pw@host/x", "http_proxy": "http://me:pw@host:1",
                "HTTPS_PROXY": "http://host:1", "NO_PROXY": "a.org", "BNE_UNDERPASS": "0", "GIT_DIR": "/g", "CARGO_HOME": "/c"}
