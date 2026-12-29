@@ -1720,17 +1720,31 @@ position; vehicles see water they drive into, but not water that appears around 
   seams. Under ice a lake is also what the photo has as dark as water and little greener than blue (`LAKE_GB`), which
   the snow would take for a wood; with the lake open such texels keep their look. A texel whose cell has next to no
   water itself (`LAKE_SOME`) is no lake's: it is a brook or a wood's shade.
-  Known limits, all of the 445 m cells: dark woods and shade in a cell that is part water turn white with its frozen
-  lake; a pond the pack does not show stays dark, and so does a long lake narrower than about 700 m away from a wide
-  one; and a river whose own 3 x 3 cells are 0.3 to 0.5 water or more (reaches wider than about half a kilometre: the
-  lower Danube, the Mississippi at St. Louis) counts as still water, wholly or partly. Counting every cell within two
-  of a wide body as its shore was tried and dropped: it froze the Rhine at Cologne and the Danube at Vienna. A pack of
-  the same JRC data at about 55 m would place the shores; it is not built. The sea and other rivers stay open, and so
-  does a lake where no snow lies. The snow pack's rows have no lake ice yet (six columns: read as open). A texture's
-  key has only the ice it can show (`snowcover._look_of`): none for a texture without a water mask and without a lake
-  in the water share pack (`snow_lakes_in`), no wide lakes' share without a wide lake, and no row more than 300 m of
-  height from its ground (`snow_ice_as_read`); the picture is made from the same clamped rows. The water objects near
-  the player do not freeze.
+  **Woods in a lake's cells** (`SnowLook::wood`): an island or a wooded shore in a cell that is part water is as dark
+  and as smooth in the summer photo as the lake, but it stands out of it. A texel is wood where the ground lies more
+  than about 3 m above the lowest within 235 m, its photo is greener than red and hardly bluer than green, and both hold
+  for more than half of the texels within 30 m. Once the lake freezes such a texel is land, with the land's snow; as
+  long as it is open nothing changes. The heights are a read of their own (`snowcover.lake_ground`: elevations 45 m
+  apart, to 240 m past the texture on every side, from DEM tiles at most a zoom finer than its level's), for a far
+  tile's own nodes are up to 350 m apart and end at its edge: from such nodes a steep shore's height reaches out over
+  the ice. A texture wider than 11.5 km has them farther apart; the rule fades out from 60 m on, and one wider than 25.6
+  km (drawn beyond roughly 20 to 40 km) has none. It is read only for a texture that has a frozen lake to draw and no
+  map mask. Where the rule cannot tell (no heights, low ground, no green) the texel stays ice.
+  **Across longitude 180:** `box_of` gives west > east there, and every window is cut from that box: the water share
+  pack is read on both sides and joined, the leaf pack's and the snow field's columns wrap, and `look` counts its
+  longitudes on from the west edge. It had been one box round the whole parallel, 1.5 GB of the pack for a 6 km square.
+  Known limits, most of them of the 445 m cells: low, small or bare islands and shores (under about 3 m high or 60 m
+  wide) and woods in textures too wide for the rule still turn white with their lake, and so does shade; steep green
+  ground at a shore is drawn as land also where the satellite shows it white with snow; a pond the pack does not show
+  stays dark, and so does a long lake narrower than about 700 m away from a wide one; and a river whose own 3 x 3 cells
+  are 0.3 to 0.5 water or more (reaches wider than about half a kilometre: the lower Danube, the Mississippi at St.
+  Louis) counts as still water, wholly or partly. Counting every cell within two of a wide body as its shore was tried
+  and dropped: it froze the Rhine at Cologne and the Danube at Vienna. A pack of the same JRC data at about 55 m would
+  place the shores; it is not built. The sea and other rivers stay open, and so does a lake where no snow lies. The snow
+  pack's rows have no lake ice yet (six columns: read as open). A texture's key has only the ice it can show
+  (`snowcover._look_of`): none for a texture without a water mask and without a lake in the water share pack
+  (`snow_lakes_in`), no wide lakes' share without a wide lake, and no row more than 300 m of height from its ground
+  (`snow_ice_as_read`); the picture is made from the same clamped rows. The water objects near the player do not freeze.
 - **Rivers (2026-10-13):** Overture `river` / `stream` polygons (not drains or ditches; canals with
   locks broke into dozens of 16 m tiles, so they wait for River objects). Their level follows the DEM
   pixel by pixel: the DEM every 4th pixel, the lowest of the 3 x 3 samples around (the flattened
