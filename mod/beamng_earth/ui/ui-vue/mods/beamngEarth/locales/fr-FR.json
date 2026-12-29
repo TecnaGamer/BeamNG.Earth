@@ -1092,7 +1092,7 @@
   "settings.item.navLimit.name": "Panneau de limitation de vitesse",
   "settings.item.navVoice.desc": "Ce que vous entendez avant une manœuvre sur un itinéraire GPS. La voix est celle de votre système. S’il n’en a pas pour votre langue, un signal sonore est joué à la place.",
   "settings.item.navVoice.name": "Annonces de guidage",
-  "settings.item.navVoiceName.desc": "La voix qui lit les instructions, parmi celles que votre système propose pour votre langue. Auto en choisit une pour vous.",
+  "settings.item.navVoiceName.desc": "La voix qui lit les annonces, parmi celles que votre système propose pour votre langue. Auto en choisit une pour vous.",
   "settings.item.navVoiceName.name": "Voix du GPS",
   "settings.item.navVoiceSpeed.desc": "La vitesse à laquelle la voix parle. 100 correspond à sa vitesse normale.",
   "settings.item.navVoiceSpeed.name": "Vitesse de la voix du GPS (%)",

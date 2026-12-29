@@ -1085,7 +1085,7 @@
   "settings.item.navLimit.name": "Speed limit sign",
   "settings.item.navVoice.desc": "What you hear before a turn on a GPS route. The voice is your system's; where it has none for your language, a chime is played instead.",
   "settings.item.navVoice.name": "Turn announcements",
-  "settings.item.navVoiceName.desc": "The voice that reads the turns aloud: the ones your system has for your language. Auto picks one for you.",
+  "settings.item.navVoiceName.desc": "The voice that reads the turns aloud, one of those your system has for your language. Auto picks one for you.",
   "settings.item.navVoiceName.name": "GPS voice",
   "settings.item.navVoiceSpeed.desc": "How fast the voice speaks. 100 is its normal speed.",
   "settings.item.navVoiceSpeed.name": "GPS voice speed (%)",

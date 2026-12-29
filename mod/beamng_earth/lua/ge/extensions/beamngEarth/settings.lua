@@ -705,7 +705,7 @@ function M.commit()
     M.persist()
     return true, {}
   end
-  if pendingLampSave then lampSaveError = 'Street lamp settings could not be saved. They apply until the game closes.' end
+  if pendingLampSave then lampSaveError = 'The last slider changes could not be saved. They apply until the game closes.' end
   local back = {}
   for _, k in ipairs(M.RESTART_KEYS) do
     if M._persisted[k] ~= nil and values[k] ~= M._persisted[k] then values[k] = M._persisted[k]; back[#back + 1] = k end

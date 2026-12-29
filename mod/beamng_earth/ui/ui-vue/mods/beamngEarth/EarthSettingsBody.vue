@@ -63,10 +63,10 @@
       <!-- the GPS voice: the system's voices for the language (gpsVoice.js); one that is gone shows as Auto, as it is used -->
       <BngSelect
         v-else-if="item.type === 'voice'"
-        :value="voices.includes(config[item.id]) ? config[item.id] : ''"
+        :value="shownVoice(item)"
         :options="voiceChoices"
         :config="languageOptionConfig"
-        @valueChanged="val => selectOption(item, val)"
+        @valueChanged="val => chooseVoice(item, val)"
       />
       <div v-else-if="item.type === 'voicetest'" class="earth-inline">
         <span v-if="config.navVoice === 'voice' && !voices.length" class="earth-value">{{ t('settings.noVoice') }}</span>
@@ -219,6 +219,9 @@ const languageOptionConfig = { value: option => option.value, label: option => o
 // the GPS voice's list: read again when the browser has more voices, or the language changed
 const voices = ref([])
 const voiceChoices = computed(() => [{ value: "", label: t("settings.option.auto") }, ...voices.value.map(name => ({ value: name, label: name }))])
+const shownVoice = item => voices.value.includes(config.value[item.id]) ? config.value[item.id] : ""
+// (only a choice of the player's: a list that arrives late, or another language's, must not write over the saved voice)
+function chooseVoice(item, val) { if (val !== shownVoice(item)) selectOption(item, val) }
 const readVoices = () => { voices.value = voiceNames(language.value) }
 watch(language, readVoices, { immediate: true })
 let voicesOff = null
