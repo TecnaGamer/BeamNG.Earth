@@ -5113,7 +5113,16 @@ class Server:
             return
         reach = self.layout.block * heightmap.SQUARE / 2 + IMG_WARM_MARGIN
         pts = tree.points_at(WARM_STEPS_S) if tree is not None else [(x + vx * t, y + vy * t) for t in WARM_STEPS_S]
-        self.imagery.warm(anchor.frame, pts, reach, self.layout.block * heightmap.SQUARE / BASE_RENDER_PX)
+        rock = self.rock_photo
+        self.imagery.warm(anchor.frame, pts, reach, self.layout.block * heightmap.SQUARE / BASE_RENDER_PX,
+                          **({"rock": rock} if rock else {}))
+
+    @functools.cached_property
+    def rock_photo(self):
+        """The photo the rock's colour comes from (cliffcolors.rock_source), () with the rock off."""
+        import cliffcolors
+        import cliffsettings
+        return cliffcolors.rock_source() if cliffsettings.SETTINGS.projected else ()
 
     def _warm_loop(self):
         while True:

@@ -573,126 +573,26 @@ class WallTest(unittest.TestCase):
             self.assertLess(np.ptp(grey['colors'][:, :3].mean(axis=0)), 1)
             np.testing.assert_array_equal(wall['positions'], grey['positions'])
 
-    def test_the_edge_of_a_regional_photo_waits_for_the_worldwide_one(self):
-        """New Zealand's aerial photos (nzortho) come first in the chain and are black past a flight's edge: such a tile
-        on disk is no photo of the wall. The worldwide photo fills it, and is waited for."""
+    def test_a_wall_takes_its_colour_from_sentinel_2_behind_aerial_photos_too(self):
         import tempfile
-        import imagery
-        from PIL import Image
-        chain = 'nzortho,eox2016'
-        _, _, south, west, north, east = geotiles.info(self.tile.gx, self.tile.gy, self.tile.z)
-
-        def regional(cache, colour):
-            x0, y0 = imagery.mercator_px(float(north), float(west), 17)
-            x1, y1 = imagery.mercator_px(float(south), float(east), 17)
-            for x in range(int(x0 // 256), int(x1 // 256) + 1):
-                for y in range(int(y0 // 256), int(y1 // 256) + 1):
-                    folder = Path(cache, 'imagery', 'nzortho', '17', str(x))
-                    folder.mkdir(parents=True, exist_ok=True)
-                    Image.new('RGB', (8, 8), colour).save(folder / f'{y}.jpg')
-
-        everywhere = imagery.dc_replace(imagery.SOURCES['nzortho'], bounds=(-90.0, -180.0, 90.0, 180.0))
-        with patch.dict(imagery.SOURCES, nzortho=everywhere):
-            with tempfile.TemporaryDirectory() as cache:
-                regional(cache, (0, 0, 0))
-                _, b, waiting = self.photo_wall(cache, chain)
-                self.assertFalse(b.kept_until()[0])
-                self.assertEqual(len(waiting), 1)
-                self.photos(cache, 'eox2016')
-                wall, b, waiting = self.photo_wall(cache, chain)
-                self.assertEqual((b.kept_until(), waiting), ((True, None), []))
-                self.assertGreater(np.ptp(wall['colors'][:, :3].mean(axis=0)), 5, "the worldwide photo's colour")
-            with tempfile.TemporaryDirectory() as cache:
-                regional(cache, (150, 100, 60))     # (a flight over the whole wall: nothing to wait for)
-                _, b, waiting = self.photo_wall(cache, chain)
-                self.assertEqual((b.kept_until(), waiting), ((True, None), []))
-
-    def test_only_the_photo_the_near_ground_shows_ends_the_wait(self):
-        """A coarser zoom or a later source colours the wall meanwhile. Kept is one answer, whatever else came first."""
-        import tempfile
-        import imagery
-        finest = imagery.SOURCES['bngs2fine'].max_zoom
-        other = (170, 150, 120)
         with tempfile.TemporaryDirectory() as cache:
-            self.photos(cache, 'bngs2', zooms=[finest])
-            want, b, waiting = self.photo_wall(cache)
+            self.photos(cache, 'bngs2')
+            want, _, _ = self.photo_wall(cache)
+            self.photos(cache, 'usgs', colour=(60, 100, 150))
+            wall, b, waiting = self.photo_wall(cache, 'naipusda,bngs2,usgs,bngs2fine,eox2016')
             self.assertEqual((b.kept_until(), waiting), ((True, None), []))
-        for early in (dict(store='bngs2', zooms=[finest - 1]), dict(store='eox2016')):
-            with self.subTest(early=early), tempfile.TemporaryDirectory() as cache:
-                self.photos(cache, colour=other, **early)
-                wall, b, waiting = self.photo_wall(cache)
-                self.assertFalse(b.kept_until()[0], "its own photo is still to come")
-                self.assertEqual(len(waiting), 1)
-                self.assertGreater(np.ptp(wall['colors'][:, :3].mean(axis=0)), 5, "coloured meanwhile")
-                self.photos(cache, 'bngs2', zooms=[finest])
-                wall, b, waiting = self.photo_wall(cache)
-                self.assertEqual((b.kept_until(), waiting), ((True, None), []))
-                np.testing.assert_array_equal(wall['colors'], want['colors'])
-        with tempfile.TemporaryDirectory() as cache:    # (the first has none there: the second's is the answer)
-            self.photos(cache, 'bngs2', missing=True)
+            np.testing.assert_array_equal(wall['colors'], want['colors'])
+        with tempfile.TemporaryDirectory() as cache:    # (without the project's packs: EOX's mosaic)
             self.photos(cache, 'eox2016')
-            _, b, waiting = self.photo_wall(cache)
+            wall, b, waiting = self.photo_wall(cache, 'usgs,eox2016')
             self.assertEqual((b.kept_until(), waiting), ((True, None), []))
-
-    def test_a_source_that_does_not_draw_the_near_ground_is_not_waited_for(self):
-        """Without the generated ground, in the US: USGS stands before Sentinel-2's enlarged tiles (bngs2fine), and
-        bngs2 before it draws only the far rings: its finest tile may never come."""
-        import tempfile
-        chain = 'bngs2,usgs,bngs2fine,eox2016'
-        with tempfile.TemporaryDirectory() as cache:
-            self.photos(cache, 'bngs2', zooms=[10], colour=(60, 100, 150))
-            _, b, waiting = self.photo_wall(cache, chain)
-            self.assertEqual(len(waiting), 1)
-            self.photos(cache, 'usgs', zooms=[16])
-            wall, b, waiting = self.photo_wall(cache, chain)
-            self.assertEqual((b.kept_until(), waiting), ((True, None), []))
-            mean = wall['colors'][:, :3].mean(axis=0)
-            self.assertGreater(mean[0], mean[2], "USGS's colour, not the coarse tile's")
-
-    def test_lone_dark_and_bright_pixels_are_the_photos_own(self):
-        """A regional photo has black shadows and white rock: only a whole area of it is past the flight's edge."""
-        import tempfile
-        import cliffcolors
-        import imagery
-        from PIL import Image
-        photo = np.full((64, 64, 3), (150, 100, 60), np.uint8)
-        photo[20, 20] = 0
-        photo[40, 40] = 255
-        gone = photo.copy()
-        gone[:32] = 0
-        lit = photo.copy()
-        lit[:32] = 255
-        south, west, north, east = (float(v) for v in geotiles.info(self.tile.gx, self.tile.gy, self.tile.z)[2:])
-        x, y = np.floor(np.array(imagery.mercator_px((south + north) / 2, (west + east) / 2, 17)) / 256)
-        # (the texel centres of rows 20, 40 and 10 at columns 20, 40 and 10, as latitudes and longitudes)
-        at = np.array([20.5, 40.5, 10.5]) / 64
-        size = 2. ** 17
-        lon = ((x + at) / size * 360. - 180.)[None]
-        lat = np.degrees(np.arctan(np.sinh(np.pi * (1. - 2. * (y + at) / size))))[None]
-        for nodata, image, want in (("black", photo, [1, 1, 1]), ("black", gone, [0, 1, 0]), ("black", lit, [1, 1, 1]),
-                                    ("white", photo, [1, 1, 1]), ("white", lit, [0, 1, 0])):
-            src = imagery.dc_replace(imagery.SOURCES['nzortho'], bounds=(-90.0, -180.0, 90.0, 180.0), nodata=nodata)
-            with self.subTest(nodata=nodata, want=want), patch.dict(imagery.SOURCES, nzortho=src), \
-                    tempfile.TemporaryDirectory() as cache:
-                folder = Path(cache, 'imagery', 'nzortho', '17', str(int(x)))
-                folder.mkdir(parents=True)
-                Image.fromarray(image).save(folder / f'{int(y)}.png')
-                (folder / f'{int(y)}.png').rename(folder / f'{int(y)}.jpg')     # (exact pixels: read by content)
-                seen = np.zeros((1, 3), bool)
-                rgb = cliffcolors._samples(cache, lat, lon, ('nzortho', 'eox2016'), seen)
-                np.testing.assert_array_equal(seen, np.array([want], bool))
-                self.assertFalse(rgb[0, :2].any(), "no colour from a black or a white pixel")
-                self.assertEqual(cliffcolors.photo_expected(cache, lat, lon, seen, ('nzortho', 'eox2016')),
-                                 not all(want), "past the edge the worldwide photo is waited for")
+            np.testing.assert_array_equal(wall['colors'], want['colors'])
 
     def test_a_place_without_any_photo_is_kept_for_a_day(self):
         import tempfile
         import time
         with tempfile.TemporaryDirectory() as cache:
             self.photos(cache, 'bngs2', missing=True)
-            _, b, waiting = self.photo_wall(cache)
-            self.assertEqual(len(waiting), 1, "the other worldwide source was not asked yet")
-            self.photos(cache, 'eox2016', missing=True)
             _, b, waiting = self.photo_wall(cache)
             self.assertEqual((b.kept_until(), waiting), ((True, None), []), "no open build is told: the road skin's")
             self.assertEqual(len(self.until), 1)

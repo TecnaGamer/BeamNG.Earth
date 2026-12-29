@@ -383,6 +383,8 @@ EXPORT_MAX_SIDE = 2
 WARM_RETRY_S = (30.0, 120.0, 600.0)
 WARM_HOST_RETRY_S = 120.0
 WARM_DEFERRED_S = 5.0
+ROCK_WARM_M = 12000.0               # the rock's photo is fetched this far round the player (warm: rock)
+ROCK_AGAIN_S = 60.0
 WARM_RETRY_MAX = 4096               # failed keys remembered at most (the oldest dropped)
 SHARP_FALLBACK_ZOOM = 14            # Imagery.sharp_zoom while unknown (Sentinel-2's native zoom, everywhere)
 SHARP_PROBE_ALL = os.environ.get("BNGE_SHARP_PROBE_ALL") == "1"
@@ -801,6 +803,8 @@ class Imagery:
         self._fin_sigs = {}                 # source name -> its finished tiles' settings hash (_fin_sig)
         self._lru = OrderedDict()           # (source, z, x, y) -> Tile, or None (404)
         self._export_locks = {}             # export parent -> its fetch lock (_download_export)
+        self._rock_near = (None, [])        # rock_keys' last answer
+        self._rock_again = 0.0              # warm(): an unchanged list of rock photos is looked at again then
         self._warm_want = []                # warm(): lazy tiles ahead of the player, nearest first
         self._warm_cv = threading.Condition()
         self._warm_thread = None
@@ -1675,17 +1679,40 @@ class Imagery:
                 return True
         return True
 
-    def warm(self, frame, points, radius, texel_m):
+    def rock_keys(self, lat, lon, rock):
+        """The tiles (src, z, x, y), nearest first, of the photo rock (cliffcolors.rock_source) within ROCK_WARM_M of a
+        place. [] where the chain has no such source."""
+        store, z = rock
+        src = next((s for s in self.chain if store_of(s) == store), None)
+        if src is None or abs(lat) > MAX_LAT - 1.0:
+            return []
+        fx, fy = mercator_px(lat, lon, z)
+        x, y = int(fx // TILE), int(fy // TILE)
+        if self._rock_near[0] != (src, z, x, y):
+            r = int(ROCK_WARM_M / (ground_res(lat, z) * TILE)) + 1
+            n = 1 << z
+            around = sorted((dnp.sq(i) + dnp.sq(j), j, i) for j in range(-r, r + 1) for i in range(-r, r + 1))
+            self._rock_near = (src, z, x, y), [(src, z, (x + i) % n, y + j) for _, j, i in around if 0 <= y + j < n]
+        return self._rock_near[1]
+
+    def warm(self, frame, points, radius, texel_m, rock=None):
         """Fetch the lazy sources' tiles ahead of the player (one background thread, nearest first): the
         tiles at the zoom of `texel_m` m texels (the block's base photo) within `radius` m of the ENU
-        points (the player's path, in order). Replaces the previous list (the player moved on)."""
+        points (the player's path, in order). Replaces the previous list (the player moved on). rock: the photo of the
+        rock's colour (cliffcolors.rock_source), its tiles round the first point before the others: one pack holds
+        some 20 miles of it, and what the ground or the far field fetched already is not fetched again."""
         if not points:
             return
         pts = np.asarray(points, float)
         lat, lon, _ = frame.enu_to_geodetic(pts[:, 0], pts[:, 1], np.zeros(len(pts)))
-        want = self.route_keys(lat, lon, radius, texel_m)
+        lazy = self.route_keys(lat, lon, radius, texel_m)
+        want = (self.rock_keys(float(lat[0]), float(lon[0]), rock) if rock else []) + lazy
         if not want:
             return
+        now = time.monotonic()
+        if not lazy and want == self._warm_want and now < self._rock_again:
+            return                          # (the same rock photos as at the last pose: looked at a moment ago)
+        self._rock_again = now + ROCK_AGAIN_S
         with self._warm_cv:
             self._warm_want = want
             if self._warm_thread is None:

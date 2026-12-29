@@ -35,7 +35,7 @@ class RockHueTest(unittest.TestCase):
         """Sentinel-2 round the place; paint(rows, columns) -> RGB of a tile's pixels, or one colour."""
         from PIL import Image
         cliffcolors._tile.cache_clear()
-        zoom = imagery.SOURCES['bngs2fine'].max_zoom
+        zoom = cliffcolors.rock_source()[1]
         x0, y0 = imagery.mercator_px(LAT + .03, LON - .03, zoom)
         x1, y1 = imagery.mercator_px(LAT - .03, LON + .03, zoom)
         for x in range(int(x0 // 256), int(x1 // 256) + 1):
@@ -49,8 +49,8 @@ class RockHueTest(unittest.TestCase):
                 rgb[:] = paint(*np.mgrid[:256, :256]) if callable(paint) else paint
                 Image.fromarray(rgb).save(path / f'{y}.jpg', format='PNG')
 
-    def tint(self, texel=1.):
-        rgb, missing = cliffcolors.rock_field(self.cache, self.lat, self.lon, texel)
+    def tint(self):
+        rgb, missing = cliffcolors.rock_field(self.cache, self.lat, self.lon)
         return cliffcolors.rock_tint(rgb), missing
 
     def assertHue(self, tint, colour, delta=.02):
@@ -67,7 +67,7 @@ class RockHueTest(unittest.TestCase):
     def test_near_and_far_show_the_same_colour(self):
         self.photo(lambda y, x: np.where((x // 16 + y // 16)[..., None] % 2, RED, CREAM))
         near, _ = self.tint()
-        far = farcliffs._rock_tint(self.cache, self.lat, self.lon, 4.)
+        far = farcliffs._rock_tint(self.cache, self.lat, self.lon)
         np.testing.assert_allclose(far * farcliffs.ROCK_FACTOR, near, rtol=1e-12)
         self.assertGreater(np.ptp(near[:, 2] / near[:, 0]), .05, "the field follows the ground")
 
@@ -116,7 +116,7 @@ class RockHueTest(unittest.TestCase):
     def test_a_far_tile_without_its_photo_is_neutral_and_not_kept(self):
         def far():
             with revisit.scope() as inputs:
-                tint = farcliffs._rock_tint(self.cache, self.lat, self.lon, 4.)
+                tint = farcliffs._rock_tint(self.cache, self.lat, self.lon)
             return tint * farcliffs.ROCK_FACTOR, inputs.kept_until()
         tint, kept = far()
         np.testing.assert_allclose(tint, 207.)
@@ -137,15 +137,146 @@ class RockHueTest(unittest.TestCase):
         np.testing.assert_allclose(tint, 207.)
         self.assertEqual(missing, 0)
 
-    def test_the_photo_sources_key_a_kept_far_tile(self):
+    def test_the_rocks_photo_keys_a_kept_far_tile_and_wall(self):
         import cliffsettings
         import farrestore
-        keys = set()
-        with patch.object(cliffsettings, 'SETTINGS', cliffsettings.CliffSettings(projected=True)):
-            for chain in ('', 'bngs2,bngs2fine', 'usgs,bngs2'):
-                with patch.dict(os.environ, {cliffcolors.PHOTO_CHAIN_ENV: chain}):
-                    keys.add(farrestore.key('base', 256, 20))
-        self.assertEqual(len(keys), 3)
+        settings = cliffsettings.CliffSettings(projected=True)
+
+        def keys(chain):
+            with patch.dict(os.environ, {cliffcolors.PHOTO_CHAIN_ENV: chain}):
+                return farrestore.key('base', 256, 20), settings.content_parts
+        with patch.object(cliffsettings, 'SETTINGS', settings):
+            sentinel = keys('bngs2,bngs2fine,eox2016')
+            self.assertEqual(len({keys('')[0], sentinel[0], keys('usgs,eox2016')[0]}), 3)
+            self.assertEqual(keys('naipusda,naip,bngs2,usgs,bngs2fine,eox2016'), sentinel, "aerial photos: the same rock")
+            with patch.dict(imagery.SOURCES, {n: imagery.dc_replace(imagery.SOURCES[n], max_zoom=13)
+                                              for n in ('bngs2', 'bngs2fine')}):
+                self.assertNotEqual(keys('bngs2,bngs2fine,eox2016'), sentinel, "another zoom")
+
+    def test_one_zoom_whatever_the_packs_reach(self):
+        for finest, limits, want in ((12, (), 12), (13, (), 13), (14, ((14, 50.),), 13), (13, ((13, 60.),), 12)):
+            src = imagery.dc_replace(imagery.SOURCES['bngs2'], max_zoom=finest, zoom_max_lat=limits)
+            with self.subTest(finest=finest, limits=limits), patch.dict(imagery.SOURCES, bngs2=src):
+                self.assertEqual(cliffcolors.rock_source(), ('bngs2', want))
+
+    def test_aerial_photos_on_disk_change_nothing(self):
+        from PIL import Image
+        self.photo(RED)
+        want, _ = self.tint()
+        for store, zoom in (('naipusda', 17), ('usgs', 16), ('usgs', 13)):
+            x, y = (int(v // 256) for v in imagery.mercator_px(LAT, LON, zoom))
+            for i in range(x - 8, x + 9):
+                path = Path(self.cache, 'imagery', store, str(zoom), str(i))
+                path.mkdir(parents=True)
+                for j in range(y - 8, y + 9):
+                    Image.new('RGB', (8, 8), (230, 209, 171)).save(path / f'{j}.jpg')
+        with patch.dict(os.environ, {cliffcolors.PHOTO_CHAIN_ENV: 'naipusda,bngs2,usgs,bngs2fine,eox2016'}):
+            tint, missing = self.tint()
+        self.assertEqual(missing, 0)
+        np.testing.assert_array_equal(tint, want)
+
+    def test_a_shared_edge_is_equal_whatever_order_the_photos_arrive_in(self):
+        """Two tiles on either side of a photo tile's edge, one photo coming before the other: a wall is neutral and not
+        kept until all its colour reads is there, then both agree."""
+        zoom = cliffcolors.rock_source()[1]
+        x, y = imagery.mercator_px(LAT, LON, zoom)
+        edge = np.ceil(x / 256) / 2 ** zoom * 360 - 180
+        half = np.linspace(0, .003, 13)
+        west, east = (np.meshgrid(LAT + np.linspace(0, .003, 25), lon, indexing='ij')
+                      for lon in (edge - half[::-1], edge + half))
+
+        def field(tile):
+            return cliffcolors.rock_field(self.cache, tile[0].ravel(), tile[1].ravel())
+        got = []
+        for first in (0, 1):
+            self.photo(lambda y, x: np.where((x // 16 + y // 16)[..., None] % 2, RED, CREAM))
+            files = sorted(Path(self.cache).rglob('*.jpg'))
+            later = [f for f in files if (int(f.parent.name) >= x // 256 + 1) == bool(first)]
+            self.assertTrue(later and len(later) < len(files))
+            held = {f: f.read_bytes() for f in later}
+            for f in later:
+                f.unlink()
+            for tile in (west, east):
+                rgb, missing = field(tile)
+                self.assertEqual(missing, 2)
+                np.testing.assert_array_equal(rgb, np.tile(cliffcolors.ROCK_NEUTRAL, (len(rgb), 1)))
+            for f, data in held.items():
+                f.write_bytes(data)
+            (a, ma), (b, mb) = field(west), field(east)
+            self.assertEqual((ma, mb), (0, 0))
+            np.testing.assert_array_equal(a.reshape(25, 13, 3)[:, -1], b.reshape(25, 13, 3)[:, 0])
+            got.append((a, b))
+        np.testing.assert_array_equal(got[0], got[1])
+
+    def test_dark_red_rock_keeps_its_hue(self):
+        self.photo((80, 42, 30))
+        tint, _ = self.tint()
+        self.assertHue(tint, (80, 42, 30), 1e-6)
+        self.assertLess(tint.max(), 207.)
+        self.photo((14, 8, 6))      # (as good as black: the photo's noise, no hue)
+        self.assertLess(np.ptp(self.tint()[0], axis=1).max(), 1.)
+
+    def test_dry_grass_beside_grey_rock_hardly_tints_it(self):
+        """Cream has dry grass's hue: only among grey rock, or in green land, is it grass."""
+        grass, green = (200, 172, 130), (90, 120, 60)
+        def spots(rest):
+            return lambda y, x: np.where((x // 24 % 3 == 0)[..., None] & (y // 24 % 3 == 0)[..., None], grass, rest)
+        for rest in (GREY, green):
+            self.photo(spots(rest))
+            tint = self.tint()[0]
+            self.assertLess((1. - tint.min(axis=1) / tint.max(axis=1)).max(), .12)
+        self.photo(spots(RED))
+        tint = self.tint()[0]
+        saturation = 1. - tint.min(axis=1) / tint.max(axis=1)
+        self.assertGreater(saturation.min(), .3, "red rock with cream bands keeps both")
+        self.assertGreater(np.ptp(saturation), .1)
+
+    def test_the_photo_is_fetched_once_round_the_player_and_a_failure_is_not_hammered(self):
+        import time
+        import geodesy
+        import netfetch
+        zoom, asked, down = cliffcolors.rock_source()[1], [], [True]
+
+        im = imagery.Imagery(self.cache, ('naipusda', 'bngs2', 'usgs', 'bngs2fine', 'eox2016'),
+                             fetcher=netfetch.Fetcher(offline=True))
+        self.addCleanup(im.close)
+
+        def download(src, z, x, y):
+            if imagery.store_of(src) != 'bngs2':
+                return None
+            asked.append((z, x, y))
+            if down[0]:
+                raise imagery.ImageryError('no answer')
+            for i in range(x >> 3 << 3, (x >> 3 << 3) + 8):         # (a pack's tiles)
+                for j in range(y >> 3 << 3, (y >> 3 << 3) + 8):
+                    path = Path(im._paths(src, z, i, j)[0])
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(b'x')
+        frame, source = geodesy.EnuFrame(LAT, LON), cliffcolors.rock_source()
+        with patch.object(im, '_download', download), patch.object(im, 'route_keys', return_value=[]):
+            def settle():
+                for _ in range(100):
+                    n = len(asked)
+                    time.sleep(.03)
+                    if len(asked) == n:
+                        return
+            im.warm(frame, [(0., 0.)], 300., 1., rock=source)
+            settle()
+            keys = im.rock_keys(LAT, LON, source)
+            self.assertEqual(sorted(asked), sorted(k[1:] for k in keys), "each tile once while the host is down")
+            for step in range(20):              # (poses: the same list, then a new one)
+                im.warm(frame, [(step * 400., 0.)], 300., 1., rock=source)
+            settle()
+            self.assertLess(len(asked), 2 * len(keys))
+            down[0] = False
+            asked.clear()
+            im._warm_failed.clear()
+            im._rock_again = 0.
+            im._warm_want = []
+            im.warm(frame, [(0., 0.)], 300., 1., rock=source)
+            settle()
+            self.assertEqual(len(asked), len({(x >> 3, y >> 3) for _, _, x, y in keys}), "a request a pack")
+            self.assertEqual({k[1] for k in keys}, {zoom})
 
 
 if __name__ == '__main__':
