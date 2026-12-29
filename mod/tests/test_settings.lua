@@ -1384,6 +1384,29 @@ do
   beamngEarth_core = { mapDataDate = function() return '2026-12-16' end }
   T.check(settings.uiMapState().mapDate == '2026-12-16', "the world's map data date for the maps")
   beamngEarth_core = core
+  -- the 2D map's places and city border (GitHub #2236)
+  T.check(settings.uiMapExtras('places', 48, 11, 16, 1).error, 'without the core: said')
+  local asks = {}
+  beamngEarth_core = { requestMapExtras = function(id, what, lat, lon, zoom, r)
+      if #asks == 2 then return false end
+      asks[#asks + 1] = { id, what, lat, lon, zoom, r } return true end,
+    takeMapExtras = function(id) return { rows = { id } } end }
+  local first, second = settings.uiMapExtras('places', 48, 11, 16, 1.5), settings.uiMapExtras('border', 48, 11, 11, 1)
+  T.check(first.id and second.id and first.id ~= second.id, 'each ask its own number')
+  T.check(asks[1][2] == 'places' and asks[1][6] == 1.5 and asks[2][2] == 'border', 'handed on')
+  T.check(settings.uiMapExtras('places', 48, 11, 16, 1).error, 'not connected: said')
+  T.check(settings.uiMapExtrasResult(second.id).rows[1] == second.id, 'and its answer')
+  beamngEarth_core = core
+  -- the minimap's zoom, by its keys (GitHub #1186)
+  local mv, zoom0 = require('beamngEarth/minimapview'), settings.get('minimapZoom')
+  settings.set('minimapZoom', 'normal')
+  settings.minimapZoom(1)
+  T.check(settings.get('minimapZoom') == 'farther' and mv.zoom == 'farther', 'a key: a step farther, kept and at once')
+  settings.minimapZoom(-1); settings.minimapZoom(-1)
+  T.check(settings.get('minimapZoom') == 'closer' and mv.factor() < 1, 'and closer')
+  settings.set('minimapNames', false)
+  T.check(mv.names == false, 'the names switched off')
+  settings.set('minimapNames', true); settings.set('minimapZoom', zoom0)
   settings.welcomeSuppressed = welcome
   os.clock = saved.clock; saved.clock = nil
   ui_router, ui_message, beamngEarth_map3d = saved.ui_router, saved.ui_message, saved.beamngEarth_map3d
