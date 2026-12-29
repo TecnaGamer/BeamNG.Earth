@@ -2431,6 +2431,8 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
                        if standalone_enabled and items else ())
         props.extend(buildingsmod.doors(items, lines, x0, y0, drives, drive_rings=drive_rings,
                                       infer_fences=frontage_country != "FR", bands=bands))
+        props[:] = furniture.off_buildings(props, buildingsmod.verandah_rings(items, x0, y0),     # (no street
+                                          (furniture.G_STREET_TREE,), 0.5)                  # tree under a verandah)
         props.extend(buildingsmod.toll_booth_rows(items, x0, y0))
         drives.extend(buildingsmod.garage_drives(items, lines, x0, y0))
         chunks += drives
