@@ -52,6 +52,18 @@ def levels(frame, elev, st, link):
     return lid - CEIL_D - CLEAR_M, lid
 
 
+def in_open(frame, elev, st, link):
+    """Whether the way passes under a railway bridge in the open (earthfast.underpass_in_open): the ground is already a
+    walkway's depth under the track, nothing is dug or built."""
+    import fast
+    if not link.crosses:
+        return False
+    fast.require(711, "underpass_in_open")
+    line = lambda xy: np.ascontiguousarray(np.asarray(xy, np.float64)[:, :2])      # noqa: E731
+    return fast._ef.underpass_in_open(line(link.xy), [(int(k), float(a)) for k, a in link.crosses], [line(t[1]) for t in st.tracks],
+                                       lambda q: np.asarray(bm.ground(frame, elev, q), np.float64).tolist())
+
+
 def flights(link, path):
     """{0 / -1: [points]} the stairs at the passage's ends, from the end outwards (railbridges._end_flights), each starting
     at the end of the passage itself."""
@@ -136,7 +148,7 @@ def _pit(mesh, frame, elev, fl, zf, w, collide):
 def add(mesh, frame, elev, st, link, collide=False):
     """The underpass link (kind "under") into mesh: the passage, its lid, lights, and the two pits."""
     path = rb.resample(link.xy)
-    if len(path) < 2:
+    if len(path) < 2 or in_open(frame, elev, st, link):
         return
     zf, zlid = levels(frame, elev, st, link)
     w = width_of(link)
@@ -150,7 +162,7 @@ def add(mesh, frame, elev, st, link, collide=False):
 def hole_parts(frame, elev, st, link):
     """[(xy (k, 2), floor z (k,), half width)] the footprint of the passage and of its pits, for the terrain's holes."""
     path = rb.resample(link.xy)
-    if len(path) < 2:
+    if len(path) < 2 or in_open(frame, elev, st, link):
         return []
     zf, _lid = levels(frame, elev, st, link)
     w = width_of(link)
@@ -162,6 +174,9 @@ def hole_parts(frame, elev, st, link):
         s = rb._arc(line)
         out.append((line, zf + (g_end - zf) * s / max(1e-6, s[-1]), hw))
     return out
+
+
+NORM_M = 10.0       # m: more than a country's norm moves a passage (holes)
 
 
 def _reaches(link, box, square):
@@ -208,9 +223,13 @@ def holes(md, frame, keep, cx, cy, square, elev):
         u = keep["u"]
         half = u.shape[0] * square / 2
         box = (cx - half, cy - half, cx + half, cy + half)
+        # (a little wider: another country's norm moves a platform's edge, and the passage's ends with it)
+        wide = (box[0] - NORM_M, box[1] - NORM_M, box[2] + NORM_M, box[3] + NORM_M)
         parts = []
         for st in railstations.stations_near(md, frame, box):
             for ln in st.links:
+                if ln.kind == "under" and _reaches(ln, wide, square):
+                    keep["underpass"] = True        # (blockcache.Build.finish)
                 if ln.kind == "under" and _reaches(ln, box, square):
                     parts += hole_parts(frame, elev, st, ln)
         if not parts:
@@ -218,5 +237,7 @@ def holes(md, frame, keep, cx, cy, square, elev):
         mask = hole_mask(parts, u, cx, cy, square)
         return mask if mask.any() else None
     except Exception:
+        import revisit
+        revisit.fault()         # (a block without them is not kept: blockcache.py)
         logging.getLogger(__name__).exception("underpass holes of the block at (%s, %s)", cx, cy)
         return None

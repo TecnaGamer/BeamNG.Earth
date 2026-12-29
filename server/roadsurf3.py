@@ -52,10 +52,13 @@ ROAD_CLEAR = 0.9                # a road strip is cut where it comes this share 
 REACH_M = 60.0                  # m round the pieces the roads are read
 CHEVRON = {"US", "CA"}          # chevrons in the gores; elsewhere hatching
 # exit / auxiliary lane lines (dash, gap) m: the real-world study's measured values (US: the state profile's ramp
-# pattern, roadmarkings); a country without a measured one: 3 / 3
-EXIT_DASH = {"DE": (6.0, 6.0), "AT": (6.0, 6.0), "CH": (6.0, 6.0), "NL": (1.15, 2.8), "CA": (3.0, 3.0)}
+# pattern, roadmarkings); a country without a measured one: 3 / 3. Belgium: the Flemish circular "Deel III
+# Wegmarkeringen" (MOW/AWV/2022/8) 2.4 and 9.1.5, 1.00 / 1.50 m and 0.30 m wide between a motorway and its slip lanes
+EXIT_DASH = {"DE": (6.0, 6.0), "AT": (6.0, 6.0), "CH": (6.0, 6.0), "NL": (1.15, 2.8), "BE": (1.0, 1.5),
+             "CA": (3.0, 3.0)}
 EXIT_DASH_DEFAULT = (3.0, 3.0)
 EXIT_W = 0.20                   # m: the wide dotted lane line (MUTCD 3B.04: 8 in)
+EXIT_W_BY = {"BE": 0.30}        # ... where a country's is another (its source: EXIT_DASH)
 CHANNEL_W = 0.20                # m: the gore's channelizing lines (markings.GORE_CHANNEL_W)
 STRIPE_W = 0.30                 # m: the gore stripes (markings.GORE_W)
 VAR_LOOK = {"m": "bne_wear_var_01", "p": 5, "layer": "var", "tl": 12.0}
@@ -63,9 +66,14 @@ EDGE_LIFT_LAYERS = ("mark", "edge", "gutter", "wear", "wear2", "wline", "spot", 
 
 
 def params(country):
+    import markings
     chev = str(country or "").upper() in CHEVRON
+    step = STRIPE_STEP_M if chev else HATCH_STEP_M
+    own = markings.gore_style(country)
+    if own:                     # (its stripes of a long gore, chevrons; 45 degrees: m along the road)
+        chev, step = True, sum(own[2]) * math.sqrt(2.0)
     return np.array([BLEND_MIN_M, BLEND_K, BLEND_MAX_M, LINE_W_MIN, GORE_MIN_M,
-                     STRIPE_STEP_M if chev else HATCH_STEP_M, 1.0 if chev else 0.0, ROAD_STEP_M, SNAP_M, DECK_JOIN_M,
+                     step, 1.0 if chev else 0.0, ROAD_STEP_M, SNAP_M, DECK_JOIN_M,
                      CROSS_COS, STRUCT_COS, CUT_M, CUT_WIDE_M, END_EXT_M, ROAD_CLEAR], np.float64)
 
 
@@ -306,10 +314,11 @@ def _tile_events(frame, box, cell_fn, memo):
     return out
 
 
-def tile_roads(frame, box, cell_fn, urban_fn=None, widths=None, left_hand=False):
+def tile_roads(frame, box, cell_fn, urban_fn=None, widths=None, left_hand=False, rings=None):
     """The v3-class roads round box: ({base fid: spec}, ground parts [(fid, spec, xy (k, 2))], structures [(fid, spec,
     xy (k, 2))]) in frame, every segment id from one copy (the most points, then the least cell), sorted by fid. A
-    ground part's line as the road tile draws it (roads.ground_parts, the placement's shift)."""
+    ground part's line as the road tile draws it (roads.ground_parts, the placement's shift). rings: a list that gets the
+    paved roundabout rings of any class near box, [(fid, half width, xy (k, 2))]."""
     import lanesections
     import roads as roadsmod
     import mapcells
@@ -398,17 +407,49 @@ def tile_roads(frame, box, cell_fn, urban_fn=None, widths=None, left_hand=False)
                 xy = xy_of(ring)
                 if near(xy):
                     structs.append((fid, sp, xy))
+    if rings is not None:
+        seen = set()
+        for ks in sorted(by_cell):
+            feats = by_cell[ks][1]
+            if feats is None or feats.attrs.get("osm_junction") is None:
+                continue
+            specs = roadsmod.road_specs(feats, urban_fn, widths, left_hand)
+            for i, sp in enumerate(specs):
+                fid = str(feats.ids[i])
+                if sp is None or sp.kind != "paved" or fid in seen or not roadsmod.is_ring(feats, i):
+                    continue
+                seen.add(fid)
+                for ring in roadsmod.ground_parts(feats, i):
+                    xy = xy_of(np.asarray(ring, np.float64))
+                    if len(xy) >= 2 and near(xy):
+                        rings.append((fid, float(sp.width) / 2.0, xy))
     return specs_of, ground, structs
+
+
+def _at_ring_edges(ground, rings):
+    """tile_roads' ground parts, each cut back to the edge of the roundabout it ends on (GitHub #1562: a motorway
+    ramp's mesh covered the ring's lanes up to their middle; earthfast roadshape::ringends). The rings themselves stay."""
+    import fast
+    if not rings or not hasattr(fast._ef, "ring_ends"):     # (a kernel before it: the whole roads, as before)
+        return ground
+    own = {fid for fid, _hw, _xy in rings}
+    rxy = np.ascontiguousarray(np.concatenate([r[2] for r in rings]), np.float64)
+    off = np.r_[0, np.cumsum([len(r[2]) for r in rings])].tolist()
+    half = np.array([r[1] for r in rings], np.float64)
+    return [(fid, sp, xy if fid in own else fast._ef.ring_ends(
+        np.ascontiguousarray(xy, np.float64), float(sp.width) / 2.0, rxy, off, half)) for fid, sp, xy in ground]
 
 
 def _base(fid):
     return str(fid).split("|", 1)[0].split("~", 1)[0]
 
 
-def tile_surface(frame, box, cell_fn, urban_fn=None, widths=None, left_hand=False, country=None, memo=None, build_memo=None, outlines_only=False):
+def tile_surface(frame, box, cell_fn, urban_fn=None, widths=None, left_hand=False, country=None, memo=None, build_memo=None, outlines_only=False,
+                 ring_ends=False):
     """The kernel's result for the tile box: a dict (mesh: v (n, 2), uv, tri (m, 3), owner, kind; lines: list of
     (kind name, xy (k, 2), phase m, piece); outlines, cut / cut_wide polygons per kept piece; pieces: [(event, main
-    spec)]; roads: [(fid, spec)]; status), or None (no v3 road near)."""
+    spec)]; roads: [(fid, spec)]; status), or None (no v3 road near). ring_ends: the roads end at the edge of a
+    roundabout, not on its centre line (the drawn mesh; the terrain's paint and grading keep the whole roads)."""
     import fast
     import roads as roadsmod
     fast.require(SURF_VERSION, "lane_surface")
@@ -421,7 +462,10 @@ def tile_surface(frame, box, cell_fn, urban_fn=None, widths=None, left_hand=Fals
         roi = [min(roi[0], float(r[:, 1].min())), min(roi[1], float(r[:, 2].min())),
                max(roi[2], float(r[:, 1].max())), max(roi[3], float(r[:, 2].max()))]
     roi = (roi[0] - REACH_M, roi[1] - REACH_M, roi[2] + REACH_M, roi[3] + REACH_M)
-    specs_of, ground, structs = tile_roads(frame, roi, cell_fn, urban_fn, widths, left_hand)
+    rings = [] if ring_ends else None
+    specs_of, ground, structs = tile_roads(frame, roi, cell_fn, urban_fn, widths, left_hand, rings)
+    if ring_ends:
+        ground = _at_ring_edges(ground, rings)
     if not ground and not evs:
         return None
     return _mesh_surface(box, country, evs, specs_of, ground, structs, outlines_only)
@@ -726,7 +770,8 @@ def apply(frame, box, chunks, cell_fn, urban_fn=None, widths=None, left_hand=Fal
     surface added (its mesh as "tri" chunks, its markings and overlays as chunks) and the tile's own lines and overlays
     inside its pieces cut out. box: the tile's own box. Never raises: on a fault the chunks as they were (logged)."""
     try:
-        got = tile_surface(frame, box, cell_fn, urban_fn, widths, left_hand, country, build_memo=build_memo)
+        got = tile_surface(frame, box, cell_fn, urban_fn, widths, left_hand, country, build_memo=build_memo,
+                           ring_ends=True)
         if got is not None:
             links = _signalled_link_owners(frame, got, signal_fn) if terrain_pavement and signal_fn else ()
             draw = [c for c in chunks if "_v3_fallback" not in c]
@@ -783,6 +828,7 @@ def surface_chunks(got, box, country=None, lon=None, surface_v2=False, terrain_p
                     out.append(_tri_chunk(v, uv, tri[lanes], VAR_LOOK["m"], VAR_LOOK["tl"], VAR_LOOK["p"],
                                           VAR_LOOK["layer"]))
     st = markings.style(country, lon)
+    own_gore = markings.gore_style(country)
     memo = {}
 
     def looks_of(k):
@@ -801,14 +847,21 @@ def surface_chunks(got, box, country=None, lon=None, surface_v2=False, terrain_p
             "edge": (el, st.edge_motorway),
             "edge_left": ({**el, "m": st.left_edge or "line_white"}, st.edge_motorway),
             "lane": ({"m": "line_white", "tl": 12.0, "p": 6, "dash": tuple(lane_dash)}, st.w_motorway),
-            "exit": ({"m": "line_white", "tl": 12.0, "p": 6, "dash": tuple(exit_dash)}, EXIT_W),
-            "channel": (el, CHANNEL_W),
+            "exit": ({"m": "line_white", "tl": 12.0, "p": 6, "dash": tuple(exit_dash)}, EXIT_W_BY.get(cc, EXIT_W)),
+            "channel": (el, own_gore[0] if own_gore else CHANNEL_W),
             "stripe": (el, STRIPE_W),
         }
         return memo[k]
     x0, y0, x1, y1 = box
     o = roadsmod.OVERLAP
+    if own_gore:
+        for quad in _gore_arms([xy for name, xy, *_ in got["lines"] if name == "stripe"], own_gore[2][0]):
+            mx, my = quad[:, 0].mean(), quad[:, 1].mean()
+            if x0 <= mx < x1 and y0 <= my < y1:
+                out.append(roadsmod.mark_poly(quad[:, :2]))
     for name, xy, phase, piece_k in got["lines"]:
+        if own_gore and name == "stripe":
+            continue
         look, w = looks_of(piece_k)[name]
         line = np.c_[xy, np.zeros(len(xy))]
         if "dash" in look:
@@ -833,6 +886,26 @@ def surface_chunks(got, box, country=None, lon=None, surface_v2=False, terrain_p
                     for c in roadsmod.split(roadsmod.densify(roadsmod.simplify(piece))):
                         if len(c) >= 2:
                             out.append(roadsmod._chunk({**look, "side": side}, dw, c))
+    return out
+
+
+def _gore_arms(stripes, w):
+    """The kernel's chevron arms ((2, 2) lines from the middle, a chevron's two one after the other) as filled quads w
+    wide (markings.gore_chevron). A short gore gets the long one's stripes here: the kernel has one spacing a tile."""
+    import markings
+    out, k = [], 0
+    while k + 1 < len(stripes):
+        one, two = stripes[k], stripes[k + 1]
+        if float(dnp.hypot(*(np.asarray(one[0])[:2] - np.asarray(two[0])[:2]))) > 0.01:
+            k += 1              # (an arm without its other one: left out, the ones after it still in pairs)
+            continue
+        k += 2
+        apex, a, b = np.asarray(one[0]), np.asarray(one[-1]), np.asarray(two[-1])
+        ahead = 0.5 * (a + b) - apex
+        long_ = float(dnp.hypot(*ahead))
+        if long_ < 1e-6 or float(dnp.hypot(*(a - b)[:2])) < w:
+            continue            # (the tip, narrower than the stripe: a blot, as in markings.gores)
+        out += markings.gore_chevron(*(np.r_[p[:2], 0.0] for p in (a, apex, b)), ahead / long_, w)
     return out
 
 

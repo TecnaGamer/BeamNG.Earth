@@ -1,4 +1,5 @@
 """maplabels.py: the 3D map's labels by zoom (Natural Earth far out, towns, streets, places)."""
+import re
 import sys
 import types
 import unittest
@@ -116,6 +117,64 @@ class PoiTest(unittest.TestCase):
                    "cx": np.full(n, -76.59), "cy": np.full(n, 39.28)})
         rows = maplabels.poi_labels([f], 39.28, -76.59)
         self.assertEqual([(r[1], r[7]) for r in rows], [("Joe's", "food")])
+
+
+class CapitalsTest(unittest.TestCase):
+    """The labels the map draws in capitals are sent so: the mod's Lua left every letter but a-z as it was
+    ("CURAçAO", "SãO TOMé")."""
+    LUA = (Path(__file__).resolve().parents[2]
+           / "mod/beamng_earth/lua/ge/extensions/beamngEarth/maplabels3d.lua")
+
+    def test_every_built_in_label(self):
+        n = changed = 0
+        for row in maplabels.world()["rows"]:
+            if row[0] not in maplabels.CAPS_KINDS:
+                continue
+            text = maplabels.clean(row[1])
+            self.assertEqual(maplabels.capitals(text), text.upper())
+            n += 1
+            # (what Lua's string.upper leaves of it)
+            changed += re.sub("[a-z]", lambda m: m[0].upper(), text) != text.upper()
+        self.assertGreater(n, 5000)
+        self.assertGreater(changed, 600)
+
+    def test_what_the_map_is_sent(self):
+        import earthd
+        names = types.SimpleNamespace(labels=lambda *a, **k: [
+            ("Água Rasa", 12.2, -69.0, "", 0.0), ("Sant Josep de sa Talaia", 12.3, -69.0, "town", 9000.0)])
+        conn = types.SimpleNamespace(s=types.SimpleNamespace(place_names=lambda: names, mapdata=None))
+        texts = {}
+        for zoom in (4.0, 6.0, 8.0):
+            rows, complete = earthd.Connection._map_label_rows(conn, 12.2, -69.0, zoom, 2e6, False)
+            self.assertTrue(complete)
+            for r in rows:
+                texts.setdefault(r[0], set()).add(r[1])
+        self.assertIn("CURAÇAO", texts["country"])
+        self.assertIn("ÁGUA RASA", texts["district"])
+        for kind in maplabels.CAPS_KINDS & set(texts):
+            for t in texts[kind]:
+                self.assertEqual(t, t.upper())
+        self.assertIn("Sant Josep de sa Talaia", texts["town"])         # (towns, waters and places keep theirs)
+        self.assertIn("Medellín", texts["city"])
+        self.assertIn("Curaçao", {r[1] for r in maplabels.world()["rows"]})     # (the list itself unchanged)
+
+    def test_letters(self):
+        for text, want in (("Straße", "STRASSE"), ("Diyarbakır", "DIYARBAKIR"), ("ŉ", "ʼN"), ("ÿ", "Ÿ"),
+                           ("Thừa Thiên-Huế", "THỪA THIÊN-HUẾ"), ("Αθήνα", "ΑΘΉΝΑ"), ("Київ, Ґ ґ", "КИЇВ, Ґ Ґ"),
+                           ("e\u0301a\u0302\u0301", "ÉẤ"), ("ǰ", "J\u030c"), ("თბილისი", "თბილისი"),
+                           ("東京 서울 กรุงเทพ القاهرة", "東京 서울 กรุงเทพ القاهرة"), ("", ""), ("\ud800x", "\ud800X")):
+            self.assertEqual(maplabels.capitals(text), want)
+            self.assertEqual(maplabels.capitals(want), want)
+        self.assertEqual(maplabels.street_text("Rue de l'Église"), "RUE DE L'ÉGLISE")
+        self.assertEqual(maplabels.street_text("თბილისის ქუჩა"), "თბილისის ქუჩა")
+        self.assertEqual(maplabels.street_text("Rue de l'E\u0301glise"), "RUE DE L'\u00c9GLISE", "one letter, not two")
+        self.assertEqual(maplabels.street_text("North ქუჩა Street"), "N ქუჩა ST", "Georgian among other letters")
+
+    def test_the_kinds_the_mod_draws_in_capitals(self):
+        style = self.LUA.read_text(encoding="utf-8").split("local function styleOf(it)")[1].split("\nend\n")[0]
+        kinds = {k for k, caps in re.findall(r"if k == '(\w+)' then return '\w+', [\d.]+, (true|false)", style)
+                 if caps == "true"}
+        self.assertEqual(kinds, maplabels.CAPS_KINDS | {"street"})
 
 
 if __name__ == "__main__":

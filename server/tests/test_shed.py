@@ -235,6 +235,37 @@ class IdleShedTest(unittest.TestCase):
         self.assertIsNotNone(budget._last_job_end)
 
 
+class SweepTrimTest(unittest.TestCase):
+    """A worker's idle check: what a sweep let go of is given back to the system on the small tiers (their malloc-trim
+    thread leaves an idle process alone)."""
+
+    def passes(self, dropped, small):
+        """The trims of the idle loop's first two passes, a sweep letting go of `dropped` entries in each."""
+        import threading
+        trims, n, done = [], [0], threading.Event()
+
+        def shed():
+            n[0] += 1
+            if n[0] == 2:
+                done.set()
+                raise SystemExit        # (ends the thread: the loop passes on an Exception only)
+        with mock.patch.object(budget, "_sweepers", [lambda: dropped, lambda: None]), \
+                mock.patch.object(budget, "_trim_small", small), mock.patch.object(budget, "IDLE_CHECK_S", 0.01), \
+                mock.patch.object(budget, "trim", lambda: trims.append(1)), \
+                mock.patch.object(budget, "idle_shed_now", shed), \
+                mock.patch.object(budget, "asked_idle_shed", lambda: None), mock.patch.object(budget, "TREE_MB", 0):
+            t = threading.Thread(target=budget._idle_loop, daemon=True)
+            t.start()
+            self.assertTrue(done.wait(10))
+            t.join(10)
+        return len(trims)
+
+    def test_trimmed_after_a_sweep_that_let_go_of_something(self):
+        self.assertEqual(self.passes(3, True), 2)
+        self.assertEqual(self.passes(0, True), 0, "nothing let go: no trim")
+        self.assertEqual(self.passes(3, False), 0, "a desktop: its thread trims every TRIM_S")
+
+
 class TreeBudgetTest(unittest.TestCase):
     """budget's whole-server memory table: every process's memory in a shared slot; a worker over its share of
     TREE_MB drops its caches while the server is over it (a 32 GB PC's server: 19.5 GB in 21 processes after eight

@@ -663,6 +663,7 @@ mod tests {
     }
 
     /// The client keeps its end open and does nothing (a frozen game): this side must still end at once.
+    #[cfg(any(not(windows), feature = "cancel-blocked"))]
     #[test]
     fn a_silent_client_does_not_hold_up_the_end() {
         for (what, end) in [

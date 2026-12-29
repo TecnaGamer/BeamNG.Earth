@@ -380,6 +380,48 @@ mod tests {
         assert_eq!(route(b"nope"), None);
     }
 
+    /// `layers` of JSON text inside JSON strings, each under the key serde_json keeps for its RawValue: every layer used
+    /// to start with a fresh depth limit (RUSTSEC-2026-0650, fixed in serde_json 1.0.157).
+    fn nested_raw_values(layers: usize) -> String {
+        let mut s = "1".to_string();
+        for _ in 0..layers {
+            let text = format!("{}{s}{}", "[".repeat(120), "]".repeat(120));
+            let text = text.replace('\\', "\\u005c").replace('"', "\\u0022");
+            s = format!(r#"{{"$serde_json::private::RawValue":"{text}"}}"#);
+        }
+        s
+    }
+
+    /// In a child process: a serde_json without the fix overflows the stack, which ends the whole process.
+    #[test]
+    fn nested_raw_values_are_an_ordinary_error() {
+        const CHILD: &str = "BNE_TEST_NESTED_RAW_VALUES";
+        const DONE: &str = "nested raw values: refused";
+        if std::env::var_os(CHILD).is_none() {
+            let name = concat!(module_path!(), "::nested_raw_values_are_an_ordinary_error");
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", name.split_once("::").unwrap().1, "--nocapture"])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            let (stdout, stderr) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            assert!(out.status.success(), "the child ended with {}: {stderr}", out.status);
+            assert!(stdout.contains(DONE), "the child did not run the test: {stdout}"); // (a wrong name runs none)
+            return;
+        }
+        // (the 8 MB of a main thread on Linux, whatever the test runner gives its threads)
+        let parse = || {
+            let nested = nested_raw_values(400);
+            let list = format!(r#"{{"ac":[{nested}]}}"#);
+            assert!(list.len() < MAX_BODY, "refused by its size, not parsed");
+            let e = compact(list.as_bytes(), 0.0, 0.0, 10.0, 10, 0.0).err().expect("an error");
+            assert!(e.starts_with("not JSON"), "{e}");
+            assert_eq!(route(format!(r#"{{"response":{nested}}}"#).as_bytes()), None);
+        };
+        std::thread::Builder::new().stack_size(8 << 20).spawn(parse).unwrap().join().unwrap();
+        println!("{DONE}");
+    }
+
     #[test]
     fn distance() {
         let d = dist_km(51.4700, -0.4543, 40.6413, -73.7781); // LHR - JFK

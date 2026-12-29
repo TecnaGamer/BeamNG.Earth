@@ -126,6 +126,8 @@ def main():
     ap.add_argument("--no-trees", dest="trees", action="store_false", help="as a server with --trees off")
     ap.add_argument("--no-shade", dest="shade", action="store_false",
                     help="(stage 5) the generator without taking the capture sun's shadows out (the before column)")
+    ap.add_argument("--terrain-shade", action="store_true",
+                    help="compare the old block-only mountain shadow removal with the default shared terrain shading")
     ap.add_argument("--season", default="off", help="the generator's season grade (earthd --season: auto, fall, ...)")
     ap.add_argument("--also", nargs="*", default=[], help="earlier columns' finished images to show too (by label)")
     ap.add_argument("--truth-source", default="auto", help="tools/ortho_hi.py's SOURCE (naip: one export request; "
@@ -193,13 +195,14 @@ def main():
             veg.cell(k)
         stats["trees_build_s"] = round(time.perf_counter() - t0, 1)
     dem = None
-    if a.shade:                 # (stage 5: the ground's heights for the terrain's shadows, fetched here first)
-        import dem as demmod
-        dem = demmod.Dem(os.path.join(a.cache, "dem"), fetcher=f)
+    if a.shade:
         t0 = time.perf_counter()
-        e = genground.SHADE_PAD_M + genground.HALO_M + 2600.0       # (and the data cells' fits round the block)
-        la_, lo_, _ = frame.enu_to_geodetic(np.array([x0 - e, x0 + size + e]), np.array([x0 - e, x0 + size + e]), 0.0)
-        dem.prefetch(genground._dem_keys(la_, lo_))
+        if a.terrain_shade:
+            import dem as demmod
+            dem = demmod.Dem(os.path.join(a.cache, "dem"), fetcher=f)
+            e = genground.SHADE_PAD_M + genground.HALO_M + 2600.0       # (and the data cells' fits round the block)
+            la_, lo_, _ = frame.enu_to_geodetic(np.array([x0 - e, x0 + size + e]), np.array([x0 - e, x0 + size + e]), 0.0)
+            dem.prefetch(genground._dem_keys(la_, lo_))
         e2 = genground.HALO_M + 2600.0
         im.fetch_needed(frame, x0 - e2, x0 - e2, size + 2 * e2, int((size + 2 * e2) / genground.FIT_RES_B))
         stats["shade_prefetch_s"] = round(time.perf_counter() - t0, 1)

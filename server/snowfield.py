@@ -13,14 +13,18 @@ S1 tables by 0.25-degree cell (the pack's cells, so S1b slots in).
   cells        the 0.25-degree cells within NEAR_KM of the anchor, each with its own forcing; beyond, to FAR_KM, the
                cells of each 1-degree block share the block centre's forcing (the observations stay per cell)
   forcing      one Open-Meteo request per ring (many locations), the server's variables and window (weather.py
-               SNOW_HOURLY, 240 + 6 h); near ring hourly, far ring every 3 h; at most WEIGHT_CAP weighted calls a day
-               (Open-Meteo's weight: 1.2 a location for 12 variables)
+               SNOW_HOURLY, 240 + 6 h, and the hours its slot is reused for); near ring hourly, far ring every 3 h; at
+               most WEIGHT_CAP weighted calls a day (Open-Meteo's weight: 1.2 a location for 12 variables)
   observations the newest two IMS 1 km days (about a day late), the box round the rings read in one pass
   ground       each cell's IMS pixels' mean height and aspect class from our DEM (zoom GROUND_ZOOM), and the cell's
                lowest / highest ground: static, kept on disk by cell and kernel version
   tables       snowfield_table per cell; the bins settle over two evaluations (S-7); a cell's table older than
                TABLE_TTL_S is dropped (S-6: yesterday's snow at the same place may show while today's loads, never
                another place's: a table is its own cell's)
+  roads        a near cell's road shares by plow class and zone (_road_shares: the road kernel on the cell's own
+               forcing at its own white land's height), so the photos' plowed roads agree with the grip, the markings
+               and the snowbanks; they are kept as a few coarse levels (ROAD_LEVELS) and settle (settle_roads). A far
+               cell has none (NO_ROAD: its texels are too coarse for a road mask)
 
 Real winter uses the pinned pack first. The live field is only selected when the Experimental part names it.
 Never in plans, cell facts or the decision archives (revisit.NOT_SWITCHES): the snow photos are keyed by their tables.
@@ -36,6 +40,7 @@ import urllib.parse
 import numpy as np
 
 import dmath
+import dnp
 import fast
 
 log = logging.getLogger("earthd.snowfield")
@@ -62,6 +67,7 @@ SLOT_S = {"near": REFRESH_NEAR_S, "core": REFRESH_NEAR_S, "rest": REFRESH_REST_S
 WEIGHT_CAP = 2000.0             # Open-Meteo weighted calls a day (PLAN_FINAL D-3: Experimental parts)
 LOCATIONS_MAX = 200             # locations a request (Open-Meteo allows 1,000; a near ring holds ~40)
 TABLE_TTL_S = 24 * 3600.0
+PAST_H = 240                    # hours before the current one in every evaluation: its first record seeds the snow
 GROUND_ZOOM = 9
 GROUND_RES = 0.002              # deg a DEM sample under the IMS pixels (~220 m: ~20 a 1 km pixel)
 FAR_GROUND_ZOOM = 8             # ... the far ring's cells (~1,000 of them: a quarter of the tiles, ~5 samples a pixel)
@@ -70,6 +76,14 @@ PACK_VISIBLE_MAX = 128
 PACK_RETRY_S = 30.0
 RETRY_S = (15.0, 300.0)         # a failed ring's next try: from 15 s doubling to 5 min
 GROUND_VERSION = 1
+# The eighths a cell's road shares are drawn at, each the nearest to the kernel's (ROAD_SNAP by its value): few, so the
+# photos' keys come back hour after hour and after a restart
+ROAD_LEVELS = (0, 2, 5, 8)
+ROAD_SNAP = tuple(min(ROAD_LEVELS, key=lambda lv: abs(lv - v)) for v in range(9))
+# They move only when a kernel's share is this many eighths off its drawn level for two hours running (settle_roads):
+# every move renders the cell's photos and near tiles again, the wheel tracks wear in by single eighths for days, and
+# each light shower takes the edges from 6 to 8 and back
+ROAD_STEP = 3
 IMS_URL = "https://noaadata.apps.nsidc.org/NOAA/G02156/GIS/1km/{y}/ims{y}{doy:03d}_1km_GIS_v1.3.tif.gz"
 IMS_DAYS_BACK = 4               # the newest file is looked for this many days back
 IMS_KEEP = 3                    # day files kept on disk
@@ -133,23 +147,60 @@ def rings(lat, lon, near_km=NEAR_KM, far_km=FAR_KM):
     return [c for _d, c in near], blocks
 
 
-def om_weight(n_locations, n_vars=12, hours=246):
+def om_weight(n_locations, n_vars=12, hours=247):
     """Open-Meteo's weight of a request (its source: max(1, v/10, v/10 x days/14) a location, summed)."""
     v = float(n_vars)
     return n_locations * max(1.0, v / 10.0, v / 10.0 * (hours / 24.0) / 14.0)
 
 
-def hourly_url_many(points, past_hours=240, forecast_hours=6):
-    """The snow kernel's request (weather.hourly_url's) for many locations at once."""
+def hourly_url_many(points, past_hours=PAST_H, ahead=None):
+    """The snow kernel's request (weather.hourly_url's, its hours ahead) for many locations at once."""
     import weather
+    ahead = weather.SNOW_AHEAD_H if ahead is None else ahead
     q = {"latitude": ",".join(f"{p[0]:.4f}" for p in points), "longitude": ",".join(f"{p[1]:.4f}" for p in points),
-         "hourly": ",".join(weather.SNOW_HOURLY), "past_hours": int(past_hours), "forecast_hours": int(forecast_hours),
+         "hourly": ",".join(weather.SNOW_HOURLY), "past_hours": int(past_hours), "forecast_hours": int(ahead) + 1,
          "wind_speed_unit": "ms", "timeformat": "unixtime", "timezone": "auto", "cell_selection": "land"}
     return weather.API + "?" + urllib.parse.urlencode(q, safe=",")
 
 
+def retry_wait(fails):
+    """Seconds before a failed ring's next try after `fails` failures in a row (the exponent is capped: days offline)."""
+    return min(RETRY_S[1], RETRY_S[0] * 2.0 ** min(fails - 1, 60))
+
+
+def window(recs, times, now):
+    """(records, times, now's row) of a forcing for an evaluation at now, from PAST_H hours before its hour by the clock (a
+    missing hour in between moves nothing): a forcing reused for its slot's later hours starts where a fresh one would, its
+    lying snow seeded by the same hour. No records when all of them are still ahead: nothing is known of now."""
+    import snow as snowmod
+    hour = int(now // 3600) * 3600
+    i = snowmod.hour_index(times, now)
+    if not times or times[i] > hour:
+        return recs[:0], [], 0
+    first = next(k for k, t in enumerate(times) if k == i or t >= hour - 3600 * PAST_H)
+    return recs[first:], times[first:], i - first
+
+
 def ims_url(day):
     return IMS_URL.format(y=day.year, doy=day.timetuple().tm_yday)
+
+
+def settle_roads(road, pending, raw, hour):
+    """(the shares to draw, what waits) of a cell drawn with shares road (ROAD_LEVELS) whose forcing now gives raw
+    (evaluated for the hour that starts at hour, s); pending: what waited, (levels, their hour) or None: a level only for
+    the shares that were off, None for the rest. A share ROAD_STEP or more off is taken when it was off to the same
+    level at the evaluation of the hour before, with all the other new ones (the photos are made again anyway); a second
+    evaluation in the same hour (the anchor moved a cell) counts for nothing: what waits stays; hours missed between
+    the two start the wait again."""
+    if pending is not None and pending[1] == hour:
+        return road, pending
+    new = tuple(ROAD_SNAP[v] for v in raw)
+    off = [k for k, (a, b) in enumerate(zip(road, raw)) if abs(a - b) >= ROAD_STEP]
+    if not off:
+        return road, None
+    if pending is not None and hour - pending[1] == 3600 and any(pending[0][k] == new[k] for k in off):
+        return new, None
+    return road, (tuple(v if k in off else None for k, v in enumerate(new)), hour)
 
 
 class _Deferred(Exception):
@@ -157,7 +208,8 @@ class _Deferred(Exception):
 
 
 class _Cell:
-    __slots__ = ("key", "point", "ground", "table", "made", "states", "z_cell", "rows", "far", "gground")
+    __slots__ = ("key", "point", "ground", "table", "made", "states", "z_cell", "rows", "far", "gground",
+                 "road_next")
 
     def __init__(self, key, point):
         self.key, self.point = key, point
@@ -169,6 +221,7 @@ class _Cell:
         self.states = []            # the bins' states (snowfield_table's, S-7)
         self.z_cell = None
         self.rows = None            # the last rows (logs)
+        self.road_next = None       # road shares waiting for a second hour (settle_roads' pending)
 
 
 class SnowField:
@@ -506,14 +559,17 @@ class SnowField:
         LOCATIONS_MAX), the rest from the cache. A failed request raises (update: the ring's retry); the weight of
         one that was not answered is given back."""
         import snow as snowmod
+        import weather
         slot = self._slot(ring)
+        # (the road crews' look-ahead still whole in the slot's last hour; no more weight: om_weight, to 336 h)
+        ahead = weather.SNOW_AHEAD_H + int(SLOT_S[ring] // 3600) - 1
         need = [q for q in points if (self._pkey(q), ring, slot) not in self.fcache]
         for i in range(0, len(need), LOCATIONS_MAX):
             part = need[i:i + LOCATIONS_MAX]
             if not self._spend(om_weight(len(part))):
                 raise _Deferred("weight cap")
             try:
-                body = self.fetch_json(hourly_url_many(part), kind)
+                body = self.fetch_json(hourly_url_many(part, ahead=ahead), kind)
             except Exception:
                 self._spend(-om_weight(len(part)))      # (not asked after all: the day's weight given back)
                 raise
@@ -527,23 +583,63 @@ class SnowField:
             del self.fcache[k]
         return [self.fcache[(self._pkey(q), ring, slot)] for q in points]
 
+    def _road_height(self, cell, rows):
+        """The height (m) a near cell's roads are evaluated at, the player's never: the median of its land that its
+        table's rows (S1) call white, as the shares only show in snow and one set serves the whole cell (at the median
+        of all its land, below the snow line, a pass road was drawn bare through full snow). White: 8/8 on both sides;
+        with none, any cover (a thin cover the maps saw reaches down to land where the kernel has no snow at all); with
+        none, all the land. From the IMS pixels' ground; past the IMS grid (the south) the GIBS pixels', a speck of land
+        its relief's middle."""
+        at = [r[0] for r in rows]
+        both = [r[1] + r[3] for r in rows]
+        for ground in (self._ground, self._gibs_ground):
+            z = ground(cell)[0]
+            z = np.sort(z[z > 0])
+            if z.size:
+                cover = dnp.interp(z, at, both)     # (linear between the rows, held past their ends: snowlook.rs)
+                z = next(v for v in (z[cover >= 16], z[cover > 0], z) if v.size)
+                return int(z[z.size // 2])
+        return (cell.ground[7] + cell.ground[8]) // 2
+
+    def _road_shares(self, cell, rows, recs, times, upto, z_cell):
+        """A near cell's 15 road shares (snowcover.Table.road) from its own forcing, as the single table has them
+        (snow.py message, w2_table): at its _road_height by its new rows, under its centre's plow regime."""
+        import snow as snowmod
+        import snowcover
+        raw = {}
+        snowmod.message(recs, upto, times[upto], *cell.point, self._road_height(cell, rows), int(z_cell),
+                        snowmod.regime_lookup(*cell.point)[0], raw=raw)
+        # (5 shares with BNE_WINTER_ROADS=off: always the 15 here, so a far cell's NO_ROAD is told from a near one's)
+        return tuple(snowcover.road_slots(snowmod.w2_table(raw, [-1] * 8)[1]))
+
+    def _roads(self, cell, look, now, recs, times, upto, z_cell):
+        """(road shares as ROAD_LEVELS, what waits) of a near cell's new table with rows look. Its first table (or one
+        in place of an expired or a far one) and one whose rows changed take the new shares at once: the photos are made
+        again for it anyway; else they settle."""
+        raw = self._road_shares(cell, look, recs, times, upto, z_cell)
+        old = cell.table
+        if old is None or now - cell.made > TABLE_TTL_S or len(old.road) != len(raw) or old.rows != look:
+            return tuple(ROAD_SNAP[v] for v in raw), None
+        return settle_roads(old.road, cell.road_next, raw, times[upto])
+
     def _make(self, cells, forcing, obs_days, staged):
         """The tables of cells (each with its forcing (records, times, z_cell)); the region's seed from all of them.
-        Staged (staged["tables"][key] = (table, states, z_cell, rows, made)): published on the event loop with the
-        renders' invalidation (publish), never here."""
+        Staged (staged["tables"][key] = (table, states, z_cell, rows, made, road_next)): published on the event loop
+        with the renders' invalidation (publish), never here."""
         import snow as snowmod
         import snowcover
         ef = fast._ef
         now = self.clock()
+        forcing = [(*window(recs, times, now), z) for recs, times, z in forcing]
         seed = [(int(z), int(r[0, 9]) if r.shape[0] and r[0, 9] != snowmod.MISSING else snowmod.MISSING)
-                for r, t, z in forcing if t]
+                for r, t, _i, z in forcing if t]
         out = staged["tables"]
-        for cell, (recs, times, z_cell) in zip(cells, forcing):
+        for cell, (recs, times, upto, z_cell) in zip(cells, forcing):
             if not times:
                 continue
             g = self._ground(cell)
             if not g:
-                out[cell.key] = (None, [], None, None, now)
+                out[cell.key] = (None, [], None, None, now, None)
                 continue
             zmin, zmax = g[7], g[8]
             k0, n = ef.snowfield_rows(zmin, zmax)
@@ -555,14 +651,18 @@ class SnowField:
                     clear = self._clear_counts(cell, k0, n)
                 except Exception as e:      # (GIBS down: IMS alone this time)
                     log.info("snow field: no clear day for %s: %s: %s", cell.key, type(e).__name__, e)
-            upto = snowmod.hour_index(times, now)
             lat_e2 = int(round((cell_box(*cell.key)[0] + CELL_DEG / 2) * 100))
             k_lo, rows, states, _runs = ef.snowfield_table(recs, upto, int(z_cell), lat_e2, zmin, zmax, seed,
                                                            today, k0, before, k0, cell.states, clear=clear,
                                                            k0_clear=k0)
             look = tuple(tuple(int(v) for v in (r[0], r[1], r[2], r[3], r[4], r[6])) for r in rows)
-            new = snowcover.Table(look, snowcover.NO_ROAD, 0) if any(r[1] > 0 or r[3] > 0 for r in look) else None
-            out[cell.key] = (new, states, int(z_cell), rows, now)
+            new = road_next = None
+            if any(r[1] > 0 or r[3] > 0 for r in look):
+                road = snowcover.NO_ROAD
+                if not cell.far:
+                    road, road_next = self._roads(cell, look, now, recs, times, upto, z_cell)
+                new = snowcover.Table(look, road, 0)
+            out[cell.key] = (new, states, int(z_cell), rows, now, road_next)
 
     def _ring_key(self, ring, lat, lon):
         return (cell_of(lat, lon), self._slot(ring))
@@ -648,7 +748,7 @@ class SnowField:
             return staged if staged["gone"] else None
         except Exception as e:      # (network, a DEM tile: this ring again after the backoff)
             fails = self.retry.get(ring, (0.0, 0))[1] + 1
-            wait = min(RETRY_S[1], RETRY_S[0] * 2 ** (fails - 1))
+            wait = retry_wait(fails)
             self.retry[ring] = (now + wait, fails)
             log.info("snow field: the %s ring round %.2f, %.2f failed: %s: %s (again in %.0f s)", ring, lat, lon,
                      type(e).__name__, e, wait)
@@ -670,11 +770,11 @@ class SnowField:
                 c = self.cells.pop(k, None)
                 if c is not None and c.table is not None:
                     changed.append(k)
-            for k, (table, states, z_cell, rows, made) in staged.get("tables", {}).items():
+            for k, (table, states, z_cell, rows, made, road_next) in staged.get("tables", {}).items():
                 c = self.cells.get(k)
                 if c is None:
                     continue
-                c.states, c.z_cell, c.rows, c.made = states, z_cell, rows, made
+                c.states, c.z_cell, c.rows, c.made, c.road_next = states, z_cell, rows, made, road_next
                 if table != c.table:
                     c.table = table
                     changed.append(k)

@@ -275,11 +275,21 @@ fn rail_walk_panels<'p>(
     py: Python<'p>,
     crossings: &Obj<'p>,
     finals: &Obj<'p>,
-) -> PyResult<List<'p>> {
+) -> PyResult<Vec<Obj<'p>>> {
+    let panels = walk_panels(py, crossings, finals, |_| Ok(1.435))?;
+    Ok(panels.into_iter().map(|p| p.0).collect())
+}
+/// The panels, and for one between the rails the track part and the place it lies at. gauge(part): m.
+fn walk_panels<'p>(
+    py: Python<'p>,
+    crossings: &Obj<'p>,
+    finals: &Obj<'p>,
+    gauge: impl Fn(usize) -> PyResult<f64>,
+) -> PyResult<Vec<(Obj<'p>, drive::Slab, f64)>> {
     let strict = strict(py)?;
-    let out = PyList::empty(py);
-    let panel = |p: Point, t: Point, n: Point, b: f64, h: f64, hx: f64, hy: f64| {
-        out.append((
+    let mut out = vec![];
+    let mut panel = |p: Point, t: Point, n: Point, b: f64, h: f64, hx: f64, hy: f64| {
+        let row = (
             (
                 array(py, &[p]),
                 array(py, &[t]),
@@ -289,14 +299,16 @@ fn rail_walk_panels<'p>(
             ),
             hx,
             hy,
-        ))
+        );
+        out.push((row.into_pyobject(py)?.into_any(), drive::Slab { p, t, n, hx, hy }, h - HEAD));
+        PyResult::Ok(())
     };
-    let half = 1.435 / 2.;
-    let edge = half + 0.07 + 2. * 0.45;
+    let edge = |c: &Crossing| Ok::<_, PyErr>(gauge(c.part)? / 2. + 0.07 + 2. * 0.45);
     for g in groups(crossings)? {
         for c in &g {
             let z = c.bed(finals)?;
             let n = c.t.left();
+            let half = gauge(c.part)? / 2.;
             let hx = (if strict { 4.0f64.max(c.w) } else { 8. })
                 .min((c.w / 2.) / sine(c.t, c.f).max(0.35) + 0.2);
             for (off, hy) in [
@@ -319,8 +331,8 @@ fn rail_walk_panels<'p>(
             let (a, b) = (w[0], w[1]);
             let f = a.f;
             let d = (b.p - a.p).dot(f);
-            let g0 = edge / sine(a.t, f).max(0.35);
-            let gap = d - g0 - edge / sine(b.t, f).max(0.35);
+            let g0 = edge(&a)? / sine(a.t, f).max(0.35);
+            let gap = d - g0 - edge(&b)? / sine(b.t, f).max(0.35);
             if gap < 0.05 || d > 14. {
                 continue;
             }
@@ -587,6 +599,7 @@ pub(super) fn tile<'p>(
     all_cr: &Obj<'p>,
     cut: &Obj<'p>,
     want_props: bool,
+    mut plan: Option<&mut super::drive::Plan>,
 ) -> PyResult<Obj<'p>> {
     let rw = &tile.rw;
     let carriage = PyList::empty(py);
@@ -636,13 +649,26 @@ pub(super) fn tile<'p>(
         py,
         rail_walk_crossings(py, &tile.rails, &paths, &array(py, &nodes), &carriage, ex)?,
     )?;
-    for p in rail_walk_panels(py, &cs, &tile.finals)?.iter() {
-        tile.small.append((
-            p.get_item(0)?,
-            p.get_item(1)?,
-            p.get_item(2)?,
-            tile.concrete,
-        ))?;
+    let solid = plan.is_some();
+    let gauge = |n: usize| -> PyResult<f64> {
+        if !solid {
+            return Ok(1.435);
+        }
+        let r = tile.rails.get_item(n)?;
+        let class = rw.call_method1("gauge", (r.get_item(1)?, &tile.style))?;
+        tile.gauges.call_method1("get", (r.get_item(0)?, class))?.extract()
+    };
+    for (p, slab, bed) in walk_panels(py, &cs, &tile.finals, gauge)? {
+        let add = |m: i64| tile.small.append((p.get_item(0)?, p.get_item(1)?, p.get_item(2)?, m));
+        // (solid rails: a slab between a track's rails is drawn, and solid only while no train comes: drive.rs)
+        if plan.as_deref_mut().is_some_and(|plan| plan.in_the_way(&slab, bed)) {
+            for name in ["bne_rail_xing_rubber", "bne_rail_x"] {
+                let m = tile.mesh.borrow_mut().mat(name);
+                add(m)?;
+            }
+        } else {
+            add(tile.concrete)?;
+        }
     }
     let out = PyList::empty(py);
     if want_props {

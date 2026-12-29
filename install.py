@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """BeamNG.Earth installer (Windows and Linux; Python 3.10+, standard library only, and the server's native module
-server/earthfast for the mod's textures).
+server/earthfast for game discovery and the mod's textures).
 
 What it does:
   1. finds your BeamNG.drive user folder (or takes --user-dir),
@@ -18,16 +18,15 @@ Run it again at any time: it only changes what is out of date.
 """
 
 import argparse
-import glob
 import hashlib
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
 
 import modtextures
+from apppaths import _profile_native, native_missing
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 MOD_SRC = os.path.join(ROOT, "mod", "beamng_earth")
@@ -61,115 +60,43 @@ def version():
 
 # --- finding the BeamNG.drive user folder -------------------------------------------------------
 
+def _installer_plan():
+    return _profile_native("INSTALLER_PLAN_ABI")
+
+
 def homes():
     """This user's home folders, ~ first. In a container with a home of its own inside the real one (distrobox
     --home, Bazzite: ~ was /home/<user>/distrobox/ubuntu, GitHub #709) Steam and the game use the real one, which the
     container still sees: the folders above ~ that hold a Steam or BeamNG folder come too."""
     home = os.path.expanduser("~")
-    out = [home]
-    marks = (os.path.join(".local", "share", "BeamNG"), os.path.join(".local", "share", "Steam"), ".steam",
-             os.path.join(".var", "app", "com.valvesoftware.Steam"))
-    p = os.path.abspath(home)
-    while True:
-        up = os.path.dirname(p)
-        if up == p:
-            break
-        p = up
-        if any(os.path.isdir(os.path.join(p, m)) for m in marks):
-            out.append(p)
-    seen, uniq = set(), []
-    for h in out:
-        key = os.path.realpath(h)
-        if key not in seen:
-            seen.add(key)
-            uniq.append(h)
-    return uniq
+    return _installer_plan().installer_homes(home, os.path.abspath(home))
 
 
 def _steam_roots():
-    roots = []
-    for home in homes():
-        roots += [
-            os.path.join(home, ".steam", "steam"),
-            os.path.join(home, ".steam", "root"),
-            os.path.join(home, ".local", "share", "Steam"),
-            os.path.join(home, ".var", "app", "com.valvesoftware.Steam", ".local", "share", "Steam"),  # Flatpak
-            os.path.join(home, "snap", "steam", "common", ".local", "share", "Steam"),
-        ]
-    libs = []
-    for r in roots:
-        if not os.path.isdir(r):
-            continue
-        libs.append(r)
-        vdf = os.path.join(r, "steamapps", "libraryfolders.vdf")
-        try:
-            with open(vdf, encoding="utf-8", errors="replace") as f:
-                libs += re.findall(r'"path"\s+"([^"]+)"', f.read())
-        except OSError:
-            pass
-    out, seen = [], set()
-    for lib in libs:
-        lib = lib.replace("\\\\", "\\")
-        key = os.path.realpath(lib)
-        if key not in seen and os.path.isdir(lib):
-            seen.add(key)
-            out.append(lib)
-    return out
-
-
-FLATPAK_STEAM = "com.valvesoftware.Steam"
+    import gameinstall
+    return gameinstall.steam_roots(homes())
 
 
 def native_user_dirs():
     """Where the native Linux game keeps its user folder: ~/.local/share, or inside the Steam Flatpak's own home
     (~/.var/app/com.valvesoftware.Steam: the game there never sees ~/.local/share, a player's report 2026-10-17)
     or the Steam snap's. Default first; not checked for existence."""
-    tail = ("BeamNG", "BeamNG.drive", "current")
-    out = []
-    for home in homes():
-        out += [os.path.join(home, ".local", "share", *tail),
-                os.path.join(home, ".var", "app", FLATPAK_STEAM, ".local", "share", *tail),
-                os.path.join(home, ".var", "app", FLATPAK_STEAM, "data", *tail),
-                os.path.join(home, "snap", "steam", "common", ".local", "share", *tail)]
-    return out
+    return _installer_plan().installer_native_dirs(homes())
 
 
 def flatpak_steam():
     """Steam is the Flatpak (its data folder exists)."""
-    return any(os.path.isdir(os.path.join(h, ".var", "app", FLATPAK_STEAM, ".local", "share", "Steam")) for h in homes())
+    return _installer_plan().installer_flatpak(homes())
 
 
 def candidate_user_dirs():
-    """Every BeamNG.drive user folder that exists on this machine, best first."""
-    cands = []
+    """Every BeamNG.drive user folder that exists on this machine, best first: on Linux the folder the game ran from
+    last (the newest beamng.log; one only this app made, in a container's own home, has none: GitHub #709)."""
+    ef = _installer_plan()
     if IS_WIN:
         local = os.environ.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Local")
-        cands.append(os.path.join(local, "BeamNG", "BeamNG.drive", "current"))     # 0.32 and later
-        old = sorted(glob.glob(os.path.join(local, "BeamNG.drive", "[0-9]*")), reverse=True)
-        cands += [d for d in old if os.path.isdir(d)]                               # before 0.32: one per version
-    else:
-        cands += native_user_dirs()
-        for lib in _steam_roots():                                                  # Windows build under Proton
-            pfx = os.path.join(lib, "steamapps", "compatdata", STEAM_APP_ID, "pfx", "drive_c", "users", "steamuser",
-                               "AppData", "Local")
-            cands.append(os.path.join(pfx, "BeamNG", "BeamNG.drive", "current"))
-            cands += sorted(glob.glob(os.path.join(pfx, "BeamNG.drive", "[0-9]*")), reverse=True)
-    out, seen = [], set()
-    for c in cands:
-        key = os.path.realpath(c)
-        if os.path.isdir(c) and key not in seen:
-            seen.add(key)
-            out.append(c)
-    if not IS_WIN and len(out) > 1:
-        # (the folder the game ran from last first: its beamng.log is the newest. A folder only this app made, in a
-        # container's own home the game never sees, has none: GitHub #709. Same age: the order above)
-        def ran(d):
-            try:
-                return os.path.getmtime(os.path.join(d, "beamng.log"))
-            except OSError:
-                return -1.0
-        out.sort(key=ran, reverse=True)
-    return out
+        return ef.installer_candidates([], [], STEAM_APP_ID, local)
+    return ef.installer_candidates(native_user_dirs(), _steam_roots(), STEAM_APP_ID, None)
 
 
 def ask(prompt, assume_yes):
@@ -230,39 +157,12 @@ GENERATED = ("lua/ge/extensions/beamngEarth/skypatch_flag.lua",)
 
 
 def tree_hash(path, skip=()):
-    h = hashlib.sha256()
-    for dirpath, dirnames, filenames in os.walk(path):
-        dirnames.sort()
-        for name in sorted(filenames):
-            full = os.path.join(dirpath, name)
-            rel = os.path.relpath(full, path).replace(os.sep, "/")
-            if rel in GENERATED or rel in skip:
-                continue
-            h.update(rel.encode())
-            with open(full, "rb") as f:
-                h.update(hashlib.sha256(f.read()).digest())
-    return h.hexdigest()
+    return _profile_native("INSTALL_FILES_ABI").install_tree_hash(path, GENERATED, skip)
 
 
 def ensure_mod_active(user_dir):
-    """Turn the mod back on in the game's mod list (mods/db.json) if something turned it off: joining a BeamMP server
-    turns off every mod the server doesn't send and leaves them off afterwards (2026-10-22). Only this mod's entry
-    changes. True if it did."""
-    path = os.path.join(user_dir, "mods", "db.json")
-    try:
-        with open(path, encoding="utf-8") as f:
-            db = json.load(f)
-    except (OSError, ValueError):
-        return False
-    entry = db.get("mods", {}).get(MOD_NAME) if isinstance(db, dict) else None
-    if not isinstance(entry, dict) or entry.get("active") is not False:
-        return False
-    entry["active"] = True
-    tmp = path + ".bnge-tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(db, f, indent=2)
-    os.replace(tmp, path)
-    return True
+    """Re-enable this mod if BeamMP left it disabled in mods/db.json."""
+    return _profile_native("PROFILE_ENABLE_ABI").profile_enable(user_dir, MOD_NAME, os, open, json)
 
 
 def ensure_mods_not_disabled(user_dir):
@@ -272,27 +172,7 @@ def ensure_mods_not_disabled(user_dir):
     disabled by the game itself after the update"). Clearing it is what the menu's button does
     (core_modmanager.enableModsAfterUpdate): each mod comes back as its db.json entry says. Only while the game is not
     running (it keeps its settings in memory and writes them back). True if it changed the file."""
-    path = os.path.join(user_dir, "settings", "settings.json")
-    try:
-        with open(path, encoding="utf-8") as f:
-            data = json.load(f)
-    except (OSError, ValueError):
-        return False
-    if not isinstance(data, dict) or data.get("disableModsAfterUpdate") is not True:
-        return False
-    data["disableModsAfterUpdate"] = False
-    tmp = path + ".bnge-tmp"
-    try:
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2)
-        os.replace(tmp, path)
-    except OSError:
-        try:
-            os.remove(tmp)
-        except OSError:
-            pass
-        return False
-    return True
+    return _profile_native("PROFILE_ENABLE_ABI").profile_enable(user_dir, None, os, open, json)
 
 
 def install_mod(user_dir, assume_yes, dry_run, quiet=False, game_running=False, env=None):
@@ -300,82 +180,19 @@ def install_mod(user_dir, assume_yes, dry_run, quiet=False, game_running=False, 
     cliffsettings.frozen_env; default this process's: no choice frozen means the defaults, never a read here). Returns 'current', 'enabled' (current, but it had been turned off in the
     game's mod list), 'updated', 'installed', 'kept' or None (dry run); quiet: no messages but the notes (the launcher
     prints one status line); game_running: the game is open (its settings are not touched: ensure_mods_not_disabled)."""
-    def note(msg):
-        if not quiet:
-            say(msg)
-    if not os.path.isdir(MOD_SRC):
-        fail(f"the mod folder is missing: {MOD_SRC}\n  Run install.py from the unzipped BeamNG.Earth folder.")
-    dest = os.path.join(user_dir, "mods", "unpacked", MOD_NAME)
-    packed = os.path.join(user_dir, "mods", MOD_NAME + ".zip")
-    if os.path.isfile(packed):
-        say(f"Note: there is also a zipped copy at {packed}; remove it so the game does not load two versions.")
-    if not dry_run and not game_running and ensure_mods_not_disabled(user_dir):
-        say("Mods: BeamNG.drive had turned all mods off after its update; turned them back on (as its main menu's "
-            "\"enable mods\" button does).")
-    enabled = not dry_run and ensure_mod_active(user_dir)
-    if enabled:
-        say("Mod: it had been turned off in the game's mod list (a BeamMP server does that); turned it back on.")
-    try:
+    native = _profile_native("INSTALL_FLOW_ABI", "PROFILE_ENABLE_ABI")
+    enabled = native.install_begin(
+        user_dir, dry_run, game_running, (MOD_SRC, MOD_NAME, os),
+        (native.profile_start, ensure_mods_not_disabled, ensure_mod_active), say, fail)
+    try:                        # (it may download: never under a native frame)
         todo = modtextures.plan(env=dict(os.environ if env is None else env, BNGE_USER_DIR=user_dir))
     except modtextures.TexturesError as e:
         fail(f"the mod's textures cannot be made: {e}")
-    made = modtextures.generated(todo)
-    keep = set()
-    if os.path.isdir(dest):
-        if tree_hash(dest, made) == tree_hash(MOD_SRC, made) and modtextures.current(dest, todo):
-            note(f"Mod: already up to date in {dest}")
-            return "enabled" if enabled else "current"
-        if not (assume_yes and quiet) and not ask(f"Mod: an older copy is installed in {dest}. Replace it?", assume_yes):
-            note("Mod: kept the installed copy (it may not match this server version).")
-            return "kept"
-        if dry_run:
-            say(f"(dry run) would replace {dest}")
-            return None
-        old_times = _unchanged_times(dest, MOD_SRC)
-        # the textures made before that would be made the same now stay (an update encodes only the changed ones)
-        keep = modtextures.reusable(dest, todo)
-        for rel in keep:
-            full = os.path.join(dest, *rel.split("/"))
-            st = os.stat(full)
-            old_times[os.path.relpath(full, dest)] = (st.st_atime, st.st_mtime)
-        _clear_tree(dest, keep)
-        status = "updated"
-    elif dry_run:
-        say(f"(dry run) would copy the mod to {dest}")
-        return None
-    else:
-        status = "installed"
-    os.makedirs(os.path.dirname(dest), exist_ok=True)
-    shutil.copytree(MOD_SRC, dest, ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".DS_Store"),
-                    dirs_exist_ok=True)
-    if len(keep) < len(todo):
-        say(f"Mod: making its textures ({len(todo) - len(keep)} of {len(todo)}; once per update) ...")
-    try:
-        encoded, reused, secs = modtextures.build(dest, todo, keep)
-    except modtextures.TexturesError as e:
-        fail(f"the mod's textures could not be made: {e}")
-    if encoded:
-        note(f"Mod: {encoded} textures made in {secs:.1f} s ({reused} kept)")
-    if status == "updated":
-        _stamp_times(dest, old_times)
-    note(f"Mod: installed to {dest}")
-    return status
-
-
-def _clear_tree(dest, keep):
-    """Remove every file of the installed copy but `keep` (paths relative to it, '/'-separated), and the folders left
-    empty."""
-    for dirpath, dirnames, filenames in os.walk(dest, topdown=False):
-        for name in filenames:
-            full = os.path.join(dirpath, name)
-            if os.path.relpath(full, dest).replace(os.sep, "/") not in keep:
-                os.remove(full)
-        for name in dirnames:
-            full = os.path.join(dirpath, name)
-            if os.path.islink(full):
-                os.remove(full)
-            elif not os.listdir(full):
-                os.rmdir(full)
+        raise
+    return native.install_apply(
+        user_dir, (assume_yes, dry_run, quiet), enabled, todo,
+        (MOD_SRC, MOD_NAME, os, shutil, modtextures),
+        (tree_hash, _sync_tree_in_place, GENERATED), (say, fail, ask))
 
 
 # The game packs a terrain material's textures into its own cache (temp/art/terrainMaterialCache) and packs them again,
@@ -384,31 +201,67 @@ def _clear_tree(dest, keep):
 # repacked every ground material as it first appeared: freezes of ~2.7 s driving into new ground (the user,
 # 2026-10-21: "freezes" in Pécs and Brisbane on 1.5.4, 13 repacks in the game's log). An unchanged file keeps the
 # time of the copy it replaces; a changed one gets now, newer than any cache entry made from its old content.
-def _unchanged_times(dest, src):
-    """{relative path: (atime, mtime)} of the files in dest whose content is the same in src."""
+def _sync_tree_in_place(src, dest, keep=()):
+    """Update dest in place without deleting unchanged files (shutil.rmtree briefly removed
+    levels/beamng_earth/main.level.json while a running game watched its user folder, causing
+    core_levels to drop beamng_earth and break the pause menu/map). Preserves `keep`
+    ('/'-separated paths relative to dest) and exact (atime_ns, mtime_ns) on unchanged files."""
     import filecmp
-    out = {}
-    for dirpath, _, filenames in os.walk(dest):
+    ignore = shutil.ignore_patterns("__pycache__", "*.pyc", ".DS_Store")
+    keep_set = set(keep)
+    want_files = set()
+    want_dirs = set()
+    for dirpath, dirnames, filenames in os.walk(src):
+        skipped = ignore(dirpath, dirnames + filenames)
+        dirnames[:] = [d for d in dirnames if d not in skipped]
+        rel_dir = os.path.relpath(dirpath, src)
+        if rel_dir != ".":
+            want_dirs.add(rel_dir)
+            os.makedirs(os.path.join(dest, rel_dir), exist_ok=True)
         for name in filenames:
-            full = os.path.join(dirpath, name)
-            rel = os.path.relpath(full, dest)
-            other = os.path.join(src, rel)
+            if name in skipped:
+                continue
+            rel = name if rel_dir == "." else os.path.join(rel_dir, name)
+            rel_posix = rel.replace(os.sep, "/")
+            want_files.add(rel_posix)
+            s_path = os.path.join(src, rel)
+            d_path = os.path.join(dest, rel)
             try:
-                if os.path.isfile(other) and filecmp.cmp(full, other, shallow=False):
-                    st = os.stat(full)
-                    out[rel] = (st.st_atime, st.st_mtime)
+                if os.path.isfile(d_path) and not os.path.islink(d_path):
+                    st = os.stat(d_path)
+                    if filecmp.cmp(s_path, d_path, shallow=False):
+                        st_after = os.stat(d_path)
+                        if (st_after.st_atime_ns, st_after.st_mtime_ns) != (st.st_atime_ns, st.st_mtime_ns):
+                            os.utime(d_path, ns=(st.st_atime_ns, st.st_mtime_ns))
+                        continue
             except OSError:
                 pass
-    return out
-
-
-def _stamp_times(dest, old_times):
-    """The installed files' times: an unchanged file's (old_times) as before, the others now."""
-    for dirpath, _, filenames in os.walk(dest):
+            os.makedirs(os.path.dirname(d_path), exist_ok=True)
+            tmp = d_path + ".bnge-tmp"
+            shutil.copyfile(s_path, tmp)
+            os.utime(tmp, None)
+            os.replace(tmp, d_path)
+    keep_all = want_files | keep_set
+    for dirpath, dirnames, filenames in os.walk(dest, topdown=False):
+        rel_dir = os.path.relpath(dirpath, dest)
         for name in filenames:
             full = os.path.join(dirpath, name)
+            rel_posix = (name if rel_dir == "." else os.path.join(rel_dir, name)).replace(os.sep, "/")
+            if rel_posix not in keep_all:
+                try:
+                    os.remove(full)
+                except OSError:
+                    pass
+        for name in dirnames:
+            full = os.path.join(dirpath, name)
+            if os.path.islink(full):
+                try:
+                    os.remove(full)
+                except OSError:
+                    pass
+        if rel_dir != "." and rel_dir not in want_dirs:
             try:
-                os.utime(full, old_times.get(os.path.relpath(full, dest)))
+                os.rmdir(dirpath)
             except OSError:
                 pass
 
@@ -492,51 +345,23 @@ return M
 
 
 def _reload_files(user_dir):
-    return [os.path.join(user_dir, *rel.split("/")) for rel in RELOADED_FILES]
+    return _profile_native("RELOAD_FILES_ABI").reload_paths(user_dir, RELOADED_FILES, os.path)
 
 
 def clear_reload_files(user_dir):
-    """The one-shot reload script removed (left over from a reload that did not happen)."""
-    for path in _reload_files(user_dir):
-        try:
-            os.remove(path)
-        except OSError:
-            pass
-    try:
-        os.rmdir(os.path.dirname(_reload_files(user_dir)[0]))
-    except OSError:
-        pass
+    """Remove the one-shot scripts left behind if the game did not reload."""
+    _profile_native("RELOAD_FILES_ABI").reload_clear(user_dir, _reload_files, os)
 
 
 def send_game_command(command):
-    """A beamng: command (without 'beamng:') to the running game through its pipe. False if no game takes it (none
-    running; the Windows build under Proton, whose pipe is inside Wine; a sandbox with its own /tmp)."""
-    try:
-        if IS_WIN:
-            with open(GAME_PIPE, "wb", buffering=0) as f:
-                f.write(command)
-            return True
-        # (non-blocking: a pipe left by a game that is gone has no reader, and the open fails instead of waiting)
-        fd = os.open(GAME_PIPE, os.O_WRONLY | os.O_NONBLOCK)
-        try:
-            return os.write(fd, command) == len(command)
-        finally:
-            os.close(fd)
-    except OSError:
-        return False
+    """Try the running game's command pipe once, without waiting for a Unix reader."""
+    return _profile_native("RELOAD_PIPE_ABI").reload_pipe(command, IS_WIN, GAME_PIPE, os, open)
 
 
 def reload_running_game(user_dir):
-    """The running game's Lua reloaded, so it mounts the mod as it is now; an open freeroam level is started again.
-    False if the game could not be reached."""
-    for path, text in zip(_reload_files(user_dir), RELOADED_FILES.values()):
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "w", encoding="utf-8", newline="\n") as f:
-            f.write(text)
-    if send_game_command(RELOAD_COMMAND):
-        return True
-    clear_reload_files(user_dir)
-    return False
+    """Install the one-shot scripts and ask a running game to reload. False if unreachable."""
+    return _profile_native("RELOAD_FILES_ABI", "RELOAD_PIPE_ABI").reload_stage(
+        user_dir, _reload_files, RELOADED_FILES, send_game_command, RELOAD_COMMAND, clear_reload_files, (os, open))
 
 
 # --- the server's Python environment ------------------------------------------------------------
@@ -622,6 +447,9 @@ def freeze_cliff_choice(user_dir, settings=None, env=None):
         if server not in sys.path:
             sys.path.insert(0, server)
         import cliffsettings
+        if settings is None and "BNE_CLIFFS" not in env and cliffsettings.CHOICES_ENV not in env:
+            from experimental import read_settings
+            settings = read_settings(user_dir)
         return cliffsettings.frozen_env(dict(env, BNGE_USER_DIR=user_dir), settings)
     except Exception:
         env["BNGEARTH_CLIFF_CHOICES"] = "{}"        # (cliffsettings.CHOICES_ENV: the defaults; env is canonical: a
@@ -669,4 +497,7 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except native_missing() as e:      # (no module, or too old: the old mod is left as it is)
+        fail(str(e))
