@@ -34,10 +34,13 @@ ROLES = os.path.join(ROOT, "server", "data", "sign_roles.json")
 PL_SHAPES = os.path.join(ROOT, "server", "data", "pl_sign_shapes.json")    # tools/trace_polish_signs.py's
 SOURCES = os.path.join(ROOT, "mod", "texture_sources", "levels", "beamng_earth", "art", "shapes", "beamngEarth")
 OUT = os.path.join(ROOT, "mod", "beamng_earth", "levels", "beamng_earth", "art", "shapes", "beamngEarth")
+D_DIN_BOLD = os.path.join(ROOT, "tools", "fonts", "D-DIN-Bold.otf")
+_FONT_CACHE = {}
 SS = 4                          # supersampling
 
 RED, BLUE, BLACK, WHITE = (196, 18, 32), (0, 72, 150), (24, 24, 24), (244, 244, 240)
 YELLOW, GREEN, GREY, AMBER = (250, 200, 10), (0, 140, 70), (120, 120, 120), (240, 160, 0)
+BG_GREEN = (0, 110, 60)         # dirsigns_styles.json BG motorway green
 TRI_TOP, TRI_BOTTOM = 0.90, -0.83       # the triangles' apex and base (native TRI_*)
 CORNER = 0.12                   # the triangles' and diamond's corner radius in cell units
 
@@ -714,6 +717,144 @@ def pl_speed(value):
     return go
 
 
+def d17(pen, _field):
+    """Bulgarian Д17, appendix 5 and draft BDS 1517 table A.5."""
+    pen.d.rectangle((0, 0, pen.px, pen.px), fill=BLUE)
+    pen.poly(rounded(inset(square(), 0.965), 0.08), WHITE)
+    pen.poly(rounded(inset(square(), 0.925), 0.065), BLUE)
+    pen.inner = BLUE
+    pen.poly([(0.0, 0.76), (-0.82, -0.68), (0.82, -0.68)], WHITE)
+    for i in range(5):
+        xb = (i - 2) * 0.28
+        xt = xb * 0.80
+        pen.poly([(xb - 0.072, -0.60), (xb + 0.072, -0.60), (xt + 0.056, -0.42), (xt - 0.056, -0.42)], BLACK)
+    # Pedestrian silhouette (polygons only, walking right over the zebra bars)
+    pen.disc((0.05, 0.38), 0.078, BLACK)
+    pen.poly([(-0.045, 0.255), (0.095, 0.245), (0.115, 0.145), (0.045, -0.035), (-0.085, -0.025), (-0.070, 0.130)],
+             BLACK)
+    # Front arm bent forward at elbow
+    pen.poly([(0.060, 0.242), (0.102, 0.212), (0.185, 0.120), (0.285, 0.150), (0.298, 0.102), (0.175, 0.062),
+              (0.055, 0.165)], BLACK)
+    # Back arm swinging backward
+    pen.poly([(-0.045, 0.250), (-0.005, 0.205), (-0.130, 0.105), (-0.205, -0.025), (-0.255, -0.005),
+              (-0.175, 0.140)], BLACK)
+    # Front leg stepping forward onto zebra bars
+    pen.poly([(-0.015, -0.015), (0.045, -0.035), (0.170, -0.175), (0.220, -0.355), (0.310, -0.355),
+              (0.310, -0.390), (0.165, -0.390), (0.110, -0.195), (-0.020, -0.060)], BLACK)
+    # Trailing back leg pushing off behind
+    pen.poly([(-0.085, -0.025), (-0.010, -0.035), (-0.135, -0.200), (-0.245, -0.350), (-0.220, -0.390),
+              (-0.275, -0.390), (-0.335, -0.335), (-0.195, -0.180)], BLACK)
+
+
+def _d_din_font(px):
+    """Return a cached D-DIN-Bold ImageFont at pixel size px."""
+    font = _FONT_CACHE.get(px)
+    if font is None:
+        font = ImageFont.truetype(D_DIN_BOLD, px)
+        _FONT_CACHE[px] = font
+    return font
+
+
+def v26(value):
+    """Draw the white rim, red ring, white field and D-DIN-Bold numerals of Bulgarian В26."""
+    text = str(value)
+
+    def draw(pen, _field):
+        pen.disc((0, 0), 1.0, WHITE)
+        pen.disc((0, 0), 0.96, RED)
+        pen.disc((0, 0), 0.78, WHITE)
+        pen.inner = WHITE
+        if len(text) <= 2:
+            font = _d_din_font(int(round(0.61 * pen.px)))
+            l, t, r, b = font.getbbox(text)
+            x = (pen.px - (r - l)) / 2.0 - l
+            y = (pen.px - (b - t)) / 2.0 - t
+            pen.d.text((x, y), text, font=font, fill=BLACK)
+        else:
+            font = _d_din_font(int(round(0.52 * pen.px)))
+            l, t, r, b = font.getbbox(text)
+            w, h = r - l, b - t
+            layer = Image.new("L", (w + 8, h + 8), 0)
+            ImageDraw.Draw(layer).text((4 - l, 4 - t), text, font=font, fill=255)
+            layer = layer.resize((max(1, int(round(layer.width * 0.82))), layer.height), Image.LANCZOS)
+            pen.img.paste(BLACK, (int(round((pen.px - layer.width) / 2.0)),
+                                  int(round((pen.px - layer.height) / 2.0))), layer)
+    return draw
+
+
+def curved_roundabout_arrows(pen, center, r_mid, thickness, flare, col,
+                             base_deg=0.0, arc_deg=62.0, head_deg=28.0, steps=16):
+    """Three smooth, curved, counter-clockwise chasing roundabout arrows."""
+    cx, cy = center
+    r_in = r_mid - thickness / 2.0
+    r_out = r_mid + thickness / 2.0
+    r_wing_in = r_in - flare
+    r_wing_out = r_out + flare
+    for k in range(3):
+        a0 = math.radians(base_deg + k * 120.0)
+        a1 = a0 + math.radians(arc_deg)
+        a_tip = a1 + math.radians(head_deg)
+        pts = [(cx + r_out * math.cos(a0 + (a1 - a0) * i / steps),
+                cy + r_out * math.sin(a0 + (a1 - a0) * i / steps)) for i in range(steps + 1)]
+        pts.append((cx + r_wing_out * math.cos(a1), cy + r_wing_out * math.sin(a1)))
+        pts.append((cx + r_mid * math.cos(a_tip), cy + r_mid * math.sin(a_tip)))
+        pts.append((cx + r_wing_in * math.cos(a1), cy + r_wing_in * math.sin(a1)))
+        pts.extend((cx + r_in * math.cos(a1 - (a1 - a0) * i / steps),
+                    cy + r_in * math.sin(a1 - (a1 - a0) * i / steps)) for i in range(steps + 1))
+        pen.poly(pts, col)
+
+
+def g12_roundabout(pen, _field):
+    """Bulgarian Г12 mandatory roundabout disc."""
+    pen.d.rectangle((0, 0, pen.px, pen.px), fill=BLUE)
+    pen.disc((0, 0), 0.955, WHITE)
+    pen.disc((0, 0), 0.915, BLUE)
+    pen.inner = BLUE
+    curved_roundabout_arrows(pen, (0.0, 0.0), r_mid=0.50, thickness=0.14, flare=0.11, col=WHITE)
+
+
+def a29_roundabout(pen, _field):
+    """Bulgarian А29 roundabout-ahead warning triangle (always white field)."""
+    warn_frame(pen, WHITE)
+    curved_roundabout_arrows(pen, (0.0, -0.24), r_mid=0.27, thickness=0.08, flare=0.055, col=BLACK)
+
+
+def d5_motorway(end):
+    """Bulgarian Д5 / Д6: green motorway square (with red slash when end=True)."""
+    draw = i_motorway(end)
+    def go(pen, _field):
+        blue_square(pen, BG_GREEN)
+        draw(pen)
+    return go
+
+
+def d15_living(end):
+    """Bulgarian Д15 / Д16: blue living street square with white house, adult, child/ball and car."""
+    def go(pen, _field):
+        blue_square(pen)
+        pen.poly([(-0.80, -0.02), (-0.80, 0.42), (-0.52, 0.68), (-0.24, 0.42), (-0.24, -0.02)], WHITE)
+        pen.poly([(-0.24, -0.02), (-0.24, 0.22), (0.28, 0.22), (0.28, -0.02)], WHITE)
+        walker(pen, WHITE, lambda q: (q[0] * 0.30 + 0.08, q[1] * 0.30 - 0.46))
+        child(pen, WHITE, lambda q: (q[0] * 0.21 - 0.34, q[1] * 0.21 - 0.54))
+        pen.disc((-0.60, -0.66), 0.06, WHITE)
+        car_rear(pen, WHITE, lambda q: (q[0] * 0.35 + 0.56, q[1] * 0.35 - 0.54))
+        pen.poly([(-0.86, -0.82), (0.86, -0.82), (0.86, -0.74), (-0.86, -0.74)], WHITE)
+        if end:
+            pen.line([(-0.82, -0.72), (0.82, 0.72)], 0.14, RED, False)
+    return go
+
+
+def d9_tunnel(pen, _field):
+    """Bulgarian Д9: blue square with white arch, black tunnel portal and white dashed center line."""
+    blue_square(pen)
+    pen.disc((0, 0.02), 0.74, WHITE)
+    pen.poly([(-0.74, -0.80), (0.74, -0.80), (0.74, 0.02), (-0.74, 0.02)], WHITE)
+    pen.disc((0, -0.14), 0.50, BLACK)
+    pen.poly([(-0.50, -0.80), (0.50, -0.80), (0.50, -0.14), (-0.50, -0.14)], BLACK)
+    for y0, y1 in ((-0.74, -0.58), (-0.48, -0.34), (-0.24, -0.12)):
+        pen.poly([(-0.03, y0), (0.03, y0), (0.03, y1), (-0.03, y1)], WHITE)
+
+
 def i_tunnel(pen, _f):
     blue_square(pen)
     pen.poly(rounded(inset(square(), 0.84), 0.04), BLACK if False else WHITE)
@@ -816,6 +957,12 @@ DRAW = {
     "info.bus_stop_de": bus_de,
     "info.crossing_pl": pl_crossing,
     **{f"speed.pl_{v}": pl_speed(v) for v in range(20, 150, 10)},
+    "info.crossing_bg": d17,
+    "warn.roundabout_bg": a29_roundabout, "mand.roundabout_bg": g12_roundabout,
+    **{f"speed.bg_{v}": v26(v) for v in range(20, 141, 10)},
+    "info.motorway_bg": d5_motorway(False), "info.motorway_end_bg": d5_motorway(True),
+    "info.living_street_bg": d15_living(False), "info.living_street_end_bg": d15_living(True),
+    "info.tunnel_bg": d9_tunnel,
 }
 
 
@@ -892,7 +1039,8 @@ def field_dependent(table):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--check", action="store_true")
+    mode = ap.add_mutually_exclusive_group()
+    mode.add_argument("--check", action="store_true")
     ap.add_argument("--out", default=OUT)
     ap.add_argument("--paint", nargs="+", metavar="ROLE")
     a = ap.parse_args()

@@ -1641,6 +1641,27 @@ def _outer(f, i, xy):
     return xy[a:b]
 
 
+def _measured_buildings(md, keys):
+    """The measured buildings the map lacks near a tile's stations (buildings.measured_extras, waited for as the tile's
+    buildings do), or ()."""
+    import buildings
+    if getattr(md, "bdtopo", None) is None:
+        return ()
+    buildings.measured_wait(md, keys)
+    return buildings.measured_extras(md, keys)
+
+
+def _on_pad(site, frame, layers):
+    """Ids of the buildings of layers (Features) standing on a laid-out station's forecourt: the real station's own
+    canopy or kiosk, whose place the station's props have taken. (The map's own canopies: the layout's drop_ids.)"""
+    st = site.station
+    pads = [np.asarray(p, np.float64)[:, :2] for p in site.pad]
+    if not pads or not layers:
+        return []
+    return [b.id for b in buildings_touching(frame, layers, st.x, st.y, reach_of(st))
+            if any(_gap(b.ring, p) == 0.0 for p in pads)]
+
+
 def buildings_near(frame, layers, x, y, r):
     """Bld of the buildings (mapgeom.Features, one per map cell; a building in two cells taken once, by id) whose
     outline's centre is within r of (x, y) in frame."""
@@ -1872,8 +1893,10 @@ def tile_sites(frame, tx, ty, md, elev, cuts=None, pads=None, tried=None):
         laid = {site.station.id for site in kept}
         for st in owned:
             tried.append(("fuel",) + _ll_of(frame, st.x, st.y) + (st.id in laid,))
+    measured = _measured_buildings(md, keys) if kept else ()
     for site in kept:
         skip.update(site.drop_ids)
+        skip.update(_on_pad(site, frame, measured))
         if cuts is not None:
             cuts.extend(site.drives)
         st = site.station
