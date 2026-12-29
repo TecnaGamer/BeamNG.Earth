@@ -18,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import fast  # noqa: E402
 import snow  # noqa: E402
+import snowfield  # noqa: E402
 import test_server  # noqa: E402
 import weather  # noqa: E402
 
@@ -392,6 +393,16 @@ class ServiceTest(unittest.TestCase):
             self.assertEqual((svc.cache, svc.inflight), ({}, {}))
             now[0] = t0 + 600                          # (its first hour is one)
             self.assertEqual(svc.get(46.79, 9.84, 1560)["t"], t0)
+
+    def test_days_of_failed_fetches_keep_the_longest_wait(self):
+        """Codex, tq719: 2.0 ** 1024 overflowed after about 85 h of failures, and each pose then asked again."""
+        svc = snow.Service(fetch=FakeHourly(), mode="real")
+        self.assertEqual(svc.backoff(1), svc.retry_fast_s)
+        self.assertEqual(svc.backoff(2), min(svc.retry_s, 2 * svc.retry_fast_s))
+        for fails in (1024, 1025, 100_000):
+            self.assertEqual(svc.backoff(fails), svc.retry_s)
+            self.assertEqual(snowfield.retry_wait(fails), snowfield.RETRY_S[1])
+        self.assertEqual([snowfield.retry_wait(n) for n in (1, 2, 3)], [15.0, 30.0, 60.0])
 
 
 class TrackerTest(unittest.TestCase):

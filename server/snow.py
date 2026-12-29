@@ -409,7 +409,7 @@ class Service:
 
     def backoff(self, fails):
         """Seconds before another try after `fails` failed fetches in a row: retry_fast_s doubling, at most retry_s."""
-        return min(float(self.retry_s), float(self.retry_fast_s) * 2.0 ** max(0, int(fails) - 1))
+        return min(float(self.retry_s), float(self.retry_fast_s) * 2.0 ** min(max(0, int(fails) - 1), 60))
 
     def commit(self, conn, raw):
         """(event loop) The W2 table of a new state: when it differs from the last, the provider's Field changes, the
