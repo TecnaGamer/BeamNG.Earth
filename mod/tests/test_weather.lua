@@ -93,7 +93,7 @@ do
   local function read(path)
     local f = assert(io.open(dir .. '/../beamng_earth/' .. path)); local s = f:read('*a'); f:close(); return s
   end
-  local src = read('shaders/beamngEarth/precipNearV.hlsl')
+  local src = read('shaders/beamngEarth/precipNear2V.hlsl')
   local cabin, outside = src:match('#ifdef BNE_CABIN_RAIN(.-)#else(.-)#endif')
   local function range(s) return tonumber(s:match('NEAR_START ([%d.]+)')), tonumber(s:match('NEAR_END ([%d.]+)')) end
   local s0, s1 = range(outside)
@@ -461,7 +461,7 @@ W.onWeather({ cover = { low = 100, mid = 50, high = 0 }, rainMmH = 8, snowCmH = 
 run(W.LERP_S)
 check(rain.hidden == false and rain.fields.numDrops == tostring(W.poolFor(W.RAIN_POOL, W.RAIN_VISIBILITY)) and rain.applied == 1,
   'rain pool, collision and shader applied in one rebuild')
-check(scenetree.findObject(W.NEAR_SHADER) ~= nil and scenetree.findObject(W.NEAR_SHADER).DXVertexShaderFile == 'shaders/beamngEarth/precipNearV.hlsl',
+check(scenetree.findObject(W.NEAR_SHADER) ~= nil and scenetree.findObject(W.NEAR_SHADER).DXVertexShaderFile == 'shaders/beamngEarth/precipNear2V.hlsl',
   'the near-fade drop shader made at the first drops')
 check(scenetree.findObject(W.NEAR_SHADER).DXPixelShaderFile == 'shaders/beamngEarth/precipP.hlsl',
   'with our own pixel shader: the game\'s does not compile when it is named (#1597)')
@@ -1016,7 +1016,7 @@ do
   check(db.fields.dropShader == W.CABIN_SHADER and pct > 0 and pct < 1 and not rain.hidden, 'seat: visible rain outside')
   check(rain.drawn == W.CABIN_SHADER, 'seat: drawn with the cabin variant: ' .. tostring(rain.drawn))
   local loads = rain.loads
-  check(scenetree.findObject(W.CABIN_SHADER).DXVertexShaderFile == 'shaders/beamngEarth/precipCabinV.hlsl',
+  check(scenetree.findObject(W.CABIN_SHADER).DXVertexShaderFile == 'shaders/beamngEarth/precipCabin2V.hlsl',
     'seat: cabin variant of the precipitation shader')
   for _, n in ipairs({ 'occupant.driver', 'occupant.passenger', 'onboard.driver' }) do
     camera = n; run(1)

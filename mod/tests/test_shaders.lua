@@ -164,8 +164,8 @@ for f in pairs(files) do
 end
 
 -- the check itself: what #1597 shipped first, and what the first tries in the game drew nothing or garbage with
-local HEAD, NEAR = 'shaders/beamngEarth/precip.h.hlsl', 'shaders/beamngEarth/precipNearV.hlsl'
-local CABIN, PIXEL = 'shaders/beamngEarth/precipCabinV.hlsl', 'shaders/beamngEarth/precipP.hlsl'
+local HEAD, NEAR = 'shaders/beamngEarth/precip.h.hlsl', 'shaders/beamngEarth/precipNear2V.hlsl'
+local CABIN, PIXEL = 'shaders/beamngEarth/precipCabin2V.hlsl', 'shaders/beamngEarth/precipP.hlsl'
 local function with(file, from, to, shader, stage)
   local t = {}
   for k, v in pairs(files) do t[k] = v end
