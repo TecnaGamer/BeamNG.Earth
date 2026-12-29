@@ -66,10 +66,8 @@ pub const TUNNEL_RAMP: u8 = 8;
 pub const TUNNEL_MOUTH: u8 = 16;
 /// m past wall_cut over a ramp's lanes where a road gives way whole.
 const RAMP_FADE_M: f64 = 0.5;
-/// The cosines from and to which a road comes to run beside a ramp (30 and 15 degrees), and from and to which a street
-/// keeps its own lanes there (6 and 2: the nearer the two run, the longer its way down onto the ramp's ground; Brisbane's are within 2).
+/// The cosines from and to which a road comes to run beside a ramp (30 and 15 degrees).
 const RAMP_BESIDE_COS: (f64, f64) = (0.866, 0.966);
-const RAMP_ALONG_COS: (f64, f64) = (0.9945, 0.9994);
 /// The highest rank that gives way so: an unclassified road's (grading.grade_rank).
 const RAMP_MINOR: i64 = RANK_BUILT + 8;
 /// the steepest a segment's line is carried on past its end (extrap): steeper than any road's grade; a steeper
@@ -178,8 +176,6 @@ pub struct Pt {
     hdeep: f64, hrank: i64, hrank2: i64, hid: i64, hz: f64, hyield: f64, hcar: bool, hdx: f64, hdy: f64, hlat: f64, hrh: f64,
     // (rank) that road is a tunnel's open section (OPEN_TUNNEL)
     hopen: bool,
-    // (that road is the open ramp of a tunnel; its line's nearest point off the point)
-    hramp: bool, hox: f64, hoy: f64,
     // how near a tunnel's mouth the point lies (TUNNEL_MOUTH): 1 within t_max / 2 of a mouth plan's core, 0 from t_max
     mouth: f64,
     // the highest-ranked tunnel ramp (TUNNEL_RAMP; of equal ones the lowest) whose carriageway holds the point: its
@@ -212,7 +208,7 @@ impl Pt {
             num: 0.0, den: 0.0, wmax: 0.0, top: f64::NEG_INFINITY, cmax: 0.0, csum: 0.0, cz: 0.0,
             raised: f64::NEG_INFINITY, bs: base, beff: base, cdeep: 0.0, carz: f64::NAN, carid: -1, bdeep: 0.0,
             bz: f64::NAN, bid: -1, hdeep: f64::INFINITY, hrank: i64::MIN, hrank2: i64::MIN, hid: -1, hz: f64::NAN,
-            hyield: 0.0, hcar: false, hdx: 0.0, hdy: 0.0, hlat: 0.0, hrh: 0.0, hopen: false, hramp: false, hox: 0.0, hoy: 0.0, mouth: 0.0, rampz: f64::NAN, ramprk: -1, rampdx: 0.0, rampdy: 0.0, ramprh: 0.0, rampox: 0.0, rampoy: 0.0, rampid: -1, overz: f64::NAN, largez: f64::NAN, arank: i64::MIN, az: f64::NAN,
+            hyield: 0.0, hcar: false, hdx: 0.0, hdy: 0.0, hlat: 0.0, hrh: 0.0, hopen: false, mouth: 0.0, rampz: f64::NAN, ramprk: -1, rampdx: 0.0, rampdy: 0.0, ramprh: 0.0, rampox: 0.0, rampoy: 0.0, rampid: -1, overz: f64::NAN, largez: f64::NAN, arank: i64::MIN, az: f64::NAN,
             adeep: f64::INFINITY, aid: -1, ark: i64::MIN, ahz: f64::NAN, adx: 0.0, ady: 0.0,
         }
     }
@@ -523,10 +519,6 @@ fn pair0(st: &mut Pt, g: &Seg, q: &Pre, p: &Prm) {
         st.hyield = 1.0 - smooth(((d - q.rh) / reach).clamp(0.0, 1.0));
         st.hcar = d <= q.rh;
         st.hopen = g.open;
-        st.hramp = g.ramp;
-        if g.ramp {
-            (st.hox, st.hoy) = off_line(g, qx, qy);
-        }
         st.hdx = g.abx / g.len.max(1e-9);       // (its direction there: the side ease below)
         st.hdy = g.aby / g.len.max(1e-9);
         st.hlat = qx * st.hdy - qy * st.hdx;    // (and how far beside its line the point lies, signed: pair1's end_clear)
@@ -698,22 +690,6 @@ fn pair1(st: &mut Pt, g: &Seg, q: &Pre, p: &Prm, far1: f64) {
             let c = ((g.abx * st.hdx + g.aby * st.hdy) / g.len.max(1e-9)).abs();
             1.0 - smooth((c - 0.5) / (0.866 - 0.5))
         };
-        // (nor on its own lanes onto a tunnel's ramp it runs beside, a wall's height under it: Brisbane's Inner City
-        // Bypass, a street mapped 3 m over the edge of the ramp 3.5 m below: the bank took its whole right lane)
-        // (one that crosses the ramp, or whose own line lies over its lanes, eases onto it as before, and so does one
-        // over a tunnel without any cover, whose roof the elevation leaves out: Vienna's Kennedybruecke)
-        // (all by degrees, its line from the ramp's edge to a metre past it and the point half a metre: where it runs
-        // into the ramp at a narrow angle its lane stepped the whole height from one metre to the next)
-        let own = if st.hramp && !st.hopen && !g.ramp && !st.hcar {
-            // (its own lanes by the distance to its line, not to this piece of it: the pieces ahead and behind held
-            // nothing and eased down, a bump at every vertex)
-            let (x, y) = off_line(g, q.qx, q.qy);
-            smooth((target - st.hz - p.wall_cut) / RAMP_FADE_M) * beside(g, st.hdx, st.hdy, RAMP_ALONG_COS)
-                * smooth(past_edge(g, q, st.hox, st.hoy, st.hrh)) * smooth((q.rh + RAMP_FADE_M - (x * x + y * y).sqrt()) / RAMP_FADE_M)
-                * smooth(((st.hox * st.hox + st.hoy * st.hoy).sqrt() - st.hrh) / RAMP_FADE_M)
-        } else {
-            0.0
-        };
         // (and none round a tunnel's mouth (TUNNEL_MOUTH) for a road a level over the higher road, from sep_from up,
         // fully from sep_full: there it stands on the tunnel's cover or on the top of the cutting's wall, not on the
         // road's ground, which ends at the mouth. The mouth's own plan holds no rank for that, but the open road's
@@ -724,7 +700,7 @@ fn pair1(st: &mut Pt, g: &Seg, q: &Pre, p: &Prm, far1: f64) {
         let covered = if st.hcar { 0.0 } else {
             st.mouth * smooth((target - st.hz - p.sep_from) / (p.sep_full - p.sep_from).max(1e-6))
         };
-        let raise = st.hyield * rf * align * cross * (1.0 - covered) * (1.0 - own);
+        let raise = st.hyield * rf * align * cross * (1.0 - covered);
         if st.hcar {
             yf = yf.max(raise);
         } else {

@@ -345,66 +345,6 @@ class GradePointsTest(unittest.TestCase):
             np.testing.assert_array_equal(self.ramp_case(True, up, offset, street="trunk", ids=(1, 1))[1],
                                           self.ramp_case(False, up, offset, street="trunk", ids=(1, 1))[1])
 
-    def test_a_street_beside_a_tunnels_ramp_keeps_its_own_lanes(self):
-        # Brisbane's Inner City Bypass: a large street 3.5 m over the ramp, mapped a little over its edge. It eased onto
-        # the ramp's ground as a side road does onto a larger road beside it: the bank took its whole nearer lane.
-        y, old = self.ramp_case(False, 3.5, 8.0, street="trunk")
-        lane = y >= 7.5
-        self.assertLess(float(old[lane].min()), 12.5, "(the bank this fixes)")
-        z = self.ramp_case(True, 3.5, 8.0, street="trunk")[1]
-        self.assertTrue(np.allclose(z[lane], 13.5, atol=0.01), z[lane])
-        self.assertTrue(np.allclose(z[y <= 7.0], 10.0, atol=0.01), z[y <= 7.0])
-        # (no wall's height over it: as before)
-        np.testing.assert_array_equal(self.ramp_case(True, 1.2, 8.0, street="trunk")[1],
-                                      self.ramp_case(False, 1.2, 8.0, street="trunk")[1])
-
-    @staticmethod
-    def beside_ramp(ramp_line, street_line):
-        """A motorway's open tunnel ramp (7 m each side, at 10 m) and a trunk street (3.5 m each side) 3.5 m over it."""
-        tun = grading.Plan(ramp_line, np.full(len(ramp_line), 10.0), 8.0, road_half=7.0)
-        tun.rank, tun.tunnel_ramp = grading.grade_rank(roads.Spec(14.0, "paved", True, "motorway")), True
-        st = grading.Plan(street_line, np.full(len(street_line), 13.5), 4.5, road_half=3.5)
-        st.rank = grading.grade_rank(roads.Spec(7.0, "paved", True, "trunk"))
-        tun.rid, st.rid = 1, 2
-        return [tun, st]
-
-    def test_a_street_running_into_a_tunnels_ramp_comes_down_without_a_step(self):
-        # The same street converging on the ramp at a narrow angle: keeping its lanes by an angle and a distance alone
-        # its ground jumped 3 m from one metre to the next where its line passed the ramp's edge.
-        for ang in (1.0, 2.0, 3.0, 4.0, 6.0, 10.0, 15.0, 29.9, 30.1):
-            a = np.radians(ang)
-            way = np.array([np.cos(a), np.sin(a)])
-            s = np.arange(-60.0, 60.01, 1.0)
-            for step in (4.0, 280.0):           # (the plans' vertices, and one straight piece)
-                plans = self.beside_ramp(np.array([[-150.0, 0.0], [150.0, 0.0]]),
-                                         np.array([0.0, 7.0]) + np.arange(-140.0, 140.01, step)[:, None] * way)
-                for lat in (-1.75, -1.0, 0.0, 1.0, 1.75):
-                    x, y = s * way[0] - lat * way[1], 7.0 + s * way[1] + lat * way[0]
-                    z = grading.grade_points(x, y, np.full(len(s), 13.5), plans)
-                    self.assertLess(float(np.abs(np.diff(z)).max()), 0.6, (ang, step, lat))
-
-    def test_a_street_beside_a_tunnels_ramp_has_no_bump_at_its_vertices(self):
-        # The pieces of its line ahead and behind eased down to the ramp while the one beside the point held: bumps of
-        # 0.5 to 1.4 m in the lanes, one per vertex.
-        def line(radius, off, step, reach):
-            s = np.arange(-reach, reach + 0.01, step)
-            if radius is None:
-                return np.c_[s, np.full(len(s), off)]
-            return np.c_[(radius - off) * np.sin(s / radius), radius - (radius - off) * np.cos(s / radius)]
-        for radius, steps in ((None, (2.0, 4.0, 8.0, 12.0, 20.0)), (400.0, (2.0, 4.0, 8.0)), (150.0, (2.0, 4.0, 8.0)),
-                              (60.0, (grading.VERTEX_STEP,))):
-            for off in (8.0, 8.5, 9.5, 11.0):
-                for step in steps:
-                    plans = self.beside_ramp(line(radius, 0.0, 4.0, 80.0), line(radius, off, step, 80.0))
-                    for lat in (-1.0, 0.0, 1.5, 3.0):
-                        p = line(radius, off + lat, 0.5, 40.0)
-                        if off + lat < 7.5:
-                            continue            # (over the ramp's edge)
-                        z = grading.grade_points(p[:, 0], p[:, 1], np.full(len(p), 13.5), plans)
-                        self.assertLess(float(np.abs(np.diff(z)).max()) / 0.5, 0.12, (radius, off, step, lat))
-                        if radius is None:
-                            self.assertGreater(float(z.min()), 13.45, (off, step, lat))
-
     def test_a_small_tunnels_open_section_leaves_a_larger_ones_lanes_clear(self):
         # Fort Pitt's portal: a 3 m service tunnel branching off the motorway's tube is an open section of its own (a
         # ramp too), at the hill's height up to 9 m over the motorway's: a hump stood in its lanes behind the mouth.
