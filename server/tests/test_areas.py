@@ -1420,6 +1420,99 @@ class DamagedPhotoTest(unittest.TestCase):
         self.assertEqual(raw.call_count, 1)
 
 
+class LinzTurnsTest(unittest.TestCase):
+    """Fast mode's many steps render at most LINZ_RENDERS of LINZ's photos at once; nothing else waits for a turn."""
+    setUp = AreasTest.setUp
+    make = AreasTest.make
+    fetch = DamagedPhotoTest.fetch
+
+    def start(self, a, area, n, errors):
+        def one(i):
+            try:
+                a._fetch(area, ("img", 14, 100 + i, 200, 17))
+            except Exception as e:
+                errors.append(e)
+        threads = [threading.Thread(target=one, args=(i,), daemon=True) for i in range(n)]
+        for t in threads:
+            t.start()
+        return threads
+
+    def held(self):
+        """An Imagery whose saved-area requests of LINZ's wait for go; now / most: how many are in it."""
+        im = PhotoSquares()
+        im.go, im.now, im.most = threading.Event(), 0, 0
+        self.addCleanup(im.go.set)
+        real = im.raw
+
+        def raw(src, z, x, y, kind="demand"):
+            if src is not im.nz or kind != "predownload":
+                return real(src, z, x, y, kind)
+            with im.lock:
+                im.now += 1
+                im.most = max(im.most, im.now)
+            try:
+                im.go.wait(20.0)
+                time.sleep(0.002)
+                return real(src, z, x, y, kind)
+            finally:
+                with im.lock:
+                    im.now -= 1
+        im.raw = raw
+        return im
+
+    def test_two_at_once_and_the_photos_round_the_car_go_through(self):
+        im = self.held()
+        a, area = self.fetch(im)
+        a.fast_id = "a1"
+        errors = []
+        threads = self.start(a, area, 12, errors)
+        self.assertTrue(wait_for(lambda: im.now == areas.LINZ_RENDERS))
+        # (with every turn taken: a live request of a parent that a waiting step wants)
+        self.assertEqual(im.raw(im.nz, 17, 111 << 3, 200 << 3), b"tile")
+        self.assertEqual(im.now, areas.LINZ_RENDERS)
+        im.go.set()
+        for t in threads:
+            t.join(20.0)
+        self.assertFalse(any(t.is_alive() for t in threads))
+        self.assertEqual(errors, [])
+        self.assertEqual(im.most, areas.LINZ_RENDERS)
+        self.assertEqual(len(a._done_set("a1")), 12)
+
+    def test_a_paused_area_stops_waiting(self):
+        im = self.held()
+        a, area = self.fetch(im)
+        a.fast_id = "a1"
+        errors = []
+        with mock.patch.object(areas, "LINZ_WAIT_S", 0.01):
+            threads = self.start(a, area, 5, errors)
+            self.assertTrue(wait_for(lambda: im.now == areas.LINZ_RENDERS))
+            area["paused"] = True
+            self.assertTrue(wait_for(lambda: len(errors) == 5 - areas.LINZ_RENDERS), "the waiting steps end")
+            im.go.set()
+            for t in threads:
+                t.join(20.0)
+        self.assertTrue(all(isinstance(e, netfetch.Deferred) for e in errors), errors)
+        for _ in range(areas.LINZ_RENDERS):             # (every turn given back)
+            self.assertTrue(a.linz.acquire(blocking=False))
+
+    def test_a_failed_request_gives_its_turn_back(self):
+        im = PhotoSquares()
+        a, area = self.fetch(im)
+        with mock.patch.object(im, "raw", side_effect=im.error("no answer")):
+            for _ in range(areas.LINZ_RENDERS + 1):
+                with self.assertRaises(im.error):
+                    a._fetch(area, DamagedPhotoTest.STEP)
+
+    def test_other_sources_take_no_turn(self):
+        im = PhotoSquares()
+        a, area = self.fetch(im)
+        for _ in range(areas.LINZ_RENDERS):
+            a.linz.acquire()
+        with mock.patch.object(im, "predownload_sources", lambda *_, **kw: [(im.eox, [(im.eox, 14, 100, 200)])]):
+            a._fetch(area, DamagedPhotoTest.STEP)
+        self.assertEqual([k[0] for k in im.asked], ["eox2016"])
+
+
 class FastPoolSizeTest(unittest.TestCase):
     """The fast pre-cache's road processes (PR #773): by CPU threads, total memory and the memory free when it starts
     (each holds ~1-1.5 GB; the paused game keeps its own)."""

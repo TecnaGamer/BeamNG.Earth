@@ -95,6 +95,8 @@ MAPDATA_DL_BYTES = 6e6      # downloaded per new cell, all its layers (Overture'
                             # share them)
 REQUEST_S = 0.35            # one request at a time
 FAST_THREADS = 24           # fast mode: a data phase's steps at once (each host still at its netfetch max_conc)
+LINZ_RENDERS = 2            # LINZ's aerial photos rendered at once (nzortho.py: many reads and some CPU a parent)
+LINZ_WAIT_S = 0.5           # ... a step waiting for its turn looks this often whether the area still goes on
 FAST_DEFER_S = 0.25         # ... a refused request (its host's slots or tokens taken) asked again after this
 FAST_DEFER_TRIES = 240      # ... this often (a minute), then skipped
 CELL_S = 3.0                # a cell's layers built from the downloads
@@ -342,6 +344,7 @@ class Areas:
         self.areas = []                 # dicts (the store's fields + the runtime's)
         self.next_id = 1
         self.wake = threading.Event()
+        self.linz = threading.BoundedSemaphore(LINZ_RENDERS)
         self.closed = False
         self.current = None             # the area id the thread works on
         self.fast_id = None             # the area running fast (fast mode, above), or None
@@ -1368,6 +1371,7 @@ class Areas:
         else:
             im = self.s.imagery
             if im is not None:
+                import nzortho
                 # (export parents with a damaged file: asked for once a pass, however often a step of it is tried)
                 damaged = a.setdefault("_damaged", set())
                 short = False
@@ -1385,8 +1389,14 @@ class Areas:
                         if parent in damaged:
                             hole = True         # (its good tiles are on disk)
                             continue
-                        if not self._gate(a):
-                            raise netfetch.Deferred("area paused")
+                        # (LINZ's: the turn is taken here, before imagery's lock of the parent: photos round the car
+                        # never wait behind a step that waits)
+                        turn = self.linz if getattr(src, "url", None) == nzortho.URL else None
+                        while True:
+                            if not self._gate(a):
+                                raise netfetch.Deferred("area paused")
+                            if turn is None or turn.acquire(timeout=LINZ_WAIT_S):
+                                break
                         t0 = time.monotonic()
                         try:
                             got = im.raw(*k, kind="predownload") is not None or got
@@ -1395,6 +1405,9 @@ class Areas:
                                 raise
                             damaged.add(parent)
                             hole = True
+                        finally:
+                            if turn is not None:
+                                turn.release()
                         self._pace(t0, a)
                     short = short or hole
                     if got and not hole:        # (a hole: the next source's tiles stand in there)
