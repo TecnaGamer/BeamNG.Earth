@@ -1561,6 +1561,25 @@ function M.uiPlantsResult(id)
   return core and core.takePlants and core.takePlants(tonumber(id)) or nil
 end
 
+-- The 2D map's shops and places, and the border of the city at its middle (server mapextras.py): ask (what 'places' |
+-- 'border', lat, lon, zoom, rKm -> { id } or { error }) and poll (id -> nil while waiting, else { rows } or { name,
+-- rings }, with partial, error).
+local extrasAskId = 0
+function M.uiMapExtras(what, lat, lon, zoom, rKm)
+  local core = ext('beamngEarth_core')
+  if not core or not core.requestMapExtras then return { error = 'BeamNG.Earth is not loaded' } end
+  extrasAskId = extrasAskId + 1
+  if not core.requestMapExtras(extrasAskId, what == 'border' and 'border' or 'places', tonumber(lat), tonumber(lon),
+      tonumber(zoom), tonumber(rKm)) then
+    return { error = 'Companion server not connected' }
+  end
+  return { id = extrasAskId }
+end
+function M.uiMapExtrasResult(id)
+  local core = ext('beamngEarth_core')
+  return core and core.takeMapExtras and core.takeMapExtras(tonumber(id)) or nil
+end
+
 -- The station finder's map layers (finder.lua, server stationindex.py): ask (lat, lon, rKm, kinds {'fuel', 'ev'}, mode
 -- 'map' | 'near' -> { id } or { error }) and poll (id -> nil while waiting, else { items = {{lat, lon, name, brand,
 -- kind, km}...}, partial, error }); Nearest for the car (the GPS set to it, a message saying where).

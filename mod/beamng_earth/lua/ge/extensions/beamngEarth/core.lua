@@ -2096,6 +2096,12 @@ local function onMessage(msg)
       M._plantResults = M._plantResults or {}
       M._plantResults[msg.id] = { items = msg.items or {}, error = msg.error }
     end
+  elseif t == 'map_extras_result' then       -- the 2D map's places and city border (settings.uiMapExtras)
+    if msg.id then
+      M._mapExtras = M._mapExtras or {}
+      M._mapExtras[msg.id] = { rows = msg.rows, name = msg.name, rings = msg.rings, partial = msg.partial,
+        error = msg.error }
+    end
   elseif t == 'bldfar_tile' then
     -- far buildings (server buildings.far_tile, --buildings on): render-only, roads.lua
     roads.onFarTile(msg, st.anchorId)
@@ -4557,6 +4563,22 @@ end
 function M.takePlants(id)
   local r = M._plantResults and M._plantResults[id]
   if r then M._plantResults[id] = nil end
+  return r
+end
+-- The 2D map's places round lat, lon (what 'places') or the border of the city there ('border'; server mapextras.py);
+-- the answer is map_extras_result. An answer nobody took (the map closed meanwhile) goes with the next ask of its kind.
+function M.requestMapExtras(id, what, lat, lon, zoom, rKm)
+  if not net.isConnected() then return false end
+  local asked = M._mapExtrasAsked or {}
+  M._mapExtrasAsked = asked
+  if asked[what] and M._mapExtras then M._mapExtras[asked[what]] = nil end
+  asked[what] = id
+  net.send({ type = 'map_extras', id = id, what = what, lat = lat, lon = lon, zoom = zoom, r_km = rKm })
+  return true
+end
+function M.takeMapExtras(id)
+  local r = M._mapExtras and M._mapExtras[id]
+  if r then M._mapExtras[id] = nil end
   return r
 end
 -- Console: the plants held nearest the camera.

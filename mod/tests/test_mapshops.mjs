@@ -1,0 +1,39 @@
+// node --test mod/tests/test_mapshops.mjs  (the 2D map's shops and places, and the border of the city at its middle)
+import test from "node:test"
+import assert from "node:assert/strict"
+import * as mh from "../beamng_earth/ui/ui-vue/mods/beamngEarth/mapshops.js"
+
+const all = () => true
+const flat = (lat, lon) => ({ x: lon * 1000, y: -lat * 1000 })
+const square = (lon, lat, d) => [lon - d, lat - d, lon + d, lat - d, lon + d, lat + d, lon - d, lat + d, lon - d, lat - d]
+
+test("rows become items, broken ones are left out", () => {
+  assert.deepEqual(mh.items([["Cafe", 48.1, 11.5, 15.2, 72, "food"], ["", 1, 2], ["x", null, 2], 5]),
+    [{ name: "Cafe", lat: 48.1, lon: 11.5, minZ: 15.2, rank: 72, group: "food" }])
+  assert.deepEqual(mh.items({}), [])
+})
+
+test("the more notable first, by zoom, on the screen, apart from each other, a bounded number", () => {
+  const list = mh.items([["B", 0, 0, 15, 73, "shop"], ["A", 0, 0.01, 15, 70, "transit"], ["Far", 0, 0.2, 15, 74, "food"],
+    ["Later", 0, 0.4, 16.5, 70, "food"]])
+  assert.deepEqual(mh.markers(list, 15, flat, all).map(m => m.name), ["A", "Far"])      // (B lies on A)
+  assert.deepEqual(mh.markers(list, 17, flat, all).map(m => m.name), ["A", "Later", "Far"])
+  assert.deepEqual(mh.markers(list, 14, flat, all), [])
+  assert.deepEqual(mh.markers(list, 17, flat, p => p.x < 100).map(m => m.name), ["A"])
+  const many = mh.items(Array.from({ length: 300 }, (_, i) => ["p" + i, 0, i, 15, 70, "food"]))
+  assert.equal(mh.markers(many, 15, flat, all).length, mh.MAX)
+})
+
+test("a border is drawn between its zooms, and a hole is outside", () => {
+  const b = mh.border({ name: "Ort", rings: [square(11.5, 48.1, 0.1), square(11.5, 48.1, 0.02), [1, 2]] })
+  assert.equal(b.rings.length, 2)
+  assert.equal(mh.border({ name: "", rings: [] }), null)
+  assert.equal(mh.border(null), null)
+  const at = z => mh.borderLines(b, { lat: 48.1, lon: 11.5, z, w: 1280, h: 720, pad: 640 })
+  assert.equal(at(12).length, 2)
+  assert.equal(at(8).length, 0)
+  assert.equal(at(16).length, 0)
+  assert.equal(mh.borderLines(null, { z: 12 }).length, 0)
+  assert.ok(mh.inside(b, 48.15, 11.5))
+  assert.ok(!mh.inside(b, 48.1, 11.5) && !mh.inside(b, 49, 11.5) && !mh.inside(null, 48.1, 11.5))
+})

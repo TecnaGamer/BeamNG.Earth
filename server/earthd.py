@@ -118,6 +118,7 @@ import randomplace as randomplacemod  # noqa: E402
 import urgency as urgencymod  # noqa: E402
 import placepreview as placepreviewmod  # noqa: E402
 import placenames as placenamesmod  # noqa: E402
+import mapextras as mapextrasmod  # noqa: E402
 import maplabels as maplabelsmod  # noqa: E402
 import places as placesmod  # noqa: E402
 import placedetails as placedetailsmod  # noqa: E402
@@ -10807,6 +10808,22 @@ class Connection:
             log.debug("plants: %s", out["error"])
         self.send(out)
 
+    async def map_extras(self, msg):
+        """The 2D map's places and city border {"id", "what": "places" | "border", "lat", "lon", "zoom", "r_km"} ->
+        map_extras_result {"id", "what", "partial", "rows"? | "name"?, "rings"?, "error"?} (mapextras.query: map cells
+        read as background jobs, the missing ones on the map's next ask)."""
+        what = msg.get("what")
+        out = {"type": "map_extras_result", "id": msg.get("id"), "what": what if isinstance(what, str) else "",
+               "partial": False}
+        try:
+            out.update(await asyncio.get_running_loop().run_in_executor(
+                self.s.place_pool, mapextrasmod.query, self.s.mapdata, self.s.place_names(), what, msg["lat"],
+                msg["lon"], msg.get("zoom") or 0.0, msg.get("r_km") or 1.0))
+        except Exception as e:      # a bad ask, an unreadable cell: an empty answer that says why
+            out["error"] = f"{type(e).__name__}: {e}"[:200]
+            log.debug("map extras: %s", out["error"])
+        self.send(out)
+
     async def debug_map(self, msg):
         """Bounded, read-only placement overlays; never starts world generation."""
         out = {"type": "debug_map_result", "id": msg.get("id")}
@@ -11575,6 +11592,8 @@ class Connection:
             self.spawn(self.stations(msg))
         elif kind == "plants":                  # the map's power plant layer (powerplants.py)
             self.spawn(self.plants_query(msg))
+        elif kind == "map_extras":              # the 2D map's places and city border (mapextras.py)
+            self.spawn(self.map_extras(msg))
         elif kind == "plant_geo":               # the "Power plants" setting turned on / off in play
             import powerplants
             on = bool(msg.get("on")) and powerplants.available()
