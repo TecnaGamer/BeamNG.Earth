@@ -84,14 +84,6 @@ PACK_ROAD_BATCH_S = 2.0         # a slow DEM's road shares are drawn this often
 PACK_ROAD_RETRY_S = (30.0, 960.0)   # a cell's next try for its ground: from 30 s doubling to 16 min
 RETRY_S = (15.0, 300.0)         # a failed ring's next try: from 15 s doubling to 5 min
 GROUND_VERSION = 1
-# The eighths a cell's road shares are drawn at, each the nearest to the kernel's (ROAD_SNAP by its value): few, so the
-# photos' keys come back hour after hour and after a restart
-ROAD_LEVELS = (0, 2, 5, 8)
-ROAD_SNAP = tuple(min(ROAD_LEVELS, key=lambda lv: abs(lv - v)) for v in range(9))
-# They move only when a kernel's share is this many eighths off its drawn level for two hours running (settle_roads):
-# every move renders the cell's photos and near tiles again, the wheel tracks wear in by single eighths for days, and
-# each light shower takes the edges from 6 to 8 and back
-ROAD_STEP = 3
 IMS_URL = "https://noaadata.apps.nsidc.org/NOAA/G02156/GIS/1km/{y}/ims{y}{doy:03d}_1km_GIS_v1.3.tif.gz"
 IMS_DAYS_BACK = 4               # the newest file is looked for this many days back
 IMS_KEEP = 3                    # day files kept on disk
@@ -196,6 +188,13 @@ def ims_url(day):
     return IMS_URL.format(y=day.year, doy=day.timetuple().tm_yday)
 
 
+def __getattr__(name):
+    # Keep the public constants available without requiring earthfast at import.
+    if name in ("ROAD_LEVELS", "ROAD_SNAP", "ROAD_STEP"):
+        return getattr(fast.snow_tables(), name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
 def settle_roads(road, pending, raw, hour):
     """(the shares to draw, what waits) of a cell drawn with shares road (ROAD_LEVELS) whose forcing now gives raw
     (evaluated for the hour that starts at hour, s); pending: what waited, (levels, their hour) or None: a level only for
@@ -203,33 +202,20 @@ def settle_roads(road, pending, raw, hour):
     level at the evaluation of the hour before, with all the other new ones (the photos are made again anyway); a second
     evaluation in the same hour (the anchor moved a cell) counts for nothing: what waits stays; hours missed between
     the two start the wait again."""
-    if pending is not None and pending[1] == hour:
-        return road, pending
-    new = tuple(ROAD_SNAP[v] for v in raw)
-    off = [k for k, (a, b) in enumerate(zip(road, raw)) if abs(a - b) >= ROAD_STEP]
-    if not off:
-        return road, None
-    if pending is not None and hour - pending[1] == 3600 and any(pending[0][k] == new[k] for k in off):
-        return new, None
-    return road, (tuple(v if k in off else None for k, v in enumerate(new)), hour)
+    return fast.snow_tables().snow_update_roads(road, pending, None, raw, hour, False)
 
 
 def road_shares(raw):
     """The 15 road shares (snowcover.Table.road) of a state's raw parts (snow.message), as the single table has them
     (snow.w2_table)."""
-    import snow as snowmod
-    import snowcover
-    # (5 shares with BNE_WINTER_ROADS=off: always the 15 here, so a far cell's NO_ROAD is told from a near one's)
-    return tuple(snowcover.road_slots(snowmod.w2_table(raw, [-1] * 8)[1]))
+    return fast.snow_tables().snow_road_shares(raw)
 
 
 def next_roads(old, pending, look, raw, hour):
     """(road shares as ROAD_LEVELS, what waits) of a near cell's new table with rows look, whose forcing gives the
     shares raw for the hour that starts at hour (s). Its first table (old None, or a far one) and one whose rows changed
     take the new shares at once: the photos are made again for it anyway; else they settle."""
-    if old is None or len(old.road) != len(raw) or old.rows != look:
-        return tuple(ROAD_SNAP[v] for v in raw), None
-    return settle_roads(old.road, pending, raw, hour)
+    return fast.snow_tables().snow_update_roads(old, pending, look, raw, hour, True)
 
 
 class _Deferred(Exception):
