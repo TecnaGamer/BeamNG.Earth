@@ -159,8 +159,9 @@ class RoutingTest(unittest.TestCase):
         def spy(points, tol_m=routing.SIMPLIFY_M):
             asked.append((points, simplify(points, tol_m)))
             return asked[-1][1]
+        longer = [[i * 0.0002, (i % 2) * 0.00009] for i in range(routing.MAX_POINTS * 2)]   # (several coarser tries)
         with mock.patch.object(routing, "simplify", spy):
-            routing.parse(answer(zig))
+            routing.parse(answer(longer))
         self.assertGreater(len(asked), 2)
         for points, _ in asked[1:]:
             self.assertEqual(points, asked[0][1], "each coarser line from the first: the tolerances do not add up")

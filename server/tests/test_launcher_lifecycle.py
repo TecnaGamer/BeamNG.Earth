@@ -2244,7 +2244,7 @@ class NativeModuleMissingTest(unittest.TestCase):
         run.assert_not_called()
         for text in (out.call_args[0][0], log):
             self.assertIn("install BeamNG.Earth again", text)
-            self.assertIn("none was loaded", text)
+            self.assertIn("could not be loaded", text)
 
     def test_no_problem_with_it(self):
         self.assertIsNone(launcher.native_problem())
