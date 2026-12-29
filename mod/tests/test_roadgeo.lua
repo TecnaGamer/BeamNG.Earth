@@ -504,9 +504,20 @@ do
   roads.onDrop({anchorId=1,key=key})
   run(1,A)
   T.check(#objsWith('projected.cdae')==0, 'projected face released with its tile')
+  -- the mapped boundaries' parts and the rock face, in either order
+  local nb = #roads.BOUNDARY_WHATS
+  roads.configureBoundaries(true)
+  T.check(#roads.CONTENT_WHATS == content + nb + 1 and roads.CONTENT_WHATS[#roads.CONTENT_WHATS] == 'cliff'
+    and #roads.SKIN_WHATS == skin, 'the rock face and the boundaries together')
+  roads.configureCliffs(nil)
+  T.check(#roads.CONTENT_WHATS == content + nb, 'the rock off leaves the boundaries')
+  roads.configureCliffs({projected=true}, true)
+  roads.configureBoundaries(false)
+  T.check(#roads.CONTENT_WHATS == content + 1, 'the boundaries off leave the rock')
   roads.configureCliffs({natural=true})
   T.check(#roads.SKIN_WHATS > skin, 'switch from projected to experimental rock')
   roads.configureCliffs(nil)
+  T.check(#roads.CONTENT_WHATS == content and #roads.SKIN_WHATS == skin, 'all off: the lists as before')
 end
 
 -- Split railway meshes in geotiles (geoRenderOnly / onExact): any combination of railcol..railcol3 keeps rail..rail3
