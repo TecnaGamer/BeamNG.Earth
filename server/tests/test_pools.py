@@ -1749,7 +1749,8 @@ class HungDumpTest(unittest.TestCase):
             os._exit(0)
         """)
         self.assertEqual((r.returncode, r.stdout.strip()), (0, "alive"), r.stderr[-2000:])
-        self.assertGreater(r.stderr.count("Timeout ("), 100)
+        # (that dumps were written at all; how many of the 200 depends on the machine: 102 to 144 when it was idle)
+        self.assertGreater(r.stderr.count("Timeout ("), 20)
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "a libc call that keeps the GIL")
     def test_a_process_whose_gil_is_held(self):
@@ -1837,8 +1838,11 @@ class HungDumpTest(unittest.TestCase):
             os.environ["BNGE_HUNG_DUMP_S"] = "0.3"
             import pools, time
             pools._call(abs, (-3,), {})
+            time.sleep(0.6)     # (the parent's thread asleep in the lock's queue: the child gets a copy of that)
             pid = os.fork()
             if not pid:
+                pools._call(abs, (-3,), {})
+                time.sleep(0.6)         # (its thread asleep with no job: the next one has to wake it, not the parent's)
                 pools._call(time.sleep, (0.8,), {})
                 os._exit(0)
             print(os.waitpid(pid, 0)[1])

@@ -366,6 +366,8 @@ class _Dumper:
 
 
 _dumper = _Dumper()
+if hasattr(os, "register_at_fork"):     # (a forked child: the lock may be held and the parent's thread still wait in it)
+    os.register_at_fork(after_in_child=_dumper.__init__)
 
 
 def _arm_dump():
@@ -380,12 +382,14 @@ def _arm_dump():
     try:
         import faulthandler
         armed = _Armed(time.monotonic() + HUNG_DUMP_S, sys.stderr.fileno())
-        _dumper.add(armed)
+        # (one such timer a process: with two jobs at once in one process only the later one's stands; our pools run one)
         faulthandler.dump_traceback_later(HUNG_DUMP_S + HUNG_DUMP_STUCK_S, repeat=False, file=sys.stderr)
+        _dumper.add(armed)
         return armed
     except Exception:
         if armed is not None:       # (the job runs without: nobody would call it off, a dump long after its end)
-            armed.off()
+            _dumper.off(armed)
+            faulthandler.cancel_dump_traceback_later()
         return None
 
 
