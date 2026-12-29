@@ -333,7 +333,7 @@ class LookChangeTest(unittest.TestCase):
     def built(self, tile, px=0):
         fut = Future()
         fut.set_result(SimpleNamespace(material="m", texture="t.dds", stale=False, retex_repeat=0,
-                                       cm_pending=frozenset(), tile=tile, tex_px=px))
+                                       cm_pending=frozenset(), rock_pending=False, tile=tile, tex_px=px))
         return fut
 
     def test_a_sharper_render_through_a_change_is_made_again(self):

@@ -168,7 +168,9 @@ SIDEWALK_MARGIN_M = 0.5     # m of flat ground beyond a sidewalk (roads.SIDEWALK
 LONG_PART_M = 3000.0        # a road part longer than this is planned per cell, only within CLIP_MARGIN_M of the cell
 CLIP_MARGIN_M = 400.0
 PLAN_THREADS = 4            # cells planned at once (_plan_missing)
-PLAN_SETS_MAX = 16          # cell sets whose merged plans are kept (Grader._plan_set; ~1 MB each in a town)
+PLAN_SETS_MAX = 48          # cell sets whose merged plans are kept, the last read ones (_Planner._plan_set; the ones not
+                            # read lately in a short form, plansetmem). With 16, the first made dropped first, one
+                            # Yokohama tile's viaduct reads 39 sets in turn and merged them 108 times (2026-12-23)
 # BNE_ROADSHAPE=profile (road revamp v2 P3b): the graded ground's pinned second stage (_Planner._pin_field).
 # PROFILE_PINS(planner, lat0, lon0, lat1, lon1, pad_m) -> the joint profile's approach pins [(lat (n,), lon (n,),
 # dz (n,), height today (n,), half width, fade (n,), share (n,))] coming within pad_m of that box, sorted by content (blockworker
@@ -309,6 +311,8 @@ OPEN_DROP_M = 2.0           # ... a road this far under the ground there; one hi
 TUNNEL_KEEP_M = 5.0         # m beside a covered tunnel's road where the ground over it is left ungraded ...
 OWN_CELLS_IN_M = 1.0        # m a point's own cells reach less far than its call's (_own_cells; of the 40 m to spare past T_MAX)
 PORTAL_REACH_M = 30.0       # m: the cells this near a tunnel's portal grade it (apply roads_only)
+TUNNEL_DEEP_M = 25.0        # m of ground over a tunnel's floor past which no road's cutting reaches its tube (6.8 m high)
+TUNNEL_MOUTH_KEEP_M = 30.0  # m into a tunnel from its ends its ground is kept however deep (_shallow_runs)
 TUNNEL_OWN_MARGIN_M = 30.0  # m round a cell's box: the tunnel parts reaching into it are its plans' (_tunnel_sections)
 OVER_TUNNEL_SMALL_M = 0.5   # ... but for a change smaller than this (a road crossing over it, graded flush)
 WALL_AHEAD_M = 2.5          # ... only beside a segment or this little past its end (a joint between two: VERTEX_STEP)
@@ -2269,12 +2273,13 @@ def snap_junctions(plans, specs):
     a residential street joining a tertiary road meets it at its already adjusted height. With the coarse easing
     (BNE_COARSE_EASE=1) also the crossings (GitHub #414, Perm: service roads crossing a primary at a shared node stood
     as 4-5 m walls across it): where a road runs over a higher-ranked road's carriageway away from its own ends, it takes
-    that road's height there. plans: [Plan], specs: their Specs. In Rust (earthfast.snap_junctions: 15 CPU-s of a
+    that road's height there. A one-way's end moved to its own lane of a two-way road of its class (oneway_joins) takes
+    that road's height too. plans: [Plan], specs: their Specs. In Rust (earthfast.snap_junctions: 15 CPU-s of a
     teleport's road plans in Python, 2026-10-30)."""
     if not plans:
         return
     rank = np.array([road_rank(sp) for sp in specs], np.int64)
-    js = _Junctions(plans)
+    js = _Junctions(plans, [bool(getattr(sp, "oneway", False)) for sp in specs])
     changed = js.snap(rank)
     # (a road joining one that the hold changed meets it at its new height: snapped again)
     if _hold_junction_corridors(js, rank, changed):
@@ -2287,9 +2292,13 @@ class _Junctions:
     0.2-0.4 CPU-s per 16 road tiles), their heights kept here between the passes; store() puts them back on the plans
     changed."""
 
-    def __init__(self, plans):
+    def __init__(self, plans, oneway=None):
         import fast
-        fast.require(144, "the junctions' heights")
+        fast.require(726, "snap_junctions' oneway")
+        # (a one-way's end moved to its lane beside a two-way's of its class, oneway_joins, comes to that road's height,
+        # GitHub #1681)
+        fast.require_abi("SNAP_JUNCTIONS_ABI", 2, "the junctions' heights")
+        self.kw = {} if oneway is None else {"oneway": np.array(oneway, np.uint8)}
         self.plans = plans
         n = [len(p.xy) for p in plans]
         self.off = np.concatenate([[0], np.cumsum(n)]).astype(np.int64)
@@ -2308,7 +2317,7 @@ class _Junctions:
         import fast
         self.z, changed = fast._ef.snap_junctions(self.xy, self.z, self.off, rank, self.half, self.abut, self.boxes,
                                                   JUNCTION_REACH_M, JUNCTION_END_M, JUNCTION_TAPER_M, JUNCTION_MAX_M,
-                                                  bool(COARSE_EASE_ON))
+                                                  bool(COARSE_EASE_ON), **self.kw)
         changed = np.asarray(changed, bool)
         self.touched |= changed
         return changed
@@ -3204,8 +3213,8 @@ class _Planner:
             if roadsmod.UNDERWATER_BOX:
                 plans = self._approach_plans(plans, self._approach_profiles(key))
             plans.extend(self._mouth_plans(secs, portals))
-            covers = [(np.c_[np.asarray(xy, np.float64)[:, :2], np.asarray(z, np.float64)], spec.width / 2 + TUNNEL_KEEP_M)
-                      for _f, spec, xy, z, k in _twin_trimmed(secs, portals) if k]
+            covers = [(run, spec.width / 2 + TUNNEL_KEEP_M) for _f, spec, xy, z, k in _twin_trimmed(secs, portals) if k
+                      for run in self._shallow_runs(np.c_[np.asarray(xy, np.float64)[:, :2], np.asarray(z, np.float64)])]
             opens = [(xy, spec) for _f, spec, xy, _z, k in secs if k == 0]
         # (the plans' roads as the road stage made them, or not: a tunnel's portals are graded by the stage alone,
         # whether its cells are planned yet or not (_cell_road_plans). The lowered approaches under their own ids fed
@@ -6176,24 +6185,40 @@ class _Planner:
         missing). seen, a dict: where the read was short of anything (a cell faulted, missing or short), filled with
         {key: (faults, lidar rule faults)} of the whole read for EVERY deck found (for _deck_patches(decks, seen)): which
         cell's copy of a deck is found, and so its home and its line, depends on every cell read (a short cell may have
-        left out the copy a clean read takes first), tq428."""
+        left out the copy a clean read takes first), tq428. The dict is kept with the cells' rows it was made from, and
+        handed out again while every cell still gives those very rows (read, and short, anew each time): callers must
+        not change it."""
         import revisit
-        out, short = {}, False
+        got, short = [], False
         with revisit.scope() as read:       # (the outer scopes count it too)
             if ENU_AHEAD_ON:
                 self._enu_ahead(keys)
             for k in keys:
                 rows = self._deck_rows_of(k)
-                if rows is None:
-                    short = True
-                    continue
-                for key, line, half in rows:
-                    out.setdefault(key, (line, half))
+                short = short or rows is None
+                got.append(rows)
             if short:       # (a cell's decks left out, also one that failed a moment ago and is not asked again yet:
                 revisit.fault(here=True)    # who reads these, with or without any deck in them, is short of that cell)
+        mk = tuple(str(k) for k in keys)
+        memo = self.__dict__.setdefault("_dg_in", OrderedDict())
+        with self.lock:
+            kept = memo.get(mk)
+            if kept is not None:
+                memo.move_to_end(mk)
+        if kept is not None and all(a is b for a, b in zip(kept[0], got)):
+            out = kept[1]
+        else:
+            out = {}
+            for rows in got:
+                for key, line, half in rows or ():
+                    out.setdefault(key, (line, half))
+            with self.lock:
+                memo[mk] = (got, out)
+                memo.move_to_end(mk)
+                while len(memo) > DECK_GROUND_PACKS_KEPT:
+                    memo.popitem(last=False)
         if seen is not None and (read.n or read.lidar):
-            for key in out:
-                seen[key] = (read.n, read.lidar)
+            seen.update(dict.fromkeys(out, (read.n, read.lidar)))
         return out, short
 
     def _deck_rows_of(self, k):
@@ -6345,7 +6370,7 @@ class _Planner:
         read_faults = []
         # each deck's neighbours (the decks of the cells it lies in: no cells read past them): their footprints are
         # left out of its side samples
-        masks, mask_of, mindex, keep, by_cells = [], [], {}, [], {}
+        masks, mask_of, mbox, keep, by_cells = [], [], [], [], {}
         for (line, half), hf in zip(lines, home_faults):
             la, lo, _ = self.frame.enu_to_geodetic(line[:, 0], line[:, 1], 0.0)
             cells = tuple(self._cells_round(np.asarray(la, np.float64), np.asarray(lo, np.float64), 0.0))
@@ -6354,16 +6379,13 @@ class _Planner:
                 # (the set's read faults kept with it: every deck made from it is short of them, not only the first)
                 with revisit.scope() as read:
                     near, short = self._decks_in(cells)
-                items = sorted(near.items())
-                for mk, (ml, mh) in items:
-                    # (per cell set: another set's copy of a neighbour deck is another cell's, and a deck's patch then
-                    # depended on the decks patched with it)
-                    if (cells, mk) not in mindex:
-                        mindex[(cells, mk)] = len(masks)
-                        masks.append((ml, mh))
-                idx = np.array([mindex[(cells, mk)] for mk, _v in items], np.int64)
-                bx = np.array([(*ml.min(0) - mh, *ml.max(0) + mh) for _mk, (ml, mh) in items],
-                              np.float64).reshape(-1, 4)
+                # (per cell set: another set's copy of a neighbour deck is another cell's, and a deck's patch then
+                # depended on the decks patched with it)
+                idx = np.arange(len(masks), len(masks) + len(near), dtype=np.int64)
+                masks += [v for _k, v in sorted(near.items())]
+                mbox.append(_line_boxes([ml for ml, _mh in masks[len(masks) - len(near):]]))
+                mh = np.array([h for _ml, h in masks[len(masks) - len(near):]], np.float64).reshape(-1, 1)
+                bx = np.concatenate([mbox[-1][:, :2] - mh, mbox[-1][:, 2:] + mh], axis=1)
                 got = by_cells[cells] = (idx, bx, short, (read.n, read.lidar))
             idx, bx, short, sf = got
             keep.append(not short)
@@ -6387,11 +6409,13 @@ class _Planner:
                                                   DECK_GROUND_T0_M, DECK_GROUND_T1_M, DECK_GROUND_MASK_M)
         a = 0
         got = {}
+        mboxes = np.concatenate(mbox) if mbox else np.zeros((0, 4))
         for k, (line, half), on, mo in zip(todo, lines, active, mask_of):
             if on:
                 r = np.array(rows[soff[a]:soff[a + 1]], np.float64)
                 if DECK_GROUND_ABUT_M > 0 and len(r):
-                    r[:, 5] *= deck_ground_abut_taper(line, r[:, 0], [masks[j][0] for j in mo])
+                    r[:, 5] *= deck_ground_abut_taper(line, r[:, 0], [masks[j][0] for j in mo],
+                                                      boxes=mboxes[np.array(mo, np.int64)])
                 got[k] = (line, half, r)
                 a += 1
             else:
@@ -6417,7 +6441,7 @@ class _Planner:
         g = 2.0 * r / 111320.0
         gl = g / max(0.05, dmath.cos(math.radians(min(89.0, float(np.abs(bla).max()) + g))))
         box = np.array([bla.min() - g, blo.min() - gl, bla.max() + g, blo.max() + gl])
-        return (box, off, xy, half, soff, rows)
+        return _DeckPack((box, off, xy, half, soff, rows))
 
     def _cell_deck_patches(self, key):
         """[(deck key, line (k, 2), half width, rows (m, 6))] of the corrected decks within reach of cell key's box,
@@ -6583,7 +6607,10 @@ class _Planner:
         else:
             ei, ni = e[inside], n[inside]
         import fast
-        got = fast.deck_ground_apply(ei, ni, np.asarray(z, np.float64)[inside], *pack[1:], DECK_GROUND_BLEND_M,
+        parts = _decks_reaching(pack, ei, ni)
+        if parts is None:
+            return z
+        got = fast.deck_ground_apply(ei, ni, np.asarray(z, np.float64)[inside], *parts, DECK_GROUND_BLEND_M,
                                      DECK_GROUND_END_M)
         if got is None:
             return z
@@ -6609,10 +6636,7 @@ class _Planner:
         hit = np.flatnonzero((boxes[:, 2] >= e.min() - r) & (boxes[:, 3] >= n.min() - r) & (boxes[:, 0] <= e.max() + r)
                              & (boxes[:, 1] <= n.max() + r))
         if len(hit) and len(e) > 1:     # (a deck within r of one of the points, not only of their box)
-            b = boxes[hit]
-            near = ((e[None, :] >= b[:, :1] - r) & (e[None, :] <= b[:, 2:3] + r) & (n[None, :] >= b[:, 1:2] - r)
-                    & (n[None, :] <= b[:, 3:4] + r)).any(axis=1)
-            hit = hit[near]
+            hit = hit[_boxes_hold(boxes[hit], e, n, r)]
         if not len(hit):
             return None
         mk = tuple(sorted(keys[i] for i in hit))
@@ -6652,7 +6676,9 @@ class _Planner:
     def _near_decks(self, keys, seen=None):
         """(deck keys, [(line, half width)], boxes (n, 4): min e, min n, max e, max n) of the decks of cells keys
         (_decks_in), kept per cell set while every cell was read and none of them short of something (_near_pack asks
-        for the same few sets all along). seen: as _decks_in's (nothing on a kept set's read: kept only clean)."""
+        for the same few sets all along). seen: as _decks_in's (nothing on a kept set's read: kept only clean).
+        A set read short is read again at every ask, but its boxes are made again only when its decks are other ones
+        (while the lidar's answers were missing, a Berlin cell made them at every elevation read)."""
         import revisit
         mk = tuple(str(k) for k in keys)
         memo = self.__dict__.setdefault("_dg_near_cells", OrderedDict())
@@ -6665,9 +6691,18 @@ class _Planner:
         # no longer holding it, was made with nothing short and kept whole, tq428)
         with revisit.scope() as read:
             decks, short = self._decks_in(keys, seen)
-        ks = list(decks)
-        got = (ks, [decks[k] for k in ks],
-               np.array([(*decks[k][0].min(0), *decks[k][0].max(0)) for k in ks], np.float64).reshape(-1, 4))
+        boxed = self.__dict__.setdefault("_dg_near_boxes", OrderedDict())
+        with self.lock:
+            had = boxed.get(mk)
+        if had is not None and had[0] is decks:
+            got = had[1]
+        else:
+            got = (list(decks), list(decks.values()), _line_boxes([ln for ln, _h in decks.values()]))
+            with self.lock:
+                boxed[mk] = (decks, got)
+                boxed.move_to_end(mk)
+                while len(boxed) > DECK_GROUND_PACKS_KEPT:
+                    boxed.popitem(last=False)
         if not (short or read.n or read.lidar):
             with self.lock:
                 memo[mk] = got
@@ -7445,8 +7480,9 @@ class _Planner:
         Its pieces are made here from the published level ranges of the very layers they come from (the layer's own,
         or its features' home copies' as they are now), read only once every one of them is done and not short (never
         a row made here, never the pieces or specs another reader left in the layer's memory). Kept per cell when read
-        complete; a read with any of those layers busy (another thread making its ranges), short (roads._cell_ranges'
-        _ranges_short_until, marked before done) or on the lidar rule is said short every time and not kept."""
+        complete; a layer another thread is making (busy) is waited for (roads.ranges_settled), and a read with any of
+        them still busy after that, short (roads._cell_ranges' _ranges_short_until, marked before done) or on the lidar
+        rule is said short every time and not kept."""
         got, res = self._memo_get("_raw_lines_memo", str(k))
         if got:
             return res
@@ -7473,8 +7509,11 @@ class _Planner:
             # the plans of the cell differed by which thread had touched the layer first, and the bridge chains' end
             # heights on those plans by ~0.2 mm, railramp and Seal Beach, M5 round 6)
             mapped = roadsmod.MAPPED_RANGES()
-            for _i, lay in ([] if mapped else sorted(layers.items(), key=lambda kv: kv[0])):
-                roadsmod._cell_ranges(lay, wait=False)     # (its own rule: "not done" is short, no wait)
+            if not mapped:
+                # (a layer another thread is making waited for. Read short, a cell planned while a road tile's thread was
+                # making them had no landings, and so no freeway ramps (_freeway_ramps): the A1's deck at Pitesti 1.3 m
+                # over its slip roads again, #1496, for the session)
+                roadsmod.ranges_settled([lay for _i, lay in sorted(layers.items(), key=lambda kv: kv[0])])
             with roadsmod._FACTS_LOCK:
                 short = not mapped and any(lay.__dict__.get("_ranges_state") != "done"
                                            or lay.__dict__.get("_ranges_short_until") is not None
@@ -7858,7 +7897,8 @@ class _Planner:
             # (and under the decks beside it: a dual carriageway's other deck over the same road. The street passing
             # under Wezep's other A28 deck, 10 m off, capped this one's ramp at its abutment: the deck's end 1 m under
             # its ramp, a dip where it met the ground, the user 2026-11-01)
-            spans = spans + [b for b in bridges if b is not bridge and len(b) >= 2
+            # (measured only where a deck's box comes that near: every deck of a rail city's cells was, at every end)
+            spans = spans + [b for c in cs for b in _reaching(c, xy, TWIN_M) if b is not bridge and len(b) >= 2
                              and float(np.min(dnp.hypot(*(b[:, :2] - xy).T))) <= TWIN_M]
         blo = np.min([b.min(0) for b in spans], axis=0)
         bhi = np.max([b.max(0) for b in spans], axis=0)
@@ -8147,6 +8187,27 @@ class _Planner:
                                  lambda k: md.cell(k, layers=("roads",), kind="demand").layers.get("roads"), ends, setup)
         with holder.lock:
             return holder.__dict__.setdefault("_tunnel_cs", cs)
+
+    def _shallow_runs(self, line):
+        """[(k, 3)]: the stretches of a covered tunnel (line (n, 3): x, y, its floor) whose ground a road's cutting could cut
+        down to the tube. Over the Gotthard road tunnel, some 100 m down, a slip road in a cutting at Hospental kept its
+        bare ground for the tunnel's width, a 1.8 m step at each edge (GitHub #1648). All of the tunnel, not the cell's
+        part of it: a block's points take the covers of every cell they reach (_zones_of). On the elevation as it is
+        (elev_raw): self.elev takes the bridges out of it, and read the roads of every cell along the tunnel for that
+        (a deck still in the elevation over a shallow tunnel can count as deep ground, under that deck only). The first
+        TUNNEL_MOUTH_KEEP_M from each end always: the mouth's own plan goes on into the tube (_mouth_plans), and in steep
+        ground, over 25 m deep some 10 m in, it cut the hill over the tube down to the road."""
+        if len(line) < 2:
+            return [line]
+        la, lo, _ = self.frame.enu_to_geodetic(line[:, 0], line[:, 1], 0.0)
+        deep = np.asarray(self.elev_raw(la, lo), np.float64) - line[:, 2] > TUNNEL_DEEP_M    # (NaN: kept)
+        if not deep.any():
+            return [line]
+        s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(line[:, :2], axis=0).T))]
+        deep &= (s > TUNNEL_MOUTH_KEEP_M) & (s < s[-1] - TUNNEL_MOUTH_KEEP_M)
+        seg = np.r_[False, ~(deep[1:] & deep[:-1]), False]      # (a segment with an end that is not deep stays whole)
+        a, b = np.flatnonzero(seg[1:] & ~seg[:-1]), np.flatnonzero(seg[:-1] & ~seg[1:])
+        return [line[i:j + 1] for i, j in zip(a, b)]
 
     def _tunnel_sections(self, feats, key=None, road_plans=(), portals=None):
         """[(fid, spec, xy, z, kind)] of the tunnels' sections, as the tunnel networks have them (_tunnel_chains: the
@@ -8811,8 +8872,8 @@ class _Planner:
             self._plan_missing(keys)
         mk = (tuple(sorted(str(k) for k in keys)), bool(roads_only))
         memo = self.__dict__.setdefault("_plan_sets", {})
-        with self.lock:
-            hit = memo.get(mk)
+        import plansetmem
+        hit = plansetmem.read(memo, mk, self.lock)
         if hit is not None:
             self._short_read(keys)
             return hit
@@ -8847,6 +8908,7 @@ class _Planner:
                 if len(memo) >= PLAN_SETS_MAX:
                     memo.pop(next(iter(memo)))
                 memo[mk] = out
+        plansetmem.shorten(memo, self.lock)
         return out
 
     def _pin_field(self, lat, lon, e, n, z, lift=ROAD_LIFT):
@@ -9439,13 +9501,7 @@ class _Planner:
             zones = _Planner._zones_of(self, self.keeps, keys)
         if not zones or not len(e):
             return None
-        import fast
-        fast.require(0, "over_tunnel")
-        mask = np.zeros(len(e), bool)
-        ee, nn = np.ascontiguousarray(e, np.float64), np.ascontiguousarray(n, np.float64)
-        for xy, hw in _zones_near(zones, ee, nn):
-            fast._ef.over_tunnel(mask, ee, nn, np.ascontiguousarray(xy[:, :2], np.float64), float(hw), 0.0)
-        return mask if mask.any() else None
+        return _over_lines(e, n, zones, 0.0)
 
     def _over_tunnels(self, e, n, keys=None):
         """Which points lie over a covered tunnel (its half width + TUNNEL_KEEP_M), or None: the tunnels of the cells
@@ -9454,14 +9510,7 @@ class _Planner:
             zones = _Planner._zones_of(self, self.covers, keys)
         if not zones or not len(e):
             return None
-        import fast
-        fast.require(0, "over_tunnel")      # (Rust: per segment near the points, without the GIL)
-        mask = np.zeros(len(e), bool)
-        ee, nn = np.ascontiguousarray(e, np.float64), np.ascontiguousarray(n, np.float64)
-        for xy, hw in _zones_near(zones, ee, nn):
-            fast._ef.over_tunnel(mask, ee, nn, np.ascontiguousarray(xy[:, :2], np.float64), float(hw),
-                                 float(TUNNEL_KEEP_IN_M))
-        return mask if mask.any() else None
+        return _over_lines(e, n, zones, float(TUNNEL_KEEP_IN_M))
 
     def _clear_opens(self, keep, e, n, base, pack, keys=None):
         """keep (_over_tunnels' mask, in place) without the lanes of a road in a cut (pack's plans) beside a roofed bore:
@@ -9495,6 +9544,39 @@ class _Planner:
         fast._ef.tunnel_clear_lanes(kept, ee, nn, np.asarray(base, np.float64)[at], roof, floor, -under, foot, pack.a,
                                     pack.b, pack.za, pack.zb, pack.rh, lines, float(TUNNEL_KEEP_IN_M), float(OPEN_CLEAR_M), float(OPEN_DROP_M))
         keep[at] = kept
+
+
+def _reaching(cell, xy, reach):
+    """Those of a cell's bridges (_cell_enu's, in order) whose box comes within reach of point xy. Their boxes are kept
+    with the cell."""
+    bridges = cell["bridges"]
+    got = cell.get("_bridge_boxes")
+    if got is None or len(got) != len(bridges):
+        none = np.r_[np.full(2, np.inf), np.full(2, -np.inf)]
+        got = np.array([np.r_[b[:, :2].min(0), b[:, :2].max(0)] if len(b) else none for b in bridges],
+                       np.float64).reshape(-1, 4)
+        cell["_bridge_boxes"] = got
+    r = reach + 1e-3
+    at = np.flatnonzero((got[:, :2] <= np.asarray(xy, np.float64)[:2] + r).all(1)
+                        & (got[:, 2:] >= np.asarray(xy, np.float64)[:2] - r).all(1))
+    return [bridges[i] for i in at.tolist()]
+
+
+def _over_lines(e, n, zones, keep_in):
+    """(k,) bool: the points (e, n) over one of zones [(xy (k, 2+), half width)], from keep_in m inside its ends
+    (earthfast.over_tunnels: all of those near them in one call, without the GIL), or None when none is."""
+    import fast
+    fast.require(713, "over_tunnels")
+    ee, nn = np.ascontiguousarray(e, np.float64), np.ascontiguousarray(n, np.float64)
+    zones = _zones_near(zones, ee, nn)
+    if not zones:
+        return None
+    mask = np.zeros(len(e), bool)
+    lines = [np.asarray(xy, np.float64)[:, :2] for xy, _hw in zones]
+    fast._ef.over_tunnels(mask, ee, nn, np.r_[0, np.cumsum([len(ln) for ln in lines])].astype(np.int64),
+                          np.ascontiguousarray(np.concatenate(lines)), np.array([hw for _xy, hw in zones], np.float64),
+                          keep_in)
+    return mask if mask.any() else None
 
 
 def _zones_near(zones, e, n, reach=0.0):
@@ -9931,11 +10013,12 @@ def rail_plan(fid, xy, z):
     return p
 
 
-def deck_ground_abut_taper(line, s, others, fade=None, joint=None):
+def deck_ground_abut_taper(line, s, others, fade=None, joint=None, boxes=None):
     """(m,) factors of a deck's ground correction at its stations' arcs s (DECK_GROUND_*): 0 at an end no other deck
     goes on from (others: their lines (k, 2+); an abutment: no line within DECK_GROUND_JOINT_M of the point
     DECK_GROUND_JOINT_M + 2 m on past the end), rising smoothly to 1 over DECK_GROUND_ABUT_M into the deck; 1 all along
-    between two joints. (Another copy of the same deck, or a twin carriageway's beside it, does not go on.) Pure."""
+    between two joints. (Another copy of the same deck, or a twin carriageway's beside it, does not go on.) boxes: the
+    others' (_line_boxes) when the caller has them: only those that near the point are measured. Pure."""
     fade = DECK_GROUND_ABUT_M if fade is None else fade
     joint = DECK_GROUND_JOINT_M if joint is None else joint
     s = np.asarray(s, np.float64)
@@ -9950,7 +10033,9 @@ def deck_ground_abut_taper(line, s, others, fade=None, joint=None):
                             (line[-1], (line[-1] - line[k1]) / seg[k1], length - s)):
         probe = end + out_dir * (joint + 2.0)
         free = True
-        for o in others:
+        # (SLACK 1 mm: past any rounding of a distance)
+        for o in others if boxes is None else [others[i] for i in np.flatnonzero(
+                _boxes_meet(boxes, probe - joint - 1e-3, probe + joint + 1e-3)).tolist()]:
             o = np.asarray(o, np.float64)[:, :2]
             if len(o) < 2:
                 continue
@@ -10444,6 +10529,82 @@ def _grade_points_today(px, py, base, pack, lift, out, box=None):
                                  np.ascontiguousarray(ABD, f64), delta)
 
 
+class _DeckPack(tuple):
+    """_Planner._pack_of's arrays; reach: each deck's box out to where it changes nothing (made at its first use)."""
+    reach = None
+
+
+def _deck_reach(ln, half, r):
+    """[min e, min n, max e, max n] past which a corrected deck (line ln (k, 2), stations r (m, 6)) changes nothing: the box
+    of its line from the station before the first with a weight to the one after the last (a viaduct of 2 km corrected
+    over one pier stretch was measured at every point under all of it), out to its feet, the
+    blend and the end. A point whose nearest place on the line is a bend of turn t lies up to 1 / cos t times as far off
+    as its distance across it says (deckground.rs' project), so the feet are taken that much further out, and a line
+    with a sharp bend (60 degrees) keeps its whole box. Pure."""
+    if not len(ln):
+        return np.inf, np.inf, -np.inf, -np.inf
+    o = float(half) + max(0.0, float(r[:, 3:5].max()) if len(r) else 0.0) + DECK_GROUND_BLEND_M
+    end = DECK_GROUND_END_M + 1.0
+    lo, hi = ln.min(0) - (o + end), ln.max(0) + (o + end)
+    on = np.flatnonzero(r[:, 5] > 0.0)
+    if len(r) < 2 or len(ln) < 2:
+        return *lo, *hi
+    if not len(on):
+        return np.inf, np.inf, -np.inf, -np.inf
+    d = np.diff(ln, axis=0)
+    sl = np.sqrt((d * d).sum(1))
+    if not float(sl.min()) > 1e-6:      # (a repeated point: at an end, project takes no point as past that end)
+        return *lo, *hi
+    u = d / sl[:, None]
+    c = float((u[1:] * u[:-1]).sum(1).min()) if len(u) > 1 else 1.0
+    if not c > 0.5:
+        return *lo, *hi
+    s = np.r_[0.0, np.cumsum(sl)]
+    # (the first and last stations' own weights hold on to the line's ends)
+    s0 = float(r[on[0] - 1, 0]) - 0.01 if on[0] > 0 else 0.0
+    s1 = float(r[on[-1] + 1, 0]) + 0.01 if on[-1] < len(r) - 1 else float(s[-1])
+    a = min(max(int(np.searchsorted(s, s0, "right")) - 1, 0), len(s) - 2)
+    b = min(int(np.searchsorted(s, s1, "left")), len(s) - 1)
+    # (the ends' points on the line, the whole vertices between them)
+    q = np.concatenate([[_at_arc(ln, s, a, s0)], ln[a + 1:b], [_at_arc(ln, s, max(b - 1, 0), s1)]])
+    o = o / c + end
+    return *np.maximum(lo, q.min(0) - o), *np.minimum(hi, q.max(0) + o)
+
+
+def _at_arc(ln, s, k, at):
+    """The point at arc at of line ln's segment k (s: its vertices' arcs), held to the segment."""
+    w = s[k + 1] - s[k]
+    t = min(max((at - s[k]) / w, 0.0), 1.0) if w > 0.0 else 0.0
+    return ln[k] + t * (ln[k + 1] - ln[k])
+
+
+def _decks_reaching(pack, e, n):
+    """pack's (off, xy, half, soff, rows) of only the decks whose box meets the points' (e, n), in their order, or None
+    without any: earthfast's deck_ground_apply passes over the others anyway, but it builds each deck's table first,
+    and a tunnel's portals ask point by point (each point rebuilt every deck of central Yokohama, 2026-12-23)."""
+    _box, off, xy, half, soff, rows = pack
+    if len(half) < 2 or not len(e):
+        return pack[1:]
+    e0, e1, n0, n1 = float(np.min(e)), float(np.max(e)), float(np.min(n)), float(np.max(n))
+    if not (math.isfinite(e0 + e1) and math.isfinite(n0 + n1)):
+        return pack[1:]
+    bx = getattr(pack, "reach", None)
+    if bx is None:
+        bx = np.array([_deck_reach(xy[off[i]:off[i + 1]], float(half[i]), rows[soff[i]:soff[i + 1]])
+                       for i in range(len(half))], np.float64).reshape(-1, 4)
+        if isinstance(pack, _DeckPack):
+            pack.reach = bx
+    at = np.flatnonzero((bx[:, 0] <= e1) & (bx[:, 2] >= e0) & (bx[:, 1] <= n1) & (bx[:, 3] >= n0)).tolist()
+    if not at:
+        return None
+    if len(at) == len(half):
+        return pack[1:]
+    return (np.r_[0, np.cumsum([off[i + 1] - off[i] for i in at])].astype(np.int64),
+            np.ascontiguousarray(np.concatenate([xy[off[i]:off[i + 1]] for i in at]), np.float64), half[at],
+            np.r_[0, np.cumsum([soff[i + 1] - soff[i] for i in at])].astype(np.int64),
+            np.ascontiguousarray(np.concatenate([rows[soff[i]:soff[i + 1]] for i in at]), np.float64))
+
+
 def _line_boxes(lines):
     """(n, 4): each line's (k >= 1, 2+) [min e, min n, max e, max n]."""
     if not lines:
@@ -10451,6 +10612,24 @@ def _line_boxes(lines):
     pts = np.concatenate([np.asarray(ln, np.float64)[:, :2] for ln in lines])
     st = np.r_[0, np.cumsum([len(ln) for ln in lines])[:-1]]
     return np.concatenate([np.minimum.reduceat(pts, st, axis=0), np.maximum.reduceat(pts, st, axis=0)], axis=1)
+
+
+HOLD_STRIDE = 16        # _boxes_hold: every so many points asked first
+
+
+def _boxes_hold(boxes, e, n, r):
+    """(k,) bool: which boxes (k, 4), r m wider all round, hold at least one of the points (e, n) (m,). A few of the
+    points first: most boxes hold one of those (not every point against every box). Pure."""
+    def holds(b, e, n):
+        return ((e[None, :] >= b[:, :1] - r) & (e[None, :] <= b[:, 2:3] + r) & (n[None, :] >= b[:, 1:2] - r)
+                & (n[None, :] <= b[:, 3:4] + r)).any(axis=1)
+    if len(e) < 4 * HOLD_STRIDE:
+        return holds(boxes, e, n)
+    out = holds(boxes, e[::HOLD_STRIDE], n[::HOLD_STRIDE])
+    left = np.flatnonzero(~out)
+    if len(left):
+        out[left] = holds(boxes[left], e, n)
+    return out
 
 
 def _boxes_meet(boxes, lo, hi):
@@ -10546,10 +10725,23 @@ def bridge_lifts(line, all_bridges, ground_lines, z_at, chain=None, rail_lines=(
     def cls_of(g):
         return classes[g] if per and g < len(classes) else None
 
-    def tagged(lns, gls):
-        """roads._crossings(lns, gls), each with its ground line's index after it when per (fast_crossing_ground)."""
-        got = roadsmod._crossings(lns, gls)
-        return [c + (g,) for c, g in zip(got, roadsmod.fast_crossing_ground(lns, gls))] if per and got else got
+    def tagged(ln, gls, boxes):
+        """roads._crossings([ln], gls), each with its ground line's index after it when per (fast_crossing_ground).
+        boxes: gls' (_line_boxes)."""
+        at = met(ln, boxes)
+        sub = [gls[i] for i in at]
+        got = roadsmod._crossings([ln], sub)
+        return [c + (at[g],) for c, g in zip(got, roadsmod.fast_crossing_ground([ln], sub))] if per and got else got
+
+    def met(ln, boxes):
+        """The lines (their boxes) whose box meets ln's, in order: the crossing kernel's own first test, made here so
+        that it is not handed every road round a long chain of decks once a part."""
+        return np.flatnonzero(_boxes_meet(boxes, ln.min(0), ln.max(0))).tolist() if len(ln) else []
+
+    def by_line(ln, gls, boxes):
+        """[(index, crossings)] of the lines gls that cross under ln (roads._crossings_by), in order."""
+        at = met(ln, boxes)
+        return [(i, cs) for i, cs in zip(at, roadsmod._crossings_by([ln], [gls[i] for i in at])) if cs]
     zu_at = z_at if under_z is None else under_z
     line = np.asarray(line, np.float64)[:, :2]
     if len(line) < 2:
@@ -10563,28 +10755,30 @@ def bridge_lifts(line, all_bridges, ground_lines, z_at, chain=None, rail_lines=(
     ground_lines = list(ground_lines)
     gends = np.array([[g[0][:2], g[-1][:2]] for g in ground_lines], np.float64).reshape(-1, 2) if ground_lines \
         else np.zeros((0, 2))
+    rail_lines = [ln for ln in rail_lines if len(ln)]
+    gbox, rbox = _line_boxes(ground_lines), _line_boxes(rail_lines)
 
     def off_joint(cs, sp):
         if not JOINT_ROADS_ON or not len(gends):
             return cs
         return [c for c in cs if min(float(c[1]), sp - float(c[1])) > JOINT_TOL_M
                 or float(dnp.hypot(*(gends - c[2]).T).min()) > JOINT_TOL_M]
-    by = roadsmod._crossings_by([line], ground_lines) if half is not None and under_z is None else None
+    by = by_line(line, ground_lines, gbox) if half is not None and under_z is None else None
     if by is not None:
-        by = [off_joint(g, s[-1]) for g in by]
-    cr = [c for g in by for c in g] if by is not None else off_joint(tagged([line], ground_lines), s[-1])
+        by = [(g, off_joint(cs, s[-1])) for g, cs in by]
+    cr = [c for _g, cs in by for c in cs] if by is not None else off_joint(tagged(line, ground_lines, gbox), s[-1])
     # (per: each road crossing's class, by its ground line)
-    ccls = ([cls_of(g) for g, cs in enumerate(by) for _c in cs] if by is not None else [cls_of(c[3]) for c in cr]) \
+    ccls = ([cls_of(g) for g, cs in by for _c in cs] if by is not None else [cls_of(c[3]) for c in cr]) \
         if per else []
     nr = len(cr)
     if rail_lines:
-        cr = cr + roadsmod._crossings([line], list(rail_lines))
+        cr = cr + roadsmod._crossings([line], [rail_lines[i] for i in met(line, rbox)])
     if not cr and not chain:
         return []
     zu = zu_at(np.array([c[2] for c in cr], np.float64).reshape(-1, 2)) if cr else np.zeros(0)
     if by is not None and nr:
         zu = np.asarray(zu, np.float64).copy()
-        zu[:nr] = ground_under_deck(line, half, [(c[2], ground_lines[g]) for g, cs in enumerate(by) for c in cs], z_at)
+        zu[:nr] = ground_under_deck(line, half, [(c[2], ground_lines[g]) for g, cs in by for c in cs], z_at)
     arcs = np.array([c[1] for c in cr], np.float64)
     import fast
     fast.require(194, "plan_bridges_joined")
@@ -10626,10 +10820,9 @@ def bridge_lifts(line, all_bridges, ground_lines, z_at, chain=None, rail_lines=(
         sp = float(dnp.hypot(*np.diff(part, axis=0).T).sum())
         pj = joined_ends(part)
         if by is not None:
-            got = [(c, ground_lines[g], g) for g, cs in enumerate(roadsmod._crossings_by([part], ground_lines))
-                   for c in off_joint(cs, sp)]
+            got = [(c, ground_lines[g], g) for g, cs in by_line(part, ground_lines, gbox) for c in off_joint(cs, sp)]
         else:
-            got = [(c, None, c[3] if per else None) for c in off_joint(tagged([part], ground_lines), sp)]
+            got = [(c, None, c[3] if per else None) for c in off_joint(tagged(part, ground_lines, gbox), sp)]
         got = [(c, gl, g) for c, gl, g in got if (float(c[1]) >= APPROACH_MIN_CROSS_M or pj[0])
                and (float(c[1]) <= sp - APPROACH_MIN_CROSS_M or pj[1])]
         if per:
@@ -10641,7 +10834,7 @@ def bridge_lifts(line, all_bridges, ground_lines, z_at, chain=None, rail_lines=(
         more += [np.asarray(c[2], np.float64) for c, _gl, _g in got]
         more_z += [float(v) for v in np.asarray(zg, np.float64).reshape(-1)]
         more_rail += [False] * len(got)
-        rl = roadsmod._crossings([part], list(rail_lines)) if rail_lines else ()
+        rl = roadsmod._crossings([part], [rail_lines[i] for i in met(part, rbox)]) if rail_lines else ()
         if rl:
             more += [np.asarray(c[2], np.float64) for c in rl]
             more_z += [float(v) for v in np.asarray(zu_at(np.array([c[2] for c in rl], np.float64)), np.float64).reshape(-1)]

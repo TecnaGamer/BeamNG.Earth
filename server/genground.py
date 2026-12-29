@@ -188,6 +188,20 @@ _FIELDS_LOCK = threading.Lock()
 _fields_last = []           # [(key, x0, top, rows, cols, {name: array})]
 
 
+def clear_memory():
+    """The last square's fields (~56 MB at 1,024 texels) and the far tiles' squares made more than FAR_SHED_S ago (up
+    to 50 MB) let go (budget.register_shed: the workers' list and the server's own, on its mem-table thread while builds
+    run: a build keeps the arrays it was given). The next ask makes the same ones again: pure in their keys' inputs (one
+    block computes all its fields). A far square is ~0.4 CPU-s, so the newest, which the next tiles share, stay; an idle
+    worker's (budget.IDLE_SHED_S) are all older."""
+    with _FIELDS_LOCK:
+        _fields_last.clear()
+    old = _now() - FAR_SHED_S
+    with _far_lock:
+        for k in [k for k, v in _far_sq.items() if v[0] < old]:
+            del _far_sq[k]
+
+
 def _fields_rect(frame, x0, top, t, rows, cols, surface):
     lat, lon, mx, my = _grid_rect(frame, x0, top, t, rows, cols)
     complete = True
@@ -1685,7 +1699,7 @@ def _render(imagery, frame, x0, y0, size, px, md, surface, widths, pending, veg,
 # square from above, nothing player-dependent in the keys (per-level steps,
 # c18ac2f5, showed as nested squares). No GEN_PENDING (a square made without all of its map data is a revisit fault
 # and made again after FAR_RETRY_S).
-FAR_VERSION = 4                 # shared slope grid for rock colour
+FAR_VERSION = 5                 # shared slope grid for rock colour (4: two outputs, here and in PR #2250)
 # The pavement's tone over the generated ground (surface.GEN_PAVED_TONE): in the far tiles' key (far_key) and the block
 # photo's (earthd.Server.base_revisit_key, whose stale lookup sees past the code key). 1: no light band, a grey cap
 PAINT_VERSION = 1
@@ -1698,6 +1712,7 @@ FADE_NEAR_M = 1.0               # a mip texel this fine or finer: all forest flo
 FADE_FAR_M = 2.0                # ... this coarse or coarser: the canopy's colour (the plain photo's L2 on: 2 m)
 FAR_SQ_MAX = 32
 FAR_RETRY_S = 60.0
+FAR_SHED_S = 120.0              # a memory shed keeps the squares made since (clear_memory)
 _far_sq = {}                    # key -> (time, complete, rgb (n, n, 3), used, pending markers)
 _far_lock = threading.Lock()
 _far_tl = threading.local()     # .on: inside render_far (tree_floor neither waits for nor asks for trees)

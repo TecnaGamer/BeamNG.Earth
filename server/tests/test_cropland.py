@@ -5,6 +5,7 @@ import tempfile
 import unittest
 import urllib.parse
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 
@@ -13,9 +14,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import cropland  # noqa: E402
 import mapcells  # noqa: E402
 import mapgeom  # noqa: E402
+import natural  # noqa: E402
 import vegetation as veg  # noqa: E402
 from test_bdtopo import FakeFetcher  # noqa: E402
-from test_hedgerows import make_chm  # noqa: E402
+from test_hedgerows import drawn, make_chm  # noqa: E402
 
 TAVEL = (44.0110, 4.7000)
 BOUNDS = mapcells.cell_of(*TAVEL).bounds()
@@ -75,6 +77,10 @@ class LayerTest(unittest.TestCase):
         west = trees.lon < LON + 0.0033
         self.assertGreater(int(olive.sum()), 50)
         np.testing.assert_array_equal(olive, west)
+        with mock.patch.object(natural, "VEG_ON", False):       # (as by default: named in the written tile all the same)
+            named, _heads = drawn(trees)
+        self.assertIn((veg.G_OLIVE, "olive"), named)
+        self.assertEqual(named, {(g, veg.GROUPS[g]) for g, _name in named})
 
 
 class SourceTest(unittest.TestCase):

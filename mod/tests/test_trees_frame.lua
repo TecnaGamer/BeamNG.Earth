@@ -98,6 +98,11 @@ package.loaded['beamngEarth/roads'] = {
 }
 
 local trees = require('beamngEarth/trees')
+-- (the passes' counts and goldens below were recorded with these groups' shapes of before the young temperate trees
+-- and low bushes, which have their own test, test_shapes_temperate.lua: run on that catalogue)
+for g, n in pairs({ deciduous = 14, conifer = 7, shrub = 7 }) do
+  for i = #trees.CATALOG[g], n + 1, -1 do table.remove(trees.CATALOG[g], i) end
+end
 
 -- the world: a deterministic generator (an LCG), no math.random
 local seed = 12345

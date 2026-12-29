@@ -331,9 +331,10 @@ def _judged(sc, x, y):
 
 # --- driving --------------------------------------------------------------------------------------------------------------
 class Solid:
-    """The solid world near the lanes (or these objects of it): its surfaces over a point, and points on its walls."""
+    """The solid world near the lanes (or these objects of it, and pick(shape)'s triangles of them): its surfaces over a point,
+    and points on its walls."""
 
-    def __init__(self, sc, x, y, objs=None):
+    def __init__(self, sc, x, y, objs=None, pick=None):
         self.sc, self.names, self.parts = sc, ["terrain"], []
         lo, hi = (x.min() - 4, y.min() - 4), (x.max() + 4, y.max() + 4)
         for o in solids(sc) if objs is None else objs:
@@ -341,12 +342,14 @@ class Solid:
             if box is None or isinstance(s, str) or not len(s.tris) or box[1][0] < lo[0] or box[0][0] > hi[0] \
                     or box[1][1] < lo[1] or box[0][1] > hi[1]:
                 continue
-            pos = o.world(sc)
-            p = pos[s.tris]
+            pos, tris = o.world(sc), s.tris if pick is None else s.tris[pick(s)]
+            if not len(tris):
+                continue
+            p = pos[tris]
             n = np.cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0])
             up = n[:, 2] / np.maximum(np.linalg.norm(n, axis=1), 1e-12)
             self.names.append(o.id)
-            self.parts.append((pos, s.tris, up, box))
+            self.parts.append((pos, tris, up, box))
 
     def over(self, x, y):
         """(point, height, object, does it look up) of every solid surface over or under the points."""

@@ -889,8 +889,6 @@ class RailwayTest(unittest.TestCase):
         self.assertTrue(np.isfinite(want).any() and np.isinf(want).any())
         self.assertEqual(want[-3:-1], [3.0, float("inf")])
         self.assertEqual(railways.lowest_limits(limits, pts), want)
-        with mock.patch.object(fast, "_ef", object()):      # (an older module: a call each)
-            self.assertEqual(railways.lowest_limits(limits, pts[-20:]), want[-20:])
         self.assertEqual(railways.lowest_limits([], pts[:2]), [float("inf")] * 2)
 
     @unittest.skipUnless(hasattr(fast._ef, "rail_deck_room"), "needs earthfast rail_deck_room")

@@ -14,7 +14,7 @@ pub const MAX_LAT: f64 = 85.0511287798066; // mapcells.MAX_LAT
 pub const EDGE_EPS: f64 = 1e-6; // mapcells.EDGE_EPS (tile units)
 
 /// mapcells.tile_xy for one point at n = 2^z tiles per axis (n as a float, the arrays' formula).
-fn tile_xy(lat: f64, lon: f64, n: f64) -> (f64, f64) {
+pub(crate) fn tile_xy(lat: f64, lon: f64, n: f64) -> (f64, f64) {
     let lat = lat.max(-MAX_LAT).min(MAX_LAT);
     let x = (lon / 360.0 + 0.5) * n;
     let y = (0.5 - libm::asinh(libm::tan(lat.to_radians())) / (2.0 * std::f64::consts::PI)) * n;

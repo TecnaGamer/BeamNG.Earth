@@ -12,6 +12,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 import numpy as np
+from PIL import Image
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
@@ -43,7 +44,7 @@ def painted(srv, anchor, cx, cy, rgb):
     """What write_base leaves: the photo file and its packed copy in the game's cache folder."""
     name = srv.base_name((anchor.id, cx, cy))
     with open(os.path.join(srv.out_dir, name), "wb") as f:
-        f.write(terraincache.stored_photo(rgb))
+        terraincache.write_photo(f, rgb)
     os.makedirs(terraincache.cache_dir(srv.user_dir), exist_ok=True)
     with open(srv._base_pack_path(name), "wb") as f:
         f.write(b"DDS packed")
@@ -59,27 +60,49 @@ class BasePhotoRevisitTest(unittest.TestCase):
         revisit.ON = True
         self.addCleanup(setattr, revisit, "ON", self.on)
 
+    def test_rim_lines_follow_the_terrain_axes_without_changing_pixels(self):
+        rgb = np.zeros((2048, 2048, 3), np.uint8)
+        rgb[:, :, 0] = np.arange(2048, dtype=np.uint8)
+        rgb[:, :, 1] = np.arange(2048, dtype=np.uint8)[:, None]
+        rgb[0, :, 2] = 200
+        for png in (False, True):
+            with self.subTest(png=png), mock.patch.object(terraincache, "PHOTO_PNG", png):
+                original = terraincache.stored_photo(rgb)
+                out = io.BytesIO()
+                terraincache.write_photo(out, rgb)
+                data = out.getvalue()
+                at = 41 if png else 24 if original[6:10] == b"JFIF" else 6
+                self.assertEqual(data[at:at + 8], b"BNERIM01")
+                self.assertEqual(data[at + 8:at + 8 + 12288], rgb[-1, 1::2].tobytes() + rgb[0, 1::2].tobytes()
+                                 + rgb[-2::-2, 0].tobytes() + rgb[-2::-2, -1].tobytes())
+                with Image.open(out) as got, Image.open(io.BytesIO(original)) as before:
+                    self.assertEqual(got.tobytes(), before.tobytes())
+
     def test_kept_and_taken_in_a_new_session(self):
-        srv = fake_server(self.tmp.name)
+        srv = fake_server(self.tmp.name, 1024)
         a1 = SimpleNamespace(id=1, lat=39.28, lon=-76.59, zooms=[17])
-        rgb = np.zeros((64, 64, 3), np.uint8)
+        rgb = np.zeros((1024, 1024, 3), np.uint8)
         rgb[:, :32] = (40, 160, 40)
         name = painted(srv, a1, 0.0, 384.0, rgb)
         bk = srv.base_revisit_key(a1, 0.0, 384.0)
         srv._base_kept(a1, 0.0, 384.0, ())
         srv._base_keep(a1, 0.0, 384.0, bk, name, (revisit.Build(),))
+        with mock.patch.object(earthd, "BASE_PHOTO_VERSION", 5):
+            older = srv.base_revisit_key(a1, 0.0, 384.0)
+            self.assertIsNone(revisit.load(srv.cache_dir, "basephoto", older))
         # a fresh server process: another session folder, the same place as anchor 3
-        srv2 = fake_server(os.path.join(self.tmp.name, "2"))
+        srv2 = fake_server(os.path.join(self.tmp.name, "2"), 1024)
         srv2.cache_dir = srv.cache_dir
         a3 = SimpleNamespace(id=3, lat=39.28, lon=-76.59, zooms=[17])
         self.assertEqual(srv2.base_revisit_key(a3, 0.0, 384.0), bk)
         photo = []
         got = srv2._base_revisited(a3, 0.0, 384.0, bk, photo)
         self.assertEqual(got, srv2.base_name((3, 0.0, 384.0)))
-        self.assertTrue(os.path.exists(os.path.join(srv2.out_dir, got)))
+        with open(os.path.join(srv2.out_dir, got), "rb") as f:
+            self.assertIn(b"BNERIM01", f.read(64))
         with open(srv2._base_pack_path(got), "rb") as f:
             self.assertEqual(f.read(), b"DDS packed")
-        self.assertEqual(photo[0].shape, (64, 64, 3))
+        self.assertEqual(photo[0].shape, (1024, 1024, 3))
         self.assertLess(abs(int(photo[0][10, 10, 1]) - 160), 8)        # (the JPEG's own: near enough)
         self.assertEqual(len(srv2.recent_full), 1)
         self.assertNotIn((3, 0.0, 384.0), srv2.base_stale)

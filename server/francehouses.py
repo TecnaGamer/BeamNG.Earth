@@ -85,10 +85,12 @@ def eligible(spec, attrs):
 
 
 def adapt(spec, attrs, lat, lon):
-    if not ON or not eligible(spec, attrs):
+    if not ON:
+        return spec
+    lat, lon = attrs.get("_fr_location", (lat, lon))
+    if house_regions.outside(lat, lon) or not eligible(spec, attrs):    # (the box first: eligible measures the ring)
         return spec
     import buildings as b
-    lat, lon = attrs.get("_fr_location", (lat, lon))
     region = house_regions.profile(lat, lon, attrs.get("_fr_altitude"))
     if region is None:
         return spec

@@ -409,7 +409,7 @@ class Service:
 
     def backoff(self, fails):
         """Seconds before another try after `fails` failed fetches in a row: retry_fast_s doubling, at most retry_s."""
-        return min(float(self.retry_s), float(self.retry_fast_s) * 2.0 ** max(0, int(fails) - 1))
+        return min(float(self.retry_s), float(self.retry_fast_s) * 2.0 ** min(max(0, int(fails) - 1), 60))
 
     def commit(self, conn, raw):
         """(event loop) The W2 table of a new state: when it differs from the last, the provider's Field changes, the
@@ -635,8 +635,8 @@ class Service:
             # the captured UTC hour's window even if the HTTP call crosses it.
             response = self.fetch(k[0], k[1], past + 2 * int(local), ahead + int(local))
             recs, times, z_cell, _off = records(response)
-            if not times:
-                raise IOError("snow: no hourly data")
+            if not times or times[0] > k[2] * 3600:     # (one that only starts later says nothing of now)
+                raise IOError("snow: no hourly data for this hour")
             if local:
                 utc = k[2] * 3600
                 row = hour_index(times, utc)
