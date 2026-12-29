@@ -87,13 +87,23 @@ class SignNodeTest(unittest.TestCase):
     def test_filters_read_every_key_used(self):
         """The first pass's filters: a way every key lane_way and rule_tags read (dev's LANE_KEYS and junction
         among them), a node the three sign keys."""
-        for k in lt.RULE_KEYS + lt.LANE_KEYS + ("junction",):
+        for k in lt.RULE_KEYS + lt.LANE_KEYS + ("lanes", "junction"):
             self.assertIn(k, lt.WAY_KEYS)
         self.assertEqual(len(lt.WAY_KEYS), len(set(lt.WAY_KEYS)))
         self.assertEqual(lt.NODE_KEYS, ("traffic_sign", "traffic_sign:forward", "traffic_sign:backward"))
 
 
 class LaneWayTest(unittest.TestCase):
+    def test_plain_lane_counts_kept_only_for_motorways_and_trunks(self):
+        for highway in ("motorway", "trunk"):
+            with self.subTest(highway=highway):
+                tags = {"highway": highway, "lanes": "3", "oneway": "yes", "name": "X"}
+                self.assertEqual(lt.lane_way(tags), {"highway": highway, "lanes": "3", "oneway": "yes"})
+                self.assertIsNone(lt.lane_way({"highway": highway}))
+        for highway in ("motorway_link", "trunk_link", "primary", "secondary", "residential", "service"):
+            with self.subTest(highway=highway):
+                self.assertIsNone(lt.lane_way({"highway": highway, "lanes": "2", "oneway": "yes"}))
+
     def test_lane_way_is_its_tags(self):
         t = {"highway": "primary", "turn:lanes": "left|through", "lanes": "2", "name": "X"}
         self.assertEqual(lt.lane_way(t), {"turn:lanes": "left|through", "highway": "primary", "lanes": "2"})
@@ -171,6 +181,16 @@ def _shards(out):
 
 
 class FirstPassTest(unittest.TestCase):
+    def test_plain_highway_lanes_reach_the_export(self):
+        objects = [_way(1, {"highway": "motorway", "lanes": "3", "oneway": "yes"}, [1, 2]),
+                   _way(2, {"highway": "trunk", "lanes": "4", "oneway": "yes"}, [2, 3]),
+                   _way(3, {"highway": "secondary", "lanes": "2"}, [3, 4])]
+        # Model the native input key filter as well as the Python selection.
+        ways, rules, nodes = lt._first_pass(o for o in objects if any(k in o.tags for k in lt.WAY_KEYS))
+        self.assertEqual([(wid, tags["lanes"]) for wid, tags, _refs in ways], [(1, "3"), (2, "4")])
+        self.assertEqual(rules, [])
+        self.assertEqual(nodes, [])
+
     def test_ways_are_todays_and_rules_apart(self):
         ways, rules, nodes = lt._first_pass(OBJECTS)
         up = _upstream_first_pass(OBJECTS)
@@ -184,6 +204,95 @@ class FirstPassTest(unittest.TestCase):
                          [(201, {"traffic_sign": "DE:205", "direction": "forward"}),
                           (202, {"traffic_sign": "DE:306", "direction": "forward"}),
                           (202, {"traffic_sign": "DE:307", "direction": "backward"})])
+
+
+class HighwayLaneExportTest(unittest.TestCase):
+    def test_kerspelstraat_bridge_counts_survive_export_join_and_split(self):
+        """Simplified E40 source-way sequences on straight geometry, with no Layercake primary count.
+
+        The westbound bridge's plain lanes=3 used to be absent from the shard. The eastbound bridge had lanes=4
+        exported, but missing plain counts elsewhere stopped the entire merged segment from being split.
+        """
+        import lanesections
+        import railtags
+        import roads
+        from test_roadlanes import highway
+        from test_roads import FRAME, rules
+
+        cases = [
+            (15365082, [3878533, 15364879, 15365082, 19787334], [4, 3, 3, 4],
+             [0., .1, .2, .9, 1.], ("none|none|none|merge_to_left", None, None,
+                                    "none|none|none|slight_right"), (.12, .18), 3, [4, 3, 4]),
+            (15366661, [479908704, 15366661, 15364866], [5, 3, 4],
+             [0., .1, .8, 1.], ("none|none|none|none|merge_to_left", None,
+                                "none|none|none|slight_right"), (.85, .9), 4, [5, 3, 4]),
+        ]
+        for primary, ids, counts, stations, turns, span, expected, sections in cases:
+            with self.subTest(bridge=ids[1] if expected == 3 else ids[-1]):
+                objects = []
+                for wid, count, turn in zip(ids, counts, turns):
+                    tags = {"highway": "motorway", "lanes": str(count), "oneway": "yes"}
+                    if turn:
+                        tags["turn:lanes"] = turn
+                    objects.append(_way(wid, tags, [1, 2]))
+                ways, rule_rows, nodes = lt._first_pass(
+                    o for o in objects if any(k in o.tags for k in lt.WAY_KEYS))
+                with tempfile.TemporaryDirectory() as out:
+                    rail.write(out, ways, nodes, NID, NLON, NLAT, rules=rule_rows)
+                    exported = {}
+                    for body in _shards(out).values():
+                        exported.update(json.loads(body)["ways"])
+                f = highway([[(1000. * s, 0.) for s in stations]])
+                f.attrs["src_record"] = np.array([f"w{primary}@1"])
+                f.rules["src_ways"] = rules([(0, f"w{wid}@1", a, b)
+                                             for wid, a, b in zip(ids, stations, stations[1:])])
+                f.rules["level"] = rules([(0, 1., *span)], "float")
+                tags = railtags.LaneTags.__new__(railtags.LaneTags)
+                tags.of_cell = lambda _key: {"ways": railtags.Ways(exported)}
+                tags.join(f, None)
+                split = lanesections.split(f, FRAME)
+                self.assertEqual([sp.lanes for sp in roads.road_specs(split)], sections)
+                bridges = [sp for sp in roads.bridge_specs(split) if sp is not None]
+                self.assertEqual([sp.lanes for sp in bridges], [expected])
+                self.assertEqual([roads.lane_layout(sp)[1] for sp in bridges], [expected])
+
+
+    def test_both_sides_of_a_shards_edge_split_a_highway_alike(self):
+        """A merged motorway of 3, 4 and 5 lanes over a z7 edge, its first two ways west of it and the last one east:
+        a cell reads one shard, and each side's must hold all three (PR #1523's review)."""
+        import lanesections
+        import railtags
+        import roads
+        from test_roadlanes import highway
+        from test_roads import FRAME, rules
+        edge, km = 5.625, 1000.0 / (111_320.0 * np.cos(np.radians(50.0)))       # (z7 x 65 | 66)
+        nid = np.arange(1, 5, dtype=np.int64)
+        nlon, nlat = edge + np.array([-9., -6., -1., 5.]) * km, np.full(4, 50.0)
+        objects = [_way(10 + k, {"highway": "motorway", "lanes": str(3 + k), "oneway": "yes"}, [k + 1, k + 2])
+                   for k in range(3)] + [_way(20, {"highway": "primary", "turn:lanes": "left|"}, [1, 2])]
+        ways, _r, _n = lt._first_pass(objects)
+        got = {}
+        with tempfile.TemporaryDirectory() as out:
+            rail.write(out, ways, [], nid, nlon, nlat, rules=[], reach=lt.reach)
+            for (x, _y), body in _shards(out).items():
+                got[x] = json.loads(body)["ways"]
+        self.assertEqual(sorted(got), [65, 66])
+        self.assertEqual(set(got[65]), {"10", "11", "12", "20"})
+        self.assertEqual(set(got[66]), {"10", "11", "12"}, "a primary road's way stays in its own shard")
+        sides = []
+        for x in (65, 66):
+            f = highway([[(0., 0.), (300., 0.), (800., 0.), (1400., 0.)]])
+            f.attrs["src_record"] = np.array(["w10@1"])
+            f.attrs["osm_lanes"] = np.array([3.])           # (Layercake's count of the first way)
+            f.rules["src_ways"] = rules([(0, f"w{10 + k}@1", a, b)
+                                         for k, (a, b) in enumerate(((0., 3 / 14), (3 / 14, 8 / 14), (8 / 14, 1.)))])
+            tags = railtags.LaneTags.__new__(railtags.LaneTags)
+            tags.of_cell = lambda _key, x=x: {"ways": railtags.Ways(got[x])}
+            tags.join(f, None)
+            split = lanesections.split(f, FRAME)
+            sides.append((split.ids.tolist(), split.lonlat.tolist(), [sp.lanes for sp in roads.road_specs(split)]))
+        self.assertEqual(sides[0], sides[1])
+        self.assertEqual(sides[0][2], [3, 4, 5])
 
 
 class ShardsTest(unittest.TestCase):
@@ -303,7 +412,7 @@ class GermanyBoxTest(unittest.TestCase):
         lt.first_pass = lambda _src: lt._first_pass(objs)
         lt.rail.second_pass = lambda _src, _ids: (np.array(refs, np.int64), np.array([places[r][0] for r in refs]),
                                                   np.array([places[r][1] for r in refs]))
-        lt.rail.write = lambda _out, _w, _n, _i, _lo, _la, rules=None: written.update(rules=rules)
+        lt.rail.write = lambda _out, _w, _n, _i, _lo, _la, rules=None, reach=None: written.update(rules=rules)
         sys.argv = ["build_lane_tags.py", "planet.pbf", "out"]
         try:
             lt.main()

@@ -49,17 +49,34 @@ class IslandTest(unittest.TestCase):
             ring = islands._island_ring(poly, bounds, 0., slip_triangle=True)
         self.assert_simple_band(ring)
 
-    def assert_simple_band(self, ring):
+    def test_narrow_island_gets_a_band_that_fits(self):
+        from unittest.mock import patch
+        import sidewalks
+        # A lens 32 m long between two one-way streets, 2.1 m across at its widest: the 1.2 m band folded over itself.
+        t = np.linspace(0., np.pi, 15)
+        side = np.column_stack([np.linspace(0., 40., 15), 3.05 * np.sin(t)])
+        poly = np.vstack([side * [1., -1.], side[::-1][1:-1]])
+        bounds = [(side * [1., -1.], 2.), (side, 2.)]
+        for v2 in (False, True):
+            with patch.object(sidewalks, "V2", v2):
+                ring, width = islands._island_band(poly, bounds, 0.)
+                self.assertLess(width, .8)
+                self.assertGreaterEqual(width, islands.NARROW_BAND_M)
+                self.assert_simple_band(ring, width)
+                # 60 cm more road: no room for a kerb with anything inside
+                self.assertIsNone(islands._island_band(poly, [(p, 2.6) for p, _ in bounds], 0.)[0])
+
+    def assert_simple_band(self, ring, width=islands.ISLAND_BAND_M):
         import sidewalks
         self.assertIsNotNone(ring)
         ring = np.roll(ring, -int(np.lexsort((ring[:, 1], ring[:, 0]))[0]), axis=0)
-        band = roads.offset_polyline(np.vstack([ring[-1:], ring, ring[:2]]), islands.ISLAND_BAND_M / 2)[1:-1]
+        band = roads.offset_polyline(np.vstack([ring[-1:], ring, ring[:2]]), width / 2)[1:-1]
         band = roads.densify(roads.simplify(band, tol=.08), spacing=3.)
-        curb, out = sidewalks.run_geometry(band, 1, islands.ISLAND_BAND_M)
+        curb, out = sidewalks.run_geometry(band, 1, width)
         def cross(v, w):
             return v[0] * w[1] - v[1] * w[0]
 
-        for edge in (band[:, :2], curb[:, :2], curb[:, :2] + islands.ISLAND_BAND_M * out):
+        for edge in (band[:, :2], curb[:, :2], curb[:, :2] + width * out):
             for i, (p, q) in enumerate(zip(edge, edge[1:])):
                 for r, t in zip(edge[i+2:], edge[i+3:]):
                     side = cross(q-p, r-p) * cross(q-p, t-p)
@@ -327,6 +344,30 @@ class NearEdgesTest(unittest.TestCase):
         poly = np.array([[0, 0], [10, 0], [10, 10], [0, 10]], float)
         self.assertEqual(islands._near_edges(islands._edge_boxes(edges), poly), [0, 1, 3])
         self.assertEqual(list(islands._near_edges(islands._edge_boxes([]), poly)), [])
+
+
+class OnePassTest(unittest.TestCase):
+    def test_lengths_and_boxes_as_road_by_road(self):
+        rng = np.random.default_rng(4)
+        lines = [np.cumsum(rng.normal(0, 7, (int(rng.integers(2, 300)), 3)), axis=0) for _ in range(150)]
+        self.assertEqual(islands._lengths(lines), [islands._length(p) for p in lines])
+        mixed = [lines[0], lines[1].astype(np.float32)]
+        self.assertEqual(islands._lengths(mixed), [islands._length(p) for p in mixed])
+        self.assertEqual(islands._lengths([]), [])
+        boxes = islands._edge_boxes([("f", None, p, 0, 1, 1.0) for p in lines])
+        self.assertEqual(boxes.tobytes(), np.array([(*p[:, :2].min(0), *p[:, :2].max(0)) for p in lines]).tobytes())
+        self.assertEqual(islands._edge_boxes([]).shape, (0, 4))
+
+    def test_loops_without_their_curbs(self):
+        ow = roads.Spec(6.0, "paved", True, "residential", True)
+        rows = [("r1", ow, arc(16, 0, math.pi), 0.0), ("r2", ow, arc(16, math.pi, 2 * math.pi), 0.0),
+                ("point", ow, np.array([[900.0, 900.0, 0.0]]), 0.0)]
+        whole, bare = islands.find(rows), islands.find(rows, rings=False)
+        self.assertEqual((len(whole), len(bare)), (1, 1))
+        self.assertIsNotNone(whole[0]["ring"])
+        self.assertIsNone(bare[0]["ring"])
+        self.assertEqual(bare[0]["poly"].tobytes(), whole[0]["poly"].tobytes())
+        self.assertEqual((bare[0]["inner"], bare[0]["round"]), (whole[0]["inner"], whole[0]["round"]))
 
 
 if __name__ == "__main__":

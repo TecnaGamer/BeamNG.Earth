@@ -172,6 +172,24 @@ do
   T.check(after ~= nil and after ~= before and gc.status().objects == #gc.DEFS, 'rebuild: new objects, one per definition')
   -- the settings page: density remakes the objects with the factor; off / on act at once
   local n1 = tonumber(scenetree.findObject(gc.PREFIX .. gc.DEFS[1].src).fields.maxElements)
+  local function elements(src) return tonumber(scenetree.findObject(gc.PREFIX .. src).fields.maxElements) end
+  local season = require('beamngEarth/seasonlook')
+  local dry, shrubs = elements('grass_dry_1'), elements('shrubs_near')
+  season.setMode('auto', '01-15')
+  season.update(true, 40, 14)
+  local green = elements('small_grass_close')
+  T.check(green < n1 and elements('grass_dry_1') > dry and elements('shrubs_near') == shrubs,
+    'winter on grassland: fewer green blades, more dry ones, other layers untouched')
+  fl = flushes
+  gc.setDormancy(0.98)
+  T.check(flushes == fl, 'same dormancy step: no rebuild')
+  gc.setSnow(0.5)
+  T.check(elements('small_grass_close') == green / 2, 'snow thins the seasonal mix')
+  gc.setSnow(1)
+  season.setMode('auto', '07-01')
+  season.update(true, 40, 14)
+  T.check(elements('small_grass_close') == n1 and elements('grass_dry_1') == dry, 'summer restores the original mix')
+  season.setMode(nil)
   T.check(gc.setDensity('low') == true and gc.status().density == 0.5, 'density low')
   local n2 = tonumber(scenetree.findObject(gc.PREFIX .. gc.DEFS[1].src).fields.maxElements)
   T.check(math.abs(n2 - n1 / 2) <= 1, 'density low: half the elements (' .. tostring(n1) .. ' -> ' .. tostring(n2) .. ')')

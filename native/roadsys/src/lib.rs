@@ -10,14 +10,19 @@
 //! Pure Rust, no dependencies: IEEE + - * / and sqrt only (no FMA, no libm), integer-mm topology, BTreeMap only.
 pub mod areas;
 pub mod audit;
+pub mod banks;
+pub mod beside;
 pub mod ceil;
 pub mod check;
 pub mod deck;
 pub mod derive;
 pub mod endmatch;
+pub mod fitdepth;
 pub mod geom;
+pub mod gorecut;
 pub mod handover;
 pub mod io;
+pub mod lanetrack;
 pub mod mark;
 pub mod net;
 pub mod part;

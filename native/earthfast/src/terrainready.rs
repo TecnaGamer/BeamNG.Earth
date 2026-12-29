@@ -285,6 +285,10 @@ fn terrain_message<'py>(
             format!("{}/{}", s.getattr("vfs_dir")?.str()?, ter.str()?),
         )?;
     }
+    // (temporary ground: the mod keeps a finished block in use until the edge comes near, follow.lua)
+    if info.call_method1("get", ("provisional",))?.is_truthy()? {
+        out.set_item("provisional", true)?;
+    }
     Ok(out)
 }
 

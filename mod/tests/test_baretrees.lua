@@ -161,7 +161,8 @@ do
   local bareRank, leafyRank
   for i = 1, 200 do
     local r = (i * 0.6180339887) % 1
-    if B.isBare('oak', false, r, B.amountFor('auto', tonumber(os.date('*t').yday), 39.29)) then bareRank = bareRank or r
+    if B.isBare('oak', false, r, B.amountFor('auto', tonumber(os.date('*t').yday), 39.29),
+        B.keepOf(stock, 'oak', false)) then bareRank = bareRank or r
     else leafyRank = leafyRank or r end
   end
   if bareRank then
@@ -255,7 +256,7 @@ do
   -- leaves the stock leaf materials alone meanwhile
   B._reset()
   local files = {}
-  local shape = ECA .. 'trees_oak/tree_oak_large_a'
+  local shape = ECA .. 'trees_oak/tree_oak_sml_a'
   files[shape .. '.cdae'] = 'HEAD' .. fix('oak_leaves_01') .. fix('m_oak_leaves_distant') .. 'TAIL'
   files[B.TEX .. 'bne_twig_oak_b.color.dds'] = 'dds'
   FS = { fileExists = function(_, p) return files[p] ~= nil end, directoryCreate = function() end }
@@ -280,7 +281,7 @@ do
   end
   local c = leafy and B.map(shape, leafy)
   local st = B.status()
-  T.check(c and st.tintRoot and c == st.tintRoot .. 'tree_oak_large_a_w4.cdae' and st.tintRoot:find('^/temp/beamngEarth/shapes/tint_v2_') ~= nil,
+  T.check(c and st.tintRoot and c == st.tintRoot .. 'tree_oak_sml_a_w4.cdae' and st.tintRoot:find('^/temp/beamngEarth/shapes/tint_v2_') ~= nil,
     'a leafy oak in winter: its tinted copy ' .. tostring(c))
   local w = st.tints and st.tints.oak
   T.check(c and files[c] and files[c]:find(fix(B.tintName('oak_leaves_01', w.step, w.kind)), 1, true)
@@ -339,6 +340,48 @@ do
   T.check(B.normal(0.1234, 1) == B.normal(0.1234, 1), 'deterministic')
 end
 
+-- The northern and southern winters should both leave the branches visible. Young beeches keep
+-- more dead leaves, but whole leafy crowns are rare even among them.
+do
+  local n = 4000
+  for _, sp in ipairs({ 'oak', 'beech', 'birch', 'poplar' }) do
+    local bare, young = 0, 0
+    for i = 1, n do
+      local r = i / n
+      local north = B.treeLeaf(BALT, sp, false, r, 15)
+      local south = B.treeLeaf(BALT, sp, false, r, B.leafDay(198, -40))
+      if north == 'bare' and south == 'bare' then bare = bare + 1 end
+      if sp == 'beech' and B.treeLeaf(BALT, sp, true, r, 15) == 'bare' then young = young + 1 end
+    end
+    T.check(bare > n * 0.97, sp .. ' in winter: most crowns bare in both hemispheres')
+    if sp == 'beech' then T.check(young > n * 0.9 and young < bare, 'a few more young crowns retain leaves') end
+  end
+end
+
+-- Whole crowns of dead leaves only on small oaks and young beeches: every shape that has one is one more far imposter
+-- to bake, and a rare one's first tree froze the game in the middle of a drive.
+do
+  local n, kept = 4000, {}
+  for _, name in ipairs({ 'trees_oak/tree_oak_large_a', 'trees_oak/tree_oak_large_b', 'trees_oak/tree_oak_large_c',
+      'trees_oak/tree_oak_forest_a', 'trees_oak/tree_oak_forest_b', 'trees_oak/tree_oak_forest_group',
+      'trees_oak/tree_oak_bush_b', 'trees_oak/tree_oak_bush_c', 'trees_oak/tree_oak_sml_a', 'trees_oak/tree_oak_sml_b',
+      'trees_beech/tree_beech_large_b', 'trees_beech/tree_beech_large_c', 'trees_beech/tree_beech_forest_a',
+      'trees_beech/tree_beech_forest_group', 'trees_beech/tree_beech_small_c', 'trees_beech/tree_beech_bush_b' }) do
+    local shape = ECA .. name
+    local sp, young = B.speciesOf(shape)
+    local keep, c = B.keepOf(shape, sp, young), 0
+    for i = 1, n do
+      local what = B.treeLeaf(BALT, sp, young, i / n, 15, keep)
+      if what ~= 'bare' then c = c + 1 end
+      if B.isBare(sp, young, i / n, 1, keep) ~= (B.draw(i / n) < 1 - keep) then c = -n end
+    end
+    if c ~= 0 then kept[#kept + 1] = name:match('[^/]+$') end
+    T.check(math.abs(c / n - keep) < 0.02, name .. ': its share of leafy crowns ' .. c / n)
+  end
+  T.check(table.concat(kept, ' ') == 'tree_oak_sml_a tree_oak_sml_b tree_beech_small_c tree_beech_bush_b',
+    'leafy crowns in deep winter only on the small trees: ' .. table.concat(kept, ' '))
+end
+
 -- through the autumn the wood colours and thins over weeks, tree by tree, never back
 do
   local n = 1500
@@ -393,7 +436,7 @@ end
 do
   B._reset()
   local files = {}
-  local shape = ECA .. 'trees_oak/tree_oak_large_a'
+  local shape = ECA .. 'trees_oak/tree_oak_sml_a'
   files[shape .. '.cdae'] = 'HEAD' .. fix('oak_leaves_01') .. fix('m_oak_leaves_distant') .. 'TAIL'
   files[B.TEX .. 'bne_twig_oak_b.color.dds'] = 'dds'
   FS = { fileExists = function(_, p) return files[p] ~= nil end, directoryCreate = function() end }
@@ -424,6 +467,23 @@ do
     kinds[what] = true
   end
   T.check(B.status().leafDay == d, 'today\'s trees')
+  -- A restart in place, same calendar, same session in the game. Exercise both ways of drawing the forest.
+  local function restart(date, lat, calendar)
+    seasonlook.setMode('auto', date)
+    seasonlook.setSnow({ mode = 'real' })
+    seasonlook.update(true, lat, 14, calendar)
+    return B.map(shape, 0.5)
+  end
+  restart('01-15', 39.29, BALT)
+  T.check(B.status().leafDay == 15, 'manual January with Leaf cycle')
+  T.check(restart('07-01', 39.29, BALT) == shape and B.status().leafDay == 182, 'manual July: green again')
+  restart('07-01', -39.29, BALT)
+  T.check(B.status().leafDay == 364, 'the same date in the southern hemisphere')
+  restart('01-15', 39.29, nil)
+  T.check(B.status().amount == 1, 'Leaf cycle off: winter')
+  T.check(restart('07-01', 39.29, nil) == shape and B.status().amount == 0, 'Leaf cycle off: summer')
+  restart('real', 39.29, BALT)
+  T.check(B.status().leafDay == d, 'real time again: the calendar follows today')
   local mats = B.tintMaterials(B.leafTints(), { oak = stockMats })
   local nm = 0
   for _ in pairs(mats) do nm = nm + 1 end
@@ -474,7 +534,7 @@ do
 
   B._reset()
   local files, writes, matWrites, loads = {}, {}, 0, 0
-  local shape = ECA .. 'trees_oak/tree_oak_large_a'
+  local shape = ECA .. 'trees_oak/tree_oak_sml_a'
   files[shape .. '.cdae'] = 'HEAD' .. fix('oak_leaves_01') .. fix('m_oak_leaves_distant') .. 'TAIL'
   files[B.TEX .. 'bne_twig_oak_b.color.dds'] = 'dds'
   FS = { fileExists = function(_, p) return files[p] ~= nil end, directoryCreate = function() end }
@@ -508,7 +568,7 @@ do
   B.setLat(46.1)
   local r = leafyRank(1)
   local w4 = r and B.map(shape, r)
-  T.check(w4 and w4:find('/tint_v2_%x+_0%.40%.6%.0/tree_oak_large_a_w4%.cdae$') ~= nil,
+  T.check(w4 and w4:find('/tint_v2_%x+_0%.40%.6%.0/tree_oak_sml_a_w4%.cdae$') ~= nil,
     'a winter latch: the w4 copy ' .. tostring(w4))
   T.check(cdaeWrites() == 1 and loads == 1 and matWrites == 1, 'one copy written, the materials written and loaded once')
   for _ = 1, 20 do B.map(shape, r) end
@@ -565,7 +625,7 @@ do
   local marker, twigs = 'tints.materials.json', 'twigs.materials.json'
   local plain, tint = 'tree_oak_large_a.cdae', 'tree_oak_large_a_f2.cdae'
   local imp, normal = tint .. '.imposter.dds', tint .. '.imposter_normals.dds'
-  local liveBare = 'bare_v1_' .. B.signature() .. '_' .. beamng_versionb .. '/'
+  local liveBare = 'bare_v' .. B.VERSION .. '_' .. B.signature() .. '_' .. beamng_versionb .. '/'
   local liveTint = B.tintDir(B.canonJson(B.tintMaterials(B.leafTints(), stock)), beamng_versionb):sub(#source + 1)
 
   local function fixture()
