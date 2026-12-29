@@ -2442,6 +2442,10 @@ class PartJustPastACellsEdge(unittest.TestCase):
                         if y0 <= at + 10.0:
                             at = max(at, y1)
                     self.assertGreaterEqual(at, hi - 10.0, "its own metres have the tunnel")
+            # the cell whose own copy is at home: the same after a neighbour that went by its own copy beside it
+            home, beside = self.east, rows[0]
+            with self.subTest(tunnel=(a, b), cell=str(home), after=str(beside)):
+                self.assertEqual(self.sections((beside, home))[str(home)], self.sections((home,))[str(home)])
 
     def test_a_part_no_solve_finds_makes_the_plan_short(self):
         import revisit

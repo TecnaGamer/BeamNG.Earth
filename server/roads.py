@@ -11050,8 +11050,10 @@ class BridgeProfiles:
             if str(ck) not in loaded:
                 loaded.add(str(ck))
                 self._load(ck, pool, ground)
+        had, own = key in pool, None
         if short is None or not short.n:        # (a cell not read may have it: asked again)
             self._copy_into(key, pool, copy)
+            own = key if not had and key in pool else None
         if key not in pool:             # (parts_todo: said short)
             return None
         block = None
@@ -11087,6 +11089,8 @@ class BridgeProfiles:
             except Exception as ex:         # (solved here rather than not at all)
                 log.debug("chain %s from its owner: %s: %s", key, type(ex).__name__, ex)
         mine = {k for k in comp if block is None or self._block_of_xy(pool[k][1]) == block}
+        if own in mine:                 # (the asker's own copy beside its cells' copies of the piece: theirs solved with
+            mine = {own}                # that line in the network are not what their own cells get)
         if needed and block is not None:
             # An adopter can only take the complete chain. This window will
             # publish its own block; other requested parts must already exist.
