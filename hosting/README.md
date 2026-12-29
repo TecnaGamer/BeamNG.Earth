@@ -72,9 +72,57 @@ The collector downloads DB-IP's free IP-to-country table next to its binary and 
 | `BNGE_LIST_GEOIP` | `dbip-country-lite.csv.gz` next to the binary | the country table |
 | `BNGE_TELEMETRY_DIR` | next to the binary | telemetry totals |
 | `BNGE_TELEMETRY_TOKEN` | none (admin views off) | a private token for the admin views, made by the deploy script in `telemetry.env` (mode 600); never commit or share it |
+| `BNGE_REPORTS_READ_TOKEN` | none (off) | a second, read-only key for the player reports alone ("A read-only key for the reports" below); 32 characters or more, not the token above |
+| `BNGE_REPORTS_READ_FROM_VERSION` | none (that key sees every stored report) | the oldest app version whose reports that key sees, like `1.12.0-beta` or `1.12.0-beta.dev.801`; a value that is no version turns the key off |
 | `BNGE_REPORTS_DIR` | `reports` next to the binary | player reports (private, kept 90 days) |
 | `BNGE_REPORTS_MAX_GB` | 5 | disk cap for player reports, in GB (the deploy script sets 2) |
 | `BNGE_AERIAL_SPOOL` | unset: aerial requests are refused | the spool folder the builder reads |
+
+### A read-only key for the reports
+
+For AI agents that triage player reports. It opens `GET /reports/list` and `GET /reports/<id>/<file>` (whole reports,
+screenshots and logs included) and nothing else, at most 300 reads an hour and 1500 in 24 hours (counted in memory: a
+restart starts over). Every read, with either key, writes a line to the unit's log
+(`journalctl --user -u bnge-serverlist | grep 'reports: read'`): time, key, report id, file name.
+
+Make it on the machine itself, in bash (start `bash` first if your shell is fish); the deploy script's unit reads the
+file when it exists. This prints no key:
+
+```bash
+cd ~/bnge-serverlist
+(umask 077; printf 'BNGE_REPORTS_READ_TOKEN=%s\n' "$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')" > reader.env)
+systemctl --user restart bnge-serverlist
+journalctl --user -u bnge-serverlist -n 20 | grep 'read key'    # "reports: the read key is on, for ..."
+```
+
+**Which reports it sees.** Without a cut-off: every stored report, also those of players whose send window did not yet
+say that the developers use AI tools to read reports. With one: only reports both made and sent with that app version or
+a newer one. Take the first version whose send window has the sentence (`report.upload.privacy` in its
+`locales/en.json`), a release or a development build:
+
+```bash
+echo 'BNGE_REPORTS_READ_FROM_VERSION=<that version>' >> ~/bnge-serverlist/reader.env    # once; edit the line to change it
+systemctl --user restart bnge-serverlist
+```
+
+Every other report, also one whose version is not known, does not exist for this key: not in the list, its totals or the
+errors. The main token sees all as before. The cut-off goes by version and not by date, as an older app shows the old
+text for as long as it is used. (An app updated while the game runs on can still show the old window until the game is
+restarted.)
+
+**In a Claude cloud environment**, store the value as a network secret for the collector's host (header `Authorization`,
+prefix `Bearer`): the sessions never hold it, and run `python3 tools/pull_reports.py list --proxy-auth`. The proxy adds
+the key to every request to that host, from any program in any session of that environment, so:
+
+- make an environment of its own, personal and used for nothing but report triage (not the default one);
+- set its network access to **Limited**, with only the hosts the triage needs;
+- never check out, build or run outside contributors' code (PRs, forks) in it, and start no other work there;
+- name the rules in each task's prompt, as no file loads them by itself: "Follow docs/AI_AGENT_GUIDE.md, Player reports";
+- read what such a session wants to push before it becomes public.
+
+**Revoke** it: `rm ~/bnge-serverlist/reader.env`, restart the unit, and delete the network secret. **Replace** it: the
+commands above again (the first writes the file anew: add the cut-off line again), then delete the old network secret
+and only then add the new one. A saved secret cannot be viewed again, and of two for one host only one is sent.
 
 ## The on-demand aerial builder
 
@@ -153,5 +201,5 @@ the bucket. **Off:** leave `decisions` out of the switch file; the builder only 
 
 ## Keep secrets off the repo
 
-Never commit `r2.env`, `telemetry.env` or a decision signing key, and never put their values on a command line, in a
+Never commit `r2.env`, `telemetry.env`, `reader.env` or a decision signing key, and never put their values on a command line, in a
 log or in an issue. The scripts here read them only from files with mode 600 and never print them.

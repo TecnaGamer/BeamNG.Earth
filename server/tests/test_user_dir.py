@@ -29,10 +29,16 @@ class CheckTest(unittest.TestCase):
         self.theirs = os.path.join(self.tmp.name, "Mikołaj", "Documents", "BeamNG.drive", "current")
         for d in (self.ours, self.theirs):
             os.makedirs(os.path.join(d, "mods"))
+            self.log(d)
         self.dd = os.path.join(self.tmp.name, "data")
         patch = mock.patch.object(apppaths, "data_dir", return_value=self.dd)
         patch.start()
         self.addCleanup(patch.stop)
+
+    @staticmethod
+    def log(folder):
+        with open(os.path.join(folder, "beamng.log"), "w") as f:
+            f.write("x")
 
     def check(self, game):
         srv = mock.Mock(user_dir=self.ours)
@@ -48,9 +54,43 @@ class CheckTest(unittest.TestCase):
     def test_another_folder_is_told_and_saved(self):
         sent = self.check(self.theirs.replace(os.sep, "/") + "/")
         self.assertEqual(len(sent), 1)
-        self.assertEqual(sent[0]["type"], "user_dir_mismatch")
+        self.assertEqual((sent[0]["type"], sent[0]["kept"]), ("user_dir_mismatch", True))
         self.assertEqual(os.path.normpath(sent[0]["game"]), os.path.normpath(self.theirs))
         self.assertEqual(os.path.normpath(apppaths.saved_user_dir()), os.path.normpath(self.theirs))
+
+    def test_kept_only_where_the_game_has_run_and_apart_from_the_apps_folder(self):
+        plain = os.path.join(self.tmp.name, "plain")
+        within = os.path.join(self.dd, "x", "current")
+        around = os.path.join(self.tmp.name, "current")         # (its base holds the data folder too)
+        for d in (plain, within, around, self.dd):
+            os.makedirs(d, exist_ok=True)
+        for d in (within, around, self.dd, self.tmp.name):
+            self.log(d)
+        for d in (plain, within, around, self.dd, self.tmp.name):
+            with self.subTest(d):
+                self.assertEqual([(m["type"], m["kept"]) for m in self.check(d)], [("user_dir_mismatch", False)],
+                                 "still told, and that it is not kept")
+                self.assertIsNone(apppaths.saved_user_dir(), "not kept")
+
+    def test_told_when_it_could_not_be_saved(self):
+        with mock.patch.object(apppaths, "set_user_dir", side_effect=OSError("disk full")):
+            self.assertEqual([m["kept"] for m in self.check(self.theirs)], [False])
+
+    def test_a_folder_inside_the_present_one_is_not_kept(self):
+        for parts, kept in ((("x",), False), (("x", "current"), False), (("..",), False),
+                            (("..", "profile", "current"), False), (("..", "0.41"), True)):
+            d = os.path.normpath(os.path.join(self.ours, *parts))
+            os.makedirs(d, exist_ok=True)
+            self.log(d)
+            with self.subTest(d):
+                self.assertEqual([(m["type"], m["kept"]) for m in self.check(d)], [("user_dir_mismatch", kept)])
+                self.assertEqual(apppaths.saved_user_dir(), d if kept else None)
+
+    def test_a_network_folder_is_not_looked_up(self):
+        with mock.patch.object(earthd.os.path, "isdir", side_effect=AssertionError):
+            self.assertEqual([(m["type"], m["kept"]) for m in self.check("//host/share/current")],
+                             [("user_dir_mismatch", False)], "told, but not looked up and not kept")
+        self.assertIsNone(apppaths.saved_user_dir())
 
     def test_a_folder_we_cannot_see_is_not_judged(self):
         """Proton's C:/users/steamuser/..., a Flatpak sandbox's home: not the host's paths."""

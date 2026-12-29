@@ -236,6 +236,76 @@ class FarRestoreTest(unittest.TestCase):
                              Path(srv.out_dir, srv.tile_name(*ck)).read_bytes())
             np.testing.assert_array_equal(info.grid, np.asarray(self.built.grid, np.float32))
 
+    def test_restore_reads_each_size_by_its_own_snow(self):
+        """Winter: a size whose texels draw the roads is found by the road shares of now, one too coarse for them by
+        the ground's snow alone, whatever size the restore asked first (the spec of the size asked was every size's:
+        asked at 256 px, a 1,024 px texture with the roads of before the plows came back over plowed roads)."""
+        import types
+        from concurrent.futures import Future
+        from unittest import mock
+        import blockworker
+        import earthd
+        import snowcover
+        import surface
+
+        srv = earthd.Server(self.root, self.cache, cells=64, imagery=None)
+        self.addCleanup(srv.tile_pool.shutdown)
+        self.addCleanup(srv.hm_pool.shutdown)
+        srv.imagery = types.SimpleNamespace(chain=[], leaf_on=True, season_mode="auto")
+        srv.fin_name_len = lambda: len(self.NAME)
+        asked = [256]
+        srv.tile_tex_px = lambda anchor, tile: asked[0]
+        anchor = types.SimpleNamespace(id=7, lat=LAT0, lon=LON0, zooms=[14, 13], frame=g.EnuFrame(LAT0, LON0))
+        tile = ff.Tile(1, 0, 0)
+        if surface.far_photo_roads(tile.size, 256) or not surface.far_photo_roads(tile.size, 1024):
+            self.skipTest("roads not painted in the ground (BNGE_ROADS_IN_GROUND=0)")
+        rows, plowed = ((0, 8, 3, 8, 3, 0),), (0, 0, 5, 5, 8) + (0, 0, 2, 2, 5) + (5, 5, 8, 8, 8)
+        road, specs = [snowcover.NO_ROAD], []
+        snowcover.set_provider(lambda *_: snowcover.Field(0.25, uniform=snowcover.Table(rows, road[0], 0)))
+        self.addCleanup(snowcover.set_provider, None)
+
+        def submit(fn, aid, lat, lon, chunk):
+            specs[:] = chunk
+            f = Future()
+            f.set_result(fn(aid, lat, lon, chunk))
+            return f
+
+        def restored():
+            """The size of the tile put back, or None."""
+            revisitpack.reset()
+            srv.restore_far(anchor, [tile], loop, {})
+            _keys, infos = published.pop()
+            return next((i.tex_px for i in infos.values()), None)
+
+        def render(px):
+            """The far-tile process keeps the tile rendered at px under the snow of now."""
+            _, t, zoom, q, ref_zoom, with_sink, layout, tex, _pxs = specs[0]
+            tex = dict(tex, px=px, path=self.tex_src, snow=srv.far_snow(anchor, tile, px))
+            k = blockworker._far_tile_key(LAT0, LON0, t, zoom, q, ref_zoom, with_sink, layout, tex)
+            blockworker._keep_fin(k, self.built, tex, None, (850, {}), LAT0, LON0)
+
+        published = []
+        srv.far_pool = types.SimpleNamespace(submit=submit)
+        loop = types.SimpleNamespace(call_soon_threadsafe=lambda cb, keys, infos: published.append((keys, infos)))
+        worker = types.SimpleNamespace(cache_dir=self.cache, md=None, sea=None, airports=None, widths=None, surface=None)
+        with mock.patch.multiple(snowcover, ON=True, MODE="real"), mock.patch.object(blockworker, "_s", worker):
+            self.assertIsNone(restored())
+            render(1024)
+            self.assertEqual(restored(), 1024, "nothing changed")
+            road[0] = plowed
+            self.assertIsNone(restored(), "the 1,024 px texture has the roads of before the plows")
+            render(1024)
+            self.assertEqual(restored(), 1024, "the plowed roads' own")
+            asked[0] = 1024
+            self.assertEqual(restored(), 1024)
+            road[0] = plowed[::-1]
+            self.assertIsNone(restored())
+            render(256)
+            road[0] = plowed
+            render(256)
+            road[0] = (5,) * 15
+            self.assertEqual(restored(), 256, "no roads drawn at 256 px: its key has none of their shares")
+
     def test_stamp_matches_write_built(self):
         plain = ff.built_shape(self.built, farrestore.placeholder(len(self.NAME)), self.PX, packed=False)
         ref = os.path.join(self.root, "ref.cdae")

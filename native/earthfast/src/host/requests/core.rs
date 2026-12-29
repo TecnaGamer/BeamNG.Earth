@@ -53,6 +53,7 @@ routes! {
     "geocode" => Task geocode Message;
     "air_traffic" => Task air_traffic Message;
     "debug_map" => Task debug_map Message;
+    "bus_lines" => Task bus_lines Message;
     "cache_map" => Task cache_map Message;
     "area_plan" => Task area_plan Message;
     "area_add" => Task area_add Message;
@@ -66,6 +67,7 @@ routes! {
     "places" => Task places Message;
     "towns" => Task towns Message;
     "place_details" => Task place_details Message;
+    "place_photos" => Task place_photos Message;
     "ground" => Task ground Message;
     "map_focus" => Inline on_map_focus Message;
     "random_place" => Task random_place Message;
@@ -75,7 +77,7 @@ routes! {
     "update_now" => Task update_now Fields(&[Value("version")]);
     "addons_list" => Task addons_list Fields(&[Flag("refresh")]);
     "addon_detail" => Task addon_detail Fields(&[Value("id"), Flag("refresh")]);
-    "addon_install" => Task addon_install Fields(&[Value("id"), Flag("consent"), Flag("mp")]);
+    "addon_install" => Task addon_install Fields(&[Value("id"), Flag("consent"), Flag("mp"), Value("offer")]);
     "addon_add" => Task addon_add Fields(&[Value("repo")]);
     "addon_options" => Task addon_options Fields(&[Value("id"), Value("values")]);
     "addon_forget" => Task addon_forget Fields(&[Value("id")]);
@@ -98,7 +100,7 @@ mod tests {
             serde_json::from_str(include_str!("../../../../../server/protocol_table.json"))
                 .unwrap();
         let messages = &table["mod_to_server"];
-        assert_eq!(KINDS.len(), 44);
+        assert_eq!(KINDS.len(), 46);
         for &kind in KINDS {
             let fields = &messages[kind]["fields"];
             assert!(fields.is_object(), "{kind}");

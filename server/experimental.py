@@ -40,6 +40,8 @@ FEATURES = (
                        "BNE_RACEWAY_PROPS": "on",
                        # railways at roads (the user's reports r61-r64, r80, r92)
                        "BNE_RAIL_ROAD_FIT": "on", "BNE_RAIL_SEAM_NATURAL": "on",
+                       # rail bridges carried on over a motorway's lanes, no platform over a bridge's drop (PR #1556)
+                       "BNE_RAIL_END_CLEAR": "on", "BNE_PLATFORM_ON_GROUND": "on",
                        # road revamp v2, "road shape first" (the user, 2026-11-19: "put them under revamped roads. Have
                        # that toggle include the latest and what would be the final roads"): vanilla-style cut and fill
                        # slopes with rocks and wall-foot skirts (P1a), decks that follow the road's curve and bank
@@ -56,7 +58,10 @@ FEATURES = (
                        # the revamped roads toggle uses the updated rewritten roads"): decks from the road system's own
                        # surface faces with the deck ends' hand-over (M4), the mapped road areas (area:highway) as the
                        # carriageway edges and the OSM street tags' cross-sections (lanes, cycle, bus, parking strips)
-                       "BNE_ROADSYS": "surface", "BNE_ROADSYS_AREAS": "on", "BNE_ROADSYS_XSEC": "on"}, None),
+                       "BNE_ROADSYS": "surface", "BNE_ROADSYS_AREAS": "on", "BNE_ROADSYS_XSEC": "on",
+                       # roads as the lidar shows them (2026-12-22): their hills, height and cross slope (PR #1528 by
+                       # S-moreo, whose own switch below does the country roads' cross slopes alone)
+                       "BNE_ROAD_LIDAR": "on"}, None),
                        # (BNE_ROADSYS_TUNNELS, tunnel plan T1, stays out of this setting until its corpus gate passes:
                        # 2026-11-25 it made 24 of 51 tunnel mouths and 15 of 66 road places worse on drivability)
                        # (tq259 round 14: the record-built tunnels are removed from the server; the variable is
@@ -64,18 +69,22 @@ FEATURES = (
     ("expSurfaceOverlay", {"BNE_SURFACE_V2": "on"}, None),                # roadsurf: the second surface layer (P1c)
     ("expNewSidewalks", {"BNE_SIDEWALK_V2": "on"}, None),                 # sidewalks_v2: town sidewalks (P1d, S5)
     ("expEuScenery", {"BNE_EU_ROAD_DETAILS": "on", "BNE_FR_ROADS": "on", "BNE_FR_HOUSES": "on"}, None),
+    ("standalonePaths", {"BNE_STANDALONE_PATHS": "on"}, None),
+    ("localPois", {"BNE_LOCALPOI": "on"}, None),                          # localpoi: outside the parks (PR #1154)
+    ("expStorefronts", {"BNE_STOREFRONTS": "1"}, None),                              # buildings.storefronts_on (PR #1512)
+    ("expPitches", {"BNE_PITCHES": "on"}, None),                          # pitches.ON (PR #1156)
     ("expDropRails", {"BNE_DROP_RAILS": "on"}, None),                     # droprails.enabled
     ("expEntranceFlares", {"BNE_ENTRANCE_FLARES": "on"}, None),           # roads.flares_enabled
     ("expPriorityStops", {"BNE_PRIORITY_STOPS": "on"}, None),             # furniture.PRIORITY_STOPS
     ("expRoadBumps", {"BNE_BUMPS": "1"}, None),                           # bumps.SCALE
     ("expRoughDirt", {"BNE_DIRT_BUMP": "1", "BNE_DIRT_BANK": "0.015"}, None),   # grading.DIRT_ROUGH / DIRT_BANK_M
+    ("expRuralBank", {"BNE_RURAL_BANK": "on"}, None),                     # grading.RURAL_BANK_ON
     ("expWearStrips", {"BNE_WEAR_STRIPS": "on"}, None),                   # roadwear.STRIPS_ON
     ("expGradeGuard", {"BNE_GRADE_GUARD": "on"}, None),                   # grading.GUARD_ON
     ("expTerrainBumps", {"BNE_TERRAIN_BUMPS": "on"}, None),               # grading.TERRAIN_BUMPS_ON
     ("expRoadFollow", {"BNE_ROAD_FOLLOW": "on"}, None),                   # grading.FOLLOW_ON
     ("expCliffWalls", {"BNE_CLIFF_WALLS": "on"}, None),                   # roads.CLIFF_WALLS_ON
     ("expTunnelLids", {"BNE_TUNNEL_LIDS": "on"}, None),                   # tunnellids.ON
-    ("expSubseaTunnels", {"BNE_SUBSEA_RELAX": "on"}, None),               # subsea.RELAX
     ("expAiTunnels", {"BNE_AI_TUNNELS": "on"}, None),                     # navgraph.AI_TUNNELS
     ("expRailCollide", {"BNE_RAIL_COLLIDE": "on"}, None),                 # railways.RAIL_COLLIDE
     ("expCatenary", {"BNE_CATENARY": "1"}, None),                         # catenary.ENABLED
@@ -279,7 +288,8 @@ def env_rules():
     a module-level mention of a plan-neutral switch as an import-time effect)."""
     return {
         "BNE_ROADSIGNS": _ON, "BNE_NL_ROADSIGNS": _ON,                          # roadsigns.ON / NL_ON
-        "BNE_SPEED_TAPERS": _ON, "BNE_DECK_K_SPEED": _ON, "BNE_FOOT_CLEAR": _ON, "BNE_RAIL_LIFECYCLE": _ON,
+        "BNE_SPEED_TAPERS": _ON, "BNE_DECK_K_SPEED": _ON, "BNE_FOOT_CLEAR": _not("off"), "BNE_RAIL_LIFECYCLE": _ON,
+        "BNE_RAIL_END_CLEAR": _ON, "BNE_PLATFORM_ON_GROUND": _ON,
         "BNE_RACEWAY_DIG": _ON, "BNE_TUNNEL_ROAD_OVER": _ON, "BNE_FAST_DECK_ENDS": _ON, "BNE_FAST_GAP": _ON,
         "BNE_FAST_DECK_GROUND": _ON, "BNE_RACEWAY_PROPS": _ON, "BNE_RAIL_ROAD_FIT": _ON, "BNE_RAIL_SEAM_NATURAL": _ON,
         "BNE_BATTER": _is("vanilla"), "BNE_ROADSHAPE": _is("sheet"), "BNE_ROADSURF_V3": _is("surface"),
@@ -287,12 +297,14 @@ def env_rules():
         "BNE_ROADSYS_XSEC": _is("on", how="strip"),
         "BNE_SURFACE_V2": _YES4S, "BNE_SIDEWALK_V2": _YES4S,                    # roadmesh/roads/roadwear, sidewalks.V2
         "BNE_EU_ROAD_DETAILS": _YES3L, "BNE_FR_ROADS": _YES3L, "BNE_FR_HOUSES": _YES3L,
+        "BNE_STANDALONE_PATHS": _YES3L, "BNE_LOCALPOI": _YES3L, "BNE_PITCHES": _ON,
+        "BNE_STOREFRONTS": _is("1"),                                            # buildings.storefronts_on
         "BNE_DROP_RAILS": _YES3L, "BNE_ENTRANCE_FLARES": _YES3L,                # droprails.enabled, roads.flares_enabled
         "BNE_PRIORITY_STOPS": _ON,
         "BNE_BUMPS": _number, "BNE_DIRT_BUMP": _number, "BNE_DIRT_BANK": _number,
         "BNE_WEAR_STRIPS": _is("on", how="strip"),
-        "BNE_GRADE_GUARD": _ON, "BNE_TERRAIN_BUMPS": _ON, "BNE_ROAD_FOLLOW": _ON, "BNE_CLIFF_WALLS": _ON,
-        "BNE_TUNNEL_LIDS": _YES3L, "BNE_SUBSEA_RELAX": _YES4S, "BNE_AI_TUNNELS": _ON, "BNE_RAIL_COLLIDE": _ON,
+        "BNE_GRADE_GUARD": _ON, "BNE_TERRAIN_BUMPS": _ON, "BNE_ROAD_FOLLOW": _ON, "BNE_ROAD_LIDAR": _ON, "BNE_RURAL_BANK": _ON, "BNE_CLIFF_WALLS": _ON,
+        "BNE_TUNNEL_LIDS": _YES3L, "BNE_AI_TUNNELS": _ON, "BNE_RAIL_COLLIDE": _ON,
         "BNE_CATENARY": _NOTOFF, "BNE_RAIL_XING": _NOTOFF, "BNE_RAIL_TUNNELS": _NOTOFF,
         "BNE_RAIL_CURVES": _is("on", "1", "true"),                              # roadsmooth.RAIL_ON (no folding)
         "BNE_WATERTIGHT": _YES3L,

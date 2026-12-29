@@ -35,9 +35,25 @@ class NativeFieldsTest(unittest.TestCase):
         c.dispatch({"type": "commit_anchor", "anchorId": "here"})
         msg = {"type": "plants"}
         c.dispatch(msg)
-        self.assertEqual(events, [("spawn", ("install", ("trees", False, True))),
+        self.assertEqual(events, [("spawn", ("install", ("trees", False, True, None))),
                                   ("commit", "here"), ("spawn", ("plants", msg))])
         self.assertIs(events[-1][1][1], msg)
+
+    def test_request_offer_and_map_tasks(self):
+        c = earthd.Connection.__new__(earthd.Connection)
+        c.lease = object()
+        events = []
+        c.spawn = events.append
+        c.addon_install = lambda *args: args
+        c.bus_lines = lambda msg: ("bus", msg)
+        c.place_photos = lambda msg: ("photos", msg)
+        c.dispatch({"type": "addon_install", "id": "trees", "offer": "revision"})
+        bus, photos = {"type": "bus_lines"}, {"type": "place_photos"}
+        c.dispatch(bus)
+        c.dispatch(photos)
+        self.assertEqual(events, [("trees", False, False, "revision"), ("bus", bus), ("photos", photos)])
+        self.assertIs(events[1][1], bus)
+        self.assertIs(events[2][1], photos)
 
     def test_unknown_and_closed_requests_do_nothing(self):
         c = earthd.Connection.__new__(earthd.Connection)

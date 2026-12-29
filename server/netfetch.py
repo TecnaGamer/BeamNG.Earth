@@ -39,6 +39,7 @@ chains has its breaker open, and earthd then says "Offline - using cached data" 
 One User-Agent for the whole project (USER_AGENT): the app, its version and the project URL; no
 user name, e-mail, machine name, location or session id is ever sent.
 """
+import calendar
 import collections
 import ioprofiler
 import jobtrace
@@ -379,7 +380,7 @@ POLICIES = {
                                                max_attempts=3, base_delay=2.0, optional=True, gzip=True),
     # 3DBAG's WFS (threedbag.py: the Netherlands' measured roofs): one request per 250 m square of the Dutch grid as road
     # tiles there are built, kept on disk; a modest rate for a university's public service
-    "data.3dbag.nl": HostPolicy(rate=2.0, burst=4.0, max_conc=2, daily_budget=3000, daily_hard=6000,
+    "api.3dbag.nl": HostPolicy(rate=2.0, burst=4.0, max_conc=2, daily_budget=3000, daily_hard=6000,
                                 allow_prefetch=True, offline_ok=True, miss_ttl=None, timeout=30.0,
                                 max_attempts=3, base_delay=2.0, optional=True, gzip=True),
     # Hong Kong's road heights (roadz.py "hk", BNE_ROADZ_HK): the CSDI Portal's ArcGIS services (the Transport
@@ -432,6 +433,11 @@ POLICIES.update({
 POLICIES["query.wikidata.org#radio"] = replace(POLICIES["query.wikidata.org"], daily_budget=150, daily_hard=250,
                                                max_bytes=4 << 20)
 
+# The Bus lines button (buslines.py): its own timeout (the query may run 25 s on the server), rate and day's count. The
+# map search's stay as they are, and a slow bus lookup does not open the search's breaker.
+POLICIES["overpass-api.de#bus"] = replace(POLICIES["overpass-api.de"], rate=1 / 30, daily_budget=20, daily_hard=30,
+                                          connect_timeout=4.0, timeout=30.0, gzip=True, max_bytes=16 << 20,
+                                          cache_ttl=30 * DAY)
 POLICIES.update({f"{lang}.wikipedia.org": HostPolicy(rate=4.0, burst=8.0, max_conc=2, daily_budget=3000, daily_hard=5000,
                                                      cache_ttl=7 * DAY, miss_ttl=None, max_wait=3.0, timeout=6.0,
                                                      max_attempts=1, optional=True, gzip=True)
@@ -485,6 +491,13 @@ POLICIES[_CDN_HOST] = HostPolicy(rate=50.0, burst=200.0, max_conc=16, daily_budg
                                  offline_ok=True, miss_ttl=30 * DAY, **TILE_HOST)
 POLICIES[_CDN_HOST + "#snowpack"] = replace(POLICIES[_CDN_HOST], max_attempts=1, timeout=5.0, connect_timeout=3.0,
                                            miss_ttl=None, optional=True)
+# The weekly SQLite archives (routerelations.py) have their own lane on each published host. Read the gzip file as
+# binary without HTTP gzip decoding, and keep archive failures separate from manifest and tile requests.
+ROUTE_MEMBERSHIP_HOSTS = frozenset(("tiles.tgforever.net", "tecnagamer.github.io"))
+ROUTE_MEMBERSHIP_LANE = "route_memberships"
+POLICIES.update({f"{host}#{ROUTE_MEMBERSHIP_LANE}": HostPolicy(rate=1.0, burst=2.0, max_conc=1, daily_budget=48,
+                  offline_ok=True, timeout=30.0, connect_timeout=5.0, max_attempts=2, optional=True, **TILE_HOST)
+                 for host in ROUTE_MEMBERSHIP_HOSTS})
 # A self-hosted BeamMP collector gets the server list's limits too (keep existing policies for known hosts).
 _SERVER_LIST_HOST = urlsplit(os.environ.get("BNGE_SERVER_LIST_URL", "https://earth.tgforever.net/servers")).hostname
 if _SERVER_LIST_HOST:
@@ -576,7 +589,7 @@ ROLES = {
     "data.openstreetmap.us": "road details from OpenStreetMap (lanes, widths, sidewalks); estimated meanwhile",
     "s3-us-west-2.amazonaws.com": "US lidar for bridge deck heights; estimated meanwhile",
     "nvdbapiles.atlas.vegvesen.no": "Norway's measured road, bridge and tunnel heights; estimated meanwhile",
-    "data.3dbag.nl": "the Netherlands' measured roof shapes and heights (3DBAG); predicted meanwhile",
+    "api.3dbag.nl": "the Netherlands' measured roof shapes and heights (3DBAG); predicted meanwhile",
     "portal.csdi.gov.hk": "Hong Kong's road lines and LiDAR index for measured road heights; estimated meanwhile",
     "bulkdata.csdi.gov.hk": "Hong Kong's LiDAR for measured road and bridge heights and the terrain; estimated "
                             "meanwhile",
@@ -602,10 +615,10 @@ ROLES = {
     "photon.komoot.io": "the map's address search (the other search sources stand in)",
     "nominatim.openstreetmap.org": "street and address search on Enter",
     "www.wikidata.org": "landmarks in the map's search",
-    "overpass-api.de": "nearby category search on Enter",
+    "overpass-api.de": "nearby category search on Enter; the bus lines near you (Bus lines)",
     "query.wikidata.org": "notable category search on Enter",
     "routing.openstreetmap.de": "GPS routes",
-    "valhalla1.openstreetmap.de": "GPS routes without highways (the normal route meanwhile)",
+    "valhalla1.openstreetmap.de": "GPS routes without highways and bus line routes (the normal route meanwhile)",
     "earth.tgforever.net": "the BeamNG.Earth server list in BeamMP",
     "raw.githubusercontent.com": "the update check",
     "api.github.com": "one-click updates",
@@ -614,6 +627,7 @@ ROLES = {
 
 
 ROLES.update({f"{lang}.wikipedia.org": "landmarks in the map's search" for lang in WIKIPEDIA_LANGS})
+ROLES.setdefault("tiles.tgforever.net", "weekly US highway route memberships; saved data meanwhile")
 
 
 def role_of(host):
@@ -681,7 +695,9 @@ class Offline(HostUnavailable):
 
 
 class BudgetExceeded(FetchError):
-    """The host's daily budget is used up (hard), or prefetch / background past 80 % of the soft one."""
+    """The host's daily budget is used up (hard), or prefetch / background past 80 % of the soft one. retry_at: the Unix
+    time the refusing day's budget resets (its end, UTC), whenever the caller gets to read this."""
+    retry_at = None
 
 
 class PolicyDenied(FetchError):
@@ -1878,7 +1894,7 @@ class Fetcher:
     def _check_budget(self, h, url, kind):
         now = self.wall() if h.policy.daily_budget is not None else 0.0
         with self._lock:
-            used = h.day["requests"]
+            used, date = h.day["requests"], self._date
             halve, warning, refusal = h.budget.check(used, kind, now)
             if halve:
                 h.bucket.set_rate(h.policy.rate / 2)
@@ -1892,7 +1908,9 @@ class Fetcher:
             message, count = refusal
             if count:
                 self._bump(h, "budget")
-            raise BudgetExceeded(f"{h.name}: {message}", url, h.name)
+            e = BudgetExceeded(f"{h.name}: {message}", url, h.name)
+            e.retry_at = calendar.timegm(time.strptime(date, "%Y-%m-%d")) + int(DAY)
+            raise e
 
     def allow(self, host, kind="prefetch"):
         """Would a request of this kind be admitted now (without taking anything)?"""

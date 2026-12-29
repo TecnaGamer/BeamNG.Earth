@@ -78,6 +78,11 @@ def walls(mesh, mat, rep, xy, z0, z1):
     return _native.bus_walls(mesh, mat, rep, bs._xy(xy), np.asarray(z0, float).ravel(), np.asarray(z1, float).ravel())
 
 
+def wall_run(mesh, mat, rep, xy, z0, z1):
+    """walls along an open run of points, in their order (none from the last back to the first)."""
+    return _native.bus_wall_run(mesh, mat, rep, bs._xy(xy), np.asarray(z0, float).ravel(), np.asarray(z1, float).ravel())
+
+
 def _segment_quads(path, half):
     return _native.bus_segment_quads(bs._xy(path), half)
 
