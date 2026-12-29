@@ -1125,6 +1125,7 @@ class PackGameTest(unittest.TestCase):
                                                                          time=lambda: self.now)))
         self.enterContext(patch.object(snowfield, "GROUND_RES", 0.05))
         self.root = self.enterContext(tempfile.TemporaryDirectory())
+        self.played = {}                # fresh's sessions
 
     def near(self, *places):
         """The cells within NEAR_KM of places, nearest first."""
@@ -1161,14 +1162,19 @@ class PackGameTest(unittest.TestCase):
                     self.assertEqual(drawn.get(key, (None,))[0], game.pack.t, (note, at, key, km))
 
     async def fresh(self, game):
-        """What a session that starts at the game's place and hour draws, with a sound DEM."""
-        pack = Weather([c for cells in game.pack.shards.values() for c in cells], game.pack.still)
-        pack.t = game.pack.t
-        new = Game(pack, CellDem(game.dem.sea), tempfile.mkdtemp(dir=self.root))
-        await new.teleport(game.at)
-        await new.rest()
-        self.snowed(new, new.at)
-        return new.shares()
+        """What a session that starts at the game's place and hour draws, with a sound DEM (each played once)."""
+        cells = [c for cells in game.pack.shards.values() for c in cells]
+        key = (tuple(cells), game.pack.still, game.pack.t, frozenset(game.dem.sea), snowfield.pack_cell_of(*game.at),
+               snowfield.PACK_VISIBLE_MAX, snowfield.NEAR_KM)
+        if key not in self.played:
+            pack = Weather(cells, game.pack.still)
+            pack.t = game.pack.t
+            new = Game(pack, CellDem(game.dem.sea), tempfile.mkdtemp(dir=self.root))
+            await new.teleport(game.at)
+            await new.rest()
+            self.snowed(new, new.at)
+            self.played[key] = new.shares()
+        return dict(self.played[key])
 
     async def pass_time(self, game, seconds, step=30.0):
         for _ in range(int(seconds / step)):
@@ -1216,9 +1222,10 @@ class PackGameTest(unittest.TestCase):
 
         async def check():
             cache = tempfile.mkdtemp(dir=self.root)
-            warm = Game(pack, CellDem(), cache)
-            await warm.teleport(B)
-            await warm.rest()
+            with patch.object(snow, "PACK_ANCHOR_WAIT_S", 0.0):     # (its jobs are run by hand, after the wait)
+                warm = Game(pack, CellDem(), cache)
+                await warm.teleport(B)
+                await warm.rest()
             pack.inside = True
             loop = asyncio.get_running_loop()
             svc = snow.make(Stalled(), None, cache, pack)
