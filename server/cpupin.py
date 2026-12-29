@@ -763,59 +763,30 @@ def pin_self(cpus):
         os.sched_setaffinity(0, cpus)
 
 
+@cache
+def _game_affinity():
+    import fast
+    fast.require(728, "Game affinity")
+    fast.require_abi("GAME_AFFINITY_ABI", 1, "Game affinity")
+    return fast._ef.GameAffinity
+
+
+def _read_cmdline(path):
+    with open(path, "rb") as f:
+        return f.read()
+
+
 def game_pids():
-    """The running game's main processes (not its CEF helpers) of this user."""
-    if WIN:                 # (its helpers too: on the game's CPUs, where they belong)
-        return [pid for pid, _pp, exe in _win_processes() if exe.lower() == WIN_EXE]
-    out = []
-    uid = os.getuid() if hasattr(os, "getuid") else None
-    for d in os.listdir("/proc"):
-        if not d.isdigit():
-            continue
-        try:
-            if uid is not None and os.stat(f"/proc/{d}").st_uid != uid:
-                continue
-            exe = os.path.basename(os.readlink(f"/proc/{d}/exe"))
-            if exe != EXE:
-                continue
-            with open(f"/proc/{d}/cmdline", "rb") as f:
-                if b"--type=" in f.read():
-                    continue
-            out.append(int(d))
-        except OSError:
-            continue
-    return out
+    """Game processes in snapshot order. Linux excludes other users and CEF helpers."""
+    api = _game_affinity()
+    if WIN:
+        return api.windows(_win_processes(), WIN_EXE)
+    return api.linux(os, EXE, _read_cmdline)
 
 
 def pin_game(cpus):
-    """Every thread of the game on cpus; the number of threads set (0: no game, or not allowed). Windows: the number
-    of processes (a process's mask holds all its threads). Windows under the class-aware split (FAST, published once
-    start_split's write read back): only the start's game set is written (never full_split's squeeze,
-    BNGE_FULL_PIN_GAME: a restore skipped below cannot leave one), and a game process only when its CPU Sets read
-    clear (_win_cpu_sets_clear True: a hard mask beats a CPU Set a game thread chose); the one-class split as before."""
-    if cpus and WIN:
-        if FAST:
-            base = _START.get("split")
-            if base is None or base.game is None or frozenset(cpus) != frozenset(base.game):
-                return 0
-            return sum(_win_set(pid, cpus) for pid in game_pids() if _win_cpu_sets_clear(pid) is True)
-        return sum(_win_set(pid, cpus) for pid in game_pids())
-    if not cpus or not hasattr(os, "sched_setaffinity"):
-        return 0
-    n = 0
-    for pid in game_pids():
-        try:
-            tids = os.listdir(f"/proc/{pid}/task")
-        except OSError:
-            continue
-        for tid in tids:
-            try:
-                os.sched_setaffinity(int(tid), cpus)
-                n += 1
-            except OSError:
-                pass
-    return n
-
+    """Count successful writes. Windows class-aware placement requires the original game set and clear CPU Sets."""
+    return _game_affinity().pin(cpus, WIN, FAST, _START, os, game_pids, _win_cpu_sets_clear, _win_set)
 
 
 # --- the loading boost ------------------------------------------------------------------------------------------------
@@ -948,11 +919,7 @@ def _k32():
 
 
 def _mask(cpus):
-    m = 0
-    for c in cpus:
-        if 0 <= c < 64:             # (processor group 0)
-            m |= 1 << c
-    return m
+    return _game_affinity().mask(cpus)
 
 
 def _bits(m):
@@ -1141,24 +1108,12 @@ def _win_threads(pid):
 
 
 def _win_set(pid, cpus):
-    """Process pid's (None: this one's) CPUs; 1 if set, else 0."""
-    try:
-        k = _k32()
-        if pid is None or pid == os.getpid():
-            return 1 if k.SetProcessAffinityMask(k.GetCurrentProcess(), _mask(cpus)) else 0
-        h = k.OpenProcess(0x0200 | 0x1000, False, int(pid))     # PROCESS_SET_INFORMATION | QUERY_LIMITED_INFORMATION
-        if not h:
-            return 0
-        try:
-            return 1 if k.SetProcessAffinityMask(h, _mask(cpus)) else 0
-        finally:
-            k.CloseHandle(h)
-    except Exception:
-        return 0
+    """Return 1 if the process affinity write succeeded, else 0."""
+    return _game_affinity().win_set(pid, cpus, os, _k32, _mask)
 
 
-def _win_processes():
-    """[(pid, parent pid, exe name)] of the running processes (a Toolhelp snapshot)."""
+@cache
+def _process_entry_type():
     import ctypes
     from ctypes import wintypes
 
@@ -1168,21 +1123,32 @@ def _win_processes():
                     ("cntThreads", wintypes.DWORD), ("th32ParentProcessID", wintypes.DWORD),
                     ("pcPriClassBase", ctypes.c_long), ("dwFlags", wintypes.DWORD),
                     ("szExeFile", ctypes.c_wchar * 260)]
-    out = []
+    return PE
+
+
+def _process_snapshot():
+    import ctypes
+    from ctypes import wintypes
+
+    k = _k32()
+    snap = k.CreateToolhelp32Snapshot(0x2, 0)
+    if not snap or snap == wintypes.HANDLE(-1).value:
+        return None
     try:
-        k = _k32()
-        snap = k.CreateToolhelp32Snapshot(0x2, 0)       # TH32CS_SNAPPROCESS
-        if not snap or snap == wintypes.HANDLE(-1).value:
-            return out
-        try:
-            e = PE()
-            e.dwSize = ctypes.sizeof(PE)
-            ok = k.Process32FirstW(snap, ctypes.byref(e))
-            while ok:
-                out.append((int(e.th32ProcessID), int(e.th32ParentProcessID), e.szExeFile))
-                ok = k.Process32NextW(snap, ctypes.byref(e))
-        finally:
-            k.CloseHandle(snap)
-    except Exception:
-        pass
-    return out
+        entry = _process_entry_type()()
+        entry.dwSize = ctypes.sizeof(entry)
+
+        def step(first):
+            call = k.Process32FirstW if first else k.Process32NextW
+            if call(snap, ctypes.byref(entry)):
+                return entry.th32ProcessID, entry.th32ParentProcessID, entry.szExeFile
+
+        return step, lambda: k.CloseHandle(snap)
+    except BaseException:
+        k.CloseHandle(snap)
+        raise
+
+
+def _win_processes():
+    """Return (pid, parent pid, executable) rows from the Toolhelp snapshot."""
+    return _game_affinity().snapshot(_process_snapshot)
