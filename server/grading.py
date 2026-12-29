@@ -4806,13 +4806,14 @@ class _Planner:
             # railways.deck_heights lays it: no single-span test)
             bridges += [(line, True, True) for line in c.get("rail_decks", ())]
             gl, gi = c["ground"], c["ground_ids"]
+            links = c.get("ground_link") or [False] * len(gl)
             for n_ in np.flatnonzero(_boxes_meet(c["ground_box"], lo, hi)).tolist():
                 (line, _h, cls), (fid, j, how) = gl[n_], gi[n_]
                 if cls in UNGRADED or len(line) < 2:
                     continue
                 got = ground.get((fid, j))      # (the longest copy of a part, as each cell has it)
                 if got is None or len(line) > len(got[0]):
-                    ground[(fid, j)] = (line, how, cls)
+                    ground[(fid, j)] = (line, how, cls, links[n_])
         if not bridges or not ground:
             return
         # (single spans: neither end continues into another bridge part; deduplicated across cells, a piece lying
@@ -5050,8 +5051,8 @@ class _Planner:
             net = [(i, sc, d, under_speed_grade(ground[gids[int(i)]][2],
                                                  smoothing_reach(ground[gids[int(i)]][1]), d))
                    for i, sc, d in net]
-        # (a motorway or trunk never follows a lowered road it meets: _never_raised's, the other way round)
-        hold = [ground[g][2] in APPROACH_SKIP for g in gids]
+        # (a motorway or trunk never follows a lowered road it meets, its slip roads do: _never_raised's, the other way round)
+        hold = [ground[g][2] in APPROACH_SKIP and not ground[g][3] for g in gids]
         offsets = underpass_offsets(lines, net, queries, hold)
         for rxy, members, reqs in runs:
             on = [k for k, (ln, _q) in enumerate(queries) if ln in members]

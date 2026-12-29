@@ -681,14 +681,17 @@ fn pair1(st: &mut Pt, g: &Seg, q: &Pre, p: &Prm, far1: f64) {
             // (between two higher roads: by how near each is, whole the one whose painted edge the point comes to. Onto
             // the nearer one alone the side road's ground jumped where they are equally near: a slip road between the two
             // ends of a trunk road's junction 2 m apart in height had a step of 1.4 m across it, Bran, GitHub #1681)
-            let near = |y: f64| y / (1.0 - y).max(1e-9);
-            let (n1, n2) = (near(st.hyield), near(st.h2yield));
+            // (each by what is left of its ease too: one on another level, up on its embankment or down in its cut, has no
+            // say, and the nearer one's ease stays whole)
             let r2 = ease(st.h2z, st.h2yield, st.h2dx, st.h2dy);
+            let near = |y: f64, r: f64| r / (1.0 - y).max(1e-9);
+            let (n1, n2) = (near(st.hyield, raise), near(st.h2yield, r2));
+            let sum = (n1 + n2).max(1e-12);
             // (and where both claim it at heights SIDES_APART_M apart the side road keeps its own, which leads from one to
             // the other)
-            let both = 4.0 * n1 * n2 / ((n1 + n2) * (n1 + n2));     // (1 where they are equally near)
+            let both = 4.0 * n1 * n2 / (sum * sum);     // (1 where they are equally near)
             let own = 1.0 - both * smooth((st.hz - st.h2z).abs() / SIDES_APART_M);
-            tgt = target + own * ((st.hz - target) * raise * n1 + (st.h2z - target) * r2 * n2) / (n1 + n2);
+            tgt = target + own * ((st.hz - target) * raise * n1 + (st.h2z - target) * r2 * n2) / sum;
         } else {
             tgt = target + (st.hz - target) * raise;
         }
@@ -1351,6 +1354,28 @@ mod tests {
         }
         let edge = at(4.99, &[-20.0, 20.0]);
         assert!(edge[0].abs() < 0.02 && (edge[1] - 2.0).abs() < 0.02, "{edge:?}");
+        // (a second higher road on another level, 8 m down or 10 m up on the other side, takes under 0.1 m off the near one's ease)
+        let aside = |z2: Option<f64>| {
+            let a = arr2(&[[0.0, -60.0], [9.0, -60.0], [-9.0, -60.0]]);
+            let b = arr2(&[[0.0, 60.0], [9.0, 60.0], [-9.0, 60.0]]);
+            let z = arr1(&[1.0, 0.0, z2.unwrap_or(0.0)]);
+            let n = if z2.is_some() { 3 } else { 2 };
+            let c = |v: &numpy::ndarray::Array1<f64>| v.slice(numpy::ndarray::s![..n]).to_owned();
+            let (a, b, z, h, rh, flat) = (a.slice(numpy::ndarray::s![..n, ..]).to_owned(), b.slice(numpy::ndarray::s![..n, ..]).to_owned(),
+                                          c(&z), c(&h), c(&rh), c(&flat));
+            let (zero, cut, abut_d) = (numpy::ndarray::Array1::from_elem(n, 0u8), numpy::ndarray::Array2::from_elem((n, 6), nan), numpy::ndarray::Array2::from_elem((n, 2), nan));
+            let (rid, rk) = (rid.slice(numpy::ndarray::s![..n]).to_owned(), rk.slice(numpy::ndarray::s![..n]).to_owned());
+            let s = Segs { a: a.view(), b: b.view(), za: z.view(), zb: z.view(), width_delta: None, h: h.view(),
+                           rh: rh.view(), rid: rid.view(), rk: rk.view(), abut: zero.view(), cut: cut.view(),
+                           ba: flat.view(), bb: flat.view(), steep: zero.view(), link: zero.view(), abut_d: abut_d.view() };
+            let (px, py, base) = (arr1(&[0.0, 1.0, 2.0]), arr1(&[0.0; 3]), arr1(&[1.0; 3]));
+            bucketed(px.view(), py.view(), base.view(), &s, &prm(), None)
+        };
+        let alone = aside(None);
+        for z2 in [-8.0, 10.0] {
+            let got = aside(Some(z2));
+            assert!(got.iter().zip(&alone).all(|(a, b)| (a - b).abs() < 0.1), "{z2}: {got:?} {alone:?}");
+        }
     }
 
     /// A motorway's open cut (0 m, rank 118) along +y to a tunnel's mouth at (0, 0), the tunnel's floor 4 m on from it

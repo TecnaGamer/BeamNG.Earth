@@ -132,7 +132,8 @@ class LoweredUnderDecksTest(TestCase):
     ground roads are read in every switch's branch (three of them read an entry the record no longer had, the review of
     PR 2161: with that switch on, the cell's roads stayed as high as they were under their bridges)."""
 
-    def _lowered(self, cls, deck_z=None, **switches):
+    def _lowered(self, cls, deck_z=None, across=None, **switches):
+        """The road's (x, z), or with across = (class, link) those of a road along y through a junction at x = 32."""
         import contextlib
         from types import SimpleNamespace
         from unittest import mock
@@ -142,11 +143,19 @@ class LoweredUnderDecksTest(TestCase):
         how = grading.road_smoothing(roads.Spec(11.0, "paved", False, cls, True))
         cell = {"bridges": [deck], "bridge_half": [6.0], "bridge_cls": ["primary"], "ground": [(road, 6.0, cls)],
                 "ground_ids": [("r", 0, how)], "ground_box": np.array([[-400.0, 0.0, 400.0, 0.0]])}
+        side = line((32, -300), (32, 300), 4.0)
+        if across is not None:
+            cell["ground"].append((side, 6.0, across[0]))
+            cell["ground_ids"].append(("s", 0, how))
+            cell["ground_box"] = np.array([[-400.0, 0.0, 400.0, 0.0], [32.0, -300.0, 32.0, 300.0]])
+            cell["ground_link"] = [False, across[1]]
         empty = {"bridges": [], "ground": [], "ground_ids": [], "ground_box": np.zeros((0, 4))}
         key = grading.mapcells.cell_of(40.0, -75.0)
         g = grading._Planner(geodesy.EnuFrame(40.0, -75.0), SimpleNamespace(dem=None),
                              lambda la, lo: np.full(np.shape(la), 20.0))
         plans = [("r", grading.Plan(road, np.full(len(road), 20.0), 6.0))]
+        if across is not None:
+            plans.append(("s", grading.Plan(side, np.full(len(side), 20.0), 6.0)))
         cw = None if deck_z is None else (lambda b, pts, fid=None: np.full(len(pts), deck_z) if b is deck else None)
         with contextlib.ExitStack() as on:
             for name, fn in {"_clip_box": lambda k, pad=0.0: (-400.0, -400.0, 400.0, 400.0),
@@ -158,6 +167,8 @@ class LoweredUnderDecksTest(TestCase):
             for name, v in switches.items():
                 on.enter_context(mock.patch.object(roads if name == "LEVEL_SPACING" else grading, name, v))
             g._lower_underpasses(key, plans)
+        if across is not None:
+            return side[:, 1], np.asarray(plans[1][1].z)
         return road[:, 0], np.asarray(plans[0][1].z)
 
     def test_the_road_goes_down_under_the_bridge_with_every_switch(self):
@@ -171,6 +182,17 @@ class LoweredUnderDecksTest(TestCase):
         self.assertLess(np.abs(np.diff(fast)).max(), np.abs(np.diff(z)).max())
         _x, street = self._lowered("primary", UNDER_SPEED=True)     # (any other road: as without)
         np.testing.assert_array_equal(street, self._lowered("primary")[1])
+
+    def test_a_slip_road_through_the_dip_follows_it_and_a_motorway_does_not(self):
+        x, z = self._lowered("primary")
+        dip = float(np.interp(32.0, x, z))
+        self.assertLess(dip, 18.0)
+        for across in (("residential", False), ("motorway", True)):
+            y, s = self._lowered("primary", across=across)
+            self.assertAlmostEqual(float(np.interp(0.0, y, s)), dip, delta=0.05, msg=str(across))
+            self.assertEqual((s[0], s[-1]), (20.0, 20.0))
+        for held in ("motorway", "trunk"):
+            np.testing.assert_array_equal(self._lowered("primary", across=(held, False))[1], 20.0)
 
     def test_under_a_carriageways_deck(self):
         """(CW_ON, BNE_INTERCHANGE) A street goes down under a deck solved at 23 m; a motorway there is solved with it."""

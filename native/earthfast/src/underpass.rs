@@ -90,21 +90,64 @@ fn clip01(v: f64) -> f64 {
     v.clamp(0.0, 1.0)
 }
 
-/// The rounds a drop is handed on in `through`: to the roads crossing a lowered one, and from those to theirs.
-const THROUGH_ROUNDS: usize = 3;
+/// The rounds a drop is handed on in `through` at most: each road on goes further up the first one's ramp, so it ends
+/// by itself well before.
+const THROUGH_ROUNDS: usize = 200;
 /// m: a drop handed on when it is at least this much deeper than the line's own there.
 const THROUGH_MIN_M: f64 = 0.1;
-/// ... and at least this share of it: a line in the dip already (its ends joined) keeps its own ramps. Taken a little
-/// deeper at such a place, the streets of Vienna's Suedtiroler Platz, 3 m down, got a kink at each.
+/// ... and from a lowered line at least this share of it: a line in the dip already (its ends joined) keeps its own
+/// ramps. Taken a little deeper at such a place, the streets of Vienna's Suedtiroler Platz, 3 m down, got a kink at each.
 const THROUGH_SHARE: f64 = 0.5;
+/// m per m: how steeply at most a line that follows leaves a held line it meets (`through`).
+const HELD_GRADE: f64 = 0.15;
 
-/// The drop at arc s of a line that takes the drops at = [(arc, m)]: each held for flat m either side, then a cosine
-/// ramp back up whose steepest grade is grade.
-fn followed(at: &[(f64, f64)], s: f64, flat: f64, grade: f64) -> f64 {
-    at.iter().fold(0.0f64, |deep, &(s0, c)| {
-        let u = clip01(((s - s0).abs() - flat) / (c * PI / (2.0 * grade)).max(1e-9));
-        deep.max(c * 0.5 * (1.0 + (PI * u).dcos()))
-    })
+/// A drop taken from a lowered line: where (the arc on this one), how deep that line lies, and the metres of road from it
+/// to there.
+#[derive(Clone, Copy)]
+struct Taken {
+    arc: f64,
+    deep: f64,
+    far: f64,
+}
+
+/// What a line takes from the lowered ones it meets, and where it meets a line that is held, that one's own drop there:
+/// held = [(arc, m)].
+#[derive(Default)]
+struct Follow {
+    at: Vec<Taken>,
+    held: Vec<(f64, f64)>,
+}
+
+/// A drop c, d metres of road on from where it is taken: held for flat m, then a cosine ramp back up whose steepest grade
+/// is grade. By the way from the lowered road, over however many roads: each road's end lies at the height of the next
+/// one's, and the last of it is where one road's ramp would end.
+fn ramp(c: f64, d: f64, flat: f64, grade: f64) -> f64 {
+    c * 0.5 * (1.0 + (PI * clip01((d - flat) / (c * PI / (2.0 * grade)).max(1e-9))).dcos())
+}
+
+/// The drop at arc s of a line that follows f, as another line takes it there (its arc still s); at a held line's not
+/// under that one.
+fn followed_from(f: &Follow, s: f64, flat: f64, grade: f64) -> (f64, Taken) {
+    let mut best = (0.0f64, Taken { arc: s, deep: 0.0, far: 0.0 });
+    for t in &f.at {
+        let far = t.far + (s - t.arc).abs();
+        let v = ramp(t.deep, far, flat, grade);
+        if v > best.0 {
+            best = (v, Taken { arc: s, deep: t.deep, far });
+        }
+    }
+    let cap = f.held.iter().fold(f64::INFINITY, |cap, &(s0, c)| cap.min(c + HELD_GRADE * (s - s0).abs()));
+    if cap < best.0 {
+        // (as far up the ramp as the held line leaves of it)
+        let c = best.1.deep;
+        let u = (2.0 * cap / c - 1.0).clamp(-1.0, 1.0).dacos() / PI;
+        best = (cap, Taken { arc: s, deep: c, far: flat + u * (c * PI / (2.0 * grade)) });
+    }
+    best
+}
+
+fn followed(f: &Follow, s: f64, flat: f64, grade: f64) -> f64 {
+    followed_from(f, s, flat, grade).0
 }
 
 /// The point of a line (its points, their arcs) nearest to p: (squared distance, arc).
@@ -122,12 +165,22 @@ fn nearest(pts: &[(f64, f64)], arc: &[f64], p: (f64, f64)) -> (f64, f64) {
     best
 }
 
-/// {line: [(arc, m)]}: the drops lines take where they meet a lowered one other than end to end. The dips' graph joins
+/// Do two boxes (x0, y0, x1, y1) come within tol of each other?
+fn meets(a: &[f64; 4], b: &[f64; 4], tol: f64) -> bool {
+    a[0] <= b[2] + tol && b[0] <= a[2] + tol && a[1] <= b[3] + tol && b[1] <= a[3] + tol
+}
+
+/// Has the line a point of its own at p (half of tol)?
+fn shares(pts: &[(f64, f64)], p: (f64, f64), tol: f64) -> bool {
+    pts.iter().any(|q| (q.0 - p.0).sq() + (q.1 - p.1).sq() <= 0.25 * tol * tol)
+}
+
+/// {line: Follow}: the drops lines take where they meet a lowered one other than end to end. The dips' graph joins
 /// ends alone, so a road through a junction with its middle kept its height there and lay as a bank across the lowered
 /// one (a driveway 1.8 m over the road under Hospental's bridge, 46.62053 8.57108). They meet at an end of either within
 /// tol of the other, or at a point both have within tol where they cross (the map's own junction: roads crossing with no
-/// common point are one over the other). A road that follows hands its drop on the same way (THROUGH_ROUNDS). hold: lines
-/// that never follow. The lowered lines' own dips stay as they are.
+/// common point are one over the other). A road that follows hands its drop on the same way, by the metres of road from the lowered one. hold: lines
+/// that never follow; one that follows comes back up to a held line it meets (HELD_GRADE). The lowered lines' own dips stay as they are.
 fn through(
     pts: &[Vec<(f64, f64)>],
     hold: &[bool],
@@ -136,7 +189,7 @@ fn through(
     tol: f64,
     flat: f64,
     grade: f64,
-) -> HashMap<usize, Vec<(f64, f64)>> {
+) -> HashMap<usize, Follow> {
     let arcs: Vec<Vec<f64>> = pts
         .iter()
         .map(|p| {
@@ -155,25 +208,18 @@ fn through(
             })
         })
         .collect();
-    let mut follow: HashMap<usize, Vec<(f64, f64)>> = HashMap::new();
+    let mut follow: HashMap<usize, Follow> = HashMap::new();
     let mut from = lowered;
-    for _ in 0..THROUGH_ROUNDS {
-        let mut new: Vec<(usize, f64, f64)> = Vec::new();
+    for round in 0..THROUGH_ROUNDS {
+        let mut new: Vec<(usize, Taken)> = Vec::new();
         for &m in &from {
             if pts[m].len() < 2 {
                 continue;
             }
             let (a, z) = (pts[m][0], pts[m][pts[m].len() - 1]);
             for l in 0..pts.len() {
-                let (bl, bm) = (&boxes[l], &boxes[m]);
-                if l == m
-                    || hold[l]
-                    || pts[l].len() < 2
-                    || bl[0] > bm[2] + tol
-                    || bm[0] > bl[2] + tol
-                    || bl[1] > bm[3] + tol
-                    || bm[1] > bl[3] + tol
-                {
+                let bm = &boxes[m];
+                if l == m || hold[l] || pts[l].len() < 2 || !meets(&boxes[l], bm, tol) {
                     continue;
                 }
                 let mut meet: Vec<(f64, f64)> = Vec::new(); // (arc on l, arc on m)
@@ -190,19 +236,24 @@ fn through(
                     let (d, s) = nearest(&pts[m], &arcs[m], p);
                     let end = k == 0 || k + 1 == pts[l].len();
                     // (l's middle on m's: only where m has a point there too)
-                    if d <= tol * tol
-                        && (end || pts[m].iter().any(|q| (q.0 - p.0).sq() + (q.1 - p.1).sq() <= 0.25 * tol * tol))
-                    {
+                    if d <= tol * tol && (end || shares(&pts[m], p, tol)) {
                         meet.push((arcs[l][k], s));
                     }
                 }
                 for (s, sm) in meet {
-                    let mut at = |l: usize, s: f64| {
-                        own(l, s).max(follow.get(&l).map_or(0.0, |f| followed(f, s, flat, grade)))
+                    // (a lowered line's own drop, then what the ones that follow took: every line joined to those goes
+                    // along, at half their depth they stood up to 1.5 m over the end)
+                    let (c, t, more) = if round == 0 {
+                        let c = own(m, sm);
+                        (c, Taken { arc: sm, deep: c, far: 0.0 }, THROUGH_MIN_M.max(THROUGH_SHARE * c))
+                    } else {
+                        let (c, t) = follow.get(&m).map_or((0.0, Taken { arc: sm, deep: 0.0, far: 0.0 }), |f| {
+                            followed_from(f, sm, flat, grade)
+                        });
+                        (c, t, THROUGH_MIN_M)
                     };
-                    let c = at(m, sm);
-                    if c > at(l, s) + THROUGH_MIN_M.max(THROUGH_SHARE * c) {
-                        new.push((l, s, c));
+                    if c > more && c > own(l, s).max(follow.get(&l).map_or(0.0, |f| followed(f, s, flat, grade))) + more {
+                        new.push((l, Taken { arc: s, ..t }));
                     }
                 }
             }
@@ -213,8 +264,26 @@ fn through(
         from = new.iter().map(|n| n.0).collect();
         from.sort_unstable();
         from.dedup();
-        for (l, s, c) in new {
-            follow.entry(l).or_default().push((s, c));
+        for (l, t) in new {
+            if !follow.contains_key(&l) {
+                let mut held = Vec::new();
+                for h in (0..pts.len()).filter(|&h| hold[h] && pts[h].len() > 1 && meets(&boxes[l], &boxes[h], tol)) {
+                    for (k, &p) in pts[l].iter().enumerate() {
+                        let (d, sh) = nearest(&pts[h], &arcs[h], p);
+                        if d <= tol * tol && (k == 0 || k + 1 == pts[l].len() || shares(&pts[h], p, tol)) {
+                            held.push((arcs[l][k], own(h, sh)));
+                        }
+                    }
+                    for (p, sh) in [(pts[h][0], 0.0), (pts[h][pts[h].len() - 1], arcs[h][arcs[h].len() - 1])] {
+                        let (d, s) = nearest(&pts[l], &arcs[l], p);
+                        if d <= tol * tol {
+                            held.push((s, own(h, sh)));
+                        }
+                    }
+                }
+                follow.insert(l, Follow { at: Vec::new(), held });
+            }
+            follow.entry(l).or_default().at.push(t);
         }
     }
     follow
@@ -555,11 +624,11 @@ mod tests {
     const GRADE: f64 = 0.08;
 
     /// `through` with line 0 lowered by dip(arc) and every other line at its own height.
-    fn follow(pts: &[Vec<(f64, f64)>], hold: &[bool], dip: impl Fn(f64) -> f64) -> HashMap<usize, Vec<(f64, f64)>> {
+    fn follow(pts: &[Vec<(f64, f64)>], hold: &[bool], dip: impl Fn(f64) -> f64) -> HashMap<usize, Follow> {
         through(pts, hold, vec![0], &mut |l, s| if l == 0 { dip(s) } else { 0.0 }, TOL, FLAT, GRADE)
     }
 
-    fn drop_at(f: &HashMap<usize, Vec<(f64, f64)>>, l: usize, s: f64) -> f64 {
+    fn drop_at(f: &HashMap<usize, Follow>, l: usize, s: f64) -> f64 {
         f.get(&l).map_or(0.0, |at| followed(at, s, FLAT, GRADE))
     }
 
@@ -601,6 +670,47 @@ mod tests {
         assert!(left > 1.0 && left < 3.0, "{left}");
         assert!((drop_at(&f, 2, 0.0) - left).abs() < 1e-9);
         assert!(!f.contains_key(&3));
+    }
+
+    /// Three roads meet at one joint, all 1.5 m down; the first is taken down to 3 m by the lowered road through its
+    /// middle and hands that on: the others' ends stay level with its own.
+    #[test]
+    fn roads_joined_to_one_that_follows_stay_level_with_it() {
+        let l = [vec![(0.0, -60.0), (0.0, 0.0)], vec![(-40.0, 0.0), (0.0, 0.0), (4.0, 0.0)],
+                 vec![(4.0, 0.0), (80.0, 30.0)], vec![(4.0, 0.0), (80.0, -30.0)]];
+        let own = |l: usize, _s: f64| if l == 0 { 3.05 } else { 1.52 };
+        let f = through(&l, &[false; 4], vec![0], &mut { own }, TOL, FLAT, GRADE);
+        assert!((drop_at(&f, 1, 40.0) - 3.05).abs() < 1e-9);
+        for k in [2, 3] {
+            assert!((drop_at(&f, k, 0.0) - 3.05).abs() < 1e-9, "{k}: {}", drop_at(&f, k, 0.0));
+        }
+    }
+
+    /// A chain of streets of 9 m each from the lowered road: every joint level, back at their own height as far on as one
+    /// long street would be.
+    #[test]
+    fn a_chain_of_short_streets_climbs_like_one_long_one() {
+        let mut l = vec![vec![(0.0, -60.0), (0.0, 60.0)]];
+        l.extend((0..15).map(|k| vec![(9.0 * k as f64, 0.0), (9.0 * (k + 1) as f64, 0.0)]));
+        let f = follow(&l, &[false; 16], |_| 4.0);
+        let one = Follow { at: vec![Taken { arc: 0.0, deep: 4.0, far: 0.0 }], held: Vec::new() };
+        for k in 1..16 {
+            for s in [0.0, 4.5, 9.0] {
+                let want = followed(&one, 9.0 * (k - 1) as f64 + s, FLAT, GRADE);
+                assert!((drop_at(&f, k, s) - want).abs() <= THROUGH_MIN_M, "{k} {s}");
+            }
+        }
+    }
+
+    /// A street 30 m long from the lowered road to a trunk road that is held: down at the one, at its height at the other.
+    #[test]
+    fn a_street_comes_back_up_to_a_held_road() {
+        let l = [vec![(0.0, -60.0), (0.0, 60.0)], vec![(0.0, 0.0), (30.0, 0.0)], vec![(30.0, -80.0), (30.0, 80.0)]];
+        let f = follow(&l, &[false, false, true], |_| 4.0);
+        assert_eq!(drop_at(&f, 1, 0.0), 4.0);
+        assert_eq!(drop_at(&f, 1, 30.0), 0.0);
+        let z: Vec<f64> = (0..31).map(|s| drop_at(&f, 1, s as f64)).collect();
+        assert!(z.windows(2).all(|w| (w[1] - w[0]).abs() <= HELD_GRADE + 1e-9), "{z:?}");
     }
 
     /// A road held (a motorway's) never follows, nor one already most of the way down.
