@@ -184,6 +184,7 @@ mod leafon;
 mod phenology;
 mod snowfield; // local weather S1 (BNE_LOCAL_WEATHER=snowfield): band tables on the absolute 150 m grid, fused with snowobs
 mod snowlook;
+mod snow_grid;
 mod snowobs; // local weather S1: observed snow cover (NOAA IMS 1 km, GIBS MODIS / VIIRS NDSI) per band and aspect
 mod snowpack; // local weather S1b: the planet snow pack's format (decode, checks, replay, the builder's encoder)
 #[cfg(feature = "snowpack-inputs")]
@@ -8339,6 +8340,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // 655 (645 was below dev's 648; 649-652 landed first): local weather S1, snowobs.rs (snowobs_*: the IMS / GIBS readers, the ground under their pixels, band
     // counts, observed snowlines) and snowfield.rs (snowfield_*: band tables on the absolute 150 m grid fused with the
     // observed cover; server/snowfield.py, tools/snowobs_probe.py)
+    snow_grid::py::register(m)?;
     snowobs::py::register(m)?;
     snowfield::py::register(m)?;
     gamelog::register(m)?;

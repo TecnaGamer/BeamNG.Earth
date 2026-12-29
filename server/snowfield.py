@@ -38,6 +38,7 @@ import threading
 import time
 import urllib.parse
 from collections import namedtuple
+from functools import cache
 from types import SimpleNamespace
 
 import numpy as np
@@ -109,53 +110,37 @@ GIBS_PX = 512
 GIBS_KEEP_DAYS = 5              # tile days kept on disk
 
 
+@cache
+def _grid():
+    fast.require(728, "local snow grid")
+    fast.require_abi("SNOW_GRID_ABI", 1, "local snow grid")
+    return fast._ef
+
+
 def cell_of(lat, lon):
     """The 0.25-degree cell (ci, cj) of a point (snowcover.Field's indices)."""
-    return int(math.floor((lon + 180.0) / CELL_DEG)), int(math.floor((90.0 - lat) / CELL_DEG))
+    return _grid().snow_cell(lat, lon, False)
 
 
 def cell_box(ci, cj):
     """(south, west, north, east) of a cell."""
-    west, north = ci * CELL_DEG - 180.0, 90.0 - cj * CELL_DEG
-    return north - CELL_DEG, west, north, west + CELL_DEG
+    return _grid().snow_bounds(ci, cj)
 
 
 def pack_cell_of(lat, lon):
     """The finite planet grid, including the dateline and both poles."""
-    ci, cj = cell_of(lat, lon)
-    return ci % 1440, min(max(cj, 0), 719)
+    return _grid().snow_cell(lat, lon, True)
 
 
 def _km(lat0, lon0, lat1, lon1):
-    k = dmath.cos(math.radians(0.5 * (lat0 + lat1)))
-    return math.hypot((lat1 - lat0) * 111.2, (((lon1 - lon0) + 180.0) % 360.0 - 180.0) * 111.2 * k)
+    return _grid().snow_km(lat0, lon0, lat1, lon1)
 
 
 def rings(lat, lon, near_km=NEAR_KM, far_km=FAR_KM, whole_rows=False):
     """(near cells, far cells by their 1-degree block centre {block centre (lat, lon): [cells]}) round a point, each
     list nearest first (the anchor's own cell first: S-6's urgent table). whole_rows (the pack's): every longitude is
     looked at where the span is cut short, past 87.1 degrees; the live field's rings there are the cut ones."""
-    near, far = [], {}
-    span_lat = far_km / 111.2
-    span_lon = far_km / (111.2 * max(0.05, dmath.cos(math.radians(min(abs(lat), 89.0)))))
-    ci0, cj0 = cell_of(lat + span_lat, lon - span_lon)
-    ci1, cj1 = cell_of(lat - span_lat, lon + span_lon)
-    if whole_rows and dmath.cos(math.radians(lat)) < 0.05:
-        ci0, ci1 = 0, int(360 / CELL_DEG) - 1
-    for cj in range(max(cj0, 0), min(cj1, int(180 / CELL_DEG) - 1) + 1):
-        for ci in range(ci0, ci1 + 1):
-            ci_w = ci % int(360 / CELL_DEG)
-            s, w, n, e = cell_box(ci_w, cj)
-            d = _km(lat, lon, 0.5 * (s + n), 0.5 * (w + e))
-            if d <= near_km:
-                near.append((d, (ci_w, cj)))
-            elif d <= far_km:
-                bc = (math.floor((s + n) / 2 / BLOCK_DEG) * BLOCK_DEG + BLOCK_DEG / 2,
-                      (math.floor(((w + e) / 2 + 180.0) / BLOCK_DEG) * BLOCK_DEG - 180.0) + BLOCK_DEG / 2)
-                far.setdefault(bc, []).append((d, (ci_w, cj)))
-    near.sort()
-    blocks = {k: [c for _d, c in sorted(v)] for k, v in sorted(far.items(), key=lambda kv: min(kv[1])[0])}
-    return [c for _d, c in near], blocks
+    return _grid().snow_rings(lat, lon, near_km, far_km, whole_rows)
 
 
 def om_weight(n_locations, n_vars=12, hours=247):
@@ -1030,20 +1015,7 @@ class PackField:
         snow of a place there, the same wherever in the cell the player is as either ring starts."""
         got = self.round.get(cell)
         if got is None:
-            lat, lon = self._middle(cell)
-            lon_scale = 111.2 * dmath.cos(math.radians(lat))
-            found = []
-            for key in self.pack.refs:
-                x, y = key
-                # 4-degree shard bounds, with the longitudinal separation wrapped at the dateline.
-                dy = abs(lat - (88 - 4 * y))
-                if (dy - 2) * 111.2 > FAR_KM:
-                    continue
-                dx = abs((lon - (-178 + 4 * x) + 180) % 360 - 180)
-                edge = math.hypot(max(dy - 2, 0) * 111.2, max(dx - 2, 0) * lon_scale)
-                if edge <= FAR_KM:
-                    found.append((edge, math.hypot(dy * 111.2, dx * lon_scale), key))
-            got = {key: "near" if edge <= NEAR_KM else "far" for edge, _, key in sorted(found)[:PACK_VISIBLE_MAX]}
+            got = _grid().snow_shards(self._middle(cell), self.pack.refs, NEAR_KM, FAR_KM, PACK_VISIBLE_MAX)
             self.round = {**{c: v for c, v in self.round.items() if c in self.cells()}, cell: got}
         return got
 
@@ -1168,8 +1140,8 @@ class PackField:
         if of != places:
             near = {}
             for place in places:
-                cells, _ = rings(*self._middle(place), NEAR_KM, NEAR_KM, whole_rows=True)
-                near.update((cell, self.pack.shard_of(*cell)) for cell in cells[:PACK_ROAD_CELLS])
+                cells = _grid().snow_road_cells(*self._middle(place), NEAR_KM, PACK_ROAD_CELLS)
+                near.update((cell, self.pack.shard_of(*cell)) for cell in cells)
             self.near = places, near
         return near
 
