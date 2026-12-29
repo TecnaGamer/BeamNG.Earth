@@ -161,9 +161,9 @@ MATERIALS = (FACADE, SHOP, OFFICE, ROOF_FLAT, ROOF_SLATE, ROOF_SHINGLE, SIDING, 
              LANDMARK_FLOODLIT, LANDMARK_DIAL) + francehouses.MATERIALS + (GLASSHOUSE, ROOF_TILES, LOBBY, ROOF_SLATE_ROUND,
                                                                   ROOF_SLATE_DARK, ROOF_WOOD, STONE_RUBBLE, CINDER,
                                                                   SKY_WALL_DAY, ROOF_CORRUGATED)
-# a shop name's letters (signmesh's atlas, its materials from the road signs'): added last, so the others keep their index
-LETTER_DARK, LETTER_LIGHT = "bne_sign_glyph", "bne_sign_glyph_white"
-MATERIALS += (LETTER_DARK, LETTER_LIGHT)
+# a shop name's letters (signmesh's atlas, its material from the road signs'): added last, so the others keep their index
+LETTERS = "bne_sign_glyph_white"
+MATERIALS += (LETTERS,)
 LOOKS = {
     "bne_bridge_steel": (METALWALL, (0.50, 0.52, 0.54)),
     "bne_marble": (MARBLE, (1.0, 1.0, 1.0)),
@@ -180,7 +180,7 @@ LOOKS = {
     "bne_bld_fac_salmon": (FACADE, (1.0, 0.80, 0.70)),
     SHOP: (SHOP, (1.0, 1.0, 1.0)), OFFICE: (OFFICE, (1.0, 1.0, 1.0)), SIDING: (SIDING, (0.93, 0.92, 0.88)),
     LOBBY: (LOBBY, (1.0, 1.0, 1.0)),
-    LETTER_DARK: (LETTER_DARK, (1.0, 1.0, 1.0)), LETTER_LIGHT: (LETTER_LIGHT, (1.0, 1.0, 1.0)),
+    LETTERS: (LETTERS, (1.0, 1.0, 1.0)),
 }
 ROOF_TINTS = {               # per roof material: the colours a building's roof takes (hashed)
     ROOF_FLAT: ((0.85, 0.85, 0.85), (0.62, 0.62, 0.64), (0.95, 0.93, 0.88), (0.45, 0.45, 0.46), (0.75, 0.70, 0.64)),
@@ -951,7 +951,7 @@ class Spec:
                  "roof_h", "hf", "holes", "skel", "skel_cap", "tank", "street", "slope_dir", "ml", "eave", "pp",
                  "foot", "roof_of", "raised", "storefront", "retail_front", "retail_doors", "mall_cladding",
                  "mall_sign_parent",
-                 "verandah", "verandah_walls", "shopfront", "signwritten", "names")
+                 "verandah", "verandah_walls", "shopfront", "signwritten", "one_business")
 
     def __init__(self, **kw):
         for k in self.__slots__:
@@ -1931,7 +1931,8 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
                 across=across, hi=hi,
                 roof_h=mapped_roof_h(roof, attrs.get("roof_height")) if vault_h is None else vault_h, hf=hf, skel=skel,
                 skel_cap=skel_cap, slope_dir=_slope_dir(roof, attrs.get("roof_direction")), eave=eave,
-                verandah=verandah, shopfront=shopfront, signwritten=style.verandah is not None)
+                verandah=verandah, shopfront=shopfront, signwritten=style.verandah is not None,
+                one_business=windows is False or cls in ONE_BUSINESS_CLASSES)
     if skel:
         spec.pitch = skel_pitch
     return francehouses.adapt(spec, attrs, lat, lon)
@@ -2191,23 +2192,22 @@ UNDER_SIGN_LEN_M = 1.4              # across the footpath, at most (less on a na
 UNDER_SIGN_H = 0.4
 UNDER_SIGN_DROP_M = 0.12            # its top under the canopy's underside: its bottom is 2.68 m over the footpath
 UNDER_SIGN_T = 0.06
-# a shop's painted signwriting, the same on the canopy's front board and on its hanging sign: its colour, a logo (a
-# simple shape: the map has no artwork) and bars where its name stands. (board colour, lettering colour)
-SHOP_BRANDS = (((0.66, 0.10, 0.09), (0.96, 0.95, 0.90)), ((0.08, 0.19, 0.45), (0.96, 0.96, 0.96)),
-               ((0.06, 0.30, 0.20), (0.93, 0.88, 0.70)), ((0.10, 0.10, 0.11), (0.95, 0.76, 0.12)),
-               ((0.95, 0.75, 0.10), (0.12, 0.11, 0.12)), ((0.93, 0.92, 0.87), (0.70, 0.12, 0.10)),
-               ((0.93, 0.92, 0.87), (0.09, 0.18, 0.40)), ((0.04, 0.44, 0.47), (0.96, 0.96, 0.96)),
-               ((0.42, 0.09, 0.32), (0.96, 0.93, 0.88)), ((0.90, 0.40, 0.07), (0.97, 0.96, 0.92)))
+# a shop's painted signwriting, the same on the canopy's front board and on its hanging sign: a made-up business of the
+# storefronts' catalogue (storeidentity.street_shops) with its colours and a logo (a simple shape). Never a mapped name
 # corners counter-clockwise, on the unit square about 0
 SHOP_LOGOS = (((-0.5, -0.5), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5)),               # square
               ((0.0, -0.55), (0.55, 0.0), (0.0, 0.55), (-0.55, 0.0)),              # diamond
               ((-0.55, -0.45), (0.55, -0.45), (0.0, 0.55)))                        # triangle (and round, below)
-# the posts' and ties' paint, one a building: white, cream, black, grey, dark green
 BOARD_OVER_VERANDAH_M = 0.6         # a wall board over a verandah starts this far above the front board's top
 NAME_LINE_CHARS = 16                # a longer name is painted on two lines
-NAME_MIN_CONFIDENCE = 0.35          # the places layer's own: under it, doubtful listings
-NAME_FRONT_M = 10.0                 # how far in front of a wall a place's point may be and still be that shop's
-NAME_BACK_M = 18.0                  # ... and behind it
+SIGN_SPAN_M = 9.0                   # a wider front board (one business's) has its logo and name in the middle this wide
+ONE_BOARD_M = 12.0                  # one business's wall board, at most
+# (a whole building of one business: one name and one brand, however long its front; so has a big box, plan())
+ONE_BUSINESS_CLASSES = {"supermarket", "restaurant", "kiosk"}
+SHOP_WALLS_ABI = 1                  # shopwalls.rs' wall_kerb_gaps (fast.require_abi)
+STOREFRONT_NEAR_M = 2.0             # a storefront model this near a building's walls (or within them) is its sign
+# the posts' and ties' paint, one a building: white, cream, black, grey, dark green. The posts are drawn only (a car
+# passes through them, as through a porch's): 8 cm posts every 4 m in the collision mesh would cost its rebuild more
 VERANDAH_PAINTS = ((0.92, 0.92, 0.90), (0.90, 0.85, 0.70), (0.10, 0.10, 0.11), (0.45, 0.46, 0.47), (0.16, 0.28, 0.20))
 # (a round rod's corners: eight, or a tie's four, on the unit circle; constants, no platform maths)
 _ROUND = ((1.0, 0.0), (0.7071068, 0.7071068), (0.0, 1.0), (-0.7071068, 0.7071068), (-1.0, 0.0),
@@ -2222,66 +2222,90 @@ def verandah_kind(ep, seed):
     return "posts" if u < posts else "ties" if u < posts + ties else "cantilever"
 
 
-def verandah_walls(spec, ring, a_, d_, l2, half):
-    """((edge, depth m), ...) of ring (the drawn walls, in the lines' frame) that take spec's verandah, or None: the
-    walls on a street (spec.street) by the footpath of a town street (segments a_ (n, 2), d_ (n, 2), their squared
-    lengths l2 and half widths half)."""
-    if not (spec.verandah and spec.shop and not spec.plain and spec.street and len(a_)):
+def _wall_len(e):
+    """The length of a wall's step (x, y) (a square root: the same on every computer)."""
+    return math.sqrt(float(e[0]) * float(e[0]) + float(e[1]) * float(e[1]))
+
+
+def _street_segments(lines):
+    """(starts (S, 2), steps (S, 2), half widths (S,)) of doors()' lines, for _kerb_gaps; None without any."""
+    if not lines:
         return None
-    out_walls = []
-    for i in spec.street:
-        a, b = ring[i], ring[(i + 1) % len(ring)]
-        d = b - a
-        length = math.hypot(*d)
-        if length < VERANDAH_MIN_WALL_M:
-            continue
-        d = d / length
-        out = np.array([d[1], -d[0]])
-        pts = np.ascontiguousarray(a + d * np.linspace(0.3, length - 0.3, max(2, int(length / 3.0) + 1))[:, None])
-        k, dist, q = fast._ef.nearest_segments(pts, a_, d_, l2)
-        if (((np.asarray(q) - pts) * out).sum(1) <= 0.0).any():
-            continue                        # (a street behind the wall)
-        gap = float((np.asarray(dist) - half[np.asarray(k, np.int64)]).min())     # the footpath, wall to kerb
-        depth = min(VERANDAH_DEPTH_M, gap - VERANDAH_KERB_M)
-        if gap <= VERANDAH_SETBACK_M and depth >= VERANDAH_MIN_DEPTH_M:
-            out_walls.append((int(i), round(float(depth), 2)))
-    return tuple(out_walls) or None
+    pts = [np.asarray(ln[0], np.float64) for ln in lines]
+    return (np.ascontiguousarray(np.concatenate([p[:-1, :2] for p in pts])),
+            np.ascontiguousarray(np.concatenate([p[1:, :2] - p[:-1, :2] for p in pts])),
+            np.concatenate([np.full(len(p) - 1, float(ln[1])) for p, ln in zip(pts, lines)]))
+
+
+def _kerb_gaps(ring, edges, streets, spacing):
+    """(m from the wall to the kerb, is the street in front of it) for each of ring's edges (Rust, wall_kerb_gaps)."""
+    fast.require(0, "wall_kerb_gaps")
+    fast.require_abi("SHOP_WALLS_ABI", SHOP_WALLS_ABI, "New Zealand's shop walls")
+    edges = np.asarray(edges, np.int64)
+    walls = np.ascontiguousarray(np.concatenate((ring[edges], ring[(edges + 1) % len(ring)]), 1), np.float64)
+    return fast._ef.wall_kerb_gaps(walls, *streets, float(spacing))
+
+
+def verandah_walls(spec, ring, streets):
+    """((edge, depth m), ...) of ring (the drawn walls, in the lines' frame) that take spec's verandah, or None: the
+    walls on a street (spec.street) by the footpath of a town street (_street_segments)."""
+    if not (spec.verandah and spec.shop and not spec.plain and spec.street and streets):
+        return None
+    edges = [int(i) for i in spec.street if _wall_len(ring[(i + 1) % len(ring)] - ring[i]) >= VERANDAH_MIN_WALL_M]
+    if not edges:
+        return None
+    out = []
+    for i, gap, faces in zip(edges, *_kerb_gaps(ring, edges, streets, 3.0)):
+        depth = min(VERANDAH_DEPTH_M, float(gap) - VERANDAH_KERB_M)     # (gap: the footpath, wall to kerb)
+        if faces and gap <= VERANDAH_SETBACK_M and depth >= VERANDAH_MIN_DEPTH_M:
+            out.append((i, round(depth, 2)))
+    return tuple(out) or None
 
 
 def open_shopfronts(items, lines, x0, y0):
     """The items' buildings with a shopfront to take (spec.shopfront, plan()) and a wall facing a town's main road
     within SHOPFRONT_SETBACK_M of its kerb, made shops (in place). lines: doors()'."""
-    main = [ln for ln in lines if len(ln) > 3 and ln[3] and ln[2] in SHOPFRONT_CLASSES and len(ln[0]) >= 2]
-    if not main or not any(spec.shopfront for spec, _, _ in items):
+    if not any(spec.shopfront for spec, _, _ in items):
         return
-    pts = [np.asarray(ln[0], np.float64) for ln in main]
-    a_ = np.ascontiguousarray(np.concatenate([p[:-1, :2] for p in pts]))
-    d_ = np.ascontiguousarray(np.concatenate([p[1:, :2] - p[:-1, :2] for p in pts]))
-    l2 = np.ascontiguousarray(np.maximum((d_ * d_).sum(1), 1e-12))
-    half = np.concatenate([np.full(len(p) - 1, float(ln[1])) for p, ln in zip(pts, main)])
-    fast.require(240, "nearest_segments")
+    streets = _street_segments([ln for ln in lines if len(ln) > 3 and ln[3] and ln[2] in SHOPFRONT_CLASSES
+                                and len(ln[0]) >= 2])
+    if not streets:
+        return
     for spec, _, _ in items:
         if not spec.shopfront or (spec.min_h or 0.0) > 0.5:
             continue
         ring = np.asarray(spec.ring, np.float64)[:, :2] + np.array([x0, y0])      # (the walls a shop's are drawn on)
         if _area2(ring) < 0:
             ring = ring[::-1]
-        e = np.concatenate((ring[1:], ring[:1])) - ring
-        length = dnp.hypot(e[:, 0], e[:, 1])
-        walls = np.flatnonzero(length >= VERANDAH_MIN_WALL_M)
-        if not len(walls):
+        edges = [i for i in range(len(ring)) if _wall_len(ring[(i + 1) % len(ring)] - ring[i]) >= VERANDAH_MIN_WALL_M]
+        if not edges:
             continue
-        mid = np.ascontiguousarray(ring[walls] + e[walls] / 2)
-        out = np.stack([e[walls, 1], -e[walls, 0]], 1) / length[walls, None]
-        k, dist, q = fast._ef.nearest_segments(mid, a_, d_, l2)
-        faces = ((np.asarray(q) - mid) * out).sum(1) > 0.0
-        gap = np.asarray(dist) - half[np.asarray(k, np.int64)]
-        if not (faces & (gap <= SHOPFRONT_SETBACK_M)).any():
+        gap, faces = _kerb_gaps(ring, edges, streets, 0.0)
+        if not (np.asarray(faces) & (np.asarray(gap) <= SHOPFRONT_SETBACK_M)).any():
             continue
         spec.facade, spec.band, spec.roof_mat, spec.height = spec.shopfront
         spec.shop, spec.roof, spec.wall, spec.porch, spec.plain = True, "flat", None, False, False
         spec.hf, spec.skel, spec.skel_cap, spec.eave, spec.stoop = False, False, None, None, None
         spec.shopfront = None
+
+
+def yield_to_storefronts(items, models, x0, y0):
+    """The buildings that wear one of models (streamedstores' made-up storefronts, with the setting on) get no painted
+    signs, verandah or shopfront of this file's own as well (in place)."""
+    at = np.array([m["xy"] for m in models], np.float64).reshape(-1, 2) - np.array([x0, y0])
+    for spec, _, _ in items if len(at) else ():
+        if not spec.signwritten:
+            continue
+        ring = np.ascontiguousarray(np.asarray(spec.ring, np.float64)[:, :2])
+        near = ((at >= ring.min(0) - STOREFRONT_NEAR_M) & (at <= ring.max(0) + STOREFRONT_NEAR_M)).all(1)
+        if not near.any():
+            continue
+        e = np.ascontiguousarray(np.roll(ring, -1, 0) - ring)
+        fast.require(240, "nearest_segments")
+        _k, dist, _q = fast._ef.nearest_segments(np.ascontiguousarray(at[near]), ring, e,
+                                                 np.maximum((e * e).sum(1), 1e-12))
+        if (np.asarray(dist) <= STOREFRONT_NEAR_M).any() or any(_inside(ring, p) for p in at[near]):
+            spec.signwritten, spec.verandah, spec.shopfront = False, None, None
 
 
 def verandah_rings(items, x0, y0):
@@ -2294,7 +2318,7 @@ def verandah_rings(items, x0, y0):
         ring = drawn_ring(spec) + np.array([x0, y0])
         for i, depth in spec.verandah_walls:
             a, b = ring[i], ring[(i + 1) % len(ring)]
-            d = (b - a) / math.hypot(*(b - a))
+            d = (b - a) / _wall_len(b - a)
             out = np.array([d[1], -d[0]]) * depth
             rings.append(np.array([a, a + out, b + out, b]))
     return rings
@@ -2321,126 +2345,52 @@ def _rod(m, p0, p1, r, sides, mat):
         m.quad(tuple(p0 + a), tuple(p0 + b), tuple(p1 + b), tuple(p1 + a), *uv, mat)
 
 
-def shopfronts_along(length):
-    """How many shops a verandah wall of length m is signed as."""
-    return max(1, int(round(length / UNDER_SIGN_SHOP_M)))
+def shopfronts_along(length, one_business=False):
+    """How many shops a verandah wall of length m is signed as (one_business: Spec's)."""
+    return 1 if one_business else max(1, int(round(length / UNDER_SIGN_SHOP_M)))
 
 
-def sign_text(name):
-    """A mapped business's name as its sign says it: one line or two, without a company suffix or a tail after a dash
-    or a bar; None when nothing is left or it is too long to read."""
-    text = signmesh.clean(name, uppercase=False)
-    for cut in (" - ", " \u2013 ", " | ", " (", ", "):
-        text = text.split(cut)[0]
+def sign_lines(label):
+    """A made-up business's name as its sign says it: one line, or two for a long one."""
+    text = signmesh.clean(label, uppercase=False)
     words = text.split()
-    while words and words[-1].rstrip(".").lower() in ("ltd", "limited"):
-        words.pop()
-    text = " ".join(words)
-    if not 2 <= len(text) <= 2 * NAME_LINE_CHARS + 6:
-        return None
     if len(text) <= NAME_LINE_CHARS or len(words) < 2:
         return (text,)
     k = min(range(1, len(words)), key=lambda i: abs(len(" ".join(words[:i])) - len(" ".join(words[i:]))))
     return (" ".join(words[:k]), " ".join(words[k:]))
 
 
-def name_shops(items, places, x0, y0):
-    """Sets spec.names ((edge, shop k, lines), ...) on the signwritten shops of items from places [(x, y, name,
-    confidence)] in the frame of the tile's rings plus x0, y0. Each place goes to the one signed wall it is nearest to
-    (in front of it within NAME_FRONT_M, or behind it within NAME_BACK_M: the map's points and footprints are metres
-    apart), then to the nearest free shop along that wall."""
-    walls = []                                      # (spec, edge, a, d, length)
-    for spec, _, _ in items:
-        if not (spec.signwritten and spec.shop):
-            continue
-        edges = [e for e, _depth in spec.verandah_walls or ()]
-        if spec.sign is not None and spec.roof == "flat" and spec.sign not in edges:
-            edges.append(int(spec.sign))
-        if not edges:
-            continue
-        ring = drawn_ring(spec) + np.array([x0, y0])
-        for edge in edges:
-            a, b = ring[edge], ring[(edge + 1) % len(ring)]
-            length = math.hypot(*(b - a))
-            if length >= 2.0:
-                walls.append((spec, int(edge), a, (b - a) / length, length))
-    if not walls:
-        return
-    found = []                                      # (distance, -confidence, lines, wall index, along)
-    for x, y, name, confidence in places:
-        text = sign_text(name) if confidence >= NAME_MIN_CONFIDENCE else None
-        if text is None:
-            continue
-        best = None
-        for i, (_spec, _edge, a, d, length) in enumerate(walls):
-            along = (x - a[0]) * d[0] + (y - a[1]) * d[1]
-            front = (x - a[0]) * d[1] - (y - a[1]) * d[0]
-            if not (-1.0 <= along <= length + 1.0 and -NAME_BACK_M <= front <= NAME_FRONT_M):
-                continue
-            score = abs(front) + max(0.0, -along, along - length)
-            if best is None or score < best[0]:
-                best = (score, i, along)
-        if best is not None:
-            found.append((round(float(best[0]), 2), -float(confidence), text, best[1], float(best[2])))
-    taken, names = set(), {}
-    for _score, _conf, text, i, along in sorted(found):
-        spec, edge, _a, _d, length = walls[i]
-        n = shopfronts_along(length)
-        free = [k for k in range(n) if (i, k) not in taken]
-        if not free or any(t == text for _e, _k, t in names.get(id(spec), (spec, []))[1]):
-            continue                                # (listed twice: one sign)
-        k = min(free, key=lambda k: abs((k + 0.5) * length / n - along))
-        taken.add((i, k))
-        names.setdefault(id(spec), (spec, []))[1].append((edge, k, text))
-    for spec, mine in names.values():
-        spec.names = tuple(mine)
-
-
-def place_points(frame, md, tx, ty):
-    """The named places round road tile (tx, ty) as name_shops takes them: [(x, y, name, confidence)] in the anchor
-    frame."""
-    import roads
-    out = []
-    for key in roads.cells_of_tile(frame, tx, ty, margin=NAME_BACK_M):
-        layer = md.cell(key, layers=("places",), kind="demand").layers.get("places")
-        if layer is None or not len(layer) or "name" not in layer.attrs:
-            continue
-        names, conf = layer.attrs["name"], layer.attrs.get("confidence")
-        status = layer.attrs.get("operating_status")
-        ll = np.array([np.asarray(layer.parts(i)[0][0], np.float64)[0] for i in range(len(layer))])
-        e, n, _u = frame.geodetic_to_enu(ll[:, 1], ll[:, 0], np.zeros(len(ll)))
-        for i in range(len(layer)):
-            if str(names[i] or "") and not (status is not None and "closed" in str(status[i]).lower()):
-                out.append((float(e[i]), float(n[i]), str(names[i]), float(conf[i]) if conf is not None else 1.0))
-    return sorted(set(out))
-
-
-def shop_sign(seed, edge, k):
-    """(board colour, lettering colour, logo, bars) of shop k along wall edge: bars the shares of the room beside the
-    logo that the name's one or two lines take."""
-    board, ink = SHOP_BRANDS[int(_hash01(seed, "brand", edge, k) * len(SHOP_BRANDS))]
-    logo = SHOP_LOGOS[int(_hash01(seed, "logo", edge, k) * len(SHOP_LOGOS))]
-    first = 0.55 + 0.4 * _hash01(seed, "name", edge, k)
-    two = _hash01(seed, "lines", edge, k) < 0.45
-    return board, ink, logo, (first, first * (0.45 + 0.4 * _hash01(seed, "second", edge, k))) if two else (first,)
+def shop_sign(spec, edge, k):
+    """(board colour, lettering colour, logo, name's lines) of shop k along spec's wall edge: a made-up business of the
+    storefronts' catalogue, never a mapped name; the same one on all of a one-business building's walls."""
+    import storeidentity
+    if spec.one_business:
+        styles = storeidentity.OWN_BUILDING_STYLES
+        site, k, styles = repr(spec.seed), 0, styles.get(spec.cls, styles[None])
+    else:
+        site, styles = f"{spec.seed!r}/{int(edge)}", storeidentity.STREET_STYLES
+    shops = storeidentity.street_shops(site, frozenset(styles))
+    who = shops[k % len(shops)]
+    rgb = lambda paint: tuple(int(paint[i:i + 2], 16) / 255 for i in (1, 3, 5))
+    return rgb(who.paint), rgb(who.ink), SHOP_LOGOS[int(_hash01(who.key, "logo") * len(SHOP_LOGOS))], sign_lines(who.label)
 
 
 def _letters(m, at, n, z, height, width, text, mat):
-    """Text on the upright face at at (x, y) looking along n, its ink centred at height z, up to height m tall and width
-    m wide (signmesh's font and atlas)."""
+    """White text on the upright face at at (x, y) looking along n, its ink centred at height z, up to height m tall and
+    width m wide (signmesh's font and atlas)."""
     sheet = signmesh.Mesh()
     sheet.transform((float(at[0]), float(at[1]), 0.0), (-float(n[0]), -float(n[1])))
-    sheet.text(text, z, 0.0, height, width, white=mat[0], uppercase=False, centre_ink=True)
+    sheet.text(text, z, 0.0, height, width, white=True, uppercase=False, centre_ink=True)
     for i in range(0, len(sheet.p) - 3, 4):
-        m.quad(*(tuple(float(v) for v in sheet.p[i + j]) for j in range(4)), *sheet.uv[i:i + 4], mat[1])
+        m.quad(*(tuple(float(v) for v in sheet.p[i + j]) for j in range(4)), *sheet.uv[i:i + 4], mat)
 
 
-def _paint(m, at, n, z0, z1, width, sign, mat_idx, text=None):
+def _paint(m, at, n, z0, z1, width, sign, mat_idx):
     """A shop's signwriting (shop_sign) on the upright face centred at at (x, y), looking along n (unit, x, y), from z0
-    to z1 and width m wide: the board's colour, the logo at the reader's left, the name's bars beside it."""
+    to z1 and width m wide: the board's colour, the logo at the reader's left, the name beside it
+    (in the middle SIGN_SPAN_M of a wider board)."""
     r = np.array([-n[1], n[0]])                     # the reader's right
-    board, ink, logo, bars = sign
-    light = 0.299 * ink[0] + 0.587 * ink[1] + 0.114 * ink[2] > 0.5       # (letters: white or black, as the ink is)
+    board, ink, logo, text = sign
     board = mat_idx[custom_look(LOOKS[SOFFIT_MAT][0], board)]
     ink = mat_idx[custom_look(LOOKS[SOFFIT_MAT][0], ink)]
     h, mid = z1 - z0, (z0 + z1) / 2
@@ -2451,8 +2401,9 @@ def _paint(m, at, n, z0, z1, width, sign, mat_idx, text=None):
 
     def rect(u0, u1, v0, v1, proud, mat):
         m.quad(p(u0, v0, proud), p(u1, v0, proud), p(u1, v1, proud), p(u0, v1, proud), *SOFFIT_UV, mat)
+    rect(-width / 2, width / 2, z0, z1, 0.015, board)
+    width = min(width, SIGN_SPAN_M)
     left = -width / 2
-    rect(left, width / 2, z0, z1, 0.015, board)
     size = min(0.72 * h, width / 4)
     cx = left + 0.08 + size / 2
     pts = [p(cx + u * size, mid + v * size, 0.03) for u, v in logo]
@@ -2462,37 +2413,24 @@ def _paint(m, at, n, z0, z1, width, sign, mat_idx, text=None):
     room = width / 2 - 0.08 - x0
     if room <= 0.05:
         return
-    if text:                                        # its name, where the map has one
-        letters = (light, mat_idx[LETTER_LIGHT if light else LETTER_DARK])
-        tall = (0.62 if len(text) == 1 else 0.4) * h
-        step = 0.0 if len(text) == 1 else 0.46 * h
-        for j, line in enumerate(text):
-            q = at + r * (x0 + room / 2) + n * 0.03
-            _letters(m, q, n, mid + step / 2 - step * j, tall, room, line, letters)
-        return
-    heights = (0.32 * h,) if len(bars) == 1 else (0.3 * h, 0.17 * h)
-    top = mid + (sum(heights) + 0.12 * h * (len(bars) - 1)) / 2
-    for share, tall in zip(bars, heights):
-        rect(x0, x0 + room * share, top - tall, top, 0.03, ink)
-        top -= tall + 0.12 * h
-
-
-def _name_of(spec, edge, k):
-    """The lines of the name of shop k along wall edge (name_shops), or None."""
-    return next((t for e, i, t in spec.names or () if e == edge and i == k), None)
+    tall = (0.62 if len(text) == 1 else 0.4) * h
+    step = 0.0 if len(text) == 1 else 0.46 * h
+    for j, line in enumerate(text):
+        q = at + r * (x0 + room / 2) + n * 0.03
+        _letters(m, q, n, mid + step / 2 - step * j, tall, room, line, mat_idx[LETTERS])
 
 
 def _under_signs(m, spec, edge, a, d, out, length, depth, unders, mat_idx):
     """The signs hanging under the verandah over wall a + d * [0, length] (out: across the footpath, depth m of it):
     one a shop, a board of its own colour with a light or dark panel on each face, on two short rods."""
-    n = shopfronts_along(length)
+    n = shopfronts_along(length, spec.one_business)
     size = min(UNDER_SIGN_LEN_M, depth - 0.5)
     rod = mat_idx[custom_look(LOOKS[STEEL][0], (0.45, 0.46, 0.47))]
     for k in range(n):
         t = (k + 0.5) * length / n
         under = unders[min(len(unders) - 1, int(t * len(unders) / length))]
         top, bottom = under - UNDER_SIGN_DROP_M, under - UNDER_SIGN_DROP_M - UNDER_SIGN_H
-        sign = shop_sign(spec.seed, edge, k)
+        sign = shop_sign(spec, edge, k)
         board = mat_idx[custom_look(LOOKS[SOFFIT_MAT][0], sign[0])]
         c = a + d * t + out * (0.25 + size / 2)
         _box(m, c, out, size / 2, UNDER_SIGN_T / 2, bottom, top, board)
@@ -2501,8 +2439,8 @@ def _under_signs(m, spec, edge, a, d, out, length, depth, unders, mat_idx):
         half = out * (size / 2)
         m.quad(*((v[0], v[1], bottom) for v in (q - half, p - half, p + half, q + half)), *SOFFIT_UV, board)
         for side in (-1.0, 1.0):                # (both faces, to be read walking either way)
-            _paint(m, c + d * (side * UNDER_SIGN_T / 2), d * side, bottom + 0.02, top - 0.02, size - 0.04, sign, mat_idx,
-                   _name_of(spec, edge, k))
+            _paint(m, c + d * (side * UNDER_SIGN_T / 2), d * side, bottom + 0.02, top - 0.02, size - 0.04, sign,
+                   mat_idx)
         for f in (-0.35, 0.35):
             r = c + out * (f * size)
             _rod(m, (r[0], r[1], top), (r[0], r[1], under), 0.01, 4, rod)
@@ -2519,7 +2457,7 @@ def _verandah(m, spec, ring, gmax, mat_idx, z_eave):
     paint = mat_idx[custom_look(LOOKS[STEEL][0], paint)]
     for edge, depth in spec.verandah_walls:
         a, b = ring[edge], ring[(edge + 1) % len(ring)]
-        length = math.hypot(*(b - a))
+        length = _wall_len(b - a)
         d = (b - a) / length
         out = np.array([d[1], -d[0]])
         n = max(1, int(math.ceil(length / VERANDAH_SEG_M)))
@@ -2541,12 +2479,12 @@ def _verandah(m, spec, ring, gmax, mat_idx, z_eave):
                 for t in (tm - seg / 4, tm + seg / 4):
                     p0, p1 = a + d * t + out * (depth - 0.08), a + d * t + out * 0.02
                     _rod(m, (p0[0], p0[1], zt), (p1[0], p1[1], zw), VERANDAH_TIE_R, 4, paint)
-        shops = shopfronts_along(length)
+        shops = shopfronts_along(length, spec.one_business)
         for k in range(shops):                  # the front board, painted shop by shop
             t = (k + 0.5) * length / shops
             z = unders[min(n - 1, int(t / seg))]
             _paint(m, a + d * t + out * depth, out, z - 0.06, z + VERANDAH_FASCIA_M - 0.1, length / shops - 0.1,
-                   shop_sign(spec.seed, edge, k), mat_idx, _name_of(spec, edge, k))
+                   shop_sign(spec, edge, k), mat_idx)
         _under_signs(m, spec, edge, a, d, out, length, depth, unders, mat_idx)
         if spec.verandah == "posts":
             count = max(2, int(math.ceil((length - 0.6) / VERANDAH_POST_SPACING_M)) + 1)
@@ -2563,7 +2501,7 @@ def _painted_boards(m, spec, ring, gmax, z_top, z_eave, mat_idx):
     a board's top). Over a verandah only a board that shows well above its front board, which else carries the sign."""
     edge = int(spec.sign)
     a, b = np.asarray(ring[edge], np.float64), np.asarray(ring[(edge + 1) % len(ring)], np.float64)
-    length = math.hypot(*(b - a))
+    length = _wall_len(b - a)
     if length < 2.0:
         return
     z1 = z_top - 0.15
@@ -2576,14 +2514,14 @@ def _painted_boards(m, spec, ring, gmax, z_top, z_eave, mat_idx):
             return
     d = (b - a) / length
     out = np.array([d[1], -d[0]])
-    n = shopfronts_along(length)
-    wide = length / n - 0.3
+    n = shopfronts_along(length, spec.one_business)
+    wide = min(length / n - 0.3, ONE_BOARD_M)
     for k in range(n):
-        sign = shop_sign(spec.seed, edge, k)
+        sign = shop_sign(spec, edge, k)
         c = a + d * ((k + 0.5) * length / n)
         _box(m, c + out * (SIGN_OUT / 2), d, wide / 2, SIGN_OUT / 2, z0, z1,
              mat_idx[custom_look(LOOKS[SOFFIT_MAT][0], sign[0])])
-        _paint(m, c + out * SIGN_OUT, out, z0 + 0.02, z1 - 0.02, wide - 0.04, sign, mat_idx, _name_of(spec, edge, k))
+        _paint(m, c + out * SIGN_OUT, out, z0 + 0.02, z1 - 0.02, wide - 0.04, sign, mat_idx)
 
 
 PORCH_DEPTH_M = 2.2
@@ -7688,14 +7626,10 @@ def doors(items, lines, x0, y0, drives=None, infer_fences=True, bands=None, driv
     town = [ln for ln in lines if len(ln) > 3 and ln[3] and ln[2] not in BACK_ROAD_CLASSES and ln[2] != "motorway"
             and len(ln[0]) >= 2]
     if town and any(spec.verandah and spec.shop for spec, _, _ in items):
-        pts = [np.asarray(ln[0], np.float64) for ln in town]
-        ta = np.ascontiguousarray(np.concatenate([p[:-1, :2] for p in pts]))
-        td = np.ascontiguousarray(np.concatenate([p[1:, :2] - p[:-1, :2] for p in pts]))
-        tl2 = np.ascontiguousarray(np.maximum((td * td).sum(1), 1e-12))
-        half = np.concatenate([np.full(len(p) - 1, float(ln[1])) for p, ln in zip(pts, town)])
+        streets = _street_segments(town)
         for spec, _, _ in items:
             if (spec.min_h or 0.0) <= 0.5:
-                spec.verandah_walls = verandah_walls(spec, drawn_ring(spec) + np.array([x0, y0]), ta, td, tl2, half)
+                spec.verandah_walls = verandah_walls(spec, drawn_ring(spec) + np.array([x0, y0]), streets)
     return rows
 
 
@@ -8485,6 +8419,7 @@ def road_tile_items(
         custom.extend(streamedstores.pylons(keys, frame, box, streets, custom, cache_dir))
     ordinary_storefronts = storefronts and any(spec.storefront for spec, _, _ in items)
     if ordinary_storefronts or mall_sign_hosts:
+        before = len(custom)
         approach = streets or road_lines(frame, [c.layers.get("roads") for c in cds], x0, y0,
                                          margin=150, size=max(x1-x0, y1-y0),
                                          classes=THROUGH_CLASSES | {"service"})
@@ -8511,6 +8446,7 @@ def road_tile_items(
         if mall_sign_hosts:
             custom.extend(streamedstores.multipart_mall_models(
                 mall_sign_hosts, items, custom, frame, (x0, y0), md, keys, cache_dir, aisles, mall_walks, host_layers))
+        yield_to_storefronts(items, custom[before:], x0, y0)
     return items, custom
 
 
@@ -9118,8 +9054,6 @@ def road_tile(
         items = leave_out_under(items, [(plan, at[mid], mid) for plan, _c, mid in solids or () if mid in at], x0, y0)
     if props is not None and lines:
         props.extend(doors(items, lines, x0, y0))
-    if any(spec.signwritten and spec.shop and (spec.verandah_walls or spec.sign is not None) for spec, _, _ in items):
-        name_shops(items, place_points(frame, md, tx, ty), x0, y0)
     meshes = build_parts(items, with_lod=True)
     farm = nzfarm.tile_parts(frame, tx, ty, md, ground, items)
     if farm:                    # (New Zealand's farm fences: parts of their own, drawn only)

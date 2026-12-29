@@ -202,8 +202,54 @@ class RegionStyleTest(unittest.TestCase):
             self.assertIsNone(h.pitch)
 
 
+def wall_kerb_gaps(walls, a, d, half, spacing):
+    """shopwalls.rs' wall_kerb_gaps in Python, for a native module older than it and to compare it with."""
+    gaps, faces = [], []
+    for x0, y0, x1, y1 in walls:
+        length = math.hypot(x1 - x0, y1 - y0)
+        u = np.array([x1 - x0, y1 - y0]) / length
+        at = np.linspace(0.3, length - 0.3, max(2, int(length / spacing) + 1)) if spacing else [length / 2]
+        gap, front = math.inf, True
+        for p in (np.array([x0, y0]) + u * t for t in at):
+            k = np.clip(((p - a) * d).sum(1) / np.maximum((d * d).sum(1), 1e-12), 0.0, 1.0)
+            q = a + d * k[:, None] - p
+            dist = np.hypot(q[:, 0], q[:, 1])
+            j = int(np.argmin(dist))
+            gap = min(gap, float(dist[j] - half[j]))
+            front = front and bool(q[j, 0] * u[1] - q[j, 1] * u[0] > 0.0)
+        gaps.append(gap)
+        faces.append(front)
+    return np.array(gaps), np.array(faces)
+
+
+NATIVE_SHOP_WALLS = getattr(bld.fast._ef, "SHOP_WALLS_ABI", None) == bld.SHOP_WALLS_ABI
+
+
 class VerandahTest(unittest.TestCase):
     """New Zealand's shops on a town street have a verandah over the footpath."""
+
+    def setUp(self):
+        if not NATIVE_SHOP_WALLS:           # (a module built before shopwalls.rs)
+            for name, value in (("SHOP_WALLS_ABI", bld.SHOP_WALLS_ABI), ("wall_kerb_gaps", wall_kerb_gaps)):
+                patcher = mock.patch.object(bld.fast._ef, name, value, create=True)
+                patcher.start()
+                self.addCleanup(patcher.stop)
+
+    @unittest.skipUnless(NATIVE_SHOP_WALLS, "native module without wall_kerb_gaps")
+    def test_the_native_wall_gaps_are_the_python_ones(self):
+        rng = np.random.default_rng(1883)
+        walls, a, d = rng.uniform(-40, 40, (60, 4)), rng.uniform(-60, 60, (25, 2)), rng.uniform(-30, 30, (25, 2))
+        half = rng.uniform(2, 8, 25)
+        for spacing in (0.0, 3.0):
+            got, want = bld.fast._ef.wall_kerb_gaps(walls, a, d, half, spacing), wall_kerb_gaps(walls, a, d, half, spacing)
+            np.testing.assert_allclose(got[0], want[0], atol=1e-9)
+            np.testing.assert_array_equal(got[1], want[1])
+
+    def test_an_older_native_module_is_refused_by_name(self):
+        with mock.patch.object(bld.fast._ef, "SHOP_WALLS_ABI", 0, create=True):
+            with self.assertRaises(bld.fast.NativeMissing):
+                self.shop()
+
     WELLINGTON, SYDNEY = (-41.29, 174.78), (-33.87, 151.21)
     KERB = 5.0          # the street's half width: a road along y = 0
 
@@ -298,7 +344,7 @@ class VerandahTest(unittest.TestCase):
         self.assertEqual(bld.shopfronts_along(12.0), 2)
         (edge, _depth), = spec.verandah_walls
         for k, x in enumerate(sorted((3.0, 9.0), reverse=bool(self.wall_runs_back(spec, edge)))):
-            board, ink, _logo, _bars = bld.shop_sign(spec.seed, edge, k)
+            board, ink, _logo, _name = bld.shop_sign(spec, edge, k)
             painted = lambda faces, rgb: bool((faces & (np.abs(col - np.clip(np.array(rgb) * 255 * jitter, 0, 255))
                                                         .max(1)[:, None] <= 1.5)[:, 0]).any())
             fascia = (n[:, 1] / size < -0.99) & (mid[:, 1] < front) & (np.abs(mid[:, 0] - x) < 3.0)
@@ -314,37 +360,61 @@ class VerandahTest(unittest.TestCase):
         C = np.asarray(bld.build([(spec, 0.0, 0.0)])[5]).reshape(-1, 4)[:, :3].astype(float)
         jitter = bld._Looks(spec.seed).f
         for k in range(bld.shopfronts_along(12.0)):
-            board, ink, _logo, _bars = bld.shop_sign(spec.seed, spec.sign, k)
+            board, ink, _logo, _name = bld.shop_sign(spec, spec.sign, k)
             for rgb in (board, ink):
                 want = np.clip(np.array(rgb) * 255 * jitter, 0, 255)
                 self.assertTrue((np.abs(C - want).max(1) <= 1.5).any(), (k, rgb))
         self.assertFalse(bld.plan(rect(0, 8, 12, 10), {"class": "retail", "seed_id": "a"}, 1, *self.SYDNEY).signwritten)
 
-    def test_sign_text_is_the_business_name_on_one_or_two_lines(self):
-        self.assertEqual(bld.sign_text("Harcourts Waipukurau"), ("Harcourts", "Waipukurau"))
-        self.assertEqual(bld.sign_text("ANZ"), ("ANZ",))
-        self.assertEqual(bld.sign_text("Story's Clothing Ltd."), ("Story's Clothing",))
-        self.assertEqual(bld.sign_text("Heatha Edwards - Selling CHB"), ("Heatha Edwards",))
-        self.assertIsNone(bld.sign_text("x" * 60))
+    def test_signs_carry_made_up_names_never_the_mapped_one(self):
+        import storeidentity
+        labels = {" ".join(bld.sign_lines(i.label)) for i in storeidentity.SOURCES.values()}
+        real = {storeidentity.normalized_name(n) for n in storeidentity.SOURCES}
+        seen = set()
+        for name in ("Example Bank", "Example Books Ltd"):
+            spec, items = self.shop(3.0, at={"class": "retail", "name": name})
+            for edge in range(4):
+                row = [" ".join(bld.shop_sign(spec, edge, k)[3]) for k in range(6)]
+                self.assertEqual(len(set(row)), 6, "two shops of a wall with one name")
+                seen.update(row)
+            self.assertIn(bld.MATERIALS.index(bld.LETTERS), np.asarray(bld.build(items)[3]))
+        self.assertLessEqual(seen, labels)
+        self.assertFalse({storeidentity.normalized_name(n) for n in seen} & real)
 
-    def test_a_mapped_business_is_named_on_its_own_shop(self):
-        spec, _ = self.shop(3.0)
-        ring = bld.drawn_ring(spec)
-        a, b = ring[spec.sign], ring[(spec.sign + 1) % len(ring)]
-        d = (b - a) / np.linalg.norm(b - a)
-        out = np.array([d[1], -d[0]])
-        near, far = a + d * 3.0 + out * 2.0, a + d * 9.0 - out * 40.0
-        items = [(spec, 0.0, 0.0)]
-        bld.name_shops(items, [(near[0], near[1], "ANZ", 0.9), (far[0], far[1], "Paper Plus", 0.9),
-                               (near[0], near[1], "Doubtful", 0.1)], 0.0, 0.0)
-        self.assertEqual(spec.names, ((spec.sign, 0, ("ANZ",)),))
-        mesh = bld.build(items)
-        letters = np.asarray(mesh[3]) == bld.MATERIALS.index(bld.LETTER_LIGHT)
-        dark = np.asarray(mesh[3]) == bld.MATERIALS.index(bld.LETTER_DARK)
-        self.assertTrue(letters.any() or dark.any())
-        spec.names = None
-        plain = np.asarray(bld.build(items)[3])
-        self.assertFalse(np.isin(plain, [bld.MATERIALS.index(m) for m in (bld.LETTER_DARK, bld.LETTER_LIGHT)]).any())
+    def test_a_long_name_takes_two_lines(self):
+        self.assertEqual(bld.sign_lines("Astroast"), ("Astroast",))
+        self.assertEqual(bld.sign_lines("The Shortcake Foundry"), ("The Shortcake", "Foundry"))
+
+    def test_a_building_of_one_business_has_one_brand(self):
+        """A 60 m supermarket had ten brands along its front."""
+        ring = rect(0.0, 8.0, 60.0, 15.0)
+        for cls, brands in (("supermarket", 1), ("retail", 10)):
+            spec = bld.plan(ring, {"class": cls, "seed_id": "a"}, 1, *self.WELLINGTON)
+            self.assertEqual(bld.shopfronts_along(60.0, spec.one_business), brands, cls)
+            names = {bld.shop_sign(spec, edge, k)[3] for edge in (0, 2) for k in range(brands)}
+            self.assertEqual(len(names) == 1, brands == 1, cls)
+        big = bld.plan(rect(0.0, 8.0, 60.0, 40.0), {"class": "retail", "seed_id": "a"}, 1, *self.WELLINGTON)
+        self.assertTrue(big.windows is False and big.one_business, "a big box is one business")
+
+    def test_a_storefront_models_building_has_no_painted_signs_too(self):
+        """(the Experimental storefronts: their model on the wall is the sign)"""
+        def planned(x):
+            return bld.plan(rect(x, 8.0, 12.0, 10.0), {"class": "retail", "seed_id": "a"}, 1, *self.WELLINGTON)
+        for at, worn in (((106.0, 57.6), True), ((106.0, 63.0), True), ((106.0, 53.0), False)):
+            mine, other = planned(0.0), planned(40.0)
+            mine.verandah = other.verandah = "posts"
+            bld.yield_to_storefronts([(mine, 0.0, 0.0), (other, 0.0, 0.0)], [{"xy": at}], 100.0, 50.0)
+            self.assertEqual((mine.signwritten, mine.verandah), (False, None) if worn else (True, "posts"), at)
+            self.assertEqual((other.signwritten, other.verandah), (True, "posts"))
+
+    def test_the_catalogue_is_in_the_road_tiles_key(self):
+        """The names are painted with the storefronts off too, and no code key covers their data file."""
+        import blockworker
+        import storeidentity
+        before = blockworker._shops_key(True)
+        with mock.patch.object(storeidentity, "CATALOG_DIGEST", "another"):
+            self.assertNotEqual(blockworker._shops_key(True), before)
+        self.assertEqual(blockworker._shops_key(False), ())
 
     def test_a_wall_board_stands_under_the_cornice_and_clear_of_a_verandah(self):
         spec, _ = self.shop(3.0, at={"class": "retail", "height": 4.6})

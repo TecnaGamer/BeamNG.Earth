@@ -352,6 +352,7 @@ mod levelways;
 mod meshtrim;
 mod meshparts;
 mod shelterfit;
+mod shopwalls;
 mod tilecuts;
 mod bldclear;
 mod modelfit;
@@ -6891,6 +6892,8 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(countrymap::country_index, m)?)?;
     m.add("SR16_ABI", 1)?;                  // (sr16_groups: norway_sr16.ABI)
     m.add_function(wrap_pyfunction!(sr16::sr16_groups, m)?)?;
+    m.add("SHOP_WALLS_ABI", 1)?;            // (wall_kerb_gaps: buildings.SHOP_WALLS_ABI)
+    m.add_function(wrap_pyfunction!(shopwalls::wall_kerb_gaps, m)?)?;
     m.add_function(wrap_pyfunction!(dirsigns::dirsign_place, m)?)?;
     m.add_function(wrap_pyfunction!(dirsigns::dirsign_mesh, m)?)?;
     m.add_function(wrap_pyfunction!(dirsigns_face::dirsign_set_fonts, m)?)?;
