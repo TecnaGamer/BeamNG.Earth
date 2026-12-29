@@ -8236,7 +8236,7 @@ class _Planner:
         (_mouth_plans). A part left out by the networks (under water, GitHub #128) has none."""
         import geotiles
         import pools
-        out = []
+        out, had = [], set()
         ts = roadsmod.tunnel_specs(feats)
         cs = None
         own = self._clip_box(key, TUNNEL_OWN_MARGIN_M) if key is not None else None
@@ -8263,7 +8263,7 @@ class _Planner:
                     whole = roadsmod.BridgeProfiles.parts_todo(st, [(k, feats, i)])
                     subs = st._closed_of(whole) + st._open_of(whole)
                     with st.lock:
-                        secs = list(st.sections.get(st._part_id(st._canon_key(k)), ()))   # (a merged copy: its piece's)
+                        secs = list(st.sections.get(whole[0][0], ())) if whole else []    # (a merged copy: its piece's)
                 except pools.Abandoned:
                     raise
                 except Exception as e:      # (no plans for this tunnel rather than none for the cell)
@@ -8272,6 +8272,9 @@ class _Planner:
                     continue
                 for sub, _spec, xy, z, _lon in sorted(subs, key=lambda q: int(str(q[0]).rsplit("#", 1)[1])):
                     n = int(str(sub).rsplit("#", 1)[1])
+                    if str(sub) in had:     # (two pieces of this copy, one piece in the copy it goes by)
+                        continue
+                    had.add(str(sub))
                     kind = int(secs[n][2]) if n < len(secs) else 2
                     xy = np.asarray(xy, np.float64)[:, :2]
                     z = np.asarray(z, np.float64)
@@ -8339,10 +8342,12 @@ class _Planner:
                     k = (fid, j)
                     try:
                         st = cs.store_at(float(ring[0][1]), float(ring[0][0]))
-                        if not st.drowned(k, ring):
+                        if not st.drowned(k, ring, (feats, i)):
                             continue            # (a dry network has no approach profile: not solved for this cell)
-                        roadsmod.BridgeProfiles.parts_todo(st, [(k, feats, i)])
-                        pid = st._part_id(st._canon_key(k))
+                        whole = roadsmod.BridgeProfiles.parts_todo(st, [(k, feats, i)])
+                        if not whole:
+                            continue
+                        pid = whole[0][0]           # (by the name it was found under)
                         with st.lock:
                             got = list(st.approaches.get(pid, ()))
                     except pools.Abandoned:
@@ -8385,6 +8390,7 @@ class _Planner:
             return np.stack([np.asarray(e, np.float64), np.asarray(n, np.float64)], axis=1)
 
         got, made = {}, {}      # cell -> its roads, their tunnels' specs
+        copies = {}             # a tunnel part's key -> the roads it is read from, its feature there
 
         def roads_of(ck):
             if str(ck) not in got:
@@ -8414,6 +8420,7 @@ class _Planner:
                     for j, ring in roadsmod._keyed(roadsmod.TunnelProfiles.keys_of, roadsmod.tunnel_parts, feats, i):
                         if len(ring) >= 2:
                             out.setdefault((str(feats.ids[i]), j), (sp, ring, line(ring)))
+                            copies.setdefault((str(feats.ids[i]), j), (feats, i))
             return out
 
         def graded(sp):
@@ -8490,8 +8497,8 @@ class _Planner:
         # (Revamped: an underwater network's approaches are its own solve's, _approach_profiles; with standard roads its
         # portals are held to these very lines on the raw ground, subsea._road_portals)
         cs = self._tunnel_chains()
-        wet = [cs.store_at(float(tubes[p[0]][1][0][1]), float(tubes[p[0]][1][0][0])).drowned(p[0], tubes[p[0]][1])
-               for p in portals]
+        wet = [cs.store_at(float(tubes[p[0]][1][0][1]), float(tubes[p[0]][1][0][0])).drowned(
+            p[0], tubes[p[0]][1], copies[p[0]]) for p in portals]
         face, own = ground.copy(), np.full(len(portals), np.nan)
         if any(wet) and not roadsmod.UNDERWATER_BOX:    # (an underwater tunnel's: the wall its point stands halfway up)
             u = np.array([p[2][2:4] for p in portals], np.float64)
