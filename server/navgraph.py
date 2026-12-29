@@ -53,6 +53,11 @@ KMH_STEP = 10
 # 64/2025); its 120 on an expressway (скоростен път) is not here: Overture's classes do not tell one from a trunk road.
 LEGAL_KMH = {"SE": (50.0, 70.0, 110.0), "BG": (50.0, 90.0, 140.0)}
 LEGAL_ROADS = {"trunk", "primary", "secondary", "tertiary", "unclassified", "residential"}
+# Spain's streets where no sign says otherwise (Reglamento General de Circulacion art. 50.1, as amended by Real Decreto
+# 970/2020, BOE-A-2020-13969): 20 km/h with carriageway and pavement on one level (here: living streets), 30 with one lane
+# each way, 50 with two or more. ES_STREETS only: a primary or secondary road in town may be a through road (travesia, 50
+# by art. 50.5), and the map's class does not tell; those and the roads out of town keep their class's default.
+ES_STREETS = {"tertiary", "unclassified", "residential"}
 # Belgium's limits by law where no sign says otherwise (belgium.py: they differ by region). In a built-up area on every
 # ordinary road (BE_ROADS); outside one on the through roads only (BE_THROUGH): a narrow lane keeps its class's default,
 # as does a trunk road. One carriageway of a dual road takes the same limit as the others (120 by law where the two are
@@ -203,6 +208,19 @@ def _be_kmh(feats, i, spec):
     return got
 
 
+def _es_kmh(spec):
+    """Spain's limit by law (km/h) of a street without a mapped one, or None (not a living street or, in town, one of
+    ES_STREETS). Lanes kept for buses count as lanes here: the law leaves them out, the spec does not tell them. Pure."""
+    if getattr(spec, "link", False):
+        return None
+    if spec.cls == "living_street":
+        return 20.0
+    if not spec.urban or spec.cls not in ES_STREETS:
+        return None
+    lanes = int(getattr(spec, "lanes", None) or 0)      # (the map's count: a wide street without one is not taken for four)
+    return 50.0 if (lanes if spec.oneway else lanes // 2) >= 2 else 30.0
+
+
 def mapped_limit(feats, i, at=0.5):
     """Is road feature i's speed limit at fraction at the map's own (max_speed_kmh), not its class's default?"""
     speed = feats.rules.get("max_speed_kmh")
@@ -295,6 +313,10 @@ def road_mph(feats, i, spec, mph=True, at=0.5, country=None, de_on=False):
         return (legal[0] if spec.urban else legal[1]) / 1.609344
     if country == "BE":
         law = _be_kmh(feats, i, spec)
+        if law is not None:
+            return law / 1.609344
+    if country == "ES":
+        law = _es_kmh(spec)
         if law is not None:
             return law / 1.609344
     if not mph:
