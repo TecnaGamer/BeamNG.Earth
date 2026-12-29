@@ -625,6 +625,56 @@
    "format": "BC7",
    "role": "data"
   },
+  "levels/beamng_earth/art/shapes/beamngEarth/es_houses/adobe.color.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/es_houses/adobe.color.webp",
+   "format": "BC7_SRGB",
+   "role": "color"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/es_houses/adobe.normal.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/es_houses/adobe.normal.webp",
+   "format": "BC5",
+   "role": "normal"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/es_houses/ashlar.color.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/es_houses/ashlar.color.webp",
+   "format": "BC7_SRGB",
+   "role": "color"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/es_houses/ashlar.normal.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/es_houses/ashlar.normal.webp",
+   "format": "BC5",
+   "role": "normal"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/es_houses/azulejo.color.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/es_houses/azulejo.color.webp",
+   "format": "BC7_SRGB",
+   "role": "color"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/es_houses/azulejo.normal.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/es_houses/azulejo.normal.webp",
+   "format": "BC5",
+   "role": "normal"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/es_houses/lime.color.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/es_houses/lime.color.webp",
+   "format": "BC7_SRGB",
+   "role": "color"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/es_houses/lime.normal.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/es_houses/lime.normal.webp",
+   "format": "BC5",
+   "role": "normal"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/es_houses/slatewall.color.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/es_houses/slatewall.color.webp",
+   "format": "BC7_SRGB",
+   "role": "color"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/es_houses/slatewall.normal.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/es_houses/slatewall.normal.webp",
+   "format": "BC5",
+   "role": "normal"
+  },
   "levels/beamng_earth/art/shapes/beamngEarth/eu_surfaces/concrete.color.dds": {
    "source": "levels/beamng_earth/art/shapes/beamngEarth/eu_surfaces/concrete.color.webp",
    "format": "BC7_SRGB",
