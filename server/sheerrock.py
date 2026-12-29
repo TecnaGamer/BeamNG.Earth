@@ -30,7 +30,7 @@ SHOULDER = 1
 APRON = 6
 FEATHER = 4
 GAP = 1
-RIM = 1                    # vertices past the tile's edge whose opacity is known too: a lift asks its neighbours'
+RIM = 2                    # vertices past the tile's edge whose fade is known too: a lift asks its neighbours'
 BORDER = 2 + SHOULDER + APRON + 2 * GAP + FEATHER + RIM
 LOOK_UP = .36              # the steepest look (tangent, 20 degrees) at which see-through rock keeps ground behind it
 REPEAT = 168.0
@@ -113,7 +113,7 @@ def _edge_field(mask):
     return steps
 
 
-def _coverage(steps, up):
+def _coverage(steps, up, ease=.18):
     """Carry the height-mapped material down a continuous steep face.
     Fade over gentler slopes and at the edge of the supported region.
     A hollow at the foot is not evidence of flat ground: feeding the
@@ -125,7 +125,7 @@ def _coverage(steps, up):
     vertical = np.clip((.17 - up) / .10, 0., 1.)
     # Smoothly ease out on the grass, keeping detail where the grade
     # is still high. Flat shelves stay clear even inside a gap.
-    apron = np.clip((.985 - up) / .18, 0., 1.)
+    apron = np.clip((.985 - up) / ease, 0., 1.)
     apron *= apron * (3. - 2. * apron)
     # Whole inside the region: a skin that lets the ground through where it
     # stands off it lets the sky through on a skyline.
@@ -159,18 +159,19 @@ def _least_round(a, heights=None):
 
 
 def _standing(steps, heights, step):
-    """How far the skin may stand off the ground at the grid's vertices: (the most metres along the normal with ground
-    still behind it, 0..1 where it is opaque and may stand free before the sky). Each is the least of the vertex and
-    its neighbours, so a triangle never hangs from one lifted corner over a rim, nor fades from one.
+    """The skin at the grid's vertices: (opacity, the most metres along the normal that it can stand off the ground
+    with ground still behind it, 0..1 where it is solid and may stand free before the sky).
 
     Ground is behind a vertex looked at from in front, up to LOOK_UP, where the ground one cell further into the
     slope (straight in and 30 degrees to each side) reaches over the line of sight: nowhere at a rim, where it levels
-    out or falls away. steps reach RIM past the grid, heights RIM + 1, step (metres) is each row's."""
+    out or falls away. There the skin stays opaque until one cell before its end, comes down to the ground over the
+    cell before that and fades over the last: held up while it fades, it is a glassy strip before the sky. A vertex
+    follows its neighbours, so no triangle hangs from one lifted corner over a rim. Elsewhere the long soft fade.
+    steps reach RIM past the grid, heights RIM + 1; step (metres) is per row of the steps'."""
     dx = (heights[1:-1, 2:] - heights[1:-1, :-2]) / (2 * step)
     dy = (heights[2:, 1:-1] - heights[:-2, 1:-1]) / (2 * step)
     grade = np.sqrt(dx * dx + dy * dy)
     up = 1. / np.sqrt(1. + grade * grade)
-    solid = np.clip((_least_round(_coverage(steps, up)) - .95) / .04, 0., 1.)
     known = np.isfinite(grade)
     flat = np.where(known, np.maximum(grade, 1e-9), 1.)
     ex, ey = np.where(known, dx, 0.) / flat, np.where(known, dy, 0.) / flat
@@ -185,8 +186,13 @@ def _standing(steps, heights, step):
         low = heights[y0, x0] * (1. - fx) + heights[y0, x0 + 1] * fx
         high = heights[y0 + 1, x0] * (1. - fx) + heights[y0 + 1, x0 + 1] * fx
         rise = np.minimum(rise, low * (1. - fy) + high * fy - heights[1:-1, 1:-1])
-    return _least_round(np.maximum(rise - LOOK_UP * step, 0.) / (up * (1. + LOOK_UP * grade)),
-                        heights[1:-1, 1:-1]), solid
+    hidden = _least_round(np.maximum(rise - LOOK_UP * step, 0.) / (up * (1. + LOOK_UP * grade)), heights[1:-1, 1:-1])
+    up, steps = up[1:-1, 1:-1], steps[1:-1, 1:-1]
+    rim = 1. - np.clip(hidden / (_offset(up, step[1:-1]) + .1), 0., 1.)
+    cover = _coverage(steps, up)
+    cover = np.nan_to_num(cover + rim * (np.maximum(cover, _coverage(FEATHER * np.minimum(steps, 1), up, .08))
+                                         - cover), nan=0.)
+    return cover[1:-1, 1:-1], hidden[1:-1, 1:-1], np.clip((_least_round(cover) - .95) / .04, 0., 1.)
 
 
 def _compact(indices):
@@ -272,7 +278,11 @@ def _mesh(tile, lat, lon, h, keep, cache_dir, heights, steps, rise, waiting=None
     up = normals[:, 2]
     corner = step / np.sqrt(step * step + peak)
     clearance = up + np.clip((1. - up) * 5., 0., .8) * (corner - up)
-    weight = _coverage(steps[RIM:-RIM, RIM:-RIM].ravel()[used], normals[:, 2])
+    rows = grid_lat[:, :1]
+    past = np.arange(1, RIM + 1)[:, None]
+    rows = np.vstack((rows[:1] - past[::-1] * (rows[1:2] - rows[:1]), rows, rows[-1:] + past * (rows[-1:] - rows[-2:-1])))
+    weight, hidden, solid = (a.ravel()[used] for a in _standing(
+        steps, heights, (2 * np.pi * 6378137. / (1 << tile.z)) * dnp.cos(np.radians(rows)) / (width - 1)))
     # Invisible primitives can still write depth on the translucent path.
     tris = tris[np.any(weight[tris] > 0., axis=1)]
     if not len(tris):
@@ -289,13 +299,8 @@ def _mesh(tile, lat, lon, h, keep, cache_dir, heights, steps, rise, waiting=None
     # at either endpoint. The maximum adjustment is .196 at half opacity.
     weight += .49 * (patina + .6 * vein) * weight * (1. - weight)
     # The skin comes down to the ground as it fades, and what is see-through
-    # stays below what the ground behind it hides: held up at a rim it is a
-    # glassy strip before the sky. Solid rock keeps its clearance there.
+    # stays below what the ground behind it hides (_standing).
     lift = _offset(clearance, step) * weight
-    rows = grid_lat[:, :1]
-    rows = np.vstack((2 * rows[:1] - rows[1:2], rows, 2 * rows[-1:] - rows[-2:-1]))
-    hidden, solid = (a.ravel()[used] for a in _standing(
-        steps, heights, (2 * np.pi * 6378137. / (1 << tile.z)) * dnp.cos(np.radians(rows)) / (width - 1)))
     hidden = np.minimum(lift, hidden)
     offset = normals * (hidden + solid * (lift - hidden))[:, None]
     pos += offset
