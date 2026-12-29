@@ -1131,7 +1131,7 @@
   "settings.item.reportPost.name": "Cómo publicarlo",
   "settings.item.reversingYield.desc": "Experimental. Tras dar marcha atrás, el tráfico y la conducción automática esperan hasta 15 segundos a los coches que cruzan antes de avanzar. Comprobar los coches cercanos usa algo de CPU por cada coche con IA.",
   "settings.item.reversingYield.name": "Ceder el paso tras dar marcha atrás",
-  "settings.item.rimSkirt.desc": "Cubre pequeñas grietas entre el terreno transitable y el lejano. Requiere tiempo de procesamiento y espacio temporal en disco adicionales. No afecta a las colisiones.",
+  "settings.item.rimSkirt.desc": "Cubre pequeñas grietas entre el terreno transitable y el lejano. Requiere tiempo de procesamiento y espacio temporal en disco adicionales. No afecta a las colisiones. Se activa a partir de la calidad alta.",
   "settings.item.rimSkirt.name": "Cubrir huecos del terreno",
   "settings.item.rings.desc": "Radios de detalle cercano, círculos de recentrado y precarga y cuadrado lejano. Solo para esta sesión.",
   "settings.item.rings.name": "Anillos",

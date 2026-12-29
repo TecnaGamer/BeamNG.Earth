@@ -20,6 +20,7 @@
     "base": {"type": "str", "optional": true},
     "baseSize": {"type": "num", "optional": true, "doc": "--near-visual detail: the block's photo"},
     "ter": {"type": "str", "optional": true, "doc": "the block as a .ter (swapped in, no import)"},
+    "cutBanks": {"type": "str", "optional": true, "doc": "session path of the draw-only bank mesh paired with this heightmap revision"},
     "cover": {"type": "dict", "optional": true, "doc": "{far key: m}: the exact sink of each far tile across the block's edge against this block (Connection.far_cover; farfield.lua 'partial')"}
    }
   }
@@ -1212,6 +1213,15 @@
    "fields": {
     "anchorId": {"type": "int"},
     "key": {"type": "str"}
+   }
+  },
+  "terrain_rim": {
+   "doc": "Optional settled block edge profiles. Per side hex LE float32 heights every 2 m (-32768 missing), then 1024 RGB samples (black missing).",
+   "fields": {
+    "anchorId": {"type": "int"},
+    "cx": {"type": "num"},
+    "cy": {"type": "num"},
+    "sides": {"type": "dict"}
    }
   },
   "far_done": {

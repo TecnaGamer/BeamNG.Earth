@@ -22,9 +22,12 @@ import fast     # the texel loop is the Rust kernel earthfast.rock
 COLOUR_STEP_M = 8.0
 
 
-def block_axes(x0, y0, size, generated):
+def block_axes(x0, y0, size, generated=None):
     """Height samples for the block's rock and snow. Only the texture origin has the shader's
     half-sample offset. Align the height grid to the anchor and include the shifted edge."""
+    if generated is None:
+        import genground
+        generated = genground.ON
     if generated:
         step = COLOUR_STEP_M
         x0 = np.floor(x0 / step) * step

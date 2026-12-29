@@ -73,6 +73,50 @@ def footprint(keys):
     return out
 
 
+class RimProfileTest(unittest.TestCase):
+    def test_settled_perimeter(self):
+        from types import SimpleNamespace
+        # Index the same physical extent with either ground square size.
+        block = ff.Block(0, 0, int(1024/heightmap.SQUARE))
+        grid = np.arange(65*65, dtype=np.float32).reshape(65, 65)
+        shown, tiles = {}, {}
+        for i, j in ((-4, -5), (-4, 4), (-5, -4), (4, -4), (3, -4), (4, -5)):
+            tile = ff.Tile(-1, i, j)
+            shown[7, tile.key] = shown[8, tile.key] = tile.bbox
+            tiles[7, tile.key] = SimpleNamespace(tile=tile, grid=grid, tex_px=64, texture="edge.png")
+        parts = list(ff.rim_segments(block, shown, tiles, 7))
+        self.assertEqual(len(parts), 4)
+        with tempfile.TemporaryDirectory() as d:
+            # Red increases east. Green increases south. Sample the gutter, too.
+            rgb = np.zeros((64, 64, 3), "u1")
+            rgb[:, :, 0] = np.arange(64)*4
+            rgb[:, :, 1] = np.arange(64)[:, None]*4
+            Image.fromarray(rgb).save(Path(d)/"edge.png")
+            lines = ff.rim_profile(block, parts, d)
+        for side, expected in dict(S=grid[-1], N=grid[0], W=grid[:, -1], E=grid[:, 0]).items():
+            raw = bytes.fromhex(lines[side])
+            z = np.frombuffer(raw, "<f4", 513)
+            np.testing.assert_array_equal(z[:65], expected)
+            self.assertTrue((z[65:] == -32768).all())
+            color = np.frombuffer(raw[513*4:], "u1").reshape(1024, 3)
+            self.assertFalse(color[128:].any())
+            if side in "SN":
+                self.assertLess(color[0, 0], color[127, 0])
+                self.assertEqual(color[0, 1], 6 if side == "S" else 246)
+            else:
+                self.assertGreater(color[0, 1], color[127, 1])
+                self.assertEqual(color[0, 0], 6 if side == "E" else 246)
+
+    def test_coarse_lattice_without_texture(self):
+        from types import SimpleNamespace
+        block = ff.Block(0, 0, int(2048/heightmap.SQUARE))
+        tile = ff.Tile(0, 0, 4)
+        info = SimpleNamespace(tile=tile, grid=np.tile(np.arange(33), (33, 1)), tex_px=0, texture=None)
+        sides = ff.rim_profile(block, [("N", 1024, info)], "")
+        z = np.frombuffer(bytes.fromhex(sides["N"]), "<f4", 1025)
+        np.testing.assert_array_equal(z[512:641], np.arange(129) / 4)
+
+
 class SelectionTest(unittest.TestCase):
     CASES = [  # (px, py, block centre or None, radius)
         (0.0, 0.0, (0.0, 0.0), ff.RADIUS),
@@ -345,6 +389,28 @@ class TileGeometryTest(unittest.TestCase):
         return self.frame.surface_enu(np.asarray(x, float), np.asarray(y, float),
                                       lambda la, lo: (dem or self.dem).sample(la, lo, z))[5]
 
+    def test_skirt_coordinates_follow_depth_and_keep_surface(self):
+        import imagery
+        b, _, _ = self.build(ff.Tile(0, 0, 0))
+        for tile in (b, ff.clip_built(b, np.array([[-.1, .05], [.75, -.1], [.65, .9], [-.2, .8]])*b.size)):
+            original = tile.planar.copy()
+            for px in (None, 256):
+                uv = tile.planar if px is None else imagery.gutter_uv(tile.planar, px)
+                expected_uv = uv.copy()
+                photo, detail = ff._skirt_uvs(tile, uv, tile.detail_uvs)
+                np.testing.assert_array_equal(original, tile.planar)
+                a, c, d = tile.positions[tile.tris].transpose(1, 0, 2)
+                vertical = np.abs(np.cross(c-a, d-a)[:, 2]) < 1.e-10
+                self.assertTrue(vertical.any())
+                surface = tile.tris[~vertical]
+                for coords, expected in ((photo, expected_uv), (detail, tile.detail_uvs)):
+                    np.testing.assert_array_equal(coords[surface], expected[surface])
+                    a, c, d = coords[tile.tris[vertical]].transpose(1, 0, 2)
+                    u, v = c-a, d-a
+                    self.assertTrue(np.all(np.abs(u[:, 0]*v[:, 1] - u[:, 1]*v[:, 0]) > 1.e-14))
+                self.assertGreaterEqual(photo.min(), 0.)
+                self.assertLessEqual(photo.max(), 1.)
+
     def test_tile_geometry(self):
         nc, nv = self.n, (self.n + 1) ** 2
         for tile in (ff.Tile(0, 4, 0), ff.Tile(3, -2, 1), ff.Tile(7, 1, -2)):
@@ -394,6 +460,41 @@ class TileGeometryTest(unittest.TestCase):
         ea = a[:m * m].reshape(m, m, 3)[:, -1]
         wb = b[:m * m].reshape(m, m, 3)[:, 0]
         np.testing.assert_allclose(ea, wb, atol=1e-6)
+
+    def test_detail_join_matches_coarse_surface_and_preserves_mesh_mode(self):
+        from unittest.mock import patch
+        import cliffsettings
+        settings = cliffsettings.CliffSettings(projected=True)
+        level = self.LAYOUT.exact_level
+        stride = 1 << -level
+        tile = ff.Tile(level, -stride, -1)
+
+        def build(t, sink=True):
+            return ff.build_tile(self.frame, RoughDem(), t, 15, 1 / 64, with_sink=sink, layout=self.LAYOUT)
+
+        with patch.object(cliffsettings, "SETTINGS", cliffsettings.CliffSettings()):
+            original = build(tile)
+            self.assertFalse(ff.edge_key(tile, True))
+        with patch.object(cliffsettings, "SETTINGS", settings):
+            fine = build(tile)
+            west = build(ff.Tile(0, -2, -1))
+            north = build(ff.Tile(0, -1, 0))
+            self.assertTrue(ff.edge_key(tile, True))
+            self.assertFalse(ff.edge_key(tile, False))
+            self.assertFalse(ff.edge_key(ff.Tile(0, 0, 0), True))
+            np.testing.assert_array_equal(build(tile, False).grid, original.grid)
+            # The fine neighbour on the same side of the parent boundary
+            # must use the same rule, even if it is built independently.
+            np.testing.assert_array_equal(build(ff.Tile(level, tile.i - 1, -1)).grid[:, -1], fine.grid[:, 0])
+        self.assertFalse(np.array_equal(fine.grid, original.grid))
+        np.testing.assert_array_equal(fine.tris, original.tris)
+        np.testing.assert_array_equal(fine.grid[:-1, 1:], original.grid[:-1, 1:])
+        n = self.n // stride
+        for edge, coarse in ((fine.grid[:, 0], west.grid[-n-1:, -1]), (fine.grid[-1], north.grid[0, :n+1])):
+            expected = np.interp(np.arange(self.n + 1) / stride, np.arange(n + 1), coarse)
+            np.testing.assert_array_equal(edge, expected)
+        z = fine.positions[:fine.grid.size, 2].reshape(fine.grid.shape) + fine.pos[2]
+        np.testing.assert_allclose(z, fine.grid, rtol=0, atol=1e-4)
 
     def test_l0_on_terrain_lattice(self):
         """§1.4: L0 vertices are Q-rounded terrain samples, bit-identical to the heightmap's (every

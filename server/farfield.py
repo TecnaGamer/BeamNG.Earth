@@ -41,9 +41,10 @@ keeps its size so its vertex spacing halves, and the exact level is L-1). Vertex
 positions; z is the ENU z of the DEM surface point under it (curvature included). Tiles of level
 <= 0 use the terrain block's DEM zoom and height quantum, so their vertices (every 4th / 2nd /
 every lattice sample for L0 / L-1 / L-2 with 32 cells; every 2nd / every sample for L0 / L-1 with
-64) equal the terrain's samples bit for bit. Cells are split along the diagonal the Torque
+64) equal the terrain's samples bit for bit, except at projected detail-mode joins. There
+the drawn block retains the lattice and fine tile edges follow their coarser neighbours. Cells are split along the diagonal the Torque
 TerrainBlock uses for the same square (torque_split45()), so an exact-level tile (L-2 with 32
-cells, L-1 with 64) is the TerrainBlock's surface exactly at its vertices. Per tile the builder also measures `err` (max deviation
+cells, L-1 with 64) in mesh mode is the TerrainBlock's surface exactly at its vertices. Per tile the builder also measures `err` (max deviation
 from a 2x finer reference surface) and, for L0 in terrain mode, `sink` (how far the tile must go
 down to be under the terrain block everywhere).
 
@@ -675,7 +676,7 @@ def clip_built(built, poly):
         np.ascontiguousarray(built.positions, np.float64), np.ascontiguousarray(built.normals, np.float64),
         np.ascontiguousarray(built.uvs, np.float64), np.ascontiguousarray(built.planar, np.float64),
         np.ascontiguousarray(built.tris, np.int64), np.ascontiguousarray(q), float(built.skirt))
-    return replace(built, positions=P, normals=nrm, uvs=uv, planar=planar, tris=tris)
+    return replace(built, positions=P, normals=nrm, uvs=uv, planar=planar, tris=tris, clipped=True)
 
 
 # --- horizon mode (M1h) ------------------------------------------------------------------
@@ -968,6 +969,7 @@ class Built:
     # the same along the surface's normal (m; earthfast normal_err: vertical x cos(slope)): the screen-space LOD's
     # metric (View); None: not measured (an older cache entry; View then uses err)
     err_n: float | None = None
+    clipped: bool = False   # cut skirts can be diagonal and share lower corners
 
     @property
     def lod_err(self):
@@ -980,11 +982,38 @@ class Built:
         return self.planar * (self.size / DETAIL_M)
 
 
+def edge_key(tile, with_sink):
+    """Only detail mode draws a block above fine tiles. In mesh mode the
+    exact tiles themselves must still follow the physics samples."""
+    if with_sink and tile.level < 0:
+        from cliffsettings import SETTINGS
+        if SETTINGS.projected:
+            return ("detail-edges-v1",)
+    return ()
+
+
+def _match_edges(tile, samples):
+    """Match every potential coarser neighbour through L0, independent of
+    streaming order. A parent boundary can also face another fine tile,
+    so both sides use the same coarsest aligned lattice. Preserve the
+    original samples for the sink reference and the terrain block."""
+    grid = samples.copy()
+    for coord, edge in zip(tile.bbox, (grid[:, 0], grid[0], grid[:, -1], grid[-1])):
+        for level in range(0, tile.level, -1):
+            if coord % level_size(level) == 0:
+                stride = 1 << (level - tile.level)
+                anchors = edge[::stride]
+                for i in range(1, stride):
+                    edge[i::stride] = anchors[:-1] + (anchors[1:] - anchors[:-1]) * (i / stride)
+                break
+    return grid
+
+
 def build_tile(frame, dem, tile, zoom, q=None, ref_zoom=None, with_sink=True, layout=V131):
     """Geometry of one tile with layout.cells cells per edge. zoom: DEM zoom of its vertices;
     ref_zoom: zoom of the 2x finer reference used for `err` (default zoom). For levels <= 0 pass q
     (the anchor's height quantum) and the heightmap zoom: vertices are then Q-rounded 2 m lattice
-    samples, the same values the terrain block stores, and (L0, with_sink) `sink` is measured
+    samples (detail mode can interpolate boundary samples, see _match_edges). Sink is measured
     against the terrain's 2 m lattice."""
     fast.require(578, "far tile geometry")
     cells = layout.cells
@@ -1020,6 +1049,8 @@ def build_tile(frame, dem, tile, zoom, q=None, ref_zoom=None, with_sink=True, la
         lq = lu if q is None else heightmap.quantise(lu, q) * q
         xs, ys = lxs[::step], lys[::step]
         elev, U = lelev[::step, ::step], lq[::step, ::step]
+        if edge_key(tile, with_sink):
+            U = _match_edges(tile, U)
         if step >= 2:
             ref = lu[::step // 2, ::step // 2]
         if with_sink:                   # L0 (terrain mode) or any near level (detail mode)
@@ -1054,10 +1085,143 @@ def build_tile(frame, dem, tile, zoom, q=None, ref_zoom=None, with_sink=True, la
     return Built([float(x0), float(y0), pz], P, nrm, uv, planar, tris, grid, err, sink, depth, S, err_n)
 
 
+def rim_segments(block, shown, tiles, aid):
+    """Exterior edges of the live local tiles, in increasing x or y. Ignore
+    old anchors, overlaps, global pieces and coarse stand-ins."""
+    x, y, east, north = block.bbox
+    for (owner, key), (x0, y0, x1, y1) in shown.items():
+        if owner != aid:
+            continue
+        if y1 == y or y0 == north:
+            side, offset = ("S" if y1 == y else "N"), x0 - x
+        elif x1 == x or x0 == east:
+            side, offset = ("W" if x1 == x else "E"), y0 - y
+        else:
+            continue
+        info = tiles.get((aid, key))
+        if info is None or info.grid is None or not isinstance(info.tile, Tile):
+            continue
+        tile = info.tile
+        if (tile.level <= 0 and tile.bbox == (x0, y0, x1, y1)
+                and 0 <= offset <= east - x - tile.size):
+            yield side, int(offset), info
+
+
+def rim_profile(block, segments, directory):
+    """Pack the existing 2 m lattice and 1024 outer atlas pixels per side.
+    Runs off the stream loop. No DEM, grading, remote fetch or new mesh.
+    Missing spans retain the mod's estimate, including a missing DDS."""
+    import dnp
+    import farcliffs
+    import imagery
+    width = int(block.size * heightmap.SQUARE)
+    lines = {}
+    for side, offset, info in segments:
+        size = int(info.tile.size)
+        if side not in lines:
+            lines[side] = (np.full(width//2+1, -32768., '<f4'), np.zeros((1024, 3), 'u1'))
+        z, rgb = lines[side]
+        ns = side in "NS"
+        # A north neighbour starts on its south (row zero) edge.
+        end = side in "SW"
+        grid = info.grid if ns else info.grid.T
+        edge = grid[-1 if end else 0]
+        count = size//2 + 1
+        if len(edge) != count:
+            edge = dnp.interp(np.arange(count), np.linspace(0., count-1, len(edge)), edge)
+        z[offset//2:offset//2+count] = edge
+        px = info.tex_px
+        if not info.texture or not px or px > 512:
+            continue
+        start, n = offset * 1024 // width, size * 1024 // width
+        uv = np.column_stack(((np.arange(n)+.5)/n, np.full(n, float(end))))
+        if not ns:
+            uv = uv[:, ::-1]
+        # terrain_colors already converts south-up UVs to DDS rows.
+        color = farcliffs.terrain_colors(os.path.join(directory, info.texture),
+                                         imagery.gutter_uv(uv, px), size, encoded=True)
+        if color is not None:
+            rgb[start:start+n] = np.rint(color).clip(0, 255)
+    return {side: (z.tobytes() + rgb.tobytes()).hex() for side, (z, rgb) in lines.items()}
+
+
+def _skirt_uvs(built, uv, detail):
+    """Fold the edge photo down the stitching strip at its original metre scale.
+
+    Each strip retains the top edge of the ground. Move only its lowered
+    copies, towards the tile interior. A cut through a tile may create new
+    edges in any direction, with several heights at the same horizontal point.
+    """
+    if built.skirt <= 0 or built.grid is None or built.size <= 0:
+        return uv, detail
+    # far_local_mesh emits the skirts last. Only a polygon cut can interleave
+    # them with real surface triangles.
+    t = built.tris if built.clipped else built.tris[-8*(len(built.grid)-1):]
+    p = built.positions
+    a, b, c = t.T
+    x, y = p[:, 0], p[:, 1]
+    area = (x[b]-x[a])*(y[c]-y[a]) - (x[c]-x[a])*(y[b]-y[a])
+    sides = t[np.abs(area) < 1.e-10]
+    if not len(sides):
+        return uv, detail
+    if built.clipped or len(sides) % 2:
+        ids, delta = _cut_skirt_offsets(p, sides)
+    else:
+        # The regular mesh ends with quads (A a B, B a b). Lowercase
+        # vertices belong to one run only. Adjacent quads agree exactly.
+        a, low, b = sides[::2].T
+        end = sides[1::2, 2]
+        start = np.r_[True, low[1:] != end[:-1]]
+        ids = np.concatenate((low[start], end))
+        direction = np.sign(p[b, :2] - p[a, :2])
+        inward = np.column_stack((-direction[:, 1], direction[:, 0]))
+        delta = np.vstack((inward[start], inward)) * built.skirt
+    # Derive the gutter scale from the existing affine UV transform.
+    # Keep only the photo inside its bounds. The detail map repeats.
+    xy = built.planar[ids]
+    span = np.max(np.abs(2*xy-1), initial=0.)
+    if span > 0:
+        scale = np.max(np.abs(2*uv[ids]-1)) / span
+        if np.shares_memory(uv, built.planar):
+            uv = uv.copy()
+        uv[ids] = .5 + scale * (np.clip(xy + delta / built.size, 0., 1.) - .5)
+        detail[ids] += delta / DETAIL_M
+    return uv, detail
+
+
+def _cut_skirt_offsets(p, sides):
+    # Include fragments along an original side as well as fresh cut edges.
+    # Accumulate the inward normals at a shared corner instead of giving it
+    # two incompatible UVs. Top vertices never move.
+    a, b, c = p[sides].transpose(1, 0, 2)
+    inward = np.cross(c-a, b-a)[:, :2]
+    ids, inv = np.unique(sides.ravel(), return_inverse=True)
+    dirs = np.column_stack([np.bincount(inv, np.repeat(v, 3)) for v in inward.T])
+    x, y, z = p[ids].T
+    order = np.lexsort((-z, y, x))
+    first = np.r_[True, (np.diff(x[order]) != 0) | (np.diff(y[order]) != 0)]
+    tops = np.empty_like(z)
+    # The first height in each (x, y) group is its top, including cuts
+    # where a vertex can lie halfway down the original strip.
+    tops[order] = z[order[first]][np.cumsum(first) - 1]
+    length = np.sqrt((dirs*dirs).sum(axis=1))
+    move = (tops > z) & (length > 0)
+    ids = ids[move]
+    delta = dirs[move] * ((tops[move]-z[move]) / length[move])[:, None]
+    return ids, delta
+
+
 def _shape_geometry(built, material, uvs, uvs2, cliff_frame=None, cliff_surface=None, cliff_texture=None):
     """Shared geometry for direct writes and cached shape restoration."""
     from cliffsettings import SETTINGS
     built.cliff_colors = False
+    if SETTINGS.projected and cliff_frame is not None and cliff_texture is not None and uvs2 is not None:
+        import farcliffs
+        uvs, uvs2 = _skirt_uvs(built, uvs, uvs2)
+        cliff = farcliffs.projected(built, cliff_frame, uvs, uvs2, material, cliff_surface, cliff_texture)
+        if cliff is not None:
+            built.cliff_colors = True
+            return cliff
     if SETTINGS.natural and cliff_frame is not None:
         import farcliffs
         cliff = farcliffs.geometry(built, cliff_frame, uvs, uvs2, material,

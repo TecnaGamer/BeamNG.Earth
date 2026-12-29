@@ -1117,7 +1117,7 @@
   "settings.item.reportPost.name": "发布报告",
   "settings.item.reversingYield.desc": "实验性功能。倒车后，交通车辆和自动驾驶最多等待 15 秒让横穿车辆通过，再向前行驶。检查附近车辆会为每辆 AI 车占用少量 CPU 时间。",
   "settings.item.reversingYield.name": "倒车后让行",
-  "settings.item.rimSkirt.desc": "遮盖可行驶地面与远处地形之间的细缝。需要额外的处理时间和临时磁盘空间，不影响碰撞检测。",
+  "settings.item.rimSkirt.desc": "遮盖可行驶地面与远处地形之间的细缝。需要额外的处理时间和临时磁盘空间，不影响碰撞检测。高画质及以上默认开启。",
   "settings.item.rimSkirt.name": "填补地形缝隙",
   "settings.item.rings.desc": "显示近处细节半径、原点重定位圈、预加载圈和远处方框。仅本次会话。",
   "settings.item.rings.name": "范围圈",

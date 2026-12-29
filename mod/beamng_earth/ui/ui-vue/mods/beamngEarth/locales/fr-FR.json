@@ -1131,7 +1131,7 @@
   "settings.item.reportPost.name": "Publier le signalement",
   "settings.item.reversingYield.desc": "Expérimental. Après une marche arrière, le trafic et la conduite automatique attendent jusqu’à 15 secondes les voitures qui croisent avant de repartir. La vérification des voitures proches consomme un peu de processeur par voiture IA.",
   "settings.item.reversingYield.name": "Céder le passage après une marche arrière",
-  "settings.item.rimSkirt.desc": "Comble les fines fissures entre le sol praticable et le terrain lointain. Demande du temps de calcul et de l’espace disque temporaire supplémentaires. Les collisions restent inchangées.",
+  "settings.item.rimSkirt.desc": "Comble les fines fissures entre le sol praticable et le terrain lointain. Demande du temps de calcul et de l’espace disque temporaire supplémentaires. Les collisions restent inchangées. Activé à partir de la qualité élevée.",
   "settings.item.rimSkirt.name": "Combler les interstices du terrain",
   "settings.item.rings.desc": "Rayons de détail proche, cercles de recentrage et de préchargement, carré lointain. Pour la session uniquement.",
   "settings.item.rings.name": "Anneaux",

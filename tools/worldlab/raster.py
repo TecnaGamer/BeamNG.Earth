@@ -207,9 +207,12 @@ class Item:
     """Something drawn: its id and kind, and what shading and picking need (positions, triangles, colours)."""
 
     def __init__(self, oid, kind, pos, tris, t=0.0, colours=None, level=None, uv=None, image=None, names=None, obj=None,
-                 sub=None):
+                 sub=None, vertex_colours=None, normals=None, wrap=False):
         self.id, self.kind, self.pos, self.tris, self.t = oid, kind, pos, tris, t
         self.colours, self.level, self.uv, self.image, self.names = colours, level, uv, image, names
+        self.vertex_colours, self.normals, self.wrap = vertex_colours, normals, wrap
+        self.opacity = None
+        self.rock_blend = None
         self.obj, self.sub = obj, sub           # sub: per triangle, which row of a Rows
 
 
@@ -292,7 +295,7 @@ def surface_image(cap, block):
     return out
 
 
-def draw_block(view, scene):
+def draw_block(view, scene, full_block=False):
     """The terrain block, a patch at a time, coarser with the distance; its base photo when the server sent one."""
     b = scene.block
     z = b.z if b is not None else None
@@ -316,7 +319,9 @@ def draw_block(view, scene):
             c = np.array([[x, y, w] for x in (lo[0], hi[0]) for y in (lo[1], hi[1]) for w in (lo[2], hi[2])]) @ r.T + t
             if not view.sees(c.min(0), c.max(0)):
                 continue
-            if view.ortho:
+            if full_block:
+                step = 1
+            elif view.ortho:
                 step = max(1, min(8, int(2 * view.ortho / view.h / b.s)))
             else:
                 d = max(np.linalg.norm(np.maximum(np.maximum(c.min(0) - view.eye, view.eye - c.max(0)), 0)), 1.0)
@@ -333,7 +338,11 @@ def draw_block(view, scene):
             a = (np.arange(len(gy) - 1)[:, None] * w + np.arange(w - 1)[None]).ravel() + count
             if inside.any():
                 a = a[~b.holes[j0:j1, i0:i1].ravel()]
-            tris += [np.c_[a, a + 1, a + w + 1], np.c_[a, a + w + 1, a + w]]
+            # Torque alternates the terrain diagonal (farfield.torque_split45).
+            # A uniform split can hide or expose a bank on a saddle.
+            sw_ne = ((X.ravel()[a-count] // step ^ Y.ravel()[a-count] // step) & 1) == 0
+            tris += [np.c_[a, a + 1, a + w + sw_ne],
+                     np.c_[a + ~sw_ne, a + w + 1, a + w]]
             count += len(pos[-1])
     if not pos:
         return
@@ -344,7 +353,7 @@ def draw_block(view, scene):
     view.draw(item, item.pos, tris)
 
 
-def draw_scene(scene, view, only=None, hide=(), rows_m=1200.0, show=()):
+def draw_scene(scene, view, only=None, hide=(), rows_m=1200.0, show=(), rock_maps=None, full_block=False):
     """Everything on screen at the scene's time into view. only / hide: kinds (KINDS), or parts of object ids; show: the
     kinds of NOT_IN_SIGHT to draw all the same."""
     def wanted(oid, kind):
@@ -354,7 +363,7 @@ def draw_scene(scene, view, only=None, hide=(), rows_m=1200.0, show=()):
             return False
         return (not only or said(only)) and not said(hide)
     if wanted("terrain", "terrain"):
-        draw_block(view, scene)
+        draw_block(view, scene, full_block)
     for o in scene.objs:
         if not wanted(o.id, o.kind):
             continue
@@ -372,8 +381,12 @@ def draw_scene(scene, view, only=None, hide=(), rows_m=1200.0, show=()):
         decal = np.array([bool(DECAL.search(n)) for n in names] + [False])
         base = {"road": 0.03, "sidewalk": 0.02, "puddle": 0.05, "ground": -0.05}.get(o.kind, 0.0)
         bias = np.where(decal[np.where(s.tri_mat < len(names), s.tri_mat, len(names))], base + 0.03, base)
-        view.draw(Item(o.id, o.kind, pos, s.tris, o.t, colours=col, level=o.level, uv=s.uv if image is not None else None,
-                       image=image, names=(names, s.tri_mat), obj=o), pos, s.tris, bias if bias.any() else None)
+        item = Item(o.id, o.kind, pos, s.tris, o.t, colours=col, level=o.level, uv=s.uv if image is not None else None,
+                    image=image, names=(names, s.tri_mat), obj=o)
+        if o.kind == 'ground' and 'bne_sheer_ground' in names:
+            item.uv = s.uv
+            item.rock_blend = (names.index('bne_sheer_ground'), s.colors[:, :3], s.uv2, rock_maps)
+        view.draw(item, pos, s.tris, bias if bias.any() else None)
     for k, (aid, w) in enumerate(scene.water):
         src = scene.anchors.get(aid)
         if src is None or not wanted(f"sea:{w[0]}", "water"):
@@ -423,7 +436,80 @@ def _at(view, item, m, values):
     return v[:, 0] * b[:, :1] + v[:, 1] * b[:, 1:2] + v[:, 2] * (1 - b[:, :1] - b[:, 1:2])
 
 
-def picture(view, scene, mode="look", wire=False):
+def opacity_at(view, item, mask):
+    """Sample the streamed second-UV fade for visible pixels in mask."""
+    uv2, opacity = item.opacity
+    u = _at(view, item, mask, uv2)[:, 0]
+    return _opacity(u, opacity)
+
+
+def _opacity(u, opacity):
+    return np.interp(u * len(opacity) - .5, np.arange(len(opacity)), opacity)
+
+
+def ground_stretch(view):
+    """Area per horizontal footprint, zero off ground and infinite on vertical skirts."""
+    out = np.zeros(view.owner.shape)
+    for i in np.unique(view.owner):
+        if i < 0:
+            continue
+        item = view.items[i]
+        mask = view.owner == i
+        ids, remap = np.unique(view.tri[mask], return_inverse=True)
+        a, b, c = item.pos[item.tris[ids]].transpose(1, 0, 2)
+        normals = np.cross(b - a, c - a)
+        area = np.linalg.norm(normals, axis=1)
+        footprint = np.abs(normals[:, 2])
+        stretch = np.divide(area, footprint, out=np.full_like(area, np.inf), where=footprint > 0)
+        stretch[area == 0] = 0
+        out[mask] = stretch[remap]
+    return out
+
+
+def collapsed_uvs(view, mask):
+    """Test actual UV area separately from geometric slope on vertical LOD stitching."""
+    out = np.zeros_like(mask)
+    for i in np.unique(view.owner[mask]):
+        if i < 0:
+            continue
+        item = view.items[i]
+        pixels = mask & (view.owner == i)
+        if item.uv is None:
+            out[pixels] = True
+            continue
+        a, b, c = item.uv[item.tris[view.tri[pixels]]].transpose(1, 0, 2)
+        u, v = b - a, c - a
+        out[pixels] = u[:, 0] * v[:, 1] == u[:, 1] * v[:, 0]
+    return out
+
+
+def stretched_ground(view, factor=4., below=None):
+    """Where top-down texture area expands by at least factor, optionally below an upper limit."""
+    stretch = ground_stretch(view)
+    select = (stretch > 0) & (stretch >= factor)
+    return select if below is None else select & (stretch < below)
+
+
+def _repeat(tex, uv):
+    h, w = tex.shape[:2]
+    px = (uv % 1.0) * [w, h] - .5
+    x, y = np.floor(px).astype(int).T
+    u, v = (px - np.floor(px)).T[:, :, None]
+    xx, yy = (x + 1) % w, (y + 1) % h
+    return ((1 - v) * ((1 - u) * tex[y, x, :3] + u * tex[y, xx, :3])
+            + v * ((1 - u) * tex[yy, x, :3] + u * tex[yy, xx, :3]))
+
+
+def ground_opacity(view, item, mask):
+    material, _, fade, maps = item.rock_blend
+    rock = mask.copy()
+    rock[mask] = item.names[1][view.tri[mask]] == material
+    if maps is None:
+        return rock, np.zeros(rock.sum())
+    return rock, _opacity(_at(view, item, rock, fade)[:, 0], maps[1])
+
+
+def picture(view, scene, mode="look", wire=False, underlay=None):
     """(image (H, W, 3) uint8, legend [(label, colour)]) in one of MODES."""
     img = np.empty((view.h, view.w, 3), np.float64)
     img[:] = HOLE if view.ortho else SKY
@@ -436,12 +522,17 @@ def picture(view, scene, mode="look", wire=False):
         legend = {f"{z0 + (z1 - z0) * k / 4:.1f} m": tuple(ramp(k / 4.0).astype(int)) for k in range(5)}
     for i in drawn:
         it, m = view.items[i], view.owner == i
+        if it.rock_blend is not None and underlay is not None and mode == "look":
+            img[m] = underlay[m]
+            continue
         tri = view.tri[m]
         p = it.pos[it.tris[tri]]
         n = np.cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0])
         n /= np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-12)
         toward = ((view.eye - p[:, 0]) * n).sum(1)
         n[toward < 0] *= -1                         # (both sides drawn)
+        if it.normals is not None:
+            n = _at(view, it, m, it.normals)
         light = 0.62 + 0.38 * np.clip(n @ np.array([0.45, -0.35, 0.82]), 0, 1)
         if mode == "kind":
             c = np.array(KINDS.get(it.kind, (168, 168, 168)), float)
@@ -469,12 +560,32 @@ def picture(view, scene, mode="look", wire=False):
             c, light = (n + 1) * 127.5, np.ones(len(n))
         else:
             c = it.colours[tri].astype(float) if it.colours is not None else np.array([168.0] * 3)
+            if it.vertex_colours is not None:
+                c = _at(view, it, m, it.vertex_colours)
             if it.image is not None and it.uv is not None:
                 uv = _at(view, it, m, it.uv)
                 h, w = it.image.shape[:2]
-                c = it.image[np.clip((uv[:, 1] * h).astype(int), 0, h - 1), np.clip((uv[:, 0] * w).astype(int), 0, w - 1), :3]
+                if it.wrap:
+                    # Repeated rock charts. Filter across wrap boundaries and
+                    # approximate the material's sRGB vertex tint.
+                    sampled = _repeat(it.image, uv)
+                    c = sampled if it.vertex_colours is None else sampled * (c / 255.)
+                else:
+                    c = it.image[np.clip((uv[:, 1] * h).astype(int), 0, h - 1), np.clip((uv[:, 0] * w).astype(int), 0, w - 1), :3]
                 light = 0.8 + 0.2 * light
         img[m] = np.broadcast_to(c, (len(tri), 3)) * light[:, None]
+        if it.rock_blend is not None and mode == "look":
+            rock, weight = ground_opacity(view, it, m)
+            _, colours, _, maps = it.rock_blend
+            base = _at(view, it, rock, colours)
+            if maps is not None:
+                layer = _repeat(maps[0], _at(view, it, rock, it.uv)) * (base * (1.6 / 255))
+                base = np.sqrt(base**2 * (1 - weight[:, None]) + layer**2 * weight[:, None])
+            img[rock] = base * light[rock[m], None]
+        if it.opacity is not None and underlay is not None and mode == "look":
+            alpha = opacity_at(view, it, m)[:, None]
+            # Approximate linear-light compositing of the visible layer over the ground.
+            img[m] = np.sqrt(alpha * img[m]**2 + (1 - alpha) * underlay[m].astype(float)**2)
     if wire:
         o, t = view.owner, view.tri
         edge = np.zeros(o.shape, bool)

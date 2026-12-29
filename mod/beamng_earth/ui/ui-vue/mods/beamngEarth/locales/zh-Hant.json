@@ -1117,7 +1117,7 @@
   "settings.item.reportPost.name": "發布回報",
   "settings.item.reversingYield.desc": "實驗性功能。倒車後，交通車輛和自動駕駛最多等待 15 秒讓橫越車輛通過，再向前行駛。檢查附近車輛會為每輛 AI 車占用少量 CPU 時間。",
   "settings.item.reversingYield.name": "倒車後讓行",
-  "settings.item.rimSkirt.desc": "遮蓋可行駛地面與遠處地形之間的細縫。需要額外的處理時間和暫存磁碟空間，不影響碰撞偵測。",
+  "settings.item.rimSkirt.desc": "遮蓋可行駛地面與遠處地形之間的細縫。需要額外的處理時間和暫存磁碟空間，不影響碰撞偵測。高畫質以上預設開啟。",
   "settings.item.rimSkirt.name": "填補地形縫隙",
   "settings.item.rings.desc": "顯示近處細節半徑、原點重新定位圈、預先載入圈和遠處方框。僅限本次工作階段。",
   "settings.item.rings.name": "範圍圈",

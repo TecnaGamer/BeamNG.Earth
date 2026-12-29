@@ -1138,7 +1138,7 @@
   "settings.item.reportPost.name": "Publikacja zgłoszenia",
   "settings.item.reversingYield.desc": "Eksperymentalne. Po cofaniu ruch uliczny i automatyczna jazda czekają do 15 sekund na przejeżdżające w poprzek auta, zanim ruszą. Sprawdzanie pobliskich aut zużywa trochę czasu CPU na każde auto AI.",
   "settings.item.reversingYield.name": "Ustępowanie po cofaniu",
-  "settings.item.rimSkirt.desc": "Zakrywa wąskie szczeliny między podłożem, po którym jeździsz, a odległym terenem. Wymaga dodatkowych obliczeń i tymczasowego miejsca na dysku. Nie zmienia kolizji.",
+  "settings.item.rimSkirt.desc": "Zakrywa wąskie szczeliny między podłożem, po którym jeździsz, a odległym terenem. Wymaga dodatkowych obliczeń i tymczasowego miejsca na dysku. Nie zmienia kolizji. Włączone od wysokiej jakości wzwyż.",
   "settings.item.rimSkirt.name": "Wypełniaj szczeliny terenu",
   "settings.item.rings.desc": "Promienie szczegółowości w pobliżu, okręgi przesunięcia i wstępnego pobierania oraz kwadrat odległego terenu. Tylko w bieżącej sesji.",
   "settings.item.rings.name": "Okręgi zasięgu",

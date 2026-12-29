@@ -103,4 +103,14 @@ roads.configureBoundaries(false)
 roads.configureCliffs(nil)
 T.check(#roads.CONTENT_WHATS == n - #roads.BOUNDARY_WHATS, 'boundaries and cliffs switch apart from each other')
 roads.configureBoundaries(false)
+-- The projected cliff path uses one part, independent of the fences.
+local base = #roads.CONTENT_WHATS
+roads.configureCliffs({ projected = true }, true)
+roads.configureBoundaries(true)
+T.check(#roads.CONTENT_WHATS == n + 1 and roads.CONTENT_WHATS[n + 1] == 'cliff',
+        'boundaries keep projected cliffs')
+roads.configureBoundaries(false)
+T.check(#roads.CONTENT_WHATS == base + 1, 'removing boundaries keeps the cliff')
+roads.configureCliffs(nil)
+T.check(#roads.CONTENT_WHATS == base, 'back to the original parts')
 T.done('test_barriers')

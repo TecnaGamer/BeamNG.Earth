@@ -1124,7 +1124,7 @@
   "settings.item.reportPost.name": "Posting it",
   "settings.item.reversingYield.desc": "Experimental. After reversing, traffic and Autodrive wait up to 15 seconds for crossing cars before pulling forward. The checks of nearby cars use some CPU time per AI car.",
   "settings.item.reversingYield.name": "Yield after reversing",
-  "settings.item.rimSkirt.desc": "Covers narrow gaps where the ground you drive on meets distant terrain. Uses extra processing time and temporary disk space. Collision stays the same.",
+  "settings.item.rimSkirt.desc": "Covers narrow gaps where the ground you drive on meets distant terrain. Uses extra processing time and temporary disk space. Collision stays the same. Enabled on High and above.",
   "settings.item.rimSkirt.name": "Fill terrain gaps",
   "settings.item.rings.desc": "Near-detail radii, the rebase and prefetch circles and the far-field square. Session only.",
   "settings.item.rings.name": "Rings",

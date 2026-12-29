@@ -588,7 +588,9 @@ def base_ao_vfs(px):
 # 4 (2026-12-04, tq279): one snow spec per photo job (SNOW_LIVE); the older path read the snow again for the render after
 # its key's, and could keep a snowy photo under the dry key (Codex P1 on the weather defaults): those entries never taken
 # 5: align generated mountain colours with surrounding meshes, including older revisit generations.
-BASE_PHOTO_VERSION = 5
+# 6: the rim colours carried inside the photo (terraincache.write_photo).
+# 7: separate inner and outer samples across the terrain rim.
+BASE_PHOTO_VERSION = 7
 # The road paint's compatibility part of a kept base photo's key (tq340, Codex r340dry P2 #3): the ordinary key already
 # changes with the code (code_key: surface.py, paintlist.py, the native module), but the opt-in stale revisit
 # (BNE_STALE_REVISIT=on) looks up an older generation's photo under its code and the SAME other parts, and could show a
@@ -2742,7 +2744,7 @@ class Server:
             # A worker can fail after it published the height PNG or some masks. It has now
             # stopped writing, and this private revision was never handed to the cache or game.
             masks = surfacemod.mask_names(os.path.splitext(names[0])[0])
-            self.remove_revision_files(os.path.join(self.out_dir, n) for n in (*names, *masks))
+            self.remove_revision_files(os.path.join(self.out_dir, n) for n in (*names, *masks, names[0][:-4] + "_banks.cdae"))
             raise
 
     def build_veg_tile(self, aid, tx, ty, flat=False):
@@ -5627,7 +5629,10 @@ class Server:
             return idx
 
         def holes(idx, info):
-            return self._tunnel_holes(anchor, elev, keep, cx, cy, idx, info)
+            import cutbanks
+            idx = self._tunnel_holes(anchor, elev, keep, cx, cy, idx, info)
+            cutbanks.write(info, self.out_dir, keep["qgrid"], idx)
+            return idx
 
         fast.require(564, "terrain block build")
         info = fast._ef.build_block(heights, paint, None if provisional else holes, anchor.frame, (cx, cy),
@@ -6685,7 +6690,7 @@ class Server:
             path = os.path.join(self.out_dir, name)
             tmp = staging.tmp_for(path)
             with open(tmp, "wb") as f:
-                f.write(terraincache.stored_photo(rgb))
+                terraincache.write_photo(f, rgb, self.layout.block)
             staging.replace(tmp, path)
             Server._record_pack(self, name)
             args = (self.user_dir, f"{self.vfs_dir}/{name}", base_ao_vfs(self.base_px), rgb, BASE_AO)
@@ -6765,7 +6770,7 @@ class Server:
             path = os.path.join(self.out_dir, name)
             tmp = staging.tmp_for(path)
             with open(tmp, "wb") as f:
-                f.write(terraincache.stored_photo(rgb))
+                terraincache.write_photo(f, rgb, self.layout.block)
             staging.replace(tmp, path)
             tq.append(("png", time.perf_counter()))
             Server._record_pack(self, name)
@@ -6923,7 +6928,7 @@ class Server:
         tmp = staging.tmp_for(path)
         # (terraincache.stored_photo: the game reads the packed cache entry, this file only if that is stale)
         with open(tmp, "wb") as f:
-            f.write(terraincache.stored_photo(rgb))
+            terraincache.write_photo(f, rgb, self.layout.block)
         staging.replace(tmp, path)
         t2 = time.perf_counter()
         try:            # after the photo: the cache entry must be the newer file
@@ -7368,7 +7373,7 @@ class Server:
                os.path.join(self.out_dir, stem + "_road.dds")]
         out += [os.path.join(self.out_dir, f"{stem}_r{r}{x}.dds") for r in range(1, rev + 1) for x in ("", "_road")]
         import cliffsettings
-        if cliffsettings.SETTINGS.natural:  # (a cliff-coloured shape's photo revisions: Server.retexture, BNE_CLIFFS)
+        if cliffsettings.SETTINGS.natural or cliffsettings.SETTINGS.projected:  # Server.retexture
             out += [os.path.join(self.out_dir, f"{stem}_r{r}.cdae") for r in range(1, rev + 1)]
         if texture is not None and os.path.join(self.out_dir, texture) not in out:
             out.append(os.path.join(self.out_dir, texture))
@@ -8148,6 +8153,9 @@ class Server:
         from cliffsettings import SETTINGS as cliff_settings
         cliff_context = {}
         photo = None
+        if cliff_settings.projected and not is_global and material is not None:
+            cliff_context = dict(cliff_frame=anchor.frame, cliff_surface=self.surface,
+                                 cliff_texture=os.path.join(self.out_dir, texture))
         if cliff_settings.natural:
             cliff_texture = os.path.join(self.out_dir, texture) if material is not None else None
             cliff_context = dict(cliff_frame=self.tile_where(anchor, tile)[0], cliff_surface=self.surface,
@@ -8242,13 +8250,15 @@ class Server:
         with grading and joint bridge profiles on (blockworker.far_policy_r) the geometry's ("rules", ...): this
         server's ground rules, the whole snapshot."""
         ag = getattr(self, "airports", None)
+        edge = ()
         if isinstance(tile, farfield.GTile):
             tag = blockworker.far_global_tag(ag, tile.z, tile.x, tile.y)
         else:
             tag = blockworker.far_tag(ag, anchor.lat, anchor.lon, tile,
                                       grading=bool(getattr(self, "grading", False)),
                                       rules=lambda: Server.ground_rules(self))
-        return (tag,) if isinstance(tag, tuple) else ()
+            edge = farfield.edge_key(tile, getattr(self, "near_visual", None) in BLOCK_DRAWN)
+        return (*edge, tag) if isinstance(tag, tuple) else edge
 
     def keep_texture(self, tk, texture, tex_bytes, used, pending, f0, mask=None):
         """A far texture rendered here kept in the revisit cache when it is final: no colour-match or de-shadow region
@@ -8581,7 +8591,7 @@ class Server:
         """Refresh the photo and, when enabled, its baked cliff colors at a new immutable shape path."""
         info = self._retexture(anchor, tile, prev)
         from cliffsettings import SETTINGS
-        if not SETTINGS.natural or not prev.cliff_colors or self.far_format != "cdae" or \
+        if not (SETTINGS.natural or SETTINGS.projected) or not prev.cliff_colors or self.far_format != "cdae" or \
                 info.rev == prev.rev or info.material is None:
             return info
         built = self._tile_geometry(anchor, tile)
@@ -9691,7 +9701,7 @@ def provisional_cells_ready(s, anchor, key):
 
 def block_files(info):
     """The height, terrain and all mask files owned exclusively by this build. Photos have a separate lifetime."""
-    return [n for n in (info.get("heightmap"), info.get("ter"), *(info.get("layers") or ())) if n]
+    return [n for n in (info.get("heightmap"), info.get("ter"), info.get("cutBanks"), *(info.get("layers") or ())) if n]
 
 
 # Per-anchor tile files (besides far_ / hm_) that prune() deletes with their anchor
@@ -9699,7 +9709,7 @@ def block_files(info):
 # instead of 15-60 s on a fresh place) and replaced by the graded one when that is built (terrain_refresh)
 GROUND_STANDIN = re.compile(r"hm_\d+_-?\d+_-?\d+_base_g\d+\.(?:jpg|png)")
 BASE_PHOTO = re.compile(r"hm_\d+_-?\d+_-?\d+_base(?:_q|_r\d+)?\.(?:jpg|png)")     # base_name, quick_base_name
-BLOCK_REVISION = re.compile(r"hm_\d+_-?\d+_-?\d+_\d+(?:\.ter|(?:_m\d+)?\.png)")
+BLOCK_REVISION = re.compile(r"hm_\d+_-?\d+_-?\d+_\d+(?:\.ter|_banks\.cdae|(?:_m\d+)?\.png)")
 PROVISIONAL_FIRST = os.environ.get("BNGE_PROVISIONAL", "1") != "0"
 PROVISIONAL_KEEP_S = 60.0   # existing grace for the separately updated ground stand-in photo
 BLOCK_DELETE_RETRY_S = 5.0
@@ -11540,7 +11550,9 @@ class Connection:
             from cliffsettings import SETTINGS as cliff_settings
             from cliffsettings import available as cliffs_available
             from cliffsettings import DEBUG as cliffs_debug
-            if cliffs_available() or cliffs_debug:     # (PR #1412's cliffs: hello without them when off, as before)
+            if cliff_settings.projected:
+                m["cliffs"] = {"projected": True}
+            elif cliffs_available() or cliffs_debug:     # (PR #1412's cliffs: hello without them when off, as before)
                 m["cliffs"] = {"available": cliffs_available(), "natural": cliff_settings.natural,
                                "roadCuts": cliff_settings.road_cuts, "debug": cliffs_debug}
             import fences
@@ -12184,6 +12196,8 @@ class Connection:
         fast.require(578, "terrain message")
         out = fast._ef.terrain_message(self, key, info, heightmap.SQUARE,
                                        surfacemod.message_materials(info.get("layers")))
+        if info.get("cutBanks"):
+            out["cutBanks"] = self.s.vfs_dir + "/" + info["cutBanks"]
         cover = self.far_cover(key, info)
         if cover:
             out["cover"] = cover
@@ -12922,6 +12936,42 @@ class Connection:
             self.s.hm_committed.remove(key)
         self.s.hm_committed.append(key)
         self.s.evict_heightmaps()
+        self._rim_signature = None
+        self._update_rim()
+
+    def _update_rim(self):
+        """Only after a commit or a settled selection. Coalesce changes
+        while sampling local photos and discard superseded results."""
+        from cliffsettings import SETTINGS
+        if (not SETTINGS.projected or getattr(self.s, "near_visual", None) != "detail"
+                or self.block is None or self.closing):
+            return
+        if getattr(self, "_rim_busy", False):
+            self._rim_again = True
+            return
+        aid, block = self.active, self.block
+        parts = list(farfield.rim_segments(block, self.shown, self.s.tiles, aid))
+        signature = sorted((side, at, ti.tile.key, ti.texture, id(ti.grid)) for side, at, ti in parts)
+        if signature == getattr(self, "_rim_signature", None) or not parts:
+            return
+        self._rim_busy = True
+
+        async def send_profile():
+            try:
+                sides = await asyncio.to_thread(farfield.rim_profile, block, parts, self.s.out_dir)
+                if self.active == aid and self.block == block and not self.closing and not self._rim_again:
+                    self.send(dict(type="terrain_rim", anchorId=aid, cx=block.cx, cy=block.cy, sides=sides))
+                    self._rim_signature = signature
+            except Exception:
+                log.exception("optional terrain rim of %s", block)
+            finally:
+                self._rim_busy = False
+                if self._rim_again:
+                    self._rim_again = False
+                    self._update_rim()
+
+        self._rim_again = False
+        self.spawn(send_profile())
 
     def behind(self):
         """Is the world behind the driving player? The next block asked CATCHUP_AFTER_S ago and not answered yet (still
@@ -14413,6 +14463,7 @@ class Connection:
                 far.dirty = False
                 n = far.shown_count(self.active)
                 self.send(msgs.msg_far_done(anchor.id, n))
+                self._update_rim()
                 self.far_done_at = time.monotonic()
                 if self.map_view or self.map_open:
                     self.zoom_ref = self.eye    # (all shown at this eye's detail: the zoom rule's reference)

@@ -75,7 +75,7 @@ def projection_axes(positions, tris, labels):
         np.ascontiguousarray(tris, np.int64), np.ascontiguousarray(labels, np.int8))
 
 
-def terrain_colors(texture, uv, size, *, blur_m=PHOTO_BLUR_M):
+def terrain_colors(texture, uv, size, *, blur_m=PHOTO_BLUR_M, encoded=False):
     """Blur the tile's existing satellite DDS, sample south-up UV.
 
     Bake the macro photo field into existing vertices: no new GPU textures,
@@ -94,6 +94,10 @@ def terrain_colors(texture, uv, size, *, blur_m=PHOTO_BLUR_M):
                 and struct.unpack_from('<I', data, 128)[0] == 72):
             data = data[:128] + struct.pack('<I', 71) + data[132:]
         with Image.open(io.BytesIO(data)) as im:
+            if encoded:
+                # The local tint already uses the photo's 8-bit encoding.
+                # Sample it directly without filtering the whole tile.
+                return _sample_colors(np.asarray(im.convert('RGB')), uv, periodic=False)
             sigma = max(0.0, blur_m*im.width/max(size,1))
             rgb = fast._ef.cliff_far_photo_field(np.asarray(im.convert('RGB')), sigma)
     except (OSError, ValueError) as e:
@@ -213,3 +217,208 @@ def geometry(built, frame, terrain_uv, terrain_uv2, terrain_material, surface=No
     result={key:np.concatenate(values) for key,values in arrays.items()}
     result['material']=[terrain_material,*MATERIALS]
     return result
+
+
+PROJECTED = 'bne_sheer_ground'
+
+
+def _wall_weight(built, step, up):
+    import colormatch
+    # Reuse the full-resolution slopes from far_local_mesh, even on
+    # simplified tiles. The apron and feather are in metres across LODs.
+    x, y = np.rint(built.planar * (len(built.grid) - 1)).astype(np.intp).T
+    core = np.zeros(built.grid.shape, bool)
+    steep = up < .38
+    core[y[steep], x[steep]] = True
+    apron = colormatch.dilate(core, max(1, round(22. / step)))
+    field = colormatch.dt_blur(apron[:, :, None], max(1., 12. / step))
+    coverage = np.clip((field[y, x, 0] - .045) / .82, 0., 1.)
+    # Neighbouring tiles can have different interiors and grid steps.
+    # At the shared edge trust the slope itself, then ease into the apron.
+    edge = np.minimum(built.planar, 1 - built.planar).min(axis=1) * built.size
+    blend = np.clip(edge / 22., 0., 1.)
+    # Keep the same 2x stretch threshold as the streamed rock, including
+    # narrow ledges too small to survive the blurred coverage mask alone.
+    wall = np.clip((.89 - up) / .39, 0., 1.)
+    coverage = np.maximum(coverage, np.clip((.66 - up) / .16, 0., 1.))
+    return (wall + blend * (coverage - wall)) * np.clip((.99 - up) / .22, 0., 1.)
+
+
+def _ledge_weight(built, step, up):
+    """Recover short outcrops missed by averaged normals on the two finest grids."""
+    import sheerrock
+    # The near detector tests the steepest corner, so opposite sides
+    # of a narrow fold do not cancel. Require several cells at 2x stretch.
+    rise = sheerrock._rise_squared(built.grid)
+    if np.count_nonzero(rise >= 3. * step * step) < 8:
+        return None
+    # Like the near skin, share the strongest incident slope at each
+    # vertex. Work on the small grid before gathering the mesh indices.
+    z = np.pad(rise, 1)
+    peak = np.maximum.reduce((z[:-1, :-1], z[1:, :-1], z[:-1, 1:], z[1:, 1:]))
+    x, y = np.rint(built.planar * (len(built.grid) - 1)).astype(np.intp).T
+    corner = step / np.sqrt(step * step + peak[y, x])
+    # Protect level shelves and the roadway at the lip of a cutting.
+    weight = np.clip((.99 - up) / .21, 0., 1.) * np.clip((.61 - corner) / .11, 0., 1.)
+    # A single steep cell can paint an entire edge even when the adjacent
+    # tile is gentle enough to have no rock pass. At the perimeter feather
+    # by the actual vertex slope. Keep full coverage at 2x stretch.
+    last = len(built.grid) - 1
+    edge = (x == 0) | (y == 0) | (x == last) | (y == last)
+    fade = np.clip((.56 - up[edge]) / .06, 0., 1.)
+    # Opposite LODs can disagree on the normal at the same ledge.
+    # The uphill run along their shared edge is independent of each
+    # tile's interior. Retain detail below it even on a smoothed tile.
+    i, j = x[edge], y[edge]
+    dx = (j == 0) | (j == last)
+    dy = ~dx
+    high = np.maximum(built.grid[np.minimum(j + dy, last), np.minimum(i + dx, last)],
+                      built.grid[np.maximum(j - dy, 0), np.maximum(i - dx, 0)])
+    grade = (high - built.grid[j, i]) / step
+    weight[edge] *= np.maximum(fade * fade, np.clip((grade - .65) / .85, 0., 1.))
+    # A fine vertex halfway along a coarse edge also needs the
+    # interpolated *material* of its endpoints. Only use parent edges
+    # that have actually been straightened, never a natural ridge.
+    if built.sink is not None and built.size == 128 and step == 2:
+        field = np.zeros_like(built.grid)
+        field[j, i] = weight[edge]
+        for axis, origin in enumerate(built.pos[:2]):
+            side = 0 if origin % (2 * built.size) == 0 else -1
+            h = built.grid[:, side] if axis == 0 else built.grid[side]
+            w = field[:, side] if axis == 0 else field[side]
+            if np.array_equal(h[1::2], .5 * (h[:-2:2] + h[2::2])):
+                w[1::2] = .5 * (w[:-2:2] + w[2::2])
+        weight[edge] = field[j, i]
+    return weight
+
+
+def _ledge_uv(built, ids, step):
+    """Flatten short, folded cuts as one patch. A separate wall axis for
+    every turn leaves triangular seams. Give long uphill edges more
+    texture space at the expense of their shorter neighbours. Pin the
+    perimeter so both LODs interpolate the same texture on a shared edge.
+    """
+    grid = built.grid
+    x, y = np.rint(built.planar[ids] * (len(grid) - 1)).astype(np.intp).T
+    interior = (x > 0) & (y > 0) & (x < len(grid) - 1) & (y < len(grid) - 1)
+    x, y = x[interior], y[interior]
+    h = grid[y, x]
+    heights = grid[y[:, None] + [0, 0, -1, 1], x[:, None] + [-1, 1, 0, 0]]
+    rise = heights - h[:, None]
+    lengths = np.sqrt(step * step + rise * rise)
+    # At most .2 cells per component. Even a right triangle with all
+    # three corners displaced towards its centre cannot fold over.
+    offset = np.clip(.35 * (lengths[:, ::2] - lengths[:, 1::2]), -.2 * step, .2 * step)
+    # Keep coordinates small for float UVs, using the same phase across
+    # the anchor's tiles. These cuts have much less relief than full walls.
+    period = 40.
+    uv = built.positions[ids, :2] + np.remainder(built.pos[:2], period)
+    uv[interior] += offset
+    return uv / period
+
+
+def projected(built, frame, uv, uv2, material, surface, texture):
+    """Use the existing far surface beyond the streamed wall, never its skirts."""
+    import fast
+    import sheerrock
+    import cliffcolors
+    if surface is None or texture is None or built.grid is None or len(built.grid) < 2 or abs(frame.lat0) >= 75:
+        return None
+    step = built.size / (len(built.grid) - 1)
+    if not 0 < step <= 16:
+        return None
+    up = built.normals[:, 2]
+    core = up < 1 / 3
+    steep = up < .5
+    broad = np.count_nonzero(core) >= 8 and np.count_nonzero(steep) >= 16
+    # Keep gentle ground on the cheap path. A localised road cut can
+    # have a very steep face but only one steep *smoothed* normal.
+    if not broad and (step > 4 or not steep.any()):
+        return None
+    fast.require(CLIFF_KERNEL, "distant cliff projection")
+    weight = _wall_weight(built, step, up) if broad else _ledge_weight(built, step, up)
+    if weight is None:
+        return None
+    p = np.ascontiguousarray(built.positions, float)
+    t = np.ascontiguousarray(built.tris, np.int64)
+    # Restrict geographic conversion and land-cover sampling to the
+    # candidate triangles. Include all three corners for exclusions.
+    active = weight > 0
+    a, b, c = t.T
+    idx = np.flatnonzero(active[a] | active[b] | active[c])
+    if len(idx) < 48:
+        return None
+    sample = np.flatnonzero(np.bincount(t[idx].ravel()))
+    lat, lon, height = frame.enu_to_geodetic(*(p[sample] + built.pos).T)
+    cover, complete = surface.classes(lat, lon, fetch=False)
+    if not complete:
+        import revisit
+        revisit.fault(here=True)
+    # A top-down forest label can include a wall. Exclude water, buildings,
+    # crops, snow and unknown land cover from the surrounding apron.
+    eligible = np.zeros(len(p), bool)
+    eligible[sample] = np.isin(cover, (*EXPOSED_CLASSES, FOREST_CLASS))
+    if broad:
+        if np.count_nonzero(core & eligible) < 8 or np.count_nonzero(steep & eligible) < 16:
+            return None
+    elif not np.any(steep & eligible) or np.count_nonzero((weight >= .5) & eligible) < 8:
+        return None
+    weight[~eligible] = 0.
+    # Skirts have zero horizontal area. Preserve the original photo UVs
+    # there and on triangles that touch an excluded ground class.
+    a, b, c = t[idx].T
+    x, y = p[:, 0], p[:, 1]
+    real = (x[b] - x[a]) * (y[c] - y[a]) > (x[c] - x[a]) * (y[b] - y[a]) + 1.e-5
+    labels = np.full(len(t), -1, np.int8)
+    labels[idx[real & eligible[a] & eligible[b] & eligible[c]]] = 0
+    weight[fast._ef.cliff_far_boundaries(p, t, labels)] = 0.
+    idx = idx[(labels[idx] == 0) & ((weight[a] > 0) | (weight[b] > 0) | (weight[c] > 0))]
+    if len(idx) < 48 or len(idx) == len(t):
+        return None
+    ground_mask = np.ones(len(t), bool)
+    ground_mask[idx] = False
+    ids, tris = sheerrock._compact(t[idx].ravel())
+    tris = tris.reshape(-1, 3)
+    normals = built.normals[ids]
+    weight = weight[ids]
+    rgb = terrain_colors(texture, uv[ids], built.size, blur_m=0, encoded=not broad)
+    if rgb is None:
+        return None
+    pos = p[ids]
+    local = np.searchsorted(sample, ids)
+    lat, lon, height = lat[local], lon[local], height[local]
+    if not broad and np.max(np.ptp(pos[tris, 2], axis=1)) <= 6 * step:
+        vtx, rock, chart = np.arange(len(ids)), tris, _ledge_uv(built, ids, step)
+    else:
+        vtx, rock, chart = sheerrock.chart(pos, tris, normals, lat, lon, height, np.zeros_like(pos), join=not broad)
+    photo = cliffcolors.srgb(rgb) * 255 if broad else rgb
+    gain = weight[:, None]
+    # The rock layer uses a 1.6 multiplier, so 128 gives a tint of
+    # roughly 205 on the same 255 scale as the near skin.
+    if broad:
+        bands, _, _ = sheerrock.mineral(lat, lon, height)
+        target = 128. * bands[:, None]
+    else:
+        # Narrow cuts sit among trees and grass. Preserve their local
+        # colour and illumination as the detail rises out of the photo.
+        # Only sustained steep slopes approach the main wall's albedo.
+        target = 128.
+        light = np.clip((.59 - normals[:, 2:3]) / .28, .12, 1.)
+        # Normals are one-sided at the perimeter. Use the local photo's
+        # tint there so a change in tessellation cannot brighten one side.
+        edge = built.planar[ids]
+        light[((edge == 0) | (edge == 1)).any(axis=1)] = .12
+        gain = gain * light
+    tint = np.rint(photo * (1 - gain) + gain * target)
+    colors = np.full((len(ids), 4), 255, np.uint8)
+    colors[:, :3] = np.clip(tint, 0, 255)
+    fade = np.column_stack((.5 * weight, np.full(len(ids), .5)))
+    ground, remap = sheerrock._compact(t[ground_mask].ravel())
+    return dict(positions=np.vstack((p[ground], pos[vtx])),
+                normals=np.vstack((built.normals[ground], normals[vtx])),
+                tris=np.vstack((remap.reshape(-1, 3), rock + len(ground))),
+                uvs=np.vstack((uv[ground], chart)), uvs2=np.vstack((uv2[ground], fade[vtx])),
+                tangent_uvs=np.vstack((built.planar[ground], chart)),
+                colors=np.vstack((np.full((len(ground), 4), 255, np.uint8), colors[vtx])),
+                material=[material, PROJECTED],
+                tri_materials=np.repeat([0, 1], [len(t) - len(idx), len(idx)]))

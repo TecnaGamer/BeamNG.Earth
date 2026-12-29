@@ -156,6 +156,24 @@ class FormatTest(unittest.TestCase):
         a = cdae.mesh_arrays(d["meshes"][0])
         np.testing.assert_array_equal(a["tverts2"], a["tverts"])
 
+    def test_plain_uv2_offsets_disambiguate_identical_vectors(self):
+        pos, uv, tri = dae.grid(2, 1.0)
+        part = dict(positions=pos, tris=tri, uvs=uv, uvs2=uv)
+        spans = []
+        raw = cdae.encode(**part, parts=[part], packed=False, uv2_spans=spans)
+        self.assertEqual(raw, cdae.encode(**part, parts=[part], packed=False))
+        self.assertEqual(len(spans), 2)
+        changed = bytearray(raw)
+        for at, count in spans:
+            self.assertEqual(count, len(pos) // 3)
+            changed[at:at+8*count] = bytes(8*count)
+        for mesh in cdae.decode(changed)["meshes"]:
+            arrays = cdae.mesh_arrays(mesh)
+            self.assertTrue(arrays["tverts"].any())
+            self.assertFalse(arrays["tverts2"].any())
+        with self.assertRaises(cdae.CdaeError):
+            cdae.encode(**part, packed=True, uv2_spans=[])
+
     def test_only_used_materials_listed(self):
         # the engine makes a material instance for every material a shape lists when it loads it: a shape lists the
         # ones its levels use, in the given order, each primitive pointing at its own (2026-10-20)

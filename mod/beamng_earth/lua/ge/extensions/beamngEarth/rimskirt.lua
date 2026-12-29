@@ -3,11 +3,13 @@
 -- shows through the gap at the block's edge.
 --
 -- Each side is a copy of a prebuilt template (tools/make_rim_template.py: rim_<N>.cdae + rim_<N>.json) with its
--- vertices, colours, normals and bounds written in place: no mesh is built here. Colour (format 2, tq566-rimcolour):
+-- vertices, UVs, colours, normals and bounds written in place: no mesh is built here. Colour (format 2, tq566-rimcolour):
+-- the block photo's edge samples when present (terraincache.write_photo), on one small sRGB map shared
+-- by all four sides, with the same vertex colours kept for a failed map write. Without photo samples use
 -- per slot the neighbouring square's ground colour (GROUND_RGB by the .ter's own material names) fading to the side's
 -- mean ground colour at the outer edge, both desaturated RIM_DESAT_PCT % toward their luma, the curtain 15 % darker;
 -- roads a neutral grey (see M.palette, M.sideColour).
--- Per slot along a side: the ring square (horizontal, its inner heights carried flat to the block's outer edge, inset
+-- Per slot along a side: the ring square (following the adjacent slope when the photo carries edge colours, inset
 -- INSET m), a curtain down to zBase - DROP on the outer edge, and on S/N slots 0 and N-1 a return curtain facing W/E.
 -- A slot whose neighbouring real square is a hole (material 255), and W/E slots 0 and N-1 (the corners belong to
 -- S/N), collapse to one point.
@@ -16,8 +18,8 @@
 -- be:reloadCollision or touches Forest.
 -- Flag off: core never requires this module (PART 2 wiring), so nothing here runs, allocates or touches files. The
 -- module allocates nothing at load: ffi buffers, templates and the material come with the first piece.
--- Disk: 8 pooled files in POOL_DIR (MAX_POOL_BYTES, WRITE_CAP_BYTES below); clear(true) (level end, setting off) and
--- sweepPool (setting on) delete them, so nothing stays between runs but a crash's, swept at the next turn-on; a file
+-- Disk: one 32 KiB DDS (+ a replacement during a swap) and 8 pooled shapes in POOL_DIR.
+-- clear(true) (level end, setting off) and sweepPool (setting on) delete them, so nothing stays between runs but a crash's, swept at the next turn-on; a file
 -- that cannot be deleted stays counted in the bound. Volume: ~3.8 MB per block load at N = 2048 (4 sides), ~160 MB per
 -- 8-minute drive over the same 8 files; footprint <= ~8.6 MB.
 --
@@ -35,6 +37,9 @@ M.INSET = 0.01                -- m: the outer edge inside the block's edge
 M.DROP = 8                    -- m: the curtain's bottom below zBase
 M.HOLE = 255
 M.SIDES = { 'S', 'N', 'W', 'E' }
+-- The optional cut banks share the same ownership, visibility and write budgets.
+-- They use their own material and never occupy a row in the rim atlas.
+local PARTS = { 'S', 'N', 'W', 'E', 'banks' }
 M.SIZES = { [512] = true, [1024] = true, [2048] = true }
 M.TEMPLATE_DIR = '/levels/beamng_earth/art/shapes/beamngEarth/rim/'
 M.POOL_DIR = '/temp/beamngEarth/rim/'
@@ -45,8 +50,8 @@ M.COLOR = '1 1 1 1'           -- baseColorFactor: the vertex colours carry the g
 M.TER_DIR = '/temp/beamngEarth/'
 M.TER_NAMES = { '^hm_%d+_%-?%d+_%-?%d+_%d+%.ter$', '^hm_%d+_%-?%d+_%-?%d+_%d+_wet%.ter$' }
 M._rimPending = false         -- cached: work waits (core's beginFrame demand; ctx.onPending mirrors it)
--- Disk caps (tq566 owner requirement: no ~150 MB of placeholder churn per drive). The pool is 8 fixed paths (4 sides x
--- a/b, overwritten in place), so its footprint is at most 8 files + one .tmp: 9 x 951,375 B at N = 2048 (~8.6 MB).
+-- Disk caps (tq566 owner requirement: no ~150 MB of placeholder churn per drive). The pool is 10 fixed paths (4 sides + banks x
+-- a/b, overwritten in place), so its footprint is at most 10 files + one .tmp (<10 MB at N = 2048).
 -- MAX_POOL_BYTES is the enforced backstop (a write that would pass it is refused); the write rate is capped too: a side
 -- whose content equals the retired generation's same side reuses that object (no write), and past WRITE_CAP_BYTES in the
 -- last WRITE_WINDOW_MS the queued sides wait (deferred, never dropped; state().deferring).
@@ -203,6 +208,128 @@ function M.sideColour(side, N, mat, pal)
 end
 
 ------------------------------------------------------------------------------------------
+-- Read just the fixed header and four pairs of 3 KiB RGB lines, once per build. Restrict the base
+-- to the installed .ter's own block and session, including a rewet and a later photo revision.
+local function photoHeader(f)
+  local width
+  local head = f:read(2)
+  if head == '\255\216' then
+    local tag = f:read(4)
+    if tag == '\255\224\0\16' then
+      local jfif = f:read(14)
+      if not jfif or jfif:sub(1, 4) ~= 'JFIF' then return end
+      tag = f:read(4)
+    end
+    if tag == '\255\239\48\10' then width = 3072
+    elseif tag == '\255\239\96\10' then width = 6144
+    else return end
+  elseif head == '\137P' then
+    if f:read(6) ~= 'NG\r\n\26\n' or f:read(8) ~= '\0\0\0\13IHDR' then return end
+    f:read(17)
+    local tag = f:read(8)
+    if tag == '\0\0\48\8bnER' then width = 3072
+    elseif tag == '\0\0\96\8bnER' then width = 6144
+    else return end
+  else return end
+  if f:read(8) ~= (width == 6144 and 'BNERIM02' or 'BNERIM01') then return end
+  local edges = {}
+  for _, side in ipairs(M.SIDES) do
+    local line = f:read(width)
+    if not line or #line ~= width then return end
+    edges[side] = line
+  end
+  return edges
+end
+
+function M.readPhoto(base, ter, session, open)
+  if type(base) ~= 'string' or #base > 256 or not M.validTerPath(ter, session) then return end
+  local stem = ter:match('^(.+/hm_%d+_%-?%d+_%-?%d+_)')
+  if not stem or base:sub(1, #stem) ~= stem then return end
+  local name, ext = base:sub(#stem + 1):match('^(base[%w_]*)%.(%a+)$')
+  if (ext ~= 'jpg' and ext ~= 'png') or not (name == 'base' or name == 'base_q'
+      or name:match('^base_[rg]%d+$')) then return end
+  local f = (open or io.open)(base, 'rb')
+  if not f then return end
+  local ok, edges = pcall(photoHeader, f)
+  f:close()
+  if ok then return edges end
+end
+
+local function edgeColour(line, i, N)
+  local at = 1 + 3 * min(1023, floor(i * 1024 / N))
+  return pack(line:byte(at, at + 2))
+end
+
+-- Two adjacent scanlines per side. A single mip keeps filtering within a side even at
+-- grazing angles. DX10 R8G8B8A8_UNORM_SRGB (29), texture2D (3), pitch 4096.
+-- Stored in the rim pool only while needed. No full terrain texture decode or upload.
+function M.edgeDDS(edges)
+  local header = ffi.new('uint32_t[37]')
+  header[0], header[1], header[2] = 0x20534444, 124, 0x100F
+  header[3], header[4], header[5], header[7] = 8, 1024, 4096, 1
+  header[19], header[20], header[21], header[27] = 32, 4, 0x30315844, 0x1000
+  header[32], header[33], header[35] = 29, 3, 1
+  -- Both formats use the same UV layout. A cached single-line photo
+  -- can refresh to a paired photo without rebuilding any geometry.
+  local pixels = ffi.new('uint32_t[8192]')
+  for row, side in ipairs(M.SIDES) do
+    local line = edges[side]
+    assert(#line == 3072 or #line == 6144, 'rim scanline size')
+    local rgb = ffi.cast('const uint8_t*', line)
+    local base = (row - 1) * 2048
+    for i = 0, #line / 3 - 1 do
+      local at = 3 * i
+      pixels[base + i] = pack(rgb[at], rgb[at + 1], rgb[at + 2])
+    end
+    if #line == 3072 then ffi.copy(pixels + base + 1024, pixels + base, 4096) end
+  end
+  return ffi.string(header, 148) .. ffi.string(pixels, 32768)
+end
+
+-- The template already has a full UV0 stream. Its mapping depends only on the
+-- side and template, so compute it once. Sample row centres and clamp at the ends
+-- to avoid wrapping to the opposite corner. Corner order matches planSide.
+function M.edgeUV(t, side)
+  t.uv = t.uv or {}
+  if t.uv[side] then return t.uv[side] end
+  local N, vmap, v = t.N, t.vmap
+  assert(M.SIZES[N] and t.nv == 4 * M.quadCount(N), 'rim UV size')
+  for i, name in ipairs(M.SIDES) do if side == name then v = (2 * i - 1.5) / 8 end end
+  local uv = ffi.new('float[?]', t.nv * 2)
+  local function put(k, u)
+    local j = 2 * (vmap and vmap[k + 1] or k)
+    uv[j], uv[j + 1] = u, v
+  end
+  local function quad(q, a, b, c, d)
+    local k = 4 * q
+    put(k, a); put(k + 1, b); put(k + 2, c); put(k + 3, d)
+  end
+  local function inner(k)
+    uv[2 * (vmap and vmap[k + 1] or k) + 1] = v + 0.125
+  end
+  for i = 0, N - 1 do
+    local a, b = max(0.5 / 1024, i / N), min(1023.5 / 1024, (i + 1) / N)
+    local top = M.quadIndex(i, 0, N)
+    if side == 'S' or side == 'N' then quad(top, a, b, b, a)
+    else quad(top, a, a, b, b) end
+    -- Only the two top vertices touching the driveable block use
+    -- the inner line. The outside curtain stays on the outer row.
+    local k = top * 4
+    if side == 'S' then inner(k + 2); inner(k + 3)
+    elseif side == 'N' then inner(k); inner(k + 1)
+    elseif side == 'W' then inner(k + 1); inner(k + 2)
+    else inner(k); inner(k + 3) end
+    if side == 'S' or side == 'E' then quad(top + 1, a, b, b, a)
+    else quad(top + 1, b, a, a, b) end
+    if i == 0 or i == N - 1 then
+      local u = i == 0 and a or b
+      quad(top + 2, u, u, u, u)
+    end
+  end
+  t.uv[side] = ffi.string(uv, t.nv * 8)
+  return t.uv[side]
+end
+
 -- plan (pure): one side's corners, in the block's local frame (x - x0, y - y0, z - zBase)
 
 -- Writes template quad q's corners a, b, c, d (CCW from its front) and its face normal into pos / nrm (0-based float
@@ -213,12 +340,26 @@ local function putVert(pos, nrm, vmap, k, x, y, z, nx, ny, nz)
   pos[3 * s], pos[3 * s + 1], pos[3 * s + 2] = x, y, z
   nrm[3 * s], nrm[3 * s + 1], nrm[3 * s + 2] = nx, ny, nz
 end
-local function putQuad(pos, nrm, vmap, q, ax, ay, az, bx, by, bz, cx, cy, cz, dx, dy, dz)
-  local ux, uy, uz = bx - ax, by - ay, bz - az
-  local vx, vy, vz = dx - ax, dy - ay, dz - az
-  local nx, ny, nz = uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx
-  local l = sqrt(nx * nx + ny * ny + nz * nz)
-  if l > 0 then nx, ny, nz = nx / l, ny / l, nz / l else nx, ny, nz = 0, 0, 1 end
+-- A photo strip is part of the hillside. Light its lip and curtain like the adjacent
+-- ground, even when the geometrical face is vertical. Use the same normals for the lip and curtain.
+local function slope(side, sq, scale, hq, ia, ib)
+  local inner = hq.inner
+  local along = (hq[ia] - hq[ib]) * scale / sq
+  local across = ((inner[ia] - hq[ia]) + (inner[ib] - hq[ib])) * 0.5 * scale / sq
+  -- The second scanline is always one sample west or south of the lip's inner edge.
+  local z = 1 / sqrt(1 + across * across + along * along)
+  if side == 'S' or side == 'N' then return along * z, across * z, z end
+  return across * z, along * z, z
+end
+
+local function putQuad(pos, nrm, vmap, q, ax, ay, az, bx, by, bz, cx, cy, cz, dx, dy, dz, nx, ny, nz)
+  if not nx then
+    local ux, uy, uz = bx - ax, by - ay, bz - az
+    local vx, vy, vz = dx - ax, dy - ay, dz - az
+    nx, ny, nz = uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx
+    local l = sqrt(nx * nx + ny * ny + nz * nz)
+    if l > 0 then nx, ny, nz = nx / l, ny / l, nz / l else nx, ny, nz = 0, 0, 1 end
+  end
   local k = 4 * q
   putVert(pos, nrm, vmap, k, ax, ay, az, nx, ny, nz)
   putVert(pos, nrm, vmap, k + 1, bx, by, bz, nx, ny, nz)
@@ -240,10 +381,82 @@ local function putCol(col, vmap, q, c0, c1, c2, c3)
   end
 end
 
--- One side's geometry. p = { side, N, sq, maxH, col, cs }; hq / mat: 0-based arrays along the side's height / material
+-- A settled far selection can supply the actual outer line. Decode one
+-- side in its governed read unit. Reject malformed data before any FFI
+-- access and keep missing spans on the ordinary photo/grade fallback.
+local hexDigit = {}
+for i = 0, 15 do hexDigit[i + (i < 10 and 48 or 87)] = i end
+
+function M.profile(data, N, sq, base)
+  local count = N * sq / 2 + 1
+  if type(data) ~= 'string' or (sq ~= 1 and sq ~= 2) or #data ~= 2 * (4 * count + 3072) then return end
+  local z = ffi.new('float[?]', count + 768)
+  local buf = ffi.cast('uint8_t*', z)
+  for i = 0, #data / 2 - 1 do
+    local a, b = data:byte(2 * i + 1, 2 * i + 2)
+    a, b = hexDigit[a], hexDigit[b]
+    if not a or not b then return end
+    buf[i] = 16 * a + b
+  end
+  local line = {}
+  for i = 2, N - 2 do
+    local k = i * sq / 2
+    local a, b = z[floor(k)], z[math.ceil(k)]
+    if a > -16000 and a < 16000 and b > -16000 and b < 16000 then line[i] = (a + b) * 0.5 - base end
+  end
+  return line, ffi.string(z + count, 3072)
+end
+
+function M.matchEdge(edge, rgb)
+  if not rgb or #edge ~= 6144 then return edge end
+  local out = ffi.new('uint8_t[3072]')
+  ffi.copy(out, rgb, 3072)
+  for i = 0, 3069, 3 do
+    if out[i] + out[i+1] + out[i+2] == 0 then
+      out[i], out[i+1], out[i+2] = edge:byte(i+1, i+3)
+    end
+  end
+  return ffi.string(out, 3072) .. edge:sub(3073)
+end
+
+-- Continue the last terrain square to the lip. A horizontal shelf exposes the
+-- neighbouring tile's vertical skirt on rising ground. Limit sharp grade
+-- changes and keep the shared corner vertices fixed on both incident sides.
+local function border(hq, i, outer, scale, sq)
+  if outer then return hq.inner[i] end
+  -- Avoid doubling an isolated spike when extrapolating the missing
+  -- north/east sample. Only extend a steep grade its neighbours support.
+  local d = hq[i] - hq.inner[i]
+  if math.abs(d) * scale > sq / 2 then
+    local a, b = hq[i - 1] - hq.inner[i - 1], hq[i + 1] - hq.inner[i + 1]
+    d = max(min(0, a, b), min(max(0, a, b), d))
+  end
+  return hq[i] + d
+end
+
+local function lip(hq, i, N, h, scale, sq, outer)
+  if i <= 1 or i >= N - 1 then return h end
+  local q
+  -- The finest neighbouring tile samples the block's two-metre lattice.
+  if sq == 1 and i % 2 == 1 then
+    q = (border(hq, i - 1, outer, scale, sq) + border(hq, i + 1, outer, scale, sq)) * 0.5
+  else
+    q = border(hq, i, outer, scale, sq)
+  end
+  -- Never clip the measured south/west heights to an estimated grade.
+  if outer then return q * scale end
+  local rise = q * scale - h
+  -- On rising N/E ground the far skirt can show through by up to two
+  -- height quanta from rounding the three samples of a straight slope.
+  -- Limit the overlap to a fraction of the rise and 1/16 of a square.
+  if rise > 0 then rise = rise + min(2 * scale, rise * 0.25, sq / 16) end
+  return max(0, min(65535 * scale, h + max(-3 * sq, min(3 * sq, rise))))
+end
+
+-- One side's geometry. p = { side, N, sq, maxH, col, cs, edge }; hq / mat: 0-based arrays along the side's height / material
 -- line (.ter u16 samples, material bytes); heights z = hq * maxH / 65536 above zBase, in doubles (float32 on store).
--- col (optional): a uint32 array, one packed RGBA per stored vertex, written with cs (M.sideColour) for every vertex
--- of the range, collapsed ones included (the per-N buffer is shared: nothing stale stays). Per real slot the ring
+-- col (optional): a uint32 array, one packed RGBA per stored vertex, written with the photo edge or cs (M.sideColour) for every vertex
+-- of the range, collapsed ones included (the per-N buffer is shared: nothing stale stays). In palette mode the ring
 -- square's inner corners take its neighbour's colour (pal), its outer corners the side's far colour, the curtain the
 -- outer shade (dark), a return curtain dark(inner) to dark(outer); a road slot is grey on both edges; a collapsed slot
 -- is far everywhere.
@@ -251,9 +464,13 @@ end
 -- the same buffers byte for byte). Returns (real slots drawn, slots collapsed) of the range.
 function M.planSide(p, hq, mat, pos, nrm, vmap, s0, s1)
   local side, N, sq, scale = p.side, p.N, p.sq, p.maxH / 65536
-  local ins, zb, far = M.INSET, -M.DROP, N * sq - M.INSET
+  -- Align the whole perimeter, including the corner returns. Moving
+  -- individual quads would open a crack at a missing span.
+  local ins = p.aligned and 0 or M.INSET
+  local zb, far = -M.DROP, N * sq - ins
   local real, collapsed = 0, 0
   local ns = side == 'S' or side == 'N'
+  local outer = side == 'S' or side == 'W'
   local col, cs = p.col, p.cs
   local pcol, pdcol, proad = cs and cs.pal.col, cs and cs.pal.dcol, cs and cs.pal.road
   local cF, cdF, cG, cdG = cs and cs.F, cs and cs.dF, cs and cs.G, cs and cs.dG
@@ -264,8 +481,30 @@ function M.planSide(p, hq, mat, pos, nrm, vmap, s0, s1)
     local hole = not isReal or M.isHole(m)
     local qh, qc = M.quadIndex(s, 0, N), M.quadIndex(s, 1, N)
     local qr = (s == 0 or s == N - 1) and M.quadIndex(s, 2, N) or nil
+    local nx, ny, nz
+    local oa, ob = ha, hb
+    if p.edge and hq.inner and not hole then
+      nx, ny, nz = slope(side, sq, scale, hq, ia, ib)
+      -- A missing span or an implausible cliff (e.g. provisional
+      -- grading far above the cut) keeps the bounded local estimate.
+      local a, b = p.outer and p.outer[ia], p.outer and p.outer[ib]
+      oa = a and math.abs(a - ha) <= 16 * sq and a or lip(hq, ia, N, ha, scale, sq, outer)
+      ob = b and math.abs(b - hb) <= 16 * sq and b or lip(hq, ib, N, hb, scale, sq, outer)
+    end
     if col then
-      if hole then
+      if p.edge then
+        -- Both slots use the same colour at a shared vertex. Continue it down the curtain
+        -- so there is no dark stripe at its lip, including where a road crosses the edge.
+        local a, b = edgeColour(p.edge, s, N), edgeColour(p.edge, s + 1, N)
+        if ns then putCol(col, vmap, qh, a, b, b, a)
+        else putCol(col, vmap, qh, a, a, b, b) end
+        if side == 'S' or side == 'E' then putCol(col, vmap, qc, a, b, b, a)
+        else putCol(col, vmap, qc, b, a, a, b) end
+        if qr then
+          local c = s == 0 and a or b
+          putCol(col, vmap, qr, c, c, c, c)
+        end
+      elseif hole then
         local f = cF
         putCol(col, vmap, qh, f, f, f, f)
         putCol(col, vmap, qc, f, f, f, f)
@@ -297,23 +536,23 @@ function M.planSide(p, hq, mat, pos, nrm, vmap, s0, s1)
         if qr then collapseQuad(pos, nrm, vmap, qr, xa, yi, ha) end
       elseif side == 'S' then
         real = real + 1
-        putQuad(pos, nrm, vmap, qh, xa, yo, ha, xb, yo, hb, xb, yi, hb, xa, yi, ha)
-        putQuad(pos, nrm, vmap, qc, xa, yo, zb, xb, yo, zb, xb, yo, hb, xa, yo, ha)
+        putQuad(pos, nrm, vmap, qh, xa, yo, oa, xb, yo, ob, xb, yi, hb, xa, yi, ha, nx, ny, nz)
+        putQuad(pos, nrm, vmap, qc, xa, yo, zb, xb, yo, zb, xb, yo, ob, xa, yo, oa, nx, ny, nz)
         if s == 0 then        -- faces W
-          putQuad(pos, nrm, vmap, qr, xa, yi, zb, xa, yo, zb, xa, yo, ha, xa, yi, ha)
+          putQuad(pos, nrm, vmap, qr, xa, yi, zb, xa, yo, zb, xa, yo, oa, xa, yi, ha, nx, ny, nz)
         end
         if s == N - 1 then    -- faces E (slot 0 == N-1 never: N >= 512)
-          putQuad(pos, nrm, vmap, qr, xb, yo, zb, xb, yi, zb, xb, yi, hb, xb, yo, hb)
+          putQuad(pos, nrm, vmap, qr, xb, yo, zb, xb, yi, zb, xb, yi, hb, xb, yo, ob, nx, ny, nz)
         end
       else -- N
         real = real + 1
-        putQuad(pos, nrm, vmap, qh, xa, yi, ha, xb, yi, hb, xb, yo, hb, xa, yo, ha)
-        putQuad(pos, nrm, vmap, qc, xb, yo, zb, xa, yo, zb, xa, yo, ha, xb, yo, hb)
+        putQuad(pos, nrm, vmap, qh, xa, yi, ha, xb, yi, hb, xb, yo, ob, xa, yo, oa, nx, ny, nz)
+        putQuad(pos, nrm, vmap, qc, xb, yo, zb, xa, yo, zb, xa, yo, oa, xb, yo, ob, nx, ny, nz)
         if s == 0 then
-          putQuad(pos, nrm, vmap, qr, xa, yo, zb, xa, yi, zb, xa, yi, ha, xa, yo, ha)
+          putQuad(pos, nrm, vmap, qr, xa, yo, zb, xa, yi, zb, xa, yi, ha, xa, yo, oa, nx, ny, nz)
         end
         if s == N - 1 then
-          putQuad(pos, nrm, vmap, qr, xb, yi, zb, xb, yo, zb, xb, yo, hb, xb, yi, hb)
+          putQuad(pos, nrm, vmap, qr, xb, yi, zb, xb, yo, zb, xb, yo, ob, xb, yi, hb, nx, ny, nz)
         end
       end
     else
@@ -327,12 +566,12 @@ function M.planSide(p, hq, mat, pos, nrm, vmap, s0, s1)
         if qr then collapseQuad(pos, nrm, vmap, qr, xi, y, ha) end
       elseif side == 'W' then
         real = real + 1
-        putQuad(pos, nrm, vmap, qh, xo, ya, ha, xi, ya, ha, xi, yb, hb, xo, yb, hb)
-        putQuad(pos, nrm, vmap, qc, xo, yb, zb, xo, ya, zb, xo, ya, ha, xo, yb, hb)
+        putQuad(pos, nrm, vmap, qh, xo, ya, oa, xi, ya, ha, xi, yb, hb, xo, yb, ob, nx, ny, nz)
+        putQuad(pos, nrm, vmap, qc, xo, yb, zb, xo, ya, zb, xo, ya, oa, xo, yb, ob, nx, ny, nz)
       else -- E
         real = real + 1
-        putQuad(pos, nrm, vmap, qh, xi, ya, ha, xo, ya, ha, xo, yb, hb, xi, yb, hb)
-        putQuad(pos, nrm, vmap, qc, xo, ya, zb, xo, yb, zb, xo, yb, hb, xo, ya, ha)
+        putQuad(pos, nrm, vmap, qh, xi, ya, ha, xo, ya, oa, xo, yb, ob, xi, yb, hb, nx, ny, nz)
+        putQuad(pos, nrm, vmap, qc, xo, ya, zb, xo, yb, zb, xo, yb, ob, xo, ya, oa, nx, ny, nz)
       end
     end
   end
@@ -426,10 +665,13 @@ function M._tplBegin(bytes, sc, N)
     assert(type(o[f]) == 'table' and #o[f] == n, f)
     for k = 1, n do scalar(o[f][k], f, k) end
   end
-  for _, f in ipairs({ 'verts', 'colors', 'norms' }) do
-    local el = f == 'colors' and 4 or 12
+  for _, f in ipairs({ 'verts', 'tverts', 'colors', 'norms' }) do
+    local el = f == 'colors' and 4 or f == 'tverts' and 8 or 12
     local blob = el * nv
     local at = o[f]
+    -- cdae.MESH_VECTORS puts tverts directly after verts. The format-2 sidecar
+    -- predates UV patching. Derive the offset and check its vector header too.
+    if f == 'tverts' then at = o.verts + 12 * nv + #mpUint(nv) + 1 + (blob <= 65535 and 3 or 5) end
     assert(isInt(at, 8, L - blob), f .. ' blob out of range')
     -- its msgpack bin header (bin16 / bin32) states exactly this length
     local h       -- (the header's first byte, 1-based)
@@ -505,19 +747,20 @@ end
 -- The prepared template; pieces: the constant bytes between the patched fields (cut once here, so a side's patch
 -- copies none of them).
 function M._tplFinish(v)
-  local b, pieces, cur = v.bytes, {}, 1
+  local b, pieces, cur, defaultUV = v.bytes, {}, 1
   for _, p in ipairs(v.patches) do
     if p.len == 5 then
       pieces[#pieces + 1] = b:sub(cur, p.at + 1)            -- through the 0xca tag (0-based at)
       cur = p.at + 6
     else
+      if p.field == 'tverts' then defaultUV = b:sub(p.at + 1, p.at + p.len) end
       pieces[#pieces + 1] = b:sub(cur, p.at)
       cur = p.at + p.len + 1
     end
   end
   pieces[#pieces + 1] = b:sub(cur)
   return { bytes = b, N = v.N, nv = v.nv, patches = v.patches, vmap = (not v.ident) and v.vmap or nil,
-    pieces = pieces }
+    pieces = pieces, defaultUV = defaultUV }
 end
 
 -- Bounds in parts (buildSide's units; M.bounds runs them all): lo / hi over stored vertices [k0, k1), the centre and
@@ -563,7 +806,7 @@ end
 -- nv * 3 floats each, ffi float arrays), col (stored order, nv uint32 RGBA little-endian; nil: the template's
 -- placeholder colours, tests only) and the bounds written in. Written as is (M._replace takes the list): the file is
 -- never one string here.
-function M.patchParts(t, pos, nrm, lo, hi, c, sr, mr, col)
+function M.patchParts(t, pos, nrm, lo, hi, c, sr, mr, col, uv)
   local val = {
     shapeRadius = sr, tubeRadius = sr, meshRadius = mr,
     shapeCenter = c, meshCenter = c,
@@ -576,6 +819,8 @@ function M.patchParts(t, pos, nrm, lo, hi, c, sr, mr, col)
     if p.len == 5 then
       local v = val[p.field]
       parts[#parts + 1] = be32(p.k > 0 and v[p.k] or v)
+    elseif p.field == 'tverts' then
+      parts[#parts + 1] = uv or t.defaultUV
     elseif p.field == 'colors' then
       parts[#parts + 1] = col and ffi.string(col, p.len) or t.bytes:sub(p.at + 1, p.at + p.len)
     else
@@ -589,9 +834,9 @@ function M.patchParts(t, pos, nrm, lo, hi, c, sr, mr, col)
 end
 
 -- The template's bytes with pos / nrm / col and the bounds written in, as one string (tests, tools).
-function M.patchTemplate(t, pos, nrm, col)
+function M.patchTemplate(t, pos, nrm, col, uv)
   local lo, hi, c, sr, mr = M.bounds(pos, t.nv)
-  local out = table.concat(M.patchParts(t, pos, nrm, lo, hi, c, sr, mr, col))
+  local out = table.concat(M.patchParts(t, pos, nrm, lo, hi, c, sr, mr, col, uv))
   assert(#out == #t.bytes, 'patched length')
   return out
 end
@@ -622,6 +867,9 @@ end
 M.TER_LIST_MAX = 4 + 255 * 256  -- bytes of the listing read at most (255 names of 255 bytes)
 -- When building W, also gather E in the same seeks. The two columns straddle a row boundary:
 -- height N-1 then 0,1 of the next row, material N-2,N-1 then 0,1. Only the first W and last E stand alone.
+-- hq.inner stores the previous scanline (height index minus one). At S/W this is the
+-- actual hidden edge at 0, at N/E it is the interior sample for extrapolation.
+-- W column 0 is already in the paired read. Only E column N-2 adds a sample.
 function M.readTerLines(path, N, side, open, j0, j1, hq, mat, names, east)
   assert(M.validTerPath(path), 'ter path')
   assert(M.SIZES[N], 'N')
@@ -646,32 +894,54 @@ function M.readTerLines(path, N, side, open, j0, j1, hq, mat, names, east)
         local lo, hi = s:byte(2 * i + 1, 2 * i + 2)
         hq[j0 + i] = lo + 256 * hi
       end
+      if hq.inner then
+        local row = hl - 1
+        seek(H + 2 * (row * N + j0))
+        local more = f:read(2 * n)
+        assert(more and #more == 2 * n, 'ter short read')
+        for i = 0, n - 1 do
+          local lo, hi = more:byte(2 * i + 1, 2 * i + 2)
+          hq.inner[j0 + i] = lo + 256 * hi
+        end
+      end
       seek(Mo + ml * N + j0)
       s = f:read(n)
       assert(s and #s == n, 'ter short read')
       for i = 0, n - 1 do mat[j0 + i] = s:byte(i + 1) end
     elseif east then
       assert(side == 'W', 'paired columns require W')
+      local extra = hq.inner and 1 or 0
+      if hq.inner then east.hq.inner = east.hq.inner or {} end
       for j = j0, j1 == N and N or j1 - 1 do
         local first, last = j == 0, j == N
-        local hlen = (first or last) and 2 or 6
+        local hlen = (first or last) and 2 + 2 * extra or 6 + 2 * extra
         local mlen = (first or last) and 1 or 4
-        seek(H + 2 * (first and hl or j * N - 1))
+        seek(H + 2 * (first and hl - extra or j * N - 1 - extra))
         local heights = f:read(hlen)
         seek(Mo + (first and ml or j * N - 2))
         local materials = f:read(mlen)
         assert(heights and #heights == hlen and materials and #materials == mlen, 'ter short read')
         if not first then
-          east.hq[j - 1] = heights:byte(1) + 256 * heights:byte(2)
+          local at = 1 + 2 * extra
+          east.hq[j - 1] = heights:byte(at) + 256 * heights:byte(at + 1)
+          if hq.inner then east.hq.inner[j - 1] = heights:byte(1) + 256 * heights:byte(2) end
           east.mat[j - 1] = materials:byte(1)
         end
         if not last then
-          hq[j] = heights:byte(hlen - 1) + 256 * heights:byte(hlen)
+          local at = hlen
+          hq[j] = heights:byte(at - 1) + 256 * heights:byte(at)
+          if hq.inner then hq.inner[j] = heights:byte(at - 3) + 256 * heights:byte(at - 2) end
           mat[j] = materials:byte(mlen)
         end
       end
     else
       for j = j0, j1 - 1 do
+        if hq.inner then
+          seek(H + 2 * (j * N + hl - 1))
+          local more = f:read(2)
+          assert(more and #more == 2, 'ter short read')
+          hq.inner[j] = more:byte(1) + 256 * more:byte(2)
+        end
         seek(H + 2 * (j * N + hl))
         local s = f:read(2)
         assert(s and #s == 2, 'ter short read')
@@ -780,7 +1050,7 @@ end
 
 local function recompute()
   local cur = R.cur
-  setPending((cur ~= nil and #cur.queue > 0)
+  setPending((cur ~= nil and (#cur.queue > 0 or cur.refresh ~= nil))
     or (fullyBuilt(cur) and R.shown and retiredDue()))
 end
 
@@ -934,7 +1204,7 @@ end
 -- Every rim_* file in the pool folder that no object holds deleted (crash leftovers, a stray .tmp, a pool file from an
 -- earlier run): core calls it when the setting turns on, clear(true) at the level's end / setting off. Never creates
 -- the folder. Each deletion is checked: a file still there is counted in the footprint (R.leftover), so the hard bound
--- holds against it. When the folder cannot be listed, the pool's own 8 names (and format 1's) and their .tmp are
+-- holds against it. When the folder cannot be listed, the pool's own 10 names (and format 1's) and their .tmp are
 -- checked instead. Returns the files deleted.
 function M.sweepPool()
   if not (FS and FS.fileExists) then return 0 end
@@ -944,7 +1214,7 @@ function M.sweepPool()
   if not ok or type(found) ~= 'table' then
     warn('sweepList', 'pool folder not listed: its own names checked')
     found = {}
-    for _, side in ipairs(M.SIDES) do
+    for _, side in ipairs(PARTS) do
       for _, w in ipairs({ 'a', 'b' }) do
         -- (and format 1's names: rim_<side>_<a|b>.cdae)
         for _, p in ipairs({ M.poolPath(side, w), dir .. 'rim_' .. side .. '_' .. w .. '.cdae' }) do
@@ -956,6 +1226,7 @@ function M.sweepPool()
   end
   local held, ldir = {}, dir:lower()
   for p in pairs(R.holders) do held[p:lower()] = true end
+  if R.atlas then held[R.atlas.path:lower()] = true end
   local n = 0
   for _, p in ipairs(found) do
     local lp = type(p) == 'string' and p:lower()
@@ -992,6 +1263,56 @@ local function footprint()
   for _, n in pairs(R.onDisk) do s = s + n end
   for _, n in pairs(R.leftover) do s = s + n end
   return s
+end
+
+-- As for far-tile retextures, use a fresh name (the engine caches by path).
+-- Only the active map and its replacement can coexist. Both count against the
+-- same footprint and rolling write limits as the shapes.
+local function removeAtlas(path)
+  local n = R.onDisk[path]
+  R.onDisk[path] = nil
+  if not removeGone(path) then noteLeftover(path, n) end
+end
+
+local function setMap(m, path)
+  m:setField('baseColorMap', 0, path or '')
+  m:setField('vertColor', 0, path and '0' or '1')
+  assert(m:flush() ~= false, 'rim material flush failed')
+  assert(m:reload() ~= false, 'rim material reload failed')
+end
+
+local function switchAtlas(cur, edges)
+  if edges and cur.rgb then
+    for side, rgb in pairs(cur.rgb) do edges[side] = M.matchEdge(edges[side], rgb) end
+  end
+  local old = R.atlas
+  if not edges and not old then return true end
+  local m = objById(R.material)
+  if not m then return false end
+  local path
+  if edges then
+    if old and edges.S == old.edges.S and edges.N == old.edges.N and edges.W == old.edges.W
+        and edges.E == old.edges.E then return true end
+    local dds = M.edgeDDS(edges)
+    if footprint() + #dds > M.MAX_POOL_BYTES or windowBytes() + #dds > M.WRITE_CAP_BYTES then return false end
+    R.serial = (R.serial or 0) + 1
+    path = poolDir() .. 'rim_' .. cur.session .. '_' .. R.serial .. '.color.dds'
+    local ok, wrote = M._replace(path, dds)
+    if wrote > 0 then
+      R.writeLog[#R.writeLog + 1] = { t = now(), n = wrote }
+      R.written = R.written + wrote
+    end
+    if not ok then removeAtlas(path); return false end
+    R.onDisk[path] = #dds
+  end
+  if not pcall(setMap, m, path) then
+    pcall(setMap, m, old and old.path)
+    if path then removeAtlas(path) end
+    return false
+  end
+  R.atlas = path and { path = path, edges = edges } or nil
+  if old then removeAtlas(old.path) end
+  return true
 end
 
 local function readBytes(path)
@@ -1097,16 +1418,20 @@ function M.onInstall(info)
   local ok = type(info) == 'table' and type(info.session) == 'string' and M.validTerPath(info.terPath, info.session)
     and M.SIZES[info.N] and finite(info.sq) and info.sq > 0 and finite(info.x0) and finite(info.y0)
     and finite(info.zBase) and finite(info.maxH) and info.maxH > 0
-  -- every object of older generations goes now (a failed delete stays retired, its path held); the current one's are
-  -- hidden and retired until this one is shown
+  -- A photo-only refresh passes the current block itself. Keep its complete rim
+  -- visible until the replacement is ready, even if writes are being throttled.
+  local previous = info == R.cur and fullyBuilt(R.cur) and R.cur or nil
+  -- Retire the current objects. Hide immediately if their geometry may be stale.
   R.retired = deleteAll(R.retired)
   local old = R.cur
   if old then
-    for _, side in ipairs(M.SIDES) do
+    for _, side in ipairs(PARTS) do
       local e = old.sides[side]
       if e and e.id then
         local o = objById(e.id)
-        if o then setHidden(o, true); R.retired[#R.retired + 1] = e
+        if o then
+          if not previous then setHidden(o, true) end
+          R.retired[#R.retired + 1] = e
         else release(e) end
       elseif owns(e) then           -- (pending: released; a half-registered object: deleted or kept retired)
         if not deleteObj(e) then R.retired[#R.retired + 1] = e end
@@ -1123,9 +1448,19 @@ function M.onInstall(info)
   end
   R.cur = {
     gen = R.gen, session = info.session, aid = info.aid, terPath = info.terPath, N = info.N, sq = info.sq,
+    base = info.base, previous = previous, profile = info.profile,
+    -- Only an in-place refresh of this exact install can reuse its lines.
+    -- A move, regrade or rewet always gets the new .ter, even at the same centre.
+    photoLines = previous and previous.photoLines or nil,
     x0 = info.x0, y0 = info.y0, zBase = info.zBase, maxH = info.maxH,
     sides = {}, queue = { 'S', 'N', 'W', 'E' }, done = false,
   }
+  -- Only the server-owned companion of this exact terrain revision.
+  local stem = info.terPath:gsub('_wet%.ter$', '.ter')
+  if info.banks == stem:gsub('%.ter$', '_banks.cdae') then
+    R.cur.banks = info.banks
+    R.cur.queue[#R.cur.queue + 1] = 'banks'
+  end
   -- (r3 b) shown from the terrain's state now: setRenderEnabled returns early when unchanged, so no later callback
   local re = ctx.isRenderEnabled and ctx.isRenderEnabled()
   local vf = ctx.inViewFrame and ctx.inViewFrame()
@@ -1135,12 +1470,51 @@ function M.onInstall(info)
 end
 M.onRewet = M.onInstall
 
+function M.onProfile(sides)
+  local cur = R.cur
+  if not cur then return end
+  local old = cur.profile or {}
+  if sides.N == old.N and sides.E == old.E and sides.S == old.S and sides.W == old.W then
+    cur.nextProfile = nil
+    return
+  end
+  if cur.done then
+    cur.profile, cur.base = sides, cur.refresh or cur.base
+    if cur.edges then M.onInstall(cur) end
+  elseif cur.edges == nil then cur.profile = sides
+  else cur.nextProfile = sides end
+end
+
+-- A block may get its first photo late, or replace a stand-in. Never mix revisions
+-- across sides. Until the first read we can just change the job's input.
+function M.onPhoto(base)
+  local cur = R.cur
+  if not cur then return end
+  -- Textured sides already have the right UVs. Coalesce quick/final revisions
+  -- and change just the shared texture in a governed unit, keeping the mesh live.
+  if cur.done and cur.edges and R.atlas then
+    cur.refresh = base ~= cur.base and base or nil
+    recompute()
+    return
+  end
+  -- A final photo can arrive midway through building the quick photo's sides.
+  -- The UVs are identical. Pick it up in the texture unit instead of restarting.
+  -- Preserve the previous complete rim even for a palette fallback in progress.
+  if not cur.done and cur.edges ~= nil and (cur.edges or cur.previous) then
+    cur.nextBase = base ~= cur.base and base or nil
+    return
+  end
+  if base == cur.base then return end
+  cur.base = base
+  if cur.edges ~= nil then M.onInstall(cur) end
+end
+
 -- Every object and the state gone (the material too with withMaterial: mission end / flag off). The pool files stay
 -- (overwritten atomically by the next rim) unless withMaterial. An object whose delete fails stays retired (owned).
 function M.clear(withMaterial)
   local list = {}
   if R.cur then
-    for _, side in ipairs(M.SIDES) do
+    for _, side in ipairs(PARTS) do
       local e = R.cur.sides[side]
       if owns(e) then list[#list + 1] = e end
     end
@@ -1154,6 +1528,7 @@ function M.clear(withMaterial)
       if m then m:delete() end
     end
     R.material, R.materialOwned = nil, nil
+    if R.atlas then removeAtlas(R.atlas.path); R.atlas = nil end
     M.sweepPool()       -- (every unheld rim_* file: the pool's own, a .tmp, a crash's; each deletion checked)
     R.tpl, R.buf, R.poolDir = {}, {}, nil
   end
@@ -1179,7 +1554,7 @@ end
 -- shown (while hiding, the rest are still hidden). Returns true, or (false, why): the caller abandons the generation.
 local function showSides(cur, on)
   local objs = {}
-  for _, side in ipairs(M.SIDES) do
+  for _, side in ipairs(PARTS) do
     local e = cur.sides[side]
     if e and not e.empty then
       local o = e.id and objById(e.id)
@@ -1216,7 +1591,11 @@ function M.setShown(on)
   local vf = ctx.inViewFrame and ctx.inViewFrame()
   R.shown = (on and not vf) and true or false
   local cur = R.cur
-  if fullyBuilt(cur) then publish(cur, R.shown) end
+  if fullyBuilt(cur) then publish(cur, R.shown)
+  elseif cur and cur.previous then
+    local ok, why = showSides(cur.previous, R.shown)
+    if not ok then abandon(cur, 'show', why) end
+  end
   recompute()
 end
 
@@ -1224,11 +1603,22 @@ end
 -- format, N, the square size, the height scale, the side's height and material lines and the colour each material id
 -- resolves to in this .ter's own listing (palKey: M.palette's key; the same material bytes in another .ter can mean
 -- other materials). Equal keys = byte-identical files (the block's position is the object's, not the file's). Exact
--- (no hash): ~7 kB at N = 2048.
-function M.sideKey(N, sq, maxH, hq, mat, palKey)
-  local parts, ch = { string.format('f%d|%d|%.17g|%.17g|', M.FORMAT, N, sq, maxH), palKey or '-', '|' }, string.char
-  for i = 0, N - 1 do parts[#parts + 1] = ch(hq[i] % 256, floor(hq[i] / 256), mat[i]) end
-  return table.concat(parts)
+-- (no hash): ~7 kB at N = 2048 plus up to 7 KiB for the photo edge and its slope.
+function M.sideKey(N, sq, maxH, hq, mat, palKey, edge)
+  -- Write the same little-endian key in a single buffer instead of allocating
+  -- and joining up to 2048 small strings per side.
+  local stride = edge and hq.inner and 5 or 3
+  local bytes = ffi.new('uint8_t[?]', stride * N)
+  for i = 0, N - 1 do
+    local at, h = i * stride, hq[i]
+    bytes[at], bytes[at + 1], bytes[at + 2] = h % 256, floor(h / 256), mat[i]
+    if stride == 5 then
+      local inner = hq.inner[i]
+      bytes[at + 3], bytes[at + 4] = inner % 256, floor(inner / 256)
+    end
+  end
+  return string.format('f%d|%d|%.17g|%.17g|', M.FORMAT, N, sq, maxH)
+    .. (palKey or '-') .. '|' .. ffi.string(bytes, stride * N) .. (edge or '')
 end
 
 -- The retired generation's object of side with content key, still alive, taken back for cur (no file written): moved
@@ -1240,8 +1630,10 @@ local function reuse(cur, side, key)
       local o = objById(e.id)
       if not o then return nil end
       local ok = pcall(function()
-        o:setPosition(vec3(cur.x0, cur.y0, cur.zBase))
-        setHidden(o, true)
+        if not cur.previous then
+          o:setPosition(vec3(cur.x0, cur.y0, cur.zBase))
+          setHidden(o, true)
+        end
       end)
       if not ok then return nil end       -- (still retired, still owned: the side is written anew)
       table.remove(R.retired, i)
@@ -1263,7 +1655,8 @@ end
 --   the mesh radius in BOUNDS_VERTS parts, the last one also cutting the file's parts (patchParts);
 --   write: the window, the pool path, the hard bound, tmp + rename; the path is held from here on (a pending entry);
 --   register: the TSStatic created and registered (in game the write + register unit was max 27 ms, 2026-12-17).
--- W saves E's lines on this generation only. A superseding install always starts with new lines.
+-- W also reads E. Only retain these narrow lines for this install's photo rim,
+-- so a later measured profile doesn't repeat thousands of terrain-file seeks.
 -- Returns (true, 'built' | 'reused' | 'empty') or (false, why): a failure, the generation is abandoned (step).
 function M.buildSide(cur, side)
   local N = cur.N
@@ -1273,10 +1666,25 @@ function M.buildSide(cur, side)
     if t then yield('read') end
   end
   if not t then return false, 'template' end
+  if cur.edges == nil then
+    local ok, edges = pcall(M.readPhoto, cur.base, cur.terPath, cur.session, ctx.open)
+    cur.edges = ok and edges or false
+  end
+  local edge = cur.edges and cur.edges[side] or nil
+  local data = edge and cur.profile and cur.profile[side]
+  local outer, rgb = M.profile(data, N, cur.sq, cur.zBase)
+  if rgb then
+    cur.rgb = cur.rgb or {}
+    cur.rgb[side] = rgb
+  end
   local axis = M.lines(side, N)
   local hq, mat, names = {}, {}, {}
+  if edge then hq.inner = {} end
   local k = axis == 'row' and 1 or parts(N, M.READ_ROWS)
-  if side == 'W' then
+  local cached = edge and cur.photoLines and cur.photoLines[side]
+  if cached then
+    hq, mat, k = cached.hq, cached.mat, 0
+  elseif side == 'W' then
     cur.east = { hq = {}, mat = {}, names = names }
   elseif side == 'E' and cur.east then
     hq, mat, names = cur.east.hq, cur.east.mat, cur.east.names
@@ -1286,22 +1694,29 @@ function M.buildSide(cur, side)
     if i > 0 then yield('read') end
     local j0, j1 = range(N, k, i)
     local ok, err = pcall(M.readTerLines, cur.terPath, N, side, ctx.open, j0, j1, hq, mat,
-                          i == 0 and names or nil, cur.east)
+                          not edge and i == 0 and names or nil, cur.east)
     if not ok then
       warn('ter' .. cur.gen .. side, 'terrain lines ' .. side .. ': ' .. tostring(err))
       return false, 'ter'
     end
   end
-  local pal = M.palette(names)
-  local key = M.sideKey(N, cur.sq, cur.maxH, hq, mat, pal.key)
+  if edge and not cached then
+    cur.photoLines = cur.photoLines or {}
+    cur.photoLines[side] = { hq = hq, mat = mat }
+  end
+  local pal = not edge and M.palette(names)
+  local key = M.sideKey(N, cur.sq, cur.maxH, hq, mat, pal and pal.key, edge)
+  local aligned = edge and cur.profile ~= nil
+  if aligned then key = key .. '|' end
+  if outer then key = key .. tostring(cur.zBase) .. data:sub(1, #data - 6144) end
   if reuse(cur, side, key) then return true, 'reused' end
   local b = buffers(t)
-  local p = { side = side, N = N, sq = cur.sq, maxH = cur.maxH, col = b.col }
+  local p = { side = side, N = N, sq = cur.sq, maxH = cur.maxH, col = b.col, edge = edge, outer = outer, aligned = aligned }
   local real = 0
   k = parts(N, M.PLAN_SLOTS)
   for i = 0, k - 1 do
     yield('plan')
-    if i == 0 then p.cs = M.sideColour(side, N, mat, pal) end   -- (the side's mean: charged in the first plan unit)
+    if pal and i == 0 then p.cs = M.sideColour(side, N, mat, pal) end   -- (the side's mean: charged in the first plan unit)
     local s0, s1 = range(N, k, i)
     real = real + M.planSide(p, hq, mat, b.pos, b.nrm, t.vmap, s0, s1)
   end
@@ -1324,15 +1739,24 @@ function M.buildSide(cur, side)
     local k0, k1 = range(nv, k, i)
     mr2 = M._radius2(b.pos, k0, k1, c, mr2)
   end
-  local okP, data = pcall(M.patchParts, t, b.pos, b.nrm, lo, hi, c, sr, radiusOf(mr2), b.col)
+  local uv = edge and M.edgeUV(t, side) or nil
+  local okP, data = pcall(M.patchParts, t, b.pos, b.nrm, lo, hi, c, sr, radiusOf(mr2), b.col, uv)
   if not okP then
     warn('patch', 'patch: ' .. tostring(data))
     return false, 'patch'
   end
-  local n = #t.bytes      -- (the patched file's exact length)
+  return M.writePart(cur, side, key, data, #t.bytes)
+end
+
+-- Use the same bounded pair of paths as the four regular parts. Avoid
+-- retaining a new engine mesh resource for every moving-block revision.
+function M.writePart(cur, side, key, data, n)
   yield('write')
   -- (step checks the window before resuming a write: this only catches a clock that moved in between)
-  while windowBytes() + n > M.WRITE_CAP_BYTES do yield('deferred') end
+  while windowBytes() + n > M.WRITE_CAP_BYTES do
+    if side == 'banks' then return false, 'budget' end
+    yield('deferred')
+  end
   local path = freePath(side)
   if not path then return false, 'pool' end
   -- the hard bound: the pool after this write, with its .tmp beside the old file while it is written (a leftover the
@@ -1409,6 +1833,13 @@ function M.buildSide(cur, side)
   return true, 'built'
 end
 
+local function installBanks(cur)
+  if reuse(cur, 'banks', cur.banks) then return true end
+  local data = readBytes(cur.banks)
+  if type(data) ~= 'string' or #data == 0 or #data > 320 * 1024 then return false end
+  return M.writePart(cur, 'banks', cur.banks, data, #data)
+end
+
 -- Governor charging (the governor passed in; nil: run unpaced, tests). One unit of kind: false when the governor
 -- refuses; else true and fn's pcall results, its time charged either way.
 function M.runUnit(gov, kind, fn, ...)
@@ -1437,7 +1868,7 @@ function abandon(cur, side, why)  -- (the local declared above publish)
   warn('abandon' .. tostring(why), 'generation ' .. cur.gen .. ' abandoned at side ' .. side .. ': ' .. tostring(why))
   R.abandoned = R.abandoned + 1
   local list = {}
-  for _, s in ipairs(M.SIDES) do
+  for _, s in ipairs(PARTS) do
     local e = cur.sides[s]
     if owns(e) then list[#list + 1] = e end
   end
@@ -1455,7 +1886,7 @@ function M.step(gov)
   if cur and #cur.queue > 0 then
     local job = cur.job
     -- a write due and the write window full: wait without a unit (no governor try); the side keeps its work so far
-    if job and (job.next == 'write' or job.next == 'deferred') then
+    if job and job.side ~= 'banks' and (job.next == 'write' or job.next == 'deferred') then
       local t = R.tpl[cur.N]
       if windowBytes() + (t and #t.bytes or 0) > M.WRITE_CAP_BYTES then
         R.deferring, R.deferredFrames = true, R.deferredFrames + 1
@@ -1466,7 +1897,32 @@ function M.step(gov)
     if not job then
       local side = cur.queue[1]
       job = { side = side, next = R.tpl[cur.N] == nil and 'tpl' or 'read', units = 0 }
-      job.co = coroutine.create(function() return M.buildSide(cur, side) end)
+      job.co = coroutine.create(function()
+        local ok, why
+        if side == 'banks' then
+          local ran, installed = pcall(installBanks, cur)
+          if not ran or not installed then
+            -- Keep the four gap fillers even if the optional shape failed.
+            local e = cur.sides[side]
+            if owns(e) and not deleteObj(e) then R.retired[#R.retired + 1] = e end
+            cur.sides[side] = nil
+          end
+          ok = true
+        else
+          ok, why = M.buildSide(cur, side)
+        end
+        if ok and #cur.queue == 1 and (cur.edges or R.atlas) and R.material then
+          yield('texture')
+          if cur.edges and cur.nextBase then
+            local read, newer = pcall(M.readPhoto, cur.nextBase, cur.terPath, cur.session, ctx.open)
+            if read and newer then cur.base, cur.edges, cur.nextBase = cur.nextBase, newer, nil end
+          end
+          -- All sides ready. A failed texture write falls back to their vertex
+          -- colours. Never show a new block with the previous block's texture.
+          if not switchAtlas(cur, cur.edges) and not switchAtlas(cur, nil) then return false, 'texture' end
+        end
+        return ok, why
+      end)
       cur.job = job
     end
     local side = job.side
@@ -1483,10 +1939,29 @@ function M.step(gov)
     end
     table.remove(cur.queue, 1)
     if #cur.queue == 0 then       -- all four succeeded: shown together (or, failing that, abandoned: publish)
+      if cur.previous then
+        local hidden, err = showSides(cur.previous, false)
+        if not hidden then abandon(cur, 'refresh', err); return true end
+        cur.previous = nil
+      end
       cur.done = true
       if R.shown and not publish(cur, true) then return true end
+      if cur.nextBase then M.onPhoto(cur.nextBase) end
+      if cur.nextProfile then M.onProfile(cur.nextProfile) end
     end
     recompute()
+    return true
+  end
+  if fullyBuilt(cur) and cur.refresh then
+    local base = cur.refresh
+    local ran, ok, edges = M.runUnit(gov, M.KIND, function()
+      local lines = M.readPhoto(base, cur.terPath, cur.session, ctx.open)
+      if lines and switchAtlas(cur, lines) then return lines end
+    end)
+    if not ran then return false end
+    cur.refresh, cur.base = nil, base
+    if ok and edges then cur.edges = edges; recompute()
+    else M.onInstall(cur) end  -- missing marker or failed upload: rebuild with the normal fallback
     return true
   end
   if fullyBuilt(cur) and R.shown and retiredDue() then

@@ -433,6 +433,199 @@ class FarCliffsTest(unittest.TestCase):
             finally:
                 revisitpack.reset()
 
+    def test_short_steep_ledge_keeps_detail_across_the_tile_edge(self):
+        tile = built(slope=.5)
+        up = np.ones(len(tile.positions))
+        # An isolated ledge beside the main wall may not appear in the
+        # smoothed mask. It must have the same ramp inside and at a join.
+        up[[0, 40]] = .5
+        weight = fc._wall_weight(tile, 16., up)
+        np.testing.assert_allclose(weight[[0, 40]], 1.)
+        self.assertFalse(weight[up == 1.].any())
+
+    def test_short_far_outcrop_samples_only_the_candidate_neighbourhood(self):
+        from PIL import Image
+        tile = built(slope=4)
+        tile.normals[:] = (0., 0., 1.)
+        patch = np.arange(81).reshape(9, 9)[2:7, 2:7].ravel()
+        tile.normals[patch] = [-.8, 0., .45]
+        seen = []
+
+        class Local(Cover):
+            def classes(self, lat, lon, *, fetch):
+                seen.append(len(lat))
+                return super().classes(lat, lon, fetch=fetch)
+
+        with tempfile.TemporaryDirectory() as directory:
+            photo = Path(directory) / 'ground.png'
+            Image.new('RGB', (32, 32), (85, 99, 121)).save(photo)
+            def project(code):
+                return fc.projected(tile, self.frame, tile.planar, tile.detail_uvs, 'ground', Local(code), photo)
+
+            self.assertIsNone(project(10))
+            self.assertEqual(seen, [])
+            tile.normals[patch[:10]] = [-.96, 0., .28]
+            self.assertIsNone(project(80))
+            rock = project(10)
+            self.assertIsNotNone(rock)
+            self.assertEqual(len(rock['tris']), len(tile.tris))
+            self.assertTrue(all(len(patch) < n < len(tile.positions) for n in seen))
+            self.assertEqual(len(seen), 2)
+            self.assertEqual(rock['tri_materials'].sum(), np.isin(tile.tris, patch).any(axis=1).sum())
+
+    def test_detail_ledge_interpolates_midpoint_opacity_on_parent_edge(self):
+        tile = built(-128, 0)
+        tile.sink = 0.
+        grid = np.zeros((65, 65), np.float32)
+        grid[:, -2] = 12.
+        tile.grid = grid
+        y, x = np.indices(grid.shape)
+        tile.planar = np.column_stack((x.ravel(), y.ravel())) / 64
+        # An isolated opaque midpoint on the east (parent) edge would
+        # otherwise form a triangle against a smooth opposite tile.
+        up = np.full_like(grid, .45)
+        up[2, -1] = .8
+        w = fc._ledge_weight(tile, 2., up.ravel()).reshape(grid.shape)
+        np.testing.assert_allclose(w[:5, -1], [1., .5, 0., .5, 1.])
+        np.testing.assert_allclose(w[:5, -2], 1.)
+        grid[1, -1] = 8.
+        w = fc._ledge_weight(tile, 2., up.ravel()).reshape(grid.shape)
+        self.assertEqual(w[1, -1], 1.)
+
+    def test_short_cut_unwrap_keeps_winding_and_shared_edge_phase(self):
+        ids = np.arange(81)
+        fine, coarse = built(-16, 0), built(0, 0)
+        charts = []
+        for tile, step in ((fine, 2), (coarse, 4)):
+            tile.size = 8 * step
+            tile.positions[:, :2] = tile.planar * tile.size
+            tile.grid[:, 4] += step * 3
+            chart = fc._ledge_uv(tile, ids, step)
+            charts.append(chart.reshape(9, 9, 2))
+            # The two faces of the ridge need extra width. Adjacent
+            # triangles share vertices and must still have positive area.
+            a, b, c = chart[tile.tris[:-2]].transpose(1, 0, 2)
+            u, v = (b - a).T
+            r, s = (c - a).T
+            self.assertTrue((u*s > v*r).all())
+            span = np.diff(charts[-1][4, :, 0])
+            self.assertTrue((span[3:5] > span[0]).all())
+        # A negative anchor-relative origin must wrap by a whole repeat.
+        edge = charts[0][:, -1]
+        delta = edge[::2] - charts[1][:5, 0]
+        np.testing.assert_allclose(delta, np.rint(delta), atol=1e-7)
+        np.testing.assert_allclose(edge[1::2], (edge[:-2:2] + edge[2::2]) * .5)
+
+    def test_fine_cut_with_opposing_slopes_and_soft_normals(self):
+        from PIL import Image
+        # A four-metre grid. The two opposing slopes meet at a sharp
+        # crease. Averaged normals never reach the broad cliff threshold.
+        b = built(slope=0)
+        b.size = 32
+        b.positions[:, :2] /= 4
+        b.grid[:, 4] += 10
+        b.positions[:81, 2] = b.grid.ravel()
+        up = b.normals[:, 2]
+        up[:81].reshape(9, 9)[:, 3:6] = .46
+        weight = fc._ledge_weight(b, 4., up)
+        self.assertTrue((weight[up == .46] == 1.).all())
+        self.assertFalse(weight[up == 1.].any())
+        # At an otherwise gentle tile edge a single incident ridge
+        # must not leave a sharp line against a photo-only neighbour.
+        soft = up.copy()
+        soft[[4, 13, 76]] = [.78, .78, .5]
+        feather = fc._ledge_weight(b, 4., soft)
+        np.testing.assert_allclose(feather[[4, 13, 76]], [0., 1., 1.])
+        # The low end of the same ridge has a steep shared edge even
+        # when its normal was smoothed almost flat by the coarse tile.
+        soft[3] = .78
+        self.assertAlmostEqual(fc._ledge_weight(b, 4., soft)[3], 1.)
+        with tempfile.TemporaryDirectory() as directory:
+            photo = Path(directory) / 'ground.png'
+            Image.new('RGB', (32, 32), (65, 85, 94)).save(photo)
+
+            def project(code):
+                return fc.projected(b, self.frame, b.planar, b.detail_uvs, 'g', Cover(code), photo)
+
+            for excluded in (0, 40, 50, 70, 80):
+                self.assertIsNone(project(excluded))
+            out = project(10)
+            self.assertEqual(len(out['tris']), len(b.tris))
+            self.assertTrue((out['tri_materials'][:2] == 0).all())
+            rock = np.unique(out['tris'][out['tri_materials'] == 1])
+            faded = rock[out['uvs2'][rock, 0] == 0.]
+            self.assertTrue(len(faded))
+            self.assertTrue((out['colors'][faded, :3] == [65, 85, 94]).all())
+            self.assertTrue((out['colors'][rock, 0] < 128).all())
+            # A single noisy height is not a ledge.
+            b.grid[:, 4] -= 10
+            b.grid[4, 4] += 10
+            self.assertIsNone(project(30))
+
+    def test_projected_preserves_ground_skirts_and_fades_to_photo(self):
+        from PIL import Image
+        b = built(slope=4)
+        with tempfile.TemporaryDirectory() as directory:
+            photo = Path(directory) / 'ground.png'
+            Image.new('RGB', (32, 32), (85, 99, 121)).save(photo)
+            def project(tile, cover):
+                return fc.projected(tile, self.frame, tile.planar, tile.detail_uvs, 'ground', cover, photo)
+            for cover in (None, Cover(0), Cover(50), Cover(70), Cover(80)):
+                self.assertIsNone(project(b, cover))
+            self.assertIsNone(project(built(slope=.5), Cover(60)))
+            coarse = built(slope=4)
+            coarse.size *= 2
+            self.assertIsNone(project(coarse, Cover(60)))
+            # A canopy above a steep rock face can hide the wall from a satellite.
+            out = project(b, Cover(10))
+            self.assertEqual(out['material'], ['ground', fc.PROJECTED])
+            def rows(pts, tris):
+                return Counter(map(tuple, pts[tris].reshape(-1, 9)))
+            self.assertEqual(rows(b.positions, b.tris), rows(out['positions'], out['tris']))
+            self.assertEqual(rows(b.normals, b.tris), rows(out['normals'], out['tris']))
+            skirts, rock = out['tris'][:2], out['tris'][2:]
+            np.testing.assert_array_equal(out['tri_materials'] == 0, np.arange(len(b.tris)) < 2)
+            np.testing.assert_array_equal(out['uvs'][skirts], b.planar[b.tris[-2:]])
+            np.testing.assert_array_equal(out['uvs2'][skirts], b.detail_uvs[b.tris[-2:]])
+            np.testing.assert_allclose(out['uvs2'][rock, 0], .5)
+            self.assertTrue(np.ptp(out['uvs'][rock, 1]) > 1.)
+            class Shore:
+                def classes(_, lat, lon, *, fetch):
+                    return np.where(lon > self.frame.lon0 + .0011, 80, 30), True
+            coast = project(b, Shore())
+            ids = np.unique(coast['tris'][coast['tri_materials'] == 1])
+            boundary = ids[coast['uvs2'][ids, 0] == 0]
+            self.assertGreater(len(boundary), 0)
+            self.assertLess(len(boundary), len(ids))
+            self.assertTrue((coast['colors'][boundary, :3] == [85, 99, 121]).all())
+            self.assertIsNone(fc.projected(b, self.frame, b.planar, b.detail_uvs, 'ground', Cover(60), None))
+
+    def test_projected_worker_uses_paint_cover_and_matches_direct_shape(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from PIL import Image
+        import blockworker, cliffsettings, farrestore, revisit, revisitpack
+        self.addCleanup(revisitpack.reset)
+        with tempfile.TemporaryDirectory() as directory:
+            texture = Path(directory) / 'ground.png'
+            Image.new('RGB', (32, 32), (85, 99, 121)).save(texture)
+            state = SimpleNamespace(cache_dir=directory, surface=None, md=object(), paint_surface=Cover(60))
+            tex = dict(path=str(texture), px=32, keep_fin=20)
+            b = built(slope=4)
+            with patch.object(cliffsettings, 'SETTINGS', cliffsettings.CliffSettings()):
+                plain = farrestore.key('anchor', 32, 20)
+            with patch.object(blockworker, '_s', state), \
+                 patch.object(cliffsettings, 'SETTINGS', cliffsettings.CliffSettings(projected=True)):
+                blockworker._keep_fin('anchor', b, tex, None, (100, {}), 36.1, -112.1, revisit.Build())
+                self.assertTrue(b.cliff_colors)
+                key = farrestore.key('anchor', 32, 20)
+                self.assertNotEqual(plain, key)
+                self.assertEqual(plain, farrestore.key('anchor', 32, 20, global_tile=True))
+                self.assertTrue(farrestore.has(directory, key))
+                direct = ff.built_shape(b, farrestore.placeholder(20), 32, packed=False,
+                    cliff_frame=self.frame, cliff_surface=state.paint_surface, cliff_texture=str(texture))
+                self.assertEqual(b.shape_plain, (direct, 20, 32))
+
     def test_anchor_worker_keeps_shape_with_finished_photo(self):
         from types import SimpleNamespace
         from unittest.mock import patch

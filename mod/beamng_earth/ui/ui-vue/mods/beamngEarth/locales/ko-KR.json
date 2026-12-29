@@ -1117,7 +1117,7 @@
   "settings.item.reportPost.name": "보고서 게시",
   "settings.item.reversingYield.desc": "실험적 기능. 후진한 뒤 교통 차량과 자율 주행은 가로지르는 차를 최대 15초 기다렸다가 출발합니다. 주변 차량 확인에 AI 차량마다 CPU 시간을 조금 사용합니다.",
   "settings.item.reversingYield.name": "후진 후 양보",
-  "settings.item.rimSkirt.desc": "주행 가능한 지면과 먼 지형 사이의 좁은 틈을 메웁니다. 추가 처리 시간과 임시 디스크 공간이 필요합니다. 충돌 판정은 그대로 유지됩니다.",
+  "settings.item.rimSkirt.desc": "주행 가능한 지면과 먼 지형 사이의 좁은 틈을 메웁니다. 추가 처리 시간과 임시 디스크 공간이 필요합니다. 충돌 판정은 그대로 유지됩니다. 높음 이상에서 켜집니다.",
   "settings.item.rimSkirt.name": "지형 틈 메우기",
   "settings.item.rings.desc": "근거리 상세 반경, 원점 이동 및 미리 가져오기 원, 원거리 사각형을 표시합니다. 현재 세션에만 적용됩니다.",
   "settings.item.rings.name": "범위 고리",

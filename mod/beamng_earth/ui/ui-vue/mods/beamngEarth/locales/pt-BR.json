@@ -1131,7 +1131,7 @@
   "settings.item.reportPost.name": "Como publicar",
   "settings.item.reversingYield.desc": "Experimental. Depois de dar ré, o tráfego e a direção automática esperam até 15 segundos pelos carros que cruzam antes de avançar. A verificação dos carros próximos usa um pouco de CPU por carro com IA.",
   "settings.item.reversingYield.name": "Dar passagem após a ré",
-  "settings.item.rimSkirt.desc": "Cobre frestas entre o solo onde você dirige e o terreno distante. Exige processamento adicional e espaço temporário em disco. Não altera as colisões.",
+  "settings.item.rimSkirt.desc": "Cobre frestas entre o solo onde você dirige e o terreno distante. Exige processamento adicional e espaço temporário em disco. Não altera as colisões. Ativado a partir da qualidade alta.",
   "settings.item.rimSkirt.name": "Preencher lacunas do terreno",
   "settings.item.rings.desc": "Raios de detalhe próximo, círculos de recentralização e pré-carregamento e quadrado distante. Apenas nesta sessão.",
   "settings.item.rings.name": "Anéis",

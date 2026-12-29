@@ -1124,7 +1124,7 @@
   "settings.item.reportPost.name": "Bericht veröffentlichen",
   "settings.item.reversingYield.desc": "Experimentell. Nach dem Rückwärtsfahren warten Verkehr und automatisches Fahren bis zu 15 Sekunden auf querende Autos, bevor sie anfahren. Die Prüfung naher Autos kostet etwas CPU-Zeit je KI-Auto.",
   "settings.item.reversingYield.name": "Nach dem Rückwärtsfahren warten",
-  "settings.item.rimSkirt.desc": "Schließt schmale Lücken zwischen befahrbarem und entferntem Gelände. Benötigt zusätzliche Rechenzeit und temporären Speicherplatz. Die Kollision bleibt unverändert.",
+  "settings.item.rimSkirt.desc": "Schließt schmale Lücken zwischen befahrbarem und entferntem Gelände. Benötigt zusätzliche Rechenzeit und temporären Speicherplatz. Die Kollision bleibt unverändert. Ab Hoch aktiviert.",
   "settings.item.rimSkirt.name": "Geländelücken schließen",
   "settings.item.rings.desc": "Nahdetailradien, Kreise für Ursprungswechsel und Vorabladen sowie Fernquadrat. Nur für diese Sitzung.",
   "settings.item.rings.name": "Ringe",
