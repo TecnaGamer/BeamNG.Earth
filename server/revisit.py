@@ -997,9 +997,11 @@ ROADSYS_SURFACE_VERSION = 34
 #    the climb (square.rs FILL_LIFT_SHARE);
 #  - GitHub #514: a bridge that joins another is drawn at its own height up to the join (part.rs join_at), and a fork's
 #    nose stands where the trunk's bridge has begun (net.rs nose_past).
+# BNE_ROADSYS 30, the fourth tunnel batch, 2026-12-29: tunnel floors side by side come down with their joints, a short open
+# stretch under a street goes below it, and a tunnel's floor goes on under the ground before its mouth.
 SWITCH_VERSIONS = {"BNE_LEVEL_SPACING": 5, "BNE_FAST_DECK_GROUND": 2, "BNE_UNDER_SPEED": 2, "BNE_FAST_GAP": 5,
                    "BNE_RACEWAY_DIG": 2, "BNE_DIRT_BUMP": 2, "BNE_DIRT_BANK": 2, "BNE_DECK_STRUCT": 5,
-                   "BNE_ROADSHAPE": 14, "BNE_DECK_SKEW": 1, "BNE_ROADSYS": 27, "BNE_ROADSYS_XSEC": 1,
+                   "BNE_ROADSHAPE": 14, "BNE_DECK_SKEW": 1, "BNE_ROADSYS": 30, "BNE_ROADSYS_XSEC": 1,
                    "BNE_ROADSYS_EMBANK": 1, "BNE_RURAL_BANK": 1, "BNE_ROAD_LIDAR": 1}
 
 

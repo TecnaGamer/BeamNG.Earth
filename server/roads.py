@@ -11437,6 +11437,7 @@ def tunnel_sections(s, g, open_cover=None, full_cover=None, min_m=SECTION_MIN_M,
     import fast
     if sides is not None and BURY_ON:
         fast.require(248, "tunnel_sections_buried")
+        fast.require_tunnel_shape("tunnel_sections_buried")
         gc = g if cover_g is None else np.ascontiguousarray(cover_g, np.float64)
         f, k, buried = fast._ef.tunnel_sections_buried(
             s, g, gc, np.ascontiguousarray(sides[0], np.float64), np.ascontiguousarray(sides[1], np.float64),
@@ -12687,6 +12688,7 @@ class TunnelProfiles(BridgeProfiles):
         joint = [number.setdefault(q, len(number)) if q is not None and met[q] >= 2 and met[q] == (jdeg or {}).get(q)
                  else -1 for q in ends]
         fast.require(0, "tunnel_level_joined")
+        fast.require_tunnel_shape("tunnel_level_joined")
         z = np.asarray(fast._ef.tunnel_level_joined(
             pack([v.reshape(-1) for v in xys]), pack([laid[k][3][a:b] for k, a, b in runs]),
             pack([np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(v, axis=0).T))] for v in xys]), offs,
@@ -17848,6 +17850,7 @@ def _decks_over_tubes(decks, tunnel_chunks):
         return
     tubes = np.ascontiguousarray(np.concatenate(tubes))
     fast.require(0, "deck_tube_room")
+    fast.require_tunnel_shape("deck_tube_room")
     for ch in decks:
         if not ch.get("deck") or ch.get("tunnel") or len(ch["n"]) < 2:
             continue

@@ -2374,6 +2374,7 @@ def deck(chunks, origin, piers=(), context=(), beams=(), ground=(), parapets=Non
             for e, on in enumerate(c.get("portal") or ()):
                 if on:
                     fast.require(0, "tunnel_sill")
+                    fast.require_tunnel_shape("tunnel_sill")
                     out = fast._ef.tunnel_sill(np.ascontiguousarray(L), np.ascontiguousarray(R), e == 1, SILL_M, SILL_FALL_M)
                     if out is not None:
                         at = -1 if e else 0

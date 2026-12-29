@@ -113,8 +113,20 @@ def require(version, what):
 FAR_LEASE_ABI = 1       # farowner.FAR_LEASE_ABI: the far slot leases' native interface, by name (not the counter)
 SPECIES_ABI = 1         # species.rs' interface by name: 702 alone cannot tell a binary with the species kernels from one
                         # without (tq334's ledger is 702 too; F2 of PR #1545's review)
+TUNNEL_SHAPE_ABI = 1    # by name (lib.rs): the tunnel kernels of the fourth tunnel batch, whose results differ
+                        # from an older module's under the same names (tunnel_sections_buried)
 LATE_KERNELS = ("foot_landing_points", "foot_landing")   # kernels a module of MIN_VERSION may lack, by name
                         # (footlanding.rs, PR #1605: the road train's 710 has none, 711 does; droppable once 711 is built)
+
+
+def require_tunnel_shape(what):
+    """Raise NativeMissing unless the module's tunnel kernels are the ones this server's Python was written with
+    (earthfast's TUNNEL_SHAPE_ABI). An older module has tunnel_sections_buried too, with other floors: two players would
+    get two worlds. By name, as FAR_LEASE_ABI: the VERSION counter is set by whoever merges."""
+    have = getattr(_ef, "TUNNEL_SHAPE_ABI", None) if _ef is not None else None
+    if have != TUNNEL_SHAPE_ABI:
+        raise NativeMissing(f"{what} needs the tunnel kernels {TUNNEL_SHAPE_ABI} of the server's native module (earthfast), "
+                            f"{'none was loaded' if _ef is None else f'the loaded one has {have}'}: {REBUILD}{_loaded()}")
 
 
 def require_far_lease(what):

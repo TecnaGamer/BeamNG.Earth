@@ -114,6 +114,19 @@ class RequireTest(unittest.TestCase):
         self.assertEqual(re.findall(r'm\.add\("SPECIES_ABI", (\d+)\)', (src / "species.rs").read_text(encoding="utf-8")),
                          [str(getattr(fast, "SPECIES_ABI", None))])
 
+    def test_an_older_tunnel_kernel_is_refused(self):
+        """An older module has the same tunnel_sections_buried with other floors: refused by TUNNEL_SHAPE_ABI with the
+        rebuild message, before any call (never an AttributeError)."""
+        import re
+        lib = (Path(fast.__file__).parents[1] / "native" / "earthfast" / "src" / "lib.rs").read_text(encoding="utf-8")
+        self.assertEqual(re.findall(r'm\.add\("TUNNEL_SHAPE_ABI", (\d+)\)', lib), [str(fast.TUNNEL_SHAPE_ABI)])
+        for module in (None, types.SimpleNamespace(VERSION=9999), types.SimpleNamespace(VERSION=9999, TUNNEL_SHAPE_ABI=0)):
+            with mock.patch.object(fast, "_ef", module), self.assertRaises(fast.NativeMissing) as got:
+                fast.require_tunnel_shape("tunnel_sill")
+            self.assertIn(fast.REBUILD, str(got.exception))
+        with mock.patch.object(fast, "_ef", types.SimpleNamespace(TUNNEL_SHAPE_ABI=fast.TUNNEL_SHAPE_ABI)):
+            fast.require_tunnel_shape("tunnel_sill")
+
     def test_require(self):
         saved = fast._ef
         try:
