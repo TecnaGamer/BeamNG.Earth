@@ -11,6 +11,7 @@ import numpy as np
 
 import countrybounds
 import dirsigns
+import dmath
 import exitsigns
 import fast
 import imagery
@@ -141,7 +142,7 @@ def build_tile(md, frame, box, elev, decks, out_dir, vfs_dir):
     lat0, lon0, lat1, lon1 = bounds
     x0, y0, x1, y1 = box
     lat_pad = CELL_PAD_M / 110_000.0
-    lon_pad = lat_pad / math.cos(math.radians(lat1))
+    lon_pad = lat_pad / dmath.cos(math.radians(lat1))
     keys = mapcells.cells_for_bbox(lat0 - lat_pad, lon0 - lon_pad, lat1 + lat_pad, lon1 + lon_pad,
                                  z=ZOOM, max_cells=MAX_CELLS)
     if not keys:
