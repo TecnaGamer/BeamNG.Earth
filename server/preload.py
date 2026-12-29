@@ -237,6 +237,8 @@ class Preloader:
         s, la, lo = self.s, job.lat, job.lon
         t0 = time.monotonic()
         try:
+            if job.mode != "hover" and getattr(s, "models_prefetch", None) is not None:
+                s.models_prefetch(la, lo)           # (3dmr.eu's models near: a thread of its own, returns at once)
             if getattr(s, "decisions_prefetch", None) is not None:
                 await self._part(job, s.decisions_prefetch, la, lo)     # (signed plans: none of those planned here)
             if job.mode == "start" and self.sharing():

@@ -138,6 +138,11 @@ def _mesh_corpus(cases=300, seed=1693):
         yield P, T
 
 
+def shells_kernel():
+    import fast
+    return fast._ef
+
+
 def box_without(skip):
     """A unit box's 8 corners and its faces but those in skip (outward facing)."""
     P = np.array([[x, y, z] for z in (0, 1) for y in (0, 1) for x in (0, 1)], float)
@@ -209,6 +214,42 @@ class Close(unittest.TestCase):
         P2, T2, _, _ = shells.close(P, T)
         self.assertEqual(shells.open_loops(P2, T2), [])
         self.assertLess(len(T2) - len(T), 110)      # a skirt per edge (104) and a bottom of a few triangles
+
+    @unittest.skipUnless(hasattr(shells_kernel(), "ShellSurface"), "a kernel from before the pieces' own bottoms")
+    def test_a_bottom_never_comes_up_through_a_sag(self):
+        # a sidewalk down a curved ramp to an underpass and up again (GitHub #1708)
+        P, T, a, z = self.ramp()
+        P2, T2, _, (uv,) = shells.close(P, T, per_vertex=(np.zeros((len(P), 2)),))
+        self.assertEqual(shells.open_loops(P2, T2), [])
+        self.assertEqual(len(uv), len(P2))
+        self.assertGreater(outward_volume(P2, T2), 0)
+        n = np.cross(P2[T2[:, 1]] - P2[T2[:, 0]], P2[T2[:, 2]] - P2[T2[:, 0]])
+        down = P2[T2[n[:, 2] < -1e-6]]
+        w = np.array([[i, j, 10 - i - j] for i in range(11) for j in range(11 - i)]) / 10.0
+        q = np.einsum("wk,tkd->twd", w, down).reshape(-1, 3)
+        ground = np.interp(np.arctan2(q[:, 1], q[:, 0]), a, z)
+        self.assertLess(float((q[:, 2] - ground).max()), 0.0, "the bottom stays under the sidewalk")
+
+    @unittest.skipUnless(hasattr(shells_kernel(), "ShellSurface"), "a kernel from before the pieces' own bottoms")
+    def test_two_outlines_of_one_piece_make_one_bottom(self):
+        P, T, _a, _z = self.ramp()
+        n = len(P)
+        turn = np.array([[-1.0, 0, 0], [0, -1.0, 0], [0, 0, 1.0]])      # the same ramp, its first corner on this one's
+        P = np.r_[P, (P - P[0]) @ turn + P[0]]
+        T = np.r_[T, T + n]
+        P2, T2, _, _ = shells.close(P, T)
+        self.assertEqual(shells.open_loops(P2, T2), [])
+        down = np.cross(P2[T2[:, 1]] - P2[T2[:, 0]], P2[T2[:, 2]] - P2[T2[:, 0]])[:, 2] < -1e-6
+        self.assertEqual(int(down.sum()), len(T), "each face lowered once")
+
+    @staticmethod
+    def ramp():
+        a = np.linspace(0, 1.2, 61)
+        z = 180.0 - 4.0 * np.sin(np.linspace(0, np.pi, 61))
+        ring = lambda r: np.c_[r * np.cos(a), r * np.sin(a), z]
+        P = np.r_[ring(102.0), ring(100.0)]
+        T = np.array([t for i in range(60) for t in ([i, i + 1, i + 62], [i, i + 62, i + 61])])
+        return P, T, a, z
 
     def test_overlay_left_single_faced(self):
         P, T = box_without(())

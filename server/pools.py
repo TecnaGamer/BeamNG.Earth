@@ -36,9 +36,10 @@ GATE_SLOT_S = 120.0
 DRAIN_BLOCK_S = 600.0
 
 
-def tasks_per_child_kw(n):
+def tasks_per_child_kw(n, keep_mb=0):
     """RespawningPool's tasks_per_child=n (its processes replaced by fresh ones after n jobs each, the queue kept; the
-    lean memory tiers' road process, budget.tasks_per_child) as keyword arguments; {} for 0.
+    lean memory tiers' road process, budget.tasks_per_child) as keyword arguments; {} for 0. keep_mb: past their n jobs
+    they go on while each holds less than this (budget.tasks_keep_mb).
     Not ProcessPoolExecutor's max_tasks_per_child: before CPython's gh-115634 fix (not in 3.12, the packaged app's
     and CI's Python) the executor takes the exited worker's last "idle" token for a live process, starts no
     replacement and every later job waits for good, shutdown(wait=True) too (the release workflow's test_pools
@@ -46,7 +47,7 @@ def tasks_per_child_kw(n):
     met the same hang)."""
     if not n or n <= 0:
         return {}
-    return {"tasks_per_child": int(n)}
+    return {"tasks_per_child": int(n), **({"tasks_keep_mb": float(keep_mb)} if keep_mb and keep_mb > 0 else {})}
 
 
 class Abandoned(Exception):
@@ -68,9 +69,9 @@ HUNG_CEILING_X = 3.0
 
 def _kernel():
     import fast
-    fast.require(703, "worker pool scheduling")
-    if getattr(fast._ef, "POOL_WATCH_ABI", None) != 1:
-        raise fast.NativeMissing(f"worker pool scheduling needs POOL_WATCH_ABI 1: {fast.REBUILD}")
+    fast.require(716, "worker pool scheduling")
+    if getattr(fast._ef, "POOL_WATCH_ABI", None) != 2:
+        raise fast.NativeMissing(f"worker pool scheduling needs POOL_WATCH_ABI 2: {fast.REBUILD}")
     return fast._ef
 
 
@@ -107,6 +108,10 @@ class CpuWatch:
         "short" when none was read twice yet; None when none could be read."""
         with self._lock:
             return self._watch.progress()
+
+    def needs_second(self, pids):
+        with self._lock:
+            return self._watch.needs_second(pids)
 
 
 def result_running(fut, timeout, waited=None, abandon=None, pool=None, what=None):
@@ -172,7 +177,8 @@ def _result_running_v2(fut, timeout, waited, abandon, pool, what):
             try:
                 return fut.result(timeout=V2_POLL_S)
             except concurrent.futures.TimeoutError:
-                pass
+                if fut.done():          # the job's own timeout, or it finished as the wait ran out
+                    return fut.result()
             if t_run is None and (fut.running() or fut.done()):
                 t_run = time.monotonic()
                 if waited is not None:
@@ -662,12 +668,19 @@ class RespawningPool:
     _THREAD = True      # (tests: False, no queue thread; they run _pump themselves)
     _burst = False      # (an ElasticPool's extras: once stopped no executor is made in it any more, _fixed)
 
-    def __init__(self, name, *args, hung_s=None, tasks_per_child=0, over_limit_gate=False, burst=False, **kwargs):
+    def __init__(self, name, *args, hung_s=None, tasks_per_child=0, tasks_keep_mb=0.0, over_limit_gate=False,
+                 burst=False, **kwargs):
         self._native = _kernel()     # load and validate before making an executor or taking _L
         # (made outside _L, rule 7; burst: an ElasticPool's extras, _fixed once stopped)
         kwargs = dict(kwargs, initializer=functools.partial(_named_init, name, kwargs.get("initializer")),
                       initargs=tuple(kwargs.get("initargs", ())))         # (its processes named: proc_name)
         self.name, self._args, self._kwargs = name, args, kwargs
+        try:
+            import xproc
+            xproc.init_waits()
+        except Exception:
+            pass
+        self._ext_pids = set()
         self._state = RUNNING       # RUNNING; DRAINING (shutdown asked: no new job, its waiting ones still handed
         #                             over); SHUT (nothing waits or is on its way: the last executor shut down)
         self._burst = bool(burst)
@@ -709,6 +722,12 @@ class RespawningPool:
         self._gen = collections.deque()         # _Job not handed over yet
         self._gen_active = 0                    # handed over (or on their way) and not done
         self._gen_jobs, self._gen_cell = 0, None    # jobs handed to the executor of _gen_cell so far
+        # tasks_keep_mb (0: off): a generation that has had its jobs goes on while its processes are smaller than this,
+        # looked at after each job (_small, outside _L; the cell it was true of, or None: _gen_kept). By jobs alone a
+        # road process was replaced after 40 of them whatever they were: with the tiles kept on disk that was 5 s and
+        # under 1 CPU-s of work at ~170 MB, for a start of ~2 CPU-s and its warm caches
+        self.tasks_keep_mb = float(tasks_keep_mb or 0.0)
+        self._gen_kept = None
         # hung_s: a job running (out of the queue) this long means its process hangs: the pool is recycled whoever waits
         # for it (GitHub #1058: four road processes stopped finishing jobs after a teleport; the AI road graph's and
         # the terrain patches' bare .result() never timed out, the road geotiles behind them never left the queue to
@@ -1095,14 +1114,34 @@ class RespawningPool:
         if error is not None:
             job.outer.set_exception(error)
         else:
-            inner.add_done_callback(lambda f, j=job: self._gave(f, j))
+            inner.add_done_callback(lambda f, j=job, c=cell: self._gave(f, j, c))
 
-    def _gave(self, inner, job):
+    def _small(self, cell):
+        """Whether cell's processes may go on past their generation's jobs (tasks_keep_mb): each read and smaller, and
+        the server not over its memory limit. Outside _L (rule 3: files, or the system asked)."""
+        import budget
+        try:
+            if budget.OVER_LIMIT:
+                return False
+            with _L:
+                pids = [p.pid for p in cell.running()]
+            mbs = [budget.process_mb(pid) for pid in pids]
+            return bool(mbs) and all(mb is not None and mb < self.tasks_keep_mb for mb in mbs)
+        except Exception as e:      # (unknown: replaced, as without tasks_keep_mb)
+            log.debug("%s size: %s: %s", self.name, type(e).__name__, e)
+            return False
+
+    def _gave(self, inner, job, cell):
         """A handed-over waiting job's outcome (inner: its executor future) onto the future its caller has."""
+        # (_gen_jobs read without _L: it only says whether to look; the job that filled the generation, counted at its
+        # handover, always sees it full, and _select decides under _L)
+        kept = (cell if job.gen and self.tasks_keep_mb > 0 and self._gen_jobs >= self.tasks_per_child * self.workers
+                and self._small(cell) else None)
         with _L:
             self._unhand(job.token)
             if job.gen:
                 self._gen_active -= 1
+                self._gen_kept = kept
             self._cv.notify_all()
         outer = job.outer
         if inner.cancelled():               # (a recycle / a broken pool's shutdown cancelled it in the executor)
@@ -1259,12 +1298,29 @@ class RespawningPool:
             procs = self._procs_now()
         return [p.pid for p in procs]
 
+    def _watched_pids(self):
+        """The process ids sampled for overdue (read only, never ended by it): this pool's workers, plus any other
+        process holding a live xproc lock that a worker of this pool is waiting on."""
+        own = self._pids()
+        ext = []
+        if own:
+            try:
+                import xproc
+                ext = xproc.waited_holders(own)
+            except Exception:
+                ext = []
+        self._ext_pids = set(ext)
+        if not ext:
+            return own
+        seen = set(own)
+        return own + [p for p in ext if p not in seen and not seen.add(p)]
+
     def cpu_sample(self, now=None):
         """The processes' CPU times read for overdue (at most every cpu.every s). True when read."""
         now = time.monotonic() if now is None else now
         if now - self.cpu._last < self.cpu.every:
             return False                # (before the process list: most calls end here)
-        return self.cpu.sample(now, self._pids())
+        return self.cpu.sample(now, self._watched_pids())
 
     def overdue(self, ran_s, limit_s, now=None, fut=None, what=None):
         """Why a job running for ran_s s with limit_s s to run is to be given up on (and the processes restarted:
@@ -1513,7 +1569,8 @@ class ElasticPool:
         self.name, self.base_n, self.extra_n = name, max(1, int(base)), max(0, int(extra))
         # (a burst without tasks_per_child's queue: its processes exit when it stops anyway, and no executor is made
         # in a stopped burst's pool (rule 5), so a generation of its that had had its jobs could not be swapped)
-        self._args, self._kwargs = args, {k: v for k, v in kwargs.items() if k != "tasks_per_child"}
+        self._args, self._kwargs = args, {k: v for k, v in kwargs.items()
+                                          if k not in ("tasks_per_child", "tasks_keep_mb")}
         self.base = RespawningPool(name, self.base_n, *args, **kwargs)
         self.extra = None           # the burst's pool while one runs (under _L)
         self.workers = self.base_n + self.extra_n
@@ -1861,13 +1918,15 @@ class SlotPool:
                 try:
                     return fut.result(timeout=SLOT_POLL_S)
                 except concurrent.futures.TimeoutError:
-                    pass
+                    if fut.done():      # a completed job's TimeoutError must not spin here
+                        return fut.result()
                 if not v2host.cancelled():
                     continue
                 try:                        # (its place left: its own cancel checks first)
                     return fut.result(timeout=PREEMPT_GRACE_S)
                 except concurrent.futures.TimeoutError:
-                    pass
+                    if fut.done():      # completed during the grace: no process restart
+                        return fut.result()
                 self.preempts += 1
                 log.info("%s: a job of a place left (%s) still running %.1f s after: its process restarted (%d so far)",
                          self.name, getattr(fn, "__name__", "job"), PREEMPT_GRACE_S, self.preempts)

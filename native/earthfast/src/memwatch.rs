@@ -73,6 +73,17 @@ impl RamGate {
         )
     }
 
+    fn note(
+        &self,
+        on: bool,
+        now: f64,
+        since: Option<f64>,
+        said: bool,
+        changed: bool,
+    ) -> (Option<f64>, bool, f64) {
+        core::note(on, now, since, said, changed)
+    }
+
     fn warning(&self, said: bool, over_since: Option<f64>, elapsed: f64) -> bool {
         self.policy.warning(said, over_since, elapsed)
     }
@@ -176,7 +187,7 @@ fn ram_pool_summary(
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add("RAM_WATCH_ABI", 1)?;
+    m.add("RAM_WATCH_ABI", 2)?;
     m.add_class::<RamGate>()?;
     m.add_function(wrap_pyfunction!(ram_pool_candidate, m)?)?;
     m.add_function(wrap_pyfunction!(ram_pool_summary, m)?)?;

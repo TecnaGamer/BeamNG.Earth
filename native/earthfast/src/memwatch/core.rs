@@ -30,6 +30,38 @@ pub struct Pressure {
     pub stop_burst: bool,
 }
 
+// This clock follows the background gate. The cache pressure clock has a
+// different release threshold and can run long after the warning clears.
+pub fn note(
+    on: bool,
+    now: f64,
+    since: Option<f64>,
+    said: bool,
+    changed: bool,
+) -> (Option<f64>, bool, f64) {
+    let start = if !on {
+        None
+    } else if changed {
+        Some(now)
+    } else {
+        Some(since.unwrap_or(now))
+    };
+    (start, said && !changed, start.map_or(0., |t| now - t))
+}
+
+#[test]
+fn setting_change_resets_warning_clock() {
+    assert_eq!(
+        note(true, 300., Some(10.), true, true),
+        (Some(300.), false, 0.)
+    );
+    assert_eq!(
+        note(true, 300., Some(10.), false, false),
+        (Some(10.), false, 290.)
+    );
+    assert_eq!(note(false, 300., Some(10.), true, false), (None, true, 0.));
+}
+
 impl Gate {
     /// Gate background work after consecutive checks, keep it closed until
     /// below the exit threshold, relax it if pressure persists too long.

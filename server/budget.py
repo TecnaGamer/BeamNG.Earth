@@ -29,8 +29,9 @@ SMALL_ANALYSES_OFF = True
 # everything swaps: the small profile's eight processes held ~6 GB + 2 GB of swap after 2 minutes of a cold Baltimore
 # in a 6 GB scope (drive_mem, 2026-11-12), and the players' reports showed 8 GB machines at 1,493 hitches over 100 ms an
 # hour (16 GB 540). Fewest processes (earthd LEAN_PROCS: the server and one road-tile process that also builds the far
-# buildings and the trees, replaced every LEAN_TASKS_PER_CHILD jobs; the blocks and the far tiles in the server's own
-# threads), smaller caches, a coarser far field; the emergency tier's extras off too (earthd EMERGENCY_OFF).
+# buildings and the trees, replaced after LEAN_TASKS_PER_CHILD jobs once grown, tasks_keep_mb; the blocks and the far
+# tiles in the server's own threads), smaller caches, a coarser far field; the emergency tier's extras off too (earthd
+# EMERGENCY_OFF).
 # BNGE_LEAN=off: the small profile's tiny sizes below LEAN_GB as before; BNGE_BUDGET=lean / emergency forces one.
 LEAN_ON = os.environ.get("BNGE_LEAN", "on").lower() not in ("off", "0", "false", "no")
 LEAN_GB = 10.0              # below this much RAM: the lean tier (an 8 GB PC shows ~7.7-8.4 GB)
@@ -43,6 +44,10 @@ TIERS = ("desktop", "small", "lean", "emergency")
 # process would finish the whole queue beside the new one), and it grew to 1.58 GB in 8 minutes of Baltimore + I-95
 # (drive_mem, 2026-11-12). BNGE_TASKS_PER_CHILD=<n>, 0 off.
 LEAN_TASKS_PER_CHILD = 40
+# ... unless it is still small then (tasks_keep_mb: this part of its ceiling SHED_MB, 1,000 MB on a 16 GB PC): it goes
+# on, looked at after each further job. A road process that had made its 40 tiles held up to ~1 GB, one that had read
+# them from disk ~170 MB (Baltimore, 2026-12-27)
+TASKS_KEEP_FRAC = 5.0 / 7.0
 
 
 @functools.cache
@@ -71,6 +76,11 @@ def tasks_per_child():
         return max(0, int(v)) if v != "" else LEAN_TASKS_PER_CHILD
     except ValueError:
         return LEAN_TASKS_PER_CHILD
+
+
+def tasks_keep_mb():
+    """MB under which a road process goes on past tasks_per_child() jobs (TASKS_KEEP_FRAC); 0 without a ceiling."""
+    return TASKS_KEEP_FRAC * SHED_MB if SHED_MB > 0 else 0.0
 
 
 # The player's Max RAM for BeamNG.Earth (the settings page's maxRamGb; cpupin.apply_player_settings or earthd

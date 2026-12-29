@@ -125,6 +125,12 @@ impl Watch {
         Ok(())
     }
 
+    pub fn first_sample(&self, pid: u32) -> bool {
+        self.histories
+            .get(&pid)
+            .is_some_and(|h| h.samples.len() == 1)
+    }
+
     pub fn progress(&self) -> Progress {
         if self.order.is_empty() {
             return Progress::Unreadable;
@@ -218,6 +224,7 @@ pub struct Generation {
     pub workers: usize,
     pub tasks: usize,
     pub jobs: usize,
+    pub kept: bool,
     pub active: usize,
     pub queued: bool,
     pub running: bool,
@@ -227,7 +234,7 @@ pub struct Generation {
 }
 impl Generation {
     pub fn next(&self) -> Action {
-        let full = self.jobs >= self.tasks.saturating_mul(self.workers);
+        let full = !self.kept && self.jobs >= self.tasks.saturating_mul(self.workers);
         if self.unusable && self.active == 0 && (self.queued || (full && self.running)) {
             // A broken full generation cannot simply rotate. Wait for the
             // restart delay and renew, retaining its queued jobs throughout.
@@ -301,11 +308,23 @@ mod tests {
         assert_eq!(open(120., 120., 1, [Ok::<_, ()>(0.)]), Ok(true));
     }
     #[test]
+    fn external_holder_gets_one_more_sample() {
+        let mut w = Watch::default();
+        for n in 1..=2 {
+            w.sample(n as f64, 10., [Ok::<_, ()>((17, Some(0.)))])
+                .unwrap();
+            assert_eq!(w.first_sample(17), n == 1);
+            assert!(!w.first_sample(18));
+        }
+    }
+
+    #[test]
     fn broken_and_draining_generations() {
         let mut g = Generation {
             workers: 2,
             tasks: 3,
             jobs: 6,
+            kept: false,
             active: 0,
             queued: false,
             running: true,

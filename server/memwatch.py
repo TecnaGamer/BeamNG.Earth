@@ -39,7 +39,7 @@ import fast
 
 log = logging.getLogger("earthd.memwatch")
 
-MEMWATCH_KERNEL = 703       # RAM_WATCH_ABI 1, in addition to the native memory kernels
+MEMWATCH_KERNEL = 716       # RAM_WATCH_ABI 2, in addition to the native memory kernels
 CHECK_S = float(os.environ.get("BNGE_MEMWATCH_S", "") or 5.0)
 LOG_EVERY_S = float(os.environ.get("BNGE_MEMWATCH_LOG_S", "") or 300.0)   # a summary line in the log this often
 # A shed request goes to the processes holding more than this times an equal share of the limit: a shed costs a worker
@@ -52,9 +52,13 @@ ON = os.environ.get("BNGE_MEMWATCH", "on").lower() not in ("off", "0", "false", 
 # ~2.5 GB, a 4 GB one's 1.5 GB, and a 3 GB setting was lowered to 1.2 GB while the computer was short of memory). The
 # settings page's smallest choice (3 GB) for the same reason (22b6f42e: 2 GB held 2.5-2.8 GB)
 FLOOR_MB = 3072.0
-# Over the limit in force this long in spite of the sheds and replacements: the limit is too low for this place, said
-# once in the log and in the status line (too_low) until the server is back under it
+# Over the limit in force this long (budget.OVER_LIMIT on: two checks running at or over it, until 3 % under it) in spite
+# of the sheds and replacements: said once in the log and in the status line (too_low) until the server is back under
+# it. Counted anew when the player changes the limit
 TOO_LOW_S = 180.0
+# The highest Max RAM the settings page offers (GB; the mod's settings.lua maxRamGb): at it, or at the 90 % of the RAM
+# an explicit limit is held to, the note does not ask for more (GitHub #1695)
+MAX_SETTING_GB = 32.0
 # Over the limit this long (s): a far-tile burst running is stopped (pools.ElasticPool.stop_burst) before any pool's
 # processes are replaced. The same hold as the native step's before a replacement (membudget.rs HARD_HOLD_S)
 HARD_HOLD_S = 20.0
@@ -72,8 +76,8 @@ GATE_RELAX_S = TOO_LOW_S
 @functools.cache
 def _native():
     fast.require(MEMWATCH_KERNEL, "server memory watchdog")
-    if getattr(fast._ef, "RAM_WATCH_ABI", None) != 1:
-        raise fast.NativeMissing(f"memory watchdog needs RAM_WATCH_ABI 1: {fast.REBUILD}")
+    if getattr(fast._ef, "RAM_WATCH_ABI", None) != 2:
+        raise fast.NativeMissing(f"memory watchdog needs RAM_WATCH_ABI 2: {fast.REBUILD}")
     return fast._ef
 
 
@@ -242,20 +246,34 @@ def floored(limit_mb):
     return max(float(limit_mb), FLOOR_MB) if limit_mb else 0.0
 
 
+def _note(set_gb, limit, eff, avail):
+    """What the player is told while the server stays over its limit (too_low, the log), by what would help: set_gb the
+    setting (0 Auto), limit / eff / avail in MB (the limit, the one in force, what the system has available)."""
+    which = f"Max RAM ({set_gb:g} GB)" if set_gb else "Max RAM (Auto)"
+    if limit and eff and eff < limit - 1.0:
+        # (the PC itself short of free memory: ram_effective_mb held the server under its setting, so raising Max RAM
+        # changes nothing; players at Auto and 32 GB were told to raise it, 2026-11-27)
+        return (f"memory: this PC is low on free memory, so the server is held to {eff / 1024:.1f} GB of its "
+                f"{which} and the world loads slowly (close other programs, or lower the game's graphics settings)")
+    if avail is not None and 0.0 <= avail < budget.LOW_FREE_GB * 1e9 / 2 ** 20:
+        # (short too, the server further over its limit than what is missing: a higher limit is lowered to under what the
+        # server holds as well (ram_effective_mb, down to 40 % of it), and more for the server leaves the game less)
+        return ("memory: this PC is low on free memory and the world loads slowly (close other programs, or lower the "
+                "game's graphics settings)")
+    if set_gb and limit >= floored(budget.limit_mb(setting=MAX_SETTING_GB)) - 1.0:
+        return (f"memory: the server needs more memory here than {which} gives it ({limit / 1024:.1f} GB, already the "
+                "highest limit for this PC) and the world loads slowly")
+    return f"memory: {which} is too low for this place, the world loads slowly (raise it in the settings)"
+
+
 def too_low():
     """The status line's note while the server has stayed over its limit for TOO_LOW_S (_Watch), else ""."""
     with _lock:
         if not _state.get("tooLow"):
             return ""
-        set_gb = _state["setting"]
+        set_gb, avail = _state["setting"], _state.get("avail")
         limit, eff = floored(_state["limit"]), float(_state.get("eff") or 0.0)
-    which = f"Max RAM ({set_gb:g} GB)" if set_gb else "Max RAM (Auto)"
-    if limit and eff and eff < 0.9 * limit:
-        # (the PC itself short of free memory: ram_effective_mb held the server under its setting, so raising Max RAM
-        # changes nothing; players at Auto and 32 GB were told to raise it, 2026-11-27)
-        return (f"memory: this PC is low on free memory, so the server is held to {eff / 1024:.1f} GB of its "
-                f"{which} and the world loads slowly (close other programs, or lower the game's graphics settings)")
-    return f"memory: {which} is too low for this place, the world loads slowly (raise it in the settings)"
+    return _note(set_gb, limit, eff, avail)
 
 
 def set_setting(gb):
@@ -268,6 +286,10 @@ def set_setting(gb):
     gb = gb if 0 < gb < 1e6 else 0.0
     mb = budget.limit_mb(setting=gb)
     with _lock:
+        if (_state["setting"], _state["limit"]) != (gb, mb):
+            # (the last check's note and limit in force were the old limit's: a server at its 24 GB, just set to 48, was
+            # said to be "held to 24.0 GB of its Max RAM (48 GB)" by a PC low on memory until the next check)
+            _state["tooLow"], _state["eff"] = False, 0.0
         _state["setting"], _state["limit"] = gb, mb
     os.environ[budget.SETTING_ENV] = str(gb) if gb else "auto"     # (a pool's new processes size their caches by it)
     budget.LIMIT_MB = mb
@@ -306,6 +328,7 @@ class _Watch:
         self.last_shed = self.last_rotate = -1e9
         self.last_log = clock()
         self.too_low_said = False
+        self.low_since = self.low_for = None    # (over the limit since, TOO_LOW_S; the (limit, setting) it is for)
         self.gate = _Gate()
         self.execs = {}             # id(pool) -> (the pool, its executor at the last sample, [(pid, birth)] of it)
 
@@ -315,7 +338,8 @@ class _Watch:
         action ("burst": a burst stopped)."""
         now = self.clock()
         with _lock:                 # (the limit and the setting it was made from: one read, set_setting changes both)
-            limit, auto = floored(_state["limit"]), not _state["setting"]
+            held = (_state["limit"], _state["setting"])
+        limit, auto = floored(held[0]), not held[1]
         reserve = budget.LOW_FREE_GB * 1e9 / 2 ** 20
         cands, cells, sizes = [], [], {}
         track, execs = budget.shed_on(), {}
@@ -340,6 +364,9 @@ class _Watch:
             limit, total, eff, now, self.over_since)
         # Avoid applying the same availability adjustment a second time below the floor.
         w_limit, w_avail = (eff, -1.0) if floor else (limit, avail)
+        self.low_since, self.too_low_said, low_s = self.gate.note(
+            gate[0], now, self.low_since, self.too_low_said, self.low_for != held)
+        self.low_for = held
         # Every decision of this sample made first, then its budget values published in ONE step (a burst's commit
         # reads them under pools._L: never the gate of this sample with the room of the last, Codex r259-ram P2 6),
         # then the actions carried out, each on what was sampled (the burst, the executor), never on what is there now
@@ -358,11 +385,12 @@ class _Watch:
                 # memory they are about to give back. Not counted as a replacement: asked again at the next check)
                 action, idx = "wait", -1
         was_low = self.too_low_said
-        self.too_low_said = self.gate.warning(was_low, self.over_since, over_s)
+        self.too_low_said = self.gate.warning(was_low, self.low_since, low_s)
         if self.too_low_said and not was_low:
             log.warning("memory: the server over its limit of %.0f MB for %.0f s in spite of its sheds and "
-                        "replacements (%.0f MB in %d processes): the limit is too low for this place, the world "
-                        "loads slowly (settings page: Max RAM for BeamNG.Earth)", eff, over_s, total, len(mbs))
+                        "replacements (%.0f MB in %d processes, %s available). The player's note: %s", eff, low_s,
+                        total, len(mbs), f"{avail:.0f} MB" if avail is not None and avail >= 0 else "unknown",
+                        _note(held[1], limit, eff, avail))
         elif was_low and not self.too_low_said:
             log.info("memory: the server back under its limit (%.0f MB of %.0f)", total, eff)
         # The room a far-tile burst may take (pools.ElasticPool; native ram_burst_room_mb): under the player's own Max
@@ -397,8 +425,9 @@ class _Watch:
                     budget.shed_retired(self.execs[id(p)][2])
                     self.execs[id(p)] = (p, None, [])
         with _lock:
-            _state.update(total=total, eff=eff, processes=len(mbs), avail=avail, action=action,
-                          peak=max(_state["peak"], total), tooLow=self.too_low_said)
+            _state.update(total=total, processes=len(mbs), avail=avail, action=action, peak=max(_state["peak"], total))
+            if held == (_state["limit"], _state["setting"]):    # (changed during this check: the next one says)
+                _state.update(eff=eff, tooLow=self.too_low_said)
             if action == "shed":
                 _state["sheds"] += 1
             elif action == "rotate":

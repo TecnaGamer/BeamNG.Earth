@@ -27,6 +27,7 @@ before it goes. Small packs of earlier runs are merged into one (fewer files and
 """
 import errno
 import hashlib
+import logging
 import os
 import struct
 import threading
@@ -53,7 +54,10 @@ PROMOTE_FROM = 0.6              # an item read from the oldest packs is copied f
 PROMOTE_MIN = 0.5               # ... reach that pack (cut to LOW_WATER) or once the packs are over this of the cap
 LOW_WATER = 0.9                 # cut back to this share of the cap (cache.LOW_WATER)
 CAP_BYTES = 2000e6              # the revisit cache's size (revisit.MAX_MB sets it)
+LIVE_PRUNE_S = 60.0             # throttled mid-session prune check cadence across worker processes
+PROTECT_S = 600.0               # packs / side files active within this window are protected from live eviction
 _START = int(time.time())
+log = logging.getLogger("earthd.revisitpack")
 
 assert REC.size == 48 and ENT.size == 48
 
@@ -120,7 +124,7 @@ if os.name == "nt":
         except OSError:
             _k32.CloseHandle(h)
             raise
-    _GENERIC_WRITE, _CREATE_NEW, _ERROR_FILE_EXISTS = 0x40000000, 1, 80
+    _GENERIC_WRITE, _CREATE_NEW, _OPEN_ALWAYS, _ERROR_FILE_EXISTS = 0x40000000, 1, 4, 80
 
     def _open_new_append(path):
         """A new file's append handle that never blocks its removal either (FILE_SHARE_DELETE): os.open's held the
@@ -138,12 +142,73 @@ if os.name == "nt":
         except OSError:
             _k32.CloseHandle(h)
             raise
+
+    def _try_lock_file(path):
+        """Non-blocking cross-process lock handle opened with FILE_SHARE_DELETE, or None when held elsewhere."""
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        h = _k32.CreateFileW(path, _GENERIC_READ | _GENERIC_WRITE, _SHARE_ALL, None, _OPEN_ALWAYS, _NORMAL, None)
+        if h is None or h == wintypes.HANDLE(-1).value:
+            return None
+        try:
+            fd = msvcrt.open_osfhandle(h, os.O_RDWR | os.O_BINARY)
+        except OSError:
+            _k32.CloseHandle(h)
+            return None
+        try:
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+            return fd
+        except OSError:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+            return None
+
+    def _unlock_file(fd):
+        try:
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+        except OSError:
+            pass
+        try:
+            os.close(fd)
+        except OSError:
+            pass
 else:
+    import fcntl
+
     def _open_read(path):
         return os.open(path, os.O_RDONLY)
 
     def _open_new_append(path):
         return os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_EXCL, 0o644)
+
+    def _try_lock_file(path):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        try:
+            fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
+        except OSError:
+            return None
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return fd
+        except OSError:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+            return None
+
+    def _unlock_file(fd):
+        try:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        except OSError:
+            pass
+        try:
+            os.close(fd)
+        except OSError:
+            pass
 
 
 def _pread(fd, lock, n, off):
@@ -244,7 +309,8 @@ class Store:
     """The packs of one cache folder, as this process sees them."""
 
     def __init__(self, cache_dir):
-        self.dir = os.path.join(cache_dir, "revisit", SUBDIR)
+        self.cache_dir = os.path.abspath(cache_dir)
+        self.dir = os.path.join(self.cache_dir, "revisit", SUBDIR)
         self.lock = threading.RLock()
         self.packs = {}         # name -> _Pack
         self.by_no = []         # pack number -> _Pack (None once gone)
@@ -254,6 +320,8 @@ class Store:
         self.at = -1e18         # last refresh (monotonic)
         self.w = None           # this process's _Writer
         self.seq = 0
+        self._pruning = False
+        self._last_prune = -1e18
         self.stats = {"hits": 0, "misses": 0, "stored": 0, "promoted": 0, "bad": 0, "refreshes": 0}
 
     # --- the index ------------------------------------------------------------------------------------------------
@@ -278,7 +346,11 @@ class Store:
                     listing = {de.name[:-len(INDEX_SUFFIX)] for de in it if de.name.endswith(INDEX_SUFFIX)} - self.dead
             except OSError:
                 listing = set()
-            gone = [n for n in self.packs if n not in listing and not self.packs[n].mine]
+            # (this process's own too: live_prune takes a finished one, and an idle writer's; has() said yes to its items
+            # for the rest of the run, and its open files kept the disk space)
+            gone = [n for n in self.packs if n not in listing]
+            if self.w is not None and self.w.pack.name in gone:
+                self._close_writer()
             changed = bool(gone)
             for n in gone:
                 p = self.packs.pop(n)
@@ -488,9 +560,11 @@ class Store:
 
     def _append(self, tag, k, codec, stored, raw_n, crc):
         """One record (kind tag, key20, codec, stored bytes) appended to this process's pack, then its entry."""
+        kick_prune = False
         with self.lock:
             w = self.w
-            if w is not None and (w.pid != os.getpid() or w.off >= PACK_BYTES or _unlinked(w.fd)):
+            rotated = w is not None and w.off >= PACK_BYTES
+            if w is not None and (w.pid != os.getpid() or rotated or _unlinked(w.fd, w.pack.path)):
                 self._close_writer()
                 w = None
             if w is None:
@@ -514,10 +588,32 @@ class Store:
             p.mtime = time.time()
             p.size = w.off
             self._add_entries(p, ent)
+            if rotated and CAP_BYTES > 0 and not self._pruning:
+                mono = time.monotonic()
+                if mono - self._last_prune >= LIVE_PRUNE_S:
+                    self._pruning = True
+                    self._last_prune = mono
+                    kick_prune = True
+        if kick_prune:
+            threading.Thread(target=self._bg_live_prune, daemon=True, name="revisit-live-prune").start()
+
+    def _bg_live_prune(self):
+        try:
+            import revisit
+            n, left = revisit.live_prune(self.cache_dir)
+            if n:
+                log.info("cache: revisit cut back while running: %d packs / files removed, %.2f GB left", n, left / 1e9)
+        except Exception as e:      # (a trim never stops the process; the next pack started tries again)
+            log.warning("cache: revisit not cut back while running: %s", e, exc_info=True)
+        finally:
+            with self.lock:
+                self._pruning = False
 
 
-def _unlinked(fd):
-    """Was the pack removed under its writer (a cache folder replaced, "clear cache" on Unix)?"""
+def _unlinked(fd, path=None):
+    """Was the pack removed under its writer (a cache folder replaced, live eviction, "clear cache")?"""
+    if path is not None and not os.path.exists(path + INDEX_SUFFIX):
+        return True
     try:
         return os.fstat(fd).st_nlink == 0
     except OSError:
@@ -727,6 +823,142 @@ def prune(cache_dir, max_bytes, pinned=(), before=None, keep_s=600.0, files_matc
     if st is not None and (gone or merged):
         st.refresh(force=True)
     return removed, merged, total
+
+
+def _active_head_packs(packs, local_writer_name=None):
+    """Latest <seq> pack per (<pid>, <start>) writer stream: protected while its writer may still append."""
+    heads = {}
+    for name, _sz, _mt in packs:
+        parts = name.split("_")
+        if len(parts) == 3 and all(p.isdigit() for p in parts):
+            k = (int(parts[0]), int(parts[1]))
+            seq = int(parts[2])
+            if seq > heads.get(k, (-1, ""))[0]:
+                heads[k] = (seq, name)
+    active = {nm for _seq, nm in heads.values()}
+    if local_writer_name:
+        active.add(local_writer_name)
+    return active
+
+
+def live_prune(cache_dir, max_bytes=None, pinned=None, protect_s=PROTECT_S, files_match=None, now=None, force=False):
+    """Throttled mid-session pack eviction: OS-locked with FILE_SHARE_DELETE, running at most once per LIVE_PRUNE_S
+    across all worker processes, protecting packs/files active within protect_s, active writer heads, and pinned
+    saved areas. -> (units removed, bytes left; -1 when skipped by throttle or lock, or when the saved areas' lists
+    (pinned None: read here) could not be read)."""
+    max_bytes = CAP_BYTES if max_bytes is None else float(max_bytes)
+    if max_bytes <= 0:
+        return 0, 0
+    wall_now = time.time() if now is None else float(now)
+    lock_path = os.path.join(cache_dir, "revisit", SUBDIR, ".live_prune.lock")
+    lfd = _try_lock_file(lock_path)
+    if lfd is None:
+        return 0, -1
+    try:
+        if not force:
+            try:
+                os.lseek(lfd, 0, os.SEEK_SET)
+                stamp_raw = os.read(lfd, 64).decode("ascii", errors="ignore").strip()
+                if stamp_raw and 0 <= wall_now - float(stamp_raw) < LIVE_PRUNE_S:   # (< 0: the clock was set back)
+                    return 0, -1
+            except (OSError, ValueError):
+                pass
+        try:
+            os.lseek(lfd, 0, os.SEEK_SET)
+            buf = f"{wall_now:.3f}\n".encode("ascii")
+            os.write(lfd, buf.ljust(32))
+        except OSError:
+            pass
+
+        packs, orphans = list_packs(cache_dir)
+        units = []
+        total = sum(sz for _n, sz, _m in packs)
+        root = os.path.join(cache_dir, "revisit")
+        if files_match is not None:
+            for dirpath, dirs, names in os.walk(root):
+                if dirpath == root:
+                    dirs[:] = [d for d in dirs if d not in (SUBDIR, "where")]
+                for n in names:
+                    if not files_match(n):
+                        continue
+                    p = os.path.join(dirpath, n)
+                    try:
+                        st_f = os.stat(p)
+                    except OSError:
+                        continue
+                    units.append((st_f.st_mtime, st_f.st_size, p, None))
+                    total += st_f.st_size
+
+        for path, mtime in orphans:
+            if wall_now - mtime >= protect_s:
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+
+        if total <= max_bytes:
+            return 0, total
+
+        st_local = _stores.get(os.path.abspath(cache_dir))
+        local_w = None
+        if st_local is not None:
+            with st_local.lock:
+                if st_local.w is not None and st_local.w.pack is not None:
+                    local_w = st_local.w.pack.name
+        head_names = _active_head_packs(packs, local_w)
+
+        for name, size, mtime in packs:
+            units.append((mtime, size, None, name))
+
+        if pinned is None:          # (not known which items the saved areas need: nothing removed now)
+            try:
+                import areas
+                pinned = areas.pinned_world(cache_dir, strict=True)
+            except Exception as e:
+                log.warning("cache: revisit not cut back while running: the saved areas' lists: %s", e)
+                return 0, -1
+        pinned_set = set(pinned or ())
+        pinned20 = {key20(k) for k in pinned_set}
+
+        removed = 0
+        gone = set()
+        for mtime, size, path, name in sorted(units, key=lambda u: u[0]):
+            if total <= max_bytes * LOW_WATER:
+                break
+            if wall_now - mtime < protect_s:
+                continue
+            if name is None:
+                if os.path.basename(path).split(".", 1)[0] in pinned_set:
+                    continue
+                try:
+                    os.remove(path)
+                except OSError:
+                    continue
+            else:
+                if name == local_w or (name in head_names and wall_now - mtime < max(protect_s, 1800.0)):
+                    continue
+                ents = entries_of(cache_dir, name)
+                keep = {e[0] for e in ents} & pinned20
+                if keep:
+                    # (mostly a saved area's: left to the start-up prune, or saved areas over the cap were written
+                    # again and again while driving, each copy under a new date)
+                    if 2 * sum(REC.size + ENT.size + e[4] for e in ents if e[0] in keep) > size:
+                        continue
+                    try:
+                        total += copy_out(cache_dir, name, ents, keep)[1]
+                    except OSError:
+                        continue
+                if not remove_pack(cache_dir, name):
+                    continue
+                gone.add(name)
+            total -= size
+            removed += 1
+
+        if st_local is not None and gone:
+            st_local.refresh(force=True)
+        return removed, total
+    finally:
+        _unlock_file(lfd)
 
 
 def _merge_small(cache_dir, idle_packs, gone):

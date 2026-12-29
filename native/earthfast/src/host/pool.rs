@@ -59,6 +59,15 @@ impl PoolCpu {
         Ok(true)
     }
 
+    fn needs_second(&self, pids: &Obj<'_>) -> PyResult<bool> {
+        for pid in pids.try_iter()? {
+            if self.0.first_sample(pid?.extract()?) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     fn progress<'py>(&self, py: Python<'py>) -> PyResult<Obj<'py>> {
         Ok(match self.0.progress() {
             Progress::Unreadable => py.None().into_bound(py),
@@ -110,21 +119,46 @@ fn pool_overdue(
             Progress::Measured(got.extract()?)
         })
     })?;
-    match decision{
-        Decision::Wait=>(),
-        Decision::Ceiling=>{
-            let x=ceiling.into_pyobject(s.py())?.call_method1("__format__",("g",))?.extract::<String>()?;
-            return Ok(format!("running for {ran:.0} s, past {x}x its {limit:.0} s"));
+    match decision {
+        Decision::Wait => (),
+        Decision::Ceiling => {
+            let x = ceiling
+                .into_pyobject(s.py())?
+                .call_method1("__format__", ("g",))?
+                .extract::<String>()?;
+            return Ok(format!(
+                "running for {ran:.0} s, past {x}x its {limit:.0} s"
+            ));
         }
-        Decision::Missing=>return Ok(format!("running for {ran:.0} s, no answer from its process")),
-        Decision::Idle((_,used,over,_))=>return Ok(format!("running for {ran:.0} s, its processes idle ({used:.1} s CPU at most in the last {over:.0} s)")),
-        Decision::Busy((pid,used,over,total))=>{
-            if !fut.is_none(){
-                let warned=s.getattr("_warned")?;
-                if warned.contains(fut)?{return Ok(String::new())}
-                warned.call_method1("add",(fut,))?;
+        Decision::Missing => {
+            return Ok(format!(
+                "running for {ran:.0} s, no answer from its process"
+            ))
+        }
+        Decision::Idle((_, used, over, _)) => {
+            let holders = s.getattr("_ext_pids")?;
+            if holders.is_truthy()?
+                && s.getattr("cpu")?
+                    .call_method1("needs_second", (holders,))?
+                    .is_truthy()?
+            {
+                return Ok(String::new());
             }
-            let job=if what.is_truthy()?{what.clone()}else{PyString::new(s.py(),"a job").into_any()};
+            return Ok(format!("running for {ran:.0} s, its processes idle ({used:.1} s CPU at most in the last {over:.0} s)"));
+        }
+        Decision::Busy((pid, used, over, total)) => {
+            if !fut.is_none() {
+                let warned = s.getattr("_warned")?;
+                if warned.contains(fut)? {
+                    return Ok(String::new());
+                }
+                warned.call_method1("add", (fut,))?;
+            }
+            let job = if what.is_truthy()? {
+                what.clone()
+            } else {
+                PyString::new(s.py(), "a job").into_any()
+            };
             log.call_method1("warning",(
                 concat!("%s: %s running for %.0f s, past its %.0f s, but its processes are busy, not hung (pid %s: ",
                         "%.1f s CPU in the last %.0f s, %.0f s in all): waited for, not restarted (given up at %.0f s ",
@@ -189,11 +223,13 @@ fn pool_choose<'py>(
         if !cell.is(&s.getattr("_gen_cell")?) {
             s.setattr("_gen_cell", &cell)?;
             s.setattr("_gen_jobs", 0)?;
+            s.setattr("_gen_kept", s.py().None())?;
         }
         let g = Generation {
             workers: s.getattr("workers")?.extract()?,
             tasks,
             jobs: s.getattr("_gen_jobs")?.extract()?,
+            kept: cell.is(&s.getattr("_gen_kept")?),
             active: s.getattr("_gen_active")?.extract()?,
             queued: queue.is_truthy()?,
             running: s.getattr("_state")?.eq("running")?,
@@ -235,7 +271,7 @@ fn pool_choose<'py>(
 }
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add("POOL_WATCH_ABI", 1)?;
+    m.add("POOL_WATCH_ABI", 2)?;
     m.add_class::<PoolCpu>()?;
     m.add_function(wrap_pyfunction!(pool_cpu_seconds, m)?)?;
     m.add_function(wrap_pyfunction!(pool_oldest, m)?)?;

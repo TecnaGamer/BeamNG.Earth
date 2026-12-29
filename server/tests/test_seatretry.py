@@ -326,6 +326,44 @@ class RepaintRetryTest(unittest.TestCase):
         self.assertEqual(marks, set())
 
 
+class RebuildReasonTest(unittest.TestCase):
+    """One log line with the reason for each block built again, and the last build's seat handed to the job."""
+
+    def _line(self, info, inflight=False, **kw):
+        s = _server()
+        if info is not None:
+            s.hm[KEY] = info
+        s.make_heightmap = lambda *a: dict(FULL)
+
+        async def go():
+            if inflight:
+                fut = s.hm_inflight[KEY] = asyncio.get_running_loop().create_future()
+                fut.set_result(dict(FULL))
+            await s.terrain(types.SimpleNamespace(id=KEY[0]), KEY[1], KEY[2], lane=earthd.LANE_PREFETCH, **kw)
+        with self.assertLogs("earthd", "INFO") as logs:
+            asyncio.run(go())
+            earthd.log.info("end")
+        return [r.getMessage() for r in logs.records if "built again" in r.getMessage()]
+
+    def test_reasons(self):
+        for info, kw, want in (
+                (dict(SHORT, heightsMissed=3), {}, "3 reads of its roads' terrain targets failed"),
+                (SHORT, {}, "its bridges' ends were seated without all of their inputs"),
+                (dict(FULL, roadsComplete=False), {"force": True}, "its road cells came after it"),
+                (dict(FULL, surfaceComplete=False), {"force": True}, "its land cover came after it"),
+                (FULL, {"force": True, "why": "new pads on it (gas station pad)"}, "new pads on it (gas station pad)")):
+            with self.subTest(want=want):
+                self.assertEqual(self._line(dict(info), **kw), [f"block {KEY}: built again: {want}"])
+        self.assertEqual(self._line(None), [])              # (a first build)
+        self.assertEqual(self._line(dict(FULL)), [])        # (from memory)
+        self.assertEqual(self._line(None, inflight=True, force=True, why="new pads"),
+                         [f"block {KEY}: built again asked, the build under way taken: new pads"])
+
+    def test_pad_kinds(self):
+        self.assertEqual([earthd.Server.pad_kind(k) for k in ("n1", "bus:7", "frontage:1/2")],
+                         ["gas station pad", "bus station yard", "paved frontage"])
+
+
 class RepaintKeepsRevisionTest(unittest.TestCase):
     """A repaint keeps the cached revision, pinned, while the replacement builds: a request for that centre meanwhile is
     answered with it at once, not made to wait on the late pool's build (Codex stallfix #8)."""

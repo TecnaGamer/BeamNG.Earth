@@ -96,5 +96,7 @@ def paving(frame, tile, md, walks, rings, carriageways, drives, margin, photo_ca
     coverage = streetfront._coverage(box, walks, rings, excluded, lanes)
     fast.require(561, "raised pedestrian areas")
     pos, tri, mat, edges = fast._ef.town_paving(box, rows, coverage._c)
+    if len(tri) and hasattr(fast._ef, "town_conform"):      # (a kernel before it: corners on a neighbour's side, 1-5 cm off)
+        tri, mat, edges = fast._ef.town_conform(np.ascontiguousarray(pos, np.float64)[:, :2], tri, list(mat), list(edges))
     if len(tri):
         return {"town": {"pts": np.column_stack((pos, np.zeros(len(pos)))), "tri": tri, "mat": mat, "edges": edges}}

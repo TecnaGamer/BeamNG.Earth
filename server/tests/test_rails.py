@@ -2,11 +2,13 @@
 import os
 import sys
 import unittest
+from unittest import mock
 
 import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import rails  # noqa: E402
+import railways  # noqa: E402
 import roadmesh  # noqa: E402
 import roads  # noqa: E402
 from test_roads import FRAME, features  # noqa: E402
@@ -59,6 +61,7 @@ class TrackTest(unittest.TestCase):
         self.assertLess(lift[rails.BALLAST["m"]], lift[rails.SLEEPER["m"]])
         self.assertLess(lift[rails.SLEEPER["m"]], lift[rails.RAIL["m"]])
 
+    @mock.patch.object(railways, "ABANDONED_ON", True)
     def test_worn_crossings_follow_the_3d_motorway_exclusions(self):
         """A worn line's street track only across the roads its 3D track is not cut at (railways.WORN_CUT_CLASSES):
         a disused line not across a motorway, an abandoned one not across a motorway or trunk road (PR #1117)."""
