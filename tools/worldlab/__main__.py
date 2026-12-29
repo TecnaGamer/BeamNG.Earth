@@ -203,9 +203,22 @@ def do_compare(a):
     return 1 if a.drive and faults.failed(d["drive"]) else 0
 
 
+def _told(s, stream):
+    """Print for do_pr: whatever comes of it (a reader that has gone, a full disk), the verdict is the exit status."""
+    with contextlib.suppress(AttributeError, ValueError, OSError):
+        stream.reconfigure(errors="backslashreplace")
+    try:
+        print(s, file=stream, flush=True)
+    except (OSError, ValueError):
+        with contextlib.suppress(OSError, ValueError):          # (nor does the last flush at the end fail)
+            nul = os.open(os.devnull, os.O_WRONLY)
+            os.dup2(nul, stream.fileno())
+            os.close(nul)
+
+
 def do_pr(a):
     def say(s):
-        print(s, file=sys.stderr, flush=True)
+        _told(s, sys.stderr)
     import signal
 
     def stop(*_):
@@ -227,15 +240,12 @@ def do_pr(a):
         return 2
     except Exception:
         import traceback
-        traceback.print_exc()
+        say(traceback.format_exc())
         return 2
     finally:
         for n, h in before.items():
             signal.signal(n, h)
-    try:
-        print(out, flush=True)
-    except BrokenPipeError:             # (piped into head: the verdict stays)
-        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())           # (nor does its last flush fail)
+    _told(out, sys.stdout)
     return code
 
 

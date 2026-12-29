@@ -396,6 +396,26 @@ class Block:
         return layers == TER_HOLE if self.z is not None and layers.shape == self.z.shape else None
 
     @functools.cached_property
+    def ground(self):
+        """(n, n) of the ground material's index in self.materials, for the square north-east of a sample; None if it was not
+        told. From the engine's terrain file, else from the masks, one a material."""
+        from PIL import Image
+        try:
+            if self.ter:
+                data = self.cap.blob(self.ter)
+                n = int.from_bytes(data[1:5], "little")
+                return np.frombuffer(data, "u1", n * n, 5 + 2 * n * n).reshape(n, n)
+            if self.layers and all(self.layers):
+                masks = []
+                for blob in self.layers:
+                    with Image.open(self.cap.blob_path(blob)) as im:
+                        masks.append(np.asarray(im.convert("L")))
+                return np.argmax(masks, 0)[::-1].astype(np.uint8)
+        except (OSError, ValueError):
+            pass
+        return None
+
+    @functools.cached_property
     def opened(self):
         """The holes made on purpose, the ring left out: (rows j, columns i) of their squares."""
         if self.holes is None:

@@ -386,8 +386,11 @@ def judge(driven, errors):
             unsure.append(f"{n} m of lanes the {v} drove in the base have no road it could drive near by in the head, "
                           "for one at {}, {}: taken out, or lost?".format(*g["at"]))
         if g["undrawn_m"] > LESS_M:
-            unsure.append("{} m of lanes the {} drives in both worlds have no road to be seen in the head, for one at {}, {}: the drawn road is gone "
-                          "or under the ground".format(g["undrawn_m"], v, *g["undrawn_at"]))
+            unsure.append("{} m of lanes the {} drives in both worlds had a drawn road or its markings under the wheels in the base and have none to be "
+                          "seen in the head, for one at {}, {}: gone, moved or under the ground".format(g["undrawn_m"], v, *g["undrawn_at"]))
+        if g["unpaved_m"] > LESS_M:
+            unsure.append("{} m of lanes the {} drives in both worlds are on paved ground in the base and on other ground in the head, for one at {}, {}"
+                          .format(g["unpaved_m"], v, *g["unpaved_at"]))
     for n, side in zip("ab", SIDES):
         if not drive.judged(driven["vehicles"][n]):
             unsure.append(f"{side}: no road could be driven")
@@ -621,7 +624,7 @@ def place(pack, folder, trees, two, a, say):
         out["why"].append(str(e))
     except Exception as e:                              # (a fault of the tool's says nothing of the change)
         import traceback
-        traceback.print_exc()
+        say(traceback.format_exc())
         out["why"].append(f"the tool failed: {type(e).__name__}: {e}")
     out["verdict"] = SAYS[UNSURE]
     return UNSURE, out

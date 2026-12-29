@@ -263,7 +263,7 @@ of others on `dev` is not counted. Nothing is fetched: `git fetch` first.
 |---|---|
 | 0, pass | Both worlds were built whole and driven, and the head has no new or worse error. Old faults and warnings do not count. |
 | 1, new fault | A new or worse road error, an error of `check` about something the base has no such error about, a tunnel that is not built any more, or over 20 m of lanes that lost their floor. |
-| 2, could not judge | Never a pass. Something was missing from the pack, a world did not settle, over 20 m of lanes the base drove have no road the head can drive near by (taken out on purpose, or lost?), over 20 m of lanes whose drawn road is gone or under the ground, an error is at a spot the base could not drive, or the change is one this cannot see. |
+| 2, could not judge | Never a pass. Something was missing from the pack, a world did not settle, over 20 m of lanes the base drove have no road the head can drive near by (taken out on purpose, or lost?), over 20 m of lanes whose drawn road (or its markings) is gone or under the ground, or whose paved ground is not paved any more, an error is at a spot the base could not drive, or the change is one this cannot see. |
 
 With several packs, one new fault decides; otherwise one that could not be judged does.
 

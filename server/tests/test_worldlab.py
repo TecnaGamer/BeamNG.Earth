@@ -101,8 +101,9 @@ class World:
         """The session path of a file one of the server's own writers makes in the session's folder: (folder, path)."""
         return os.path.join(self.user, V.strip("/"), name), V + name
 
-    def block(self, z=None, holes=None):
-        """holes: a bool grid; the block then has the engine's terrain file too, by the server's writer."""
+    def block(self, z=None, holes=None, paved=None, masks=False):
+        """holes: a bool grid; the block then has the engine's terrain file too, by the server's writer. paved: a bool grid of the
+        ground that is asphalt, the rest grass, in that file or (masks) only as pictures, one a material."""
         self.last = z, holes
         z = np.full((N, N), Z) if z is None else z
         q = np.round((z - BASE) * 65536 / 100.0).astype(np.uint16)
@@ -114,6 +115,18 @@ class World:
             self.n += 1
             path, out["ter"] = self.written(f"hm_{self.n}.ter")
             heightmap.write_ter(path, q, np.where(holes, heightmap.TER_HOLE, 0).astype(np.uint8), ["Grass"], [0])
+        if paved is not None:
+            out["materials"] = [["bngEarthGroundGrass", "GRASS"], ["bngEarthGroundAsphalt", "ASPHALT_OLD"]]
+            if masks:
+                out["layers"] = []
+                for m in (~paved, paved):
+                    buf = io.BytesIO()
+                    Image.fromarray(np.where(m, 255, 0).astype(np.uint8)[::-1]).save(buf, "PNG")
+                    out["layers"].append(self.file(buf.getvalue(), "png"))
+            else:
+                self.n += 1
+                path, out["ter"] = self.written(f"hm_{self.n}.ter")
+                heightmap.write_ter(path, q, paved.astype(np.uint8), [m for m, _ in out["materials"]], [0, 1])
         return out
 
     def anchor(self, z=None, holes=None):
@@ -2170,11 +2183,11 @@ class PrTest(Base):
 
     def captured(self, *floors, **world):
         """A recording of drive()'s world, or of tunnel()'s with these floors, its block shaped for the roads (raw: not yet)."""
-        n, raw = len(os.listdir(self.tmp)), world.pop("raw", False)
+        n, raw, ground = len(os.listdir(self.tmp)), world.pop("raw", False), {k: world.pop(k) for k in ("paved", "masks") if k in world}
 
         def shaped(w):
             if not raw:
-                w.add({"type": "terrain_refresh", "anchorId": 1, **w.block(*w.last)})
+                w.add({"type": "terrain_refresh", "anchorId": 1, **w.block(*w.last, **ground)})
         (self.tunnel if floors else self.drive)(*floors, more=shaped, **world)
         return os.path.join(self.tmp, f"cap{n}")
 
@@ -2373,18 +2386,18 @@ class PrTest(Base):
     def test_verdict(self):
         zero = {"car": {**drive.ZERO, "driven_km": 1.0}}
 
-        def d(counts=(), a=None, b=None, road=0, tunnel=0, floor=0, undrawn=0):
+        def d(counts=(), a=None, b=None, road=0, tunnel=0, floor=0, undrawn=0, unpaved=0):
             n = {s: {"error": 0, "warning": 3} for s in faults.STATES}
             for s, k in dict(counts).items():
                 n[s]["error"] = k
             return {"vehicles": {"a": {"car": {**zero["car"], **(a or {})}}, "b": {"car": {**zero["car"], **(b or {})}}}, "counts": n,
-                    "gone": {"car": {"road_m": road, "floor_m": floor, "tunnel_m": tunnel, "undrawn_m": undrawn,
+                    "gone": {"car": {"road_m": road, "floor_m": floor, "tunnel_m": tunnel, "undrawn_m": undrawn, "unpaved_m": unpaved, "unpaved_at": [LAT, LON],
                                      "at": [LAT, LON], "undrawn_at": [LAT, LON]}},
                     "faults": {s: [{"check": "drop", "severity": "error"}] * v["error"] for s, v in n.items()}}
         for what, code in ((d(), pr.PASS), (d({"same": 4, "fixed": 2, "better": 1, "only_a": 1}), pr.PASS), (d({"new": 1}), pr.FAULT), (d({"worse": 1}), pr.FAULT),
                            (d({"only_b": 1}), pr.UNSURE), (d({"only_b": 1, "new": 1}), pr.FAULT), (d(b={"driven_km": 0.0}), pr.UNSURE),
                            (d(a={"driven_km": 0.0}), pr.UNSURE), (d(road=100), pr.UNSURE), (d(road=5), pr.PASS), (d(b={"not_there_km": 9.0}), pr.PASS),
-                           (d(road=50, tunnel=50), pr.FAULT), (d(road=50, floor=50), pr.FAULT), (d(road=15, floor=15), pr.PASS), (d(undrawn=50), pr.UNSURE), (d(undrawn=15), pr.PASS), (d(b={"tunnel_without_floor_km": 0.01}), pr.PASS)):
+                           (d(road=50, tunnel=50), pr.FAULT), (d(road=50, floor=50), pr.FAULT), (d(road=15, floor=15), pr.PASS), (d(undrawn=50), pr.UNSURE), (d(unpaved=50), pr.UNSURE), (d(unpaved=15), pr.PASS), (d(undrawn=15), pr.PASS), (d(b={"tunnel_without_floor_km": 0.01}), pr.PASS)):
             got, why = pr.judge(what, [])
             self.assertEqual((got, bool(why)), (code, code != pr.PASS), what)
 
@@ -2466,11 +2479,25 @@ class PrTest(Base):
             return self.captured(parts={} if z is None else {"road": self.plates(((-120, 120),), z)}, nodes=nodes, edges=("ab", "bc", "xy"))
         good, none = world(0.02), world()
         self.assertEqual(self.pr(good, world(0.05))[0], pr.PASS)
-        for bad in (none, world(-0.5)):                 # (not there, or under the ground)
+        for bad in (none, world(-0.5), world(-0.02)):   # (not there, or under the ground)
             code, r = self.pr(good, bad)
             self.assertEqual(code, pr.UNSURE)
-            self.assertRegex(r["places"][0]["why"][0], "^2\\d\\d m of lanes the car drives in both worlds have no road to be seen")
+            self.assertRegex(r["places"][0]["why"][0], "^2\\d\\d m of lanes the car drives in both worlds had a drawn road")
         self.assertEqual((self.pr(none, good)[0], self.pr(none, none)[0]), (pr.PASS, pr.PASS))
+
+    def test_a_road_whose_paving_is_gone(self):
+        """A road on the ground is painted into the terrain block, not drawn: grass in its place has no fault and moves no surface."""
+        self.made()
+        road = self.grid(lambda X, Y: np.abs(Y - 10) < 8)
+        deck = {"deck": self.plates(((-120, 120),), 0.3)}
+        for masks in (False, True):                     # (told by the engine's terrain file, or by the masks)
+            good, grass = (self.captured(paved=p, masks=masks) for p in (road, ~road))
+            self.assertEqual((self.pr(good, good)[0], self.pr(grass, good)[0]), (pr.PASS, pr.PASS))
+            code, r = self.pr(good, grass)
+            self.assertEqual(code, pr.UNSURE)
+            self.assertRegex(r["places"][0]["why"][0], "^2\\d\\d m of lanes the car drives in both worlds are on paved ground in the base and on other")
+        self.assertEqual(self.pr(good, self.captured(paved=road, masks=False))[0], pr.PASS)
+        self.assertEqual(self.pr(good, self.captured(paved=~road, parts=deck))[0], pr.PASS)              # (on a deck now)
 
     def test_a_tunnel_that_became_a_road_over_the_hill(self):
         self.made()
@@ -2573,7 +2600,7 @@ class PrTest(Base):
         os.rename(away, away + "2")                     # (another checkout of theirs, on a drive that is not there now)
         with self.assertRaises(AssertionError):         # (pr()'s own look at the list, which has it)
             self.pr(good, good)
-        self.assertIn(away, self.git("worktree", "list"))
+        self.assertIn("/away ", self.git("worktree", "list"))          # (git writes / on Windows too)
         self.git("worktree", "prune")
         index = Path(self.repo, ".git", "index").read_bytes()           # (from a hook, git points at the user's index)
         with mock.patch.dict(os.environ, {"GIT_INDEX_FILE": os.path.join(self.repo, ".git", "index"), "GIT_DIR": os.path.join(self.repo, ".git")}):
@@ -2621,8 +2648,28 @@ class PrTest(Base):
             os.close(read)
             with mock.patch.object(pr, "run", return_value=(1, r)), contextlib.redirect_stdout(io.TextIOWrapper(io.FileIO(write, "w"))) as out:
                 self.assertEqual(main(args + flag), 1)
-            with contextlib.suppress(BrokenPipeError):
+            with contextlib.suppress(OSError):
                 out.close()
+        # nobody reads what it says on the way, and it is refused, breaks, is stopped or has a verdict
+        def run(a, say):
+            say("building")
+            if isinstance(did, BaseException):
+                raise did
+            return did, {"verdict": pr.SAYS[did], "exit": did, "why": [], "notes": [], "places": []}
+        for did, code in ((SystemExit("--out: no"), 2), (ValueError("odd"), 2), (KeyboardInterrupt(), 130), (1, 1), (2, 2)):
+            read, write = os.pipe()
+            os.close(read)
+            err = io.TextIOWrapper(io.FileIO(write, "w"))
+            with mock.patch.object(pr, "run", run), contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(main(args), code, did)
+            with contextlib.suppress(OSError):
+                err.close()
+        # a name the output's code page does not have
+        r = {"verdict": "new fault", "exit": 1, "why": ["\u0418\u0432\u0430\u043d"], "notes": [], "places": []}
+        out = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")
+        with mock.patch.object(pr, "run", return_value=(1, r)), contextlib.redirect_stdout(out):
+            self.assertEqual(main(args), 1)
+        self.assertIn(b"\\u0418", out.buffer.getvalue())
 
 
 class CommandTest(Base):
