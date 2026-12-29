@@ -517,6 +517,10 @@ class FarCliffsTest(unittest.TestCase):
         soft[[4, 13, 76]] = [.78, .78, .5]
         feather = fc._ledge_weight(b, 4., soft)
         np.testing.assert_allclose(feather[[4, 13, 76]], [0., 1., 1.])
+        # The low end of the same ridge has a steep shared edge even
+        # when its normal was smoothed almost flat by the coarse tile.
+        soft[3] = .78
+        self.assertAlmostEqual(fc._ledge_weight(b, 4., soft)[3], 1.)
         with tempfile.TemporaryDirectory() as directory:
             photo = Path(directory) / 'ground.png'
             Image.new('RGB', (32, 32), (65, 85, 94)).save(photo)

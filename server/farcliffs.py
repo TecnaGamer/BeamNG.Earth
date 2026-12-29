@@ -266,7 +266,16 @@ def _ledge_weight(built, step, up):
     last = len(built.grid) - 1
     edge = (x == 0) | (y == 0) | (x == last) | (y == last)
     fade = np.clip((.62 - up[edge]) / .12, 0., 1.)
-    weight[edge] *= fade * fade
+    # Opposite LODs can disagree on the normal at the same ledge.
+    # The uphill run along their shared edge is independent of each
+    # tile's interior. Retain detail below it even on a smoothed tile.
+    i, j = x[edge], y[edge]
+    dx = (j == 0) | (j == last)
+    dy = ~dx
+    high = np.maximum(built.grid[np.minimum(j + dy, last), np.minimum(i + dx, last)],
+                      built.grid[np.maximum(j - dy, 0), np.maximum(i - dx, 0)])
+    grade = (high - built.grid[j, i]) / step
+    weight[edge] *= np.maximum(fade * fade, np.clip((grade - .65) / .85, 0., 1.))
     return weight
 
 
