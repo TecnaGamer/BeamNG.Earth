@@ -4510,6 +4510,7 @@ class Server:
             try:       # (solar farms, container terminals, marinas, trailer parks, construction sites)
                 props.extend(places.tile_rows(anchor.frame, box, self.mapdata, elev, near_roads, self.country(anchor),
                                               clearance=clearance[0] if clearance else None))
+                props[:] = places.clear_of_tubes(props, chunks, box)     # (none stands in a tunnel's lanes)
             except fast.NativeMissing:
                 raise
             except Exception as ex:
