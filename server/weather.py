@@ -28,7 +28,7 @@ import dnp
 import os
 import threading
 import time
-import urllib.parse
+from functools import cache
 
 import netfetch
 
@@ -71,15 +71,19 @@ CODE_FLOORS = ((range(51, 58), 0.3, 0.0), (range(61, 68), 1.0, 0.0), (range(80, 
                (range(71, 78), 0.0, 0.5), ((85, 86), 0.0, 0.5), (range(95, 100), 4.0, 0.0))
 
 
+@cache
+def _requests():
+    import fast
+    fast.require(728, "weather requests")
+    fast.require_abi("WEATHER_REQUEST_ABI", 1, "weather requests")
+    return fast._ef.WeatherRequests(API, ",".join(CURRENT), ",".join(HOURLY), ",".join(HIST_HOURLY),
+                                    ",".join(SNOW_HOURLY), HIST_HOURS)
+
+
 def url(lat, lon, history=None):
     """history (default PUDDLES_V2): also the past HIST_HOURS of HIST_HOURLY."""
     history = PUDDLES_V2 if history is None else history
-    q = {"latitude": f"{lat:.4f}", "longitude": f"{lon:.4f}", "current": ",".join(CURRENT),
-         "hourly": ",".join(HOURLY + (HIST_HOURLY if history else ())), "forecast_hours": 1,
-         "wind_speed_unit": "ms", "timeformat": "unixtime", "timezone": "auto", "cell_selection": "land"}
-    if history:
-        q["past_hours"] = HIST_HOURS
-    return API + "?" + urllib.parse.urlencode(q, safe=",")
+    return _requests().current(lat, lon, history)
 
 
 def _hour_index(times, now):
@@ -137,10 +141,7 @@ def hourly_url(lat, lon, past_hours=240, ahead=SNOW_AHEAD_H):
     """The road-surface / snow kernel's request: past_hours before the current hour and ahead after it (snow.py:
     240 + 6 with winter, the pack's memory; 24 + 6 for wet roads alone). Open-Meteo's forecast_hours start with the
     current hour: one more."""
-    q = {"latitude": f"{lat:.4f}", "longitude": f"{lon:.4f}", "hourly": ",".join(SNOW_HOURLY),
-         "past_hours": int(past_hours), "forecast_hours": int(ahead) + 1, "wind_speed_unit": "ms",
-         "timeformat": "unixtime", "timezone": "auto", "cell_selection": "land"}
-    return API + "?" + urllib.parse.urlencode(q, safe=",")
+    return _requests().hourly(lat, lon, past_hours, ahead)
 
 
 def fetch_hourly(lat, lon, past_hours=240, ahead=SNOW_AHEAD_H, net=None):

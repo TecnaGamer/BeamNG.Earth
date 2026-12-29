@@ -182,6 +182,8 @@ mod photojpeg;
 mod missindex;
 mod leafon;
 mod phenology;
+mod weather_requests;
+mod weather_requests_py;
 mod snowfield; // local weather S1 (BNE_LOCAL_WEATHER=snowfield): band tables on the absolute 150 m grid, fused with snowobs
 mod snowlook;
 mod snowobs; // local weather S1: observed snow cover (NOAA IMS 1 km, GIBS MODIS / VIIRS NDSI) per band and aspect
@@ -8341,6 +8343,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // observed cover; server/snowfield.py, tools/snowobs_probe.py)
     snowobs::py::register(m)?;
     snowfield::py::register(m)?;
+    weather_requests_py::register(m)?;
     gamelog::register(m)?;
     snowpack::py::register(m)?;
     // 656 (642 at first; 643-655 taken): snow.rs road water: the film a drained pavement keeps (texture 0.5 mm +

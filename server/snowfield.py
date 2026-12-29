@@ -36,7 +36,6 @@ import math
 import os
 import threading
 import time
-import urllib.parse
 from collections import namedtuple
 from types import SimpleNamespace
 
@@ -160,18 +159,15 @@ def rings(lat, lon, near_km=NEAR_KM, far_km=FAR_KM, whole_rows=False):
 
 def om_weight(n_locations, n_vars=12, hours=247):
     """Open-Meteo's weight of a request (its source: max(1, v/10, v/10 x days/14) a location, summed)."""
-    v = float(n_vars)
-    return n_locations * max(1.0, v / 10.0, v / 10.0 * (hours / 24.0) / 14.0)
+    import weather
+    return weather._requests().weight(n_locations, float(n_vars), hours)
 
 
 def hourly_url_many(points, past_hours=PAST_H, ahead=None):
     """The snow kernel's request (weather.hourly_url's, its hours ahead) for many locations at once."""
     import weather
     ahead = weather.SNOW_AHEAD_H if ahead is None else ahead
-    q = {"latitude": ",".join(f"{p[0]:.4f}" for p in points), "longitude": ",".join(f"{p[1]:.4f}" for p in points),
-         "hourly": ",".join(weather.SNOW_HOURLY), "past_hours": int(past_hours), "forecast_hours": int(ahead) + 1,
-         "wind_speed_unit": "ms", "timeformat": "unixtime", "timezone": "auto", "cell_selection": "land"}
-    return weather.API + "?" + urllib.parse.urlencode(q, safe=",")
+    return weather._requests().batch(points, past_hours, ahead)
 
 
 def retry_wait(fails):
