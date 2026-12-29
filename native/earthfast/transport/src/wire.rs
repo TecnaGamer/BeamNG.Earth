@@ -436,7 +436,7 @@ mod tests {
         let early = (0..300).filter(|_| {
             let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
             let host = crate::Host::start(listener, crate::Options::default()).unwrap();
-            let _client = TcpStream::connect(("127.0.0.1", host.port())).unwrap();
+            let client = TcpStream::connect(("127.0.0.1", host.port())).unwrap();
             let Some(Ev::Connect(wire)) = host.wait(std::time::Duration::from_secs(5)).pop() else { panic!() };
             let sock = wire.sock.try_clone().unwrap();
             let ready = Arc::new(std::sync::Barrier::new(2));
@@ -452,6 +452,7 @@ mod tests {
             ready.wait();
             wire.abort();
             let blocks = watcher.join().unwrap();
+            drop(client); // (the host's own reader was in its read before the abort: on Windows only this ends it)
             host.shutdown();
             blocks
         }).count();
