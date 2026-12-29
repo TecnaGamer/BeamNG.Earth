@@ -794,8 +794,8 @@ in 2026-10-10-weather-probe-results.md.
   the 3D map restores the exposure and the haze while weather keeps setting the sun's brightness) put a field back
   only while it holds exactly what weather wrote (`holdsOurs`, `OWN_EPS`; a NaN or infinite read back never holds
   it), and drop the captured base. `ambience.lua`: rain layers (`rainWeights`, `rainMix`) on SFXEmitters with
-  our own files. `NEAR_FADE` (on, with 0.14 m drops): ShaderData of our own (`shaders/beamngEarth/precipNearV.hlsl`, in the
-  seat `precipCabinV.hlsl`; `precipP.hlsl`, `precip.h.hlsl`) named in the precipitation datablocks; the engine looks it up only when
+  our own files. `NEAR_FADE` (on, with 0.14 m drops): ShaderData of our own (`shaders/beamngEarth/precipNear2V.hlsl`, in the
+  seat `precipCabin2V.hlsl`; `precipP.hlsl`, `precip.h.hlsl`) named in the precipitation datablocks; the engine looks it up only when
   the object gets another datablock, so `bindDropShader` goes by the other precipitation's (#1597). Seen in the game (native Linux,
   Vulkan, 2026-12-29; Windows not tried): the game's own `precip.h.hlsl` cannot be used by a ShaderData (it leaves out
   `shaders/common/hlsl.h`; its `POSITION` between the shaders draws nothing), the vertex must be declared POSITION, COLOR, TEXCOORD0,
