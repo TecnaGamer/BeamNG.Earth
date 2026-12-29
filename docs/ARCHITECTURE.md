@@ -830,8 +830,10 @@ in 2026-10-10-weather-probe-results.md.
 - The flag is left out only for a proven start (`native/launcher/src/shader_stamp.rs`; `launcher.ShaderStore`; `native_game_argv` is the
   only place that asks): `shaders.vk.db.bnge-stamp` beside the store must be exactly what would be written now, that is one SHA-256
   over all that feeds the store (the game folder but its Lua, UI, gameplay, language and campaign files; loose shaders in the user
-  folder; everything in `mods` and which mods are off; the bytes of our own shader files and of the three sky files; the command line)
+  folder, but for our tiles in `temp/beamngEarth`; everything in `mods` and which mods are off; the bytes of our own shader files
+  and of the three sky files; the command line)
   and the store's size, mtime and ctime. Mod archives are not read, only their size and times.
+  The walk takes about 0.03 s for some 8,500 files (0.5 to 0.8 s for 11,000 that were not in the file cache, on two PCs' SSDs; not measured on a Deck); over 5 s it gives up.
 - The stamp is deleted before each start and written after it only if the game ended with code 0, its log is this session's and ends
   with its own shutdown, no second game ran, no mod was switched, added or removed meanwhile (`mods/db.json` written once, at the
   mods' start-up), the store was written, and the same walk gives the same digest. Any doubt or error: the flag, as before.

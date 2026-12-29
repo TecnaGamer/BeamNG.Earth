@@ -65,9 +65,11 @@ fn every_input_moves_the_digest_and_nothing_else_does() {
     let mut last = f.digest();
     assert_eq!(last, f.digest());
     for p in [
-        "game/lua/a.lua",                      // no shaders there
-        "user/temp/shaders/shaders.vk.db",     // the store itself
-        "user/mods/unpacked/own/art/x.json",   // our own mod writes there while playing
+        "game/lua/a.lua",                  // no shaders there
+        "user/temp/shaders/shaders.vk.db", // the store itself
+        "user/temp/beamngEarth/tiles/a.h", // our world's tiles
+        "user/temp/art/terrainMaterialCache/a.dds",
+        "user/mods/unpacked/own/art/x.json", // our own mod writes there while playing
         "user/settings/other.json",
         "user/levels/x/terrain.ter",
     ] {
@@ -81,6 +83,7 @@ fn every_input_moves_the_digest_and_nothing_else_does() {
         "game/shaders/common/sky.hlsl",
         "user/shaders/loose.txt",
         "user/levels/x/y.hlsl",
+        "user/temp/other/made.hlsl",
         "user/mods/a.zip",
         "user/mods/repo/b.zip",
         "user/mods/multiplayer/c.zip",
@@ -103,7 +106,11 @@ fn added_and_removed_again_shows_in_the_folders_time() {
     let f = Folder::new();
     f.write("user/mods/multiplayer/keep.zip", "x");
     f.write("user/shaders/keep.hlsl", "x");
-    for p in ["user/mods/multiplayer/server.zip", "user/mods/unpacked/other/a", "user/shaders/a.hlsl"] {
+    for p in [
+        "user/mods/multiplayer/server.zip",
+        "user/mods/unpacked/other/a",
+        "user/shaders/a.hlsl",
+    ] {
         let before = f.digest();
         std::thread::sleep(Duration::from_millis(20));
         f.write(p, "x");
@@ -120,7 +127,10 @@ fn same_size_and_time_but_other_bytes_shows() {
     let m = fs::metadata(f.path(p)).unwrap();
     std::thread::sleep(Duration::from_millis(20));
     f.write(p, "ZIP");
-    File::open(f.path(p)).unwrap().set_modified(m.modified().unwrap()).unwrap();
+    File::open(f.path(p))
+        .unwrap()
+        .set_modified(m.modified().unwrap())
+        .unwrap();
     assert_ne!(before, f.digest(), "the change time cannot be set back");
 }
 
@@ -138,7 +148,10 @@ fn links_are_followed_and_a_loop_or_too_much_is_an_error() {
     f.digest();
     let few = Limits { files: 3, ..LIMITS };
     assert!(digest(&f.inputs(), few).is_err());
-    let slow = Limits { time: Duration::ZERO, ..LIMITS };
+    let slow = Limits {
+        time: Duration::ZERO,
+        ..LIMITS
+    };
     assert!(digest(&f.inputs(), slow).is_err());
     symlink(f.path("user/mods"), f.path("user/mods/round")).unwrap();
     assert!(digest(&f.inputs(), LIMITS).is_err());
@@ -153,8 +166,15 @@ fn mod_list_counts_only_what_is_off() {
     };
     assert!(mods_off(&f.path("user")).unwrap().is_empty());
     assert!(list(r#"{"header":{},"mods":[]}"#).unwrap().is_empty());
-    assert!(list(r#"{"mods":{"a":{"active":true,"dateAdded":1},"b":{}}}"#).unwrap().is_empty());
-    assert_eq!(list(r#"{"mods":{"b":{"active":false},"a":{"active":false}}}"#).unwrap(), ["a", "b"]);
+    assert!(
+        list(r#"{"mods":{"a":{"active":true,"dateAdded":1},"b":{}}}"#)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        list(r#"{"mods":{"b":{"active":false},"a":{"active":false}}}"#).unwrap(),
+        ["a", "b"]
+    );
     for bad in ["", "{", "[]", r#"{"mods":[1]}"#, r#"{"mods":3}"#] {
         assert!(list(bad).is_err(), "{bad}");
     }
@@ -165,7 +185,15 @@ fn log_times() {
     assert_eq!(stamp_time("1970-01-01 00:00:00 +0000"), Some(0));
     assert_eq!(stamp_time("2026-12-29 07:29:49 -0500"), Some(1_798_547_389));
     assert_eq!(stamp_time("2024-02-29 23:59:59 +0530"), Some(1_709_231_399));
-    for bad in ["", "2026-12-29", "2026-12-29 07:29:49", "2026-13-29 07:29:49 -0500", "a-b-c 1:2:3 -0500", "2026-12-29 07:29 -0500", "2026-12-29 07:29:49 é500"] {
+    for bad in [
+        "",
+        "2026-12-29",
+        "2026-12-29 07:29:49",
+        "2026-13-29 07:29:49 -0500",
+        "a-b-c 1:2:3 -0500",
+        "2026-12-29 07:29 -0500",
+        "2026-12-29 07:29:49 é500",
+    ] {
         assert_eq!(stamp_time(bad), None, "{bad}");
     }
 }

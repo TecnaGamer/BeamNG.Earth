@@ -1667,7 +1667,7 @@ SHADER_CACHE_FLAG = "-noLoadShaderCache"
 # Deck (seven starts, 2026-12-29) the flag cost about 59 s until the loading screen was gone. BNGE_SHADER_STAMP=off:
 # always passed.
 SHADER_STAMP = os.environ.get("BNGE_SHADER_STAMP", "on").lower() not in ("off", "0", "false", "no")
-SHADER_WALK_S = 2.0         # the check before a start takes longer than this: given up, the flag is passed
+SHADER_WALK_S = 5.0         # the check before a start takes longer than this: given up, the flag is passed
 SHADER_WALK_END_S = 20.0    # ... after the game's end, where nobody waits for it
 
 
@@ -1697,7 +1697,8 @@ class ShaderStore:
             # (Steam's overlay is there in Game Mode only and has no part in the game's shaders)
             libs = [p for p in re.split(r"[:\s]+", (env or {}).get("LD_PRELOAD") or "")
                     if p and os.path.basename(p) != "gameoverlayrenderer.so"]
-            gpu = sorted(f"{k}={v}" for k, v in (env or {}).items() if k in STEER_VARS or k.startswith("VK_"))
+            gpu = sorted(f"{k}={v}" for k, v in (env or {}).items()
+                         if k in (*STEER_VARS, "LD_LIBRARY_PATH") or k.startswith("VK_"))
             self._what = (os.path.dirname(os.path.dirname(exe)), self.user_dir, install.MOD_NAME,
                           list(skypatch.PATCHED), [*gpu, "", *prefix, exe, "", *options], libs)
             self.left_out, self.why, self._before = native.shader_stamp_begin(

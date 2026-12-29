@@ -8,7 +8,7 @@
 use sha2::{Digest, Sha256};
 use std::ffi::OsStr;
 use std::fmt::Write as _;
-use std::fs::{self, File, Metadata};
+use std::fs::{self, File, FileType, Metadata};
 use std::io::{self, Read, Seek, SeekFrom, Write as _};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -21,10 +21,13 @@ const PREVIOUS_LOG: &str = "beamng.1.log";
 
 /// Folders of the game that hold no shaders and many files (0.40.6: 13,000 of 14,500).
 const GAME_SKIP: [&str; 5] = ["campaigns", "gameplay", "lua", "locales", "ui"];
-/// In the user folder: temp is the game's and our own output, the other two are walked in full on their own.
+/// In the user folder: walked on their own.
 const USER_SKIP: [&str; 3] = ["mods", "shaders", "temp"];
+/// In temp: our world's tiles (many files, no shaders) and the stores themselves.
+const TEMP_SKIP: [&str; 2] = ["beamngEarth", "shaders"];
 const SHADER_ENDINGS: [&str; 14] = [
-    "hlsl", "hlsli", "glsl", "glslinc", "fx", "fxh", "cginc", "h", "inc", "vert", "frag", "comp", "spv", "link",
+    "hlsl", "hlsli", "glsl", "glslinc", "fx", "fxh", "cginc", "h", "inc", "vert", "frag", "comp",
+    "spv", "link",
 ];
 const DEPTH: usize = 40;
 /// A session shorter than this proves little: the game may have been closed while it was still loading.
@@ -177,7 +180,10 @@ impl Walk {
     }
 
     fn count(&mut self) -> io::Result<()> {
-        self.left = self.left.checked_sub(1).ok_or_else(|| other("too many files"))?;
+        self.left = self
+            .left
+            .checked_sub(1)
+            .ok_or_else(|| other("too many files"))?;
         if Instant::now() > self.until {
             return Err(other("too slow"));
         }
@@ -208,17 +214,26 @@ impl Walk {
     }
 
     /// One entry of a folder, links followed (their target's name counts too).
-    fn entry(&mut self, path: &Path, rel: &[u8], take: Take, depth: usize) -> io::Result<()> {
+    fn entry(
+        &mut self,
+        path: &Path,
+        rel: &[u8],
+        kind: FileType,
+        take: Take,
+        depth: usize,
+    ) -> io::Result<()> {
         self.count()?;
         if depth > DEPTH {
             return Err(other("folders too deep"));
         }
-        let link = fs::symlink_metadata(path)?.file_type().is_symlink();
         let everything = !matches!(take, Take::Shaders { .. });
-        let meta = known(path)?;
         let named = path.file_name().is_some_and(shader_file);
+        if kind.is_file() && !everything && !named {
+            return Ok(()); // (most of a user folder: not even looked at)
+        }
+        let meta = known(path)?;
         let dir = meta.as_ref().is_some_and(Metadata::is_dir);
-        if link && (everything || named || dir) {
+        if kind.is_symlink() && (everything || named || dir) {
             self.item(&[b"link", rel, &raw(fs::read_link(path)?.as_os_str())]);
         }
         let Some(meta) = meta else {
@@ -239,37 +254,50 @@ impl Walk {
     }
 
     /// A folder's entries in the order of their names' bytes, without those in skip.
-    fn folder(&mut self, path: &Path, rel: &[u8], take: Take, depth: usize, skip: &[&str]) -> io::Result<()> {
+    fn folder(
+        &mut self,
+        path: &Path,
+        rel: &[u8],
+        take: Take,
+        depth: usize,
+        skip: &[&str],
+    ) -> io::Result<()> {
         let mut names = Vec::new();
         for e in fs::read_dir(path)? {
-            let name = e?.file_name();
+            let e = e?;
+            let name = e.file_name();
             if !skip.iter().any(|s| OsStr::new(s) == name) {
-                names.push((raw(&name), name));
+                names.push((raw(&name), name, e.file_type()?));
             }
         }
-        names.sort();
-        for (bytes, name) in names {
+        names.sort_by(|a, b| a.0.cmp(&b.0));
+        for (bytes, name, kind) in names {
             let mut inner = rel.to_vec();
             inner.push(b'/');
             inner.extend(bytes);
-            self.entry(&path.join(name), &inner, take, depth)?;
+            self.entry(&path.join(name), &inner, kind, take, depth)?;
         }
         Ok(())
     }
 
     /// A folder that may not be there.
     fn root(&mut self, path: &Path, rel: &[u8], take: Take) -> io::Result<()> {
-        if fs::symlink_metadata(path).is_err_and(|e| e.kind() == io::ErrorKind::NotFound) {
-            self.item(&[b"absent", rel]);
-            return Ok(());
+        match fs::symlink_metadata(path) {
+            Ok(m) => self.entry(path, rel, m.file_type(), take, 0),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                self.item(&[b"absent", rel]);
+                Ok(())
+            }
+            Err(e) => Err(e),
         }
-        self.entry(path, rel, take, 0)
     }
 }
 
 fn json(path: &Path) -> io::Result<Option<serde_json::Value>> {
     match fs::read(path) {
-        Ok(b) => serde_json::from_slice(&b).map(Some).map_err(io::Error::other),
+        Ok(b) => serde_json::from_slice(&b)
+            .map(Some)
+            .map_err(io::Error::other),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e),
     }
@@ -300,7 +328,8 @@ fn mods_off(user: &Path) -> io::Result<Vec<String>> {
 /// The game's "all mods off after an update", which db.json does not show.
 fn all_mods_off(user: &Path) -> io::Result<bool> {
     let settings = json(&user.join("settings/settings.json"))?;
-    Ok(settings.is_some_and(|s| s.get("disableModsAfterUpdate") == Some(&serde_json::Value::Bool(true))))
+    Ok(settings
+        .is_some_and(|s| s.get("disableModsAfterUpdate") == Some(&serde_json::Value::Bool(true))))
 }
 
 /// One digest of everything that feeds the store.
@@ -329,15 +358,43 @@ pub fn digest(i: &Inputs, limits: Limits) -> io::Result<[u8; 32]> {
         }
     }
     w.root(&i.user.join("shaders"), b"user/shaders", Take::Everything)?;
-    w.folder(&i.user, b"user", Take::Shaders { bytes: false }, 0, &USER_SKIP)?;
+    w.folder(
+        &i.user,
+        b"user",
+        Take::Shaders { bytes: false },
+        0,
+        &USER_SKIP,
+    )?;
+    let temp = i.user.join("temp");
+    if known(&temp)?.is_some() {
+        w.folder(
+            &temp,
+            b"user/temp",
+            Take::Shaders { bytes: false },
+            0,
+            &TEMP_SKIP,
+        )?;
+    }
     let mods = i.user.join("mods");
     if known(&mods)?.is_some() {
         // (its own time is the game's: it writes db.json there at every start, see mods_quiet)
-        w.folder(&mods, b"mods", Take::Everything, 0, &["db.json", "unpacked"])?;
+        w.folder(
+            &mods,
+            b"mods",
+            Take::Everything,
+            0,
+            &["db.json", "unpacked"],
+        )?;
         let unpacked = mods.join("unpacked");
         if let Some(m) = known(&unpacked)? {
             w.stat(b"dir", b"mods/unpacked", &m)?;
-            w.folder(&unpacked, b"mods/unpacked", Take::Everything, 1, &[i.own_mod.as_str()])?;
+            w.folder(
+                &unpacked,
+                b"mods/unpacked",
+                Take::Everything,
+                1,
+                &[i.own_mod.as_str()],
+            )?;
             let own = unpacked.join(&i.own_mod);
             w.root(&own.join("shaders"), b"own/shaders", Take::Bytes)?;
             w.root(&own, b"own", Take::Shaders { bytes: true })?;
@@ -356,7 +413,11 @@ fn stamp_text(digest: &[u8; 32], s: &State) -> String {
     for b in digest {
         let _ = write!(out, "{b:02x}");
     }
-    let _ = write!(out, "\nstore {} {} {}\nend\n", s.size, s.modified, s.changed);
+    let _ = write!(
+        out,
+        "\nstore {} {} {}\nend\n",
+        s.size, s.modified, s.changed
+    );
     out
 }
 
@@ -379,7 +440,13 @@ fn tail(path: &Path, max: u64) -> io::Result<Vec<u8>> {
 /// A log's first line: it names the start's time and the game's build.
 fn header(path: &Path) -> io::Result<Option<String>> {
     match head(path, 512) {
-        Ok(b) => Ok(Some(String::from_utf8_lossy(&b).lines().next().unwrap_or_default().to_owned())),
+        Ok(b) => Ok(Some(
+            String::from_utf8_lossy(&b)
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .to_owned(),
+        )),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e),
     }
@@ -467,10 +534,14 @@ fn stamp_time(text: &str) -> Option<i64> {
         ("+", d) => (1, d),
         _ => return None,
     };
-    if digits.len() != 4 || !digits.bytes().all(|b| b.is_ascii_digit()) || !(1..=12).contains(&month) {
+    if digits.len() != 4
+        || !digits.bytes().all(|b| b.is_ascii_digit())
+        || !(1..=12).contains(&month)
+    {
         return None;
     }
-    let offset = sign * (digits[..2].parse::<i64>().ok()? * 60 + digits[2..].parse::<i64>().ok()?) * 60;
+    let offset =
+        sign * (digits[..2].parse::<i64>().ok()? * 60 + digits[2..].parse::<i64>().ok()?) * 60;
     // Days from the civil date (Howard Hinnant's algorithm).
     let y = if month <= 2 { year - 1 } else { year };
     let era = y.div_euclid(400);
@@ -501,12 +572,19 @@ fn session(user: &Path, before: &Before) -> Result<(i64, f64), String> {
         return Err("the game wrote no log of its own in this user folder".into());
     }
     let previous = header(&user.join(PREVIOUS_LOG)).map_err(|e| e.to_string())?;
-    let expected = if before.log.is_some() { &before.log } else { &before.previous_log };
+    let expected = if before.log.is_some() {
+        &before.log
+    } else {
+        &before.previous_log
+    };
     let restarted = |t: &str| t.lines().skip(1).any(|l| l.contains(STARTED));
     if &previous != expected || restarted(&first) || restarted(&last) {
         return Err("another game was started meanwhile".into());
     }
-    let end = last.lines().rfind(|l| !l.trim().is_empty()).unwrap_or_default();
+    let end = last
+        .lines()
+        .rfind(|l| !l.trim().is_empty())
+        .unwrap_or_default();
     if !end.contains("|shutdown|") || !end.contains("This part of shutdown procedure took") {
         return Err("the game's log does not end with its own shutdown".into());
     }
@@ -520,9 +598,9 @@ fn session(user: &Path, before: &Before) -> Result<(i64, f64), String> {
         .rsplit(" - ")
         .find_map(|p| stamp_time(p.trim_end_matches(['-', ' '])))
         .ok_or("the start's time in the game's log is not understood")?;
-    let mut ready = first
-        .lines()
-        .filter(|l| l.contains("initDB|") && l.contains("Notification") && l.contains("to callback"));
+    let mut ready = first.lines().filter(|l| {
+        l.contains("initDB|") && l.contains("Notification") && l.contains("to callback")
+    });
     match (ready.next().and_then(seconds), ready.next()) {
         (Some(s), None) => Ok((start, s)),
         (None, _) => Err("the game's log does not show its mods being loaded".into()),
@@ -564,7 +642,13 @@ fn write_stamp(user: &Path, text: &str) -> io::Result<()> {
 
 /// After the game's end: record the store as good, or say why not. code: the exit code of the process the launcher
 /// started; alone: no game runs any more, certainly.
-pub fn end(i: &Inputs, before: &Before, code: Option<i32>, alone: bool, limits: Limits) -> Result<(), String> {
+pub fn end(
+    i: &Inputs,
+    before: &Before,
+    code: Option<i32>,
+    alone: bool,
+    limits: Limits,
+) -> Result<(), String> {
     match code {
         Some(0) => (),
         Some(c) => return Err(format!("the game ended with code {c}")),
@@ -591,7 +675,8 @@ pub fn end(i: &Inputs, before: &Before, code: Option<i32>, alone: bool, limits: 
     if look()? != Some(now) {
         return Err("the shader store changed after the game's end".into());
     }
-    write_stamp(&i.user, &stamp_text(&before.digest, &now)).map_err(|e| format!("it cannot be recorded ({e})"))
+    write_stamp(&i.user, &stamp_text(&before.digest, &now))
+        .map_err(|e| format!("it cannot be recorded ({e})"))
 }
 
 #[cfg(all(test, unix))]

@@ -1072,6 +1072,32 @@ class ShaderStoreTest(unittest.TestCase):
                         (skypatch.restore if name == "on" else
                          lambda g, m, u: skypatch.apply(g, m, kept, u))(self.game, mod, user)
 
+    def test_our_own_preparation(self):
+        """What run() does before every start (the mod put in place, the sky patch) is no change by itself, also when
+        the game wrote into our mod's folder and it is put in place anew."""
+        src, kept = os.path.join(self.root, "src", "beamng_earth"), os.path.join(self.root, "kept")
+        for rel in ("lua/a.lua", "shaders/beamngEarth/precipP.hlsl", "art/three_dmr.materials.json"):
+            self.put(src, rel, "{}")
+
+        def prepare():
+            with mock.patch.object(install, "MOD_SRC", src), \
+                    mock.patch.object(install.modtextures, "plan", return_value={}):
+                status = install.install_mod(self.user, True, False, quiet=True)
+            return status, skypatch.apply(self.game, os.path.join(self.user, "mods", "unpacked", "beamng_earth"), kept,
+                                          self.user)
+
+        self.assertEqual(prepare(), ("updated", "patched"))
+        self.good()
+        for _ in range(2):
+            self.assertEqual(prepare(), ("updated", "current"))     # (the session wrote three_dmr.materials.json)
+            self.assertFalse(self.start(), f"{self.shaders.why} {self.said}")
+        self.put(src, "lua/a.lua", "an update without shaders")
+        self.assertEqual(prepare(), ("updated", "current"))
+        self.assertFalse(self.start(), f"{self.shaders.why} {self.said}")
+        self.put(src, "shaders/beamngEarth/precipP.hlsl", "[]")
+        self.assertEqual(prepare(), ("updated", "current"))
+        self.assertTrue(self.start(), "an update with a shader changed under the same name")
+
     def test_another_game_folder_profile_or_api(self):
         other_game, other_user = os.path.join(self.root, "game2"), os.path.join(self.root, "P2", "BeamNG.drive", "current")
         shutil.copytree(self.game, other_game)
@@ -1082,6 +1108,7 @@ class ShaderStoreTest(unittest.TestCase):
         self.assertTrue(self.start(user=other_user), "a copied profile, its stamp too")
         for name, kw in (("-gfx", {"options": ["-gfx", "dx11"]}), ("direct", {"direct": True}),
                          ("a library", {"env": {"LD_PRELOAD": "/x/other.so"}}),
+                         ("a library folder", {"env": {"LD_LIBRARY_PATH": "/x"}}),
                          ("another GPU", {"env": {"DRI_PRIME": "1"}})):
             with self.subTest(name):
                 self.good()
@@ -1112,8 +1139,9 @@ class ShaderStoreTest(unittest.TestCase):
             for name, change in cases.items():
                 with self.subTest(name, proven=proven):
                     self.off.clear()
+                    self.write_list(self.READY)         # (the last case's mod is on again before this one begins)
                     skypatch.restore(self.game, None, None)
-                    self.start()
+                    self.good()
                     if not proven:
                         os.remove(self.stamp)
                     self.assertNotEqual(self.start(during=change), proven, self.shaders.why)
