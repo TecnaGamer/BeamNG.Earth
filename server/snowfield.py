@@ -1286,14 +1286,15 @@ class PackField:
         return hour, made
 
     def publish_roads(self, staged):
-        """(event loop) A pass's records taken and the field drawn with them; returns the cells changed. Those of an
-        hour that rolled meanwhile are taken too, as the last hour's: a failed read is not made again at once."""
+        """(event loop) A pass's records taken and the field drawn with them; returns the cells changed. One of the
+        pack's hour now takes the place of any other hour's, a later one's too (the clock was set back). Those of an
+        hour that is over meanwhile are taken where there is none of this: a failed read is not made again at once."""
         hour, made = staged
-        roads = dict(self.roads)
+        roads, now = dict(self.roads), self.pack.hour()
         for cell, r in made.items():
             have = roads.get(cell)
             # (two passes may have made the same: the final one stays, or the one that failed last)
-            if have is None or have.hour < hour or have.hour == hour and (
+            if have is None or (have.hour == now, have.hour) < (hour == now, hour) or have.hour == hour and (
                     have.rows != r.rows or not r.tries or 0 < have.tries <= r.tries):
                 roads[cell] = r
         if len(roads) > PACK_ROADS_MAX:

@@ -27,6 +27,7 @@ RETRY_S = 30.0
 DECODED_MAX = 48
 DECODED_BYTES_MAX = 128 << 20
 SHARD_BYTES_PER_S = 100_000
+STEP_BACK_S = 300.0         # a clock set back by no more than this stands still until it has caught up
 
 
 class NativePanic(RuntimeError):
@@ -39,6 +40,22 @@ class ShardIntegrityError(ValueError):
 
 class ShardSchemaError(ValueError):
     pass
+
+
+class SteadyClock:
+    """The clock everything of a pack goes by (Pack.clock: its hour, the snow at the player, the road state). One set
+    back a little (a time sync) stands still until the time is past again, STEP_BACK_S at most: an hour begun does not
+    end. One set back further was wrong before: it is followed at once, as is any step forward."""
+
+    def __init__(self, clock):
+        self.clock, self.last, self.lock = clock, -float("inf"), threading.Lock()
+
+    def __call__(self):
+        with self.lock:
+            now = self.clock()
+            if not 0 < self.last - now <= STEP_BACK_S:
+                self.last = now
+            return self.last
 
 
 def native_call(fn, *args):
@@ -101,7 +118,7 @@ def open_pack(net, cache_dir, *, clock=time.time):
 
 class Pack:
     def __init__(self, net, cache_dir, local, base, clock):
-        self.net, self.local, self.clock = net, local, clock
+        self.net, self.local, self.clock = net, local, SteadyClock(clock)
         self.base = base.rstrip("/") + "/snowpack/" + VERSION
         if local is None and urlsplit(self.base).scheme != "https":
             raise ValueError("the index host must use HTTPS")

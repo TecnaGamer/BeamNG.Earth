@@ -1,7 +1,9 @@
 """Exercise the BSNP reader through the earthfast Python bindings."""
 import asyncio
+import collections
 import contextlib
 import functools
+import graphlib
 import hashlib
 import json
 import math
@@ -721,6 +723,21 @@ class ReaderTest(unittest.TestCase):
 
         asyncio.run(check())
 
+    def test_the_packs_clock(self):
+        """It stands still where the computer's is set back a little, follows any other step, and all go by it: the
+        field, the state at the player and the local road state (the Service's clock)."""
+        start = self.h0 * 3600 + 20 * 3600
+        pack = self.open()
+        svc = snow.make(None, self.net, self.cache, pack)
+        self.assertIs(svc.clock, pack.clock)
+        self.assertIs(svc.field.pack, pack)
+        limit = snowpack.STEP_BACK_S
+        for step, want in ((5, 5), (-1, 5), (-200, 5), (4, 5), (6, 6), (6 - limit, 6), (5 - limit, 5 - limit),
+                           (90000, 90000), (90000 - limit, 90000), (3, 3), (-86400, -86400), (0, 0)):
+            self.now = start + step
+            self.assertEqual(pack.clock() - start, want, step)
+            self.assertEqual(pack.hour(), pack.hour(start + want), step)
+
     def test_index_is_bounded_and_unknown_formats_are_refused(self):
         index = self.local / "index.json"
         wrong = json.loads(self.index)
@@ -899,20 +916,23 @@ class RoadShareTest(test_snowfield.FieldFakes, unittest.TestCase):
 
 
     def test_which_record_stays(self):
-        """publish_roads by hand: a batch of the last hour is taken where nothing newer is; in one hour with the same rows
-        the final record stays, or the one that failed last."""
+        """publish_roads by hand: a batch of the last hour is taken where nothing newer is, but this hour's before a
+        later one's (the clock was set back from it); in one hour with the same rows the final record stays, or the one
+        that failed last."""
         rows, cell = ((0, 8, 0, 8, 0, 0),), (299, 200)
         record = snowfield._Road(7, rows, 900, (8,) * 15, None, 0, 0.0)
         failed, again = record._replace(tries=1, retry_at=5.0), record._replace(tries=2, retry_at=9.0)
-        for have, new, stays in (
-                (None, record, False), (record, record._replace(hour=6), True), (record, failed._replace(hour=6), True),
-                (failed._replace(hour=6), record, False), (record._replace(hour=6), failed, False), (record, failed, True),
-                (failed, record, False), (failed, again, False), (again, failed, True),
-                (record, failed._replace(rows=rows * 2), False)):
-            field = snowfield.PackField(SimpleNamespace(shard_of=Weather.shard_of), None, "unused")
+        early = failed._replace(hour=6)
+        for have, new, stays, hour in (
+                (None, record, False, 7), (record, record._replace(hour=6), True, 7), (record, early, True, 7),
+                (early, record, False, 7), (record._replace(hour=6), failed, False, 7), (record, failed, True, 7),
+                (failed, record, False, 7), (failed, again, False, 7), (again, failed, True, 7),
+                (record, failed._replace(rows=rows * 2), False, 7), (record, early, False, 6), (early, record, True, 6),
+                (record, early, True, None), (record, early, True, 5), (early, record, False, 5), (None, record, False, 5)):
+            field = snowfield.PackField(SimpleNamespace(shard_of=Weather.shard_of, hour=lambda: hour), None, "unused")
             field.roads = {} if have is None else {cell: have}
             self.assertEqual(field.publish_roads((new.hour, {cell: new})), [])
-            with self.subTest(have=have, new=new):
+            with self.subTest(have=have, new=new, hour=hour):
                 self.assertEqual(field.roads[cell], have if stays else new)
 
 
@@ -920,19 +940,18 @@ class Weather:
     """A pack with snow in the cells given: rows that change at some of a cell's hours (still: never), and shares by
     cell, hour and height alone (kernel)."""
 
-    h0, first = 1000, 5
-    over = False                # past the pack's last hour
+    h0, first, hours = 1000, 5, 1 << 20
 
     def __init__(self, cells, still=True):
-        self.still, self.t = still, self.first
+        self.still, self.t = still, self.first      # t: the computer's clock, in hours of the pack
+        self.clock = snowpack.SteadyClock(lambda: round((self.h0 + self.t) * 3600))
         self.shards = {}
         for cell in cells:
             self.shards.setdefault(self.shard_of(*cell), []).append(cell)
         self.refs = dict.fromkeys(self.shards)
         self.home, self.inside, self.outside = None, False, []
 
-    clock = lambda self: (self.h0 + self.t) * 3600
-    hour = lambda self: None if self.over else self.t
+    hour = snowpack.Pack.hour
     shard_of = staticmethod(lambda ci, cj: (ci // 16, cj // 16))
     retryable = staticmethod(lambda key: True)
 
@@ -1097,13 +1116,13 @@ class Game:
         return job[1].__name__
 
     async def rest(self):
-        """Poses at the same place until no job is due at this time."""
-        for _ in range(500):
-            while self.jobs:
-                await self.step()
-            await self.pose()
+        """Poses at the same place until no job is due at this time; returns the number of jobs."""
+        for n in range(2000):
             if not self.jobs:
-                return
+                await self.pose()
+                if not self.jobs:
+                    return n
+            await self.step()
         raise AssertionError("the jobs never end")
 
     @staticmethod
@@ -1118,7 +1137,7 @@ class Game:
         extra += [repr(getattr(f, name)) for name in ("places", "shown")]
         hour, shards, _ = f.snapshot
         return (hour, repr(sorted((k, h, sorted(t.items())) for k, (h, t) in shards.items())), repr(self.shares()),
-                *extra, s.field_busy, s.roads_task is None, self.at, self.asked, self.pack.t,
+                *extra, s.field_busy, s.roads_task is None, self.at, self.asked, self.pack.t, self.pack.hour(),
                 self.tracker.pose, self.tracker.frame,
                 tuple(sorted(set(self.dem.read))),
                 tuple(self.name(job) for job in sorted(self.jobs, key=self.name)))
@@ -1195,16 +1214,16 @@ class PackGameTest(unittest.TestCase):
         for at in places:
             for key, km in self.reach(game.pack, at).items():
                 if km < snowfield.FAR_KM - 30:
-                    self.assertEqual(drawn.get(key, (None,))[0], game.pack.t, (note, at, key, km))
+                    self.assertEqual(drawn.get(key, (None,))[0], game.pack.hour(), (note, at, key, km))
 
     async def fresh(self, game):
         """What a session that starts at the game's place and hour draws, with a sound DEM (each played once)."""
         cells = [c for cells in game.pack.shards.values() for c in cells]
-        key = (tuple(cells), game.pack.still, game.pack.t, frozenset(game.dem.sea), snowfield.pack_cell_of(*game.at),
+        key = (tuple(cells), game.pack.still, game.pack.hour(), frozenset(game.dem.sea), snowfield.pack_cell_of(*game.at),
                snowfield.PACK_VISIBLE_MAX, snowfield.NEAR_KM)
         if key not in self.played:
             pack = Weather(cells, game.pack.still)
-            pack.t = game.pack.t
+            pack.t = game.pack.hour()
             new = Game(pack, CellDem(game.dem.sea), tempfile.mkdtemp(dir=self.root))
             await new.teleport(game.at)
             await new.rest()
@@ -1415,7 +1434,8 @@ class PackGameTest(unittest.TestCase):
                     await game.rest()
                 self.assertTrue(game.field.snapshot[1], "a visited place's, within the hour")
                 game.pack.t += 1
-                game.pack.over = over
+                if over:
+                    game.pack.hours = game.pack.t - snowpack.HOLD_HOURS
                 await game.rest()
                 self.assertEqual((game.field.snapshot[1], game.shares()), ({}, {}))
         asyncio.run(check())
@@ -1592,13 +1612,16 @@ class PackGameTest(unittest.TestCase):
 
     # -- the order of the jobs
     def every_order(self, game, events, whole=()):
-        """Plays events (teleports to a place, ("prepare", a place), "commit", "fail", "roll": the hour, "pose") with
+        """Plays events (teleports to a place, ("prepare", a place), "commit", "fail", "roll": the hour, "back": the
+        clock set back an hour, "pose") with
         the jobs' starts and ends in every order (those named in whole: started and ended in one step): however it went,
         once all is done the player's place looks as in a session that starts there. Orders that come to the same state
-        are played on once. Returns the number of states."""
-        want, seen, todo = {}, set(), [()]
+        are played on once; none comes back to a state it was in (jobs that ask for the same again and again). Returns
+        the number of states."""
+        want, seen, todo = {}, {}, [((), None)]     # seen: state -> its number; nexts: its number -> the next ones'
+        nexts = collections.defaultdict(set)
 
-        async def play(path):
+        async def play(path, before):
             g, left = game(), list(events)
 
             def ways():
@@ -1614,8 +1637,8 @@ class PackGameTest(unittest.TestCase):
                         await g.deliver(job)
                     return
                 event = left.pop(0)
-                if event == "roll":
-                    g.pack.t += 1
+                if event in ("roll", "back"):
+                    g.pack.t += 1 if event == "roll" else -1
                     event = "pose"
                 if event in ("pose", "commit", "fail"):
                     await getattr(g, event)()
@@ -1625,13 +1648,15 @@ class PackGameTest(unittest.TestCase):
                 await go(ways()[i])
             while True:                 # (the first way is gone on with, the others are played later)
                 state = len(left), g.state()
-                if state in seen:
+                new = state not in seen
+                now = seen.setdefault(state, len(seen))
+                nexts[before].add(now)
+                if not new:
                     return
-                seen.add(state)
-                more = ways()
+                before, more = now, ways()
                 if not more:
                     break
-                todo.extend(path + (i,) for i in range(1, len(more)))
+                todo.extend((path + (i,), now) for i in range(1, len(more)))
                 path += (0,)
                 await go(more[0])
             await g.rest()
@@ -1639,7 +1664,7 @@ class PackGameTest(unittest.TestCase):
                 self.now += 31.0
                 await g.rest()
             self.now -= 62.0
-            k = g.at, g.pack.t
+            k = g.at, g.pack.hour()
             if k not in want:
                 want[k] = await self.fresh(g)
             self.assertEqual(g.shares(), want[k], (path, "missing", set(want[k]) - set(g.shares()), "extra",
@@ -1647,7 +1672,11 @@ class PackGameTest(unittest.TestCase):
             self.snowed(g, g.at, note=path)
             self.assertEqual(g.pack.outside, [], "no shard or replay on the event loop")
         while todo:
-            asyncio.run(play(todo.pop()))
+            asyncio.run(play(*todo.pop()))
+        try:
+            graphlib.TopologicalSorter(nexts).prepare()
+        except graphlib.CycleError as e:
+            self.fail(f"the jobs go round for ever: {len(e.args[1]) - 1} states")
         return len(seen)
 
     def orders(self, events, whole=(), still=True):
@@ -1699,13 +1728,20 @@ class PackGameTest(unittest.TestCase):
                 events = ["A", "prepare B", "pose", end]
                 self.assertGreater(self.orders(events, whole=("anchor", "roads_pass", "update")), 40)
 
+    def test_the_clock_set_back_in_every_order(self):
+        """Over the start of the hour, with the jobs of the hour before, of the one it left, or of a teleport."""
+        self.assertGreater(self.orders(["A", "back", "pose"], whole=("anchor", "roads_pass"), still=False), 40)
+        self.assertGreater(self.orders(["A", "roll", "back"], whole=("anchor", "update"), still=False), 40)
+        self.assertGreater(self.orders(["A", "prepare B", "back", "commit"], still=False,
+                                       whole=("anchor", "roads_pass", "update")), 40)
+
     def test_an_hour_roll_in_every_order(self):
         self.assertGreater(self.orders(["A", "roll", "pose"], whole=("anchor", "roads_pass"), still=False), 40)
         self.assertGreater(self.orders(["A", "roll", "pose"], whole=("anchor", "update"), still=False), 40)
 
     def test_any_play_ends_as_a_fresh_session(self):
-        """Random teleports (waited for, committed, failed, asked again, never answered), hours, waits and faults, the
-        jobs in random order; then a sound DEM and time to retry."""
+        """Random teleports (waited for, committed, failed, asked again, never answered), hours, a clock set, waits and
+        faults, the jobs in random order; then a sound DEM and time to retry."""
         places = [self.A, (40.125, -104.375), (40.625, -105.125), (47.125, -112.125), (40.125, -104.875)]
         self.enterContext(patch.object(snowfield, "NEAR_KM", 45.0))
         far = every_shard(*places)
@@ -1718,7 +1754,7 @@ class PackGameTest(unittest.TestCase):
             await game.teleport(self.A)
             for _ in range(40):
                 todo = rng.choice(["go", "prepare", "commit", "fail", *["start"] * 4, *["end"] * 4, "pose", "pose",
-                                   "wait", "roll", "fault", "creep"])
+                                   "wait", "roll", "fault", "creep", "clock"])
                 jobs = [job for job in game.jobs if (job[3] is None) == (todo == "start")]
                 if todo == "go":
                     await game.teleport(rng.choice(places))
@@ -1739,6 +1775,8 @@ class PackGameTest(unittest.TestCase):
                     self.now += rng.choice([1.0, 31.0])
                 elif todo == "roll" and rng.random() < 0.5:
                     game.pack.t += 1
+                elif todo == "clock":       # (set: a little or by hours, on or back)
+                    game.pack.t = max(game.pack.t + rng.choice([-0.01, -0.01, 0.01, -0.5, -1, 1, -4, 4]), 0)
                 elif todo == "fault":
                     game.dem.bad = {c: rng.choice(["dead", "sea", "land"]) for c in cells if rng.random() < 0.15}
             game.dem.bad = {}
@@ -1749,7 +1787,10 @@ class PackGameTest(unittest.TestCase):
             self.assertLessEqual(len(game.field.snapshot[1]), snowfield.PACK_VISIBLE_MAX)
             self.assertEqual(game.pack.outside, [], "no shard or replay on the event loop")
             told, read = len(game.told), len(game.dem.read)
-            await self.pass_time(game, 600)
+            for _ in range(20):
+                self.now += 30.0
+                await game.pose()
+                self.assertEqual(game.jobs, [], "settled")
             self.assertEqual((len(game.told), len(game.dem.read)), (told, read), "settled")
         for seed in range(120):
             # (every other play: no more shards kept than one of the places needs)
@@ -2069,6 +2110,80 @@ class PackGameTest(unittest.TestCase):
         for still in (True, False):
             with self.subTest(still=still):
                 asyncio.run(check(still))
+
+    # -- the computer's clock set, which hour it is
+    def test_the_clock_set_back_a_little(self):
+        """A time sync over the start of the hour, once or again and again: the hour stays, no job, no texture again,
+        also in the hour's own jobs; no longer than STEP_BACK_S."""
+        async def check():
+            game = self.game(self.A, still=False)
+            game.pack.t = 7
+            await game.teleport(self.A)
+            await game.step()
+            for back in (-1, -200, 2, 2 - snowpack.STEP_BACK_S, 0, -5):
+                game.pack.t = 7 + back / 3600
+                await game.rest()
+                self.assertEqual({hour for hour, _ in game.field.snapshot[1].values()}, {7})
+                self.assertEqual(game.shares(), await self.fresh(game))
+                if back == -1:
+                    game.look(A=self.A)
+                    told = len(game.told)
+                self.assertEqual((len(game.told), len(game.keys["A"])), (told, 1))
+            self.assertEqual(game.svc.clock() // 3600 - game.pack.h0, 7, "the state at the player's too")
+            game.pack.t = 7 - (snowpack.STEP_BACK_S + 60) / 3600
+            await game.rest()
+            self.assertEqual(game.field.snapshot[0], 6)
+            self.assertEqual(game.shares(), await self.fresh(game))
+        asyncio.run(check())
+
+    def test_the_clock_set_far_off_and_right_again(self):
+        """Hours or days back, before the pack's first hour, on, past its end: the snow is that hour's after as many
+        jobs as an hour roll takes, no more start, and each hour come back to looks as it did."""
+        async def check(prepared):
+            game = await self.settled(self.FAR, still=False)
+            game.pack.hours = 100
+            if prepared:
+                await self.waits(game, self.FAR)
+            game.pack.t += 1
+            roll = await game.rest()
+            for t in (5, 80, 6.99, 0, -30, 7, 2, 200, 3, -1, 110, 99, 4):
+                game.pack.t = t
+                self.assertLessEqual(await game.rest(), roll + 4, t)
+                hour = {6.99: 6, -30: None, 200: None, -1: None, 110: 99}.get(t, t)
+                self.assertEqual(game.pack.hour(), hour)
+                self.assertEqual({of for of, _ in game.field.snapshot[1].values()}, {hour} - {None})
+                want = {}
+                for at in (self.A, self.FAR)[:1 + prepared] if hour is not None else ():
+                    want.update(await self.fresh_at(game, at))
+                game.at = self.A
+                self.assertEqual(game.shares(), want, t)
+                told = len(game.told)
+                for _ in range(10):         # (390 s in all: the prepared place is not given up)
+                    self.now += 3.0
+                    await game.pose()
+                    self.assertEqual(game.jobs, [], t)
+                self.assertEqual(len(game.told), told)
+        for prepared in (False, True):
+            with self.subTest(prepared=prepared):
+                asyncio.run(check(prepared))
+
+    def test_the_clock_set_back_while_the_ground_fails(self):
+        """The retry a dead cell earned counts in the hour come back to."""
+        async def check():
+            game = self.game(self.A, still=False)
+            cell = self.near(self.A)[3]
+            game.dem.bad = {cell: "dead"}
+            await game.teleport(self.A)
+            await game.rest()
+            for t in (3, 9, 8, 2):
+                game.pack.t = t
+                await game.rest()
+            self.assertEqual(game.dem.read.count(cell), 1)
+            game.dem.bad.clear()
+            await self.pass_time(game, 60)
+            self.assertEqual(game.shares(), await self.fresh(game))
+        asyncio.run(check())
+
 
     def test_a_settled_place_costs_nothing(self):
         async def check():
