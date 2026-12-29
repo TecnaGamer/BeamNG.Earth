@@ -533,7 +533,7 @@ class FarCliffsTest(unittest.TestCase):
                         path.mkdir(parents=True, exist_ok=True)
                         Image.new('RGB', (8, 8), (180, 115, 80)).save(path / f'{y}.jpg', format='PNG')
             context = dict(cliff_frame=self.frame, cliff_surface=Cover(60), cliff_texture=str(ground))
-            shape = ff._shape_geometry(b, 'g', b.planar, b.detail_uvs, *context.values(), directory, 32)
+            shape = ff._shape_geometry(b, 'g', b.planar, b.detail_uvs, *context.values(), directory)
             rock = np.unique(shape['tris'][shape['tri_materials'] == 1])
             solid = shape['colors'][rock[shape['uvs2'][rock, 0] == .5], :3].astype(float)
             self.assertGreater(len(solid), 8)
@@ -587,7 +587,8 @@ class FarCliffsTest(unittest.TestCase):
         from types import SimpleNamespace
         from unittest.mock import patch
         from PIL import Image
-        import blockworker, cliffsettings, farrestore, revisit, revisitpack
+        import os
+        import blockworker, cliffcolors, cliffsettings, farrestore, revisit, revisitpack
         self.addCleanup(revisitpack.reset)
         with tempfile.TemporaryDirectory() as directory:
             texture = Path(directory) / 'ground.png'
@@ -598,6 +599,7 @@ class FarCliffsTest(unittest.TestCase):
             with patch.object(cliffsettings, 'SETTINGS', cliffsettings.CliffSettings()):
                 plain = farrestore.key('anchor', 32, 20)
             with patch.object(blockworker, '_s', state), \
+                 patch.dict(os.environ, {cliffcolors.PHOTO_CHAIN_ENV: ''}), \
                  patch.object(cliffsettings, 'SETTINGS', cliffsettings.CliffSettings(projected=True)):
                 blockworker._keep_fin('anchor', b, tex, None, (100, {}), 36.1, -112.1, revisit.Build())
                 self.assertTrue(b.cliff_colors)

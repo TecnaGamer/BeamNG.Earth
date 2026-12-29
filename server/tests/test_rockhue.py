@@ -85,11 +85,11 @@ class RockHueTest(unittest.TestCase):
         tint, _ = self.tint()
         self.assertLess(np.median(1. - tint.min(axis=1) / tint.max(axis=1)), .06)
 
-    def test_dark_rock_all_over_is_dark_and_neutral(self):
+    def test_dark_rock_all_over_is_dark(self):
         self.photo((42, 41, 39))
         tint, _ = self.tint()
         self.assertTrue((tint.max(axis=1) < 125).all())
-        self.assertTrue((np.ptp(tint, axis=1) < 1e-9).all())
+        self.assertHue(tint, (42, 41, 39), 1e-6)
         self.photo((60, 100, 50))       # (trees hide the rock: neutral stone, not dark)
         np.testing.assert_allclose(self.tint()[0], 207.)
 
@@ -220,7 +220,7 @@ class RockHueTest(unittest.TestCase):
         """Cream has dry grass's hue: only among grey rock, or in green land, is it grass."""
         grass, green = (200, 172, 130), (90, 120, 60)
         def spots(rest):
-            return lambda y, x: np.where((x // 24 % 3 == 0)[..., None] & (y // 24 % 3 == 0)[..., None], grass, rest)
+            return lambda y, x: np.where((x // 4 % 3 == 0)[..., None] & (y // 4 % 3 == 0)[..., None], grass, rest)
         for rest in (GREY, green):
             self.photo(spots(rest))
             tint = self.tint()[0]
