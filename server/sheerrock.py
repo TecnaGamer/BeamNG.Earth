@@ -234,8 +234,9 @@ def _mesh(tile, lat, lon, h, keep, cache_dir, halo, steps, rise, waiting=None, u
     # gives the same border two slightly different normals and opacities.
     step = (2 * np.pi * 6378137. / (1 << tile.z)) * dnp.cos(np.radians(lat)) / (width - 1)
     j, i = np.divmod(used, width)
-    dx = (halo[j+1, i+2] - halo[j+1, i]) / (2 * step)
-    dy = (halo[j+2, i+1] - halo[j, i+1]) / (2 * step)
+    east, west, north, south = halo[j+1, i+2], halo[j+1, i], halo[j+2, i+1], halo[j, i+1]
+    dx = (east - west) / (2 * step)
+    dy = (north - south) / (2 * step)
     normals = np.column_stack((-dx, -dy, np.ones_like(dx)))
     if not np.isfinite(normals).all():
         np.nan_to_num(normals, copy=False)
@@ -248,8 +249,7 @@ def _mesh(tile, lat, lon, h, keep, cache_dir, halo, steps, rise, waiting=None, u
     up = normals[:, 2]
     corner = step / np.sqrt(step * step + peak)
     clearance = up + np.clip((1. - up) * 5., 0., .8) * (corner - up)
-    here = halo[j+1, i+1]
-    east, north = halo[j+1, i+2] + halo[j+1, i] - 2. * here, halo[j+2, i+1] + halo[j, i+1] - 2. * here
+    east, north = east + west - 2. * z, north + south - 2. * z
     weight, lift = _skin(steps.ravel()[used], up, clearance, _offset(clearance, step),
                          np.nan_to_num(np.maximum(np.abs(east), np.abs(north))), np.nan_to_num(east + north))
     # Invisible primitives can still write depth on the translucent path,
