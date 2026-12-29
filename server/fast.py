@@ -674,3 +674,10 @@ def photo_jpeg(rgb, quality, full_chroma):
     import numpy as np
     require(563, "photo_jpeg")
     return _ef.photo_jpeg(np.asarray(rgb, np.uint8), quality, full_chroma)
+
+
+def allocator_api():
+    """Worker allocator, process priority and event-loop priority."""
+    require(726, "worker allocator")
+    require_abi("ALLOCATOR_ABI", 1, "worker allocator")
+    return _ef

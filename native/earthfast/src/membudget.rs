@@ -20,6 +20,7 @@
 
 use pyo3::prelude::*;
 
+mod allocator;
 mod profile;
 pub mod py;
 
