@@ -1,0 +1,244 @@
+"""The lidar bridge heights stay measured along the roads by the lane rules from before 2026-12-29 (MapData.measuring,
+roads.MEASURING_LANES_2026_12_28): every height file made until then stays valid. WANT was made once with the code of
+d2e448a5b (the last before those rules), by this file's inputs() run in that tree."""
+import hashlib
+import os
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+import numpy as np
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+import fast  # noqa: E402
+import mapcells  # noqa: E402
+import mapdata  # noqa: E402
+import mapgeom as mg  # noqa: E402
+import netfetch  # noqa: E402
+import revisit  # noqa: E402
+import roadlayercache  # noqa: E402
+import roads  # noqa: E402
+import roadz  # noqa: E402
+
+KEY = mapcells.CellKey(14, 4426, 6122)
+# (id, class, subclass, line in m from the cell's centre, bridge from..to, one-way, its ways [(way, from, to)])
+MOTORWAY = [("mot", "motorway", "", [(-600, 0), (600, 0)], (0.4, 0.6), True, [(1, 0, 1)]),
+            ("on", "motorway", "", [(600, 0), (900, 0)], None, True, [(1, 0, 1)])]
+MERGED = [("merged", "primary", "", [(-500, 200), (500, 200)], (0.45, 0.6), False, [(90, 0, 0.5), (11, 0.5, 0.8), (12, 0.8, 1)])]
+PAIR = [("two", "primary", "", [(-600, -300), (0, -300)], None, False, [(20, 0, 1)]),
+        ("east", "primary", "", [(0, -300), (60, -306), (500, -306)], (0.0, 0.5), True, [(21, 0, 1)]),
+        ("west", "primary", "", [(500, -294), (60, -294), (0, -300)], (0.5, 1.0), True, [(22, 0, 1)])]
+RAMP = [("main", "motorway", "", [(-700, 500), (700, 500)], None, True, [(30, 0, 1)]),
+        ("ramp", "motorway", "link", [(0, 500), (120, 480), (300, 380)], (0.5, 1.0), True, [(31, 0, 1)]),
+        ("rampon", "motorway", "link", [(300, 380), (380, 300)], None, True, [(32, 0, 1)])]
+OVER = [("under", "motorway", "", [(-600, -600), (600, -600)], None, True, [(40, 0, 1)]),
+        ("over", "tertiary", "", [(100, -800), (100, -400)], (0.4, 0.6), False, [(41, 0, 1)])]
+SCENES = {"motorway": MOTORWAY, "merged": MERGED, "pair": PAIR, "ramp": RAMP, "over": OVER}
+LANES = {1: 3, 11: 4, 12: 4, 20: 4, 21: 2, 22: 2, 30: 4, 31: 1, 32: 1, 40: 3, 41: 2}
+WANT = {
+    "merged": ([5.0], [("merged", 5.0), ("merged", 5.0)], "68b9b14695f536f52080"),
+    "motorway": ([9.0], [("mot", 9.0), ("mot", 9.0)], "1223652f8488639c545c"),
+    "over": ([3.1], [("over", 3.1), ("over", 3.1)], "c4e3487ec264ab6d3bc4"),
+    "pair": ([4.3, 4.3], [("two", 7.6), ("east", 4.3), ("west", 4.3)], "4d40d4692168c2496656"),
+    "ramp": ([4.15], [("ramp", 4.15), ("rampon", 4.15)], "cd9ef60530aece22b91e")}
+DRAWN = 8.55                # m: half of three lanes of 3.7 m and the shoulders (9.0: of 4.0 m)
+
+
+def layer(rows):
+    lon0, lat0, lon1, lat1 = KEY.bounds()
+    lon, lat = (lon0 + lon1) / 2, (lat0 + lat1) / 2
+    kx = 111320.0 * float(np.cos(np.radians(lat)))
+    pts = [np.array([(lon + x / kx, lat + y / 111320.0) for x, y in r[3]]) for r in rows]
+    n = len(rows)
+    off = np.cumsum([0] + [len(p) for p in pts]).astype(np.int64)
+    f = mg.Features("roads", mg.text_column([r[0] for r in rows]), np.full(n, mg.LINE, np.uint8),
+                    np.arange(n + 1, dtype=np.int64), np.arange(n + 1, dtype=np.int64), off,
+                    np.concatenate(pts) if n else np.zeros((0, 2)))
+    f.attrs.update({"class": mg.text_column([r[1] for r in rows]), "subclass": mg.text_column([r[2] for r in rows]),
+                    "subtype": mg.text_column(["road"] * n), "name": mg.text_column(["Road"] * n),
+                    "src_record": mg.text_column([f"w{r[6][0][0]}@1" for r in rows])})
+    f.rules["flags"] = mg.rule_table([(i, "is_bridge", list(r[4])) for i, r in enumerate(rows) if r[4]])
+    f.rules["level"] = mg.rule_table([(i, 1.0, list(r[4])) for i, r in enumerate(rows) if r[4]], "float")
+    f.rules["oneway"] = mg.rule_table([(i, 1.0, None) for i, r in enumerate(rows) if r[5]], "float")
+    f.rules["src_ways"] = mg.rule_table([(i, f"w{w}@1", (a, b)) for i, r in enumerate(rows) if len(r[6]) > 1
+                                         for w, a, b in r[6]])
+    return f
+
+
+def map_data(case, rows):
+    """MapData whose cell KEY holds rows and every other one no road."""
+    tmp = tempfile.TemporaryDirectory()
+    case.addCleanup(tmp.cleanup)
+    md = mapdata.MapData(tmp.name, fetcher=netfetch.Fetcher(offline=True))
+    case.addCleanup(md.close)
+    md.rail_tags = md.lane_tags = md.station_tags = None
+    md.osm_tags_build = lambda network=True: "20261228T0000Z"
+    md._osm_read = lambda key, kind: ({w: {"lanes": n} for w, n in LANES.items()}, [], lambda need: {}, "20261228T0000Z")
+    md.layer_arrays = mock.Mock(side_effect=lambda key, name, kind="demand": (
+        dict(layer(rows if str(key) == str(KEY) else []).to_arrays(""), provenance="{}"), True))
+    return md
+
+
+def inputs(rz):
+    """{name: value} of what KEY is measured along: every half width, the ends in m, and a digest of all of it."""
+    parts, cands = rz._bridge_parts(KEY), rz._gap_candidates(KEY)
+    h = hashlib.sha256()
+    for r, half, lv in parts:
+        h.update(np.ascontiguousarray(r, "<f8").tobytes() + np.array([half, lv], "<f8").tobytes())
+    for fid, r, half in cands:
+        h.update(fid.encode() + np.ascontiguousarray(r, "<f8").tobytes() + np.array([half], "<f8").tobytes())
+    return [round(p[1], 4) for p in parts], [(c[0], round(c[2], 4)) for c in cands], h.hexdigest()[:20]
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        for p in (mock.patch.object(roadlayercache, "ON", False), mock.patch.object(roadz, "PROVIDER", None)):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def provider(self, scene):
+        md = map_data(self, SCENES[scene])
+        return md, roadz.RoadZ(md.cache_dir, md.fetcher, md)
+
+
+class MeasuringInputsTest(Base):
+    def test_as_before_the_new_lane_rules(self):
+        for scene in SCENES:
+            with self.subTest(scene):
+                self.assertEqual(inputs(self.provider(scene)[1]), WANT[scene])
+
+    def drawn(self, md, rz):
+        f = md.cell(KEY, ("roads",)).layers["roads"]
+        return f, [round(h, 4) for _r, h, _l in rz._bridge_parts(KEY, f)]
+
+    def test_drawn_and_measured_stay_apart_in_both_orders(self):
+        """The widths, rule ranges and lidar answers kept on a layer are one rule set's."""
+        for first in ("drawn", "measured"):
+            with self.subTest(first):
+                md, rz = self.provider("motorway")
+                if first == "drawn":
+                    f, got = self.drawn(md, rz)
+                    roads._lidar_answers(f)
+                    self.assertEqual(inputs(rz), WANT["motorway"])
+                else:
+                    self.assertEqual(inputs(rz), WANT["motorway"])
+                    f, got = self.drawn(md, rz)
+                    roads._lidar_answers(f)
+                self.assertEqual(got, [DRAWN])
+                m = rz._measured_roads(KEY)
+                self.assertIsNot(m, f)
+                self.assertNotEqual(m.__dict__["_bnge_cell"], f.__dict__["_bnge_cell"])
+                for name in ("_structure_w", "_rule_near"):
+                    self.assertIn(name, f.__dict__)
+                    self.assertIsNot(m.__dict__[name], f.__dict__[name], name)
+                self.assertIn("_lidar_answers", f.__dict__)
+                self.assertNotIn("_lidar_answers", m.__dict__, "nothing measured is asked for on the measuring layer")
+                self.assertEqual(inputs(rz), WANT["motorway"], "asked again")
+                self.assertEqual(self.drawn(md, rz)[1], [DRAWN])
+
+    def test_german_decks_are_sampled_across_the_old_width(self):
+        _md, rz = self.provider("motorway")
+        halves = []
+
+        class Done(Exception):
+            pass
+
+        def grid(xy, half):
+            halves.append(round(half - roadz.LIDAR_PAD_M, 4))
+            if len(halves) == 3:
+                raise Done
+            return np.zeros((1, 2))
+        with mock.patch.object(roadz.dedom, "grid_along", grid), self.assertRaises(Done):
+            rz.dedom_samples(KEY, {"name": "test"}, sample=lambda la, lo: (la, la))
+        self.assertEqual(halves, [9.0] * 3)
+
+    @unittest.skipIf(getattr(fast._ef, "osm_own_way_lanes", None) is None, "needs earthfast 726")
+    def test_a_merged_road_is_drawn_wider_than_measured(self):
+        md, rz = self.provider("merged")
+        self.assertGreater(self.drawn(md, rz)[1][0], 5.5)
+        self.assertEqual(inputs(rz), WANT["merged"])
+
+
+class KeptTest(Base):
+    """What a cell is measured along is on disk after the first asker: no other process decodes the measuring layer."""
+
+    def setUp(self):
+        super().setUp()
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        for name, v in (("CACHE_DIR", tmp.name), ("ON", True)):
+            p = mock.patch.object(revisit, name, v)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def no_decode(self, rz):
+        return mock.patch.object(rz, "_measured_roads", side_effect=AssertionError("decoded"))
+
+    def test_read_back_bit_for_bit_without_a_decode(self):
+        for scene in SCENES:
+            with self.subTest(scene), mock.patch.object(revisit, "CACHE_DIR", tempfile.mkdtemp(dir=revisit.CACHE_DIR)):
+                first = self.provider(scene)[1]
+                self.assertEqual(inputs(first), WANT[scene])
+                rz = self.provider(scene)[1]            # (another process: nothing in memory)
+                with self.no_decode(rz):
+                    self.assertEqual(inputs(rz), WANT[scene])
+
+    def test_other_versions_and_rules_are_another_answer(self):
+        inputs(self.provider("motorway")[1])
+        md, rz = self.provider("motorway")
+        md.osm_tags_build = lambda network=True: "20270104T0000Z"
+        with self.no_decode(rz), self.assertRaisesRegex(AssertionError, "decoded"):
+            inputs(rz)
+        rz = self.provider("motorway")[1]
+        with self.no_decode(rz), mock.patch.object(roads, "LIDAR_GAP_TOUCH_M", 2.0), \
+                self.assertRaisesRegex(AssertionError, "decoded"):
+            inputs(rz)
+
+    def test_one_made_short_is_not_kept(self):
+        rz = self.provider("motorway")[1]
+        real = rz._measured_roads
+
+        def short(key):
+            revisit.fault(here=True)
+            return real(key)
+        with mock.patch.object(rz, "_measured_roads", side_effect=short) as asked:
+            rz._bridge_parts(KEY)
+            rz._gap_candidates(KEY)
+        self.assertEqual(asked.call_count, 2)
+
+    def test_a_kept_hong_kong_cell_is_checked_once(self):
+        def kept(rz):
+            parts, cands, feats, covered = rz._hk_map(KEY)
+            fid, r, _h = cands[0]
+            gap = (fid, tuple(map(float, r[0])), tuple(map(float, r[1])))
+            asked, got = roadz._hk_rounds(feats, cands, covered, lambda new, it=iter([[gap]]): next(it, []))
+            ln = roadz.Lines.build([], corrected=True)
+            ln.gaps, ln.hkid = [gap], roadz._hk_identity(KEY, parts, asked, got)
+            return ln
+        first = self.provider("motorway")[1]
+        ln = kept(first)
+        self.assertTrue(first._hk_kept_ok(KEY, ln))
+        rz = self.provider("motorway")[1]
+        with self.no_decode(rz):
+            self.assertTrue(rz._hk_kept_ok(KEY, ln))
+            ln.gaps = [(ln.gaps[0][0], ln.gaps[0][1], (0.0, 0.0))]
+            self.assertFalse(rz._hk_kept_ok(KEY, ln), "other stretches: checked anew")
+
+
+class DrawnStartTest(unittest.TestCase):
+    """A stretch measured from the old deck end goes on from the drawn one (roads._drawn_start)."""
+
+    def test_moved_ends(self):
+        m = 1 / 111320.0
+        starts = [(8.0, 50.0), (8.0, 50.0 + 300 * m)]
+        self.assertEqual(roads._drawn_start(starts, (8.0, 50.0), 5.0), (8.0, 50.0))
+        self.assertEqual(roads._drawn_start(starts, (8.0, 50.0 + 3.4 * m), 5.0), starts[0])
+        self.assertEqual(roads._drawn_start(starts, (8.0, 50.0 + 297 * m), 5.0), starts[1])
+        far = (8.0, 50.0 + 8 * m)
+        self.assertEqual(roads._drawn_start(starts, far, 5.0), far, "not this deck's end")
+        self.assertEqual(roads._drawn_start(None, far, 5.0), far)
+
+
+if __name__ == "__main__":
+    unittest.main()
