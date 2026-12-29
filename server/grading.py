@@ -9480,39 +9480,6 @@ class _Planner:
             return None
         return _over_lines(e, n, zones, float(TUNNEL_KEEP_IN_M))
 
-
-def _reaching(cell, xy, reach):
-    """Those of a cell's bridges (_cell_enu's, in order) whose box comes within reach of point xy. Their boxes are kept
-    with the cell."""
-    bridges = cell["bridges"]
-    got = cell.get("_bridge_boxes")
-    if got is None or len(got) != len(bridges):
-        none = np.r_[np.full(2, np.inf), np.full(2, -np.inf)]
-        got = np.array([np.r_[b[:, :2].min(0), b[:, :2].max(0)] if len(b) else none for b in bridges],
-                       np.float64).reshape(-1, 4)
-        cell["_bridge_boxes"] = got
-    r = reach + 1e-3
-    at = np.flatnonzero((got[:, :2] <= np.asarray(xy, np.float64)[:2] + r).all(1)
-                        & (got[:, 2:] >= np.asarray(xy, np.float64)[:2] - r).all(1))
-    return [bridges[i] for i in at.tolist()]
-
-
-def _over_lines(e, n, zones, keep_in):
-    """(k,) bool: the points (e, n) over one of zones [(xy (k, 2+), half width)], from keep_in m inside its ends
-    (earthfast.over_tunnels: all of those near them in one call, without the GIL), or None when none is."""
-    import fast
-    fast.require(713, "over_tunnels")
-    ee, nn = np.ascontiguousarray(e, np.float64), np.ascontiguousarray(n, np.float64)
-    zones = _zones_near(zones, ee, nn)
-    if not zones:
-        return None
-    mask = np.zeros(len(e), bool)
-    lines = [np.asarray(xy, np.float64)[:, :2] for xy, _hw in zones]
-    fast._ef.over_tunnels(mask, ee, nn, np.r_[0, np.cumsum([len(ln) for ln in lines])].astype(np.int64),
-                          np.ascontiguousarray(np.concatenate(lines)), np.array([hw for _xy, hw in zones], np.float64),
-                          keep_in)
-    return mask if mask.any() else None
-
     def _clear_opens(self, keep, e, n, base, pack, keys=None):
         """keep (_over_tunnels' mask, in place) without the lanes of a road in a cut (pack's plans) beside a roofed bore:
         the strip of ground kept past that bore's road (TUNNEL_KEEP_M) stood in them as a wall before their own mouth
@@ -9545,6 +9512,39 @@ def _over_lines(e, n, zones, keep_in):
         fast._ef.tunnel_clear_lanes(kept, ee, nn, np.asarray(base, np.float64)[at], roof, floor, -under, foot, pack.a,
                                     pack.b, pack.za, pack.zb, pack.rh, lines, float(TUNNEL_KEEP_IN_M), float(OPEN_CLEAR_M), float(OPEN_DROP_M))
         keep[at] = kept
+
+
+def _reaching(cell, xy, reach):
+    """Those of a cell's bridges (_cell_enu's, in order) whose box comes within reach of point xy. Their boxes are kept
+    with the cell."""
+    bridges = cell["bridges"]
+    got = cell.get("_bridge_boxes")
+    if got is None or len(got) != len(bridges):
+        none = np.r_[np.full(2, np.inf), np.full(2, -np.inf)]
+        got = np.array([np.r_[b[:, :2].min(0), b[:, :2].max(0)] if len(b) else none for b in bridges],
+                       np.float64).reshape(-1, 4)
+        cell["_bridge_boxes"] = got
+    r = reach + 1e-3
+    at = np.flatnonzero((got[:, :2] <= np.asarray(xy, np.float64)[:2] + r).all(1)
+                        & (got[:, 2:] >= np.asarray(xy, np.float64)[:2] - r).all(1))
+    return [bridges[i] for i in at.tolist()]
+
+
+def _over_lines(e, n, zones, keep_in):
+    """(k,) bool: the points (e, n) over one of zones [(xy (k, 2+), half width)], from keep_in m inside its ends
+    (earthfast.over_tunnels: all of those near them in one call, without the GIL), or None when none is."""
+    import fast
+    fast.require(713, "over_tunnels")
+    ee, nn = np.ascontiguousarray(e, np.float64), np.ascontiguousarray(n, np.float64)
+    zones = _zones_near(zones, ee, nn)
+    if not zones:
+        return None
+    mask = np.zeros(len(e), bool)
+    lines = [np.asarray(xy, np.float64)[:, :2] for xy, _hw in zones]
+    fast._ef.over_tunnels(mask, ee, nn, np.r_[0, np.cumsum([len(ln) for ln in lines])].astype(np.int64),
+                          np.ascontiguousarray(np.concatenate(lines)), np.array([hw for _xy, hw in zones], np.float64),
+                          keep_in)
+    return mask if mask.any() else None
 
 
 def _zones_near(zones, e, n, reach=0.0):
