@@ -15,8 +15,8 @@ A switch is on the list only with both proofs:
   hook (986 functions run while build.py planned Fells Point and Laramie, 2026-11-17) all lie inside it but for
   import-time code (module bodies and what they call) and the harness's own call (earthd.raise_open_files).
   Also: no switch has an import-time effect; the code each switch gates (its tests, what they guard, the locals made
-  from it) writes only its own function's locals (its values flow out through returns to code the planning never
-  runs) and passes nothing made from the switch to a planning function it calls (a consumer of the plans: catenary's
+  from it or assigned under its tests) writes only its own function's locals (its values flow out through returns to
+  code the planning never runs) and passes nothing made from the switch to a planning function it calls (a consumer of the plans: catenary's
   masts on the graded ground); the planning reads the environment by name only (the keys' own functions aside); the
   native kernels read none of them. The guard is discriminating: every Experimental switch that does change plans or
   facts is seen (PLANS_READ), and a read planted in road_specs is found.
@@ -102,6 +102,12 @@ GATED_WRITES_OK = {
         "the base photo's canopy version handed back to its caller (the revisit cache's)",
     ("BNE_GEN_GROUND", ("earthd", "Server.write_base"), "self.recent_full.append"):
         "the last base photos, for the stand-ins of the blocks after them (write_quick_base: the photo pipeline's)",
+    ("BNE_GEN_GROUND", ("earthd", "Server.write_base"), "self.base_stale.add"):
+        "a teleport's quick first photo marked to be made again in full (base_refresh: the photo pipeline's)",
+    ("BNE_GEN_GROUND", ("blockworker", "_far_tile_"), "_geo_t.v"):
+        "this thread's seconds in the tile's geometry, for the BNGE_FARTRACE log line alone (_far_tile), thread-local",
+    ("BNE_WATERTIGHT", ("buildings", "_sky_close"), "out.append"):
+        "the skyline's meshes, closed or as they are, handed back to its caller (_sky_mesh: the far buildings' shapes)",
     ("BNE_GEN_GROUND", ("earthd", "run"), "args.imagery"):
         "the imagery chain cut to Sentinel-2 (genground.chain) before the Server is made: the photos only",
     ("BNE_GEN_GROUND", ("genground", "write_far_dds"), "_fade_tl.last"):
@@ -405,17 +411,22 @@ class Code:
         return bool(local) and any(isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load) and n.id in local
                                    for n in ast.walk(node))
 
-    def gated(self, q, tv, env, with_locals=False):
+    def gated(self, q, tv, env, with_locals=False, branches=False):
         """The code of unit q whose running or values depend on the switch: the local names made from it (to a
-        fixpoint); every simple statement reading it or such a name (whole: its calls take the value); every if /
-        while / for testing or iterating one (whole); the whole unit when such a test guards a return, raise,
-        continue or break."""
+        fixpoint; branches: also those assigned under a test of it, whatever from: for the writes; the calls'
+        arguments are followed by value alone); every simple statement reading it or such a name (whole: its calls
+        take the value); every if / while / for testing or iterating one (whole); the whole unit when such a test
+        guards a return, raise, continue or break."""
         m, body = q[0], self.units[q]
         local = set()
         while True:
             n0 = len(local)
             for st in body:
                 for n in ast.walk(st):
+                    if branches and isinstance(n, (ast.If, ast.While, ast.For)) and self.mentions(
+                            m, n.iter if isinstance(n, ast.For) else n.test, tv, env, local):
+                        local |= {x.id for x in ast.walk(n)
+                                  if isinstance(x, ast.Name) and isinstance(x.ctx, ast.Store)}
                     if isinstance(n, (ast.Assign, ast.AugAssign, ast.AnnAssign, ast.NamedExpr)) and n.value is not None:
                         tg, val = (n.targets if isinstance(n, ast.Assign) else [n.target]), n.value
                     elif isinstance(n, (ast.For, ast.comprehension)):
@@ -639,7 +650,7 @@ class StaticGuardTest(unittest.TestCase):
             tv, readers = self.code.readers(env)
             for q in sorted(readers):
                 with self.subTest(env=env, unit=q):
-                    got = outside_writes(self.code, q, self.code.gated(q, tv, env))
+                    got = outside_writes(self.code, q, self.code.gated(q, tv, env, branches=True))
                     self.assertEqual([w for w in got if (env, q, w.split(" (line")[0]) not in GATED_WRITES_OK], [])
 
     def test_gated_code_hands_the_planning_nothing_of_it(self):
@@ -685,7 +696,8 @@ class StaticGuardTest(unittest.TestCase):
             with self.subTest(write=(env, q, w)):
                 self.assertTrue(why and env in revisit.PLAN_NEUTRAL)
                 tv, _r = self.code.readers(env)
-                got = [x.split(" (line")[0] for x in outside_writes(self.code, q, self.code.gated(q, tv, env))]
+                got = [x.split(" (line")[0] for x in outside_writes(self.code, q, self.code.gated(q, tv, env,
+                                                                                                branches=True))]
                 self.assertIn(w, got, "a dead entry: take it off")
                 self.assertNotIn(q, self.planning)
                 head, _, attr = w.rpartition(".")
@@ -747,6 +759,16 @@ class StaticGuardTest(unittest.TestCase):
         import srvrestart
         self.assertEqual(PAGE_SWITCHES["BNE_GEN_GROUND"],
                          srvrestart.apply_ground_source({}, {"version": 4, "groundSource": "photos"}))
+
+    def test_the_guard_follows_a_value_chosen_by_a_branch(self):
+        """A local assigned under a switch's test from something else (write_base's generated photo or the plain one)
+        and written out after it: seen."""
+        code = Code(SERVER)
+        tv, _r = code.readers("BNE_GEN_GROUND")
+        q = ("genground", "write_far_dds")
+        code.units[q] = ast.parse("def f(x, out):\n    y = x\n    if ON:\n        y = x + 1\n    out.append(y)\n").body
+        self.assertEqual(outside_writes(code, q, code.gated(q, tv, "BNE_GEN_GROUND", branches=True)),
+                         ["out.append (line 5)"])
 
     def test_the_guard_finds_a_planted_read(self):
         """A planted read of a listed switch in a planning function, directly and through a module value: seen."""
