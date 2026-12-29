@@ -340,6 +340,79 @@ class BordersTest(On):
                     self.assertGreater(n, 0)
                     self.assertEqual(es.signature(), key_there)
 
+    def test_a_slow_border_file_does_not_hold_the_start(self):
+        """The start waits BORDERS_WAIT_S at most: then the run goes without the fine borders, whatever comes later; the
+        next start has them. No network: the file held back by an event."""
+        import threading
+        import time
+        import regionaldata
+        import revisit
+        there, asked, real = threading.Event(), [], regionaldata.file
+        self.addCleanup(there.set)
+
+        def slow(name):
+            asked.append(threading.current_thread())
+            there.wait(20)
+            return real(name)
+        with tempfile.TemporaryDirectory() as d, borders(border_folder(d)):
+            with patch.object(regionaldata, "file", slow), patch.object(es, "BORDERS_WAIT_S", .2, create=True), \
+                    self.assertLogs("spainhouses", "WARNING"):
+                t0 = time.monotonic()
+                es.start_run()
+                self.assertLess(time.monotonic() - t0, 10.)
+                self.assertTrue(os.environ["BNGE_ES_BORDERS"].endswith(":absent"))
+                key, before = es.signature(), revisit.faults()
+                self.assertIsNone(es.province(*LE_PERTHUS_ES))
+                self.assertTrue(asked[0].daemon)            # (it holds up no exit of the server either)
+                there.set()                                 # (the file arrives late)
+                asked[0].join(20)
+                self.assertFalse(asked[0].is_alive())
+                self.assertEqual([es.province(*p) for p in (LE_PERTHUS_ES, HENDAYE, IRUN)], [None, None, "20"])
+                self.assertEqual((es.signature(), revisit.faults()), (key, before))
+            with borders(d):                                # (the next start)
+                es.start_run()
+                self.assertEqual(es.province(*LE_PERTHUS_ES), "17")
+                self.assertNotEqual(es.signature(), key)
+
+    def test_half_a_border_file_is_none(self):
+        """A border file cut short on the disk (a server stopped while it came) fails its checksum: the run goes
+        without, and the next start fetches it again. A part file beside it is never read."""
+        import countrybounds
+        import regionaldata
+
+        class Net:
+            def __init__(self, folder):
+                self.folder = folder
+
+            def get(self, url, kind="demand", **_):
+                if self.folder is None:
+                    raise OSError("offline")
+                return unittest.mock.Mock(body=(Path(self.folder) / url.rsplit("/", 1)[-1]).read_bytes(), headers={})
+
+        def start(net):
+            with borders(), patch.dict(os.environ), self.assertLogs(level="INFO"):
+                os.environ.pop("BNGE_PAGES_SESSION", None)
+                import pagesdata
+                pagesdata.session_reset()
+                regionaldata.configure(cache, net)
+                import logging
+                logging.getLogger("spainhouses").info("start")
+                es.start_run()
+                return os.environ["BNGE_ES_BORDERS"], es.province(*LE_PERTHUS_ES)
+        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as cache:
+            border_folder(d)
+            whole = (Path(d) / countrybounds.FILE).read_bytes()
+            got = start(Net(d))
+            self.assertEqual((got[0].endswith(":absent"), got[1]), (False, "17"))
+            kept = [p for p in Path(cache).rglob(countrybounds.FILE)]
+            self.assertEqual([p.read_bytes() for p in kept], [whole])
+            kept[0].write_bytes(whole[:len(whole) // 2])
+            kept[0].with_name(countrybounds.FILE + ".1-2.part").write_bytes(whole[:9])
+            got = start(Net(None))
+            self.assertEqual((got[0].endswith(":absent"), got[1]), (True, None))
+            self.assertEqual(start(Net(d))[1], "17")
+            self.assertEqual(kept[0].read_bytes(), whole)
+
     def test_the_server_decides_before_its_first_key(self):
         """earthd: before the block cache's warm-up and the generation's record (threads that ask revisit.code_key),
         after the weekly builds' session."""

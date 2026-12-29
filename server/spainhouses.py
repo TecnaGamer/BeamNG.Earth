@@ -14,6 +14,7 @@ materials, colours) always wins. All random choices are hashes of the building's
 from functools import lru_cache
 import hashlib
 import json
+import logging
 import math
 import os
 from pathlib import Path
@@ -25,6 +26,8 @@ import numpy as np
 import countrybounds
 import dmath
 import francehouses
+
+log = logging.getLogger("spainhouses")
 
 ON = os.environ.get("BNE_ES_HOUSES", "off").lower() in {"on", "true", "1"}
 VERSION = "es-houses-v3"      # 3: a place just off an outline is Spain only by the fine borders (_fine)
@@ -107,29 +110,60 @@ def data_path(name):
 # key and hands it to its workers (BORDERS_ENV, start_run), so a file that arrives or goes during a run changes neither
 # an answer nor a key, whichever tile or process asks first. A process without it (tools, tests) decides once itself.
 BORDERS_ENV = "BNGE_ES_BORDERS"
+ABSENT = ":absent"              # the decision's mark for a run without them
+NO_BORDERS = countrybounds.ALGORITHM + ABSENT       # (one value whatever the reason: the outlines alone, the same look)
+BORDERS_WAIT_S = 20.0           # s the start waits for them at most: the game cannot connect meanwhile, and a request's
+                                # own timeout is per read, no limit for the whole 11 MB (20 s: a line of ~4.5 Mbit/s). A
+                                # slower one has the file for the next start: the download goes on
 _borders = []                   # [the decision in use]
 _borders_lock = threading.Lock()
 
 
+def _read_borders(out):
+    """countrybounds.signature() appended to out where its border file can be read (fetched when it is not on the disk:
+    whole and checked against its manifest's sha256, regionaldata.file), nothing where not. Its failure is no
+    build's: the run then goes without."""
+    try:
+        import netfetch
+        with netfetch.stale_ok(True):
+            if not isinstance(countrybounds.bundled(), countrybounds.Absent):
+                out.append(countrybounds.signature())
+    except Exception as e:
+        log.warning("the fine borders: %s: %s", type(e).__name__, e)
+
+
 def borders():
-    """The fine borders this run goes by: germany.signature() as decided for the run (its ABSENT mark at the end:
-    none, the outlines alone). Asked only with the look on: it may fetch the border file."""
+    """The fine borders this run goes by: countrybounds.signature() as decided for the run, or NO_BORDERS (the outlines
+    alone). Asked only with the look on: it may fetch the border file."""
     with _borders_lock:
         if not _borders:
-            import germany
-            _borders.append(os.environ.get(BORDERS_ENV) or germany.signature())
+            got = [os.environ[BORDERS_ENV]] if os.environ.get(BORDERS_ENV) else []
+            if not got:
+                _read_borders(got)
+            _borders.append(got[0] if got else NO_BORDERS)
         return _borders[0]
 
 
 def start_run():
     """earthd's main process, before its first cache key and its workers: the run's decision made and put in the
-    environment they inherit. Off: nothing asked, and no name of another run's left there."""
+    environment they inherit, BORDERS_WAIT_S at most: a border file that comes later is the next start's. Off: nothing
+    asked, and no name of another run's left there."""
     os.environ.pop(BORDERS_ENV, None)
     if ON:
+        got = []
+        t = threading.Thread(target=_read_borders, args=(got,), daemon=True, name="es-borders")
+        t.start()
+        t.join(BORDERS_WAIT_S)
+        late = t.is_alive()
+        got = got[:1] or [NO_BORDERS]       # (a copy: what the thread still adds is not this run's)
+        if got[0] == NO_BORDERS:
+            log.warning("Spain's houses: no fine borders this run (%s): places just off a province's rough outline keep "
+                        "the stock look", f"not here after {BORDERS_WAIT_S:.0f} s, for the next start" if late
+                        else "not to be had")
         with _borders_lock:
-            _borders.clear()
+            _borders[:] = got
         signature.cache_clear()
-        os.environ[BORDERS_ENV] = borders()
+        os.environ[BORDERS_ENV] = got[0]
 
 
 def _fine(lat, lon):
@@ -137,7 +171,7 @@ def _fine(lat, lon):
     has them and they cannot be read now, None too, and the build asking is not kept (revisit.fault: its key names
     them), with germany's back-off after a lookup that raised."""
     import germany
-    if borders().endswith(germany.ABSENT):
+    if borders().endswith(ABSENT):
         return None
     idx = germany._index()
     if idx is not None and not isinstance(idx, countrybounds.Absent):
