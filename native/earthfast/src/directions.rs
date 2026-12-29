@@ -190,11 +190,22 @@ fn route_steps<'py>(legs: &Bound<'py, PyAny>) -> PyResult<Option<Bound<'py, PyLi
                 step.set_item("modifier", modifier)?;
             }
             exit_number(&step, &m, "exit")?;
-            for key in ["ref", "destinations", "rotary_name", "driving_side"] {
+            for key in [
+                "ref",
+                "destinations",
+                "exits",
+                "rotary_name",
+                "driving_side",
+            ] {
                 if let Some(v) = s.get_item(key)?.filter(|x| x.is_instance_of::<PyString>()) {
                     if v.is_truthy()? {
                         step.set_item(key, v)?;
                     }
+                }
+            }
+            if let Some(mode) = s.get_item("mode")? {
+                if mode.eq("ferry")? {
+                    step.set_item("mode", "ferry")?;
                 }
             }
             for (src, dst) in [
@@ -211,6 +222,35 @@ fn route_steps<'py>(legs: &Bound<'py, PyAny>) -> PyResult<Option<Bound<'py, PyLi
         progress.finish_leg(number(&leg, "distance")?);
     }
     Ok(available.then_some(out))
+}
+
+fn sign_text(m: &Bound<'_, PyDict>, key: &str) -> PyResult<String> {
+    let Some(sign) = m
+        .get_item("sign")?
+        .and_then(|v| v.cast_into::<PyDict>().ok())
+    else {
+        return Ok(String::new());
+    };
+    let mut values = Vec::new();
+    if let Some(rows) = list(&sign, key)? {
+        for row in rows.iter() {
+            let Ok(element) = row.cast::<PyDict>() else {
+                continue;
+            };
+            if let Some(value) = element
+                .get_item("text")?
+                .filter(|v| v.is_instance_of::<PyString>())
+            {
+                if value.is_truthy()? {
+                    values.push(value.extract::<String>()?);
+                }
+            }
+            if values.len() == 3 {
+                break;
+            }
+        }
+    }
+    Ok(values.join(", "))
 }
 
 #[pyfunction]
@@ -269,6 +309,31 @@ fn route_valhalla_steps<'py>(
         if kind == "roundabout" {
             exit_number(&step, m, "roundabout_exit_count")?;
         }
+        if id == 28 {
+            step.set_item("mode", "ferry")?;
+        }
+        for (src, dst) in [
+            ("bearing_before", "bearingBefore"),
+            ("bearing_after", "bearingAfter"),
+        ] {
+            if let Some(x) = number(m, src)?.filter(|&x| x < 360.) {
+                step.set_item(dst, x)?;
+            }
+        }
+        let exits = sign_text(m, "exit_number_elements")?;
+        let roads = sign_text(m, "exit_branch_elements")?;
+        let places = sign_text(m, "exit_toward_elements")?;
+        if !exits.is_empty() {
+            step.set_item("exits", exits)?;
+        }
+        let destination = match (roads.is_empty(), places.is_empty()) {
+            (false, false) => format!("{roads}: {places}"),
+            (true, _) => places,
+            _ => roads,
+        };
+        if !destination.is_empty() {
+            step.set_item("destinations", destination)?;
+        }
         out.append(step)?;
     }
     Ok(Some(out))
@@ -291,7 +356,7 @@ fn route_via(raw: &Bound<'_, PyAny>, limit: usize) -> PyResult<Vec<(f64, f64)>> 
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add("DIRECTIONS_ABI", 1)?;
+    m.add("DIRECTIONS_ABI", 2)?;
     m.add_function(wrap_pyfunction!(route_steps, m)?)?;
     m.add_function(wrap_pyfunction!(route_valhalla_steps, m)?)?;
     m.add_function(wrap_pyfunction!(route_via, m)?)?;

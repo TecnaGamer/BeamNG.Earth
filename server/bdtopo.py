@@ -8,7 +8,7 @@ and the IGN road heights (roadz.py) flow: nothing on a tile's path waits seriall
   "ign_wfs" lane of netfetch: its rate limit, User-Agent and host policy; gzip; 5 000 a page, a central Paris cell is
   ~5 400 buildings, ~0.6 MB gzipped a page). Kept on disk as one small record per building (BDTOPO_DIR/<z>/<x>/<y>.npz:
   a point inside its outline, its area, eave height, roof rise, storeys, dwellings, wall / roof material codes, use,
-  nature), the outlines dropped (earthfast.bdtopo_points). A cell with no French building is kept as an empty record
+  nature, its id and its outer outline; earthfast.bdtopo_points). A cell with no French building is kept as an empty record
   set; a failed request is not kept (asked again after RETRY_S), so the predicted buildings are never cached for good.
 - When: MapData.warm / prefetch of a cell's buildings layer starts the cell's download in the background (THREADS at
   once, one process per cell: xproc lock), so it runs beside the Overture download of the same cell. A road or far
@@ -18,6 +18,11 @@ and the IGN road heights (roadz.py) flow: nothing on a tile's path waits seriall
 - The join (earthfast.bdtopo_match): the record whose point stands inside a footprint, the largest when several do.
   What the map says itself wins (a mapped height, storeys, roof shape, materials or class are kept); a machine-learned
   height (buildings.ML_HEIGHT_SOURCES) gives way to the measured one.
+
+- The buildings the map lacks (PR #1422, Madderose; extras(), BNE_BDTOPO_EXTRA): the records that touch no footprint of
+  the map become a buildings layer of their own beside the map's (earthfast.bdtopo_unmatched). The map's layer is never
+  changed: only who waits for the records reads them (the building tiles, wait() before; the trees' masks,
+  vegetation.py), so the road walls and all else made from the map's outlines cannot depend on when a download ended.
 
 BD TOPO's `hauteur` is the height from the lowest ground to the lowest point of the roof (the eaves: checked against
 altitude_minimale_toit - altitude_minimale_sol on 500 Aix-en-Provence buildings, 2026-11-10); the roof's rise is
@@ -47,13 +52,15 @@ log = logging.getLogger("earthd.bdtopo")
 
 ON = os.environ.get("BNE_BDTOPO", "on") != "off"
 NATIVE = 183                    # earthfast.VERSION of bdtopo_points / bdtopo_match
-VERSION = 1                     # the records' layout on disk (BDTOPO_DIR)
+# the buildings the map lacks (extras). BNE_: what is built changes with it, so it is in the revisit cache's code key
+EXTRA_ON = ON and os.environ.get("BNE_BDTOPO_EXTRA", "on") != "off"
+VERSION = 2                     # the records' layout on disk (BDTOPO_DIR: v2 adds id, coord_off, ring_lonlat)
 WFS_URL = "https://data.geopf.fr/wfs/ows"
 LANE = "ign_wfs"                # (roadz's lane: one bucket for IGN's WFS)
 PAGE = 5000                     # the Geoplateforme's most features a request
 PAGES = 12
-FIELDS = ("geometrie,nature,usage_1,construction_legere,nombre_d_etages,nombre_de_logements,materiaux_des_murs,"
-          "materiaux_de_la_toiture,hauteur,altitude_minimale_toit,altitude_maximale_toit")
+FIELDS = ("geometrie,cleabs,nature,usage_1,construction_legere,nombre_d_etages,nombre_de_logements,"
+          "materiaux_des_murs,materiaux_de_la_toiture,hauteur,altitude_minimale_toit,altitude_maximale_toit")
 THREADS = 4                     # background cell downloads at once per process (the host allows 12, roadz shares it)
 # (BNGE_: not part of the revisit cache's code key; the wait changes when a tile is built, not what)
 WAIT_S = float(os.environ.get("BNGE_BDTOPO_WAIT", "4"))
@@ -140,8 +147,9 @@ def _code(v):
 def parse(features):
     """The records (dict of arrays) of BD TOPO `batiment` GeoJSON features (CRS:84): one per building with an outline
     of 3 points or more. Pure (but for the native points)."""
+    import mapgeom
     fast.require(NATIVE, "bdtopo_points")
-    coords, off = [], [0]
+    coords, off, ids = [], [0], []
     h, rise, floors, dwell, wall, roof, use, nat, light = [], [], [], [], [], [], [], [], []
     for f in features or ():
         if not isinstance(f, dict):
@@ -159,6 +167,8 @@ def parse(features):
         if len(ring) < 4 or not np.isfinite(ring).all():
             continue
         p = f.get("properties") or {}
+        fid = str(p.get("cleabs") or f.get("id") or f"b{len(ids)}").strip()
+        ids.append(fid or f"b{len(ids)}")
         coords.append(ring)
         off.append(off[-1] + len(ring))
         eave = _num(p.get("hauteur"))
@@ -177,18 +187,25 @@ def parse(features):
         nat.append(NATURES.index(n_) if n_ in NATURES else 0)
         light.append(bool(p.get("construction_legere")))
     if coords:
-        pts, area = fast._ef.bdtopo_points(np.asarray(off, np.int64), np.ascontiguousarray(np.concatenate(coords)))
+        ring_lonlat = np.ascontiguousarray(np.concatenate(coords), np.float64)
+        coord_off = np.asarray(off, np.int64)
+        pts, area = fast._ef.bdtopo_points(coord_off, ring_lonlat)
     else:
+        ring_lonlat = np.zeros((0, 2), np.float64)
+        coord_off = np.zeros(1, np.int64)
         pts, area = np.zeros((0, 2)), np.zeros(0)
     return {"lon": np.asarray(pts[:, 0], np.float64), "lat": np.asarray(pts[:, 1], np.float64),
             "area": np.asarray(area, np.float32), "h": np.asarray(h, np.float32),
             "rise": np.asarray(rise, np.float32), "floors": np.asarray(floors, np.int16),
             "dwell": np.asarray(dwell, np.int16), "wall": np.asarray(wall, np.uint8),
             "roof": np.asarray(roof, np.uint8), "use": np.asarray(use, np.uint8), "nature": np.asarray(nat, np.uint8),
-            "light": np.asarray(light, bool)}
+            "light": np.asarray(light, bool),
+            "id": mapgeom.text_column(ids) if ids else np.zeros(0, "<U1"),
+            "coord_off": coord_off, "ring_lonlat": ring_lonlat}
 
 
-FIELDS_NPZ = ("lon", "lat", "area", "h", "rise", "floors", "dwell", "wall", "roof", "use", "nature", "light")
+FIELDS_NPZ = ("lon", "lat", "area", "h", "rise", "floors", "dwell", "wall", "roof", "use", "nature", "light",
+              "id", "coord_off", "ring_lonlat")
 
 
 def interpret(r):
@@ -289,6 +306,161 @@ def join(feats, recs):
     return a
 
 
+def native(name):
+    """earthfast's function name, or RuntimeError with what to do (a binary older than this source)."""
+    f = getattr(fast._ef, name, None)
+    if f is None:
+        raise RuntimeError(f"earthfast has no {name}: rebuild it (tools/build_native.py)")
+    return f
+
+
+def _outlines(layers):
+    """(start, end, lonlat) of the first outer rings of buildings layers' polygons, one after another."""
+    import mapgeom
+    starts, ends, lls, at = [], [], [], 0
+    for f in layers:
+        if f is None or not len(f):
+            continue
+        po, ro, co = (np.asarray(a, np.int64) for a in (f.part_off, f.ring_off, f.coord_off))
+        has = (po[1:] > po[:-1]) & (np.asarray(f.kind) == mapgeom.POLYGON)
+        first = np.minimum(ro[np.minimum(po[:-1], len(ro) - 1)], len(co) - 2)
+        starts.append(np.where(has, co[first] + at, 0))
+        ends.append(np.where(has, co[first + 1] + at, 0))
+        lls.append(np.asarray(f.lonlat, np.float64).reshape(-1, 2))
+        at += len(lls[-1])
+    if not lls:
+        return np.zeros(0, np.int64), np.zeros(0, np.int64), np.zeros((0, 2), np.float64)
+    return (np.ascontiguousarray(np.concatenate(starts), np.int64),
+            np.ascontiguousarray(np.concatenate(ends), np.int64), np.ascontiguousarray(np.concatenate(lls), np.float64))
+
+
+def unmatched(layers, recs, bounds=None):
+    """A buildings Features of the records in recs that touch no footprint of layers (the map's buildings layers) and
+    whose point lies in bounds ((lon0, lat0, lon1, lat1); None: any), sorted by their '~ign:<id>' key, or None when
+    there are none. Pure."""
+    import buildings
+    import mapgeom
+    if recs.n == 0 or not len(recs.ring_lonlat):
+        return None
+    start, end, ll = _outlines(layers)
+    b = tuple(float(v) for v in bounds) if bounds is not None else (-180.0, -90.0, 180.0, 90.0)
+    idx, ids, coord_off, ring_ll = native("bdtopo_unmatched")(
+        start, end, ll, recs.lon, recs.lat, recs.area.astype(np.float64),
+        recs.coord_off, recs.ring_lonlat, list(recs.ids), b, float(buildings.MIN_AREA_M2))
+    idx = np.asarray(idx, np.int64)
+    if len(idx) == 0:
+        return None
+    m = len(idx)
+    it = recs.attrs
+    rec_h = it["height"][idx].astype(np.float32)
+    rec_r = it["roof_rise"][idx].astype(np.float32)
+    rec_f = it["num_floors"][idx].astype(np.float32)
+    has_h = np.isfinite(rec_h)
+    h_src = np.where(~has_h, "", np.where(it["eave_only"][idx], "ign_bdtopo_eave", "ign_bdtopo"))
+    rh = np.where(np.isfinite(rec_r) & (rec_r >= RISE_FLAT_M), rec_r, np.nan).astype(np.float32)
+    step = np.arange(m + 1, dtype=np.int64)
+    id_col = mapgeom.text_column(ids)
+    empty_txt = mapgeom.text_column([""] * m)
+    nan_col = np.full(m, np.nan, np.float32)
+    false_col = np.zeros(m, bool)
+    attrs = {
+        "subtype": mapgeom.text_column(["building"] * m),
+        "class": mapgeom.text_column(it["cls"][idx].tolist()),
+        "name": empty_txt,
+        "src_dataset": mapgeom.text_column(["IGN_BDTOPO"] * m),
+        "src_record": empty_txt,         # (OpenStreetMap's ways are looked up by it: osmyears, landmarks)
+        "roof_shape": empty_txt,
+        "roof_orientation": empty_txt,
+        "roof_material": mapgeom.text_column(it["roof_material"][idx].tolist()),
+        "roof_color": empty_txt,
+        "facade_material": mapgeom.text_column(it["facade_material"][idx].tolist()),
+        "facade_color": empty_txt,
+        "height_src": mapgeom.text_column(h_src.tolist()),
+        "height": rec_h,
+        "min_height": nan_col.copy(),
+        "num_floors": rec_f,
+        "num_floors_underground": nan_col.copy(),
+        "min_floor": nan_col.copy(),
+        "level": nan_col.copy(),
+        "roof_rise": rec_r,
+        "roof_height": rh,
+        "roof_direction": nan_col.copy(),
+        "is_underground": false_col.copy(),
+        "has_parts": false_col.copy(),
+    }
+    return mapgeom.Features(
+        layer="buildings", ids=id_col, kind=np.full(m, mapgeom.POLYGON, np.uint8),
+        part_off=step, ring_off=step.copy(), coord_off=np.asarray(coord_off, np.int64),
+        lonlat=np.ascontiguousarray(ring_ll, np.float64),
+        own=np.ones(m, bool), clipped=np.zeros(m, bool), attrs=attrs)
+
+
+def extras(md, keys, kind="demand"):
+    """[Features] of the buildings the map lacks in the French ones of the map cells keys (one layer a cell: a building
+    belongs to the cell its point lies in). For a caller that waited for the records (Source.wait): a cell whose
+    records are not here is a revisit fault and gives none. md: mapdata.MapData."""
+    src = getattr(md, "bdtopo", None)
+    out = []
+    if src is None or not EXTRA_ON:
+        return out
+    import revisit
+    for key in keys:
+        key = _key(key)
+        if not covers(key.bounds()):
+            continue
+        recs = src.cached(key)
+        if recs is None:
+            revisit.fault(here=True)
+            continue
+        if recs.n:
+            try:
+                got = _extra(md, key, recs, kind)
+            except Exception as e:      # (the map's buildings alone; not kept)
+                log.warning("bdtopo extras %s: %s: %s", key, type(e).__name__, e)
+                revisit.fault(here=True)
+                continue
+            if got is not None:
+                out.append(got)
+    return out
+
+
+def _extra(md, key, recs, kind):
+    """extras() of one cell: its records against its own footprints and, for an outline over the cell's edge, those of
+    the cells it reaches into (a building mapped wholly on the other side of the seam was doubled). Kept on recs for as
+    long as the footprints read are the same objects."""
+    import weakref
+
+    def layer(k):
+        return md.cell(k, layers=("buildings",), kind=kind).layers.get("buildings")
+
+    memo = recs.__dict__.get("_extra")
+    if memo is not None and all(layer(k) is ref() for k, ref in memo[0]):
+        return memo[1]
+    bounds = key.bounds()
+    read = [(key, layer(key))]
+    got = unmatched([read[0][1]], recs, bounds)
+    if got is not None:
+        lon0, lat0, lon1, lat1 = bounds
+        a = got.coord_off[:-1]
+        lo, hi = np.minimum.reduceat(got.lonlat, a), np.maximum.reduceat(got.lonlat, a)
+        near = set()
+        for i in np.flatnonzero((lo[:, 0] < lon0) | (lo[:, 1] < lat0) | (hi[:, 0] >= lon1) | (hi[:, 1] >= lat1)):
+            near.update(mapcells.cells_for_bbox(float(lo[i, 1]), float(lo[i, 0]), float(hi[i, 1]), float(hi[i, 0])))
+        near.discard(key)
+        if near:
+            read += [(k, layer(k)) for k in sorted(near)]
+            got = unmatched([f for _k, f in read], recs, bounds)
+    if all(f is not None for _k, f in read):
+        recs.__dict__["_extra"] = ([(k, weakref.ref(f)) for k, f in read], got)
+    return got
+
+
+def tree_mask(recs, layers):
+    """The buildings a cell's trees keep off that the map lacks: its records (the outlines reaching into the cell from
+    outside too) that touch no footprint of layers (the 3 x 3 cells' buildings), or None."""
+    return unmatched(layers, recs) if EXTRA_ON and recs is not None and recs.n else None
+
+
 class Records:
     """A cell's records (FIELDS_NPZ arrays) and what they give (interpret)."""
 
@@ -297,18 +469,43 @@ class Records:
         self.lat = np.ascontiguousarray(arrays["lat"], np.float64)
         self.area = np.ascontiguousarray(arrays["area"], np.float32)
         self.n = len(self.lon)
+        self.ids = ([str(x) for x in arrays["id"].tolist()] if "id" in arrays
+                    else [f"b{i}" for i in range(self.n)])
+        self.coord_off = (np.ascontiguousarray(arrays["coord_off"], np.int64) if "coord_off" in arrays
+                          else np.zeros(self.n + 1, np.int64))
+        self.ring_lonlat = (np.ascontiguousarray(arrays["ring_lonlat"], np.float64) if "ring_lonlat" in arrays
+                            else np.zeros((0, 2), np.float64))
         self.raw = arrays
         self.attrs = interpret(arrays) if self.n else {}
 
 
-EMPTY = Records({k: np.zeros(0) for k in FIELDS_NPZ})
+EMPTY = Records({**{k: np.zeros(0) for k in FIELDS_NPZ},
+                 "id": np.zeros(0, "<U1"),
+                 "coord_off": np.zeros(1, np.int64),
+                 "ring_lonlat": np.zeros((0, 2), np.float64)})
 
 
 class Source:
     """The cells' records: fetched in the background, kept on disk and in memory (see the module docstring)."""
 
+    # (what a layer of the same WFS sets for itself: hedgerows.py, cropland.py)
+    NAME, FOLDER, FIELDS_NPZ, EMPTY = "bdtopo", ("bdtopo", f"v{VERSION}"), FIELDS_NPZ, EMPTY
+    TYPENAME, FIELDS, SORTBY = "BDTOPO_V3:batiment", FIELDS, "cleabs"
+
+    @staticmethod
+    def on():
+        return ON
+
+    @staticmethod
+    def parse(features):
+        return parse(features)
+
+    @staticmethod
+    def records(arrays):
+        return Records(arrays)
+
     def __init__(self, cache_dir, fetcher):
-        self.dir = os.path.join(cache_dir, "bdtopo", f"v{VERSION}") if cache_dir else None
+        self.dir = os.path.join(cache_dir, *self.FOLDER) if cache_dir else None
         self.fetcher = fetcher
         self._lock = threading.Lock()
         self._mem = OrderedDict()           # (z, x, y) -> Records
@@ -323,7 +520,7 @@ class Source:
         return os.path.join(self.dir, str(key.z), str(key.x), f"{key.y}.npz") if self.dir else None
 
     def wanted(self, key):
-        return ON and covers(_key(key).bounds())
+        return self.on() and covers(_key(key).bounds())
 
     def on_disk(self, key):
         """Are the cell's records on disk (an empty record set too; not read)?"""
@@ -345,9 +542,10 @@ class Source:
             return None
         try:
             with np.load(p, allow_pickle=False) as z:
-                got = Records({f: z[f] for f in FIELDS_NPZ}) if "lon" in z.files else EMPTY
+                got = (self.records({f: z[f] for f in self.FIELDS_NPZ}) if self.FIELDS_NPZ[0] in z.files
+                       else self.EMPTY)
         except Exception as e:          # (cut short, an older layout: fetched again)
-            log.debug("bdtopo read %s: %s", p, e)
+            log.debug("%s read %s: %s", self.NAME, p, e)
             return None
         self._keep(k, got)
         return got
@@ -363,7 +561,7 @@ class Source:
     def prefetch(self, keys):
         """Start the downloads of these cells' records (French ones not here yet) without waiting; [Event] of theirs."""
         evs = []
-        if not ON or self.fetcher is None:
+        if not self.on() or self.fetcher is None:
             return evs
         for key in keys or ():
             key = _key(key)
@@ -383,7 +581,7 @@ class Source:
                         continue
                     ev = self._pending[k] = threading.Event()
                     if self._ex is None:
-                        self._ex = ThreadPoolExecutor(THREADS, thread_name_prefix="bdtopo")
+                        self._ex = ThreadPoolExecutor(THREADS, thread_name_prefix=self.NAME)
                     self._ex.submit(self._run, key, ev)
             evs.append(ev)
         return evs
@@ -394,7 +592,7 @@ class Source:
             if self.cached(key) is None:
                 self.load(key)
         except Exception as e:
-            log.debug("bdtopo %s: %s: %s", key, type(e).__name__, e)
+            log.debug("%s %s: %s: %s", self.NAME, key, type(e).__name__, e)
         finally:
             with self._lock:
                 self._pending.pop(k, None)
@@ -410,7 +608,7 @@ class Source:
         if got is not None:
             return got
         if not covers(key.bounds()):
-            return EMPTY
+            return self.EMPTY
         k = (key.z, key.x, key.y)
         p = self.path(key)
         mine = False
@@ -422,20 +620,21 @@ class Source:
         try:
             t0 = time.monotonic()
             try:
-                arrays = parse(self._features(key, kind))
+                arrays = self.parse(self._features(key, kind))
             except Exception as e:      # (offline, IGN down, a bad answer: the predicted buildings meanwhile)
-                log.debug("bdtopo fetch %s: %s: %s", key, type(e).__name__, e)
+                log.debug("%s fetch %s: %s: %s", self.NAME, key, type(e).__name__, e)
                 with self._lock:
                     self._failed[k] = time.time()
                 if raise_errors:
                     raise
                 return None
-            got = Records(arrays) if len(arrays["lon"]) else EMPTY
+            got = self.records(arrays)
+            got = got if got.n else self.EMPTY
             if p:
                 import staging
                 tmp = staging.tmp_for(p)
                 with open(tmp, "wb") as fh:
-                    np.savez_compressed(fh, **({f: arrays[f] for f in FIELDS_NPZ} if got.n else {"empty": np.zeros(0)}))
+                    np.savez_compressed(fh, **({f: arrays[f] for f in self.FIELDS_NPZ} if got.n else {"empty": np.zeros(0)}))
                 staging.replace_cached(tmp, p)
             with self._lock:
                 self.stats["cells"] += 1
@@ -447,16 +646,20 @@ class Source:
             if mine:
                 xproc.release(p + ".lock")
 
+    def _where(self, key):
+        """The request's part that says where (and, for a layer that asks for some features only, which)."""
+        lon0, lat0, lon1, lat1 = key.bounds()
+        return f"&BBOX={lon0:.6f},{lat0:.6f},{lon1:.6f},{lat1:.6f},CRS:84"
+
     def _features(self, key, kind):
         import json
         from roadz import wfs_done, wfs_matched, wfs_page
-        lon0, lat0, lon1, lat1 = key.bounds()
         feats = []
         nm = None
         for page in range(PAGES):
-            url = (f"{WFS_URL}?SERVICE=WFS&VERSION=2.0.0&REQUEST=GetFeature&TYPENAMES=BDTOPO_V3:batiment"
-                   f"&PROPERTYNAME={FIELDS}&BBOX={lon0:.6f},{lat0:.6f},{lon1:.6f},{lat1:.6f},CRS:84&SRSNAME=CRS:84"
-                   f"&OUTPUTFORMAT=application/json&COUNT={PAGE}&STARTINDEX={page * PAGE}&SORTBY=cleabs")
+            url = (f"{WFS_URL}?SERVICE=WFS&VERSION=2.0.0&REQUEST=GetFeature&TYPENAMES={self.TYPENAME}"
+                   f"&PROPERTYNAME={self.FIELDS}{self._where(key)}&SRSNAME=CRS:84"
+                   f"&OUTPUTFORMAT=application/json&COUNT={PAGE}&STARTINDEX={page * PAGE}&SORTBY={self.SORTBY}")
             # (roadz's lane and rule: a retry that answers counts for nothing; a page that is not a whole one
             # (roadz.wfs_page) fails the cell: nothing saved, asked again after RETRY_S; tq457)
             res = self.fetcher.get(url, kind=kind, lane=LANE, headers={"Accept-Encoding": "gzip"}, retry_fault="final")
@@ -472,13 +675,23 @@ class Source:
             if len(got) < PAGE:
                 wfs_done(nm, len(feats))
                 return feats
-        raise IOError(f"bdtopo {key}: more than {PAGES * PAGE} buildings")
+        raise IOError(f"{self.NAME} {key}: more than {PAGES * PAGE} features")
+
+    def retry_in(self, key):
+        """Seconds until a cell whose download failed is asked for again; 0.0: it did not fail, or is being asked."""
+        key = _key(key)
+        k = (key.z, key.x, key.y)
+        with self._lock:
+            at = self._failed.get(k)
+            if at is None or k in self._pending:
+                return 0.0
+            return min(max(RETRY_S - (time.time() - at), 0.0), RETRY_S)
 
     # ---- a tile's wait ----
     def wait(self, keys):
         """Wait for these cells' records together (their downloads started now if not yet), at most WAIT_S (SLOW_WAIT_S
         for SLOW_FOR_S after one did not come). True when all French ones are here."""
-        if not ON:
+        if not self.on():
             return True
         evs = self.prefetch(keys)
         if not evs:
@@ -500,12 +713,12 @@ class Source:
                 self.stats["wait_s"] += time.monotonic() - t0
 
 
-def credited_near(cache_dir, lat, lon, near_m):
-    """Did BD TOPO records with buildings come to this computer for the cells within near_m of lat, lon (credits: the
-    Etalab licence asks for the source)? On-disk records only, never a download."""
-    if not ON or not cache_dir:
+def credited_near(cache_dir, lat, lon, near_m, source=Source):
+    """Did records of source (BD TOPO's buildings; hedgerows, cropland) come to this computer for the cells within
+    near_m of lat, lon (credits: the Etalab licence asks for the source)? On-disk records only, never a download."""
+    if not source.on() or not cache_dir:
         return False
-    d = os.path.join(cache_dir, "bdtopo", f"v{VERSION}")
+    d = os.path.join(cache_dir, *source.FOLDER)
     dlat = near_m / 110540.0
     dlon = near_m / (111320.0 * max(0.1, dmath.cos(math.radians(lat))))
     try:

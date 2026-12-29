@@ -38,10 +38,10 @@ ATTRIBUTION = "Routing: OSRM (FOSSGIS), data (c) OpenStreetMap contributors (ODb
 BEARING_RANGE = 60          # degrees either side of the car's heading the start may take
 
 
-fast.require(703, "route providers")
+fast.require(716, "route providers")
 _provider = fast._ef
-if getattr(_provider, "ROUTE_PROVIDER_ABI", None) != 1:
-    raise fast.NativeMissing(f"route providers need ROUTE_PROVIDER_ABI 1: {fast.REBUILD}")
+if getattr(_provider, "ROUTE_PROVIDER_ABI", None) != 2:
+    raise fast.NativeMissing(f"route providers need ROUTE_PROVIDER_ABI 2: {fast.REBUILD}")
 
 
 def url(lat0, lon0, lat1, lon1, bearing=None, via=()):
@@ -66,10 +66,10 @@ def resample(points, max_points=120, min_step_m=50.0):
     return _geo.route_profile_samples(points, max_points, min_step_m)
 
 
-fast.require(703, "route instructions")
+fast.require(716, "route instructions")
 _directions = fast._ef
-if getattr(_directions, "DIRECTIONS_ABI", None) != 1:
-    raise fast.NativeMissing(f"route instructions need DIRECTIONS_ABI 1: {fast.REBUILD}")
+if getattr(_directions, "DIRECTIONS_ABI", None) != 2:
+    raise fast.NativeMissing(f"route instructions need DIRECTIONS_ABI 2: {fast.REBUILD}")
 
 
 def _steps(legs):
@@ -77,10 +77,10 @@ def _steps(legs):
     return _directions.route_steps(legs)
 
 
-fast.require(703, "route responses")
+fast.require(716, "route responses")
 _replies = fast._ef
-if getattr(_replies, "ROUTE_RESPONSE_ABI", None) != 1:
-    raise fast.NativeMissing(f"route responses need ROUTE_RESPONSE_ABI 1: {fast.REBUILD}")
+if getattr(_replies, "ROUTE_RESPONSE_ABI", None) != 2:
+    raise fast.NativeMissing(f"route responses need ROUTE_RESPONSE_ABI 2: {fast.REBUILD}")
 
 
 def parse(data):
@@ -94,6 +94,14 @@ def valhalla_url(lat0, lon0, lat1, lon1, heading=None):
 
 SHAPE_MAX_CHARS = _geo.ROUTE_SHAPE_MAX_CHARS     # an encoded shape longer than this is refused (~200k points, a 4,000 km drive's)
 SHAPE_MAX_SHIFT = _geo.ROUTE_SHAPE_MAX_SHIFT            # 7 groups of 5 bits: more is no coordinate (an endless varint)
+
+VALHALLA_MAX_LOCATIONS = 10
+
+
+def valhalla_bus_url(points, heading=None):
+    return _provider.bus_url(VALHALLA_URL, points, heading)
+
+
 
 
 class ValhallaUnavailable(Exception):
@@ -113,6 +121,22 @@ def parse_valhalla(data):
     return _replies.route_parse_valhalla(sys.modules[__name__], data)
 
 
+def parse_valhalla_trip(data):
+    """Join bus legs, keeping maneuver offsets relative to the start of the trip."""
+    return _replies.route_parse_trip(sys.modules[__name__], data)
+
+
+
+
+def _sign_text(sign, key, limit=3):
+    """The first texts of a Valhalla sign's elements ("exit_number_elements": [{"text": "12"}, ...]), joined; "" without
+    them. Pure."""
+    rows = sign.get(key) if isinstance(sign, dict) else None
+    texts = [e["text"] for e in rows if isinstance(e, dict) and isinstance(e.get("text"), str) and e["text"]] \
+        if isinstance(rows, list) else []
+    return ", ".join(texts[:limit])
+
+
 def valhalla_steps(maneuvers, pts):
     """Translate Valhalla maneuvers into the game's OSRM step format."""
     return _directions.route_valhalla_steps(maneuvers, pts)
@@ -123,10 +147,11 @@ def via_points(raw):
     return _directions.route_via(raw, MAX_VIA)
 
 
-def plan(lat0, lon0, lat1, lon1, net=None, bearing=None, via=(), avoid_highways=False):
+def plan(lat0, lon0, lat1, lon1, net=None, bearing=None, via=(), avoid_highways=False, profile=None):
     """The road route from (lat0, lon0) to (lat1, lon1) (blocking) through via [(lat, lon)] in order, starting the way
     bearing points if it can (else without it). avoid_highways (only without via): Valhalla's route without
-    motorways, {..., "avoided": True}; without its answer the normal route, "avoided": False. Raises
-    netfetch.FetchError or ValueError."""
+    motorways, {..., "avoided": True}; without its answer the normal route, "avoided": False. profile "bus" (a bus
+    line, busline.lua): Valhalla's bus route through the stops, {..., "profile": "bus"}; without its answer the normal
+    route. Raises netfetch.FetchError or ValueError."""
     net = net if net is not None else netfetch.default_fetcher()
-    return _provider.route_plan(net, sys.modules[__name__], (lat0, lon0, lat1, lon1), bearing, via, bool(avoid_highways))
+    return _provider.route_plan(net, sys.modules[__name__], (lat0, lon0, lat1, lon1), bearing, via, bool(avoid_highways), profile)

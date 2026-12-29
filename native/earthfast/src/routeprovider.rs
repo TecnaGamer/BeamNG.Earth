@@ -6,7 +6,7 @@ use pyo3::{
         PyAttributeError, PyIndexError, PyKeyError, PyOverflowError, PyTypeError, PyValueError,
     },
     prelude::*,
-    types::{PyDict, PyFloat, PyInt, PyTuple},
+    types::{PyDict, PyFloat, PyInt, PyList, PyTuple},
 };
 
 fn angle(value: &Bound<'_, PyAny>) -> PyResult<Option<u16>> {
@@ -88,10 +88,62 @@ fn route_plan<'py>(
     bearing: &Bound<'py, PyAny>,
     via: &Bound<'py, PyAny>,
     avoid: bool,
+    profile: &Bound<'py, PyAny>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let fetch = routing.getattr("netfetch")?;
     let loads = routing.getattr("json")?.getattr("loads")?;
     let empty = py.None().into_bound(py);
+    if profile.eq("bus")? {
+        let stops = PyList::empty(py);
+        stops.append((ends.get_item(0)?, ends.get_item(1)?))?;
+        for point in via.try_iter()? {
+            stops.append(point?)?;
+        }
+        stops.append((ends.get_item(2)?, ends.get_item(3)?))?;
+        if stops.len()
+            <= routing
+                .getattr("VALHALLA_MAX_LOCATIONS")?
+                .extract::<usize>()?
+        {
+            let options = PyDict::new(py);
+            options.set_item("kind", "demand")?;
+            options.set_item("max_bytes", routing.getattr("OSRM_MAX_BYTES")?)?;
+            for heading in [bearing, &empty]
+                .into_iter()
+                .take(if bearing.is_none() { 1 } else { 2 })
+            {
+                let mut decoding = false;
+                let mut parsing = false;
+                let mut attempt = || -> PyResult<_> {
+                    let url = routing.call_method1("valhalla_bus_url", (&stops, heading))?;
+                    let body = net
+                        .call_method("get", (url,), Some(&options))?
+                        .getattr("body")?;
+                    decoding = true;
+                    let data = loads.call1((body.call_method1("decode", ("utf-8",))?,))?;
+                    decoding = false;
+                    parsing = true;
+                    routing.call_method1("parse_valhalla_trip", (data,))
+                };
+                match attempt() {
+                    Ok(route) => {
+                        route.set_item("profile", "bus")?;
+                        return Ok(route);
+                    }
+                    Err(e)
+                        if e.matches(py, &routing.getattr("ValhallaUnavailable")?)?
+                            || e.matches(py, &fetch.getattr("FetchError")?)?
+                            || (decoding && e.is_instance_of::<PyValueError>(py))
+                            || (parsing && malformed(&e, py)) =>
+                    {
+                        break
+                    }
+                    Err(e) if e.is_instance_of::<PyValueError>(py) => continue,
+                    Err(e) => return Err(e),
+                }
+            }
+        }
+    }
     let (route, note) = core::plan(
         avoid && !via.is_truthy()?,
         !bearing.is_none(),
@@ -124,7 +176,9 @@ fn route_plan<'py>(
             };
             request().map_err(|err| {
                 let is = |module: &Bound<'py, PyAny>, kind: &str| {
-                    module.getattr(kind).is_ok_and(|t| err.matches(py, &t).unwrap_or(false))
+                    module
+                        .getattr(kind)
+                        .is_ok_and(|t| err.matches(py, &t).unwrap_or(false))
                 };
                 let failure = if val
                     && (is(routing, "ValhallaUnavailable")
@@ -158,8 +212,39 @@ fn route_plan<'py>(
     Ok(route)
 }
 
+#[pyfunction]
+fn bus_url(
+    py: Python<'_>,
+    prefix: &str,
+    points: &Bound<'_, PyAny>,
+    heading: &Bound<'_, PyAny>,
+) -> PyResult<String> {
+    let locations = PyList::empty(py);
+    for point in points.try_iter()? {
+        let p = point?;
+        let location = PyDict::new(py);
+        location.set_item("lat", coord(&p.get_item(0)?)?)?;
+        location.set_item("lon", coord(&p.get_item(1)?)?)?;
+        locations.append(location)?;
+    }
+    if let Some(degrees) = angle(heading)? {
+        locations.get_item(0)?.set_item("heading", degrees)?;
+    }
+    let body = PyDict::new(py);
+    body.set_item("locations", locations)?;
+    body.set_item("costing", "bus")?;
+    let kw = PyDict::new(py);
+    kw.set_item("separators", (",", ":"))?;
+    let data = py
+        .import("json")?
+        .call_method("dumps", (body,), Some(&kw))?;
+    let query = py.import("urllib.parse")?.call_method1("quote", (data,))?;
+    Ok(format!("{prefix}{}", query.extract::<&str>()?))
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add("ROUTE_PROVIDER_ABI", 1)?;
+    m.add("ROUTE_PROVIDER_ABI", 2)?;
+    m.add_function(wrap_pyfunction!(bus_url, m)?)?;
     m.add_function(wrap_pyfunction!(osrm_url, m)?)?;
     m.add_function(wrap_pyfunction!(valhalla_url, m)?)?;
     m.add_function(wrap_pyfunction!(route_plan, m)?)?;

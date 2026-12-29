@@ -89,9 +89,37 @@ fn street_text<'py>(name: &Obj<'py>) -> PyResult<Obj<'py>> {
             }
         }
     }
-    intern!(py, " ")
-        .call_method1(intern!(py, "join"), (words,))?
-        .call_method0(intern!(py, "upper"))
+    capitals(&intern!(py, " ").call_method1(intern!(py, "join"), (words,))?)
+}
+
+// The game font lacks Georgian headline forms. Preserve the original
+// characters in that block, and compose combining marks after casing.
+fn capitals<'py>(text: &Obj<'py>) -> PyResult<Obj<'py>> {
+    let py = text.py();
+    let value = text.extract::<&str>()?;
+    if value.is_ascii() {
+        return text.call_method0(intern!(py, "upper"));
+    }
+    let cased = if value
+        .chars()
+        .any(|c| (0x10d0..=0x10ff).contains(&(c as u32)))
+    {
+        let parts = PyList::empty(py);
+        for ch in text.try_iter()? {
+            let ch = ch?;
+            let c = ch.extract::<char>()? as u32;
+            parts.append(if (0x10d0..=0x10ff).contains(&c) {
+                ch
+            } else {
+                ch.call_method0(intern!(py, "upper"))?
+            })?;
+        }
+        intern!(py, "").call_method1("join", (parts,))?
+    } else {
+        text.call_method0(intern!(py, "upper"))?
+    };
+    py.import("unicodedata")?
+        .call_method1("normalize", ("NFC", cased))
 }
 
 fn spacing(py: Python<'_>, zoom: f64) -> PyResult<f64> {
@@ -175,6 +203,10 @@ impl MapLabels {
     #[staticmethod]
     fn clean<'py>(text: &Obj<'py>) -> PyResult<Obj<'py>> {
         clean(text)
+    }
+    #[staticmethod]
+    fn capitals<'py>(name: &Obj<'py>) -> PyResult<Obj<'py>> {
+        capitals(name)
     }
     #[staticmethod]
     fn street_text<'py>(name: &Obj<'py>) -> PyResult<Obj<'py>> {
@@ -352,7 +384,7 @@ impl MapLabels {
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add("MAP_LABELS_ABI", 1)?;
+    m.add("MAP_LABELS_ABI", 2)?;
     m.add_class::<MapLabels>()
 }
 

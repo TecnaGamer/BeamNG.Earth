@@ -27,9 +27,9 @@ import fast
 import mapcells
 
 WORLD_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "world_labels.json.gz")
-fast.require(703, "3D map labels")
-if getattr(fast._ef, "MAP_LABELS_ABI", None) != 1:
-    raise fast.NativeMissing("3D map labels need MAP_LABELS_ABI 1: " + fast.REBUILD)
+fast.require(716, "3D map labels")
+if getattr(fast._ef, "MAP_LABELS_ABI", None) != 2:
+    raise fast.NativeMissing("3D map labels need MAP_LABELS_ABI 2: " + fast.REBUILD)
 _api = fast._ef.MapLabels
 
 WORLD_RADIUS_MAX_M = _api.WORLD_RADIUS_MAX_M
@@ -72,6 +72,20 @@ def _dist_m(lat, lon, lats, lons):
 
 def world_labels(lat, lon, zoom, radius_m):
     return _api.world(world(), lat, lon, zoom, float(radius_m))
+
+
+CAPS_KINDS = frozenset(("continent", "country", "state", "land", "district"))     # drawn in capitals, as streets are
+
+
+capitals = _api.capitals
+
+
+def written(rows):
+    """Label rows with the texts of CAPS_KINDS in capitals (changed in place; streets come so from street_text)."""
+    for r in rows:
+        if r[0] in CAPS_KINDS:
+            r[1] = capitals(r[1])
+    return rows
 
 
 def town_labels(towns, world_rows):

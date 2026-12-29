@@ -60,6 +60,7 @@ class Coverage:
         self.request_url = "" if request_url in ("", "off") else request_url
         self._lock = threading.Lock()
         self._regions = {}          # (rx, ry) -> (table bytes or None (no file: nothing built), loaded at, next read)
+        self._read = {}             # (rx, ry) -> (its file's mtime, table or None): known()'s, of a region not loaded
         self._inflight = {}         # (rx, ry) -> threading.Event
         self._failed = {}           # (rx, ry) -> netfetch.Backoff of its failed fetches (COV_FAIL_S, doubling)
         self._asked = []            # times of this process's build requests (MAX_REQUESTS_PER_HOUR)
@@ -85,6 +86,30 @@ class Coverage:
     def tile_state(self, z, x, y, wait=0.0):
         """state() of the pack holding tile (z, x, y) (zooms 14 .. 17)."""
         return self.state(z, x >> 3, y >> 3, wait)
+
+    def known(self, z, px, py):
+        """Does the coverage on hand (in memory, else on disk) list pack (z, px, py)? None while its region was never
+        read. No request (the map's cache view, covermap.py)."""
+        where = fast._ef.aerial_pack_where(int(z), int(px), int(py))
+        if where is None:
+            return False
+        r = tuple(where[0])
+        with self._lock:
+            got = self._regions.get(r)
+        if got is not None:
+            table = got[0]
+        else:
+            path = self._disk(r)
+            try:
+                t = os.stat(path).st_mtime_ns
+                if self._read.get(r, (None,))[0] != t:
+                    with open(path, "rb") as fh:
+                        body = fh.read()
+                    self._read[r] = (t, fast._ef.aerial_cov_table(body)[2] if body else None)
+                table = self._read[r][1]
+            except (OSError, ValueError):
+                return None
+        return table is not None and fast._ef.aerial_pack_state(r[0], r[1], table, int(z), int(px), int(py))[0] == 1
 
     def cell_of(self, z, px, py):
         where = fast._ef.aerial_pack_where(int(z), int(px), int(py))

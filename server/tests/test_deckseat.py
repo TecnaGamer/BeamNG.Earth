@@ -76,6 +76,31 @@ class DeckSeatTest(unittest.TestCase):
             with self.subTest(size=size), concurrent.futures.ThreadPoolExecutor(size) as pool:
                 self.assertEqual(list(pool.map(run, [.008, 0., .002])), [expected] * 3)
 
+    def test_a_kept_seat_is_the_seat_itself(self):
+        """snapshot() / again(): the rebuild of a block for its paint takes its last seat, to the bit and in order, from
+        plain data that crosses processes; none of a short seat, none for another box or quantum."""
+        import pickle
+        seat = self.build()
+        kept = pickle.loads(pickle.dumps(seat.snapshot()))
+        with patch.object(roadsys, "ends_for_box", side_effect=AssertionError("solved again")):
+            again = deckseat.Seat.again(self.frame, None, 1/256, self.box, kept)
+        self.assertEqual(again.key, seat.key)
+        self.assertTrue(again.cacheable)
+        self.assertEqual(list(again.raises(self.box).items()), list(seat.raises(self.box).items()))
+        self.assertEqual([t[:2] for t in again.tops(self.box)], [t[:2] for t in seat.tops(self.box)])
+        self.assertEqual(np.asarray(again.tops(self.box)).tobytes(), np.asarray(seat.tops(self.box)).tobytes())     # (NaNs)
+        grid = np.linspace(-1., 1., 24 * 24).reshape(24, 24)
+        self.assertEqual(again.apply_grid(grid.copy(), -12, -12, self.box).tobytes(),
+                         seat.apply_grid(grid.copy(), -12, -12, self.box).tobytes())
+        e, n = np.meshgrid(np.linspace(-6., 6., 41), np.linspace(-9., 9., 41))
+        self.assertEqual(again.raise_at(e, n).tobytes(), seat.raise_at(e, n).tobytes())
+        self.assertIsNone(deckseat.Seat.again(self.frame, None, 1/128, self.box, kept))
+        self.assertIsNone(deckseat.Seat.again(self.frame, None, 1/256, (-4., -7., 6., 8.), kept))
+        self.assertIsNone(self.build(status="short").snapshot())
+        empty = deckseat.Seat.again(self.frame, None, 1/256, self.box, dict(
+            kept, raises=(np.zeros((0, 2), np.int64), np.zeros(0)), tops=(np.zeros((0, 2), np.int64), np.zeros(0))))
+        self.assertEqual((empty.raises(self.box), empty.tops(self.box), empty._raise_extent), ({}, [], None))
+
     def test_only_intersecting_ends_request_tops(self):
         with patch.object(deckseat, 'tiles_of_box', side_effect=AssertionError("unrelated tops")):
             self.box = (800., 30., 900., 40.)
@@ -187,6 +212,30 @@ class ContentTest(unittest.TestCase):
         self.bands = deckseat.ContentBands(FRAME, None)
         self.bands.nearby = True
         self.bands.window = lambda xy, pad: (FRAME, [(-2., -2., 2., 2.)])
+
+    def test_a_run_loses_only_its_modules_in_the_band(self):
+        xy = np.c_[np.arange(-60., 60., 3.), np.zeros(40)]
+        hit = self.bands.modules(xy, 1.5)
+        self.assertEqual(xy[hit, 0].tolist(), [-3., 0., 3.])
+        self.assertFalse(self.bands.modules(xy + [0., 40.], 1.5).any())
+        self.assertEqual(self.bands.modules(np.zeros((0, 2)), 1.5).tolist(), [])
+        self.assertEqual(self.bands.modules([[np.nan, 0.], [50., 0.]], 1.5).tolist(), [True, False])
+        order = np.random.default_rng(3).permutation(len(xy))       # (each module on its own, whatever its tile holds)
+        self.assertEqual(self.bands.modules(xy[order], 1.5).tolist(), hit[order].tolist())
+
+    def test_a_module_in_the_end_box_but_out_of_the_seat_band_stays(self):
+        from tests.test_roads import FRAME
+        ends = SimpleNamespace(seat_band=lambda x, y: [abs(a) < 1. and abs(b) < 1. for a, b in zip(x, y)])
+        bands = deckseat.ContentBands(FRAME, None)
+        bands.nearby = True
+        bands._window_ends = {"w": ends}
+
+        def window(xy, pad):
+            bands._last = "w"
+            return FRAME, [(-20., -20., 20., 20.)]
+        bands.window = window
+        self.assertEqual(bands.modules([[-10., 0.], [0., 0.], [1.5, 0.], [10., 0.]], 1.).tolist(),
+                         [False, True, True, False])
 
     def test_full_track_crossing_band_between_vertices(self):
         from tests.test_roads import features
@@ -519,6 +568,7 @@ class SeatReadTest(unittest.TestCase):
         empty = []
         seen = []
         blocked = False
+        infos = []
 
         def cell(key, layers, kind):
             seen.append(key)
@@ -549,7 +599,7 @@ class SeatReadTest(unittest.TestCase):
                 patch.object(roadsys, "STRUCTURES", True), patch.object(roadsys, "_decks_view", lambda fr, gs: view(None, fr, None)), \
                 patch.object(blockworker, "tunnel_profiles", return_value=SimpleNamespace(parts=lambda *a: [])), \
                 patch.object(blockworker, "_tunnel_holes", side_effect=lambda a, f, e, k, x, y, idx, info, g: idx):
-            def build(cache, out, reset=True):
+            def build(cache, out, reset=True, **kw):
                 state.cache_dir = str(Path(tmp, cache))
                 Path(state.cache_dir).mkdir(exist_ok=True)
                 folder = Path(tmp, out)
@@ -566,9 +616,10 @@ class SeatReadTest(unittest.TestCase):
                     return nodes, tops
                 with patch.object(fast._ef, "roadsys_seat_plan", plan), \
                         patch.object(heightmap, "generate", wraps=heightmap.generate) as generate:
-                    blockworker._build(1, lat, lon, 14, 1 / 256, 0., 0., heightmap.CHUNK * 2,
-                                       str(folder), "hm.png", "hm.ter")
-                    self.assertTrue(sampled, "the planner sampled actual deck tops")
+                    infos.append(blockworker._build(1, lat, lon, 14, 1 / 256, 0., 0., heightmap.CHUNK * 2,
+                                                    str(folder), "hm.png", "hm.ter", **kw))
+                    self.assertEqual(bool(sampled), not infos[-1]["stages"].get("seatKept"),
+                                     "the planner sampled actual deck tops, or the last build's seat was taken")
                 if blocked:
                     self.assertNotIn(west, seen)
                     self.assertEqual(set(solved), {"id000"})
@@ -600,6 +651,9 @@ class SeatReadTest(unittest.TestCase):
             self.assertEqual(provisional[2], 1)
             self.assertNotEqual(provisional[:2], expected[:2])
             self.assertFalse(chunks.chunks)
+            layer_ids = patch.object(roadsys, "_layer_id", lambda fn, k, seen: (str(k), 0))    # (these layers name no cell)
+            layer_ids.start()
+            self.addCleanup(layer_ids.stop)
             cold = build("candidate", "cold", reset=False)
             state.anchor = lambda *args: (None, heightmap.ChunkCache())
             hot = build("candidate", "restored")
@@ -607,6 +661,28 @@ class SeatReadTest(unittest.TestCase):
             self.assertEqual(hot[2], 0)
             self.assertEqual(cold[:2], expected[:2])
             self.assertEqual(hot[:2], expected[:2])
+
+            # Built again for its paint (no whole-block hit, as with a new pad): the kept seat, the same bytes.
+            blocked = False
+            first, stood_in = infos[2], infos[1]
+            self.assertNotIn("seatKept", stood_in, "a short seat is never taken again")
+            with patch.object(blockcache.Build, "hit", return_value=None):
+                again = build("candidate", "again", seat_kept=first["seatKept"])
+                self.assertEqual(infos[-1]["stages"]["seatKept"], 1.0)
+                self.assertEqual(again[:2], expected[:2])
+                self.assertEqual(infos[-1]["seatKept"]["guard"], first["seatKept"]["guard"])
+                # Anything the ground is made of changed: solved again.
+                with patch.object(blockcache, "_versions", return_value="another"):
+                    changed = build("candidate", "changed", seat_kept=first["seatKept"])
+                self.assertNotIn("seatKept", infos[-1]["stages"])
+                self.assertEqual(changed[:2], expected[:2])
+                # It changed while the block was built: not handed on.
+                real = blockcache.ground_guard
+                guards = iter((first["seatKept"]["guard"], b"changed since"))
+                with patch.object(blockcache, "ground_guard", lambda *a: next(guards)):
+                    build("candidate", "raced", seat_kept=first["seatKept"])
+                self.assertNotIn("seatKept", infos[-1])
+                self.assertIs(blockcache.ground_guard, real)
 
 
 class DeckBoundaryTest(unittest.TestCase):
@@ -758,7 +834,7 @@ class DeckBoundaryTest(unittest.TestCase):
     def test_old_binary_fails_before_selected_read(self):
         with patch.object(fast._ef, "VERSION", 669), \
                 patch.object(fast._ef, "roadsys_reads", side_effect=TypeError("unexpected keyword features")) as read:
-            # (669 is under both floors: deck_tops' roadsys_decks one, SURFACE_KERNEL (697 since the friday merge), is
+            # (669 is under both floors: deck_tops' roadsys_decks one, SURFACE_KERNEL (708 since the road train), is
             # checked first, the roadsys_reads(features=) 670 one after it; either way before any read)
             with self.assertRaisesRegex(fast.NativeMissing, r"roadsys_(decks|reads)\b.* needs .* version (670|%d) "
                                         % roadsys.SURFACE_KERNEL):
@@ -811,7 +887,10 @@ class WireSeatTest(unittest.TestCase):
         self.mapped_span(-40., 0., [(-40., 10.), (0., 10.)])
 
     def test_old_binary_fails_at_wire_cull(self):
-        with patch.object(fast._ef, "VERSION", 669), self.assertRaisesRegex(fast.NativeMissing, "wire_assembly_cull"):
+        real = fast.require         # (the span's frames ask for a newer module first, geodesy: let through here)
+        with patch.object(fast._ef, "VERSION", 669), \
+                patch.object(fast, "require", lambda v, what: None if what == "local coordinate frames" else real(v, what)), \
+                self.assertRaisesRegex(fast.NativeMissing, "wire_assembly_cull"):
             self.mapped_span(-40., 0., [(-40., 10.), (0., 10.)])
 
     def test_two_geotiles_decide_before_ownership(self):
@@ -1401,7 +1480,7 @@ class ReviewTest(unittest.TestCase):
         poles = infrastructure(self.frame, [pole("a", -190., 0.), pole("b", 35., 0.),
                                            line([[-190., 0.], [35., 0.]])])
         for short in (False, True):
-            modules, support_ids = [], []
+            modules, support_ids, at = [], [], []
             for tile in (east, west):
                 def elev(la, lo):
                     return np.zeros(np.shape(la))
@@ -1410,11 +1489,16 @@ class ReviewTest(unittest.TestCase):
                     unit = geotiles.world_xy_map(self.frame, tile.frame, np.array([[-220., 0.], [110., 0.]]))
                     self.assertEqual(elev.content_bands.window(unit, 3.), elev.content_bands.window(unit[::-1], 3.))
                 modules.append(guardrails._mapped_forest_rows(tile.frame, lambda k: fence, tile.box, elev))
+                if modules[-1]:
+                    at.append(geotiles.world_xy_map(tile.frame, self.frame, np.array(modules[-1])[:, 1:3])[:, 0])
                 props, spans = [], []
                 mappedpoles.place(tile.frame, tile.box, [poles], elev, props, spans, None, everywhere=True)
                 support_ids.extend(tuple(w.support_ids) for w in spans)
                 self.assertEqual(len(props), 0 if short else 1)
-            self.assertEqual([bool(r) for r in modules], [not short, not short])
+            # (the run keeps its modules in both tiles, less those at the deck's end: GitHub #1650)
+            self.assertEqual([bool(r) for r in modules], [True, True])
+            near_end = np.abs(np.concatenate(at) + 150.) < 3.
+            self.assertEqual(bool(near_end.any()), not short)
             self.assertEqual(len(set(support_ids)), 0 if short else 1)
             if support_ids:
                 self.assertEqual(len(set(support_ids[0])), 2)

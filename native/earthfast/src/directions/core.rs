@@ -29,7 +29,7 @@ pub fn kind(id: i64) -> (&'static str, Option<&'static str>) {
         5 => ("arrive", Some("right")),
         6 => ("arrive", Some("left")),
         7 => ("new name", Some("straight")),
-        8 => ("continue", Some("straight")),
+        8 | 28 | 29 => ("continue", Some("straight")),
         9 => ("turn", Some("slight right")),
         10 => ("turn", Some("right")),
         11 => ("turn", Some("sharp right")),
