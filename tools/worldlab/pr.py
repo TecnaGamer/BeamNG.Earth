@@ -13,6 +13,7 @@ import copy
 import errno
 import glob
 import hashlib
+import importlib.metadata
 import itertools
 import json
 import math
@@ -54,7 +55,7 @@ PACKAGES = "server/requirements.txt"
 MOD = "mod/beamng_earth/"
 LUA = MOD + "lua/ge/extensions/beamngEarth/"
 AREA_M2 = 50.0              # a road material that has so much more or less of itself, and a tenth, is told
-OFTEN = 10                  # an error of the log that comes so many times as often as before, and so many times more, is told
+OFTEN = 10                  # an error of the log that comes so many times as often as before is told
 LESS_M = 20                 # so many metres of lane that could be driven before and cannot now are told,
 UNBUILT_M = 5               # and so many in a tunnel that is not built any more are a fault
 SAME_HOLE_M = 150.0         # a hole in the ground this near one of the base's is that one
@@ -72,7 +73,7 @@ TOP_M = 150.0               # half the side of the picture from above
 MOST = {"fault": 8, "surface": 6, "tunnel": 8, "deck": 8}       # pictures of each at a place
 SOLID_TOO = ("fault", "surface", "tunnel")      # these are also drawn with nothing but what is solid
 SIZE, GAP = (960, 540), 6
-LOCK = ".worldlab-pr.lock"
+LOCK, KERNEL_LOCK = ".worldlab-pr.lock", ".worldlab-kernels.lock"
 OTHER = 8                   # a pixel is another one when a colour of it differs by more
 
 
@@ -87,8 +88,13 @@ def environ(more=None):
 
 def theirs():
     """The environment for the code of a commit: without the values that may be a key or a login. (It runs with the user's rights
-    and could find them elsewhere: they are not handed to it.) A proxy's address stays, cargo needs it, unless a login is in it."""
-    return {k: v for k, v in environ().items() if not capturemod._secret("" if re.search(r"PROXY$", k, re.I) else k, v)}
+    and could find them elsewhere: they are not handed to it.) A proxy's address stays, cargo needs it, unless a login is in it.
+    git's settings by GIT_CONFIG_COUNT go all together: one may be a login, and git refuses to run with a part of them."""
+    def kept(k, v):
+        if re.match(r"GIT_CONFIG_(COUNT$|KEY_|VALUE_|PARAMETERS$)", k, re.I):
+            return False
+        return "@" not in v if re.search(r"PROXY$", k, re.I) else not capturemod._secret(k, v)
+    return {k: v for k, v in environ().items() if kept(k, v)}
 
 
 def _end(p):
@@ -125,10 +131,10 @@ def child(cmd, everyone=False, env=None):
 
 
 @contextlib.contextmanager
-def alone(folder, wait=None):
+def alone(folder, wait=None, lock=LOCK):
     """Nobody else works in this folder meanwhile (the system lets go of it when this program ends, however it does). While
     somebody does: wait() is called once and it is this one's turn after them, or without a wait it is refused."""
-    with open(os.path.join(folder, LOCK), "a+") as f:
+    with open(os.path.join(folder, lock), "a+") as f:
         waiting = False
         while True:
             try:
@@ -188,6 +194,7 @@ def working_tree(root=ROOT):
         if (own := [d for d in ("server", "native", "mod") if os.path.isdir(os.path.join(top, d))]):
             git("add", "-A", "--", *own, root=top, env=env)
         out = set(unknown())
+        out |= {p for p in new if p.endswith("/")}      # (a repository of its own in there: git adds a link to it, not its files)
         taken, left = [p for p in new if p not in out], [p for p in new if p in out and reach(p) in ("world", "kernel")]
         tree = git("write-tree", root=top, env=env)
         if tree == git("rev-parse", head + "^{tree}", root=top):
@@ -317,21 +324,24 @@ def _build(tree, commit, kept, say):
 
 
 def build_kernel(tree, commit, say):
-    """The server's module of a checkout from its own Rust source (tools/build_native.py --fast), or as an earlier run built it."""
+    """The server's module of a checkout from its own Rust source (tools/build_native.py --fast), or as an earlier run built it.
+    -> which one it is"""
     cache = os.path.expanduser(KERNEL_CACHE)
     ids = [git("rev-parse", "--quiet", "--verify", f"{commit}:{k.rstrip('/')}", root=tree, ok=False) or "" for k in (*KERNEL, BUILDER)]
     ids.append(subprocess.run(["rustc", "--version"], capture_output=True, text=True).stdout if shutil.which("rustc") else "")
     name = "earthfast.pyd" if sys.platform == "win32" else "earthfast.abi3.so"
-    kept = os.path.join(cache, hashlib.sha256("\n".join(ids).encode()).hexdigest()[:24], name)
+    key = hashlib.sha256("\n".join(ids).encode()).hexdigest()[:24]
+    kept = os.path.join(cache, key, name)
     if not os.path.isfile(kept):
         if not shutil.which("cargo"):
             raise Unsure("--build needs Rust (cargo): https://rustup.rs")
         os.makedirs(cache, exist_ok=True)
-        with alone(cache, lambda: say("waiting for another `worldlab pr` that is building a kernel")):          # (they share its folder)
+        with alone(cache, lambda: say("waiting for another `worldlab pr` that is building a kernel"), KERNEL_LOCK):          # (they share its folder)
             if not os.path.isfile(kept):
                 _build(tree, commit, kept, say)
     shutil.copyfile(kept, os.path.join(tree, "server", name + ".new"))
     os.replace(os.path.join(tree, "server", name + ".new"), os.path.join(tree, "server", name))
+    return key
 
 
 # --- the captures ---------------------------------------------------------------------------------------------------------
@@ -344,6 +354,11 @@ def _tool():
     return h.hexdigest()
 
 
+def _installed():
+    """A hash of the Python and the packages the server runs with."""
+    return hashlib.sha256("\n".join([sys.version, *sorted({f"{d.name} {d.version}" for d in importlib.metadata.distributions()})]).encode()).hexdigest()
+
+
 def _switches():
     """A hash of the environment's own settings for the server (a value can be a key: none is written down)."""
     return hashlib.sha256(json.dumps(sorted((k, v) for k, v in theirs().items() if k.startswith(("BNE_", "BNGE", "ROADSYS_", "ROADSHAPE_")))).encode()).hexdigest()
@@ -351,8 +366,8 @@ def _switches():
 
 def capture(pack, sha, tree, side, out, timeout, say):
     """One side's capture of a pack's place, by a process of its own (each has its own server's Python modules). An earlier one
-    of the same code, pack and tool is taken again if it is whole. -> seconds, 0 for one that was there"""
-    made = {"code": side["code"], "kernel": side["kernel"], "pack": sha, "tool": _tool(), "switches": _switches()}
+    of the same code, packages, map data pack and tool is taken again if it is whole. -> seconds, 0 for one that was there"""
+    made = {"code": side["code"], "kernel": side["kernel"], "pack": sha, "tool": _tool(), "switches": _switches(), "installed": _installed()}
     note = out + ".json"
     with contextlib.suppress(Exception, SystemExit):    # (whatever is wrong with it: it is made anew)
         with open(note, encoding="utf-8") as f:
@@ -372,6 +387,8 @@ def capture(pack, sha, tree, side, out, timeout, say):
         meta = {}
     if status not in (0, 1) or "pack" not in meta:      # (which is written last)
         raise Unsure(f"no capture: {(err.strip() or 'it ended early').splitlines()[-1]}")
+    if not meta["server"]["commit"]:
+        raise Unsure(f"git does not say in {tree} which commit it is")
     if meta["server"]["commit"] != side["commit"] or meta["pack"]["sha256"] != sha:
         raise Unsure(f"the capture is of {meta['server']['commit'][:9]}, or of another pack")
     with open(note, "w", encoding="utf-8") as f:
@@ -492,7 +509,7 @@ def oftener(before, after):
     """[the errors of the log both have, that the head has far more often], in words (new_errors() takes them for the same)."""
     was, now = ({e["about"]: e for f in fs if (f["check"], f["severity"]) == ("log", "error") for e in f["examples"]} for fs in (before, after))
     return [f"an error of the server's log came {was[k]['times']} -> {e['times']} times: {e['text']}" for k, e in now.items()
-            if k in was and e["times"] >= max(OFTEN * was[k]["times"], was[k]["times"] + OFTEN)]
+            if k in was and e["times"] >= OFTEN * was[k]["times"]]
 
 
 def worst(verdicts):
@@ -775,9 +792,7 @@ def _run(a, say, root, mine, r):
         with checkouts({n: two[n]["commit"] for n in SIDES}, a.out, root) as trees:
             for n in SIDES:
                 two[n]["code"] = code_of(two[n]["commit"], root)
-                two[n]["kernel"] = "built" if a.build else "checked in"
-                if a.build:
-                    build_kernel(trees[n], two[n]["commit"], say)
+                two[n]["kernel"] = "built " + build_kernel(trees[n], two[n]["commit"], say) if a.build else "checked in"
             verdicts = []
             for p, name in zip(a.pack, names):
                 v, one = place(p, os.path.join(a.out, "places", name), trees, two, a, lambda s, name=name: say(f"{name}: {s}"))

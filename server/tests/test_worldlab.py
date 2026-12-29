@@ -2419,17 +2419,25 @@ class PrTest(Base):
             path = self.captured()
             Path(path, "server.log").write_text("2026-01-02 03:04:05,678 ERROR x: tile failed\n" * n)
             return path
-        for was, now, told in ((1, 50, True), (1, 9, False), (20, 199, False), (20, 200, True), (50, 1, False)):
+        for was, now, told in ((1, 10, True), (1, 9, False), (20, 199, False), (20, 200, True), (50, 1, False)):
             code, r = self.pr(world(was), world(now))
             self.assertEqual((code, [f"came {was} -> {now} times" in n for n in r["places"][0]["notes"]]), (pr.PASS, [True] * told), (was, now))
 
     def test_the_other_code_gets_no_keys(self):
-        env = {"GH_TOKEN": "t", "AWS_SECRET_ACCESS_KEY": "k", "SSH_AUTH_SOCK": "/s", "DB_URL": "db://me:pw@host/x", "http_proxy": "http://me:pw@host:1",
+        self.made()
+        keys = {"MYSQL_PWD": "x", "AZURE_STORAGE_CONNECTION_STRING": "x", "ALL_PROXY": "me:pw@host:1", "GIT_CONFIG_PARAMETERS": "'http.extraheader=x'",
+                "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "http.extraheader", "GIT_CONFIG_VALUE_0": "x"}
+        env = {**keys, "PWD": "/here", "GH_TOKEN": "t", "AWS_SECRET_ACCESS_KEY": "k", "SSH_AUTH_SOCK": "/s", "DB_URL": "db://me:pw@host/x", "http_proxy": "http://me:pw@host:1",
                "HTTPS_PROXY": "http://host:1", "NO_PROXY": "a.org", "BNE_UNDERPASS": "0", "GIT_DIR": "/g", "CARGO_HOME": "/c"}
-        with mock.patch.dict(os.environ, env):
-            got = {k: v for k, v in pr.theirs().items() if k.upper() in {n.upper() for n in env}}
-            low = {k.upper(): v for k, v in got.items()}
-            self.assertEqual(low, {"NO_PROXY": "a.org", "BNE_UNDERPASS": "0", "CARGO_HOME": "/c", "HTTPS_PROXY": "http://host:1"})
+        with mock.patch.dict(os.environ):
+            for k in [k for k in os.environ if k.upper().endswith("PROXY")]:       # (this machine's own)
+                del os.environ[k]
+            os.environ.update(env)
+            got = {k.upper(): v for k, v in pr.theirs().items() if k.upper() in {n.upper() for n in env}}
+            self.assertEqual(got, {"NO_PROXY": "a.org", "BNE_UNDERPASS": "0", "CARGO_HOME": "/c", "HTTPS_PROXY": "http://host:1", "PWD": "/here"})
+            # git still runs with it, and says which commit a capture is of
+            with mock.patch.dict(os.environ, pr.theirs(), clear=True):
+                self.assertEqual(capture.git_state(os.path.join(self.repo, "server"))["commit"], self.mine)
             # a capture and a build, the two that run it, are given that one
             given = []
 
@@ -2466,15 +2474,50 @@ class PrTest(Base):
         with mock.patch.object(pr, "KERNEL_CACHE", os.path.join(self.tmp, "kernels")), mock.patch.object(pr, "_build", build), \
                 mock.patch.object(pr, "git", side_effect=lambda *a, **k: a[-1]), mock.patch.object(pr.shutil, "which", side_effect=lambda n: n if n == "cargo" else None):
             with ThreadPoolExecutor(3) as pool:
-                for f in [pool.submit(pr.build_kernel, t, n[0] * 40, said.append) for n, t in trees.items()]:
-                    f.result(30)
+                made = [f.result(30) for f in [pool.submit(pr.build_kernel, t, n[0] * 40, said.append) for n, t in trees.items()]]
         self.assertEqual(sorted(order), ["a", "b"])
         self.assertEqual({n: Path(t, "server", name).read_text() for n, t in trees.items()}, {"a1": "a", "a2": "a", "b1": "b"})
+        self.assertEqual((made[0] == made[1], made[0] == made[2]), (True, False))
         self.assertIn(len(said), (1, 2))                # (each that waited says so once)
         with mock.patch.dict(sys.modules, {"fcntl": SimpleNamespace(LOCK_EX=2, LOCK_NB=4, flock=mock.Mock(side_effect=OSError(errno.ENOLCK, "no locks")))}):
             if os.name == "posix":
                 with self.assertRaisesRegex(OSError, "no locks"), pr.alone(self.tmp, said.append):
                     pass
+
+    def test_a_kernel_hangs_on_its_builder_and_a_capture_on_the_kernel(self):
+        self.made()
+        flags = {"native__roadsys__a_dot_rs": "1", "tools__build_native_dot_py": "1"}
+        for change, same in (({"docs__x_dot_md": "3"}, True), ({"tools__build_native_dot_py": "2"}, False), ({"native__roadsys__a_dot_rs": "2"}, False)):
+            self.git("checkout", "-q", "-B", "other", self.mine)
+            one, two = self.commit(**flags), self.commit(**change)
+
+            def build(tree, commit, kept, say):
+                os.makedirs(os.path.dirname(kept))
+                Path(kept).write_text(commit)
+            with mock.patch.object(pr, "KERNEL_CACHE", os.path.join(self.tmp, "kernels")), mock.patch.object(pr, "_build", build), \
+                    mock.patch.object(pr.shutil, "which", side_effect=lambda n: n if n == "cargo" else None):
+                keys = [pr.build_kernel(self.repo, c, lambda s: None) for c in (one, two)]
+            self.assertEqual(keys[0] == keys[1], same, change)
+            shutil.rmtree(os.path.join(self.tmp, "kernels"))
+            self.git("clean", "-qfd")
+        good = self.captured()
+        with mock.patch.object(pr, "build_kernel", side_effect=["k1", "k2"]):
+            two = self.pr(good, good, build=True)[1]
+        self.assertEqual((two["base"]["kernel"], two["head"]["kernel"]), ("built k1", "built k2"))
+
+    def test_a_repository_in_the_checkout(self):
+        """git takes a link to it, not its files."""
+        self.made()
+        for f in ("server/new.py", "server/sub/m.py"):
+            Path(self.repo, f).parent.mkdir(exist_ok=True)
+            Path(self.repo, f).write_text("1")
+        whole, self.repo = self.repo, os.path.join(self.repo, "server", "sub")
+        self.git("init", "-q")
+        self.commit(x="1")
+        self.repo = whole
+        notes = pr.sides("dev", ".", self.repo)["notes"]
+        self.assertEqual(notes[0], "1 new file not in git and in this: server/new.py")
+        self.assertRegex(notes[1], "not in this either: server/sub/ ")
 
     def test_verdict(self):
         zero = {"car": {**drive.ZERO, "driven_km": 1.0}}
@@ -2778,6 +2821,12 @@ class PrTest(Base):
         self.assertEqual(take("c", "t"), (9.0, 1))
         self.assertEqual(take("c", "t", ["the world did not settle"]), (9.0, 1))
         with mock.patch.dict(os.environ, {"BNE_SOME_SWITCH": "0"}):             # (the server gets it)
+            self.assertEqual((take("c", "t"), take("c", "t")), ((9.0, 1), (0.0, 0)))
+        self.assertEqual(take("c", "t"), (9.0, 1))
+        with mock.patch.object(pr.importlib.metadata, "distributions", return_value=[SimpleNamespace(name="numpy", version="9")]):         # (upgraded)
+            self.assertEqual((take("c", "t"), take("c", "t")), ((9.0, 1), (0.0, 0)))
+        self.assertEqual(take("c", "t"), (9.0, 1))
+        with mock.patch.dict(side, {"kernel": "built x"}):
             self.assertEqual((take("c", "t"), take("c", "t")), ((9.0, 1), (0.0, 0)))
         self.assertEqual(take("c", "t"), (9.0, 1))
         shutil.rmtree(out)                              # (somebody deleted it, its note is still there)

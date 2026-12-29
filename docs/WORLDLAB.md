@@ -281,8 +281,8 @@ turn. The report counts those left out.
 **A pass is about the packs' places only.** When both worlds are the same the report says so: the change did nothing there, so
 take a place where it does something.
 
-Run it again with the same `--out` after the next commit: a capture is used again when the pack, the tool and every file of the
-commit that gets into a capture are the same, and the server's switches in the environment (`BNE_*`, `BNGE_*` and the like). Two runs at once need two folders.
+Run it again with the same `--out` after the next commit: a capture is used again when the pack, the tool, the installed Python
+packages, the kernel and every file of the commit that gets into a capture are the same, and the server's switches in the environment (`BNE_*`, `BNGE_*` and the like). Two runs at once need two folders.
 
 What it cannot judge:
 - **The game's side.** Changed Lua and UI files are named in a note, and a change of nothing else is exit status 2.
@@ -290,7 +290,7 @@ What it cannot judge:
   without it both sides would run the old one. `--build` compiles both sides (minutes the first time, kept in
   `~/.cache/beamng-earth-worldlab-kernels`) and needs Rust.
 - **Other versions of the Python packages.** Both sides run with those installed here, so a change of `server/requirements.txt` is
-  never a pass. Install them first and look at the two worlds yourself.
+  never a pass. To see what they do, `capture` a pack, install them, `capture` it again into another folder and `compare` the two.
 - **A change that reads other map data** than the pack holds. Make a pack with that code.
 - **A road that lost one of its lanes**, or one of two roads within 8 m of each other. The kilometres driven, which it prints for
   both sides, show that; the verdict does not.
@@ -309,7 +309,7 @@ What it cannot judge:
 An error of the log that the base has too is no new one, however often it comes; a note tells when it comes ten times as often.
 
 It runs the code of both sides on your computer, with your rights. Read a stranger's change before you run it. Environment
-variables that may hold a key or a login are not handed to that code, but it can read your files.
+variables whose name or value looks like a key or a login are not handed to that code, but it can read your files.
 
 No automatic test runs a server on two commits: the tests of `worldlab pr` put recorded worlds in the captures' place.
 
