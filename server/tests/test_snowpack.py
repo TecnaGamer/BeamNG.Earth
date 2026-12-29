@@ -1092,7 +1092,7 @@ class Game:
     def state(self):
         """Everything the next job can depend on, for the search of all orders."""
         f, s = self.field, self.svc
-        extra = [repr(sorted(getattr(f, name).items())) for name in ("roads", "refreshed")]
+        extra = [repr(sorted(getattr(f, name).items())) for name in ("roads", "late")]
         extra += [repr(getattr(f, name)) for name in ("places", "shown")]
         hour, shards, _ = f.snapshot
         return (hour, repr(sorted((k, h, sorted(t.items())) for k, (h, t) in shards.items())), repr(self.shares()),
@@ -1100,6 +1100,14 @@ class Game:
                 self.tracker.pose, self.tracker.frame,
                 tuple(sorted(set(self.dem.read))),
                 tuple(self.name(job) for job in sorted(self.jobs, key=self.name)))
+
+
+EVERY_SHARD = [(16 * x + 8, 16 * y + 8) for x in range(90) for y in range(45)]      # a cell of each
+
+
+def middle(at):
+    south, west, north, east = snowfield.cell_box(*snowfield.pack_cell_of(*at))
+    return 0.5 * (south + north), 0.5 * (west + east)
 
 
 class PackGameTest(unittest.TestCase):
@@ -1127,11 +1135,30 @@ class PackGameTest(unittest.TestCase):
             out.update(dict.fromkeys(snowfield.rings(*mid, snowfield.NEAR_KM, snowfield.NEAR_KM)[0]))
         return list(out)
 
-    def game(self, *places, still=True, sea=(), cache=None):
-        pack = Weather(self.near(*places), still)
+    def game(self, *places, still=True, sea=(), cache=None, more=()):
+        pack = Weather(self.near(*places) + list(more), still)
         for p in pack.kernel():
             self.enterContext(p)
         return Game(pack, CellDem(sea), cache or tempfile.mkdtemp(dir=self.root))
+
+    @staticmethod
+    def reach(pack, at):
+        """{shard: km to its edge} of the pack's within FAR_KM of a spot, by hand."""
+        out = {}
+        for x, y in pack.refs:
+            dx = max(abs((at[1] + 178 - 4 * x + 180) % 360 - 180) - 2, 0) * math.cos(math.radians(at[0]))
+            km = 111.2 * math.hypot(max(abs(at[0] - 88 + 4 * y) - 2, 0), dx)
+            if km <= snowfield.FAR_KM:
+                out[x, y] = km
+        return out
+
+    def snowed(self, game, *places, note=None):
+        """This hour's tables are drawn for every shard round the places (30 km short of FAR_KM: a place is a cell)."""
+        drawn = game.field.snapshot[1]
+        for at in places:
+            for key, km in self.reach(game.pack, at).items():
+                if km < snowfield.FAR_KM - 30:
+                    self.assertEqual(drawn.get(key, (None,))[0], game.pack.t, (note, at, key, km))
 
     async def fresh(self, game):
         """What a session that starts at the game's place and hour draws, with a sound DEM."""
@@ -1140,6 +1167,7 @@ class PackGameTest(unittest.TestCase):
         new = Game(pack, CellDem(game.dem.sea), tempfile.mkdtemp(dir=self.root))
         await new.teleport(game.at)
         await new.rest()
+        self.snowed(new, new.at)
         return new.shares()
 
     async def pass_time(self, game, seconds, step=30.0):
@@ -1151,16 +1179,18 @@ class PackGameTest(unittest.TestCase):
     def test_the_first_snow_is_one_job_and_no_ring_reads_the_dem(self):
         """As without road shares: the anchor's shard is drawn by the first job, a stalled DEM is not asked before."""
         async def check():
-            game = self.game(self.A)
-            await game.teleport(self.A)
+            at = (40.125, -104.125)         # (near a shard's edge: the near ring has more to do than the anchor)
+            game = self.game(at, more=EVERY_SHARD)
+            await game.teleport(at)
             self.assertEqual(await game.step(), "anchor")
             self.assertEqual(game.dem.read, [])
-            home = game.pack.shard_of(*snowfield.pack_cell_of(*self.A))
+            home = game.pack.shard_of(*snowfield.pack_cell_of(*at))
             self.assertLessEqual(set(game.pack.shards[home]), set(game.field.snapshot[2].cells))
             self.assertEqual(game.shares(), {})
             for ring in ("near", "far"):
                 game.pack.inside = True
-                _, tables, _ = game.field.update(*self.A, ring)
+                _, tables, _ = game.field.update(*at, ring)
+                self.assertTrue(tables)
                 self.assertEqual({t.road for shard in tables.values() for t in shard.values()} - {snowcover.NO_ROAD},
                                  set())
             self.assertEqual(game.dem.read, [])
@@ -1223,6 +1253,112 @@ class PackGameTest(unittest.TestCase):
             await until(lambda: not svc.field.roads_due())
         with patch.object(snow, "PACK_ANCHOR_WAIT_S", 5.0):
             asyncio.run(check())
+
+    # -- which shards a place has
+    def test_the_two_rings_have_every_shard_wherever_in_the_cell_they_start(self):
+        """The near ring asked for at one spot of the player's cell, the far one at another; also at the poles and the
+        dateline, and where more than PACK_VISIBLE_MAX shards are round the place (the nearest then)."""
+        rng = random.Random(7)
+        cells = [(234, 130), (0, 100), (1439, 200), (840, 0), (0, 4), (700, 719), (1439, 712), (300, 24)]
+        cells += [(rng.randrange(1440), rng.randrange(720)) for _ in range(40)]
+        pack = SimpleNamespace(refs=dict.fromkeys((x, y) for x in range(90) for y in range(45)), hour=lambda: 5,
+                               shard_of=Weather.shard_of, pin_home=lambda key: None)
+        for cell in cells:
+            field = snowfield.PackField(pack, None, "unused")
+            at = middle((89.875 - 0.25 * cell[1], 0.25 * cell[0] - 179.875))
+            spot = lambda: tuple(v + rng.uniform(-0.124, 0.124) for v in at)
+            with self.subTest(cell=cell), patch.object(field, "_read", lambda key, hour, kind: {}):
+                rings = [set(field.update(*spot(), ring)[1]) for ring in ("near", "far")]
+                self.assertFalse(rings[0] & rings[1])
+                want = sorted((km, key) for key, km in self.reach(pack, at).items())
+                got = rings[0] | rings[1]
+                self.assertEqual(len(got), min(len(want), snowfield.PACK_VISIBLE_MAX))
+                self.assertLessEqual({key for km, key in want[:100] if km < snowfield.FAR_KM - 30}, got)
+                self.assertLessEqual({field.pack.shard_of(*c) for c in field._near(cell)}, got)
+
+    def test_a_player_who_moves_in_the_cell_between_the_rings(self):
+        """Codex: at (57.251, -121.499) the shard (15, 8) is 90.17 km away, at (57.251, -121.490) in the same cell 89.63
+        km: neither the near ring of the first nor the far one of the second had it."""
+        async def check():
+            game = self.game((57.251, -121.499))
+            self.assertIn((240, 130), self.near((57.251, -121.499)))
+            await game.teleport((57.251, -121.499))
+            while game.jobs[0][1].__name__ != "update":
+                await game.step()
+            game.compute(game.jobs[0])
+            game.at = (57.251, -121.490)
+            await game.pose()
+            await game.rest()
+            self.assertIn((240, 130), game.field.snapshot[2].cells)
+            self.assertEqual(game.shares(), await self.fresh(game))
+        asyncio.run(check())
+
+    def test_a_ring_asked_for_again_elsewhere_in_the_cell(self):
+        """The shard did not come at the first spot, its ring is asked for again at the second."""
+        async def check():
+            game = self.game((57.251, -121.499))
+            shard, down = game.pack.shard, [True]
+            game.pack.shard = lambda key, kind="demand": None if down[0] and key == (15, 8) else shard(key, kind)
+            await game.teleport((57.251, -121.499))
+            await game.rest()
+            self.assertNotIn((240, 130), game.field.snapshot[2].cells)
+            down[0], game.at = False, (57.251, -121.490)
+            self.now += 31.0
+            await game.rest()
+            self.assertIn((240, 130), game.field.snapshot[2].cells)
+            self.assertEqual(game.shares(), await self.fresh(game))
+        asyncio.run(check())
+
+    def test_a_prepared_place_pushes_none_of_the_players_shards_out(self):
+        """Codex: A's 10 shards and the 124 round a place near the south pole are more than PACK_VISIBLE_MAX. The
+        prepared place has its nearest, the others are asked for once it is the player's, and none again and again."""
+        async def check(end):
+            B = (-88.25, 0.125)
+            game = self.game(self.A, B, more=EVERY_SHARD)
+            await game.teleport(self.A)
+            await game.rest()
+            game.look(A=self.A)
+            read = []
+            shard = game.pack.shard
+            game.pack.shard = lambda key, kind="demand": (read.append(key), shard(key, kind))[1]
+            theirs = self.reach(game.pack, B)
+            self.assertGreater(len(theirs) + len(self.reach(game.pack, self.A)), snowfield.PACK_VISIBLE_MAX)
+            await game.prepare(B)
+            await game.rest()
+            self.snowed(game, self.A)
+            self.assertEqual(len(game.field.snapshot[1]), snowfield.PACK_VISIBLE_MAX)
+            missing = set(theirs) - set(game.field.snapshot[1])
+            self.assertLessEqual(max(km for key, km in theirs.items() if key not in missing),
+                                 min(theirs[key] for key in missing) + 30, "the farthest")
+            self.assertEqual(len(game.keys["A"]), 1, "A's key while waiting")
+            del read[:]
+            await self.pass_time(game, 300)
+            self.assertEqual(read, [], "nothing asked for again")
+            await getattr(game, end)()
+            await game.rest()
+            self.assertEqual(game.at, B if end == "commit" else self.A)
+            self.snowed(game, game.at)
+            self.assertEqual(game.shares(), await self.fresh(game))
+        for end in ("fail", "commit"):
+            with self.subTest(end=end):
+                asyncio.run(check(end))
+
+    def test_a_place_come_back_to_has_its_snow(self):
+        """Its shards were pushed out by places visited since, in one hour: they are asked for again."""
+        async def check():
+            places = [self.A, (40.125, -75.125), (40.125, 25.125), (52.125, 60.125), self.A]
+            game = self.game(*places, more=EVERY_SHARD)
+            most = max(len(self.reach(game.pack, at)) for at in places) + 4
+            with patch.object(snowfield, "PACK_VISIBLE_MAX", most):
+                for at in places:
+                    if at == self.A and game.at:
+                        self.assertFalse(set(self.reach(game.pack, at)) & set(game.field.snapshot[1]))
+                    await game.teleport(at)
+                    await game.rest()
+                    self.assertLessEqual(len(game.field.snapshot[1]), most)
+                    self.snowed(game, at)
+                    self.assertEqual(game.shares(), await self.fresh(game))
+        asyncio.run(check())
 
     # -- what a tile that fails costs
     @staticmethod
@@ -1408,20 +1544,24 @@ class PackGameTest(unittest.TestCase):
                 want[k] = await self.fresh(g)
             self.assertEqual(g.shares(), want[k], (path, "missing", set(want[k]) - set(g.shares()), "extra",
                                                    set(g.shares()) - set(want[k])))
+            self.snowed(g, g.at, note=path)
             self.assertEqual(g.pack.outside, [], "no shard or replay on the event loop")
         while todo:
             asyncio.run(play(todo.pop()))
         return len(seen)
 
     def orders(self, events, whole=(), still=True):
-        """every_order over four cells of a row in one shard, each two from the last: "A" at the second, near the first
-        and the third (past the nine round it), "B" at the last, near the third."""
+        """every_order over four cells of a row, each two from the last, two each of two shards: "A" at the second, near
+        the first and the third, "B" at the last, near the third. The other's shard is A's near ring, B's far one."""
         self.enterContext(patch.multiple(snowfield, NEAR_KM=45.0, FAR_KM=60.0))
-        ci, cj = 291, 199
+        ci, cj = 302, 199
         cells = [(ci + i, cj) for i in (-2, 0, 2, 4)]
-        self.assertEqual(len({Weather.shard_of(*c) for c in cells}), 1)
+        self.assertEqual([Weather.shard_of(*c)[0] for c in cells], [18, 18, 19, 19])
         places = {name: (89.875 - 0.25 * cj, 0.25 * i - 179.875) for name, i in (("A", ci), ("B", ci + 4))}
         self.assertEqual([set(self.near(places[p])) & set(cells) for p in "AB"], [set(cells[:3]), set(cells[2:])])
+        rounds = snowfield.PackField(Weather(cells), None, "unused")
+        self.assertEqual([rounds._round(snowfield.pack_cell_of(*places[p])) for p in "AB"],
+                         [{(18, 12): "near", (19, 12): "near"}, {(19, 12): "near", (18, 12): "far"}])
         for p in Weather(cells, still).kernel():
             self.enterContext(p)
         disk, grounds = set(), {}       # (the disk's part in memory: a game has the ground of the cells it read)
@@ -1472,11 +1612,12 @@ class PackGameTest(unittest.TestCase):
         async def play(seed):
             rng = random.Random(seed)
             cells = self.near(*places)
-            game = self.game(*places, still=seed % 3 == 0, sea=[c for c in cells if Weather.dice(c, "sea") % 6 == 0])
+            game = self.game(*places, still=seed % 3 == 0, sea=[c for c in cells if Weather.dice(c, "sea") % 6 == 0],
+                             more=EVERY_SHARD)
             await game.teleport(self.A)
             for _ in range(40):
                 todo = rng.choice(["go", "prepare", "commit", "fail", *["start"] * 4, *["end"] * 4, "pose", "pose",
-                                   "wait", "roll", "fault"])
+                                   "wait", "roll", "fault", "creep"])
                 jobs = [job for job in game.jobs if (job[3] is None) == (todo == "start")]
                 if todo == "go":
                     await game.teleport(rng.choice(places))
@@ -1490,6 +1631,9 @@ class PackGameTest(unittest.TestCase):
                     await game.deliver(rng.choice(jobs))
                 elif todo == "pose":
                     await game.pose()
+                elif todo == "creep":       # (anywhere in its cell)
+                    game.at = tuple(v + rng.uniform(-0.12, 0.12) for v in middle(game.at))
+                    await game.pose()
                 elif todo == "wait":
                     self.now += rng.choice([1.0, 31.0])
                 elif todo == "roll" and rng.random() < 0.5:
@@ -1500,12 +1644,15 @@ class PackGameTest(unittest.TestCase):
             await game.rest()
             await self.pass_time(game, 1000, 100.0)
             self.assertEqual(game.shares(), await self.fresh(game), seed)
+            self.snowed(game, game.at)
+            self.assertLessEqual(len(game.field.snapshot[1]), snowfield.PACK_VISIBLE_MAX)
             self.assertEqual(game.pack.outside, [], "no shard or replay on the event loop")
             told, read = len(game.told), len(game.dem.read)
             await self.pass_time(game, 600)
             self.assertEqual((len(game.told), len(game.dem.read)), (told, read), "settled")
         for seed in range(120):
-            with self.subTest(seed=seed):
+            # (every other play: no more shards kept than one of the places needs)
+            with self.subTest(seed=seed), patch.object(snowfield, "PACK_VISIBLE_MAX", 24 if seed % 2 else 128):
                 asyncio.run(play(seed))
 
     def test_a_late_anchor_brings_no_shares_back(self):
@@ -1553,8 +1700,8 @@ class PackGameTest(unittest.TestCase):
             game = await self.settled(to, cache=cache)
             game.look(B=to)
             await game.prepare(to)
-            for name in ("anchor", "roads_pass"):       # (prepare_pack's own two)
-                job = next(job for job in game.jobs if job[1].__name__ == name)
+            for mine in ("anchor", to), ("roads_pass", (False,)):       # (prepare_pack's own two)
+                job = next(job for job in game.jobs if (job[1].__name__, job[2]) == mine)
                 game.compute(job)
                 await game.deliver(job)
                 await game.pose()
@@ -1682,8 +1829,7 @@ class PackGameTest(unittest.TestCase):
             asked = [(40.125 + 5 * i, -95.125 - 12 * j) for i in range(2) for j in range(3)]
             game = await self.settled(*asked)
             own = {game.pack.shard_of(*c) for c in self.near(self.A)}
-            reach = lambda at: {key for key in game.pack.refs if game.field._distance(
-                snowfield._Place(None, *at))(key)[0] <= snowfield.FAR_KM}
+            reach = lambda at: set(self.reach(game.pack, at))
             most = max(len(reach(self.A) | reach(at)) for at in asked)
             self.assertLess(most, len(set().union(*map(reach, (self.A, *asked)))))
             with patch.object(snowfield, "PACK_VISIBLE_MAX", most):

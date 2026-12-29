@@ -856,9 +856,9 @@ are at (None: no land, no road); road, pending: the shares and what waits (next_
 own ground's; else how often in a row its ground could not be read, the pack's cell height standing in for it, asked for
 again at retry_at (monotonic)."""
 
-_Place = namedtuple("_Place", "cell lat lon aid until", defaults=(None, math.inf))
-_Place.__doc__ = """A place the pack's snow is drawn round; aid, until: of one being prepared, its anchor's id and when
-(monotonic) it is given up."""
+_Place = namedtuple("_Place", "cell aid until", defaults=(None, math.inf))
+_Place.__doc__ = """A place the pack's snow is drawn round: a cell, whatever the spot in it; aid, until: of one being
+prepared, its anchor's id and when (monotonic) it is given up."""
 
 
 class _Absent(OSError):
@@ -909,11 +909,17 @@ class PackField:
     ends (end) at a commit, where it is the player's, or when its request fails, at the next request, or after
     PACK_PREPARED_S. The rings and the road shares are those of both.
 
-    The snow (anchor, update, publish) reads no DEM. The road shares of the cells near the places are a product of
-    their own: one record a cell (roads: a function of the pack, the cell, its rows, the hour and its height alone),
-    made by roads_pass and laid over the tables whenever the field is made (_show). What is missing is worked out from
-    the records, the places and the snapshot (_missing); nothing else says what is done, so the jobs may end in any
-    order. The state is written on the event loop only, the places and the records' dict replaced whole."""
+    The snow (anchor, update, publish) reads no DEM. The shards a place needs, and which ring brings each, follow from
+    its cell (_round); those kept for the places from the two cells (_kept): all the player's, and of the one being
+    prepared the nearest there is room for. A ring is due while the snapshot lacks one of them (_due): nothing says it
+    is done, so a shard pushed out is asked for again by the place that needs it.
+
+    The road shares of the cells near the places are a product of their own: one record a cell (roads: a function of
+    the pack, the cell, its rows, the hour and its height alone), made by roads_pass and laid over the tables whenever
+    the field is made (_show). What is missing is worked out from the records, the places and the snapshot (_missing);
+    nothing else says what is done, so the jobs may end in any order.
+
+    The state is written on the event loop only, the places and the records' dict replaced whole."""
 
     def __init__(self, pack, dem, cache_dir):
         import snowcover
@@ -925,7 +931,8 @@ class PackField:
         self.pack = pack
         self.field_type = Field
         self.snapshot = (None, {}, None)
-        self.refreshed = {}         # (ring, a place's cell) -> its tables' hour, when to try again (monotonic)
+        self.late = {}              # shard -> (hour, when it is asked for again (monotonic)): it did not come
+        self.round = {}             # cell -> its _round
         self.on_disk, self.heights = _Heights(None, cache_dir), _Heights(dem, cache_dir)
         self.roads = {}             # cell -> _Road
         self.places = (None, None)  # the player's _Place, the one being prepared
@@ -964,21 +971,19 @@ class PackField:
     def _move(self, player, prepared):
         before, self.places = self.cells(), (player, prepared)
         cells = self.cells()
-        if cells != before:
-            self.refreshed = {k: v for k, v in self.refreshed.items() if k[1] in cells}
-            if cells:
-                self.pack.pin_home(self.pack.shard_of(*cells[0]))
+        if cells and cells != before:
+            self.pack.pin_home(self.pack.shard_of(*cells[0]))
 
     def pin_home(self, lat, lon):
         """(event loop) A pose: the player is at (lat, lon)."""
         prepared = self.places[1]
         if prepared is not None and time.monotonic() >= prepared.until:
             prepared = None
-        self._move(_Place(pack_cell_of(lat, lon), lat, lon), prepared)
+        self._move(_Place(pack_cell_of(lat, lon)), prepared)
 
     def prepare(self, lat, lon, aid):
         """(event loop) Anchor aid is asked for with the player to come to (lat, lon); the last one asked for ends."""
-        self._move(self.places[0], _Place(pack_cell_of(lat, lon), lat, lon, aid, time.monotonic() + PACK_PREPARED_S))
+        self._move(self.places[0], _Place(pack_cell_of(lat, lon), aid, time.monotonic() + PACK_PREPARED_S))
 
     def end(self, aid, committed=False):
         """(event loop) Anchor aid's request is over: its place is given up, or, committed, the player's from now on
@@ -996,92 +1001,121 @@ class PackField:
             key: self._read(key, hour, "urgent")}
         return hour, tables, None
 
-    def _rings(self):
-        """[(place, ring)] due, those of the place being prepared first."""
-        hour, now = self.pack.hour(), time.monotonic()
-        return [(p, ring) for p in reversed(self.places) if p is not None for ring in ("near", "far")
-                if (known := self.refreshed.get((ring, p.cell))) is None or known[0] != hour or now >= known[1]]
+    @staticmethod
+    def _middle(cell):
+        s, w, n, e = cell_box(*cell)
+        return 0.5 * (s + n), 0.5 * (w + e)
+
+    def _round(self, cell):
+        """{shard: its ring} of the PACK_VISIBLE_MAX nearest shards within FAR_KM of a cell's middle, nearest first: the
+        snow of a place there, the same wherever in the cell the player is as either ring starts."""
+        got = self.round.get(cell)
+        if got is None:
+            lat, lon = self._middle(cell)
+            lon_scale = 111.2 * dmath.cos(math.radians(lat))
+            found = []
+            for key in self.pack.refs:
+                x, y = key
+                # 4-degree shard bounds, with the longitudinal separation wrapped at the dateline.
+                dy = abs(lat - (88 - 4 * y))
+                if (dy - 2) * 111.2 > FAR_KM:
+                    continue
+                dx = abs((lon - (-178 + 4 * x) + 180) % 360 - 180)
+                edge = math.hypot(max(dy - 2, 0) * 111.2, max(dx - 2, 0) * lon_scale)
+                if edge <= FAR_KM:
+                    found.append((edge, math.hypot(dy * 111.2, dx * lon_scale), key))
+            got = {key: "near" if edge <= NEAR_KM else "far" for edge, _, key in sorted(found)[:PACK_VISIBLE_MAX]}
+            self.round = {**{c: v for c, v in self.round.items() if c in self.cells()}, cell: got}
+        return got
+
+    def _kept(self):
+        """{a place's cell: {shard: its ring}}, the one being prepared first: the shards kept for each. The player's are
+        all kept; the other gives way, its farthest first, where both are more than PACK_VISIBLE_MAX."""
+        player, prepared = self.places
+        own = self._round(player.cell) if player is not None else {}
+        if prepared is None or player is not None and prepared.cell == player.cell:
+            return {player.cell: own} if player is not None else {}
+        theirs = self._round(prepared.cell)
+        fit = set([key for key in theirs if key not in own][:PACK_VISIBLE_MAX - len(own)])
+        kept = {prepared.cell: {key: ring for key, ring in theirs.items() if key in own or key in fit}}
+        if player is not None:
+            kept[player.cell] = own
+        return kept
+
+    def _due(self):
+        """[(a place's cell, ring)] with a shard to ask for, those of the place being prepared first; any one when only
+        a table of the last hour is to be dropped."""
+        hour, now, known, kept = self.pack.hour(), time.monotonic(), self.snapshot[1], self._kept()
+        out = []
+        for cell, shards in kept.items():
+            lacks = {ring for key, ring in shards.items() if self._lacks(key, hour, now)}
+            out += [(cell, ring) for ring in ("near", "far") if ring in lacks]
+        if kept and not out and any(of != hour and not any(key in shards for shards in kept.values())
+                                    for key, (of, _) in known.items()):
+            out = [(next(iter(kept)), "near")]
+        return out
+
+    def _lacks(self, key, hour, now):
+        """Has the snapshot no table of this hour of a shard, that is not held back after a failure?"""
+        if self.snapshot[1].get(key, (None,))[0] == hour:
+            return False
+        of, again = self.late.get(key, (None, 0.0))
+        return of != hour or now >= again
 
     def due(self, lat, lon):
         """Is a ring due round one of the places (they are the field's own: pin_home, prepare)?"""
-        return bool(self._rings())
+        return bool(self._due())
 
     def rings_due(self, lat, lon):
         """(event loop) (lat, lon, ring) for update, one after another as they are due by then, each once an hour: first
         those of the place at (lat, lon); a place's far ring after its near one, whatever is asked for meanwhile."""
         done, at = set(), pack_cell_of(lat, lon)
-        while todo := [(p, ring) for p, ring in self._rings() if (p.cell, ring, self.pack.hour()) not in done]:
-            place, ring = min(todo, key=lambda k: k[0].cell != at)
-            at = place.cell
+        while todo := [k for k in self._due() if (*k, self.pack.hour()) not in done]:
+            at, ring = min(todo, key=lambda k: k[0] != at)
             done.add((at, ring, self.pack.hour()))
-            yield place.lat, place.lon, ring
-
-    @staticmethod
-    def _distance(place):
-        """The distance (km) of a shard from a place, by key: (of its edge, of its centre)."""
-        lat, lon = place.lat, place.lon
-        lon_scale = 111.2 * dmath.cos(math.radians(lat))
-
-        def distance(key):
-            x, y = key
-            # 4-degree shard bounds, with the longitudinal separation wrapped at the dateline.
-            dy = abs(lat - (88 - 4 * y))
-            dx = abs((lon - (-178 + 4 * x) + 180) % 360 - 180)
-            edge = math.hypot(max(dy - 2, 0) * 111.2, max(dx - 2, 0) * lon_scale)
-            centre = math.hypot(dy * 111.2, dx * lon_scale)
-            return edge, centre
-        return distance
+            yield *self._middle(at), ring
 
     def update(self, lat, lon, ring):
-        hour = self.pack.hour()
-        place = _Place(pack_cell_of(lat, lon), lat, lon)
-        if hour is None:
-            return hour, {}, (ring, place, True)
-        old, retry_at = self.refreshed.get((ring, place.cell), (None, 0))
-        if old == hour and time.monotonic() < retry_at:
+        """(executor) A ring's tables round (lat, lon), staged for publish: its shards kept for the place there, those
+        of this hour as they are; None when it has none to ask for and none to drop."""
+        hour, now, cell = self.pack.hour(), time.monotonic(), pack_cell_of(lat, lon)
+        known, kept = self.snapshot[1], self._kept().get(cell)
+        shards = [key for key, of in (self._round(cell) if kept is None else kept).items() if of == ring]
+        ask = {key for key in shards if self._lacks(key, hour, now)}
+        if not ask and all(of == hour for of, _ in known.values()):
             return None
-        home = self.pack.shard_of(*place.cell)
-        distance = self._distance(place)
-        _, known, _ = self.snapshot
-        tables = {}
-        keys = sorted((key != home, distance(key), key) for key in self.pack.refs)
-        for _, (edge, _centre), key in keys[:PACK_VISIBLE_MAX]:
-            if edge > FAR_KM:
-                continue
-            if (edge <= NEAR_KM) == (ring == "near"):
-                cached = known.get(key)
-                tables[key] = (cached[1] if cached is not None and cached[0] == hour
-                               else self._read(key, hour, "urgent" if key == home else "demand"))
-        return hour, tables, (ring, place, all(t is not None for t in tables.values()))
+        home, tables = self.pack.shard_of(*cell), {}
+        for key in shards if hour is not None else ():
+            if key in ask:
+                tables[key] = self._read(key, hour, "urgent" if key == home else "demand")
+            elif known.get(key, (None,))[0] == hour:
+                tables[key] = known[key][1]
+        return hour, tables, cell
 
     def publish(self, staged):
         """The event loop publishes the new snapshot with its texture invalidations."""
-        hour, tables, refresh = staged
+        hour, tables, ring_of = staged
         if hour != self.pack.hour():
             return []
-        around = [self._distance(p) for p in [p for p in self.places if p is not None] or (refresh or ())[1:2]]
-
-        def covered(key):
-            return any(distance(key)[0] <= FAR_KM for distance in around)
-        if refresh:
-            ring, place, complete = refresh
-            if place.cell in self.cells():      # (else left meanwhile: its rings are due anew when it is back)
-                self.refreshed[ring, place.cell] = hour, math.inf if complete else time.monotonic() + PACK_RETRY_S
+        kept = self._kept() or ({ring_of: self._round(ring_of)} if ring_of else {})
+        kept = {key for shards in kept.values() for key in shards}
+        again = time.monotonic() + PACK_RETRY_S
+        self.late = {**{key: v for key, v in self.late.items() if v[0] == hour and key not in tables},
+                     **{key: (hour, again) for key, value in tables.items() if value is None}}
         old_hour, old_tables, _ = self.snapshot
         # Hold stale tables only while their shard is still covered by the rings.
         visible = {key: value for key, value in old_tables.items()
-                   if hour is not None and (value[0] == hour or not refresh or covered(key))}
+                   if hour is not None and (value[0] == hour or not ring_of or key in kept)}
         if hour == old_hour and not tables and len(visible) == len(old_tables):
             return []
         for key, value in tables.items():
             if value is not None:
                 visible.pop(key, None)
                 visible[key] = hour, value
-        # Keep a bounded number of visited shards in the visible snapshot, across teleports; those away from the places
-        # go first (their rings are not drawn again before the hour rolls).
-        if len(visible) > PACK_VISIBLE_MAX:
-            for key in sorted(visible, key=covered)[:-PACK_VISIBLE_MAX]:
-                del visible[key]
+        # Keep a bounded number of visited shards in the visible snapshot, across teleports: only those no place needs
+        # are pushed out, the longest there first.
+        for key in [key for key in visible if key not in kept][:max(len(visible) - PACK_VISIBLE_MAX, 0)]:
+            del visible[key]
         return self._show(hour, visible)
 
     def _show(self, hour, visible):
@@ -1112,8 +1146,7 @@ class PackField:
         if of != places:
             near = {}
             for place in places:
-                s, w, n, e = cell_box(*place)
-                cells, _ = rings(0.5 * (s + n), 0.5 * (w + e), NEAR_KM, NEAR_KM, whole_rows=True)
+                cells, _ = rings(*self._middle(place), NEAR_KM, NEAR_KM, whole_rows=True)
                 near.update((cell, self.pack.shard_of(*cell)) for cell in cells[:PACK_ROAD_CELLS])
             self.near = places, near
         return near
