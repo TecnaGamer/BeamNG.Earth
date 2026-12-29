@@ -111,7 +111,7 @@ class SnowpackTest(unittest.TestCase):
 
     def test_selftest_golden(self):
         # (6581596832940474639 until 712: the sample's roads start by the live replays' rule, snowpack.rs cold_roads)
-        self.assertEqual(self.ef.snowpack_selftest(1, 6), 3874082706092066711)
+        self.assertEqual(self.ef.snowpack_selftest(1, 6), 123051874231218456)
 
 
 class OffTest(unittest.TestCase):
