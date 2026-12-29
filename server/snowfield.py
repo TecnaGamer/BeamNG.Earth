@@ -894,11 +894,12 @@ class _Heights(SnowField):
 def _tiles(cell):
     """The DEM tiles under a cell's ground samples (SnowField._ground)."""
     from dem import _tile_xy
-    s, w, n, e = cell_box(*cell)
+    s, w, north, e = cell_box(*cell)
     m = 2 * GROUND_RES
-    x0, y0 = _tile_xy(n + m, w - m, GROUND_ZOOM)
+    x0, y0 = _tile_xy(north + m, w - m, GROUND_ZOOM)
     x1, y1 = _tile_xy(s - m, e + m, GROUND_ZOOM)
-    return {(x, y) for x in range(x0, x1 + 1) for y in range(y0, y1 + 1)}
+    n = 2 ** GROUND_ZOOM            # (across the dateline x1 is the smaller)
+    return {((x0 + i) % n, y) for i in range((x1 - x0) % n + 1) for y in range(y0, y1 + 1)}
 
 
 class PackField:
@@ -1257,12 +1258,15 @@ class PackField:
         """(executor) The next batch of records round the places: (hour, {cell: _Road}) for publish_roads, None when
         none is due. First every cell whose height is known or on disk, at once; when there is none, the ground of the
         others is read for PACK_ROAD_BATCH_S after the first, or until a place changes. download False: only the first
-        kind, of the cell being prepared and the eight round it (what its near textures read)."""
+        kind, of the cell being prepared and those its near textures read: of one across its edge the next cell's too,
+        and FIELD_PAD_CELLS more."""
+        from snowcover import FIELD_PAD_CELLS
+
         hour, places, roads, now = self.pack.hour(), self.cells(), self.roads, time.monotonic()
         todo = self._missing(places, hour, self.snapshot[1], roads, now)
         if todo and not download:
-            ci, cj = places[0]
-            todo = [k for k in todo if (k[0][0] - ci + 1) % 1440 <= 2 and abs(k[0][1] - cj) <= 1]
+            (ci, cj), n = places[0], FIELD_PAD_CELLS + 1
+            todo = [k for k in todo if (k[0][0] - ci + n) % 1440 <= 2 * n and abs(k[0][1] - cj) <= n]
         if hour is None or not todo and self.shown == places:
             return None
         made = {}
@@ -1282,16 +1286,15 @@ class PackField:
         return hour, made
 
     def publish_roads(self, staged):
-        """(event loop) A pass's records taken and the field drawn with them; returns the cells changed."""
+        """(event loop) A pass's records taken and the field drawn with them; returns the cells changed. Those of an
+        hour that rolled meanwhile are taken too, as the last hour's: a failed read is not made again at once."""
         hour, made = staged
-        if hour != self.pack.hour():
-            return []
         roads = dict(self.roads)
         for cell, r in made.items():
             have = roads.get(cell)
             # (two passes may have made the same: the final one stays, or the one that failed last)
-            if have is None or (have.hour, have.rows) != (hour, r.rows) or \
-                    not r.tries or 0 < have.tries <= r.tries:
+            if have is None or have.hour < hour or have.hour == hour and (
+                    have.rows != r.rows or not r.tries or 0 < have.tries <= r.tries):
                 roads[cell] = r
         if len(roads) > PACK_ROADS_MAX:
             roads = {cell: roads[cell] for cell in self._near(*self.cells()) if cell in roads}

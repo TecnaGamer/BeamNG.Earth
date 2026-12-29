@@ -1031,12 +1031,12 @@ class Game:
 
     async def commit(self):
         (self.aid, self.at), self.asked = self.asked, None
-        self.svc.anchor_end(self.aid, True)
+        self.svc.anchor_end(self.conn, self.aid, True)
         await self.pose()
 
     async def fail(self):
         (aid, _), self.asked = self.asked, None
-        self.svc.anchor_end(aid)
+        self.svc.anchor_end(self.conn, aid)
         await self.turn()
 
     async def teleport(self, at):
@@ -1236,7 +1236,7 @@ class PackGameTest(unittest.TestCase):
                     await svc.prepare_pack(conn, *at, aid)
                     self.assertIn(snowfield.pack_cell_of(*at), drawn(), "its snow when the anchor's wait ends")
                     svc.field_tick(conn, *self.A)
-                    svc.anchor_end(aid, True)
+                    svc.anchor_end(conn, aid, True)
                     if at == self.A:
                         await until(stalled.is_set)
                     await until(lambda: not svc.field_busy)
@@ -1424,6 +1424,39 @@ class PackGameTest(unittest.TestCase):
             await self.pass_time(game, 960)
             self.assertEqual(game.shares(), await self.fresh(game))
         asyncio.run(check())
+
+    def test_a_failure_as_the_hour_rolls_is_not_asked_for_at_once(self):
+        """A dead read that ends in the next hour, after its rings: the retry it earned counts."""
+        async def check():
+            game = self.game(self.A)
+            cell = self.near(self.A)[0]
+            game.dem.bad = {cell: "dead"}
+            await game.teleport(self.A)
+            while True:
+                late = game.jobs[0]
+                game.compute(late)
+                if game.dem.read:
+                    break
+                await game.deliver(late)
+                await game.pose()
+            game.pack.t += 1
+            await game.pose()
+            while jobs := [job for job in game.jobs if job is not late]:
+                game.compute(jobs[0])
+                await game.deliver(jobs[0])
+                await game.pose()
+            await game.deliver(late)
+            await game.rest()
+            self.assertEqual(game.dem.read.count(cell), 1)
+            await self.pass_time(game, 25.0, 5.0)
+            self.assertEqual(game.dem.read.count(cell), 1)
+            await self.pass_time(game, 10.0, 5.0)
+            self.assertEqual(game.dem.read.count(cell), 2)
+        asyncio.run(check())
+
+    def test_the_tiles_of_a_cell_at_the_dateline(self):
+        for cell in ((1439, 100), (0, 100), (1438, 100), (720, 300)):
+            self.assertEqual(snowfield._tiles(cell), {(x % 512, y) for x, y in self.tiles(cell)}, cell)
 
     def test_a_failure_does_not_follow_the_player(self):
         async def check():
@@ -1760,6 +1793,37 @@ class PackGameTest(unittest.TestCase):
                     with self.subTest(steps=steps, busy=busy, end=end):
                         asyncio.run(check(steps, busy, end))
 
+    def test_a_first_request_that_fails(self):
+        """No place is left, and no pose follows: what was drawn for it is taken away."""
+        async def check():
+            game = self.game(self.A)
+            await game.prepare(self.A)
+            await game.rest()
+            self.assertEqual(set(game.shares()), set(self.near(self.A)))
+            await game.fail()
+            while game.jobs:
+                await game.step()
+            self.assertEqual(game.shares(), {})
+        asyncio.run(check())
+
+    def test_a_texture_across_the_cells_edge_has_its_key_at_once(self):
+        """Its ground on disk: a texture over the player reads a cell more past the next one's."""
+        async def check():
+            cache, at = tempfile.mkdtemp(dir=self.root), (40.125, -105.0)
+            await self.settled(at, cache=cache, at=at)
+            game = self.game(at, cache=cache)
+            game.look(B=at)
+            await game.prepare(at)
+            for mine in ("anchor", at), ("roads_pass", (False,)):       # (prepare_pack's own two)
+                job = next(job for job in game.jobs if (job[1].__name__, job[2]) == mine)
+                game.compute(job)
+                await game.deliver(job)
+            ready = list(game.keys["B"])
+            await game.commit()
+            await game.rest()
+            self.assertEqual(game.keys["B"], ready)
+        asyncio.run(check())
+
     def test_two_requests_in_a_row(self):
         """The later one's place takes the other's; the first one's end, which comes after, is not its."""
         async def check(steps):
@@ -1772,7 +1836,7 @@ class PackGameTest(unittest.TestCase):
                     await game.step()
                 await game.pose()
             await self.waits(game, C, "C")
-            game.svc.anchor_end(first)
+            game.svc.anchor_end(game.conn, first)
             await game.rest()
             self.assertEqual(set(game.shares()), set(self.near(self.A)) | set(self.near(C)))
             before = list(game.keys["C"])
@@ -1852,6 +1916,7 @@ class PackGameTest(unittest.TestCase):
             cache = tempfile.mkdtemp(dir=self.root)
             ci, cj = snowfield.pack_cell_of(*self.A)
             nine = {(ci + i, cj + j) for i in (-1, 0, 1) for j in (-1, 0, 1)}
+            read = {(ci + i, cj + j) for i in range(-2, 3) for j in range(-2, 3)}   # by a texture across an edge
             for warm in (False, True):
                 game = self.game(self.A, cache=cache)
                 await game.teleport(self.A)
@@ -1860,7 +1925,7 @@ class PackGameTest(unittest.TestCase):
                     job = next(job for job in game.jobs if job[2] == (False,))
                     game.compute(job)
                     await game.deliver(job)
-                    self.assertEqual(set(game.shares()), nine)
+                    self.assertEqual(set(game.shares()), read)
                 await game.rest()
                 made = [cells for _, cells, _ in game.told]
                 self.assertEqual(sum(bool(nine & set(cells)) for cells in made), 2, "their snow, their roads")

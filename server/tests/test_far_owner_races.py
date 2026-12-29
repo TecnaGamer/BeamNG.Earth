@@ -2576,6 +2576,25 @@ class AnchorPinLifetime(unittest.TestCase):
             await task
             await ca.prepare_anchor(self.msg(7, "view"))
             self.assertEqual(places(), (inC, None), "the map's view asked for instead")
+            task, aid = await ask(8, B)
+            self.assertEqual(places(), (inC, inB))
+            await ca.prepare_anchor(self.msg(9, "view"))
+            self.assertEqual(places(), (inC, None), "the map's view asked for while the ground is built")
+            self.assertIn(aid, ca.anchor_pins, "its anchor is kept until its own end")
+            self.gates[aid].set_result(True)
+            await task
+            task, aid = await ask(10, B)
+            self.gates[aid].set_result(True)
+            await task
+            self.assertEqual(places(), (inC, inB))
+            for name in ("roads", "signs", "veg", "bldfar", "bldsky", "brfar", "nav", "distant_traffic",
+                         "distant_traffic_far", "radio"):
+                setattr(ca, name, None)
+            ca.reader = asyncio.StreamReader()
+            ca.reader.feed_eof()
+            await ca.run()
+            self.assertEqual(places(), (inC, None), "disconnected before the commit")
+            self.assertEqual(ca.anchor_pins, {})
         asyncio.run(run())
 
     def test_s4_failed_ground_prepare_unpins(self):

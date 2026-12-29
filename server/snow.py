@@ -518,11 +518,12 @@ class Service:
         await asyncio.wait({task}, timeout=PACK_ANCHOR_WAIT_S)
         self.rings_tick(conn, lat, lon)
 
-    def anchor_end(self, aid, committed=False):
-        """(event loop) earthd: anchor aid is committed, or its request over without (Connection._commit_unpin, _unpin):
-        what the pack prepared for it is the player's place, or given up."""
+    def anchor_end(self, conn, aid, committed=False):
+        """(event loop) earthd: anchor aid is committed, or its request over without (Connection._snow_end): what the
+        pack prepared for it is the player's place, or given up; its road shares go with it, no pose may follow."""
         if self.pack is not None and self.field is not None:
             self.field.end(aid, committed)
+            self.roads_tick(conn.loop, conn.s)
 
     def field_tick(self, conn, lat, lon, arrived=False):
         """(event loop) The snow field's due work round the player at (lat, lon): the near ring (its own forcing a
