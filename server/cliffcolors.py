@@ -45,9 +45,15 @@ def _tile(path, stamp):
         return np.asarray(im.convert('RGB')).copy()
 
 
+def _worldwide(src):
+    """Is this photo source asked for everywhere (no area, coverage file or probes, not only round the player)?"""
+    return not any(getattr(src, k, None) for k in ("bounds", "coverage", "probe_zooms", "lazy"))
+
+
 def _samples(cache_dir, lat, lon, chain=None, seen=None):
     """First available cached photo in the normal source order (chain: only these sources), RGB or zero. seen (a bool
-    array, optional): set where a photo is on disk, also where its pixel is a void."""
+    array, optional): set where a photo is on disk, also where a worldwide source's pixel is a void (a regional one's,
+    the edge of a flight, is the next source's to fill)."""
     import imagery
     result = np.zeros((*lat.shape, 3), float)
     remaining = np.ones(lat.shape, bool)
@@ -92,14 +98,14 @@ def _samples(cache_dir, lat, lon, chain=None, seen=None):
                 except (OSError, ValueError):
                     continue
                 take = inverse == k
-                if seen is not None:
-                    seen.flat[indices[take]] = True
                 px = np.clip(((x[take]/256-ix)*im.shape[1]).astype(int), 0, im.shape[1]-1)
                 py = np.clip(((y[take]/256-iy)*im.shape[0]).astype(int), 0, im.shape[0]-1)
                 rgb = im[py, px]
                 # Source coverage voids must fall through to the next source.
                 valid = (rgb.max(axis=1) > 8) & (rgb.min(axis=1) < 245)
                 target = indices[take][valid]
+                if seen is not None:
+                    seen.flat[indices[take] if _worldwide(src) else target] = True
                 result.reshape(-1, 3)[target] = rgb[valid]
                 remaining.flat[target] = False
             if not remaining.any():
@@ -118,7 +124,7 @@ def photo_expected(cache_dir, lat, lon, chain):
     known = {}
     for name in chain:
         src = imagery.SOURCES[name]
-        if any(getattr(src, k, None) for k in ("bounds", "coverage", "probe_zooms", "lazy")):
+        if not _worldwide(src):
             continue
         folder = os.path.join(root, getattr(src, "store", "") or name)
         for la, lo in points:

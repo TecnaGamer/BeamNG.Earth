@@ -509,6 +509,11 @@ do
   roads.configureBoundaries(true)
   T.check(#roads.CONTENT_WHATS == content + nb + 1 and roads.CONTENT_WHATS[#roads.CONTENT_WHATS] == 'cliff'
     and #roads.SKIN_WHATS == skin, 'the rock face and the boundaries together')
+  local gates = {}
+  for _, what in ipairs(roads.CONTENT_WHATS) do gates[what] = (gates[what] or 0) + 1 end
+  for _, what in ipairs(require('beamngEarth/railparts').LIST) do
+    T.check(gates[what] == 1, 'the rails solid some of the time stay once beside the rock: ' .. what)
+  end
   roads.configureCliffs(nil)
   T.check(#roads.CONTENT_WHATS == content + nb, 'the rock off leaves the boundaries')
   roads.configureCliffs({projected=true}, true)

@@ -462,6 +462,40 @@ class WallTest(unittest.TestCase):
             self.assertLess(np.ptp(grey['colors'][:, :3].mean(axis=0)), 1)
             np.testing.assert_array_equal(wall['positions'], grey['positions'])
 
+    def test_the_edge_of_a_regional_photo_waits_for_the_worldwide_one(self):
+        """New Zealand's aerial photos (nzortho) come first in the chain and are black past a flight's edge: such a tile
+        on disk is no photo of the wall. The worldwide photo fills it, and is waited for."""
+        import tempfile
+        import imagery
+        from PIL import Image
+        chain = 'nzortho,eox2016'
+        _, _, south, west, north, east = geotiles.info(self.tile.gx, self.tile.gy, self.tile.z)
+
+        def regional(cache, colour):
+            x0, y0 = imagery.mercator_px(float(north), float(west), 17)
+            x1, y1 = imagery.mercator_px(float(south), float(east), 17)
+            for x in range(int(x0 // 256), int(x1 // 256) + 1):
+                for y in range(int(y0 // 256), int(y1 // 256) + 1):
+                    folder = Path(cache, 'imagery', 'nzortho', '17', str(x))
+                    folder.mkdir(parents=True, exist_ok=True)
+                    Image.new('RGB', (8, 8), colour).save(folder / f'{y}.jpg')
+
+        everywhere = imagery.dc_replace(imagery.SOURCES['nzortho'], bounds=(-90.0, -180.0, 90.0, 180.0))
+        with patch.dict(imagery.SOURCES, nzortho=everywhere):
+            with tempfile.TemporaryDirectory() as cache:
+                regional(cache, (0, 0, 0))
+                _, b, waiting = self.photo_wall(cache, chain)
+                self.assertFalse(b.kept_until()[0])
+                self.assertEqual(len(waiting), 1)
+                self.photos(cache, 'eox2016')
+                wall, b, waiting = self.photo_wall(cache, chain)
+                self.assertEqual((b.kept_until(), waiting), ((True, None), []))
+                self.assertGreater(np.ptp(wall['colors'][:, :3].mean(axis=0)), 5, "the worldwide photo's colour")
+            with tempfile.TemporaryDirectory() as cache:
+                regional(cache, (150, 100, 60))     # (a flight over the whole wall: nothing to wait for)
+                _, b, waiting = self.photo_wall(cache, chain)
+                self.assertEqual((b.kept_until(), waiting), ((True, None), []))
+
     def test_a_place_without_any_photo_is_kept_for_a_day(self):
         import tempfile
         import time
