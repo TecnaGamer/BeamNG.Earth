@@ -391,6 +391,7 @@ class LookTest(unittest.TestCase):
         with winter("real") as sc:
             box = (40.0, -89.0, 40.02, -88.98)
             sigs = {}
+            sc.set_packs(self.water_packs(lambda la, lo: np.full(np.broadcast(la, lo).shape, 250)))    # (a wide lake)
             for ice in ((None, None), (0, 0), (0, 8), (8, 0)):
                 self.s1(sc, *ice)
                 sp = sc.spec_for_box(*box)
@@ -403,6 +404,7 @@ class LookTest(unittest.TestCase):
                 self.s1(sc, *bad)
                 with self.assertRaises(ValueError):
                     sc.spec_for_box(*box)
+            sc.set_packs(None)
 
     def test_ice_is_keyed_only_where_a_lake_can_be(self):
         """A coarse texture (no water mask) without a lake in the water share pack reads no lake ice: one key whatever
@@ -476,7 +478,7 @@ class LookTest(unittest.TestCase):
             far = np.array([2900], np.int32), np.array([int((PLAINS[0] + 0.1) * 1e5)], np.int32), \
                 np.array([int(PLAINS[1] * 1e5)], np.int32)
             both = tuple(np.concatenate(v) for v in zip(near, far))
-            low = lambda z: 2 if z < 1500 else 4 if z <= 1800 else 6
+            low = lambda z: 2 if z < 1500 else 4 if z <= 1800 else 6 if z < 2000 else 7
             def state(ice, ground):
                 rows = tuple((z, 8, 4, 8, 4, 0, ice(z), 0) for z in zs)
                 cells = {(cell[0] + i, cell[1] + j): sc.Table(rows, sc.NO_ROAD, 0) for i in (-1, 0, 1) for j in (-1, 0, 1)}

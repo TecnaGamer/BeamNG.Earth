@@ -19,9 +19,8 @@ F = {"t": 0, "td": 1, "p": 3, "swe": 4, "wind": 5, "sw": 6, "ts": 7, "depth": 9,
      "cloud": 13}
 # a golden hash of snowfield.rs selftest(1, 24): the same number on Linux and Windows (the kernel is integer-only)
 SELFTEST = 16759692160481620274     # (Linux release build, 2026-11-27)
-# ... and of snowice.rs selftest(1, 24) (its GOLDEN is the same number). NOT YET COMPUTED: written without a build, so
-# test_ice_selftest fails until the first one fills it in
-ICE_SELFTEST = None                 # GOLDEN-HERE
+# ... and of snowice.rs selftest(1, 24) (its GOLDEN is the same number)
+ICE_SELFTEST = 9558337356593231162  # (Linux and Windows release builds, 2026-12-28)
 
 
 def window(spec, depth_mm=0, month=1):
@@ -373,6 +372,8 @@ class FieldTest(FieldFakes, unittest.TestCase):
         c = f.cells[sf.cell_of(39.9, -105.1)]
         self.assertEqual([r[1:] for r in c.ice], [r[6:] for r in rows], "published with the table, for the next hour")
 
+    OPEN = staticmethod(lambda r, c: np.where((r + c) % 2, 1, 4))      # white land round open water
+
     def maps_of(self, f, days):
         """The IMS windows of f by day of January 2026: days[day] a class (or a class by window row and column: a
         function), no file for the others."""
@@ -387,7 +388,7 @@ class FieldTest(FieldFakes, unittest.TestCase):
 
     def test_one_missing_day_moves_no_wide_lake(self):
         sf, f = self.field(-6.0, 0.0, 0, depth_m=0.5)
-        days = {18: 1, 19: 1}
+        days = {18: self.OPEN, 19: self.OPEN}
         self.maps_of(f, days)
         wide = lambda: {r[7] for r in self.cell_rows(sf, f)}
         c = lambda: f.cells[sf.cell_of(39.9, -105.1)]
@@ -399,7 +400,7 @@ class FieldTest(FieldFakes, unittest.TestCase):
         for hours, day in ((24, None), (24, 21), (24, 22)):
             self.now += hours * 3600.0
             if day is not None:
-                days[day] = 1
+                days[day] = self.OPEN
             self.maps_of(f, days)
             self.assertEqual(wide(), {0}, day)
         # the host is down: the last answer for five days from its map, then the model's
@@ -413,14 +414,14 @@ class FieldTest(FieldFakes, unittest.TestCase):
     def test_a_gap_between_the_maps(self):
         """The lakes take the newest two maps had; the snow's two-day rule only two days in a row."""
         sf, f = self.field(-6.0, 0.0, 0, depth_m=0.5)
-        self.maps_of(f, {17: 1, 19: 1})
+        self.maps_of(f, {17: self.OPEN, 19: self.OPEN})
         seen = []
         real = f._counts
         f._counts = lambda cell, win, k0, n: seen.append(win is not None) or real(cell, win, k0, n)
         self.assertEqual({r[7] for r in self.cell_rows(sf, f)}, {0})
         self.assertEqual(set(zip(seen[::2], seen[1::2])), {(True, False)})
         del seen[:]
-        self.maps_of(f, {18: 1, 19: 1})
+        self.maps_of(f, {18: self.OPEN, 19: self.OPEN})
         self.now += 3600.0
         self.cell_rows(sf, f)
         self.assertEqual(set(zip(seen[::2], seen[1::2])), {(True, True)})
@@ -436,11 +437,11 @@ class FieldTest(FieldFakes, unittest.TestCase):
         s, w, n, e = sf.cell_box(*key)
 
         def lake(r, c):
-            # (its cell's own pixels: the window's others are land)
+            # (half of its cell's own pixels: the others are white land)
             pr, pc = fast._ef.snowobs_ims_pixels(*(a.ravel() for a in np.meshgrid(
                 np.linspace(s + 0.02, n - 0.02, 60), np.linspace(w + 0.02, e - 0.02, 60))))
-            at = set(zip(pr.tolist(), pc.tolist()))
-            return np.reshape([1 if q in at else 2 for q in zip(r.ravel().tolist(), c.ravel().tolist())], r.shape)
+            at = {q for q in zip(pr.tolist(), pc.tolist()) if sum(q) % 2}
+            return np.reshape([1 if q in at else 4 for q in zip(r.ravel().tolist(), c.ravel().tolist())], r.shape)
         self.maps_of(f, {18: lake, 19: lake})
         self.run_ring(f, 39.875, -105.125)
         t = {k: c.table for k, c in f.cells.items() if c.table is not None}

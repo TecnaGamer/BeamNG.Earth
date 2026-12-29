@@ -330,9 +330,8 @@ mod tests {
     use super::*;
     use crate::snow::{lake_ice, rows, F_HOUR, F_MONTH, NF};
 
-    /// selftest(1, 24), the same number on Linux and Windows (test_snowfield.py ICE_SELFTEST is the same one). NOT YET
-    /// COMPUTED: this module was written without a build. The failing test prints it.
-    const GOLDEN: Option<u64> = None;
+    /// selftest(1, 24), the same number on Linux and Windows (test_snowfield.py ICE_SELFTEST is the same one).
+    const GOLDEN: u64 = 9558337356593231162;
 
     /// 6 sin over a day, 0.01 degC (its sum is 0).
     const DAY: [i32; 24] = [0, 155, 300, 424, 520, 580, 600, 580, 520, 424, 300, 155, 0, -155, -300, -424, -520, -580,
@@ -577,6 +576,6 @@ mod tests {
         let h = selftest(1, 24);
         assert_eq!(h, selftest(1, 24));
         assert_ne!(h, selftest(2, 24));
-        assert_eq!(Some(h), GOLDEN, "write it into GOLDEN and test_snowfield.py's ICE_SELFTEST, on both platforms alike");
+        assert_eq!(h, GOLDEN, "write it into GOLDEN and test_snowfield.py's ICE_SELFTEST, on both platforms alike");
     }
 }
