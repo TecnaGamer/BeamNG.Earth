@@ -44,7 +44,8 @@ Do not include that copy in a PR.
    every redirect target checked before the request goes to it, as `server/selfupdate.py` does), size limits (on
    what it unpacks too) and paths kept inside the cache. For code or other security-sensitive files, the expected
    digest comes from authenticated release metadata, or a signature is checked with a trusted key. Never `eval`,
-   `exec`, `loadstring` or `pickle` downloaded data.
+   `exec`, `loadstring` or `pickle` downloaded data. The app's own pickled files are read with
+   `server/plainpickle.py`, which takes only the types they hold.
 7. **Textures for the game are DDS** (`imagery.write_dds`), never PNG.
 8. **Licences.** New code, data or assets need terms that allow what the project does with them (shipping them, the
    player's PC downloading them, any repackaging); they keep their own licence and attribution. Record them in

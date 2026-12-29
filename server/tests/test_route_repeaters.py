@@ -101,6 +101,48 @@ class RouteRepeatersTest(unittest.TestCase):
             self.assertEqual({w[2]['ref'] for w in ways},{'I 75','US 41','GA 2'})
             np.testing.assert_allclose(ways[0][1],[[-85.1,34.9],[-85.1,35.]])
 
+    def test_a_cells_ways_are_read_once_for_every_process(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            remote=SimpleNamespace(cache_dir=tmp)
+            ways=[(1,np.array([[-85.1,34.9],[-85.1+1e-13,35.]]),dict(highway='motorway',ref='I 75',oneway='yes')),
+                  (2,np.array([[-85.,34.9],[-85.2,0.1+0.2]]),dict(highway='primary',ref='US 41;GA 2 \u00e9'))]
+            box=(-85.2,34.8,-85.,35.1)
+            with mock.patch.object(repeat,'read_routes',return_value=ways) as read:
+                first=repeat.cell_routes(None,remote,-852,349,box)
+                again=repeat.cell_routes(None,remote,-852,349,box)      # (another process: from the file)
+                self.assertEqual(read.call_count,1)
+                for a,b,c in zip(ways,first,again):
+                    self.assertEqual((a[0],a[2]),(c[0],c[2]))
+                    self.assertEqual((a[1].tobytes(),a[1].shape,a[1].dtype),(c[1].tobytes(),c[1].shape,c[1].dtype))
+                    self.assertIs(a,b)
+                self.assertEqual(repr(repeat.candidates(ways)),repr(repeat.candidates(again)))
+                path=Path(tmp)/repeat.ROUTES_DIR/'-852_349.json'
+                self.assertEqual([p.name for p in path.parent.iterdir()],[path.name])   # (no lock, no .tmp left)
+                path.write_text('{"ways": [[1, [[-85.')                 # (cut short: read again, kept again)
+                self.assertIs(repeat.cell_routes(None,remote,-852,349,box),ways)
+                self.assertEqual(read.call_count,2)
+                self.assertEqual(len(repeat.cell_routes(None,remote,-852,349,box)),2)
+                self.assertEqual(read.call_count,2)
+                # (without the weekly route data fewer ways are read: a file of their own)
+                with mock.patch.object(repeat,'read_routes',return_value=ways[:1]) as fewer:
+                    self.assertEqual(len(repeat.cell_routes(None,remote,-852,349,box,memberships=False)),1)
+                    self.assertEqual(len(repeat.cell_routes(None,remote,-852,349,box,memberships=False)),1)
+                    self.assertEqual([c.kwargs['memberships'] for c in fewer.call_args_list],[False])
+                self.assertEqual(len(repeat.cell_routes(None,remote,-852,349,box)),2)
+                (path.parent/'-852_349_refs.json').unlink()
+            with mock.patch.object(repeat,'read_routes',return_value=ways[:1]) as read:
+                self.assertEqual(len(repeat.cell_routes(None,remote,-852,349,(-85.3,34.8,-85.,35.1))),1)
+                self.assertEqual(read.call_count,1)                     # (other bounds: not that file's ways)
+                # (a full disk: neither the lock nor the file can be written; the ways are read all the same)
+                full=OSError(28,'No space left on device')
+                with mock.patch.object(repeat.xproc,'once',side_effect=full), \
+                        mock.patch.object(repeat.staging,'replace_cached',side_effect=full):
+                    self.assertEqual(len(repeat.cell_routes(None,remote,-850,349,box)),1)
+            with mock.patch.object(repeat,'read_routes',side_effect=repeat.osmtags.rangeread.Changed()):
+                with self.assertRaises(repeat.osmtags.rangeread.Changed):
+                    repeat.cell_routes(None,remote,-851,349,box)
+            self.assertEqual([p.name for p in path.parent.iterdir()],[path.name])       # (a failed read keeps nothing)
+
     def test_without_route_data_only_the_groups_with_a_federal_ref_are_read(self):
         # Row groups: 0 an Interstate and a road across it, 1 state and local roads only, 2 neither here.
         rows = [[(1,'motorway','I 75',[[-85.1,34.88],[-85.1,34.95]]), (2,'secondary',None,[[-85.11,34.9],[-85.1,34.9],[-85.09,34.9]]),

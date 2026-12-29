@@ -46,7 +46,7 @@ import staging
 
 log = logging.getLogger("earthd.vegetation")
 
-VERSION = 36          #(the cached cells hold their groups: 14 for the regional rules of GitHub #110; 16: the roads'
+VERSION = 63          #(the cached cells hold their groups: 14 for the regional rules of GitHub #110; 16: the roads'
                       # drawn widths and sidewalks kept clear; 17: BC's lidar canopy heights, mapdata's canopy layer 2;
                       # 18: the rounded junction corners kept clear, roadcorners.py; 19: one tree per flat crown,
                       # thin_tops; 20: none on or beside a bridge deck, _mask_decks; 21: orchard rows, canopy trees
@@ -65,7 +65,10 @@ VERSION = 36          #(the cached cells hold their groups: 14 for the regional 
                       # process built first, and the key holds germanroads.VERSION (its specs clear the trees), tq410;
                       # 34: New Zealand's own mix of trees and bushes, nz_groups; 35: NZ keeps a forest's leaf type,
                       # _leaf_typed; 36: NZ's mapped needle-leaved forests pines, and fewer untyped conifers in
-                      # predominantly deciduous woods)
+                      # predominantly deciduous woods (dev), and on the lane branch no tree on the asphalt between a
+                      # small island's kerb and its roads, _mask_corners; 62: both together, the road train (37 to
+                      # 61 were used by other branches' caches in git history, so not reused); 63: France's measured
+                      # buildings the map lacks kept clear, its mapped hedgerows, its declared vineyards and orchards)
 TREE_MIN_M = 3.0
 # The canopy raster, the scatter grids and the crown radii are in Web Mercator units (EPSG:3857: a metre there is
 # cos(lat) metres on the ground) and were tuned by eye at mid latitudes. Past them the same pixel counts covered less
@@ -461,7 +464,7 @@ class Vegetation:
         import standalonepaths
         self._standalone_paths = standalonepaths.enabled()
         self._mem = OrderedDict()       # (folder, x, y) -> Items (_folder: the inputs' key)
-        self._short_at = {}             # the _mem keys built short (_short): time.monotonic() when built
+        self._short_at = {}             # the _mem keys built short (_short): (time.monotonic() when built, the least s it is kept: _load)
         self._lock = threading.Lock()
         self._cell_locks = {}
         self._tl = threading.local()    # per build thread: .short (a read the build made failed: _load keeps no cell)
@@ -489,13 +492,14 @@ class Vegetation:
                 if got is not None:
                     return got
             self._tl.short = False
+            self._tl.keep_s = 0.0
             items = self._load(*k, folder=folder)
             short = bool(getattr(self._tl, "short", False))
             with self._lock:
                 self._mem[mk] = items
                 self._mem.move_to_end(mk)
                 if short:
-                    self._short_at[mk] = time.monotonic()
+                    self._short_at[mk] = (time.monotonic(), self._tl.keep_s)
                 else:
                     self._short_at.pop(mk, None)
                 while len(self._mem) > MEM_CELLS:
@@ -507,15 +511,21 @@ class Vegetation:
         kept either); past SHORT_RETRY_S it is dropped, to be built again."""
         if mk not in self._mem:
             return None
-        at = self._short_at.get(mk)
-        if at is not None:
-            if time.monotonic() - at > SHORT_RETRY_S:
+        if mk in self._short_at:
+            if self._short_over(mk):
                 del self._mem[mk]
                 del self._short_at[mk]
                 return None
             revisit.fault(here=True)
         self._mem.move_to_end(mk)
         return self._mem[mk]
+
+    def _short_over(self, mk):
+        """(self._lock held) Is the cell kept under mk one built short whose time to be built again has come:
+        SHORT_RETRY_S, longer when all it was short of are measured layers that are not asked for again before
+        (_load)?"""
+        got = self._short_at.get(mk)
+        return got is not None and time.monotonic() - got[0] > max(SHORT_RETRY_S, got[1])
 
     def warm_around(self, lat, lon, radius_m=WARM_M):
         """Build the cells within radius_m of (lat, lon) in the background (nearest first): the tiles
@@ -600,8 +610,7 @@ class Vegetation:
             if mk in self._mem:
                 # (a cell built short is not ready past SHORT_RETRY_S: the warm thread and genground's build_soon then
                 # build it again, which cell() alone did; Codex r384-vegkey P2)
-                at = self._short_at.get(mk)
-                return at is None or time.monotonic() - at <= SHORT_RETRY_S
+                return not self._short_over(mk)
         p = self._path(*k, folder=folder)
         if p is None:
             return False
@@ -734,6 +743,7 @@ class Vegetation:
                 return got
         self._tl.short = False
         self._tl.rs = []
+        self._tl.late = []
         with revisit.scope() as b:
             items = self._build(x, y)
             if self._standalone_paths and self._folder() != folder:
@@ -746,6 +756,11 @@ class Vegetation:
         # was built: not kept under the old key)
         if not b.complete:
             self._tl.short = True
+        # (measured layers that failed (_measured_late): short too, but where nothing else was missing a build before
+        # they are asked for again finds the same: an outage at IGN had every French cell built again each minute)
+        if self._tl.late:
+            self._tl.keep_s = 0.0 if self._tl.short else max(self._tl.late)
+            self._short()
         if p and not self._tl.short and self._folder() == folder:
             os.makedirs(os.path.dirname(p), exist_ok=True)
             tmp = f"{p}.{os.getpid()}.{threading.get_ident()}.tmp"
@@ -768,6 +783,47 @@ class Vegetation:
             log.debug("vegetation: road specs: %s: %s", type(e).__name__, e)
             self._short()
             return [None] * len(f.kind)
+
+    # --- the measured layers that come per map cell (France: bdtopo.Source and its kin) ---
+    MEASURED = ("bdtopo", "haie", "rpg")
+
+    def _measured_start(self, key):
+        """{name: source} of the MEASURED layers that cover cell key, their downloads started (the cell's own only)."""
+        out = {}
+        for name in self.MEASURED:
+            src = getattr(self.md, name, None)
+            if src is not None and src.wanted(key):
+                src.prefetch([key])
+                out[name] = src
+        return out
+
+    def _measured(self, sources, name, key):
+        """The records of a layer _measured_start named, waited for a bounded time (bdtopo.Source.wait), or None: the
+        cell is then served without them and not kept (_short; _measured_late when their download failed)."""
+        src = sources[name]
+        got = src.cached(key) if src.wait([key]) else None
+        if got is None:
+            self._measured_late(src.retry_in(key))
+        return got
+
+    def _measured_late(self, retry_s):
+        """The cell being built is short of a measured layer that is not there for retry_s more seconds (0: it may
+        come any moment, as any input a cell is short of)."""
+        if retry_s > 0.0 and getattr(self._tl, "late", None) is not None:
+            self._tl.late.append(retry_s)       # (_load says it short)
+        else:
+            self._short()
+
+    def _measured_use(self, name, make, none):
+        """make(), what a measured layer adds to the cell being built, or none when it fails (a native module without
+        its function, a bad record): the cell has its other trees, and is not kept."""
+        try:
+            return make()
+        except Exception as e:
+            import bdtopo
+            log.warning("vegetation: %s left out: %s: %s", name, type(e).__name__, e)
+            self._measured_late(bdtopo.RETRY_S)
+            return none
 
     def _build(self, x, y):
         paths = _PathClearance()
@@ -803,6 +859,8 @@ class Vegetation:
         lon0_, lat0_, lon1_, lat1_ = cd.bounds
         near_water = np.zeros(h.shape, bool) if _in_box((lat0_ + lat1_) / 2, (lon0_ + lon1_) / 2, RIPARIAN_BOX) \
             else None                       # (within RIPARIAN_M of a river, lake or shore: riverside poplars)
+        measured = self._measured_start(key)
+        blds = []                           # (the 3 x 3 cells' buildings: the measured ones the map lacks, below)
         road_cells = []
         clump_roads = []                    # (the carriageways the far clumps keep off: clumps)
         lands = {}                          # (the natural features, natural.py: each cell's land layer; switches on)
@@ -820,6 +878,7 @@ class Vegetation:
                     self._short()
                     continue
                 _mask_polys(c2.layers.get("buildings"), blocked, chm, 1.0)
+                blds.append(c2.layers.get("buildings"))
                 _mask_polys(c2.layers.get("water"), blocked, chm, 0.0, kind=3)
                 _mask_roads(c2.layers.get("roads"), road, chm, specs=self._specs, walks=True)
                 _mask_roads(c2.layers.get("roads"), curb, chm, push, clear=TREE_PIT_M, specs=self._specs)
@@ -833,6 +892,10 @@ class Vegetation:
                 road_cells.append(c2.layers.get("roads"))
                 if natural.VEG_ON and (natural.TREES or (dx, dy) == (0, 0)):
                     lands[(dx, dy)] = self._land(kk)
+        if "bdtopo" in measured:            # (France's buildings the map lacks: bdtopo.extras draws them)
+            import bdtopo
+            recs = self._measured(measured, "bdtopo", key)
+            _mask_polys(self._measured_use("bdtopo", lambda: bdtopo.tree_mask(recs, blds), None), blocked, chm, 1.0)
         try:                                # (the verdicts' home cells: the file's check, _load)
             self._tl.rs = rs_cells(road_cells)
         except Exception as e:              # (unknown: the cell not kept)
@@ -882,6 +945,14 @@ class Vegetation:
             tops |= moved
         solid = blocked.copy()              # (buildings, water, decks: no mapped tree there, natural_trees)
         blocked |= road
+        hedgerow = hedge_mask = None        # (France's mapped hedges, hedgerows.py: the canopy's tops on them are them)
+        if "haie" in measured:
+            import hedgerows
+            haies = self._measured(measured, "haie", key)
+            hedgerow, hedge_mask = self._measured_use(
+                "haie", lambda: hedgerows.items(haies, chm, hs, blocked, cd.bounds), (None, None))
+            if hedge_mask is not None:
+                tops &= ~hedge_mask
         jj, ii = np.nonzero(tops)
         # one top per crown (flat crowns had several); a crown's radius in pixels as at MERC_REF_LAT (chm.dx / k), and
         # equal heights (a canopy raster upsampled into flat plateaus) ranked by a hash of the global pixel, not by
@@ -976,6 +1047,16 @@ class Vegetation:
         except Exception as e:                  # not at hand: scattered as before (the cell not kept)
             log.debug("vegetation: land use of %s: %s", (x, y), e)
             self._short()
+        fields, planted_map = None, None    # (France's vineyards and orchards the map lacks: cropland.py)
+        if "rpg" in measured:
+            import cropland
+            parcels = self._measured(measured, "rpg", key)
+            fields = self._measured_use("rpg", lambda: cropland.layer(parcels, lu), None)
+            if fields is not None:
+                planted_map = orchard | vines       # (none of their rows on the map's own fields)
+                fclass = fields.attrs["class"].astype(str)
+                _mask_polys(fields, orchard, chm, 0.0, select=fclass == "orchard")
+                _mask_polys(fields, vines, chm, 0.0, select=fclass == "vineyard")
         if paths.blockers:
             keep = _off_paths(tree, paths.frame, paths.blockers)
             tree, lcls = tree.take(keep), lcls[keep]
@@ -993,16 +1074,31 @@ class Vegetation:
             got = natural.ground_codes([own_land])
             if got:
                 nat_ground = natural.code_raster(got, h.shape, (chm.x0, chm.y0, chm.dx, chm.dy))
+        if hedge_mask is not None:          # (nothing scattered or planted in a mapped hedge)
+            blocked = blocked | hedge_mask
         scatter = self._scatter(cd, lc, blocked | paved | orchard | vines, chm, hs, nat_ground)
         edge = self._edge(cd, lc, blocked | orchard | vines, road, chm, hs)
         bounds = (lon0, lat0, lon1, lat1)
         planted = orchard_items(lu, chm, blocked, bounds)
         hedges = farm_foliage(lu, chm, blocked, bounds)
         rows = vineyard_items(lu, chm, blocked, bounds, self._heights if self.dem is not None else None)
+        if fields is not None:
+            free = blocked | planted_map
+            planted = _concat_all([planted, orchard_items(fields, chm, free, bounds)])
+            rows = _concat_all([rows, vineyard_items(fields, chm, free, bounds,
+                                                     self._heights if self.dem is not None else None)])
         bales = bale_items(lu, chm, blocked, bounds)
         extra = []
         if mapped is not None:
             extra.append(self._mapped_items(mapped, lc, leaf, chm, near_water, (lat0 + lat1) / 2))
+        if hedge_mask is not None:
+            if mapped is not None and len(extra[0]):    # (a tree OpenStreetMap maps in the hedge stands there itself)
+                at = np.zeros(h.shape, bool)
+                tx, ty = _to3857(extra[0].lon, extra[0].lat)
+                at[np.clip(((chm.y0 - ty) / chm.dy).astype(np.int64), 0, n_r - 1),
+                   np.clip(((tx - chm.x0) / chm.dx).astype(np.int64), 0, n_c - 1)] = True
+                hedgerow = hedgerow.take(_keep_off_mask(hedgerow, _dilate(at, 1), chm))
+            extra.append(hedgerow)
         if natural.CLIFFS and own_land is not None:
             extra.append(self._cliffs(own_land, solid, road, chm, (lat0 + lat1) / 2, (ex0, ey0, ex1, ey1)))
         if natural.VEG_ON:              # (the sources, natural.S_*: the mapped refine the measured and the inferred)
@@ -1560,7 +1656,8 @@ def orchard_items(feats, chm, blocked, bounds=None):
         return _empty()
     cls = np.asarray(feats.attrs["class"]).astype(str)
     ids = getattr(feats, "ids", None)
-    xs, ys, hs, yaws, ranks, us = [], [], [], [], [], []
+    olive = feats.attrs.get("olive")        # (cropland.layer's: an olive grove)
+    xs, ys, hs, yaws, ranks, us, ol = [], [], [], [], [], [], []
     seen = set()
     for i in np.flatnonzero((np.asarray(feats.kind) == 3) & (cls == "orchard")):
         fid = ids[i] if ids is not None else i
@@ -1625,18 +1722,21 @@ def orchard_items(feats, chm, blocked, bounds=None):
         yaws.append(yaw0 + (uh - 0.5) * 24.0)
         ranks.append(uh * 0.18)
         us.append(uh)
+        ol.append(np.full(len(uh), olive is not None and bool(olive[i])))
     if not xs:
         return _empty()
     lon, lat = np.concatenate(xs), np.concatenate(ys)
     height = np.concatenate(hs).astype(np.float32)
     yaw = np.concatenate(yaws).astype(np.float32)
     rank = np.concatenate(ranks).astype(np.float32)
-    u = np.concatenate(us)
+    u, ol = np.concatenate(us), np.concatenate(ol)
     if len(lon) > ORCHARD_CELL_MAX:
         keep = np.sort(np.argsort(rank, kind="stable")[:ORCHARD_CELL_MAX])
         lon, lat, height, yaw, rank, u = lon[keep], lat[keep], height[keep], yaw[keep], rank[keep], u[keep]
+        ol = ol[keep]
     group = np.full(len(lon), G_DECIDUOUS, np.uint8)
     group = regional(group, height, lat, lon, np.full(len(lon), WC["crop"], np.uint8), u)
+    group = np.where(ol, G_OLIVE, group).astype(np.uint8)
     return Items(lon, lat, height, (0.12 * height + 1.0).astype(np.float32),
                  np.full(len(lon), KIND_TREE, np.uint8), group, rank, yaw, np.ones(len(lon), np.float32))
 
@@ -2188,16 +2288,23 @@ def _mask_corners(road_cells, masks, chm, bounds, urban=None, widths=None, grow=
         return
     try:
         pads = roadcorners.pads(cells, urban, widths, lonlat_bounds=tuple(bounds), grow=grow)
+        noses = roadcorners.island_noses(cells, urban, widths, lonlat_bounds=tuple(bounds))
     except Exception as e:      # (the roads' masks alone; the cell not kept: the build's scope, Vegetation._load)
         log.debug("vegetation: road corners: %s: %s", type(e).__name__, e)
         revisit.fault(here=True)
         return
-    if not pads:
-        return
-    feats = mapgeom.build("roadcorners", np.array([str(i) for i in range(len(pads))]),
-                          [(mapgeom.POLYGON, [[np.c_[lo, la]]]) for la, lo in pads])
-    for m in masks:
-        _mask_polys(feats, m, chm, 0.0)
+
+    def polygons(rings):
+        return mapgeom.build("roadcorners", np.array([str(i) for i in range(len(rings))]),
+                             [(mapgeom.POLYGON, [[np.c_[lo, la]]]) for la, lo in rings])
+    for m in masks if pads else ():
+        _mask_polys(polygons(pads), m, chm, 0.0)
+    if noses:       # (between a small island's kerb and the roads round it: a palm stood there, Irvine, GitHub #2141)
+        loops, kerbs = np.zeros(masks[0].shape, bool), np.zeros(masks[0].shape, bool)
+        _mask_polys(polygons([loop for loop, _ in noses]), loops, chm, 0.0)
+        _mask_polys(polygons([kerb for _, kerb in noses]), kerbs, chm, 0.0)
+        for m in masks:
+            m |= loops & ~kerbs
 
 
 DECK_CLEAR_M = 2.0          # m past a bridge deck's edge (its sidewalks and parapets) no tree stands
@@ -2440,7 +2547,8 @@ def tile_items(frame, tx, ty, veg, cell_ready, elev, sea=None, as_json=False, ra
     if len(it) == 0:
         return _no_items(as_json, clat, clon)
     _, _, z = frame.geodetic_to_enu(it.lat, it.lon, zg)
-    z = _sink_rocks(frame, it, e, n, np.asarray(z, np.float64), elev)
+    z = _seat_steep(frame, it, e, n, np.asarray(z, np.float64), elev)
+    z = _sink_rocks(frame, it, e, n, z, elev)
     it, z = _fit_cliffs(frame, it, e, n, z, elev)
     return _tile_rows(it, e, n, z, _vine_tilt(frame, it, e, n, elev), as_json, clat, clon)
 
@@ -2480,7 +2588,8 @@ def geo_tile_items(gx, gy, veg, cell_ready, elev, sea=None, as_json=False, raw=N
     if len(it) == 0:
         return _no_items(as_json, clat, clon), 0.0
     _, _, z = frame.geodetic_to_enu(it.lat, it.lon, zg)
-    z = _sink_rocks(frame, it, e, n, np.asarray(z, np.float64), elev)
+    z = _seat_steep(frame, it, e, n, np.asarray(z, np.float64), elev)
+    z = _sink_rocks(frame, it, e, n, z, elev)
     it, z = _fit_cliffs(frame, it, e, n, z, elev)
     pivot = round(float(np.median(z)), 2)
     return _tile_rows(it, e, n, z, _vine_tilt(frame, it, e, n, elev), as_json, clat, clon), pivot
@@ -2549,6 +2658,35 @@ ROCK_SINK = 0.35            # a rock sinks this share of its height per unit of 
 ROCK_SINK_MAX = 0.6         # ... up to this share: on a steep slope its downhill side stood clear of the ground and
                             # its flat underside showed (Stelvio pass, the user's report 2026-10-17)
 SLOPE_STEP_M = 1.5
+
+
+SEAT_HALF_M = 1.0           # m: half a square the terrain is drawn in (heightmap: 2 m) ...
+SEAT_STEEP_M = 0.6          # ... whose corners differ by more than this (a slope over some 20 %): there a tree is seated
+SEATED_NOT = (G_ROCK, G_DESERT_ROCK, G_VINE, G_VINE_ROW, G_CLIFF)       # (each fitted to the ground by its own rule)
+
+
+def _seat_steep(frame, it, e, n, z, elev):
+    """z with the trees and bushes on steep ground no higher than the terrain's drawn squares can be under them
+    (earthfast vegseat.rs: at the top of a face they hung in the air). An older native module: z as it is."""
+    _ef = fast._ef
+    if not hasattr(_ef, "veg_seat"):
+        return z
+    k = np.flatnonzero(~np.isin(it.group, SEATED_NOT))
+    if not len(k):
+        return z
+
+    def heights(pts):
+        la, lo, _ = frame.enu_to_geodetic(pts[:, 0], pts[:, 1], np.zeros(len(pts)))
+        return np.ascontiguousarray(frame.geodetic_to_enu(la, lo, np.asarray(elev(la, lo), np.float64))[2], np.float64)
+    ek, nk = np.ascontiguousarray(e[k], np.float64), np.ascontiguousarray(n[k], np.float64)
+    corners = heights(_ef.veg_seat_probes(ek, nk, SEAT_HALF_M, False))
+    s = _ef.veg_seat_steep(corners, SEAT_STEEP_M)
+    if not len(s):
+        return z
+    z = z.copy()
+    z[k] = _ef.veg_seat(np.ascontiguousarray(z[k], np.float64), s, corners,
+                        heights(_ef.veg_seat_probes(ek[s], nk[s], SEAT_HALF_M, True)))
+    return z
 
 
 def _sink_rocks(frame, it, e, n, z, elev):

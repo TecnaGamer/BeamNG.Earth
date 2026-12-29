@@ -641,6 +641,20 @@ do
     'a late completion notification cannot re-enable disabled Autodrive')
 end
 
+-- PR #1453: the map says that Autodrive is on but has nothing to drive (status().autodriveWaiting)
+do
+  local f = fixture()
+  T.check(f.gps.autodrive() and not f.gps.status().autodriveWaiting, 'driving: not waiting')
+  f.healthy = false; f:step()
+  T.check(f.gps.status().autodriveWaiting == true, 'the world server away: waiting')
+  f.healthy = true; f:step()
+  T.check(not f.gps.status().autodriveWaiting, 'back: driving again')
+  f.gps.onAiRouteDone(1)
+  T.check(f.gps.status().autodriveWaiting == true, 'the end of the loaded road: waiting for more')
+  f.gps.setAutodrive(false)
+  T.check(f.gps.status().autodriveWaiting == nil, 'off: not waiting')
+end
+
 -- Projected road endpoints still count when the final target is below the road on a slope.
 do
   local f = fixture({ 'w', 'j', { pos = { x = 199.8, y = 0, z = 2.994 }, linkCount = 2 },
@@ -1025,6 +1039,18 @@ do
   T.check(math.abs(f.vehicleGraph.j.s.speedLimit / mph - 70) < 1e-8, 'live negative offset reduces cruise speed')
   f.gps.setAutodrive(false)
   T.check(math.abs(f.vehicleGraph.j.s.speedLimit / mph - 75) < 1e-8, 'disabling through GE restores vehicle limits')
+end
+-- The 3D map far away with the physics running on (BeamMP takes no pause): the car stands until the map is back.
+do
+  local f = fixture()
+  T.check(#f.drives > 0 and f.modes[#f.modes] ~= 'stop', 'driving')
+  local drives = #f.drives
+  beamngEarth_core.carPlace = function() return { lat = 0, lon = 0 } end
+  for _ = 1, 5 do f:step() end
+  T.check(f.modes[#f.modes] == 'stop' and #f.drives == drives, 'the map far away: held, no new path')
+  beamngEarth_core.carPlace = nil
+  for _ = 1, 3 do f:step() end
+  T.check(#f.drives > drives and f.gps.status().autodrive, 'back at the car: it drives on')
 end
 os.clock, package.loaded['beamngEarth/navgraph'] = savedClock, savedNav
 T.done('test_gps_autodrive')

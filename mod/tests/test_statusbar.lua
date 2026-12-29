@@ -100,4 +100,14 @@ do
   T.check(sb.text() == sb.compose(sb.location(), nil, nil) and sb.text() ~= a, 'after a failed compose: the new text')
   sb.reset()
 end
+-- the City HUD app shows the place with the bar off too: it is still asked for
+do
+  sb.reset()
+  sb.enabled = false
+  T.check(sb.request(1, { lat = 1, lon = 1 }, true) == nil, 'the bar off, no app: not asked')
+  local q = sb.request(1, { lat = 1, lon = 1 }, true, true)
+  T.check(q ~= nil and q.online == true, 'the bar off, the app there: asked')
+  sb.enabled = true
+  sb.reset()
+end
 T.done('test_statusbar')

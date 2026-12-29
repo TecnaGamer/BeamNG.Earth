@@ -1120,7 +1120,7 @@ class Integration(unittest.TestCase):
             return {"elevation": 2, "hourly": {"time": [t-3600, t], "temperature_2m": [1, 1], "precipitation": [0, 0]}}
         svc = snow.Service(clock=mock.Mock(side_effect=AssertionError("read UTC twice")),
                            fetch=mock.Mock(side_effect=[data(utc-3600), data(utc), data(utc)]))
-        svc.window = (0, 1)
+        svc.window = (0, 0)
         rs = roadstate.RoadState(svc, None, field="", clock=lambda: 0)
         self.assertIsNone(rs._forcing((0, 0), utc+3599))
         self.assertFalse(svc.cache)
@@ -1133,15 +1133,16 @@ class Integration(unittest.TestCase):
         import snow
         utc = 1800000000
         def data(start):
-            times = list(range(start, start + 6 * 3600, 3600))
+            times = list(range(start, start + 8 * 3600, 3600))
             return {"elevation": 0, "hourly": {"time": times, "temperature_2m": [t//3600 % 24 for t in times],
-                                                "precipitation": [0]*6}}
+                                                "precipitation": [0]*8}}
         svc = snow.Service(fetch=mock.Mock(side_effect=[data(utc-4*3600), data(utc-3*3600)]))
         svc.local_roads, svc.window = True, (2, 2)
         left = svc.forcing(0, 0, now=utc+3599)
         right = svc.forcing(1, 1, now=utc+3599)
         self.assertEqual(left[1], right[1])
         np.testing.assert_array_equal(left[0], right[0])
+        self.assertEqual([(t - utc) // 3600 for t in left[1]], [-2, -1, 0, 1, 2])
 
     def test_landcover_lookup_completion_is_atomic(self):
         import surface
@@ -1205,7 +1206,7 @@ class Integration(unittest.TestCase):
     def test_rollover_banks_from_outgoing_oldest_row(self):
         import snow
         recs, _, z = roadstate.synth_records("snowline", 100)
-        storm = np.repeat(recs[:1], 248, axis=0)
+        storm = np.repeat(recs[:1], 249, axis=0)
         for col in ("F_T2M", "F_TD", "F_TSURF"):
             storm[:, snow.F[col]] = -1200
         storm[:, snow.F["F_PRECIP"]] = 0
@@ -1213,8 +1214,8 @@ class Integration(unittest.TestCase):
         cell = (45., 0.)
         start = Tick.UTC - 241*3600
         def forcing(lat, lon, now=None, paired=False):
-            end = (now-start)//3600 + 6
-            begin = end - 246 - int(paired)
+            end = (now-start)//3600 + 7
+            begin = end - 247 - int(paired)
             times = list(range(start+begin*3600, start+end*3600, 3600))
             return storm[begin:end], times, z, lat, lon
         rs = roadstate.RoadState(types.SimpleNamespace(forcing=forcing), None, field="")

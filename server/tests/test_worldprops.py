@@ -349,6 +349,22 @@ class WorldPropsTest(unittest.TestCase):
         self.assertAlmostEqual(abs(local_y[1]), 1.0, places=2)
         self.assertAlmostEqual(boxes[0][6], wp.CONT_H, places=2)
 
+    def test_a_yard_across_two_tiles_has_each_container_once(self):
+        def boxes_of(cy):
+            md = self.md()
+            md.layers["land_use"] = feats("land_use", [
+                ("yard", box(40.0, cy, 36.0, 72.0), {"class": "industrial", "tags": ""})], mg.POLYGON)
+            md.layers["buildings"] = None
+            out = []
+            for ty in (0, 1):
+                got = self.by(wp.tile_props(FRAME, 0, ty, md, elev)[0], "container")
+                out.append(sorted((round(r[1], 2), round(r[2], 2)) for r in got))
+            return out
+        whole, cut = boxes_of(200.0), boxes_of(256.0)
+        self.assertFalse(whole[1])
+        self.assertTrue(cut[0] and cut[1])
+        self.assertFalse(set(cut[0]) & set(cut[1]))
+
     def test_billboard_faces_the_road(self):
         rows, _ = self.rows()
         signs = self.by(rows, "billboard")
@@ -380,3 +396,19 @@ class WorldPropsTest(unittest.TestCase):
         self.assertAlmostEqual(barns[0][3], 5.0 + wp.BARN_LIFT, delta=0.05)
         yaw = math.radians(barns[0][4])
         self.assertAlmostEqual(abs(math.cos(yaw)), 1.0, places=2)
+
+
+class LayerTest(unittest.TestCase):
+    """_layer: each id over the cells once, the first cell's."""
+
+    def test_rows_not_in_an_earlier_cell(self):
+        def layer(ids):
+            return mg.build("buildings", np.array(ids), [(mg.POLYGON, [[_ll(box(9.0 * k, 0.0, 4.0, 4.0))]])
+                                                         for k in range(len(ids))])
+        cells = {"a": layer(["b1", "b2", "b3"]), "gap": None, "b": layer(["b2", "b4", "b5"]),
+                 "c": layer(["b1", "b5"]), "d": layer(["b6", "b7"]), "e": layer(["b0", "b4", "b7", "b9"])}
+        md = type("M", (), {"cell": lambda self, key, layers=None, kind=None:
+                            type("C", (), {"layers": {"buildings": cells[key]}})()})()
+        got = wp._layer(md, list(cells), "buildings")
+        self.assertEqual([(next(k for k, v in cells.items() if v is f), None if r is None else r.tolist())
+                          for f, r in got], [("a", None), ("b", [1, 2]), ("d", None), ("e", [0, 3])])

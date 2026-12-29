@@ -88,6 +88,27 @@
     {"id": "speed.pl_110", "group": "speed", "shape": "circle", "cell": 103},
     {"id": "speed.pl_120", "group": "speed", "shape": "circle", "cell": 104},
     {"id": "speed.pl_130", "group": "speed", "shape": "circle", "cell": 105},
-    {"id": "speed.pl_140", "group": "speed", "shape": "circle", "cell": 106}
+    {"id": "speed.pl_140", "group": "speed", "shape": "circle", "cell": 106},
+    {"id": "warn.roundabout_bg", "shape": "tri_up", "group": "warning", "cell": 107},
+    {"id": "mand.roundabout_bg", "shape": "circle", "group": "mandatory", "cell": 108},
+    {"id": "info.crossing_bg", "shape": "square", "group": "information", "cell": 109},
+    {"id": "speed.bg_20", "shape": "circle", "group": "prohibition", "cell": 110},
+    {"id": "speed.bg_30", "shape": "circle", "group": "prohibition", "cell": 111},
+    {"id": "speed.bg_40", "shape": "circle", "group": "prohibition", "cell": 112},
+    {"id": "speed.bg_50", "shape": "circle", "group": "prohibition", "cell": 113},
+    {"id": "speed.bg_60", "shape": "circle", "group": "prohibition", "cell": 114},
+    {"id": "speed.bg_70", "shape": "circle", "group": "prohibition", "cell": 115},
+    {"id": "speed.bg_80", "shape": "circle", "group": "prohibition", "cell": 116},
+    {"id": "speed.bg_90", "shape": "circle", "group": "prohibition", "cell": 117},
+    {"id": "speed.bg_100", "shape": "circle", "group": "prohibition", "cell": 118},
+    {"id": "speed.bg_110", "shape": "circle", "group": "prohibition", "cell": 119},
+    {"id": "speed.bg_120", "shape": "circle", "group": "prohibition", "cell": 120},
+    {"id": "speed.bg_130", "shape": "circle", "group": "prohibition", "cell": 121},
+    {"id": "speed.bg_140", "shape": "circle", "group": "prohibition", "cell": 122},
+    {"id": "info.motorway_bg", "shape": "square", "group": "information", "cell": 123},
+    {"id": "info.motorway_end_bg", "shape": "square", "group": "information", "cell": 124},
+    {"id": "info.living_street_bg", "shape": "square", "group": "information", "cell": 125},
+    {"id": "info.living_street_end_bg", "shape": "square", "group": "information", "cell": 126},
+    {"id": "info.tunnel_bg", "shape": "square", "group": "information", "cell": 127}
   ]
 }
