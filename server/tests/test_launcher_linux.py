@@ -929,7 +929,7 @@ class ShaderStoreTest(unittest.TestCase):
         self.mod("db.json", '{"header":{"version":1.1},"mods":{%s}}' % ",".join(
             f'"{m}":{{"active":{"false" if m in self.off else "true"}}}' for m in ("player", "r", "theirs")))
 
-    def session(self, argv, during=None, seconds=222.5, end=True, store=True, skip_line=True, ready=True, ago=READY):
+    def session(self, argv, during=None, seconds=222.5, end=True, store=True, ready=True, ago=READY):
         """What a game started with argv does in the user folder. ago: s since it started, by its log, when it writes
         all this (a file's change time cannot be made up)."""
         for old, new in (("beamng.2.log", "beamng.3.log"), ("beamng.1.log", "beamng.2.log"),
@@ -940,7 +940,7 @@ class ShaderStoreTest(unittest.TestCase):
         when = time.strftime("%Y-%m-%d %H:%M:%S +0000", time.gmtime(time.time() - ago))
         with open(os.path.join(self.user, "beamng.log"), "w") as log:       # (a second game renames it, we write on)
             log.write(f"  0.00008|D|logging| -- Log started - v 0.41.0.0 - x64 - build {self.sessions} - {when} -----\n")
-            if F in argv and skip_line:
+            if F in argv:
                 log.write(f"  0.56893|I|shaderCache| {F}: skipping shader cache load, all shaders will be recompiled\n")
             if ready:
                 log.write(f"  {self.READY}|D|GELua.core_modmanager.initDB| Notification : took 0.3ms to callback\n")
@@ -956,8 +956,9 @@ class ShaderStoreTest(unittest.TestCase):
                                             "D|GELua.main| the last line before it broke off\n"))
 
     def start(self, code=0, seen=True, alive=(False, False), options=(), direct=False, user=None, game=None, env=None,
-              **session):
-        """One whole start and end. -> the flag was passed. alive: a game runs before the spawn / after the end."""
+              polls=(), **session):
+        """One whole start and end. -> the flag was passed. alive: a game runs before the spawn / after the end. polls:
+        what the launcher's wait sees, (our process runs, the games' process ids) one after another."""
         user, exe = user or self.user, os.path.join(game or self.game, "BinLinux", "BeamNG.drive.x64")
         time.sleep(0.01)        # (a file's time moves in steps of a few ms)
         argvs, running = [], [True]
@@ -987,7 +988,12 @@ class ShaderStoreTest(unittest.TestCase):
             got = launcher.start_game(False, user_dir=user, steam_args=({}, [], list(options)), launch=launch,
                                       shaders=self.shaders)
             self.assertIs(got, proc)
+            self.assertFalse(os.path.exists(self.store + ".bnge-aside"), "28 MB of no use")
             self.session(argvs[0], **session)
+            for running[0], pids in polls:
+                with mock.patch.object(launcher, "game_pids", return_value=pids), \
+                        mock.patch.object(launcher, "game_alive", return_value=bool(pids)):
+                    self.assertEqual(self.shaders.alive(), bool(pids))
             running[0] = False
             if seen:
                 self.shaders.ended(proc)
@@ -1180,8 +1186,7 @@ class ShaderStoreTest(unittest.TestCase):
             self.session([])
 
         def empty():
-            if os.path.exists(self.store):
-                open(self.store, "w").close()
+            self.put(self.user, "temp/shaders/shaders.vk.db", "")
 
         cases = {
             "crashed": ("with code 1", {"code": 1, "end": False}),
@@ -1189,10 +1194,11 @@ class ShaderStoreTest(unittest.TestCase):
             "killed in the runtime": ("with code 137", {"code": 137}),
             "exit code unknown": ("not known", {"code": None}),
             "crashed with code 0": ("does not end with its own shutdown", {"end": False}),
-            "closed early": ("closed early", {"seconds": 30.0}),
-            "the store not written": ("did not write its shader store", {"store": False}),
+            "the store not written": ("left no shader store", {"store": False}),
             "an empty store": ("left no shader store", {"store": False, "during": empty}),
-            "the flag not honoured": ("does not say that it skipped", {"skip_line": False}),
+            "another profile's game writes the same store after ours": (
+                "another game ran meanwhile", {"polls": [(True, [7]), (False, [9]), (False, [9]), (False, [])]}),
+            "... beside ours": ("another game ran meanwhile", {"polls": [(True, [7, 9]), (True, [7, 9]), (True, [7])]}),
             "no mod start-up in the log": ("does not show its mods", {"ready": False}),
             "a second game ran meanwhile": ("another game was started", {"during": second_game}),
             "a second game still runs": ("another game still runs", {"alive": (False, True)}),
@@ -1212,6 +1218,102 @@ class ShaderStoreTest(unittest.TestCase):
                 self.assertIn(why or "", "".join(self.said))
                 self.assertFalse(os.path.exists(self.stamp), "no record of it")
                 self.assertTrue(self.start(), self.shaders.why)
+
+    def test_what_the_wait_sees_of_a_plain_start(self):
+        self.good(polls=[(True, []), (True, [7]), (True, [7, 8]), (True, [7]), (True, [7]), (False, []), (False, [])])
+        self.assertFalse(self.start(), "a process splitting off for a moment is no second game")
+
+    def test_the_old_store_is_gone_before_the_game_starts(self):
+        """So nothing has to be argued from file times: a store there after a start with the flag was written in it."""
+        def look():
+            self.assertFalse(os.path.exists(self.store))
+            self.assertTrue(os.path.exists(os.path.join(self.user, "temp", "shaders", "pipelinecache.vk.db")))
+
+        self.good()
+        self.put(self.user, "temp/shaders/pipelinecache.vk.db", "pipelines")
+        self.mod("player.zip", "p2")
+        self.assertTrue(self.start(during=look, store=False))
+        self.assertIn("left no shader store", self.said[-1])
+        self.assertTrue(self.start(during=look))
+        self.assertFalse(self.start(during=lambda: self.assertTrue(os.path.exists(self.store))))
+
+    def test_a_start_that_fails_leaves_steams_store_alone(self):
+        """The direct start ends at once and Steam starts the game instead, at every start of some players: it finds
+        its store as before, and nothing is recorded."""
+        exe = os.path.join(self.game, "BinLinux", "BeamNG.drive.x64")
+        inst = launcher.gameinstall.Install(self.game, "steam", "steam")
+        direct = launcher.gameinstall.Launch(inst, "native", os.path.dirname(self.user), "direct", "direct", exe)
+        there = []
+
+        def steam(*a):
+            there.append(os.path.exists(self.store))
+
+        for popen in (mock.Mock(return_value=mock.Mock(poll=lambda: 1, returncode=1)), mock.Mock(side_effect=OSError("x"))):
+            for launch in (None, direct):
+                self.put(self.user, "temp/shaders/shaders.vk.db", "Steam's")
+                with self.subTest(popen=popen, launch=launch), \
+                        mock.patch.object(launcher, "IS_WIN", False), \
+                        mock.patch.object(launcher.apppaths, "saved_game_dir", return_value=None), \
+                        mock.patch.object(launcher, "linux_game_exe", return_value=exe), \
+                        mock.patch.object(launcher, "sandboxed_game", return_value=False), \
+                        mock.patch.object(launcher, "steam_running", return_value=True), \
+                        mock.patch.object(launcher, "steam_runtime", return_value=None), \
+                        mock.patch.object(launcher, "under_gamescope", return_value=False), \
+                        mock.patch.object(launcher, "DIRECT_FAIL_S", 1), \
+                        mock.patch.object(launcher, "row"), mock.patch.object(launcher, "say"), \
+                        mock.patch.object(launcher, "problem"), \
+                        mock.patch.object(launcher, "game_alive", return_value=False), \
+                        mock.patch.object(launcher, "steam_launch", side_effect=steam), \
+                        mock.patch.object(launcher.subprocess, "Popen", popen):
+                    there.clear()
+                    try:
+                        launcher.start_game(False, user_dir=self.user, launch=launch,
+                                            shaders=launcher.ShaderStore(self.user))
+                    except (OSError, SystemExit):
+                        there.append(True)
+                    self.assertEqual(there, [True])
+                    with open(self.store) as f:
+                        self.assertEqual(f.read(), "Steam's")
+                    self.assertFalse(os.path.exists(self.store + ".bnge-aside"))
+
+    def test_the_folder_the_game_really_uses(self):
+        """-userpath names the parent, the game takes "current" in it: a link there, a folder of an older version, or a
+        -userpath in Steam's launch options."""
+        base, real = os.path.dirname(self.user), os.path.join(self.root, "disk", "profile")
+        other = os.path.join(self.root, "disk", "other")
+        shutil.copytree(self.user, other)
+        os.renames(self.user, real)
+        os.makedirs(base)
+        os.symlink(real, self.user)
+        self.good()
+        self.assertFalse(self.start(), f"{self.shaders.why} {self.said}")
+        # (the player gave the real folder itself; "current" points to another profile now)
+        old = os.path.join(base, "0.41")
+        os.symlink(real, old)
+        self.assertFalse(self.start(user=old), "still the same folder")
+        os.remove(self.user)
+        os.symlink(other, self.user)
+        self.assertTrue(self.start(user=old, store=False))
+        self.assertIn("another user folder", self.shaders.why)
+        os.remove(self.user)
+        os.symlink(real, self.user)
+        self.good()
+        elsewhere = os.path.join(self.root, "elsewhere", "current")
+        shutil.copytree(other, elsewhere)
+        self.assertTrue(self.start(options=["-userpath", os.path.dirname(elsewhere)]))
+        self.assertIn("another user folder", self.shaders.why)
+
+    def test_a_linked_store_folder(self):
+        """Two profiles with one temp/shaders between them: always the flag, nothing touched there."""
+        shared = os.path.join(self.root, "shared")
+        self.good()
+        os.rename(os.path.dirname(self.store), shared)
+        os.symlink(shared, os.path.dirname(self.store))
+        before = sorted(os.listdir(shared))
+        for _ in range(2):
+            self.assertTrue(self.start(store=False))
+            self.assertIn("temp/shaders is a link", self.shaders.why)
+            self.assertEqual(sorted(os.listdir(shared)), before)
 
     def test_an_end_counts_once(self):
         self.good()
@@ -1259,7 +1361,7 @@ class ShaderStoreTest(unittest.TestCase):
             "stamp empty": lambda: text(lambda t: ""),
             "stamp half written": lambda: text(lambda t: t[:len(t) // 2]),
             "stamp without its last letter": lambda: text(lambda t: t[:-1]),
-            "another version": lambda: text(lambda t: t.replace("stamp 1", "stamp 2")),
+            "another version": lambda: text(lambda t: t.replace("stamp 2", "stamp 1")),
             "stamp not text": lambda: text(lambda t: "\0" * 4000),
             "stamp is a folder": lambda: (os.remove(self.stamp), os.mkdir(self.stamp)),
         }

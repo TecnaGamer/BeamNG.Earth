@@ -1950,7 +1950,7 @@ class RunFlagTest(unittest.TestCase):
         popens, rows, ended = [], [], []
         self.order = []         # (what is stopped and recorded at the end)
 
-        def wait_for_game(proc, server):
+        def wait_for_game(proc, server, alive=None):
             if session is not None:
                 session(popens[0])
                 ended.append(True)

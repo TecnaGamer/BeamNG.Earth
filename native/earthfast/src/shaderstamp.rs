@@ -61,10 +61,17 @@ fn shader_stamp_forget(user: PathBuf) -> PyResult<()> {
     Ok(core::forget(&user)?)
 }
 
+/// Some seconds after the spawn: the game runs, or it does not and Steam starts it instead.
+#[pyfunction]
+fn shader_stamp_started(user: PathBuf, runs: bool) -> PyResult<()> {
+    Ok(core::started(&user, runs)?)
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("SHADER_STAMP_ABI", 1)?;
     m.add_function(wrap_pyfunction!(shader_stamp_begin, m)?)?;
     m.add_function(wrap_pyfunction!(shader_stamp_end, m)?)?;
     m.add_function(wrap_pyfunction!(shader_stamp_forget, m)?)?;
+    m.add_function(wrap_pyfunction!(shader_stamp_started, m)?)?;
     Ok(())
 }

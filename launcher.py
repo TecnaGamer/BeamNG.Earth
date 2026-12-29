@@ -1674,11 +1674,13 @@ SHADER_WALK_END_S = 20.0    # ... after the game's end, where nobody waits for i
 class ShaderStore:
     """One start's answer to "may the game load its shader store": left_out (the flag is not passed) and why, one plain
     sentence. Any doubt or error passes the flag. native_game_argv asks before the spawn (it takes the last start's
-    record away), ended() records this start when it ended well and nothing changed meanwhile."""
+    record away and, when the flag is passed, the store itself, which the game would not read), started() says whether
+    the game then ran, ended() records this start when it ended well and nothing changed meanwhile."""
 
     def __init__(self, user_dir):
         self.user_dir, self.left_out, self.why = user_dir, False, "nothing was checked"
-        self._what = self._before = None
+        self._what = self._before = self._proc = None
+        self._games, self._other, self._aside = set(), False, False
 
     @staticmethod
     def _native():
@@ -1703,9 +1705,32 @@ class ShaderStore:
                           list(skypatch.PATCHED), [*gpu, "", *prefix, exe, "", *options], libs)
             self.left_out, self.why, self._before = native.shader_stamp_begin(
                 self._what, game_alive() is False, SHADER_WALK_S)
+            self._aside = not self.left_out
         except Exception as e:      # (never in the way of a start)
             self.left_out, self.why = False, f"the check failed ({type(e).__name__}: {e})"
         return self.left_out
+
+    def started(self, proc):
+        """The start as watched for a moment: proc runs, or (None, or ended) it failed. The old store goes for good, or
+        back to its place: Steam then starts the game without the flag, as if this launcher had not tried."""
+        runs = proc is not None and proc.poll() is None
+        self._proc = proc if runs else None
+        if self._aside:
+            self._aside = False
+            try:
+                self._native().shader_stamp_started(self.user_dir, runs)
+            except Exception:       # (its place is a link: nothing was taken away. Else the game builds its shaders)
+                pass
+
+    def alive(self):
+        """game_alive for wait_for_game. Notes a game that is not this start's (it could write this store too): one there
+        after ours has ended, or two at once at two looks (a process just splitting off is no second game)."""
+        over = self._proc is not None and self._proc.poll() is not None
+        seen, games = game_alive(), set(game_pids() or ())
+        if (over and seen is not False) or len(games & self._games) > 1:
+            self._other = True
+        self._games = games
+        return seen
 
     def ended(self, proc):
         """After the game's end, seen by this launcher: record this start for the next one. Says why when it cannot."""
@@ -1713,8 +1738,8 @@ class ShaderStore:
         if proc is None or before is None:
             return
         try:
-            why = self._native().shader_stamp_end(self._what, before, proc.poll(), game_alive() is False,
-                                                  SHADER_WALK_END_S)
+            why = "another game ran meanwhile" if self._other else self._native().shader_stamp_end(
+                self._what, before, proc.poll(), game_alive() is False, SHADER_WALK_END_S)
         except Exception as e:
             why = f"{type(e).__name__}: {e}"
         if why:
@@ -1733,7 +1758,12 @@ def native_game_argv(prefix, exe, options, shaders=None, env=None):
 
 def _spawn_native_game(argv, shaders=None, **kw):
     """subprocess.Popen of a native_game_argv argv, the process marked as started with the flag or not (the run's row)."""
-    proc = subprocess.Popen(argv, **kw)
+    try:
+        proc = subprocess.Popen(argv, **kw)
+    except OSError:
+        if shaders is not None:
+            shaders.started(None)
+        raise
     proc.bnge_shader_flag = shaders is None or not shaders.left_out
     return proc
 
@@ -1834,6 +1864,8 @@ def start_game(use_gcpatch, build="native", gfx="", user_dir=None, steam_args=({
                 if proc.poll() is not None:
                     break
                 time.sleep(1)
+            if shaders is not None:
+                shaders.started(proc)
             if proc.poll() is None:
                 return proc
             say(f"the direct start ended (code {proc.returncode}); starting the game through Steam instead")
@@ -1902,6 +1934,8 @@ def direct_start(launch, use_gcpatch=False, game_args=(), user_dir=None, steam_a
         if proc.poll() is not None:
             break
         time.sleep(1)
+    if shaders is not None:
+        shaders.started(proc)
     if proc.poll() is None:
         return proc
     hint = {"epic": "Open the Epic Games Launcher, start BeamNG.drive from your library once, then start BeamNG.Earth "
@@ -2057,11 +2091,12 @@ def server_stopped_text(server, code):
     return _launch_crash().launch_stopped_text(server, code, signal.Signals, localized_prompt, t)
 
 
-def wait_for_game(proc, server=None):
-    """Follow the actual game, with bounded failed startup and cleanup when our server exits."""
+def wait_for_game(proc, server=None, alive=None):
+    """Follow the actual game, with bounded failed startup and cleanup when our server exits. alive: instead of
+    game_alive (ShaderStore.alive, which also notes other games)."""
     timing = GAME_START_S, GAME_GONE_S, WINDOWS_GAME_GONE_S, GAME_RESTART_WINDOW_S, GAME_CLOSED_S
     return _game_lifecycle().game_wait(
-        proc, server, IS_WIN, timing, time.monotonic, time.sleep, game_alive, game_launcher_running,
+        proc, server, IS_WIN, timing, time.monotonic, time.sleep, alive or game_alive, game_launcher_running,
         server_stopped_text, say)
 
 
@@ -3180,7 +3215,7 @@ def run(args):
         say()
         say(t("launcher.game.freeroam"))
         say()
-        if wait_for_game(proc, server):
+        if wait_for_game(proc, server, shaders.alive if shaders is not None else None):
             row(t("launcher.label.game"), t("launcher.game.closed"))
             closed = True
     finally:
