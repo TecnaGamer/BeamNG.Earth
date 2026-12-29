@@ -683,11 +683,13 @@ fn pair1(st: &mut Pt, g: &Seg, q: &Pre, p: &Prm, far1: f64) {
     }
     // (nor does a built road that runs along an approach and lies lower take the lanes of the approach that the point lies
     // deeper in: two carriageways 9.4 m apart whose widths lie over each other, the one coming down from its bridge had
-    // its inner lane 0.65 m under the deck's end, GitHub #1371. At the deck's end alone, running out to ARANK_NEAR_M)
+    // its inner lane 0.65 m under the deck's end, GitHub #1371. Whole at the deck's end, evenly less up to ARANK_NEAR_M
+    // before it: given up over the last 6 m of those, it left a hump of 0.3 m in the street there, Perth, #514)
     if !g.open && !st.hopen && g.rk >= RANK_BUILT && st.aid >= 0 && st.aid != g.rid && st.aend < ARANK_NEAR_M && target < st.ahz {
         let c = ((g.abx * st.adx + g.aby * st.ady) / g.len.max(1e-9)).abs();
+        let far = st.aend / ARANK_NEAR_M;       // (far / (2 - far): two roads of one weight, the height then changes evenly)
         yf = yf.max(smooth((c - 0.866) / (0.966 - 0.866)) * smooth((st.ahz - target - ARANK_DZ_M) / ramp)
-                    * smooth(0.5 * (d - q.rh - st.adeep)) * smooth(-st.adeep / ramp) * smooth(2.0 * (1.0 - st.aend / ARANK_NEAR_M)));
+                    * smooth(0.5 * (d - q.rh - st.adeep)) * smooth(-st.adeep / ramp) * (1.0 - far / (2.0 - far)));
     }
     if w > 0.0 && !drop && yf < 1.0 && !(d > hs && ahead < side && target < st.top - p.wall_cut) {
         let w = w * (1.0 - yf);
@@ -1356,9 +1358,12 @@ mod tests {
         let beside = |lead: bool, dx: f64, pts: &[[f64; 2]]| {
             two([([0.0, -60.0], [0.0, 0.0], 2.0, lead, 1), ([9.4 - 60.0 * dx, -60.0], [9.4 + 60.0 * dx, 60.0], 0.2, false, 3)], rk, 0.0, pts)
         };
-        let lane = [[2.4, -1.0], [3.4, -1.0], [3.4, -4.0]];
+        let lane = [[2.4, -1.0], [3.4, -1.0], [3.4, -3.0], [3.4, -5.0], [3.4, -7.0], [3.4, -9.0], [3.4, -11.0], [3.4, -13.0]];
         let z = beside(true, 0.0, &lane);
-        assert!(z.iter().all(|v| *v > 1.9), "{z:?}");
+        assert!(z[0] > 1.95 && z[1] > 1.95, "{z:?}");
+        // (#514: and comes to that height evenly over the 12 m before it, no hump where the rule ends)
+        let step: Vec<f64> = z[1..].windows(2).map(|w| w[0] - w[1]).collect();
+        assert!(step.iter().all(|v| *v > 0.0 && *v < 0.15), "{step:?}");
         assert!(beside(true, 0.0, &[[9.4, -1.0]])[0] < 0.45, "the lower one keeps its own lanes");
         // (away from a bridge as before: their ground runs over into each other's)
         let far = beside(true, 0.0, &[[3.4, -13.0]])[0];
