@@ -7030,6 +7030,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(snowlook::snow_perm_possible, m)?)?;
     m.add_function(wrap_pyfunction!(snowlook::snow_lakes_in, m)?)?;
     m.add_function(wrap_pyfunction!(snowlook::snow_ice_as_read, m)?)?;
+    m.add_function(wrap_pyfunction!(snowlook::snowlook_selftest, m)?)?;
     m.add_function(wrap_pyfunction!(fartex::dds_levels, m)?)?;
     m.add_function(wrap_pyfunction!(leafon::season_amounts, m)?)?;
     m.add_function(wrap_pyfunction!(phenology::leaf_calendar, m)?)?;

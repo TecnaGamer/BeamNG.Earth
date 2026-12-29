@@ -41,6 +41,8 @@ def winter(snow=None, on=True):
 
 ALPS = (46.55, 7.95)        # a polar / alpine Koppen class near (permanent snow possible)
 PLAINS = (40.0, -89.0)      # Illinois: none
+# snowlook/check.rs selftest(1, 8, 96) (its GOLDEN is the same number)
+LOOK_SELFTEST = 15426071681689301184
 
 
 def ramp(lo, hi, n=65, axis=0):
@@ -457,23 +459,32 @@ class LookTest(unittest.TestCase):
         self.assertLess(lake[1], 90)
         self.assertTrue(land - 40 < lake[3] and land - 25 < lake[4] < land + 40, (lake, land))
 
-    def test_no_forest_beside_a_pond_turns_white(self):
-        """A pond's cell has land too: dark forest in it, as dark as the water but green and rough, keeps its look."""
-        share = lambda j, i: np.where((j == 0) & (i == 0), 140, 0)
-        rng = np.random.default_rng(3)
-        photo = np.clip(np.array((34, 44, 32)) + rng.integers(-9, 10, (256, 256, 1)), 0, 255).astype(np.uint8)
-        with winter("real") as sc:
-            bare, frozen = (self.country(sc, share, ice, photo=photo) for ice in ((0, 0), (8, 8)))
-            self.assertLess(np.abs(frozen[0].astype(int) - bare[0]).mean(axis=2).max(), 40)
-            self.assertLess(frozen[1](0, 0), bare[1](0, 0) + 8)
+    def test_lake_selftest(self):
+        """The lakes' drawing (snowlook/check.rs): the same bytes on every platform; its copy of PARAMS is this one."""
+        ef = snowcover.fast._ef
+        self.assertEqual(ef.snowlook_selftest(1, 8, 96), LOOK_SELFTEST)
+        self.assertEqual(ef.snowlook_selftest(1, 8, 96, [float(v) for v in snowcover.PARAMS]), LOOK_SELFTEST)
+        self.assertNotEqual(ef.snowlook_selftest(2, 8, 96), LOOK_SELFTEST)
 
-            def water(dy, dx):              # (the share's 56 %: three quarters of the cell each way)
-                r, c = np.nonzero((dy == 0) & (dx == 0))
-                k = (np.abs(r - r.mean()) < 0.375 * np.ptp(r)) & (np.abs(c - c.mean()) < 0.375 * np.ptp(c))
-                got = photo.copy()
-                got[r[k], c[k]] = (36, 42, 48)
-                return got
-            self.assertGreater(self.country(sc, share, (8, 8), photo=water)[1](0, 0), 170, "its water does")
+    def test_forest_in_a_pond_s_cell(self):
+        """A pond's cell has land too. Green forest in it, and dark forest where little of the cell is water, keep their
+        look. Dark grey forest in a cell with more water is drawn as that water, open or frozen (one decision: pack_water),
+        so it turns white with its pond: the known limit of 445 m shares."""
+        dark, green = (34, 44, 32), (38, 62, 34)
+
+        def drawn(value, colour):
+            share = lambda j, i: np.where((j == 0) & (i == 0), value, 0)
+            rng = np.random.default_rng(3)
+            photo = np.clip(np.array(colour) + rng.integers(-9, 10, (256, 256, 1)), 0, 255).astype(np.uint8)
+            return [self.country(sc, share, ice, photo=photo) for ice in ((0, 0), (8, 8))]
+        with winter("real") as sc:
+            for value, colour in ((140, green), (100, green), (75, green), (75, dark), (30, dark)):
+                bare, frozen = drawn(value, colour)
+                self.assertTrue((frozen[0] == bare[0]).all(), (value, colour))
+                self.assertAlmostEqual(frozen[1](0, 0), frozen[1](0, 8), delta=6, msg="as the forest further off")
+            bare, frozen = drawn(140, dark)
+            self.assertLess(bare[1](0, 0), 45, "drawn as water when open ...")
+            self.assertGreater(frozen[1](0, 0), 170, "... so as ice when frozen")
 
     def test_s1_rows_without_ice_are_open_lakes(self):
         with winter("real") as sc:

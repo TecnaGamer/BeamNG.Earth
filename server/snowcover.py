@@ -293,9 +293,7 @@ def _pack_grids(south, west, north, east):
     try:
         if west <= east:
             # (all a render reads: past the window the photo's own water counts, and a lake's edge there is a seam)
-            # (12: a texel's share is blended of two cells, a pond's from the 1 + 8 and one more round each, a wide
-            # lake's arm's from 1 + 6 + 1: snowlook.rs PackGrid)
-            cells = int(np.ceil(RENDER_REACH * max(north - south, east - west) * winterpacks.WATER_PER_DEG)) + 12
+            cells = int(np.ceil(RENDER_REACH * max(north - south, east - west) * winterpacks.WATER_PER_DEG)) + WATER_PAD
             pad = cells / winterpacks.WATER_PER_DEG
             g = _packs.water_grid(max(south - pad, -90.0), max(west - pad, -180.0), min(north + pad, 90.0),
                                   min(east + pad, 180.0))
@@ -504,6 +502,9 @@ def without_ice(spec):
 # A render reads at most this share of its square past it (the gutter, 3 % a side, and snowlook.rs's coarse grid, a step
 # of at most a sixteenth of the texture past its last texel)
 RENDER_REACH = 0.12
+# Cells of the water share pack past that a texel's lake is told from (snowlook.rs WaterShare): it blends with the next
+# cell, that is still water by the one beside it, in a bay of up to 8 cells of an arm of 6 of a lake wide by its 3 x 3
+WATER_PAD = 1 + 1 + 8 + 6 + 1
 # Field.lake_heights: a lake is no more than this far below or above the mean ground of a map pixel (~1 km) in or near
 # its texture (a tarn under its peaks, a fjord lake under its walls); a lake farther off takes the nearest row's ice
 LAKE_RELIEF_M = 300
