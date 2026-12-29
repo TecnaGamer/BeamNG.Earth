@@ -18,7 +18,10 @@ in the revisit cache as a pre-cache's is (blockworker.prebuild_geo), so:
     when they read it from disk again (plancache.PlanCache.load);
   - nothing is swapped under the player: the game keeps what it was sent until a tile or block is built again.
 Never kept when still short (the build's own faults): tried again LATE_RETRY_S later, LATE_TRIES times at most in a
-session, however often it is noted again.
+session, however often it is noted again. A build made while the lidar of one of its cells had failed is not one of
+those tries: one such build at most, then the item waits (LATE_DOWN_S between looks, no build, no request of its own)
+until one of the failed cells is in (lidar_in: the prefetch read it after all), which also gives an item given up
+before its tries back. A cell comes in once a session, so an item's builds stay bounded with the source down for good.
 BNGE_LATE=off: none. Glue only: the builds are the road processes' own code."""
 import logging
 import math
@@ -35,6 +38,7 @@ LATE_FAR_M = 6000.0         # m: a geotile this far from the player when its tur
 LATE_PAD_M = 300.0          # m round a geotile whose cells' lidar is waited for (its roads' neighbours: CLIP_PAD_M ...)
 LATE_POLL_S = 2.0           # s between looks when nothing is due
 LATE_WAIT_S = 5.0           # s before a geotile whose lidar is not in yet is looked at again
+LATE_DOWN_S = 15.0          # s between looks at an item whose lidar failed (built without it once already)
 LATE_MAX = 600              # items queued at most (the nearest kept), and items whose tries are remembered
 LATE_SCAN_S = 10.0          # s between looks for the run's plan cells made short (scan)
 CELL_FIRST_M = 500.0        # m: a cell's plans before a geotile this much nearer (the blocks and tiles read them)
@@ -66,6 +70,7 @@ class LateWork:
         self.where = None           # item -> m from the player (the server's latest focus), or None
         self.q = {}                 # item -> [tries, not before (monotonic)]
         self.tried = {}             # item -> its short builds this session, latest last (gone once kept)
+        self.blind = {}             # item -> its cells whose lidar had failed at its last short build (not a try)
         self.busy = set()           # items being looked at / built now
         self.cv = threading.Condition()
         self.thread = None
@@ -125,6 +130,34 @@ class LateWork:
                     self.thread = threading.Thread(target=self._loop, name="late-work", daemon=True)
                     self.thread.start()
 
+    def lidar_in(self, cell):
+        """The prefetch read cell's lidar (any thread): the items built short while it was not there start over: due
+        now, their tries given back, queued again when they were given up."""
+        cell = tuple(int(v) for v in cell)
+        with self.cv:
+            known = set(self.tried) | set(self.blind)
+        hit = []
+        for k in known:                 # (outside the lock: the cells of an item are worked out)
+            try:
+                if any(tuple(int(v) for v in c) == cell for c in self.cells(k)):
+                    hit.append(k)
+            except Exception as e:
+                log.debug("late work: %s's cells: %s: %s", k, type(e).__name__, e)
+        for k in hit:
+            with self.cv:
+                self.tried.pop(k, None)
+                self.blind.pop(k, None)
+                if k in self.q:
+                    self.q[k] = [0, time.monotonic()]
+                    self.cv.notify()
+                    continue
+            self.note_item(k)
+
+    def pending(self, items):
+        """Is one of items queued or being built, and not only waiting for lidar that failed? (Any thread.)"""
+        with self.cv:
+            return any(k in self.busy or (k in self.q and k not in self.blind) for k in items)
+
     def _dist(self, k):
         w = self.where
         if w is None:
@@ -142,22 +175,35 @@ class LateWork:
     def ready(self, k):
         """Is the lidar of geotile k's cells in (on disk, or its read failed: the build waits for or does without
         what is left)? Cells never asked for are asked of the prefetch."""
+        return self._failed(k) is not None
+
+    def _failed(self, k):
+        """None while the lidar of one of item k's cells is still on its way (ready), else the frozenset of its cells
+        whose read failed (the prefetch reads them again by itself)."""
         prov = self.lidar
         if prov is None:
-            return True
-        waiting, todo = False, []
+            return frozenset()
+        waiting, todo, failed = False, [], set()
         for c in self.cells(k):
             if not prov.lidar_wanted(c) or prov.lidar_on_disk(c):
                 continue
             st = prov.prefetch_state(c)
-            if st in ("done", "failed"):
+            if st == "done":
+                continue
+            if st == "failed":
+                failed.add(tuple(c))
+                continue
+            if k in self.blind and tuple(c) in self.blind[k]:
+                failed.add(tuple(c))    # (failed before and being read again: no news yet)
+                if st is None:
+                    todo.append(c)
                 continue
             waiting = True
             if st is None:
                 todo.append(c)
         if todo:
             prov.prefetch(todo)
-        return not waiting
+        return None if waiting else frozenset(failed)
 
     def _pick(self):
         """The nearest geotile due and ready (under the lock), or None; the ones far behind dropped."""
@@ -199,15 +245,18 @@ class LateWork:
     def _one(self, k, tries):
         """Look at geotile k (tries builds so far): waits on, already kept, or built (outside the lock)."""
         try:
-            if not self.ready(k):
+            failed = self._failed(k)
+            down = bool(failed) and k in self.blind and self.blind[k] <= failed    # (nothing new since that build)
+            if failed is None or down:
                 with self.cv:
                     if k in self.q:
-                        self.q[k][1] = time.monotonic() + LATE_WAIT_S
+                        self.q[k][1] = time.monotonic() + (LATE_DOWN_S if down else LATE_WAIT_S)
                 return
             if self.kept(k):
                 with self.cv:
                     self.q.pop(k, None)
                     self.tried.pop(k, None)
+                    self.blind.pop(k, None)
                     if tries == 0:
                         self.stats["already"] += 1
                 return
@@ -216,7 +265,7 @@ class LateWork:
             took = time.monotonic() - t0
         except Exception as e:      # (tried again later)
             log.debug("late work: geotile %s: %s: %s", k, type(e).__name__, e)
-            ok, took = False, 0.0
+            ok, took, failed = False, 0.0, None
         with self.cv:
             self.stats["busy_s"] += took
             if ok is None:          # (could not run now: the pool gone)
@@ -226,11 +275,21 @@ class LateWork:
             if ok:
                 self.q.pop(k, None)
                 self.tried.pop(k, None)
+                self.blind.pop(k, None)
                 self.stats["kept"] += 1
                 log.info("late work: %s built again and kept (%.1f s, try %d; %d kept, %d queued)", _name(k), took,
                          tries + 1, self.stats["kept"], len(self.q))
                 return
             self.stats["short"] += 1
+            if failed:                  # (short of lidar that failed: no try of its own, built again once it is in)
+                self.blind.pop(k, None)
+                self.blind[k] = failed
+                if len(self.blind) > LATE_MAX:
+                    del self.blind[next(iter(self.blind))]
+                if k in self.q:
+                    self.q[k][1] = time.monotonic() + LATE_DOWN_S
+                return
+            self.blind.pop(k, None)
             tries += 1
             self.tried.pop(k, None)
             self.tried[k] = tries
