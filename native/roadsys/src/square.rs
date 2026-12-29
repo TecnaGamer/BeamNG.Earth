@@ -55,6 +55,8 @@ const FILL_FULL_M: f64 = 0.4;
 // 2.4 m on a motorway in Perth (GitHub #511); raised all the way, it buried the roads beside it
 const FILL_LIFT_M: f64 = 1.0;           // m the deck's end stands over the ground from where on
 const FILL_LIFT_SHARE: f64 = 0.75;      // ... how much of the height its approach takes, less with the distance
+const FILL_LIFT_UNDER: f64 = 0.5;       // ... and where another bridge passes over it less than FILL_LIFT_OVER_M above it:
+const FILL_LIFT_OVER_M: f64 = 7.5;      // that much closer to its girders (Fort Pitt Bridge, its lower deck's end under a ramp)
 // m the lowest land under the deck lies below the land up to FILL_LIFT_BESIDE_M beside it, from where on and where in full:
 // on flat land the elevation does not have the road below any lower, so its plan digs it out, and the bridge comes down to
 // its own road (Aligarh, India, GitHub #1707: a hump of 3 m on a flat highway else)
@@ -1292,6 +1294,28 @@ fn lifted(st: &net::Stroke, pr: &prof::Profiles, si: usize, u: &net::Sup, e: f64
     FILL_LIFT_SHARE * smooth((land - low - FILL_LIFT_SEEN_M[0]) / (FILL_LIFT_SEEN_M[1] - FILL_LIFT_SEEN_M[0]))
 }
 
+/// (SQ 15) Whether another road's bridge passes less than FILL_LIFT_OVER_M over stroke si round its structure's end at
+/// station e (dir: the way out), where a lifted deck's approach is raised.
+fn under_bridge(net: &net::Net, pr: &prof::Profiles, si: usize, e: f64, dir: f64) -> bool {
+    let (st, mut offs) = (&net.strokes[si], Vec::new());
+    let mut half = |st: &net::Stroke, s: f64| { st.offsets(s, &mut offs); offs.iter().fold(0.0f64, |m, &o| m.max(absf(o))) };
+    let mut on = Vec::new();
+    let mut d = -FILL_OB_M;
+    while d <= 2.0 * FILL_NEAR_M {
+        let s = e + dir * d;
+        if s >= 0.0 && s <= st.len() { on.push((st.line.at(s).0, pr.at(si, s), half(st, s))); }
+        d += pr.h[si];
+    }
+    net.strokes.iter().enumerate().any(|(o, ot)| {
+        if o == si || pr.z[o].is_empty() || !ot.sup.iter().any(|u| u.kind == SUP_STRUCT) { return false; }
+        on.iter().any(|&(p, z, w)| {
+            let (s, off) = ot.line.project(p, 0.0, ot.len());
+            let over = pr.at(o, s) - z;
+            over > FILL_LIFT_OVER_M / 3.0 && over < FILL_LIFT_OVER_M && ot.support_at(s).kind == SUP_STRUCT && absf(off) <= w + half(ot, s)
+        })
+    })
+}
+
 /// (SQ 11) Whether the structure's end at station e of a stroke (dir: the way out) lies just before the top of a wall:
 /// the ground WALL_M or more under the road at the end, back at it within WALL_REACH_M. z: the road's height at the end.
 fn before_wall(st: &net::Stroke, g_of: &dyn Fn(&[P2]) -> Vec<f64>, z: f64, e: f64, dir: f64) -> bool {
@@ -1407,7 +1431,7 @@ pub fn solve_obs(place: &Place, sq: (i64, i64), g_of: &dyn Fn(&[P2]) -> Vec<f64>
                     (true, _) => (FILL_NEAR_M, 1.0),
                     (false, Some(back)) => ((back + FILL_NEAR_FADE_M).max(FILL_NEAR_M), 1.0),
                     (false, None) => match lifted(st, &pr, si, u, e) {
-                        x if x > 0.0 => (2.0 * FILL_NEAR_M, x),
+                        x if x > 0.0 => (2.0 * FILL_NEAR_M, if under_bridge(&net, &pr, si, e, -dir) { x * FILL_LIFT_UNDER / FILL_LIFT_SHARE } else { x }),
                         _ => continue,
                     },
                 };
@@ -2153,19 +2177,23 @@ mod tests {
     #[test]
     fn a_lifted_bridge_shares_the_climb_with_its_approach() {
         // (the street under it `cut` m under the land, so the bridge's ends stand 5.6 m off the ground, or 2.7 m with a cut of 2 m)
-        let run = |kmh: f64, cut: f64| {
+        let run = |kmh: f64, cut: f64, under: bool| {
             let g = move |p: &[P2]| -> Vec<f64> { g(p).iter().zip(p).map(|(z, q)| if absf(q[1]) > 20.0 { z + cut } else { *z }).collect() };
             let mut p = place(false, 0.0);
             p.segs[3].kmh = kmh;
+            if under { p.segs.push(seg("r|0", &[[-500.0, 50.0], [-100.0, 50.0]], 4, 2, 50.0, &[], Some((0.1, 0.9)))); }
             prof::store_clear();
             solve(&p, (-1, 0), &g, Opts::default())
         };
         let at = |s: &Square, y: f64| s.fill_at([-300.0, y], Some([0.0, 1.0]));
-        let (fast, slow) = (run(100.0, 2.0), run(50.0, 0.0));
+        let (fast, slow) = (run(100.0, 2.0, false), run(50.0, 0.0, false));
         for y in [38.0, -38.0] { assert!(absf(at(&fast, y) - FILL_LIFT_SHARE) < 0.05, "{}", at(&fast, y)); }
         assert!(at(&fast, 80.0) < at(&fast, 60.0) && at(&fast, 36.0 + 2.0 * FILL_NEAR_M + 5.0) == 0.0);
         assert_eq!(fast.fill_at([-250.0, 0.0], Some([1.0, 0.0])), 0.0, "the street under it");
-        assert_eq!(at(&run(100.0, 0.0), 38.0), 0.0, "flat land: the road below is dug out instead");
+        // (a ramp's bridge over its north approach: the road stays farther below that one's girders)
+        let over = run(100.0, 2.0, true);
+        assert!(absf(at(&over, 38.0) - FILL_LIFT_UNDER) < 0.05 && absf(at(&over, -38.0) - FILL_LIFT_SHARE) < 0.05, "{} {}", at(&over, 38.0), at(&over, -38.0));
+        assert_eq!(at(&run(100.0, 0.0, false), 38.0), 0.0, "flat land: the road below is dug out instead");
         assert!(at(&slow, 38.0) > 0.9, "{}", at(&slow, 38.0));
         prof::store_clear();
     }
