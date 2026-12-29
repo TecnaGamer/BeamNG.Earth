@@ -5,6 +5,47 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyString};
 use std::path::PathBuf;
 
+pyo3::import_exception!(subprocess, TimeoutExpired);
+pyo3::import_exception!(subprocess, SubprocessError);
+
+#[pyfunction]
+fn app_confirm<'py>(
+    commands: &Bound<'py, PyAny>,
+    run: &Bound<'py, PyAny>,
+    allow: &str,
+) -> PyResult<&'static str> {
+    let py = commands.py();
+    for item in commands.try_iter()? {
+        let (tool, argv, extra): (String, Bound<'py, PyAny>, Bound<'py, PyAny>) =
+            item?.extract()?;
+        let result = match run.call1((argv, extra)) {
+            Ok(result) => result,
+            Err(e) if e.is_instance_of::<TimeoutExpired>(py) => return Ok("timeout"),
+            Err(e)
+                if e.is_instance_of::<pyo3::exceptions::PyOSError>(py)
+                    || e.is_instance_of::<SubprocessError>(py) =>
+            {
+                continue
+            }
+            Err(e) => return Err(e),
+        };
+        // A process returns bytes (or None when no stream was captured).
+        let stdout = result.getattr("stdout")?;
+        let stderr = result.getattr("stderr")?;
+        let output = stdout.extract::<Option<&[u8]>>()?.unwrap_or_default();
+        let diagnostics = stderr.extract::<Option<&[u8]>>()?.unwrap_or_default();
+        let code = match result.getattr("returncode")?.extract::<i64>() {
+            Ok(code) => code,
+            Err(e) if e.is_instance_of::<pyo3::exceptions::PyOverflowError>(py) => continue,
+            Err(e) => return Err(e),
+        };
+        if let Some(answer) = core::confirmation::answer(&tool, code, output, diagnostics, allow) {
+            return Ok(answer);
+        }
+    }
+    Ok("none")
+}
+
 #[pyfunction]
 fn app_path_typed<'py>(path: &Bound<'py, PyString>) -> PyResult<Bound<'py, PyAny>> {
     if let Ok(text) = path.to_str() {
@@ -193,6 +234,8 @@ fn app_path_prompt<'py>(
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("APP_PATHS_ABI", 1)?;
     m.add_function(wrap_pyfunction!(app_path_typed, m)?)?;
+    m.add("APP_CONFIRM_ABI", 1)?;
+    m.add_function(wrap_pyfunction!(app_confirm, m)?)?;
     m.add_function(wrap_pyfunction!(app_path_reset, m)?)?;
     m.add_function(wrap_pyfunction!(app_path_problem, m)?)?;
     m.add_function(wrap_pyfunction!(app_game_folder, m)?)?;

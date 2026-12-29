@@ -445,11 +445,6 @@ SURE = "I asked for this myself"        # the box to tick before Allow (Windows)
 ALLOW_WORD = "allow"                    # the word to type for a Yes (Linux): the driving keys do not spell it
 TYPE_IT = f"To allow it, type the word {ALLOW_WORD} below and press Enter. Anything else, or nothing, means no."
 
-# a dialog program that did not start (the loader's or the toolkit's own messages): not an answer
-DIALOG_BROKEN = re.compile(r"error while loading shared libraries|symbol lookup error|version `[^']*' not found|"
-                           r"(?:cannot|failed to) open display|could not connect to display", re.I)
-
-
 def _confirm_commands(title, text, yes, no):
     """[(tool, argv, extra environment)] that ask it here, in the order to try; each opens with No as its answer."""
     if IS_WIN:
@@ -478,25 +473,13 @@ def confirm(title, text, yes, no, run=None):
     "none" (no such window here). yes, no: the buttons' texts on Windows; on Linux only ALLOW_WORD typed gives "yes"."""
     run = run or subprocess.run
     kw = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)} if IS_WIN else {}
-    for tool, argv, extra in _confirm_commands(title, text, yes, no):
-        try:
-            r = run(argv, env=dict(_env(), **extra), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE, timeout=CONFIRM_S + 5, **kw)
-        except subprocess.TimeoutExpired:
-            return "timeout"
-        except (OSError, subprocess.SubprocessError):
-            continue
-        out = (r.stdout or b"").decode("utf-8", "replace").strip()
-        if DIALOG_BROKEN.search((r.stderr or b"").decode("utf-8", "replace")):
-            continue
-        if tool == "powershell":
-            got = {"Yes": "yes", "No": "no", "Timeout": "timeout"}.get(out) if r.returncode == 0 else None
-        else:                           # (zenity's own time limit: 5; the timeout program's, for kdialog: 124)
-            got = {0: "yes" if out.lower() == ALLOW_WORD else "no", 1: "no",
-                   5 if tool == "zenity" else 124: "timeout"}.get(r.returncode)
-        if got:
-            return got
-    return "none"
+
+    def invoke(argv, extra):
+        return run(argv, env=dict(_env(), **extra), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                   stderr=subprocess.PIPE, timeout=CONFIRM_S + 5, **kw)
+
+    return launcher_kernel("APP_CONFIRM_ABI", "permission dialog").app_confirm(
+        _confirm_commands(title, text, yes, no), invoke, ALLOW_WORD)
 
 
 _REPO = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[A-Za-z0-9._-]{1,100}")     # (addons._REPO)
