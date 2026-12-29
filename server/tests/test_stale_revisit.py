@@ -684,7 +684,8 @@ class StaleSwapTest(unittest.TestCase):
     of tiles the mod has is held back until 'swap_done'; a block that comes out the same is not sent; any failure is
     swap_abort and the older version whole."""
 
-    def make(self, block_same=False, mod_ok=True, mod_answers=True, build_fails=False, skins=2, contents=1, oversized=False, legacy_update=False):
+    def make(self, block_same=False, mod_ok=True, mod_answers=True, build_fails=False, skins=2, contents=1, oversized=False, legacy_update=False,
+             rim=False):
         import asyncio
         import collections
         import types
@@ -758,7 +759,11 @@ class StaleSwapTest(unittest.TestCase):
         conn = types.SimpleNamespace(s=server, roads=Tracker(), active=7, closing=False, send=send, loop=loop,
                                      veg=types.SimpleNamespace(redo_all=lambda: events.append(("veg redo",))),
                                      signs=types.SimpleNamespace(refresh=lambda: events.append(("signs",))),
-                                     terrain_msg=lambda k, info: {"cx": k[1], "cy": k[2], "ter": info["ter"]},
+                                     terrain_msg=lambda k, info: {"cx": k[1], "cy": k[2], "ter": info["ter"],
+                                                                  **({"cutBanks": info["cutBanks"]} if rim and
+                                                                     info.get("cutBanks") else {})},
+                                     rim_skirt=rim, banks_later=lambda k, info: events.append(
+                                         ("banks later", k, info["ter"], anchor.stale, anchor.swap_gate)),
                                      spawn=lambda c: c.close(), SWAP_BUILD_S=5.0, SWAP_COMMIT_S=0.3)
         conn._block_digest = earthd.Connection._block_digest.__get__(conn)
 
@@ -873,6 +878,26 @@ class StaleSwapTest(unittest.TestCase):
         self.assertEqual(server.hm[key], {"heightmap": "hm.png", "ter": "old.ter"}, "the mod's block: its mark gone, its .ter kept")
         self.assertIn(("removed", "new.ter"), events)
         self.assertEqual(server.hm[key]["heightmap"], "hm.png", "its own files are the block's")
+
+    def test_the_short_banks_rock_reaches_the_mod_with_the_swap_or_after_it(self):
+        """"Fill terrain gaps" turned on while the older version is shown: a block that changed is staged with its rock
+        (it is named only once); one that came out the same, never sent, is named after the commit."""
+        import cutbanks
+
+        def add(info, out_dir):
+            info["cutBanks"] = info["ter"][:-4] + "_banks.cdae"
+        with mock.patch.object(cutbanks, "add", add):
+            ok, _, _, _, sent, events, key = self.make(rim=True)
+            self.assertTrue(ok)
+            self.assertEqual([m.get("cutBanks") for m in sent if m["type"] == "terrain_refresh"], ["new_banks.cdae"])
+            self.assertNotIn("banks later", [e[0] for e in events])
+            ok, _, _, _, sent, events, key = self.make(rim=True, block_same=True)
+        self.assertTrue(ok)
+        self.assertNotIn("terrain_refresh", [m["type"] for m in sent])
+        self.assertEqual([e for e in events if e[0] == "banks later"], [("banks later", key, "old.ter", (), None)])
+        with mock.patch.object(cutbanks, "add", side_effect=AssertionError("the setting is off")):
+            _, _, _, _, _, events, _ = self.make(block_same=True)
+        self.assertNotIn("banks later", [e[0] for e in events])
 
     def test_the_mod_cannot_commit_the_older_version_stays_whole(self):
         for kw in ({"mod_ok": False}, {"mod_answers": False}):

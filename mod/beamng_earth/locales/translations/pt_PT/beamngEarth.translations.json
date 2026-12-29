@@ -5,6 +5,10 @@
   "beamngEarth.hud.banner.description": "Mostra problemas no servidor do mundo e como proceder. Fica oculto quando tudo funciona normalmente.",
   "beamngEarth.hud.credits.name": "BeamNG.Earth: Fontes dos dados",
   "beamngEarth.hud.credits.description": "Mostra as fontes dos dados cartográficos da região. As licenças exigem créditos visíveis.",
+  "beamngEarth.hud.place.description": "A cidade e a região onde está, por cima das coordenadas do minimapa.",
+  "beamngEarth.hud.place.name": "BeamNG.Earth: Cidade",
+  "beamngEarth.hud.navigation.name": "BeamNG.Earth: Navegação",
+  "beamngEarth.hud.navigation.description": "A próxima manobra do seu percurso GPS, com a estrada e as faixas, a distância e o tempo restantes e o limite de velocidade.",
   "beamngEarth.hud.status.name": "BeamNG.Earth: Barra de estado",
   "beamngEarth.hud.status.description": "Mostra a rua, a localidade, o país e o progresso do carregamento do mundo no BeamNG.Earth.",
   "beamngEarth.controls.devToggle.title": "BeamNG.Earth: Alternar sobreposições de desenvolvimento",
@@ -19,6 +23,10 @@
   "beamngEarth.controls.busLines.desc": "Abre a janela das carreiras de autocarro: procure as carreiras reais próximas (do OpenStreetMap) e conduza uma delas, com as paragens por ordem nos letreiros do autocarro urbano.",
   "beamngEarth.controls.nearestStation.title": "BeamNG.Earth: Percurso até ao posto mais próximo",
   "beamngEarth.controls.nearestStation.desc": "Configura o GPS para ir ao posto de abastecimento mais próximo ou ao carregador mais próximo num carro elétrico (Ctrl+Shift+Q). O aviso de pouco combustível indica o atalho.",
+  "beamngEarth.controls.minimapZoomIn.title": "BeamNG.Earth: Aproximar o minimapa",
+  "beamngEarth.controls.minimapZoomIn.desc": "Mostra uma área menor no minimapa, em tamanho maior. Sem tecla atribuída por predefinição.",
+  "beamngEarth.controls.minimapZoomOut.title": "BeamNG.Earth: Afastar o minimapa",
+  "beamngEarth.controls.minimapZoomOut.desc": "Mostra uma área maior no minimapa. Sem tecla atribuída por predefinição.",
   "beamngEarth.controls.mapToggle.title": "BeamNG.Earth: Mapa do mundo",
   "beamngEarth.controls.mapToggle.desc": "Abre ou fecha o mapa do mundo do BeamNG.Earth, com a sua posição, locais guardados e teletransporte com um clique. No nível, M e a opção Mapa no menu de pausa também abrem o mapa. Este atalho não tem tecla atribuída por omissão.",
   "beamngEarth.controls.map3dToggle.title": "BeamNG.Earth: Mapa 3D",
@@ -34,5 +42,9 @@
   "beamngEarth.controls.airTrafficSounds.title": "Tráfego aéreo em direto: ligar ou desligar sons",
   "beamngEarth.controls.airTrafficSounds.desc": "Liga ou desliga os sons dos aviões nas proximidades (Ctrl+Alt+S).",
   "beamngEarth.controls.airTrafficFollow.title": "Tráfego aéreo em direto: seguir ou entrar num avião",
-  "beamngEarth.controls.airTrafficFollow.desc": "Prima uma vez para seguir o avião mais próximo do centro do ecrã. Prima novamente para entrar e olhar em redor com o rato. À terceira vez, a câmara regressa (Ctrl+Alt+F)."
+  "beamngEarth.controls.airTrafficFollow.desc": "Prima uma vez para seguir o avião mais próximo do centro do ecrã. Prima novamente para entrar e olhar em redor com o rato. À terceira vez, a câmara regressa (Ctrl+Alt+F).",
+  "beamngEarth.controls.railPlace.title": "BeamNG.Earth: colocar o comboio nos carris",
+  "beamngEarth.controls.railPlace.desc": "Com «Carris ferroviários sólidos» ativado: coloca o comboio e as carruagens engatadas na via livre mais próxima; ao premir de novo, na seguinte. Também no menu radial. Sem tecla atribuída por predefinição.",
+  "beamngEarth.controls.railSwitch.title": "BeamNG.Earth: mudar a próxima agulha",
+  "beamngEarth.controls.railSwitch.desc": "Nos carris (com «Carris ferroviários sólidos» ativado): a próxima agulha à frente do comboio leva para o outro lado. Sem tecla atribuída por predefinição."
 }

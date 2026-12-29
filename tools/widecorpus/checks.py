@@ -316,6 +316,74 @@ def profile_runs(s, z):
     return runs
 
 
+def follow_surface(cells, ground):
+    """The height driven at each cell of one lane track 2 m apart: cells [[(z, on a deck)]], each with every surface a
+    car may be on there. The rule and its numbers are native/roadsys lanetrack.rs's (follow), as the audit takes them."""
+    out = np.full(len(cells), np.nan)
+    a = 0
+    while a < len(cells):
+        if not cells[a]:
+            a += 1
+            continue
+        b = a
+        while b < len(cells) and cells[b]:
+            b += 1
+        own = lambda c: .01 if ground and c[1] else 0.
+        end = lambda c: 1. if ground and c[1] else 0.
+        # (cost, -z): ties to the highest
+        cost, back = [own(c)+end(c) for c in cells[a]], []
+        for i in range(a+1, b):
+            rows = []
+            for z, deck in cells[i]:
+                rows.append(min((cost[k]+max(abs(z-pz)-.4, 0.)+(1000. if deck != pd and abs(z-pz) > .5 else 0.), -pz, k)
+                                for k, (pz, pd) in enumerate(cells[i-1])))
+            cost = [r[0]+own(c) for r, c in zip(rows, cells[i])]
+            back.append([r[2] for r in rows])
+        k = min((cost[k]+end(c), -c[0], k) for k, c in enumerate(cells[b-1]))[2]
+        for i in range(b-1, a-1, -1):
+            out[i] = cells[i][k][0]
+            if i > a:
+                k = back[i-a-1][k]
+        a = b
+    return out
+
+
+def driven_heights(batches, terrain, tops, floors, pts, levels):
+    """The height a car drives at on each lane sample: a tunnel's floor; the terrain or a deck's top on ground and
+    bridge lanes, followed along each lane (follow_surface): a deck lying in the road over a passage is the road there,
+    and a bridge lane stays on its own deck under another."""
+    height = np.full(len(pts), np.nan)
+    ids = levels == "tunnel"
+    if ids.any():
+        height[ids] = ray_height(floors, pts[ids])
+    ground = terrain.sample(pts)[0]
+    decks = [[] for _ in pts]
+    if len(tops):
+        at, _, values = markprobe.lookup(tops, pts, cell=8)
+        for i, z in zip(at.tolist(), values.tolist()):
+            decks[i].append(z)
+    tracks = defaultdict(list)
+    start = 0
+    for road, lane, station, points, perp in batches:
+        if road["level"] != "tunnel":
+            tracks[(road["id"],road["level"],lane,tuple(road["xy"][0]))].extend(zip(station.tolist(), range(start, start+len(station))))
+        start += len(station)
+    for key, track in tracks.items():
+        track.sort()
+        on_ground, cells, at = key[1] == "ground", [], []
+        for j, (s, i) in enumerate(track):
+            if j and s-track[j-1][0] != 2:
+                cells.append([])
+                at.append(-1)
+            z = ground[i] if on_ground else np.nan
+            cells.append(([(z, False)] if np.isfinite(z) else [])+[(d, True) for d in decks[i] if not d <= z])
+            at.append(i)
+        for i, z in zip(at, follow_surface(cells, on_ground)):
+            if i >= 0:
+                height[i] = z
+    return height
+
+
 def near_points(points, anchors, radius):
     """Which points lie within radius (plan, inclusive) of any anchor: exact, bucketed by radius-sized cells."""
     near = np.zeros(len(points), bool)
@@ -350,15 +418,21 @@ def lane_metrics(source, quad, terrain, tops, soffits, floors):
     side = np.concatenate([np.broadcast_to(b[4],b[3].shape) for b in batches])
     levels = np.concatenate([np.full(len(b[2]),b[0]["level"]) for b in batches])
     ground, mats = terrain.sample(pts)
-    def hits(points):
+    height = driven_heights(batches, terrain, tops, floors, pts, levels)
+    def beside(points):
+        # (the surface nearest the lane's own height there)
         z = terrain.sample(points)[0]
-        for level, tri in (("bridge",tops), ("tunnel",floors)):
-            ids = levels==level
-            if ids.any():
-                z[ids] = ray_height(tri, points[ids])
+        z[levels!="ground"] = np.nan
+        for level, tri in (("deck",tops), ("tunnel",floors)):
+            ids = levels!="tunnel" if level=="deck" else levels==level
+            if ids.any() and len(tri):
+                at = np.flatnonzero(ids)
+                hit, _, values = markprobe.lookup(tri, points[at], cell=8)
+                for i, v in zip(at[hit].tolist(), values.tolist()):
+                    if not abs(z[i]-height[i]) <= abs(v-height[i]):
+                        z[i] = v
         return z
-    height = hits(pts)
-    bank = (hits(pts+side*.7)-hits(pts-side*.7))/1.4
+    bank = (beside(pts+side*.7)-beside(pts-side*.7))/1.4
     ceiling = ray_height(soffits, pts, height)
     under = (levels=="ground") & np.isfinite(ceiling) & np.isfinite(height)
     counts["clearance_samples"] = int(under.sum())

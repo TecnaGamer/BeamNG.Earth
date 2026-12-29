@@ -1,5 +1,5 @@
 <template>
-  <div class="earth-map" :dir="direction" :class="{ embedded }" @keydown.esc.stop="onEscape" tabindex="-1" ref="rootEl"
+  <div class="earth-map" :dir="direction" :class="{ embedded }" :style="{ '--panel-top': panelTop + 'px' }" @keydown.esc.stop="onEscape" tabindex="-1" ref="rootEl"
        v-bng-on-ui-nav:action_2,context="onNavDeclared">
     <!-- the map itself: tiles, the lat/lon grid, markers -->
     <div
@@ -43,15 +43,20 @@
       </div>
       <div v-if="selectRect" class="area-rect selecting"
            :style="{ left: selectRect.x + 'px', top: selectRect.y + 'px', width: selectRect.w + 'px', height: selectRect.h + 'px' }" />
-      <div v-if="selecting" class="pad-hint" :class="{ 'below-gps': !!state.gps }">{{ selectHint }}</div>
+      <div v-if="selecting" class="pad-hint" :class="{ 'beside-panel': panelOpen }" :style="{ top: hintTop + 'px' }">{{ selectHint }}</div>
       <!-- a controller: the point A picks (the centre; padTick) -->
       <div v-if="padMode" class="pad-cross" />
-      <div v-if="padMode && !selecting" class="pad-hint" :class="{ 'below-gps': !!state.gps }">{{ t('map.rightStickMoveLTRT', { state: state.gps ? "clear GPS" : "set GPS here", state2: state.gps &&
+      <div v-if="padMode && !selecting" class="pad-hint" :class="{ 'beside-panel': panelOpen }" :style="{ top: hintTop + 'px' }">{{ t('map.rightStickMoveLTRT', { state: state.gps ? t('map.hintClearGPS') : t('map.hintSetGPS'), state2: state.gps &&
         state.gps.autodrive ? t('map.hintStopAutodrive') : t('map.hintAutodrive') }) }}</div>
       <svg class="map-grid" :width="w" :height="h">
         <g v-if="layersOn" :transform="lineTransform">
           <polyline v-for="(p, i) in stateLines" :key="'s' + i" class="layer-state" :points="p" />
           <polyline v-for="(p, i) in borderLines" :key="'b' + i" class="layer-border" :points="p" />
+        </g>
+        <!-- the border of the city at the view's middle (Layers; mapshops.js) -->
+        <g v-if="cityLines.length" :transform="lineTransform">
+          <polyline v-for="(p, i) in cityLines" :key="'cbc' + i" class="city-border-casing" :points="p" />
+          <polyline v-for="(p, i) in cityLines" :key="'cb' + i" class="city-border" :points="p" />
         </g>
         <!-- the Highways layer: US routes, then the Interstates over them; under the GPS route -->
         <g v-if="hwShown" :transform="lineTransform" :class="{ 'hw-far': hwFar }">
@@ -98,6 +103,12 @@
         <div class="pin"></div>
         <div class="marker-label">{{ p.name }}</div>
       </div>
+      <!-- shops and other places (Layers; mapshops.js, server mapextras.py): click to set the GPS -->
+      <div v-for="m in shopMarkers" :key="'h' + m.name + m.lat + ',' + m.lon" class="marker station shop"
+           :style="{ left: m.sx + 'px', top: m.sy + 'px' }" :title="m.name" @mousedown.stop @click.stop="setGps(m.lat, m.lon, m.name)">
+        <span class="shop-icon" :style="{ background: POI_COLOURS[m.group] || '#888' }"><svg viewBox="0 0 12 12" v-html="POI_ICONS[m.group] || ''"></svg></span>
+        <div v-if="m.showLabel" class="marker-label">{{ m.name }}</div>
+      </div>
       <!-- gas stations and EV chargers (Layers; finder.lua / server stationindex.py): click to set the GPS -->
       <div
         v-for="m in stationMarkers"
@@ -105,7 +116,7 @@
         class="marker station"
         :class="m.kind"
         :style="{ left: m.sx + 'px', top: m.sy + 'px' }"
-        :title="(stationName(m)) + ' (' + m.km + ' km)'"
+        :title="stationName(m) + ' (' + fmtMiles(m.km * 1000) + ')'"
         @mousedown.stop
         @click.stop="setGps(m.lat, m.lon, stationName(m))"
       >
@@ -121,7 +132,7 @@
         :style="{ left: m.sx + 'px', top: m.sy + 'px' }"
         :title="mp.title(m, t, number)"
         @mousedown.stop
-        @click.stop="setGps(m.lat, m.lon, m.name || 'Power plant')"
+        @click.stop="setGps(m.lat, m.lon, m.name || t('map.powerPlants.name'))"
       >
         <div class="station-icon">{{ mp.ICON[m.fuel] }}</div>
         <div v-if="m.showLabel" class="marker-label">{{ m.name }}</div>
@@ -172,7 +183,7 @@
     </div>
 
     <!-- top bar: title, search, buttons -->
-    <div class="map-top">
+    <div class="map-top" ref="barEl">
       <div class="map-title">{{ t('map.beamNGEarthMap') }}</div>
       <!-- the player's local time + weather (settings.uiMapState's weather: sky.lua's real clock for the lat/lon,
            weather.lua's last message), 2026-10-27 -->
@@ -181,9 +192,8 @@
         <span v-if="weatherBadge.temp != null">{{ weatherBadge.temp }}</span>
         <span v-if="weatherBadge.localTime">{{ weatherBadge.localTime }}</span>
       </div>
-      <div v-if="state.roadsDriven && state.roadsDriven.totalKm > 0" class="odometer-badge" title="Exploration Odometer (Issue #365): Total distance driven on Earth">
-        <span class="odo-label">DRIVEN</span>
-        <span class="odo-val">{{ fmtMiles((state.roadsDriven.totalKm || 0) * 1000) }}</span>
+      <div v-if="state.roadsDriven && state.roadsDriven.totalKm > 0" class="weather-badge" :title="t('map.roadsDriven.help')">
+        {{ t('map.roadsDriven.badge', { distance: fmtMiles(state.roadsDriven.totalKm * 1000) }) }}
       </div>
       <div class="search" @mousedown.stop @focusin="searchFocused = true; searchPicked = false" @focusout="searchFocusOut">
         <div class="search-field">
@@ -237,6 +247,8 @@
           <div class="search-credit">{{ t('map.searchOpenStreetMapContributorsNominatimOverpass') }}</div>
         </div>
       </div>
+      <!-- (one group: on a window too narrow for one row all the buttons go to a second one) -->
+      <div class="map-buttons" :class="{ wrapped: barWrapped }" ref="buttonsEl">
       <button class="map-btn" @click="nearestStation" :title="t('map.routeTheGPSToThe')">{{ t('map.nearest') }}</button>
       <button class="map-btn" @click="zoomBy(1)" :title="t('map.zoomIn')">+</button>
       <button class="map-btn" @click="zoomBy(-1)" :title="t('map.zoomOut')">-</button>
@@ -251,7 +263,7 @@
           <span v-if="followedPlayer" class="following">{{ t('map.following', { name: followedPlayer.name }) }}</span>
           <template v-else>{{ t('map.players', { length: otherList.length }) }}</template>
         </button>
-        <div v-if="playersPanel" class="layers-panel players-panel" :style="{ maxHeight: `calc(${h}px - 74px - 6.5vh)` }"
+        <div v-if="playersPanel" class="layers-panel players-panel" :style="{ right: menuRight + 'px', maxHeight: `calc(${h - panelTop - 18}px - 6.5vh)` }"
              @mousedown.stop @wheel.stop @dblclick.stop>
           <div class="players-head">
             <span class="panel-sub">{{ t('map.otherPlayers') }}</span>
@@ -274,7 +286,7 @@
       </div>
       <div class="layers-wrap">
         <button class="map-btn" :class="{ on: layersPanel }" @click="layersPanel = !layersPanel; playersPanel = false" :title="t('map.baseMapAndOverlays')">{{ t('map.layers') }}</button>
-        <div v-if="layersPanel" class="layers-panel" @mousedown.stop @wheel.stop @dblclick.stop>
+        <div v-if="layersPanel" class="layers-panel" :style="{ right: menuRight + 'px' }" @mousedown.stop @wheel.stop @dblclick.stop>
           <div class="panel-sub">{{ t('map.baseMap') }}</div>
           <label class="layer-opt"><input type="radio" value="sat" v-model="baseLayer" /> {{ t('map.satellite') }}</label>
           <label class="layer-opt"><input type="radio" value="map" v-model="baseLayer" /> {{ t('map.map') }}</label>
@@ -289,6 +301,11 @@
             <input type="checkbox" v-model="fuelOn" /> {{ t('map.gasStations') }} <span class="layer-hint">{{ t('map.zoomIn2') }}</span></label>
           <label class="layer-opt" :title="t('map.eVChargersWhereTheMap')">
             <input type="checkbox" v-model="evOn" /> {{ t('map.eVChargers') }} <span class="layer-hint">{{ t('map.zoomIn2') }}</span></label>
+          <label class="layer-opt" :title="t('map.shopsHelp')">
+            <input type="checkbox" v-model="shopsOn" /> {{ t('map.shops') }} <span class="layer-hint">{{ t('map.zoomIn2') }}</span></label>
+          <label class="layer-opt" :title="t('map.cityBorderHelp')">
+            <input type="checkbox" v-model="cityOn" /> {{ t('map.cityBorder') }}
+            <span v-if="cityName" class="layer-hint">({{ cityName }})</span></label>
           <label class="layer-opt" :title="t('map.powerPlants.help')">
             <input type="checkbox" v-model="plantsOn" /> {{ t('settings.item.powerPlants.name') }}</label>
           <label v-if="airFeature" class="layer-opt" :title="t('map.aircraft.help')">
@@ -297,7 +314,7 @@
             <input type="checkbox" v-model="cacheOn" /> {{ t('map.cache') }} <span class="layer-hint">{{ t('map.downloadedData') }}</span></label>
           <BngSelect v-if="cacheOn" class="cache-select" :value="cacheMode" :options="cacheModeOptions"
                      :config="cacheSelectConfig" @valueChanged="v => (cacheMode = v)" />
-          <label class="layer-opt"><input type="checkbox" v-model="roadsDrivenOn" /> Roads driven tracker
+          <label class="layer-opt"><input type="checkbox" v-model="roadsDrivenOn" /> {{ t('map.roadsDriven.layer') }}
             <span class="layer-hint" v-if="state.roadsDriven">({{ fmtMiles((state.roadsDriven.totalKm || 0) * 1000) }})</span></label>
           <template v-if="debugAvail">
           <div class="panel-sub">Debug Overlays</div>
@@ -305,10 +322,14 @@
           <BngSelect v-if="debugOn" class="cache-select" :value="debugMode" :options="debugOptions"
                      :config="cacheSelectConfig" @valueChanged="v => (debugMode = v)" />
           </template>
+          <!-- the world's own data can be older than the map's pictures and the GPS routes (GitHub #1689, #1690) -->
+          <div v-if="state.mapDate" class="map-date">{{ t('map.worldDate', { date: date(state.mapDate) }) }}
+            <div class="layer-hint">{{ t('map.worldDateHelp') }}</div></div>
         </div>
       </div>
       <button v-if="!embedded" class="map-btn" @click="open3d" :title="t('map.the3DMapExperimentalFly')">{{ t('map.3DMap') }}</button>
       <button v-if="!embedded" class="map-btn close" @click="close" :title="t('map.closeEscM')">{{ t('map.close') }}</button>
+      </div>
     </div>
 
     <!-- fast pre-cache running (server areas.py fast mode): the game paused meanwhile -->
@@ -324,7 +345,7 @@
         <span class="cache-swatch" :style="{ background: c.css }"></span>{{ c.name }}<span v-if="c.note" class="layer-hint">&nbsp;{{ c.note }}</span>
       </div>
       <div v-if="cacheMode === 'elevation' || cacheMode === 'imagery'" class="cache-legend-hint">{{ t('map.cacheLegendPartialCoverage') }}</div>
-      <div v-if="cacheMsg" class="cache-legend-hint">{{ messageText(cacheMsg) }}</div>
+      <div v-if="cacheMsg" class="cache-legend-hint">{{ mapMessage(cacheMsg) }}</div>
     </div>
 
     <div v-if="debugOn" class="debug-legend" :class="{ 'beside-panel': panelOpen }" @mousedown.stop @wheel.stop aria-live="polite">
@@ -352,13 +373,14 @@
     </div>
 
     <!-- the GPS destination -->
-    <div v-if="state.gps" class="gps-stack" @mousedown.stop>
+    <div v-if="state.gps" class="gps-stack" ref="gpsEl" @mousedown.stop>
     <div class="gps-chip">
       <div class="gps-chip-row">
         <span>{{ t('map.routeDestination', { state: state.gps.name || fmtLatLon(state.gps.lat, state.gps.lon) }) }}</span>
         <span v-if="state.gps.planning && !routePts.length" class="gps-dist">{{ t('map.planningRoute') }}</span>
         <span v-else-if="state.gps.remaining != null" class="gps-dist">{{ fmtMiles(state.gps.remaining) }}<template
           v-if="state.gps.eta != null">, {{ fmtDur(state.gps.eta) }}</template><template
+          v-if="state.gps.arrival">, {{ t('map.arrival', { time: state.gps.arrival }) }}</template><template
           v-if="state.gps.queue"> {{ t('map.stops.next') }}</template></span>
         <span v-if="state.gps.routeRetryAt" class="gps-warn" :title="state.gps.routeError">{{ t('map.dailyRoutingLimit') }}</span>
         <span v-else-if="state.gps.routeError && !routePts.length" class="gps-warn" :title="state.gps.routeError">{{ t('map.noRoadRouteHeadingStraight') }}</span>
@@ -377,10 +399,11 @@
         <button class="map-btn small" :disabled="!!state.cannotGo" @click="teleportNow(state.gps.lat, state.gps.lon, state.gps.name)">{{ criticalText("map.teleport", "Teleport") }}</button>
         <button class="map-btn small" :class="{ primary: state.gps.autodrive }" @click="setAutodrive(!state.gps.autodrive)"
                 :title="state.gps.autodrive ? t('map.autodriveStop') : t('map.autodriveHelp')">
-          {{ state.gps.autodrive ? t('map.autodriveOn') : t('welcome.autodrive') }}
+          {{ state.gps.autodrive ? (state.gps.autodriveWaiting ? t('map.autodriveWaiting') : t('map.autodriveOn')) : t('welcome.autodrive') }}
         </button>
         <button class="map-btn small" @click="clearGps">{{ t('map.clear') }}</button>
       </div>
+      <GpsGuide :gps="state.gps" :fmt="fmtMiles" @show="showOnMap" />
       <!-- the stops on the way (right-click "Add stop here", a search result's "+ Stop"): in the order driven, each
            with its leg; a stop passed leaves the list -->
       <div v-if="stops.length" class="gps-stops">
@@ -443,16 +466,16 @@
       <div v-if="areaAsk.route" class="panel-row route-width">
         <span class="layer-hint">{{ t('map.widthEachSide') }}</span>
         <button v-for="o in ROUTE_WIDTHS" :key="o.m" class="map-btn small" :class="{ primary: areaAsk.half === o.m }"
-                :disabled="areaAsk.busy" @click="askRoute(o.m)">{{ metricUnits ? o.km : o.mi }}</button>
+                :disabled="areaAsk.busy" @click="askRoute(o.m)">{{ metricUnits ? number(o.km, 1) + ' km' : o.mi }}</button>
       </div>
       <div v-if="!areaAsk.plan" class="confirm-where">{{ t('map.workingOutWhatItNeeds') }}</div>
       <template v-else-if="areaAsk.plan.ok">
         <div class="confirm-where"><template v-if="areaAsk.plan.km != null">{{ t('map.ofRoute', { fmtMiles: fmtMiles(areaAsk.plan.km * 1000) }) }}
           </template><span data-area-estimate>{{ areaEstimate || criticalText('map.preCacheDetailsUnavailable', 'Download details are unavailable. Try again when the translations load.') }}</span></div>
-        <div v-for="hst in areaHosts" :key="hst[0]" class="area-host">{{ t('map.requests', { hst: hst[0], hst2: hst[1].toLocaleString() }) }}<template
+        <div v-for="hst in areaHosts" :key="hst[0]" class="area-host">{{ t('map.requests', { hst: hst[0], hst2: hst[1] }) }}<template
           v-if="hst[2] > 1"> {{ t('map.aboutDaysItsDailyLimit', { Math: Math.ceil(hst[2]) }) }}</template></div>
         <div v-if="areaAsk.plan.excluded && areaAsk.plan.excluded.length" class="confirm-warn">{{ t('map.notIncludedTheseSourcesAre', { areaAsk: areaAsk.plan.excluded.join(", ") }) }}</div>
-        <div v-if="areaAsk.plan.worldTiles" class="confirm-where">{{ t('map.buildsRoadTilesAheadNot', { areaAsk: areaAsk.plan.worldTiles.toLocaleString(), areaAsk2: areaAsk.plan.worldMissing.toLocaleString() }) }}</div>
+        <div v-if="areaAsk.plan.worldTiles" class="confirm-where">{{ t('map.buildsRoadTilesAheadNot', { areaAsk: areaAsk.plan.worldTiles, areaAsk2: areaAsk.plan.worldMissing }) }}</div>
         <div class="area-note">{{ criticalText("map.itDownloadsInTheBackground", "It downloads in the background, slower while you drive, and the data is kept when the cache is cleared or full.") }}<template v-if="!areaWorld"> {{ t('map.theWorldItselfIsStill') }}</template></div>
         <div class="panel-row area-name-row">
           <input v-model="areaName" class="panel-input" @focus="typing(true)" @blur="typing(false)" :placeholder="t('map.nameOptional')"
@@ -473,12 +496,12 @@
     </div>
 
     <!-- Places (moved here from the settings page, 2026-10-14): save, go, rename, delete; recent places -->
-    <div class="places-panel" :class="{ open: panelOpen }" @mousedown.stop @wheel.stop @dblclick.stop>
-      <button class="map-btn panel-toggle" @click="panelOpen = !panelOpen"
-              :title="panelOpen ? t('map.hidePlaces') : t('map.showPlaces')">
-        {{ panelOpen ? t('map.placesOpen') : t('map.placesClosed') }}
+    <div class="places-panel" :class="{ open: panelOpen, covered: menuOverButton }" @mousedown.stop @wheel.stop @dblclick.stop>
+      <button class="map-btn panel-toggle" ref="placesBtnEl" @click="placesShown ? (panelOpen = false) : showPlaces()"
+              :title="placesShown ? t('map.hidePlaces') : t('map.showPlaces')">
+        {{ placesShown ? t('map.placesOpen') : t('map.placesClosed') }}
       </button>
-      <div v-if="panelOpen" class="panel-body">
+      <div v-if="panelOpen" v-show="placesShown" class="panel-body">
         <div v-if="state.cannotGo" class="panel-msg warn">{{ t('map.goIsOff', { cannotGo: mapMessage(state.cannotGo) }) }}</div>
         <div v-if="placesMsg" class="panel-msg" :class="{ warn: placesMsgError }">{{ mapMessage(placesMsg) }}</div>
 
@@ -541,7 +564,7 @@
           </div>
         </div>
         <div v-if="!areaList.length" class="panel-empty">{{ t('map.nothingPreCachedYet') }}</div>
-        <div v-if="areaMsg" class="panel-msg" :class="{ warn: areaMsgError }">{{ messageText(areaMsg) }}</div>
+        <div v-if="areaMsg" class="panel-msg" :class="{ warn: areaMsgError }">{{ mapMessage(areaMsg) }}</div>
 
         <div class="panel-sub">{{ t('map.recentPlaces') }}</div>
         <div v-for="r in recentList" :key="'r' + r.index + '_' + r.lat" class="panel-item">
@@ -563,7 +586,7 @@
     <div class="map-bottom" :class="{ 'beside-panel': panelOpen }">
       <div class="bottom-left-group">
         <span class="cursor-pos">{{ cursorText }}</span>
-        <div class="scale-bar-wrap" title="Map Scale">
+        <div class="scale-bar-wrap" :title="t('map.scale')">
           <div class="scale-bar" :style="{ width: scaleBar.px + 'px' }"></div>
           <span class="scale-label">{{ scaleBar.label }}</span>
         </div>
@@ -576,15 +599,18 @@
 </template>
 
 <script setup>
-import { t, criticalText, direction, notice as translatedNotice, messageText, number } from "./i18n.js"
+import { t, criticalText, direction, notice as translatedNotice, messageText, number, date } from "./i18n.js"
 import AutodriveSpeed from "./AutodriveSpeed.vue"
 import { ref, shallowRef, computed, watch, onMounted, onUnmounted, nextTick } from "vue"
 import { useEvents } from "@/services/events"
+import GpsGuide from "./GpsGuide.vue"
 import { vBngOnUiNav } from "@/common/directives"
 import { paintDebugFeatures } from "./debugoverlay.js"
 import * as mm from "./mapmath.js"
 import * as ms from "./mapstations.js"
 import * as mp from "./mapplants.js"
+import * as mh from "./mapshops.js"
+import { POI_COLOURS, POI_ICONS } from "./map3dLabels.js"
 import * as ma from "./mapaircraft.js"
 import * as sm from "./mapsearch.js"
 import { mapMessage } from "./mapMessages.js"
@@ -899,15 +925,15 @@ const creditsFull = ref(false)          // the credits' whole text (else two lin
 const attributionText = computed(() => {
   if (!state.value.mapPort) return ""
   const sat = baseLayer.value === "sat"
-  const parts = [mm.layerCredits(tileBaseLayer.value, labelsOn.value)]   // the EOX map / labels layers shown
+  const parts = [mm.layerCredits(tileBaseLayer.value, labelsOn.value, t)]   // the EOX map / labels layers shown
   const cba = state.value.creditsByArea
   if (cba) {                                // only the imagery sources the view shows (the server's areas)
     const v = view.value
     const list = sat ? toArray(cba.imagery).map(c => (Array.isArray(c) ? c : toArray(c))) : []
-    parts.push(mm.creditsFor(list, cba.other || "", mm.viewBox(v.lat, v.lon, v.z, w.value, h.value, 0)))
+    parts.push(mm.creditsFor(list, cba.other || "", mm.viewBox(v.lat, v.lon, v.z, w.value, h.value, 0), t))
   } else if (sat) {
     const a = state.value.attribution || ""
-    parts.push(a.startsWith("Imagery") ? "Map " + a.charAt(0).toLowerCase() + a.slice(1) : a)
+    parts.push(a.startsWith("Imagery: ") ? t("map.credits.imagery", { sources: a.slice(9) }) : a)
   }
   return parts.filter(Boolean).join("; ")
 })
@@ -1062,7 +1088,7 @@ const grid = computed(() => {
     const lon = mm.wrapLon(k * step)
     const x = screen(v.lat, lon).x
     out.push({ key: "x" + k, x1: x, y1: 0, x2: x, y2: h.value, cls: Math.abs(lon) < 1e-9 ? "meridian" : "",
-      label: `${Math.abs(lon).toFixed(dec)}°${lon < 0 ? "W" : lon > 0 ? "E" : ""}`, lx: x + 4, ly: 74 })   // under the top bar (the bottom has the game's footer)
+      label: `${Math.abs(lon).toFixed(dec)}°${lon < 0 ? "W" : lon > 0 ? "E" : ""}`, lx: x + 4, ly: panelTop.value + 18 })   // under the top bar (the bottom has the game's footer)
   }
   for (let k = Math.ceil(br.lat / step); k * step <= tl.lat && out.length < 400; k++) {
     const lat = k * step
@@ -1075,7 +1101,7 @@ const grid = computed(() => {
 
 const cursorText = computed(() => {
   const c = cursor.value
-  const z = `zoom ${view.value.z.toFixed(1)}`
+  const z = t("map.zoomLevel", { zoom: number(view.value.z, 1) })
   return c ? `${mm.fmtLatLon(c.lat, c.lon)}   ${z}` : z
 })
 
@@ -1161,7 +1187,7 @@ const scaleBar = computed(() => {
     ]
     const dist = steps.find(s => s >= targetM * 0.75) || steps[steps.length - 1]
     const px = Math.min(180, Math.max(25, Math.round(dist / mPerPx)))
-    const label = dist >= 1000 ? `${dist / 1000} km` : `${dist} m`
+    const label = dist >= 1000 ? `${number(dist / 1000)} km` : `${dist} m`
     return { px, label }
   } else {
     const targetFt = 100 * mPerPx * 3.28084
@@ -1173,7 +1199,7 @@ const scaleBar = computed(() => {
     const distFt = stepsFt.find(s => s >= targetFt * 0.75) || stepsFt[stepsFt.length - 1]
     const distM = distFt / 3.28084
     const px = Math.min(180, Math.max(25, Math.round(distM / mPerPx)))
-    const label = distFt >= 5280 ? `${Math.round(distFt / 5280)} mi` : `${distFt} ft`
+    const label = distFt >= 5280 ? `${number(Math.round(distFt / 5280))} mi` : `${number(distFt)} ft`
     return { px, label }
   }
 })
@@ -1348,9 +1374,9 @@ function showAllPlayers() {
   if (!pts.length) return
   closePlayers()
   follow.value = false
-  const right = panelOpen.value ? 376 : 0
-  const v = mm.fitView(pts, w.value - right, h.value, 80)
-  view.value = { ...mm.pan(v.lat, v.lon, v.z, -right / 2, 0), z: v.z }
+  const right = panelOpen.value ? mm.PLACES_W : 0, top = panelTop.value - mm.PANEL_TOP     // (a second row of the bar)
+  const v = mm.fitView(pts, w.value - right, h.value - top, 80)
+  view.value = { ...mm.pan(v.lat, v.lon, v.z, -right / 2, top / 2), z: v.z }
 }
 
 // ---- controller (settings.lua mapControls: the stock big map's actions and bindings while this map is open) ---------
@@ -1649,6 +1675,77 @@ onUnmounted(() => {
   mapSlot.seq++; nearSlot.seq++; nearSearchState.gen++
   clearTimeout(stationTimer); clearTimeout(mapSlot.timer); clearTimeout(nearSlot.timer); clearTimeout(nearSearchState.retry)
 })
+// ---- shops and places, and the border of the city at the view's middle (mapshops.js; server mapextras.py): asked
+// EXTRA_ASK_MS after the view stops moving (or keeps moving for EXTRA_MOVING_MS: a player followed), again while map data is on its way (at most EXTRA_RETRIES times a view). The
+// border is off at first: a new area's outlines can take a large download.
+const shopsOn = ref(stored("beamngEarth.map.shops", "1") === "1")
+const cityOn = ref(stored("beamngEarth.map.cityBorder", "0") === "1")
+watch(shopsOn, on => store("beamngEarth.map.shops", on ? "1" : "0"), { flush: "sync" })
+watch(cityOn, on => store("beamngEarth.map.cityBorder", on ? "1" : "0"), { flush: "sync" })
+const shopItems = shallowRef([]), city = shallowRef(null)
+const EXTRA_ASK_MS = 500, EXTRA_MOVING_MS = 3000, EXTRA_PARTIAL_MS = 2500, EXTRA_RETRIES = 40
+const extraSlot = () => ({ seq: 0, timer: null, tries: 0, at: null, since: 0 })
+const shopSlot = extraSlot(), citySlot = extraSlot()
+function askExtra(slot, what, cb) {
+  const seq = ++slot.seq, v = view.value
+  slot.at = { lat: v.lat, lon: v.lon, z: v.z, r: mh.radiusKm(v, w.value, h.value) }
+  slot.since = 0
+  clearTimeout(slot.timer)
+  const failed = () => { if (seq === slot.seq) slot.at = null }      // (the next move of the view asks again)
+  engineLua(`beamngEarth_settings and beamngEarth_settings.uiMapExtras and beamngEarth_settings.uiMapExtras(${luaStr(what)}, ${luaNum(v.lat)}, ${luaNum(v.lon)}, ${luaNum(v.z)}, ${luaNum(mh.radiusKm(v, w.value, h.value))}) or nil`, r => {
+    if (seq !== slot.seq) return
+    if (!r || !r.id) return failed()
+    let tries = 0
+    const poll = () => {
+      engineLua(`beamngEarth_settings and beamngEarth_settings.uiMapExtrasResult(${r.id}) or nil`, res => {
+        if (seq !== slot.seq) return
+        if (res) {
+          if (!res.error) cb(res)
+          if (!res.partial && !res.error) return
+          if (slot.tries++ < EXTRA_RETRIES) slot.timer = setTimeout(() => askExtra(slot, what, cb), EXTRA_PARTIAL_MS)
+          else failed()
+        } else if (++tries < STATION_POLL_TRIES) slot.timer = setTimeout(poll, STATION_POLL_MS)
+        else failed()
+      })
+    }
+    slot.timer = setTimeout(poll, STATION_POLL_MS)
+  })
+}
+function stopExtra(slot) { slot.seq++; slot.tries = 0; slot.at = null; slot.since = 0; clearTimeout(slot.timer) }
+function askSoon(slot, wait, what, cb) {
+  if (mh.sameView(slot.at, view.value, w.value, h.value, what === "border" ? mh.MOVE_POINT : mh.MOVE_VIEW)) return
+  const now = Date.now(), since = slot.since || now
+  stopExtra(slot)
+  slot.since = since
+  slot.timer = setTimeout(() => askExtra(slot, what, cb), now - since > EXTRA_MOVING_MS ? 0 : wait)
+}
+function scheduleShops(wait) {
+  if (!shopsOn.value || view.value.z < mh.ICON_Z) { stopExtra(shopSlot); shopItems.value = []; return }
+  askSoon(shopSlot, wait, "places", res => {
+    // (a partial answer after a whole one for nearly the same view: keep what is there)
+    const got = mh.items(toArray(res.rows))
+    const there = shopItems.value.filter(p => onScreen(screen(p.lat, p.lon))).length
+    if (!res.partial || got.length >= there) shopItems.value = got
+  })
+}
+function scheduleCity(wait) {
+  const v = view.value
+  if (!cityOn.value || !mh.borderShown(v.z)) { stopExtra(citySlot); if (!cityOn.value) city.value = null; return }
+  if (mh.covers(city.value, v.lat, v.lon)) { stopExtra(citySlot); return }
+  askSoon(citySlot, wait, "border", res => {
+    if (!res.partial) city.value = mh.border({ name: res.name, kind: res.kind, rings: toArray(res.rings).map(toArray) })
+  })
+}
+watch([view, w, h], () => { scheduleShops(EXTRA_ASK_MS); scheduleCity(EXTRA_ASK_MS) })
+watch(shopsOn, () => scheduleShops(0), { immediate: true })
+watch(cityOn, () => scheduleCity(0), { immediate: true })
+onUnmounted(() => { stopExtra(shopSlot); stopExtra(citySlot) })
+const cityLines = computed(() => (cityOn.value ? mh.borderLines(city.value, lineAnchor.value) : []))
+const cityName = computed(() => (cityLines.value.length ? city.value.name : ""))
+const shopMarkers = computed(() => {
+  const v = view.value
+  return shopsOn.value ? ms.labels(mh.markers(shopItems.value, v.z, screen, onScreen), v.z, w.value, h.value) : []
+})
 // ---- power plants (server powerplants.py map_items: the bundled index, no download): asked PLANT_ASK_MS after the view
 // stops moving
 const plantsOn = ref(stored("beamngEarth.map.plants", "0") === "1")
@@ -1837,10 +1934,10 @@ const cacheLegendRows = computed(() => {
   const detail = mode === "elevation" || mode === "imagery"
   const rows = mm.cacheLegend(mode).map(c => ({ ...c, name: t(cacheLegendKeys[c.name]), css: cacheCss(c.rgb, CACHE_ALPHA + 0.2), note: "" }))
   if (detail) {
-    const f = m => mm.fmtRes(m, cacheMetric.value)
+    const f = m => mm.fmtRes(m, cacheMetric.value, number)
     for (let i = 0; i < rows.length; i++) {
       const lo = i + 1 < rows.length ? rows[i + 1].max : 0
-      rows[i].note = rows[i].max === Infinity ? `(over ${f(lo)})` : lo ? `(${f(lo)} - ${f(rows[i].max)})` : `(under ${f(rows[i].max)})`
+      rows[i].note = rows[i].max === Infinity ? t("map.cacheLegend.over", { value: f(lo) }) : lo ? `(${f(lo)} - ${f(rows[i].max)})` : t("map.cacheLegend.under", { value: f(rows[i].max) })
     }
     rows.reverse()
   }
@@ -1984,8 +2081,8 @@ const areaRoutes = computed(() => {
 })
 // "Save route": the planned GPS route's corridor, this far each side (m)
 const ROUTE_WIDTHS = [
-  { m: 402, mi: "¼ mi", km: "0.4 km" }, { m: 805, mi: "½ mi", km: "0.8 km" },
-  { m: 1609, mi: "1 mi", km: "1.6 km" }, { m: 3219, mi: "2 mi", km: "3.2 km" },
+  { m: 402, mi: "¼ mi", km: 0.4 }, { m: 805, mi: "½ mi", km: 0.8 },
+  { m: 1609, mi: "1 mi", km: 1.6 }, { m: 3219, mi: "2 mi", km: 3.2 },
 ]
 const routeHalf = ref(805)
 // "Build the world too" (server areas.py mode "world"): the estimate asked again with it
@@ -2024,7 +2121,7 @@ function askRoute(half) {
           else areaAsk.value = { ...areaAsk.value, error: t('common.companionTimeout') }
           return
         }
-        areaAsk.value = { ...areaAsk.value, plan: res, error: res.ok ? "" : String(res.error || "Not possible") }
+        areaAsk.value = { ...areaAsk.value, plan: res, error: res.ok ? "" : res.error ? String(res.error) : translatedNotice('map.error.areaNotPossible') }
       })
     }
     setTimeout(poll, 100)
@@ -2051,7 +2148,7 @@ function askArea(again) {
           else areaAsk.value = { ...areaAsk.value, error: t('common.companionTimeout') }
           return
         }
-        areaAsk.value = { ...areaAsk.value, plan: res, error: res.ok ? "" : String(res.error || "Not possible") }
+        areaAsk.value = { ...areaAsk.value, plan: res, error: res.ok ? "" : res.error ? String(res.error) : translatedNotice('map.error.areaNotPossible') }
       })
     }
     setTimeout(poll, 100)
@@ -2083,9 +2180,9 @@ function confirmArea() {
         if (!areaLive(seq)) return
         if (!res) { if (++tries < 60) setTimeout(poll, 150); else areaAsk.value = { ...a, busy: false, error: t('common.companionTimeout') }; return }
         if (!res.ok && res.stale && a.route) { askRoute(a.half); return }   // (another leg since: estimated again)
-        if (!res.ok) { areaAsk.value = { ...a, busy: false, error: String(res.error || "Not saved") }; return }
+        if (!res.ok) { areaAsk.value = { ...a, busy: false, error: res.error ? String(res.error) : translatedNotice('map.error.areaNotSaved') }; return }
         cancelSelect()
-        panelOpen.value = true
+        showPlaces()
         areaMsg.value = areaFast.value ? translatedNotice('map.preCacheFastRunning')
           : a.route ? t('map.preCacheRouteRunning') : t('map.preCacheAreaRunning')
         areaMsgError.value = false
@@ -2254,7 +2351,10 @@ function closeCtx() { ctx.value = null }
 // the 3D map instead (settings.uiOpen3d: remembered as the map key's style)
 // (a statement: without a callback the game runs the text as a chunk, where a bare "a and b() or nil" expression is a
 // syntax error, the "fatal Lua error" of the 3D map button, 2026-11-08)
-function open3d() { engineLua("if beamngEarth_settings and beamngEarth_settings.uiOpen3d then beamngEarth_settings.uiOpen3d() end") }
+function open3d() {
+  engineLua("beamngEarth_settings and beamngEarth_settings.uiOpen3d and beamngEarth_settings.uiOpen3d() or nil",
+    r => { if (r && r.ok === false && r.error) showToast(r.error) })
+}
 function ctxTeleport() {
   if (!ctx.value || state.value.cannotGo) return
   const c = ctx.value
@@ -2265,7 +2365,7 @@ function ctxSave() {
   if (!ctx.value) return
   const c = ctx.value
   closeCtx()
-  panelOpen.value = true
+  showPlaces()
   placesCall(`uiPlaceAdd("", ${luaStr(`${c.lat.toFixed(6)}, ${c.lon.toFixed(6)}`)})`, translatedNotice("map.saveSuccess"))
 }
 // decimal "lat, lon" (pasteable into Google Maps etc.), not the N/S/E/W display format
@@ -2456,7 +2556,7 @@ const gpsScreen = computed(() => {
 })
 // a height for the route's elevation profile, in the game's length unit (fmtMiles)
 function fmtHeight(m) {
-  return state.value.gps && state.value.gps.metric ? `${Math.round(m)} m` : `${Math.round(m * 3.28084)} ft`
+  return state.value.gps && state.value.gps.metric ? `${number(Math.round(m))} m` : `${number(Math.round(m * 3.28084))} ft`
 }
 function fmtMiles(m) {
   // (the game's own length unit, Options > Display: gps.lua's metric; GitHub #327. uiMapState's own metric with no
@@ -2770,11 +2870,54 @@ function measure() {
   h.value = el.clientHeight || 720
 }
 
+// The top bar's real height places what is under it (--panel-top: the GPS box, Places, the notices), and the open menu
+// (Layers or Players) is placed clear of the GPS box. Where it would lie over the Places list the list is out of the
+// way while the menu is open (its button too, where the menu reaches that): closing the menu, or the Places button,
+// brings it back.
+const barEl = ref(null), buttonsEl = ref(null), gpsEl = ref(null), placesBtnEl = ref(null)
+const panelTop = ref(mm.PANEL_TOP), barWrapped = ref(false), gpsBottom = ref(0)
+const menuRight = ref(0), menuOverPlaces = ref(false), menuOverButton = ref(false)
+const placesShown = computed(() => panelOpen.value && !menuOverPlaces.value)
+function showPlaces() {
+  if (menuOverPlaces.value) layersPanel.value = playersPanel.value = false
+  panelOpen.value = true
+}
+const hintTop = computed(() => mm.hintTop(state.value.gps ? gpsBottom.value : 0, panelTop.value, h.value))
+function layout() {
+  const bar = barEl.value, gps = gpsEl.value
+  if (!bar) return
+  panelTop.value = mm.panelTop(bar.offsetHeight)
+  barWrapped.value = buttonsEl.value.offsetTop > 0
+  gpsBottom.value = gps ? panelTop.value + gps.offsetHeight : 0
+  const menu = bar.querySelector(".layers-panel")
+  if (!menu) { menuOverPlaces.value = menuOverButton.value = false; return }
+  const wrap = menu.parentElement, left = bar.offsetLeft + wrap.offsetLeft, right = left + wrap.offsetWidth
+  const place = mm.menuPlace({ left, right }, menu.offsetWidth, gps ? gps.offsetLeft + gps.offsetWidth : 0, w.value)
+  menuRight.value = right - place.x - menu.offsetWidth
+  menuOverPlaces.value = place.overPlaces
+  menuOverButton.value = place.x + menu.offsetWidth > w.value - 10 - placesBtnEl.value.offsetWidth
+}
+let layoutObs = null
+watch([layersPanel, playersPanel, barWrapped, w, () => !!state.value.gps], () => {
+  layout()
+  observeLayout()
+}, { flush: "post" })
+function observeLayout() {
+  if (!layoutObs) return
+  layoutObs.disconnect()
+  for (const el of [barEl.value, buttonsEl.value, gpsEl.value, barEl.value && barEl.value.querySelector(".layers-panel")]) {
+    if (el) layoutObs.observe(el)
+  }
+}
+
 onMounted(() => {
   measure()
+  layout()
   if (window.ResizeObserver) {
     resizeObs = new ResizeObserver(measure)
     resizeObs.observe(viewEl.value)
+    layoutObs = new ResizeObserver(layout)
+    observeLayout()
   }
   viewEl.value.addEventListener("mousemove", onHover)
   engineLua("if beamngEarth_settings and beamngEarth_settings.mapOpened then beamngEarth_settings.mapOpened(true) end")
@@ -2787,6 +2930,7 @@ onMounted(() => {
 onUnmounted(() => {
   clearInterval(pollTimer)
   if (resizeObs) resizeObs.disconnect()
+  if (layoutObs) layoutObs.disconnect()
   window.removeEventListener("mousemove", onMove)
   window.removeEventListener("mouseup", onUp)
   if (padFrame && window.cancelAnimationFrame) window.cancelAnimationFrame(padFrame)
@@ -2811,18 +2955,18 @@ const fmtLatLon = mm.fmtLatLon
 .pad-cross::before { left: 15px; top: -9px; width: 2px; height: 50px; }
 .pad-cross::after { top: 15px; left: -9px; height: 2px; width: 50px; }
 .pad-hint {
-  position: absolute; left: 50%; top: 3.4em; transform: translateX(-50%); padding: 0.35em 0.9em;
+  position: absolute; left: 50%; transform: translateX(-50%); padding: 0.35em 0.9em; box-sizing: border-box;
   background: rgba(0, 0, 0, 0.6); color: #fff; border-radius: 4px; font-size: 0.9em; pointer-events: none;
-  white-space: nowrap; z-index: 5;
+  width: max-content; max-width: calc(100% - 20px); text-align: center; z-index: 5;
 }
+/* (centred over the crosshair, so the Places panel's width is kept free on both sides) */
+.pad-hint.beside-panel { max-width: calc(100% - 752px); }
 /* the element a controller has selected (the menu's focus: the game marks it .focus-visible), plain to see (the user,
    2026-10-21: "it can be hard to see what is selected using the menu buttons") */
 .earth-map .focus-visible, .earth-map :focus-visible {
   outline: 3px solid #ffb54a !important; outline-offset: 2px; box-shadow: 0 0 0 6px rgba(0, 0, 0, 0.55), 0 0 14px 4px rgba(255, 181, 74, 0.7) !important;
 }
 .earth-map .map-btn.focus-visible { background: rgba(224, 118, 28, 0.9); border-color: #ffb54a; }
-/* under the GPS box (left: 10px, top: 56px, one row of buttons), which it partly covered (the user, 2026-10-21) */
-.pad-hint.below-gps { top: 100px; }
 .earth-map {
   position: absolute;
   inset: 0;
@@ -2911,6 +3055,9 @@ const fmtLatLon = mm.fmtLatLon
 /* layers (Natural Earth): borders with a dark casing so they read over any photo; names with a halo */
 .map-grid .layer-border { fill: none; stroke: rgba(255, 236, 170, 0.85); stroke-width: 1.6; stroke-dasharray: 6 3; }
 .map-grid .layer-state { fill: none; stroke: rgba(255, 255, 255, 0.45); stroke-width: 1; stroke-dasharray: 3 3; }
+/* the border of the city at the view's middle: violet, apart from the countries' (yellow), the GPS route (blue) */
+.map-grid .city-border-casing { fill: none; stroke: rgba(0, 0, 0, 0.55); stroke-width: 5; }
+.map-grid .city-border { fill: none; stroke: #d7a6ff; stroke-width: 2.2; stroke-dasharray: 9 4; }
 /* the Highways layer: Interstates orange on a dark casing (apart from the blue GPS route and the dashed borders),
    US routes thinner and pale; shields in the real signs' colours */
 .map-grid .hw-i-casing, .map-grid .hw-i, .map-grid .hw-us { fill: none; stroke-linejoin: round; stroke-linecap: round; }
@@ -2956,6 +3103,11 @@ const fmtLatLon = mm.fmtLatLon
   position: absolute; left: 11px; top: -9px; white-space: nowrap; font-size: 12px; padding: 1px 5px;
   background: rgba(0, 0, 0, 0.6); border-radius: 3px;
 }
+.shop-icon {
+  position: absolute; left: -9px; top: -9px; width: 18px; height: 18px; box-sizing: border-box; padding: 2px; border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.9); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.6);
+}
+.shop-icon svg { display: block; width: 100%; height: 100%; fill: #fff; }
 .marker.player { z-index: 4; pointer-events: none; }
 .marker.player .arrow {
   position: absolute; left: -11px; top: -13px; width: 22px; height: 26px;
@@ -2984,8 +3136,13 @@ const fmtLatLon = mm.fmtLatLon
 }
 
 .map-top {
-  position: absolute; left: 12px; right: 12px; top: 12px; display: flex; gap: 8px; align-items: flex-start; z-index: 10;
+  position: absolute; left: 12px; right: 12px; top: 12px; display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-start;
+  z-index: 10;
 }
+/* the bar's buttons: in the search box's row while they fit, else in a row of their own, at the right like Close */
+.map-buttons { display: flex; flex-wrap: wrap; flex: 1 1 auto; min-width: 0; gap: 8px; align-items: flex-start; }
+.map-buttons.wrapped { justify-content: flex-end; }
+.map-buttons.wrapped .close { margin-left: 0; }
 .map-title {
   padding: 7px 12px; background: rgba(0, 0, 0, 0.7); border-radius: 4px; font-weight: 600; white-space: nowrap;
 }
@@ -2993,7 +3150,8 @@ const fmtLatLon = mm.fmtLatLon
   display: flex; gap: 7px; align-items: center; padding: 7px 12px; background: rgba(0, 0, 0, 0.7);
   border-radius: 4px; white-space: nowrap; font-size: 13px;
 }
-.search { position: relative; flex: 1; min-width: 240px; max-width: 460px; }
+/* (it takes the row's free room before the buttons do) */
+.search { position: relative; flex: 1000 1 0; min-width: 240px; max-width: 460px; }
 .search-field { position: relative; }
 .search-input {
   width: 100%; box-sizing: border-box; padding: 9px 32px 9px 10px; font-size: 14px; color: #fff;
@@ -3002,7 +3160,7 @@ const fmtLatLon = mm.fmtLatLon
 .search-input:focus { border-color: #ff9a3c; }
 .search-clear { position: absolute; right: 3px; top: 3px; padding: 2px 7px; border: 0; border-radius: 3px;
   background: transparent; color: #b8c2cb; font-size: 22px; cursor: pointer; }
-.search-panel { position: absolute; top: 42px; left: 0; width: min(460px, calc(100vw - 32px)); min-width: 100%;
+.search-panel { position: absolute; top: 42px; left: 0; z-index: 11; width: min(460px, calc(100vw - 32px)); min-width: 100%;
   display: flex; flex-direction: column; max-height: calc(100vh - 150px - 6.5vh);
   background: rgba(20, 24, 29, 0.97); border: 1px solid #46515c; border-radius: 6px;
   box-shadow: 0 6px 20px #0007; overflow: hidden; box-sizing: border-box; }
@@ -3046,10 +3204,10 @@ const fmtLatLon = mm.fmtLatLon
   font-size: 12px; overflow-wrap: anywhere; }
 .search-preview.outside .preview-name { max-width: 140px; }
 @media (max-width: 1100px) { .map-title { display: none; } .search { min-width: 210px; } }
-@media (max-width: 850px) { .map-top { flex-wrap: wrap; } .search { order: -1; flex-basis: 100%; max-width: none; }
+@media (max-width: 850px) { .search { order: -1; flex-basis: 100%; max-width: none; }
   .search-panel { width: 100%; } }
 .map-btn {
-  padding: 7px 12px; min-width: 34px; font-size: 14px; color: #fff; cursor: pointer;
+  padding: 7px 12px; min-width: 34px; font-size: 14px; color: #fff; cursor: pointer; white-space: nowrap;
   background: rgba(0, 0, 0, 0.7); border: 1px solid rgba(255, 255, 255, 0.3); border-radius: 4px;
 }
 .map-btn:hover { background: rgba(60, 60, 60, 0.9); }
@@ -3066,6 +3224,7 @@ const fmtLatLon = mm.fmtLatLon
 .layer-opt { display: block; padding: 4px 0; font-size: 13px; white-space: nowrap; cursor: pointer; }
 .layer-opt input { margin: 0 6px 0 0; vertical-align: -2px; cursor: pointer; }
 .layer-hint { font-size: 11px; color: #9aa4ae; }
+.map-date { max-width: 250px; margin-top: 8px; padding-top: 7px; font-size: 12px; border-top: 1px solid rgba(255, 255, 255, 0.12); }
 .players-panel { width: 300px; box-sizing: border-box; overflow-y: auto; }
 .map-btn .following { display: inline-block; max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   vertical-align: bottom; }
@@ -3075,10 +3234,11 @@ const fmtLatLon = mm.fmtLatLon
 .map-btn.danger { background: #a3302a; border-color: #a3302a; }
 
 .places-panel {
-  position: absolute; right: 10px; top: 56px; z-index: 6; display: flex; flex-direction: column; align-items: flex-end;
+  position: absolute; right: 10px; top: var(--panel-top); z-index: 6; display: flex; flex-direction: column; align-items: flex-end;
   /* ends above the game's info bar (controller hints: 6.5vh, as .map-bottom) */
-  max-height: calc(100% - 56px - 6.5vh - 24px);
+  max-height: calc(100% - var(--panel-top) - 6.5vh - 24px);
 }
+.places-panel.covered { visibility: hidden; }     /* (still measured: layout) */
 .panel-toggle { margin-bottom: 6px; }
 .panel-body {
   width: 340px; overflow-y: auto; padding: 10px 12px; background: rgba(15, 18, 22, 0.88);
@@ -3115,11 +3275,11 @@ const fmtLatLon = mm.fmtLatLon
 .ctx-item.disabled { opacity: 0.45; cursor: default; }
 .ctx-item.disabled:hover { background: none; }
 .gps-stack {
-  position: absolute; left: 10px; top: 56px; z-index: 6; display: flex; flex-direction: column; gap: 6px;
-  align-items: flex-start;
+  position: absolute; left: 10px; top: var(--panel-top); z-index: 6; display: flex; flex-direction: column; gap: 6px;
+  align-items: flex-start; max-width: calc(100% - 386px);   /* ends left of the Places panel */
 }
 .gps-chip {
-  display: flex; flex-direction: column; gap: 6px;
+  display: flex; flex-direction: column; gap: 6px; max-width: 100%; box-sizing: border-box;
   padding: 5px 8px 5px 12px; font-size: 13px; background: rgba(15, 18, 22, 0.88); border: 1px solid #36a3ff; border-radius: 5px;
 }
 .elev-box {
@@ -3128,7 +3288,7 @@ const fmtLatLon = mm.fmtLatLon
 }
 .elev-title { font-size: 12px; color: #c8d2dc; }
 .elev-climb { margin-left: 6px; color: #9aa4ae; }
-.gps-chip-row { display: flex; gap: 8px; align-items: center; }
+.gps-chip-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .gps-dist { color: #9fd3ff; }
 .elev-profile { display: flex; gap: 8px; align-items: flex-end; }
 .elev-svg { display: block; flex-shrink: 0; }
@@ -3146,18 +3306,6 @@ const fmtLatLon = mm.fmtLatLon
 .map-grid .route-line-casing { stroke: rgba(10, 40, 80, 0.85); stroke-width: 8; }
 .map-grid .route-line { stroke: #3aa0ff; stroke-width: 5; }
 .map-grid .route-done { stroke: rgba(200, 200, 200, 0.6); stroke-width: 4; }
-.odometer-badge {
-  display: flex; gap: 6px; align-items: center; padding: 4px 10px;
-  background: rgba(0, 180, 240, 0.18); border: 1px solid rgba(0, 210, 255, 0.45);
-  border-radius: 4px; font-size: 12px; color: #7fe4ff; font-weight: 500;
-  box-shadow: 0 0 10px rgba(0, 210, 255, 0.15);
-}
-.odometer-badge .odo-label {
-  font-size: 10px; opacity: 0.75; letter-spacing: 0.5px; font-weight: 600;
-}
-.odometer-badge .odo-val {
-  font-weight: 600;
-}
 .bottom-left-group { display: flex; gap: 8px; align-items: flex-end; }
 .scale-bar-wrap {
   display: flex; flex-direction: column; align-items: center; gap: 2px;
@@ -3195,7 +3343,7 @@ const fmtLatLon = mm.fmtLatLon
 }
 
 .map-notice {
-  position: absolute; left: 50%; top: 60px; transform: translateX(-50%); z-index: 9;
+  position: absolute; left: 50%; top: calc(var(--panel-top) + 4px); transform: translateX(-50%); z-index: 9;
   padding: 7px 14px; background: rgba(120, 40, 30, 0.85); border-radius: 4px; font-size: 13px;
 }
 .map-toast {

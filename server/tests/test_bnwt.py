@@ -273,6 +273,36 @@ class Archives(unittest.TestCase):
         self.assertEqual(man["licence"]["licence"], "ODbL-1.0")
         self.assertLess(man["contents"], man["tiles"])          # (the two open-sea cells: one tile kept)
         self.assertTrue(Path(b, "ATTRIBUTION-overture-odbl.txt").read_text().startswith("BeamNG.Earth"))
+        self.assertEqual(man["files"], ["ATTRIBUTION-overture-odbl.txt"])
+        self.assertEqual([n for n in build_bnwt.PLACES_TEXTS if Path(b, n).exists()], [])   # (no places in it)
+
+    def test_the_licence_texts_go_with_the_places(self):
+        """An archive of the places has the texts CDLA-Permissive-2.0 and Foursquare's notice ask for beside its
+        attribution, named in the attribution and in the manifest's files (its index names none), also when it is
+        assembled from the shards' records, as the hosted ones are."""
+        _, d = self.build("p", archive="places")
+        self.check_texts(d)
+        for i in range(2):
+            _, d = self.build("s", "--shard", f"{i}/2", "--shard-parts", archive="places")
+        self.assertEqual(list(d.glob("*.txt")), [])         # (the last step writes them)
+        self.build("s", "--assemble", "--from-shards", "2", archive="places")
+        self.check_texts(d)
+
+    def check_texts(self, d):
+        import json
+        att = "ATTRIBUTION-overture-places.txt"
+        for n, says in (("Apache-2.0.txt", "Version 2.0, January 2004"),
+                        ("CDLA-Permissive-2.0.txt", "Community Data License Agreement - Permissive - Version 2.0"),
+                        ("Foursquare-OS-Places-NOTICE.txt", "Foursquare Labs, Inc. All rights reserved.")):
+            self.assertIn(n, build_bnwt.PLACES_TEXTS)
+            got = Path(d, n).read_bytes().decode("utf-8")
+            self.assertIn(says, got)
+            self.assertNotIn("\r", got)
+            self.assertEqual(got, Path(build_bnwt.ROOT, "docs", "licenses", n).read_text(encoding="utf-8"))
+            self.assertIn(n, Path(d, att).read_text(encoding="utf-8"))
+        man, idx = (json.loads(Path(d, f"places.c1.{k}.json").read_text()) for k in ("manifest", "index"))
+        self.assertEqual(man["files"], [att, *build_bnwt.PLACES_TEXTS])
+        self.assertNotIn("files", idx)
 
     def test_shards_and_parts(self):
         _, a = self.build("a")
@@ -445,8 +475,12 @@ class ContentGuard(unittest.TestCase):
     # rows: 6 base units of 2026-11-18.0 (10_306_390, 10_288_384, 10_295_387, 10_298_397, 10_301_399, 10_305_397) built
     # with the bundle and with it off are byte for byte the old code's bundled parts (test_bnwt_stac RealBundleOffTest,
     # run on real data); base stays at 1)
-    FINGERPRINT = {("base", 1): "c03bdad4f5d28814", ("transportation", 1): "3d94e4d2261a7dd0",
-                   ("buildings", 1): "628fa00065e3eecd", ("places", 1): "21b3b00b2b99c951"}
+    # (2026-12-22, #1767: pmtiles.Reader.query follows a road cut at the cap past it while its bridges have no place
+    # (pmtiles.FAR). The cells without such a road are the same: 60 of 3,143 stored ones made again, byte for byte; the
+    # ones with it, in an archive built before, are found (pmtiles.unplaced) and read from the tiles.
+    # far is given for the roads alone: buildings and places are read as before. All three stay at 1)
+    FINGERPRINT = {("base", 1): "c03bdad4f5d28814", ("transportation", 1): "21681efda0a0265f",
+                   ("buildings", 1): "f9f7f0521e5ea9f1", ("places", 1): "3ea84a3676ab14bf"}
 
     @staticmethod
     def fingerprint(name):

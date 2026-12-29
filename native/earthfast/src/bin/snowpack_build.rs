@@ -77,9 +77,9 @@
 //! k0), then the forcing records from `start` to H0 + hours + 6; then halo seed points (ci, cj, z_cell, depth mm)
 //! outside the shard. catch = H0 - start. Warm: catch 0..=168 (a gap of up to 7 days, caught up from archived
 //! cycles' f001 - f006 records) and the carry's hour == start. Cold (no carry): catch == 240, each row seeded
-//! Ground::seed(seed_at(profile, z), 0), its roads snow::seed_roads of the same less the first record's own
-//! fall (snow::depth_before), bins NONE; the profile is snowfield::seed_profile of (z_cell, first record F_DEPTH) of
-//! the cells within Chebyshev ring 3 (longitude wraps).
+//! Ground::seed(seed_at(profile, z), 0), its roads snowpack::cold_roads of the same profile (the live replays'
+//! rule, snow::start_roads, the depth at the height it stands at: snowfield::seed_source), bins NONE; the profile is
+//! snowfield::seed_profile of (z_cell, first record F_DEPTH) of the cells within Chebyshev ring 3 (longitude wraps).
 //! During catch-up the evaluations use this build's observations. A carry cell whose rows differ is matched by row k (new
 //! rows start with no snow); such cells and missing ones are counted and fail the shard when over 1 % of its cells.
 //!
@@ -193,7 +193,8 @@ const ZSTD_LEVEL: i32 = 6;
 
 const GOLD_SNOW: u64 = 0x9032_0BF7_245A_FA7F;
 const GOLD_SNOWFIELD: u64 = 16_759_692_160_481_620_274;
-const GOLD_SNOWPACK: u64 = 6_581_596_832_940_474_639;
+// (moved in tq712: the sample's roads start by the live replays' rule, snowpack::cold_roads)
+const GOLD_SNOWPACK: u64 = 3_874_082_706_092_066_711;
 
 type Rec = [i32; NF];
 
@@ -947,9 +948,10 @@ fn init_rows(inp: &Input, c: &InCell, init: Option<&CarryCell>, cold: bool)
         let z = k * BAND_M;
         let site = band_site(z, c.z_cell as i32, lat_e2);
         let seed = profile.as_ref().map_or(0, |p| snowfield::seed_at(p, z as i64));
-        let before = snow::depth_before(seed, &c.forcing[0], &site);
-        let mut rr = RowRun { k, site, g: [Ground::seed(seed, 0); 3],
-                              roads: snow::seed_roads(before, 0, c.regime as i64), ring: [0; HIST], ring_sum: 0 };
+        let roads = profile.as_ref().map_or([Road::default(); ROADS], |p| {
+            snowpack::cold_roads(p, &c.forcing[0], &site, c.regime as i64)
+        });
+        let mut rr = RowRun { k, site, g: [Ground::seed(seed, 0); 3], roads, ring: [0; HIST], ring_sum: 0 };
         if let (Some(cc), false) = (init, cold) {
             let j = k - cc.k_lo as i32;
             if j >= 0 && (j as usize) < cc.rows.len() {
@@ -2067,8 +2069,7 @@ mod j2b_tests {
                                                            snowfield::seed_at(&prof, z as i64));
                     assert_eq!(s.ground, g, "build {b} cell {k} S ground row {i}");
                     let site = band_site(z, z_cell as i32, lat_e2);
-                    let seed = snow::depth_before(snowfield::seed_at(&prof, z as i64), recs[0], &site);
-                    let mut roads = snow::seed_roads(seed, 0, regime as i64);
+                    let mut roads = snowpack::cold_roads(&prof, recs[0], &site, regime as i64);
                     for r in 0..h0g {
                         snowpack::step_roads(&mut roads, &recs, r, &site, regime as i64);
                     }
@@ -2077,6 +2078,31 @@ mod j2b_tests {
                 assert_eq!(cell.forcing, all[k][h0g..h0g + 42].to_vec());
             }
         }
+    }
+
+    #[test]
+    fn j2b_cold_start_is_the_live_replays() {
+        // a cell alone in its ring (a profile of one height): init_rows starts each row's roads as a live replay at the
+        // row's height does, whatever the depth and the first hour's fall (Codex's fourth review; the hours after:
+        // snowpack.rs a_cold_start_is_the_live_replays)
+        let (mut x, mut seeded) = (712u64, 0);
+        for case in 0..300u64 {
+            let mut rec = Rec::try_from(&snowpack::sample_records(case, 1)[..]).unwrap();
+            rec[F_DEPTH] = [MISSING, 0, 30, 136, 1500, 40_000][(case % 6) as usize];
+            rec[F_PRECIP] = mixer(&mut x, 6001) as i32;
+            rec[F_SNOWWE] = MISSING;
+            let c = InCell { ci: 161, cj: 130, z_cell: 2000, zmin: 0, zmax: 4000, regime: (case / 6 % 5) as u8,
+                             forcing: vec![rec], ..InCell::default() };
+            let inp = Input { x: SX, y: SY, cells: vec![c], ..Input::default() };
+            let (rows, _, _) = init_rows(&inp, &inp.cells[0], None, true);
+            for rr in &rows {
+                let live = snow::start_roads(snow::Lying::of_record(&rec, &rr.site), &rec, &rr.site,
+                                             inp.cells[0].regime as i64);
+                assert_eq!(rr.roads, live, "case {case} row {}: {rec:?}", rr.k);
+                seeded += (live != [Road::default(); ROADS]) as usize;
+            }
+        }
+        assert!(seeded > 500, "{seeded} rows with old snow");
     }
 
     #[test]

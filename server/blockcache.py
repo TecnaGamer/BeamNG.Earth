@@ -422,13 +422,15 @@ class _AltDisk:
 class Build:
     """One graded block's cache handle: begin() makes it before the block is built."""
 
-    def __init__(self, cache_dir, frame, hm_zoom, cx, cy, size, q, setting, md, surface, chunks, seat=None, probe=False):
+    def __init__(self, cache_dir, frame, hm_zoom, cx, cy, size, q, setting, md, surface, chunks, seat=None, probe=False,
+                 scoped=True):
         self.cache_dir, self.dir = cache_dir, folder(cache_dir)
         self.frame, self.hm_zoom, self.cx, self.cy, self.size, self.q = frame, hm_zoom, cx, cy, size, q
         self.seat, self.probe = seat, probe
         self.setting, self.md, self.surface, self.chunks = setting, md, surface, chunks
         self.cells = heightmap.block_chunks(cx, cy, size)
-        self.scope = revisit.begin()        # (this block's own faults: revisit.scope; ended by finish)
+        self.scope = revisit.begin() if scoped else None    # (this block's own faults: revisit.scope; ended by finish)
+        self.kept = False                   # (finish wrote it: every input was there, and the same at the end)
         self.base, self.pads = self._keys()
         self.disk = ChunkDisk(self)
         self.hit_info = None
@@ -614,10 +616,10 @@ class Build:
     def _write(self, got, out_dir, name, ter_name, ground_at):
         idx, holes, meta, u = got
         import surface as surfacemod
-        q, z_base, max_height, qgrid = heightmap.write_png(os.path.join(out_dir, name), u, self.q)
+        q, z_base, max_height, qgrid, lo, hi = heightmap.write_png_with_range(os.path.join(out_dir, name), u, self.q)
         gz = heightmap.height_at(qgrid, z_base, max_height, self.cx, self.cy, *ground_at) if ground_at else None
         info = {"heightmap": name, "cx": self.cx, "cy": self.cy, "zBase": z_base, "maxHeight": max_height, "q": q,
-                "groundZ": None if gz is None else round(gz, 3), "minU": float(u.min()), "maxU": float(u.max())}
+                "groundZ": None if gz is None else round(gz, 3), "minU": lo, "maxU": hi}
         if idx is not None and meta.get("surface"):
             info["layers"] = surfacemod.write_masks(idx[::-1], out_dir, name[:-4])
             info["surfaceComplete"] = meta["surfaceComplete"]
@@ -665,6 +667,7 @@ class Build:
         kept = _writer.write(self.cache_dir, keys, u, block)
         if kept and not own:
             self.note_latest()
+        self.kept = bool(kept)
         return kept
 
     def _short(self, info, keep, g, ks):
@@ -691,6 +694,37 @@ class Build:
                 return f"its inputs changed during the build ({', '.join(self.why) or 'the pads'})"
         except Exception as e:
             return f"keys: {type(e).__name__}"
+        return None
+
+
+def ground_guard(cache_dir, frame, hm_zoom, cx, cy, size, q, setting, md, surface, cell_fn=None):
+    """A hash of everything that can change a block's heights and its deck seat within one session: the chunks' keys'
+    inputs (code, plans' format, map data versions, settings, the bus yards and road surface verdicts round each) and,
+    as a bridge's far end can lie outside the block, every bus yard this process knows (they level the ground), and
+    the plan ground's optional inputs; cell_fn: the road layers' revisions of the map cells under the block
+    too (lane tags joined later make a layer another one; a cell beyond them is not asked for: a block does not wait for
+    its neighbour's, and one a bridge read short leaves no whole seat to keep). Fuel and frontage pads are left out:
+    they are paint. None: not to be had (the cache off, the block off the chunk grid, a map cell short), so nothing is
+    taken from an earlier build."""
+    if not _on() or cache_dir is None or heightmap.block_chunks(cx, cy, size) is None:
+        return None
+    try:
+        import mapcells
+        import roadsys
+        layers = ()
+        if cell_fn is not None:
+            half, seen = size * heightmap.SQUARE / 2, {}
+            with revisit.scope() as reads:
+                layers = tuple((str(k), roadsys._layer_id(cell_fn, k, seen)) for k in mapcells.cells_for_frame_box(
+                    frame, (cx - half, cy - half, cx + half, cy + half)))
+            if not reads.complete or any(v is None for _k, v in layers):
+                return None
+        b = Build(cache_dir, frame, hm_zoom, cx, cy, size, q, setting, md, surface, None, scoped=False)
+        yards = surface.pad_digest(-90.0, 90.0, -180.0, 180.0, bus_only=True) if surface is not None else b""
+        return _h("bnge-ground-guard", b.base, repr(float(cx)), repr(float(cy)), int(size), repr(float(q)), b.pads[0], yards,
+                  roadsys.GROUND_STATE, layers)
+    except Exception as e:
+        log.debug("block cache: block (%s, %s): no ground guard: %s: %s", cx, cy, type(e).__name__, e)
         return None
 
 

@@ -64,6 +64,7 @@ IMAGERY = {
 }
 IMAGERY.update({n: v[1] for n, v in __import__("imagery_regional").REGIONAL.items()})   # their own wording
 IMAGERY["bcortho"] = __import__("bcortho").ATTRIBUTION
+IMAGERY["nzortho"] = __import__("nzortho").ATTRIBUTION
 # (the project's own tile host, cdn.py: ESA WorldCover's Sentinel-2 composite, CC BY 4.0's required notice)
 IMAGERY["bngs2"] = "Contains modified Copernicus Sentinel data 2021 (ESA WorldCover Sentinel-2 composite, CC BY 4.0)"
 IMAGERY["bngaer"] = "BeamNG.Earth aerial packs: USDA NAIP (public domain) and open national orthophotos"
@@ -100,7 +101,7 @@ SHORT = {
     "img:de_rp": "GeoBasis-DE/LVermGeoRP",
     "img:japan": "GSI Japan", "img:hongkong": "LandsD Hong Kong",
     "img:au_nsw": "Spatial Services NSW", "img:au_tas": "theLIST Tasmania",
-    "img:ontario": "Ontario GEO", "img:bcortho": "LidarBC photos",
+    "img:ontario": "Ontario GEO", "img:bcortho": "LidarBC photos", "img:nzortho": "LINZ aerial photos",
     "img:bngs2": "ESA WorldCover Sentinel-2 2021 (Copernicus)",
     f"dem:{demmod.MAPTERHORN['name']}": "Mapterhorn", f"dem:{demmod.AWS['name']}": "AWS Terrain Tiles / Mapzen",
     f"dem:{polardem.SOURCE}": "Copernicus DEM (DLR, Airbus)",
@@ -114,7 +115,7 @@ SHORT = {
 # airports, gravity. id -> short name.
 FEATURES = {
     "map:Overture": "Overture Maps", "map:OpenStreetMap": "OpenStreetMap", "map:Microsoft ML Buildings": "Microsoft",
-    "map:TomTom": "TomTom", "map:Esri Community Maps": "Esri", "map:Google Open Buildings": "Google",
+    "map:LINZ": "LINZ (Land Information New Zealand)", "map:TomTom": "TomTom", "map:Esri Community Maps": "Esri", "map:Google Open Buildings": "Google",
     "map:USGS Lidar": "USGS Lidar", "map:doi:10.5281/zenodo.8174931": "Shi et al. (East Asia buildings)",
     "land:esa-worldcover": "ESA WorldCover", "canopy:meta-wri-chm": "Meta & WRI",
     "canopy:lidarbc-chm": "LidarBC (OGL-BC)",
@@ -124,8 +125,10 @@ FEATURES = {
     "roof:lod2-ch": "swisstopo (swissBUILDINGS3D)",
     "roof:lod2-ee": "Estonian Land and Spatial Development Board",
     "roof:lod2-wien": "Stadt Wien (data.wien.gv.at)",
+    "roof:lidar-nz": "LINZ and councils (lidar, aerial photos, building outlines)",
     "roof:3dbag": "3DBAG (tudelft3d, 3DGI)",
     "bld:bdtopo-fr": "IGN BD TOPO",
+    "veg:haie-fr": "IGN BD TOPO", "veg:rpg-fr": "IGN RPG",
     "bld:landsd-hk": "HK Gov LandsD (CSDI)",
     "bld:nyc-3d": "NYC 3-D Building Model (OTI)",
     "roadz:hk": "HK Gov TD and CEDD (DATA.GOV.HK, CSDI)",
@@ -143,6 +146,10 @@ LONG = {
     # (a modified product: the forest types counted into two shares; the LC100 manual's wording for that)
     "leaf:lc100": "Contains modified Copernicus Service information 2020 (Copernicus Global Land Service Land Cover "
                   "100 m, collection 3, epoch 2019, Forest Type layer; Buchhorn et al., doi:10.5281/zenodo.3939050)",
+    "eco:resolve": "Ecoregions: Dinerstein, E., et al. An Ecoregion-Based Approach to Protecting Half the Terrestrial "
+                   "Realm. BioScience 67(6), 534-545 (2017), CC BY 4.0, rasterized",
+    "genus:forestpaths": "Tree genera: De Keersmaecker, W., et al. (2025). European Tree Genus Map 2020 (Early Access "
+                         "Release). Zenodo. https://doi.org/10.5281/zenodo.13341104, CC BY 4.0, counted per 0.05 degrees",
     "lamps:hk": "Street lamp positions in Hong Kong: Lamp Post Location Data of the Highways Department, (c) Government "
                 "of the Hong Kong SAR, from DATA.GOV.HK and the CSDI Portal, data changed",
     IMS_ID: "U.S. National Ice Center. 2008. IMS Daily Northern Hemisphere Snow and Ice Analysis "
@@ -152,8 +159,11 @@ LONG = {
                 "and the CSDI Portal, data changed",
     "roof:3dbag": "Roof shapes and heights in the Netherlands: \u00a9 3DBAG by tudelft3d and 3DGI (CC BY 4.0), "
                   "data changed",
-    "bld:bdtopo-fr": "Building heights, storeys, materials and use: IGN, BD TOPO (Licence Ouverte / Etalab 2.0), "
-                     "data changed",
+    "bld:bdtopo-fr": "Buildings the map lacks, building heights, storeys, materials and use: IGN, BD TOPO (Licence "
+                     "Ouverte / Etalab 2.0), data changed",
+    "veg:haie-fr": "Hedgerows in France: IGN, BD TOPO (Licence Ouverte / Etalab 2.0), data changed",
+    "veg:rpg-fr": "Vineyards, olive groves and orchards in France: IGN / ASP, Registre Parcellaire Graphique 2024 "
+                  "(Licence Ouverte / Etalab 2.0), data changed",
     "bld:landsd-hk": "Building heights and storeys in Hong Kong: Building layer of the Lands Department, (c) "
                      "Government of the Hong Kong SAR, from the CSDI Portal, data changed",
     "bld:nyc-3d": "NYC Office of Technology and Innovation, 3-D Building Model (2014); NYC Building Footprints",
@@ -177,14 +187,22 @@ LONG = {
     "land:jrc-gsw": "Water share: Source: EC JRC/Google. Pekel, J.-F., Cottam, A., Gorelick, N., Belward, A. S. (2016): "
                     "High-resolution mapping of global surface water and its long-term changes. Nature 540, 418-422 "
                     "(Copernicus Programme), data changed",
+    "map:LINZ": "Farm fences and shelter belts in New Zealand: Source: Land Information New Zealand (LINZ), Topo50 "
+                "(CC BY 4.0), data changed",
     "roof:lod2-wien": "Roof shapes and heights in Vienna: Datenquelle: Stadt Wien - data.wien.gv.at (Generalisiertes "
                       "Dachmodell LOD2.1, CC BY 4.0), data changed",
+    "roof:lidar-nz": "Roof shapes, heights and colours in New Zealand: LiDAR 1m DSM and DEM, aerial photos and NZ Building "
+                     "Outlines, Toit\u016b Te Whenua Land Information New Zealand and the councils that commissioned the "
+                     "surveys (CC BY 4.0, https://creativecommons.org/licenses/by/4.0/), measured from the surface models, "
+                     "data changed",
 }
 SHORT.update(FEATURES)
 # Both canopy sources include the Meta/WRI credit. Show the forest type alongside it once.
-SHORT["canopy:meta-wri-chm"] += " (Forest type: " + FEATURES["leaf:lc100"] + ")"
+SHORT["canopy:meta-wri-chm"] += (" (Forest type: " + FEATURES["leaf:lc100"] + "; Ecoregions: " + FEATURES["eco:resolve"]
+                                 + "; Tree genera: " + FEATURES["genus:forestpaths"] + ")")
 GROUPS = [("img", "Imagery", "Far imagery"), ("dem", "Elevation", "Far elevation"), ("map", "Map", "Far map"),
-          ("land", "Land cover", "Far land cover"), ("canopy", "Trees", "Far trees"), ("sea", "Sea depth", "Far sea"),
+          ("land", "Land cover", "Far land cover"), ("canopy", "Trees", "Far trees"),
+          ("veg", "Hedges and fields", "Far hedges and fields"), ("sea", "Sea depth", "Far sea"),
           ("bridge", "Bridges", "Far bridges"), ("model", "3D models", "Far 3D models"),
           ("roof", "Roofs", "Far roofs"), ("bld", "Buildings", "Far buildings"),
           ("roadz", "Road heights", "Far road heights"),

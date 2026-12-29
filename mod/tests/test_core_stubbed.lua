@@ -214,6 +214,14 @@ gps.update = function(anchor, player)
   end
   return gpsUpdate(anchor, player)
 end
+-- (and roads: what lies on the tracks is not looked at in such a frame, nor while the 3D map shows another place)
+local roadsUpdate, railsWrong, railsHeld = require('beamngEarth/roads').update, 0, 0
+require('beamngEarth/roads').update = function(...)
+  local held = require('beamngEarth/roads').railsHeld
+  if held ~= (core._state().lagProbe ~= nil or core._state().viewFrame ~= nil) then railsWrong = railsWrong + 1 end
+  if held then railsHeld = railsHeld + 1 end
+  return roadsUpdate(...)
+end
 local function gpsConsistent(from, label)
   local checked, bad = 0, 0
   for i = from + 1, #gpsFrames do
@@ -673,7 +681,21 @@ farBefore = {}
 for _, o in ipairs(S.liveOf('TSStatic')) do farBefore[o.id] = o:getPosition() end
 local orbitOld = { orbit.camLastPos2.x, orbit.camLastPos2.y, orbit.camLastPos2.z }
 local camOld = { camData.pos.x, camData.pos.y, camData.pos.z }
+-- the traffic module in the rebase's frame: told of the move first, then updated with the new anchor and block box while
+-- the vehicles still read at their old places (its guard must not judge them by the new box: test_navgraph 'vanish')
+local navmod, navSeen = require('beamngEarth/navgraph'), {}
+local navTransform, navUpdate = navmod.transform, navmod.update
+navmod.transform = function(xf, aid, stay) navSeen.stay, navSeen.told = stay, true return navTransform(xf, aid, stay) end
+navmod.update = function(aid, b, gov)
+  if navSeen.told and not navSeen.aid then
+    navSeen.aid, navSeen.inside = aid, b ~= nil and navmod.inside(b, veh.pos.x, veh.pos.y, 0)
+  end
+  return navUpdate(aid, b, gov)
+end
 frame()
+navmod.transform, navmod.update = navTransform, navUpdate
+T.check(navSeen.aid == 2 and navSeen.inside == false and not navSeen.stay,
+  'the rebase frame updates traffic with the new block while the car still reads at its old place, off it')
 local fN = frameNo
 T.check(calls.setClusterPosRelRot > clusterMoves, 'rebase: vehicles moved')
 local a2 = geodesy.newAnchor(req2.lat, req2.lon)
@@ -781,6 +803,7 @@ frame()
 T.check(type(core.status()) == 'string', 'status works')
 local function lagOf() local v = core._rebaseLag(); return v end
 T.check(lagOf() == 1, 'measured lag = 1 frame')
+T.check(railsHeld > 0 and railsWrong == 0, 'the rails wait for the frame that shows the vehicles moved')
 gpsConsistent(gpsRebaseStart, 'first delayed rebase')
 
 moves = calls.setClusterPosRelRot
@@ -1606,6 +1629,32 @@ T.check(rsM.restartable == false and rsM.relaunch == core.RELAUNCH_TEXT and #rsM
   'restart: a user-folder mismatch hides the button and says relaunch')
 local okM, whyM = core.restartServer()
 T.check(okM == false and whyM == core.RELAUNCH_TEXT, 'restart: ... and the click is refused')
+do -- (the server did not keep the game's folder: a new start alone does not help, so no text says it does)
+  local said, oldGh = {}, rawget(_G, 'guihooks')
+  guihooks = { trigger = function(name, data)
+    if name == 'Message' and type(data) == 'table' and data.category == 'bngEarthUserDir' then said[#said + 1] = data.msg end
+    if oldGh and oldGh.trigger then return oldGh.trigger(name, data) end
+  end }
+  for _, kept in ipairs({ false, true }) do
+    serverSend({ type = 'user_dir_mismatch', server = '/a', game = '/b/profile/current', kept = kept })
+    for _ = 1, 40 do
+      core.onUpdate(0.05, 0.05)
+      if core._state().userDirMismatch.kept == kept then break end
+    end
+    local text = core.restartState(rMine, rOrder).relaunch
+    if kept then
+      T.check(text == core.RELAUNCH_TEXT and said[#said]:find('start BeamNG.Earth again', 1, true) ~= nil,
+        'user folder kept: a new start uses it')
+    else
+      T.check(text:find('--user-dir "/b/profile/current"', 1, true) ~= nil and text ~= core.RELAUNCH_TEXT
+        and said[#said]:find('--user-dir "/b/profile/current"', 1, true) ~= nil
+        and said[#said]:find('it will use', 1, true) == nil, 'user folder not kept: the option that names it')
+      local _, why = core.restartServer()
+      T.check(why == text, 'user folder not kept: the refused click says so too')
+    end
+  end
+  guihooks = oldGh
+end
 -- (Codex r279-round2 P2) a level start on the same socket keeps the mismatch (as it keeps the restart capability)
 core._resetKeepingConnection()
 T.check(core._state().userDirMismatch ~= nil and core.restartState(rMine, rOrder).restartable == false,

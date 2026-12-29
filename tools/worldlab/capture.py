@@ -39,7 +39,7 @@ QUICK_VIEW_KM = 8       # --quick: the far field's radius
 STEADY = {"seasonDate": "10-15", "expWinter": False, "expWetRoads": False}
 SMALL_RAM_GB = "4"      # --small: the Max RAM setting at most (budget.py: fewer workers, smaller caches, a coarser far field)
 SERVER_READS = {"teleportPriority"}     # settings the server reads from the file that RESTART_KEYS leaves out (cpupin.player_settings)
-SECRET = r"KEY|TOKEN|SECRET|(?<!UNDER)PASS(?!AGE)|AUTH|CRED|COOKIE|PROXY|(?:^|[_-])PAT(?:$|[_-])"       # in a name: its value is not kept
+SECRET = r"KEY|TOKEN|SECRET|(?<!UNDER)PASS(?!AGE)|AUTH|CRED|COOKIE|PROXY|PAT(?:$|[_-])|(?<=.)(?<!^OLD)PWD$|PW$|JWT|SAS$|CONN(?:ECTION)?_?STR|DSN|HOOK"       # in a name: its value is not kept
 OWN_OPTIONS = ("--cache-dir", "--user-dir", "--port")   # earthd options --extra may not give (argparse takes a prefix too)
 # follow.lua's numbers for a block of 2048 m and up, and for a smaller one: the block centres' grid, how far from the
 # centre the next block is asked for and shown, how far it may be from the car, the look-ahead (s, and m at least)
@@ -202,7 +202,8 @@ class Settings:
                 {"type": "graphics", "lodScale": self.tables["TERRAIN_DETAIL"][v["terrainDetail"]],
                  "treeScale": self.tables["trees"][v["treeDistance"]],
                  "buildingScale": self.tables["BUILDING_DISTANCE"][v["buildingDistance"]], "photoPx": int(v["groundPhoto"]),
-                 "viewM": v["viewDistanceKm"] * 1000 if v["viewDistanceMode"] == "fixed" else 0, "lodPx": v["lodPx"]}]
+                 "viewM": v["viewDistanceKm"] * 1000 if v["viewDistanceMode"] == "fixed" else 0, "lodPx": v["lodPx"],
+                 "rimSkirt": v["rimSkirt"] is True}]
 
     def write(self, user):
         """The game's settings file in the user folder `user`: what the mod would have saved."""
@@ -238,8 +239,9 @@ def server_env(server_dir, user, env, options=()):
 
 
 def _secret(name, value=""):
-    """May the value of what is called `name` be a secret: by its name, or a login in an address (user:password@)?"""
-    return bool(re.search(SECRET, name, re.I) or re.search(r"://[^/\s@]+@", str(value)))
+    """May the value of what is called `name` be a secret: by its name, or a login in an address (user:password@) or among
+    settings (password=)?"""
+    return bool(re.search(SECRET, name, re.I) or re.search(r"://[^/\s@]+@|(?:password|passwd|pwd|accesskey|accountkey)\s*=", str(value), re.I))
 
 
 def without_secrets(env):

@@ -91,7 +91,7 @@ HINTS = {
 TUNNEL = "tunnel"           # (in an edge of with_tunnels, where the graph's own have a number or null)
 CLIFF_DRAWN = re.compile(r"cliff(Strip)?\d*")
 NO_COLLIDE = frozenset((    # trees.lua: the placed items a car drives through (and its saplings, by their mesh's height)
-    "tuft fern nz_shrub_north nz_shrub_south fr_j1 fr_j3 fr_j6 shrub desert_shrub door lamplens high_mast_light "
+    "mapped_hedge tuft fern nz_shrub_north nz_shrub_south fr_j1 fr_j3 fr_j6 shrub desert_shrub door lamplens high_mast_light "
     "fr_lantern_light lampglow wallsign_logistics wallsign_rentabox wallsign_lemon wallsign_turboburger rooftank").split())
 
 
@@ -99,7 +99,8 @@ NO_COLLIDE = frozenset((    # trees.lua: the placed items a car drives through (
 def solid_part(what, parts):
     """Does the mod give this part of a road tile a collision, the tile having these parts? (roads.lua: a collision mesh of
     its own, where there is one, takes the drawn shape's place)"""
-    if what in ("road", "puddle", "bank", "wire") or scenemod.part_kind(what) == "sign" or CLIFF_DRAWN.fullmatch(what):
+    if (what in ("road", "puddle", "bank", "wire") or scenemod.part_kind(what) in ("sign", "hedge")
+            or CLIFF_DRAWN.fullmatch(what)):
         return False
     if what == "deck":
         return "deckCol1" not in parts
@@ -118,7 +119,10 @@ def solids(sc):
     parts = collections.defaultdict(set)
     for o in near:
         parts[o.key].add(o.what)
-    return [o for o in near if (o.solid if o.what == "b3dmr" else solid_part(o.what, parts[o.key]))]
+    def is_set(o):          # (a switch's rails: those of the route it stands at, railparts.lua)
+        piece = sc.rail_piece(o.key, o.what)
+        return piece is None or all(sc.rail_routes[o.key][0]["junctions"][j]["set"] == side for j, side in piece)
+    return [o for o in near if (o.solid if o.what == "b3dmr" else solid_part(o.what, parts[o.key]) and is_set(o))]
 
 
 def terrain_height(b, x, y):
@@ -327,9 +331,10 @@ def _judged(sc, x, y):
 
 # --- driving --------------------------------------------------------------------------------------------------------------
 class Solid:
-    """The solid world near the lanes (or these objects of it): its surfaces over a point, and points on its walls."""
+    """The solid world near the lanes (or these objects of it, and pick(shape)'s triangles of them): its surfaces over a point,
+    and points on its walls."""
 
-    def __init__(self, sc, x, y, objs=None):
+    def __init__(self, sc, x, y, objs=None, pick=None):
         self.sc, self.names, self.parts = sc, ["terrain"], []
         lo, hi = (x.min() - 4, y.min() - 4), (x.max() + 4, y.max() + 4)
         for o in solids(sc) if objs is None else objs:
@@ -337,12 +342,14 @@ class Solid:
             if box is None or isinstance(s, str) or not len(s.tris) or box[1][0] < lo[0] or box[0][0] > hi[0] \
                     or box[1][1] < lo[1] or box[0][1] > hi[1]:
                 continue
-            pos = o.world(sc)
-            p = pos[s.tris]
+            pos, tris = o.world(sc), s.tris if pick is None else s.tris[pick(s)]
+            if not len(tris):
+                continue
+            p = pos[tris]
             n = np.cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0])
             up = n[:, 2] / np.maximum(np.linalg.norm(n, axis=1), 1e-12)
             self.names.append(o.id)
-            self.parts.append((pos, s.tris, up, box))
+            self.parts.append((pos, tris, up, box))
 
     def over(self, x, y):
         """(point, height, object, does it look up) of every solid surface over or under the points."""
