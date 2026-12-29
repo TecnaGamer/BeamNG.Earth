@@ -17,6 +17,18 @@ import revisitpack  # noqa: E402
 
 
 class RevisitTest(unittest.TestCase):
+    def test_mapped_pole_modes_use_separate_road_cache_entries(self):
+        from pathlib import Path
+        self.assertTrue({"furniture.py", "mappedpoles.py"}.issubset(revisit.source_closure(str(Path(__file__).parents[1]))))
+        with tempfile.TemporaryDirectory() as d:
+            with mock.patch.dict(os.environ, {"BNE_MAPPED_POLES": "on"}), mock.patch.object(revisit, "_code", []):
+                key = revisit.key("roadsg", "same place")
+                self.assertTrue(revisit.store(d, "roadsg", key, {"fixture": b"guessed"}))
+            with mock.patch.dict(os.environ, {"BNE_MAPPED_POLES": "only"}), mock.patch.object(revisit, "_code", []):
+                self.assertNotEqual(revisit.key("roadsg", "same place"), key)
+                self.assertIsNone(revisit.load(d, "roadsg", revisit.key("roadsg", "same place")))
+                self.assertEqual(revisit.load(d, "roadsg", key)[0]["fixture"], b"guessed")
+
     def test_enabling_mapped_footpaths_does_not_reuse_old_meshes_or_terrain(self):
         kinds = ("roads", "roadsg", "rskin", "block", "basephoto", "far")
         with tempfile.TemporaryDirectory() as d, ExitStack() as cleanup:
