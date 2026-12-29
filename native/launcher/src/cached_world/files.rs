@@ -30,17 +30,21 @@ pub(super) struct Files {
     worker: Option<JoinHandle<()>>,
 }
 
-fn remove(dir: &Path, name: &str) -> bool {
+fn ours(dir: &Path, name: &str) -> bool {
     let path = Path::new(name);
-    if path.parent() != Some(dir)
-        || !path
+    path.parent() == Some(dir)
+        && path
             .file_name()
             .is_some_and(|n| n.to_string_lossy().starts_with("hm_"))
-        || !matches!(
+        && matches!(
             path.extension().and_then(|e| e.to_str()),
             Some("ter" | "png")
         )
-    {
+}
+
+fn remove(dir: &Path, name: &str) -> bool {
+    let path = Path::new(name);
+    if !ours(dir, name) {
         return false;
     }
     for ms in [0, 20, 50, 100, 250] {
@@ -58,6 +62,21 @@ fn remove(dir: &Path, name: &str) -> bool {
     false
 }
 
+/// Try the files that could not be removed once more, without waiting. A file
+/// that stays charged for good would in the end leave no room for new terrain.
+fn retry(stuck: &mut Vec<String>, outstanding: &AtomicUsize) {
+    stuck.retain(|name| {
+        let gone = match fs::remove_file(name) {
+            Ok(()) => true,
+            Err(e) => e.kind() == io::ErrorKind::NotFound,
+        };
+        if gone {
+            outstanding.fetch_sub(1, Ordering::Relaxed);
+        }
+        !gone
+    });
+}
+
 impl Files {
     pub(super) fn start(dir: PathBuf, marker: File, per_job: usize) -> io::Result<Self> {
         // Admission bounds the number of outstanding paths. Never discard
@@ -70,12 +89,15 @@ impl Files {
             .spawn(move || {
                 let period = Duration::from_secs(60);
                 let mut due = Instant::now() + period;
+                let mut stuck = Vec::new();
                 loop {
                     match rx.recv_timeout(due.saturating_duration_since(Instant::now())) {
                         Ok(paths) => {
                             for name in paths {
                                 if remove(&dir, &name) {
                                     outstanding.fetch_sub(1, Ordering::Relaxed);
+                                } else if ours(&dir, &name) {
+                                    stuck.push(name);
                                 }
                             }
                         }
@@ -83,6 +105,7 @@ impl Files {
                         Err(RecvTimeoutError::Timeout) => {}
                     }
                     if Instant::now() >= due {
+                        retry(&mut stuck, &outstanding);
                         if let Err(e) = marker.set_modified(SystemTime::now()) {
                             eprintln!("earthd: session marker update failed: {e}");
                         }
@@ -173,6 +196,26 @@ mod tests {
         assert!(marker.is_file());
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
         fs::remove_file(marker).unwrap();
+        fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn a_file_held_for_long_is_tried_again() {
+        let dir = std::env::temp_dir().join(format!("earth-file-stuck-{}", std::process::id()));
+        // (a folder cannot be removed as a file, on any system)
+        let path = dir.join("hm_1.ter");
+        fs::create_dir_all(&path).unwrap();
+        let name = path.to_str().unwrap().to_owned();
+        assert!(ours(&dir, &name) && !remove(&dir, &name));
+        let mut stuck = vec![name];
+        let charged = AtomicUsize::new(1);
+        retry(&mut stuck, &charged);
+        assert_eq!((stuck.len(), charged.load(Ordering::Relaxed)), (1, 1));
+        fs::remove_dir(&path).unwrap();
+        fs::write(&path, b"fixture").unwrap();
+        retry(&mut stuck, &charged);
+        assert_eq!((stuck.len(), charged.load(Ordering::Relaxed)), (0, 0));
+        assert!(!path.exists());
         fs::remove_dir(dir).unwrap();
     }
 
