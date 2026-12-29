@@ -10,3 +10,7 @@ publish = false
 # shader_stamp.rs: its digest, and the game's mod list and settings. Both already in native/earthfast/Cargo.lock.
 sha2 = { version = "0.10", default-features = false }
 serde_json = "1.0.157"
+
+[target.'cfg(unix)'.dependencies]
+# shader_stamp.rs: names in a folder held open (openat and the like). In both lock files already.
+libc = "0.2"

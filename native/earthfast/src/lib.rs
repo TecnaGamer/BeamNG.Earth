@@ -230,6 +230,7 @@ mod worker_sizing;
 mod mdhtml;
 mod steamoptions;
 mod steamlaunch;
+#[cfg(unix)]
 mod shaderstamp;
 mod localization;
 mod reportpack;
@@ -7238,6 +7239,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     steamoptions::register(m)?;
     steamlaunch::register(m)?;
     // the launcher's -noLoadShaderCache rule (tq 781): its own ABI constant; without it the launcher passes the flag
+    #[cfg(unix)]
     shaderstamp::register(m)?;
     localization::register(m)?;
     m.add_function(wrap_pyfunction!(perfclean::perf_clean, m)?)?;

@@ -9,6 +9,9 @@ const FILES: usize = 300_000;
 /// (game folder, user folder, our mod's name, the patched game files, the command line, the preloaded libraries)
 type Inputs = (PathBuf, PathBuf, String, Vec<String>, Vec<std::ffi::OsString>, Vec<PathBuf>);
 
+/// (our process while it has not ended, the games' processes, a game is there, seconds before and after the query, /proc)
+type Look = (Option<u32>, Vec<u32>, bool, f64, f64, PathBuf);
+
 fn inputs(i: Inputs) -> core::Inputs {
     core::Inputs {
         game: i.0,
@@ -28,45 +31,51 @@ fn limits(seconds: f64) -> core::Limits {
     }
 }
 
-/// What was true before a start, kept by the launcher until the game has ended.
-#[pyclass(frozen)]
-struct ShaderStampBefore(core::Before);
+/// One start under watch, kept by the launcher until the game has ended.
+#[pyclass]
+struct ShaderStampRecord(core::Record);
+
+#[pymethods]
+impl ShaderStampRecord {
+    /// The start is known to run.
+    fn started(&mut self, l: Look) {
+        self.0.started(&look(&l));
+    }
+
+    fn look(&mut self, l: Look) {
+        self.0.look(&look(&l));
+    }
+
+    /// The game has ended. None: recorded. Else why not.
+    fn end(&self, py: Python<'_>, what: Inputs, code: Option<i32>, seconds: f64) -> Option<String> {
+        py.detach(|| core::end(&inputs(what), &self.0, code, limits(seconds)).err())
+    }
+}
+
+fn look(l: &Look) -> core::Look<'_> {
+    core::Look {
+        ours: l.0,
+        games: &l.1,
+        seen: l.2,
+        from: l.3,
+        to: l.4,
+        proc: &l.5,
+    }
+}
 
 /// alone() -> no other game runs, asked once; what it raises goes on to the caller.
-/// -> (proven, why, an old store lies set aside, what the end is compared with)
+/// -> (proven, why, the start to be watched or None)
 #[pyfunction]
 fn shader_stamp_begin(
     py: Python<'_>,
     what: Inputs,
     alone: Py<PyAny>,
     seconds: f64,
-) -> PyResult<(bool, String, bool, Option<ShaderStampBefore>)> {
+) -> PyResult<(bool, String, Option<ShaderStampRecord>)> {
     let what = inputs(what);
     let alone = || Python::attach(|py| alone.call0(py)?.extract::<bool>(py));
     let s = py.detach(|| core::begin(&what, alone, limits(seconds)))?;
-    // (a stop that came after that question: Python would raise it only when the answer is on its way, and nobody would
-    // know that a store lies aside)
-    if let Err(stop) = py.check_signals() {
-        if s.aside {
-            let _ = core::started(&what.user, false); // (else it stays there, as when the launcher is killed)
-        }
-        return Err(stop);
-    }
-    Ok((s.proven, s.why, s.aside, s.before.map(ShaderStampBefore)))
-}
-
-/// None: recorded. Else why not.
-#[pyfunction]
-fn shader_stamp_end(
-    py: Python<'_>,
-    what: Inputs,
-    before: &Bound<'_, ShaderStampBefore>,
-    code: Option<i32>,
-    alone: bool,
-    seconds: f64,
-) -> Option<String> {
-    let before = before.get().0.clone();
-    py.detach(|| core::end(&inputs(what), &before, code, alone, limits(seconds)).err())
+    Ok((s.proven, s.why, s.record.map(ShaderStampRecord)))
 }
 
 #[pyfunction]
@@ -74,18 +83,9 @@ fn shader_stamp_forget(user: PathBuf) -> PyResult<()> {
     Ok(core::forget(&user)?)
 }
 
-/// Some seconds after the spawn: the game runs, or it does not and Steam starts it instead. False: another start gave the
-/// old store back meanwhile.
-#[pyfunction]
-fn shader_stamp_started(user: PathBuf, runs: bool) -> PyResult<bool> {
-    Ok(core::started(&user, runs)?)
-}
-
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add("SHADER_STAMP_ABI", 1)?;
+    m.add("SHADER_STAMP_ABI", 2)?;
     m.add_function(wrap_pyfunction!(shader_stamp_begin, m)?)?;
-    m.add_function(wrap_pyfunction!(shader_stamp_end, m)?)?;
     m.add_function(wrap_pyfunction!(shader_stamp_forget, m)?)?;
-    m.add_function(wrap_pyfunction!(shader_stamp_started, m)?)?;
     Ok(())
 }

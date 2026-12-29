@@ -2,16 +2,18 @@
 //! through whole starts.
 use super::*;
 use std::cell::Cell;
-use std::os::unix::fs::{symlink, PermissionsExt};
+use std::os::unix::fs::{symlink, FileExt, PermissionsExt};
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::SystemTime;
 
 const LIMITS: Limits = Limits {
     files: 10_000,
     time: Duration::from_secs(20),
 };
+
+const STORE: &str = "temp/shaders/shaders.vk.db";
+const STAMP: &str = "temp/shaders/shaders.vk.db.bnge-stamp";
 
 /// begin with a question that never fails (the one that does has its own test).
 fn begin(i: &Inputs, alone: impl FnOnce() -> bool, limits: Limits) -> Start {
@@ -373,19 +375,18 @@ fn the_folder_the_game_uses_is_the_one_looked_at() {
     point("../other/current");
     let kept = [STORE, STAMP].map(|p| f.text(&format!("user/{p}")));
     let s = f.begin();
-    assert!(!s.proven && s.before.is_none());
+    assert!(!s.proven && s.record.is_none());
     assert!(s.why.contains("another user folder"), "{}", s.why);
     assert!(f.there(&format!("user/{STAMP}")) && f.there(&format!("user/{STORE}")));
     let now = [STORE, STAMP].map(|p| f.text(&format!("user/{p}")));
     assert_eq!(kept, now, "not a folder of this game: nothing touched");
-    assert!(!s.aside);
     point("../user");
-    let s = f.start(true);
+    let mut s = f.start(true);
     point("../other/current");
     point("../user");
-    f.play(&s);
+    f.play(&mut s);
     f.write_store();
-    f.refused(&s, "changed while it ran", "another profile meanwhile");
+    f.refused(s, "changed while it ran", "another profile meanwhile");
 }
 
 #[test]
@@ -430,15 +431,19 @@ fn only_plain_files_are_read_and_nothing_blocks() {
     for log in ["user/beamng.log", "user/beamng.1.log"] {
         f.pipe(log);
         let s = f.begin();
-        assert!(!s.proven && s.before.is_none(), "{log}: {}", s.why);
+        assert!(!s.proven && s.record.is_none(), "{log}: {}", s.why);
         fs::remove_file(f.path(log)).unwrap();
-        let s = f.begin();
-        f.play(&s);
+        let mut s = f.begin();
+        f.play(&mut s);
         f.write_store();
         f.pipe(log);
-        f.refused(&s, "cannot be read", log);
+        f.refused(s, "cannot be read", log);
         fs::remove_file(f.path(log)).unwrap();
     }
+    // (put there after the look at the names)
+    f.pipe(&format!("user/{STAMP}"));
+    let place = Place::open(&f.path("user"), true).unwrap();
+    assert!(place.open_file(super::STAMP).is_err());
 }
 
 #[test]
@@ -577,20 +582,53 @@ fn now() -> i64 {
     since.unwrap().as_secs() as i64
 }
 
+/// The process the launcher spawned, the game's in it, and one that comes from somewhere else.
+const OURS: u32 = 100;
+const GAME: u32 = 107;
+const OTHER: u32 = 900;
+
 impl Folder {
     fn begin(&self) -> Start {
         std::thread::sleep(Duration::from_millis(20)); // (a file's time moves in steps of a few ms)
+        for (pid, parent) in [(OURS, 50), (103, OURS), (GAME, 103), (OTHER, 1), (50, 1)] {
+            self.process(pid, parent);
+        }
         begin(&self.inputs(), || true, LIMITS)
     }
-    fn end(&self, s: &Start) -> Result<(), String> {
+    fn process(&self, pid: u32, parent: u32) {
+        let text = format!("{pid} (Beam) 1 (x NG) S {parent} 7 7 0");
+        self.write(&format!("proc/{pid}/stat"), &text);
+    }
+    /// One look, that many seconds after the last one.
+    fn after(&self, s: &mut Start, gap: f64, runs: bool, games: &[u32]) {
+        let r = s.record.as_mut().unwrap();
+        let first = r.looked.is_none();
+        let from = r.looked.unwrap_or(1000.) + gap;
+        let look = Look {
+            ours: runs.then_some(OURS),
+            games,
+            seen: !games.is_empty(),
+            from,
+            to: from,
+            proc: &self.path("proc"),
+        };
+        if first {
+            r.started(&look);
+        } else {
+            r.look(&look);
+        }
+    }
+    fn look(&self, s: &mut Start, runs: bool, games: &[u32]) {
+        self.after(s, 3., runs, games);
+    }
+    fn finish(&self, s: &Start, code: Option<i32>) -> Result<(), String> {
+        end(&self.inputs(), s.record.as_ref().unwrap(), code, LIMITS)
+    }
+    /// The game is gone, the launcher sees it, the session is recorded.
+    fn end(&self, s: &mut Start) -> Result<(), String> {
         std::thread::sleep(Duration::from_millis(20));
-        end(
-            &self.inputs(),
-            s.before.as_ref().unwrap(),
-            Some(0),
-            true,
-            LIMITS,
-        )
+        self.look(s, false, &[]);
+        self.finish(s, Some(0))
     }
     /// A log's first line; the game started that many seconds ago (its mods are ready after 10).
     fn title(&self, ago: i64) -> String {
@@ -613,12 +651,13 @@ impl Folder {
         }
         self.write("user/beamng.log", text);
     }
-    /// A session as it should be, but for the store.
-    fn play(&self, s: &Start) {
+    /// The start is known to run, and a session as it should be, but for the store.
+    fn play(&self, s: &mut Start) {
         self.play_with(s, SHUTDOWN);
     }
-    fn play_with(&self, s: &Start, last: &str) {
-        assert_eq!(self.there(&format!("user/{STORE}")), s.proven);
+    fn play_with(&self, s: &mut Start, last: &str) {
+        self.look(s, true, &[GAME]);
+        assert!(!self.there(&format!("user/{STORE}")), "the old one is gone");
         let skipped = if s.proven { "" } else { SKIPPED };
         self.log(&format!("{}{skipped}{READY}{last}", self.title(10)));
         self.write("user/mods/db.json", r#"{"mods":{}}"#);
@@ -630,10 +669,10 @@ impl Folder {
     }
     /// A start that ends well, so the next one is proven when nothing changes.
     fn good(&self) {
-        let s = self.begin();
-        self.play(&s);
+        let mut s = self.begin();
+        self.play(&mut s);
         self.write_store();
-        self.end(&s).unwrap();
+        self.end(&mut s).unwrap();
     }
     /// The start under test, proven or not.
     fn start(&self, proven: bool) -> Start {
@@ -646,8 +685,8 @@ impl Folder {
         s
     }
     /// It must be refused for this reason, and the next start is not proven.
-    fn refused(&self, s: &Start, why: &str, case: &str) {
-        let got = self.end(s).expect_err(case);
+    fn refused(&self, mut s: Start, why: &str, case: &str) {
+        let got = self.end(&mut s).expect_err(case);
         assert!(got.contains(why), "{case}: {got}");
         assert!(!self.begin().proven, "{case}");
     }
@@ -660,19 +699,13 @@ impl Folder {
 #[test]
 fn a_good_end_proves_the_next_start() {
     let f = Folder::new();
-    let s = f.begin();
-    assert!(!s.proven && !s.aside, "no store was there to set aside");
-    f.play(&s);
-    f.write_store();
-    f.end(&s).unwrap();
-    for wrote in [true, false] {
-        let s = f.begin();
+    f.good();
+    for _ in 0..2 {
+        let mut s = f.begin();
         assert!(s.proven, "{}", s.why);
-        f.play(&s);
-        if wrote {
-            f.write_store();
-        }
-        f.end(&s).unwrap();
+        f.play(&mut s);
+        f.write_store();
+        f.end(&mut s).unwrap();
     }
     assert!(f.begin().proven);
     assert!(!f.begin().proven, "a stamp counts once");
@@ -682,141 +715,197 @@ fn a_good_end_proves_the_next_start() {
 fn a_store_there_at_the_end_was_written_in_the_session() {
     let f = Folder::new();
     let db = format!("user/{STORE}");
-    let aside = format!("user/{ASIDE}");
     f.good();
-    f.write("user/mods/unpacked/own/shaders/own/p.hlsl", "new");
     f.write("user/temp/shaders/pipelinecache.vk.db", "pipelines");
-    let s = f.begin();
-    assert!(!s.proven);
-    assert!(
-        !f.there(&db),
-        "the old store is gone before the game starts"
-    );
-    f.play(&s);
-    // (whatever a tool does to times now, there is no old store it could make look new)
-    f.refused(&s, "left no shader store", "the game wrote none");
-    assert_eq!(f.text("user/temp/shaders/pipelinecache.vk.db"), "pipelines");
-    let s = f.start(false);
-    f.play(&s);
-    f.write(&db, "");
-    f.refused(&s, "left no shader store", "empty");
-    // a proven one the game left alone, touched or not, is still good
-    let s = f.start(true);
-    f.play(&s);
-    fs::set_permissions(f.path(&db), fs::Permissions::from_mode(0o600)).unwrap();
-    f.end(&s).unwrap();
-    assert!(f.begin().proven);
-    // every way to the flag but another game running takes it away
-    for (case, limits, alone, gone) in [
-        (
-            "not everything checked",
-            Limits { files: 3, ..LIMITS },
-            true,
-            true,
-        ),
-        ("another game", LIMITS, false, false),
-    ] {
-        f.write_store();
-        let s = begin(&f.inputs(), || alone, limits);
-        assert!(!s.proven && s.before.is_none(), "{case}");
-        assert_ne!(f.there(&db), gone, "{case}");
+    for proven in [false, true] {
+        // (whatever a tool does to times: there is no old store it could make look new)
+        let mut s = f.start(proven);
+        f.play(&mut s);
+        f.refused(s, "left no shader store", "the game wrote none");
+        let mut s = f.start(proven);
+        f.play(&mut s);
+        f.write(&db, "");
+        f.refused(s, "left no shader store", "empty");
+        // somebody's, put there before the start was known to run
+        let mut s = f.start(proven);
+        f.write(&db, "somebody's");
+        f.play(&mut s);
+        f.refused(s, "left no shader store", "not the game's");
     }
-    let _ = fs::remove_file(f.path(&aside));
+    assert_eq!(f.text("user/temp/shaders/pipelinecache.vk.db"), "pipelines");
 }
 
 #[test]
-fn a_store_that_cannot_be_taken_away() {
+fn before_the_start_runs_only_the_stamp_is_touched() {
+    let f = Folder::new();
+    let (db, stamp) = (format!("user/{STORE}"), format!("user/{STAMP}"));
+    let few = Limits { files: 3, ..LIMITS };
+    for (case, limits, alone, recorded) in [
+        ("a start with the flag", LIMITS, true, true),
+        ("not everything checked", few, true, false),
+        ("another game", LIMITS, false, false),
+    ] {
+        f.good();
+        let kept = (f.text(&db), f.file_id(&db));
+        fs::remove_file(f.path(&stamp)).unwrap();
+        fs::write(f.path(&stamp), "x").unwrap();
+        let s = begin(&f.inputs(), || alone, limits);
+        assert!(!s.proven, "{case}");
+        assert_eq!(s.record.is_some(), recorded, "{case}");
+        assert_eq!(kept, (f.text(&db), f.file_id(&db)), "{case}");
+        assert_eq!(f.names("user/temp/shaders"), ["shaders.vk.db"], "{case}");
+    }
+}
+
+impl Folder {
+    fn file_id(&self, p: &str) -> u64 {
+        fs::symlink_metadata(self.path(p)).unwrap().ino()
+    }
+    fn names(&self, p: &str) -> Vec<String> {
+        let all = fs::read_dir(self.path(p)).unwrap();
+        let mut all: Vec<_> = all
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        all.sort();
+        all
+    }
+}
+
+#[test]
+fn a_store_that_cannot_be_deleted() {
     let f = Folder::new();
     f.write_store();
+    let mut s = f.begin();
     let folder = f.path("user/temp/shaders");
     let mode = |m| fs::set_permissions(&folder, fs::Permissions::from_mode(m)).unwrap();
     mode(0o555);
-    if File::create_new(folder.join("x")).is_ok() {
-        return; // (run as root: nothing is shut)
-    }
-    let s = f.begin();
+    let root = File::create_new(folder.join("x")).is_ok();
+    f.look(&mut s, true, &[GAME]);
     mode(0o755);
-    assert!(
-        !s.proven && s.before.is_none(),
-        "so its end records nothing"
-    );
-    assert!(s.why.contains("cannot be removed"), "{}", s.why);
+    if !root {
+        f.refused(s, "cannot be deleted", "its folder is shut");
+    }
 }
 
+/// Outside review F9: a second name of the old store.
 #[test]
-fn the_old_store_comes_back_only_when_the_start_failed() {
+fn a_second_hard_link_of_the_old_store() {
     let f = Folder::new();
-    let (user, db) = (f.path("user"), format!("user/{STORE}"));
-    let aside = format!("user/{ASIDE}");
-    f.write(&db, "old");
-    f.begin();
-    started(&user, false).unwrap();
-    assert_eq!(f.text(&db), "old", "Steam's start finds it as before");
-    assert!(!f.there(&aside));
-    f.begin();
-    started(&user, true).unwrap();
-    assert!(!f.there(&db) && !f.there(&aside));
-    // one left over by a launcher that was ended, with no newer one there: this start's to give back too
-    // (it was thrown away before; Steam's game then built every shader, though its own store of before was at hand)
-    f.write(&aside, "older");
-    assert!(f.begin().aside);
-    assert_eq!(f.text(&aside), "older");
-    started(&user, false).unwrap();
-    assert_eq!(f.text(&db), "older");
-    // a newer one takes its place
-    f.write(&aside, "older");
-    f.write(&db, "newer");
-    f.begin();
-    assert!(!f.there(&db));
-    assert_eq!(f.text(&aside), "newer");
-    started(&user, true).unwrap();
-    assert!(!f.there(&aside));
-    // nor put over one the game wrote meanwhile
-    f.write(&db, "old");
-    f.begin();
-    f.write(&db, "new");
-    started(&user, false).unwrap();
-    assert_eq!(f.text(&db), "new");
-    assert!(!f.there(&aside));
-    // a proven start: nothing was taken away
-    f.good();
-    let kept = f.text(&db);
-    assert!(f.begin().proven);
-    started(&user, false).unwrap();
-    assert_eq!(f.text(&db), kept);
-}
-
-#[test]
-fn two_launchers_and_one_old_store() {
-    let f = Folder::new();
-    let (user, db) = (f.path("user"), format!("user/{STORE}"));
-    let changed = |text: &str| {
-        f.good();
-        f.write("user/mods/unpacked/own/shaders/own/p.hlsl", text);
-    };
-    // the second one sees the first one's game: nothing is its own to give back
-    changed("a");
-    assert!(f.begin().aside);
-    let second = begin(&f.inputs(), || false, LIMITS);
-    assert!(!second.aside && second.before.is_none());
-    // begun one right after the other, no game to be seen yet: either may give the old store back while the other one's
-    // game runs, and that one must learn of it
-    for (case, in_time) in [("before", true), ("after", false)] {
-        changed(case);
-        assert!(f.begin().aside && f.begin().aside);
-        if in_time {
-            assert!(started(&user, false).unwrap());
-            assert!(f.there(&db), "the failed one's Steam start has it");
-            assert!(
-                !started(&user, true).unwrap(),
-                "so the other records nothing"
-            );
-        } else {
-            assert!(started(&user, true).unwrap());
-            assert!(!started(&user, false).unwrap());
-            assert!(!f.there(&db), "gone for good, no old store beside a game");
+    let db = format!("user/{STORE}");
+    for name in ["bnge-aside", "copy"] {
+        for wrote in [false, true] {
+            let other = format!("{db}.{name}");
+            f.write(&db, "old build");
+            fs::hard_link(f.path(&db), f.path(&other)).unwrap();
+            let mut s = f.begin();
+            assert!(!s.proven);
+            f.play(&mut s);
+            if wrote {
+                f.write_store();
+                f.end(&mut s).unwrap();
+                assert!(f.begin().proven);
+            } else {
+                f.refused(s, "left no shader store", name);
+            }
+            assert_eq!(f.text(&other), "old build");
+            fs::remove_file(f.path(&other)).unwrap();
         }
     }
+}
+
+/// Outside review F10: the store's folder changes under us. Only the one opened before the start is ever touched.
+#[test]
+fn the_folder_swapped_for_another_profiles() {
+    let f = Folder::new();
+    let (db, stamp) = (format!("user/{STORE}"), format!("user/{STAMP}"));
+    let (ours, away) = (f.path("user/temp/shaders"), f.path("away"));
+    f.write("b/shaders.vk.db", "another profile's");
+    f.write("b/shaders.vk.db.bnge-stamp", "theirs");
+    let kept = || {
+        (
+            f.names("b"),
+            f.file_id("b/shaders.vk.db"),
+            f.text("b/shaders.vk.db"),
+        )
+    };
+    let before = kept();
+    let swap = || {
+        fs::rename(&ours, &away).unwrap();
+        symlink(f.path("b"), &ours).unwrap();
+    };
+    let back = || {
+        fs::remove_file(&ours).unwrap();
+        fs::rename(&away, &ours).unwrap();
+    };
+    // while the walk is on, by the question for other games
+    f.good();
+    fs::remove_file(f.path(&stamp)).unwrap();
+    std::thread::sleep(Duration::from_millis(20));
+    let mut s = begin(
+        &f.inputs(),
+        || {
+            swap();
+            true
+        },
+        LIMITS,
+    );
+    f.look(&mut s, true, &[GAME]);
+    assert!(!away.join("shaders.vk.db").exists(), "ours went");
+    f.log(&format!("{}{READY}{SHUTDOWN}", f.title(10)));
+    f.write("user/mods/db.json", r#"{"mods":{}}"#);
+    let got = f.end(&mut s).unwrap_err();
+    assert!(got.contains("left no shader store"), "{got}");
+    assert_eq!(before, kept());
+    // the same, and there is a store in ours (a link in temp is an input of its own)
+    fs::write(away.join("shaders.vk.db"), "ours").unwrap();
+    let got = f.end(&mut s).unwrap_err();
+    assert!(got.contains("changed while it ran"), "{got}");
+    assert_eq!(before, kept());
+    back();
+    // in the session, by a link or by another plain folder
+    for link in [true, false] {
+        let mut s = f.start(false);
+        f.play(&mut s);
+        f.write_store();
+        if link {
+            swap();
+        } else {
+            fs::rename(&ours, &away).unwrap();
+            f.write(&db, "somebody's");
+        }
+        let got = f.end(&mut s).unwrap_err();
+        assert!(
+            got.contains(if link {
+                "changed while it ran"
+            } else {
+                "was replaced"
+            }),
+            "{got}"
+        );
+        assert!(!away.join("shaders.vk.db.bnge-stamp").exists());
+        assert_eq!(before, kept());
+        if !link {
+            assert_eq!(f.names("user/temp/shaders"), ["shaders.vk.db"]);
+            fs::remove_dir_all(&ours).unwrap();
+            fs::rename(&away, &ours).unwrap();
+        } else {
+            back();
+        }
+    }
+}
+
+#[test]
+fn a_missing_folder_is_made_and_a_link_is_not_followed() {
+    let f = Folder::new();
+    assert!(!f.there("user/temp"));
+    f.good();
+    assert!(f.begin().proven, "a first start can be recorded");
+    fs::remove_dir_all(f.path("user/temp")).unwrap();
+    fs::create_dir(f.path("else")).unwrap();
+    symlink(f.path("else"), f.path("user/temp")).unwrap();
+    let s = f.begin();
+    assert!(s.why.contains("temp is a link"), "{}", s.why);
+    assert!(s.record.is_none() && f.names("else").is_empty());
 }
 
 #[test]
@@ -855,16 +944,16 @@ fn mods_switched_on_late_after_a_game_update() {
         ("No need to disable mods: no version update detected", false),
         ("Mods disabled by setting disableModsAfterUpdate", true),
     ] {
-        let s = f.start(false);
+        let mut s = f.start(false);
         f.play_with(
-            &s,
+            &mut s,
             &format!("2.0|I|GELua.core_modmanager| {line}\n{SHUTDOWN}"),
         );
         f.write_store();
         if off {
-            f.refused(&s, "all mods switched off", line);
+            f.refused(s, "all mods switched off", line);
         } else {
-            assert_eq!(f.end(&s), Ok(()));
+            assert_eq!(f.end(&mut s), Ok(()));
         }
     }
 }
@@ -878,7 +967,6 @@ fn a_question_that_breaks_off_goes_on_to_the_caller() {
     let broken = super::begin(&f.inputs(), || Err("the player stopped the app"), LIMITS);
     assert_eq!(broken.err(), Some("the player stopped the app"));
     assert_eq!(f.text(&db), kept, "nothing was taken away yet");
-    assert!(!f.there(&format!("user/{ASIDE}")));
 }
 
 #[test]
@@ -889,7 +977,7 @@ fn another_game_is_looked_for_after_the_walk() {
     f.good();
     let kept = f.text(&db);
     let s = begin(&f.inputs(), || false, LIMITS);
-    assert!(!s.proven && s.before.is_none() && !s.aside);
+    assert!(!s.proven && s.record.is_none());
     assert_eq!(f.text(&db), kept, "that game's");
     // ended during the walk, its store written
     f.good();
@@ -900,27 +988,169 @@ fn another_game_is_looked_for_after_the_walk() {
     };
     let s = begin(&f.inputs(), ended, LIMITS);
     assert!(s.why.contains("shader store changed"), "{}", s.why);
-    assert!(s.aside && !f.there(&db));
+}
+
+/// One session with these looks after the first one, then the end.
+fn watched(f: &Folder, looks: &[(bool, &[u32])]) -> Result<(), String> {
+    let mut s = f.begin();
+    f.look(&mut s, true, looks[0].1);
+    f.log(&format!("{}{READY}{SHUTDOWN}", f.title(10)));
+    f.write("user/mods/db.json", r#"{"mods":{}}"#);
+    f.write_store();
+    for (runs, games) in &looks[1..] {
+        f.look(&mut s, *runs, games);
+    }
+    f.finish(&s, Some(0))
+}
+
+/// Outside review F1: whose game it is tells only where its process comes from.
+#[test]
+fn only_games_that_come_from_our_process() {
+    let f = Folder::new();
+    let (game, other): (&[u32], &[u32]) = (&[GAME], &[OTHER]);
+    let foreign = Err("another game ran meanwhile".to_owned());
+    // a wrapper runs our game, waits on and gives its code at last
+    let review = [(true, game), (true, &[]), (true, other), (true, other)];
+    let ends = [(true, &[][..]), (false, &[])];
+    assert_eq!(watched(&f, &[&review[..], &ends].concat()), foreign);
+    for looks in [
+        &[
+            (true, &[][..]),
+            (true, other),
+            (true, &[]),
+            (true, game),
+            (false, &[]),
+        ][..],
+        &[
+            (true, game),
+            (true, &[]),
+            (false, &[]),
+            (false, other),
+            (false, &[]),
+        ],
+        &[(true, &[GAME, OTHER]), (true, game), (false, &[])],
+        &[(true, game), (true, &[GAME, OTHER]), (false, &[])],
+        // (from ours no more, once ours has ended)
+        &[(true, game), (false, game), (false, &[])],
+    ] {
+        assert_eq!(watched(&f, looks), foreign, "{looks:?}");
+        assert!(!f.begin().proven);
+    }
+    // the container puts another process in the first one's place, or one splits off
+    assert_eq!(
+        watched(
+            &f,
+            &[
+                (true, game),
+                (true, &[]),
+                (true, &[103]),
+                (true, &[103, GAME]),
+                (true, &[OURS]),
+                (false, &[])
+            ]
+        ),
+        Ok(())
+    );
+    // the same number, another process
+    let mut s = f.begin();
+    f.play(&mut s);
+    f.write_store();
+    f.process(GAME, 1);
+    f.look(&mut s, true, game);
+    f.refused(s, "another game ran", "an id used again");
+    assert_eq!(
+        watched(&f, &[(true, &[]), (false, &[])]),
+        Err("no process of the game was seen".into())
+    );
+    // the store only counts as it is once ours has ended
+    assert_eq!(
+        watched(&f, &[(true, game), (true, &[])]),
+        Err("the game left no shader store".into())
+    );
 }
 
 #[test]
-fn a_store_older_than_the_games_own_start() {
+fn a_foreign_game_when_the_start_is_known_to_run() {
     let f = Folder::new();
-    let s = f.start(false);
-    f.write_store();
-    std::thread::sleep(Duration::from_millis(1100)); // (the log's time has no fraction)
-    let play = || {
-        let ready = READY.replace("10.0", "0.1");
-        f.log(&format!("{}{ready}{SHUTDOWN}", f.title(0)));
-        f.write("user/mods/db.json", r#"{"mods":{}}"#);
-    };
-    play();
-    f.refused(&s, "older than the game's start", "somebody else's");
-    // proven at the start and not written since: always older
-    let s = f.start(true);
-    std::thread::sleep(Duration::from_millis(1100));
-    play();
-    f.end(&s).unwrap();
+    let db = format!("user/{STORE}");
+    for ours in [true, false] {
+        f.write(&db, "that game's");
+        let mut s = f.begin();
+        f.look(&mut s, ours, if ours { &[OTHER, GAME] } else { &[] });
+        assert_eq!(f.text(&db), "that game's");
+        assert!(f.end(&mut s).is_err());
+    }
+}
+
+#[test]
+fn what_the_parents_are_read_from() {
+    let f = Folder::new();
+    let proc = f.path("proc");
+    let from = |pid| comes_from(&proc, pid, Some(5));
+    f.process(5, 4);
+    f.process(6, 5);
+    assert_eq!((from(5), from(6)), (Some(true), Some(true)));
+    assert_eq!(comes_from(&proc, 6, None), Some(false));
+    assert_eq!(from(7), None, "gone meanwhile");
+    f.process(8, 7);
+    assert_eq!(from(8), Some(false), "its parent stays unknown");
+    f.process(9, 10);
+    f.process(10, 9);
+    assert_eq!(from(9), Some(false), "no end");
+    f.write("proc/11/stat", "11 (x");
+    assert_eq!(from(11), Some(false));
+    // the real ones
+    let mut child = Command::new("sleep").arg("5").spawn().unwrap();
+    let (proc, me) = (Path::new("/proc"), std::process::id());
+    assert_eq!(comes_from(proc, child.id(), Some(me)), Some(true));
+    assert_eq!(comes_from(proc, me, Some(child.id())), Some(false));
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert_eq!(comes_from(proc, child.id(), Some(me)), None);
+}
+
+#[test]
+fn a_hole_in_the_watch() {
+    let f = Folder::new();
+    for (gap, slow, good) in [(7., 0., true), (9., 0., false), (3., 6., false)] {
+        let mut s = f.begin();
+        f.play(&mut s);
+        f.write_store();
+        let r = s.record.as_mut().unwrap();
+        let from = r.looked.unwrap() + gap;
+        r.look(&Look {
+            ours: Some(OURS),
+            games: &[GAME],
+            seen: true,
+            from,
+            to: from + slow,
+            proc: &f.path("proc"),
+        });
+        let got = f.end(&mut s);
+        assert_eq!(got.is_ok(), good, "{gap} {slow} {got:?}");
+        assert!(good || got.unwrap_err().contains("watch all the time"));
+    }
+}
+
+#[test]
+fn a_game_known_only_by_its_connection() {
+    let f = Folder::new();
+    for (ours, good) in [(Some(OURS), true), (None, false)] {
+        let mut s = f.begin();
+        f.play(&mut s);
+        f.write_store();
+        let r = s.record.as_mut().unwrap();
+        let from = r.looked.unwrap() + 1.;
+        r.look(&Look {
+            ours,
+            games: &[],
+            seen: true,
+            from,
+            to: from,
+            proc: &f.path("proc"),
+        });
+        assert_eq!(f.end(&mut s).is_ok(), good);
+    }
 }
 
 #[test]
@@ -929,18 +1159,6 @@ fn the_stores_place_must_be_plain() {
     let (db, stamp) = (format!("user/{STORE}"), format!("user/{STAMP}"));
     f.write("else/shaders/shaders.vk.db", "another profile's");
     f.write("else/shaders/shaders.vk.db.bnge-stamp", "text");
-    let aside = format!("user/{ASIDE}");
-    let cases = [
-        ("user/temp", "else"),
-        ("user/temp/shaders", "else/shaders"),
-        (&db, "else/shaders/shaders.vk.db"),
-        (&stamp, "else/shaders/shaders.vk.db.bnge-stamp"),
-        (&aside, "else/shaders/shaders.vk.db"),
-        (&db, "nowhere"),
-        (&stamp, ""), // (a folder)
-        (&stamp, "|"),
-        (&db, "|"),
-    ];
     let put = |p: &str, to: &str| {
         let at = f.path(p);
         let _ = fs::remove_dir_all(&at);
@@ -957,39 +1175,55 @@ fn the_stores_place_must_be_plain() {
         let _ = fs::remove_dir_all(&at);
     };
     let same = |case: &str| {
-        assert_eq!(
-            f.text("else/shaders/shaders.vk.db"),
-            "another profile's",
-            "{case}"
-        );
-        assert_eq!(
-            f.text("else/shaders/shaders.vk.db.bnge-stamp"),
-            "text",
-            "{case}"
-        );
+        for (p, text) in [("", "another profile's"), (".bnge-stamp", "text")] {
+            assert_eq!(
+                f.text(&format!("else/{STORE}{p}").replace("temp/", "")),
+                text,
+                "{case}"
+            );
+        }
     };
-    for (p, to) in cases {
+    for (p, to) in [
+        ("user/temp", "else"),
+        ("user/temp/shaders", "else/shaders"),
+        (&db, "else/shaders/shaders.vk.db"),
+        (&stamp, "else/shaders/shaders.vk.db.bnge-stamp"),
+        (&db, "nowhere"),
+        (&stamp, ""), // (a folder)
+        (&stamp, "|"),
+        (&db, "|"),
+        (&db, ""),
+    ] {
         let case = format!("{p} -> {to}");
+        clean();
+        f.good();
+        put(p, to);
+        let s = f.begin();
+        assert!(!s.proven && s.record.is_none(), "{case}: {}", s.why);
+        assert!(s.why.contains("cannot be used"), "{case}: {}", s.why);
+        same(&case);
+        // it appears while the game runs (a stamp's name: nobody but we should have used it, so it goes)
         for proven in [false, true] {
             clean();
-            f.good();
-            put(p, to);
-            let s = f.begin();
-            assert!(!s.proven && s.before.is_none(), "{case}: {}", s.why);
-            assert!(started(&f.path("user"), true).is_err(), "{case}");
-            assert!(forget(&f.path("user")).is_err(), "{case}");
-            same(&case);
-            // it appears while the game runs
-            clean();
-            let s = f.start(proven);
-            f.play(&s);
+            let mut s = f.start(proven);
+            f.play(&mut s);
             f.write_store();
             put(p, to);
-            let got = f.end(&s).expect_err(&case);
-            assert!(got.contains("cannot be used"), "{case}: {got}");
+            let got = f.end(&mut s);
+            assert!(
+                got.is_err() || p == stamp && !to.is_empty(),
+                "{case}: {got:?}"
+            );
             same(&case);
         }
     }
+    clean();
+    symlink(f.path("else"), f.path("user/temp")).unwrap();
+    assert!(forget(&f.path("user")).is_err());
+    same("forget");
+    clean();
+    forget(&f.path("user")).unwrap();
+    assert!(!f.there("user/temp"), "nothing to forget, nothing made");
 }
 
 #[test]
@@ -999,50 +1233,40 @@ fn the_stamp_is_never_written_through_a_link() {
     f.write("document", "mine");
     // (waiting where the stamp is made)
     let tmp = f.path(&format!("{stamp}.bnge-tmp"));
-    let s = f.start(false);
-    f.play(&s);
+    let mut s = f.start(false);
+    f.play(&mut s);
     f.write_store();
     symlink(f.path("document"), &tmp).unwrap();
-    f.end(&s).unwrap();
+    f.end(&mut s).unwrap();
     assert_eq!(f.text("document"), "mine");
     assert!(!fs::symlink_metadata(f.path(&stamp)).unwrap().is_symlink());
     assert!(f.begin().proven);
 }
 
 #[test]
-fn a_store_changed_during_the_last_walk_is_not_the_recorded_one() {
+fn a_store_changed_after_the_last_look() {
     let f = Folder::new();
-    for n in 0..3000 {
-        f.write(&format!("game/z/{n}"), "x");
-    }
-    let (many, db) = (f.path("game/z"), f.path("user").join(STORE));
-    for change in [false, true] {
-        let s = f.begin();
-        f.play(&s);
-        f.write_store();
-        std::thread::sleep(Duration::from_millis(20));
-        let over = Arc::new(AtomicBool::new(!change));
-        let (seen, many, db) = (over.clone(), many.clone(), db.clone());
-        let other = std::thread::spawn(move || {
-            // as soon as the walk has that folder open (at the latest when it is over)
-            let open = || {
-                fs::read_dir("/proc/self/fd")
-                    .unwrap()
-                    .flatten()
-                    .any(|e| fs::read_link(e.path()).is_ok_and(|p| p == many))
-            };
-            while !seen.load(Ordering::Relaxed) && !open() {}
-            if change {
-                fs::write(db, "another game's").unwrap();
-            }
-        });
-        // (recorded, but as it was before the walk)
-        f.end(&s).unwrap();
-        over.store(true, Ordering::Relaxed);
-        other.join().unwrap();
-        let next = f.begin();
-        assert_eq!(next.proven, !change, "{}", next.why);
-    }
+    let db = format!("user/{STORE}");
+    let mut s = f.start(false);
+    f.play(&mut s);
+    f.write_store();
+    f.look(&mut s, false, &[]);
+    std::thread::sleep(Duration::from_millis(20));
+    f.write_store();
+    let got = f.finish(&s, Some(0)).unwrap_err();
+    assert!(got.contains("changed after the game had ended"), "{got}");
+    assert!(!f.begin().proven);
+    // the last look counts, and what comes after the stamp shows at the next start
+    let mut s = f.start(false);
+    f.play(&mut s);
+    f.look(&mut s, false, &[]);
+    f.write_store();
+    f.end(&mut s).unwrap();
+    std::thread::sleep(Duration::from_millis(20));
+    let file = File::options().write(true).open(f.path(&db)).unwrap();
+    file.write_all_at(b"B", 0).unwrap();
+    let s = f.begin();
+    assert!(s.why.contains("shader store changed"), "{}", s.why);
 }
 
 #[test]
@@ -1071,11 +1295,11 @@ fn the_log_must_be_this_sessions_and_end_with_the_shutdown() {
     let second = |f: &Folder| f.title(10);
     let far = "50.0|D|x| a line of the game\n".repeat(100_000); // (2.6 MB: longer than any log kept so far)
     for proven in [false, true] {
-        let try_it = |case: &str, why: &str, play: &dyn Fn(&Start)| {
-            let s = f.start(proven);
-            play(&s);
+        let try_it = |case: &str, why: &str, play: &dyn Fn(&mut Start)| {
+            let mut s = f.start(proven);
+            play(&mut s);
             f.write_store();
-            f.refused(&s, why, case);
+            f.refused(s, why, case);
         };
         let shutdown = "does not end with its own shutdown";
         let other = "another game was started meanwhile";
@@ -1114,7 +1338,7 @@ fn the_log_must_be_this_sessions_and_end_with_the_shutdown() {
         });
         try_it("a whole second session after ours", other, &|s| {
             f.play(s);
-            f.play(s);
+            f.log(&format!("{}{READY}{SHUTDOWN}", f.title(10)));
         });
         try_it("the mods loaded twice", "loaded its mods again", &|s| {
             f.play_with(s, &format!("{READY}{SHUTDOWN}"));
@@ -1139,19 +1363,21 @@ fn the_log_must_be_this_sessions_and_end_with_the_shutdown() {
         if !proven {
             fs::remove_file(f.path("user").join(STAMP)).unwrap();
         }
-        let s = f.begin();
+        let mut s = f.begin();
+        f.look(&mut s, true, &[GAME]);
         f.write_store();
-        f.refused(&s, "no log of its own", "the log is the last session's");
+        f.refused(s, "no log of its own", "the log is the last session's");
         // no log at all
-        let s = f.start(proven);
+        let mut s = f.start(proven);
+        f.look(&mut s, true, &[GAME]);
         fs::remove_file(f.path("user/beamng.log")).unwrap();
         f.write_store();
-        f.refused(&s, "cannot be read", "no log at all");
+        f.refused(s, "cannot be read", "no log at all");
         // a long session is no worse than a short one
-        let s = f.start(proven);
-        f.play_with(&s, &format!("{far}{SHUTDOWN}"));
+        let mut s = f.start(proven);
+        f.play_with(&mut s, &format!("{far}{SHUTDOWN}"));
         f.write_store();
-        f.end(&s).unwrap();
+        f.end(&mut s).unwrap();
     }
 }
 
@@ -1160,52 +1386,49 @@ fn mods_that_moved_during_the_session() {
     let f = Folder::new();
     let why = "a mod was switched, added or removed";
     for proven in [false, true] {
-        let s = f.start(proven);
-        f.play(&s);
+        let mut s = f.start(proven);
+        f.play(&mut s);
         f.write("user/mods/unpacked/own/shaders/own/p.hlsl", "swapped");
         f.write_store();
-        f.refused(&s, "a mod changed while it ran", "our shader swapped");
+        f.refused(s, "a mod changed while it ran", "our shader swapped");
 
-        let s = f.start(proven);
+        let mut s = f.start(proven);
+        f.look(&mut s, true, &[GAME]);
         // the list was last written 90 s after the mods' start-up, its time set back by a tool
         f.log(&format!("{}{READY}{SHUTDOWN}", f.title(100)));
         f.write("user/mods/db.json", r#"{"mods":{}}"#);
         f.set_modified("user/mods/db.json", now() - 90);
         f.set_modified("user/mods", now() - 5000);
         f.write_store();
-        f.refused(&s, why, "the list written later");
+        f.refused(s, why, "the list written later");
 
-        let s = f.start(proven);
-        f.play(&s);
+        let mut s = f.start(proven);
+        f.play(&mut s);
         std::thread::sleep(Duration::from_millis(1100));
         f.write("user/mods/dropped.zip", "x");
         fs::remove_file(f.path("user/mods/dropped.zip")).unwrap();
         f.set_modified("user/mods", now() - 5000); // (as rsync or tar leave it)
         f.write_store();
-        f.refused(&s, why, "put in and taken out, the folder's time set back");
+        f.refused(s, why, "put in and taken out, the folder's time set back");
     }
 }
 
 #[test]
 fn how_the_process_ended() {
     let f = Folder::new();
-    for (code, alone, why) in [
-        (Some(1), true, "ended with code 1"),
-        (None, true, "not known"),
-        (Some(0), false, "another game still runs"),
-    ] {
-        let s = f.start(false);
-        f.play(&s);
+    for (code, why) in [(Some(1), "ended with code 1"), (None, "not known")] {
+        let mut s = f.start(false);
+        f.play(&mut s);
         f.write_store();
-        let before = s.before.as_ref().unwrap();
-        let got = end(&f.inputs(), before, code, alone, LIMITS).unwrap_err();
+        f.look(&mut s, false, &[]);
+        let got = f.finish(&s, code).unwrap_err();
         assert!(got.contains(why), "{got}");
         assert!(!f.begin().proven);
     }
     f.good();
     let s = begin(&f.inputs(), || false, LIMITS);
     assert!(
-        !s.proven && s.before.is_none(),
+        !s.proven && s.record.is_none(),
         "another game runs before the start"
     );
     assert!(!f.begin().proven, "and the stamp is gone");

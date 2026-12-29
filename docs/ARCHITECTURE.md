@@ -835,19 +835,25 @@ in 2026-10-10-weather-probe-results.md.
   and the store's size, mtime and ctime. Mod archives are not read, only their size and times.
   The walk takes 0.03 to 0.05 s for 30,000 files, 0.07 s with 39,000 tiles in `temp/beamngEarth` (made-up folders in the file cache, one PC;
   before the folders looked at by name only, 0.5 to 0.8 s for 11,000 files not in the cache; not measured on a Deck); over 5 s it gives up.
-- Before each start the stamp is deleted, and before a start with the flag the old store too (`pipelinecache.vk.db` stays; the
-  game would not read the store and writes it anew when it ends). So a store that is there after the session was written in
-  it: no file time is needed to show that. For the first 20 s it is only set aside (`shaders.vk.db.bnge-aside`): when our start fails and
-  Steam starts the game instead, it is put back (also one left there by a launcher that was ended, as long as there is no newer one).
-  A start that finds nothing set aside any more after its 20 s records nothing: a second launcher gave the old store back or a
-  sky patch deleted it. The game writes its store while it runs too (seen on the Deck 11 s before it was ended), so after a crash or a kill
-  there may be a store or none. It has no stamp, so our next start has the flag and takes it away; a start by Steam or Proton reads
-  what was built from that session's files, nothing of before their last change, or builds the shaders once.
+- Before a start only the stamp is deleted. Once the start is known to run (20 s after the spawn, `ShaderStore.started`) the store is deleted
+  too, with the flag or without it (`pipelinecache.vk.db` stays): the game has read it by then, or has the flag and never does, and
+  writes it anew when it ends. So a store that is there after the session was written in it, whatever its times say. That a game
+  which began without the flag writes a deleted store whole again is not checked in a game yet; if it does not, set
+  `PROVEN_STORE_GOES_TOO` in `shader_stamp.rs` to false (else such a start leaves no store and the next one has the flag).
+- Whose game: from that moment on every look of the wait (3 s apart; a hole of more than 8 s spoils the record) takes a game process for our own only if its
+  parents in `/proc` lead to the process the launcher spawned, while that one has not ended. Any other game may have written this
+  store: no stamp. After our process has ended and no game is there the store's state is noted; the stamp names that state.
+- All names (the store, the stamp, its temporary file) are taken in one folder, `temp/shaders`, opened step by step without following
+  a link before the start and held open to the end; the stamp is only written if the path still leads to that folder. Nothing is
+  renamed or given back: a start that fails within its 20 s leaves the store as it was for the game Steam starts instead.
+- After a launcher session that crashed or was killed there may be a store (the game writes it while it runs too: seen on the Deck 11 s
+  before it was ended) or none. It has no stamp, so our next start has the flag; a start by Steam or Proton reads what was built from
+  that session's files, or builds the shaders once.
 - A stop (Ctrl+C, SIGTERM, a closed terminal; `KeyboardInterrupt`) during the check is no failed check: it goes on to the launcher's
-  own end once the walk is over (at most 5 s before the start, 20 s after the end), no game is started, a store already set aside goes back.
+  own end once the walk is over (at most 5 s before the start, 20 s after the end), and no game is started.
 - The stamp is written after a start only if the game ended with code 0, its log (read whole, up to 64 MB) is this session's, has one start
-  line and ends with its own shutdown, the game did not begin with all mods switched off (after a game update), the store is not older than that log, no other game was seen (asked once after the walk
-  before the start, at every look of the wait, at the end; one query of the processes a look, as without the check), no mod was switched, added or removed meanwhile (`mods/db.json`
+  line and ends with its own shutdown, the game did not begin with all mods switched off (after a game update), no other game was seen (asked once after the walk
+  before the start, then at every look of the wait; one query of the processes a look, as without the check), no mod was switched, added or removed meanwhile (`mods/db.json`
   written once, at the mods' start-up) and the same walk gives the same digest. It is written last, after BeamMP and the
   world server were stopped. Any doubt or error: the flag, as before.
   `BNGE_SHADER_STAMP=off` always passes it. The start's "Shader cache" line says which way and why.
@@ -859,7 +865,7 @@ in 2026-10-10-weather-probe-results.md.
   so our next native start has the flag (a start by Steam, Proton or Windows may show the old sky, as before). It sets the stores
   aside again when an earlier start had stopped between the main file and its marker line.
 - Checked on one Steam Deck with an earlier build of the rule (seven starts, ab23981cb): a changed shader of ours showed at the next start.
-  Not checked in a game yet: the present build, and the sky after an app update. Starts the launcher does not make
+  Not checked in a game yet: the present rule (the store deleted while the game runs, whose game by its parents), and the sky after an app update. Starts the launcher does not make
   itself (Steam, Proton, Windows) are as before, so a released shader file whose text changes still needs a new name.
 ## Dev tools and the pause-menu settings page (docs/DEVTOOLS.md; built offline 2026-10-10)
 - `dev.lua` (extension `beamngEarth_dev`): in-world overlays (per-tile LOD tint, tile outlines by

@@ -1953,8 +1953,10 @@ class RunFlagTest(unittest.TestCase):
         def wait_for_game(proc, server, alive=None):
             self.watched = alive
             if session is not None:
+                self.assertFalse(os.path.exists(os.path.join(self.user, "temp", "shaders", "shaders.vk.db")))
                 session(popens[0])
                 ended.append(True)
+                alive()
             return closed
 
         def popen(argv, **kw):
@@ -1992,6 +1994,8 @@ class RunFlagTest(unittest.TestCase):
             p("gpu_plan", return_value=({}, None))
             p("game_still_running", return_value=running)
             p("game_alive", return_value=False)     # (not this machine's own processes)
+            p("game_pids", side_effect=lambda: [] if ended else [7])
+            p("game_connected", return_value=False)
             p("resolve_launch", return_value=launch)
             p("game_install_dir", return_value=game_root)
             p("linux_game_exe", return_value=self.exe)
@@ -2077,6 +2081,18 @@ class RunFlagTest(unittest.TestCase):
         shader = self.run_launcher(session=session, options="%command% -noLoadShaderCache", flags=2)[2]
         self.assertEqual(shader, ["the launcher passed -noLoadShaderCache: the game, a mod or a start option changed "
                                   "since the last start that ended well"])
+
+    def test_a_start_that_fails_leaves_steams_store_alone(self):
+        """The game ends with code 1 while its start is watched, Steam starts it instead: the same store."""
+        folder = Path(self.user, "temp", "shaders")
+        folder.mkdir(parents=True)
+        (folder / "shaders.vk.db").write_text("Steam's")
+        before = os.stat(folder / "shaders.vk.db")
+        game, steam, shader = self.run_launcher(alive=False)
+        self.assertEqual((len(game), len(steam), shader), (1, 1, []))
+        after = os.stat(folder / "shaders.vk.db")
+        self.assertEqual((after.st_ino, after.st_ctime_ns), (before.st_ino, before.st_ctime_ns))
+        self.assertEqual(os.listdir(folder), ["shaders.vk.db"])
 
     def test_the_sky_is_patched_while_a_game_runs_too(self):
         """As it always was: the old sky that game writes back is not trusted at the next start of ours (ShaderStoreTest
