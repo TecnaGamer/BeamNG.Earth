@@ -6777,9 +6777,9 @@ TUNNEL_WET_RUN_M = 20.0 # ... and a tunnel chain passing under water this far aw
 # shorter than UNDERWATER_FULL_MIN_M a box too. Off (the default mode): open below TUNNEL_COVER as before (Fort
 # McHenry's 1,100-1,250 ft open trenches from both portals, 2026-11-26)
 UNDERWATER_BOX = roadsys.SURFACE
-# (BNE_ROADSYS=surface) Through roads side by side in one dry tunnel lie at one height (TunnelProfiles._level_bores, GitHub
-# #1535): the second exception, after the box above, to one tunnel floor in every road system mode.
-LEVEL_BORES = roadsys.SURFACE
+# Through roads side by side in one dry tunnel lie at one height (TunnelProfiles._level_bores, GitHub #1535), in every road
+# system mode: with standard roads the one's wall stood 3 m inside the other's lanes in Washington's 3rd Street Tunnel.
+LEVEL_BORES = os.environ.get("BNE_LEVEL_BORES", "on") != "off"
 UNDERWATER_FULL_MIN_M = 30.0
 # (standard roads) an underwater tunnel on land is covered from where a box fits under the ground (LAND_BOX_M), not only
 # where a full tube has TUNNEL_COVER over it: the ramps between were open trenches under the streets over them.
@@ -11622,7 +11622,7 @@ class TunnelProfiles(BridgeProfiles):
         uw_pre = self._underwater_kinds(comp, pool, gfn, underwater_floors) if uw_box else {}
         laid = {k: self._dry_floor(k, pool, ground, gfn, pins) for k in dry if len(pool[k][1]) >= 2}
         if LEVEL_BORES:
-            self._level_bores(laid, pool)
+            self._level_bores(laid, pool, {k: v for k, v in jends.items() if k in laid}, jdeg)
         bare = self._open_beside(laid, pool)
         measured, meet = self._measured_joints(laid, pool, jends, jdeg)
         for k in comp:
@@ -11901,29 +11901,48 @@ class TunnelProfiles(BridgeProfiles):
     LEVEL_WORSE_M = 0.3         # m further apart than before two bores may end up (else one of them keeps its own floor)
     LEVEL_GRADE = 0.03          # the steepest a levelled floor goes back to its own where two bores part
 
-    def _level_bores(self, laid, pool):
-        """(BNE_ROADSYS=surface) The floors of laid ({part: _dry_floor's}) of parts whose carriageways run side by side
+    def _level_bores(self, laid, pool, jends=None, jdeg=None):
+        """The floors of laid ({part: _dry_floor's}) of parts whose carriageways run side by side
         in one tube at one height, the lower's, eased to each one's own ends (earthfast tunnellevel.rs, on the
         underwater bores' tunnel_twin_hold): the Milchbucktunnel's two one-way roads, one bore in Zurich, lay up to
         2.8 m apart (GitHub #1535). Two levels (HOLD_DZ_OFF_M apart) stay two. Through roads only (BURY_CLASSES):
-        service roads side by side are ramps and bays, each at a level of its own (Vienna, Suedtiroler Platz)."""
+        service roads side by side are ramps and bays, each at a level of its own (Vienna, Suedtiroler Platz).
+        jends, jdeg (_solve's): the nodes of the parts' ends and how many ends meet there: a joint of through roads
+        beside another carriageway comes down with them (one a service road ends on too stays)."""
         import fast
         import subsea
-        keys = sorted((k for k in laid if pool[k][0].cls in BURY_CLASSES), key=str)
-        if len(keys) < 2:
+        # (each covered stretch a bore of its own: where a part lies open there is no tube to share, and its floor lowered
+        # made the avenue over the open cutting at Porte Maillot step down 4 m more)
+        runs = []                                       # (part, its first station, one past its last)
+        for k in sorted((k for k in laid if pool[k][0].cls in BURY_CLASSES), key=str):
+            shut = np.r_[False, np.asarray(laid[k][4]) > 0, False]
+            at = np.flatnonzero(shut[1:] != shut[:-1])
+            runs += [(k, int(a), int(b)) for a, b in zip(at[::2], at[1::2]) if b - a >= 2]
+        if len(runs) < 2:
             return
-        xys = [np.asarray(pool[k][1], np.float64)[:, :2] for k in keys]
+        xys = [np.asarray(pool[k][1], np.float64)[a:b, :2] for k, a, b in runs]
         pack = lambda a: np.ascontiguousarray(np.concatenate(a), np.float64)        # noqa: E731
         offs = np.r_[0, np.cumsum([len(v) for v in xys])].astype(np.int64)
-        z = np.asarray(fast._ef.tunnel_level_bores(
-            pack([v.reshape(-1) for v in xys]), pack([laid[k][3] for k in keys]),
+        ends = [node if at else None for k, a, b in runs
+                for node, at in zip((jends or {}).get(k, (None, None)), (a == 0, b == len(laid[k][3])))]
+        met = {}
+        for q in ends:
+            met[q] = met.get(q, 0) + 1
+        number = {}
+        joint = [number.setdefault(q, len(number)) if q is not None and met[q] >= 2 and met[q] == (jdeg or {}).get(q)
+                 else -1 for q in ends]
+        fast.require(0, "tunnel_level_joined")
+        z = np.asarray(fast._ef.tunnel_level_joined(
+            pack([v.reshape(-1) for v in xys]), pack([laid[k][3][a:b] for k, a, b in runs]),
             pack([np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(v, axis=0).T))] for v in xys]), offs,
-            np.asarray([pool[k][0].width / 2 for k in keys], np.float64),
+            np.asarray([pool[k][0].width / 2 for k, _a, _b in runs], np.float64), np.asarray(joint, np.int64),
             [float(v) for v in (subsea.TWIN_GAP_M, subsea.TWIN_COS, subsea.HOLD_DZ_FULL_M, subsea.HOLD_DZ_OFF_M,
                                 self.LEVEL_EASE_M,
                                 self.LEVEL_WORSE_M, self.LEVEL_GRADE)]), np.float64)
-        for n, k in enumerate(keys):
-            laid[k][3] = z[offs[n]:offs[n + 1]].copy()
+        for n, (k, a, b) in enumerate(runs):
+            floor = np.array(laid[k][3], np.float64)
+            floor[a:b] = z[offs[n]:offs[n + 1]]
+            laid[k][3] = floor
 
     LANE_FLOOR_CLEAR_M = 0.5    # m over a box's floor a lane rides above it (on its floor it is in the box)
     LANE_ROOF_TOL_M = 0.01      # m under the roof's underside a lane counts as under it (float noise only)
@@ -16822,6 +16841,33 @@ def _deck_clearance(ch):
     return np.asarray(ch["n"], np.float64), half, float(ch.get("dd") or DECK_FULL_DEPTH)
 
 
+DECK_OVER_TUBE_MIN = 0.3    # m: the thinnest slab drawn over a tunnel's roof
+
+
+def _decks_over_tubes(decks, tunnel_chunks):
+    """The deck chunks right over a tunnel's roof made no deeper than the room over its ceiling ("dd"): their slab and
+    girders, as deep as the span asks (deck_depth), hung into the tunnel's lanes (D Street over the 3rd Street Tunnel's
+    mouth in Washington, 38.89486,-77.01409: 3.9 m left of 5). The tunnel's roof carries the street there."""
+    tubes = []
+    for c in tunnel_chunks:
+        if c.get("tunnel") and not c.get("no_tube") and len(c["n"]) >= 2:
+            n = np.array(c["n"], np.float64)[:, :3]
+            n[:, 2] += float(c.get("tunnel_h") or roadmesh.TUNNEL_H)
+            tubes.append(np.c_[n[:-1], n[1:], np.full(len(n) - 1, float(c["w"]) / 2 + roadmesh.TUNNEL_SHOULDER)])
+    if not tubes:
+        return
+    tubes = np.ascontiguousarray(np.concatenate(tubes))
+    fast.require(0, "deck_tube_room")
+    for ch in decks:
+        if not ch.get("deck") or ch.get("tunnel") or len(ch["n"]) < 2:
+            continue
+        dd = float(ch.get("dd") or DECK_FULL_DEPTH)
+        room = fast._ef.deck_tube_room(np.ascontiguousarray(np.asarray(ch["n"], np.float64)[:, :3]),
+                                       float(np.max(ch.get("ws") or ch["w"])) / 2, tubes, dd)
+        if room is not None:
+            ch["dd"] = round(max(DECK_OVER_TUBE_MIN, room), 3)
+
+
 def _box_meets(pts, box):
     """Do the points' box and box (x0, y0, x1, y1) meet?"""
     p = np.asarray(pts, np.float64)
@@ -17306,6 +17352,7 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
     if tunnels is not None:                     # TunnelProfiles: road surfaces and lines through tunnels
         tch = _tunnel_chunks(tunnels, cells, (x0, y0, x1, y1), terrain_paint, survey_markings)
         chunks.extend(tch)
+        _decks_over_tubes(bridge_out, tch)
         import roadmesh
         # (retaining walls: none in a tube either, its vault over them; between twin tunnels' carriageways one stood in
         # their shared mouth, GitHub #84)

@@ -1877,7 +1877,7 @@ class BuriedStreets(unittest.TestCase):
 
 
 class LevelBores(unittest.TestCase):
-    """(BNE_ROADSYS=surface) Two carriageways side by side in one tube lie at one height (TunnelProfiles._level_bores):
+    """Two carriageways side by side in one tube lie at one height (TunnelProfiles._level_bores):
     each bore's floor followed its own portals, so the Milchbucktunnel's two one-way roads lay up to 2.8 m apart in the
     one tube they share (GitHub #1535)."""
 
@@ -1904,6 +1904,23 @@ class LevelBores(unittest.TestCase):
         self.assertAlmostEqual(a[0], a0[0], places=3)                   # (each portal at its own ground)
         self.assertAlmostEqual(a[-1], a0[-1], places=3)
         self.assertLess(float(np.abs(np.diff(a)).max()) / 4.0, 0.04)    # (no step where it comes down)
+
+    def test_an_open_stretch_keeps_its_floor(self):
+        # (Porte Maillot, GitHub #1083: the avenue over the open cutting stepped down 4 m more)
+        import geodesy
+        t = roads.TunnelProfiles(geodesy.EnuFrame(46.6, 8.6), lambda key: None, None)
+        spec = Spec(8.0, "paved", False, "trunk")
+        a, b = line(0.0, 1000.0), line(0.0, 1000.0, y=9.0)
+        pool = {("A", 0): (spec, a), ("B", 0): (spec, b)}
+        shut = np.ones(len(a), int)
+        shut[:60] = 0                                   # (A's first 240 m lie open)
+        laid = {("A", 0): [None, None, None, np.full(len(a), 100.0), shut, False],
+                ("B", 0): [None, None, None, np.full(len(b), 98.0), np.ones(len(b), int), False]}
+        t._level_bores(laid, pool)
+        z = laid[("A", 0)][3]
+        np.testing.assert_array_equal(z[:61], 100.0)
+        self.assertAlmostEqual(z[150], 98.0, places=6)
+        np.testing.assert_array_equal(laid[("B", 0)][3], 98.0)
 
     def test_two_levels_bores_apart_and_service_roads_stay_as_they_are(self):
         for case in ((5.0, 9.0), (2.0, 30.0), (2.0, 9.0, "service")):
@@ -2302,3 +2319,24 @@ class BlockHolesShortTest(unittest.TestCase):
             with revisit.scope() as b:
                 self.assertIsNone(roads.block_tunnel_holes(tunnels, cell, None, keep, 0.0, 0.0, 1.0, rail))
             self.assertEqual(b.complete, complete)
+
+
+class DeckOverTubeTest(unittest.TestCase):
+    """(Washington, D Street over the 3rd Street Tunnel's mouth: a 60 m bridge's 2.2 m of slab and girders hung through
+    the tunnel's roof, 3.9 m left over the lanes)"""
+
+    def _dd(self, deck_z, **tube):
+        ch = {"deck": True, "w": 10.0, "dd": 2.2, "n": [[-30.0, 0.0, deck_z], [30.0, 0.0, deck_z]]}
+        roads._decks_over_tubes([ch], [{"tunnel": True, "w": 14.0, "tunnel_h": 5.0,
+                                        "n": [[0.0, -50.0, 0.0], [0.0, 50.0, 0.0]], **tube}])
+        return ch["dd"]
+
+    def test_deck_ends_in_the_roof(self):
+        self.assertAlmostEqual(self._dd(6.5), 1.5, places=3)    # its underside at the ceiling, 5 m over the floor
+        self.assertEqual(self._dd(5.1), roads.DECK_OVER_TUBE_MIN)
+
+    def test_other_levels_keep_their_depth(self):
+        self.assertEqual(self._dd(8.0), 2.2)                    # room for all of it
+        self.assertEqual(self._dd(-3.0), 2.2)                   # a bridge under the tunnel
+        self.assertEqual(self._dd(6.5, no_tube=True), 2.2)      # a floor without a tube of its own
+        self.assertEqual(self._dd(6.5, n=[[0.0, 20.0, 0.0], [0.0, 50.0, 0.0]]), 2.2)     # it starts past the bridge

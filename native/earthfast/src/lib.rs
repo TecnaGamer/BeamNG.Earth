@@ -99,6 +99,7 @@ mod tunnelside;
 mod tunnelbeside;
 mod tunnelstreet;
 mod tunnelsill;
+mod decktube;
 mod tunnelwhole;
 mod tunnelrec;
 mod portal;
@@ -6836,6 +6837,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(tunnelside::tunnel_nodes_between, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelwhole::tunnel_whole_line, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelsill::tunnel_sill, m)?)?;
+    m.add_function(wrap_pyfunction!(decktube::deck_tube_room, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelchain::tunnel_side_ground, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelchain::tunnel_underwater_kinds, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelchain::tunnel_underwater_land_kinds, m)?)?;
@@ -6846,6 +6848,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(tunnelopen::tunnel_open_rooms, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelopen::tunnel_end_walls, m)?)?;
     m.add_function(wrap_pyfunction!(tunnellevel::tunnel_level_bores, m)?)?;
+    m.add_function(wrap_pyfunction!(tunnellevel::tunnel_level_joined, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelchain::tunnel_bore_rows, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelchain::tunnel_twin_shoulders, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelchain::tunnel_low_mouths, m)?)?;

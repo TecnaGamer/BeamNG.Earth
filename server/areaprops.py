@@ -1144,6 +1144,29 @@ def tunnel_fan_rows(chunks):
     return rows
 
 
+TUBE_KEEP_OUT = (G_HOARD, "noisewall", G_TC)
+
+
+def clear_of_tubes(rows, chunks, box):
+    """rows (a road tile's Forest rows) without the fence panels, noise walls and tower cranes that stand in the lanes of
+    a tunnel. The passes that place them know the open roads only (roads_out), and a mapped tunnel whose roof the ground
+    does not show is drawn open: the ground there is its floor. A construction site mapped on the air rights over
+    I-395 in Washington (38.89629,-77.01407) had its hoarding across both tunnel carriageways. A panel on the ground
+    over a tunnel's roof stays (the heights decide: furniture.RoadClearance)."""
+    if not any(r[0] in TUBE_KEEP_OUT for r in rows):
+        return rows
+    lines = []
+    for ch in chunks or ():
+        pts = np.asarray(ch.get("n") if ch.get("n") is not None else (), np.float64) if ch.get("tunnel") else np.zeros(0)
+        if pts.ndim == 2 and len(pts) >= 2 and pts.shape[1] >= 3 and float(ch.get("w") or 0.0) > 0.0:
+            lines.append((float(ch["w"]) / 2.0, pts[:, :3]))
+    if not lines:
+        return rows
+    import furniture
+    tubes = furniture.RoadClearance(lines, bounds=box)
+    return [r for r in rows if r[0] not in TUBE_KEEP_OUT or tubes.clear(r, 0.0)]
+
+
 def _country(frame, box, country):
     """The tile's country: the caller's, else the bundled borders' at the tile's centre (countrybounds)."""
     if country:

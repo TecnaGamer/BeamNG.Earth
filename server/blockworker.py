@@ -2625,6 +2625,7 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
         try:           # (solar farms, container terminals, marinas, trailer parks, construction sites)
             props.extend(places.tile_rows(frame, box, _s.md, elev, near_roads, country,
                                           clearance=clearance[0] if clearance else None))
+            props[:] = places.clear_of_tubes(props, chunks, box)     # (none stands in a tunnel's lanes)
         except fast.NativeMissing:
             raise
         except Exception as ex:
