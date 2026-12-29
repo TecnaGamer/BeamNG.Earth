@@ -333,6 +333,13 @@ local function setGrip(cond)
 end
 
 local function refOf(k) return M.v2 and M.puddleRefV2(k) or M.puddleRef(k) end
+-- The puddle material's threshold at step k, and its opacity factor with it: 1, but UNSEEN while dry (warmPuddles draws
+-- them then). The caller flushes and reloads.
+M.UNSEEN = 0.5
+local function writeRef(m, k)
+  m:setField('alphaRef', 0, tostring(refOf(k)))
+  m:setField('opacityFactor', 0, k > 0 and '1' or tostring(M.UNSEEN))
+end
 
 -- The level's environment map: ours (cube) while wet with the new look, the level's own back otherwise (only where ours
 -- is still set: someone else's change is theirs).
@@ -380,7 +387,7 @@ local function applyLook(cube)
       m:setField('cubemap', 0, cube)
       look.cube = cube
     end
-    m:setField('alphaRef', 0, tostring(refOf(puddle)))
+    writeRef(m, puddle)
     m:flush()
     m:reload()
   end)
@@ -397,7 +404,8 @@ local function restoreLook()
     pcall(function()
       for _, f in ipairs(LOOK_FIELDS) do m:setField(f[1], 0, look.orig[f[1]] or '') end
       m:setField('cubemap', 0, look.orig.cubemap or '')
-      m:setField('alphaRef', 0, tostring(M.puddleRef(puddle)))
+      m:setField('alphaRef', 0, tostring(M.puddleRef(puddle)))     -- (M.v2 may still be on: restoreAll)
+      m:setField('opacityFactor', 0, puddle > 0 and '1' or tostring(M.UNSEEN))
       m:flush()
       m:reload()
     end)
@@ -438,7 +446,7 @@ local function setPuddles(k)
   local m = scenetree and scenetree.findObject(M.PUDDLE_MAT)
   if m then
     pcall(function()
-      m:setField('alphaRef', 0, tostring(refOf(k)))
+      writeRef(m, k)
       m:flush()
       m:reload()
     end)
@@ -450,45 +458,97 @@ end
 
 -- The puddles' shaders built before the first rain (tq 757). The puddle material's shaders and driver pipelines are its
 -- own, and the engine builds them when a view draws it for the first time, with the game waiting, unless its shader
--- cache has them from an earlier start: on the Steam Deck with an empty cache the first rain froze for 1.6-1.8 s seen
--- from the driver's seat (the mirrors draw with two more shaders), 0.3 s from outside; every later rain nothing. So
--- while it is dry the puddles are shown once for WARM_S per kind of view, at the alpha threshold 255 (no pixel passes:
--- nothing to see): outside while the world loads, the cabin when the camera first goes there (that first look builds the
--- engine's own shaders for the mirrors anyway). Looked at with the checks (CHECK_S), not at all once both are done.
-M.WARM_S = 8
-local warm = { done = {}, view = nil, t = 0 }
+-- cache has them: on the Steam Deck with an empty cache the first rain froze for 1.6-1.8 s seen from the driver's seat
+-- (the mirrors draw with more shaders), 0.3 s from outside; every later rain nothing. This happens once per empty
+-- shader cache, and it is moved, not removed: while it is dry the puddles are drawn unseen once per kind of view,
+-- outside while the world loads, the cabin when the camera first goes there (that first look builds the engine's own
+-- shaders for the mirrors anyway, and takes that much longer).
+-- Unseen: the shader keeps a pixel when opacity factor x atlas - alphaRef / 255 >= 0 (the game's defaultMat.hlsl
+-- processLayers, permutations.h.hlsl processVisibility). At alphaRef 255 alone the atlas's full texels stay (0 is not
+-- below 0), and an atlas capped at 254 has such texels again after its BC4 encoding. With the factor UNSEEN no texel,
+-- mip or encoding error comes near 1. The factor and the threshold are numbers in the material's buffer, no shader
+-- define (MFT_*) is made of them: the same shaders as the real puddles'. An engine that has no such field or does not
+-- keep it: no warm-up (warm.off), better the stall than grey blobs on dry roads.
+-- A view is done after WARM_N checks (CHECK_S) with a puddle tile where the view draws it (roads.puddleAhead) and no
+-- freeze since the check before (one long frame is one draw, whatever its seconds), and once the load is over; a try
+-- ends after WARM_MAX checks, all of a level's after WARM_ALL. No puddle there: looked for again after WARM_RETRY_S at
+-- the longest. Nothing at all once both views are done.
+M.WARM_N, M.WARM_MAX, M.WARM_ALL = 4, 30, 120
+M.WARM_RETRY_S = 60
+M.WARM_REACH_M = 80
+local function newWarm() return { done = {}, view = nil, n = 0, try = 0, all = 0, wait = 0, gap = 0, last = nil, off = nil } end
+local warm = newWarm()
 local function endWarm()
   if not warm.view then return end
   warm.view = nil
   local roads = package.loaded['beamngEarth/roads']
   if puddle == 0 and roads and roads.setPuddles then pcall(roads.setPuddles, false) end
 end
+-- Is a puddle tile where the camera draws it (from the seat: behind too, for the mirrors)?
+local function warmNear(view)
+  local roads, cam = package.loaded['beamngEarth/roads'], rawget(_G, 'core_camera')
+  if not (roads and roads.puddleAhead and cam and cam.getPosition and cam.getForward) then return false end
+  local ok, yes = pcall(function()
+    return roads.puddleAhead(cam.getPosition(), cam.getForward(), M.WARM_REACH_M, view == 'cabin')
+  end)
+  return ok and yes == true
+end
+-- The puddle material so that no pixel of it passes; false: not (yet) possible.
+local function makeUnseen()
+  local m = scenetree and scenetree.findObject(M.PUDDLE_MAT)
+  if not m then return false end
+  local function factor() return tonumber(m:getField('opacityFactor', 0)) end
+  if not factor() then warm.off = 'no factor' return false end
+  -- (the new look first: its own cubemap makes other shaders)
+  if M.v2 and not applyLook(M.skyCube(nil, true)) then return false end
+  local function unseen() return tonumber(m:getField('alphaRef', 0)) == 255 and (factor() or 1) < M.UNSEEN + 0.01 end
+  if not unseen() then
+    pcall(function() writeRef(m, 0); m:flush(); m:reload() end)
+    M.writes = M.writes + 1
+    if not unseen() then warm.off = 'factor not kept' return false end
+  end
+  return true
+end
 local function warmPuddles(on, dt)
   if not on or puddle > 0 then endWarm() return end       -- (rain: shown by setPuddles from now on)
-  if warm.done.out and warm.done.cabin then return end
+  if warm.off or (warm.done.out and warm.done.cabin) then return end
   local okv, cabin = pcall(function() return require('beamngEarth/ambience').cabinCam() end)
   local view = okv and cabin and 'cabin' or 'out'
+  local lp = package.loaded['beamngEarth/loadprogress']
+  local loading = lp and lp.active() or false
+  if view ~= warm.last then warm.last, warm.wait, warm.gap = view, 0, 0 end     -- (another view: looked at now)
   if warm.view then
-    if warm.view ~= view then warm.view, warm.t = view, 0 return end      -- (the new view from its start)
-    warm.t = warm.t + dt
-    local lp = package.loaded['beamngEarth/loadprogress']
-    if warm.t < M.WARM_S or (lp and lp.active()) then return end
-    warm.done[view] = true
-    endWarm()
+    warm.all = warm.all + 1
+    if warm.view ~= view then                             -- (the new view from its start)
+      if warm.done[view] or warm.all >= M.WARM_ALL then endWarm() else warm.view, warm.n, warm.try = view, 0, 0 end
+      return
+    end
+    warm.try = warm.try + 1
+    if dt < 2 * M.CHECK_S and warmNear(view) then warm.n = warm.n + 1 end
+    local over = warm.try >= M.WARM_MAX or warm.all >= M.WARM_ALL
+    if over or (warm.n >= M.WARM_N and not loading) then
+      if warm.n >= M.WARM_N then warm.done[view] = true else warm.wait, warm.gap = M.WARM_RETRY_S, M.WARM_RETRY_S end
+      endWarm()
+    end
     return
   end
-  local roads = package.loaded['beamngEarth/roads']
-  if warm.done[view] or not (roads and roads.hasPuddles and roads.hasPuddles()) then return end
-  -- (the new look first: its own cubemap makes other shaders)
-  if M.v2 and not applyLook(M.skyCube(nil, true)) then return end
-  local m = scenetree and scenetree.findObject(M.PUDDLE_MAT)
-  if not m then return end
-  if tostring(m:getField('alphaRef', 0)) ~= '255' then      -- (left by a wet world before this one: it would be seen)
-    pcall(function() m:setField('alphaRef', 0, '255'); m:flush(); m:reload() end)
-    M.writes = M.writes + 1
+  if warm.done[view] or warm.all >= M.WARM_ALL then return end
+  warm.wait = warm.wait - dt
+  if warm.wait > 0 then return end
+  if not warmNear(view) then
+    warm.gap = loading and 0 or math.min(M.WARM_RETRY_S, math.max(2 * M.CHECK_S, 2 * warm.gap))
+    warm.wait = warm.gap
+    return
   end
-  warm.view, warm.t = view, 0
-  pcall(roads.setPuddles, true)
+  if not makeUnseen() then return end
+  warm.view, warm.n, warm.try = view, 0, 0
+  local roads = package.loaded['beamngEarth/roads']
+  if roads.setPuddles then pcall(roads.setPuddles, true) end
+end
+-- (the probes) what the warm-up has done: 'out+ cabin- drawing=cabin 2/5 of 9'
+function M.warmLine()
+  return string.format('out%s cabin%s drawing=%s %d/%d of %d%s', warm.done.out and '+' or '-', warm.done.cabin and '+' or '-',
+    tostring(warm.view), warm.n, warm.try, warm.all, warm.off and ' off: ' .. warm.off or '')
 end
 
 local function parse(s)
@@ -760,14 +820,14 @@ function M.setV2(on)
   if on == M.v2 then return end
   M.v2 = on
   endWarm()
-  warm.done = {}               -- (the other look's shaders)
+  warm = newWarm()             -- (the other look's shaders)
   if not on then
     restoreLook()
     if ws then ws.reset() end
   else
     horizon = { timer = 0, city = nil, pending = nil }
     local m = scenetree and scenetree.findObject(M.PUDDLE_MAT)     -- (the threshold on the new steps at the next change)
-    if m and puddle > 0 then pcall(function() m:setField('alphaRef', 0, tostring(refOf(puddle))); m:flush(); m:reload() end) end
+    if m and puddle > 0 then pcall(function() writeRef(m, puddle); m:flush(); m:reload() end) end
   end
   timer = M.CHECK_S          -- (checked at the next update)
 end
@@ -818,7 +878,7 @@ function M.reset()
   classes = {}
   road, roadPlace = nil, nil
   look, horizon, env = nil, { timer = 0, city = nil, pending = nil }, nil   -- (the material and the level info load again)
-  warm = { done = {}, view = nil, t = 0 }
+  warm = newWarm()
   if ws then ws.reset() end
   setGrip(nil)
   local roads = package.loaded['beamngEarth/roads']

@@ -1964,10 +1964,38 @@ function M.puddleParts(out)
   return out
 end
 
--- (wetlook.lua) is any puddle object made?
-function M.hasPuddles()
+-- Pure: does the level line from (x, y) along (dx, dy) (unit) cross box b { x0, y0, _, x1, y1 } between 0 and r m?
+function M.boxAhead(b, x, y, dx, dy, r)
+  local t0, t1 = 0, r
+  for _, a in ipairs({ { x, dx, b[1], b[4] }, { y, dy, b[2], b[5] } }) do
+    if math.abs(a[2]) < 1e-9 then
+      if a[1] < a[3] or a[1] > a[4] then return false end
+    else
+      local p, q = (a[3] - a[1]) / a[2], (a[4] - a[1]) / a[2]
+      t0, t1 = math.max(t0, math.min(p, q)), math.min(t1, math.max(p, q))
+    end
+  end
+  return t0 <= t1
+end
+
+-- (wetlook.lua, at its checks while it warms the puddles up) is a made puddle object where a camera at p looking along
+-- d draws it: its box within r m straight ahead (behind: one behind it too), no more than r above or below? A staged
+-- swap's new part is left out until its commit, as in setPuddles.
+function M.puddleAhead(p, d, r, behind)
+  local n = math.sqrt(d.x * d.x + d.y * d.y)
+  local dx, dy = 0, 0                     -- (looking straight down: what is under it)
+  if n > 0.05 then dx, dy = d.x / n, d.y / n end
+  local ahead, back = false, not behind
   for _, t in pairs(tiles) do
-    if t.puddle then return true end
+    local staged = swapState ~= nil and not swapState.committed and swapState.tiles[t] ~= nil
+    for _, id in ipairs({ not staged and t.puddle or false, t.oldSkin and t.oldSkin.puddle or false }) do
+      local b = id and objectBox(id)
+      if b and p.z - b[6] < r and b[3] - p.z < r then
+        ahead = ahead or M.boxAhead(b, p.x, p.y, dx, dy, r)
+        back = back or M.boxAhead(b, p.x, p.y, -dx, -dy, r)
+        if ahead and back then return true end
+      end
+    end
   end
   return false
 end

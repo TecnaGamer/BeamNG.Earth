@@ -186,6 +186,22 @@ T.check(#objsWith('rs_1_road') == 1 and #objsWith('rs_1_walk.') == 1, 'skin made
 do  -- the puddles: made hidden while dry, shown and hidden again as the ground gets wet and dries (wetlook.lua)
   local pz = objsWith('rs_1_puddle')
   T.check(#pz == 1 and pz[1].hidden == true and pz[1].fields.collisionType == 'None', 'the puddles made, hidden, render only')
+  -- where the camera draws them (wetlook.lua's warm-up), hidden or not: the object's box on the camera's line
+  local ahead, B = roads.boxAhead, { 0, 0, 0, 200, 100, 5 }
+  T.check(ahead(B, 50, 50, 0, 1, 80) and ahead(B, 50, -70, 0, 1, 80) and ahead(B, 50, 50, 0, 0, 80), 'in it, before it, straight down in it')
+  T.check(not ahead(B, 50, -90, 0, 1, 80) and not ahead(B, 50, -70, 0, -1, 80) and not ahead(B, 250, -70, 0, 1, 80)
+    and not ahead(B, 250, 50, 0, 0, 80), 'too far, behind, beside it, straight down beside it')
+  local boxWas = pz[1].getWorldBox
+  pz[1].getWorldBox = function() return { minExtents = vec3(1000, 1000, 9), maxExtents = vec3(1200, 1100, 12) } end
+  local north, south = vec3(0, 1, -0.2), vec3(0, -1, 0)
+  T.check(roads.puddleAhead(vec3(1050, 1050, 11), north, 80, false) and roads.puddleAhead(vec3(1050, 1050, 11), north, 80, true),
+    'over a puddle tile: ahead, and behind')
+  T.check(roads.puddleAhead(vec3(1050, 950, 11), north, 80) and not roads.puddleAhead(vec3(1050, 950, 11), north, 80, true)
+    and not roads.puddleAhead(vec3(1050, 950, 11), south, 80), 'before it: ahead only; looking away: none')
+  T.check(not roads.puddleAhead(vec3(1050, 1050, 400), north, 80) and roads.puddleAhead(vec3(1050, 1050, 60), vec3(0, 0, -1), 80),
+    'far above: none; just above looking down: there')
+  pz[1].getWorldBox = boxWas
+  T.check(not roads.puddleAhead(vec3(1050, 1050, 11), north, 80) and pz[1].hidden == true, 'no box: none; nothing shown by asking')
   T.check(roads.setPuddles(true) == 1 and pz[1].hidden == false, 'wet: shown')
   T.check(roads.setPuddles(true) == 0, 'the same state: nothing touched')
   roads.setPuddles(false)
