@@ -282,14 +282,40 @@ class WallTest(unittest.TestCase):
     def test_foot_keeps_detail_until_slope_levels_out(self):
         # A hollow at the bottom used to lose its height projection even
         # when the slope was still close to vertical. Fade by slope instead.
-        up = np.array([.02, .09, .15, .30, .45, .82, .97, 1.])
-        weight = sheerrock._coverage(np.array([0, 3, 3, 3, 3, 3, 3, 3]), up)
-        self.assertTrue((weight[:3] > .9).all())
-        self.assertTrue((np.diff(weight[2:]) < 0).all())
-        self.assertGreater(weight[5], .6)
-        self.assertLess(weight[6], .02)
-        self.assertEqual(weight[-1], 0.)
-        self.assertEqual(sheerrock._coverage(0, .55), 0.)
+        # Since the see-through rim: whole on every slope that lifts the skin over GROUNDED, at the border too
+        # (the old rule faded from 36 degrees and by the distance to the border, with the skin held up).
+        up = np.array([.02, .09, .15, .30, .45, .82, .96, .975, .98, .985, 1.])
+        weight = sheerrock._coverage(np.array([0, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3]), up)
+        np.testing.assert_array_equal(weight[:7], 1.)
+        self.assertTrue((np.diff(weight[6:10]) < 0).all())
+        np.testing.assert_array_equal(weight[-2:], 0.)
+        self.assertEqual(sheerrock._coverage(0, .55), 1.)
+        # Where it is see-through, the clearance of its slope is within GROUNDED.
+        up = np.linspace(.9, 1., 201)
+        faded = sheerrock._coverage(3, up) < 1.
+        self.assertLessEqual(sheerrock._offset(up, 10.)[faded].max(), sheerrock.GROUNDED)
+
+    def test_border_dives_opaque_on_a_crest_and_fades_at_a_foot(self):
+        steps = np.array([2, 0, 0, 0, 0, 2, 0])
+        up = np.array([.6, .9, .9, .9, .05, .98, .5])
+        full = sheerrock._offset(up, 10.)
+        hollow = np.array([0., -3., 0., 3., 0., 0., 0.])
+        weight, lift = sheerrock._skin(steps, up, up, full, np.array([0., 3., 0., 3., 0., 0., 40.]), hollow)
+        # Face: opaque at its full clearance.
+        self.assertEqual((weight[0], lift[0]), (1., full[0]))
+        # Border on a crest and on an even slope: opaque, below the terrain, deeper where the ground bends.
+        np.testing.assert_array_equal(weight[1:3], 1.)
+        np.testing.assert_allclose(lift[1:3], [-sheerrock.DIVE - .375, -sheerrock.DIVE])
+        # At a foot it fades as the slope's gentleness asks, and comes up to the ground as it does.
+        self.assertTrue(0. < weight[3] < 1.)
+        np.testing.assert_allclose(lift[3], -(sheerrock.DIVE + .375) * weight[3])
+        # A wall one cell wide has border vertices alone: it keeps its clearance.
+        self.assertEqual((weight[4], lift[4]), (1., full[4]))
+        # See-through on the face: within GROUNDED of the terrain.
+        self.assertTrue(0. < weight[5] < 1.)
+        self.assertLessEqual(lift[5], sheerrock.GROUNDED * up[5])
+        # The dive for a bend is bounded.
+        self.assertEqual(lift[6], -sheerrock.DIVE - sheerrock.DIVE_SAG)
 
     def test_extra_clearance_is_limited_to_steep_faces(self):
         up = np.array([.01, .05, .2, .62, .85, 1.])
@@ -327,8 +353,10 @@ class WallTest(unittest.TestCase):
         return (wall, np.rint((.5 - uv[:, 1]) * 1048576).astype(int), 2 * uv[:, 0], got['lift'][vtx],
                 got['full'][vtx])
 
-    def test_the_skin_comes_down_to_the_ground_as_it_fades(self):
-        # A rounded crest: held up at full height, the clear edge of the skin stood over it before the sky.
+    def test_nothing_see_through_stands_off_the_ground(self):
+        # Replaces test_the_skin_comes_down_to_the_ground_as_it_fades (lift = full * opacity): that rule left a
+        # see-through strip up to 6 m over a crest. Now the face is opaque at its full height, what fades lies
+        # within GROUNDED of the terrain, and the border goes below it.
         self.origin = self.tile.frame.lon0, self.tile.frame.lat0
 
         def crest(x, y):
@@ -337,28 +365,41 @@ class WallTest(unittest.TestCase):
         def steep(x, y):
             return 1000 + np.clip(8 * (x + 20 * np.sin(y / 35)), -160, 160)
 
-        for ground in (crest, steep):
+        def waves(x, y):
+            return 1000 + 80 * np.tanh((x + .4 * y - 60) / 25) + 80 * np.tanh((y + .4 * x - 60) / 25)
+
+        for ground in (crest, steep, waves):
             wall, _, alpha, lift, full = self.lifts(ground)
-            clear, solid = alpha == 0, alpha == 1
-            self.assertGreater(np.count_nonzero(clear), 10)
-            np.testing.assert_array_equal(lift[clear], 0.)
-            x, y, z = wall['positions'][clear].T
+            height = (lift * wall['normals']).sum(axis=1)
+            np.testing.assert_allclose(np.abs(height), np.linalg.norm(lift, axis=1), atol=1e-9)
+            faded = alpha < .96
+            self.assertGreater(np.count_nonzero(faded), 2)
+            self.assertLessEqual(height[faded].max(), sheerrock.GROUNDED)
+            face = (height > 0) & (alpha == 1)
+            self.assertGreater(np.count_nonzero(face), 100)
+            np.testing.assert_allclose(height[face], full[face], atol=1e-9)
+            self.assertGreater(full[face].max(), 1.7)
+            if ground is crest:
+                continue        # steep all over: no border in the tile
+            border = height < 0
+            self.assertGreater(np.count_nonzero(border), 30)
+            self.assertGreater(np.count_nonzero(border & (alpha == 1)), 10)
+            x, y, z = wall['positions'][border].T
             lat, lon, _ = self.tile.frame.enu_to_geodetic(x + self.tile.box[0], y + self.tile.box[1], z)
             on = ground((lon - self.origin[0]) * 77000, (lat - self.origin[1]) * 111320)
-            np.testing.assert_allclose(z, on, atol=.01)
-            height = np.linalg.norm(lift, axis=1)
-            np.testing.assert_allclose(height, full * alpha, atol=1e-9)
-            if ground is steep:
-                self.assertGreater(full[clear].max(), 1.)
-                self.assertGreater(np.count_nonzero(solid), 10)
-                np.testing.assert_allclose(height[solid], full[solid], atol=1e-9)
+            self.assertLess((z - on)[alpha[border] > .5].max(), -.1)
+            # Every triangle shows some of itself over the ground.
+            self.assertTrue(((height > 0) & (alpha > 0))[wall['tris']].any(axis=1).all())
 
     def test_neighbours_lift_their_shared_edge_alike(self):
         self.origin = self.tile.frame.lon0, self.tile.frame.lat0
         first, n = self.tile, sheerrock.CELLS
 
+        # Two rounded banks, one across each edge: the skin's border (dived on the crests, fading at the feet)
+        # crosses them. (The old ground was steep all over: its skin has no border, and the fade it checked on
+        # the edge came from the cap on gentler slopes, which is gone.)
         def ground(x, y):
-            return 1200 - 1.6 * np.sqrt((x + .4 * y)**2 + 225) - .9 * np.abs(y - 90) + 5 * np.sin(y / 21)
+            return 1000 + 80 * np.tanh((x + .4 * y - 60) / 25) + 80 * np.tanh((y + .4 * x - 60) / 25)
 
         def edge(tile, side):
             self.tile = tile
@@ -374,7 +415,8 @@ class WallTest(unittest.TestCase):
             both = sorted(a.keys() & b.keys())
             self.assertGreater(len(both), 8, step)
             ours, others = (np.array([e[k] for k in both]) for e in (a, b))
-            self.assertTrue(((ours[:, 3] > 0) & (ours[:, 3] < 1)).any(), step)
+            self.assertTrue(((ours[:, 2] < 0) & (ours[:, 3] == 1)).any(), step)     # a dived, opaque border vertex
+            self.assertTrue((ours[:, 2] > 1).any(), step)                           # and the face
             # North and south neighbours space their rows a hair apart (Mercator), so not to the last bit.
             np.testing.assert_allclose(ours, others, atol=1e-3)
 
@@ -422,10 +464,11 @@ class WallTest(unittest.TestCase):
                 np.testing.assert_array_equal(keep.sum(axis=1), width)
 
     def test_blend_and_colour_are_baked(self):
-        # A sharp wall ending in a sloping apron, then level ground.
+        # A sharp wall ending in an apron that eases out to level ground. (It ended in a sharp bend before the
+        # skin's border became opaque: there a border vertex stands on a slope, and nothing of the skin fades.)
         def shoulder(lat, lon, zoom, cached_only, decoded):
             x = (lon - self.tile.frame.lon0) * 77000
-            return 1000 + np.clip(22 * x, -160, 160) + np.clip(2 * x, -70, 70)
+            return 1000 + np.clip(22 * x, -160, 160) + 70 * np.tanh(x / 35)
 
         with patch.object(self, 'sample', side_effect=shoulder):
             wall = self.build()
@@ -434,7 +477,8 @@ class WallTest(unittest.TestCase):
         # A grid address fits within the two identical central mask rows.
         self.assertTrue((np.abs(uv[:, 1] - .5) < 1 / 256).all())
         self.assertTrue(((uv[:, 0] >= 0.) & (uv[:, 0] <= .5)).all())
-        self.assertEqual(uv[:, 0].min(), 0)
+        # The border fades at a foot only as far as its slope has levelled out: no longer down to clear.
+        self.assertLess(uv[:, 0].min(), .4)
         self.assertEqual(uv[:, 0].max(), .5)
         self.assertTrue(((uv[:, 0] > 0) & (uv[:, 0] < .5)).any())
         self.assertGreater(np.ptp(wall['colors'][:, 0]), 25)

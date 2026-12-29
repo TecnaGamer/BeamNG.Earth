@@ -30,9 +30,12 @@ SHOULDER = 1
 APRON = 6
 FEATHER = 4
 GAP = 1
-RIM = 2                    # vertices past the tile's edge whose fade is known too: a lift asks its neighbours'
-BORDER = 2 + SHOULDER + APRON + 2 * GAP + FEATHER + RIM
-LOOK_UP = .36              # the steepest look (tangent, 20 degrees) at which see-through rock keeps ground behind it
+BORDER = 2 + SHOULDER + APRON + 2 * GAP + FEATHER
+GROUNDED = .28             # metres over the terrain up to which the skin may be see-through
+SHELF = .014               # the up over which the skin fades towards a level shelf: _offset reaches GROUNDED there
+DIVE = .3                  # metres below the terrain of the skin's border vertices, and
+DIVE_SAG = 2.              # the most more where the ground bends between them
+FOOT = 2.                  # metres that the four neighbours stand over a border vertex in all: a foot, it fades
 REPEAT = 168.0
 NO_PHOTO_KEEP_S = 86400.0   # a wall where the sources hold no photo is kept this long at most
 log = logging.getLogger('earthd.sheerrock')
@@ -113,23 +116,42 @@ def _edge_field(mask):
     return steps
 
 
-def _coverage(steps, up, ease=.18):
-    """Carry the height-mapped material down a continuous steep face.
-    Fade over gentler slopes and at the edge of the supported region.
-    A hollow at the foot is not evidence of flat ground: feeding the
-    overhead photo back into a tall triangle stretches it vertically."""
-    wall = np.clip((.82 - up) / .63, 0., 1.)
-    depth = np.minimum(1., steps / FEATHER * (1. + 3.2 * wall))
+def _coverage(steps, up):
+    """Opacity of the skin: whole on every slope that lifts it off the ground, to its outer border. The skin stands
+    1.75 to 6 m over the terrain (_offset): let through there, on a skyline it is a glassy strip before the sky.
+    It fades only over nearly level ground, where it lies within GROUNDED of the terrain: flat shelves stay clear,
+    even inside a gap. A hollow at the foot is not evidence of flat ground: feeding the overhead photo back into
+    a tall triangle stretches it vertically. steps: kept in the signature for the border rule (_skin)."""
+    apron = np.clip((.985 - up) / SHELF, 0., 1.)
+    apron *= apron * (3. - 2. * apron)
     # One-cell-wide vertical jumps can span hundreds of metres and have
     # no interior vertices. Preserve their cover even at the last vertex.
     vertical = np.clip((.17 - up) / .10, 0., 1.)
-    # Smoothly ease out on the grass, keeping detail where the grade
-    # is still high. Flat shelves stay clear even inside a gap.
-    apron = np.clip((.985 - up) / ease, 0., 1.)
-    apron *= apron * (3. - 2. * apron)
-    # Whole inside the region: a skin that lets the ground through where it
-    # stands off it lets the sky through on a skyline.
-    return np.maximum(depth * apron, vertical)
+    return np.maximum(apron, vertical)
+
+
+def _skin(steps, up, slope, full, sag, hollow):
+    """(opacity, metres along the normal) of the skin's vertices: the face apart from its outer border.
+
+    On the face (steps > 0: every cell round the vertex is the skin's) the skin stands at its full clearance
+    and is opaque; where it fades (nearly level, _coverage) it lies within GROUNDED of the terrain. Its border
+    vertices (steps 0: crest, sides, foot, holes) go below the terrain, so the skin ends where rock and ground
+    intersect. On a crest or an even slope they stay as opaque as the face: nothing see-through stands before
+    the sky. In a hollow (the foot: hollow, the heights' four neighbours over the vertex, metres) the ground
+    rises behind the skin, and the border fades over the gentler slopes as it always did, coming up to the
+    ground as it does. The border goes as deep as the terrain can sag between two of its vertices (sag: the
+    larger second difference, metres), else a gap shows under its edge. A wall one cell wide has only border
+    vertices: it keeps its clearance. slope: the up that the clearance was taken with (lower at a sharp bend)."""
+    weight = _coverage(steps, slope)
+    lift = np.where(weight < 1., np.minimum(full, GROUNDED * up), full)
+    vertical = np.clip((.17 - up) / .10, 0., 1.)
+    soft = np.clip((.985 - up) / .18, 0., 1.)
+    soft *= soft * (3. - 2. * soft)
+    foot = np.clip(hollow / FOOT, 0., 1.)
+    edge = np.maximum(weight + foot * (np.minimum(soft, weight) - weight), vertical)
+    dive = (DIVE + np.minimum(.125 * sag, DIVE_SAG)) * edge
+    border = steps == 0
+    return np.where(border, edge, weight), np.where(border, vertical * lift - (1. - vertical) * dive, lift)
 
 
 def _offset(up, step):
@@ -142,57 +164,6 @@ def _offset(up, step):
     # between samples. Only those folds need the extra clearance.
     limit = MAX_OFFSET - 1.75 - 1.1 * np.clip((up - .10) / .10, 0., 1.)
     return base + np.clip((.62 - up) / .19, 0., 1.) * np.minimum(.5 * step, limit)
-
-
-def _least_round(a, heights=None):
-    """The least of each value and its eight neighbours', one less on every side; 0 where one is unknown. With the
-    heights: a neighbour's counts for as much more as it lies lower (the flat before a wall's foot is no rim)."""
-    n, m = a.shape[0] - 2, a.shape[1] - 2
-    out = np.full((n, m), np.inf)
-    for j in range(3):
-        for i in range(3):
-            near = a[j:j+n, i:i+m]
-            if heights is not None:
-                near = near + np.maximum(heights[1:-1, 1:-1] - heights[j:j+n, i:i+m], 0.)
-            out = np.minimum(out, np.nan_to_num(near, nan=0.))
-    return out
-
-
-def _standing(steps, heights, step):
-    """The skin at the grid's vertices: (opacity, the most metres along the normal that it can stand off the ground
-    with ground still behind it, 0..1 where it is solid and may stand free before the sky).
-
-    Ground is behind a vertex looked at from in front, up to LOOK_UP, where the ground one cell further into the
-    slope (straight in and 30 degrees to each side) reaches over the line of sight: nowhere at a rim, where it levels
-    out or falls away. There the skin stays opaque until one cell before its end, comes down to the ground over the
-    cell before that and fades over the last: held up while it fades, it is a glassy strip before the sky. A vertex
-    follows its neighbours, so no triangle hangs from one lifted corner over a rim. Elsewhere the long soft fade.
-    steps reach RIM past the grid, heights RIM + 1; step (metres) is per row of the steps'."""
-    dx = (heights[1:-1, 2:] - heights[1:-1, :-2]) / (2 * step)
-    dy = (heights[2:, 1:-1] - heights[:-2, 1:-1]) / (2 * step)
-    grade = np.sqrt(dx * dx + dy * dy)
-    up = 1. / np.sqrt(1. + grade * grade)
-    known = np.isfinite(grade)
-    flat = np.where(known, np.maximum(grade, 1e-9), 1.)
-    ex, ey = np.where(known, dx, 0.) / flat, np.where(known, dy, 0.) / flat
-    j, i = np.indices(up.shape)
-    rise = np.full(up.shape, np.inf)
-    for turn in (-.5, 0., .5):
-        c = np.sqrt(1. - turn * turn)
-        x, y = i + 1 + (c * ex - turn * ey), j + 1 + (turn * ex + c * ey)
-        x0 = np.minimum(np.floor(x).astype(np.intp), heights.shape[1] - 2)
-        y0 = np.minimum(np.floor(y).astype(np.intp), heights.shape[0] - 2)
-        fx, fy = x - x0, y - y0
-        low = heights[y0, x0] * (1. - fx) + heights[y0, x0 + 1] * fx
-        high = heights[y0 + 1, x0] * (1. - fx) + heights[y0 + 1, x0 + 1] * fx
-        rise = np.minimum(rise, low * (1. - fy) + high * fy - heights[1:-1, 1:-1])
-    hidden = _least_round(np.maximum(rise - LOOK_UP * step, 0.) / (up * (1. + LOOK_UP * grade)), heights[1:-1, 1:-1])
-    up, steps = up[1:-1, 1:-1], steps[1:-1, 1:-1]
-    rim = 1. - np.clip(hidden / (_offset(up, step[1:-1]) + .1), 0., 1.)
-    cover = _coverage(steps, up)
-    cover = np.nan_to_num(cover + rim * (np.maximum(cover, _coverage(FEATHER * np.minimum(steps, 1), up, .08))
-                                         - cover), nan=0.)
-    return cover[1:-1, 1:-1], hidden[1:-1, 1:-1], np.clip((_least_round(cover) - .95) / .04, 0., 1.)
 
 
 def _compact(indices):
@@ -240,7 +211,7 @@ def chart(pos, tris, normals, lat, lon, z, offset):
     return vtx, out.reshape(-1, 3), uv
 
 
-def _mesh(tile, lat, lon, h, keep, cache_dir, heights, steps, rise, waiting=None, until=None):
+def _mesh(tile, lat, lon, h, keep, cache_dir, halo, steps, rise, waiting=None, until=None):
     import cliffcolors
     if np.count_nonzero(keep) < 24:
         return None
@@ -263,7 +234,6 @@ def _mesh(tile, lat, lon, h, keep, cache_dir, heights, steps, rise, waiting=None
     # gives the same border two slightly different normals and opacities.
     step = (2 * np.pi * 6378137. / (1 << tile.z)) * dnp.cos(np.radians(lat)) / (width - 1)
     j, i = np.divmod(used, width)
-    halo = heights[RIM:-RIM, RIM:-RIM]
     dx = (halo[j+1, i+2] - halo[j+1, i]) / (2 * step)
     dy = (halo[j+2, i+1] - halo[j, i+1]) / (2 * step)
     normals = np.column_stack((-dx, -dy, np.ones_like(dx)))
@@ -278,13 +248,13 @@ def _mesh(tile, lat, lon, h, keep, cache_dir, heights, steps, rise, waiting=None
     up = normals[:, 2]
     corner = step / np.sqrt(step * step + peak)
     clearance = up + np.clip((1. - up) * 5., 0., .8) * (corner - up)
-    rows = grid_lat[:, :1]
-    past = np.arange(1, RIM + 1)[:, None]
-    rows = np.vstack((rows[:1] - past[::-1] * (rows[1:2] - rows[:1]), rows, rows[-1:] + past * (rows[-1:] - rows[-2:-1])))
-    weight, hidden, solid = (a.ravel()[used] for a in _standing(
-        steps, heights, (2 * np.pi * 6378137. / (1 << tile.z)) * dnp.cos(np.radians(rows)) / (width - 1)))
-    # Invisible primitives can still write depth on the translucent path.
-    tris = tris[np.any(weight[tris] > 0., axis=1)]
+    here = halo[j+1, i+1]
+    east, north = halo[j+1, i+2] + halo[j+1, i] - 2. * here, halo[j+2, i+1] + halo[j, i+1] - 2. * here
+    weight, lift = _skin(steps.ravel()[used], up, clearance, _offset(clearance, step),
+                         np.nan_to_num(np.maximum(np.abs(east), np.abs(north))), np.nan_to_num(east + north))
+    # Invisible primitives can still write depth on the translucent path,
+    # and a triangle between border vertices alone lies under the ground.
+    tris = tris[np.any((weight[tris] > 0.) & (lift[tris] > 0.), axis=1)]
     if not len(tris):
         return None
     _photo_wait(missing, waiting, until)
@@ -298,11 +268,7 @@ def _mesh(tile, lat, lon, h, keep, cache_dir, heights, steps, rise, waiting=None
     # Break up the fade along the same mineral bands, with no change
     # at either endpoint. The maximum adjustment is .196 at half opacity.
     weight += .49 * (patina + .6 * vein) * weight * (1. - weight)
-    # The skin comes down to the ground as it fades, and what is see-through
-    # stays below what the ground behind it hides (_standing).
-    lift = _offset(clearance, step) * weight
-    hidden = np.minimum(lift, hidden)
-    offset = normals * (hidden + solid * (lift - hidden))[:, None]
+    offset = normals * lift[:, None]
     pos += offset
     pos -= [*tile.box[:2], 0]
     vtx, out, uv = chart(pos, tris, normals, lat, lon, z, offset)
@@ -393,6 +359,7 @@ def build(tile, dem, zoom, surface, cells, widths, cache_dir=None, waiting=None,
     la, lo, heights = sample(CELLS, border=BORDER)
     decoded.clear()
     lat, lon, h = (a[BORDER:-BORDER, BORDER:-BORDER] for a in (la, lo, heights))
+    halo = heights[BORDER-1:1-BORDER, BORDER-1:1-BORDER]
     rise = _rise_squared(heights)
     g = rise / dnp.sq(width / CELLS)
     steep = (g >= MIN_GRADE * MIN_GRADE) & np.isfinite(g)
@@ -415,7 +382,7 @@ def build(tile, dem, zoom, surface, cells, widths, cache_dir=None, waiting=None,
     j, i = np.nonzero(keep)
     if len(i) < 24:
         return None
-    row, col = j + BORDER - FEATHER - RIM, i + BORDER - FEATHER - RIM
+    row, col = j + BORDER - FEATHER, i + BORDER - FEATHER
     la = (la[row, col] + la[row + 1, col]) * .5
     lo = (lo[row, col] + lo[row, col + 1]) * .5
     classes, complete = surface.classes(la, lo, fetch=False)
@@ -439,10 +406,8 @@ def build(tile, dem, zoom, surface, cells, widths, cache_dir=None, waiting=None,
         allowed &= ~segs.near(xy, 10. + radius + MAX_OFFSET)
     keep[j, i] = allowed
     steps = _edge_field(keep)
-    inner = slice(FEATHER + RIM, -FEATHER - RIM)
-    keep = keep[inner, inner]
-    outer = slice(BORDER - RIM - 1, RIM + 1 - BORDER)
-    return _mesh(tile, lat, lon, h, keep, cache_dir, heights[outer, outer], steps, rise[BORDER-1:1-BORDER, BORDER-1:1-BORDER],
+    keep = keep[FEATHER:-FEATHER, FEATHER:-FEATHER]
+    return _mesh(tile, lat, lon, h, keep, cache_dir, halo, steps, rise[BORDER-1:1-BORDER, BORDER-1:1-BORDER],
                  waiting, until)
 
 
