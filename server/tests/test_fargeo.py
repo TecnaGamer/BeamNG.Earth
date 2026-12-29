@@ -285,6 +285,7 @@ class LeftOutTest(unittest.TestCase):
         self.addCleanup(p.stop)
         self.frame = geodesy.EnuFrame(LAT, LON)
         self.asks, self.bad, self.error = [], set(), lambda: ValueError("cannot convert float NaN to integer")
+        self.passed = threading.Event()
 
     def tracker(self, geo=True):
         """A far bridges' tracker (two at once, nearest first)."""
@@ -293,6 +294,7 @@ class LeftOutTest(unittest.TestCase):
         return t
 
     def build(self, *k):
+        self.passed.wait(30.0)
         self.asks.append(k[-2:])
         if k[-2:] in self.bad:
             raise self.error()
@@ -303,8 +305,14 @@ class LeftOutTest(unittest.TestCase):
         from concurrent.futures import wait
         loop = Loop()
         for _ in range(round(seconds / step)):
+            # (as in the server, whose loop takes a build in after the pass that started it, never during it)
+            self.passed.clear()
             tr.on_pose(conn, aid, *at, loop, self.build, frame=self.frame)
+            self.passed.set()
             wait(loop.futs)
+            end = time.monotonic() + 30.0       # (each taken in by the tracker: its own callback, on the worker's thread)
+            while tr.building and time.monotonic() < end:
+                time.sleep(0.0005)
             self.now[0] += step
 
     def nearest(self, n, geo=True):
@@ -348,11 +356,13 @@ class LeftOutTest(unittest.TestCase):
         self.assertEqual(len(self.tiles(conn)), len(tr.car))
         self.assertFalse(tr.fails)
 
-    def test_the_network_never_counts(self):
+    def test_the_network_and_a_broken_pool_never_count(self):
+        from concurrent.futures import CancelledError
         import netfetch
         import pools
         self.bad = set(self.nearest(1))
-        for make in (lambda: netfetch.FetchFailed("503"), pools.Abandoned, netfetch.RequestCancelled, MemoryError):
+        for make in (lambda: netfetch.FetchFailed("503"), pools.Abandoned, netfetch.RequestCancelled, MemoryError,
+                     lambda: pools.BrokenProcessPool("far job cancelled with its pool"), CancelledError):
             self.error, self.asks = make, []
             tr = self.tracker()
             self.drive(tr, Conn(), 60.0)
