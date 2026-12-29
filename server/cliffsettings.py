@@ -156,7 +156,7 @@ class CliffSettings:
         if not self.projected:
             return self.cache_parts
         import cliffcolors
-        return (("sheer-rock", 23, cliffcolors.rock_source()),)     # (its colour's photo)
+        return (("sheer-rock", 24, cliffcolors.rock_source()),)     # (its colour's photo)
 
     @property
     def profile(self):

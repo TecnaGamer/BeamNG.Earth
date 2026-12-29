@@ -1123,6 +1123,10 @@ COLLISION_BOXES.update(citylamps.COLLISION_BOXES)
 COLLISION_BOXES.update(poleprofiles.COLLISION_BOXES)     # (the regional poles: every group a pole style names)
 COLLISION_BOXES.update(designsigns.BOXES)
 COLLISION_BOXES.update(localpoi.COLLISION_BOXES)    # (the forest tables, picnic huts and fire rings)
+# The stock fence panels (s_chainlink_old: origin at its forward end, body along local -x; s_concrete_noiseblocker: along
+# local +y), for the panels kept out of a tunnel's lanes (areaprops.clear_of_tubes).
+COLLISION_BOXES.update({"chainlink": (1.76, ((-2.02, -0.05, -0.16, 0.02, 0.05, 1.60),)),
+                        "noisewall": (2.4, ((0.0, 0.0, 0.0, 2.5, 4.0, 2.4),))})
 ROAD_PROP_GAP_M = 0.15
 
 

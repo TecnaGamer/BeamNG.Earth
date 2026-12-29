@@ -329,10 +329,11 @@ class AgreementTableTest(unittest.TestCase):
         self.assertTrue({"pose.cam", "weather.cover", "weather.wind", "weather.aloft"} <= set(NESTED))
 
     def test_profile_mismatch_fields(self):
-        # Native sessions leave settings untouched. The existing server sends just the two paths.
+        # The two paths always. The Python server adds kept (it saved the game's folder or not), the native one saved.
         fields = SERVER_TO_MOD["user_dir_mismatch"]
         self.assertEqual(fields["game"], F(str))
         self.assertEqual(fields["server"], F(str))
+        self.assertEqual(fields["kept"], F(bool, OPT))
         self.assertEqual(fields["saved"], F(bool, OPT))
         self.assertNotIn("relaunch", fields)
         core = code_only((LUA / "core.lua").read_text(encoding="utf-8"), "--")
