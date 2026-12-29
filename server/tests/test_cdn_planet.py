@@ -62,8 +62,8 @@ class Keys(unittest.TestCase):
 class Bnwt(unittest.TestCase):
     def test_switch_decides_when_the_environment_is_silent(self):
         with mock.patch.object(bnwt, "BASE_URL", ""), mock.patch.object(bnwt, "ENV_OFF", False), \
-                mock.patch.object(fast, "_ef", mock.Mock(VERSION=10 ** 6)), \
-                sw({"bnwt": {"enabled": True, "release": REL}}):
+                mock.patch.object(bnwt, "NATIVE", 0), \
+                sw({"bnwt": {"enabled": True, "release": REL}}):      # (the real module: cdn.py's switches are in it)
             self.assertEqual(bnwt.base_for(None, "x", REL, True), cdn.CDN_BASE)
             self.assertEqual(bnwt.base_for(None, "x", "2027-01-01.0", True), "")
 
@@ -79,7 +79,7 @@ class Bnwt(unittest.TestCase):
         def boom(fetcher, cache_dir):
             raise OSError("offline")
         with mock.patch.object(bnwt, "BASE_URL", ""), mock.patch.object(bnwt, "ENV_OFF", False), \
-                mock.patch.object(fast, "_ef", mock.Mock(VERSION=10 ** 6)), mock.patch.object(cdn, "switch", boom):
+                mock.patch.object(bnwt, "NATIVE", 0), mock.patch.object(cdn, "switch", boom):
             self.assertEqual(bnwt.base_for(None, "x", REL, True), "")
         with mock.patch.object(bnwt, "BASE_URL", ""), mock.patch.object(bnwt, "ENV_OFF", False), \
                 mock.patch.object(fast, "_ef", mock.Mock(VERSION=bnwt.NATIVE - 1)), \

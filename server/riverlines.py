@@ -41,6 +41,7 @@ WIDTH_M = {"river": 12.0, "stream": 4.0, "canal": 8.0}         # without an outl
 WIDTH_MAX_M = 2000.0        # m: wide rivers (the Susquehanna at Harrisburg: ~1 km)
 WIDTH_OUTLIER = 4.0         # a node at most this times its river's median width (_nodes)
 WIDTH_STEP_M = 4.0          # the banks searched this finely
+WIDTH_LOOK = (12, 60)       # samples looked at first, then next (then all the others): _widths
 WIDTH_PAD, WIDTH_PAD_M = 1.1, 2.0   # a River this much wider than the bed: no carved edge left uncovered
 CHANNEL_PROBE_M = 3.0
 MEDIAN_N = 5
@@ -70,15 +71,21 @@ class RoadClearance:
         self.segs = np.asarray(segs, np.float64).reshape(-1, 5)
         self.grid = {}
         g = CLEAR_GRID_M
-        for k, (x0, y0, x1, y1, hw) in enumerate(self.segs):
-            for gx in range(int(math.floor((min(x0, x1) - hw) / g)), int(math.floor((max(x0, x1) + hw) / g)) + 1):
-                for gy in range(int(math.floor((min(y0, y1) - hw) / g)), int(math.floor((max(y0, y1) + hw) / g)) + 1):
+        if not np.isfinite(self.segs).all():
+            raise ValueError("a road segment that is not finite")
+        x0, y0, x1, y1, hw = self.segs.T
+        # (every segment's squares at once: one by one they took half a second at each new map cell)
+        lo_x, hi_x = np.floor((np.minimum(x0, x1) - hw) / g), np.floor((np.maximum(x0, x1) + hw) / g)
+        lo_y, hi_y = np.floor((np.minimum(y0, y1) - hw) / g), np.floor((np.maximum(y0, y1) + hw) / g)
+        for k, (ax, bx, ay, by) in enumerate(np.stack([lo_x, hi_x, lo_y, hi_y], -1).astype(np.int64).tolist()):
+            for gx in range(ax, bx + 1):
+                for gy in range(ay, by + 1):
                     self.grid.setdefault((gx, gy), []).append(k)
 
     @classmethod
     def from_features(cls, frame, feats_list):
         import roads as roadsmod
-        segs = []
+        lls, hws = [], []           # the parts' lines (lon, lat) and half-widths
         for f in feats_list:
             if f is None or len(f) == 0 or f.attrs.get("class") is None:
                 continue
@@ -89,13 +96,19 @@ class RoadClearance:
                     continue
                 for part in roadsmod.ground_parts(f, i):
                     ll = np.asarray(part, np.float64)
-                    if len(ll) < 2:
-                        continue
-                    e, n, _ = frame.geodetic_to_enu(ll[:, 1], ll[:, 0], np.zeros(len(ll)))
-                    e, n = np.asarray(e), np.asarray(n)
-                    for a in range(len(ll) - 1):
-                        segs.append((e[a], n[a], e[a + 1], n[a + 1], hw))
-        return cls(segs)
+                    if len(ll) >= 2:
+                        lls.append(ll[:, :2])
+                        hws.append(hw)
+        if not lls:
+            return cls([])
+        size = np.array([len(ll) for ll in lls])
+        ll = np.concatenate(lls)
+        e, n, _ = frame.geodetic_to_enu(ll[:, 1], ll[:, 0], np.zeros(len(ll)))
+        e, n = np.asarray(e), np.asarray(n)
+        a = np.ones(len(ll), bool)      # the points a segment starts at: all but each part's last
+        a[np.cumsum(size) - 1] = False
+        a = np.flatnonzero(a)
+        return cls(np.stack([e[a], n[a], e[a + 1], n[a + 1], np.repeat(np.array(hws, np.float64), size - 1)], -1))
 
     def __call__(self, pts, search_m=60.0):
         """The distance (m) from each point (n, 2) to the nearest road edge within search_m (else inf)."""
@@ -372,12 +385,19 @@ def _widths(frame, kind, pts, outline_at):
     side = []
     for sgn in (1.0, -1.0):
         s = np.zeros(len(pts))
-        if len(hi):
-            q = pts[hi, None, :] + sgn * nrm[hi, None, :] * steps[None, :, None]       # [n, s, 2]
-            inside = np.asarray(outline_at(*_lalo(frame, q.reshape(-1, 2))), bool).reshape(len(hi), len(steps))
-            # the distance to the first sample outside the outline
-            first_out = np.where(inside.all(axis=1), len(steps) - 1, np.argmin(inside, axis=1))
-            s[hi] = steps[first_out]
+        s[hi] = steps[-1]
+        # the distance to the first sample outside the outline, looked for outward from the node: nearly every bank is
+        # within the first few of the 1 km (all of them, at every node, were most of a river's planning)
+        still, k0 = hi, 0
+        for k1 in (*WIDTH_LOOK, len(steps)):
+            st = steps[k0:k1]
+            if not len(still) or not len(st):
+                break
+            q = pts[still, None, :] + sgn * nrm[still, None, :] * st[None, :, None]       # [n, s, 2]
+            inside = np.asarray(outline_at(*_lalo(frame, q.reshape(-1, 2))), bool).reshape(len(still), len(st))
+            out = ~inside.all(axis=1)
+            s[still[out]] = st[np.argmin(inside[out], axis=1)]
+            still, k0 = still[~out], k1
         side.append(s)
     left, right = side
     measured = left + right

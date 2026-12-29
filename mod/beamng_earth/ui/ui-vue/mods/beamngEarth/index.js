@@ -21,6 +21,7 @@ const owner = {}
 let serversTab = null
 let pasteSupport = null
 let menuTile = null
+let gpsVoice = null
 let stopLocalization = null
 let stopLocaleLabels = null
 // A newer request makes the running operation's wait pointless (#1302): the game's UI mod loader runs again on every
@@ -70,6 +71,7 @@ function enqueue(label, operation) {
     const timer = setTimeout(() => {
       if (!run.active) return
       run.timedOut = true
+      if (label === "load") sayMapReady(!!lifecycle.mapThere)   // (an earlier load's screens may still be there)
       run.stop(run.error, false)
     }, LIFECYCLE_TIMEOUT_MS)
     try {
@@ -225,10 +227,16 @@ async function registerPauseTab(run) {
   }
 }
 
+// The map key waits for the map's screens (settings.lua setMapReady): "'pending'" while they are being registered, then
+// true, or false when that failed (GitHub #377: the key hid the HUD and showed nothing)
+function sayMapReady(value) {
+  window.bngApi?.engineLua?.(`if beamngEarth_settings and beamngEarth_settings.setMapReady then beamngEarth_settings.setMapReady(${value}) end`)
+}
+
 async function registerMapRoute(run, translate = (_key, fallback) => fallback) {
   try {
     check(run)
-    if (!window.bngRoutes || !lua.extensions.ui_router_routeManager) return
+    if (!window.bngRoutes || !lua.extensions.ui_router_routeManager) { sayMapReady(false); return }
     // imported here, not at the top: a map that fails to compile must not cost the settings button
     const routes = mapRoutes((await step(run, () => import("./EarthMap.vue"))).default,
                              (await step(run, () => import("./EarthWelcome.vue"))).default,
@@ -238,15 +246,22 @@ async function registerMapRoute(run, translate = (_key, fallback) => fallback) {
     const result = await step(run, () => lua.extensions.ui_router_routeManager.registerModRoutes(MAP_SOURCE, toLuaRoutes(routes)))
     if (!result?.success) {
       window.bngRoutes.remove([MAP_SOURCE])
+      window[LIFECYCLE].mapThere = false
       console.error("BeamNG.Earth: map route not registered", result?.errors)
+      sayMapReady(false)
+    } else {
+      sayMapReady(true)
+      window[LIFECYCLE].mapThere = true
     }
   } catch (e) {
     if (!run.active) throw e
     console.error("BeamNG.Earth: map route failed", e)
+    sayMapReady(false)
   }
 }
 
 async function loadUi(run) {
+  sayMapReady("'pending'")
   // the old shared-Mods-tab button, if this UI session still has one (before the tab: its id is the first page's)
   try { await step(run, () => lua.extensions.ui_pause_actions.unregisterModButton("beamngEarth-settings")) }
   catch (e) { if (!run.active) throw e /* otherwise no legacy button */ }
@@ -282,6 +297,14 @@ async function loadUi(run) {
     if (!run.active) throw e
     console.error("BeamNG.Earth: main menu tile failed", e)
   }
+  // the GPS's spoken directions (gpsVoice.js); its failure costs nothing else
+  try {
+    gpsVoice = await step(run, () => import("./gpsVoice.js"))
+    gpsVoice.startVoice()
+  } catch (e) {
+    if (!run.active) throw e
+    console.error("BeamNG.Earth: GPS voice failed", e)
+  }
 }
 
 function stopLocalizationWatchers() {
@@ -297,15 +320,19 @@ async function unloadUi(run) {
   serversTab = null
   try { menuTile?.stopTile() } catch (e) { /* never started */ }
   menuTile = null
+  try { gpsVoice?.stopVoice() } catch (e) { /* never started */ }
+  gpsVoice = null
   try { pasteSupport?.removePaste() } catch (e) { /* never installed */ }
   pasteSupport = null
   // Release local state first, and send both independent Lua removals without waiting on either callback.
   // A missing pause-tab reply must not prevent route cleanup (or a later UI load).
   try {
+    if (window[LIFECYCLE]) window[LIFECYCLE].mapThere = false
     if (window.bngRoutes) window.bngRoutes.remove([MAP_SOURCE])
   } catch (e) { console.error("BeamNG.Earth: map unload failed", e) }
   if (window.bngApi && window.bngApi.engineLua) {
     window.bngApi.engineLua("if beamngEarth_settings then beamngEarth_settings.setPageExists(false) end")
+    sayMapReady("'pending'")          // (until a later load has registered it again)
   }
   const removals = [step(run, () => lua.extensions.ui_pause_actions.unregisterModTab(TAB_ID)).catch(e => {
     if (!run.active) throw e

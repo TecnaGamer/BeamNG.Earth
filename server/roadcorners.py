@@ -131,7 +131,7 @@ def find(rows, bounds=None, rings=(), ground=False):
             out.append(c)
             continue
         if inner is None:
-            inner = islands.inner_sides(islands.find(rows))
+            inner = islands.inner_sides(islands.find(rows, rings=False))
         if (fa, sa) in inner or (fb, sb) in inner:
             continue                            # inside a small loop: its island
         out.append(c)
@@ -314,6 +314,20 @@ def pads(cells, urban=None, widths=None, frame=None, bounds=None, lonlat_bounds=
     return out
 
 
+def island_noses(cells, urban=None, widths=None, lonlat_bounds=None):
+    """[(loop, kerb)], each ((lat (k,), lon (k,))): the small traffic islands' (islands.find) loops of road and the kerbs
+    drawn inside them. The ground between a kerb and its loop is asphalt, past the roads' edges too where the rounded
+    kerb leaves a pointed nose out."""
+    import islands
+    frame, rows = _entry(cells, urban, widths, lonlat_bounds=lonlat_bounds)[:2]
+    out = []
+    for f in islands.find(rows) if rows else ():
+        if f["ring"] is not None and not f["round"] and abs(islands._area(f["poly"])) <= islands.SMALL_AREA_M2:
+            out.append(tuple(tuple(np.asarray(v) for v in frame.enu_to_geodetic(p[:, 0], p[:, 1], np.zeros(len(p)))[:2])
+                             for p in (np.asarray(f["poly"], np.float64), np.asarray(f["ring"], np.float64))))
+    return out
+
+
 def curb_corners(entry):
     """The curb returns (junctions.find(has_sidewalks), as roads.build_tile makes them) of an _entry's rows: their fills,
     the asphalt between the arc and the old square corner, belong to the road's paint (the user, 2026-11-11: "side walk
@@ -330,14 +344,17 @@ def curb_corners(entry):
     out = []
     if rows:
         corners = junctions.find(rows, roads.has_sidewalks, None)[0]
-        isl = islands.find(rows) if corners else []
+        isl = islands.find(rows, rings=False) if corners else []
+        rounds = []             # (centre, how far from it a corner is still at it) of the round rings
+        for f in isl:
+            if f.get("round"):
+                at = f["poly"].mean(0)
+                rounds.append((at, float(np.max(dnp.hypot(*(f["poly"] - at).T))) + islands.ENTRY_CLEAR_M))
         for c in corners:
             p = np.asarray(c["arc"], np.float64)[len(c["arc"]) // 2]
             if isl and islands.in_island(isl, p[:2]):
                 continue
-            if any(float(dnp.hypot(*(p[:2] - f["poly"].mean(0))))
-                   < float(np.max(dnp.hypot(*(f["poly"] - f["poly"].mean(0)).T))) + islands.ENTRY_CLEAR_M
-                   for f in isl if f.get("round")):
+            if any(float(dnp.hypot(*(p[:2] - at))) < reach for at, reach in rounds):
                 continue
             out.append(c)
     with _LOCK:
