@@ -85,18 +85,12 @@ fn launch_cli_parse<'py>(
 #[pyfunction]
 fn launch_cli_configure(
     args: &Obj<'_>,
-    configure: &Obj<'_>,
-    language_folder: &Obj<'_>,
     windows: bool,
     sys: &Obj<'_>,
     console: &Obj<'_>,
     terminal: &Obj<'_>,
     log: &Obj<'_>,
 ) -> PyResult<bool> {
-    let language = args.getattr("language")?;
-    let kwargs = PyDict::new(args.py());
-    kwargs.set_item("game", language_folder.call1((args,))?)?;
-    configure.call((language,), Some(&kwargs))?;
     let output = core::output(
         windows,
         || {

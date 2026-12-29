@@ -2888,8 +2888,9 @@ def main():
     prune_old_copies()
     args = _launch_args()
     kernel = _cli_kernel()
+    configure_locale(args.language, game=language_folder(args))
     if not kernel.launch_cli_configure(
-            args, configure_locale, language_folder, IS_WIN, sys, windows_console, open_terminal, _launch_file_output):
+            args, IS_WIN, sys, windows_console, open_terminal, _launch_file_output):
         return
     if not IS_WIN:
         # the terminal window closed (SIGHUP) or a stop request: as Ctrl+C, so the server is stopped first
