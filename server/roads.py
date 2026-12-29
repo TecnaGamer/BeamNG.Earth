@@ -18814,7 +18814,7 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
             import drivefeat as _df
             crosswalks, mteeth, jlines, mz = _df.mapped_marks(roads, drive["marks"], crosswalks, jlines, signals,
                                                               country, left_hand)
-            if str(country or "").upper() != "BE":      # (Belgium's below: its own triangles, the mapped signs' too)
+            if str(country or "").upper() not in ("BE", "ES"):  # (theirs below: their own lines, the mapped signs' too)
                 teeth = teeth + mteeth
             zebras = zebras + [(np.array([cw["a"], cw["b"]])[:, :2], cw["w"] / 2) for cw in mz]
         if str(country or "").upper() == "BE":
@@ -18826,6 +18826,17 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
                 None if signals is None else furniture.give_way_arms(roads, signals, country, priority, stops=True),
                 crosswalks, left_hand, furniture.junction_arms(roads), _gw.halts(signals, priority))
             teeth = teeth + m14
+        elif str(country or "").upper() == "ES":
+            # Spain: the same rule with its dashed give-way line
+            import furniture
+            import markings as _gw
+            m42, crosswalks, es_cuts = _gw.spanish_lines(
+                furniture.give_way_arms(roads, signals, country, priority, rings=False),
+                None if signals is None else furniture.give_way_arms(roads, signals, country, priority, stops=True),
+                crosswalks, left_hand, furniture.junction_arms(roads), _gw.halts(signals, priority))
+            teeth = teeth + m42
+            for fid_, cut_ in es_cuts.items():
+                jlines.setdefault(fid_, []).extend(cut_)
         # every other country: a give-way line across each roundabout entry (roundabouts.entry_marks)
         import roundabouts as _rb
         rb_marks, rb_cuts = _rb.entry_marks(roads, signals, country, priority, crosswalks, left_hand)

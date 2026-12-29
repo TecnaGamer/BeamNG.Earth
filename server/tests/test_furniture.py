@@ -934,6 +934,14 @@ class BelgianJunctionTest(unittest.TestCase):
             self.arms("tertiary", "tertiary", "residential"), 0, country="BE")], [("a2", furniture.G_YIELD)])
         self.assertEqual(furniture.junction_controls(self.arms(*["residential"] * 3), 0, country="BE"), [])
 
+    def test_spain_has_the_same_rule(self):
+        self.assertEqual([(a[0], w) for a, w in furniture.junction_controls(
+            self.arms("tertiary", "tertiary", "residential"), 0, country="ES")], [("a2", furniture.G_YIELD)])
+        self.assertEqual(furniture.junction_controls(self.arms(*["residential"] * 3), 0, country="ES"), [])
+        got = furniture.junction_controls(self.arms(*["residential"] * 3), 0, country="ES",
+                                          priority=np.array([[0.0, 8.0, 1.0]]))
+        self.assertEqual([(a[0], w) for a, w in got], [("a2", furniture.G_STOP)])
+
     def test_a_stop_sign_is_the_maps(self):
         at = lambda stop: np.array([[0.0, 8.0, stop]])      # noqa: E731  (on the third arm)
         for classes in (("tertiary", "tertiary", "residential"), ("residential",) * 3):

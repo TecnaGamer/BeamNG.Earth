@@ -45,7 +45,7 @@ M15_L, M15_FAST_L, M15_FAST_KMH = junctions.CROSSWALK["w"], 4.0, 60.0
 # that is 2.5 m wide (its råd for a two-way cycle crossing, 9.3.8.1)
 M16_SIDE, M16_GAP, M16_RIDE = 0.50, 0.50, 2.5
 
-SIGNS_ONLY = ("BE", "US")       # countries whose stop and give-way nodes alone are read for the junctions (tile_nodes)
+SIGNS_ONLY = ("BE", "ES", "US")       # countries whose stop and give-way nodes alone are read for the junctions (tile_nodes)
 
 
 def wanted(country, de=False):
@@ -53,7 +53,7 @@ def wanted(country, de=False):
     always (its paint and signs are the map's), Germany's when its junction signs are on (de: the setting on and the
     junctions the tile decides, or the graph's window, reaching into Germany: designs.reads_here; the country code
     alone is the nearest airport's). SIGNS_ONLY's always, for their priority signs: a stop sign is only ever the map's
-    in Belgium (furniture.GIVE_WAY_COUNTRIES), and the United States' junctions have the map's stop and give-way points
+    in Belgium and Spain (furniture.GIVE_WAY_COUNTRIES), and the United States' junctions have the map's stop and give-way points
     (furniture.mapped_priority_arms). Nowhere else: no read, the guesses as before."""
     return str(country or "").upper() == "SE" or str(country or "").upper() in SIGNS_ONLY or bool(de)
 
