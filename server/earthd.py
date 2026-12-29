@@ -3072,12 +3072,10 @@ class Server:
             return g.apply(la_, lo_, z, gradingmod.ROAD_LIFT) if g is not None else z
         decks = {}
         try:            # the bridges' deck heights (the road tiles' BridgeProfiles, one per anchor)
-            with self.grader_lock:
-                if anchor.bridges is None:
-                    anchor.bridges = self.chain_view(anchor, "bridges", elev)
-            for fid, _spec, xy, z, _lon in anchor.bridges.parts(feats, (x - w, y - w, x + w, y + w)):
+            bridges = Server.bridges_of(self, anchor, elev, g)
+            for fid, _spec, xy, z, _lon in bridges.parts(feats, (x - w, y - w, x + w, y + w)):
                 decks.setdefault(fid, []).append((np.asarray(xy, np.float64)[:, :2], np.asarray(z, np.float64),
-                                                  anchor.bridges.depth_of(fid)))
+                                                  bridges.depth_of(fid)))
         except Exception as e:          # no decks: the graph follows the ground under bridges
             log.debug("navgraph decks: %s: %s", type(e).__name__, e)
         # (Germany's mapped nodes too: its junction signs on, the graph's window in Germany)
@@ -3088,10 +3086,7 @@ class Server:
         de_routes = blockworker._de_routes(self.mapdata, keys) if de_nodes else ()
         tun, open_tun = {}, {}
         try:
-            with self.grader_lock:
-                if anchor.tunnels is None:
-                    anchor.tunnels = self.chain_view(anchor, "tunnels", elev, g)
-            tun, open_tun = navgraphmod.tunnel_floors(anchor.tunnels, feats, (x - w, y - w, x + w, y + w))
+            tun, open_tun = navgraphmod.tunnel_floors(Server.tunnels_of(self, anchor, elev, g), feats, (x - w, y - w, x + w, y + w))
         except Exception as e:
             log.debug("navgraph tunnels: %s: %s", type(e).__name__, e)
         graph = navgraphmod.build(anchor.frame, feats, elev, (x, y), urban, decks=decks, tunnels=tun, open_tunnels=open_tun,
@@ -3845,14 +3840,20 @@ class Server:
             os.makedirs(os.path.dirname(p), exist_ok=True)
             with open(p, "a", encoding="ascii") as f:
                 f.write("".join("%d_%d_%d\n" % tuple(c) for c in cells))
-        with self.grader_lock:
-            self.plan_store = None
-            self.__dict__.pop("chain_stores", None)
-            for a in list(self.anchors.values()):
-                a.grader = a.bridges = a.tunnels = None
         blockworker._forget_short(self.mapdata)
-        for a in list(self.anchors.values()):       # (the store made at once: its other readers never find none)
-            self.grader_for(a)
+        with self.grader_lock:
+            if getattr(self, "plan_store", None) is None:
+                return                              # (nothing planned here)
+            # (whole before any reader finds it: a job takes the store, the grader and the chains once each)
+            store = Server._new_plan_store(self, active=False)
+            new = [(a, Server._new_grader(self, a, store)) for a in list(self.anchors.values())
+                   if a.grader is not None]
+            self.plan_store = store
+            store.activate()
+            self.__dict__.pop("chain_stores", None)
+            for a, g in new:
+                a.grader = g
+                a.bridges = a.tunnels = None
 
     def late_idle(self):
         """Room for the late work: no anchor's first block building, the road processes not all busy (a cold visit's
@@ -4004,11 +4005,7 @@ class Server:
             z = self.ground(anchor.frame, la, lo, self.dem.sample(la, lo, zoom), g)
             return g.apply(la, lo, z, gradingmod.ROAD_LIFT) if g is not None else z
         walks = []
-        with self.grader_lock:
-            if anchor.bridges is None:
-                anchor.bridges = self.chain_view(anchor, "bridges", elev)
-            if anchor.tunnels is None:
-                anchor.tunnels = self.chain_view(anchor, "tunnels", elev, g)
+        bridges, tunnels = Server.bridges_of(self, anchor, elev, g), Server.tunnels_of(self, anchor, elev, g)
         fuel, skip, fuel_cuts, fuel_pads, fuel_tried = [], frozenset(), [], [], []
         if self.gas_stations:       # pumps and refuel areas; their canopy outlines left out of the buildings
             fuel, skip = gasstationsmod.tile_sites(anchor.frame, tx, ty, self.mapdata, elev, cuts=fuel_cuts,
@@ -4044,18 +4041,18 @@ class Server:
                 wrows, mapped_lamps = [], None
             # (on the graded ground, as blockworker.roads_tile)
             items, _custom = buildingsmod.road_tile_items(anchor.frame, tx, ty, self.mapdata, elev,
-                                                 decks=blockworker._tile_decks(anchor.bridges, cells, tx, ty)
-                                                 + blockworker._tile_decks(anchor.tunnels, cells, tx, ty), skip=skip,
+                                                 decks=blockworker._tile_decks(bridges, cells, tx, ty)
+                                                 + blockworker._tile_decks(tunnels, cells, tx, ty), skip=skip,
                                                  cache_dir=os.path.dirname(self.out_dir), urban_fn=urban,
                                                  widths=self.road_widths, left_hand=self.left_hand(anchor))
             _bridge_fps = buildingsmod.bridge_footprints(     # (each laid onto its mapped bridge, baked there)
                 anchor.frame, tx, ty, os.path.dirname(self.out_dir),
                 cell_fn=lambda key: self.mapdata.cell(key, layers=("roads",), kind="demand").layers.get("roads"))
             _custom = buildingsmod.place_bridge_models(_custom, _bridge_fps)
-            if anchor.bridges is not None and any(m in {c["id"] for c in _custom} for _fp, _c, m in _bridge_fps):
+            if bridges is not None and any(m in {c["id"] for c in _custom} for _fp, _c, m in _bridge_fps):
                 try:
                     _bridge_ends = buildingsmod.bridge_road_ends(
-                        _bridge_fps, anchor.bridges, cells, anchor.frame,
+                        _bridge_fps, bridges, cells, anchor.frame,
                         lambda x, y: elev(*anchor.frame.enu_to_geodetic(x, y, np.zeros(len(x)))[:2]))
                 except Exception as ex:
                     log.warning("3dmr: mapped bridge ends: %s: %s", type(ex).__name__, ex)
@@ -4078,9 +4075,9 @@ class Server:
         cell_fn = lambda key: self.mapdata.cell(key, layers=("roads",), kind="demand").layers.get("roads")  # noqa: E731
 
         def drawn(la, lo):      # the block's ground: raised over the low arches as the terrain is (_make_heightmap_here)
-            return roadsmod.block_arch_raise(anchor.tunnels, cell_fn, anchor.frame, la, lo, elev(la, lo),
+            return roadsmod.block_arch_raise(tunnels, cell_fn, anchor.frame, la, lo, elev(la, lo),
                                              (box[0] - 8, box[1] - 8, box[2] + 8, box[3] + 8), elev)
-        elev.seat = self.seat_for(anchor, cell_fn, anchor.tunnels, elev, (box[0] - 8, box[1] - 8, box[2] + 8, box[3] + 8),
+        elev.seat = self.seat_for(anchor, cell_fn, tunnels, elev, (box[0] - 8, box[1] - 8, box[2] + 8, box[3] + 8),
                                   self.anchor_q(anchor))     # (666: the abutment's seat, as the terrain has it)
         cover = []                      # the ground carriageways for the decks' parapets (roadmesh.deck ground=)
         marks = []                  # stall lines along parking aisles (parking.finish_markings adds the lot polygons')
@@ -4111,7 +4108,7 @@ class Server:
         import roadsurf3
         import nvdb_markings
         survey = nvdb_markings.Source(self.mapdata) if nvdb_markings.enabled(self.country(anchor)) else None
-        chunks = roadsmod.build_tile(anchor.frame, tx, ty, cells, elev, urban, walks=walks, deck_context=ctx, bridges=anchor.bridges,
+        chunks = roadsmod.build_tile(anchor.frame, tx, ty, cells, elev, urban, walks=walks, deck_context=ctx, bridges=bridges,
                                      survey_markings=survey,
                                      sign_obstacles=sign_obstacles, sheet_marks=sheet_marks,
                                      v3=({"cell_fn": lambda key: self.mapdata.cell(key, layers=("roads",), kind="demand")
@@ -4121,7 +4118,7 @@ class Server:
                                      left_hand=self.left_hand(anchor), mph=self.mph(anchor), buried=self.buried(anchor),
                                      lamp_region=self.lamp_region(anchor), country=self.country(anchor), pole_profile=Server.pole_profile(self, anchor), signs=signs,
                                      structures=buildingsmod.centres(items, tx, ty) if items else (),
-                                     tunnels=anchor.tunnels, walls=rwalls,
+                                     tunnels=tunnels, walls=rwalls,
                                      ground=lambda x, y: roadmeshmod.drawn_ground(anchor.frame, drawn, np.c_[x, y],
                                                                                   self.anchor_q(anchor)),
                                      terrain_paint=self.surface is not None, cover_out=cover, marks=marks,
@@ -4208,14 +4205,14 @@ class Server:
         # Share the bridge mesh's exact parapet geometry with the tile builder.
         # Mapped rails on a deck are replaced by guardrails.bridge_rows(); the parapet runs also feed the fallback matching.
         pads_near = []
-        if anchor.bridges is not None:  # (the junction pads round the tile: roads.deck_pads)
+        if bridges is not None:  # (the junction pads round the tile: roads.deck_pads)
             try:
-                pad_parts = list(anchor.bridges.parts(cells, (box[0] - 40, box[1] - 40, box[2] + 40, box[3] + 40)))
+                pad_parts = list(bridges.parts(cells, (box[0] - 40, box[1] - 40, box[2] + 40, box[3] + 40)))
                 pad_parts = roadsmod.shifted_parts(pad_parts, roadsmod.deck_shift_fn(
                     anchor.frame, cells, urban, self.road_widths, self.left_hand(anchor)))
                 pad_parts = buildingsmod.bridge_stub_parts(_bridge_fps, pad_parts)
                 pads_near = roadsmod.deck_pads([(f, sp, xy, z) for f, sp, xy, z, _lon in pad_parts], near_roads, box,
-                                               anchor.bridges._ground, own=False,
+                                               bridges._ground, own=False,
                                                skip=sheet_marks)     # (P2b: roads.deck_pads)
             except Exception as ex:
                 log.warning("deck pads: tile %s_%s: %s: %s", tx, ty, type(ex).__name__, ex)
@@ -4230,7 +4227,7 @@ class Server:
         guardrail_decks = []
         rail_decks = []                 # railways.tile_mesh fills these in below (fences.py stands walls on them)
         try:
-            deck_parts = list(anchor.bridges.parts(cells, (box[0]-10, box[1]-10, box[2]+10, box[3]+10)))
+            deck_parts = list(bridges.parts(cells, (box[0]-10, box[1]-10, box[2]+10, box[3]+10)))
             deck_parts = buildingsmod.bridge_stub_parts(_bridge_fps, deck_parts)
             guardrail_decks = [{"n": np.column_stack((xy, z)), "w": spec.width}
                                for _fid, spec, xy, z, _lon in deck_parts]
@@ -4273,8 +4270,8 @@ class Server:
                                             self.surface)
         _piers, _beams = buildingsmod.bridge_stub_piers(
             _bridge_fps,
-            anchor.bridges.piers_in(roadsmod.tile_bbox(tx, ty)) if anchor.bridges is not None else (),
-            anchor.bridges.beams_in(roadsmod.tile_bbox(tx, ty)) if anchor.bridges is not None else ())
+            bridges.piers_in(roadsmod.tile_bbox(tx, ty)) if bridges is not None else (),
+            bridges.beams_in(roadsmod.tile_bbox(tx, ty)) if bridges is not None else ())
         dmesh = roadmeshmod.deck(chunks, (x0, y0, 0.0), _piers, ctx, _beams,
                                  ground=cover, parapets=parapets,
                                  low_parapet_decks=low_parapet_decks, pads=pads,
@@ -4840,23 +4837,31 @@ class Server:
             if anchor.grader is None:
                 # (every anchor's view of one store: the plans are the planning regions', whatever the anchor)
                 if getattr(self, "plan_store", None) is None:
-                    self.plan_store = gradingmod.PlanStore(
-                        self.mapdata, self._plan_elev if getattr(self, "lids", None) is not None
-                        else (lambda la, lo: self.dem.sample(la, lo, gradingmod.PROFILE_ZOOM)), self.road_widths)
-                    if PLAN_ELSEWHERE and getattr(self, "plan_elsewhere", None) is not None:
-                        self.plan_store.delegate = self.plan_elsewhere
+                    self.plan_store = Server._new_plan_store(self)
                 # (plan_elsewhere: an anchor for the worker's store settings)
                 self._plan_anchor = tuple(getattr(anchor, n, None) for n in ("id", "lat", "lon"))
-                grader = gradingmod.Grader(anchor.frame, self.mapdata, self.plan_store.elev, self.road_widths,
-                                          store=self.plan_store)
-                grader.wet = self.sea.depth if self.sea is not None else None    # (no dams: underwater tunnels)
-                grader.water = self.sea.water if self.sea is not None else None
-                grader.tunnel_raw = lambda la, lo: self.ground(None, la, lo,
-                    self.dem.sample(la, lo, gradingmod.PROFILE_ZOOM), yards=False, airports=False)
-                grader.dem = self.dem                # (its urgent lane: _plan_missing)
-                grader.shared = plancachemod.for_grader(self.cache_dir, grader, self.road_widths, grader.wet)
-                anchor.grader = grader       # publish only after a pinned bundle passed compatibility checks
+                # publish only after a pinned bundle passed compatibility checks
+                anchor.grader = Server._new_grader(self, anchor, self.plan_store)
             return anchor.grader
+
+    def _new_plan_store(self, active=True):
+        store = gradingmod.PlanStore(
+            self.mapdata, self._plan_elev if getattr(self, "lids", None) is not None
+            else (lambda la, lo: self.dem.sample(la, lo, gradingmod.PROFILE_ZOOM)), self.road_widths, active=active)
+        if PLAN_ELSEWHERE and getattr(self, "plan_elsewhere", None) is not None:
+            store.delegate = self.plan_elsewhere
+        return store
+
+    def _new_grader(self, anchor, store):
+        """anchor's Grader on store, set up whole."""
+        grader = gradingmod.Grader(anchor.frame, self.mapdata, store.elev, self.road_widths, store=store)
+        grader.wet = self.sea.depth if self.sea is not None else None    # (no dams: underwater tunnels)
+        grader.water = self.sea.water if self.sea is not None else None
+        grader.tunnel_raw = lambda la, lo: self.ground(None, la, lo,
+            self.dem.sample(la, lo, gradingmod.PROFILE_ZOOM), yards=False, airports=False)
+        grader.dem = self.dem                # (its urgent lane: _plan_missing)
+        grader.shared = plancachemod.for_grader(self.cache_dir, grader, self.road_widths, grader.wet)
+        return grader
 
     def plan_elsewhere(self, key):
         """grading.PlanStore.delegate of this process: cell key's plans made by the prefetch lane's block process
@@ -5734,13 +5739,26 @@ class Server:
         return self._finish_heightmap(anchor, cx, cy, info, t0, base, urgent=True,       # (a teleport's, a first block:
                                       ground=ground)                                    # waited for)
 
+    def bridges_of(self, anchor, elev, g):
+        """anchor.bridges (roads.BridgeProfiles), as tunnels_of."""
+        return Server._chains_of(self, anchor, "bridges", elev, g)
+
     def tunnels_of(self, anchor, elev, g):
         """anchor.tunnels (roads.TunnelProfiles), made now if not yet (elev: the caller's ground; g: the anchor's
         Grader or None, taken before: grader_for takes grader_lock)."""
+        return Server._chains_of(self, anchor, "tunnels", elev, g)
+
+    def _chains_of(self, anchor, kind, elev, g):
+        """Taken once by a caller, not read from the anchor again: late_publish exchanges the anchor's plans meanwhile.
+        A caller still on the grader from before that gets chains of its own on it, kept nowhere."""
         with self.grader_lock:
-            if anchor.tunnels is None:
-                anchor.tunnels = self.chain_view(anchor, "tunnels", elev, g)
-            return anchor.tunnels
+            if g is not None and anchor.grader is not None and g is not anchor.grader:
+                return self.chain_view(anchor, kind, elev, g, stores={})
+            got = getattr(anchor, kind)
+            if got is None:
+                got = self.chain_view(anchor, kind, elev, g if kind == "tunnels" else None)
+                setattr(anchor, kind, got)
+            return got
 
     def tunnel_floor(self, anchor, e=0.0, n=0.0):
         """The floor of a tunnel tube at (e, n) of the anchor's frame (roads.tunnel_floor_at), or None: a teleport into a
@@ -5761,9 +5779,9 @@ class Server:
             def elev(la, lo):
                 z = self.ground(anchor.frame, la, lo, self.dem.sample(la, lo, gradingmod.PROFILE_ZOOM), g)
                 return g.apply(la, lo, z, gradingmod.ROAD_LIFT) if g is not None else z
-            self.tunnels_of(anchor, elev, g)
+            tunnels = self.tunnels_of(anchor, elev, g)
             box = (e - r, n - r, e + r, n + r)
-            return roadsmod.tunnel_floor_at(anchor.tunnels.parts(cells, box), e, n)
+            return roadsmod.tunnel_floor_at(tunnels.parts(cells, box), e, n)
         except Exception:
             log.exception("tunnel floor at anchor %s", anchor.id)
             return None
@@ -5773,11 +5791,11 @@ class Server:
             return None
         return blockworker._seat_for(anchor.frame, cell_fn, tunnels, elev, box, q)
 
-    def chain_view(self, anchor, kind, elev, g=None):
+    def chain_view(self, anchor, kind, elev, g=None, stores=None):
         """anchor's roads.ChainView of the server's bridge ("bridges") or tunnel ("tunnels") chains: one
         roads.ChainStore each for every anchor (its ground elev's values are the same whatever the anchor; the tunnels'
-        raw / ends at grading.PROFILE_ZOOM, as in the block workers; g: a Grader or None). Under grader_lock."""
-        stores = self.__dict__.setdefault("chain_stores", {})
+        raw / ends at grading.PROFILE_ZOOM, as in the block workers; g: a Grader or None; stores: where they are kept, the server's). Under grader_lock."""
+        stores = self.__dict__.setdefault("chain_stores", {}) if stores is None else stores
         cs = stores.get(kind)
         if cs is None:
             cell_fn = lambda key: self.mapdata.cell(key, layers=("roads",), kind="demand").layers.get("roads")  # noqa: E731
@@ -5811,10 +5829,10 @@ class Server:
             return idx
         cell_fn = lambda key: self.mapdata.cell(key, layers=("roads",), kind="demand").layers.get("roads")   # noqa: E731
         try:
-            self.tunnels_of(anchor, elev, g)
+            tunnels = self.tunnels_of(anchor, elev, g)
             import railways
             holes = roadsmod.block_tunnel_holes(
-                anchor.tunnels, cell_fn, anchor.frame, keep, cx, cy, heightmap.SQUARE,
+                tunnels, cell_fn, anchor.frame, keep, cx, cy, heightmap.SQUARE,
                 rail_parts=((lambda box: railways.tunnel_hole_parts(anchor.frame, cell_fn, self.plan_store.elev, box))
                             if railways.TUNNELS_ON and getattr(self, "plan_store", None) is not None else None))
         except Exception:

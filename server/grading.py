@@ -9595,12 +9595,13 @@ REGION_BOX_PAD = 1e-9       # degrees (~0.1 mm): far over the rounding of a poin
 class PlanStore:
     """Every road plan of a process, whatever the anchor: one _Planner per planning region (geotiles.PLAN_Z), made on
     first use. mapdata, elev (lat, lon -> m at PROFILE_ZOOM, raw), widths as the Grader's; wet, dem, shared (the
-    planners' settings) set after it is made, as on a Grader (which forwards them here)."""
+    planners' settings) set after it is made, as on a Grader (which forwards them here). active False: not the
+    process's store yet (activate, once it is set up: earthd.Server.late_publish)."""
 
-    def __init__(self, mapdata, elev, widths=None):
+    def __init__(self, mapdata, elev, widths=None, active=True):
         self.md, self.elev, self.widths = mapdata, elev, widths
-        global _ACTIVE_STORE
-        _ACTIVE_STORE = self
+        if active:
+            self.activate()
         self.wet = None
         self.water = None
         self.tunnel_raw = None
@@ -9614,6 +9615,10 @@ class PlanStore:
         self.delegate = None
         self.lock = threading.Lock()
         self.planners = OrderedDict()   # (rx, ry) -> _Planner, the least recently used first
+
+    def activate(self):
+        global _ACTIVE_STORE
+        _ACTIVE_STORE = self
 
     @staticmethod
     def frame_of(region):
