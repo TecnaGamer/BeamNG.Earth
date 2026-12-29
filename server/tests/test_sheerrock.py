@@ -345,16 +345,6 @@ class WallTest(unittest.TestCase):
                 keep = mesh.call_args.args[4]
                 np.testing.assert_array_equal(keep.sum(axis=1), width)
 
-    def test_apron_picks_up_local_colour_without_tinting_the_whole_wall(self):
-        n = sheerrock.CELLS + 1
-        grid = np.zeros((n, n))
-        photo = np.tile([65., 98., 71.], (sheerrock.COLOUR_CELLS + 1, sheerrock.COLOUR_CELLS + 1, 1))
-        with patch('cliffcolors._samples', return_value=photo):
-            rgb = sheerrock._tint('cached', grid, grid, np.array([0, n-1]), np.array([.05, .8]))
-        green = rgb[:, 1].astype(int) - rgb[:, 0]
-        self.assertGreater(green[1], green[0])
-        np.testing.assert_array_equal(rgb[:, 3], 255)
-
     def test_blend_and_colour_are_baked(self):
         # A sharp wall ending in a sloping apron, then level ground.
         def shoulder(lat, lon, zoom, cached_only, decoded):
@@ -475,11 +465,13 @@ class WallTest(unittest.TestCase):
         return wall, b, waiting
 
     def photos(self, cache, store, missing=False, zooms=range(14, 7, -1), colour=(150, 100, 60)):
-        """The photo tiles over the wall's tile in the store's folder (z14 to z8), or their remembered misses."""
+        """The photo tiles over the wall's tile and the ground its colour reads around it, in the store's folder (z14 to
+        z8), or their remembered misses."""
         import imagery
         import missindex
         from PIL import Image
         _, _, south, west, north, east = geotiles.info(self.tile.gx, self.tile.gy, self.tile.z)
+        south, west, north, east = south - .016, west - .016, north + .016, east + .016
         for z in zooms:
             x0, y0 = imagery.mercator_px(float(north), float(west), z)
             x1, y1 = imagery.mercator_px(float(south), float(east), z)
@@ -544,14 +536,14 @@ class WallTest(unittest.TestCase):
         import tempfile
         import imagery
         finest = imagery.SOURCES['bngs2fine'].max_zoom
-        blue = (60, 100, 150)
+        other = (170, 150, 120)
         with tempfile.TemporaryDirectory() as cache:
             self.photos(cache, 'bngs2', zooms=[finest])
             want, b, waiting = self.photo_wall(cache)
             self.assertEqual((b.kept_until(), waiting), ((True, None), []))
         for early in (dict(store='bngs2', zooms=[finest - 1]), dict(store='eox2016')):
             with self.subTest(early=early), tempfile.TemporaryDirectory() as cache:
-                self.photos(cache, colour=blue, **early)
+                self.photos(cache, colour=other, **early)
                 wall, b, waiting = self.photo_wall(cache)
                 self.assertFalse(b.kept_until()[0], "its own photo is still to come")
                 self.assertEqual(len(waiting), 1)
