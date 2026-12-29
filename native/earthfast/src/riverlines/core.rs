@@ -46,6 +46,8 @@ pub fn resample(
     Some((out, at))
 }
 
+/// np.median: a mean, whose sum starts at +0.0, so a median of zeros is
+/// never -0.0.
 fn median(data: &mut [f64]) -> f64 {
     if data.is_empty() || data.iter().any(|v| v.is_nan()) {
         return f64::NAN;
@@ -53,9 +55,9 @@ fn median(data: &mut [f64]) -> f64 {
     let n = data.len();
     let (left, m, _) = data.select_nth_unstable_by(n / 2, f64::total_cmp);
     if n % 2 == 0 {
-        (*m + left.iter().copied().fold(f64::NEG_INFINITY, f64::max)) * 0.5
+        (*m + left.iter().copied().fold(f64::NEG_INFINITY, f64::max)) * 0.5 + 0.0
     } else {
-        *m
+        *m + 0.0
     }
 }
 
@@ -80,9 +82,10 @@ pub fn smooth(data: &[f64], window: usize, average: usize) -> Vec<f64> {
     let weight = 1. / average as f64;
     (0..med.len())
         .map(|i| {
+            // From +0.0 as numpy's add.reduce (an f64 .sum() starts at -0.0).
             (0..average)
                 .map(|k| med[index(i, k, average)] * weight)
-                .sum()
+                .fold(0.0, |a, b| a + b)
         })
         .collect()
 }
@@ -187,6 +190,16 @@ mod tests {
     fn edge_padded_median() {
         assert_eq!(smooth(&[5., 1., 3., 0.], 3, 1), [5., 3., 1., 0.]);
         assert_eq!(smooth(&[4., 1.], 5, 7), [4., 1.]);
+    }
+
+    #[test]
+    fn zeros_are_positive_as_numpys() {
+        for (window, average) in [(5, 1), (4, 1), (5, 7)] {
+            let out = smooth(&[-0.0; 9], window, average);
+            assert!(out.iter().all(|v| v.to_bits() == 0), "{window} {average}");
+        }
+        // Shorter than three nodes: a copy, signs and all.
+        assert_eq!(smooth(&[-0.0], 5, 7)[0].to_bits(), (-0.0f64).to_bits());
     }
 
     #[test]
