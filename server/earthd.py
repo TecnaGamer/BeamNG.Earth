@@ -335,7 +335,8 @@ GROUND_RESEND_M, GROUND_RESEND_S = 1.0, 1.5   # ground_ahead: sent on a change, 
                                                # follow.GROUND_STALE_S is 3 s)
 DETAIL_RING_M = 128.0           # detail mode: L-1 tiles this far beyond the block (forced())
 IMG_WARM_MARGIN = 200.0         # m beyond the block's half width that warm_imagery fetches ahead
-# The place the game's level start goes to (startplace.py) loaded while the game loads (preload.py "start").
+# The place the game's level start goes to (startplace.py; nothing saved yet: the mod's default start) loaded while the
+# game loads (preload.py "start"). A harness with an empty user folder sets it off: the place is not its own.
 # BNE_START_PRELOAD=off: not
 START_PRELOAD = os.environ.get("BNE_START_PRELOAD", "on") != "off"
 # The preloads of preload.py (hover, the pick's decision archives, the level start's place and its plans; all of its
@@ -3317,6 +3318,46 @@ class Server:
     WARM_ORDER = {"roads": 0, "infrastructure": 1, "town_areas": 1, "buildings": 2, "building_parts": 3, "water": 4}
     WARM_PLACE_LAYERS = ("roads", "infrastructure")
 
+    def place_needs(self, anchor, x, y, radius=None):
+        """The set of (cell, layer)s the road tiles the mod will want around (x, y) (roads.SEND_M, or radius) read."""
+        water = 1 + seacarvemod.LINE_CELLS if self.sea is not None else 0
+        needs = set()
+        for tx, ty in roadsmod.tiles_near(x, y, roadsmod.SEND_M if radius is None else radius):
+            needs.update(roadsmod.tile_needs(anchor.frame, tx, ty, self.buildings, self.road_widths is not None, water))
+        return needs
+
+    PREFETCH_CELLS = 8          # prefetch_place's rings: cells a batch (a read of one of them waits for its batch)
+
+    def prefetch_place(self, anchor, x, y, radius=None, rings=False, wanted=None):
+        """A preload's map cells as their raw archive files alone, in batches (MapData.tiles_prefetch: nothing decoded,
+        so also where mapdata.WARM_THREADS is 0 and warm_place fetches no cell): those under the road tiles around
+        (x, y), or with rings the others those tiles read, nearest first. The preloader's thread, never warm_place's
+        own: at a teleport that one must not wait for downloads. wanted (a callable): asked before each batch, the rest
+        left out once it says no. Returns the files asked for."""
+        if self.mapdata is None:
+            return 0
+        own = {k for tx, ty in roadsmod.tiles_near(x, y, roadsmod.SEND_M if radius is None else radius)
+               for k in roadsmod.cells_of_tile(anchor.frame, tx, ty)}
+        cells = {}
+        for k, layer in Server.place_needs(self, anchor, x, y, radius):
+            if (k in own) != rings:
+                cells.setdefault(k, []).append((k, layer))
+
+        def where(k):
+            e, n, _ = anchor.frame.geodetic_to_enu(*k.center(), 0.0)
+            return math.hypot(float(e) - x, float(n) - y), str(k)
+        order = sorted(cells, key=where)
+        n = 0
+        try:
+            for i in range(0, len(order), Server.PREFETCH_CELLS):
+                if wanted is not None and not wanted():
+                    break
+                n += self.mapdata.tiles_prefetch([kl for k in order[i:i + Server.PREFETCH_CELLS] for kl in cells[k]],
+                                                 kind="prefetch")
+        except Exception as e:          # (the cells' own reads go on without it)
+            log.debug("preload: tiles batch: %s: %s", type(e).__name__, e)
+        return n
+
     def warm_place(self, anchor, x, y, radius=None, kind="demand"):
         """The roads and bridges (WARM_PLACE_LAYERS) of the road tiles the mod will want around (x, y) (roads.SEND_M,
         or radius), fetched at once, nearest first: the first block's grading and the road tiles wait for them, and on a
@@ -3324,10 +3365,7 @@ class Server:
         priority (netfetch; a hover's preload: "prefetch"). Returns how many were queued."""
         if self.mapdata is None:
             return 0
-        water = 1 + seacarvemod.LINE_CELLS if self.sea is not None else 0
-        needs = set()
-        for tx, ty in roadsmod.tiles_near(x, y, roadsmod.SEND_M if radius is None else radius):
-            needs.update(roadsmod.tile_needs(anchor.frame, tx, ty, self.buildings, self.road_widths is not None, water))
+        needs = Server.place_needs(self, anchor, x, y, radius)
 
         def where(k):
             la, lo = k.center()
@@ -11542,8 +11580,9 @@ class Connection:
             self.traffic_on = self.traffic_visuals and msg.get("enabled") is True
             if self.traffic_on and msg.get("reset") is True:
                 # The connection outlives levels; a reloaded client discarded its route cache.
-                self.distant_traffic.sent.clear()
-                self.distant_traffic_far.sent.clear()
+                for tr in (self.distant_traffic, self.distant_traffic_far):
+                    tr.sent.clear()
+                    tr.fails.clear()
         elif kind == "terrain_release":
             if getattr(self, "terrain_files", False) and self.lease.connection is self:
                 if msg.get("unloaded") is True:
@@ -14893,10 +14932,15 @@ async def main_async(args, restart=None):
         budget.register_shed(server.dem.clear_memory)
         if mapdata is not None:
             budget.register_shed(mapdata.clear_memory)
+            budget.register_sweep(mapdata.sweep_memos)
         budget.register_shed(rangeread.clear_memory)
         import roadcorners          # (its entries pin road cells the map data let go: 645 MB at the floor, tq444)
         budget.register_shed(roadcorners.clear_memory)
         budget.register_shed(gradingmod.clear_plan_sets)    # (it grades too: 162 MB of an 8 GB machine's)
+        # (the kept Placements pin them too: ~20 road layers in an 8 GB machine's server process, which stayed after a
+        # shed; and the generated ground's fields and far squares, ~90 MB where this process makes them itself)
+        budget.register_shed(roadsmod.clear_placements)
+        budget.register_shed(genground.clear_memory)
     if hasattr(getattr(server.far_pool, "local", server.far_pool), "want"):
         getattr(server.far_pool, "local", server.far_pool).want = server.far_limit     # (ElasticPool: extras on a boost)
     server.update_check = args.update_check == "on"

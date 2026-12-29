@@ -34,7 +34,7 @@ def main():
     args = ap.parse_args()
     lat, lon = args.lat, args.lon
     user = tempfile.mkdtemp(prefix="geosmoke_")
-    env = dict(os.environ, BNE_REVISIT="off")
+    env = dict(os.environ, BNE_REVISIT="off", BNE_START_PRELOAD="off")     # (an empty user folder: no start place)
     if args.far:
         env.update(BNE_BLDFAR_SEND_M=str(args.far), BNE_SKY_SEND_M=str(2 * args.far),
                    BNE_BRIDGE_FAR_SEND_M=str(2 * args.far))

@@ -1,5 +1,6 @@
 """budget.py: the small-machine profile (a Steam Deck: 8.2 GB of server caches next to the game, the game killed by
 the system's out-of-memory guard, 2026-10-20)."""
+import itertools
 import os
 import sys
 import unittest
@@ -15,10 +16,18 @@ import roadwidth  # noqa: E402
 import seacarve  # noqa: E402
 
 
+def keep_cip(case):
+    """cip's sizes as they are now, back after the test case (budget.apply lowers them)."""
+    import cip
+    for name in ("DECODED_MB", "TILES_MB"):
+        case.addCleanup(setattr, cip, name, getattr(cip, name))
+
+
 class BudgetTest(unittest.TestCase):
     def setUp(self):
         import copy
         import farfield
+        keep_cip(self)
         self.saved = (dem.MEM_TILES, imagery.MEM_TILES, mapdata.MEM_MB, seacarve.MEM_CELLS, roadwidth.WALL_CELLS)
         self.fin = (imagery.MEM_FINISHED_MB, imagery.MEM_DECODED)
         self.sets = grading.PLAN_SETS_MB
@@ -81,6 +90,27 @@ class BudgetTest(unittest.TestCase):
         d = dem.Dem(os.path.join(os.path.dirname(__file__), "_no_cache"), fetcher=mock.Mock())
         self.assertEqual(d.mem_tiles, budget.SMALL_DEM_TILES, "read when the cache is made")
 
+    def test_cip_sizes(self):
+        """CIP's decoded sections and its cells' files: small on every small tier, a desktop's stay."""
+        import cip
+        import pmtiles
+        self.addCleanup(setattr, pmtiles, "MEM_TILES_MB", pmtiles.MEM_TILES_MB)
+        was = cip.DECODED_MB, cip.TILES_MB = 96, 96      # (the module's own; another test's budget.apply may have run)
+        rd = object.__new__(cip.Reader)
+        self.assertEqual(rd._mem_mb(), pmtiles.MEM_TILES_MB, "a desktop: as the other readers")
+        for gb in (24.0, 32.0, 64.0):
+            with mock.patch.object(budget, "total_gb", return_value=gb):
+                self.assertFalse(budget.apply())
+            self.assertEqual((cip.DECODED_MB, cip.TILES_MB), was, gb)
+        for gb, tier in ((14.8, "small"), (8.3, "lean"), (4.1, "emergency")):
+            cip.DECODED_MB, cip.TILES_MB = was
+            with mock.patch.object(budget, "total_gb", return_value=gb):
+                self.assertTrue(budget.apply())
+            self.assertEqual(budget.TIER, tier)
+            self.assertEqual((cip.DECODED_MB, cip.TILES_MB), (budget.SMALL_CIP_DECODED_MB, budget.SMALL_CIP_TILES_MB))
+            self.assertEqual(rd._mem_mb(), budget.SMALL_CIP_TILES_MB)
+        self.assertEqual((budget.SMALL_CIP_DECODED_MB, budget.SMALL_CIP_TILES_MB), (16, 8))
+
     def test_small_finished_imagery(self):
         """The finished imagery pyramid's memory by the RAM on a small machine (a Steam Deck: ~58 MB of its JPEGs,
         96 decoded, for the desktop's 160 MB and 384), the desktop's kept."""
@@ -124,6 +154,7 @@ class LeanTierTest(unittest.TestCase):
         import pmtiles
         import rangeread
         import roads
+        keep_cip(self)
         self.mods = [(m, n, getattr(m, n)) for m, n in (
             (dem, "MEM_TILES"), (imagery, "MEM_TILES"), (imagery, "MEM_FINISHED_MB"), (imagery, "MEM_DECODED"),
             (mapdata, "MEM_MB"), (seacarve, "MEM_CELLS"), (roadwidth, "WALL_CELLS"), (pmtiles, "MEM_TILES_MB"),
@@ -283,6 +314,63 @@ class LeanTierTest(unittest.TestCase):
         self.assertIn("close every other program", text)
         with mock.patch.object(budget, "LEAN_ON", False):
             self.assertIsNone(budget.memory_notice(4.1), "BNGE_LEAN=off: no notice either")
+
+
+class MallocTest(unittest.TestCase):
+    """budget._malloc_small: glibc's sizes set and the trims' interval by tier; nothing elsewhere."""
+
+    def run_it(self, platform, *a):
+        libc, started = mock.Mock(), []
+        with mock.patch.object(budget, "_trimming", False), mock.patch.object(budget, "_libc", lambda: libc), \
+                mock.patch.object(sys, "platform", platform), \
+                mock.patch("threading.Thread", lambda **k: started.append(k["target"]) or mock.Mock()):
+            budget._malloc_small(*a)
+        return libc, started
+
+    def test_linux(self):
+        for small, sizes, every in ((True, [(-8, 2), (-1, 16 << 20), (-3, 2 << 20)], 5.0), (False, [(-8, 2)], 20.0)):
+            libc, started = self.run_it("linux", small)
+            self.assertEqual([c.args for c in libc.mallopt.call_args_list], sizes)
+            slept = []
+
+            def sleep(s):
+                slept.append(s)
+                if len(slept) > 2:
+                    raise SystemExit
+            cpu = itertools.count(1.0)
+            with mock.patch("time.sleep", sleep), mock.patch("time.process_time", lambda: next(cpu)), \
+                    self.assertRaises(SystemExit):
+                started[0]()
+            self.assertEqual((slept, libc.malloc_trim.call_count), ([every] * 3, 2))
+
+    def test_an_idle_process_is_not_trimmed(self):
+        """Small tiers: after TRIM_CPU_S of work since the last trim, added up over the waits, and once after that."""
+        for small, want in ((True, [1, 2, 4, 5, 6, 7]), (False, list(range(1, 10)))):
+            libc, started = self.run_it("linux", small)
+            used = [0.0, 1.0, 1.0, 1.02, 1.06, 1.08, 3.0, 3.0, 3.0, 3.01]      # (the CPU time at each wait's end)
+            at, trims = [0], []
+            libc.malloc_trim.side_effect = lambda _n: trims.append(at[0])
+
+            def sleep(_s):
+                at[0] += 1
+                if at[0] == len(used):
+                    raise SystemExit
+            with mock.patch("time.sleep", sleep), mock.patch("time.process_time", lambda: used[at[0]]), \
+                    self.assertRaises(SystemExit):
+                started[0]()
+            self.assertEqual(trims, want)
+
+    def test_windows(self):
+        libc, started = self.run_it("win32")
+        self.assertFalse(libc.mock_calls or started)
+
+    def test_the_tier_is_passed_on(self):
+        import subprocess
+        code = "import budget; got = []; budget._malloc_small = got.append; budget.apply(%s); print(got == [%s])"
+        for small in (True, False):
+            out = subprocess.run([sys.executable, "-c", code % (small, small)], capture_output=True, text=True,
+                                 cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+            self.assertEqual(out.stdout.strip(), "True", out.stderr[-500:])
 
 
 class CgroupMemoryTest(unittest.TestCase):
