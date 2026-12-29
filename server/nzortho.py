@@ -209,8 +209,8 @@ class NZOrtho:
                     if c is not None or level == 0:
                         break
                     level -= 1
-            except cogmod.CogError as e:
-                self._damaged(flight, name, e)
+            except cogmod.CogError as err:
+                self._damaged(flight, name, err)
                 continue
             if c is None:
                 continue
@@ -222,8 +222,8 @@ class NZOrtho:
             w_, h_ = -(-(cmax - cmin) // k) * k, -(-(rmax - rmin) // k) * k      # whole boxes of k, aligned
             try:
                 win = c.read_window(cmin, rmin, w_, h_, alpha=True)
-            except (cogmod.CogError, rangeread.Missing) as e:
-                self._damaged(flight, name, e)
+            except (cogmod.CogError, rangeread.Missing) as err:
+                self._damaged(flight, name, err)
                 continue
             if win.ndim != 3:
                 continue

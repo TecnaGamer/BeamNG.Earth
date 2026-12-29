@@ -3,7 +3,6 @@ published (read from their STAC items on 2026-12-21), the pixels against synthet
 import contextlib
 import gzip
 import importlib.util
-import inspect
 import io
 import json
 import math
@@ -15,6 +14,7 @@ import tempfile
 import types
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 from PIL import Image
@@ -27,6 +27,7 @@ import cog  # noqa: E402
 import earthd  # noqa: E402
 import farfield  # noqa: E402
 import imagery  # noqa: E402
+import netfetch  # noqa: E402
 import nzortho  # noqa: E402
 import rangeread  # noqa: E402
 
@@ -374,11 +375,13 @@ class PlaceKeyTest(unittest.TestCase):
                     if imagery.in_bounds(src, z, x, y):
                         self.assertIn("nzortho", imagery.place_chain(self.NEW, lat, lon, 180.0 / 2 ** z), (z, x, y))
 
-    def far_key(self, lat, lon, chain, i=0, level=0):
-        t = farfield.Tile(level, i, 0)
+    def far_key(self, lat, lon, chain):
+        t = farfield.Tile(3, 0, 0)
         tex = {"px": 256, "chain": chain, "tone": 1, "leaf_on": False, "season_mode": "summer",
                "fin": {n: "sig-" + n for n in chain}}
-        return blockworker._far_tile_key(lat, lon, t, 14, 1 / 64, 15, False, farfield.V131, tex)
+        st = types.SimpleNamespace(cache_dir=None, md=None, sea=None, airports=None, widths=None, surface=None)
+        with mock.patch.object(blockworker, "_s", st):
+            return blockworker._far_tile_key(lat, lon, t, 14, 1 / 64, 15, False, farfield.V131, tex)
 
     def test_far_tile_keys(self):
         for name, (lat, lon) in self.AWAY.items():
@@ -387,8 +390,36 @@ class PlaceKeyTest(unittest.TestCase):
             self.assertNotEqual(self.far_key(lat, lon, self.NEW), self.far_key(lat, lon, self.OLD), name)
 
     def server(self, chain):
+        """What the server's picture keys read of an earthd.Server (genground off, nothing else on)."""
         im = types.SimpleNamespace(chain=[imagery.SOURCES[n] for n in chain], leaf_on=False, season_mode="summer")
-        return types.SimpleNamespace(imagery=im)
+        return types.SimpleNamespace(
+            imagery=im, tone=1, tex_modes=(False, False), layout=farfield.V131, road_masks=False, mapdata=None,
+            road_widths=None, surface=None, base_px=1024, buildings=False, _far_tex_tag=lambda anchor, tile: ())
+
+    def test_server_texture_keys(self):
+        def key(chain, lat, lon, tile):
+            return earthd.Server.tex_key(self.server(chain), types.SimpleNamespace(lat=lat, lon=lon, zooms=[14] * 12),
+                                         tile, 256)
+        for place, same in [(p, True) for p in self.AWAY.values()] + [(p, False) for p in self.IN.values()]:
+            n = 2 ** 9
+            x = int((place[1] + 180) / 360 * n)
+            y = int((1 - math.asinh(math.tan(math.radians(place[0]))) / math.pi) / 2 * n)
+            for tile in (farfield.Tile(3, 0, 0), farfield.GTile(9, x, y, 8, ((0, 0),) * 4, 1000.0)):
+                self.assertEqual(key(self.NEW, *place, tile) == key(self.OLD, *place, tile), same, (place, tile))
+
+    def test_base_photo_keys(self):
+        def key(chain, lat, lon):
+            with mock.patch.object(earthd.Server, "ground_rules", lambda s: ""), \
+                    mock.patch.object(earthd.Server, "_base_pad_digest", lambda *a: ""), \
+                    mock.patch.object(earthd.Server, "base_snow", lambda *a: None):
+                k = earthd.Server.base_revisit_key(self.server(chain), types.SimpleNamespace(lat=lat, lon=lon, zooms=[14]),
+                                                   0.0, 0.0)
+            self.assertIsNotNone(k)
+            return k
+        for place in self.AWAY.values():
+            self.assertEqual(key(self.NEW, *place), key(self.OLD, *place), place)
+        for place in self.IN.values():
+            self.assertNotEqual(key(self.NEW, *place), key(self.OLD, *place), place)
 
     def test_area_stamp_chain(self):
         def at(chain, box):
@@ -397,12 +428,79 @@ class PlaceKeyTest(unittest.TestCase):
                           ((-20.0, 177.0, -16.0, -178.0), True)):       # (Fiji: across the antimeridian)
             self.assertEqual(at(self.NEW, box) == at(self.OLD, box), same, box)
 
-    def test_server_picture_keys_name_the_chain_by_place(self):
-        """tex_key and base_revisit_key hand their chain through place_chain (their other parts need a whole server)."""
-        for fn in (earthd.Server.tex_key, earthd.Server.base_revisit_key):
-            text = inspect.getsource(fn)
-            self.assertEqual(text.count("for s in im.chain]"), text.count("place_chain([s.name for s in im.chain]"), fn)
-            self.assertIn("place_chain(", text)
+
+class ChainTest(unittest.TestCase):
+    """The source in an Imagery's chain, its photos and EOX's tiles made up: what stands in, and what is asked where."""
+    PLACE = {"Auckland": (-36.85, 174.76), "Baltimore": (39.28, -76.6)}
+
+    def render(self, place, chain, photo):
+        import geodesy
+        from tests.test_imagery import FakeNet
+
+        def serve(name, z, x, y):
+            a = np.random.default_rng(x * 7 + y).integers(90, 160, (256, 256, 3)).astype(np.uint8)
+            b = io.BytesIO()
+            Image.fromarray(a).save(b, "PNG")
+            return 200, b.getvalue()
+        asked = []
+
+        def render(no, bbox, size):
+            asked.append(bbox)
+            return photo(size)
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(nzortho.NZOrtho, "render", render):
+            im = FakeNet(os.path.join(tmp, "imagery"), serve, chain=chain, tone=0.0)
+            try:
+                box = (geodesy.EnuFrame(*self.PLACE[place]), 0.0, 0.0, 64.0, 128)
+                self.error = None
+                try:
+                    im.fetch_lazy(*box)
+                except imagery.ImageryError as e:       # (any other error would end the warm thread's or the tile's work)
+                    self.error = e
+                rgb, used = im.render(*box)
+            finally:
+                im.close(wait=True)
+        return np.array(rgb), dict(used), len(asked)
+
+    @staticmethod
+    def green(size):
+        a = np.zeros((size, size, 3), np.uint8)
+        a[...] = (40, 150, 60)
+        a[::2] = (60, 170, 80)
+        return a, np.ones((size, size), bool)
+
+    def test_photo_in_new_zealand(self):
+        rgb, used, asked = self.render("Auckland", ("nzortho", "eox2016"), self.green)
+        self.assertTrue(asked and "nzortho" in used, used)
+
+    def test_elsewhere_nothing_is_asked_and_the_picture_is_the_same(self):
+        rgb, used, asked = self.render("Baltimore", ("nzortho", "eox2016"), self.green)
+        ref, ref_used, _ = self.render("Baltimore", ("eox2016",), self.green)
+        self.assertEqual((asked, used), (0, ref_used))
+        np.testing.assert_array_equal(rgb, ref)
+
+    def test_the_next_source_stands_in(self):
+        """No flight there, the bucket's breaker open, a failed fetch, a bad range answer."""
+        ref, ref_used, _ = self.render("Auckland", ("eox2016",), self.green)
+
+        seen = []
+
+        def fails(e):
+            def photo(size):
+                raise e
+            return photo
+        for photo in (lambda size: (None, None), fails(netfetch.HostUnavailable("open")),
+                      fails(netfetch.FetchError("timed out")), fails(rangeread.RangeError("short read"))):
+            rgb, used, asked = self.render("Auckland", ("nzortho", "eox2016"), photo)
+            self.assertTrue(asked)
+            seen.append((self.error is not None, self.error is not None and self.error.unavailable))
+            self.assertEqual(used, ref_used)
+            np.testing.assert_array_equal(rgb, ref)
+        self.assertEqual(seen, [(False, False), (True, True), (True, False), (True, False)])
+
+    def test_host_policy(self):
+        """The bucket's own limits; optional: its failures do not count as the world being offline."""
+        p = netfetch.POLICIES[nzortho.HOST]
+        self.assertTrue(p.optional and p.offline_ok and p.max_conc <= 8 and p.rate <= 20.0)
 
 
 class BuildIndexTest(unittest.TestCase):
