@@ -506,10 +506,11 @@ def init(cache_dir, offline, roads, grading, road_widths, surface, warm_q, log_l
     xproc.PRIORITY = nice
     _s = _State(cache_dir, offline, roads, grading, road_widths, surface, airports, sea, gas_stations)
     _s.regional_poles = regional_poles
-    late = late_file(cache_dir)
+    import lateground
+    late = late_file(cache_dir) if lateground.ON else None
     if late:                    # (a process started after a late cell came has planned nothing yet)
         plancache.published_look(late)
-    pools.BEFORE_JOB = late_refresh
+    pools.BEFORE_JOB = late_refresh if lateground.ON else None
     # (tq255, Codex r238a #4: the road system's squares and pins memos are of the last state's ground: let go, keyed by
     # this one's optional inputs; the disk key carries them too, _square_disk)
     _ground_changed()
@@ -613,7 +614,8 @@ def late_plan(z, x, y):
     """latework: map cell (z, x, y)'s road plans made here (the late pool: its own plan and lidar-decision run, the
     lidar waited for), kept in the revisit cache when complete. When they are kept (made now or before): the ground
     where they differ from the session's short ones, [(south, west, north, east) degrees] ([]: nowhere;
-    lateground.changed_boxes); False when still short, None when this process does not grade."""
+    lateground.changed_boxes), or True with lateground.ON off (not compared); False when still short, None
+    when this process does not grade."""
     import mapcells
     import revisit
     import roadz
@@ -638,6 +640,8 @@ def _late_boxes(g, k):
     """late_plan's answer for cell k, kept complete: the changed boxes; the whole cell's when either file is not to be
     read. The session's own file is found by its run (without LATE_RUN) and this process's settings and versions."""
     import lateground
+    if not lateground.ON:
+        return True
     run = plancache.run_id()
     try:
         was = plancache.PlanCache(os.path.join(_s.cache_dir, "plans", run.removesuffix(LATE_RUN)), g.shared.signature,
