@@ -144,8 +144,8 @@ def effective_country(country, inside):
 def signature():
     """The border data Germany's lookups use, for the cache keys of German output (designs.cache_parts):
     countrybounds.signature() (its algorithm and the regional build's stamp), with ABSENT where the index is
-    countrybounds.Absent or could not be had: countrybounds keeps an Absent for a stamp for the process's life (a
-    manifest that came without its band file), and tiles built then must not be taken for ones built with the borders.
+    countrybounds.Absent or could not be had: countrybounds answers Absent under a stamp while its band file is missing
+    (a manifest that came without it), and tiles built then must not be taken for ones built with the borders.
     Asking it fetches the border data where it is not on disk yet (the key needs the data it names). Never raises."""
     idx = _index()
     try:
