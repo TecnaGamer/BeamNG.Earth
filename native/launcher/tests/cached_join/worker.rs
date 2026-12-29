@@ -21,6 +21,7 @@ fn session(words: &[&str], more: &[&str]) -> Session {
         cmd.env("BNGE_PINNED_DEM", root.0.join("dem"))
             .env("BNGEARTH_JOB_WORKER", program(&root.0))
             .env("BNGE_ROTATE_MB", "4000")
+            .env("BNGE_PROVISIONAL", "0")
             .stderr(fs::File::create(root.0.join("log")).unwrap())
             .args(["--regional-poles", "off"])
             .args(more);
