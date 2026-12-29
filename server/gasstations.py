@@ -853,6 +853,7 @@ def _walled(c, q, blds):
 # --- stations by region (the user, 2026-10-23: "I want to use them based on region so we should take advantage of the
 # italy assets for europe") ---------------------------------------------------------------------------------------
 EUROPE = {"alpine", "europe_north", "nordic", "mediterranean"}    # buildings.region_style's names
+EUROPE_ZONES = "es_"        # ... and those of Spain's zones, which start so (spainhouses._style, BNE_ES_HOUSES)
 US_EAST = {"us_east", "us_south"}       # East Coast USA's units (the user, 2026-10-23: "check the east coast etc.")
 
 
@@ -861,7 +862,7 @@ def style_of(lat, lon):
     station at (lat, lon)."""
     import buildings
     name = buildings.region_style(lat, lon).name
-    return "europe" if name in EUROPE else "us_east" if name in US_EAST else "default"
+    return "europe" if name in EUROPE or name.startswith(EUROPE_ZONES) else "us_east" if name in US_EAST else "default"
 
 
 _ITA = "/levels/italy/art/shapes/buildings/italy_petrolstation_"

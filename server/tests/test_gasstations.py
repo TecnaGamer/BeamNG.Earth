@@ -790,6 +790,25 @@ class RegionTest(unittest.TestCase):
         self.assertEqual(gs.style_of(34.05, -118.24), "default")        # Los Angeles
         self.assertEqual(gs.style_of(35.68, 139.69), "default")         # Tokyo
 
+    def test_spains_own_styles_are_europe(self):
+        """With BNE_ES_HOUSES on Spain's places have styles of their own (es_*): its stations stay Italy's set, not the
+        West Coast's; Lisbon and Los Angeles as before."""
+        from unittest.mock import patch
+        import buildings
+        import spainhouses
+        places = ((40.42, -3.70), (43.26, -2.93), (28.47, -16.25))      # Madrid, Bilbao, Tenerife
+        off = [gs.style_of(*p) for p in places]
+        with patch.object(spainhouses, "ON", True):
+            for p in places:
+                self.assertTrue(buildings.region_style(*p).name.startswith("es_"), p)
+                self.assertEqual(gs.style_of(*p), "europe", p)
+            for name in spainhouses.table()["regions"]:
+                with patch.object(buildings, "region_style", lambda la, lo, s=spainhouses._style(name): s):
+                    self.assertEqual(gs.style_of(40., -4.), "europe", name)
+            self.assertEqual(gs.style_of(38.72, -9.14), "europe")
+            self.assertEqual(gs.style_of(34.05, -118.24), "default")
+        self.assertEqual(off[:2], ["europe"] * 2)
+
     def test_europe_canopy_italy_sections(self):
         roof = rect("roof", 0.0, 22.0, 30.0, 13.0, cls="roof")
         site = gs.layout(STATION, [SHOP, roof], ROAD, style="europe")
