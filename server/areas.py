@@ -95,6 +95,8 @@ MAPDATA_DL_BYTES = 6e6      # downloaded per new cell, all its layers (Overture'
                             # share them)
 REQUEST_S = 0.35            # one request at a time
 FAST_THREADS = 24           # fast mode: a data phase's steps at once (each host still at its netfetch max_conc)
+LINZ_RENDERS = 2            # LINZ's aerial photos rendered at once (nzortho.py: many reads and some CPU a parent)
+LINZ_WAIT_S = 0.5           # ... a step waiting for its turn looks this often whether the area still goes on
 FAST_DEFER_S = 0.25         # ... a refused request (its host's slots or tokens taken) asked again after this
 FAST_DEFER_TRIES = 240      # ... this often (a minute), then skipped
 CELL_S = 3.0                # a cell's layers built from the downloads
@@ -342,6 +344,7 @@ class Areas:
         self.areas = []                 # dicts (the store's fields + the runtime's)
         self.next_id = 1
         self.wake = threading.Event()
+        self.linz = threading.BoundedSemaphore(LINZ_RENDERS)
         self.closed = False
         self.current = None             # the area id the thread works on
         self.fast_id = None             # the area running fast (fast mode, above), or None
@@ -378,7 +381,8 @@ class Areas:
                                    "retry_at": 0.0, "mode": a.get("mode") if a.get("mode") in MODES else DEFAULT_MODE,
                                    "failedPasses": int(a.get("failedPasses", 0)),
                                    "unavailable": int(a.get("unavailable", 0)),
-                                   "valid": str(a.get("valid", "")), "why": str(a.get("why", ""))[:120]})
+                                   "valid": str(a.get("valid", "")), "why": str(a.get("why", ""))[:120],
+                                   "photos": [str(n) for n in a.get("photos") or ()]})
             except (KeyError, TypeError, ValueError):
                 continue
         self.next_id = max([int(doc.get("next", 1))] + [int(a["id"][1:]) + 1 for a in self.areas
@@ -393,7 +397,7 @@ class Areas:
         doc = {"v": STORE_VERSION, "next": self.next_id,
                "areas": [{k: a[k] for k in ("id", "name", "s", "w", "n", "e", "created", "paused", "complete", "total",
                                             "diskBytes", "mode", "route", "failedPasses", "unavailable", "valid",
-                                            "why")
+                                            "why", "photos")
                           if k in a and (k != "route" or a[k] is not None)}
                          for a in self.areas]}
         try:
@@ -443,6 +447,23 @@ class Areas:
             pass
 
     # --- a done area's validity -----------------------------------------------------------------------
+    @staticmethod
+    def _chain_at(im, box, without=()):
+        """The imagery chain's names that count for the box (imagery.place_chain), those of `without` left out."""
+        import imagery as imagerymod
+        s, w, n, e = box
+        wide = (e - w) % 360.0
+        return imagerymod.place_chain([src.name for src in im.chain if src.name not in without], (s + n) / 2,
+                                      w + wide / 2, max(n - s, wide) / 2)
+
+    @staticmethod
+    def _unasked(a):
+        """The photo sources that joined the chain after area a was saved ("photos": the ones its estimate had): never
+        downloaded for it, so an update starts no large download the player was not shown (New Zealand's photos,
+        2026-12-28). Saving the area anew takes them."""
+        import imagery as imagerymod
+        return tuple(n for n in imagerymod.PLACE_KEYED if n not in (a.get("photos") or ()))
+
     def validity(self, a):
         """The stamp of what decides whether area a's files, once done, are still the ones this server reads and
         fetches: the code's key (revisit.code_key: every update, the build switches), where the map data's cells live
@@ -489,7 +510,7 @@ class Areas:
             parts["dem_release"] = demmod.pinned_release()
             parts["dem"] = [hm(x, y) for x, y in tiles(6, 0)]
             im = self.s.imagery
-            parts["img"] = ([[s.name for s in im.chain], self._img_zoom(box)] if im is not None
+            parts["img"] = ([self._chain_at(im, box, self._unasked(a)), self._img_zoom(box)] if im is not None
                             and hasattr(im, "chain") else None)
         except Exception as e:      # (an input that cannot be read now: not decided)
             log.debug("areas: %s stamp: %s: %s", a.get("id"), type(e).__name__, e)
@@ -729,7 +750,17 @@ class Areas:
                                                         excluded=excluded):
                     host = netfetch.host_of(src.url)
                     todo = [k for k in keys if not im.on_disk_or_missing(k)]
-                    if todo:
+                    cost = im.predownload_cost(src, todo) if todo else None
+                    if cost is not None:
+                        n, asks, fetched, kept = cost
+                        if n:
+                            req[host] = req.get(host, 0) + asks
+                            missing["img"] += n
+                            dl += fetched
+                            disk += kept
+                        elif not any(im.on_disk(k) for k in keys):
+                            continue            # (none of its photos here: the next source's)
+                    elif todo:
                         req[host] = req.get(host, 0) + math.ceil(len(todo) / 4 ** src.export)
                         missing["img"] += len(todo)
                         dl += len(todo) * sizes.get(src.name, sizes["img"])
@@ -823,12 +854,18 @@ class Areas:
                                "e": box[3],
                                "created": time.time(), "paused": False, "complete": False, "total": est.get("items", 0),
                                "diskBytes": est.get("diskBytes", 0), "done": 0, "state": "queued", "msg": "",
-                               "retry_at": 0.0, "mode": mode})
+                               "retry_at": 0.0, "mode": mode, "photos": self._photos_asked()})
             self._save()
         self.pin_at = -1e18
         self.wake.set()
         self._changed(force=True)
         return True, aid
+
+    def _photos_asked(self):
+        """What a new area's "photos" says (_unasked): the chain's sources of imagery.PLACE_KEYED."""
+        import imagery as imagerymod
+        chain = getattr(self.s.imagery, "chain", None) or ()
+        return [src.name for src in chain if src.name in imagerymod.PLACE_KEYED]
 
     def _disk_room(self, need):
         """None, or why an area needing `need` bytes is refused for the disk: with no cache cap ("0: no limit") nothing
@@ -1083,6 +1120,7 @@ class Areas:
         with self.lock:
             a["total"], a["done"], a["state"], a["msg"] = len(steps), 0, "checking", ""
             a["_why"] = {}
+            a["_damaged"] = set()
         self._changed(force=True)
         failed = short = 0
         todo = []
@@ -1333,21 +1371,49 @@ class Areas:
         else:
             im = self.s.imagery
             if im is not None:
-                for src, keys in im.predownload_sources(st[1], st[2], st[3], st[4], fetch_probes=True):
-                    got = False
+                import nzortho
+                # (export parents with a damaged file: asked for once a pass, however often a step of it is tried)
+                damaged = a.setdefault("_damaged", set())
+                short = False
+                for src, keys in im.predownload_sources(st[1], st[2], st[3], st[4], fetch_probes=True,
+                                                        without=self._unasked(a)):
+                    got = hole = False
                     for k in keys:
                         if not self._alive(a):
                             raise netfetch.Deferred("area paused")
                         if im.on_disk_or_missing(k):
                             got = got or im.on_disk(k)
                             continue
-                        if not self._gate(a):
-                            raise netfetch.Deferred("area paused")
+                        e = getattr(src, "export", 0) or 0
+                        parent = (src.name, k[1] - e, k[2] >> e, k[3] >> e)
+                        if parent in damaged:
+                            hole = True         # (its good tiles are on disk)
+                            continue
+                        # (LINZ's: the turn is taken here, before imagery's lock of the parent: photos round the car
+                        # never wait behind a step that waits)
+                        turn = self.linz if getattr(src, "url", None) == nzortho.URL else None
+                        while True:
+                            if not self._gate(a):
+                                raise netfetch.Deferred("area paused")
+                            if turn is None or turn.acquire(timeout=LINZ_WAIT_S):
+                                break
                         t0 = time.monotonic()
-                        got = im.raw(*k, kind="predownload") is not None or got
+                        try:
+                            got = im.raw(*k, kind="predownload") is not None or got
+                        except Exception as err:
+                            if not getattr(err, "damaged", False):
+                                raise
+                            damaged.add(parent)
+                            hole = True
+                        finally:
+                            if turn is not None:
+                                turn.release()
                         self._pace(t0, a)
-                    if got:
+                    short = short or hole
+                    if got and not hole:        # (a hole: the next source's tiles stand in there)
                         break
+                if short:
+                    raise Short("a damaged aerial photo")       # (not marked done: the next pass asks again)
             self._mark_done(a["id"], img_key(st))
 
     def _fallback_why(self):

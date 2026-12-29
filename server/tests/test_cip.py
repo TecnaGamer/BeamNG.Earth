@@ -9,6 +9,7 @@ import os
 import shutil
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -185,6 +186,163 @@ class Archive(unittest.TestCase):
         self.assertIsNone(cip.layer_arrays(r, mapcells.CellKey(14, 1, 1), "roads.9"))   # (outside its coverage)
         self.assertEqual(cip.side_json(r, "t:rail", KEY), {"ways": []})
 
+    def _reader(self, cells):
+        import netfetch
+        release, _ = self._build(cells)
+        return cip.Reader(os.path.join(self.tmp, "cache", "mapdata", "raw"), netfetch.Fetcher(offline=True), release,
+                          base=os.path.join(self.tmp, "out"))
+
+    def _counted(self, r):
+        self.assertEqual(r._dec_bytes, sum(r._dec_sizes.values()))
+        self.assertEqual(set(r._dec), set(r._dec_sizes))
+        for k, v in r._dec.items():
+            self.assertEqual(r._dec_sizes[k], len(v) if isinstance(v, bytes) else sum(a.nbytes for a in v.values()))
+
+    def test_a_section_is_counted_once(self):
+        """Four ask for one section, the first caller's decode fails: the others each decode it (no one else is told),
+        one is kept and counted once (_dec_bytes grew by the section's size per caller for the life of the process, so
+        the cache let sections go early)."""
+        import netfetch
+        r = self._reader({KEY: {"m:roads.9": sample_arrays(), "t:rail": b"{}"}})
+        self.assertIsNotNone(r.names(KEY))
+        first_in, waiting, done = threading.Event(), threading.Event(), []
+        real, calls = r._cell_bytes, []
+        both = threading.Barrier(3)
+
+        def cell_bytes(key, kind):
+            calls.append(1)
+            if len(calls) == 1:
+                first_in.set()
+                waiting.wait(20)
+                raise netfetch.FetchError("the first caller's")
+            both.wait(20)                   # (the three decode at the same time)
+            return real(key, kind)
+
+        class Decode(cip._Decode):          # (the first goes on once the three wait)
+            n = 0
+
+            def wait(self, timeout=None):
+                Decode.n += 1
+                if Decode.n == 3:
+                    waiting.set()
+                return super().wait(timeout)
+        with mock.patch.object(r, "_cell_bytes", cell_bytes), mock.patch.object(cip, "_Decode", Decode):
+            ts = [threading.Thread(target=lambda: done.append(r.one(KEY, "m:roads.9"))) for _ in range(4)]
+            ts[0].start()
+            self.assertTrue(first_in.wait(20))
+            for t in ts[1:]:
+                t.start()
+            for t in ts:
+                t.join(30)
+        self.assertEqual((len(calls), len(done)), (4, 4))
+        got = [d for d in done if d is not None]
+        self.assertEqual(len(got), 3)
+        self.assertTrue(all(d is got[0] for d in got), "the one kept, for all")
+        self._counted(r)
+        self.assertEqual(len(r._dec), 1)
+        self.assertGreater(r._dec_bytes, 0)
+        self.assertEqual(r._decoding, {})
+
+    def test_a_waiter_takes_the_section_it_waited_for(self):
+        """The section is out of the cache again when the waiter wakes (a small DECODED_MB): it takes the first
+        caller's, no second decode."""
+        r = self._reader({KEY: {"m:roads.9": sample_arrays()}})
+        r.names(KEY)
+        inside, waiting, out = threading.Event(), threading.Event(), {}
+        real = cip.decode_cell
+
+        def decode(*a):
+            inside.set()
+            waiting.wait(20)
+            return real(*a)
+
+        class Decode(cip._Decode):
+            def wait(self, timeout=None):
+                waiting.set()
+                got = super().wait(timeout)
+                r.clear_memory()
+                return got
+        with mock.patch.object(cip, "decode_cell", side_effect=decode) as dec, mock.patch.object(cip, "_Decode", Decode):
+            a = threading.Thread(target=lambda: out.update(a=r.one(KEY, "m:roads.9")))
+            a.start()
+            self.assertTrue(inside.wait(20))
+            b = threading.Thread(target=lambda: out.update(b=r.one(KEY, "m:roads.9")))
+            b.start()
+            a.join(30)
+            b.join(30)
+        self.assertEqual(dec.call_count, 1)
+        self.assertIsNotNone(out["a"])
+        self.assertIs(out["a"], out["b"])
+        self._counted(r)
+
+    def test_the_caps(self):
+        """DECODED_MB of sections, TILES_MB of the cells' files (never more than the readers' MEM_TILES_MB), the last one
+        always kept."""
+        import pmtiles
+        keys = [mapcells.CellKey(14, 4700 + i, 6244) for i in range(6)]
+        r = self._reader({k: {"m:roads.9": sample_arrays(k)} for k in keys})
+        self.assertIsNotNone(r.one(keys[0], "m:roads.9"))
+        n, b = r._dec_bytes, r._mem_bytes
+        with mock.patch.object(cip, "DECODED_MB", 2.5 * n / 1e6), mock.patch.object(cip, "TILES_MB", 3.5 * b / 1e6):
+            for k in keys:
+                r.one(k, "m:roads.9")
+                self._counted(r)
+            self.assertEqual([k for k, _n in r._dec], [str(k) for k in keys[-2:]])
+            self.assertLessEqual(r._mem_bytes, 3.5 * b)
+            self.assertEqual(r._mem_bytes, sum(len(v) for v in r._mem.values()))
+            self.assertGreaterEqual(len(r._mem), 2)
+        with mock.patch.object(cip, "DECODED_MB", 0), mock.patch.object(pmtiles, "MEM_TILES_MB", 0):
+            for k in keys:
+                self.assertIsNotNone(r.one(k, "m:roads.9"))
+            self.assertEqual((len(r._dec), len(r._mem)), (1, 1))
+            self._counted(r)
+
+    def test_clear_memory(self):
+        r = self._reader({KEY: {"m:roads.9": sample_arrays(), "t:rail": b'{"ways": []}'}})
+        was, rail = cip.layer_arrays(r, KEY, "roads.9"), r.one(KEY, "t:rail")
+        self.assertTrue(r._dec and r._mem)
+        r.clear_memory()
+        self.assertEqual((dict(r._dec), r._dec_sizes, r._dec_bytes, dict(r._mem), r._mem_bytes), ({}, {}, 0, {}, 0))
+        got = cip.layer_arrays(r, KEY, "roads.9")
+        self.assertEqual(list(got), list(was))
+        for k in was:
+            self.assertIsNot(got[k], was[k])
+            self.assertEqual((got[k].dtype, got[k].shape, got[k].tobytes()),
+                             (was[k].dtype, was[k].shape, was[k].tobytes()), k)
+        self.assertEqual(r.one(KEY, "t:rail"), rail)
+        self._counted(r)
+
+    def test_text_columns_kept_small(self):
+        """The TEXT_COLS of a section are TextCols once read, every array of it the same bytes as decoded, none holding on
+        to the section's buffer; what the map data and the builder write of them is the array's."""
+        import mapdata
+        import mapgeom
+        n = 400
+        tags = np.array(["", "", '{"barrier": "fence"}', '{"note": "%s"}' % ("n" * 300)] * (n // 4))
+        arrs = {"ids": np.array([f"{i:08x}" for i in range(n)]), "kind": np.ones(n, np.uint8),
+                "lonlat": np.arange(2.0 * n).reshape(n, 2), "empty": np.zeros((0, 2)), "attr.tags": tags,
+                "attr.class": np.array(["fence", "bench"] * (n // 2)), "attr.name": np.array(["", "a"] * (n // 2)),
+                "provenance": np.array('{"source": "x"}')}
+        r = self._reader({KEY: {"m:infrastructure": arrs, "m:water": arrs, "m:roads.9": arrs}})
+        got = cip.layer_arrays(r, KEY, "infrastructure")
+        self.assertEqual([k for k, v in got.items() if isinstance(v, mapgeom.TextCol)], ["attr.tags"])     # (names: small)
+        for layer in ("water", "roads.9"):
+            self.assertTrue(all(isinstance(v, np.ndarray) for v in cip.layer_arrays(r, KEY, layer).values()), layer)
+        self.assertEqual(list(got), list(arrs))
+        for k, v in arrs.items():
+            self.assertEqual((got[k].dtype, got[k].shape, np.asarray(got[k]).tobytes()), (v.dtype, v.shape, v.tobytes()), k)
+            self.assertFalse(np.asarray(got[k]).flags.writeable, k)
+            if k != "attr.tags":
+                self.assertIsNone(got[k].base, k)
+        self._counted(r)
+        self.assertEqual(r._dec_sizes[(str(KEY), "m:infrastructure")], sum(v.nbytes for v in arrs.values()))
+        self.assertEqual(mapdata._nbytes(got), mapdata._nbytes(arrs))
+        self.assertEqual(cip.arrays_section(got), cip.arrays_section(arrs))
+        path = os.path.join(self.tmp, "a.npz")
+        mapdata._savez_deflated(path, got, 1)
+        with np.load(path, allow_pickle=False) as z:
+            self.assertEqual(z["attr.tags"].tobytes(), tags.tobytes())
+
     def test_the_licence_texts_go_with_the_places(self):
         """build_cip's last step writes the texts the places ask for beside ATTRIBUTION.txt, and only with places; the
         build's id is its inputs' alone and the index names no texts."""
@@ -212,6 +370,22 @@ class Archive(unittest.TestCase):
                 self.assertEqual(cip.build_id(index["inputs"]), build)
                 self.assertEqual(set(index) - {"layers"}, {"format", "version", "release", "build", "archive", "inputs",
                                                            "coverage", "parts", "cells", "contents"})
+
+    def test_a_cell_is_read_alone_when_the_batch_it_was_in_failed(self):
+        import netfetch
+        a = sample_arrays()
+        release, _build = self._build({KEY: {"m:roads.9": a}})
+        r = cip.Reader(os.path.join(self.tmp, "cache", "mapdata", "raw"), netfetch.Fetcher(offline=True), release,
+                       base=os.path.join(self.tmp, "out"))
+        real, asked = r.fetch_squares, []
+
+        def fetch(arch, squares, kind, *more):
+            asked.append(list(squares))
+            if len(asked) > 1:              # (the first: another thread's batch waited for, which was refused)
+                return real(arch, squares, kind, *more)
+        with mock.patch.object(r, "fetch_squares", fetch):
+            self.assertEqual(cip.layer_arrays(r, KEY, "roads.9")["lonlat"].tobytes(), a["lonlat"].tobytes())
+        self.assertEqual(asked, [[(14, KEY.x, KEY.y)]] * 2)
 
     def test_builder_packs_lidar_from_roadz_path(self):
         import netfetch

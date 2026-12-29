@@ -91,6 +91,11 @@ settings.set('terrainDetail', 'ultra')
 T.check(settings.get('quality') == 'custom' and settings.serverGraphics().lodScale == 1.6, 'a server knob moved: Custom')
 settings.set('terrainDetail', 'normal')
 T.check(settings.get('quality') == 'high', 'moved back: High')
+T.check(settings.serverGraphics().rimSkirt == false, 'Fill terrain gaps: off by default, the server told so')
+settings.set('rimSkirt', true)
+T.check(sent[#sent].rimSkirt == true, 'turned on: the server told (it makes the short banks\' rock only then)')
+settings.set('rimSkirt', false)
+T.check(sent[#sent].rimSkirt == false, 'and off')
 
 ------------------------------------------------------------------------------------------
 -- a file from before the knobs: they follow its preset; on Custom the tree distance its tree level had

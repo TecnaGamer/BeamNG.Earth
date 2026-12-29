@@ -234,10 +234,97 @@ class ShortReadTest(unittest.TestCase):
         import revisit
         from unittest import mock
         with mock.patch.object(rs.fast, "_ef", mock.Mock(rail_station_groups=mock.Mock(side_effect=MemoryError))), \
-                mock.patch.object(rs.fast, "require"), self.assertLogs("earthd.railstations", "WARNING"), \
+                mock.patch.object(rs, "_seeds_near", return_value=True), mock.patch.object(rs.fast, "require"), \
+                self.assertLogs("earthd.railstations", "WARNING"), \
                 revisit.scope() as b:
             self.assertEqual(rs.stations_near(object(), None, (0, 0, 1, 1)), [])
         self.assertFalse(b.complete)
+
+
+class SeedLayerTest(unittest.TestCase):
+    """The kernel is asked only where a layer may hold a station point; the answer is its own over every cell."""
+
+    BOX = (-200.0, -200.0, 200.0, 200.0)
+
+    def setUp(self):
+        self.frame = geodesy.EnuFrame(39.29, -76.61)
+
+    @staticmethod
+    def layer(classes, col=None):
+        import mapgeom
+        n = len(classes)
+        k = np.arange(n + 1)
+        return mapgeom.Features("infrastructure", np.array([f"i{i}" for i in range(n)], "U4"), np.zeros(n, np.uint8),
+                                k, k, k, np.tile([-76.61, 39.29], (n, 1)).astype(np.float64),
+                                attrs={"class": np.array(classes, "U40") if col is None else col})
+
+    def both(self, feats, short=False):
+        """((found, complete) now, (found, complete) of the kernel alone, times it was asked now)."""
+        import revisit
+        from types import SimpleNamespace
+        from unittest import mock
+
+        def cell(_key, layers, kind):
+            self.assertEqual(tuple(layers), ("infrastructure",))
+            if short:
+                revisit.fault(here=True)
+            return SimpleNamespace(layers={"infrastructure": feats} if feats is not None else {})
+        md, ef = SimpleNamespace(cell=cell), rs.fast._ef
+        st = SimpleNamespace(hub=(0.0, 0.0), platforms=[])
+        out = []
+        with mock.patch.object(rs, "_group", lambda _md, _frame, _group: [st]):
+            with mock.patch.object(ef, "rail_station_groups", wraps=ef.rail_station_groups) as asked, \
+                    revisit.scope() as b:
+                out.append(rs.stations_near(md, self.frame, self.BOX))
+            out[0] = out[0], b.complete
+            with revisit.scope() as b:
+                found = ef.rail_station_groups(md, self.frame, self.BOX, False, rs._group)
+                out.append(ef.rail_stations_near(found, self.frame, self.BOX))
+            out[1] = out[1], b.complete
+        return out[0], out[1], asked.call_count
+
+    def test_each_station_class_reaches_the_kernel_and_no_other(self):
+        for classes, stations in ((["bus_stop", "railway_station"], 1), (["railway_halt", "bus_stop"], 1),
+                                  (["bus_stop", "railway_station_x", "Railway_halt", "railway_halt ", ""], 0),
+                                  ([], 0), (None, 0)):
+            for short in (False, True):
+                with self.subTest(classes=classes, short=short):
+                    now, old, asked = self.both(None if classes is None else self.layer(classes), short)
+                    self.assertEqual(now, old)
+                    self.assertEqual((len(now[0]), now[1], asked), (stations, not short, stations))
+
+    def test_a_replaced_class_column_is_read_again(self):
+        feats = self.layer(["bus_stop"])
+        for cls, stations in (("bus_stop", 0), ("railway_halt", 1), ("bench", 0)):
+            feats.attrs["class"] = np.array([cls])
+            now, old, asked = self.both(feats)
+            self.assertEqual((now, len(now[0]), asked), (old, stations, stations), cls)
+        del feats.attrs["class"]
+        self.assertEqual(self.both(feats), (([], True), ([], True), 0))
+
+    def test_a_column_of_another_type_is_the_kernels_to_read(self):
+        class Odd(list):
+            vals = ("bus_stop",)            # (not what a text column's vals are)
+        for col in (np.array(["railway_halt"], object), ["railway_halt"], Odd(["railway_halt"])):
+            now, old, asked = self.both(self.layer(["railway_halt"], col))
+            self.assertEqual((now, len(now[0]), asked), (old, 1, 1), type(col))
+
+    def test_a_text_column_is_asked_by_its_distinct_texts(self):
+        import mapgeom
+        from unittest import mock
+
+        class TextCol:
+            def __init__(self, vals, at):
+                self.vals, self.at = vals, at
+
+            def __iter__(self):
+                return (np.str_(self.vals[k]) for k in self.at)
+        with mock.patch.object(mapgeom, "TextCol", TextCol, create=True):
+            for vals, at, stations, asks in ((("bench", "railway_halt"), (0, 1), 1, 1),
+                                             (("bench", "tree"), (0, 1), 0, 0),
+                                             (("bench", "railway_station"), (0, 0), 0, 1)):    # (a text no row has now)
+                now, old, asked = self.both(self.layer(["", ""], TextCol(vals, at)))
+                self.assertEqual((now, len(now[0]), asked), (old, stations, asks), vals)
 
 
 class SnapTest(unittest.TestCase):

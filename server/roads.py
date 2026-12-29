@@ -534,11 +534,13 @@ def home_ranges(feats, i, other, j, rngs):
     if not HOME_MAP_ON or not rngs:
         return rngs
     memo = feats.__dict__.setdefault("_home_mapped", {})
+    # (compared by value: level_ranges hands out a copy each time, so the very list was never met again. other held weakly:
+    # an id is used again once its layer is gone)
     got = memo.get(i)
-    if got is not None and got[0] is rngs and got[1] == (id(other), j):
-        return got[2]
+    if got is not None and got[1]() is other and got[2] == j and got[0] == rngs:
+        return list(got[3])
     out = map_ranges(_single_ring(other, j), _single_ring(feats, i), rngs)
-    memo[i] = (rngs, (id(other), j), out)
+    memo[i] = (list(rngs), weakref.ref(other), j, list(out))
     return out
 
 
@@ -1218,8 +1220,9 @@ def _run_facts_store(path, data):
     try:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         tmp = _run_facts_tmp(path)
+        text = json.dumps(data)     # (the text json.dump writes, made by the C encoder)
         with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(data, f)
+            f.write(text)
         staging.replace(tmp, path)
     except OSError as e:
         log.debug("cell facts %s not kept for the run: %s", path, e)
@@ -1288,10 +1291,9 @@ def _ranges_wait_env(v):
 # order reads: the maker's published rows, or its short rows with their fault replayed. At most RANGES_WAIT_S plus
 # roadz.LIDAR_GAPS_WAIT_S (a making may wait that long for its lidar; RANGES_WAIT_MAX_S in all at most), then dev's
 # behaviour (counted, logged once a layer). A thread inside any ranges making never waits (_RANGES_TL), nor does a
-# load_only read, grading._raw_lines
-# (wait=False) or a reader of a "busy" with no record (the wait off at the claim). Off (0): no record, no Event, no
-# lock or allocation beyond dev's on any path. Not a build switch (revisit.NOT_SWITCHES): the same rows, ranges and
-# facts in either order.
+# load_only read, grading._raw_lines (wait=False: its own wait, ranges_settled) or a reader of a "busy" with no record
+# (the wait off at the claim). Off (0): no record, no Event, no lock or allocation beyond dev's on any path. Not a
+# build switch (revisit.NOT_SWITCHES): the same rows, ranges and facts in either order.
 RANGES_WAIT_S = _ranges_wait_env(os.environ.get("BNE_RANGES_WAIT"))
 _RANGES_TL = threading.local()      # (depth: the ranges makings this thread is inside)
 _RANGES_SETTLED = threading.Event()     # (a settled claim's record's Event slot: a reader seeing it never waits)
@@ -1414,6 +1416,30 @@ def _cell_ranges(feats, load_only=False, wait=True):
     finally:
         _RANGES_TL.depth -= 1
         _ranges_settle(st, claim)
+
+
+RAW_LINES_WAIT_S = 10.0     # s grading._raw_lines waits for the ranges another thread is making, the lidar's wait added
+
+
+def ranges_settled(layers):
+    """The ranges of every one of the layers (features) made: here where nobody makes them (_cell_ranges), by the thread
+    making them otherwise ("busy"), waited for RAW_LINES_WAIT_S and the lidar's own wait at most for all of them, and
+    made here when that one only loaded them ("loadable"). grading._raw_lines' wait, whatever BNE_RANGES_WAIT says (a
+    "busy" has no record to wait on with it off: looked at every few ms). The maker holds no lock of a planner's and
+    waits for no plan. This thread's job slot is given back meanwhile and its cancel checked (_ranges_wait_on's way)."""
+    end = time.monotonic() + RAW_LINES_WAIT_S + _ranges_wait_total()
+    while True:
+        for f in layers:
+            _cell_ranges(f, wait=False)
+        busy = [f.__dict__ for f in layers if f.__dict__.get("_ranges_state") == "busy"]
+        if not busy or RAW_LINES_WAIT_S <= 0 or time.monotonic() >= end or getattr(_RANGES_TL, "depth", 0):
+            return
+        import v2host
+        import xproc
+        with v2host.blocked():
+            while any(st.get("_ranges_state") == "busy" for st in busy) and time.monotonic() < end:
+                xproc.check_cancel()
+                time.sleep(0.005)
 
 
 def _lidar_wait_s():
@@ -4355,6 +4381,8 @@ class Placement:
         self.args = (urban_fn, widths, bool(left_hand))
         self.on = any(_placement_rows(f) for f in self.cells)
         self.copies = copies_of(self.cells) if self.on else None
+        self.asked = None           # (placement_context: all the cells its key names, the empty ones too)
+        self.used = 0.0             # (... and the monotonic time it was last asked for: sweep_placements)
         self._index = None
         self._jmemo = {}            # (id(feats), row, fid) -> joints (ring asks moves and shift: each asked them again)
 
@@ -4537,20 +4565,35 @@ def clear_placements():
         _PLACEMENT_LRU.clear()
 
 
+def sweep_placements(gone, idle_s):
+    """The kept Placements nobody asked for in idle_s with a cell the map data let go of (gone: mapdata.let_go) let go
+    themselves (MapData.sweep_memos: any thread, builds running; a build keeps the Placement it was given)."""
+    now = time.monotonic()
+    with _PLACEMENT_LOCK:
+        out = [e for e in _PLACEMENT_LRU if now - e[1].used >= idle_s and any(gone(f) for f in e[1].asked or ())]
+        if out:
+            drop = {id(e) for e in out}
+            _PLACEMENT_LRU[:] = [e for e in _PLACEMENT_LRU if id(e) not in drop]
+    while out:                      # (freed outside the lock and one at a time: other threads run in between)
+        out.pop()
+
+
 def placement_context(cells, urban_fn=None, widths=None, left_hand=False):
     """The Placement of cells' roads with road_specs(feats, urban_fn, widths, left_hand)'s widths: one per tile (each
     caller moving the roads' lines by it: road tiles, grading, the traffic AI's lanes, the signs' rows, decks). The
     same cells and arguments get the same one back (the last _PLACEMENT_LRU_N kept: about 12 callers a tile each built
-    its own, its end index and every road's joints again, 2026-11-09); a Placement holds its cells, so their ids stay
-    theirs while it is kept."""
+    its own, its end index and every road's joints again, 2026-11-09); the Placement holds the cells asked for (asked:
+    the empty ones too, which its cells leave out but the key names), so their ids stay theirs while it is kept."""
     cells = list(cells or ())
     key = (tuple((id(f), getattr(f, "_road_revision", 0)) for f in cells), _callable_key(urban_fn), id(widths),
            bool(left_hand))         # (_road_revision: roadlanes.invalidate, lane tags joined after a first read)
     with _PLACEMENT_LOCK:
         for k, pl in _PLACEMENT_LRU:
             if k == key:
+                pl.used = time.monotonic()
                 return pl
     pl = Placement(cells, urban_fn, widths, left_hand)
+    pl.asked, pl.used = cells, time.monotonic()
     with _PLACEMENT_LOCK:
         _PLACEMENT_LRU.append((key, pl))
         del _PLACEMENT_LRU[:-_PLACEMENT_LRU_N]
@@ -7532,12 +7575,9 @@ def offset_polyline(pts, d):
 
 def _seg_dist(p, a, b):
     """Distance from points p (N, 2) to segments a-b (M, 2): (N, M)."""
-    ab = b - a
-    L2 = np.maximum(np.sum(ab * ab, axis=1), 1e-12)
-    ap = p[:, None, :] - a[None, :, :]
-    t = np.clip(np.sum(ap * ab[None], axis=2) / L2[None], 0.0, 1.0)
-    q = a[None] + t[..., None] * ab[None]
-    return dnp.hypot(p[:, None, 0] - q[..., 0], p[:, None, 1] - q[..., 1])
+    import fast
+    fast.require(713, "seg_dists")      # (linethin.rs)
+    return fast._ef.seg_dists(np.asarray(p, np.float64), np.asarray(a, np.float64), np.asarray(b, np.float64))
 
 
 def _length(pts):
@@ -8377,6 +8417,30 @@ def _end_dir(pts, at_end):
     return d / n if n > 1e-9 else d
 
 
+def _facing_ends(ends):
+    """join_walk_ends' pairs (gap m, a, b), a < b, of its ends [(run index, at_end, point, leaving direction)] that
+    face each other across a gap it may join."""
+    pairs = []
+    cos_t = dmath.cos(math.radians(JOIN_TURN_DEG))
+    P = np.array([q[:2] for _, _, q, _ in ends], np.float64)
+    for a in range(len(ends)):
+        g = P[a + 1:] - P[a]                    # (too far apart: left out at once; the exact test below)
+        for b in (np.flatnonzero(~(dnp.hypot(g[:, 0], g[:, 1]) > JOIN_GAP_M + 1e-6)) + a + 1).tolist():
+            ki, ei, qi, di = ends[a]
+            kj, ej, qj, dj = ends[b]
+            if ki == kj:
+                continue
+            gap = qj[:2] - qi[:2]
+            L = math.hypot(*gap)
+            if L < 0.3 or L > JOIN_GAP_M:
+                continue
+            u = gap / L
+            if float(dnp.matmul(u, di)) < cos_t or float(dnp.matmul(-u, dj)) < cos_t:
+                continue                        # each end must leave toward the other
+            pairs.append((L, a, b))
+    return pairs
+
+
 def join_walk_ends(runs, carriageways, roads=None, rings=None):
     """Sidewalk runs whose open ends face each other across a short gap merged into one run (the user,
     2026-10-14: sidewalks at sharp corners do not join; junctions.py makes no curb return under 35 degrees or with a
@@ -8395,26 +8459,10 @@ def join_walk_ends(runs, carriageways, roads=None, rings=None):
             if not rn["open"][1 if at_end else 0] or rn["j"][1 if at_end else 0]:
                 continue                        # cut by the near box, or at a curb return: not a loose end
             ends.append((k, at_end, (p[-1] if at_end else p[0]), _end_dir(p, at_end)))
-    pairs = []
-    cos_t = dmath.cos(math.radians(JOIN_TURN_DEG))
-    for a in range(len(ends)):
-        for b in range(a + 1, len(ends)):
-            ki, ei, qi, di = ends[a]
-            kj, ej, qj, dj = ends[b]
-            if ki == kj:
-                continue
-            gap = qj[:2] - qi[:2]
-            L = math.hypot(*gap)
-            if L < 0.3 or L > JOIN_GAP_M:
-                continue
-            u = gap / L
-            if float(dnp.matmul(u, di)) < cos_t or float(dnp.matmul(-u, dj)) < cos_t:
-                continue                        # each end must leave toward the other
-            pairs.append((L, a, b))
     runs = [dict(r) for r in runs]
     alias = list(range(len(runs)))              # a merged run's index (runs consumed by merges point to it)
     used = set()
-    for L, a, b in sorted(pairs):
+    for L, a, b in sorted(_facing_ends(ends)):
         if a in used or b in used:
             continue
         ki, ei, qi, di = ends[a]
@@ -8522,33 +8570,9 @@ def simplify(pts, tol=None, ztol=None):
         tol = roadsmooth.SIMPLIFY_M if roadsmooth.ON else SIMPLIFY_M
     if len(pts) < 3:
         return pts
-    keep = np.zeros(len(pts), bool)
-    keep[0] = keep[-1] = True
-    stack = [(0, len(pts) - 1)]
-    while stack:
-        i, j = stack.pop()
-        a, b = pts[i, :2], pts[j, :2]
-        ab = b - a
-        L = math.hypot(ab[0], ab[1])
-        seg = pts[i + 1:j, :2]
-        if len(seg) == 0:
-            continue
-        if L < 1e-9:
-            d = dnp.hypot(seg[:, 0] - a[0], seg[:, 1] - a[1])
-        else:
-            d = np.abs(ab[0] * (seg[:, 1] - a[1]) - ab[1] * (seg[:, 0] - a[0])) / L
-        if ztol is not None and pts.shape[1] >= 3:
-            t = (np.clip(((seg[:, 0] - a[0]) * ab[0] + (seg[:, 1] - a[1]) * ab[1]) / (L * L), 0.0, 1.0)
-                 if L >= 1e-9 else np.zeros(len(seg)))
-            dz = np.abs(pts[i + 1:j, 2] - (pts[i, 2] + t * (pts[j, 2] - pts[i, 2])))
-            d = np.maximum(d, dz * (tol / ztol))
-        k = int(np.argmax(d))
-        if d[k] > tol:
-            m = i + 1 + k
-            keep[m] = True
-            stack.append((i, m))
-            stack.append((m, j))
-    return pts[keep]
+    import fast
+    fast.require(713, "line_thin_xy")   # (linethin.rs)
+    return pts[fast._ef.line_thin_xy(np.asarray(pts, np.float64), float(tol), None if ztol is None else float(ztol))]
 
 
 def densify(pts, spacing=MAX_SPACING):

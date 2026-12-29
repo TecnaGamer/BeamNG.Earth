@@ -71,6 +71,7 @@ so there are no bundled-data SHA-256 entries. [NVDB data terms](https://www.nvdb
 | IGN farm field register (RPG 2024) | `data.geopf.fr` (WFS) | In France, the vineyards, olive groves and orchards the map lacks (one request per map cell, once, about 1-20 KB). Off with `BNE_RPG=off`. | Only the fields the map has. | optional |
 | Hong Kong buildings (Lands Department, CSDI Portal) | `portal.csdi.gov.hk` | In Hong Kong, the height above the ground and storeys of each building part, joined to the map's outlines (one to four requests per map cell, up to 0.8 MB, once; kept as up to ~100 KB). Off with `BNE_HK_BUILDINGS=off`. | Heights are predicted, as everywhere else. | optional |
 | LidarBC (Province of British Columbia) | `nrs.objectstore.gov.bc.ca` | British Columbia's 10-15 cm aerial photos (around Vancouver and Victoria); opt-in, its lidar terrain and measured tree heights. | Those places get the next photo source. | optional |
+| LINZ aerial photos (Land Information New Zealand) | `nz-imagery.s3-ap-southeast-2.amazonaws.com` | Only in New Zealand with Settings > Ground on aerial photos: LINZ's 4-50 cm aerial photos as the ground picture (`BNE_NZORTHO=0` turns them off; read in parts from LINZ's open bucket, kept on your disk; about 2 to 3 MB a square km). An area saved before this source joined does not download them ahead. | Those places get the satellite picture. | optional |
 
 The bundled z12 class map for Mapterhorn `0.0.13` was built in index-only mode from Mapterhorn's coverage index
 downloaded on 2026-11-30. The index SHA-256 is `b21777a5dd56af562fae1bc9fc965dd87f8b9aea081f16ee92e8849ea4163061`.
@@ -147,6 +148,7 @@ Rhineland-Palatinate (`geo4.service24.rlp.de`), Japan (`cyberjapandata.gsi.go.jp
 | Wikipedia, Wikidata | `en.wikipedia.org`, `de.wikipedia.org`, `fr.wikipedia.org`, `it.wikipedia.org`, `es.wikipedia.org`, `pt.wikipedia.org`, `nl.wikipedia.org`, `pl.wikipedia.org`, `cs.wikipedia.org`, `sk.wikipedia.org`, `sv.wikipedia.org`, `no.wikipedia.org`, `da.wikipedia.org`, `fi.wikipedia.org`, `hu.wikipedia.org`, `ro.wikipedia.org`, `el.wikipedia.org`, `tr.wikipedia.org`, `ru.wikipedia.org`, `uk.wikipedia.org`, `ja.wikipedia.org`, `ko.wikipedia.org`, `zh.wikipedia.org`, `hr.wikipedia.org`, `sl.wikipedia.org`, `bg.wikipedia.org`, `sr.wikipedia.org`, `www.wikidata.org` | Landmarks in the map's search as you type (what you typed is sent; not your position). The answers to "highest bridge in Switzerland" ship with the app (`server/superlatives_data.py`, from Wikidata, CC0). |
 | OSRM routing (FOSSGIS) | `routing.openstreetmap.de` | GPS routes over long distances on the map. | The start and the destination of the route. | No new route until it answers. | optional |
 | Valhalla routing (FOSSGIS) | `valhalla1.openstreetmap.de` | GPS routes without highways, when "Avoid highways" is on, and the route of a bus line you drive (Bus lines). | The start and the destination of the route, and the heading. | The normal route instead. | optional |
+| LINZ Data Service (Land Information New Zealand) | `data.linz.govt.nz` | New Zealand's farm fences and shelter belts, from the Topo50 map layers (a 0.05 degree block at a time, kept on your disk). Only when you have set up your own free LINZ key (LINZ_API_KEY, or linz_api_key.txt in ~/.config/beamng-earth/, or beside the repository's folder when run from source). A refused key switches it off until the next start. | The block's corners and your key (a secret: never logged or stored in the cache; no redirect is followed). | No fences or belts from it; the rest of the world is as before. | optional |
 | adsb.lol | `api.adsb.lol` | Live air traffic (off by default; Settings, Air traffic): the aircraft around you, about every 15 seconds while it is on and you are in the world. Aircraft data © adsb.lol contributors (ODbL). | Your approximate area only: a point on a 0.25 degree grid (about 17 miles / 28 km), never your exact position, and a search radius. | The aircraft stay where they are predicted; airplanes.live or adsb.fi stand in. | optional |
 | airplanes.live, adsb.fi | `api.airplanes.live`, `opendata.adsb.fi` | Stand-ins for live air traffic, asked only while adsb.lol is slow, refusing or rate-limiting ([adsb.fi](https://adsb.fi) asks for this credit with a link). | The same coarse point and radius. | No new aircraft until a source answers. | optional |
 | adsbdb | `api.adsbdb.com` | Where each airline flight is going, only with Flight routes on; kept in memory only, never saved. | The flight numbers of the aircraft around you (not your position). | No routes in the labels. | optional |
@@ -177,11 +179,11 @@ Rhineland-Palatinate (`geo4.service24.rlp.de`), Japan (`cyberjapandata.gsi.go.jp
 - **US Interstates and US routes** (Natural Earth): the world map's Highways layer.
 - **Climate zones** (Beck et al. Köppen-Geiger map): which trees grow where and which landscape sounds play.
 - **Ecoregions, forest leaf types, European tree genera** (RESOLVE Ecoregions 2017; Copernicus Global Land Cover
-  100 m, 2019; ForestPaths European Tree Genus Map 2020, early access). The forest type map limits generic conifers
-  in predominantly deciduous woods worldwide. The ecoregion and genus maps are reserved for future species rules.
+  100 m, 2019; ForestPaths European Tree Genus Map 2020, early access). The trees' species are chosen by
+  them (`server/vegetation.py`, `native/earthfast/src/species.rs`).
 
   **Rebuilding the species maps.** Each file is made by one script from its public source. Vegetation cells include
-  the forest type map's SHA-256 in their cache key. If a rebuilt file's hash differs, compare the decoded arrays.
+  a digest of all of them in their cache key (`vegetation.data_key`). If a rebuilt file's hash differs, compare the decoded arrays.
   PNG and npz encoders can differ between Pillow and numpy versions.
 
   | File | sha256 | Recipe |

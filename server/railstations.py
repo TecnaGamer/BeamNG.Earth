@@ -487,6 +487,39 @@ def _group(md, frame, group):
     return found
 
 
+def _has_seed(feats):
+    """Whether an infrastructure layer may hold a station point: a row of SEED_CLASSES (the classes rail_station_groups
+    takes, in railstations/mod.rs: change both together). Remembered on the layer with the class column it was read
+    from; True for a column of a type not known here (the kernel reads it)."""
+    import mapgeom
+    if feats is None or not len(feats):
+        return False
+    col = feats.attrs.get("class")
+    if col is None:
+        return False
+    memo = feats.__dict__.get("_rail_seed")
+    if memo is None or memo[0] is not col:
+        if isinstance(col, getattr(mapgeom, "TextCol", ())):    # (its distinct texts: every row's, perhaps more)
+            has = not SEED_CLASSES.isdisjoint(col.vals)
+        elif type(col) is np.ndarray and col.ndim == 1 and col.dtype.kind == "U":
+            has = any((col == c).any() for c in SEED_CLASSES)
+        else:
+            has = True
+        memo = feats.__dict__["_rail_seed"] = (col, has)
+    return memo[1]
+
+
+def _seeds_near(md, frame, bounds):
+    """Whether a cell rail_station_groups reads for the tile box bounds may hold a station point (the same cells, read
+    the same way: a short one is a fault here too)."""
+    import mapcells
+    x0, y0, x1, y1 = bounds
+    la, lo, _ = frame.enu_to_geodetic(np.array([x0, x0, x1, x1]), np.array([y0, y1, y0, y1]), np.zeros(4))
+    cells = mapcells.cells_for_points(la, lo, pad_lat=0.005, pad_lon=0.005, max_cells=64)
+    return any(_has_seed(cd.layers.get("infrastructure"))
+               for cd in mapcells.load_cells(md, cells, ("infrastructure",)))
+
+
 def stations_near(md, frame, box, shared=False):
     """The RailStations within TILE_REACH_M of the tile box (x0, y0, x1, y1) of frame, [] almost always (one pass over the
     infrastructure cells for a railway station point). Errors cost the stations, not the tile. shared: each group laid
@@ -498,6 +531,8 @@ def stations_near(md, frame, box, shared=False):
     bounds = (x0, y0, x1, y1)
     fast.require(584, "rail_stations_near")
     try:
+        if not _seeds_near(md, frame, bounds):      # (the kernel compares the class of every row of the cells)
+            return []
         found = fast._ef.rail_station_groups(md, frame, bounds, shared, _group)
     except Exception as ex:
         logging.getLogger("earthd.railstations").warning("rail stations of the tile at %s: %s: %s",

@@ -11,6 +11,7 @@ the Add-ons page; "Start with BeamNG.Earth" (autostart) starts it when the serve
 check first, every time (addons.Addons._blocked: the installed file's source, installed.json "source", and the player's
 permission).
 """
+import contextlib
 import json
 import logging
 import os
@@ -121,7 +122,7 @@ class Runner:
         self._removes = {}                  # id -> how often remove() was called for it (removes)
         self.lock = threading.Lock()
         self.saving = threading.Lock()      # one save_state at a time
-        self.starting = threading.Lock()    # one start at a time (the autostart's thread and the page's Start); also
+        self.starting = threading.RLock()   # one start at a time (the autostart's thread and the page's Start); also
         #                                     held while files are removed or a new one is put in place
 
     def dir(self, aid):
@@ -154,14 +155,30 @@ class Runner:
         """How often aid was removed here: an install begun before the last time puts nothing in place."""
         return self._removes.get(aid, 0)
 
+    def end_installs(self, aid):
+        """An install or update of aid under way puts nothing in place and starts nothing (removes)."""
+        with self.starting:
+            self._removes[aid] = self.removes(aid) + 1
+
     def remove(self, aid):
         """Stop it and delete its files (its data folder too: the add-on's own records live beside it). A start under
         way ends first, so what it started is stopped."""
         import shutil
         with self.starting:
-            self._removes[aid] = self.removes(aid) + 1      # (first: an install that misses a file knows why)
+            self.end_installs(aid)          # (first: an install that misses a file knows why)
             self.stop(aid)
             shutil.rmtree(self.dir(aid), ignore_errors=True)
+
+    def drop_record(self, aid):
+        """Stop it and delete its record (STATE) alone: a program file without one is not installed and never starts.
+        Everything else in its folder stays (the player's own data); an empty folder goes. OSError when the record
+        cannot be deleted."""
+        with self.starting:
+            self.stop(aid)
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(os.path.join(self.dir(aid), STATE))
+            with contextlib.suppress(OSError):          # (not empty, or none)
+                os.rmdir(self.dir(aid))
 
     # --- running ---
     def running(self, aid):

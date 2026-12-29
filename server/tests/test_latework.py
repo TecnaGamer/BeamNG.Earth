@@ -292,6 +292,40 @@ class LateWorkTest(unittest.TestCase):
         self.assertEqual(len(built), 4 * latework.LATE_TRIES, "tried LATE_TRIES times, then left to the next visit")
         self.assertEqual(lw.stats["dropped"], 1)
 
+    def test_tries_go_on_when_noted_again(self):
+        """Each live build of a short geotile notes it again: LATE_TRIES builds a session, not a note; from 0 only
+        once it was kept."""
+        built, state = [], {"ok": False}
+        lw = latework.LateWork(lambda k: built.append(k) or state["ok"], lambda k: False, lambda k: [], None)
+        k = ("g", 5, 5)
+        with mock.patch.object(lw, "start"):            # (no thread: the builds are made here)
+            for n in range(1, latework.LATE_TRIES + 1):
+                lw.note(5, 5)
+                self.assertEqual(lw.q[k][0], n - 1)
+                lw._one(k, lw.q[k][0])
+                if n < latework.LATE_TRIES:
+                    lw.where = lambda k: latework.LATE_FAR_M + 1e4      # (the player left: dropped, then back)
+                    self.assertIsNone(lw._pick())
+                    self.assertNotIn(k, lw.q)
+                    lw.where = None
+            lw.note(5, 5)
+            self.assertNotIn(k, lw.q, "given up: not queued again")
+            self.assertEqual((len(built), lw.stats["given_up"]), (latework.LATE_TRIES, 1))
+            lw.note(6, 6)
+            lw._one(("g", 6, 6), 0)
+            state["ok"] = True
+            lw._one(("g", 6, 6), 1)
+            self.assertNotIn(("g", 6, 6), lw.tried, "kept: forgotten")
+            lw.note(6, 6)
+            self.assertEqual(lw.q[("g", 6, 6)][0], 0)
+
+    def test_tries_remembered_are_bounded(self):
+        lw = latework.LateWork(lambda k: False, lambda k: False, lambda k: [], None)
+        with mock.patch.object(lw, "start"), mock.patch.object(latework, "LATE_MAX", 2):
+            for gx in (1, 2, 1, 3):
+                lw._one(("g", gx, 0), lw.tried.get(("g", gx, 0), 0))
+        self.assertEqual(lw.tried, {("g", 1, 0): 2, ("g", 3, 0): 1}, "the one built longest ago goes")
+
     def test_kept_already_not_built(self):
         built = []
         lw = latework.LateWork(lambda k: built.append(k) or True, lambda k: True, lambda k: [], None)

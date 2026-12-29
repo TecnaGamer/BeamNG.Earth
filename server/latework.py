@@ -17,7 +17,8 @@ in the revisit cache as a pre-cache's is (blockworker.prebuild_geo), so:
   - this session's processes read the kept plans of a cell they had not planned, and of one they planned short
     when they read it from disk again (plancache.PlanCache.load);
   - nothing is swapped under the player: the game keeps what it was sent until a tile or block is built again.
-Never kept when still short (the build's own faults): tried again LATE_RETRY_S later, LATE_TRIES times at most.
+Never kept when still short (the build's own faults): tried again LATE_RETRY_S later, LATE_TRIES times at most in a
+session, however often it is noted again.
 BNGE_LATE=off: none. Glue only: the builds are the road processes' own code."""
 import logging
 import math
@@ -28,13 +29,13 @@ import time
 log = logging.getLogger("earthd.latework")
 
 ON = os.environ.get("BNGE_LATE", "on") != "off"
-LATE_TRIES = 3              # builds of a geotile still short before it is left to the next visit
+LATE_TRIES = 3              # builds of an item still short, a session, before it is left to the next one
 LATE_RETRY_S = 60.0         # s after a short build before the next (times the tries so far)
 LATE_FAR_M = 6000.0         # m: a geotile this far from the player when its turn comes is dropped (the player left)
 LATE_PAD_M = 300.0          # m round a geotile whose cells' lidar is waited for (its roads' neighbours: CLIP_PAD_M ...)
 LATE_POLL_S = 2.0           # s between looks when nothing is due
 LATE_WAIT_S = 5.0           # s before a geotile whose lidar is not in yet is looked at again
-LATE_MAX = 600              # items queued at most (the nearest kept)
+LATE_MAX = 600              # items queued at most (the nearest kept), and items whose tries are remembered
 LATE_SCAN_S = 10.0          # s between looks for the run's plan cells made short (scan)
 CELL_FIRST_M = 500.0        # m: a cell's plans before a geotile this much nearer (the blocks and tiles read them)
 
@@ -64,6 +65,7 @@ class LateWork:
         self.idle = idle            # () -> bool: the live work leaves room (no build started meanwhile otherwise)
         self.where = None           # item -> m from the player (the server's latest focus), or None
         self.q = {}                 # item -> [tries, not before (monotonic)]
+        self.tried = {}             # item -> its short builds this session, latest last (gone once kept)
         self.busy = set()           # items being looked at / built now
         self.cv = threading.Condition()
         self.thread = None
@@ -82,14 +84,15 @@ class LateWork:
             return
         k = tuple(k)
         with self.cv:
-            if k in self.q:
+            tries = self.tried.get(k, 0)    # (noted by each live build of it: the tries go on, not from 0 again)
+            if k in self.q or tries >= LATE_TRIES:
                 return
             if len(self.q) >= LATE_MAX:
                 far = self._farthest()
                 if far is None:
                     return
                 del self.q[far]
-            self.q[k] = [0, time.monotonic()]
+            self.q[k] = [tries, time.monotonic()]
             self.stats["noted"] += 1
             self.start()            # (the lock is re-entrant: threading.Condition's RLock)
             self.cv.notify()
@@ -204,6 +207,7 @@ class LateWork:
             if self.kept(k):
                 with self.cv:
                     self.q.pop(k, None)
+                    self.tried.pop(k, None)
                     if tries == 0:
                         self.stats["already"] += 1
                 return
@@ -221,15 +225,20 @@ class LateWork:
                 return
             if ok:
                 self.q.pop(k, None)
+                self.tried.pop(k, None)
                 self.stats["kept"] += 1
                 log.info("late work: %s built again and kept (%.1f s, try %d; %d kept, %d queued)", _name(k), took,
                          tries + 1, self.stats["kept"], len(self.q))
                 return
             self.stats["short"] += 1
             tries += 1
+            self.tried.pop(k, None)
+            self.tried[k] = tries
+            if len(self.tried) > LATE_MAX:      # (the one built longest ago forgotten)
+                del self.tried[next(iter(self.tried))]
             if tries >= LATE_TRIES:
                 self.q.pop(k, None)
                 self.stats["given_up"] += 1
-                log.info("late work: %s still short after %d builds: left to the next visit", _name(k), tries)
+                log.info("late work: %s still short after %d builds: left to the next session", _name(k), tries)
             elif k in self.q:
                 self.q[k] = [tries, time.monotonic() + LATE_RETRY_S * tries]

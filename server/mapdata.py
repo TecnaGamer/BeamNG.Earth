@@ -79,6 +79,7 @@ import maprasters
 import bnwt
 import cip
 import netfetch
+import linz
 import osmml
 import overture
 import pmtiles
@@ -332,6 +333,8 @@ MEM_MB = 256        # (192 before 2026-11-10: with places slimmed, a Manhattan 3
                     # its neighbours too: ~8 ms of decompression and a coordinate transform each time, 2026-10-15).
                     # A road tile's layers of Baltimore's 4 cells are ~124 MB by _nbytes (the infrastructure 65):
                     # at 64 every tile decoded them again, 446 loads for 36 tiles (7.5 s of 87 on a Steam Deck)
+
+SWEEP_IDLE_S = 20.0 # s without an asker before a memo of layers MEM_MB dropped goes (MapData.sweep_memos)
 
 
 # The road tiles read a cell's places (gas stations, EV chargers, the development context's pedestrian places) through
@@ -1047,6 +1050,7 @@ class MapData:
                             wc = None
                         if ok and rd.inputs_complete and _lane_context_whole(other):
                             other.__dict__["_ctx_stamp"] = stamp
+                            mapgeom.share_nones(other.attrs)
                             with self._lock:
                                 kept[ck] = other
                                 while len(kept) > LANE_CONTEXT_CELLS:
@@ -1182,6 +1186,8 @@ class MapData:
             v["mapsrc"] = pmtiles.source_key()
             if pmtiles.follows():               # (long roads followed until their bridges have a place: pmtiles.FAR)
                 v["follow"] = pmtiles.FOLLOW
+        if linz.ON:                             # (New Zealand's LINZ fences and shelter belts: keyed only while on)
+            v["linz"] = linz.VERSION
         if roadsmooth.ON:                       # (a key only while on: what is built without it keeps its cache keys)
             v["roadsmooth"] = roadsmooth.VERSION
         import lanesections
@@ -1369,6 +1375,16 @@ class MapData:
         return r is not None and _cip_layer(layer) and r.has_section(_key(key), f"m:{self.layer_name(layer)}")
 
     def layer_provenance(self, key, layer, wait=False):
+        """_layer_provenance, with LINZ among the roads' datasets where its fences and shelter belts are on disk (the
+        credits line: CC BY 4.0 asks for the credit where the data is used)."""
+        got = self._layer_provenance(key, layer, wait)
+        if layer == "roads" and got and str(got.get("id", "")).startswith("overture:") \
+                and linz.credited(self.cache_dir, _key(key).bounds()):
+            got = dict(got, datasets=list(got.get("datasets") or ()) + [
+                {"dataset": linz.CREDIT_DATASET, "license": "CC BY 4.0", "features": 1}])
+        return got
+
+    def _layer_provenance(self, key, layer, wait=False):
         """The provenance dict of a cached layer file, None when it is not cached (or has none, or, wait false, not
         read yet: read on a thread of its own, the next ask has it): only that entry of the file is read (np.load is
         lazy per array), and remembered per file (credits.feature_ids asks every second, from the event loop). Never
@@ -2256,6 +2272,7 @@ class MapData:
             nb = _nbytes(arrays)
             if layer == "roads" and f is not None:     # (the joined tags' columns: not in the file since roads 10)
                 nb += sum(getattr(v, "nbytes", 0) for c, v in f.attrs.items() if f"attr.{c}" not in arrays)
+                mapgeom.share_nones(f.attrs)
             entry = (f, prov, nb)
             if remember:
                 self._remember(k, entry)
@@ -2488,6 +2505,32 @@ class MapData:
                      getattr(self, "osm_shards", None)):
             if tags is not None:
                 tags.clear_memory()
+        # (the archives' tiles as stored and CIP's decoded sections: up to ~130 MB a process stayed after a shed, the
+        # sections holding on to the arrays of the layers just dropped)
+        for r in (getattr(self, "cip", None), getattr(self, "bnwt", None), getattr(self, "pmtiles", None)):
+            if r is not None:
+                r.clear_memory()
+
+    def let_go(self):
+        """gone(f): is f a decoded layer of this map data's that its memory cache does not keep now? A memo keyed by its
+        id can only be hit again by a build that still holds it: the next cell() decodes a new object (sweep_memos)."""
+        with self._mem_lock:
+            kept = {id(v[0]) for v in self._mem.values()}
+        return lambda f: "_bnge_cell" in getattr(f, "__dict__", {}) and id(f) not in kept
+
+    def sweep_memos(self):
+        """The memos keyed by the ids of map layers (roads' Placements, roadcorners' entries) let go of the ones made of
+        layers the memory cache dropped (budget.register_sweep: any thread, builds running): they were kept by count
+        alone (16 each), and an 8 GB machine's server process held 18-20 road layers here past MEM_MB, ~85-98 MB of
+        arrays and ~73-82 MB of what is kept on them. Only those nobody asked for in SWEEP_IDLE_S: a build under way
+        that still holds the old layers asks about a dozen times, and makes its Placement again (12-79 ms) at most
+        once per gap that long. Freed by their reference counts, no collection needed."""
+        gone = None
+        for name, fn in (("roads", "sweep_placements"), ("roadcorners", "sweep")):
+            mod = sys.modules.get(name)             # (not imported by anyone: no memo to sweep)
+            if mod is not None and hasattr(mod, fn):    # (hasattr: another thread is importing it right now)
+                gone = gone or self.let_go()
+                getattr(mod, fn)(gone, SWEEP_IDLE_S)
 
     def _remember(self, k, entry):
         """Keep a decoded layer for the next cell() of it (at most MEM_MB in all, least recently used out)."""

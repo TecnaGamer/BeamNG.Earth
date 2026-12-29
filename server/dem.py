@@ -657,6 +657,20 @@ def decode_terrarium(data, size):
     return fast._ef.dem_decode(bytes(data), size, _read_image)
 
 
+class ProbeTiles(dict):
+    """One build's raw decodes (Dem.sample's decoded). raw: a cached-only read since it was last cleared took a tile as
+    the source sent it (Mapterhorn or AWS), without what the terrain's own copy gets (_make_tile: the Canadian and
+    Hong Kong lidar, filled holes)."""
+    raw = False
+
+
+def _probe_height(raw, size):
+    """Read-only elevation for cached probes. Only exact source bytes can hit."""
+    tile = decode_terrarium(raw, size)
+    tile.setflags(write=False)
+    return tile
+
+
 def _read_image(data, size):
     """Pillow codec for nonstandard image modes, malformed inputs and resampling."""
     im = Image.open(io.BytesIO(data))
@@ -730,6 +744,10 @@ class Dem:
         self._local = threading.local()
         self.mem_tiles = MEM_TILES if mem_tiles is None else mem_tiles
         self._lru = OrderedDict()       # (z, x, y) -> float32 [TILE, TILE]
+        # Adjacent cliff probes often need the same four Mapterhorn
+        # images. Keep at most one footprint per store (4 MiB of floats).
+        # Do not put ungraded raw heights into the ordinary terrain LRU.
+        self._probe_height = lru_cache(maxsize=min(4, self.mem_tiles))(_probe_height)
         # (z, x, y) -> (faults, lidar rule faults, when made) of a tile in _lru made while something it read failed (a
         # stand-in for a download that failed): whoever reads the kept copy is short of it too (_replay; only its first
         # readers were told: a cell planned later from the kept stand-in counted as complete), and it is made again
@@ -802,6 +820,8 @@ class Dem:
         with self._lock:
             self._lru.clear()
             self._lru_short.clear()
+            self._probe_height.cache_clear()
+
     def _canada(self, key, a):
         """Tile key's heights a with Canada's lidar terrain (hrdem.py) put in where it has data (z13 and deeper)."""
         z, x, y = key
@@ -2129,12 +2149,14 @@ class Dem:
 
     # --- sampling --------------------------------------------------------
     @profile_step('Elevation sampling')
-    def sample(self, lat, lon, zoom, progress=None, *, cached_only=False):
+    def sample(self, lat, lon, zoom, progress=None, *, cached_only=False, decoded=None):
         """Bilinear elevation (m) at arbitrary lat/lon arrays from zoom-level tiles. Points from polardem.FROM_LAT
         (84.9 deg) on (Mapterhorn's heights stop short of 85, Web Mercator at 85.05) come from the Copernicus DEM
         (polardem.py; 0 m on the Arctic Ocean). earthfast.dem_sample does the work (pixel coordinates, the box of
         tiles or its groups, the tiles the bilinear reads: only those are asked, the bilinear on them in place); this
-        keeps the tile store and the polar DEM."""
+        keeps the tile store and the polar DEM. For consecutive cached-only probes in one build, pass the same
+        empty dict as decoded to reuse up to four raw decodes (a ProbeTiles also says when raw heights were read).
+        Never share it between builds."""
         if zoom > max(MAX_ZOOM, FINE_ZOOM):
             raise ValueError(f"zoom {zoom} > {max(MAX_ZOOM, FINE_ZOOM)}")
         lat = np.asarray(lat, dtype=np.float64)
@@ -2146,7 +2168,10 @@ class Dem:
             shape = np.broadcast(lat, lon).shape
             lat, lon = np.broadcast_to(lat, shape).ravel(), np.broadcast_to(lon, shape).ravel()
         fast.require(484, "dem_sample")
-        tiles = self._cached_sample_tiles if cached_only else lambda keys: self._sample_tiles(keys, progress)
+        if cached_only:
+            tiles = lambda keys: self._cached_sample_tiles(keys, decoded)
+        else:
+            tiles = lambda keys: self._sample_tiles(keys, progress)
         polar = lambda la, lo: self._polar_heights(la, lo, zoom, cached_only=cached_only)
         max_tiles = 9 if cached_only else MAX_TILES_PER_SAMPLE
         return fast._ef.dem_sample(lat, lon, zoom, TILE, polardem.FROM_LAT, max_tiles, SPARSE_MIN_TILES,
@@ -2155,11 +2180,11 @@ class Dem:
     def _cached_raw(self, source, z, x, y):
         return self.disk.read(self._path(source, z, x, y))
 
-    def _cached_sample_tiles(self, keys):
+    def _cached_sample_tiles(self, keys, decoded=None):
         """Read only resident, mirrored or raw local tiles. A miss never enters the terrain fetch pool."""
         with self._lock:
             resident = [(self._lru.get(k), self._lru_short.get(k)) for k in keys]
-        missing = np.full((TILE, TILE), np.nan, np.float32)
+        missing = None
         out = []
         for k, (tile, marks) in zip(keys, resident):
             _replay(marks)
@@ -2169,11 +2194,26 @@ class Dem:
                 try:
                     raw = self._cached_raw(MAPTERHORN, *k)
                     if raw:
-                        tile = decode_terrarium(raw, MAPTERHORN["size"])
+                        # Reuse only a successful decode of these exact bytes.
+                        # Resident tiles, changes on disk, misses and short
+                        # reads still follow the usual lookup on every probe.
+                        if decoded is not None:
+                            raw = bytes(raw)
+                            tile = decoded.get(raw)
+                            if tile is None:
+                                tile = self._probe_height(raw, MAPTERHORN["size"])
+                                if len(decoded) < 4:
+                                    decoded[raw] = tile
+                        else:
+                            tile = decode_terrarium(raw, MAPTERHORN["size"])
                     elif k[0] <= MAX_ZOOM:
                         tile = fast._ef.dem_aws(self, AWS, k, MAX_ZOOM, TILE, True)
                 except (OSError, ValueError):
                     pass
+                if tile is not None and isinstance(decoded, ProbeTiles):
+                    decoded.raw = True
+            if tile is None and missing is None:
+                missing = np.full((TILE, TILE), np.nan, np.float32)
             out.append(missing if tile is None else np.asarray(tile, np.float32))
         return out
 

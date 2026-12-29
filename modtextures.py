@@ -77,13 +77,22 @@ def plan(sources=SOURCES, entries=None, *, env=None):
     """
     entries = manifest(os.path.join(sources, "textures.json")) if entries is None else entries
     env = os.environ if env is None else env
-    entries = {rel: e for rel, e in entries.items() if not e.get("requires_any") or any(
+    wall = False
+    if "BNGEARTH_CLIFF_CHOICES" in env:
+        # A launcher's frozen choice. Standalone tools can plan without server on sys.path.
+        server = os.path.join(ROOT, "server")
+        if server not in sys.path:
+            sys.path.insert(0, server)
+        from cliffsettings import projected
+        wall = projected(env)
+    entries = {rel: e for rel, e in entries.items() if not e.get("requires_any") or
+               (wall and rel.endswith(("/cliff/natural_base.color.dds", "/cliff/natural_near.normal.dds"))) or any(
         env.get(flag, "off").strip().lower() in {"1", "on", "true"} for flag in e["requires_any"])}
     if not entries:
         return {}
     texdds = native().TEXDDS_ID
     overrides = {}
-    if any("/cliff/" in rel for rel in entries):
+    if not wall and any("/cliff/" in rel for rel in entries):
         import clifftextures
         from cliffsettings import CliffSettings
         # (the choice its caller froze in env, or the defaults: no settings read here; the start points freeze it,

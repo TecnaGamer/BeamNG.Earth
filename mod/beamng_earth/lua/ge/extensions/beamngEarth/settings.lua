@@ -836,6 +836,7 @@ function M.serverGraphics()
     photoPx = okR and terrain.photoSize and terrain.photoSize() or tonumber(values.groundPhoto),
     -- a fixed view distance: the far field's radius at most (nothing past it is drawn); 0 = the real horizon
     viewM = values.viewDistanceMode == 'fixed' and values.viewDistanceKm * 1000 or 0,
+    rimSkirt = values.rimSkirt == true,       -- (the server makes the short banks' rock only while on)
   }
 end
 
@@ -975,6 +976,7 @@ M.APPLY = {
   rimSkirt = function(v)
     local core = ext('beamngEarth_core')
     if core and core.setRimSkirt then core.setRimSkirt(v == true) end
+    sendGraphics()
   end,
   terrainDetail = sendGraphics,
   lodPx = sendGraphics,

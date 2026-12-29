@@ -157,6 +157,33 @@ local function setRoomtone(ev)
   roomtone = e
 end
 
+-- Pure: the climate the tiles near (x, y) choose (the ground cover's: groundcover.lua), every tile one vote (its
+-- area, trees or not): { k = Koppen class (biome[3]; nil on a tile from before it), biome = { set, variant } }, kept
+-- unless another has M.SWITCH times its votes.
+function M.voteClimate(list, x, y, keep)
+  local by = {}
+  local function key(b) return b[3] and ('k' .. tostring(b[3])) or (tostring(b[1]) .. ':' .. tostring(b[2] or 0)) end
+  for _, t in ipairs(list) do
+    if (t.cx - x) ^ 2 + (t.cy - y) ^ 2 <= M.VOTE_M ^ 2 then
+      local k = key(t.biome)
+      local e = by[k] or { biome = t.biome, w = 0 }
+      e.w = e.w + 1
+      by[k] = e
+    end
+  end
+  local best = nil
+  for _, e in pairs(by) do
+    if not best or e.w > best.w or (e.w == best.w and key(e.biome) < key(best.biome)) then best = e end
+  end
+  if not best then return keep end
+  if keep then
+    local k = by[key(keep)]
+    if k and best.w < k.w * M.SWITCH then return keep end
+  end
+  return best.biome
+end
+M.climate = nil
+
 local biome = nil
 local function build(x, y)
   local t0 = os.clockhp()
@@ -182,6 +209,12 @@ local function build(x, y)
     end
   end
   biome = M.vote(list, x, y, biome)
+  local cl = M.voteClimate(list, x, y, M.climate)
+  if cl and cl ~= M.climate then
+    M.climate = cl
+    local okG, gc = pcall(require, 'beamngEarth/groundcover')
+    if okG and type(gc) == 'table' and gc.setClimate then pcall(gc.setClimate, cl[3], cl) end
+  end
   local ev = M.events(biome)
   local af = forest()
   if af then
@@ -439,6 +472,7 @@ moveSpaces = function(xf)
       local x, y, z = xf:apply(r[2], r[3], r[4])
       local ax, ay = xf:apply(r[2] + math.cos(r[8]), r[3] + math.sin(r[8]), r[4])
       r[2], r[3], r[4], r[8] = x, y, z, math.atan2(ay - y, ax - x)
+      s.lights = nil                      -- (M.tunnelLights: made again from the moved row)
       local o = scenetree.findObjectById(s.id)
       if o then placeSpace(o, r) end
     end
@@ -888,7 +922,8 @@ function M.shelterAt(x, y, z)
 end
 
 -- The tunnels' lights at night (nightlights.lua's pool): along every tunnel box (kinds 0 and 2),
--- every TUNNEL_LIGHT_M, TUNNEL_LIGHT_DROP_M under its roof.
+-- every TUNNEL_LIGHT_M, TUNNEL_LIGHT_DROP_M under its roof. A box's lights are kept with it (s.lights, of the row
+-- s.lightRow): nightlights leaves a light where it is only if its place is the same table as last time.
 M.TUNNEL_LIGHT_M = 20
 M.TUNNEL_LIGHT_DROP_M = 0.8
 function M.tunnelLights()
@@ -897,13 +932,19 @@ function M.tunnelLights()
     for _, sp in ipairs(list) do
       local r = sp.row
       if r[1] == 0 or r[1] == 2 then
-        local c, s = math.cos(r[8]), math.sin(r[8])
-        local n = math.max(1, math.floor(r[5] / M.TUNNEL_LIGHT_M + 0.5))
-        local z = r[4] + r[7] / 2 - M.TUNNEL_LIGHT_DROP_M
-        for k = 0, n - 1 do
-          local t = (k + 0.5) / n * r[5] - r[5] / 2
-          out[#out + 1] = { r[2] + c * t, r[3] + s * t, z }
+        local L = sp.lights
+        if not L or sp.lightRow ~= r then
+          L = {}
+          local c, s = math.cos(r[8]), math.sin(r[8])
+          local n = math.max(1, math.floor(r[5] / M.TUNNEL_LIGHT_M + 0.5))
+          local z = r[4] + r[7] / 2 - M.TUNNEL_LIGHT_DROP_M
+          for k = 0, n - 1 do
+            local t = (k + 0.5) / n * r[5] - r[5] / 2
+            L[#L + 1] = { r[2] + c * t, r[3] + s * t, z }
+          end
+          sp.lights, sp.lightRow = L, r
         end
+        for i = 1, #L do out[#out + 1] = L[i] end
       end
     end
   end
@@ -1099,6 +1140,7 @@ function M.clear()
   wet, dryAt = 0, nil
   rainEm, rainVol, rainAt = nil, 0, nil
   tiles, dirty, builtAt, biome, current = {}, false, nil, nil, nil
+  M.climate = nil
   setRoomtone(nil)
   local af = forest()
   if af then af.setEnabled(false) end

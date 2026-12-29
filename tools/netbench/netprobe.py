@@ -136,8 +136,9 @@ class Server:
         # BNE_LIDAR_GAPS_WAIT: a road build waits for each cell's lidar to the end (as fast pre-cache does), not 8 s and
         # then 1 s with the cell's reads stopped: how much of the lidar a run read followed the machine's load (with ten
         # servers at once a city's 30-110 MB, run to run, 2026-11-12); read whole it is the same every run
+        # BNE_START_PRELOAD: no start place saved, the mod's default would be downloaded beside the places measured
         env = dict(os.environ, BNE_TELEMETRY="off", BNGE_NETLOG=self.netlog, PYTHONUNBUFFERED="1",
-                   BNE_NETSTATS_PROC=os.path.join(self.out, "proc"))
+                   BNE_START_PRELOAD="off", BNE_NETSTATS_PROC=os.path.join(self.out, "proc"))
         if not a.link:      # (a timed run waits as a player's server does: its times are the point, not equal bytes)
             env["BNE_LIDAR_GAPS_WAIT"] = "900"
         if a.link:

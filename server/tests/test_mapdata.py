@@ -1213,6 +1213,13 @@ class ShedTest(unittest.TestCase):
                              rail_tags=spy("rail"), lane_tags=spy("lanes"), station_tags=spy("stations"))
         mapdata.MapData.clear_memory(md)
         self.assertEqual(sorted(cleared), ["lanes", "rail", "stations"])
+        # (and the archives' readers: CIP's decoded sections held on to the arrays of the layers just dropped)
+        md.cip, md.bnwt, md.pmtiles = spy("cip"), spy("bnwt"), spy("pmtiles")
+        cleared.clear()
+        mapdata.MapData.clear_memory(md)
+        self.assertEqual(sorted(cleared), ["bnwt", "cip", "lanes", "pmtiles", "rail", "stations"])
+        md.cip = md.bnwt = md.pmtiles = None                # (off)
+        mapdata.MapData.clear_memory(md)
 
 
 class BcCanopyTest(unittest.TestCase):

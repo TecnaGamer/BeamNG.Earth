@@ -202,7 +202,8 @@ class Settings:
                 {"type": "graphics", "lodScale": self.tables["TERRAIN_DETAIL"][v["terrainDetail"]],
                  "treeScale": self.tables["trees"][v["treeDistance"]],
                  "buildingScale": self.tables["BUILDING_DISTANCE"][v["buildingDistance"]], "photoPx": int(v["groundPhoto"]),
-                 "viewM": v["viewDistanceKm"] * 1000 if v["viewDistanceMode"] == "fixed" else 0, "lodPx": v["lodPx"]}]
+                 "viewM": v["viewDistanceKm"] * 1000 if v["viewDistanceMode"] == "fixed" else 0, "lodPx": v["lodPx"],
+                 "rimSkirt": v["rimSkirt"] is True}]
 
     def write(self, user):
         """The game's settings file in the user folder `user`: what the mod would have saved."""
@@ -767,7 +768,9 @@ def capture(a):
     check_folders(a.cache, a.out, a.force)
     for d in (a.out, a.cache, os.path.join(a.out, "jobtrace")):
         os.makedirs(d, exist_ok=True)
-    env = dict(os.environ, PYTHONUNBUFFERED="1", BNGE_JOBTRACE=os.path.join(os.path.realpath(a.out), "jobtrace"))     # (it takes no symbolic link)
+    # (BNE_START_PRELOAD: an empty user folder, the mod's default start would load beside the place captured)
+    env = dict(os.environ, PYTHONUNBUFFERED="1", BNE_START_PRELOAD="off",
+               BNGE_JOBTRACE=os.path.join(os.path.realpath(a.out), "jobtrace"))     # (it takes no symbolic link)
     if a.rebuild:
         env["BNE_REVISIT"] = "off"
     env.update(getattr(a, "own_env", None) or {})           # (pack.py's)

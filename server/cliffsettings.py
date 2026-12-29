@@ -79,15 +79,30 @@ def frozen_env(env, settings=None):
     """env with this start's cliff choice frozen in CHOICES_ENV: from settings (a start's one read), else the choice
     already published in env, else, the ONE place that reads the settings file, env's BNGE_USER_DIR read once (an
     explicit start point that is its own start: the installer, cliffstock.prepare_enabled outside a supervisor). What a
-    supervisor hands its cliff preparation and its server, so no later step reads the file. env itself when the cliffs
-    are not available (nothing added, nothing read: the off path unchanged). No import and no CliffSettings.from_env
+    supervisor hands its cliff preparation and its server, so no later step reads the file. Saved High+ can publish a projected
+    face independently. Explicit off leaves the environment unchanged. No import and no CliffSettings.from_env
     reads the file (tq259 round 7, Codex r259f #2: a cold import read the process's own folder first)."""
     if not available(env):
+        if projected(env, settings):
+            return dict(env, **{CHOICES_ENV: '{"projected":true}'})
+        if settings is not None and projected(env):
+            return dict(env, **{CHOICES_ENV: '{}'})
         return env
     if settings is None and _published(env) is None:
         from experimental import read_settings
         settings = read_settings(env.get("BNGE_USER_DIR"))
     return dict(env, **{CHOICES_ENV: CliffSettings.from_env(env, settings).published()})
+
+
+def projected(env, settings=None):
+    """Only the lightweight geotile face on saved High+ presets. An explicit
+    BNE_CLIFFS choice always wins, including off. No secondary settings read."""
+    if "BNE_CLIFFS" in env:
+        return False
+    if settings is None:
+        return CHOICES_ENV in env and (_published(env) or {}).get("projected") is True
+    return (isinstance(settings, dict) and settings.get("quality") in ("high", "ultra", "extreme")
+            and choices(settings)["naturalCliffs"])
 
 
 @dataclass(frozen=True)
@@ -96,6 +111,7 @@ class CliffSettings:
     road_cuts: bool = False
     detail: str = "normal"
     textures: str = "bundled"
+    projected: bool = False
 
     @classmethod
     def from_env(cls, env=None, settings=None):
@@ -105,7 +121,7 @@ class CliffSettings:
         defaults too (round 6, r259e #2)."""
         env = os.environ if env is None else env
         if not available(env):
-            return cls()
+            return cls(projected=projected(env, settings))
         if settings is None:
             settings = _published(env)
         values = choices(settings if isinstance(settings, dict) else {})
@@ -113,6 +129,8 @@ class CliffSettings:
 
     def published(self):
         """CHOICES_ENV's value for this choice."""
+        if self.projected:
+            return '{"projected":true}'
         return json.dumps(dict(naturalCliffs=self.natural, cliffRoadCuts=self.road_cuts, cliffDetail=self.detail,
                                cliffTextures=self.textures), sort_keys=True, separators=(",", ":"))
 
@@ -134,6 +152,13 @@ class CliffSettings:
         return {"cliffs": self.cache_key} if self.enabled else {}
 
     @property
+    def content_parts(self):
+        if not self.projected:
+            return self.cache_parts
+        import cliffcolors
+        return (("sheer-rock", 22, cliffcolors.photo_chain()),)     # (its colour: the server's photo sources)
+
+    @property
     def profile(self):
         return DETAILS[self.detail]
 
@@ -148,8 +173,9 @@ def capture_startup(settings=None):
     restart page); settings decide only a direct start (nothing published)."""
     global SETTINGS
     SETTINGS = CliffSettings.from_env(settings=None if os.environ.get(CHOICES_ENV) is not None else settings)
-    if available():
+    if SETTINGS.projected or available():
         os.environ[CHOICES_ENV] = SETTINGS.published()
+    if available():
         try:
             snapshot = json.loads(os.environ.get(START_ENV, "{}"))
         except (ValueError, RecursionError):

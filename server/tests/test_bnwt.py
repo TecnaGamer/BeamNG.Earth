@@ -8,13 +8,17 @@ which mapdata turns into the source's own path. The block path's rows-to-cells k
 import zlib
 import http.server
 import importlib.util
+import json
 import os
 import shutil
 import sys
 import tempfile
 import threading
+import time
+import types
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 
@@ -225,6 +229,105 @@ class FakeCells:
                          for ly in bnwt.ARCHIVES[archive]["layers"]} for _t, x, y in cells}
 
 
+class Parts(unittest.TestCase):
+    """An opened archive's parts as arrays (bnwt.Archive.part / parts_in): the Part objects made on demand."""
+
+    def archive(self, parts, **more):
+        tmp = tempfile.mkdtemp(prefix="bnwt_parts_")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        rd = types.SimpleNamespace(base=os.path.join(tmp, "src"), root=os.path.join(tmp, "raw"),
+                                   release=overture.RELEASE, fetcher=None)
+        arch = bnwt.Archive(rd, "base")
+        self.assertEqual(arch.parts_in(0, 1 << 40), [], "none before it is opened")
+        doc = {"format": "bnwt", "version": bnwt.FORMAT, "content": bnwt.CONTENT["base"], "release": rd.release,
+               "archive": "base", "source": bnwt.ARCHIVES["base"]["source"], "layers": ["water"],
+               "coverage": [[0, 0, 9, 9]], "parts": parts, **more}
+        os.makedirs(os.path.dirname(arch.url))
+        with open(arch.url, "w", encoding="utf-8") as f:
+            json.dump(doc, f)
+        return arch.open("demand"), doc
+
+    @staticmethod
+    def table(n, seed=5):
+        rng = np.random.default_rng(seed)
+        edges = np.cumsum(rng.integers(1, 40, 2 * n)).tolist()      # (gaps between the parts, some of one tile)
+        return [{"file": f"base.p{i:05d}.pmtiles", "first": edges[2 * i], "last": edges[2 * i + 1] - 1, "tiles": 3}
+                for i in range(n)]
+
+    def test_parts_in_as_the_list_of_parts_gave_them(self):
+        import bisect
+        for n in (0, 1, 2, 300):
+            table = self.table(n)
+            arch, _ = self.archive(table)
+            firsts = [p["first"] for p in table]
+
+            def was(a, b):          # (Archive.parts_in before the arrays: a Part per part, in a list)
+                out = []
+                for i in range(max(0, bisect.bisect_right(firsts, a) - 1), n):
+                    if firsts[i] >= b:
+                        break
+                    if table[i]["last"] >= a:
+                        out.append((i, table[i]["file"]))
+                return out
+            top = table[-1]["last"] + 5 if n else 9
+            rng = np.random.default_rng(n)
+            asks = [(int(a), int(a + w)) for a, w in zip(rng.integers(0, top, 600), rng.integers(1, 400, 600))]
+            asks += [(p["first"], p["last"] + 1) for p in table[:50]] + [(p["last"], p["last"] + 1) for p in table[:50]]
+            asks += [(p["last"] + 1, p["last"] + 2) for p in table[:50]] + [(0, top + 9), (top, top + 1), (0, 1)]
+            for a, b in asks:
+                got = arch.parts_in(a, b)
+                self.assertEqual([(p.i, os.path.basename(p.url)) for p in got], was(a, b), (n, a, b))
+                self.assertTrue(all(arch.part(p.i) is p for p in got))
+
+    def test_a_part_has_its_paths(self):
+        arch, _ = self.archive(self.table(3))
+        p = arch.part(2)
+        self.assertEqual((p.i, p.theme, p.url, p.dir),
+                         (2, "base.p00002.pmtiles", f"{arch.dir_url}/base.p00002.pmtiles",
+                          os.path.join(arch.dir, "parts", "base.p00002")))
+        self.assertIs(p.arch, arch)
+        self.assertEqual(len(arch._made), 1, "the others are not made")
+
+    def test_one_part_for_all_threads(self):
+        """One Part per index whichever thread asks first: its in-flight reads and its lock are shared through it."""
+        arch, _ = self.archive(self.table(40))
+        go, got = threading.Barrier(8), [None] * 8
+        made = bnwt.Part.__init__
+
+        def slow(self, *a):         # (every thread is inside the constructor at once)
+            made(self, *a)
+            time.sleep(0.0005)
+
+        def ask(k):
+            go.wait()
+            got[k] = [arch.part(i) for i in range(40)]
+        with mock.patch.object(bnwt.Part, "__init__", slow):
+            ts = [threading.Thread(target=ask, args=(k,)) for k in range(8)]
+            for t in ts:
+                t.start()
+            for t in ts:
+                t.join()
+        for row in got[1:]:
+            self.assertTrue(all(a is b for a, b in zip(row, got[0])))
+
+    def test_info_prints_the_whole_index(self):
+        import contextlib
+        import io
+        arch, doc = self.archive(self.table(4), shards=["base.s0-0001", "base.s0-0002"])
+        self.assertEqual(set(doc) - set(arch.meta), {"parts", "shards"}, "not kept in memory")
+        self.assertEqual({k: doc[k] for k in arch.meta}, arch.meta)
+        self.assertEqual(json.dumps(arch.index()), json.dumps(doc))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            bnwt.main(["info", "--url", arch.r.base, "--cache-dir", os.path.join(arch.r.base, "c"),
+                       "--release", arch.r.release])
+        self.assertTrue(out.getvalue().startswith(json.dumps({"archive": "base", "index": doc}, indent=1) + "\n"))
+
+    def test_a_table_it_cannot_read_is_unavailable(self):
+        with self.assertRaises(bnwt.Unavailable):
+            self.archive([{"first": 1, "last": 2}])         # (no file name)
+
+
 @unittest.skipUnless(HAVE, "native module older than bnwt.NATIVE")
 class Archives(unittest.TestCase):
     BBOX = "10.4151,46.5136,10.4809,46.5588"         # (3 x 3 cells round CX, CY)
@@ -267,7 +370,6 @@ class Archives(unittest.TestCase):
         self.build("b")
         self.assertGreater(self.fake.calls, calls)
         self.assertEqual(self.blob(a), self.blob(b))
-        import json
         man = json.loads(Path(b, "base.c1.manifest.json").read_text())
         self.assertEqual(man["release"], overture.RELEASE)
         self.assertEqual(man["licence"]["licence"], "ODbL-1.0")
@@ -321,7 +423,6 @@ class Archives(unittest.TestCase):
     def test_shard_parts_assembled_from_records(self):
         """Each shard (its own --work, as separate CI jobs) writes its parts and a record; the index comes from the
         records alone; the shards are contiguous runs of the units (an empty shard: no parts, still a record)."""
-        import json
         out = os.path.join(self.tmp, "sp")
         common = ["--archive", "base", "--bbox", self.BBOX, "--out", out, "--jobs", "1", "--cache-dir", self.tmp,
                   "--unit-zoom", "13", "--part-mb", "0.003"]

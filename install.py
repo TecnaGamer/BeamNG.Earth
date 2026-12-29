@@ -664,6 +664,9 @@ def freeze_cliff_choice(user_dir, settings=None, env=None):
         if server not in sys.path:
             sys.path.insert(0, server)
         import cliffsettings
+        if settings is None and "BNE_CLIFFS" not in env and cliffsettings.CHOICES_ENV not in env:
+            from experimental import read_settings
+            settings = read_settings(user_dir)
         return cliffsettings.frozen_env(dict(env, BNGE_USER_DIR=user_dir), settings)
     except Exception:
         env["BNGEARTH_CLIFF_CHOICES"] = "{}"        # (cliffsettings.CHOICES_ENV: the defaults; env is canonical: a
