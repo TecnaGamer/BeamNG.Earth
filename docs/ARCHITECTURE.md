@@ -838,16 +838,18 @@ in 2026-10-10-weather-probe-results.md.
 - Before each start the stamp is deleted, and before a start with the flag the old store too (`pipelinecache.vk.db` stays; the
   game would not read the store and writes it anew when it ends). So a store that is there after the session was written in
   it: no file time is needed to show that. For the first 20 s it is only set aside (`shaders.vk.db.bnge-aside`): when our start fails and
-  Steam starts the game instead, it is put back. After a session that ended badly there is no store: our next start has the flag as
+  Steam starts the game instead, it is put back (also one left there by a launcher that was ended, as long as there is no newer one).
+  A start that finds nothing set aside any more after its 20 s records nothing: a second launcher gave the old store back. After a session that ended badly there is no store: our next start has the flag as
   always, a start by Steam or Proton builds the shaders once instead of reading a store of before the change.
 - The stamp is written after a start only if the game ended with code 0, its log (read whole, up to 64 MB) is this session's, has one start
-  line and ends with its own shutdown, no other game was seen, no mod was switched, added or removed meanwhile (`mods/db.json`
+  line and ends with its own shutdown, the store is not older than that log, no other game was seen (asked once after the walk
+  before the start, at every look of the wait, at the end; one query of the processes a look, as without the check), no mod was switched, added or removed meanwhile (`mods/db.json`
   written once, at the mods' start-up) and the same walk gives the same digest. It is written last, after BeamMP and the
   world server were stopped. Any doubt or error: the flag, as before.
   `BNGE_SHADER_STAMP=off` always passes it. The start's "Shader cache" line says which way and why.
 - Always the flag, no stamp and nothing touched: `temp`, `temp/shaders`, the store or the stamp is a link or no plain file or folder
-  (another profile's game could write that store). Also the flag: the folder the game uses (`current` in its `-userpath`) is not the one
-  the launcher looks at; a link in the game folder, `mods` or to a shader leads over a further link (a plain link to
+  (another profile's game could write that store), or the folder the game uses (`current` in its `-userpath`) is not the one
+  the launcher looks at. Also the flag: a link in the game folder, `mods` or to a shader leads over a further link (a plain link to
   a folder on another disk is fine); something to be read is a pipe, a device or over 16 MB.
 - `skypatch.apply` while a game is open: that game writes the old sky back into the store when it ends; the patch changed the digest,
   so our next native start has the flag (a start by Steam, Proton or Windows may show the old sky, as before). It sets the stores

@@ -31,15 +31,17 @@ fn limits(seconds: f64) -> core::Limits {
 #[pyclass(frozen)]
 struct ShaderStampBefore(core::Before);
 
+/// alone() -> no other game runs, asked once. (proven, why, an old store lies set aside, what the end is compared with)
 #[pyfunction]
 fn shader_stamp_begin(
     py: Python<'_>,
     what: Inputs,
-    alone: bool,
+    alone: Py<PyAny>,
     seconds: f64,
-) -> (bool, String, Option<ShaderStampBefore>) {
+) -> (bool, String, bool, Option<ShaderStampBefore>) {
+    let alone = || Python::attach(|py| alone.call0(py)?.extract(py)).unwrap_or(false);
     let s = py.detach(|| core::begin(&inputs(what), alone, limits(seconds)));
-    (s.proven, s.why, s.before.map(ShaderStampBefore))
+    (s.proven, s.why, s.aside, s.before.map(ShaderStampBefore))
 }
 
 /// None: recorded. Else why not.
@@ -61,9 +63,10 @@ fn shader_stamp_forget(user: PathBuf) -> PyResult<()> {
     Ok(core::forget(&user)?)
 }
 
-/// Some seconds after the spawn: the game runs, or it does not and Steam starts it instead.
+/// Some seconds after the spawn: the game runs, or it does not and Steam starts it instead. False: another start gave the
+/// old store back meanwhile.
 #[pyfunction]
-fn shader_stamp_started(user: PathBuf, runs: bool) -> PyResult<()> {
+fn shader_stamp_started(user: PathBuf, runs: bool) -> PyResult<bool> {
     Ok(core::started(&user, runs)?)
 }
 

@@ -7,8 +7,8 @@
 //!
 //! Who wrote the store is never argued from file times: before a start with the flag the old store is taken away
 //! (begin), so a store that is there after the session was written in it; a start without the flag began with a store
-//! proven good. What is left to show at the end is that the game's files, the mods and the game itself were the same
-//! all through the session.
+//! proven good. (One time is looked at, only to refuse: a store older than the game's own start.) What is left to show
+//! at the end is that the game's files, the mods and the game itself were the same all through the session.
 use sha2::{Digest, Sha256};
 use std::ffi::OsStr;
 use std::fmt::Write as _;
@@ -41,6 +41,8 @@ const BYTES_MAX: u64 = 16 << 20;
 const STAMP_MAX: u64 = 4096;
 /// The game's log: 0.1 to 1.1 MB in the sessions kept so far; a long one full of errors must fit too.
 const LOG_MAX: u64 = 64 << 20;
+/// A file is read in pieces of this size, the time looked at after each.
+const PIECE: u64 = 1 << 20;
 /// The game writes mods/db.json at the end of its mod start-up; 0 to 1 s after the log line in 34 kept sessions.
 const MOD_WRITE_S: f64 = 5.;
 
@@ -77,11 +79,15 @@ pub struct Before {
     digest: [u8; 32],
     log: Option<String>,
     previous_log: Option<String>,
+    /// The start has the flag, so no store was there.
+    empty: bool,
 }
 
 pub struct Start {
     pub proven: bool,
     pub why: String,
+    /// An old store lies set aside: started must be told how the start went.
+    pub aside: bool,
     pub before: Option<Before>,
 }
 
@@ -216,27 +222,32 @@ fn open_plain(path: &Path) -> io::Result<File> {
     Ok(f)
 }
 
+fn in_time(until: Instant) -> io::Result<()> {
+    if Instant::now() > until {
+        return Err(other("too slow"));
+    }
+    Ok(())
+}
+
 /// A whole small file.
-fn read_plain(path: &Path, max: u64) -> io::Result<Vec<u8>> {
+fn read_plain(path: &Path, max: u64, until: Instant) -> io::Result<Vec<u8>> {
     let mut out = Vec::new();
-    open_plain(path)?.take(max + 1).read_to_end(&mut out)?;
+    let mut f = open_plain(path)?.take(max + 1);
+    while f.by_ref().take(PIECE).read_to_end(&mut out)? > 0 {
+        in_time(until)?;
+    }
     if out.len() as u64 > max {
         return Err(other(format!("{} is too large", path.display())));
     }
     Ok(out)
 }
 
-fn remove(path: &Path) -> io::Result<()> {
-    match fs::remove_file(path) {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
-        _ => Ok(()),
-    }
-}
-
-fn rename(from: &Path, to: &Path) -> io::Result<()> {
-    match fs::rename(from, to) {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
-        _ => Ok(()),
+/// What was done to a file; false: it was not there.
+fn was_there(done: io::Result<()>) -> io::Result<bool> {
+    match done {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
     }
 }
 
@@ -315,10 +326,7 @@ impl Walk {
             .left
             .checked_sub(1)
             .ok_or_else(|| other("too many files"))?;
-        if Instant::now() > self.until {
-            return Err(other("too slow"));
-        }
-        Ok(())
+        in_time(self.until)
     }
 
     fn stat(&mut self, tag: &[u8], rel: &[u8], m: &Metadata) -> io::Result<()> {
@@ -353,7 +361,7 @@ impl Walk {
         }
         self.stat(b"file", rel, m)?;
         if bytes {
-            let text = read_plain(path, BYTES_MAX)?;
+            let text = read_plain(path, BYTES_MAX, self.until)?;
             self.item(&[b"bytes", &text]);
         }
         Ok(())
@@ -368,6 +376,7 @@ impl Walk {
         take: Take,
         depth: usize,
     ) -> io::Result<()> {
+        in_time(self.until)?;
         if depth > DEPTH {
             return Err(other("folders too deep"));
         }
@@ -439,8 +448,8 @@ impl Walk {
     }
 }
 
-fn json(path: &Path) -> io::Result<Option<serde_json::Value>> {
-    match read_plain(path, BYTES_MAX) {
+fn json(path: &Path, until: Instant) -> io::Result<Option<serde_json::Value>> {
+    match read_plain(path, BYTES_MAX, until) {
         Ok(b) => serde_json::from_slice(&b)
             .map(Some)
             .map_err(io::Error::other),
@@ -451,8 +460,8 @@ fn json(path: &Path) -> io::Result<Option<serde_json::Value>> {
 
 /// The mods the player (or BeamMP) switched off: the game mounts every other one. The rest of the list is made from
 /// the files themselves, at each start.
-fn mods_off(user: &Path) -> io::Result<Vec<String>> {
-    let Some(list) = json(&user.join("mods/db.json"))? else {
+fn mods_off(user: &Path, until: Instant) -> io::Result<Vec<String>> {
+    let Some(list) = json(&user.join("mods/db.json"), until)? else {
         return Ok(vec![]);
     };
     let unclear = || other("mods/db.json not understood");
@@ -472,16 +481,17 @@ fn mods_off(user: &Path) -> io::Result<Vec<String>> {
 }
 
 /// The game's "all mods off after an update", which db.json does not show.
-fn all_mods_off(user: &Path) -> io::Result<bool> {
-    let settings = json(&user.join("settings/settings.json"))?;
+fn all_mods_off(user: &Path, until: Instant) -> io::Result<bool> {
+    let settings = json(&user.join("settings/settings.json"), until)?;
     Ok(settings
         .is_some_and(|s| s.get("disableModsAfterUpdate") == Some(&serde_json::Value::Bool(true))))
 }
 
 /// The game uses the folder "current" in its -userpath, whatever the launcher takes for its user folder (one of an older
 /// game version, a folder of the player's own, a -userpath in Steam's launch options). It must be the folder looked at.
-fn game_uses(i: &Inputs, user: &Path, w: &mut Walk) -> io::Result<()> {
-    let mut named = false;
+fn game_uses(i: &Inputs) -> io::Result<Vec<PathBuf>> {
+    let user = fs::canonicalize(&i.user)?;
+    let mut all = Vec::new();
     let mut words = i.words.iter();
     while let Some(word) = words.next() {
         if !word
@@ -501,14 +511,12 @@ fn game_uses(i: &Inputs, user: &Path, w: &mut Walk) -> io::Result<()> {
                 used.display()
             )));
         }
-        w.link(&used, b"current")?;
-        named = true;
+        all.push(used);
     }
-    if named {
-        Ok(())
-    } else {
-        Err(other("which user folder the game uses is not known"))
+    if all.is_empty() {
+        return Err(other("which user folder the game uses is not known"));
     }
+    Ok(all)
 }
 
 /// One digest of everything that feeds the store.
@@ -520,7 +528,9 @@ pub fn digest(i: &Inputs, limits: Limits) -> io::Result<[u8; 32]> {
         w.item(&[b"folder", &raw(p.as_os_str())]);
     }
     w.link(&i.game, b"game")?;
-    game_uses(i, &user, &mut w)?;
+    for used in game_uses(i)? {
+        w.link(&used, b"current")?;
+    }
     for word in &i.words {
         w.item(&[b"word", word]);
     }
@@ -537,7 +547,7 @@ pub fn digest(i: &Inputs, limits: Limits) -> io::Result<[u8; 32]> {
         w.root(&i.game.join(name), format!("game/{name}").as_bytes(), names)?;
     }
     for rel in &i.patched {
-        match read_plain(&i.game.join(rel), BYTES_MAX) {
+        match read_plain(&i.game.join(rel), BYTES_MAX, w.until) {
             Ok(text) => w.item(&[b"patched", rel.as_bytes(), &text]),
             Err(e) if e.kind() == io::ErrorKind::NotFound => w.item(&[b"absent", rel.as_bytes()]),
             Err(e) => return Err(e),
@@ -573,10 +583,11 @@ pub fn digest(i: &Inputs, limits: Limits) -> io::Result<[u8; 32]> {
             w.root(&own, b"own", Take::Shaders { bytes: true })?;
         }
     }
-    for name in mods_off(&i.user)? {
+    for name in mods_off(&i.user, w.until)? {
         w.item(&[b"off", name.as_bytes()]);
     }
-    w.item(&[b"all off", &[u8::from(all_mods_off(&i.user)?)]]);
+    let all_off = all_mods_off(&i.user, w.until)?;
+    w.item(&[b"all off", &[u8::from(all_off)]]);
     Ok(w.hash.finalize().into())
 }
 
@@ -613,53 +624,55 @@ fn header(path: &Path) -> io::Result<Option<String>> {
 /// Take the stamp away for good: a start that ends in any other way than well leaves none behind.
 pub fn forget(user: &Path) -> io::Result<()> {
     plain_places(user)?;
-    remove(&user.join(STAMP))
+    was_there(fs::remove_file(user.join(STAMP))).map(drop)
 }
 
-/// Some seconds after the spawn. runs: the game is there, so the store of before is not needed any more. Not: the
-/// start failed, and the game started by Steam instead finds its store as if we had not been here.
-pub fn started(user: &Path, runs: bool) -> io::Result<()> {
+/// Some seconds after the spawn, for a start whose begin said aside. runs: the game is there, so the store of before is
+/// not needed any more. Not: the start failed, and the game started by Steam instead finds its store as if we had not
+/// been here. False: no store lay aside any more. Another start gave it back, so one that is there is not surely ours.
+/// (That a store is there already says nothing: the game writes it as soon as a level is loaded.)
+pub fn started(user: &Path, runs: bool) -> io::Result<bool> {
     plain_places(user)?;
     let (store, aside) = (user.join(STORE), user.join(ASIDE));
-    if !runs && entry_itself(&store)?.is_none() {
-        return rename(&aside, &store);
-    }
-    remove(&aside)
+    was_there(if !runs && entry_itself(&store)?.is_none() {
+        fs::rename(&aside, &store)
+    } else {
+        fs::remove_file(&aside)
+    })
 }
 
 /// Just before the spawn: is the store proven, and what the end is compared with. alone: no other game runs now.
 /// Not proven (the flag is passed: the game would not read the store): the old store is taken away. A start that could
 /// not do that, or not check everything, has nothing to be compared with, so its end records nothing.
-pub fn begin(i: &Inputs, alone: bool, limits: Limits) -> Start {
+pub fn begin(i: &Inputs, alone: impl FnOnce() -> bool, limits: Limits) -> Start {
     let flag = |why: String| Start {
         proven: false,
         why,
+        aside: false,
         before: None,
     };
-    if let Err(e) = plain_places(&i.user) {
+    // (first of all: nothing is touched in a folder the game does not use)
+    if let Err(e) = plain_places(&i.user).and_then(|()| game_uses(i)) {
         return flag(format!("the shader store's place cannot be used ({e})"));
     }
-    let stamp = read_plain(&i.user.join(STAMP), STAMP_MAX);
-    if let Err(e) = remove(&i.user.join(STAMP)) {
+    let stamp = read_plain(&i.user.join(STAMP), STAMP_MAX, Instant::now() + limits.time);
+    if let Err(e) = forget(&i.user) {
         return flag(format!("the last start's record cannot be removed ({e})"));
     }
-    if !alone {
+    let digest = digest(i, limits);
+    // (after the walk, which can take seconds, and before the store is looked at: a game begun meanwhile is seen, and what
+    // one that ended meanwhile wrote shows as a change)
+    if !alone() {
         return flag("another game seems to be running".into());
     }
     let look = || -> io::Result<_> {
-        let log = header(&i.user.join(LOG))?;
-        let previous_log = header(&i.user.join(PREVIOUS_LOG))?;
-        // (the store first: whatever is written while the files are read shows as a change)
-        let store = store(&i.user)?;
-        let digest = digest(i, limits)?;
-        Ok((
-            store,
-            Before {
-                digest,
-                log,
-                previous_log,
-            },
-        ))
+        let before = Before {
+            digest: digest?,
+            log: header(&i.user.join(LOG))?,
+            previous_log: header(&i.user.join(PREVIOUS_LOG))?,
+            empty: true,
+        };
+        Ok((store(&i.user)?, before))
     };
     let (why, before) = match look() {
         Err(e) => (Some(format!("not everything could be checked ({e})")), None),
@@ -676,17 +689,20 @@ pub fn begin(i: &Inputs, alone: bool, limits: Limits) -> Start {
         return Start {
             proven: true,
             why: "nothing that feeds the game's shader store changed since the last start that ended well".into(),
-            before,
+            aside: false,
+            before: before.map(|b| Before { empty: false, ..b }),
         };
     };
+    // (one left there by a launcher that was ended stays until there is a newer one: this start may still give it back)
     let (store, aside) = (i.user.join(STORE), i.user.join(ASIDE));
-    if let Err(e) = remove(&aside).and_then(|()| rename(&store, &aside)) {
-        return flag(format!("{why}; the old store cannot be removed ({e})"));
-    }
-    Start {
-        proven: false,
-        why,
-        before,
+    match was_there(fs::rename(&store, &aside)).and_then(|_| entry_itself(&aside)) {
+        Err(e) => flag(format!("{why}; the old store cannot be removed ({e})")),
+        Ok(old) => Start {
+            proven: false,
+            why,
+            aside: old.is_some(),
+            before,
+        },
     }
 }
 
@@ -823,7 +839,7 @@ fn write_stamp(user: &Path, text: &str) -> io::Result<()> {
     // (a power cut must not leave a stamp for a store that never reached the disk)
     open_plain(&user.join(STORE))?.sync_all()?;
     let tmp = user.join(format!("{STAMP}.bnge-tmp"));
-    remove(&tmp)?; // (left over; a link itself goes, not what it points to)
+    was_there(fs::remove_file(&tmp))?; // (left over; a link itself goes, not what it points to)
     let mut f = File::create_new(&tmp)?;
     f.write_all(text.as_bytes())
         .and_then(|()| f.sync_all())
@@ -857,6 +873,9 @@ pub fn end(
         .map_err(|e| format!("the shader store cannot be read ({e})"))?
         .ok_or("the game left no shader store")?;
     let (start, ready) = session(&i.user, before)?;
+    if before.empty && now.changed < i128::from(start) * SECOND {
+        return Err("the shader store is older than the game's start".into());
+    }
     mods_quiet(&i.user, start, ready)?;
     match digest(i, limits) {
         Ok(d) if d == before.digest => (),

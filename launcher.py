@@ -1680,7 +1680,7 @@ class ShaderStore:
     def __init__(self, user_dir):
         self.user_dir, self.left_out, self.why = user_dir, False, "nothing was checked"
         self._what = self._before = self._proc = None
-        self._games, self._other, self._aside = set(), False, False
+        self._games, self._spoilt, self._aside = set(), None, False
 
     @staticmethod
     def _native():
@@ -1703,9 +1703,8 @@ class ShaderStore:
                          if k in (*STEER_VARS, "LD_LIBRARY_PATH") or k.startswith("VK_"))
             self._what = (os.path.dirname(os.path.dirname(exe)), self.user_dir, install.MOD_NAME,
                           list(skypatch.PATCHED), [*gpu, "", *prefix, exe, "", *options], libs)
-            self.left_out, self.why, self._before = native.shader_stamp_begin(
-                self._what, game_alive() is False, SHADER_WALK_S)
-            self._aside = not self.left_out
+            self.left_out, self.why, self._aside, self._before = native.shader_stamp_begin(
+                self._what, lambda: game_alive() is False, SHADER_WALK_S)
         except Exception as e:      # (never in the way of a start)
             self.left_out, self.why = False, f"the check failed ({type(e).__name__}: {e})"
         return self.left_out
@@ -1715,20 +1714,27 @@ class ShaderStore:
         back to its place: Steam then starts the game without the flag, as if this launcher had not tried."""
         runs = proc is not None and proc.poll() is None
         self._proc = proc if runs else None
-        if self._aside:
+        if self._aside:         # (else it is not ours to put back: another start's, whose game runs)
             self._aside = False
             try:
-                self._native().shader_stamp_started(self.user_dir, runs)
-            except Exception:       # (its place is a link: nothing was taken away. Else the game builds its shaders)
-                pass
+                if not self._native().shader_stamp_started(self.user_dir, runs):
+                    self._spoilt = "another start gave the old store back meanwhile"
+            except Exception as e:
+                self._spoilt = f"the old store cannot be removed ({e})"
+        if not runs:
+            self._before = None
 
     def alive(self):
-        """game_alive for wait_for_game. Notes a game that is not this start's (it could write this store too): one there
-        after ours has ended, or two at once at two looks (a process just splitting off is no second game)."""
+        """game_alive for wait_for_game. When this start may be recorded, it notes a game that is not this start's (it could
+        write this store too): one there after ours has ended, or two at once at two looks (a process just splitting off
+        is no second game). One query of the processes a look, as game_alive (on Windows it is two programs)."""
+        if self._before is None:
+            return game_alive()
+        pids = game_pids()
+        seen, games = _game_lifecycle().game_alive(pids, game_connected), set(pids or ())
         over = self._proc is not None and self._proc.poll() is not None
-        seen, games = game_alive(), set(game_pids() or ())
         if (over and seen is not False) or len(games & self._games) > 1:
-            self._other = True
+            self._spoilt = "another game ran meanwhile"
         self._games = games
         return seen
 
@@ -1738,7 +1744,7 @@ class ShaderStore:
         if proc is None or before is None:
             return
         try:
-            why = "another game ran meanwhile" if self._other else self._native().shader_stamp_end(
+            why = self._spoilt or self._native().shader_stamp_end(
                 self._what, before, proc.poll(), game_alive() is False, SHADER_WALK_END_S)
         except Exception as e:
             why = f"{type(e).__name__}: {e}"

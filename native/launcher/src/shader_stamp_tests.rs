@@ -18,6 +18,10 @@ thread_local! {
     pub static NO_TIMES: Cell<bool> = const { Cell::new(false) };
 }
 
+fn far() -> Instant {
+    Instant::now() + LIMITS.time
+}
+
 struct Folder(PathBuf);
 
 impl Folder {
@@ -361,9 +365,14 @@ fn the_folder_the_game_uses_is_the_one_looked_at() {
         symlink(to, &current).unwrap();
     };
     point("../other/current");
+    let kept = [STORE, STAMP].map(|p| f.text(&format!("user/{p}")));
     let s = f.begin();
     assert!(!s.proven && s.before.is_none());
     assert!(s.why.contains("another user folder"), "{}", s.why);
+    assert!(f.there(&format!("user/{STAMP}")) && f.there(&format!("user/{STORE}")));
+    let now = [STORE, STAMP].map(|p| f.text(&format!("user/{p}")));
+    assert_eq!(kept, now, "not a folder of this game: nothing touched");
+    assert!(!s.aside);
     point("../user");
     let s = f.start(true);
     point("../other/current");
@@ -477,13 +486,46 @@ fn links_are_followed_and_a_loop_or_too_much_is_an_error() {
 }
 
 #[test]
+fn the_time_is_looked_at_for_every_entry_and_every_piece_of_a_file() {
+    let f = Folder::new();
+    let (user, rel) = (f.path("user"), "user/mods/unpacked/own/shaders/own/p.hlsl");
+    let big = File::create(f.path(rel)).unwrap();
+    big.set_len(PIECE * 2).unwrap();
+    let meta = big.metadata().unwrap();
+    // (the folder was listed in time, then the time was over)
+    let mut w = Walk::new(LIMITS);
+    w.until = Instant::now();
+    std::thread::sleep(Duration::from_millis(2));
+    for (case, got) in [
+        (
+            "an entry",
+            w.entry(&f.path(rel), b"p", meta.file_type(), Take::Everything, 0),
+        ),
+        (
+            "a list of which nothing is wanted",
+            w.folder(&f.path("base"), b"b", Take::Everything, 0, &["current"]),
+        ),
+        (
+            "our shader's bytes",
+            w.file(&f.path(rel), b"p", &meta, true),
+        ),
+        ("the mod list", {
+            f.write("user/mods/db.json", "{}");
+            mods_off(&user, w.until).map(drop)
+        }),
+    ] {
+        assert_eq!(got.expect_err(case).to_string(), "too slow", "{case}");
+    }
+}
+
+#[test]
 fn mod_list_counts_only_what_is_off() {
     let f = Folder::new();
     let list = |text: &str| {
         f.write("user/mods/db.json", text);
-        mods_off(&f.path("user"))
+        mods_off(&f.path("user"), far())
     };
-    assert!(mods_off(&f.path("user")).unwrap().is_empty());
+    assert!(mods_off(&f.path("user"), far()).unwrap().is_empty());
     assert!(list(r#"{"header":{},"mods":[]}"#).unwrap().is_empty());
     assert!(
         list(r#"{"mods":{"a":{"active":true,"dateAdded":1},"b":{}}}"#)
@@ -532,7 +574,7 @@ fn now() -> i64 {
 impl Folder {
     fn begin(&self) -> Start {
         std::thread::sleep(Duration::from_millis(20)); // (a file's time moves in steps of a few ms)
-        begin(&self.inputs(), true, LIMITS)
+        begin(&self.inputs(), || true, LIMITS)
     }
     fn end(&self, s: &Start) -> Result<(), String> {
         std::thread::sleep(Duration::from_millis(20));
@@ -613,7 +655,7 @@ impl Folder {
 fn a_good_end_proves_the_next_start() {
     let f = Folder::new();
     let s = f.begin();
-    assert!(!s.proven);
+    assert!(!s.proven && !s.aside, "no store was there to set aside");
     f.play(&s);
     f.write_store();
     f.end(&s).unwrap();
@@ -669,7 +711,7 @@ fn a_store_there_at_the_end_was_written_in_the_session() {
         ("another game", LIMITS, false, false),
     ] {
         f.write_store();
-        let s = begin(&f.inputs(), alone, limits);
+        let s = begin(&f.inputs(), || alone, limits);
         assert!(!s.proven && s.before.is_none(), "{case}");
         assert_ne!(f.there(&db), gone, "{case}");
     }
@@ -708,11 +750,21 @@ fn the_old_store_comes_back_only_when_the_start_failed() {
     f.begin();
     started(&user, true).unwrap();
     assert!(!f.there(&db) && !f.there(&aside));
-    // one left over by a launcher that was ended is never given back
+    // one left over by a launcher that was ended, with no newer one there: this start's to give back too
+    // (it was thrown away before; Steam's game then built every shader, though its own store of before was at hand)
     f.write(&aside, "older");
-    f.begin();
+    assert!(f.begin().aside);
+    assert_eq!(f.text(&aside), "older");
     started(&user, false).unwrap();
-    assert!(!f.there(&db) && !f.there(&aside));
+    assert_eq!(f.text(&db), "older");
+    // a newer one takes its place
+    f.write(&aside, "older");
+    f.write(&db, "newer");
+    f.begin();
+    assert!(!f.there(&db));
+    assert_eq!(f.text(&aside), "newer");
+    started(&user, true).unwrap();
+    assert!(!f.there(&aside));
     // nor put over one the game wrote meanwhile
     f.write(&db, "old");
     f.begin();
@@ -726,6 +778,81 @@ fn the_old_store_comes_back_only_when_the_start_failed() {
     assert!(f.begin().proven);
     started(&user, false).unwrap();
     assert_eq!(f.text(&db), kept);
+}
+
+#[test]
+fn two_launchers_and_one_old_store() {
+    let f = Folder::new();
+    let (user, db) = (f.path("user"), format!("user/{STORE}"));
+    let changed = |text: &str| {
+        f.good();
+        f.write("user/mods/unpacked/own/shaders/own/p.hlsl", text);
+    };
+    // the second one sees the first one's game: nothing is its own to give back
+    changed("a");
+    assert!(f.begin().aside);
+    let second = begin(&f.inputs(), || false, LIMITS);
+    assert!(!second.aside && second.before.is_none());
+    // begun one right after the other, no game to be seen yet: either may give the old store back while the other one's
+    // game runs, and that one must learn of it
+    for (case, in_time) in [("before", true), ("after", false)] {
+        changed(case);
+        assert!(f.begin().aside && f.begin().aside);
+        if in_time {
+            assert!(started(&user, false).unwrap());
+            assert!(f.there(&db), "the failed one's Steam start has it");
+            assert!(
+                !started(&user, true).unwrap(),
+                "so the other records nothing"
+            );
+        } else {
+            assert!(started(&user, true).unwrap());
+            assert!(!started(&user, false).unwrap());
+            assert!(!f.there(&db), "gone for good, no old store beside a game");
+        }
+    }
+}
+
+#[test]
+fn another_game_is_looked_for_after_the_walk() {
+    let f = Folder::new();
+    let db = format!("user/{STORE}");
+    // begun during the walk
+    f.good();
+    let kept = f.text(&db);
+    let s = begin(&f.inputs(), || false, LIMITS);
+    assert!(!s.proven && s.before.is_none() && !s.aside);
+    assert_eq!(f.text(&db), kept, "that game's");
+    // ended during the walk, its store written
+    f.good();
+    let ended = || {
+        std::thread::sleep(Duration::from_millis(20));
+        f.write_store();
+        true
+    };
+    let s = begin(&f.inputs(), ended, LIMITS);
+    assert!(s.why.contains("shader store changed"), "{}", s.why);
+    assert!(s.aside && !f.there(&db));
+}
+
+#[test]
+fn a_store_older_than_the_games_own_start() {
+    let f = Folder::new();
+    let s = f.start(false);
+    f.write_store();
+    std::thread::sleep(Duration::from_millis(1100)); // (the log's time has no fraction)
+    let play = || {
+        let ready = READY.replace("10.0", "0.1");
+        f.log(&format!("{}{ready}{SHUTDOWN}", f.title(0)));
+        f.write("user/mods/db.json", r#"{"mods":{}}"#);
+    };
+    play();
+    f.refused(&s, "older than the game's start", "somebody else's");
+    // proven at the start and not written since: always older
+    let s = f.start(true);
+    std::thread::sleep(Duration::from_millis(1100));
+    play();
+    f.end(&s).unwrap();
 }
 
 #[test]
@@ -1008,7 +1135,7 @@ fn how_the_process_ended() {
         assert!(!f.begin().proven);
     }
     f.good();
-    let s = begin(&f.inputs(), false, LIMITS);
+    let s = begin(&f.inputs(), || false, LIMITS);
     assert!(
         !s.proven && s.before.is_none(),
         "another game runs before the start"
