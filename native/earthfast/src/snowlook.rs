@@ -75,6 +75,10 @@ const BAY_LEVELS: [f64; 4] = [0.1, 0.2, 0.3, 0.4];
 const PACK_RES: f64 = 1.0 / 250.0;
 /// The same share from which the pack's water is a lake at all (still water: its ice is drawn), and wholly so.
 const PACK_LAKE: (f64, f64) = (0.3, 0.5);
+/// The cell's own share from which its water can be a lake's at all, and wholly so; and how much greener than blue (G - B,
+/// 0..1) the photo of a lake is at most, and where no lake is (pack_water) [guess; round 4's look check].
+const LAKE_SOME: (f64, f64) = (0.05, 0.1);
+const LAKE_GB: (f64, f64) = (0.03, 0.06);
 /// How white a lake is by its share frozen (snowice.rs: 2, 4, 6, 8 eighths from 2, 5, 10 and 15 cm of ice): a smooth
 /// step from 0 to this. The share is a thickness, not an area: from 10 cm the lake is closed and carries the snow
 /// that lies beside it (winter Sentinel-2: Gull Lake, Lake Sils as white as the fields); thinner ice stays darker.
@@ -1009,24 +1013,42 @@ fn bil(g: &ArrayView2<f64>, fy: f64, fx: f64) -> f64 {
     (g[[j0, i0]] * (1.0 - wx) + g[[j0, i1]] * wx) * (1.0 - wy) + (g[[j1, i0]] * (1.0 - wx) + g[[j1, i1]] * wx) * wy
 }
 
-/// A texel's water by the water share pack: (how far it is water, how far its body is still water), 0..1 each. Water where
-/// the cell is mostly water (share) and the photo no brighter than water and not lush green (ok: a muddy river is
-/// grey-brown in the USGS mosaic), or partly water and the photo dark blue (hue); and in a river narrower than the pack's
-/// 445 m cells: water within a cell of here (near), where the photo is smooth (cvar) and darker than the ground round it
-/// (rel): the Mississippi through Minneapolis, its cells 0.3-0.5 water. Still by its body alone (WaterShare.body: the 3 x 3
-/// cells round it, about 1.3 km, so a lake's rim and a reservoir whose level moves are still water, a river 200 m wide is
-/// not; a wide lake's arms and bays, ponds), never by the photo.
-fn pack_water(share: f64, near: f64, body: f64, ok: f64, hue: f64, cvar: f64, rel: f64) -> (f64, f64) {
-    let river = smooth(near, 0.15, 0.35) * ok * (1.0 - smooth(cvar, 0.05, 0.10)) * (1.0 - smooth(rel, 0.85, 1.0));
-    let water = (smooth(share, 0.2, 0.45) * ok).max(hue * smooth(share, 0.05, 0.2)).max(river);
-    (water, smooth(body, PACK_LAKE.0, PACK_LAKE.1))
+/// A texel's water by the water share pack: (how far it is water, how far a frozen lake would cover it, how far its body is
+/// still water), 0..1 each. Water where the cell is mostly water (share) and the photo no brighter than water and not lush
+/// green (ok: a muddy river is grey-brown in the USGS mosaic), or partly water and the photo dark blue (hue); and in a
+/// river narrower than the pack's 445 m cells: water within a cell of here (near), where the photo is smooth (cvar) and
+/// darker than the ground round it (rel): the Mississippi through Minneapolis, its cells 0.3-0.5 water.
+/// Under ice a lake's green water is white too (algae, a pond the summer photo has as dark as a wood): all that is no
+/// brighter than water (dim), its green no more than LAKE_GB above its blue. Open it keeps the photo's look, as before.
+/// Still by its body alone (WaterShare.body: the 3 x 3 cells round it, about 1.3 km, so a lake's rim and a reservoir whose
+/// level moves are still water, a river 200 m wide is not; a wide lake's arms and bays, ponds), never by the photo; but
+/// not where the cell has next to no water itself (LAKE_SOME): what is dark and smooth there is a brook or a wood's shade.
+fn pack_water(share: f64, near: f64, body: f64, ph: &WaterPhoto) -> (f64, f64, f64) {
+    let ok = ph.dim * (1.0 - smooth(ph.gr, 0.03, 0.08));
+    let river = smooth(near, 0.15, 0.35) * ok * (1.0 - smooth(ph.cvar, 0.05, 0.10)) * (1.0 - smooth(ph.rel, 0.85, 1.0));
+    let mostly = smooth(share, 0.2, 0.45);
+    let water = (mostly * ok).max(ph.hue * smooth(share, 0.05, 0.2)).max(river);
+    let lake = water.max(mostly * ph.dim * (1.0 - smooth(ph.gb, LAKE_GB.0, LAKE_GB.1)));
+    (water, lake, smooth(body, PACK_LAKE.0, PACK_LAKE.1) * smooth(share, LAKE_SOME.0, LAKE_SOME.1))
 }
 
-/// A texel's water as (ice under snow, open water), by how far its body is still water and that frozen: all of it is one or
-/// the other. What is not water is land, and takes the snow beside it.
-fn water_split(water: f64, still: f64, ice: f64) -> (f64, f64) {
+/// What a texel's photo says of water: no brighter than it (dim), dark blue (hue), G - R, G - B (0..1), the texture (cvar)
+/// and the value beside the ground's round it (rel).
+struct WaterPhoto {
+    dim: f64,
+    hue: f64,
+    gr: f64,
+    gb: f64,
+    cvar: f64,
+    rel: f64,
+}
+
+/// A texel's water as (ice under snow, open water): how far it is water open, and how far (at least that) a frozen lake,
+/// by how far its body is still water and that frozen. No part of it is both, and none is left out: what is water and not
+/// open is ice. What is neither is land, and takes the snow beside it.
+fn water_split(water: f64, lake: f64, still: f64, ice: f64) -> (f64, f64) {
     let frozen = still * ice;
-    (water * frozen, water * (1.0 - frozen))
+    (lake * frozen, water * (1.0 - frozen))
 }
 
 /// Everything a texture's snow needs: its square in the frame, the height grid, the geodetic grid over the square,
@@ -1406,18 +1428,19 @@ impl SnowLook {
                 // (0..1, the sea's share taken off); what is frozen of it is the lake's state alone (water_split)
                 let sea_at = |known: f64| known.max(1.0 - smooth(hl(8), p.sea_h.0, p.sea_h.1));
                 let hue = || water_hue(ri, gi, bi) * (1.0 - smooth(hl(4), p.water_slope.0, p.water_slope.1));
-                let (is_water, still) = if let Some(wm) = wmask {
+                let (water, lake, still) = if let Some(wm) = wmask {
                     // the map's water: authoritative where it is known
                     match wm[i * px + j] {
-                        WATER_MOVING | WATER_SEA => (1.0, 0.0),
-                        WATER_STILL => (1.0, 1.0),
-                        _ => (0.0, 0.0),
+                        WATER_MOVING | WATER_SEA => (1.0, 1.0, 0.0),
+                        WATER_STILL => (1.0, 1.0, 1.0),
+                        _ => (0.0, 0.0, 0.0),
                     }
                 } else if self.wsh.is_some() && hl(13) >= 0.0 {
                     // JRC's water share where the pack is had
-                    let ok = (1.0 - t_fv[mxi]) * (1.0 - smooth((g - r) * inv255, 0.03, 0.08));
-                    let (water, still) = pack_water(hl(13), hl(17), hl(15), ok, hue(), cvar, v / vml);
-                    (water, if water > 0.0 && still > 0.0 { still * (1.0 - sea_at(hl(14))) } else { 0.0 })
+                    let ph = WaterPhoto { dim: 1.0 - t_fv[mxi], hue: hue(), gr: (g - r) * inv255, gb: (cgg - cb) * inv255,
+                                          cvar, rel: v / vml };
+                    let (water, lake, still) = pack_water(hl(13), hl(17), hl(15), &ph);
+                    (water, lake, if lake > 0.0 && still > 0.0 { still * (1.0 - sea_at(hl(14))) } else { 0.0 })
                 } else {
                     // (the DEM's water only as part of a wide body: the water share round it, blurred over lake_r_m,
                     // so a quantized plateau a grid node or two wide never shows as a pale rectangle in a forest)
@@ -1425,11 +1448,13 @@ impl SnowLook {
                     let dem = flat_water(ri, gi, bi, hl(9)) * (1.0 - smooth(cvar, p.flat_cv.0, p.flat_cv.1)) * lake;
                     let water = hue().max(dem);
                     // open: the sea (by height) and moving water (a narrow body: a river, a canal)
-                    (water, if water > 0.0 && lake > 0.0 { lake * (1.0 - sea_at(0.0)) } else { 0.0 })
+                    (water, water, if water > 0.0 && lake > 0.0 { lake * (1.0 - sea_at(0.0)) } else { 0.0 })
                 };
                 // ice_w: frozen, snow-covered still water, flat and as bright as a field; open_w: open water under a winter
                 // sky, darker than the summer photo's
-                let (ice_w, open_w) = water_split(is_water, still, if still > 0.0 { ice() } else { 0.0 });
+                let frozen = if still > 0.0 { ice() } else { 0.0 };
+                let (ice_w, open_w) = water_split(water, lake, still, frozen);
+                let is_water = water + (lake - water) * (still * frozen);
                 let mut keep_mul = 1.0 - open_w;
                 // a crown (green, darker than the stand round it or simply dark): an evergreen one keeps most of its
                 // colour (near black under snow); a deciduous one is a bare crown over the snow, a light grey-brown

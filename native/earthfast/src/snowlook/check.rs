@@ -193,6 +193,17 @@ mod tests {
         (0..3).map(|ch| a[(i, j, ch)] as i32).max().unwrap()
     }
 
+    /// The pack's own share of water at each texel, as the kernel blends it.
+    fn shares_of(size: f64, v: &Array2<u8>) -> Array2<f64> {
+        let look = country(params(), size, v.clone(), (8, 8), Array2::from_elem((33, 33), 300.0));
+        let t = size / PX as f64;
+        Array2::from_shape_fn((PX, PX), |(i, j)| {
+            let (y, x) = (0.5 * size - (i as f64 + 0.5) * t, (j as f64 + 0.5) * t - 0.5 * size);
+            let lon = AT.1 + x / (111320.0 * AT.0.to_radians().dcos());
+            look.wsh.as_ref().unwrap().grid.at(AT.0 + y / 111320.0, lon).unwrap().0
+        })
+    }
+
     /// (the pack's cells whose middle texels f names)
     fn mean(a: &Array3<u8>, size: f64, f: impl Fn((usize, usize)) -> bool) -> f64 {
         let (mut sum, mut n) = (0.0, 0.0);
@@ -213,14 +224,17 @@ mod tests {
         let mut q = || r.next(1001) as f64 / 1000.0;
         for _ in 0..20000 {
             let (share, near, body) = (q(), q(), q());
-            let (water, still) = pack_water(share, near, body, q(), q(), q() * 0.3, q() * 1.5);
-            let other = pack_water(share, near, body, q(), q(), q() * 0.3, q() * 1.5);
-            assert_eq!(still, other.1, "a lake by its body, whatever the photo shows");
-            assert!((0.0..=1.0).contains(&water) && (0.0..=1.0).contains(&still));
-            let (ice, open) = water_split(water, still, q());
-            assert!(ice >= 0.0 && open >= 0.0 && (ice + open - water).abs() < 1e-12);
-            assert_eq!(water_split(water, 1.0, 1.0), (water, 0.0), "a frozen lake has no open water");
-            assert_eq!(water_split(water, 0.0, 1.0), (0.0, water), "a river no ice");
+            let mut photo = || WaterPhoto { dim: q(), hue: q(), gr: q() * 0.3 - 0.1, gb: q() * 0.3 - 0.1, cvar: q() * 0.3, rel: q() * 1.5 };
+            let (water, lake, still) = pack_water(share, near, body, &photo());
+            assert_eq!(still, pack_water(share, near, body, &photo()).2, "a lake by its body, whatever the photo shows");
+            assert!((0.0..=1.0).contains(&water) && (water..=1.0).contains(&lake) && (0.0..=1.0).contains(&still));
+            let frozen = q();
+            let (ice, open) = water_split(water, lake, still, frozen);
+            assert!(ice >= 0.0 && open >= 0.0 && ice + open <= 1.0 + 1e-12);
+            assert!(ice + open >= water - 1e-12, "water that is neither ice nor open");
+            assert!(open <= water && (still * frozen < 1.0 || open == 0.0));
+            assert_eq!(water_split(water, lake, 1.0, 1.0), (lake, 0.0), "a frozen lake has no open water");
+            assert_eq!(water_split(water, lake, 0.0, 1.0), (0.0, water), "a river no ice");
         }
     }
 
@@ -255,11 +269,12 @@ mod tests {
             let (open, frozen) = (draw(size, &v, 0, &img), draw(size, &v, 8, &img));
             let snow = mean(&frozen, size, |c| v[c] == 0) as i32;
             assert!(snow > 220, "{snow}");
-            let mut wet = 0;
+            let (mut wet, share) = (0, shares_of(size, &v));
             for i in 0..PX {
                 for j in 0..PX {
-                    // (as dark as open water is drawn: wholly water)
-                    if top(&open, i, j) * 2 < top(&img, i, j) {
+                    // (as dark as open water is drawn: wholly water; what a cell with less of it has is as likely a
+                    // wood's shade: a_wood_s_shade_beside_a_lake_is_no_ice)
+                    if top(&open, i, j) * 2 < top(&img, i, j) && share[(i, j)] > LAKE_SOME.1 + 0.02 {
                         wet += 1;
                         assert!(top(&frozen, i, j) > snow - 30, "round {round}, texel {i} {j}: photo {}, open {}, frozen {}, snow {snow}",
                                 top(&img, i, j), top(&open, i, j), top(&frozen, i, j));
@@ -306,22 +321,48 @@ mod tests {
             if v[c] == 0 { FIELD } else { [38, 46, 42].map(|x| (x + light) as u8) }
         });
         let (open, frozen) = (draw(size, &v, 0, &img), draw(size, &v, 8, &img));
-        let look = country(params(), size, v.clone(), (8, 8), Array2::from_elem((33, 33), 300.0));
+        let share = shares_of(size, &v);
         // (the plan's rule: of the texels with 0.3 of water or more, dark without ice, at most a twentieth stays dark)
         let (mut shore, mut dark) = (0, 0);
         for i in 0..PX {
             for j in 0..PX {
-                let t = size / PX as f64;
-                let (y, x) = (0.5 * size - (i as f64 + 0.5) * t, (j as f64 + 0.5) * t - 0.5 * size);
-                let lon = AT.1 + x / (111320.0 * AT.0.to_radians().dcos());
-                let share = look.wsh.as_ref().unwrap().grid.at(AT.0 + y / 111320.0, lon).unwrap().0;
-                if (0.3..0.6).contains(&share) && top(&open, i, j) < 90 {
+                if (0.3..0.6).contains(&share[(i, j)]) && top(&open, i, j) < 90 {
                     (shore, dark) = (shore + 1, dark + (top(&frozen, i, j) < 110) as usize);
                 }
             }
         }
         assert!(shore > 3000 && dark * 20 <= shore, "{dark} of {shore}");
         assert!(mean(&frozen, size, |c| v[c] == 240) > mean(&frozen, size, |c| v[c] == 0) - 20.0);
+    }
+
+    #[test]
+    fn a_green_pond_freezes() {
+        // ponds of 0.55 to 0.75 water, as dark as a wood in the summer photo and as green as blue-green water is
+        let size = 6000.0;
+        let v = Array2::from_shape_fn((N, N), |(j, i)| match (j, i) { (28..=29, 28..=30) => 185, (33, 33) => 140, _ => 0 });
+        let img = paint(size, |c, _| if v[c] == 0 { FIELD } else { [33, 49, 48] });
+        let (open, frozen) = (draw(size, &v, 0, &img), draw(size, &v, 8, &img));
+        let mean = |a: &Array3<u8>, share: u8| mean(a, size, |c| v[c] == share);
+        assert!(mean(&open, 185) < 110.0);
+        assert!(mean(&frozen, 185) > mean(&frozen, 0) - 40.0, "{} {}", mean(&frozen, 185), mean(&frozen, 0));
+    }
+
+    #[test]
+    fn a_wood_s_shade_beside_a_lake_is_no_ice() {
+        // smooth and dark, in cells without water that touch the lake's: as with the lake open
+        let size = 8000.0;
+        let v = Array2::from_shape_fn((N, N), |(j, i)| if (25..=34).contains(&j) && (25..=34).contains(&i) { 240 } else { 0 });
+        let img = paint(size, |c, _| if v[c] == 0 && c.1 < 25 { [40, 46, 44] } else { [36, 42, 52] });
+        let (open, frozen) = (draw(size, &v, 0, &img), draw(size, &v, 8, &img));
+        let shade = |c: (usize, usize)| (26..=33).contains(&c.0) && c.1 == 24;
+        let half = |a: &Array3<u8>| {
+            // (the half of the cell away from the lake, whose own share is none)
+            let cols: Vec<usize> = (0..PX).filter(|&j| shade(cell_of(size, PX, (N, N), PX / 2, j))).collect();
+            (0..PX).filter(|&i| shade((cell_of(size, PX, (N, N), i, 0).0, 24)))
+                .flat_map(|i| cols[..cols.len() / 2].iter().map(move |&j| (i, j))).map(|(i, j)| top(a, i, j)).collect::<Vec<_>>()
+        };
+        assert!(!half(&open).is_empty());
+        assert_eq!(half(&open), half(&frozen));
     }
 
     #[test]
@@ -417,5 +458,5 @@ mod tests {
     }
 
     /// selftest(1, 8, 96), the same number on Linux and Windows (test_snowcover.py LOOK_SELFTEST is the same one).
-    const GOLDEN: u64 = 15426071681689301184;
+    const GOLDEN: u64 = 7910895183259493197;
 }

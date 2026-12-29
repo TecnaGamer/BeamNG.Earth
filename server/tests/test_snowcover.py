@@ -42,7 +42,7 @@ def winter(snow=None, on=True):
 ALPS = (46.55, 7.95)        # a polar / alpine Koppen class near (permanent snow possible)
 PLAINS = (40.0, -89.0)      # Illinois: none
 # snowlook/check.rs selftest(1, 8, 96) (its GOLDEN is the same number)
-LOOK_SELFTEST = 15426071681689301184
+LOOK_SELFTEST = 7910895183259493197
 
 
 def ramp(lo, hi, n=65, axis=0):
