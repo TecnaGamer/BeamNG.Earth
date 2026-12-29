@@ -275,7 +275,7 @@ def paints_edge_line(cls, style):
 # Ramps and slip roads (Overture subclass "link", any class): one lane and its shoulders, whatever the class
 # (Columbia's US-29 ramps were drawn 13 m wide, a whole motorway, 2026-10-14 photos): m paved by lanes a way.
 LINK_SHOULDER_M = 1.75
-LINK_M = {1: 8.3, 2: 13.1}
+LINK_M = {1: 8.3, 2: 13.1}     # one lane 4.8 + two shoulders 1.75 each; two lanes 4.8 each + the same shoulders
 LINK_LANE_M = 4.8       # a one-lane ramp's lane between its shoulders
 URBAN_ARTERIAL = {"trunk": 13.2}     # primaries in towns are often 2 lanes (Lancaster County's PA-340)
 LANE_M = 3.3            # m per lane when counting the lanes a carriageway holds
