@@ -334,11 +334,12 @@ end
 
 local function refOf(k) return M.v2 and M.puddleRefV2(k) or M.puddleRef(k) end
 -- The puddle material's threshold at step k, and its opacity factor with it: 1, but UNSEEN while dry (warmPuddles draws
--- them then). The caller flushes and reloads.
+-- them then; the material's definition, puddles.materials.json, has the same two values). The caller flushes and reloads.
 M.UNSEEN = 0.5
+local function factorOf(k) return k > 0 and 1 or M.UNSEEN end
 local function writeRef(m, k)
   m:setField('alphaRef', 0, tostring(refOf(k)))
-  m:setField('opacityFactor', 0, k > 0 and '1' or tostring(M.UNSEEN))
+  m:setField('opacityFactor', 0, tostring(factorOf(k)))
 end
 
 -- The level's environment map: ours (cube) while wet with the new look, the level's own back otherwise (only where ours
@@ -395,6 +396,43 @@ local function applyLook(cube)
   return true
 end
 
+-- The engine can put a material back to its definition when a shape loads later (winterroad.lua's check, Windows run
+-- 2026-11-26): the threshold, the factor and the new look are lost, and its definition is unseen. So while the puddles
+-- are drawn, at each check (CHECK_S), three fields are read back (with the new look its colour stands for all of it) and
+-- on a difference everything is written again. False: no material, or it does not keep what is written; in the rain
+-- (mendRain) it is then left alone until the next step (a write each check would cost a reload each time).
+local function kept(m)
+  local function is(f, want)
+    local v = tonumber(tostring(m:getField(f, 0)):match('^%S+'))
+    return v ~= nil and math.abs(v - want) < 0.005
+  end
+  return is('alphaRef', refOf(puddle)) and is('opacityFactor', factorOf(puddle))
+    and (not look or is('baseColorFactor', tonumber(M.V2_LOOK.base:match('^%S+'))))
+end
+local function mend()     -- -> kept (now), written
+  local m = scenetree and scenetree.findObject(M.PUDDLE_MAT)
+  if not m then return false, false end
+  if kept(m) then return true, false end
+  pcall(function()
+    if look then
+      for _, f in ipairs(LOOK_FIELDS) do m:setField(f[1], 0, M.V2_LOOK[f[2]]) end
+      if look.cube then m:setField('cubemap', 0, look.cube) end
+    end
+    writeRef(m, puddle)
+    m:flush()
+    m:reload()
+  end)
+  M.writes, M.mends = M.writes + 1, M.mends + 1
+  return kept(m), true
+end
+M.mends = 0
+local unkept = false      -- the material did not keep this step
+local function mendRain()
+  if puddle == 0 or unkept then return end
+  local ok, wrote = mend()
+  unkept = wrote and not ok
+end
+
 local function restoreLook()
   puddle = math.min(puddle, M.PUDDLE_STEPS)      -- (the old steps again)
   setEnv(nil)
@@ -405,7 +443,7 @@ local function restoreLook()
       for _, f in ipairs(LOOK_FIELDS) do m:setField(f[1], 0, look.orig[f[1]] or '') end
       m:setField('cubemap', 0, look.orig.cubemap or '')
       m:setField('alphaRef', 0, tostring(M.puddleRef(puddle)))     -- (M.v2 may still be on: restoreAll)
-      m:setField('opacityFactor', 0, puddle > 0 and '1' or tostring(M.UNSEEN))
+      m:setField('opacityFactor', 0, tostring(factorOf(puddle)))
       m:flush()
       m:reload()
     end)
@@ -442,7 +480,7 @@ end
 -- The puddles to step k: the material's threshold, then shown or hidden (roads.lua setPuddles).
 local function setPuddles(k)
   if k == puddle then return end
-  puddle = k
+  puddle, unkept = k, false
   local m = scenetree and scenetree.findObject(M.PUDDLE_MAT)
   if m then
     pcall(function()
@@ -468,7 +506,7 @@ end
 -- below 0), and an atlas capped at 254 has such texels again after its BC4 encoding. With the factor UNSEEN no texel,
 -- mip or encoding error comes near 1. The factor and the threshold are numbers in the material's buffer, no shader
 -- define (MFT_*) is made of them: the same shaders as the real puddles'. An engine that has no such field or does not
--- keep it: no warm-up (warm.off), better the stall than grey blobs on dry roads.
+-- keep it: no warm-up (warm.off), better the stall than grey blobs on dry roads. Looked at again at each check (mend).
 -- A view is done after WARM_N checks (CHECK_S) with a puddle tile where the view draws it (roads.puddleAhead) and no
 -- freeze since the check before (one long frame is one draw, whatever its seconds), and once the load is over; a try
 -- ends after WARM_MAX checks, all of a level's after WARM_ALL. No puddle there: looked for again after WARM_RETRY_S at
@@ -497,16 +535,10 @@ end
 local function makeUnseen()
   local m = scenetree and scenetree.findObject(M.PUDDLE_MAT)
   if not m then return false end
-  local function factor() return tonumber(m:getField('opacityFactor', 0)) end
-  if not factor() then warm.off = 'no factor' return false end
+  if not tonumber(m:getField('opacityFactor', 0)) then warm.off = 'no factor' return false end
   -- (the new look first: its own cubemap makes other shaders)
   if M.v2 and not applyLook(M.skyCube(nil, true)) then return false end
-  local function unseen() return tonumber(m:getField('alphaRef', 0)) == 255 and (factor() or 1) < M.UNSEEN + 0.01 end
-  if not unseen() then
-    pcall(function() writeRef(m, 0); m:flush(); m:reload() end)
-    M.writes = M.writes + 1
-    if not unseen() then warm.off = 'factor not kept' return false end
-  end
+  if not mend() then warm.off = 'factor not kept' return false end
   return true
 end
 local function warmPuddles(on, dt)
@@ -519,6 +551,13 @@ local function warmPuddles(on, dt)
   if view ~= warm.last then warm.last, warm.wait, warm.gap = view, 0, 0 end     -- (another view: looked at now)
   if warm.view then
     warm.all = warm.all + 1
+    local ok, wrote = mend()
+    if not ok then                                        -- (visible, or the material gone: hidden)
+      if wrote then warm.off = 'factor not kept' end
+      endWarm()
+      return
+    end
+    if wrote then warm.n = 0 end                          -- (drawn without its look meanwhile: looked at from the start)
     if warm.view ~= view then                             -- (the new view from its start)
       if warm.done[view] or warm.all >= M.WARM_ALL then endWarm() else warm.view, warm.n, warm.try = view, 0, 0 end
       return
@@ -545,10 +584,11 @@ local function warmPuddles(on, dt)
   local roads = package.loaded['beamngEarth/roads']
   if roads.setPuddles then pcall(roads.setPuddles, true) end
 end
--- (the probes) what the warm-up has done: 'out+ cabin- drawing=cabin 2/5 of 9'
+-- (the probes) what the warm-up has done, and how often the material had to be written again: 'out+ cabin-
+-- drawing=cabin 2/5 of 9 mended=0'
 function M.warmLine()
-  return string.format('out%s cabin%s drawing=%s %d/%d of %d%s', warm.done.out and '+' or '-', warm.done.cabin and '+' or '-',
-    tostring(warm.view), warm.n, warm.try, warm.all, warm.off and ' off: ' .. warm.off or '')
+  return string.format('out%s cabin%s drawing=%s %d/%d of %d mended=%d%s', warm.done.out and '+' or '-',
+    warm.done.cabin and '+' or '-', tostring(warm.view), warm.n, warm.try, warm.all, M.mends, warm.off and ' off: ' .. warm.off or '')
 end
 
 local function parse(s)
@@ -791,6 +831,7 @@ function M.update(dt, rainMmH, on, gripOn, src, env)
   local w, wsrc = M.wetOf(on, road, own)
   M.source = wsrc
   setPuddles(step or M.puddleStep(w))
+  mendRain()
   warmPuddles(on, dtCheck)
   -- (aquaplaning's water: the old look's server road wetness only while the server's rain film may set the grip,
   -- winter.serverWet / weather.serverWetGrip; else the own model's, the rain shown. The puddles drawn keep the raw rows.
@@ -878,7 +919,7 @@ function M.reset()
   classes = {}
   road, roadPlace = nil, nil
   look, horizon, env = nil, { timer = 0, city = nil, pending = nil }, nil   -- (the material and the level info load again)
-  warm = newWarm()
+  warm, unkept = newWarm(), false
   if ws then ws.reset() end
   setGrip(nil)
   local roads = package.loaded['beamngEarth/roads']
