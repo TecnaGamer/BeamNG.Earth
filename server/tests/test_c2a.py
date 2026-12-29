@@ -319,7 +319,7 @@ class LidarAnswers(Base):
         roads.LIDAR_GAPS_ON = True              # (Base puts it back)
         self.patches = [mock.patch.object(roadz, "PROVIDER", prov),
                         mock.patch.object(roads, "lidar_gap_candidates", lambda f: cands),
-                        mock.patch.object(roads, "_lidar_cell", lambda cid: True)]
+                        mock.patch.object(roads, "_lidar_cell", lambda cid: ["lidar"])]
         for p in self.patches:
             p.start()
             self.addCleanup(p.stop)
@@ -538,7 +538,7 @@ class CachedRuleAnswer(Base):
             return real(f, idx, memo=memo)
         with mock.patch.object(roadz, "PROVIDER", prov), \
                 mock.patch.object(roads, "lidar_gap_candidates", lambda f: cands), \
-                mock.patch.object(roads, "_lidar_cell", lambda c: True), \
+                mock.patch.object(roads, "_lidar_cell", lambda c: ["lidar"]), \
                 mock.patch.object(roads, "_level_many", many), \
                 mock.patch.object(roads, "RANGE_OWNERS", False):
             roads._cell_ranges(lay)
@@ -599,14 +599,13 @@ class PortalMoved(Base):
             lay = mk_lay()
             st = lay.__dict__
             st["_lidar_rule"] = True
-            real_gp = roads.ground_parts
 
-            def gp(f, j, *a, **k):
-                if j == 1:
+            def gp(f, j, want, *a, **k):        # (the index reads the roads as mapped)
+                if (j, want) == (1, "ground"):
                     revisit.fault(lidar=True)
                     return []
-                return real_gp(f, j, *a, **k)
-            with mock.patch.object(roads, "ground_parts", gp):
+                return pbl(f, j, want, *a, **k)
+            with mock.patch.object(roads, "_parts_by_level", gp):
                 with revisit.scope() as b1:
                     idx = roads._portal_roads(lay)
             self.assertGreater(b1.lidar, 0)

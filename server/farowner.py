@@ -52,8 +52,9 @@ class AnchorGone(RuntimeError):
 class Lease:
     """One admitted writer of far tile slot ck. gen: its generation at admission; attempt: its current write attempt's
     (gen at first, a new one per regen()); fut: the future joiners wait on (None for a restore: they wait in after());
-    snow_gen: the snow generation its render reads (None: not checked, as for a restore); cm_seq: the server's region
-    ready-report count when its current attempt was admitted (a report numbered above it came while it rendered)."""
+    snow_gen: the snow generation when its current attempt was admitted: its render, or the specs a restore looks its
+    texture up by, reads that state or a later one, so a change since is checked at its publication (Server._tile_done);
+    cm_seq: the server's region ready-report count then (a report numbered above it came while it rendered)."""
     __slots__ = ("ck", "kind", "gen", "attempt", "fut", "snow_gen", "dirty", "event", "cm_seq")
 
     def __init__(self, ck, kind, gen, snow_gen):
@@ -89,7 +90,7 @@ def admit(s, ck, kind):
     assert kind in KINDS, kind
     if busy(s, ck) or not s.far_live(ck):
         return None
-    lease = Lease(ck, kind, next(s.far_gen), None if kind == "restore" else getattr(s, "snow_gen", 0))
+    lease = Lease(ck, kind, next(s.far_gen), getattr(s, "snow_gen", 0))
     lease.cm_seq = getattr(s, "cm_seq", 0)
     s.far_owner[ck] = lease
     if kind == "restore":
@@ -159,8 +160,7 @@ def regen(s, lease):
     """A new write attempt under the same lease (a renewal's rebuild): its generation (and the snow state it reads)."""
     lease.attempt = next(s.far_gen)
     lease.cm_seq = getattr(s, "cm_seq", 0)
-    if lease.kind != "restore":
-        lease.snow_gen = getattr(s, "snow_gen", 0)
+    lease.snow_gen = getattr(s, "snow_gen", 0)
     return lease.attempt
 
 

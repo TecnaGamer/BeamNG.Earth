@@ -7,7 +7,9 @@ A companion is one Python file of its author's release (or a local file: addons'
 dev tree's: `python3 launcher.py --run-addon FILE ARGS`; launcher.run_addon), so a player needs no Python of their own.
 It gets the companion feed's address (BNE_FEED, companionfeed.py: the car's position, read-only) and ends with the
 server (BNGEARTH_PARENT: launcher.watch_parent), and every run's output goes to run.log beside it. Start / Stop from
-the Add-ons page; "Start with BeamNG.Earth" (autostart) starts it when the server starts.
+the Add-ons page; "Start with BeamNG.Earth" (autostart) starts it when the server starts. Runner.start asks its allow
+check first, every time (addons.Addons._blocked: the installed file's source, installed.json "source", and the player's
+permission).
 """
 import json
 import logging
@@ -109,13 +111,18 @@ class Runner:
     """The companions' processes: one at most per add-on, ended with the server (stop_all, and their own parent
     watch)."""
 
-    def __init__(self, folder, feed_url="", clock=time.time):
+    def __init__(self, folder, feed_url="", clock=time.time, allow=None):
         self.folder = folder                # <data>/addons
         self.feed_url = feed_url
         self.clock = clock
+        self.allow = allow                  # (id) -> why its installed file may not start, "" when it may; none: never
         self.procs = {}                     # id -> (Popen, started)
         self.exits = {}                     # id -> the last run's exit code
+        self._removes = {}                  # id -> how often remove() was called for it (removes)
         self.lock = threading.Lock()
+        self.saving = threading.Lock()      # one save_state at a time
+        self.starting = threading.Lock()    # one start at a time (the autostart's thread and the page's Start); also
+        #                                     held while files are removed or a new one is put in place
 
     def dir(self, aid):
         return os.path.join(self.folder, aid)
@@ -126,27 +133,35 @@ class Runner:
             with open(os.path.join(self.dir(aid), STATE), encoding="utf-8") as f:
                 d = json.load(f)
             return d if isinstance(d, dict) and _SAFE.fullmatch(str(d.get("file", ""))) else None
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             return None
 
     def save_state(self, aid, **kw):
-        d = self.state(aid) or {}
-        d.update(kw)
         p = os.path.join(self.dir(aid), STATE)
-        os.makedirs(self.dir(aid), exist_ok=True)
-        with open(p + ".tmp", "w", encoding="utf-8") as f:
-            json.dump(d, f)
-        os.replace(p + ".tmp", p)
+        with self.saving:
+            d = self.state(aid) or {}
+            d.update(kw)
+            os.makedirs(self.dir(aid), exist_ok=True)
+            with open(p + ".tmp", "w", encoding="utf-8") as f:
+                json.dump(d, f)
+            os.replace(p + ".tmp", p)
 
     def installed(self, aid):
         st = self.state(aid)
         return st if st and os.path.isfile(os.path.join(self.dir(aid), st["file"])) else None
 
+    def removes(self, aid):
+        """How often aid was removed here: an install begun before the last time puts nothing in place."""
+        return self._removes.get(aid, 0)
+
     def remove(self, aid):
-        """Stop it and delete its files (its data folder too: the add-on's own records live beside it)."""
-        self.stop(aid)
+        """Stop it and delete its files (its data folder too: the add-on's own records live beside it). A start under
+        way ends first, so what it started is stopped."""
         import shutil
-        shutil.rmtree(self.dir(aid), ignore_errors=True)
+        with self.starting:
+            self._removes[aid] = self.removes(aid) + 1      # (first: an install that misses a file knows why)
+            self.stop(aid)
+            shutil.rmtree(self.dir(aid), ignore_errors=True)
 
     # --- running ---
     def running(self, aid):
@@ -162,9 +177,16 @@ class Runner:
 
     def start(self, aid, args=(), extra_env=None):
         """Run the installed file; raises RuntimeError with the reason for the player."""
+        with self.starting:
+            self._start(aid, args, extra_env)
+
+    def _start(self, aid, args, extra_env):
         st = self.installed(aid)
         if st is None:
             raise RuntimeError("not installed")
+        why = self.allow(aid) if self.allow is not None else "it has no permission to run"
+        if why:
+            raise RuntimeError(why)
         if self.running(aid):
             return
         d = self.dir(aid)

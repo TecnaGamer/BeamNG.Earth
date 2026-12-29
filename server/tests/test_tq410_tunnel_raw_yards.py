@@ -81,8 +81,8 @@ def npz_of(key, made):
 
 
 def covered_m(covers):
-    xy = np.asarray(covers[0][0], np.float64)
-    return round(float(xy[-1, 0] - xy[0, 0]), 2)
+    # (every covered section: a full tube's shallow mouth is a section of its own, roads.LOW_MOUTHS)
+    return round(sum(float(xy[-1, 0] - xy[0, 0]) for xy in (np.asarray(c[0], np.float64) for c in covers)), 2)
 
 
 class _Base(unittest.TestCase):

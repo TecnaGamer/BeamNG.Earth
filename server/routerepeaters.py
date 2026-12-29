@@ -4,11 +4,11 @@ Full-way stations and local deterministic thinning make placement independent of
 streaming tiles. This never guesses a route number or a mile reference.
 """
 from collections import OrderedDict
-import math
-import threading
 import json
 import logging
+import math
 import os
+import threading
 from pathlib import Path
 import tempfile
 import time
@@ -19,6 +19,8 @@ import dnp
 import osmtags
 import routeindex
 import signstates
+import staging
+import xproc
 import highwayroutes
 import revisit
 import routerelations
@@ -29,6 +31,8 @@ CANDIDATE_CACHE_VERSION = 2
 CELL_DEG = .1
 SEPARATION_M = routeindex.SHIELD_SPACING        # duplicate suppression only; stations come from junctions
 HALO_M = SEPARATION_M + 200.
+ROUTES_DIR = "routes2"      # a cell's ways (read_routes), in the OSM file version's folder; 2: their format and the query
+ROUTES_WAIT_S = 60.         # a cell another process reads is waited for this long (osmtags.TABLE_WAIT_S)
 FEDERAL = r'(?i)(^|;)\s*(I|US)[ -]?[0-9]{1,3}\s*(;|$)'      # an Interstate or US ref (read_routes)
 BOX_EPS = 1e-4             # degrees: the file's boxes are 32 bit
 
@@ -121,6 +125,58 @@ def read_routes(tags, remote, bounds, kind='demand', memberships=True):
         raise
     finally:
         con.close()
+
+
+def cell_routes(tags, remote, x, y, bounds, kind='demand', memberships=True):
+    """read_routes of cell (x, y), whose bounds are its own (_cell): read once per version of the file and kept in the
+    version's folder (ROUTES_DIR) for the server's other processes and the next run. Every road process read each cell
+    itself, ~0.7 CPU-s and 1-2 s apiece, four of them before its first signs tile. The ways read without the weekly route
+    data (memberships=False) are a part of the others: a file of their own, never taken for the whole."""
+    folder = getattr(remote, 'cache_dir', None)
+    if folder is None:
+        return read_routes(tags, remote, bounds, kind, memberships=memberships)
+    path = os.path.join(folder, ROUTES_DIR, f"{int(x)}_{int(y)}{'' if memberships else '_refs'}.json")
+    box = [float(b) for b in bounds]
+
+    def load():
+        try:
+            with open(path, encoding='utf-8') as f:
+                got = json.load(f)
+            if got['bounds'] != box:        # (another CELL_DEG's or HALO_M's)
+                return None
+            return [(int(wid), np.asarray(line, np.float64), attrs) for wid, line, attrs in got['ways']]
+        except (OSError, ValueError, KeyError, TypeError):     # (not there, or damaged: read again)
+            return None
+    try:
+        ways, mine = xproc.once(path + '.lock', load, ROUTES_WAIT_S, kind)
+    except OSError as e:            # (no lock to be had, a full disk: read here, as without the file)
+        log.debug('route ways %s: no lock: %s: %s', os.path.basename(path), type(e).__name__, e)
+        ways, mine = None, False
+    if ways is None:
+        try:
+            ways = read_routes(tags, remote, bounds, kind, memberships=memberships)
+            _save_routes(path, box, ways)
+        finally:
+            if mine:
+                xproc.release(path + '.lock')
+    return ways
+
+
+def _save_routes(path, box, ways):
+    """The ways of bounds box kept at path (floats as their shortest exact text); used whether or not that works."""
+    tmp = f'{path}.{os.getpid()}.{threading.get_ident()}.tmp'
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(tmp, 'w', encoding='utf-8') as f:
+            json.dump({'bounds': box, 'ways': [[wid, np.asarray(line, float).tolist(), attrs]
+                                               for wid, line, attrs in ways]}, f, separators=(',', ':'))
+        staging.replace_cached(tmp, path)
+    except (OSError, TypeError, ValueError) as e:
+        log.debug('route ways %s not kept: %s: %s', os.path.basename(path), type(e).__name__, e)
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
 
 
 def candidates(ways, relations=None):
@@ -250,7 +306,7 @@ class Source:
                 dx = dy/max(.25, dmath.cos(math.radians(max(abs(box[1]), abs(box[3]))+dy)))
                 area = (box[0]-dx, box[1]-dy, box[2]+dx, box[3]+dy)
                 try:
-                    ways=read_routes(self.tags,remote,area,memberships=index is not None)
+                    ways = cell_routes(self.tags, remote, x, y, area, memberships=index is not None)
                     relations = index.query(wid for wid, _, _ in ways) if index is not None else {}
                     result = thin(candidates(ways, relations), box)
                     if not _whole(snapshot):

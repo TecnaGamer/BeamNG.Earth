@@ -481,6 +481,61 @@ class LongLineTest(Base):
                          [(float(np.float32(s)), float(np.float32(e))) for s, e in ((.05, .08), (.30, .35), (.70, .72))])
         self.assertEqual(len(f.rules["connectors"].for_feature(i)), 5)
 
+    def exitless_road(self, cap, far):
+        """A motorway across seven tiles with a junction at each end only and a bridge at 0.50-0.52, read from the
+        second tile's cell. Returns (features, its line's index, the cell, (its ends' x in world units))."""
+        xs = [CELL.x + k for k in range(7)]
+        x0, x1 = xs[0] * EXT + 100, xs[6] * EXT + 3996
+        props = {"id": "road-long", "subtype": "road", "class": "motorway",
+                 "connectors": [{"connector_id": "k0", "at": 0.0}, {"connector_id": "k6", "at": 1.0}],
+                 "road_flags": [{"values": ["is_bridge"], "between": [0.50, 0.52]}],
+                 "level_rules": [{"value": 1, "between": [0.50, 0.52]}],
+                 "sources": [{"dataset": "OpenStreetMap", "license": "ODbL-1.0", "record_id": "w9@1"}]}
+        tiles = {}
+        for k, x in enumerate(xs):
+            a, b = (100 if k == 0 else -64, 2048), (3996 if k == 6 else 4160, 2048)
+            layers = {"segment": [(2, [[a, b]], props)]}
+            if k in (0, 6):
+                layers["connector"] = [(1, [[a if k == 0 else b]], {"id": f"k{k}",
+                                                                    "sources": [{"dataset": "OpenStreetMap"}]})]
+            tiles[(14, x, CELL.y)] = mvt(layers)
+        r, _ = self.reader({"transportation.pmtiles": archive(tiles)})
+        cell = mapcells.CellKey(14, xs[1], CELL.y)
+        with mock.patch.dict(pmtiles.CAP, {14: cap}), mock.patch.dict(pmtiles.FAR, {14: far}):
+            f, _ = r.query("roads", cell)
+        return f, f.index("road-long"), cell, (x0, x1)
+
+    @unittest.skipUnless(pmtiles.follows(), "needs earthfast pmt_unplaced")
+    def test_a_road_without_exits_is_followed_until_its_bridges_have_a_place(self):
+        # (GitHub #1767: with a junction at its two ends only, a copy cut short said nothing of where its bridge is)
+        f, i, cell, (x0, x1) = self.exitless_road(2, 40)
+        a, b = self.span(f, i)
+        self.assertAlmostEqual(b - a, x1 - x0, delta=2.0)
+        (_, s, e), = f.rules["level"].for_feature(i)
+        self.assertAlmostEqual(a + float(s) * (b - a), x0 + 0.50 * (x1 - x0), delta=2.0)
+        self.assertAlmostEqual(a + float(e) * (b - a), x0 + 0.52 * (x1 - x0), delta=2.0)
+        with mock.patch.dict(pmtiles.CAP, {14: 2}):
+            self.assertFalse(pmtiles.unplaced(cell, mapdata._layer_arrays(f)))
+
+    @unittest.skipUnless(pmtiles.follows(), "needs earthfast pmt_unplaced")
+    def test_a_stored_cell_with_such_a_road_cut_short_is_known(self):
+        f, i, cell, (x0, x1) = self.exitless_road(2, 0)
+        a, b = self.span(f, i)
+        self.assertLess(b - a, x1 - x0 - EXT)
+        arrays = dict(mapdata._layer_arrays(f), provenance=np.array("null"))
+        with mock.patch.dict(pmtiles.CAP, {14: 2}):
+            self.assertTrue(pmtiles.unplaced(cell, arrays))
+            self.assertFalse(mapdata._placed(cell, "roads", arrays))
+            # (a cell read by the rule is taken as it is, whatever is left of a road longer than FAR)
+            arrays["provenance"] = np.array(json.dumps({"follow": pmtiles.FOLLOW}))
+            self.assertTrue(mapdata._placed(cell, "roads", arrays))
+
+    @unittest.skipUnless(pmtiles.follows(), "needs earthfast pmt_unplaced")
+    def test_a_cut_line_with_its_junctions_is_not_read_again(self):
+        rail, _i, _span = self.cut_rail(1)
+        with mock.patch.dict(pmtiles.CAP, {14: 1}):
+            self.assertFalse(pmtiles.unplaced(mapcells.CellKey(14, CELL.x + 2, CELL.y), mapdata._layer_arrays(rail)))
+
 
 class BuildingsTest(Base):
     def test_polygon_across_the_edge_is_whole(self):
@@ -590,6 +645,30 @@ class MapDataTest(Base):
         self.assertGreater(revisit.faults(), before)
         self.assertFalse(os.path.exists(md.path(key, "roads")))
         self.assertTrue(os.path.exists(md.path(key, "roads", parquet=True)))
+
+    @unittest.skipUnless(pmtiles.follows(), "needs earthfast pmt_unplaced")
+    def test_a_short_roads_cell_is_read_again_and_kept_where_the_tiles_fail(self):
+        # (GitHub #1767: a cell file or CIP cell made before pmtiles.FOLLOW, a long road cut short in it)
+        self.enterContext(mock.patch.object(mapdata, "MAP_SOURCE", "pmtiles"))
+        f = FakeFetcher({"transportation.pmtiles": archive(transportation())})
+        md = self.md(f)
+        self.assertEqual(md.versions()["follow"], pmtiles.FOLLOW)
+        arrays, _hit = md.layer_arrays(CELL, "roads")
+        self.assertEqual(json.loads(str(arrays["provenance"]))["follow"], pmtiles.FOLLOW)
+        old = dict(arrays, provenance=np.array(json.dumps({"format": "pmtiles"})))
+        path = md.path(CELL, "roads")
+        for short, failing in ((False, False), (True, True), (True, False)):
+            md._store(path, old)
+            md.__dict__.pop("_mirror", None)
+            with mock.patch.object(pmtiles, "unplaced", side_effect=lambda _k, a: short), \
+                    mock.patch.object(md, "_mirror_load", return_value=None), \
+                    mock.patch.object(md, "_build", side_effect=OSError("off") if failing else None,
+                                      return_value=dict(arrays)) as build:
+                before = revisit.faults()
+                got, _hit = md.layer_arrays(CELL, "roads")
+            self.assertEqual(build.call_count, int(short))
+            self.assertEqual("follow" in json.loads(str(got["provenance"])), short and not failing)
+            self.assertEqual(revisit.faults() > before, failing)
 
     def test_a_predownload_falls_back_as_live_play_does(self):
         """GitHub #1573: a saved area's pre-download with Overture's tiles down (every mirror unavailable, a circuit
