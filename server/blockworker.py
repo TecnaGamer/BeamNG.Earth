@@ -1796,7 +1796,8 @@ def _roads_tile_cached(aid, lat, lon, zoom, tx, ty, out_dir, vfs_dir, sidewalks,
                     ("rules", _ground_rules()),     # (policy R: its bridge chains read airport ground anywhere)
                     *lamps, *models,
                     bool(de_junctions), *de, *nvdb_markings.cache_parts(country),
-                    *(_india_key(geodesy.EnuFrame(lat, lon), roadsmod_tile_bbox(tx, ty)) if buildings else ()))
+                    *(_india_key(geodesy.EnuFrame(lat, lon), roadsmod_tile_bbox(tx, ty)) if buildings else ()),
+                    *(threedmr.lod_cache_parts() if buildings else ()))
     wh = _where_enu(lat, lon, *roadsmod_tile_bbox(tx, ty),
                     sidewalks=bool(sidewalks), lift=float(lift), buildings=bool(buildings),
                     **cliff_settings.cache_options,
@@ -3135,7 +3136,8 @@ def _geo_content_key(key, zoom, buildings, left_hand, mph, gas_stations, buried,
                        *_lamps_key(tile.frame, tile.box, cache_dir),
                        *_models_key(tile.frame, tile.box, models_dir, buildings),
                        *deck_key, bool(de_junctions), *de, *nvdb_markings.cache_parts(country),
-                       *(_india_key(tile.frame, tile.box) if buildings else ()))
+                       *(_india_key(tile.frame, tile.box) if buildings else ()),
+                       *(threedmr.lod_cache_parts() if buildings else ()))
 
 
 NO_PHOTO = ""        # (prebuild_geo: not kept for its rock's photo alone; false, as None is)
