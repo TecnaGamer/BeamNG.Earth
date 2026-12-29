@@ -1722,15 +1722,16 @@ position; vehicles see water they drive into, but not water that appears around 
   water itself (`LAKE_SOME`) is no lake's: it is a brook or a wood's shade.
   **Woods in a lake's cells** (`SnowLook::wood`): an island or a wooded shore in a cell that is part water is as dark
   and as smooth in the summer photo as the lake, but it stands out of it. A texel is wood where the ground lies more
-  than about 3 m above the lowest within 235 m, its photo is greener than red and hardly bluer than green, and both hold
-  for more than half of the texels within 30 m. Once the lake freezes such a texel is land, with the land's snow; as
-  long as it is open nothing changes. The heights are a read of their own (`snowcover.lake_ground`: elevations 30 to 60
-  m apart, to 240 m or more past the texture on every side, at the same points for a tile, its neighbours and the four a
-  zoom finer, from DEM tiles at most a zoom finer than its level's), for a far tile's own nodes are up to 350 m apart
-  and end at its edge: from such nodes a steep shore's height reaches out over the ice. A texture wider than 15.4 km has
-  them farther apart; the rule fades out from 60 m on, and one wider than 25.6 km (drawn beyond roughly 20 to 40 km) has
-  none. It is read only for a texture that has a frozen lake to draw and no map mask. Where the rule cannot tell (no
-  heights, low ground, no green) the texel stays ice.
+  than about 3 m above the lowest within 235 m and is not as level as water (a green lake above a dam or a lower lake is
+  no wood), its photo is greener than red and hardly bluer than green, and all that holds for more than half of the
+  texels within 30 m. Once the lake freezes such a texel is land, with the land's snow; as long as it is open nothing
+  changes. The heights are a read of their own (`snowcover.lake_ground`: elevations 30 to 60 m apart, to 240 m or more
+  past the texture on every side, at the same points for a tile, its neighbours and the four a zoom finer, from DEM
+  tiles at most a zoom finer than its level's), for a far tile's own nodes are up to 350 m apart and end at its edge:
+  from such nodes a steep shore's height reaches out over the ice. A texture wider than 15.4 km has them farther apart;
+  the rule fades out from 60 m on, and one wider than 25.6 km (drawn beyond roughly 20 to 40 km) has none. It is read
+  only for a texture that has a frozen lake to draw and no map mask. Where the rule cannot tell (no heights, low ground,
+  no green) the texel stays ice.
   **Across longitude 180:** `box_of` gives west > east there, and every window is cut from that box: the water share
   pack is read on both sides and joined, the leaf pack's and the snow field's columns wrap, and `look` counts its
   longitudes on from the west edge. It had been one box round the whole parallel, 1.5 GB of the pack for a 6 km square.

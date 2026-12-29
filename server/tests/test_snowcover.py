@@ -43,7 +43,7 @@ def winter(snow=None, on=True):
 ALPS = (46.55, 7.95)        # a polar / alpine Koppen class near (permanent snow possible)
 PLAINS = (40.0, -89.0)      # Illinois: none
 # snowlook/check.rs both(1, 8, 96) (its GOLDEN is the same number)
-LOOK_SELFTEST = 4816011033728749426
+LOOK_SELFTEST = 1269561236383143493
 
 
 def ramp(lo, hi, n=65, axis=0):
@@ -752,7 +752,8 @@ class IslandTest(unittest.TestCase):
 
     def heights(self, la, lo, zoom):
         self.asked.append((np.shape(la), zoom))
-        return 100.0 + 12.0 * np.clip((self.R - self.out(la, lo)) / 60.0, 0.0, 1.0)
+        d = self.out(la, lo)
+        return 100.0 + 12.0 * np.clip((self.R - d) / 60.0, 0.0, 1.0) * (1.0 - 0.4 * np.minimum(d / self.R, 1.0))
 
     def drawn(self, sc, x0, y0, size, px, heights, ice=8, mask=None):
         """The texture over [x0, y0; size] of the frozen lake: its brightness, how far each texel is from the island."""

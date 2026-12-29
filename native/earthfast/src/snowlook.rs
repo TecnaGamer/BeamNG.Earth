@@ -79,13 +79,15 @@ const PACK_LAKE: (f64, f64) = (0.3, 0.5);
 /// 0..1) the photo of a lake is at most, and where no lake is (pack_water) [guess; round 4's look check].
 const LAKE_SOME: (f64, f64) = (0.05, 0.1);
 const LAKE_GB: (f64, f64) = (0.03, 0.06);
-/// Wood in a frozen lake's cells (SnowLook::wood): the ground at least this much (m) above the lowest within WOOD_LOW_M,
+/// Wood in a frozen lake's cells (SnowLook::wood): the ground at least this much (m) above the lowest within WOOD_LOW_M and
+/// not as level as water (WOOD_LEVEL, m between the highest and the lowest of the 3 x 3 heights: a lake above a dam),
 /// its own photo greener than red (G - R) and hardly bluer than green (G - B, 0..1), and all that over WOOD_SHARE of the
 /// texels within WOOD_NEAR_M. Told from heights up to WOOD_NODES apart (less and less, the farther), and from none coarser:
 /// there a steep shore's height reaches out over the lake. (Lakes are flat to 0.1 to 0.35 m in the DEM, the woods beside
 /// them 3 to 20 m up; ten lakes tuned on, six held out.)
 const WOOD_RISE: (f64, f64) = (2.0, 4.0);
 const WOOD_LOW_M: f64 = 235.0;
+const WOOD_LEVEL: (f64, f64) = (0.4, 1.0);
 const WOOD_GR: (f64, f64) = (0.02, 0.04);
 const WOOD_GB: (f64, f64) = (-0.045, -0.025);
 const WOOD_NEAR_M: f64 = 30.0;
@@ -1124,12 +1126,18 @@ impl Wood {
     }
 }
 
-/// How far each height lies above the lowest within r nodes (a square, cut at the grid's edge).
+/// How far each height lies above the lowest within r nodes (a square, cut at the grid's edge); 0 where the ground is as
+/// level as water: a lake is no wood for the lower ground beside it.
 fn above_lowest(h: &Array2<f64>, r: usize) -> Array2<f64> {
     let (nj, ni) = h.dim();
-    let span = |k: usize, n: usize| k.saturating_sub(r)..(k + r + 1).min(n);
-    let rows = Array2::from_shape_fn((nj, ni), |(j, i)| span(i, ni).fold(f64::INFINITY, |m, k| m.min(h[(j, k)])));
-    Array2::from_shape_fn((nj, ni), |(j, i)| h[(j, i)] - span(j, nj).fold(f64::INFINITY, |m, k| m.min(rows[(k, i)])))
+    let over = |r: usize, best: fn(f64, f64) -> f64, none: f64| {
+        let span = |k: usize, n: usize| k.saturating_sub(r)..(k + r + 1).min(n);
+        let rows = Array2::from_shape_fn((nj, ni), |(j, i)| span(i, ni).fold(none, |m, k| best(m, h[(j, k)])));
+        Array2::from_shape_fn((nj, ni), |(j, i)| span(j, nj).fold(none, |m, k| best(m, rows[(k, i)])))
+    };
+    let lowest = over(r, f64::min, f64::INFINITY);
+    let (near_low, near_high) = (over(1, f64::min, f64::INFINITY), over(1, f64::max, f64::NEG_INFINITY));
+    Array2::from_shape_fn((nj, ni), |q| (h[q] - lowest[q]) * smooth(near_high[q] - near_low[q], WOOD_LEVEL.0, WOOD_LEVEL.1))
 }
 
 /// The mapped water mask's values (snowcover.water_classes): land, moving water (rivers, canals, streams: open), still

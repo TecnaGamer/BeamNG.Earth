@@ -133,13 +133,14 @@ fn photo(r: &mut Random, size: f64, px: usize, v: &Array2<u8>) -> Array3<u8> {
     out
 }
 
-/// Islands in a lake: (east, north) of the middle, radius, height (m); a flat top, its flanks down over a third of the radius.
+/// Islands in a lake: (east, north) of the middle, radius, height (m); a gentle top (no ground is as level as a lake), its
+/// flanks down over a third of the radius.
 type Island = (f64, f64, f64, f64);
 
 fn island_height(islands: &[Island], x: f64, y: f64) -> f64 {
     islands.iter().fold(0.0, |h: f64, &(ex, ny, radius, top)| {
         let d = ((x - ex) * (x - ex) + (y - ny) * (y - ny)).sqrt() / radius;
-        h.max(top * (3.0 * (1.0 - d)).clamp(0.0, 1.0))
+        h.max(top * (3.0 * (1.0 - d)).clamp(0.0, 1.0) * (1.0 - 0.4 * d))
     })
 }
 
@@ -632,6 +633,25 @@ mod tests {
     }
 
     #[test]
+    fn a_green_lake_above_a_dam_has_no_dark_band() {
+        // (a pond over a lower one, a reservoir: its own water stands 8 m above the lowest ground near it)
+        let size = 6000.0;
+        let v = Array2::from_shape_fn((N, N), |(j, i)| if (20..40).contains(&j) && (15..45).contains(&i) { 240 } else { 0 });
+        let img = paint(size, |c, _| if v[c] == 0 { FIELD } else { [33, 49, 48] });
+        let mut look = country(params(), size, v, (8, 8), Array2::from_elem((33, 33), 120.0));
+        look.ground = Some(ground(size, 45.0, |x, _| if x < 0.0 { 120.0 } else { 112.0 }));
+        let frozen = look.apply_core(img.view(), None).expect("snow");
+        let t = size / PX as f64;
+        for j in 0..PX {
+            let x = (j as f64 + 0.5) * t - 0.5 * size;
+            if !(-1000.0..1000.0).contains(&x) || (-95.0..5.0).contains(&x) {        // (the dam itself, two heights wide)
+                continue;
+            }
+            assert!(top(&frozen, PX / 2, j) > 200, "{x:.0} m from the dam: {}", top(&frozen, PX / 2, j));
+        }
+    }
+
+    #[test]
     fn an_open_lake_and_a_river_ask_for_no_wood() {
         let islands = [(-900.0, 400.0, 200.0, 6.0)];
         assert_eq!(lake_with(&islands, 200, 0, WOOD, 45.0, None), lake_with(&islands, 200, 0, WOOD, 120.0, None));
@@ -696,5 +716,5 @@ mod tests {
 
     const LAKES: u64 = 7910895183259493197;
     /// snowlook_selftest(1, 8, 96), the same number on Linux and Windows (test_snowcover.py LOOK_SELFTEST is the same one).
-    const GOLDEN: u64 = 4816011033728749426;
+    const GOLDEN: u64 = 1269561236383143493;
 }
