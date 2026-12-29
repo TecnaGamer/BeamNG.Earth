@@ -1710,9 +1710,16 @@ def signs_tile(aid, lat, lon, zoom, tx, ty, out_dir, vfs_dir, left_hand=False, m
     if route_snapshot is not None:
         import routefaces
         route_key = (("shields", routefaces.VERSION, routefaces.signature()),)      # (their art is data, not code)
+    nvdb = ()
+    if dirs and os.environ.get("BNE_NVDB_SIGNS") == "on":       # (Norway's surveyed name signs, PR #1623)
+        import nvdb_signs
+        try:
+            nvdb = nvdb_signs.cache_parts(frame, roadsmod_tile_bbox(tx, ty))
+        except Exception:       # (no border data: the builder leaves these signs out by itself, and the tile is not kept)
+            return build()
     k = revisit.key("signs", *revisit.frame_parts(lat, lon), zoom, tx, ty, bool(left_hand), bool(mph),
                     country, bool(dirs), bool(rsigns), bool(dej), bool(towns_on), _md_versions(), repr(sv),
-                    ("rules", _ground_rules()), *_radar_key(frame, reach), *de, *route_key)
+                    ("rules", _ground_rules()), *_radar_key(frame, reach), *de, *route_key, *nvdb)
     return _revisit_tile("signs", k, aid, tx, ty, out_dir, vfs_dir, f"signs_{aid}_{tx}_{ty}.json",
                          build, lambda res: {"n": int(res[1])}, lambda path, extra: (path, int(extra.get("n", 0))),
                          files_of=_vfs_files)
