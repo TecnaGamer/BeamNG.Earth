@@ -15,6 +15,7 @@ import exitsigns
 import fast
 import imagery
 import mapcells
+import revisit
 import staging
 
 ON = os.environ.get("BNE_NVDB_SIGNS") == "on"
@@ -44,16 +45,30 @@ def _fortnight(t):
 
 def _cell(md, key):
     path = Path(md.cache_dir, "nvdb-signs-v1", f"{key}.json")
+    old = None
     try:
         # (by the key's fortnight, not by age: a 13 day old cell in a new fortnight's tile would be kept for 27 days)
-        if _fortnight(path.stat().st_mtime) == _fortnight(time.time()):
-            with path.open(encoding="utf-8") as stream:
-                cached = json.load(stream)
-            if isinstance(cached, list):
+        fresh = _fortnight(path.stat().st_mtime) == _fortnight(time.time())
+        with path.open(encoding="utf-8") as stream:
+            cached = json.load(stream)
+        if isinstance(cached, list):
+            if fresh:
                 return cached
+            old = cached
     except (OSError, ValueError):
         pass
 
+    try:
+        return _fetch(md, key, path)
+    except Exception:
+        if old is None:
+            raise
+        # offline, or NVDB down: the last fortnight's signs, in a tile that is not kept under the new key
+        revisit.fault(here=True)
+        return old
+
+
+def _fetch(md, key, path):
     query = {
         "kartutsnitt": ",".join(f"{edge:.7f}" for edge in key.bounds()),
         "srid": "4326",

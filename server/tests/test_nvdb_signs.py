@@ -17,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import fast
 import geodesy
 import mapcells
+import cache as servercache
 import nvdb_signs
 import revisit
 
@@ -92,6 +93,29 @@ class AdapterTests(unittest.TestCase):
             with patch.object(nvdb_signs, "time", SimpleNamespace(time=lambda: start + 60)):
                 nvdb_signs._cell(md, key)
             self.assertEqual(fetcher.get.call_count, 2)
+
+    def test_a_failed_fetch_gives_the_last_fortnights_cell(self):
+        fetcher = Mock()
+        fetcher.get.return_value = SimpleNamespace(body=b"page")
+        key = mapcells.CellKey(15, 16839, 9515)
+        name = [1, [60.0, 5.0, 60.0, 5.0001], 3, "blue", "Test", ""]
+        native = stand_in(nvdb_sign_page=Mock(return_value=(None, [name])))
+        with tempfile.TemporaryDirectory() as cache, patch.object(fast, "_ef", native):
+            md = SimpleNamespace(cache_dir=cache, fetcher=fetcher)
+            nvdb_signs._cell(md, key)
+            path, = Path(cache).rglob("*.json")
+            os.utime(path, (0, 0))
+            fetcher.get.side_effect = OSError("offline")
+            with patch.object(nvdb_signs.revisit, "fault") as fault:
+                self.assertEqual(nvdb_signs._cell(md, key), [name])
+                fault.assert_called_once_with(here=True)
+            self.assertEqual(path.stat().st_mtime, 0)       # (still old: asked for again next time)
+            path.unlink()
+            with self.assertRaises(OSError):
+                nvdb_signs._cell(md, key)
+
+    def test_the_cells_are_in_the_managed_cache(self):
+        self.assertIn("nvdb-signs-v1", servercache.MANAGED)
 
     def test_a_cached_and_a_fetched_cell_together(self):
         """Rows of the disk cache are lists, fetched ones tuples: both on the tile, in the order of their ids."""
