@@ -507,12 +507,15 @@ def _mesh_body(V, NN, TV, UV2, TG, colors, idx, TM, nmat):
         "indices": _vec(idx.astype("<u4").tobytes(), ntri * 3, 4),
         "tangents": _vec(TG.astype("<f4").tobytes(), nv, 16),
     }
+    uv2_span = None
     for name in MESH_VECTORS:
         n, size, data = mesh_vecs.get(name, _empty(MESH_VECTOR_ELEM[name]))
         _pack(out, n), _pack(out, size), _pack(out, data)
+        if name == "tverts2" and n:
+            uv2_span = (len(out) - len(data), n)
     _pack(out, nv)                                         # vertsPerFrame
     _pack(out, 0)                                          # mesh flags
-    return bytes(out), lo, hi, ntri
+    return bytes(out), lo, hi, ntri, uv2_span
 
 
 def _sorted_tris(tris, tri_materials, nmat):
@@ -556,7 +559,8 @@ LOD_TOP_SIZE = 2.0          # px: the size of the one (or the last, coarsest) de
 @profile_step('Native shape encoding')
 def encode(positions, tris, normals=None, uvs=None, material="bngEarthDae", uvs2=None,
            tangent_uvs=None, object_name="tile", tri_materials=None, colors=None, collision_only=False, lods=None,
-           collisions=None, close=False, open_tris=None, packed=None, parts=None, split_drawn=False, unaligned=None):
+           collisions=None, close=False, open_tris=None, packed=None, parts=None, split_drawn=False, unaligned=None,
+           *, uv2_spans=None):
     """Shape bytes for one static mesh, laid out exactly as the engine writes a compiled
     Collada file with the same geometry.
 
@@ -586,7 +590,8 @@ def encode(positions, tris, normals=None, uvs=None, material="bngEarthDae", uvs2
     under its open bottoms, caps on its other openings); "under": its bottoms only (a tunnel's tubes: their mouths are
     the way in); False: as given. open_tris (m,) bool: overlay triangles (the road mesh's markings) left as they are,
     not closed themselves. packed: the body compressed (PACKED when None; False: the plain file, farrestore's kept
-    shapes).
+    shapes). With packed=False, uv2_spans can be a list to receive (file offset, vertex count)
+    for each nonempty second UV vector in file order, after reordering and splitting.
     parts: further drawn meshes beside this one, [dict of positions, tris and optional uvs / tri_materials / colors,
     the same material list], each its own object ("<object_name>2", "<object_name>3", ...) in the one drawn detail:
     a shape whose vertices are past the engine's 16-bit indices (VERTS_MAX: each mesh's own index buffer) as several
@@ -595,6 +600,8 @@ def encode(positions, tris, normals=None, uvs=None, material="bngEarthDae", uvs2
     Neither option supports collision_only, lods or collisions.
     unaligned: the mesh moved off the axis-aligned lattice (unalign: a collider); None = for collision_only and every
     collisions mesh (a drawn mesh used as its own collider, "Visible Mesh Final", passes True)."""
+    if uv2_spans is not None and packed is not False:
+        raise CdaeError("UV offsets require packed=False")
     if collision_only:
         object_name = "Colmesh"
         lods = None
@@ -711,10 +718,14 @@ def encode(positions, tris, normals=None, uvs=None, material="bngEarthDae", uvs2
     for s_ in names:
         _pack(out, s_)
     _pack(out, len(slots))
+    spans = [] if uv2_spans is not None else None
     for slot in slots:
         if slot is None:
             _pack(out, 4)                                  # null mesh in this detail
         else:
+            if spans is not None and bodies[slot][4] is not None:
+                start, count = bodies[slot][4]
+                spans.append((len(out) + start, count))
             out += bodies[slot][0]
     _pack(out, 0)                                          # sequences
     _pack(out, len(materials))                             # materials
@@ -725,6 +736,8 @@ def encode(positions, tris, normals=None, uvs=None, material="bngEarthDae", uvs2
     header = packb({"info": INFO, "compression": False, "bodysize": len(out),
                     "objectNames": names[:nobj]})
     data = struct.pack("<II", VERSION_WORD, len(header)) + header + bytes(out)
+    if spans is not None:
+        uv2_spans.extend((8 + len(header) + start, count) for start, count in spans)
     if PACKED if packed is None else packed:
         fast.require(PACK_NATIVE, "compressed shapes (cdae_pack)")
         data = fast._ef.cdae_pack(data)

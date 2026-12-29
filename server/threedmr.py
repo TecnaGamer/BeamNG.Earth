@@ -39,11 +39,11 @@ import os
 import re
 import struct
 import subprocess
+import sys
 import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
-from collections import defaultdict
 
 import numpy as np
 import dmath
@@ -549,48 +549,34 @@ def local_signature(cache_dir):
     return tuple(out)
 
 
+# --- the native kernels (threedshape: a model's geometry; threedyaw: the directions of its and its outline's edges) ---
+def _no_kernel(*_a, **_k):
+    fast.model_shape_api()
+    fast.model_yaw_api()
+    raise fast.NativeMissing(f"3dmr models: {fast.REBUILD}")
+
+
+try:
+    _shape_api, _yaw_api = fast.model_shape_api(), fast.model_yaw_api()
+except fast.NativeMissing:          # (the build tools read this module's metadata before the extension exists)
+    _wedge_mask = _support_z = rotate_xz = _no_kernel
+    _knn_edge_histogram = _edge_histogram = _dominant_angle = _yaw_from_angles = _no_kernel
+else:
+    _shape_api._host = _yaw_api._host = sys.modules[__name__]      # (this module's constants, np, dnp, _angle_histogram)
+    _shape_api._norm = dnp.norm
+    _yaw_api._hypot, _yaw_api._arctan2 = dnp.hypot, dnp.arctan2
+    _wedge_mask, _support_z, rotate_xz = _shape_api._wedge_mask, _shape_api._support_z, _shape_api.rotate_xz
+    _knn_edge_histogram, _edge_histogram = _yaw_api._knn_edge_histogram, _yaw_api._edge_histogram
+    _dominant_angle, _yaw_from_angles = _yaw_api._dominant_angle, _yaw_api._yaw_from_angles
+
+
 def _load_stl(path, factor):
-    """(positions, uvs, tris, normals, textures, tri_materials) of a binary STL file (load_local_model's own
-    .stl branch). STL carries no vertex indexing at all (every triangle owns its own 3 vertices, never
-    shared with another's), so tris is simply arange(3 * n).reshape(-1, 3) over n = the file's own triangle
-    count. uvs are all zero (STL carries none). normals are computed from the geometry itself - a numpy
-    cross product per triangle, repeated over its own 3 vertices - rather than trusted from the file's own
-    per-facet normal field: several STL exporters write that field as all-zero, which would otherwise shade
-    the whole mesh black. textures is a single untextured slot, tinted by `factor` (load_local_model's own,
-    sRGB) when given, else left to the engine's own default (materials._material_stage's grey fallback).
-
-    An ASCII STL ("solid ... endsolid", free-form text, no fixed per-triangle byte layout) is not decoded:
-    raised as UnsupportedModelError with a clear message, rather than silently returning an empty/garbled
-    mesh - told apart from a binary STL by its header's own triangle count not matching the file's actual
-    size (84 + 50 bytes per triangle: 80-byte header, 4-byte count, 50 bytes - 12 normal + 36 vertex + 2
-    attribute - per triangle)."""
+    """(positions, uvs, tris, normals, textures, tri_materials) of a binary STL file (load_local_model's own .stl branch;
+    threedshape/stl.rs): every triangle owns its 3 vertices, its normal is computed from them (several exporters write the
+    file's own as zero), and the one untextured slot is tinted by factor (sRGB) when given. An ASCII STL raises
+    UnsupportedModelError: its size is not what a binary header's triangle count says."""
     with open(path, "rb") as f:
-        data = f.read()
-    if len(data) < 84:
-        raise UnsupportedModelError(
-            f"local model {path}: not a binary STL (file too small)"
-        )
-    ntris = struct.unpack_from("<I", data, 80)[0]
-    if len(data) != 84 + 50 * ntris:
-        raise UnsupportedModelError(
-            f"local model {path}: not a binary STL (ASCII STL is not supported)"
-        )
-    rec_dtype = np.dtype([("normal", "<f4", 3), ("verts", "<f4", 9), ("attr", "<u2")])
-    records = np.frombuffer(data, dtype=rec_dtype, count=ntris, offset=84)
-    positions = records["verts"].reshape(ntris * 3, 3).astype(np.float64)
-
-    e0 = positions[1::3] - positions[0::3]
-    e1 = positions[2::3] - positions[0::3]
-    face_normals = np.cross(e0, e1)
-    lengths = dnp.norm(face_normals, axis=1, keepdims=True)
-    lengths[lengths == 0] = 1.0
-    normals = np.repeat(face_normals / lengths, 3, axis=0)
-
-    tris = np.arange(ntris * 3, dtype=np.int64).reshape(-1, 3)
-    uvs = np.zeros((ntris * 3, 2), np.float64)
-    textures = [(None, None, tuple(factor) if factor else None, False, None, True)]
-    tri_materials = np.zeros(ntris, np.int64)
-    return positions, uvs, tris, normals, textures, tri_materials
+        return _shape_api.stl_mesh(path, f.read(), factor)
 
 
 def load_local_model(cache_dir, entry):
@@ -802,10 +788,8 @@ OSM_BBOX_DEG = (
 )
 YAW_BIN_DEG = 5.0
 YAW_BINS = int(round(90.0 / YAW_BIN_DEG))
-YAW_KNN_CUTOFF_M = 5.0  # a model's own lower-tier vertices farther than this from any other have no edge
-YAW_MAX_MODEL_POINTS = (
-    2000  # subsampled above this (a big model's bottom tier can be tens of thousands)
-)
+# (a model's own lower-tier vertices farther than 5 m from any other have no edge, and more than 2000 of them are thinned
+# evenly: _knn_edge_histogram's defaults, threedyaw/knn.rs)
 
 
 def _angle_histogram(angles_deg, weights):
@@ -823,76 +807,6 @@ def _angle_histogram(angles_deg, weights):
     np.add.at(hist, bins, weights)
     centers = np.arange(YAW_BINS, dtype=np.float64) * YAW_BIN_DEG
     return centers, hist
-
-
-def _edge_histogram(points_xy):
-    """(bin centres, weights) of a closed ring's own edges (points_xy (n, 2), already local metres; the last
-    point need not repeat the first - wraparound is implicit), each edge's angle mod 90 weighted by its
-    length: the longer, straighter runs of a building's own walls outweigh a few short jogs."""
-    p = np.asarray(points_xy, np.float64)
-    d = np.roll(p, -1, axis=0) - p
-    lengths = dnp.hypot(d[:, 0], d[:, 1])
-    angles = np.degrees(dnp.arctan2(d[:, 1], d[:, 0]))
-    return _angle_histogram(angles, lengths)
-
-
-def _knn_edge_histogram(
-    points_xy, cutoff=YAW_KNN_CUTOFF_M, max_points=YAW_MAX_MODEL_POINTS
-):
-    """(bin centres, weights) of a point cloud's own dominant edge direction: each point paired with its
-    nearest neighbour (within cutoff), weighted by that distance. A model's vertices carry no edge list of
-    their own at the footprint level (gltf_mesh's triangles mix roof and wall edges in) - kNN over just the
-    lowest tier approximates the straight runs of its base instead. Subsampled to max_points first (evenly,
-    not randomly: deterministic across calls)."""
-    p = np.asarray(points_xy, np.float64)
-    if len(p) > max_points:
-        idx = np.linspace(0, len(p) - 1, max_points).astype(np.int64)
-        p = p[idx]
-    if len(p) < 2:
-        return _angle_histogram([], [])
-    diff = p[:, None, :] - p[None, :, :]
-    dist = dnp.hypot(diff[:, :, 0], diff[:, :, 1])
-    np.fill_diagonal(dist, np.inf)
-    nearest = np.argmin(dist, axis=1)
-    nearest_dist = dist[np.arange(len(p)), nearest]
-    keep = nearest_dist <= cutoff
-    if not keep.any():
-        return _angle_histogram([], [])
-    d = p[nearest[keep]] - p[keep]
-    angles = np.degrees(dnp.arctan2(d[:, 1], d[:, 0]))
-    return _angle_histogram(angles, nearest_dist[keep])
-
-
-def _dominant_angle(centers, weights, near=None):
-    """The centre of the histogram's dominant bin. With `near` given (an already-known angle, e.g. the OSM
-    side's A_osm) and a second bin present, picks whichever of the two best bins lies closer to `near`
-    (circular, mod 90) instead of always the single heaviest one - a 90-degree-symmetric footprint's edges
-    split near-evenly between two adjacent (or wraparound-adjacent, 0/90) bins as often as they land cleanly
-    in one (observed on the Eiffel Tower's own base: bins 0 and 85 nearly tied), and either could be "the"
-    dominant one on weight alone. The second bin only counts as a real contender if it holds at least half
-    the top bin's weight - otherwise it's noise (a stray near-duplicate point or two) that would otherwise
-    override a clear single peak just for lying closer to `near`. None if every bin is empty (no ring, or no
-    point closer than the cutoff)."""
-    if not weights.any():
-        return None
-    order = np.argsort(weights, kind="stable")[::-1]
-    top = float(centers[order[0]])
-    if near is None or len(order) < 2 or weights[order[1]] < 0.5 * weights[order[0]]:
-        return top
-    second = float(centers[order[1]])
-
-    def circ(a):
-        dd = abs(a - near) % 90.0
-        return min(dd, 90.0 - dd)
-
-    return top if circ(top) <= circ(second) else second
-
-
-def _yaw_from_angles(a_osm, a_model):
-    """The yaw (-45..45 degrees) that rotates a_model (the model's own dominant edge angle, mod 90) onto
-    a_osm (the OSM polygon's): normalized into (-45, 45] so a square-symmetric footprint's two equally valid
-    90-degree-apart corrections land on the same value either way round."""
-    return ((a_osm - a_model + 45.0) % 90.0) - 45.0
 
 
 OSM_REFUSED = (400, 404, 410)  # HTTP statuses of OSM's /map that are its answer for the box (400: too many nodes in it):
@@ -1623,21 +1537,6 @@ def osm_yaw(lat, lon, model_id, points_xy, cache_dir, iface=None, timeout=30.0, 
     return yaw
 
 
-def rotate_xz(positions, yaw_deg):
-    """positions (n, 3) rotated yaw_deg degrees about the vertical axis (column 2; BeamNG Z-up, gltf_mesh's
-    convention) - columns 0/1 only, before write_model centres and offsets them (rotating after centering
-    would leave the mesh off its anchor; rotating the already-ground-biased Z would tilt it)."""
-    if not yaw_deg:
-        return np.asarray(positions, np.float64)
-    rad = math.radians(yaw_deg)
-    c, s = dmath.cos(rad), dmath.sin(rad)
-    p = np.array(positions, np.float64, copy=True)
-    x, y = p[:, 0].copy(), p[:, 1].copy()
-    p[:, 0] = x * c - y * s
-    p[:, 1] = x * s + y * c
-    return p
-
-
 # --- GLB / glTF decoding -----------------------------------------------------------------
 _COMPONENT_DTYPE = {
     5120: np.int8,
@@ -1905,67 +1804,6 @@ _WEDGE_MIN_AREA_M2 = 500.0
 _WEDGE_MAX_ISOLATED_USES = 4
 _WEDGE_BBOX_CORNER_TOL = 0.02
 _WEDGE_NEIGHBOR_AREA_M2 = 10.0
-
-
-def _wedge_mask(positions, tris):
-    """Boolean (m,) mask over tris, True = drop: a triangle this decoder judges to be an author's stray giant
-    flat "wedge" rather than real building geometry (observed on 3dmr.eu id 3, Petronas: two triangles,
-    23967 sq m, all 4 distinct vertices sitting exactly on the model's own bbox corners at its lowest Z - a
-    screenshot shows it as a white wedge slicing through the whole complex).
-
-    A triangle only qualifies when it is flat (its own Z range under _WEDGE_MAX_FLAT_M), large
-    (_WEDGE_MIN_AREA_M2) and isolated (none of its 3 vertex indices is reused more than
-    _WEDGE_MAX_ISOLATED_USES times across the whole mesh - real building geometry shares vertices far more
-    than that). Real ground-plate/mockup geometry (3dmr.eu id 6: a whole district mockup, hundreds of flat
-    isolated plates well over this area) is just as flat, large and isolated by that alone, so one of two
-    further signatures is required before actually dropping: either every one of the triangle's 3 vertices
-    sits within _WEDGE_BBOX_CORNER_TOL of the mesh's own bbox on every axis (id 3's own signature), or - short
-    of that - none of its vertices is shared with any other triangle of real size (_WEDGE_NEIGHBOR_AREA_M2): a
-    plate that is part of a mockup touches (or is touched by) the rest of that mockup's geometry, a stray
-    wedge touches nothing."""
-    tris = np.asarray(tris, np.int64)
-    if len(tris) == 0:
-        return np.zeros(0, bool)
-    positions = np.asarray(positions, np.float64)
-    tri_pos = positions[tris]  # (m, 3, 3)
-
-    flat = (tri_pos[:, :, 2].max(1) - tri_pos[:, :, 2].min(1)) < _WEDGE_MAX_FLAT_M
-    e0 = tri_pos[:, 1] - tri_pos[:, 0]
-    e1 = tri_pos[:, 2] - tri_pos[:, 0]
-    area = 0.5 * dnp.norm(np.cross(e0, e1), axis=1)
-    candidate = flat & (area > _WEDGE_MIN_AREA_M2)
-    if not candidate.any():
-        return candidate
-
-    counts = np.bincount(tris.reshape(-1), minlength=int(tris.max()) + 1)
-    candidate &= (counts[tris] <= _WEDGE_MAX_ISOLATED_USES).all(1)
-    if not candidate.any():
-        return candidate
-
-    bbox_min, bbox_max = positions.min(0), positions.max(0)
-    tol = _WEDGE_BBOX_CORNER_TOL * np.maximum(bbox_max - bbox_min, 1e-9)
-    near_bound = (
-        np.minimum(np.abs(tri_pos - bbox_min), np.abs(bbox_max - tri_pos)) <= tol
-    )
-    bbox_corners = near_bound.all(2).all(1)  # every vertex near the bbox on every axis
-
-    vert_to_tris = defaultdict(list)
-    for ti, tri in enumerate(tris):
-        for v in tri:
-            vert_to_tris[int(v)].append(ti)
-
-    mask = np.zeros(len(tris), bool)
-    for ti in np.nonzero(candidate)[0]:
-        if bbox_corners[ti]:
-            mask[ti] = True
-            continue
-        neighbors = set()
-        for v in tris[ti]:
-            neighbors.update(vert_to_tris[int(v)])
-        neighbors.discard(ti)
-        if not any(area[t] > _WEDGE_NEIGHBOR_AREA_M2 for t in neighbors):
-            mask[ti] = True
-    return mask
 
 
 def carve_bridge_deck_mask(
@@ -3158,37 +2996,6 @@ SUPPORT_DZ_CAP = (
 )
 SUPPORT_SHARE = 0.05  # _support_z's threshold: a layer needs at least this share of the mesh's own vertex
 # count to count as a real floor/plate rather than noise
-
-
-def _support_z(z):
-    """The Z height write_model beds a mesh on, in the mesh's own local Z (before any ground offset):
-    scanning upward from the mesh's own floor (z.min()) in SUPPORT_BIN_M layers, the first layer that holds
-    at least SUPPORT_SHARE of the mesh's own vertices - a real floor/plate/deck, as opposed to a handful of
-    stray low vertices (observed on several 3dmr.eu models: a mapper modeled a terrace/plaza plate around
-    their building, but left 1-2 leftover vertices tens of metres below it - georeferencing debris that used
-    to BE z.min() and get bedded on the ground itself, launching the whole building 16-20 m into the air;
-    on id 22, a dragon bridge, the same pattern comes from its own piers reaching down into the riverbed
-    below the actual deck, which left the bridge's ends floating over the water instead of resting on it).
-    Plain z.min() (the old behaviour, unchanged) when no layer anywhere reaches that share - an ordinary
-    building's own foundation/floor slab is normally dense enough on its own to win on the first layer, and a
-    shape with no flat floor at all (a dome, a cylinder's rounded cap) has no single layer to prefer over
-    z.min() either."""
-    zmin = float(z.min())
-    threshold = SUPPORT_SHARE * len(z)
-    bins = np.floor(z / SUPPORT_BIN_M).astype(np.int64)
-    order = np.argsort(bins, kind="stable")
-    sorted_bins = bins[order]
-    counts = np.bincount(sorted_bins - sorted_bins.min())
-    csum = np.cumsum(counts)
-    # the support plane sits at most SUPPORT_DZ_CAP above the bare minimum: enough to bury
-    # georeferencing debris (id 31's stray vertices 16 m below its terrace plate) without ever
-    # burying an openwork tower's own legs (id 4's mass - its first platform - sits ~60 m up,
-    # which is the tower standing on its legs, not debris)
-    k = int(np.searchsorted(csum, threshold))
-    if k >= len(counts):
-        return zmin
-    support = float((sorted_bins.min() + k) * SUPPORT_BIN_M)
-    return support if support - zmin <= SUPPORT_DZ_CAP else zmin
 
 
 def write_model(

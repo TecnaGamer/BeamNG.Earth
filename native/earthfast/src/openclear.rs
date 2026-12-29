@@ -319,6 +319,27 @@ pub fn over_tunnel(py: Python<'_>, mut mask: PyReadwriteArray1<'_, bool>, e: PyR
     Ok(())
 }
 
+/// over_tunnel of each of the lines xy[off[i]..off[i + 1]] with its half width hw[i], into mask in place: the points are
+/// taken over once and the GIL let go once for all of them.
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+pub fn over_tunnels(py: Python<'_>, mut mask: PyReadwriteArray1<'_, bool>, e: PyReadonlyArray1<'_, f64>, n: PyReadonlyArray1<'_, f64>,
+                    off: PyReadonlyArray1<'_, i64>, xy: PyReadonlyArray2<'_, f64>, hw: PyReadonlyArray1<'_, f64>, keep_in: f64) -> PyResult<()> {
+    let (mask, e, n, xy) = (mask.as_slice_mut()?, e.as_slice()?, n.as_slice()?, xy.as_array());
+    let (off, hw) = (off.as_slice()?, hw.as_slice()?);
+    if off.len() != hw.len() + 1 || off[0] < 0 || off.windows(2).any(|w| w[0] > w[1]) || off[off.len() - 1] as usize > xy.nrows()
+        || xy.ncols() < 2 || e.len() != n.len() || mask.len() != e.len() {
+        return Err(pyo3::exceptions::PyValueError::new_err("over_tunnels: inconsistent lines"));
+    }
+    let pts: Vec<[f64; 2]> = xy.rows().into_iter().map(|p| [p[0], p[1]]).collect();
+    crate::release(py, e.len() * hw.len(), || {
+        for (w, &h) in off.windows(2).zip(hw) {
+            over_line(mask, e, n, &pts[w[0] as usize..w[1] as usize], h, keep_in);
+        }
+    });
+    Ok(())
+}
+
 /// floor_under for one roofed tunnel xyz, into floor and foot (k, 2) in place.
 #[pyfunction]
 #[allow(clippy::too_many_arguments)]

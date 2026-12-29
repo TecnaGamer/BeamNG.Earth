@@ -478,6 +478,53 @@ class RoadStageTest(unittest.TestCase):
                              (y.half, y.abut, y.road_half, y.rid, y.rank, y.max_wall, y.steep, y.bbox))
         self.assertEqual(len(rk), len(keeps))
 
+    def test_a_stage_keeps_every_mark_of_a_plan(self):
+        """All a whole plan keeps, the tunnels' marks too: a stage kept its own shorter list without them."""
+        xy, z = np.array([[0.0, 0.0], [10.0, 0.0]]), np.array([1.0, 2.0])
+        marks = ("steep", "open_tunnel", "tunnel_ramp", "tunnel_mouth", "surface_width")
+        plans = [("none", grading.Plan(xy, z, 3.0))]
+        for name in marks:
+            plans.append((name, grading.Plan(xy, z, 3.0)))
+            setattr(plans[-1][1], name, True)
+        c = plancache.PlanCache(self.dir, "s")
+        self.assertEqual(c.stage_claim(KEY), (None, True))
+        self.assertTrue(c.stage_store(KEY, plans, [], False))
+        got = c.stage_load(KEY)[0]
+        c.stage_release(KEY)
+        self.assertEqual([(fid, [m for m in marks if getattr(p, m)]) for fid, p in got],
+                         [("none", [])] + [(m, [m]) for m in marks])
+
+    def test_a_tunnels_approach_planned_from_an_adopted_stage_is_clear(self):
+        """The approach is marked while the stage is made (_approach_plans: Plan.tunnel_ramp). A process that took the
+        stage planned the cell without the mark: a small street 7 m over the approach's lanes kept its ground in them."""
+        import roads
+        f = features([[(-300, 0), (300, 0)], [(-300, 4), (300, 4)]], ["motorway", "residential"])
+        la, lo, _ = FRAME.enu_to_geodetic(np.repeat(np.linspace(-200, 200, 41), 7), np.tile(np.linspace(-3, 3, 7), 41), 0.0)
+        real = grading._Planner._make_cell_roads
+
+        def planned(mark, share=True):
+            def make(planner, key):
+                got = real(planner, key)
+                for _fid, p in got[1]:
+                    if p.rank == grading.grade_rank(roads.Spec(14.0, "paved", False, "motorway")):
+                        p.z, p.tunnel_ramp = np.asarray(p.z) - 7.0, mark
+                return got
+            self.dir = tempfile.mkdtemp()               # (a cache of its own: finished plans outlive a run)
+            self.addCleanup(shutil.rmtree, self.dir, True)
+            with mock.patch.object(grading._Planner, "_make_cell_roads", make), \
+                    mock.patch.object(plancache, "STAGE_ON", share):
+                g = self.grader(FakeMD(f))
+                if share:
+                    for key in self.cells(g, la, lo):
+                        g.store.planner_of_cell(key)._road_stage(key)
+                    g = self.grader(FakeMD(f))          # (another process: it takes the stages)
+                z = g.apply(la, lo, np.zeros(len(la)))
+            self.assertEqual(g.shared.stats.get("stage_read", 0) > 0, share)
+            return z
+        alone = planned(True, share=False)
+        self.assertGreater(float(np.abs(alone - planned(False, share=False)).max()), 1.0, "the mark matters here")
+        self.assertEqual(planned(True).tobytes(), alone.tobytes(), "the same heights as planned alone")
+
     def test_other_process_reads_the_stage_and_plans_the_same(self):
         f = features([[(-300, 20), (300, 20)], [(0, -300), (0, 300)]], ["residential", "secondary"])
         la, lo, _ = FRAME.enu_to_geodetic(np.linspace(-200, 200, 50), np.linspace(-30, 60, 50), 0.0)
@@ -2476,7 +2523,7 @@ class AirportTagTest(unittest.TestCase):
     earthd's tunnel_raw and the tunnel chain stores' raw: ground(..., airports=False), as tq410 left the bus yards out),
     so no road plan depends on the airports: every cell keeps dev's plans key with airports on or off, near a runway
     too, takes baked, decided and shared plans and shares its own as on dev (the per-cell tag of Codex r1 F2,
-    airportgrade.cell_tags / ACTIVE / plancache.airport_tags, is gone). PLANS_FORMAT 185 and FACTS_FORMAT 47 stay."""
+    airportgrade.cell_tags / ACTIVE / plancache.airport_tags, is gone). PLANS_FORMAT 185 and FACTS_FORMAT 62."""
 
     def setUp(self):
         import airportgrade
@@ -2525,12 +2572,12 @@ class AirportTagTest(unittest.TestCase):
                              f"cell {k}: dev's key whatever the airports")
 
     def test_far_cells_keep_devs_pinned_key(self):
-        """PLANS_FORMAT 185 (the fourth tunnel batch) and FACTS_FORMAT 47, and at 114.35 cells keep the very key dev gave them (literals made on dev
+        """PLANS_FORMAT 185 (the fourth tunnel batch) and FACTS_FORMAT 62 (GitHub #1768, #1785), and cells keep the very key dev gave them (literals made on dev
         d8f3237ec's plancache, the format marker pinned: plans_switches_key reads BNE_*); the runway's cells the dev
         formula above."""
         import revisit
         import roads
-        self.assertEqual((plancache.PLANS_FORMAT, roads.FACTS_FORMAT), (185, 47))
+        self.assertEqual((plancache.PLANS_FORMAT, roads.FACTS_FORMAT), (185, 62))
         want = {(14, 8465, 5957): "876996ba20b2cfce2ee3906f729522b807605eac",     # no airport near
                 (14, 8511, 5891): "a63ef6fee58fdaed2163221123a4c8a06fcbbfd4"}     # past the runway's reach
         self.assertEqual(sorted(want), sorted((self.key_far, self.key_out)))

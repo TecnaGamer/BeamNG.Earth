@@ -14,6 +14,16 @@ class RockFaceTest(unittest.TestCase):
     def setUp(self):
         self.frame = geodesy.EnuFrame(46.59, 7.91, 0.0)
 
+    def test_block_axes_follow_the_active_photo_source(self):
+        from unittest.mock import patch
+        import genground
+        for enabled in (True, False):
+            with patch.object(genground, "ON", enabled):
+                got = rockface.block_axes(-512.5, -513., 1024)
+                expected = rockface.block_axes(-512.5, -513., 1024, enabled)
+                for axis, reference in zip(got, expected):
+                    np.testing.assert_array_equal(axis, reference)
+
     def test_shifted_block_and_mesh_paint_the_same_cliff(self):
         def hills(x, y):
             return x + ((x + y[:, None]) % 48) * 0.5

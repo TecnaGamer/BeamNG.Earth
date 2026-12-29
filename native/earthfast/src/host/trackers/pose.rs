@@ -103,7 +103,7 @@ impl<'py> Pose<'py> {
     }
 
     fn buildings(&self) -> PyResult<()> {
-        self.conn.call_method0("building_reach")?;
+        crate::worldgraphics::world_building_reach(&self.conn)?;
         let geo = self.conn.getattr("far_geo")?.is_truthy()?;
         let kw = self.view_frame()?;
         let run = |name: &str, anchor_builder: Option<&str>| -> PyResult<()> {

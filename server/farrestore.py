@@ -46,11 +46,16 @@ def placeholder(n):
     return (base + "~" * n)[:n] if n >= len(base) else "~" * n
 
 
-def key(base_key, px, name_len, photo=None):
+def key(base_key, px, name_len, photo=None, *, global_tile=False):
     """A farfin item's key: the tile's own revisit key (an anchor's tile: its "far" key; a global tile: its "fargeo"
     key), its texture's size (the shape's UV gutter), the material name's length, and
     for satellite-colored global cliffs the exact photo digest."""
     from cliffsettings import SETTINGS
+    # Projected rock affects the anchor mesh only. Global horizon shapes
+    # can still share the ordinary cache across quality changes.
+    if SETTINGS.projected and not global_tile:
+        import cliffcolors      # (the photo of the rock's colour)
+        return revisit.key(KIND, base_key, int(px), int(name_len), "projected-far-v8", cliffcolors.rock_source())
     return revisit.key(KIND, base_key, int(px), int(name_len), *SETTINGS.cache_parts, *((photo,) if SETTINGS.natural else ()))
 
 
@@ -74,9 +79,11 @@ def keep(cache_dir, k, built, px, name_len, sides=None, extra=None,
         import farfield
         with revisit.scope() as inputs:
             plain = farfield.built_shape(built, placeholder(name_len), px, packed=False,
-                                         cliff_frame=cliff_frame, cliff_surface=cliff_surface, cliff_texture=cliff_texture)
+                                         cliff_frame=cliff_frame, cliff_surface=cliff_surface, cliff_texture=cliff_texture,
+                                         cliff_cache=cache_dir)
         built.shape_plain = (plain, int(name_len), int(px))
-        built.shape_photo = photo_identity(cliff_texture) if cliff_texture is not None else None
+        from cliffsettings import SETTINGS
+        built.shape_photo = photo_identity(cliff_texture) if SETTINGS.natural and cliff_texture is not None else None
         if cliff_texture is not None and not revisit.saveable(texture_faults):
             return False        # (its colors from a photo whose render was short: rule K)
         # Missing cached land cover may still produce a live fallback, but must

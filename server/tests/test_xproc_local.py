@@ -878,7 +878,9 @@ class PruneGrammarTest(_Local, unittest.TestCase):
         outside = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, outside, True)
         keep.append(self.old(os.path.join(outside, "0123456789abcdef-y.lock")))
-        os.symlink(outside, os.path.join(self.local, "cd"))                                    # a shard's name, a link
+        # (a shard's name, a link; the two real shards are named by a hash of the random temp folder: take a free name)
+        free = next(n for n in ("cd", "ce", "cf") if not os.path.lexists(os.path.join(self.local, n)))
+        os.symlink(outside, os.path.join(self.local, free))
         self.assertEqual(xproc.prune_local(), 2)
         self.assertFalse(os.path.exists(lock))
         self.assertFalse(os.path.exists(claim))
