@@ -2515,6 +2515,41 @@ class PrTest(Base):
             self.assertEqual((code, r["places"][0]["notes"]), (pr.PASS, ["m2 of the drawn roads by material: " + told]))
             self.assertIn(told, pr.text(r, "out"))
 
+    def test_a_road_that_is_gone_in_patches(self):
+        """Its other half, or its next piece, is near, and is no help to the wheels on the ground."""
+        self.made()
+        half, bands = (lambda x, y: y < 0), (lambda x, y: x % 24 < 12)
+
+        def drawn(sunk=lambda x, y: False):
+            p = [[x + i, y + j, -0.02 if sunk(x + 6, y + 2.5) else 0.02] for x in range(-120, 120, 12) for y in (-5, 0) for i, j in ((0, 0), (12, 0), (12, 5), (0, 5))]
+            t = [[4 * k + i for i in tri] for k in range(len(p) // 4) for tri in ((0, 1, 2), (0, 2, 3))]
+            return self.captured(parts={"road": (cdae.encode(np.array(p, float), np.array(t), material="asphalt"), (0, 10, Z))}, nodes=self.ROAD)
+
+        def paved(grass=lambda x, y: x != x):
+            return self.captured(paved=self.grid(lambda X, Y: (np.abs(Y - 10) < 8) & ~grass(X, Y - 10)))
+        for world, why in ((drawn, "had a drawn road"), (paved, "are on paved ground")):
+            good = world()
+            self.assertEqual(self.pr(good, world())[0], pr.PASS)
+            for bad in (half, bands, lambda x, y: x % 24 >= 12):
+                code, r = self.pr(good, world(bad))
+                self.assertEqual(code, pr.UNSURE)
+                self.assertRegex(r["places"][0]["why"][0], "^1[0-4]\\d m of lanes the car drives in both worlds " + why)
+
+    def test_a_line_that_moved_a_little(self):
+        """The middle of a lane may just touch it before, and now only further on."""
+        self.made()
+
+        def world(off):
+            """A line that winds 0.6 m to both sides of the lane's middle, 96 m long a wave."""
+            x = np.arange(-120.0, 121.0, 2.0)
+            y = 0.6 * np.sin(x * 2 * np.pi / 96) - 1.75 + off
+            p = np.concatenate([np.c_[x, y - 0.25, x * 0 + 0.02], np.c_[x, y + 0.25, x * 0 + 0.02]])
+            n = len(x)
+            t = [tri for i in range(n - 1) for tri in ((i, i + 1, n + i + 1), (i, n + i + 1, n + i))]
+            return self.captured(parts={"road": (cdae.encode(p, np.array(t), material="line_white"), (0, 10, Z))}, nodes=self.ROAD)
+        good = world(0)
+        self.assertEqual((self.pr(good, world(0.7))[0], self.pr(good, world(-5))[0]), (pr.PASS, pr.UNSURE))
+
     def test_what_the_server_does_not_send_any_more(self):
         self.made()
         far = {"type": "brfar_tile", "anchorId": 1, "key": "far"}

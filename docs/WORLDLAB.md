@@ -265,6 +265,8 @@ of others on `dev` is not counted. Nothing is fetched: `git fetch` first.
 | 1, new fault | A new or worse road error, an error of `check` about something the base has no such error about, a tunnel that is not built any more, or over 20 m of lanes that lost their floor. |
 | 2, could not judge | Never a pass. Something was missing from the pack, a world did not settle, over 20 m of lanes the base drove have no road the head can drive near by (taken out on purpose, or lost?), over 20 m of lanes whose drawn road surface is gone or under the ground, or whose markings are where the ground is the road's surface, or whose paved ground is not paved any more, an error is at a spot the base could not drive, or the change is one this cannot see. |
 
+A run that was stopped (Ctrl+C) ends with 130: nothing was judged.
+
 With several packs, one new fault decides; otherwise one that could not be judged does.
 
 `--out` then holds `report.json` (both commits, and for each place the verdict and why, every fault, the surfaces and the
@@ -290,6 +292,8 @@ What it cannot judge:
 - **A change that reads other map data** than the pack holds. Make a pack with that code.
 - **A road that lost one of its lanes**, or one of two roads within 8 m of each other. The kilometres driven, which it prints for
   both sides, show that; the verdict does not.
+- **Drawn road or paving lost in short pieces where the lanes moved too**, by more than 1 m: it then looks for them within 8 m, not
+  metre by metre. Under 20 m in all pass as well. Of markings on paved ground, some within 30 m are enough.
 - **What a drawn road looks like.** Another material, or no paint on a road that has a drawn surface, passes. The report has a note
   with the area of each road material that changed by more than a tenth and 50 m2.
 - **What one does not drive on.** Roads and bridges beyond the terrain block, buildings, trees, signs, water and the ground's

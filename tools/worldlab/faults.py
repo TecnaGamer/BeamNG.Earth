@@ -45,6 +45,7 @@ HIDDEN_M = 0.005            # further than this under it, one does not see it
 PAVED = ("bngEarthGroundAsphalt", "bngEarthGroundCobble", "bngEarthGroundPavers", "bngEarthGroundBrick")    # (server/surface.py MATERIALS)
 # what is drawn over a road's surface or the ground's paving: paint, gutters, wear, soft edges (server/roadmesh.py layer_of, v2_rank)
 OVERLAY = re.compile(r"(bne_snow_)?(line_|crossing|roadmarkings|gutter|bne_(wear|crack|spot|edge)_)|road_tramline|m_metal_grid_drain|.*road_edge_")
+HERE_M = 1.0                # a lane's sample this near is of the same metre of the same lane
 OVERLAY_M = 30.0            # it is a strip or a spot, which a lane's middle may just touch: it is there if there is some this near
 MOST = 12                   # places of each state in the text
 
@@ -375,12 +376,18 @@ def gone(a, b):
                 out[m] = ~_near(as_high(p[m], 1e3 * had[m, 4]), as_high(q[s], 1e3 * has[s, 4]), r_m) \
                     & ~_near(as_high(p[m], 0.0), as_high(q[s & new], 0.0), r_m)
             return out
+
+        def here(some):
+            """The points of p whose own metre of the lane b has too, with none of these samples of b there: 8 m further on, or in the lane
+            beside it, all may be well."""
+            there = has[:, 0] == DRIVEN
+            return _near(p, q[there], HERE_M) & ~_near(p, q[there & some], HERE_M)
         lost = without(np.ones(len(q), bool))
         surface, over = was[:, 0] >= 0, was[:, 1] >= 0
-        shown = now[:, :2] >= -HIDDEN_M
+        shown, paved = now[:, :2] >= -HIDDEN_M, (now[:, 3] > 0) | (now[:, 2] == 0)                          # (on a deck now: no ground)
         # (a surface by a surface: the lines of a road that is gone are no road. Where there was none, the ground's paving is the road)
-        undrawn = ~lost & (surface & without(shown[:, 0]) | over & ~surface & without(shown.any(1), OVERLAY_M))
-        unpaved = (was[:, 3] > 0) & ~lost & without((now[:, 3] > 0) | (now[:, 2] == 0))                     # (on a deck now: no ground)
+        undrawn = ~lost & (surface & (without(shown[:, 0]) | here(shown[:, 0])) | over & ~surface & without(shown.any(1), OVERLAY_M))
+        unpaved = (was[:, 3] > 0) & ~lost & (without(paved) | here(paved))
         bare = (has[:, 0] == NO_FLOOR) | (has[:, 0] == DRIVEN) & ~on
         floor = lost & _near(p, as_high(q[bare], has[bare, 3]), GONE_M)
         hill = (has[:, 0] == NOT_BUILT) & (has[:, 1] > 0) | new
