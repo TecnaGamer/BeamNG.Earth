@@ -11,8 +11,10 @@ import sys
 # Keep NumPy local to the array adapters. CPU placement needs require() before BLAS starts.
 try:
     import earthfast as _ef
-except ImportError:         # no binary for this platform / Python: require() says so
-    _ef = None
+except ImportError as e:    # no binary for this platform / Python: require() says so, with this reason
+    _ef, _IMPORT_ERROR = None, str(e)
+else:
+    _IMPORT_ERROR = None
 
 AVAILABLE = _ef is not None
 
@@ -112,9 +114,12 @@ def require(version, what):
     """Raise NativeMissing unless the module is loaded at VERSION >= version (what: the kernel, for the message). The
     kernels that have no Python twin any more (the user, 2026-10-21: "we dont need 2 versions of the same thing")."""
     have = getattr(_ef, "VERSION", 0) if _ef is not None else None
-    if have is None or have < version:
+    if have is None:
+        raise NativeMissing(f"{what} needs the server's native module (earthfast), which could not be loaded "
+                            f"({_IMPORT_ERROR}): {REBUILD}")
+    if have < version:
         raise NativeMissing(f"{what} needs the server's native module (earthfast) version {version} or newer, "
-                            f"{'none was loaded' if have is None else f'version {have} was'}: {REBUILD}{_loaded()}")
+                            f"version {have} was: {REBUILD}{_loaded()}")
 
     if version >= 673 and (not callable(getattr(_ef, "road_swap_snapshot", None))
                            or getattr(_ef, "ROAD_SWAP_SNAPSHOT_VERSION", 0) < 2):
@@ -190,7 +195,7 @@ def require_far_lease(what):
             + ("none was loaded" if version is None else
                f"the loaded one is version {version} with interface {'none' if have is None else have}"
                f" and species interface {'none' if species is None else species}")
-            + f": {REBUILD}{_loaded()}")
+            + f": {REBUILD}{_loaded()}" + (f" (could not be loaded: {_IMPORT_ERROR})" if version is None else ""))
     lacks = [name for name in LATE_KERNELS if not callable(getattr(_ef, name, None))]
     if lacks:
         raise NativeMissing(f"{what}: the native module (earthfast version {version}) is older than this Python, "

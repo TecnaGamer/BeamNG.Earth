@@ -3242,6 +3242,11 @@ def main():
         if e.code not in (None, 0) and own_window():
             pause(t("launcher.close"))
         raise
+    except apppaths.native_missing() as e:      # (no module, or too old: one message, no traceback)
+        problem(str(e))
+        if own_window():
+            pause(t("launcher.close"))
+        sys.exit(1)
     except Exception:
         import traceback
         traceback.print_exc()

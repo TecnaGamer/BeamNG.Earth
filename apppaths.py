@@ -37,14 +37,24 @@ GAME_WIN = "BeamNG.drive.exe"
 GAME_LINUX = os.path.join("BinLinux", "BeamNG.drive.x64")
 
 
-def _native_kernel(what, *markers):
-    """The native module with the interfaces named by markers, checked when a call needs them: a start that reads no
-    setting loads nothing."""
+def _fast():
     root = getattr(sys, "_MEIPASS", None) or os.path.dirname(os.path.abspath(__file__))
     server = os.path.join(root, "server")
     if server not in sys.path:
         sys.path.insert(0, server)
     import fast
+    return fast
+
+
+def native_missing():
+    """fast.NativeMissing for an except clause (evaluated only once something was raised)."""
+    return _fast().NativeMissing
+
+
+def _native_kernel(what, *markers):
+    """The native module with the interfaces named by markers, checked when a call needs them: a start that reads no
+    setting loads nothing."""
+    fast = _fast()
     fast.require(718, what)
     for marker in markers:
         if getattr(fast._ef, marker, None) != 1:

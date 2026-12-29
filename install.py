@@ -28,7 +28,7 @@ import subprocess
 import sys
 
 import modtextures
-from apppaths import _profile_native
+from apppaths import _profile_native, native_missing
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 MOD_SRC = os.path.join(ROOT, "mod", "beamng_earth")
@@ -582,4 +582,7 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except native_missing() as e:      # (no module, or too old: the old mod is left as it is)
+        fail(str(e))
