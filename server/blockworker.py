@@ -255,6 +255,21 @@ class _State:
             self.late_resets = self.__dict__.get("late_resets", 0) + 1
         with _geo_lock:
             _geo_graders.clear()
+        _forget_short(self.md, every=True)
+
+    def late_refresh(self):
+        """What this process planned short let go, between two jobs (late_refresh below): the next one reads the
+        complete plans from the disk."""
+        with self.lock:
+            store = self.__dict__.pop("plan_store", None)
+            if store is not None and gradingmod._ACTIVE_STORE is store:
+                gradingmod._ACTIVE_STORE = None
+            self.__dict__.pop("chain_stores", None)
+            self.graders.clear()
+            self.chunks = {}
+        with _geo_lock:
+            _geo_graders.clear()
+        _forget_short(self.md)
 
     def anchor(self, aid, lat, lon):
         """(Grader or None, ChunkCache) of an anchor; only the last few anchors are kept."""
@@ -491,6 +506,11 @@ def init(cache_dir, offline, roads, grading, road_widths, surface, warm_q, log_l
     xproc.PRIORITY = nice
     _s = _State(cache_dir, offline, roads, grading, road_widths, surface, airports, sea, gas_stations)
     _s.regional_poles = regional_poles
+    import lateground
+    late = late_file(cache_dir) if lateground.ON else None
+    if late:                    # (a process started after a late cell came has planned nothing yet)
+        plancache.published_look(late)
+    pools.BEFORE_JOB = late_refresh if lateground.ON else None
     # (tq255, Codex r238a #4: the road system's squares and pins memos are of the last state's ground: let go, keyed by
     # this one's optional inputs; the disk key carries them too, _square_disk)
     _ground_changed()
@@ -558,13 +578,44 @@ def init_late(*initargs):
     init(*initargs)
 
 
+def _forget_short(md, every=False):
+    """This process's memory of the map layers, their facts and the lidar decisions, any of which may hold values made
+    on a cell's rule: asked again when next needed (every: roadz.RoadZ.forget_rules)."""
+    import roads as roadsmod
+    import roadz
+    if hasattr(md, "clear_memory"):
+        md.clear_memory()
+    roadsmod.clear_facts_memory()
+    _roadsys.clear_memory()
+    if roadz.PROVIDER is not None and hasattr(roadz.PROVIDER, "forget_rules"):
+        roadz.PROVIDER.forget_rules(every)
+
+
+def late_file(cache_dir):
+    """The file the server names the cells in that were planned again (Server.late_publish), or None outside a run."""
+    run = plancache.run_id()
+    return os.path.join(cache_dir, "plans", run, plancache.LATE_CELLS) if run and cache_dir else None
+
+
+def late_refresh():
+    """pools.BEFORE_JOB: has the late file grown since (one stat a job; no file while nothing was late)? Then this
+    process reads the cells it names complete from here on (plancache.published: the job sees one state)."""
+    if _s is None or _LATE[0]:
+        return
+    p = late_file(_s.cache_dir)
+    if p and plancache.published_look(p):
+        _s.late_refresh()
+
+
 LATE_AID = -2       # (the late pool's planning anchor: the plans are the planning regions', whatever the anchor)
 
 
 def late_plan(z, x, y):
     """latework: map cell (z, x, y)'s road plans made here (the late pool: its own plan and lidar-decision run, the
-    lidar waited for), kept in the revisit cache when complete. True when they are kept (made now or before), False
-    when still short, None when this process does not grade."""
+    lidar waited for), kept in the revisit cache when complete. When they are kept (made now or before): the ground
+    where they differ from the session's short ones, [(south, west, north, east) degrees] ([]: nowhere;
+    lateground.changed_boxes), or True with lateground.ON off (not compared); False when still short, None
+    when this process does not grade."""
     import mapcells
     import revisit
     import roadz
@@ -575,14 +626,31 @@ def late_plan(z, x, y):
         return None
     rk = g.shared._revisit_key(k)
     if revisit.has(_s.cache_dir, "plans", rk):
-        return True
+        return _late_boxes(g, k)
 
     def plan():
         with roadz.precache_gaps_wait():
             g.store.planner_of_cell(k)._cell_plans(k)
     # (a job of its own planning state: dropped whole after a try that read anything short, late_job)
     late_job(lambda: revisit.has(_s.cache_dir, "plans", rk), plan)
-    return revisit.has(_s.cache_dir, "plans", rk)
+    return _late_boxes(g, k) if revisit.has(_s.cache_dir, "plans", rk) else False
+
+
+def _late_boxes(g, k):
+    """late_plan's answer for cell k, kept complete: the changed boxes; the whole cell's when either file is not to be
+    read. The session's own file is found by its run (without LATE_RUN) and this process's settings and versions."""
+    import lateground
+    if not lateground.ON:
+        return True
+    run = plancache.run_id()
+    try:
+        was = plancache.PlanCache(os.path.join(_s.cache_dir, "plans", run.removesuffix(LATE_RUN)), g.shared.signature,
+                                  versions=g.shared.persist[1][2])
+        return lateground.changed_boxes(plancache.read_file(was._path(k)), plancache.read_file(g.shared._kept(k)),
+                                        g.store.planner_of_cell(k).frame, k)
+    except Exception as e:          # (a file gone, damaged or None: all of the cell)
+        log.debug("late cell %s: its plans not compared: %s: %s", k, type(e).__name__, e)
+        return [lateground.cell_degrees(k)]
 
 
 def late_env():
@@ -2754,6 +2822,7 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
         try:           # (solar farms, container terminals, marinas, trailer parks, construction sites)
             props.extend(places.tile_rows(frame, box, _s.md, elev, near_roads, country,
                                           clearance=clearance[0] if clearance else None))
+            props[:] = places.clear_of_tubes(props, chunks, box)     # (none stands in a tunnel's lanes)
         except fast.NativeMissing:
             raise
         except Exception as ex:
