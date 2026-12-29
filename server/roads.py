@@ -448,8 +448,8 @@ def _single_ring(feats, i):
 @functools.cache
 def _range_kernel():
     fast.require(703, "road range projection")
-    if getattr(fast._ef, "ROAD_MAP_RANGES_ABI", None) != 1:
-        raise fast.NativeMissing(f"road range projection needs ROAD_MAP_RANGES_ABI 1. {fast.REBUILD}")
+    if getattr(fast._ef, "ROAD_MAP_RANGES_ABI", None) != 2:
+        raise fast.NativeMissing(f"road range projection needs ROAD_MAP_RANGES_ABI 2. {fast.REBUILD}")
     return fast._ef
 
 
@@ -2271,9 +2271,9 @@ def _portals_elsewhere(feats, idx, base):
             if ring is None or _single_ring(feats, i) is None:
                 continue
             tag = [r for r in tag_level_ranges(other, j) if r[2] == "tunnel"]
-            m = _ring_metric(ring) if tag else None
+            m = _range_kernel().road_ring_metric(ring) if tag else None
             inside = [tuple(ob[0] <= p[0] <= ob[2] and ob[1] <= p[1] <= ob[3]
-                            for p in (_metric_point(ring, m, r[0]), _metric_point(ring, m, r[1]))) for r in tag]
+                            for p in (m.point(r[0]), m.point(r[1]))) for r in tag]
             if any(a or b for a, b in inside):
                 found.append((i, j, ring, m))
         if not found:
@@ -2293,8 +2293,8 @@ def _portals_elsewhere(feats, idx, base):
             if any(len(q) != 1 for rs in here for q in rs):
                 continue                # (cut by the other extent of this copy)
             inside = [tuple(ob[0] <= p[0] <= ob[2] and ob[1] <= p[1] <= ob[3]
-                            for p in (_metric_point(ring, m, r[0]), _metric_point(ring, m, r[1]))) for r in was]
-            length = max(float(_ring_metric(mine)[5][-1]), 1.0)
+                            for p in (m.point(r[0]), m.point(r[1]))) for r in was]
+            length = max(_range_kernel().road_ring_metric(mine).length, 1.0)
             if i not in out:
                 out[i] = _level_steps(feats, [i], [raw[i]], _STEP_SKEW)[0]
             fast.require(0, "tunnel_ends_elsewhere")
@@ -2461,7 +2461,7 @@ def _as_mapped(feats, i, rngs):
     ring = _single_ring(feats, i) if rngs != tags else None
     if ring is None:
         return list(rngs)
-    near = END_REACH_MARGIN_M / max(float(_ring_metric(ring)[5][-1]), 1e-9)
+    near = END_REACH_MARGIN_M / max(_range_kernel().road_ring_metric(ring).length, 1e-9)
 
     def end(v, mapped):
         w = min(mapped, key=lambda e: abs(e - v))
@@ -2483,11 +2483,11 @@ def _end_cells(feats, bridges):
         ring = _single_ring(feats, i)
         if ring is None or len(ring) < 2:
             continue
-        m = _ring_metric(ring)
+        m = _range_kernel().road_ring_metric(ring)
         for a, b, kind in _tag_ranges_list(feats)[i]:
             if kind == "bridge":
                 who += [i, i]
-                pts += [_metric_point(ring, m, a), _metric_point(ring, m, b)]
+                pts += [m.point(a), m.point(b)]
     if not pts:
         return {}
     p = np.asarray(pts, np.float64)

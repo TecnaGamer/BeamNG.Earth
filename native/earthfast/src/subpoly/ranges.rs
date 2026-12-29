@@ -46,16 +46,40 @@ fn metric(a: &Bound<'_, PyAny>) -> PyResult<Metric> {
     Ok(Metric::new(lon, lat, c, single))
 }
 
+/// One projection per road, shared across all bridge or tunnel endpoints.
+#[pyclass(frozen, module = "earthfast")]
+struct RoadMetric(Metric);
+
+#[pymethods]
+impl RoadMetric {
+    #[getter]
+    fn length(&self) -> PyResult<f64> {
+        self.0
+            .length()
+            .map_err(|_| PyIndexError::new_err("index -1 is out of bounds for axis 0 with size 0"))
+    }
+
+    fn point<'py>(&self, py: Python<'py>, f: f64) -> PyResult<Bound<'py, PyArray1<f64>>> {
+        let point = self
+            .0
+            .point(f)
+            .map_err(|_| PyValueError::new_err("fp and xp are not of the same length."))?;
+        Ok(point.to_vec().into_pyarray(py))
+    }
+}
+
+#[pyfunction]
+fn road_ring_metric(ring: &Bound<'_, PyAny>) -> PyResult<RoadMetric> {
+    metric(ring).map(RoadMetric)
+}
+
 #[pyfunction]
 fn road_ring_point<'py>(
     py: Python<'py>,
     ring: &Bound<'py, PyAny>,
     f: f64,
 ) -> PyResult<Bound<'py, PyArray1<f64>>> {
-    let point = metric(ring)?
-        .point(f)
-        .map_err(|_| PyValueError::new_err("fp and xp are not of the same length."))?;
-    Ok(point.to_vec().into_pyarray(py))
+    road_ring_metric(ring)?.point(py, f)
 }
 
 #[pyfunction]
@@ -132,7 +156,8 @@ fn road_map_ranges<'py>(
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add("ROAD_MAP_RANGES_ABI", 1)?;
+    m.add("ROAD_MAP_RANGES_ABI", 2)?;
+    m.add_function(wrap_pyfunction!(road_ring_metric, m)?)?;
     m.add_function(wrap_pyfunction!(road_ring_point, m)?)?;
     m.add_function(wrap_pyfunction!(road_ring_project, m)?)?;
     m.add_function(wrap_pyfunction!(road_map_ranges, m)?)

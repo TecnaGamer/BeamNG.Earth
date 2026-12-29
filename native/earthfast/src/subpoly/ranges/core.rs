@@ -57,8 +57,12 @@ impl Metric {
         }
     }
 
+    pub fn length(&self) -> Result<f64, NoSegments> {
+        self.arc.last().copied().ok_or(NoSegments)
+    }
+
     pub fn point(&self, f: f64) -> Result<[f64; 2], NoSegments> {
-        let end = *self.arc.last().ok_or(NoSegments)?;
+        let end = self.length()?;
         let station = precision!(self.single, T, { (f as T * end as T) as f64 });
         Ok([
             interp1(station, &self.arc, &self.lon),
