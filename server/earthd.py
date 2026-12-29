@@ -14720,6 +14720,8 @@ async def main_async(args, restart=None):
         finally:
             net.close()
         raise
+    import spainhouses      # (the Spanish look's borders, decided once for the run: before the first key and the workers)
+    await asyncio.get_running_loop().run_in_executor(None, spainhouses.start_run)    # (off: nothing asked)
     log.info("startup: opening the download cache")
     disk = cachemod.Cache(args.cache_dir, args.cache_cap)
     blockcachemod.configure(disk.cap)       # (the block cache's share of the cap, for the workers too: before they start)

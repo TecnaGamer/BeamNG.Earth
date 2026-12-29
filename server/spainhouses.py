@@ -18,6 +18,7 @@ import math
 import os
 from pathlib import Path
 import stat
+import threading
 
 import numpy as np
 
@@ -26,11 +27,12 @@ import dmath
 import francehouses
 
 ON = os.environ.get("BNE_ES_HOUSES", "off").lower() in {"on", "true", "1"}
-VERSION = "es-houses-v2"
+VERSION = "es-houses-v3"      # 3: a place just off an outline is Spain only by the fine borders (_fine)
 DATA = Path(__file__).with_name("data")
 MATERIALS = tuple("bne_es_house_" + k for k in ("adobe", "ashlar", "slatewall", "azulejo", "lime"))
 BOXES = ((-9.6, 35.1, 4.6, 43.95), (-18.4, 27.4, -13.2, 29.6))      # (lon0, lat0, lon1, lat1): the mainland, the Canaries
-COAST_DEG = 0.0065              # the outlines are on a ~200 m grid: a sea front this far off one still takes it
+COAST_DEG = 0.0065              # the outlines are on a ~200 m grid: a place in Spain (by the fine borders) this far off one
+                                # still takes it: the sea fronts, the land borders
 OLD_YEAR = 1965                 # houses built from this year on rarely have a traditional wall ...
 MODERN_SHARE = 0.85             # ... this share takes the zone's modern one
 TRADITIONAL = {"adobe", "frame", "slatewall", "ashlar", "granite", "stone"}
@@ -100,10 +102,63 @@ def data_path(name):
     return DATA / name
 
 
+# The fine borders (countrybounds: the project's border file, fetched on demand) tell what lies just off the rough
+# outlines. The whole run goes by one decision, whether it has them and of which build: earthd makes it before its first
+# key and hands it to its workers (BORDERS_ENV, start_run), so a file that arrives or goes during a run changes neither
+# an answer nor a key, whichever tile or process asks first. A process without it (tools, tests) decides once itself.
+BORDERS_ENV = "BNGE_ES_BORDERS"
+_borders = []                   # [the decision in use]
+_borders_lock = threading.Lock()
+
+
+def borders():
+    """The fine borders this run goes by: germany.signature() as decided for the run (its ABSENT mark at the end:
+    none, the outlines alone). Asked only with the look on: it may fetch the border file."""
+    with _borders_lock:
+        if not _borders:
+            import germany
+            _borders.append(os.environ.get(BORDERS_ENV) or germany.signature())
+        return _borders[0]
+
+
+def start_run():
+    """earthd's main process, before its first cache key and its workers: the run's decision made and put in the
+    environment they inherit. Off: nothing asked, and no name of another run's left there."""
+    os.environ.pop(BORDERS_ENV, None)
+    if ON:
+        with _borders_lock:
+            _borders.clear()
+        signature.cache_clear()
+        os.environ[BORDERS_ENV] = borders()
+
+
+def _fine(lat, lon):
+    """The country code of a point by the fine borders; None: no hit there, or none this run (borders). Where the run
+    has them and they cannot be read now, None too, and the build asking is not kept (revisit.fault: its key names
+    them), with germany's back-off after a lookup that raised."""
+    import germany
+    if borders().endswith(germany.ABSENT):
+        return None
+    idx = germany._index()
+    if idx is not None and not isinstance(idx, countrybounds.Absent):
+        try:
+            code = idx.codes_at([(lat, lon)])[0]        # (not at(): it takes a ValueError, a damaged file's, as no hit)
+        except Exception as e:
+            germany._fail(e)
+            return None
+        germany._failed[1] = 0
+        return code
+    import revisit
+    revisit.fault()
+    return None
+
+
 @lru_cache(maxsize=1)
 def signature():
-    """The data this look is built from (the cached tiles' keys: revisit.code_key and switches_key)."""
+    """The data this look is built from, the fine borders' state included (the cached tiles' keys: revisit.code_key and
+    switches_key)."""
     h = hashlib.sha1(VERSION.encode())
+    h.update(borders().encode())
     for name in DATA_FILES:
         b = data_bytes(name)
         h.update(b"-" if b is None else b)
@@ -116,10 +171,11 @@ def _provinces():
 
 
 @lru_cache(maxsize=65536)
-def _province(lat, lon):
+def _province(lat, lon, near_too):
+    """The province whose outline holds the point; near_too: else one at most COAST_DEG off."""
     ix = _provinces()
     code = ix.at(lat, lon)
-    if code is None:            # (a sea front just off the simplified coast)
+    if code is None and near_too:       # (a sea front just off the simplified coast)
         d = COAST_DEG
         near = ix.codes_at([(lat + a * d, lon + b * d) for a, b in
                             ((0, 1), (0, -1), (1, 0), (-1, 0), (1, 1), (1, -1), (-1, 1), (-1, -1))])
@@ -132,9 +188,11 @@ def province(lat, lon):
     if lat is None or lon is None or not (math.isfinite(lat) and math.isfinite(lon)) \
             or not any(b[0] <= lon <= b[2] and b[1] <= lat <= b[3] for b in BOXES):
         return None
-    if countrybounds.bundled().at(lat, lon) not in (None, "ES"):     # (the fine borders, where this PC has them)
+    code = _fine(float(lat), float(lon))
+    if code not in (None, "ES"):
         return None
-    return _province(round(float(lat), 4), round(float(lon), 4))
+    # (without the fine borders' word a place just off an outline can as well be in France or Gibraltar: not Spain)
+    return _province(round(float(lat), 4), round(float(lon), 4), code == "ES")
 
 
 def zone(lat, lon, altitude=None):

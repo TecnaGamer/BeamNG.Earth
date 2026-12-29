@@ -1,4 +1,5 @@
 """Spain's regional houses (spainhouses, spainhouse_mesh): zones, models, data. No network."""
+import contextlib
 import json
 import os
 from pathlib import Path
@@ -6,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from unittest.mock import patch
 
 import numpy as np
@@ -181,7 +183,8 @@ class GroundTest(On):
         for lat, lon, inside in ((41.3918, 2.1658, True), (40.42, -3.70, True), (28.10, -15.41, True),
                                  (42.70, 2.90, False), (38.71, -9.14, False), (36.14, -5.35, False),
                                  (42.51, 1.52, False), (48.85, 2.35, False), (40.71, -74.0, False)):
-            self.assertEqual(bool(es.in_spain(np.array([lat]), np.array([lon]))[0]), inside, (lat, lon))
+            with tempfile.TemporaryDirectory() as d, borders(border_folder(d)):
+                self.assertEqual(bool(es.in_spain(np.array([lat]), np.array([lon]))[0]), inside, (lat, lon))
 
     def test_built_up_land_is_paved(self):
         import genground
@@ -209,6 +212,173 @@ class GroundTest(On):
             self.assertTrue(np.array_equal(on_k[cls == 10], off_k[cls == 10]))
             if lat > 45:                                    # (Paris: nothing changes)
                 self.assertTrue(np.array_equal(on, off) and np.array_equal(on_k, off_k))
+
+
+@contextlib.contextmanager
+def borders(folder=None, env=None):
+    """regionaldata, countrybounds and the look's own decision as a fresh process has them: the border data of folder
+    (None: none), the run's decision env (None: this process decides); as they were afterwards."""
+    import countrybounds
+    import germany
+    import regionaldata
+    keep = {k: v for k, v in os.environ.items() if k not in ("BNE_REGIONAL_DIR", "BNGE_ES_BORDERS")}
+    keep.update({"BNGE_ES_BORDERS": env} if env else {})
+
+    def fresh():
+        countrybounds._loaded.cache_clear()
+        germany._failed[:] = [-float("inf"), 0]
+        getattr(es, "_borders", [])[:] = []
+        es.signature.cache_clear()
+    fresh()
+    try:
+        with patch.dict(os.environ, keep, clear=True), patch.object(regionaldata, "LOCAL", str(folder) if folder else None), \
+                patch.object(regionaldata, "_state", {"cache": None, "fetcher": None, "pages": None, "cells": {}}):
+            yield
+    finally:
+        fresh()
+
+
+def border_folder(d, built="es-test-1"):
+    """A regional data folder with rough borders: the country at each of BordersTest's places a 0.01 deg square."""
+    import hashlib
+    import build_regional_data
+    import countrybounds
+    parts = {}
+    for code, la, lo in BORDER_PLACES:
+        x0, y0, x1, y1 = lo - .005, la - .005, lo + .005, la + .005
+        parts.setdefault(code, []).append([[x0, y0], [x1, y0], [x1, y1], [x0, y1], [x0, y0]])
+    rows = [(c, [ring]) for c, rings in parts.items() for ring in rings]
+    body = build_regional_data.band_file(rows, sorted(parts), tol=0.)
+    (Path(d) / countrybounds.FILE).write_bytes(body)
+    (Path(d) / "manifest.json").write_text(json.dumps(
+        {"built": built, "files": {countrybounds.FILE: hashlib.sha256(body).hexdigest()}}))
+    return d
+
+
+HENDAYE, GIBRALTAR_N = (43.3587, -1.7745), (36.1500, -5.3480)       # up to ~700 m outside a province's outline
+LE_PERTHUS_ES = (42.4627, 2.8640)       # Spain by the fine borders, just off its province's rough outline
+IRUN = (43.3380, -1.7890)               # inside its province's outline
+LAS_PALMAS = (28.10, -15.41)            # its sea front, just off its province's outline
+BORDER_PLACES = (("FR", *HENDAYE), ("GI", *GIBRALTAR_N), ("ES", *LE_PERTHUS_ES), ("ES", *IRUN),
+                 ("ES", *LAS_PALMAS))
+
+
+class BordersTest(On):
+    """The provinces' outlines are rough (~200 m): only the project's fine borders tell what lies just off them, and
+    whether this run has those is in the keys. No network."""
+
+    def faults(self, fn):
+        import revisit
+        before = revisit.faults()
+        got = fn()
+        return got, revisit.faults() - before
+
+    def test_without_the_fine_borders_only_the_outline_is_spain(self):
+        with borders(), self.assertLogs("countrybounds", "WARNING"):
+            for p in (HENDAYE, GIBRALTAR_N, LE_PERTHUS_ES):
+                self.assertIsNone(es.province(*p), p)
+            got, n = self.faults(lambda: es.province(*IRUN))
+            self.assertEqual((got, n), ("20", 0))           # (its key says the borders are absent: kept)
+
+    def test_with_them_a_place_just_off_the_outline_is_spain_where_they_say_so(self):
+        with tempfile.TemporaryDirectory() as d, borders(border_folder(d)):
+            got, n = self.faults(lambda: [es.province(*p) for p in (HENDAYE, GIBRALTAR_N, LE_PERTHUS_ES, IRUN)])
+            self.assertEqual((got, n), ([None, None, "17", "20"], 0))
+
+    def test_the_state_of_the_borders_is_in_the_keys(self):
+        import revisit
+        sigs, keys = [], []
+        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as d2:
+            for folder in (None, border_folder(d), border_folder(d2, "es-test-2")):
+                with borders(folder), patch.object(revisit, "_code", []), patch.object(revisit, "_switches", []):
+                    sigs.append(es.signature())
+                    keys.append((revisit.code_key(), revisit.switches_key(), revisit.plans_switches_key()))
+        self.assertEqual(len(set(sigs)), 3)
+        self.assertEqual([len({k[i] for k in keys}) for i in range(3)], [3, 3, 1])      # (no plan reads them)
+
+    def test_a_failed_read_is_not_kept(self):
+        import countrybounds
+        import germany
+        with tempfile.TemporaryDirectory() as d, borders(border_folder(d)):
+            es.signature()                                  # (the key names the borders ...)
+            raising = unittest.mock.Mock(codes_at=unittest.mock.Mock(side_effect=ValueError("bad band")),
+                                         at=unittest.mock.Mock(return_value=None))
+            for broken in (dict(return_value=countrybounds.Absent()), dict(side_effect=OSError("gone")),
+                           dict(return_value=raising)):
+                germany._failed[:] = [-float("inf"), 0]
+                with patch.object(countrybounds, "bundled", **broken):          # (... and they cannot be read)
+                    got, n = self.faults(lambda: (es.province(*LE_PERTHUS_ES), es.province(*IRUN)))
+                self.assertEqual(got, (None, "20"))
+                self.assertGreaterEqual(n, 2, broken)
+
+    def test_the_run_decides_once_whoever_asks_first(self):
+        """Borders that arrive (or go) during a run change neither the answers nor the key: every process of the run
+        has the decision made before the workers start, whatever it finds itself."""
+        with tempfile.TemporaryDirectory() as d:
+            border_folder(d)
+            with borders():
+                es.start_run()
+                absent = os.environ["BNGE_ES_BORDERS"]
+                key = es.signature()
+            with borders(d):
+                es.start_run()
+                there = os.environ["BNGE_ES_BORDERS"]
+                key_there = es.signature()
+            self.assertNotEqual(key, key_there)
+            for order in ((LE_PERTHUS_ES, HENDAYE, IRUN), (IRUN, HENDAYE, LE_PERTHUS_ES)):
+                with borders(d, env=absent):                # (a worker started once the file was there)
+                    got, n = self.faults(lambda: {p: es.province(*p) for p in order})
+                    self.assertEqual((got, n), ({LE_PERTHUS_ES: None, HENDAYE: None, IRUN: "20"}, 0))
+                    self.assertEqual(es.signature(), key)
+                with borders(d, env=there):
+                    got, n = self.faults(lambda: {p: es.province(*p) for p in order})
+                    self.assertEqual((got, n), ({LE_PERTHUS_ES: "17", HENDAYE: None, IRUN: "20"}, 0))
+                    self.assertEqual(es.signature(), key_there)
+                with borders(env=there):                    # (a worker that cannot read what the key names)
+                    got, n = self.faults(lambda: es.province(*LE_PERTHUS_ES))
+                    self.assertIsNone(got)
+                    self.assertGreater(n, 0)
+                    self.assertEqual(es.signature(), key_there)
+
+    def test_the_server_decides_before_its_first_key(self):
+        """earthd: before the block cache's warm-up and the generation's record (threads that ask revisit.code_key),
+        after the weekly builds' session."""
+        src = (ROOT / "server/earthd.py").read_text("utf-8")
+        at = src.index("spainhouses.start_run")
+        self.assertLess(src.index("pagesdata.start_session("), at)
+        self.assertLess(at, src.index("blockcachemod.warm()"))
+        self.assertLess(at, src.index("target=revisitmod.register"))
+
+    def test_off_reads_nothing_and_moves_no_key(self):
+        import countrybounds
+        import geodesy
+        import germany
+        import regionaldata
+        import revisit
+
+        def refused(*a, **k):
+            raise AssertionError("asked with BNE_ES_HOUSES off")
+        frame = geodesy.EnuFrame(*IRUN)
+        with patch.object(es, "ON", False), patch.object(revisit, "_code", []), \
+                patch.object(revisit, "_switches", []), borders(env="left-by-another-run"):
+            with patch.object(es, "data_bytes", refused), patch.object(es, "signature", refused), \
+                    patch.object(countrybounds, "bundled", refused), patch.object(regionaldata, "manifest", refused), \
+                    patch.object(germany, "signature", refused), patch.object(germany, "_index", refused):
+                es.start_run()
+                self.assertNotIn("BNGE_ES_BORDERS", os.environ)     # (blockcache.env_key holds BNGE_ names)
+                off = revisit.code_key(), revisit.switches_key(), revisit.plans_switches_key()
+                self.assertIsNone(es.style(*IRUN))
+                self.assertFalse(es.touches(frame, (-10., -10., 10., 10.)))
+                self.assertFalse(es.needs_residential_land(frame, (-10., -10., 10., 10.)))
+                self.assertFalse(es.in_spain(np.array([IRUN[0]]), np.array([IRUN[1]])).any())
+                self.assertFalse(es.credited_near(None, *IRUN, 1000))
+                self.assertEqual(b.region_style(*IRUN).name, "mediterranean")
+                self.assertIsNone(self.house(*IRUN, 10).fr_house)
+            env = {k: v for k, v in os.environ.items() if k != "BNE_ES_HOUSES"}
+        code = "import sys; sys.modules['spainhouses'] = type(sys)('spainhouses'); sys.modules['spainhouses'].ON = False; " \
+               "import revisit; print(revisit.code_key(), revisit.switches_key(), revisit.plans_switches_key())"
+        out = subprocess.check_output([sys.executable, "-c", code], cwd=ROOT / "server", text=True, env=env)
+        self.assertEqual(tuple(out.split()), off)           # (the keys of a server without the look's module)
 
 
 class DeterminismTest(unittest.TestCase):
