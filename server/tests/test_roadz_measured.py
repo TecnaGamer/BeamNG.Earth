@@ -53,8 +53,8 @@ class MeasuredWidthTest(unittest.TestCase):
         self.assertEqual(float(roads.structure_widths_measured(f, [1])[1][1]), roads._structure_width(f, 1))
 
     def test_ranges_that_hang_on_a_motorway_s_width_are_told(self):
-        self.assertTrue(roads.measured_ranges_kept(_place(300.0, deg=90.0)))        # (a crossing well inside)
-        self.assertFalse(roads.measured_ranges_kept(_place(352.0)))     # (the bridge lengthened over the motorway)
+        self.assertTrue(roads.measured_as_before(_place(300.0, deg=90.0)))      # (a crossing well inside)
+        self.assertFalse(roads.measured_as_before(_place(352.0)))       # (the bridge lengthened over the motorway)
 
 
 @unittest.skipUnless(fast.AVAILABLE, "no earthfast binary for this platform (tools/build_native.py)")
@@ -113,7 +113,7 @@ class OldFileTest(unittest.TestCase):
         p = self.old_file(make)
         self.same(self.provider(make()).lines("lidar", self.key), want)
         self.assertEqual(self.measured, 0)                          # (kept)
-        self.assertIsNotNone(roadz.Lines.load(p).inputs)            # (and told apart from now on)
+        self.assertIsNone(getattr(roadz.Lines.load(p), "inputs", None))     # (not as if measured by today's rules)
 
     def test_an_old_file_along_other_ends_is_made_again(self):
         make = lambda: _place(352.0)                # noqa: E731
@@ -140,31 +140,161 @@ class OldFileTest(unittest.TestCase):
 
     def test_an_old_file_of_a_merged_road_is_made_again(self):
         """Its main way (1) is not in the cell, another of its ways (2) has a count: the old release drew the class's."""
-        def make():
-            f = self.lanes(4)
+        def make(n):
+            f = self.lanes(n)
             f.attrs["src_record"] = np.array(["w1@1", "w9@1"], object)
             f.rules["src_ways"] = mapgeom.rule_table([(0, "w1@1", (0.0, 0.6)), (0, "w2@1", (0.6, 1.0))], "text")
             return f
-        for tags, again in (({2: {"lanes": 4}, 9: {}}, 1), ({1: {"lanes": 4}, 2: {"lanes": 4}, 9: {}}, 0)):
-            with self.subTest(tags=tags):
-                self.old_file(lambda: self.lanes(4))
-                self.provider(make(), tags).lines("lidar", self.key)
+        plain = lambda: _place(300.0, deg=90.0)     # noqa: E731
+        for n, tags, old, again in ((6, {2: {"lanes": 6}, 9: {}}, plain, 1),
+                                    (6, {1: {"lanes": 6}, 2: {"lanes": 6}, 9: {}}, lambda: self.lanes(6), 0)):
+            with self.subTest(n=n, tags=tags):
+                want = self.fresh(lambda: make(n), tags)
+                self.old_file(old)
+                self.same(self.provider(make(n), tags).lines("lidar", self.key), want)
                 self.assertEqual(self.measured, again)
 
-    def test_the_map_read_short_drops_no_file(self):
+    def test_a_merged_road_that_is_no_bridge_leaves_the_file(self):
+        """The road under the bridge has another count now: nothing measured is wider, no end hangs on it."""
+        def make(merged=True):
+            f = _place(300.0, deg=90.0, under="secondary")
+            f.attrs["osm_lanes"] = np.array([np.nan, 4.0 if merged else np.nan])
+            if merged:
+                f.attrs["src_record"] = np.array(["w5@1", "w1@1"], object)
+                f.rules["src_ways"] = mapgeom.rule_table([(1, "w1@1", (0.0, 0.6)), (1, "w2@1", (0.6, 1.0))], "text")
+            return f
+        bridged = [any(r[2] == "bridge" for r in rr) for rr in (roads.rule_level_ranges(make(), i) for i in (0, 1))]
+        self.assertEqual(bridged, [True, False])
+        want = self.fresh(make)
+        self.old_file(lambda: make(False))
+        rz = self.provider(make(), {2: {"lanes": 4}, 5: {}})
+        self.assertEqual(rz._own_way_lanes(self.key, rz.md.feats), [1])
+        self.same(rz.lines("lidar", self.key), want)
+        self.assertEqual(self.measured, 0)
+
+    def oneway(self, cls="tertiary"):
+        f = _place(300.0, deg=90.0)
+        f.attrs["class"] = np.array([cls, "secondary"], object)
+        f.rules["oneway"] = mapgeom.rule_table([(0, 1.0, (0.0, 1.0))], "float")
+        return f
+
+    def test_a_file_from_before_the_one_way_decks_is_made_again(self):
+        """2026-12-27's rule: such a file has no digest, and is never given one."""
+        f = self.oneway()
+        now, was = (float(roads.structure_widths_measured(f, [0], b)[1][0]) for b in (None, ()))
+        self.assertGreater(now, was)
+        self.assertLess(was, roads.ONEWAY_DECK_M)
+        want = self.fresh(self.oneway)
+        with mock.patch.object(roads, "ONEWAY_DECK_M", 0.0), mock.patch.object(roads, "ONEWAY_DECK_TERTIARY_M", 0.0):
+            p = self.old_file(self.oneway)
+        self.same(self.provider(self.oneway()).lines("lidar", self.key), want)
+        self.assertEqual(self.measured, 1)
+        self.assertIsNotNone(roadz.Lines.load(p).inputs)
+        self.assertFalse(os.path.exists(p + roadz.OLD))
+
+    def short_map(self, rz):
         import revisit
-        make = lambda: _place(352.0)                # noqa: E731
-        p = self.old_file(make)
-        rz = self.provider(make())
         cell = rz.md.cell
 
         def short(*a, **k):
             revisit.fault()
             return cell(*a, **k)
         rz.md.cell = short
-        rz.lines("lidar", self.key)
+        return cell
+
+    def test_the_map_read_short_leaves_the_file_unchecked(self):
+        """Used for that call, faulted; looked at again by the same process once the map is whole."""
+        import revisit
+        make = lambda: _place(352.0)                # noqa: E731
+        want = self.fresh(make)
+        p = self.old_file(make)
+        rz = self.provider(make())
+        cell = self.short_map(rz)
+        for _ in range(2):                          # (the second from _short_fit)
+            f0 = revisit.thread_faults()
+            self.assertTrue(rz.lines("lidar", self.key).short)
+            self.assertGreater(revisit.thread_faults(), f0)
         self.assertEqual(self.measured, 0)
         self.assertTrue(os.path.exists(p))
+        self.assertFalse(rz._mem)
+        rz.md.cell = cell
+        with mock.patch.object(roadz, "SHORT_FIT_TTL_S", 0.0):
+            got = rz.lines("lidar", self.key)
+        self.same(got, want)
+        self.assertFalse(getattr(got, "short", False))
+        self.assertEqual(self.measured, 1)
+
+    def test_offline_a_stale_file_is_used_and_kept(self):
+        import revisit
+        make = lambda: _place(352.0)                # noqa: E731
+        want = self.fresh(make)
+        p = self.old_file(make)
+        old = roadz.Lines.load(p)
+        rz = self.provider(make())
+        measure = rz._lidar
+        rz._lidar = mock.Mock(side_effect=OSError("offline"))
+        for again in range(3):
+            f0 = revisit.thread_faults() + revisit.thread_lidar_faults()
+            got = rz.lines("lidar", self.key)
+            self.same(got, old)
+            self.assertTrue(got.short)
+            self.assertGreater(revisit.thread_faults() + revisit.thread_lidar_faults(), f0)
+        self.assertEqual(rz._lidar.call_count, 1)   # (SHORT_FIT_TTL_S)
+        self.assertFalse(rz._mem)
+        with mock.patch.object(rz, "lidar_sources", return_value=["lidar"]):
+            self.assertFalse(rz.lidar_on_disk(self.key))        # (missing for an area, for a waiting build)
+            rz._lidar = measure
+            with mock.patch.object(roadz, "SHORT_FIT_TTL_S", 0.0):
+                self.same(rz.lines("lidar", self.key), want)
+            self.assertTrue(rz.lidar_on_disk(self.key, checked=True))
+        self.assertFalse(os.path.exists(p + roadz.OLD) or os.path.exists(p + roadz.OLD + ".gaps.json"))
+
+    def test_an_area_looks_at_a_file_before_it_counts_it(self):
+        make = lambda: _place(300.0, deg=90.0)      # noqa: E731
+        self.old_file(make)
+        rz = self.provider(make())
+        with mock.patch.object(rz, "lidar_sources", return_value=["lidar"]):
+            self.assertTrue(rz.lidar_on_disk(self.key))
+            self.assertFalse(rz.lidar_on_disk(self.key, checked=True))
+            rz.lines("lidar", self.key)
+            self.assertTrue(rz.lidar_on_disk(self.key, checked=True))
+        self.assertEqual(self.measured, 0)          # (a good file: nothing read)
+
+    def test_a_planning_process_uses_the_old_file_until_the_prefetch_has_measured(self):
+        make = lambda: _place(352.0)                # noqa: E731
+        want = self.fresh(make)
+        p = self.old_file(make)
+        old = roadz.Lines.load(p)
+        worker, server = self.provider(make()), self.provider(make())
+        worker._lidar = mock.Mock(side_effect=roadz._NoProduct("not in the product"))
+        worker._want = mock.Mock()
+        with mock.patch.object(roadz, "prefetched", return_value=True):
+            got = worker.lines("lidar", self.key)
+            self.same(got, old)
+            self.assertTrue(got.short)
+            worker._want.assert_called()
+            self.assertEqual(worker._lidar.call_args.kwargs, {"cdn_only": True})
+        self.assertFalse(os.path.exists(p))
+        self.same(server.lines("lidar", self.key), want)
+        with mock.patch.object(roadz, "prefetched", return_value=True):
+            self.same(worker.lines("lidar", self.key), want)    # (at once: another copy is there)
+
+    def test_a_slow_process_leaves_another_s_fresh_file(self):
+        make = lambda: _place(352.0)                # noqa: E731
+        want = self.fresh(make)
+        p = self.old_file(make)
+        slow, server = self.provider(make()), self.provider(make())
+        state = slow._kept_state
+
+        def late(src, key, got):
+            said = state(src, key, got)
+            if said == roadz.STALE:                 # (the other process measures the cell while this one looked)
+                server.lines("lidar", self.key)
+            return said
+        slow._kept_state = late
+        self.same(slow.lines("lidar", self.key), want)
+        self.assertEqual(self.measured, 1)          # (the server's alone)
+        self.assertIsNotNone(roadz.Lines.load(p).inputs)
 
 
 @unittest.skipUnless(getattr(fast._ef, "VERSION", 0) >= 726, "the native module of the joined lanes (726) is not built")

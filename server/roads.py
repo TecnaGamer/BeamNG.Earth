@@ -1955,60 +1955,92 @@ def _structure_width(feats, i):
     return None if sk[i] == 1 else float(sw[i])
 
 
-def structure_widths_measured(feats, idx):
+def structure_widths_measured(feats, idx, before=None):
     """(sk, sw) of _structure_widths(feats, idx) with LANE_W_MEASURED's lanes: the widths the lidar is measured along
     (roadz.RoadZ._bridge_parts, lidar_gap_candidates). The kernel's own arithmetic on the other table: the same bits as
-    the measurements made while the roads were drawn so."""
+    the measurements made while the roads were drawn so. before: the rows whose lane count only today's rules know
+    (RoadZ._own_way_lanes): the widths as before those counts and before ONEWAY_DECK_M (measured_as_before)."""
     sk, sw = _structure_widths(feats, idx)
     ix = np.unique(np.asarray(idx, np.int64).reshape(-1))
-    if LANE_W_MEASURED == LANE_W or not len(ix):
+    if (LANE_W_MEASURED == LANE_W and before is None) or not len(ix):
         return sk, sw
 
     def make():
         inp = _spec_inputs(feats)
+        cols = dict(inp["cols"])
+        if before is None:
+            cols["deck_room"] = _deck_room(feats, inp)
+        else:                           # (no room: no bridge widened for ONEWAY_DECK_M, specs.rs base_bridge)
+            cols["deck_room"] = np.zeros(len(feats))
+            cols["osm_lanes"] = np.array(cols["osm_lanes"], np.float64)
+            cols["osm_lanes"][list(before)] = np.nan
         w = _road_rules(measured=True).structure_widths(
-            inp["geo"], dict(inp["cols"], deck_room=_deck_room(feats, inp)), inp["built"], _tag_decks(feats), ix,
+            inp["geo"], cols, inp["built"], _tag_decks(feats), ix,
             _flow_fn(feats, inp))
         k, out = np.zeros(len(feats), np.uint8), np.full(len(feats), np.nan)
         k[ix], out[ix] = np.where(np.isnan(w), 1, 2), w
         return k, out
-    return _layer_memo_keyed(feats, "_structure_w_measured", ix.tobytes(), make)
+    key = ix.tobytes() if before is None else (ix.tobytes(), tuple(before))
+    return _layer_memo_keyed(feats, "_structure_w_measured", key, make)
 
 
-def measured_ranges_kept(feats):
-    """Are the ranges the lidar is measured along (rule_level_ranges_near) the same with the motorways' lanes at
-    LANE_W_MEASURED? The rules lengthen a bridge by its own width and those of the roads under it (levelrules.rs
-    make_reach, more with every width), so they are run on layers of their own with every motorway wider by at least
-    the lanes' difference: ranges that stay the same bits do not hang on it. False where a tunnel's end is moved by
-    the next cell's roads (their widths are not looked at here)."""
+def measured_as_before(feats, own=(), flow=False):
+    """Is the lidar measured along the same half widths and ranges as before LANE_W's 3.7 m motorways, the lane counts of
+    the rows own (RoadZ._own_way_lanes) and ONEWAY_DECK_M? flow: a road of own may be among those lane_flow reads.
+    - The widths of the bridges and of the roads going on from them (the only ones measured) are made both ways; one
+      whose count before cannot be known (lane_flow, roadlanes' generated counts) counts as another.
+    - The ranges: the rules lengthen a bridge by its own width and those of the roads under it (levelrules.rs
+      make_reach, more with every width), so they are run on layers of their own with every width at the least and at
+      the most it can have been: ranges that stay the same bits do not hang on it. False where a tunnel's end is moved
+      by the next cell's roads (their widths are not looked at here)."""
+    near = rule_level_ranges_near(feats)
+    idx = sorted(near)
+    if not idx:
+        return True
+    n = len(feats)
+    cols = _spec_inputs(feats)["cols"]
+    lost = np.zeros(n, bool)            # (rows of another lane count before, or perhaps)
+    if flow and lane_flow_asked(feats):
+        lost |= _lane_flow_maybe(feats, cols) & np.array([v is not None for v in lane_flow(feats)])
+    unknown = lost.copy()               # (... that nothing here tells)
+    lost[list(own)] = True
+    unknown |= lost & (_lane_flow_counted(feats) | (np.asarray(cols["gen"]) >= 0) | (np.asarray(cols["over"]) >= 0))
+    every = np.arange(n)
+    now, was = (np.nan_to_num(structure_widths_measured(feats, every, b)[1]) for b in (None, own))
+    ends = {str(c[0]) for c in lidar_gap_candidates(feats)}
+    if any((unknown[i] or now[i] != was[i]) and (any(r[2] == "bridge" for r in near[i]) or str(feats.ids[i]) in ends)
+           for i in idx):
+        return False
     more = LANE_W_MEASURED["motorway"] - LANE_W["motorway"]
-    if more <= 0.0:
-        return more == 0.0
-    idx = sorted(rule_level_ranges_near(feats))
     specs = _road_specs_kept(feats)
     cls = feats.attrs.get("class")
-    own = np.zeros(len(feats), bool) if cls is None else np.asarray(cls).astype(str) == "motorway"
+    motorway = np.zeros(n, bool) if cls is None else np.asarray(cls).astype(str) == "motorway"
     # (a road bridged along its whole length has no spec, and a spec may have no count: the most lanes there are. A
     # centimetre more than the difference: the old width's own rounding)
-    wide = np.array([0.0 if not (own[i] if s is None else s.cls == "motorway") else
+    wide = np.array([0.0 if not (motorway[i] if s is None else s.cls == "motorway") else
                      more * float((s.lanes if s is not None else None) or OSM_LANES[1]) + 0.01
                      for i, s in enumerate(specs)], np.float64)
-    if not idx or not wide.any():
+    wide[lost] = OSM_LANES[1] * max(LANE_W_MEASURED.values())
+    deck = now - was                    # (the one-way bridges', their decks' alone)
+    if not (wide.any() or deck.any()):
         return True
     raw = _raw_memo(feats)
     base = [raw[i] for i in idx]
     if _portals_elsewhere(feats, idx, base):
         return False
     tup = _level_layer(feats)
-    sk, sw = _structure_widths(feats, np.arange(len(feats)))
+    sk, sw = _structure_widths(feats, every)
     spec, spec_w = _spec_mask(feats, specs), _spec_widths(feats, specs)
 
-    def ranges(add):
+    def ranges(w, dw):
         rows = _new_level_layer(feats, *tup[2:5]).rules(
-            spec, spec_w + add, sk, sw + add, np.asarray(idx, np.int64), *_ranges_flat(base), np.zeros(0, np.int64),
+            spec, w, sk, dw, np.asarray(idx, np.int64), *_ranges_flat(base), np.zeros(0, np.int64),
             np.zeros((0, 4)), _STEP_SKEW | _STEP_GAPS, _level_prm())
         return [[tuple(r) for r in row] for row in _ranges_lists(*rows)]
-    return ranges(np.zeros(len(feats))) == ranges(wide)
+    least = np.where(lost, OSM_WIDTH_M[0], np.inf)
+    want = ranges(spec_w, sw)
+    return (want == ranges(spec_w + wide, sw + wide + np.maximum(-deck, 0.0))
+            and want == ranges(np.minimum(spec_w, least), np.minimum(sw - np.maximum(deck, 0.0), least)))
 
 
 # A tunnel's portal moved out past a ground road crossing over the tunnel's road at it (earthfast.tunnel_reach): its
