@@ -1110,6 +1110,9 @@ _ASK = object()          # (an argument not given)
 # file is checked against it in every process (lidarz.kept_ok, _hk_kept_ok), and each decoded the measuring layer of the
 # cell and of those round it for that. MEASURED_FORMAT: bump when _bridge_parts or _box_candidates make other values.
 MEASURED_FORMAT = 1
+# A kept Hong Kong cell's yes (RoadZ._hk_kept_ok), kept beside it: bump when _hk_rounds, _hk_identity or _covered give
+# other values.
+HK_KEPT_FORMAT = 1
 MEASURED_KEPT = 128         # cells' kept in memory too (a few KB each)
 
 
@@ -1835,8 +1838,8 @@ class RoadZ:
             import revisit
             import roads
             mine = self._measured_key(key)
-            vk = revisit.format_key("cellfacts", roads.FACTS_FORMAT, "hkkept", HK_GAP_ROUNDS, mine[1], lines.hkid, repr(lines.gaps)) \
-                if mine is not None else None
+            vk = revisit.format_key("cellfacts", roads.FACTS_FORMAT, "hkkept", HK_KEPT_FORMAT, HK_GAP_ROUNDS, mine[1], lines.hkid,
+                                    repr(lines.gaps)) if mine is not None else None
             if vk is not None and revisit.load(revisit.CACHE_DIR, "cellfacts", vk) is not None:
                 return True
             faults = (revisit.thread_faults(), revisit.thread_lidar_faults())

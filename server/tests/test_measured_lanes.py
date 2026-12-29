@@ -160,6 +160,14 @@ class MeasuringInputsTest(Base):
         self.assertEqual(inputs(rz), WANT["merged"])
 
 
+    def test_the_measuring_table_is_fixed(self):
+        """Every height file made is measured along these numbers: a change here is a new roadz.VERSION."""
+        want = {"motorway": 4.0, "trunk": 3.8, "primary": 3.3, "secondary": 3.3, "tertiary": 3.1}
+        self.assertEqual(roads.MEASURING_LANES_2026_12_28, want)
+        self.assertEqual(roads.LANE_W_DEFAULT, 3.0, "read by the measuring rules too: freeze it before changing it")
+        self.assertIsNot(roads.lane_widths(), roads.MEASURING_LANES_2026_12_28)
+
+
 class KeptTest(Base):
     """What a cell is measured along is on disk after the first asker: no other process decodes the measuring layer."""
 
@@ -207,6 +215,21 @@ class KeptTest(Base):
             rz._gap_candidates(KEY)
         self.assertEqual(asked.call_count, 2)
 
+    def test_a_damaged_file_reads_as_missing(self):
+        inputs(self.provider("motorway")[1])
+        k = self.provider("motorway")[1]._measured_key(KEY)[1]
+        good = revisit.load(revisit.CACHE_DIR, "cellfacts", k)[0]
+        head, pts = good["measured.json"], good["lonlat.f8"]
+        for name, bad in {"cut json": {"measured.json": head[:-9], "lonlat.f8": pts}, "no lines": {"measured.json": head},
+                          "cut lines": {"measured.json": head, "lonlat.f8": pts[:-16]},
+                          "odd bytes": {"measured.json": head, "lonlat.f8": pts[:-3]},
+                          "other json": {"measured.json": b"[]", "lonlat.f8": pts}}.items():
+            with self.subTest(name), mock.patch.object(revisit, "load", return_value=(bad, None)):
+                rz = self.provider("motorway")[1]
+                with mock.patch.object(rz, "_measured_roads", side_effect=rz._measured_roads) as asked:
+                    self.assertEqual(inputs(rz), WANT["motorway"])
+                self.assertTrue(asked.called)
+
     def test_a_kept_hong_kong_cell_is_checked_once(self):
         def kept(rz):
             parts, cands, feats, covered = rz._hk_map(KEY)
@@ -222,6 +245,8 @@ class KeptTest(Base):
         rz = self.provider("motorway")[1]
         with self.no_decode(rz):
             self.assertTrue(rz._hk_kept_ok(KEY, ln))
+            with mock.patch.object(roadz, "HK_KEPT_FORMAT", 0):
+                self.assertFalse(rz._hk_kept_ok(KEY, ln), "another format's yes: checked anew")
             ln.gaps = [(ln.gaps[0][0], ln.gaps[0][1], (0.0, 0.0))]
             self.assertFalse(rz._hk_kept_ok(KEY, ln), "other stretches: checked anew")
 
@@ -238,6 +263,38 @@ class DrawnStartTest(unittest.TestCase):
         far = (8.0, 50.0 + 8 * m)
         self.assertEqual(roads._drawn_start(starts, far, 5.0), far, "not this deck's end")
         self.assertEqual(roads._drawn_start(None, far, 5.0), far)
+
+    def answers(self, start, files):
+        """(roads._lidar_answers of a layer whose one candidate, road r's, starts at start, the cells asked): files are
+        the cells' stretches {cell: [(fid, from, to)]}."""
+        prov = mock.Mock(enabled=True, lidar=True)
+        prov.gap_answers.side_effect = lambda keys: {k: files.get(k, []) for k in keys}
+        f = layer([])
+        f.__dict__["_bnge_cell"] = (str(KEY), "roads", "{}")
+        cands = [("r", np.array([start, (start[0] + 0.001, start[1])]), 5.0)]
+        with mock.patch.object(roadz, "PROVIDER", prov), mock.patch.object(roads, "_lidar_cell", lambda cid: ["lidar"]), \
+                mock.patch.object(roads, "lidar_gap_candidates", lambda feats: cands):
+            return roads._lidar_answers(f), [k for c in prov.gap_answers.call_args_list for k in c[0][0]]
+
+    def test_answers_start_at_the_drawn_end(self):
+        lon0, lat0, lon1, lat1 = KEY.bounds()
+        lat = (lat0 + lat1) / 2
+        m = 1 / (111320.0 * float(np.cos(np.radians(lat))))
+        start, to = ((lon0 + lon1) / 2, lat), (lon1, lat)
+        got, asked = self.answers(start, {KEY: [("r", (start[0] - 3 * m, lat), to), ("other", start, to)]})
+        self.assertEqual((got, asked), ({"r": [(start, to)]}, [KEY]))
+
+    def test_the_old_ends_cell_is_asked_too(self):
+        """The drawn deck end 2 m inside KEY, the measured one 1 m over its western edge: filed in the cell there."""
+        lon0, lat0, lon1, lat1 = KEY.bounds()
+        lat = (lat0 + lat1) / 2
+        m = 1 / (111320.0 * float(np.cos(np.radians(lat))))
+        west = mapcells.CellKey(KEY.z, KEY.x - 1, KEY.y)
+        start, old, to = (lon0 + 2 * m, lat), (lon0 - m, lat), (lon1, lat)
+        self.assertEqual(mapcells.cell_of(lat, old[0]), west)
+        got, asked = self.answers(start, {west: [("r", old, to), ("r", (lon0 - 40 * m, lat), to)]})
+        self.assertEqual(got, {"r": [(start, to)]}, "its own stretch, not the road's other one there")
+        self.assertEqual(set(asked), {KEY, west})
 
 
 if __name__ == "__main__":

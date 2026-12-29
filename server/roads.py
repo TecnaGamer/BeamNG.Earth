@@ -296,7 +296,8 @@ LANE_W_DEFAULT = 3.0
 # narrower. Such a layer is MapData.measuring()'s, marked MEASURING in its __dict__; nothing is drawn, planned or kept
 # from it (_fact_cell). To be lifted only together with a new roadz.VERSION and rebuilt CIP files.
 MEASURING = "_bnge_measuring"
-MEASURING_LANES_2026_12_28 = dict(LANE_W, motorway=4.0)
+# (All of it written out: a later change of LANE_W is not one of these.)
+MEASURING_LANES_2026_12_28 = {"motorway": 4.0, "trunk": 3.8, "primary": 3.3, "secondary": 3.3, "tertiary": 3.1}
 
 
 def lane_widths(feats=None):
@@ -2157,6 +2158,19 @@ def _drawn_start(starts, a, limit):
     return s if d <= limit else a
 
 
+def _snap_cells(cands):
+    """The map cells within LIDAR_GAP_SNAP_M of the starts of candidates cands: a stretch is filed under the cell of the
+    deck end it was measured from (roadz._box_candidates), which may lie over a cell's edge from the drawn one."""
+    import mapcells
+    out = set()
+    for c in cands:
+        lon, lat = float(c[1][0, 0]), float(c[1][0, 1])
+        d = LIDAR_GAP_SNAP_M / 111320.0
+        k = d / dmath.cos(math.radians(lat))
+        out.update(mapcells.cells_for_bbox(lat - d, lon - k, lat + d, lon + k))
+    return out
+
+
 def _lidar_answers(feats):
     """{fid: [(lon/lat from, lon/lat to)]} of the elevated stretches roadz found on feats' candidates (lidar_gap_
     candidates), from the answers of the cells holding their deck ends; {} without lidar. Kept on feats when made clean
@@ -2188,13 +2202,14 @@ def _lidar_answers(feats):
                     import mapcells
                     cands = lidar_gap_candidates(feats)
                     owners = {mapcells.cell_of(float(c[1][0, 1]), float(c[1][0, 0])) for c in cands}
+                    beside = _snap_cells(cands) - owners    # (asked for the stretches of a moved deck end alone)
                     fids = {}               # {road: its candidates' starts, the drawn decks' ends}
                     for c in cands:
                         fids.setdefault(c[0], []).append((float(c[1][0, 0]), float(c[1][0, 1])))
                     for src in srcs:
                         # (hk: the pieces going on too, and the cells round whose stretches may go on to a road at home
                         # here though no candidate of this cell's leads there, roadz.hk_chain_owners)
-                        ask = sorted(owners if src == "lidar" else owners | roadz.hk_chain_owners(feats), key=str)
+                        ask = sorted(owners | beside if src == "lidar" else owners | roadz.hk_chain_owners(feats), key=str)
                         if not ask:
                             continue
                         ans = prov.gap_answers(ask) if src == "lidar" else prov.gap_answers(ask, src)
@@ -2210,6 +2225,8 @@ def _lidar_answers(feats):
                                     # (hk: a later round's stretch starts at another's end, so only a deck's own)
                                     a = _drawn_start(fids.get(fid), a,
                                                      LIDAR_GAP_SNAP_M if src == "lidar" else LIDAR_GAP_TOUCH_M)
+                                    if src == "lidar" and key in beside and a not in fids[fid]:
+                                        continue
                                     got.setdefault(fid, []).append((a, tuple(b)))
             except Exception as ex:             # (the rule rather than no ranges; this making's alone)
                 log.debug("lidar gaps: %s: %s", type(ex).__name__, ex)
