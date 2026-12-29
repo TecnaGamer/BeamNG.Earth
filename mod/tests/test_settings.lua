@@ -901,7 +901,9 @@ do
       local other = was
       if s.kind == 'bool' then other = not was
       elseif k == 'seasonDate' then other = was == 'real' and '10-27' or 'real'
-      elseif s.kind == 'enum' then for _, v in ipairs(s.values) do if v ~= was then other = v; break end end end
+      elseif s.kind == 'enum' then for _, v in ipairs(s.values) do if v ~= was then other = v; break end end
+      elseif s.kind == 'hex' then other = was == '#303030' and '#555555' or '#303030'
+      elseif s.kind == 'number' then other = was == s.min and s.max or s.min end
       jsonWriteFile = function() return false end
       local rk = settings.uiSet(k, other)
       jsonWriteFile = w0

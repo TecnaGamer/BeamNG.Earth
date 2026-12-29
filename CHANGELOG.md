@@ -513,6 +513,7 @@ Works with BeamNG.drive 0.40.6 (tested on 0.40.6.0.312033 with tools/compat_chec
 
 ### Added
 - Off-by-default internal server switch `BNGE_SHORT_CLIMB` that should cut road-tile CPU where map data stays incomplete: a road tile that keeps coming back incomplete in the very same way is retried every 2 minutes instead of after shorter waits. Not tested in game yet; it changes when such a tile is retried, never what it builds.
+- **Road appearance** in Settings → World lets you choose a paved-road color and strength. Restart the world server to apply the change.
 - Off-by-default setting `propDistance` (`normal`, `far`, `farther`) that should draw small props such as shrubs, doors, street furniture, signs and lamps from farther away. It is not on the settings page or in any quality preset, and the default (`normal`) is meant to leave drawing as before. Frame-rate and memory effects have not been measured in game.
 
 ### Fixed
