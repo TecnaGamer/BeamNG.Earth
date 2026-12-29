@@ -104,7 +104,7 @@ const PACK_LAKE: (f64, f64) = (0.3, 0.5);
 /// 0..1) the photo of a lake is at most, and where no lake is (pack_water) [guess; round 4's look check].
 const LAKE_SOME: (f64, f64) = (0.05, 0.1);
 const LAKE_GB: (f64, f64) = (0.03, 0.06);
-/// Wood in a frozen lake's cells (SnowLook::wood): the ground at least this much (m) above the lowest within WOOD_LOW_M and
+/// Wood in a frozen lake's cells (Ground::wood): the ground at least this much (m) above the lowest within WOOD_LOW_M and
 /// not as level as water (WOOD_LEVEL, m between the highest and the lowest of the 3 x 3 heights: a lake above a dam), and
 /// the photo (the colour the crown rule reads there) greener than red (G - R) and hardly bluer than green (G - B, 0..1).
 /// Told from heights up to WOOD_NODES apart (less and less, the farther), and from none coarser: there a steep shore's

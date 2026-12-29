@@ -1709,44 +1709,48 @@ position; vehicles see water they drive into, but not water that appears around 
   darker. The two shares are blended by the greatest water share of 3 x 3 pack cells within two cells of a texel (from
   0.8 to 0.92; open water has 0.96 to 0.98 in JRC's data): a wide lake to its shore. From there on through its arms and
   bays the wide lakes' share gives way to the small ones' a little a cell, over about a dozen cells (`WIDE_FADE`), so two
-  shares as far apart as 8 and 0 meet in no straight cut across one lake. Far photos have no water map, so the pack also
-  decides what is still water at all (`snowlook.rs` `WaterShare`): 3 x 3 cells at least 0.3 to 0.5 water, a wide lake's
-  arms (cells at least half water), ponds (water that touches no other within 8 x 8 cells of 445 m; a river runs on past
-  any such box; the fuller a body's fullest cell, the more of a link to the next one counts as none, `POND_LEVELS`), a
-  wide lake's bays (such enclosed water beside the lake or an arm, `BAY_LEVELS`), and whole lakes however narrow: water
-  enclosed within 64 x 64 cells whose cells are mostly full (`WHOLE_CELLS`, `WHOLE_FULL`; a piece JRC cuts off a river has
-  few full cells). Before that a lake a few hundred metres wide was frozen in one cell and open in the next, by its 3 x 3
-  cells' share alone (Weissensee: half of its texels more than 60 levels darker than its ice). Water that is none of these
-  (a river, a reservoir longer than 28 km) takes the mean of that share over the fuller cells within three: evenly
-  frozen in part, not in pieces. So the window of the pack a texture reads is 73 cells larger on each side
-  (`snowcover.WATER_PAD`): the box of a whole lake and what its cells are blended with; or a bay of 8 cells, an arm of 6
-  and the lake they are told from. Any two textures that look at a cell find the same lake there. A box more than about
-  0.77 degrees wide or high reads every other cell or fewer (`WATER_SIDE_MAX`), where a pond or a narrow lake cannot be
-  told from a river: there only the 3 x 3 cells and the arms count. Near a pole each axis is padded by its own span and the
-  pack is read a part at a time; where a part cannot be read (no data there, as the sea has) the texture is not kept.
+  shares as far apart as 8 and 0 meet in no straight cut across one lake.
+  Far photos have no water map, so the pack also decides what is still water at all (`snowlook.rs` `WaterShare`): 3 x 3
+  cells at least 0.3 to 0.5 water, a wide lake's arms (cells at least half water), ponds (water that touches no other
+  within 8 x 8 cells of 445 m; the fuller a body's fullest cell, the more of a link to the next one counts as none,
+  `POND_LEVELS`), a wide lake's bays (such enclosed water beside the lake or an arm, `BAY_LEVELS`), and whole lakes however
+  narrow: water enclosed within 64 x 64 cells whose cells are mostly full (`WHOLE_CELLS`, `WHOLE_FULL`; a piece JRC cuts
+  off a river has few full cells). Water that is none of these (a river, a reservoir longer than 28 km) takes the mean of
+  that 3 x 3 share over the fuller cells joined to it within three: evenly frozen in part, not in pieces.
+  **The invariant:** what the look decides about a lake at a point follows from the point, the world's data and the
+  texture's level alone, never from the texture's corner, gutter or window. A value goes from one pack cell to another
+  only through water that joins them (`carry`, `along`, `enclosed`), over at most `REACH` = 66 cells: the box of a whole
+  lake, its shore's cell and the blend's. A window has exactly that padding (`snowcover.WATER_PAD`; a test holds it to
+  `earthfast.SNOW_WATER_REACH`). A dry cell at a shore takes the lake's value for the blend, but one that also touches
+  water its lake does not hold keeps its own (`shore`): no ice goes over a bank into a river. A texture wider than about
+  90 km reads the pack in k x k blocks counted from the world's first cell, k (2 to 16) by its level alone
+  (`_water_level`; a global tile's: its zoom), and the same rule on them; so a lake has one answer in every texture of a
+  level, and can have another one level up (Weissensee and Raystown are not told as whole lakes at k = 2). The window is
+  at most 384 cells north to south (`WATER_SIDE_MAX`) and 1200 east to west (`WATER_WIDE_MAX`: every lake up to about
+  78 degrees north), read and summed a part at a time (`WATER_PART`), its rows cut to the pack's own before anything is
+  read. Where a part cannot be read (no data there, as the sea has) the texture is not kept.
   **One rule** (`pack_water`, `water_split`): a texel is asked once how far it is water, and its body how far it is still;
   what of the water is frozen is ice, the rest of it open, the rest of the texel land. Two tests, a loose one for open
   water and a strict one for ice, had left all between them dark: rings at the shores, cuts across bays, lines on photo
   seams. Under ice a lake is also what the photo has as dark as water and little greener than blue (`LAKE_GB`), which
   the snow would take for a wood; with the lake open such texels keep their look. A texel whose cell has next to no
   water itself (`LAKE_SOME`) is no lake's: it is a brook or a wood's shade.
-  **Woods in a lake's cells** (`SnowLook::wood`): an island or a wooded shore in a cell that is part water is as dark
+  **Woods in a lake's cells** (`Ground::wood`): an island or a wooded shore in a cell that is part water is as dark
   and as smooth in the summer photo as the lake, but it stands out of it. A texel is wood where the ground lies more
   than about 3 m above the lowest within 235 m and is not as level as water (a green lake above a dam or a lower lake is
-  no wood), its photo is greener than red and hardly bluer than green, and all that holds for more than half of the
-  texels within 30 m (nearer the texture's edge: within as far as that is, where both neighbours ask the same texels; a
-  far tile's photo ends 8 texels past its edge). A global tile's texels are measured in its own frame, so its snow is the
-  same from every anchor and in a worker (`earthd.Server.snow_where`). Once the lake freezes such a texel is land, with the land's snow; as long as it is open nothing
-  changes. The heights are a read of their own (`snowcover.lake_ground`: elevations 30 to 60 m apart, to 240 m or more
-  past the texture on every side, at the same points for a tile and its neighbours of the same size (a global tile's: in its own frame, about the same); the four a zoom
-  finer can read closer points and a finer DEM zoom, so their shores can differ a little from their parent's. The DEM
-  zoom is the one whose pixels are about as far apart as the points, mostly the mesh's own in the 64-cell layout and up
-  to two finer in the 32-cell one), for a far tile's own nodes are up to 350 m apart and end at its edge:
-  from such nodes a steep shore's height reaches out over the ice. A texture wider than 15.4 km has them farther apart;
-  the rule fades out from 60 m on, and one wider than 25.6 km (drawn beyond roughly 20 to 40 km) has none. It is read
-  only for a texture that has a frozen lake to draw and no map mask (`SnowLook::frozen_lakes`: still water in the pack's
-  window there, by the ice of its own kind; not the sea). Where the rule cannot tell (no heights, low ground,
-  no green) the texel stays ice.
+  no wood) and its photo is greener than red and hardly bluer than green: the texel's own colour, at coarse texels the mean
+  of the 5 x 5 round it, as the crowns' rule has it. No texel farther off counts. Once the lake freezes such a texel is
+  land, with the land's snow; as long as it is open nothing changes. A global tile's texels are measured in its own frame,
+  so its snow is the same from every anchor and in a worker (`earthd.Server.snow_where`).
+  The heights are a read of their own (`snowcover.lake_ground`, an array: elevations 30 to 60 m apart, as far past the
+  texture as the 235 m need, `ground_pad`), for a far tile's own nodes are up to 350 m apart and end at its edge. They
+  are on the nodes of the tile's own square, whatever its gutter: two tiles of a frame ask the same points, two global
+  tiles, each in its own frame, about the same; the four a zoom finer can read closer points and a finer DEM zoom, so
+  their shores can differ a little from their parent's. A texture wider than 15.4 km has them farther apart; the rule
+  fades out from 60 m on, and one wider than 25.6 km (drawn beyond roughly 20 to 40 km) has none. They are read only for
+  a texture that can have a frozen lake to draw and no map mask (`Spec.woods`, told with the spec from the pack's cells a
+  render blends and the ice in its tables; not the sea). Where the rule cannot tell (no heights, low ground, no green)
+  the texel stays ice.
   **Across longitude 180:** `box_of` gives west > east there, and every window is cut from that box: the water share
   pack is read on both sides and joined, the leaf pack's and the snow field's columns wrap, and `look` counts its
   longitudes on from the west edge. It had been one box round the whole parallel, 1.5 GB of the pack for a 6 km square.
@@ -1755,7 +1759,7 @@ position; vehicles see water they drive into, but not water that appears around 
   ground at a shore is drawn as land also where the satellite shows it white with snow; a pond the pack does not show
   stays dark; a narrow lake or reservoir longer than 28 km, or one the pack shows with few full cells, can still be
   frozen in part (evenly, from reach to reach); and a river whose own 3 x 3 cells are 0.3 to 0.5 water or more (reaches
-  wider than about half a kilometre: the lower Danube, the Mississippi at St. Louis) counts as still water, wholly or
+  wider than about half a kilometre: the lower Danube, the Mississippi at St. Louis) or a fjord counts as still water, wholly or
   partly, as may a short piece of a river that JRC shows full and cut off at both ends. Counting every cell within two of a wide body as its shore was tried
   and dropped: it froze the Rhine at Cologne and the Danube at Vienna. A pack of the same JRC data at about 55 m would
   place the shores; it is not built. The sea and other rivers stay open, and so does a lake where no snow lies. The snow
