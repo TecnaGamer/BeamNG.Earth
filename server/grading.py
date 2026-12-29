@@ -9748,6 +9748,7 @@ _PLAN_SETS_FIT = threading.Lock()       # held by the one thread that makes them
 _PLAN_SETS_MORE = [False]               # it is to look again: sets came meanwhile
 _PLAN_SETS_OF = weakref.WeakSet()       # the planners with kept sets
 _PLAN_SETS_USE = itertools.count(1)
+PLAN_SETS_OLD = 1000        # reads of any set: more than a tile makes between two of the same one (it reads ~40 in turn)
 
 
 class _KeptSet:
@@ -9805,9 +9806,10 @@ def _keep_plan_set(planner, mk, got):
 
 def _fit_plan_sets():
     """The process's kept sets made to fit, by one thread at a time (another only says there is more): the least recently
-    read put in their short form while the whole ones hold over plansetmem.HOT_MB, or all of them over PLAN_SETS_MB; none
-    left to shorten, the oldest dropped past PLAN_SETS_MB. Never the last read one (its tile asks for it dozens of
-    times)."""
+    read put in their short form while the whole ones hold over plansetmem.HOT_MB. All of them over PLAN_SETS_MB: those
+    not read for PLAN_SETS_OLD reads dropped (a place left behind: else its sets keep the ones in use short, unpacked at
+    every read), then the others shortened, the oldest first, and only then dropped. Never the last read one (its tile
+    asks for it dozens of times)."""
     _PLAN_SETS_MORE[0] = True
     while _PLAN_SETS_MORE[0] and _PLAN_SETS_FIT.acquire(blocking=False):
         try:
@@ -9826,29 +9828,45 @@ def _fit_step():
     with _PLAN_SETS_LOCK:
         kept = sorted(((e.use, k, e, m) for m in [p.__dict__.get("_plan_sets", {}) for p in _PLAN_SETS_OF]
                        for k, e in m.items()), key=lambda r: r[0])
+        if not kept:
+            return False
         size = {id(e): e.nbytes() for _use, _k, e, _m in kept}
         total, whole = sum(size.values()), sum(size[id(e)] for _use, _k, e, _m in kept if e.got is not None)
-        pack = None
-        for _use, _k, e, _m in kept[:-1]:
-            if whole <= plansetmem.HOT_MB * 1e6 and total <= PLAN_SETS_MB * 1e6:
-                return False
-            if e.got is None:
-                continue
-            if e.short is None:
-                pack, got, use = e, e.got, e.use
-                break
-            gone.append(e.got)
-            e.got = None
-            whole -= size[id(e)]
-            total -= size[id(e)] - e.short[1].nbytes
-        else:
-            for _use, k, e, m in kept[:-1]:
-                if total <= PLAN_SETS_MB * 1e6:
-                    break
+        cap, old = PLAN_SETS_MB * 1e6, kept[-1][0] - PLAN_SETS_OLD
+
+        def shorten(over):
+            """The oldest whole sets put in the short form they have while over(); the first without one, to pack."""
+            nonlocal total, whole
+            for _use, _k, e, _m in kept[:-1]:
+                if not over():
+                    return None
+                if e.got is None:
+                    continue
+                if e.short is None:
+                    return e
+                gone.append(e.got)
+                e.got = None
+                whole -= size[id(e)]
+                total -= size[id(e)] - e.short[1].nbytes
+                size[id(e)] = e.short[1].nbytes
+            return None
+
+        def drop(oldest):
+            nonlocal total
+            while oldest and total > cap:
+                _use, k, e, m = kept.pop(0)
+                oldest -= 1
                 gone.append(m.pop(k))
-                total -= e.nbytes()
-    if pack is None:
-        return False
+                total -= size[id(e)]
+
+        pack = shorten(lambda: whole > plansetmem.HOT_MB * 1e6)
+        if pack is None:
+            drop(sum(use < old for use, _k, _e, _m in kept[:-1]))
+            pack = shorten(lambda: total > cap)
+        if pack is None:
+            drop(len(kept) - 1)
+            return False
+        got, use = pack.got, pack.use
     short = (got[0], plansetmem.Packed(got[1]))
     with _PLAN_SETS_LOCK:
         if pack.got is got:

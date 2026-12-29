@@ -183,7 +183,7 @@ def pack_of(mb):
 class ShortPack:
     """plansetmem.Packed's stand-in for pack_of's: a quarter of the size, the same pack back."""
     SHARE = 1.0
-    made = []
+    made, unpacked = [], []
 
     def __init__(self, pack):
         self.pack, self.nbytes = pack, int(self.SHARE * pack.nbytes)
@@ -191,6 +191,7 @@ class ShortPack:
         self.made.append(pack)
 
     def whole(self):
+        self.unpacked.append(self.pack)
         return self.pack
 
 
@@ -252,6 +253,27 @@ class MemoTest(unittest.TestCase):
             big = self.ask(b, 20)           # (over the cap alone: kept, its tile asks for it again and again)
             self.assertEqual([len(p._plan_sets) for p in (a, b)], [0, 1])
             self.assertIs(self.ask(b, 20), big)
+
+    def test_a_place_left_behind_goes_first(self):
+        """The cap full of an old place's short sets: the ones read in turn now are whole again after a while."""
+        old, pl = self.planner(), self.planner()
+        with mock.patch.object(ShortPack, "SHARE", 0.25), mock.patch.object(ShortPack, "unpacked", []), \
+                mock.patch.object(grading, "PLAN_SETS_MB", 64), mock.patch.object(plansetmem, "HOT_MB", 45.0), \
+                mock.patch.object(grading, "PLAN_SETS_OLD", 60):
+            for c in range(3, 28):
+                self.ask(old, c)
+            self.assertGreater(len(old._plan_sets), 20)
+            for _ in range(40):
+                for c in range(3):
+                    self.ask(pl, c)
+            n = len(ShortPack.unpacked)
+            for _ in range(20):
+                for c in range(3):
+                    self.ask(pl, c)
+            self.assertEqual(len(ShortPack.unpacked), n, "no more unpacking")
+            self.assertEqual(self.whole(pl), [True] * 3)
+            self.assertLess(len(old._plan_sets), 20)
+            self.assertGreater(len(old._plan_sets), 5, "no more than needed")
 
     @staticmethod
     def whole(pl):
@@ -321,10 +343,13 @@ class MemoTest(unittest.TestCase):
         a, b = self.planner(), self.planner()
         self.mb = 30
         with mock.patch.object(grading, "PLAN_SETS_MB", 65):
-            self.ask(a, 0), self.ask(b, 1)
-            del a                           # (the region far behind: PlanStore.planner)
+            self.ask(b, 1), self.ask(a, 0)      # (a's the later read: counted still, b's would go for it)
             import gc
+            import weakref
+            gone = weakref.ref(a)
+            del a                           # (the region far behind: PlanStore.planner)
             gc.collect()
+            self.assertIsNone(gone())
             self.ask(b, 2)
             self.assertEqual(len(b._plan_sets), 2)
 
