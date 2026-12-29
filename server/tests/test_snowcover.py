@@ -390,6 +390,83 @@ class LookTest(unittest.TestCase):
         self.assertGreater(got[(8, 8), True]["wide"], white)
         self.assertGreater(got[(8, 8), False]["wide"], white)
 
+    def country(self, sc, share, ice, size=8000.0, px=256, photo=None):
+        """A far texture (no mask) over the water shares `share` (dy, dx cells of the pack from the middle -> 0..250), snow
+        everywhere and the lakes' ice as given: (picture, at(dy, dx): the mean of the texels round a cell's middle).
+        photo: the summer photo, dark water where the shares are, light fields elsewhere without one."""
+        c0 = (int((90.0 - PLAINS[0]) * 250), int((PLAINS[1] + 180.0) * 250))
+        cell = lambda la, lo: (np.floor((90.0 - la) * 250).astype(int) - c0[0], np.floor((lo + 180.0) * 250).astype(int) - c0[1])
+        sc.set_packs(self.water_packs(lambda la, lo: share(*np.broadcast_arrays(*cell(la, lo)))))
+        self.s1(sc, *ice)
+        t = (np.arange(px) + 0.5) / px * size - size / 2
+        lat, lon, _ = self.frame.enu_to_geodetic(*(a.ravel() for a in np.meshgrid(t, -t)), 0.0)
+        dy, dx = (a.reshape(px, px) for a in cell(np.asarray(lat), np.asarray(lon)))
+        if photo is None:
+            photo = np.where((share(dy, dx) >= 100)[..., None], (40, 46, 52), (130, 128, 100)).astype(np.uint8)
+        sq = (self.frame, -size / 2, -size / 2, size)
+        sp = sc.spec_for_square(*sq, water=False)
+        out = sc.look(sp, *sq, np.full((65, 65), 300.0), -size / 2, -size / 2, size / 64).apply(photo)
+        sc.set_packs(None)
+
+        def at(j, i):
+            m = (dy == j) & (dx == i)
+            r, c = np.nonzero(m)
+            k = (np.abs(r - r.mean()) < 0.3 * np.ptp(r)) & (np.abs(c - c.mean()) < 0.3 * np.ptp(c))
+            return float(out[r[k], c[k]].mean())
+        return out, at
+
+    def test_ponds_and_arms_freeze_rivers_do_not(self):
+        """The water share pack's still water whatever its width: a pond of one cell, a wide lake's arm one cell wide, its
+        ends; a river of the same shares stays open. As white as the land's snow, and dark without ice."""
+        def share(j, i):
+            v = np.zeros(j.shape, int)
+            v[(j >= -9) & (j <= -4) & (i >= -10) & (i <= -4)] = 240      # a wide lake ...
+            v[(j == -6) & (i >= -3) & (i <= 1)] = 200                     # ... and its arm
+            v[(j == 0) & (i == -8)] = 220                                 # a pond
+            v[j == 6] = 200                                               # a river
+            return v
+        with winter("real") as sc:
+            open_, frozen = (self.country(sc, share, ice)[1] for ice in ((0, 0), (8, 8)))
+            land = frozen(0, 6)
+            self.assertGreater(land, 180)
+            for name, q in (("lake", (-6, -7)), ("its corner", (-9, -10)), ("arm", (-6, -1)), ("its end", (-6, 1)),
+                            ("pond", (0, -8))):
+                self.assertLess(open_(*q), 45, name)
+                self.assertAlmostEqual(frozen(*q), land, delta=30, msg=name)
+            for i in (-8, 0, 8):
+                self.assertLess(frozen(6, i), 45, "the river")
+                self.assertEqual(frozen(6, i), open_(6, i))
+            # the pond by the small lakes' share, the arm by the wide ones'
+            mixed = self.country(sc, share, (8, 0))[1]
+            self.assertAlmostEqual(mixed(0, -8), frozen(0, -8), delta=1)
+            self.assertLess(mixed(-6, -1), 45)
+
+    def test_thin_ice_is_darker_and_a_closed_lake_white(self):
+        """The share is the ice's thickness (snow.rs lake_share: 2 to 15 cm): from 10 cm a lake is as white as the land
+        beside it, thinner ice between."""
+        share = lambda j, i: np.where((np.abs(j) <= 4) & (np.abs(i) <= 4), 240, 0)
+        with winter("real") as sc:
+            got = {k: self.country(sc, share, (k, k))[1] for k in (0, 2, 4, 6, 8)}
+            lake = [got[k](0, 0) for k in (0, 2, 4, 6, 8)]
+            land = got[8](0, 8)
+        self.assertEqual(lake, sorted(lake))
+        self.assertEqual(len(set(lake)), 5, "every share shows (each is in the key)")
+        self.assertLess(lake[1], 90)
+        self.assertTrue(land - 40 < lake[3] and land - 25 < lake[4] < land + 40, (lake, land))
+
+    def test_no_forest_beside_a_pond_turns_white(self):
+        """A pond's cell has land too: dark forest in it, as dark as the water but green and rough, keeps its look."""
+        share = lambda j, i: np.where((j == 0) & (i == 0), 140, 0)
+        rng = np.random.default_rng(3)
+        photo = np.clip(np.array((34, 44, 32)) + rng.integers(-9, 10, (256, 256, 1)), 0, 255).astype(np.uint8)
+        with winter("real") as sc:
+            bare, frozen = (self.country(sc, share, ice, photo=photo) for ice in ((0, 0), (8, 8)))
+            self.assertLess(np.abs(frozen[0].astype(int) - bare[0]).mean(axis=2).max(), 40)
+            self.assertLess(frozen[1](0, 0), bare[1](0, 0) + 8)
+            water = photo.copy()
+            water[116:140, 118:138] = (36, 42, 48)
+            self.assertGreater(self.country(sc, share, (8, 8), photo=water)[0][122:134, 124:132].mean(), 170, "its water does")
+
     def test_s1_rows_without_ice_are_open_lakes(self):
         with winter("real") as sc:
             box = (40.0, -89.0, 40.02, -88.98)

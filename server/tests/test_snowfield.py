@@ -472,6 +472,125 @@ class FieldTest(FieldFakes, unittest.TestCase):
                 self.assertLess(white(la, lo), 40, (la, lo))
             self.assertGreater(white(s - 0.125, -105.125), 120, "in the middle of the cell without a lake")
 
+    def shore(self, lake_snow, ims=1, land=4, near_km=45.0, size=3000.0):
+        """A great lake's cell (its middle 40.125, -105.125) on the maps, open (ims 1) or frozen (3), its land lying snow
+        lake_snow m deep (land: the maps' class of it); the cells round it white, in hard frost, without a lake on the
+        maps. Returns (snowfield, the field, the lake cell's key, spec(la, lo), pic(la, lo)): the spec and the mean of a
+        texture there that is all dark water, the pack's too. near_km 22: the lake's cell is in the far ring."""
+        import geodesy
+        import snowcover
+        sf, f = self.field(-20.0, 0.0, 0, depth_m=0.5, near_km=near_km, far_km=46.0)
+        f.dem = SimpleNamespace(sample=lambda la, lo, zoom: np.full(np.broadcast(la, lo).shape, 1500.0, np.float32))
+        key = sf.cell_of(40.125, -105.125)
+        s, w, n, e = sf.cell_box(*key)
+        om = f.fetch_json
+
+        def by_place(url, kind="background"):
+            import urllib.parse
+            la = [float(v) for v in urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)["latitude"][0].split(",")]
+            out = om(url, kind)
+            for a, o in zip(la, out):
+                if a > s:
+                    o["hourly"]["snow_depth"] = [lake_snow] + o["hourly"]["snow_depth"][1:]
+            return out
+        f.fetch_json = by_place
+        pr, pc = fast._ef.snowobs_ims_pixels(*(a.ravel() for a in np.meshgrid(
+            np.linspace(s + 0.02, n - 0.02, 60), np.linspace(w + 0.02, e - 0.02, 60))))
+        inside = set(zip(pr.tolist(), pc.tolist()))
+        north = np.asarray(fast._ef.snowobs_ims_pixels(np.array([s]), np.array([-105.125]))[0])[0]
+
+        def maps(r, c):
+            near = np.reshape([(ims if sum(q) % 2 else land) if q in inside else 0 for q in
+                               zip(r.ravel().tolist(), c.ravel().tolist())], r.shape)
+            return np.where(near > 0, near, np.where(r < north, land, 4))
+        self.maps_of(f, {18: maps, 19: maps})
+
+        from tests.test_snowcover import LookTest
+        patches = (mock.patch.multiple(snowcover, ON=True, MODE="real"),
+                   mock.patch.object(snowcover, "_provider", f.provider),
+                   mock.patch.object(snowcover, "_packs", LookTest.water_packs(
+                       lambda la, lo: np.full(np.broadcast(la, lo).shape, 250))))
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+        at = lambda la, lo: (geodesy.EnuFrame(la, lo), -size / 2, -size / 2, size)
+        spec = lambda la, lo=-105.125: snowcover.spec_for_square(*at(la, lo), roads=False)
+
+        def pic(la, lo=-105.125, sp=None):
+            sp = spec(la, lo) if sp is None else sp
+            photo = np.full((64, 64, 3), (30, 40, 60), np.uint8)
+            lk = snowcover.look(sp, *at(la, lo), np.full((33, 33), 1500.0), -size / 2, -size / 2, size / 32)
+            out = None if lk is None else lk.apply(photo)
+            return float((photo if out is None else out).mean())
+        return sf, f, key, spec, pic
+
+    EDGE = (40.08, 40.05, 40.03, 40.01, 39.99, 39.97)       # north to south over the lake cell's edge at 40.0
+
+    def test_an_open_lake_without_snow_keeps_the_frost_next_door_out(self):
+        """The maps' lake has no snow table (its own forcing has none, or the maps see its land bare): the renderer still
+        knows that the maps see it open, on both sides of its cell's edge."""
+        import snowcover
+        for name, snow, land in (("no snow in its forcing", 0.0, 2), ("the maps see bare land", 0.05, 2)):
+            sf, f, key, spec, pic = self.shore(snow, land=land)
+            self.run_ring(f, 39.875, -105.125)
+            self.assertFalse(snowcover._has_cover(f.cells[key].table), name)
+            self.assertTrue(f.cells[key].lakes[:2] == (True, 0), name)
+            south = f.cells[(key[0], key[1] + 1)]
+            self.assertTrue(snowcover._has_cover(south.table) and all(r[7] >= 6 for r in south.table.rows), name)
+            for la in self.EDGE:
+                self.assertLess(pic(la), 45, (name, la))
+            self.assertGreater(pic(39.875), 120, "a lake in the middle of the cell without one on the maps")
+
+    def test_a_frozen_lake_without_snow_holds_past_its_edge(self):
+        """... and seen frozen it is not opened by a mild cell next door that has the snow."""
+        import snowcover
+        sf, f, key, spec, pic = self.shore(0.0, ims=3, land=2)
+        self.run_ring(f, 39.875, -105.125)
+        self.assertFalse(snowcover._has_cover(f.cells[key].table))
+        frozen = pic(39.98)
+        south = f.cells[(key[0], key[1] + 1)]
+        for k, c in f.cells.items():
+            if k[1] > key[1] and c.table is not None:
+                c.table = c.table._replace(rows=tuple(r[:6] + (0, 0) for r in c.table.rows))
+        self.assertTrue(snowcover._has_cover(south.table))
+        self.assertGreater(pic(39.98), 120)
+        self.assertAlmostEqual(pic(39.98), frozen, delta=1.0)
+        self.assertLess(pic(39.875), 45, "the middle of the cell next door: its own")
+
+    def test_a_ring_that_comes_late(self):
+        """The lake's cell is in the far ring: until it is in, nothing is known of a lake there, and the near ring's model
+        ice is not drawn on it. Both orders of the rings end in the same specs and pictures, with and without snow in the
+        lake's cell; a spec changes exactly when its picture does."""
+        import snowcover
+        for snow, land in ((0.5, 4), (0.0, 2)):
+            ends = []
+            for order in (("near", "far"), ("far", "near")):
+                sf, f, key, spec, pic = self.shore(snow, land=land, near_km=22.0)
+                self.run_ring(f, 39.875, -105.125, order[0])
+                self.assertEqual(f.cells[key].made > 0, order[0] == "far")
+                before = {la: (spec(la), pic(la)) for la in self.EDGE + (39.875,)}
+                for la in self.EDGE:
+                    self.assertLess(before[la][1], 45, (snow, order, la, "the first ring alone"))
+                if order[0] == "near":
+                    self.assertGreater(before[39.875][1], 120)
+                old = f.provider(0, 0, 0, 0)
+                changed = self.run_ring(f, 39.875, -105.125, order[1])
+                self.assertIn(key if order[1] == "far" else (key[0], key[1] + 1), changed)
+                new = f.provider(0, 0, 0, 0)
+                end = {}
+                for la, (sp, was) in before.items():
+                    now, is_ = spec(la), pic(la)
+                    if la in self.EDGE:
+                        self.assertLess(is_, 45, (snow, order, la))
+                    box = snowcover.box_of(__import__("geodesy").EnuFrame(la, -105.125), -1500.0, -1500.0, 3000.0)
+                    same = snowcover.key_parts(sp) == snowcover.key_parts(now)
+                    self.assertEqual(snowcover.look_changes(old, new, box, False), not same, (snow, order, la))
+                    if same:
+                        self.assertEqual(was, is_)
+                    end[la] = (snowcover.key_parts(now), is_)
+                ends.append(end)
+            self.assertEqual(ends[0], ends[1], snow)
+
     def test_the_maps_beat_the_model_on_wide_lakes(self):
         # (0: no map there; 1 open water, 3 ice: the lakes' pixels only)
         ice = {}
