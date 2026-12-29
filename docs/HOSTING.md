@@ -376,7 +376,8 @@ decision blocks (see below).
   release, `<FORMAT>` the tile codec version (currently `bnwt2`).
 - **Files:** per archive, `<name>.c<CONTENT>.index.json` (written **last**: a client only reads an archive through
   its index), a manifest with sizes and SHA-256s, the parts (PMTiles v3, at most 400 MB each), the attribution files,
-  and `_build/` records of the finished shards.
+  with `places` the [texts that go with them](#licence-texts-that-go-with-places), and `_build/` records of the
+  finished shards.
 - **Built by:** `tools/build_bnwt.py`, from a **pinned** BeamNG.Earth release tag or commit, in the data repo's
   `bnwt` workflow: thousands of shards spread over many jobs, resumable.
 - **How often:** monthly (the 26th, after Overture's release), plus by hand.
@@ -398,7 +399,8 @@ decision blocks (see below).
   point clouds).
 - **Files:** `cells.index.json` (the build's inputs: the code-made part a client must match, the weekly data builds it
   pinned; coverage; parts), the parts `cells.pNNN.pmtiles` (PMTiles v3, at most 32 MB each so the edge caches a part
-  whole), `airports.csv.gz`, `runways.csv.gz`, `ATTRIBUTION.txt`, `_build/` records, `pins.json` (the build's pin
+  whole), `airports.csv.gz`, `runways.csv.gz`, `ATTRIBUTION.txt`, with places the
+  [texts that go with them](#licence-texts-that-go-with-places), `_build/` records, `pins.json` (the build's pin
   set: every weekly dataset's manifest as it was when the build was planned, written first and never replaced); and
   `cip<FORMAT>/<release>/latest.json` (`{"build": ...}`, written **last**: what clients read first), and
   `cip<FORMAT>/<release>/open/<plan key>.json` (`{"build": ...}`: the build a later run of the same code and switches
@@ -415,6 +417,16 @@ decision blocks (see below).
   `build`; `server/cdn.py` `cip_build`) when `BNE_V2_CIP` is unset: read only by a server whose Overture release is the
   key's `release` and whose code made the build (`cip.code_inputs`), else the sources as before. `BNE_V2_CIP=on` reads
   it whatever the switch says, `off` never.
+
+### Licence texts that go with places
+
+CDLA-Permissive-2.0 (section 2.1) asks that its text is made available with the shared data, and Foursquare's notice asks
+for a copy of the Apache License and the notice's full text. So both builders write `Apache-2.0.txt`,
+`CDLA-Permissive-2.0.txt` and `Foursquare-OS-Places-NOTICE.txt` (from `docs/licenses/`; `write_texts` in
+`tools/build_bnwt.py`) beside the attribution file of a build that holds places. They are no input of a build's id. The
+data repo's `bnwt` and `cip` workflows upload them before the index; `tools/bnwt_ci.py` and `tools/cip_ci.py` there accept
+only files they know by name, so a new text needs its name there too. If you host a copy of the places, keep the texts
+with it.
 
 ### Snow pack: `snowpack/v1/<build>/`
 

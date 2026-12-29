@@ -34,6 +34,8 @@ import capture  # noqa: E402
 import cdae  # noqa: E402
 import checks  # noqa: E402
 import drive  # noqa: E402
+import faults  # noqa: E402
+import geodesy  # noqa: E402
 import geotiles  # noqa: E402
 import heightmap  # noqa: E402
 import pack  # noqa: E402
@@ -42,6 +44,7 @@ import replay  # noqa: E402
 import report  # noqa: E402
 import roads  # noqa: E402
 import scene  # noqa: E402
+import surfaces  # noqa: E402
 import vegetation  # noqa: E402
 
 LAT, LON = 40.0, -100.0
@@ -711,6 +714,251 @@ class DriveTest(Base):
         t = np.array([[4 * k + i for i in tri] for k in range(len(spans)) for tri in ((0, 1, 2), (0, 2, 3))])
         return cdae.encode(p, t, material="asphalt"), (0, 10, Z)
 
+    def versus(self, a, b, **kw):
+        """The road faults of two worlds (drive()'s arguments) against each other."""
+        caps = []
+        for world in (a, b):
+            name = f"cap{len(os.listdir(self.tmp))}"
+            self.drive(**world)
+            caps.append(scene.Capture(os.path.join(self.tmp, name)))
+        self.both = [c.path for c in caps]
+        return faults.compare(*caps, **kw)
+
+    def said(self, d):
+        """{state: {kind: severity}} of what is not the same."""
+        return {s: {p["check"]: p["severity"] for p in ps} for s, ps in d["faults"].items() if ps and s != "same"}
+
+    KERB = (box(0.5, 1.0), (20.0, 8.25, Z))
+
+    def test_compare_drives_the_same(self):
+        d = self.versus({"parts": {"barrier": self.KERB}}, {"parts": {"barrier": self.KERB}})
+        self.assertEqual(self.said(d), {})
+        self.assertGreater(d["counts"]["same"]["error"], 0)
+        self.assertFalse(faults.failed(d))
+        # the same road told the other way round, and in other pieces
+        turned = {"parts": {"barrier": self.KERB}, "edges": ("cb", "ba")}
+        self.assertEqual(self.said(self.versus({"parts": {"barrier": self.KERB}}, turned)), {})
+        self.assertEqual(self.said(self.versus({}, {})), {})
+
+    def test_compare_a_road_told_from_its_other_end(self):
+        """A side road, or other names of its nodes, turns a road round: a ledge from the one side is a drop from the other."""
+        ledge = {"z": self.grid(lambda x, y: np.where(x > 20, Z + 2.0, Z))}
+        gap = {"parts": {"deck": self.plates(((-70, 10), (40, 70)), 10.0)}}
+        high = {k: [*v[:2], Z + 10, 3.5] for k, v in self.ROAD.items()}
+        pit = {"holes": self.grid(lambda x, y: (x > 10) & (x < 30) & (np.abs(y - 10) < 6))}
+        for world, road in ((ledge, self.ROAD), (pit, self.ROAD), (gap, high)):
+            there = {**world, "nodes": road}
+            d = self.versus(there, {**world, "nodes": {"a": road["c"], "b": road["b"], "c": road["a"]}})
+            self.assertEqual(self.said(d), {}, world.keys())
+            self.assertGreater(d["counts"]["same"]["error"], 0)
+            self.assertEqual(d["vehicles"]["a"], d["vehicles"]["b"])       # (what is driven both ways counts once)
+        # cut in two at another place, before a junction: the lead through it is not as long
+        nodes = {"w": [-60.1, 10, Z, 3.5], "m": [-20, 10, Z, 3.5], "j": [0, 10, Z, 3.5], "e": [60, 10, Z, 3.5], "s": [0, -50, Z, 3.5]}
+        slit = {"holes": self.grid(lambda x, y: (x > 10) & (x < 40) & (np.abs(y - 10) < 6)), "nodes": nodes,
+                "parts": {"deck": self.plates(((5, 20), (20.7, 45)), 0.0)}}
+        d = self.versus({**slit, "edges": ("js", "je", "wj")}, {**slit, "edges": ("js", "je", "wm", "mj")})
+        self.assertEqual(self.said(d), {})
+
+    def test_compare_where_side_roads_come_and_go(self):
+        """The two halves of a road can run away from each other in the one graph and be one road in the other."""
+        nodes = {"m": [-60, 10, Z, 3.5], "a": [20, 10, Z, 3.5], "z": [60, 10, Z, 3.5], "s": [20, 60, Z, 3.5]}
+        split = {"nodes": nodes, "edges": ("am", "az", "as")}
+        one = {"nodes": {"m": nodes["m"], "n": nodes["a"], "z": nodes["z"]}, "edges": ("mn", "nz")}
+        pit = {"holes": self.grid(lambda x, y: (x > 5) & (x < 35) & (np.abs(y - 10) < 6))}
+        wall = {"parts": {"barrier": (box(0.5, 1.0), (30.5, 8.25, Z))}}         # (where a lead ends)
+        for world, kind in ((pit, "hole"), (wall, "blocked")):
+            self.assertEqual(self.said(self.versus(split, {**one, **world})), {"new": {kind: "error"}})
+            d = self.versus({**one, **wall}, {**split, **wall})
+            self.assertEqual((self.said(d), d["counts"]["same"]["error"] > 0), ({}, True))
+        # a side road at the mouth of a tunnel that was not built: a lane begins inside it
+        ends = {"a": [-60, 10, Z, 3.5], "p": [-34, 10, Z, 3.5], "q": [34, 10, Z, 3.5], "c": [60, 10, Z, 3.5], "s": [-34, -50, Z, 3.5]}
+        bored = {"nodes": ends, "lines": [[-34.0, 10.0, 34.0, 10.0, 1.0, 15.0]]}
+        self.assertEqual(self.said(self.versus({**bored, "edges": ("ap", "qc")}, {**bored, "edges": ("ap", "qc", "sp")})), {})
+
+    def test_compare_roads_over_each_other(self):
+        """Two decks, a street over a tunnel, a ramp whose deck is not there: which road a fault is on, whichever way it runs."""
+        def decks(up, low):
+            return {"nodes": {up[0]: [-70, 10, Z + 10, 3.5], up[1]: [70, 10, Z + 10, 3.5],
+                              low[0]: [-70, 10, Z, 3.5], low[1]: [70, 10, Z, 3.5]}, "edges": ("ab", "dc"),
+                    "parts": {"deck": self.plates(((-80, 20),), 10.0), "deck2": self.plates(((20, 80),), 12.0)}}
+        d = self.versus(decks("ab", "dc"), decks("ba", "cd"), vehicles=("car",))
+        self.assertEqual((self.said(d), d["counts"]["same"]["error"]), ({}, 1))
+
+        def ramp(foot, top):
+            return {"nodes": {foot: [-70, 10, Z, 3.5], "b": [0, 10, Z + 5, 3.5], top: [70, 10, Z + 10, 3.5]},
+                    "parts": {"barrier": (box(0.5, 1.2), (45, 8.25, Z))}}
+        for pair in ((ramp("c", "a"), ramp("a", "c")), (ramp("a", "c"), ramp("c", "a"))):
+            self.assertEqual(self.said(self.versus(*pair, vehicles=("car",))), {})
+
+        def street(over, floors):
+            ends = {"a": [-60, 10, Z, 3.5], "p": [-34, 10, Z, 3.5], "q": [34, 10, Z, 3.5], "c": [60, 10, Z, 3.5],
+                    "u": [-60, 10, Z + 9, 3.5], "v": [60, 10, Z + 9, 3.5]}
+            return {"nodes": ends, "edges": ("ap", "qc", "uv"), "holes": self.grid(lambda x, y: (np.abs(x) <= 32) & (np.abs(y - 10) < 8)),
+                    "lines": [[-34.0, 10.0, 0.0, 10.0, 1.0, 15.0], [0.0, 10.0, 34.0, 10.0, 1.0, 15.0]],
+                    "parts": {"tunnel": self.plates(floors, 0.0), "deck": self.plates(over, 9.0)}}
+        gap, whole, open_street = ((-32, -10), (10, 32)), ((-70, 70),), ((-70, -6), (6, 70))
+        self.assertEqual(self.said(self.versus(street(whole, gap), street(open_street, gap))), {"new": {"hole": "error"}})
+        self.assertEqual(self.said(self.versus(street(open_street, ((-32, 32),)), street(open_street, gap))), {"new": {"hole": "error"}})
+
+    def test_compare_a_new_fault_beside_an_old_one(self):
+        """`drive` makes one place of what is near together: a bank by an old kerb must not go for the kerb."""
+        old = {"barrier": self.KERB}
+        for new, state, what in (((box(0.5, 2.4), (26.0, 8.25, Z)), "worse", "blocked"),        # higher, on the same lane
+                                 ((box(0.5, 1.0), (32.0, 8.25, Z)), "new", "blocked"),          # as high, further on
+                                 ((box(0.5, 1.0), (20.0, 11.75, Z)), "new", "blocked")):        # as high, on the other lane
+            d = self.versus({"parts": old}, {"parts": {**old, "barrier2": new}})
+            self.assertEqual(self.said(d).get(state, {}).get(what), "error", (new[1], self.said(d)))
+            self.assertNotIn("fixed", self.said(d))
+            self.assertTrue(faults.failed(d))
+            back = self.versus({"parts": {**old, "barrier2": new}}, {"parts": old})
+            self.assertEqual(self.said(back).get({"new": "fixed", "worse": "better"}[state], {}).get(what), "error")
+            self.assertFalse(faults.failed(back))
+        # something else in the way, lower than what was there: new too
+        d = self.versus({"parts": {"barrier": (box(0.5, 2.4), (20.0, 8.25, Z))}},
+                        {"parts": {"barrier": (box(0.5, 2.4), (20.0, 8.25, Z)), "bld": (box(0.5, 1.0), (24.0, 8.25, Z))}})
+        self.assertEqual(self.said(d)["new"]["blocked"], "error")
+        # the lanes of a narrow road are nearer together than LANE_M
+        narrow = {"edge": (0, 1, 1, 15.0, 1.0, 1.9)}
+        one, two = (box(0.3, 1.0), (20.0, 8.7, Z)), (box(0.3, 1.0), (20.0, 11.3, Z))
+        d = self.versus({**narrow, "parts": {"barrier": one}}, {**narrow, "parts": {"barrier": one, "barrier2": two}})
+        self.assertEqual(self.said(d), {"new": {"blocked": "error"}})
+        # a higher one on the minor road that goes on from there does not make it a warning
+        minor = {"edges": ("ab",), "minor": ()}
+        nodes = {**self.ROAD, "b": [0, 10, Z, 3.5]}
+        walls = {"barrier": (box(0.5, 1.0), (-1.0, 8.25, Z)), "barrier2": (box(0.5, 1.2), (1.0, 8.25, Z))}
+        d = self.versus({"nodes": nodes, **minor, "minor": ("bc",)}, {"nodes": nodes, **minor, "minor": ("bc",), "parts": walls}, vehicles=("car",))
+        self.assertTrue(faults.failed(d), self.said(d))
+        # a short hole near a long one, and a wall just before it
+        def pit(*spans):
+            return self.grid(lambda x, y: np.any([(x > a) & (x < b) for a, b in spans], axis=0) & (np.abs(y - 10) < 6))
+        d = self.versus({"holes": pit((10, 40))}, {"holes": pit((10, 40), (4, 7))})
+        self.assertEqual(self.said(d), {"new": {"hole": "error"}})
+        d = self.versus({"holes": pit((20, 30))}, {"holes": pit((20, 30)), "parts": {"barrier": (box(0.1, 1.0), (20.6, 8.25, Z))}})
+        self.assertEqual(self.said(d)["new"]["blocked"], "error")
+        # one that begins on a minor road and goes on over the major one
+        roads = {"nodes": {"c": [-60, 10, Z, 3.5], "b": [0, 10, Z, 3.5], "a": [60, 10, Z, 3.5], "s": [0, 60, Z, 3.5]},
+                 "edges": ("bc",), "minor": ("ab", "bs")}
+        d = self.versus(roads, {**roads, "holes": pit((-20, 20))}, vehicles=("car",))
+        self.assertTrue(faults.failed(d), self.said(d))
+        # and another kind: a hole by the kerb
+        holes = self.grid(lambda x, y: (np.abs(x - 27) < 2) & (np.abs(y - 8) < 5))
+        d = self.versus({"parts": old}, {"parts": old, "holes": holes})
+        self.assertEqual(self.said(d)["new"]["hole"], "error")
+        self.assertIn("blocked 1", d["faults"]["new"][0]["a_has"])
+
+    def test_compare_sizes(self):
+        def hole(length):
+            return {"holes": self.grid(lambda x, y: (x > 10) & (x < 10 + length) & (np.abs(y - 10) < 6))}
+        worse = self.versus(hole(5), hole(20))
+        p = worse["faults"]["worse"][0]
+        self.assertEqual((p["check"], p["severity"]), ("hole", "error"))
+        self.assertTrue(p["missing_m_a"] < 8 < 18 < p["missing_m_b"] < 23, p)
+        self.assertEqual(self.said(self.versus(hole(20), hole(5))), {"better": {"hole": "error"}})
+        self.assertEqual(self.said(self.versus(hole(20), hole(20.9))), {})
+        self.assertEqual(self.said(self.versus(hole(20), {})), {"fixed": {"hole": "error"}})
+
+        # one that begins in the old one and goes on far past it
+        def pit(a, b):
+            return {"holes": self.grid(lambda x, y: (x > a) & (x < b) & (np.abs(y - 10) < 6))}
+        self.assertEqual(self.said(self.versus(pit(-20, 20), pit(0, 55))), {"worse": {"hole": "error"}})
+        self.assertEqual(self.said(self.versus(pit(10, 30), pit(20, 30))), {"better": {"hole": "error"}})
+
+        def bridge(b):                                  # (the fall is as deep, the gap is not as long)
+            return {"nodes": {k: [*v[:2], Z + 10, 3.5] for k, v in self.ROAD.items()}, "parts": {"deck": self.plates(((-70, 10), (b, 70)), 10.0)}}
+        p = self.versus(bridge(13), bridge(40))["faults"]["worse"][0]
+        self.assertEqual((p["check"], p["severity"], p["missing_m_a"], p["missing_m_b"]), ("drop", "error", 3.0, 30.0))
+
+        def under_one_wheel(b):
+            return {"holes": self.grid(lambda x, y: (x > 10) & (x < b) & (y > 2) & (y < 8.3))}
+        p = self.versus(under_one_wheel(13), under_one_wheel(40))["faults"]["worse"][0]
+        self.assertTrue(p["check"] == "hole" and p["missing_m_a"] < 4 and p["missing_m_b"] > 25, p)
+
+        # a road that is only drawn, for longer
+        dip, drawn = self.grid(lambda x, y: Z - np.interp(np.abs(x - 20), [0, 26], [3.2, 0])), self.plates(((-70, 70),), 0.02)
+        p = self.versus({"z": dip, "parts": {"road": drawn, "deck": self.plates(((14, 70),), 0.0)}},
+                        {"z": dip, "parts": {"road": drawn}})["faults"]["worse"][0]
+        self.assertTrue(p["check"] == "hole" and p["missing_m_a"] < 15 and p["missing_m_b"] > 30, p)
+
+        def roof(z):                                    # (the lower it is the worse)
+            return {"parts": {"deck": self.plates(((10, 20),), z)}, "vehicles": ("truck",)}
+        self.assertEqual(self.said(self.versus(roof(3.6), roof(3.0), vehicles=("truck",)))["worse"]["low"], "warning")
+        self.assertEqual(self.said(self.versus(roof(3.0), roof(3.6), vehicles=("truck",)))["better"]["low"], "warning")
+
+    def test_compare_says_what_was_not_driven(self):
+        """A fault where the other capture did not drive is neither new nor fixed."""
+        far = {"parts": {"barrier": self.KERB}, "tiles": 0}
+        cut = self.grid(lambda x, y: (x > 40) & (x < 50))
+
+        def west(w):
+            cx, cy = geotiles.tile_of(LAT, LON)
+            for kind in ("roads_tile", "roads_skin"):
+                w.road(geotiles.key(cx - 1, cy), {}, kind)
+        d = self.versus({"tiles": -1, "more": west}, far)
+        self.assertGreater(d["vehicles"]["a"]["car"]["driven_km"], 0)
+        self.assertEqual(self.said(d), {"only_b": {"blocked": "error"}})
+        self.assertIn("not judged there", d["faults"]["only_b"][0]["why"])
+        self.assertFalse(d["counts"]["new"]["error"])
+        # at the edge of a tile, and a hole that goes on over it
+        cx, cy = geotiles.tile_of(LAT, LON)
+        edge = next(x for x in np.arange(-60, 60, 0.25) if geotiles.tile_of(LAT, LON + x / 85394.0)[0] >= cx)
+
+        def east(w):
+            for i in range(0, 3):
+                for j in range(-2, 3):
+                    for kind in ("roads_tile", "roads_skin"):
+                        w.road(geotiles.key(cx + i, cy + j), {}, kind)
+        part = {"tiles": -1, "more": east}
+        wall = {"z": self.grid(lambda x, y: np.where(np.abs(x - edge + 1) < 0.6, Z + 1.2, Z))}
+        self.assertEqual({s: ps.get("blocked") for s, ps in self.said(self.versus(wall, {**wall, **part})).items()}, {"only_a": "error"})
+        self.assertFalse(faults.failed(self.versus({**wall, **part}, wall)))
+        pit = {"holes": self.grid(lambda x, y: (np.abs(x - edge) < 15) & (np.abs(y - 10) < 6))}
+        for pair in (({**pit, **part}, pit), (pit, {**pit, **part})):       # (the same, or not to be told)
+            self.assertLessEqual(set(self.said(self.versus(*pair))), {"only_a", "only_b"})
+        # (and of a road that a does not have, nothing is said of how much of it was missing)
+        high = {k: [*v[:2], Z + 10, 3.5] for k, v in self.ROAD.items()}
+        d = self.versus({"nodes": high, "edges": ("bc",), "parts": {"deck": self.plates(((-80, 80),), 10.0)}},
+                        {"nodes": high, "parts": {"deck": self.plates(((-80, -50), (-30, 80)), 10.0)}})
+        p = next(p for p in d["faults"]["new"] if p["check"] == "drop")
+        self.assertEqual((p["missing_m_b"], "missing_m_a" in p), (20.0, False))
+        # a road that only became fit for the truck
+        low = {"parts": {"deck": self.plates(((30, 40),), 2.0)}}
+        d = self.versus({"edges": ("ab",), "minor": ("bc",)}, low)
+        self.assertEqual(self.said(d)["new"]["blocked"], "error")
+        self.assertIn("truck", next(p for p in d["faults"]["new"] if p["check"] == "blocked")["vehicle"])
+        # a tunnel that was not built is no floor that was missing
+        ends = {"a": [-60, 10, Z, 3.5], "p": [-34, 10, Z, 3.5], "q": [34, 10, Z, 3.5], "c": [60, 10, Z, 3.5]}
+        caps = []
+        for make in (lambda: self.drive(nodes=ends, edges=("ap", "qc"), lines=[[-34.0, 10.0, 34.0, 10.0, 1.0, 15.0]]),
+                     lambda: self.tunnel((-32, -10), (10, 32))):
+            caps.append(os.path.join(self.tmp, f"cap{len(os.listdir(self.tmp))}"))
+            make()
+        d = faults.compare(*map(scene.Capture, caps))
+        self.assertEqual((self.said(d), d["faults"]["only_b"][0]["why"]), ({"only_b": {"hole": "error"}}, "the tunnel was not built there"))
+        # under a floor that is missing there nothing is fixed; and that it is missing is new
+        wall = {"barrier": (box(0.5, 1.0), (45.0, 8.25, Z))}
+        d = self.versus({"parts": wall}, {"parts": wall, "holes": self.grid(lambda x, y: (x > 30) & (x < 58))})
+        self.assertEqual(self.said(d)["new"]["hole"], "error")
+        self.assertNotIn("fixed", self.said(d))
+        # a road that was not there: its faults are new
+        d = self.versus({"edges": ("ab",), "holes": cut}, {"holes": cut})
+        self.assertEqual(self.said(d), {"new": {"hole": "error"}})
+        self.assertIn("no road", d["faults"]["new"][0]["why"])
+
+    def test_compare_drives_command(self):
+        self.versus({}, {"parts": {"barrier": self.KERB}})
+        a, b = self.both
+        for args, code in (((a, b), 0), ((a, b, "--drive"), 1), ((b, a, "--drive"), 0), ((a, b, "--drive", "--near", f"{LAT},{LON},10"), 0),
+                           ((a, b, "--drive", "--vehicle", "car"), 1)):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(worldlab_main().main(["compare", *args]), code, args)
+            self.assertEqual("road faults" in out.getvalue(), "--drive" in args)
+            with contextlib.redirect_stdout(out := io.StringIO()):
+                worldlab_main().main(["compare", *args, "--json"])
+            self.assertEqual("drive" in json.loads(out.getvalue()), "--drive" in args)
+        with self.assertRaises(SystemExit):
+            worldlab_main().main(["compare", a, b, "--vehicle", "car"])
+
     def test_a_floor_that_goes_on_higher_up(self):
         """No floor for 50 m and a plate over the gap, from its edge on: the ledge and the fall at its end are both told."""
         holes = np.zeros((N, N), bool)
@@ -1177,6 +1425,349 @@ class ReportTest(Base):
         self.assertEqual(d["terrain"]["changed_samples"], 1)
         self.assertAlmostEqual(d["terrain"]["max_m"], 0.5, 2)
         report.compare_text(d)
+
+
+class SurfacesTest(Base):
+    """Two worlds with a street along y = 10 on flat ground, held against each other square by square."""
+    KEY = centre_key()
+
+    def made(self, z=None, holes=None, parts=None, skin=None, more=(), settled=True, tiles=1):
+        """parts, skin: {what: (shape bytes, place)} of the middle tile; more: [(key, parts)] of others; tiles: 0 leaves the ones
+        round it out."""
+        w = self.world(f"cap{len(os.listdir(self.tmp))}", settled=settled)
+        w.anchor(z, holes)
+        cx, cy = geotiles.tile_of(LAT, LON)
+        more = dict(more)
+        for i in range(-tiles, tiles + 1):
+            for j in range(-tiles, tiles + 1):
+                k = geotiles.key(cx + i, cy + j)
+                own = more.get(k, parts or {} if k == self.KEY else {})
+                w.road(k, {n: (b, local(k, *at)) for n, (b, at) in own.items()})
+                w.road(k, skin or {} if k == self.KEY else {}, "roads_skin")
+        return w.done()
+
+    def versus(self, a, b, near=None):
+        self.scenes = [scene.Scene(self.made(**w)) for w in (a, b)]
+        d = surfaces.compare(*self.scenes, near)
+        json.dumps(d)
+        surfaces.text(d)
+        return d
+
+    def at(self, p):
+        return self.scenes[0].world_of(p["lat"], p["lon"])
+
+    def told(self, d):
+        return {k: (v["places"], v["m2"], v["road_m2"]) for k, v in d["m2"].items()}
+
+    @staticmethod
+    def slab(x0, x1, y0=5, y1=15, z=0.0, thick=None, cuts=1):
+        """A piece of floor (with an underside, `thick` lower), in so many pieces."""
+        e = np.linspace(x0, x1, cuts + 1)
+        p, t = [], []
+        for a, b in zip(e[:-1], e[1:]):
+            for h, turn in ((0.0, 1), (thick, -1)):
+                if h is not None:
+                    n = len(p)
+                    p += [(a, y0, z - h), (b, y0, z - h), (b, y1, z - h), (a, y1, z - h)]
+                    t += [(n, n + 1, n + 2)[::turn], (n, n + 2, n + 3)[::turn]]
+        return cdae.encode(np.array(p, float), np.array(t), material="asphalt"), (0, 0, Z)
+
+    def test_the_same_floor_in_other_pieces(self):
+        deck = {"deck": self.slab(-20, 20, z=6, thick=1)}
+        d = self.versus({"parts": deck}, {"parts": deck})
+        self.assertEqual((d["judged"], d["places"], d["looked_at_m2"]), (True, [], 0.0))
+        other = {"deckCol1": self.slab(-20, 4, z=6, thick=1, cuts=5), "deckCol2": self.slab(4, 20, z=6, thick=1, cuts=3), "deck": self.slab(40, 41, z=0)}
+        d = self.versus({"parts": deck}, {"parts": other})
+        self.assertEqual(d["places"], [])
+        self.assertGreater(d["looked_at_m2"], 350)
+        self.assertIn("no floor, drawn road or headroom", surfaces.text(d))
+
+    def test_a_tunnels_floor_taken_out(self):
+        """The floor of a tunnel under the ground, from x = 8 to 16, under a road still drawn."""
+        def tunnel(*spans):
+            p, t = [], []
+            for a, b, h, turn in [(a, b, -12.0, 1) for a, b in spans] + [(-50, 50, -7.0, -1)]:
+                n = len(p)
+                p += [(a, 5, h), (b, 5, h), (b, 15, h), (a, 15, h)]
+                t += [(n, n + 1, n + 2)[::turn], (n, n + 2, n + 3)[::turn]]
+            return cdae.encode(np.array(p, float), np.array(t), material="tiles"), (0, 0, Z)
+        skin = {"road": self.slab(-50, 50, 6, 14, z=-11.95)}
+        d = self.versus({"parts": {"tunnel": tunnel((-50, 50))}, "skin": skin}, {"parts": {"tunnel": tunnel((-50, 8), (16, 50))}, "skin": skin})
+        self.assertEqual(self.told(d), {"floor_lost": (1, 80.0, 64.0)})
+        p = d["places"][0]
+        x, y = self.at(p)
+        self.assertTrue(11 < x < 13 and 9 < y < 11, (x, y))
+        self.assertEqual((p["length_m"], p["nothing_below_m2"], p["on"]), (10.0, 80.0, f"roads:{self.KEY}:tunnel"))
+        # the camera stands in the tunnel and looks at it
+        for sc, hidden, seen in zip(self.scenes, ("road", "road"), ("tunnel", None)):
+            eye, to, half = scene.camera_at(sc, p["camera"])
+            self.assertAlmostEqual(eye[2], Z - 10, 1)
+            v = raster.draw_scene(sc, raster.View(eye, to, size=(201, 201), fov=60, ortho=half), hide=[hidden])
+            got = raster.pick(v, sc, 100, 100)
+            self.assertEqual(got and got["kind"], seen)
+            if got:
+                self.assertLess(math.dist(sc.world_of(got["lat"], got["lon"]), (x, y)), 2.5)
+
+    def test_a_bridge_taken_out(self):
+        d = self.versus({"parts": {"deck": self.slab(-20, 20, z=4.5, thick=0.5)}, "skin": {"road": self.slab(-20, 20, 6, 14, z=4.52)}}, {})
+        self.assertEqual(self.told(d), {"floor_lost": (1, 400.0, 320.0), "road_lost": (1, 320.0, 320.0), "headroom_gained": (1, 400.0, 0.0)})
+        lost, _, room = d["places"]
+        self.assertAlmostEqual(lost["above_next_m"], 4.5, 1)
+        self.assertEqual((room["room_m_a"], room["room_m_b"], room["under"]), (4.0, surfaces.HIGH_M, f"roads:{self.KEY}:deck"))
+
+    def test_less_room(self):
+        street = {"skin": {"road": self.slab(-60, 60, 6, 14, z=0.02)}}
+        def over(z, **kw):
+            return {"parts": {"deck": self.slab(-5, 5, 0, 20, z=z + 1, thick=1)}, **street, **kw}
+        d = self.versus(over(4.6), over(3.9))
+        self.assertEqual(set(d["m2"]), {"headroom_lost", "floor_lowered"})
+        p = next(p for p in d["places"] if p["change"] == "headroom_lost")
+        self.assertEqual((p["m2"], p["road_m2"], p["room_m_a"], p["room_m_b"]), (200.0, 80.0, 4.6, 3.9))
+        # so low that nobody can stand there, and something on the road
+        self.assertEqual(self.told(self.versus(over(4.6), over(0.4)))["headroom_lost"], (1, 80.0, 80.0))
+        d = self.versus(street, {**street, "parts": {"barrier": (box(1.5, 1.0), (20, 10, Z))}})
+        self.assertEqual(self.told(d), {"headroom_lost": (1, 9.0, 9.0)})
+        self.assertEqual(d["places"][0]["room_m_b"], 0.0)
+
+    def test_the_ground(self):
+        """Raised a little and far, lowered, and opened: ground that is 6 m higher is still the ground."""
+        z = np.full((N, N), Z)
+        z[60:71, 60:71] += 0.2
+        z[60:71, 90:101] += 6.0
+        z[90:101, 60:71] -= 1.0
+        holes = np.zeros((N, N), bool)
+        pit = holes.copy()
+        pit[150:156, 150:158] = True
+        d = self.versus({"holes": holes}, {"z": z, "holes": pit})
+        self.assertEqual({k: v["places"] for k, v in d["m2"].items()}, {"floor_lost": 1, "floor_lowered": 1, "floor_raised": 2})
+        lost, low, *up = d["places"]
+        self.assertEqual((lost["m2"], lost["nothing_below_m2"], lost["on"]), (48.0, 48.0, "terrain"))
+        self.assertEqual(low["most_m"], -1.0)
+        self.assertEqual(sorted(p["most_m"] for p in up), [0.2, 6.0])
+
+    def seen(self, p, k):
+        """(what is in the middle of the picture of a place's camera in capture k, how far that is from the place)."""
+        sc = self.scenes[k]
+        eye, to, half = scene.camera_at(sc, p.get("camera_a", p["camera"]) if k == 0 else p["camera"])
+        got = raster.pick(raster.draw_scene(sc, raster.View(eye, to, size=(101, 101), fov=60, ortho=half)), sc, 50, 50)
+        return got and got["kind"], got and math.dist(sc.world_of(got["lat"], got["lon"]), self.at(p))
+
+    def test_the_ground_that_comes_up_to_a_bridge(self):
+        """A bridge that became a bank: its ground is higher, not lost."""
+        z = np.full((N, N), Z)
+        z[128:150, 100:140] = Z + 5.5
+        road = {"road": self.slab(-20, 8, 6, 14, z=6.02)}
+        d = self.versus({"parts": {"deck": self.slab(-20, 8, z=6, thick=0.5)}, "skin": road}, {"z": z, "skin": road})
+        self.assertNotIn("floor_lost", d["m2"])
+        self.assertEqual({p["most_m"] for p in d["places"] if p["change"] == "floor_raised"}, {5.5})
+        self.assertAlmostEqual(next(p["most_m"] for p in d["places"] if p["change"] == "floor_lowered"), -0.5, 1)
+        # one that is lost under the ground
+        z[128:150, 100:140] = Z + 12
+        d = self.versus({"parts": {"deck": self.slab(-20, 8, z=6, thick=0.5)}, "skin": road}, {"z": z})
+        p = next(p for p in d["places"] if p["change"] == "floor_lost")
+        self.assertEqual((p["m2"], p["under_ground_m2"]), (280.0, 280.0))
+        self.assertNotIn("nothing_below_m2", p)
+
+    def test_a_road_and_its_ground(self):
+        """A road on a deck 1 m over the ground, all 1 m higher: the ground under it, now with room, is not where the road went."""
+        def road(h):
+            return {"parts": {"deck": self.slab(-20, 20, z=h)}, "skin": {"road": self.slab(-20, 20, z=h + 0.02)}}
+        d = self.versus(road(0.9), road(1.9))
+        self.assertEqual(self.told(d)["floor_raised"], (1, 400.0, 400.0))
+        self.assertEqual((set(d["m2"]), d["m2"]["headroom_gained"]["road_m2"]), ({"floor_raised", "headroom_gained"}, 0.0))
+
+    def test_two_surfaces_of_one_deck(self):
+        """0.3 m apart, and all 0.3 m higher: what was on top is still, and nothing hangs over the road."""
+        def deck(h):
+            return {"parts": {"deck": self.slab(-20, 20, z=6 + h), "walk": self.slab(-20, 20, 4, 16, z=6.3 + h)},
+                    "skin": {"road": self.slab(-20, 20, 6, 14, z=6.32 + h)}}
+        for h in (0.2, 0.3, 0.5):
+            d = self.versus(deck(0), deck(h))
+            self.assertEqual(set(d["m2"]), {"floor_raised"}, h)
+            self.assertEqual({p["most_m"] for p in d["places"]}, {h})
+
+    def test_a_stack_that_moved(self):
+        """Three decks 5.4 m apart, all up by more than half of that; and a ramp close over the ground, both up."""
+        def decks(h):
+            p = np.concatenate([[[x, y, 6 + 5.4 * n + h] for x, y in ((-20, 5), (20, 5), (20, 15), (-20, 15))] for n in range(3)])
+            return {"parts": {"deck": (cdae.encode(p, np.array([[4 * n + k for k in t] for n in range(3) for t in ((0, 1, 2), (0, 2, 3))])), (0, 0, Z))}}
+        for h in (1.0, 2.9, -2.9):
+            d = self.versus(decks(0), decks(h))
+            word = "floor_raised" if h > 0 else "floor_lowered"
+            self.assertEqual(d["m2"][word]["m2"], 1200.0)
+            self.assertEqual({p["most_m"] for p in d["places"] if p["change"] == word}, {h})
+            self.assertEqual({k for k in d["m2"] if k.startswith("floor")}, {word})
+
+        def ramp(h):
+            return {"z": np.full((N, N), Z + h), "parts": {"deck": self.slab(-20, 20, z=0.5 + h)}, "skin": {"road": self.slab(-20, 20, 0, 20, z=0.3 + h)}}
+        d = self.versus(ramp(0), ramp(1))
+        self.assertEqual({k for k in d["m2"] if not k.startswith("road")}, {"floor_raised"})
+        self.assertEqual({p["most_m"] for p in d["places"] if p["change"] == "floor_raised"}, {1.0})
+
+    def test_a_road_that_stayed(self):
+        """Another floor goes from over it to under it."""
+        def two(h):
+            return {"parts": {"deck": self.slab(-20, 20, z=6), "walk": self.slab(-20, 20, z=6 + h)}, "skin": {"road": self.slab(-20, 20, z=6.02)}}
+        d = self.versus(two(1.1), two(-1.2))
+        self.assertEqual(self.told(d)["floor_lowered"], (1, 400.0, 0.0))
+        self.assertAlmostEqual(next(p["most_m"] for p in d["places"] if p["change"] == "floor_lowered"), -2.3, 2)
+
+    def test_a_road_that_moved_against_its_floor(self):
+        def road(h, over):
+            return {"parts": {"deck": self.slab(-20, 20, z=6 + h)}, "skin": {"road": self.slab(-20, 20, 6, 14, z=6 + h + over)}}
+        self.assertEqual(set(self.versus(road(0, 0.02), road(2, 0.05))["m2"]), {"floor_raised"})
+        d = self.versus(road(0, 0.02), road(2, 0.22))
+        self.assertEqual(next(p["most_m"] for p in d["places"] if p["change"] == "road_raised"), 0.2)
+
+    def test_a_floor_built_over(self):
+        """A low street that got lower still, with a new floor on what is over it: its room was lost, whatever is up there."""
+        skin = {"road": self.slab(-20, 20, 6, 14, z=0.02)}
+        d = self.versus({"parts": {"bld": self.slab(-20, 20, z=1.4, thick=0.5)}, "skin": skin},
+                        {"parts": {"tunnel": self.slab(-20, 20, z=1.4, thick=1.25)}, "skin": skin})
+        self.assertEqual(self.told(d), {"headroom_lost": (1, 320.0, 320.0), "floor_gained": (1, 400.0, 0.0)})
+        self.assertEqual(d["places"][0]["room_m_b"], 0.15)
+        self.assertIn("tunnel", d["places"][0]["under"])
+
+    def test_moved(self):
+        """The least that is told; the same file at another height; the most, its place, and the most on the road."""
+        def deck(h):
+            return {"parts": {"deck": (sheet(5), (0, 10, Z + 6 + h))}}
+        self.assertEqual(self.told(self.versus(deck(0), deck(0.04))), {})
+        self.assertEqual(self.told(self.versus(deck(0), deck(0.07)))["floor_raised"], (1, 100.0, 0.0))
+        self.assertEqual(self.versus(deck(0), deck(2))["places"][0]["most_m"], 2.0)
+        x = np.arange(N) - N / 2
+        z = np.tile(Z + np.clip(0.4 * (np.abs(x) - 4), 0.2, 4.0), (N, 1)).T        # (0.2 m under the road, up to 4 m beside it)
+        d = self.versus({"skin": {"road": self.slab(-60, 60, -4, 4, z=0.02)}}, {"z": z, "skin": {"road": self.slab(-60, 60, -4, 4, z=0.22)}})
+        p = max(d["places"], key=lambda p: p["m2"])
+        self.assertEqual((p["change"], p["most_m"], p["most_on_road_m"]), ("floor_raised", 4.0, 0.2))
+        self.assertTrue(0.2 < p["mean_m"] < 4.0)
+        self.assertGreater(abs(self.at(p)[1]), 13)
+
+    def test_a_building_on_the_road(self):
+        street = {"skin": {"road": self.slab(-60, 60, 6, 14, z=0.02)}}
+        for what, high in (("bldcol", 8.0), ("bld", 3.0), ("rail", 0.8)):
+            for base in (0.0, 0.004, 0.1):
+                there = {**street, "parts": {what: (box(3, high), (20, 10, Z + base)), "walkcol": self.slab(60, 61)}}
+                d = self.versus(street, there)
+                self.assertEqual(self.told(d), {"headroom_lost": (1, 36.0, 36.0)}, (what, base))
+                self.assertLessEqual(d["places"][0]["room_m_b"], 0.1 if base else 0.0)
+        d = self.versus({}, {"parts": {"bldcol": (box(3, 8.0), (20, 40, Z))}})         # (no floor on its roof)
+        self.assertEqual(self.told(d), {"headroom_lost": (1, 36.0, 0.0)})
+        self.assertEqual(self.told(self.versus(there, street)), {"headroom_gained": (1, 36.0, 36.0)})
+
+    def test_what_becomes_of_a_floor(self):
+        """The same faces as a building's: the next solid thing is at the floor's own height."""
+        roof = self.slab(-5, 5, z=6)
+        d = self.versus({"parts": {"deck": roof}}, {"parts": {"bld": roof}})
+        self.assertEqual(next(p["above_next_m"] for p in d["places"] if p["change"] == "floor_lost"), 0.0)
+
+    def test_cameras(self):
+        """What was changed is in the middle of the picture, in both captures: ground deep under what it was, a deck high up with
+        no floor beside it, and behind a wall."""
+        x = np.arange(N) - N / 2
+        dish = Z - np.clip(12 - np.hypot(*np.meshgrid(x - 20, x + 10)), 0, 5)
+        d = self.versus({}, {"z": dish})
+        self.assertEqual(d["places"][0]["most_m"], -5.0)
+        for k in (0, 1):
+            self.assertLess(self.seen(d["places"][0], k)[1], 1.0)
+        d = self.versus({"parts": {"deck": self.slab(-3, 3, 7, 13, z=40)}}, {"parts": {"walkcol": self.slab(60, 61)}})
+        self.assertEqual(self.seen(d["places"][0], 0)[0], "deck")
+        self.assertLess(self.seen(d["places"][0], 0)[1], 1.0)
+        walls = cdae.encode(np.array([(a, b, h) for a, b in ((-6, 3), (6, 3), (6, 17), (-6, 17)) for h in (0, 30)], float),
+                            np.array([t for k in range(4) if k != 2 for t in ((2 * k, 2 * k + 1, (2 * k + 2) % 8), (2 * k + 1, (2 * k + 3) % 8, (2 * k + 2) % 8))]),
+                            material="bne_bld_facade"), (0, 0, Z)
+        d = self.versus({"parts": {"bld": walls}}, {"parts": {"bld": walls, "deck": self.slab(-2, 2, 8, 12, z=0.5)}})
+        p = next(p for p in d["places"] if p["change"] == "floor_raised")
+        self.assertEqual(self.seen(p, 1)[0], "deck")
+        self.assertLess(self.seen(p, 1)[1], 1.5)
+        self.assertNotIn("no_clear_view", p)
+        # not from under the ground: it came up over the road by 8 m in b
+        d = self.versus({"parts": {"deck": self.slab(-20, 20, z=2, thick=0.2)}}, {"z": np.full((N, N), Z + 8.0)})
+        p = next(p for p in d["places"] if p["change"] == "floor_lost")
+        self.assertEqual(p["no_clear_view"], "b")
+        self.assertEqual(self.seen(p, 0)[0], "deck")
+        # a house whose collision shape is smaller than it is drawn
+        tall = {"bld": (box(4, 30), (0, 10, Z)), "bldcol": self.slab(60, 61)}
+        d = self.versus({"parts": tall}, {"parts": {**tall, "deck": self.slab(-2, 2, 8, 12, z=0.5)}})
+        self.assertEqual({p.get("no_clear_view") for p in d["places"]}, {"ab"})
+        lid = {"bld": (box(6, 3), (0, 10, Z))}                                         # (nothing can look in)
+        d = self.versus({"parts": lid}, {"parts": {**lid, "deck": self.slab(-2, 2, 8, 12, z=0.5)}})
+        self.assertEqual({p.get("no_clear_view") for p in d["places"]}, {"ab"})
+
+    def test_what_was_not_looked_at(self):
+        deck = {"parts": {"deck": self.slab(124.5, 126.5, z=6)}}
+        self.assertIn("2 triangles", surfaces.text(self.versus(deck, {})))
+        d = self.versus(deck, {}, near=(LAT + 0.01, LON, 50.0))
+        self.assertFalse(d["judged"])
+        self.assertIn("NOTHING WAS JUDGED", surfaces.text(d))
+        d = self.versus(deck, {}, near=(LAT, LON + 0.0014, 50.0))
+        self.assertTrue(d["judged"])
+        self.assertIn("the rest was not looked at", surfaces.text(d))
+
+    def test_the_drawn_road(self):
+        def skin(z, a=-20, b=20):
+            return {"road": self.slab(a, b, 6, 14, z=z)}
+        self.assertEqual(self.told(self.versus({"skin": skin(0.02)}, {"skin": skin(0.02, 0)})), {"road_lost": (1, 160.0, 160.0)})
+        self.assertEqual(self.told(self.versus({"skin": skin(0.02)}, {"skin": skin(0.42)})), {"road_raised": (1, 320.0, 320.0)})
+        # with its floor it is the floor that is told
+        d = self.versus({"skin": skin(4.02), "parts": {"deck": self.slab(-20, 20, z=4)}}, {"skin": skin(4.42), "parts": {"deck": self.slab(-20, 20, z=4.4)}})
+        self.assertEqual(self.told(d), {"floor_raised": (1, 400.0, 320.0), "headroom_gained": (1, 400.0, 0.0)})
+
+    def test_narrow_and_small(self):
+        """A strip half a metre wide is told on the road, and only counted off it."""
+        deck, skin = self.slab(-20, 20, z=6), {"road": self.slab(-20, 20, 6, 14, z=6.02)}
+        cut = {"deckCol1": self.slab(-20, 2, z=6), "deckCol2": self.slab(2.5, 20, z=6)}
+        d = self.versus({"parts": {"deck": deck}, "skin": skin}, {"parts": {**cut, "deck": deck}, "skin": skin})
+        self.assertEqual(self.told(d), {"floor_lost": (1, 4.0, 4.0)})
+        self.assertEqual(d["too_small_m2"], 1.0)
+        d = self.versus({"parts": {"deck": deck}}, {"parts": {**cut, "deck": deck}})
+        self.assertEqual((d["places"], d["too_small_m2"]), ([], 5.0))
+
+    def test_a_tile_on_its_way(self):
+        """What a tile brings is not lost while that tile has not come, and is when the world says it has loaded."""
+        cx, cy = geotiles.tile_of(LAT, LON)
+        a = {"parts": {"deck": self.slab(-20, 20, z=6)}}
+        d = self.versus(a, {"tiles": -1, "settled": False})
+        self.assertEqual((d["places"], d["not_judged_m2"]), ([], 400.0))
+        self.assertIn("400 m2 not judged", surfaces.text(d))
+        d = self.versus({"tiles": -1, "settled": False}, a)
+        self.assertEqual((d["places"], d["not_judged_m2"]), ([], 400.0))
+        d = self.versus({**a, "tiles": 0}, {"tiles": -1})
+        self.assertEqual(self.told(d)["floor_lost"], (1, 400.0, 0.0))
+
+    def test_another_origin(self):
+        a = {"parts": {"deck": self.slab(-20, 20, z=6)}}
+        one = scene.Scene(self.made(**a))
+        with mock.patch.object(sys.modules[__name__], "LON", LON + 0.0004):
+            east = geodesy.EnuFrame(LAT, LON).geodetic_to_enu(LAT, LON - 0.0004, 0.0)[0]
+            two = scene.Scene(self.made(parts={"deck": self.slab(-20 + east, 20 + east, z=6)}))
+            gone = scene.Scene(self.made())
+        self.assertNotEqual(one.origin, two.origin)
+        d = surfaces.compare(one, two)
+        self.assertEqual(d["places"], [])
+        self.assertIn("different origins", d["notes"][0])
+        d = surfaces.compare(one, gone)
+        self.assertEqual(d["m2"]["floor_lost"]["places"], 1)
+        self.assertAlmostEqual(d["m2"]["floor_lost"]["m2"], 400.0, delta=10)
+        x, y = one.world_of(d["places"][0]["lat"], d["places"][0]["lon"])
+        self.assertTrue(abs(x) < 2 and abs(y - 10) < 2, (x, y))
+
+    def test_nothing_to_judge(self):
+        w = self.world("none")
+        w.add({"type": "hello", "sessionId": "s1"})
+        d = surfaces.compare(scene.Scene(self.made()), scene.Scene(w.done()))
+        self.assertFalse(d["judged"])
+        self.assertIn("NOTHING WAS JUDGED", surfaces.text(d))
+
+    def test_command(self):
+        a, b = self.made(parts={"deck": self.slab(-20, 20, z=6)}), self.made()
+        for args, told in (((), True), (("--near", f"{LAT},{LON},30"), True), (("--near", f"{LAT},{LON + 0.001},20"), False)):
+            with contextlib.redirect_stdout(out := io.StringIO()):
+                self.assertEqual(worldlab_main().main(["compare", a.path, b.path, *args]), 0)
+            self.assertEqual("floor lost" in out.getvalue(), told)
+            with contextlib.redirect_stdout(out := io.StringIO()):
+                worldlab_main().main(["compare", a.path, b.path, "--json", *args])
+            self.assertEqual("floor_lost" in json.loads(out.getvalue())["surfaces"]["m2"], told)
 
 
 def worldlab_main():
@@ -1648,6 +2239,8 @@ class PackTest(Base):
             text = z.read("ATTRIBUTION.txt").decode()
         self.assertIn("- Esri Community Maps: CC-BY-4.0", text)
         self.assertIn("- places: Data from Meta.", text)
+        with zipfile.ZipFile(self.pack(cell_data=data)) as z:           # (CC BY asks for no text)
+            self.assertEqual([n for n in z.namelist() if not n.startswith("files/")], list(pack.FIXED))
         self.assertEqual((read.call_args.args[0], read.call_args.args[2]), (key, ["m:roads"]))
 
     def test_there_and_back(self):
@@ -1669,8 +2262,28 @@ class PackTest(Base):
         with zipfile.ZipFile(path) as z:
             self.assertIn("© OpenStreetMap contributors", z.read("ATTRIBUTION.txt").decode())
 
+    def test_the_licence_texts_go_with_it(self):
+        data = [{"dataset": d, "licence": v, "features": 1} for d, v in (("Foursquare", "Apache-2.0"), ("meta", "CDLA-Permissive-2.0"), ("x", "CC0-1.0"))]
+        apache, cdla, notice = (f"licences/{x}.txt" for x in ("Apache-2.0", "CDLA-Permissive-2.0", pack.NOTICE))
+        says = {apache: b"Version 2.0, January 2004", cdla: b"Community Data License Agreement - Permissive - Version 2.0", notice: b"Foursquare Labs, Inc. All rights reserved."}
+        for some, names in ((data, [apache, cdla, notice]), (data[:1], [apache, notice]), ([{**data[0], "dataset": "y"}], [apache]), (data[1:], [cdla]), (data[2:], [])):
+            path = self.pack(cell_data=some)
+            pack.unpack(path, tempfile.mkdtemp(dir=self.tmp))
+            with zipfile.ZipFile(path) as z:
+                self.assertEqual(sorted(n for n in z.namelist() if n.startswith("licences/")), names)
+                for n in names:
+                    self.assertIn(says[n], z.read(n))
+        self.assertEqual(set(pack.TEXT_GOES_WITH) - pack.LICENCES, set())
+        # what is left to whoever publishes it
+        deep = "dem/mapterhorn/0.0.13/13/1/2.webp", f"dem/mtarchive/v2/{'0' * 32}/leaf/1_2"
+        self.assertEqual(pack.before_publishing(["dem/mapterhorn/0.0.13/12/13/14.webp"], data), [])
+        self.assertIn("NOTICE of y", *pack.before_publishing([], [{**data[0], "dataset": "y"}]))
+        for p in deep:
+            self.assertTrue(pack.source_of(p))
+            self.assertIn("zoom 13", *pack.before_publishing([p], []))
+
     def test_packs_that_are_not_opened(self):
-        good = self.pack()
+        good = self.pack(cell_data=[{"dataset": "Foursquare", "licence": "Apache-2.0", "features": 1}])
         with zipfile.ZipFile(good) as z:
             parts = {i.filename: z.read(i) for i in z.infolist()}
         tile = "dem/mapterhorn/0.0.13/12/1/2.webp"
@@ -1717,7 +2330,11 @@ class PackTest(Base):
             "less than nothing": lambda files, m, f: f.update(bytes=-1),
             "a gzip bomb": holding(f"pagesdata/fra/{self.AT}/29_48.json.gz", gzip.compress(b"{}" + b" " * (1 << 20)) * 4),
             "half a gzip file": holding(f"pagesdata/fra/{self.AT}/29_48.json.gz", gzip.compress(b"{}" * 99)[:-9]),
-            "no credits": lambda files, m, f: files.update({"ATTRIBUTION.txt": b""}), "no sources": lambda files, m, f: m.pop("sources"),
+            "no credits": lambda files, m, f: files.update({"ATTRIBUTION.txt": b""}),
+            "no notice": lambda files, m, f: files.pop(f"licences/{pack.NOTICE}.txt"), "no licence text": lambda files, m, f: files.pop("licences/Apache-2.0.txt"),
+            "another licence text": lambda files, m, f: files.update({"licences/Apache-2.0.txt": files["licences/Apache-2.0.txt"] + b"x"}),
+            "a licence text too many": lambda files, m, f: files.update({"licences/MIT.txt": b"x"}),
+            "data sets of no kind": lambda files, m, f: m.update(cell_data=[1]), "no sources": lambda files, m, f: m.pop("sources"),
             "a licence taken out": lambda files, m, f: m["sources"]["osm"].update(licence=""),
             "a share": gen("\\\\evil\\share\\x"), "a folder up": gen("..\\..\\y"), "a folder not there": gen("20200101T000000Z-00"),
             "a path in a list": holding("dem/mapterhorn/0.0.13/download_urls.json", b'{"items": [{"name": "../../x"}]}'),

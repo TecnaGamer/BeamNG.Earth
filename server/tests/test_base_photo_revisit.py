@@ -16,6 +16,7 @@ import numpy as np
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
 import earthd  # noqa: E402
+import genground  # noqa: E402
 import revisit  # noqa: E402
 import revisitpack  # noqa: E402
 import terraincache  # noqa: E402
@@ -232,6 +233,24 @@ class BasePhotoRevisitTest(unittest.TestCase):
         with mock.patch.object(earthd, "BASE_PAINT_PARTS", ()), revisit.stale([old_gen]):
             bk0 = srv.base_revisit_key(a1, 0.0, 0.0)
             self.assertIn(old_key, [k for _, k in revisit._stale_alts("basephoto", bk0)])
+
+    def test_a_photo_with_another_pavement_tone_is_not_reused(self):
+        """A photo kept with the generated ground's earlier pavement tone (genground.PAINT_VERSION) is not taken again,
+        by its key or as the stale revisit's stand-in."""
+        srv = fake_server(self.tmp.name)
+        a1 = SimpleNamespace(id=1, lat=39.28, lon=-76.59, zooms=[17])
+        old_gen = {"id": "g1", "code": "old-code", "read": revisit.generation()["read"]}
+        with mock.patch.object(genground, "ON", True):
+            k = srv.base_revisit_key(a1, 0.0, 0.0)
+            revisit.store(self.tmp.name, "basephoto", k, {"photo": b"old tone"})
+            self.assertIsNotNone(revisit.load(self.tmp.name, "basephoto", srv.base_revisit_key(a1, 0.0, 0.0)))
+            with mock.patch.object(revisit, "code_key", return_value="old-code"):
+                old = srv.base_revisit_key(a1, 0.0, 0.0)
+            with mock.patch.object(genground, "PAINT_VERSION", genground.PAINT_VERSION + 1):
+                self.assertIsNone(revisit.load(self.tmp.name, "basephoto", srv.base_revisit_key(a1, 0.0, 0.0)))
+                with revisit.stale([old_gen]):
+                    alts = revisit._stale_alts("basephoto", srv.base_revisit_key(a1, 0.0, 0.0))
+                self.assertNotIn(old, [x for _, x in alts])
 
     def test_off(self):
         revisit.ON = False

@@ -943,7 +943,7 @@ class CacheTest(Sources, SmallBlocks, unittest.TestCase):
         import osmtags
         cache = os.path.join(self.tmp, "cache")
         md, _ = self.mapdata(cache=cache)
-        with mock.patch.object(osmtags.OsmTags, "cell", side_effect=netfetch.Deferred("busy, prefetch dropped")):
+        with mock.patch.object(osmtags.OsmTags, "versioned_cell", side_effect=netfetch.Deferred("busy, prefetch dropped")):
             self.assertTrue(md.prefetch(mf.CELL, ("roads",)))
             self.assertTrue(md.has(mf.CELL, "roads"), "the Overture cell cached")
             before = revisit.faults()
@@ -951,7 +951,7 @@ class CacheTest(Sources, SmallBlocks, unittest.TestCase):
             self.assertIsNotNone(f.__dict__.get("_bnge_fallback"), "no tags of the run's source: a stand-in")
             self.assertEqual(f.__dict__.get("_osm_built"), "none")
             self.assertGreater(revisit.faults(), before)
-        with mock.patch.object(osmtags.OsmTags, "cell", return_value=({}, [])), \
+        with mock.patch.object(osmtags.OsmTags, "versioned_cell", return_value=(({}, []), "v1", None)), \
                 mock.patch.object(mapdata, "STAND_IN_S", 0.0):
             f = md.cell(mf.CELL, ("roads",)).layers["roads"]
         self.assertIsNone(f.__dict__.get("_bnge_fallback"))
@@ -1151,7 +1151,7 @@ class ProvenanceTest(Sources, SmallBlocks, unittest.TestCase):
 
     def test_theme_licences_are_whole(self):
         """Overture's per-theme licence texts word for word (docs.overturemaps.org/attribution/, read
-        2026-10-11), not cut off with '...': the CC BY sources at the end need their credit too."""
+        2026-12-28), not cut off with '...': the CC BY sources at the end need their credit too."""
         text = " ".join((REPO / "CREDITS.md").read_text(encoding="utf-8").split())
         for theme, lic in overture.THEME_LICENCES.items():
             self.assertNotIn("...", lic, theme)
@@ -1159,6 +1159,8 @@ class ProvenanceTest(Sources, SmallBlocks, unittest.TestCase):
         self.assertIn("Data from GLOBathy. Available under CC0 1.0 (assumed).", overture.THEME_LICENCES["base"])
         self.assertIn("Work derived from BTN 2024 ign.es. Available under CC BY 4.0",
                       overture.THEME_LICENCES["buildings"])
+        self.assertIn("Open Government Licence – Vancouver", overture.THEME_LICENCES["buildings"])
+        self.assertIn("Maps Entity Variant Names", overture.THEME_LICENCES["divisions"])
 
 
 @needs_duckdb

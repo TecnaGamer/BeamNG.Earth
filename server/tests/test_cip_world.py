@@ -28,9 +28,9 @@ class ETagTransport(mf.Transport):
         return status, h, body
 
 
-def pois_parquet(tmp, cells, n=700, seed=5):
+def pois_parquet(tmp, cells, n=700, seed=5, wide=False):
     """A Layercake-like POIs file: rows in and around cells (some exactly on their edges, some spanning two), float32
-    boxes, small row groups."""
+    boxes, small row groups. wide: with the historic and description columns, some rows crosses, shelters, fire pits."""
     import duckdb
     rng = np.random.default_rng(seed)
     b = np.array([c.bounds() for c in cells])
@@ -58,7 +58,13 @@ def pois_parquet(tmp, cells, n=700, seed=5):
         name VARCHAR, building VARCHAR, x0 DOUBLE, y0 DOUBLE, x1 DOUBLE, y1 DOUBLE, geometry BLOB)""")
     con.executemany("INSERT INTO p VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", rows)
     path = os.path.join(tmp, "pois.parquet")
-    con.execute(f"""COPY (SELECT id, amenity, leisure, tourism, brand, name, building,
+    more = ""
+    if wide:
+        con.execute("UPDATE p SET amenity = 'shelter', building = CASE WHEN id % 16 < 8 THEN 'yes' END WHERE amenity = 'cafe'")
+        con.execute("UPDATE p SET leisure = 'firepit' WHERE leisure = 'park'")
+        more = """CASE WHEN amenity = 'fuel' THEN 'memorial' END AS historic,
+            CASE WHEN amenity = 'fuel' THEN 'Pomník ' || id END AS description,"""
+    con.execute(f"""COPY (SELECT id, amenity, leisure, tourism, brand, name, building, {more}
         {{'xmin': x0::FLOAT, 'ymin': y0::FLOAT, 'xmax': x1::FLOAT, 'ymax': y1::FLOAT}} AS bbox, geometry
         FROM p ORDER BY y0, x0) TO '{path}' (FORMAT parquet, ROW_GROUP_SIZE 60)""")
     con.close()
@@ -107,6 +113,37 @@ class BatchedSideRowsTest(unittest.TestCase):
         got = [picnicsource._rows_load(remote, c) for c in self.cells]
         self.assertEqual(got, want)
         self.assertEqual(src.store_many(self.cells), 0, "kept: not read again")
+
+    def wide_rows(self, name):
+        """The wide source's rows of the cells, asked singly; the batched read of a fresh cache must give the same."""
+        raw, f = self.fresh(name + "1")
+        src = picnicsource.Source(overture.Reader(raw, f), f, wide=True)
+        remote = src._version("demand")[1]
+        want = [src._query(remote, c.bounds(), "demand") for c in self.cells]
+        raw, f = self.fresh(name + "2")
+        src = picnicsource.Source(overture.Reader(raw, f), f, wide=True)
+        self.assertEqual(src.store_many(self.cells), len(self.cells))
+        remote = src._version("demand")[1]
+        self.assertEqual([picnicsource._rows_load(remote, c, True) for c in self.cells], want)
+        self.assertIsNone(picnicsource._rows_load(remote, self.cells[0]))
+        return [r for rows in want for r in rows]
+
+    def test_wide_rows_of_a_file_without_the_columns(self):
+        """No historic, no description in the file: the tables and shelters are still there."""
+        rows = self.wide_rows("n")
+        self.assertTrue(sum(r[1] == "picnic_table" for r in rows) > 5)
+        self.assertEqual({r[5:] for r in rows}, {(None, None)})
+
+    def test_wide_rows_have_history_and_description(self):
+        self.t = ETagTransport({osmfuel.URL: pois_parquet(self.tmp, self.cells, wide=True)})
+        rows = self.wide_rows("w")
+        crosses = [r for r in rows if r[5] == "memorial"]
+        self.assertTrue(crosses and all(r[6] == f"Pomník {r[0]}" for r in crosses))
+        shelters = {r[0] for r in rows if r[2] == "shelter"}
+        self.assertTrue(shelters and all(i % 16 >= 8 for i in shelters), "a shelter that is a building is not a hut")
+        self.assertTrue(any(r[1] == "firepit" for r in rows))
+        marks = {str(c) for c in picnicsource.features_of(crosses).attrs["class"]}
+        self.assertEqual(marks, {"memorial"})
 
 
 if __name__ == "__main__":

@@ -162,7 +162,7 @@ LONG = {
                     "Datenquelle: LGL, www.lgl-bw.de, dl-de/by-2-0; Bayerische Vermessungsverwaltung - "
                     "www.geodaten.bayern.de (CC BY 4.0); Geoportal Berlin (dl-de/zero-2.0); GeoBasis-DE / LGB "
                     "(dl-de/by-2-0); Landesamt GeoInformation Bremen (CC BY 4.0); Freie und Hansestadt Hamburg, LGV "
-                    "(dl-de/by-2-0); HVBG Hessen (dl-de/zero-2.0); (c) GeoBasis-DE/LGLN (CC BY 4.0); (c) GeoBasis-DE/M-V "
+                    "(dl-de/by-2-0); HVBG Hessen (dl-de/by-2-0); (c) GeoBasis-DE/LGLN (CC BY 4.0); (c) GeoBasis-DE/M-V "
                     "(CC BY 4.0); Geobasis NRW (dl-de/zero-2.0); (c) GeoBasis-DE / LVermGeoRP, dl-de/by-2-0, "
                     "www.lvermgeo.rlp.de; Landesamt fur Geobasisinformation Sachsen (GeoSN), dl-de/by-2-0; "
                     "(c) GeoBasis-DE / LVermGeo ST (dl-de/by-2-0); data changed",

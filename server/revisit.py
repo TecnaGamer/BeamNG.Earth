@@ -48,6 +48,7 @@ WHERE_DIR = "where"
 WHERE_KINDS = ("roads", "roadsg", "plans", "bldfar", "bldsky", "brfar", "bldpack", "bldhz", "fargeo", "far")    # (cellfacts: per cell, no place)
 NEAR_KINDS = ("roads", "roadsg", "plans")    # the drivable world (the road geotiles too); the others the distant view
 COMPACTED = threading.Event()           # set once compact() ran in this process (covermap reads the files after it)
+COMPACT_SOON = threading.Event()        # the map's cache view waits for COMPACTED: the start-up prune at normal speed
 _START = int(time.time())
 
 _faults = [0]
@@ -314,14 +315,14 @@ def _min_until(a, b):
     return b if a is None else a if b is None else min(a, b)
 
 
-def expires(until):
+def expires(until, here=False):
     """What the builds whose scope this thread is in read is an answer that holds until `until` (unix s: a remembered
     miss, imagery's "nothing there", buildings.roof_photo_final): they are kept only until then (Build.kept_until,
     store(until=), load: an item past it is not there). In a thread no scope covers: a fault (fault(); nothing could
-    carry the time)."""
+    carry the time), here: of no build but this thread's (fault(here=))."""
     st = getattr(_tl, "stack", None)
     if _uncovered(st):
-        fault()
+        fault(here=here)
         return
     for b in st:
         b.until = _min_until(b.until, float(until))
@@ -556,7 +557,12 @@ NOT_SWITCHES = ("BNE_CW_BUDGET_S",  # retired wall-clock solver budget
                 "BNE_LOCAL_WEATHER", "BNGE_SNOWPACK",
                 # (the local road state L1, roadstate.py, and its dev-only synthetic fields: a skin's winter part is
                 # in its own key, every level it read, snowroad.skin_key; nothing else reads them)
-                "BNE_ROAD_STATE", "BNE_RS_FIELD")
+                "BNE_ROAD_STATE", "BNE_RS_FIELD",
+                # (the launcher's notes for the updater, selfupdate.py: the AppImage's path and file, and that an update
+                # restarted this copy. The server inherits them: keyed, the Linux app's first session after an update
+                # kept its roads under keys no later one asked for, its road plans were lost each time its file was
+                # replaced, and it shared none with other players' apps)
+                "BNE_APP_PATH", "BNE_APP_ID", "BNE_UPDATER_RESTARTED")
 
 
 # BNGE_* settings that change what is built (the road revamp's R1 audit, 2026-11-16): keyed like the build switches
@@ -1805,6 +1811,13 @@ def prune(cache_dir, pinned=(), before=None):
     left)."""
     return revisitpack.prune(cache_dir, MAX_MB * 1e6, pinned, before,
                              files_match=lambda n: n.endswith(".zip") or n.endswith(SIDE_SUFFIXES))
+
+
+def live_prune(cache_dir, pinned=None, protect_s=revisitpack.PROTECT_S, now=None, force=False):
+    """Mid-session throttled revisit pack eviction keeping revisit/ under MAX_MB."""
+    return revisitpack.live_prune(cache_dir, MAX_MB * 1e6, pinned=pinned, protect_s=protect_s,
+                                  files_match=lambda n: n.endswith(".zip") or n.endswith(SIDE_SUFFIXES),
+                                  now=now, force=force)
 
 
 def swap(text, tokens):

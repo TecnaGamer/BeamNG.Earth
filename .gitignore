@@ -12,6 +12,9 @@ backups/
 docs/research/*/
 docs/research/*.jsonl
 
+# players' reports pulled into a checkout (tools/pull_reports.py; private, they belong outside it)
+player_reports/
+
 # editor / OS
 .vscode/
 .idea/
