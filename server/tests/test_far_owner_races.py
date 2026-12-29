@@ -1408,7 +1408,7 @@ class LeaseInterface(unittest.TestCase):
     def test_require_far_lease_wants_the_named_interface(self):
         def ef(**kw):
             kw.setdefault("SPECIES_ABI", 1)     # (species.rs' interface, checked by the same guard: tq1545 slice B)
-            kw.setdefault("SNOWLOOK_ABI", 2)    # (snowlook.rs')
+            kw.setdefault("SNOWLOOK_ABI", 3)    # (snowlook.rs')
             return SimpleNamespace(road_swap_snapshot=lambda: None, ROAD_SWAP_SNAPSHOT_VERSION=2, **kw)
         m = fast.MIN_VERSION    # (698 after the friday merge's renumber: a 696 / 697 module is refused now)
         for module, ok in ((ef(VERSION=m, FAR_LEASE_ABI=1), True), (ef(VERSION=900, FAR_LEASE_ABI=1), True),

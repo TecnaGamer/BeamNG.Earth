@@ -106,7 +106,7 @@ def require(version, what):
 
 
 FAR_LEASE_ABI = 1       # farowner.FAR_LEASE_ABI: the far slot leases' native interface, by name (not the counter)
-SNOWLOOK_ABI = 2        # snowlook.rs' SnowLook by name: the lake ice branch built more than one module numbered 713
+SNOWLOOK_ABI = 3        # snowlook.rs' SnowLook by name: the lake ice branch built more than one module numbered 713
 SPECIES_ABI = 1         # species.rs' interface by name: 702 alone cannot tell a binary with the species kernels from one
                         # without (tq334's ledger is 702 too; F2 of PR #1545's review)
 
