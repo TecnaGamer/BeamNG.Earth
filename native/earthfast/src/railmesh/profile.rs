@@ -252,7 +252,7 @@ pub(super) const BALLAST_TOP: f64 = 1.8; // m: half the ballast's top width (rai
 pub(super) const SLEEPER_END: f64 = 1.35; // m from the track's middle to just past the sleepers' ends (1.3)
 pub(super) const STREET_CLEAR: f64 = 0.5; // m the foot stays off a carriageway's edge, as at a crossed road
 pub(super) const LEVEL: f64 = 1.5; // m: a street this far over or under the bed is on another level (railways.CROSSING_DZ)
-const IN_STREET: f64 = 0.35; // m: with the track's middle nearer a street's edge than this, a rail lies in the lane
+pub(super) const IN_STREET: f64 = 0.35; // m: with the track's middle nearer a street's edge than this, a rail lies in the lane
 const ON_GROUND: f64 = 0.2 - 0.08 + 0.16 + 0.05; // m: the rails' top over the ground, the ballast's top 5 cm over it
 /// The rails' top beside a street whose edge is `room` m from the track's middle, `ground` the heights in the middle
 /// and at the sleepers' ends.

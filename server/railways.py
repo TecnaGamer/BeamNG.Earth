@@ -319,7 +319,8 @@ def _is(col, values):
     return np.isin(np.asarray(col).astype(str), list(values))
 
 
-def parts(frame, cells, box, reach=REACH_M, clip=False, worn=None, gauges=None, underpasses=None, cut_ends=None):
+def parts(frame, cells, box, reach=REACH_M, clip=False, worn=None, gauges=None, underpasses=None, cut_ends=None,
+          links=False):
     """[(fid, class, kind, xy (k, 2))]: the rail parts ("ground" / "bridge"; tunnels left out) of the lines drawn
     (drawn(); worn: a dict given here gets {fid: wear} of the worn ones, gauges {fid: m} OSM's gauge where tagged)
     within reach of box (x0, y0, x1, y1), resampled every STEP_M from each part's start, each feature once (by id).
@@ -327,7 +328,8 @@ def parts(frame, cells, box, reach=REACH_M, clip=False, worn=None, gauges=None, 
     clip: the ground parts cut to their points within reach of box (a segment of line runs on for km, and every one of
     its points was profiled for each cell and tile: _span_clip); the bridges stay whole (a deck runs between its ends).
     underpasses: road_underpasses(frame, cells, box, reach) when the caller has them already. cut_ends: a set given here
-    gets the ends _cut_worn_at_motorways made (end_key: a worn line cut at a road just ends, dead_ends)."""
+    gets the ends _cut_worn_at_motorways made (end_key: a worn line cut at a road just ends, dead_ends). links: with the
+    short tracks that end on another's line (_drop_stubs: the drawn track; the graded ground is without them)."""
     import fast
     fast.require(491, "rail_parts_select")
     cells = list(cells)
@@ -346,7 +348,7 @@ def parts(frame, cells, box, reach=REACH_M, clip=False, worn=None, gauges=None, 
                                      wear_of, kept, gauges, TUNNELS_ON, RAIL_LIFECYCLE)
     if any(kind == "ground" and wear_of.get(fid) for fid, _c, kind, _xy in out):
         out = _cut_worn_at_motorways(out, wear_of, motorway_crossings(frame, cells, box, reach), kept, cut_ends)
-    out = _drop_stubs(out)
+    out = _drop_stubs(out, links)
     out = level_bridges(frame, cells, out, near)
     ups = road_underpasses(frame, cells, box, reach) if underpasses is None else underpasses
     if not END_CLEAR_ON:
@@ -879,8 +881,84 @@ MIN_LINE_M = 50.0           # m: connected track shorter than this is left out (
                             # abandoned rest, 12 m under a bridge on its own, 2026-10-25)
 
 
-def _drop_stubs(rails):
-    """rails without the connected groups of parts (ends joined within 0.5 m) shorter than MIN_LINE_M in all."""
+LINK_M = 0.5                # m from another line a track's end is on it
+LINK_BESIDE_M = 8.0         # m from the line it left a short track still lies at its height (_linked_beds)
+
+
+def _own_crossing(xy):
+    """The index of a point of the line xy (k, 2) halfway round the first loop it makes over itself (it crosses itself, or
+    an end lies on its own middle), or None."""
+    d = np.diff(xy, axis=0)
+    n = len(d)
+    if n < 6:
+        return None
+    turn = np.abs(d[:-1, 0] * d[1:, 1] - d[:-1, 1] * d[1:, 0]), (d[:-1] * d[1:]).sum(1)
+    # (|turn| in all is at least the sum of the sines' sizes: under half a circle, no loop)
+    size = np.sqrt((d * d).sum(1))
+    if float((turn[0] / np.maximum(size[:-1] * size[1:], 1e-12)).sum()) < 2.0 and (turn[1] > 0).all():
+        return None
+    p = xy.copy()
+    for e, step in ((0, -1), (-1, 1)):          # (an end that stops just short of its own line crosses it)
+        v = d[0] if e == 0 else d[-1]
+        p[e] = p[e] + step * v / max(float(np.sqrt((v * v).sum())), 1e-9) * LINK_M
+    d = np.diff(p, axis=0)
+    # (the segments in runs with a box each: a long line's, a viaduct's of 30 km, only meet a few of the others)
+    run = 64
+    first = np.arange(0, n, run)
+    lo = np.minimum.reduceat(np.minimum(p[:-1], p[1:]), first)
+    hi = np.maximum.reduceat(np.maximum(p[:-1], p[1:]), first)
+    for r in range(len(first)):
+        near = np.flatnonzero(((lo[r:] <= hi[r]) & (hi[r:] >= lo[r])).all(1)) + r
+        js = np.concatenate([np.arange(first[q], min(first[q] + run, n)) for q in near])
+        i = np.arange(first[r], min(first[r] + run, n))[:, None]
+        a, e, w = d[i], d[js][None], p[js][None] - p[i]
+        den = a[..., 0] * e[..., 1] - a[..., 1] * e[..., 0]
+        ok = (np.abs(den) > 1e-9) & (js[None] >= i + 2)
+        den = np.where(ok, den, 1.0)
+        t = (w[..., 0] * e[..., 1] - w[..., 1] * e[..., 0]) / den
+        u = (w[..., 0] * a[..., 1] - w[..., 1] * a[..., 0]) / den
+        at, to = np.nonzero(ok & (t >= 0) & (t <= 1) & (u >= 0) & (u <= 1))
+        if len(at):
+            k = (int(i[at[0], 0]) + int(js[to[0]]) + 1) // 2
+            return k if 2 <= k <= len(xy) - 3 else None
+    return None
+
+
+def cut_loops(rails):
+    """rails (parts()) with a track that runs over itself (a balloon loop mapped as one line) cut in the loop's middle, so
+    that where it meets itself two parts meet: a switch or a crossing as any other."""
+    out, todo = [], list(reversed(rails))
+    while todo:
+        r = todo.pop()
+        k = None if r[1] == "tram" else _own_crossing(np.asarray(r[3], np.float64)[:, :2])
+        if k is None:
+            out.append(r)
+        else:
+            todo += [(*r[:3], r[3][k:]), (*r[:3], r[3][:k + 1])]
+    return out
+
+
+def _links():
+    """parts(links=) of the drawn track: without solid rails not the crossovers on bridges (their decks' walls would stand
+    across the tracks they join: drive.rs leaves those out)."""
+    return True if RAIL_COLLIDE else "ground"
+
+
+def _cut_when_solid(rails):
+    return cut_loops(rails) if RAIL_COLLIDE else rails
+
+
+def _off_line(p, line):
+    """m from the point p to the polyline line (k, 2)."""
+    a, d = line[:-1], np.diff(line, axis=0)
+    t = np.clip(((p - a) * d).sum(1) / np.maximum((d * d).sum(1), 1e-12), 0.0, 1.0)
+    return float(np.sqrt(dnp.sq(a + t[:, None] * d - p).sum(1).min()))
+
+
+def _drop_stubs(rails, links=False):
+    """rails without the connected groups of parts (ends joined within 0.5 m) shorter than MIN_LINE_M in all. links: a part
+    that ends on another's line is connected to it (the map does not cut a line where a crossover leaves it: the 38-48 m
+    tracks between two others at five of nine stations were left out); "ground": only those on the ground."""
     if not rails:
         return rails
     nodes, edges, _ = roads._chain_graph([xy for *_, xy in rails])
@@ -893,6 +971,16 @@ def _drop_stubs(rails):
         return a
     for a, b, _s in edges:
         parent[find(a)] = find(b)
+    if links and any(float(s[-1]) < MIN_LINE_M for _a, _b, s in edges):
+        lines = [np.asarray(xy, np.float64) for *_, xy in rails]
+        lo, hi = np.array([x.min(0) for x in lines]) - LINK_M, np.array([x.max(0) for x in lines]) + LINK_M
+        for n, (a, b, s) in enumerate(edges):
+            if float(s[-1]) >= MIN_LINE_M or rails[n][1] == "tram" or links == "ground" and rails[n][2] != "ground":
+                continue
+            for node, p in ((a, lines[n][0]), (b, lines[n][-1])):
+                for m in np.flatnonzero(((lo <= p) & (p <= hi)).all(1)).tolist():
+                    if m != n and rails[m][1] != "tram" and _off_line(p, lines[m]) <= LINK_M:
+                        parent[find(node)] = find(edges[m][0])
     total = {}
     for a, _b, s in edges:
         total[find(a)] = total.get(find(a), 0.0) + float(s[-1])
@@ -1566,7 +1654,9 @@ def crossing_records(frame, tx, ty, cells, ground, sign_style=None, far_ground=N
     ground = _mixed(ground, far_ground, box)
     ex = (box[0] - roads.OVERLAP, box[1] - roads.OVERLAP, box[2] + roads.OVERLAP, box[3] + roads.OVERLAP)
     worn, gauges, cut = {}, {}, set()
-    rails = parts(frame, cells, box, clip=True, worn=worn, gauges=gauges, underpasses=tunnels, cut_ends=cut)
+    rails = parts(frame, cells, box, clip=True, worn=worn, gauges=gauges, underpasses=tunnels, cut_ends=cut,
+                  links=hasattr(fast._ef, "RAIL_DRIVE") and _links())
+    rails = _cut_when_solid(rails)
     exs = (ex[0] - STEP_M, ex[1] - STEP_M, ex[2] + STEP_M, ex[3] + STEP_M)
     if not any(_box_hit((xy[:, 0].min(), xy[:, 1].min(), xy[:, 0].max(), xy[:, 1].max()), exs) for *_, xy in rails):
         rails = []
@@ -1683,7 +1773,7 @@ def _beds_fit(frame, rails, ground, nat, underpasses, load=None, elev=None, trus
     if new is None:
         return window()
     old = None
-    out = []
+    out, sure = [], []
     for n, (z, (_f, c, kind, xy)) in enumerate(zip(new, rails)):
         z = np.asarray(z, np.float64)
         ok = np.isfinite(z)
@@ -1695,9 +1785,93 @@ def _beds_fit(frame, rails, ground, nat, underpasses, load=None, elev=None, trus
             else:
                 z, ok = _fill_gaps(xy, z, nat, with_trust=True)
         out.append((z, np.asarray(ground(xy), np.float64)))
-        if trust is not None:
-            trust.append(ok)
+        sure.append(ok)
+    _linked_beds(rails, out, sure, nat)
+    if trust is not None:
+        trust.extend(sure)
     return out
+
+
+def _linked_beds(rails, beds, sure, nat):
+    """Short tracks off others' lines (parts(links=): a crossover, a spur, not in the lattice), those joined end to end
+    as one: from the one's bed over to the other's, or on from its one track's, in beds and sure (_beds_fit's, changed in
+    place). nat: the natural ground."""
+    lines = [np.asarray(r[3], np.float64)[:, :2] for r in rails]
+    todo = {n for n, (r, xy, ok) in enumerate(zip(rails, lines, sure))
+            if not ok.any() and r[2] == "ground" and r[1] != "tram" and len(xy) > 1
+            and 0.0 < float(dnp.hypot(*np.diff(xy, axis=0).T).sum()) < MIN_LINE_M}
+    if not todo:
+        return
+    short = set(todo)
+    laid = np.array([bool(ok.any()) and len(xy) > 1 for ok, xy in zip(sure, lines)])
+    lo, hi = np.array([xy.min(0) for xy in lines]) - LINK_M, np.array([xy.max(0) for xy in lines]) + LINK_M
+
+    def foot(p, n):
+        """(m, bed, past its end) of part n's line nearest the points p (k, 2)."""
+        z = np.asarray(beds[n][0], np.float64)
+        a, d = lines[n][:-1], np.diff(lines[n], axis=0)
+        t = ((p[:, None] - a) * d).sum(-1) / np.maximum((d * d).sum(1), 1e-12)
+        over = t
+        t = np.clip(t, 0.0, 1.0)
+        q = dnp.sq(a + t[..., None] * d - p[:, None]).sum(-1)
+        k = q.argmin(1)
+        i = np.arange(len(p))
+        past = (k == 0) & (over[i, k] < 0.0) | (k == len(d) - 1) & (over[i, k] > 1.0)
+        return np.sqrt(q[i, k]), z[k] + t[i, k] * (z[k + 1] - z[k]), past
+
+    def host(p):
+        """The laid track the point p (2,) lies on, None: none; one of the lattice's before a short one."""
+        by = [(float(foot(p[None], m)[0][0]), m) for m in np.flatnonzero(laid & ((lo <= p) & (p <= hi)).all(1)).tolist()]
+        return min(((m in short, d, m) for d, m in by if d <= LINK_M), default=(None,))[-1]
+
+    def level(xy, g, m):
+        """The heights of a track xy that leaves track m at its first point: m's bed beside it, past that on from there
+        as the ground (g) goes."""
+        d, z, past = foot(xy, m)
+        off = np.flatnonzero((d > LINK_BESIDE_M) | past)
+        k = max(int(off[0]) - 1, 0) if len(off) else len(xy) - 1
+        return np.concatenate([z[:k + 1], z[k] + (g[k + 1:] - g[k])])
+    while todo:
+        ends = [(n, e, lines[n][-e]) for n in sorted(todo) for e in (0, 1)]        # (e: 0 the first point, 1 the last)
+        on = {(n, e): host(p) for n, e, p in ends}
+        at = np.array([p for *_, p in ends])
+        next_ = {}
+        for (n, e, p) in ends:
+            by = np.flatnonzero(dnp.sq(at - p).sum(1) <= LINK_M * LINK_M).tolist()
+            if on[n, e] is None and len(by) == 2:
+                next_[n, e] = next(ends[k][:2] for k in by if ends[k][:2] != (n, e))
+        chains, seen = [], set()
+        for n, e, _p in ends:
+            if n in seen or next_.get((n, e), (n, 0))[0] != n:
+                continue                    # (from a chain's one end; a ring of them has none)
+            chain, at_ = [], (n, e)
+            while at_ is not None and at_[0] not in seen:
+                seen.add(at_[0])
+                chain.append(at_)
+                at_ = next_.get((at_[0], 1 - at_[1]))
+            chains.append((chain, on[n, e], on[chain[-1][0], 1 - chain[-1][1]]))
+        most = max((sum(h is not None for h in c[1:]) for c in chains), default=0)
+        if not most:
+            break
+        # (those between two laid tracks first; then those on one, which may carry the next)
+        for chain, a, b in chains:
+            if (a is not None) + (b is not None) != most:
+                continue
+            if a is None:
+                chain, a, b = [(n, 1 - e) for n, e in chain[::-1]], b, a
+            xy = np.concatenate([lines[n][::-1 if e else 1] for n, e in chain])
+            g = _smooth_ground(xy, nat, even=True)
+            z = level(xy, g, a)
+            if b is not None:
+                w = np.concatenate([[0.0], np.cumsum(dnp.hypot(*np.diff(xy, axis=0).T))])
+                w /= w[-1]
+                z = z * (1.0 - w) + level(xy[::-1], g[::-1], b)[::-1] * w
+            for n, e in chain:
+                own, z = z[:len(lines[n])], z[len(lines[n]):]
+                beds[n] = (own[::-1 if e else 1].copy(), beds[n][1])
+                sure[n] = np.ones(len(own), bool)
+                laid[n] = True
+                todo.discard(n)
 
 
 def _fill_gaps(xy, z, nat, with_trust=False):
@@ -1726,16 +1900,17 @@ def _fill_gaps(xy, z, nat, with_trust=False):
     return (z, ok) if with_trust else z
 
 
-def _smooth_ground(xy, nat, n=FIT_SMOOTH_N):
+def _smooth_ground(xy, nat, n=FIT_SMOOTH_N, even=False):
     """nat(xy) (n,) averaged over the n points either side along the part (fewer at its ends), each point's own sum in
-    the same order wherever the part was clipped (no running sum from the clip's start). Pure given nat."""
+    the same order wherever the part was clipped (no running sum from the clip's start). even: as many before as after
+    (near an end the mean of one side lies off a grade). Pure given nat."""
     g = np.asarray(nat(np.asarray(xy, np.float64)[:, :2]), np.float64).reshape(len(xy))
     k = len(g)
     acc, cnt = np.zeros(k), np.zeros(k)
     at = np.arange(k)
     for d in range(-n, n + 1):
         idx = at + d
-        ok = (idx >= 0) & (idx < k)
+        ok = (idx >= 0) & (idx < k) & (not even or (at - d >= 0) & (at - d < k))
         acc[ok] += g[idx[ok]]
         cnt[ok] += 1.0
     return acc / np.maximum(cnt, 1.0)
@@ -2029,8 +2204,24 @@ def crossing_props(frame, tx, ty, cells, ground, left_hand=False, kits=None, cou
                                       owns=lambda x, y: roadsmod.box_owns(box, x, y))
     osm_kit = _osm_kits(frame, cells)
     hits, done, street = [], set(), {}
-    for k, ((rfid, sp, line), crs) in enumerate(zip(roads, roadsmod._crossings_by([xy for _f, xy, _c in rails],
-                                                                                  [ln for *_, ln in roads]))):
+
+    def device(ri, pt, sp):
+        """The kit track ri gets at the crossing pt of a road, None: none."""
+        lfid, rxy, rcls = rails[ri]
+        w = worn.get(lfid, 0)
+        if w >= 2 or (w and _street_crossing(rxy, pt, street, ri, roads)):
+            return None                 # (an old street track: no crossbucks at its side streets)
+        kit = kits(pt, sp.cls) if kits is not None else None
+        kit = kit or osm_kit(pt)
+        if kit is None and rcls in CROSSING_DATA_ONLY:
+            return None                 # (a tram-like line in the street: only where the data says it has devices)
+        return "cross" if w else kit or CROSSING_KIT.get(sp.cls, CROSSING_KIT_DEFAULT)
+
+    def crossed(ri, q):
+        """Does a road cross track ri near q (a siding may end beside it)?"""
+        return any(k == ri and dnp.hypot(*(np.asarray(p, np.float64) - q)) < CROSSING_NEAR_M for c in crossings for k, _s, p in c)
+    crossings = roadsmod._crossings_by([xy for _f, xy, _c in rails], [ln for *_, ln in roads])
+    for k, ((rfid, sp, line), crs) in enumerate(zip(roads, crossings)):
         for ri, _arc_r, pt in crs:
             pt = np.asarray(pt, np.float64)
             lfid, rxy, rcls = rails[ri]
@@ -2039,15 +2230,109 @@ def crossing_props(frame, tx, ty, cells, ground, left_hand=False, kits=None, cou
             if w >= 2 or key in done:
                 continue
             done.add(key)
-            if w and _street_crossing(rxy, pt, street, ri, roads):
-                continue                # (an old street track: no crossbucks at its side streets)
-            kit = kits(pt, sp.cls) if kits is not None else None
-            kit = kit or osm_kit(pt)
-            if kit is None and rcls in CROSSING_DATA_ONLY:
-                continue                # (a tram-like line in the street: only where the data says it has devices)
-            kit = "cross" if w else kit or CROSSING_KIT.get(sp.cls, CROSSING_KIT_DEFAULT)
-            hits.append((k, *pt[:2], *_unit_at(rxy, pt), CROSSING_KITS.index(kit)))
-    return _crossing_rows(roads, hits, americas, left_hand, ground, lambda x, y: roadsmod.box_owns(box, x, y))
+            kit = device(ri, pt, sp)
+            if kit is not None:
+                hits.append((k, *pt[:2], *_unit_at(rxy, pt), CROSSING_KITS.index(kit), ri))
+    posts = _crossing_rows(roads, [h[:6] for h in hits], americas, left_hand, ground,
+                           lambda x, y: roadsmod.box_owns(box, x, y))
+    if not RAIL_COLLIDE:
+        return [row for row, *_ in posts]
+    rows, moved = [], []                # (a train can run there)
+    tracks = [None if hidden(worn.get(fid, 0)) else xy for fid, xy, _c in rails]
+    for row, kit, at, to in posts:
+        k = hits[at][0]
+        _f, sp, line = roads[k]
+        s = np.concatenate([[0.0], np.cumsum(dnp.hypot(*np.diff(line, axis=0).T))])
+        arcs = {n: _arc_at(line, s, np.array(h[1:3])) for n, h in enumerate(hits) if h[0] == k}
+        lo, hi = sorted((arcs[at], arcs[to]))
+        own = {hits[n][6] for n, a in arcs.items() if lo - 0.01 <= a <= hi + 0.01}
+        new, far = _posts_clear([row], kit, np.array(hits[at][1:3]), line, sp, roads, tracks, own,
+                                lambda n, q: crossed(n, q) and device(n, q, sp), ground)
+        moved += far
+        rows += new
+    return _one_post(rows, moved)
+
+
+CROSSING_LOOK_M = 60.0      # m from a crossing: the tracks and roads a post moved out may meet
+CROSSING_NEAR_M = 15.0      # m from a crossing's posts to the track's place in the road
+CROSSING_POST_FREE_M = 2.5  # m from a track's axis to a crossing's posts (a wagon is 1.6 m wide each side, more in a bend)
+
+
+def _posts_clear(rows, kit, pt, line, sp, roads, tracks, own, device, ground):
+    """(rows, those of them moved): a crossing's (of the tracks own, by the one at pt of the road line, sp) with none in a track:
+    moved out along the road past its own tracks and those that have no device of their own there or a weaker one (an abandoned track, a light rail line, one out
+    of use: device(track, place); None: not drawn), left out where the next has its own, whose posts stand outside."""
+    out, moved = [], []
+    r = _unit_at(line, pt)
+    line = line[np.r_[True, dnp.sq(np.diff(line, axis=0)).sum(1) > 1e-6]]
+    d = np.diff(line, axis=0)
+    s = np.concatenate([[0.0], np.cumsum(dnp.hypot(*d.T))])
+    tracks = [(n, xy) for n, xy in enumerate(tracks) if xy is not None and _line_gap(xy, pt) < CROSSING_LOOK_M]
+    if len(d) == 0 or not any(_line_gap(xy, r_[1:3]) < CROSSING_POST_FREE_M for r_ in rows for _n, xy in tracks):
+        return rows, moved
+    roads = [v for v in roads if _line_gap(v[2], pt) < CROSSING_LOOK_M]
+    for row in rows:
+        q = np.array(row[1:3], np.float64)
+        along, off = float(((q - pt) * r).sum()), float(r[0] * (q - pt)[1] - r[1] * (q - pt)[0])
+        for k, aside in [(0, 0.0)] + [(k, v) for k in range(1, 33) for v in (0.0, 2.0, 4.0)]:
+            if k:                       # (0.5 m on, beside the road as it runs there; straight on past its end, where it
+                                        # may stand in the way that goes on: further aside, never over a track)
+                a = _arc_at(line, s, pt) + along + (0.5 * k if along > 0.0 else -0.5 * k)
+                if aside and 0.0 <= a <= s[-1]:
+                    continue
+                i = min(max(int(np.searchsorted(s, a, "right")) - 1, 0), len(d) - 1)
+                u = d[i] / max(s[i + 1] - s[i], 1e-9)
+                q = line[i] + u * (a - s[i]) + np.array([-u[1], u[0]]) * off
+                out_ = np.array([-u[1], u[0]]) * (1.0 if off > 0.0 else -1.0)
+                if aside and any(_line_gap(xy, q + out_ * v) < 0.51 for _n, xy in tracks for v in np.arange(0.0, aside + 0.5, 1.0)):
+                    continue
+                q = q + out_ * aside
+            by = [n for n, xy in tracks if _line_gap(xy, q) < CROSSING_POST_FREE_M]
+            if not aside and any(KIT_RANK.index(device(n, q) or "") >= KIT_RANK.index(kit) for n in by if n not in own):
+                break
+            if by or k and any(_line_gap(xy, q) < w.width / 2 for _f, w, xy in roads):
+                continue
+            if k:
+                turn = math.degrees(dmath.atan2(r[0] * u[1] - r[1] * u[0], float((r * u).sum())))
+                row = [row[0], round(float(q[0]), 2), round(float(q[1]), 2),
+                       round(float(np.asarray(ground(q[None]), np.float64).ravel()[0]), 2),
+                       round((row[4] + turn) % 360.0, 1), *row[5:]]
+                moved.append(row)
+            out.append(row)
+            break
+    return out, moved
+
+
+KIT_RANK = ("", "cross", "flash", "gate")
+
+
+def _one_post(rows, moved):
+    """rows without a post beside another that faces the same way, where one of the two was moved there (_posts_clear):
+    the stronger stays, of two alike the one that was not moved."""
+    def rank(row):
+        return next(k for k, v in enumerate(KIT_RANK) if v and row[0].startswith("rr" + v))
+    for m in moved:
+        near = [r for r in rows if r is not m and dnp.sq(np.subtract(r[1:3], m[1:3])).sum() < 25.0
+                and abs((r[4] - m[4] + 180.0) % 360.0 - 180.0) < 30.0]
+        gone = [m] if any(rank(r) >= rank(m) for r in near) else near
+        rows = [r for r in rows if not any(r is g for g in gone)]
+    return rows
+
+
+def _arc_at(line, s, pt):
+    """m along the polyline line (s: its points') to its place nearest pt."""
+    a, d = line[:-1], line[1:] - line[:-1]
+    t = np.clip(((pt - a) * d).sum(1) / np.maximum((d * d).sum(1), 1e-12), 0.0, 1.0)
+    k = int(dnp.sq(a + t[:, None] * d - pt).sum(1).argmin())
+    return float(s[k] + t[k] * (s[k + 1] - s[k]))
+
+
+def _line_gap(line, pt):
+    """m from pt to the polyline line."""
+    a, d = line[:-1], line[1:] - line[:-1]
+    w = np.asarray(pt, np.float64) - a
+    t = np.clip((w * d).sum(1) / np.maximum((d * d).sum(1), 1e-12), 0.0, 1.0)
+    return float(np.min(dnp.hypot(*(t[:, None] * d - w).T)))
 
 
 # A worn line's crossing where its track runs down a street (street_along: STREET_INSET_M inside a carriageway for
@@ -2154,8 +2439,9 @@ def _unit_at(line, pt):
 
 
 def _crossing_rows(roads_, hits, americas, left_hand, ground, owns):
-    """The device rows of hits ([(road index, x, y, the track's direction x, y, CROSSING_KITS index)]) whose crossing's
-    middle the tile owns: one at each approach of a crossing (one on a one-way road), on its kerb side, facing it."""
+    """The devices of hits ([(road index, x, y, the track's direction x, y, CROSSING_KITS index)]) whose crossing's middle
+    the tile owns: one at each approach of a crossing (one on a one-way road), on its kerb side, facing it: [(row, kit,
+    the hit it stands before, its crossing's last one the other way)]."""
     if not hits:
         return []
     import fast
@@ -2172,11 +2458,11 @@ def _crossing_rows(roads_, hits, americas, left_hand, ground, owns):
         return []
     z = np.asarray(ground(np.array([p[2:4] for p in got])), np.float64).ravel()
     out = []
-    for (_road, k, x, y, yaw, *_mid), zz in zip(got, z):
+    for (_road, k, x, y, yaw, _mx, _my, at, to), zz in zip(got, z):
         kit = CROSSING_KITS[int(k)]
         group = CROSSING_GROUP[kit] + ("" if americas else "_eu") + ("_l" if kit == "gate" and left_hand else "")
-        out.append([group, round(x, 2), round(y, 2), round(float(zz), 2), round(yaw, 1) % 360.0, 1.0,
-                    CROSSING_HEIGHT[kit], 0.0])
+        out.append(([group, round(x, 2), round(y, 2), round(float(zz), 2), round(yaw, 1) % 360.0, 1.0,
+                     CROSSING_HEIGHT[kit], 0.0], kit, int(at), int(to)))
     return out
 
 
@@ -2383,6 +2669,7 @@ def buffer_rows(ends):
     return fast._ef.rail_buffer_rows(ends)
 
 
+# (a kernel without earthfast.RAIL_DRIVE, drive.rs: it leaves both tracks' boxes out where two meet, and has no gates)
 SWITCH_M = 1.7              # m: a track point this near another track's line, crossing it at SWITCH_MIN_SIN or more, is a
 SWITCH_MIN_SIN = 0.087      # switch or a crossing: no collider box there (the flange of the through track would strike the side
                             # track's rail; a real switch's blades and frog leave the gap)
@@ -2443,11 +2730,13 @@ def tile_mesh(frame, tx, ty, cells, ground, sign_style=None, far_ground=None, re
 # The rails collide again (GitHub #821: a car on train wheels, or a train, rode the railheads until that collider; it fell
 # onto the ballast): their heads' top and sides are ~1/5 of a track's triangles, the sleepers ~3/5 of them stay drawn
 # only. BNE_RAIL_COLLIDE=off: the bed alone, as from PR #41.
-# (opt-in: the rails in the collider make a track's about 2.7x the triangles (rails + sleepers were 118.8k of 135k), and
-# collision rebuilds cost frame time on rail-heavy tiles; for riding the rails (GitHub #821) BNE_RAIL_COLLIDE=on)
+# (opt-in, for riding the rails (GitHub #821): BNE_RAIL_COLLIDE=on. The track is then made for a wheelset to run on, drawn
+# and solid alike (earthfast railmesh/drive.rs): curves for the mapped corners, joints and turnouts, the rails over the
+# road at a level crossing with ramps up to them, one route's rails at a time where tracks meet)
 RAIL_COLLIDE = os.environ.get("BNE_RAIL_COLLIDE", "off") == "on"
 RENDER_ONLY = frozenset(SLEEPER_WORN)
-RENDER_ONLY_LEAN = frozenset(STEEL_WORN + SLEEPER_WORN)
+XING_PANEL = "bne_rail_xing_rubber"      # drawn between the rails at a crossing (its solid twin: GATE_PANEL)
+RENDER_ONLY_LEAN = frozenset(STEEL_WORN + SLEEPER_WORN + (XING_PANEL,))
 
 
 def split_mesh(mesh, limit=VERTS_MAX, parts_max=PARTS_MAX):
@@ -2487,27 +2776,51 @@ def split_mesh(mesh, limit=VERTS_MAX, parts_max=PARTS_MAX):
 def collision_mesh(mesh):
     """tile_mesh's mesh for a collision-only shape (the vertices are the full mesh's: cdae drops the unused ones), or None:
     the ballast, the decks and the piers, the sleepers never (RENDER_ONLY), the rails' drawn geometry never either; with
-    BNE_RAIL_COLLIDE=on the rails' own boxes (COLLIDER: the inner face at exactly the gauge, thick outside)."""
+    BNE_RAIL_COLLIDE=on the rails' own boxes (COLLIDER: the inner face at the gauge, thick outside), less those the mod
+    turns on and off (gate_meshes)."""
     if mesh is None:
         return None
-    P, T, UV, mats, M = mesh
+    P, T, UV, mats, M = mesh[:5]
     M = np.asarray(M)
-    gone = set(RENDER_ONLY_LEAN)
-    if not RAIL_COLLIDE:
-        gone.add(COLLIDER)
-    keep = ~np.isin(M, [k for k, m in enumerate(mats) if m in gone])
+    keep = ~np.isin(M, [k for k, m in enumerate(mats) if m in RENDER_ONLY_LEAN or _gate_of(m)
+                        or m == COLLIDER and not RAIL_COLLIDE])
     if not keep.any():
         return None
     return P, np.asarray(T)[keep], UV, mats, M[keep]
 
 
 def render_mesh(mesh):
-    """tile_mesh's mesh without the physics-only boxes (COLLIDER), for the drawn shape."""
-    if mesh is None or COLLIDER not in mesh[3]:
-        return mesh
+    """tile_mesh's mesh without the physics-only boxes (COLLIDER, the gates'), for the drawn shape."""
+    if mesh is None or not any(m == COLLIDER or _gate_of(m) for m in mesh[3]):
+        return None if mesh is None else mesh[:5]
     P, T, UV, mats, M = mesh[:5]
     M = np.asarray(M)
-    keep = M != mats.index(COLLIDER)
+    keep = ~np.isin(M, [k for k, m in enumerate(mats) if m == COLLIDER or _gate_of(m)])
     if not keep.any():
         return None
-    return (P, np.asarray(T)[keep], UV, mats, M[keep]) + tuple(mesh[5:])
+    return P, np.asarray(T)[keep], UV, mats, M[keep]
+
+
+GATE_PANEL = "railcolX"             # the panels between the rails at a tile's crossings: solid but for a train
+GATE_PARTS_MAX = 160                # rail pieces a tile's switches have at most (drive.rs PIECES, the mod's railparts.lua)
+GATES = (GATE_PANEL,) + tuple(f"railcolS{k}" for k in range(1, GATE_PARTS_MAX + 1))
+# (tags in the mesh, no materials: a lower-case name, prewarm.materials reads the constants')
+_gate_mats = {"bne_rail_x": GATE_PANEL, **{f"bne_rail_sw{k}": f"railcolS{k}" for k in range(1, GATE_PARTS_MAX + 1)}}
+_gate_of = _gate_mats.get           # the gate whose triangles have this material in tile_mesh's mesh, or None
+
+
+def gate_meshes(mesh):
+    """({part: (P, T, UV, materials, tri materials)}, set): the small solids of tile_mesh's mesh the mod turns on and off
+    (GATES), each with what cars feel there, and the routes that decide it (drive.rs Plan.finish: "pieces", "junctions",
+    "x") and every track's middle ("tracks": railplace.lua). ({}, None) without solid rails."""
+    if mesh is None or len(mesh) < 6:
+        return {}, None
+    P, T, UV, mats, M, routes = mesh
+    T, M = np.asarray(T), np.asarray(M)
+    out = {}
+    for k, m in enumerate(mats):
+        what = _gate_of(m)
+        if what and (M == k).any():
+            tris = T[M == k]
+            out[what] = (P, tris, UV, [CONCRETE if what == GATE_PANEL else COLLIDER], np.zeros(len(tris), np.int64))
+    return out, routes if out or routes.get("tracks") else None

@@ -25,13 +25,15 @@ pub struct Hit {
     pub kit: i64,
 }
 
-/// A device: its place, the yaw (degrees) of its road's kerb side, its rank, its crossing's middle.
+/// A device: its place, the yaw (degrees) of its road's kerb side, its rank, its crossing's middle, the hit it stands
+/// before and its crossing's last one the other way.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Post {
     pub at: P2,
     pub yaw: f64,
     pub kit: i64,
     pub mid: P2,
+    pub ends: [usize; 2],
 }
 
 /// The arc length along line to the point nearest p, and the line's unit direction there.
@@ -58,7 +60,8 @@ fn along(line: &[P2], p: P2) -> Option<(f64, P2)> {
 /// stands before a track met square, flow 0 (both ways) or the one-way traffic's direction along the line (1, -1),
 /// left_hand whether it drives on the left.
 pub fn posts(line: &[P2], hits: &[Hit], off: f64, before: f64, flow: i64, left_hand: bool) -> Vec<Post> {
-    let mut on: Vec<(f64, P2, Hit)> = hits.iter().filter_map(|h| along(line, h.at).map(|(s, u)| (s, u, *h))).collect();
+    let mut on: Vec<(f64, P2, Hit, usize)> =
+        hits.iter().enumerate().filter_map(|(k, h)| along(line, h.at).map(|(s, u)| (s, u, *h, k))).collect();
     on.sort_by(|a, b| a.0.total_cmp(&b.0));
     let mut out = Vec::new();
     let mut i = 0;
@@ -70,7 +73,7 @@ pub fn posts(line: &[P2], hits: &[Hit], off: f64, before: f64, flow: i64, left_h
         let kit = on[i..=j].iter().map(|h| h.2.kit).max().unwrap_or(0);
         let (a, b) = (on[i].2.at, on[j].2.at);
         let mid = [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0];
-        for (dir, (_, u, h)) in [(1i64, on[i]), (-1, on[j])] {     // (dir: the traffic's along the line)
+        for (dir, (_, u, h, at), to) in [(1i64, on[i], on[j].3), (-1, on[j], on[i].3)] {     // (dir: the traffic's along the line)
             if flow != 0 && flow != dir {
                 continue;
             }
@@ -81,7 +84,7 @@ pub fn posts(line: &[P2], hits: &[Hit], off: f64, before: f64, flow: i64, left_h
             let yaw = (-go[0]).datan2(go[1]).to_degrees().rem_euclid(360.0);
             out.push(Post {
                 at: [h.at[0] - go[0] * back + kerb[0] * off, h.at[1] - go[1] * back + kerb[1] * off],
-                yaw, kit, mid,
+                yaw, kit, mid, ends: [at, to],
             });
         }
         i = j + 1;
@@ -89,7 +92,8 @@ pub fn posts(line: &[P2], hits: &[Hit], off: f64, before: f64, flow: i64, left_h
     out
 }
 
-/// (posts, 7) [road, kit, x, y, yaw, the crossing's middle x, y] of the crossings of roads: pts (n, 2) and off
+/// (posts, 9) [road, kit, x, y, yaw, the crossing's middle x, y, the rows in hits it stands before and of its crossing's
+/// last one the other way] of the crossings of roads: pts (n, 2) and off
 /// (roads + 1,) their centre lines, spec (roads, 3) [m from the line to a post, m before the track, flow]; hits
 /// (h, 6) [road, x, y, track's direction x, y, kit], in the roads' order (posts' doc).
 #[pyfunction]
@@ -106,14 +110,16 @@ pub fn crossing_posts<'py>(py: Python<'py>, pts: PyReadonlyArray2<'py, f64>, off
     let mut out = Vec::new();
     for i in 0..roads {
         let line: Vec<P2> = (off[i] as usize..off[i + 1] as usize).map(|k| [pts[[k, 0]], pts[[k, 1]]]).collect();
-        let own: Vec<Hit> = hits.rows().into_iter().filter(|h| h[0] as usize == i)
+        let rows: Vec<usize> = (0..hits.nrows()).filter(|&k| hits[[k, 0]] as usize == i).collect();
+        let own: Vec<Hit> = rows.iter().map(|&k| hits.row(k))
             .map(|h| Hit { at: [h[1], h[2]], track: [h[3], h[4]], kit: h[5] as i64 }).collect();
         for p in posts(&line, &own, spec[[i, 0]], spec[[i, 1]], spec[[i, 2]] as i64, left_hand) {
-            out.extend([i as f64, p.kit as f64, p.at[0], p.at[1], p.yaw, p.mid[0], p.mid[1]]);
+            out.extend([i as f64, p.kit as f64, p.at[0], p.at[1], p.yaw, p.mid[0], p.mid[1],
+                        rows[p.ends[0]] as f64, rows[p.ends[1]] as f64]);
         }
     }
-    let n = out.len() / 7;
-    let table = numpy::ndarray::Array2::from_shape_vec((n, 7), out)
+    let n = out.len() / 9;
+    let table = numpy::ndarray::Array2::from_shape_vec((n, 9), out)
         .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
     Ok(table.into_pyarray(py))
 }
@@ -135,6 +141,7 @@ mod tests {
         assert_eq!((got[0].at, got[0].yaw, got[0].kit), ([6.0, -5.0], 0.0, 2));
         assert_eq!((got[1].at, got[1].yaw, got[1].kit), ([-6.0, 9.5], 180.0, 2));
         assert_eq!(got[0].mid, [0.0, 2.25]);
+        assert_eq!((got[0].ends, got[1].ends), ([1, 0], [0, 1]));
     }
 
     #[test]

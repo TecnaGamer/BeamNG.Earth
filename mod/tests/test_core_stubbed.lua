@@ -214,6 +214,14 @@ gps.update = function(anchor, player)
   end
   return gpsUpdate(anchor, player)
 end
+-- (and roads: what lies on the tracks is not looked at in such a frame, nor while the 3D map shows another place)
+local roadsUpdate, railsWrong, railsHeld = require('beamngEarth/roads').update, 0, 0
+require('beamngEarth/roads').update = function(...)
+  local held = require('beamngEarth/roads').railsHeld
+  if held ~= (core._state().lagProbe ~= nil or core._state().viewFrame ~= nil) then railsWrong = railsWrong + 1 end
+  if held then railsHeld = railsHeld + 1 end
+  return roadsUpdate(...)
+end
 local function gpsConsistent(from, label)
   local checked, bad = 0, 0
   for i = from + 1, #gpsFrames do
@@ -795,6 +803,7 @@ frame()
 T.check(type(core.status()) == 'string', 'status works')
 local function lagOf() local v = core._rebaseLag(); return v end
 T.check(lagOf() == 1, 'measured lag = 1 frame')
+T.check(railsHeld > 0 and railsWrong == 0, 'the rails wait for the frame that shows the vehicles moved')
 gpsConsistent(gpsRebaseStart, 'first delayed rebase')
 
 moves = calls.setClusterPosRelRot
