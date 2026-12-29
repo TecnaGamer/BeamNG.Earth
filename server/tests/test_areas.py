@@ -1576,7 +1576,9 @@ class RockPhotoTest(unittest.TestCase):
             a._fetch({"id": "x"}, next(st for st in a.steps(self.BOX) if st[0] == "rock"))
         m = self.run_area(a)
         self.assertEqual(m["done"], m["total"])
-        self.assertIn("without its colour photo", m["msg"])
+        photos = sum(st[0] == "rock" for st in a.steps(self.BOX))
+        self.assertTrue(m["msg"].startswith(f"{photos} items unavailable (the cliffs' colour photo: s2 failed; "),
+                        f"the photo's tiles, not the grey walls too: {m['msg']}")
         self.assertEqual(len(s.builds), len(set(s.builds)), "a wall is not built again before its photo is there")
 
     def test_a_damaged_photo_is_asked_for_again(self):

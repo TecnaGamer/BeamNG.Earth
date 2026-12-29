@@ -116,6 +116,10 @@ SIZES = {"dem": 110e3, "img": 25e3, "cell": 120e3}      # bytes on disk (a cell:
 NO_PHOTO = ""               # (prebuild_geo's answer for a tile short of its rock's photo alone: blockworker.NO_PHOTO)
 
 
+PHOTO_WHY = "the cliffs' colour photo: "        # (Short's reasons: the photo's own step,
+GREY_WHY = "a cliff without its colour photo"   # ... and each wall that waits for it)
+
+
 def unavailable_msg(n, why=""):
     """The done area's note when n of its items could not be downloaded (MAX_FAILED_PASSES); why: the commonest
     reason (reason())."""
@@ -617,8 +621,8 @@ class Areas:
             if not isinstance(err, netfetch.PolicyDenied) and (getattr(e, "deferred", False) or isinstance(
                     err, (netfetch.Deferred, netfetch.RateLimited, netfetch.Offline, netfetch.BudgetExceeded))):
                 raise
-            raise Short(f"the cliffs' colour photo: {reason(err)}") from e
-        raise Short("the cliffs' colour photo: not readable")
+            raise Short(f"{PHOTO_WHY}{reason(err)}") from e
+        raise Short(PHOTO_WHY + "not readable")
 
     def _wall_waits(self, gx, gy):
         """Is a photo tile that geotile (gx, gy)'s rock reads still to come?"""
@@ -1265,6 +1269,9 @@ class Areas:
                 a["state"], a["msg"] = "queued", f"{what} ({why}): trying again in {_mins(wait)}"
                 a["retry_at"] = time.monotonic() + wait
             else:
+                if any(w.startswith(PHOTO_WHY) for w in a.get("_why") or {}):
+                    short -= a["_why"].pop(GREY_WHY, 0)     # (the photo is counted: not each wall it left grey too)
+                    why = self._why(a)
                 a["unavailable"], a["why"] = failed + short, why if failed or short else ""
                 a["complete"], a["state"], a["done"] = True, "done", a["total"]
                 a["valid"], a["_checked"] = stamp or "", True
@@ -1408,7 +1415,7 @@ class Areas:
             k = NO_PHOTO if st in grey and self._wall_waits(st[2], st[3]) else self.s.prebuild_geo(st[2], st[3])
             if k == NO_PHOTO:
                 grey.add(st)
-                raise Short("a cliff without its colour photo")
+                raise Short(GREY_WHY)
             if k is None:
                 raise RuntimeError("geotile content not complete")     # (a failed item: the next pass tries again)
             with self.world_lock:
