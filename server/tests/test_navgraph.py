@@ -1798,6 +1798,17 @@ class RulesTest(unittest.TestCase):
         self.assertAlmostEqual(kmh(roads.Spec(6.0, "paved", True, "residential", False)), 50.0)
         self.assertLess(kmh(roads.Spec(4.0, "paved", True, "service", False)), 25.0)
 
+    def test_slovak_defaults_are_the_law(self):
+        """Act 8/2009 Z. z. § 16: 50 km/h urban, 90 km/h rural, 130 km/h motorway."""
+        class F:
+            rules = {}
+        kmh = lambda spec: navgraph.road_mph(F, 0, spec, mph=False, country="SK") * 1.609344    # noqa: E731
+        self.assertAlmostEqual(kmh(roads.Spec(11.0, "paved", False, "motorway", True)), 130.0)
+        self.assertAlmostEqual(kmh(roads.Spec(9.0, "paved", False, "primary", False)), 90.0)
+        self.assertAlmostEqual(kmh(roads.Spec(6.0, "paved", False, "unclassified", False)), 90.0)
+        self.assertAlmostEqual(kmh(roads.Spec(9.0, "paved", True, "primary", False)), 50.0)
+        self.assertAlmostEqual(kmh(roads.Spec(6.0, "paved", True, "residential", False)), 50.0)
+
     def test_german_zone_roads_drive_the_zones_limit(self):
         """A road of a German zone without a mapped limit drives the zone's (its 274.1's) with the German junction
         signs on; off, or with a mapped limit, as before."""

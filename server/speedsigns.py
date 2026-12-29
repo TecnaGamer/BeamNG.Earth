@@ -53,7 +53,7 @@ C31_MOUNT_RURAL, C31_MOUNT_TOWN, C31_MIN_GROUND = 1.52, 2.0, 1.2
 # B-33 (poland_mesh): the road sign atlas's cells speed.pl_<value> (sign_roles.json), drawn by tools/build_sign_atlas.py
 # in the regulation's own digits (Dz.U. 2019 poz. 2311 zał. 1 rys. 9.2.41); 20 to 140 km/h, to 10 (pkt 3.2.34)
 B33_MIN, B33_MAX = 20.0, 140.0
-LAWS = {"BE", "BG"} # the countries whose limits by law the signs post where none is mapped (navgraph.road_mph; as SE's)
+LAWS = {"BE", "BG", "SK"} # the countries whose limits by law the signs post where none is mapped (navgraph.road_mph; as SE's)
 _lock = threading.Lock()
 
 

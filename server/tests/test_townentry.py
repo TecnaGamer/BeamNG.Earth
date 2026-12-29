@@ -835,6 +835,21 @@ class NorthAndBalkansTest(unittest.TestCase):
         for strip in (exit_arr[:m + b, :], exit_arr[h - m - b:, :], exit_arr[:, :m + b], exit_arr[:, w - m - b:]):
             self.assertFalse((strip == ts.FACE_RED).all(axis=2).any())
 
+    def test_slovakia_town_sign_uppercase_diacritics_and_exit_bar(self):
+        """Slovakia's 305 / 306 signs render uppercase names with Slovak diacritics using the bundled UTF-8 font."""
+        self.assertTrue(ts.PLAINS["SK"].upper)
+        entry = ts.face_image("Žilina", ts.G_ENTRY, country="SK")
+        exit_ = ts.face_image("Žilina", ts.G_EXIT, country="SK")
+        expected_size = (round(ts.plate_w("SK") * ts.FACE_PX_PER_M), round(ts.PLATE_H * ts.FACE_PX_PER_M))
+        self.assertEqual(entry.size, expected_size)
+        self.assertEqual(exit_.size, expected_size)
+        entry_arr, exit_arr = np.asarray(entry), np.asarray(exit_)
+        self.assertFalse((entry_arr == ts.FACE_RED).all(axis=2).any())
+        self.assertTrue((exit_arr == ts.FACE_RED).all(axis=2).any())
+        sample = "áäčďéíĺľňóôŕšťúýžÁÄČĎÉÍĹĽŇÓÔŔŠŤÚÝŽ"
+        font = ts._sk_font(36)
+        self.assertIsNotNone(font.getbbox(sample))
+
     def test_seats_and_neighbours_signs(self):
         """A bashkia's, an opština's, a Kosovar komuna's seat (one of its names); Andorra's, Liechtenstein's and San
         Marino's signs their neighbours'; Moldova's name on its white band."""

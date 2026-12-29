@@ -49,7 +49,16 @@
                     "info.motorway", "info.motorway_end", "info.living_street", "info.living_street_end", "info.oneway",
                     "warn.narrow_both", "warn.side_right", "warn.side_left", "info.tunnel", "mand.bicycle",
                     "info.bus_stop", "info.parking"],
-           "order": ["priority", "warning", "prohibition", "mandatory", "information"]}
+           "order": ["priority", "warning", "prohibition", "mandatory", "information"]},
+    "SK": {"_": "SK (Vyhláška MV SR č. 30/2020 Z. z. o dopravnom značení): white warning field, Vienna Convention shapes on vienna_w (shared atlas). Give way (201/P1), Stop (202/P2), No entry (230/B2), Priority road (302/P8), Motorway (309/310), Expressway/Road for motor vehicles (311/312), etc. Lateral, mount, gap_m, max_on_pole and group order follow CZ defaults pending verification against the primary Slovak Decree 30/2020 Z. z. text.",
+           "atlas": "vienna_w", "lateral": [0.5, 1.2], "mount": [2.2, 1.5], "gap_m": [10, 20], "max_on_pole": 3,
+           "only": ["prio.give_way", "prio.stop", "reg.no_entry", "info.dead_end", "info.crossing_right",
+                    "warn.curve_right", "warn.curve_left", "warn.double_right", "warn.double_left",
+                    "warn.roundabout", "mand.roundabout", "warn.signals", "info.motorway", "info.motorway_end",
+                    "info.living_street", "info.living_street_end", "info.oneway", "warn.narrow_both",
+                    "warn.side_right", "warn.side_left", "info.tunnel", "mand.bicycle", "info.bus_stop",
+                    "info.parking"],
+           "order": ["warning", "priority", "information", "prohibition", "mandatory"]}
   },
   "rules": ["reg.no_entry", "info.dead_end", "info.crossing_right", "warn.curve_right", "warn.curve_left",
             "warn.double_right", "warn.double_left", "warn.roundabout", "mand.roundabout", "warn.signals",
