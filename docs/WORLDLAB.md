@@ -240,7 +240,7 @@ the `pack` check says what was wanted. Make it again.
 **A pack from someone else** is checked before the server sees it: its paths against `RULES`, its files against their
 sizes, limits and hashes. That shows that it is whole, not who made it or that its credits are right: compare the SHA-256
 of the file with the one its maker gave. The map's own packed formats have no limit on what they unpack to, so a pack made
-to do harm could still fill the memory.
+to do harm could still fill the memory, or keep the server busy until `--timeout`.
 
 Do not commit a pack. Its size is about 150 MB for 8 km. Where packs are published is the maintainer's decision, and
 whoever publishes one passes on the map data. The credits and licence texts are in it. `pack` says what is left to do
