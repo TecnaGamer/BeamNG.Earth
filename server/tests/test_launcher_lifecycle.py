@@ -2164,6 +2164,33 @@ class InstallIdentityTest(unittest.TestCase):
                         self.assertEqual(argv[1], F262, argv)
 
 
+class NativeModuleMissingTest(unittest.TestCase):
+    """The launcher's texts and folders come from the native module: without it the start ends with a plain message."""
+
+    def test_message_without_the_module(self):
+        import fast
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(fast, "_ef", None), \
+                mock.patch.object(launcher, "data_dir", return_value=d), \
+                mock.patch.object(launcher, "windows_console"), mock.patch.object(launcher, "pause"), \
+                mock.patch.object(launcher.shutil, "which", return_value=None), \
+                mock.patch.object(launcher, "configure_locale") as locale, \
+                mock.patch.object(launcher, "tee_log"), mock.patch.object(launcher, "run") as run, \
+                mock.patch.object(launcher, "_out") as out, mock.patch.object(sys, "argv", ["launcher.py"]):
+            with self.assertRaises(SystemExit) as stop:
+                launcher.main()
+            with open(os.path.join(d, "logs", "launcher.log"), encoding="utf-8") as f:
+                log = f.read()
+        self.assertEqual(stop.exception.code, 1)
+        locale.assert_not_called()
+        run.assert_not_called()
+        for text in (out.call_args[0][0], log):
+            self.assertIn("install BeamNG.Earth again", text)
+            self.assertIn("none was loaded", text)
+
+    def test_no_problem_with_it(self):
+        self.assertIsNone(launcher.native_problem())
+
+
 class SpawnSitesTest(unittest.TestCase):
     """tq262 (ported unchanged from skypatch-delete-r12 in the r13 own pass; dev 6de4fa08e has the same spawn sites,
     so KNOWN needed no change): a source-level inventory beside the Popen-boundary route tests. Every process spawn
@@ -2202,6 +2229,7 @@ class SpawnSitesTest(unittest.TestCase):
         ("launcher.py", "direct_start", "_spawn_native_game"): (1, "native Linux game, --launch direct (flagged)"),
         ("launcher.py", "game_launcher_running", "subprocess.run"): (1, "process list"),
         ("launcher.py", "open_terminal", "subprocess.Popen"): (1, "a terminal running the launcher again"),
+        ("launcher.py", "stop_without_native", "subprocess.run"): (1, "kdialog / zenity: the native module is missing"),
         ("launcher.py", "hand_over", "subprocess.Popen"): (1, "the updated launcher"),
         ("launcher.py", "start_replaced", "subprocess.Popen"): (1, "the replaced launcher"),
         ("launcher.py", "_fork_parent_pid", "from multiprocessing import"): (1, "multiprocessing.spawn.is_forking: reads argv, starts nothing (ram-report-v2's spawned_child, met at the friday merge)"),
