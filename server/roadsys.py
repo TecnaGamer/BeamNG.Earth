@@ -2006,23 +2006,6 @@ def _ends_from(frame, cell_fn, keys, reg, sources=None, snapshot=None):
 END_CONTEXT_M = 166.0
 
 
-def _settle_ranges(cell_fn, keys, layers):
-    """Cells keys' level ranges finished, by this thread or the one making them, before they are read. Read meanwhile
-    they count as short, and a tile whose ends' skews are short keeps the old decks for the whole session: nothing builds
-    a tile again that was sent (Fort Pitt, GitHub #896)."""
-    import pools
-    import roads
-    got = []
-    for k in keys:
-        try:
-            got.append(_road_layer(cell_fn, k, layers))
-        except pools.Abandoned:
-            raise
-        except Exception:               # (_ends_from reads it again and says so)
-            pass
-    roads.ranges_settled([f for f in got if f is not None and len(f)])
-
-
 def tile_skews(frame, cell_fn, box, match_boxes=None, inputs=None, layers=None):
     """Resolve the kernel's end matches directly from their bounded road and crossing data."""
     import mapcells
@@ -2036,7 +2019,6 @@ def tile_skews(frame, cell_fn, box, match_boxes=None, inputs=None, layers=None):
             if not len(regions):
                 continue
             region = (*regions[:, :2].min(axis=0), *regions[:, 2:].max(axis=0))
-            _settle_ranges(cell_fn, keys, layers)
             ends = _ends_from(frame, cell_fn, keys, region, snapshot=layers)
             if ends is None or any(_provisional(layers.get(k)) for k in keys):
                 return None         # (tq335: no skews from a provisional layer; _road_layer faulted the build)
