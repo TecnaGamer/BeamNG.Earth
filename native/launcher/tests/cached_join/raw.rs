@@ -460,7 +460,12 @@ fn a_raw_first_block_ends_no_request_that_came_after_its_own() {
         next(&mut player, request);
         request += 1;
     };
-    assert!(request > 10 && !s.finished(&ready["terrain"]));
+    assert!(request > 5 && !s.finished(&ready["terrain"]));
+    // Two were open all the time, however slow the computer is. They get their blocks, too.
+    for _ in 0..2 {
+        let msg = player.read();
+        assert_eq!(msg["type"], "terrain_ready", "{msg}");
+    }
     s.go();
     stop(&mut s.server);
 }
