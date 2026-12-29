@@ -316,6 +316,7 @@ class GeotileWaitsTest(unittest.TestCase):
             short.append(("c", *cell))
             self.assertTrue(s.late_waits(("g", *tile)))
             s.late_pool = s.mapdata = object()
+            s.late_own = s.make_late_pool = None
             self.assertIsNone(s.late_build(("g", *tile)), "not a try")
             done.add("%d_%d_%d" % cell)
             self.assertFalse(s.late_waits(("g", *tile)))

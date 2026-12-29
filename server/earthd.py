@@ -1973,6 +1973,8 @@ class Server:
         self.late_builds = {}           # block key -> (its late builds so far, time.monotonic() of the last)
         self.late = None                # latework.LateWork (start_late: road content built short, built again later)
         self.late_pool = None
+        self.make_late_pool = None      # () -> a late pool of one process, where none is kept (main_async: compact)
+        self.late_own = None            # that pool while one runs (late_open): the late builds' alone, no live job's
         # the settings page's "Restart world server" (srvrestart.py): the start-time values of the settings read only
         # at a start (hello.startSettings; main), whether a supervisor starts this server again (hello.restartable), and
         # main_async's stop (set by request_restart)
@@ -3811,14 +3813,36 @@ class Server:
 
     def start_late(self, pool):
         """What a session built short (road geotiles' content, map cells' plans) built again in pool once its lidar is
-        in (latework.py)."""
+        in (latework.py). pool None: a process started for it when needed (make_late_pool, late_open)."""
         import roadz
         self.late_pool = pool
         self.late = latework.LateWork(self.late_build, self.late_kept, Server.late_cells, roadz.PROVIDER,
-                                      getattr(pool, "workers", 1), self.late_scan, self.late_idle)
+                                      getattr(pool, "workers", 1), self.late_scan, self.late_idle,
+                                      rest=None if pool is not None else self.late_close, blind_ok=pool is not None)
         if roadz.PROVIDER is not None:
             roadz.PROVIDER.lidar_in = self.late.lidar_in
         self.late.start()
+
+    def late_open(self):
+        """The late builds' pool: the one kept, else its own (make_late_pool), started now when the server's memory
+        limit and the computer's free memory leave room; None: not now. The late-work thread (one without a kept pool)."""
+        if self.late_pool is not None or self.late_own is not None or self.make_late_pool is None:
+            return self.late_pool or self.late_own
+        import budget
+        free = budget.free_gb()
+        if not poolsmod.burst_fits("late", 1) or (free is not None and free < LATE_FREE_GB):
+            log.debug("late work: no room for its process (%s GB free)", free)
+            return None
+        self.late_own = self.make_late_pool()
+        log.info("late work: its process started")
+        return self.late_own
+
+    def late_close(self):
+        """Nothing was built for latework.LATE_CLOSE_S: late_open's process goes, its memory with it."""
+        pool, self.late_own = self.late_own, None
+        if pool is not None:
+            pool.shutdown(wait=False, cancel_futures=True)
+            log.info("late work: its process closed")
 
     def late_cars(self):
         """The cars' places [(lat, lon)], None for one that is not known: a game between two places, no pose since its
@@ -3986,24 +4010,27 @@ class Server:
     def late_build(self, item):
         """latework's build of an item in the late pool (its own plan and lidar-decision run, the lidar waited for):
         True when kept, False when still short, None when it could not run (or not yet: late_waits)."""
-        if self.late_pool is None or self.mapdata is None or (item[0] == "g" and Server.late_waits(self, item)):
+        if self.mapdata is None or (item[0] == "g" and Server.late_waits(self, item)):
+            return None
+        pool = Server.late_open(self)
+        if pool is None:
             return None
         if item[0] == "g":
             gx, gy = item[1], item[2]
             lh, mph, buried, lamps, country, gzoom = self.geo_rules(gx, gy)
-            fut = self.late_pool.submit(
+            fut = pool.submit(
                 blockworker.prebuild_geo, gx, gy, gzoom, os.path.join(self.root, "late_scratch"), self.buildings, lh,
                 mph, self.gas_stations, buried, lamps, country, "/temp/beamngEarth/late_scratch",
                 pole_profile=Server.pole_profile(self), wait_gaps=True, de_junctions=designsmod.enabled(self.dej_on),
                 towns_on=Server.towns_enabled(self), wear=Server.wear_arg(self))
         else:
-            fut = self.late_pool.submit(blockworker.late_plan, *item[1:4])
+            fut = pool.submit(blockworker.late_plan, *item[1:4])
         try:
             got = poolsmod.result_running(fut, self.LATE_TIMEOUT_S)
         except concurrent.futures.TimeoutError:
             log.warning("late work: %s: no answer in %.0f s", latework._name(item), self.LATE_TIMEOUT_S)
-            if hasattr(self.late_pool, "recycle"):
-                self.late_pool.recycle(f"late {latework._name(item)} hung", fut=fut)
+            if hasattr(pool, "recycle"):
+                pool.recycle(f"late {latework._name(item)} hung", fut=fut)
             return None
         except Exception as e:
             log.info("late work: %s: %s: %s", latework._name(item), type(e).__name__, e)
@@ -15149,15 +15176,18 @@ async def main_async(args, restart=None):
             initargs=(args.cache_dir, args.offline, True, args.grading == "on", args.road_widths == "on",
                       args.surface == "on", None, logging.getLogger().level,
                       airports_run, args.sea == "on", NICE_FAR_BUILDINGS, roadsmod.ROADS_IN_GROUND))
-    late_pool = None
-    if road_pool is not None and not compact and latework.ON and revisitmod.ON:
+    late_pool = make_late_pool = None
+    if road_pool is not None and latework.ON and revisitmod.ON:
         # road content built short, built again once its lidar is in (latework.py): the lowest priority
-        late_pool = poolsmod.RespawningPool(
-            "late", latework.processes(), mp_context=ctx, initializer=blockworker.init_late,
-            initargs=(args.cache_dir, args.offline, True, args.grading == "on", args.road_widths == "on",
-                      args.surface == "on", None, logging.getLogger().level,
-                      airports_run, args.sea == "on", NICE_LATE, roadsmod.ROADS_IN_GROUND,
-                      args.gas_stations == "on", args.regional_poles))
+        def make_late_pool(n=1):
+            return poolsmod.RespawningPool(
+                "late", n, mp_context=ctx, initializer=blockworker.init_late,
+                initargs=(args.cache_dir, args.offline, True, args.grading == "on", args.road_widths == "on",
+                          args.surface == "on", None, logging.getLogger().level,
+                          airports_run, args.sea == "on", NICE_LATE, roadsmod.ROADS_IN_GROUND,
+                          args.gas_stations == "on", args.regional_poles))
+        if not compact:             # (compact: one process, only while it has something to build: Server.late_open)
+            late_pool = make_late_pool(latework.processes())
     log.info("startup: preparing world folders and services")
     server = Server(args.user_dir, args.cache_dir, max(args.workers, getattr(args, "far_max", args.workers)), kfun, args.hysteresis,
                     args.far_radius, fmt,
@@ -15196,7 +15226,8 @@ async def main_async(args, restart=None):
         if roadstatemod.enabled():      # (the local road state L1: the road skins' snow and wet look per road geotile)
             server.roadstate = roadstatemod.RoadState(server.snow, server.dem, surface=server.surface)
             log.info("local road state on (field %s)", roadstatemod.FIELD or "real")
-    if late_pool is not None:
+    if make_late_pool is not None:
+        server.make_late_pool = make_late_pool
         server.start_late(late_pool)
     if budget.TREE_MB or budget.LOW_FREE_GB:    # (this process's own caches: dropped by the free memory / the budget)
         import rangeread
@@ -15834,6 +15865,9 @@ FAST_POOL_MAX = 24          # ... and at most this many
 FAST_POOL_FREE_GB = 1.5     # ... and one per this much of the memory free when it starts (the game, paused, keeps its
                             # own; sized from the total alone, a 32 GB PC with the game and the normal road pool running
                             # could be pushed into swap: PR #773's merge review, 2026-11-06)
+
+
+LATE_FREE_GB = 2.0          # GB free on the computer below which no late process is started (Server.late_open)
 
 
 def fast_pool_size(cpus=None, gb=None, free=None):

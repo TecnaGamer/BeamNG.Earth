@@ -23,6 +23,9 @@ session, however often it is noted again. A build made while the lidar of one of
 those tries: one such build at most, then the item waits (LATE_DOWN_S between looks, no build, no request of its own)
 until one of the failed cells is in (lidar_in: the prefetch read it after all), which also gives an item given up
 before its tries back. A cell comes in once a session, so an item's builds stay bounded with the source down for good.
+A computer whose memory is short (earthd's compact: under 20 GB) keeps no late process: one is started when an item is
+ready and there is room for it (Server.late_open), and goes once nothing was built for LATE_CLOSE_S (rest); an item whose
+lidar failed waits for it there, with no build without it (blind_ok).
 BNGE_LATE=off: none. Glue only: the builds are the road processes' own code."""
 import logging
 import math
@@ -40,6 +43,7 @@ LATE_PAD_M = 300.0          # m round a geotile whose cells' lidar is waited for
 LATE_POLL_S = 2.0           # s between looks when nothing is due
 LATE_WAIT_S = 5.0           # s before a geotile whose lidar is not in yet is looked at again
 LATE_DOWN_S = 15.0          # s between looks at an item whose lidar failed (built without it once already)
+LATE_CLOSE_S = 30.0         # s without a build before a late process started for one is let go (rest)
 LATE_MAX = 600              # items queued at most (the nearest kept), and items whose tries are remembered
 LATE_SCAN_S = 10.0          # s between looks for the run's plan cells made short (scan)
 CELL_FIRST_M = 500.0        # m: a cell's plans before a geotile this much nearer (the blocks and tiles read them)
@@ -65,9 +69,12 @@ class LateWork:
     whose prefetch state says when they are in; scan() -> items to note (the run's plan cells made short), asked
     every LATE_SCAN_S."""
 
-    def __init__(self, build, kept, cells, lidar=None, workers=1, scan=None, idle=None):
+    def __init__(self, build, kept, cells, lidar=None, workers=1, scan=None, idle=None, rest=None, blind_ok=True):
         self.build, self.kept, self.cells, self.lidar, self.scan = build, kept, cells, lidar, scan
         self.idle = idle            # () -> bool: the live work leaves room (no build started meanwhile otherwise)
+        self.rest = rest            # () : nothing was built for LATE_CLOSE_S (once after the last build), or None
+        self.blind_ok = blind_ok    # an item whose lidar failed is built once without it
+        self.built = None           # time.monotonic() of the last build's end (None: rest told, or none yet)
         self.where = None           # item -> m from the player (the server's latest focus), or None
         self.q = {}                 # item -> [tries, not before (monotonic)]
         self.tried = {}             # item -> its short builds this session, latest last (gone once kept)
@@ -214,8 +221,20 @@ class LateWork:
                 best = k
         return best
 
+    def _maybe_rest(self):
+        with self.cv:
+            if (self.rest is None or self.built is None or self.busy
+                    or time.monotonic() - self.built < LATE_CLOSE_S):
+                return
+            self.built = None
+        try:
+            self.rest()
+        except Exception as e:
+            log.debug("late work: rest: %s: %s", type(e).__name__, e)
+
     def _loop(self):
         while not self.stop:
+            self._maybe_rest()
             self._scan()
             try:
                 room = self.idle is None or self.idle()
@@ -242,7 +261,8 @@ class LateWork:
         """Look at geotile k (tries builds so far): waits on, already kept, or built (outside the lock)."""
         try:
             failed = self._failed(k)
-            down = bool(failed) and k in self.blind and self.blind[k] <= failed    # (nothing new since that build)
+            down = bool(failed) and (not self.blind_ok or (
+                k in self.blind and self.blind[k] <= failed))       # (nothing new since that build)
             if failed is None or down:
                 with self.cv:
                     if k in self.q:
@@ -257,8 +277,11 @@ class LateWork:
                         self.stats["already"] += 1
                 return
             t0 = time.monotonic()
-            ok = self.build(k)
-            took = time.monotonic() - t0
+            try:
+                ok = self.build(k)
+            finally:
+                self.built = time.monotonic()
+            took = self.built - t0
         except Exception as e:      # (tried again later)
             log.debug("late work: geotile %s: %s: %s", k, type(e).__name__, e)
             ok, took, failed = False, 0.0, None

@@ -1,9 +1,11 @@
 """earthd.Server.late_publish: the server's plan store exchanged whole while its threads read it."""
+import concurrent.futures
 import os
 import shutil
 import sys
 import tempfile
 import threading
+import time
 import types
 import unittest
 from pathlib import Path
@@ -15,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import blockworker  # noqa: E402
 import earthd  # noqa: E402
 import grading  # noqa: E402
+import latework  # noqa: E402
 import plancache  # noqa: E402
 from test_grading import FakeMD  # noqa: E402
 from test_roads import features, FRAME  # noqa: E402
@@ -82,6 +85,77 @@ class SwapTest(unittest.TestCase):
             self.assertNotIn("chain_stores", s.__dict__)
             with open(blockworker.late_file(tmp)) as f:
                 self.assertEqual(len(f.read().split()), 40)
+
+
+class OwnProcessTest(unittest.TestCase):
+    """Server.late_open / late_close: no late process kept (under 20 GB), one while there is something to build."""
+
+    def server(self):
+        s = earthd.Server.__new__(earthd.Server)
+        s.late_pool = s.late_own = s.road_pool = None
+        s.anchors_preparing, s.late_lock, s.late_log, s.late_on = 0, threading.Lock(), [], False
+        s.mapdata, self.made, self.shut, self.jobs = object(), [], [], []
+
+        def submit(fn, *a):
+            self.jobs.append(a)
+            f = concurrent.futures.Future()
+            f.set_running_or_notify_cancel()
+            f.set_result([])
+            return f
+
+        def make():
+            self.made.append(1)
+            return types.SimpleNamespace(submit=submit, shutdown=lambda **k: self.shut.append(k))
+        s.make_late_pool = make
+        return s
+
+    def wait(self, cond):
+        for _ in range(500):
+            if cond():
+                return True
+            time.sleep(0.01)
+        return False
+
+    def test_started_once_for_the_ready_and_let_go(self):
+        s, state = self.server(), {}
+        lidar = types.SimpleNamespace(lidar_wanted=lambda c: True, lidar_on_disk=lambda c: state.get(c) == "done",
+                                      prefetch_state=state.get, prefetch=lambda cs: None)
+        a, b, down = ("c", 14, 1, 1), ("c", 14, 2, 2), ("c", 14, 3, 3)
+        state.update({a[1:]: "done", b[1:]: "done", down[1:]: "failed"})
+        with mock.patch.object(latework, "LATE_CLOSE_S", 0.2), mock.patch.object(latework, "LATE_POLL_S", 0.01), \
+                mock.patch.object(earthd.poolsmod, "burst_fits", lambda n, k: self.room), \
+                mock.patch("budget.free_gb", lambda: 8.0), mock.patch.object(latework, "LATE_RETRY_S", 0.05):
+            self.room = False
+            w = latework.LateWork(s.late_build, s.late_kept, lambda i: [i[1:]], lidar, 1, None, s.late_idle,
+                                  rest=s.late_close, blind_ok=False)
+            try:
+                w.note_item(down)
+                w.note_item(a)
+                time.sleep(0.2)
+                self.assertEqual((self.made, self.jobs), ([], []), "no room")
+                self.room = True
+                w.note_item(b)
+                self.assertTrue(self.wait(lambda: self.shut))
+                self.assertEqual((len(self.made), sorted(self.jobs)), (1, [a[1:], b[1:]]))
+                self.assertEqual(list(w.q), [down], "waits for its lidar, no build without it")
+                self.assertIsNone(s.late_own)
+                self.assertEqual(len(s.late_log), 2)
+                state[down[1:]] = "done"
+                w.lidar_in(down[1:])
+                w.q[down][1] = 0.0
+                self.assertTrue(self.wait(lambda: len(self.shut) == 2))
+                self.assertEqual((len(self.made), len(self.jobs)), (2, 3))
+            finally:
+                w.stop = True
+
+    def test_a_kept_pool_is_used_and_little_free_memory_starts_none(self):
+        s = self.server()
+        with mock.patch.object(earthd.poolsmod, "burst_fits", lambda n, k: True):
+            with mock.patch("budget.free_gb", lambda: 1.0):
+                self.assertIsNone(s.late_open())
+            s.late_pool = pool = object()
+            self.assertIs(s.late_open(), pool)
+        self.assertEqual(self.made, [])
 
 
 if __name__ == "__main__":
