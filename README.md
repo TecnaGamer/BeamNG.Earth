@@ -81,7 +81,10 @@ Before sending code, read [CONTRIBUTING.md](https://github.com/TecnaGamer/BeamNG
   spaced as real street lamps are (North American design standards there, OpenStreetMap's mapped lamps elsewhere),
   and lit highways in towns and their ramps. Street lamps mapped in OpenStreetMap stand where they are mapped, as the
   post their mount names (high masts, straight masts, double arms), their arms toward the road
-  (`BNE_MAPPED_LAMPS=off` leaves them out).
+  (`BNE_MAPPED_LAMPS=off` leaves them out). In Hong Kong the Highways Department's lamp posts stand where the department has them
+  (OpenStreetMap has few there), as ordinary posts with their arms toward the road: one the road's carriageway covers
+  moves to its edge (or to the middle of a narrow median, or the far edge, where the near one is taken), one with no road within 40 m and ones on flyovers and in tunnels are left out; downloaded per map
+  cell in the background beside the map data, about 150 KB a cell, once (`BNE_HK_LAMPS=off` turns it off).
 - Buildings from Overture / OpenStreetMap with regional styles (US siding and brick, Alpine chalets, Nordic
   wood, Mediterranean stucco, East Asian and Latin American looks), real heights, roofs, windows, shopfronts,
   porches, churches with steeples, glass towers. Roof shapes mapped on building parts are kept and sloped along their
@@ -116,6 +119,8 @@ Before sending code, read [CONTRIBUTING.md](https://github.com/TecnaGamer/BeamNG
   crossings and name boards (`BNE_RAILSTATIONS=off` turns them off). The catenary runs on through way joints and
   switches, with portals over three tracks or more, droppers and per-class wire materials. Opt-in: a physics
   collider at the rails for riding them (Settings > Experimental > Solid railway rails, or `BNE_RAIL_COLLIDE=on`) and rail tunnels as tubes (Settings > Experimental > Railway tunnels, or `BNE_RAIL_TUNNELS=on`).
+- Real bus lines (from OpenStreetMap): **Bus lines** in the radial menu's Other ring lists the ones near you; the city bus
+  shows the line and its next stops on its signs, the GPS follows the stops, and served and missed stops are counted.
 - Gas stations with pumps, canopies and forecourts in the region's style, where the stock refuel prompt fills the
   tank.
 - Golf courses: mapped greens, fairways, rough and bunkers painted into the ground, and a flag at each mapped hole
@@ -216,8 +221,12 @@ Before sending code, read [CONTRIBUTING.md](https://github.com/TecnaGamer/BeamNG
   rained (the same for everyone in multiplayer with the host's weather), with no water film in tunnels.
   An experimental "Weather sounds: Live" setting has the app make the thunder live (the rain stays the pre-recorded
   loops for now), through your default audio device at the game's volume, with the pre-recorded sounds as the fallback.
-- **Seasons**: the photos' colours and the trees' leaves follow the time of year (autumn colours, bare
-  trees in winter where the photos were taken leaf-off).
+- **Seasons** follow the real date by default. In **Settings > World > Season date**, choose **Manual** and
+  pick a month and day to see how the trees, grass and ground colours change. Choose **Real time** to follow
+  today's date again. Select **Restart world server** to apply either change while the game stays open.
+  The global forest type map helps keep conifers sparse in deciduous woodland. Winter reveals more of the
+  branches on trees that shed their leaves. Try July, late October and January in a temperate northern forest.
+  The date leaves the time of day, weather and snow alone, so real snow can still cover the grass.
 - **Real gravity**: the WGS84 gravity for your latitude and altitude plus the EGM2008 local anomalies, so
   gravity really is weaker on a mountain or at the equator.
 
@@ -242,6 +251,10 @@ Before sending code, read [CONTRIBUTING.md](https://github.com/TecnaGamer/BeamNG
   joined to the map's outlines, where the map itself does not say (Aix-en-Provence's old town: 4 000 of 4 800
   buildings measured, tiled pitched roofs instead of predicted flat blocks). Downloaded per map cell in the background
   beside the map data, about 0.1-0.6 MB once; `BNE_BDTOPO=off` turns it off.
+- Measured buildings in Hong Kong: each building part's height above the ground and storeys come from the Lands
+  Department's Building layer and are joined to the map's outlines where the map itself does not say (towers of
+  200 m that were drawn 4 m tall; a tower on a podium is measured from the ground under the podium). Downloaded per
+  map cell in the background beside the map data, up to 0.8 MB once; `BNE_HK_BUILDINGS=off` turns it off.
 - Measured massing in New York City: the setbacks, wedding-cake towers and crowns of the city's 3-D Building Model
   (NYC Open Data, 2014) as building parts on the map's outlines, downloaded per map cell from BeamNG.Earth's data site
   (`BNE_NYC_MASSING=off` turns it off). Rooftop water tanks on the city's mid-rise roofs use the stock water-tower model.
@@ -333,6 +346,8 @@ Before sending code, read [CONTRIBUTING.md](https://github.com/TecnaGamer/BeamNG
   search box do the same in one click. Ctrl+V pastes into the search and the other text boxes. Works with a controller,
   laid out like the stock map. Layers > **Highways** (off by default) draws the US Interstates and US routes with their
   shields while zoomed out, so you can see which highways a GPS route takes (closer in, Roads & labels shows every road).
+  Layers > **Roads driven tracker** (on by default): tracks where you have driven on the map with a glowing cyan
+  line and keeps a persistent exploration odometer across sessions; a dynamic map scale bar (metric / imperial) shows real-world distance.
 - **3D map** (experimental): a Google Earth style view in the game itself. Fly up from your car to see the whole
   globe with its photos, search for places, pick a spot with a click, set a GPS route or teleport there; its compass
   needle turns with the view. The map key opens the 2D or 3D map, whichever you used last, and each has a button for
@@ -367,7 +382,9 @@ Before sending code, read [CONTRIBUTING.md](https://github.com/TecnaGamer/BeamNG
   **+ Stop**; neither is offered before a destination is set) adds up to 10 stops before the destination; the GPS box lists them numbered, in the order driven, and
   can move, remove or clear them. The GPS goes to each stop in turn like a destination (distance and time are to the
   next stop; Autodrive should stop at each one; unit-tested only so far); a stop you arrive at leaves the list; a destination set on either map keeps the stops, while the radial menu's **Nearest station** replaces the destination and empties them, and **Clear stops** keeps the destination.
-- **Autodrive**: the car drives itself along the GPS route (in lane, legal speed, minding traffic).
+- **Autodrive**: the car drives itself along the GPS route (in lane, legal speed, minding traffic). While it is on, the
+  buttons under the GPS box on either map make it cruise faster or slower than each road's limit, in steps of 5 mph
+  (10 km/h with metric units); it should still brake for bends, traffic and stops. The choice is kept.
 - Saved places and recent places; "Where you left off" in the level select puts you back where you last drove (it
   is saved as you drive, at teleports and when the game closes).
 
@@ -654,7 +671,7 @@ docstring; for the .exe run `tools/build_bootloader.py` first: a bootloader buil
 false positives); GitHub Actions (`.github/workflows/release.yml`) builds both and publishes the release `v<VERSION>`
 whenever `main` gets a `VERSION` without one. Release zip of the source: `python3 tools/package.py`.
 
-BeamNG.Earth can follow any of the 13 official BeamNG.drive interface languages. Each language's catalog covers all 1,210 shared keys of the in-game interface and the launcher; anything missing falls back to English. The launcher follows the system language (`--language pl-PL` or `BNE_LANGUAGE=pl-PL` chooses another). The Add-ons page is still in English. [Localization guide](docs/LOCALIZATION.md)
+BeamNG.Earth can follow any of the 13 official BeamNG.drive interface languages, and Ukrainian and Czech (most texts; the rest in English). Each of the 13 catalogs covers all 1,260 shared keys of the in-game interface and the launcher; anything missing falls back to English. The launcher follows the language chosen in the game's options, else the system language (`--language pl-PL` or `BNE_LANGUAGE=pl-PL` chooses another). The Add-ons page is still in English. [Localization guide](docs/LOCALIZATION.md)
 
 Tests: `cd server && python3 -m unittest discover -s tests -t tests` and
 `cd mod/tests && for f in test_*.lua; do luajit $f; done` (no luajit: `pip install lupa`, then
@@ -784,11 +801,12 @@ would be sent, with the files to read, and nothing is sent until you click **Sen
 
 User names, home folders, e-mail and IP addresses are removed from all of it, also from the copy kept on your
 computer. Reports are sent **privately** to the BeamNG.Earth developers (the project's own server,
-`earth.tgforever.net`) and are **not published**; they are kept 90 days. A random install id (no name or account)
-goes with each report so reports from one computer can be told apart. Sending is your choice each time, so it works
-with the usage statistics off too. The send runs in the background, is retried, and a report not sent yet goes at the
-next start; the window then shows a short report id (like `K7QD-3M9X`) to quote on Discord or GitHub. **Open GitHub
-issue page** still opens a ready-to-post public issue if you prefer that. Details: [TELEMETRY.md](TELEMETRY.md#reports-you-send).
+`earth.tgforever.net`) and are **not published**; they are kept 90 days. The developers read them with the help of AI
+tools, including cloud-hosted ones. A random install id (no name or account) goes with each report so reports from one
+computer can be told apart. Sending is your choice each time, so it works with the usage statistics off too. The send
+runs in the background, is retried, and a report not sent yet goes at the next start; the window then shows a short
+report id (like `K7QD-3M9X`) to quote on Discord or GitHub. **Open GitHub issue page** still opens a ready-to-post
+public issue if you prefer that. Details: [TELEMETRY.md](TELEMETRY.md#reports-you-send).
 
 ## Data sources and attribution
 The repository contains only code; all map data is downloaded at runtime and cached locally.

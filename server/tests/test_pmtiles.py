@@ -561,8 +561,8 @@ class MapDataTest(Base):
     def md(self, fetcher):
         md = mapdata.MapData(cache_dir=self.tmp, fetcher=fetcher)
         self.addCleanup(md.close)
-        md._osm_cell = lambda key, kind: ({}, [])
-        md.osmtags = mock.Mock(highway_geometry=lambda *a, **k: {})
+        md._osm_read = lambda key, kind: ({}, [], lambda need: {}, "layercake")
+        md.osmtags = mock.Mock()
         return md
 
     def test_own_folder_key_and_fallback(self):

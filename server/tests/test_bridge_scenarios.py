@@ -6,6 +6,7 @@ decks at the height of the road they continue. A bug found in a real place gets 
 import os
 import sys
 import unittest
+from unittest import mock
 
 import numpy as np
 
@@ -94,6 +95,26 @@ class DeckHeightScenarios(unittest.TestCase):
         for fid, (spec, xy, z) in d.items():
             self.assertAlmostEqual(z[0], FLAT, delta=0.6, msg=f"{fid} starts on its approach")
             self.assertAlmostEqual(z[-1], FLAT, delta=0.6, msg=f"{fid} ends on its approach")
+
+    def test_a_store_without_members_has_the_same_decks(self):
+        """MEMBERS off (the AI graph's own chains, blockworker._nav_bridge_setup): the same lines, heights and depths,
+        with no piers or trusses made."""
+        f = scenario([[(-8, -300), (-8, 300)], [(8, 300), (8, -300)]], ["primary"] * 2, names=["Main", "Main"])
+        got = []
+        for members in (True, False):
+            bp = roads.BridgeProfiles(FRAME, lambda key: f, flat_elev)
+            bp.MEMBERS = members
+            with mock.patch.object(roads, "pier_sites", side_effect=lambda *a, **k: ["pier"]) as sites, \
+                    mock.patch.object(bp, "_structure", side_effect=lambda *a, **k: (["beam"], [])) as structure:
+                parts = bp.parts([f], (-400, -400, 400, 400))
+            got.append([(fid, spec, np.asarray(xy).tobytes(), np.asarray(z).tobytes(), bp.depth_of(fid))
+                        for fid, spec, xy, z, _lon in parts])
+            self.assertEqual((sites.called, structure.called), (members, members))
+            self.assertEqual(any(bp.piers.values()), members)
+            self.assertEqual(any(bp.trusses.values()), members)
+            self.assertTrue(bp.trusses, "the chain is noted as done either way")
+        self.assertEqual(len(got[0]), 2)
+        self.assertEqual(got[0], got[1])
 
 
 

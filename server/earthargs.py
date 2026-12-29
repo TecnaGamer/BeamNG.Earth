@@ -41,7 +41,8 @@ IMAGERY_SOURCES = (
     'dc2025', 'indiana', 'ohio', 'ncarolina', 'penn', 'virginia', 'newyork', 'newjersey', 'delaware', 'vermont',
     'swiss', 'france', 'pt_dgt2021', 'pt_dgt2018', 'spain', 'netherlands', 'luxembourg', 'austria',
     'it_bolzano', 'it_pcn', 'poland', 'czechia', 'estonia', 'flanders', 'de_bayern', 'de_nrw', 'de_bw',
-    'de_nds', 'de_berlin', 'de_hessen', 'japan', 'hongkong', 'au_nsw', 'au_tas', 'ontario', 'bcortho')
+    'de_hamburg', 'de_bremen', 'de_nds', 'de_berlin', 'de_hessen', 'de_sh', 'de_mv', 'de_bb', 'de_st', 'de_sn',
+    'de_th', 'de_saarland', 'de_rp', 'japan', 'hongkong', 'au_nsw', 'au_tas', 'ontario', 'bcortho')
 IMAGERY_RETIRED = ("eox2023",)
 MAX_CAP_GB = 1e6            # cache.MAX_CAP_GB
 
@@ -174,7 +175,7 @@ def build_parser(spec, home=None, parser_class=argparse.ArgumentParser):
                     help="leaf-off imagery (Maryland's six-inch photos: bare trees, dormant grass) takes the summer "
                          "mosaic's colour in its vegetation (season.py; default on)")
     ap.add_argument("--season", choices=("auto", "spring", "fall", "winter", "off"), default="auto",
-                    help="the season in the imagery and the trees' leaves: auto = today's date at the place (fall "
+                    help="the season in the imagery and the trees' leaves: auto = the World page's date or today (fall "
                          "colours from about October at 40 N, bare winter canopy from late November, the spring "
                          "flush in April), spring / fall / winter = that season in full, off = the summer look "
                          "(season.py, the mod's seasonlook.lua)")

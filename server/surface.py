@@ -110,6 +110,7 @@ LAWN_PATCH_M = 30.0
 # Arctic Ocean's year-round sea ice (the user, 2026-10-22: "add polar support"), WorldCover's "snow and ice".
 POLAR_CLASS = 70
 TREE_CLASS = 10             # WorldCover's tree cover
+SHRUB_CLASS = 20
 ROCK_SLOPE_DEG = 35.0       # steeper ground is rock (cliffs, scree), except snow
 # Organic borders (user 2026-10-11: rectangular grass in Monument Valley). WorldCover's 10 m square
 # pixels give stair-stepped, ruler-straight class borders, which the grass makes visible. Every
@@ -146,9 +147,17 @@ def classify(classes, u, square, lat=None, lon=None):
     import climate
     fast.require(564, "terrain surface classification")
     classes = np.asarray(classes, np.uint8)
-    grid = None
+    grid = woody = None
     if lat is not None and lon is not None:
         lat, lon = np.asarray(lat, np.float64), np.asarray(lon, np.float64)
+        # (a block whose latitudes all lie north or south of the New Zealand box skips the per-sample test: most of the
+        # world, at two reductions; NaN takes the per-sample path)
+        if lat.size and not (np.min(lat) > NZ_BOX[2] or np.max(lat) < NZ_BOX[0]):
+            nz = _in_nz(*np.broadcast_arrays(lat, lon))
+            woody = nz & ((classes == TREE_CLASS) | (classes == SHRUB_CLASS))
+            # (New Zealand's scrub, gorse and manuka, is green and thick: drawn as its bush, by that class's rules; the
+            # shrubland's dusty layer was tan, and its stock shrubs are not New Zealand's)
+            classes = np.where(nz & (classes == SHRUB_CLASS), np.uint8(TREE_CLASS), classes)
         if (classes == 30).any():
             grid = climate._load()
     else:
@@ -161,12 +170,10 @@ def classify(classes, u, square, lat=None, lon=None):
                                            dmath.tan(math.radians(rock_deg)),
                                            (LAWN_PATCH_M, LAWN_SHARE_DRY, LAWN_SHARE_HUMID), beaches.grid_distances())
     out = materials(ROCK_SLOPE_DEG)
-    # (New Zealand's forest floor: its bush, without grass. A block whose latitudes all lie north or south of the box
-    # skips the per-sample test: most of the world, at two reductions; NaN takes the per-sample path)
-    if lat is not None and lat.size and not (np.min(lat) > NZ_BOX[2] or np.max(lat) < NZ_BOX[0]):
-        nz = _in_nz(lat, lon)
-        steep = nz & (classes == TREE_CLASS) & (out == ROCK)
-        if steep.any():             # (its bush holds on up to NZ_BUSH_ROCK_DEG)
+    # (New Zealand's forest floor: its bush and scrub hold on up to NZ_BUSH_ROCK_DEG, and the bush has no grass)
+    if woody is not None:
+        steep = woody & (out == ROCK)
+        if steep.any():
             out = np.where(steep, materials(NZ_BUSH_ROCK_DEG), out)
         bush = (out == FOREST) & nz
         if bush.any():
@@ -262,6 +269,7 @@ def paint_roads(idx, lat, lon, feats_list, square, urban_fn=None, widths=None, e
     import europewalks
 
     european = europewalks.enabled()
+    mapped_slabs = europewalks.mapped_slabs_enabled()
     h, w = idx.shape
     grid = grid_affine(lat, lon)
     la_c, lo_c = float(np.mean(lat)), float(np.mean(lon))
@@ -353,6 +361,8 @@ def paint_roads(idx, lat, lon, feats_list, square, urban_fn=None, widths=None, e
 
     def taper_of(f):
         return roadsmod.road_tapers(f, urban_fn, widths)
+
+    walk_margin = 4. / square + 2.
     for feats in feats_list:
         if feats is None or len(feats) == 0:
             continue
@@ -366,10 +376,11 @@ def paint_roads(idx, lat, lon, feats_list, square, urban_fn=None, widths=None, e
             if fid in seen:
                 continue
             if specs[i] is None:
-                m = 4. / square + 2.
-                if (european and c_hi[i] >= -m and c_lo[i] <= w + m
-                        and r_hi[i] >= -m and r_lo[i] <= h + m):
-                    walk = europewalks.mapped_walk(feats, i)
+                if (european and c_hi[i] >= -walk_margin and c_lo[i] <= w + walk_margin
+                        and r_hi[i] >= -walk_margin and r_lo[i] <= h + walk_margin):
+                    if mapped_slabs and europewalks.mapped_walk(feats, i, slabs=True) is not None:
+                        continue  # the slab supplies its own surface and its openings
+                    walk = europewalks.mapped_walk(feats, i, slabs=False)
                     if walk is not None:
                         seen.add(fid)
                         for ring in roadsmod.ground_parts(feats, i):
@@ -427,6 +438,16 @@ def paint_roads(idx, lat, lon, feats_list, square, urban_fn=None, widths=None, e
         return m
 
     out = idx.copy()
+    import standalonepaths
+    if standalonepaths.enabled():
+        path_segs = {}
+        path_box = (min(gb[0]), min(gb[1]), max(gb[0]), max(gb[1]))
+        for _, xy, width, kind in standalonepaths.parts(gfr, path_box, feats_list, urban_fn, widths, quick):
+            la, lo, _ = gfr.enu_to_geodetic(xy[:, 0], xy[:, 1], 0.)
+            c, r = to_px(lo, la)
+            add(path_segs.setdefault(kind, ([], [])), c, r, width / 2)
+        for kind, strips in path_segs.items():
+            out[mask(strips)] = ROAD_MATERIAL[kind]
     out[mask(lawn)] = LAWN
     # roundabout footprints: lawn under the grass photo fill (photo_roads), so tyres feel grass not asphalt scar
     for lonlat in _island_lonlat_rings(feats_list, urban_fn, widths, lat0=la_c, lon0=lo_c, lat=lat, lon=lon,
@@ -540,6 +561,24 @@ PHOTO_ROAD_TONE = {"dirt": (70.0, 150.0, 0.45, 0.6, 12.0, 0.0, 0.0, 0.0, 0.0, 0.
                    "cobble": (80.0, 150.0, 0.22, 0.75, 12.0, 0.0, 0.0, 0.0, 0.0, 0.0),
                    "concrete": (70.0, 205.0, 0.12, 0.8, 12.0, 215.0, 0.0, 0.0, 0.0, 4.0),
                    "paved": (55.0, 135.0, 0.14, 0.75, 12.0, 215.0, 150.0, 205.0, 0.11, 4.0)}
+# Paved over the generated ground (genground.ON): the picture under the paint is Sentinel-2's, 10 m a pixel. A street
+# is narrower than a pixel, so its "pavement tone" is mostly the ground beside it, and the light band, tuned on 1 m
+# aerials, kept that ground's brightness as if it were pale concrete: a synthetic asphalt street on pale sand came out
+# beige (146, 141, 133), against (106, 104, 101) over a 1 m aerial. Wide paving too: the packs' display curve
+# (tools/build_s2_packs.py TONE) shows a reflectance of 0.10 to 0.15 at 147 to 180, inside the band meant for concrete
+# (from 150). So no light band here (the paved cap, 135, holds) and little of the picture's hue. Runways, car parks
+# and pads are painted with the same row, so real pale concrete is darker here too, unless it is a road the map says
+# is concrete (its own row). paintlist.style takes photo_road_tones(); raise genground.PAINT_VERSION when these
+# numbers change.
+GEN_PAVED_TONE = (55.0, 135.0, 0.05, 0.75, 12.0, 215.0, 0.0, 0.0, 0.0, 4.0)
+
+
+def photo_road_tones():
+    """PHOTO_ROAD_TONE for the picture the roads are painted on: the aerial photos', or the generated ground's."""
+    import genground
+    return {**PHOTO_ROAD_TONE, "paved": GEN_PAVED_TONE} if genground.ON else PHOTO_ROAD_TONE
+
+
 PHOTO_ROADS_MAX_TEXEL = 2.0     # m per texel: coarser far tiles keep the photo's own roads (far, under a pixel wide)
 PHOTO_ROAD_EDGE_M = 0.2         # m the photo's asphalt reaches past the drawn edge, under the edge decal's inner sliver (its
                                 # antialiased rim left a pale hair between the edge line and the decal)

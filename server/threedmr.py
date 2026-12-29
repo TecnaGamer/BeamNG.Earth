@@ -61,13 +61,14 @@ TAG_KEY = "3dmr"
 API_URL = "https://3dmr.eu/api/model/{}"
 SEARCH_URL = "https://3dmr.eu/api/search/{lat:.6f}/{lon:.6f}/{range_m}"
 INFO_URL = "https://3dmr.eu/api/info/{id}"
-FEATURE_VERSION = 29  # what a baked model is made of: in the roads revisit-cache key and the model bridges' cached
+FEATURE_VERSION = 31  # what a baked model is made of: in the roads revisit-cache key and the model bridges' cached
 # decks (bridge_<id>_v<n>.json); bumped whenever a model is baked differently (the sections, the OSM yaw, the bridge
 # deck, the one-sided materials) or a tile with a model bridge is built differently round it (28: model_position's
 # new order - a tagged OSM way's own centroid, then buildings._custom_tile_entries' nearest-footprint level - can
 # move a model that used to sit at its stale api point; 29, GitHub #1071: a bridge by its 3dmr.eu tags or its
 # turned bounding box, its deck traced along its own axis past its piers, laid onto its mapped bridge, the rail and
-# walkway bridges under it left out too)
+# walkway bridges under it left out too; 30: a model placed by a building's outline stands on its box's centre, not its
+# corners' mean: box_centre; 31: a model's outside stairs keep off the carriageways under it, modelstairs)
 # The settings page's "3D models from 3dmr.eu" switch (cpupin.apply_player_settings sets BNE_3DMR=off when it is off;
 # a BNE_ variable, so revisit.code_key keeps what was built with and without the models apart): off, search_ids
 # finds no model (the player's own local models stay)
@@ -192,20 +193,84 @@ def _fetch_retry(url, iface, timeout, complete=lambda data: True, what="request"
     return data
 
 
+def _lock_path(path):
+    """The lock file of path's one request: in the system's temp folder, not beside path in the game's (the game watches
+    its own folders), as _materials_locked."""
+    import tempfile
+    full = os.path.normcase(os.path.abspath(path))
+    return os.path.join(tempfile.gettempdir(),
+                        "bnge_3dmr_%s.lock" % hashlib.sha1(full.encode("utf-8", "surrogateescape")).hexdigest()[:16])
+
+
+def _write_cached(path, body):
+    """body (bytes) to path of the threedmr_cache, whole, through a temporary file no other writer uses: staging's in
+    the game's folder, else (staging's one name there is shared by all) pagesdata.write_atomic's."""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    if staging.staging_dir(path) is not None:
+        with staging.staged_write(path) as tmp, open(tmp, "wb") as f:
+            f.write(body)
+    else:
+        import pagesdata
+        pagesdata.write_atomic(path, body)
+
+
+def _fetched_once(path, ready, make, timeout):
+    """ready()'s answer (path's, once it is there; None: not there), or make(seconds left, mine)'s, which writes path:
+    asked for by one thread of one process at a time (xproc.once), the others take its file. The road processes start
+    their first tiles together and each asked 3dmr.eu and OSM for the same models, one request after another (6-7 s of
+    each first tile of a visit, for models 60 km off). A holder that hangs is waited for half of timeout, then make is
+    called beside it (mine False) with the rest. A make that raises: the file is looked for again, to the end of timeout
+    while another still asks for it (a slow server's answer to the first request comes after the second one's end). A
+    holder that fails or dies without a file: the next one asks."""
+    got = ready()
+    if got is not None:
+        return got
+    import xproc
+
+    end = time.monotonic() + timeout
+    lock = _lock_path(path)
+    got, mine = xproc.once(lock, ready, timeout / 2, patient=True)
+    if got is not None:
+        return got
+    try:
+        return make(max(timeout / 10, end - time.monotonic()), mine)
+    except Exception:
+        if mine:
+            got = ready()           # (one that did not wait for us may have it)
+        else:
+            got, took = xproc.once(lock, ready, max(0.0, end - time.monotonic()), patient=True)
+            if took:                # (nobody asks any more)
+                xproc.release(lock)
+        if got is None:
+            raise
+        return got
+    finally:
+        if mine:
+            xproc.release(lock)
+
+
 def fetch_model(model_id, cache_dir, iface=None, timeout=120.0):
     """The GLB bytes of a 3dmr.eu model, from <cache_dir>/threedmr_cache/<id>.glb if already cached there (a
     file over 1000 bytes: a previous download that finished), else downloaded and cached. iface: a network
     interface name to retry a truncated download through curl (the caller's iface, if any)."""
     cache = os.path.join(cache_dir, "threedmr_cache")
     path = os.path.join(cache, f"{model_id}.glb")
-    try:
-        if os.path.getsize(path) > 1000:
-            with open(path, "rb") as f:
-                log.info("3dmr model %s: cached", model_id)
-                return f.read()
-    except OSError:
-        pass
 
+    def kept():
+        try:
+            if os.path.getsize(path) > 1000:
+                with open(path, "rb") as f:
+                    log.info("3dmr model %s: cached", model_id)
+                    return f.read()
+        except OSError:
+            pass
+        return None
+
+    return _fetched_once(path, kept, lambda left, _mine: _fetch_model(model_id, path, iface, left), timeout)
+
+
+def _fetch_model(model_id, path, iface, timeout):
+    """fetch_model's download, into path."""
     url = API_URL.format(model_id)
     data = _fetch_retry(url, iface, timeout, _glb_complete, what=f"model {model_id}")
 
@@ -214,29 +279,26 @@ def fetch_model(model_id, cache_dir, iface=None, timeout=120.0):
             f"3dmr model {model_id}: download incomplete ({len(data)} bytes) from {url}"
         )
 
-    os.makedirs(cache, exist_ok=True)
-    tmp = staging.tmp_for(path)
-    with open(tmp, "wb") as f:
-        f.write(data)
-    staging.replace(tmp, path)
+    _write_cached(path, data)
     log.info("3dmr model %s: downloaded %d bytes", model_id, len(data))
     return data
 
 
 def _cached_json(path, url, iface, timeout, what):
     """The JSON at path, or fetched from url (through _fetch_retry) and cached there (atomically) first."""
-    try:
-        with open(path) as f:
-            return json.load(f)
-    except (OSError, ValueError):
-        pass
-    data = json.loads(_fetch_retry(url, iface, timeout, what=what))
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = staging.tmp_for(path)
-    with open(tmp, "w") as f:
-        json.dump(data, f)
-    staging.replace(tmp, path)
-    return data
+    def kept():
+        try:
+            with open(path) as f:
+                return json.load(f)
+        except (OSError, ValueError):
+            return None
+
+    def fetch(left, _mine):
+        data = json.loads(_fetch_retry(url, iface, left, what=what))
+        _write_cached(path, json.dumps(data).encode())
+        return data
+
+    return _fetched_once(path, kept, fetch, timeout)
 
 
 def enabled():
@@ -280,11 +342,12 @@ _region_lock = threading.Lock()
 REGION_PAGES = 20               # (the search is paged: /<page>, from 1, until an empty page)
 
 
-def region_ids(lat, lon, cache_dir, iface=None, timeout=30.0):
+def region_ids(lat, lon, cache_dir, iface=None, timeout=30.0, fault=True):
     """Model ids of 3dmr.eu's coordinate search for the REGION_DEG square holding (lat, lon), reaching
     SEARCH_CORRECT_R_M past its corners (a model whose api point is stale and far off, model_position corrects),
     cached under <cache_dir>/threedmr_cache/region_<i>_<j>.json. [] with the models off. A first search that fails
-    is a revisit fault (the tile is rebuilt next visit); an old list stands in when its refresh fails."""
+    is a revisit fault (the tile is rebuilt next visit; fault False: not said, no tile is being built: prefetch_near);
+    an old list stands in when its refresh fails."""
     import revisit
 
     if not enabled() or not cache_dir:
@@ -295,48 +358,108 @@ def region_ids(lat, lon, cache_dir, iface=None, timeout=30.0):
                       REGION_DEG / 2 * 110540.0)
     rng = int(math.ceil(half + SEARCH_CORRECT_R_M))
     path = os.path.join(cache_dir, "threedmr_cache", f"region_{i}_{j}.json")
+
+    def fresh():
+        try:
+            with open(path) as f:
+                ids = json.load(f)
+            if time.time() - os.path.getmtime(path) < REGION_TTL_S:
+                return [int(v) for v in ids]
+        except (OSError, ValueError, TypeError):
+            pass
+        return None
+
+    got = fresh()
+    if got is not None:
+        return got
     old = None
     try:
         with open(path) as f:
-            old = json.load(f)
-        if time.time() - os.path.getmtime(path) < REGION_TTL_S:
-            return [int(v) for v in old]
+            old = [int(v) for v in json.load(f)]
     except (OSError, ValueError, TypeError):
-        old = None
+        pass
     with _region_lock:      # (a stale list: the search asked again only after the backoff, not on every tile)
         backoff = _region_backoff.get((i, j))
         if backoff is None:
             backoff = _region_backoff[(i, j)] = netfetch.Backoff(REGION_RETRY_S, 86400.0)
         if old is not None and not backoff.due(time.monotonic()):
-            return [int(v) for v in old]
-    ids = []
-    try:
+            return old
+
+    def search(left, mine):
+        ids, end = [], time.monotonic() + left
         for page in range(1, REGION_PAGES + 1):
+            if not mine and page > 1:       # (after a wait: all pages within the time left, and none once it is there)
+                got = fresh()
+                if got is not None:
+                    return got
+                left = end - time.monotonic()
+                if left <= 0:
+                    raise TimeoutError("no time left")
             url = SEARCH_URL.format(lat=clat, lon=clon, range_m=rng) + f"/{page}"
-            got = json.loads(_fetch_retry(url, iface, timeout, what=f"search {i},{j} page {page}") or b"null")
+            got = json.loads(_fetch_retry(url, iface, left, what=f"search {i},{j} page {page}") or b"null")
             if not isinstance(got, list):
                 raise ValueError("not a list of model ids")
             if not got:
                 break
             ids += [int(v) for v in got]
         ids = sorted(set(ids))
+        _write_cached(path, json.dumps(ids).encode())
+        log.info("3dmr search %s,%s: %d models", i, j, len(ids))
+        return ids
+
+    try:
+        ids = _fetched_once(path, fresh, search, timeout)
     except (ValueError, OSError, TypeError) as e:
         if old is not None:     # (stale-if-error: logged once in a row, asked again after the backoff)
             with _region_lock:
                 netfetch.refresh_failed(log, backoff, time.monotonic(), f"3dmr search {i},{j}", e)
-            return [int(v) for v in old]
+            return old
         log.warning("3dmr search %s,%s: %s", i, j, e)
-        revisit.fault()
+        if fault:
+            revisit.fault()
         return []
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = staging.tmp_for(path)
-    with open(tmp, "w") as f:
-        json.dump(ids, f)
-    staging.replace(tmp, path)
     with _region_lock:
         backoff.ok()
-    log.info("3dmr search %s,%s: %d models", i, j, len(ids))
     return ids
+
+
+PREFETCH_THREADS = 3        # models asked about at once by prefetch_near (3dmr.eu's record, OSM's outline of each)
+
+
+def same_region(a, b):
+    """Do places a and b ((lat, lon)) lie in one REGION_DEG square (one search of region_ids)?"""
+    return all(math.floor(float(p) / REGION_DEG) == math.floor(float(q) / REGION_DEG) for p, q in zip(a, b))
+
+
+def prefetch_near(lat, lon, cache_dir, wanted=lambda: True):
+    """The search of the region holding (lat, lon) and every model's position (model_position: its record and its tagged
+    OSM way) into the cache, PREFETCH_THREADS models at a time: asked for when a place is chosen, so its first road
+    tiles, built later, find the files (or wait for the request on its way: _fetched_once). Only the place's own square: the
+    tile under the player asks for it in any case; a neighbour's is left to the tiles. -> the number of models. No
+    answer of its own: a model that fails here is asked for again by the tile that needs it. wanted(): asked before
+    each model; False (another place was picked): the rest is left."""
+    ids = sorted(region_ids(lat, lon, cache_dir, fault=False))
+    todo = list(reversed(ids))      # (popped from its end: the tiles' own order)
+
+    def run():
+        while wanted():
+            try:
+                mid = todo.pop()
+            except IndexError:
+                return
+            try:
+                model_position(mid, cache_dir)
+            except Exception as e:
+                log.info("3dmr model %s: not on hand ahead: %s: %s", mid, type(e).__name__, e)
+
+    threads = [threading.Thread(target=run, name="3dmr-ahead", daemon=True)
+               for _ in range(min(PREFETCH_THREADS, len(ids)) - 1)]
+    for t in threads:
+        t.start()
+    run()
+    for t in threads:
+        t.join()
+    return len(ids)
 
 
 def model_info(model_id, cache_dir, iface=None, timeout=30.0):
@@ -822,41 +945,65 @@ _osm_down_until = 0.0      # time.time() before which a failed OSM /map fetch is
 OSM_RETRY_S = 3600.0
 
 
+class _NoRing(Exception):
+    """_osm_ring_cached: no ring from a request made beside another's."""
+
+
 def _osm_ring_cached(lat, lon, model_id, cache_dir, iface=None, timeout=30.0, offline=False):
     """(ring_xy or None, tagged) for (lat, lon, model_id): _osm_building_ring's own OSM /map fetch, cached
     forever (including a "no ring" miss) under its own "ring"/"tagged" fields in the SAME yaw_<lat>_<lon>.json
     file osm_yaw keeps its "yaw" answer in and osm_polygon_position its "pos" - between all three, a model's
     OSM lookup at a given (lat, lon) costs at most one network request, however many of them ask for it."""
-    cache, path = _ring_cache_path(cache_dir, lat, lon)
-    try:
-        with open(path) as f:
-            data = json.load(f)
-    except (OSError, ValueError):
-        data = {}
-    if "ring" in data:
+    _cache, path = _ring_cache_path(cache_dir, lat, lon)
+
+    def load():
+        try:
+            with open(path) as f:
+                return json.load(f)
+        except (OSError, ValueError):
+            return {}
+
+    def kept():
+        data = load()
+        if "ring" not in data:
+            return None
         ring = data["ring"]
-        return (np.asarray(ring, np.float64) if ring is not None else None), bool(
-            data.get("tagged", False)
-        )
+        return (np.asarray(ring, np.float64) if ring is not None else None), bool(data.get("tagged", False))
+
+    got = kept()
+    if got is not None:
+        return got
     # offline: the cache only (credits.feature_ids asks from the server's event loop every second: a request there
     # held every game message); and a failed fetch is not kept as "no ring" for good, only not asked again for a while
     global _osm_down_until
     if offline or time.time() < _osm_down_until:
         return None, False
+
+    def keep(ring_xy, tagged):
+        if ring_xy is None:             # (never over another's ring: a failed request is "no ring" here too)
+            got = kept()
+            if got is not None:
+                return got
+        data = load()
+        data["ring"] = ring_xy.tolist() if ring_xy is not None else None
+        data["tagged"] = tagged
+        _write_cached(path, json.dumps(data).encode())
+        return ring_xy, tagged
+
+    def fetch(left, mine):
+        ring_xy, tagged = _osm_building_ring(lat, lon, model_id, iface, left)
+        if ring_xy is None and not mine:
+            raise _NoRing               # (kept only when the one asked beside has no better answer in time)
+        return keep(ring_xy, tagged)
+
     try:
-        ring_xy, tagged = _osm_building_ring(lat, lon, model_id, iface, timeout)
+        return _fetched_once(path, kept, fetch, timeout)
+    except _NoRing:
+        return keep(None, False)
     except (urllib.error.URLError, OSError) as e:
         log.info("3dmr model %s: OSM fetch failed (%s); asked again in %.0f min", model_id, e, OSM_RETRY_S / 60)
         _osm_down_until = time.time() + OSM_RETRY_S
         return None, False
-    data["ring"] = ring_xy.tolist() if ring_xy is not None else None
-    data["tagged"] = tagged
-    os.makedirs(cache, exist_ok=True)
-    tmp = staging.tmp_for(path)
-    with open(tmp, "w") as f:
-        json.dump(data, f)
-    staging.replace(tmp, path)
-    return ring_xy, tagged
 
 
 def _seed_ring_cache(cache_dir, lat, lon, ring_xy, tagged):
@@ -875,12 +1022,7 @@ def _seed_ring_cache(cache_dir, lat, lon, ring_xy, tagged):
         return
     data["ring"] = ring_xy.tolist() if ring_xy is not None else None
     data["tagged"] = tagged
-    cache = os.path.dirname(path)
-    os.makedirs(cache, exist_ok=True)
-    tmp = staging.tmp_for(path)
-    with open(tmp, "w") as f:
-        json.dump(data, f)
-    staging.replace(tmp, path)
+    _write_cached(path, json.dumps(data).encode())
 
 
 OSM_POLYGON_GATE_M = 500.0  # a tagged OSM way's centroid farther than this from the model's own api point is
@@ -890,10 +1032,20 @@ OSM_POLYGON_GATE_M = 500.0  # a tagged OSM way's centroid farther than this from
 # rather than silently moving the model there.
 
 
+def box_centre(ring):
+    """The middle (2,) of a footprint ring's (k, 2) axis-aligned box: the point of a building where write_model stands
+    the middle of the model's own box. (The mean of its corners is another point on any outline that is not symmetric:
+    23 m off on a 460 m pentagon, the model that far beside its building, and it moves with how the corners were
+    mapped.)"""
+    r = np.asarray(ring, np.float64)[:, :2]
+    return (r.min(0) + r.max(0)) / 2.0
+
+
 def osm_polygon_position(lat, lon, model_id, cache_dir, iface=None, timeout=30.0, offline=False):
     """(lat, lon) of the OSM way tagged 3dmr=<model_id> around a model's own api point (lat, lon here), its
-    ring's centroid - model_position's level 2, ahead of its desc/api fallback: probe/position_audit.json
-    found 8 of 3dmr.eu's own models placed by their own api point 10-109 m from this surveyed tag (Baghdad's
+    ring's box centre (box_centre) - model_position's level 2, ahead of its desc/api fallback:
+    probe/position_audit.json found 8 of 3dmr.eu's own models placed by their own api point 10-109 m from this
+    surveyed tag (Baghdad's
     Al-Shaheed Monument, id 24, 7 m - now in POSITION_OVERRIDES instead, measured more precisely by hand).
     None with BNGE_3DMR_NO_REPOSITION set, the OSM fetch failing, no way carrying the exact tag (_osm_
     building_ring's own looser "nearest building" fallback is good enough for osm_yaw's rotation but not
@@ -908,7 +1060,7 @@ def osm_polygon_position(lat, lon, model_id, cache_dir, iface=None, timeout=30.0
     ring_xy, tagged = _osm_ring_cached(lat, lon, model_id, cache_dir, iface, timeout, offline=offline)
     if ring_xy is None or not tagged or len(ring_xy) < 3:
         return None
-    ce, cn = float(ring_xy[:, 0].mean()), float(ring_xy[:, 1].mean())
+    ce, cn = (float(v) for v in box_centre(ring_xy))
     dist = math.hypot(ce, cn)
     if dist > OSM_POLYGON_GATE_M:
         log.warning(
@@ -963,18 +1115,13 @@ def osm_yaw(lat, lon, model_id, points_xy, cache_dir, iface=None, timeout=30.0):
     else:
         log.info("3dmr model %s: no OSM footprint, yaw 0", model_id)
 
-    cache = os.path.dirname(path)
     try:
         with open(path) as f:
             cached = json.load(f)
     except (OSError, ValueError):
         cached = {}
     cached["yaw"] = yaw
-    os.makedirs(cache, exist_ok=True)
-    tmp = staging.tmp_for(path)
-    with open(tmp, "w") as f:
-        json.dump(cached, f)
-    staging.replace(tmp, path)
+    _write_cached(path, json.dumps(cached).encode())
     return yaw
 
 
@@ -1870,11 +2017,7 @@ def bridge_footprint(model_id, cache_dir, mesh):
         surf = bridge_deck_surface(pos, tris)
         if surf is not None:
             fp = dict(bridge_footprint_of(surf), bridge=True)
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = staging.tmp_for(path)
-    with open(tmp, "w") as f:
-        json.dump(fp, f)
-    staging.replace(tmp, path)
+    _write_cached(path, json.dumps(fp).encode())
     return fp
 
 
@@ -2228,11 +2371,7 @@ def write_persistent_png(cache_dir, name, png_bytes):
                 return
     except OSError:
         pass
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = staging.tmp_for(path)
-    with open(tmp, "wb") as f:
-        f.write(png_bytes)
-    staging.replace(tmp, path)
+    _write_cached(path, png_bytes)
 
 
 SPLIT_VERTEX_TRIGGER = (
@@ -2470,6 +2609,7 @@ def write_model(
     alpha_cutoff=None,
     tex_cache_dir=None,
     tilt=None,
+    support_z=None,
 ):
     """Write threedmr_<id>.cdae (and its texture(s)) into out_dir, atomically. positions are centered on the
     mesh's own bbox center first (glTFs are not origin-centered: some carry their original georeferenced
@@ -2512,7 +2652,9 @@ def write_model(
     diagnostic, not a hard failure - a legitimately elevated deck, e.g. a bridge or a viewing platform, is
     also a large support_dz).
 
-    tilt: bridge_tilt's lean of a model bridge (its deck's ends onto the ground roads), added after the bedding."""
+    tilt: bridge_tilt's lean of a model bridge (its deck's ends onto the ground roads), added after the bedding.
+    support_z: the bedding plane (_support_z's) when the caller has it: of the whole model, before its outside stairs
+    were taken off a road (buildings._model_off_roads; offset_xy then keeps the rest where it was)."""
     P = np.array(positions, np.float64).reshape(-1, 3)
     P[:, 0] -= (
         P[:, 0].min() + P[:, 0].max()
@@ -2525,7 +2667,8 @@ def write_model(
     P[:, 0] += offset_xy[0]
     P[:, 1] += offset_xy[1]
     zmin = float(P[:, 2].min())
-    support_z = _support_z(P[:, 2])
+    if support_z is None:
+        support_z = _support_z(P[:, 2])
     support_dz = support_z - zmin
     P[:, 2] += (ground_z - 0.2) - support_z
     if tilt is not None:    # (a model bridge leaned onto its ground roads: bridge_tilt, in the centred frame)

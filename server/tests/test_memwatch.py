@@ -435,13 +435,117 @@ class WatchTest(unittest.TestCase):
             self.assertIn("low on free memory", msg)
             self.assertIn("4.0 GB of its Max RAM (32 GB)", msg)
             self.assertNotIn("raise it", msg)
-            with memwatch._lock:
-                memwatch._state.update(eff=32768.0)
-            self.assertIn("is too low for this place", memwatch.too_low())
+            with memwatch._lock:                    # (32 GB is the highest choice: the next test)
+                memwatch._state.update(limit=24576.0, setting=24.0, eff=24576.0, avail=None)
+            with mock.patch.object(budget, "total_gb", return_value=64.0):
+                self.assertIn("is too low for this place", memwatch.too_low())
         finally:
             with memwatch._lock:
                 memwatch._state.clear()
                 memwatch._state.update(saved)
+
+    def _run(self, total, avail, n, setting=None, limit=None):
+        """n checks CHECK_S apart, the server at total MB in one process whose pool is never replaced (a backlog)."""
+        if limit is not None:
+            memwatch._state.update(limit=limit, setting=setting, tooLow=False)
+        for _ in range(n):
+            self.w.step({1: total}, total, avail, [_Pool([1], inflight=5)])
+            self.t[0] += memwatch.CHECK_S
+
+    MINUTES_5 = 60          # checks
+
+    def test_caches_filling_the_limit_are_not_too_low(self):
+        """One check over the limit, then minutes at 92 % of it (the caches fill it: a shed is asked from 90 %): the
+        time counted ran on down to 90 %, so the player was told to raise Max RAM after 5 s over it, a 48 GB one too."""
+        for gb, ram in ((0.0, 64.0), (48.0, 64.0)):
+            with self.subTest(setting=gb), mock.patch.object(budget, "total_gb", return_value=ram):
+                self.w = memwatch._Watch(clock=lambda: self.t[0])
+                limit = budget.limit_mb(setting=gb)
+                self._run(limit + 100, 20000, 1, gb, limit)
+                self._run(0.92 * limit, 20000, self.MINUTES_5)
+                self.assertEqual(memwatch.too_low(), "")
+                self._run(limit + 100, 20000, self.MINUTES_5)
+                self.assertNotEqual(memwatch.too_low(), "", "really over it for minutes: said")
+
+    def test_a_short_pc_is_named_however_little_it_lacks(self):
+        """The PC short of free memory by less than a tenth of the limit: the limit in force is what the server
+        holds less what is missing, at these settings and at a higher one alike, so the note must not ask for one."""
+        import fast
+        budget.LOW_FREE_GB = 3.0
+        reserve = 3e9 / 2 ** 20
+        with mock.patch.object(budget, "total_gb", return_value=64.0):
+            for gb, total in ((0.0, 25000.0), (0.0, 27000.0), (24.0, 25000.0), (48.0, 46000.0)):
+                with self.subTest(setting=gb, total=total):
+                    self.w = memwatch._Watch(clock=lambda: self.t[0])
+                    self._run(total, 2000, self.MINUTES_5, gb, budget.limit_mb(setting=gb))
+                    self.assertLess(fast.ram_effective_mb(budget.limit_mb(setting=48.0), total, 2000, reserve), total,
+                                    "over the highest limit too")
+                    self.assertIn("low on free memory", memwatch.too_low())
+                    self.assertNotIn("raise it", memwatch.too_low())
+
+    def test_the_highest_limit_is_not_asked_to_be_raised(self):
+        """GitHub #1695: at the last choice (32 GB), or at 90 % of the RAM, there is nothing higher to pick."""
+        for gb, ram, highest in ((32.0, 64.0, True), (48.0, 64.0, True), (48.0, 32.0, True), (24.0, 24.0, True),
+                                 (24.0, 64.0, False), (24.0, 32.0, False), (0.0, 64.0, False), (0.0, 32.0, False)):
+            with self.subTest(setting=gb, ram=ram), mock.patch.object(budget, "total_gb", return_value=ram):
+                self.w = memwatch._Watch(clock=lambda: self.t[0])
+                limit = budget.limit_mb(setting=gb)
+                self._run(limit + 1000, 8000, self.MINUTES_5, gb, limit)
+                msg = memwatch.too_low()
+                self.assertEqual("highest limit" in msg, highest, msg)
+                self.assertEqual("raise it" in msg, not highest, msg)
+
+    def test_the_highest_choice_is_the_settings_pages(self):
+        import re
+        lua = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "mod", "beamng_earth", "lua", "ge",
+                           "extensions", "beamngEarth", "settings.lua")
+        with open(lua, encoding="utf-8") as f:
+            values = re.search(r"maxRamGb = \{ kind = 'enum'.*?values = \{([^}]*)\}", f.read()).group(1)
+        self.assertEqual(max(float(v) for v in re.findall(r"'(\d+)'", values)), memwatch.MAX_SETTING_GB)
+
+    def test_a_changed_limit_starts_the_note_anew(self):
+        """24 GB -> 48 GB with the server at 25: until the next check the old limit in force was read against the new
+        setting ("held to 24.0 GB of its Max RAM (48 GB)"); 16 -> 24 with it at 22.5: "too low" stayed for good."""
+        with mock.patch.object(budget, "total_gb", return_value=64.0), \
+                mock.patch.dict(os.environ, {budget.SETTING_ENV: ""}), \
+                mock.patch.object(memwatch, "start", return_value=True):
+            for old, new, total in ((24.0, 48.0, 25500.0), (16.0, 24.0, 22500.0)):
+                with self.subTest(old=old, new=new):
+                    self.w = memwatch._Watch(clock=lambda: self.t[0])
+                    self._run(total, 15000, self.MINUTES_5, old, budget.limit_mb(setting=old))
+                    self.assertIn("raise it", memwatch.too_low())
+                    memwatch.set_setting(new)
+                    self.assertEqual(memwatch.too_low(), "", "at once")
+                    self.assertFalse(memwatch.status()["tooLow"])
+                    self._run(total, 15000, self.MINUTES_5)
+                    self.assertEqual(memwatch.too_low(), "", "and under the new limit: not said")
+            # still over the new limit: said after TOO_LOW_S of its own
+            self.w = memwatch._Watch(clock=lambda: self.t[0])
+            self._run(26000.0, 15000, self.MINUTES_5, 12.0, budget.limit_mb(setting=12.0))
+            memwatch.set_setting(16.0)
+            self._run(26000.0, 15000, int(memwatch.TOO_LOW_S / memwatch.CHECK_S))
+            self.assertEqual(memwatch.too_low(), "")
+            self._run(26000.0, 15000, 1)
+            self.assertIn("Max RAM (16 GB) is too low", memwatch.too_low())
+
+    def test_a_limit_changed_during_a_check(self):
+        """The check under way when the limit changes was made for the old one: its verdict is not published."""
+        import fast
+        memwatch._state.update(limit=4000.0, setting=4.0)
+        self._run(5000, 8000, self.MINUTES_5)
+        self.assertTrue(memwatch.status()["tooLow"])
+        real = fast.ram_effective_mb
+
+        def eff(*a):
+            memwatch.set_setting(24.0)
+            return real(*a)
+        with mock.patch.dict(os.environ, {budget.SETTING_ENV: ""}), \
+                mock.patch.object(budget, "total_gb", return_value=64.0), \
+                mock.patch.object(memwatch, "start", return_value=True), \
+                mock.patch.object(fast, "ram_effective_mb", eff):
+            self._run(5000, 8000, 1)
+            self.assertEqual(memwatch.too_low(), "")
+            self.assertEqual(memwatch.status()["effMB"], 24576)
 
     def test_status_and_live_setting(self):
         with mock.patch.dict(os.environ, {budget.SETTING_ENV: ""}), \

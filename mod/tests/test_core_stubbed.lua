@@ -1556,6 +1556,29 @@ do -- a computer with too little memory (the server's emergency tier): one warni
   T.check(#toasts == 1, 'the lean tier: no toast (the app window says it)')
   guihooks = oldGh
 end
+do -- the clearance helpers (PR #1281): the car whose map arrived gets the ones that are on, in our level only
+  local st, S = core._state(), require('beamngEarth/settings')
+  local wasWorld, oldGet, oldAck, oldS = st.inOurLevel, getObjectByID, gps.onVehicleMapmgrUpdate, S.get
+  local acknowledged, commands, on = {}, {}, {}
+  S.get = function(k) if k == 'narrowRoadAvoidance' or k == 'reversingYield' then return on[k] == true end return oldS(k) end
+  gps.onVehicleMapmgrUpdate = function(id) acknowledged[#acknowledged + 1] = id end
+  getObjectByID = function(id) return { queueLuaCommand = function(_, code) commands[#commands + 1] = { id = id, code = code } end } end
+  st.inOurLevel = true; core.onVehicleMapmgrUpdate(7)
+  T.check(#commands == 0 and acknowledged[1] == 7, 'both off: nothing queued to the car, the GPS still told')
+  on.reversingYield = true
+  st.inOurLevel = false; core.onVehicleMapmgrUpdate(8)
+  T.check(#commands == 0 and acknowledged[2] == 8, 'another level: nothing')
+  st.inOurLevel = true; core.onVehicleMapmgrUpdate(9)
+  T.check(#commands == 1 and commands[1].id == 9 and acknowledged[3] == 9, 'on: the car whose map arrived')
+  local oldExt, oldAi, loads = extensions, ai, {}
+  extensions = { load = function(name) loads[#loads + 1] = name end }
+  ai = { mode = 'disabled' }; assert(loadstring(commands[1].code))()
+  T.check(#loads == 0, 'a car the player drives loads none')
+  ai.mode = 'traffic'; assert(loadstring(commands[1].code))()
+  T.check(#loads == 1 and loads[1] == 'beamngEarth_maneuverClearance', 'a traffic car loads the one that is on')
+  extensions, ai = oldExt, oldAi
+  st.inOurLevel, getObjectByID, gps.onVehicleMapmgrUpdate, S.get = wasWorld, oldGet, oldAck, oldS
+end
 -- the settings page's "Restart world server": the hello comes at the main menu, a level starts (and ends) after it;
 -- the server's start-time settings and its restart capability outlive both (the user, 2026-11-15: no button)
 serverSend({ type = 'hello', overtureRelease = '2026-11-18.0', protocol = 4, format = 4, cells = 64, serverVersion = '0.4.0', sessionId = 's99r',

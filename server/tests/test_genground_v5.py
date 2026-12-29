@@ -299,6 +299,20 @@ class KeptFitTest(unittest.TestCase):
         gg.cell_sun(self.key, self._im(), self._md(), None, set(), [])
         self.assertEqual(self.occ_calls, 2)
 
+    def test_a_new_build_of_measured_roofs_elsewhere_keeps_the_fits(self):
+        """Its key names the measured roofs of the countries its square lies in alone: a new build of Germany's made
+        every kept fit of the world again (the review of PR #1577, 2026-12-27)."""
+        import geodesy
+        from types import SimpleNamespace
+        self.revisit.CACHE_DIR = self.tmp
+
+        def key(lat, lon, built):
+            md = SimpleNamespace(versions=lambda buildings: {"pipeline": 1, "lod2": f"lod2/r3@{built},lod2-ch"})
+            return gg.fit_disk_key("k", md, None, None, [], geodesy.EnuFrame(lat, lon), (0.0, 0.0, 400.0, 400.0))
+        self.assertIsNotNone(key(39.29, -76.61, "2027-01-10"))
+        self.assertEqual(key(39.29, -76.61, "2027-01-10"), key(39.29, -76.61, "2027-02-10"))
+        self.assertNotEqual(key(48.78, 9.18, "2027-01-10"), key(48.78, 9.18, "2027-02-10"))
+
     def test_changed_inputs_are_made_again(self):
         self.revisit.CACHE_DIR = self.tmp
         self._fit()
@@ -352,6 +366,13 @@ class KeptFitTest(unittest.TestCase):
         md = self._md()
         md.bdtopo = object()
         self.assertIsNone(gg._occluder_stamps(md, [gg.mapcells.cell_of(48.8566, 2.3522)]))
+        self.assertIsNotNone(gg._occluder_stamps(md, [self.key]))
+
+    def test_no_kept_fits_in_the_lands_departments_area(self):
+        # (Hong Kong's buildings take the Lands Department's heights once its records are on disk, as France's)
+        md = self._md()
+        md.hkbuildings = object()
+        self.assertIsNone(gg._occluder_stamps(md, [gg.mapcells.cell_of(22.3193, 114.1694)]))
         self.assertIsNotNone(gg._occluder_stamps(md, [self.key]))
 
 

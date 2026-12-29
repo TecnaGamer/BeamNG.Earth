@@ -45,6 +45,9 @@ U=~/.config/systemd/user
 # the private admin token: made once, kept on this machine only
 [ -f telemetry.env ] || { umask 077; printf "BNGE_TELEMETRY_TOKEN=%s\n" "$(head -c 24 /dev/urandom | base64 | tr -d "/+=")" > telemetry.env; }
 chmod 600 telemetry.env
+# (reader.env: the reports' optional read-only key and its cut-off, made by hand: hosting/README.md; the unit reads it
+# when it exists)
+[ ! -f reader.env ] || chmod 600 reader.env
 mkdir -p telemetry reports "$U"; chmod 700 reports
 [ -f "$U/bnge-serverlist.service" ] || cp bnge-serverlist.service.template "$U/bnge-serverlist.service"
 mkdir -p "$U/bnge-serverlist.service.d"
@@ -53,7 +56,7 @@ if [ "$AERIAL" = on ]; then
     mkdir -p ~/bnge-builder/aerial-spool; chmod 700 ~/bnge-builder ~/bnge-builder/aerial-spool
     SPOOL="Environment=BNGE_AERIAL_SPOOL=%h/bnge-builder/aerial-spool"
 fi
-printf "[Service]\nEnvironmentFile=%%h/bnge-serverlist/telemetry.env\nEnvironment=BNGE_TELEMETRY_DIR=%%h/bnge-serverlist/telemetry\nEnvironment=BNGE_REPORTS_DIR=%%h/bnge-serverlist/reports\nEnvironment=BNGE_REPORTS_MAX_GB=%s\n%s\n" \
+printf "[Service]\nEnvironmentFile=%%h/bnge-serverlist/telemetry.env\nEnvironmentFile=-%%h/bnge-serverlist/reader.env\nEnvironment=BNGE_TELEMETRY_DIR=%%h/bnge-serverlist/telemetry\nEnvironment=BNGE_REPORTS_DIR=%%h/bnge-serverlist/reports\nEnvironment=BNGE_REPORTS_MAX_GB=%s\n%s\n" \
     "$REPORTS_MAX_GB" "$SPOOL" > "$U/bnge-serverlist.service.d/telemetry.conf"
 printf "[Service]\nLimitNOFILE=65536\nRestartSec=3\nRestart=always\n" > "$U/bnge-serverlist.service.d/limits.conf"
 [ ! -f bnge-serverlist ] || cp -p bnge-serverlist bnge-serverlist.prev
@@ -76,4 +79,5 @@ for p in servers stats players; do
 done
 run "curl -s -o /dev/null -w 'report (empty POST, want 400) %{http_code}\n' -X POST '$U/report'"
 run "curl -s -o /dev/null -w 'stats/private (no token, want 401) %{http_code}\n' '$U/stats/private'"
+run "curl -s -o /dev/null -w 'reports/list (no key, want 401) %{http_code}\n' '$U/reports/list'"
 run "curl -s -w ' aerial/status (want 200 {\"state\": ...})\n' '$U/aerial/status?cell=0,0'"

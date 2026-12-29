@@ -191,4 +191,6 @@ def join(t, feats, key):
         feats.attrs["surface_src"] = src
         for memo in ("_map_surface_values", "_road_specs"):
             feats.__dict__.pop(memo, None)
+        import roads
+        roads._short_drop(feats.__dict__, "_road_specs", "_bridge_specs", "_tunnel_specs")
     return True

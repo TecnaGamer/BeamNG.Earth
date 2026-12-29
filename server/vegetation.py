@@ -34,6 +34,7 @@ import numpy as np
 
 import beaches
 import fast
+import leaftype
 import natural
 import dmath
 import dnp
@@ -45,7 +46,7 @@ import staging
 
 log = logging.getLogger("earthd.vegetation")
 
-VERSION = 35          #(the cached cells hold their groups: 14 for the regional rules of GitHub #110; 16: the roads'
+VERSION = 36          #(the cached cells hold their groups: 14 for the regional rules of GitHub #110; 16: the roads'
                       # drawn widths and sidewalks kept clear; 17: BC's lidar canopy heights, mapdata's canopy layer 2;
                       # 18: the rounded junction corners kept clear, roadcorners.py; 19: one tree per flat crown,
                       # thin_tops; 20: none on or beside a bridge deck, _mask_decks; 21: orchard rows, canopy trees
@@ -63,7 +64,8 @@ VERSION = 35          #(the cached cells hold their groups: 14 for the regional 
                       # 33: a bus station's drive lanes cleared at the map's width, not by which station tile this
                       # process built first, and the key holds germanroads.VERSION (its specs clear the trees), tq410;
                       # 34: New Zealand's own mix of trees and bushes, nz_groups; 35: NZ keeps a forest's leaf type,
-                      # _leaf_typed)
+                      # _leaf_typed; 36: NZ's mapped needle-leaved forests pines, and fewer untyped conifers in
+                      # predominantly deciduous woods)
 TREE_MIN_M = 3.0
 # The canopy raster, the scatter grids and the crown radii are in Web Mercator units (EPSG:3857: a metre there is
 # cos(lat) metres on the ground) and were tuned by eye at mid latitudes. Past them the same pixel counts covered less
@@ -300,6 +302,8 @@ NZ_MIX = ((0.65, 0.12, 0.15, 0.08), (0.45, 0.35, 0.15, 0.05), (0.20, 0.60, 0.18,
           (0.05, 0.75, 0.20, 0.00))                     # the shares of NZ_TREES at each
 NZ_NORTH_SOUTH = (36.0, 45.5)
 NZ_TOWN_DECIDUOUS = (0.10, 0.35)    # built-up land's European trees, north and south
+NZ_PLANTATION_PINE = 0.9            # the share of a mapped needle-leaved forest's trees that are pines (radiata
+                                    # plantations; a polygon is drawn coarser than its stands, as _leaf_share)
 NZ_PALM_MAX_M = 300.0               # palms stand on ground under this
 
 
@@ -380,7 +384,17 @@ def _north_america(lat, lon):
 
 
 def _conifer_share(lat, lon):
-    """The regional share of conifers (a coarse climate stand-in until a species map). Beyond North America
+    """Limit generic conifers in deciduous woods year-round, before height and explicit forest tags.
+    Leave room for scattered or planted conifers (4%) and for local variation (up to 1.5 times the
+    mapped evergreen fraction). Never increase the regional estimate. Where there is no map coverage,
+    fmin takes just the regional estimate."""
+    regional_share = _regional_conifer_share(lat, lon)
+    evergreen = leaftype.evergreen_share(lat, lon)
+    return np.fmin(regional_share, np.maximum(0.04, 1.5 * evergreen))
+
+
+def _regional_conifer_share(lat, lon):
+    """The regional share of conifers before local forest cover. Beyond North America
     (2026-10-15: Douglas firs stood in Punjab's fields): few in the tropics and subtropics, the pines of the
     Mediterranean, the boreal north."""
     lat, lon = np.asarray(lat, np.float64), np.asarray(lon, np.float64)
@@ -392,6 +406,12 @@ def _conifer_share(lat, lon):
     mediterranean = (lat > 30.0) & (lat < 46.0) & (lon > -10.0) & (lon < 40.0)
     other = np.where(mediterranean, 0.3, other)
     return np.where(_north_america(lat, lon), share, other)
+
+
+@dataclass
+class _PathClearance:
+    frame: object = None
+    blockers: tuple = ()
 
 
 def _plain(o):
@@ -438,6 +458,8 @@ class Vegetation:
         self.dem = None                 # (set by the server: rocks on bare ground by slope, ROCK_SLOPE)
         self.surface = self.widths = None   # (set by the server: the roads' drawn widths, roads.road_specs)
         self.dir = os.path.join(cache_dir, "vegetation", f"v{VERSION}") if cache_dir else None
+        import standalonepaths
+        self._standalone_paths = standalonepaths.enabled()
         self._mem = OrderedDict()       # (folder, x, y) -> Items (_folder: the inputs' key)
         self._short_at = {}             # the _mem keys built short (_short): time.monotonic() when built
         self._lock = threading.Lock()
@@ -595,7 +617,8 @@ class Vegetation:
         (the same on Linux and Windows, from run to run): the map data's identity (MapData.versions: the Overture
         release, the map source, the weekly OSM tag build the roads' lanes and widths come from, the land cover's and
         canopy's releases, the elevation, the road switches), the build switches (revisit.switches_key: every BNE_*, the
-        natural features' and the raceway digs' too), the natural features' version (natural.veg_key), the roads'
+        natural features' and the raceway digs' too), the forest type maps' digests, the natural features' version
+        (natural.veg_key), the roads'
         facts format (roads.road_specs' widths and sidewalks: the masks), and the server's settings: the measured
         widths (and their walls' version), the land cover's built-up rule, the DEM (slope rocks, cliffs, vineyard
         rows) and its provenance, the canopy's source (LidarBC's indexes). None: no key (no MapData.versions, or the
@@ -620,6 +643,7 @@ class Vegetation:
         # ("layers": the map data's own layer versions, MapData.path's roads file: not in MapData.versions; Codex
         # r384-vegkey P1)
         ident = {"md": versions(), "layers": dict(mapdata.LAYER_VERSIONS), "switches": revisit.switches_key(),
+                 "forest": leaftype.forest_id(leaftype.PATHS),
                  "natural": natural.veg_key(),
                  "facts": [roadsmod.FACTS_FORMAT, roadsmod.MEASURED_SPECS, germanroads.VERSION],
                  "widths": widths,
@@ -634,6 +658,8 @@ class Vegetation:
         # (tq557 iso-F: a cell a release before masked with road answers it may have had from the decision archive:
         # never read again, whatever the namespace)
         ident["iso"] = revisit.ISO_EPOCH
+        if self._standalone_paths:
+            ident["standalone-paths-v7"] = getattr(self.surface, "urban", None) is not None
         return ident
 
     def _folder(self):
@@ -710,6 +736,8 @@ class Vegetation:
         self._tl.rs = []
         with revisit.scope() as b:
             items = self._build(x, y)
+            if self._standalone_paths and self._folder() != folder:
+                self._short()  # A first road read can pin a new revision during the build.
         cells = list(getattr(self._tl, "rs", []))
         items.rs = (cells, rs_tag(cells))
         # (a cell built short of an input: offline, a layer or the DEM not at hand, a failed read (_short, or any fault
@@ -742,6 +770,11 @@ class Vegetation:
             return [None] * len(f.kind)
 
     def _build(self, x, y):
+        paths = _PathClearance()
+        items = self._build_items(x, y, paths)
+        return items.take(_off_paths(items, paths.frame, paths.blockers)) if paths.blockers else items
+
+    def _build_items(self, x, y, paths):
         key = (mapcells.ZOOM, x, y)
         cd = self.md.cell(key, layers=("canopy", "landcover", "buildings", "roads", "water"))
         chm = cd.layers.get("canopy")
@@ -810,6 +843,15 @@ class Vegetation:
         # smoothed heights (3 x 3 mean), then the local maxima by height band
         p = np.pad(h, 1, mode="edge")
         hs = sum(p[a:a + n_r, b:b + n_c] for a in range(3) for b in range(3)) / 9.0
+        if self._standalone_paths:
+            import pathlayout
+            path_frame, path_box, path_parts = pathlayout.cell_parts(
+                cd.bounds, road_cells, getattr(self.surface, "urban", None), self.widths)
+            paths.frame = path_frame
+            import pedestrianlighting
+            sites = pedestrianlighting.path_sites(path_parts, road_cells, path_box, path_frame, self.md)
+            paths.blockers = tuple(pathlayout.blockers(path_parts)) + tuple(
+                (np.array([[x - .15, y], [x + .15, y]]), .35) for _, x, y, _, _ in sites)
         tops = np.zeros(h.shape, bool)
         k = _merc_k((lat0 + lat1) / 2)     # (the radii below in pixels at MERC_REF_LAT: scaled to the ground's)
         for lo_m, hi_m, r in ((BUSH_MIN_M, TREE_MIN_M, 1), (TREE_MIN_M, 8.0, 2), (8.0, 15.0, 3), (15.0, 1e9, 4)):
@@ -898,6 +940,15 @@ class Vegetation:
         if _near_nz(tlat, tlon):            # (a forest's leaf type kept: its prior chose conifer or broadleaf, _leaf_typed)
             group = self._nz(group, tlat, tlon, lcls, _hash01(gx, gy, 41), _hash01(gx, gy, 42),
                              None if code is None else _leaf_typed(code))
+        if _in_box(tlat, tlon, NZ_BOX).any():
+            # New Zealand's plantations: the forests the map calls needle-leaved are pines (the "land" layer's, read
+            # here whether or not the natural-feature switches are on)
+            codes = leaf if leaf is not None else self._leaf_raster(
+                x, y, own_land if own_land is not None else self._land((mapcells.ZOOM, x, y)), chm, h.shape)
+            if codes is not None:
+                pine = is_tree & _in_box(tlat, tlon, NZ_BOX) & ((codes[jj, ii] & 3) == natural.LEAF_NEEDLE) \
+                    & (_hash01(gx, gy, 43) < NZ_PLANTATION_PINE)
+                group = np.where(pine, G_NZ_PINE, group).astype(np.uint8)
         kind = np.where(is_tree, KIND_TREE, KIND_BUSH).astype(np.uint8)
         jitter = chm.dx * 0.5
         tlon2, tlat2 = _to4326(mx[ii] + (u3 - 0.5) * jitter, my[jj] + (u4 - 0.5) * jitter)
@@ -925,6 +976,9 @@ class Vegetation:
         except Exception as e:                  # not at hand: scattered as before (the cell not kept)
             log.debug("vegetation: land use of %s: %s", (x, y), e)
             self._short()
+        if paths.blockers:
+            keep = _off_paths(tree, paths.frame, paths.blockers)
+            tree, lcls = tree.take(keep), lcls[keep]
         if orchard.any():
             keep = _keep_off_mask(tree, orchard, chm)
             tree, lcls = tree.take(keep), lcls[keep]
@@ -1372,6 +1426,21 @@ FARM_BUSH_ALONG = 6.0
 FARM_BUSH_POLY = 500
 FARM_BUSH_CELL = 2000
 FARM_MIN_M2 = 800.0
+
+
+def _off_paths(items, frame, blockers):
+    """Keep trunks and low vegetation off paths, allowing individual tree crowns to overhang."""
+    import pathlayout
+    e, n, _ = frame.geodetic_to_enu(items.lat, items.lon, 0.)
+    # A far clump represents several trunks spread over its footprint, not one
+    # trunk at its centre. Its individual near trees are tested separately.
+    single_tree = (items.kind == KIND_TREE) & ~np.isin(items.group, CLUMP_GROUPS)
+    radius = np.where(single_tree, 0.0, items.radius)
+    import pathfootprints
+    for group in np.unique(items.group[~single_tree]):
+        sel = (~single_tree) & (items.group == group)
+        radius[sel] = pathfootprints.radii(GROUPS[int(group)], items.height[sel], radius[sel])
+    return pathlayout.keep_outside(np.column_stack((e, n)), blockers, radius)
 
 
 def _keep_off_mask(items, mask, chm):

@@ -4,6 +4,9 @@ A browser view of exactly what earthd sends the game: the far field with its ima
 block's heightmap, the road meshes, sidewalks, buildings, decks and far buildings. It also overlays
 the OSM ways and Overture connectors and has a fly camera and a minimap that teleports on click.
 
+To walk round a recording instead of a running server, with no Rust build: `tools/worldlab view`
+([WORLDLAB.md](WORLDLAB.md)).
+
 ## How it gets the same bytes
 
 The viewer does not generate anything. It is one more client of earthd (protocol 4,

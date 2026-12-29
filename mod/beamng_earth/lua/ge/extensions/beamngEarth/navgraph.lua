@@ -11,6 +11,8 @@
 local M = {}
 local localplayers = require('beamngEarth/localplayers')
 local overtake = require('beamngEarth/overtake')
+local ghostroads = require('beamngEarth/ghostroads')
+local distanttraffic = require('beamngEarth/distanttraffic')
 local controlled = {}
 
 M.EDGE_M = 60           -- graph nodes this far inside the block's ground box only
@@ -123,6 +125,14 @@ M.LAUNCH_JUNCTION_M = 20
 M.LAUNCH_SCAN_S = 0.15
 M.LAUNCH_DELAY_S = 0.4      -- (0.12 in PR #728: a launch 0.12 s after a respawn once read 63,000 mph, the car teleported again under it)
 M.LAUNCH_TIMEOUT_S = 6
+-- Not while something stands or drives in its lane within the distance it needs to stop, looked at along the road, round
+-- its bends and down every way it goes on (M.routeClear; PR #1277), nor where the loaded road ends within it; asked
+-- again every LAUNCH_RETRY_S until LAUNCH_TIMEOUT_S. A car not launched keeps what the stock traffic gives it: its own
+-- small start speed and the AI's own driving.
+M.LAUNCH_RETRY_S = 0.5
+M.LAUNCH_LANE_M = 2.5     -- m sideways from the car's own line along the road: its lane, not the next one
+M.LAUNCH_LEVEL_M = 4      -- m up or down: this road, not one over or under it
+M.LAUNCH_WALK_NODES = 200 -- a bigger look ahead than this counts as unknown: not launched
 -- (gameplay_walk: 0.40's traffic.lua calls gameplay_walk.addVehicleToBlacklist when it activates its cars, and this
 -- level had none loaded: the cars spawned and never drove, 2026-10-19)
 M.EXTENSIONS = { 'core_multiSpawn', 'gameplay_traffic', 'gameplay_walk' }
@@ -134,7 +144,7 @@ local lastApply = -math.huge
 local persistent = nil  -- the node table handed out once (research §2.7.2)
 local ours = false
 local foreign = false
-local urgent = false      -- a rebase moved the graph: applied again without waiting for MIN_GAP_S (M.transform)
+local rebase               -- pending frame transform: apply without waiting for MIN_GAP_S (M.transform)
 M.HEADS_ONLY = true      -- setupSignals sees only our signal heads, not every TSStatic (applySignals)
 local stats = { applies = 0, lastMs = 0, nodes = 0, edges = 0 }
 -- (the stopwatch's wall clock for the parts of an apply; in the game os.clock reads the same, measured 2026-11-09 on
@@ -625,7 +635,7 @@ local function rulesKey()
 end
 
 -- pre: toNodes' results built ahead (buildNodes), else made here
-local function apply(b, pre, moved)
+local function apply(b, pre, xf)
   setRules()
   local tN = wall()
   local nodes, nn, ne, cl
@@ -677,13 +687,17 @@ local function apply(b, pre, moved)
     persistent = m.nodes
   end
   local tA = wall()
-  if keep then pcall(gps.afterGraph, keep, m.nodes, moved) end    -- before the vehicles' new map
+  if keep then pcall(gps.afterGraph, keep, m.nodes, xf ~= nil) end    -- before the vehicles' new map
   stats.gpsMs = stats.gpsMs + (wall() - tA)
   be:queueAllObjectLua('mapmgr.requestMap()')
   -- the minimap (the navigation app, in 0.40's freeroam layout and ours) indexes the map's roads once and keeps them:
   -- it showed the first graph's streets, or none, as the player drove on (the user, 2026-10-22)
   local mr = rawget(_G, 'ui_apps_minimap_roads')
   if mr and mr.reset then pcall(mr.reset) end
+  if rawget(_G, 'ghostTraffic') then
+    local ok, err = pcall(ghostroads.refresh, xf)
+    if not ok then log('W', 'beamngEarth', 'navgraph: Ghost Traffic: ' .. tostring(err)) end
+  end
   pendingSignals = ts and nodes or nil     -- next frame: a second, smaller hitch instead of one big one
   cuts = cl
   stats.applies, stats.lastMs, stats.nodes, stats.edges = stats.applies + 1, wall() - t0, nn, ne
@@ -1327,10 +1341,12 @@ local function newAdaptive()
 end
 local adaptive = newAdaptive()
 
--- Pure: the amount (whole cars) for a profile target t and the player's amount cap.
-function M.adaptiveTarget(t, cap)
+-- Pure: the amount (whole cars) for a profile target t and the player's amount cap, with optional diurnal time factor.
+function M.adaptiveTarget(t, cap, timeFactor)
   t, cap = tonumber(t), tonumber(cap)
   if not t or t ~= t or not cap or cap ~= cap then return nil end
+  local tf = tonumber(timeFactor)
+  if tf and tf == tf and tf > 0 then t = t * tf end
   return math.max(0, math.min(math.floor(cap), math.floor(t + 0.5)))
 end
 
@@ -1338,6 +1354,18 @@ end
 function M.adaptiveStep(current, target)
   if current < target then return current + 1 elseif current > target then return current - 1 end
   return current
+end
+
+-- Diurnal time factor (0.10 to 1.0) based on local game environment time of day (24-hour cycle)
+function M.timeFactor()
+  local env = rawget(_G, 'core_environment')
+  local tod = env and env.getTimeOfDay and env.getTimeOfDay()
+  if not tod or tod.time == nil then return 1.0 end
+  local hour = (((tod.time or 0) + 0.5) % 1.0) * 24.0
+  if distanttraffic and distanttraffic.density then
+    return math.max(0.1, distanttraffic.density(hour))
+  end
+  return 1.0
 end
 
 -- The player's amount as a number of cars: base, at most the cars the traffic spawned (a ceiling of math.huge: those).
@@ -1352,7 +1380,8 @@ end
 -- The amount the graph's profile asks for now (nil: adaptive off, no profile or no player's amount yet).
 local function adaptiveAmount(gt)
   if not (M.ADAPTIVE and graph and graph.trafficProfile and gt and adaptive.base) then return nil end
-  return M.adaptiveTarget(graph.trafficProfile.target, adaptiveCap(gt))
+  local tf = M.timeFactor()
+  return M.adaptiveTarget(graph.trafficProfile.target, adaptiveCap(gt), tf)
 end
 
 local function updateAdaptive(now)
@@ -1402,7 +1431,8 @@ function M.setAdaptive(on) M.ADAPTIVE = on and true or false end
 
 function M.trafficStatus()
   return { enabled = M.ADAPTIVE, target = adaptive.target, applied = adaptive.touched and adaptive.seen or nil,
-           base = adaptive.base, paused = adaptive.paused, profile = graph and graph.trafficProfile or nil }
+           base = adaptive.base, paused = adaptive.paused, timeFactor = M.timeFactor(),
+           profile = graph and graph.trafficProfile or nil }
 end
 
 -- A rebase (core finishRebase, xf: the old frame -> the new one): the server's graph moved into the new anchor and
@@ -1430,12 +1460,35 @@ function M.transform(xf, anchorId)
   end
   graph = { anchor = anchorId, serial = graph.serial, nodes = nodes, edges = graph.edges, signals = graph.signals,
             rules = graph.rules, lines = lines, trafficProfile = graph.trafficProfile, mph = graph.mph, moved = true }
-  dirty, urgent = true, true
+  dirty, rebase = true, xf
   if applied then applied.box = nil end
   return true
 end
 
 function M.currentGraph() return graph end      -- (tests)
+
+-- Pure: the height of the lowest road of graph g (currentGraph()) over the point (x, y), nil when no road covers it. A
+-- node on a bridge is at its deck's height, so this is a deck where nothing drivable is under it (core.deckCheck).
+function M.lowestRoadZ(g, x, y)
+  local best = nil
+  for _, e in ipairs(g.edges) do
+    local a, b = g.nodes[e[1]], g.nodes[e[2]]
+    if a and b then
+      local ex, ey = b[1] - a[1], b[2] - a[2]
+      local l2 = ex * ex + ey * ey
+      if l2 > 0.01 then
+        local t = math.max(0, math.min(1, ((x - a[1]) * ex + (y - a[2]) * ey) / l2))
+        local dx, dy = x - a[1] - t * ex, y - a[2] - t * ey
+        local r = tonumber(e[8]) or tonumber(a[4]) or 3.5
+        if dx * dx + dy * dy <= r * r then
+          local z = a[3] + t * (b[3] - a[3])
+          if not best or z < best then best = z end
+        end
+      end
+    end
+  end
+  return best
+end
 function M._startTraffic() return startTraffic() end    -- (tests: the level start's traffic, by hand)
 function M._cuts() return cuts end      -- (probes: the clip's cut nodes)
 
@@ -1501,16 +1554,25 @@ end
 
 -- Pure (PR #728, ProxyFirewall202): the vehicle Lua that pushes a car standing (or slower than target - 1 m/s) on to
 -- target m/s along its heading (thrusters.applyVelocity) and spins its wheels to match (beamngEarth_spawnMotion), or nil.
-function M.spawnVelocityCommand(target)
+function M.spawnVelocityCommand(target, request)
   target = tonumber(target)
   if not target or target ~= target or target <= 1 or target == math.huge or target > 80 then return nil end
   local threshold = math.max(0, target - 1)
-  return string.format('local _d=obj:getDirectionVector(); local _v=obj:getVelocity(); local _f=_v:dot(_d); '
+  local body = string.format('local _d=obj:getDirectionVector(); local _v=obj:getVelocity(); local _f=_v:dot(_d); '
+    .. 'if _f>=%.3f then _reason="at-speed" end; '
     .. 'if _f>=-1 and _f<%.3f and thrusters and type(thrusters.applyVelocity)=="function" then '
-    .. 'local _ok=pcall(thrusters.applyVelocity,_d*%.3f); if _ok then pcall(function() '
     .. 'if not beamngEarth_spawnMotion then extensions.load("beamngEarth_spawnMotion") end; '
+    .. 'local _clearOk,_clear,_why=pcall(function() return beamngEarth_spawnMotion.canLaunch(%.3f) end); '
+    .. 'if not (_clearOk and _clear) then _reason=_why or "unsafe"; return end; '
+    .. 'local _ok=pcall(thrusters.applyVelocity,_d*%.3f); if _ok then _applied=true; _reason="launched"; pcall(function() '
     .. 'if beamngEarth_spawnMotion then beamngEarth_spawnMotion.applyRollingSpeed(%.3f) end end) end end',
-    threshold, target, target)
+    threshold, threshold, target, target, target)
+  local prefix='local _applied,_reason=false,"not-ready"; '
+  if not request then return prefix .. body end
+  return prefix .. 'local _ok=pcall(function() ' .. body .. ' end); '
+    .. 'obj:queueGameEngineLua(string.format(' .. string.format('%q',
+      "require('beamngEarth/navgraph').onSpawnLaunch(%d," .. tostring(request) .. ",%s,%q)")
+    .. ',obj:getId(),tostring(_applied),_ok and _reason or "error"))'
 end
 
 -- Pure: the speed (m/s) a respawned car is launched at on an edge with this limit (m/s), its heading's cosine with the
@@ -1525,6 +1587,24 @@ function M.launchSpeed(limit, cosine, oneWay, nearJunction)
 end
 
 local launchCount, launchWait, lastLaunchScan = {}, {}, -math.huge
+local launchRequest = 0
+local function skippedLaunch(reason)
+  stats.launchSkipped = (stats.launchSkipped or 0) + 1
+  stats.launchSkipReasons = stats.launchSkipReasons or {}
+  stats.launchSkipReasons[reason] = (stats.launchSkipReasons[reason] or 0) + 1
+end
+function M.onSpawnLaunch(id, request, launched, reason)
+  local w = launchWait[id]
+  if not w or w.request ~= request then return end
+  w.inFlight, w.readyAt = false, lastLaunchScan + M.LAUNCH_RETRY_S
+  if launched then
+    stats.launches = (stats.launches or 0) + 1
+    launchWait[id] = nil
+  else
+    skippedLaunch(reason or 'unsafe')
+    if reason=='at-speed' or reason=='impact-detector' or reason=='multiple-clusters' then launchWait[id]=nil end
+  end
+end
 local junctionNodes, junctionOf = nil, nil   -- (the graph's nodes where 3+ roads meet: positions, per graph table)
 
 local function nearJunction(x, y, radius)
@@ -1544,7 +1624,74 @@ local function nearJunction(x, y, radius)
   return false
 end
 
-local function launch(id)
+-- The distance (m) a car pushed to v m/s must have clear: a second to react, braking at 4 m/s2, a gap (as
+-- spawnMotion.canLaunch's).
+function M.launchReach(v) return v + v * v / 8 + 2 end
+
+-- Pure: is the road clear for reach m ahead of a car at (x, y) driving the edge from node a to node b? nodes: the map's
+-- (pos, links with oneWay / inNode); others: { x, y, z, half length }. Every way the road goes on is looked at, the car
+-- kept as far beside the middle of the road as it is now. true, or false and why: 'traffic-ahead', 'road-ends' (within
+-- reach), 'road-unknown'.
+function M.routeClear(nodes, a, b, x, y, reach, others)
+  local na, nb = nodes[a], nodes[b]
+  if not na or not nb then return false, 'road-unknown' end
+  local dx, dy = nb.pos.x - na.pos.x, nb.pos.y - na.pos.y
+  local len = math.sqrt(dx * dx + dy * dy)
+  if len < 0.01 then return false, 'road-unknown' end
+  local along = ((x - na.pos.x) * dx + (y - na.pos.y) * dy) / len
+  local side = ((y - na.pos.y) * dx - (x - na.pos.x) * dy) / len
+  local queue, best, head = { { a, b, -along } }, {}, 1      -- { from, to, m from the car to from }
+  while queue[head] do
+    if head > M.LAUNCH_WALK_NODES then return false, 'road-unknown' end
+    local from, to, at = queue[head][1], queue[head][2], queue[head][3]
+    head = head + 1
+    local p, q = nodes[from].pos, nodes[to].pos
+    local ux, uy = q.x - p.x, q.y - p.y
+    local l = math.sqrt(ux * ux + uy * uy)
+    if l > 0.01 then
+      ux, uy = ux / l, uy / l
+      for _, o in ipairs(others) do
+        local ox, oy = o[1] - p.x, o[2] - p.y
+        local t = ox * ux + oy * uy
+        -- (past the edge's ends by the lane's width: the outer side of a bend belongs to neither edge)
+        if t > -M.LAUNCH_LANE_M and t < l + M.LAUNCH_LANE_M and at + t > 0 and at + t - o[4] < reach
+            and math.abs(oy * ux - ox * uy - side) < M.LAUNCH_LANE_M
+            and math.abs(o[3] - (p.z + (q.z - p.z) * math.max(0, math.min(1, t / l)))) < M.LAUNCH_LEVEL_M then
+          return false, 'traffic-ahead'
+        end
+      end
+    end
+    local d = at + l
+    if d < reach and not (best[to] and best[to] <= d) then
+      best[to] = d
+      local on = false
+      for nxt, e in pairs(nodes[to].links or {}) do
+        if nxt ~= from and nodes[nxt] and not (e.oneWay and e.inNode == nxt) then
+          on = true
+          queue[#queue + 1] = { to, nxt, d }
+        end
+      end
+      if not on then return false, 'road-ends' end
+    end
+  end
+  return true
+end
+
+-- The other vehicles in the world, as routeClear takes them.
+local function otherVehicles(id)
+  local out = {}
+  for i = 0, be:getObjectCount() - 1 do
+    local o = be:getObject(i)
+    if o and o:getId() ~= id and o:getActive() then
+      local p = o:getPosition()
+      out[#out + 1] = { p.x, p.y, p.z, (o.getInitialLength and o:getInitialLength() or 5) / 2 }
+    end
+  end
+  return out
+end
+
+-- true: sent; false and why: not now, asked again (M.LAUNCH_RETRY_S); nil: not at all here.
+local function launch(id, request)
   local o = getObjectByID(id)
   if not o or not o:getActive() or localplayers.controlled(id, o, controlled) then return end
   local m = map and map.getMap and map.getMap()
@@ -1560,7 +1707,10 @@ local function launch(id)
   local f = o:getDirectionVector()
   f.z = 0
   if d:length() < 0.1 or f:length() < 0.1 then return end
-  local v = M.launchSpeed(e.speedLimit, d:normalized():dot(f:normalized()), e.oneWay, nearJunction(p.x, p.y))
+  local cosine = d:normalized():dot(f:normalized())
+  local v = M.launchSpeed(e.speedLimit, cosine, e.oneWay, nearJunction(p.x, p.y))
+  -- (the look ahead is for the dry speed, winter or not: on ice the slower car needs the distance as well)
+  local reach = v and M.launchReach(v)
   -- (winter, winter.lua: a car launched at 90 % of the limit onto ice could not stop for what lay ahead; the AI's own
   -- winter speed instead, which may leave it under the launch floor: not launched then)
   local w = package.loaded['beamngEarth/winter']
@@ -1568,10 +1718,15 @@ local function launch(id)
     v = v * w.speedFactor()
     if v < M.LAUNCH_MIN_MS then v = nil end
   end
-  local cmd = v and M.spawnVelocityCommand(v)
+  local cmd = v and M.spawnVelocityCommand(v, request)
   if cmd then
+    local a1, b1 = e.inNode or n1, e.outNode or n2
+    if cosine < 0 then a1, b1 = b1, a1 end
+    local clear, why = M.routeClear(m.nodes, a1, b1, p.x, p.y, reach, otherVehicles(id))
+    if not clear then return false, why end
     o:queueLuaCommand(cmd)
-    stats.launches = (stats.launches or 0) + 1
+    stats.launchRequests = (stats.launchRequests or 0) + 1
+    return true
   end
 end
 
@@ -1594,15 +1749,24 @@ local function launchRespawned(now)
       launchCount[id] = rc
       local w = launchWait[id]
       if w then
-        if t.state == 'fadeIn' or (t.state == 'active' and t.respawnActive ~= true) then
-          w.readyAt = w.readyAt or (now + M.LAUNCH_DELAY_S)
-          if now >= w.readyAt then
-            launchWait[id] = nil
-            local ok, err = pcall(launch, id)
-            if not ok then log('W', 'beamngEarth', 'navgraph launch: ' .. tostring(err)) end
-          end
-        elseif now >= w.expires then
+        if now >= w.expires then
           launchWait[id] = nil
+          stats.launchExpired = (stats.launchExpired or 0) + 1
+        elseif t.state == 'fadeIn' or (t.state == 'active' and t.respawnActive ~= true) then
+          w.readyAt = w.readyAt or (now + M.LAUNCH_DELAY_S)
+          if now >= w.readyAt and not w.inFlight then
+            launchRequest = launchRequest + 1
+            w.request, w.inFlight = launchRequest, true
+            local ok, sent, why = pcall(launch, id, w.request)
+            if not ok then log('W', 'beamngEarth', 'navgraph launch: ' .. tostring(sent)) end
+            if not ok or sent == nil then             -- (a junction, a slow street: as before, no second try)
+              launchWait[id] = nil
+              skippedLaunch(ok and 'road-ineligible' or 'error')
+            elseif not sent then
+              w.inFlight, w.readyAt = false, now + M.LAUNCH_RETRY_S
+              skippedLaunch(why)
+            end
+          end
         end
       end
     end
@@ -1675,11 +1839,11 @@ function M.update(aid, b, gov)
   if not (dirty or foreign) and applied and M.boxMoved(applied.box, b) >= M.RECLIP_M then dirty = true end
   if not (dirty or foreign) then return end
   local t = os.clock()
-  if t - lastApply < M.MIN_GAP_S and not foreign and not urgent then return end
+  if t - lastApply < M.MIN_GAP_S and not foreign and not rebase then return end
   -- (a moved graph, M.transform: built in one go and applied in this frame, whatever the frame budget: until the cars
   -- have it their AI drives on points of the old frame)
   local pre
-  if urgent then
+  if rebase then
     setRules()
     pre = { M.toNodes(graph, b and { b[1], b[2], b[3], b[4] } or nil, M.EDGE_M, M.rules.rightHandDrive, nil, M.HALO_M,
                       M.FAST_HALO_M) }
@@ -1689,10 +1853,8 @@ function M.update(aid, b, gov)
   end
   prep = nil
   lastApply = t
-  local forced = foreign or urgent
+  local forced = foreign or rebase
   dirty, foreign = false, false
-  local moved = urgent
-  urgent = false
   local sw = stopwatch.new()
   local okA
   if not forced and sameAsApplied(pre, aid) then
@@ -1700,7 +1862,8 @@ function M.update(aid, b, gov)
     cuts = pre[4]
     okA = true
   else
-    okA = apply(b, pre, moved)
+    okA = apply(b, pre, rebase)
+    if okA then rebase = nil end
     if okA and snap then snap.anchor = aid end
   end
   if gov and gov.noteFrame then gov:noteFrame(sw()) end
@@ -1745,7 +1908,8 @@ function M.status()
            nodes = stats.nodes, edges = stats.edges, junctions = stats.junctions, started = started,
            cuts = stats.cuts, cutRespawns = stats.cutRespawns, cutStopRespawns = stats.cutStopRespawns,
            aheadRespawns = stats.aheadRespawns,
-           launches = stats.launches, oncomingRespawns = stats.oncomingRespawns, overtake = overtake.status(),
+           launches = stats.launches, launchRequests = stats.launchRequests, launchSkipped = stats.launchSkipped,
+           launchSkipReasons = stats.launchSkipReasons, launchExpired = stats.launchExpired, oncomingRespawns = stats.oncomingRespawns, overtake = overtake.status(),
            resetMs = stats.resetMs, signalsMs = stats.signalsMs, nodesMs = stats.nodesMs, gpsMs = stats.gpsMs,
            applyMs = stats.applyMs, guardMs = stats.guardMs, guardMaxMs = stats.guardMaxMs,
            skips = stats.skips or 0, compareMs = stats.compareMs, compare = stats.compare, snapMs = stats.snapMs,
@@ -1771,6 +1935,7 @@ function M.reset()
   end
   heads = {}            -- (the level took them with it)
   graph, applied, dirty, lastApply, persistent, ours, foreign = nil, nil, false, -math.huge, nil, false, false
+  rebase = nil
   started, respawnAll, lastGuard, heldActive = false, false, -math.huge, nil
   adaptive = newAdaptive()
   launchCount, launchWait, lastLaunchScan, junctionNodes, junctionOf = {}, {}, -math.huge, nil, nil

@@ -28,6 +28,14 @@ PARK_CLASSES = {"residential", "tertiary", "secondary", "unclassified", "living_
 SPOT_LEN_M = 6.5            # a spot's length along the curb (US parallel parking: 6-7 m)
 SPOT_W_M = 2.5              # the stock spot size (city.sites.json: 2.5 x 6 x 3)
 CURB_OFF_M = 1.25           # the spot's centre this far from the curb into the road
+# Countries whose streets get no curbside spots (their lots' and aisles' spots stay). Japan: on-street parking needs a
+# permit and is rare, and the stock parked cars stood along every Yokohama street (615 spots in 16 tiles, 2026-12-20)
+NO_CURB_COUNTRIES = frozenset({"JP"})
+
+
+def curb_parking(country):
+    """Does a road tile in country (ISO alpha-2 or None) get curbside spots?"""
+    return str(country or "").upper() not in NO_CURB_COUNTRIES
 MIN_WIDTH_M = 7.0           # narrower streets: no parking lane
 BOTH_SIDES_M = 9.0          # wider streets park on both sides, narrower ones on one (hashed per street)
 STREET_SHARE = 0.85         # the share of eligible streets with curbside parking (hashed per street)
@@ -63,8 +71,8 @@ def curb_spots(roads, walks, box, left_hand=False, directions=None):
             if roads.laned_parking(spec) <= 0.0:     # (a two-lane primary between its walls: its parking lanes)
                 continue
         street = getattr(spec, "street", None)
-        if street is not None and (street.parking < SPOT_W_M or wk.get("detached") or wk.get("median")):
-            continue
+        if wk.get("median") or wk.get("detached") or (street is not None and street.parking < SPOT_W_M):
+            continue                                  # (a median band is built with or without a street profile)
         if furniture._h01(fid, "park") >= STREET_SHARE:
             continue
         side = wk["side"]
@@ -97,7 +105,7 @@ def clear_of(spots, props, drives):
     (drives: buildings.doors' driveway chunks, "n" points from the house to the road's edge)."""
     if not spots:
         return spots
-    block = [(r[1], r[2], HYDRANT_CLEAR_M) for r in (props or ()) if r[0] == furniture.G_HYDRANT]
+    block = [(r[1], r[2], HYDRANT_CLEAR_M) for r in (props or ()) if r[0] in (furniture.G_HYDRANT, furniture.G_HYDRANT_NZ)]
     block += [(d["n"][-1][0], d["n"][-1][1], DRIVE_CLEAR_M) for d in (drives or ()) if d.get("n")]
     if not block:
         return spots
