@@ -642,4 +642,42 @@ T.check(ok and st().guard.mode == 'off' and #errors == 1 and errors[1]:find('edg
   'a guard error: turned off once, logged once, nothing raised')
 
 core.onExtensionUnloaded()
+-- "Put on the rails": not where something else is about to place the car, and a word on why it does nothing
+do
+  local roads, settings = require('beamngEarth/roads'), require('beamngEarth/settings')
+  local get, put, said, asked, on = settings.get, roads.putOnRails, nil, 0, false
+  settings.get = function(k) if k == 'expRailCollide' then return on end return get(k) end
+  roads.putOnRails = function() asked = asked + 1 return 'placed', 1.435, {} end
+  local message = ui_message
+  ui_message = function(t) said = t end
+  local s = core._state
+  s = type(s) == 'function' and s() or s
+  local keep = { s.inOurLevel, s.viewFrame, s.rebasing, s.placeFrames, s.startSettings }
+  s.inOurLevel, s.viewFrame, s.rebasing, s.placeFrames, s.startSettings = true, nil, nil, nil, nil
+  local hold = core.dropHoldState()
+  local active = hold.active
+  hold.active = false
+  roads.railplace.clear()
+  T.check(core.putOnRails() == 'off' and said:find('Solid railway rails', 1, true) and asked == 0, 'rails: the setting is off')
+  on, s.startSettings = true, { expRailCollide = false }
+  T.check(core.putOnRails() == 'restart' and asked == 0, 'rails: on, but the server started without')
+  on = false
+  roads.railplace.add('k', {}, { tracks = { { g = 1.435, l = { 0, 0, 0, 9, 0, 0 } } } })
+  local floor, till = s.floorZ, s.floorWait
+  local wait, lifted = s.deckWait, s.deckLifted
+  s.floorZ, s.floorWait, s.deckWait = -8, core.waitStart(), core.waitStart()
+  T.check(core.putOnRails() == 'placed' and asked == 1, 'rails: sent by a server that has them on by itself')
+  T.check(s.floorZ == nil and s.floorWait == nil and s.deckWait == nil and s.deckLifted, 'rails: not taken into a tunnel or onto a bridge afterwards')
+  s.floorZ, s.floorWait, s.deckWait, s.deckLifted = floor, till, wait, lifted
+  hold.active = true
+  T.check(core.putOnRails() == 'loading' and asked == 1, 'rails: not during a drop hold')
+  hold.active, s.viewFrame = false, {}
+  T.check(core.putOnRails() == nil and asked == 1, 'rails: not from the 3D map\'s view')
+  s.viewFrame, s.rebasing = nil, {}
+  T.check(core.putOnRails() == 'loading' and asked == 1, 'rails: not in a rebase')
+  s.inOurLevel, s.viewFrame, s.rebasing, s.placeFrames, s.startSettings = keep[1], keep[2], keep[3], keep[4], keep[5]
+  hold.active = active
+  roads.railplace.clear()
+  settings.get, roads.putOnRails, ui_message = get, put, message
+end
 T.done('test_core_robustness')

@@ -118,7 +118,10 @@ def solids(sc):
     parts = collections.defaultdict(set)
     for o in near:
         parts[o.key].add(o.what)
-    return [o for o in near if (o.solid if o.what == "b3dmr" else solid_part(o.what, parts[o.key]))]
+    def is_set(o):          # (a switch's rails: those of the route it stands at, railparts.lua)
+        piece = sc.rail_piece(o.key, o.what)
+        return piece is None or all(sc.rail_routes[o.key][0]["junctions"][j]["set"] == side for j, side in piece)
+    return [o for o in near if (o.solid if o.what == "b3dmr" else solid_part(o.what, parts[o.key]) and is_set(o))]
 
 
 def terrain_height(b, x, y):

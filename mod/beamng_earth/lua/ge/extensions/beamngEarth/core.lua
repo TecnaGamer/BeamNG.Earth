@@ -3800,6 +3800,7 @@ local function onUpdate(dtReal, dtSim)
     -- (the meshes round the car always first; the rest of the place's meshes and the far tiles share what is left
     -- while far tiles wait: governor.lua lanes, roads.lua NEAR_FIRST_M)
     gov.farWait = farfield.importWaiting()
+    roads.railsHeld = st.lagProbe ~= nil or st.viewFrame ~= nil
     roads.update(gov, st.anchorId, st.player, M.viewAway(), st.anchor, dtSim or dtReal, dtReal)
     gasstations.update(gov)
     -- the terrain rim skirt: one side's piece a frame at most, charged as 'rim' (rimskirt.step; a flag test when off)
@@ -4560,6 +4561,55 @@ function M.plants(n)
   return M._plantstream().nearest(c and c.x or 0, c and c.y or 0, n or 10), M._plantstream().status()
 end
 
+function M.throwRailSwitch() return roads.throwRailSwitch() end       -- (a key: railparts.lua)
+-- (a key, the radial menu: railplace.lua) The player's train on the nearest free track, again: on the next one.
+function M.putOnRails()
+  if not st.inOurLevel or st.viewFrame then return end      -- (the 3D map's view: the car is not where the tracks are)
+  local i18n = require('beamngEarth/i18n')
+  local what, gauge, couplings, text
+  if not roads.railplace.any() and settings.get('expRailCollide') ~= true then
+    what, text = 'off', i18n.t('hud.railPlaceOff', nil, 'Turn on "Solid railway rails" first (Settings > Experimental)')
+  elseif not roads.railplace.any() and st.startSettings and st.startSettings.expRailCollide == false then
+    local name = i18n.t('settings.item.expRailCollide.name', nil, 'Solid railway rails')
+    what, text = 'restart', i18n.t('restart.serverRequired', { settings = name }, 'Waiting for a world server restart: ' .. name .. '.')
+  else
+    if st.rebasing or st.placeFrames ~= nil or dropHold.active then     -- (these put the car somewhere themselves)
+      what = 'loading'
+    else
+      what, gauge, couplings = roads.putOnRails(rebase.couplings(), geodesy)
+    end
+    if what == 'placed' then
+      -- (a teleport into a tunnel or onto a bridge: the car is not to be taken there any more, floorCheck / deckCheck)
+      st.floorZ, st.floorWait, st.deckWait, st.deckLifted = nil, nil, nil, true
+      st.recouple = rebase.recoupleStart(couplings, st.clock) or st.recouple
+      -- (standard and wider: a standard train runs on it; a narrow one needs its own)
+      local mm = string.format('%.0f', gauge * 1000)
+      text = gauge > 1.4 and i18n.t('hud.railPlaced', nil, 'On the rails. Again: the next track')
+        or i18n.t('hud.railPlacedGauge', { gauge = mm }, 'On the rails, ' .. mm .. ' mm gauge. Again: the next track')
+    elseif what == 'walking' then
+      text = i18n.t('hud.railPlaceWalking', nil, 'Get in your train first')
+    elseif what == 'loading' then
+      text = i18n.t('hud.railPlaceLoading', nil, 'The track here is still loading: try again in a moment')
+    else
+      text = i18n.t('hud.railPlaceNone', nil, 'No free stretch of railway track nearby')
+    end
+  end
+  if ui_message then pcall(ui_message, text, 4, 'beamngEarthRail') end
+  return what
+end
+-- The radial menu's entries for trains (as finder.lua's, in the stock "Other" ring), with solid rails only.
+function M.onQuickAccessLoaded()
+  local qa = rawget(_G, 'core_quickAccess')
+  if not (qa and qa.addEntry) then return end
+  qa.addEntry({ level = '/root/sandbox/other/', uniqueID = 'beamngEarthRails', generator = function(entries)
+    if not st.inOurLevel or not roads.railplace.any() and settings.get('expRailCollide') ~= true then return end
+    local i18n = require('beamngEarth/i18n')
+    table.insert(entries, { title = i18n.t('hud.railPlace', nil, 'Put on the rails'), icon = 'car', uniqueID = 'beamngEarthRailPlace',
+      desc = i18n.t('hud.railPlaceHelp', nil, 'Set your train and its coupled cars on the nearest free track'),
+      onSelect = function() M.putOnRails() return { 'hide' } end })
+  end })
+end
+
 -- The station finder (finder.lua, the world map's layers): the nearest gas stations / EV chargers (kinds: 'fuel', 'ev')
 -- within rKm of lat, lon; mode 'map' (cached cells only) or 'near' (rings outward); the answer is stations_result.
 function M.requestStations(id, lat, lon, rKm, kinds, mode)
@@ -4967,7 +5017,7 @@ M.onVehicleActiveChanged = function(_, active) M._psum.mod.note(active and 'spaw
 M.onClientEndMission = onClientEndMission
 M.onExit = function() notePlayerPos(true); if st.inOurLevel then pcall(trees.saveShapes, true) end end           -- the game closing (a crash or a kill: the last periodic one)
 M.onClientPostStartMission = onClientPostStartMission
-M.onExtensionLoaded = onExtensionLoaded
+M.onExtensionLoaded = function(...) pcall(M.onQuickAccessLoaded) return onExtensionLoaded(...) end
 M.onExtensionUnloaded = onExtensionUnloaded
 
 M._trafficvisuals = require('beamngEarth/trafficvisuals')
