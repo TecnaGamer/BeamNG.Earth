@@ -36,6 +36,7 @@ export const settingsSchema = [
       { id: "groundGrid", type: "select", default: "1", name: "settings.item.groundGrid.name", desc: "settings.item.groundGrid.desc",
         note: RESTART_NOTE,
         options: [ { label: "settings.option.1mdefault", value: "1" }, { label: "settings.option.2mlighter", value: "2" } ] },
+      { id: "rimSkirt", type: "bool", default: false, name: "settings.item.rimSkirt.name", desc: "settings.item.rimSkirt.desc" },
       { id: "terrainShadows", type: "bool", default: true, name: "settings.item.terrainShadows.name", desc: "settings.item.terrainShadows.desc" },
       { id: "trees", type: "select", default: "normal", name: "settings.item.trees.name", desc: "settings.item.trees.desc",
         options: [ { label: "settings.option.lowest", value: "lowest" }, { label: "settings.option.low", value: "low" }, { label: "settings.option.medium", value: "medium" }, { label: "settings.option.normal", value: "normal" }, { label: "settings.option.high", value: "high" }, { label: "settings.option.ultra", value: "ultra" }, { label: "settings.option.extreme", value: "extreme" } ] },
@@ -96,6 +97,7 @@ export const settingsSchema = [
       { id: "townSigns", type: "bool", default: true, name: "settings.item.townSigns.name", desc: "settings.item.townSigns.desc" },
       { id: "adaptiveTraffic", type: "bool", default: false, name: "settings.item.adaptiveTraffic.name", desc: "settings.item.adaptiveTraffic.desc" },
       { id: "stationBuses", type: "bool", default: true, name: "settings.item.stationBuses.name", desc: "settings.item.stationBuses.desc" },
+      { id: "autodriveSpeedOffsetMph", type: "float", min: -100, max: 100, step: 5, default: 0, name: "settings.item.autodriveSpeedOffsetMph.name", desc: "settings.item.autodriveSpeedOffsetMph.desc" },
       { id: "autodriveObstacles", type: "bool", default: false, name: "settings.item.autodriveObstacles.name", desc: "settings.item.autodriveObstacles.desc" },
       { id: "autodriveOncomingPass", type: "bool", default: false, name: "settings.item.autodriveOncomingPass.name", desc: "settings.item.autodriveOncomingPass.desc" },
       { id: "narrowRoadAvoidance", type: "bool", default: false, name: "settings.item.narrowRoadAvoidance.name", desc: "settings.item.narrowRoadAvoidance.desc" },
@@ -199,6 +201,10 @@ export const settingsSchema = [
         note: RESTART_NOTE },
       { id: "localPois", type: "bool", default: false, name: "settings.item.localPois.name", desc: "settings.item.localPois.desc",
         note: RESTART_NOTE },
+      { id: "expStorefronts", type: "bool", default: false, name: "settings.item.expStorefronts.name", desc: "settings.item.expStorefronts.desc",
+        note: RESTART_NOTE },
+      { id: "expPitches", type: "bool", default: false, name: "settings.item.expPitches.name", desc: "settings.item.expPitches.desc",
+        note: RESTART_NOTE },
       { id: "expDropRails", type: "bool", default: true, name: "settings.item.expDropRails.name", desc: "settings.item.expDropRails.desc",
         note: RESTART_NOTE },
       { id: "expEntranceFlares", type: "bool", default: false, name: "settings.item.expEntranceFlares.name", desc: "settings.item.expEntranceFlares.desc",
@@ -208,6 +214,8 @@ export const settingsSchema = [
       { id: "expRoadBumps", type: "bool", default: false, name: "settings.item.expRoadBumps.name", desc: "settings.item.expRoadBumps.desc",
         note: RESTART_NOTE },
       { id: "expRoughDirt", type: "bool", default: false, name: "settings.item.expRoughDirt.name", desc: "settings.item.expRoughDirt.desc",
+        note: RESTART_NOTE },
+      { id: "expRuralBank", type: "bool", default: false, name: "settings.item.expRuralBank.name", desc: "settings.item.expRuralBank.desc",
         note: RESTART_NOTE },
       { id: "expWearStrips", type: "bool", default: false, name: "settings.item.expWearStrips.name", desc: "settings.item.expWearStrips.desc",
         note: RESTART_NOTE },
@@ -220,8 +228,6 @@ export const settingsSchema = [
       { id: "expCliffWalls", type: "bool", default: true, name: "settings.item.expCliffWalls.name", desc: "settings.item.expCliffWalls.desc",
         note: RESTART_NOTE },
       { id: "expTunnelLids", type: "bool", default: false, name: "settings.item.expTunnelLids.name", desc: "settings.item.expTunnelLids.desc",
-        note: RESTART_NOTE },
-      { id: "expSubseaTunnels", type: "bool", default: false, name: "settings.item.expSubseaTunnels.name", desc: "settings.item.expSubseaTunnels.desc",
         note: RESTART_NOTE },
       { id: "expAiTunnels", type: "bool", default: false, name: "settings.item.expAiTunnels.name", desc: "settings.item.expAiTunnels.desc",
         note: RESTART_NOTE },
@@ -614,7 +620,7 @@ export function applyState(state) {
     pathMsg.value = { ...pathMsg.value, [p.result.what]: p.result }
     if (p.result.ok) pathText.value = { ...pathText.value, [p.result.what]: "" }
     pathBusy.value = ""
-  } else if (pathBusy.value && Date.now() - pathSentAt > (pathPick.value ? 960000 : 30000)) {
+  } else if (pathBusy.value && Date.now() - pathSentAt > (pathPick.value ? 960000 : 100000)) {
     pathMsg.value = { ...pathMsg.value, [pathBusy.value]: { ok: false, text: t('settings.serverTimeout') } }
     pathBusy.value = ""
   }

@@ -15,7 +15,10 @@ player, kind "prefetch"); the blocks built after it arrives have the right surfa
 pure function of the cached land cover and the heights, so a block rebuilt from a complete cache is
 the same every time.
 """
+import concurrent.futures
+import contextlib
 import hashlib
+import io
 from runtimeprofiler import step as profile_step
 import logging
 import math
@@ -724,7 +727,7 @@ def _roundabout_footprints(roads_list):
     """Metre polygons (k, 2) of each roundabout's full footprint (centreline loop outset by ISLAND_OUTSET_M)."""
     import islands as islandsmod
     out = []
-    for f in islandsmod.find(roads_list):
+    for f in islandsmod.find(roads_list, rings=False):
         if not f.get("round"):
             continue
         # centreline loop (covers island + half the ring); outset reaches the outer verge so the ortho scar under
@@ -977,6 +980,10 @@ def paint_golf(idx, lat, lon, feats_list):
 
     for classes, material in GOLF_LAYERS:
         idx = _paint(idx, lat, lon, feats_list, lambda feats, c=classes: mask(feats, c), material)
+    # the sports pitches: turf as a fairway (mown, no 3D grass through the lines), the marked courts as asphalt
+    import pitches
+    for ground, material in ((pitches.TURF, GOLF_FAIRWAY), (pitches.HARD, ASPHALT)):
+        idx = _paint(idx, lat, lon, feats_list, lambda feats, g=ground: pitches.ground_mask(feats, g), material)
     return idx
 
 
@@ -1612,10 +1619,22 @@ def write_masks(idx, out_dir, stem, south_first=False):
     names = mask_names(stem)
     if not (idx == BUSH).any():
         names = names[:BUSH]
+    empty = None            # (the file of a material the block has none of, ~12 of its 20: encoded once)
     for i, name in enumerate(names):
         path = os.path.join(out_dir, name)
+        m = fast._ef.block_mask(idx, i)
+        blank = not m.any()
+        if empty is None or not blank:
+            buf = io.BytesIO()
+            Image.fromarray(m, "L").save(buf, format="PNG", compress_level=1)
+            data = buf.getvalue()
+            if blank:
+                empty = data
+        else:
+            data = empty
         with staging.staged_write(path) as tmp:
-            Image.fromarray(fast._ef.block_mask(idx, i), "L").save(tmp, format="PNG", compress_level=1)
+            with open(tmp, "wb") as f:
+                f.write(data)
     return names
 
 
@@ -1658,12 +1677,15 @@ def photo_lawns(out_dir, ter_name, mask_names_, rgb):
     px = rgb.shape[0]
     rows = np.clip(((n - 1 - np.arange(n)) + 0.5) * px / n, 0, px - 1).astype(np.int64)
     cols = np.clip((np.arange(n) + 0.5) * px / n, 0, px - 1).astype(np.int64)
-    c = rgb.astype(np.int32)[rows[:, None], cols[None, :]]
+    c = rgb[rows[:, None], cols[None, :]].astype(np.int32)
     exg = 2 * c[:, :, 1] - c[:, :, 0] - c[:, :, 2]
     green = exg > LAWN_GREEN
-    white = (c.mean(2) >= SNOW_BRIGHT) & (c.max(2) - c.min(2) <= SNOW_GREY)
     bare = lawn & ~green
-    scree = snow & ~white
+    if snow.any():
+        white = (c.mean(2) >= SNOW_BRIGHT) & (c.max(2) - c.min(2) <= SNOW_GREY)
+        scree = snow & ~white
+    else:                       # (most blocks: whether a texel is white was most of this)
+        scree = np.zeros_like(snow)
     if to_local[DIRT] == heightmap.TER_HOLE:
         bare[:] = False
     if to_local[LOOSE] == heightmap.TER_HOLE:
@@ -1862,8 +1884,13 @@ def write_ter(out_dir, name, qgrid, idx):
     return name, used
 
 
+COVER_WAIT_S = 3.0          # s a road tile waits at most for the land cover its roads lie on (Surface.covered) ...
+COVER_REST_S = 60.0         # ... and after a fetch that failed, or a whole wait in vain, none waits for this long
+COVER_THREADS = 4
+
+
 class Surface:
-    """Land cover for the blocks, from the map-data cache, never waiting for the network."""
+    """Land cover for the blocks, from the map-data cache, never waiting for the network (but in covered)."""
 
     def __init__(self, mapdata):
         self.md = mapdata
@@ -1872,6 +1899,11 @@ class Surface:
         self._pending = set()
         self._pending_layers = set()    # (key, layers) queued
         self._last = None           # (lat, lon) of the last prefetch
+        self._wait = threading.local()  # .left: s this thread's reads may still wait for missing land cover (covered),
+        #                                 .whole: what it started with
+        self._cover = {}                # cell -> the Future of its fetch while someone waits (_await_cover)
+        self._cover_pool = None         # ... made at the first one
+        self._cover_rest = 0.0          # no wait before this (monotonic): the last one was in vain
         self.bus_pads = False       # bus station yards painted (busyard.tile_pads: the road tiles' pads, kept as the gas stations')
         self.gas_pads = False       # gas station forecourts painted asphalt (earthd --gas-stations on: fuel_pads)
         self.extra_pads = None      # (lat, lon) -> more pads painted the same (airportgrade's runway_pads)
@@ -1880,6 +1912,58 @@ class Surface:
 
     def close(self):
         self.pool.shutdown(wait=False)
+        if self._cover_pool is not None:
+            self._cover_pool.shutdown(wait=False)
+
+    @contextlib.contextmanager
+    def covered(self, timeout_s=None):
+        """While this is open, this thread's land-cover reads (classes, urban) fetch the cells they miss and wait for
+        them, timeout_s (COVER_WAIT_S) in all: a road tile, built once and drawn while the player stands there. The
+        first tile of a first visit was built before its land cover was here, and its town streets came out as country
+        roads: narrow, without sidewalks, a step at the next tile (Chestnut Street, New Britain). Only the waiting itself
+        counts: the tile's own map downloads, seconds on a first visit, come before its first read. Worker threads only.
+        What still misses afterwards reads as before (urban), and nothing built from it is kept."""
+        before = getattr(self._wait, "left", None)
+        if before is None:
+            self._wait.left = self._wait.whole = COVER_WAIT_S if timeout_s is None else float(timeout_s)
+        try:
+            yield self
+        finally:
+            if before is None:          # (one inside another spends the outer one's time)
+                self._wait.left = None
+
+    def _await_cover(self, keys):
+        """covered's wait for the land cover of cells keys; at once without one open, or COVER_REST_S after a fetch that
+        failed or a whole wait that ended without its cells (a dead host must not hold up every tile; the short rest of
+        a wait mostly spent on other cells says nothing about the host)."""
+        left = getattr(self._wait, "left", None)
+        if left is None or left <= 0.0 or time.monotonic() < self._cover_rest:
+            return
+        missing = [k for k in keys if not self.md.has(k, "landcover")]
+        if not missing:
+            return
+        with self._lock:
+            if self._cover_pool is None:
+                self._cover_pool = ThreadPoolExecutor(COVER_THREADS, thread_name_prefix="surface-cover")
+            for k in missing:
+                if k not in self._cover:
+                    self._cover[k] = self._cover_pool.submit(self._fetch_cover, k)
+            waits = [self._cover[k] for k in missing]
+        t0 = time.monotonic()
+        concurrent.futures.wait(waits, timeout=left)
+        self._wait.left = left - (time.monotonic() - t0)
+        failed = any(w.done() and not self.md.has(k, "landcover") for k, w in zip(missing, waits))
+        if failed or (self._wait.left <= 0.0 and left >= self._wait.whole and not all(w.done() for w in waits)):
+            self._cover_rest = time.monotonic() + COVER_REST_S
+
+    def _fetch_cover(self, key):
+        try:
+            self.md.layer_arrays(key, "landcover", "demand")
+        except Exception as e:      # (network trouble: the read after it queues the cell and marks what it builds)
+            log.debug("surface: land cover of %s: %s: %s", key, type(e).__name__, e)
+        finally:
+            with self._lock:
+                self._cover.pop(key, None)
 
     def _cached(self, key, *, fetch=True):
         """The cell's land-cover Raster from the cache, None if absent (queued only with fetch=True) or no
@@ -2152,13 +2236,16 @@ class Surface:
         use fetch=False to read available cover without expanding the download area."""
         lat, lon = warp(lat, lon)
         fast.require(564, "land-cover raster samples")
-        if snapshot:
+        if fetch and getattr(self.__dict__.get("_wait"), "left", None) is not None:
+            self._await_cover(mapcells.cells_for_points(lat, lon))
+        if snapshot or fetch:
+            # (each cell's completeness from the read itself: asked afterwards whether its fetch was still queued, a
+            # fetch that had just ended, or failed, passed for land without data, and what was built from it was kept)
             source = self._landcover if fetch else lambda key: self._landcover(key, fetch=False)
-            out, complete = fast._ef.landcover_samples(lat.ravel(), lon.ravel(), mapcells.cells_for_points(lat, lon),
-                                                       source, None, revisit.fault, mapcells.MAX_LAT, POLAR_CLASS)
-            return out.reshape(lat.shape), complete
-        source = self._cached if fetch else lambda key: self._cached(key, fetch=False)
-        missing = self._is_queued if fetch else lambda key: not self.md.has(key, "landcover")
+            missing = None
+        else:
+            source = lambda key: self._cached(key, fetch=False)
+            missing = lambda key: not self.md.has(key, "landcover")
         out, complete = fast._ef.landcover_samples(lat.ravel(), lon.ravel(), mapcells.cells_for_points(lat, lon),
                                                    source, missing, revisit.fault,
                                                    mapcells.MAX_LAT, POLAR_CLASS)

@@ -150,6 +150,8 @@ struct Cross {
     zb: f64,
     /// the road's direction there; None: the track runs along the street
     road: Option<Point>,
+    /// its rails are almost at the ground there: no space for flanges
+    low: bool,
 }
 struct Part {
     p: Vec<Point>,
@@ -641,9 +643,28 @@ fn level_crossings(part: &mut Part, roads: &[Road], blk: &[bool], ground: &[f64]
                 b: eb,
                 zb: zb + g * (eb - part.s[to]),
                 road: road.map(|r| r * r.dot(d.left()).signum()),
+                low: road.is_none(),
             });
             from = to + 1;
         }
+    }
+}
+/// Where the track's sleepers reach into a street it only runs beside (Tile::in_street: the rails' top there, does a rail
+/// lie in it): lower there too, piece by piece as along a street, away from its crossings, whose heights stay.
+fn beside_streets(part: &mut Part, blk: &[bool], beside: &[Option<(f64, bool)>]) {
+    let far = |s: f64| !part.cross.iter().any(|c| c.road.is_some() && s > c.a - FADE_MIN && s < c.b + FADE_MIN);
+    let on: Vec<_> = (0..blk.len()).map(|i| beside[i].filter(|_| !blk[i] && far(part.s[i]))).collect();
+    let mut from = 0;
+    while from < on.len() {
+        let Some((_, low)) = on[from] else {
+            from += 1;
+            continue;
+        };
+        let z: Vec<f64> = on[from..].iter().take(STREET_N).map_while(|o| o.filter(|o| o.1 == low).map(|o| o.0)).collect();
+        let to = from + z.len() - 1;
+        let (za, zb) = over_road(&part.s[from..=to], &z, LIFT_STREET);
+        part.cross.push(Cross { a: part.s[from], za, b: part.s[to], zb, road: None, low });
+        from = to + 1;
     }
 }
 /// A stretch of line whose height is set by something else: from lo to hi, at any rate in `core`; the correction to its own
@@ -1078,6 +1099,15 @@ pub(super) fn prepare<'p>(tile: &mut Tile<'p>, gone: &[bool]) -> PyResult<Plan> 
             .collect();
         level_crossings(part, &roads, blk, &heights(py, &tile.ground, &at)?, dz);
     }
+    for (n, (part, blk)) in parts.iter_mut().zip(&blocked).enumerate() {
+        let Some(part) = part.as_mut().filter(|p| !p.deck) else { continue };
+        let (_, _, kind, _): (String, String, String, Obj) = tile.rails.get_item(n)?.extract()?;
+        if kind == "ground" {
+            let top: Vec<f64> = part.z.iter().map(|z| z + 0.3).collect();
+            let beside = tile.in_street(&part.p, &normals(&part.p), &top)?;
+            beside_streets(part, blk, &beside);
+        }
+    }
     let level: Vec<_> = (0..parts.len()).map(|n| parts[n].as_ref().map(|_| levelled(&parts, n))).collect();
     for (part, z) in parts.iter_mut().zip(level) {
         if let (Some(part), Some(z)) = (part, z) {
@@ -1451,7 +1481,7 @@ impl Plan {
         let street = PyList::empty(py);
         for line in &self.lines {
             let part = self.parts[line.n].as_ref().unwrap();
-            for c in part.cross.iter().filter(|c| c.road.is_none()) {
+            for c in part.cross.iter().filter(|c| c.low) {
                 let mid = part.at((c.a + c.b) / 2.);
                 if [part.at(c.a), mid, part.at(c.b)].iter().any(|v| contains(clip, xy(*v))) {
                     let mut p = flat(&[mid], origin);

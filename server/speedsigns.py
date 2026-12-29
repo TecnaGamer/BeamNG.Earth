@@ -32,9 +32,9 @@ RANK = {"motorway": 7, "trunk": 6, "primary": 5, "secondary": 4, "tertiary": 3, 
 MARGIN_M = 900.0                # the roads this far round a tile: its junctions and the nearby signs that thin it out
 REPEAT_M = (1609.344, 3218.688)  # a reminder about every mile in town and every two out of it (PR #363's 2 miles)
 CELL_FRAMES = 4                 # anchors a cell keeps its rows for
-STYLE_MUTCD, STYLE_VIENNA, STYLE_CANADA, STYLE_SWEDEN, STYLE_POLAND = 0, 1, 2, 3, 4
-# (the kernels place STYLE_SWEDEN and STYLE_POLAND as STYLE_VIENNA; their faces are drawn here: sweden_mesh,
-# poland_mesh)
+STYLE_MUTCD, STYLE_VIENNA, STYLE_CANADA, STYLE_SWEDEN, STYLE_POLAND, STYLE_BULGARIA = 0, 1, 2, 3, 4, 5
+# (the kernels place STYLE_SWEDEN, STYLE_POLAND and STYLE_BULGARIA as STYLE_VIENNA; their faces are drawn here:
+# sweden_mesh, poland_mesh, bulgaria_mesh)
 # speed_sign_mesh's material indices: white, red, metal, lettering, black (exit.materials.json's)
 MATERIALS = ['bne_exit_white', 'bne_guide_red', 'bne_exit_metal', 'bne_guide_letters_black', 'bne_guide_black']
 # C31 (sweden_mesh): Transportstyrelsen's artwork of the sign, tools/build_swedish_signs.py's sheet of 4 x 4 cells of
@@ -53,7 +53,7 @@ C31_MOUNT_RURAL, C31_MOUNT_TOWN, C31_MIN_GROUND = 1.52, 2.0, 1.2
 # B-33 (poland_mesh): the road sign atlas's cells speed.pl_<value> (sign_roles.json), drawn by tools/build_sign_atlas.py
 # in the regulation's own digits (Dz.U. 2019 poz. 2311 zał. 1 rys. 9.2.41); 20 to 140 km/h, to 10 (pkt 3.2.34)
 B33_MIN, B33_MAX = 20.0, 140.0
-LAWS = {"BE"}       # the countries whose limits by law the signs post where none is mapped (navgraph.road_mph; as SE's)
+LAWS = {"BE", "BG"} # the countries whose limits by law the signs post where none is mapped (navgraph.road_mph; as SE's)
 _lock = threading.Lock()
 
 
@@ -71,15 +71,21 @@ def posted(mph_value, mph=True, face=STYLE_VIENNA):
     if face == STYLE_POLAND:
         k = float(int(v + 0.5))
         return k if B33_MIN <= k <= B33_MAX and k % 10.0 == 0.0 else 0.0
+    if face == STYLE_BULGARIA:
+        # Art. 86(1): В26 displays a multiple of 10 km/h. Do not post a limit above the mapped value.
+        # Nothing below 20: the atlas has no such face (sign_roles.json speed.bg_<value>).
+        k = float(min(140, int((v + 1e-6) / 10.0) * 10))
+        return k if k >= 20.0 else 0.0
     return float(max(5, int(v / 5.0 + 0.5) * 5))
 
 
 def style(country, us):
-    """The sign face: MUTCD where a US state is (signstates), Canada's Rb-1, Sweden's C31, Poland's B-33, else the
-    Vienna's."""
+    """The sign face: MUTCD where a US state is (signstates), Canada's Rb-1, Sweden's C31, Poland's B-33,
+    Bulgaria's В26, else the Vienna's."""
     if us:
         return STYLE_MUTCD
-    return {"CA": STYLE_CANADA, "SE": STYLE_SWEDEN, "PL": STYLE_POLAND}.get((country or "").upper(), STYLE_VIENNA)
+    return {"CA": STYLE_CANADA, "SE": STYLE_SWEDEN, "PL": STYLE_POLAND,
+            "BG": STYLE_BULGARIA}.get((country or "").upper(), STYLE_VIENNA)
 
 
 def law_of(country):
@@ -272,7 +278,7 @@ def place(frame, box, context, left_hand=False, mph=True, face=STYLE_VIENNA, law
 
 
 def _kernel_style(face):
-    return STYLE_VIENNA if face in (STYLE_SWEDEN, STYLE_POLAND) else int(face)
+    return STYLE_VIENNA if face in (STYLE_SWEDEN, STYLE_POLAND, STYLE_BULGARIA) else int(face)
 
 
 @lru_cache(maxsize=1)
@@ -335,6 +341,36 @@ def poland_mesh(table, rank, origin):
     if not len(t):
         return None
     return p, t, uv, ["bne_signs_vienna_y", roadsigns.METAL], mi
+
+
+def bulgaria_mesh(table, ranks, origin):
+    """Bulgarian В26 discs in BDS sizes, using the same mesh as other textured road signs."""
+    import roadsigns
+
+    roles, systems, by_id = roadsigns.tables()
+    town_mount, rural_mount = systems["countries"]["BG"]["mount"]
+    rows = []
+    for row, rank in zip(table, ranks):
+        x, y, ground_z, road_z, tx, ty, value, size, urban = row
+        face = by_id.get(f"speed.bg_{int(value)}")
+        if face is None:
+            continue
+        # Art. 8 and draft BDS 1517 Table Б.2. Road rank approximates the Bulgarian road class.
+        if size >= 3 or (not urban and rank >= RANK["trunk"]):
+            diameter = 0.90
+        elif size >= 2 or (not urban and rank >= RANK["secondary"]):
+            diameter = 0.70
+        elif size >= 1 or not urban or rank >= RANK["secondary"]:
+            diameter = 0.60
+        else:
+            diameter = 0.45
+        rows.append((x, y, ground_z, road_z, tx, ty, face[0], roadsigns.SHAPES["circle"], diameter,
+                     town_mount if urban else rural_mount))
+    if not rows:
+        return None
+    pts, tris, uvs, materials = fast._ef.road_sign_mesh(np.asarray(rows, np.float64), roles["cols"], roles["rows"],
+                                                        list(origin))
+    return pts, tris, uvs, ["bne_signs_vienna_w", roadsigns.METAL], materials
 
 
 def sweden_mesh(table, origin):
@@ -439,6 +475,8 @@ def _speed_mesh(frame, box, elev, signs, decks, face):
         return sweden_mesh(table, (float(box[0]), float(box[1]), 0.0))
     if face == STYLE_POLAND:
         return poland_mesh(table, signs[:, 11], (float(box[0]), float(box[1]), 0.0))
+    if face == STYLE_BULGARIA:
+        return bulgaria_mesh(table, signs[:, 11], (float(box[0]), float(box[1]), 0.0))
     cp, glyph, cap = _glyphs()
     p, t, uv, mi = fast._ef.speed_sign_mesh(np.ascontiguousarray(table), _kernel_style(face), cp, glyph, cap,
                                             [float(box[0]), float(box[1]), 0.0])

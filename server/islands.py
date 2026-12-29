@@ -27,6 +27,9 @@ SMALL_AREA_M2 = 1200.0  # below this: any mostly-one-way loop (turnarounds, tear
 MIN_AREA_M2 = 25.0
 ONEWAY_SHARE = 0.4      # at least this share of the loop's length one-way
 ISLAND_BAND_M = 1.2     # the island's curb band (a sidewalk run this wide, inward)
+NARROW_BAND_M = 0.4     # ... on an island too narrow for that, at least this wide (none on a narrower island)
+BAND_CORE_M = 0.25      # room left inside the band at a rounded nose: its inner edge still has a radius after the 8 cm
+                        # line simplification
 MIN_INSET_AREA_M2 = 6.0  # an inset loop smaller than this (a thin median): no island ring, only no inner sidewalks
 
 
@@ -42,6 +45,19 @@ def _inside(xy, p):
 
 def _length(pts):
     return float(np.sum(dnp.hypot(*np.diff(pts[:, :2], axis=0).T)))
+
+
+def _lengths(lines):
+    """[_length] of lines (each of 2 points or more), the segments measured in one call: a call per road was most of
+    find on a city's roads. Each road's own slice is summed as _length sums it (np.add.reduceat adds in another order)."""
+    if not lines or any(p.dtype != np.float64 for p in lines):
+        return [_length(p) for p in lines]
+    d = np.diff(np.concatenate([p[:, :2] for p in lines]), axis=0)      # (also from each road to the next: not summed)
+    h, out, k = dnp.hypot(d[:, 0], d[:, 1]), [], 0
+    for p in lines:
+        out.append(float(np.add.reduce(h[k:k + len(p) - 1])))
+        k += len(p)
+    return out
 
 
 def _offset(pts, d):
@@ -74,11 +90,9 @@ def _graph(roads_list):
         grid.setdefault((math.floor(nodes[k][0] / JOIN_M), math.floor(nodes[k][1] / JOIN_M)), []).append(k)
         return k
     edges = []
-    for fid, spec, pts, _ in roads_list:
-        if len(pts) < 2:
-            continue
+    rows = [r for r in roads_list if len(r[2]) >= 2]
+    for (fid, spec, pts, _), L in zip(rows, _lengths([r[2] for r in rows])):
         a, b = node_of(pts[0]), node_of(pts[-1])
-        L = _length(pts)
         if L <= 0:
             continue
         edges.append((fid, spec, pts, a, b, L))
@@ -181,10 +195,12 @@ def ring_approaches(roads_list, ring=None):
     return out
 
 
-def find(roads_list, is_oneway=lambda spec: bool(getattr(spec, "oneway", False)), structures=()):
+def find(roads_list, is_oneway=lambda spec: bool(getattr(spec, "oneway", False)), structures=(), rings=True):
     """[{"poly": (k, 2) loop centreline (counter-clockwise), "inner": {fid: side (+1 left / -1 right of its
-    geometry)}, "ring": (k, 3) curb line counter-clockwise or None}] of roads_list [(fid, spec, pts (k, 3), lon)].
-    structures: building centres (x, y); a loop round one is a block, not an island."""
+    geometry)}, "ring": (k, 3) curb line counter-clockwise or None, "band": its curb band's width}] of
+    roads_list [(fid, spec, pts (k, 3), lon)].
+    structures: building centres (x, y); a loop round one is a block, not an island. rings False: no curb line traced
+    ("ring" and "band" None), for who reads the loops alone."""
     edges, adj = _graph(roads_list)
     boxes = _edge_boxes(edges)
     found = []
@@ -226,15 +242,16 @@ def find(roads_list, is_oneway=lambda spec: bool(getattr(spec, "oneway", False))
         z = float(np.mean(np.concatenate([edges[k][2][:, 2] for k, _ in cyc])))
         sides = [(edges[k][2][:, :2], edges[k][1].width / 2.0) for k, _ in cyc]
         slip_triangle = len(cyc) == 3 and any(getattr(edges[k][1], "link", False) for k, _ in cyc)
-        ring = _island_ring(poly, sides, z, plain=not is_roundabout, slip_triangle=slip_triangle)
-        found.append({"poly": poly, "inner": inner, "ring": ring, "round": is_roundabout})
+        ring, band = (_island_band(poly, sides, z, plain=not is_roundabout, slip_triangle=slip_triangle)
+                      if rings else (None, None))
+        found.append({"poly": poly, "inner": inner, "ring": ring, "band": band, "round": is_roundabout})
     # A roundabout's island wins over entry teardrops that reuse its ring edges (those left four short curb
     # scraps and no central island at Chavagnes-en-Paillers).
     ring_roads = {fid for f in found if f.get("round") for fid in f["inner"]}
     if ring_roads:
         found = [f for f in found if f.get("round") or not (set(f["inner"]) & ring_roads)]
     import sidewalks
-    if sidewalks.V2:
+    if sidewalks.V2 and rings:
         bands = sorted((f for f in found if not f["round"] and f["ring"] is not None), key=lambda f: len(f["inner"]))
         if len(bands) > 1:
             fast.require(570, "duplicate_island_bands")
@@ -256,7 +273,9 @@ def _edge_boxes(edges):
     if not edges:
         return np.zeros((0, 4))
     xy = [np.asarray(e[2], np.float64)[:, :2] for e in edges]
-    return np.array([(*p.min(0), *p.max(0)) for p in xy], np.float64)
+    first = np.r_[0, np.cumsum([len(p) for p in xy])[:-1]]
+    xy = np.concatenate(xy)
+    return np.concatenate([np.minimum.reduceat(xy, first), np.maximum.reduceat(xy, first)], axis=1)
 
 
 def _near_edges(boxes, poly):
@@ -289,8 +308,13 @@ def _seg_dist(pts, p):
 
 
 def _island_ring(poly, roads_hw, z, plain=True, slip_triangle=False):
-    """The island's curb line (k, 3) counter-clockwise: from the loop's centre along RAYS rays, the last point
-    still clear of every bounding road's carriageway (its centreline +- half width). None for a sliver.
+    """_island_band's curb line."""
+    return _island_band(poly, roads_hw, z, plain, slip_triangle)[0]
+
+
+def _island_band(poly, roads_hw, z, plain=True, slip_triangle=False):
+    """(the island's curb line (k, 3) counter-clockwise or None, its band's width). The line: from the loop's centre
+    along RAYS rays, the last point still clear of every bounding road's carriageway (its centreline +- half width). None for a sliver.
     Ray-traced instead of offsetting each road (offsets spiked where roads meet at sharp angles)."""
     import sidewalks
     c = poly.mean(0)
@@ -304,17 +328,23 @@ def _island_ring(poly, roads_hw, z, plain=True, slip_triangle=False):
         if centroid is not None:
             c = np.asarray(centroid)
     elif not _inside(poly, c) or any(_seg_dist(pts, c) <= hw for pts, hw in roads_hw):
-        return None
+        return None, ISLAND_BAND_M
     rmax = float(np.max(dnp.hypot(*(poly - c).T)))
-    if plain and sidewalks.V2:
-        fast.require(570, "island_band_ring")
+    if plain:
         segments, widths = fast.segments(roads_hw)
-        # Leave a quarter metre inside the band at a rounded nose so the inner
-        # edge still has a radius after the 8 cm line simplification.
-        ring = fast._ef.island_band_ring(np.ascontiguousarray(poly), segments, widths, *c, RAYS, RAY_STEP_M,
-                                         rmax, ISLAND_BAND_M + .25)
-        return _lift_ring(ring, z)
-    return _ring_finish(fast.island_ring_rays(poly, roads_hw, c, RAYS, RAY_STEP_M, rmax, refine=sidewalks.V2), z)
+        traced = np.ascontiguousarray(poly), segments, widths, *c, RAYS, RAY_STEP_M, rmax, ISLAND_BAND_M + BAND_CORE_M
+        if hasattr(fast._ef, "island_band_fit"):
+            # From the island's roomiest spot, the band's inner edge first, a narrower band where the full one has no room:
+            # traced from a middle near one road, or too narrow for its band, a kerb folded over itself.
+            fitted = fast._ef.island_band_fit(*traced, NARROW_BAND_M + BAND_CORE_M)
+            if fitted is None:
+                return None, ISLAND_BAND_M
+            return _lift_ring(fitted[0], z), fitted[1] - BAND_CORE_M
+        if sidewalks.V2:                                        # (a kernel before it: as before)
+            fast.require(570, "island_band_ring")
+            return _lift_ring(fast._ef.island_band_ring(*traced), z), ISLAND_BAND_M
+    ring = fast.island_ring_rays(poly, roads_hw, c, RAYS, RAY_STEP_M, rmax, refine=sidewalks.V2)
+    return _ring_finish(ring, z), ISLAND_BAND_M
 
 
 def _ring_finish(ring, z):

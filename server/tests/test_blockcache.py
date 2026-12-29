@@ -335,6 +335,39 @@ class BlockCacheTest(unittest.TestCase):
         self.assertNotEqual(b3, b0)
         self.assertEqual(c3, c0)
 
+    def test_ground_guard(self):
+        """What a block built again may take from its last build (its deck seat): a paint pad changes nothing of the
+        ground, a bus station's yard anywhere does (a bridge's far end lies outside the block), as do the map data's
+        versions, a road layer's revision and a cell not to be had (None: nothing taken)."""
+        import roadsys
+        from types import SimpleNamespace
+        pads, depth = _Pads(), revisit.depth()
+        md = SimpleNamespace(versions=lambda: {"v": 1})
+
+        def guard(cx=0.0, layer=(("c", 0),), md=md):
+            with mock.patch.object(roadsys, "_layer_id", lambda fn, k, seen: layer[0]):
+                return blockcache.ground_guard(self.cache, self.frame, 16, cx, 0.0, SIZE, self.q, ("test",), md, pads,
+                                               lambda k: None)
+        plain = guard()
+        self.assertIsNotNone(plain)
+        self.assertEqual(guard(), plain)
+        la, lo = self.frame.lat0, self.frame.lon0
+        pads.pads.append(("station", la, la + 1e-4, lo, lo + 1e-4))
+        self.assertEqual(guard(), plain)
+        moved = guard(cx=float(heightmap.CHUNK * heightmap.SQUARE))
+        self.assertIsNotNone(moved)
+        self.assertNotEqual(moved, plain)
+        self.assertNotEqual(guard(layer=(("c", 1),)), plain)
+        self.assertIsNone(guard(layer=(None,)))
+        self.assertNotEqual(guard(md=SimpleNamespace(versions=lambda: {"v": 2})), plain)
+        with mock.patch.object(roadsys, "GROUND_STATE", ("lids",)):
+            self.assertNotEqual(guard(), plain)
+        pads.pads.append(("bus:far", la + 1.0, la + 1.0001, lo, lo + 1e-4))
+        self.assertNotEqual(guard(), plain)
+        with mock.patch.dict(os.environ, {"BNGE_BLOCKCACHE": "off"}):
+            self.assertIsNone(guard())
+        self.assertEqual(revisit.depth(), depth)        # (no scope left open)
+
     def test_short_build_keeps_nothing(self):
         """A fault during the build: nothing on disk, its chunks marked dirty; a clean neighbour built on them keeps
         its own new chunks but no block entry."""

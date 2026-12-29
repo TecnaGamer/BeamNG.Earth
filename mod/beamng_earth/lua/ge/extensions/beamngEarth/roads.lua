@@ -50,8 +50,15 @@ local function withDeckPieces(list)
   for _, what in ipairs(M.DECK_PIECES) do list[#list+1] = what end
   return railparts.with(list)
 end
+-- PR #1129's mapped boundaries (server BNE_MAPPED_BOUNDARIES): the same, only after hello says they are on
+-- (M.configureBoundaries). Hedges are drawn only: nothing collides with them.
+M.BOUNDARY_WHATS = { 'boundary', 'boundary2', 'boundary3', 'boundary4', 'hedge', 'hedge2', 'hedge3', 'hedge4',
+  'hedgeStock', 'hedgeStock2', 'hedgeStock3', 'hedgeStock4' }
+M._boundariesOn = false
+function M.isHedge(what) return type(what) == 'string' and what:sub(1, 5) == 'hedge' end
 local function withStreamParts(list)
   withDeckPieces(list)
+  if M._boundariesOn then for _, what in ipairs(M.BOUNDARY_WHATS) do list[#list+1] = what end end
   if not M._cliffsOn then return list end
   for _, what in ipairs(M.CLIFF_WHATS) do list[#list+1] = what end
   for _, what in ipairs(M.CLIFF_STRIPS) do list[#list+1] = what end
@@ -80,7 +87,8 @@ M.MATERIAL_FILES = { '/levels/west_coast_usa/art/road/main.materials.json',
   -- highway signs (server/signstream.py: exit and overhead panels, mile markers, merge warnings)
   '/levels/beamng_earth/art/shapes/beamngEarth/roadside/exit.materials.json',
   '/levels/beamng_earth/art/shapes/beamngEarth/roadside/merge.materials.json',
-  '/levels/beamng_earth/art/shapes/beamngEarth/roadside/median.materials.json' }
+  '/levels/beamng_earth/art/shapes/beamngEarth/roadside/median.materials.json',
+  '/levels/beamng_earth/art/shapes/beamngEarth/barriers.materials.json' }
 M.FADE = '450 150'          -- distanceFade: start, range (m)
 M.enabled = true
 -- the highway signs (server signstream.py, from cody196's PR #363) and the speed-limit signs (speedsigns.py): sign tiles
@@ -623,6 +631,7 @@ local function dropTile(key)
   local t = tiles[key]
   if not t then return end
   retireNear(t)
+  if t.hedgeKey then require('beamngEarth/trees').dropKey(t.hedgeKey) end
   for _, sl in pairs(t.slots or {}) do slotDrop(sl) end
   for w, v in pairs(t.oldSkin or {}) do       -- (a geotile's previous skin and replaced parts: road geotiles below)
     if type(w) == 'string' and w:sub(1, 2) == 's:' then slotDrop(v) else deleteQ[#deleteQ + 1] = v end
@@ -1122,6 +1131,47 @@ function M.mapTurbines(pl, recs)
   return out
 end
 
+local function hedgeRows(key, t, data, anchorId, tileKey)
+  if type(data.hedges) ~= 'table' or type(data.hedges.items) ~= 'table' then return end
+  local function visible(on)
+    if tiles[key] ~= t then return false end
+    if on then
+      local count = 0
+      for what in pairs(t.geo and t.parts or data) do
+        if what:match('^hedgeStock%d*$') then
+          count = count + 1
+          local id = t[what] or (t.oldPart and t.oldPart[what])
+          if not (id and scenetree.findObjectById(id)) then return false end
+        end
+      end
+      if count == 0 then return false end
+    end
+    t.stockVisible = on
+    for what, id in pairs(t) do
+      if type(what) == 'string' and what:match('^hedgeStock%d*$') and type(id) == 'number' then
+        local obj = scenetree.findObjectById(id)
+        if obj then obj:setHidden(on) end
+      end
+    end
+    for what, id in pairs(t.oldPart or {}) do
+      if what:match('^hedgeStock%d*$') then
+        local obj = scenetree.findObjectById(id)
+        if obj then obj:setHidden(on) end
+      end
+    end
+    return true
+  end
+  local trees = require('beamngEarth/trees')
+  if t.geo then
+    trees.onGeoHedges('h' .. t.gkey, t.gkey, data.hedges.items, data.hedges.groups,
+      t.frame, t.rowPivot or 0, t.anchorObj, visible)
+    t.hedgeKey = 'g:h' .. t.gkey
+  else
+    trees.onHedges(anchorId, 'h' .. tostring(tileKey), data.hedges.items, data.hedges.groups, visible)
+    t.hedgeKey = anchorId .. ':h' .. tostring(tileKey)
+  end
+end
+
 -- The rows of tile t (key) handed to their modules, mapped into its current placement (made: replaced in place).
 local function geoRows(key, t, data, replacing)
   local pl = t.rowPl.pl
@@ -1143,6 +1193,7 @@ local function geoRows(key, t, data, replacing)
     require('beamngEarth/nightlights').onRows(key, M.mapRows(pl, data.props.items, 2, 5), data.props.groups)
     t.props = true
   end
+  if not replacing then hedgeRows(key, t, data) end
   if type(data.guardrails) == 'table' and type(data.guardrails.items) == 'table' and #data.guardrails.items > 0 then
     if not replacing then
       require('beamngEarth/trees').onGeoRows('g' .. t.gkey, t.gkey, data.guardrails.items, data.guardrails.groups,
@@ -1195,7 +1246,7 @@ local function geoRenderOnly(what, t)
   local parts = t.parts
   return (what == 'deck' and parts.deckCol1 ~= nil and not t.deckFallback)
     or (M._cliffsOn and (M.isCliff(what) or M.isCliffStrip(what))) or what == 'wire' or what == 'signs'
-    or (parts.bldcol ~= nil and what:sub(1, 3) == 'bld' and what ~= 'bldcol')
+    or (M._boundariesOn and M.isHedge(what)) or (parts.bldcol ~= nil and what:sub(1, 3) == 'bld' and what ~= 'bldcol')
     or (hasRailCol(parts) and isRailDrawn(what))
 end
 
@@ -1442,6 +1493,7 @@ function M.onGeoTile(msg, currentAnchor, a)
         old.frame, old.rowPivot or 0, old.anchorObj)
       old.talus = true
     end
+    if type(data.hedges) == 'table' and not T.hasGeo('h' .. old.gkey) then hedgeRows(key, old, data) end
     M.geoStats.kept = M.geoStats.kept + 1
     return true
   end
@@ -2176,6 +2228,7 @@ function M.onTile(msg, currentAnchor, a)
     require('beamngEarth/nightlights').onRows(key, data.props.items, data.props.groups)   -- (the lamps' light)
     tiles[key].props = true
   end
+  hedgeRows(key, tiles[key], data, msg.anchorId, msg.key)
   if type(data.guardrails) == 'table' and type(data.guardrails.items) == 'table' and #data.guardrails.items > 0 then
     require('beamngEarth/trees').onRows(msg.anchorId, 'g' .. tostring(msg.key),
       data.guardrails.items, data.guardrails.groups, 17)
@@ -2246,7 +2299,7 @@ function M.onTile(msg, currentAnchor, a)
     if M._cliffsOn and M.isCliffStrip(what) and not require('beamngEarth/cliffcontact').ready then w = nil end
     if type(w) == 'table' and w.shape and type(w.pos) == 'table' then
       local q = { key = key, walk = w, what = what, tile = tiles[key],
-        renderOnly = (M._cliffsOn and (M.isCliff(what) or M.isCliffStrip(what))) or (lean and what:sub(1, 3) == 'bld' and what ~= 'bldcol')
+        renderOnly = (M._cliffsOn and (M.isCliff(what) or M.isCliffStrip(what))) or (M._boundariesOn and M.isHedge(what)) or (lean and what:sub(1, 3) == 'bld' and what ~= 'bldcol')
           or (leanDeck and what == 'deck') or (leanWalk and what == 'walk') or (leanRail and isRailDrawn(what)) }
       if leanDeck and what == 'deck' then tiles[key].deckWalk = w end
       if not q.renderOnly then tiles[key].colWant[what] = true end
@@ -3061,18 +3114,30 @@ for k, list in pairs({ whats = WHATS, content = M.CONTENT_WHATS, skin = M.SKIN_W
   for i, w in ipairs(list) do copy[i] = w end
   M._cliffBase[k] = copy
 end
+local function rebuildParts()
+  local function rebuild(list, base, extra)
+    for i = #list, 1, -1 do list[i] = nil end
+    for _, w in ipairs(base) do list[#list + 1] = w end
+    for _, e in ipairs(extra) do for _, w in ipairs(e) do list[#list + 1] = w end end
+  end
+  local bounds = M._boundariesOn and M.BOUNDARY_WHATS or {}
+  local on = M._cliffsOn
+  rebuild(WHATS, M._cliffBase.whats, on and { bounds, M.CLIFF_WHATS, M.CLIFF_STRIPS, M.CLIFF_COLLIDERS } or { bounds })
+  rebuild(M.CONTENT_WHATS, M._cliffBase.content, on and { bounds, M.CLIFF_WHATS, M.CLIFF_COLLIDERS } or { bounds })
+  rebuild(M.SKIN_WHATS, M._cliffBase.skin, on and { M.CLIFF_STRIPS } or {})
+end
 function M.configureCliffs(flags)
   local on = type(flags) == 'table' and (flags.natural == true or flags.roadCuts == true) or false
   if on == M._cliffsOn then return end
   M._cliffsOn = on
-  local function rebuild(list, base, extra)
-    for i = #list, 1, -1 do list[i] = nil end
-    for _, w in ipairs(base) do list[#list + 1] = w end
-    if on then for _, e in ipairs(extra) do for _, w in ipairs(e) do list[#list + 1] = w end end end
-  end
-  rebuild(WHATS, M._cliffBase.whats, { M.CLIFF_WHATS, M.CLIFF_STRIPS, M.CLIFF_COLLIDERS })
-  rebuild(M.CONTENT_WHATS, M._cliffBase.content, { M.CLIFF_WHATS, M.CLIFF_COLLIDERS })
-  rebuild(M.SKIN_WHATS, M._cliffBase.skin, { M.CLIFF_STRIPS })
+  rebuildParts()
+end
+-- hello's boundaries (true: the server draws the mapped fences, walls and hedges, BNE_MAPPED_BOUNDARIES; core.lua)
+function M.configureBoundaries(on)
+  on = on == true
+  if on == M._boundariesOn then return end
+  M._boundariesOn = on
+  rebuildParts()
 end
 
 function M.transform(xf, geodesy)

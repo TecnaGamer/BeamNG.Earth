@@ -1,0 +1,153 @@
+"""The exit while a daemon thread waits for the network (the cloud switch's refresh, a dataset's download): no Rust
+frame may be on that thread then. fast.py's exit hook waits up to EXIT_WAIT_S for threads running Python on top of a
+kernel, and a request that ended just after that wait was unwound through the kernel's frames: with the requests made
+from Rust, the packaged app's Python 3.12 left 3 s late, and crashed (SIGABRT, SIGSEGV) when the answer came at 3.31 s
+(PRs 2160 and 2145, 2026-12-27). The map cells, elevations and manifests that other ports asked their callers' functions
+for wait the same way (PRs 2147, 2171, 2207, 2209 and 2210: CALLBACKS). Each case is a child process whose request is still open when its main thread ends.
+Python 3.14 registers no hook, so the child runs it itself there: the wait shows the frames on every version."""
+import os
+import subprocess
+import sys
+import tempfile
+import textwrap
+import time
+import unittest
+from pathlib import Path
+
+SERVER = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(SERVER))
+import fast  # noqa: E402
+
+CHILD = textwrap.dedent("""
+    import os, sys, threading, time
+    sys.path[:0] = [{server!r}, os.path.join({server!r}, "tests")]
+    import fast, cdn, netfetch, pagesdata
+    case, wait, cache = {case!r}, {wait!r}, {cache!r}
+    asked = threading.Event()
+
+    class Net:
+        offline = False
+
+        def get(self, url, **kw):
+            if case.startswith("pages") and "data.example" in url:
+                raise OSError("the data host is down")
+            asked.set()
+            time.sleep(wait)
+            raise OSError("too late")
+
+    net = Net()
+
+    def manifest():
+        m = pagesdata.Manifest(cache, net, "a", base="https://pages.example/a")
+        m.data, m.built, m.any_build = "https://data.example/a", "b1", case == "pages_any"
+        return m
+
+    def fetch_data():
+        return pagesdata.fetch_data(net, "https://data.example/a", "https://pages.example/a", "x")
+
+    def ask(*args, **kw):
+        return net.get("https://cells.example/x")
+
+    class Cells:                # a map data whose cells are downloads (cell), with or without MapData.cells
+        cell = staticmethod(ask)
+
+    def turbine(call):
+        import windturbines
+        from test_roads import FRAME, LAT, LON
+        t = windturbines.Turbine("n1", LAT + 1e-4, LON + 1e-4, {{}}, 1)
+        windturbines.near = lambda *box: [t]
+        return lambda: call(windturbines, FRAME, t)
+
+    def load_cells(many):
+        import mapcells
+        md = Cells()
+        if many:
+            md.cells = ask
+        return lambda: mapcells.load_cells(md, [mapcells.cell_of(40.0, -75.0)], ("roads",))
+
+    def layer():
+        import worldprops
+        return lambda: worldprops._layer(Cells(), [1], "roads")
+
+    def lamp():
+        import worldprops
+        return lambda: worldprops.pedestrian_lamp({{}}, ask, 0.0, 0.0, "streetlight")
+
+    def osm_geometry():
+        import osmtags
+        from test_roadlanes import highway
+        f = highway([[(20, 0), (80, 0)]])
+        tags = {{99: {{"lanes": 4, "lane_hw": "motorway", "osm_oneway": "yes"}}}}
+        return lambda: osmtags.join(f, tags, ask)
+
+    # (made before the thread starts: the slow imports are not part of the exit)
+    callbacks = {{
+        "session_take": lambda: lambda: pagesdata.session_take(cache, "a|https://pages.example/a", ask),
+        "load_cells": lambda: load_cells(False),
+        "load_cells_many": lambda: load_cells(True),
+        "layer": layer,
+        "lamp": lamp,
+        "osm_geometry": osm_geometry,
+        "turbine_cover": lambda: turbine(lambda wt, frame, t: wt.worldcover_built_fn(Cells())(t.lat, t.lon)),
+        "turbine_keep": lambda: turbine(lambda wt, frame, t: wt.keep([t], ask)),
+        "turbine_rows": lambda: turbine(lambda wt, frame, t: wt.rows_for_features(frame, [t], ask)),
+        "turbine_tile": lambda: turbine(lambda wt, frame, t: wt.tile_turbines(frame, 0, 0, ask)),
+    }}
+    run = callbacks[case]() if case in callbacks else {{
+        "clouds": lambda: cdn._refresh_clouds(net, cache),
+        "switch": lambda: cdn.switch(net, cache),
+        "chain": lambda: cdn.chain(("usgs",), net, cache),
+        "dem_release": lambda: cdn.dem_release(net, cache),
+        "decisions_on": lambda: cdn.decisions_on(net, cache),
+        "lidarz_on": lambda: cdn.lidarz_on(net, cache),
+        "snowpack_version": lambda: cdn.snowpack_version(net, cache),
+        "bnwt_base": lambda: cdn.bnwt_base(net, cache, "r"),
+        "cip_build": lambda: cdn.cip_build(net, cache, "r"),
+        "data": lambda: manifest().fetch("x"),
+        "pages": lambda: manifest().fetch("x"),
+        "pages_any": lambda: manifest().fetch("x"),
+        "data_plain": fetch_data,
+        "pages_plain": fetch_data,
+    }}[case]
+    threading.Thread(target=run, daemon=True).start()
+    if not asked.wait(30):
+        sys.exit("no request")
+    time.sleep(0.3)
+    print("exit", time.monotonic(), flush=True)
+    if sys.version_info >= (3, 14):
+        fast._exit_hook()
+""")
+CASES = ("clouds", "switch", "chain", "dem_release", "decisions_on", "lidarz_on", "snowpack_version", "bnwt_base",
+         "cip_build", "data", "pages", "pages_any", "data_plain", "pages_plain")
+CALLBACKS = ("session_take", "load_cells", "load_cells_many", "layer", "lamp", "osm_geometry", "turbine_cover",
+             "turbine_keep", "turbine_rows", "turbine_tile")
+
+
+@unittest.skipUnless(fast.AVAILABLE and getattr(fast._ef, "VERSION", 0) >= 622, "needs earthfast 622 (begin_exit)")
+class ExitDuringARequestTest(unittest.TestCase):
+
+    def run_child(self, case, wait):
+        with tempfile.TemporaryDirectory() as cache:
+            code = CHILD.format(server=str(SERVER), case=case, wait=wait, cache=cache)
+            p = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=90,
+                               env=dict(os.environ, PYTHONFAULTHANDLER="1"))
+            ended = time.monotonic()
+        self.assertEqual(p.returncode, 0, (case, p.stderr[-2000:]))
+        word, at = p.stdout.split()[:2]
+        self.assertEqual(word, "exit")
+        return ended - float(at)
+
+    def test_the_exit_does_not_wait_for_a_request(self):
+        for case in CASES + CALLBACKS:
+            with self.subTest(case=case):
+                self.assertLess(self.run_child(case, 30.0), fast.EXIT_WAIT_S - 0.5)
+
+    def test_a_request_ending_just_after_the_exit_wait(self):
+        """The answer 3.31 s after the question: the first two were found crashing on 3.12."""
+        for case in ("clouds", "data", "layer", "turbine_rows"):
+            with self.subTest(case=case):
+                self.run_child(case, 3.31)
+
+
+if __name__ == "__main__":
+    unittest.main()

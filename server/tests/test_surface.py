@@ -7,6 +7,7 @@ import sys
 import struct
 import tempfile
 import unittest
+import unittest.mock
 
 import numpy as np
 from PIL import Image
@@ -16,6 +17,8 @@ import earthd  # noqa: E402
 import heightmap  # noqa: E402
 import mapcells  # noqa: E402
 import maprasters  # noqa: E402
+import revisit  # noqa: E402
+import roads  # noqa: E402
 import surface as sf  # noqa: E402
 
 LAT, LON = 36.5785, -118.2923
@@ -724,6 +727,18 @@ class MaskTest(unittest.TestCase):
             self.assertFalse([f for f in os.listdir(tmp) if f.endswith(".tmp")])
 
 
+    def test_a_mask_with_nothing_in_it_is_the_same_file_as_encoded_alone(self):
+        """write_masks encodes the empty mask once: every file is still the bytes its own mask encodes to."""
+        idx = np.full((64, 64), 3, np.uint8)
+        idx[5:9, 7:30] = 6
+        with tempfile.TemporaryDirectory() as tmp:
+            for i, name in enumerate(sf.write_masks(idx, tmp, "hm_1_0_0")):
+                own = os.path.join(tmp, "own.png")
+                Image.fromarray(((idx == i) * 255).astype(np.uint8), "L").save(own, format="PNG", compress_level=1)
+                with open(own, "rb") as a, open(os.path.join(tmp, name), "rb") as b:
+                    self.assertEqual(a.read(), b.read(), name)
+
+
 class FakeMapData:
     """The parts of mapdata.MapData the Surface uses: path / _load / has / prefetch, in memory."""
 
@@ -819,6 +834,85 @@ class SurfaceTest(unittest.TestCase):
         self.assertLess(time.monotonic() - t0, 2.0)
         gate.set()
 
+    def test_a_road_tile_waits_for_the_land_cover_under_its_roads(self):
+        """Surface.covered: the first read has the town, where it had bare country (Chestnut Street, New Britain)."""
+        md = FakeMapData(lambda key: roads.URBAN_CLASS)
+        md.has = lambda key, layer: (key, (layer,)) in md.prefetched
+        md.layer_arrays = lambda key, layer, kind: md.prefetch(key, (layer,))
+        s = sf.Surface(md)
+        self.addCleanup(s.close)
+        at = np.array([LAT]), np.array([LON])
+        with revisit.scope() as f0, s.covered():
+            self.assertTrue(s.urban(*at).all())
+        self.assertTrue(f0.complete)
+        self.assertIsNone(s._wait.left)
+
+    def test_only_the_waiting_counts_against_its_limit(self):
+        """A first visit's tile downloads its other map data for seconds before its first land-cover read."""
+        import time
+        md = FakeMapData(lambda key: roads.URBAN_CLASS)
+        md.has = lambda key, layer: (key, (layer,)) in md.prefetched
+        md.layer_arrays = lambda key, layer, kind: (time.sleep(0.1), md.prefetch(key, (layer,)))
+        s = sf.Surface(md)
+        self.addCleanup(s.close)
+        with s.covered(2.0):
+            clock = time.monotonic
+            with unittest.mock.patch.object(sf.time, "monotonic", lambda: clock() + 60.0):
+                self.assertTrue(s.urban(np.array([LAT]), np.array([LON])).all())
+
+    def test_the_short_rest_of_a_wait_stops_no_other_tile(self):
+        """A tile whose time went to other cells ends its last wait early: the next tile still waits; after a fetch that
+        failed none does (COVER_REST_S)."""
+        import threading
+        md = FakeMapData(lambda key: roads.URBAN_CLASS)
+        md.has = lambda key, layer: (key, (layer,)) in md.prefetched
+        gate = threading.Event()
+        md.layer_arrays = lambda key, layer, kind: gate.wait(5) and md.prefetch(key, (layer,))
+        s = sf.Surface(md)
+        self.addCleanup(s.close)
+        self.addCleanup(gate.set)
+        at = np.array([LAT]), np.array([LON])
+        with s.covered(2.0):
+            s._wait.left = 0.05
+            self.assertFalse(s.urban(*at).any())
+        self.assertEqual(s._cover_rest, 0.0)
+        gate.set()
+        s._cover_pool.shutdown()                        # (its fetch ended)
+        s._cover_pool = None
+        md.prefetched.clear()
+        with s.covered(5.0):
+            self.assertTrue(s.urban(*at).all())
+        self.assertEqual(s._cover_rest, 0.0)
+        md.prefetched.clear()
+        md.layer_arrays = unittest.mock.Mock(side_effect=OSError("no network"))
+        with s.covered(5.0):
+            s.urban(*at)
+        with s.covered(5.0):
+            s.urban(*at)
+        self.assertEqual(md.layer_arrays.call_count, 1)
+
+    def test_a_wait_in_vain_ends_and_is_not_repeated(self):
+        import threading
+        import time
+        md = FakeMapData(lambda key: roads.URBAN_CLASS)
+        md.has = lambda key, layer: False
+        gate, asked = threading.Event(), []
+        self.addCleanup(gate.set)
+        md.layer_arrays = lambda key, layer, kind: (asked.append(key), gate.wait(5))
+        s = sf.Surface(md)
+        self.addCleanup(s.close)
+        at = np.array([LAT]), np.array([LON])
+        t0 = time.monotonic()
+        with revisit.scope() as f0, s.covered(0.2):
+            self.assertFalse(s.urban(*at).any())
+        self.assertFalse(f0.complete)                   # (nothing built from it is kept)
+        with s.covered(30.0):                           # (the next tile: COVER_REST_S)
+            s.urban(*at)
+        self.assertLess(time.monotonic() - t0, 3.0)
+        self.assertEqual(len(asked), 1)
+        s.urban(*at)                                    # (outside: never)
+        self.assertEqual(len(asked), 1)
+
     def test_prefetch_queues_the_cells_around_once_per_move(self):
         md = FakeMapData(lambda key: 30)
         s = sf.Surface(md)
@@ -913,6 +1007,10 @@ class ServerSurfaceTest(unittest.TestCase):
         # only the .ter's own materials (grass and dirt), in its order
         self.assertEqual(info["mats"], [sf.GRASS, sf.DIRT])
         self.assertEqual(msg["layers"], [f"{s.vfs_dir}/{info['layers'][i]}" for i in (sf.GRASS, sf.DIRT)])
+        # temporary ground says so (the mod keeps a finished block until the edge is near), a finished block does not
+        self.assertNotIn("provisional", msg)
+        self.assertNotIn("provisional", _message(dict(info, provisional=False)))
+        self.assertIs(_message(dict(info, provisional=True))["provisional"], True)
         self.assertEqual(msg["materials"], [list(sf.MATERIALS[i]) for i in (sf.GRASS, sf.DIRT)])
 
     def test_late_provisional_cannot_replace_graded_files(self):
@@ -1591,6 +1689,26 @@ class GolfSurfaceTest(unittest.TestCase):
         self.assertTrue(np.array_equal(out[40, 40], expect))
         self.assertTrue(np.array_equal(out[2, 2], [40, 40, 40]))
         self.assertTrue(np.array_equal(rgb[40, 40], [40, 40, 40]))
+
+
+class RasterSampleTest(unittest.TestCase):
+    def test_all_inside_as_with_some_outside(self):
+        import genground
+        from maprasters import Raster
+        rng = np.random.default_rng(6)
+        r = Raster(rng.integers(0, 200, (90, 70)).astype(np.uint8), "EPSG:3857", 1000.0, 5000.0, 2.5, 2.0, nodata=255)
+        x, y = rng.uniform(1000.0, 1000.0 + 174.0, (40, 30)), rng.uniform(5000.0 - 179.0, 5000.0, (40, 30))
+        got = r.sample(x, y)
+        far = r.sample(np.append(x.ravel(), -1e9), np.append(y.ravel(), 0.0))      # (one outside: point by point)
+        self.assertEqual((got.dtype, got.shape, int(far[-1])), (np.uint8, x.shape, 255))
+        np.testing.assert_array_equal(got.ravel(), far[:-1])
+        self.assertTrue((r.sample(np.array([np.nan, 1001.0]), np.array([4999.0, 4999.0])) == [255, r.data[0, 0]]).all())
+        self.assertEqual(r.sample(np.zeros(0), np.zeros(0)).shape, (0,))
+        np.testing.assert_array_equal(genground.canopy_grid(x, y, [None, r]), got)
+        x[0, 0] = 0.0
+        part = genground.canopy_grid(x, y, [r])
+        self.assertEqual(part[0, 0], genground.CANOPY_NODATA)
+        np.testing.assert_array_equal(part.ravel()[1:], got.ravel()[1:])
 
 
 if __name__ == "__main__":

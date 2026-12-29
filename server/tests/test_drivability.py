@@ -1,5 +1,6 @@
 """The roads round reported places (tests/drivability.py) are never less drivable than the baseline, and an improvement
 is written to the baseline (python server/tests/drivability.py --update) so that it holds from then on."""
+import os
 import sys
 import unittest
 from concurrent.futures import ProcessPoolExecutor
@@ -79,6 +80,19 @@ class IndependenceTest(unittest.TestCase):
             for name, variant, run in runs:
                 with self.subTest(name, **{k: str(x) for k, x in variant.items()}):
                     self.assertEqual(run.result(), pinned[name].result())
+
+
+class BatchTest(unittest.TestCase):
+    """A point's ground is its own, whatever other points are asked with it: every replay asked in one call, in small
+    chunks, shuffled, in halves and in tiles gives the same bits. (The road version's clear_lanes left a road's lanes
+    by whichever of the call's points lay over a tunnel's roof: Casagranda's ground moved 50 m, Harbor's 6 m, and two
+    tiles beside each other could disagree.)"""
+
+    def test_every_site_gives_the_same_bits_in_any_calls(self):
+        with ProcessPoolExecutor(min(len(dv.SITES), int(os.environ.get("BNE_DRIVE_JOBS") or 0) or os.cpu_count() or 1)) as pool:
+            for name, faults in zip(dv.SITES, pool.map(dv.batch_faults, dv.SITES), strict=True):
+                with self.subTest(name):
+                    self.assertFalse(faults, f"{name}:\n  " + "\n  ".join(faults))
 
 
 class ScoreTest(unittest.TestCase):
