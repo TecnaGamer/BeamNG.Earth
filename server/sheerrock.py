@@ -256,16 +256,12 @@ def _mesh(tile, lat, lon, h, keep, cache_dir, halo, steps, rise, waiting=None, u
     up = normals[:, 2]
     corner = step / np.sqrt(step * step + peak)
     clearance = up + np.clip((1. - up) * 5., 0., .8) * (corner - up)
-    offset = normals * _offset(clearance, step)[:, None]
-    pos += offset
-    pos -= [*tile.box[:2], 0]
     weight = _coverage(steps.ravel()[used], normals[:, 2])
     # Invisible primitives can still write depth on the translucent path.
     tris = tris[np.any(weight[tris] > 0., axis=1)]
     if not len(tris):
         return None
     _photo_wait(cache_dir, grid_lat, grid_lon, seen, waiting, until)
-    vtx, out, uv = chart(pos, tris, normals, lat, lon, z, offset)
     # Mineral variation in geographic metres, independent of the chart and
     # tile. Bake it once into existing vertex colours, including at UV splits.
     gain, patina, vein = mineral(lat, lon, z)
@@ -274,6 +270,12 @@ def _mesh(tile, lat, lon, h, keep, cache_dir, halo, steps, rise, waiting=None, u
     # Break up the fade along the same mineral bands, with no change
     # at either endpoint. The maximum adjustment is .196 at half opacity.
     weight += .49 * (patina + .6 * vein) * weight * (1. - weight)
+    # The skin comes down to the ground as it fades. Held at full height,
+    # its faint edge floats over a crest with only sky behind it.
+    offset = normals * (_offset(clearance, step) * weight)[:, None]
+    pos += offset
+    pos -= [*tile.box[:2], 0]
+    vtx, out, uv = chart(pos, tris, normals, lat, lon, z, offset)
     # The shared road fade map's U goes from clear (0) to solid (.5).
     # Vertex alpha alone tints BeamNG's base colour.
     # The centre rows of the ramp are identical. Store the unshifted grid address in

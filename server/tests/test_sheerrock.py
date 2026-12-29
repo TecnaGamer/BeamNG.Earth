@@ -302,6 +302,82 @@ class WallTest(unittest.TestCase):
         self.assertTrue((np.diff(offsets) <= 0.).all())
         self.assertLess(sheerrock._offset(.01, 2.), offsets[0])
 
+    def lifts(self, ground):
+        """The wall on this ground (metres east and north of the first tile), with each vertex's grid address, opacity,
+        lift and the lift its slope alone asks for."""
+        lon0, lat0 = self.origin
+        chart, offset, got = sheerrock.chart, sheerrock._offset, {}
+
+        def sample(lat, lon, zoom, *, cached_only=False, decoded=None):
+            return ground((lon - lon0) * 77000, (lat - lat0) * 111320)
+
+        def full(*args):
+            got['full'] = offset(*args)
+            return got['full']
+
+        def charted(*args):
+            out = chart(*args)
+            got.update(vtx=out[0], lift=args[-1])
+            return out
+
+        with (patch.object(self, 'sample', side_effect=sample), patch.object(sheerrock, '_offset', side_effect=full),
+              patch.object(sheerrock, 'chart', side_effect=charted)):
+            wall = self.build()
+        uv, vtx = wall['uvs2'], got['vtx']
+        return (wall, np.rint((.5 - uv[:, 1]) * 1048576).astype(int), 2 * uv[:, 0], got['lift'][vtx],
+                got['full'][vtx])
+
+    def test_the_skin_comes_down_to_the_ground_as_it_fades(self):
+        # A rounded crest: held up at full height, the clear edge of the skin stood over it before the sky.
+        self.origin = self.tile.frame.lon0, self.tile.frame.lat0
+
+        def crest(x, y):
+            return 1200 - 1.6 * np.sqrt((x + .4 * y)**2 + 225) + 5 * np.sin(y / 21)
+
+        def steep(x, y):
+            return 1000 + np.clip(8 * (x + 20 * np.sin(y / 35)), -160, 160)
+
+        for ground in (crest, steep):
+            wall, _, alpha, lift, full = self.lifts(ground)
+            clear, solid = alpha == 0, alpha == 1
+            self.assertGreater(np.count_nonzero(clear), 10)
+            np.testing.assert_array_equal(lift[clear], 0.)
+            x, y, z = wall['positions'][clear].T
+            lat, lon, _ = self.tile.frame.enu_to_geodetic(x + self.tile.box[0], y + self.tile.box[1], z)
+            on = ground((lon - self.origin[0]) * 77000, (lat - self.origin[1]) * 111320)
+            np.testing.assert_allclose(z, on, atol=.01)
+            height = np.linalg.norm(lift, axis=1)
+            np.testing.assert_allclose(height, full * alpha, atol=1e-9)
+            if ground is steep:
+                self.assertGreater(full[clear].max(), 1.)
+                self.assertGreater(np.count_nonzero(solid), 10)
+                np.testing.assert_allclose(height[solid], full[solid], atol=1e-9)
+
+    def test_neighbours_lift_their_shared_edge_alike(self):
+        self.origin = self.tile.frame.lon0, self.tile.frame.lat0
+        first, n = self.tile, sheerrock.CELLS
+
+        def ground(x, y):
+            return 1200 - 1.6 * np.sqrt((x + .4 * y)**2 + 225) - .9 * np.abs(y - 90) + 5 * np.sin(y / 21)
+
+        def edge(tile, side):
+            self.tile = tile
+            _, at, alpha, lift, _ = self.lifts(ground)
+            j, i = np.divmod(at, n + 1)
+            on, along = side(j, i)
+            return {k: (*v, a) for k, v, a in zip(along[on], lift[on], alpha[on])}
+
+        for step, mine, theirs in (((1, 0), lambda j, i: (i == n, j), lambda j, i: (i == 0, j)),
+                                   ((0, -1), lambda j, i: (j == n, i), lambda j, i: (j == 0, i))):
+            a = edge(first, mine)
+            b = edge(geotiles.geobox(first.gx + step[0], first.gy + step[1]), theirs)
+            both = sorted(a.keys() & b.keys())
+            self.assertGreater(len(both), 8, step)
+            ours, others = (np.array([e[k] for k in both]) for e in (a, b))
+            self.assertTrue(((ours[:, 3] > 0) & (ours[:, 3] < 1)).any(), step)
+            # North and south neighbours space their rows a hair apart (Mercator), so not to the last bit.
+            np.testing.assert_allclose(ours, others, atol=1e-3)
+
     def test_apron_closes_small_dents_but_preserves_open_ground_and_missing_data(self):
         n = 40
         grade = np.full((n, n), 4.)
