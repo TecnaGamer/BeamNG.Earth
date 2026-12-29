@@ -190,6 +190,8 @@ fn app_path_prompt<'py>(
     )
 }
 
+mod approvals;
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("APP_PATHS_ABI", 1)?;
     m.add_function(wrap_pyfunction!(app_path_typed, m)?)?;
@@ -202,5 +204,5 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(app_dialog_command, m)?)?;
     m.add_function(wrap_pyfunction!(app_dialog_result, m)?)?;
     m.add_function(wrap_pyfunction!(app_path_prompt, m)?)?;
-    Ok(())
+    approvals::register(m)
 }
