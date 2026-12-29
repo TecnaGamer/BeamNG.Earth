@@ -388,13 +388,16 @@ fn through(
                 }
             }
         }
-        // (one lowered road in several pieces: each way the piece the line runs beside the longest)
+        // (one lowered road in several pieces, equally deep there: each way the piece the line runs beside the longest. Two
+        // roads of their own depths both count, or the line went one way at the one's and the other way at the other's)
         let mut runs: Vec<Option<(usize, Vec<Side>)>> = vec![None; new.len()];
         for k in 0..leave.len() {
             let (l, s, by, run, t) = &leave[k];
             let long = |t: &Taken, s: f64| (t.arc - s).abs();
-            let worse = leave.iter().enumerate().any(|(j, (l2, s2, _, _, t2))| {
-                l2 == l && t2.way == t.way && (s2 - s).abs() <= tol && j != k && {
+            let deep = |run: &[Side], way: f64| if way > 0.0 { run[0].1 } else { run[run.len() - 1].1 };
+            let worse = leave.iter().enumerate().any(|(j, (l2, s2, _, run2, t2))| {
+                l2 == l && t2.way == t.way && (s2 - s).abs() <= tol && j != k
+                    && (deep(run2, t.way) - deep(run, t.way)).abs() <= THROUGH_MIN_M && {
                     let (a, b) = (long(t2, *s2), long(t, *s));
                     a > b || (a == b && j < k)
                 }
@@ -840,6 +843,32 @@ mod tests {
         let z: Vec<f64> = (0..121).map(|s| drop_at(&f, 1, s as f64)).collect();
         assert!(z.windows(2).all(|w| w[1] <= w[0] + 1e-9 && w[0] - w[1] <= HELD_GRADE + 1e-9), "{z:?}");
         assert!(z[41] < 1e-9, "{z:?}");
+    }
+
+    /// A street through a junction of two lowered roads, one deeper than the other: at the deeper one's height both ways.
+    #[test]
+    fn a_street_through_two_lowered_roads_takes_the_deeper_one() {
+        let dip = |s: f64| ramp(3.0, (s - 60.0).abs(), FLAT, 0.03);
+        for deg in [15f64, 30.0, 60.0, 105.0, 150.0, 200.0, 330.0] {
+            let (x, y) = (60.0 * deg.to_radians().dcos(), 60.0 * deg.to_radians().dsin());
+            let l = [vec![(0.0, 0.0), (100.0, 0.0), (200.0, 0.0)], vec![(85.0, -58.0), (100.0, 0.0), (115.0, 58.0)],
+                     vec![(100.0, 0.0), (100.0 + x, y)]];
+            let mut own = |k: usize, s: f64| match k { 0 => dip(s), 2 => 0.45 + 0.01 * s, _ => 0.0 };
+            let f = through(&l, &[false; 3], vec![0, 2], &mut own, TOL, FLAT, GRADE);
+            let z: Vec<f64> = (0..1190).map(|s| drop_at(&f, 1, 0.1 * s as f64)).collect();
+            assert!(z.windows(2).all(|w| (w[1] - w[0]).abs() < 0.02), "{deg}: {z:?}");
+            assert!((drop_at(&f, 1, 15f64.dhypot(58.0)) - dip(100.0)).abs() < 1e-9, "{deg}");
+        }
+    }
+
+    /// Two dips on one road, a lane forking off beside the shallow one: the deep one far on has no say.
+    #[test]
+    fn a_dip_far_on_the_same_road_has_no_say() {
+        let dip = |s: f64| ramp(1.5, (s - 60.0).abs(), FLAT, 0.03).max(ramp(5.0, (s - 1200.0).abs(), FLAT, 0.03));
+        let f = follow(&[vec![(0.0, 0.0), (100.0, 0.0), (1400.0, 0.0)], vec![(100.0, 0.0), (180.0, 12.0)]], &[false; 2], dip);
+        for d in [0.0, 10.0, 30.0, 50.0] {
+            assert!((drop_at(&f, 1, d) - dip(100.0 + d * 80.0 / 80f64.dhypot(12.0))).abs() < 0.03, "{d}");
+        }
     }
 
     /// Two roads crossing: with a point both have there (the map's junction) the other follows, without one it is a
