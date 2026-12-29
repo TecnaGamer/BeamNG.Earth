@@ -380,7 +380,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - Revamped roads: reduced the chance of a street under a bridge on low ground by the sea being dug below sea level and
   flooded (Bal Harbour, Miami, under the Haulover bridge). The bridge can keep less headroom instead.
 - Safety: a specially made answer from an online service (live aircraft, for example) should no longer be able to stop the server. Checked in tests, not in a game.
-- A few bridges over a motorway in an open cut now stand without piers over a long span (170 m on a ramp along I-670 in Columbus), because there is no free spot beside the lanes yet. Not checked in game.
+- A few bridges over a motorway in an open cut now stand without piers over a long span (with standard roads 170 m on a ramp along the South Innerbelt in Columbus), because there is no free spot beside the lanes yet. Not checked in game.
 
 ## 1.11.6 beta (2026-12-21)
 
