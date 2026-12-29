@@ -1093,7 +1093,7 @@ class ArchiveNamespaceTest(unittest.TestCase):
             ln.gaps = [(tag, (0.0, 0.0), (1.0, 1.0))]
             return ln
         rz._lidar = lidar
-        rz._short_fit = lambda mk, path: None
+        rz._short_fit = lambda mk: None
         return rz
 
     def test_default_path_unchanged(self):

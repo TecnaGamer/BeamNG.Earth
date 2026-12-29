@@ -331,20 +331,6 @@ class LidarDropped(Exception):
     """A cell's lidar read stopped: this run goes without it (RoadZ._read)."""
 
 
-# A kept file's state (RoadZ._kept_state), and the name an outdated one is set aside under until its cell is measured
-FRESH, UNCHECKED, STALE = "fresh", "unchecked", "stale"
-OLD = ".old"
-
-
-def _copy_stamp(p):
-    """Which copy of a file is at path p (None: no file)."""
-    try:
-        st = os.stat(p)
-    except (OSError, TypeError):
-        return None
-    return st.st_mtime_ns, st.st_size, st.st_ino
-
-
 class _CellBuilt(Exception):
     """Another process built the whole cell while this one read its nodes (RoadZ._read): its file is taken."""
 
@@ -863,9 +849,6 @@ class Lines:
         hkid = getattr(self, "hkid", None)
         if hkid is not None:            # (a Hong Kong cell's: RoadZ._hk_kept_ok)
             extra["hkid"] = np.frombuffer(hkid.encode("ascii"), np.uint8)
-        inputs = getattr(self, "inputs", None)
-        if inputs is not None:          # (a lidar cell measured here: what it was measured along, RoadZ._inputs_id)
-            extra["inputs"] = np.frombuffer(bytes.fromhex(inputs), np.uint8)
         for attr, pre in (("approaches", "appr"), ("own", "own")):
             ln = getattr(self, attr, None)
             if ln is not None and len(ln):      # (Hong Kong's approaches, own rows: inside the file, as the identity)
@@ -883,8 +866,6 @@ class Lines:
                 got.lidarz = lidarz.identity_of(d["lidarz"].tobytes())
             if "hkid" in d.files:       # (a Hong Kong cell: its identity, RoadZ._hk_kept_ok)
                 got.hkid = d["hkid"].tobytes().decode("ascii", "replace")
-            if "inputs" in d.files:     # (a lidar cell measured since GitHub #1785's landing: RoadZ._kept_state)
-                got.inputs = d["inputs"].tobytes().hex()
             for attr, pre, level in (("approaches", "appr", 0), ("own", "own", 1)):
                 if pre + "_off" in d.files:
                     n = len(d[pre + "_off"]) - 1
@@ -1131,7 +1112,6 @@ class RoadZ:
         self.fetcher = fetcher
         self.md = md
         self._mem = OrderedDict()           # (source, cell) -> Lines
-        self._checked = set()               # (source, cell) whose file this process found FRESH, or measured
         self._enu = OrderedDict()           # (frame, source, cell) -> segment arrays
         self._off = {}                      # (source, cell) -> the cell's datum offset (None: none)
         self._dropped = set()               # cells this run goes without the lidar of: their reads stop (_read)
@@ -1162,22 +1142,18 @@ class RoadZ:
         """Do this cell's road heights read a LiDAR (gap_answers)? No network."""
         return bool(self.lidar_sources(key))
 
-    def lidar_on_disk(self, key, checked=False):
-        """Is this cell's LiDAR kept on disk already (or in its CIP cell: written out now)? No network. A file found
-        STALE is not (_kept_state: set aside). checked: only a file this process has looked at (FRESH), for a caller
-        that asks lines() for the others: it takes a good file from the disk and measures a STALE one again."""
+    def lidar_on_disk(self, key):
+        """Is this cell's LiDAR kept on disk already (or in its CIP cell: written out now)? No network."""
         k = mapcells.CellKey(int(key[0]), int(key[1]), int(key[2]))
         return all(p and (os.path.exists(p) or self._cip_fill(s, k, p))
-                   and (not checked or (s, str(k)) in self._checked)
                    for p, s in ((self._path(s, k, network=False), s) for s in self.lidar_sources(k)))
 
     def _cip_fill(self, src, key, p):
         """Cell key's answer file of source src written from its CIP cell (cip.py: the builder's own measurement of
-        the same inputs, the same arrays), when CIP is on and the build has it. True when written. Not while an
-        outdated copy is set aside (_kept_state): it may be this very file."""
+        the same inputs, the same arrays), when CIP is on and the build has it. True when written."""
         import cip
         r = cip.any_reader()
-        if r is None or not p or os.path.exists(p + OLD):
+        if r is None or not p:
             return False
         got = cip.roadz_files(r, os.path.basename(os.path.dirname(os.path.dirname(os.path.dirname(p)))), key)
         if got is None:
@@ -1249,9 +1225,7 @@ class RoadZ:
     def lines(self, src, key, cdn_only=False):
         """The cell's Lines of source src (fetched and kept on disk the first time), or None when it could not be
         had (offline, a failed fetch: asked again next time). cdn_only: the lidar's from disk or the CDN's product
-        only (lidarz.py), Hong Kong's from disk only, None (no fault) when it would have to be read. .short set (and
-        this thread's fault counted): for this call alone, nothing made of it is kept (a short fit; a kept file that
-        cannot be checked or measured again now, _kept_state)."""
+        only (lidarz.py), Hong Kong's from disk only, None (no fault) when it would have to be read."""
         key = mapcells.CellKey(int(key[0]), int(key[1]), int(key[2]))
         mk = (src, str(key))
         with self._lock:
@@ -1267,30 +1241,35 @@ class RoadZ:
                 return got
             if jobtrace.ON and src == "lidar":      # (BNGE_JOBTRACE: this cell's "lidar" record, at each exit below)
                 jobtrace.lz_begin(key)
-            import revisit
-            p = path = self._path(src, key)
-            got = self._short_fit(mk, path)
-            if got is not None:
-                if jobtrace.ON:
-                    jobtrace.lz_end(src, key, "short_fit", got, cdn_only)
-                return got
-            state = None
-            for _copy in range(2):          # (twice: another process put another copy there meanwhile)
-                if not (p and (os.path.exists(p) or self._cip_fill(src, key, p))):
-                    break
-                f0 = (revisit.thread_faults(), revisit.thread_lidar_faults())
+            p = self._path(src, key)
+            if p and (os.path.exists(p) or self._cip_fill(src, key, p)):
                 try:
-                    stamp = (_copy_stamp(p), _copy_stamp(p + ".gaps.json"))
-                    if src in ("lidar", "hk"):
-                        got = self._load_cell(p)
-                        state = self._kept_state(src, key, got)
-                        if state == STALE:
-                            got = None
-                            if not self._set_aside(p, stamp):
-                                continue
-                            raise ValueError("measured on other inputs than this server's map gives")
-                    else:
-                        got = Lines.load(p)
+                    got = Lines.load(p)
+                    if src in ("lidar", "hk"):      # (its elevated ground stretches: written before the lines)
+                        with open(p + ".gaps.json", encoding="utf-8") as fh:
+                            got.gaps = [(str(f), tuple(a), tuple(b)) for f, a, b in json.load(fh)]
+                        # (a cell the CDN's product gave (its identity inside the file, Lines.load): taken again
+                        # only while this server's map, DEM and lkey still make the builder's measurement, else made
+                        # anew; Codex reviews of 206afb6f and 866ebb97. Hong Kong's the same way, on the inputs its
+                        # measuring took from the map, _hk_kept_ok; review of PR 1449)
+                        stale = None
+                        if getattr(got, "lidarz", None) is not None and not lidarz.kept_ok(self, key, got):
+                            stale = "a CDN cell no longer this server's measurement"
+                        elif src == "hk" and not self._hk_kept_ok(key, got):
+                            stale = "a Hong Kong cell measured on other inputs than this server's map gives"
+                        if stale:
+                            for q in (p + ".gaps.json", p):
+                                try:
+                                    os.remove(q)
+                                except OSError:
+                                    pass
+                            if prefetched() and not getattr(_tl, "prefetch", False):
+                                # (a planning process of a server run reads no point clouds and measures no Hong
+                                # Kong cell, gap_answers: the CDN, else None and the rule, the server's prefetch
+                                # measuring it meanwhile)
+                                cdn_only = True
+                                self._want(src, key)
+                            raise ValueError(stale)
                     # (used: the download cache's eviction takes a file's mtime for its last use when this server's
                     # own process did not read it, and these are read in the workers; a cell read on every visit was
                     # as old as its download, among the first evicted when the disk ran short of its reserve, and
@@ -1304,16 +1283,13 @@ class RoadZ:
                     got = None
                     if jobtrace.ON:     # (BNGE_JOBTRACE: why the kept file was not taken: gaps_absent, kept_refused)
                         jobtrace.lz_note(disk=jobtrace.lz_fault(e))
-                break
-            if got is not None and state == UNCHECKED:
-                return self._for_now(src, key, got, f0, path, cdn_only)
-            if (got is None and p and src in ("lidar", "hk") and (state == STALE or os.path.exists(p + OLD))
-                    and prefetched() and not getattr(_tl, "prefetch", False)):
-                # (a planning process of a server run reads no point clouds and measures no Hong Kong cell,
-                # gap_answers: the CDN, else the old file for now, the server's prefetch measuring it meanwhile)
-                cdn_only = True
-                self._want(src, key)
             short = False
+            if got is None and src == "lidar":
+                got = self._short_fit(mk)
+                if got is not None:
+                    if jobtrace.ON:
+                        jobtrace.lz_end(src, key, "short_fit", got, cdn_only)
+                    return got
             if got is None:
                 t0 = time.monotonic()
                 import revisit
@@ -1327,24 +1303,21 @@ class RoadZ:
                         else:
                             got = {"ign": self._ign, "nvdb": self._nvdb, "tlm": self._tlm, "hk": self._hk}[src](key)
                     except _CellBuilt:      # (another process's: read as any cell on disk, not written again)
-                        got = self._load_cell(p)
+                        got = Lines.load(p)
+                        with open(p + ".gaps.json", encoding="utf-8") as fh:
+                            got.gaps = [(str(f), tuple(a), tuple(b)) for f, a, b in json.load(fh)]
                         p = None
                         if jobtrace.ON:
                             jobtrace.lz_note(src="came")
                 except _NoProduct:
-                    old = self._old_file(src, path)
-                    if old is not None:
-                        return self._for_now(src, key, old, f0, path, cdn_only)
                     if jobtrace.ON:
                         jobtrace.lz_end(src, key, "no_product", None, cdn_only)
                     return None             # (left to the server's prefetch: gap_answers)
                 except Exception as e:      # (a FetchError is a revisit fault already)
                     log.debug("roadz %s %s: %s: %s", src, key, type(e).__name__, e)
                     _tl.failed = e          # (the prefetch's: a 404 ends a want, _pf_loop)
+                    import revisit
                     revisit.fault()
-                    old = self._old_file(src, path)
-                    if old is not None:
-                        return self._for_now(src, key, old, f0, path, cdn_only)
                     if jobtrace.ON:
                         jobtrace.lz_end(src, key, "error", None, cdn_only, jobtrace.lz_fault(e))
                     return None
@@ -1358,10 +1331,6 @@ class RoadZ:
                 # (a measurement whose datum fit read short heights, a stand-in for a failed elevation tile (its faults
                 # in this thread, dem._replay): this build's alone, neither kept on disk nor in memory, so a complete
                 # plan never takes it; tq187 review #3)
-                if p and src == "lidar" and getattr(got, "lidarz", None) is None:
-                    got.inputs = self._inputs_id(key)       # (before f1: roads read short make it a short fit)
-                    if got.inputs is None:                  # (not known what it was measured along: not kept)
-                        revisit.fault(here=True)
                 f1 = (revisit.thread_faults(), revisit.thread_lidar_faults())
                 short = src == "lidar" and f1 != f0
                 if short:
@@ -1376,179 +1345,40 @@ class RoadZ:
                                 json.dump([[f, list(a), list(b)] for f, a, b in getattr(got, "gaps", [])], fh)
                             staging.replace_cached(tmp, p + ".gaps.json")
                         got.save(p)
-                        for q in (p + OLD, p + OLD + ".gaps.json"):     # (the copy it replaces, _set_aside)
-                            with contextlib.suppress(OSError):
-                                os.remove(q)
                         if src == "lidar":      # (the cell whole on disk: its partial node reads have done their job)
                             drop_ept_parts(self.dir, key)
                     except Exception as e:
                         log.debug("roadz write %s: %s", p, e)
             if short:
-                return self._for_now(src, key, got, f0, path, cdn_only)
+                # (marked: another thread's reader, gap_answers' build threads, takes it for no answer, and _segments
+                # does not memoise its heights; round 2 #3)
+                got.short = True
+                with self._lock:    # (taken again for SHORT_FIT_TTL_S, its faults replayed: _short_fit)
+                    memo = self.__dict__.setdefault("_shortfits", OrderedDict())
+                    memo[mk] = (got, f1[0] - f0[0], f1[1] - f0[1], time.monotonic())
+                    memo.move_to_end(mk)
+                    while len(memo) > MEM_CELLS:
+                        memo.popitem(last=False)
+                if jobtrace.ON:
+                    jobtrace.lz_end(src, key, None, got, cdn_only)
+                return got
             with self._lock:
                 self.__dict__.get("_shortfits", {}).pop(mk, None)
                 self._mem[mk] = got
-                self._checked.add(mk)
                 while len(self._mem) > MEM_CELLS:
                     self._mem.popitem(last=False)
             if jobtrace.ON:
                 jobtrace.lz_end(src, key, None, got, cdn_only)
             return got
 
-    def _for_now(self, src, key, got, f0, path, cdn_only):
-        """Lines got for this call alone (a short fit, a kept file UNCHECKED or STALE; f0: this thread's faults before):
-        marked .short, so another thread's reader, gap_answers' build threads, takes it for no answer and _segments does
-        not memoise its heights (round 2 #3), and faulted. Taken again for SHORT_FIT_TTL_S (_short_fit)."""
-        import revisit
-        got.short = True
-        mk = (src, str(key))
-        f1 = (revisit.thread_faults(), revisit.thread_lidar_faults())
-        if f1 == f0:
-            revisit.fault(lidar=True)
-            f1 = (f1[0], f1[1] + 1)
-        with self._lock:
-            memo = self.__dict__.setdefault("_shortfits", OrderedDict())
-            memo[mk] = (got, f1[0] - f0[0], f1[1] - f0[1], time.monotonic(), _copy_stamp(path),
-                        cdn_only)
-            memo.move_to_end(mk)
-            while len(memo) > MEM_CELLS:
-                memo.popitem(last=False)
-        if jobtrace.ON:
-            jobtrace.lz_end(src, key, None, got, cdn_only)
-        return got
-
-    @staticmethod
-    def _load_cell(p):
-        """A lidar or Hong Kong cell's Lines from file p, its elevated ground stretches (written before the lines) on
-        .gaps."""
-        got = Lines.load(p)
-        with open(p + ".gaps.json", encoding="utf-8") as fh:
-            got.gaps = [(str(f), tuple(a), tuple(b)) for f, a, b in json.load(fh)]
-        return got
-
-    def _set_aside(self, p, stamp):
-        """The STALE file p and its stretches renamed to OLD; False when the copy there is not the one looked at (stamp):
-        another process measured the cell meanwhile, or only used the file (its mtime). The lines first: a reader finds
-        the cell whole or not at all."""
-        if (_copy_stamp(p), _copy_stamp(p + ".gaps.json")) != stamp:
-            return False
-        for q, to in ((p, p + OLD), (p + ".gaps.json", p + OLD + ".gaps.json")):
-            try:
-                os.replace(q, to)
-            except OSError as e:        # (Windows: held by a reader; the measurement replaces it where it is)
-                log.debug("roadz set aside %s: %s", q, e)
-                break
-        return True
-
-    def _old_file(self, src, p):
-        """The Lines of the STALE copy of file p (set aside, or still in its place), or None."""
-        for q in (p + OLD, p) if p and src in ("lidar", "hk") else ():
-            try:
-                return self._load_cell(q)
-            except Exception as e:
-                log.debug("roadz read %s: %s", q, e)
-        return None
-
-    def _kept_state(self, src, key, got):
-        """THE rule for a kept lidar or Hong Kong file (got, read from it): does it hold what this server would measure?
-        - FRESH: yes. Used and remembered (_mem, _checked).
-        - UNCHECKED: not known, the map or the DEM reads short now. Used for this call alone, marked short and faulted
-          (_for_now): not remembered, nothing made of it is kept or shared. The file stays as it is.
-        - STALE: no. Set aside (OLD), so every process sees the cell as missing (lidar_on_disk, gap_answers) and it is
-          measured again; the measurement removes the old copy. Where it cannot be measured now (offline, a planning
-          process: the prefetch does it), the old copy is used as an UNCHECKED file is.
-        How it is known: a file of the CDN's product by its identity (lidarz.kept_ok), a Hong Kong one by its own
-        (_hk_kept_ok), one measured here by the digest of its inputs (_inputs_id; its folder does not say: a VERSION of
-        its own would void every CIP build and lidarz block too). A file without the digest (a release's before, a CIP
-        build's) says nothing of the rules it was measured by, nor when: FRESH where the later rules leave its inputs
-        as they were (_inputs_as_before), and never given today's digest: a later release must be able to ask again."""
-        import revisit
-        f0 = (revisit.thread_faults(), revisit.thread_lidar_faults())
-        try:
-            if getattr(got, "lidarz", None) is not None:
-                same = lidarz.kept_ok(self, key, got)
-            elif src == "hk":
-                same = self._hk_kept_ok(key, got)
-            else:
-                have, now = getattr(got, "inputs", None), None
-                if have is not None:
-                    now = self._inputs_id(key)
-                same = self._inputs_as_before(key) if have is None else None if now is None else have == now
-        except Exception as e:
-            log.debug("roadz check %s: %s: %s", key, type(e).__name__, e)
-            same = None
-        if same is None or (revisit.thread_faults(), revisit.thread_lidar_faults()) != f0:
-            return UNCHECKED
-        return FRESH if same else STALE
-
-    def _inputs_id(self, key):
-        """The digest (hex) of what cell key's lidar is measured along: its bridge parts and gap candidates with their
-        half widths (lidarz.inputs_digest; without the datasets' names, whose index is the network's). None when the
-        map cannot be read whole now."""
-        import revisit
-        f0 = revisit.thread_faults()
-        try:
-            d = lidarz.inputs_digest(key, self._bridges(key), self._gap_candidates(key), [])
-        except Exception as e:
-            log.debug("roadz inputs %s: %s: %s", key, type(e).__name__, e)
-            return None
-        return d.hex() if revisit.thread_faults() == f0 else None
-
-    def _inputs_as_before(self, key):
-        """Is cell key's lidar measured along the same as by the releases before the motorways' 3.7 m lanes, the merged
-        roads' own lane counts (2026-12-29) and the one-way bridges' least width (2026-12-27)? (roads.measured_as_before;
-        a road's lanes may come from its neighbours', roads.lane_flow: the cells round it are looked at too.)"""
-        import roads
-        feats = self.md.cell(key, layers=("roads",), kind="demand").layers.get("roads") if self.md else None
-        if feats is None or not len(feats) or not (self._bridges(key) or self._gap_candidates(key)):
-            return True
-        own = self._own_way_lanes(key, feats)
-        flow = bool(own)
-        if not flow and roads.lane_flow_asked(feats):
-            n = 1 << key.z
-            for dx, dy in ((-1, -1), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1)):
-                if 0 <= key.y + dy < n:
-                    k = mapcells.CellKey(key.z, (key.x + dx) % n, key.y + dy)
-                    near = self.md.cell(k, layers=("roads",), kind="demand").layers.get("roads")
-                    if near is not None and len(near) and self._own_way_lanes(k, near):
-                        flow = True
-                        break
-        return roads.measured_as_before(feats, own, flow)
-
-    def _own_way_lanes(self, key, feats):
-        """The rows (sorted) of cell key's layer feats that have their lane count from their ways in the cell, the main
-        one not among them (osmtags.join, earthfast.osm_own_way_lanes)."""
-        import osmtags
-        src, rec = feats.rules.get("src_ways"), feats.attrs.get("src_record")
-        lanes = feats.attrs.get("osm_lanes")
-        if src is None or not len(src) or rec is None or lanes is None:
-            return []
-        known = np.isfinite(np.asarray(lanes, np.float64))
-        if not known.any():
-            return []
-        tags = self.md._osm_read(key, "demand")[0]
-        out = set()
-        for f, v in zip(np.asarray(src.feature).tolist(), src.value):
-            if f in out or not known[f]:
-                continue
-            w = osmtags.way_id(str(v))
-            if w is None or w not in tags or not tags[w].get("lanes"):
-                continue
-            main = osmtags.way_id(str(rec[f]))
-            if main is not None and main not in tags:
-                out.add(f)
-        return sorted(out)
-
-    def _short_fit(self, mk, path):
+    def _short_fit(self, mk):
         """The short fit of mk measured less than SHORT_FIT_TTL_S ago, its faults replayed in this thread (a short fit
         is kept nowhere, so each gap_answers / observed call measured the cell again: point clouds and DEM reads for a
-        fit that comes out short again while the elevation tile is down; as seacarve._replay), else None. As a kept file
-        used for now is (_for_now). None once another copy is at path (the cell measured by another process)."""
+        fit that comes out short again while the elevation tile is down; as seacarve._replay), else None."""
         with self._lock:
             memo = self.__dict__.get("_shortfits")
             hit = memo.get(mk) if memo else None
-            if hit is not None and (time.monotonic() - hit[3] >= SHORT_FIT_TTL_S or hit[4] != _copy_stamp(path)
-                                    or (hit[5] and getattr(_tl, "prefetch", False))):   # (it reads what they may not)
+            if hit is not None and time.monotonic() - hit[3] >= SHORT_FIT_TTL_S:
                 memo.pop(mk, None)
                 hit = None
         if hit is None:
@@ -2229,14 +2059,12 @@ class RoadZ:
         pad_lon = pad_lat / max(0.05, dmath.cos(math.radians((lat0 + lat1) / 2)))
         out = []
         # (the rule's ranges: roads.level_ranges asks this provider for the lidar's stretches, gap_answers)
-        near = {i: rr for i, rr in sorted(roads.rule_level_ranges_near(feats).items())
-                if any(k == "bridge" for _, _, k in rr)}
-        # (the measuring's own widths, not the drawn: files, CIP builds and lidarz blocks stay good, LANE_W_MEASURED)
-        sk, sw = roads.structure_widths_measured(feats, list(near))
-        for i, rr in near.items():
-            if sk[i] == 1:
+        for i, rr in sorted(roads.rule_level_ranges_near(feats).items()):
+            if not any(k == "bridge" for _, _, k in rr):
                 continue
-            w = float(sw[i])
+            w = roads._structure_width(feats, i)
+            if w is None:
+                continue
             rings = roads._parts_by_level_new(feats, i, "bridge", rr)
             spans = [v for _, _, v in roads._bridge_level_spans(feats, i, rr)]
             same = bool(spans) and len(rings) % len(spans) == 0
@@ -2844,8 +2672,7 @@ class RoadZ:
                     continue
                 if pre:
                     f = self._path(src, key)
-                    # (or its CIP cell's: CIP on; or the old copy, for now: _kept_state, which asks the prefetch)
-                    if f and (os.path.exists(f) or os.path.exists(f + OLD) or self._cip_fill(src, key, f)):
+                    if f and (os.path.exists(f) or self._cip_fill(src, key, f)):     # (or its CIP cell's: CIP on)
                         if src == "lidar" and lidarz.enabled():
                             # (a kept CDN cell is checked first, lidarz.kept_ok: its DEM reads may download tiles and a
                             # dropped one asks the CDN again, so on a thread with the same wait as a CDN read, the rule
@@ -3207,11 +3034,8 @@ class RoadZ:
         mk = (src, str(key), name)
         with self._lock:
             got = self._names.get(mk)
-        short = getattr(ln, "short", False)     # (this call's lines alone: another copy of the cell has others)
-        if got is None or short:
+        if got is None:
             got = np.array([name_ok(name, ln.name[j], ln.ref[j]) for j in range(len(ln))], bool)
-            if short:
-                return got
             with self._lock:
                 if len(self._names) > 4096:
                     self._names.clear()

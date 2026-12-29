@@ -651,7 +651,7 @@ class Areas:
         if kind == "geo":
             return self.s.geo_prebuilt(step[2], step[3]) is not None
         if kind == "lidar":
-            return roadz.PROVIDER is None or roadz.PROVIDER.lidar_on_disk(step[1:4], checked=True)
+            return roadz.PROVIDER is None or roadz.PROVIDER.lidar_on_disk(step[1:4])
         if kind in MEASURED:
             import mapcells
             return getattr(self.s.mapdata, kind).on_disk(mapcells.CellKey(step[1], step[2], step[3]))
@@ -1328,9 +1328,8 @@ class Areas:
                 self._write_world(a["id"], world)
             return
         if kind == "lidar":
-            got = [] if roadz.PROVIDER is None else [roadz.PROVIDER.lines(src, st[1:4])
-                                                     for src in roadz.PROVIDER.lidar_sources(st[1:4])]
-            if any(ln is None or getattr(ln, "short", False) for ln in got):    # (short: an old file for now, not kept)
+            if roadz.PROVIDER is not None and any(roadz.PROVIDER.lines(src, st[1:4]) is None
+                                                  for src in roadz.PROVIDER.lidar_sources(st[1:4])):
                 raise RuntimeError("road height lidar not had")         # (the next pass tries again)
             return
         if kind == "fuel":

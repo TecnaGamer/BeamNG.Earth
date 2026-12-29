@@ -487,7 +487,7 @@ class AreasTest(unittest.TestCase):
             def lidar_sources(self, key):
                 return ["lidar"] if self.lidar_wanted(key) else []
 
-            def lidar_on_disk(self, key, checked=False):
+            def lidar_on_disk(self, key):
                 return tuple(key) in self.have
 
             def lines(self, src, key):
