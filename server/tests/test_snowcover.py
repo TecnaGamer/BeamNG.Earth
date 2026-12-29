@@ -856,6 +856,27 @@ class DateLineTest(unittest.TestCase):
                     seen.add(x.tobytes())
         self.assertEqual(len(seen), 20)
 
+    def test_the_ground_and_the_climate_of_both_sides_count(self):
+        """A square across the date line, its cells' ground 100 m in the west and 2,000 m in the east, polar climate in the
+        first cell east of it alone: both sides' lakes can stand in it, permanent snow can lie there."""
+        import climate
+        cj = int((90.0 - 68.9) * 4)
+        pixel = lambda z, lon: (np.array([z], np.int32), np.array([6890000], np.int32), np.array([int(lon * 1e5)], np.int32))
+        field = snowcover.Field(0.25, cells={}, ground={(1439, cj): pixel(100, 179.97), (0, cj): pixel(2000, -179.97)})
+        kop = np.ones((1800, 3600), np.uint8)
+        kop[:, 1] = 30
+        load, climate._load = climate._load, lambda: kop
+        try:
+            for lon in (179.99, -179.99):
+                box = snowcover.box_of(geodesy.EnuFrame(68.9, lon), -1000.0, -1000.0, 2000.0)
+                self.assertGreater(box[1], box[3])
+                self.assertEqual(field.lake_heights(*box), (100 - snowcover.LAKE_RELIEF_M, 2000 + snowcover.LAKE_RELIEF_M))
+                self.assertTrue(snowcover.perm_possible(*box))
+            box = snowcover.box_of(geodesy.EnuFrame(68.9, 179.5), -1000.0, -1000.0, 2000.0)
+            self.assertFalse(snowcover.perm_possible(*box))
+        finally:
+            climate._load = load
+
     def test_a_change_of_snow_reaches_the_textures_there(self):
         """Server.snow_changed by cells: a texture across the date line is near the cells of both sides, and only they are."""
         import earthd

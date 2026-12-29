@@ -5739,9 +5739,11 @@ class Server:
             pad = (snowcovermod.FIELD_PAD_CELLS + 1) * snowfield.CELL_DEG
             boxes = [snowfield.cell_box(ci, cj) for ci, cj in cells]
 
-            def hint(box):          # (a texture's box within a pad of a changed cell)
+            def hint(box):          # (a texture's box within a pad of a changed cell, the date line between them or not)
                 s_, w_, n_, e_ = box
-                return any(s_ <= b[2] + pad and n_ >= b[0] - pad and w_ <= b[3] + pad and e_ >= b[1] - pad
+                wide = (e_ - w_) % 360.0
+                return any(s_ <= b[2] + pad and n_ >= b[0] - pad and
+                           ((b[1] - pad - w_) % 360.0 <= wide or (w_ - (b[1] - pad)) % 360.0 <= b[3] - b[1] + 2.0 * pad)
                            for b in boxes)
 
         uni = snowcovermod.uniform_changes(*fields) if fields is not None else None

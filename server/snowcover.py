@@ -145,13 +145,15 @@ class Field:
         return self.loaded is None or (ci % int(round(360.0 / self.res)), cj) in self.loaded
 
     def table(self, ci, cj):
-        return self.uniform if self.uniform is not None else self.cells.get((ci, cj))
+        # (the columns go on past the date line)
+        return self.uniform if self.uniform is not None else self.cells.get((ci % int(round(360.0 / self.res)), cj))
 
     def lake_heights(self, south, west, north, east):
         """(lowest, highest) height m at which a lake in a texture over the box can stand: its ground's (the pixels in and
         round the box) with LAKE_RELIEF_M to spare, or None (not known: any)."""
         if not self.ground:
             return None
+        east = _past(west, east)
         pad = max(LAKE_PAD_DEG, RENDER_REACH * max(north - south, east - west))
         s, w, n, e = south - pad, west - pad, north + pad, east + pad
         box = tuple(int(round(v * 1e5)) for v in (s, w, n, e))
@@ -161,7 +163,8 @@ class Field:
                 g = self.ground.get((ci % wrap, cj))
                 if g is None:
                     return None
-                got = fast._ef.snowice_heights(*g, box) if g else None
+                turn = ci // wrap * 36000000        # (its pixels' longitudes are within -180..180)
+                got = fast._ef.snowice_heights(*g, (box[0], box[1] - turn, box[2], box[3] - turn)) if g else None
                 if got is not None:
                     at.append(got)
         return (min(a for a, _ in at) - LAKE_RELIEF_M, max(b for _, b in at) + LAKE_RELIEF_M) if at else None
@@ -233,10 +236,11 @@ def field_for(south, west, north, east):
 
 # field: (res, ci0, cj0, idx int32 (nj, ni), tables, counts) or None; leaf, wsh: the winter packs' grids round the box
 # (pack_grid: (values uint8, north, west, res, scale, nodata)) or None; credits: the data credits' ids of what it used
-Spec = namedtuple("Spec", "sig field perm leaf wsh credits trees short head dry",
-                  defaults=(None, None, frozenset(), None, False, b"", False))
+Spec = namedtuple("Spec", "sig field perm leaf wsh credits trees short head dry west",
+                  defaults=(None, None, frozenset(), None, False, b"", False, None))
 # (short: a pack read failed for it (_pack_grids); not in sig: its render records a fault in look(), not kept, rule K;
-# head: what sig hashes before the field, _sig; dry: without a water mask its lake ice is never read, snow_lakes_in)
+# head: what sig hashes before the field, _sig; dry: without a water mask its lake ice is never read, snow_lakes_in;
+# west: its box's west longitude, which the field's and the packs' windows start from (look: nodes past the date line))
 
 # The winter packs (winterpacks.py, the data repo's leaftype / watershare: ESA CCI's evergreen share, JRC's water share),
 # set by the server's main process (set_packs); without them the climate's evergreen share and the photo's water.
@@ -251,20 +255,59 @@ def set_packs(p):
     _lakes.clear()
 
 
-def _pack_window(values, north, west, res, south, west_, north_, east, pad):
-    """The cells of a (rows, cols) grid (row 0 at north, column 0 at west) round the box, strided to PACK_SIDE_MAX:
-    (values, its north, west, res)."""
+def _past(west, east):
+    """A box's east longitude counted on from its west one: past 180 where the box crosses the date line (box_of)."""
+    return east if east >= west else east + 360.0
+
+
+def _pack_window(values, north, west, res, south, west_, north_, east, pad, world=False):
+    """The cells of a (rows, cols) grid (row 0 at north, column 0 at west) round the box (east counted on from west,
+    _past), strided to PACK_SIDE_MAX: (values, its north, west, res). world: the grid goes round the whole earth, its
+    columns on past the date line."""
     rows, cols = values.shape
     j0 = max(int(np.floor((north - north_) / res)) - pad, 0)
     j1 = min(int(np.floor((north - south) / res)) + pad, rows - 1)
-    i0 = max(int(np.floor((west_ - west) / res)) - pad, 0)
-    i1 = min(int(np.floor((east - west) / res)) + pad, cols - 1)
+    i0 = int(np.floor((west_ - west) / res)) - pad
+    i1 = int(np.floor((east - west) / res)) + pad
+    if world:
+        i1 = min(i1, i0 + cols - 1)
+    else:
+        i0, i1 = max(i0, 0), min(i1, cols - 1)
     if j1 < j0 or i1 < i0:
         return None
     k = max(1, int(np.ceil(max(j1 - j0 + 1, i1 - i0 + 1) / PACK_SIDE_MAX)))
-    v = np.ascontiguousarray(values[j0:j1 + 1:k, i0:i1 + 1:k])
+    if i0 < 0 or i1 >= cols:
+        v = np.ascontiguousarray(values[j0:j1 + 1:k][:, np.arange(i0, i1 + 1, k) % cols])
+    else:
+        v = np.ascontiguousarray(values[j0:j1 + 1:k, i0:i1 + 1:k])
     # (strided: each kept cell stands for k x k; its centre where the sampler expects it)
     return v, north - j0 * res + 0.5 * res * (k - 1), west + i0 * res - 0.5 * res * (k - 1), res * k
+
+
+def _water_window(south, west, north, east):
+    """The water share pack's window of a texture over the box (all a render reads of it: past the window the photo's own
+    water counts, and a lake's edge there is a seam): (values, north, west, res, scale, nodata), west and what lies east of
+    it counted on past the date line, where the pack is read from both sides. None without the pack, and for a square round
+    a pole (a box of more than half the parallel)."""
+    import winterpacks
+    east = _past(west, east)
+    if east - west > 180.0:
+        return None
+    cells = int(np.ceil(RENDER_REACH * max(north - south, east - west) * winterpacks.WATER_PER_DEG)) + WATER_PAD
+    pad = cells / winterpacks.WATER_PER_DEG
+    s, w, n, e = max(south - pad, -90.0), west - pad, min(north + pad, 90.0), east + pad
+    got = []
+    for turn in (-360.0, 0.0, 360.0):
+        a, b = max(w, turn - 180.0), min(e, turn + 180.0)
+        if a < b:
+            g = _packs.water_grid(s, a - turn, n, b - turn)
+            if g is None:
+                return None
+            got.append((g, g.west + turn))
+    g, g_west = got[0]
+    values = g.values if len(got) == 1 else np.concatenate([p.values for p, _ in got], axis=1)
+    v = _pack_window(values, g.north, g_west, g.res, south, west, north, east, cells)
+    return None if v is None else v + (float(g.scale), int(g.nodata))
 
 
 def _pack_grids(south, west, north, east):
@@ -272,18 +315,18 @@ def _pack_grids(south, west, north, east):
     short: a pack read failed)."""
     if _packs is None:
         return None, None, frozenset(), None, None, False
-    import winterpacks
     leaf = wsh = trees = None
     short = False
     credits = set()
     try:
         g = _packs.leaf_grid()
         if g is not None:
-            w = _pack_window(g.evergreen, g.north, g.west, g.res, south, west, north, east, 2)
+            far = _past(west, east)
+            w = _pack_window(g.evergreen, g.north, g.west, g.res, south, west, north, far, 2, world=True)
             if w is not None:
                 leaf = (w[0], w[1], w[2], w[3], float(g.scale), -1)
                 credits.add("land:esa-cci-lc")
-            t = _pack_window(g.trees, g.north, g.west, g.res, south, west, north, east, 2)
+            t = _pack_window(g.trees, g.north, g.west, g.res, south, west, north, far, 2, world=True)
             if t is not None:
                 trees = (t[0], t[1], t[2], t[3], float(g.scale), -1)
     except Exception as e:
@@ -291,17 +334,9 @@ def _pack_grids(south, west, north, east):
         logging.getLogger("earthd.snowcover").debug("leaf type pack: %s: %s", type(e).__name__, e)
         short = True
     try:
-        if west <= east:
-            # (all a render reads: past the window the photo's own water counts, and a lake's edge there is a seam)
-            cells = int(np.ceil(RENDER_REACH * max(north - south, east - west) * winterpacks.WATER_PER_DEG)) + WATER_PAD
-            pad = cells / winterpacks.WATER_PER_DEG
-            g = _packs.water_grid(max(south - pad, -90.0), max(west - pad, -180.0), min(north + pad, 90.0),
-                                  min(east + pad, 180.0))
-            if g is not None:
-                w = _pack_window(g.values, g.north, g.west, g.res, south, west, north, east, cells)
-                if w is not None:
-                    wsh = (w[0], w[1], w[2], w[3], float(g.scale), int(g.nodata))
-                    credits.add("land:jrc-gsw")
+        wsh = _water_window(south, west, north, east)
+        if wsh is not None:
+            credits.add("land:jrc-gsw")
     except Exception as e:
         import logging
         logging.getLogger("earthd.snowcover").debug("water share pack: %s: %s", type(e).__name__, e)
@@ -320,6 +355,7 @@ def _window(f, south, west, north, east):
     when none of them has any cover."""
     if f is None:
         return None
+    east = _past(west, east)
     res = f.res
     if f.uniform is not None:
         if not _has_cover(f.uniform):
@@ -329,7 +365,7 @@ def _window(f, south, west, north, east):
         tabs, idx = [f.uniform], np.zeros((1, 1), np.int32)
     else:
         ci0 = int(np.floor((west + 180.0) / res)) - FIELD_PAD_CELLS
-        ci1 = int(np.floor((east + 180.0) / res)) + FIELD_PAD_CELLS
+        ci1 = min(int(np.floor((east + 180.0) / res)) + FIELD_PAD_CELLS, ci0 + int(round(360.0 / res)) - 1)
         cj0 = int(np.floor((90.0 - north) / res)) - FIELD_PAD_CELLS
         cj1 = int(np.floor((90.0 - south) / res)) + FIELD_PAD_CELLS
         idx = np.full((cj1 - cj0 + 1, ci1 - ci0 + 1), -1, np.int32)
@@ -422,7 +458,7 @@ def perm_possible(south, west, north, east):
     import climate
     fast.require(625, "snow_perm_possible")
     return bool(fast._ef.snow_perm_possible(climate._load(), climate.RES, float(south), float(west), float(north),
-                                            float(east)))
+                                            float(_past(west, east))))
 
 
 def _without_roads(win):
@@ -533,13 +569,13 @@ def spec_for_box(south, west, north, east, roads=True, water=True):
     head = repr(("snow", LOOK_VERSION, PARAMS.tobytes(), GEO_N, perm, versions, leaf is not None,
                  wsh is not None)).encode()
     fast.require(LOOK_NATIVE, "snow_lakes_in")
-    small, wide = fast._ef.snow_lakes_in(wsh, box, RENDER_REACH)
+    small, wide = fast._ef.snow_lakes_in(wsh, (south, west, north, _past(west, east)), RENDER_REACH)
     if len(_lakes) >= LAKES_KEEP:
         _lakes.clear()          # (not known: look_changes counts all the ice until the box's next spec)
     _lakes[box] = (small, wide)
     if win is not None:
         win = _ice_read(win, True, wide, field.lake_heights(*box))
-    spec = Spec(_sig(head, win), win, perm, leaf, wsh, credits, trees, short, head, not small)
+    spec = Spec(_sig(head, win), win, perm, leaf, wsh, credits, trees, short, head, not small, west)
     if not roads:
         spec = without_roads(spec)
     return spec if water else without_ice(spec)
@@ -584,12 +620,16 @@ def key_parts(spec):
 
 
 def box_of(frame, x0, y0, size):
-    """(south, west, north, east) of the square [x0, x0 + size]^2 of frame (its corners and edge midpoints)."""
+    """(south, west, north, east) of the square [x0, x0 + size]^2 of frame (its corners and edge midpoints): its westmost
+    and eastmost longitude, west > east where it crosses the date line (as mapcells.cells_for_bbox takes it)."""
     s = np.array((0.0, 0.5, 1.0))
     e, n = np.meshgrid(x0 + s * size, y0 + s * size)
     lat, lon, _ = frame.enu_to_geodetic(e.ravel(), n.ravel(), 0.0)
     lat, lon = np.asarray(lat, np.float64), np.asarray(lon, np.float64)
-    return float(lat.min()), float(lon.min()), float(lat.max()), float(lon.max())
+    west, east = float(lon.min()), float(lon.max())
+    if east - west > 180.0:     # (longitudes on both sides of it; a square round a pole: a box round the parallel)
+        west, east = float(lon[lon > 0.0].min()), float(lon[lon <= 0.0].max())
+    return float(lat.min()), west, float(lat.max()), east
 
 
 def spec_for_square(frame, x0, y0, size, roads=True, water=True):
@@ -632,6 +672,9 @@ def look(spec, frame, x0, y0, size, U, ux0, uy0, usp, road=None, water=None):
     # leaf-type map is packed (MODIS MCD12C1 0.05 deg evergreen / deciduous shares, or ESA CCI land cover 300 m)
     ever = np.asarray(fast._ef.snow_evergreen(lat, lon, climate._load(), climate.RES), np.float64)
     shp = (GEO_N, GEO_N)
+    west = getattr(spec, "west", None)
+    if west is not None:        # (on from the windows' west across the date line, also where the gutter alone crosses)
+        lon = np.where(lon - west > 180.0, lon - 360.0, np.where(lon - west < -180.0, lon + 360.0, lon))
     geo = tuple(np.ascontiguousarray(a.reshape(shp)) for a in (lat, lon, zoff, ela, ever))
     field = None
     if spec.field is not None:
