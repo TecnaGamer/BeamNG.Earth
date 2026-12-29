@@ -427,7 +427,6 @@ class LateLidarTest(unittest.TestCase):
             time.sleep(0.1)
         self.assertEqual(len(built), 1, "built again with nothing new")
         self.assertEqual(lw.stats["given_up"], 0, "a failed cell used up the tries")
-        self.assertFalse(lw.pending([("c", *CELL)]), "others wait for lidar that is down")
         state["st"] = "done"
         lw.lidar_in(CELL)
         self.until(lambda: lw.stats["kept"] == 1)

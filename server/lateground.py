@@ -1,12 +1,14 @@
 """The ground and streets a game was sent before a cell's lidar came, replaced once its plans are complete (2026-12-29).
 
 latework.py plans such a cell again and keeps the complete plans, but the processes had the short ones in memory, so
-the game kept what it was sent for the whole session (Washington I-395: a 4 m hill on the highway). Once the late work
-round the kept cells is through, earthd.Server.late_publish names them in the run's late file; every process drops what
-it planned short before its next job (blockworker.late_refresh) and reads the complete plans, so the bytes are those of
-a run that had all data from the start. The block in use is then built again and compared with the one the game has: up
-to SAME_M apart, nothing is sent; else it waits until the car is NEAR_CLEAR_M from all of the road geotiles on the
-changed ground, and goes with them in one step (Connection.late_refresh). Nothing here runs while no data was late."""
+the game kept what it was sent for the whole session (Washington I-395: a 4 m hill on the highway). The kept plans are
+read by no process of the session at first: the late pool answers where they differ from the short ones (changed_boxes),
+and once every car is NEAR_CLEAR_M from that ground (earthd.Server.late_look) the cells are named in the run's late file
+(late_publish): every process drops what it planned short before its next job (blockworker.late_refresh) and reads the
+complete plans, so the bytes are those of a run that had all data from the start. The block in use is then built again
+and compared with the one the game has: up to SAME_M apart, nothing is sent; else it waits until the car is NEAR_CLEAR_M
+from all of the road geotiles on the changed ground, and goes with them in one step (Connection.late_refresh). Nothing
+here runs while no data was late."""
 import math
 
 import numpy as np
@@ -17,17 +19,75 @@ import heightmap
 SAME_M = 0.10           # m: a block whose heights moved no more than this is not sent again
 NEAR_CLEAR_M = 400.0    # m from the car to the changed area before it is replaced (as rockheal's)
 NEAR_S = 2.0            # s between two replacements (one block, or one road geotile outside it)
-SETTLE_S = 3.0          # s after the last kept cell before they are taken together
-PENDING_MAX_S = 180.0   # s the kept cells wait at most for the late work beside them
+LOOK_S = 2.0            # s between two looks whether the cars are clear of the cells planned again
+FAILED_S = 30.0         # s before cells whose publishing failed are looked at again
+BOX_PAD_M = 100.0       # m round a changed box whose blocks are built again (a road's graded sides)
+TOUCH_DEG = 1e-4        # degrees (~10 m): changed boxes of two cells this close are one area
 POOL = 8                # samples a side of the squares the changed ground is looked at in
 
 
-def cell_box(frame, cell, pad=0.0):
-    """(x0, y0, x1, y1) of map cell (z, x, y) in the frame, pad m round it."""
-    import mapcells
-    w, s, e, n = mapcells.CellKey(*cell).bounds()
-    x, y, _ = frame.geodetic_to_enu(np.array([s, s, n, n]), np.array([w, e, w, e]), 0.0)
-    return float(np.min(x)) - pad, float(np.min(y)) - pad, float(np.max(x)) + pad, float(np.max(y)) + pad
+def touch(a, b):
+    """Do any of two arrays of degree boxes meet (TOUCH_DEG)?"""
+    if not len(a) or not len(b):
+        return False
+    a, b = np.asarray(a)[:, None], np.asarray(b)[None]
+    return bool(((a[..., 0] <= b[..., 2] + TOUCH_DEG) & (b[..., 0] <= a[..., 2] + TOUCH_DEG)
+                 & (a[..., 1] <= b[..., 3] + TOUCH_DEG) & (b[..., 1] <= a[..., 3] + TOUCH_DEG)).any())
+
+
+def entry(cell, boxes, log):
+    """(cell, its changed boxes (n, 4), the cells of log's entries whose boxes they meet): one of Server.late_log."""
+    cell, boxes = tuple(int(v) for v in cell), np.asarray(boxes, np.float64).reshape(-1, 4)
+    return cell, boxes, frozenset(c for c, b, _l in log if c[0] == cell[0] and abs(c[1] - cell[1]) <= 2
+                                  and abs(c[2] - cell[2]) <= 2 and touch(boxes, b))
+
+
+def areas(log):
+    """log's entries (entry) in groups whose changed ground meets: a road's change over a cell's edge comes whole."""
+    at, group = {}, list(range(len(log)))
+    for i, (c, _b, _l) in enumerate(log):
+        at.setdefault(c, []).append(i)
+
+    def root(i):
+        while group[i] != i:
+            group[i] = group[group[i]]
+            i = group[i]
+        return i
+    for i, (c, _b, links) in enumerate(log):
+        for o in links | {c}:
+            for j in at.get(o, ()):
+                group[root(i)] = root(j)
+    out = {}
+    for i, e in enumerate(log):
+        out.setdefault(root(i), []).append(e)
+    return list(out.values())
+
+
+def near(boxes, la, lo, m):
+    """Is a place within m metres of any of the degree boxes?"""
+    if not len(boxes):
+        return False
+
+    def lon(d):                 # (over the date line too)
+        return (d + 540.0) % 360.0 - 180.0
+    dy = np.maximum(np.maximum(boxes[:, 0] - la, la - boxes[:, 2]), 0.0) * 111320.0
+    dx = np.maximum(np.maximum(lon(boxes[:, 1] - lo), lon(lo - boxes[:, 3])), 0.0) * 111320.0 * max(
+        0.01, math.cos(math.radians(la)))
+    return bool((np.hypot(dx, dy) < m).any())
+
+
+def tiles_on(tiles, boxes):
+    """The geotiles (gx, gy) of tiles on any of the degree boxes."""
+    if not len(boxes):
+        return set()
+    lo, hi = boxes[:, :2].min(0), boxes[:, 2:].max(0)
+    out = set()
+    for t in tiles:
+        s, w, n, e = geotiles.info(*t)[2:]
+        if (s < hi[0] and lo[0] < n and w < hi[1] and lo[1] < e and bool(
+                ((boxes[:, 0] < n) & (s < boxes[:, 2]) & (boxes[:, 1] < e) & (w < boxes[:, 3])).any())):
+            out.add(t)
+    return out
 
 
 def overlap(a, b):

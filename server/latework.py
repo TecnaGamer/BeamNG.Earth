@@ -14,9 +14,10 @@ decisions nor its short plans and facts, and waits for any lidar it still lacks:
 the player first, one at a time. What it makes complete (the cells' plans, their facts, the geotile's content) is kept
 in the revisit cache as a pre-cache's is (blockworker.prebuild_geo), so:
   - the next visit (a teleport back, the next game) reads it: warm where the session had time;
-  - this session's processes read the kept plans of a cell they had not planned, and of one they planned short
-    when they read it from disk again (plancache.PlanCache.load);
-  - nothing is swapped under the player: the game keeps what it was sent until a tile or block is built again.
+  - this session's processes read the kept plans of a cell they had not planned, and of one they planned short once
+    the server published it (plancache.PlanCache.load; earthd.Server.late_look: every car clear of what changed);
+  - nothing is swapped under the player: the block in use and its road tiles then follow (lateground.py). A geotile
+    waits for its cells to be published (Server.late_waits): its content would stand on the short ground.
 Never kept when still short (the build's own faults): tried again LATE_RETRY_S later, LATE_TRIES times at most in a
 session, however often it is noted again. A build made while the lidar of one of its cells had failed is not one of
 those tries: one such build at most, then the item waits (LATE_DOWN_S between looks, no build, no request of its own)
@@ -152,11 +153,6 @@ class LateWork:
                     self.cv.notify()
                     continue
             self.note_item(k)
-
-    def pending(self, items):
-        """Is one of items queued or being built, and not only waiting for lidar that failed? (Any thread.)"""
-        with self.cv:
-            return any(k in self.busy or (k in self.q and k not in self.blind) for k in items)
 
     def _dist(self, k):
         w = self.where

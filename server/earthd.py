@@ -1962,9 +1962,14 @@ class Server:
         self.make_fast_pool = None      # n -> such a pool (main_async: the road pool's initializer), or None
         self.models_ahead = None        # threedmr.Ahead (main: the 3dmr models' outlines asked for ahead of the tiles)
         self.models_looked = -math.inf  # time.monotonic() of models_look's last look
-        self.late_log = []              # [(when, map cell)]: planned again complete, this session (late_build)
-        self.late_published = 0         # how many of them the processes were told of (late_publish)
-        self.late_rebuild = set()       # block keys built before that over such a cell
+        self.late_on = False            # a cell was planned again complete, this session (late_build)
+        self.late_log = []              # [lateground.entry]: those the processes are not told of yet (late_look)
+        self.late_lock = threading.Lock()       # (late_build's appends to it)
+        self.late_look_at = -math.inf   # time.monotonic() before which late_look does not look again
+        self.late_publishing = None     # the task telling the processes (_late_publish), or None
+        self.late_short = (-math.inf, frozenset())      # (when, the run's cells planned short: late_waits)
+        self.late_rebuild = set()       # block keys built before that over the changed ground
+        self.late_making = {}           # those being built again and compared -> their task (Connection._late_build)
         self.late = None                # latework.LateWork (start_late: road content built short, built again later)
         self.late_pool = None
         # the settings page's "Restart world server" (srvrestart.py): the start-time values of the settings read only
@@ -3814,17 +3819,72 @@ class Server:
             roadz.PROVIDER.lidar_in = self.late.lidar_in
         self.late.start()
 
-    def late_mark(self, cells):
-        """The event loop: map cells' plans are complete now (late_log). The cached blocks over them: one the mod may
-        show is marked (late_rebuild: Connection.late_refresh builds it again), the others go."""
+    def late_cars(self):
+        """The cars' places [(lat, lon)], None for one that is not known: a game between two places or not in one yet,
+        no pose since its anchor was committed (its focus is a guess then)."""
+        out = []
+        for c in list(self.connections):
+            anchor = self.anchors.get(c.active) if c.active is not None else None
+            if anchor is None or c.pose_aid != c.active or c.teleport_pending:
+                out.append(None)
+                continue
+            la, lo, _ = anchor.frame.enu_to_geodetic(*c.focus, 0.0)
+            out.append((float(la), float(lo)))
+        return out
+
+    def late_clear(self, boxes, cars=None):
+        """Is every connection's car NEAR_CLEAR_M from the degree boxes (one whose place is not known: near)?"""
+        cars = Server.late_cars(self) if cars is None else cars
+        return not len(boxes) or not any(p is None or lateground.near(boxes, *p, lateground.NEAR_CLEAR_M)
+                                         for p in cars)
+
+    def late_look(self, now):
+        """The event loop, at a pose, once a cell came late: the areas of late_log every car is clear of are published
+        (at most every LOOK_S). Is a publishing under way?"""
+        if self.late_publishing is None and self.late_log and now >= self.late_look_at:
+            self.late_look_at = now + lateground.LOOK_S
+            cars = Server.late_cars(self)
+            go = [e for area in lateground.areas(list(self.late_log))
+                  if Server.late_clear(self, np.concatenate([b for _c, b, _l in area]), cars) for e in area]
+            if go:
+                self.late_publishing = asyncio.ensure_future(Server._late_publish(self, go))
+        return self.late_publishing is not None
+
+    async def _late_publish(self, entries):
+        """late_log's entries made the session's: the processes told, then what was built before is looked at again, by
+        each connection (Connection.late_refresh). The server's own task: a game gone meanwhile stops nothing."""
+        boxes = np.concatenate([b for _c, b, _l in entries])
+        try:
+            Server.late_mark(self, boxes)       # (no other repaint of these brings the new ground: late_holds)
+            await asyncio.get_running_loop().run_in_executor(None, self.late_publish, {c for c, _b, _l in entries})
+            gone = {id(e) for e in entries}
+            self.late_log[:] = [e for e in self.late_log if id(e) not in gone]
+            Server.late_mark(self, boxes)       # (and what was begun meanwhile)
+            for c in list(self.connections):
+                if isinstance(c.roads, roadsmod.GeoTracker):
+                    c.late_tiles |= lateground.tiles_on(c.roads.sent | c.roads.building, boxes)
+            Server.seat_input(self)             # (a short deck seat may read them now)
+            log.info("late cells: %d published, %d changed areas", len(entries), len(boxes))
+        except Exception:
+            log.exception("late cells: the processes not told")
+            self.late_look_at = time.monotonic() + lateground.FAILED_S
+        finally:
+            self.late_publishing = None
+
+    def late_mark(self, boxes):
+        """The event loop: the plans on the degree boxes are others now (late_look). The blocks over them: one a mod may
+        show, or being built, is marked (late_rebuild: Connection.late_refresh builds it again), the others go."""
         using = set(self.hm_committed) | set(self.hm_sent) | set(getattr(self, "hm_repainting", ()))
+        frames = {}
         for key in set(self.hm) | set(self.hm_inflight) | using:
             anchor = self.anchors.get(key[0])
-            if anchor is None:
+            if anchor is None or not len(boxes):
                 continue
-            box = lateground.block_box(key, self.layout.block)
-            if not any(lateground.overlap(box, lateground.cell_box(anchor.frame, c, latework.LATE_PAD_M))
-                       for c in cells):
+            if key[0] not in frames:
+                frames[key[0]] = lateground.frame_boxes(anchor.frame, boxes, lateground.BOX_PAD_M)
+            x0, y0, x1, y1 = lateground.block_box(key, self.layout.block)
+            b = frames[key[0]]
+            if not ((b[:, 0] < x1) & (x0 < b[:, 2]) & (b[:, 1] < y1) & (y0 < b[:, 3])).any():
                 continue
             if key in using or key in self.hm_inflight:
                 self.late_rebuild.add(key)
@@ -3894,10 +3954,22 @@ class Server:
             out.append(("c", z, x, y))
         return out
 
+    def late_waits(self, item):
+        """Does a geotile stand on a cell the session still reads short plans of? Its content, kept, would go to the
+        game on ground built from those (the late-work thread; the run's folder looked at every LOOK_S at most)."""
+        now = time.monotonic()
+        if now - self.late_short[0] >= lateground.LOOK_S:
+            self.late_short = (now, frozenset(c[1:] for c in self.late_scan()))
+        if not self.late_short[1]:
+            return False
+        done = plancachemod.published(blockworker.late_file(self.cache_dir))
+        return any(k in self.late_short[1] and "%d_%d_%d" % k not in done
+                   for k in (tuple(int(v) for v in c) for c in Server.late_cells(item)))
+
     def late_build(self, item):
         """latework's build of an item in the late pool (its own plan and lidar-decision run, the lidar waited for):
-        True when kept, False when still short, None when it could not run."""
-        if self.late_pool is None or self.mapdata is None:
+        True when kept, False when still short, None when it could not run (or not yet: late_waits)."""
+        if self.late_pool is None or self.mapdata is None or (item[0] == "g" and Server.late_waits(self, item)):
             return None
         if item[0] == "g":
             gx, gy = item[1], item[2]
@@ -3920,10 +3992,12 @@ class Server:
             log.info("late work: %s: %s: %s", latework._name(item), type(e).__name__, e)
             return None
         kept = bool(got) or isinstance(got, list)       # (a cell's: its changed boxes, none of them maybe: late_plan)
-        if kept:
+        if kept and item[0] == "c":
+            with self.late_lock:
+                self.late_log.append(lateground.entry(item[1:4], got, list(self.late_log)))
+            self.late_on = True         # (Connection.late_refresh)
+        elif kept:
             self.seat_input()           # (kept: a short deck seat may read it now)
-            if item[0] == "c":
-                self.late_log.append((time.monotonic(), tuple(item[1:4])))      # (Connection.late_refresh)
         return None if got is None and item[0] == "c" else kept
 
     def late_focus(self, anchor, x, y):
@@ -10075,7 +10149,8 @@ class Connection:
         self.sea_checked = None                 # (anchor id, 512 m square, monotonic, complete) of the last plan
         self.sea_sent = None                    # (anchor id, tiles) of the last "sea" message
         self.base_busy = False                  # a base photo refresh is running (base_refresh)
-        self.late_seen = None                   # late_log's entries this game's tiles were looked at for (late_refresh)
+        self.pose_aid = None                    # the active anchor once a pose came in it: focus is the car's place
+        self.hm_key = None                      # the block this game stands on (_set_block)
         self.late_busy = False
         self.late_held = None                   # (block key, info, its geotiles): built, the car still near
         self.late_tiles = set()                 # road geotiles over late cells outside it, asked for again when clear
@@ -13106,7 +13181,7 @@ class Connection:
         # Tiles sent but not swapped in are dropped by the mod at the anchor switch, but for the global ones (any
         # anchor's: the mod keeps them loading, placed into the new anchor; not after a resync, old is None)
         self.far.commit(self.active, old is not None)
-        self.active = aid
+        self.active, self.pose_aid = aid, None
         # (after `active`: a cover tile's thread that looked in between found nobody waiting for it, Server.cover_waited)
         if getattr(self, "preparing_aid", None) == aid:
             self.preparing_aid = None
@@ -13148,6 +13223,7 @@ class Connection:
         if key in self.s.hm_committed:
             self.s.hm_committed.remove(key)
         self.s.hm_committed.append(key)
+        self.hm_key = key
         self.s.evict_heightmaps()
 
     def behind(self):
@@ -13291,6 +13367,8 @@ class Connection:
         self.send(msg)
 
     def _pose_ground(self, aid, x, y, vx, vy, msg):
+        if aid == self.active:
+            self.pose_aid = aid
         self._lane_msg = msg            # (this pose's message: bridge_lane, in _pose_refresh of the same pose)
         self.wet_packs_due()
         self.gravity.on_pose(self, self.s.anchors[aid].frame, x, y, _num(msg, "z", 0.0))
@@ -13320,7 +13398,7 @@ class Connection:
             self.s.bake_sync(self.s.anchors[aid], *self.focus)
             self.s.models_look(self.s.anchors[aid], *self.focus)
             self.base_refresh(aid)
-            if self.s.late_log:
+            if self.s.late_on:
                 self.late_refresh(aid, *self.focus)
             self.pads_refresh(aid)
             self.roads_refresh(aid)
@@ -13934,7 +14012,8 @@ class Connection:
         """Is block key's new ground still to come, or held while the car is near it (late_refresh)? Then no other
         repaint of it goes: it would bring that ground under the car."""
         held = getattr(self, "late_held", None)
-        return key in getattr(self.s, "late_rebuild", ()) or (held is not None and held[0] == key)
+        return (key in getattr(self.s, "late_rebuild", ()) or key in getattr(self.s, "late_making", ())
+                or (held is not None and held[0] == key))
 
     def late_refresh(self, aid, x, y, now=None):
         """Ground and streets sent before their cells' lidar came, replaced (lateground.py). A pose, only once a cell
@@ -13946,40 +14025,22 @@ class Connection:
             return
         now = time.monotonic() if now is None else now
         geo = isinstance(self.roads, roadsmod.GeoTracker)
-        if self.late_seen is None:
-            self.late_seen = s.late_published
-        if self.late_seen < len(s.late_log):
-            new = s.late_log[self.late_seen:]
-            cells = {c for _t, c in new}
-            boxes = [lateground.cell_box(anchor.frame, c, latework.LATE_PAD_M) for c in cells]
-            tiles = {t for t in (self.roads.sent if geo else ())
-                     if any(lateground.overlap(lateground.tile_box(anchor.frame, t), b) for b in boxes)}
-            if now - new[-1][0] < lateground.SETTLE_S:
-                return
-            if now - new[0][0] < lateground.PENDING_MAX_S and s.late is not None:
-                round_ = {("c", z, cx + i, cy + j) for z, cx, cy in cells for i in (-1, 0, 1) for j in (-1, 0, 1)}
-                if s.late.pending(round_ | {("g", *t) for t in tiles}):
-                    return                  # (the cells beside them and the tiles' content first: one replacement)
-            if self.roads_busy or self.pads_busy:
-                return
-            self.late_seen += len(new)
-            self.late_tiles |= tiles
-            if s.late_published < self.late_seen:
-                s.late_published = self.late_seen
-                Server.late_mark(s, cells)
-                self.late_busy = True
-                self.spawn(self._late_publish(cells))
-                return
-        if self.late_held is not None and (self.late_held[0][0] != aid or s.hm.get(self.late_held[0]) is not self.late_held[1]
-                                           or self.late_held[0] != next(reversed(s.hm_committed), None)):
-            self.late_tiles |= self.late_held[2] if self.late_held[0][0] == aid else set()
-            self.late_held = None           # (the mod went on to another block, built with the complete plans)
+        if Server.late_look(s, now):
+            return                          # (the processes being told: nothing is built again on either state)
+        if self.late_held is not None:
+            key, info, tiles = self.late_held
+            if key[0] != aid or key != self.hm_key or key not in s.hm:
+                self.late_tiles |= tiles if key[0] == aid else set()
+                self.late_held = None       # (the mod went on to another block, built with the complete plans)
+            elif s.hm[key] is not info:     # (built again since, for another game on it: the latest goes)
+                self.late_held = (key, s.hm[key], tiles)
         if self.late_held is None and s.late_rebuild:
-            key = next((k for k in list(s.hm_committed)[-1:] if k in s.late_rebuild and k[0] == aid), None)
-            if (key is not None and key in s.hm and key not in s.hm_inflight and Server.repaint_due(s, key, now)
+            key = self.hm_key
+            if (key is not None and key[0] == aid and key in s.late_rebuild and key in s.hm and key not in s.hm_inflight
+                    and key not in s.late_making and Server.repaint_due(s, key, now)
                     and not Server.repainting(s, key) and not self.roads_busy and not self.pads_busy):
-                self.late_busy = True
-                self.spawn(self._late_build(anchor, key))
+                self.late_busy = True       # (the server's task: other games on the block wait for it too)
+                s.late_making[key] = asyncio.ensure_future(self._late_build(anchor, key))
                 return
         if now - self.late_at < lateground.NEAR_S or (self.late_held is None and not self.late_tiles):
             return
@@ -14001,50 +14062,51 @@ class Connection:
         if not geo:
             self.late_tiles.clear()
             return
-        self.late_tiles &= set(self.roads.sent)
+        self.late_tiles &= self.roads.sent | self.roads.building
         t = next((t for t in sorted(self.late_tiles) if clear(t)), None)
         if t is not None:
             self.late_tiles.discard(t)
             self.late_at = now
             self.roads.again({t})
 
-    async def _late_publish(self, cells):
-        try:
-            await self.loop.run_in_executor(None, self.s.late_publish, cells)
-        except Exception:
-            log.exception("late cells: the processes not told")
-        finally:
-            self.late_busy = False
-
     async def _late_build(self, anchor, key):
         """Block key built again on the complete plans; held for late_refresh when its ground moved."""
         s = self.s
+        s.late_rebuild.discard(key)         # (marked again by cells published while it builds: once more after it)
         try:
             old = s.hm[key]
             before = await self.loop.run_in_executor(
                 None, lateground.read_heights, os.path.join(s.out_dir, old.get("ter") or ""), old)
             info = await asyncio.shield(s.repaint_terrain(anchor, key, s.late_rebuild,
                                                           why="its map cells' lidar came after it"))
-            s.late_rebuild.discard(key)
 
             def compare():
                 after = lateground.read_heights(os.path.join(s.out_dir, info.get("ter") or ""), info)
                 return lateground.changed_tiles(before, after, key, anchor.frame)
             tiles = await self.loop.run_in_executor(None, compare)
-            box = lateground.block_box(key, s.layout.block)
-            inside = {t for t in self.late_tiles
-                      if lateground.overlap(lateground.tile_box(anchor.frame, t), box)}
-            if tiles is None:               # (not to be compared: all of its late tiles)
-                tiles = inside
-            self.late_tiles -= inside
-            if tiles:
-                self.late_held = (key, info, tiles)
-            else:
-                log.info("block %s: the same ground with its cells' lidar: not sent again", key)
-        except Exception as e:              # (the mark is still there: again after repaint_failed's cooldown)
+            for c in {self} | {c for c in s.connections if c.hm_key == key}:     # (each game standing on it)
+                Connection._late_took(c, anchor, key, info, tiles)
+        except Exception as e:              # (marked again: after repaint_failed's cooldown)
+            if key in s.hm:
+                s.late_rebuild.add(key)
             log.debug("late block %s: %s: %s", key, type(e).__name__, e)
         finally:
             self.late_busy = False
+            s.late_making.pop(key, None)
+
+    def _late_took(self, anchor, key, info, tiles):
+        """Block key's new build, its ground moved on tiles (None: not to be compared): held for this game."""
+        box = lateground.block_box(key, self.s.layout.block)
+        inside = {t for t in self.late_tiles if lateground.overlap(lateground.tile_box(anchor.frame, t), box)}
+        if tiles is None:                   # (all of its late tiles)
+            tiles = inside
+        self.late_tiles -= inside
+        if self.late_held is not None and self.late_held[0] == key:
+            tiles = tiles | self.late_held[2]       # (its last new build never went: this one does)
+        if tiles:
+            self.late_held = (key, info, set(tiles))
+        else:
+            log.info("block %s: the same ground with its cells' lidar: not sent again", key)
 
     def note_provisional(self, anchor, key, info):
         """A provisional block sent (the first after a teleport, or a follow block): kept for prov_refresh when it was
