@@ -88,6 +88,14 @@ mod carriageways;
 mod spaceclouds;
 mod cdaez;
 mod texdds;
+mod texdds_py;
+mod texture_output;
+mod textureinstall;
+mod textureplan;
+mod texturestamp;
+mod installfiles;
+mod installerplan;
+mod stockassets;
 mod clearance;
 mod f32z;
 mod blockstore;
@@ -7590,7 +7598,13 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     experiment::register(m)?;
     // 285 (on 283; 284 is the governor branch's): the mod's textures encoded at install time from their lossless sources (texdds: texture_dds_files,
     // texture_dds, TEXDDS_ID; modtextures.py, install.py, tools/package.py)
-    texdds::register(m)?;
+    texdds_py::register(m)?;
+    textureinstall::register(m)?;
+    textureplan::register(m)?;
+    texturestamp::register(m)?;
+    installfiles::register(m)?;
+    installerplan::register(m)?;
+    stockassets::register(m)?;
     // 287 (on 285; 286 is the stage-sharing branch's, 284 the governor branch's): the per-sample kernels on threads
     // under one cap per process (par: set_native_threads, native_threads; grade_points_binned's bins, the mip levels,
     // the CPU BC1 / BC7 encoders), the far textures' DDS on the CPU (bc1fast: dds_levels' integer mips and ISPC's BC1
