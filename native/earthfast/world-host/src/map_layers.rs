@@ -368,4 +368,118 @@ mod tests {
         assert_eq!(Layer::Buildings.spec().float.len(), 8);
         assert_eq!(Layer::BuildingParts.spec().float.len(), 6);
     }
+
+    /// One map tile: a road along y 2048, and the connector at `at` when there is one.
+    fn road_tile(line: [i32; 2], at: Option<(i32, &str)>) -> Vec<u8> {
+        fn varint(mut v: u64, out: &mut Vec<u8>) {
+            while v > 127 {
+                out.push(v as u8 | 128);
+                v >>= 7;
+            }
+            out.push(v as u8);
+        }
+        fn bytes(field: u64, body: &[u8], out: &mut Vec<u8>) {
+            varint(field << 3 | 2, out);
+            varint(body.len() as u64, out);
+            out.extend_from_slice(body);
+        }
+        let layer = |name: &str, kind: u64, xs: &[i32], props: &[(&str, &str)]| {
+            let zigzag = |v: i32| ((v << 1) ^ (v >> 31)) as u32 as u64;
+            let mut geometry = Vec::new();
+            for v in [9, zigzag(xs[0]), zigzag(2048)] {
+                varint(v, &mut geometry);
+            }
+            if let [a, b] = xs {
+                for v in [10, zigzag(b - a), 0] {
+                    varint(v, &mut geometry);
+                }
+            }
+            let mut feature = Vec::new();
+            bytes(
+                2,
+                &(0..props.len() as u8)
+                    .flat_map(|k| [k, k])
+                    .collect::<Vec<_>>(),
+                &mut feature,
+            );
+            varint(3 << 3, &mut feature);
+            varint(kind, &mut feature);
+            bytes(4, &geometry, &mut feature);
+            let mut out = Vec::new();
+            bytes(1, name.as_bytes(), &mut out);
+            bytes(2, &feature, &mut out);
+            for (key, _) in props {
+                bytes(3, key.as_bytes(), &mut out);
+            }
+            for (_, text) in props {
+                let mut value = Vec::new();
+                bytes(1, text.as_bytes(), &mut value);
+                bytes(4, &value, &mut out);
+            }
+            varint(5 << 3, &mut out);
+            varint(4096, &mut out);
+            varint(15 << 3, &mut out);
+            varint(2, &mut out);
+            out
+        };
+        let mut tile = Vec::new();
+        bytes(
+            3,
+            &layer(
+                "segment",
+                2,
+                &line,
+                &[
+                    ("id", "long"),
+                    ("subtype", "road"),
+                    ("class", "motorway"),
+                    (
+                        "connectors",
+                        r#"[{"connector_id":"a","at":0.0},{"connector_id":"b","at":1.0}]"#,
+                    ),
+                    ("level_rules", r#"[{"value":1,"between":[0.50,0.52]}]"#),
+                ],
+            ),
+            &mut tile,
+        );
+        if let Some((x, id)) = at {
+            bytes(3, &layer("connector", 1, &[x], &[("id", id)]), &mut tile);
+        }
+        tile
+    }
+
+    /// GitHub #1767, as server/tests/test_pmtiles.py tests it: a motorway with a junction at each end only.
+    #[test]
+    fn a_road_without_exits_is_followed_until_its_bridges_have_a_place() {
+        const FIRST: i64 = 4000;
+        const LAST: i64 = FIRST + 12;
+        let mut read = Vec::new();
+        let out = Layer::Roads
+            .query((14, FIRST + 1, 6000), String::new(), &mut |keys| {
+                read.extend(keys.iter().copied());
+                Ok(keys
+                    .iter()
+                    .map(|&(_, x, y)| match x {
+                        FIRST if y == 6000 => road_tile([100, 4160], Some((100, "a"))),
+                        LAST if y == 6000 => road_tile([-64, 3996], Some((3996, "b"))),
+                        FIRST..=LAST if y == 6000 => road_tile([-64, 4160], None),
+                        _ => Vec::new(),
+                    })
+                    .collect())
+            })
+            .unwrap();
+        assert!(read.contains(&(14, LAST, 6000)), "cut at the cap: {read:?}");
+        assert_eq!((out.columns.ids.len(), out.partial), (1, 0));
+        let x = |lon: f64| (lon + 180.0) / 360.0 * 16384.0;
+        let (a, b) = (
+            x(out.columns.lonlat[0][0]),
+            x(out.columns.lonlat.last().unwrap()[0]),
+        );
+        let (from, to) = (FIRST as f64 + 100.0 / 4096.0, LAST as f64 + 3996.0 / 4096.0);
+        assert!((a - from).abs() < 1e-3 && (b - to).abs() < 1e-3, "{a} {b}");
+        let level = &out.columns.rules["level"];
+        for (got, want) in [(level.start[0], 0.50), (level.end[0], 0.52)] {
+            assert!((got - want).abs() < 1e-4, "{got} {want}");
+        }
+    }
 }
