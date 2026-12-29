@@ -13,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import mapdata  # noqa: E402
 import mapextras  # noqa: E402
+import maplabels  # noqa: E402
 
 
 def square(lon, lat, half, n=1):
@@ -137,6 +138,26 @@ class QueryTest(unittest.TestCase):
                 mapextras.query(Md(), Names(), bad[0], bad[1], bad[2], 16, 1.0)
 
 
+class StreetsTest(unittest.TestCase):
+    """The minimap's street names (minimapview.lua)."""
+
+    @unittest.skipUnless(maplabels.fast._ef is not None, "earthfast")
+    def test_the_streets_of_the_road_cells(self):
+        roads = types.SimpleNamespace(
+            ids=np.array(["a", "b"]), part_off=np.array([0, 1, 2]), ring_off=np.array([0, 1, 2]),
+            coord_off=np.array([0, 2, 4]),
+            lonlat=np.array([[-76.60, 39.29], [-76.59, 39.29], [-76.60, 39.291], [-76.59, 39.291]]),
+            attrs={"name": np.array(["East Fayette Street", ""]), "class": np.array(["secondary", "residential"])})
+        got = mapextras.query(Md(roads=roads), None, "streets", 39.29, -76.595, 16, 0.9)
+        self.assertFalse(got["partial"])
+        self.assertTrue(got["rows"])
+        for name, lat, lon, rank, bearing in got["rows"]:
+            self.assertEqual((name, round(lat, 3), rank), ("E FAYETTE ST", 39.29, 53))
+            self.assertTrue(-76.61 < lon < -76.58)
+            self.assertAlmostEqual(bearing % 180, 90, delta=0.5)
+        self.assertTrue(mapextras.query(Md(roads=mapdata.DEFERRED[0]("later")), None, "streets", 39.29, -76.595, 16, 0.9)["partial"])
+
+
 class MessageTest(unittest.TestCase):
     def answer(self, msg, md):
         import earthd
@@ -158,6 +179,7 @@ class MessageTest(unittest.TestCase):
         got = self.answer({**ask, "what": "places"}, md)
         self.assertEqual((got["id"], got["rows"][0][0], got["partial"]), (7, "Cafe Uno", False))
         self.assertEqual(self.answer({**ask, "what": "border"}, md)["name"], "Ort")
+        self.assertEqual(self.answer({**ask, "what": "streets"}, None)["rows"], [])
         for bad in ({**ask, "what": ["border"]}, {**ask, "what": "places", "lat": "x"}, {"id": 7, "what": "places"}):
             got = self.answer(bad, md)
             self.assertTrue(got["error"])

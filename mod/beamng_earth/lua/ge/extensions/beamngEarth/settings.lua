@@ -312,6 +312,9 @@ M.SCHEMA = {
   navHud = { kind = 'bool', default = true, label = 'Turn-by-turn display' },
   navLimit = { kind = 'enum', default = 'route', values = { 'off', 'route', 'always' }, label = 'Speed limit sign' },
   navVoice = { kind = 'enum', default = 'voice', values = { 'off', 'chime', 'voice' }, label = 'Turn announcements' },
+  -- the game's minimap (minimapview.lua): how much it shows, and the streets' names on it
+  minimapZoom = { kind = 'enum', default = 'normal', values = { 'closest', 'closer', 'normal', 'farther', 'farthest' }, label = 'Minimap zoom' },
+  minimapNames = { kind = 'bool', default = true, label = 'Street names on the minimap' },
   -- town / state / country names from Photon (komoot), sent the position rounded to ~1 km
   placeNamesOnline = { kind = 'bool', default = true, label = 'Place names in the status bar' },
   -- photos of places for add-ons (api.placePhotos, server placephotos.py): each lookup sends the place's position to
@@ -381,7 +384,7 @@ M.ORDER = { 'quality', 'naturalCliffs', 'cliffRoadCuts', 'cliffDetail', 'cliffTe
   'weatherLightning', 'weatherStreaks', 'weatherWetLook', 'weatherWetGrip', 'weatherPuddleLook', 'weatherSoundSource', 'weatherThunderSound', 'weatherRainSound', 'weatherWindSound', 'realClouds',
   'realFog', 'realWind', 'realPrecip', 'fogLimit', 'realGravity', 'lowFuelPrompt', 'groundCover', 'groundCoverDensity', 'rocks', 'powerPlants', 'plumeDetail', 'roads', 'highwaySigns', 'directionSigns', 'roadSigns', 'germanJunctionSigns', 'rumbleStrips', 'softDrag', 'deckGuard', 'townSigns', 'adaptiveTraffic', 'stationBuses', 'airTraffic', 'airTrafficRoutes', 'airTrafficRangeNm', 'airTrafficLabels', 'airTrafficContrails', 'airTrafficSounds', 'airTrafficVolume', 'airTrafficGround', 'airTrafficSizeBoost', 'airTrafficMaxModels', 'airTrafficMap', 'narrowRoadAvoidance', 'reversingYield', 'autodriveObstacles', 'autodriveOncomingPass', 'models3dmr',
   'dashboardSatellite', 'autodriveSpeedOffsetMph',
-  'hudVisible', 'statusBar', 'navHud', 'navLimit', 'navVoice', 'profilerMode', 'runtimeProfiler',
+  'hudVisible', 'statusBar', 'navHud', 'navLimit', 'navVoice', 'minimapZoom', 'minimapNames', 'profilerMode', 'runtimeProfiler',
   'placeNamesOnline', 'addonPhotos', 'telemetry', 'telemetryPerf', 'telemetryNet', 'mapStyle', 'mapPause', 'creditsVisible', 'beammpOnLaunch',
   'creditsCorner', 'creditsSize', 'mainMenuTile', 'cacheCapGb', 'routeDownload', 'routeAvoidHighways', 'serverCores', 'serverCoreClass', 'serverPriority', 'serverBorrowCores',
   'teleportPriority', 'maxRamGb', 'devOutlineKm',
@@ -1045,6 +1048,8 @@ M.APPLY = {
   navHud = function(v) require('beamngEarth/navhud').enabled = v and true or false end,
   navLimit = function(v) require('beamngEarth/navhud').limit = v end,
   navVoice = function(v) require('beamngEarth/navhud').voice = v end,
+  minimapZoom = function(v) require('beamngEarth/minimapview').zoom = v end,
+  minimapNames = function(v) require('beamngEarth/minimapview').names = v and true or false end,
   autodriveSpeedOffsetMph = function(v) require('beamngEarth/gps').setSpeedOffsetMph(v) end,
   creditsCorner = function(v) credits.setCorner(v) end,
   creditsSize = function(v) credits.setSize(v) end,
@@ -1442,6 +1447,9 @@ local function localWeatherBadge()
 end
 
 -- The GPS's state for the maps with the guidance's part (navhud.mapState).
+-- (a key: the minimap a step closer, d -1, or farther, d 1; kept as the setting)
+function M.minimapZoom(d) M.set('minimapZoom', require('beamngEarth/minimapview').step(M.get('minimapZoom'), d)) end
+
 function M._gpsState()
   local gps = require('beamngEarth/gps')
   return require('beamngEarth/navhud').mapState(gps.status(), gps.guide())

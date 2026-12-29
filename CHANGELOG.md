@@ -32,6 +32,8 @@ What changed in each release of BeamNG.Earth, newest first.
 - Both maps: Layers should now show the date of the map data the world is built from. The map's pictures and GPS routes can be newer than that, so a recent map edit can show there before it is in the world (GitHub #1689, #1690). Not yet checked in a game by us.
 - A new HUD app, City, should show the city and region you are in, over the minimap's coordinates (GitHub #2235). If you have changed your HUD layout, add it from the apps menu, under BeamNG.Earth. Not yet checked in a game by us.
 - 2D map: Layers has two new overlays. Shops & places should show shops, restaurants, hotels, sights, schools, hospitals and train stations when you zoom in, as on the 3D map; click one to set the GPS. City border should draw the border of the city or town at the middle of the map; it is off at first, as a new area's borders can take a large download (GitHub #2236). Not yet checked in a game by us.
+- Minimap: Settings > Interface has a new "Minimap zoom" (closest to farthest), and two keys you can bind under Options > Controls should change it while you drive (GitHub #1186). The game's own zoom with speed stays. Not yet checked in a game by us.
+- Minimap: the names of the streets around you should now be written on the minimap, along their roads, the bigger roads first (GitHub #1464). "Street names on the minimap" in Settings > Interface turns them off. Not yet checked in a game by us.
 
 ### Changed
 - The world server's worker processes should use less memory after visiting new places: up to about 60 MB less for each one that reads remote map files (on PCs where the server is not already in its low-memory mode), as they now share one copy of those files (thanks josh-abrams, #1221).

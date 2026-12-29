@@ -1,5 +1,5 @@
 """Two layers of the 2D world map (EarthMap.vue; GitHub #2236): the shops and other places round the view, and the
-border of the city or town at its middle.
+border of the city or town at its middle; and the names of the streets on the game's minimap (minimapview.lua, #1464).
 
   places  the 3D map's own places (maplabels.poi_labels: food, shops, hotels, sights, parks, schools, hospitals,
           stations; the surer and the more notable first), without the gas stations and chargers, which are a layer of
@@ -7,9 +7,10 @@ border of the city or town at its middle.
   border  Overture's division areas (mapdata layer "town_areas", the town signs'): of the areas round the point, the
           one named as a town there, else the smallest locality. A big city can have no locality of its own (Munich is
           a county, its districts are the localities), and most counties are no towns (Baltimore County): a county
-          counts only when a town has its name. A county's outline is kept to ~200 m (overture.SIMPLIFY_DEG).
+          counts only when a town has its name. A county's outline is kept to ~200 m (overture.SIMPLIFY_DEG);
+  streets the 3D map's names of the streets round the car (maplabels.street_labels).
 
-Both read map cells as background jobs, as the 3D map's labels do: what is missing is asked for and the answer says
+All read map cells as background jobs, as the 3D map's labels do: what is missing is asked for and the answer says
 "partial", so the map asks again."""
 import math
 
@@ -32,6 +33,11 @@ def places(cells, lat, lon, radius_m):
     """[[name, lat, lon, min zoom, rank, group], ...] of the places in cells (Features of the places layer)."""
     rows = maplabels.poi_labels(cells, lat, lon, max(100.0, min(float(radius_m), PLACES_RADIUS_M)))
     return [[r[1], r[2], r[3], r[4], r[6], r[7]] for r in rows if r[7] != "fuel"]
+
+
+def streets(cells, lat, lon, zoom, radius_m):
+    """[[name, lat, lon, rank, bearing], ...] of the named streets in cells (Features of the roads layer)."""
+    return [[r[1], r[2], r[3], r[6], r[8]] for r in maplabels.street_labels(cells, lat, lon, zoom, radius_m)]
 
 
 def _size(rings):
@@ -93,15 +99,18 @@ def _cells(md, keys, layer):
 
 
 def query(md, names, what, lat, lon, zoom, r_km):
-    """The answer's fields for one ask (worker thread): what "places" -> {"rows", "partial"}; "border" -> {"name",
+    """The answer's fields for one ask (worker thread): what "places" or "streets" -> {"rows", "partial"}; "border" -> {"name",
     "rings", "partial"} (name "" and no rings where there is no town). md: mapdata.MapData; names: placenames.PlaceNames."""
     lat, lon, zoom = float(lat), float(lon), float(zoom)
     if not (math.isfinite(lat) and math.isfinite(lon) and math.isfinite(zoom) and abs(lat) <= 90.0):
         raise ValueError("not a place")
-    if what == "places":
+    if what in ("places", "streets"):
         if md is None or zoom < PLACES_MIN_Z:
             return {"rows": [], "partial": False}
         r = max(0.1, min(float(r_km), PLACES_RADIUS_M / 1000.0)) * 1000.0
+        if what == "streets":
+            cells, partial = _cells(md, maplabels.near_cells(lat, lon, r), "roads")
+            return {"rows": streets(cells, lat, lon, zoom, r), "partial": partial}
         cells, partial = _cells(md, maplabels.near_cells(lat, lon, r), "places")
         return {"rows": places(cells, lat, lon, r), "partial": partial}
     if what != "border":

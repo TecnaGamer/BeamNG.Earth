@@ -10809,9 +10809,9 @@ class Connection:
         self.send(out)
 
     async def map_extras(self, msg):
-        """The 2D map's places and city border {"id", "what": "places" | "border", "lat", "lon", "zoom", "r_km"} ->
-        map_extras_result {"id", "what", "partial", "rows"? | "name"?, "rings"?, "error"?} (mapextras.query: map cells
-        read as background jobs, the missing ones on the map's next ask)."""
+        """The 2D map's places and city border, the minimap's street names {"id", "what": "places" | "border" |
+        "streets", "lat", "lon", "zoom", "r_km"} -> map_extras_result {"id", "what", "partial", "rows"? | "name"?,
+        "rings"?, "error"?} (mapextras.query: map cells read as background jobs, the missing ones on the next ask)."""
         what = msg.get("what")
         out = {"type": "map_extras_result", "id": msg.get("id"), "what": what if isinstance(what, str) else "",
                "partial": False}

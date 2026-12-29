@@ -339,6 +339,36 @@ function M._draw(view, rows, dt, W, H, scale, ox, oy)
   end
 end
 
+-- ---- the names of streets on the game's minimap (minimapview.lua). Its picture is put in its ImGui window after our turn
+-- to draw, over anything drawn in that window: the names go on the foreground list, above the windows
+-- Where the current ImGui window's next item goes: { x, y (its top left, on the desktop), w, h (whole px) }
+function M.itemBox()
+  if not im and not init() then return nil end
+  local p, s = im.GetCursorScreenPos(), im.GetContentRegionAvail()
+  return { x = p.x, y = p.y, w = math.floor(s.x), h = math.floor(s.y) }
+end
+
+-- fn(size(text) -> w, h; put(text, x, y, ang, scale)) with the names' font at px set; put draws text round its
+-- middle (x, y), turned by ang, level where this game cannot turn it
+function M.streetText(px, fn)
+  if not im and not init() then return end
+  local dl = im.GetForegroundDrawList1()
+  local vp = im.GetMainViewport()
+  local mx, my = vp.Pos.x + vp.Size.x / 2, vp.Pos.y + vp.Size.y / 2
+  useFont('bold', px)
+  local ok, err = pcall(fn, function(t)
+    local s = im.CalcTextSize(t)
+    return s.x, s.y
+  end, function(t, x, y, ang, scale)
+    local s = im.CalcTextSize(t)
+    local d = {text = t, tw = s.x, th = s.y, c = {1, 1, 1}}
+    if math.abs(ang) > 0.01 and turnedText(dl, x, y, ang, d, 1, scale, mx, my) then return end
+    haloText(dl, x - s.x / 2, y - s.y / 2, t, d.c, 1, scale)
+  end)
+  endFont()
+  if not ok then error(err, 0) end
+end
+
 function M.clear() state = {} end
 
 return M

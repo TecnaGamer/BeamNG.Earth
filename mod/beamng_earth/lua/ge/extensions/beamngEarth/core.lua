@@ -2096,7 +2096,7 @@ local function onMessage(msg)
       M._plantResults = M._plantResults or {}
       M._plantResults[msg.id] = { items = msg.items or {}, error = msg.error }
     end
-  elseif t == 'map_extras_result' then       -- the 2D map's places and city border (settings.uiMapExtras)
+  elseif t == 'map_extras_result' then       -- the 2D map's places and city border (settings.uiMapExtras), the minimap's names
     if msg.id then
       M._mapExtras = M._mapExtras or {}
       M._mapExtras[msg.id] = { rows = msg.rows, name = msg.name, rings = msg.rings, partial = msg.partial,
@@ -3173,6 +3173,7 @@ local function drawUi(dt)
     hudapps.hookCityZone(minimapName)
     hudapps.hookMinimapNorth(minimapNorth)
     require('beamngEarth/minimaproads').hook()
+    require('beamngEarth/minimapview').hook()
     levelinfo.hookSpawnPois()
   end
   if updateInfo and st.inOurLevel and st.active and not credits.hiddenByUi()
@@ -4103,6 +4104,7 @@ local function onClientEndMission()
   hudapps.unhookCityZone()
   hudapps.unhookMinimapNorth()
   require('beamngEarth/minimaproads').unhook()
+  require('beamngEarth/minimapview').unhook()
   levelinfo.unhookSpawnPois()
   postfx.restore()
   require('beamngEarth/enginepref').restore()
@@ -4181,6 +4183,7 @@ local function onExtensionUnloaded()
   hudapps.unhookCityZone()
   hudapps.unhookMinimapNorth()
   require('beamngEarth/minimaproads').unhook()
+  require('beamngEarth/minimapview').unhook()
   levelinfo.unhookSpawnPois()
   groundcover.enginePatch(false)
   farfield.clear()
@@ -5025,6 +5028,7 @@ M.onUpdate = onUpdate
 -- the stock gas stations' POI list (gameplay/rawPois.lua): ours, so freeroam/gasStations.lua offers "Refuel" at them
 M.onGetRawPoiListForLevel = function(levelIdentifier, elements) gasstations.pois(levelIdentifier, elements) end
 M.onPreRender = onPreRender
+M.onDrawOnMinimap = function() require('beamngEarth/minimapview').draw(M, st, os.clock()) end
 M.onUiChangedState = onUiChangedState
 M.onClientStartMission = onClientStartMission
 M.onClientPreStartMission = onClientPreStartMission

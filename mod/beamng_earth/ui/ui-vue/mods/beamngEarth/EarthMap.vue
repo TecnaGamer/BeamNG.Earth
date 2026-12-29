@@ -1710,7 +1710,8 @@ function scheduleShops(wait) {
   shopSlot.timer = setTimeout(() => askExtra(shopSlot, "places", res => {
     // (a partial answer after a whole one for nearly the same view: keep what is there)
     const got = mh.items(toArray(res.rows))
-    if (!res.partial || got.length >= shopItems.value.length) shopItems.value = got
+    const there = shopItems.value.filter(p => onScreen(screen(p.lat, p.lon))).length
+    if (!res.partial || got.length >= there) shopItems.value = got
   }), wait)
 }
 function scheduleCity(wait) {

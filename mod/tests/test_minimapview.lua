@@ -1,0 +1,116 @@
+-- luajit mod/tests/test_minimapview.lua  (the minimap's zoom and the names of the streets on it; GitHub #1186, #1464)
+local dir = (arg[0]:match('^(.*)[/\\]') or '.')
+local T = dofile(dir .. '/testlib.lua')
+dofile(dir .. '/stubs.lua')
+local V = require('beamngEarth/minimapview')
+
+-- ---- zoom
+T.check(V.step('normal', 1) == 'farther' and V.step('normal', -1) == 'closer', 'a step each way')
+T.check(V.step('farthest', 1) == 'farthest' and V.step('closest', -1) == 'closest', 'the ends hold')
+T.check(V.step(nil, 1) == 'farther', 'nothing set: from normal')
+T.check(not V.hook(), 'no minimap: nothing hooked')
+local scale = 0.5
+local calls = 0
+local function stock(dt, sim) calls = calls + 1; T.check(dt == 0.1 and sim == 0.2, 'its arguments') return scale end
+ui_apps_minimap_vehicles = { drawPlayer = stock }
+T.check(V.hook(), 'hooked')
+local wrapped = ui_apps_minimap_vehicles.drawPlayer
+T.check(V.hook() and ui_apps_minimap_vehicles.drawPlayer == wrapped, 'hooked once')
+T.check(wrapped(0.1, 0.2) == 0.5, 'normal: the stock scale')
+V.zoom = 'farther'
+T.check(wrapped(0.1, 0.2) == 0.75 and wrapped(0.1, 0.2) == 0.75, 'farther: more metres a pixel, the same each frame')
+V.zoom = 'closest'
+T.check(wrapped(0.1, 0.2) == 0.25 and calls == 4, 'closest')
+scale = nil
+T.check(wrapped(0.1, 0.2) == nil, 'no car: nothing, as stock')
+scale = 0.5
+ui_apps_minimap_vehicles = { drawPlayer = stock }
+T.check(V.hook() and ui_apps_minimap_vehicles.drawPlayer ~= stock and ui_apps_minimap_vehicles.drawPlayer(0.1, 0.2) == 0.25,
+  'the module loaded anew: hooked again, once')
+V.unhook()
+T.check(ui_apps_minimap_vehicles.drawPlayer == stock, 'unhooked: the original back')
+V.zoom = 'normal'
+
+-- ---- when to ask
+local a = { t = 10, lat = 48, lon = 11, done = true }
+T.check(V.due(nil, 48, 11, 0), 'the first time')
+T.check(not V.due(a, 48, 11, 100), 'standing still: not again')
+T.check(V.due(a, 48.003, 11, 100) and not V.due(a, 48.001, 11, 100), 'after a few hundred metres')
+T.check(not V.due(a, 49, 11, 11), 'not twice in a moment')
+T.check(V.due({ t = 10, lat = 48, lon = 11, done = true, partial = true }, 48, 11, 16)
+  and not V.due({ t = 10, lat = 48, lon = 11, done = true, partial = true }, 48, 11, 13), 'part of it: again, not at once')
+T.check(not V.due({ t = 10, lat = 48, lon = 11 }, 49, 11, 20) and V.due({ t = 10, lat = 48, lon = 11 }, 48, 11, 31), 'on its way, then lost')
+
+-- ---- which names, and where
+local function near(x, y) return math.abs(x - y) < 1e-6 end
+T.check(near(V.readable(math.rad(150)), math.rad(-30)) and near(V.readable(math.rad(-100)), math.rad(80)), 'never upside down')
+T.check(near(V.readable(math.rad(92), math.rad(89)), math.rad(92)), 'straight up: kept as it read')
+T.check(V.meet({ 0, 0, 10, 0, 10, 10, 0, 10 }, { 5, 5, 15, 5, 15, 15, 5, 15 }), 'boxes meet')
+T.check(not V.meet({ 0, 0, 10, 0, 10, 10, 0, 10 }, { 11, 0, 20, 0, 20, 10, 11, 10 }), 'boxes apart')
+local view = { w = 400, h = 400, scale = 1 }
+local function size(t) return 8 * #t, 14 end
+local function row(t, r, x, y, ang, was) return { t = t, r = r, sx = x, sy = y, ang = ang or 0, was = was } end
+local function names(list) local o = {}; for _, n in ipairs(V.pick(list, view, size)) do o[#o + 1] = n.t end return table.concat(o, ',') end
+T.check(names({ row('SMALL', 56, 200, 200), row('BIG', 50, 205, 204) }) == 'BIG', 'the bigger road first, none over another')
+T.check(names({ row('OLD', 56, 200, 200, 0, true), row('NEW', 55, 205, 204) }) == 'OLD', 'the one already there stays')
+T.check(names({ row('MAIN', 50, 200, 200), row('MAIN', 50, 200, 260), row('MAIN', 50, 200, 40) }) == 'MAIN', 'one name once nearby')
+T.check(names({ row('CORNER', 50, 30, 30), row('SIDE', 50, 380, 200) }) == '', 'none over the edge of the round minimap')
+local many = {}
+for i = 0, 11 do many[#many + 1] = row('N' .. i, 56, 200 + 130 * math.cos(i * math.pi / 6), 200 + 130 * math.sin(i * math.pi / 6)) end
+T.check(#V.pick(many, view, size) == V.NAMES_MAX, 'a bounded number')
+
+-- ---- the whole way: asked, answered, drawn
+local put = {}
+package.loaded['beamngEarth/maplabels3d'] = {
+  itemBox = function() return { x = 1000, y = 500, w = 400, h = 400 } end,
+  streetText = function(px, fn) fn(size, function(t, x, y, ang) put[#put + 1] = { t = t, x = x, y = y, ang = ang } end) end }
+ui_apps_minimap_utils = { getWorldToMapTransform = function() return 1, 0, 0, -1, 200, 200 end }     -- (1 m a px, north up)
+local anchor = { geodeticToEnu = function(_, lat, lon) return (lon - 11) * 111320 * math.cos(math.rad(48)), (lat - 48) * 111320, 0 end }
+local st = { inOurLevel = true, anchor = anchor, player = { lat = 48, lon = 11 } }
+local sent, answer = {}, nil
+local core = {
+  requestMapExtras = function(id, what, lat, lon, zoom, r) sent[#sent + 1] = { id = id, what = what, r = r } return true end,
+  takeMapExtras = function(id) if answer and id == sent[#sent].id then local r = answer; answer = nil; return r end end }
+V.draw(core, st, 1)
+T.check(#sent == 1 and sent[1].what == 'streets' and #put == 0, 'asked')
+V.draw(core, st, 1.1)
+T.check(#sent == 1, 'once')
+answer = { partial = true, rows = {} }
+V.draw(core, st, 1.5)
+V.draw(core, st, 7)
+T.check(#sent == 2 and sent[2].id ~= sent[1].id, 'nothing there yet: again')
+answer = { partial = false, rows = { { 'E PRATT ST', 48, 11, 52, 90 }, { 'S BOND ST', 48 + 60 / 111320, 11, 56, 0 }, { 'bad' }, 'x' } }
+V.draw(core, st, 8)
+T.check(#put == 2 and #sent == 2, 'both streets: ' .. #put)
+T.check(put[1].t == 'E PRATT ST' and near(put[1].x, 1200) and near(put[1].y, 700) and math.abs(put[1].ang) < 1e-3, 'in its place, level')
+T.check(put[2].t == 'S BOND ST' and math.abs(put[2].y - 640) < 1e-3 and math.abs(math.abs(put[2].ang) - math.pi / 2) < 1e-3, 'along its road')
+put = {}
+answer = { partial = true, rows = {} }
+st.player = { lat = 48.004, lon = 11 }
+V.draw(core, st, 10)
+V.draw(core, st, 10.1)
+T.check(#sent == 3 and #put == 4, 'a partial answer takes no names away')
+st.player = { lat = 50, lon = 11 }
+V.draw(core, st, 13)
+answer = { partial = true, rows = { { 'ELSEWHERE', 50, 11, 52, 90 } } }
+V.draw(core, st, 13.1)
+T.check(#sent == 4 and V.status().names == 1, 'after a teleport it does')
+put = {}
+V.names = false
+V.draw(core, st, 13.2)
+V.names = true
+st.viewFrame = true
+V.draw(core, st, 13.3)
+st.viewFrame = nil
+T.check(#put == 0, 'switched off, or under the 3D map: none')
+local logs, log0 = 0, log
+log = function() logs = logs + 1 end
+package.loaded['beamngEarth/maplabels3d'].itemBox = function() error('no ImGui') end
+V.draw(core, st, 13.4)
+V.draw(core, st, 13.5)
+log = log0
+T.check(logs == 1 and V.status().broken, 'a failure: said once, no more names, and no error out')
+V.unhook()
+T.check(not V.status().broken and V.status().names == 0, 'the next level begins afresh')
+ui_apps_minimap_utils, ui_apps_minimap_vehicles = nil, nil
+T.done('minimapview')

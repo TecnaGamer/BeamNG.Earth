@@ -355,6 +355,10 @@ Before sending code, read [CONTRIBUTING.md](https://github.com/TecnaGamer/BeamNG
   the other. Any camera more than about 150 miles up sees the Earth as a globe too.
   Its **Layers** button turns street names, places, gas stations, EV chargers, aircraft and other players on or off.
   Layers on both maps also shows the date of the map data the world is built from.
+  On the 2D map, Layers > **Shops & places** shows shops, restaurants, hotels, sights and stations when you zoom in, and
+  **City border** (off by default) the border of the city at the middle of the map.
+- The game's minimap: the names of the streets around you, and a zoom of your own (Settings > Interface > **Minimap zoom**,
+  or two keys to bind under Options > Controls).
 - **City** HUD app: the city and region you are in, over the minimap's coordinates. If you have changed your HUD layout,
   add it from the apps menu, under BeamNG.Earth.
 - **Altitude** HUD app (hidden by default; add it from the apps menu, under BeamNG.Earth): height above sea level and
