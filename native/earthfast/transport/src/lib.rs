@@ -692,7 +692,9 @@ mod tests {
         let (host, mut client) = connected();
         client.write_all(&frame::frame(&vec![0; wire::READ_HIGH + 1])).unwrap();
         let Some(Ev::Connect(wire)) = host.wait(TIMEOUT).into_iter().next() else { panic!("missing connection") };
+        let until = Instant::now() + TIMEOUT;
         while wire.unread_bytes() == 0 {
+            assert!(Instant::now() < until, "reader never reached its pause");
             std::thread::yield_now();
         }
         wire.write_owned(vec![0; 64 << 20]);
