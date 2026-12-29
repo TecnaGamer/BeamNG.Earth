@@ -109,11 +109,6 @@ class OwnWaysLanesTest(unittest.TestCase):
         osmtags.join(f, tags)
         return float(f.attrs["osm_lanes"][0]), float(f.attrs["lane_count"][0]), str(f.attrs["lane_source"][0])
 
-    def setUp(self):
-        import fast
-        if not hasattr(fast._ef, "osm_own_way_lanes"):
-            self.skipTest("an earthfast without osm_own_way_lanes (the class's lanes as before)")
-
     def test_the_ways_here_give_the_count(self):
         ways = [(1, 0.3, 1.0), (2, 0.0, 0.05), (3, 0.05, 0.3)]
         for cls in ("motorway", "primary"):

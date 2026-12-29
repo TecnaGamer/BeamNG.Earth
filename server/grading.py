@@ -2294,8 +2294,10 @@ class _Junctions:
         import fast
         fast.require(144, "the junctions' heights")
         # (a one-way's end moved to its lane beside a two-way's of its class, oneway_joins, comes to that road's height,
-        # GitHub #1681; an earthfast without SNAP_ONEWAY: as before)
-        self.kw = {"oneway": np.array(oneway, np.uint8)} if oneway is not None and hasattr(fast._ef, "SNAP_ONEWAY") else {}
+        # GitHub #1681)
+        if getattr(fast._ef, "SNAP_JUNCTIONS_ABI", None) != 2:
+            raise fast.NativeMissing(f"the junctions' heights need SNAP_JUNCTIONS_ABI 2: {fast.REBUILD}")
+        self.kw = {} if oneway is None else {"oneway": np.array(oneway, np.uint8)}
         self.plans = plans
         n = [len(p.xy) for p in plans]
         self.off = np.concatenate([[0], np.cumsum(n)]).astype(np.int64)

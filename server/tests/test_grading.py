@@ -2076,7 +2076,6 @@ class JunctionTest(unittest.TestCase):
         grading.snap_junctions([a, b], [res, res])
         self.assertEqual((a.z[-1], b.z[0]), (10.0, 11.0))
 
-    @unittest.skipUnless(hasattr(fast._ef, "SNAP_ONEWAY"), "an earthfast without snap_junctions' oneway")
     def test_a_one_way_moved_to_its_lane_meets_the_two_way(self):
         """A one-way link ends 2 m beside the node where two pieces of a trunk road meet (oneway_joins moved it to its own
         lane): it comes to the trunk's height, the trunk stays; it ended 1.8 m above it, a step across the junction
@@ -2107,9 +2106,6 @@ class JunctionTest(unittest.TestCase):
         #939), more than JUNCTION_MAX_M, and 3 m on the 26 m legs of a roundabout at Compiegne. A long one-way takes
         all of it at most 6 % steeper than it was, a short leg over its whole length, one too short for more than
         JUNCTION_MAX_M is left as it was."""
-        import fast
-        if not hasattr(fast._ef, "SNAP_ONEWAY"):
-            self.skipTest("an earthfast without snap_junctions' oneway")
         two = roads.Spec(8.0, "paved", False, "trunk", False)
         one = two._replace(oneway=True)
 
