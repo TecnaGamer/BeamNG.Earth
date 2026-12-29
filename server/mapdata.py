@@ -2503,6 +2503,11 @@ class MapData:
                      getattr(self, "osm_shards", None)):
             if tags is not None:
                 tags.clear_memory()
+        # (the archives' tiles as stored and CIP's decoded sections: up to ~130 MB a process stayed after a shed, the
+        # sections holding on to the arrays of the layers just dropped)
+        for r in (getattr(self, "cip", None), getattr(self, "bnwt", None), getattr(self, "pmtiles", None)):
+            if r is not None:
+                r.clear_memory()
 
     def _remember(self, k, entry):
         """Keep a decoded layer for the next cell() of it (at most MEM_MB in all, least recently used out)."""

@@ -14,10 +14,18 @@ import roadwidth  # noqa: E402
 import seacarve  # noqa: E402
 
 
+def keep_cip(case):
+    """cip's sizes as they are now, back after the test case (budget.apply lowers them)."""
+    import cip
+    for name in ("DECODED_MB", "TILES_MB"):
+        case.addCleanup(setattr, cip, name, getattr(cip, name))
+
+
 class BudgetTest(unittest.TestCase):
     def setUp(self):
         import copy
         import farfield
+        keep_cip(self)
         self.saved = (dem.MEM_TILES, imagery.MEM_TILES, mapdata.MEM_MB, seacarve.MEM_CELLS, roadwidth.WALL_CELLS)
         self.fin = (imagery.MEM_FINISHED_MB, imagery.MEM_DECODED)
         self.far = (copy.deepcopy(farfield.K_TABLE), copy.deepcopy(farfield.TEX_DEFAULT))
@@ -76,6 +84,27 @@ class BudgetTest(unittest.TestCase):
         d = dem.Dem(os.path.join(os.path.dirname(__file__), "_no_cache"), fetcher=mock.Mock())
         self.assertEqual(d.mem_tiles, budget.SMALL_DEM_TILES, "read when the cache is made")
 
+    def test_cip_sizes(self):
+        """CIP's decoded sections and its cells' files: small on every small tier, a desktop's stay."""
+        import cip
+        import pmtiles
+        self.addCleanup(setattr, pmtiles, "MEM_TILES_MB", pmtiles.MEM_TILES_MB)
+        was = cip.DECODED_MB, cip.TILES_MB = 96, 96      # (the module's own; another test's budget.apply may have run)
+        rd = object.__new__(cip.Reader)
+        self.assertEqual(rd._mem_mb(), pmtiles.MEM_TILES_MB, "a desktop: as the other readers")
+        for gb in (24.0, 32.0, 64.0):
+            with mock.patch.object(budget, "total_gb", return_value=gb):
+                self.assertFalse(budget.apply())
+            self.assertEqual((cip.DECODED_MB, cip.TILES_MB), was, gb)
+        for gb, tier in ((14.8, "small"), (8.3, "lean"), (4.1, "emergency")):
+            cip.DECODED_MB, cip.TILES_MB = was
+            with mock.patch.object(budget, "total_gb", return_value=gb):
+                self.assertTrue(budget.apply())
+            self.assertEqual(budget.TIER, tier)
+            self.assertEqual((cip.DECODED_MB, cip.TILES_MB), (budget.SMALL_CIP_DECODED_MB, budget.SMALL_CIP_TILES_MB))
+            self.assertEqual(rd._mem_mb(), budget.SMALL_CIP_TILES_MB)
+        self.assertEqual((budget.SMALL_CIP_DECODED_MB, budget.SMALL_CIP_TILES_MB), (16, 8))
+
     def test_small_finished_imagery(self):
         """The finished imagery pyramid's memory by the RAM on a small machine (a Steam Deck: ~58 MB of its JPEGs,
         96 decoded, for the desktop's 160 MB and 384), the desktop's kept."""
@@ -119,6 +148,7 @@ class LeanTierTest(unittest.TestCase):
         import pmtiles
         import rangeread
         import roads
+        keep_cip(self)
         self.mods = [(m, n, getattr(m, n)) for m, n in (
             (dem, "MEM_TILES"), (imagery, "MEM_TILES"), (imagery, "MEM_FINISHED_MB"), (imagery, "MEM_DECODED"),
             (mapdata, "MEM_MB"), (seacarve, "MEM_CELLS"), (roadwidth, "WALL_CELLS"), (pmtiles, "MEM_TILES_MB"),

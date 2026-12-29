@@ -28,6 +28,14 @@ SMALL_MAPDATA_MB = 384      # decoded map data layers (mapdata.MEM_MB, 256; 160 
                             # (a machine of 13.0 up to, not including, 14.0 GB, or an unknown RAM, keeps SMALL_LOW_MAPDATA_MB)
 SMALL_BIG_GB = 14.0         # from this much RAM the small tier's SMALL_MAPDATA_MB (below, down to TINY_GB: the old size)
 SMALL_LOW_MAPDATA_MB = 160  # (the small tier's size before 2026-12-10)
+# CIP's decoded sections kept per process (cip.DECODED_MB, 96), every small tier. In a road process nearly all were the raw
+# m:roads sections beside the decoded roads (roadlayercache's copy); one is asked again after 59-81 other sections
+# (median), so less than ~64 MB finds hardly any (of 224 repeats in a cold road tile on lean: 209 hits at 96 MB, 112 at
+# 64, 28 at 32, 10 at 16) and a hit saves only a decode, 2-4 ms (at most 10): small, then, not half
+SMALL_CIP_DECODED_MB = 16
+SMALL_CIP_TILES_MB = 8      # cip.TILES_MB (96; the lean tiers' pmtiles.MEM_TILES_MB 32): its cells' files, ~0.3 MB each,
+                            # on disk too. A desktop keeps both sizes: it has the memory, and on Windows a virus scanner
+                            # may look at each file opened again
 TINY_DEM_TILES = 128
 TINY_MAPDATA_MB = 128       # (a Baltimore road tile's cells: ~124 MB)
 SMALL_ROAD_PROCESSES = 2    # road-tile processes (earthd ROAD_PROCESSES; with one the road tiles never caught up)
@@ -439,6 +447,9 @@ def apply(is_small=None):
             TINY_MAPDATA_MB if tiny else \
             SMALL_MAPDATA_MB if gb is not None and gb >= SMALL_BIG_GB else SMALL_LOW_MAPDATA_MB
         roadwidth.WALL_CELLS = LEAN_WALL_CELLS if leanest else SMALL_WALL_CELLS
+        import cip
+        cip.DECODED_MB = min(cip.DECODED_MB, SMALL_CIP_DECODED_MB)
+        cip.TILES_MB = min(cip.TILES_MB, SMALL_CIP_TILES_MB)
         import roads
         roads.FACTS_MEM_KEPT = LEAN_FACTS_CELLS if leanest else SMALL_FACTS_CELLS   # (~0.5 MB a city cell's facts)
         import imagery
