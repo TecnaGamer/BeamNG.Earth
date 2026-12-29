@@ -81,6 +81,134 @@ class InUseTest(unittest.TestCase):
         self.assertTrue(earthd.Server.late_clear(s, boxes), "cached only, and one of an anchor gone")
 
 
+class SwitchTest(unittest.TestCase):
+    def setUp(self):
+        self.log = []
+        for name, v in (("LOOK_S", 0.0), ("POLL_S", 0.005), ("SWITCH_S", 20.0)):
+            p = mock.patch.object(lateground, name, v)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def server(self, boxes=None):
+        s = server(boxes)
+        s.late_look_at, s.late_task, s.late_switching = float("-inf"), None, None
+        s.block_pools, s.hm_removing = None, {}
+        s.hm_pool = concurrent.futures.ThreadPoolExecutor(1)
+        self.addCleanup(s.hm_pool.shutdown)
+        s.late_publish = lambda cells: self.log.append(("published", cells))
+        s.make_heightmap = lambda _a, cx, cy, *_r: self.log.append(("built", (1, cx, cy))) or {"ter": "new"}
+        s._hm_done = lambda key, fut, t=None: (s.hm_inflight.pop(key, None), s.hm.__setitem__(key, fut.result()))
+        return s
+
+    def game(self, s, key, tiles=(), **kw):
+        c = game(s, key, **kw)
+        c.roads.sent = set(tiles)
+        return c
+
+    async def told(self, s):
+        s.late_look()
+        for _ in range(400):
+            await asyncio.sleep(0.005)
+            if s.late_task.done() or s.late_switching is not None and s.late_switching.told:
+                return
+
+    def go(self, coro):
+        asyncio.run(asyncio.wait_for(coro, 30.0))
+
+    def test_a_block_there_starts_only_after_the_road_tiles(self):
+        async def go():
+            s = self.server()
+            t, far = tile_at(*AT), tile_at(HALF * 9, 0.0)
+            a, b = self.game(s, OFF, [t, far]), self.game(s, OFF, [t])
+            s.hm.update({OVER: {"ter": "old"}, OFF: {"ter": "off"}})
+            with mock.patch.object(s, "retire_terrain", create=True):
+                await self.told(s)
+            self.assertEqual((self.log, s.late_log), ([("published", {CELL})], []))
+            self.assertEqual(list(s.hm), [OFF], "the cached block on it goes")
+            self.assertEqual((a.roads.redo, b.roads.redo), ({t}, {t}), "both games' tiles at once")
+            job = asyncio.ensure_future(s.terrain(s.anchors[1], *OVER[1:]))
+            self.assertEqual(await s.terrain(s.anchors[1], *OFF[1:]), {"ter": "off"}, "another block waits for nothing")
+            a.roads.redo.clear()
+            await asyncio.sleep(0.05)
+            self.assertFalse(job.done(), "the other game's tile is not out")
+            b.roads.redo.clear()
+            self.assertEqual(await job, {"ter": "new"})
+            await s.late_task
+            self.assertIsNone(s.late_switching)
+        self.go(go())
+
+    def test_the_wait_ends_after_its_time(self):
+        async def go():
+            s = self.server()
+            self.game(s, OFF, [tile_at(*AT)])
+            with mock.patch.object(lateground, "SWITCH_S", 0.2):
+                await self.told(s)
+            await s.terrain(s.anchors[1], *OVER[1:])
+            await s.late_task
+            self.assertIsNone(s.late_switching)
+        self.go(go())
+
+    def test_a_car_near_its_edge_a_first_block_and_a_left_game_do_not_wait(self):
+        async def go():
+            for what in ("edge", "first", "gone", "teleport"):
+                s = self.server()
+                c = self.game(s, OFF, [tile_at(*AT)], vel=(45.0, 0.0))
+                await self.told(s)
+                self.assertFalse(s.late_task.done())
+                if what == "edge":              # (45 m/s: 5 s and 150 m)
+                    self.assertFalse(earthd.Server.late_hurry(s))
+                    c.focus = (OFF[1] + HALF - 370.0, 0.0)
+                elif what == "gone":
+                    s.connections.clear()
+                elif what == "teleport":
+                    c.active = 2
+                job = s.terrain(s.anchors[1], *OVER[1:], progress={} if what == "first" else None)
+                await asyncio.wait_for(job, 5.0)
+                c.roads.redo.clear()
+                await s.late_task
+                self.assertIsNone(s.late_switching, what)
+        self.go(go())
+
+    def test_no_switch_with_a_block_in_use_there(self):
+        async def go():
+            s = self.server()
+            self.game(s, OFF)
+            other = self.game(s, KEY)
+            await self.told(s)
+            self.assertEqual((self.log, len(s.late_log)), ([], 1))
+            other.hm_key, other.terrain_wait = None, 1
+            await self.told(s)
+            self.assertEqual(self.log, [], "a block is being handed out")
+            other.terrain_wait = 0
+            await self.told(s)
+            self.assertEqual(self.log, [("published", {CELL})])
+        self.go(go())
+
+    def test_no_change_published_at_once(self):
+        async def go():
+            s = self.server([])
+            c = self.game(s, KEY, [tile_at(*AT)])
+            await self.told(s)
+            await s.late_task
+            self.assertEqual((self.log, c.roads.redo), ([("published", {CELL})], set()))
+        self.go(go())
+
+    def test_a_failed_publishing_is_tried_again(self):
+        async def go():
+            s = self.server()
+            self.game(s, OFF)
+            ok, s.late_publish = s.late_publish, mock.Mock(side_effect=OSError("disk full"))
+            with self.assertLogs("earthd", "ERROR"):
+                await self.told(s)
+                await s.late_task
+            self.assertEqual((len(s.late_log), s.late_switching), (1, None))
+            s.late_publish, s.late_look_at = ok, float("-inf")
+            await self.told(s)
+            await s.late_task
+            self.assertEqual((self.log, s.late_log), ([("published", {CELL})], []))
+        self.go(go())
+
+
 class CompareTest(unittest.TestCase):
     """roads.GeoTracker.compare: a road geotile built again is sent only where it differs."""
 

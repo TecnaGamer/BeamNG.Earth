@@ -1,15 +1,14 @@
-"""The ground and streets a game was sent before a cell's lidar came, replaced once its plans are complete (2026-12-29).
+"""The ground and streets built before a cell's lidar came, made the session's once its plans are complete (2026-12-29).
 
 latework.py plans such a cell again and keeps the complete plans, but the processes had the short ones in memory, so
 the game kept what it was sent for the whole session (Washington I-395: a 4 m hill on the highway). The kept plans are
 read by no process of the session at first: the late pool answers where they differ from the short ones (changed_boxes),
-and once every car is NEAR_CLEAR_M from that ground (earthd.Server.late_look) the cells are named in the run's late file
-(late_publish): every process drops what it planned short before its next job (blockworker.late_refresh) and reads the
-complete plans, so the bytes are those of a run that had all data from the start. The block in use is then built again
-and compared with the one the game has: up to SAME_M apart, nothing is sent; else it waits until the car is NEAR_CLEAR_M
-from all of the road geotiles on the changed ground, and goes with them in one step (Connection.late_refresh). The other
-road geotiles on the changed boxes (a bridge deck's: the ground under it stays) are built again one by one after it, and
-sent where they differ (roads.GeoTracker.compare). Nothing here runs while no data was late."""
+and once no block in use of any game is LATE_PAD_M from that ground (earthd.Server.late_switch) the blocks cached on it
+go and the cells are named in the run's late file (late_publish): every process drops what it planned short before its
+next job (blockworker.late_refresh) and reads the complete plans, so the bytes are those of a run that had all data from
+the start. The road geotiles there are built again at once and sent where they differ (roads.GeoTracker.compare); until
+they are out no block there is started. A block in use is never built again for late data: a car that stays within about
+a kilometre keeps the ground it has. Nothing here runs while no data was late."""
 import math
 
 import numpy as np
@@ -18,11 +17,11 @@ import geotiles
 import heightmap
 
 SAME_M = 0.10           # m: a block whose heights moved no more than this is not sent again
-NEAR_CLEAR_M = 400.0    # m from the car to the changed area before it is replaced (as rockheal's)
-NEAR_S = 2.0            # s between two replacements (one block, or one road geotile outside it)
-LOOK_S = 2.0            # s between two looks whether the cars are clear of the cells planned again
-REBUILDS = 3            # late builds of one block a session: then no cell under it is published while a game is on it
-REBUILD_S = 60.0        # s (times its late builds so far) before cells under a block a game is on are published again
+LOOK_S = 2.0            # s between two looks whether the blocks in use are clear of the cells planned again
+SWITCH_S = 30.0         # s a block on the published ground waits at most for its road tiles (earthd.Server.late_wait)
+POLL_S = 0.1            # s between two looks whether they are out
+BUILD_S = 5.0           # s a block takes: a car nearer to its block's edge than it drives in that ...
+EDGE_M = 150.0          # ... and this many metres has no block wait
 FAILED_S = 30.0         # s before cells whose publishing failed are looked at again
 BOX_PAD_M = 100.0       # m round a changed box whose blocks read it (a road's graded sides: BATTER_R_MAX 40 m past the
 #                         road's edge at most, grading.py)
