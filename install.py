@@ -266,10 +266,17 @@ def install_mod(user_dir, assume_yes, dry_run, quiet=False, game_running=False, 
     game's mod list), 'updated', 'installed', 'kept' or None (dry run); quiet: no messages but the notes (the launcher
     prints one status line); game_running: the game is open (its settings are not touched: ensure_mods_not_disabled)."""
     native = _profile_native("INSTALL_FLOW_ABI", "PROFILE_ENABLE_ABI")
+    enabled = native.install_begin(
+        user_dir, dry_run, game_running, (MOD_SRC, MOD_NAME, os),
+        (native.profile_start, ensure_mods_not_disabled, ensure_mod_active), say, fail)
+    try:                        # (it may download: never under a native frame)
+        todo = modtextures.plan(env=dict(os.environ if env is None else env, BNGE_USER_DIR=user_dir))
+    except modtextures.TexturesError as e:
+        fail(f"the mod's textures cannot be made: {e}")
+        raise
     return native.install_apply(
-        user_dir, (assume_yes, dry_run, quiet, game_running), env,
+        user_dir, (assume_yes, dry_run, quiet), enabled, todo,
         (MOD_SRC, MOD_NAME, os, shutil, modtextures),
-        (native.profile_start, ensure_mods_not_disabled, ensure_mod_active),
         (tree_hash, _sync_tree_in_place, GENERATED), (say, fail, ask))
 
 

@@ -1,6 +1,8 @@
 //! Mod publication. The launcher and source installer share this flow.
 //! The temporary host callbacks retain the platform paths, texture codec,
 //! copy semantics, and existing prompt and diagnostic sinks.
+//! install_begin, then the host's texture plan, then install_apply: the plan
+//! may download, so it never runs under a frame of this module.
 mod core;
 use self::core::Action;
 use super::profileprefs::mkdir;
@@ -12,7 +14,6 @@ use pyo3::{
 
 type Obj<'py> = Bound<'py, PyAny>;
 type Three<'py> = (Obj<'py>, Obj<'py>, Obj<'py>);
-type Four<'py> = (Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>);
 type Sources<'py> = (Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>);
 
 // Ask the host formatter for the same Unicode path representation and
@@ -63,21 +64,58 @@ fn counts<'py>(result: &Obj<'py>) -> PyResult<Three<'py>> {
     Ok(triple)
 }
 
+/// Before the texture plan: the source and zipped copy checks, and the mod
+/// turned back on. -> had it been turned off in the game's mod list
 #[pyfunction]
-#[pyo3(signature=(user, flags, env, sources, activation, files, ui))]
+#[pyo3(signature=(user, dry, running, sources, activation, say, fail))]
+fn install_begin<'py>(
+    user: &Obj<'py>,
+    dry: &Obj<'py>,
+    running: &Obj<'py>,
+    sources: Three<'py>,
+    activation: Three<'py>,
+    say: &Obj<'py>,
+    fail: &Obj<'py>,
+) -> PyResult<bool> {
+    let py = user.py();
+    let (src, name, os) = sources;
+    let (start, disable, activate) = activation;
+    let path = os.getattr("path")?;
+    if !path.call_method1("isdir", (&src,))?.is_truthy()? {
+        let missing = concat!(
+            "the mod folder is missing: {}\n",
+            "  Run install.py from the unzipped BeamNG.Earth folder."
+        );
+        fail.call1((message(py, missing, (&src,))?,))?;
+    }
+    let packed = path.call_method1("join", (user, "mods", name.add(".zip")?))?;
+    if path.call_method1("isfile", (&packed,))?.is_truthy()? {
+        let duplicate = concat!(
+            "Note: there is also a zipped copy at {}",
+            "; remove it so the game does not load two versions."
+        );
+        say.call1((message(py, duplicate, (packed,))?,))?;
+    }
+    start
+        .call1((user, dry, running, disable, activate, say))?
+        .is_truthy()
+}
+
+/// todo: the host's texture plan, made after install_begin.
+#[pyfunction]
+#[pyo3(signature=(user, flags, enabled, todo, sources, files, ui))]
 fn install_apply<'py>(
     user: &Obj<'py>,
-    flags: Four<'py>,
-    env: &Obj<'py>,
+    flags: Three<'py>,
+    enabled: bool,
+    todo: Obj<'py>,
     sources: Sources<'py>,
-    activation: Three<'py>,
     files: Three<'py>,
     ui: Three<'py>,
 ) -> PyResult<Option<&'static str>> {
     let py = user.py();
-    let (yes, dry, quiet, running) = flags;
+    let (yes, dry, quiet) = flags;
     let (src, name, os, shutil, textures) = sources;
-    let (start, disable, activate) = activation;
     let (hash, sync, generated) = files;
     let (say, fail, ask) = ui;
     let path = os.getattr("path")?;
@@ -87,43 +125,7 @@ fn install_apply<'py>(
         }
         Ok(())
     };
-    if !path.call_method1("isdir", (&src,))?.is_truthy()? {
-        let missing = concat!(
-            "the mod folder is missing: {}\n",
-            "  Run install.py from the unzipped BeamNG.Earth folder."
-        );
-        fail.call1((message(py, missing, (&src,))?,))?;
-    }
     let dest = path.call_method1("join", (user, "mods", "unpacked", &name))?;
-    let packed = path.call_method1("join", (user, "mods", name.add(".zip")?))?;
-    if path.call_method1("isfile", (&packed,))?.is_truthy()? {
-        let duplicate = concat!(
-            "Note: there is also a zipped copy at {}",
-            "; remove it so the game does not load two versions."
-        );
-        say.call1((message(py, duplicate, (packed,))?,))?;
-    }
-    let enabled = start
-        .call1((user, &dry, running, disable, activate, &say))?
-        .is_truthy()?;
-    let plan = (|| {
-        let source = if env.is_none() {
-            os.getattr("environ")?
-        } else {
-            env.clone()
-        };
-        let incoming = py.get_type::<PyDict>().call1((source,))?;
-        incoming.set_item("BNGE_USER_DIR", user)?;
-        let kw = PyDict::new(py);
-        kw.set_item("env", incoming)?;
-        textures.call_method("plan", (), Some(&kw))
-    })();
-    let todo = texture_result(
-        &textures,
-        &fail,
-        "the mod's textures cannot be made: {}",
-        plan,
-    )?;
     let made = textures.call_method1("generated", (&todo,))?;
     let current = || -> PyResult<bool> {
         let installed = hash.call1((&dest, &made))?;
@@ -213,6 +215,7 @@ fn install_apply<'py>(
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("INSTALL_FLOW_ABI", 1)?;
+    m.add_function(wrap_pyfunction!(install_begin, m)?)?;
     m.add_function(wrap_pyfunction!(install_apply, m)?)?;
     Ok(())
 }

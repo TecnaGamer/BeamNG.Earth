@@ -54,6 +54,38 @@ class PublicationTest(unittest.TestCase):
         self.assertEqual(texture.read_bytes(), b"old texture")
         self.assertEqual({p.name for p in self.dest.iterdir()}, {"new", "art"})
 
+    def test_the_texture_plan_runs_outside_the_kernel(self):
+        """The plan may download the cliff sources (clifftextures.source_overrides): no native frame waits for it."""
+        native, steps, inside = fast._ef, [], []
+
+        def tracked(name):
+            call = getattr(native, name)
+
+            def run(*args):
+                steps.append(name)
+                inside.append(name)
+                try:
+                    return call(*args)
+                finally:
+                    inside.pop()
+            return patch.object(native, name, run)
+
+        def plan(env):
+            steps.append(("plan", list(inside), env))
+            return {}
+        with tracked("install_begin"), tracked("install_apply"), \
+                patch.object(install.modtextures, "plan", side_effect=plan) as asked:
+            self.assertIsNone(install.install_mod(self.user, True, True, env={"A": "1"}))
+            self.assertEqual(steps, ["install_begin", ("plan", [], {"A": "1", "BNGE_USER_DIR": self.user}),
+                                     "install_apply"])
+            steps.clear()
+            asked.side_effect = install.modtextures.TexturesError("no source")
+            with patch.object(install, "fail", side_effect=SystemExit) as fail, self.assertRaises(SystemExit):
+                install.install_mod(self.user, True, False)
+            fail.assert_called_once_with("the mod's textures cannot be made: no source")
+            self.assertEqual(steps, ["install_begin"])
+        self.assertEqual((self.dest / "old").read_bytes(), b"old")
+
     def test_version_gates_precede_writes(self):
         db = self.user / "mods" / "db.json"
         original = b'{"mods":{"beamng_earth":{"active":false}}}'
