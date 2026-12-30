@@ -8,18 +8,18 @@ about the real Suzlon turbine (the selected OSM node supplies no dimensions).
 """
 from dataclasses import dataclass
 from functools import lru_cache
-import hashlib  # noqa: F401  (used by turbine bindings)
-import json  # noqa: F401  (used by turbine bindings)
+import hashlib
+import json
 import logging
 import math  # noqa: F401  (used by turbine bindings)
 import os
 import sys
 import threading
 
-import numpy as np  # noqa: F401  (used by turbine bindings)
+import numpy as np
 import dmath  # noqa: F401  (used by turbine bindings)
 
-import geotiles  # noqa: F401  (used by turbine bindings)
+import geotiles
 
 log = logging.getLogger("earthd.windturbines")
 SELECTED_OSM_ID = "osm:node:1175681635"
@@ -55,7 +55,7 @@ def _wt_native():
     global _wt_api
     import fast
     fast.require(711,"wind turbine placement")
-    if getattr(fast._ef, "WIND_TURBINE_ABI", None) != 2:
+    if getattr(fast._ef, "WIND_TURBINE_ABI", None) != 3:
         raise fast.NativeMissing("Rebuild earthfast for wind turbine placement. " + fast.REBUILD)
     _wt_api = fast._ef
     return _wt_api
@@ -92,32 +92,97 @@ def selected_from_document(document):
 
 @lru_cache(maxsize=1)
 def _load():
-    return (_wt_api or _wt_native()).wt_load(_wt_ctx)
+    native = _wt_api or _wt_native()
+    try:
+        with open(DATA_PATH, "rb") as source:
+            raw = source.read()
+        # Normalize line endings for the digest only.
+        digest = hashlib.sha256(raw.replace(b"\r\n", b"\n")).hexdigest()
+        native.wt_check_digest(digest, DATA_SHA256, False)
+        features = selected_from_document(json.loads(raw))
+        native.wt_check_selection(len(features))
+        return features
+    except (OSError, ValueError, TypeError) as error:
+        log.warning("wind turbine omitted: %s", error)
+        return ()
 
 
 def _mirror_dir():
     """The uncompressed copy's folder in the server's cache (revisit.CACHE_DIR, set in every server process), keyed by
     the index's hash, or None outside a server run."""
-    return (_wt_api or _wt_native()).wt_mirror_dir(_wt_ctx)
+    native = _wt_api or _wt_native()
+    import revisit
+    base = getattr(revisit, "CACHE_DIR", None)
+    if not base:
+        return None
+    return os.path.join(base, "turbines", native.wt_mirror_key(INDEX_SHA256))
 
 
 def _mapped():
     """The index's columns memory-mapped read-only from the cache's uncompressed copy (one copy in the page cache for
     all the server's processes: the bundled npz is deflated, 17.5 MB decompressed in each road process otherwise), or
     None (no cache folder, not written yet, damaged)."""
-    return (_wt_api or _wt_native()).wt_mapped(_wt_ctx)
+    folder = _mirror_dir()
+    if folder is None:
+        return None
+    try:
+        return {name: np.asarray(np.load(os.path.join(folder, name + ".npy"),
+                                         allow_pickle=False, mmap_mode="r")) for name in INDEX_COLUMNS}
+    except (OSError, ValueError, EOFError):
+        return None
+
+
+def _publish(folder, arrays):
+    import staging
+    os.makedirs(folder, exist_ok=True)
+    for name, array in arrays.items():
+        dest = os.path.join(folder, name + ".npy")
+        if not os.path.exists(dest):
+            tmp = staging.tmp_for(dest)
+            with open(tmp, "wb") as file:
+                np.save(file, array, allow_pickle=False)
+            staging.replace(tmp, dest)
 
 
 def _decompressed():
     """The index's columns read from the bundled npz (its hash checked by the caller), written to the cache's copy
     for the next processes (atomically, each column)."""
-    return (_wt_api or _wt_native()).wt_decompressed(_wt_ctx)
+    native = _wt_api or _wt_native()
+    arrays = {}
+    with np.load(INDEX_PATH, allow_pickle=False) as archive:
+        for name in INDEX_COLUMNS:
+            column = archive[name]
+            # NpzFile materializes each member separately. Don't copy an
+            # independent array again before freezing it.
+            reuse = isinstance(column, np.ndarray) and native.wt_reusable(
+                type(column) is np.ndarray, column.ndim, column.flags.c_contiguous,
+                column.flags.owndata, column.flags.writeable)
+            arrays[name] = column if reuse else np.array(column)
+    folder = _mirror_dir()
+    if folder is not None:
+        try:
+            _publish(folder, arrays)
+        except OSError as error:
+            log.debug("wind turbine index copy not written: %s", error)
+    return arrays
 
 
 @lru_cache(maxsize=1)
 def _index():
     """Read the global index once per worker, with no pickle or runtime network."""
-    return (_wt_api or _wt_native()).wt_index(_wt_ctx)
+    native = _wt_api or _wt_native()
+    try:
+        with open(INDEX_PATH, "rb") as file:
+            digest = hashlib.sha256()
+            while chunk := file.read(1024 * 1024):
+                digest.update(chunk)
+            native.wt_check_digest(digest.hexdigest(), INDEX_SHA256, True)
+        arrays = _mapped() or _decompressed()
+        native.wt_validate(_wt_ctx, arrays)
+        return arrays
+    except (OSError, ValueError, TypeError, KeyError) as error:
+        log.warning("global wind turbine index unavailable; retaining verified Happy Jack fallback: %s", error)
+        return None
 
 
 def near(la0, lo0, la1, lo1):
@@ -128,7 +193,12 @@ def near(la0, lo0, la1, lo1):
     thousands of turbines. Both endpoints are inclusive; tile ownership is
     subsequently resolved by the existing exact half-open geometry test.
     """
-    return (_wt_api or _wt_native()).wt_near(_wt_ctx, la0, lo0, la1, lo1)
+    native = _wt_api or _wt_native()
+    with _index_lock:
+        data = _index()
+    if data is None:
+        return native.wt_snapshot_near(_load(), la0, lo0, la1, lo1)
+    return native.wt_near(_wt_ctx, data, la0, lo0, la1, lo1)
 
 
 def length_m(value):
@@ -213,8 +283,15 @@ def rows_for_features(frame, features, elev, collide=True):
     try:
         height = elev(lat, lon)     # (may wait for elevation tiles: not under a native call)
     except Exception as error:
-        return native.wt_rows_for_features(_wt_ctx, frame, features, lat, lon, None, error, collide)
-    return native.wt_rows_for_features(_wt_ctx, frame, features, lat, lon, height, None, collide)
+        result = error
+    else:
+        result = native.wt_rows_for_features(_wt_ctx, frame, features, lat, lon, height, collide)
+    if isinstance(result, Exception):
+        import revisit
+        revisit.fault()
+        log.debug("wind turbine terrain unavailable: %s", result)
+        return []
+    return result
 
 
 def tile_turbines(frame, tx, ty, elev, built_fn=None):
@@ -224,5 +301,11 @@ def tile_turbines(frame, tx, ty, elev, built_fn=None):
     graded terrain elevation at the exact mapped point. No slope normal tilts
     the tower, and no elevation is requested for tiles that do not own it.
     """
-    owned = (_wt_api or _wt_native()).wt_tile_owned(_wt_ctx, frame, tx, ty)
+    native = _wt_api or _wt_native()
+    import roads
+    bbox = roads.tile_bbox(tx, ty)
+    bounds = native.wt_tile_bounds(geotiles, frame, tx, bbox)
+    # The first lookup may wait for a worker and unpack the global index.
+    features = near(*bounds)
+    owned = native.wt_tile_owned(_wt_ctx, frame, roads, bbox, features)
     return rows_for_features(frame, keep(owned, built_fn), elev)
