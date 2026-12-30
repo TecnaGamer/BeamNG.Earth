@@ -314,6 +314,10 @@ M.SCHEMA = {
   navHud = { kind = 'bool', default = true, label = 'Turn-by-turn display' },
   navLimit = { kind = 'enum', default = 'route', values = { 'off', 'route', 'always' }, label = 'Speed limit sign' },
   navVoice = { kind = 'enum', default = 'voice', values = { 'off', 'chime', 'voice' }, label = 'Turn announcements' },
+  -- the voice by its name in the system ('': picked for the language; one of another language, or gone since: the same)
+  navVoiceName = { kind = 'string', default = '', maxLen = 200, label = 'GPS voice' },
+  navVoiceSpeed = { kind = 'number', default = 100, min = 50, max = 200, debounceSave = true, label = 'GPS voice speed (%)' },
+  navVoiceVolume = { kind = 'number', default = 100, min = 0, max = 100, debounceSave = true, label = 'GPS voice volume (%)' },
   -- the game's minimap (minimapview.lua): how much it shows, and the streets' names on it
   minimapZoom = { kind = 'enum', default = 'normal', values = { 'closest', 'closer', 'normal', 'farther', 'farthest' }, label = 'Minimap zoom' },
   minimapNames = { kind = 'bool', default = true, label = 'Street names on the minimap' },
@@ -386,7 +390,7 @@ M.ORDER = { 'quality', 'naturalCliffs', 'cliffRoadCuts', 'cliffDetail', 'cliffTe
   'weatherLightning', 'weatherStreaks', 'weatherWetLook', 'weatherWetGrip', 'weatherPuddleLook', 'weatherSoundSource', 'weatherThunderSound', 'weatherRainSound', 'weatherWindSound', 'realClouds',
   'realFog', 'realWind', 'realPrecip', 'fogLimit', 'realGravity', 'lowFuelPrompt', 'groundCover', 'groundCoverDensity', 'rocks', 'powerPlants', 'plumeDetail', 'roads', 'highwaySigns', 'directionSigns', 'roadSigns', 'germanJunctionSigns', 'rumbleStrips', 'softDrag', 'deckGuard', 'townSigns', 'adaptiveTraffic', 'stationBuses', 'airTraffic', 'airTrafficRoutes', 'airTrafficRangeNm', 'airTrafficLabels', 'airTrafficContrails', 'airTrafficSounds', 'airTrafficVolume', 'airTrafficGround', 'airTrafficSizeBoost', 'airTrafficMaxModels', 'airTrafficMap', 'narrowRoadAvoidance', 'reversingYield', 'autodriveObstacles', 'autodriveOncomingPass', 'models3dmr',
   'dashboardSatellite', 'autodriveSpeedOffsetMph',
-  'hudVisible', 'statusBar', 'navHud', 'navLimit', 'navVoice', 'minimapZoom', 'minimapNames', 'profilerMode', 'runtimeProfiler',
+  'hudVisible', 'statusBar', 'navHud', 'navLimit', 'navVoice', 'navVoiceName', 'navVoiceSpeed', 'navVoiceVolume', 'minimapZoom', 'minimapNames', 'profilerMode', 'runtimeProfiler',
   'placeNamesOnline', 'addonPhotos', 'telemetry', 'telemetryPerf', 'telemetryNet', 'mapStyle', 'mapPause', 'creditsVisible', 'beammpOnLaunch',
   'creditsCorner', 'creditsSize', 'mainMenuTile', 'cacheCapGb', 'routeDownload', 'routeAvoidHighways', 'serverCores', 'serverCoreClass', 'serverPriority', 'serverBorrowCores',
   'teleportPriority', 'maxRamGb', 'devOutlineKm',
@@ -701,7 +705,7 @@ function M.commit()
     M.persist()
     return true, {}
   end
-  if pendingLampSave then lampSaveError = 'Street lamp settings could not be saved. They apply until the game closes.' end
+  if pendingLampSave then lampSaveError = 'The last slider changes could not be saved. They apply until the game closes.' end
   local back = {}
   for _, k in ipairs(M.RESTART_KEYS) do
     if M._persisted[k] ~= nil and values[k] ~= M._persisted[k] then values[k] = M._persisted[k]; back[#back + 1] = k end
@@ -1055,6 +1059,9 @@ M.APPLY = {
   navHud = function(v) require('beamngEarth/navhud').enabled = v and true or false end,
   navLimit = function(v) require('beamngEarth/navhud').limit = v end,
   navVoice = function(v) require('beamngEarth/navhud').voice = v end,
+  navVoiceName = function(v) require('beamngEarth/navhud').voiceName = v end,
+  navVoiceSpeed = function(v) require('beamngEarth/navhud').voiceSpeed = v end,
+  navVoiceVolume = function(v) require('beamngEarth/navhud').voiceVolume = v end,
   minimapZoom = function(v) require('beamngEarth/minimapview').zoom = v end,
   minimapNames = function(v) require('beamngEarth/minimapview').names = v and true or false end,
   autodriveSpeedOffsetMph = function(v) require('beamngEarth/gps').setSpeedOffsetMph(v) end,
@@ -1552,6 +1559,11 @@ end
 -- The maps' switch for the turn announcements: off, or on again as they were (a chime stays a chime).
 function M.uiGpsVoice(on)
   return M.uiSet('navVoice', on and values.navVoiceOn or 'off')
+end
+
+-- The settings page's Test button: an announcement as it sounds now.
+function M.uiVoiceTest()
+  require('beamngEarth/navhud').test(require('beamngEarth/gps').metric())
 end
 
 -- The planned route's directions for the maps' list (navhud.list), or nil.

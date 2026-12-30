@@ -767,8 +767,11 @@ M.wetSets = 0
 -- wanted step comes with the swap after (or core.lua's re-wet swap).
 M.wetReady = nil         -- photo size -> true (every paved layer) or { layer = true }; nil: no gate
 M.wetHeld = 0             -- binds of a paved layer kept dry while a wet step waited for its packs
--- sizes: { ['2048'] = 'all' or { layer names } } (a list of sizes: every layer at those; nil: no gate)
-function M.setWetReady(sizes)
+M.snowReady = false       -- the snow look's packs are verified on disk (winterlook.lua; a server that does not say: no)
+-- sizes: { ['2048'] = 'all' or { layer names } } (a list of sizes: every layer at those; nil: no gate); snow: the
+-- server's word on the snow look's packs (hello.snowPacks, wet_packs.snow)
+function M.setWetReady(sizes, snow)
+  M.snowReady = snow == true
   if type(sizes) ~= 'table' then M.wetReady = nil else
     M.wetReady = {}
     for k, v in pairs(sizes) do
@@ -855,8 +858,10 @@ end
 
 -- The paved layers among `slots` set to the wanted step (only those not on it yet: the step's field list, a changed
 -- list too). Fields the list leaves out get the layer's own value back. Called inside the swap, before the block's file
--- is set.
+-- is set. beforeBind: the snow layer's look first (winterlook.dress; nil: no snow).
+M.beforeBind = nil
 function M.applyWet(slots)
+  if M.beforeBind then pcall(M.beforeBind) end
   for _, name in ipairs(slots or {}) do
     local eff = M.isWetLayer(name) and wetEffective(name) or 0
     if M.isWetLayer(name) and eff ~= wetWant then M.wetHeld = M.wetHeld + 1 end

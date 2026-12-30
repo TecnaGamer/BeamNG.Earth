@@ -10,6 +10,8 @@ local M = {}
 
 M.enabled = true         -- settings navHud
 M.voice = 'voice'        -- settings navVoice: 'off' | 'chime' | 'voice'
+M.voiceName = ''         -- settings navVoiceName: a voice of the system, '' picked for the language (gpsVoice.js)
+M.voiceSpeed, M.voiceVolume = 100, 100     -- settings navVoiceSpeed, navVoiceVolume (%)
 M.limit = 'route'        -- settings navLimit: 'off' | 'route' | 'always'
 M.SEND_S = 0.25
 M.LIMIT_S = 1.0          -- the road under the car is looked up this often
@@ -127,6 +129,12 @@ end
 
 local function letters(s) return select(2, s:gsub('[^\128-\191]', '')) end      -- (UTF-8: not its bytes)
 
+-- "In 400 metres, Turn right"
+local function ahead(m, metric, action)
+  local key, count = guidance.spoken(m, metric)
+  return i18n.t('navigation.say.in', { distance = i18n.t(FAR[key], count and { count = count } or nil), action = action })
+end
+
 -- The sentence for a prompt: when = 'far' | 'near' | 'now' (guidance.due).
 function M.sentence(g, when, metric)
   local n = g.next
@@ -137,11 +145,7 @@ function M.sentence(g, when, metric)
     if road and letters(road) <= M.SAY_ROAD_MAX then text = i18n.t('navigation.say.onto', { action = text, road = road })
     elseif to and letters(to) <= M.SAY_ROAD_MAX then text = i18n.t('navigation.say.toward', { action = text, place = to }) end
   end
-  if when ~= 'now' then
-    local key, count = guidance.spoken(g.dist, metric)
-    text = i18n.t('navigation.say.in', { distance = i18n.t(FAR[key], count and { count = count } or nil),
-      action = text })
-  end
+  if when ~= 'now' then text = ahead(g.dist, metric, text) end
   if g.after and g.afterDist <= guidance.THEN_SAY_M and when ~= 'far' then
     text = i18n.t('navigation.say.then', { action = text, next = M.words(g.after, g.stop) })
   end
@@ -158,7 +162,14 @@ function M.say(text)
   M.lastSaid = text
   if M.voice == 'chime' then return M.chime() end
   local gh = rawget(_G, 'guihooks')
-  if gh and gh.trigger then gh.trigger(M.HOOK, { text = text, language = i18n.language() }) end
+  if gh and gh.trigger then gh.trigger(M.HOOK, { text = text, language = i18n.language(), voice = M.voiceName,
+    speed = M.voiceSpeed, volume = M.voiceVolume }) end
+end
+
+-- An announcement now, as the next one would sound (the settings page's Test button).
+M.TEST_M = 400
+function M.test(metric)
+  M.say(ahead(M.TEST_M, metric, i18n.t(TURN.right)))
 end
 
 -- Once per frame (core drawUi), with the work every SEND_S. shown: our world is on screen; player: core's { lat, lon };
@@ -330,6 +341,7 @@ end
 function M._reset()
   view, mem, nextAt, limitAt, limitNow, broken, cols = nil, {}, -math.huge, -math.huge, nil, false, {}
   M.enabled, M.voice, M.limit, M.lastSaid = true, 'voice', 'route', nil
+  M.voiceName, M.voiceSpeed, M.voiceVolume = '', 100, 100
   fitted, nFitted = {}, 0
 end
 
