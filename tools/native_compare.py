@@ -61,6 +61,7 @@ HELLO = {"type": "hello", "protocol": 4, "format": 3, "streamLease": 1, "terrain
          "roadGeo": 1, "turbineGeo": 1}
 
 ANY, ABSENT = "any value", "absent"
+ELEVATION = "Elevation: Mapterhorn (https://mapterhorn.com/attribution), AWS Terrain Tiles / Mapzen"
 # The known differences: (reply, field): (Python's value, the native server's value). A new one: with its date and PR.
 ACCEPTED = {
     # All of 2026-12, #2227. Random for each start:
@@ -77,6 +78,9 @@ ACCEPTED = {
     ("hello", "startSettings"): (ANY, ABSENT),
     ("hello", "startFixed"): (ANY, ABSENT),
     ("hello", "turbineGeo"): (1, ABSENT),
+    # the native server always names the source of the climate that it sends in anchor_ready (2026-12, #2302)
+    ("hello", "attribution"): (ELEVATION, f"{ELEVATION} | Climate: Beck et al. (2023), Köppen-Geiger, CC BY 4.0 "
+                                          "(coastal votes)"),
     # the native server never sends graded ground; the Python server has nothing left to grade with roads off
     ("anchor_ready", "provisional"): (False, True),
 }
