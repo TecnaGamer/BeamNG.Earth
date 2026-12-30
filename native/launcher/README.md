@@ -12,6 +12,12 @@ cargo run --locked --offline --manifest-path native/launcher/Cargo.toml -- --hel
 cargo run --locked --offline --manifest-path native/launcher/Cargo.toml -- --server --help
 ```
 
+## Offline console language
+
+With `cached-world`, pass `--language pl-PL` before the separator to translate the supervisor’s status lines. Selection uses the first nonempty preference from `--language`, `BNE_LANGUAGE`, the launcher's game profile, then the system locale. The profile may be explicit or an existing saved user folder with a mods directory. A server-only path after `--` does not change the language. The launcher reads `settings/cloud/settings.json` before `settings/settings.json` and recognizes community language IDs such as `ru_community` only for game settings. An unknown selection falls back to English. No preference is saved.
+
+The build embeds the ordered manifest and six existing messages per language from the mod. The supervisor writes status to stderr and preserves the listener line on stdout. Direct launches omit the instructions to start the game manually. Child startup phases, restart explanations and diagnostic errors keep their source text.
+
 ## Direct offline game session
 
 Build with `--features bundled-mod`. For a trusted desktop installation, an existing profile with the mod installed and a local elevation pack, run
