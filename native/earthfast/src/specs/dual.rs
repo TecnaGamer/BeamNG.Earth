@@ -32,7 +32,7 @@ pub struct Dual<'a> {
     pub rules: Rules<'a>,
     pub beside: Beside,
     pub left_hand: bool,
-    /// The Revamped roads (roads.STREET_DUAL_OVERLAP), with the map cell the pairs are looked for in.
+    /// The Revamped roads (roads._spec_prm's STREET_DUAL_OVERLAP), with the map cell the pairs are looked for in.
     pub revamped: Option<Option<[f64; 4]>>,
 }
 
@@ -177,7 +177,7 @@ pub fn measure(a: &[P], b: &[P], r: &Beside) -> Option<(f64, f64)> {
     if total < 1.0 || !total.is_finite() {
         return None;
     }
-    let n = ((total / 10.0).floor() as usize + 1).max(2);
+    let n = ((total / 10.0).floor() as usize).checked_add(1)?.max(2);
     let step = total / (n - 1) as f64;
     let target = Target::new(b, r.gap.1);
     let (mut count, mut sum) = (0usize, 0.0);
@@ -203,7 +203,7 @@ pub fn measure(a: &[P], b: &[P], r: &Beside) -> Option<(f64, f64)> {
         }
     }
     let side = sum / count as f64;
-    (side.abs() > 0.5).then(|| (side, target.gap(a)))
+    (count as f64 / n as f64 >= r.share && side.abs() > 0.5).then(|| (side, target.gap(a)))
 }
 
 /// A group's line: its road, its points in the group's xy, its bounds and the nearest partner so far.
@@ -259,7 +259,7 @@ impl Dual<'_> {
                town_max_w: w.urban_dual_max_w }
     }
 
-    /// roads._dual_width: a carriageway's width beside its partner (true: w itself, its type kept).
+    /// A carriageway's width beside its partner (true: w itself, its type kept).
     fn width(&self, sp: &Sp, w: f64, mapped: Mapped, p: &Partner) -> (f64, bool) {
         if mapped.any() {
             return (w, true);

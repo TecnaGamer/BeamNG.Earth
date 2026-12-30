@@ -185,8 +185,6 @@ native/world-server/src/terrain/roads/dimensions.rs server/roads.py:STYLE c6072e
 native/world-server/src/terrain/roads/dimensions.rs server/roads.py:URBAN_ARTERIAL 10656a3f45cd
 native/world-server/src/terrain/roads/dimensions.rs server/roads.py:URBAN_DUAL_MAX_W 280494960327
 native/world-server/src/terrain/roads/dimensions.rs server/roads.py:URBAN_MEDIAN_GAP_M 1658edb09c6a
-native/world-server/src/terrain/roads/dimensions.rs server/roads.py:URBAN_MEDIAN_GAP_M 1658edb09c6a
-native/world-server/src/terrain/roads/dimensions.rs server/roads.py:URBAN_MEDIAN_M 0d5f62064b60
 native/world-server/src/terrain/roads/dimensions.rs server/roads.py:URBAN_MEDIAN_M 0d5f62064b60
 native/world-server/src/terrain/roads/dimensions.rs server/roads.py:WIDTH_PLATFORM_X 0885000bdb84
 native/world-server/src/terrain/roads/dimensions.rs server/roads.py:WIDTH_REGIONS a1f945dded4a

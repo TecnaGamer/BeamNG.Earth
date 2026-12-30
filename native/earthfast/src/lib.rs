@@ -626,7 +626,7 @@ fn polyline_dist<'py>(py: Python<'py>, line: PyReadonlyArray2<'py, f64>, pts: Py
     polyline_dist_core(line.as_array(), pts.as_array()).into_pyarray(py)
 }
 
-/// polyline_dist on views (roads' spec kernels call it in Rust).
+/// polyline_dist on views.
 pub(crate) fn polyline_dist_core(l: numpy::ndarray::ArrayView2<f64>, q: numpy::ndarray::ArrayView2<f64>) -> Vec<f64> {
     let k = l.nrows();
     q.rows().into_iter().map(|r| {
@@ -666,7 +666,7 @@ fn dual_side(a: PyReadonlyArray2<f64>, b: PyReadonlyArray2<f64>, gap_min: f64, g
     dual_side_core(a.as_array(), b.as_array(), gap_min, gap_max, cos_par)
 }
 
-/// dual_side on views (roads' spec kernels call it in Rust).
+/// dual_side on views (roads' spec kernels have it in specs/dual.rs).
 pub(crate) fn dual_side_core(a: numpy::ndarray::ArrayView2<f64>, b: numpy::ndarray::ArrayView2<f64>, gap_min: f64,
                              gap_max: f64, cos_par: f64) -> (f64, f64) {
     let ka = a.nrows();
