@@ -73,7 +73,7 @@ if __name__ == "__main__":
 
 class MainScript(unittest.TestCase):
     def run_script(self, *args):
-        with tempfile.TemporaryDirectory() as d:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
             p = os.path.join(d, "script.py")
             with open(p, "w", encoding="utf-8") as f:
                 f.write(SCRIPT.format(here=HERE))

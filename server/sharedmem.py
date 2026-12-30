@@ -14,14 +14,42 @@ fill it with the same bytes, so two filling it at once do no harm; the mark afte
 """
 import hashlib
 import os
-import platform
 import sys
 
 import numpy as np
 
-# (x86 alone: a store is seen by the other CPUs in program order there, so the mark never shows before the bytes)
-ON = (sys.platform == "win32" and os.environ.get("BNGE_SHAREDMEM", "1") != "0"
-      and platform.machine().lower() in ("amd64", "x86_64"))
+_AMD64 = 0x8664             # IMAGE_FILE_MACHINE_AMD64
+
+
+def _native_machine():
+    """The machine Windows itself runs on (IMAGE_FILE_MACHINE_*), whatever this process is built for, or None."""
+    try:
+        import ctypes
+        from ctypes import wintypes as w
+        k = ctypes.WinDLL("kernel32")       # (its own object: the argtypes below are nobody else's)
+        k.GetCurrentProcess.restype = w.HANDLE
+        k.IsWow64Process2.argtypes = [w.HANDLE, ctypes.POINTER(w.USHORT), ctypes.POINTER(w.USHORT)]
+        k.IsWow64Process2.restype = w.BOOL
+        mine, native = w.USHORT(), w.USHORT()
+        ok = k.IsWow64Process2(k.GetCurrentProcess(), ctypes.byref(mine), ctypes.byref(native))
+        return native.value if ok else None
+    except (ImportError, OSError, AttributeError):      # (AttributeError: a Windows 10 before 1709 has no such call)
+        return None
+
+
+def _on():
+    """Windows on an x86-64 CPU, and not switched off. x86 alone: a store is seen by the other CPUs in program order
+    there, so the mark never shows before the bytes. An x64 Python emulated on an ARM machine has PROCESSOR_ARCHITECTURE
+    AMD64 too, and what PROCESSOR_IDENTIFIER says there was not checked on such a machine: the system is asked, and
+    without its clear answer it is off. (Not platform.machine(): that asks WMI from Python 3.12 on, in every worker's
+    start.)"""
+    return (sys.platform == "win32" and os.environ.get("BNGE_SHAREDMEM", "1") != "0"
+            and os.environ.get("PROCESSOR_ARCHITECTURE", "").upper() == "AMD64"
+            and "ARM" not in os.environ.get("PROCESSOR_IDENTIFIER", "").upper()
+            and _native_machine() == _AMD64)
+
+
+ON = _on()
 MIN_BYTES = 16384           # smaller ones are not worth two handles and a 64 KB piece of address space
 _MARK = b"BNGEFULL"
 _PAD = 64
