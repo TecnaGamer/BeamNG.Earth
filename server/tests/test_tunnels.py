@@ -2623,6 +2623,65 @@ class SameTunnelFromEveryCell(unittest.TestCase):
         for name in ("sections", "heights", "ups", "mouths", "caps", "open"):
             self.assertEqual(set(getattr(tp, name)), set(getattr(fresh, name)), name)
 
+    def after_an_outage(self, no_answer, healing=None, first=0):
+        """The middle cell's cut copy asked for while the cells beside give no_answer(), then, once they answer and its time has
+        come, the whole road's copy (what a neighbour's plan asks) and the cut one, the first of them first: ([(floor,
+        complete?)] of these two, those of a fresh store, that store); healing(store): just before."""
+        import mapcells
+        import revisit
+        whole = self.feats(self.line, False)
+        cut = self.feats([(self.west + 60.0, 0.0), (self.x, 0.0), (self.east - 60.0, 0.0)], False)
+        cells = {str(mapcells.CellKey(self.mid.z, self.mid.x + d, self.mid.y)): cut if d == 0 else whole
+                 for d in (-1, 0, 1)}
+        down, now = [True], [1000.0]
+
+        def ask(tp, f):
+            key = (str(f.ids[0]), roads._keyed(tp.keys_of, tp.parts_of, f, 0)[0][0])
+            with revisit.scope() as read:
+                got = tp.parts_todo([(key, f, 0)]) + tp.parts_todo([(key, f, 0)], open_=True)
+            return sorted((g[0], np.asarray(g[3]).tobytes()) for g in got), read.complete
+        with mock.patch.object(roads.time, "monotonic", lambda: now[0]):
+            tp = roads.TunnelProfiles(self.frame, lambda key: no_answer() if down[0] and str(key) != str(self.mid)
+                                      else cells.get(str(key)), self.elev)
+            self.assertFalse(ask(tp, cut)[1])
+            down[0] = False
+            now[0] += roads.TUNNEL_RETRY_S + 1.0
+            if healing is not None:
+                healing(tp)
+            asks = (whole, cut)[first:] + (whole, cut)[:first]
+            got = [ask(tp, f) for f in asks]
+            fresh = roads.TunnelProfiles(self.frame, lambda key: cells.get(str(key)), self.elev)
+            return got, [ask(fresh, f) for f in asks], tp
+
+    def test_whole_again_whichever_copy_asks_first(self):
+        # (asked by the neighbour's copy the short part's time was not looked at: the network solved whole beside it, and it
+        # stayed short for good)
+        got, fresh, tp = self.after_an_outage(self.fail_read)
+        self.assertEqual(got, fresh)
+        self.assertTrue(all(complete for _g, complete in got))
+        self.assertFalse(tp.__dict__.get("profile_retry"))
+
+    def test_a_cell_that_came_empty_for_want_of_its_data(self):
+        # (no error, only the note that something was missing: solved again all the same)
+        import revisit
+        got, fresh, _tp = self.after_an_outage(lambda: revisit.fault(), first=1)
+        self.assertEqual(got, fresh)
+        self.assertTrue(all(complete for _g, complete in got))
+
+    def test_let_go_by_another_thread_right_after_its_resolve(self):
+        # (its copies' names go with it: the asked copy is still found by the name its own resolve gave it)
+        def healing(tp):
+            real = tp._resolve
+
+            def resolve(*a, **kw):
+                comp = real(*a, **kw)
+                with tp.lock:
+                    tp._let_go(set(comp))
+                return comp
+            tp._resolve = resolve
+        got, _fresh, _tp = self.after_an_outage(self.fail_read, healing)
+        self.assertTrue(all(g for g, _complete in got))
+
     def remembered(self, spoil):
         """The middle cell's cut copy asked for once more, from a store that knows the network's cells, after spoil(store,
         the part's key, state): (its parts' floors, those of a fresh store with the cells beside at hand)."""

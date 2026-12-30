@@ -10909,6 +10909,10 @@ class BridgeProfiles:
         """The key a part's network published it under (TunnelProfiles: a copy merged into another copy's key)."""
         return key
 
+    def _key_in(self, key, comp):
+        """The key part key goes by in the network comp this thread has just resolved for it."""
+        return self._canon_key(key)
+
     def _name_copy(self, key, feats, i):
         """(TunnelProfiles) The part another copy's key names, where part key, asked by the copy of its road in feats
         (feature i), goes by that one's: (that key, its ends (lat, lon)); (): by its own; None: no part, other pieces of
@@ -11119,7 +11123,7 @@ class BridgeProfiles:
         try:
             comp = self._resolve(key, pool, ground, loaded)
             if key not in comp:         # (TunnelProfiles: the asked copy merged into another copy's key)
-                key = self._canon_key(key)
+                key = self._key_in(key, comp)
         except _Capped:                 # (CANON_LOAD: a chain over CHAIN_CELLS cells: the asked piece's block's window)
             # (the block of the piece's middle as its window's copy has it: from the asker's copy first, then its
             # window's, until they agree; the same block whichever cell's copy asked)
@@ -11960,6 +11964,11 @@ class TunnelProfiles(BridgeProfiles):
         with _ALIAS_LOCK:
             return self.__dict__.get("_alias", {}).get(key, key)
 
+    def _key_in(self, key, comp):
+        # (as this thread's resolve named it: another thread can let the network go since, and its names with it: _let_go)
+        named = getattr(self._tls, "named", None)
+        return named[1] if named is not None and named[0] == key and named[1] in comp else self._canon_key(key)
+
     def _name_copy(self, key, feats, i):
         """BridgeProfiles._name_copy: a part no cell its ends lie in has under this key, though one has its piece under
         another (the asking cell's copy of the road has its own ranges: I-395's 81bf71fa, 7 m outside cell 14/4686/6267,
@@ -12256,6 +12265,37 @@ class TunnelProfiles(BridgeProfiles):
         return out
 
     def _resolve_canon(self, start, pool, ground, loaded):
+        """(TUNNEL_CANON) _resolve_net, with what is published of that network: parts of it whose time to be solved again has
+        come are let go first, whichever of its keys asked (_retry_due looks at the asked part's alone: a network first
+        built short, asked for by another cell's copy, was solved whole beside parts that stayed short for good). While
+        some still wait, what this solve publishes goes again with them (_due_again). One that read anything with a fault
+        (a cell that came empty for want of its data, say) is solved again as one without a cell is (_tls.down)."""
+        import revisit
+        asked = dict(pool), set(loaded)
+        with revisit.scope() as read:
+            comp = self._resolve_net(start, pool, ground, loaded)
+
+        def waiting():
+            # (by the keys they were published under: a cut copy's, before the whole network gave it another's)
+            with self.lock:
+                due = self.__dict__.get("profile_retry", {})
+                return {k: v for k, v in due.items() if k in comp or self._canon_key(k) in comp}
+        if any([super(TunnelProfiles, self)._retry_due(k) for k in waiting()]):
+            pool.clear()
+            pool.update(asked[0])
+            loaded.clear()
+            loaded.update(asked[1])
+            with revisit.scope() as read:
+                comp = self._resolve_net(start, pool, ground, loaded)
+        if read.n and comp:
+            self._tls.down = ("down", min(comp))
+            with self.lock:
+                for k in comp:
+                    self.__dict__.get("_net_cells", {}).pop(k, None)
+        self._tls.waits = min(waiting().values(), key=lambda v: v[1], default=None)
+        return comp
+
+    def _resolve_net(self, start, pool, ground, loaded):
         """(TUNNEL_CANON) _resolve as a fixpoint of the network's own cells: the pool read from
         exactly the cells its parts lie in and their halo (TUNNEL_HALO_M), in their keys' order, every piece once
         (_merged_pool: its copies from several cells, keyed apart by their extents, one part), the network the
@@ -12299,6 +12339,7 @@ class TunnelProfiles(BridgeProfiles):
                 got, last = set(sorted(set().union(*seen[seen.index(got):]))[:TUNNEL_CANON_CELLS]), True
             want = got
         self._tls.down = ("down", min(comp)) if out and comp else False     # (_commit)
+        self._tls.named = (start, alias.get(start, start))
         if settled:
             with self.lock:
                 kept.update((k, (frozenset(want), ends(pool[k]))) for k in comp if len(pool[k][1]) >= 2)
@@ -12394,6 +12435,10 @@ class TunnelProfiles(BridgeProfiles):
         down = getattr(self._tls, "down", False)
         waits = self.__dict__.setdefault("_waits", {})      # (first part of the network -> its last wait)
         was = self.__dict__.setdefault("_waited", {})       # (road -> that part: its key can be another once whole)
+        mate = getattr(self._tls, "waits", None)
+        if not down and mate is not None:       # (beside parts of its network that wait: solved again with them)
+            self.__dict__.setdefault("profile_retry", {})[k] = mate
+            return
         if not down:
             waits.pop(was.pop(k[0], None), None)
             return
@@ -12502,7 +12547,7 @@ class TunnelProfiles(BridgeProfiles):
                 return False
             comp = self._resolve(key, pool, ground, loaded)
             wets = self._wet_parts(comp, pool)
-            ck = self._canon_key(key)
+            ck = self._key_in(key, comp)
             wet = bool(wets[ck] if ck in wets else any(wets.values()))
         if read.complete:
             with self.lock:
@@ -12792,7 +12837,7 @@ class TunnelProfiles(BridgeProfiles):
             return None
         comp = self._resolve(key, pool, ground, loaded)
         self._chain_pins(comp, pool, ground)
-        pid = self._part_id(self._canon_key(key))     # (a copy merged into another key: that key's pins)
+        pid = self._part_id(self._key_in(key, comp))  # (a copy merged into another key: that key's pins)
         with self.lock:
             got = self._pins.get(pid)
             if got is None:
