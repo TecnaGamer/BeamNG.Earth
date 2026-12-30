@@ -114,6 +114,7 @@ MIN_VERSION = 743 # (743: the private cliff assets, the provisional terrain and 
 # photo_request, photo_pixels); earthd.py: TILE_VOTES_ABI 1 (PR #2476: TileVotes); posehost.py: POSE_FLOW_ABI 1 (PR #2454: pose_motion and its siblings).
 # The mod's bridge decks (deckspans.py):
 # BRIDGE_STEPS_ABI 1 (PR #2452), DECK_SPANS_ABI 1 (PR #2450) and BRIDGE_LANE_ABI 1 (PR #2449).
+# earthd.py: MAP_SCREEN_ABI 1 (PR #2478), FAR_REVEAL_ABI 1 (PR #2479), FAR_COLLECT_ABI 1 (PR #2480), FAR_JOBS_ABI 1 (PR #2481).
 # 717 (the lanes of 2026-12-28 together; none of their own numbers was released): roadsys prof.rs QP_FORMAT 17 (PR #2137: no road dug under the sea; HEIGHTS_KERNEL / SURFACE_KERNEL / POOL_KERNEL / CEIL_KERNEL 717, BNE_ROADSYS 28); survey_relief (relief.rs, SURVEY_RELIEF_ABI 1, earthd.survey_q) and demsample.rs' kept buffers (the same samples);
 # ... 713 (PRs #2272-#2279): frontage_refine, line_thin, line_thin_xy, seg_dists, ring_area2 (their Python is gone), loop_crossed_any and over_tunnels (openclear.rs), and without a new call deckground.rs' and segment_crossings' boxes, countrymap.rs' run boxes, islands.rs' way home, restore_tiles.rs' photo digest;
 # ... 714 (Rust wave 2): Python to Rust ports with the same results, each with its own ABI constant: driveinputs.rs

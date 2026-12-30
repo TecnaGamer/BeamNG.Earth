@@ -10235,7 +10235,7 @@ def _cancel_far(self, except_aid=None):
 
 
 def require_far_jobs():
-    fast.require(739, "far terrain jobs")
+    fast.require(743, "far terrain jobs")
     fast.require_abi("FAR_JOBS_ABI", 1, "far terrain jobs")
     if not callable(getattr(getattr(msgs, "FarState", None), "_job_waiters", None)) or not all(
             callable(getattr(msgs, name, None)) for name in ("retex_admission", "retex_room", "retex_next", "retex_retry")):
@@ -10409,7 +10409,7 @@ def _conn_send(conn, msg, limit):
 
 
 def require_far_collect():
-    fast.require(739, "far tile delivery")
+    fast.require(743, "far tile delivery")
     fast.require_abi("FAR_COLLECT_ABI", 1, "far tile delivery")
     if not callable(getattr(getattr(msgs, "FarState", None), "_collection", None)) or not callable(
             getattr(msgs, "frame_fits", None)):
@@ -10486,7 +10486,7 @@ def _far_cfg():
 
 
 def require_far_reveal():
-    fast.require(739, "far visibility refresh")
+    fast.require(743, "far visibility refresh")
     fast.require_abi("FAR_REVEAL_ABI", 1, "far visibility refresh")
     cls = getattr(fast._ef, "FarState", None)
     if not callable(getattr(cls, "reveal_snapshot", None)) or not callable(getattr(fast._ef, "far_texture_short", None)):
@@ -16150,7 +16150,7 @@ def main():
 
 
 def require_map_screen():
-    fast.require(739, "map texture projection")
+    fast.require(743, "map texture projection")
     fast.require_abi("MAP_SCREEN_ABI", 1, "map texture projection")
     if not callable(getattr(fast._ef, "map_screen_widths", None)):
         raise fast.NativeMissing(f"Missing map texture projection kernel. {fast.REBUILD}")
