@@ -1866,16 +1866,23 @@ class Underwater(unittest.TestCase):
 
     def test_a_dry_tunnel_crossed_by_an_underwater_one_has_a_wet_ones_approach(self):
         """The dry tunnels an underwater one crosses are solved with it, and so are their approaches: by its own network
-        alone one came up 1.6 m deeper than the twin beside it."""
+        alone one came up 1.6 m deeper than the twin beside it. Not one that is only near it, nor where the underwater one ends
+        in the water, so is not built (with the Revamped roads all of them, as before)."""
         from test_roads import features, FRAME, LON, M_LON
-        f = features([[(-200, 0), (200, 0)], [(0, -200), (0, 200)]], ["primary", "primary"],
-                     flags=[(0, "is_tunnel"), (1, "is_tunnel")])
+        f = features([[(-200, 0), (200, 0)], [(0, -200), (0, 200)], [(-150, 30), (-150, 200)]], ["primary"] * 3,
+                     flags=[(0, "is_tunnel"), (1, "is_tunnel"), (2, "is_tunnel")])
         tp = roads.TunnelProfiles(FRAME, lambda key: f, lambda la, lo: np.full(np.shape(la), 30.0))
-        tp.wet = lambda la, lo: np.where((np.asarray(lo) - LON) * M_LON > 60.0, 8.0, 0.0)      # (under the first alone)
-        for built, want in ((True, [True, True]), (False, [True, True])):
-            with mock.patch.object(roads, "UNDERWATER_BOX", built):
+        for sea_to, boxes, want in ((160.0, False, [True, True, False]), (1000.0, False, [True, False, False]),
+                                    (1000.0, True, [True, True, True])):
+            def wet(la, lo, sea_to=sea_to):         # (under the first alone)
+                e = (np.asarray(lo) - LON) * M_LON
+                return np.where((e > 60.0) & (e < sea_to), 8.0, 0.0)
+            tp.wet = wet
+            with mock.patch.object(roads, "UNDERWATER_BOX", boxes):
                 t = self.fresh(tp, f)
-                self.assertEqual([t.drowned((str(f.ids[i]), 0), roads.tunnel_parts(f, i)[0]) for i in (0, 1)], want)
+                got = [t.drowned((str(f.ids[i]), 0), roads.tunnel_parts(f, i)[0]) for i in (0, 1, 2)]
+            self.assertEqual(got[:2], want[:2])
+            self.assertIn(got[2], (want[2], False))         # (read with them or not: never wet with standard roads)
 
     def test_an_answer_from_water_read_short_is_not_kept(self):
         import revisit

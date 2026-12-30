@@ -12563,17 +12563,41 @@ class TunnelProfiles(BridgeProfiles):
                 return False
             comp = self._resolve(key, pool, ground, loaded)
             wets = self._wet_parts(comp, pool)
-            if any(wets.values()):
-                # (the dry ones it crosses are solved with an underwater one: all of them get a wet one's approach. By its
-                # own network alone one in a dense city came up 1.6 m deeper than the twin beside it, and a
-                # street over the two kept a 1 m edge of its ground)
-                wets = dict.fromkeys(wets, True)
+            wets = self._wet_approaches(comp, pool, wets)
             ck = self._key_in(key, comp)
             wet = bool(wets[ck] if ck in wets else any(wets.values()))
         if read.complete:
             with self.lock:
                 self._net_wet.update((self._part_id(k), bool(w)) for k, w in wets.items())
         return wet
+
+    def _wet_approaches(self, comp, pool, wets):
+        """wets (_wet_parts of comp) with the dry networks an underwater one crosses: solved with it, they get a wet one's
+        approach too. By its own network alone one in a dense city came up 1.6 m deeper than the twin beside it, and
+        a street over the two kept a 1 m edge of its ground. Where the underwater ones are built as boxes all
+        of comp is; else only what crosses one that can be built: none of its mapped ends lies in the water (one that
+        cannot is left out, and the dry ones stay as they are without it: subsea.profiles). Pure."""
+        if not any(wets.values()) or all(wets.values()):
+            return wets
+        if UNDERWATER_BOX:
+            return dict.fromkeys(wets, True)
+        import subsea
+        nets, built = subsea.networks(comp, pool), []
+        line = lambda k: np.asarray(pool[k][1], np.float64)[:, :2]      # noqa: E731
+        for net in nets:
+            if wets[net[0]]:
+                tips = [p for k in net if len(pool[k][1]) for p in line(k)[[0, -1]]]
+                at = [subsea.node(p) for p in tips]
+                free = np.array([p for p, n in zip(tips, at) if at.count(n) == 1], np.float64).reshape(-1, 2)
+                la, lo, _ = self.frame.enu_to_geodetic(free[:, 0], free[:, 1], 0.0)
+                if len(free) and not (np.asarray(self.wet(la, lo), np.float64) > 0.5).any():
+                    built += [line(k) for k in net if len(pool[k][1]) >= 2]
+        out = dict(wets)
+        for net in nets:
+            dry = [line(k) for k in net if len(pool[k][1]) >= 2] if built and not wets[net[0]] else []
+            if dry and any(_crossings_by(dry, built)):
+                out.update(dict.fromkeys(net, True))
+        return out
 
     def _chain_pins(self, comp, pool, ground):
         """{key: (start, end)}: the floor height (this frame's z, NaN at a portal) at each end of the chain comp's parts
