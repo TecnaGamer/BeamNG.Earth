@@ -15,11 +15,11 @@ Working notes for moving the world server to Rust and removing Python. Written w
 
 ## Progress
 
-As of 2026-12-30, 06:59 UTC.
+As of 2026-12-30, 07:33 UTC.
 
 - **In `dev`:** #2120 and #2224. The native server is in the repository; no release contains it.
-- **Draft #2396** (`batch/native-stack`) puts ten reviewed drafts into one: #2227, #2229, #2231, #2234, #2237, #2253, #2267, #2270, #2271 and #2379, with the fixes from their review. It is on `dev` with native 735. The native gate (1,462 tests) and the comparison with the Python server pass on Linux; GitHub's checks are running.
-- **Draft #2397**: a terrain request whose place was left is no longer logged as a failure. This is for today's server. GitHub's checks are running.
+- **Draft #2396** (`batch/native-stack`) puts ten reviewed drafts into one: #2227, #2229, #2231, #2234, #2237, #2253, #2267, #2270, #2271 and #2379, with the fixes from their review. It is on `dev` with native 735. The native gate (1,462 tests) and the comparison with the Python server pass on Linux; GitHub's checks are green on Linux and Windows.
+- **Draft #2397**: a terrain request whose place was left is no longer logged as a failure. This is for today's server. GitHub's checks are green on Linux and Windows.
 - **Not in #2396, still drafts of their own:** #2300, #2302 and #2315.
 - **Local only:** two repairs of the elevation download, needed before anybody turns it on.
 
