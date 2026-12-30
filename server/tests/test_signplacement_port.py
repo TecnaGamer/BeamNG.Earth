@@ -165,7 +165,9 @@ class PavementPortTest(Compare):
             cell = self.cells(rng, lat, lon)
             contexts = [], []
             for calls, module in zip(contexts, (old('signroads'), signroads)):
-                calls.append(module.Context(lambda key, calls=calls: calls.append(tuple(key)) or cell(key)))
+                own = {}        # (each side its own cells: signroads keeps a cell's rows on its features)
+                calls.append(module.Context(lambda key, calls=calls, own=own: calls.append(tuple(key)) or own.setdefault(
+                    tuple(key), copy.deepcopy(cell(key)))))
             for n in (0, 1, 2, 30, 2):
                 points = np.c_[lon + rng.uniform(-.02, .02, n), lat + rng.uniform(-.02, .02, n)]
                 got = []
