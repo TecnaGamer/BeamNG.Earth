@@ -1102,32 +1102,6 @@ mod tests {
     }
 
     #[test]
-    fn a_river_s_wider_spot_is_no_pond() {
-        // round 7's review: a river of 0.08 water a cell, over the whole grid, with a spot of eight cells of 0.24 and more in
-        // it, was a pond there: closed at the second level of POND_LEVELS, 0.6 water in its fullest cells. Where such water
-        // goes on one way alone, ends within POND_PASSED.0 cells, or comes back to the spot, or with a cell of 0.8 in it, it
-        // is a pond as before
-        let river = |up: usize, down: usize, top: u8, back: bool| Array2::from_shape_fn((181, 181), |(j, i)| match (j, i) {
-            (89 | 90, 90) => top,
-            (87..=94, 90) => 60,
-            (j, 90) if j + up >= 87 && j <= 94 + down => 20,
-            (77 | 104, 91..=100) | (77..=104, 100) if back => 20,
-            _ => 0,
-        });
-        let far = POND_PASSED.0;
-        for (up, down, top, back, body) in [(100, 100, 150, false, 7), (far, far, 150, false, 7), (100, 100, 199, false, 7), (100, 100, 200, false, 200),
-                                            (100, 0, 150, false, 150), (100, far - 1, 150, false, 150), (100, 100, 150, true, 150), (0, 0, 150, false, 150)] {
-            let got = grids(&river(up, down, top, back)).body[(90, 90)];
-            assert!(if body == 7 { got < 75 } else { got == body }, "{up} {down} {top} {back}: {got}");
-        }
-        // (three waters pass it as two do; two that touch beside it are one)
-        let v = Array2::from_shape_fn((181, 181), |(j, i)| match (j, i) { (90, 89..=91) => 150, (90, _) | (91.., 90) => 20, _ => 0 });
-        assert!(grids(&v).body[(90, 90)] < 75);
-        let v = Array2::from_shape_fn((181, 181), |(j, i)| match (j, i) { (90, 90) => 150, (..=89, 90 | 91) => 20, _ => 0 });
-        assert_eq!(grids(&v).body[(90, 90)], 150);
-    }
-
-    #[test]
     fn the_box_of_a_bay() {
         // a wide lake to the grid's edge, a sound of 0.4 water off it, a cell wide: no arm (ARM_SHARE), a river's share by its
         // 3 x 3 cells. Of 16 cells it is the lake's to its end (round 7's pictures: such sounds between the islands of frozen

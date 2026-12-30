@@ -1713,8 +1713,7 @@ position; vehicles see water they drive into, but not water that appears around 
   Far photos have no water map, so the pack also decides what is still water at all (`snowlook.rs` `WaterShare`): 3 x 3
   cells at least 0.3 to 0.5 water, a wide lake's arms (cells at least half water), ponds (water that touches no other
   within 8 x 8 cells of 445 m; the fuller a body's fullest cell, the more of a link to the next one counts as none,
-  `POND_LEVELS`; but a wider spot of a narrow river is none: two or more waters that touch it go on 16 cells past it and no
-  cell of it is four fifths full, `POND_PASSED`), a wide lake's bays and the sounds between its islands (enclosed water beside the lake or an arm, within
+  `POND_LEVELS`), a wide lake's bays and the sounds between its islands (enclosed water beside the lake or an arm, within
   16 x 16 cells, `BAY_LEVELS`, `BAY_CELLS`: with 8 the sounds stood black in a frozen lake; from 20 on reaches of rivers
   turn to ice), and whole lakes however narrow: water enclosed within 64 x 64 cells whose cells are mostly full
   (`WHOLE_CELLS`, `WHOLE_FULL`; a piece JRC cuts
@@ -1735,9 +1734,12 @@ position; vehicles see water they drive into, but not water that appears around 
   be: no texture is without the window its neighbour has. The widest any asks for is 1968 cells, the most 390 x 1508
   (`WATER_WIDE_MAX` is past that; `test_no_texture_is_without_its_window` asks for every level, zoom and latitude). It is
   read and summed a part at a time (`WATER_PART`), its rows cut to the pack's own, 80 north to the equator, before anything is
-  read; a texture past those has no window and reads nothing, no heights for its woods either. Where a part cannot be read (no
-  data there, as the sea has) the texture is not kept, and what the server knows of the lakes in its box (`_lakes`, which
-  tells `look_changes` what a new frost draws again) stays as the last whole read left it, or not known: all the ice counts.
+  read; a texture past those has no window and reads nothing, no heights for its woods either. So north of 80 N a texture goes
+  by the photo's own water, where it had "no data, so sea" before: an inland lake there can freeze. The first window of a
+  global tile of zoom 4 can read up to 272 shards of the pack (430 ms and 48 MB on a made-up one), only for anchors very far
+  north. Where a part cannot be read (no data there, as the sea has) the texture is not kept, and what the server knows of the
+  lakes in its box (`_lakes`, which tells `look_changes` what a new frost draws again) stays as the last whole read left it, or
+  not known: all the ice counts.
   **One rule** (`pack_water`, `water_split`): a texel is asked once how far it is water, and its body how far it is still;
   what of the water is frozen is ice, the rest of it open, the rest of the texel land. Two tests, a loose one for open
   water and a strict one for ice, had left all between them dark: rings at the shores, cuts across bays, lines on photo
@@ -1776,10 +1778,13 @@ position; vehicles see water they drive into, but not water that appears around 
   stays dark; a narrow lake or reservoir longer than 28 km, or one the pack shows with few full cells, can still be
   frozen in part (evenly, from reach to reach); and a river whose own 3 x 3 cells are 0.3 to 0.5 water or more (reaches
   wider than about half a kilometre: the lower Danube, the Mississippi at St. Louis) or a fjord counts as still water, wholly or
-  partly, as may a short piece of a river that JRC shows full and cut off at both ends, one of up to 16 cells (7 km north
-  to south) between two such wide reaches, or a spot of up to 8 cells with one at least four fifths full between thinner
-  reaches (without that bound, in 104 windows, 71 cells of rivers thaw and 53 of lakes and lake chains with them). Counting every cell within two of a wide body as its shore was tried
-  and dropped: it froze the Rhine at Cologne and the Danube at Vienna. A pack of the same JRC data at about 55 m would
+  partly, as may a short piece of a river that JRC shows full and cut off at both ends, or one of up to 16 cells (7 km north
+  to south) between two such wide reaches. A narrow river's wider spot that is closed at one of `POND_LEVELS`' thresholds is a
+  pond there and can freeze in the coarser steps (seen at k = 2, not at 1). A rule against it (no pond where two or more waters
+  go on 16 cells past it and no cell of it is 0.8 full) was built and taken out: over seven whole regions of the real pack it
+  thawed 398 spots at k = 1 (Canada 234, Great Lakes and Quebec 92, Alaska 38, Nordic 25) and 180 at k = 2, most of the 45
+  looked at real lakes of 0.4 to 3 km on a stream or in a chain of lakes, and the river it was made for froze at k = 2 only.
+  Counting every cell within two of a wide body as its shore was tried and dropped: it froze the Rhine at Cologne and the Danube at Vienna. A pack of the same JRC data at about 55 m would
   place the shores; it is not built. The sea and other rivers stay open, and so does a lake where no snow lies. The snow
   pack's rows have no lake ice yet (six columns: read as open). A texture's key has only the ice it can show
   (`snowcover._look_of`): none for a texture without a water mask and without a lake in the water share pack

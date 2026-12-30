@@ -76,9 +76,6 @@ const FADE_SHARE: f64 = 0.1;
 /// sees a stream; twice the ponds.) Ice from PACK_LAKE's share in the fullest cell.
 const POND_LEVELS: [(f64, f64); 4] = [(0.04, 0.0), (0.1, 0.6), (0.3, 0.82), (0.5, 0.9)];
 const POND_CELLS: usize = 8;
-/// ... but not where water of the first level goes on from it this many cells two ways or more and no cell of it has this
-/// share (WaterShare::passed): a wider spot of a narrow river, between two thinner ones, is no pond.
-const POND_PASSED: (usize, f64) = (16, 0.8);
 /// ... and a whole lake however narrow it is: water enclosed at one of the first WHOLE_LEVELS of these shares within a box
 /// of WHOLE_CELLS a side (28 km north to south), if of its cells with at least WHOLE_WET water enough have at least each of
 /// these shares: so many twentieths of them. A lake a few hundred metres wide is mostly full cells (Weissensee: half of them half
@@ -668,7 +665,6 @@ fn most(mut a: Array2<u8>, b: &Array2<u8>) -> Array2<u8> {
 struct Bodies {
     runs: Vec<(usize, usize, usize)>,   // the cells from .0 to before .1 (the grid's rows one after the other) are body .2's
     sides: Vec<usize>,                  // of each body: its box's longer side
-    boxes: Vec<[usize; 4]>,             // ... and that box: (row, column) of its least and its greatest cell
 }
 
 /// What goes from one cell to another goes only through water that joins them (carry, along's box, bodies), but for the
@@ -856,60 +852,23 @@ impl WaterShare {
             let found = WaterShare::bodies(own, v.dim(), least(share, scale), most);
             // (of each body: its greatest share, its cells of WHOLE_WET, those of them of each of WHOLE_FULL)
             let mut have = vec![(0u8, 0usize, [0usize; WHOLE_FULL.len()]); found.sides.len()];
-            let mut first = vec![usize::MAX; found.sides.len()];
             for &(from, to, b) in &found.runs {
-                first[b] = first[b].min(from);
                 for &x in &own[from..to] {
                     have[b].0 = have[b].0.max(x);
                     have[b].1 += (x >= some) as usize;
                     have[b].2.iter_mut().zip(full_of).for_each(|(n, t)| *n += (x >= t) as usize);
                 }
             }
-            let ice: Vec<bool> = (0..have.len()).map(|b| {
+            for &(from, to, b) in &found.runs {
                 let (top, wet, of) = have[b];
+                let pond = found.sides[b] <= POND_CELLS && top >= least(full, scale);
                 let whole = k < WHOLE_LEVELS && wet > 0 && WHOLE_FULL.iter().zip(of).all(|(&(_, part), n)| 20 * n >= part * wet);
-                // (of the first level's nothing goes on; one within a body of a level before has its ice)
-                whole || found.sides[b] <= POND_CELLS && top >= least(full, scale) && out[first[b]] < top
-                    && (k == 0 || top >= least(POND_PASSED.1, scale) || !WaterShare::passed(v, found.boxes[b], first[b], least(share, scale), scale))
-            }).collect();
-            for &(from, to, b) in found.runs.iter().filter(|r| ice[r.2]) {
-                out[from..to].iter_mut().for_each(|x| *x = (*x).max(have[b].0));
+                if pond || whole {
+                    out[from..to].iter_mut().for_each(|x| *x = (*x).max(top));
+                }
             }
         }
         Array2::from_shape_vec(v.dim(), out).expect("the grid's size")
-    }
-
-    /// Whether water passes a body (its box; its first cell; the share its cells have): two or more waters of the first of
-    /// POND_LEVELS that touch it, and each other only through it, go on POND_PASSED.0 cells past its box, or to the grid's edge.
-    fn passed(v: &Array2<u8>, [j0, i0, j1, i1]: [usize; 4], first: usize, share: u8, scale: f64) -> bool {
-        let (nj, ni) = v.dim();
-        let far = POND_PASSED.0;
-        let (top, west) = (j0.saturating_sub(far), i0.saturating_sub(far));
-        let mut left = v.slice(s![top..(j1 + far + 1).min(nj), west..(i1 + far + 1).min(ni)]).to_owned();
-        let size = left.dim();
-        // (takes the water at q out: its cells; whether it comes to the box's edge)
-        let mut take = |q: (usize, usize), least: u8| {
-            let (mut cells, mut edge, mut k) = (Vec::new(), false, 0);
-            if left[q] >= least {
-                left[q] = 0;
-                cells.push(q);
-            }
-            while k < cells.len() {
-                let q: (usize, usize) = cells[k];
-                edge |= q.0 == 0 || q.1 == 0 || q.0 + 1 == size.0 || q.1 + 1 == size.1;
-                for c in around(q, size) {
-                    if left[c] >= least {
-                        left[c] = 0;
-                        cells.push(c);
-                    }
-                }
-                k += 1;
-            }
-            (cells, edge)
-        };
-        let own = take((first / ni - top, first % ni - west), share.max(1)).0;
-        let low = least(POND_LEVELS[0].0, scale).max(1);
-        own.iter().flat_map(|&q| around(q, size)).filter(|&q| take(q, low).1).take(2).count() == 2
     }
 
     /// The wide lakes and their arms (WaterShare::arms) with their bays: the enclosed water of BAY_LEVELS without the lakes'
@@ -975,7 +934,7 @@ impl WaterShare {
             let a = &mut boxes[r];
             *a = [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])];
         }
-        let mut found = Bodies { runs: Vec::new(), sides: Vec::new(), boxes: Vec::new() };
+        let mut found = Bodies { runs: Vec::new(), sides: Vec::new() };
         let mut names = vec![usize::MAX; runs.len()];
         for (k, &(from, to)) in runs.iter().enumerate() {
             let r = root(&mut of, k);
@@ -987,7 +946,6 @@ impl WaterShare {
             if names[r] == usize::MAX {
                 names[r] = found.sides.len();
                 found.sides.push(side);
-                found.boxes.push(boxes[r]);
             }
             found.runs.push((from, to, names[r]));
         }
