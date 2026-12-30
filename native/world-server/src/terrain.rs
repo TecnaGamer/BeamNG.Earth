@@ -2,6 +2,8 @@
 //! The caller owns staging, atomic publication and Windows retry policy.
 use std::io::{self, Write};
 pub mod anchor;
+#[path = "../../earthfast/src/farpvs/camera.rs"]
+pub mod camera;
 pub mod cover;
 pub mod fold;
 pub mod lattice;

@@ -141,6 +141,7 @@ fn far_pvs_tables<'py>(
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("FAR_VISIBILITY_ABI", 1)?;
+    super::camera_api::register(m)?;
     m.add_function(wrap_pyfunction!(far_pvs_raster, m)?)?;
     m.add_function(wrap_pyfunction!(far_pvs_reachable, m)?)?;
     m.add_function(wrap_pyfunction!(far_pvs_ground, m)?)?;

@@ -14548,14 +14548,12 @@ class Connection:
         x, y = self.view_focus              # (the camera's place when it is away from the car)
         g = field.rings.ground_hi(x, y)
         eye = self.eye_now
-        cls = farpvsmod.eye_class_for(eye - g) if g is not None else None
+        p = self.pvs
+        previous = p.eye_class if p is not None and p.aid == anchor.id else None
+        cls = farpvsmod.eye_class_for(eye - g, previous) if g is not None else None
         if cls is None:
             self._pvs_drop()                # (flying, or past the rings: everything visible)
             return
-        p = self.pvs
-        if p is not None and p.aid == anchor.id and p.eye_class > cls and \
-                eye - g > farpvsmod.EYE_CLASSES[cls] / 2:
-            cls = p.eye_class               # (down a class only well under it: a camera bobbing at the line)
         if self.pvs is not None and not self.pvs.valid_at(anchor.id, x, y, eye):
             self._pvs_drop()
         cx, cy, half = farpvsmod.region(x, y, *self.vel)
@@ -14604,9 +14602,7 @@ class Connection:
             h, fov = float(c.get("h") or 0.0), float(c.get("fovDeg") or 60.0)
         except (TypeError, ValueError):
             h, fov = 0.0, 60.0
-        ppr = h / (2 * dmath.tan(math.radians(fov) / 2)) if h > 0 and 1.0 < fov < 170.0 else 0.0
-        ppr = max(ppr, farpvsmod.PPR_MIN)
-        return 2.0 ** (math.ceil(dmath.log2(ppr) * 2) / 2)
+        return fast._ef.far_pvs_ppr(h, fov, farpvsmod.PPR_MIN)
 
     def _pvs_drop(self):
         if self.pvs is not None:
@@ -15813,6 +15809,7 @@ def run(ap, args):
         fast.far_owner_api()
         import bridgetypes
         bridgetypes.supports_api("the world server")    # (without it every bridge stood without its piers)
+        farpvsmod.require_camera()
         import threedmr                     # (binds its kernels)
         fast.model_shape_api(threedmr)
         fast.model_yaw_api(threedmr)
