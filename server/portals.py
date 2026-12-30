@@ -11,14 +11,21 @@ structure(): the mesh pieces of one mouth for roadmesh.tunnel.
 The ground is the tile's own (the graded ground the terrain shows); nothing here changes a tunnel's floor, sections
 or holes. BNE_PORTALS=0: the old portal face (one frame round the opening).
 """
+import functools
+import logging
 import os
 
 import numpy as np
 
 import fast
 import dnp
+import revisit
 
 ON = os.environ.get("BNE_PORTALS", "1") != "0"
+NORWAY_ROCK_ON = revisit.switch_on("BNE_NORWAY_ROCK_PORTALS")     # (off by default; PR #1622)
+NORWAY_ROCK_VERSION = 1     # (in the keys while on, rock_identity: bumped when its rule or look changes)
+NORWAY_ROCK_ABI = 1         # portal.rs' portal_style_no
+BARE_ROCK = 4
 # BNE_TUNNEL_ROAD_OVER (the Revamped roads setting, off by default): a road crossing over a mouth keeps its surface:
 # the headwall's top under each column a crossing road covers no higher than that road (fit's "cap", capped()), not a
 # parapet standing across its lanes (the user's report 72, 2026-11-17: Atlanta Motor Speedway's infield tunnel, the
@@ -90,6 +97,7 @@ MAJOR = {"motorway", "motorway_link", "trunk", "trunk_link", "primary", "primary
 #   entrance survey of 2026-11-12 found raked concrete hoods at 5 of its 8 mountain mouths whatever the road, Loibl,
 #   Laerdal, Kilbotn, Lantos, Damsgard; masonry only at old ones, Malibu Canyon, the N85, Central Park's arches)
 # 3 a low arch (an underpass, a park's transverse): a ring a hand deep in a wall with a parapet, its foot at the floor
+# 4 a compact bare-rock headwall with no projecting collar or parapet
 # (the hoods: the structure one sees is the hood standing 2 - 4 m out of the slope, the headwall behind it a low ring;
 # the first cut, a 0.9 m hood in a headwall 1.8 m over the crown and 3 m beside the opening, read as a flat slab next
 # to the Kilbotn / Laerdal photos, 2026-11-12)
@@ -98,9 +106,10 @@ LOOKS = {
     1: (0.25, 0.0, 0.5, 0.6, 1.0, 0.9, 2.5, 1.0, 1.0, 0.5, 0.0, 0.6),
     2: (1.5, 2.0, 0.45, 0.6, 0.3, 0.5, 1.0, 1.0, 0.7, 0.5, 0.3, 0.5),
     3: (0.15, 0.0, 0.4, 0.5, 0.9, 0.6, 2.5, 0.3, 0.9, 0.45, 0.0, 0.6),
+    BARE_ROCK: (0.0, 0.0, 0.0, 0.6, 0.0, 0.5, 0.8, 1.0, 0.7, 0.5, 0.3, 0.5),
 }
 HOOD_FACE = 0.6             # the hill's face: the ground over the floor this share of the opening's height
-LOOK_SIDE = {0: 2.2, 1: FACE_SIDE, 2: 2.0, 3: FACE_SIDE}    # m of headwall beside the opening at most, per look
+LOOK_SIDE = {0: 2.2, 1: FACE_SIDE, 2: 2.0, 3: FACE_SIDE, BARE_ROCK: 2.0}    # m beside the opening at most
 
 
 def _others(roads, cells, frame, parts):
@@ -229,6 +238,44 @@ def _through(lines, p, reach):
         if float(dnp.hypot(*(a + t[:, None] * d - p).T).min()) < reach:
             own.add(k)
     return own
+
+
+@functools.lru_cache(maxsize=1)
+def _rock_kernel():
+    """Has the native module portal_style_no? Without it the option is left off, said once."""
+    try:
+        fast.require(0, "Norway's bare-rock tunnel mouths")
+        fast.require_abi("NORWAY_ROCK_ABI", NORWAY_ROCK_ABI, "Norway's bare-rock tunnel mouths")
+    except fast.NativeMissing as exc:
+        logging.getLogger("earthd.portals").error("BNE_NORWAY_ROCK_PORTALS is left off: %s", exc)
+        return False
+    return True
+
+
+def rock_identity():
+    """MapData.versions()' entry while Norway's bare-rock mouths are built (their rule and the border data that says
+    where Norway is), else None."""
+    if not NORWAY_ROCK_ON or not _rock_kernel():
+        return None
+    import countrybounds
+    return NORWAY_ROCK_VERSION, countrybounds.signature()
+
+
+def _norway_style(st, frame, chunk, end, cap, th, rise, near_cover):
+    e = int(end["at"] != 0)
+    if (st != 2 or frame is None or cap is not None
+            or (chunk.get("cap_m") or (None, None))[e] is not None or chunk.get("uw_cover")
+            or chunk.get("tube_only") or min(end["sides"]) < LOOK_SIDE[BARE_ROCK]):
+        return st
+    lat, lon, _ = frame.enu_to_geodetic(*end["p"], 0.0)
+    if 57 <= lat <= 72 and 3 <= lon <= 33:
+        import countrybounds
+        border = countrybounds.bundled()
+        if isinstance(border, countrybounds.Absent):    # (not there yet: the usual mouth, in a build not kept)
+            revisit.fault(here=True)
+        elif border.at(lat, lon) == "NO" and _rock_kernel():
+            return int(fast._ef.portal_style_no(st, th, rise, near_cover, float(chunk.get("tunnel_len", 0.0))))
+    return st
 
 
 def fit(roads, tunnels, cells, chunks, parts):
@@ -423,6 +470,13 @@ def fit(roads, tunnels, cells, chunks, parts):
                 if st2 != st:
                     st = st2
                     fxs, lface, lcap = with_lanes(st)
+            if NORWAY_ROCK_ON and th >= roadmesh.TUNNEL_H - 0.05:
+                rock = _norway_style(st, getattr(tunnels, "frame", None), c, en, lcap, th, rise,
+                                     float(rows[0][nx // 2] - zf))
+                if rock != st:      # (its wall stands at the mouth, not back at the hill's face: the lanes over it there)
+                    at_mouth = with_lanes(rock) if en["lane"] else (fxs, lface, lcap)
+                    if at_mouth[2] is None:     # (a lane over the mouth keeps the usual look, as a road's cap does)
+                        st, (fxs, lface, lcap) = rock, at_mouth
             face, cap = lface, lcap
             r2 = lambda v: [round(float(x), 2) for x in v]      # noqa: E731
             fits.append({"st": st, "fx": r2(fxs), "fg": r2(face), "ws": list(WING_S),
@@ -438,6 +492,10 @@ def fit(roads, tunnels, cells, chunks, parts):
 
 def _look(fitd, low):
     return 3 if low else int(fitd["st"])
+
+
+def bare_rock(fitd, low=False):
+    return _look(fitd, low) == BARE_ROCK
 
 
 def capped(fitd, th, low=False):

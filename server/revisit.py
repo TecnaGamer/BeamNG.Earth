@@ -520,6 +520,7 @@ NOT_SWITCHES = ("BNE_CW_BUDGET_S",  # retired wall-clock solver budget
                 "BNE_LANGUAGE",             # (PR #1484: the launcher's interface language, forwarded to the server; no world output)
                 "BNE_NVDB_MARKINGS",        # road tile content keys include it only in Norway
                 "BNE_NVDB_SIGNS",           # keyed only for Norwegian sign tiles
+                "BNE_NVDB_WIDTHS_PERIOD",   # (the server's to its workers: in MapData.versions()' "nvdb_widths")
                 "BNE_PHOTO_SURFACE",        # (retired 2026-11-26: a player's old setting is ignored, the default's keys)
                 "BNE_ROADSYS_TUNNELS",      # (retired 2026-12-03, tq259 round 14: the record-built tunnels are removed;
                                             # nothing reads it, a leftover value keys as unset: the default's items)
@@ -590,7 +591,7 @@ UNKEYED_VALUES = {"BNE_ROADSYS": ("", "off", "shadow"), "BNE_ROADSYS_AREAS": (""
 # on its own keys with the record off, 2026-11-26)
 ON_VALUES = ("on", "1", "true", "yes")
 OFF_VALUES = ("", "off", "0", "false", "no")
-ON_ONLY = ("BNE_MT_ENDPOINT", "BNE_MAPPED_FOOTPATHS")
+ON_ONLY = ("BNE_MT_ENDPOINT", "BNE_MAPPED_FOOTPATHS", "BNE_NVDB_WIDTHS", "BNE_NORWAY_ROCK_PORTALS")
 # The elevation's endpoint session (tq187): earthd's start sets BNE_MT_ENDPOINT (a token of its own) before any worker starts when the
 # project's binding of Mapterhorn's regional archives is definitively absent (mtarchive.endpoint_session: its file 404 or
 # invalid, none on disk). The live tile endpoint, whose release is unknown, then serves the deeper tiles as complete

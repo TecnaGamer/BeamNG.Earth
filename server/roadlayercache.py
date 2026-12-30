@@ -92,7 +92,7 @@ def encode(f):
     # (not kept, not refused: _bnge_joinev / _bnge_ctx, the decode's join evidence and lane-section context for the
     # decision archive, tq557 D3 S3/S4: a restored layer has none, its archive lookups miss)
     extra = set(f.__dict__) - set(FIELDS) - set(STATE) - set(MEMOS) - {"_bnge_gradesep", "_bnge_neighbours", "_bnge_cell",
-                                                                       "_bnge_joinev", "_bnge_ctx"}
+                                                                       "_bnge_joinev", "_bnge_ctx", "_nvdb_width_source"}
     if extra:
         raise Unkept("state " + ",".join(sorted(extra)))
     arrays, objs = {}, {}

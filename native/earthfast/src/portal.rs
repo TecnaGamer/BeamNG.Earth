@@ -462,6 +462,16 @@ pub fn portal_style(major: bool, th: f64, rise: f64, sides: f64,
     style(major, th, rise, sides)
 }
 
+/// A minor Norwegian bore can meet the hillside at its own mouth without a hood.
+#[pyfunction]
+pub fn portal_style_no(style: i64, th: f64, rise: f64, near_cover: f64, length: f64) -> i64 {
+    if style == 2 && th >= 6.0 && rise >= th + 2.0 && near_cover >= th + 0.8 && length >= 80.0 {
+        4
+    } else {
+        style
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
