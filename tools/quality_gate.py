@@ -52,6 +52,7 @@ MODULES = (
     "test_colormatch_port", "test_demsample_port", "test_launchwaits_port", "test_sessionpins_port",
     "test_exit_network", "test_manifestfreeze", "test_pagesdata", "test_cippins",
     "test_bakepack_port", "test_windturbines_port", "test_windturbines", "test_windturbines_global", "test_stale_refresh",
+    "test_smoothroads", "test_part_keys", "test_decisions",
 )
 
 

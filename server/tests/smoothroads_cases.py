@@ -1386,7 +1386,7 @@ g_.bridge_chain, g_.bridge_chain_ends_free, g_.bridge_lifts = (lambda ln, bs: []
 
 
 class Tables:
-    asked, lock, roads = None, threading.Lock(), None
+    asked, lock, roads, frame = None, threading.Lock(), None, Frame()
 
     def _cell_enu_calc(self, k, ground):
         """a cell's first road is a bridge, the others lie on the ground"""
@@ -1414,7 +1414,7 @@ class Tables:
         return len(tab[0]), sys.modules["fast"]._ef.plan_bridges_joined(bridges, bridge, bridge[[0, -1]], 0.75)
 
 
-g_.Tables = Tables
+g_.Tables, earths_ = Tables, Tables._cell_enu_calc
 fx._copies()
 one, two, short_ = line((0, 0), (0, 50)), line((0, 0), (50, 0)), line((0, 0), (0, 9))
 cs = [dict(ground=[(one, 4.0, "tertiary"), (two, 5.0, "tertiary")]), dict(ground=[(one.copy(), 4.0, "tertiary")])]
@@ -1434,11 +1434,44 @@ check("what a line is stays known as long as its cell is there", known() and len
 for k in range(4):
     del read_[k]
 read_.update((k, many._cell_enu_calc(k, True)) for k in range(6, 12))
-check("and is forgotten with it", known() and len(many._smoothroads_whose) == 8 * 3 and len(many._smoothroads_lines) == 8)
-again_ = many._cell_enu_calc(11, True)
-check("a bridge that two cells hold is one line in both, however many were read", again_["bridges"][0] is read_[11]["bridges"][0] and
-      again_["ground"][0][0] is not read_[11]["ground"][0][0])
+check("and is forgotten with it", known() and len(many._smoothroads_whose) <= 8 * 3 + 1)      # (+ the one its home keeps)
 fx.WHOSE_MOST = most_
+
+
+# a bridge that two cells hold, 0.1 mm apart: the copy of the cell its middle lies in, whichever cell is read first
+class Twins(Tables):
+    """cells of CELL m along x; a bridge 50 m either side of the border at CELL, its copy in each cell a little off"""
+    broken = False
+
+    def _cell_enu_calc(self, k, ground):
+        if self.broken and k == self.broken:
+            raise OSError("no such cell")
+        out = earths_(self, k, ground)
+        deck = [line((CELL + self.at - 50 + 1e-4 * k, 0), (CELL + self.at, 0), (CELL + self.at + 50, 0))]
+        return dict(out, bridges=deck, bridge_ids=["shared"], bridge_parts=["0"], bridge_cls=["trunk"], bridge_levels=[1.0], end_of=[0, 0],
+                    ends=np.array([deck[0][0], deck[0][-1]]))
+
+
+def twins(order, at=5.0, broken=False):
+    t = Twins()
+    t.at, t.broken, got = at, broken, {}
+    for k in order:
+        got[k] = t._cell_enu_calc(k, True)
+    return [got[k]["bridges"][0][0, 0] for k in sorted(got)], [got[k]["ends"][0][0] for k in sorted(got)]
+
+
+g_.Tables = Twins
+Twins._ground_table = Tables._ground_table
+Twins._end_lift_raw_calc = Tables._end_lift_raw_calc
+fx._copies()
+by_home = CELL + 5.0 - 50 + 1e-4
+check("two cells' copies of a bridge are its home cell's, in either order", twins([0, 1]) == twins([1, 0]) == ([by_home] * 2, [by_home] * 2))
+check("so is a bridge whose home is the first cell", twins([1, 0], -5.0) == twins([0, 1], -5.0) == ([CELL - 55.0] * 2, [CELL - 55.0] * 2))
+check("a cell read alone has the home's copy too", twins([0]) == ([by_home], [by_home]))
+told_, g_._caught = [], lambda e: told_.append(type(e).__name__)
+check("a home that cannot be read: the cell's own copy, and the error is told", twins([0], broken=1) == ([by_home - 1e-4], [by_home - 1e-4]) and
+      told_ == ["OSError"])
+g_.Tables = Tables
 
 # 11. a bridge over the first metres of another one: Earth asks only for the roads and the rails on the ground
 class Cells:

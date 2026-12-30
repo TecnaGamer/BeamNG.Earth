@@ -498,6 +498,69 @@ def _once(line, bridges):
 
 
 WHOSE_MOST = 200000     # lines known by what they are, before those no longer in use are looked for
+HOMES_MOST = 2048       # map cells whose own copies of their bridges are kept
+
+
+class _Homes:
+    """Of the copies of a bridge the one of the map cell that holds the copy's middle counts, whichever cell is read first: what a cell
+    comes out as depends on the map alone. real: Earth's _cell_enu_calc."""
+
+    def __init__(self, real):
+        self.real, self.kept, self.lock, self.making = real, OrderedDict(), threading.Lock(), {}
+
+    def keep(self, k, c):
+        """{(road, part): line} of cell k as Earth reads it: c"""
+        import numpy as np
+        got = {(f, str(q)): np.array(ln, np.float64) for ln, f, q in zip(c["bridges"], c["bridge_ids"], c["bridge_parts"])}
+        with self.lock:
+            got = self.kept.setdefault(str(k), got)
+            self.kept.move_to_end(str(k))
+            while len(self.kept) > HOMES_MOST:
+                self.kept.popitem(last=False)
+        return got
+
+    def read(self, pl, k, ground):
+        """cell k as Earth reads it, and its bridges' lines (kept only when nothing they are made of was missing)"""
+        import revisit
+        with revisit.scope() as made:
+            c = self.real(pl, k, ground)
+        if made.n or made.lidar:
+            return c, {(f, str(q)): ln for ln, f, q in zip(c["bridges"], c["bridge_ids"], c["bridge_parts"])}
+        return c, self.keep(k, c)
+
+    def of(self, pl, k):
+        """the lines of cell k's own copies"""
+        with self.lock:
+            if str(k) in self.kept:
+                self.kept.move_to_end(str(k))
+                return self.kept[str(k)]
+            one = self.making.setdefault(str(k), threading.Lock())
+        with one:                       # (each cell read by one thread. It asks for no other cell: nobody waits in a ring)
+            with self.lock:
+                got = self.kept.get(str(k))
+            if got is None:
+                got = self.read(pl, k, False)[1]
+        with self.lock:
+            self.making.pop(str(k), None)
+        return got
+
+    def line(self, pl, k, own, name, line):
+        """cell k's bridge name (own: its lines) as its home has it, where that is the same line"""
+        import grading
+        import mapcells
+        import numpy as np
+        s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(line, axis=0).T))]
+        la, lo, _ = pl.frame.enu_to_geodetic(*(np.array([dnp.interp(s[-1] / 2, s, line[:, a])]) for a in (0, 1)), 0.0)
+        home = mapcells.cell_of(float(la[0]), float(lo[0]))
+        if str(home) != str(k):
+            try:
+                own = self.of(pl, home)
+            except Exception as e:      # (the home cannot be read: this cell's copy, and what is built with it is not kept)
+                grading._caught(e)
+                log.debug("smoothroads: the bridges of %s: %s: %s", home, type(e).__name__, e)
+                return line
+        got = own.get(name)
+        return got if got is not None and got.shape == line.shape and np.abs(got - line).max() < COPY_M else line
 
 
 def _copies():
@@ -507,22 +570,18 @@ def _copies():
     real, held = cls._cell_enu_calc, threading.Lock()
 
     def _cell_enu_calc(self, k, ground):
-        c, rows, names = real(self, k, ground), {}, {}
+        homes = self.__dict__.get("_smoothroads_homes") or self.__dict__.setdefault("_smoothroads_homes", _Homes(real))
+        (c, own), rows, names = homes.read(self, k, ground), {}, {}
         for (line, _h, kind), gid, link in zip(c["ground"], c["ground_ids"], c["ground_link"]):
             fid = str(gid[0])[:33]
             rows[id(line)] = weakref.ref(line), names.setdefault(fid, fid), None if link else str(kind)
-        reg, whose = (self.__dict__.setdefault(name, {}) for name in ("_smoothroads_lines", "_smoothroads_whose"))
+        whose = self.__dict__.setdefault("_smoothroads_whose", {})
         for i, (line, fid, part) in enumerate(zip(c["bridges"], c["bridge_ids"], c["bridge_parts"])):
-            kk = (fid, str(part))
-            with held:
-                first = reg[kk]() if kk in reg else None
-                if first is None:
-                    reg[kk] = weakref.ref(line)
-                    continue
-            if first is not line and first.shape == line.shape and np.abs(first - line).max() < COPY_M:
-                c["bridges"][i] = first
+            same = homes.line(self, k, own, (fid, str(part)), line)
+            if same is not line:
+                c["bridges"][i] = same
                 for e in np.flatnonzero(np.asarray(c["end_of"]) == i).tolist():
-                    c["ends"][e] = first[0 if e % 2 == 0 else -1][:2]
+                    c["ends"][e] = same[0 if e % 2 == 0 else -1][:2]
         rows.update((id(line), (weakref.ref(line), str(fid), kind, float(level))) for line, fid, kind, level in zip(
             c["bridges"], c["bridge_ids"], c["bridge_cls"], c["bridge_levels"]))
         with held:
@@ -532,8 +591,6 @@ def _copies():
             if len(whose) > self.__dict__.get("_smoothroads_whose_most", WHOSE_MOST):
                 for i in [i for i, w in whose.items() if w[0]() is None]:
                     del whose[i]
-                for i in [i for i, w in reg.items() if w() is None]:
-                    del reg[i]
                 self._smoothroads_whose_most = max(WHOSE_MOST, 2 * len(whose))
         return c
     cls._cell_enu_calc = _cell_enu_calc
@@ -918,6 +975,7 @@ def _digs():
 def _alone():
     """An unfinished overpass is on the map without its approaches. Its ends stay on the ground and the deck lies across the
     carriageway. Such a deck, no road at either end and no other deck joined, is lifted whole to the clearance it needs."""
+    import grading
     import numpy as np
     import roads
     cls = next(c for c in vars(roads).values() if isinstance(c, type) and "_solve" in vars(c) and "_landing_ground" in vars(c))
@@ -954,6 +1012,7 @@ def _alone():
             if 0.3 < up < 12.0:
                 return [z + up]
         except Exception as e:
+            grading._caught(e)
             log.warning("smoothroads: a bridge without roads: %s: %s", type(e).__name__, e)
         return out
     cls._solve = _solve
@@ -2725,6 +2784,7 @@ def _keeps():
     bridge went down with it onto the streets it had been solved to clear. And a motorway's bridge gets its joint height after the
     others round it were solved. So once all of it is done, a bridge too low over a road or another bridge rises there, as far as
     the way to its ends (or to where it lies against another) lets it."""
+    import grading
     import numpy as np
     import roads
     cls = next(c for c in vars(roads).values() if isinstance(c, type) and "_solve" in vars(c) and "_landing_ground" in vars(c))
@@ -2796,6 +2856,7 @@ def _keeps():
             new = welded(*got[:2], lines, new, measured)
             return welded(*got[:2], lines, lifted(got, lines, zs, new, specs, measured), measured)
         except Exception as e:
+            grading._caught(e)
             log.debug("smoothroads: a bridge's last look: %s: %s", type(e).__name__, e)
             return new
 
@@ -3250,6 +3311,7 @@ def _roofs():
     """How much ground lies over a tunnel was read on the bare relief. Under a ramp raised since, a passage stayed the open road it was
     taken for on flat ground, and the ramp's embankment stood across it: a wall. The ramp counts as the ground over it there; its floor
     lies as it did."""
+    import grading
     import numpy as np
     import roads
     cls = roads.TunnelProfiles
@@ -3307,6 +3369,7 @@ def _roofs():
         try:
             _who.roofs = ramps(self, comp, pool, ground)
         except Exception as e:
+            grading._caught(e)
             log.debug("smoothroads: the ramps over a tunnel: %s: %s", type(e).__name__, e)
         try:
             return solve(self, comp, pool, ground)
@@ -3905,11 +3968,13 @@ def _gates():
             for n, e in beside(plans):
                 js.abut[n, e] = 1           # (as a bridge's end: snapped to nothing)
         except Exception as e:
+            grading._caught(e)
             log.debug("smoothroads: mouths: %s: %s", type(e).__name__, e)
         try:
             for n, e, m in passing(plans, 0.0):
                 js.xy[js.off[n]:js.off[n + 1]] = short(plans[n], e, m)
         except Exception as e:
+            grading._caught(e)
             log.debug("smoothroads: past a bridge's end: %s: %s", type(e).__name__, e)
         return js
 
@@ -3961,17 +4026,20 @@ def _gates():
                 bases[n] = np.array(bases[n], np.float64)
                 bases[n][e] = np.nan        # (it ties an end to the roads whose own ground is near its own there: to none)
         except Exception as e:
+            grading._caught(e)
             log.debug("smoothroads: mouths: %s: %s", type(e).__name__, e)
         try:
             by = {n: copy.copy(plans[n]) for n, _e, _m in passing(plans, grading.GUARD_REACH_M)}
             for n, e, m in passing(plans, grading.GUARD_REACH_M) if by else ():
                 by[n].xy = short(by[n], e, m)
         except Exception as e:
+            grading._caught(e)
             by = {}
             log.debug("smoothroads: past a bridge's end: %s: %s", type(e).__name__, e)
         try:
             more = _beyond(*_who.cell[:2], plans, specs, bases)
         except Exception as e:
+            grading._caught(e)
             more = []
             log.debug("smoothroads: roads past the cell: %s: %s", type(e).__name__, e)
         got = guard([by.get(n, p) for n, p in enumerate(plans)] + [p for p, _sp in more], list(specs) + [sp for _p, sp in more],
