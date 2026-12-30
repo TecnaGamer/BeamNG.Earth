@@ -7,6 +7,14 @@
 "title": "beamngEarth.controls.trafficStylesWindow.title",
 "desc": "beamngEarth.controls.trafficStylesWindow.desc"
 },
+"beamngEarth_winterGripWindow": {
+"cat": "gameplay",
+"order": 93,
+"ctx": "tlua",
+"onDown": "if beamngEarth_wintergrip then beamngEarth_wintergrip.toggleWindow() elseif beamngEarth_settings then beamngEarth_settings.winterGripOff() end",
+"title": "beamngEarth.controls.winterGripWindow.title",
+"desc": "beamngEarth.controls.winterGripWindow.desc"
+},
 "beamngEarth_devToggle": {
 "cat": "debug",
 "order": 90,

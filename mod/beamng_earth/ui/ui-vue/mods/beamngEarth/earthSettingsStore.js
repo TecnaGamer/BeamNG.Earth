@@ -269,6 +269,8 @@ export const settingsSchema = [
         note: RESTART_NOTE, showIf: c => parentOn(c, "expWinter") },  // (Winter off: not in effect, hidden; the choice kept)
       // (Lua only, applied at once: no restart)
       { id: "trafficStyles", type: "bool", default: false, name: "settings.item.trafficStyles.name", desc: "settings.item.trafficStyles.desc" },
+      { id: "winterGrip", type: "bool", default: false, name: "settings.item.winterGrip.name", desc: "settings.item.winterGrip.desc",
+        showIf: c => parentOn(c, "expWinter") },
     ],
   },
   {

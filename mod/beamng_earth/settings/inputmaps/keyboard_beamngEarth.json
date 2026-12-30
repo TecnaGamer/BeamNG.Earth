@@ -2,6 +2,7 @@
   "displayName": "Keyboard",
   "bindings":[
     {"control":"ctrl alt d", "action":"beamngEarth_trafficStylesWindow"},
+    {"control":"ctrl alt g", "action":"beamngEarth_winterGripWindow"},
     {"control":"ctrl shift e", "action":"beamngEarth_reportNote"},
     {"control":"ctrl shift y", "action":"beamngEarth_reportBench"},
     {"control":"ctrl alt w", "action":"beamngEarth_wireframe"},

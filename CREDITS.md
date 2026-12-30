@@ -620,6 +620,13 @@ Built in from the add-on Traffic Driver Styles by yungdmize (PR #1620; docs/TRAF
 |---|---|---|---|---|---|
 | OpenStreetMap speed cameras in Russia (`highway=speed_camera`), one Overpass API export (2026-11-29) kept as `mod/beamng_earth/lua/ge/extensions/beamngEarth/trafficstyles/data/cameras_ru.csv` (lat, lon, maxspeed, direction) with the query of the maintainer tool `tools/update_cameras.py`; [notice](mod/beamng_earth/lua/ge/extensions/beamngEarth/trafficstyles/data/NOTICE.md) | OpenStreetMap contributors | traffic slowing for speed cameras, the player's camera warning (`trafficstyles/cameras.lua`; read offline, no requests while playing) | ODbL 1.0 (https://opendatacommons.org/licenses/odbl/1-0/, https://www.openstreetmap.org/copyright): `cameras_ru.csv` is a derived database of OpenStreetMap and is itself available under the ODbL | "© OpenStreetMap contributors" (the styles window, next to the cameras) | branch |
 
+## Winter road details (bundled, off by default)
+
+Built in from the add-on Winter Road Grip by yungdmize (docs/WINTER_ROAD_DETAILS.md). Its textures
+(`mod/beamng_earth/art/beamngEarth/wintergrip/*.png`) are procedural, made by `tools/make_wintergrip_textures.py`; the game's own
+decal textures are used from the player's install, none is copied. Friction figures: Lu 1994 and 1995 and VTI, as tabled in
+Scheibe 2002, WSDOT report WA-RD 551.1.
+
 ## JPEG encoding in the companion server
 
 The native encoder uses libjpeg-turbo 3.1.0 through turbojpeg-sys 1.2.0.
