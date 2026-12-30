@@ -11470,22 +11470,6 @@ def _floor_now(floor, plans):
     return out
 
 
-def _portal_eased(p, arc, z):
-    """The heights z a ramp envelope gives Plan p (arc: its vertices' arc positions), coming down to an end at a tunnel's
-    portal (its mark: _keep_mouth), whose height is the tunnel's: no steeper than BREAK_GRADE, or than the way from the
-    other end takes, and never under the plan as it was. A bridge's ramp 56 m before a portal held the road up to its
-    last vertex, and it fell 2.3 m in 2 m there."""
-    m = getattr(p, "mouth", None)
-    if m is None or not any(m):
-        return z
-    low, was = z, np.asarray(p.z, np.float64)
-    for e, o in ((0, -1), (-1, 0)):
-        if m[e]:
-            d = np.abs(arc - arc[e])
-            low = np.minimum(low, z[e] + max(BREAK_GRADE, float(z[o] - z[e]) / max(float(d[o]), 1e-6)) * d)
-    return np.maximum(low, np.minimum(was, z))
-
-
 def ramp_envelope(plans, specs, seeds, held=(), floor=None, lifted=()):
     """Raise, in place, the plans (fid, Plan) around the raised ones (indices seeds) so no road meets a higher one with a
     step and none climbs to it steeper than RAMP_GRADE. Nodes: road ends within RAMP_NODE_M of each other, and where a
@@ -11708,7 +11692,6 @@ def ramp_envelope(plans, specs, seeds, held=(), floor=None, lifted=()):
         if getattr(p, "rid", None) == int(os.environ.get("BNE_RAMP_DEBUG_RID", "-9")):
             log.debug("grading: ramp envelope rid %s: %s -> %s, nodes %s", p.rid, np.round(np.asarray(p.z), 2).tolist(),
                       np.round(z[i], 2).tolist(), [(k, round(a_, 1), v, k in fixed) for k, a_, v in plan_nodes[i]])
-        z[i] = _portal_eased(p, arcs[i], z[i])
         if np.abs(z[i] - np.asarray(p.z, np.float64)).max() > 0.01:
             np_ = _raised(p, z[i])
             plans[i] = (plans[i][0], np_)

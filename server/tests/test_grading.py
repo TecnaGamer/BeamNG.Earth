@@ -2471,38 +2471,6 @@ class MouthCutTest(unittest.TestCase):
             self.assertIs(q.widen, p.widen)
         self.assertFalse(hasattr(grading._replan(p, p.xy[:1], np.ones(1)), "mouth"))        # (another stretch)
 
-    def test_a_bridges_ramp_comes_down_to_the_portal(self):
-        """A bridge over a trunk road ends 56 m or 100 m before a portal, a trunk street crosses over the tunnel behind
-        it: the bridge's ramp comes down to the road's end at the portal, it does not stop 1 m or more over it."""
-        def ground(la, lo):
-            e, _n, _u = FRAME.geodetic_to_enu(np.asarray(la, np.float64), np.asarray(lo, np.float64), 0.0)
-            return 10.0 + 3.0 * np.clip((np.asarray(e) + 6.0) / 6.0, 0.0, 1.0)
-
-        for gap in (56.0, 100.0):
-            f = features([[(-300, 0), (-gap - 39, 0)], [(-gap - 39, 0), (-gap, 0)], [(-gap, 0), (0, 0)], [(0, 0), (300, 0)],
-                          [(-gap - 19, -300), (-gap - 19, 300)], [(6, -200), (6, 0), (6, 200)]],
-                         ["primary"] * 4 + ["trunk"] * 2,
-                         flags=[(1, "is_bridge", 0.0, 1.0), (3, "is_tunnel", 0.0, 1.0)])
-            _f, plans, _k = grading._Planner(FRAME, FakeMD(f), ground)._make_cell_roads(mapcells.cell_of(LAT, LON))
-            p = next(p for _fid, p in plans if any(getattr(p, "mouth", ())))
-            x, z = np.asarray(p.xy, np.float64)[:, 0], np.asarray(p.z, np.float64)
-            self.assertLess(z[-1], 11.0, "the portal's own height")
-            self.assertGreater(z.max(), 12.5, "(the bridge's ramp is there)")
-            self.assertLess(float(np.abs(np.diff(z) / np.diff(x)).max()), 0.125, gap)
-
-    def test_portal_easing_leaves_the_rest(self):
-        """Nothing changes on a road without a portal's mark, where the ramp is gentle, or under the plan as it was."""
-        arc = np.arange(0.0, 60.0, 10.0)
-        p = grading.Plan(np.c_[arc, 0.0 * arc], np.zeros(6), 5.0, (False, False), None, 4.0)
-        z = np.array([5.0, 5.0, 5.0, 5.0, 5.0, 0.0])
-        self.assertIs(grading._portal_eased(p, arc, z), z)
-        p.mouth = (False, True)
-        np.testing.assert_allclose(grading._portal_eased(p, arc, z), [5.0, 4.8, 3.6, 2.4, 1.2, 0.0])
-        soft = np.array([5.0, 4.0, 3.0, 2.0, 1.0, 0.0])
-        np.testing.assert_allclose(grading._portal_eased(p, arc, soft), soft)
-        p.z = np.array([5.0, 5.0, 5.0, 4.0, 2.0, 0.0])
-        np.testing.assert_allclose(grading._portal_eased(p, arc, z), [5.0, 5.0, 5.0, 4.0, 2.0, 0.0])
-
     def test_a_road_that_follows_a_lowered_one_keeps_its_portal(self):
         """120 m before its portal the road crosses one lowered under a motorway's bridge, and a primary street crosses
         over the tunnel 4 m behind the portal, on the hill: the road's end stays at the portal's height."""
