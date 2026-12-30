@@ -27,9 +27,10 @@ import os
 
 import numpy as np
 
-VERSION = 4                     # 3: the plains' tall groves and open land (PLAINS_MAX_LAT, GROVE_TALL_MAX_M); 4: the
+VERSION = 5                     # 3: the plains' tall groves and open land (PLAINS_MAX_LAT, GROVE_TALL_MAX_M); 4: the
 # windows' bounds on the rows' 0.1 m (no tree drawn at its native height), 2-3 m tops thinned only where they become
-# trees and only bushes of them, the groups of the species rules (tropical, savanna, open twins), outside India as it was
+# trees and only bushes of them, the groups of the species rules (tropical, savanna, open twins), outside India as it was;
+# 5: no stock conifer on the plains (no_conifers)
 # BNE_IN_TREES: on by default; off gives the stock groups (the generic ones), byte for byte. Keyed with the build switches
 # only when off (revisit.KEYED_ONLY_OFF), so a cell built either way is kept apart.
 ON = os.environ.get("BNE_IN_TREES", "on").strip().lower() not in {"off", "false", "0", "no"}
@@ -83,6 +84,7 @@ GROVE_MAX_M = 16.0
 GROVE_TALL_MAX_M = 29.4
 PLAINS_MAX_LAT = 29.0
 EAST_HILLS = (26.7, 87.9)       # north of and east of this (lat, lon): no plains
+PINE_EAST_LON = 89.5            # east of it the north-east, whose hills (Khasi, Naga, Manipur) do have pines
 # species shares by context, in NAMES' order (neem, peepal, mango, gulmohar, banyan (own rule), eucalyptus)
 MIX = {
     "street": (0.36, 0.24, 0.20, 0.14, 0.0, 0.06),
@@ -139,6 +141,12 @@ def on_plains(lat, lon):
     return (lat <= PLAINS_MAX_LAT) & ~((lat >= EAST_HILLS[0]) & (lon >= EAST_HILLS[1]))
 
 
+def no_conifers(lat, lon):
+    """Per point (arrays): the plains and the peninsula, where no pine or fir grows wild (the leaf-type map's conifers
+    there are misread mango and eucalyptus): a stock conifer takes an Indian species as the broadleaves do."""
+    return on_plains(lat, lon) & (np.asarray(lon, np.float64) < PINE_EAST_LON)
+
+
 def cell_in_box(lat0, lon0, lat1, lon1):
     """Whether any of a cell's box (degrees) is inside INDIA_BOX."""
     s, w, n, e = INDIA_BOX
@@ -181,8 +189,8 @@ def apply(group, th, lat, lon, lcls, near_major, u_keep, u_pick, u_banyan, u_hei
     classes; near_major: bool, beside a motorway / trunk / primary road (vegetation._mask_major); u_*: hashed [0, 1) per
     top (the pixel's: u_keep for the thinning, u_pick for the species, u_banyan, u_height the street trees' spread);
     base_ids: the group id of NAMES[0] (the others follow); replace: the broadleaf group ids a species takes the place
-    of; keep_groups: stock groups never replaced or raised, in any context (the conifers: Himalayan deodar and pine
-    forest beside a road stays); evergreen: groups that south of the tropic, EVERGREEN_MIN_M and taller, stay in tall
+    of; keep_groups: stock groups never replaced or raised, in any context, but on the plains (no_conifers), where they
+    are replaced too (the conifers: Himalayan deodar and pine forest beside a road stays); evergreen: groups that south of the tropic, EVERGREEN_MIN_M and taller, stay in tall
     groves and open land (the Western Ghats' forest is no peepal and eucalyptus); hill_forest: groups left alone in tree
     cover and open land (the hills' evergreen forests); bushes: the only groups besides replace a 2-3 m top is made a
     street tree from (a rock, a dead tree or a desert bush is not one); is_tree: bool per top as the vegetation has it
@@ -195,7 +203,9 @@ def apply(group, th, lat, lon, lcls, near_major, u_keep, u_pick, u_banyan, u_hei
     lcls = np.asarray(lcls)
     is_tree = (th0 >= TREE_MIN_M) if is_tree is None else np.array(is_tree, bool)
     ind = in_country(lat, lon) if india is None else np.asarray(india, bool)
-    stock = np.isin(group, list(keep_groups))
+    kept = np.isin(group, list(keep_groups))
+    misread = kept & ind & no_conifers(lat, lon)
+    stock = kept & ~misread
     south_forest = np.isin(group, list(evergreen)) & (lat < TROPIC_LAT) & (th0 >= EVERGREEN_MIN_M)
     forest = np.isin(group, list(hill_forest))
     near_major = np.asarray(near_major, bool)
@@ -226,7 +236,7 @@ def apply(group, th, lat, lon, lcls, near_major, u_keep, u_pick, u_banyan, u_hei
     built, major, crop = built & tree, major & tree, crop & tree
     grove, tall = groves(th)
     grove, tall = grove & tree, tall & tree
-    generic = (np.isin(group, list(replace)) & ~stock) | mid
+    generic = (np.isin(group, list(replace)) & ~stock) | misread | mid
     u = np.asarray(u_pick, np.float64)
     for ctx, sel in (("street", built), ("highway", major), ("crop", crop), ("grove", grove), ("tall_grove", tall)):
         sel = sel & generic

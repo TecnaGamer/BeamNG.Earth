@@ -231,6 +231,25 @@ class RulesTest(unittest.TestCase):
             finally:
                 countrybounds._loaded.cache_clear()
 
+    def conifers(self, stock, lat, lon, lcls, major, top, n=300):
+        u = np.linspace(0, 0.999, n)
+        return it.apply(np.full(n, stock, np.uint8), np.full(n, top), np.full(n, lat), np.full(n, lon), np.full(n, lcls),
+                        np.full(n, major), np.zeros(n), u, np.ones(n), np.full(n, 0.5), BASE, veg.INDIA_REPLACE, u[::-1],
+                        keep_groups=veg.INDIA_KEEP, india=np.ones(n, bool))
+
+    def test_no_stock_conifer_on_the_plains(self):
+        """Lakhimpur's leaf-type map has conifers: drawn as ponderosa pines among the mangoes (in game, 2026-12-30)."""
+        for stock in veg.INDIA_KEEP:
+            for lcls, major in ((50, False), (10, True), (10, False), (40, False), (30, False)):
+                for top in (4.0, 9.0, 16.0):
+                    _, th, g, tree = self.conifers(stock, 27.857, 79.886, lcls, major, top)
+                    self.assertTrue((g >= BASE).all() and tree.all(), (stock, lcls, major, top))
+                    # (short ones at a height their shape has, as the broadleaves)
+                    self.assertTrue((it.scale_of(g - BASE, th, np.linspace(0, 0.999, 300)[::-1]) >= 0.65).all())
+        for place, lat, lon in (("Garhwal", 30.5, 78.5), ("Darjeeling", 27.04, 88.26), ("Shillong", 25.57, 91.88)):
+            _, th, g, _ = self.conifers(veg.G_PINE_WEST, lat, lon, 10, False, 16.0)
+            self.assertTrue((g == veg.G_PINE_WEST).all() and (th == 16.0).all(), place)
+
     def test_stock_conifers_stay_in_every_context(self):
         n = 300
         u = np.linspace(0, 0.999, n)
@@ -238,7 +257,7 @@ class RulesTest(unittest.TestCase):
             for lcls, major in ((50, False), (10, True), (10, False), (40, False)):
                 for top in (2.5, 9.0, 16.0):
                     g0 = np.full(n, stock, np.uint8)
-                    keep, th, g, _ = it.apply(g0, np.full(n, top), np.full(n, 27.9), np.full(n, 79.9), np.full(n, lcls),
+                    keep, th, g, _ = it.apply(g0, np.full(n, top), np.full(n, 30.5), np.full(n, 78.5), np.full(n, lcls),
                                               np.full(n, major), np.zeros(n), u, np.zeros(n), np.full(n, 0.5), BASE,
                                               veg.INDIA_REPLACE, u[::-1], keep_groups=veg.INDIA_KEEP)
                     self.assertTrue((g == stock).all(), (stock, lcls, major, top))
@@ -294,12 +313,13 @@ class RulesTest(unittest.TestCase):
                 if top > it.GROVE_MAX_M:
                     np.testing.assert_allclose(th, top, atol=0.06)      # (its own height, not clamped down)
         self.assertEqual(set(np.unique(ours(19.0, 10)[1])), {veg.G_IN_PEEPAL, veg.G_IN_EUCALYPTUS})
-        # a top over every window, the Himalayan and eastern hills, the conifers and the wetland stay stock
+        # a top over every window, the Himalayan and eastern hills, their conifers and the wetland stay stock
         for top, lcls, lat, lon in ((29.6, 10, 27.9, 79.9), (19.0, 10, 29.3, 79.5), (9.0, 30, 29.3, 79.5),
                                     (19.0, 10, 27.0, 88.3), (9.0, 30, 27.5, 94.0), (9.0, 90, 27.9, 79.9)):
             self.assertTrue((ours(top, lcls, lat, lon)[1] == veg.G_DECIDUOUS).all(), (top, lcls, lat, lon))
         for lcls in (10, 30):
-            self.assertTrue((ours(19.0, lcls, group=veg.G_CONIFER)[1] == veg.G_CONIFER).all())
+            self.assertTrue((ours(19.0, lcls, 30.5, 78.5, veg.G_CONIFER)[1] == veg.G_CONIFER).all())
+            self.assertTrue((ours(19.0, lcls, group=veg.G_CONIFER)[1] >= BASE).all())
             # (the south's tropical forest is green already)
             self.assertTrue((ours(19.0, lcls, 10.0, 77.0, veg.G_TROPICAL)[1] == veg.G_TROPICAL).all())
         self.assertTrue((ours(9.0, 10, 10.0, 77.0, veg.G_TROPICAL)[1] >= BASE).all())     # (a low grove as before)
@@ -687,7 +707,11 @@ class FindingsTest(unittest.TestCase):
             for lcls, top in contexts:
                 self.assertEqual(got(veg.GROUPS.index(name), top, lcls), "ours", (name, lcls, top))
         for name in ("conifer", "conifer_open", "pine_west", "pine_west_open", "pine_eu", "pine_eu_open", "spruce",
-                     "spruce_open", "pine_maritime", "palm", "palm_dry", "juniper", "snag_broad", "snag_conifer"):
+                     "spruce_open", "pine_maritime"):       # (the Himalaya's own; none on the plains)
+            for lcls, top in contexts:
+                self.assertEqual(got(veg.GROUPS.index(name), top, lcls, 30.5, 78.5), "stock", (name, lcls, top))
+                self.assertEqual(got(veg.GROUPS.index(name), top, lcls), "ours", (name, lcls, top))
+        for name in ("palm", "palm_dry", "juniper", "snag_broad", "snag_conifer"):
             for lcls, top in contexts:
                 self.assertEqual(got(veg.GROUPS.index(name), top, lcls), "stock", (name, lcls, top))
         # the hills' laurel forest stays; planted beside a street or a field it is one of ours
@@ -780,7 +804,7 @@ class CellTest(unittest.TestCase):
         trees = items.take(items.kind == veg.KIND_TREE)
         self.assertGreaterEqual(len(trees), 20)
         ours = (trees.group >= BASE) & (trees.group < BASE + len(it.NAMES))
-        self.assertTrue((ours | np.isin(trees.group, veg.INDIA_KEEP)).all(), np.unique(trees.group))     # (stock conifers stay)
+        self.assertTrue(ours.all(), np.unique(trees.group))     # (no stock conifer either: the plains)
         self.assertGreater(ours.mean(), 0.5)
         # which row each item stands on (the road's row 150 splits the canopy rows 135 / 400 / 300)
         r0 = lonlat(0, 0)

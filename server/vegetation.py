@@ -203,8 +203,8 @@ CLUMP_GROUPS = tuple(sorted(set(CLUMP_OF.values())))
 INDIA_REPLACE = (G_DECIDUOUS, G_DECIDUOUS_OPEN, G_OAK, G_OAK_OPEN, G_OAK_VETERAN, G_BIRCH, G_BIRCH_OPEN, G_BEECH,
                  G_BEECH_OPEN, G_OAK_WEST, G_TROPICAL, G_TROPICAL_OPEN, G_SAVANNA, G_LAUREL, G_MEDITERRANEAN,
                  G_MEDITERRANEAN_OPEN, G_EUCALYPTUS, G_POPLAR, G_HOLM_OAK, G_LEAFOFF_N, G_LEAFOFF_S)
-# the stock conifers stay as they are in India, in every context: Himalayan deodar and pine forest beside a road or
-# above a village is not a neem, mango or eucalyptus
+# the stock conifers stay as they are in India's hills, in every context: Himalayan deodar and pine forest beside a road
+# or above a village is not a neem, mango or eucalyptus (on the plains they are replaced: indiatrees.no_conifers)
 INDIA_KEEP = (G_CONIFER, G_CONIFER_OPEN, G_PINE_WEST, G_PINE_WEST_OPEN, G_PINE_EU, G_PINE_EU_OPEN, G_SPRUCE,
               G_SPRUCE_OPEN, G_PINE_MARITIME, G_PINE, G_FIR)
 INDIA_EVERGREEN = (G_TROPICAL, G_TROPICAL_OPEN)     # (the south's tall ones left alone in forest and open land)
