@@ -3778,6 +3778,14 @@ function M.onLaneHold(id, by, side, along, closing, what)
 end
 function M.getLaneHolds() return M._laneHolds end
 
+-- A route that turned back on itself in the middle of a road, put right (in the car: turnLanes.lua unfold)
+M._folds = { n = 0, cut = 0 }
+function M.onRouteFold(id, dist, did)
+  M._folds.n = M._folds.n + 1
+  if did == 'cut' then M._folds.cut = M._folds.cut + 1 end
+  if st.log then pcall(LOG.note, id, 'routeFold', { dist = dist, did = did }) end
+end
+
 -- A car's route with a U-turn off a fast road, planned again (in the car: turnLanes.lua avoidUturn)
 M._uturns = { n = 0, replans = 0 }
 -- A mod car sent off one of hwTraffic's highways goes behind the camera, not ahead. The game's forceTeleport puts a

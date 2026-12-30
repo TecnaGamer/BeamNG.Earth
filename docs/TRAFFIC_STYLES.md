@@ -58,6 +58,9 @@ are restored, and every wrapper is taken off (`restoreAll`; `mod/tests/test_traf
 - **Stuck cars cleared**: witnesses of a crash do not stop in their lane; insurance stops between two traffic cars, and
   any stop after a bump on a fast road, are let go; wrecks and face-offs blocking a queue are moved or put elsewhere;
   backing up into the car behind and U-turns off fast roads are stopped in the car (`revGuard`, `turnLanes`).
+  Such a car is held with the parking brake once it stands: with the AI's arcade gearbox its brake pedal is the reverse
+  throttle. A route that folds back on itself (A B C B A) is replaced from the fold on by the road's own way on
+  (`turnLanes.unfold`), and after a lane change the plan's nodes keep the new lane (`turnLanes.keepLane`).
 - **Respawn spots**: none right in front of the player or an AI car coming fast; a respawn put too close is put back
   again, farther; a car put onto a bridge's deck, not under it; sub-half-metre seams by junctions taken out of the
   graph (`seams`).
