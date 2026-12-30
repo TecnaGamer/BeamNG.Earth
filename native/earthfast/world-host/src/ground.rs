@@ -59,6 +59,10 @@ pub fn prepare(
 }
 
 impl Job {
+    pub(crate) fn anchor(&self) -> &Value {
+        &self.anchor
+    }
+
     /// Sample once per zoom, in ascending order. A provider may call
     /// Tiles::points, then retry missing or polar data from its fallback.
     /// Only a final failure (the protocol error name) discards all heights.

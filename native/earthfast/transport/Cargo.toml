@@ -11,7 +11,3 @@ serde = { version = "1", default-features = false, features = ["std"] }
 # raw_value: src/merge.rs. Nothing older than 1.0.157 (RUSTSEC-2026-0650, a stack overflow: ../Cargo.toml has the reason)
 serde_json = { version = "1.0.157", features = ["raw_value"] }
 zstd = { version = "0.13", default-features = false }
-
-[features]
-# Windows: closing a connection also ends this side's own blocked reads and writes (wire.rs cut). The native server's.
-cancel-blocked = []

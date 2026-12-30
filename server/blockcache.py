@@ -352,7 +352,7 @@ class _Writer:
         # Create on first use. Importing with the block cache off still works.
         with self.lock:
             if self._native is None:
-                fast.require(735, "terrain block writer")
+                fast.require(737, "terrain block writer")
                 if getattr(fast._ef, "BLOCK_WRITER_ABI", None) != 1:
                     raise fast.NativeMissing(f"block writer needs BLOCK_WRITER_ABI 1: {fast.REBUILD}")
                 self._native = fast._ef.BlockWriter()

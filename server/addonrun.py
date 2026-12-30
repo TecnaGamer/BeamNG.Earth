@@ -58,7 +58,7 @@ ZIP_ERRORS = _zip_errors()
 
 def _kernel(abi, what):
     import fast
-    fast.require(734, what)
+    fast.require(738, what)
     fast.require_abi(abi, 1, what)
     return fast._ef
 

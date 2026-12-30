@@ -20,6 +20,12 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+#[cfg(feature = "elevation-http")]
+#[path = "cached_join/fetch.rs"]
+mod fetch;
+#[path = "cached_join/worker.rs"]
+mod worker;
+
 const TIMEOUT: Duration = Duration::from_secs(30);
 
 struct Scratch(PathBuf);
@@ -304,6 +310,81 @@ fn stop(server: &mut Server) {
         thread::sleep(Duration::from_millis(10));
     }
     assert!(server.0.wait().unwrap().success());
+}
+
+#[test]
+fn unsupported_requests_leave_one_log_line_per_kind_and_no_reply() {
+    let root = fixture();
+    let (mut server, port, sid) = configured(&root.0, |cmd| {
+        cmd.env("BNGE_PINNED_DEM", root.0.join("dem"))
+            .stderr(Stdio::piped());
+    });
+    let mut player = connect(port);
+    let lease = hello(&mut player, &sid);
+    // Two kinds of the protocol this server does not offer, and an unknown one
+    // with a line break. Only the first message of each kind is logged.
+    let long = "x".repeat(5000);
+    for kind in [
+        "geocode",
+        "radio_setup",
+        "no\nsuch",
+        &long,
+        "geocode",
+        &long,
+    ] {
+        send(&mut player, json!({"type":kind,"id":1,"q":"private"}));
+    }
+    // Supported requests are not reported, even when nothing comes of them.
+    commit(&mut player, 99);
+    send(&mut player, json!({"type":"pose","x":0,"y":0}));
+    // The next frame is the greeting: no invented reply came before it.
+    assert_eq!(hello(&mut player, &sid), lease);
+    let mut errors = server.0.stderr.take().unwrap();
+    stop(&mut server);
+    let mut log = String::new();
+    errors.read_to_string(&mut log).unwrap();
+    let lines: Vec<_> = log.lines().collect();
+    assert_eq!(lines.len(), 4, "{log}");
+    for (line, kind) in
+        lines
+            .iter()
+            .zip([r#""geocode""#, r#""radio_setup""#, r#""no\nsuch""#, "xxx"])
+    {
+        assert!(
+            line.starts_with("earthd: ") && line.contains(kind),
+            "{line}"
+        );
+        assert!(line.len() < 200 && !line.contains("private"), "{line}");
+    }
+}
+
+#[test]
+fn an_unsupported_request_does_not_stop_a_server_whose_log_is_closed() {
+    let root = fixture();
+    let (mut server, port, sid) = configured(&root.0, |cmd| {
+        cmd.env("BNGE_PINNED_DEM", root.0.join("dem"))
+            .stderr(Stdio::piped());
+    });
+    drop(server.0.stderr.take());
+    let mut player = connect(port);
+    let lease = hello(&mut player, &sid);
+    send(&mut player, json!({"type":"geocode","id":1}));
+    assert_eq!(hello(&mut player, &sid), lease);
+    stop(&mut server);
+}
+
+#[test]
+#[cfg(not(feature = "elevation-http"))]
+fn a_build_without_the_download_refuses_its_option() {
+    let program = env!("CARGO_BIN_EXE_earth-launcher");
+    for more in [&["--server"][..], &["--server", "--offline"]] {
+        let mut cmd = Command::new(program);
+        let result = cmd.env("BNGEARTH_FETCH_ELEVATION", "1").args(more);
+        let result = result.output().unwrap();
+        assert!(!result.status.success() && result.stdout.is_empty());
+        let text = String::from_utf8_lossy(&result.stderr);
+        assert!(text.contains("a build with elevation-http"), "{text}");
+    }
 }
 
 #[test]
@@ -709,6 +790,103 @@ fn adjacent_terrain_is_ticketed_only_for_the_active_driver() {
     release(&mut driver, 2, &adjacent);
     assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
     stop(&mut server);
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn installed_ram_limits_the_terrain_workers_and_joins_still_work() {
+    let root = fixture();
+    let cpus = thread::available_parallelism().map_or(1, usize::from);
+    for (gb, workers) in [("64", 3), ("8", 1), ("4", 1)] {
+        let (mut server, port, sid) = configured(&root.0, |cmd| {
+            cmd.env("BNGE_PINNED_DEM", root.0.join("dem"))
+                .env("BNGE_TOTAL_GB", gb);
+        });
+        let mut player = connect(port);
+        hello(&mut player, &sid);
+        let ready = prepare(&mut player, 1, "", 0., "anchor_ready");
+        assert_eq!(ready["groundZ"], 1500.);
+        // A thread gets its name only once it runs.
+        let started = || {
+            fs::read_dir(format!("/proc/{}/task", server.0.id()))
+                .unwrap()
+                .filter(|task| {
+                    let name = task.as_ref().unwrap().path().join("comm");
+                    fs::read_to_string(name).is_ok_and(|n| n.starts_with("bnge-first-"))
+                })
+                .count()
+        };
+        let start = Instant::now();
+        while started() < workers.min(cpus) && start.elapsed() < TIMEOUT {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(started(), workers.min(cpus), "{gb} GB");
+        stop(&mut server);
+    }
+}
+
+#[test]
+fn joins_work_where_a_job_needs_more_tiles_than_its_share() {
+    let root = fixture();
+    let wave = |i: usize| (i % 512).abs_diff(256) as f32 / 8.;
+    let packed = [0., 2., 4., 6.].map(|step| {
+        let tile: Vec<_> = (0..512 * 512)
+            .map(|i| 100. + step + wave(i) + wave(i / 512) / 2.)
+            .collect();
+        earth_float_cache::pack(&tile, 1).unwrap()
+    });
+    // The block needs 64 tiles of zoom 16 at the first place, the survey of the
+    // surroundings 81 of zoom 10 at the second. The digests are from the Python
+    // server with the same tiles.
+    let places = [
+        (
+            57.9235,
+            32.7607,
+            16,
+            "f36f2b4a25a6f25497331fd9e04ac096901c0a2c3c9eea0683a1a38c1fdc1413",
+        ),
+        (
+            84.,
+            10.,
+            13,
+            "a6f281e4a743ad3d5937f68a1f2d403972f758479a97f11c13dc28e1d00fcb5b",
+        ),
+    ];
+    for (lat, lon, zoom, _) in places {
+        for (zoom, reach) in [(10, 5), (zoom, 4)] {
+            let width = f64::from(1 << zoom);
+            let x = ((lon / 360. + 0.5) * width) as usize;
+            let y = (0.5 - f64::to_radians(lat).tan().asinh() / std::f64::consts::TAU) * width;
+            for x in x - reach..=x + reach {
+                let dir = root.0.join(format!("dem/{zoom}/{x}"));
+                fs::create_dir_all(&dir).unwrap();
+                for y in y as usize - reach..=y as usize + reach {
+                    fs::write(dir.join(format!("{y}.f32z")), &packed[x % 2 + y % 2 * 2]).unwrap();
+                }
+            }
+        }
+    }
+    for gb in ["4", "64"] {
+        let (mut server, port, sid) = configured(&root.0, |cmd| {
+            cmd.env("BNGE_PINNED_DEM", root.0.join("dem"))
+                .env("BNGE_TOTAL_GB", gb)
+                .env("BNE_DEM_ZOOM", "16");
+        });
+        let mut player = connect(port);
+        hello(&mut player, &sid);
+        for (i, (lat, lon, _, digest)) in places.into_iter().enumerate() {
+            send(
+                &mut player,
+                json!({"type":"prepare_anchor","requestId":i,"lat":lat,"lon":lon,"purpose":"teleport"}),
+            );
+            receive(&mut player, "anchor_progress");
+            let ready = receive(&mut player, "anchor_ready");
+            let ter = ready["terrain"]["ter"].as_str().unwrap();
+            let bytes = fs::read(root.0.join("game").join(&ter[1..])).unwrap();
+            assert_eq!(format!("{:x}", Sha256::digest(bytes)), digest, "{lat} {gb}");
+        }
+        stop(&mut server);
+    }
 }
 
 fn gravity_cache(root: &Path) {

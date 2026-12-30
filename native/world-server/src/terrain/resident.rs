@@ -6,7 +6,7 @@ use super::{
     params, relief, Grid, Quantizer,
 };
 use crate::geodesy::Frame;
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, ops::Deref, sync::Arc};
 
 mod bands;
 mod peak;
@@ -92,9 +92,10 @@ pub trait TileSource: Sync {
 
 /// Worker-local provider for grids whose exact coverage is not yet known.
 /// Coordinates are canonical tile indices, including at the dateline.
-/// Keep returned pixels stable for the lifetime of the provider.
+/// A provider may drop a tile and read it again. Samples share the pixels
+/// they are using, so these stay valid until the sampler moves on.
 pub trait TileLookup: Sync {
-    fn lookup(&self, zoom: u32, x: i64, y: i64) -> Result<&[f32], Error>;
+    fn lookup(&self, zoom: u32, x: i64, y: i64) -> Result<Arc<Vec<f32>>, Error>;
 }
 
 enum Entry<'a> {
@@ -102,7 +103,23 @@ enum Entry<'a> {
     Source(&'a dyn TileSource),
 }
 
-type CurrentTile<'a> = Option<((i64, i64), &'a [f32])>;
+enum Pixels<'a> {
+    Resident(&'a [f32]),
+    Shared(Arc<Vec<f32>>),
+}
+
+impl Deref for Pixels<'_> {
+    type Target = [f32];
+    #[inline]
+    fn deref(&self) -> &[f32] {
+        match self {
+            Self::Resident(tile) => tile,
+            Self::Shared(tile) => tile,
+        }
+    }
+}
+
+type CurrentTile<'a> = Option<((i64, i64), Pixels<'a>)>;
 
 struct Pixel {
     index: usize,
@@ -212,7 +229,7 @@ impl<'a> Tiles<'a> {
         Ok(())
     }
 
-    fn tile(&self, x: i64, y: i64) -> Result<&[f32], Error> {
+    fn tile(&self, x: i64, y: i64) -> Result<Pixels<'_>, Error> {
         let x = x.rem_euclid(self.count);
         let missing = Error::Missing {
             zoom: self.zoom,
@@ -220,10 +237,10 @@ impl<'a> Tiles<'a> {
             y,
         };
         let pixels = match self.data.get(&(x, y)) {
-            Some(Entry::Ready(tile)) => return Ok(tile),
-            Some(Entry::Source(source)) => source.heights().ok_or(missing)?,
+            Some(Entry::Ready(tile)) => return Ok(Pixels::Resident(tile)),
+            Some(Entry::Source(source)) => Pixels::Resident(source.heights().ok_or(missing)?),
             None if (0..self.count).contains(&y) => {
-                self.provider.ok_or(missing)?.lookup(self.zoom, x, y)?
+                Pixels::Shared(self.provider.ok_or(missing)?.lookup(self.zoom, x, y)?)
             }
             None => return Err(missing),
         };
@@ -396,12 +413,11 @@ impl<'a> Tiles<'a> {
             ix.rem_euclid(SIDE as i64) as usize,
             iy.rem_euclid(SIDE as i64) as usize,
         );
-        let tile = match *current {
-            Some((key, values)) if key == (tx, ty) => values,
+        let tile = match current {
+            Some((key, values)) if *key == (tx, ty) => values,
             _ => {
                 let values = self.tile(tx, ty)?;
-                *current = Some(((tx, ty), values));
-                values
+                &mut current.insert(((tx, ty), values)).1
             }
         };
         let i = row * SIDE + col;

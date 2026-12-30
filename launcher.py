@@ -2543,6 +2543,12 @@ def main():
         ok, msg = npyguard.self_check()
         print(("ok: " if ok else "FAILED: ") + msg, flush=True)
         sys.exit(0 if ok else 1)
+    if len(sys.argv) > 1 and sys.argv[1] == "--job-worker":
+        # (a worker of the native world server, server/jobworker.py: before tee_log, its stdout is the channel)
+        sys.path.insert(0, os.path.join(ROOT, "server"))
+        import jobworker
+        jobworker.main()
+        return
     if len(sys.argv) > 1 and sys.argv[1] == "--server":
         # (not tee_log: its output goes to server.log already. Teed, every line of the server's log was written a second
         # time into launcher.log, flushed line by line, and the launcher's own lines were trimmed out of it within a

@@ -2,25 +2,56 @@
 //! requests in the socket inbox, retaining transport backpressure.
 use super::{ground, Server, Service};
 use earth_world::geodesy::Frame;
-use serde_json::value::RawValue;
+use serde_json::{value::RawValue, Value};
 use std::{
     collections::VecDeque,
     io,
-    sync::{mpsc, Arc, Mutex, Weak},
+    sync::{mpsc, Arc, Mutex, OnceLock, Weak},
     thread,
+    time::{Duration, Instant},
 };
 
 pub(crate) const PER_CLIENT: usize = 4;
+/// The mod gives a question up after this time (WAIT_S in ground.lua). It asks
+/// again and drops the late answer.
+const GIVEN_UP: Duration = Duration::from_secs(5);
+
+/// One question on its way. Only the client owns it: when that is gone, the
+/// work ends without an answer.
+struct Asked {
+    at: Instant,
+    anchor: Value,
+    /// From then on it ends with an empty answer.
+    end: OnceLock<Instant>,
+}
+
 #[derive(Default)]
 pub(crate) struct Pending {
-    pub live: Arc<()>,
+    asked: VecDeque<Arc<Asked>>,
     pub running: usize,
     pub waiting: bool,
     pub replies: VecDeque<Box<RawValue>>,
 }
+
+impl Pending {
+    /// A player's next question has no room, and holds up the blocks and
+    /// teleports behind it. So the oldest one ends as soon as the mod has given
+    /// it up: by its age, or because the player is somewhere else.
+    pub fn press(&mut self, anchor: Option<&Value>) {
+        if self.running < PER_CLIENT {
+            return;
+        }
+        if let Some(oldest) = self.asked.front() {
+            let moved = anchor != Some(&oldest.anchor);
+            let end = oldest.at + if moved { Duration::ZERO } else { GIVEN_UP };
+            let _ = oldest.end.set(end);
+        }
+    }
+}
+
 struct Work {
     id: u64,
-    live: Weak<()>,
+    asked: Weak<Asked>,
     job: ground::Job,
 }
 type Lookup<T> = dyn Fn(&T, &<T as Service>::Session, u64) -> Option<(Frame, u32)> + Send;
@@ -43,9 +74,14 @@ impl<T: Service> Pool<T> {
     }
 
     pub fn start(&mut self, id: u64, pending: &mut Pending, job: ground::Job) -> bool {
+        let asked = Arc::new(Asked {
+            at: Instant::now(),
+            anchor: job.anchor().clone(),
+            end: OnceLock::new(),
+        });
         let work = Work {
             id,
-            live: Arc::downgrade(&pending.live),
+            asked: Arc::downgrade(&asked),
             job,
         };
         // Each credit covers one slot from submission through receipt of
@@ -53,6 +89,7 @@ impl<T: Service> Pool<T> {
         if self.tx.as_ref().unwrap().try_send(work).is_err() {
             return false;
         }
+        pending.asked.push_back(asked);
         pending.running += 1;
         self.available -= 1;
         true
@@ -107,11 +144,15 @@ impl<T: Service> Server<T> {
                     .name(format!("bnge-ground-{i}"))
                     .spawn(move || loop {
                         let next = rx.lock().unwrap().recv();
-                        let Ok(Work { id, live, job }) = next else {
+                        let Ok(Work { id, asked, job }) = next else {
                             break;
                         };
-                        let cancelled = || live.strong_count() == 0;
-                        let result = (!cancelled()).then(|| {
+                        let cancelled = || {
+                            let over = |end: &Instant| *end <= Instant::now();
+                            let asked = asked.upgrade();
+                            asked.is_none_or(|asked| asked.end.get().is_some_and(over))
+                        };
+                        let result = (asked.strong_count() > 0).then(|| {
                             job.resolve(|zoom, lat, lon| {
                                 if cancelled() {
                                     return Err("CancelledError");
@@ -122,6 +163,8 @@ impl<T: Service> Server<T> {
                                 .unwrap_or(Err("RuntimeError"))
                             })
                         });
+                        // Before the result is seen: that is the end of its `Asked`.
+                        drop(asked);
                         if done.send((id, result)).is_err() {
                             break;
                         }
@@ -144,6 +187,8 @@ impl<T: Service> Server<T> {
             n += 1;
             if let Some(client) = self.clients.get_mut(&id) {
                 client.ground.running -= 1;
+                let open = |asked: &Arc<Asked>| Arc::weak_count(asked) > 0;
+                client.ground.asked.retain(open);
                 if let Some(payload) = result {
                     client.ground.replies.push_back(payload);
                 }

@@ -10,6 +10,7 @@ use std::sync::{Mutex, OnceLock};
 pub const VIEW_QUANTUM: f64 = 1.0 / 32.0;
 
 pub struct Anchor {
+    place: (f64, f64),
     frame: Frame,
     zooms: Zooms,
     block_m: f64,
@@ -20,6 +21,7 @@ pub struct Anchor {
 impl Anchor {
     pub fn new(lat: f64, lon: f64, cells: u32, fine: u32, block_m: f64) -> Self {
         Self {
+            place: (lat, lon),
             frame: Frame::new(lat, lon, 0.),
             zooms: zoom::plan(lat, cells, fine),
             block_m,
@@ -34,6 +36,11 @@ impl Anchor {
         let mut anchor = Self::new(lat, lon, cells, fine, block_m);
         anchor.quantum = OnceLock::from(VIEW_QUANTUM);
         anchor
+    }
+
+    /// The exact latitude and longitude the frame was made from.
+    pub fn place(&self) -> (f64, f64) {
+        self.place
     }
 
     pub fn frame(&self) -> &Frame {

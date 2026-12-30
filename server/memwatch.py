@@ -39,7 +39,7 @@ import fast
 
 log = logging.getLogger("earthd.memwatch")
 
-MEMWATCH_KERNEL = 735       # and RAM_WATCH_ABI 2 (newer than 735), in addition to the native memory kernels
+MEMWATCH_KERNEL = 737       # and RAM_WATCH_ABI 2, in addition to the native memory kernels
 CHECK_S = float(os.environ.get("BNGE_MEMWATCH_S", "") or 5.0)
 LOG_EVERY_S = float(os.environ.get("BNGE_MEMWATCH_LOG_S", "") or 300.0)   # a summary line in the log this often
 # A shed request goes to the processes holding more than this times an equal share of the limit: a shed costs a worker

@@ -9,15 +9,30 @@ use super::{
     Backend, Description, Request, World,
 };
 use crate::{
-    elevation::mirror::terrain::{Cache, Reuse},
-    Reply, SendError, Server,
+    elevation::mirror::{
+        self,
+        terrain::{Cache, Reuse},
+    },
+    jobs, Reply, SendError, Server,
 };
 use earth_world::terrain::{anchor::Anchor, resident};
 use serde_json::{value::RawValue, Value};
 use std::{
+    collections::HashMap,
     io,
-    sync::{Arc, Mutex},
+    panic::{catch_unwind, AssertUnwindSafe},
+    sync::{Arc, Mutex, MutexGuard, TryLockError},
 };
+
+/// The window, unless another worker has it. A build that ended in a panic has
+/// taken its contents out, so it is empty then, and good again.
+pub(super) fn free(window: &Mutex<Reuse>) -> Option<MutexGuard<'_, Reuse>> {
+    match window.try_lock() {
+        Ok(window) => Some(window),
+        Err(TryLockError::Poisoned(e)) => Some(e.into_inner()),
+        Err(TryLockError::WouldBlock) => None,
+    }
+}
 
 enum Target {
     Anchor(Sequence, Plan),
@@ -47,7 +62,24 @@ pub enum Error {
     Elevation(resident::Error),
     Files(io::Error),
     Reply(provisional::Error),
+    Worker(jobs::Fault),
+    Panicked,
     Cancelled,
+}
+
+/// The Python worker of one thread, and what it said about each anchor.
+pub(super) struct Worker {
+    pub owner: jobs::Owner,
+    surveys: HashMap<u64, jobs::Survey>,
+}
+
+impl Worker {
+    pub fn new(shared: Arc<jobs::Shared>) -> Self {
+        Self {
+            owner: jobs::Owner::new(shared),
+            surveys: HashMap::new(),
+        }
+    }
 }
 
 #[must_use = "finish on the original server to release the reservation and files"]
@@ -161,6 +193,23 @@ impl First {
             files: vec![],
         }
     }
+
+    /// The Python server's ground_z_at: the ground anywhere in this frame,
+    /// from the elevation of the block's zoom.
+    fn ground_at(
+        &self,
+        cache: &Cache<'_>,
+        (x, y): (f64, f64),
+        cancel: &impl Fn() -> bool,
+    ) -> Option<f64> {
+        let frame = self.anchor.frame();
+        let (lat, lon) = frame.coordinates(x, y);
+        let zoom = self.anchor.zooms().levels[0];
+        let budget = cache.budget_mib.into();
+        let z = mirror::points(cache.root, zoom, &[lat], &[lon], budget, cache.now, cancel).ok()?;
+        Some(frame.up(lat, lon, z[0]))
+    }
+
     /// Execute on a bounded worker. The output contains just metadata,
     /// never decoded tiles or a copy of the sample grid.
     pub fn build(
@@ -180,7 +229,9 @@ impl First {
         reuse: Option<&Mutex<Reuse>>,
     ) -> Completion {
         let mut files = vec![];
-        let result = (|| {
+        // A bug must cost only this job. The reservation and any files already
+        // written still return to the host, and the worker takes the next job.
+        let result = catch_unwind(AssertUnwindSafe(|| {
             // Never queue concurrent drivers behind a cache lock. A busy
             // window is just a miss. Release it before writing game files.
             let base = || -> Result<_, Error> {
@@ -197,7 +248,7 @@ impl First {
                         .map_err(Error::Elevation)?;
                     (block, Some(indices))
                 } else {
-                    let block = match reuse.and_then(|slot| slot.try_lock().ok()) {
+                    let block = match reuse.and_then(free) {
                         Some(mut window) => cache.sliding_block(
                             &self.anchor,
                             self.target.center(),
@@ -248,7 +299,7 @@ impl First {
                     self.target.center(),
                     &block,
                     surface,
-                    cancel,
+                    &cancel,
                     &mut files,
                 )
                 .map_err(Error::Files)?;
@@ -262,20 +313,80 @@ impl First {
                 })
                 .collect();
             match &self.target {
-                Target::Anchor(_, plan) => {
-                    Terrain::from_block(plan, &block, self.square, rev.heightmap, rev.ter)
-                }
+                Target::Anchor(_, plan) => Terrain::from_block_or(
+                    plan,
+                    &block,
+                    self.square,
+                    rev.heightmap,
+                    rev.ter,
+                    |place| self.ground_at(cache, place, &cancel),
+                ),
                 Target::Follow { center, .. } => {
                     Terrain::follow(*center, &block, self.square, rev.heightmap, rev.ter)
                 }
             }
             .map(|terrain| terrain.with_masks(rev.masks))
             .map_err(Error::Reply)
-        })();
+        }))
+        .unwrap_or(Err(Error::Panicked));
         Completion {
             job: self,
             result,
             files,
+        }
+    }
+
+    /// Have the Python worker build the finished block. The cache is only for
+    /// the ground under a car that is not on this block.
+    pub(super) fn build_finished(
+        self,
+        worker: &mut Worker,
+        cache: &Cache<'_>,
+        session: &Session,
+        control: &jobs::Control<'_>,
+    ) -> Completion {
+        let mut paths = vec![];
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            let place = self.anchor.place();
+            let survey = match worker.surveys.get(&self.aid) {
+                Some(&survey) => survey,
+                None => {
+                    let survey = worker.owner.survey(self.aid, place, self.size, control);
+                    let survey = survey.map_err(Error::Worker)?;
+                    worker.surveys.insert(self.aid, survey);
+                    survey
+                }
+            };
+            let plan = match &self.target {
+                Target::Anchor(_, plan) => Some(plan),
+                Target::Follow { .. } => None,
+            };
+            let block = jobs::Block {
+                anchor: self.aid,
+                place,
+                survey,
+                center: self.target.center(),
+                size: self.size,
+                provisional: false,
+                ground_at: plan.and_then(|p| p.place).unwrap_or_default(),
+            };
+            let mut serial = || session.serial();
+            let built = worker
+                .owner
+                .build(&block, control, &mut serial, &mut paths)
+                .map_err(Error::Worker)?;
+            paths.extend_from_slice(&built.paths);
+            Terrain::finished(plan, block.center, self.size, &built, session, |place| {
+                self.ground_at(cache, place, &|| (control.cancelled)())
+            })
+            .map_err(Error::Reply)
+        }))
+        .unwrap_or(Err(Error::Panicked));
+        let name = |p: std::path::PathBuf| p.into_os_string().into_string();
+        Completion {
+            job: self,
+            result,
+            files: paths.into_iter().filter_map(|p| name(p).ok()).collect(),
         }
     }
 }

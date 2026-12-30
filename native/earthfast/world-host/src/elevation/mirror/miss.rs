@@ -73,7 +73,7 @@ fn column(index: &Path, row: i64) -> io::Result<bool> {
 
 /// Missing local bytes alone prove nothing. Never apply miss evidence
 /// to a damaged or unreadable original, or outside its own release.
-pub(super) fn offline(root: &Path, path: &Path, row: i64) -> bool {
+pub(in crate::elevation) fn offline(root: &Path, path: &Path, row: i64) -> bool {
     if !matches!(path.try_exists(), Ok(false)) {
         return false;
     }
