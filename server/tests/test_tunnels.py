@@ -1864,6 +1864,20 @@ class Underwater(unittest.TestCase):
         asked.drowned(dry, ring)
         self.assertEqual(asked._drowned, {}, "a question marks nothing for the solves")
 
+    def test_a_dry_tunnel_crossed_by_a_built_underwater_one_has_a_wet_ones_approach(self):
+        """Where underwater tunnels are built (the Revamped roads) the dry ones they cross are solved with them, and so
+        are their approaches: by its own network alone one came up 1.6 m deeper than the twin beside it. Where they are left
+        out, the dry ones stay, each asked for itself."""
+        from test_roads import features, FRAME, LON, M_LON
+        f = features([[(-200, 0), (200, 0)], [(0, -200), (0, 200)]], ["primary", "primary"],
+                     flags=[(0, "is_tunnel"), (1, "is_tunnel")])
+        tp = roads.TunnelProfiles(FRAME, lambda key: f, lambda la, lo: np.full(np.shape(la), 30.0))
+        tp.wet = lambda la, lo: np.where((np.asarray(lo) - LON) * M_LON > 60.0, 8.0, 0.0)      # (under the first alone)
+        for built, want in ((True, [True, True]), (False, [True, False])):
+            with mock.patch.object(roads, "UNDERWATER_BOX", built):
+                t = self.fresh(tp, f)
+                self.assertEqual([t.drowned((str(f.ids[i]), 0), roads.tunnel_parts(f, i)[0]) for i in (0, 1)], want)
+
     def test_an_answer_from_water_read_short_is_not_kept(self):
         import revisit
         tp, f = self.setup(20.0)

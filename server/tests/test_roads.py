@@ -2458,7 +2458,7 @@ class TunnelCoverRoadsTest(unittest.TestCase):
             laid[b][3] = floor_b
             return roads.TunnelProfiles._open_in_lanes(a, pool[a][1], z, laid, {a: kinds, b: kinds_b}, pool)
         near = told(kinds)
-        np.testing.assert_array_equal(near, s <= 40.0)
+        np.testing.assert_array_equal(near, (s <= 40.0) & (s > 0.0))        # (not at 0: the other's line ends there)
         self.assertIsNone(told(np.full(len(s), 2)))                         # the other is roofed: a lid harms nobody
         self.assertIsNone(told(kinds, z + 6.0))                             # it lies a street's height over this one
         prof = SimpleNamespace(_ground=lambda p: np.full(len(p), 7.0))
