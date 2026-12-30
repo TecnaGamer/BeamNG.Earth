@@ -278,7 +278,17 @@ check('pool: the unseen one hidden, not the one alongside', hidden[1] == 71 and 
 hidden = {}
 pool.activeVehs = { 70, 72 }
 pool:setMaxActiveAmount(1)
-check('pool: only seen ones left: the farther goes', hidden[1] == 72, table.concat(hidden, ','))
+check('pool: only seen ones left: none goes yet', #hidden == 0 and pool.maxActiveAmount == 2, table.concat(hidden, ','))
+M.onUpdate(0.1)
+check('... still seen: still there', #hidden == 0)
+traffic[72].pos = P(700, 0)
+M.onUpdate(0.1)
+check('... one out of sight: it goes, the amount as asked', hidden[1] == 72 and #hidden == 1 and pool.maxActiveAmount == 1, table.concat(hidden, ','))
+traffic[72].pos = P(300, 0)
+hidden = {}
+pool.activeVehs = { 70, 72 }
+pool:setMaxActiveAmount(0)
+check('pool: none at all wanted (traffic off): at once', #hidden == 2)
 st.noPopOut = false
 M.onUpdate(0.1)
 hidden = {}
@@ -590,6 +600,13 @@ traffic[46].tracking.dirVec = { x = 1, y = 0, z = 0 }
 local pl99 = traffic[99]
 traffic[99] = { isAi = false, state = 'active', respawnCount = 0, speed = 60, pos = P(210, 0), vel = { x = 60, y = 0, z = 0 } }
 M.onUpdate(0.2)
+local cp46, cf46 = camPos, camFwd
+camPos, camFwd = P(210, 0), { x = 1, y = 0, z = 0 }
+traffic[46].respawnCount = 5
+M.onUpdate(0.2)
+M.onUpdate(0.2)
+check('put back in front of him coming fast, in sight already: left there', tpArgs == nil)
+camFwd = { x = -1, y = 0, z = 0 }
 traffic[46].respawnCount = 1
 M.onUpdate(0.2)
 M.onUpdate(0.2)
@@ -615,6 +632,7 @@ M.onUpdate(0.2)
 M.onUpdate(0.2)
 check('... nor when he is on another road beside it', tpArgs == nil)
 traffic[46], traffic[99] = nil, pl99
+camPos, camFwd = cp46, cf46
 for i = #teleported, 1, -1 do if teleported[i] == 46 then table.remove(teleported, i) end end
 -- (2026-12-10, M-30) a mod car (never launched) put back 20 m ahead of a reckless AI car doing 115 km/h: put back
 -- again, farther (anyCar: every car behind counts); an ordinary car there is launched instead (above), not put back
@@ -1977,7 +1995,7 @@ do
     local got = nil
     for _, c in ipairs(cmds[id] or {}) do
       local v = c:match('^_tdsPushCap = ([%d%.]+)$')
-      if v then got = tonumber(v) elseif c == '_tdsPushCap = nil' then got = 'nil' end
+      if v then got = tonumber(v) elseif c == '_tdsPushCap = false' then got = 'nil' end
     end
     return got
   end
@@ -2387,6 +2405,84 @@ do
   check('spawn: nobody coming: the game\'s own spot', sd.pos.x == 29 and #calls == 1)
   be.getObjectCount, be.getObject = oc, og
   M._origSafeSpawn = origS
+end
+
+-- a car put back at the loaded ground's edge: Earth took it away again at once, over and over (logs of 2026-12)
+do
+  local ng0, tp0, gt0, orig0, gob, cam0 = package.loaded['beamngEarth/navgraph'], package.loaded['beamngEarth/terrainpatch'],
+    gameplay_traffic, M._origSafeSpawn, getObjectByID, core_camera
+  package.loaded['beamngEarth/navgraph'] = { GUARD_M = 40 }
+  package.loaded['beamngEarth/terrainpatch'] = { block = function() return { -512, -512, 512, 512 } end }
+  local pos = { x = 0, y = 0, z = 0 }
+  local onWas, pop = st.on, st.noPopOut
+  st.on, st.noPopOut = true, true
+  getObjectByID = function() return { getPosition = function() return pos end, queueLuaCommand = function() end } end
+  core_camera = { getPosition = function() return vec3(250, 0, 0) end, getForward = function() return vec3(-1, 0, 0) end }
+  -- the game's search: one road along x, the spot at the distance asked for that way; none along y but a side road
+  local nSearch = 0
+  M._origSafeSpawn = function(p, d, lo)
+    nSearch = nSearch + 1
+    return { pos = vec3(p.x + d.x * (lo + 130), p.y + d.y * (lo + 130), 0), dir = vec3(1, 0, 0) }, true
+  end
+  local moved = 0
+  local fixed = true
+  gameplay_traffic = { getTrafficData = function() return {} end, forceTeleport = function(_, p, d, lo, hi)
+    moved = moved + 1
+    local s = (fixed and M._safeSpawn or M._origSafeSpawn)(p, d, lo, hi, nil, {})
+    pos = s.pos
+  end }
+  M._wrapTeleport(true)
+  local function minute()      -- Earth's look every 0.5 s: within 40 m of the edge: away with it, behind the camera
+    moved, pos = 0, vec3(500, 0, 0)
+    for _ = 1, 120 do
+      M.onUpdate(0.5)
+      if 512 - math.abs(pos.x) < 40 or 512 - math.abs(pos.y) < 40 then
+        gameplay_traffic.forceTeleport(5, vec3(250, 0, 0), vec3(1, 0, 0), 120, 300)
+      end
+    end
+    return moved
+  end
+  local n = minute()
+  check('edge: put back once, inside the ground', n == 1 and math.abs(pos.x) < 457 and math.abs(pos.y) < 457, n)
+  fixed = false
+  M._edgeAt = {}
+  n = minute()
+  check('edge: no spot inside: at most every 2 s past the edge, 6 s before it (120 a minute before)', n <= 30, n)
+  M.EDGE_AGAIN_S, M.EDGE_AGAIN_OUT_S = 0, 0
+  n = minute()
+  check('edge: (the loop itself, without the fix)', n >= 119, n)
+  M.EDGE_AGAIN_S, M.EDGE_AGAIN_OUT_S = 6, 2
+  -- well inside: the game's own spot, searched once
+  nSearch = 0
+  local s = M._safeSpawn(vec3(0, 0, 0), vec3(1, 0, 0), 120, 300, nil, {})
+  check('edge: inside: the game\'s own spot, one search', s.pos.x == 250 and nSearch == 1, nSearch)
+  -- the game's last resort, 10 km away: not taken while there is one near
+  local far = true
+  local o1 = M._origSafeSpawn
+  M._origSafeSpawn = function(...) if far then far = false return { pos = vec3(11000, 0, 1), dir = vec3(1, 0, 0) }, true end return o1(...) end
+  M.edgeHeld.noneAt = nil
+  s = M._safeSpawn(vec3(0, 0, 0), vec3(1, 0, 0), 120, 300, nil, {})
+  check('edge: never 10 km away while there is a road near', math.abs(s.pos.x) < 400 and math.abs(s.pos.y) < 400, s.pos.x)
+  M._origSafeSpawn = o1
+  -- BeamMP: another player counts as one who sees, and nothing is put down on top of them
+  MPVehicleGE = { getPlayers = function() return { { isLocal = true, activeVehicleID = '0-0' }, { activeVehicleID = '1-0' }, { activeVehicleID = '1-9' } } end,
+    getVehicles = function() return { ['0-0'] = { gameVehicleID = 1, isLocal = true }, ['1-0'] = { gameVehicleID = 70 } } end }
+  getObjectByID = function(id) return { getPosition = function() return id == 70 and vec3(260, 0, 0) or pos end, queueLuaCommand = function() end } end
+  M._mpCars = nil
+  check('mp: near another player', M._mpNear(300, 0, 150) and not M._mpNear(-300, 0, 150) and not M._mpNear(300, 0, 150, 70))
+  s = M._safeSpawn(vec3(0, 0, 0), vec3(1, 0, 0), 120, 300, nil, {})
+  check('mp: not put down on another player', (s.pos.x - 260) ^ 2 + s.pos.y ^ 2 > 110 ^ 2, s.pos.x)
+  pos, moved = vec3(330, 60, 0), 0                      -- behind the camera's back, 90 m from the other player
+  gameplay_traffic.forceTeleport(6, vec3(250, 0, 0), vec3(1, 0, 0), 120, 300)
+  check('mp: a car another player sees is kept', moved == 0)
+  MPVehicleGE, M._mpCars = nil, nil
+  gameplay_traffic.forceTeleport(6, vec3(250, 0, 0), vec3(1, 0, 0), 120, 300)
+  check('mp: alone: taken away unseen as before', moved == 1)
+  M._wrapTeleport(false)
+  package.loaded['beamngEarth/navgraph'], package.loaded['beamngEarth/terrainpatch'] = ng0, tp0
+  gameplay_traffic, M._origSafeSpawn, getObjectByID, core_camera = gt0, orig0, gob, cam0
+  st.on, st.noPopOut = onWas, pop
+  M._wrapTeleport(true)
 end
 
 -- Earth's traffic lights carry on across its graph applies (each one starts every sequence over: P-176, 2026-12-12)

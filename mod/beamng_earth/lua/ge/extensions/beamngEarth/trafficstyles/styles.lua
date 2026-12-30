@@ -123,6 +123,7 @@ S.TOO_CLOSE_MIN_CLOSING_MS = 12
 S.TOO_CLOSE_SIDE_M = 6
 S.TOO_CLOSE_FAR_S = 14
 S.TOO_CLOSE_MAX_AGE_S = 1.5
+S.TOO_CLOSE_SEEN_S = 4         -- (one he sees already only when he is there within this)
 -- Pure: the player dist m behind doing v along the way, the car doing myV: too close? -> his closing (m/s) | nil
 function S.tooCloseAhead(dist, v, myV)
   v = tonumber(v) or 0
@@ -163,7 +164,7 @@ S.SAVED_KEYS = { 'on', 'labels', 'lookahead', 'weather', 'takeOverEarth', 'log',
 -- log of 8:30). EDGE_SLOW_M: a seen car this close to the ground's edge and heading for it slows below the player's
 -- speed (the player catches up, the ground moves on with the player, the car stays: in the log of 8:30 cars pacing
 -- the player 250-340 m ahead reached the edge within a second of being held and went in front of the player).
-S.POP = { VIEW_M = 350, VIEW_COS = 0.34, MAX_DEFER_S = 8, OCCLUDE_M = 15, EDGE_M = 15, NEAR_M = 80,
+S.POP = { VIEW_M = 350, KEEP_M = 600, VIEW_COS = 0.34, MAX_DEFER_S = 8, OCCLUDE_M = 15, EDGE_M = 15, NEAR_M = 80,
           EDGE_SLOW_M = 90, EDGE_CRAWL_M = 30, SLOWER_MS = 4, CRAWL_MS = 2 }
 
 -- Pure: the cap (m/s) for a car edge m inside the ground, heading out of it (outward: the cosine of its way with the
@@ -226,11 +227,11 @@ end
 -- the user 2026-11-29). playerD: its distance to the player's car (nil: not known): within AROUND_PLAYER_M, seen too.
 S.POP.AROUND_M = 80
 S.POP.AROUND_PLAYER_M = 60
-function S.seen(c, f, p, occludedAt, playerD)
+function S.seen(c, f, p, occludedAt, playerD, far)
   local dx, dy, dz = p.x - c.x, p.y - c.y, (p.z or 0) - (c.z or 0)
   local d = math.sqrt(dx * dx + dy * dy + dz * dz)
   if d <= S.POP.AROUND_M or (playerD and playerD <= S.POP.AROUND_PLAYER_M) then return true, d end
-  if d > S.POP.VIEW_M then return false, d end
+  if d > (far or S.POP.VIEW_M) then return false, d end
   if (dx * f.x + dy * f.y + dz * (f.z or 0)) / d < S.POP.VIEW_COS then return false, d end
   if occludedAt and occludedAt < d - S.POP.OCCLUDE_M then return false, d end
   return true, d
@@ -281,6 +282,13 @@ S.LAUNCH_OVER = 1.10           -- at most this share of the limit (the user, 202
 -- reckless driver speeds up by itself, it has no cap)
 S.LAUNCH_OVER_RECKLESS = 1.15
 S.LAUNCH_RECKLESS_MAX = 45     -- (162 km/h)
+-- On a road limited to LAUNCH_PACE_MS or more a reckless one going the player's way starts at his speed at least: put on a
+-- 90 road at 103 it needed 25 s more to 130, and a player at a steady 170 left them all behind (2026-12-30).
+S.LAUNCH_PACE_MS = 22          -- (79 km/h)
+-- A one-way road limited to SLIP_MS or more: only slip roads join it, a car near one is launched as well (7 of the 9 that
+-- came slow in 20 min on the M-12 stood within 20 m of one).
+S.SLIP_MS = 22
+function S.slipRoad(e) return type(e) == 'table' and e.oneWay == true and (tonumber(e.speedLimit) or 0) >= S.SLIP_MS end
 -- Pure: the soft launch's cap (m/s) before a bend of bendDeg degrees; nil: none (a straight road: the full launch).
 -- (near a junction there is no launch at all: tryLaunch)
 function S.softLaunch(bendDeg)
@@ -289,11 +297,13 @@ function S.softLaunch(bendDeg)
   local r = math.min(1, (b - S.LAUNCH_BEND_DEG) / (S.LAUNCH_SOFT_SHARP_DEG - S.LAUNCH_BEND_DEG))
   return S.LAUNCH_SOFT_BEND_MS + (S.LAUNCH_SOFT_SHARP_MS - S.LAUNCH_SOFT_BEND_MS) * r
 end
-function S.launchSpeed(d, limit, cap)
+-- pace: the player's speed, the car facing his way (nil: not)
+function S.launchSpeed(d, limit, cap, pace)
   limit = tonumber(limit)
   if not limit or limit <= 0 or limit == math.huge then return nil end
   if d and d.style == 'reckless' then
     local v = limit * S.LAUNCH_OVER_RECKLESS
+    if pace and limit >= S.LAUNCH_PACE_MS then v = math.max(v, pace) end
     if cap then v = math.min(v, cap) end
     if v < 5 then return nil end
     return math.min(v, S.LAUNCH_RECKLESS_MAX)

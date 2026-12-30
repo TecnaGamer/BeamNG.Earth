@@ -60,7 +60,12 @@ are restored, and every wrapper is taken off (`restoreAll`; `mod/tests/test_traf
   backing up into the car behind and U-turns off fast roads are stopped in the car (`revGuard`, `turnLanes`).
 - **Respawn spots**: none right in front of the player or an AI car coming fast; a respawn put too close is put back
   again, farther; a car put onto a bridge's deck, not under it; sub-half-metre seams by junctions taken out of the
-  graph (`seams`).
+  graph (`seams`). None within BeamNG.Earth's edge guard (`navgraph.GUARD_M`), where the car would be taken away again at
+  the next look, and none within 110 m of another BeamMP player.
+- **Nothing vanishes in sight.** A lowered traffic amount switches off unseen cars only and waits for the rest
+  (`_poolLower`); a car up to 600 m off counts as seen when it is about to go, and so does one near another BeamMP player.
+- **Launched at the player's pace.** A reckless car put back on a road limited to 79 km/h or more, facing the player's
+  way, starts at the player's speed (162 km/h at most); on a fast one-way road also near a slip road's junction.
 - **Lane changes** for a turn wait while the target lane is taken (`turnLanes`); a pass is driven at its pass speed once
   on the oncoming lane; a car flashed by the player in the inner lane yields more readily.
 - **After a launch** the car goes straight into the gear for its speed (`launchGear`); traffic engines start warm

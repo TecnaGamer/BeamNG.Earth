@@ -265,7 +265,7 @@ local popFirst = {}          -- id -> when its respawn was first held back
 local origTeleport = nil
 local guardedTeleport
 
-local function seenByCamera(id)
+local function seenByCamera(id, far)      -- (far: up to here, nil: S.POP.VIEW_M)
   local cam = rawget(_G, 'core_camera')
   local obj = getObjectByID(id)
   if not (cam and cam.getPosition and cam.getForward and obj) then return false end
@@ -277,7 +277,7 @@ local function seenByCamera(id)
     for _, up in ipairs({ 0.8, 2.2 }) do
       local tx, ty, tz = p.x - c.x, p.y - c.y, p.z + up - c.z
       local len = math.sqrt(tx * tx + ty * ty + tz * tz)
-      if len <= 1 or len > S.POP.VIEW_M then occ = nil break end
+      if len <= 1 or len > (far or S.POP.VIEW_M) + 5 then occ = nil break end
       local ok, hit = pcall(castRayStatic, c, vec3(tx / len, ty / len, tz / len), len)
       if not (ok and type(hit) == 'number' and hit < len) then occ = nil break end
       occ = math.max(occ or 0, hit)
@@ -290,7 +290,41 @@ local function seenByCamera(id)
     local okP, pp = pcall(pv.getPosition, pv)
     if okP and pp then playerD = math.sqrt((p.x - pp.x) ^ 2 + (p.y - pp.y) ^ 2) end
   end
-  return S.seen(c, f, p, occ, playerD)
+  local seen, d = S.seen(c, f, p, occ, playerD, far)
+  if not seen and M._mpNear and M._mpNear(p.x, p.y, M.MP_NEAR_M, id) then return true, d end
+  return seen, d
+end
+
+-- BeamMP: the cars the other players drive (this game's copies of them): the traffic is shared, a car taken away or put
+-- down right in front of one of them pops there too, and every respawn is a full physics reset in each of their games.
+M.MP_NEAR_M = 150            -- a traffic car this near another player counts as seen
+M.MP_SPAWN_M = 110           -- none is put down nearer than this to one
+function M._mpDriven()
+  local mv = rawget(_G, 'MPVehicleGE')
+  local c = M._mpCars
+  if not (mv and mv.getPlayers and mv.getVehicles) then return nil end
+  if c and clock - c.at < 0.5 and clock >= c.at then return c.list end
+  c = { at = clock, list = {} }
+  M._mpCars = c
+  pcall(function()
+    local vehs = mv.getVehicles()
+    for _, pl in pairs(mv.getPlayers() or {}) do
+      local v = not pl.isLocal and pl.activeVehicleID and vehs[pl.activeVehicleID] or nil
+      local gid = v and not v.isLocal and not v.isDeleted and tonumber(v.gameVehicleID) or nil
+      local o = gid and gid >= 0 and getObjectByID(gid) or nil
+      local p = o and o:getPosition()
+      if p then c.list[#c.list + 1] = { id = gid, x = p.x, y = p.y } end
+    end
+  end)
+  return c.list
+end
+function M._mpNear(x, y, m, id)
+  local list = M._mpDriven()
+  for i = 1, list and #list or 0 do
+    local o = list[i]
+    if o.id ~= id and (o.x - x) ^ 2 + (o.y - y) ^ 2 < m * m then return true end
+  end
+  return false
 end
 
 -- How far the car is inside BeamNG.Earth's loaded ground (nil: not known).
@@ -330,6 +364,36 @@ local function invisible(id)
 end
 M._invisible = invisible     -- (tests)
 
+-- BeamNG.Earth takes a car within GUARD_M (40 m) of the loaded ground's edge away at every look (0.5 s), with none of the
+-- wait it keeps between its other respawns of a car. Its graph ends at that edge; with this mod's HALO_M it goes on 300 m
+-- past it, and a car put back out there was taken away again at once, over and over: 40-730 respawns a minute in the logs
+-- of 20-28 December 2026, half of all of them (a player standing 260 m from the edge: four cars put back every 1.5 s
+-- for 14 minutes, 86 hitches a minute in the physics; in BeamMP each one a physics reset for every other player).
+-- So: no spot out there (_safeSpawn), and a car taken away for the edge not again within EDGE_AGAIN_S.
+M.EDGE_AGAIN_S = 6
+M.EDGE_AGAIN_OUT_S = 2       -- ... past the edge already (nothing under it)
+M.edgeHeld = { n = 0, spots = 0, none = 0 }
+M._edgeAt = {}
+function M._edgeGuardM()
+  local ng = package.loaded['beamngEarth/navgraph']
+  return ng and (tonumber(ng.GUARD_M) or 40) or nil
+end
+function M._edgeAgain(id)
+  local g = M._edgeGuardM()
+  if not g then return false end
+  local td = gameplay_traffic and gameplay_traffic.getTrafficData and gameplay_traffic.getTrafficData()[id]
+  if type(td) == 'table' and (td.state == 'queued' or td.state == 'fadeOut') then return false end
+  local okE, edge = pcall(groundEdge, id)
+  if not okE or not edge or edge >= g then return false end
+  local at = M._edgeAt[id]
+  if at and clock >= at and clock - at < (edge < 0 and M.EDGE_AGAIN_OUT_S or M.EDGE_AGAIN_S) then
+    M.edgeHeld.n = M.edgeHeld.n + 1
+    return true
+  end
+  M._edgeAt[id] = clock
+  return false
+end
+
 function guardedTeleport(id, ...)
   -- (hwTraffic handing back a game car it parked, off its highways: where the game puts it, hwcompat.lua)
   if HW.calledByIt(3) then
@@ -338,7 +402,7 @@ function guardedTeleport(id, ...)
     return nil
   end
   if st.noPopOut and id and not invisible(id) then
-    local okS, seen, d = pcall(seenByCamera, id)
+    local okS, seen, d = pcall(seenByCamera, id, S.POP.KEEP_M)
     if not (okS and seen) then pcall(noteTeleport, id, 'teleportGo', false) end
     if okS and seen then
       popFirst[id] = popFirst[id] or clock
@@ -356,6 +420,7 @@ function guardedTeleport(id, ...)
                                                     edge = edge and math.floor(edge) }) end
     end
   end
+  if st.on and id and M._edgeAgain(id) then return nil end
   popFirst[id] = nil
   if origTeleport then return origTeleport(id, ...) end
 end
@@ -529,8 +594,44 @@ function M._spawnDanger(px, py, list, sdx, sdy)
   end
   return nil
 end
+-- A spot BeamNG.Earth would take the car away from at once (SPAWN_EDGE_M inside its edge guard), or right by another
+-- player in BeamMP? -> 'edge' | 'player' | nil
+M.SPAWN_EDGE_M = 15         -- (Earth's own spots ahead are 20 m inside its guard)
+function M._spawnBad(p)
+  local g = M._edgeGuardM()
+  local tp = g and package.loaded['beamngEarth/terrainpatch']
+  local okB, b = pcall(function() return tp and tp.block and tp.block() end)
+  if okB and type(b) == 'table' and tonumber(b[1]) and tonumber(b[4])
+    and S.edgeDist(b, p.x, p.y) < g + M.SPAWN_EDGE_M then return 'edge' end
+  if M._mpNear(p.x, p.y, M.MP_SPAWN_M) then return 'player' end
+  return nil
+end
+-- Such a spot is looked for again to the sides, nearer, then the other way round, out of the camera's sight.
+-- (turn: cos, sin of the search's direction; the search from m to m2 along the roads)
+M.SPAWN_TURNS = { { 0, 1 }, { 0, -1 }, { 1, 0 }, { -0.7, 0.7 }, { -0.7, -0.7 }, { -1, 0 } }
+function M._spawnElsewhere(orig, startPos, startDir, mn, options, ...)
+  if not (startPos and startDir) then return nil end
+  local cam = rawget(_G, 'core_camera')
+  local okC, c, f = pcall(function() return cam.getPosition(), cam.getForward() end)
+  for _, w in ipairs(M.SPAWN_TURNS) do
+    local d = vec3(startDir.x * w[1] - startDir.y * w[2], startDir.x * w[2] + startDir.y * w[1], 0)
+    local lo = math.min(mn, 120)
+    local o = {}                                             -- (the game's search writes into its options)
+    for k, x in pairs(options or {}) do o[k] = x end
+    local s, v = orig(startPos, d, lo, lo + 120, lo + 30, o, ...)
+    if type(s) == 'table' and s.pos and not M._spawnBad(s.pos) then
+      local dir = s.dir
+      local okD, danger = pcall(M._spawnDanger, s.pos.x, s.pos.y, nil, dir and dir.x, dir and dir.y)
+      local seen = okC and c and f and S.seen(c, f, s.pos, nil, nil)
+      if not seen and not (okD and danger) then return s, v end
+    end
+  end
+  return nil
+end
 function M._safeSpawn(startPos, startDir, minDist, maxDist, targetDist, options, ...)
   local orig = M._origSafeSpawn
+  local own = {}
+  for k, x in pairs(type(options) == 'table' and options or {}) do own[k] = x end
   local sd, valid = orig(startPos, startDir, minDist, maxDist, targetDist, options, ...)
   if not (st.on and type(sd) == 'table' and sd.pos) then return sd, valid end
   local mn, mx, td = tonumber(minDist) or 100, tonumber(maxDist) or 500, tonumber(targetDist)
@@ -539,13 +640,22 @@ function M._safeSpawn(startPos, startDir, minDist, maxDist, targetDist, options,
     local ok, id, along, speed = pcall(M._spawnDanger, sd.pos.x, sd.pos.y, nil, dir and dir.x, dir and dir.y)
     if not (ok and id) then
       if k > 1 then M.spawnHeld.moved = M.spawnHeld.moved + 1 end
-      return sd, valid
+      break
     end
     M.spawnHeld.n = M.spawnHeld.n + 1
     if st.log then pcall(LOG.note, id, 'spawnAhead', { along = math.floor(along), kmh = math.floor(speed * 3.6), try = k }) end
     local m2 = mn + M.SPAWN_STEP_M * k
     local s2, v2 = orig(startPos, startDir, m2, math.max(mx, m2 + 50), math.max(td or 0, m2), options, ...)
     if type(s2) == 'table' and s2.pos then sd, valid = s2, v2 end
+  end
+  -- (none found a moment ago: not searched again for each car at once)
+  if M._spawnBad(sd.pos) and not (M.edgeHeld.noneAt and clock >= M.edgeHeld.noneAt and clock - M.edgeHeld.noneAt < 1) then
+    local okS, s3, v3 = pcall(M._spawnElsewhere, orig, startPos, startDir, mn, own, ...)
+    if okS and s3 then
+      M.edgeHeld.spots = M.edgeHeld.spots + 1
+      return s3, v3
+    end
+    M.edgeHeld.none, M.edgeHeld.noneAt = M.edgeHeld.none + 1, clock
   end
   return sd, valid
 end
@@ -583,7 +693,7 @@ function stockTry(self, ...)
   local r = self.respawn
   local wouldGo = r and r.finalRadius and self.focusDist and r.finalRadius < self.focusDist
   if wouldGo and st.noPopOut and self.id and self.id ~= (be and be.getPlayerVehicleID and be:getPlayerVehicleID(0)) then
-    local okS, seen, d = pcall(seenByCamera, self.id)
+    local okS, seen, d = pcall(seenByCamera, self.id, S.POP.KEEP_M)
     if okS and seen then
       stockFirst[self.id] = stockFirst[self.id] or clock
       local okE, edge = pcall(groundEdge, self.id)
@@ -657,17 +767,19 @@ M._wrapStock = wrapStock     -- (tests)
 -- it now and then): core_vehicleActivePooling's setMaxActiveAmount hides the first cars of its active list, the ones
 -- activated longest ago, wherever they are; cars 11 m and 37 m from the player, one in the next lane, went that way
 -- (in game 2026-11-29 11:17, state "queued"). Wrapped on the pool itself: the list is put in order first, the unseen
--- and the far ones first, so those are hidden; a seen one only if there is no other, the farthest of them.
+-- and the far ones first, so those are hidden; a seen one stays until it is out of sight (M._poolLower; one 228 m ahead
+-- of the player was switched off so, 2026-12-29). None at all wanted (traffic off, a teleport): at once.
 local function poolOrder(pool)
   local cam = rawget(_G, 'core_camera')
   local c = cam and cam.getPosition and cam.getPosition()
-  local keyed = {}
+  local keyed, unseen = {}, 0
   for i, vid in ipairs(pool.activeVehs or {}) do
-    local okS, seen = pcall(seenByCamera, vid)
+    local okS, seen = pcall(seenByCamera, vid, S.POP.KEEP_M)
     local obj = getObjectByID(vid)
     local p = obj and obj:getPosition()
     local d = (c and p) and math.sqrt((p.x - c.x) ^ 2 + (p.y - c.y) ^ 2) or 0
     keyed[#keyed + 1] = { vid = vid, seen = okS and seen == true, d = d, i = i }
+    if not keyed[#keyed].seen then unseen = unseen + 1 end
   end
   table.sort(keyed, function(a, b)
     if a.seen ~= b.seen then return not a.seen end          -- (the unseen first)
@@ -675,7 +787,7 @@ local function poolOrder(pool)
     return a.i < b.i
   end)
   for i, k in ipairs(keyed) do pool.activeVehs[i] = k.vid end
-  return keyed
+  return keyed, unseen
 end
 M._poolOrder = poolOrder     -- (tests)
 
@@ -687,9 +799,15 @@ local function wrapPool(want)
     local orig = pool.setMaxActiveAmount
     pool.setMaxActiveAmount = function(self, amount)
       local n = #(self.activeVehs or {})
-      local goes = n - (amount or self.maxActiveAmount or n)
+      local wanted = amount or self.maxActiveAmount or n
+      local goes = n - wanted
+      M._later = nil
       if goes > 0 then
-        local okO, keyed = pcall(poolOrder, self)
+        local okO, keyed, unseen = pcall(poolOrder, self)
+        if okO and wanted > 0 and unseen < goes then
+          M._later = { pool = self, amount = wanted, limit = n - unseen }
+          amount, goes = M._later.limit, unseen
+        end
         if okO and st.log then
           for i = 1, math.min(goes, #keyed) do
             pcall(LOG.note, keyed[i].vid, 'poolHide', { dCam = math.floor(keyed[i].d), seen = keyed[i].seen, amount = amount })
@@ -702,9 +820,18 @@ local function wrapPool(want)
   elseif not want and poolWrapped then
     poolWrapped.setMaxActiveAmount = nil        -- (the class's own again)
     poolWrapped = nil
+    pcall(M._poolLower, true)
   end
 end
 M._wrapPool = wrapPool     -- (tests)
+-- The amount asked for, once the cars it was held for are out of sight (now: at once).
+function M._poolLower(now)
+  local l = M._later
+  if not l then return end
+  if l.pool ~= poolWrapped and not now then M._later = nil return end        -- (the traffic set up anew)
+  if now or l.pool.maxActiveAmount ~= l.limit then M._later = nil end       -- (set by someone else: theirs)
+  if l.pool.maxActiveAmount == l.limit then l.pool:setMaxActiveAmount(l.amount) end
+end
 
 ------------------------------------------------------------------------------------------------------------------------
 -- The launch: a respawned car (its respawn count up) is pushed on to its style's speed once the game has placed it
@@ -869,7 +996,7 @@ function M._playerTooClose(data, id, tr, myV, launchable, anyCar)
   if not okP then pid = nil end
   -- (2026-12-10, M-30: a mod car, never launched, put back 20 m ahead of a reckless one doing 115 km/h: hit 0.5 s on.
   -- anyCar: one that cannot be launched looks at every car behind it, not only the player)
-  local worst
+  local worst, worstD
   for oid, o in pairs(data) do
     local isPlayer = oid == pid and type(o) == 'table' and o.isAi == false
     if oid ~= id and type(o) == 'table' and (isPlayer or (anyCar and o.isAi and o.state == 'active')) then
@@ -886,12 +1013,12 @@ function M._playerTooClose(data, id, tr, myV, launchable, anyCar)
             reach = math.max(myV or 0, S.fleeTarget(myV, math.min(va, S.FLEE_REAL_MAX_MS), c and c.hp, c and c.kg) or 0)
           end
           local cl = S.tooCloseAhead(-along, va, reach)
-          if cl and (not worst or cl > worst) then worst = cl end
+          if cl and (not worst or cl > worst) then worst, worstD = cl, -along end
         end
       end
     end
   end
-  return worst
+  return worst, worstD
 end
 
 -- The push cap of a car just respawned (S.pushCap): BeamNG.Earth launches it 0.4 s after it is placed, looking at no
@@ -963,7 +1090,7 @@ local function pushCapUpdate()
     if type(v) == 'table' and v.isAi ~= false and not HW.taken(id) then   -- (hwTraffic's own: none, hwcompat.lua)
       local rc = tonumber(v.respawnCount)
       if rc and capSeen[id] and rc > capSeen[id] then
-        if capWatch[id] and capWatch[id].cap then send(id, '_tdsPushCap = nil') end
+        if capWatch[id] and capWatch[id].cap then send(id, '_tdsPushCap = false') end
         capWatch[id] = { at = clock }
       end
       capSeen[id] = rc
@@ -982,14 +1109,14 @@ local function pushCapUpdate()
       local cap = pushCapFor(data, id, v, justRespawned, prevCap)
       if modCars.ids[id] and cap and cap >= MC.PUSH_MAX_MS then cap = nil end   -- (its own cap does it)
       if (cap == nil) ~= (w.cap == nil) or (cap and math.abs(cap - w.cap) >= 1) then
-        send(id, cap and string.format('_tdsPushCap = %.1f', cap) or '_tdsPushCap = nil')
+        send(id, cap and string.format('_tdsPushCap = %.1f', cap) or '_tdsPushCap = false')
         if cap and st.log then
           pcall(LOG.note, id, 'pushCap', { kmh = math.floor(cap * 36) / 10 })
         end
         w.cap = cap
       end
     elseif since > PUSHCAP_KEEP_S or (not w.placedAt and clock - w.at > LAUNCH_GIVE_UP_S) then
-      if w.cap then send(id, '_tdsPushCap = nil') end
+      if w.cap then send(id, '_tdsPushCap = false') end
       capWatch[id] = nil
     end
   end
@@ -1000,7 +1127,7 @@ end
 M._pushCapUpdate = pushCapUpdate     -- (tests)
 -- Every push cap taken off (switched off, unloaded)
 local function pushCapClear()
-  for id, w in pairs(capWatch) do if w.cap then send(id, '_tdsPushCap = nil') end end
+  for id, w in pairs(capWatch) do if w.cap then send(id, '_tdsPushCap = false') end end
   capSeen, capWatch = {}, {}
 end
 function M._setModCar(id, on) modCars.ids[id] = on or nil end   -- (tests)
@@ -1751,6 +1878,19 @@ function M.passSpeed(c, limit, edgeV)
 end
 
 -- -> true when done with it (launched or not to be)
+-- The player's speed, driving the way car id faces | nil: another way, standing, or the car is a weak one
+function M._playerPace(id, c)
+  local ok, pace = pcall(function()
+    local me, o = getObjectByID(be:getPlayerVehicleID(0)), getObjectByID(id)
+    if not me or not o then return nil end
+    local u, f = me:getVelocity(), o:getDirectionVector()
+    local v = math.sqrt(u.x * u.x + u.y * u.y)
+    if v < 1 or v > S.FLEE_REAL_MAX_MS or u.x * f.x + u.y * f.y < v * 0.7 then return nil end
+    return S.fleeTarget(0, v, c and c.hp, c and c.kg) > 0 and v or nil
+  end)
+  return ok and pace or nil
+end
+
 local function tryLaunch(id, v, c, nodes, wf, data)
   local w = c.launch
   if v.state == 'fadeIn' or (v.state == 'active' and v.respawnActive ~= true) then
@@ -1771,14 +1911,15 @@ local function tryLaunch(id, v, c, nodes, wf, data)
   if math.abs(tonumber(tr.alignment) or 0) < S.LAUNCH_ALIGN or tr.isOnRoad == false then return true end
   -- (near a junction: no push at all, as BeamNG.Earth's own launch: a red light, a stop line, a crossing blocked by
   -- other cars are not looked at; it starts from standing)
-  if nearJunction(nodes, tr) then
+  if nearJunction(nodes, tr) and not S.slipRoad(edgeOf(nodes, tr.n1, tr.n2)) then
     if st.log then pcall(LOG.note, id, 'launchNo', { why = 'junction' }) end
     return true
   end
   local bend = bendAhead(nodes, tr.pos, tr.n1, tr.n2, S.LAUNCH_BEND_M)
   if not bend then return true end                                  -- (the road not known: as placed)
-  local limit = limitOf(edgeOf(nodes, tr.n1, tr.n2)) or tonumber(tr.speedLimit)
-  local target = S.launchSpeed(c.d, limit, S.cap(c.d, limit, wf))
+  local edge = edgeOf(nodes, tr.n1, tr.n2)
+  local limit = limitOf(edge) or tonumber(tr.speedLimit)
+  local target = S.launchSpeed(c.d, limit, S.cap(c.d, limit, wf), c.d.style == 'reckless' and M._playerPace(id, c) or nil)
   if target and c.d.style == 'reckless' then target = target * (wf or 1) end    -- (the others' by their cap)
   if w.flee then target = S.fleeTarget(target, w.flee, c.hp, c.kg) end
   -- (before a bend: softly, S.softLaunch, not left standing)
@@ -2904,9 +3045,11 @@ function fleeScan()
         end
         local okJ, atJunction = pcall(nearJunction, nodes, v.tracking or {})
         local mc = modCars.ids[id] and true or false   -- (a mod car is never launched: every car behind counts)
-        local okC, closing = pcall(M._playerTooClose, data, id, v.tracking, tonumber(v.speed) or 0,
+        local okC, closing, dist = pcall(M._playerTooClose, data, id, v.tracking, tonumber(v.speed) or 0,
           not (okJ and atJunction) and not mc, mc)
-        if okC and closing then
+        -- (one in sight already only when he is nearly there: it vanished as he came)
+        local okV, inSight = pcall(seenByCamera, id, S.POP.KEEP_M)
+        if okC and closing and (dist < closing * S.TOO_CLOSE_SEEN_S or not (okV and inSight)) then
           fs.far, fs.done = true, true
           local tp = gt.forceTeleport == guardedTeleport and origTeleport or gt.forceTeleport
           local lo, hi = S.tooCloseFar(closing)
@@ -4288,7 +4431,9 @@ local function update(dtReal, dtSim)
   if st.log and clock - (camStatAt or -1e9) >= 10 then
     camStatAt = clock
     pcall(LOG.note, 0, 'camStat', { data = CAM.stats.bundled, near = CAM.stats.cameras,
-                                    ahead = hud.cam and math.floor(hud.cam) or nil, sign = hud.num })
+                                    ahead = hud.cam and math.floor(hud.cam) or nil, sign = hud.num,
+                                    edgeHeld = M.edgeHeld.n, edgeSpots = M.edgeHeld.spots, edgeNone = M.edgeHeld.none,
+                                    mp = mpSession() or nil, others = #(M._mpDriven() or {}) })
   end
   -- hwTraffic beside it (hwcompat.lua): in the log when it turns up, on or off
   local hwOn = HW.on()
@@ -4301,6 +4446,7 @@ local function update(dtReal, dtSim)
   pcall(wrapTeleport, st.noPopOut)
   pcall(wrapStock, st.noPopOut)
   pcall(wrapPool, st.noPopOut)
+  pcall(M._poolLower)
   pcall(wrapSpawnLane, st.on)
   pcall(M._wrapSafeSpawn, st.on)
   pcall(wrapSeams, st.on)
