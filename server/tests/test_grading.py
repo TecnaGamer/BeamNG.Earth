@@ -2472,6 +2472,25 @@ class MouthCutTest(unittest.TestCase):
         o = np.argsort(x)
         return x[o], np.asarray(p.z, np.float64)[o]
 
+    def test_a_road_that_follows_a_lowered_one_keeps_its_portal(self):
+        """120 m before its portal the road crosses one lowered under a motorway's bridge, and a primary street crosses
+        over the tunnel 4 m behind the portal, on the hill: the road's end stays at the portal's height."""
+        def ground(la, lo):
+            e, _n, _u = FRAME.geodetic_to_enu(np.asarray(la, np.float64), np.asarray(lo, np.float64), 0.0)
+            return 10.0 + 4.0 * np.clip((np.asarray(e) + 6.0) / 6.0, 0.0, 1.0)
+
+        def end(bridge):
+            f = features([[(-300, 0), (-120, 0), (0, 0)], [(0, 0), (300, 0)], [(-120, -250), (-120, 0), (-120, 250)],
+                          [(4, -200), (4, 0), (4, 200)]] + ([[(-142, 20), (-98, 20)]] if bridge else []),
+                         ["secondary", "secondary", "residential", "primary"] + (["motorway"] if bridge else []),
+                         flags=[(1, "is_tunnel", 0.0, 1.0)] + ([(4, "is_bridge", 0.0, 1.0)] if bridge else []))
+            g = grading._Planner(FRAME, FakeMD(f), ground)
+            _f, plans, _k = g._make_cell_roads(mapcells.cell_of(LAT, LON))
+            return next(float(np.asarray(p.z)[-1]) for _fid, p in plans
+                        if np.hypot(*np.asarray(p.xy)[-1, :2]) < 1.5 and np.asarray(p.xy)[0, 0] < -10.0)
+        self.assertAlmostEqual(end(True), end(False), delta=0.05)
+        self.assertLess(end(True), 11.5)
+
     def test_the_road_runs_into_the_hill(self):
         x, z = self._plan("motorway", cut=False)
         self.assertGreater(float(z[-1]), 17.0)                               # (up the hill's face, as it was)

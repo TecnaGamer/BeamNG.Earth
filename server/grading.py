@@ -5124,6 +5124,9 @@ class _Planner:
             dipped = float(np.max(z0 - z1)) > UNDER_RANK_DIP_M if len(z0) else False
             np_.rank = dug_rank(getattr(p, "rank", GRADE_RANK_NONE)) if dipped else getattr(p, "rank", GRADE_RANK_NONE)
             np_.steep = getattr(p, "steep", False)
+            # (its end at a tunnel's portal stays one: a road that follows a lowered road across it (UNDER_THROUGH_GRADE)
+            # lost the mark here, and the last snaps drew its portal 3 m up to the street over the tunnel)
+            np_.mouth = getattr(p, "mouth", (False, False))
             set_widen(np_, getattr(p, "widen", None))
             plans[n] = (fid, np_)
 
