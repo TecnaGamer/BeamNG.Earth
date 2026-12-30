@@ -22,6 +22,18 @@ class DesktopTest(unittest.TestCase):
             self.assertIs(launcher.own_window(), False)
             desktop.desktop_console_count.assert_called_once_with()
 
+    def test_a_module_without_the_desktop_part_is_named_at_the_start(self):
+        """An older module: the start check says so, and the error path's own_window does not raise over it."""
+        import apppaths
+        ef = apppaths._fast()._ef
+        old = mock.Mock(wraps=ef, LOCALIZATION_ABI=ef.LOCALIZATION_ABI, LAUNCH_CONSOLE_ABI=ef.LAUNCH_CONSOLE_ABI,
+                        LAUNCH_DESKTOP_ABI=None)
+        with mock.patch.object(apppaths._fast(), "_ef", old):
+            self.assertIn("LAUNCH_DESKTOP_ABI", launcher.native_problem())
+        with mock.patch.object(launcher, "_desktop_kernel", side_effect=apppaths.native_missing()("old")), \
+                mock.patch.object(launcher, "IS_WIN", False), mock.patch.dict(os.environ, BNGEARTH_TERMINAL="1"):
+            self.assertIs(launcher.own_window(), True)
+
     def test_window_query(self):
         self.assertIsNone(launcher.windows_visible_window([]))
         self.assertIsNone(launcher.windows_visible_window([None]))

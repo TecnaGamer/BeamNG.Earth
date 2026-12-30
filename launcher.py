@@ -2130,7 +2130,7 @@ def windows_console():
 def own_window():
     """Whether this console window closes with us (opened for us): then wait before closing on an error."""
     return _console_kernel().launch_console_owned(
-        bool(os.environ.get("BNGEARTH_TERMINAL")), IS_WIN, _desktop_kernel().desktop_console_count)
+        bool(os.environ.get("BNGEARTH_TERMINAL")), IS_WIN, lambda: _desktop_kernel().desktop_console_count())
 
 
 def pause(msg):
@@ -2145,7 +2145,7 @@ def native_problem():
     """Why the native module (server/earthfast) cannot be used, or None. The launcher's texts, windows and folders come
     from it, so it is checked before all of them."""
     try:
-        apppaths._native_kernel("BeamNG.Earth", "LOCALIZATION_ABI", "LAUNCH_CONSOLE_ABI")
+        apppaths._native_kernel("BeamNG.Earth", "LOCALIZATION_ABI", "LAUNCH_CONSOLE_ABI", "LAUNCH_DESKTOP_ABI")
     except Exception as e:
         return str(e) or type(e).__name__
 
