@@ -49,6 +49,7 @@ impl Decision {
     /// Mappers in the US tag the gravel roads and leave the paved ones
     /// without a surface. Where most have none, the vote says little.
     /// Service roads do not count: driveways are seldom tagged anywhere.
+    /// roads: all that voted, the neighbours' too.
     pub fn in_us(self, roads: &[Road<'_>]) -> Self {
         let sample = roads
             .iter()
@@ -255,7 +256,7 @@ mod tests {
     }
 
     #[test]
-    fn us_vote_needs_a_third_of_the_roads_tagged() {
+    fn us_vote_needs_enough_roads_with_a_surface() {
         let with = |untagged| {
             let mut roads = vec![road("a", 1400.), road("b", 1400.), road("c", 1400.)];
             roads.iter_mut().for_each(|r| r.class = "residential");

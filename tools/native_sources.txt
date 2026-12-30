@@ -191,8 +191,11 @@ native/world-server/src/terrain/roads/europe.rs server/europeinfra.py:KITS 6d071
 native/world-server/src/terrain/roads/europe.rs server/europewalks.py:country_for c28fd0f2ad03
 native/world-server/src/terrain/roads/europe.rs server/europewalks.py:enabled d4ace595cabc
 native/world-server/src/terrain/roads/layer.rs server/roads.py:_mostly_us 388a0ff411c6
+native/world-server/src/terrain/roads/layer.rs server/roads.py:_regional_rows d7562c3ca20a
+native/world-server/src/terrain/roads/layer.rs server/roads.py:_tagged_rows 6cbcb4e935ba
 native/world-server/src/terrain/roads/levels.rs server/roads.py:MIN_PART 662c1b4f9559
 native/world-server/src/terrain/roads/levels.rs server/roads.py:PASSAGE_M a807f7ad6869
+native/world-server/src/terrain/roads/locations.rs server/roads.py:_marking_states 03be02982e16
 native/world-server/src/terrain/roads/measured.rs server/europewalks.py:finish_width 634d09c1a1e1
 native/world-server/src/terrain/roads/pairing.rs server/roads.py:DUAL_CLASSES 9d9054f7099b
 native/world-server/src/terrain/roads/pairing.rs server/roads.py:URBAN_MEDIAN_GAP_M 1658edb09c6a
