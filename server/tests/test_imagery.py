@@ -738,6 +738,24 @@ class ChainTest(ImageryCase):
         for n in imagery.DEFAULT_CHAIN:                     # the overlay's font is ASCII only
             imagery.SOURCES[n].attribution.encode("ascii")
 
+    def test_holes_on_opposite_borders_and_strided_rgba(self):
+        rgb = np.full((37, 45, 4), 255, np.uint8)[:, ::-1]
+        rgb[:8, -8:, :3] = 6
+        rgb[-8:, :8, :3] = 0
+        rgb[12:19, 15:23, :3] = 0
+        expected = np.zeros(rgb.shape[:2], bool)
+        expected[:10, -10:] = True
+        expected[-10:, :10] = True
+        np.testing.assert_array_equal(imagery.nodata_mask(rgb), expected)
+
+    def test_blank_channel_range_includes_last_pixel(self):
+        a = np.full((32, 32, 4), 252, np.uint8)
+        a[-1, -1, 3] = 254
+        self.assertTrue(imagery.is_uniform(a))
+        a[-1, -1, 3] = 255
+        self.assertFalse(imagery.is_uniform(a))
+        self.assertTrue(imagery.is_uniform(a[:, :, 0]))
+
 
 class ExportTransport:
     """netfetch transport for an export source ("naip": bbox + size in the URL) and XYZ tiles for the rest:
