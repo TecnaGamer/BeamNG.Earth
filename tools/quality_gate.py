@@ -22,7 +22,7 @@ MODULES = (
     "test_rule_row_slice_refs",
     "test_revisit", "test_revisit_side", "test_revisitpack", "test_plancache", "test_bake_formats", "test_chunkcache", "test_pools",
     "test_plan_neutral", "test_seamprobe", "test_ground_rules", "test_cip_pin",
-    "test_prefetch_chain", "test_demand", "test_roadwidth", "test_roadcorners",
+    "test_prefetch_chain", "test_preload_place", "test_demand", "test_roadwidth", "test_roadcorners",
     "test_sketchfab_assets", "test_subsea_tunnels", "test_tunnels",
     "test_host_package", "test_carriageway_solver",
     "test_portugal_imagery",
@@ -46,6 +46,7 @@ MODULES = (
     # The ports against the Python they replaced, bit for bit, on both systems
     "test_weather_port", "test_beaches_port", "test_lowroads_port", "test_portalclear_port", "test_bridgecurve_port",
     "test_native_frames", "test_sea_canopy_port", "test_fence_projection",
+    "test_deckmerge", "test_surface", "test_beaches", "test_terrainprefill",
     "test_dem_mirror_port", "test_routeshields_port",
     "test_highwayroutes_port", "test_signplacement_port", "test_signmesh_port", "test_routestations_port",
 )

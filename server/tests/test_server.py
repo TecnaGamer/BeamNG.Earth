@@ -1623,6 +1623,46 @@ class WarmPlaceTest(unittest.TestCase):
         self.assertLessEqual(len(towns), 9)
         self.assertEqual(earthd.Server.warm_place(SimpleNamespace(mapdata=None), anchor, 0.0, 0.0), 0)
 
+    def test_coast_reuses_default_footprint_only(self):
+        """The sea floors asked for are always the default footprint's; its cells are looked up again only for another
+        radius."""
+        import roadz
+        frame = geodesy.EnuFrame(0.0, 0.0)
+        sea = mock.Mock()
+        server = SimpleNamespace(mapdata=mock.Mock(), sea=sea)
+        for radius in (None, earthd.roadsmod.SEND_M, 1.0):
+            with self.subTest(radius=radius), mock.patch.object(roadz, "PROVIDER", None), \
+                    mock.patch.object(earthd.roadsmod, "cells_of_tile", wraps=earthd.roadsmod.cells_of_tile) as query:
+                earthd.Server.warm_place(server, SimpleNamespace(frame=frame), 0.0, 0.0, radius)
+                full = list(earthd.roadsmod.tiles_near(0.0, 0.0, earthd.roadsmod.SEND_M))
+                extra = list(earthd.roadsmod.tiles_near(0.0, 0.0, 1.0)) if radius == 1.0 else []
+                self.assertEqual(query.call_count, len(full) + len(extra))
+        self.assertTrue(sea.prefetch_full.call_args.args[0])
+        self.assertEqual(sea.prefetch_full.call_args_list, [sea.prefetch_full.call_args] * 3)
+
+    def test_pick_reuses_cells_and_skips_later_building_layers(self):
+        """The road and bridge layers of tile_needs, without asking it for the buildings' and water's."""
+        import gradesep
+        from roads import cells_of_tile, tile_needs, tiles_near
+        for separate in (True, False):
+            with self.subTest(separate=separate), mock.patch.object(gradesep, "ON", separate):
+                frame = geodesy.EnuFrame(LAT, LON)
+                need = {pair for tx, ty in tiles_near(0.0, 0.0, 300.0)
+                        for pair in tile_needs(frame, tx, ty, True, True, 1) if pair[1] in ("roads", "infrastructure")}
+                need.update((k, "town_areas") for tx, ty in tiles_near(0.0, 0.0, 1.0)
+                            for k in cells_of_tile(frame, tx, ty))
+                seen = []
+
+                def warm(order, kind):
+                    self.assertEqual(kind, "prefetch")
+                    seen.extend(order)
+                    return len(order)
+                server = SimpleNamespace(mapdata=SimpleNamespace(warm=warm))
+                with mock.patch.object(earthd.roadsmod, "tile_needs", side_effect=AssertionError("unneeded layers")):
+                    n = earthd.Server.warm_place(server, SimpleNamespace(frame=frame), 0.0, 0.0, 300.0, "prefetch")
+                self.assertEqual(n, len(need))
+                self.assertEqual(set(seen), need)
+
     def test_a_preloads_files_in_batches_the_cells_under_the_tiles_first(self):
         """prefetch_place: the cells and layers warm_place starts from, as raw files (mapdata.tiles_prefetch)."""
         got = []

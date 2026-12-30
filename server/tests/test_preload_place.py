@@ -67,6 +67,57 @@ class DevPreloadTest(unittest.TestCase):
             time.sleep(0.01)
         self.assertEqual(len(calls["warm"]), 1)
 
+    def test_pick_during_worker_exit_is_drained_even_after_error(self):
+        """A pick made during the worker's last work, or between its last look for one and its going idle, is that
+        worker's too, also when the work before failed (GitHub #2007)."""
+        pick = earthd.Connection.preload_place_dev
+
+        class Gate:
+            """The worker's lock: `before` runs once, just before the lock is taken."""
+            def __init__(self):
+                self.lock, self.before = threading.Lock(), None
+
+            def __enter__(self):
+                before, self.before = self.before, None
+                if before is not None:
+                    before()
+                self.lock.acquire()
+
+            def __exit__(self, *exc):
+                self.lock.release()
+
+        for when in ("at work", "going idle"):
+            for fail in (False, True):
+                with self.subTest(when=when, fail=fail), mock.patch.object(earthd.threading, "Thread") as thread:
+                    conn, calls = dev_fake()
+                    conn._preload_lock = gate = Gate()
+                    fetch = conn.s.dem.prefetch
+
+                    def second():
+                        self.assertTrue(conn._preload["busy"], "the first worker still counts as at work")
+                        pick(conn, {"lat": 3.0, "lon": 4.0})
+
+                    def prefetch(keys):
+                        done = fetch(keys)
+                        if len(calls["dem"]) == 1:
+                            if when == "at work":
+                                second()
+                            else:
+                                gate.before = second
+                            if fail:
+                                raise OSError("first place failed")
+                        return done
+                    conn.s.dem.prefetch = prefetch
+                    pick(conn, {"lat": 1.0, "lon": 2.0})
+                    thread.call_args.kwargs["target"]()
+                    self.assertEqual([keys[0][1:] for keys in calls["dem"]], [(100, 200), (300, 400)])
+                    self.assertEqual(calls["warm"][-1], (3.0, 4.0, 0.0, 0.0))
+                    self.assertFalse(conn._preload["busy"])
+                    self.assertIsNone(conn._preload["next"])
+                    thread.assert_called_once()
+                    pick(conn, {"lat": 5.0, "lon": 6.0})
+                    self.assertEqual(thread.call_count, 2, "idle again: the next pick starts a worker")
+
 
 class ManualExecutor:
     """An executor whose jobs run only when the test says (step): the interleavings are the test's."""

@@ -50,6 +50,47 @@ class ChunkCacheTest(unittest.TestCase):
         _, share = heightmap.grid_u_chunked(self.frame, self.elev, 0.0, 128.0, 1024, cache)
         self.assertEqual((share, self.calls), (0.0, []))
 
+    def test_diagonal_move_preserves_disjoint_coordinate_and_height_rows(self):
+        """Only a corner overlaps: a missing chunk on a partly cached row reads its own offset in the flat result of the
+        elevation call; the positions are the full build's bits (near the antimeridian, far south)."""
+        frame = geodesy.EnuFrame(-68.1, 179.99)
+        side = heightmap.CHUNK
+        step = side * heightmap.SQUARE
+        cache = heightmap.ChunkCache()
+        for x, y in ((0, 0), (step, -step), (-step, step), (-step, step)):
+            with self.subTest(x=x, y=y):
+                kept, expected = {}, {}
+                got, _ = heightmap.grid_u_chunked(frame, elev, x, y, 4 * side, cache, kept)
+                want = heightmap.grid_u(frame, elev, x, y, 4 * side, expected)
+                self.assertEqual(got.tobytes(), want.tobytes())
+                for channel in ("lat", "lon"):
+                    self.assertEqual(kept[channel].tobytes(), expected[channel].tobytes())
+
+    def test_surface_accepts_strides_and_scalar_height(self):
+        x = np.arange(35.0)[::-2]
+        y = np.arange(10.0)[::2]
+        keep = {}
+        scalar, up = heightmap.surface(self.frame, lambda la, lo: 17.0, x, y, keep)
+        self.assertEqual(scalar, 17.0)
+        self.assertEqual(keep["lat"].shape, (len(y), len(x)))
+        full = heightmap.surface_u(self.frame, lambda la, lo: np.full_like(la, 17.0), x.copy(), y.copy())
+        self.assertEqual(up.tobytes(), full.tobytes())
+
+    def test_every_row_is_its_own_points_bits(self):
+        """The block kernels write whole rows over several threads: each sample the bits of the point's own conversion,
+        on wide, tall, single and empty lattices."""
+        for w, h in ((701, 303), (303, 701), (70001, 1), (1, 70001), (5, 3), (0, 4), (4, 0)):
+            with self.subTest(w=w, h=h):
+                xs, ys = np.arange(w) * 1.7 - 900.3, 411.9 - np.arange(h) * 2.3
+                keep = {}
+                z, up = heightmap.surface(self.frame, elev, xs, ys, keep)
+                e, n = (a.ravel() for a in np.meshgrid(xs, ys))
+                lat, lon, _ = self.frame.enu_to_geodetic(e, n, np.zeros(w * h))
+                want = self.frame.geodetic_to_enu(lat, lon, z.ravel())[2]
+                for name, got, exp in (("lat", keep["lat"], lat), ("lon", keep["lon"], lon), ("up", up, want)):
+                    self.assertEqual(got.shape, (h, w), name)
+                    self.assertEqual(got.tobytes(), np.asarray(exp, np.float64).tobytes(), name)
+
     def test_lru_cap(self):
         cache = heightmap.ChunkCache(cap=10)
         heightmap.grid_u_chunked(self.frame, self.elev, 0.0, 0.0, 1024, cache)

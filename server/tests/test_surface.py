@@ -25,6 +25,28 @@ LAT, LON = 36.5785, -118.2923
 
 
 class ClassifyTest(unittest.TestCase):
+    def test_steep_bush_and_grass_need_one_classification_and_lazy_climate(self):
+        """New Zealand's bush, steep slopes and snow in one kernel call; the climate map is loaded only for a class that
+        needs it (grass) and a place to look it up; a NaN longitude is outside every box."""
+        import climate
+        mock = unittest.mock
+        native = sf.fast._ef
+        classes = np.array([[10, 10, 10, 70], [10, 10, 10, 70]], np.uint8)
+        lat = np.full(classes.shape, -41.3)
+        lon = np.array([[179.0, 179.01, np.nan, 174.0]] * 2)
+        heights = np.array([[0.0, 1.0, 2.0, 3.0]] * 2)
+        with mock.patch.object(native, "landcover_classify", wraps=native.landcover_classify) as classify, \
+                mock.patch.object(climate, "_load", return_value=np.array([[4]], np.uint8)) as load:
+            got = sf.classify(classes, heights, 1.0, lat, lon)
+            self.assertEqual(got.tolist(), [[sf.BUSH, sf.ROCK, sf.ROCK, sf.SNOW]] * 2)
+            self.assertEqual(classify.call_count, 1)
+            classes[:, 0] = 30
+            sf.classify(classes, heights, 1.0, lat, None)
+            load.assert_not_called()
+            got = sf.classify(classes[:, ::-1], heights * 0.0, 1.0, lat, lon[:, ::-1])
+            self.assertEqual(got[:, -1].tolist(), [sf.DRYGRASS] * 2)
+            load.assert_called_once_with()
+
     def test_classes_map_to_materials(self):
         classes = np.array([[0, 10, 20, 30], [40, 50, 60, 70], [80, 90, 95, 100]], np.uint8)
         idx = sf.classify(classes, np.zeros(classes.shape), 2.0)
