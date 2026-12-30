@@ -1010,6 +1010,28 @@ class ColormatchHelloTest(test_server.ServerHarness):
         self.assertIn(m["colormatch"], colormatchmod.MODES)
 
 
+class SnowPacksHelloTest(test_server.ServerHarness):
+    """hello.snowPacks / wet_packs.snow: absent with Winter off (the default hello is unchanged); on, true only once
+    the snow look's packs are verified (terrainprefill; tq 799)."""
+
+    def hello(self):
+        self.c.send({"type": "hello", "protocol": 4, "format": self.MOD_FORMAT, "modVersion": "0.4.0"})
+        return self.c.until(lambda m: m["type"] == "hello", 10)[0]
+
+    def test_hello_snow_packs(self):
+        import snowcover
+        from unittest import mock
+        self.assertNotIn("snowPacks", self.hello())
+        with mock.patch.object(snowcover, "ON", True):
+            self.assertIs(self.hello()["snowPacks"], False)
+            self.server.snow_packs_ready(True)
+            m = self.server.wet_packs_msg()[1]
+            self.assertIs(m["snow"], True)
+            self.assertLessEqual(set(m) - {"type"}, set(SERVER_TO_MOD["wet_packs"]))
+            self.assertIs(self.hello()["snowPacks"], True)
+        self.assertIn("snowPacks", SERVER_TO_MOD["hello"])
+
+
 class MapPortHelloTest(test_server.ServerHarness):
     """hello.mapPort: absent without the map tile endpoint (the default hello is unchanged), its port
     otherwise; the mod keeps it for the world map (core.lua st.mapPort)."""

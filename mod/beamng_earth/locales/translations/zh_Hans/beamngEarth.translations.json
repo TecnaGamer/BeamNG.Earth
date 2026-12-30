@@ -5,7 +5,7 @@
   "beamngEarth.hud.banner.description": "显示世界服务器的问题和处理办法。运行正常时隐藏。",
   "beamngEarth.hud.credits.name": "BeamNG.Earth：数据来源",
   "beamngEarth.hud.credits.description": "显示周边地图数据的来源。相关许可证要求明确标注来源。",
-  "beamngEarth.hud.place.description": "在小地图坐标上方显示你所在的城市和地区。",
+  "beamngEarth.hud.place.description": "状态栏关闭时，在小地图坐标上方显示你所在的城市和地区。",
   "beamngEarth.hud.place.name": "BeamNG.Earth：城市",
   "beamngEarth.hud.navigation.name": "BeamNG.Earth：导航",
   "beamngEarth.hud.navigation.description": "显示 GPS 路线的下一个转弯及其道路和车道、剩余距离和时间，以及限速。",

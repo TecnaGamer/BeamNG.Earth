@@ -80,6 +80,19 @@ class NeedAndDoneCountTest(unittest.TestCase):
         _, cell_layer_pairs = routeahead.need(dem, mapdata, [(36.0, -115.0)], 300.0, 15, layers=())
         self.assertEqual(cell_layer_pairs, [])
 
+    def test_real_dem_parents_and_layer_order(self):
+        import dem
+        import mapcells
+        source = object.__new__(dem.Dem)
+        pts = [(0.0, 0.0)] * 2
+        layers = ("roads", "buildings")
+        keys, pairs = routeahead.need(source, None, pts, 300.0, 15, layers)
+        self.assertEqual(keys, [(z, x, y) for z in (12, 15) for y in (2**(z-1)-1, 2**(z-1))
+                                for x in (2**(z-1)-1, 2**(z-1))])
+        self.assertEqual(pairs, [(mapcells.CellKey(14, x, y), layer)
+                                 for y in (8191, 8192) for x in (8191, 8192) for layer in layers])
+        self.assertIsInstance(pairs[0][0], mapcells.CellKey)
+
 
 class FakeImagery:
     """route_keys: one key per ~500 m of route; fetch_key: a deferred answer first for the keys in `defer`."""
