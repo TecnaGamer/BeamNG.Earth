@@ -208,12 +208,7 @@ class Field:
 def region(px, py, vx, vy):
     """(centre x, y on the viewpoint grid, half-size) of the square of viewpoints for a player at (px, py) moving at
     (vx, vy) m/s."""
-    v = math.hypot(vx, vy)
-    half = min(HALF_MAX, max(HALF_MIN, v * LEAD_S))
-    # (centred ahead, at most halfway to where the set stops holding: re-centred on the 500 m grid as the player goes)
-    lead = min((half - MARGIN_M) / 2, v * LEAD_S / 2) / v if v > 0.5 else 0.0
-    cx, cy = px + vx * lead, py + vy * lead
-    return round(cx / VP_STEP) * VP_STEP, round(cy / VP_STEP) * VP_STEP, math.ceil(half / VP_STEP) * VP_STEP
+    return fast._ef.far_pvs_region(px, py, vx, vy, (HALF_MIN, HALF_MAX, LEAD_S, MARGIN_M, VP_STEP))
 
 
 def require_sizing():
@@ -317,9 +312,14 @@ class Set:
         return h
 
 
-def eye_class_for(clear):
-    """The smallest eye class holding a camera clear m above the ground's highest near it, or None (higher)."""
-    for k, e in enumerate(EYE_CLASSES):
-        if clear <= e - EYE_MARGIN_M:
-            return k
-    return None
+def eye_class_for(clear, previous=None):
+    """Eye class above the local ground, retaining an applicable previous class during small camera movements."""
+    return fast._ef.far_pvs_class(clear, EYE_CLASSES, EYE_MARGIN_M, previous)
+
+
+def require_camera():
+    fast.require(739, "far visibility camera")
+    fast.require_abi("FAR_CAMERA_ABI", 1, "far visibility camera")
+    for name in ("far_pvs_region", "far_pvs_class", "far_pvs_ppr"):
+        if not callable(getattr(fast._ef, name, None)):
+            raise fast.NativeMissing(f"Missing far visibility camera kernel {name}. {fast.REBUILD}")

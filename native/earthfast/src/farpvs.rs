@@ -9,6 +9,8 @@
 //! than the ground), the targets from the max rasters with the refracted earth's (higher), so a cell is hidden only when
 //! terrain that is surely there hides all the ground that may be there; a cell outside every ring is never hidden (the
 //! caller treats a tile not wholly inside them as visible).
+mod camera;
+mod camera_api;
 pub mod prepare;
 use crate::dm::Dm;
 
