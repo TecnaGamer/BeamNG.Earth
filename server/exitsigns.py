@@ -211,9 +211,8 @@ def _xy(frame, lonlat):
 def _geometry():
     # The weekly index builder imports this file without the game runtime.
     import fast
-    fast.require(735, 'sign geometry')
-    if getattr(fast._ef, 'SIGN_GEOMETRY_ABI', None) != 1:
-        raise fast.NativeMissing(f'sign geometry needs SIGN_GEOMETRY_ABI 1: {fast.REBUILD}')
+    fast.require(739, 'sign geometry')
+    fast.require_abi('SIGN_GEOMETRY_ABI', 1, 'sign geometry')
     return fast._ef
 
 
@@ -516,9 +515,8 @@ def lettering():
 
 def _ink_native():
     import fast
-    fast.require(735, 'sign lettering')
-    if getattr(fast._ef, 'GUIDE_INK_ABI', None) != 1:
-        raise fast.NativeMissing(f'sign lettering needs GUIDE_INK_ABI 1: {fast.REBUILD}')
+    fast.require(739, 'sign lettering')
+    fast.require_abi('GUIDE_INK_ABI', 1, 'sign lettering')
     return fast._ef
 
 
@@ -702,9 +700,8 @@ def dimensions(label, kind, state=''):
 
 def _mesh_native():
     import fast
-    fast.require(735, 'guide sign mesh')
-    if getattr(fast._ef, 'GUIDE_MESH_ABI', None) != 1:
-        raise fast.NativeMissing(f'guide sign mesh needs GUIDE_MESH_ABI 1: {fast.REBUILD}')
+    fast.require(739, 'guide sign mesh')
+    fast.require_abi('GUIDE_MESH_ABI', 1, 'guide sign mesh')
     return fast._ef
 
 

@@ -21,9 +21,8 @@ def registry():
 @lru_cache(maxsize=1)
 def _kernel():
     import fast
-    fast.require(735, 'highway routes')
-    if getattr(fast._ef, 'HIGHWAY_ROUTES_ABI', None) != 1:
-        raise fast.NativeMissing(f'highway routes need HIGHWAY_ROUTES_ABI 1: {fast.REBUILD}')
+    fast.require(739, 'highway routes')
+    fast.require_abi('HIGHWAY_ROUTES_ABI', 1, 'highway routes')
     return fast._ef.HighwayRoutes
 
 

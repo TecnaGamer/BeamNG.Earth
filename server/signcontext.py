@@ -15,9 +15,8 @@ MAX_BYTES = 64 * 1024 * 1024
 
 
 def native():
-    fast.require(735, "sign pavement")
-    if getattr(fast._ef, "SIGN_PAVEMENT_ABI", None) != 1:
-        raise fast.NativeMissing("sign pavement needs SIGN_PAVEMENT_ABI 1")
+    fast.require(739, "sign pavement")
+    fast.require_abi("SIGN_PAVEMENT_ABI", 1, "sign pavement")
     return fast._ef
 
 

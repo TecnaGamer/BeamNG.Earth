@@ -213,9 +213,8 @@ def _candidate(pavements, q, direction, ids):
 def _gantry():
     # Weekly sign indexing imports this module without the runtime binary.
     import fast
-    fast.require(735, 'overhead sign layout')
-    if getattr(fast._ef, 'GANTRY_ABI', None) != 1:
-        raise fast.NativeMissing(f'overhead sign layout needs GANTRY_ABI 1: {fast.REBUILD}')
+    fast.require(739, 'overhead sign layout')
+    fast.require_abi('GANTRY_ABI', 1, 'overhead sign layout')
     return fast._ef
 
 

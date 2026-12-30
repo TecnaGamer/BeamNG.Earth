@@ -11,9 +11,8 @@ QUERY_MARGIN = 100.
 
 def _native():
     import fast
-    fast.require(735, 'route markers')
-    if getattr(fast._ef, 'ROUTE_MARKER_ABI', None) != 1:
-        raise fast.NativeMissing(f'route markers need ROUTE_MARKER_ABI 1: {fast.REBUILD}')
+    fast.require(739, 'route markers')
+    fast.require_abi('ROUTE_MARKER_ABI', 1, 'route markers')
     return fast._ef
 
 
