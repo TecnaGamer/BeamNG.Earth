@@ -398,7 +398,7 @@ mod tests {
         assert_eq!(got.rejected_rules, [true, false, false, false]);
         assert_eq!(got.values[0].width, None);
         // One lane is enough for a one-way ramp, a two-way one has two.
-        let bound = 1.6 * 3.3 + 6.;
+        let bound: f64 = 1.6 * 3.3 + 6.;
         let ramps = [bound, bound.next_up()].map(|osm_width| Feature { osm_width, ..ramp });
         let rules = Rules {
             oneway: &flags[..2],
