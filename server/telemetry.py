@@ -308,8 +308,13 @@ class Reporter:
             body["perf"] = perf
         self._keep_last(body, None if upload else perf)
         got = self.send(body)
+        # (no answer: it may have arrived. Sent again as it is, its rid and seq, until an answer comes: its counts are
+        # never put under another seq, which a collector would count a second time; one body at most, the new counts
+        # wait in carry)
         self.pending = policy.report_pending(sent, got, REJECTED)
         if got is REJECTED:
+            # (refused outright, a 400 / 413: the collector took none of it, and the same body would be refused
+            # again: its counts dropped, never put under a new seq)
             log.debug("telemetry: report %d refused by the collector: its counts dropped", seq)
 
     def _keep_last(self, body, held=None):
