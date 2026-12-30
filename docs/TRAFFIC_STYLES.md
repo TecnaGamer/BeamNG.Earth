@@ -70,7 +70,8 @@ are restored, and every wrapper is taken off (`restoreAll`; `mod/tests/test_traf
   passes on slippery roads; in the car the AI plans with its share of the real grip. Note for `winter.lua`: in 0.41
   `obj:getStaticFrictionCoef()` already follows the slippery ground (0.47 on asphalt at -11 C, 2026-12-17), so the AI's
   `staticFrictionCoefMult` set to the road's grip counts the grip twice; `winterDrive` works the multiplier out from
-  what the game says for the cars it drives.
+  what the game says for the cars it drives. The icy spots come from the add-on Winter Road Grip, if it is installed:
+  before one a driver lifts off (at most 5 km/h under its speed at a time); a reckless one keeps its speed.
 - **hwTraffic beside it** (`hwcompat`): cars hwTraffic takes are handed over with everything of this module taken out,
   its model cars are seen by ours, and the game's traffic is set up again when hwTraffic emptied it. No robot delivery
   vans on fast roads.
