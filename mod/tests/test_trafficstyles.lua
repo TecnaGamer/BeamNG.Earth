@@ -1545,6 +1545,17 @@ do
   camFwd = { x = -1, y = 0, z = 0 }
 end
 
+-- the simplified cars' full ones (topspec.lua): the line for the car
+do
+  local prev, asked = rawget(_G, 'core_vehicles'), 0
+  core_vehicles = { getModel = function(m) asked = asked + 1 return m == 'etkc' and { configs = { kc6_360_A = { Power = 366, ['Top Speed'] = 68.9, ['Config Type'] = 'Factory' } } } or {} end }
+  local a, b = M._topSpec('simple_traffic', 'etkc_kc6'), M._topSpec('simple_traffic', 'etkc_kc6')
+  check('top speed: the full car\'s figures for a simplified one, looked up once', a == '_tdsTopSpec = { ms = 68.90, hp = 366 }' and b == a and asked == 1, a)
+  check('top speed: none for a full car, a pack\'s, one with no full car', M._topSpec('etkc', 'kc6_360_A') == '_tdsTopSpec = false'
+    and M._topSpec('agent_traffic_eu2', 'yeti_stock') == '_tdsTopSpec = false' and M._topSpec('simple_traffic', 'robotvan_stock') == '_tdsTopSpec = false')
+  core_vehicles = prev
+end
+
 -- the rays follow the ground: the grade grows from 1.2 % to 3.7 % at x 100, a 0.85 m parapet across the road at x 127
 -- (the Southeast Chord, 2026-12-04: a straight ray hit the asphalt's rise first and saw the parapet only 9-27 m short)
 do

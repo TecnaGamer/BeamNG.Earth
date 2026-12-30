@@ -302,11 +302,11 @@ do
   check('autobahn: a driver from before the border', math.abs(S.cap({ style = 'calm', under = 0 }, v120, 1, true) * 3.6 - 117.5) < 0.1)
   check('autobahn: reckless still without a cap', S.cap({ style = 'reckless' }, v120, 1, true) == nil)
   check('autobahn: rain slows it too', S.cap({ style = 'calm', open = 30 }, v120, 0.8, true) == 24)
-  local keep = S.merge({ autobahn = false })
-  check('settings: the new switches are kept', keep.autobahn == false and S.merge({}).autobahn == true)
+  local keep = S.merge({ autobahn = false, topSpeed = false })
+  check('settings: the new switches are kept', keep.autobahn == false and keep.topSpeed == false and S.merge({}).autobahn == true)
   local saved = {}
   for _, k in ipairs(S.SAVED_KEYS) do saved[k] = true end
-  check('settings: the new switches are saved', saved.byCountry and saved.autobahn)
+  check('settings: the new switches are saved', saved.byCountry and saved.autobahn and saved.topSpeed)
 end
 
 -- buses and trucks: no reckless driver, the outer lane, a bus's speed

@@ -2140,6 +2140,22 @@ local function carInfo(id)
   return carInfoCache[ck] or nil, model, key
 end
 M._carInfo = carInfo     -- (tests)
+-- The full car a simplified one stands in for: the line with its top speed and power for topSpeed.lua, cached
+do
+local TS, cache = require('beamngEarth/trafficstyles/topspec'), {}
+function M._topSpec(model, key)
+  if model ~= 'simple_traffic' or type(key) ~= 'string' then return TS.command(nil) end
+  if cache[key] == nil then
+    local cv = rawget(_G, 'core_vehicles')
+    if not (cv and cv.getModel) then return TS.command(nil) end
+    cache[key] = TS.find(key, function(m)
+      local ok, x = pcall(cv.getModel, m)
+      return ok and type(x) == 'table' and type(x.configs) == 'table' and x.configs or nil
+    end) or false
+  end
+  return TS.command(cache[key] or nil)
+end
+end
 
 local function isFree(id, v, player)
   local role = v.role
@@ -3639,7 +3655,8 @@ local function tick()
         -- reckless drivers run yellow lights when they could not stop in comfort, and every car stops short of the
         -- line (sighook.lua: the wrapper goes in once, the flags every new driver)
         local runYellow = st.runYellow and c.d.style == 'reckless'
-        if send(id, SIG_HOOK .. '\n_tdsRunYellow = ' .. tostring(runYellow == true) .. '\n_tdsStopBack = ' .. tostring(tonumber(S.STOP_BACK_M) or 0)) then
+        if send(id, SIG_HOOK .. '\n_tdsRunYellow = ' .. tostring(runYellow == true) .. '\n_tdsStopBack = ' .. tostring(tonumber(S.STOP_BACK_M) or 0)
+            .. '\n_tdsTopSpeed = ' .. tostring(st.topSpeed ~= false) .. '\n' .. M._topSpec(model, cfgKey)) then
           sigHooked[id] = true
         end
         -- (every car, not only the mod cars: BeamNG.Earth's own launch made soft too (thrusters.applyVelocity over 0.5 s at
@@ -3865,7 +3882,7 @@ local function ptrs()
           weather = im.BoolPtr(st.weather), earth = im.BoolPtr(st.takeOverEarth), log = im.BoolPtr(st.log),
           earthTuning = im.BoolPtr(st.earthTuning), noPopOut = im.BoolPtr(st.noPopOut), launch = im.BoolPtr(st.launch),
           cameras = im.BoolPtr(st.cameras), cameraWarn = im.BoolPtr(st.cameraWarn), matchCars = im.BoolPtr(st.matchCars),
-          byCountry = im.BoolPtr(st.byCountry), autobahn = im.BoolPtr(st.autobahn),
+          byCountry = im.BoolPtr(st.byCountry), autobahn = im.BoolPtr(st.autobahn), topSpeed = im.BoolPtr(st.topSpeed),
           lanes = im.BoolPtr(st.lanes), overtake = im.BoolPtr(st.overtake), hud = im.BoolPtr(st.hud),
           runYellow = im.BoolPtr(st.runYellow), modCars = im.BoolPtr(st.modCars), modCarsMax = im.IntPtr(st.modCarsMax),
           obstacles = im.BoolPtr(st.obstacles), mpLocal = im.BoolPtr(st.mpLocalTraffic),
@@ -3903,6 +3920,9 @@ local function drawWindow()
         or M._cc .. (S.COUNTRY[M._cc] and '' or ' (no profile: the shares as they are)')))
     end
     if im.Checkbox('Germany: no limit on motorways without a sign##tds_ab', p.autobahn) then st.autobahn, changed = p.autobahn[0], true end
+    if im.Checkbox('Simplified cars: as fast as the full ones##tds_top', p.topSpeed) then
+      st.topSpeed, changed, reassign = p.topSpeed[0], true, true
+    end
     if im.Checkbox('Two lanes one way: reckless pass slow cars on either side##tds_lanes', p.lanes) then st.lanes, changed = p.lanes[0], true end
     if im.Checkbox('One lane each way: reckless pass on the oncoming lane##tds_ovt', p.overtake) then
       st.overtake, changed = p.overtake[0], true

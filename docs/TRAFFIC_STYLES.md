@@ -63,6 +63,8 @@ are restored, and every wrapper is taken off (`restoreAll`; `mod/tests/test_traf
   most 8 user files; a file read in 64 KB pieces, at most 256 KB and 2000 lines a frame, never more than 8 MB + 1 byte
   of it, and one known by its size to be over 8 MB is not opened; 200 000 cameras in all); a file over a limit or with
   no camera in it is left out, and a new reading replaces the data in use only once complete. Only the 0.1 degree tiles within 3 km of the player are kept.
+- **Simplified cars' power** (`topspec`, `topSpeed` in the car; its own switch): past 90 km/h a `simple_traffic` car gets
+  the power its full car's figures (top speed, horsepower) call for; it was out of breath at about 150 km/h.
 - **Mod cars in traffic** (off by default): installed mod vehicles join the simple traffic, with a soft, capped launch.
 - **At traffic lights** (`sighook`, in each car): the AI stops at the line, not 2 m past it; a reckless driver runs a
   yellow only when it cannot stop in comfort and the line is under 3 s away. BeamNG.Earth's junctions keep their cycle
@@ -108,9 +110,9 @@ are restored, and every wrapper is taken off (`restoreAll`; `mod/tests/test_traf
   `settings.lua` while the setting is on, not by `modScript.lua`). `setEnabled(on)` is called by `settings.lua` `M.APPLY.trafficStyles`; on
   load it reads `trafficStyles` itself. The window's own *On* writes the setting back.
 - `beamngEarth/trafficstyles/`: the pure parts (`styles`, `lanes`, `modcars`, `obstacles`, `cameras`, `sighook`,
-  `logger`, `stopline`, `seams`, `hwcompat`, `winter`) and `data/cameras_ru.csv` with its `data/NOTICE.md`.
+  `logger`, `stopline`, `seams`, `hwcompat`, `winter`, `topspec`) and `data/cameras_ru.csv` with its `data/NOTICE.md`.
 - `lua/vehicle/extensions/beamngEarth/trafficstyles/`: the in-car helpers (`launchGear`, `revGuard`, `turnLanes`,
-  `turnSignals`, `warmEngine`, `winterDrive`), loaded into a car by the commands it is sent while it is one of ours, unloaded when it
+  `topSpeed`, `turnSignals`, `warmEngine`, `winterDrive`), loaded into a car by the commands it is sent while it is one of ours, unloaded when it
   is given back, handed to hwTraffic, or the setting goes off.
 - The window: **Ctrl+Alt+D** (`beamngEarth_trafficStylesWindow`, Options → Controls → Gameplay; free in the stock
   keyboard map and BeamNG.Earth's, checked by `test_keybinds`), imgui, as the add-on had it; only while the setting is
@@ -163,7 +165,7 @@ python tools/run_lua_tests.py test_trafficstyles test_trafficstyles_styles test_
   test_trafficstyles_modcars test_trafficstyles_obstacles test_trafficstyles_cameras test_trafficstyles_logger \
   test_trafficstyles_sighook test_trafficstyles_onoff test_trafficstyles_hwcompat test_trafficstyles_launchgear \
   test_trafficstyles_revguard test_trafficstyles_seams test_trafficstyles_stopline test_trafficstyles_turnlanes \
-  test_trafficstyles_turnsignals test_trafficstyles_warmengine test_trafficstyles_winter test_scoping test_settings test_keybinds
+  test_trafficstyles_topspec test_trafficstyles_topspeed test_trafficstyles_turnsignals test_trafficstyles_warmengine test_trafficstyles_winter test_scoping test_settings test_keybinds
 ```
 
 On 2026-12-19 (dev merged, second stage) these all passed under LuaJIT 2.1 (Lupa): 1,166 checks in the 17

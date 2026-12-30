@@ -125,11 +125,11 @@ local function geared(code)
   return loaded, armed
 end
 local ld, ar = geared(MC.SOFT_LAUNCH)
-check('gear, warm engine: loaded once with the launch wrapper', #ld == 2 and ld[1] == 'beamngEarth_trafficstyles_launchGear'
-  and ld[2] == 'beamngEarth_trafficstyles_warmEngine', #ld)
+check('gear, warm engine: loaded once with the launch wrapper', #ld == 3 and ld[1] == 'beamngEarth_trafficstyles_launchGear'
+  and ld[2] == 'beamngEarth_trafficstyles_warmEngine' and ld[3] == 'beamngEarth_trafficstyles_topSpeed', #ld)
 check('gear: armed by each push with its time (0.5 at least)', #ar == 2 and ar[1] == 0.5 and ar[2] == 0.8)
 local ld2, ar2 = geared(MC.NO_LAUNCH)
-check('gear: a mod car too', #ld2 == 2 and #ar2 == 2)
+check('gear: a mod car too', #ld2 == 3 and #ar2 == 2)
 local _, n0b = capped(MC.SOFT_LAUNCH, 0)
 check('gear: no push (cap 0), still nothing pushed', n0b == 0)
 
