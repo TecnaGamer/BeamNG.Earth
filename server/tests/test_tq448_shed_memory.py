@@ -365,7 +365,13 @@ class RetiredShedTest(unittest.TestCase):
         self.assertNotIn(self.me, [r[0] for r in self.records()], "(the record overwritten)")
         budget._last_shed = _t.monotonic()
         self.assertFalse(budget.maybe_shed(), "cooling down")
-        with mock.patch.object(budget, "_retire_struct", side_effect=AssertionError("records scanned again")):
+        native = budget._records()
+
+        def asked(data, *a):
+            self.assertLessEqual(len(data), budget._retire_at(0), "records scanned again")
+            return native.memory_asked(data, *a)
+        with mock.patch.object(budget, "_records",
+                               return_value=mock.Mock(wraps=native, memory_asked=mock.Mock(side_effect=asked))):
             budget._last_shed = _t.monotonic() - budget.ASKED_MIN_S - 1
             self.assertTrue(budget.maybe_shed(), "still pending, from its own state")
             self.assertEqual(self.log, ["shed"])

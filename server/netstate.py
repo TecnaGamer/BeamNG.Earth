@@ -21,7 +21,6 @@ SLOT = struct.Struct("<qqqdiii")
 STALE_S = 120.0                         # a slot not changed this long with nothing in flight may be taken over
 
 _shm = None
-_owner = False
 _slot = None
 _lock = threading.Lock()
 _active = 0
@@ -59,30 +58,36 @@ def _top():
 
 
 def init():
-    """The server's process: make the block and name it for the workers it starts after this. Returns its name."""
-    global _shm, _owner
+    """Make a zeroed block before the server starts its workers."""
+    global _shm
+    native = _blocks()
+    close()
     try:
-        from multiprocessing import shared_memory
-        _shm = shared_memory.SharedMemory(create=True, size=SLOTS * SLOT.size)
-        _shm.buf[:SLOTS * SLOT.size] = bytes(SLOTS * SLOT.size)
-        _owner = True
+        _shm = native.net_block()
         os.environ[ENV] = _shm.name
         return _shm.name
     except Exception:
-        _shm = None
+        close()
         return None
 
 
+def _blocks():
+    import fast
+    fast.require(726, "download progress memory")
+    fast.require_abi("NET_BLOCK_ABI", 1, "download progress memory")
+    if fast._ef.NET_BLOCK_BYTES != SLOT.size * SLOTS:
+        raise fast.NativeMissing("Incompatible download progress block. " + fast.REBUILD)
+    return fast._ef
+
+
 def close():
-    global _shm
+    global _shm, _slot
     if _shm is not None:
         try:
             _shm.close()
-            if _owner:
-                _shm.unlink()
-        except Exception:
+        except OSError:
             pass
-        _shm = None
+        _shm = _slot = None
 
 
 def _attach():
@@ -92,20 +97,11 @@ def _attach():
     name = os.environ.get(ENV)
     if not name:
         return None
+    native = _blocks()
     try:
-        from multiprocessing import shared_memory
-        try:        # (the resource tracker must not unlink the server's block when this worker ends)
-            _shm = shared_memory.SharedMemory(name=name, track=False)
-        except TypeError:
-            _shm = shared_memory.SharedMemory(name=name)
-            try:
-                from multiprocessing import resource_tracker
-                resource_tracker.unregister(_shm._name, "shared_memory")
-            except Exception:
-                pass
-    except Exception:
-        os.environ.pop(ENV, None)       # (gone: not asked again)
-        return None
+        _shm = native.net_block(name)
+    except (OSError, ValueError):
+        os.environ.pop(ENV, None)       # gone, don't retry on every request
     return _shm
 
 

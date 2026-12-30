@@ -88,6 +88,7 @@ mod polyproject;
 mod lanesections;
 mod manifest;
 mod s3url;
+mod netblock;
 mod netfetch;
 mod countrymap;
 mod carriageway_solver;
@@ -246,12 +247,14 @@ mod streetlabels;
 mod host;
 mod server_flags;
 mod perfclean;
+mod process;
 mod privacyregion;
 mod launchcrash;
 mod membudget;
 mod cpu_detection;
 mod cpu_split;
 mod memwatch;
+mod memrecords;
 mod placedest;
 mod preload;
 mod warmpriority;
@@ -263,6 +266,7 @@ mod steamlaunch;
 mod shaderstamp;
 mod localization;
 mod reportpack;
+mod report_counts;
 mod farrestore;
 mod roadlanes;
 mod roadlayer;
@@ -7048,6 +7052,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(perfclean::perf_step, m)?)?;
     m.add_function(wrap_pyfunction!(perfclean::perf_fingerprint, m)?)?;
     m.add_function(wrap_pyfunction!(perfclean::proc_tree, m)?)?;
+    process::register(m)?;
     // (PR #861, zolaski333: power-line tower avoidance in one native call per tower)
     m.add_function(wrap_pyfunction!(power::power_off_roads, m)?)?;
     // (bridge chain solving: _merge_overlaps' pair pulls, _ground_pins)
@@ -7335,6 +7340,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     cpu_detection::register(m)?;
     cpu_split::register(m)?;
     memwatch::register(m)?;
+    memrecords::register(m)?;
     placedest::register(m)?;
     preload::register(m)?;
     warmpriority::register(m)?;
@@ -7529,8 +7535,10 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // colour from Sentinel-2 and the map's regions instead of a 1 m aerial photo; server/genground.py)
     farowner::register(m)?;
     genground::register(m)?;
+    report_counts::register(m)?;
     host::register(m)?;
     server_flags::register(m)?;
+    netblock::register(m)?;
     netfetch::register(m)?;
     // 307: gen_ground(..., gr, gc): its sampling lattices on the global texel grid, the caller's square with a halo
     // (Codex review of 306: overlapping blocks drew the same ground in other colours)

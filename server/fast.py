@@ -217,11 +217,41 @@ def require_abi(name, want, what):
                             f"{'none' if have is None else have}: {REBUILD}{_loaded()}")
 
 
+def _process_module():
+    require(726, "process readings")
+    require_abi("PROCESS_READINGS_ABI", 1, "process readings")
+    return _ef
+
+
+# Keep one provider for process handles and counters for the lifetime of this interpreter.
+# Tools that never read process data can still import fast without a compiled module.
+_PROCESS_MODULE = _process_module() if getattr(_ef, "PROCESS_READINGS_ABI", None) == 1 else None
+
+
+def process_api():
+    return _PROCESS_MODULE if _PROCESS_MODULE is not None else _process_module()
+
+
 def road_api():
     """The road kernels' interfaces, all of ROAD_ABIS (the server's start: refused there, or every cell of a mixed install
     was planned without its junctions, one warning each)."""
     for name, want in ROAD_ABIS.items():
         require_abi(name, want, "road planning")
+
+
+def _host_memory_module():
+    """The OS readers need a rebuilt 726 even on machines with no cgroup."""
+    require(726, "host memory")
+    require_abi("HOST_MEMORY_ABI", 1, "host memory")
+    return _ef
+
+# Keep the validated provider for this interpreter. Tools can still import fast
+# without a local build until a caller needs the memory counters.
+_HOST_MEMORY = _host_memory_module() if getattr(_ef, "HOST_MEMORY_ABI", None) == 1 else None
+
+
+def host_memory_api():
+    return _HOST_MEMORY if _HOST_MEMORY is not None else _host_memory_module()
 
 
 def require_far_lease(what):
@@ -688,3 +718,10 @@ def photo_jpeg(rgb, quality, full_chroma):
     import numpy as np
     require(563, "photo_jpeg")
     return _ef.photo_jpeg(np.asarray(rgb, np.uint8), quality, full_chroma)
+
+
+def allocator_api():
+    """Worker allocator, process priority and event-loop priority."""
+    require(726, "worker allocator")
+    require_abi("ALLOCATOR_ABI", 1, "worker allocator")
+    return _ef

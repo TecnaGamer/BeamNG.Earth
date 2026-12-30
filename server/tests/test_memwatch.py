@@ -611,12 +611,12 @@ if __name__ == "__main__":
 
 
 class OlderModuleTest(unittest.TestCase):
-    """(Gemini on 01df0d0f) a module older than earthfast 637 loaded by a tool or test: the ceilings count swap whole,
-    and an off watchdog asks nothing of the module."""
+    """The readings keep the module they were checked with (fast.process_api, fast.host_memory_api), whatever a test puts
+    in fast._ef; an off watchdog asks nothing of the module."""
 
     def test_counted_whole_without_the_kernel(self):
         import fast
-        with mock.patch.object(fast, "_ef", object()):
+        with mock.patch.object(fast, "_ef", object()), mock.patch.object(budget, "swap_weight", return_value=1.0):
             self.assertEqual(budget.counted_mb(1000.0, 500.0), 1500.0)
             mb = budget.memory_mb()
             if sys.platform.startswith("linux"):
