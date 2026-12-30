@@ -182,6 +182,7 @@ native/world-server/src/terrain/roads/dimensions.rs server/roads.py:URBAN_ARTERI
 native/world-server/src/terrain/roads/dimensions.rs server/roads.py:URBAN_DUAL_MAX_W 280494960327
 native/world-server/src/terrain/roads/dimensions.rs server/roads.py:URBAN_MEDIAN_GAP_M 1658edb09c6a
 native/world-server/src/terrain/roads/dimensions.rs server/roads.py:URBAN_MEDIAN_M 0d5f62064b60
+native/world-server/src/terrain/roads/dimensions.rs server/roads.py:WIDTH_PLATFORM_X 0885000bdb84
 native/world-server/src/terrain/roads/dimensions.rs server/roads.py:WIDTH_REGIONS a1f945dded4a
 native/world-server/src/terrain/roads/dimensions.rs server/roads.py:WIDTH_TABLE 1b40a57049a4
 native/world-server/src/terrain/roads/dimensions.rs server/roads.py:assumed_parking 629920813864
@@ -190,6 +191,8 @@ native/world-server/src/terrain/roads/dimensions.rs server/roads.py:laned_parkin
 native/world-server/src/terrain/roads/europe.rs server/europeinfra.py:KITS 6d071fca67e3
 native/world-server/src/terrain/roads/europe.rs server/europewalks.py:country_for c28fd0f2ad03
 native/world-server/src/terrain/roads/europe.rs server/europewalks.py:enabled d4ace595cabc
+native/world-server/src/terrain/roads/junctions.rs server/roads.py:RAMP_JOIN_DEG 815a29af2f9d
+native/world-server/src/terrain/roads/junctions.rs server/roads.py:_ramp_junction d3f3fac5b2f1
 native/world-server/src/terrain/roads/layer.rs server/roads.py:_mostly_us 388a0ff411c6
 native/world-server/src/terrain/roads/layer.rs server/roads.py:_regional_rows d7562c3ca20a
 native/world-server/src/terrain/roads/layer.rs server/roads.py:_tagged_rows 6cbcb4e935ba
@@ -263,6 +266,7 @@ native/world-server/src/terrain/roads/wall_profile.rs server/roadwidth.py:split 
 native/world-server/src/terrain/roads/wall_profile.rs server/roadwidth.py:verge_frontage 34def42ae8bc
 native/world-server/src/terrain/roads/walls.rs server/roadwidth.py:RoadWidths.cap fd5526196f75
 native/world-server/src/terrain/roads/walls.rs server/roadwidth.py:RoadWidths.frontage 37e12bb39dc0
-native/world-server/src/terrain/roads/widths.rs server/roads.py:SHOULDER_M ece6cab08bff
+native/world-server/src/terrain/roads/widths.rs server/roads.py:_width_rejected_made 2989e356e3ce
+native/world-server/src/terrain/roads/widths.rs server/roads.py:width_rejected 387fe928cf43
 native/world-server/src/terrain/slope.rs server/surface.py:NZ_BUSH_ROCK_DEG 1f1661a3c437
 native/world-server/src/terrain/slope.rs server/surface.py:ROCK_SLOPE_DEG d5529013cb61

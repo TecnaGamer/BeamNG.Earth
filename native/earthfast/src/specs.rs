@@ -31,6 +31,7 @@ type P = [f64; 2];
 const PAVED: i8 = 0;
 const GRAVEL: i8 = 2;
 
+mod lanes;
 mod width;
 use width::*;
 
@@ -204,108 +205,51 @@ impl<'a> Layer<'a> {
     }
 }
 
-/// roads._ramp_junction: per feature, a motorway / trunk (not a ramp) with an end meeting both a ramp's end and
-/// another through motorway / trunk's.
-fn ramp_junction(l: &Layer, rules: &RoadRules) -> Vec<bool> {
-    let n = l.n;
-    let hw = |i: usize| l.cls[i] >= 0 && rules.has(l.cls[i] as usize, F_HW);
-    let mut ends: HashMap<(i64, i64), Vec<(usize, bool)>> = HashMap::new();
-    let mut mine: Vec<Vec<(i64, i64)>> = vec![Vec::new(); n];
-    for i in 0..n {
-        if !hw(i) || l.po[i + 1] <= l.po[i] {
-            continue;
-        }
-        let p = l.po[i];
-        if l.ro[p + 1] <= l.ro[p] {
-            continue;
-        }
-        let r = l.ro[p];
-        let (a, b) = (l.co[r], l.co[r + 1]);
-        if b < a + 2 {
-            continue;
-        }
-        for k in [a, b - 1] {
-            let q = l.pt(k);
-            let key = ((q[0] / rules.ramp_deg).round_ties_even() as i64, (q[1] / rules.ramp_deg).round_ties_even() as i64);
-            ends.entry(key).or_default().push((i, l.link[i]));
-            mine[i].push(key);
-        }
-    }
-    let mut out = vec![false; n];
-    for i in 0..n {
-        if !hw(i) || l.link[i] {
-            continue;
-        }
-        for k in &mine[i] {
-            let (mut lk, mut nl) = (false, false);
-            for dk in [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)] {
-                if let Some(v) = ends.get(&(k.0 + dk.0, k.1 + dk.1)) {
-                    for &(j, link) in v {
-                        if j != i {
-                            if link { lk = true } else { nl = true }
-                        }
-                    }
-                }
-            }
-            if lk && nl {
-                out[i] = true;
-                break;
-            }
-        }
-    }
-    out
+/// The roads of a layer as the lane counts read them.
+fn lane_roads(l: &Layer, rules: &RoadRules) -> Vec<lanes::Road> {
+    (0..l.n).map(|i| lanes::Road {
+        highway: rules.has(l.cls[i].max(0) as usize, F_HW),
+        link: l.link[i],
+        ring: l.ring[i],
+        oneway: l.has_ow[i],
+        count: if l.over[i] >= 0 {
+            Some(l.over[i])
+        } else if l.osm_lanes[i].is_finite() {
+            Some(l.osm_lanes[i].trunc() as i64)
+        } else if l.gen[i] >= 0 {
+            Some(l.gen[i])
+        } else {
+            None
+        },
+    }).collect()
 }
 
-/// The lane counts of features idx (roads._lane_count), the lane flow asked of flow_fn only when one needs it.
-fn lane_counts(py: Python<'_>, l: &Layer, rules: &RoadRules, idx: &[usize], flow_fn: &Bound<'_, PyAny>)
-               -> PyResult<Vec<Option<i64>>> {
-    let mut rj: Option<Vec<bool>> = None;
-    let mut out: Vec<Option<i64>> = Vec::with_capacity(idx.len());
-    let mut need = Vec::new();
-    for (t, &i) in idx.iter().enumerate() {
-        if l.over[i] >= 0 {
-            out.push(Some(l.over[i]));
-            continue;
-        }
-        if l.osm_lanes[i].is_finite() {
-            out.push(Some(l.osm_lanes[i].trunc() as i64));
-            continue;
-        }
-        let g = if l.gen[i] >= 0 { Some(l.gen[i]) } else { None };
-        let c = l.cls[i].max(0) as usize;
-        if g.is_none() {
-            let hw = rules.has(c, F_HW);
-            let ask = !hw || rj.get_or_insert_with(|| ramp_junction(l, rules))[i];
-            if ask {
-                need.push(t);
-            }
-        }
-        out.push(g);
+/// The two ends of feature i's first ring, None where it has no line (or no class).
+fn road_ends(l: &Layer, i: usize) -> Option<[P; 2]> {
+    let p = l.po[i];
+    if l.cls[i] < 0 || l.po[i + 1] <= p || l.ro[p + 1] <= l.ro[p] {
+        return None;
     }
-    if !need.is_empty() {
+    let (a, b) = (l.co[l.ro[p]], l.co[l.ro[p] + 1]);
+    if b < a + 2 { None } else { Some([l.pt(a), l.pt(b - 1)]) }
+}
+
+/// roads._ramp_junction, per feature (lanes::Ends::junction).
+fn ramp_junction(l: &Layer, rules: &RoadRules) -> Vec<bool> {
+    let roads = lane_roads(l, rules);
+    let at = lanes::Ends::new(&roads, |i| road_ends(l, i), rules.ramp_deg);
+    roads.iter().enumerate().map(|(i, &r)| at.junction(i, r)).collect()
+}
+
+/// The lane counts of features idx (lanes::lane_counts), the lane flow asked of flow_fn only when one needs it.
+fn lane_counts(l: &Layer, rules: &RoadRules, idx: &[usize], flow_fn: &Bound<'_, PyAny>) -> PyResult<Vec<Option<i64>>> {
+    lanes::lane_counts(&lane_roads(l, rules), idx, |i| road_ends(l, i), rules.ramp_deg, || {
         let flow: Vec<Option<i64>> = flow_fn.call0()?.extract()?;
         if flow.len() != l.n {
             return Err(PyValueError::new_err("lane flow: one value per feature"));
         }
-        for &t in &need {
-            out[t] = flow[idx[t]];
-        }
-    }
-    let _ = py;
-    for (t, &i) in idx.iter().enumerate() {
-        if l.over[i] >= 0 || l.osm_lanes[i].is_finite() {
-            continue;
-        }
-        if out[t].is_none() && !l.ring[i] {
-            let c = l.cls[i].max(0) as usize;
-            if l.link[i] {
-                out[t] = Some(if l.has_ow[i] { 1 } else { 2 });
-            } else if rules.has(c, F_HW) {
-                out[t] = Some(2);
-            }
-        }
-    }
-    Ok(out)
+        Ok(move |i: usize| flow[i])
+    })
 }
 
 /// roads._urban_samples: the line's points every URBAN_SAMPLE_M at most (endpoints kept), by distance.
@@ -887,7 +831,7 @@ impl RoadRules {
             }
             idx.push(i);
         }
-        let lanes = lane_counts(py, &l, self, &idx, &flow_fn)?;
+        let lanes = lane_counts(&l, self, &idx, &flow_fn)?;
         let mut regional = vec![false; n];
         if idx.iter().any(|&i| l.reg_pre[i] && self.has(l.cls[i] as usize, F_REG)) {
             let got: Vec<String> = regional_fn.call0()?.extract()?;
@@ -1147,7 +1091,7 @@ impl RoadRules {
         }
         let ground_w: Option<Vec<f64>> = opt_col(&cols, "ground_w", n)?;
         let idx: Vec<usize> = (0..n).filter(|&i| l.elig[i] && want[i]).collect();
-        let lanes = lane_counts(py, &l, self, &idx, &flow_fn)?;
+        let lanes = lane_counts(&l, self, &idx, &flow_fn)?;
         let mut out: Vec<Option<Sp>> = vec![None; n];
         let mut free = vec![false; n];
         for (t, &i) in idx.iter().enumerate() {
@@ -1210,18 +1154,8 @@ impl RoadRules {
                 continue;
             }
             let c = cls[i] as usize;
-            let ow = oneway[i];
-            let l = if lanes[i] > 0 {
-                lanes[i]
-            } else if link[i] {
-                if ow { 1 } else { 2 }
-            } else if self.has(c, F_MOTORWAY | F_TRUNK) {
-                2
-            } else {
-                continue;
-            };
-            let lb = if ow { l } else { l.max(2) } as f64;
-            *o = v > factor * lb * self.row(c).lw_or(self.lane_w_default) + 2.0 * self.shoulder;
+            let given = (lanes[i] > 0).then(|| lanes[i]);
+            *o = self.widest(c, given, oneway[i], link[i], factor).is_some_and(|w| v > w);
         }
         Ok(out.into_pyarray(py))
     }
@@ -1237,7 +1171,7 @@ impl RoadRules {
             return Err(PyValueError::new_err("structure_widths: a feature out of range"));
         }
         let elig: Vec<usize> = idx.iter().copied().filter(|&i| l.elig[i]).collect();
-        let lanes = lane_counts(py, &l, self, &elig, &flow_fn)?;
+        let lanes = lane_counts(&l, self, &elig, &flow_fn)?;
         let mut w = HashMap::new();
         for (t, &i) in elig.iter().enumerate() {
             w.insert(i, base_bridge(&l, self, i, lanes[t], deck[i]).0.width);

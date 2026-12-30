@@ -87,6 +87,20 @@ impl WidthRules {
         self.row(c).flags & f != 0
     }
 
+    /// The widest a mapped width can be and still be the carriageway's (roads.width_rejected): factor times its lanes, two
+    /// at least on a two-way road, and a shoulder each side. lanes: None where the map has none; a link then has 1 or 2,
+    /// a motorway or trunk 2, and any other road no limit.
+    pub fn widest(&self, c: usize, lanes: Option<i64>, oneway: bool, link: bool, factor: f64) -> Option<f64> {
+        let l = match lanes {
+            Some(l) => l,
+            None if link => if oneway { 1 } else { 2 },
+            None if self.has(c, F_MOTORWAY | F_TRUNK) => 2,
+            None => return None,
+        };
+        let l = if oneway { l } else { l.max(2) } as f64;
+        Some(factor * l * self.row(c).lw_or(self.lane_w_default) + 2.0 * self.shoulder)
+    }
+
     /// roads.carriageway (cls: a class index, or rows.len() for one not in STYLE): (width, whether it is rule_width
     /// itself: the caller hands back its own object, an np.float32 stays one).
     #[allow(clippy::too_many_arguments)]

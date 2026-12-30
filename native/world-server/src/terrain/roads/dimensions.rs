@@ -11,6 +11,8 @@ mod formulas;
 use formulas::{named_flags, region_width, ClassRow, RegionTab, WidthRules, F_PARK};
 
 pub(super) const PARKING: f64 = 2.3;
+/// roads.py's WIDTH_PLATFORM_X.
+const PLATFORM_X: f64 = 1.6;
 const NONE: f64 = f64::NAN;
 
 /// A class with its width, its one-way width, the width of a lane, the width
@@ -138,6 +140,14 @@ pub fn mapped_width(values: Values) -> Option<f64> {
         .width
         .filter(|v| (1.0..=40.0).contains(v))
         .or_else(|| values.osm_width.is_finite().then_some(values.osm_width))
+}
+
+/// The widest a mapped width can be and still be the carriageway's. Without a
+/// lane count only links, motorways and trunks have a limit.
+pub fn widest(class: &str, lanes: Option<u8>, oneway: bool, link: bool) -> Option<f64> {
+    let rules = &rules().0;
+    let lanes = lanes.map(i64::from);
+    rules.widest(rules.class_of(class), lanes, oneway, link, PLATFORM_X)
 }
 
 pub fn lane_width(class: &str) -> f64 {
