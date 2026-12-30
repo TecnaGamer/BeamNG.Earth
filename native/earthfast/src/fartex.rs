@@ -1084,6 +1084,14 @@ pub fn photo_colour_gain<'py>(py: Python<'py>, rgb: PyReadonlyArray3<'py, u8>, r
     Ok(py.detach(|| blurred_gain(a, b, sigma)).into_pyarray(py))
 }
 
+/// v.round_ties_even() as u8 for v in 0..=255, without the library call a plain x86-64 build makes for it.
+#[inline(always)]
+fn even_u8(v: f64) -> u8 {
+    let i = v as i32;
+    let f = v - i as f64;
+    (i + (f > 0.5 || (f == 0.5 && i & 1 == 1)) as i32) as u8
+}
+
 /// Cut a generated far tile directly from its cached ENU squares. Two taps may be on
 /// opposite sides of a square boundary. Their multiply-add order is genground.render_far's.
 #[pyfunction]
@@ -1107,22 +1115,66 @@ pub fn cut_ground<'py>(py: Python<'py>, squares: Vec<(PyReadonlyArray3<'py, u8>,
         };
         let xs: Vec<_> = (0..px).map(|x| taps((x0 + (x as f64 + 0.5)*texel - west)/spacing - 0.5,w)).collect();
         let ys: Vec<_> = (0..px).map(|y| taps((north - (y0 + size - (y as f64 + 0.5)*texel))/spacing - 0.5,h)).collect();
+        // (the square and the byte in its row of both taps)
+        let xs: Vec<_> = xs.iter().map(|&(a,b,f)| ((a / side, a % side * 3), (b / side, b % side * 3), f)).collect();
+        // Each source row is mixed along x once and kept while the texel rows under it need it.
         let cut = |tiles: Vec<ArrayView3<u8>>| {
-            let at = |x: usize,y: usize,ch| {
+            let tiles: Vec<_> = tiles.iter().map(|v| v.as_standard_layout()).collect();
+            let tiles: Vec<&[u8]> = tiles.iter().map(|v| v.as_slice().expect("standard layout")).collect();
+            let mix_row = |y: usize, row: &mut Vec<f64>| {
                 // Python enumerates the squares from the south. Each image stores its north row first.
-                tiles[(ny - 1 - y / side)*nx + x / side][[y % side,x % side,ch]] as f64
+                let line = &tiles[(ny - 1 - y / side)*nx..][..nx];
+                let at = y % side * side * 3;
+                row.clear();
+                for &((t0,b0),(t1,b1),f) in &xs {
+                    let (p, q, g) = (&line[t0][at + b0..][..3], &line[t1][at + b1..][..3], 1.0 - f);
+                    row.extend_from_slice(&[p[0] as f64*g + q[0] as f64*f, p[1] as f64*g + q[1] as f64*f,
+                                            p[2] as f64*g + q[2] as f64*f]);
+                }
             };
-            Array3::from_shape_fn((px,px,3), |(y,x,ch)| {
-                let (x0,x1,fx) = xs[x];
-                let (y0,y1,fy) = ys[y];
-                let top = at(x0,y0,ch)*(1.0-fx) + at(x1,y0,ch)*fx;
-                let bot = at(x0,y1,ch)*(1.0-fx) + at(x1,y1,ch)*fx;
-                (top*(1.0-fy) + bot*fy).round_ties_even() as u8
-            })
+            let mut out = Vec::with_capacity(px*px*3);
+            let (mut top, mut bot) = ((usize::MAX, Vec::new()), (usize::MAX, Vec::new()));
+            for &(y0,y1,fy) in &ys {
+                if top.0 != y0 {
+                    if bot.0 == y0 {
+                        std::mem::swap(&mut top, &mut bot);
+                    } else {
+                        mix_row(y0, &mut top.1);
+                        top.0 = y0;
+                    }
+                }
+                if y1 != y0 && bot.0 != y1 {
+                    mix_row(y1, &mut bot.1);
+                    bot.0 = y1;
+                }
+                let under = if y1 == y0 { &top.1 } else { &bot.1 };
+                let g = 1.0 - fy;
+                out.extend(top.1.iter().zip(under).map(|(t,b)| even_u8(t*g + b*fy)));
+            }
+            Array3::from_shape_vec((px,px,3), out).expect("px rows of px RGB texels")
         };
         let floor = cut(views.iter().map(|v| v.0).collect());
         let crowns: Option<Vec<_>> = views.iter().map(|v| v.1).collect();
         (floor, crowns.map(cut))
     });
     Ok((floor.into_pyarray(py), canopy.map(|c| c.into_pyarray(py))))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn even_u8_is_round_ties_even() {
+        for k in 0..=510 {
+            let v = k as f64 * 0.5;
+            for v in [v, v.next_down().max(0.0), v.next_up().min(255.0)] {
+                assert_eq!(even_u8(v), v.round_ties_even() as u8, "{v}");
+            }
+        }
+        for k in 0..2_000_000 {
+            let v = k as f64 * 0.000_127;
+            assert_eq!(even_u8(v), v.round_ties_even() as u8, "{v}");
+        }
+    }
 }
