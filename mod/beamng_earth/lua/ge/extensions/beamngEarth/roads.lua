@@ -82,6 +82,7 @@ M.MATERIAL_FILES = { '/levels/west_coast_usa/art/road/main.materials.json',
   '/levels/beamng_earth/art/shapes/beamngEarth/eu_surfaces/main.materials.json',
   '/levels/beamng_earth/art/shapes/beamngEarth/buildings.materials.json',  -- buildings (server/buildings.py)
   '/levels/beamng_earth/art/shapes/beamngEarth/fr_houses/main.materials.json',
+  '/levels/beamng_earth/art/shapes/beamngEarth/es_houses/main.materials.json',
   '/levels/beamng_earth/art/shapes/beamngEarth/dirtroad.materials.json',   -- dirt / gravel strips (roads.DIRT_LOOK)
   '/levels/beamng_earth/art/shapes/beamngEarth/roadwear.materials.json',   -- road wear and spots (server roadwear.py)
   '/levels/beamng_earth/art/shapes/beamngEarth/puddles.materials.json',    -- puddles (server roadwear.puddle_chunks, wetlook.lua)
@@ -1409,10 +1410,7 @@ function M.putOnRails(couplings, geodesy)
       for k = 1, #cars do if group[k] == from then group[k] = to end end
     end
   end
-  -- (rebase.recoupleCommand: a car coupled at both ends is attached at one while the other came off)
-  for _, c in ipairs(kept) do
-    for _, o in ipairs(kept) do c.both = c.both or o ~= c and (o.veh == c.veh or o.trailer == c.veh) end
-  end
+  require('beamngEarth/rebase').markCoupledEnds(kept)
   local others = {}
   for k = 0, be:getObjectCount() - 1 do
     local o = be:getObject(k)

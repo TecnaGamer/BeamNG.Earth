@@ -512,12 +512,15 @@ def all_source_id(here):
 # switch itself; the lidar's wait (a complete item is the same however long it waited). None may keep two computers'
 # keys apart (decisions.py: items built on the project's machine are found under the player's own keys).
 NOT_SWITCHES = ("BNE_CW_BUDGET_S",  # retired wall-clock solver budget
+                "BNE_3DMR_LOD",      # only the road tile keys include the optional model LOD policy
                 "BNE_REVISIT", "BNE_REVISIT_MB", "BNE_REVISIT_SKIP", "BNE_ROADS_SEND_M", "BNE_ROADS_DROP_M",
                 "BNE_ROADS_LEAD_S", "BNE_ROADS_LEAD_M", "BNE_NETSTATS_PROC", "BNE_LIDAR_GAPS_WAIT",
                 "BNE_TELEMETRY",
                 "BNE_START_PRELOAD",        # (the level start's place loaded ahead or not, preload.py: caches only)
                 "BNE_LANGUAGE",             # (PR #1484: the launcher's interface language, forwarded to the server; no world output)
                 "BNE_NVDB_MARKINGS",        # road tile content keys include it only in Norway
+                "BNE_NVDB_SIGNS",           # keyed only for Norwegian sign tiles
+                "BNE_NVDB_WIDTHS_PERIOD",   # (the server's to its workers: in MapData.versions()' "nvdb_widths")
                 "BNE_PHOTO_SURFACE",        # (retired 2026-11-26: a player's old setting is ignored, the default's keys)
                 "BNE_ROADSYS_TUNNELS",      # (retired 2026-12-03, tq259 round 14: the record-built tunnels are removed;
                                             # nothing reads it, a leftover value keys as unset: the default's items)
@@ -528,6 +531,7 @@ NOT_SWITCHES = ("BNE_CW_BUDGET_S",  # retired wall-clock solver budget
                 "BNE_FIRST_FANOUT", "BNE_STAGE_SHARE",
                 # (an older version shown while this one is built: what is kept is this version's either way)
                 "BNE_STALE_REVISIT", "BNE_STALE_DAYS",
+                "BNE_ROAD_APPEARANCE",  # Explicitly keyed by the photo and textured far-tile builders.
                 # (where the home cells' lane graphs and the decoded roads layers are kept and when they are written:
                 # the same graphs and layers either way, roadsurf3.LANES_DISK, roadlayercache.ASYNC)
                 "BNE_LANES_DISK", "BNE_ROADS_DEC_ASYNC",
@@ -546,6 +550,7 @@ NOT_SWITCHES = ("BNE_CW_BUDGET_S",  # retired wall-clock solver budget
                 "BNE_WINTER", "BNE_SNOW", "BNE_WET_ROADS",
                 # (the trees' leaf cycle, leafcycle.py: a field of the anchor's message only, the mod's trees by it)
                 "BNE_LEAF_CYCLE",
+                "BNE_SR16",                 # (in the trees' own key while on, Vegetation._ident: no other output has it)
                 # (the live air traffic's test switch, airtraffic.TEST_ON: a hello flag for the mod, nothing built)
                 "BNE_AIRTRAFFIC_TEST",
                 # (local weather, snowfield.py and the later parts: live weather only; S1's snow photos are keyed by
@@ -586,7 +591,7 @@ UNKEYED_VALUES = {"BNE_ROADSYS": ("", "off", "shadow"), "BNE_ROADSYS_AREAS": (""
 # on its own keys with the record off, 2026-11-26)
 ON_VALUES = ("on", "1", "true", "yes")
 OFF_VALUES = ("", "off", "0", "false", "no")
-ON_ONLY = ("BNE_MT_ENDPOINT", "BNE_MAPPED_FOOTPATHS")
+ON_ONLY = ("BNE_MT_ENDPOINT", "BNE_MAPPED_FOOTPATHS", "BNE_NVDB_WIDTHS", "BNE_NORWAY_ROCK_PORTALS")
 # The elevation's endpoint session (tq187): earthd's start sets BNE_MT_ENDPOINT (a token of its own) before any worker starts when the
 # project's binding of Mapterhorn's regional archives is definitively absent (mtarchive.endpoint_session: its file 404 or
 # invalid, none on disk). The live tile endpoint, whose release is unknown, then serves the deeper tiles as complete
@@ -1039,9 +1044,17 @@ def keyed_value(k, v):
     return f"{k}={v}" if n is None else f"{k}={v}@v{n}"
 
 
+def _es_tables():
+    """What the Spanish look is built from (spainhouses.signature), "" with it off. Asked before _lock is taken: in a
+    process that decides the look's borders itself it may read or fetch them."""
+    import spainhouses
+    return spainhouses.signature() if spainhouses.ON else ""
+
+
 def code_key():
     """A hash of the code the cached items depend on (source_id; a packaged app's REVISIT_ID, written by its build) and
     the build switches (BNE_*), once per process."""
+    es = _es_tables() if not _code else ""
     with _lock:
         if not _code:
             here = os.path.dirname(os.path.abspath(__file__))
@@ -1062,6 +1075,7 @@ def code_key():
             for k in sorted(os.environ):                # (the build switches: BNE_*, OUTPUT_ENV)
                 if keyed_env(k):
                     h.update(keyed_value(k, os.environ[k]).encode())
+            h.update(es.encode())   # (the Spanish look's tables and borders: they change what is built)
             import heightmap        # (the lighter ground's 2 m squares: road tiles drape on its lattice; 1 m keys as before)
             if heightmap.SQUARE != 1.0:
                 h.update(f"square={heightmap.SQUARE:g}".encode())
@@ -1188,6 +1202,7 @@ def plans_switches_key():
 def _switch_keys():
     """(switches_key, plans_switches_key), made together once a process (tests clear _switches: both again; one value
     put there stands for both)."""
+    es = _es_tables() if not _switches else ""
     with _lock:
         if not _switches:
             full, plans = hashlib.sha1(), hashlib.sha1()
@@ -1196,6 +1211,8 @@ def _switch_keys():
                     full.update(keyed_value(k, os.environ[k]).encode())
                     if k not in PLAN_NEUTRAL:
                         plans.update(keyed_value(k, os.environ[k]).encode())
+            if es:                  # (the Spanish look's tables, as in code_key: an older generation built from other
+                full.update(("es=" + es).encode())  # tables is no stand-in; they change buildings, no plan)
             _switches.extend((full.hexdigest()[:16], plans.hexdigest()[:16]))
         return _switches[0], _switches[-1]
 

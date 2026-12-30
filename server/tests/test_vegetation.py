@@ -12,6 +12,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _plainkernel import PlainKernel  # noqa: E402
+import fast  # noqa: E402
 import geodesy  # noqa: E402
 import mapcells  # noqa: E402
 import vegetation as veg  # noqa: E402
@@ -87,6 +88,55 @@ class FakeMapData:
             return self.cd
         empty = SimpleNamespace(bounds=None, layers={"buildings": None, "roads": None, "water": None})
         return empty
+
+
+class CanopyTest(unittest.TestCase):
+    def test_cell_uses_native_window_and_candidates(self):
+        from unittest.mock import patch
+        md = FakeMapData()
+        kernel = veg._canopy_kernel()
+        with patch.object(kernel, "veg_canopy_window", wraps=kernel.veg_canopy_window) as window, \
+                patch.object(kernel, "veg_canopy", wraps=kernel.veg_canopy) as peaks:
+            items = veg.Vegetation(md).cell(KEY)
+        window.assert_called_once()
+        peaks.assert_called_once()
+        self.assertIs(peaks.call_args.args[0], md.cd.layers["canopy"].data)
+        self.assertEqual(np.count_nonzero(items.kind == veg.KIND_TREE), 2)
+
+    def test_high_latitude_ties_match_disc_max(self):
+        rng = np.random.default_rng(117)
+        data = rng.integers(0, 26, size=(37, 53), dtype=np.uint8)
+        data[:10] %= 4
+        data[10:20] %= 12
+        data[20:, :18] = 19
+        data[30, 37] = 255
+        rows, cols = (np.ones(n, bool) for n in data.shape)
+        cols[:2] = False
+        rows[-3:] = False
+        blocked = np.zeros_like(data, bool)
+        blocked[::4, ::2] = True
+        empty = np.zeros_like(blocked)
+        push = np.zeros((3,) + data.shape, np.float32)
+        k = veg._merc_k(69.)
+        hs, jj, ii = veg._canopy_kernel().veg_canopy(
+            data, None, cols, rows, blocked, empty, empty, empty, push, k, veg.BUSH_MIN_M, veg.TREE_MIN_M)
+        self.assertEqual(hs.dtype, np.float32)
+        self.assertEqual(jj.dtype, np.int64)
+        self.assertEqual(ii.dtype, np.int64)
+        self.assertEqual(hs[30, 37], np.float32((int(data[29:32, 36:39].sum()) - 255) / 9))
+        expected = np.zeros_like(blocked)
+        for lo, hi, r in ((1, 3, 1), (3, 8, 2), (8, 15, 3), (15, 255, 4)):
+            expected |= (hs >= lo) & (hs < hi) & (hs >= fast._ef.disc_max(hs, round(r * k)))
+        actual = np.nonzero(expected & ~blocked & rows[:, None] & cols)
+        np.testing.assert_array_equal((jj, ii), actual)
+
+    def test_dimension_mismatch_rejected(self):
+        rows, cols = np.ones(2, bool), np.ones(4, bool)
+        h = np.zeros((2, 4), np.uint8)
+        empty = np.zeros_like(h, bool)
+        push = np.zeros((3, 4, 2), np.float32)
+        with self.assertRaisesRegex(ValueError, "dimensions"):
+            veg._canopy_kernel().veg_canopy(h, None, cols, rows, empty, empty, empty, empty, push, 1., 1., 3.)
 
 
 class VegetationTest(unittest.TestCase):
@@ -1289,11 +1339,12 @@ class CellKeyTest(unittest.TestCase):
     FOREST = "ef16c485d6f6bfd4c919d28b5b9ce99ed05950769e98296ecd9c89c756ceaa0e"
     # (and the species maps' digest, vegetation.data_key: PR #1545, VERSION 37)
     SPECIES = "bfa494cf494c"
-    ISO1_IDENT = ('{"canopy":"v2-ml3","dem":null,"facts":[35,"measured2","de-roads-v4"],"forest":["' + FOREST +
+    # (and India's road profile's version, indiaroads.VERSION: PR #1799)
+    ISO1_IDENT = ('{"canopy":"v2-ml3","dem":null,"facts":[35,"measured2","de-roads-v4","in-roads-v6"],"forest":["' + FOREST +
                   '"],"iso":1,"layers":{"roads":10},'
                   '"md":{"osmtags":"layercake","overture":"t","pipeline":1},"natural":"","species":"' + SPECIES + '",'
                   '"switches":"da39a3ee5e6b4b0d","urban":false,"widths":null}')
-    ISO1_FOLDER = "b673a504621e9967f8e8d348"
+    ISO1_FOLDER = "554e70eb8ac3717315cc2abd"
 
     def test_default_identity_is_db446ba51s_salted(self):
         """tq557 iso-C (Codex r5 P3): namespace () (archive off, a cache that never had it on): the cells' identity
@@ -1313,7 +1364,8 @@ class CellKeyTest(unittest.TestCase):
             text = json.dumps(v._ident(), sort_keys=True, separators=(",", ":"), default=veg._plain)
             self.assertEqual(text, self.ISO1_IDENT)
             self.assertEqual(json.loads(text), dict(json.loads(self.BASE_446_IDENT), iso=1, forest=[self.FOREST],
-                                                    species=self.SPECIES))
+                                                    species=self.SPECIES,
+                                                    facts=[35, "measured2", "de-roads-v4", "in-roads-v6"]))
             self.assertEqual(v._folder(), self.ISO1_FOLDER)
             self.assertEqual(v._path(KEY.x, KEY.y), os.path.join(self.tmp.name, "vegetation", f"v{veg.VERSION}",
                                                                  self.ISO1_FOLDER, str(KEY.x), f"{KEY.y}.npz"))

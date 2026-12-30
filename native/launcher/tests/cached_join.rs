@@ -302,6 +302,40 @@ fn offline_first_join_publishes_and_releases_a_ticketed_revision() {
     stop(&mut server);
 }
 
+#[test]
+fn plant_layer_is_local_to_each_driver_and_does_not_need_an_anchor() {
+    let root = fixture();
+    let (mut server, port, sid) = launch(&root.0);
+    let mut first = connect(port);
+    let mut second = connect(port);
+    hello(&mut first, &sid);
+    hello(&mut second, &sid);
+    send(
+        &mut first,
+        json!({"type":"plants","id":7,"lat":53.737,"lon":-0.997,"r_km":3}),
+    );
+    send(
+        &mut second,
+        json!({"type":"plants","id":9,"lat":0,"lon":0,"r_km":0.1}),
+    );
+    assert_eq!(
+        receive(&mut second, "plants_result"),
+        json!({"type":"plants_result","id":9,"items":[]})
+    );
+    let frame = frame::read_frame(&mut first).unwrap().unwrap();
+    assert_eq!(
+        frame,
+        br#"{"type":"plants_result","id":7,"items":[{"id":"osm:w34383063","lat":53.738016,"lon":-0.999763,"name":"Drax Power Station","fuel":"B","mw":3960,"closed":false,"closedYear":0,"km":0.21}]}"#
+    );
+    send(&mut first, json!({"type":"plants","lat":0,"id":8}));
+    assert_eq!(
+        receive(&mut first, "plants_result"),
+        json!({"type":"plants_result","id":8,"items":[],"error":"KeyError: 'lon'"})
+    );
+    drop((first, second));
+    stop(&mut server);
+}
+
 fn stop(server: &mut Server) {
     request_stop(&server.0);
     let start = Instant::now();
@@ -446,6 +480,50 @@ fn ridge_and_slopes_match_the_development_server_across_four_tiles() {
         format!("{:x}", digest.finalize()),
         "6511e33225e69373421962a1a782642298ed5bfe08bdb0f7df070a15975b46dd"
     );
+    stop(&mut server);
+}
+
+#[test]
+fn entry_requests_finish_without_providers_or_an_anchor() {
+    let root = fixture();
+    let (mut server, port, sid) = launch(&root.0);
+    let mut a = connect(port);
+    let mut b = connect(port);
+    hello(&mut a, &sid);
+    hello(&mut b, &sid);
+
+    // Pipeline across two clients with overlapping request ids. No invented
+    // coordinates: core.lua resumes defaultStart on this exact response.
+    send(&mut a, json!({"type":"random_place","id":7}));
+    send(
+        &mut b,
+        json!({"type":"stations","id":7,"lat":49.2,"lon":7.3,
+        "r_km":1,"kinds":["fuel"],"mode":"near"}),
+    );
+    send(&mut a, json!({"type":"server_list"}));
+    send(&mut b, json!({"type":"random_place","id":8}));
+    assert_eq!(
+        frame::read_frame(&mut b).unwrap().unwrap(),
+        br#"{"type":"stations_result","id":7,"items":[],"partial":false,"error":"no stations"}"#
+    );
+    assert_eq!(
+        frame::read_frame(&mut a).unwrap().unwrap(),
+        br#"{"type":"random_place_result","id":7}"#
+    );
+    assert_eq!(
+        frame::read_frame(&mut a).unwrap().unwrap(),
+        br#"{"type":"server_list","error":"the server list did not answer"}"#
+    );
+    assert_eq!(
+        receive(&mut b, "random_place_result"),
+        json!({"type":"random_place_result","id":8})
+    );
+    // A retired terrain session must stay quiet. The next frame is the
+    // response to a new hello, not a late reply from the previous session.
+    send(&mut a, json!({"type":"terrain_release","unloaded":true}));
+    send(&mut a, json!({"type":"random_place","id":9}));
+    hello(&mut a, &sid);
+    drop((a, b));
     stop(&mut server);
 }
 

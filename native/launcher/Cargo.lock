@@ -128,6 +128,7 @@ dependencies = [
  "earth-transport",
  "earth-world",
  "earth-world-host",
+ "flate2",
  "getrandom 0.4.3",
  "libc",
  "libm",

@@ -97,6 +97,12 @@ class GridTest(unittest.TestCase):
         full = maprasters.Raster(grid, "EPSG:3857", -1., 134., 1., 1.)
         np.testing.assert_array_equal(gg.canopy_grid(x - 1, y, [full]), grid[::-1])
 
+    def test_canopy_none_is_all_nodata(self):
+        y, x = np.indices((3, 2), dtype=np.float64)
+        none = gg.canopy_grid(x, y, None)
+        np.testing.assert_array_equal(none, gg.canopy_grid(x, y, []))
+        np.testing.assert_array_equal(none, np.full(x.shape, gg.CANOPY_NODATA, np.uint8))
+
     def test_raster_inside_and_mixed_batches(self):
         import maprasters
         data = np.arange(8, dtype=np.uint8).reshape(2, 4)

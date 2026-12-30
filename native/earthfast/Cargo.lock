@@ -423,6 +423,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "earth-float-cache"
+version = "0.1.0"
+dependencies = [
+ "zstd",
+]
+
+[[package]]
 name = "earth-launcher"
 version = "0.1.0"
 dependencies = [
@@ -448,6 +455,7 @@ dependencies = [
  "blake2",
  "bytemuck",
  "clarabel",
+ "earth-float-cache",
  "earth-launcher",
  "earth-transport",
  "ed25519-dalek",

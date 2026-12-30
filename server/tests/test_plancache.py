@@ -104,6 +104,40 @@ class PlanCacheTest(unittest.TestCase):
         plancache._pack(arrays, "p", [])
         self.assertEqual((list(arrays), arrays["p_n"].dtype, len(arrays["p_n"])), (["p_n"], np.dtype(np.int64), 0))
 
+    def test_split_gives_views_and_mixed_shapes_are_refused(self):
+        nan = np.array([0x7ff8000000000017], np.uint64).view(np.float64)[0]
+        x = np.array([[0.0, nan], [-0.0, 1.0], [2.0, 3.0], [4.0, 5.0]])
+        items = [x[::-2], x[:0], x[::2]]
+        column = {}
+        plancache._pack(column, "x", items)
+        column["x"].flags.writeable = False
+        parts = plancache._split(column, "x")
+        self.assertEqual(len(parts), len(items))
+        for part, item in zip(parts, items):
+            self.assertEqual((part.shape, part.tobytes()), (item.shape, item.tobytes()))
+            self.assertFalse(part.flags.writeable)
+            if len(part):
+                self.assertTrue(np.shares_memory(part, column["x"]))
+        a = np.arange(6, dtype=np.float64).reshape(3, 2)
+        arrays = {}
+        with self.assertRaisesRegex(ValueError, "plancache: mixed arrays in xy"):
+            plancache._pack(arrays, "xy", [a, a[:, :1]])
+        self.assertEqual(list(arrays), ["xy_n"], "no payload")
+
+    def test_road_ends_without_the_land_cover_have_their_own_plans(self):
+        """A store without the built-up land cover (tools) grades other turning circles: not under the server's key."""
+        import drivefeat
+        f = features([[(-300, 20), (300, 20)]], ["residential"])
+
+        def signature(urban):
+            store = grading.PlanStore(FakeMD(f), lambda la, lo: la * 0, roadend_urban=urban)
+            g = grading.Grader(FRAME, store.md, store.elev, store=store)
+            return plancache.for_grader(self.dir, g, None, None).signature
+        with mock.patch.object(drivefeat, "ENDS", True):
+            self.assertNotEqual(signature(None), signature(lambda la, lo: la > 0))
+        with mock.patch.object(drivefeat, "ENDS", False):
+            self.assertEqual(signature(None), signature(lambda la, lo: la > 0))
+
     def test_delegated_cell_is_read_not_planned_here(self):
         """grading.PlanStore.delegate (the server's own process): the cell another process planned is read from the
         plan cache; when the delegate could not, it is planned here as before."""
@@ -2634,7 +2668,7 @@ class AirportTagTest(unittest.TestCase):
     earthd's tunnel_raw and the tunnel chain stores' raw: ground(..., airports=False), as tq410 left the bus yards out),
     so no road plan depends on the airports: every cell keeps dev's plans key with airports on or off, near a runway
     too, takes baked, decided and shared plans and shares its own as on dev (the per-cell tag of Codex r1 F2,
-    airportgrade.cell_tags / ACTIVE / plancache.airport_tags, is gone). PLANS_FORMAT 187 and FACTS_FORMAT 64."""
+    airportgrade.cell_tags / ACTIVE / plancache.airport_tags, is gone). PLANS_FORMAT 189 and FACTS_FORMAT 67."""
 
     def setUp(self):
         import airportgrade
@@ -2683,12 +2717,12 @@ class AirportTagTest(unittest.TestCase):
                              f"cell {k}: dev's key whatever the airports")
 
     def test_far_cells_keep_devs_pinned_key(self):
-        """PLANS_FORMAT 187 and FACTS_FORMAT 64 (roads through a lowered junction, ramps' widths), and cells keep the very key dev gave them (literals made on dev
+        """PLANS_FORMAT 189 and FACTS_FORMAT 67 (the outside contributors' batch), and cells keep the very key dev gave them (literals made on dev
         d8f3237ec's plancache, the format marker pinned: plans_switches_key reads BNE_*); the runway's cells the dev
         formula above."""
         import revisit
         import roads
-        self.assertEqual((plancache.PLANS_FORMAT, roads.FACTS_FORMAT), (187, 64))
+        self.assertEqual((plancache.PLANS_FORMAT, roads.FACTS_FORMAT), (189, 67))
         want = {(14, 8465, 5957): "876996ba20b2cfce2ee3906f729522b807605eac",     # no airport near
                 (14, 8511, 5891): "a63ef6fee58fdaed2163221123a4c8a06fcbbfd4"}     # past the runway's reach
         self.assertEqual(sorted(want), sorted((self.key_far, self.key_out)))

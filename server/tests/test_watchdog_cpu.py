@@ -135,6 +135,21 @@ class WatchdogCpuTest(unittest.TestCase):
         self.assertEqual(reads, [])
 
 
+class CpuReadFailureTest(unittest.TestCase):
+    def test_a_failed_read_keeps_what_was_read_and_the_rate_limit(self):
+        def read(pid):
+            if pid == 9:
+                raise OSError("worker left")
+            return 1.0
+        watch = pools.CpuWatch(read, every=2.0)
+        with self.assertRaisesRegex(OSError, "worker left"):
+            watch.sample(0.0, [7, 9])
+        self.assertFalse(watch.sample(1.0, [9]), "the failed sample counts for the rate limit")
+        watch.read = lambda pid: 2.0
+        self.assertTrue(watch.sample(2.0, [7]))
+        self.assertEqual(watch.progress(), (7, 1.0, 2.0, 2.0))
+
+
 class ResultRunningCpuTest(unittest.TestCase):
     """The road tiles' own wait (earthd: result_running with pool=) asks the same: busy waited for on, flat given up."""
 

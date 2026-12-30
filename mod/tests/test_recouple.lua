@@ -46,20 +46,31 @@ plan = rebase.recoupleTick(rebase.recoupleStart(cs, 0), 0)
 T.check(#sent == 0, 'no attempt for a deleted trailer')
 core_trailerRespawn = nil
 
--- a wagon attached at its front: its rear coupling is attached again when it is looked at by itself (c.both)
+-- an A-double: the first trailer is still hitched to the truck when its pintle comes off the dolly
 do
+  core_trailerRespawn = { getTrailerData = function() return {
+    [101] = { trailerId = 102, node = 7, trailerNode = 99 },
+    [102] = { trailerId = 103, node = 7, trailerNode = 3 },
+    [104] = { trailerId = 103, node = 99, trailerNode = 8 } } end }
+  local train = rebase.couplings()
+  core_trailerRespawn = nil
+  local pintle = train[2]
+  T.check(#train == 3 and not train[1].both and pintle.both and not train[3].both,
+    'only the first trailer tows and is towed')
   local calls = 0
-  local env = { tostring = tostring, type = type, math = math, extensions = {}, v = { data = { nodes = { [cs[1].node] = {} } } },
-    obj = { attachExternalCoupler = function() calls = calls + 1 end },
+  local env = { tostring = tostring, type = type, math = math, extensions = {}, v = { data = { nodes = { [7] = {} } } },
+    obj = { attachExternalCoupler = function(_, node, id, tn)
+      calls = calls + 1
+      T.check(node == 7 and id == 103 and tn == 3, 'pintle to the dolly at 103:3')
+    end },
     beamstate = { isCouplerAttached = function() return true end, attachedCouplers = { [99] = {} } } }
   local function run(c) local f = assert(loadstring(rebase.recoupleCommand(c))) setfenv(f, env) f() end
   run(cs[1])
   T.check(calls == 0, 'attached somewhere: left alone')
-  local c = { node = cs[1].node, trailer = cs[1].trailer, trailerNode = cs[1].trailerNode, both = true }
-  run(c)
-  T.check(calls == 1, 'in a train: this end is free, attached')
-  env.beamstate.attachedCouplers[c.node] = {}
-  run(c)
+  run(pintle)
+  T.check(calls == 1, 'the free pintle is hitched to the dolly')
+  env.beamstate.attachedCouplers[pintle.node] = {}
+  run(pintle)
   T.check(calls == 1, '... and not twice')
 end
 T.done('test_recouple')

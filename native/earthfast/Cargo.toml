@@ -16,6 +16,8 @@ default-members = [".", "transport"]
 exclude = ["vendor", "float-cache", "ground-query", "world-host"]
 
 [dependencies]
+# The packed rasters' codec (f32z.rs), shared with the native world server and launcher
+earth-float-cache = { path = "float-cache" }
 earth-transport = { path = "transport" }
 # The road surface + bridge rewrite (BNE_ROADSYS): the lane graph, profiles, partition, product and M0 audit kernels, a
 # crate of this repo (no dependencies of its own)

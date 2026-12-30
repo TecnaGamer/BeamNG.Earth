@@ -9,6 +9,7 @@ import os
 import sys
 import unittest
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import numpy as np
 
@@ -150,6 +151,32 @@ class PaintParityTest(unittest.TestCase):
 
     def setUp(self):
         paintlist.clear()
+
+    def test_turning_circle_photo_retries_failed_drive_shard_as_one_entry(self):
+        import drivefeat
+        import drivetags
+
+        street = features([[(10, 80), (50, 80)]], ["residential"], widths=[(0, 6.)])
+        lat, lon, _ = FRAME.enu_to_geodetic(50., 80., 0.)
+        shard = {"nodes": [[123, float(lon), float(lat), {"highway": "turning_circle", "diameter": "20"}]]}
+        tags = drivetags.DriveTags(None, None)
+        rgb = photo(128, 5)
+        with patch.object(drivefeat, "ENDS", True), patch.object(drivetags, "DEFAULT", [tags]), \
+                patch.object(tags, "version", return_value="pinned"), \
+                patch.object(tags, "shard", side_effect=[None, shard]) as read, \
+                patch("countrybounds.bundled", return_value=SimpleNamespace(at=lambda *_: "US")), \
+                patch.object(paintlist, "SHORT_KEEP_S", -1.):
+            with revisit.scope() as first:
+                incomplete = paintlist.paint(rgb, FRAME, 0., 0., 128., [street])
+            self.assertFalse(first.complete)
+            self.assertEqual(read.call_count, 1, "one shard read per photo entry")
+            with revisit.scope() as second:
+                complete = paintlist.paint(rgb, FRAME, 0., 0., 128., [street])
+            self.assertTrue(second.complete)
+            self.assertEqual(read.call_count, 2)
+            self.assertTrue(np.any(complete[128 - 87, 50] != incomplete[128 - 87, 50]))
+            np.testing.assert_array_equal(paintlist.paint(rgb, FRAME, 0., 0., 128., [street]), complete)
+            self.assertEqual(read.call_count, 2, "the complete corner entry is reused")
 
     def test_every_step_byte_identical(self):
         painted = {}

@@ -27,6 +27,8 @@ import json
 import os
 from functools import cache
 
+import roadappearance
+
 EXIT_CODE = 85                          # (not a Python, signal or Windows crash code: a crash is never a restart)
 ENV = "BNGEARTH_RESTARTABLE"            # "1": a supervisor starts the server again on EXIT_CODE (not BNE_*: no key)
 START_ENV = "BNGEARTH_START_SETTINGS"   # JSON {values, fixed}: the supervisor's part of start_view (what it applied)
@@ -39,7 +41,7 @@ CHILD_JOIN_S = 5.0                      # s each worker process gets to end afte
 
 # The settings whose start-time values the server reports: those a supervisor applies (put in the environment before
 # the server starts) and those the server applies itself at its start (cpupin.apply_player_settings)
-SUPERVISOR_KEYS = ("groundGrid", "groundSource")     # (+ every experimental.IDS)
+SUPERVISOR_KEYS = ("groundGrid", "groundSource", *roadappearance.KEYS)     # (+ every experimental.IDS)
 SERVER_KEYS = ("serverCores", "serverCoreClass", "serverPriority", "models3dmr", "serverBorrowCores", "seasonDate")
 GROUND_ENV = "BNGE_GROUND_SQUARE"       # (heightmap.ground_square)
 # The Graphics page's Ground (the user, 2026-11-27: "Also I want to make generated ground default"): "generated" (the
@@ -89,6 +91,7 @@ def view(settings, environ=None):
     import cliffsettings
     if cliffsettings.available(environ):
         out.update(cliffsettings.choices(d))
+    out.update(roadappearance.settings(d))
     return out
 
 
@@ -164,6 +167,9 @@ def supervisor_part(settings, env, base_env):
     values = experimental.env_view(env)
     if cliffsettings.available(env):
         values.update(cliffsettings.choices(d))
+    values.update(roadappearance.settings(d))
+    if base_env.get(roadappearance.ENV) or env.get(roadappearance.ENV) != roadappearance.cache_value(d):
+        fixed.extend(roadappearance.KEYS)
     return {"values": values, "fixed": fixed}
 
 
@@ -208,7 +214,8 @@ def start_view(user_dir, environ=None, square=None, hand=(), settings=None):
         # file's wish, which nothing applied; Codex r277 #5: a default-on switch would show on while it runs off)
         out.update(experimental.env_view(environ))
     if isinstance(given, dict):
-        return out, _native().restart_merge(out, given, fixed, experimental.IDS, cliffsettings.KEYS, SUPERVISOR_KEYS)
+        return out, _native().restart_merge(out, given, fixed, experimental.IDS,
+                                            (*cliffsettings.KEYS, *roadappearance.KEYS), SUPERVISOR_KEYS)
     return out, sorted(fixed)
 
 

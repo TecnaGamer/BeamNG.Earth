@@ -901,7 +901,9 @@ do
       local other = was
       if s.kind == 'bool' then other = not was
       elseif k == 'seasonDate' then other = was == 'real' and '10-27' or 'real'
-      elseif s.kind == 'enum' then for _, v in ipairs(s.values) do if v ~= was then other = v; break end end end
+      elseif s.kind == 'enum' then for _, v in ipairs(s.values) do if v ~= was then other = v; break end end
+      elseif s.kind == 'hex' then other = was == '#303030' and '#555555' or '#303030'
+      elseif s.kind == 'number' then other = was == s.min and s.max or s.min end
       jsonWriteFile = function() return false end
       local rk = settings.uiSet(k, other)
       jsonWriteFile = w0
@@ -1427,5 +1429,11 @@ do
   settings.welcomeSuppressed = welcome
   os.clock = saved.clock; saved.clock = nil
   ui_router, ui_message, beamngEarth_map3d = saved.ui_router, saved.ui_message, saved.beamngEarth_map3d
+end
+-- the road colour (antslake, PR #1669): off by default, a colour checked before it is kept
+do
+  T.check(settings.SCHEMA.roadAppearance.default == 'original', 'the road colour is off by default')
+  T.check(settings.validate('roadColor', ' 1122aa ') == '#1122AA', 'a colour without its #: kept in one form')
+  T.check(settings.validate('roadColor', '#12345') == nil and settings.validate('roadColor', 5) == nil, 'not a colour: refused')
 end
 T.done('test_settings')

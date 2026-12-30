@@ -121,6 +121,7 @@ LAWN_PATCH_M = 30.0
 # Arctic Ocean's year-round sea ice (the user, 2026-10-22: "add polar support"), WorldCover's "snow and ice".
 POLAR_CLASS = 70
 TREE_CLASS = 10             # WorldCover's tree cover
+BUILT_CLASS = 50            # WorldCover's built-up land
 SHRUB_CLASS = 20
 ROCK_SLOPE_DEG = 35.0       # steeper ground is rock (cliffs, scree), except snow
 # Organic borders (user 2026-10-11: rectangular grass in Monument Valley). WorldCover's 10 m square
@@ -185,11 +186,32 @@ def classify(classes, u, square, lat=None, lon=None):
             grid = climate._load()
     else:
         lat = lon = None
-    return kernel.landcover_classify(
+    out = kernel.landcover_classify(
         classes, np.asarray(u, np.float64), square, lat, lon, grid, climate.RES, _LUT,
         (LAWN, DRYGRASS, SAND, ROCK, SNOW), DRY_KOPPEN, dmath.tan(math.radians(ROCK_SLOPE_DEG)),
         (LAWN_PATCH_M, LAWN_SHARE_DRY, LAWN_SHARE_HUMID), beaches.grid_distances(),
         (NZ_BOX, TREE_CLASS, FOREST, BUSH, dmath.tan(math.radians(NZ_BUSH_ROCK_DEG))))
+    return spain_paving(out, classes, lat, lon)
+
+
+def spain_paving(out, classes, lat, lon):
+    """Spain's built-up land (spainhouses.in_spain, BNE_ES_HOUSES on) paved, a few lawns left
+    (spainhouses.URBAN_LAWN_SHARE): its lawn and dirt samples, not the rock, sand or snow classify gave them. Elsewhere,
+    or off, out as it is."""
+    import spainhouses
+    if not spainhouses.ON or lat is None or lon is None:
+        return out
+    lat, lon, _ = np.broadcast_arrays(lat, lon, out)
+    urban = (classes == BUILT_CLASS) & np.isin(out, (DIRT, LAWN))
+    if not urban.any():
+        return out
+    es = np.zeros(urban.shape, bool)
+    es[urban] = spainhouses.in_spain(lat[urban], lon[urban])
+    if not es.any():
+        return out
+    out = np.array(out, np.uint8, copy=True)
+    out[es] = np.where(spainhouses.urban_lawns(lat[es], lon[es]), np.uint8(LAWN), np.uint8(PAVERS))
+    return out
 
 
 def warp(lat, lon):
@@ -856,8 +878,7 @@ def corner_pads(frame, x0, y0, size, feats_list, urban_fn=None, widths=None):
     if not feats_list:
         return []
     bounds = (x0 - 4.0, y0 - 4.0, x0 + size + 4.0, y0 + size + 4.0)
-    return (roadcorners.pads(feats_list, urban_fn, widths, frame, bounds=bounds, grow=PHOTO_ROAD_EDGE_M)
-            + roadcorners.curb_pads(feats_list, urban_fn, widths, frame, bounds=bounds, grow=PHOTO_ROAD_EDGE_M))
+    return roadcorners.pads(feats_list, urban_fn, widths, frame, bounds=bounds, grow=PHOTO_ROAD_EDGE_M, curbs=True)
 
 
 PHOTO_ROADS_PENDING = ("surface_roads",)
@@ -1249,15 +1270,16 @@ PLAZA_LAYER = {"road_asphalt_2lane": ASPHALT, "italy_cobblestone": COBBLE, "ital
 def paint_plazas(idx, lat, lon, feats_list, us_looks=None):
     """idx with the squares and pedestrian areas of feats_list painted by their mapped surface (plazas.paving,
     PLAZA_LAYER; a square's own paving material / colour tags first: plazas.tag_look), their holes (a fountain, a
-    lawn) left as they were, a smaller square over a larger one; unpaved
-    ones (sand, gravel, grass) left to the land cover. A US square mapped paving_stones or nothing: us_looks(outer
+    lawn) left as they were, the lawns mapped as their own polygons in them (plazas.lawn_holes) lawn, a smaller square
+    over a larger one; unpaved ones (sand, gravel, grass) left to the land cover. A US square mapped paving_stones or nothing: us_looks(outer
     rings lon/lat) -> looks (plazas.us_looks: red brick where the photo shows it), None: plazas.US_UNREAD_BRICK's.
     Pure given us_looks."""
     import plazas
     import streetfront
     h, w = idx.shape
     to_px = grid_affine(lat, lon)
-    items = []                          # (area px, outer ring lon/lat, holes, look)
+    items = []                          # (area px, outer ring lon/lat, holes, look, lawns in it)
+    lawns = plazas.lawns(feats_list)
     for feats in feats_list:
         if feats is None or len(feats) == 0:
             continue
@@ -1280,7 +1302,7 @@ def paint_plazas(idx, lat, lon, feats_list, us_looks=None):
                 if look == plazas.US_AMBIGUOUS or sv in ("paving_stones", ""):    # (its own tags first: tag_look)
                     look = plazas.tag_look(streetfront.tags_of(feats, i)) or look
                 area = 0.5 * abs(float(dnp.dot(c, np.roll(r, 1)) - dnp.dot(r, np.roll(c, 1))))
-                items.append((area, ring, part[1:], look))
+                items.append((area, ring, part[1:], look, plazas.lawn_holes(ring, lawns)))
     if not items:
         return idx
     amb = [k for k, it in enumerate(items) if it[3] == plazas.US_AMBIGUOUS]
@@ -1288,17 +1310,17 @@ def paint_plazas(idx, lat, lon, feats_list, us_looks=None):
         looks = us_looks([items[k][1] for k in amb]) if us_looks is not None else None
         for j, k in enumerate(amb):
             look = looks[j] if looks is not None and j < len(looks) else plazas.us_looks([None], None)[0]
-            items[k] = items[k][:3] + (look,)
+            items[k] = items[k][:3] + (look,) + items[k][4:]
     im = Image.new("L", (w, h), 255)    # (255: not a square)
     draw = ImageDraw.Draw(im)
-    for _, ring, holes, look in sorted(items, key=lambda it: -it[0]):     # (the larger first: a smaller one over it)
+    for _, ring, holes, look, green in sorted(items, key=lambda it: -it[0]):  # (the larger first: a smaller one over it)
         c, r = to_px(ring[:, 0], ring[:, 1])
         draw.polygon(list(zip(c.tolist(), r.tolist())), fill=int(PLAZA_LAYER.get(look[0], ASPHALT)))
-        for hole in holes:
+        for hole, fill in [(x, 255) for x in holes] + [(x, int(LAWN)) for x in green]:
             hole = np.asarray(hole, np.float64)
             if len(hole) >= 3:
                 hc, hr = to_px(hole[:, 0], hole[:, 1])
-                draw.polygon(list(zip(hc.tolist(), hr.tolist())), fill=255)
+                draw.polygon(list(zip(hc.tolist(), hr.tolist())), fill=fill)
     lay = np.asarray(im)
     if (lay == 255).all():
         return idx
@@ -1549,7 +1571,11 @@ def lots_mask(frame, x0, y0, size, px, feats_list):
 
 def _parking(feats):
     import parking
-    return _selection(feats, "parking", (tuple(PARKING_CLASSES),), "surface", parking.LOT_UNPAVED)
+    sel = _selection(feats, "parking", (tuple(PARKING_CLASSES),), "surface", parking.LOT_UNPAVED)
+    under = parking.buried(feats) if sel is not None else None
+    if under is not None:           # (a car park under a square or a park: what lies on it is not its asphalt)
+        sel = sel & ~under
+    return sel
 
 
 def _yards(feats):

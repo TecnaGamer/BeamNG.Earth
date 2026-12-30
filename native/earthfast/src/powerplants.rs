@@ -6,6 +6,8 @@
 //! libm crate, so a plant's kit is the same on Linux, Windows and ARM. Its pylons are left out: the server's power
 //! lines draw the real ones.
 
+mod stream;
+
 use numpy::{IntoPyArray, PyArray3, PyReadonlyArray1};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -420,6 +422,7 @@ pub fn pp_seed(key: &str) -> u64 {
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    stream::register(m)?;
     m.add_function(wrap_pyfunction!(pp_box, m)?)?;
     m.add_function(wrap_pyfunction!(pp_structure, m)?)?;
     m.add_function(wrap_pyfunction!(pp_shell, m)?)?;
