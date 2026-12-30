@@ -218,7 +218,9 @@ impl Rules<'_> {
                     continue;
                 }
                 let evidence = lanes(i)?;
-                if one {
+                // A divided road's half is mapped as wide as its roadway. Only
+                // a ramp's width is compared with its own lanes.
+                if one && !(f.link && evidence.is_some()) {
                     continue;
                 }
                 *w = match evidence {
@@ -363,6 +365,49 @@ mod tests {
         }
         .resolve(&[], false, |_| panic!())
         .is_err());
+    }
+
+    #[test]
+    fn a_oneway_ramp_with_lanes_loses_a_right_of_way_width() {
+        // Boston's Bowker Overpass: ramps mapped 33.5 m wide (110 ft).
+        let street = road("primary", 33.5);
+        let ramp = Feature {
+            link: true,
+            ..street
+        };
+        let flags = [0, 1, 2, 3].map(|feature| Rule {
+            feature,
+            ..rule(1., 1.)
+        });
+        let wide = [0, 1, 2, 3].map(|feature| Rule {
+            feature,
+            ..rule(33.5, 1.)
+        });
+        let rules = Rules {
+            widths: &wide,
+            oneway: &flags,
+            ..Default::default()
+        };
+        // Two lanes: 1.6 * 2 * 3.3 m and two shoulders of 3 m. Seven lanes
+        // could be this wide. Without lanes a one-way ramp keeps its width.
+        let count = [Some(2), Some(7), None, Some(2)];
+        let got = rules
+            .resolve(&[ramp, ramp, ramp, street], true, |i| Ok(count[i]))
+            .unwrap();
+        assert_eq!(got.rejected_osm, [true, false, false, false]);
+        assert_eq!(got.rejected_rules, [true, false, false, false]);
+        assert_eq!(got.values[0].width, None);
+        // One lane is enough for a one-way ramp, a two-way one has two.
+        let bound = 1.6 * 3.3 + 6.;
+        let ramps = [bound, bound.next_up()].map(|osm_width| Feature { osm_width, ..ramp });
+        let rules = Rules {
+            oneway: &flags[..2],
+            ..Default::default()
+        };
+        let got = rules.resolve(&ramps, true, |_| Ok(Some(1))).unwrap();
+        assert_eq!(got.rejected_osm, [false, true]);
+        let got = Rules::default().resolve(&ramps, true, |_| panic!());
+        assert_eq!(got.unwrap().rejected_osm, [false; 2]);
     }
 
     #[test]
