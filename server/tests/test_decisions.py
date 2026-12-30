@@ -753,9 +753,9 @@ class SliceRuleKeyTest(unittest.TestCase):
                            capture_output=True, text=True, timeout=300)
         self.assertEqual(p.returncode, 0, p.stderr[-3000:])
         doc, vk = json.loads(p.stdout.strip().splitlines()[-1])
-        # (PLANS_FORMAT 188 and FACTS_FORMAT 66, the fifth tunnel batch; FACTS_FORMAT 62 and PLANS_FORMAT 183: a merged road's own lanes,
-        # GitHub #1768, and motorway lanes
-        # 3.7 m wide, GitHub #1785; the archives made before them are not read)
+        # (PLANS_FORMAT 188 and FACTS_FORMAT 66, the fifth tunnel batch; before it FACTS_FORMAT 64 and PLANS_FORMAT 187: a merged road's own lanes, GitHub #1768, motorway lanes 3.7 m wide,
+        # GitHub #1785, the fourth tunnel batch (185), the eighth bridge batch (186), and roads through a lowered junction and ramps' mapped widths; the archives made before them are
+        # not read)
         self.assertEqual((rule2["plans"], rule2["facts"]), ("114.35", 35))
         live = dict(rule2, plans="188.66", facts=66)
         self.assertEqual(doc, live, "the live doc moved from 1.11.4's by more than slice_rule and the two formats "

@@ -60,6 +60,17 @@ class ShareCorridorsTest(unittest.TestCase):
         self.assertIs(plans[0][1], main, "the dipped road holds")
         self.assertLess(float(plans[1][1].z[40]), 99.3, "the ramp beside dips with it")
 
+    def test_two_one_lane_ramps_side_by_side_share_a_height(self):
+        # (their ground is held by their own 8.3 m, not their class's 13.4 (_plan): 3 m apart, 1.4 m apart in height they
+        # still agree by the wider one, or each one's shoulder tilts the other's lane)
+        spec = roads.Spec(8.3, "paved", False, "motorway", True)._replace(link=True, lanes=1)
+        s = np.arange(0.0, 200.0, 2.0)
+        plans = [(k, grading._plan(np.stack([s, np.full(100, y)], 1), np.full(100, z), spec))
+                 for k, y, z in (("a", 0.0, 0.0), ("b", 11.3, 1.4))]
+        self.assertAlmostEqual(plans[0][1].road_half, 4.15)
+        self.assertEqual(grading.share_corridors(plans, [spec, spec]), 1)
+        self.assertLess(abs(float(plans[0][1].z[25] - plans[1][1].z[25])), 0.2)
+
     def test_apart_or_crossing_roads_are_left_alone(self):
         a, b = branch(0.0, 0.03), branch(0.0, -0.03)
         b.xy = b.xy + np.array([0.0, 30.0])         # 30 m apart: room for a bank
