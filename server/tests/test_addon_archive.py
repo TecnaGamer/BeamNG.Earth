@@ -222,6 +222,12 @@ class ModCodeListTest(ArchiveTest):
                               "lua/ge/extensions/x/../m/b.lua"), game)
         self.assertEqual(got, dict(self.NOTHING, extensions=["core_x"], modules=["core/x"], overrides=3))
 
+    def test_a_known_folder_without_the_files_is_not_an_unknown_one(self):
+        game = os.path.join(self.dir, "empty game")
+        os.makedirs(game)
+        got = self.code(names("lua/ge/extensions/core/x.lua"), game)
+        self.assertEqual(got, dict(self.NOTHING, extensions=["core_x"], modules=["core/x"]))
+
     def test_more_names_than_are_sent(self):
         got = self.code(make_zip([(f"lua/ge/extensions/m/{i}.lua", b"") for i in range(6001)] +
                                  [("lua/ge/extensions/core/z.lua", b""), ("ui/x", b""), ("vehicles/x", b"")],

@@ -87,7 +87,7 @@ def mod_code(path, game_dir=None):
             if "beamngEarth_addon.json" in names:      # (the author's own declaration: its options; addons.py)
                 try:
                     with z.open("beamngEarth_addon.json") as f:
-                        raw = f.read(MANIFEST_MAX + 1)      # (never unpacked whole: it can be any size)
+                        raw = f.read(MANIFEST_MAX + 1)      # (a stored or deflated one is never unpacked whole)
                     manifest = json.loads(raw.decode("utf-8")) if len(raw) <= MANIFEST_MAX else None
                 except Exception:       # (a damaged manifest alone, whatever it raises: the code is still listed)
                     manifest = None

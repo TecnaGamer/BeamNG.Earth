@@ -22,7 +22,7 @@ pub fn log_window(path: &Path) -> io::Result<Vec<u8>> {
     let end = file.seek(SeekFrom::End(0))?;
     file.seek(SeekFrom::Start(end.saturating_sub(WINDOW)))?;
     let mut bytes = Vec::with_capacity(end.min(WINDOW) as usize);
-    file.read_to_end(&mut bytes)?;
+    file.take(WINDOW).read_to_end(&mut bytes)?;     // (a companion may be writing it now)
     Ok(bytes)
 }
 
