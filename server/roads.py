@@ -13069,7 +13069,7 @@ class TunnelProfiles(BridgeProfiles):
                 g, gc, pinned, floor, kinds, buried = laid[k]
                 kinds = np.array(begun[k]) if k in begun else self._mouth_kinds(k, laid[k], pool, bare)
                 bare_ = np.array(kinds) == 0
-                beside = self._open_in_lanes(k, xy, floor, kept, begun, pool)
+                beside = self._open_in_lanes(k, xy, floor, kept, begun, pool, comp)
 
                 def covered(kinds, low):
                     """kinds with the roads over it covered (low: _room_over's; None: without the lid of a road along a
@@ -13957,21 +13957,34 @@ class TunnelProfiles(BridgeProfiles):
         return np.where((s <= bare[k][0]) | (s[-1] - s <= bare[k][1]), kinds, out) if k in bare else out
 
     @staticmethod
-    def _open_in_lanes(k, xy, floor, laid, begun, pool):
-        """Per sample of tunnel part k (line xy, floor): does another part of its network lie open
-        (begun: the parts' sections, _mouth_kinds) in its lanes at its level (earthfast.tunnel_open_in_lanes)? None:
-        none does. Pure."""
-        rest = [q for q in sorted(laid, key=str) if q != k and pool[q][0] is not None and (np.asarray(begun[q]) == 0).any()]
-        if pool[k][0] is None or not rest:
+    def _open_in_lanes(k, xy, floor, laid, begun, pool, comp):
+        """Per sample of tunnel part k (line xy, floor): does another part of its network lie open (begun: the parts'
+        sections, _mouth_kinds) in its lanes at its level (earthfast.tunnel_open_in_lanes), or any part of another network
+        (in the pool, not solved with it: whether it is open there, and how high, is not known)? None: none does. Pure."""
+        if pool[k][0] is None:
+            return None
+        lines, open_, halves = [], [], []
+        lo, hi, half = xy[:, :2].min(axis=0), xy[:, :2].max(axis=0), float(pool[k][0].width) / 2
+        for q in sorted(pool, key=str):
+            xy2 = np.asarray(pool[q][1], np.float64)[:, :2]
+            if q == k or pool[q][0] is None or len(xy2) < 2 or (q in comp and q not in laid):
+                continue
+            r = half + float(pool[q][0].width) / 2
+            if (xy2.max(axis=0) < lo - r).any() or (xy2.min(axis=0) > hi + r).any():
+                continue
+            is_open = np.asarray(begun[q]) == 0 if q in laid else np.ones(len(xy2), bool)
+            if is_open.any():
+                lines.append(np.column_stack([xy2, np.asarray(laid[q][3], np.float64) if q in laid else np.full(len(xy2), np.nan)]))
+                open_.append(is_open)
+                halves.append(float(pool[q][0].width) / 2)
+        if not lines:
             return None
         import fast
         fast.require(0, "tunnel_open_in_lanes")
-        lines = [np.column_stack([np.asarray(pool[q][1], np.float64)[:, :2], np.asarray(laid[q][3], np.float64)]) for q in rest]
         got = np.asarray(fast._ef.tunnel_open_in_lanes(
-            np.ascontiguousarray(np.column_stack([xy[:, :2], np.asarray(floor, np.float64)])), float(pool[k][0].width) / 2,
+            np.ascontiguousarray(np.column_stack([xy[:, :2], np.asarray(floor, np.float64)])), half,
             np.concatenate(lines), np.r_[0, np.cumsum([len(ln) for ln in lines])].astype(np.int64),
-            np.array([float(pool[q][0].width) / 2 for q in rest]),
-            np.concatenate([np.asarray(begun[q]) == 0 for q in rest])), bool)
+            np.array(halves), np.concatenate(open_)), bool)
         return got if got.any() else None
 
     def _room_over(self, spec, floor, low=None, lids=True, beside=None):

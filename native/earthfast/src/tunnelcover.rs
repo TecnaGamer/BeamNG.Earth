@@ -304,7 +304,7 @@ const SHARE_DZ_M: f64 = 3.0;
 /// Per point of a tunnel's line a (x, y, floor), half its half width: does another tunnel (points p[st[r]..st[r + 1]], half
 /// widths hw) lie open to the sky (open, per point) in its lanes there, at its level? A roof laid there for a street
 /// along this one's mouth stood 6 m high in the lanes of that one. Not one whose line ends there: its own road going
-/// on, or a fork. Pure.
+/// on, or a fork. A height not known (NaN) counts as its level. Pure.
 fn open_in_lanes(a: &[[f64; 3]], half: f64, p: &[[f64; 3]], st: &[usize], hw: &[f64], open: &[bool]) -> Vec<bool> {
     a.iter().map(|e| hw.iter().enumerate().any(|(r, &w)| {
         let (b0, b1) = (st[r].min(p.len()), st[r + 1].min(p.len()));
@@ -321,7 +321,7 @@ fn open_in_lanes(a: &[[f64; 3]], half: f64, p: &[[f64; 3]], st: &[usize], hw: &[
             let t = t.clamp(0.0, 1.0);
             let d = ((e[0] - u[0] - t * ex).sq() + (e[1] - u[1] - t * ey).sq()).sqrt();
             if d < best.0 {
-                best = (d, !end && open[k] && open[k + 1] && (u[2] + t * (v[2] - u[2]) - e[2]).abs() < SHARE_DZ_M);
+                best = (d, !end && open[k] && open[k + 1] && !((u[2] + t * (v[2] - u[2]) - e[2]).abs() >= SHARE_DZ_M));
             }
         }
         best.1
@@ -745,6 +745,7 @@ mod open_beside_tests {
         assert_eq!(got, (0..=10).map(|i| i <= 4).collect::<Vec<_>>());
         assert!(!see(line(14.5, 0.5, -2, 12), vec![true; 15]).contains(&true));      // (clear of the lanes)
         assert!(!see(line(10.0, 6.0, -2, 12), vec![true; 15]).contains(&true));      // (a street's height over it)
+        assert!(see(line(10.0, f64::NAN, -2, 12), vec![true; 15]).iter().all(|&v| v));       // (its height not known)
         assert!(!see(line(0.0, 0.0, 10, 14), vec![true; 5]).contains(&true));        // (its own road going on)
     }
 }
