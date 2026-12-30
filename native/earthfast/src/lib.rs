@@ -6675,6 +6675,18 @@ fn exit_guard_counts() -> (isize, isize, isize) {
     pyo3::exit_guard::counts()
 }
 
+/// A TEST KERNEL, for server/tests/test_exit_guard.py only (no server code calls it): n times, `callback()` with this
+/// call's Rust frames under it, then the GIL released and taken back, where a thread parks once the interpreter exits.
+/// The callback's exception ends it.
+#[pyfunction]
+fn exit_guard_test_callback(py: Python<'_>, callback: &Bound<'_, PyAny>, n: usize) -> PyResult<()> {
+    for _ in 0..n {
+        callback.call0()?;
+        py.detach(|| ());
+    }
+    Ok(())
+}
+
 // gil_used = true: pyin.rs's SAFETY argument assumes the GIL (no effect on the abi3-py310 build, which has no
 // Py_mod_gil slot; a 3.13+ free-threaded build then re-enables the GIL instead of running the module without it).
 #[pymodule(gil_used = true)]
@@ -8166,6 +8178,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // hung the exit, server/fast.py's atexit hook calls it)
     m.add_function(wrap_pyfunction!(begin_exit, m)?)?;
     m.add_function(wrap_pyfunction!(exit_guard_counts, m)?)?;
+    m.add_function(wrap_pyfunction!(exit_guard_test_callback, m)?)?;    // (a test kernel)
     // 623: road M5 (roadsys)
     // 624: snow_state / snow_preset / snow_regime / snow_band_depth / snow_band_table / snow_lake_share /
     // snow_wet_only / snow_selftest / snow_conditions (snow.rs: the winter W1 kernel, server/snow.py, BNE_WINTER /
@@ -8403,8 +8416,12 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // 742: the highway signs (PRs #2411 to #2419), each part with its own ABI constant, all 1: ROUTE_STATIONS_ABI, HIGHWAY_ROUTES_ABI,
     // SIGN_GEOMETRY_ABI, GANTRY_ABI, SIGN_LAYOUT_ABI, GUIDE_MESH_ABI, GUIDE_INK_ABI, ROUTE_MARKER_ABI, SIGN_PAVEMENT_ABI. The terrain
     // shadow fit (PR #2422), SHADOW_BATCH_ABI 1: ShadowMarch, SunRow, sun_limit, sun_angles and sun_winner in place of shadow_horizon
-    // and sun_scores, so that a worker sleeps outside the native calls. The terrain block writes its positions and heights
-    // straight into their output rows (from PR #1967; no new call, the same results).
-    m.add("VERSION", 742)?;  // (742: the highway signs and the terrain shadow fit, note above; 739: the outside contributors' batch and five ports, note above; 738: the launcher and add-on ports, note above; 737: the Rust waves 6 to 10, note above; 736: never shipped, note above; 735: the lanes through roads with tq 781, note above; 734: PR #2224, note above; 729: the bridge landing, note above; 728: the fourth tunnel batch, note above; 726: the joined lanes, note above; 718: Rust wave 3, note above; 717: the lanes of 2026-12-28 together, note above; 716: 711 and 712 together, 2026-12-28, note above; 711: the reviewed branches of 2026-12-27 together, note above; 710: three faults of the road train's pictures, 2026-12-27, note above; 709: the road train's drives, 2026-12-27; 708: the road train, 2026-12-26; 704: rail_seg_hits and the nvdb99_* kernels; 703: tq567 / tq557 release rebuild: decslice.rs and decslice_core.rs, the decision digests (dec_canonical / dec_ring / dec_slice_digest / dec_dep_digest / dec_node_index), dec_ways_record / dec_ways_parse / dec_merge and DEC_SLICE_RULE (decisions.SLICE_NATIVE); 702: species.rs, vegetation's species rules (#1545; SPECIES_ABI 1), in the one 702 rebuild with tq334's dem_ledger_* (701 is left to #1588; the branch merging second keeps one 702 line and joins the notes); 700: jobtrace_*, tq384 stage 0; 699: roadtone green_cast, a tone row's 10th column (paved / concrete green-cast margin), tq340 (the integrator renumbers: m1refine-299, pr1528-review, pr1556-review also claim 699); 698: winter's far slot leases above the roads' 697, friday merge; 694: QP_FORMAT 11 landing knot bounds whatever the centre's credit, tq255; roads-worse-fix holds 693: the branch landing second renumbers above the other; 690: QP_FORMAT 10 landing_dig, tq252 (R2's profile_pin_field qtaper and the face-edge holds cut in tq259 r15, Codex r259m); 687: roadsys_end_digs, tq240 S1; 688: square.rs keep, SQ_FORMAT 3: a deck end at a tunnel's mouth keeps its ground; 689: keep_ends pass, dig_w = max(kept base, mouth), roadsys_pins_legacy kw, roadsys_end_digs removed, SQ_FORMAT 4)
+    // and sun_scores, so that a worker sleeps outside the native calls. The colour filters (PR #2424), COLOUR_BATCH_ABI 1:
+    // ColourBlur, ColourRatio and SeamComponents in place of colour_blur and colour_ratio, seam_components without its pace
+    // argument. The elevation sampler (PR #2426), DEM_SAMPLE_ABI 1: dem_begin and its state in place of dem_sample; the host
+    // answers its tile and polar requests between the calls. exit_guard_test_callback: only test_exit_guard.py calls it. The
+    // terrain block writes its positions and heights straight into their output rows (from PR #1967; no new call, the same
+    // results).
+    m.add("VERSION", 742)?;  // (742: the highway signs, the terrain shadow fit, the colour filters and the elevation sampler, note above; 739: the outside contributors' batch and five ports, note above; 738: the launcher and add-on ports, note above; 737: the Rust waves 6 to 10, note above; 736: never shipped, note above; 735: the lanes through roads with tq 781, note above; 734: PR #2224, note above; 729: the bridge landing, note above; 728: the fourth tunnel batch, note above; 726: the joined lanes, note above; 718: Rust wave 3, note above; 717: the lanes of 2026-12-28 together, note above; 716: 711 and 712 together, 2026-12-28, note above; 711: the reviewed branches of 2026-12-27 together, note above; 710: three faults of the road train's pictures, 2026-12-27, note above; 709: the road train's drives, 2026-12-27; 708: the road train, 2026-12-26; 704: rail_seg_hits and the nvdb99_* kernels; 703: tq567 / tq557 release rebuild: decslice.rs and decslice_core.rs, the decision digests (dec_canonical / dec_ring / dec_slice_digest / dec_dep_digest / dec_node_index), dec_ways_record / dec_ways_parse / dec_merge and DEC_SLICE_RULE (decisions.SLICE_NATIVE); 702: species.rs, vegetation's species rules (#1545; SPECIES_ABI 1), in the one 702 rebuild with tq334's dem_ledger_* (701 is left to #1588; the branch merging second keeps one 702 line and joins the notes); 700: jobtrace_*, tq384 stage 0; 699: roadtone green_cast, a tone row's 10th column (paved / concrete green-cast margin), tq340 (the integrator renumbers: m1refine-299, pr1528-review, pr1556-review also claim 699); 698: winter's far slot leases above the roads' 697, friday merge; 694: QP_FORMAT 11 landing knot bounds whatever the centre's credit, tq255; roads-worse-fix holds 693: the branch landing second renumbers above the other; 690: QP_FORMAT 10 landing_dig, tq252 (R2's profile_pin_field qtaper and the face-edge holds cut in tq259 r15, Codex r259m); 687: roadsys_end_digs, tq240 S1; 688: square.rs keep, SQ_FORMAT 3: a deck end at a tunnel's mouth keeps its ground; 689: keep_ends pass, dig_w = max(kept base, mouth), roadsys_pins_legacy kw, roadsys_end_digs removed, SQ_FORMAT 4)
     Ok(())
 }

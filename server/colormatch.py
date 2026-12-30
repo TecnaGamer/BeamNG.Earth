@@ -143,7 +143,7 @@ _LUT16 = to_srgb(np.arange(65536) / 65535.0)     # linear (16 bit) -> sRGB
 
 # --- filters -----------------------------------------------------------------------------------
 def _colour_jobs():
-    fast.require(738, "colour filters")
+    fast.require(742, "colour filters")
     fast.require_abi("COLOUR_BATCH_ABI", 1, "colour filters")
     return fast._ef
 

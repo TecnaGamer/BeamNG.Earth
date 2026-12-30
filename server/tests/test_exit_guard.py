@@ -4,8 +4,9 @@ unwind through the kernel's Rust frames that crashed (SIGSEGV) or hung the proce
 under the packaged app's Python 3.12, the de-shadow worker in its horizon march). Each case is a child process whose
 daemon threads are in a kernel when the main thread returns: it must exit 0, promptly. Without the hook (trunk
 5ef8805f, Python 3.12.13) both cases' children crashed at exit 6 times in 6 (SIGSEGV); 3.14 never did.
-The horizon march calls nothing back since PR #2422 (fast.shadow_horizon paces between its native calls), so the cases
-with Python on top of Rust frames use colormatch's blur (earthfast.colour_blur), which calls pacer.pace from Rust."""
+No kernel calls pacer.pace or a DEM fetch any more (PRs #2422, #2424 and #2426: they pace and fetch between their native
+calls), but others still call Python from their Rust frames (blockgrid, polardem), so the cases with Python on top of Rust
+frames use a kernel made for them: earthfast.exit_guard_test_callback(callback, n), n times callback() and a detach."""
 import os
 import subprocess
 import sys
@@ -25,7 +26,6 @@ CHILD = textwrap.dedent("""
     import fast
     case = {case!r}
     hp = np.random.default_rng(1).random((420, 420), dtype=np.float32) * 100
-    image = np.random.default_rng(2).random((128, 128, 3), dtype=np.float32)
     started = threading.Barrier({threads} + 1)
 
     def nothing():
@@ -36,8 +36,8 @@ CHILD = textwrap.dedent("""
 
     def worker():
         started.wait()
-        while case == "callback":   # colormatch's blur: Python called back from the kernel, before and after each pass
-            fast._ef.colour_blur(image, 5.0, 3, slow_callback, None)
+        while case == "callback":   # Python called back from the kernel, the GIL released after each call
+            fast._ef.exit_guard_test_callback(slow_callback, 50)
         while True:                 # the horizon march: GIL released for each step, nothing called back
             fast.shadow_horizon(hp, 1.0, 200, 20, 37.0, 190.0, 1.0, 1, nothing)
 
@@ -51,7 +51,8 @@ CHILD = textwrap.dedent("""
 """)
 
 
-@unittest.skipUnless(fast.AVAILABLE and getattr(fast._ef, "VERSION", 0) >= 622, "needs earthfast 622 (begin_exit)")
+@unittest.skipUnless(fast.AVAILABLE and getattr(fast._ef, "VERSION", 0) >= 742,
+                     "needs earthfast 742 (begin_exit, exit_guard_test_callback)")
 class ExitWithKernelThreadsTest(unittest.TestCase):
 
     def run_child(self, case, threads=4):
@@ -69,7 +70,7 @@ class ExitWithKernelThreadsTest(unittest.TestCase):
             self.assertLess(dt, 20.0)
 
     def test_threads_in_python_called_back_from_a_kernel(self):
-        """A thread asleep in Python that a kernel called (pacer.pace, a DEM fetch) is let finish before the
+        """A thread asleep in Python that a kernel called (an elevation callback) is let finish before the
         interpreter finalizes, then parks at its next return to Python."""
         for _ in range(5):
             p, dt = self.run_child("callback")
@@ -79,20 +80,18 @@ class ExitWithKernelThreadsTest(unittest.TestCase):
     def test_counts_balance(self):
         """No thread left counted on top of PyO3 frames once every call returned: the exit hook's wait ends at
         once (the attach / detach bookkeeping of the patch balances)."""
-        import numpy as np
         import threading
-        image = np.zeros((32, 32, 3), np.float32)
-        paced = []                  # (a kernel that calls Python from its Rust frames: both sides of the bookkeeping)
+        called = []                 # (a kernel that calls Python from its Rust frames: both sides of the bookkeeping)
 
         def calls():
             for _ in range(200):
-                fast._ef.colour_blur(image, 5.0, 1, lambda: paced.append(1), None)
+                fast._ef.exit_guard_test_callback(lambda: called.append(1), 4)
         ts = [threading.Thread(target=calls) for _ in range(4)]
         for t in ts:
             t.start()
         for t in ts:
             t.join()
-        self.assertEqual(len(paced), 4 * 200 * 4)       # (before and after each of the blur's two passes)
+        self.assertEqual(len(called), 4 * 200 * 4)
         self.assertEqual(fast._ef.exit_guard_counts(), (1, 0, 0))     # (this call itself: inside, not away)
 
 

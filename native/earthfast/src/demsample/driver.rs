@@ -133,6 +133,21 @@ impl Traversal {
         }
     }
 
+    /// The most points one step of `complete` works on: the next group's, or those of the results it fills before.
+    pub fn next_points(&self) -> usize {
+        let mut most = 0;
+        for parent in self.parents.iter().rev() {
+            match parent {
+                Parent::Mixed { out, .. } => most = most.max(out.len()),
+                Parent::Split { out, rest, .. } => match rest.as_slice().first() {
+                    Some((points, _, _)) => return most.max(points.len()),
+                    None => most = most.max(out.len()),
+                },
+            }
+        }
+        most
+    }
+
     pub fn complete(&mut self, cfg: &Cfg, mut heights: Vec<f64>) -> Result<Request, PlanErr> {
         while let Some(parent) = self.parents.pop() {
             match parent {
@@ -189,12 +204,15 @@ mod tests {
                 Request::Tiles(m, keys) => {
                     assert_eq!(m.count, keys.len());
                     batch += 1;
+                    // (after the first group the second's two points; after the last the whole result's three)
+                    assert_eq!(s.next_points(), if batch == 1 { 2 } else { 3 });
                     req = s.complete(&cfg, vec![batch as f64; m.out.len()]).unwrap();
                 }
                 Request::Done(out) => {
                     assert_eq!(out, [2., 1., 2.]);
                     assert!(s.parents.is_empty());
                     assert_eq!(s.depth, 0);
+                    assert_eq!(s.next_points(), 0);
                     break;
                 }
                 _ => panic!("unexpected polar request"),

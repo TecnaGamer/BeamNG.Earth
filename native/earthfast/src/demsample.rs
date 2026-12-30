@@ -399,7 +399,8 @@ impl DemSample {
         };
         let mut out = vec![0.; np];
         polar_put(value, &valid, &mut out)?;
-        let next = gil_free(py, np, || match inner {
+        let n = np.max(self.traversal.next_points());
+        let next = gil_free(py, n, || match inner {
             Some((la, lo)) => self.traversal.mixed(&self.cfg, valid, out, la, lo),
             None => self.traversal.complete(&self.cfg, out),
         })?;
@@ -412,7 +413,9 @@ impl DemSample {
         };
         let py = items.py();
         let out = interpolate(mosaic, self.cfg.tile as usize, items)?;
-        let next = gil_free(py, out.len(), || self.traversal.complete(&self.cfg, out))?;
+        // (by the points of the work that follows, the next group's plan: a small group can come before a large one)
+        let n = out.len().max(self.traversal.next_points());
+        let next = gil_free(py, n, || self.traversal.complete(&self.cfg, out))?;
         self.reply(py, next)
     }
 }
