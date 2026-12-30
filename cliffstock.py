@@ -8,10 +8,9 @@ from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
-import sys
 import zipfile
 
-from apppaths import _profile_native, native_missing
+from apppaths import _native_kernel, native_missing
 import modtextures
 
 RECIPE = "cliff-contact-1"
@@ -68,20 +67,11 @@ def model_slots(plain):
     import cdae
     shape = cdae.decode(plain)
     names = {m["name"] for m in shape["materials"]}
-    if not names or not names <= MODEL_MATERIALS or shape["header"].get("compression"):
-        raise ValueError("unsupported compiled cliff model materials or compression")
-    _, offset = cdae.unpack_one(plain, 8)
-    slots = []
-    while offset < len(plain):
-        value, end = cdae.unpack_one(plain, offset)
-        if end <= offset or end > len(plain):
-            raise ValueError("invalid compiled cliff model value")
-        if isinstance(value, str) and value in names:
-            slots.append([end - len(value) + 1, value])
-        offset = end
-    if {name for _, name in slots} != names:
-        raise ValueError("compiled cliff model material bindings missing")
-    return slots
+    ef = _stock_native()
+    try:
+        return ef.stock_slots(bytes(plain), names, MODEL_MATERIALS, bool(shape["header"].get("compression")))
+    except ef.CdaeReadError as error:
+        raise cdae.CdaeError(str(error)) from None
 
 
 def prepare_models(game_dir, user_dir, *, enabled, native=None, diagnostic=print):
@@ -132,6 +122,73 @@ _RECIPES = {
 }
 
 
+def _stock_native():
+    return _native_kernel("installer and profile settings", "STOCK_ASSETS_ABI", version=2)
+
+
+def _member(archive, path, members, key):
+    info = archive.getinfo(path)
+    members[key] = [info.CRC, info.file_size]
+    return info
+
+
+def _models(target, ef, encoder, open_archive):
+    recipe, groups, expected = ef.stock_models(list(MODEL_SOURCES.items()))
+    members = {}
+    sources = []
+    for path, entries in groups:
+        archive = open_archive(path)
+        for name, member in entries:
+            info = _member(archive, member, members, name)
+            sources.append((name, archive, info))
+    identity = dict(recipe=recipe, members=members)
+    if ef.stock_cached(target, identity, expected):
+        for _, archive, info in sources:
+            _check_member(archive, info, ef.STOCK_CHUNK)
+        return
+    outputs = {}
+    manifest = {}
+    for name, archive, info in sources:
+        plain = bytes(encoder.cdae_unpack(archive.read(info)))
+        manifest[name] = dict(bytes=len(plain), slots=model_slots(plain))
+        outputs[name + ".cdae"] = plain
+    outputs["models.json"] = ef.stock_index(identity, manifest)
+    ef.stock_publish(target, identity, outputs)
+
+
+def _maps(target, ef, encoder, open_archive, ground):
+    plan = ef.stock_maps(ground, RECIPE, list(COPIES.items()))
+    if not hasattr(encoder, plan["method"]):
+        raise ValueError("native module needs rebuilding for private cliff maps")
+    archive = open_archive(plan["archive"])
+    members = {}
+    sources = plan["sources"]
+    for suffix, _ in plan["copies"]:
+        _member(archive, PREFIX + suffix, members, suffix)
+    for suffix in sources:
+        _member(archive, PREFIX + suffix, members, suffix)
+    identity = dict(recipe=plan["recipe"], encoder=encoder.TEXDDS_ID, members=members)
+    if ef.stock_cached(target, identity, plan["expected"]):
+        return
+    outputs = {}
+    for suffix, name in plan["copies"]:
+        data = archive.read(PREFIX + suffix)
+        ef.stock_check_dds(data)
+        outputs[name] = data
+    derived = plan["derived"]
+    if ground:
+        maps = encoder.cliff_ground_maps(*(archive.read(PREFIX + suffix) for suffix in sources))
+        for i, name in enumerate(derived):
+            outputs[name] = maps[i]
+    else:
+        maps = encoder.cliff_contact_maps(archive.read(PREFIX + sources[0]))
+        factor = encoder.cliff_contact_color_factor(archive.read(PREFIX + sources[1]))
+        outputs[derived[0]] = maps[0]
+        outputs[derived[1]] = maps[1]
+        outputs[derived[2]] = _material_bytes(factor)
+    ef.stock_publish(target, identity, outputs)
+
+
 def _prepare(game_dir, user_dir, enabled, native, diagnostic, kind):
     """Return the ready private directory, or None when disabled/unavailable.
 
@@ -145,11 +202,18 @@ def _prepare(game_dir, user_dir, enabled, native, diagnostic, kind):
     try:
         if not game_dir:
             raise FileNotFoundError("BeamNG installation was not found")
-        ef = _profile_native("STOCK_ASSETS_ABI")
+        ef = _stock_native()
+        encoder = native if native is not None else ef
         with ExitStack() as archives:
             def open_archive(relative):
                 return archives.enter_context(zipfile.ZipFile(Path(game_dir) / relative))
-            ef.stock_prepare(target, kind, sys.modules[__name__], native if native is not None else ef, open_archive)
+
+            # Archive reads, CRC checks and encoder calls may block. Finish
+            # each native decision before starting the next host operation.
+            if kind == "models":
+                _models(target, ef, encoder, open_archive)
+            else:
+                _maps(target, ef, encoder, open_archive, kind == "ground")
         return target
     except (OSError, ValueError, KeyError, zipfile.BadZipFile, modtextures.TexturesError, native_missing()) as error:
         diagnostic(f"Dynamic cliffs: {label} unavailable: {error}")

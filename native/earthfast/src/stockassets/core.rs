@@ -15,6 +15,47 @@ pub fn digest(data: &[u8]) -> String {
     format!("{:x}", Sha256::digest(data))
 }
 
+// Pure native I/O runs detached. Poll the process exit flag between chunks
+// and before committing files. No Python object or callback is involved.
+fn running() -> io::Result<()> {
+    if super::exiting() {
+        Err(io::Error::new(
+            io::ErrorKind::Interrupted,
+            "stock preparation stopped",
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+pub fn stamp(dir: &Path) -> io::Result<String> {
+    running()?;
+    let mut file = File::open(dir.join(STAMP))?;
+    let mut data = Vec::new();
+    let mut buf = vec![0; CHUNK];
+    loop {
+        running()?;
+        match file.read(&mut buf) {
+            Ok(0) => {
+                return String::from_utf8(data)
+                    .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+            }
+            Ok(n) => data.extend_from_slice(&buf[..n]),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+pub fn output_digest(data: &[u8]) -> io::Result<String> {
+    let mut hash = Sha256::new();
+    for block in data.chunks(CHUNK) {
+        running()?;
+        hash.update(block);
+    }
+    Ok(format!("{:x}", hash.finalize()))
+}
+
 fn output_name(name: &str) -> bool {
     !name.is_empty()
         && !name.starts_with('.')
@@ -25,9 +66,11 @@ fn output_name(name: &str) -> bool {
 }
 
 fn matches(path: &Path, expected: &str, buf: &mut [u8]) -> io::Result<bool> {
+    running()?;
     let mut file = File::open(path)?;
     let mut hash = Sha256::new();
     loop {
+        running()?;
         match file.read(buf) {
             Ok(0) => return Ok(format!("{:x}", hash.finalize()) == expected),
             Ok(n) => hash.update(&buf[..n]),
@@ -56,15 +99,21 @@ fn replace(dir: &Path, name: &str, data: &[u8]) -> io::Result<()> {
         options.mode(0o600);
     }
     loop {
+        running()?;
         let nonce = NEXT.fetch_add(1, Ordering::Relaxed);
         let tmp = dir.join(format!(".stock-{}-{nonce}.tmp", std::process::id()));
         let mut file = match options.open(&tmp) {
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
             other => other?,
         };
-        let result = file.write_all(data);
+        let result = data.chunks(CHUNK).try_for_each(|block| {
+            running()?;
+            file.write_all(block)
+        });
         drop(file);
-        let result = result.and_then(|_| fs::rename(&tmp, dir.join(name)));
+        let result = result
+            .and_then(|_| running())
+            .and_then(|_| fs::rename(&tmp, dir.join(name)));
         if result.is_err() {
             let _ = fs::remove_file(tmp);
         }
@@ -79,6 +128,7 @@ pub fn publish(dir: &Path, outputs: &[(&str, &[u8])], stamp: &[u8]) -> io::Resul
             "invalid stock asset filename",
         ));
     }
+    running()?;
     fs::create_dir_all(dir)?;
     for &(name, data) in outputs {
         replace(dir, name, data)?;
