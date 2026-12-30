@@ -121,6 +121,8 @@ impl GameWatch {
         self.0.interval()
     }
 
+    /// "dialog" is a request, not a state: ask whether the launch window is open and poll again with the same stamp,
+    /// direct and alive. A caller that goes on without the answer never gets "cancelled" or "remind".
     fn poll(
         &mut self,
         stamp: f64,

@@ -1562,7 +1562,7 @@ class SteamEchoTest(unittest.TestCase):
                                 report=said.append)
         self.assertEqual(polls, [(0.0, ["line"]), (2.0, ["line"]), (4.0, ["line"])])
         self.assertEqual(said, ["text 1", "text 2", "text 3"])
-        kernel.steam_watch.assert_not_called()
+        kernel.SteamWatch.assert_not_called()
 
     def test_the_echo_ends_when_steam_adds_the_game_process(self):
         """The real kernel: what came before that line is said, nothing after it is read."""
