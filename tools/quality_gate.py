@@ -55,6 +55,10 @@ MODULES = (
     "test_cliffstock", "test_cliff_compiled_stock", "test_cliff_stock_cache", "test_installer_kernels",
     "test_v2host", "test_quick_once", "test_prov_refresh", "test_provisional_follow", "test_terrain_files",
     "test_seatretry", "test_stockwaits_port", "test_provisional_port",
+    # The far field and the mod's bridge decks. Not here: test_farglobal's rebase tests and four of test_far_mask_sidecar
+    # read real elevation tiles over the network.
+    "test_deckspans", "test_deckspans_port", "test_bridgelane304", "test_farrestore", "test_farwaits_port",
+    "test_far_owner_races", "test_farstate", "test_farcover", "test_horizon", "test_port2125", "test_farfield",
 )
 
 
