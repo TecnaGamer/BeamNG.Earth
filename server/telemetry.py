@@ -52,12 +52,18 @@ CONSENT_VERSION = 3
 PERF_UPLOAD = True
 
 
+def _policy():
+    import fast
+    fast.require(726, "report delivery")
+    fast.require_abi("REPORT_POLICY_ABI", 1, "report delivery")
+    return fast._ef
+
+
 def perf_upload(version):
     """Whether this build sends the performance section."""
-    if PERF_UPLOAD is True:
-        return True
-    v = str(version or "")
-    return PERF_UPLOAD == "dev" and (".dev." in v or "-dev." in v)
+    return _policy().report_upload(PERF_UPLOAD, version)
+
+
 LAST_FILE = "telemetry_last.json"   # the last report as sent (the settings page's "What is sent")
 REPORT_S = 300.0            # s between reports (the collector counts an install online for 2 of them)
 FIRST_S = 60.0              # s after the start before the first
@@ -133,10 +139,8 @@ def run_proc_dir(root):
 def choices(settings):
     """{"main", "net", "perf"} the player chose (cpupin.player_settings): all False before the welcome page's choice
     (telemetryChoice < CONSENT_VERSION), sub-switches only under the main one."""
-    if int(settings.get("telemetryChoice") or 0) < CONSENT_VERSION or settings.get("telemetry", True) is False:
-        return {"main": False, "net": False, "perf": False}
-    return {"main": True, "net": settings.get("telemetryNet", True) is not False,
-            "perf": settings.get("telemetryPerf", True) is not False}
+    current = int(settings.get("telemetryChoice") or 0) >= CONSENT_VERSION
+    return _policy().report_choices(current, settings)
 
 
 def os_name():
@@ -259,20 +263,13 @@ class Reporter:
         dem = self.take_dem()
         a = self.allowed()
         a = a if isinstance(a, dict) else {"main": bool(a), "net": bool(a), "perf": False}
-        if not a.get("main"):           # (off, or not chosen yet on the welcome page: nothing sent, these counts dropped)
-            self.carry, self.pending = {}, None
+        # Commit the carry and sequence before calling state, perf or the sender. A retry
+        # sends its original counts and holds back this interval for the next sequence.
+        policy = _policy()
+        sent = policy.report_begin(self, a, sources, dem)
+        if sent is None:
             return
-        if not a.get("net"):            # (network load off: no per-source counts)
-            sources, dem, self.pending = {}, {}, None
-        if self.pending is not None:
-            # (the last report's answer did not come: it is sent again as it was, its seq, before any new count; the
-            # new ones wait for the next report)
-            seq, send_sources, send_dem = self.pending
-            self.carry, self.carry_dem = sources, dem
-        else:
-            self.seq += 1
-            seq, send_sources, send_dem = self.seq, sources, dem
-            self.carry, self.carry_dem = {}, {}
+        seq, send_sources, send_dem = sent
         body = self.body(send_sources)
         body["rid"], body["seq"] = self.rid, seq
         if send_dem:
@@ -290,18 +287,14 @@ class Reporter:
             body["perf"] = perf
         self._keep_last(body, None if upload else perf)
         got = self.send(body)
+        # (no answer: it may have arrived. Sent again as it is, its rid and seq, until an answer comes: its counts are
+        # never put under another seq, which a collector would count a second time; one body at most, the new counts
+        # wait in carry)
+        self.pending = policy.report_pending(sent, got, REJECTED)
         if got is REJECTED:
             # (refused outright, a 400 / 413: the collector took none of it, and the same body would be refused
             # again: its counts dropped, never put under a new seq)
             log.debug("telemetry: report %d refused by the collector: its counts dropped", seq)
-            self.pending = None
-        elif got:
-            self.pending = None
-        elif self.pending is None:
-            # (no answer: it may have arrived. Sent again as it is, its rid and seq, until an answer comes: its counts
-            # are never put under another seq, which a collector would count a second time; one body at most, the
-            # new counts wait in carry)
-            self.pending = (seq, send_sources, send_dem)
 
     def _keep_last(self, body, held=None):
         """The report as sent, for the settings page's "What is sent" (LAST_FILE in the cache); held: the performance
@@ -318,16 +311,17 @@ class Reporter:
             log.debug("telemetry last: %s", e)
 
     def _post(self, body):
+        policy = _policy()
         req = urllib.request.Request(self.url, json.dumps(body, separators=(",", ":")).encode("utf-8"),
                                      {"Content-Type": "application/json", "User-Agent": "BeamNG.Earth"})
         try:
             with urllib.request.urlopen(req, timeout=TIMEOUT_S, context=netfetch.windows_ssl_context()) as r:
-                return 200 <= r.status < 300
+                return policy.report_http(r.status, False, REJECTED)
         except urllib.error.HTTPError as e:
             log.debug("telemetry report: HTTP %s", e.code)
             # (the collector's own answer: a 4xx other than "too soon" (429) / a timeout (408) means it took nothing
             # and never will; 429, 5xx: not counted now, the same report again later)
-            return REJECTED if 400 <= e.code < 500 and e.code not in (408, 429) else False
+            return policy.report_http(e.code, True, REJECTED)
         except Exception as e:
             log.debug("telemetry report: %s: %s", type(e).__name__, e)
             return False

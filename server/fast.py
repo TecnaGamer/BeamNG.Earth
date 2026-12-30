@@ -7,6 +7,7 @@ what is missing when it cannot be loaded.
 """
 import os
 import sys
+from functools import cache
 
 # Keep NumPy local to the array adapters. CPU placement needs require() before BLAS starts.
 try:
@@ -319,6 +320,13 @@ class _Missing:
         return missing
 
 
+@cache
+def snow_clock():
+    require(728, "snow refresh times")
+    require_abi("SNOW_CLOCK_ABI", 1, "snow refresh times")
+    return _ef
+
+
 def slot_api():
     """Check the pooled shape writer before the server starts any work."""
     require(714, "pooled shape publication")
@@ -344,6 +352,13 @@ def native(version, what):
         return _ef
     except NativeMissing:
         return _Missing(version, what)
+
+
+@cache
+def snow_tables():
+    require(728, "snow tables and road shares")
+    require_abi("SNOW_TABLE_ABI", 1, "snow tables and road shares")
+    return _ef
 
 
 def segments(lines_hw):

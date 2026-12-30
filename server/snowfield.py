@@ -38,6 +38,7 @@ import threading
 import time
 import urllib.parse
 from collections import namedtuple
+from functools import cache
 from types import SimpleNamespace
 
 import numpy as np
@@ -84,14 +85,6 @@ PACK_ROAD_BATCH_S = 2.0         # a slow DEM's road shares are drawn this often
 PACK_ROAD_RETRY_S = (30.0, 960.0)   # a cell's next try for its ground: from 30 s doubling to 16 min
 RETRY_S = (15.0, 300.0)         # a failed ring's next try: from 15 s doubling to 5 min
 GROUND_VERSION = 1
-# The eighths a cell's road shares are drawn at, each the nearest to the kernel's (ROAD_SNAP by its value): few, so the
-# photos' keys come back hour after hour and after a restart
-ROAD_LEVELS = (0, 2, 5, 8)
-ROAD_SNAP = tuple(min(ROAD_LEVELS, key=lambda lv: abs(lv - v)) for v in range(9))
-# They move only when a kernel's share is this many eighths off its drawn level for two hours running (settle_roads):
-# every move renders the cell's photos and near tiles again, the wheel tracks wear in by single eighths for days, and
-# each light shower takes the edges from 6 to 8 and back
-ROAD_STEP = 3
 IMS_URL = "https://noaadata.apps.nsidc.org/NOAA/G02156/GIS/1km/{y}/ims{y}{doy:03d}_1km_GIS_v1.3.tif.gz"
 IMS_DAYS_BACK = 4               # the newest file is looked for this many days back
 IMS_KEEP = 3                    # day files kept on disk
@@ -109,53 +102,37 @@ GIBS_PX = 512
 GIBS_KEEP_DAYS = 5              # tile days kept on disk
 
 
+@cache
+def _grid():
+    fast.require(728, "local snow grid")
+    fast.require_abi("SNOW_GRID_ABI", 1, "local snow grid")
+    return fast._ef
+
+
 def cell_of(lat, lon):
     """The 0.25-degree cell (ci, cj) of a point (snowcover.Field's indices)."""
-    return int(math.floor((lon + 180.0) / CELL_DEG)), int(math.floor((90.0 - lat) / CELL_DEG))
+    return _grid().snow_cell(lat, lon, False)
 
 
 def cell_box(ci, cj):
     """(south, west, north, east) of a cell."""
-    west, north = ci * CELL_DEG - 180.0, 90.0 - cj * CELL_DEG
-    return north - CELL_DEG, west, north, west + CELL_DEG
+    return _grid().snow_bounds(ci, cj)
 
 
 def pack_cell_of(lat, lon):
     """The finite planet grid, including the dateline and both poles."""
-    ci, cj = cell_of(lat, lon)
-    return ci % 1440, min(max(cj, 0), 719)
+    return _grid().snow_cell(lat, lon, True)
 
 
 def _km(lat0, lon0, lat1, lon1):
-    k = dmath.cos(math.radians(0.5 * (lat0 + lat1)))
-    return math.hypot((lat1 - lat0) * 111.2, (((lon1 - lon0) + 180.0) % 360.0 - 180.0) * 111.2 * k)
+    return _grid().snow_km(lat0, lon0, lat1, lon1)
 
 
 def rings(lat, lon, near_km=NEAR_KM, far_km=FAR_KM, whole_rows=False):
     """(near cells, far cells by their 1-degree block centre {block centre (lat, lon): [cells]}) round a point, each
     list nearest first (the anchor's own cell first: S-6's urgent table). whole_rows (the pack's): every longitude is
     looked at where the span is cut short, past 87.1 degrees; the live field's rings there are the cut ones."""
-    near, far = [], {}
-    span_lat = far_km / 111.2
-    span_lon = far_km / (111.2 * max(0.05, dmath.cos(math.radians(min(abs(lat), 89.0)))))
-    ci0, cj0 = cell_of(lat + span_lat, lon - span_lon)
-    ci1, cj1 = cell_of(lat - span_lat, lon + span_lon)
-    if whole_rows and dmath.cos(math.radians(lat)) < 0.05:
-        ci0, ci1 = 0, int(360 / CELL_DEG) - 1
-    for cj in range(max(cj0, 0), min(cj1, int(180 / CELL_DEG) - 1) + 1):
-        for ci in range(ci0, ci1 + 1):
-            ci_w = ci % int(360 / CELL_DEG)
-            s, w, n, e = cell_box(ci_w, cj)
-            d = _km(lat, lon, 0.5 * (s + n), 0.5 * (w + e))
-            if d <= near_km:
-                near.append((d, (ci_w, cj)))
-            elif d <= far_km:
-                bc = (math.floor((s + n) / 2 / BLOCK_DEG) * BLOCK_DEG + BLOCK_DEG / 2,
-                      (math.floor(((w + e) / 2 + 180.0) / BLOCK_DEG) * BLOCK_DEG - 180.0) + BLOCK_DEG / 2)
-                far.setdefault(bc, []).append((d, (ci_w, cj)))
-    near.sort()
-    blocks = {k: [c for _d, c in sorted(v)] for k, v in sorted(far.items(), key=lambda kv: min(kv[1])[0])}
-    return [c for _d, c in near], blocks
+    return _grid().snow_rings(lat, lon, near_km, far_km, whole_rows)
 
 
 def om_weight(n_locations, n_vars=12, hours=247):
@@ -176,24 +153,25 @@ def hourly_url_many(points, past_hours=PAST_H, ahead=None):
 
 def retry_wait(fails):
     """Seconds before a failed ring's next try after `fails` failures in a row (the exponent is capped: days offline)."""
-    return min(RETRY_S[1], RETRY_S[0] * 2.0 ** min(fails - 1, 60))
+    return fast.snow_clock().snow_retry(fails, *RETRY_S, False)
 
 
 def window(recs, times, now):
     """(records, times, now's row) of a forcing for an evaluation at now, from PAST_H hours before its hour by the clock (a
     missing hour in between moves nothing): a forcing reused for its slot's later hours starts where a fresh one would, its
     lying snow seeded by the same hour. No records when all of them are still ahead: nothing is known of now."""
-    import snow as snowmod
-    hour = int(now // 3600) * 3600
-    i = snowmod.hour_index(times, now)
-    if not times or times[i] > hour:
-        return recs[:0], [], 0
-    first = next(k for k, t in enumerate(times) if k == i or t >= hour - 3600 * PAST_H)
-    return recs[first:], times[first:], i - first
+    return fast.snow_clock().snow_window(recs, times, now, PAST_H)
 
 
 def ims_url(day):
     return IMS_URL.format(y=day.year, doy=day.timetuple().tm_yday)
+
+
+def __getattr__(name):
+    # Keep the public constants available without requiring earthfast at import.
+    if name in ("ROAD_LEVELS", "ROAD_SNAP", "ROAD_STEP"):
+        return getattr(fast.snow_tables(), name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def settle_roads(road, pending, raw, hour):
@@ -203,33 +181,20 @@ def settle_roads(road, pending, raw, hour):
     level at the evaluation of the hour before, with all the other new ones (the photos are made again anyway); a second
     evaluation in the same hour (the anchor moved a cell) counts for nothing: what waits stays; hours missed between
     the two start the wait again."""
-    if pending is not None and pending[1] == hour:
-        return road, pending
-    new = tuple(ROAD_SNAP[v] for v in raw)
-    off = [k for k, (a, b) in enumerate(zip(road, raw)) if abs(a - b) >= ROAD_STEP]
-    if not off:
-        return road, None
-    if pending is not None and hour - pending[1] == 3600 and any(pending[0][k] == new[k] for k in off):
-        return new, None
-    return road, (tuple(v if k in off else None for k, v in enumerate(new)), hour)
+    return fast.snow_tables().snow_update_roads(road, pending, None, raw, hour, False)
 
 
 def road_shares(raw):
     """The 15 road shares (snowcover.Table.road) of a state's raw parts (snow.message), as the single table has them
     (snow.w2_table)."""
-    import snow as snowmod
-    import snowcover
-    # (5 shares with BNE_WINTER_ROADS=off: always the 15 here, so a far cell's NO_ROAD is told from a near one's)
-    return tuple(snowcover.road_slots(snowmod.w2_table(raw, [-1] * 8)[1]))
+    return fast.snow_tables().snow_road_shares(raw)
 
 
 def next_roads(old, pending, look, raw, hour):
     """(road shares as ROAD_LEVELS, what waits) of a near cell's new table with rows look, whose forcing gives the
     shares raw for the hour that starts at hour (s). Its first table (old None, or a far one) and one whose rows changed
     take the new shares at once: the photos are made again for it anyway; else they settle."""
-    if old is None or len(old.road) != len(raw) or old.rows != look:
-        return tuple(ROAD_SNAP[v] for v in raw), None
-    return settle_roads(old.road, pending, raw, hour)
+    return fast.snow_tables().snow_update_roads(old, pending, look, raw, hour, True)
 
 
 class _Deferred(Exception):
@@ -547,7 +512,7 @@ class SnowField:
 
     # -- forcing and tables
     def _slot(self, ring):
-        return int(self.clock() // SLOT_S[ring])
+        return fast.snow_clock().snow_slot(self.clock(), SLOT_S[ring])
 
     @staticmethod
     def _pkey(point):
@@ -578,7 +543,7 @@ class SnowField:
     def _defer(self, ring, why):
         """A ring held back until the day's weight refills (the next UTC midnight): no retry on every pose meanwhile."""
         now = self.clock()
-        until = (math.floor(now / 86400.0) + 1) * 86400.0
+        until = fast.snow_clock().snow_midnight(now)
         self.retry[ring] = (until, self.retry.get(ring, (0.0, 0))[1], now)
         log.info("snow field: the %s ring waits for the next day's Open-Meteo weight (%s, cap %d)", ring, why,
                  WEIGHT_CAP)
@@ -700,7 +665,7 @@ class SnowField:
     def _held(self, ring, now):
         """Does a ring wait for its next try? Not on a clock set back to before its last one: it could for days."""
         until, _, since = self.retry.get(ring, (0.0, 0, 0.0))
-        return since <= now < until
+        return fast.snow_clock().snow_held(now, since, until)
 
     def update(self, lat, lon, ring="near"):
         """(executor) The anchor at (lat, lon): one ring's due work ("near": hourly, its own forcing a cell, asked for
@@ -1030,20 +995,7 @@ class PackField:
         snow of a place there, the same wherever in the cell the player is as either ring starts."""
         got = self.round.get(cell)
         if got is None:
-            lat, lon = self._middle(cell)
-            lon_scale = 111.2 * dmath.cos(math.radians(lat))
-            found = []
-            for key in self.pack.refs:
-                x, y = key
-                # 4-degree shard bounds, with the longitudinal separation wrapped at the dateline.
-                dy = abs(lat - (88 - 4 * y))
-                if (dy - 2) * 111.2 > FAR_KM:
-                    continue
-                dx = abs((lon - (-178 + 4 * x) + 180) % 360 - 180)
-                edge = math.hypot(max(dy - 2, 0) * 111.2, max(dx - 2, 0) * lon_scale)
-                if edge <= FAR_KM:
-                    found.append((edge, math.hypot(dy * 111.2, dx * lon_scale), key))
-            got = {key: "near" if edge <= NEAR_KM else "far" for edge, _, key in sorted(found)[:PACK_VISIBLE_MAX]}
+            got = _grid().snow_shards(self._middle(cell), self.pack.refs, NEAR_KM, FAR_KM, PACK_VISIBLE_MAX)
             self.round = {**{c: v for c, v in self.round.items() if c in self.cells()}, cell: got}
         return got
 
@@ -1168,8 +1120,8 @@ class PackField:
         if of != places:
             near = {}
             for place in places:
-                cells, _ = rings(*self._middle(place), NEAR_KM, NEAR_KM, whole_rows=True)
-                near.update((cell, self.pack.shard_of(*cell)) for cell in cells[:PACK_ROAD_CELLS])
+                cells = _grid().snow_road_cells(*self._middle(place), NEAR_KM, PACK_ROAD_CELLS)
+                near.update((cell, self.pack.shard_of(*cell)) for cell in cells)
             self.near = places, near
         return near
 
