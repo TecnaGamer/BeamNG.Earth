@@ -404,6 +404,67 @@ class SkinInputsTest(unittest.TestCase):
                                            lambda: None, ckey="content")
             self.assertEqual(result[1]["h"], "hit")
 
+    def test_stale_skin_inputs_never_build_or_restore_current_content(self):
+        import pickle
+        import revisit
+        import geotiles
+        tile = geotiles.geobox(*geotiles.tile_of(LAT, LON))
+        name = blockworker.geo_names(tile.key)["inputs"]
+        with tempfile.TemporaryDirectory() as out, \
+                mock.patch.object(blockworker, "_s", SimpleNamespace(cache_dir=out)), \
+                mock.patch.object(revisit, "stale_only", return_value=True), \
+                mock.patch.object(revisit, "load", return_value=({name: pickle.dumps({"h": "old"})}, {})):
+            current = Path(out, name)
+            current.write_bytes(pickle.dumps({"h": "current"}))
+            build = mock.Mock(side_effect=AssertionError("never build content in stale-only mode"))
+            self.assertEqual(blockworker._skin_inputs(tile.key, out, build, ckey="content")["h"], "old")
+            self.assertEqual(pickle.loads(current.read_bytes())["h"], "current")
+            build.assert_not_called()
+            with mock.patch.object(revisit, "load", side_effect=revisit.StaleMiss("roadsg")):
+                with self.assertRaises(revisit.StaleMiss):
+                    blockworker._skin_inputs(tile.key, out, build, ckey="content")
+            build.assert_not_called()
+
+    def test_cached_prebuild_leaves_no_scratch_inputs(self):
+        import pickle
+        import revisit
+        import geotiles
+        tile = geotiles.geobox(*geotiles.tile_of(LAT, LON))
+        name = blockworker.geo_names(tile.key)["inputs"]
+        with tempfile.TemporaryDirectory() as out, \
+                mock.patch.object(blockworker, "_s", SimpleNamespace(cache_dir=out)), \
+                mock.patch.object(blockworker, "_geo_content_key", return_value="content"), \
+                mock.patch.object(blockworker, "_tile_seat", return_value=None), \
+                mock.patch.object(blockworker, "_skin_key", return_value="skin"), \
+                mock.patch.object(revisit, "has", return_value=True), \
+                mock.patch.object(revisit, "load", return_value=({name: pickle.dumps({"h": "old"})}, {})), \
+                mock.patch.object(blockworker, "roads_geo") as build:
+            result = blockworker.prebuild_geo_skin(1, LAT, LON, 15, tile.gx, tile.gy, 15, out, "/v",
+                                                  True, 0., True, False, False, .1, True)
+            self.assertEqual(result, {"content": True, "skin": True})
+            self.assertFalse(Path(out, name).exists())
+            self.assertNotIn(tile.key, blockworker._geo_inputs)
+            build.assert_not_called()
+
+    def test_unfittable_approach_keeps_the_standard_collider_without_a_fault(self):
+        import geotiles
+        import revisit
+        import threedmr
+        tile = geotiles.geobox(*geotiles.tile_of(LAT, LON))
+        plate = {"verts": np.array([[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]]),
+                 "tris": np.array([[0, 1, 2]])}
+        bridges = [(1, np.zeros(3), {}, None, [], [])]
+        names = blockworker.geo_names(tile.key, 1)
+        with tempfile.TemporaryDirectory() as out, \
+                mock.patch.object(threedmr, "write_bridge_deck", side_effect=[None, plate]), \
+                mock.patch.object(revisit, "fault") as fault:
+            data = {}
+            blockworker._write_bridge_skin(data, names, out, "/v", tile, tile.frame, bridges,
+                                           np.zeros(3), None, .1)
+            fault.assert_not_called()
+            self.assertTrue(Path(out, names["modelRampCol"]).is_file())
+            self.assertIn("modelRampCol", data)
+
     def test_used_inputs_survive_capacity_and_can_be_shed(self):
         import pickle
 

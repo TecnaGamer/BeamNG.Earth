@@ -1868,6 +1868,8 @@ def _revisit_tile(kind, k, aid, tx, ty, out_dir, vfs_dir, name, build, extra_of,
     import revisit
     mine = [(f"{vfs_dir}/", "@V@/"), (f"_{aid}_{tx}_{ty}", f"_@A@_{tx}_{ty}")]
     got = revisit.load(_s.cache_dir, kind, k)
+    if got is None and revisit.stale_only():
+        raise revisit.StaleMiss("rskin")
     if got is not None:
         blobs, extra = got
         back = [(b, a) for a, b in reversed(mine)]
@@ -3094,16 +3096,16 @@ def prebuild_geo_skin(aid, lat, lon, zoom, gx, gy, gzoom, scratch, scratch_vfs, 
         ck = _geo_content_key(tile_key, gzoom, buildings, left_hand, mph, gas_stations, buried, lamp_region, country,
                               pole_profile=pole_profile, models_dir=os.path.dirname(scratch),
                               de_junctions=de_junctions, towns_on=towns_on, wear=wear)
-        inputs = _skin_inputs(tile_key, scratch, lambda: None, ckey=ck) or {}
+        inputs = _skin_inputs(tile_key, scratch, lambda: None, ckey=ck, restore=False) or {}
         seat = _tile_seat(aid, lat, lon, zoom, geotiles.geobox(gx, gy), q, inputs.get("bridge_inputs", ()))
         bridge_content = inputs.get("h") if inputs.get("bridge_inputs") else None
         return ck, _skin_key(ck, lat, lon, zoom, sidewalks, lift, q, wear, seat, bridge_content)
     with revisit.stale(()), ExitStack() as cleanup:
         if isinstance(wear, dict) and wear.get("isolate_skin"):
             scratch = cleanup.enter_context(tempfile.TemporaryDirectory(dir=os.path.dirname(scratch)))
-        ck, sk = keys()
-        if not (revisit.has(_s.cache_dir, "roadsg", ck) and revisit.has(_s.cache_dir, "rskin", sk)):
-            try:
+        try:
+            ck, sk = keys()
+            if not (revisit.has(_s.cache_dir, "roadsg", ck) and revisit.has(_s.cache_dir, "rskin", sk)):
                 roads_geo(aid, lat, lon, zoom, gx, gy, gzoom, scratch, scratch_vfs, sidewalks, lift, buildings,
                           left_hand, mph, q, gas_stations, buried, lamp_region, country, True, True, None,
                           pole_profile, de_junctions, towns_on, wear)
@@ -3114,15 +3116,15 @@ def prebuild_geo_skin(aid, lat, lon, zoom, gx, gy, gzoom, scratch, scratch_vfs, 
                               left_hand, mph, q, gas_stations, buried, lamp_region, country, True, True, None,
                               pole_profile, de_junctions, towns_on, wear)
                 ck, sk = keys()
-            finally:
-                for name in list(geo_names(tile_key).values()) + list(geo_names(tile_key, aid).values()):
-                    try:
-                        os.remove(os.path.join(scratch, name))
-                    except OSError:
-                        pass
-                with _geo_lock:
-                    _geo_inputs.pop(tile_key, None)
-        return {"content": revisit.has(_s.cache_dir, "roadsg", ck), "skin": revisit.has(_s.cache_dir, "rskin", sk)}
+            return {"content": revisit.has(_s.cache_dir, "roadsg", ck), "skin": revisit.has(_s.cache_dir, "rskin", sk)}
+        finally:
+            for name in list(geo_names(tile_key).values()) + list(geo_names(tile_key, aid).values()):
+                try:
+                    os.remove(os.path.join(scratch, name))
+                except OSError:
+                    pass
+            with _geo_lock:
+                _geo_inputs.pop(tile_key, None)
 
 
 @profile_step('Road geometry')
@@ -3236,12 +3238,14 @@ def _picnic_pending_of(res):
     return int(info.get("picnic_pending") or 0)
 
 
-def _skin_inputs(key, out_dir, content, ckey=None):
+def _skin_inputs(key, out_dir, content, ckey=None, restore=True):
     """The skin inputs of geotile key (_write_geo_content): kept in memory while its session file is the one they came
     from (a content restored from the revisit cache or built again, by any road process, replaces it: the German
     junction signs switched back and forth), else its session file, else content() (its content built or loaded
     again, which writes the file). None when there are none."""
     import pickle
+    import revisit
+    stale = revisit.stale_only()
     p = os.path.join(out_dir, geo_names(key)["inputs"])
     def read():
         sig = _file_sig(p)
@@ -3267,23 +3271,32 @@ def _skin_inputs(key, out_dir, content, ckey=None):
                 _geo_inputs.pop(next(iter(_geo_inputs)))
         return got
 
-    got = read()
+    # A stale-only lookup must use inputs from the same generation as its skin.
+    # Neither the current session file nor a fresh content build is eligible.
+    got = None if stale else read()
     if got is None and ckey is not None and getattr(_s, "cache_dir", None) is not None:
-        import revisit
         cached = revisit.load(_s.cache_dir, "roadsg", ckey)
         if cached is not None:
             try:
-                # Restore the same session input file used by the ordinary content-cache path.
-                _write_bytes(p, cached[0][geo_names(key)["inputs"]])
-                got = read()
-            except (KeyError, OSError):
+                blob = cached[0][geo_names(key)["inputs"]]
+                if restore and not stale:
+                    _write_bytes(p, blob)
+                    got = read()
+                else:
+                    decoded = pickle.loads(blob)
+                    got = decoded if isinstance(decoded, dict) else None
+            except (KeyError, OSError, EOFError, pickle.UnpicklingError, AttributeError, ImportError):
                 pass
+    if stale:
+        if got is None:
+            raise revisit.StaleMiss("rskin")
+        return got
     if got is None or got.get("surface_short") or (got.get("surface_until") or float("inf")) <= time.time():
-        import revisit
         # (built in the skin's scope, apart: the content's faults are the skin's too, but for a fault of its picnic
         # tables alone (its info's "picnic_pending", tq532): the skin reads no props; any other says surface_short)
-        revisit.apart(content, drop=_picnic_pending_of)
-        got = read()
+        if restore:
+            revisit.apart(content, drop=_picnic_pending_of)
+            got = read()
     if got is not None:
         import revisit
         if got.get("surface_short") or (got.get("surface_until") or float("inf")) <= time.time():
@@ -3576,10 +3589,10 @@ def _write_bridge_skin(data, names, out_dir, vfs_dir, tile, frame, bridges, orig
             raise
         except Exception:
             log.warning("3dmr model %s: fitted bridge approach failed; using its standard deck", mid, exc_info=True)
-            plate = None
-        if plate is None:
             import revisit
             revisit.fault()
+            plate = None
+        if plate is None:
             plate = threedmr.write_bridge_deck(None, mid, surf, tilt, part="approach")
             if plate is None:
                 # The content only defers bridges with a valid standard slab.
