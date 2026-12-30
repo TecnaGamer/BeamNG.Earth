@@ -25,6 +25,11 @@ use pyo3::types::{PyDict, PyFloat, PyList, PySet, PyString, PyTuple};
 use super::msgs;
 use super::pyjson::J;
 
+#[path = "farstate/build.rs"]
+mod build;
+#[path = "farstate/pump.rs"]
+mod pump;
+
 #[path = "farselect.rs"]
 pub mod farselect;
 use farselect::{Node, SelSt};
@@ -1627,94 +1632,28 @@ impl FarState {
         Ok(t.map(|t| t.obj.bind(py).clone()))
     }
 
-    /// One pass of Connection._stream's work: start builds by priority up to `workers` (graded ones up to g_cap, more
-    /// when nothing else is left), the imagery of the queued tiles ahead asked for (prefetch: the imagery on, no
-    /// teleport pending, no coarse cover), then every swap group whose adds are all sent, and a previous anchor's
-    /// tiles that nothing would leave a hole under.
-    #[allow(clippy::too_many_arguments)]
-    #[pyo3(signature = (conn, server, anchor, aid, teleport, workers, g_cap, graded_top, restoring, prefetch))]
-    fn pump(&self, py: Python<'_>, conn: &Bound<'_, PyAny>, server: &Bound<'_, PyAny>, anchor: &Bound<'_, PyAny>,
-            aid: &Bound<'_, PyAny>, teleport: bool, workers: usize, g_cap: usize, graded_top: i64,
-            restoring: &Bound<'_, PyAny>, prefetch: bool) -> PyResult<()> {
-        if anchor.is_none() {
-            return Ok(());
-        }
-        let (aid, ga) = (aid_of(aid)?, self.ga());
-        if !teleport {
-            // (only builds under way count: a tile the server has already, a bulk restore's, is sent in this pass)
-            let (mut g_n, mut busy) = (0usize, 0usize);
-            {
-                let st = self.lock(py)?;
-                for (_, (f, t)) in st.inflight.iter() {
-                    if !f.bind(py).call_method0("done")?.is_truthy()? {
-                        busy += 1;
-                        g_n += St::graded(t, graded_top) as usize;
-                    }
-                }
-            }
-            while busy < workers {
-                let t = {
-                    let mut st = self.lock(py)?;
-                    let mut t = st.next_tile(ga, aid, g_n < g_cap, graded_top, restoring)?;
-                    if t.is_none() && g_n >= g_cap {
-                        // (nothing else to build: the cap would only leave workers idle)
-                        t = st.next_tile(ga, aid, true, graded_top, restoring)?;
-                    }
-                    t
-                };
-                let Some(t) = t else { break };
-                let fut = server.call_method1("tile", (anchor, t.obj.bind(py)))?;
-                let done = fut.call_method0("done")?.is_truthy()?;
-                {
-                    let mut st = self.lock(py)?;
-                    let c = st.ck(ga, aid, &t.key);
-                    st.inflight.insert(c, (fut.unbind(), t.clone()));
-                }
-                if !done {
-                    busy += 1;
-                    g_n += St::graded(&t, graded_top) as usize;
-                }
-            }
-        }
-        if prefetch {
-            // a tile at most every PREFETCH_AGAIN_S (a prefetch skips sources short of request tokens): the loop wakes on
-            // every tile done and every message from the game
-            let now = self.now(py)?;
-            let cands: Vec<Arc<TRec>> = {
-                let mut st = self.lock(py)?;
-                if st.prefetched.len() > self.cfg.prefetched_max {
-                    st.prefetched.clear();
-                }
-                let a = st.qi.min(st.queue.len());
-                let b = (st.qi + self.cfg.imagery_prefetch + self.cfg.prefetch_spare).min(st.queue.len());
-                st.queue[a..b].to_vec()
-            };
-            let tiles = server.getattr("tiles")?;
-            let mut spare = self.cfg.spare_per_pass;
-            for (i, t) in cands.iter().enumerate() {
-                let soon = i < self.cfg.imagery_prefetch;
-                if !soon && spare <= 0 {
-                    break;
-                }
-                let c = self.lock(py)?.ck(ga, aid, &t.key);
-                if tiles.contains(ck_tuple(py, &c)?)? {
-                    continue;
-                }
-                let go = {
-                    let mut st = self.lock(py)?;
-                    let last = st.prefetched.get(&c).copied().unwrap_or(-1e9);
-                    let go = now - last >= if soon { self.cfg.prefetch_again } else { self.cfg.spare_again };
-                    if go {
-                        st.prefetched.insert(c, now);
-                    }
-                    go
-                };
-                if go {
-                    spare -= (!soon) as i64;
-                    server.call_method1("prefetch_imagery", (anchor, t.obj.bind(py), soon))?;
-                }
-            }
-        }
+    /// Snapshot in-flight handles and their grades together. The host polls
+    /// every future after the lock is released, even for a zero worker cap.
+    fn _build_pass(slf: Bound<'_, Self>, aid: &Bound<'_, PyAny>, workers: usize, g_cap: usize,
+                   graded_top: i64) -> PyResult<(build::Builds, Vec<Py<PyAny>>)> {
+        let py = slf.py();
+        build::Builds::start(slf.unbind(), py, aid_of(aid)?, workers, g_cap, graded_top)
+    }
+
+    #[getter]
+    fn _pump_clock(&self, py: Python<'_>) -> Py<PyAny> {
+        self.cfg.monotonic.clone_ref(py)
+    }
+
+    fn _image_pass(slf: Bound<'_, Self>, aid: &Bound<'_, PyAny>, now: f64) -> PyResult<build::Images> {
+        let py = slf.py();
+        build::Images::start(slf.unbind(), py, aid_of(aid)?, now)
+    }
+
+    /// Swaps and old-anchor retirement follow the build and imagery passes.
+    fn _finish_pass(&self, py: Python<'_>, conn: &Bound<'_, PyAny>, server: &Bound<'_, PyAny>,
+                    aid: &Bound<'_, PyAny>) -> PyResult<()> {
+        let aid = aid_of(aid)?;
         self.emit_groups(py, conn, server, aid)?;
         self.flush_old(py, conn, aid)?;
         Ok(())
@@ -1963,6 +1902,7 @@ fn conn_send(conn: &Bound<'_, PyAny>, msg: &Bound<'_, PyAny>, limit: usize) -> P
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(conn_send, m)?)?;
+    m.add("FAR_PUMP_ABI", 1)?;
     m.add_class::<FarState>()?;
     m.add_function(wrap_pyfunction!(far_swap_groups, m)?)?;
     farselect::register(m)?;

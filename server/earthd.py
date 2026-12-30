@@ -10193,8 +10193,42 @@ ANCHOR_TILE_FILES = ("roads", "road", "walks", "walkcol", "deck", "bld", "bldcol
                      "rs", "rx", "rail", "railcol", "tunnel", "buscol")
 
 
+def _pump_far(self, conn, server, anchor, aid, teleport, workers, g_cap, graded_top, restoring, prefetch):
+    """Run host effects between the far scheduler's decisions on the connection loop."""
+    if anchor is None:
+        return
+    if not teleport:
+        builds, pending = self._build_pass(aid, workers, g_cap, graded_top)
+        builds.observed([bool(f.done()) for f in pending])
+        # The server owns a live set of (anchor, key) reservations. Use only plain sets in Rust.
+        if type(restoring) is not set:
+            restoring = set(restoring)
+        while (tile := builds.select(restoring)) is not None:
+            future = server.tile(anchor, tile)
+            builds.submitted(future, bool(future.done()))
+    if prefetch:
+        images = self._image_pass(aid, self._pump_clock())
+        tiles = server.tiles
+        while (key := images.candidate()) is not None:
+            request = images.checked(key in tiles)
+            if request is not None:
+                server.prefetch_imagery(anchor, *request)
+    self._finish_pass(conn, server, aid)
+
+
+def _register_far_pump(kernel):
+    if getattr(kernel, "FAR_PUMP_ABI", None) == 1:
+        kernel.FarState.pump = _pump_far
+
+
+_register_far_pump(msgs)
+
+
 def _far_cfg():
     """earthfast.FarState's constants and callables (Connection.far)."""
+    fast.require(738, "far build scheduling")
+    if getattr(msgs, "FAR_PUMP_ABI", None) != 1:
+        raise fast.NativeMissing(f"far build scheduling needs FAR_PUMP_ABI 1: {fast.REBUILD}")
     return {"log": log, "monotonic": lambda: time.monotonic(), "tile_of": farfield.tile_of,
             "group_deltas": farfield.group_deltas, "slot_number": matslotsmod.MatSlots.number,
             "delta_margin": DELTA_MARGIN, "global_aid": GLOBAL_AID, "imagery_prefetch": IMAGERY_PREFETCH,
