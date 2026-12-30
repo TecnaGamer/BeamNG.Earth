@@ -1,5 +1,5 @@
 //! Clearance between a far mesh and the block below it, or between
-//! successive far meshes. Heights and all intermediate arithmetic are f64.
+//! successive far meshes. Both grid precisions use f64 arithmetic.
 
 pub type Bounds = (f64, f64, f64, f64);
 
@@ -14,15 +14,15 @@ pub fn partial((x0, y0, x1, y1): Bounds, (w, s, e, n): Bounds) -> bool {
         && !(x0 >= w - EPS && y0 >= s - EPS && x1 <= e + EPS && y1 <= n + EPS)
 }
 
-pub struct Tile<'a> {
+pub struct Tile<'a, T = f64> {
     bounds: Bounds,
-    grid: &'a [f64],
+    grid: &'a [T],
     n: usize,
     step: f64,
 }
 
-impl<'a> Tile<'a> {
-    pub fn new(bounds: Bounds, grid: &'a [f64], n: usize, size: f64) -> Option<Self> {
+impl<'a, T> Tile<'a, T> {
+    pub fn new(bounds: Bounds, grid: &'a [T], n: usize, size: f64) -> Option<Self> {
         if n < 2 || n.checked_mul(n)? != grid.len() {
             return None;
         }
@@ -103,20 +103,66 @@ pub fn round_up(sink: f64) -> Option<f64> {
     cm.is_finite().then_some(cm / 100.)
 }
 
+/// Corner indices and weights at grid coordinates (gx east, gy north).
+pub(crate) struct Triangle {
+    pub base: usize,
+    pub dx: (usize, usize),
+    pub dy: (usize, usize),
+    pub a: f64,
+    pub b: f64,
+}
+
+pub(crate) fn triangle_at(n: usize, gx: f64, gy: f64) -> Triangle {
+    let last = n as i64 - 2;
+    let i = (gx.floor() as i64).clamp(0, last) as usize;
+    let j = (gy.floor() as i64).clamp(0, last) as usize;
+    let (a, b) = (gx - i as f64, gy - j as f64);
+    let sw = j * n + i;
+    let (se, nw, ne) = (sw + 1, sw + n, sw + n + 1);
+    let (base, dx, dy, a, b) = if (i + j) % 2 == 0 {
+        if a >= b {
+            (sw, (se, sw), (ne, se), a, b)
+        } else {
+            (sw, (ne, nw), (nw, sw), a, b)
+        }
+    } else if a + b <= 1.0 {
+        (sw, (se, sw), (nw, sw), a, b)
+    } else {
+        (ne, (nw, ne), (se, ne), 1.0 - a, 1.0 - b)
+    };
+    Triangle { base, dx, dy, a, b }
+}
+
+pub(crate) fn surface_at<T: Copy + Into<f64>>(g: &[T], n: usize, gx: f64, gy: f64) -> f64 {
+    let t = triangle_at(n, gx, gy);
+    // Widen each vertex before subtraction, just as for a converted f64 grid.
+    let z = |i: usize| -> f64 { g[i].into() };
+    z(t.base) + t.a * (z(t.dx.0) - z(t.dx.1)) + t.b * (z(t.dy.0) - z(t.dy.1))
+}
+
+/// Maximum rise and fall when the new tiles replace the old ones.
+/// Both sets use the same sampled surface as the renderer.
+pub fn group_deltas<T: Copy + Into<f64>>(
+    adds: &[Tile<'_, T>],
+    removes: &[Tile<'_, T>],
+) -> Option<(f64, f64)> {
+    deltas(adds, removes, surface_at)
+}
+
 /// Compare on the group's finest lattice, including the final row and
 /// column. Two aligned quadtree tiles overlap on the smaller tile. Reuse
 /// the renderer's alternating-diagonal interpolation for both surfaces.
-pub fn deltas(
-    adds: &[Tile<'_>],
-    removes: &[Tile<'_>],
-    surface: impl Fn(&[f64], usize, f64, f64) -> f64,
+fn deltas<T>(
+    adds: &[Tile<'_, T>],
+    removes: &[Tile<'_, T>],
+    surface: impl Fn(&[T], usize, f64, f64) -> f64,
 ) -> Option<(f64, f64)> {
     let sp = adds
         .iter()
         .chain(removes)
         .map(|t| t.step)
         .fold(f64::INFINITY, f64::min);
-    let at = |t: &Tile<'_>, x: f64, y: f64| {
+    let at = |t: &Tile<'_, T>, x: f64, y: f64| {
         surface(
             t.grid,
             t.n,
@@ -198,5 +244,46 @@ mod tests {
         let sample = |_: &[f64], n, x, y| if n == 2 { 2. * x } else { y };
         assert_eq!(deltas(&[a], &[b], sample), Some((2., 1.)));
         assert_eq!(deltas(&[], &[], sample), Some((0., 0.)));
+    }
+
+    #[test]
+    fn widening_precedes_subtraction() {
+        let grid = [16_777_216.0_f32, -1., 0., 0.];
+        assert_eq!(surface_at(&grid, 2, 1., 0.), -1.);
+        assert_eq!(surface_at(&grid, 2, 0.5, 0.), 8_388_607.5);
+    }
+
+    #[test]
+    fn both_diagonals_and_boundaries() {
+        let grid = [0., 2., 4., 6., 8., 20., 0., 0., 0.];
+        assert_eq!(surface_at(&grid, 3, 0.75, 0.25), 3.);
+        assert_eq!(surface_at(&grid, 3, 0.25, 0.75), 5.);
+        assert_eq!(surface_at(&grid, 3, 1.25, 0.25), 4.);
+        assert_eq!(surface_at(&grid, 3, 1.75, 0.75), 13.);
+        assert_eq!(surface_at(&grid, 3, 2., 1.), 20.);
+    }
+
+    #[test]
+    fn nested_meshes_agree_at_both_precisions() {
+        fn run<T: Copy + Into<f64>>(a: &[T], b: &[T]) -> Option<(f64, f64)> {
+            let parent = Tile::new((-2., -2., 0., 0.), a, 2, 2.)?;
+            let child = Tile::new((-1., -2., 0., -1.), b, 3, 1.)?;
+            group_deltas(&[child], &[parent])
+        }
+        let a = [1.0_f32, 2., 3., 4.];
+        let b = [-8.0_f32, 2., 3., 4., 5., 6., 7., 8., 19.];
+        assert_eq!(run(&a, &b), Some((16., 9.5)));
+        assert_eq!(run(&a, &b), run(&a.map(f64::from), &b.map(f64::from)));
+    }
+
+    #[test]
+    fn a_hole_discards_only_the_affected_pair() {
+        let make = |z| Tile::new((0., 0., 1., 1.), z, 2, 1.).unwrap();
+        let hole = make(&[1., 1., 1., f32::NAN]);
+        assert_eq!(
+            group_deltas(&[hole, make(&[2.; 4])], &[make(&[5.; 4])]),
+            Some((0., 3.))
+        );
+        assert_eq!(group_deltas::<f32>(&[], &[]), Some((0., 0.)));
     }
 }
