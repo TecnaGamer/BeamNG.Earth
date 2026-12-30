@@ -121,7 +121,9 @@ pub fn tasklist<'a>(text: &'a str, exe: &str) -> impl Iterator<Item = &'a str> {
 /// argv[0] can name Steam's container loader. Consult the executable link
 /// only if needed, and keep CEF helpers out of the result: "--type=" begins
 /// one of their arguments, or follows a space where the whole command line is
-/// one string. In a path (a folder of that name) it says nothing.
+/// one string. In a path (a folder of that name) it says nothing. Known
+/// exception: a folder name with white space right before "--type=" is still
+/// taken for a helper.
 pub fn game_command<E>(
     cmd: &[u8],
     names: [&str; 2],

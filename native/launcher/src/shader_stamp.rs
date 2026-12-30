@@ -739,7 +739,8 @@ fn header(path: &Path) -> io::Result<Option<String>> {
     }
 }
 
-/// Take the last start's stamp away and do nothing else (the check is switched off).
+/// Take the last start's stamp away and do nothing else. The record is forgotten when the rule is switched off, or
+/// when another command starts the game.
 pub fn forget(user: &Path) -> io::Result<()> {
     match Place::open(user, false) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),

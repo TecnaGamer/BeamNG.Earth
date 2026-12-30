@@ -848,11 +848,13 @@ in 2026-10-10-weather-probe-results.md.
   launch options that are only variables or the game's own arguments, do not count as one.
 - A game that runs is known by its program (`gamelifecycle/core.rs` `game_command`); its CEF helpers, left out, by `--type=` at the start of an
   argument or after white space (some helpers show their command line as one string), not by a folder's name in a path.
+  Known exception: a folder name with white space right before `--type=` is still taken for a helper.
 - Before a start only the stamp is deleted. Once the start is known to run (20 s after the spawn, `ShaderStore.started`) the store is deleted
   too, with the flag or without it (`pipelinecache.vk.db` stays): the game has read it by then, or has the flag and never does. So a store
-  that is there after the session was written in it. After that delete a new one was there again 25 to 60 s after the game's start (one Deck, four starts),
-  written over again and again, and the whole of it when it quits: seen after the log's `*** shutdown ***` in all eleven clean ends kept, two of them of starts
-  without the flag whose store had been deleted. If a game is found that does not, set `PROVEN_STORE_GOES_TOO` in `shader_stamp.rs` to false.
+  that is there after the session was written in it. After that delete a new one was mostly there again 24 to 60 s after the game's start (one
+  Deck), written over again and again, but in one full session of the last check only at the quit. The whole of it is written when the game
+  quits: seen after the log's `*** shutdown ***` in every clean end kept (eleven before the last check, and its six), starts without the flag
+  whose store had been deleted among them. If a game is found that does not, set `PROVEN_STORE_GOES_TOO` in `shader_stamp.rs` to false.
 - An unfinished store is no proof: missing, empty, no plain file, or last written before that line of the log (a quit or a kill before the
   first new write leaves none): no stamp, and the next start has the flag. The store's size and times are taken after the game's end and
   before its log is read. Not seen this way: a last write that broke off though the game ended with code 0 (a full disk); after a sleep or a
@@ -879,10 +881,14 @@ in 2026-10-10-weather-probe-results.md.
 - `skypatch.apply` while a game is open: that game writes the old sky back into the store when it ends; the patch changed the digest,
   so our next native start has the flag (a start by Steam, Proton or Windows may show the old sky, as before). It sets the stores
   aside again when an earlier start had stopped between the main file and its marker line.
-- Checked on one Steam Deck with earlier builds of the rule (seven starts, ab23981cb; four starts, 96ff2cc89): a changed shader of ours showed at
-  the next start, and the store came back whole after a start without the flag. Not checked in a game yet: the present build (the check of the
-  folder before the flag is left out, the unfinished store), and the sky after an app update. Starts the launcher does not make
-  itself (Steam, Proton, Windows) are as before, so a released shader file whose text changes still needs a new name.
+- Tried on one Steam Deck (0.41.0, 2026-12-29): six starts of 2c8de1ee0, after seven of ab23981cb and four of 96ff2cc89. In the six the flag was
+  passed at the first start and after a changed shader of ours, and left out at the other four; the changed shader showed at that start and
+  at the two later ones that got to the map, and every start ended with a stamp. One was quit while loading, 0.3 s after the store's delete: the game wrote the store
+  at its quit. The loading screen without the flag was gone after about 19, 21 and 39 s (78 and 110 s with it); the 39 s start, the one after the
+  early quit, waited for the game's UI, why is not known (one run). Not tried in a game: Windows, a start through another command, a kill
+  (not the game's own quit) between the delete and the first new store, a quit later in that window, a start whose store is refused as
+  unfinished, and the sky after an app update. Starts the launcher does not make itself (Steam, Proton, Windows) are as before, so a released
+  shader file whose text changes still needs a new name.
 ## Dev tools and the pause-menu settings page (docs/DEVTOOLS.md; built offline 2026-10-10)
 - `dev.lua` (extension `beamngEarth_dev`): in-world overlays (per-tile LOD tint, tile outlines by
   state, loading heat with the next imports numbered, physics block squares, rings, under-car

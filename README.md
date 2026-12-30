@@ -651,8 +651,8 @@ starts gets it twice (the app passes your launch options on); whether the game m
 feeds the game's shaders (the game, your mods, start options, the graphics card) changed since a start that ended normally, so later starts
 load faster (in one Steam Deck test about a minute); `BNGE_SHADER_STAMP=off` always adds it. The app also
 always adds it when Steam's launch options start the game through another command (such as `gamemoderun %command%`), for
-it cannot tell what that command starts, or when. Earlier builds of this check have run on one Steam
-Deck; the present one has not been checked in a game yet.
+it cannot tell what that command starts, or when. It has been tried on one Steam Deck (six starts);
+not on Windows, and not with such a command.
 
 **BeamNG.drive installed somewhere else** (not in a Steam library the app finds, e.g. another launcher): the app also
 looks where BeamNG itself records its folder and, on Windows, in the Epic Games Launcher's list of installed games.
