@@ -53,22 +53,24 @@ class RequireTest(unittest.TestCase):
                     self.assertRaisesRegex(fast.NativeMissing, "road_swap_snapshot"):
                 fast.require(fast.MIN_VERSION, "the world server")
 
-    def test_startup_wants_729_and_the_species_interface(self):
+    def test_startup_wants_733_and_the_species_interface(self):
         """F2 (Codex on PR #1545): species.rs rode the 702 rebuild (shared with tq334's ledger), and a version number
         alone cannot tell a binary with the species kernels from one without, so the startup guard also names
         SPECIES_ABI: an older or species-less module refuses at start, not at the first conifer lookup. 703 (tq567 /
         tq557: the decision digests, decisions.SLICE_NATIVE) was the startup minimum of the isolation release, 704 (rail_seg_hits, PR #1718) the next
         one, 710 (the road train with its drives' and pictures' fixes, 2026-12-27; 708 and 709 were never released) the one after, 711 (that day's reviewed branches together) and 712 (the winter road kernels) never shipped alone, nor did 716 with both, 717 (the lanes of 2026-12-28 with it) came next, 718 (Rust wave 3) never
         shipped alone, 726 (it with the joined lanes, PRs #2309 and #2310) came next, then 728 (the fourth tunnel batch,
-        PR #2313; 727 was never released), and 729 (the bridge landing with PR #2319) is it now."""
+        PR #2313; 727 was never released), 729 (the bridge landing with PR #2319) next, and 733 (lake ice, tq728: S1
+        tables of 8 columns; 713 on its branch) is it now."""
         def ef(**kw):
+            kw.setdefault("SNOWLOOK_ABI", 4)
             kw.update((name, lambda *_a: None) for name in fast.LATE_KERNELS)
             return types.SimpleNamespace(road_swap_snapshot=lambda: None, ROAD_SWAP_SNAPSHOT_VERSION=2,
                                          FAR_LEASE_ABI=1, **kw)
-        self.assertEqual(fast.MIN_VERSION, 729)
+        self.assertEqual(fast.MIN_VERSION, 733)
         self.assertEqual(getattr(fast, "SPECIES_ABI", None), 1)
-        for module, ok in ((ef(VERSION=729, SPECIES_ABI=1), True), (ef(VERSION=729), False),
-                           (ef(VERSION=729, SPECIES_ABI=2), False), (ef(VERSION=728, SPECIES_ABI=1), False),
+        for module, ok in ((ef(VERSION=733, SPECIES_ABI=1), True), (ef(VERSION=733), False),
+                           (ef(VERSION=733, SPECIES_ABI=2), False), (ef(VERSION=729, SPECIES_ABI=1), False),
                            (ef(VERSION=700), False)):
             with self.subTest(module=module), mock.patch.object(fast, "_ef", module):
                 if ok:
@@ -86,7 +88,8 @@ class RequireTest(unittest.TestCase):
         for have, ok in ((dict(foot_landing_points=kernel, foot_landing=kernel), True), ({}, False),
                          (dict(foot_landing_points=kernel), False)):
             module = types.SimpleNamespace(road_swap_snapshot=lambda: None, ROAD_SWAP_SNAPSHOT_VERSION=2,
-                                           VERSION=fast.MIN_VERSION, FAR_LEASE_ABI=1, SPECIES_ABI=1, **have)
+                                           VERSION=fast.MIN_VERSION, FAR_LEASE_ABI=1, SPECIES_ABI=1,
+                                           SNOWLOOK_ABI=fast.SNOWLOOK_ABI, **have)
             with self.subTest(have=sorted(have)), mock.patch.object(fast, "_ef", module):
                 if ok:
                     fast.require_far_lease("the world server")
@@ -95,6 +98,21 @@ class RequireTest(unittest.TestCase):
                     fast.require_far_lease("the world server")
                 with self.assertRaises(fast.NativeMissing):
                     footbridges._edges(None, None, None, None, 1., (0, 0, 1, 1), (), None)
+
+    def test_startup_tells_two_modules_of_one_number_apart(self):
+        """The lake ice branch built three modules of one number (713): SnowLook takes no ground round a lake, takes it as a
+        function, takes its heights. With another's one every snow texture would be a TypeError, and quietly a photo without
+        snow."""
+        for abi, ok in ((fast.SNOWLOOK_ABI, True), (None, False), (1, False), (3, False)):
+            module = types.SimpleNamespace(**{name: (lambda *_a: None) for name in fast.LATE_KERNELS},
+                                           road_swap_snapshot=lambda: None, ROAD_SWAP_SNAPSHOT_VERSION=2, VERSION=fast.MIN_VERSION,
+                                           FAR_LEASE_ABI=fast.FAR_LEASE_ABI, SPECIES_ABI=fast.SPECIES_ABI, SNOWLOOK_ABI=abi)
+            with self.subTest(abi=abi), mock.patch.object(fast, "_ef", module):
+                if ok:
+                    fast.require_far_lease("the world server")
+                else:
+                    with self.assertRaisesRegex(fast.NativeMissing, "snow look interface"):
+                        fast.require_far_lease("the world server")
 
     def test_shipped_binary_checks_use_the_startup_guard(self):
         """Codex slice B r1 P2: the checked-in binary's preflight (quality.yml runs test_shipped_kernel_meets_server_calls
@@ -108,13 +126,15 @@ class RequireTest(unittest.TestCase):
         self.assertIn('fast.require_far_lease("quality gate")', gate)
         self.assertIn('"test_species"', gate, "the gate runs the species kernels' goldens")
 
-    def test_lib_rs_names_species_abi_and_729(self):
+    def test_lib_rs_names_species_abi_and_733(self):
         import re
         src = Path(fast.__file__).parents[1] / "native" / "earthfast" / "src"
         self.assertEqual(re.findall(r'm\.add\("VERSION", (\d+)\)', (src / "lib.rs").read_text(encoding="utf-8")),
-                         ["729"])
+                         ["733"])
         self.assertEqual(re.findall(r'm\.add\("SPECIES_ABI", (\d+)\)', (src / "species.rs").read_text(encoding="utf-8")),
                          [str(getattr(fast, "SPECIES_ABI", None))])
+        self.assertEqual(re.findall(r'pub const ABI: u32 = (\d+);', (src / "snowlook.rs").read_text(encoding="utf-8")),
+                         [str(getattr(fast, "SNOWLOOK_ABI", None))])
 
     def test_an_older_tunnel_kernel_is_refused(self):
         """An older module has the same tunnel_sections_buried with other floors: refused by TUNNEL_SHAPE_ABI with the

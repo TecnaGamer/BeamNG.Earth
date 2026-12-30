@@ -475,7 +475,8 @@ modeled or observed snow in the window. A cell with bare ground can still carry 
 When both IMS dates are present they must be consecutive. Observation freshness is a builder input policy.
 
 The J5 reader replays road state from S and F and passes decoded tables to
-`snowcover.spec_for_box`, whose signature uses the table bytes. A cell without cover contributes the
+`snowcover.spec_for_box`, whose signature uses the table bytes. The tables have no lake ice yet: lakes are
+drawn open. A cell without cover contributes the
 existing empty snow key part. Snow pack data are independent of plans, cell facts, decision archives and
 revisit plan keys.
 

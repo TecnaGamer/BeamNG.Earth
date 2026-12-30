@@ -191,6 +191,19 @@ fn edge_mean(q: &[[f64; 2]; 4]) -> f64 {
     s / 4.0
 }
 
+/// A global tile's own size (m): its Mercator square's mean edge in its own frame, the same for every anchor. What
+/// far_global_mesh gives with the mesh, for a caller that has no mesh (earthd.global_edge).
+#[pyfunction]
+pub fn far_global_size(z: u32, x: i64, y: i64) -> f64 {
+    let (cl, cn) = centre(z, x, y);
+    let f = Frame::new(cl, cn);
+    let at = |i: f64, j: f64| {
+        let g = f.to_enu(geo_to_ecef(lat_of(y as f64 + 1.0 - j, z), lon_of(x as f64 + i, z), 0.0));
+        [g[0], g[1]]
+    };
+    edge_mean(&[at(0.0, 0.0), at(1.0, 0.0), at(1.0, 1.0), at(0.0, 1.0)])
+}
+
 /// cone (9): the 3D map's view cone (x, y, z, unit forward fx, fy, fz, cos of the half angle, ground z: farfield.view_cone)
 /// and the factor a node's distance counts with when it lies outside it (its box's centre off the cone by more than half
 /// its diagonal as an angle; the node under the camera, d = 0, always in): what is not on screen stays coarser (the
@@ -664,12 +677,7 @@ pub fn far_global_mesh<'py>(py: Python<'py>, z: u32, x: i64, y: i64, elev: PyRea
             }
         }
         let u0: Vec<f64> = p.iter().map(|q| q[2]).collect();
-        let size = {
-            let corner = |k: usize| p[k];
-            let (sw, se, ne, nw) = (corner(0), corner(c), corner(c * nv + c), corner(c * nv));
-            let d = |a: [f64; 3], b: [f64; 3]| (b[0] - a[0]).dhypot(b[1] - a[1]);
-            (d(sw, se) + d(se, ne) + d(ne, nw) + d(nw, sw)) / 4.0
-        };
+        let size = far_global_size(z, x, y);
         let sp = size / c as f64;
         let (tris, u) = if eps > 0.0 && c.is_power_of_two() {
             let (t, s, _) = crate::rtin_core(&u0, nv, eps * sp);

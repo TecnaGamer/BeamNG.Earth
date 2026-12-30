@@ -183,6 +183,7 @@ mod missindex;
 mod leafon;
 mod phenology;
 mod snowfield; // local weather S1 (BNE_LOCAL_WEATHER=snowfield): band tables on the absolute 150 m grid, fused with snowobs
+mod snowice; // local weather S1: the small and the wide lakes' ice per band row (server/snowfield.py)
 mod snowlook;
 mod snowobs; // local weather S1: observed snow cover (NOAA IMS 1 km, GIBS MODIS / VIIRS NDSI) per band and aspect
 mod snowpack; // local weather S1b: the planet snow pack's format (decode, checks, replay, the builder's encoder)
@@ -7181,6 +7182,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(farglobal::far_box_cover, m)?)?;
     m.add_function(wrap_pyfunction!(farglobal::far_overlap_pairs, m)?)?;
     m.add_function(wrap_pyfunction!(farglobal::far_global_mesh, m)?)?;
+    m.add_function(wrap_pyfunction!(farglobal::far_global_size, m)?)?;
     m.add_function(wrap_pyfunction!(farglobal::far_normal_err, m)?)?;
     m.add_function(wrap_pyfunction!(farglobal::far_clip_mesh, m)?)?;
     m.add_function(wrap_pyfunction!(geocontent::geo_owns, m)?)?;
@@ -7214,6 +7216,12 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(snowlook::snow_ela, m)?)?;
     m.add_function(wrap_pyfunction!(snowlook::snow_evergreen, m)?)?;
     m.add_function(wrap_pyfunction!(snowlook::snow_perm_possible, m)?)?;
+    m.add_function(wrap_pyfunction!(snowlook::snow_lakes_in, m)?)?;
+    m.add_function(wrap_pyfunction!(snowlook::snow_ice_as_read, m)?)?;
+    m.add_function(wrap_pyfunction!(snowlook::snowlook_selftest, m)?)?;
+    m.add_function(wrap_pyfunction!(snowlook::snow_water_grids, m)?)?;
+    m.add("SNOW_WATER_REACH", snowlook::REACH)?;    // (snowcover.WATER_PAD)
+    m.add("SNOWLOOK_ABI", snowlook::ABI)?;   // (fast.SNOWLOOK_ABI: SnowLook's interface by name: the lake ice branch built more than one 713)
     m.add_function(wrap_pyfunction!(fartex::dds_levels, m)?)?;
     m.add_function(wrap_pyfunction!(leafon::season_amounts, m)?)?;
     m.add_function(wrap_pyfunction!(phenology::leaf_calendar, m)?)?;
@@ -8352,6 +8360,9 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     snowobs::py::register(m)?;
     snowfield::py::register(m)?;
     gamelog::register(m)?;
+    // 733 (tq728): lake ice, snowice.rs (snowice_rows / snowice_ims / snowice_heights / snowice_selftest), snow_lakes_in /
+    // snow_ice_as_read and SnowLook's S1 tables of 8 columns, each row's lake ice in the last two (server/snowfield.py ICE_NATIVE, server/snowcover.py LOOK_NATIVE)
+    snowice::py::register(m)?;
     snowpack::py::register(m)?;
     // 656 (642 at first; 643-655 taken): snow.rs road water: the film a drained pavement keeps (texture 0.5 mm +
     // Gallaway's rain film), the sun's evaporation at the Penman radiation share, the air's by the vapour deficit,
@@ -8487,6 +8498,9 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // tunnel_level_joined, and tunnel_sections_buried / tunnel_chain_nodes with other floors (TUNNEL_SHAPE_ABI 1).
     // 729: the bridge landing: the bridge supports' lines_near_box, clear_of_lines and pier_obstacles (PR #2319,
     // BRIDGE_SUPPORTS_ABI 1), and the eighth bridge batch (BRIDGE_ENDS_ABI 2, RAIL_DECKS_ABI 1, roadsys QP 18 / SQ 15).
-    m.add("VERSION", 729)?;  // (729: the bridge landing, note above; 728: the fourth tunnel batch, note above; 726: the joined lanes, note above; 718: Rust wave 3, note above; 717: the lanes of 2026-12-28 together, note above; 716: 711 and 712 together, 2026-12-28, note above; 711: the reviewed branches of 2026-12-27 together, note above; 710: three faults of the road train's pictures, 2026-12-27, note above; 709: the road train's drives, 2026-12-27; 708: the road train, 2026-12-26; 704: rail_seg_hits and the nvdb99_* kernels; 703: tq567 / tq557 release rebuild: decslice.rs and decslice_core.rs, the decision digests (dec_canonical / dec_ring / dec_slice_digest / dec_dep_digest / dec_node_index), dec_ways_record / dec_ways_parse / dec_merge and DEC_SLICE_RULE (decisions.SLICE_NATIVE); 702: species.rs, vegetation's species rules (#1545; SPECIES_ABI 1), in the one 702 rebuild with tq334's dem_ledger_* (701 is left to #1588; the branch merging second keeps one 702 line and joins the notes); 700: jobtrace_*, tq384 stage 0; 699: roadtone green_cast, a tone row's 10th column (paved / concrete green-cast margin), tq340 (the integrator renumbers: m1refine-299, pr1528-review, pr1556-review also claim 699); 698: winter's far slot leases above the roads' 697, friday merge; 694: QP_FORMAT 11 landing knot bounds whatever the centre's credit, tq255; roads-worse-fix holds 693: the branch landing second renumbers above the other; 690: QP_FORMAT 10 landing_dig, tq252 (R2's profile_pin_field qtaper and the face-edge holds cut in tq259 r15, Codex r259m); 687: roadsys_end_digs, tq240 S1; 688: square.rs keep, SQ_FORMAT 3: a deck end at a tunnel's mouth keeps its ground; 689: keep_ends pass, dig_w = max(kept base, mouth), roadsys_pins_legacy kw, roadsys_end_digs removed, SQ_FORMAT 4)
+    // 733 (tq728; 713 on its branch, 730 to 732 are other branches'): lake ice: snowice.rs (snowice_rows / snowice_ims /
+    // snowice_heights), snow_lakes_in / snow_ice_as_read, far_global_size, and SnowLook with S1 tables of 8 columns, not of 6
+    // (SNOWLOOK_ABI 4).
+    m.add("VERSION", 733)?;  // (733: lake ice, note above; 729: the bridge landing, note above; 728: the fourth tunnel batch, note above; 726: the joined lanes, note above; 718: Rust wave 3, note above; 717: the lanes of 2026-12-28 together, note above; 716: 711 and 712 together, 2026-12-28, note above; 711: the reviewed branches of 2026-12-27 together, note above; 710: three faults of the road train's pictures, 2026-12-27, note above; 709: the road train's drives, 2026-12-27; 708: the road train, 2026-12-26; 704: rail_seg_hits and the nvdb99_* kernels; 703: tq567 / tq557 release rebuild: decslice.rs and decslice_core.rs, the decision digests (dec_canonical / dec_ring / dec_slice_digest / dec_dep_digest / dec_node_index), dec_ways_record / dec_ways_parse / dec_merge and DEC_SLICE_RULE (decisions.SLICE_NATIVE); 702: species.rs, vegetation's species rules (#1545; SPECIES_ABI 1), in the one 702 rebuild with tq334's dem_ledger_* (701 is left to #1588; the branch merging second keeps one 702 line and joins the notes); 700: jobtrace_*, tq384 stage 0; 699: roadtone green_cast, a tone row's 10th column (paved / concrete green-cast margin), tq340 (the integrator renumbers: m1refine-299, pr1528-review, pr1556-review also claim 699); 698: winter's far slot leases above the roads' 697, friday merge; 694: QP_FORMAT 11 landing knot bounds whatever the centre's credit, tq255; roads-worse-fix holds 693: the branch landing second renumbers above the other; 690: QP_FORMAT 10 landing_dig, tq252 (R2's profile_pin_field qtaper and the face-edge holds cut in tq259 r15, Codex r259m); 687: roadsys_end_digs, tq240 S1; 688: square.rs keep, SQ_FORMAT 3: a deck end at a tunnel's mouth keeps its ground; 689: keep_ends pass, dig_w = max(kept base, mouth), roadsys_pins_legacy kw, roadsys_end_digs removed, SQ_FORMAT 4)
     Ok(())
 }
