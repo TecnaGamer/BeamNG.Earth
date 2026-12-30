@@ -22,6 +22,8 @@ mod restore;
 mod restore_tiles;
 mod renewal;
 mod pose;
+mod bridge_steps;
+mod bridge_grid;
 mod pose_view;
 pub mod farstate;
 pub mod msgs;
@@ -334,6 +336,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     worldhello::register(m)?;
     trackers::register(m)?;
     renewal::register(m)?;
+    bridge_grid::register(m)?;
     matslots::register(m)?;
     leases::register(m)?;
     blockfiles::register(m)?;

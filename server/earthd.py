@@ -16034,6 +16034,7 @@ def run(ap, args):
         fast.model_shape_api(threedmr)
         fast.model_yaw_api(threedmr)
         fast.road_api()
+        deckspansmod.require_steps()
     except fast.NativeMissing as ex:
         log.error("startup refused: %s", ex)            # (the launcher's "Last error": server_start_diagnostic)
         raise SystemExit(str(ex))
