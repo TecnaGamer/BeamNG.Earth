@@ -6,6 +6,7 @@
 -- The towns are the app's own (api.towns: name, population, distance), asked for only while there is such ice.
 local M = {}
 
+M.MIN_REGIME = 2             -- the plow regime (snow.rs regime_of_koppen) from which a city has crews for them
 M.MIN_POP = 100000           -- a town of at least this many people treats all its streets
 M.R_M, M.R_EXP = 680, 0.4    -- its radius: R_M * (population / 1000) ^ R_EXP, the server's (placenames.py REACH_R_KM)
 M.R_MAX_M = 20000
@@ -25,9 +26,10 @@ function M.treat(row)
   return out
 end
 
--- Pure: would any road or deck of the snowstate change in a city? None without a fleet (regime 0: no salt there).
+-- Pure: would any road or deck of the snowstate change in a city? None without a fleet (regime 0: no salt there), nor
+-- in a mild climate (regime 1: snow.rs salts only its two highest road classes, no crews for the side streets).
 function M.matters(state)
-  if type(state) ~= 'table' or (tonumber(state.regime) or 0) < 1 then return false end
+  if type(state) ~= 'table' or (tonumber(state.regime) or 0) < M.MIN_REGIME then return false end
   for _, list in ipairs({ state.roads or {}, state.bridges or {} }) do
     for _, row in ipairs(list) do if M.treat(row) ~= row then return true end end
   end
