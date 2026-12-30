@@ -6,6 +6,7 @@ Pages serves that build, plans are kept only under the versions they were planne
 versions, and a layer in memory is joined on a copy, never on the object other threads read. No network: stand-ins
 for Pages and the tile host; worker processes are real (multiprocessing spawn, as the server's pools)."""
 import gzip
+import itertools
 import json
 import multiprocessing
 import os
@@ -259,10 +260,12 @@ class MidSessionRefreshTest(SessionCase):
             self.assertEqual(pagesdata.session_get(self.cache, ident), (True, None))
 
     def test_old_session_folders_pruned_this_runs_kept(self):
-        old = pagesdata.start_session(self.cache)
-        t = time.time() - pagesdata.SESSION_KEEP_S - 60
-        os.utime(old, (t, t))
-        new = pagesdata.start_session(self.cache)
+        # (Windows' clock steps every 15.6 ms: two calls can get one time stamp, and the pruned folder's name comes back)
+        with mock.patch.object(time, "time_ns", side_effect=itertools.count(1).__next__):
+            old = pagesdata.start_session(self.cache)
+            t = time.time() - pagesdata.SESSION_KEEP_S - 60
+            os.utime(old, (t, t))
+            new = pagesdata.start_session(self.cache)
         self.assertFalse(os.path.exists(old))
         self.assertTrue(os.path.isdir(new))
 

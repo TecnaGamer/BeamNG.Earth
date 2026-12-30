@@ -2,6 +2,7 @@
 //! GIL. The caller fetches the plan's tiles between the two (downloads: no
 //! Rust frame may wait for one, test_exit_network.py).
 mod core;
+pub(crate) mod sight;
 use self::core::{Plan, Settings};
 use numpy::{
     ndarray::Array2, IntoPyArray, PyArray1, PyArray2, PyReadonlyArray1, PyReadonlyArray2,
@@ -166,7 +167,40 @@ fn far_horizon_levels<'py>(
     Ok((grids, edges.into_pyarray(py)))
 }
 
+#[pyfunction]
+fn far_horizon_distance(height: f64, radius: f64) -> PyResult<f64> {
+    let distance = sight::distance(height, radius);
+    if distance.is_nan() && radius < 0. && height > 0. {
+        return Err(PyValueError::new_err("math domain error"));
+    }
+    Ok(distance)
+}
+
+#[pyfunction]
+fn far_horizon_extent(
+    eye: f64,
+    margin: f64,
+    radius: f64,
+    top: f64,
+    cap: f64,
+    root: f64,
+) -> PyResult<f64> {
+    let extent = sight::extent(eye, margin, radius, top, cap, root);
+    if extent.is_nan() {
+        return Err(PyValueError::new_err("cannot convert float NaN to integer"));
+    }
+    if extent.is_infinite() {
+        return Err(pyo3::exceptions::PyOverflowError::new_err(
+            "cannot convert float infinity to integer",
+        ));
+    }
+    Ok(extent)
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add("FAR_SIGHT_ABI", 1)?;
+    m.add_function(wrap_pyfunction!(far_horizon_distance, m)?)?;
+    m.add_function(wrap_pyfunction!(far_horizon_extent, m)?)?;
     m.add("FAR_HORIZON_ABI", 1)?;
     m.add_function(wrap_pyfunction!(far_horizon_pixels, m)?)?;
     m.add_class::<FarHorizonPlan>()?;

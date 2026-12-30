@@ -6,7 +6,8 @@ local T = dofile(dir .. '/testlib.lua')
 local S = dofile(dir .. '/stubs.lua')
 -- roads.lua's collision rebuilds (counted: a cell collides from the rebuild after it was made, groundReady)
 local rebuilds = 0
-package.loaded['beamngEarth/roads'] = { requestCollision = function() end, reloads = function() return rebuilds end }
+local asked = {}         -- requestCollision's boxes (false: without one)
+package.loaded['beamngEarth/roads'] = { requestCollision = function(b) asked[#asked + 1] = b or false end, reloads = function() return rebuilds end }
 local tp = require('beamngEarth/terrainpatch')
 local cf = require('beamngEarth/collisionfoci')
 
@@ -127,6 +128,64 @@ do
   tp.update(1.5, 9, far, { x = 0, y = 0 }, blk, send2)
   for _ = 1, 3 do tp.update(0.01, 9, far, { x = 0, y = 0 }, blk, send2) end
   T.check(cs['/temp/p9_out.cdae'].id ~= nil and not cs['/temp/p9_in.cdae'].id, 'the block moved off: made again')
+  tp.clear()
+end
+
+-- the block's outer cells lie flush with its edges (block and cells are on one 128 m grid; its ground ends 2 m short of
+-- its east and north sides): not made either, so no cell stands over the block's own ground anywhere
+do
+  local lattice = require('beamngEarth/lattice')
+  local b = { lattice.groundBox(1024, -6016) }
+  local h, outer, over = tp.PIECE_M / 2, 0, 0
+  for x = b[1] - 2 * tp.PIECE_M + h, b[3] + 2 * tp.PIECE_M, tp.PIECE_M do
+    for y = b[2] - 2 * tp.PIECE_M + h, b[4] + 2 * tp.PIECE_M, tp.PIECE_M do
+      local cov = tp.covered({ x = x, y = y }, b)
+      local on = x > b[1] and x < b[3] and y > b[2] and y < b[4]
+      if on and not cov then over = over + 1 end
+      if not on and not cov then outer = outer + 1 end
+      T.check(on or not cov, 'a cell off the block is not covered')
+    end
+  end
+  T.check(over == 0, 'no cell over the block, not at its edges either: ' .. over)
+  T.check(outer > 0, 'the cells round it stay')
+end
+
+-- the block moves over a made cell: looked at in the same frame, the rebuild asked for with the cell's box (without
+-- one it waits up to 30 s while the player drives, over ground that is not there any more)
+do
+  tp.clear()
+  local got = {}
+  local far = cf.compute({ { id = 1, x = 0, y = 0, kind = 'player' }, { id = 2, x = 3000, y = 0, kind = 'player' } }, 1, 0, 0)
+  local blk = { -512, -512, 510, 510 }
+  tp.update(10, 11, far, { x = 0, y = 0 }, blk, function(m) got[#got + 1] = m end)
+  tp.onPatch({ anchorId = 11, key = got[1].key, tris = 648, parts = { { path = '/temp/p11.cdae', x = 3008, y = 64 } } })
+  tp.update(0.01, 11, far, { x = 0, y = 0 }, blk, function() end)
+  local _, cs = tp.state()
+  T.check(cs['/temp/p11.cdae'].id ~= nil, 'made')
+  asked = {}
+  blk[1], blk[3] = 2496, 3518                    -- (core.lua changes its one box in place)
+  tp.update(0.01, 11, far, { x = 3000, y = 0 }, blk, function() end)
+  T.check(not cs['/temp/p11.cdae'].id, 'gone in the frame the block came')
+  local q = asked[1]
+  T.check(q and q[1] == 2944 and q[2] == 0 and q[4] == 3072 and q[5] == 128, 'the rebuild asked for where the cell was')
+  tp.clear()
+end
+
+-- the strip the block has no ground in: the cell beside it reaches over it
+do
+  tp.clear()
+  local got = {}
+  local far = cf.compute({ { id = 1, x = 0, y = 0, kind = 'player' }, { id = 2, x = 700, y = 0, kind = 'player' } }, 1, 0, 0)
+  local blk = { -512, -512, 510, 510 }
+  tp.update(10, 12, far, { x = 0, y = 0 }, blk, function(m) got[#got + 1] = m end)
+  tp.onPatch({ anchorId = 12, key = got[1].key, tris = 648, parts = { { path = '/temp/p12.cdae', x = 576, y = 64 } } })
+  tp.update(0.01, 12, far, { x = 0, y = 0 }, blk, function() end)
+  rebuilds = rebuilds + 1
+  T.check(tp.groundReady(511, 64), 'ground on the strip')
+  T.check(not tp.groundReady(511, 300), 'none where no cell is beside it')
+  T.check(tp.groundReady(509, 64) and tp.groundReady(-511, 64) and tp.groundReady(64, 509) and tp.groundReady(64, -511),
+    'the last 2 m inside each edge of the block: its own ground')
+  T.check(not tp.groundReady(-513, 64) and not tp.groundReady(64, 513), 'none past the edge')
   tp.clear()
 end
 

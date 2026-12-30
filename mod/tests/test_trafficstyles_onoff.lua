@@ -104,7 +104,7 @@ local function sentTo(id, pat)
   return false
 end
 check('off: the car\'s launch put back (UNPATCH)', sentTo(1, 'thrusters.applyVelocity = _tdsSoftPush2'))
-check('off: the live push cap taken off', sentTo(2, '_tdsPushCap = nil'))
+check('off: the live push cap taken off', sentTo(2, '_tdsPushCap = false'))
 check('off: the car given back, legal speed', sentTo(1, 'ai.setSpeedMode("legal")'))
 check('off: no cars held', next(M.getCars()) == nil)
 check('off: the mod car forgotten', next(M.getModCars().ids) == nil)

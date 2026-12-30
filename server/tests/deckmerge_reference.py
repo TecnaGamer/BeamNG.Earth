@@ -150,7 +150,8 @@ def _merge_overlaps(lines, zs, widths, levels, rounds=3, pins=None):
         cnt = [np.zeros(len(z)) for z in zs]
         up = [np.zeros(len(z)) for z in zs]     # twin carriageways: how far up to the other's height
         for i, j in pairs:
-            A, B = lines[i][:, :2], lines[j][:, :2]
+            # (fast.DeckMerge took the projections' XY as float64; the last smoothing's step keeps the lines' own type)
+            A, B = np.asarray(lines[i], np.float64)[:, :2], np.asarray(lines[j], np.float64)[:, :2]
             P, Q = B[:-1], B[1:]
             ab = Q - P
             L2 = np.maximum(((ab * ab)).sum(1), 1e-12)

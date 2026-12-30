@@ -4,6 +4,8 @@ import sys
 import unittest
 from pathlib import Path
 
+import numpy as np
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import climate  # noqa: E402
 
@@ -19,6 +21,14 @@ class ClimateTest(unittest.TestCase):
     def test_coast_and_sea(self):
         self.assertEqual(climate.koppen_at(38.3365, -75.0855), 14)  # Ocean City's beach: the land beside it
         self.assertEqual(climate.koppen_at(30.0, -40.0), 0)         # the mid-Atlantic
+
+    def test_shared_grid_is_readonly(self):
+        grid = climate._load()
+        self.assertIs(grid, climate._load())
+        self.assertEqual(grid.shape, (1800, 3600))
+        self.assertEqual(grid.dtype, np.uint8)
+        self.assertTrue(grid.flags.c_contiguous)
+        self.assertFalse(grid.flags.writeable)
 
 
 if __name__ == "__main__":

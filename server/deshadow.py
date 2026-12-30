@@ -89,8 +89,10 @@ MIN_Z, MAX_Z = 12, 16               # source zooms relit (coarser tiles span sev
 EXT = 32                            # grid cells kept around the region: the margin of a z12 tile
 M = 8                               # px of neighbouring tiles around a tile (filter support)
 PAD_M = 1500.0                      # horizon march distance (m): cast shadows of a ~1000 m ridge
-FIT_F = (4, 2)                      # sun fit: coarse and refined grid (in region cells)
-EL_MIN, EL_MAX = 25.0, 80.0         # prior: aerial imagery is flown with a high sun (NAIP: >= 30 deg)
+fast.require(742, "terrain shadow analysis")
+fast.require_abi("SHADOW_BATCH_ABI", 1, "terrain shadow analysis")
+FIT_F, EL_MIN, EL_MAX = fast._ef.SUN_SEARCH
+
 R2_MIN = 0.25                       # gate: luminance must follow lam * lit at the fitted sun
 SEP_MIN = 0.9                       # gate: the image's own shadow cues must separate the DEM's classes
 SOFT = 0.05                         # soft terminator (tan units): DEM noise
@@ -195,14 +197,14 @@ def horizon_tan(hpad, res, pad, n, az, max_dist=PAD_M, dmax=None, growth=1.04):
     (pad, pad) of the padded grid hpad. Steps grow geometrically from one cell; the march stops
     at max_dist, at the pad, or at dmax (beyond it nothing can rise above the sun). A fixed
     direction makes every step one shift of the whole grid: four slices, no gather."""
-    fast.require(563, "shadow_horizon")
-    return fast._ef.shadow_horizon(np.ascontiguousarray(hpad, np.float32), res, pad, n, az,
-                                   max_dist if dmax is None else min(max_dist, dmax), growth, HORIZON_BATCH, pacer.pace)
+    stop = max_dist if dmax is None else min(max_dist, dmax)
+    return fast.shadow_horizon(np.ascontiguousarray(hpad, np.float32), res, pad, n, az,
+                               stop, growth, HORIZON_BATCH, pacer.pace)
 
 
 def march_limit(hpad, h, el):
     """Distance beyond which no terrain of hpad rises above elevation el seen from h."""
-    return (float(hpad.max()) - float(h.min())) / dmath.tan(math.radians(el)) + 1.0
+    return fast._ef.sun_limit(float(hpad.max()), float(h.min()), el)
 
 
 def terrain_terms(hpad, res, pad, n, az, el):
@@ -233,14 +235,16 @@ def score_grid(hpad, L, res, pad, azs, els):
     Lc = (L - L.mean()).ravel()
     Lv = float((Lc * Lc).sum()) + 1e-12
     dark = (L < otsu(L)).ravel()
-    fast.require(563, "sun_scores")
     R2 = np.zeros((len(azs), len(els)))
     MCC = np.zeros_like(R2)
     dmax = march_limit(hpad, h, min(els))
     for i, az in enumerate(azs):
         ht = horizon_tan(hpad, res, pad, n, az, dmax=dmax)
         a = nx * dmath.sin(math.radians(az)) + ny * dmath.cos(math.radians(az))
-        R2[i], MCC[i] = fast._ef.sun_scores(a, nz, ht, Lc, dark, Lv, els, pacer.pace)
+        row = fast._ef.SunRow(a, nz, ht, Lc, dark)
+        for j, el in enumerate(els):
+            pacer.pace()
+            R2[i, j], MCC[i, j] = row.score(a, nz, ht, Lc, dark, Lv, el)
     return R2, MCC
 
 
@@ -249,18 +253,13 @@ def fit_sun(hpad, L, res, pad):
     region grid of cell size res (m). Coarse on FIT_F[0] cells, refined on FIT_F[1].
     Returns dict(az, el, r2, mcc)."""
     best = None
-    for k, f in enumerate(FIT_F):
+    for f in FIT_F:
         pacer.pace()
         off = pad % f
         hp, Lf, pf = down(hpad[off:, off:], f), down(L, f), (pad - off) // f
-        if k == 0:
-            azs, els = np.arange(0.0, 360.0, 5.0), np.arange(EL_MIN, EL_MAX + 1e-6, 2.5)
-        else:
-            azs = (best[0] + np.arange(-10.0, 10.1, 2.0)) % 360
-            els = np.arange(max(EL_MIN, best[1] - 5), min(EL_MAX, best[1] + 5) + 1e-6, 1.0)
+        azs, els = fast._ef.sun_angles(None if best is None else best[:2])
         R2, MCC = score_grid(hp, Lf, res * f, pf, azs, els)
-        S = R2 + 0.5 * MCC
-        i, j = np.unravel_index(np.argmax(S), S.shape)
+        i, j = fast._ef.sun_winner(R2, MCC)
         best = (float(azs[i]), float(els[j]), float(R2[i, j]), float(MCC[i, j]))
     return dict(az=best[0], el=best[1], r2=best[2], mcc=best[3])
 

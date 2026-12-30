@@ -12,9 +12,7 @@ from collections import namedtuple, OrderedDict
 import threading
 
 import numpy as np
-import dnp
 
-import mapcells
 import mapgeom
 import railtags
 import roads
@@ -30,8 +28,10 @@ class Outlines(list):
 
     def __init__(self, polygons):
         super().__init__(polygons)
-        self.lo = np.array([p.min(0) for p in polygons]).reshape(-1, 2)
-        self.hi = np.array([p.max(0) for p in polygons]).reshape(-1, 2)
+        lo, hi = signcontext.native().pavement_bounds([np.asarray(p, float).tobytes() for p in self])
+        dtype = np.result_type(*(p.dtype for p in self)) if self else float
+        self.lo = np.frombuffer(lo, float).reshape(-1, 2).astype(dtype, copy=False)
+        self.hi = np.frombuffer(hi, float).reshape(-1, 2).astype(dtype, copy=False)
 
 
 class Pavements(list):
@@ -97,9 +97,12 @@ def outline(value, line, frame=None, left_hand=False, link=False):
 
 def polygon(line, width):
     """The closed pavement outline of a centre line (exitsigns._outline)."""
-    offset = cross(line) * np.reshape(width, (-1, 1)) / 2
-    a, b = line[:, :2] + offset, line[:, :2] - offset
-    return np.vstack([a, b[::-1], a[:1]])
+    widths = np.asarray(width)
+    dtype = np.result_type(line.dtype, widths.dtype) if line.shape[1] == 5 else np.dtype(float)
+    raw = signcontext.native().pavement_polygon(np.asarray(line, float).tobytes(), line.shape[1],
+                                                 np.asarray(widths, float).tobytes(), dtype == np.float32)
+    points = np.frombuffer(raw, float).reshape(-1, 2)
+    return points.astype(dtype, copy=False) if dtype.kind == 'f' else points
 
 
 class Context(signcontext.Context):
@@ -146,30 +149,20 @@ class Context(signcontext.Context):
         points = np.asarray(points, float).reshape(-1, 2)
         if not len(points):
             return Pavements()
-        pad = margin / 110540.
-        lon_pad = pad / max(.01, float(dnp.cos(np.radians(points[:, 1])).min()))
-        keys = tuple(mapcells.cells_near_points(points[:, 1], points[:, 0], pad, lon_pad))
+        keys = signcontext.cells_near(points, margin)
         hood = (frame.lat0, frame.lon0, frame.h0, bool(left_hand), keys)
         with self.lock:
             got = self._hoods.get(hood)
             if got is not None:
                 self._hoods.move_to_end(hood)
                 return got
-        rows, polys, seen = [], [], set()
+        cells = []
         for key in keys:
             feats = self.cell(key)
-            if feats is None or not len(feats):
-                continue
-            cell_rows, cell_polys = self._cell_rows(feats, frame, left_hand)
-            fids = set()
-            for row, poly in zip(cell_rows, cell_polys):
-                if row[0] in seen:
-                    continue            # (a line is whole in every cell it crosses)
-                fids.add(row[0])
-                rows.append(row)
-                polys.append(poly)
-            seen |= fids
-        got = Pavements(rows, polys)
+            if feats is not None and len(feats):
+                cells.append(self._cell_rows(feats, frame, left_hand))
+        order = signcontext.native().pavement_rows([[r[0] for r in rows] for rows, _ in cells])
+        got = Pavements([cells[c][0][i] for c, i in order], [cells[c][1][i] for c, i in order])
         with self.lock:
             self._hoods[hood] = got
             while len(self._hoods) > NEIGHBOURHOODS:

@@ -494,6 +494,48 @@ def source_id(here):
     return h.hexdigest()
 
 
+SOURCE_ENV = "BNGE_SOURCE_ID"    # "stamp:source_id" the server's main process hands its workers (share_source_id)
+
+
+def _source_stamp(here):
+    """What tells this folder's sources apart without reading them: the name, size and write time of every .py and
+    earthfast* file in it."""
+    rows = []
+    with os.scandir(here) as it:
+        for e in it:
+            if e.name.endswith(".py") or e.name.startswith("earthfast"):
+                st = e.stat()
+                rows.append((e.name, st.st_size, st.st_mtime_ns))
+    return hashlib.sha1(repr((os.path.normcase(here), sorted(rows))).encode()).hexdigest()
+
+
+def known_source_id(here):
+    """source_id(here), taken from SOURCE_ENV when the main process made it from the very same files (their stamp),
+    else made now. Reading and hashing every source and the native module took ~0.5 s of CPU in each worker process."""
+    stamp, _, sid = os.environ.get(SOURCE_ENV, "").partition(":")
+    try:
+        if len(sid) == 40 and stamp == _source_stamp(here):
+            return sid
+    except OSError:
+        pass
+    return source_id(here)
+
+
+def share_source_id():
+    """Make this process's source_id known to the processes it starts from here on (SOURCE_ENV, inherited). Files that
+    changed while they were read are not shared: each worker then makes its own, as before."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    try:
+        if not any(n.endswith(".py") for n in os.listdir(here)):
+            return
+        stamp = _source_stamp(here)
+        sid = source_id(here)
+        if stamp == _source_stamp(here):
+            os.environ[SOURCE_ENV] = f"{stamp}:{sid}"
+    except OSError:
+        pass
+
+
 def all_source_id(here):
     """A fingerprint of every server source (server/*.py; CRLF read as LF: a Windows checkout is the same code): a
     packaged app's CODE_ID (tools/build_app.py), which blockcache's code id reads where no earthd.py is beside it.
@@ -1008,6 +1050,9 @@ ROADSYS_SURFACE_VERSION = 34
 # BNE_ROADSYS 28 (QP_FORMAT 17, 2026-12-28): no road dug under the sea for a crossing's floor (prof.rs off_sea, PR 2137).
 # BNE_ROADSYS 30, the fourth tunnel batch, 2026-12-29: tunnel floors side by side come down with their joints, a short open
 # stretch under a street goes below it, and a tunnel's floor goes on under the ground before its mouth.
+# BNE_ROADSYS 34 (SQ_FORMAT 15, QP_FORMAT 18; 32 is the lanes', 33 the tunnels', 31 below), the ninth bridge batch,
+# 2026-12-30: the gap where two decks part is filled only while they lie within 1.5 m of each other and not as a bank
+# from one up to the other; else the hole between them gets a floor as high as the lower deck (#1584).
 # BNE_ROADSYS 31 (SQ_FORMAT 15, QP_FORMAT 18; 29 is another branch's), the eighth bridge batch, 2026-12-29:
 #  - GitHub #511: that approach takes three quarters of the climb, not half (square.rs FILL_LIFT_SHARE);
 #  - a tram or bus road's bridge whose end lies down its embankment's slope begins at the slope's top (banks.rs, prof.rs
@@ -1018,7 +1063,7 @@ ROADSYS_SURFACE_VERSION = 34
 # lowered one follow it (underpass.rs), and the ground between two higher roads (gradebins.rs, #1681).
 SWITCH_VERSIONS = {"BNE_LEVEL_SPACING": 5, "BNE_FAST_DECK_GROUND": 2, "BNE_UNDER_SPEED": 2, "BNE_FAST_GAP": 5,
                    "BNE_RACEWAY_DIG": 2, "BNE_DIRT_BUMP": 2, "BNE_DIRT_BANK": 2, "BNE_DECK_STRUCT": 5,
-                   "BNE_ROADSHAPE": 14, "BNE_DECK_SKEW": 1, "BNE_ROADSYS": 32, "BNE_ROADSYS_XSEC": 1,
+                   "BNE_ROADSHAPE": 14, "BNE_DECK_SKEW": 1, "BNE_ROADSYS": 34, "BNE_ROADSYS_XSEC": 1,
                    "BNE_ROADSYS_EMBANK": 1, "BNE_RURAL_BANK": 1, "BNE_ROAD_LIDAR": 1}
 
 
@@ -1070,7 +1115,7 @@ def code_key():
                 except OSError:
                     pass
             if got is None or any(n.endswith(".py") for n in os.listdir(here)):
-                got = source_id(here).encode()      # (from the sources beside it: a dev tree, a source install)
+                got = known_source_id(here).encode()      # (from the sources beside it: a dev tree, a source install)
             h.update(got)
             for k in sorted(os.environ):                # (the build switches: BNE_*, OUTPUT_ENV)
                 if keyed_env(k):

@@ -41,7 +41,7 @@ ON = os.environ.get("BNE_WINTER", "off").strip().lower() in ("on", "1", "yes", "
 MODE = (os.environ.get("BNE_SNOW", "") or ("real" if ON else "none")).strip().lower()
 # The look's own version: in every spec's key part (bump it with any change of PARAMS, the kernel's snow term or how a
 # spec is cut from a field)
-LOOK_VERSION = 2          # (2: W3's road zones)
+LOOK_VERSION = 3          # (2: W3's road zones; 3: road classes on every texture with painted roads)
 GEO_N = 9               # nodes a side of the geodetic grid over a texture (lat, lon, curvature drop, snowline)
 FIELD_PAD_CELLS = 1     # cells past the square a spec holds (the texels near its edge blend with them)
 
@@ -641,14 +641,15 @@ def road_classes(frame, x0, y0, size, px, surface, widths=None, pads=None):
     """The road slot per texel (px x px uint8: 0 none, 1 + zone * 5 + class) of a photo over [x0, x0 + size]^2: with
     W3 (snowroad.ON) the carriageways by plow class and zone (snowroad.photo_mask), else PHOTO_ROAD_CLASS's lanes on
     all paved ground (surface.road_mask's carriageways, lots and pads, without the curb corners); None (no surface,
-    texels coarser than surface.ROAD_MASK_MAX_TEXEL, no roads). pads: as masks'."""
+    texels too coarse: surface.snow_texels, no roads). pads: as masks'."""
     if surface is None:
         return None
     import snowroad
     if snowroad.ON:
         return snowroad.photo_mask(frame, x0, y0, size, px, surface, widths, pads)
     import surface as surfacemod
-    m = surfacemod.road_mask(frame, x0, y0, size, px, surface, widths, corners=False, pads=pads)
+    m = surfacemod.road_mask(frame, x0, y0, size, px, surface, widths, corners=False, pads=pads,
+                             max_texel=surfacemod.PHOTO_ROADS_MAX_TEXEL)
     if m is None:
         return None
     return np.where(np.asarray(m) >= ROAD_MASK_ON, PHOTO_ROAD_CLASS, 0).astype(np.uint8)

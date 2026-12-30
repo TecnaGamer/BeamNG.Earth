@@ -1219,59 +1219,6 @@ impl FarState {
         Ok(opt(c.s.getattr("anchors")?.call_method1("get", (active,))?))
     }
 
-    /// Connection.pvs_reveal: far tiles shown (or sent) with less texture than they should have now (a far PVS that no
-    /// longer hides them): stale, re-rendered live nearest first (far_retex).
-    pub(super) fn pvs_reveal_impl(&self, conn: &Bound<'_, PyAny>, s: &Bound<'_, PyAny>) -> PyResult<()> {
-        let c = self.cx(conn, s)?;
-        let py = c.py;
-        let Some(_anchor) = Self::anchor_of(&c)? else { return Ok(()) };
-        if !conn.getattr("first_ramp")?.is_none() || !s.getattr("pvs_on")?.is_truthy()? {
-            return Ok(());     // (a teleport's coarse cover: sharpened as the full selection replaces it)
-        }
-        let aid = aid_of(&conn.getattr("active")?)?;
-        let ga = self.ga();
-        let keys: Vec<(Ck, Py<PyAny>)> = {
-            let st = self.lock(py)?;
-            st.desired.iter().filter(|(k, _)| st.shown.contains_key(&st.ck(ga, aid, k)) || st.sent.contains_key(*k))
-                .map(|(k, t)| (st.ck(ga, aid, k), t.obj.clone_ref(py))).collect()
-        };
-        let tiles = s.getattr("tiles")?;
-        let owner = s.getattr("far_owner")?;
-        let mut cands = Vec::new();
-        let pairs = PyList::empty(py);
-        for (ck, t) in keys {
-            let ckt = ck_tuple(py, &ck)?;
-            let Some(info) = opt(tiles.call_method1("get", (&ckt,))?) else { continue };
-            // (a stale record's re-render is asked already, unless a writer holds the slot: it may
-            // have read the old view, Server.far_stale asks again for it, farowner O6)
-            if info.getattr("material")?.is_none()
-                || (info.getattr("stale")?.is_truthy()? && !owner.contains(&ckt)?) {
-                continue;
-            }
-            pairs.append((&info, t.bind(py)))?;
-            cands.push((ckt, info));
-        }
-        let short = conn.call_method1("tex_short_many", (pairs,))?;
-        let kw = PyDict::new(py);
-        kw.set_item("pump", false)?;
-        let mut n: usize = 0;
-        for ((ckt, info), sh) in cands.into_iter().zip(short.try_iter()?) {
-            if !sh?.is_truthy()? {
-                continue;
-            }
-            s.call_method("far_stale", (ckt, &info), Some(&kw))?;
-            n += 1;
-        }
-        if n > 0 {
-            let stats = s.getattr("pvs_stats")?;
-            stats.set_item("revealed", stats.get_item("revealed")?.add(n)?)?;
-            c.log_msg("info", PyTuple::new(py, [PyString::new(py, "far PVS: %d far tiles in sight now, sharpened").into_any(),
-                                            n.into_pyobject(py)?.into_any()])?)?;
-            s.call_method0("_retex_pump")?;
-        }
-        Ok(())
-    }
-
     /// Connection.far_lazy_tick: the far tiles shown larger than their level's texture (farpvs.UP_ON) get their best
     /// photos (the lazy sources) fetched after the near ones, nearest first (Imagery.far_warm), each rendered again when
     /// they are in. Every FAR_LAZY_EVERY_S at most.

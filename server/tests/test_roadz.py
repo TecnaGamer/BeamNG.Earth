@@ -4,15 +4,18 @@ BridgeProfiles / TunnelProfiles / grading with today's inference as the fallback
 import os
 import struct
 import sys
+import tempfile
 import time
 import types
 import unittest
+from unittest import mock
 
 import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import fast  # noqa: E402
 import grading  # noqa: E402
+import lidarz  # noqa: E402
 import mapcells  # noqa: E402
 import roads  # noqa: E402
 import roadz  # noqa: E402
@@ -609,6 +612,53 @@ class BridgeOverrideTest(unittest.TestCase):
         np.testing.assert_allclose(z1, z0 + bump, atol=0.02)
         self.assertAlmostEqual(z1[0], z0[0], places=6, msg="the abutments keep the graded road's height")
         self.assertAlmostEqual(z1[-1], z0[-1], places=6)
+
+    def test_a_deck_solved_without_its_lidar_is_said_short(self):
+        """A cell whose lidar the run had when it asked (gap_answers), and whose kept file is found stale when a
+        planning process solves its deck (lines removes the file and leaves the cell to the server's prefetch, with no
+        word of its own): the deck is the inference's, and its asker is faulted, so nothing made from it is kept; as
+        after a failed read and the run's decision to go without the cell."""
+        bp = roads.BridgeProfiles(FRAME, lambda key: None, flat_elev)
+        k = ("d", 0)
+        line = np.c_[np.linspace(-100.0, 100.0, 51), np.zeros(51)]
+        pool = {k: (types.SimpleNamespace(width=9.0), line, 0.0, 1.0, 51, "")}
+        solved = np.full(51, FLAT + 4.0)
+        la, lo, _ = FRAME.enu_to_geodetic(line[:, 0], line[:, 1], 0.0)
+        deck = roadz.Lines.build([(np.c_[lo, la], np.full(51, FLAT + 6.0), 1, "", "")])
+        deck.lidarz = ("lkey", "item", b"record")
+        pad = 40.0 / 111320.0
+        keys = [str(c) for c in mapcells.cells_for_points(la, lo, pad, 2.0 * pad)]
+
+        def lidar(key, cdn_only=False):
+            raise roadz._NoProduct(str(key)) if cdn_only else OSError("offline")
+
+        there, stale, failed, decided = "there", "stale", "failed read", "decided without"
+        for case in (there, stale, failed, decided):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp, \
+                    mock.patch.object(roadz, "sources_at", lambda a, o, lidar=None: ["lidar"]), \
+                    mock.patch.dict(os.environ, {roadz.PREFETCH_ENV: "1"}), \
+                    mock.patch.object(lidarz, "kept_ok", lambda rz, key, lines: case != stale):
+                rz = roadz.PROVIDER = roadz.RoadZ(None, object(), FakeMDem(FLAT))
+                rz.enabled = True
+                rz._rail_topped = lambda key, ln: None
+                files = {c: os.path.join(tmp, c.replace("/", "_") + ".npz") for c in keys}
+                for c in keys:
+                    rz._off[("gapans", "lidar", c)] = None if case == decided else []
+                    if case in (there, stale):
+                        deck.save(files[c])
+                        with open(files[c] + ".gaps.json", "w", encoding="utf-8") as fh:
+                            fh.write("[]")
+                with mock.patch.object(rz, "_path", lambda src, key, network=True: files[str(key)]), \
+                        mock.patch.object(rz, "_lidar", side_effect=lidar) as read, revisit.scope() as reads:
+                    z = bp._observed([k], pool, [line], [solved])[0]
+                self.assertEqual([c.kwargs for c in read.call_args_list],
+                                 {there: [], stale: [{"cdn_only": True}], failed: [{}], decided: []}[case])
+                if case == there:
+                    self.assertGreater(float(np.median(z)), FLAT + 5.0)
+                    self.assertTrue(reads.kept_until()[0])
+                else:
+                    np.testing.assert_allclose(z, solved, atol=1e-9)
+                    self.assertFalse(reads.kept_until()[0])
 
     def test_wild_measurement_refused(self):
         roadz.PROVIDER = None

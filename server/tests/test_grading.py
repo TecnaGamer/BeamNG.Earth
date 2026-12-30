@@ -1731,6 +1731,32 @@ class UnderpassTest(unittest.TestCase):
                 with unittest.mock.patch.object(grading, "UNDER_CHAIN_ON", False):
                     self.assertAlmostEqual(self._split_dip(lines, len(lines)), 10.0, delta=0.1, msg="(off: no dip)")
 
+    def test_a_forking_motorway_bridge_stays_where_the_road_under_is_dug(self):
+        """A motorway's overpass that forks rises where no road under it dips. Not where one does:
+        on a deck that ends on its carriageways' fork (stubs of 3.6 m, no slip road), nor beside the other carriageway's
+        single span, 18 m off; there the motorway rose 8 m over a road dug 8 m (review of the ninth bridge batch)."""
+        def z(lines, bridges, pts, cls="motorway"):
+            f = features([[(-300, 0), (300, 0)], *lines], ["residential"] + [cls] * len(lines),
+                         flags=[(k + 1, "is_bridge") for k in bridges])
+            g = grading.Grader(FRAME, FakeMD(f), lambda la, lo: np.full(np.shape(la), 30.0))
+            la, lo, _ = FRAME.enu_to_geodetic(np.array([p[0] for p in pts], float), np.array([p[1] for p in pts], float),
+                                              0.0)
+            return g.apply(la, lo, np.full(len(pts), 30.0))
+        stubs = [[(5, -300), (5, -20)], [(5, -20), (5, 20)], [(5, 20), (3, 23)], [(5, 20), (7, 23)],
+                 [(3, 23), (3, 300)], [(7, 23), (7, 300)]]
+        under, *motorway = z(stubs, (1, 2, 3), [(5, 0), (5, -24), (5, -60)])
+        self.assertLess(under, 23.0)
+        np.testing.assert_allclose(motorway, 30.0, atol=0.1)
+        forked = [[(5, -300), (5, -25)], [(5, -25), (5, -12)], [(5, -12), (5, 25)], [(5, -12), (14, 25)],
+                  [(5, 25), (5, 300)]]
+        under, own = z(forked, (1, 2, 3), [(5, 0), (5, -29)])
+        self.assertGreater(under, 29.5)
+        self.assertGreater(own, 36.0, "(alone: it rises)")
+        other = [[(-13, -300), (-13, -25)], [(-13, -25), (-13, 25)], [(-13, 25), (-13, 300)]]
+        under, *motorway = z(forked + other, (1, 2, 3, 6), [(5, 0), (5, -29), (-13, -29)])
+        self.assertLess(under, 23.0)
+        np.testing.assert_allclose(motorway, 30.0, atol=0.1)
+
     def test_a_road_ending_short_of_the_junction_dips_with_it(self):
         """A road whose end the map left 1.6 m short of a junction the dip lowers (Tonkin Highway at Morley Drive,
         GitHub #915): it is one of the dip's network (UNDER_NODE_M) and goes down with the junction; at 0.5 m it kept

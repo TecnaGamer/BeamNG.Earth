@@ -24,6 +24,7 @@ M.REPLAN_S = 3
 M.FAST_MS = 16.6      -- (60 km/h)
 M.TURN_MS = 3
 M.ROAD_LOOK_M = 15    -- the car's road: the nearest edge within this
+M.HOLD_MS = 0.5       -- the foot brake above this, the parking brake below (stay)
 
 local twt, inner, hold
 M.err = nil
@@ -38,7 +39,25 @@ local function upv(f, name)
 end
 
 -- the stock AI's three-point turn state: through the debug-draw binder (ai.lua hands it its locals)
-local function findTwt()
+-- (and with BeamNG.Earth's winter AI swapped in or out, the binder may hold the other one's: first the `ai` that drives)
+local function findTwt(own)
+  local seen, q, n = {}, {}, 0
+  local function push(f, depth)
+    if type(f) == 'function' and not seen[f] and f ~= own then seen[f] = true n = n + 1 q[n] = { f, depth } end
+  end
+  for _, f in pairs(ai) do push(f, 0) end
+  push(inner, 0)
+  local at = 0
+  while at < n do
+    at = at + 1
+    local f, depth = q[at][1], q[at][2]
+    for i = 1, 200 do
+      local name, v = debug.getupvalue(f, i)
+      if not name then break end
+      if name == 'twt' and type(v) == 'table' then return v end
+      if depth < 3 then push(v, depth + 1) end
+    end
+  end
   local dd = package.loaded.aiDebugDraw
   local binder = dd and upv(dd.setContextBinder, 'bindContext')
   local t = binder and upv(binder, 'twt')
@@ -102,7 +121,7 @@ M._fastRoad = fastRoad
 -- or 0, 0, why (junction / road)
 function M.behind()
   if ai.mode ~= 'traffic' then return nil end
-  twt = twt or findTwt()
+  twt = twt or findTwt(M._wrapped)
   local dir = obj:getDirectionVector()
   local vel = obj:getVelocity()
   local own = vel:dot(dir)
@@ -150,11 +169,19 @@ local function replanForward()
   M.replan()
 end
 
+-- Held where it is. With the AI's gearbox mode (arcade) the brake pedal of a car that stands or rolls back is its reverse
+-- throttle: held on that one it drove off backwards, up to 25 km/h, and swung round across the road (2026-12-29).
+local function stay()
+  local rolling = obj:getVelocity():dot(obj:getDirectionVector()) > M.HOLD_MS
+  input.event('throttle', 0, 'FILTER_AI', nil, nil, nil, 'ai')
+  input.event('brake', rolling and 1 or 0, 'FILTER_AI', nil, nil, nil, 'ai')
+  input.event('parkingbrake', rolling and 0 or 1, 'FILTER_AI', nil, nil, nil, 'ai')
+end
+
 local function after()
   local who, gap, why = M.behind()
   if who then
-    input.event('throttle', 0, 'FILTER_AI', nil, nil, nil, 'ai')
-    input.event('brake', 1, 'FILTER_AI', nil, nil, nil, 'ai')
+    stay()
     if not hold then hold = true report(true, who, gap, why) end
     if why == 'junction' then unstick() elseif why == 'road' then replanForward() end
   elseif hold then
@@ -177,9 +204,16 @@ local function wrapped(dt)
   end
 end
 
+M._wrapped = wrapped
+
 -- ai.updateGFX runs before the input is read (main.lua): wrapped, the brakes go on in the same frame. The AI sets its
 -- own updateGFX again on a mode change: wrapped again on the next frame.
+local onAi
 function M.updateGFX()
+  if ai ~= onAi then           -- (another ai.lua swapped in or back: BeamNG.Earth's winterAi.lua)
+    if onAi and onAi.updateGFX == wrapped and inner then onAi.updateGFX = inner end
+    onAi, twt = ai, nil
+  end
   if ai.updateGFX ~= wrapped then
     inner = ai.updateGFX
     ai.updateGFX = wrapped
@@ -189,10 +223,15 @@ end
 -- A new route from where the car stands, facing its way: the AI's own route flagged for planning again (ai.lua
 -- trafficPlan: plan.reRoute), its blocked timer cleared (else it plans the other way) and the turn ended.
 function M.replan()
-  twt = twt or findTwt()
-  local dd = package.loaded.aiDebugDraw
-  local binder = dd and upv(dd.setContextBinder, 'bindContext')
-  local r = binder and upv(binder, 'currentRoute')
+  twt = twt or findTwt(M._wrapped)
+  local r
+  if type(ai.dumpCurrentRoute) == 'function' then
+    r = upv(ai.dumpCurrentRoute, 'currentRoute')
+  else
+    local dd = package.loaded.aiDebugDraw
+    local binder = dd and upv(dd.setContextBinder, 'bindContext')
+    r = binder and upv(binder, 'currentRoute')
+  end
   if not (type(r) == 'table' and type(r.plan) == 'table') then return false end
   r.plan.reRoute = true
   local ts = upv(upv(ai.reset, 'resetInternalStates'), 'trafficStates')
@@ -204,7 +243,7 @@ end
 
 -- Out of it forward: the stock way out of a three-point turn that cannot move (ai.lua: egoForceGoFrontTime)
 function M.front()
-  twt = twt or findTwt()
+  twt = twt or findTwt(M._wrapped)
   local st = upv(upv(ai.reset, 'resetInternalStates'), 'internalState')
   if not (twt and type(st) == 'table') then return false end
   twt.state = 0

@@ -2,7 +2,6 @@
 from functools import lru_cache
 import json
 from pathlib import Path
-import re
 from typing import NamedTuple
 
 DATA = Path(__file__).with_name('data')/'shields'
@@ -19,125 +18,84 @@ def registry():
     return json.loads((DATA/'networks.json').read_text(encoding='utf-8'))
 
 
+@lru_cache(maxsize=1)
+def _kernel():
+    import fast
+    fast.require(742, 'highway routes')
+    fast.require_abi('HIGHWAY_ROUTES_ABI', 1, 'highway routes')
+    return fast._ef.HighwayRoutes
+
+
+@lru_cache(maxsize=1)
+def _routes():
+    kernel = _kernel()
+    data = registry()
+    configs = {}
+    for key, row in data['networks'].items():
+        designs = {}
+        for name, v in row.get('design_variants', {}).items():
+            if isinstance(v, str):
+                v = {'template': v}
+            designs[name] = v['template'], v.get('wide_template'), v.get('min_chars', 3)
+        widths = [(w['min_chars'], w['template']) for w in row.get('width_variants', ())]
+        redirects = [(w['pattern'], w['network']) for w in row.get('ref_networks', ())]
+        display = row.get('display_ref')
+        configs[key] = (row['kind'], row.get('state'), row['template'], widths, designs,
+                        row.get('ref_pattern'), redirects, tuple(display) if display else None)
+    contexts = {k: (v['state'], v['network']) for k, v in data.get('context_prefixes', {}).items()}
+    return kernel(configs, data['aliases'], data['prefixes'], contexts, data['modifiers'],
+                  data.get('modifier_aliases', {}))
+
+
 def network(value):
-    value = str(value or '').strip()
-    aliases = registry()['aliases']
-    value = aliases.get(value.upper(), value.upper())
-    if value in registry()['networks']:
-        return value
-    parts=value.split(':')
-    for end in range(len(parts)-1,1,-1):
-        base=':'.join(parts[:end])
-        if base in registry()['networks'] and all(p in registry()['modifiers'] for p in parts[end:]):
-            return base
-    return ''
+    return _routes().network(str(value or ''))
 
 
 def _ref(value, net):
-    value = str(value or '').strip().upper()
-    if net=='US:I' and re.fullmatch(r'H-?[123]',value):
-        value=value.replace('-','')
-    pattern=registry()['networks'].get(net,{}).get('ref_pattern',r'\d{1,4}[A-Z]?')
-    return value if re.fullmatch(pattern,value) else ''
+    return _routes().reference(str(value or ''), net)
 
 
 def _modifier(value):
-    aliases=registry().get('modifier_aliases',{})
-    return ' '.join(aliases.get(word,word) for word in str(value or '').upper().split())
+    return _routes().modifier(str(value or ''))
 
 
 def recognize(tags, relations=(), state='', destination=False):
-    """Relation-first. Way refs supplement only networks absent from relations.
-
-    Bare numbers require network tags; SR/SH require state context. destination:ref is
-    read only for destination boards, never as the route of the current road.
-    """
-    found = set()
-    for rel in (() if destination else relations):
-        if rel.get('type', 'route') != 'route' or rel.get('route', 'road') != 'road':
-            continue
-        net=network(rel.get('network'))
-        ref=_ref(rel.get('ref'),net)
-        ref_modifier=''
-        if net and not ref:
-            relation_state=registry()['networks'][net].get('state',state)
-            for candidate in recognize({'ref':rel.get('ref'),'network':net},state=relation_state):
-                if candidate.network==net or net.startswith(candidate.network+':'):
-                    ref=candidate.ref;ref_modifier=candidate.modifier;break
-        if net and ref:
-            raw=str(rel.get('network','')).upper()
-            raw=registry()['aliases'].get(raw,raw)
-            suffix=raw[len(net):].strip(':').replace(':',' ')
-            modifier=_modifier(rel.get('modifier') or suffix or ref_modifier)
-            found.add(Route(net, ref, modifier))
-    preferred = {r.network for r in found}
-    key = 'destination:ref' if destination else 'ref'
-    for raw in re.split(r'[;|/]',str(tags.get(key, '') or '')):
-        raw = raw.strip().upper()
-        m = re.fullmatch(r'([A-Z:]+)[ .-]+([A-Z0-9-]+)(?:\s+([A-Z ]+))?', raw)
-        if not m:
-            m=re.fullmatch(r'([A-Z:]+?)(\d{1,4}[A-Z]?)(?:\s+([A-Z ]+))?',raw)
-        if m:
-            prefix, ref, modifier = m.groups()
-            net = registry()['prefixes'].get(prefix, '')
-            contextual=registry().get('context_prefixes',{}).get(prefix)
-            if contextual:
-                net=contextual['network'] if state==contextual['state'] else ''
-            if prefix in ('SR', 'SH', 'WYO'):
-                net = 'US:WY' if prefix == 'WYO' else ('US:'+state if state else '')
-            net = network(net or (prefix if not contextual else ''))
-        elif _ref(raw,network(tags.get('network'))):
-            net, ref, modifier = network(tags.get('network')), raw, ''
-        else:
-            bare=re.fullmatch(r'([A-Z0-9-]+)\s+([A-Z ]+)',raw)
-            if bare and network(tags.get('network')):
-                net,ref,modifier=network(tags.get('network')),*bare.groups()
-            else:
-                continue
-        for choice in registry()['networks'].get(net,{}).get('ref_networks',()):
-            if re.fullmatch(choice['pattern'],ref):net=choice['network'];break
-        ref=_ref(ref,net)
-        modifier=_modifier(modifier or tags.get('modifier'))
-        if modifier and not all(word in registry()['modifiers'] for word in modifier.split()):
-            continue
-        if net and ref and net not in preferred:
-            found.add(Route(net, ref, modifier))
-    return sorted(found)
+    """Resolve road memberships and way refs. Destination boards skip membership queries."""
+    rows = [(str(r.get('type', 'route')), str(r.get('route', 'road')), str(r.get('network') or ''),
+             str(r.get('ref') or ''), str(r.get('modifier') or ''))
+            for r in (() if destination else relations)]
+    result = _routes().recognize(str(tags.get('ref') or ''),
+                                 str(tags.get('destination:ref') or '') if destination else None,
+                                 str(tags.get('network') or ''), str(tags.get('modifier') or ''),
+                                 rows, state or '')
+    return [Route(*row) for row in result]
 
 
 def panel(route, direction=''):
-    config = registry()['networks'][route.network]
-    result=dict(network=route.network, kind=config['kind'], state=config.get('state',''),
-                number=route.ref, modifier=route.modifier, direction=direction,
-                template=template_for(route.network,route.ref,route.modifier))
-    if config.get('display_ref'):
-        result['display_number']=re.sub(*config['display_ref'],route.ref)
+    kind, state, template, display = _routes().panel(route.network, route.ref, route.modifier)
+    result = dict(network=route.network, kind=kind, state=state, number=route.ref,
+                  modifier=route.modifier, direction=direction, template=template)
+    if display is not None:
+        result['display_number'] = display
     return result
 
 
 def template_for(net, ref, modifier=''):
-    config=registry()['networks'].get(net,{})
-    template=config.get('template')
-    for choice in config.get('width_variants',()):
-        if len(ref)>=choice['min_chars']:
-            template=choice['template']
-    variant=config.get('design_variants',{}).get(modifier,template)
-    if isinstance(variant,dict):
-        return variant.get('wide_template',variant['template']) if len(ref)>=variant.get('min_chars',3) else variant['template']
-    return variant
+    return _routes().template(net, ref, modifier)
 
 
 def identity(panel):
-    net = panel.get('network') or {'interstate':'US:I','us':'US:US'}.get(panel.get('kind'), 'US:'+panel.get('state',''))
-    return net, panel['number'], panel.get('modifier',''), panel.get('direction','')
+    net = _kernel().identity(panel.get('network') or '', panel.get('kind') or '', panel.get('state', ''))
+    return net, panel['number'], panel.get('modifier', ''), panel.get('direction', '')
 
 
 def current_panel(panel):
     """Cached shards/inventories do not freeze an obsolete template choice."""
-    raw=str(identity(panel)[0]).upper()
-    raw=registry()['aliases'].get(raw,raw)
-    net=network(raw)
-    if not net:
-        return dict(panel,kind='state',template=None) if panel.get('network') else panel
-    modifier=_modifier(panel.get('modifier') or raw[len(net):].strip(':').replace(':',' '))
-    return dict(panel,network=net,modifier=modifier,template=template_for(net,panel['number'],modifier))
+    change = _routes().current(panel.get('network') or '', panel.get('kind') or '',
+                               panel.get('state', ''), panel['number'], str(panel.get('modifier') or ''))
+    if change is None:
+        return panel
+    net, value, template = change
+    if net is None:
+        return dict(panel, kind=value, template=template)
+    return dict(panel, network=net, modifier=value, template=template)

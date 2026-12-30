@@ -11,6 +11,7 @@ import sys
 import tempfile
 import time
 import unittest
+import weakref
 import zipfile
 from pathlib import Path
 from unittest import mock
@@ -40,6 +41,22 @@ def _png(a):
     b = io.BytesIO()
     Image.fromarray(np.asarray(a, np.uint8)).save(b, "PNG")
     return b.getvalue()
+
+
+class StoredPhotoTest(unittest.TestCase):
+    def test_png_unfiltered_rows_and_strided_input(self):
+        import zlib
+        a = np.arange(129 * 260 * 3, dtype=np.uint8).reshape(129, 260, 3)[::-1, ::-1]
+        with mock.patch.object(terraincache, "PHOTO_PNG", True):
+            data = terraincache.stored_photo(a)
+        with Image.open(io.BytesIO(data)) as image:
+            np.testing.assert_array_equal(np.asarray(image), a)
+        self.assertEqual(data[37:41], b"IDAT")
+        self.assertEqual(data[41:-16], zlib.compress(b"".join(b"\0" + r.tobytes() for r in a), 0))
+
+    def test_png_invalid_channels(self):
+        with self.assertRaises(ValueError):
+            terraincache.stored_png(np.empty((2, 3, 4), dtype=np.uint8))
 
 
 class KeysTest(unittest.TestCase):
@@ -604,6 +621,72 @@ class PrefillTest(PrefillFixture):
         self.assertEqual([m.shape[0] for m in chain], [4, 2, 1])
         self.assertEqual(int(chain[1][0, 0, 0]), 11)       # (13 + 10 + 10 + 10 + 2) >> 2
         self.assertEqual(int(chain[2][0, 0, 0]), 3)
+
+    def test_native_pack_and_all_mips(self):
+        """The kernels against NumPy: a pack of mirrored (strided) images and every mip of it upside down, each level
+        paced and held for once; the sources untouched."""
+        kernel = tp._prefill_kernel()
+        rng = np.random.default_rng(179)
+        images = [rng.integers(0, 256, (128, 128, 3), np.uint8)[:, ::-1] for _ in range(4)]
+        originals = [img.copy() for img in images]
+        for kind in ("color", "pack"):
+            with self.subTest(kind):
+                with mock.patch.object(kernel, "terrain_pack_rgba", wraps=kernel.terrain_pack_rgba) as pack:
+                    actual = tp.pack_image(kind, images)
+                    pack.assert_called_once()
+                if kind == "color":
+                    expected = np.dstack((images[0], images[3][..., 0]))
+                else:
+                    expected = np.dstack([img[..., c] for img, c in zip(images, (0, 0, 0, 1))])
+                self.assertTrue(actual.flags.c_contiguous)
+                np.testing.assert_array_equal(actual, expected)
+                events = []
+                with mock.patch.object(tp.pacer, "pace", lambda: events.append("pace")), \
+                        mock.patch.object(tp.pacer, "hold", lambda: events.append("hold")), \
+                        mock.patch.object(kernel, "terrain_box_mip", wraps=kernel.terrain_box_mip) as half:
+                    levels = tp.box_mips(actual[::-1])
+                    self.assertEqual(half.call_count, 7)
+                self.assertEqual(events, ["pace", "hold"] * 7)
+                self.assertEqual([len(level) for level in levels], [128, 64, 32, 16, 8, 4, 2, 1])
+                expected = expected[::-1]
+                for level in levels:
+                    self.assertEqual(level.dtype, np.uint8)
+                    np.testing.assert_array_equal(level, expected)
+                    n = len(level)
+                    if n > 1:
+                        sums = expected.reshape(n // 2, 2, n // 2, 2, 4).sum(axis=(1, 3))
+                        expected = ((sums + 2) >> 2).astype(np.uint8)
+        for original, image in zip(originals, images):
+            np.testing.assert_array_equal(original, image)
+
+    def test_native_prefill_guards(self):
+        kernel = tp._prefill_kernel()
+        a = np.zeros((2, 2, 3), np.uint8)
+        with self.assertRaises(ValueError):
+            tp.pack_image("pack", [a, a, a, a[:1]])
+        with self.assertRaises(ValueError):
+            kernel.terrain_box_mip(a)
+        with mock.patch.object(kernel, "TERRAIN_PREFILL_ABI", 0):
+            with self.assertRaisesRegex(tp.fast.NativeMissing, "TERRAIN_PREFILL_ABI"):
+                tp.pack_image("color", [a] * 4)
+
+    def test_decoded_sources_are_freed_before_the_encode(self):
+        """Up to three 4096 px RGB images (48 MB each) were held through a pack's paced encode, which takes seconds."""
+        decoded, held = [], []
+        channels, dds_bytes = tp.channels, tp.dds_bytes
+
+        def decode(data, px):
+            im = channels(data, px)
+            decoded.append(weakref.ref(im))
+            return im
+
+        def encode(p, rgba):
+            held.append(sum(im() is not None for im in decoded))
+            return dds_bytes(p, rgba)
+        with mock.patch.object(tp, "channels", decode), mock.patch.object(tp, "dds_bytes", encode):
+            self.assertEqual(len(self.run_prefill()["written"]), 4)
+        self.assertGreaterEqual(len(decoded), 8)
+        self.assertEqual(held, [0] * 4)
 
     def test_encode_paced_same_bytes(self):
         img = np.random.default_rng(1).integers(0, 256, (64, 2048, 4), np.uint8)

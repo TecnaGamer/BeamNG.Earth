@@ -66,6 +66,7 @@ from mtrelease import COVERAGE_URL, MT_RELEASE, mapterhorn_cache_prefix, pinned_
 import netfetch
 import polardem
 import revisit
+import sharedmem
 import staging
 import xproc
 
@@ -559,7 +560,7 @@ DL_LIVE_S = 120.0
 DL_URGENT_WAIT_S = 10.0             # (the urgent lane's: no live wait)
 _MISS = ("no tile",)                # (_fetch_raw's ready(): a 404 another process remembered)
 # Callers of the raw reads (_note): the module that asked (frames of these skipped), for the telemetry's DEM detail.
-_SKIP_MODULES = frozenset(("dem", "runtimeprofiler", "contextlib", "functools", "threading",
+_SKIP_MODULES = frozenset(("dem", "fast", "runtimeprofiler", "contextlib", "functools", "threading",
                            "concurrent.futures.thread", "concurrent.futures._base", "pools"))
 
 
@@ -707,6 +708,24 @@ def _tile_xy(lat, lon, z):
     """Web-Mercator tile (x, y) holding (lat, lon) at zoom z."""
     fast.require(565, "DEM tile coordinates")
     return fast._ef.dem_xy(lat, lon, z, MAX_LAT)
+
+
+def _unpack_tile(path):
+    with open(path, "rb") as fh:
+        return fast._ef.f32_unpack(fh.read())
+
+
+def _shared_tile(path):
+    """The packed mirror's tile at path in memory the server's processes share (sharedmem.py), or None."""
+    if not sharedmem.blocks():
+        return None
+
+    with open(path, "rb") as fh:        # (its name and its bytes from one handle: sharedmem.file_name)
+        def make():
+            a = fast._ef.f32_unpack(fh.read())
+            return a if a.dtype == np.float32 and a.size == TILE * TILE else None   # (damaged: the caller's own read)
+        a = sharedmem.take("dem|" + sharedmem.file_name(path, fh), TILE * TILE * 4, make)
+    return None if a is None else a.view(np.float32).reshape(TILE, TILE)
 
 
 def _stale(marks):
@@ -1750,9 +1769,10 @@ class Dem:
         try:
             if time.time() - os.path.getmtime(path) > MIRROR_MAX_AGE_S:
                 return None
-            if MIRROR_ZSTD:             # (packed: this process's own array, not a shared mapping)
-                with open(path, "rb") as fh:
-                    a = fast._ef.f32_unpack(fh.read()).reshape(TILE, TILE)
+            if MIRROR_ZSTD:             # (packed: unpacked by the first process that asks, one copy for them all)
+                a = _shared_tile(path)
+                if a is None:           # (nothing shared here: this process's own array)
+                    a = _unpack_tile(path).reshape(TILE, TILE)
             else:
                 a = np.asarray(np.load(path, mmap_mode="r", allow_pickle=False))
         except (OSError, ValueError, EOFError):
@@ -1797,9 +1817,10 @@ class Dem:
         import multiprocessing
         if prune and multiprocessing.current_process().name == "MainProcess":
             threading.Thread(target=self._mirror_prune, daemon=True, name="dem-mirror-prune").start()
-        if MIRROR_ZSTD:                 # (its own array either way: not read back)
+        if MIRROR_ZSTD and not sharedmem.blocks():      # (its own array either way: not read back)
             return np.ascontiguousarray(a, np.float32)
-        return self._mirror_get(key, readback=True)
+        got = self._mirror_get(key, readback=True)      # (shared: what the file holds now, another process's or this)
+        return np.ascontiguousarray(a, np.float32) if got is None and MIRROR_ZSTD else got
 
     # (a process's first write prunes: the count of a session's own writes alone never reached the threshold when
     # each run wrote less, and the mirror grew past MIRROR_MB across sessions: 6.3 GB on a Steam Deck, 2026-10-23)
@@ -2121,7 +2142,7 @@ class Dem:
     def sample(self, lat, lon, zoom, progress=None, *, cached_only=False, decoded=None):
         """Bilinear elevation (m) at arbitrary lat/lon arrays from zoom-level tiles. Points from polardem.FROM_LAT
         (84.9 deg) on (Mapterhorn's heights stop short of 85, Web Mercator at 85.05) come from the Copernicus DEM
-        (polardem.py; 0 m on the Arctic Ocean). earthfast.dem_sample does the work (pixel coordinates, the box of
+        (polardem.py; 0 m on the Arctic Ocean). Rust does the work (pixel coordinates, the box of
         tiles or its groups, the tiles the bilinear reads: only those are asked, the bilinear on them in place); this
         keeps the tile store and the polar DEM. For consecutive cached-only probes in one build, pass the same
         empty dict as decoded to reuse up to four raw decodes (a ProbeTiles also says when raw heights were read).
@@ -2136,15 +2157,14 @@ class Dem:
         else:
             shape = np.broadcast(lat, lon).shape
             lat, lon = np.broadcast_to(lat, shape).ravel(), np.broadcast_to(lon, shape).ravel()
-        fast.require(484, "dem_sample")
         if cached_only:
             tiles = lambda keys: self._cached_sample_tiles(keys, decoded)
         else:
             tiles = lambda keys: self._sample_tiles(keys, progress)
         polar = lambda la, lo: self._polar_heights(la, lo, zoom, cached_only=cached_only)
         max_tiles = 9 if cached_only else MAX_TILES_PER_SAMPLE
-        return fast._ef.dem_sample(lat, lon, zoom, TILE, polardem.FROM_LAT, max_tiles, SPARSE_MIN_TILES,
-                                   SPARSE_RATIO, SPARSE_GROUP, tiles, polar).reshape(shape)
+        return fast.dem_sample(lat, lon, zoom, TILE, polardem.FROM_LAT, max_tiles, SPARSE_MIN_TILES,
+                               SPARSE_RATIO, SPARSE_GROUP, tiles, polar).reshape(shape)
 
     def _cached_raw(self, source, z, x, y):
         return self.disk.read(self._path(source, z, x, y))
@@ -2243,7 +2263,6 @@ class Dem:
         lat = np.asarray(lat, dtype=np.float64)
         lon = np.asarray(lon, dtype=np.float64)
         shape = lat.shape
-        fast.require(484, "dem_sample")
 
         def fetch(keys):
             out = []
@@ -2270,8 +2289,8 @@ class Dem:
                                 memo.popitem(last=False)
                 out.append(a)
             return out
-        return fast._ef.dem_sample(lat.ravel(), lon.ravel(), GLOBAL_ZOOM, TILE, polardem.FROM_LAT, MAX_TILES_PER_SAMPLE,
-                                   SPARSE_MIN_TILES, SPARSE_RATIO, SPARSE_GROUP, fetch, lambda la, lo: None).reshape(shape)
+        return fast.dem_sample(lat.ravel(), lon.ravel(), GLOBAL_ZOOM, TILE, polardem.FROM_LAT, MAX_TILES_PER_SAMPLE,
+                               SPARSE_MIN_TILES, SPARSE_RATIO, SPARSE_GROUP, fetch, lambda la, lo: None).reshape(shape)
 
     def _polar_heights(self, lat, lon, zoom, *, cached_only=False):
         """(dem_sample's polar) heights at points past polardem.FROM_LAT, None when the polar DEM can't be had."""

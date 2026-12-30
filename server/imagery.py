@@ -389,15 +389,22 @@ SHARP_PROBE_ALL = os.environ.get("BNGE_SHARP_PROBE_ALL") == "1"
 PREFETCH_STOP_REGIONAL = os.environ.get("BNGE_PREFETCH_PAST_REGIONAL") != "1"
 
 
+def require_photo_budget():
+    fast.require(743, "photo resolution")
+    fast.require_abi("PHOTO_BUDGET_ABI", 1, "photo resolution")
+    for name in ("photo_ground_res", "photo_zoom_for", "photo_request", "photo_pixels"):
+        if not callable(getattr(fast._ef, name, None)):
+            raise fast.NativeMissing(f"Missing photo resolution kernel {name}. {fast.REBUILD}")
+
+
 def ground_res(lat, z):
     """Web-Mercator ground resolution (m per 256 px tile pixel) at latitude lat and zoom z."""
-    return EARTH_CIRC * dmath.cos(math.radians(min(abs(lat), MAX_LAT))) / (TILE * 2 ** z)
+    return fast._ef.photo_ground_res(lat, z)
 
 
 def zoom_for(lat, texel_m, max_zoom=19):
     """Zoom whose ground resolution is closest (in log2) to the texel size."""
-    c = EARTH_CIRC * max(dmath.cos(math.radians(min(abs(lat), MAX_LAT))), 1e-6)
-    return int(min(max_zoom, max(0, round(dmath.log2(c / (TILE * texel_m))))))
+    return fast._ef.photo_zoom_for(lat, texel_m, max_zoom)
 
 
 def mercator_px(lat, lon, z):

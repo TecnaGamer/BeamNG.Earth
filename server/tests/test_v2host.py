@@ -5,24 +5,30 @@ target following the game's frame time. The 2026-11-22 teleport (Bonneville -> F
 heightmap workers 137-262 s, the new place's first graded block waited 61 s for one) as a test: TeleportWhileBusyTest."""
 import asyncio
 import concurrent.futures
+import gc
 import multiprocessing
 import os
+import subprocess
 import sys
 import threading
 import time
 import unittest
+import weakref
 from unittest import mock
+from pathlib import Path
 from types import SimpleNamespace
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
 import fast  # noqa: E402
+import mapcells  # noqa: E402
 import pools  # noqa: E402
 import v2host  # noqa: E402
 import xproc  # noqa: E402
 
 SPAWN = multiprocessing.get_context("spawn")
 HAVE = fast.AVAILABLE and getattr(fast._ef, "VERSION", 0) >= v2host.SCHED_VERSION
+HOST = HAVE and getattr(fast._ef, "SCHED_ABI", None) == 1       # (v2host's own Sched, PR #2437; before it the module's)
 
 
 def slow_block(aid, seconds):
@@ -159,6 +165,141 @@ class NoSlotWhileWaitingTest(unittest.TestCase):
             s.shutdown()
 
 
+    @unittest.skipUnless(HOST, "needs an earthfast with SCHED_ABI 1 (743); the native Sched went on until its limit")
+    def test_a_jobs_own_timeout_ends_the_wait_and_gives_the_slot_back(self):
+        s = make()
+        lane = s.lane("a", 1, False, False)
+        failure, seen = concurrent.futures.TimeoutError("the job's own"), {}
+
+        def fail():
+            raise failure
+
+        def outer():
+            inner = s.submit(lane, 3, None, None, None, fail)
+            t0 = time.monotonic()
+            try:
+                s.wait(inner, 8)
+            except concurrent.futures.TimeoutError as error:
+                seen["error"] = error
+            seen["took"] = time.monotonic() - t0
+            other = s.submit(lane, 0, None, None, None, seen.setdefault, "other", "ran")
+            time.sleep(0.2)
+            seen["beside it"] = other.done()
+
+        s.submit(lane, 1, None, None, None, outer).result(timeout=20)
+        self.assertIs(seen["error"], failure)
+        self.assertLess(seen["took"], 4.0)
+        self.assertFalse(seen["beside it"], "the waiter has its slot again")
+        self.assertEqual(s.submit(lane, 3, None, None, None, lambda: "free").result(timeout=5), "free")
+        s.shutdown()
+
+
+@unittest.skipUnless(HAVE, "earthfast with the v2 scheduler")
+class KeysAndShutdownTest(unittest.TestCase):
+    """One job per key, and the two ways to stop: the same with the module's own Sched (739) and with v2host's."""
+
+    def setUp(self):
+        self.s = make()
+        self.addCleanup(self.s.shutdown)
+        self.gate, self.log = threading.Event(), []
+        self.addCleanup(self.gate.set)
+
+    def busy(self, lane):
+        """A job that holds its lane's slot until the gate opens."""
+        before = self.s.running()
+        job = self.s.submit(lane, 1, None, None, None, self.gate.wait, 20)
+        end = time.monotonic() + 10
+        while self.s.running() <= before and time.monotonic() < end:
+            time.sleep(0.005)
+        return job
+
+    def test_one_key_is_one_job(self):
+        s, lane = self.s, self.s.lane("a", 1, False, False)
+
+        def make_it(n):
+            self.log.append(n)
+            if n == 3:
+                raise ValueError("no")
+            return n
+        self.busy(lane)
+        first = s.submit(lane, 2, None, None, "k", make_it, 1)
+        self.assertIs(s.submit(lane, 2, None, None, "k", make_it, 2), first)
+        other = s.submit(lane, 2, None, None, "other", make_it, 10)
+        self.assertIsNot(other, first)
+        self.gate.set()
+        self.assertEqual((first.result(timeout=5), other.result(timeout=5)), (1, 10))
+        self.idle()
+        failed = s.submit(lane, 2, None, None, "k", make_it, 3)
+        with self.assertRaises(ValueError):
+            failed.result(timeout=5)
+        self.idle()
+        again = s.submit(lane, 2, None, None, "k", make_it, 4)
+        self.assertEqual(again.result(timeout=5), 4)
+        self.assertEqual(self.log, [1, 10, 3, 4])
+
+    def idle(self):
+        """(a worker answers its future first, then gives its slot and key back)"""
+        end = time.monotonic() + 10
+        while (self.s.running() or self.s.pending()) and time.monotonic() < end:
+            time.sleep(0.005)
+
+    def test_a_key_is_shared_with_the_running_job(self):
+        s, lane = self.s, self.s.lane("a", 2, False, False)
+        job = s.submit(lane, 2, None, None, "k", self.gate.wait, 20)
+        while not job.running():
+            time.sleep(0.005)
+        self.assertIs(s.submit(lane, 2, None, None, "k", self.log.append, "twice"), job)
+        self.gate.set()
+        self.assertTrue(job.result(timeout=5))
+        self.assertEqual(self.log, [])
+
+    def test_a_full_shutdown_cancels_the_queues_of_every_lane(self):
+        s, lanes = self.s, [self.s.lane(name, 1, False, False) for name in "ab"]
+        running = [self.busy(lane) for lane in lanes]
+        queued = [s.submit(lanes[n % 2], 3 - n % 3, None, None, None, self.log.append, "ran") for n in range(6)]
+        ended = []
+        for n, job in enumerate(queued):
+            job.add_done_callback(lambda _job, n=n: ended.append(n))
+        s.shutdown(cancel_futures=True)
+        self.assertTrue(all(job.cancelled() for job in queued))
+        self.assertEqual(ended, list(range(6)), "in the order they were asked for")
+        self.assertEqual(s.pending(), 0)
+        with self.assertRaises(RuntimeError):
+            s.submit(lanes[0], 1, None, None, None, self.log.append, "late")
+        self.gate.set()
+        for job in running:
+            self.assertTrue(job.result(timeout=5), "a running job ends by itself")
+        self.assertEqual(self.log, [])
+
+    def test_a_lanes_shutdown_waits_for_its_own_jobs(self):
+        s, a, b = self.s, self.s.lane("a", 1, False, False), self.s.lane("b", 1, False, False)
+        ex, other_gate = s.executor(a, 2), threading.Event()
+        self.addCleanup(other_gate.set)
+        s.submit(b, 1, None, None, None, other_gate.wait, 20)       # (another lane's job: nothing to wait for)
+        self.busy(a)
+        queued = ex.submit(self.log.append, "ran")
+        waiter = threading.Thread(target=lambda: (ex.shutdown(wait=True), self.log.append("over")), daemon=True)
+        waiter.start()
+        time.sleep(0.2)
+        self.assertEqual(self.log, [])
+        self.gate.set()
+        waiter.join(10)
+        self.assertEqual(self.log, ["ran", "over"])
+        self.assertTrue(queued.done())
+        self.assertEqual(s.running(), 1, "the other lane goes on")
+
+    def test_a_lanes_shutdown_cancels_only_its_own_queue(self):
+        s, a, b = self.s, self.s.lane("a", 1, False, False), self.s.lane("b", 1, False, False)
+        running = [self.busy(lane) for lane in (a, b)]
+        mine, other = (s.submit(lane, 2, None, None, None, self.log.append, "ran") for lane in (a, b))
+        s.executor(a, 2).shutdown(wait=False, cancel_futures=True)
+        self.assertEqual((mine.cancelled(), other.cancelled()), (True, False))
+        self.gate.set()
+        for job in (*running, other):
+            job.result(timeout=5)
+        self.assertEqual(self.log, ["ran"])
+
+
 class CompletedTimeoutTest(unittest.TestCase):
     """A worker's TimeoutError must leave its waiter, even when the waiter has no deadline."""
 
@@ -207,6 +348,130 @@ class CompletedTimeoutTest(unittest.TestCase):
                 slot.recycle.assert_not_called()
                 self.assertEqual(where, [])
                 pool._give.assert_called_once_with(0)
+
+
+class HostTest(unittest.TestCase):
+    """The host's own part of the scheduler (its futures, waits and end), with the native queue faked: no kernel."""
+
+    def sched(self):
+        s = v2host.Sched.__new__(v2host.Sched)
+        s._core = mock.Mock()
+        s._core.block.return_value = True
+        s._core.wait_status.return_value = (False, False)
+        s._workers = mock.Mock(gate=threading.RLock(), abandoned=pools.Abandoned)
+        s._workers.stopped.is_set.return_value = True       # (nothing for its __del__)
+        return s
+
+    def test_wait_returns_the_jobs_own_timeout_at_once(self):
+        """A job that raised a TimeoutError looked like the 0.1 s poll running out: the wait went round without a pause
+        until its own limit (120 s for a plan made elsewhere)."""
+        s = self.sched()
+        s._core.wait_status.side_effect = AssertionError("polled a completed job again")
+        job = concurrent.futures.Future()
+        failure = concurrent.futures.TimeoutError("the job's own")
+        job.set_exception(failure)
+        with self.assertRaises(concurrent.futures.TimeoutError) as cm:
+            s.wait(job, 120)
+        self.assertIs(cm.exception, failure)
+        s._core.unblock.assert_called_once_with()
+
+    def test_wait_takes_a_result_that_comes_as_the_poll_runs_out(self):
+        class Late(concurrent.futures.Future):
+            def result(self, timeout=None):
+                if not self.done():
+                    self.set_result("made")
+                    raise concurrent.futures.TimeoutError()
+                return super().result(timeout)
+        s = self.sched()
+        s._core.wait_status.return_value = (False, True)
+        self.assertEqual(s.wait(Late(), 0.1), "made")
+
+    def test_wait_still_ends_at_its_limit_and_for_a_place_left(self):
+        for status, error in (((False, True), concurrent.futures.TimeoutError), ((True, False), pools.Abandoned)):
+            with self.subTest(status=status):
+                s = self.sched()
+                s._core.wait_status.return_value = status
+                with self.assertRaises(error):
+                    s.wait(concurrent.futures.Future(), 0.1)
+                s._core.unblock.assert_called_once_with()
+
+    def test_a_failed_job_keeps_no_arguments(self):
+        class Big:
+            pass
+
+        def fail(_arg):
+            raise ValueError("no")
+        big, future = Big(), concurrent.futures.Future()
+        seen = weakref.ref(big)
+        was = gc.isenabled()
+        gc.disable()
+        try:
+            self.assertFalse(v2host._run(future, fail, (big,)))
+            self.assertIsInstance(future.exception(), ValueError)
+            del big, future
+            self.assertIsNone(seen(), "freed with its future, without the garbage collector")
+        finally:
+            if was:
+                gc.enable()
+
+    def test_the_process_ends_while_a_worker_holds_the_gate(self):
+        """A worker (a daemon thread) stopped at the interpreter's end never gives the gate back: the scheduler's
+        __del__, run while the modules are cleared, must not wait for it."""
+        code = ("import sys, threading, types\n"
+                f"sys.path.insert(0, {str(Path(v2host.__file__).parent)!r})\n"
+                "import v2host\n"
+                "workers = types.SimpleNamespace(gate=threading.RLock(), stopped=threading.Event())\n"
+                "def shutdown(cancel_futures, gate=workers.gate):\n"
+                "    with gate:\n"
+                "        pass\n"
+                "workers.shutdown = shutdown\n"
+                "held = threading.Event()\n"
+                "def work(gate=workers.gate, held=held, ever=threading.Event()):\n"
+                "    with gate:\n"
+                "        held.set()\n"
+                "        ever.wait()\n"
+                "threading.Thread(target=work, daemon=True).start()\n"
+                "held.wait()\n"
+                "v2host._sched = v2host.Sched.__new__(v2host.Sched)\n"
+                "v2host._sched._workers = workers\n"
+                "print('end', flush=True)\n")
+        got = subprocess.run([sys.executable, "-B", "-c", code], capture_output=True, text=True, timeout=20)
+        self.assertEqual((got.returncode, got.stdout.strip()), (0, "end"), got.stderr)
+
+    @unittest.skipUnless(HOST, "needs an earthfast with SCHED_ABI 1 (743)")
+    def test_the_process_ends_while_a_thread_holds_a_real_schedulers_gate(self):
+        """As above with the module's queue, workers that have run a job, and one parked."""
+        code = ("import sys, threading\n"
+                f"sys.path.insert(0, {str(Path(v2host.__file__).parent)!r})\n"
+                "import pools, v2host\n"
+                "s = v2host._sched = v2host.Sched('test', pools.Abandoned, 2, 4)\n"
+                "assert s.submit(s.lane('a', 1), 1, None, None, None, pow, 2, 3).result(10) == 8\n"
+                "held = threading.Event()\n"
+                "def work(gate=s._workers.gate, held=held, ever=threading.Event()):\n"
+                "    with gate:\n"
+                "        held.set()\n"
+                "        ever.wait()\n"
+                "threading.Thread(target=work, daemon=True).start()\n"
+                "held.wait()\n"
+                "del s\n"
+                "print('end', flush=True)\n")
+        got = subprocess.run([sys.executable, "-B", "-c", code], capture_output=True, text=True, timeout=30)
+        self.assertEqual((got.returncode, got.stdout.strip()), (0, "end"), got.stderr)
+
+    @unittest.skipIf(getattr(fast._ef, "VERSION", 0) < 743, "needs a native module of 743 or newer")
+    def test_module_743_has_the_interface(self):
+        """A 743 built without PR #2437 passes the version check: it must not turn the tests above into skips."""
+        self.assertTrue(HOST)
+        self.assertIs(fast._ef.Sched, v2host.Sched)
+        self.assertIs(fast._ef.Lane, v2host.Lane)
+
+    def test_a_scheduler_dropped_while_the_program_runs_still_stops(self):
+        s = self.sched()
+        workers = s._workers
+        workers.stopped.is_set.return_value = False
+        s.__del__()
+        workers.shutdown.assert_called_once_with(False)
+        workers.stopped.is_set.return_value = True
 
 
 @unittest.skipUnless(HAVE, "earthfast with the v2 scheduler")
@@ -339,6 +604,44 @@ class WarmBoardTest(unittest.TestCase):
         finally:
             v2host._sched.shutdown()
             v2host._sched, v2host._warm_io = old, None
+
+    def test_one_submission_preserves_latest_bytes_and_ignores_bad_replacements(self):
+        import tempfile
+        from pathlib import Path
+        import mapcells
+
+        pending = []
+        with tempfile.TemporaryDirectory() as root, \
+                mock.patch.object(v2host, "_warm_executor", return_value=SimpleNamespace(submit=pending.append)):
+            path = Path(root) / "warm.json"
+            board = v2host.WarmBoard(path)
+            board.put_nowait((1, 1.0, 2.0, []))
+            board.put_nowait((None, 1e-5, -0.0, [mapcells.CellKey(14, 99, 1)], True))
+            self.assertEqual(len(pending), 1)
+            pending.pop()()
+            self.assertEqual(path.read_bytes(), b'{"seq": 1, "aid": null, "lat": 1e-05, "lon": -0.0, '
+                             b'"keys": [[14, 99, 1]], "readOnly": true}')
+            got, seen = v2host.read_warm(path, None)
+            self.assertEqual(got, (None, 1e-5, -0.0, [(14, 99, 1)], [True]))
+            self.assertEqual(seen, (path.stat().st_mtime_ns, path.stat().st_size))
+            path.write_bytes(b'{"keys": [[]]}')
+            self.assertEqual(v2host.read_warm(path, seen), (None, seen))
+            board.put_nowait((2, 3.5, 4.5, []))
+            pending.pop()()
+            self.assertEqual(v2host.read_warm(path, seen)[0], (2, 3.5, 4.5, [], [False]))
+
+    def test_thread_cap_and_scheduler_rounding(self):
+        with mock.patch.object(v2host.os, "cpu_count", return_value=11), \
+                mock.patch.dict(os.environ, BNE_V2_THREADS=" 1 "):
+            self.assertEqual(v2host.thread_range(), (1, 1))
+        record = dict(done=2, failed=0, refused=0, dropped=1, lateP50=-0.125, lateP95=0.125, lateMax=1.0,
+                      waitP95=0.25, missed=1)
+        stats = mock.Mock(return_value=dict(target=3, baseMs=16.75, psi=2.5, classes={"P0": record}))
+        with mock.patch.object(v2host, "_sched", SimpleNamespace(stats=stats)):
+            self.assertEqual(v2host.summary(), "v2 sched: target 3 (frame base 16.8 ms, cpu pressure 2 %); "
+                             "P0 2 done, late p50 -0.12 / p95 0.12 / max 1.00 s (1 past), wait p95 0.25 s, "
+                             "0 failed, 1 dropped, 0 refused")
+        stats.assert_called_once_with(True)
 
 
 class OffTest(unittest.TestCase):

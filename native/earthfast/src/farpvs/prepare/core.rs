@@ -1,5 +1,8 @@
 //! CPU preparation for potential visibility. The DEM and packed visibility
 //! inputs are borrowed. No arrays of per-cell coordinates or f64 slopes.
+#[path = "rays.rs"]
+pub mod rays;
+
 fn combine<const HIGH: bool>(a: f32, b: f32) -> f32 {
     // numpy minimum/maximum: propagate NaNs, keep b on a tie (signed zeros).
     if a.is_nan() || if HIGH { a > b } else { a < b } {

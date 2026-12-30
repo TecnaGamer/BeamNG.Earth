@@ -37,7 +37,6 @@ WAY_KEYS = EXIT_KEYS + ('highway', 'oneway', 'lanes', 'lanes:forward', 'lanes:ba
                        'width', 'bridge', 'layer', 'tunnel', 'access', 'service')
 MATERIALS = ['bne_exit_green', 'bne_exit_white', 'bne_exit_metal', 'bne_exit_letters', 'bne_exit_blue']
 GUIDE_MATERIALS = MATERIALS + ['bne_guide_red', 'bne_guide_black', 'bne_guide_letters', 'bne_guide_letters_black']
-GUIDE_ASPECT = .88       # compact guide lettering, retaining the glyph cap height
 STATE_CODES = set('AL AK AZ AR CA CO CT DE FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NE NV NH NJ NM NY NC ND OH OK OR PA RI SC SD TN TX UT VT VA WA WV WI WY DC'.split())
 
 
@@ -209,16 +208,26 @@ def _xy(frame, lonlat):
     return np.c_[e, n]
 
 
+def _geometry():
+    # The weekly index builder imports this file without the game runtime.
+    import fast
+    fast.require(742, 'sign geometry')
+    fast.require_abi('SIGN_GEOMETRY_ABI', 1, 'sign geometry')
+    return fast._ef
+
+
+def _xy_bytes(line):
+    """Freeze two coordinates per row before releasing the GIL."""
+    return np.asarray(line, np.float64)[:, :2].tobytes()
+
+
 def _station(path, distance):
-    ab = np.diff(path[:, :2], axis=0)
-    lengths = dnp.norm(ab, axis=1)
-    arc = np.r_[0., np.cumsum(lengths)]
-    if len(arc) < 2 or arc[-1] < 1e-3:
+    path = np.asarray(path, np.float64)
+    sample = _geometry().sign_station(path.tobytes(), path.shape[1], distance)
+    if sample is None:
         return None
-    s = float(np.clip(distance, 0., arc[-1]))
-    k = min(len(ab)-1, int(np.searchsorted(arc, s, side='right')-1))
-    t = (s-arc[k])/max(lengths[k], 1e-9)
-    return path[k]+t*(path[k+1]-path[k]), ab[k]/max(lengths[k], 1e-9), float(arc[-1])
+    point, axis, length = sample
+    return np.asarray(point), np.asarray(axis), length
 
 
 def _way_id(fid):
@@ -246,44 +255,29 @@ def source_pavements(frame, obj, context, left_hand=False):
     return context.pavements(frame, np.vstack([extra['approach'], extra['ramp']]), left_hand), {}
 
 
+def _bounds(outlines, q, limit):
+    return _geometry().sign_near_rows(tuple(q[:2]), limit, _xy_bytes(outlines.lo), _xy_bytes(outlines.hi))
+
+
 def _near_rows(pavements, q, limit):
-    """Indices of the pavement rows whose outline's box lies within limit of q (the rest cannot be nearer)."""
-    o = _outlines(pavements)
-    if not len(o):
-        return np.zeros(0, np.int64)
-    q = np.asarray(q, float)[:2]
-    return np.flatnonzero(np.all(q+limit >= o.lo, axis=1) & np.all(q-limit <= o.hi, axis=1))
+    """Indices of pavement boxes within limit of q, in source order."""
+    outlines = _outlines(pavements)
+    return np.asarray(_bounds(outlines, q, limit) if len(outlines) else [], np.int64)
 
 
 def _clear(centre, radius, polygons):
     """A conservative disc keeps the entire panel and both posts clear of pavement."""
-    lo = getattr(polygons, 'lo', None)
-    if lo is not None:              # (signroads.Outlines: only the polygons whose box the disc touches)
-        near = np.flatnonzero(np.all(centre+radius >= lo, axis=1) & np.all(centre-radius <= polygons.hi, axis=1))
-        polygons = [polygons[i] for i in near]
-    for poly in polygons:
-        if np.any(centre+radius < poly.min(0)) or np.any(centre-radius > poly.max(0)):
-            continue
-        a, b = poly[:-1]-centre, poly[1:]-centre
-        ab = b-a
-        t = np.clip(-(a*ab).sum(1)/np.maximum((ab*ab).sum(1), 1e-12), 0., 1.)
-        if np.min(dnp.norm(a+t[:, None]*ab, axis=1)) < radius:
-            return False
-        crosses = (a[:, 1] > 0.) != (b[:, 1] > 0.)
-        hit = a[crosses, 0]-a[crosses, 1]*ab[crosses, 0]/ab[crosses, 1]
-        if np.count_nonzero(hit > 0.) % 2:
-            return False
-    return True
+    if getattr(polygons, 'lo', None) is not None:
+        indices = _bounds(polygons, centre, radius)
+        polygons = map(polygons.__getitem__, indices)
+    clear = _geometry().sign_clear
+    return all(clear(tuple(centre), radius, _xy_bytes(poly)) for poly in polygons)
 
 
 def _spans(poly, at, travel, outward):
-    """Paved intervals along a highway cross-section, including curved/looping ribbons."""
-    a, b = poly[:-1]-at, poly[1:]-at
-    da, db = dnp.matmul(a, travel), dnp.matmul(b, travel)
-    cuts = (da > 0.) != (db > 0.)
-    hit = a[cuts]+(b-a)[cuts]*(-da[cuts]/(db-da)[cuts])[:, None]
-    lateral = np.sort(dnp.matmul(hit, outward))
-    return list(zip(lateral[::2], lateral[1::2]))
+    """Paved intervals along the cross-section, including looping ribbons."""
+    pairs = _geometry().sign_spans(_xy_bytes(poly), tuple(at), tuple(travel), tuple(outward))
+    return [(np.float64(a), np.float64(b)) for a, b in pairs]
 
 
 def _gore(extra, approach, ramp, pavements, ramp_mains, width_panel):
@@ -367,21 +361,13 @@ def _compute_gore(extra, approach, ramp, pavements, ramp_mains, width_panel, max
 
 def _nearest(q, roads):
     """Project q onto the closest generated road centreline."""
-    best = None
-    for fid, spec, line, lon in roads:
-        line = np.asarray(line, float)
-        if len(line) < 2:
-            continue
-        ab = np.diff(line[:, :2], axis=0)
-        l2 = np.maximum((ab * ab).sum(1), 1e-12)
-        t = np.clip(((q - line[:-1, :2]) * ab).sum(1) / l2, 0., 1.)
-        at = line[:-1, :2] + t[:, None] * ab
-        dist = dnp.norm(at - q, axis=1)
-        k = int(dist.argmin())
-        candidate = (float(dist[k]), fid, spec, line, k, float(t[k]), at[k], ab[k] / math.sqrt(l2[k]))
-        if best is None or candidate[0] < best[0]:
-            best = candidate
-    return best
+    rows = [(fid, spec, np.asarray(line, float)) for fid, spec, line, _ in roads if len(line) >= 2]
+    hit = _geometry().sign_nearest(tuple(q), [_xy_bytes(line) for _, _, line in rows])
+    if hit is None:
+        return None
+    i, distance, k, t, point, axis = hit
+    fid, spec, line = rows[i]
+    return distance, fid, spec, line, k, t, np.asarray(point), np.asarray(axis)
 
 
 def _travel(near, direction):
@@ -399,12 +385,7 @@ def _on_deck(point, chunks, radius):
     for chunk in chunks:
         if not chunk.get('deck') or len(chunk.get('n', ())) < 2:
             continue
-        line = np.asarray(chunk['n'], float)
-        ab = np.diff(line[:, :2], axis=0)
-        l2 = np.maximum((ab * ab).sum(1), 1e-12)
-        t = np.clip(((point - line[:-1, :2]) * ab).sum(1) / l2, 0., 1.)
-        d = dnp.norm(line[:-1, :2] + t[:, None] * ab - point, axis=1)
-        if float(d.min()) < float(chunk.get('w', 0.)) / 2 + radius:
+        if _geometry().sign_on_deck(tuple(point), _xy_bytes(chunk['n']), float(chunk.get('w', 0.)), radius):
             return True
     return False
 
@@ -532,16 +513,33 @@ def lettering():
         return json.load(f)
 
 
+def _ink_native():
+    import fast
+    fast.require(742, 'sign lettering')
+    fast.require_abi('GUIDE_INK_ABI', 1, 'sign lettering')
+    return fast._ef
+
+
+@lru_cache(maxsize=1)
+def _font():
+    data = lettering()
+    rows = [(c, g['advance'], g['bbox'], g['uv']) for c, g in data['glyphs'].items()]
+    return _ink_native().SignFont(data['capHeight'], rows)
+
+
 def _text(value):
-    glyphs = lettering()['glyphs']
-    replacements = {'’': "'", '‘': "'", '–': '-', '—': '-', '…': '...'}
-    return ''.join(c if c in glyphs else replacements.get(c, ''.join(
-        p for p in unicodedata.normalize('NFKD', c) if p in glyphs) or '?') for c in str(value))
+    value = str(value)
+    parts = {}
+    if not value.isascii():
+        # Replace unpaired surrogates as unknown characters before passing UTF-8.
+        value = value.encode('utf-8', 'replace').decode('utf-8')
+        glyphs = lettering()['glyphs']
+        parts = {c: unicodedata.normalize('NFKD', c) for c in set(value) if c not in glyphs}
+    return _font().normalize(value, parts)
 
 
 def text_width(value, height):
-    data = lettering()
-    return sum(data['glyphs'][c]['advance'] for c in _text(value))*height/data['capHeight']
+    return _font().width(_text(value), height, False)
 
 
 def guide_lettering():
@@ -555,7 +553,7 @@ def guide_glyph(char):
 
 
 def guide_width(value, height):
-    return sum(glyph['advance']/data['capHeight'] for data, glyph in map(guide_glyph, _text(value)))*height*GUIDE_ASPECT
+    return _font().width(_text(value), height, True)
 
 
 def route_symbols(routes, state=''):
@@ -700,6 +698,13 @@ def dimensions(label, kind, state=''):
     return width, max(2.35, content+1.22)
 
 
+def _mesh_native():
+    import fast
+    fast.require(742, 'guide sign mesh')
+    fast.require_abi('GUIDE_MESH_ABI', 1, 'guide sign mesh')
+    return fast._ef
+
+
 class Mesh:
     def __init__(self, origin, out_dir=None, vfs_dir=None, faces=None):
         self.out_dir, self.vfs_dir = out_dir, vfs_dir
@@ -709,104 +714,50 @@ class Mesh:
         self.p, self.t, self.uv, self.mi = [], [], [], []
         self.centre = self.face = self.right = None
 
+    def _placement(self):
+        return self.centre, self.face, self.right, self.origin, len(self.p)
+
+    def _append(self, batch):
+        # Route markers edit the last UVs and copy triangles. Travel boards
+        # recolour braces. Keep their mutable lists and per-point arrays.
+        points, triangles, uv, materials = batch
+        self.p.extend(np.asarray(points, float))
+        self.t.extend(triangles)
+        self.uv.extend(uv)
+        self.mi.extend(materials)
+
     def quad(self, points, material, uv=None):
-        p = np.asarray(points, float)
-        world = self.centre+p[:, :1]*self.face+p[:, 1:2]*self.right+np.c_[np.zeros((len(p), 2)), p[:, 2]]
-        i = len(self.p)
-        self.p.extend(world-self.origin)
-        self.t.extend([(i, i+1, i+2), (i, i+2, i+3)])
-        self.mi.extend([material]*2)
-        self.uv.extend(uv if uv is not None else [(0., 0.), (1., 0.), (1., 1.), (0., 1.)])
+        self._append(_mesh_native().guide_quad(self._placement(), points, material, uv))
 
     def box(self, lo, hi, material):
-        x, y, z = lo; X, Y, Z = hi
-        for p in ([(x,y,z),(x,y,Z),(x,Y,Z),(x,Y,z)], [(X,y,z),(X,Y,z),(X,Y,Z),(X,y,Z)],
-                  [(x,y,z),(X,y,z),(X,y,Z),(x,y,Z)], [(x,Y,z),(x,Y,Z),(X,Y,Z),(X,Y,z)],
-                  [(x,y,z),(x,Y,z),(X,Y,z),(X,y,z)], [(x,y,Z),(X,y,Z),(X,Y,Z),(x,Y,Z)]):
-            self.quad(p, material)
+        self._append(_mesh_native().guide_box(self._placement(), lo, hi, material))
 
     def rectangle(self, width, bottom, height, depth, material, offset=0.):
-        self.quad([(depth, offset-width/2, bottom), (depth, offset+width/2, bottom),
-                   (depth, offset+width/2, bottom+height), (depth, offset-width/2, bottom+height)], material)
+        self._append(_mesh_native().guide_rectangle(self._placement(), width, bottom, height, depth, material, offset))
 
     def triangle(self, points, material):
-        p = np.asarray(points,float)
-        index = len(self.p)
-        self.p.extend(self.centre+p[:,:1]*self.face+p[:,1:2]*self.right+
-                      np.c_[np.zeros((3,2)),p[:,2]]-self.origin)
-        self.t.append((index,index+1,index+2));self.mi.append(material);self.uv.extend([(0.,0.)]*3)
+        self._append(_mesh_native().guide_triangle(self._placement(), points, material, None))
 
     @staticmethod
     def outline(width, bottom, height, radius, offset=0.):
-        outline = []
-        for y,z,start in ((width/2-radius,bottom+radius,-90), (width/2-radius,bottom+height-radius,0),
-                          (-width/2+radius,bottom+height-radius,90), (-width/2+radius,bottom+radius,180)):
-            for angle in np.linspace(start,start+90.,7):
-                a = math.radians(angle)
-                outline.append((offset+y+radius*dmath.cos(a),z+radius*dmath.sin(a)))
-        return np.asarray(outline)
+        return np.asarray(_mesh_native().guide_outline(width, bottom, height, radius, offset))
 
     def rounded(self, width, bottom, height, radius, depth, material, back=False, front=True, offset=0.):
-        """An actual rounded contour, including the metal backing and its thin sidewall."""
-        ring = self.outline(width,bottom,height,radius,offset)
-        if front:
-            for i in range(1,len(ring)-1):
-                p = ring[[0,i,i+1]]
-                self.triangle(np.c_[np.full(3,depth),p],material)
-        if back:
-            # Double-sided backing with a real edge; no square box behind the rounded face.
-            for a,b in zip(ring,np.roll(ring,-1,axis=0)):
-                self.quad([(-.04,*a),(-.04,*b),(depth,*b),(depth,*a)],material)
-            for i in range(1,len(ring)-1):
-                a,b,c = ring[[0,i,i+1]]
-                self.triangle([(-.04,*a),(-.04,*c),(-.04,*b)],material)
+        self._append(_mesh_native().guide_rounded(self._placement(), (width, bottom, height), radius,
+                                                  depth, material, (back, front), offset))
 
     def rounded_panel(self, width, bottom, height, material, offset=0.):
-        # One tessellated face, not white/green sheets 5 mm apart. At road-view
-        # distances their depth values coincided and the buried white sheet won,
-        # making the complete sign appear white until the camera was close.
-        self.rounded(width,bottom,height,.16,.05,2,back=True,front=False,offset=offset)
-        rings = [self.outline(width-2*m,bottom+m,height-2*m,r,offset)
-                 for m,r in ((0.,.16),(.06,.12),(.12,.08))]
-        for outer,inner,colour in zip(rings,rings[1:],(material,1)):
-            for i in range(len(outer)):
-                j=(i+1)%len(outer)
-                self.quad([(.05,*outer[i]),(.05,*outer[j]),(.05,*inner[j]),(.05,*inner[i])],colour)
-        inner=rings[-1]
-        for i in range(1,len(inner)-1):
-            self.triangle(np.c_[np.full(3,.05),inner[[0,i,i+1]]],material)
+        self._append(_mesh_native().guide_panel(self._placement(), width, bottom, height, material, offset))
 
     def text(self, value, y, baseline, height, max_width):
-        value = _text(value)
-        data = lettering()
-        scale = min(height/data['capHeight'], max_width/max(text_width(value, data['capHeight']), 1e-6))
-        cursor = y-sum(data['glyphs'][c]['advance'] for c in value)*scale/2
-        for c in value:
-            glyph = data['glyphs'][c]
-            l, t, r, b = glyph['bbox']
-            u0, v0, u1, v1 = glyph['uv']
-            if r > l and b > t:
-                self.quad([(.074,cursor+l*scale,baseline-b*scale), (.074,cursor+r*scale,baseline-b*scale),
-                           (.074,cursor+r*scale,baseline-t*scale), (.074,cursor+l*scale,baseline-t*scale)],
-                          3, [(u0,v0),(u1,v0),(u1,v1),(u0,v1)])
-            cursor += glyph['advance']*scale
+        self._letters(value, y, baseline, height, max_width, 'standard')
+
+    def _letters(self, value, y, baseline, height, max_width, style):
+        for points, material, uv in _font().letters(_text(value), y, baseline, height, max_width, style):
+            self.quad(points, material, uv)
 
     def guide_text(self, value, y, baseline, height, max_width, black=False):
-        value = _text(value)
-        fit = min(1., max_width/max(guide_width(value,height),1e-6))
-        baseline += height*(1.-fit)/2
-        cursor = y-guide_width(value,height)*fit/2
-        for char in value:
-            data, glyph = guide_glyph(char)
-            scale = height*fit/data['capHeight']
-            xscale = scale*GUIDE_ASPECT
-            l,t,r,b = glyph['bbox'];u0,v0,u1,v1 = glyph['uv']
-            if r>l and b>t:
-                material = 8 if black else 7 if char in guide_lettering()['glyphs'] else 3
-                self.quad([(.079,cursor+l*xscale,baseline-b*scale),(.079,cursor+r*xscale,baseline-b*scale),
-                           (.079,cursor+r*xscale,baseline-t*scale),(.079,cursor+l*xscale,baseline-t*scale)],
-                          material,[(u0,v0),(u1,v0),(u1,v1),(u0,v1)])
-            cursor += glyph['advance']*xscale
+        self._letters(value, y, baseline, height, max_width, 'black' if black else 'guide')
 
     def distance_text(self, row, bottom, stacked=False):
         value = row['value']
@@ -815,14 +766,12 @@ class Mesh:
         match = re.fullmatch(r'1/([24]) MILE', value) if stacked else None
         if match:
             h = row['height']
-            word = guide_width('MILE', h)
-            start = row['y']-(.92+word)/2
-            baseline = bottom+row['baseline']
-            self.guide_text('1',start+.12,baseline+.35,.28,.26)
-            self.guide_text(match[1],start+.55,baseline-.02,.30,.32)
-            self.quad([(.079,start+.19,baseline-.02),(.079,start+.23,baseline-.02),
-                       (.079,start+.53,baseline+.65),(.079,start+.49,baseline+.65)],1)
-            self.guide_text('MILE',start+.92+word/2,baseline+.06,h,word+.01)
+            numerator, denominator, slash, word = _font().fraction(
+                match[1], row['y'], bottom+row['baseline'], h)
+            self.guide_text(*numerator)
+            self.guide_text(*denominator)
+            self.quad(slash, 1)
+            self.guide_text(*word)
         else:
             self.guide_text(value,row['y'],bottom+row['baseline'],row['height'],row['max_width'])
 
@@ -875,40 +824,7 @@ class Mesh:
             if route.get('qualifier'):
                 self.guide_text(route['qualifier'],y,bottom+h+.04,.16,w+.12)
             return
-        if kind=='interstate':
-            contour=np.array([[-.43,1.],[-.23,.96],[0.,.97],[.23,.96],[.43,1.],
-                [.49,.80],[.50,.64],[.45,.43],[.32,.20],[0.,0.],[-.32,.20],[-.45,.43],[-.50,.64],[-.49,.80]])[::-1]
-        elif kind=='us':
-            contour=np.array([[-.50,.84],[-.32,1.],[-.23,.96],[-.12,.94],[0.,1.],[.12,.94],[.23,.96],[.32,1.],[.50,.84],
-                [.43,.72],[.42,.62],[.45,.49],[.48,.37],[.48,.27],[.44,.18],[.36,.12],[.23,.08],[.10,.05],
-                [0.,0.],[-.10,.05],[-.23,.08],[-.36,.12],[-.44,.18],[-.48,.27],[-.48,.37],[-.45,.49],[-.42,.62],[-.43,.72]])[::-1]
-        elif route.get('state')=='MI':
-            contour=np.array([[0.,0.],[.5,.5],[0.,1.],[-.5,.5]])
-        elif route.get('state')=='CA':
-            # California spade, adapted to the requested white guide-sign silhouette.
-            contour=np.array([[0.,0.],[.32,.02],[.46,.07],[.50,.14],[.50,.42],[.46,.62],[.37,.78],[.22,.91],
-                              [0.,1.],[-.22,.91],[-.37,.78],[-.46,.62],[-.50,.42],[-.50,.14],[-.46,.07],[-.32,.02]])
-        else:
-            angle=np.linspace(0.,2*math.pi,49)[:-1]
-            contour=np.c_[.49*dnp.cos(angle),.5+.49*dnp.sin(angle)]
-        outer=contour*[w,h]+[y,bottom]
-        inner=(contour-[0.,.5])*[w-.055,h-.055]+[y,bottom+h*.5]
-        # Separate faces at one depth; no stacked white fill under a coloured face.
-        for a,b,c,d in zip(outer,np.roll(outer,-1,axis=0),np.roll(inner,-1,axis=0),inner):
-            self.quad([(.067,*a),(.067,*b),(.067,*c),(.067,*d)],1 if kind=='interstate' else 6)
-        def clip(poly, level, above):
-            out=[]
-            for a,b in zip(poly,np.roll(poly,-1,axis=0)):
-                ia,ib=(a[1]>=level,b[1]>=level) if above else (a[1]<=level,b[1]<=level)
-                if ia:out.append(a)
-                if ia!=ib:out.append(a+(b-a)*((level-a[1])/(b[1]-a[1])))
-            return np.asarray(out)
-        pieces=((clip(inner,bottom+h*.72,True),5),(clip(inner,bottom+h*.72,False),4)) if kind=='interstate' else ((inner,1),)
-        for poly, material in pieces:
-            # These contours are star-shaped; a centre fan preserves concave shield shoulders.
-            centre=poly.mean(0)
-            for a,b in zip(poly,np.roll(poly,-1,axis=0)):
-                self.triangle([(.067,*centre),(.067,*a),(.067,*b)],material)
+        self._shield_faces(kind, route.get('state') or '', y, bottom, w, h)
         if kind=='interstate':
             self.guide_text('INTERSTATE',y,bottom+h*.79,h*.10,w*.79)
             self.guide_text(route['number'],y,bottom+h*.24,h*.40,w*.78)
@@ -920,6 +836,13 @@ class Mesh:
             self.guide_text(route['number'],y,bottom+h*.30,h*.43,w*.72,black=True)
         if route.get('qualifier'):
             self.guide_text(route['qualifier'],y,bottom+h+.04,.16,w+.12)
+
+    def _shield_faces(self, kind, state, y, bottom, width, height, mile=False):
+        border, fill = _ink_native().sign_shield(kind, state, y, bottom, width, height, mile)
+        for points, material in border:
+            self.quad(points, material)
+        for points, material in fill:
+            self.triangle(points, material)
 
     def arrow(self, y, bottom, left, size=.75):
         # Diagonal shoulder arrow, built as opaque white geometry (no glyph dependency).
@@ -934,10 +857,8 @@ class Mesh:
         self.quad([(.075,y+u,bottom+v) for u,v in shaft], 1)
         head = np.array([b-cross*.29, b+cross*.29, b+direction*.43])*size
         if area(head) < 0: head = head[::-1]
-        i = len(self.p)
-        p = np.array([(.075,y+u,bottom+v) for u,v in head])
-        self.p.extend(self.centre+p[:, :1]*self.face+p[:, 1:2]*self.right+np.c_[np.zeros((3, 2)), p[:, 2]]-self.origin)
-        self.t.append((i,i+1,i+2)); self.mi.append(1); self.uv.extend([(0.,0.),(1.,0.),(.5,1.)])
+        points = [(.075, y+u, bottom+v) for u, v in head]
+        self._append(_mesh_native().guide_triangle(self._placement(), points, 1, [(0., 0.), (1., 0.), (.5, 1.)]))
 
     def panel(self, sign):
         self.centre = np.asarray(sign['centre'], float)

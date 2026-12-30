@@ -16,6 +16,8 @@ pub mod cache;
 #[cfg(feature = "app")]
 pub mod checks;
 pub mod childenv;
+#[path = "../../earthfast/src/lifetime/core.rs"]
+pub mod parent_guard;
 #[cfg(feature = "app")]
 pub mod cli;
 #[cfg(feature = "app")]

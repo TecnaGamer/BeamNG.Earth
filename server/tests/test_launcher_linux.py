@@ -1499,7 +1499,8 @@ class ShaderStoreTest(unittest.TestCase):
                     self.assertEqual(Path(self.store).read_text(), "the old one")
 
     def test_a_stop_after_the_last_question(self):
-        """The signal comes when no Python code runs before the native check returns: raised as soon as it does."""
+        """The signal comes inside the question's last C call: raised in _ShaderCheck.shader_stamp_begin, before or after
+        the native finish(), and the store is untouched either way."""
         def stop(*_):
             raise KeyboardInterrupt
 

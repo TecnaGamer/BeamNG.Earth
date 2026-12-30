@@ -205,31 +205,29 @@ fn select<'py>(
 #[pyfunction]
 pub(super) fn wt_near<'py>(
     cx: &Module<'py>,
+    data: &Obj<'py>,
     s: &Obj<'py>,
     w: &Obj<'py>,
     n: &Obj<'py>,
     e: &Obj<'py>,
 ) -> PyResult<Bound<'py, PyTuple>> {
-    let py = cx.py();
-    let lock = cx.getattr(intern!(py, "_index_lock"))?;
-    lock.call_method0(intern!(py, "__enter__"))?;
-    let result = cx.call_method0(intern!(py, "_index"));
-    match &result {
-        Ok(_) => lock.call_method1(intern!(py, "__exit__"), (py.None(), py.None(), py.None()))?,
-        Err(err) => lock.call_method1(
-            "__exit__",
-            (err.get_type(py), err.value(py), err.traceback(py)),
-        )?,
-    };
-    let data = result?;
-    if !data.is_none() {
-        let bounds = [s, w, n, e];
-        return mapped(cx, &data, bounds).unwrap_or_else(|| select(cx, &data, bounds));
-    }
+    let bounds = [s, w, n, e];
+    mapped(cx, data, bounds).unwrap_or_else(|| select(cx, data, bounds))
+}
+
+#[pyfunction]
+pub(super) fn wt_snapshot_near<'py>(
+    snapshot: &Obj<'py>,
+    s: &Obj<'py>,
+    w: &Obj<'py>,
+    n: &Obj<'py>,
+    e: &Obj<'py>,
+) -> PyResult<Bound<'py, PyTuple>> {
+    let py = snapshot.py();
     // The verified Happy Jack snapshot is still used when the global data
     // is missing. Its historical endpoint test has no ±180 aliases.
     let mut out = Vec::new();
-    for t in cx.call_method0("_load")?.try_iter()? {
+    for t in snapshot.try_iter()? {
         let t = t?;
         let lat = t.getattr("lat")?;
         if !s.le(&lat)? || !lat.le(n)? {
@@ -281,7 +279,7 @@ pub(super) fn wt_points<'py>(
 }
 
 /// The rows of features at wt_points' (lat, lon). height: the terrain sample there, which Python takes (it may wait for
-/// a download); error: what it raised, else None.
+/// a download). Return a sample exception to the host for reporting.
 #[pyfunction]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn wt_rows_for_features<'py>(
@@ -291,17 +289,13 @@ pub(super) fn wt_rows_for_features<'py>(
     lat: Obj<'py>,
     lon: Obj<'py>,
     height: &Obj<'py>,
-    error: &Obj<'py>,
     collide: &Obj<'py>,
-) -> PyResult<Bound<'py, PyList>> {
+) -> PyResult<Obj<'py>> {
     let py = cx.py();
     let out = PyList::empty(py);
     let np = cx.getattr(intern!(py, "np"))?;
     let fault = || py.import("revisit")?.call_method0(intern!(py, "fault"));
     let sample = || -> PyResult<_> {
-        if !error.is_none() {
-            return Err(PyErr::from_value(error.clone()));
-        }
         let h = np.call_method1(
             intern!(py, "asarray"),
             (height, np.getattr(intern!(py, "float64"))?),
@@ -322,12 +316,7 @@ pub(super) fn wt_rows_for_features<'py>(
     let (valid, x, y, z) = match sample() {
         Ok(value) => value,
         Err(error) if error.is_instance_of::<PyException>(py) => {
-            fault()?;
-            cx.getattr(intern!(py, "log"))?.call_method1(
-                intern!(py, "debug"),
-                ("wind turbine terrain unavailable: %s", error.value(py)),
-            )?;
-            return Ok(out);
+            return Ok(error.into_value(py).into_bound(py).into_any());
         }
         Err(error) => return Err(error),
     };
@@ -365,17 +354,17 @@ pub(super) fn wt_rows_for_features<'py>(
         row.set_item(intern!(py, "collide"), collide.is_truthy()?)?;
         out.append(row)?;
     }
-    Ok(out)
+    Ok(out.into_any())
 }
 
-fn candidates<'py>(
-    cx: &Module<'py>,
+#[pyfunction]
+pub(super) fn wt_tile_bounds<'py>(
     geo: &Obj<'py>,
     frame: &Obj<'py>,
     tx: &Obj<'py>,
     bbox: &Obj<'py>,
 ) -> PyResult<Obj<'py>> {
-    let py = cx.py();
+    let py = geo.py();
     if tx.hasattr(intern!(py, "gx"))? {
         let info = geo.call_method1(
             intern!(py, "info"),
@@ -385,15 +374,14 @@ fn candidates<'py>(
                 tx.getattr(intern!(py, "z"))?,
             ),
         )?;
-        return cx.call_method1(
-            intern!(py, "near"),
-            (
-                info.get_item(2)?,
-                info.get_item(3)?,
-                info.get_item(4)?,
-                info.get_item(5)?,
-            ),
-        );
+        return (
+            info.get_item(2)?,
+            info.get_item(3)?,
+            info.get_item(4)?,
+            info.get_item(5)?,
+        )
+            .into_pyobject(py)
+            .map(|v| v.into_any());
     }
     let (x0, y0, x1, y1) = (
         bbox.get_item(0)?,
@@ -429,15 +417,14 @@ fn candidates<'py>(
             .sub(180)?
             .extract::<f64>()
     };
-    cx.call_method1(
-        intern!(py, "near"),
-        (
-            la.call_method0(intern!(py, "min"))?.extract::<f64>()? - 1e-7,
-            wrap("min")?,
-            la.call_method0(intern!(py, "max"))?.extract::<f64>()? + 1e-7,
-            wrap("max")?,
-        ),
+    (
+        la.call_method0(intern!(py, "min"))?.extract::<f64>()? - 1e-7,
+        wrap("min")?,
+        la.call_method0(intern!(py, "max"))?.extract::<f64>()? + 1e-7,
+        wrap("max")?,
     )
+        .into_pyobject(py)
+        .map(|v| v.into_any())
 }
 
 /// The mapped turbines this road tile owns, in the index's order.
@@ -445,19 +432,17 @@ fn candidates<'py>(
 pub(super) fn wt_tile_owned<'py>(
     cx: &Module<'py>,
     frame: &Obj<'py>,
-    tx: &Obj<'py>,
-    ty: &Obj<'py>,
+    roads: &Obj<'py>,
+    bbox: &Obj<'py>,
+    features: &Obj<'py>,
 ) -> PyResult<Bound<'py, PyList>> {
     let py = cx.py();
-    let roads = py.import("roads")?;
-    let bbox = roads.call_method1(intern!(py, "tile_bbox"), (tx, ty))?;
     let geo = cx.getattr(intern!(py, "geotiles"))?;
-    let features = candidates(cx, &geo, frame, tx, &bbox)?;
     if !features.is_truthy()? {
         return Ok(PyList::empty(py));
     }
     let np = cx.getattr(intern!(py, "np"))?;
-    let (lat, lon) = coords(&np, &features, false)?;
+    let (lat, lon) = coords(&np, features, false)?;
     let xyz = geo.call_method1(intern!(py, "geodetic_to_world"), (frame, lat, lon, 0.))?;
     let owns = roads.call_method1(
         intern!(py, "box_owns"),
