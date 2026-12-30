@@ -17,6 +17,11 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 # Tested here: each crate with the feature sets it is tested with ("" = the default features).
 CRATES = {
+    # Desktop helpers land independently. Each one present must stay Python-free
+    # and run its release tests, including when the other helpers are absent.
+    "native/consent": ("",),
+    "native/gamequery": ("",),
+    "native/picker": ("",),
     "native/world-server": ("",),
     "native/elevation": ("",),
     "native/earthfast/transport": ("", "cancel-blocked"),
