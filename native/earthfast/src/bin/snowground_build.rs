@@ -31,7 +31,9 @@ fn metadata() -> serde_json::Value {
     for source in [
         include_str!("../snowground.rs"),
         include_str!("../snowobs.rs"),
+        include_str!("../snowobs/bands.rs"),
         include_str!("../dm.rs"),
+        include_str!("../dm/ops.rs"),
     ] {
         code.update(source.replace("\r\n", "\n").as_bytes());
         code.update([0]);

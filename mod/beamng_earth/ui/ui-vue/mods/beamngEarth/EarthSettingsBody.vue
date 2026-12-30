@@ -60,6 +60,18 @@
         :config="optionConfig"
         @valueChanged="val => selectOption(item, val)"
       />
+      <!-- the GPS voice: the system's voices for the language (gpsVoice.js); one that is gone shows as Auto, as it is used -->
+      <BngSelect
+        v-else-if="item.type === 'voice'"
+        :value="shownVoice(item)"
+        :options="voiceChoices"
+        :config="languageOptionConfig"
+        @valueChanged="val => chooseVoice(item, val)"
+      />
+      <div v-else-if="item.type === 'voicetest'" class="earth-inline">
+        <span v-if="config.navVoice === 'voice' && !voices.length" class="earth-value">{{ t('settings.noVoice') }}</span>
+        <BngButton :accent="ACCENTS.outlined" @click="testVoice">{{ t('settings.test') }}</BngButton>
+      </div>
       <!-- a switch; with a consent text (the live air traffic) what is sent and to whom shows below the row, the switch stays (off) -->
       <div v-else-if="item.type === 'bool'" class="earth-inline">
         <BngSwitch
@@ -179,18 +191,19 @@
 </template>
 
 <script setup>
-import { t, criticalText, confirmationShown, direction, preference, languageOptions, chooseLanguage } from "./i18n.js"
-import { computed, reactive, ref, watch, nextTick, onUnmounted } from "vue"
+import { t, criticalText, confirmationShown, direction, language, preference, languageOptions, chooseLanguage } from "./i18n.js"
+import { computed, reactive, ref, watch, nextTick, onMounted, onUnmounted } from "vue"
 import { BngButton, BngSwitch, BngSlider, BngInput, BngSelect, BngRow, BngCardHeading, ACCENTS } from "@/common/components/base"
 import {
   config, dev, help, restart, restartServer, saveError, qualityPresets, devPresets, presetLine, detectedPick, optionConfig, categoryNamed, visibleItems,
   pageLabel, settingText,
   cacheCopy, cacheConfirm, cacheBusy, cacheResult, pathText, pathBusy, pathPick, pathMsg,
   setQuality, presetName, valueOf, selectOption, onSwitchChange, switchLocked, onSliderChange, onNumberEnter, onDevChange, infoValue,
-  openFeedback, openLink,
+  openFeedback, openLink, testVoice,
   confirmClearCache as clearCacheWithNotice, cancelClearCache, askClearCache, usePath, sendPath, pathNote, typing, applyDevPreset,
   consentAsk, acceptConsent as acceptAirTraffic, cancelConsent, airPending,
 } from "./earthSettingsStore.js"
+import { voiceNames, onVoices } from "./gpsVoice.js"
 import { CONTRIBUTORS } from "./contributors.js"
 import EarthAddons from "./EarthAddons.vue"
 
@@ -202,6 +215,18 @@ const category = computed(() => categoryNamed(props.page))
 const rows = computed(() => visibleItems(category.value))
 const localeChoices = computed(() => [{ value: "auto", label: t("settings.language.automatic") }, ...languageOptions.value])
 const languageOptionConfig = { value: option => option.value, label: option => option.label }
+
+// the GPS voice's list: read again when the browser has more voices, or the language changed
+const voices = ref([])
+const voiceChoices = computed(() => [{ value: "", label: t("settings.option.auto") }, ...voices.value.map(name => ({ value: name, label: name }))])
+const shownVoice = item => voices.value.includes(config.value[item.id]) ? config.value[item.id] : ""
+// (only a choice of the player's: a list that arrives late, or another language's, must not write over the saved voice)
+function chooseVoice(item, val) { if (val !== shownVoice(item)) selectOption(item, val) }
+const readVoices = () => { voices.value = voiceNames(language.value) }
+watch(language, readVoices, { immediate: true })
+let voicesOff = null
+onMounted(() => { voicesOff = onVoices(readVoices); readVoices() })
+onUnmounted(() => voicesOff?.())
 
 function setHelp(item) { help.value = item }
 const cacheDialog = ref([])

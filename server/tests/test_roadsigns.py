@@ -177,16 +177,53 @@ class Poles(unittest.TestCase):
         sys_row = roadsigns.system("BG")
         self.assertEqual(sys_row["atlas"], "vienna_w")
         self.assertEqual(sys_row["order"][:2], ["priority", "warning"])
+        sizes = roadsigns.sizes_of(sys_row)
+        self.assertEqual(sizes["tri_up"], [0.7, 0.9, 1.2])
+        self.assertEqual(sizes["circle"], [0.6, 0.7, 0.9])
+        self.assertEqual(sizes["square"], [0.6, 0.7, 0.9])
         rules = roadsigns.tables()[1]["rules"]
         rule = lambda name: float(rules.index(name))        # noqa: E731
-        names = ["warn.side_left", "prio.give_way", "info.motorway", "info.tunnel", "info.dead_end", "info.living_street",
-                 "info.bus_stop", "reg.no_entry"]
+        names = ["warn.side_left", "prio.give_way", "prio.stop", "warn.chevron_left", "info.pedestrian_zone",
+                 "info.motorway", "info.tunnel", "info.dead_end", "info.living_street", "info.bus_stop", "reg.no_entry"]
         signs = np.array([[0, 0, 1, 0, rule(n), 0, 0, 0, 1, k, 0] for k, n in enumerate(names)], float)
         kept = [rules[int(r)] for r in roadsigns.supported(signs, sys_row)[:, 4]]
-        self.assertEqual(kept, ["warn.side_left", "info.bus_stop", "reg.no_entry"])
+        self.assertEqual(kept, ["warn.side_left", "info.motorway", "info.tunnel", "info.dead_end",
+                                "info.living_street", "info.bus_stop", "reg.no_entry"])
         self.assertEqual(roadsigns.pole_params(sys_row)[len(rules)], 2.0)
         t = roadsigns.table(signs[:1], np.zeros(1), np.zeros(1), sys_row)
+        self.assertAlmostEqual(t[0, 8], 0.7)                # BDS 1517 типоразмер I town warning triangle
         self.assertAlmostEqual(t[0, 9], 2.25)               # over the pavement in a town
+        expected_roles = {
+            "info.crossing_right": "info.crossing_bg",
+            "info.motorway": "info.motorway_bg",
+            "info.motorway_end": "info.motorway_end_bg",
+            "info.living_street": "info.living_street_bg",
+            "info.living_street_end": "info.living_street_end_bg",
+            "info.tunnel": "info.tunnel_bg",
+            "warn.roundabout": "warn.roundabout_bg",
+            "mand.roundabout": "mand.roundabout_bg",
+        }
+        for role, bg_role in expected_roles.items():
+            self.assertEqual(sys_row["roles"][role], bg_role)
+        _, _, by_id = roadsigns.tables()
+        crossing = np.array([[0, 0, 1, 0, rule("info.crossing_right"), 0, 0, 0, 1, 0, 0]], float)
+        tc = roadsigns.table(crossing, np.zeros(1), np.zeros(1), sys_row)
+        self.assertEqual(by_id["info.crossing_bg"][0], 109)
+        self.assertEqual(int(tc[0, 6]), by_id["info.crossing_bg"][0])
+        self.assertAlmostEqual(tc[0, 8], 0.45)
+        self.assertTrue(sys_row["zebra_both_sides"])
+        tags = lambda **kw: json.dumps({"highway": "crossing", **kw})  # noqa: E731
+        for kw in ({"crossing": "zebra"},
+                   {"crossing": "marked"},
+                   {"crossing_ref": "zebra"},
+                   {"crossing": "zebra", "crossing:signals": "yes"},
+                   {"crossing": "traffic_signals", "crossing:markings": "zebra"}):
+            self.assertTrue(roadsigns.is_zebra_crossing(tags(**kw)), kw)
+        for bad in (tags(crossing="zebra", foot="no"),
+                    tags(crossing="unmarked"),
+                    tags(crossing="marked", **{"crossing:markings": "no"}),
+                    tags()):
+            self.assertFalse(roadsigns.is_zebra_crossing(bad), bad)
 
     def test_a_yellow_field_takes_its_own_cells_of_the_one_atlas(self):
         """vienna_y (PL) and vienna_w share one atlas (2026-11-13): a warning triangle in PL takes its yellow cell
@@ -460,10 +497,19 @@ class Poland(unittest.TestCase):
         """Review of 6588a0a: the road signs kept off speed signs placed in the Vienna style, which Poland (and Sweden)
         never put up (a 30-to-35 change is no sign there)."""
         seen = []
-        with patch.object(roadsigns.speedsigns, "place", lambda *a, **k: seen.append(a[-1]) or np.zeros((0, 9))):
+        with patch.object(roadsigns.speedsigns, "place", lambda *a, **k: seen.append(a[6 - 1]) or np.zeros((0, 9))):
             roadsigns.speed_signs(None, (0.0, 0.0, 1.0, 1.0), None, False, False, roadsigns.speedsigns.STYLE_POLAND)
             roadsigns.speed_signs(None, (0.0, 0.0, 1.0, 1.0), None, False, False)
         self.assertEqual(seen, [roadsigns.speedsigns.STYLE_POLAND, roadsigns.speedsigns.STYLE_VIENNA])
+
+    def test_speed_signs_kept_clear_are_belgiums_law(self):
+        """The road signs keep off the speed signs that stand: Belgium's post its limits by law (speedsigns.law_of)."""
+        seen = []
+        with patch.object(roadsigns.speedsigns, "place", lambda *a, **k: seen.append(a[5:8]) or np.zeros((0, 9))):
+            for country in ("BE", "FR"):
+                roadsigns.speed_signs(None, (0.0, 0.0, 1.0, 1.0), None, False, False, "face",
+                                      roadsigns.speedsigns.law_of(country))
+        self.assertEqual(seen, [("face", "BE"), ("face", None)])
 
     def test_the_shipped_atlas_has_the_polish_cells(self):
         """tools/build_sign_atlas.py --paint drew them into the shipped source (mod/texture_sources)."""

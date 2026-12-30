@@ -30,9 +30,12 @@ KIND_OF = {"deck": "deck", "bld": "building", "bld2": "building", "bld3": "build
            "exits": "sign", "mileposts": "sign", "merges": "sign", "speeds": "sign", "dirs": "sign", "rsigns": "sign",
            "autobahn": "sign", "road": "road", "walk": "sidewalk", "puddle": "puddle", "bank": "snowbank",
            "bldcol": "collision", "walkcol": "collision", "railcol": "collision", "railcol2": "collision",
-           "railcol3": "collision", "buscol": "collision"}
-NUMBERED = re.compile(r"(deckCol|cliffCol|cliffStrip|cliff)\d*")
-NUMBERED_KIND = {"deckCol": "collision", "cliffCol": "collision", "cliffStrip": "cliff", "cliff": "cliff"}
+            "railcol3": "collision", "buscol": "collision",
+            "boundary": "fence", "boundary2": "fence", "boundary3": "fence", "boundary4": "fence",
+            "hedge": "hedge", "hedge2": "hedge", "hedge3": "hedge", "hedge4": "hedge",
+            "hedgeStock": "hedge", "hedgeStock2": "hedge", "hedgeStock3": "hedge", "hedgeStock4": "hedge"}
+NUMBERED = re.compile(r"(deckCol|railcolS|railcolX|cliffCol|cliffStrip|cliff)\d*")
+NUMBERED_KIND = {"deckCol": "collision", "railcolS": "collision", "railcolX": "collision", "cliffCol": "collision", "cliffStrip": "cliff", "cliff": "cliff"}
 FAR_KINDS = {"bldfar": "F", "bldsky": "S", "brfar": "B", "bldpack": "P", "bldhz": "H"}
 FAR_KIND_OF = {"F": "far building", "P": "far building", "S": "skyline", "H": "skyline", "B": "far bridge"}
 # what a road tile lists for the mod to place that has no shape in the message: said, not drawn (left_out)
@@ -144,9 +147,9 @@ class Capture:
 
 class Shape:
     """A decoded .cdae's drawn triangles: positions (n, 3) float32, tris (m, 3) counter-clockwise, tri_mat (m,) into
-    materials (names, -1: none), uv (n, 2) or None, colors (n, 4) uint8 or None; lods: triangles per detail level."""
+    materials (names, -1: none), uv and uv2 (n, 2) or None, colors (n, 4) uint8 or None; lods: triangles per detail level."""
 
-    __slots__ = ("pos", "tris", "tri_mat", "materials", "uv", "colors", "lods", "bad_index", "bad_pos")
+    __slots__ = ("pos", "tris", "tri_mat", "materials", "uv", "uv2", "colors", "lods", "bad_index", "bad_pos")
 
     @property
     def bounds(self):
@@ -159,6 +162,7 @@ def decode_shape(data):
     s = cdae.decode(data)
     objects = np.frombuffer(s["objects"][2], "<i4").reshape(s["objects"][0], -1)
     pos, tris, mats, uvs, cols, lods, nv = [], [], [], [], [], collections.Counter(), 0
+    uv2s = []
     out = Shape()
     out.bad_index = out.bad_pos = 0
     drawn, collision = [], []
@@ -185,6 +189,7 @@ def decode_shape(data):
                                 np.int32))
         pos.append(v)
         uvs.append(np.frombuffer(m["tverts"][2], "<f4").reshape(-1, 2) if m["tverts"][0] == n else None)
+        uv2s.append(np.frombuffer(m["tverts2"][2], "<f4").reshape(-1, 2) if m["tverts2"][0] == n else None)
         cols.append(np.frombuffer(m["colors"][2], "u1").reshape(-1, 4) if m["colors"][0] == n else None)
         nv += n
     out.pos = np.concatenate(pos) if pos else np.zeros((0, 3), "f4")
@@ -198,6 +203,7 @@ def decode_shape(data):
         out.pos = np.where(finite[:, None], out.pos, 0.0).astype("f4")
     out.materials = [m["name"] for m in s["materials"]]
     out.uv = _joined(uvs, pos, 2, "f4", 0)
+    out.uv2 = _joined(uv2s, pos, 2, "f4", 0)
     out.colors = _joined(cols, pos, 4, "u1", 255)
     out.lods = dict(sorted(lods.items()))
     return out
@@ -367,6 +373,7 @@ class Block:
         self.materials = [x[0] if isinstance(x, list) else x for x in tr.get("materials") or []]
         self.graded = m["type"] != "anchor_ready"
         self.cap, self.blob, self.ter = cap, files.get(tr.get("heightmap")), files.get(tr.get("ter"))
+        self.cut_banks = files.get(tr.get("cutBanks"))
         self.n = int(tr.get("size") or 1024)
 
     @functools.cached_property
@@ -394,6 +401,26 @@ class Block:
         except (OSError, ValueError):
             return None
         return layers == TER_HOLE if self.z is not None and layers.shape == self.z.shape else None
+
+    @functools.cached_property
+    def ground(self):
+        """(n, n) of the ground material's index in self.materials, for the square north-east of a sample; None if it was not
+        told. From the engine's terrain file, else from the masks, one a material."""
+        from PIL import Image
+        try:
+            if self.ter:
+                data = self.cap.blob(self.ter)
+                n = int.from_bytes(data[1:5], "little")
+                return np.frombuffer(data, "u1", n * n, 5 + 2 * n * n).reshape(n, n)
+            if self.layers and all(self.layers):
+                masks = []
+                for blob in self.layers:
+                    with Image.open(self.cap.blob_path(blob)) as im:
+                        masks.append(np.asarray(im.convert("L")))
+                return np.argmax(masks, 0)[::-1].astype(np.uint8)
+        except (OSError, ValueError):
+            pass
+        return None
 
     @functools.cached_property
     def opened(self):
@@ -438,6 +465,7 @@ class Scene:
         self.anchors, self.aid = {}, None       # aid -> (lat, lon)
         self.ground_z = None
         self.objs, self.rows, self.block = [], [], None
+        self.rail_routes = {}                   # {road tile: (its railRoutes, frame, pivot)} (solid railway rails)
         self.water, self.rivers, self.swaps_waiting, self.boxes = [], [], [], {}
         self.left_out = collections.Counter()   # {what: how many}: sent to be shown, not drawn by this tool
         self.pose, self.near_visual, self.covered = None, "detail", 0
@@ -674,6 +702,12 @@ class Scene:
             if isinstance(data.get(what), list) and data[what]:
                 self.left_out[n] += len(data[what])
 
+    def rail_piece(self, key, what):
+        """[(junction, side)] a tile's switch rail is solid for (railparts.lua), or None (another part)."""
+        got = self.rail_routes.get(key)
+        k = int(what[8:]) - 1 if got and what.startswith("railcolS") else -1
+        return got[0]["pieces"][k] if 0 <= k < len(got[0]["pieces"]) else None
+
     def _road(self, key, r):
         at = r["at"]
         data = self.cap.json_of(at[1]) or {}
@@ -681,7 +715,7 @@ class Scene:
         slots = at[1]["m"].get("slots") or {}
         pivots = []
         for what, e in parts_of(data).items():
-            if not what.startswith("deckCol"):          # (the deck once, not its pieces too)
+            if not what.startswith(("deckCol", "railcolS", "railcolX")):       # (the deck once, not its pieces too)
                 pivots.append(float(e.get("pivot") or 0.0))
             blob, where = self._file(at[1], e["shape"], slots.get(what)), at
             path, erec, slot = r["exact"].get(what) or (None, None, None)
@@ -691,6 +725,8 @@ class Scene:
                     blob, where = got, erec
             self._add(f"roads:{key}:{what}", part_kind(what), blob, src, e["pos"], e.get("pivot"), where, key, what)
         pivot = sum(pivots) / len(pivots) if pivots else 0.0
+        if isinstance(data.get("railRoutes"), dict) and src is not None:
+            self.rail_routes[key] = (data["railRoutes"], src, pivot)
         self._props(key, data, src, pivot, at, key)
         for n, e in enumerate(data.get("b3dmr") or []):         # (3D models from 3dmr.eu)
             blob = (at[1].get("f") or {}).get(e.get("shape")) if isinstance(e, dict) else None

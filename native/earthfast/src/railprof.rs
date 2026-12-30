@@ -390,6 +390,11 @@ fn ray_dirs(xy: &[[f64; 2]]) -> [Option<([f64; 2], [f64; 2])>; 2] {
     [one(xy[0], xy[1]), one(xy[k - 1], xy[k - 2])]
 }
 
+/// m a bridge's end may be raised to the track's level beyond it where the track lies at that level past both ends
+/// (APPROACH_RAISE_MAX_M else): a deep cutting. The track over Interstate 71 in Columbus runs at 254.5 m either side of
+/// it and the cutting's floor is 8.4 m lower: past the 8 m the deck went down into the road (GitHub #1761).
+const CUT_RAISE_MAX_M: f64 = 16.0;
+
 const GROUND: u8 = 0;
 const BRIDGE: u8 = 1;
 const TUNNEL: u8 = 2;
@@ -557,6 +562,8 @@ fn profile(parts: &Parts, kinds: &[u8], grades: &[f64], zg_all: &[f64], base: &[
         let grade = grades[p];
         let rays = ray_dirs(parts.xy(p));
         let ends = [edges[p].0, edges[p].1];
+        let mut levels: [Option<(f64, f64)>; 2] = [None; 2];
+        let mut deep = [false; 2];
         for (e, ray) in rays.iter().enumerate() {
             if ray.is_none() {
                 continue;
@@ -584,15 +591,31 @@ fn profile(parts: &Parts, kinds: &[u8], grades: &[f64], zg_all: &[f64], base: &[
                     if hi - lo <= lim {
                         let lv = np_median(seg);
                         let rise = lv - z[0];
-                        if c.amin <= rise && rise <= c.araise {
+                        if c.amin <= rise && rise <= CUT_RAISE_MAX_M {
                             got = Some((lv, d[i]));
+                            deep[e] = rise > c.araise;
                         }
                         break;
                     }
                     i += 1;
                 }
             }
-            if let Some(g) = got {
+            levels[e] = got;
+        }
+        // (an end raised by more than araise: only where the track lies as high past the other end)
+        if deep[0] || deep[1] {
+            let across = match levels {
+                [Some(a), Some(b)] => (a.0 - b.0).abs() <= grade * (edges[p].2[edges[p].2.len() - 1] + a.1 + b.1) + c.tol,
+                _ => false,
+            };
+            for e in 0..2 {
+                if deep[e] && !across {
+                    levels[e] = None;
+                }
+            }
+        }
+        for e in 0..2 {
+            if let Some(g) = levels[e] {
                 let node = ends[e];
                 if g.0 > level[node].map_or(f64::NEG_INFINITY, |l| l.0) {
                     level[node] = Some(g);
@@ -797,6 +820,388 @@ fn profile(parts: &Parts, kinds: &[u8], grades: &[f64], zg_all: &[f64], base: &[
     Ok((zb, alias))
 }
 
+/// One road under a deck: the deck's part, the arc along it where the road crosses, how far either side of that the road
+/// reaches, and the road's points at the crossing and `out` m along it either way.
+struct Over {
+    part: usize,
+    arc: f64,
+    reach: f64,
+    at: [[f64; 2]; 3],
+}
+
+/// The road crossed almost along the track reaches under it a long way: the least sine its reach is taken with.
+const OVER_SIN_MIN: f64 = 0.25;
+
+/// The point of line w `out` m on from the point p of its segment k, on along it (or back); its end where it ends sooner.
+fn along(w: &[[f64; 2]], k: usize, p: [f64; 2], out: f64, back: bool) -> [f64; 2] {
+    let (mut at, mut left) = (p, out);
+    let mut j = if back { k as i64 } else { k as i64 + 1 };
+    while j >= 0 && (j as usize) < w.len() {
+        let q = w[j as usize];
+        let d = (q[0] - at[0]).dhypot(q[1] - at[1]);
+        if d >= left {
+            let t = if d > 0.0 { left / d } else { 0.0 };
+            return [at[0] + (q[0] - at[0]) * t, at[1] + (q[1] - at[1]) * t];
+        }
+        left -= d;
+        at = q;
+        j += if back { -1 } else { 1 };
+    }
+    at
+}
+
+/// Every crossing of a bridge part with a road (line, half width), by part, then road, then along the part.
+fn overs(parts: &Parts, kinds: &[u8], roads: &Parts, half: &[f64], margin: f64, out: f64) -> Vec<Over> {
+    let boxed = |l: &[[f64; 2]]| l.iter().fold([f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY],
+                                               |b, p| [b[0].min(p[0]), b[1].min(p[1]), b[2].max(p[0]), b[3].max(p[1])]);
+    let meet = |a: &[f64; 4], b: &[f64; 4]| a[0] <= b[2] && b[0] <= a[2] && a[1] <= b[3] && b[1] <= a[3];
+    let boxes: Vec<[f64; 4]> = (0..roads.n()).map(|r| boxed(roads.xy(r))).collect();
+    let mut got = Vec::new();
+    for p in (0..parts.n()).filter(|&p| kinds[p] == BRIDGE) {
+        let xy = parts.xy(p);
+        let pb = boxed(xy);
+        for r in (0..roads.n()).filter(|&r| meet(&boxes[r], &pb)) {
+            let w = roads.xy(r);
+            let near: Vec<usize> = (1..w.len()).filter(|&j| meet(&boxed(&w[j - 1..=j]), &pb)).collect();
+            let mut s = 0.0f64;
+            for i in 1..xy.len() {
+                let (a, b) = (xy[i - 1], xy[i]);
+                let u = [b[0] - a[0], b[1] - a[1]];
+                let lu = u[0].dhypot(u[1]);
+                for &j in &near {
+                    let (c, d) = (w[j - 1], w[j]);
+                    let v = [d[0] - c[0], d[1] - c[1]];
+                    let den = u[0] * v[1] - u[1] * v[0];
+                    let lv = v[0].dhypot(v[1]);
+                    if den == 0.0 || lu == 0.0 || lv == 0.0 {
+                        continue;
+                    }
+                    let e = [c[0] - a[0], c[1] - a[1]];
+                    let (t, q) = ((e[0] * v[1] - e[1] * v[0]) / den, (e[0] * u[1] - e[1] * u[0]) / den);
+                    // (half open, so a crossing at a vertex is one)
+                    if !((0.0..1.0).contains(&t) && (0.0..1.0).contains(&q)) {
+                        continue;
+                    }
+                    let sin = den.abs() / (lu * lv);
+                    let at = [c[0] + v[0] * q, c[1] + v[1] * q];
+                    got.push(Over { part: p, arc: s + lu * t,
+                                    reach: (half[r] + margin) / if sin > OVER_SIN_MIN { sin } else { OVER_SIN_MIN },
+                                    at: [at, along(w, j - 1, at, out, true), along(w, j - 1, at, out, false)] });
+                }
+                s += lu;
+            }
+        }
+    }
+    got
+}
+
+/// A deck z (at arcs s) risen over the roads under it ((arc, reach, the bed height that clears it)) as far as its grade
+/// allows from its two ends, which stay where they are: the track beyond it is not moved. A 1.1 km viaduct laid straight
+/// between its ends' ground lay 1.5 m over a motorway in the middle of it (GitHub #1789); an 8 m culvert's deck rises
+/// 8 cm at most.
+fn room(s: &[f64], z: &[f64], over: &[(f64, f64, f64)], grade: f64) -> Vec<f64> {
+    let n = z.len();
+    if n < 3 || over.is_empty() {
+        return z.to_vec();
+    }
+    let last = s[n - 1];
+    let req: Vec<f64> = (0..n).map(|i| {
+        let need = over.iter().filter(|o| (s[i] - o.0).abs() <= o.1 && o.2.is_finite())
+            .fold(f64::NEG_INFINITY, |m, o| if o.2 > m { o.2 } else { m });
+        let (up, down) = (z[0] + grade * s[i], z[n - 1] + grade * (last - s[i]));
+        let most = if up < down { up } else { down };
+        let v = if need < most { need } else { most };
+        if v > z[i] { v } else { z[i] }
+    }).collect();
+    envelope(s, &req, grade)
+}
+
+fn roads_of(way_xy: &PyReadonlyArray2<'_, f64>, way_off: &PyReadonlyArray1<'_, i64>, half: &[f64]) -> PyResult<Parts> {
+    let ways = Parts::of(way_xy, way_off, "rail_over_roads")?;
+    if half.len() != ways.n() {
+        return Err(PyValueError::new_err("rail_over_roads: one half width per road"));
+    }
+    Ok(ways)
+}
+
+/// The roads crossed by the bridge parts (kinds) of the rail parts xy / off: (part, arc, reach, road) columns and the
+/// points (3 a crossing, (3 m, 2)) whose ground says how high the road lies: rail_deck_room's.
+#[pyfunction]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub fn rail_over_roads<'py>(py: Python<'py>, xy: PyReadonlyArray2<'py, f64>, off: PyReadonlyArray1<'py, i64>,
+                            kinds: Vec<Bound<'py, PyAny>>, way_xy: PyReadonlyArray2<'py, f64>,
+                            way_off: PyReadonlyArray1<'py, i64>, half: Vec<f64>, margin: f64, out: f64)
+                            -> PyResult<(Vec<usize>, Vec<f64>, Vec<f64>, Bound<'py, PyArray2<f64>>)> {
+    let parts = Parts::of(&xy, &off, "rail_over_roads")?;
+    let ways = roads_of(&way_xy, &way_off, &half)?;
+    if kinds.len() != parts.n() {
+        return Err(PyValueError::new_err("rail_over_roads: one kind per part"));
+    }
+    let kc: Vec<u8> = kinds.iter().map(kind_of).collect();
+    let got = py.detach(|| overs(&parts, &kc, &ways, &half, margin, out));
+    let pts: Vec<f64> = got.iter().flat_map(|o| o.at.iter().flat_map(|p| [p[0], p[1]])).collect();
+    let pts = numpy::ndarray::Array2::from_shape_vec((3 * got.len(), 2), pts)
+        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+    Ok((got.iter().map(|o| o.part).collect(), got.iter().map(|o| o.arc).collect(), got.iter().map(|o| o.reach).collect(),
+        pts.into_pyarray(py)))
+}
+
+/// Per point (n, 2) the lowest of vals over the lines (end to end as xy / off, 2 points or more) that pass within near
+/// m of it, inf where none does: railways.limit_near asked for every point and line at once, its distances to the bit
+/// (roads._seg_dist). A long elevated railway asked 54 s of single calls at Chicago, under a profiler.
+fn lowest(pts: &[[f64; 2]], lines: &Parts, vals: &[f64], near: f64) -> Vec<f64> {
+    let boxes: Vec<[f64; 4]> = (0..lines.n()).map(|i| lines.xy(i).iter().fold(
+        [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY],
+        |b, v| [b[0].min(v[0]), b[1].min(v[1]), b[2].max(v[0]), b[3].max(v[1])])).collect();
+    let reach = near + 1.0;     // (well past what the distance's rounding could move)
+    pts.iter().map(|p| {
+        let mut out = f64::INFINITY;
+        for (i, b) in boxes.iter().enumerate() {
+            if !(vals[i] < out) || p[0] < b[0] - reach || p[0] > b[2] + reach || p[1] < b[1] - reach || p[1] > b[3] + reach {
+                continue;
+            }
+            let on = lines.xy(i).windows(2).any(|w| {
+                let (a, ab) = (w[0], [w[1][0] - w[0][0], w[1][1] - w[0][1]]);
+                let l2 = (ab[0] * ab[0] + ab[1] * ab[1]).max(1e-12);
+                let t = (((p[0] - a[0]) * ab[0] + (p[1] - a[1]) * ab[1]) / l2).max(0.0).min(1.0);
+                (p[0] - (a[0] + t * ab[0])).dhypot(p[1] - (a[1] + t * ab[1])) <= near
+            });
+            if on { out = vals[i]; }
+        }
+        out
+    }).collect()
+}
+
+/// lowest, for Python.
+#[pyfunction]
+pub fn rail_lowest_limits(py: Python<'_>, pts: PyReadonlyArray2<'_, f64>, xy: PyReadonlyArray2<'_, f64>,
+                          off: PyReadonlyArray1<'_, i64>, vals: Vec<f64>, near: f64) -> PyResult<Vec<f64>> {
+    let lines = Parts::of(&xy, &off, "rail_lowest_limits")?;
+    if pts.as_array().ncols() != 2 || vals.len() != lines.n() || !(near >= 0.0) {
+        return Err(PyValueError::new_err("rail_lowest_limits: the columns do not fit together"));
+    }
+    let p: Vec<[f64; 2]> = pts.as_array().rows().into_iter().map(|r| [r[0], r[1]]).collect();
+    Ok(py.detach(|| lowest(&p, &lines, &vals, near)))
+}
+
+/// A deck part that leaves another deck (a switch on a viaduct): its end lies this near the other's line, farther than
+/// SWITCH_INTERIOR_M from the other's own ends (railprofile.JOIN_INTERIOR_M: the same for tracks on the ground), and runs
+/// along it there (the cosine between the two): no track that only starts under it. (The rounding of a bend moves a line off
+/// its switch, 3.2 m in Jersey City. The shorter bridge of two tracks side by side is as near, but its track goes on.)
+const SWITCH_M: f64 = 3.6;
+const SWITCH_INTERIOR_M: f64 = 3.0;
+const SWITCH_COS: f64 = 0.9;
+/// m two ends of tracks may lie apart to be one joint.
+const JOINT_M: f64 = 0.5;
+
+/// The arc and distance of the point p on the line xy (arcs s), and the line's direction there.
+fn on_line(p: [f64; 2], xy: &[[f64; 2]], s: &[f64]) -> (f64, f64, [f64; 2]) {
+    let mut best = (0.0, f64::INFINITY, [0.0, 0.0]);
+    for i in 0..xy.len().saturating_sub(1) {
+        let (a, l) = (xy[i], s[i + 1] - s[i]);
+        if !(l > 1e-9) { continue; }
+        let u = [(xy[i + 1][0] - a[0]) / l, (xy[i + 1][1] - a[1]) / l];
+        let t = ((p[0] - a[0]) * u[0] + (p[1] - a[1]) * u[1]).max(0.0).min(l);
+        let d = (p[0] - a[0] - t * u[0]).dhypot(p[1] - a[1] - t * u[1]);
+        if d < best.1 { best = (s[i] + t, d, u); }
+    }
+    best
+}
+
+/// The height at arc x of z at arcs s.
+fn at_arc(s: &[f64], z: &[f64], x: f64) -> f64 {
+    let k = s.partition_point(|&v| v < x).max(1).min(s.len() - 1);
+    let l = s[k] - s[k - 1];
+    let t = if l > 1e-9 { ((x - s[k - 1]) / l).max(0.0).min(1.0) } else { 0.0 };
+    z[k - 1] + t * (z[k] - z[k - 1])
+}
+
+/// The beds z of the short decks that leave a longer one (SWITCH_*) and of the decks joined to those end to end, each such
+/// group solved as one: at the longer deck's height where they leave it, at their own z (the ground's) where a track or
+/// nothing goes on, free at the joints between them, over the roads under them (over: per part room's) as far as their
+/// grades allow; never lower than z. Each was lifted between its own two ends, taken for abutments: the branches of a light
+/// rail viaduct in Jersey City began at the ground beside it and lay 1.3 m over a street.
+fn branches(parts: &Parts, z: &mut [f64], decks: &[bool], over: &BTreeMap<usize, Vec<(f64, f64, f64)>>, grades: &[f64]) {
+    let n = parts.n();
+    let arcs: Vec<Vec<f64>> = (0..n).map(|p| {
+        let mut s = vec![0.0f64];
+        for w in parts.xy(p).windows(2) { s.push(s[s.len() - 1] + (w[1][0] - w[0][0]).dhypot(w[1][1] - w[0][1])); }
+        s
+    }).collect();
+    let len = |p: usize| arcs[p][arcs[p].len() - 1];
+    let deck = |p: usize| decks[p] && parts.xy(p).len() >= 3;
+    let end = |p: usize, e: usize| { let v = parts.xy(p); let k = v.len() - 1; if e == 0 { (v[0], v[1.min(k)]) } else { (v[k], v[k.saturating_sub(1)]) } };
+    let near = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).dhypot(a[1] - b[1]) <= JOINT_M;
+    // (per part and end the height and the length of the longer deck it leaves, and that deck)
+    let leaves = |z: &[f64], p: usize, e: usize| -> Option<(f64, f64, usize)> {
+        let (a, b) = end(p, e);
+        let l = (a[0] - b[0]).dhypot(a[1] - b[1]);
+        if (0..n).any(|q| !decks[q] && (0..2).any(|f| near(a, end(q, f).0))) { return None; }       // (its track goes on)
+        let mut got: Option<(f64, f64, f64, usize)> = None;
+        for q in (0..n).filter(|&q| q != p && deck(q) && len(q) > len(p)) {
+            let (x, d, u) = on_line(a, parts.xy(q), &arcs[q]);
+            let c = ((a[0] - b[0]) * u[0] + (a[1] - b[1]) * u[1]).abs();
+            if d <= SWITCH_M && x > SWITCH_INTERIOR_M && x < len(q) - SWITCH_INTERIOR_M && c >= SWITCH_COS * l {
+                let h = at_arc(&arcs[q], &z[parts.off[q]..parts.off[q + 1]], x);
+                // (the nearest; of two as near the higher, whatever their order)
+                if got.is_none_or(|g| d < g.0 || (d == g.0 && h > g.1)) { got = Some((d, h, len(q), q)); }
+            }
+        }
+        got.map(|g| (g.1, g.2, g.3))
+    };
+    let mut left: Vec<bool> = (0..n).map(deck).collect();
+    // (the branches of the longest deck first, but none before a branch it leaves: that one's own branches leave it at its
+    // new height, and a group's size is the same whichever of its decks comes first)
+    let mut firsts: Vec<(f64, usize, Vec<usize>)> = (0..n).filter(|&p| deck(p)).filter_map(|p| {
+        let of = [leaves(z, p, 0), leaves(z, p, 1)];
+        let main = of.iter().flatten().fold(0.0f64, |m, o| m.max(o.1));
+        (main > 0.0).then(|| (main, p, of.iter().flatten().map(|o| o.2).collect()))
+    }).collect();
+    firsts.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+    while !firsts.is_empty() {
+        let waits = |f: &(f64, usize, Vec<usize>)| f.2.iter().any(|&q| left[q] && firsts.iter().any(|g| g.1 == q));
+        let next = firsts.iter().position(|f| !waits(f)).unwrap_or(0);
+        let (main, first, _) = firsts.remove(next);
+        if !left[first] { continue; }
+        // the group: the decks joined to this one end to end, shorter than the one it leaves
+        let mut group = vec![first];
+        left[first] = false;
+        let mut k = 0;
+        while k < group.len() {
+            let p = group[k];
+            k += 1;
+            for q in 0..n {
+                if left[q] && len(q) < main && (0..2).any(|e| (0..2).any(|f| near(end(p, e).0, end(q, f).0))) {
+                    left[q] = false;
+                    group.push(q);
+                }
+            }
+        }
+        group.sort_unstable();
+        let on: Vec<[Option<(f64, f64, usize)>; 2]> = group.iter().map(|&p| [leaves(z, p, 0), leaves(z, p, 1)]).collect();
+        let mut start = Vec::new();
+        let mut size = 0;
+        for &p in &group { start.push(size); size += arcs[p].len(); }
+        let mut adj: Vec<Vec<(usize, f64)>> = vec![Vec::new(); size];
+        for (&p, &o) in group.iter().zip(&start) {
+            for i in 1..arcs[p].len() {
+                let w = grades[p] * (arcs[p][i] - arcs[p][i - 1]);
+                adj[o + i - 1].push((o + i, w));
+                adj[o + i].push((o + i - 1, w));
+            }
+        }
+        let node = |g: usize, e: usize| if e == 0 { start[g] } else { start[g] + arcs[group[g]].len() - 1 };
+        let mut held: Vec<(usize, f64)> = Vec::new();       // the ends whose height is given
+        for (g, &p) in group.iter().enumerate() {
+            for e in 0..2 {
+                let a = end(p, e).0;
+                let mut free = false;
+                for (h, &q) in group.iter().enumerate() {
+                    for f in 0..2 {
+                        if (h, f) != (g, e) && near(a, end(q, f).0) {
+                            adj[node(g, e)].push((node(h, f), 0.0));
+                            free = true;
+                        }
+                    }
+                }
+                // (a track that goes on there beside the group's: its height is the ground's)
+                let track = (0..n).any(|q| !group.contains(&q) && (0..2).any(|f| near(a, end(q, f).0)));
+                if let Some((v, ..)) = on[g][e] {
+                    held.push((node(g, e), v));
+                } else if !free || track {
+                    held.push((node(g, e), z[parts.off[p] + if e == 0 { 0 } else { arcs[p].len() - 1 }]));
+                }
+            }
+        }
+        // (steeper only where two of the ends ask it, on the way between them; twice, for a way round that is the shorter then)
+        for _ in 0..2 {
+            let from: Vec<Vec<f64>> = held.iter().map(|&(a, _)| dijkstra(&adj, &[(a, 0.0)])).collect();
+            let mut by: Vec<Vec<f64>> = adj.iter().map(|v| vec![1.0; v.len()]).collect();
+            for (i, &(_, za)) in held.iter().enumerate() {
+                for (j, &(b, zb)) in held.iter().enumerate() {
+                    let d = from[i][b];
+                    let r = (zb - za).abs() / d;
+                    if !(d > 1e-6 && d.is_finite() && r > 1.0) { continue; }
+                    for (u, v) in adj.iter().enumerate() {
+                        for (k, &(to, w)) in v.iter().enumerate() {
+                            if (from[i][u] + w + from[j][to] - d).abs() < 1e-9 && r > by[u][k] { by[u][k] = r; }
+                        }
+                    }
+                }
+            }
+            for (v, f) in adj.iter_mut().zip(&by) { for (e, f) in v.iter_mut().zip(f) { e.1 *= f; } }
+        }
+        let most = dijkstra(&adj, &held);
+        let mut seeds: Vec<(usize, f64)> = Vec::new();
+        for (&p, &o) in group.iter().zip(&start) {
+            for (i, &x) in arcs[p].iter().enumerate() {
+                let own = z[parts.off[p] + i];
+                let need = over.get(&p).map_or(f64::NEG_INFINITY, |v| v.iter()
+                    .filter(|r| (x - r.0).abs() <= r.1 && r.2.is_finite()).fold(f64::NEG_INFINITY, |m, r| if r.2 > m { r.2 } else { m }));
+                let want = if need > own { need } else { own };
+                seeds.push((o + i, -(if want < most[o + i] { want } else { most[o + i] })));
+            }
+        }
+        for &(a, v) in &held { seeds.push((a, -v)); }
+        let low = dijkstra(&adj, &seeds);
+        for (&p, &o) in group.iter().zip(&start) {
+            for i in 0..arcs[p].len() {
+                let v = &mut z[parts.off[p] + i];
+                if -low[o + i] > *v { *v = -low[o + i]; }
+            }
+        }
+    }
+}
+
+/// The beds zb (end to end as xy / off) with each deck risen over the roads under it (room). part, arc, reach:
+/// rail_over_roads' columns; road_z: the ground at its points; need: m from each road to the bed over it.
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+pub fn rail_deck_room<'py>(py: Python<'py>, xy: PyReadonlyArray2<'py, f64>, off: PyReadonlyArray1<'py, i64>,
+                           zb: PyReadonlyArray1<'py, f64>, part: Vec<usize>, arc: Vec<f64>, reach: Vec<f64>,
+                           road_z: PyReadonlyArray1<'py, f64>, need: Vec<f64>, grades: Vec<f64>)
+                           -> PyResult<Bound<'py, PyArray1<f64>>> {
+    rail_deck_rooms(py, xy, off, zb, part, arc, reach, road_z, need, grades, Vec::new())
+}
+
+/// rail_deck_room, and the decks (per part: a bridge) that leave a longer one risen with it (branches).
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+pub fn rail_deck_rooms<'py>(py: Python<'py>, xy: PyReadonlyArray2<'py, f64>, off: PyReadonlyArray1<'py, i64>,
+                           zb: PyReadonlyArray1<'py, f64>, part: Vec<usize>, arc: Vec<f64>, reach: Vec<f64>,
+                           road_z: PyReadonlyArray1<'py, f64>, need: Vec<f64>, grades: Vec<f64>,
+                            decks: Vec<bool>)
+                           -> PyResult<Bound<'py, PyArray1<f64>>> {
+    let parts = Parts::of(&xy, &off, "rail_deck_room")?;
+    let mut z: Vec<f64> = zb.as_array().iter().copied().collect();
+    let rz: Vec<f64> = road_z.as_array().iter().copied().collect();
+    let m = part.len();
+    if z.len() != parts.pts.len() || grades.len() != parts.n() || arc.len() != m || reach.len() != m || need.len() != m
+        || rz.len() != 3 * m || !(decks.is_empty() || decks.len() == parts.n()) || part.iter().any(|&p| p >= parts.n()) {
+        return Err(PyValueError::new_err("rail_deck_room: the columns do not fit together"));
+    }
+    let mut by: BTreeMap<usize, Vec<(f64, f64, f64)>> = BTreeMap::new();
+    for k in 0..m {
+        // (a surface model holds the deck itself at the crossing: the road is no higher there than at both its sides)
+        let (at, a, b) = (rz[3 * k], rz[3 * k + 1], rz[3 * k + 2]);
+        let side = if a > b { a } else { b };
+        by.entry(part[k]).or_default().push((arc[k], reach[k], (if side < at { side } else { at }) + need[k]));
+    }
+    for (&p, over) in &by {
+        let (a, b) = (parts.off[p], parts.off[p + 1]);
+        let mut s = vec![0.0f64];
+        for w in parts.xy(p).windows(2) {
+            s.push(s[s.len() - 1] + (w[1][0] - w[0][0]).dhypot(w[1][1] - w[0][1]));
+        }
+        let lifted = room(&s, &z[a..b], over, grades[p]);
+        z[a..b].copy_from_slice(&lifted);
+    }
+    if !decks.is_empty() {
+        branches(&parts, &mut z, &decks, &by, &grades);
+    }
+    Ok(z.into_pyarray(py))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -812,5 +1217,120 @@ mod tests {
     fn pairwise_small() {
         assert_eq!(pairwise(&[1.0, 2.0, 3.0]), 6.0);
         assert!(!np_mean(&[-0.0]).is_sign_negative());
+    }
+
+    /// (Jersey City) A viaduct 6 m up in its middle, a crossover of two pieces leaving it there and a branch from the joint
+    /// of the two down to the ground 100 m on, all three over the ground (0 m) so far.
+    #[test]
+    fn a_branch_leaves_a_viaduct_at_its_height() {
+        let straight = |a: [f64; 2], b: [f64; 2], n: usize| -> Vec<[f64; 2]> {
+            (0..=n).map(|i| { let t = i as f64 / n as f64; [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])] }).collect()
+        };
+        let lines = [straight([-300.0, 0.0], [300.0, 0.0], 300), straight([-24.0, 0.5], [0.0, 3.0], 12),
+                     straight([0.0, 3.0], [130.0, 60.0], 60), straight([0.0, 3.0], [140.0, 30.0], 60)];
+        let mut off = vec![0];
+        for l in &lines { off.push(off[off.len() - 1] + l.len()); }
+        let parts = Parts { pts: lines.concat(), off: off.clone() };
+        let mut base = vec![0.0; off[4]];
+        for (i, v) in base[..off[1]].iter_mut().enumerate() { *v = (6.0 - 0.05 * ((i as f64 * 2.0 - 300.0).abs() - 40.0).max(0.0)).max(0.0); }
+        let over = BTreeMap::from([(3usize, vec![(40.0, 8.0, 5.0)])]);
+        let run = |decks: &[bool]| { let mut z = base.clone(); branches(&parts, &mut z, decks, &over, &[0.05; 4]); z };
+        let z = run(&[true; 4]);
+        let part = |p: usize| &z[off[p]..off[p + 1]];
+        assert_eq!(part(0), &base[..off[1]], "the viaduct stays");
+        assert!((part(1)[0] - 6.0).abs() < 1e-9, "the crossover leaves at its height: {}", part(1)[0]);
+        assert_eq!((part(1)[12], part(2)[0]), (part(3)[0], part(3)[0]), "one height at the joint");
+        assert!(part(3)[0] > 4.7, "{:?}", part(3));
+        assert!(part(3)[60].abs() < 1e-9 && part(2)[60].abs() < 1e-9, "the ground's where they come down");
+        let last = part(3).windows(2).fold(0.0f64, |m, w| m.max((w[1] - w[0]).abs()));
+        assert!(last < 0.13, "no step: {last} {:?}", part(3));
+        assert!(part(3)[18] > 3.0, "over the street: {}", part(3)[18]);
+        // (the shorter bridge of a track beside the viaduct, its track going on at both ends, keeps its own height)
+        let twin = [lines[0].clone(), straight([-50.0, 3.5], [50.0, 3.5], 50), straight([50.0, 3.5], [90.0, 3.5], 20),
+                    straight([-90.0, 3.5], [-50.0, 3.5], 20)];
+        let mut o2 = vec![0];
+        for l in &twin { o2.push(o2[o2.len() - 1] + l.len()); }
+        let two = Parts { pts: twin.concat(), off: o2.clone() };
+        let mut flat = vec![0.0; o2[4]];
+        flat[..off[1]].copy_from_slice(&base[..off[1]]);
+        let kept = flat.clone();
+        branches(&two, &mut flat, &[true, true, false, false], &BTreeMap::new(), &[0.05; 4]);
+        assert_eq!(flat, kept, "a bridge beside it");
+        assert_eq!(run(&[true, false, false, false]), base, "tracks on the ground are not decks");
+        assert_eq!(run(&[false, true, true, true]), base, "nor is there anything to leave");
+    }
+
+    /// A branch that leaves a branch in its middle goes with it, and what comes out does not depend on the order of the parts.
+    #[test]
+    fn a_branch_of_a_branch_goes_with_it() {
+        let straight = |a: [f64; 2], b: [f64; 2], n: usize| -> Vec<[f64; 2]> {
+            (0..=n).map(|i| { let t = i as f64 / n as f64; [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])] }).collect()
+        };
+        // (0: the viaduct, 6 m up; 1: leaves it; 2: leaves 1 half way)
+        let lines = [straight([-300.0, 0.0], [300.0, 0.0], 300), straight([0.0, 0.0], [240.0, 40.0], 120),
+                     straight([120.0, 20.0], [220.0, 50.0], 50)];
+        let run = |order: [usize; 3]| {
+            let mut off = vec![0];
+            for &p in &order { off.push(off[off.len() - 1] + lines[p].len()); }
+            let parts = Parts { pts: order.iter().flat_map(|&p| lines[p].clone()).collect(), off: off.clone() };
+            let mut z: Vec<f64> = order.iter().flat_map(|&p| vec![if p == 0 { 6.0 } else { 0.0 }; lines[p].len()]).collect();
+            branches(&parts, &mut z, &[true; 3], &BTreeMap::new(), &[0.02; 3]);
+            let of = |p: usize| { let k = order.iter().position(|&q| q == p).unwrap(); z[off[k]..off[k + 1]].to_vec() };
+            [of(0), of(1), of(2)]
+        };
+        let z = run([0, 1, 2]);
+        assert!((z[1][0] - 6.0).abs() < 1e-9 && z[1][60] > 0.5, "{:?}", z[1]);
+        assert!((z[2][0] - z[1][60]).abs() < 0.05, "one height where the second leaves the first: {} {}", z[2][0], z[1][60]);
+        for o in [[0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]] { assert_eq!(run(o), z, "{o:?}"); }
+    }
+
+    /// A crossover from a long viaduct into a branch of a shorter one waits for that branch.
+    #[test]
+    fn a_crossover_waits_for_the_branch_it_leaves() {
+        let straight = |a: [f64; 2], b: [f64; 2], n: usize| -> Vec<[f64; 2]> {
+            (0..=n).map(|i| { let t = i as f64 / n as f64; [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])] }).collect()
+        };
+        // (600 m at 0 m; 400 m, 6 m up; the branch of the second; the crossover between the first and that branch)
+        let lines = [straight([-300.0, 60.0], [300.0, 60.0], 300), straight([-200.0, 0.0], [200.0, 0.0], 200),
+                     straight([0.0, 0.0], [240.0, 30.0], 120), straight([120.0, 15.0], [250.0, 60.0], 65)];
+        let mut off = vec![0];
+        for l in &lines { off.push(off[off.len() - 1] + l.len()); }
+        let parts = Parts { pts: lines.concat(), off: off.clone() };
+        let mut z = vec![0.0; off[4]];
+        for v in &mut z[off[1]..off[2]] { *v = 6.0; }
+        branches(&parts, &mut z, &[true; 4], &BTreeMap::new(), &[0.02; 4]);
+        assert!(z[off[2] + 60] > 0.5 && (z[off[3]] - z[off[2] + 60]).abs() < 0.05, "{} {}", z[off[2] + 60], z[off[3]]);
+    }
+
+    fn line(n: usize) -> Vec<f64> { (0..n).map(|i| 2.0 * i as f64).collect() }
+
+    #[test]
+    fn a_long_deck_clears_the_road_under_it() {
+        let s = line(301);
+        let z = room(&s, &vec![0.0; 301], &[(300.0, 15.0, 5.0)], 0.02);
+        assert_eq!((z[0], z[300]), (0.0, 0.0));
+        assert!(z[143..=157].iter().all(|&v| (v - 5.0).abs() < 1e-9), "{:?}", &z[140..160]);
+        assert!(z.windows(2).all(|w| (w[1] - w[0]).abs() <= 0.04 + 1e-9));
+    }
+
+    #[test]
+    fn a_short_deck_rises_no_more_than_its_grade_from_its_ends() {
+        let s = line(11);
+        let z = room(&s, &[0.0; 11], &[(10.0, 6.0, 5.8)], 0.02);
+        assert_eq!((z[0], z[10]), (0.0, 0.0));
+        assert!((z[5] - 0.2).abs() < 1e-9);
+        // clear already, and no road's height known: as it was
+        assert_eq!(room(&s, &[9.0; 11], &[(10.0, 6.0, 5.8)], 0.02), vec![9.0; 11]);
+        assert_eq!(room(&s, &[0.0; 11], &[(10.0, 6.0, f64::NAN)], 0.02), vec![0.0; 11]);
+    }
+
+    #[test]
+    fn crossings_are_found_once_with_the_road_beside_them() {
+        let parts = Parts { pts: vec![[0.0, 0.0], [50.0, 0.0], [100.0, 0.0], [0.0, 5.0], [100.0, 5.0]], off: vec![0, 3, 5] };
+        let ways = Parts { pts: vec![[50.0, -30.0], [50.0, 0.0], [50.0, 6.0]], off: vec![0, 3] };
+        let got = overs(&parts, &[BRIDGE, GROUND], &ways, &[4.0], 1.0, 12.0);
+        assert_eq!(got.len(), 1);
+        assert_eq!((got[0].part, got[0].arc, got[0].reach), (0, 50.0, 5.0));
+        assert_eq!(got[0].at, [[50.0, 0.0], [50.0, -12.0], [50.0, 6.0]]);
     }
 }

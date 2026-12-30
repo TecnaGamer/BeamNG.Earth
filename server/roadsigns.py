@@ -112,6 +112,16 @@ def is_crossing_with_markings(tags):
     if marks:
         return bool(marks & {"zebra", "ladder", "yes"})
     return t.get("crossing") in CROSSING_KINDS | {"traffic_signals"} or t.get("crossing_ref") == "zebra"
+def is_zebra_crossing(tags):
+    """Accept marked zebras with or without signals, including the older OSM crossing tags."""
+    t = _tags(tags)
+    if t.get("highway") != "crossing" or t.get("foot") == "no":
+        return False
+    marking = t.get("crossing:markings")
+    if marking and marking != "yes":
+        return isinstance(marking, str) and (marking == "zebra" or marking.startswith("zebra:"))
+    return (marking == "yes" or t.get("crossing_ref") == "zebra"
+            or t.get("crossing") in CROSSING_KINDS)
 
 
 def points(frame, cells, wanted):
@@ -133,10 +143,12 @@ def points(frame, cells, wanted):
 
 def crossings(frame, cells, reading=None):
     """(n, 2) of the marked crossings of infrastructure cells, in frame, each once: without signals, or with signals
-    too where the country's reading (sign_systems.json `crossings`) is all_marked."""
+    too where the country's reading (sign_systems.json `crossings`) is all_marked; zebra: the zebras alone, with signals or without."""
     if reading == "all_marked":
         test = is_crossing_with_markings
         return points(frame, cells, {"crossing": test, "traffic_signals": test})
+    if reading == "zebra":
+        return points(frame, cells, {"crossing": is_zebra_crossing})
     return points(frame, cells, {"crossing": is_marked_crossing})
 
 
@@ -315,14 +327,13 @@ def with_flags(rows, living, ring):
 
 def arrays(rows, box):
     """road_sign_place's road arrays of rows [(row, meta, flags)] near box (x0, y0, x1, y1; MARGIN_M round it)."""
-    x0, y0, x1, y1 = box
-    m = speedsigns.MARGIN_M
     ll, xy, off, meta, flags = [], [], [0], [], []
     con_at, con_id, con_off = [], [], [0]
     skip, skip_off = [], [0]
     ids = {}
-    for (line, pts, _m, cons, _lims, skips, *_zone), mt, fl in rows:      # (speedsigns rows: 7 fields since the zones)
-        if (pts[:, 0].max() < x0 - m or pts[:, 0].min() > x1 + m or pts[:, 1].max() < y0 - m or pts[:, 1].min() > y1 + m):
+    here = speedsigns.near([r[0][1] for r in rows], box, speedsigns.MARGIN_M)
+    for ((line, pts, _m, cons, _lims, skips, *_zone), mt, fl), n in zip(rows, here):    # (speedsigns rows: 7 fields)
+        if not n:
             continue
         ll.append(line)
         xy.append(pts)
@@ -360,14 +371,16 @@ def pole_params(sys_row):
     return ranks + [float(sys_row.get("max_on_pole", 3)), float(systems["pole"]["join_m"])]
 
 
-def speed_signs(frame, box, context, left_hand, mph, face=None):
+def speed_signs(frame, box, context, left_hand, mph, face=None, law=None):
     """(n, 4) x, y, travel x, travel y of the speed-limit signs in box and 10 m round it: the road signs keep off them.
     face: the speed signs' style (speedsigns.style), the one the visible speed signs are placed with: Sweden and Poland
-    post to 10 km/h, so a 30-to-35 change the Vienna style signs is no sign there (None: the Vienna style)."""
+    post to 10 km/h, so a 30-to-35 change the Vienna style signs is no sign there (None: the Vienna style). law: the
+    country whose limits by law they post (speedsigns.law_of)."""
     x0, y0, x1, y1 = box
     face = speedsigns.STYLE_VIENNA if face is None else face
     try:
-        rows = speedsigns.place(frame, (x0 - 10.0, y0 - 10.0, x1 + 10.0, y1 + 10.0), context, left_hand, mph, face)
+        rows = speedsigns.place(frame, (x0 - 10.0, y0 - 10.0, x1 + 10.0, y1 + 10.0), context, left_hand, mph, face,
+                                law)
     except Exception:       # (optional scenery: the road signs go on without it)
         return np.zeros((0, 4))
     # (speed_sign_place's rows are 9 or, since the German town signs (#892), 12 wide: the first 4 columns whatever the
@@ -378,8 +391,9 @@ def speed_signs(frame, box, context, left_hand, mph, face=None):
     return np.ascontiguousarray(a[:, :4])
 
 
-def place(md, frame, box, context, left_hand, mph, sys_row, face=None):
-    """(k, 11) of road_sign_place's rows in box (x0, y0, x1, y1); face: the speed signs' style (speed_signs)."""
+def place(md, frame, box, context, left_hand, mph, sys_row, face=None, law=None):
+    """(k, 11) of road_sign_place's rows in box (x0, y0, x1, y1); face, law: the speed signs'
+    (speed_signs)."""
     fast.require(KERNEL, "road signs")
     x0, y0, x1, y1 = box
     m = speedsigns.MARGIN_M
@@ -414,16 +428,37 @@ def place(md, frame, box, context, left_hand, mph, sys_row, face=None):
         if keep:
             drop = (poi[:, 2] == POI_BUS_STOP) & keep.contains(poi[:, :2])
             poi = np.ascontiguousarray(poi[~drop], np.float64)
-    got = fast._ef.road_sign_place(pts, ll, off, meta, con_at, con_id, con_off, skip, skip_off,
-                                    crossings(frame, infra, sys_row.get("crossings")),
-                                    signals(frame, infra), open_ends(frame, cells), poly, poly_off, [float(v) for v in box],
-                                    bool(left_hand), [float(v) for v in sys_row["lateral"]], float(widest(sizes)),
-                                    params(sys_row), speed_signs(frame, box, context, left_hand, mph, face), pole_params(sys_row),
-                                    np.ascontiguousarray(poi, np.float64))
+    zebra = sys_row.get("zebra_both_sides", False)
+    nodes = crossings(frame, infra, sys_row.get("crossings"))
+    inputs = (pts, ll, off, meta, con_at, con_id, con_off, skip, skip_off, nodes)
+    bounds = [float(v) for v in box]
+    lateral = [float(v) for v in sys_row["lateral"]]
+    thresholds = params(sys_row)
+    pole = pole_params(sys_row)
+    avoid = speed_signs(frame, box, context, left_hand, mph, face, law)
+    got = fast._ef.road_sign_place(*inputs, signals(frame, infra), open_ends(frame, cells), poly, poly_off, bounds,
+                                  bool(left_hand), lateral, float(widest(sizes)), thresholds, avoid, pole,
+                                  np.ascontiguousarray(poi, np.float64))
+    if zebra and len(nodes):
+        got = with_zebra_repeats(got, inputs, poly, poly_off, bounds, not left_hand, lateral, float(widest(sizes)),
+                                 thresholds, avoid, pole)
     if sys_row.get("crossing_left_oneway"):
         got = crossing_left(got, rows, poly, poly_off)
     import roundabouts
     return roundabouts.drop_on_islands(got, list(rows.values()))      # (none on a roundabout's island, plan 038)
+
+
+def with_zebra_repeats(signs, inputs, poly, poly_off, bounds, left_hand, lateral, width, thresholds, avoid, pole):
+    """Place opposite-side D17s through the same pavement, clearance and tile checks as the main signs."""
+    empty = np.zeros((0, 2))
+    crossing_rule = tables()[1]["rules"].index("info.crossing_right")
+    # The opposite-side pass contributes standalone crossing plates only.
+    standalone = [-1.0] * (len(pole) - 2) + pole[-2:]
+    other = fast._ef.road_sign_place(*inputs, empty, empty, poly, poly_off, bounds, bool(left_hand), lateral, width,
+                                    thresholds, avoid, standalone, np.zeros((0, 4)))
+    repeats = other[other[:, 4] == crossing_rule]
+    repeats[:, 9] += signs[:, 9].max() + 1 if len(signs) else 0
+    return np.vstack([signs, repeats])
 
 
 ONEWAY_NEAR_M = 1.0             # m from a one-way road's centre line a crossing sign's road point lies on that road
@@ -529,7 +564,7 @@ def table(signs, z_ground, z_road, sys_row):
         rule = systems["rules"][int(row[4])]
         cell, role = by_id[sys_row.get("roles", {}).get(rule, rule)]
         cells.append((variants.get(role["id"], cell), role))
-        width[k] = sizes[role["shape"]][int(row[5])]
+        width[k] = sys_row.get("role_sizes", {}).get(role["id"], sizes[role["shape"]])[int(row[5])]
     out = np.zeros((len(signs), 10))
     for k, row in enumerate(signs):
         below = [width[j] + gap for j in range(len(signs)) if signs[j, 9] == row[9] and signs[j, 10] > row[10]]
@@ -547,7 +582,7 @@ def build_tile(md, frame, tx, ty, elev, context, decks=(), left_hand=False, mph=
         return None
     box = roads.tile_bbox(tx, ty)
     signs = place(md, frame, box, context, left_hand, mph, sys_row,
-                  speedsigns.style(country, str(country or "").upper() == "US"))
+                  speedsigns.style(country, str(country or "").upper() == "US"), speedsigns.law_of(country))
     signs = supported(signs, sys_row)
     keep = [k for k in range(len(signs)) if not exitsigns._on_deck(signs[k, :2], decks, 1.5)]
     if not keep:

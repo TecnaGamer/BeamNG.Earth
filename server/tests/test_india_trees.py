@@ -66,7 +66,7 @@ def run(th, lcls, lat=27.9, lon=79.9, major=False, u_keep=0.0, u_pick=0.0, u_ban
     b = lambda v: np.broadcast_to(np.asarray(v), (n,)).copy()      # noqa: E731
     g = b(veg.G_DECIDUOUS if group is None else group).astype(np.uint8)
     return it.apply(g, th, b(lat), b(lon), b(lcls), b(major), b(u_keep), b(u_pick), b(u_banyan), b(u_height), BASE,
-                    veg.INDIA_REPLACE)
+                    veg.INDIA_REPLACE, bushes=veg.INDIA_BUSHES)
 
 
 class RulesTest(unittest.TestCase):
@@ -368,7 +368,7 @@ class ScaleWindowTest(unittest.TestCase):
         u = np.linspace(0, 0.999, n)
         keep, th, g, _ = it.apply(np.full(n, veg.G_SHRUB, np.uint8), np.full(n, 2.5), np.full(n, 27.9),
                                   np.full(n, 79.9), np.full(n, 50), np.zeros(n, bool), np.zeros(n), u, np.zeros(n),
-                                  np.full(n, 0.5), BASE, veg.INDIA_REPLACE, u[::-1])
+                                  np.full(n, 0.5), BASE, veg.INDIA_REPLACE, u[::-1], bushes=veg.INDIA_BUSHES)
         self.assertTrue(set(np.unique(g)) <= {veg.G_IN_NEEM, veg.G_IN_GULMOHAR}, np.unique(g))
         self.assertTrue((th >= 0.65 * 8.5).all())
 
@@ -395,7 +395,7 @@ class GroupsTest(unittest.TestCase):
         self.assertEqual(veg.GROUPS[veg.G_IN_NEEM:], it.NAMES)
         self.assertEqual(veg.G_IN_NEEM, len(veg.BASE_GROUPS) + len(veg.NATURAL_GROUPS))
         self.assertLess(len(veg.GROUPS), 256)
-        self.assertEqual(veg.VERSION, 40)
+        self.assertEqual(veg.VERSION, 66)
 
     def test_tile_names_only_where_used(self):
         from unittest import mock
@@ -507,30 +507,48 @@ class CatalogTest(unittest.TestCase):
 
 
 class IdentTest(unittest.TestCase):
-    """The cells' identity (Vegetation._ident) carries the border file's own content, not the regional build's stamp:
-    republishing another regional file rebuilds no vegetation cell in the world."""
+    """A cell in India's box carries the rules' version and the border file's own content in its folder
+    (Vegetation.india_ident); any other cell's folder is what it is without India's rules."""
 
-    def folder(self, manifest, bundled=None):
+    INDIA, EUROPE = CITIES["Shahjahanpur"], (48.85, 2.35)
+
+    def folders(self, manifest, bundled=None):
+        """(the inputs' identity, the folder without India's part, the India cell's, the Europe cell's)."""
         import tempfile
         from unittest import mock
+        import mapcells
         import regionaldata
         import test_vegetation as tv
-        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(regionaldata, "manifest", lambda: manifest):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(regionaldata, "manifest", lambda: manifest), \
+                mock.patch.object(countrybounds, "bundled", bundled or (lambda: Borders())):
             v = veg.Vegetation(tv.CellKeyTest.md(), tmp)
-            if bundled is None:
-                return v._ident(), v._folder()
-            with mock.patch.object(countrybounds, "bundled", bundled):
-                return v._ident(), v._folder()
+            cells = [v._cell_folder(k.x, k.y) for k in (mapcells.cell_of(*p) for p in (self.INDIA, self.EUROPE))]
+            return (v._ident(), v._folder()) + tuple(cells)
+
+    BASE_MANIFEST = {"built": "b1", "files": {countrybounds.FILE: "aa" * 32, "quebec_bands.bin": "11" * 32}}
+
+    def test_only_a_cell_in_the_box_carries_the_borders(self):
+        ident, plain, india, europe = self.folders(self.BASE_MANIFEST)
+        self.assertNotIn("india", ident)
+        self.assertEqual(europe, plain, "a cell outside India: the identity without India's rules")
+        self.assertNotEqual(india, plain)
+        self.assertTrue(india.startswith(plain))
+        from unittest import mock
+        with mock.patch.object(it, "VERSION", it.VERSION + 1):
+            moved = self.folders(self.BASE_MANIFEST)
+        self.assertNotEqual(moved[2], india, "new rules: India's cells again")
+        self.assertEqual(moved[3], europe, "... and no other")
+        with mock.patch.object(it, "ON", False):
+            self.assertEqual(self.folders(self.BASE_MANIFEST)[2], plain)
 
     def test_only_the_border_files_hash_moves_the_folder(self):
-        base = {"built": "b1", "files": {countrybounds.FILE: "aa" * 32, "quebec_bands.bin": "11" * 32}}
-        ident, folder = self.folder(base)
-        self.assertEqual(ident["india"], [it.VERSION, countrybounds.ALGORITHM + ":" + "aa" * 32])
+        base = self.BASE_MANIFEST
+        got = self.folders(base)
         for other in (dict(base, built="b2"), dict(base, files=dict(base["files"], **{"quebec_bands.bin": "22" * 32}))):
-            self.assertEqual(self.folder(other), (ident, folder), "another file / a new build stamp: the same cells")
-        moved = self.folder(dict(base, files=dict(base["files"], **{countrybounds.FILE: "bb" * 32})))
-        self.assertNotEqual(moved[1], folder)
-        self.assertNotEqual(moved[0]["india"], ident["india"])
+            self.assertEqual(self.folders(other), got, "another file / a new build stamp: the same cells")
+        moved = self.folders(dict(base, files=dict(base["files"], **{countrybounds.FILE: "bb" * 32})))
+        self.assertNotEqual(moved[2], got[2])
+        self.assertEqual(moved[3], got[3])
 
     def test_no_border_entry_in_the_manifest(self):
         from unittest import mock
@@ -541,19 +559,179 @@ class IdentTest(unittest.TestCase):
             self.assertEqual(countrybounds.file_signature(), countrybounds.ALGORITHM + ":absent")
 
     def test_absent_borders_keep_the_stock_identity(self):
-        base = {"built": "b1", "files": {countrybounds.FILE: "aa" * 32}}
-        ident, folder = self.folder(base, lambda: countrybounds.Absent())
-        self.assertNotIn("india", ident)
-        self.assertEqual(self.folder(dict(base, built="b2"), lambda: countrybounds.Absent()), (ident, folder))
-        with_borders, other = self.folder(base)
-        self.assertNotEqual(other, folder, "the border data arriving rebuilds the cell")
+        _, plain, india, europe = self.folders(self.BASE_MANIFEST, lambda: countrybounds.Absent())
+        self.assertEqual((india, europe), (plain, plain))
+        self.assertNotEqual(self.folders(self.BASE_MANIFEST)[2], plain, "the border data arriving rebuilds the cell")
+
+
+class Broken:
+    """A border index whose band file cannot be read (countrybounds.BandIndex on a damaged file)."""
+
+    def codes_at(self, points):
+        raise ValueError("country bands: bad band")
+
+
+class BrokenBordersTest(unittest.TestCase):
+    """A broken border file: no crash, the stock trees, and nothing kept (germany's back-off and revisit fault)."""
+
+    def setUp(self):
+        import germany
+        self.addCleanup(germany._failed.__setitem__, slice(None), [-float("inf"), 0])
+        germany._failed[:] = [-float("inf"), 0]
+
+    def test_a_lookup_that_raises(self):
+        from unittest import mock
+        import germany
+        import revisit
+
+        def raising():
+            raise OSError("country bands")
+        for bundled in (lambda: Broken(), raising):
+            germany._failed[:] = [-float("inf"), 0]
+            with mock.patch.object(countrybounds, "bundled", bundled), revisit.scope() as b:
+                self.assertFalse(it.in_country([28.6], [77.2])[0])
+                keep, th, g, _ = run([9.0, 2.5], 50)
+                self.assertTrue(keep.all())
+                self.assertEqual((th.tolist(), g.tolist()), ([9.0, 2.5], [veg.G_DECIDUOUS] * 2))
+            self.assertFalse(b.complete, "the build asking is not kept")
+        germany._failed[:] = [-float("inf"), 0]
+        with mock.patch.object(countrybounds, "bundled", raising):
+            self.assertIsNone(it.border_ident())
+
+    def test_a_cell_built_on_a_broken_index_is_not_written(self):
+        import tempfile
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(countrybounds, "bundled", lambda: Broken()):
+                items, _ = CellTest().cell(*CITIES["Shahjahanpur"], cache=tmp)
+            self.assertFalse((items.group >= BASE).any())
+            self.assertEqual([p for p in Path(tmp).rglob("*.npz")], [])
+
+
+class FindingsTest(unittest.TestCase):
+    def test_a_small_tree_ends_at_the_window_bound_not_its_native_height(self):
+        """5.61 (0.66 x 8.5) written as 5.6 was outside the window: the neem drawn at 8.5 m."""
+        for rank in (0.0, 0.1234, 0.5, 0.77, 0.999):
+            _, th, g, _ = it.apply(np.array([veg.G_SHRUB], np.uint8), [2.5], [27.9], [79.9], [50], [False], [0.0],
+                                   [0.0], [0.9], [0.5], BASE, veg.INDIA_REPLACE, [rank], bushes=veg.INDIA_BUSHES)
+            self.assertEqual((int(g[0]), float(th[0])), (veg.G_IN_NEEM, 5.7), rank)
+
+    def test_every_species_at_both_bounds_stays_inside_its_window(self):
+        ranks = np.linspace(0, 0.9999, 50)
+        n = len(ranks)
+        for k, nat in enumerate(it.HEIGHTS):
+            lo, hi = it.WINDOWS[k]
+            if k == it.BANYAN:
+                hi = np.minimum(hi, it.BANYAN_MAX_M)
+            allowed = set(lo.tolist()) | set(hi.tolist())
+            for h in sorted(allowed | {float(hi.max()) + 3.0, float(lo.min()) + 0.04, float(hi.max()) - 0.04}):
+                if h < lo.min():
+                    continue
+                g, th = it._fit(np.full(n, BASE + k, np.uint8), np.full(n, h), ranks, np.ones(n, bool), BASE,
+                                np.full(n, 0.9))
+                self.assertTrue((g == BASE + k).all())
+                pick = it.lua_pick(nat, th, np.round(ranks.astype(np.float32).astype(np.float64), 4))
+                self.assertTrue(((th >= lo[pick]) & (th <= hi[pick])).all(), (k, h, th))
+                self.assertTrue(set(th.tolist()) <= allowed | {round(h, 1)}, (k, h, np.unique(th)))
+            for low, high, v in zip(*it.WINDOWS[k], nat):
+                self.assertGreaterEqual(low, it.WIN_LO * v - 1e-9)
+                self.assertLessEqual(high, it.WIN_HI * v + 1e-9)
+
+    def test_tops_no_context_converts_are_not_thinned(self):
+        u = np.linspace(0, 0.999, 500)
+        for lat, lcls in ((33.0, 10), (30.0, 10)):
+            keep, th, g, tree = run(np.full(500, 2.5), lcls, lat=lat, u_keep=u, group=veg.G_SHRUB)
+            self.assertTrue(keep.all(), (lat, lcls))
+            self.assertTrue((th == 2.5).all() and (g == veg.G_SHRUB).all() and not tree.any())
+        keep, *_ = run([2.5], 10, lat=33.0, u_keep=0.9, group=veg.G_SHRUB)
+        self.assertTrue(keep[0])
+        for kwargs in (dict(lat=33.0, major=True), dict(lat=29.3), dict(lat=27.9)):     # (converted: thinned)
+            keep, *_ = run(np.full(500, 2.5), 10, u_keep=u, group=veg.G_SHRUB, **kwargs)
+            self.assertAlmostEqual(keep.mean(), it.MID_KEEP, delta=0.01, msg=kwargs)
+
+    def test_outside_india_tops_are_as_they_were(self):
+        """(a canopy top on water is no tree whatever its height: is_tree comes in and goes out)"""
+        th = np.array([2.5, 9.0, 9.0])
+        was = np.array([False, False, True])
+        for city in ("Lahore", "Delhi"):
+            lat, lon = CITIES[city]
+            n = len(th)
+            keep, th2, g, tree = it.apply(
+                np.full(n, veg.G_DECIDUOUS, np.uint8), th, np.full(n, lat), np.full(n, lon), np.zeros(n),
+                np.zeros(n, bool), np.full(n, 0.9), np.zeros(n), np.zeros(n), np.full(n, 0.5), BASE, veg.INDIA_REPLACE,
+                is_tree=was, bushes=veg.INDIA_BUSHES)
+            self.assertEqual(tree.tolist(), was.tolist(), city)
+            self.assertTrue(keep.all() and (th2 == th).all() and (g == veg.G_DECIDUOUS).all(), city)
+
+    def test_only_bushes_become_street_trees(self):
+        for group in (veg.G_PALM, veg.G_PALM_DRY, veg.G_ROCK, veg.G_DESERT_ROCK, veg.G_SNAG_BROAD, veg.G_DEADWOOD,
+                      veg.G_DEADWOOD_TROPICAL, veg.G_DESERT_SHRUB, veg.G_DESERT_SHRUB_HOT, veg.G_FERN, veg.G_MAQUIS,
+                      veg.G_JUNIPER, veg.G_CLIFF):
+            keep, th, g, tree = run(np.full(50, 2.5), 50, u_keep=0.9, group=group)
+            self.assertTrue(keep.all() and (g == group).all() and (th == 2.5).all() and not tree.any(), veg.GROUPS[group])
+
+    def test_the_species_rules_groups(self):
+        n = 200
+        u = np.linspace(0, 0.999, n)
+
+        def got(group, top, lcls, lat=27.9, lon=79.9):
+            _, _, g, _ = it.apply(
+                np.full(n, group, np.uint8), np.full(n, top), np.full(n, lat), np.full(n, lon), np.full(n, lcls),
+                np.zeros(n, bool), np.zeros(n), u, np.ones(n), np.full(n, 0.5), BASE, veg.INDIA_REPLACE,
+                keep_groups=veg.INDIA_KEEP, india=np.ones(n, bool), evergreen=veg.INDIA_EVERGREEN,
+                hill_forest=veg.INDIA_HILL_FOREST, bushes=veg.INDIA_BUSHES)
+            return "ours" if (g >= BASE).all() else "stock" if (g == group).all() else "mixed"
+        contexts = ((50, 9.0), (40, 9.0), (10, 9.0), (10, 19.0), (30, 9.0))
+        for name in ("deciduous", "deciduous_open", "oak", "oak_veteran", "birch", "birch_open", "beech", "beech_open",
+                     "tropical", "tropical_open", "savanna", "mediterranean", "mediterranean_open", "eucalyptus"):
+            for lcls, top in contexts:
+                self.assertEqual(got(veg.GROUPS.index(name), top, lcls), "ours", (name, lcls, top))
+        for name in ("conifer", "conifer_open", "pine_west", "pine_west_open", "pine_eu", "pine_eu_open", "spruce",
+                     "spruce_open", "pine_maritime", "palm", "palm_dry", "juniper", "snag_broad", "snag_conifer"):
+            for lcls, top in contexts:
+                self.assertEqual(got(veg.GROUPS.index(name), top, lcls), "stock", (name, lcls, top))
+        # the hills' laurel forest stays; planted beside a street or a field it is one of ours
+        self.assertEqual(got(veg.G_LAUREL, 9.0, 10), "stock")
+        self.assertEqual(got(veg.G_LAUREL, 9.0, 50), "ours")
+        self.assertEqual(got(veg.G_LAUREL, 9.0, 40), "ours")
+        # south of the tropic: the tall tropical forest stays, the short trees and the town's are ours
+        for group in (veg.G_TROPICAL, veg.G_TROPICAL_OPEN):
+            self.assertEqual(got(group, 19.0, 10, 10.0, 77.0), "stock")
+            self.assertEqual(got(group, 19.0, 30, 10.0, 77.0), "stock")
+            self.assertEqual(got(group, 9.0, 30, 10.0, 77.0), "ours")
+            self.assertEqual(got(group, 19.0, 50, 10.0, 77.0), "ours")
+
+    def test_far_clumps(self):
+        """India's groups replace clumped ones: far off a forest square of them is one clump too, not its trees thinned
+        by the tile's row cap."""
+        import re
+        import mapcells
+        lua = (MOD / "lua/ge/extensions/beamngEarth/trees.lua").read_text(encoding="utf-8")
+        far = set(re.findall(r"(\w+) = true", re.search(r"M\.FAR_ONLY = \{(.*?)\}", lua, re.S).group(1)))
+        for g in veg.INDIA_IDS:
+            self.assertIn(g, veg.CLUMP_OF, veg.GROUPS[g])
+            self.assertIn(veg.GROUPS[veg.CLUMP_OF[g]], far)
+        lat, lon = CITIES["Shahjahanpur"]
+        x, y = veg._to3857(np.array([lon]), np.array([lat]))
+        s = veg.clump_cell(lat)
+        x0, y0 = (np.floor(x[0] / s) + 0.5) * s, (np.floor(y[0] / s) + 0.5) * s
+        tlon, tlat = veg._to4326(x0 + np.arange(5) - 2.0, np.full(5, y0))
+        for g in veg.INDIA_IDS:
+            tree = veg.Items(tlon, tlat, np.full(5, 12.0, np.float32), np.full(5, 2.0, np.float32),
+                             np.full(5, veg.KIND_TREE, np.uint8), np.full(5, g, np.uint8),
+                             np.linspace(0.1, 0.9, 5).astype(np.float32), np.zeros(5, np.float32),
+                             np.ones(5, np.float32))
+            out = veg.clumps(tree, np.full(5, 10, np.uint8), lat)
+            self.assertEqual(len(out), 6, veg.GROUPS[g])
+            self.assertEqual(int(out.group[-1]), veg.CLUMP_OF[g])
+            self.assertTrue((out.scale[:5] < 0).all())
 
 
 class CellTest(unittest.TestCase):
     """Vegetation.cell's wiring of the Indian rules: the highway context from a primary road (_mask_major), the thinning
     kept aligned with every per-tree array, and the country gate by the cell's own position."""
 
-    def cell(self, lat, lon, lcls=10, road="primary"):
+    def cell(self, lat, lon, lcls=10, road="primary", cache=None):
         from types import SimpleNamespace
         from unittest import mock
         import mapcells
@@ -566,7 +744,7 @@ class CellTest(unittest.TestCase):
         yy, xx = np.mgrid[0:512, 0:512]
         # near the road (row 150, 4.8 m a pixel): row 144 (about 15 m tops: eucalyptus and peepal fit, a grove takes up to GROVE_MAX_M); far from it: row 400
         crowns = [(144, 30 + 36 * k, 17) for k in range(12)] + [(400, 30 + 36 * k, 17) for k in range(12)]
-           
+
         h = np.zeros((512, 512), np.float64)
         for r, c, top in crowns:
             h = np.maximum(h, np.clip(top - np.hypot(yy - r, xx - c) * 2.0, 0, top))
@@ -590,7 +768,7 @@ class CellTest(unittest.TestCase):
                 return SimpleNamespace(bounds=None, layers={"buildings": None, "roads": None, "water": None})
         with mock.patch.object(tv.Raster, "sample",
                                lambda self, lon, lat: np.full(np.shape(lon), lcls if self.data is None else 0, np.uint8)):
-            items = veg.Vegetation(MD(), None).cell(key)
+            items = veg.Vegetation(MD(), cache).cell(key)
         return items, lonlat
 
     def test_primary_road_cell_in_india(self):

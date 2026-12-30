@@ -22,7 +22,7 @@
 //! Integers only (as snow.rs): the same records and counts give the same rows on every platform. Rows are the snow
 //! state's cache key material (the textures are keyed by the tables), so everything that changes them is an input.
 
-use crate::snow::{self, Ground, Site, BIN_EDGE, COVER_OF_BIN, MISSING, NF};
+use crate::snow::{self, Ground, Lying, Site, BIN_EDGE, COVER_OF_BIN, MISSING, NF};
 use crate::snowobs::{band_of, snowline, BAND_M};
 
 /// Rows a table holds at most (6,000 m of relief: more than any 0.25-degree cell has).
@@ -118,24 +118,37 @@ pub fn seed_profile(points: &[(i32, i32)]) -> SeedProfile {
     out
 }
 
-/// The seed depth (mm) at a height: between knots linear; below the lowest knot its depth less 25 % per 100 m (snow.rs
-/// Ground::seed's rule below the cell); above the highest knot held (no extrapolation upward: the maps take over).
-pub fn seed_at(p: &SeedProfile, z: i64) -> i64 {
+/// The profile's depth for a height z and the height that depth stands at: between two knots the linear one, at z itself;
+/// below the lowest and above the highest the nearest knot's, at that knot's own height, not moved to z (a profile of one
+/// knot is always that knot, as a live replay's depth is the cell's at the cell's height); without knots none, at z.
+/// snow::start_roads takes it as it is and moves it to z by its own rule, up as well as down.
+pub fn seed_source(p: &SeedProfile, z: i64) -> Lying {
     let n = p.z.len();
     if n == 0 {
-        return 0;
+        return Lying { mm: 0, z };
     }
     if z <= p.z[0] {
-        let f = (1000 + 250 * (z - p.z[0]) / 100).clamp(0, 1000);
-        return p.d[0] * f / 1000;
+        return Lying { mm: p.d[0], z: p.z[0] };
     }
     for i in 1..n {
         if z <= p.z[i] {
             let (z0, z1, d0, d1) = (p.z[i - 1], p.z[i], p.d[i - 1], p.d[i]);
-            return d0 + (d1 - d0) * (z - z0) / (z1 - z0);
+            return Lying { mm: d0 + (d1 - d0) * (z - z0) / (z1 - z0), z };
         }
     }
-    p.d[n - 1]
+    Lying { mm: p.d[n - 1], z: p.z[n - 1] }
+}
+
+/// The ground packs' seed depth (mm) at a height: between knots linear; below the lowest knot its depth less 25 % per
+/// 100 m (snow.rs Ground::seed's rule below the cell); above the highest knot held (no extrapolation upward: the maps take
+/// over; the roads have no maps: seed_source).
+pub fn seed_at(p: &SeedProfile, z: i64) -> i64 {
+    let s = seed_source(p, z);
+    if z < s.z {
+        s.mm * (1000 + 250 * (z - s.z) / 100).clamp(0, 1000) / 1000
+    } else {
+        s.mm
+    }
 }
 
 /// One band's kernel run: the open ground's depth facing the pole and the equator and the forest floor's (0.1 mm),
@@ -490,7 +503,7 @@ pub fn selftest(seed: u64, cells: usize) -> u64 {
 
 /// Records [n x NF] from a flat slice, for the bindings' checks.
 pub fn check_records(f: &[i32]) -> Result<(), String> {
-    if f.len() % NF != 0 {
+    if !f.len().is_multiple_of(NF) {
         return Err(format!("snowfield: forcing needs {NF} columns"));
     }
     Ok(())
@@ -661,6 +674,13 @@ mod tests {
         assert_eq!(seed_at(&p, 1100), 70);
         assert_eq!(seed_at(&p, 900), 70 * 500 / 1000); // 200 m below: -50 %
         assert_eq!(seed_at(&SeedProfile::default(), 3000), 0);
+        // where each of those depths stands: outside the knots at the knot, between them (and on one) at the height asked
+        let at = |z: i64| (seed_source(&p, z).mm, seed_source(&p, z).z);
+        assert_eq!([at(4000), at(900), at(1100), at(1500), at(2400)],
+                   [(600, 2400), (70, 1100), (70, 1100), (200, 1500), (600, 2400)]);
+        assert_eq!(at(1300), (135, 1300));
+        assert_eq!(seed_at(&p, 1300), 135);
+        assert_eq!(seed_source(&SeedProfile::default(), 3000), Lying { mm: 0, z: 3000 });
     }
 
     #[test]

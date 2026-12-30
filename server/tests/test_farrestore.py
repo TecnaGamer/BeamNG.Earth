@@ -236,6 +236,132 @@ class FarRestoreTest(unittest.TestCase):
                              Path(srv.out_dir, srv.tile_name(*ck)).read_bytes())
             np.testing.assert_array_equal(info.grid, np.asarray(self.built.grid, np.float32))
 
+    def test_restore_reads_each_size_by_its_own_snow(self):
+        """Winter: a size whose texels draw the roads is found by the road shares of now, one too coarse for them by
+        the ground's snow alone, whatever size the restore asked first (the spec of the size asked was every size's:
+        asked at 256 px, a 1,024 px texture with the roads of before the plows came back over plowed roads)."""
+        import types
+        from concurrent.futures import Future
+        from unittest import mock
+        import blockworker
+        import earthd
+        import snowcover
+        import surface
+
+        srv = earthd.Server(self.root, self.cache, cells=64, imagery=None)
+        self.addCleanup(srv.tile_pool.shutdown)
+        self.addCleanup(srv.hm_pool.shutdown)
+        srv.imagery = types.SimpleNamespace(chain=[], leaf_on=True, season_mode="auto")
+        srv.fin_name_len = lambda: len(self.NAME)
+        asked = [256]
+        srv.tile_tex_px = lambda anchor, tile: asked[0]
+        anchor = types.SimpleNamespace(id=7, lat=LAT0, lon=LON0, zooms=[14, 13], frame=g.EnuFrame(LAT0, LON0))
+        tile = ff.Tile(1, 0, 0)
+        if surface.far_photo_roads(tile.size, 256) or not surface.far_photo_roads(tile.size, 1024):
+            self.skipTest("roads not painted in the ground (BNGE_ROADS_IN_GROUND=0)")
+        rows, plowed = ((0, 8, 3, 8, 3, 0),), (0, 0, 5, 5, 8) + (0, 0, 2, 2, 5) + (5, 5, 8, 8, 8)
+        road, specs = [snowcover.NO_ROAD], []
+        snowcover.set_provider(lambda *_: snowcover.Field(0.25, uniform=snowcover.Table(rows, road[0], 0)))
+        self.addCleanup(snowcover.set_provider, None)
+
+        def submit(fn, aid, lat, lon, chunk):
+            specs[:] = chunk
+            f = Future()
+            f.set_result(fn(aid, lat, lon, chunk))
+            return f
+
+        def restored():
+            """The size of the tile put back, or None."""
+            revisitpack.reset()
+            srv.restore_far(anchor, [tile], loop, {})
+            _keys, infos = published.pop()
+            return next((i.tex_px for i in infos.values()), None)
+
+        def render(px):
+            """The far-tile process keeps the tile rendered at px under the snow of now."""
+            _, t, zoom, q, ref_zoom, with_sink, layout, tex, _pxs = specs[0]
+            tex = dict(tex, px=px, path=self.tex_src, snow=srv.far_snow(anchor, tile, px))
+            k = blockworker._far_tile_key(LAT0, LON0, t, zoom, q, ref_zoom, with_sink, layout, tex)
+            blockworker._keep_fin(k, self.built, tex, None, (850, {}), LAT0, LON0)
+
+        published = []
+        srv.far_pool = types.SimpleNamespace(submit=submit)
+        loop = types.SimpleNamespace(call_soon_threadsafe=lambda cb, keys, infos: published.append((keys, infos)))
+        worker = types.SimpleNamespace(cache_dir=self.cache, md=None, sea=None, airports=None, widths=None, surface=None)
+        with mock.patch.multiple(snowcover, ON=True, MODE="real"), mock.patch.object(blockworker, "_s", worker):
+            self.assertIsNone(restored())
+            render(1024)
+            self.assertEqual(restored(), 1024, "nothing changed")
+            road[0] = plowed
+            self.assertIsNone(restored(), "the 1,024 px texture has the roads of before the plows")
+            render(1024)
+            self.assertEqual(restored(), 1024, "the plowed roads' own")
+            asked[0] = 1024
+            self.assertEqual(restored(), 1024)
+            road[0] = plowed[::-1]
+            self.assertIsNone(restored())
+            render(256)
+            road[0] = plowed
+            render(256)
+            road[0] = (5,) * 15
+            self.assertEqual(restored(), 256, "no roads drawn at 256 px: its key has none of their shares")
+
+    def test_restore_finds_a_global_tile_kept_with_its_photo(self):
+        """Natural cliffs on: a global tile's shape is kept under its photo's digest (blockworker._keep_fin_global); the
+        bulk restore (native restore_tiles.rs) asks with the digest of the texture it found, and finds it. Off: kept
+        and asked for without one, as before. A shape kept with another photo is not taken."""
+        import types
+        from concurrent.futures import Future
+        from unittest import mock
+        import blockworker
+        import cliffsettings
+        import earthd
+
+        tile = ff.GTile(9, 101, 150, 4, (0, 0, 128, 0, 128, 128, 0, 128), 128.)
+        anchor = types.SimpleNamespace(id=7, lat=LAT0, lon=LON0, zooms=[14, 13])
+        for natural, other, found in ((True, False, True), (True, True, False), (False, False, True)):
+            with self.subTest(natural=natural, other=other), tempfile.TemporaryDirectory() as root, \
+                    mock.patch.object(cliffsettings, "SETTINGS", cliffsettings.CliffSettings(natural, False)):
+                revisitpack.reset()
+                srv = earthd.Server(root, os.path.join(root, "cache"), cells=64, imagery=None)
+                self.addCleanup(srv.tile_pool.shutdown)
+                self.addCleanup(srv.hm_pool.shutdown)
+                srv.imagery = types.SimpleNamespace(chain=[], leaf_on=True, season_mode="auto")
+                srv.fin_name_len = lambda: len(self.NAME)
+                srv.tile_tex_px = lambda a, t: self.PX
+                srv.tex_key = lambda a, t, px, *rest, **k: f"tex{px}"
+                Path(srv.out_dir).mkdir(parents=True, exist_ok=True)
+                Path(srv.out_dir, "made.dds").write_bytes(Path(self.tex_src).read_bytes())
+                srv.keep_texture(f"tex{self.PX}", "made.dds", 850, {"usgs": 2}, set(), revisit.Build())
+                photo = None
+                if natural:
+                    p = os.path.join(root, "photo.dds")
+                    Path(p).write_bytes(b"another" if other else Path(self.tex_src).read_bytes())
+                    photo = farrestore.photo_identity(p)
+                kg = revisit.key("fargeo", "restore-fixture")
+                self.assertTrue(farrestore.keep(srv.cache_dir, farrestore.key(kg, self.PX, len(self.NAME), photo),
+                                                self.built, self.PX, len(self.NAME)))
+                revisitpack.reset()
+                specs_seen = []
+
+                def submit(fn, aid, lat, lon, specs):
+                    specs_seen.extend(specs)
+                    f = Future()
+                    with mock.patch.object(blockworker, "_s", types.SimpleNamespace(cache_dir=srv.cache_dir)), \
+                            mock.patch.object(blockworker, "_far_global_key", return_value=("restore-fixture",)):
+                        f.set_result(blockworker.far_restore_find(aid, lat, lon, specs))
+                    return f
+                srv.far_pool = types.SimpleNamespace(submit=submit)
+                published = []
+                loop = types.SimpleNamespace(call_soon_threadsafe=lambda cb, keys, infos: published.append(infos))
+                srv.restore_far(anchor, [tile], loop, {})
+                self.assertEqual([len(s) for s in specs_seen], [10 if natural else 9])
+                infos = {k: v for d in published for k, v in d.items()}
+                self.assertEqual(len(infos), 1 if found else 0)
+                for info in infos.values():
+                    self.assertEqual(Path(srv.out_dir, info.texture).read_bytes(), Path(self.tex_src).read_bytes())
+        revisitpack.reset()
+
     def test_stamp_matches_write_built(self):
         plain = ff.built_shape(self.built, farrestore.placeholder(len(self.NAME)), self.PX, packed=False)
         ref = os.path.join(self.root, "ref.cdae")

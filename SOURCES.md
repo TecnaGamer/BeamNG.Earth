@@ -66,9 +66,12 @@ so there are no bundled-data SHA-256 entries. [NVDB data terms](https://www.nvdb
 | Hong Kong street lamps (Highways Department, CSDI Portal) | `portal.csdi.gov.hk` | In Hong Kong, the places of the department's lamp posts (one request per map cell and 2000 points, about 150 KB a cell, once; kept as 4-47 KB), drawn as mapped street lamps. Off with `BNE_HK_LAMPS=off`. | Street lamps are guessed along the roads, as everywhere else. | optional |
 | 3DBAG (TU Delft 3D geoinformation, 3DGI) | `api.3dbag.nl` | In the Netherlands, each building's measured roof shape, heights and ridge direction (the WFS layer BAG3D:lod22, a request per 250 m square, kept on disk). Off with `BNE_3DBAG=off`. | Predicted roofs. | optional |
 | IGN BD TOPO roads | `data.geopf.fr` (WFS) | In France, the measured heights of bridges and tunnels (and roads where the terrain is coarse). Off with `BNE_ROADZ=off`. | Estimated heights. | optional |
-| IGN BD TOPO buildings | `data.geopf.fr` (WFS) | In France, the measured height, roof rise, storeys, wall and roof materials and use of each building, joined to the map's outlines (about 0.1-0.6 MB per map cell, once; kept as ~20-100 KB). Off with `BNE_BDTOPO=off`. | Heights, roofs and materials are predicted, as everywhere else. | optional |
+| IGN BD TOPO buildings | `data.geopf.fr` (WFS) | In France, the measured height, roof rise, storeys, wall and roof materials and use of each building, joined to the map's outlines, and the buildings the map lacks (about 0.1-0.6 MB per map cell, once; kept as ~20-100 KB). Off with `BNE_BDTOPO=off` (the added buildings alone: `BNE_BDTOPO_EXTRA=off`). | Heights, roofs and materials are predicted, as everywhere else. | optional |
+| IGN BD TOPO hedgerows | `data.geopf.fr` (WFS) | In France, the mapped hedges and windbreaks (one request per map cell, once, about 1-20 KB). Off with `BNE_BDTOPO_HAIE=off`. | Hedges only where the tree height map shows them. | optional |
+| IGN farm field register (RPG 2024) | `data.geopf.fr` (WFS) | In France, the vineyards, olive groves and orchards the map lacks (one request per map cell, once, about 1-20 KB). Off with `BNE_RPG=off`. | Only the fields the map has. | optional |
 | Hong Kong buildings (Lands Department, CSDI Portal) | `portal.csdi.gov.hk` | In Hong Kong, the height above the ground and storeys of each building part, joined to the map's outlines (one to four requests per map cell, up to 0.8 MB, once; kept as up to ~100 KB). Off with `BNE_HK_BUILDINGS=off`. | Heights are predicted, as everywhere else. | optional |
 | LidarBC (Province of British Columbia) | `nrs.objectstore.gov.bc.ca` | British Columbia's 10-15 cm aerial photos (around Vancouver and Victoria); opt-in, its lidar terrain and measured tree heights. | Those places get the next photo source. | optional |
+| LINZ aerial photos (Land Information New Zealand) | `nz-imagery.s3-ap-southeast-2.amazonaws.com` | Only in New Zealand with Settings > Ground on aerial photos: LINZ's 4-50 cm aerial photos as the ground picture (`BNE_NZORTHO=0` turns them off; read in parts from LINZ's open bucket, kept on your disk; about 2 to 3 MB a square km). An area saved before this source joined does not download them ahead. | Those places get the satellite picture. | optional |
 
 The bundled z12 class map for Mapterhorn `0.0.13` was built in index-only mode from Mapterhorn's coverage index
 downloaded on 2026-11-30. The index SHA-256 is `b21777a5dd56af562fae1bc9fc965dd87f8b9aea081f16ee92e8849ea4163061`.
@@ -123,6 +126,7 @@ Rhineland-Palatinate (`geo4.service24.rlp.de`), Japan (`cyberjapandata.gsi.go.jp
 | Source | Address | What it builds | If it does not answer | Status line |
 |---|---|---|---|---|
 | OpenStreetMap wind turbines, distributed by GMWID / Geomermaids | Bundled index; no gameplay requests | Mapped individual turbines worldwide, with installed stock animated shapes. OSM snapshot 2026-10-31; source, license and refresh details in `server/wind_turbines.provenance.json`. | Gameplay uses the bundled copy offline. If the index is missing or damaged, only the verified Happy Jack fallback remains and the server logs a warning. | no runtime host |
+| OpenStreetMap shop entrances and signs on posts, through QLever | Bundled index; no gameplay requests | Which side of a shop its door is on, and where a chain's sign stands on its own post, for the experimental Storefronts (off by default). The date of the map data was not recorded; details in `server/data/storefront_index.NOTICE.md`. | Without it, doors go to the street side and there are no signs on posts. | no runtime host |
 | BeamNG.Earth's weekly data (GitHub Pages) | `tecnagamer.github.io` (the lists), `tiles.tgforever.net` (the files; Pages when it fails) | Built every week from the whole OpenStreetMap planet by this project: railway details (track gauge, electrification, disused and abandoned lines, level crossings and their barriers) and, in the US, the Federal Railroad Administration's list of the gates, lights and crossbucks at each level crossing. | Railways keep their basic class; level crossings get equipment by road size. | optional |
 | Measured roofs (GitHub Pages) | `tecnagamer.github.io` (the lists), `tiles.tgforever.net` (the files; Pages when it fails) | The shape and height of each building in Germany (the states' LoD2 models), Switzerland and Liechtenstein (swissBUILDINGS3D) Estonia (the Land and Spatial Development Board's LoD2 models) and Vienna (the city's roof model), reduced by this project to a small file per ~25 km and country. Fetched once per area, in those countries only. | The roofs are predicted, as everywhere else. | named |
 | New York's measured building massing (GitHub Pages) | `tecnagamer.github.io` (the lists), `tiles.tgforever.net` (the files; Pages when it fails) | In New York City, the setbacks of the city's taller buildings (each roof level a part: podiums, towers, bulkheads), from the city's 2014 3-D Building Model checked against its live Building Footprints, reduced by this project to a small file per map cell (~2 km). Fetched once per area, in New York City only. Off with `BNE_NYC_MASSING=off`. | Buildings keep the map's outline and height. | optional |
@@ -140,9 +144,11 @@ Rhineland-Palatinate (`geo4.service24.rlp.de`), Japan (`cyberjapandata.gsi.go.jp
 | NOAA IMS snow cover (NSIDC) | `noaadata.apps.nsidc.org` | The satellites' daily 1 km snow map of the Northern Hemisphere, for where snow lies (Experimental "Local snow" only): one file a day, kept for three days. The daily budgets are our own politeness caps. | Nothing but the day's file name. | The snow comes from the weather alone. | optional |
 | Photon (komoot) | `photon.komoot.io` | The map's address and place search. (The status bar's town names no longer come from it: they are read from the Overture Maps data.) | What you type, and your position (to rank nearby results first). | Search says it is unavailable for a moment. | optional |
 | Nominatim (OpenStreetMap) | `nominatim.openstreetmap.org` | The map's street and address search, only when you press Enter (its usage policy forbids autocomplete). What you typed is sent to it, with an area around your position as a bias. |
+| Place photos for add-ons (Wikimedia Commons, Mapillary) | `commons.wikimedia.org`, `upload.wikimedia.org`, `thumb.wikimedia.org`, `graph.mapillary.com`, Mapillary's image CDN (`*.fbcdn.net`, `*.mapillary.com`) | Only once the player turns on Settings > Interface > Photos of places for add-ons (off by default), and then only when an add-on asks (`api.placePhotos`, modding API 1.16) for places it shows: the place's position goes to Commons (its name is not sent: it is compared with the photos' titles on your computer), and to Mapillary (only with the player's own Mapillary token, sent to Mapillary in a header and kept nowhere). The photos keep their photographers' free licences (CC BY-SA on Mapillary; CC BY, CC BY-SA, CC0 or public domain on Commons) and each comes with its credit and link for the add-on to show. |
 | Wikipedia, Wikidata | `en.wikipedia.org`, `de.wikipedia.org`, `fr.wikipedia.org`, `it.wikipedia.org`, `es.wikipedia.org`, `pt.wikipedia.org`, `nl.wikipedia.org`, `pl.wikipedia.org`, `cs.wikipedia.org`, `sk.wikipedia.org`, `sv.wikipedia.org`, `no.wikipedia.org`, `da.wikipedia.org`, `fi.wikipedia.org`, `hu.wikipedia.org`, `ro.wikipedia.org`, `el.wikipedia.org`, `tr.wikipedia.org`, `ru.wikipedia.org`, `uk.wikipedia.org`, `ja.wikipedia.org`, `ko.wikipedia.org`, `zh.wikipedia.org`, `hr.wikipedia.org`, `sl.wikipedia.org`, `bg.wikipedia.org`, `sr.wikipedia.org`, `www.wikidata.org` | Landmarks in the map's search as you type (what you typed is sent; not your position). The answers to "highest bridge in Switzerland" ship with the app (`server/superlatives_data.py`, from Wikidata, CC0). |
 | OSRM routing (FOSSGIS) | `routing.openstreetmap.de` | GPS routes over long distances on the map. | The start and the destination of the route. | No new route until it answers. | optional |
-| Valhalla routing (FOSSGIS) | `valhalla1.openstreetmap.de` | GPS routes without highways, when "Avoid highways" is on. | The start and the destination of the route, and the heading. | The normal route instead. | optional |
+| Valhalla routing (FOSSGIS) | `valhalla1.openstreetmap.de` | GPS routes without highways, when "Avoid highways" is on, and the route of a bus line you drive (Bus lines). | The start and the destination of the route, and the heading. | The normal route instead. | optional |
+| LINZ Data Service (Land Information New Zealand) | `data.linz.govt.nz` | New Zealand's farm fences and shelter belts, from the Topo50 map layers (a 0.05 degree block at a time, kept on your disk). Only when you have set up your own free LINZ key (LINZ_API_KEY, or linz_api_key.txt in ~/.config/beamng-earth/, or beside the repository's folder when run from source). A refused key switches it off until the next start. | The block's corners and your key (a secret: never logged or stored in the cache; no redirect is followed). | No fences or belts from it; the rest of the world is as before. | optional |
 | adsb.lol | `api.adsb.lol` | Live air traffic (off by default; Settings, Air traffic): the aircraft around you, about every 15 seconds while it is on and you are in the world. Aircraft data © adsb.lol contributors (ODbL). | Your approximate area only: a point on a 0.25 degree grid (about 17 miles / 28 km), never your exact position, and a search radius. | The aircraft stay where they are predicted; airplanes.live or adsb.fi stand in. | optional |
 | airplanes.live, adsb.fi | `api.airplanes.live`, `opendata.adsb.fi` | Stand-ins for live air traffic, asked only while adsb.lol is slow, refusing or rate-limiting ([adsb.fi](https://adsb.fi) asks for this credit with a link). | The same coarse point and radius. | No new aircraft until a source answers. | optional |
 | adsbdb | `api.adsbdb.com` | Where each airline flight is going, only with Flight routes on; kept in memory only, never saved. | The flight numbers of the aircraft around you (not your position). | No routes in the labels. | optional |
@@ -173,11 +179,11 @@ Rhineland-Palatinate (`geo4.service24.rlp.de`), Japan (`cyberjapandata.gsi.go.jp
 - **US Interstates and US routes** (Natural Earth): the world map's Highways layer.
 - **Climate zones** (Beck et al. Köppen-Geiger map): which trees grow where and which landscape sounds play.
 - **Ecoregions, forest leaf types, European tree genera** (RESOLVE Ecoregions 2017; Copernicus Global Land Cover
-  100 m, 2019; ForestPaths European Tree Genus Map 2020, early access). The forest type map limits generic conifers
-  in predominantly deciduous woods worldwide. The ecoregion and genus maps are reserved for future species rules.
+  100 m, 2019; ForestPaths European Tree Genus Map 2020, early access). The trees' species are chosen by
+  them (`server/vegetation.py`, `native/earthfast/src/species.rs`).
 
   **Rebuilding the species maps.** Each file is made by one script from its public source. Vegetation cells include
-  the forest type map's SHA-256 in their cache key. If a rebuilt file's hash differs, compare the decoded arrays.
+  a digest of all of them in their cache key (`vegetation.data_key`). If a rebuilt file's hash differs, compare the decoded arrays.
   PNG and npz encoders can differ between Pillow and numpy versions.
 
   | File | sha256 | Recipe |
@@ -204,8 +210,18 @@ Rhineland-Palatinate (`geo4.service24.rlp.de`), Japan (`cyberjapandata.gsi.go.jp
 
 ## Never contacted
 
-The server never asks OSM's vector tiles or Protomaps at runtime. Overpass is used only for category searches,
-never for terrain streaming or bulk downloads.
+The server never asks OSM's vector tiles or Protomaps at runtime. Overpass is used only for category searches
+and for the bus lines the player asks for, never for terrain streaming or bulk downloads.
+
+## Bus lines on request
+
+`overpass-api.de` supplies the bus and trolleybus routes (OpenStreetMap contributors, ODbL) with a stop near the player when
+they press **Find lines here** in the Bus lines window: one request, never while driving, ahead of need or by itself. The position is
+rounded to 0.005 degrees (about a third of a mile). The query finds the nearby stops first, then their routes, and asks for no road
+geometry (25-second and 16 MiB limits on the server). Its own policy (`overpass-api.de#bus`): one request at a time, one per 30 seconds,
+20/day soft budget (30 hard), 4-second connection and 30-second read timeout, 16 MiB answer limit, no retry, no second server.
+Answers are kept for 30 days in the download cache (`buslines/`); when Overpass or the network is down, the lines of an earlier
+lookup nearby are shown instead.
 
 ## Category search on Enter
 

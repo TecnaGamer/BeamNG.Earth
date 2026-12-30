@@ -1,167 +1,198 @@
-/// Running min (max: false) / max over a centred window of w (odd) samples along the rows (axis 1: within a row) or
-/// the columns (axis 0), edges extended with the edge values (numpy's pad mode "edge").
-fn run(a: &[f32], rows: usize, cols: usize, w: usize, along_rows: bool, max: bool) -> Vec<f32> {
-    if w <= 1 {
-        return a.to_vec();
-    }
-    let h = w / 2;
-    let (lines, n) = if along_rows { (rows, cols) } else { (cols, rows) };
-    let at = |line: usize, i: usize| -> f32 {
-        if along_rows { a[line * cols + i] } else { a[i * cols + line] }
+//! Shared by the DEM builder, the development bridge and the world server.
+
+// van Herk / Gil-Werman over one row or a stripe of consecutive columns.
+// Finish every prefix and suffix in the stripe before writing back into
+// the input. Adjacent columns share cache lines and can be vectorized.
+fn stripe<const N: usize, const MAX: bool>(
+    data: &mut [f32],
+    n: usize,
+    stride: usize,
+    w: usize,
+    prefix: &mut [[f32; N]],
+    suffix: &mut [[f32; N]],
+) {
+    let merge = |a: [f32; N], b: [f32; N]| {
+        std::array::from_fn(|i| {
+            let wins = if MAX { b[i] > a[i] } else { b[i] < a[i] };
+            if wins {
+                b[i]
+            } else {
+                a[i]
+            }
+        })
     };
-    let op = |x: f32, y: f32| -> f32 { if max { if y > x { y } else { x } } else if y < x { y } else { x } };
-    let mut out = vec![0f32; rows * cols];
-    // van Herk / Gil-Werman over the padded line p (length n + 2h rounded up to a multiple of w)
-    let m = n + 2 * h + ((w - (n + 2 * h) % w) % w);
-    let mut p = vec![0f32; m];
-    let mut g = vec![0f32; m];
-    let mut s = vec![0f32; m];
-    for line in 0..lines {
-        for (j, v) in p.iter_mut().enumerate() {
-            let i = j as isize - h as isize;
-            let i = i.clamp(0, n as isize - 1) as usize;
-            *v = at(line, i);
+    let half = w / 2;
+    for (j, entry) in suffix.iter_mut().enumerate() {
+        let start = j.saturating_sub(half).min(n - 1) * stride;
+        entry.copy_from_slice(&data[start..start + N]);
+    }
+    for (g, s) in prefix.chunks_exact_mut(w).zip(suffix.chunks_exact_mut(w)) {
+        let mut best = s[0];
+        g[0] = best;
+        for (p, &v) in g[1..].iter_mut().zip(&s[1..]) {
+            best = merge(best, v);
+            *p = best;
         }
-        for b in (0..m).step_by(w) {
-            g[b] = p[b];
-            for j in b + 1..b + w {
-                g[j] = op(g[j - 1], p[j]);
-            }
-            s[b + w - 1] = p[b + w - 1];
-            for j in (b..b + w - 1).rev() {
-                s[j] = op(s[j + 1], p[j]);
-            }
-        }
-        for i in 0..n {
-            let v = op(s[i], g[i + w - 1]);
-            if along_rows { out[line * cols + i] = v } else { out[i * cols + line] = v }
+        best = s[w - 1];
+        for v in s[..w - 1].iter_mut().rev() {
+            best = merge(best, *v);
+            *v = best;
         }
     }
-    out
+    for (i, (&s, &g)) in suffix.iter().zip(&prefix[w - 1..]).take(n).enumerate() {
+        data[i * stride..i * stride + N].copy_from_slice(&merge(s, g));
+    }
 }
 
-fn erode(a: &[f32], rows: usize, cols: usize, w: usize) -> Vec<f32> {
-    let t = run(a, rows, cols, w, false, false);
-    run(&t, rows, cols, w, true, false)
-}
-
-fn dilate(a: &[f32], rows: usize, cols: usize, w: usize) -> Vec<f32> {
-    let t = run(a, rows, cols, w, false, true);
-    run(&t, rows, cols, w, true, true)
+// The padding replicates both edges. Running vertically first preserves
+// the original selection order, including ties and signed zero.
+fn morph<const MAX: bool>(data: &mut [f32], rows: usize, cols: usize, w: usize) {
+    if w <= 1 || data.is_empty() {
+        return;
+    }
+    let padded = |n: usize| (n + 2 * (w / 2)).div_ceil(w) * w;
+    const LANES: usize = 16;
+    let end = cols / LANES * LANES;
+    if end != 0 {
+        let mut g = vec![[0.; LANES]; padded(rows)];
+        let mut s = vec![[0.; LANES]; g.len()];
+        for j in (0..end).step_by(LANES) {
+            stripe::<LANES, MAX>(&mut data[j..], rows, cols, w, &mut g, &mut s);
+        }
+    }
+    let mut g = vec![[0.]; padded(cols.max(rows))];
+    let mut s = vec![[0.]; g.len()];
+    for j in end..cols {
+        stripe::<1, MAX>(
+            &mut data[j..],
+            rows,
+            cols,
+            w,
+            &mut g[..padded(rows)],
+            &mut s[..padded(rows)],
+        );
+    }
+    for row in data.chunks_exact_mut(cols) {
+        stripe::<1, MAX>(
+            row,
+            cols,
+            1,
+            w,
+            &mut g[..padded(cols)],
+            &mut s[..padded(cols)],
+        );
+    }
 }
 
 fn opening(a: &[f32], rows: usize, cols: usize, w: usize) -> Vec<f32> {
-    let e = erode(a, rows, cols, w);
-    dilate(&e, rows, cols, w)
+    let mut pixels = a.to_vec();
+    morph::<false>(&mut pixels, rows, cols, w);
+    morph::<true>(&mut pixels, rows, cols, w);
+    pixels
 }
 
-/// Mean over a centred w x w window, edges replicated: numpy's padded double cumsum in float64, the four-corner
-/// difference in its order, divided by w * w, to float32.
+// Preserve NumPy's accumulation order (columns, then rows, both f64).
+// After each row only the last w+1 integral rows can still be referenced.
 fn box_mean(a: &[f32], rows: usize, cols: usize, w: usize) -> Vec<f32> {
-    if w <= 1 {
+    if w <= 1 || a.is_empty() {
         return a.to_vec();
     }
     let h = w / 2;
     let (pr, pc) = (rows + 2 * h, cols + 2 * h);
-    // c: (pr + 1) x (pc + 1), first row and column 0 (np.pad((1, 0), (1, 0)))
-    let mut c = vec![0f64; (pr + 1) * (pc + 1)];
-    let px = |i: usize, j: usize| -> f64 {
-        let r = (i as isize - h as isize).clamp(0, rows as isize - 1) as usize;
-        let q = (j as isize - h as isize).clamp(0, cols as isize - 1) as usize;
-        a[r * cols + q] as f64
-    };
-    // cumsum along axis 0, then along axis 1 (numpy's order of additions)
-    let mut col0 = vec![0f64; pr * pc];
-    for j in 0..pc {
-        let mut acc = 0f64;
-        for i in 0..pr {
-            acc += px(i, j);
-            col0[i * pc + j] = acc;
-        }
-    }
-    for i in 0..pr {
-        let mut acc = 0f64;
-        for j in 0..pc {
-            acc += col0[i * pc + j];
-            c[(i + 1) * (pc + 1) + (j + 1)] = acc;
-        }
-    }
-    let cc = |i: usize, j: usize| c[i * (pc + 1) + j];
-    let ww = (w * w) as f64;
+    let mut columns = vec![0f64; pc];
+    let mut sums = vec![0f64; (w + 1) * (pc + 1)];
+    let area = (w * w) as f64;
     let mut out = vec![0f32; rows * cols];
-    for i in 0..rows {
-        for j in 0..cols {
-            let s = cc(i + w, j + w) - cc(i, j + w) - cc(i + w, j) + cc(i, j);
-            out[i * cols + j] = (s / ww) as f32;
+    for i in 0..pr {
+        let base = i.saturating_sub(h).min(rows - 1) * cols;
+        let bottom = (i + 1) % (w + 1) * (pc + 1);
+        let mut acc = 0.;
+        for (j, sum) in columns.iter_mut().enumerate() {
+            *sum += f64::from(a[base + j.saturating_sub(h).min(cols - 1)]);
+            acc += *sum;
+            sums[bottom + j + 1] = acc;
+        }
+        if i + 1 >= w && i + 1 - w < rows {
+            let y = i + 1 - w;
+            let top = y % (w + 1) * (pc + 1);
+            for j in 0..cols {
+                let s = sums[bottom + j + w] - sums[top + j + w] - sums[bottom + j] + sums[top + j];
+                out[y * cols + j] = (s / area) as f32;
+            }
         }
     }
     out
 }
 
-/// np.gradient of a 2D float32 array with uniform spacing dx: (d/d rows, d/d cols), central differences inside,
-/// first-order at the edges, all in float32.
-fn gradient(a: &[f32], rows: usize, cols: usize, px_m: impl Fn(usize) -> f32) -> (Vec<f32>, Vec<f32>) {
-    let mut gy = vec![0f32; rows * cols];
-    let mut gx = vec![0f32; rows * cols];
+#[allow(clippy::too_many_arguments)]
+pub(super) fn apply(
+    src: &[f32],
+    rows: usize,
+    cols: usize,
+    px_m: impl Fn(usize) -> f32,
+    window_m: f32,
+    threshold_m: f32,
+    slope_k: f32,
+    max_cut_m: f32,
+    w: usize,
+    w_half: usize,
+    wr: usize,
+    w_small: usize,
+    hills_m: f32,
+    flat_m: f32,
+    cut_lo: f32,
+    cut_hi: f32,
+) -> Vec<f32> {
+    let mut cut = opening(src, rows, cols, w);
+    let mean = box_mean(&cut, rows, cols, w_half);
+    for (v, &original) in cut.iter_mut().zip(src) {
+        *v = original - *v;
+    }
+    // Reuse the two relief grids for the output and the local deepest cut.
+    let mut out = opening(src, rows, cols, w_small);
+    let mut deep = out.clone();
+    morph::<true>(&mut out, rows, cols, wr);
+    morph::<false>(&mut deep, rows, cols, wr);
+    for (high, &low) in out.iter_mut().zip(&deep) {
+        *high -= low;
+    }
+    deep.copy_from_slice(&cut);
+    morph::<true>(&mut deep, rows, cols, w);
+    let half = window_m / 2.;
+    let soft = if threshold_m > 0.5 { threshold_m } else { 0.5 };
+    // Consume central differences immediately. Edge cells use a one-sided
+    // difference. The builder passes a different metric scale per row.
     for i in 0..rows {
         let dx = px_m(i);
-        let two = 2.0f32 * dx;
+        let two = 2. * dx;
         for j in 0..cols {
             let k = i * cols + j;
-            gy[k] = if rows < 2 {
-                0.0
+            let gy = if rows < 2 {
+                0.
             } else if i == 0 {
-                (a[k + cols] - a[k]) / dx
+                (mean[k + cols] - mean[k]) / dx
             } else if i == rows - 1 {
-                (a[k] - a[k - cols]) / dx
+                (mean[k] - mean[k - cols]) / dx
             } else {
-                (a[k + cols] - a[k - cols]) / two
+                (mean[k + cols] - mean[k - cols]) / two
             };
-            gx[k] = if cols < 2 {
-                0.0
+            let gx = if cols < 2 {
+                0.
             } else if j == 0 {
-                (a[k + 1] - a[k]) / dx
+                (mean[k + 1] - mean[k]) / dx
             } else if j == cols - 1 {
-                (a[k] - a[k - 1]) / dx
+                (mean[k] - mean[k - 1]) / dx
             } else {
-                (a[k + 1] - a[k - 1]) / two
+                (mean[k + 1] - mean[k - 1]) / two
             };
+            let rise = libm::hypotf(gx, gy) * half;
+            let thr = threshold_m + slope_k * rise;
+            let mut kk = ((cut[k] - thr) / soft).clamp(0., 1.);
+            kk *= ((hills_m - out[k]) / (hills_m - flat_m)).clamp(0., 1.);
+            kk *= ((cut_hi - deep[k]) / (cut_hi - cut_lo)).clamp(0., 1.);
+            let c = cut[k] * kk;
+            out[k] = src[k] - if c < max_cut_m { c } else { max_cut_m };
         }
     }
-    (gy, gx)
-}
-
-fn clip01(v: f32) -> f32 {
-    if v < 0.0 { 0.0 } else if v > 1.0 { 1.0 } else { v }
-}
-
-/// Shared float32 morphology and float64 summed-area table. The builder supplies a scale
-/// per row for the gradient. The runtime uses the same scale in each row.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn apply(src: &[f32], rows: usize, cols: usize, px_m: impl Fn(usize) -> f32,
-                    window_m: f32, threshold_m: f32, slope_k: f32, max_cut_m: f32, w: usize,
-                    w_half: usize, wr: usize, w_small: usize, hills_m: f32, flat_m: f32,
-                    cut_lo: f32, cut_hi: f32) -> Vec<f32> {
-    let o = opening(src, rows, cols, w);
-    let cut: Vec<f32> = src.iter().zip(&o).map(|(x, y)| x - y).collect();
-    let bm = box_mean(&o, rows, cols, w_half);
-    let (gy, gx) = gradient(&bm, rows, cols, px_m);
-    let half = window_m / 2.0;
-    let soft = if threshold_m > 0.5 { threshold_m } else { 0.5 };
-    let o_small = opening(src, rows, cols, w_small);
-    let dil = dilate(&o_small, rows, cols, wr);
-    let ero = erode(&o_small, rows, cols, wr);
-    let deep = dilate(&cut, rows, cols, w);
-    let mut res = vec![0f32; rows * cols];
-    for k in 0..rows * cols {
-        let rise = libm::hypotf(gx[k], gy[k]) * half;
-        let thr = threshold_m + slope_k * rise;
-        let mut kk = clip01((cut[k] - thr) / soft);
-        let relief = dil[k] - ero[k];
-        kk *= clip01((hills_m - relief) / (hills_m - flat_m));
-        kk *= clip01((cut_hi - deep[k]) / (cut_hi - cut_lo));
-        let c = cut[k] * kk;
-        res[k] = src[k] - if c < max_cut_m { c } else { max_cut_m };
-    }
-    res
+    out
 }

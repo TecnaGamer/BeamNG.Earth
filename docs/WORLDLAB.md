@@ -25,7 +25,8 @@ GPU or window is needed, so it works in a terminal, in CI and for AI agents. It 
 4. `pick X Y` with the same camera and `--size` says what a pixel is: object id, material, triangle, height, latitude
    and longitude, when it came, and the number of its message in `messages.jsonl` (counted from 0).
 5. Change the code, `capture` again to another folder, `compare` the two. `--server-dir` runs another checkout's server;
-   `--env NAME=VALUE` tries a server setting.
+   `--env NAME=VALUE` tries a server setting. `compare` says where floor, road or headroom was lost, gained or moved; for a
+   change of the roads add `--drive`. [`pr`](#checking-a-pull-request) does all of it for a branch, from a map data pack.
 
 **The world is a new player's.** The server gets the settings a player has who changed none: `start.py`'s own code puts
 the switches that are on by default into its environment and picks the map data's release, and the view distance (to the
@@ -61,10 +62,12 @@ All but `view` take `--json`. `COMMAND --help` lists every option.
 | `pick DIR X Y` | What that pixel shows. |
 | `check DIR` | Findings; exit status 1 when one is an error. `--only roads,items`. |
 | `drive DIR` | Drives a car and a truck down every lane of the AI's roads; exit status 1 when an error was found or nothing could be judged. `--vehicle car`, `--near LAT,LON,M`. See below. |
+| `rails DIR` | Pushes a wheelset round every railway switch and level crossing of a capture made with `--setting expRailCollide=true`, over what is solid for a train on that route: a rail missing under a wheel, something in the flanges' or a truck's way (a crossing's gate or a tree too), a turn too sharp or rails that jump sideways, a step under one wheel or both, rails at two heights or not a gauge apart. It looks every 0.1 m. Only where the road tiles have come (it says how much was left out). Exit status 1 when there is a fault or nothing was judged. A station of 80 routes takes some minutes. `--near LAT,LON,M`; `--lines OTHER` takes the routes from another capture of the place. |
 | `report DIR` | When each kind of tile came and how far round the car it was complete, tiles sent again (and how many of those were unchanged), triangles / materials / MB on screen, the server's CPU, memory, jobs, waits and downloads. |
-| `compare A B` | Objects only in one, moved, or changed in shape, materials, texture coordinates, colours or photo; placed items; the terrain's changed samples and holes; load times; settings that differ. |
+| `compare A B` | Objects only in one, moved, or changed in shape, materials, texture coordinates, colours or photo; placed items; the terrain's changed samples and holes; load times; settings that differ; where floor, drawn road or headroom was lost, gained or moved ([below](#floor-road-and-headroom-before-and-after-a-change)). `--drive` also drives both and says which road faults are new, worse, better or fixed; exit status 1 when one that is new or worse is an error, or nothing could be judged. See [below](#road-faults-before-and-after-a-change). |
 | `pack LAT LON --out FILE` | Keeps the downloads one place is built from in one zip file, and proves it: see [Map data packs](#map-data-packs-captures-without-a-network). |
 | `capture --pack FILE --out DIR` | The world of a pack, from its files alone and with no network. Exit status 1 when anything was missing. |
+| `pr --pack FILE --out DIR` | The world before and after a change of the code, and whether its roads got worse: see [Checking a pull request](#checking-a-pull-request). Exit status 0 pass, 1 new or worse error, 2 could not judge. |
 | `view DIR` | Serves the recording to the browser viewer's page ([VIEWER.md](VIEWER.md)) on 127.0.0.1. No earthd and no Rust build. |
 
 `--at-time S` (render, pick, check, drive, view) shows the world S seconds after the teleport. A few of them in a row show how
@@ -126,6 +129,80 @@ the ground runs level onto the tunnel's floor. Roads outside the terrain block o
 not judged, and so is the gap before such a tile where a bridge's deck is missing: the deck can be that tile's. The limits
 are at the top of `tools/worldlab/drive.py`.
 
+### Road faults before and after a change
+
+`compare A B --drive` drives both captures and looks for each fault of the one in the other. Two findings are the same fault
+only when they are on the same lane, for the same vehicle, at the same height of the road, within 8 m along it, of the same
+kind and about as large. So a bank that is new beside an old kerb is told, though `drive` shows both as one place.
+
+| State | Meaning |
+|---|---|
+| `new` | b has it and a drove there without it, or a had no road for that vehicle there (`why` says so). |
+| `worse`, `better` | In both, but larger or smaller by more than 10 % and a least amount for each kind (0.25 m for a drop). For `low`, lower is worse. A floor that is missing for over 2 m where the other has one is worse too, however deep the fall. |
+| `fixed` | a has it and b drove there without it. |
+| `only_b`, `only_a` | The other did not drive there: its tile had not loaded, it is outside the block, the tunnel was not built, or there was no floor (`why`). Nobody knows whether it is new or fixed; capture until it has settled. It does not change the exit status. |
+| `same` | Only counted; `--json` lists them. |
+
+`drop_m_a` and `drop_m_b` are the size in each, `missing_m_a` and `missing_m_b` how far the floor is missing, `a_has` what else
+a had on that lane there, `also` what else belongs to the same place. Something else in the way (a wall where there was a
+deck's edge) is new unless it is as high. `--vehicle` and `--near` are as for `drive`.
+
+It takes as long as two `drive` runs if the two have the same AI road graph. If they have not, both are driven both ways, since
+which way `drive` goes down a road hangs on the graph (a drop from the one side is a ledge from the other). That takes twice as
+long, two or three minutes for a big city, so give `--near`. It can also tell a fault that `drive` alone does not, as it goes one way.
+
+Limits:
+- A new fault of the same kind on the same lane within 8 to 12 m of one about as large, or larger, is not told.
+- A road moved sideways by over 2 m or up by over 3 m has all its faults as new, and as fixed or `only_a`.
+- A few centimetres can make one kind of fault another: a 0.33 m kerb is a `scrape`, one of 0.36 m is `blocked`, and so new.
+  `a_has` shows what it was. A road whose nodes moved a little can do that too, as it is looked at every 0.25 m.
+- A fault that only became an error because its road is now a major one is the same.
+
+## Floor, road and headroom before and after a change
+
+`compare A B` also looks straight down on both worlds, in squares of 0.5 m, wherever a solid shape, the drawn road or the
+terrain block is not the same, and pairs what it finds there by height. So a deck and the street under it are two floors,
+and a shape that is only cut up or named in another way is no difference. It says how many m² of each change there are, how
+much of it is on a road, and for each place where it is, a camera and the sizes.
+
+| Change | Means |
+|---|---|
+| floor lost, gained | Something solid to drive or stand on is in one and not in the other within 3 m up or down. Ground is lost only where there is a hole. `above_next_m` is how far under it the next solid thing is in the other capture, `nothing_below_m2` for how much of it there is none, `under_ground_m2` for how much of it the ground is now over it (a bridge that became a bank). |
+| floor lowered, raised | By 0.05 m or more; the ground by any height. `most_m` is the most, and there the place's position is; `mean_m` the mean, `most_on_road_m` the most on the road if that is another. |
+| headroom lost, gained | The room over a floor changed by 0.1 m or more. Room over 5 m counts as 5. `room_m_a`, `room_m_b` are those of the lowest spot, `on_road_m` those of the lowest on the road if that is another; `under` is what hangs or stands over that lowest spot. Room 0: a building, a railway's track (`rail`, `railcol`) or a wall stands on it. |
+| drawn road lost, gained | The road as it is drawn. Whether there is a floor under it is told apart. |
+| drawn road lowered, raised | Against its floor: the sizes are by how much more it moved than the floor under it. Where one capture has no floor under it, by how much it moved. |
+
+A floor is the terrain, a deck, a tunnel, a sidewalk: what `drive` takes for solid and what looks up, has 1 m of room (0.2 m
+where it carries the drawn road), and is no building, rail or barrier. "On a road" is where the drawn road lies on it.
+The text shows four places of each change, those with the most road first; `--json` has all, under `surfaces`.
+
+`camera` is for both captures (`render A --camera ...`, `render B --camera ...`): beside the place where that has a clear view,
+else from the air. Where the two need other ones, `camera` is for B and `camera_a` for A. `camera_of` is there when the
+place's own position is hidden in one of them and the camera shows another part of it. `no_clear_view` names the captures in
+which something solid is before it. With `ab` none was found, and `camera` is only a look from straight above: `pick` at its
+middle names what is over the place, and `--hide` with that kind takes it away, but also the place itself where that is of the
+same kind, such as a deck under a deck. Trees do not count.
+`--near LAT,LON[,M]` looks only there.
+
+These are differences, not faults, and do not change the exit status: a new bridge is a floor gained. Whether one can drive on
+it is what `--drive` tells.
+
+Limits:
+- Only the terrain block without its outer 4 m is looked at, and only where both captures have it. Road triangles that differ
+  outside it are counted in a note.
+- What a road tile brings that has not come yet in a capture that had not finished loading is not judged, and is counted.
+- Strips under 1 m wide are only counted, unless they are floor or headroom lost on a road; so are spots under 0.5 m². A slot
+  narrower than 0.5 m can fall between two squares: `--drive` finds those where a wheel goes.
+- An upright wall has no area seen from above. A new one on a road is told where its top is wide enough.
+- Which floor of the one world is which of the other goes by height and by which carries the road. A road moved by more than
+  3 m is a floor lost and one gained.
+- Trees, street furniture, placed guard rails and jersey barriers, and snowbanks are not looked at (`drive` tells all but the
+  snowbanks as `item`).
+- A part of a building that has no underside, such as the edge beam of a parking garage, counts as standing on the floor.
+
+It takes some seconds, and up to a minute where nearly everything in a big city differs.
+
 ## Map data packs: captures without a network
 
 ```sh
@@ -143,8 +220,8 @@ with its files (the ground's photo and paint, water, bridges, the AI's road grap
 `--radius KM` is the view distance (8; at most 30), `--keep DIR` keeps the captures.
 
 **What is in one.** The files as they were downloaded, `manifest.json` (place, map release and build, server commit; each
-file's source, size and SHA-256; each source's licence and credit) and `ATTRIBUTION.txt`. Results of the server's code
-(plans, tiles, decoded heights) are left out, because a capture is there to test that code. `RULES` in
+file's source, size and SHA-256; each source's licence and credit), `ATTRIBUTION.txt`, and in `licences/` the texts of
+Apache-2.0 and CDLA-Permissive-2.0 where a data set is under them, with Foursquare's notice (all from `docs/licenses/`). Results of the server's code (plans, tiles, decoded heights) are left out, because a capture is there to test that code. `RULES` in
 `tools/worldlab/pack.py` lists every kind of file that may go in, `LICENCES` and `CLEARED` the licences a map cell's data
 may have. Anything else stops the command after the first capture: a new source needs its licence checked first. Some
 places read data that may not be passed on, and cannot be packed.
@@ -163,10 +240,80 @@ the `pack` check says what was wanted. Make it again.
 **A pack from someone else** is checked before the server sees it: its paths against `RULES`, its files against their
 sizes, limits and hashes. That shows that it is whole, not who made it or that its credits are right: compare the SHA-256
 of the file with the one its maker gave. The map's own packed formats have no limit on what they unpack to, so a pack made
-to do harm could still fill the memory.
+to do harm could still fill the memory, or keep the server busy until `--timeout`.
 
 Do not commit a pack. Its size is about 150 MB for 8 km. Where packs are published is the maintainer's decision, and
-whoever publishes one passes on the map data: `pack` names the licence texts that have to go with it.
+whoever publishes one passes on the map data. The credits and licence texts are in it. `pack` says what is left to do
+before that: Mapterhorn has to be asked about its elevation tiles of zoom 13 and up, which come from many sources with
+their own terms. Only zooms 0 to 12 are cleared (`CREDITS.md`).
+
+## Checking a pull request
+
+```sh
+.venv/bin/python tools/worldlab pr --pack build/lab/kansas.zip --out build/lab/pr            # this branch against dev
+.venv/bin/python tools/worldlab pr --pack A.zip --pack B.zip --base dev --head . --out build/lab/pr
+```
+
+It checks out both sides into folders of their own under `--out` (your checkout is not touched, and they are removed at the
+end), builds the place of each [pack](#map-data-packs-captures-without-a-network) from both, and compares the two captures with
+`drive`, `check` and `compare`. `--head .` is the checkout as it is, with what is not committed (a note names the files git does
+not know yet). The base is the commit where the change left `--base` (the local branch or a remote's, whichever the change has more of; a note names another remote's), so later work
+of others on `dev` is not counted. Nothing is fetched: `git fetch` first.
+
+| Exit status | |
+|---|---|
+| 0, pass | Both worlds were built whole and driven, and the head has no new or worse error. Old faults and warnings do not count. |
+| 1, new fault | A new or worse road error, an error of `check` about something the base has no such error about, a tunnel that is not built any more, or over 20 m of lanes that lost their floor. |
+| 2, could not judge | Never a pass. Something was missing from the pack, a world did not settle, over 20 m of lanes the base drove have no road the head can drive near by (taken out on purpose, or lost?), over 20 m of lanes whose drawn road surface is gone or under the ground, or whose markings are where the ground is the road's surface, or whose paved ground is not paved any more, an error is at a spot the base could not drive, or the change is one this cannot see. |
+
+A run that was stopped (Ctrl+C) ends with 130: nothing was judged.
+
+With several packs, one new fault decides; otherwise one that could not be judged does.
+
+`--out` then holds `report.json` (both commits, and for each place the verdict and why, every fault, the surfaces and the
+pictures with their cameras) and `places/PACK/`: the captures `base` and `head`, for `view`, `render` and `pick`, and `pictures`.
+Each picture shows base and head from the same point: from above, from the road next to the car both ways, at each new fault and
+where a road lost floor or headroom, inside tunnel mouths and under bridges. Those of faults, lost surfaces and tunnels have a
+second row with only what is solid, because a drawn road hides that the floor under it is gone. Up to 8 of a kind are drawn, the
+nearest to the car first: of the faults errors before warnings, of lost surfaces the 6 largest, floor, headroom and drawn road in
+turn. The report counts those left out.
+`--no-pictures` skips them. In the lists, `a` is the base and `b` the head.
+
+**A pass is about the packs' places only.** When both worlds are the same the report says so: the change did nothing there, so
+take a place where it does something.
+
+Run it again with the same `--out` after the next commit: a capture is used again when the pack, the tool, the installed Python
+packages, the kernel and every file of the commit that gets into a capture are the same, and the server's switches in the environment (`BNE_*`, `BNGE_*` and the like). Two runs at once need two folders.
+
+What it cannot judge:
+- **The game's side.** Changed Lua and UI files are named in a note, and a change of nothing else is exit status 2.
+- **The server's Rust kernel**, unless you pass `--build`: the module in the repository is not rebuilt in a pull request, so
+  without it both sides would run the old one. `--build` compiles both sides (minutes the first time, kept in
+  `~/.cache/beamng-earth-worldlab-kernels`) and needs Rust. With rustup, a `rust-toolchain.toml` in one of the two commits picks the
+  compiler, which rustup may download.
+- **Other versions of the Python packages.** Both sides run with those installed here, so a change of `server/requirements.txt` is
+  never a pass. To see what they do, `capture` a pack, install them, `capture` it again into another folder and `compare` the two.
+- **A change that reads other map data** than the pack holds. Make a pack with that code.
+- **A road that lost one of its lanes**, or one of two roads within 8 m of each other. The kilometres driven, which it prints for
+  both sides, show that; the verdict does not.
+- **Drawn road or paving where no wheel goes.** It looks under the middle of each lane and under the wheels of a car and a truck
+  there. What a road lost beside that passes. A note gives the area if over 1 % of the paved ground went, and the list of surfaces
+  has a drawn road that moved by over 5 cm.
+- **Drawn road or paving lost in short pieces where the lanes moved too**, by more than 0.7 m: it then looks for them within 8 m, not
+  wheel by wheel. Under 20 m in all pass as well. Of markings on paved ground, some within 30 m are enough.
+- **What a drawn road looks like.** Another material, or no paint on a road that has a drawn surface, passes. The report has a note
+  with the area of each road material that changed by more than a tenth and 50 m2.
+- **What one does not drive on.** Roads and bridges beyond the terrain block, buildings, trees, signs, water and the ground's
+  photos are no part of the verdict, unless `check` finds an error in them or they stand in a lane: a world that lost all its
+  buildings passes. A note names the kinds of message the head's server does not send any more. Look at the pictures.
+- Whether a surface that moved is meant: the report lists it, the verdict does not count it.
+
+An error of the log that the base has too is no new one, however often it comes; a note tells when it comes ten times as often.
+
+It runs the code of both sides on your computer, with your rights. Read a stranger's change before you run it. Environment
+variables that look like a key or a login, mostly by their names, are not handed to that code, but it can read your files.
+
+No automatic test runs a server on two commits: the tests of `worldlab pr` put recorded worlds in the captures' place.
 
 ## What it shows, and what it cannot
 

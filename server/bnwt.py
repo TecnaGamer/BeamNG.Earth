@@ -24,7 +24,6 @@ tiles already on disk are not fetched again) and pins it (pins.json: never evict
 `python3 bnwt.py region --bbox ...` from the command line.
 """
 import argparse
-import bisect
 import json
 import logging
 import os
@@ -306,10 +305,17 @@ class Archive:
         self.dir = os.path.join(reader.root, reader.release, name)
         self.meta = None
         self._cover = []
-        self._parts = []                # [(first tile id, last tile id, Part)]
-        self._firsts = []
+        self._no_parts()
         self._down = None               # (monotonic time, reason): could not be read
         self._lock = threading.Lock()
+
+    def _no_parts(self):
+        # The parts by their index i, ascending: first and last tile id, file name; the Part objects made when first
+        # read (part()). The planet's CIP build has 17,283 parts: a Part each (its lock, dicts and paths) beside the
+        # index's own dicts was ~25 MB in every process, of which a session reads a handful
+        self._firsts = self._lasts = np.zeros(0, np.int64)
+        self._files = np.zeros(0, "S1")
+        self._made = {}
 
     def _tile_path(self, z, x, y):
         return os.path.join(self.dir, "tiles", str(z), str(x), f"{y}.bnwt")
@@ -355,9 +361,20 @@ class Archive:
         m = json.loads(b)
         self._check(m)
         self._cover = [tuple(int(v) for v in r) for r in m["coverage"]]
-        self._parts = [(int(p["first"]), int(p["last"]), Part(self, i, p["file"])) for i, p in enumerate(m["parts"])]
-        self._firsts = [p[0] for p in self._parts]
+        # (meta: the index without its two tables, the parts and the builder's shard names; whole: index())
+        parts = m.pop("parts")
+        m.pop("shards", None)
+        self._firsts = np.array([int(p["first"]) for p in parts], np.int64)
+        self._lasts = np.array([int(p["last"]) for p in parts], np.int64)
+        self._files = np.array([p["file"].encode("utf-8") for p in parts] or [b""], "S")
+        self._made = {}
         self.meta = m
+
+    def index(self):
+        """The whole index of the opened archive as the builder wrote it, read again from its cached copy (meta lacks
+        its parts and shards)."""
+        b = pmtiles._read(os.path.join(self.dir, "index.json"))
+        return self.meta if b is None else json.loads(b)
 
     def _check(self, m):
         want = {"format": "bnwt", "version": FORMAT, "content": CONTENT[self.name], "release": self.r.release,
@@ -372,16 +389,17 @@ class Archive:
     def has_layer(self, layer):
         return self.meta is not None and layer in self.meta.get("layers", ())
 
+    def part(self, i):
+        """Part i: one object for all its readers, whichever thread asks first (its lock and its reads under way are
+        theirs together; dict.setdefault keeps one)."""
+        got = self._made.get(i)
+        return got if got is not None else self._made.setdefault(i, Part(self, i, self._files[i].decode("utf-8")))
+
     def parts_in(self, a, b):
         """The parts holding tile ids of [a, b)."""
-        i = max(0, bisect.bisect_right(self._firsts, a) - 1)
-        out = []
-        for first, last, part in self._parts[i:]:
-            if first >= b:
-                break
-            if last >= a:
-                out.append(part)
-        return out
+        i = max(0, int(np.searchsorted(self._firsts, a, "right")) - 1)
+        j = int(np.searchsorted(self._firsts, b, "left"))
+        return [self.part(k) for k in range(i, j) if self._lasts[k] >= a]
 
 
 class Reader(pmtiles.Reader):
@@ -532,7 +550,6 @@ class Reader(pmtiles.Reader):
                     if not os.path.exists(arch._tile_path(*_zxy(t))):
                         by_content.setdefault((part.i, off, ln), []).append(t)
         stats["tiles"] += len(have)
-        parts = {p.i: p for _f, _l, p in arch._parts}
         todo = sorted(by_content)
         i = 0
         while i < len(todo):                # (chunks of tiles near each other in one part)
@@ -541,7 +558,7 @@ class Reader(pmtiles.Reader):
                     and todo[j][1] - (todo[j - 1][1] + todo[j - 1][2]) <= pmtiles.MERGE_GAP \
                     and todo[j][1] + todo[j][2] - todo[i][1] <= REGION_CHUNK:
                 j += 1
-            part = parts[todo[i][0]]
+            part = arch.part(todo[i][0])
             a, b = todo[i][1], max(o + n for _p, o, n in todo[i:j])
             body, _ = part._get(a, b, kind, part.head(kind)[2])
             stats["requests"] += 1
@@ -711,7 +728,7 @@ def main(argv=None):
     if a.cmd == "info":
         for name in ARCHIVES:
             try:
-                print(json.dumps({"archive": name, "index": rd.archive(name).open("demand").meta}, indent=1))
+                print(json.dumps({"archive": name, "index": rd.archive(name).open("demand").index()}, indent=1))
             except Unavailable as e:
                 print(json.dumps({"archive": name, "unavailable": str(e)}))
         return 0

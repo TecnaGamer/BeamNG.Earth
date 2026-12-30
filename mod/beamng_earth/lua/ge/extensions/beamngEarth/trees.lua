@@ -36,7 +36,7 @@ M.TILE_CAP = { { 300, 6000 }, { 700, 2400 }, { 1500, 900 }, { 1e9, 400 } }
 -- density settings (rescale: QUALITY_LEVELS' clump).
 M.CLUMP_M = 200
 M.FAR_ONLY = { conifer_clump = true, deciduous_clump = true, oak_west_clump = true, mediterranean_clump = true,
-  eucalyptus_clump = true, nz_broadleaf_clump = true }
+  eucalyptus_clump = true, nz_broadleaf_clump = true, birch_clump = true, oak_clump = true, beech_clump = true }
 -- small props only near the player (2026-10-14, Fells Point at street level: ~10 ms a frame for the Forest
 -- with a door on every house out to 300 m): the tile distance (m) beyond which a group is not shown
 -- rocks only over the fine ground (farfield.NEAR_RADII: L0 within 400 m): beyond it the coarser tiles round off the
@@ -133,7 +133,7 @@ M.BEHIND_HYST_M = 30
 -- ahead) ride the next rebuild, as before: a deadline for each of them doubled a Steam Deck drive's rebuilds (52 against
 -- 23-27 in Fells Point at 45 mph).
 M.CLOSE_M = 120
-M.NO_COLLIDE = { tuft = true, fern = true, nz_shrub_north = true, nz_shrub_south = true, fr_j1 = true, fr_j3 = true, fr_j6 = true, shrub = true, desert_shrub = true, door = true, lamplens = true, high_mast_light = true, fr_lantern_light = true, lampglow = true, wallsign_logistics = true, wallsign_rentabox = true,
+M.NO_COLLIDE = { mapped_hedge = true, tuft = true, fern = true, nz_shrub_north = true, nz_shrub_south = true, fr_j1 = true, fr_j3 = true, fr_j6 = true, shrub = true, desert_shrub = true, door = true, lamplens = true, high_mast_light = true, fr_lantern_light = true, lampglow = true, wallsign_logistics = true, wallsign_rentabox = true,
   wallsign_lemon = true, wallsign_turboburger = true, rooftank = true }
 -- BeamNG Forest items only support static rigid collision ('1') or none ('0'), never bendable saplings.
 -- Keep saplings under TREE_SOLID_MIN_M (vegetation.TREE_MIN_M is 3.0 m, scaled down from 8-11 m stock meshes,
@@ -145,6 +145,8 @@ M.TREE_GROUPS = {
   oak = true, beech = true, birch = true, pine = true, fir = true, redwood = true,
   cypress = true, olive = true, holm_oak = true, leafoff_n = true, leafoff_s = true,
   nz_broadleaf = true, nz_evergreen = true, nz_pine = true, nz_palm = true,
+  pine_eu = true, spruce = true, snag_broad = true, snag_conifer = true, oak_veteran = true, palm_dry = true,
+  savanna = true, laurel = true, pine_maritime = true,
 }
 
 local SCALE_MIN, SCALE_MAX = 0.3, 2.5      -- (M.pick's scale limits: an item is drawn at its mesh's height times these)
@@ -238,8 +240,10 @@ local JRI = '/levels/jungle_rock_island/art/shapes/'
 local HIR = '/levels/hirochi_raceway/art/shapes/'
 local IT = '/levels/italy/art/shapes/'
 local ATT = '/levels/automation_test_track/art/shapes/'
+local SIR = '/levels/small_island/art/shapes/rocks/groundcover_rocks/'
 -- the stock shapes per group with their measured heights (m; TSStatic world boxes, 2026-10-13/14)
 M.CATALOG = {
+  mapped_hedge = { { IT .. 'trees/trees_italy/cypress_hedge_3m', 1.69180287 } },
   -- rock faces along rural road cuts (server roads.cliff_rows: Italy's rock-face kit, as its own cut slopes are made)
   cliff = {
     { IT .. 'rocks/italy_rockface_short_wide', 2.9 }, { IT .. 'rocks/italy_rockface_tall_wide', 13.2 },
@@ -258,6 +262,15 @@ M.CATALOG = {
     { ECA .. 'trees/trees_oak/tree_oak_forest_a', 15.9 }, { ECA .. 'trees/trees_oak/tree_oak_forest_b', 16.0 },
     { ECA .. 'trees/trees_beech/tree_beech_large_c', 17.4 }, { ECA .. 'trees/trees_aspen/tree_aspen_forest_b', 18.5 },
     { ECA .. 'trees/trees_beech/tree_beech_forest_a', 20.2 }, { ECA .. 'trees/trees_beech/tree_beech_large_b', 21.1 },
+    -- more young trees and beeches (a 5 m tree was an 8.3 m one at 0.6)
+    { ECA .. 'trees/trees_aspen/tree_aspen_small_low', 5.98 },
+    { ECA .. 'trees/trees_beech/tree_beech_bush_e', 6.11 },
+    { ECA .. 'trees/trees_beech/tree_beech_bush_d', 7.23 },
+    { ECA .. 'trees/trees_aspen/tree_aspen_small_b', 5.93 },
+    { ECA .. 'trees/trees_aspen/tree_aspen_small_d', 7.89 },
+    { ECA .. 'trees/trees_beech/tree_beech_small_b', 11.39 },
+    { ECA .. 'trees/trees_beech/tree_beech_small_d', 12.2 },
+    { ECA .. 'trees/trees_beech/tree_beech_forest_b', 21.75 },
   },
   -- low ground plants of a roundabout island's planting (server roundabouts.plant_rows): patches of clover and daisies, ferns
   -- (Hirochi's groundcover shapes, measured 2026-11-10: a patch 2.3 / 1.45 m wide, 0.17 / 0.11 high; ferns 0.62 .. 1.49 high)
@@ -269,24 +282,36 @@ M.CATALOG = {
     { ECA .. 'trees/trees_douglasfir/tree_douglasfir_large_c', 18.9 }, { ECA .. 'trees/trees_douglasfir/tree_douglasfir_large_a', 19.6 },
     { ECA .. 'trees/trees_douglasfir/tree_douglasfir_large_b', 21.4 }, { ECA .. 'trees/trees_douglasfir/tree_douglasfir_large_d', 21.7 },
     { IT .. 'trees/trees_italy/scots_pine', 18.9 },
+    -- young firs
+    { ECA .. 'trees/trees_douglasfir/tree_douglasfir_small_d', 5.01 },
+    { ECA .. 'trees/trees_douglasfir/tree_douglasfir_small_c', 7.78 },
   },
   shrub = {
     { ECA .. 'trees/ECA_coast_bush/generibush', 1.8 }, { ECA .. 'trees/trees_aspen/tree_aspen_bush_a', 2.2 },
     { ECA .. 'trees/trees_douglasfir/tree_douglasfir_bush_a', 2.7 }, { ECA .. 'trees/trees_oak/tree_oak_bush_c', 3.1 },
     { ECA .. 'trees/trees_beech/tree_beech_bush_b', 3.3 }, { ECA .. 'trees/trees_beech/tree_beech_bush_c', 3.9 },
     { ECA .. 'trees/trees_oak/tree_oak_bush_b', 4.1 },
+    -- low bushes (only generibush under 2 m before)
+    { ECA .. 'trees/trees_beech/tree_beech_bush_a', 1.2 },
+    { ECA .. 'trees/trees_oak/tree_oak_bush_a', 1.26 },
+    { ECA .. 'trees/ECA_coast_bush/generibush_small', 2.09 },
+    { ECA .. 'trees/trees_aspen/tree_aspen_bush_b', 2.4 },
+    { ECA .. 'trees/trees_aspen/tree_aspen_bush_c', 3.22 },
   },
   rock = {
     { ECA .. 'rocks/eca_rock_small', 0.6 }, { ECA .. 'rocks/rock_01_a_large_a', 0.7 }, { ECA .. 'rocks/eca_rock_small_2', 0.9 },
     { ECA .. 'rocks/eca_rock_medium_1', 1.5 }, { ECA .. 'rocks/eca_rock_medium_2', 1.6 }, { ECA .. 'rocks/eca_rock_big_narrow', 1.9 },
     { ECA .. 'rocks/eca_rock_big_wide', 1.9 },
+    -- Small Island's small stones
+    { SIR .. 'GC_rock_01_a_small_a', 0.18 },
+    { SIR .. 'GC_rock_boulder_01', 0.25 },
+    { SIR .. 'GC_rock_boulder_02', 0.27 },
   },
   pine_west = {
     { WCA .. 'trees/trees_conifer/pine_radiata_small', 8.6 }, { WCA .. 'trees/trees_conifer/pine_radiata_forest', 13.3 },
     { WCA .. 'trees/trees_conifer/pine_radiata_large', 13.2 }, { WCA .. 'trees/trees_conifer/pine_radiata_weathered', 13.2 },
     { ECA .. 'trees/trees_douglasfir/tree_douglasfir_large_a', 19.6 }, { ECA .. 'trees/trees_douglasfir/tree_douglasfir_large_d', 21.7 },
-    { IT .. 'trees/trees_italy/scots_pine', 18.9 }, { WCA .. 'trees/trees_conifer/redwood_tall', 38.5 },
-    { WCA .. 'trees/trees_conifer/redwood_split', 38.1 }, { WCA .. 'trees/trees_conifer/redwood_broad', 38.5 },
+    { IT .. 'trees/trees_italy/scots_pine', 18.9 },
   },
   oak_west = {
     { WCA .. 'trees/trees_oak/oak_d', 7.1 }, { WCA .. 'trees/trees_oak/oak_b', 8.2 }, { WCA .. 'trees/trees_oak/oak_c', 8.4 },
@@ -295,15 +320,21 @@ M.CATALOG = {
   },
   palm = {
     { JRI .. 'trees/trees_palm/palm_small', 8.9 }, { JRI .. 'trees/trees_palm/palm_short', 9.1 },
-    { WCA .. 'trees/trees_palm/fanpalm_short', 10.6 }, { WCA .. 'trees/trees_palm/fanpalm_skirt', 11.7 },
-    { WCA .. 'trees/trees_palm/fanpalm_full', 13.8 }, { JRI .. 'trees/trees_palm/palm_medium', 18.0 },
-    { WCA .. 'trees/trees_palm/fanpalm_tall', 18.5 }, { WCA .. 'trees/trees_palm/fanpalm_slim', 20.8 },
+    { JRI .. 'trees/trees_palm/palm_medium', 18.0 },
     { JRI .. 'trees/trees_palm/palm_tall', 25.3 },
+    -- a young palm and two leaning ones
+    { JRI .. 'trees/trees_palm/palm_tiny', 2.38 },
+    { JRI .. 'trees/trees_palm/palm_bend_sml', 10.22 },
+    { JRI .. 'trees/trees_palm/palm_bend', 18.78 },
   },
   juniper = {
     { UT .. 'trees/Juniper/Juniper_bush_large_01', 2.6 }, { UT .. 'trees/Juniper/Juniper_tree_04', 4.5 },
     { UT .. 'trees/Juniper/Juniper_tree_03', 5.2 }, { UT .. 'trees/Juniper/Juniper_tree_01', 6.3 },
     { UT .. 'trees/Juniper/Juniper_tree_02', 7.4 }, { UT .. 'trees/Juniper/Juniper_ancient_01', 7.5 },
+    -- dying junipers: a few yellow needles on grey wood
+    { UT .. 'trees/Juniper/Juniper_bush_large_dry_01', 2.46 },
+    { UT .. 'trees/Juniper/Juniper_bush_small_dry_03', 2.85 },
+    { UT .. 'trees/Juniper/Juniper_bush_large_dry_02', 2.87 },
   },
   -- (2026-10-16: not JV's deserttree_bush_tiny: it ships no imposter, and the one the engine baked into its temp
   -- folder while the leaf material did not resolve is solid no-texture orange, kept for good: orange bushes at range)
@@ -313,6 +344,22 @@ M.CATALOG = {
     { JV .. 'groundcover/s_gc_jv_dry_bush_03', 1.0 }, { UT .. 'trees/Juniper/Juniper_bush_small_01', 1.2 },
     { UT .. 'trees/Juniper/Juniper_bush_small_dry_01', 2.0 }, { UT .. 'trees/Juniper/Juniper_bush_medium_01', 2.4 },
     { JV .. 'trees/deserttrees/deserttree_bush_medium', 2.9 },
+    -- the rest of the stock maps' low dry bushes, grasses and flowers
+    { UT .. 'groundcover/s_gc_dead_bush_01', 0.37 },
+    { UT .. 'groundcover/s_gc_white_flower_02', 0.48 },
+    { UT .. 'groundcover/s_gc_dead_bush_02', 0.71 },
+    { UT .. 'groundcover/s_gc_utah_grey_bush_02', 0.71 },
+    { JV .. 'groundcover/s_gc_jv_dry_bush_02', 0.71 },
+    { JV .. 'groundcover/s_gc_dry_grass_01', 0.71 },
+    { UT .. 'groundcover/s_gc_white_flower_01', 0.74 },
+    { UT .. 'groundcover/s_gc_dry_plant_03', 0.99 },
+    { JV .. 'groundcover/s_gc_jv_dry_bush_04', 1.06 },
+    { UT .. 'groundcover/s_gc_utah_grey_bush_04', 1.06 },
+    { JV .. 'groundcover/s_gc_dry_grass_02', 1.06 },
+    { WCA .. 'trees/grassclump_large', 1.2 },
+    { UT .. 'trees/Juniper/Juniper_bush_small_02', 1.98 },
+    { UT .. 'trees/Juniper/Juniper_bush_small_dry_02', 1.94 },
+    { JV .. 'trees/deserttrees/deserttree_bush_medium_dead', 2.43 },
   },
   desert_rock = {
     { UT .. 'rocks/rock_01_a_small_a', 0.3 }, { UT .. 'rocks/utah_rock_flat_a', 0.5 }, { UT .. 'rocks/utah_boulder_5', 0.6 },
@@ -408,7 +455,86 @@ M.CATALOG = {
     { IT .. 'trees/trees_italy/cork_oak_medium', 11.2 }, { IT .. 'trees/trees_italy/maritime_pine_2', 11.9 },
     { IT .. 'trees/trees_italy/maritime_pine', 12.0 }, { IT .. 'trees/trees_italy/holm_oak', 12.9 },
     { IT .. 'trees/trees_italy/cork_oak_large_1', 13.9 },
+    -- a young maritime pine and two thin, wind-worn trees
+    { IT .. 'trees/trees_italy/maritime_pine_bush', 4.27 },
+    { IT .. 'trees/trees_italy/scraggly_2', 8.52 },
+    { IT .. 'trees/trees_italy/scraggly', 9.55 },
   },
+  -- The trees' species (server vegetation.species_groups, species.rs): East Coast USA's "aspen" shapes wear the game's
+  -- birch bark and leaves; Douglas firs stand in for spruces (no stock spruce). Heights measured on the meshes.
+  birch = {
+    { ECA .. 'trees/trees_aspen/tree_aspen_small_low', 5.98 }, { ECA .. 'trees/trees_aspen/tree_aspen_small_b', 5.93 },
+    { ECA .. 'trees/trees_aspen/tree_aspen_small_a', 8.3 }, { ECA .. 'trees/trees_aspen/tree_aspen_small_c', 9.7 },
+    { ECA .. 'trees/trees_aspen/tree_aspen_small_d', 7.89 }, { ECA .. 'trees/trees_aspen/tree_aspen_large_b', 10.43 },
+    { ECA .. 'trees/trees_aspen/tree_aspen_large_a', 10.45 }, { ECA .. 'trees/trees_aspen/tree_aspen_forest_a', 15.62 },
+    { ECA .. 'trees/trees_aspen/tree_aspen_forest_b', 18.5 },
+  },
+  oak = {
+    { ECA .. 'trees/trees_oak/tree_oak_sml_a', 8.6 }, { ECA .. 'trees/trees_oak/tree_oak_sml_b', 9.5 },
+    { ECA .. 'trees/trees_oak/tree_oak_large_c', 15.5 },
+    { ECA .. 'trees/trees_oak/tree_oak_large_b', 15.9 }, { ECA .. 'trees/trees_oak/tree_oak_forest_a', 15.9 },
+    { ECA .. 'trees/trees_oak/tree_oak_forest_b', 16.0 },
+  },
+  beech = {
+    { ECA .. 'trees/trees_beech/tree_beech_bush_e', 6.11 }, { ECA .. 'trees/trees_beech/tree_beech_bush_d', 7.23 },
+    { ECA .. 'trees/trees_beech/tree_beech_small_c', 9.9 }, { ECA .. 'trees/trees_beech/tree_beech_small_b', 11.39 },
+    { ECA .. 'trees/trees_beech/tree_beech_small_d', 12.2 }, { ECA .. 'trees/trees_beech/tree_beech_large_c', 17.4 },
+    { ECA .. 'trees/trees_beech/tree_beech_forest_a', 20.2 }, { ECA .. 'trees/trees_beech/tree_beech_large_b', 21.1 },
+    { ECA .. 'trees/trees_beech/tree_beech_forest_b', 21.75 },
+  },
+  -- Scots pines: Italy's, with Monterey pines for variety (the filler, a crowd-grown one, in the woods only: FOREST_ONLY)
+  pine_eu = {
+    { WCA .. 'trees/trees_conifer/pine_radiata_small', 8.6 },
+    { WCA .. 'trees/trees_conifer/pine_radiata_large', 13.2 }, { WCA .. 'trees/trees_conifer/pine_radiata_weathered', 13.2 },
+    { IT .. 'trees/trees_italy/scots_pine', 18.9 },
+    { IT .. 'trees/trees_italy/scots_pine_filler', 14.21 },
+  },
+  spruce = {
+    { ECA .. 'trees/trees_douglasfir/tree_douglasfir_small_d', 5.01 },
+    { ECA .. 'trees/trees_douglasfir/tree_douglasfir_small_c', 7.78 },
+    { ECA .. 'trees/trees_douglasfir/tree_douglasfir_small_b', 11.2 }, { ECA .. 'trees/trees_douglasfir/tree_douglasfir_small_a', 13.4 },
+    { ECA .. 'trees/trees_douglasfir/tree_douglasfir_large_c', 18.9 }, { ECA .. 'trees/trees_douglasfir/tree_douglasfir_large_a', 19.6 },
+    { ECA .. 'trees/trees_douglasfir/tree_douglasfir_large_b', 21.4 }, { ECA .. 'trees/trees_douglasfir/tree_douglasfir_large_d', 21.7 },
+  },
+  -- standing dead trees in the forests
+  snag_broad = { { ECA .. 'trees/trees_oak/tree_oak_dead_b', 8.7 }, { ECA .. 'trees/trees_oak/tree_oak_dead_a', 12.54 } },
+  snag_conifer = { { ECA .. 'trees/trees_douglasfir/tree_douglasfir_dead_02', 13.96 } },
+  -- a rare old oak inside loose woods (server veteran_oaks: 11-17 m, near its own size)
+  oak_veteran = { { ECA .. 'trees/trees_oak/tree_oak_large_a', 13.22 } },
+  -- palms outside the tropics: fan and date palms
+  palm_dry = {
+    { WCA .. 'trees/trees_palm/fanpalm_short', 10.6 }, { WCA .. 'trees/trees_palm/fanpalm_skirt', 11.7 },
+    { IT .. 'trees/trees_italy/italy_palm_1_short', 11.74 }, { WCA .. 'trees/trees_palm/fanpalm_full', 13.8 },
+    { IT .. 'trees/trees_italy/italy_palm_1', 13.77 }, { WCA .. 'trees/trees_palm/fanpalm_tall', 18.5 },
+    { WCA .. 'trees/trees_palm/fanpalm_slim', 20.8 },
+  },
+  -- the coast redwoods, their fog belt's tall conifers only
+  redwood = {
+    { WCA .. 'trees/trees_conifer/redwood_split', 38.1 }, { WCA .. 'trees/trees_conifer/redwood_tall', 38.5 },
+    { WCA .. 'trees/trees_conifer/redwood_broad', 38.5 },
+  },
+  -- acacia-like trees of the savannas and the dry country
+  savanna = {
+    { JV .. 'trees/deserttrees/deserttree_bush_medium', 2.9 },
+    { IT .. 'trees/trees_italy/scraggly_2', 8.52 }, { IT .. 'trees/trees_italy/scraggly', 9.55 },
+    { JRI .. 'trees/trees_tropical_2/tro_tree_2_filler', 20.2 },
+    { JRI .. 'trees/trees_tropical_1/tro_tree_1_huge', 20.6 },
+    { JV .. 'trees/deserttrees/deserttree_dead', 10.61 },
+  },
+  -- the subtropics' and the south's evergreen broadleaf forests
+  laurel = {
+    { JRI .. 'trees/trees_tropical_2/tro_tree_2_tiny', 6.06 },
+    { IT .. 'trees/trees_italy/cork_oak_medium', 11.2 }, { IT .. 'trees/trees_italy/cork_oak_large_1', 13.9 },
+    { JRI .. 'trees/trees_tropical_2/tro_tree_2_medium', 18.53 },
+  },
+  -- maritime and Mediterranean pines
+  pine_maritime = {
+    { IT .. 'trees/trees_italy/maritime_pine_bush', 4.27 }, { IT .. 'trees/trees_italy/maritime_pine_2', 11.9 },
+    { IT .. 'trees/trees_italy/maritime_pine', 12.0 }, { IT .. 'trees/trees_italy/scots_pine', 18.9 },
+  },
+  birch_clump = { { ECA .. 'trees/trees_aspen/tree_aspen_forest_group', 20.1 } },
+  oak_clump = { { ECA .. 'trees/trees_oak/tree_oak_forest_group', 18.4 } },
+  beech_clump = { { ECA .. 'trees/trees_beech/tree_beech_forest_group', 23.8 } },
   -- New Zealand's trees (server vegetation.nz_groups: mixed by latitude): heights from the shapes' bounds (their .dae
   -- meshes, 2026-11-27). Tropical broadleaves (Jungle Rock Island's), dark evergreens (Italy's holm and cork oaks),
   -- radiata pine (West Coast USA's), palms; the north's and the south's bushes (Hirochi's ferns in both)
@@ -472,33 +598,26 @@ M.CATALOG = {
   -- creosote bushes (Automation Test Track's)
   eucalyptus = { { WCA .. 'trees/trees_eucalyptus/eucalyptus_double', 14.7 },
     { WCA .. 'trees/trees_eucalyptus/eucalyptus_tall', 22.5 } },
-  poplar = { { ATT .. 'trees/trees_poplar/s_poplar_large_01', 16.5 }, { ATT .. 'trees/trees_poplar/s_poplar_large_02', 23.1 } },
+  poplar = { { ATT .. 'trees/trees_poplar/s_poplar_large_01', 16.5 }, { ATT .. 'trees/trees_poplar/s_poplar_large_02', 23.1 },
+    { ATT .. 'trees/trees_poplar/s_poplar_large_03', 23.03 } },
   creosote = { { ATT .. 'trees/trees_shrub/shrub_c', 1.15 }, { ATT .. 'trees/trees_shrub/shrub_b', 1.63 },
     { ATT .. 'trees/trees_shrub/shrub_a', 2.43 } },
   tropical = {
     { JRI .. 'trees/bush_tropical_1/tro_bush_huge', 5.5 }, { JRI .. 'trees/bush_tropical_2/tro_bush_2_small', 6.1 },
     { JRI .. 'trees/trees_tropical_2/tro_tree_2_filler', 20.2 }, { JRI .. 'trees/trees_tropical_1/tro_tree_1_huge', 20.6 },
     { JRI .. 'trees/trees_tropical_1/tro_tree_1_filler', 33.0 },
+    -- young trees, and a tall one of 27 m
+    { JRI .. 'trees/bush_tropical_2/tro_bush_2_tiny', 5.08 },
+    { JRI .. 'trees/trees_tropical_2/tro_tree_2_tiny', 6.06 },
+    { JRI .. 'trees/bush_tropical_2/tro_bush_2_tiny_b', 6.34 },
+    { JRI .. 'trees/trees_tropical_2/tro_tree_2_tall_02', 26.8 },
   },
 }
 -- The mapped trees' species (server natural.SPECIES, BNE_NATURAL_TREES: OpenStreetMap's genus / species / leaf type on
 -- natural=tree and tree rows): the stock shapes of that kind, all in folders MATERIALS already loads and all already
 -- drawn by other groups (no new shape's cost; only BARE's leafless oaks are new); heights from the shapes' bounds (the
 -- asset survey, 2026-11-10)
-M.CATALOG.oak = {
-  { ECA .. 'trees/trees_oak/tree_oak_sml_a', 8.6 }, { ECA .. 'trees/trees_oak/tree_oak_sml_b', 9.5 },
-  { ECA .. 'trees/trees_oak/tree_oak_large_a', 13.2 }, { ECA .. 'trees/trees_oak/tree_oak_large_c', 15.5 },
-  { ECA .. 'trees/trees_oak/tree_oak_large_b', 15.9 }, { ECA .. 'trees/trees_oak/tree_oak_forest_a', 15.9 },
-  { ECA .. 'trees/trees_oak/tree_oak_forest_b', 16.0 },
-}
-M.CATALOG.beech = {
-  { ECA .. 'trees/trees_beech/tree_beech_small_c', 9.9 }, { ECA .. 'trees/trees_beech/tree_beech_large_c', 17.4 },
-  { ECA .. 'trees/trees_beech/tree_beech_forest_a', 20.2 }, { ECA .. 'trees/trees_beech/tree_beech_large_b', 21.1 },
-}
-M.CATALOG.birch = {     -- (East Coast USA's aspens: white bark, the birches' and aspens' stand-in)
-  { ECA .. 'trees/trees_aspen/tree_aspen_small_a', 8.3 }, { ECA .. 'trees/trees_aspen/tree_aspen_small_c', 9.7 },
-  { ECA .. 'trees/trees_aspen/tree_aspen_forest_b', 18.5 },
-}
+-- (a mapped oak, beech, birch or redwood: the species' group of that name, in CATALOG above)
 M.CATALOG.pine = {
   { WCA .. 'trees/trees_conifer/pine_radiata_small', 8.6 }, { IT .. 'trees/trees_italy/maritime_pine_2', 11.9 },
   { IT .. 'trees/trees_italy/maritime_pine', 12.0 }, { WCA .. 'trees/trees_conifer/pine_radiata_large', 13.2 },
@@ -509,10 +628,34 @@ M.CATALOG.fir = {       -- (spruces, firs, larches, cedars, hemlocks: the Dougla
   { ECA .. 'trees/trees_douglasfir/tree_douglasfir_large_c', 18.9 }, { ECA .. 'trees/trees_douglasfir/tree_douglasfir_large_a', 19.6 },
   { ECA .. 'trees/trees_douglasfir/tree_douglasfir_large_b', 21.4 }, { ECA .. 'trees/trees_douglasfir/tree_douglasfir_large_d', 21.7 },
 }
-M.CATALOG.redwood = {
-  { WCA .. 'trees/trees_conifer/redwood_split', 38.1 }, { WCA .. 'trees/trees_conifer/redwood_tall', 38.5 },
-  { WCA .. 'trees/trees_conifer/redwood_broad', 38.5 },
+-- Tall firs of Snowy Mountain (BeamNG.drive 0.41 and newer): the narrow 31-36 m trees of old closed conifer woods, which
+-- a 21 m fir blown up to that height, crown and trunk with it, is not. They join these groups only when the game has
+-- them (addTall, once in setup), and M.pick gives them only to trees of about 25 m or taller. Their materials are East
+-- Coast USA's Douglas firs' own, loaded already. Not its large_d and groups (bare trunks, a crown at the very top:
+-- wrong at a wood's edge). Heights from the shapes' bounds.
+local SNM = '/levels/snowy_mountain/art/shapes/'
+M.TALL_FIRS = {
+  { SNM .. 'trees/trees_douglasfir/tree_tall_douglasfir_large_c', 31.4 },
+  { SNM .. 'trees/trees_douglasfir/tree_tall_douglasfir_large_b', 35.5 },
 }
+-- (the lists themselves, not the names: an add-on's registration may stand in for a group's list when setup runs)
+-- (spruce: the species rules' group, which most of Eurasia's old spruce and fir woods are in)
+local TALL_LISTS = { M.CATALOG.conifer, M.CATALOG.fir, M.CATALOG.pine_west, M.CATALOG.spruce }
+-- The tall firs whose file exists(path) finds, added to the lists; returns how many shapes. A second call adds none.
+function M.addTall(exists)
+  local n = 0
+  for _, v in ipairs(M.TALL_FIRS) do
+    if exists(v[1] .. '.dae') then
+      n = n + 1
+      for _, list in ipairs(TALL_LISTS) do
+        local there = false
+        for _, e in ipairs(list) do if e[1] == v[1] then there = true end end
+        if not there then list[#list + 1] = v end
+      end
+    end
+  end
+  return n
+end
 M.CATALOG.cypress = { { IT .. 'trees/trees_italy/cypress_tree', 7.2 } }
 M.CATALOG.olive = { { IT .. 'trees/trees_italy/olive', 4.3 } }
 M.CATALOG.holm_oak = {  -- (evergreen oaks and the evergreen broadleaves' stand-in)
@@ -653,6 +796,49 @@ M.CATALOG.picnictable = { { UT .. 'buildings/ut_picnic_table_a', 0.85 } }
 M.CATALOG.picnicgrill = { { ECA .. 'buildings/eca_BBQ', 1.48 } }
 M.GROUP_MAX_M.picnictable = 400
 M.GROUP_MAX_M.picnicgrill = 400
+-- Local POIs outside the parks (server localpoi.py, tools/make_localpoi_models.py): a forest table with benches, a picnic
+-- hut (open at its local +Y end), a fire ring. Centred on the footprint, ground at z 0; their materials load from the folder.
+local LP = '/levels/beamng_earth/art/shapes/beamngEarth/localpoi/'
+M.CATALOG.lp_table = { { LP .. 'bne_lp_table_forest', 0.77 } }
+M.CATALOG.lp_altan = { { LP .. 'bne_lp_altan', 3.2 } }
+M.CATALOG.lp_firepit = { { LP .. 'bne_lp_firepit', 0.3 } }
+M.CATALOG.lp_cross_stone = { { LP .. 'bne_lp_cross_stone', 3.76 } }       -- roadside crosses, the front towards local -Y
+M.CATALOG.lp_cross_wood = { { LP .. 'bne_lp_cross_wood', 3.78 } }
+M.CATALOG.lp_cross_metal = { { LP .. 'bne_lp_cross_metal', 2.65 } }
+M.CATALOG.lp_shrine = { { LP .. 'bne_lp_shrine_column', 3.35 } }          -- a "Boží muka" column
+M.GROUP_MAX_M.lp_cross_stone = 700
+M.GROUP_MAX_M.lp_cross_wood = 700
+M.GROUP_MAX_M.lp_cross_metal = 600
+M.GROUP_MAX_M.lp_shrine = 700
+M.ONE_SPELLING.lp_cross_stone = true
+M.ONE_SPELLING.lp_cross_wood = true
+M.ONE_SPELLING.lp_cross_metal = true
+M.ONE_SPELLING.lp_shrine = true
+-- hiking guideposts' tube (its plates and arrows: the sign tile, server localpoisign.py) and memorials (stage D, F)
+M.CATALOG.lp_gp = { { LP .. 'bne_lp_gp_post', 2.64 } }
+M.CATALOG.lp_stele = { { LP .. 'bne_lp_stele', 1.92 } }
+M.CATALOG.lp_obelisk = { { LP .. 'bne_lp_obelisk', 3.5 } }
+M.CATALOG.lp_boulder = { { LP .. 'bne_lp_boulder', 1.3 } }
+M.CATALOG.lp_statue = { { LP .. 'bne_lp_statue', 3.75 } }
+M.CATALOG.lp_stone_cross = { { LP .. 'bne_lp_stone_cross', 1.05 } }
+M.GROUP_MAX_M.lp_gp = 500
+M.GROUP_MAX_M.lp_stele = 600
+M.GROUP_MAX_M.lp_obelisk = 700
+M.GROUP_MAX_M.lp_boulder = 400
+M.GROUP_MAX_M.lp_statue = 700
+M.GROUP_MAX_M.lp_stone_cross = 400
+M.ONE_SPELLING.lp_gp = true
+M.ONE_SPELLING.lp_stele = true
+M.ONE_SPELLING.lp_obelisk = true
+M.ONE_SPELLING.lp_boulder = true
+M.ONE_SPELLING.lp_statue = true
+M.ONE_SPELLING.lp_stone_cross = true
+M.GROUP_MAX_M.lp_table = 350
+M.GROUP_MAX_M.lp_altan = 600
+M.GROUP_MAX_M.lp_firepit = 250
+M.ONE_SPELLING.lp_table = true
+M.ONE_SPELLING.lp_altan = true
+M.ONE_SPELLING.lp_firepit = true
 -- Bus shelters (server shelters.py): East Coast's glass stop. Its signed face is local +x, its long
 -- side local y, and it sits 0.2 m below its origin.
 M.CATALOG.busshelter = { { '/art/shapes/objects/s_busstop_ecu', 2.90 } }
@@ -717,6 +903,10 @@ for _, g in ipairs({ 'portcrane', 'caravan', 'towercrane' }) do M.ONE_SPELLING[g
 -- above): Europe's pillar hydrant and post box (Italy's, global materials), the US post box, a bicycle stand (4.2 m of
 -- hoops along local x), a recycling bin
 M.CATALOG.hydrant_eu = { { IT .. 'buildings/italy_clutter_fire_hydrant', 0.79 } }
+-- New Zealand's hydrant: underground, shut by a flat yellow plate (40 cm, set in the road about a metre from the kerb;
+-- tools/build_nz_hydrant.py: the mod's own shape, 1.4 cm proud). Server furniture.place (guessed) and areaprops.street_rows
+-- (mapped) send it with its catalogue height as the row's, scale 1.
+M.CATALOG.hydrant_nz = { { '/levels/beamng_earth/art/shapes/beamngEarth/nz_street/bne_nz_hydrant_plate', 0.014 } }
 M.CATALOG.postbox_eu = { { IT .. 'buildings/italy_clutter_mailboxstand', 1.60 } }
 M.CATALOG.postbox_us = { { WCA .. 'objects/postbox_blue', 1.56 } }
 M.CATALOG.bikestand = { { ECA .. 'clutter/clutter_city_bike_stand', 1.16 } }
@@ -733,10 +923,11 @@ for _, g in ipairs({ 'warnlight', 'jetfan', 'jetfan_rotor' }) do
   M.ONE_SPELLING[g] = true
   M.NO_COLLIDE[g] = true
 end
-for _, g in ipairs({ 'hydrant_eu', 'postbox_eu', 'postbox_us', 'bikestand', 'recyclebin' }) do
+for _, g in ipairs({ 'hydrant_eu', 'hydrant_nz', 'postbox_eu', 'postbox_us', 'bikestand', 'recyclebin' }) do
   M.GROUP_MAX_M[g] = 250
   M.ONE_SPELLING[g] = true
 end
+M.NO_COLLIDE.hydrant_nz = true          -- (flat: a car drives over it)
 M.GROUP_MAX_M.celltower = 2500
 M.GROUP_MAX_M.watertower = 2000
 M.GROUP_MAX_M.container = 500
@@ -747,6 +938,30 @@ M.GROUP_MAX_M.vine = 450
 M.GROUP_MAX_M.vine_row = 450
 M.GROUP_MAX_M.creosote = 250       -- (as the other shrubs)
 M.NO_COLLIDE.creosote = true
+-- Trees in the open (server vegetation.open_groups: within 15 m of a road, on built-up land): each group's _open twin
+-- is its catalogue without the forest-interior shapes: the forest trees and fillers (tall, thin, sparse: meant to be
+-- seen among others), the large oaks (mossy, one with a huge flared trunk) and the conifers grown in a crowd (their
+-- lower half bare dead branches, or a sparse crown up top only)
+M.FOREST_ONLY = { '_forest', 'filler', 'tree_oak_large_', 'douglasfir_large_c', 'douglasfir_large_d',
+  'douglasfir_small_a', 'pine_radiata_weathered' }
+-- Jungle Rock Island's trees hung with vines (tro_vines_2d), by name: the forest's only, as the fillers
+M.FOREST_ONLY_NAMES = { tro_tree_1_huge = true, tro_tree_2_medium = true, tro_tree_2_tall = true }
+function M.forestOnly(shape)
+  if M.FOREST_ONLY_NAMES[shape:match('([^/]+)$') or ''] then return true end
+  for _, k in ipairs(M.FOREST_ONLY) do
+    if shape:find(k, 1, true) then return true end
+  end
+  return false
+end
+for _, g in ipairs({ 'deciduous', 'oak', 'birch', 'beech', 'pine_west', 'mediterranean', 'tropical', 'conifer', 'spruce',
+  'pine_eu' }) do
+  local out = {}
+  for _, v in ipairs(M.CATALOG[g]) do
+    if not M.forestOnly(v[1]) then out[#out + 1] = v end
+  end
+  M.CATALOG[g .. '_open'] = out
+  M.TREE_GROUPS[g .. '_open'] = true
+end
 M.CATALOG.straw_s, M.CATALOG.silage_s = M.CATALOG.straw_n, M.CATALOG.silage_n
 for _, g in ipairs({ 'straw_n', 'straw_s', 'silage_n', 'silage_s' }) do M.GROUP_MAX_M[g] = 400; M.ONE_SPELLING[g] = true end
 -- The months (1-12) a group shows in (server vegetation.bale_items: the bales after the harvest; the south's six months
@@ -795,7 +1010,7 @@ M.PROP_CLASS = {
   nz_shrub_north = 'shrub', nz_shrub_south = 'shrub',      -- (capped from their first tile on: M.NZ_CAPS)
   door = 'door',
   fence = 'furniture', hydrant = 'furniture', bin = 'furniture', bench = 'furniture', bench_metal = 'furniture',
-  hydrant_eu = 'furniture', postbox_eu = 'furniture', postbox_us = 'furniture', bikestand = 'furniture',
+  hydrant_eu = 'furniture', hydrant_nz = 'furniture', postbox_eu = 'furniture', postbox_us = 'furniture', bikestand = 'furniture',
   recyclebin = 'furniture', picnictable = 'furniture', picnicgrill = 'furniture', busshelter = 'furniture',
   busshelter_it = 'furniture', busshelter_jri = 'furniture', busshelter_wcu = 'furniture',
   stop = 'sign', giveway = 'sign', giveway_b1 = 'sign', signal = 'sign', signal_left = 'sign', speed30 = 'sign',
@@ -863,6 +1078,7 @@ local MATERIALS = {
   JV .. 'rocks', JV .. 'trees/deserttrees', JV .. 'trees', JRI .. 'trees/trees_palm', JRI .. 'trees/trees_tropical_1',
   JRI .. 'trees/trees_tropical_2', JRI .. 'trees/bush_tropical_1', JRI .. 'trees/bush_tropical_2', JRI .. 'trees',
   JRI .. 'trees/vines_tropical',     -- tro_tree_1's vines and aerial roots (tro_vines_2d; orange without it)
+  '/levels/small_island/art/shapes/rocks/groundcover_rocks',     -- the small stones (GC_utah_rocks_b)
   IT .. 'trees/trees_italy', IT .. 'trees', IT .. 'rocks', '/levels/automation_test_track/art/shapes/objects',
   ATT .. 'trees', ATT .. 'trees/trees_poplar', ATT .. 'trees/trees_shrub',     -- riverside poplars, creosote bushes
   '/levels/automation_test_track/art/shapes/buildings',     -- the utility pole's wood_trim / painted metal
@@ -1051,6 +1267,21 @@ local function newForest()
 end
 
 -- The tile's Forest: its own, else one from the pool, else a new one; nil when this frame made its new ones already.
+local hedgeTiles, retiredHedges = {}, 0
+-- Stock hedges already have authored LODs. Keep them for the road tile's lifetime;
+-- switching the whole tile to a differently lit backstop at 150 m made a visible seam.
+-- The stock asset's authored wind parameters; mass is animation data, not contact physics.
+local HEDGE_PROFILE = { windScale = 0.2, branchAmp = 0.02, detailAmp = 0.07, detailFreq = 1.5,
+  trunkBendScale = 0.05, mass = 10, radius = 0.8, rigidity = 10.2, dampingCoefficient = 1, tightnessCoefficient = 1 }
+local function showHedge(t, on)
+  if t.visible == on then return end
+  if on and t.onVisible(true) == false then return end -- retry after the backstop mesh is ready
+  t.visible = on
+  local f = t.forestId and scenetree.findObjectById(t.forestId)
+  if f then f:setHidden(not on) end
+  if not on then t.onVisible(false) end
+end
+
 local function forest(t)
   local f = t.forestId and scenetree.findObjectById(t.forestId)
   while not f and #pool > 0 do
@@ -1062,6 +1293,7 @@ local function forest(t)
     f = newForest()
   end
   t.forestId = f:getID()
+  f:setHidden(t.onVisible and not t.visible or false)
   return f
 end
 
@@ -1123,13 +1355,14 @@ function M.applySeason(month)
     local bare = false
     for _, m in ipairs(months) do if m == month then bare = true end end
     -- (with winter's bare trees on, baretrees.lua: the broadleaves, bare by its own rule, not the leafless snags)
-    M.CATALOG[g] = (bare and not M.bareMap) and M.BARE or M.CATALOG.deciduous
+    M.ownShapes(g, (bare and not M.bareMap) and M.BARE or M.CATALOG.deciduous)
   end
 end
 
 local function setup()
   if ready then return true end
   M.applySeason()
+  if FS then M.addTall(function(p) return FS:fileExists(p) end) end
   for _, m in ipairs(MATERIALS) do
     local p = m .. '/main.materials.json'
     if not FS or FS:fileExists(p) then pcall(loadJsonMaterialsFile, p) end
@@ -1144,19 +1377,25 @@ local function setup()
   return true
 end
 
--- Other vehicles' collision foci (collisionfoci.lua, through core.lua): solid trees round the ones with trees.
-function M.setFoci(f) foci = f or {} end
-
--- Pure: the item type's name of a shape, solid (collides) or not.
-function M.typeName(shape, solid)
-  return 'bngEarthTree_' .. shape:gsub('[^%w]', '_') .. (solid and '' or '_n')
+-- Other vehicles' collision foci (collisionfoci.lua, through core.lua): solid trees round the ones with trees. Only
+-- those are kept: AI traffic has none, and a focus here runs every pass (passSkips). The last one gone: a pass at once.
+function M.setFoci(f)
+  local out = {}
+  for _, v in ipairs(f or {}) do if v.trees then out[#out + 1] = v end end
+  if #foci > 0 and #out == 0 then dirty = true end
+  foci = out
 end
 
-local function itemType(shape, solid)
-  local key = solid and shape or (shape .. '#n')
+-- Pure: the item type's name of a shape, solid (collides) or not.
+function M.typeName(shape, solid, profile)
+  return 'bngEarthTree_' .. shape:gsub('[^%w]', '_') .. (solid and '' or '_n') .. (profile and '_hedge' or '')
+end
+
+local function itemType(shape, solid, profile)
+  local key = (solid and shape or (shape .. '#n')) .. (profile and '#hedge' or '')
   local d = types[key]
   if d then return d end
-  local name = M.typeName(shape, solid)
+  local name = M.typeName(shape, solid, profile)
   d = scenetree.findObject(name)
   if not d then
     d = (worldEditorCppApi and worldEditorCppApi.createObject) and worldEditorCppApi.createObject('TSForestItemData')
@@ -1165,9 +1404,13 @@ local function itemType(shape, solid)
     local compiled = shape:sub(-5) == '.cdae'     -- (the cliff rocks, winter's bare trees: compiled copies)
     d:setField('shapeFile', 0, compiled and shape or (shape .. '.dae'))
     d:setField('collidable', 0, solid and '1' or '0')
-    local rock = shape:find('cliff_talus_', 1, true) ~= nil
-    d:setField('windScale', 0, rock and '0' or '0.4')
-    d:setField('branchAmp', 0, rock and '0' or '0.1'); d:setField('detailAmp', 0, rock and '0' or '0.2')
+    if profile then
+      for k, v in pairs(HEDGE_PROFILE) do d:setField(k, 0, tostring(v)) end
+    else
+      local rock = shape:find('cliff_talus_', 1, true) ~= nil
+      d:setField('windScale', 0, rock and '0' or '0.4')
+      d:setField('branchAmp', 0, rock and '0' or '0.1'); d:setField('detailAmp', 0, rock and '0' or '0.2')
+    end
     d:registerObject(name)
     if Sim and Sim.getDataBlockSet then Sim.getDataBlockSet():addObject(d) end
   end
@@ -1355,7 +1598,7 @@ end
 local basis9 = { 0, 0, 0, 0, 0, 0, 0, 0, 0 }      -- (reused: no table an item)
 
 local function makeItem(fd, t, i, shape, sc, solid, group, variant)
-  local d = itemType(shape, vienna.faceSolid(group, townsigns.faceSolid(group, solid)))
+  local d = itemType(shape, vienna.faceSolid(group, townsigns.faceSolid(group, solid)), group == 'mapped_hedge')
   if not d then M.errors = M.errors + 1; return nil end
   if not itemMat then itemMat, itemVec, itemPos = MatrixF(true), vec3(0, 0, 0), vec3(0, 0, 0) end
   local m = itemMat
@@ -1469,7 +1712,8 @@ local function registerNzCaps()
   nzCapsOn = true
   for _, g in ipairs(NZ_CAP_GROUPS) do
     local cap = M.NZ_CAPS[g]
-    M.GROUP_MAX_M[g] = cap
+    M.ownCap(g, cap)
+    cap = M.GROUP_MAX_M[g]      -- (an add-on's own, where it registered one)
     if M.capsNow ~= M.GROUP_MAX_M then
       local f = (M.PROP_SCALE[M.propDistance] or {})[M.PROP_CLASS[g]] or 1.0
       if f ~= 1.0 then M.capsNow[g] = M.propCap(cap, f) end
@@ -1610,7 +1854,10 @@ end
 -- The tile "anchorId:key" goes (roads.lua's furniture).
 function M.dropKey(key)
   local t = tiles[key]
-  if t then t.drop, dirty, retirePending = true, true, true end
+  if t then
+    if t.onVisible then showHedge(t, false) end
+    t.drop, dirty, retirePending = true, true, true
+  end
 end
 
 -- A 'veg_drop' message: the tile's items go.
@@ -1631,6 +1878,9 @@ end
 -- beyond it every row but the trees they stand for (a negative scale).
 local function tileThreshold(d, t)
   local want = threshold(d)
+  -- Hedge payloads are already bounded to 256 items. Quality thinning must not
+  -- replace an entire continuous hedge with its differently lit backstop.
+  if t.onVisible then return want end
   local n = t.n or 0
   for _, r in ipairs(M.TILE_CAP) do
     if d <= r[1] then
@@ -1740,7 +1990,7 @@ end
 function M.refreshNear(anchor, x, y, r)
   for _, t in pairs(tiles) do
     if t.anchor == anchor and math.abs(t.cx - x) <= 128 + r and math.abs(t.cy - y) <= 128 + r then
-      t.pending, t.scan = true, nil
+      t.pending, t.scan, dirty = true, nil, true
     end
   end
 end
@@ -2658,8 +2908,8 @@ function M.clear()
   if nzCapsOn then          -- (New Zealand's shrub caps: back to the registry as loaded, until an NZ tile comes again)
     nzCapsOn = false
     for _, g in ipairs(NZ_CAP_GROUPS) do
-      M.GROUP_MAX_M[g] = nil
-      if M.capsNow ~= M.GROUP_MAX_M then rawset(M.capsNow, g, nil) end
+      M.ownCap(g, nil)
+      if M.capsNow ~= M.GROUP_MAX_M and M.GROUP_MAX_M[g] == nil then rawset(M.capsNow, g, nil) end
     end
   end
 end
@@ -2788,6 +3038,196 @@ function M.status()
   end
   return { tiles = n, items = M.itemCount(), pending = pending, made = M.made, removed = M.removed, errors = M.errors,
     geoMoved = M.geoMoved, geoFlushed = M.geoFlushed }   -- (geotiles: placed again at a rebase, made again)
+end
+
+-- Other mods' shapes (a region's tree species, a country's street furniture; beamngEarth_api.registerShapes): an owner
+-- puts shapes in CATALOG for groups, with their draw distance (GROUP_MAX_M) and whether near items collide; the latest
+-- registration of a group wins, and unregistering puts back the one under it (another owner's, else the catalog's own).
+-- Tiles already shown keep the shapes they picked; tiles that arrive after take the registered ones (register before
+-- the world fills: the api's shapesCatalog event, at the module's load and after a codeswap reload).
+M.registered = {}       -- owner -> { seq, groups = { group -> { shapes, maxM, noCollide } } }
+local saved = {}        -- group -> { CATALOG, GROUP_MAX_M, NO_COLLIDE } without the registrations (false: none), while
+                        -- it has one: what the mod's own later writes change too (ownShapes, ownCap)
+local regSeq = 0
+
+-- Pure: a registered shape path as the catalog keeps it (itemType adds '.dae' to a plain name and takes a '.cdae' as
+-- it is), or nil: a path must end in .dae or .cdae and must not climb out of a folder ('..').
+function M.shapePath(p)
+  if type(p) ~= 'string' or p == '' or p:find('..', 1, true) then return nil end
+  if p:sub(-5) == '.cdae' and #p > 5 then return p end
+  if p:sub(-4) == '.dae' and #p > 4 then return p:sub(1, -5) end
+  return nil
+end
+
+-- the variants of a registration: nil (malformed) or the list, the ones whose file is not there left out (skipped:
+-- their paths added to skipped)
+local function shapeList(list, skipped)
+  if type(list) ~= 'table' or #list == 0 then return nil end
+  local out = {}
+  for _, v in ipairs(list) do
+    local p = type(v) == 'table' and M.shapePath(v[1])
+    if not p or type(v[2]) ~= 'number' or not (v[2] > 0 and v[2] < math.huge) then return nil end
+    if FS and FS.fileExists and not FS:fileExists(v[1]) then skipped[#skipped + 1] = v[1]
+    else out[#out + 1] = { p, v[2] } end
+  end
+  return out
+end
+
+-- The mod's own shapes / draw distance of a group, changed while the game runs (a town sign's face, the season's
+-- leafless trees, New Zealand's caps): under a registration of it, not over it, and what unregistering puts back.
+function M.ownShapes(g, shapes)
+  if saved[g] then saved[g][1] = shapes or false else M.CATALOG[g] = shapes end
+end
+function M.ownCap(g, maxM)
+  if saved[g] then saved[g][2] = maxM or false else M.GROUP_MAX_M[g] = maxM end
+end
+
+-- (called only by register / unregister, never from M.update's Forest row loop: the rows read CATALOG, capsNow and
+-- NO_COLLIDE as they always did, so a registration costs nothing per frame or per row)
+local function applyGroup(g)
+  local top, topSeq
+  for _, r in pairs(M.registered) do
+    if r.groups[g] and (not topSeq or r.seq > topSeq) then top, topSeq = r.groups[g], r.seq end
+  end
+  local b = saved[g]
+  if not b then return end
+  if top then
+    M.CATALOG[g] = top.shapes
+    M.GROUP_MAX_M[g] = top.maxM or (b[2] or nil)
+    if top.noCollide == nil then M.NO_COLLIDE[g] = b[3] or nil else M.NO_COLLIDE[g] = top.noCollide or nil end
+    M.unknownGroups[g] = nil
+  else
+    M.CATALOG[g], M.GROUP_MAX_M[g], M.NO_COLLIDE[g] = b[1] or nil, b[2] or nil, b[3] or nil
+    saved[g] = nil
+  end
+  if M.capsNow ~= M.GROUP_MAX_M then      -- (propDistance far / farther: its scaled cap, as setPropDistance)
+    local f, base = (M.PROP_SCALE[M.propDistance] or {})[M.PROP_CLASS[g]] or 1.0, M.GROUP_MAX_M[g]
+    rawset(M.capsNow, g, base and f ~= 1.0 and M.propCap(base, f) or nil)
+  end
+end
+
+-- (the tiles there: their quick-reject radius from the new draw distances, their rows looked at again)
+local function applied()
+  if #tileList == 0 then return end
+  for _, t in pairs(tiles) do t.maxCap = M.tileMaxCap(t) end
+  M.refresh()
+end
+
+-- groups: { group = { shapes = { { shape path (.dae / .cdae), its height m }, ... }, maxM = draw distance m (optional),
+-- noCollide = true / false (optional: the group's own, else collides near the player) } }. Returns true (and the
+-- paths skipped, their file not there, or nil), or false and why (nothing changes then). A group none of whose files
+-- are there is left as it was. Registering again under the same owner replaces its earlier registration.
+function M.register(owner, groups)
+  if type(owner) ~= 'string' or owner == '' then return false, 'owner: a non-empty string' end
+  if type(groups) ~= 'table' or next(groups) == nil then return false, 'groups: a table of group -> entry' end
+  local ok, skipped = {}, {}
+  for g, e in pairs(groups) do
+    local list = type(e) == 'table' and shapeList(e.shapes, skipped)
+    if type(g) ~= 'string' or g == '' or not list then
+      return false, 'group ' .. tostring(g) .. ': shapes = { { path ending .dae or .cdae, no "..", height > 0 }, ... }'
+    end
+    local maxM = e.maxM ~= nil and tonumber(e.maxM) or nil
+    if e.maxM ~= nil and not (maxM and maxM > 0 and maxM < math.huge) then return false, 'group ' .. g .. ': maxM > 0' end
+    local nc = nil
+    if e.noCollide ~= nil then nc = e.noCollide and true or false end
+    if #list > 0 then ok[g] = { shapes = list, maxM = maxM, noCollide = nc } end
+  end
+  if #skipped > 0 and log then
+    log('W', 'beamngEarth.trees', 'shapes of ' .. owner .. ': no such file, skipped: ' .. table.concat(skipped, ', '))
+  end
+  local before = M.registered[owner]
+  M.registered[owner] = nil
+  if before then for g in pairs(before.groups) do applyGroup(g) end end
+  regSeq = regSeq + 1
+  M.registered[owner] = { seq = regSeq, groups = ok }
+  for g in pairs(ok) do
+    if saved[g] == nil then saved[g] = { M.CATALOG[g] or false, M.GROUP_MAX_M[g] or false, M.NO_COLLIDE[g] or false } end
+    applyGroup(g)
+  end
+  applied()
+  return true, #skipped > 0 and skipped or nil
+end
+
+function M.unregister(owner)
+  local r = M.registered[owner]
+  if not r then return false end
+  M.registered[owner] = nil
+  for g in pairs(r.groups) do applyGroup(g) end
+  applied()
+  return true
+end
+
+-- Mapped hedges use the existing row/geotile placement, with a bounded whole-tile visibility handoff.
+do
+local function beginHedges(key, rows, onVisible)
+  local old = tiles[key]
+  if old then
+    showHedge(old, false)
+    old.drop, dirty, retirePending = true, true, true
+    retiredHedges = retiredHedges + 1
+    local retired = key .. ':retiredHedge' .. retiredHedges
+    setTile(key, nil)
+    setTile(retired, old)
+    hedgeTiles[retired], hedgeTiles[key] = old, nil
+  end
+  local shape = M.CATALOG.mapped_hedge[1][1] .. '.dae'
+  if #rows == 0 or #rows > 256 or (FS and not FS:fileExists(shape)) then
+    onVisible(false)
+    return false
+  end
+  return true
+end
+local function bindHedges(key, onVisible)
+  local t = tiles[key]
+  if not t then onVisible(false); return end
+  t.onVisible, t.visible = onVisible, false
+  hedgeTiles[key] = t
+  onVisible(false)
+end
+function M.onHedges(anchorId, tileKey, rows, groups, onVisible)
+  local key = anchorId .. ':' .. tostring(tileKey)
+  if not beginHedges(key, rows, onVisible) then return end
+  M.onRows(anchorId, tileKey, rows, groups)
+  bindHedges(key, onVisible)
+end
+function M.onGeoHedges(tileKey, gkey, rows, groups, frame, pivot, a, onVisible)
+  if not frame or not a then onVisible(false); return end
+  local key = 'g:' .. tostring(tileKey)
+  if not beginHedges(key, rows, onVisible) then return end
+  M.onGeoRows(tileKey, gkey, rows, groups, nil, frame, pivot, a)
+  bindHedges(key, onVisible)
+end
+local updateRows = M.update
+function M.update(...)
+  updateRows(...)
+  if not next(hedgeTiles) then return end       -- (the ordinary case: nothing mapped, or the switch off)
+  for key, t in pairs(hedgeTiles) do
+    if tiles[key] ~= t then hedgeTiles[key] = nil
+    elseif not t.visible or t.pending or t.drop or t.shown ~= t.hedgeShown then     -- (its items changed since)
+      local complete = t.n > 0 and not t.pending and not t.drop
+      if complete then for i = 1, t.n do if not t.made[i] then complete = false; break end end end
+      showHedge(t, complete)
+      t.hedgeShown = t.shown
+    end
+  end
+end
+local clearRows = M.clear
+function M.clear()
+  for _, t in pairs(hedgeTiles) do showHedge(t, false) end
+  clearRows()
+  hedgeTiles = {}
+end
+local resetRows = M.reset
+function M.reset()              -- (the level is gone with its objects: nothing to show again)
+  resetRows()
+  hedgeTiles, retiredHedges = {}, 0
+end
+end
+
+-- (the api hears of this module, new or loaded afresh, and gives it the registrations it keeps: api._treesLoaded)
+do
+  local api = rawget(_G, 'beamngEarth_api')
+  if type(api) == 'table' and api._treesLoaded then api._treesLoaded(M) end
 end
 
 return M

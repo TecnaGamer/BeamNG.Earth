@@ -2,6 +2,7 @@
 coverage fall-through, overzoom, errors, and the HTTP server on 127.0.0.1. Also runs the map's
 tile math test (test_mapmath.mjs) when node is installed."""
 import asyncio
+import hashlib
 import io
 import os
 import shutil
@@ -12,7 +13,10 @@ import tempfile
 import threading
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace as dc_replace
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 from PIL import Image
@@ -197,6 +201,328 @@ class MapTilesTest(unittest.TestCase):
         self.assertEqual(body[:2], b"\xff\xd8")
         self.assertTrue(bad.startswith(b"HTTP/1.1 404"))
         self.assertTrue(junk.startswith(b"HTTP/1.1 400"))
+
+
+class HoleImagery(FakeImagery):
+    """The packs with land and holes of one picture, `land` (H, W, 3) at the packs' zoom 13 from tile `at` on (black
+    past it; their coarser zooms made from it, black where any of it is, unless far is "none" or "fail"), over an EOX
+    that has nothing ("none"), fails ("fail") or answers with the colour given."""
+    X0, Y0 = 7972, 5195
+
+    def __init__(self, land, eox="none", fail_beyond=False, far="packs", at=(X0, Y0)):
+        super().__init__(chain=("bngs2", "bngs2fine", "eox2016"))
+        self.chain = tuple(dc_replace(s_, max_zoom=13, zoom_max_lat=()) if s_.name == "bngs2fine" else
+                           dc_replace(s_, max_zoom=13, max_view_zoom=13, zoom_max_lat=()) if s_.name == "bngs2" else s_
+                           for s_ in self.chain)
+        self.land, self.eox, self.fail_beyond, self.far, self.at = land, eox, fail_beyond, far, at
+
+    def tiles(self, keys, kind="demand"):
+        out = {}
+        for k in keys:
+            src, z, x, y = k
+            self.calls.append((src.name, z, x, y, kind))
+            if src.name == "eox2016":
+                if self.eox == "fail":
+                    raise imagery.ImageryError("down")
+                a = np.zeros((256, 256, 3), np.uint8)
+                a[:] = (0, 0, 0) if self.eox == "none" else self.eox
+                a[::2, :, 2] += 0 if self.eox == "none" else 8              # (not one colour)
+                out[k] = imagery.as_tile(a) if self.eox != "none" else None
+                continue
+            if z < 13 and self.far != "packs":
+                if self.far == "fail":
+                    raise imagery.ImageryError("coarser pack down")
+                out[k] = None
+                continue
+            f = 1 << (13 - z)
+            i, j = y * f - self.at[1], x * f - self.at[0]
+            if (i < 0 or j < 0) and self.fail_beyond:
+                raise imagery.ImageryError("neighbour pack down")
+            a = np.zeros((256 * f, 256 * f, 3), np.uint8)
+            i0, j0 = max(0, -i) * 256, max(0, -j) * 256
+            b = self.land[max(0, i) * 256:max(0, i + f) * 256, max(0, j) * 256:max(0, j + f) * 256]
+            a[i0:i0 + b.shape[0], j0:j0 + b.shape[1]] = b
+            if f > 1:
+                a = a.reshape(256, f, 256, f, 3)
+                a = np.where((a.max(axis=4) <= 4).any(axis=(1, 3))[..., None], 0, a.mean(axis=(1, 3))).astype(np.uint8)
+            out[k] = imagery.as_tile(a)
+        return out
+
+
+def land_with(rgb, *boxes, noise=0, size=768):
+    """3 x 3 tiles (size: texels) of one colour (a little grain) with black boxes (y0, y1, x0, x1), `noise` a JPEG's
+    speckle in them."""
+    rng = np.random.default_rng(7)
+    a = np.clip(np.array(rgb) + rng.integers(-4, 5, (size, size, 1)), 0, 255).astype(np.uint8)
+    for y0, y1, x0, x1 in boxes:
+        a[y0:y1, x0:x1] = rng.choice([0, 0, 0, 2, 5, noise], (y1 - y0, x1 - x0, 1)) if noise else 0
+    return a
+
+
+FAR_NORTH = (656, 2228)         # (zoom 13, 63 degrees north: 8.6 m a texel)
+SNOW, SEA, ROOFS, MUD, DEEP = (250, 252, 254), (52, 76, 88), (90, 100, 88), (184, 167, 140), (8, 30, 60)
+
+
+class BlackHolesTest(unittest.TestCase):
+    """GitHub #1224: the packs' black no-data holes in snow, desert and cities, in the map's satellite tiles."""
+    Z, X, Y = 13, HoleImagery.X0 + 1, HoleImagery.Y0 + 1        # the middle tile: texels 256..511 of land
+
+    def tile(self, land, eox="none", at=None, **kw):
+        jpeg, src, final, _ = maptiles.MapTiles(HoleImagery(land, eox, **kw)).tile(*(at or (self.Z, self.X, self.Y)))
+        return decode(jpeg), src, final
+
+    def test_a_hole_in_snow_no_source_fills_takes_the_snow_round_it(self):
+        land = land_with(SNOW, (300, 380, 290, 400), (420, 433, 420, 433))
+        a, src, final = self.tile(land)
+        self.assertGreater(a.min(), 225, "no black left")
+        self.assertEqual((src, final), ("bngs2", True), "every source heard: nothing better to come, kept")
+        self.assertGreater(self.tile(land, "fail")[0].min(), 225)
+        self.assertFalse(self.tile(land, "fail")[2], "a failed source: a stand-in, built again")
+
+    def test_real_imagery_of_a_later_source_first(self):
+        a, _, final = self.tile(land_with(SNOW, (300, 380, 290, 400)), (120, 140, 160))
+        self.assertLess(abs(a[60:110, 50:130, 0] - 120).max(), 12)
+        self.assertGreater(a[200:, :, 0].min(), 235)
+        self.assertTrue(final)
+
+    def test_a_later_source_s_own_black(self):
+        a, _, _ = self.tile(land_with(SNOW, (300, 380, 290, 400)), (0, 0, 0))
+        self.assertGreater(a.min(), 225)
+
+    def test_narrow_and_noisy_black_is_a_hole_too(self):
+        # (5 texels wide; and the z12 JPEG packs' black, speckled to ~14, which nodata_mask's pure 8 x 8 squares missed)
+        land = land_with(SNOW, (300, 305, 280, 480), (350, 363, 350, 363), noise=14)
+        self.assertIsNone(imagery.nodata_mask(land))
+        self.assertGreater(self.tile(land)[0].min(), 225)
+        a = self.tile(land, (120, 140, 160))[0]
+        self.assertGreater(a[..., 0].min(), 105, "and filled from the later source")
+
+    def test_a_line_three_texels_wide_is_a_hole_too(self):
+        land = land_with(SNOW, (300, 303, 280, 480), (320, 440, 350, 353))
+        self.assertGreater(self.tile(land)[0].min(), 225)
+        self.assertGreater(self.tile(land, (120, 140, 160))[0][..., 0].min(), 105, "and filled from the later source")
+        dark = np.zeros((64, 64, 3), np.uint8) + 30         # (a dark place with single black texels has none)
+        dark[::3, ::2] = 0
+        self.assertIsNone(maptiles.black_holes(dark))
+
+    def test_black_lines_at_a_hole_s_edge_do_not_grey_the_fill(self):
+        land = land_with(SNOW, (300, 400, 290, 400), *((280, 300, x, x + 1) for x in range(292, 400, 6)))
+        self.assertGreater(self.tile(land)[0][50:140, 40:140].min(), 225)
+
+    def test_a_wide_hole_in_snow_far_north(self):
+        """GitHub #1224: at zoom 13 and 63 degrees 300 texels are only 2.6 km (real snow has them, up to 5 km); at 240
+        they were taken for the sea and left black. 8 x 8 tiles of snow; a hole wider than the 3 x 3 tiles too."""
+        for y0, y1 in ((1100, 1400), (750, 1545)):
+            im = HoleImagery(land_with(SNOW, (y0, y1, y0, y1), size=2048), at=FAR_NORTH)
+            mt, got = maptiles.MapTiles(im), {}
+            for i in range(3, 6):
+                for j in range(3, 6):
+                    jpeg, src, final, _ = mt.tile(13, FAR_NORTH[0] + j, FAR_NORTH[1] + i)
+                    self.assertEqual((src, final), ("bngs2", True))
+                    got[i, j] = decode(jpeg)
+                    self.assertGreater(got[i, j].min(), 225, (y0, i, j))
+            for i in range(3, 6):
+                for j in range(3, 5):
+                    self.assertLess(abs(got[i, j][:, -1] - got[i, j + 1][:, 0]).max(), 14, "no edge between tiles")
+            z16 = mt.tile(16, (FAR_NORTH[0] + 4) * 8 + 3, (FAR_NORTH[1] + 4) * 8 + 3)
+            self.assertGreater(decode(z16[0]).min(), 225)
+
+    def test_a_cell_of_the_sea_in_ice_far_north_stays_black(self):
+        im = HoleImagery(land_with(SNOW, (500, 1650, 500, 1650), size=2048), at=FAR_NORTH)      # (10 km)
+        mt = maptiles.MapTiles(im)
+        self.assertIsNone(mt.tile(13, FAR_NORTH[0] + 4, FAR_NORTH[1] + 4), "all sea: no tile, as before")
+        for i, j, sea in ((1, 1, np.s_[250:, 250:]), (1, 4, np.s_[250:, :]), (6, 6, np.s_[:100, :100])):
+            a = decode(mt.tile(13, FAR_NORTH[0] + j, FAR_NORTH[1] + i)[0])
+            self.assertLess(a[sea].max(), 12, (i, j))
+        self.assertGreater(a[130:].min(), 225, "its ice stays")
+
+    def test_a_hole_of_8_km_in_snow_and_a_cell_of_the_sea_as_wide(self):
+        """GitHub #1224: real salt and ice have holes of 8 km (Lop Nur, Guliya), as wide as the narrowest cells of the
+        sea (Athens): the border tells them apart, at zoom 13 and in its coarser zooms. 8 x 8 tiles, 8.2 km."""
+        for land, filled in ((SNOW, True), (SEA, False)):
+            mt = maptiles.MapTiles(HoleImagery(land_with(land, (550, 1500, 550, 1500), size=2048), at=FAR_NORTH))
+            for z, f in ((13, 1), (12, 2), (11, 4)):
+                got = {}
+                for i in range(1, 5, f):
+                    for j in range(1, 5, f):
+                        r = mt.tile(z, (FAR_NORTH[0] + j) // f, (FAR_NORTH[1] + i) // f)
+                        got[i, j] = decode(r[0]) if r is not None else np.zeros((256, 256, 3), np.uint8)
+                if filled:
+                    self.assertGreater(min(a.min() for a in got.values()), 225, z)
+                    for (i, j), a in got.items():
+                        if (i, j + f) in got:
+                            self.assertLess(abs(a[:, -1] - got[i, j + f][:, 0]).max(), 14, "no edge between tiles")
+                else:
+                    self.assertGreater(sum((a.max(axis=2) < 12).sum() for a in got.values()), (450 / f) ** 2, z)
+
+    def test_the_coarser_zoom_s_colour_makes_no_square(self):
+        """Its picture is another grey (more rock at its border): blended to the hole's border, no straight edges."""
+        rgb = np.full((768, 768, 3), 252, np.uint8)
+        rgb[300:480, 290:500] = 0
+        hole = maptiles.black_holes(rgb)
+        far = np.full_like(rgb, 160), np.where(hole, maptiles.FILLED, 0).astype(np.uint8)
+        got = maptiles.fill_bright(rgb, hole, 9.0, far)[0].astype(int)
+        self.assertLess(got[380:400, 380:400].max(), 175, "the coarser colour inside")
+        self.assertLess(max(np.abs(np.diff(got, axis=k)).max() for k in (0, 1)), 30)
+
+    def test_a_hole_wider_than_a_cell_of_the_sea_in_a_desert(self):
+        """The Bodele in Chad: 23 km of white sand. Where no ice can be on the sea the border says it is land."""
+        for land, filled in ((SNOW, True), (SEA, False)):
+            im = HoleImagery(land_with(land, (300, 1500, 300, 1500), size=2048))    # (42 degrees north, 17 km)
+            mt = maptiles.MapTiles(im)
+            for z, f in ((13, 1), (11, 4)):
+                r = mt.tile(z, (im.X0 + 3) // f, (im.Y0 + 3) // f)
+                if filled:
+                    self.assertGreater(decode(r[0]).min(), 225)
+                elif r is not None:
+                    self.assertGreater((decode(r[0]).max(axis=2) < 12).mean(), 0.3)
+
+    def test_the_coarser_zoom_says_what_a_hole_is_whatever_border_shows(self):
+        # (dark ground at the part of its border that these 3 x 3 tiles show: they left it black beside a filled tile)
+        rgb = np.full((768, 768, 3), 252, np.uint8)
+        rgb[:, 300:] = (20, 60, 70)
+        rgb[200:, 320:] = 0
+        hole = maptiles.black_holes(rgb)
+        self.assertEqual(maptiles.fill_bright(rgb, hole, 9.0)[1][600, 600], maptiles.SEA)
+        far = np.full_like(rgb, 240), np.where(hole, maptiles.FILLED, 0).astype(np.uint8)
+        got, state = maptiles.fill_bright(rgb, hole, 9.0, far)
+        self.assertEqual(state[600, 600], maptiles.FILLED)
+        self.assertGreater(got[600, 600].min(), 225)
+
+    def test_a_shadow_in_a_1_m_aerial_photo_is_no_hole(self):
+        """The aerial packs (bngaer): a narrow black shadow is the picture, and no other source is asked; black past
+        the photo's edge still takes the next source's, the packs' own hole there the fill."""
+        a = np.full((256, 256, 3), 110, np.uint8)
+        a[::2, :, 1] += 6
+        a[:, 60:65] = 3
+        edge = a.copy()
+        edge[:, 128:] = 0
+        for pic, asked in ((a, ["bngaer"]), (edge, None)):
+            im = HoleImagery(land_with(SNOW, (300, 330, 290, 480)))
+            aer = dc_replace(imagery.SOURCES["bngaer"], bounds=None)
+            im.chain, s2 = (aer,) + im.chain, im.tiles
+            im.tiles = lambda keys, kind="demand": {k: v for q in keys for k, v in (
+                {q: imagery.as_tile(pic)} if q[0].name == "bngaer" else s2([q], kind)).items()}
+            names = []
+            tiles = im.tiles
+            im.tiles = lambda keys, kind="demand": names.extend(k[0].name for k in keys) or tiles(keys, kind)
+            got, src, final, _ = maptiles.MapTiles(im).tile(17, (self.X << 4) + 5, (self.Y << 4) + 5)
+            got = decode(got)
+            self.assertEqual((src, final), ("bngaer", True))
+            self.assertLess(got[:, 61:64].max(), 40, "the shadow as it is")
+            if asked:
+                self.assertEqual(names, asked)
+            else:
+                self.assertGreater(got[:, 140:].min(), 215)
+
+    def test_a_hole_that_fills_all_it_sees_is_the_sea(self):
+        # (no border at all to judge by)
+        rgb = np.zeros((768, 768, 3), np.uint8)
+        self.assertTrue((maptiles.fill_bright(rgb, np.ones((768, 768), bool), 60.0)[1] == maptiles.SEA).all())
+
+    def test_the_coarser_zoom_missing_or_not_read(self):
+        land = land_with(SNOW, (1100, 1400, 1100, 1400), (1040, 1060, 1040, 1060), size=2048)
+        for far, final in (("none", True), ("fail", False)):
+            mt = maptiles.MapTiles(HoleImagery(land, far=far, at=FAR_NORTH))
+            a, src, fin, _ = mt.tile(13, FAR_NORTH[0] + 4, FAR_NORTH[1] + 4)
+            a = decode(a)
+            self.assertEqual(fin, final, "unreadable: a stand-in, built again; none there: nothing better to come")
+            self.assertGreater(a[:50, :50].min(), 225, "a small hole by the 3 x 3 tiles alone")
+            self.assertLess(a[100:, 100:].max(), 12, "a wide one could be the sea")
+            self.assertEqual(len(mt._fills), int(final))
+
+    def test_one_colour_tiles(self):
+        # (whole white snow is a "blank" tile: the map stretched a coarser one there; EOX's own picture still first)
+        land = np.full((768, 768, 3), 255, np.uint8)
+        a, src, final = self.tile(land)
+        self.assertEqual((a.min(), src, final), (255, "bngs2", True))
+        self.assertEqual(self.tile(land, (120, 140, 160))[1], "eox2016")
+        self.assertFalse(self.tile(land, "fail")[2])
+        self.assertIsNone(maptiles.MapTiles(HoleImagery(land * 0)).tile(self.Z, self.X, self.Y), "the open sea: none")
+
+    def test_the_fill_is_kept_for_the_tiles_enlarged_from_it(self):
+        im = HoleImagery(land_with(SNOW, (300, 480, 290, 480)))
+        mt, n, fill = maptiles.MapTiles(im), [], maptiles.fill_bright
+        with mock.patch.object(maptiles, "fill_bright", lambda *a: n.append(1) or fill(*a)), \
+                mock.patch.object(maptiles, "FILLS_KEPT", 3):
+            keys = [(16, self.X * 8 + i, self.Y * 8 + j) for i in (1, 3, 6) for j in (1, 3, 6)]
+            mt.tile(*keys[0])
+            first = len(n)              # (the tile's and the coarser zoom's)
+            with ThreadPoolExecutor(8) as ex:
+                got = list(ex.map(lambda k: mt.tile(*k)[0], keys))
+            self.assertEqual(len(n), first, "filled once")
+            self.assertEqual(got, [mt.tile(*k)[0] for k in keys])
+            self.assertEqual(got[4], maptiles.MapTiles(im).tile(*keys[4])[0], "the same picture")
+            for y in range(3):
+                mt.tile(self.Z, im.X0 + 1, im.Y0 + y)
+                self.assertLessEqual(len(mt._fills), 3)
+            # another max zoom (or address) of the packs is another Source: not the old one's picture
+            n.clear()
+            im.chain = tuple(dc_replace(s_, max_zoom=12) if s_.pack else s_ for s_ in im.chain)
+            mt.tile(*keys[0])
+            self.assertTrue(n)
+        # a stand-in is not kept: its neighbour may be read next time
+        im = HoleImagery(land_with(SNOW, (40, 80, 40, 80)), fail_beyond=True)
+        mt = maptiles.MapTiles(im)
+        self.assertFalse(mt.tile(13, im.X0, im.Y0)[2])
+        im.fail_beyond = False
+        self.assertTrue(mt.tile(13, im.X0, im.Y0)[2])
+
+    def test_enlarged_tiles(self):
+        """z16 from the z13 pack: a crop inside the hole, all black, is filled; so is one over its edge, and a later
+        source's fill leaves no dark outline of the enlarging's blend."""
+        land = land_with(SNOW, (288, 384, 288, 384))
+        for eox, low in (("none", 225), ((240, 240, 240), 225)):
+            for dx, dy in ((2, 2), (1, 1), (4, 2)):
+                a, src, _ = self.tile(land, eox, (16, (self.X << 3) + dx, (self.Y << 3) + dy))
+                self.assertEqual(src, "bngs2")
+                self.assertGreater(a.min(), low, (eox, dx, dy))
+
+    def test_the_sea_past_a_coast_stays_black(self):
+        for name, water in (("dark", SEA), ("muddy", MUD)):          # (in sea ice: the far north's test above)
+            a, _, _ = self.tile(land_with(water, (330, 768, 0, 768)))
+            self.assertLess(a[85:].max(), 12, name)
+            self.assertGreater(a[:60, :, 1].min(), 60, name)
+        # white sand by the water, touching the cell for a tenth of its border (real warm coasts: 0.04 at most, there is
+        # water between): not smeared into the sea
+        land = land_with(SEA, (330, 768, 220, 768))
+        land[40:728, 40:200] = land[600:680, 200:220] = SNOW
+        self.assertLess(self.tile(land)[0][85:].max(), 12)
+
+    def test_a_white_roof_s_hole_in_a_city_and_dark_water(self):
+        self.assertGreater(self.tile(land_with(ROOFS, (300, 314, 300, 314)))[0].min(), 70)
+        self.assertLess(self.tile(land_with(DEEP, (300, 314, 300, 314)))[0][48:54, 48:54].max(), 12,
+                        "a small black patch in deep water: as it is")
+
+    def test_a_wide_hole_in_salt_and_a_mountain_s_shadow(self):
+        # (open on one side of the 3 x 3 tiles, so the border's colours tell: tan salt is bright in red; the picture's own
+        # black, round it dark forest with some snow, is left)
+        salt = land_with((232, 196, 160), (300, 420, 290, 900), size=1280)
+        self.assertGreater(self.tile(salt)[0].min(), 140)
+        shadow = land_with((34, 52, 30), (300, 420, 290, 900), size=1280)
+        shadow[:300, 290:320] = SNOW
+        self.assertLess(self.tile(shadow)[0][60:150, 60:].max(), 12)
+
+    def test_neighbouring_tiles_agree_across_their_edge(self):
+        # (a hole over the middle tile's east edge, snow west of it, rock east: each alone saw another border)
+        land = land_with(SNOW, (300, 400, 440, 600))
+        land[:, 540:][land[:, 540:].max(axis=2) > 6] = (120, 110, 100)
+        im = HoleImagery(land)
+        a, b = (decode(maptiles.MapTiles(im).tile(self.Z, self.X + d, self.Y)[0]) for d in (0, 1))
+        self.assertGreater(min(a.min(), b.min()), 60)
+        self.assertLess(abs(a[50:140, -1] - b[50:140, 0]).mean(), 8)
+
+    def test_a_neighbour_that_cannot_be_read(self):
+        land = land_with(SNOW, (40, 80, 40, 80))
+        a, _, final = self.tile(land, at=(13, HoleImagery.X0, HoleImagery.Y0), fail_beyond=True)
+        self.assertGreater(a.min(), 225)
+        self.assertFalse(final, "judged alone: a stand-in")
+
+    def test_no_hole_costs_nothing_more(self):
+        im = HoleImagery(land_with(SNOW))
+        maptiles.MapTiles(im).tile(self.Z, self.X, self.Y)
+        self.assertEqual(im.calls, [("bngs2", self.Z, self.X, self.Y, maptiles.FETCH_KIND)])
+        self.assertIsNone(maptiles.black_holes(land_with(SNOW)))
 
 
 class LayersTest(unittest.TestCase):
@@ -610,14 +936,14 @@ class TileFilesTest(unittest.TestCase):
         put(sat, t0 - 100)
         self.assertEqual(maptiles.sweep_sat(self.root, t0, gap_s=0, digest=db), 0, "once")
         self.assertTrue(os.path.exists(sat))
-        # an older marker without a digest (a bare "3", written before) reads as another chain: swept once
+        # an older marker without a digest (a bare number, written before) reads as another chain: swept once
         with open(marker, "w") as f:
             f.write(str(maptiles.SAT_FORMAT))
         self.assertEqual(maptiles.sweep_sat(self.root, t0, gap_s=0, digest=db), 1, "a bare format number: swept")
         put(sat, t0 - 100)
         self.assertEqual(maptiles.sweep_sat(self.root, t0, gap_s=0, digest=db), 0, "a bare one: swept once")
         # a marker that cannot be read (garbage, a folder): swept, never kept as if it matched
-        for bad in (b"\xff\xfe junk", b"3 " + db.encode() + b" extra", b""):
+        for bad in (b"\xff\xfe junk", b"%d " % maptiles.SAT_FORMAT + db.encode() + b" extra", b""):
             with open(marker, "wb") as f:
                 f.write(bad)
             put(sat, t0 - 100)
@@ -628,6 +954,20 @@ class TileFilesTest(unittest.TestCase):
         put(sat, t0 - 100)
         self.assertEqual(maptiles.sweep_sat(self.root, t0, gap_s=0, digest=db), 1, "a folder as the marker: swept")
         self.assertTrue(all(os.path.exists(p) for p in others))
+
+    def test_files_of_the_format_with_black_holes_are_swept(self):
+        # (GitHub #1224: a tile saved with the packs' black holes, "3 <this chain>", was shown for good)
+        digest = maptiles.chain_digest(["bngs2", "eox2016"])
+        sat = maptiles.tile_path(self.root, "sat", 13, 7973, 5196)
+        os.makedirs(os.path.dirname(sat))
+        with open(sat, "wb") as f:
+            f.write(b"black")
+        with open(os.path.join(self.root, maptiles.FORMAT_FILE), "w") as f:
+            f.write(f"3 {digest}")
+        self.assertEqual(maptiles.sweep_sat(self.root, time.time() + 5, gap_s=0, digest=digest), 1)
+        self.assertFalse(os.path.exists(sat))
+        with open(os.path.join(self.root, maptiles.FORMAT_FILE)) as f:
+            self.assertEqual(f.read(), f"4 {digest}")
 
     def test_tile_files_sweep_with_the_map_chain_s_digest(self):
         # TileFiles' sweep (the first request) uses the map's own chain (MapTiles.chain_digest), not the ground's
@@ -764,6 +1104,116 @@ class TileFilesTest(unittest.TestCase):
         self.assertEqual(maptiles.sweep_sat(self.root, time.time() + 5, gap_s=0, digest=da), 3, "restarted with A")
         self.assertFalse(os.path.exists(b_tile), "B's tile does not survive under A")
         self.assertEqual(maptiles._read_marker(marker), (maptiles.SAT_FORMAT, da))
+
+    # New Zealand's photos (imagery.PLACE_KEYED) joining, moving in or leaving the chain: only the tiles they can have
+    # drawn are swept, not every player's worldwide
+    PLAIN, PHOTOS, MOVED = (("bngs2", "usgs", "eox2016"), ("bngs2", "nzortho", "usgs", "eox2016"),
+                            ("nzortho", "bngs2", "usgs", "eox2016"))
+    NZ_TILES = ((0, 0, 0), (5, 31, 20), (12, 4036, 2564), (17, 129171, 82069), (18, 258342, 164139))     # (Wellington)
+    FAR_TILES = ((5, 16, 10), (12, 2100, 1300), (17, 67000, 44000), (17, 1, 2), (18, 0, 0))
+
+    def _marker(self, text=None):
+        p = os.path.join(self.root, maptiles.FORMAT_FILE)
+        if text is not None:
+            with open(p, "w") as f:
+                f.write(text)
+        with open(p) as f:
+            return f.read()
+
+    def _put_places(self):
+        return [self._old_sat(*t) for t in self.NZ_TILES], [self._old_sat(*t) for t in self.FAR_TILES]
+
+    def _sweep(self, chain, **kw):
+        return maptiles.sweep_sat(self.root, time.time(), **{"gap_s": 0, "digest": maptiles.chain_digest(chain), **kw})
+
+    def _left(self, paths):
+        return [os.path.relpath(p, self.root) for p in paths if os.path.exists(p)]
+
+    def test_a_place_source_sweeps_only_its_place(self):
+        base = hashlib.sha1("\n".join(self.PLAIN).encode()).hexdigest()[:12]      # (what released versions wrote)
+        self.assertEqual(maptiles.chain_digest(self.PLAIN), base)
+        for fd in (True, False):
+            if fd and not maptiles._DIR_FD:
+                continue
+            with mock.patch.object(maptiles, "_DIR_FD", fd):
+                self._marker(f"4 {base}")
+                for chain, want in ((self.PHOTOS, f"4 {base} nzortho@1"), (self.MOVED, f"4 {base} nzortho@0"),
+                                    (self.PLAIN, f"4 {base}")):
+                    with self.subTest(fd=fd, chain=chain):
+                        near, far = self._put_places()
+                        self.assertEqual(self._sweep(chain), len(near))
+                        self.assertEqual((self._left(near), len(self._left(far))), ([], len(far)))
+                        self.assertEqual(self._marker(), want)
+                        near, far = self._put_places()
+                        self.assertEqual(self._sweep(chain), 0, "once")
+
+    def test_any_other_change_sweeps_everything(self):
+        base = maptiles.chain_digest(self.PLAIN)
+        old_full = hashlib.sha1("\n".join(self.PHOTOS).encode()).hexdigest()[:12]     # (DEV builds with the photos)
+        other = maptiles.chain_digest(("flanders", *self.PLAIN))
+        for have in (f"4 {other}", f"4 {other} nzortho@1", f"3 {base}", f"3 {base} nzortho@1", f"4 {old_full}", "4",
+                     f"migrating {base}", f"4 {base} nzortho", f"4 {base} elsewhere@1", f"4 {base} nzortho@1 junk"):
+            with self.subTest(have=have):
+                near, far = self._put_places()
+                self._marker(have)
+                self.assertEqual(self._sweep(self.PHOTOS), len(near) + len(far))
+                self.assertEqual(self._marker(), f"4 {base} nzortho@1")
+
+    def test_a_stopped_place_sweep_goes_on(self):
+        # stopped after its first file: the next start, whatever its chain, sweeps the place again and nothing else
+        base = maptiles.chain_digest(self.PLAIN)
+
+        def killed(_s):
+            raise SystemExit("server stopped")
+        for first, then in ((self.PHOTOS, self.PHOTOS), (self.PHOTOS, self.PLAIN), (self.PLAIN, self.PHOTOS),
+                            (self.PHOTOS, self.MOVED)):
+            with self.subTest(first=first, then=then):
+                near, far = self._put_places()
+                self._marker(f"4 {base}" if first is self.PHOTOS else f"4 {base} nzortho@1")
+                with self.assertRaises(SystemExit):
+                    self._sweep(first, gap_s=1, sleep=killed)
+                self.assertEqual(self._marker(), f"4 {base} nzortho@-")
+                self.assertEqual(len(self._left(near)), len(near) - 1)
+                near, _ = self._put_places()                    # (one of them built meanwhile, by either chain)
+                self.assertEqual(maptiles.begin_sweep(self.root, maptiles.chain_digest(then)), "pending")
+                self.assertEqual(self._sweep(then), len(near))
+                self.assertEqual((self._left(near), len(self._left(far))), ([], len(far)))
+                self.assertEqual(self._marker(), "4 " + maptiles.chain_digest(then))
+        self._marker(f"4 {base} nzortho@-")
+        self.assertEqual(maptiles.begin_sweep(self.root), "pending", "certified for no chain")
+
+    def test_a_downgrade_and_the_upgrade_after_it(self):
+        # A released version reads one or two words: more is garbled to it, so it sweeps everything and marks its own
+        def released(text):
+            parts = text.split()
+            return int(parts[0]) if len(parts) in (1, 2) and parts[0].isdigit() else 0
+        base = maptiles.chain_digest(self.PLAIN)
+        for text in (f"4 {base} nzortho@1", f"4 {base} nzortho@-"):
+            self.assertEqual(released(text), 0)
+        near, far = self._put_places()
+        self._marker(f"4 {base}")                               # (its sweep done: tiles without the photos)
+        self._sweep(self.PHOTOS)
+        self.assertEqual((self._left(near), len(self._left(far))), ([], len(far)))
+        near, far = self._put_places()
+        self._marker(f"migrating {base}")                       # (its sweep stopped: any tile may be there)
+        self.assertEqual(self._sweep(self.PHOTOS), len(near) + len(far))
+
+    def test_the_place_s_edge(self):
+        # Tiles that only touch the bounds are in, the tiles beside those not; and z18 tiles outside them that are a
+        # quarter of a z17 photo inside
+        src = S["nzortho"]
+        with mock.patch.dict(S, nzortho=dc_replace(src, bounds=(0.0, 0.0, imagery.tile_lat(3, 2), 45.0))):
+            def drawn(z, x, y):
+                return maptiles._drawn_by({"nzortho"}, z, x, y)
+            self.assertTrue(all(drawn(3, x, y) for x in (3, 4, 5) for y in (1, 2, 3, 4)))
+            self.assertFalse(any(drawn(3, *t) for t in ((2, 2), (6, 2), (4, 0), (4, 5))))
+            self.assertTrue(drawn(0, 0, 0) and drawn(1, 0, 1))
+        k, x = 2 ** 18, 258342                                  # (even: its z17 tile's west half)
+        with mock.patch.dict(S, nzortho=dc_replace(src, bounds=(-47.4, (x + 1.5) / k * 360 - 180, -34.3, 178.7))):
+            self.assertFalse(imagery.in_bounds(S["nzortho"], 18, x, 164139))
+            self.assertTrue(maptiles._drawn_by({"nzortho"}, 18, x, 164139))
+            self.assertFalse(maptiles._drawn_by({"nzortho"}, 18, x - 1, 164139))
+        self.assertTrue(maptiles._drawn_by({"nzortho"}, "99", "1", "2"), "no tile of the map: swept as before")
 
     def test_marker_parsing_edges(self):
         db = maptiles.chain_digest(["flanders", "eox2016"])

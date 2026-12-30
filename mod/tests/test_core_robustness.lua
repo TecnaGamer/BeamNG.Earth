@@ -516,6 +516,34 @@ do
   local okR, whyR = core.restartServer()
   T.check(okR == false and whyR:find('not started by the BeamNG.Earth app', 1, true), 'a server without a supervisor: no restart')
   T.check(core.restartState(mine, order).restartable == false, '... and no button')
+  -- A server without a supervisor can also report a profile mismatch. Its instructions take priority.
+  local original, notice = rawget(_G, 'guihooks'), nil
+  guihooks = { trigger = function(event, data)
+    if event == 'Message' and data.category == 'bngEarthUserDir' then notice = data.msg end
+  end }
+  local profile = '/games/BeamNG drive/current'
+  local function mismatch(saved)
+    notice = nil
+    serverSend({ type = 'user_dir_mismatch', server = '/elsewhere', game = profile, saved = saved })
+    frames(3)
+    return core.restartState(mine, order)
+  end
+  local count = #received('server_restart')
+  local panel = mismatch(false)
+  local allowed, reason = core.restartServer()
+  T.check(notice and notice:find('--user-dir', 1, true) and notice:find(profile, 1, true)
+    and not notice:find("it will use", 1, true), 'unsaved folder: show the profile and the required launcher argument')
+  T.check(not panel.restartable and panel.relaunch == notice and not allowed and reason == notice,
+    'unsaved folder: the restart panel and refusal give the same instruction')
+  local function checkAutomatic(saved)
+    panel = mismatch(saved)
+    T.check(panel.relaunch == core.RELAUNCH_TEXT and notice and notice:find("it will use", 1, true)
+      and not notice:find('--user-dir', 1, true), 'saved or legacy folder: retain the automatic correction notice')
+  end
+  checkAutomatic(true)
+  checkAutomatic(nil)
+  T.check(#received('server_restart') == count, 'folder mismatch: no restart sent')
+  guihooks = original
   roadsM.readyAround = readyAround0
   readFile = readFile0
 end
@@ -548,6 +576,7 @@ do
   local nR = #received('server_restart')
   -- (the level so far: servers of A)
   T.check(core._relpin.pinned(core._relpinState) == A, '6c: pinned to the level\'s servers\' release')
+  T.check(core.mapDataDate() == A:sub(1, 10), '6c: its day for the maps: ' .. tostring(core.mapDataDate()))
   local nA = #received('prepare_anchor')
   reconnect(hello('r1', B))
   T.check(#received('prepare_anchor') == nA and st().releaseHold == true and st().resync == true,
@@ -563,6 +592,7 @@ do
   core.onClientEndMission()
   core.onClientStartMission()
   T.check(core._relpin.pinned(core._relpinState) == nil, '6c: a level started while disconnected: not pinned yet')
+  T.check(core.mapDataDate() == nil, '6c: ... and no day for the maps')
   local n = #received('hello')
   server.down = false
   T.check(pumpUntil(function() return #received('hello') == n + 1 end, 80), '6c: the new server: hello')
@@ -601,6 +631,59 @@ do
   roadsM.readyAround = readyAround0
 end
 
+-- the 3D map far away (a view frame): st.player is the view's target then, the maps' list and the GPS ask for the car
+do
+  T.check(core.carPlace() == nil, 'no view frame: no place of its own')
+  local a = st().anchor
+  local p = getPlayerVehicle(0):getPosition()
+  local lat, lon = a:worldToGeodetic(p.x, p.y, p.z)
+  local hidden = core._setViewHidden          -- (the vehicles and the ground: the game's)
+  core._setViewHidden = function() end
+  core._enterViewFrame({ apply = function(_, x, y, z) return x + 5000, y, z end })
+  local c = core.carPlace()
+  T.check(c and math.abs(c.lat - lat) < 1e-9 and math.abs(c.lon - lon) < 1e-9, 'in a view frame: where the car stands')
+  core._leaveViewFrame()
+  T.check(core.carPlace() == nil, 'and none again after it')
+  -- the GPS goes on with the car: a view flown to a step of the route, or to its end, neither moves it on nor arrives
+  local G, geodesy = require('beamngEarth/gps'), require('beamngEarth/geodesy')
+  local clock0, t, rq, tk, cam, map3d, coreG = os.clock, 1e6, core.requestRoute, core.takeRoute, core_camera, beamngEarth_map3d, beamngEarth_core
+  os.clock = function() t = t + 0.02 return t end
+  beamngEarth_core = core
+  local asked, ans, m, pts = {}, nil, 111194.93, {}
+  for i = 0, 200 do pts[#pts + 1] = { lat + i * 0.1, lon } end          -- 20 degrees north
+  core.requestRoute = function(_, la) asked[#asked + 1] = la ans = { points = pts, dist = 20 * m, dur = 20 * m / 30 } return true end
+  core.takeRoute = function() local r = ans ans = nil return r end
+  local function left() frames(40) local s = G.status() return s and s.remaining and s.remaining / 1000 or -1 end
+  local function look(la)
+    core._enterViewFrame({ apply = function(_, x, y, z) return x, y, z end })
+    st().anchor = geodesy.newAnchor(la, lon)
+    beamngEarth_map3d = { CAMERA = 'e', isActive = function() return true end, state = function() return { lat = la, lon = lon } end }
+    core_camera = setmetatable({ getPositionXYZ = function() return 0, -1000, 1500 end, getForwardXYZ = function() return 0, 0.5, -0.8 end,
+      getFovDeg = function() return 55 end, getGlobalCameras = function() return { e = { target = { x = 0, y = 0, z = 0 } } } end }, { __index = cam or {} })
+  end
+  local function back()
+    core._leaveViewFrame()
+    st().anchor, beamngEarth_map3d, core_camera = a, map3d, cam
+  end
+  G.setDestination(lat + 20, lon, 'Far')
+  local d0 = left()
+  T.check(d0 > 2200 and d0 < 2250, 'a route of 2,224 km: ' .. d0)
+  look(lat + 12)
+  local d1 = left()
+  T.check(math.abs(d1 - d0) < 1, 'the view on a step on the way: the distance left is the car\'s: ' .. d1)
+  back()
+  look(lat + 20)
+  T.check(math.abs(left() - d0) < 1, 'the view on the destination: not arrived')
+  G.setDestination(lat + 20.001, lon, 'Far')
+  left()
+  T.check(math.abs(asked[#asked] - lat) < 0.01, 'a route asked meanwhile: from the car: ' .. asked[#asked])
+  back()
+  T.check(math.abs(left() - d0) < 1, 'back at the car: the route is still there')
+  G.clear()
+  core.requestRoute, core.takeRoute, os.clock, beamngEarth_core = rq, tk, clock0, coreG
+  core._setViewHidden = hidden
+end
+
 ------------------------------------------------------------------------------------------
 -- 7. an error inside the guard: off once, logged, never thrown
 
@@ -614,4 +697,42 @@ T.check(ok and st().guard.mode == 'off' and #errors == 1 and errors[1]:find('edg
   'a guard error: turned off once, logged once, nothing raised')
 
 core.onExtensionUnloaded()
+-- "Put on the rails": not where something else is about to place the car, and a word on why it does nothing
+do
+  local roads, settings = require('beamngEarth/roads'), require('beamngEarth/settings')
+  local get, put, said, asked, on = settings.get, roads.putOnRails, nil, 0, false
+  settings.get = function(k) if k == 'expRailCollide' then return on end return get(k) end
+  roads.putOnRails = function() asked = asked + 1 return 'placed', 1.435, {} end
+  local message = ui_message
+  ui_message = function(t) said = t end
+  local s = core._state
+  s = type(s) == 'function' and s() or s
+  local keep = { s.inOurLevel, s.viewFrame, s.rebasing, s.placeFrames, s.startSettings }
+  s.inOurLevel, s.viewFrame, s.rebasing, s.placeFrames, s.startSettings = true, nil, nil, nil, nil
+  local hold = core.dropHoldState()
+  local active = hold.active
+  hold.active = false
+  roads.railplace.clear()
+  T.check(core.putOnRails() == 'off' and said:find('Solid railway rails', 1, true) and asked == 0, 'rails: the setting is off')
+  on, s.startSettings = true, { expRailCollide = false }
+  T.check(core.putOnRails() == 'restart' and asked == 0, 'rails: on, but the server started without')
+  on = false
+  roads.railplace.add('k', {}, { tracks = { { g = 1.435, l = { 0, 0, 0, 9, 0, 0 } } } })
+  local floor, till = s.floorZ, s.floorWait
+  local wait, lifted = s.deckWait, s.deckLifted
+  s.floorZ, s.floorWait, s.deckWait = -8, core.waitStart(), core.waitStart()
+  T.check(core.putOnRails() == 'placed' and asked == 1, 'rails: sent by a server that has them on by itself')
+  T.check(s.floorZ == nil and s.floorWait == nil and s.deckWait == nil and s.deckLifted, 'rails: not taken into a tunnel or onto a bridge afterwards')
+  s.floorZ, s.floorWait, s.deckWait, s.deckLifted = floor, till, wait, lifted
+  hold.active = true
+  T.check(core.putOnRails() == 'loading' and asked == 1, 'rails: not during a drop hold')
+  hold.active, s.viewFrame = false, {}
+  T.check(core.putOnRails() == nil and asked == 1, 'rails: not from the 3D map\'s view')
+  s.viewFrame, s.rebasing = nil, {}
+  T.check(core.putOnRails() == 'loading' and asked == 1, 'rails: not in a rebase')
+  s.inOurLevel, s.viewFrame, s.rebasing, s.placeFrames, s.startSettings = keep[1], keep[2], keep[3], keep[4], keep[5]
+  hold.active = active
+  roads.railplace.clear()
+  settings.get, roads.putOnRails, ui_message = get, put, message
+end
 T.done('test_core_robustness')

@@ -45,14 +45,14 @@ def finding(check, severity, title, count=None, examples=(), hint=""):
     if count is not None:
         out["count"] = int(count)
     if examples:
-        out["examples"] = list(examples)[:8]
+        out["examples"] = list(examples)
     if hint:
         out["hint"] = hint
     return out
 
 
-def run(cap, t=None, only=None):
-    """All findings, the worst first."""
+def run(cap, t=None, only=None, whole=False):
+    """All findings, the worst first, with eight examples each (whole: all there are)."""
     sc = scenemod.Scene(cap, t)
     out = []
     for fn in CHECKS:
@@ -60,6 +60,9 @@ def run(cap, t=None, only=None):
         if only and name not in only or sc.origin is None and fn not in WITHOUT_A_WORLD:
             continue
         out += fn(cap, sc) or []
+    for f in out if not whole else ():
+        if "examples" in f:                             # ("about" is for a comparison)
+            f["examples"] = [{k: v for k, v in e.items() if k != "about"} if isinstance(e, dict) else e for e in f["examples"][:8]]
     return sorted(out, key=lambda f: ORDER[f["severity"]])
 
 
@@ -299,7 +302,7 @@ def check_ground(cap, sc):
         sev = "error" if cap.meta.get("settled") and _still_loading(cap, sc) is None else "warning"
         out.append(finding("ground", sev, f"no ground is drawn at {hole.sum()} of {len(x)} sampled points within {HOLE_R_M:.0f} m "
                            f"({100 * hole.mean():.1f} %, {HOLE_STEP_M:.0f} m grid)", hole.sum(),
-                           [{**_where(sc, x[i], y[i]), "distance_m": round(float(d[i]))} for i in _spread(k, x, y)]))
+                           [{**_where(sc, x[i], y[i]), "distance_m": round(float(d[i]))} for i in _spread(k, x, y, n=64)]))
     twice = np.nonzero((count > 1) & np.isnan(block_z))[0]
     if len(twice) > 0.002 * len(x):
         pairs = collections.Counter(tuple(sorted(o for o, _ in hit[int(i)])) for i in twice)
@@ -539,6 +542,15 @@ def check_resends(cap, sc):
     return out
 
 
+def plain(s, paths=False):
+    """A message without what differs from run to run: its numbers and ids, and (paths) the folders of its files."""
+    if paths:
+        s = re.sub(r"(?<![\w:/\\.])(?:[A-Za-z]:)?[/\\](?:[^\s'\":,;()<>/\\]+[/\\])+", "", s)
+        s = re.sub(r"\b(wl-|worldlab-user-)\w+", r"\1#", s)
+    s = re.sub(r"\b(?=[0-9a-f]*\d)(?=[0-9]*[a-f])[0-9a-f]{6,}\b", "#", s)
+    return re.sub(r"[-+]?\d+(\.\d+)?(e[-+]?\d+)?", "#", s)
+
+
 def check_log(cap, sc):
     """Errors and tracebacks in the server's log, and its commonest warnings."""
     try:
@@ -548,7 +560,7 @@ def check_log(cap, sc):
         return []
 
     def shape(s):
-        return re.sub(r"-?\d+(\.\d+)?", "#", re.sub(r"^[\d\-:, ]+", "", s))[:160]
+        return plain(re.sub(r"^[\d\-:, ]+", "", s), paths=True)[:160]
     out, errs, off, warns = [], collections.OrderedDict(), collections.OrderedDict(), collections.Counter()
     i = 0
     while i < len(lines):
@@ -562,8 +574,9 @@ def check_log(cap, sc):
         entry = lines[first:i]
         if FAILED_LOG.search(entry[0]):
             last = next((ln for ln in reversed(entry) if ln.strip() and not ln.startswith((" ", "\t"))), entry[0])
-            said = entry[0] if last is entry[0] else last if "Traceback" in entry[0] else f"{entry[0][:160]} | {last}"
-            e = (off if CALLED_OFF.search(said) else errs).setdefault(shape(said), {"line": first + 1, "text": said[:240], "times": 0})
+            said = [last] if "Traceback" in entry[0] or last is entry[0] else [entry[0], last]
+            about, said = " | ".join(map(shape, said)), " | ".join([s[:160] for s in said[:-1]] + said[-1:])
+            e = (off if CALLED_OFF.search(said) else errs).setdefault(about, {"line": first + 1, "text": said[:240], "times": 0, "about": about})
             e["times"] += 1
         elif " WARNING " in entry[0]:
             warns[shape(entry[0])] += 1

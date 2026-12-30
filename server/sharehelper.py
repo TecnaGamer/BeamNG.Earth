@@ -19,14 +19,14 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import npyguard  # noqa: E402,F401  (first: numpy's AVX-512 kernels held back before anything imports numpy)
 import argparse  # noqa: E402
-import json  # noqa: E402
+import json  # noqa: E402,F401  (host API for sharehelper.rs)
 import logging  # noqa: E402
 import serverlog  # noqa: E402
-import math  # noqa: E402
-import dmath  # noqa: E402
+import math  # noqa: E402,F401  (host API for sharehelper.rs)
+import dmath  # noqa: E402,F401  (host API for sharehelper.rs)
 import multiprocessing  # noqa: E402
 import time  # noqa: E402
-import zlib  # noqa: E402
+import zlib  # noqa: E402,F401  (host API for sharehelper.rs)
 
 log = logging.getLogger("earthd.sharehelper")
 
@@ -37,6 +37,25 @@ POLL_S = 3.0
 SIG = "w1s1"                    # the plans' usual signature (road widths and the sea on; the workers give the real one)
 
 _w = {}
+_ctx = sys.modules[__name__]
+
+
+def _native():
+    """sharehelper.rs: the cells to plan and the plugin's store and spool files. (The helper's loop and its workers are
+    here: they wait for downloads and for each other, which no Rust frame may do.)"""
+    import fast
+    fast.require(714, "BeamMP planning helper")
+    if getattr(fast._ef, "SHARE_HELPER_ABI", None) != 2:
+        raise fast.NativeMissing(f"BeamMP planning helper needs SHARE_HELPER_ABI 2: {fast.REBUILD}")
+    return fast._ef
+
+
+def _sh_exit_error(exit_file, error):
+    # The file protocol and any exception it raises must see the active error.
+    try:
+        raise error
+    except BaseException:
+        return bool(exit_file(*sys.exc_info()))
 
 
 def _init_worker(cache):
@@ -102,73 +121,23 @@ def _plan(args):
 
 def b64(data):
     """The plugin's base64 ("-" for "Z": BeamMP's launcher aborts on "Zp")."""
-    import base64
-    return base64.b64encode(data).replace(b"Z", b"-").decode("ascii")
+    import mpshare
+    return mpshare.b64e(data)
 
 
 def store_put(share_dir, iid, key, code, data, chunk):
     """Item key (its plans npz bytes) into the plugin's store as an upload would be."""
-    z = zlib.compress(data, 6)
-    parts = [b64(z[i:i + chunk]) for i in range(0, max(len(z), 1), chunk)]
-    head = json.dumps({"iid": iid, "key": key, "c": code, "n": len(parts), "z": 1}, separators=(",", ":"))
-    d = os.path.join(share_dir, "store", iid[:2])
-    os.makedirs(d, exist_ok=True)
-    tmp = os.path.join(d, iid + ".helper.tmp")
-    with open(tmp, "w", encoding="ascii") as f:
-        f.write(head + "\n" + "\n".join(parts))
-    os.replace(tmp, os.path.join(d, iid))
+    return _native().sh_store_put(_ctx, share_dir, iid, key, code, data, chunk)
 
 
 def _read(path):
-    try:
-        with open(path, encoding="utf-8") as f:
-            return json.load(f)
-    except (OSError, ValueError):
-        return None
+    return _native().sh_read(_ctx, path)
 
 
 def wanted_cells(players, misses, code, have, sig=SIG):
     """[(distance m, cell)] to plan for the players of expect code: the cells within RADIUS_M of each and AHEAD_S ahead
     of its heading, and the missed ones; nearest to any of those players first. have(cell): already there."""
-    import mapcells
-    mine = [p for p in players if isinstance(p, dict) and (p.get("codes") or {}).get("plans") == code
-            and isinstance(p.get("lat"), (int, float)) and isinstance(p.get("lon"), (int, float))]
-    if not mine:
-        return []
-    out = {}
-
-    def dist(la, lo):
-        return min(math.hypot((la - p["lat"]) * 111320.0,
-                              (lo - p["lon"]) * 111320.0 * dmath.cos(math.radians(p["lat"]))) for p in mine)
-    for p in mine:
-        la, lo = p["lat"], p["lon"]
-        centres = [(la, lo, RADIUS_M)]
-        h = p.get("h")
-        if isinstance(h, (int, float)):
-            d = AHEAD_V * AHEAD_S
-            centres.append((la + d * dmath.cos(math.radians(h)) / 111320.0,
-                            lo + d * dmath.sin(math.radians(h)) / (111320.0 * max(dmath.cos(math.radians(la)), 0.01)),
-                            RADIUS_M * 0.6))
-        for cl, cg, r in centres:
-            dl, dg = r / 111320.0, r / (111320.0 * max(dmath.cos(math.radians(cl)), 0.01))
-            for k in mapcells.cells_for_bbox(cl - dl, cg - dg, cl + dl, cg + dg, max_cells=800):
-                cell = (k.z, k.x, k.y)
-                if cell not in out and not have(cell):
-                    c = k.center()
-                    out[cell] = dist(c[0], c[1])
-    for m in misses or ():
-        if isinstance(m, dict) and m.get("c") == code and isinstance(m.get("key"), str):
-            parts = m["key"].split("/")
-            if len(parts) == 3 and parts[0] == "plans" and parts[1] == sig:
-                try:
-                    cell = tuple(int(v) for v in parts[2].split("_"))
-                except ValueError:
-                    continue
-                if len(cell) == 3 and cell not in out and not have(cell):
-                    k = mapcells.CellKey(*cell)
-                    c = k.center()
-                    out[cell] = dist(c[0], c[1]) * 0.5          # (asked for: sooner)
-    return sorted((d, c) for c, d in out.items())
+    return _native().sh_wanted_cells(_ctx, players, misses, code, have, sig)
 
 
 def main():

@@ -37,7 +37,7 @@ WET_SPAN_M = 300.0      # (size rule, outside the inventory) a run over water th
 PANEL_M = 14.0          # m between a truss's verticals
 ANCHOR_ARM = 0.75       # a big truss reaches this share of its main span past the water (the Queensboro Bridge's
                         # anchor arms: 143 and 140 m for its 182 and 299 m channel spans)
-ROAD_GAP_M = 3.0        # m an anchor pier keeps off a road's centre line under it
+ROAD_GAP_M = 3.0        # m an anchor pier keeps off a road under it (its edge; its centre line where that is all we have)
 ANCHOR_T = 6.0          # m: the thickness along the bridge of the solid pier under each end of a big truss
 MIN_RUN_M = 24.0        # a truss shorter than this is left out
 HIGH_M = 9.0            # m of deck over the ground: the long spans a big truss stands over (its approaches are plain)
@@ -660,13 +660,84 @@ def _runs(mask, s, min_len):
     return out
 
 
+DECK_TRUSS_LEAST_M = 2.0    # m: with less room than this over a road, a deck truss leaves out the panels there
+DECK_TRUSS_GROUND_M = 1.0   # m a deck truss's lower chord keeps over the ground
+DECK_TRUSS_SLOPE = 0.25     # its depth changes by at most this per m along it (haunched toward a road under it)
+
+
+SUPPORTS_ABI = 1        # bridgepiers.rs' lines_near_box, clear_of_lines and pier_obstacles by name (not the counter)
+
+
+def supports_api(what):
+    """The native module, with the interface this server's Python calls for bridges' supports (no Python twin)."""
+    import fast
+    fast.require(0, what)
+    if getattr(fast._ef, "BRIDGE_SUPPORTS_ABI", None) != SUPPORTS_ABI:
+        raise fast.NativeMissing(f"{what} needs BRIDGE_SUPPORTS_ABI {SUPPORTS_ABI}. {fast.REBUILD}{fast._loaded()}")
+    return fast._ef
+
+
+def _room_under(run, depth, P, ground_fn, roads):
+    """[(station, depth m)] of a deck truss's run of stations [(L, R, bot, top, t)]: at most depth, HEADROOM_M over the
+    roads [(line, half width)] and the decks P under it, 0 where that leaves it no room (earthfast deck_truss_depths;
+    GitHub #1744: a truss 8 m deep under a bridge 8 m over a motorway stood in its lanes)."""
+    ef = supports_api("lines_near_box")
+    L, R = (np.array([np.asarray(r[k], np.float64)[:2] for r in run]) for k in (0, 1))
+    lo, hi = np.minimum(L, R).min(0) - 60.0, np.maximum(L, R).max(0) + 60.0
+    segs = [(np.asarray(ln, np.float64)[:, :2], float(h), None) for ln, h in roads if len(ln) >= 2]
+    segs += [(xy[:, :2], w / 2.0, z) for xy, z, w in P]
+    # (the ground under the roads' pieces near the truss alone, and all of it asked at once: a road runs on for
+    # kilometres, and its far points had their map cells planned for nothing)
+    off = [0] + np.cumsum([len(ln) for ln, _h, _z in segs]).tolist()
+    pts = np.concatenate([ln for ln, _h, _z in segs]) if segs else np.zeros((0, 2))
+    first, line, used = ef.lines_near_box(pts, off, tuple(lo.tolist()), tuple(hi.tolist()))
+    n_road = off[sum(1 for _ln, _h, z in segs if z is None)]
+    used = used[used < n_road]
+    mid = (L + R) / 2
+    g = np.asarray(ground_fn(np.concatenate([mid, pts[used]])), np.float64)
+    zs = np.concatenate([np.zeros(n_road)] + [np.asarray(z, np.float64) for _ln, _h, z in segs if z is not None])
+    zs[used] = g[len(mid):]
+    half = np.array([h for _ln, h, _z in segs], np.float64)
+    d = ef.deck_truss_depths(
+        np.ascontiguousarray(L), np.ascontiguousarray(R), np.array([float(r[3]) for r in run]), g[:len(mid)].copy(),
+        pts[first], pts[first + 1], half[line], zs[first], zs[first + 1], depth, HEADROOM_M, DECK_TRUSS_GROUND_M,
+        PANEL_M / 2, DECK_TRUSS_SLOPE * PANEL_M, DECK_TRUSS_LEAST_M)
+    return list(zip(run, d))
+
+
+def _fitted(groups, depth, P, ground_fn, road_lines):
+    """A deck truss's runs with the depth each station has room for (_room_under), parted where it has none."""
+    out = []
+    for run in groups:
+        mid = np.array([(np.asarray(r[0], np.float64)[:2] + np.asarray(r[1], np.float64)[:2]) / 2 for r in run])
+        roads = [_road(v) for v in (road_lines(mid) if callable(road_lines) else road_lines)]
+        now = []
+        for (left, right, _bot, top, t), d in _room_under(run, depth, P, ground_fn, roads):
+            if d > 0:
+                now.append((left, right, top - d, top, t))
+            elif now:
+                out.append(now)
+                now = []
+        if now:
+            out.append(now)
+    return out
+
+
+ROAD_HALF_M = 3.5       # m: a road's half width where only its line is given
+
+
+def _road(v):
+    """(line (k, 2), half width m) of a road given so, or as its line alone."""
+    return v if isinstance(v, tuple) else (v, ROAD_HALF_M)
+
+
 def _clear_of_roads(foot, road_lines, gap):
-    """Whether no road line (k, 2) comes within gap m of any of the points foot (n, 2)."""
-    for ln in road_lines:
-        ln = np.asarray(ln, np.float64)[:, :2]
-        if len(ln) >= 2 and min(_seg_dist(q, ln) for q in foot) < gap:
-            return False
-    return True
+    """Whether no road (its line (k, 2), or (line, half width)) comes within gap m of any of the points foot (n, 2):
+    of its line, or of its edge where its width is given."""
+    lines = [v if isinstance(v, tuple) else (v, 0.0) for v in road_lines]
+    return supports_api("clear_of_lines").clear_of_lines(
+        np.ascontiguousarray(foot, np.float64)[:, :2],
+        [(np.asarray(ln, np.float64)[:, :2], float(h)) for ln, h in lines], float(gap))
 
 
 SHAPED_ARM = 0.12       # (a lens / curved-chord / movable truss) this share of a span past the water
@@ -860,7 +931,7 @@ def truss_members(parts, info, ground_fn, wet_fn=None, with_piers=False, road_li
                 hi += PARAPET_W + SIDE_GAP_M
                 L, R = p + nrm * hi, p + nrm * lo
                 if deck:
-                    top, bot = zhi - DECK_DEPTH, zlo - DECK_DEPTH - depth
+                    top, bot = zlo - DECK_DEPTH, zlo - DECK_DEPTH - depth     # (under the lowest)
                 elif pony:
                     top, bot = zhi + float(np.clip(span / 10.0, 1.8, 3.5)), zlo - DECK_DEPTH
                 else:
@@ -869,6 +940,8 @@ def truss_members(parts, info, ground_fn, wet_fn=None, with_piers=False, road_li
                 placed.append((p, t, (hi - lo) / 2))
             if run:
                 groups.append(run)
+    if deck:
+        groups = _fitted(groups, depth, P, ground_fn, road_lines)
     beams = []
     axis = _span_axis([r for r in groups if len(r) >= 2]) if shape and not deck and any(len(r) >= 2 for r in groups)         else None
     for gi, run in enumerate(groups):

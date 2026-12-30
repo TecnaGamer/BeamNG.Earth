@@ -188,6 +188,26 @@ class PlacesTest(unittest.TestCase):
         self.assertEqual(len(cranes), 1)
         self.assertTrue(places.TC_H * places.TC_SCALE[0] - 1e-6 <= cranes[0][6] <= places.TC_H * places.TC_SCALE[1] + 1e-6)
 
+    def test_hoarding_stands_in_no_tunnel_lanes(self):
+        # (Washington, I-395 at E Street: a site mapped over a tunnel the DEM shows open had its hoarding across both
+        # carriageways; near_roads has no tunnels)
+        got = self.rows(FakeMD(land_use=feats("land_use", [("c1", mapgeom.POLYGON, [rect(-60, -40, 60, 40)],
+                                                            "construction", {"landuse": "construction"})])))
+        fence = [r for r in got if r[0] == places.G_HOARD]
+        z = fence[0][3] - places.HOARD_LIFT
+        def tube(floor):
+            return [{"tunnel": True, "deck": True, "w": 14.0, "n": np.array([[5.0, -300.0, floor], [5.0, 300.0, floor]])}]
+        in_lanes = [r for r in fence if abs(r[2]) > 39.0 and -2.0 < r[1] < 12.0]
+        self.assertGreaterEqual(len(in_lanes), 12)              # both sides of the site cross the lanes
+        kept = places.clear_of_tubes(got, tube(z), BOX)         # the tunnel's floor is the ground: an open cut
+        self.assertFalse([r for r in in_lanes if r in kept])
+        self.assertLessEqual(len(got) - len(kept), len(in_lanes) + 5)       # the rest of the hoarding stays
+        opened = [{"open_lane": True, "w": 14.0, "n": tube(z)[0]["n"]}]     # as roads._tunnel_chunks gives an open part
+        self.assertEqual(places.clear_of_tubes(got, opened, BOX), kept)
+        self.assertEqual(places.clear_of_tubes(got, tube(z - 7.0), BOX), got)       # on the ground over its roof: stays
+        self.assertEqual(places.clear_of_tubes(got, [{**tube(z)[0], "tunnel": False}], BOX), got)
+        self.assertEqual(places.clear_of_tubes(got, [], BOX), got)
+
     def _crane_site(self):
         land = feats("land_use", [("c1", mapgeom.POLYGON, [rect(-60, -40, 60, 40)], "construction",
                                    {"landuse": "construction"})])
@@ -257,8 +277,57 @@ class PlacesTest(unittest.TestCase):
         self.assertIn("hydrant_eu", [r[0] for r in eu])
         self.assertIn("postbox_eu", [r[0] for r in eu])
 
+    def test_new_zealand_hydrants_are_plates_in_the_road(self):
+        pt = mapgeom.POINT
+        infra = feats("infrastructure", [
+            ("h1", pt, [[[20.0, 6.0]]], "fire_hydrant", {"emergency": "fire_hydrant", "fire_hydrant:type": "pillar"}),
+            ("h2", pt, [[[40.0, -5.0]]], "fire_hydrant", {"emergency": "fire_hydrant",
+                                                          "fire_hydrant:type": "underground"}),
+            ("h3", pt, [[[60.0, 6.0]]], "fire_hydrant", {"emergency": "fire_hydrant", "fire_hydrant:position": "wall"}),
+            ("h4", pt, [[[100.0, 90.0]]], "fire_hydrant", {"emergency": "fire_hydrant"}),
+            ("h5", pt, [[[80.0, 6.0]]], "fire_hydrant", {"emergency": "fire_hydrant", "fire_hydrant:type": "wall"}),
+            ("b1", pt, [[[2.0, 1.0]]], "bench", {"amenity": "bench"})])
+        md = FakeMD(infrastructure=infra)
+        spec = type("S", (), {"width": 8.0})()
+        road = [("r", spec, np.array([[-100.0, 0.0, 0.0], [200.0, 0.0, 0.0]]), 0.0)]
+        mapped = {}
+        got = places.street_rows(FRAME, BOX, md, flat, road, "NZ", keys=KEYS, mapped_out=mapped)
+        self.assertEqual(sorted(r[0] for r in got), ["bench", "hydrant_nz", "hydrant_nz"])   # (no wall ones, none far off)
+        self.assertEqual(len(mapped["hydrant"]), 5)                                           # (all count as mapped)
+        a, b = sorted((r for r in got if r[0] == "hydrant_nz"), key=lambda r: r[1])
+        self.assertAlmostEqual(a[1], 20.0, delta=0.01)
+        self.assertAlmostEqual(a[2], 3.0, delta=0.01)       # a metre in from the kerb of the 8 m road (half width 4)
+        self.assertAlmostEqual(b[2], -3.0, delta=0.01)      # the far side's
+        self.assertAlmostEqual(a[3], 0.0)                   # on the road: no kerb height
+        self.assertAlmostEqual(a[4], 0.0)                   # square to a road along x
+        self.assertAlmostEqual(a[6], places.NZ_PLATE_H)
+        # elsewhere a mapped underground hydrant stays hidden and a pillar one stands
+        de = places.street_rows(FRAME, BOX, md, flat, road, "DE", keys=KEYS)
+        self.assertNotIn("hydrant_nz", [r[0] for r in de])
+
+    def test_a_narrow_road_gets_no_plate(self):
+        pt = mapgeom.POINT
+        infra = feats("infrastructure", [("h1", pt, [[[20.0, 2.5]]], "fire_hydrant", {"emergency": "fire_hydrant"})])
+        spec = type("S", (), {"width": 3.0})()
+        road = [("r", spec, np.array([[-100.0, 0.0, 0.0], [200.0, 0.0, 0.0]]), 0.0)]
+        self.assertEqual(places.street_rows(FRAME, BOX, FakeMD(infrastructure=infra), flat, road, "NZ", keys=KEYS), [])
+
+    def test_a_plate_passes_a_narrow_lane_for_the_street_beside_it(self):
+        infra = feats("infrastructure", [("h1", mapgeom.POINT, [[[20.0, 6.0]]], "fire_hydrant",
+                                          {"emergency": "fire_hydrant"})])
+        line = lambda y: np.array([[-100.0, y, 0.0], [200.0, y, 0.0]])
+        road = [("street", type("S", (), {"width": 8.0})(), line(0.0), 0.0),
+                ("lane", type("S", (), {"width": 3.0})(), line(8.0), 0.0)]          # (its kerb the nearer: 0.5 m)
+        got = places.street_rows(FRAME, BOX, FakeMD(infrastructure=infra), flat, road, "NZ", keys=KEYS)
+        self.assertEqual([(r[0], r[1], r[2]) for r in got], [("hydrant_nz", 20.0, 3.0)])
+
+    def test_a_guessed_plate_gives_way_to_a_mapped_hydrant(self):
+        guessed = [["hydrant_nz", 0.0, 0.0, 0.0, 0.0, 1.0, 0.014, 0.0], ["hydrant_nz", 200.0, 0.0, 0.0, 0.0, 1.0, 0.014, 0.0]]
+        out = places.drop_inferred(guessed, {"hydrant": [(10.0, 0.0)]})
+        self.assertEqual([r[1] for r in out], [200.0])
+
     def test_a_hydrant_at_a_junction_corner_lands_off_every_road(self):
-        # (the player's report 5T7V9FNQ: a hydrant mapped 2-3 m from the lines of the roads meeting at a corner was
+        # (a hydrant mapped 2-3 m from the lines of the roads meeting at a corner was
         # pushed off one onto the next) and one on a junction no spot within reach clears is left out
         pt = mapgeom.POINT
         infra = feats("infrastructure", [

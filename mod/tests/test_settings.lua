@@ -830,12 +830,16 @@ files[settings.FILE] = nil
 -- file's false is the player's); road signs a real switch since version 3
 do
   local exp = { 'roadSigns', 'expNlRoadSigns', 'expRoadRevamp', 'expSurfaceOverlay', 'expNewSidewalks', 'expEuScenery', 'expDropRails', 'expEntranceFlares', 'expPriorityStops',
-    'expRoadBumps', 'expRoughDirt', 'expWearStrips', 'expGradeGuard', 'expTerrainBumps', 'expRoadFollow', 'expCliffWalls',
-    'expTunnelLids', 'expSubseaTunnels', 'expAiTunnels', 'expRailCollide', 'expCatenary', 'expRailCrossings', 'expRailTunnels',
+    'expRoadBumps', 'expRoughDirt', 'expRuralBank', 'expWearStrips', 'expGradeGuard', 'expTerrainBumps', 'expRoadFollow', 'expCliffWalls',
+    'expTunnelLids', 'expAiTunnels', 'expRailCollide', 'expCatenary', 'expRailCrossings', 'expRailTunnels',
     'expRailCurves', 'expWatertight', 'expCanadaLidar', 'expStaleRevisit', 'expWinter', 'expWetRoads', 'expPuddlesV2',
     'expLeafCycle', 'expLocalSnow', 'expLocalRoadState' }
   local inOrder, defaultOn = {}, {}
   for _, k in ipairs(settings.ORDER) do inOrder[k] = true end
+  exp[#exp + 1] = 'standalonePaths'
+  exp[#exp + 1] = 'localPois'
+  exp[#exp + 1] = 'expStorefronts'
+  exp[#exp + 1] = 'expPitches'
   for k, since in pairs(settings.DEFAULT_ON) do defaultOn[k] = true; T.check(since == 5, 'default on since version 5: ' .. k) end
   T.check(defaultOn.roadSigns and defaultOn.expDropRails and defaultOn.expCliffWalls, 'default on: the three plan-neutral switches')
   T.check(defaultOn.expWinter and defaultOn.expWetRoads and defaultOn.expLeafCycle and defaultOn.expLocalSnow
@@ -951,6 +955,8 @@ do
   T.check(inOrder.groundSource and not settings.HIDDEN.groundSource, 'groundSource on the page')
   T.check(settings.SCHEMA.expGenGround == nil and not inOrder.expGenGround and settings.RETIRED.expGenGround,
     'expGenGround retired')
+  T.check(settings.SCHEMA.expSubseaTunnels == nil and not inOrder.expSubseaTunnels and settings.RETIRED.expSubseaTunnels,
+    'expSubseaTunnels retired: these tunnels are always built')
   T.check(settings.VERSION >= 4, 'settings version 4: the generated ground by default')
   files[settings.FILE] = nil
   T.check(settings.load().groundSource == 'generated', 'no file: generated')
@@ -1215,5 +1221,211 @@ do
   settings.set('propDistance', 'normal')
   T.check(trees.propDistance == 'normal' and rawequal(trees.capsNow, trees.GROUP_MAX_M), 'back to normal: the registry')
   T.check(files[settings.FILE].version == 5, 'still version 5')
+end
+-- the server memory line: raising Max RAM is asked for only where it can help (server memwatch._note; GitHub #1695)
+do
+  local function line(setting, limitGb, effGb)
+    return settings.memoryLine({ usedMB = 26000, limitMB = limitGb * 1024, effMB = effGb * 1024, setting = setting,
+      processes = 12, tooLow = true })
+  end
+  local function has(s, what) return s:find(what, 1, true) ~= nil end
+  T.check(has(line(0, 24, 24), 'raise it') and has(line(24, 24, 24), 'raise it'), 'Auto and 24 GB: raise it')
+  for _, c in ipairs({ { 32, 32 }, { 48, 48 }, { 48, 26.8 }, { 16, 13.4 } }) do
+    local s = line(c[1], c[2], c[2])
+    T.check(has(s, 'highest limit') and not has(s, 'raise it'), 'nothing higher to pick: ' .. c[1] .. ' GB')
+  end
+  local s = line(32, 32, 8)
+  T.check(has(s, 'close other programs') and not has(s, 'raise it'), 'the computer short of memory: not Max RAM')
+  T.check(not has(settings.memoryLine({ usedMB = 1, limitMB = 2, effMB = 2, setting = 32 }), 'slowly'), 'not over: nothing')
+end
+-- the maps' switch for the turn announcements: a chime is a chime again, the next day too
+do
+  settings.uiSet('navVoice', 'chime')
+  settings.uiGpsVoice(false)
+  T.check(settings.get('navVoice') == 'off' and files[settings.FILE].navVoiceOn == 'chime', 'off, the chime in the file')
+  settings.load()
+  settings.uiGpsVoice(true)
+  T.check(settings.get('navVoice') == 'chime', 'on again: the chime')
+  settings.uiSet('navVoice', 'voice')
+end
+-- the GPS voice: which, how fast and how loud; the Test button says an example with them
+do
+  local nav, said, oldGh = require('beamngEarth/navhud'), nil, rawget(_G, 'guihooks')
+  guihooks = { trigger = function(name, p) if name == nav.HOOK then said = p end end }
+  settings.uiVoiceTest()
+  T.check(said and type(said.text) == 'string' and said.voice == '' and said.speed == 100 and said.volume == 100,
+    'the example as the settings start (its words: test_navhud)')
+  settings.uiSet('navVoiceName', 'Microsoft Zira - English (United States)')
+  settings.uiSet('navVoiceSpeed', 135); settings.uiSet('navVoiceVolume', 40)
+  settings.uiVoiceTest()
+  T.check(said.voice == 'Microsoft Zira - English (United States)' and said.speed == 135 and said.volume == 40, 'the example as they are set')
+  T.check(settings.uiSet('navVoiceSpeed', 900).value == 200 and settings.uiSet('navVoiceVolume', -5).value == 0, 'kept in range')
+  settings.uiReset()
+  settings.uiVoiceTest()
+  T.check(said.voice == '' and said.speed == 100 and said.volume == 100, 'reset: as they start')
+  guihooks = oldGh
+end
+do
+  local key = 'autodriveSpeedOffsetMph'
+  local gps = require('beamngEarth/gps')
+  settings.uiReset()
+  T.check(settings.get(key) == 0, 'cruise offset defaults to the road limit')
+  T.check(settings.uiGpsSpeedOffset(1).value == 5 and settings.uiGpsSpeedOffset(1).value == 10,
+    'consecutive increment requests accumulate without waiting for a UI poll')
+  T.check(settings.uiGpsSpeedOffset(-1).value == 5, 'decrement is exactly 5 mph')
+  T.check(settings.uiGpsSpeedOffset(3).ok == false and settings.get(key) == 5, 'invalid step does not change the offset')
+  settings.uiSet(key, '-10')
+  for _, bad in ipairs({'invalid', math.huge, -math.huge, 0/0}) do
+    T.check(not settings.uiSet(key, bad).ok and settings.get(key) == -10, 'invalid offset is rejected')
+  end
+  settings.load(); settings.applyAll()
+  gps.setDestination(40, -75, 'offset test')
+  T.check(settings.get(key) == -10 and gps.status().speedOffsetMph == -10, 'saved offset reloads and reaches GPS')
+  gps.clear(); gps.setDestination(41, -76, 'next drive')
+  T.check(gps.status().speedOffsetMph == -10, 'new destinations retain the cruise preference')
+  settings.uiSet(key, 100)
+  T.check(settings.uiGpsSpeedOffset(1).value == 100, 'increment stops at the upper bound')
+  settings.uiSet(key, -100)
+  T.check(settings.uiGpsSpeedOffset(-1).value == -100, 'decrement stops at the lower bound')
+  T.check(settings.uiGpsSpeedOffset(0).value == 0 and gps.status().speedOffsetMph == 0, 'map reset restores the limit')
+  -- metric units: steps of 10 km/h, whole ones however often they are pressed, never past the range
+  local metric = gps.metric
+  gps.metric = function() return true end
+  local function kmh() return settings.get(key) * 1.609344 end
+  settings.uiGpsSpeedOffset(1); settings.uiGpsSpeedOffset(1)
+  T.check(math.abs(kmh() - 20) < 1e-9, 'metric: two presses are 20 km/h (' .. kmh() .. ')')
+  for _ = 1, 30 do settings.uiGpsSpeedOffset(1) end
+  T.check(math.abs(kmh() - 160) < 1e-9, 'metric: the last whole step within the range (' .. kmh() .. ')')
+  for _ = 1, 16 do settings.uiGpsSpeedOffset(-1) end
+  T.check(math.abs(kmh()) < 1e-9, 'metric: and back to the limit exactly')
+  settings.uiSet(key, 5); settings.uiGpsSpeedOffset(1)
+  T.check(math.abs(kmh() - 20) < 1e-9, 'metric: an offset chosen in mph goes to the nearest whole step first (' .. kmh() .. ')')
+  gps.metric = metric
+  settings.uiGpsSpeedOffset(1); settings.uiReset()
+  T.check(settings.get(key) == 0 and gps.status().speedOffsetMph == 0, 'reset all settings also resets the live offset')
+  gps.clear()
+end
+-- The map key before the map is there (GitHub #377, #1698): said, and the map opens by itself; never a screen the game
+-- does not know yet
+do
+  local saved = { ui_router = rawget(_G, 'ui_router'), ui_message = rawget(_G, 'ui_message'), clock = os.clock,
+    beamngEarth_map3d = rawget(_G, 'beamngEarth_map3d') }
+  local now, went, said = 1000, {}, {}
+  os.clock = function() return now end
+  ui_router = { navigate = function(s) went[#went + 1] = s end }
+  ui_message = function(t) said[#said + 1] = t end
+  local car, flown = false, 0
+  beamngEarth_map3d = { isActive = function() return false end, canEnter = function() return car end,
+    enter = function() flown = flown + 1 end }
+  local welcome = settings.welcomeSuppressed
+  settings.welcomeSuppressed = true          -- (its own screen a moment after a level start)
+  settings.mapOpened(false)
+  settings.set('mapStyle', '2d')
+  settings.setPageExists(true)
+  settings.setMapReady('pending')
+  settings.toggleMap()
+  T.check(#went == 0 and #said == 1 and settings._mapWaiting(), 'not ready: said, no screen opened')
+  now = now + 10; settings.onUpdate()
+  T.check(#went == 0, 'still being registered after 10 s: still waiting')
+  settings.setMapReady(true); settings.onUpdate()
+  T.check(#went == 1 and went[1] == settings.MAP_ROUTE and not settings._mapWaiting(), 'ready: the map opens by itself')
+  settings.onUpdate()
+  T.check(#went == 1, 'once')
+  settings.toggleMap()
+  T.check(#went == 2 and #said == 1, 'ready: the key opens it at once')
+  -- never there: given up after a minute, and said
+  settings.setMapReady('pending'); settings.toggleMap()
+  now = now + settings.MAP_WAIT_S + 1; settings.onUpdate()
+  T.check(#went == 2 and not settings._mapWaiting() and #said == 3, 'given up and said')
+  settings.setMapReady(true); settings.onUpdate()
+  T.check(#went == 2, 'not opened long after the key')
+  -- it could not be registered
+  settings.setMapReady(false); settings.toggleMap()
+  T.check(#went == 2 and #said == 4 and not settings._mapWaiting(), 'failed: said, no empty screen')
+  settings.setMapReady('pending'); settings.toggleMap(); settings.setMapReady(false); settings.onUpdate()
+  T.check(#went == 2 and not settings._mapWaiting() and #said == 6, 'failed while waited for: said')
+  -- the 3D map starts at the car
+  settings.setMapReady(true); settings.set('mapStyle', '3d')
+  settings.toggleMap()
+  T.check(flown == 0 and #went == 3 and went[3] == settings.MAP_ROUTE, 'no car yet: the 2D map')
+  local r = settings.uiOpen3d()
+  T.check(r.ok == false and r.error ~= nil and #went == 3, "the 2D map's 3D button without a car: said, the 2D map stays")
+  car = true
+  settings.toggleMap()
+  T.check(flown == 1 and #went == 3, 'with one: the 3D map')
+  T.check(settings.uiOpen3d().ok and flown == 2, 'the button too')
+  -- the 3D map's own key waits too, and opens the 3D map whatever the map key's style
+  settings.set('mapStyle', '2d')
+  local toggled, n0 = 0, #went
+  beamngEarth_map3d.toggle = function() toggled = toggled + 1 end
+  settings.setMapReady(false); settings.toggleMap3d()
+  T.check(toggled == 0 and not settings._mapWaiting(), 'the 3D key, failed: said, nothing opened')
+  settings.setMapReady('pending'); settings.toggleMap3d()
+  T.check(toggled == 0 and settings._mapWaiting(), 'the 3D key, not ready: waits')
+  settings.setMapReady(true); settings.onUpdate()
+  T.check(toggled == 1 and #went == n0, 'then the 3D map')
+  car = false; settings.toggleMap3d()
+  T.check(toggled == 1, 'the 3D key without a car: said')
+  -- the level left meanwhile: nothing opens over the main menu
+  settings.setMapReady('pending'); settings.toggleMap(); settings.onClientEndMission()
+  settings.setMapReady(true); settings.onUpdate()
+  T.check(#went == n0, 'the level left: the key is forgotten')
+  -- the welcome page is registered with the map: held back until then, and the map does not take its place
+  local nav, level = #went, rawget(_G, 'getCurrentLevelIdentifier')
+  getCurrentLevelIdentifier = function() return settings.LEVEL_ID end
+  settings.welcomeSuppressed = false
+  settings.set('welcomeSeen', 0)
+  settings.setMapReady('pending')
+  settings.onClientPostStartMission(); settings.toggleMap()
+  now = now + settings.WELCOME_DELAY_S + 1; settings.onUpdate()
+  T.check(#went == nav, 'the welcome page: not before its screen is there')
+  settings.setMapReady(false); settings.onUpdate()
+  T.check(#went == nav, 'nor after a load that ran out of time')
+  settings.setMapReady('pending'); settings.toggleMap()
+  settings.setMapReady(true); settings.onUpdate(); settings.onUpdate()
+  T.check(#went == nav + 1 and went[#went] == settings.WELCOME_ROUTE and not settings._mapWaiting(),
+    'then the welcome page, and not the map over it')
+  -- nor over the 3D map, which would come back over it: once that is closed
+  local open3 = true
+  beamngEarth_map3d.isActive = function() return open3 end
+  settings.onClientPostStartMission()
+  now = now + settings.WELCOME_DELAY_S + 1; settings.onUpdate()
+  T.check(#went == nav + 1, 'the welcome page: not over the open 3D map')
+  open3 = false; settings.onUpdate()
+  T.check(#went == nav + 2 and went[#went] == settings.WELCOME_ROUTE, 'after it')
+  settings.set('welcomeSeen', settings.WELCOME_VERSION)
+  settings.welcomeSuppressed = true
+  getCurrentLevelIdentifier = level
+  -- the map's date
+  local core = rawget(_G, 'beamngEarth_core')
+  beamngEarth_core = { mapDataDate = function() return '2026-12-16' end }
+  T.check(settings.uiMapState().mapDate == '2026-12-16', "the world's map data date for the maps")
+  beamngEarth_core = core
+  -- the 2D map's places and city border (GitHub #2236)
+  T.check(settings.uiMapExtras('places', 48, 11, 16, 1).error, 'without the core: said')
+  local asks = {}
+  beamngEarth_core = { requestMapExtras = function(id, what, lat, lon, zoom, r)
+      if #asks == 2 then return false end
+      asks[#asks + 1] = { id, what, lat, lon, zoom, r } return true end,
+    takeMapExtras = function(id) return { rows = { id } } end }
+  local first, second = settings.uiMapExtras('places', 48, 11, 16, 1.5), settings.uiMapExtras('border', 48, 11, 11, 1)
+  T.check(first.id and second.id and first.id ~= second.id, 'each ask its own number')
+  T.check(asks[1][2] == 'places' and asks[1][6] == 1.5 and asks[2][2] == 'border', 'handed on')
+  T.check(settings.uiMapExtras('places', 48, 11, 16, 1).error, 'not connected: said')
+  T.check(settings.uiMapExtrasResult(second.id).rows[1] == second.id, 'and its answer')
+  beamngEarth_core = core
+  -- the minimap's zoom, by its keys (GitHub #1186)
+  local mv, zoom0 = require('beamngEarth/minimapview'), settings.get('minimapZoom')
+  settings.set('minimapZoom', 'normal')
+  settings.minimapZoom(1)
+  T.check(settings.get('minimapZoom') == 'farther' and mv.zoom == 'farther', 'a key: a step farther, kept and at once')
+  settings.minimapZoom(-1); settings.minimapZoom(-1)
+  T.check(settings.get('minimapZoom') == 'closer' and mv.factor() < 1, 'and closer')
+  settings.set('minimapNames', false)
+  T.check(mv.names == false, 'the names switched off')
+  settings.set('minimapNames', true); settings.set('minimapZoom', zoom0)
+  settings.welcomeSuppressed = welcome
+  os.clock = saved.clock; saved.clock = nil
+  ui_router, ui_message, beamngEarth_map3d = saved.ui_router, saved.ui_message, saved.beamngEarth_map3d
 end
 T.done('test_settings')

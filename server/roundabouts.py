@@ -34,7 +34,7 @@ OUTER_REACH_M = 16.0    # m a corner radius's control point is at most from the 
 OUTER_MIN_RUN_M = 4.0   # a curb run shorter than this is dropped
 OUTER_NEAR_M = 60.0     # m round the ring the entry roads are looked for
 OUTER_JOIN_STEP_M = 0.5  # m between the samples along an entry that find where it is OUTER_JOIN_M past the ring's edge
-TEETH_COUNTRIES = ("US", "CA")          # where the yield line is a row of triangles
+TEETH_COUNTRIES = ("US", "CA", "BE")    # where the yield line is a row of triangles
 DOUBLE_COUNTRIES = ("GB", "IE")         # where it is two dashed lines (UK TSRGD diagram 1003: 0.45 m apart, 150 mm)
 DOUBLE_GAP_M = 0.45
 
@@ -264,7 +264,7 @@ def entry_marks(roads_list, signals, country, priority, crosswalks, left_hand=Fa
         return [], {}
     import markings
     if str(country or "").upper() in TEETH_COUNTRIES:
-        teeth, _gone = markings.give_way_lines(arms, crosswalks, left_hand)
+        teeth, _gone = markings.give_way_lines(arms, crosswalks, left_hand, markings.teeth_gap(country))
         return list(teeth), {}
     dashes, cuts = markings.wait_lines(arms, crosswalks, left_hand)
     if str(country or "").upper() in DOUBLE_COUNTRIES:
@@ -331,10 +331,12 @@ def drop_on_islands(signs, rows):
     import islands
     lo, hi = signs[:, :2].min(0) - SIGN_NEAR_M, signs[:, :2].max(0) + SIGN_NEAR_M
     roads_list = []
+    import speedsigns
+    here = speedsigns.near([r[1] for r in rows], (*lo, *hi), 0.0)
     for k, r in enumerate(rows):
-        xy = r[1]
-        if xy[:, 0].max() < lo[0] or xy[:, 0].min() > hi[0] or xy[:, 1].max() < lo[1] or xy[:, 1].min() > hi[1]:
+        if not here[k]:
             continue
+        xy = r[1]
         roads_list.append((k, types.SimpleNamespace(oneway=bool(r[2][1]), dir=int(r[2][1])), xy, 0.0))
     ring = islands.ring_directions(roads_list) if roads_list else {}
     if not ring:

@@ -4,12 +4,13 @@ variety of UP specific or North specific trees").
 The canopy map (Meta's CHM) reads an Indian street as dozens of 1-3 m tops (pruned crowns, shrubs, hedges, washing lines),
 which the generic groups drew as bushes at true ground level: "trees submerged in the ground", and a town street of
 bushes. The generic groups are also the eastern US's oaks and Douglas firs. Over South Asia (INDIA_BOX) this module,
-applied after vegetation.regional() has chosen the generic groups (Python: the Rust kernel is not rebuilt), changes:
+applied after the vegetation's species choices (regional(), the species rules, the open twins), changes:
 
   - a top under LOW_TOP_M in built-up land (WorldCover 50) or tree cover (10) is kept for LOW_KEEP of them by hash, the
     rest dropped (the clutter that read as bushes);
-  - a top of LOW_TOP_M to TREE_MIN_M there becomes a small street tree, raised to about STREET_TOP_M;
-  - the broadleaf trees choose an Indian species by their context (vegetation.py passes it in): the street trees of
+  - a bush of LOW_TOP_M to TREE_MIN_M there becomes a small street tree, raised to about STREET_TOP_M, where one of the
+    contexts below then gives it a species (elsewhere, as in the hills' forests, it stays, and none is thinned);
+  - the broadleaf trees take an Indian species by their context (vegetation.py passes it in): the street trees of
     built-up land a neem / peepal / gulmohar / mango mix; outside towns beside a motorway, trunk or primary road mostly
     eucalyptus (safeda); cropland mostly mango (orchards) and neem; village groves on the plains a mixed grove (the
     tall ones peepal and eucalyptus), and so the trees of open grass, scrub and bare land there; a
@@ -20,11 +21,15 @@ and run. Outside the box nothing changes (vegetation.py calls it only for a cell
 The groups are trees.lua's CATALOG groups of inTreeAssets.lua (tools/build_india_trees.py); an older mod without them
 draws the generic deciduous tree for the unknown name.
 """
+import hashlib
+import json
 import os
 
 import numpy as np
 
-VERSION = 3                     # 3: the plains' tall groves and open land (PLAINS_MAX_LAT, GROVE_TALL_MAX_M)
+VERSION = 4                     # 3: the plains' tall groves and open land (PLAINS_MAX_LAT, GROVE_TALL_MAX_M); 4: the
+# windows' bounds on the rows' 0.1 m (no tree drawn at its native height), 2-3 m tops thinned only where they become
+# trees and only bushes of them, the groups of the species rules (tropical, savanna, open twins), outside India as it was
 # BNE_IN_TREES: on by default; off gives the stock groups (the generic ones), byte for byte. Keyed with the build switches
 # only when off (revisit.KEYED_ONLY_OFF), so a cell built either way is kept apart.
 ON = os.environ.get("BNE_IN_TREES", "on").strip().lower() not in {"off", "false", "0", "no"}
@@ -41,10 +46,21 @@ NEEM, PEEPAL, MANGO, GULMOHAR, BANYAN, EUCALYPTUS = range(6)
 # the native heights (m) of each group's shapes, in trees.lua's CATALOG order (inTreeAssets.lua; test_india_trees checks)
 HEIGHTS = ((8.5, 11.0), (15.0, 17.0), (12.0,), (9.0,), (18.0,), (22.0,))
 # a shape is drawn only at WIN_LO .. WIN_HI of its native height (a crowned tree scaled to 0.3 reads as a bonsai); the
-# bounds are a little inside the stated 0.65 .. 1.35 so the row's 0.1 m rounding stays within them
+# bounds are a little inside the stated 0.65 .. 1.35
 WIN_LO, WIN_HI = 0.66, 1.34
 BANYAN_MAX_M = 20.0             # a banyan is never drawn taller (a town's banyan is not a 30 m tree)
 BANYAN_TOP_MAX_M = 22.0         # the tallest top that becomes one (its window and cap then hold)
+
+
+def _window(nat):
+    """(lo, hi) arrays of a group's shapes' windows on the rows' 0.1 m: the lower bound rounded up, the upper down, so
+    a height clamped into them stays in them once written (5.61 written as 5.6 was outside: the neem drawn at 8.5 m)."""
+    n = np.asarray(nat, np.float64)
+    return np.ceil(WIN_LO * n * 10.0 - 1e-6) / 10.0, np.floor(WIN_HI * n * 10.0 + 1e-6) / 10.0
+
+
+WINDOWS = tuple(_window(n) for n in HEIGHTS)
+TROPIC_LAT, EVERGREEN_MIN_M = 23.5, 12.0     # south of it a tall evergreen (apply's evergreen) is the forest's own
 YOUNG_GULMOHAR_SHARE = 0.3      # of the young trees (tops under every big shape's window) that are gulmohar, not neem
 
 BUILT, TREE, CROP = 50, 10, 40          # WorldCover classes (vegetation.WC)
@@ -87,19 +103,34 @@ def in_box(lat, lon):
 
 
 def in_country(lat, lon):
-    """Per point (arrays): inside the box and the bundled borders say India (countrybounds "IN"). No border data, or a
-    point the data does not place: False (the stock trees)."""
+    """Per point (arrays): inside the box and the bundled borders say India (countrybounds "IN"). No border data, a
+    point the data does not place, or a lookup that fails: False (the stock trees; a failed one also faults the build
+    asking, germany.codes_at)."""
     lat = np.atleast_1d(np.asarray(lat, np.float64))
     lon = np.atleast_1d(np.asarray(lon, np.float64))
     out = np.zeros(len(lat), bool)
     idx = np.flatnonzero(in_box(lat, lon))
     if len(idx):
-        import countrybounds
-        cb = countrybounds.bundled()
-        if not isinstance(cb, countrybounds.Absent):
-            codes = cb.codes_at(np.stack([lat[idx], lon[idx]], axis=1))
-            out[idx] = np.fromiter((c == "IN" for c in codes), bool, len(idx))
+        import germany
+        codes = germany.codes_at(np.stack([lat[idx], lon[idx]], axis=1))
+        out[idx] = np.fromiter((c == "IN" for c in codes), bool, len(idx))
     return out
+
+
+def border_ident():
+    """The part of a cell's identity India's rules add for a cell in the box: the rules' VERSION and the border file's
+    own content (not the regional build's stamp: another regional file's republish rebuilds no cell). "" without border
+    data (the stock trees whatever the rules: the identity stays what it was, and the data arriving moves it); None when
+    the lookup failed (germany._index: the cell is not kept)."""
+    import countrybounds
+    import germany
+    cb = germany._index()
+    if cb is None:
+        return None
+    if isinstance(cb, countrybounds.Absent):
+        return ""
+    text = json.dumps([VERSION, countrybounds.file_signature()])
+    return "-in" + hashlib.sha256(text.encode()).hexdigest()[:12]
 
 
 def on_plains(lat, lon):
@@ -115,15 +146,13 @@ def cell_in_box(lat0, lon0, lat1, lon1):
 
 
 def _fits(h):
-    """(n, len(NAMES)) bool: whether some shape of the species has h (m, array) in its WIN_LO .. WIN_HI window. The banyan's
-    column is False (its own rule)."""
-    h = np.asarray(h, np.float64)[:, None]
+    """(n, len(NAMES)) bool: whether some shape of the species has h (m, array, on the rows' 0.1 m) in its window
+    (WINDOWS). The banyan's column is False (its own rule)."""
+    h = np.round(np.asarray(h, np.float64), 1)[:, None]
     out = np.zeros((len(h), len(NAMES)), bool)
-    for g, nat in enumerate(HEIGHTS):
-        if g == BANYAN:
-            continue
-        n = np.asarray(nat, np.float64)[None, :]
-        out[:, g] = ((h >= WIN_LO * n) & (h <= WIN_HI * n)).any(axis=1)
+    for g, (lo, hi) in enumerate(WINDOWS):
+        if g != BANYAN:
+            out[:, g] = ((h >= lo[None, :]) & (h <= hi[None, :])).any(axis=1)
     return out
 
 
@@ -138,48 +167,65 @@ def _pick(ctx, h, u):
     pick = (np.asarray(u, np.float64)[:, None] >= cum).sum(axis=1).clip(0, len(NAMES) - 1)
     none = tot <= 0
     if none.any():
-        above = none & (h > WIN_HI * max(max(x) for x in HEIGHTS))
+        above = none & (np.round(h, 1) > max(hi.max() for _, hi in WINDOWS))
         pick[above] = np.searchsorted(MIX_CUM[ctx], np.asarray(u, np.float64)[above], side="right").clip(0, len(NAMES) - 1)
         pick[none & ~above] = -1
     return pick
 
 
 def apply(group, th, lat, lon, lcls, near_major, u_keep, u_pick, u_banyan, u_height, base_ids, replace, rank=None,
-          keep_groups=(), india=None, evergreen=()):
+          keep_groups=(), india=None, evergreen=(), hill_forest=(), bushes=(), is_tree=None):
     """The Indian rules for a cell's tops (arrays, one per top): returns (keep, th, group, is_tree).
 
-    group: the generic group ids regional() chose; th: the canopy heights (m); lcls: the WorldCover classes;
-    near_major: bool, beside a motorway / trunk / primary road (vegetation._mask_major); u_*: hashed [0, 1) per top
-    (the pixel's: u_keep for the thinning, u_pick for the species, u_banyan, u_height the street trees' spread);
-    base_ids: the group id of NAMES[0] (the others follow); replace: the generic broadleaf group ids a species takes
-    the place of; keep_groups: stock groups never replaced or raised, in any context (the conifers: Himalayan deodar and
-    pine forest beside a road stays); evergreen: stock groups the plains' rule (tall groves, open land) leaves, green all
-    year already (the tropical trees south of the tropic: the Western Ghats' forest is no peepal and eucalyptus); india: bool per top, the Indian rules apply (None: in_country(lat, lon)).
+    group: the group ids chosen so far (regional(), the species rules); th: the canopy heights (m); lcls: the WorldCover
+    classes; near_major: bool, beside a motorway / trunk / primary road (vegetation._mask_major); u_*: hashed [0, 1) per
+    top (the pixel's: u_keep for the thinning, u_pick for the species, u_banyan, u_height the street trees' spread);
+    base_ids: the group id of NAMES[0] (the others follow); replace: the broadleaf group ids a species takes the place
+    of; keep_groups: stock groups never replaced or raised, in any context (the conifers: Himalayan deodar and pine
+    forest beside a road stays); evergreen: groups that south of the tropic, EVERGREEN_MIN_M and taller, stay in tall
+    groves and open land (the Western Ghats' forest is no peepal and eucalyptus); hill_forest: groups left alone in tree
+    cover and open land (the hills' evergreen forests); bushes: the only groups besides replace a 2-3 m top is made a
+    street tree from (a rock, a dead tree or a desert bush is not one); is_tree: bool per top as the vegetation has it
+    (None: th >= TREE_MIN_M); india: bool per top, the Indian rules apply (None: in_country(lat, lon)).
     Tops outside India's border come out as they went in."""
     group = np.asarray(group).copy()
     th0 = np.asarray(th, np.float64)
     th = th0.copy()
+    lat = np.broadcast_to(np.asarray(lat, np.float64), th.shape)
     lcls = np.asarray(lcls)
+    is_tree = (th0 >= TREE_MIN_M) if is_tree is None else np.array(is_tree, bool)
     ind = in_country(lat, lon) if india is None else np.asarray(india, bool)
     stock = np.isin(group, list(keep_groups))
-    urban_or_tree = (lcls == BUILT) | (lcls == TREE)
+    south_forest = np.isin(group, list(evergreen)) & (lat < TROPIC_LAT) & (th0 >= EVERGREEN_MIN_M)
+    forest = np.isin(group, list(hill_forest))
+    near_major = np.asarray(near_major, bool)
+    built = lcls == BUILT
+    major = ~built & near_major & (lcls != CROP)
+    crop = ~built & ~major & (lcls == CROP)
+    rural = ~built & ~major & ~crop
+
+    def groves(h):
+        grove = rural & (lcls == TREE) & (lat <= GROVE_MAX_LAT) & (h <= GROVE_MAX_M) & ~forest
+        plains = (rural & on_plains(lat, lon) & (h <= GROVE_TALL_MAX_M) & ((lcls == TREE) | np.isin(lcls, OPEN))
+                  & ~south_forest & ~forest)
+        tall = plains & (h > GROVE_MAX_M)
+        return (grove | plains) & ~tall, tall
+
+    urban_or_tree = built | (lcls == TREE)
     low = ind & urban_or_tree & (th < LOW_TOP_M)
     keep = ~(low & (np.asarray(u_keep) >= LOW_KEEP))
-    mid = ind & urban_or_tree & ~stock & (th >= LOW_TOP_M) & (th < TREE_MIN_M)
+    # a 2-3 m top becomes a small tree only where a context then gives it a species: elsewhere it stays, all of them
+    raised = STREET_TOP_M + (np.asarray(u_height, np.float64) - 0.5) * STREET_TOP_SPREAD_M
+    mid = (ind & urban_or_tree & ~stock & np.isin(group, list(bushes) + list(replace))
+           & (th >= LOW_TOP_M) & (th < TREE_MIN_M))
+    mid &= built | major | groves(raised)[0]
     keep &= ~(mid & (np.asarray(u_keep) >= MID_KEEP))
-    th[mid] = STREET_TOP_M + (np.asarray(u_height, np.float64)[mid] - 0.5) * STREET_TOP_SPREAD_M
-    is_tree = th >= TREE_MIN_M
+    th[mid] = raised[mid]
+    is_tree[mid] = True
     tree = ind & is_tree & keep
-    built = tree & (lcls == BUILT)
-    major = tree & ~built & np.asarray(near_major, bool) & (lcls != CROP)
-    crop = tree & ~built & ~major & (lcls == CROP)
-    grove = (tree & ~built & ~major & ~crop & (lcls == TREE) & (np.asarray(lat) <= GROVE_MAX_LAT)
-             & (th <= GROVE_MAX_M))
-    plains = (tree & ~built & ~major & ~crop & on_plains(lat, lon) & (th <= GROVE_TALL_MAX_M)
-              & ((lcls == TREE) | np.isin(lcls, OPEN)) & ~np.isin(group, list(evergreen)))
-    tall = plains & (th > GROVE_MAX_M)
-    grove = (grove | plains) & ~tall
-    # (a mid top: whatever group regional() gave the bush it was, a street tree now)
+    built, major, crop = built & tree, major & tree, crop & tree
+    grove, tall = groves(th)
+    grove, tall = grove & tree, tall & tree
     generic = (np.isin(group, list(replace)) & ~stock) | mid
     u = np.asarray(u_pick, np.float64)
     for ctx, sel in (("street", built), ("highway", major), ("crop", crop), ("grove", grove), ("tall_grove", tall)):
@@ -190,12 +236,9 @@ def apply(group, th, lat, lon, lcls, near_major, u_keep, u_pick, u_banyan, u_hei
     big = ((built | major | crop | grove | tall) & generic & (th >= BANYAN_MIN_M) & (th <= BANYAN_TOP_MAX_M)
            & (np.asarray(u_banyan) < BANYAN_SHARE))
     group[big] = base_ids + BANYAN
-    stay = mid & (group < base_ids)       # (a mid top no context gave a species: the bush it was)
-    th[stay] = th0[stay]
     if rank is not None:
-        group, th = _fit(group, th, np.asarray(rank, np.float64), tree & (th >= TREE_MIN_M), base_ids,
-                         np.asarray(u_pick, np.float64))
-    return keep, th, group, th >= TREE_MIN_M
+        group, th = _fit(group, th, np.asarray(rank, np.float64), tree, base_ids, u)
+    return keep, th, group, is_tree
 
 
 def lua_pick(natives, h, rank):
@@ -220,7 +263,7 @@ def lua_pick(natives, h, rank):
 def scale_of(group_idx, h, rank):
     """The scale trees.lua draws India items at: h (as written: 0.1 m) over the picked shape's native height."""
     h = np.round(np.asarray(h, np.float64), 1)
-    rank = np.round(np.asarray(rank, np.float64), 4)
+    rank = np.round(np.asarray(rank, np.float32).astype(np.float64), 4)
     out = np.ones(len(h))
     for g, nat in enumerate(HEIGHTS):
         m = np.asarray(group_idx) == g
@@ -240,12 +283,13 @@ def _fit(group, th, rank, sel, base_ids, u_pick):
     sel = sel & (sp >= 0) & (sp < len(HEIGHTS))
     if not sel.any():
         return group, th
-    rank = np.round(rank, 4)
-    smallest = np.array([WIN_LO * min(h) for h in HEIGHTS])
+    rank = np.round(np.asarray(rank, np.float32).astype(np.float64), 4)     # (the row's: Items holds float32)
+    now = np.round(th, 1)
+    smallest = np.array([lo.min() for lo, _ in WINDOWS])
     # (a species whose smallest shape's window is above the top: a young tree, a neem or gulmohar)
-    young = sel & ~np.isin(sp, (0, 3)) & (th < smallest[np.clip(sp, 0, len(HEIGHTS) - 1)])
-    neem_ok = th >= WIN_LO * HEIGHTS[3][0]
-    to_gul = young & neem_ok & (u_pick < YOUNG_GULMOHAR_SHARE)
+    young = sel & ~np.isin(sp, (NEEM, GULMOHAR)) & (now < smallest[np.clip(sp, 0, len(HEIGHTS) - 1)])
+    gul_ok = now >= smallest[GULMOHAR]
+    to_gul = young & gul_ok & (u_pick < YOUNG_GULMOHAR_SHARE)
     group[young] = base_ids + 0
     group[to_gul] = base_ids + 3
     sp = group.astype(np.int64) - base_ids
@@ -254,18 +298,17 @@ def _fit(group, th, rank, sel, base_ids, u_pick):
         if not len(m):
             continue
         nat = np.asarray(nat, np.float64)
-        hi_cap = np.full(len(nat), np.inf)
-        if g == 4:
-            hi_cap[:] = BANYAN_MAX_M
+        lo, hi = WINDOWS[g]
+        if g == BANYAN:
+            hi = np.minimum(hi, BANYAN_MAX_M)
         h = np.round(th[m], 1)
         r = rank[m]
         for _ in range(2):
             k = lua_pick(nat, h, r)
-            lo, hi = WIN_LO * nat[k], np.minimum(WIN_HI * nat[k], hi_cap[k])
-            h = np.round(np.clip(h, lo, hi), 1)
+            h = np.clip(h, lo[k], hi[k])
         k = lua_pick(nat, h, r)
-        bad = (h < WIN_LO * nat[k] - 1e-9) | (h > np.minimum(WIN_HI * nat[k], hi_cap[k]) + 1e-9)
+        bad = (h < lo[k]) | (h > hi[k])
         if bad.any():           # (the clamp moved the pick: its own height always stays in its window)
-            h[bad] = nat[k][bad] if g != 4 else np.minimum(nat[k][bad], BANYAN_MAX_M)
+            h[bad] = np.minimum(nat[k][bad], BANYAN_MAX_M) if g == BANYAN else nat[k][bad]
         th[m] = h
     return group, th
