@@ -1,7 +1,10 @@
 //! Start on the nearest public ground road. The caller supplies road pieces in cell order.
 //! This search retains only numbers between pieces, never a map cell or an array view.
 use crate::dm::{interp1, Dm};
-use numpy::{ndarray::ArrayView2, PyReadonlyArray2};
+use numpy::{
+    ndarray::{ArrayView2, Ix2},
+    PyReadonlyArrayDyn,
+};
 use pyo3::prelude::*;
 
 const METRES: f64 = 111_320.;
@@ -48,14 +51,18 @@ impl RandomRoadSearch {
     }
 
     /// Return a new start only when this road improves on the previous winner.
-    fn consider(&mut self, ring: PyReadonlyArray2<'_, f64>) -> PyResult<Option<(f64, f64)>> {
+    /// A ring of fewer than two points is no road, whatever its shape: an empty list is a 1-D array.
+    fn consider(&mut self, ring: PyReadonlyArrayDyn<'_, f64>) -> PyResult<Option<(f64, f64)>> {
         let points = ring.as_array();
-        if points.ncols() < 2 {
-            return Err(pyo3::exceptions::PyValueError::new_err(
-                "expected longitude and latitude",
-            ));
+        if points.shape().first().is_some_and(|&n| n < 2) {
+            return Ok(None);
         }
-        Ok(self.road(points))
+        match points.into_dimensionality::<Ix2>() {
+            Ok(points) if points.ncols() >= 2 => Ok(self.road(points)),
+            _ => Err(pyo3::exceptions::PyValueError::new_err(
+                "expected longitude and latitude",
+            )),
+        }
     }
 }
 
