@@ -508,6 +508,25 @@ class FurnitureTest(unittest.TestCase):
         with patch.object(indiascenery, "ON", False):
             self.assertIs(pp.selector(None, FRAME)("fid", 0., 0., 0.), pp.STOCK, "off: stock")
 
+    def test_mapped_poles_in_india_are_concrete_too(self):
+        import mappedpoles
+        import poleprofiles as pp
+        from test_mapped_poles import infrastructure, line, pole
+
+        def built(frame, half=20.):
+            props, wires = [], []
+            records = [pole("n1", -half), pole("n2", half), line([[-half, 10.], [half, 10.]])]
+            mappedpoles.place(frame, (-100., -100., 100., 100.), [infrastructure(frame, records)],
+                              lambda la, lo: np.zeros(np.shape(la)), props, wires, None, everywhere=True)
+            return [r[0] for r in props], [r[6] for r in props], len(wires)
+        groups, heights, wires = built(FRAME)
+        self.assertEqual((groups, heights), ([pp.IN_POLE.group] * 2, [pp.IN_POLE.height] * 2))
+        self.assertEqual(wires, len(pp.IN_POLE.wire_anchors), "its wires hang from its own anchors")
+        self.assertEqual(built(FRAME, 65.)[2], wires, "a 130 m span across the fields keeps them")
+        self.assertEqual(built(self.ALSACE)[0], [pp.STOCK.group] * 2, "elsewhere: the stock pole")
+        with patch.object(indiascenery, "ON", False):
+            self.assertEqual(built(FRAME)[0], [pp.STOCK.group] * 2, "off: stock")
+
     def test_lamps_in_india_are_local_posts(self):
         import citylamps
         import poleprofiles as pp
