@@ -776,6 +776,64 @@ class ParapetCoverTest(unittest.TestCase):
         k = int(np.argmin(np.abs(deck[0][0][:, 0] - 20.0)))
         self.assertTrue(cl[k], "covered where the driveway meets it")
 
+    def ground(self, start, deg, w=8.0, length=40.0, fid="road"):
+        t, a = np.arange(0.0, length + 1e-9, 2.0), np.radians(deg)
+        mid = np.array(start) + np.c_[t * np.cos(a), t * np.sin(a)]
+        n = np.array([-np.sin(a), np.cos(a)]) * w / 2
+        return ((mid + n, mid - n, t / 10, "m", "base", np.full(len(t), 50.0)), {"fid": fid})
+
+    def test_ground_road_going_on_keeps_both_parapets(self):
+        # the road going on from a bridge's end hid both parapets for half its width, in either direction it is drawn
+        deck = self.ribbon(0, 40, 0.0, 6.5, "deck")
+        road = self.ground((40.0, 0.0), 0.0, 13.0)
+        turned = (tuple(np.asarray(a)[::-1] for a in (road[0][1], road[0][0], road[0][2])) + road[0][3:], road[1])
+        for r in (road, turned):
+            (cl, cr), = roadmesh._parapet_cover([deck], [r])
+            self.assertFalse(cl.any() or cr.any())
+        between = self.ground((40.0, 0.0), 0.0, 13.0, 20.0)
+        (cl, cr), (cl2, cr2) = roadmesh._parapet_cover([deck, self.ribbon(60, 100, 0.0, 6.5, "next")], [between])
+        self.assertFalse(cl.any() or cr.any() or cl2.any() or cr2.any(), "one road between two bridges")
+
+    def test_side_road_at_a_deck_end_stays_open(self):
+        # (one leaving across the deck's end, and one leaving back beside the deck: open where they lie over its edge)
+        deck, on = self.ribbon(0, 40, 0.0, 6.5, "deck"), self.ground((40.0, 0.0), 0.0, 13.0)
+        (cl, cr), = roadmesh._parapet_cover([deck], [on, self.ground((40.0, 0.0), 90.0, 8.0, fid="side")])
+        self.assertTrue(cl[-2:].all(), "the street across the end")
+        self.assertFalse(cr.any(), "the side it does not leave to")
+        (cl, cr), = roadmesh._parapet_cover([deck], [on, self.ground((40.0, 0.0), 150.0, 8.0, fid="back")])
+        self.assertTrue(cl[[k for k, x in enumerate(deck[0][0][:, 0]) if 28.0 <= x <= 32.0]].all())
+
+    def test_road_turning_back_beside_the_deck_still_covers_it(self):
+        # the road going on turns round and comes back at the deck's height over its edge: only its start is square
+        deck = self.ribbon(0, 60, 0.0, 6.5, "deck")
+        a = np.radians(np.arange(-90.0, 91.0, 10.0))
+        mid = np.concatenate([np.c_[np.arange(60.0, 100.0, 2.0), np.zeros(20)],
+                              np.c_[100 + 4 * np.cos(a), 4 + 4 * np.sin(a)],
+                              np.c_[np.arange(98.0, 19.0, -2.0), np.full(40, 8.0)]])
+        d = np.gradient(mid, axis=0)
+        n = np.c_[-d[:, 1], d[:, 0]] / np.hypot(*d.T)[:, None] * 4.0
+        road = ((mid + n, mid - n, np.arange(len(mid)) / 10, "m", "base", np.full(len(mid), 50.0)), {"fid": "loop"})
+        (cl, cr), = roadmesh._parapet_cover([deck], [road])
+        self.assertTrue(cl[12:].all())
+        self.assertFalse(cr.any())
+        # ... also where it ends at another deck's end beside this one: each end square for itself
+        other = self.ribbon(-40, 20, 8.0, 4.0, "other")
+        (cl, cr), (_, right) = roadmesh._parapet_cover([deck, other], [road])
+        self.assertTrue(cl[12:].all())
+        self.assertFalse(cr.any())
+
+    def test_drive_from_a_narrow_decks_edge_is_no_road_going_on(self):
+        deck = self.ribbon(0, 60, 0.0, 1.75, "deck")
+        drive = self.ground((59.5, 1.75), 55.0, 4.0)
+        (cl, _), = roadmesh._parapet_cover([deck], [drive])
+        self.assertTrue(cl[-2:].all(), "open over the drive's mouth")
+
+    def test_wider_road_going_on(self):
+        for half, w in ((4.0, 16.0), (8.0, 6.0)):
+            (cl, cr), = roadmesh._parapet_cover([self.ribbon(0, 40, 0.0, half, "deck")],
+                                                [self.ground((40.0, 0.0), 0.0, w)])
+            self.assertFalse(cl.any() or cr.any())
+
     def test_side_by_side_still_covered(self):
         a, b = self.ribbon(0, 40, 0.0, 4.0, "a"), self.ribbon(0, 40, 7.0, 4.0, "b")    # overlapping by 1 m
         (cl, cr), (cl2, cr2) = roadmesh._parapet_cover([a, b])

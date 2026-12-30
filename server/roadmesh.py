@@ -2060,6 +2060,8 @@ PARAPET_H = 0.84        # ... this high over the road (a jersey barrier's: JERSE
 PARAPET_COVER_DZ = 2.0  # m: another deck's surface within this height at an edge point: no parapet there
 BRIDGE_RAILS = True     # stock rail modules on decks with mapped support; unsupported decks keep full parapets
 BRIDGE_CURB_H = 0.3     # m curb under generated guardrails, only on decks supported by mapped data
+PARAPET_ON_M, PARAPET_ON_COS = 2.0, 0.5     # a ground road going on from a deck's own end: it starts within this many m
+                        # of the end's middle (nearer it than the edge), at most 60 degrees off its line (_goes_on)
 PARAPET_MIN_M = 8.0     # m: a parapet run shorter than this is left out (stubs stood in the Queensboro Bridge's lanes
                         # where its two directions' decks meet and the cover test missed a few points, 2026-10-17)
 MEDIAN_JOIN_M = 6.0     # m: two decks' edges closer than this (a divided road's carriageways on one bridge) face a
@@ -2991,6 +2993,64 @@ def _fill_short(g, k):
     return g
 
 
+def _deck_ends(ribbons):
+    """[(x, y, z, unit direction out of the deck, reach m)] of the deck ribbons' ends (not a tile edge's cut)."""
+    out = []
+    for (left, right, _v, _m, _layer, z), c in ribbons:
+        mid = (left + right) / 2
+        if len(mid) < 2 or c.get("tunnel"):
+            continue
+        for e, i, cut in ((0, 1, "ct0"), (-1, -2, "ct1")):
+            if c.get(cut) is None:
+                d = mid[e] - mid[i]
+                reach = min(PARAPET_ON_M, float(dnp.hypot(*(left[e] - right[e]))) / 4)
+                out.append((*mid[e], z[e], *(d / max(float(dnp.hypot(*d)), 1e-9)), reach))
+    return np.array(out, np.float64).reshape(-1, 6)
+
+
+def _goes_on(mid, z, ends):
+    """(at its start, at its end) whether a ground road goes on from a deck's own end (_deck_ends) there."""
+    got = []
+    for e, i in ((0, 1), (-1, -2)):
+        d = mid[i] - mid[e]
+        d = d / max(float(dnp.hypot(*d)), 1e-9)
+        got.append(bool(((dnp.hypot(ends[:, 0] - mid[e, 0], ends[:, 1] - mid[e, 1]) < ends[:, 5])
+                         & (np.abs(ends[:, 2] - z[e]) < PARAPET_COVER_DZ)
+                         & (ends[:, 3] * d[0] + ends[:, 4] * d[1] > PARAPET_ON_COS)).any()))
+    return got
+
+
+def _squared(mid, z, hw, on):
+    """A line's (starts, stops, half widths, end bits) for earthfast.deck_edges_covered with the ends in on (start, end)
+    square, each for its first 2 hw alone: a road that turns and comes back beside the deck covers its edge there. (The
+    kernel squares a run's both ends: that stretch's far one is put out of reach.)"""
+    n = len(z) - 1
+    arc = np.cumsum(dnp.hypot(*np.diff(mid, axis=0).T))
+    if all(on):
+        if arc[-1] <= 4 * hw or n < 2:      # (one short road between two decks: too short to come back)
+            bits = np.zeros(n, np.int64)
+            bits[0] |= 1
+            bits[-1] |= 2
+            line = np.c_[mid, z]
+            return line[:-1], line[1:], np.full(n, hw), bits
+        h = min(max(int(np.searchsorted(arc, arc[-1] / 2)) + 1, 1), n - 1)
+        return tuple(np.concatenate(x) for x in zip(_squared(mid[:h + 1], z[:h + 1], hw, (True, False)),
+                                                    _squared(mid[h:], z[h:], hw, (False, True))))
+    if on[1]:
+        mid, z, arc = mid[::-1], z[::-1], np.cumsum(dnp.hypot(*np.diff(mid[::-1], axis=0).T))
+    k = min(int(np.searchsorted(arc, 2 * hw)) + 1, n)
+    d = mid[k] - mid[k - 1]
+    far = mid[k] + d / max(float(dnp.hypot(*d)), 1e-9) * 1e5
+    line = np.c_[mid, z]
+    a = np.concatenate([line[:k], [[*far, z[k]]], line[k:-1]])
+    b = np.concatenate([line[1:k + 1], [[*(far + d), z[k]]], line[k + 1:]])
+    w = np.full(n + 1, hw)
+    w[k] = 0.0
+    bits = np.zeros(n + 1, np.int64)
+    bits[0], bits[k] = 1, 2
+    return a, b, w, bits
+
+
 def _parapet_cover(rb, context=()):
     """Per deck ribbon (left, right edge points) whether another deck's surface lies there (no parapet):
     earthfast.deck_edges_covered over every ribbon's centre line, its half width + PARAPET_W; Python else."""
@@ -3020,11 +3080,23 @@ def _parapet_cover(rb, context=()):
         HW.append(np.full(len(z) - 1, hw))
         OS.append(np.full(len(z) - 1, oid))
         EN.append(square(len(z)))
+    ends = _deck_ends(list(rb) + [(r, c) for r, c in context if c.get("deck")])
     for (left, right, v, m, layer, z), c in context:     # the decks around the tile: surfaces only
         lat = left - right
         mid = (left + right) / 2
         hw = float(np.median(dnp.hypot(lat[:, 0], lat[:, 1]))) / 2 + PARAPET_W
         oid = hash(c.get("fid", "ctx")) & 0x3FFFFFFF
+        on = (False, False) if c.get("deck") or len(z) < 2 else _goes_on(mid, z, ends)
+        if any(on):
+            # (the road going on from a deck's end lies past it, not over it: its round end hid the deck's parapets for
+            # half its width)
+            a, b, w, bits = _squared(mid, z, hw, on)
+            A.append(a)
+            B.append(b)
+            HW.append(w)
+            OS.append(np.full(len(w), oid))
+            EN.append(bits)
+            continue
         A.append(np.c_[mid[:-1], z[:-1]])
         B.append(np.c_[mid[1:], z[1:]])
         HW.append(np.full(len(z) - 1, hw))
