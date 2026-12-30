@@ -11,6 +11,7 @@ The inputs are integers over powers of two (no random generator, no libm), so th
 NaN's sign and payload are the CPU's choice, so every NaN is hashed as the same one."""
 import hashlib
 import sys
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -277,6 +278,15 @@ def blur_calls(h, w, passes=3):
     return passes * (2 + -(-h // LINES) + -(-w // LINES))
 
 
+def native_threads():
+    """How many threads have native frames under them, asked from a thread of its own (which does not count itself)."""
+    got = []
+    t = threading.Thread(target=lambda: got.append(fast._ef.exit_guard_counts()))
+    t.start()
+    t.join()
+    return got[0][0] - 1
+
+
 class ColormatchPortTest(unittest.TestCase):
     maxDiff = None
 
@@ -338,6 +348,18 @@ class ColormatchPortTest(unittest.TestCase):
             with mock.patch.object(cm.pacer, "pace", side_effect=[None, KeyError("stop")]), self.assertRaises(KeyError):
                 f()
                 cm.dt_blur(_U, 9.0)                 # (the parts of the small mask pace once)
+
+    @unittest.skipUnless(getattr(fast._ef, "COLOUR_BATCH_ABI", None) == 1, "needs COLOUR_BATCH_ABI 1 (earthfast 742)")
+    def test_no_native_frame_under_a_pace(self):
+        """What the port is for: a worker asleep in pacer.pace has no Rust frame under it."""
+        inside, base = [], native_threads()
+        with mock.patch.object(cm.pacer, "pace", lambda: inside.append(native_threads())):
+            cm.dt_blur(_U, 9.0)
+            cm.smooth_ratio(_U, _S, _W, 9.0)
+            cm._components(MASKS["both edges"])
+            kept("both edges", "all")
+        self.assertGreater(len(inside), 60)
+        self.assertEqual(set(inside), {base})
 
     @unittest.skipUnless(getattr(fast._ef, "COLOUR_BATCH_ABI", None) == 1, "needs COLOUR_BATCH_ABI 1 (earthfast 742)")
     def test_steps_out_of_turn(self):
