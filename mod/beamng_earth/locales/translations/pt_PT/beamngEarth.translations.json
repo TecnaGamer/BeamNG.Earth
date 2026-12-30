@@ -5,7 +5,7 @@
   "beamngEarth.hud.banner.description": "Mostra problemas no servidor do mundo e como proceder. Fica oculto quando tudo funciona normalmente.",
   "beamngEarth.hud.credits.name": "BeamNG.Earth: Fontes dos dados",
   "beamngEarth.hud.credits.description": "Mostra as fontes dos dados cartográficos da região. As licenças exigem créditos visíveis.",
-  "beamngEarth.hud.place.description": "A cidade e a região onde está, por cima das coordenadas do minimapa.",
+  "beamngEarth.hud.place.description": "A cidade e a região onde está, por cima das coordenadas do minimapa, quando a barra de estado está desativada.",
   "beamngEarth.hud.place.name": "BeamNG.Earth: Cidade",
   "beamngEarth.hud.navigation.name": "BeamNG.Earth: Navegação",
   "beamngEarth.hud.navigation.description": "A próxima manobra do seu percurso GPS, com a estrada e as faixas, a distância e o tempo restantes e o limite de velocidade.",

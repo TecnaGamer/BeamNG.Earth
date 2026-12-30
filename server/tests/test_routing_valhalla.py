@@ -130,6 +130,23 @@ class ValhallaTest(unittest.TestCase):
         net = FakeNet([OSRM])
         self.assertNotIn("avoided", routing.plan(42.36, -71.06, 42.365, -71.05, net, 90))
 
+    def test_outage_after_no_route_clears_avoidance_note(self):
+        net = FakeNet([{"error_code": 442}, netfetch.FetchError("offline"), OSRM])
+        result = routing.plan(42.36, -71.06, 42.365, -71.05, net, -10, avoid_highways=True)
+        self.assertIsNone(result["avoided"])
+        self.assertEqual(len(net.urls), 3)
+        self.assertIn("%22heading%22%3A350", net.urls[0])
+        self.assertNotIn("heading", net.urls[1])
+        self.assertTrue(net.urls[2].endswith("&bearings=350,60;"))
+
+    def test_turn_uses_original_shape_index_after_simplification(self):
+        pts = [(50.0, 1.0), (50.0, 1.5), (50.0, 2.0)]
+        leg = {"shape": encode(pts), "maneuvers": [{"type": 10, "begin_shape_index": 1}]}
+        result = routing.parse_valhalla({"trip": {"summary": {"length": 2.5}, "legs": [leg]}})
+        self.assertEqual(result["dist"], 2500.0)
+        self.assertEqual(result["points"], [[50.0, 1.0], [50.0, 2.0]])
+        self.assertEqual(result["steps"][0]["location"], {"lat": 50.0, "lon": 1.5})
+
 
 
 LEG2 = [(42.3650, -71.0500), (42.3700, -71.0450)]

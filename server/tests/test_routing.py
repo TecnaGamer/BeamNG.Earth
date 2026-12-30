@@ -175,6 +175,14 @@ class RoutingTest(unittest.TestCase):
         for a, b in zip(r, r[1:]):
             self.assertGreater(b[2], a[2])
 
+    def test_thinning_keeps_point_objects_and_repeated_endpoints(self):
+        points = [[0., 179.], [0., 179.], [0., -180.], [0., -179.]]
+        first, last = routing.simplify(points)
+        self.assertIs(first, points[0])
+        self.assertIs(last, points[-1])
+        samples = routing.resample(points, max_points=5)
+        self.assertEqual([abs(lon) for _, lon, _ in samples], [179., 179.5, 180., 179.5, 179.])
+
     def test_resample_short_line_one_point(self):
         self.assertEqual(routing.resample([(39.0, -76.0)]), [(39.0, -76.0, 0.0)])
         self.assertEqual(routing.resample([]), [])
@@ -277,6 +285,24 @@ class RoutingTest(unittest.TestCase):
         self.assertEqual(got["steps"][0]["type"], "future maneuver")
         self.assertEqual(got["steps"][0]["offset"], 30)
         self.assertEqual(len(got["points"]), 2)
+
+
+class RouteInstructionTest(unittest.TestCase):
+    def test_skipped_steps_still_count_and_leg_totals_override(self):
+        turn = {"type": "turn", "exit": True, "location": ["-70", "42"], "bearing_after": 360}
+        valid = {"maneuver": turn, "distance": 4, "intersections": [{}, {"lanes": []}]}
+        steps = routing._steps([None, {"steps": [{"distance": 1.25}, valid], "distance": 6.75},
+                                {"steps": [valid]}])
+        self.assertEqual([(s["leg"], s["offset"]) for s in steps], [(2, 1.2), (3, 6.8)])
+        self.assertEqual(steps[0]["location"], {"lat": 42.0, "lon": -70.0})
+        for key in ("exit", "lanes", "bearingAfter"):
+            self.assertNotIn(key, steps[0])
+
+    def test_valhalla_skipped_index_and_exit(self):
+        steps = routing.valhalla_steps([{"begin_shape_index": True, "length": 0.002},
+                                       {"begin_shape_index": 0, "type": 26, "roundabout_exit_count": 3}],
+                                      [(12.0, 34.0)])
+        self.assertEqual([(s["type"], s["offset"], s["exit"]) for s in steps], [("roundabout", 2.0, 3)])
 
 
 if __name__ == "__main__":
