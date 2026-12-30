@@ -22,6 +22,7 @@ As of 2026-12-30, 15:25 UTC. `dev` is at `01cac2f4` with native 738. No release 
   - #2423 removes 24 copied files; the native crates use the originals instead. About 5,200 lines less. It gets one more merge of `dev` before it can go in.
   - #2300, #2302 and #2315 build on each other: waiting blocks, messages about progress, quick ground.
 - **Draft #2439:** two repairs of the elevation download, needed before anybody turns it on. GitHub's checks are green on Linux and Windows.
+- **Draft #2453,** on top of #2423: the first two of about ten pieces of the shared road rules, road widths and the US gravel rule. GitHub's checks are still running.
 - **Local only:** a small repair of the rule for waiting blocks in #2300.
 - **Not tried by anyone:** a real game with the native server.
 
@@ -40,4 +41,4 @@ The rows below describe each part as it was tested by itself, before it went int
 | W1, fourth part: waiting for a slow host | #2271 (in `dev`) also gives up a host that sends almost nothing. Draft #2300, CI green on Linux and Windows: a block that waits for a download gives its worker back. On a computer with one block worker, a player who does not need the slow host waits 2 to 8 seconds, before it was one to two minutes. About 1,000 changed lines with tests |
 | Messages about progress | Draft #2302, CI green on Linux and Windows. The server tells the game every 2 seconds that it is still working, how much is loaded, and the climate of the place. The loading line after a teleport ends after 3 seconds, before it stayed for ten minutes. Six older tests of the native server were changed for this, with the owner's agreement. About 500 changed lines with tests |
 | Quick ground | Draft #2315, CI green on Linux and Windows. With the developer option for the Python worker, the native server sends raw ground when the worker is late or has failed, and the finished ground later. With a worker stuck for 10 seconds the first ground comes after 6 seconds, before it was 13. **The ground can drop under the car at the swap, by 0.95 m at one test place, and nobody has tried it in the game.** One line in the setup of the older worker tests was added with the owner's agreement. About 2,300 changed lines with tests |
-| One copy of shared code | Draft #2423, CI green on Linux and Windows. The next part is one shared Rust version of the road rules |
+| One copy of shared code | Draft #2423, CI green on Linux and Windows. The shared Rust version of the road rules has begun with draft #2453 |
