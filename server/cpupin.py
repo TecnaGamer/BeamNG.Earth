@@ -21,7 +21,6 @@ one class as it always was. The plan is made once, from the CPU set the process 
 import functools
 import json
 import os
-import re
 import sys
 from collections import namedtuple
 from functools import cache
@@ -32,46 +31,33 @@ WIN_EXE = EXE.lower() + ".exe"
 SERVER_SHARE = 0.25         # of the physical cores, at least one, never more than half
 
 
-TOPOLOGY_ID = re.compile(r"(-1|0|[1-9][0-9]{0,9})\n")    # a topology id file: the kernel's "%d\n" (-1: unknown), its
-                                                            # final LF too (round 16, Codex r259t P3-4: "2" is short)
+@cache
+def _topology_api():
+    import fast
+    fast.require(726, "CPU topology")
+    fast.require_abi("CPU_TOPOLOGY_ABI", 1, "CPU topology")
+    return fast._ef.CpuTopology
+
+
+def _topology_text(path):
+    # Use the host's default encoding. Preserve CRLF so the strict check sees the original ending.
+    with open(path, newline="") as f:
+        return f.read()
 
 
 def _read_id(path):
-    """(strict, dev) ids of ONE read of a topology file (tq259 round 9, Codex r259n P3 #7). dev: int() of the text as
-    dev read it (default encoding; int() takes "00", " 0", "+0", "0_0", "0\\r\\n"), None when int() refuses it: the
-    one-class split's grouping, dev's. strict: that id only where the text is the kernel's own "%d\\n" form within its
-    int (design review r259g F6, Codex r259j #9), else None: the class plan's check (never a class plan over such a
-    read). newline="": no translation, "1\\r\\n" is not the kernel's."""
-    with open(path, newline="") as f:
-        text = f.read()
-    try:
-        n = int(text)
-    except ValueError:
-        return None, None
-    return (n if TOPOLOGY_ID.fullmatch(text) and n <= 2147483647 else None), n
+    return _topology_api().read(path, _topology_text)
 
 
 def _topology_id(path):
-    """The id in a topology file, None when it cannot be read or is not the kernel's own decimal form (tq259 round 7,
-    design review r259g F6: int() took "0_1", "+1", " 1" and "01"; never a class plan over such a read)."""
     return _read_id(path)[0]
 
 
 def _core_keys(cpu):
-    """((package, core) strict or None, (package, core) dev's or None) of a Linux CPU, each file read once."""
-    base = f"/sys/devices/system/cpu/cpu{cpu}/topology/"
-    try:
-        core = _read_id(base + "core_id")
-        pkg = _read_id(base + "physical_package_id")
-    except (OSError, ValueError):
-        return None, None
-    strict = None if core[0] is None or pkg[0] is None else (pkg[0], core[0])
-    return strict, (None if core[1] is None or pkg[1] is None else (pkg[1], core[1]))
+    return _topology_api().keys(cpu, _topology_text)
 
 
 def _core_of(cpu):
-    """(physical_package_id, core_id) of a Linux CPU, None when either cannot be read or is malformed (decide: "core
-    topology unreadable", the split of one class); -1 is the kernel's unknown, kept (decide's _sentinel)."""
     return _core_keys(cpu)[0]
 
 
@@ -82,34 +68,17 @@ class _Topo(dict):
 
 
 def _topology(cpus):
-    """_Topo of the CPUs (Linux): each CPU's files read once (tq259 round 3: the check and the grouping are of this
-    one read, never of two; round 9: the strict and dev's keys both of it)."""
-    topo = _Topo()
-    topo.legacy = {}
-    for cpu in cpus:
-        topo[cpu], topo.legacy[cpu] = _core_keys(cpu)
-    return topo
+    """Strict and legacy keys from one observation of each Linux CPU."""
+    return _topology_api().snapshot(cpus, _topology_text, _Topo)
 
 
 def _group(topo):
-    """[(core key, [cpu ids])] in core order from a _topology read, grouped by dev's keys (its .legacy; a plain dict:
-    its own values); a CPU dev could not read a core of its own keyed (0, cpu) (dev's guess, kept for the split of one
-    class: start_split never plans classes over a guess, decide checks the strict keys). Pure."""
-    keys = getattr(topo, "legacy", None)
-    keys = topo if keys is None else keys
-    groups = {}
-    for cpu in sorted(keys):
-        groups.setdefault(keys[cpu] if keys[cpu] is not None else (0, cpu), []).append(cpu)
-    return sorted(groups.items())
+    """Group by legacy IDs, reserving the strict map for class-aware validation."""
+    return _topology_api().group(topo)
 
 
 def _siblings(usable=None):
-    """[(core key, [cpu ids])] of the usable CPUs (default: this process's) grouped by physical core, in core order."""
-    if WIN:
-        return _win_cores(usable)
-    if usable is None:
-        usable = sorted(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else []
-    return _group(_topology(usable))
+    return _topology_api().siblings(sys.modules[__name__], usable)
 
 
 FEW_CORES = 4               # a machine of this many physical cores or fewer (a Steam Deck): native_threads' rule
