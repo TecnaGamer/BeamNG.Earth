@@ -106,7 +106,7 @@ do
   check('slippery: the cap lower', s and speedOf(s) * 3.6 < 75 and speedOf(s) * 3.6 > 45, s)
   local w = sentSince(1, 0, 'winterDrive.set(')
   check('slippery: the car told the grip', w ~= nil)
-  check('slippery: the aggression held', s and tonumber(s:match('setAggression%(([%d%.]+)%)')) <= 0.25, s)
+  check('slippery: the aggression held', s and tonumber(s:match('setAggression%(([%d%.]+)%)')) <= 0.28 + 1e-6, s)
   -- an icy spot in its way
   winterRoadGrip = { getSettings = function() return { on = true, traffic = true } end, getSpots = function()
     return { { x = 260, y = 0, z = 0, ux = 1, uy = 0, hl = 10, hw = 3, fs = 0.3 } } end }

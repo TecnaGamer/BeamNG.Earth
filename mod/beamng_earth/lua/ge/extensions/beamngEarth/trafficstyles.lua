@@ -3681,11 +3681,10 @@ local function tick()
         local dx, dy = tr.dirVec.x, tr.dirVec.y
         local dl = math.sqrt(dx * dx + dy * dy)
         if dl > 0.01 then
-          local f, d = M.WN.spotAhead(iceSpots, tr.pos.x, tr.pos.y, tr.pos.z, dx / dl, dy / dl, S.lookDist(v.speed, brakeA))
-          if f then
-            local at = math.max(M.WN.SPOT_MIN_MS, limit * wf * f)
-            spotV = math.sqrt(at * at + 2 * brakeA * 0.6 * math.max(0, d - 10))      -- (gently: under its full braking)
-          end
+          local reckless = c.d.style == 'reckless'
+          local f, d = M.WN.spotAhead(iceSpots, tr.pos.x, tr.pos.y, tr.pos.z, dx / dl, dy / dl, S.lookDist(v.speed, brakeA), reckless)
+          -- (a share off what it drives at there: a reckless one's own pace, the others' cap)
+          if f then spotV = M.WN.spotCap((reckless and LN.recklessWant(limit) or limit) * wf, f, d, brakeA, tonumber(v.speed), reckless) end
         end
       end
       c.spotCap = spotV
