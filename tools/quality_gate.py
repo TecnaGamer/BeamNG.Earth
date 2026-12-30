@@ -47,7 +47,7 @@ MODULES = (
     "test_weather_port", "test_beaches_port", "test_lowroads_port", "test_portalclear_port", "test_bridgecurve_port",
     "test_native_frames", "test_sea_canopy_port", "test_fence_projection",
     "test_deckmerge", "test_surface", "test_beaches", "test_terrainprefill",
-    "test_dem_mirror_port", "test_routeshields_port",
+    "test_dem_mirror_port", "test_routeshields_port", "test_deshadow_port",
     "test_highwayroutes_port", "test_signplacement_port", "test_signmesh_port", "test_routestations_port",
 )
 
