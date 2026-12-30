@@ -179,6 +179,7 @@ mod sidewalks;
 mod townwalk;
 mod roadz;
 mod nvdb_marks;
+mod nvdb_widths;
 mod fartex;
 mod rock_inputs;
 mod photojpeg;
@@ -7161,6 +7162,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(areacover::keys_in_cover, m)?)?;
     m.add_function(wrap_pyfunction!(roadz::las_decode, m)?)?;
     m.add_function(wrap_pyfunction!(roadz::roadz_match, m)?)?;
+    nvdb_widths::register(m)?;
     m.add_function(wrap_pyfunction!(roadz::profile_clean, m)?)?;
     m.add_function(wrap_pyfunction!(roadz::deck_lidar, m)?)?;
     m.add_function(wrap_pyfunction!(roadz::deck_blend, m)?)?;
@@ -7567,6 +7569,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(portal::portal_mesh, m)?)?;
     m.add_function(wrap_pyfunction!(portal::tunnel_cover_mesh, m)?)?;
     m.add_function(wrap_pyfunction!(portal::portal_style, m)?)?;
+    m.add_function(wrap_pyfunction!(portal::portal_style_no, m)?)?;
     // 261: pmtiles.rs puts a cut line's rule ranges (bridges, tunnels, levels, ...) on the line we have, by its
     // connectors (a 19 km rail line cut to 14 km had every bridge 880 m off; BNE_PMT_ANCHOR=off: as before), and reads
     // the max_height_m rule (access restrictions for vehicles over a height) (from Robitnik's PR #1193); roadz's
