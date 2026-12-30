@@ -53,22 +53,23 @@ class RequireTest(unittest.TestCase):
                     self.assertRaisesRegex(fast.NativeMissing, "road_swap_snapshot"):
                 fast.require(fast.MIN_VERSION, "the world server")
 
-    def test_startup_wants_734_and_the_species_interface(self):
+    def test_startup_wants_735_and_the_species_interface(self):
         """F2 (Codex on PR #1545): species.rs rode the 702 rebuild (shared with tq334's ledger), and a version number
         alone cannot tell a binary with the species kernels from one without, so the startup guard also names
         SPECIES_ABI: an older or species-less module refuses at start, not at the first conifer lookup. 703 (tq567 /
         tq557: the decision digests, decisions.SLICE_NATIVE) was the startup minimum of the isolation release, 704 (rail_seg_hits, PR #1718) the next
         one, 710 (the road train with its drives' and pictures' fixes, 2026-12-27; 708 and 709 were never released) the one after, 711 (that day's reviewed branches together) and 712 (the winter road kernels) never shipped alone, nor did 716 with both, 717 (the lanes of 2026-12-28 with it) came next, 718 (Rust wave 3) never
         shipped alone, 726 (it with the joined lanes, PRs #2309 and #2310) came next, then 728 (the fourth tunnel batch,
-        PR #2313; 727 was never released), 729 (the bridge landing with PR #2319), and 734 (PR #2224) is it now."""
+        PR #2313; 727 was never released), 729 (the bridge landing with PR #2319), 734 (PR #2224), and
+        735 (the lanes through roads, PR #2373, with tq 781) is it now."""
         def ef(**kw):
             kw.update((name, lambda *_a: None) for name in fast.LATE_KERNELS)
             return types.SimpleNamespace(road_swap_snapshot=lambda: None, ROAD_SWAP_SNAPSHOT_VERSION=2,
                                          FAR_LEASE_ABI=1, **kw)
-        self.assertEqual(fast.MIN_VERSION, 734)
+        self.assertEqual(fast.MIN_VERSION, 735)
         self.assertEqual(getattr(fast, "SPECIES_ABI", None), 1)
-        for module, ok in ((ef(VERSION=734, SPECIES_ABI=1), True), (ef(VERSION=734), False),
-                           (ef(VERSION=734, SPECIES_ABI=2), False), (ef(VERSION=729, SPECIES_ABI=1), False),
+        for module, ok in ((ef(VERSION=735, SPECIES_ABI=1), True), (ef(VERSION=735), False),
+                           (ef(VERSION=735, SPECIES_ABI=2), False), (ef(VERSION=734, SPECIES_ABI=1), False),
                            (ef(VERSION=700), False)):
             with self.subTest(module=module), mock.patch.object(fast, "_ef", module):
                 if ok:
@@ -108,11 +109,11 @@ class RequireTest(unittest.TestCase):
         self.assertIn('fast.require_far_lease("quality gate")', gate)
         self.assertIn('"test_species"', gate, "the gate runs the species kernels' goldens")
 
-    def test_lib_rs_names_species_abi_and_734(self):
+    def test_lib_rs_names_species_abi_and_735(self):
         import re
         src = Path(fast.__file__).parents[1] / "native" / "earthfast" / "src"
         self.assertEqual(re.findall(r'm\.add\("VERSION", (\d+)\)', (src / "lib.rs").read_text(encoding="utf-8")),
-                         ["734"])
+                         ["735"])
         self.assertEqual(re.findall(r'm\.add\("SPECIES_ABI", (\d+)\)', (src / "species.rs").read_text(encoding="utf-8")),
                          [str(getattr(fast, "SPECIES_ABI", None))])
 

@@ -275,13 +275,102 @@ class GuardrailForestTest(unittest.TestCase):
 
     def test_a_barrier_between_two_directions_stays(self):
         """Two one-way decks (and roads) whose lanes overlap a little, traffic opposite: the barrier between them is
-        real. With both going the same way it stands in their lanes and has nowhere to go."""
-        for direction, stays in ((-1, True), (1, False)):
+        real. Between two that go the same way it stays too: it is in the gap's middle already (_to_gap)."""
+        for direction in (-1, 1):
             a, b = self.oneway(0.0, 100.0), self.oneway(0.0, 100.0, y=9.4, direction=direction)
-            with self.subTest(direction=direction, on="ground"):
-                self.assertEqual(bool(self.jersey(4.7, [], on_ground=[a, b])), stays)
-            with self.subTest(direction=direction, on="deck"):
-                self.assertEqual(bool(self.jersey(4.7, [a, b])), stays)
+            for on, parts, ground in (("ground", [], [a, b]), ("deck", [a, b], [])):
+                with self.subTest(direction=direction, on=on):
+                    self.assertEqual({round(r[2], 2) for r in self.jersey(4.7, parts, on_ground=ground)}, {4.7})
+
+    def full(self, rows, x0=5.0, x1=95.0):
+        """Whether rows' 3 m modules leave no gap from x0 to x1."""
+        xs = sorted(r[1] for r in rows)
+        return bool(xs) and xs[0] <= x0 and xs[-1] >= x1 and max(np.diff(xs)) < 3.0
+
+    def test_a_rail_beside_a_narrow_oneway_road_stays(self):
+        """1.4 m from the line of a 4 m one-way road, on its paved edge: on the ground a mapped side rail is never left
+        out for the lanes."""
+        spec = roads.Spec(4.0, "paved", False, "tertiary", True, 0.0, 1, lanes=1)
+        line = np.array([[0.0, 0.0, 20.0], [100.0, 0.0, 20.0]])
+        for y in (1.4, -1.4):
+            rows = self.rows_for([[2.0, y], [98.0, y]], 20.0, [], roads=[("r", spec, line)])
+            self.assertTrue(self.full(rows))
+            for r in rows:
+                self.assertAlmostEqual(r[2], y, delta=0.01)
+
+    def test_a_bridge_tagged_rail_goes_on_past_the_decks_end(self):
+        """A guard rail tagged layer=1 or bridge=yes, 1.4 m inside a one-way road's edge, off the bridge on to the
+        ground: it joins the ground's line over JOIN_LENGTH_M, in one line and without a gap."""
+        spec = roads.Spec(9.6, "paved", False, "trunk", True, 0.0, 1, lanes=2)
+        deck = {"m": "road_asphalt_2lane", "w": 9.6, "tl": 11.0, "p": 20, "deck": True, "fixed": True, "fid": "b",
+                "n": [[0.0, 0.0, 20.0], [40.0, 0.0, 20.0]]}
+        decks = guardrails.deck_lines([("b", spec, np.array([[0.0, 0.0], [40.0, 0.0]]), np.array([20.0, 20.0]), None)])
+        road = ("r", spec, np.array([[40.0, 0.0, 20.0], [100.0, 0.0, 20.0]]))
+        for tags in ({"layer": "1"}, {"bridge": "yes"}):
+            with self.subTest(tags=tags):
+                rows = self.rows_for([[2.0, 3.4], [98.0, 3.4]], 20.0, decks, roadmesh.parapet_runs([deck]), tags=tags,
+                                     roads=[road])
+                self.assertTrue(self.full([r for r in rows if r[1] > 38.0], 41.0))
+                past = [r[2] for r in rows if 39.0 < r[1] < 60.0]
+                self.assertLess(max(past) - min(past), 0.1)
+
+    def test_a_barrier_between_directions_stays_at_a_joint_of_bridge_ways(self):
+        """Two opposite carriageways on bridges, each mapped as two ways that meet at x = 50: at the joint the next way
+        of the same carriageway is no other deck, and the barrier has no gap there."""
+        parts = [(f"{n}{x0}", *self.oneway(x0, x0 + 50.0, y=y, direction=d, width=13.4)[1:])
+                 for n, y, d in (("a", 0.0, 1), ("b", 9.0, -1)) for x0 in (0.0, 50.0)]
+        for y in (4.5, 4.3, 4.0):
+            with self.subTest(y=y):
+                self.assertTrue(self.full(self.jersey(y, parts)))
+
+    def test_a_barrier_between_directions_stays_beside_a_road_on_the_ground(self):
+        """One carriageway on a bridge, the opposite one beside it on the ground: the barrier between them stays."""
+        deck = self.oneway(0.0, 100.0)
+        for apart, y in ((9.4, 4.7), (10.0, 5.0), (11.5, 5.0)):
+            with self.subTest(apart=apart):
+                rows = self.jersey(y, [deck], on_ground=[self.oneway(0.0, 100.0, y=apart, direction=-1)])
+                self.assertTrue(self.full(rows))
+
+    def test_a_deck_edge_against_a_two_way_road_keeps_its_barrier(self):
+        """A one-way bridge with a two-way road on the ground against its edge has no parapet there: the mapped barrier
+        goes to that edge, and is not left out."""
+        spec = roads.Spec(10.0, "paved", False, "primary", False, 0.0, 0, lanes=2)
+        road = ("r", spec, np.array([[0.0, 12.0], [100.0, 12.0]]), np.array([20.0, 20.0]), None)
+        rows = self.jersey(4.9, [self.oneway(0.0, 100.0)], on_ground=[road], walls=False)
+        self.assertTrue(self.full(rows))
+        for r in rows:
+            self.assertAlmostEqual(r[2], 6.55, delta=0.05)
+
+    def test_two_barriers_side_by_side_out_of_the_lanes_both_stay(self):
+        """Two barriers 1.2 m apart round the centre line of a two-way bridge, on a slant so that no coordinate is a
+        round number: none is in a one-way road's lanes, none moves, and neither loses a piece for the other."""
+        spec = roads.Spec(12.0, "paved", False, "primary", False, 0.0, 0, lanes=4)
+        deck = ("b", spec, np.array([[0.0, 0.0], [100.0, 0.0]]), np.array([20.0, 20.0]), None)
+        ends = [[[2.0, 2.6], [98.0, -1.4]], [[2.0, 1.4], [98.0, -2.6]]]
+        lat, lon, _ = self.frame.enu_to_geodetic(*np.array(ends).reshape(4, 2).T, np.zeros(4))
+        both = mapgeom.Features(
+            layer="infrastructure", ids=np.array(["guard-1", "guard-2"]),
+            kind=np.array([mapgeom.LINE] * 2, np.uint8), part_off=np.array([0, 1, 2], np.int64),
+            ring_off=np.array([0, 1, 2], np.int64), coord_off=np.array([0, 2, 4], np.int64),
+            lonlat=np.column_stack((lon, lat)),
+            attrs={"subtype": np.array(["barrier"] * 2), "class": np.array(["guard_rail"] * 2)})
+
+        def rows(f):
+            return guardrails.forest_rows(self.frame, lambda _k: f, self.BOX,
+                                          lambda la, lo: np.full(np.shape(la), 20.0, np.float64),
+                                          decks=guardrails.deck_lines([deck]))
+        alone = [len(rows(self.features("guard_rail", xy=xy))) for xy in ends]
+        self.assertGreater(min(alone), 25)
+        self.assertEqual(len(rows(both)), sum(alone))
+
+    def test_a_deck_barrier_stays_where_no_parapet_is_known(self):
+        """The bridge's own rail is what a barrier in the lanes is left out for: without it, and with nothing against
+        the edge, the barrier stays where it is mapped."""
+        for walls, stays in ((True, False), (False, True)):
+            with self.subTest(walls=walls):
+                rows = self.jersey(3.9, [self.oneway(0.0, 100.0)], walls=walls)
+                self.assertEqual(self.full(rows), stays)
+                self.assertEqual(bool(rows), stays)
 
     def test_a_barrier_beside_a_deck_as_it_is_drawn_stays(self):
         """A deck drawn 3 m to the side of its mapped line (roads.deck_shift_fn): the barrier 3.6 m from the mapped line
