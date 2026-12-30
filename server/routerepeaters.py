@@ -202,22 +202,34 @@ def keys(obj):
 
 
 def distance(a, b):
-    scale = dmath.cos(math.radians((a['lat']+b['lat'])/2))
-    return 111320.*math.hypot((a['lon']-b['lon'])*scale, a['lat']-b['lat'])
+    return routeindex.spacing_kernel().shield_distance((a['lon'], a['lat']), (b['lon'], b['lat']))
+
+
+def _visible(objects, bounds, existing=()):
+    # Intern full panel identities across both lists, including posted direction.
+    panels = {}
+
+    def marker(o, oid):
+        routes = o.get('roadside', {}).get('routes', ())
+        ids = [panels.setdefault(highwayroutes.identity(r), len(panels)) for r in routes]
+        return oid, (o['lon'], o['lat']), ids
+
+    inventory = [marker(o, 0) for o in existing if o.get('roadside', {}).get('type') == 'shield'
+                 and o['roadside'].get('routes')]
+    if bounds is None and not inventory:
+        return objects
+    rows = [marker(o, o['id']) for o in objects]
+    keep = routeindex.spacing_kernel().shield_visible(rows, bounds, inventory, SEPARATION_M)
+    return [objects[i] for i in keep]
+
+
+def without_existing(objects, existing):
+    return _visible(objects, None, existing)
 
 
 def thin(objects, bounds):
-    """Keep local priority minima; all competitors within HALO_M must be supplied."""
-    x0, y0, x1, y1 = bounds
-    out = []
-    keyed = [(o, keys(o)) for o in objects]
-    for obj, routes in keyed:
-        if not (x0 <= obj['lon'] < x1 and y0 <= obj['lat'] < y1):
-            continue
-        if any(other['id'] < obj['id'] and routes & other_routes and distance(obj, other) < SEPARATION_M
-               for other, other_routes in keyed):
-            continue
-        out.append(obj)
+    """Keep local priority minima. Supply all competitors within HALO_M."""
+    out = _visible(list(objects), tuple(bounds))
     if out:
         states = signstates.states(np.array([o['lat'] for o in out]), np.array([o['lon'] for o in out]))
         out = [o for o, state in zip(out, states) if state]
@@ -349,5 +361,4 @@ class Source:
                 if time.monotonic()-self.warned >= 60.:
                     self.warned = time.monotonic()
                     log.warning('Partial shield coverage: unavailable uncached cells; keeping available candidates: %s', failure)
-        shields = [(o, keys(o)) for o in existing if o.get('roadside', {}).get('type') == 'shield']
-        return [o for o in result if not any(keys(o) & k and distance(o, old) < SEPARATION_M for old, k in shields)]
+        return without_existing(result, existing)
