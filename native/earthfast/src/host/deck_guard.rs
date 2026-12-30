@@ -1,5 +1,5 @@
 //! Temporary deck guard bindings. Copy the worker's in-memory coordinates,
-//! then release the GIL for the joins and the message geometry.
+//! then make the joins and the message geometry, without the GIL when they are long (crate::release).
 use super::deckspans::{self, Error, Line, Point};
 use numpy::{ndarray::Array2, IntoPyArray, PyArray2, PyReadonlyArray2};
 use pyo3::{
@@ -30,6 +30,12 @@ fn line(xy: PyReadonlyArray2<'_, f64>) -> PyResult<Line> {
     Ok(a.rows().into_iter().map(|p| [p[0], p[1]]).collect())
 }
 
+/// Work of the joins and the message for so many points (a node's lookups, a distance, the rounding: about this many
+/// inner-loop steps a point), for crate::release: a few bridges round the car keep the GIL.
+fn work(points: usize) -> usize {
+    points.saturating_mul(64)
+}
+
 type ChainArray<'py> = (Bound<'py, PyArray2<f64>>, u8);
 #[pyfunction]
 fn deck_chains<'py>(
@@ -38,9 +44,9 @@ fn deck_chains<'py>(
     quantum: f64,
 ) -> PyResult<Vec<ChainArray<'py>>> {
     let lines = lines.into_iter().map(line).collect::<PyResult<Vec<_>>>()?;
-    let chains = py
-        .detach(move || deckspans::chains(lines, quantum))
-        .map_err(error)?;
+    let points = lines.iter().map(Vec::len).sum();
+    let chains =
+        crate::release(py, work(points), move || deckspans::chains(lines, quantum)).map_err(error)?;
     chains
         .into_iter()
         .map(|c| {
@@ -80,9 +86,11 @@ fn deck_message(
         .into_iter()
         .map(|(id, a)| Ok((id, line(a)?)))
         .collect::<PyResult<Vec<_>>>()?;
-    let msg = py
-        .detach(move || deckspans::message(pieces, centre, radius, quantum, max_spans, max_points))
-        .map_err(error)?;
+    let points = pieces.iter().map(|(_, line)| line.len()).sum();
+    let msg = crate::release(py, work(points), move || {
+        deckspans::message(pieces, centre, radius, quantum, max_spans, max_points)
+    })
+    .map_err(error)?;
     // Vec<u8> crosses PyO3 as bytes. The mod expects a list of integer flags.
     Ok((
         msg.centre[0],

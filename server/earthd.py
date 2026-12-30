@@ -9379,7 +9379,7 @@ class Server:
                 if cover:
                     self.cover_jobs.pop(tile.key, None)
                 # refused (a shut tile pool, no thread to start): fn never runs, ck stays free. A failed future, not a
-                # raise: native FarState.pump calls this with `?`, so the raise ended the game's far stream
+                # raise: _pump_far (FarState.pump) lets it through, so the raise ended the game's far stream
                 # (Connection.stream); a failed tile is marked failed (asked again after a regroup or rebase)
                 # (retrieved at once: the native coarse prebuild drops the futures it builds ahead, and each logged
                 # "Future exception was never retrieved"; collect and awaiters still read the error; Codex r259c nit)

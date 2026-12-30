@@ -174,12 +174,17 @@ def _entry(server, name, args, count):
 
 
 def _wake(server, error):
-    for connection in server.connections:
-        try:
-            connection.wake.set()
-        except BaseException as exc:
-            if error is None:
-                error = exc
+    """Every connection's stream woken; the first error of all (error: the one so far), never raised here."""
+    try:
+        for connection in server.connections:
+            try:
+                connection.wake.set()
+            except BaseException as exc:
+                if error is None:
+                    error = exc
+    except BaseException as exc:    # (the connections themselves: the caller still logs and raises its first error)
+        if error is None:
+            error = exc
     return error
 
 
@@ -218,10 +223,10 @@ def restore_publish(server, /, *args):
     try:
         loop = asyncio.get_running_loop()
         for key in keys:
-            if key not in leases:
-                continue
-            lease = leases[key]
             try:
+                if key not in leases:
+                    continue
+                lease = leases[key]
                 info = infos.get(key)
                 if info is None:
                     server._far_release(lease)
