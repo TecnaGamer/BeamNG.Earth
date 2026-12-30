@@ -16011,7 +16011,7 @@ def _local_locks(ap, cache_dir):
         threading.Thread(target=xproc.prune_local, name="xproc-prune", daemon=True).start()
 
 def require_tile_votes():
-    fast.require(739, "far texture votes")
+    fast.require(743, "far texture votes")
     fast.require_abi("TILE_VOTES_ABI", 1, "far texture votes")
     cls = getattr(fast._ef, "TileVotes", None)
     if not callable(cls) or not all(callable(getattr(cls, name, None)) for name in ("pending", "observe", "widths")):

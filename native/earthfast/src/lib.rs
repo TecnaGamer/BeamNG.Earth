@@ -8385,7 +8385,9 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // the far ground's cut mixes each source row once (cut_ground, PR #2446, the same bytes, no new name); the far textures'
     // sizes and the viewing square's highest ground (PR #2456), FAR_SIZING_ABI 1 (far_pvs_region_top); the far visibility's
     // camera decisions (PR #2457), FAR_CAMERA_ABI 1 (far_pvs_region, far_pvs_class, far_pvs_ppr); the far
-    // visibility's rays (PR #2455), FAR_RAYS_ABI 1 (far_pvs_misses; far_pvs borrows its height planes). The pose's decisions
+    // visibility's rays (PR #2455), FAR_RAYS_ABI 1 (far_pvs_misses; far_pvs borrows its height planes); the photos'
+    // zoom and pixels (PR #2459), PHOTO_BUDGET_ABI 1 (photo_ground_res, photo_zoom_for, photo_request, photo_pixels); the
+    // players' votes on a far tile's width (PR #2476), TILE_VOTES_ABI 1 (TileVotes). The pose's decisions
     // (PR #2454), POSE_FLOW_ABI 1 (pose_motion, _hold, _behind, _check, _priority, _moving, _release, _map, _zoom, _pause,
     // _ready, _visible) in place of connection_pose, tracker_pose and traffic_pose; posehost.py calls the services. The
     // mod's bridge decks (deckspans.py's numpy, the same results): BRIDGE_STEPS_ABI 1 (bridge_step_tiles, PR #2452),

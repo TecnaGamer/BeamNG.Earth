@@ -390,7 +390,7 @@ PREFETCH_STOP_REGIONAL = os.environ.get("BNGE_PREFETCH_PAST_REGIONAL") != "1"
 
 
 def require_photo_budget():
-    fast.require(739, "photo resolution")
+    fast.require(743, "photo resolution")
     fast.require_abi("PHOTO_BUDGET_ABI", 1, "photo resolution")
     for name in ("photo_ground_res", "photo_zoom_for", "photo_request", "photo_pixels"):
         if not callable(getattr(fast._ef, name, None)):
