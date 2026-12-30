@@ -138,6 +138,7 @@ mod tunnelstreet;
 mod tunnelsill;
 mod decktube;
 mod tunnelwhole;
+mod tunnelramp;
 mod tunnelrec;
 mod portal;
 mod gradesep;
@@ -6918,6 +6919,8 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(junctionsnap::hold_junction_corridors, m)?)?;
     m.add_function(wrap_pyfunction!(bc7_encode_gpu, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelcover::tunnel_cover_roads, m)?)?;
+    m.add_function(wrap_pyfunction!(tunnelramp::tunnel_ramp_feet, m)?)?;
+    m.add_function(wrap_pyfunction!(tunnelramp::tunnel_open_at_ramps, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelcover::tunnel_cover_roads_over, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelcover::tunnel_cover_askew, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelcover::tunnel_street_marks, m)?)?;
