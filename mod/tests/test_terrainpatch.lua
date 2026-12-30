@@ -183,6 +183,9 @@ do
   rebuilds = rebuilds + 1
   T.check(tp.groundReady(511, 64), 'ground on the strip')
   T.check(not tp.groundReady(511, 300), 'none where no cell is beside it')
+  T.check(tp.groundReady(509, 64) and tp.groundReady(-511, 64) and tp.groundReady(64, 509) and tp.groundReady(64, -511),
+    'the last 2 m inside each edge of the block: its own ground')
+  T.check(not tp.groundReady(-513, 64) and not tp.groundReady(64, 513), 'none past the edge')
   tp.clear()
 end
 

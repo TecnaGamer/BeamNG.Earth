@@ -264,7 +264,8 @@ function M.groundReady(x, y)
       return n == nil or c.reloadsAtMake == nil or n > c.reloadsAtMake
     end
   end
-  return false
+  -- the band COVER_MARGIN wide inside the block's edge, with no cell there: the block's own ground
+  return b ~= nil and x >= b[1] and y >= b[2] and x <= b[3] and y <= b[4]
 end
 
 -- The terrain block's box {x0, y0, x1, y1} at the last update, or nil (mpsession: other players' cars float off it)
