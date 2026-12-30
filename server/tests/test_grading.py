@@ -2472,6 +2472,23 @@ class MouthCutTest(unittest.TestCase):
         o = np.argsort(x)
         return x[o], np.asarray(p.z, np.float64)[o]
 
+    def test_a_plan_made_again_keeps_its_portal_mark(self):
+        """...on its own line, and only where it has one; every other attribute as before."""
+        p = grading.Plan(np.array([[0.0, 0.0], [50.0, 0.0]]), np.zeros(2), 5.0, (True, False), None, 4.0)
+        p.rid, p.rank, p.max_wall, p.steep = 7, 3, 2.5, True
+        grading.set_widen(p, np.array([0.0, 2.0]))
+        again = (lambda: grading._raised(p, np.ones(2)), lambda: grading._replan(p, p.xy, np.ones(2)))
+        for make in again:
+            self.assertFalse(hasattr(make(), "mouth"))
+        p.mouth = (False, True)
+        for make in again:
+            q = make()
+            self.assertEqual(q.mouth, (False, True))
+            for k in ("rid", "rank", "max_wall", "steep", "half", "abut", "road_half", "bbox"):
+                self.assertEqual(getattr(q, k), getattr(p, k), k)
+            self.assertIs(q.widen, p.widen)
+        self.assertFalse(hasattr(grading._replan(p, p.xy[:1], np.ones(1)), "mouth"))        # (another stretch)
+
     def test_a_road_that_follows_a_lowered_one_keeps_its_portal(self):
         """120 m before its portal the road crosses one lowered under a motorway's bridge, and a primary street crosses
         over the tunnel 4 m behind the portal, on the hill: the road's end stays at the portal's height."""
