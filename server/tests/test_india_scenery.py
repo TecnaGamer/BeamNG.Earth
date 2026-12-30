@@ -15,6 +15,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import barriers
 import countrybounds
 import fences
 import geodesy
@@ -402,6 +403,70 @@ class InferredWallTest(unittest.TestCase):
     def test_off_draws_nothing_through_the_tile_gate(self):
         with patch.object(indiascenery, "ON", False):
             self.assertFalse(indiascenery.indian_tile(FRAME, BOX))
+
+
+class PlotIndexTest(unittest.TestCase):
+    """indian_rows tests each candidate strip against the polygons' bounds indexed once (streetfront._RingBounds):
+    the same rows as with the plain lists, and no polygon's bounds recomputed per candidate."""
+
+    def scene(self, paved, public, barriers, walks):
+        houses, rings = [], []
+        for i in range(3):
+            ring = rectangle(4. + 20. * i, 12., 17. + 20. * i, 23.)[:-1]
+            houses.append((SimpleNamespace(door=(0, 6.5), seed=99 + i, cls="house", roof="flat", floors=2), ring))
+            rings.append(ring)
+        streets = [("street", STREET, np.array([[-10., 0., 0.], [75., 0., 0.]]), 7.78)]
+        with patch("furniture._h01", return_value=.3):
+            return fences.inferred_rows(FRAME, houses, rings, walks, streets, barriers, paved, [], [], flat, None,
+                                        public=public, country="IN")
+
+    def test_the_index_changes_no_row_and_is_built_once(self):
+        corner = {"corner": {}}
+        outline = (np.array([[40., 4.], [44., 4.]]), np.array([[40., 6.], [44., 6.]]))
+        full = ([rectangle(1., 2., 3., 9.)[:-1]], [rectangle(22., 3., 26., 6.)[:-1]],
+                [np.array([[50., 2.], [50., 14.]])], [corner])
+        real = streetfront._green_overlap
+        for paved, public, barriers, walks in (full, ([], [], [], [])):
+            seen = []
+
+            def spy(quads, rings, walls, lines=()):
+                seen.append(rings)
+                return real(quads, rings, walls, lines)
+
+            def plain(quads, rings, walls, lines=()):
+                return real(quads, list(rings.rings), walls, lines)
+
+            with patch.object(streetfront, "_walk_outline", return_value=outline):
+                with patch.object(streetfront, "_green_overlap", spy):
+                    indexed = self.scene(paved, public, barriers, walks)
+                with patch.object(streetfront, "_green_overlap", plain):
+                    listed = self.scene(paved, public, barriers, walks)
+            self.assertTrue(indexed)
+            self.assertEqual(indexed, listed)
+            self.assertGreater(len(seen), 20, "many candidates")
+            self.assertTrue(all(isinstance(r, streetfront._RingBounds) for r in seen))
+            self.assertLessEqual(len({id(r) for r in seen}), 3, "houses, ground, corners: each indexed once")
+
+
+class MappedBoundarySwitchTest(unittest.TestCase):
+    """BNE_MAPPED_BOUNDARIES with an Indian tile: India's mapped walls are its own panels, not a mesh as well."""
+
+    def test_india_rows_are_taken_out_of_the_boundary_meshes(self):
+        row, seen = ["in_wall_brick", 1., 2., 0., 0., 1., 1.7, 0.], {}
+
+        def rows_of(frame, infra_fn, box, elev, carriageways=(), country="FR"):
+            seen["country"] = country
+            return [row], {"one"}
+
+        def tile(*a, exclude_fids=(), hedge_props=None):
+            seen["excluded"] = set(exclude_fids)
+            return {}, None, frozenset()
+
+        with patch.object(fences, "MAPPED_BOUNDARIES_ON", True), patch.object(fences, "french_rows", rows_of), \
+                patch.object(barriers, "tile", tile):
+            got = barriers.for_tile(FRAME, 0, 0, None, None, BOX, flat, [], [], indian=True)
+        self.assertEqual(seen, {"country": "IN", "excluded": {"one"}})
+        self.assertEqual(got.french, ([row], {"one"}))
 
 
 class MappedWallTest(unittest.TestCase):

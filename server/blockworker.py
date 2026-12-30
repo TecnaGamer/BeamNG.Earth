@@ -2654,7 +2654,8 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
     import fences
     import barriers
     # (PR #1129's mapped fences, walls and hedges, off by default: before the stone walls, whose sources it may own)
-    bounds = barriers.for_tile(frame, tx, ty, _s.md, infra_fn, box, elev, lines, props, near_roads, frontage_country)
+    bounds = barriers.for_tile(frame, tx, ty, _s.md, infra_fn, box, elev, lines, props, near_roads, frontage_country,
+                               indian=india)
     try:                            # the mapped stone walls (GitHub #938), in the retaining walls' stone
         rwalls = rwalls + fences.stone_walls(frame, infra_fn, box, elev, roads=near_roads,
                                              exclude_fids=bounds.wall_ids)

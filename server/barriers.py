@@ -733,13 +733,15 @@ class Tile(NamedTuple):
     hedges: tuple = ()
 
 
-def for_tile(frame, tx, ty, md, infra_fn, box, elev, road_lines, props, near_roads=(), country=None):
+def for_tile(frame, tx, ty, md, infra_fn, box, elev, road_lines, props, near_roads=(), country=None, indian=False):
     """tile() for the road tiles' two builders; an empty Tile with the switch off or without buildings (props None)."""
     if not fences.MAPPED_BOUNDARIES_ON or props is None or road_lines is None:
         return Tile()
     try:
         import railways
-        french = fences.french_rows(frame, infra_fn, box, elev, near_roads) if country == "FR" else None
+        # (France's, or India's compound walls: those rows' sources are not drawn a second time as mapped boundaries)
+        french = (fences.french_rows(frame, infra_fn, box, elev, near_roads, country="IN" if indian else "FR")
+                  if indian or country == "FR" else None)
         hedges = []
         meshes, clearance, ids = tile(frame, tx, ty, md, railways.point_ground(frame, elev), road_lines, props,
                                       exclude_fids=french[1] if french else (), hedge_props=hedges)

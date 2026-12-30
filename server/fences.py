@@ -721,6 +721,8 @@ def indian_rows(frame, houses, rings, walks, carriageways, barriers, paved, driv
     exclusion = streetfront._walls(blocked_ground, barriers)
     building_walls = streetfront._walls(rings)
     corner_walls = streetfront._walls(corners)
+    # (the rings' bounds once: with plain lists each candidate strip looped over every polygon of the tile)
+    house_bounds, ground_bounds, corner_bounds = (streetfront._RingBounds(r) for r in (rings, blocked_ground, corners))
     # every building's vertices, for the neighbours that bound a plot
     verts = [np.asarray(r, np.float64)[:, :2] for r in rings if len(r) >= 3]
     V = np.concatenate(verts) if verts else np.empty((0, 2))
@@ -733,9 +735,9 @@ def indian_rows(frame, houses, rings, walks, carriageways, barriers, paved, driv
         strip = np.array([a - n, b - n, b + n, a + n])[None]
         return not (streetfront._road_overlap(strip, road_blocks)[0] or streetfront._road_overlap(strip, foot_blocks)[0]
                     or streetfront._road_overlap(strip, access_blocks)[0]
-                    or streetfront._green_overlap(strip, rings, building_walls)[0]
-                    or streetfront._green_overlap(strip, blocked_ground, exclusion, barriers)[0]
-                    or corners and streetfront._green_overlap(strip, corners, corner_walls)[0])
+                    or streetfront._green_overlap(strip, house_bounds, building_walls)[0]
+                    or streetfront._green_overlap(strip, ground_bounds, exclusion, barriers)[0]
+                    or corners and streetfront._green_overlap(strip, corner_bounds, corner_walls)[0])
 
     pending = []
     for spec, ring in houses:

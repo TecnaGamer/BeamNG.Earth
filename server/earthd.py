@@ -4556,7 +4556,7 @@ class Server:
         import barriers
         # (PR #1129's mapped fences, walls and hedges, off by default: before the stone walls, whose sources it may own)
         bounds = barriers.for_tile(anchor.frame, tx, ty, self.mapdata, infra_fn, box, elev, lines,
-                                   props, near_roads, frontage_country)
+                                   props, near_roads, frontage_country, indian=india)
         try:                            # the mapped stone walls (GitHub #938), in the retaining walls' stone
             rwalls = rwalls + fences.stone_walls(anchor.frame, infra_fn, box, elev, roads=near_roads,
                                                  exclude_fids=bounds.wall_ids)
