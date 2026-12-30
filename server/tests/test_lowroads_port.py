@@ -79,7 +79,8 @@ class LowRoadsPort(unittest.TestCase):
                     if case % 4 > 1:
                         tunnel = rng.random(n) < (0.3 if case % 3 else 1.0)
                 want = ref.low_points(fr, x, y, pts, ground, sea, z, tunnel=tunnel)
-                self.assertEqual(bits(want), bits(seatiles.low_points(fr, x, y, pts, ground, sea, z, tunnel=tunnel)), case)
+                got = seatiles.low_points(fr, x, y, pts, ground, sea, z, tunnel=tunnel)
+                self.assertEqual(bits(want), bits(got), case)
                 kept += len(want)
                 tubes += tunnel is not None and len(want) > 0
         self.assertIn("low_road_filter", names)
@@ -91,7 +92,8 @@ class LowRoadsPort(unittest.TestCase):
         kept = 0
         with Reached(seatiles) as names:
             for case in range(200):
-                args = (self.frames[case % 2], 40.0, -90.0, lines(rng, case % 25), ground, sea, raw if case % 3 else None)
+                args = (self.frames[case % 2], 40.0, -90.0, lines(rng, case % 25), ground, sea,
+                        raw if case % 3 else None)
                 want = answer(ref.low_roads, *args)
                 self.assertEqual(want, answer(seatiles.low_roads, *args), case)
                 kept += want[0] == "array" and want[2][0] > 0

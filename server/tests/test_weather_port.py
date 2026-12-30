@@ -110,7 +110,8 @@ class WeatherPort(unittest.TestCase):
             self.same("cell", la, lo)
             self.same("distance_m", la, lo, la2, lo2)
             low, mid = (float(v) for v in rng.integers(0, 4, 2) * 25)
-            self.same("cloud_base", *(float(v) for v in rng.uniform(-20, 30, 2)), low, mid, float(rng.uniform(-10, 4000)))
+            t, td, elev = (float(v) for v in rng.uniform((-20, -20, -10), (30, 30, 4000)))
+            self.same("cloud_base", t, td, low, mid, elev)
             self.same("url", la, lo, (None, True, False)[case % 3])
             self.same("hourly_url", la, lo, int(rng.integers(0, 300)), int(rng.integers(0, 9)))
 

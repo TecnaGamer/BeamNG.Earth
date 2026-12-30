@@ -187,8 +187,7 @@ class BridgeCurvePort(unittest.TestCase):
                     lines = [ln[::-1].copy() if rev else ln for ln, (_, rev) in zip(lines, order)]
                     ground = ground_of(rng, 0.05)
                     crossings, spans = crossings_of(rng, lines, ground)
-                    ends = tuple(None if rng.random() < 0.6 else tuple(float(v) for v in rng.uniform((2,
-                            -.05), (9, .05)))
+                    ends = tuple(None if rng.random() < 0.6 else (float(rng.uniform(2, 9)), float(rng.normal(0, 0.03)))
                                  for _ in range(2))
                     args = (lines, order, ground, crossings, spans, 5.3, 0.3, (None, 0.06)[case % 2],
                             crest_of(rng, lines), ends)

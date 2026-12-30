@@ -26,7 +26,8 @@ def coast(rng, n):
     xy = rng.uniform(0, size * 10.0, (n, 2))
 
     def at(x, y):
-        return raster[np.clip((y // 10).astype(np.int64), 0, size - 1), np.clip((x // 10).astype(np.int64), 0, size - 1)]
+        r, c = (np.clip((v // 10).astype(np.int64), 0, size - 1) for v in (y, x))
+        return raster[r, c]
     return at(xy[:, 0], xy[:, 1]), lambda idx, dx, dy: at(xy[idx, 0] + dx, xy[idx, 1] + dy)
 
 
