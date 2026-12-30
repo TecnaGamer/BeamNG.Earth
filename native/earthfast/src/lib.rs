@@ -115,6 +115,7 @@ mod stockassets;
 mod clearance;
 mod riverindex;
 mod f32z;
+mod demmirror;
 mod blockstore;
 mod photopng;
 mod packz;
@@ -123,6 +124,7 @@ mod launchgpu;
 mod traffic;
 mod dsm;
 mod vegmask;
+mod vegcanopy;
 mod roadgeom;
 mod roadsmooth;
 mod roadlayout;
@@ -130,6 +132,7 @@ mod roadshape;
 mod shore;
 mod shorepoints;
 mod lowroads;
+mod searaster;
 mod photofill;
 mod pitches;
 mod ambience;
@@ -370,6 +373,7 @@ mod railnode;
 mod stationzone;
 mod seawater;
 mod shellbottom;
+mod seapolygons;
 mod subpoly;
 mod parkclear;
 mod vegseat;
@@ -6769,6 +6773,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     lowroads::register(m)?;
     m.add_function(wrap_pyfunction!(shore::shore_steps, m)?)?;
     m.add_function(wrap_pyfunction!(shore::carve_segments, m)?)?;
+    searaster::register(m)?;
     m.add_function(wrap_pyfunction!(vegmask::mask_polys, m)?)?;
     riverlines::register(m)?;
     m.add_function(wrap_pyfunction!(ambience::audio_nodes, m)?)?;
@@ -6815,6 +6820,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(vegmask::road_segments, m)?)?;
     m.add_function(wrap_pyfunction!(vegmask::disc_max, m)?)?;
     m.add_function(wrap_pyfunction!(vegmask::thin_tops, m)?)?;
+    vegcanopy::register(m)?;
     m.add_function(wrap_pyfunction!(points_inside, m)?)?;
     m.add_function(wrap_pyfunction!(polyline_dist, m)?)?;
     m.add_function(wrap_pyfunction!(clear_of, m)?)?;
@@ -7014,6 +7020,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(f32z::f32_pack, m)?)?;
     photopng::register(m)?;
     m.add_function(wrap_pyfunction!(f32z::f32_unpack, m)?)?;
+    demmirror::register(m)?;
     m.add_function(wrap_pyfunction!(packz::zstd_pack, m)?)?;
     m.add_function(wrap_pyfunction!(packz::zstd_unpack, m)?)?;
     cdaereader::register(m)?;
@@ -7337,6 +7344,8 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<tilecuts::PointMemo>()?;
     m.add_function(wrap_pyfunction!(building_walls_np, m)?)?;
     m.add_function(wrap_pyfunction!(tilecuts::nearest_segments, m)?)?;
+    m.add("FENCE_PROJECTION_ABI", 1)?;
+    m.add_function(wrap_pyfunction!(tilecuts::fence_projection, m)?)?;
     m.add_function(wrap_pyfunction!(segment_crossings_lists, m)?)?;
     // 241: deckjoints (a deck junction of several joints one field, its lone ends pinned: junction_groups, field_pins;
     // the pads of joints a short part links merged: pad_links; GitHub #1083), gradebins' overlap yield
@@ -7916,6 +7925,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(stationzone::station_zone, m)?)?;
     // 494: the full port's busstationmesh.zone loops and _clip_cell (stationzone::station_zone: a station's walkable
     // ground, kerb walls and tactile strips from walk_field's lattice in one call)
+    seapolygons::register(m)?;
     m.add_function(wrap_pyfunction!(seawater::sea_cell_lookup, m)?)?;
     // 495: the full port's seacarve.SeaCarver.water cell lookup (seawater::sea_cell_lookup: the bilinear floor depth,
     // the nearest pixel's level and the near-sea test straight from a cell's block-stored raster)

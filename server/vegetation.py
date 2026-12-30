@@ -372,11 +372,10 @@ def _merc_k(lat):
     return dmath.cos(dmath.radians(MERC_REF_LAT)) / max(c, 0.05)
 
 
-def _shift_max(a, r):
-    """The maximum over the disc of radius r around each pixel ((dj - r)^2 + (di - r)^2 <= r * r + r; outside the
-    array -inf; float32). earthfast disc_max (2026-10-23: the numpy version's full-array pass per disc offset)."""
-    fast.require(64, "disc_max")
-    return fast._ef.disc_max(np.ascontiguousarray(a, np.float32), int(r))
+def _canopy_kernel():
+    fast.require(739, "vegetation canopy")
+    fast.require_abi("VEG_CANOPY_ABI", 1, "vegetation canopy")
+    return fast._ef
 
 
 def _dilate(m, r):
@@ -1469,18 +1468,17 @@ class Vegetation:
         lc = cd.layers.get("landcover")
         if chm is None:
             return _empty()
-        h = np.where(chm.data == (chm.nodata if chm.nodata is not None else 255), 0, chm.data).astype(np.float32)
-        # pixel centres (EPSG:3857) of the CHM window, cut to the cell (the window may be larger)
+        # Pixel centres in EPSG:3857, clipped to the cell (the CHM window may be larger).
+        kernel = _canopy_kernel()
+        h = chm.data                        # (as stored, no data included: its shape, and veg_canopy's input)
         n_r, n_c = h.shape
-        mx = chm.x0 + (np.arange(n_c) + 0.5) * chm.dx
-        my = chm.y0 - (np.arange(n_r) + 0.5) * chm.dy
         lon0, lat0, lon1, lat1 = cd.bounds
         ex0, ey0 = _to3857(lon0, lat0)
         ex1, ey1 = _to3857(lon1, lat1)
-        ci = (mx >= ex0) & (mx < ex1)
-        rj = (my > ey0) & (my <= ey1)
-        if not ci.any() or not rj.any():
+        window = kernel.veg_canopy_window(h, (chm.x0, chm.y0, chm.dx, chm.dy), (ex0, ey0, ex1, ey1))
+        if window is None:
             return _empty()
+        mx, my, ci, rj = window
         # the blocked pixels: buildings, roads, water (on the CHM grid, with the neighbours' features)
         blocked = np.zeros(h.shape, bool)
         road = np.zeros(h.shape, bool)
@@ -1540,9 +1538,6 @@ class Vegetation:
             self._short()
         # the rounded corners of curbless junctions (roadcorners.py): no tree, bush or rock on their asphalt
         _mask_corners(road_cells, (road, curb), chm, cd.bounds, getattr(self.surface, "urban", None), self.widths)
-        # smoothed heights (3 x 3 mean), then the local maxima by height band
-        p = np.pad(h, 1, mode="edge")
-        hs = sum(p[a:a + n_r, b:b + n_c] for a in range(3) for b in range(3)) / 9.0
         if self._standalone_paths:
             import pathlayout
             path_frame, path_box, path_parts = pathlayout.cell_parts(
@@ -1552,34 +1547,16 @@ class Vegetation:
             sites = pedestrianlighting.path_sites(path_parts, road_cells, path_box, path_frame, self.md)
             paths.blockers = tuple(pathlayout.blockers(path_parts)) + tuple(
                 (np.array([[x - .15, y], [x + .15, y]]), .35) for _, x, y, _, _ in sites)
-        tops = np.zeros(h.shape, bool)
-        k = _merc_k((lat0 + lat1) / 2)     # (the radii below in pixels at MERC_REF_LAT: scaled to the ground's)
-        for lo_m, hi_m, r in ((BUSH_MIN_M, TREE_MIN_M, 1), (TREE_MIN_M, 8.0, 2), (8.0, 15.0, 3), (15.0, 1e9, 4)):
-            band = (hs >= lo_m) & (hs < hi_m)
-            if band.any():
-                tops |= band & (hs >= _shift_max(hs, max(1, int(round(r * k)))))
-        tops &= ~blocked
-        tops[~rj, :] = False
-        tops[:, ~ci] = False
-        # street trees: a top over a road corridor (its crown overhangs the street) moves just out of it,
-        # onto the verge / sidewalk by the curb, unless that lands on a building, water or another road
-        tops &= ~deck                       # (over a deck: the crown of a tree below it, or none; not moved off it
-        blocked |= deck                     # onto the river or the bank under the deck, East Pratt Street 2026-10-31)
-        on_road = tops & road
-        tops &= ~road
-        rj_, ri_ = np.nonzero(on_road)
-        if len(rj_):
-            nc = np.rint(ri_ + push[0, rj_, ri_]).astype(np.int64)
-            nr = np.rint(rj_ + push[1, rj_, ri_]).astype(np.int64)
-            ok = (nc >= 0) & (nc < n_c) & (nr >= 0) & (nr < n_r)
-            ok[ok] &= ~blocked[nr[ok], nc[ok]] & ~curb[nr[ok], nc[ok]]
-            moved = np.zeros(h.shape, bool)
-            moved[nr[ok], nc[ok]] = True
-            moved[~rj, :] = False
-            moved[:, ~ci] = False
-            hs = hs.copy()
-            hs[nr[ok], nc[ok]] = np.maximum(hs[nr[ok], nc[ok]], hs[rj_[ok], ri_[ok]])     # keep its height
-            tops |= moved
+        # the heights smoothed (3 x 3 mean) and their local maxima by height band, off what is blocked (vegcanopy.rs).
+        # Street trees: a top over a road corridor (its crown overhangs the street) moves just out of it, onto the verge
+        # / sidewalk by the curb, its height kept, unless that lands on a building, water or another road. A top over a
+        # deck: the crown of a tree below it, or none; not moved off it onto the river or the bank under the deck (East
+        # Pratt Street 2026-10-31)
+        k = _merc_k((lat0 + lat1) / 2)     # (the kernel's radii in pixels at MERC_REF_LAT: scaled to the ground's)
+        grid = np.ascontiguousarray(h, np.uint8 if h.dtype == np.uint8 else np.float32)
+        hs, jj, ii = kernel.veg_canopy(grid, chm.nodata, ci, rj, blocked, deck, road, curb, push,
+                                       k, BUSH_MIN_M, TREE_MIN_M)
+        blocked |= deck
         solid = blocked.copy()              # (buildings, water, decks: no mapped tree there, natural_trees)
         blocked |= road
         hedgerow = hedge_mask = None        # (France's mapped hedges, hedgerows.py: the canopy's tops on them are them)
@@ -1589,8 +1566,8 @@ class Vegetation:
             hedgerow, hedge_mask = self._measured_use(
                 "haie", lambda: hedgerows.items(haies, chm, hs, blocked, cd.bounds), (None, None))
             if hedge_mask is not None:
-                tops &= ~hedge_mask
-        jj, ii = np.nonzero(tops)
+                off = ~hedge_mask[jj, ii]
+                jj, ii = jj[off], ii[off]
         # one top per crown (flat crowns had several); a crown's radius in pixels as at MERC_REF_LAT (chm.dx / k), and
         # equal heights (a canopy raster upsampled into flat plateaus) ranked by a hash of the global pixel, not by
         # position: the position order left the tops of a plateau on a regular lattice, rows seen from afar
