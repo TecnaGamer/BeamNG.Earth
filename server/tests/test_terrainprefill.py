@@ -42,6 +42,22 @@ def _png(a):
     return b.getvalue()
 
 
+class StoredPhotoTest(unittest.TestCase):
+    def test_png_unfiltered_rows_and_strided_input(self):
+        import zlib
+        a = np.arange(129 * 260 * 3, dtype=np.uint8).reshape(129, 260, 3)[::-1, ::-1]
+        with mock.patch.object(terraincache, "PHOTO_PNG", True):
+            data = terraincache.stored_photo(a)
+        with Image.open(io.BytesIO(data)) as image:
+            np.testing.assert_array_equal(np.asarray(image), a)
+        self.assertEqual(data[37:41], b"IDAT")
+        self.assertEqual(data[41:-16], zlib.compress(b"".join(b"\0" + r.tobytes() for r in a), 0))
+
+    def test_png_invalid_channels(self):
+        with self.assertRaises(ValueError):
+            terraincache.stored_png(np.empty((2, 3, 4), dtype=np.uint8))
+
+
 class KeysTest(unittest.TestCase):
     def test_rock_keys(self):
         """The four keys the game missed for bngEarthGroundRock (its log, 2026-11-14), from the path rules."""

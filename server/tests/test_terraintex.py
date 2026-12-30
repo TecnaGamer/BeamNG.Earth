@@ -9,6 +9,7 @@ import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 from PIL import Image
@@ -92,6 +93,35 @@ class TerrainTexTest(unittest.TestCase):
         self.assertIn(f"local TL = '{terraintex.VFS_DIR}'", lua)
         for name in re.findall(r"tileLook\('([^']+)', '([^']+)'", lua):
             self.assertTrue(set(name) <= set(terraintex.TEXTURES), name)
+
+    def test_native_recentre_strided_and_rounding(self):
+        a = np.array([[[0, 255, 1], [0, 255, 2], [255, 0, 3]]], np.uint8)[:, ::-1]
+        before = a.copy()
+        kernel = terraintex._native()
+        with mock.patch.object(kernel, "terrain_rgb", wraps=kernel.terrain_rgb) as call:
+            actual = terraintex.recentre(a)
+            call.assert_called_once_with(a, "recentre")
+        np.testing.assert_array_equal(actual, [[[255, 0, 129], [43, 213, 128], [43, 213, 127]]])
+        np.testing.assert_array_equal(a, before)
+        with self.assertRaises(ValueError):
+            terraintex.recentre(a[:, :0])
+        with self.assertRaises(ValueError):
+            terraintex.recentre(a[:, :, :2])
+
+    def test_native_normal_all_pairs(self):
+        a = np.zeros((256, 256, 3), np.uint8)
+        a[..., :2] = np.indices((256, 256), dtype=np.uint8).transpose(1, 2, 0)
+        x, y = a[..., :2].astype(np.float32).transpose(2, 0, 1) / 127.5 - 1.0
+        z = np.sqrt(np.clip(1.0 - x * x - y * y, 0.0, 1.0))
+        expected = a.copy()
+        expected[..., 2] = (z + 1.0) * 127.5 + 0.5
+        np.testing.assert_array_equal(terraintex._native().terrain_rgb(a, "normal"), expected)
+
+    def test_old_kernel_reports_missing_interface(self):
+        import fast
+        with mock.patch.object(fast._ef, "TERRAIN_TEX_ABI", 0, create=True):
+            with self.assertRaisesRegex(fast.NativeMissing, "TERRAIN_TEX_ABI"):
+                terraintex.recentre(np.zeros((1, 1, 3), np.uint8))
 
 
 if __name__ == "__main__":
