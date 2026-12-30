@@ -23,17 +23,6 @@ SMALL_CIP_DECODED_MB = 16
 SMALL_CIP_TILES_MB = 8      # cip.TILES_MB (96; the lean tiers' pmtiles.MEM_TILES_MB 32): its cells' files, ~0.3 MB each,
                             # on disk too. A desktop keeps both sizes: it has the memory, and on Windows a virus scanner
                             # may look at each file opened again
-ARENA_MAX = 2               # glibc malloc arenas a process (every profile): one per thread kept freed memory ...
-TRIM_S = 20.0               # ... and every TRIM_S the freed memory is given back (malloc_trim): a worker held ~1 GB
-                            # for ~0.3 GB of Python and numpy objects (traced, a Steam Deck 2026-10-20)
-SMALL_TRIM_S = 5.0          # ... on the small tiers (a call is 2-15 ms), where the process worked meanwhile ...
-TRIM_CPU_S = 0.05           # ... this much of CPU since the last one, and once more when it no longer does (what it
-                            # freed last took no CPU); an idle one is left alone
-MMAP_THRESHOLD = 2 * 2 ** 20    # ... and there, glibc: a block of this size or more is its own mapping, given back as soon as it is
-                                # freed. glibc's own rule raises the size to 32 MB as such blocks are freed: the map
-                                # data's arrays then stayed in the heap, free, until the next trim. (1 MB: three times
-                                # the system time)
-TRIM_THRESHOLD = 16 * 2 ** 20   # ... the free top of the heap kept (its rule off with the other: 128 KB, else)
 SMALL_FAR_WORKERS = 2       # far-tile worker processes (earthd --workers)
 SMALL_SERVER_SHARE = 0.5    # of the physical cores for the server (cpupin.SERVER_SHARE): one of four was too few
 # The imagery's background analyses (de-shadowing, colour seams) off: on a Steam Deck they kept one of the server's
@@ -353,15 +342,7 @@ def apply(is_small=None):
     return is_small
 
 
-def _libc():
-    import ctypes
-    import ctypes.util
-    try:
-        return ctypes.CDLL(ctypes.util.find_library("c") or "libc.so.6")
-    except OSError:
-        return None
-
-
+_libc = None  # optional injected allocator provider, otherwise use the native heap
 _trimming = False
 _trim_small = False         # (_malloc_small: a small tier on glibc, where an idle process is not trimmed)
 
@@ -907,69 +888,27 @@ def tree_publisher():
 
 
 def _malloc_small(is_small=False):
-    """Linux (glibc): at most ARENA_MAX malloc arenas, and the freed memory given back every TRIM_S (a thread); on the
-    small tiers every SMALL_TRIM_S, and large blocks mapped alone (MMAP_THRESHOLD).
-
-    Nothing like it on Windows, measured there (josh-abrams' PR #1216; a 32-thread PC, four teleports round
-    Manhattan, the server's 17 processes two minutes after the last): its heaps keep little freed memory (7.0 GB in
-    use of the 7.8 GB committed, Python's own small-object arenas 1.77 of 1.83 GB), having no arena per thread.
-    HeapOptimizeResources and HeapCompact on every heap every 30 s left the processes' private bytes where they were
-    (12.60 GB for 12.65) and took up to 39 ms a call; ucrt's _heapmin gave nothing back in a test of 48 threads' mixed
-    allocations. (trim()'s HeapCompact runs only at a shed, after its caches are dropped.)"""
+    """Install the native allocator policy and own its daemon until interpreter exit."""
     global _trimming, _trim_small
-    if not sys.platform.startswith("linux") or _trimming:
-        return
-    libc = _libc()
-    if libc is None or not hasattr(libc, "malloc_trim"):
-        return
-    try:
-        libc.mallopt(-8, ARENA_MAX)         # M_ARENA_MAX
-        if is_small:
-            libc.mallopt(-1, TRIM_THRESHOLD)    # M_TRIM_THRESHOLD
-            libc.mallopt(-3, MMAP_THRESHOLD)    # M_MMAP_THRESHOLD
-    except Exception:
-        pass
+    import fast
     import threading
-    import time
-
-    def loop():
-        done, idle = 0.0, False     # (the process's CPU time after the last trim; it had not worked before that one)
-        while True:
-            time.sleep(SMALL_TRIM_S if is_small else TRIM_S)
-            was, idle = idle, time.process_time() - done < TRIM_CPU_S
-            if is_small and was and idle:
-                continue
-            try:
-                libc.malloc_trim(0)
-            except Exception:
-                return
-            done = time.process_time()
-    _trimming, _trim_small = True, bool(is_small)
-    threading.Thread(target=loop, daemon=True, name="malloc-trim").start()
+    target = fast.allocator_api().worker_allocator(sys.platform, _trimming, bool(is_small), _libc)
+    if target is not None:
+        _trimming, _trim_small = True, bool(is_small)
+        # Sleep outside the native call so the exit guard can finish immediately.
+        def run():
+            import time
+            while True:
+                time.sleep(target.interval)
+                if not target():
+                    return
+        threading.Thread(target=run, daemon=True, name="malloc-trim").start()
 
 
 def trim():
-    """Give the freed memory back now (glibc: malloc_trim; Windows: HeapCompact of the process's heaps, which
-    decommits their large free blocks: the C runtime's malloc is the process heap there; BNGE_WIN_TRIM=0 off)."""
-    libc = _libc() if sys.platform.startswith("linux") else None
-    if libc is not None and hasattr(libc, "malloc_trim"):
-        libc.malloc_trim(0)
-    elif sys.platform == "win32" and os.environ.get("BNGE_WIN_TRIM", "1") != "0":
-        try:
-            import ctypes
-            from ctypes import wintypes
-            k32 = ctypes.WinDLL("kernel32")
-            k32.GetProcessHeaps.argtypes = (wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE))
-            k32.GetProcessHeaps.restype = wintypes.DWORD
-            k32.HeapCompact.argtypes = (wintypes.HANDLE, wintypes.DWORD)
-            k32.HeapCompact.restype = ctypes.c_size_t
-            n = k32.GetProcessHeaps(0, None)
-            heaps = (wintypes.HANDLE * max(1, n))()
-            n = min(k32.GetProcessHeaps(len(heaps), heaps), len(heaps))
-            for i in range(n):
-                k32.HeapCompact(heaps[i], 0)
-        except Exception:
-            pass
+    """Return unused memory at a shed. Windows can opt out of heap compaction."""
+    import fast
+    fast.allocator_api().worker_trim(sys.platform, os.environ.get("BNGE_WIN_TRIM", "1"), _libc)
 
 
 # Windows has no niceness: priority classes. The server's own (earthd --nice, default 10) is "below normal"; its workers
@@ -979,54 +918,20 @@ def trim():
 # (cpupin.split: 2 of a 6-core CPU), which the road and block workers can fill for minutes on a first visit; then the
 # far workers got nothing at all (a Windows player, i5-9400F, 1.6.1: "distant land 5/514", only the land near the car
 # loading). os.nice elsewhere only weights the share.
-WIN_BELOW_NORMAL = 0x4000
-
-
 def lower_priority(nice, worker=False):
-    """This process below the game: os.nice(nice) where it exists; on Windows the "below normal" class for the
-    server (worker False, nice > 0); a worker keeps the class it inherited. Returns the change made, for the log
-    ("nice +n", "below normal", None)."""
-    if not nice or nice <= 0:
-        return None
-    if hasattr(os, "nice"):
-        os.nice(int(nice))
-        return f"nice +{int(nice)}"
-    if sys.platform != "win32" or worker:
-        return None
-    import ctypes
-    from ctypes import wintypes
-    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    # 64-bit handles: without these the pseudo handle went in as a 32-bit int and the call failed (as earthd's did)
-    k32.GetCurrentProcess.restype = wintypes.HANDLE
-    k32.SetPriorityClass.argtypes = (wintypes.HANDLE, wintypes.DWORD)
-    k32.SetPriorityClass.restype = wintypes.BOOL
-    if not k32.SetPriorityClass(k32.GetCurrentProcess(), WIN_BELOW_NORMAL):
-        raise OSError("SetPriorityClass(below normal) failed")
-    return "below normal"
+    """Lower server priority. Windows workers keep the inherited class."""
+    import fast
+    return fast.allocator_api().worker_lower(sys.platform, nice, worker)
 
 
 # The server's event loop answers every message the game sends (a pose, a block request). In the "below normal" class
 # its thread waited for the interpreter lock like the ~20 busy others of the process: at 200 mph on a first visit (A13,
 # 2 server cores, Windows; 2026-11-04) it lagged 0.5-1 s in the median and up to 15 s (GitHub #725). One step above
 # them it is still inside the process's class, below the game's "normal".
-WIN_THREAD_ABOVE_NORMAL = 1     # THREAD_PRIORITY_ABOVE_NORMAL
-
-
 def raise_thread():
-    """The calling thread one step above the others of its process (Windows; the event loop's, earthd.LOOP_RAISE).
-    Returns the change made, for the log ("thread above normal", None: nothing to do elsewhere)."""
-    if sys.platform != "win32":
-        return None
-    import ctypes
-    from ctypes import wintypes
-    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    # (64-bit handles, as lower_priority's)
-    k32.GetCurrentThread.restype = wintypes.HANDLE
-    k32.SetThreadPriority.argtypes = (wintypes.HANDLE, ctypes.c_int)
-    k32.SetThreadPriority.restype = wintypes.BOOL
-    if not k32.SetThreadPriority(k32.GetCurrentThread(), WIN_THREAD_ABOVE_NORMAL):
-        raise OSError("SetThreadPriority(above normal) failed")
-    return "thread above normal"
+    """Raise just the Windows event-loop thread within its process class."""
+    import fast
+    return fast.allocator_api().worker_raise(sys.platform)
 
 
 def road_processes(cpus=None, gb=None):

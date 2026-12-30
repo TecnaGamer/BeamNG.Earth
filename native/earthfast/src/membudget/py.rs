@@ -143,6 +143,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     )?;
     m.add("RAM_PROFILE_DEFAULTS", defaults)?;
     m.add_function(wrap_pyfunction!(ram_road_processes, m)?)?;
+    super::allocator::py::register(m)?;
     m.add_function(wrap_pyfunction!(ram_worker_ceilings, m)?)?;
     m.add_function(wrap_pyfunction!(ram_desktop_caches, m)?)?;
     m.add_function(wrap_pyfunction!(ram_small_caches, m)?)?;
