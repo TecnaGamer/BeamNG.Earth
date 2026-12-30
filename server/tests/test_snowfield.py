@@ -752,10 +752,11 @@ class FieldTest(FieldFakes, unittest.TestCase):
         self.assertEqual([r[6:] for r in self.cell_rows(sf, f)], ice["none"])
         self.assertEqual(len(days), 2)
 
-    def dry_frost(self, frost):
+    def dry_frost(self, frost, minute=0):
         """ice(now, lost, null, late): the lakes' ice of the anchor's cell in a field that starts at now, nothing known
         before. A dry, bare land at -0.05 degC (at 1,500 m) but for one hour of -40 degC, frost (its time). lost: hours that
-        are in no answer; null: hours answered without values; late: the weather comes that many seconds later."""
+        are in no answer; null: hours answered without values; late: the weather comes that many seconds later. minute: the
+        records stand that many seconds past the hour (the one that holds now is among them)."""
         import urllib.parse
         sf, f = self.field(0.0, 0.0, 2, cap=1e9, near_km=10.0, far_km=11.0)
 
@@ -763,6 +764,7 @@ class FieldTest(FieldFakes, unittest.TestCase):
             def fetch_json(url, kind="background"):
                 q = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)
                 h0 = int(now // 3600) * 3600
+                h0 += minute - 3600 * (minute > now - h0)
                 times = [h0 + 3600 * k for k in range(-int(q["past_hours"][0]), int(q["forecast_hours"][0]))]
                 times = [t for t in times if t not in lost]
                 of = lambda v: [None if t in null else v(t - late) for t in times]
@@ -802,9 +804,11 @@ class FieldTest(FieldFakes, unittest.TestCase):
                     with self.subTest(frost=frost, missing=[(t - day) // hour for t in lost], hour=h):
                         self.assertEqual(ice(day + h * hour, lost=lost), null)
 
-    def test_whole_answers_give_the_ice_they_gave(self):
-        """every_hour changes nothing where no hour is missing, also where the hours begin at half past (India) or at a
-        quarter to (Nepal), and in an answer that begins late."""
+    def test_whole_answers_give_the_ice_of_the_day_by_the_clock(self):
+        """every_hour changes nothing where no hour is missing and the records stand on the hour, in an answer that begins
+        late too. Where they stand at half past (India) or at a quarter to (Nepal) the day is still the clock's: the ice is
+        that of the records up to the last one at or before the last midnight UTC, cut here by their times alone and
+        handed to the kernel as a day that has just begun."""
         import snow
         import snowfield as sf
         ef, r = need(), np.random.default_rng(728)
@@ -820,13 +824,35 @@ class FieldTest(FieldFakes, unittest.TestCase):
                     recs[:, F["t"]] = r.integers(-900, 500) + r.integers(-800, 800, len(times))
                     recs, times, upto = sf.window(recs, times, now)
                     self.assertEqual(upto, snow.hour_index(times, now))
-                    full, row, utc = sf.every_hour(recs, times, now)
-                    self.assertEqual((utc, full.shape), (times[upto], (sf.PAST_H + 1, NF)))
-                    old, new = (ef.snowice_rows(a, i, t // 3600 % 24, 1500, 3987, k, rows)
-                                for a, i, t in ((recs, upto, times[upto]), (full, row, utc)))
-                    self.assertEqual(old, new, (minute, h, past))
-                    seen.add(tuple(old[0]))
+                    full, row, at = sf.every_hour(recs, times, now)
+                    self.assertEqual((at, full.shape), (hour, (sf.PAST_H + 1, NF)))
+                    new = ef.snowice_rows(full, row, at // 3600 % 24, 1500, 3987, k, rows)
+                    n = sum(t <= now // 86400 * 86400 for t in times)       # (the records of the days before, midnight's too)
+                    want = ef.snowice_rows(np.ascontiguousarray(recs[:n]), max(n - 1, 0), 0, 1500, 3987, k, rows)
+                    self.assertEqual(new, want, (minute, h, past))
+                    if minute == 0:     # (as before every_hour: counted in records from the current one)
+                        self.assertEqual(new, ef.snowice_rows(recs, upto, times[upto] // 3600 % 24, 1500, 3987, k, rows))
+                    seen.add(tuple(new[0]))
         self.assertGreater(len(seen), 50)
+
+    def test_the_day_turns_at_midnight_where_the_records_stand_at_half_past(self):
+        """The review of a404723ac: with records at :30 the ice's hours ended at the last 00:30, so the lakes moved at 01:00
+        UTC. They end with the last record at or before midnight, all day long: an hour of -40 degC as many records before
+        that one as before midnight's own where the records stand on the hour gives the same ice, at every hour of the day
+        (one record before the first of the 216, the first, 23 before the last, the last, and the one after it, which
+        is not the day's)."""
+        day, hour = self.T0 - 12 * 3600, 3600
+        wants = {}
+        for back in (-216, -215, -23, 0, 1):
+            want = wants[back] = self.dry_frost(day + back * hour)(day)
+            for minute in (1800, 2700):
+                ice = self.dry_frost(day + (back - 1) * hour + minute, minute)
+                for h in (0, 1, 2, 13, 23):
+                    with self.subTest(back=back, minute=minute, hour=h):
+                        self.assertEqual(ice(day + h * hour + 600), want)
+        self.assertEqual(wants[-216], wants[1], "(no frost in the day's hours)")
+        for back in (-215, -23):
+            self.assertNotEqual(wants[back], wants[1], "(the frost of the first and of the 23rd hour before the last shows)")
 
     def test_a_failed_ring_keeps_the_lakes_ice(self):
         sf, f = self.field(2.0, 0.0, 4)

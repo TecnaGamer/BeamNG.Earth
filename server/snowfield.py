@@ -198,9 +198,12 @@ def window(recs, times, now):
 
 
 def every_hour(recs, times, now):
-    """(records, the current row, its time) of the PAST_H hours before now's hour and that one, one row an hour by the clock:
-    an hour that is not in recs is a row without values. For a kernel that counts its hours in rows (snowice.rs
-    day_window). The rows stand at the minute the records do (half past, where the local time does)."""
+    """(records, the current row, now's hour) of the PAST_H hours before now's hour and that one, one row an hour by the
+    clock: an hour that is not in recs is a row without values. For a kernel that counts its hours in rows (snowice.rs
+    day_window). The rows stand at the minute the records do (half past, where the local time does), the current one
+    at or before now's hour; the day is the clock's all the same: as many rows as now's hour of the day UTC lie after the
+    last one at or before midnight, whatever that minute, so the kernel's day ends there (by the current row's own hour
+    the lakes of such a place moved at 01:00 UTC)."""
     import snow as snowmod
     hour = int(now // 3600) * 3600
     utc = hour - (hour - times[0]) % 3600
@@ -208,7 +211,7 @@ def every_hour(recs, times, now):
     had = (k >= 0) & (k <= PAST_H)
     out = np.full((PAST_H + 1, recs.shape[1]), snowmod.MISSING, np.int32)
     out[k[had]] = recs[had]
-    return out, PAST_H, utc
+    return out, PAST_H, hour
 
 
 def ims_url(day):
@@ -574,7 +577,7 @@ class SnowField:
     def _lake_ice(self, cell, obs_days, recs, upto, utc, z_cell, lat_e2, k_lo, rows):
         """The cell's lake ice [(row k, small lakes' share 0..8, wide lakes')] for its snow table's rows, and what the maps
         say of its wide lakes now: snowice.rs, with the newest two IMS days' water and ice pixels among the cell's.
-        utc: the current row's time (s)."""
+        utc: the hour of the update's clock (s; every_hour's), whose hour of the day the kernel counts back to midnight by."""
         ef, g, ims = fast._ef, cell.ground, []
         if g[0].size:
             z, r, c = (np.ascontiguousarray(a, t) for a, t in ((g[0], np.int32), (g[5], np.int64), (g[6], np.int64)))
