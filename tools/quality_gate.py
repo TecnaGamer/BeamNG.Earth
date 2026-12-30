@@ -26,6 +26,7 @@ MODULES = (
     "test_sketchfab_assets", "test_subsea_tunnels", "test_tunnels",
     "test_host_package", "test_carriageway_solver",
     "test_portugal_imagery",
+    "test_tile_votes",
     "test_rail_crossing_assets",
     "test_external_env", "test_addon_archive", "test_addonrun",
     "test_native_stress",
