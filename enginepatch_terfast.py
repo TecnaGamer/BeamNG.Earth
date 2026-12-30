@@ -422,6 +422,7 @@ def attach(user_dir, wait_s=600.0, log=None, block=True):
     except OSError as e:
         report_sticky(user_dir, f"not applied: {e}", log)
         return None
+    ep.wait_module(proc)    # (apply says why when it never shows)
     t = TerFastWin(proc, user_dir, log)
     why = t.apply(check=os.environ.get("BNGEARTH_TERFAST_CHECK", "") not in ("", "0"))
     if why:

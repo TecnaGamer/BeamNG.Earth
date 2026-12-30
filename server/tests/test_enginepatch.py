@@ -150,5 +150,30 @@ class Switches(unittest.TestCase):
             os.environ.update(env)
 
 
+class WaitModule(unittest.TestCase):
+    """wait_module: the game's executable may show in its module list some seconds after the process does (a PC
+    swapping at the game's start: terfast was refused after one look at 3 s, 2026-12-20)."""
+
+    class Proc:
+        def __init__(self, after, alive=True):
+            self.calls, self.after, self._alive = 0, after, alive
+
+        def module_base(self, name):
+            self.calls += 1
+            return 0x140000000 if self.calls > self.after else None
+
+        def alive(self):
+            return self._alive
+
+    def test_waits_until_it_shows(self):
+        p = self.Proc(after=2)
+        self.assertEqual(ep.wait_module(p, wait_s=5.0), 0x140000000)
+        self.assertEqual(p.calls, 3)
+
+    def test_gives_up_when_the_game_is_gone_or_the_time_is_up(self):
+        self.assertIsNone(ep.wait_module(self.Proc(after=99, alive=False), wait_s=5.0))
+        self.assertIsNone(ep.wait_module(self.Proc(after=99), wait_s=0.0))
+
+
 if __name__ == "__main__":
     unittest.main()
