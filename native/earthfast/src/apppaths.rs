@@ -91,20 +91,13 @@ fn app_launch_mode(raw: &str) -> Option<&'static str> {
 }
 
 #[pyfunction]
-fn app_dialog_tools(
+fn app_dialog_candidates(
     display: bool,
     gamescope: bool,
     desktop: &str,
     order: Option<Vec<String>>,
-    which: &Bound<'_, PyAny>,
-) -> PyResult<Vec<String>> {
-    let mut found = Vec::new();
-    for name in core::tools_in_order(display, gamescope, desktop, order) {
-        if which.call1((name.as_str(),))?.is_truthy()? {
-            found.push(name);
-        }
-    }
-    Ok(found)
+) -> Vec<String> {
+    core::tools_in_order(display, gamescope, desktop, order)
 }
 
 #[pyfunction]
@@ -160,7 +153,8 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(app_game_folder, m)?)?;
     m.add_function(wrap_pyfunction!(app_steam_library, m)?)?;
     m.add_function(wrap_pyfunction!(app_launch_mode, m)?)?;
-    m.add_function(wrap_pyfunction!(app_dialog_tools, m)?)?;
+    m.add("APP_DIALOG_ORDER_ABI", 1)?;
+    m.add_function(wrap_pyfunction!(app_dialog_candidates, m)?)?;
     m.add_function(wrap_pyfunction!(app_picker_command, m)?)?;
     m.add_function(wrap_pyfunction!(app_dialog_result, m)?)?;
     m.add("APP_PATH_ENTRY_ABI", 1)?;
