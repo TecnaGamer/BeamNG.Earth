@@ -301,6 +301,22 @@ def rockface_api():
     return api
 
 
+def shadow_horizon(heights, res, pad, n, az, stop, growth, batch, pace):
+    """Yield between batches without sleeping on a Rust stack or retaining a NumPy borrow."""
+    require(735, "shadow horizon")
+    require_abi("SHADOW_BATCH_ABI", 1, "shadow horizon")
+    march = _ef.ShadowMarch(heights, res, pad, n, az, stop, growth, batch)
+    while march.pending():
+        pace()
+        march.advance(heights)
+    return march.finish()
+
+
+if getattr(_ef, "SHADOW_BATCH_ABI", None) == 1:
+    # Keep the existing entry point for direct callers, including the shutdown harness.
+    _ef.shadow_horizon = shadow_horizon
+
+
 def native(version, what):
     """The native module when it is loaded at VERSION >= version, else a stand-in whose functions raise NativeMissing."""
     try:

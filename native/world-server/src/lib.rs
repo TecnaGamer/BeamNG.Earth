@@ -12,3 +12,4 @@ pub mod server_flags;
 pub mod staging;
 pub mod startup;
 pub mod terrain;
+pub mod sun_fit;
