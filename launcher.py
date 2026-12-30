@@ -372,7 +372,7 @@ def _life_windows(parent, world_server, native, aside):
             finally:
                 api.CloseHandle(handle)
         else:
-            error = ctypes.get_last_error()
+            error = ctypes.get_last_error() & 0xffffffff       # (signed here, a DWORD in Windows and in Rust)
             plan, warn = native.life_watch_step(world_server, False, error, warned)
         if plan:
             return plan
