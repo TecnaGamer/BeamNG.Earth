@@ -3183,7 +3183,7 @@ def _geo_content_key(key, zoom, buildings, left_hand, mph, gas_stations, buried,
     # collision must never fill in while the repaired tile is loading. Its skin key also includes this key.
     import deckseat
     deck_key = ("profiled-deck-slab-v1",) if _profiled_deck_slabs() else ()
-    deck_key += ("guardrail-deck-lanes-v2",)     # (the rails across a deck's lanes dropped, tq337; v2: in one-way lanes too)
+    deck_key += ("guardrail-deck-lanes-v3",)     # (the rails across a deck's lanes dropped, tq337; v3: along them)
     if deckseat.active():
         import heightmap
         deck_key += (("local-seat-content", deckseat.FORMAT, float(heightmap.SQUARE)),)
