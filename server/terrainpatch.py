@@ -18,8 +18,12 @@ SNAP_M = 128.0              # boxes are snapped out to this grid (keys stay the 
 # growing with about the square of its triangles (a Windows 10 / RTX 3060 test PC, 2026-10-24: one 51k-triangle patch
 # 3.81 s, the same ground as 16 meshes 0.09 s, 12.8k triangles in one mesh 0.28 s; players froze 6-26 s each time the
 # game rebuilt its collision with patches in; Linux builds 1.3M triangles in 0.09 s either way).
-PIECE_M = 128.0             # 16 x 16 quads, 512 triangles a piece (a Steam Deck in a 3-player session made 977 cells
-                            # of 64 m as another player drove 4 km; these are a quarter as many)
+PIECE_M = 128.0             # 16 x 16 quads (18 x 18 with the aprons' lines), 648 triangles a piece (a Steam Deck in a
+                            # 3-player session made 977 cells of 64 m as another player drove 4 km; these are a quarter as many)
+# A piece reaches this far past its west and south sides, on the ground of the quads there: the terrain block has no
+# ground in the last sample's width of its east and north sides (lattice.lua VALID_W), and the mod leaves out the
+# pieces the block covers, flush with those sides (terrainpatch.lua covered).
+APRON_M = 2.0
 # The pieces' material: one the level loads (main.materials.json), with no ground type, as the missing default was
 # (cdae's default "bngEarthDae" has no Material: an engine error line for every piece loaded, 195 in one PC session)
 MATERIAL = "bngEarthFar_v3"
@@ -58,6 +62,22 @@ def pieces(box, side=PIECE_M):
     return [(float(xs[i]), float(ys[j]), float(xs[i + 1]), float(ys[j + 1])) for j in range(ny) for i in range(nx)]
 
 
+def aprons(xs, ys, z, box, step=STEP_M):
+    """(xs, ys, z) of build's grid with a line APRON_M west of every piece's west side and south of its south side put
+    in (and before the box's far sides: every piece has the same lines), its heights on the straight line between the
+    grid's: a piece's apron is the very ground of the piece it lies over. z (len(ys), len(xs))."""
+    def lines(v, lo, hi):
+        cuts = np.arange(lo, hi + PIECE_M / 2, PIECE_M) - APRON_M
+        k = np.searchsorted(v, cuts)
+        return k, cuts, (cuts - v[k - 1]) / (v[k] - v[k - 1])
+    k, cuts, f = lines(xs, box[0], box[2])
+    z = np.insert(z, k, z[:, k - 1] * (1 - f) + z[:, k] * f, axis=1)
+    xs = np.insert(xs, k, cuts)
+    k, cuts, f = lines(ys, box[1], box[3])
+    z = np.insert(z, k, z[k - 1] * (1 - f)[:, None] + z[k] * f[:, None], axis=0)
+    return xs, np.insert(ys, k, cuts), z
+
+
 def cell_name(px0, py0, side=PIECE_M):
     """A piece's cell on the PIECE_M grid of the anchor frame, as a file-name part ("3_m2": x index 3, y index -2)."""
     return f"{int(round(px0 / side))}_{int(round(py0 / side))}".replace("-", "m")
@@ -76,17 +96,18 @@ def build(frame, elev, box, prefix, step=STEP_M):
         todo.append((path, (px0, py0, px1, py1), os.path.exists(path)))
     out, total = [], 0
     if any(not done for _, _, done in todo):
-        xs, ys = grid(box, step)
+        xs, ys = grid((box[0] - step, box[1] - step, box[2], box[3]), step)     # (a row more for the aprons)
         gx, gy = np.meshgrid(xs, ys)
         la, lo, _ = frame.enu_to_geodetic(gx.ravel(), gy.ravel(), np.zeros(gx.size))
         z = np.asarray(frame.geodetic_to_enu(la, lo, np.asarray(elev(la, lo), np.float64))[2],
                        np.float64).reshape(gx.shape)
-    per_piece = 2 * dnp.sq(int(round(PIECE_M / step)))
+        xs, ys, z = aprons(xs, ys, z, box, step)
+    per_piece = 2 * dnp.sq(int(round(PIECE_M / step)) + 2)
     for path, (px0, py0, px1, py1), done in todo:
         cx, cy = (px0 + px1) / 2, (py0 + py1) / 2
         if not done:
-            i0, i1 = int(round((px0 - box[0]) / step)), int(round((px1 - box[0]) / step))
-            j0, j1 = int(round((py0 - box[1]) / step)), int(round((py1 - box[1]) / step))
+            i0, i1 = np.searchsorted(xs, (px0 - APRON_M - 0.5, px1 - 0.5))      # (the apron's line to the far side)
+            j0, j1 = np.searchsorted(ys, (py0 - APRON_M - 0.5, py1 - 0.5))
             pos, tris = mesh(xs[i0:i1 + 1], ys[j0:j1 + 1], z[j0:j1 + 1, i0:i1 + 1], (cx, cy))
             # (atomic through staging: whole or not at all, the game may load it at once; read once on Windows, warm)
             cdae.write(path, pos, tris, collision_only=True, material=MATERIAL, close=False)   # (terrain)
