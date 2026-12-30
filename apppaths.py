@@ -500,12 +500,13 @@ def confirm(title, text, yes, no, run=None):
 
 
 def _permission():
-    return launcher_kernel("APP_PERMISSION_ABI", "program permissions")
+    return launcher_kernel("APP_PERMISSION_VALUES_ABI", "program permissions")
 
 
 def addon_key(repo):
-    """The Approvals key of a GitHub repository's program (owner/name, any case), or None when it is not one."""
-    return _permission().app_addon_key(repo)
+    """The permission key for this literal GitHub repository, or None for an invalid name."""
+    # Non-ASCII names (including unpaired filesystem surrogates) cannot be GitHub keys.
+    return _permission().app_addon_key(repo if isinstance(repo, str) and repo.isascii() else "")
 
 
 ASK_BEAMMP = ("The game wants BeamNG.Earth to use this program as your BeamMP launcher, and to run it at every start:"
@@ -515,9 +516,15 @@ ASK_CACHE = ("The game wants BeamNG.Earth to keep its downloads in this folder f
 WAITING = "Waiting for your answer: BeamNG.Earth has opened a window outside the game (Alt+Tab)."
 
 
+@functools.cache
+def _answers():
+    return dict(_permission().app_answer_templates())
+
+
 def answer_text(answer, option):
-    """What the game shows for an answer of Approvals.ask other than "yes"; option: the app's own option for it."""
-    return _permission().app_answer_text(answer, option)
+    """Format the answer in Python, including arbitrary path arguments and invalid keys."""
+    messages = _answers()
+    return messages.get(answer, messages["no"]).format(option=option)
 
 
 _window = threading.Lock()          # one question at a time
