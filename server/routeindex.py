@@ -13,6 +13,7 @@ import exitsigns
 import signstates
 import throughsigns
 import highwayroutes
+import fast
 
 SHIELD_SPACING = 2400.
 ROAD_CLASSES = ('motorway', 'trunk', 'primary', 'secondary', 'tertiary')
@@ -176,35 +177,32 @@ def index_records(ways, coords, relations=None):
     return unique(out)
 
 
+def spacing_kernel():
+    fast.require(735, "route shield spacing")
+    if getattr(fast._ef, "SHIELD_SPACING_ABI", None) != 1:
+        raise fast.NativeMissing(f"route shield spacing needs SHIELD_SPACING_ABI 1: {fast.REBUILD}")
+    return fast._ef
+
+
 def unique(objects, separation=SHIELD_SPACING):
-    """Deterministic local deduplication, preserving opposite carriageways and concurrency."""
-    buckets=defaultdict(list)
-    out=[]
-    extra=lambda o:o.get('roadside') or o['ways'][0]
-    order=lambda o:(not extra(o).get('mapped',False),o['id'])
-    for obj in sorted({o['id']:o for o in objects}.values(),key=order):
-        d=extra(obj)
-        x,y=math.floor(obj['lon']/.02),math.floor(obj['lat']/.005)
-        covered=set()
-        dx = math.ceil(separation / (111320. * max(.2, dmath.cos(math.radians(obj['lat'])))) / .02)
-        dy = math.ceil(separation / 111320. / .005)
-        for bx in range(x-dx,x+dx+1):
-            for by in range(y-dy,y+dy+1):
-                for old in buckets[bx,by]:
-                    od=extra(old)
-                    if dnp.dot(d['axis'],od['axis'])<.8:
-                        continue
-                    scale=dmath.cos(math.radians((old['lat']+obj['lat'])/2))
-                    distance=111320.*math.hypot((old['lon']-obj['lon'])*scale,old['lat']-obj['lat'])
-                    if distance<separation:
-                        covered.update(highwayroutes.identity(r)[:3] for r in od['routes'])
-        routes=[r for r in d['routes'] if highwayroutes.identity(r)[:3] not in covered]
-        if routes:
-            obj=dict(obj)
-            if 'roadside' in obj: obj['roadside']=dict(d,routes=routes)
-            else: obj['ways']=[dict(d,routes=routes)]
-            out.append(obj); buckets[x,y].append(obj)
-    return sorted(out,key=lambda o:o['id'])
+    """Rebuild the selected stations without copying or changing their panels."""
+    items = list(objects)
+    panels, rows, data = {}, [], []
+    for o in items:
+        d = o.get('roadside') or o['ways'][0]
+        data.append(d)
+        keys = [panels.setdefault(highwayroutes.identity(r)[:3], len(panels)) for r in d['routes']]
+        rows.append(((o['id'], (o['lon'], o['lat']), keys), bool(d.get('mapped')), tuple(d['axis'])))
+    out = []
+    for i, keep in spacing_kernel().shield_stations(rows, separation):
+        obj = dict(items[i])
+        d = dict(data[i], routes=[data[i]['routes'][j] for j in keep])
+        if 'roadside' in obj:
+            obj['roadside'] = d
+        else:
+            obj['ways'] = [d]
+        out.append(obj)
+    return out
 
 
 def mapped_records(ways, coords, relations, nodes):

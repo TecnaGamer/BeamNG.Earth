@@ -80,11 +80,7 @@ class Source:
                 result.update((o['id'],o) for o in objects
                               if area[0]<=o['lon']<=area[2] and area[1]<=o['lat']<=area[3])
         # Competing candidates outside the requested tile participate before clipping.
-        return [o for o in routerepeaters.thin(list(result.values()),bounds)
-                if not any(routerepeaters.keys(o)&routerepeaters.keys(old) and
-                           routerepeaters.distance(o,old)<routerepeaters.SEPARATION_M
-                           for old in existing if old.get('roadside',{}).get('type')=='shield')]
-
+        return routerepeaters.without_existing(routerepeaters.thin(list(result.values()), bounds), existing)
 
 
 def stations(rows,relations):

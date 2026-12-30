@@ -348,6 +348,7 @@ mod routeahead;
 mod routegeometry;
 mod routeprovider;
 mod routeresponse;
+mod shieldspacing;
 
 mod planends;
 mod planio;
@@ -7227,6 +7228,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     routegeometry::register(m)?;
     routeprovider::register(m)?;
     routeresponse::register(m)?;
+    shieldspacing::register(m)?;
     m.add_function(wrap_pyfunction!(roadwear::wear_plan, m)?)?;
     roadsettings::register(m)?;
     // 202: roadwear (wear_plan: tyre polish, concrete joints, cracks, patches, manholes, oil spots along a tile's roads)
