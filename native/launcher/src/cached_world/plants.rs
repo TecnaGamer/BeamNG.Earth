@@ -101,7 +101,7 @@ fn distance(lat: f64, lon: f64, y: f64, x: f64) -> f64 {
 fn hundredths(km: f64) -> f64 {
     let scaled = km * 100.;
     let n = if scaled.fract() == 0.5 {
-        let remainder = km.mul_add(100., -scaled);
+        let remainder = libm::fma(km, 100., -scaled);
         if remainder < 0. {
             scaled.floor()
         } else if remainder > 0. {
