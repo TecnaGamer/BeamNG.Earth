@@ -7109,7 +7109,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(underdeck::bank_top, m)?)?;
     m.add_function(wrap_pyfunction!(underdeck::bank_top_of, m)?)?;
     m.add_function(wrap_pyfunction!(bridgepiers::open_road, m)?)?;
-    m.add("BRIDGE_ENDS_ABI", 2)?;    // (bank_top_of: grading._bridge_ends; open_road: roads._open_tunnels)
+    m.add("BRIDGE_ENDS_ABI", 3)?;    // (bank_top_of, 3: bridge_forks, bridge_span_beside: grading._bridge_ends; open_road: roads._open_tunnels)
     m.add("RAIL_DECKS_ABI", 1)?;     // (rail_seam_couple_decks, rail_deck_rooms: railways.decks_native)
     m.add_function(wrap_pyfunction!(girders::girder_tops, m)?)?;
     m.add_function(wrap_pyfunction!(surveyage::survey_older, m)?)?;
@@ -7184,6 +7184,8 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(planends::plan_ends_near, m)?)?;
     m.add_function(wrap_pyfunction!(planends::plan_bridges_joined, m)?)?;
     m.add_function(wrap_pyfunction!(planends::plan_bridge_chain, m)?)?;
+    m.add_function(wrap_pyfunction!(planends::bridge_forks, m)?)?;
+    m.add_function(wrap_pyfunction!(planends::bridge_span_beside, m)?)?;
     m.add_function(wrap_pyfunction!(wallsindex::walls_index, m)?)?;
     m.add_function(wrap_pyfunction!(roadwalls::road_near_cells, m)?)?;
     m.add_function(wrap_pyfunction!(roadwalls::road_walls, m)?)?;
@@ -7460,6 +7462,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // and a rail / walkway bridge's piers kept off every road and footway under it
     // (bridgepiers: roads.pier_sites; a pier clear of the widths of the roads and the decks under its bridge)
     m.add_function(wrap_pyfunction!(bridgepiers::bridge_pier_arcs, m)?)?;
+    m.add_function(wrap_pyfunction!(bridgepiers::bridge_pier_columns, m)?)?;
     m.add_function(wrap_pyfunction!(bridgepiers::deck_truss_depths, m)?)?;
     m.add("BRIDGE_SUPPORTS_ABI", bridgepiers::SUPPORTS_ABI)?;    // (the next three; bridgetypes.supports_api)
     m.add_function(wrap_pyfunction!(bridgepiers::lines_near_box, m)?)?;
@@ -8408,6 +8411,8 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // With it, PRs #2403 to #2410: the AI's navigation profiles (NAV_PROFILE_ABI 1; #2403), random road starts (RANDOM_ROAD_ABI 1;
     // #2404), the power plant stream (PLANT_STREAM_ABI 1; #2406), the level start place (START_PLACE_ABI 2; #2408) and the route
     // shields' spacing (SHIELD_SPACING_ABI 1; #2410). #2409 keeps SURVEY_RELIEF_ABI 1; #2405 and #2407 are the launcher's.
-    m.add("VERSION", 739)?;  // (739: the outside contributors' batch and five ports, note above; 738: the launcher and add-on ports, note above; 737: the Rust waves 6 to 10, note above; 736: never shipped, note above; 735: the lanes through roads with tq 781, note above; 734: PR #2224, note above; 729: the bridge landing, note above; 728: the fourth tunnel batch, note above; 726: the joined lanes, note above; 718: Rust wave 3, note above; 717: the lanes of 2026-12-28 together, note above; 716: 711 and 712 together, 2026-12-28, note above; 711: the reviewed branches of 2026-12-27 together, note above; 710: three faults of the road train's pictures, 2026-12-27, note above; 709: the road train's drives, 2026-12-27; 708: the road train, 2026-12-26; 704: rail_seg_hits and the nvdb99_* kernels; 703: tq567 / tq557 release rebuild: decslice.rs and decslice_core.rs, the decision digests (dec_canonical / dec_ring / dec_slice_digest / dec_dep_digest / dec_node_index), dec_ways_record / dec_ways_parse / dec_merge and DEC_SLICE_RULE (decisions.SLICE_NATIVE); 702: species.rs, vegetation's species rules (#1545; SPECIES_ABI 1), in the one 702 rebuild with tq334's dem_ledger_* (701 is left to #1588; the branch merging second keeps one 702 line and joins the notes); 700: jobtrace_*, tq384 stage 0; 699: roadtone green_cast, a tone row's 10th column (paved / concrete green-cast margin), tq340 (the integrator renumbers: m1refine-299, pr1528-review, pr1556-review also claim 699); 698: winter's far slot leases above the roads' 697, friday merge; 694: QP_FORMAT 11 landing knot bounds whatever the centre's credit, tq255; roads-worse-fix holds 693: the branch landing second renumbers above the other; 690: QP_FORMAT 10 landing_dig, tq252 (R2's profile_pin_field qtaper and the face-edge holds cut in tq259 r15, Codex r259m); 687: roadsys_end_digs, tq240 S1; 688: square.rs keep, SQ_FORMAT 3: a deck end at a tunnel's mouth keeps its ground; 689: keep_ends pass, dig_w = max(kept base, mouth), roadsys_pins_legacy kw, roadsys_end_digs removed, SQ_FORMAT 4)
+    // 740: the ninth bridge batch: bridge_forks and bridge_span_beside (planends.rs, BRIDGE_ENDS_ABI 3), bridge_pier_columns
+    // (bridgepiers.rs, BRIDGE_SUPPORTS_ABI 2), and roadsys' gap where two decks part (nosefill.rs, deck.rs; QP 18 / SQ 15 stay).
+    m.add("VERSION", 740)?;  // (740: the ninth bridge batch, note above; 739: the outside contributors' batch and five ports, note above; 738: the launcher and add-on ports, note above; 737: the Rust waves 6 to 10, note above; 736: never shipped, note above; 735: the lanes through roads with tq 781, note above; 734: PR #2224, note above; 729: the bridge landing, note above; 728: the fourth tunnel batch, note above; 726: the joined lanes, note above; 718: Rust wave 3, note above; 717: the lanes of 2026-12-28 together, note above; 716: 711 and 712 together, 2026-12-28, note above; 711: the reviewed branches of 2026-12-27 together, note above; 710: three faults of the road train's pictures, 2026-12-27, note above; 709: the road train's drives, 2026-12-27; 708: the road train, 2026-12-26; 704: rail_seg_hits and the nvdb99_* kernels; 703: tq567 / tq557 release rebuild: decslice.rs and decslice_core.rs, the decision digests (dec_canonical / dec_ring / dec_slice_digest / dec_dep_digest / dec_node_index), dec_ways_record / dec_ways_parse / dec_merge and DEC_SLICE_RULE (decisions.SLICE_NATIVE); 702: species.rs, vegetation's species rules (#1545; SPECIES_ABI 1), in the one 702 rebuild with tq334's dem_ledger_* (701 is left to #1588; the branch merging second keeps one 702 line and joins the notes); 700: jobtrace_*, tq384 stage 0; 699: roadtone green_cast, a tone row's 10th column (paved / concrete green-cast margin), tq340 (the integrator renumbers: m1refine-299, pr1528-review, pr1556-review also claim 699); 698: winter's far slot leases above the roads' 697, friday merge; 694: QP_FORMAT 11 landing knot bounds whatever the centre's credit, tq255; roads-worse-fix holds 693: the branch landing second renumbers above the other; 690: QP_FORMAT 10 landing_dig, tq252 (R2's profile_pin_field qtaper and the face-edge holds cut in tq259 r15, Codex r259m); 687: roadsys_end_digs, tq240 S1; 688: square.rs keep, SQ_FORMAT 3: a deck end at a tunnel's mouth keeps its ground; 689: keep_ends pass, dig_w = max(kept base, mouth), roadsys_pins_legacy kw, roadsys_end_digs removed, SQ_FORMAT 4)
     Ok(())
 }

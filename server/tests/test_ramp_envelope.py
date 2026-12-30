@@ -286,6 +286,45 @@ class FreewayRampsOwnRoadsTest(unittest.TestCase):
         self.assertGreater(left, 100)
 
 
+class ForkedOverpassTest(unittest.TestCase):
+    """A motorway over a trunk road: a slip road's deck leaves the motorway's on the overpass."""
+    AP = np.c_[-np.arange(0.0, 301.0, 20.0), np.zeros(16)]
+
+    def ramp(self, parts, near=False, beside=[]):
+        """The motorway's ramp at the end (0, 0) of a deck of these parts."""
+        def cell(k, ground=True):
+            return {"bridges": parts + beside, "bridge_cls": ["motorway"] * len(parts + beside), "ends": np.array([b[e] for b in parts for e in (0, -1)]),
+                    "end_of": [i for i in range(len(parts)) for _ in (0, 1)]}
+        me = types.SimpleNamespace(
+            frame=types.SimpleNamespace(enu_to_geodetic=lambda x, y, z: (39.0 + np.asarray(y) / 111000.0,
+                                                                         -76.0 + np.asarray(x) / 86000.0, 0.0 * np.asarray(x))),
+            _cell_enu=cell, _crossed_near_end=lambda xy, m: near,
+            _end_lift=lambda xy: (7.5, [], [(self.AP, 8.0)], False))
+        for f in ("_deck_chain", "_bridges_of", "_none_dips"):
+            setattr(me, f, types.MethodType(getattr(grading._Planner, f), me))
+        return grading._Planner._freeway_ramp_calc(me, self.AP, "motorway")
+
+    def test_rises_where_the_road_under_cannot_dip(self):
+        a, b = np.array([[0.0, 0.0], [40.0, 0.0]]), np.array([[40.0, 0.0], [80.0, 0.0]])
+        slip = np.array([[40.0, 0.0], [70.0, 12.0]])
+        arc, add = self.ramp([a, b, slip])
+        self.assertAlmostEqual(float(add[0]), 7.5)
+        self.assertAlmostEqual(float(add[-1]), 0.0, delta=0.05)
+        self.assertLess(float((-np.diff(add) / np.diff(arc)).max()), grading.RAMP_GRADE + 0.02)
+        # one span, or two in a row: the road under dips, the motorway stays
+        self.assertIsNone(self.ramp([a]))
+        self.assertIsNone(self.ramp([a, b], near=True))
+        # the other carriageway a single span: the road under dips for that one, and for both
+        self.assertIsNone(self.ramp([a, b, slip], beside=[np.array([[0.0, -18.0], [80.0, -18.0]])]))
+        self.assertIsNotNone(self.ramp([a, b, slip], beside=[np.array([[0.0, -90.0], [80.0, -90.0]])]))
+        # a longer deck that forks is an interchange's: as before, a viaduct crossed near its end alone
+        far = np.array([[80.0, 0.0], [180.0, 0.0]])
+        self.assertIsNone(self.ramp([a, b, far, slip], near=True))
+        viaduct = np.array([[80.0, 0.0], [600.0, 0.0]])
+        self.assertIsNone(self.ramp([a, b, viaduct]))
+        self.assertIsNotNone(self.ramp([a, b, viaduct], near=True))
+
+
 class ProjectOnTest(unittest.TestCase):
     def test_arc_and_offset(self):
         line = np.array([[0.0, 0.0], [10.0, 0.0], [10.0, 10.0]])
