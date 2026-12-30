@@ -199,7 +199,7 @@ _UNSET = object()  # None is a complete decision.
 @functools.cache
 def _pin_native():
     import fast
-    fast.require(711,"dataset sessions")
+    fast.require(742, "dataset sessions")
     if getattr(fast._ef, "SESSION_PINS_ABI", None) != 2:
         raise fast.NativeMissing("dataset sessions need SESSION_PINS_ABI 2. Rebuild the native module.")
     return fast._ef
@@ -468,7 +468,7 @@ def _mf_native():
     if _mf_api is not None:
         return _mf_api
     import fast
-    fast.require(711,"dataset manifests")
+    fast.require(742, "dataset manifests")
     if getattr(fast._ef, "MANIFEST_ABI", None) != 2:
         raise fast.NativeMissing("dataset manifests need MANIFEST_ABI 2. Rebuild the native module.")
     _mf_ctx = sys.modules[__name__]

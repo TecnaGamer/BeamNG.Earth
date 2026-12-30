@@ -51,9 +51,13 @@ pub(super) fn lookup(cached: bool, shared: bool) -> &'static str {
     }
 }
 
-#[cfg(test)]
+/// The tests' model of the loser's wait, not the code that runs: the loop that
+/// ships is in session_put (server/pagesdata.py), so that no thread sleeps under
+/// a Rust frame, and takes POLLS and INTERVAL from PIN_RETRY. Its own tests are
+/// in server/tests/test_sessionpins_port.py.
 /// A competing worker may have created the file exclusively and still be
 /// writing it. A complete negative decision ends the wait just like a manifest.
+#[cfg(test)]
 pub(super) fn await_winner<T, E>(
     mut read: impl FnMut() -> Result<Option<T>, E>,
     mut sleep: impl FnMut(f64) -> Result<(), E>,
