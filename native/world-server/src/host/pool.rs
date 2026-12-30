@@ -322,6 +322,27 @@ mod tests {
     }
 
     #[test]
+    fn a_kept_generation_goes_on_past_its_jobs() {
+        let mut g = Generation {
+            workers: 1,
+            tasks: 2,
+            jobs: 2,
+            kept: true,
+            active: 0,
+            queued: true,
+            running: true,
+            unusable: false,
+            spare: false,
+            cooldown: false,
+        };
+        assert_eq!(g.next(), Action::Give);
+        g.queued = false;
+        assert_eq!(g.next(), Action::Wait);
+        g.kept = false;
+        assert_eq!(g.next(), Action::Stock);
+    }
+
+    #[test]
     fn broken_and_draining_generations() {
         let mut g = Generation {
             workers: 2,
