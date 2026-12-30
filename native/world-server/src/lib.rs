@@ -2,6 +2,7 @@
 
 pub mod cpu_detection;
 pub mod cpu_split;
+pub mod gantry;
 pub mod geodesy;
 pub mod gravity;
 pub mod host;

@@ -166,6 +166,7 @@ mod threedyaw;
 mod cachemap;
 mod abutfill;
 mod areacover;
+mod gantryplan;
 mod geo_frame;
 mod geotiles;
 mod chaingraph;
@@ -7160,6 +7161,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
         // pixel_corridor (roadzhk: the DSM pixels round a deck line, glki6's PR #1180)
     m.add_function(wrap_pyfunction!(roadz::tier_crossing_runs, m)?)?;
     m.add_function(wrap_pyfunction!(roadz::pixel_corridor, m)?)?;
+    gantryplan::register(m)?;
     geo_frame::register(m)?;
     m.add_function(wrap_pyfunction!(geotiles::geo_tile_of, m)?)?;
     m.add_function(wrap_pyfunction!(geotiles::geo_tile_info, m)?)?;

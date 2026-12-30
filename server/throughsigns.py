@@ -210,12 +210,20 @@ def _candidate(pavements, q, direction, ids):
     return min(choices, key=lambda v: (v[0], v[1])) if choices else None
 
 
+def _gantry():
+    # Weekly sign indexing imports this module without the runtime binary.
+    import fast
+    fast.require(735, 'overhead sign layout')
+    if getattr(fast._ef, 'GANTRY_ABI', None) != 1:
+        raise fast.NativeMissing(f'overhead sign layout needs GANTRY_ABI 1: {fast.REBUILD}')
+    return fast._ef
+
+
 def dimensions(content):
     longest = max(signs.guide_width(n, .70) for n in content['names'])
-    header = len(signs.route_symbols(content['routes']))*1.35
-    if content.get('direction'):
-        header += signs.guide_width(content['direction'],.35)+.3
-    return min(10., max(5.8, longest+.9, header+.8)), 3.7+max(0, len(content['names'])-1)*.88
+    symbols = len(signs.route_symbols(content['routes']))
+    direction = signs.guide_width(content['direction'], .35) if content.get('direction') else None
+    return _gantry().gantry_dimensions(longest, len(content['names']), symbols, direction)
 
 
 def _assembly(frame, obj, pavements, q, direction, box, elev, chunks, content,
@@ -232,48 +240,46 @@ def _assembly(frame, obj, pavements, q, direction, box, elev, chunks, content,
         return None
     if signs._on_deck(at_xy, chunks, 3.):
         return None
-    right = np.array([travel[1], -travel[0]])
+    native = _gantry()
     cross = signroads.cross(line)
-    edge = abs(dnp.matmul(cross[k]*(1.-t)+cross[k+1]*t, right))*width/2.
+    right, edge = native.gantry_edge(tuple(travel), tuple(cross[k]), tuple(cross[k+1]), t, width)
     lat, lon, _ = frame.enu_to_geodetic(float(at_xy[0]), float(at_xy[1]), 0.)
     import signstates
     state = str(signstates.states(lat, lon).item())
+    exit_side = None
     if branch_panels is not None:
         panels = [dict(p) for p in branch_panels]
-        total = sum(p['width'] for p in panels)+.4*(len(panels)-1)
-        cursor = -total/2.
-        for panel in panels:
-            panel['offset'] = cursor+panel['width']/2.
-            cursor += panel['width']+.4
     else:
         w, h = dimensions(content)
         panels = [dict(label=content, width=w, height=h, offset=0., exit=False)]
-    if exit_label and branch_panels is None:
-        ew, eh = signs.dimensions(exit_label, 'advance', state)
-        panels[0]['offset'] = -side*(ew+.25)/2.
-        panels.append(dict(label=exit_label, width=ew, height=eh,
-                           offset=side*(w+.25)/2., exit=True))
-        for panel in panels:
-            panel['height'] = max(h, eh)
-    extent = max(abs(p['offset'])+p['width']/2 for p in panels)
+        if exit_label:
+            ew, eh = signs.dimensions(exit_label, 'advance', state)
+            panels.append(dict(label=exit_label, width=ew, height=eh, offset=0., exit=True))
+            exit_side = side
+    sizes = [(p['width'], p['height']) for p in panels]
+    layout, edge_limited, left_sites, right_sites = native.gantry_layout(
+        sizes, tuple(at_xy), right, edge, exit_side)
+    for panel, (offset, height) in zip(panels, layout):
+        panel['offset'] = offset
+        if exit_side is not None:
+            panel['height'] = height
     polygons = signs._outlines(pavements)
     poles = []
-    for side_pole in (-1., 1.):
-        offset = max(edge+2., extent+1.)*side_pole
-        for _ in range(45):
-            point = at_xy+right*offset
+    for sites in (left_sites, right_sites):
+        for offset, xy in sites:
+            point = np.asarray(xy)
             if signs._clear(point, .65, polygons) and not signs._on_deck(point, chunks, 1.):
-                poles.append((offset, point))
+                # A carriageway-limited offset inherits the NumPy coordinate scalar.
+                poles.append((np.float64(offset) if edge_limited else offset, point))
                 break
-            offset += side_pole
         else:
             return None
-    if poles[1][0]-poles[0][0] > 60.:
+    if not native.gantry_span_allowed(poles[0][0], poles[1][0]):
         return None
     road_z = signs._ground_z(frame, elev, at_xy)
     bases = [signs._ground_z(frame, elev, point) for _, point in poles]
     # Entire underside clears the rendered carriageway; columns stand off pavement.
-    bottom = max(road_z+6., max(bases)+.6)
+    bottom = native.gantry_bottom(road_z, bases)
     return dict(id=obj['id'], kind='through', centre=[*map(float, at_xy), road_z],
                 travel=travel.tolist(), panels=panels, bottom=bottom, bases=bases,
                 poles=[v[0] for v in poles], side=side, distance=distance,
