@@ -200,6 +200,11 @@ do
   local function o(x, y, v, dy) return { pos = P(x, y), dirVec = P(0, dy or 1), vel = P(0, (dy or 1) * v), active = true } end
   local pos, vel = P(0, 0), P(0, 25)
   check('guard: beside on the right', TL.sideBusy(pos, N, vel, 4.6, 1, { [2] = o(3.6, 0, 25) }, 1) == 2)
+  do   -- a semi ahead in the lane moved into: its position 20 m on, its box right beside
+    local function lenOf(id) return id == 2 and 21 or 4.6 end
+    check('guard: beside a semi\'s box', TL.sideBusy(pos, N, vel, 4.6, 1, { [2] = o(3.6, 20, 25) }, 1, lenOf) == 2)
+    check('guard: a car that far on is not in the way', TL.sideBusy(pos, N, vel, 4.6, 1, { [3] = o(3.6, 20, 25) }, 1, lenOf) == nil)
+  end
   check('guard: the left free', TL.sideBusy(pos, N, vel, 4.6, -1, { [2] = o(3.6, 0, 25) }, 1) == nil)
   check('guard: 30 m back 11 m/s faster', TL.sideBusy(pos, N, vel, 4.6, -1, { [2] = o(-3.6, -30, 36) }, 1) == 2)
   check('guard: 40 m back at our speed', TL.sideBusy(pos, N, vel, 4.6, -1, { [2] = o(-3.6, -40, 25) }, 1) == nil)
@@ -278,6 +283,74 @@ do
   TL.UTURN_EVERY_S = 2
   mapmgr.mapData = savedMd
   beamngEarth_trafficstyles_revGuard = nil
+end
+
+-- a route folded back on itself (unfold)
+do
+  local ps, ts = { 'x', 'y' }, { intersection = { startIdx = 9 } }
+  local function resetInternalStates() return ps, ts end
+  local trafficPathState, trafficStates = ps, ts
+  resetInternalStates = function() return trafficPathState, trafficStates end
+  local fp = {}
+  for k = 0, 9 do fp['r' .. k] = P(0, k * 100) end
+  local ends = 10
+  local prevAi, prevMap, prevObj = ai, mapmgr, obj
+  ai = { mode = 'traffic', reset = function() return resetInternalStates() end,
+    roadNaturalContinuation = function(_, b) local k = tonumber(b:sub(2)) return k + 1 < ends and 'r' .. (k + 1) or nil end }
+  mapmgr = { mapData = { positions = fp, graph = {} } }
+  local sentGE = {}
+  obj = { getPosition = function() return P(0, 50) end, getId = function() return 5 end, queueGameEngineLua = function(_, s) sentGE[#sentGE + 1] = s end }
+  local function route(lastPlan)
+    return { path = { 'r0', 'r1', 'r2', 'r3', 'r4', 'r3', 'r2' }, plan = { {}, { pathidx = 2 }, { pathidx = lastPlan }, planCount = 3 },
+      pathLength = { 0, 100, 200, 300, 400, 500, 600 }, laneChanges = { { pathIdx = 5, side = 1 } }, lastLaneChangeIdx = 6 }
+  end
+  check('fold: found', TL.foldAt(route(3).path, 2) == 5 and TL.foldAt({ 'r0', 'r1', 'r2' }, 2) == nil)
+  local r = route(3)
+  check('fold: cut', TL.unfold(r) == 'cut')
+  check('fold: the road on instead, 400 m of it', table.concat(r.path, ' ') == 'r0 r1 r2 r3 r4 r5 r6 r7 r8', table.concat(r.path, ' '))
+  check('fold: its lane change gone, the lengths from there on worked out again', #r.laneChanges == 0 and #r.pathLength == 5 and r.lastLaneChangeIdx == 5)
+  check('fold: the AI goes on from the new end', table.concat(ps, ' ') == 'r3 r4 r5 r6 r7 r8', table.concat(ps, ' '))
+  check('fold: junctions looked for from there again', ts.intersection.startIdx == 5)
+  check('fold: the game told', sentGE[1] and sentGE[1]:find('onRouteFold%(%d+, 350, "cut"%)') ~= nil, sentGE[1])
+  check('fold: nothing more to do', TL.unfold(r) == nil)
+  local replans = 0
+  beamngEarth_trafficstyles_revGuard = { replan = function() replans = replans + 1 return true end }
+  r = route(6)
+  check('fold inside the plan already: a new route', TL.unfold(r) == 'replan' and replans == 1 and #r.path == 7)
+  beamngEarth_trafficstyles_revGuard = nil
+  ends = 5
+  r = route(3)
+  check('fold where the road ends: left be', TL.unfold(r) == nil and #r.path == 7)
+  ai, mapmgr, obj = prevAi, prevMap, prevObj
+end
+
+-- the plan's lane after a lane change (keepLane)
+do
+  local function nd(lat, best, open, rl, n, hw)
+    return { lateralXnorm = lat, rangeBestLane = best, lanesOpen = open, rangeLeft = rl or 0, rangeRight = 1, rangeLaneCount = n or 4, halfWidth = hw or 7.2 }
+  end
+  local plan = { {}, nd(5.4, 2, true), nd(1.8, 2, true), nd(3.6, 2, true), nd(5.4, 2, nil), nd(1.9, 0, true, 0.5, 1, 3.6), planCount = 6 }
+  check('lane kept: two nodes put right', TL.keepLane(plan) == 2)
+  check('lane kept: moved over, the new lane', plan[2].rangeBestLane == 3)
+  check('lane kept: already right', plan[3].rangeBestLane == 2)
+  check('lane kept: half way over, in between', math.abs(plan[4].rangeBestLane - 2.5) < 1e-6)
+  check('lane kept: not a node of a lane change', plan[5].rangeBestLane == 2)
+  check('lane kept: one lane this way, nothing', plan[6].rangeBestLane == 0)
+  local two = { {}, nd(5.4, 0, true, 0.5, 2, 7.2), planCount = 2 }
+  TL.keepLane(two)
+  check('lane kept: counted from the range of its way', two[2].rangeBestLane == 1)
+  check('lane kept: nothing more to do', TL.keepLane(two) == 0)
+end
+
+-- Earth's winter AI swapped in and back: the route of the ai that drives, not the binder's
+do
+  local prev = ai
+  local currentRoute = { mine = true }
+  ai = { dumpCurrentRoute = function() return currentRoute end }
+  check('route: of the ai that drives', TL.route() == currentRoute)
+  currentRoute = nil
+  check('route: it has none, not the old one either', TL.route() == nil)
+  ai = prev
 end
 
 print(pass .. ' passed, ' .. fail .. ' failed')

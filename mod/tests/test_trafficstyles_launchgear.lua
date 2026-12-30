@@ -156,5 +156,65 @@ controller.mainController.gearboxBehavior = 'realistic'
 G.updateGFX(0.6)
 check('watch: run from updateGFX', G.toArcade == tw + 1 and controller.mainController.gearboxBehavior == 'arcade')
 
+-- on ice: the driven wheels all but standing while the car slides at speed (in game 2026-12-22)
+G.WATCH_S = 1e9
+local function wheel(ms, driven, broken) return { wheelSpeed = ms, radius = 0.3, isPropulsed = driven, isBroken = broken } end
+wheels = { wheels = { [0] = wheel(1, true), wheel(3, true), wheel(16, false), wheel(16, false) } }
+speed = 16
+gb = { type = 'automaticGearbox', gearIndex = 1, gearRatios = { 4.2, 2.4, 1.5, 1.0, 0.75 }, outputAV1 = 14, children = { { cumulativeGearRatio = -4 } },
+  setGearIndex = function(self, i) set = { i } self.gearIndex = i end }
+check('ice: the road speed at the gearbox (16 / 0.3 x 4)', math.abs(G.roadAV(gb) - 16 / 0.3 * 4) < 1e-6, G.roadAV(gb))
+set = nil
+to = G.shift()
+check('ice: the gear by the road, not by the standing wheels', to and to >= 4, to)
+gb.gearIndex, gb.children = 1, nil
+check('ice: no driveline known: by the gearbox alone, as before', G.roadAV(gb) == nil and G.shift() == nil)
+gb.children = { { cumulativeGearRatio = 4 } }
+
+check('drag: wheels far behind', G.isDrag(false, 16, 1, 3, 0) == true)
+check('drag: rolling', G.isDrag(false, 16, 15.5, 16, 0) == false)
+check('drag: on the brakes, the ABS case', G.isDrag(true, 16, 1, 3, 0.3) == false)
+check('drag: spinning ahead is no drag', G.isDrag(false, 10, 10, 18, 0) == false and G.isDrag(true, 10, 2, 18, 0) == false)
+check('drag: crawling, left alone', G.isDrag(false, 2, 0, 0, 0) == false)
+check('drag: held until nearly up to speed', G.isDrag(true, 16, 14.8, 15, 0) == true and G.isDrag(false, 16, 14.8, 15, 0) == false and G.isDrag(true, 16, 15.4, 16, 0) == false)
+check('drag: no driven wheel', G.isDrag(false, 16, nil, nil, 0) == false)
+
+local params = {}
+ai.setParameters = function(p) for k, x in pairs(p) do params[k] = x end end
+electrics = { values = { brake = 0, regenStrength = 3 } }
+set = nil
+G.updateGFX(0.05)
+check('drag: not in the first instant', params.throttleTcs == nil and G.drags == 0)
+G.updateGFX(0.06)
+check('drag: traction control off, no regeneration, the gear up', params.throttleTcs == 'off' and electrics.values.regenStrength == 0 and G.drags == 1 and gb.gearIndex >= 4, gb.gearIndex)
+gb.gearIndex = 1   -- (the stock logic took it down again, by its own standing output)
+G.updateGFX(0.1)
+check('drag: the gear not looked at every frame', gb.gearIndex == 1)
+G.updateGFX(0.35)
+check('drag: ... but again after DRAG_GEAR_S', gb.gearIndex >= 4)
+wheels.wheels[0].wheelSpeed, wheels.wheels[1].wheelSpeed = 15.8, 16
+G.updateGFX(0.02)
+check('drag: up to speed, traction control back, regeneration still off', params.throttleTcs == 'on' and electrics.values.regenStrength == 0)
+ai.mode = 'disabled'
+G.updateGFX(0.02)
+check('AI off: regeneration as it was', electrics.values.regenStrength == 3)
+ai.mode = 'traffic'
+wheels.wheels[0].wheelSpeed = 1
+G.updateGFX(0.2)
+check('dragging again', params.throttleTcs == 'off' and electrics.values.regenStrength == 0)
+G.onExtensionUnloaded()
+check('unloaded: both back', params.throttleTcs == 'on' and electrics.values.regenStrength == 3)
+electrics.values.regenStrength, electrics.values.brake, electrics.values.brake_input = 3, 0.08, 0
+params = {}
+G.updateGFX(0.2)
+check('electric: its own one-pedal braking is no brake pedal: freed', params.throttleTcs == 'off' and electrics.values.regenStrength == 0)
+electrics.values.brake_input = 0.3
+G.updateGFX(0.02)
+check('electric: the pedal itself is: traction control back', params.throttleTcs == 'on')
+electrics.values.brake_input = 0
+wheels.wheels[0].isBroken = true
+G.updateGFX(0.2)
+check('a broken driven wheel does not count', params.throttleTcs == 'on')
+
 print(string.format('%d passed, %d failed', pass, fail))
 os.exit(fail == 0 and 0 or 1)

@@ -111,12 +111,38 @@ check('player held: off the middle the other way: it goes', L.playerNear(f,
   { { player = true, ahead = -20, lat = 1.75 + 0.9, v = 20 } }, 2, 1, 20, true) == nil)
 check('player held: in the lane moved into: no move', L.playerNear(f,
   { { player = true, ahead = -30, lat = -1.75, v = 20 } }, 2, 1, 20, true) ~= nil)
+-- a reckless one passing: the player right on its tail is no reason (up to 4 m/s of closing), further back or swinging out is
+check('player on the tail, reckless: gaining at 3 m/s from 10 m behind: it goes', L.playerNear(f,
+  { { player = true, ahead = -10, lat = 1.75, v = 23 } }, 2, 1, 20, true, 'reckless') == nil)
+check('player on the tail, a normal driver: still no move', L.playerNear(f,
+  { { player = true, ahead = -10, lat = 1.75, v = 23 } }, 2, 1, 20, true, 'normal') ~= nil)
+check('player on the tail, reckless: too fast, too far back, swinging out or in the next lane: no move',
+  L.playerNear(f, { { player = true, ahead = -10, lat = 1.75, v = 25 } }, 2, 1, 20, true, 'reckless') ~= nil
+  and L.playerNear(f, { { player = true, ahead = -32, lat = 1.75, v = 23 } }, 2, 1, 20, true, 'reckless') ~= nil
+  and L.playerNear(f, { { player = true, ahead = -10, lat = 0.85, v = 20 } }, 2, 1, 20, true, 'reckless') ~= nil
+  and L.playerNear(f, { { player = true, ahead = -10, lat = -1.75, v = 20 } }, 2, 1, 20, true, 'reckless') ~= nil)
+-- a reckless one passing from far off: the ETK of 2026-12-28 (129 km/h, a car at 91 km/h 92 m ahead)
+local function early(gap, v, my, want) return L.earlyLead(f, { { id = 7, ahead = gap, lat = 1.75, v = v } }, 2, my, want) end
+check('early: 92 m behind one 38 km/h slower', early(92, 25.3, 35.8, 41.7) ~= nil)
+check('early: not when hardly faster, too far off for its speed, past 130 m, or as fast as it wants', early(92, 34, 35.8, 41.7) == nil
+  and early(92, 30, 35.8, 41.7) == nil and early(140, 5, 35.8, 41.7) == nil and early(60, 20, 30, 22) == nil)
+check('early: one in the other lane is nobody', L.earlyLead(f, { { ahead = 80, lat = -1.75, v = 10 } }, 2, 30, 41) == nil)
+local slow = { id = 7, ahead = 90, lat = 1.75, v = 25 }
+check('early free: the other lane empty, or the one there past the slow one, or a good deal faster',
+  L.earlyFree(f, { slow }, 1, slow, 90, 35) and L.earlyFree(f, { slow, { ahead = 125, lat = -1.75, v = 20 } }, 1, slow, 90, 35)
+  and L.earlyFree(f, { slow, { ahead = 80, lat = -1.75, v = 31 } }, 1, slow, 90, 35))
+check('early free: not behind another slow one there', not L.earlyFree(f, { slow, { ahead = 80, lat = -1.75, v = 28 } }, 1, slow, 90, 35))
+-- a bend: the car 100 m ahead 3.5 m to the left in the straight frame is in the same lane of a road bending left
+local bent, far = L.unbend({ { id = 1, ahead = -20, lat = 1.75 }, { id = 2, ahead = 100, lat = -1.75, v = 9 }, { id = 3, ahead = 170, lat = 0 } },
+  { { 20, 0 }, { 60, -1 }, { 140, -6 } })
+check('unbend: behind as it was, ahead put in its lane, past the known road left out', #bent == 2 and bent[1].lat == 1.75
+  and math.abs(bent[2].lat - 1.75) < 1e-9 and bent[2].v == 9 and bent[2].id == 2 and far == 140, bent[2] and bent[2].lat)
 -- turn signals
 check('signal side: left for a shift left, none for a small correction', L.signalSide(-3.5) == 'left'
   and L.signalSide(3.5) == 'right' and L.signalSide(0.5) == nil and L.signalSide(-0.9) == nil)
 check('signal time: the move (4 s) and a second after; at most 8 s', math.abs(L.signalFor(25) - 5) < 0.01
   and L.signalFor(2) == L.SIGNAL_MAX_S)
-check('signal lead: calm longest, reckless none', L.signalLead('calm') > L.signalLead('normal') and L.signalLead('reckless') == 0)
+check('signal lead: calm longest, reckless shortest', L.signalLead('calm') > L.signalLead('normal') and L.signalLead('normal') > L.signalLead('reckless') and L.signalLead('reckless') > 0)
 -- pushed from behind
 check('pusher: 12 m behind in its lane keeping up', L.pusher(f, { { id = 5, ahead = -12, lat = 1.75, v = 25 } }, 2, 25) ~= nil)
 check('pusher: 1 s gap at 30 m/s counts (28 m)', L.pusher(f, { { ahead = -28, lat = 1.75, v = 30 } }, 2, 30) ~= nil)
@@ -265,6 +291,27 @@ do
   check('yield cue: player standing, no', L.playerBehindIn(g, pl(-1.75, -30, 0), 1, 90, false) == nil)
   check('yield cue: left-hand traffic, the right lane is the inner one', L.playerBehindIn(g, pl(1.75), 2, 90, true) ~= nil
     and L.playerBehindIn(g, pl(-1.75), 1, 90, true) == nil)
+end
+
+-- the turn or exit ahead on its route, and no weaving
+do
+  local f = L.frame('+++', 0, 5.4)                                  -- (three lanes of 3.6 m, in the middle one)
+  check('turn: as told, less the way driven since', (function() local s, d = L.turnNow({ side = 1, dist = 400, at = 10 }, 12, 30) return s == 1 and d == 340 end)())
+  check('turn: none, the route known free', (function() local s, d = L.turnNow({ side = 0, look = 300, at = 10 }, 11, 30) return s == 0 and d == 270 end)())
+  check('turn: an old word counts for nothing', L.turnNow({ side = 1, dist = 400, at = 10 }, 15, 30) == nil and L.turnNow(nil, 1, 1) == nil)
+  check('turn lane: a right exit, the lane to the right', L.turnStep(f, 1, 300, 30) == 3 and L.turnStep(f, -1, 300, 30) == 1)
+  check('turn lane: not yet, too late, none', L.turnStep(f, 1, 500, 30) == nil and L.turnStep(f, 1, 90, 30) == nil and L.turnStep(f, 0, 300, 30) == nil)
+  check('turn lane: there already', L.turnStep(L.frame('+++', 3.6, 5.4), 1, 300, 30) == nil)
+  check('turn: no move away from it', L.turnBars(2, 1, 1, 500, 30) and not L.turnBars(2, 3, 1, 500, 30) and not L.turnBars(2, 1, 1, 900, 30)
+    and not L.turnBars(2, 1, 0, 100, 30) and not L.turnBars(2, 1, nil, nil, 30))
+  local slow = { { id = 1, ahead = 150, lat = 3.6, v = 22 } }
+  check('back in: not behind a slower one it would soon catch up with', L.catchUp(f, slow, 3, 36) ~= nil)
+  check('back in: that one hardly slower, or in another lane', L.catchUp(f, slow, 3, 23) == nil and L.catchUp(f, slow, 2, 36) == nil)
+  check('no move straight back', L.justLeft({ from = 1, at = 10 }, 1, 15, 'normal') and not L.justLeft({ from = 1, at = 10 }, 1, 21, 'normal')
+    and not L.justLeft({ from = 1, at = 10 }, 3, 15, 'normal') and not L.justLeft(nil, 1, 15, 'normal'))
+  check('go: lane free / one alongside / one just behind (a reckless one cuts in)', L.goAhead(f, {}, 3, 30, 'normal')
+    and not L.goAhead(f, { { ahead = 2, lat = 3.6, v = 30 } }, 3, 30, 'reckless')
+    and not L.goAhead(f, { { ahead = -16, lat = 3.6, v = 28 } }, 3, 30, 'normal') and L.goAhead(f, { { ahead = -16, lat = 3.6, v = 28 } }, 3, 30, 'reckless'))
 end
 
 print(string.format('%d passed, %d failed', passed, failed))

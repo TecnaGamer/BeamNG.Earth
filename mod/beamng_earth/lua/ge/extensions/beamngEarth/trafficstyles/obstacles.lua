@@ -107,7 +107,8 @@ function O.long(shape)
   for _, w in ipairs(O.LONG) do if s:find(w, 1, true) then return true end end
   return false
 end
-function O.kind(item, near, objName)
+function O.kind(item, near, objName, offEarth)
+  if offEarth then return 'drawn' end
   if type(objName) == 'string' and objName:find('^TerrainBlock') then return 'ground' end
   if not item and near and O.long(near.shape) then return 'tree' end
   if not item then return 'unseen' end
@@ -163,6 +164,44 @@ function O.inPath(hx, hy, cx, cy, dx, dy, segs)
   if not (lh and lc) or ah < O.PATH_ALIGN_COS or ac < O.PATH_ALIGN_COS then return false end
   local diff = math.abs(lh - lc)
   return diff <= O.PATH_HALF_M, diff
+end
+
+-- Would the car touch it? A thing drawn at the road's edge (a guard rail, a jersey barrier, a lamp) within PATH_HALF_M of
+-- the car's line but past its side: cars were stopped for 20 s beside things others drove past 1.1-1.8 m off (the logs of
+-- 2026-12-16 to 22). So a hit farther across than half the car's width (halfWidth) is in its way only if a ray along the
+-- road there, at the car's own place across it, meets something (the caller casts them: SWEEP_*, wayAt). Not for the
+-- ground ('ground': PATH_HALF_M as it was, a car did hit it 1.5 m off its line).
+O.SIDE_PAD_M = 0.1
+O.SWEEP_BACK_M = 6         -- the sweep from this far short of the hit ...
+O.SWEEP_PAST_M = 2         -- ... to this far past it
+function O.halfWidth(width)
+  return math.max(0.9, math.min(1.4, (tonumber(width) or 1.9) * 0.5)) + O.SIDE_PAD_M
+end
+
+-- Pure: the car's way at the hit: on the road's segment there, SWEEP_BACK_M short of the hit, as far across as the car
+-- is now -> x, y, the way's direction ux, uy | nil
+function O.wayAt(hx, hy, cx, cy, dx, dy, segs)
+  local sh, sc = nearestSeg(hx, hy, segs), nearestSeg(cx, cy, segs)
+  if not (sh and sc) then return nil end
+  local lat = segLat(cx, cy, sc, dx, dy)
+  local ux, uy = sh[3] - sh[1], sh[4] - sh[2]
+  local l = math.sqrt(ux * ux + uy * uy)
+  if not lat or l < 0.1 then return nil end
+  ux, uy = ux / l, uy / l
+  if ux * dx + uy * dy < 0 then ux, uy = -ux, -uy end
+  local along = (hx - sh[1]) * ux + (hy - sh[2]) * uy - O.SWEEP_BACK_M
+  return sh[1] + ux * along + uy * lat, sh[2] + uy * along - ux * lat, ux, uy
+end
+
+-- Off BeamNG.Earth every thing hit is one drawn there ('drawn'): no trees of its Forests that are gone but still solid,
+-- and nothing of BeamNG.Earth's to look them up in. A map's guard rails stand right at the road graph's edge: on East
+-- Coast USA each was taken for an invisible obstacle on the road and the traffic stopped for 20 s at a bend, a queue
+-- behind it (in game 2026-12-23). Pure: is a hit on the road itself, between its edges (no pad)?
+function O.betweenEdges(px, py, segs)
+  for _, s in ipairs(segs or {}) do
+    if O.segDist(px, py, s[1], s[2], s[3], s[4]) <= (s[5] or 0) then return true end
+  end
+  return false
 end
 
 -- Pure: what a car does about an obstacle dist m ahead at v m/s: 'away' (put elsewhere: the player does not see it),
@@ -281,6 +320,44 @@ function O.pitEdge(samples)
     if a.z - b.z >= O.PIT_DROP_M then return i - 1, a.z - b.z end
   end
   return nil
+end
+
+-- Far from the player it is no pit but the end of what is loaded (2026-12-30, on the M-12: from about 300 m on there was
+-- no ground at all yet; the traffic braked to a stop on the empty motorway before it). EDGE_M from him and on a car drives
+-- on, and is put elsewhere just before it gets there (EDGE_S, two looks).
+O.EDGE_M = 250
+O.EDGE_S = 1.2
+O.EDGE_PAD_M = 8
+-- Pure: a pit's edge dist m ahead of a car at v m/s, away m from the player -> is it the end of what is loaded, is the
+-- car to be put elsewhere now
+function O.worldEdge(dist, v, away)
+  if (away or 0) < O.EDGE_M then return false, false end
+  return true, dist <= (tonumber(v) or 0) * O.EDGE_S + O.EDGE_PAD_M
+end
+
+-- No ground at all is a pit, or the end of what is loaded, only once it was missing there for PIT_SURE_S: while the roads
+-- are rebuilt it is gone for 0.5-1.5 s (24 times in 40 min on the M-12, each time back again), and each time a car braked
+-- for it, by up to 50 km/h; those that drove on over it did not fall in.
+O.PIT_SURE_S = 2
+O.PIT_AGAIN_S = 1.2       -- not seen missing for this long: there again
+O.PIT_SAME_M = 12
+-- Is the ground at (x, y) missing for long enough? missing: { { x, y, t = since, last } }, kept here
+function O.missingLong(missing, x, y, now)
+  local found
+  for i = #missing, 1, -1 do
+    local p = missing[i]
+    if now - p.last > O.PIT_AGAIN_S then
+      table.remove(missing, i)
+    elseif not found and (p.x - x) ^ 2 + (p.y - y) ^ 2 < O.PIT_SAME_M ^ 2 then
+      found = p
+    end
+  end
+  if not found then
+    found = { x = x, y = y, t = now }
+    missing[#missing + 1] = found
+  end
+  found.last = now
+  return now - found.t >= O.PIT_SURE_S
 end
 
 -- Pure: is (x, y) within SAME_M of one of probes [{x, y}]?
@@ -402,9 +479,9 @@ function O.queuedBehind(bx, by, list)
   return n
 end
 
--- (with it the turn lanes: lua/vehicle/extensions/beamngEarth/trafficstyles/turnLanes.lua, the lane for the turn ahead)
-O.REV_LOAD = ' extensions.load("beamngEarth_trafficstyles_revGuard") extensions.load("beamngEarth_trafficstyles_turnLanes")'
-O.REV_UNLOAD = 'extensions.unload("beamngEarth_trafficstyles_revGuard") extensions.unload("beamngEarth_trafficstyles_turnLanes")'
+-- (with it the turn lanes: lua/vehicle/extensions/beamngEarth/trafficstyles/turnLanes.lua, the lane for the turn ahead; turnSignals.lua, the turn signals)
+O.REV_LOAD = ' extensions.load("beamngEarth_trafficstyles_revGuard") extensions.load("beamngEarth_trafficstyles_turnLanes") extensions.load("beamngEarth_trafficstyles_turnSignals")'
+O.REV_UNLOAD = 'extensions.unload("beamngEarth_trafficstyles_revGuard") extensions.unload("beamngEarth_trafficstyles_turnSignals") extensions.unload("beamngEarth_trafficstyles_turnLanes")'
 O.REV_FRONT = 'if beamngEarth_trafficstyles_revGuard then beamngEarth_trafficstyles_revGuard.front() end'
 O.REV_RESEND_S = 30
 O.REV_FRONT_S = 4
