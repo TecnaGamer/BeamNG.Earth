@@ -2837,16 +2837,7 @@ def confirm_beammp(dd, user_dir, ask=None, approvals=None):
 def allow_addon(name, dd=None):
     """--allow-addon OWNER/NAME: the player's permission to run that GitHub repository's add-on program, kept as a Yes in
     the window outside the game is (apppaths.Approvals)."""
-    key = apppaths.addon_key(name.strip())
-    if key is None:
-        say(f"  --allow-addon: {name!r} is not a GitHub repository (OWNER/NAME)")
-        return
-    try:
-        apppaths.Approvals(dd or data_dir(), run=os.getpid()).allow(key)
-    except OSError as e:
-        say(f"  --allow-addon: could not be saved ({e})")
-        return
-    say(f"  Add-on program from github.com/{name.strip()}: allowed to run (kept for the next starts)")
+    return apppaths._permission().app_allow_addon(name, dd, data_dir, apppaths.Approvals, os.getpid, say)
 
 
 def beammp_up(user_dir, build, args, launch=None):

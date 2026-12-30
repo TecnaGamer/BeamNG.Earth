@@ -60,6 +60,8 @@ pub fn steam_library(normalized: &Path) -> bool {
         .any(|p| p.as_os_str().eq_ignore_ascii_case("steamapps"))
 }
 
+pub mod permission;
+
 pub fn launch_mode(raw: &str) -> Option<&'static str> {
     match raw {
         "steam" => Some("steam"),

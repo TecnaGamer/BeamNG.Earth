@@ -482,12 +482,13 @@ def confirm(title, text, yes, no, run=None):
     return "none"
 
 
-_REPO = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[A-Za-z0-9._-]{1,100}")     # (addons._REPO)
+def _permission():
+    return launcher_kernel("APP_PERMISSION_ABI", "program permissions")
 
 
 def addon_key(repo):
     """The Approvals key of a GitHub repository's program (owner/name, any case), or None when it is not one."""
-    return f"addon:{repo.lower()}" if isinstance(repo, str) and _REPO.fullmatch(repo) and ".." not in repo else None
+    return _permission().app_addon_key(repo)
 
 
 ASK_BEAMMP = ("The game wants BeamNG.Earth to use this program as your BeamMP launcher, and to run it at every start:"
@@ -495,20 +496,11 @@ ASK_BEAMMP = ("The game wants BeamNG.Earth to use this program as your BeamMP la
 ASK_CACHE = ("The game wants BeamNG.Earth to keep its downloads in this folder from the next start:"
              "\n\n{path}\n\nOnly allow it if you typed this yourself.")
 WAITING = "Waiting for your answer: BeamNG.Earth has opened a window outside the game (Alt+Tab)."
-_REFUSED = "Not allowed. To be asked again, close BeamNG.Earth and start it again."
-_ANSWERS = {
-    "no": _REFUSED, "limit": _REFUSED,
-    "timeout": "No answer in the window outside the game. Press the button again to be asked once more.",
-    "busy": "Another question from BeamNG.Earth is already open outside the game. Answer that one first.",
-    "unsaved": "Your answer could not be saved (is the disk full?).",
-    "removed": "Remove was pressed in the meantime: nothing was allowed or started.",
-    "none": "This needs your permission outside the game, and no window can be shown here. On a Steam Deck, start "
-            "BeamNG.Earth once in Desktop Mode and press the button there. Otherwise start it once with {option}."}
 
 
 def answer_text(answer, option):
     """What the game shows for an answer of Approvals.ask other than "yes"; option: the app's own option for it."""
-    return _ANSWERS.get(answer, _REFUSED).format(option=option)
+    return _permission().app_answer_text(answer, option)
 
 
 _window = threading.Lock()          # one question at a time

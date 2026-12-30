@@ -73,6 +73,8 @@ fn app_path_problem(py: Python<'_>, path: &Bound<'_, PyString>) -> PyResult<Opti
     Ok(relative.then(|| core::drive_message(path)))
 }
 
+mod permission;
+
 #[pyfunction]
 fn app_game_folder(py: Python<'_>, path: PathBuf, windows: bool) -> Option<std::ffi::OsString> {
     py.detach(|| core::game_folder(&path, windows))
@@ -257,6 +259,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(app_confirm_answer, m)?)?;
     m.add_function(wrap_pyfunction!(app_path_reset, m)?)?;
     m.add_function(wrap_pyfunction!(app_path_problem, m)?)?;
+    permission::register(m)?;
     m.add_function(wrap_pyfunction!(app_game_folder, m)?)?;
     m.add_function(wrap_pyfunction!(app_steam_library, m)?)?;
     m.add_function(wrap_pyfunction!(app_launch_mode, m)?)?;
