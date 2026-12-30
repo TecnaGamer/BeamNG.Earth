@@ -116,7 +116,7 @@ def _visibility():
 
 def require_rays():
     native = _visibility()
-    fast.require(738, "far visibility rays")
+    fast.require(743, "far visibility rays")
     fast.require_abi("FAR_RAYS_ABI", 1, "far visibility rays")
     if not callable(getattr(native, "far_pvs_misses", None)):
         raise fast.NativeMissing(f"Missing far visibility rays kernel. {fast.REBUILD}")

@@ -12,13 +12,9 @@
 mod camera;
 mod camera_api;
 pub mod prepare;
-use crate::dm::Dm;
 
 mod bridge;
 pub use bridge::far_pvs;
-use numpy::PyReadonlyArray2;
-use pyo3::exceptions::PyValueError;
-use pyo3::prelude::*;
 
 // Adapt the original interleaved test fixtures to the same native trace.
 #[cfg(test)]

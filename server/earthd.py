@@ -13528,7 +13528,7 @@ class Connection:
         return self.clouds_on
 
     def on_pose(self, msg):
-        fast.require(738, "pose flow")
+        fast.require(743, "pose flow")
         posehost.apply(self, msg, sys.modules[__name__])
 
     def wet_packs_due(self):

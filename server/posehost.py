@@ -12,7 +12,7 @@ _Motion = namedtuple("_Motion", "vx vy teleport_pending")
 
 
 def require():
-    fast.require(738, "pose flow")
+    fast.require(743, "pose flow")
     fast.require_abi("POSE_FLOW_ABI", 1, "pose flow")
     for name in ("motion", "hold", "behind", "check", "priority", "moving", "release", "map", "zoom",
                  "pause", "ready", "visible", "camera", "eye", "foci"):

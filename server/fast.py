@@ -109,7 +109,8 @@ MIN_VERSION = 743 # (743: the private cliff assets, the provisional terrain and 
 # FAR_RESTORE_ABI 1 (PR #2438: farrestore.py waits and reads, FarRestorePlan decides), FAR_DELTA_ABI 1 (PR #2441:
 # far_group_deltas_f32), FAR_SIGHT_ABI 1 (PR #2442: far_horizon_distance, _extent and _radius), FAR_PUMP_ABI 1 (PR #2447:
 # earthd.py's _pump_far is FarState.pump); PRs #2448 and #2446 (cut_ground, the same bytes) have no new name; farpvs.py:
-# FAR_SIZING_ABI 1 (PR #2456: far_pvs_region_top) and FAR_CAMERA_ABI 1 (PR #2457: far_pvs_region, far_pvs_class, far_pvs_ppr).
+# FAR_SIZING_ABI 1 (PR #2456: far_pvs_region_top) and FAR_CAMERA_ABI 1 (PR #2457: far_pvs_region, far_pvs_class, far_pvs_ppr),
+# FAR_RAYS_ABI 1 (PR #2455: far_pvs_misses); posehost.py: POSE_FLOW_ABI 1 (PR #2454: pose_motion and its siblings).
 # The mod's bridge decks (deckspans.py):
 # BRIDGE_STEPS_ABI 1 (PR #2452), DECK_SPANS_ABI 1 (PR #2450) and BRIDGE_LANE_ABI 1 (PR #2449).
 # 717 (the lanes of 2026-12-28 together; none of their own numbers was released): roadsys prof.rs QP_FORMAT 17 (PR #2137: no road dug under the sea; HEIGHTS_KERNEL / SURFACE_KERNEL / POOL_KERNEL / CEIL_KERNEL 717, BNE_ROADSYS 28); survey_relief (relief.rs, SURVEY_RELIEF_ABI 1, earthd.survey_q) and demsample.rs' kept buffers (the same samples);
