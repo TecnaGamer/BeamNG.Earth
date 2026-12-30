@@ -535,8 +535,7 @@ def taskkill_tree(pid, timeout=10):
     or timed out, whatever the cleanup then did (round 17, Codex r259w P3-1: the killed taskkill's own code read as
     completion and the caller waited 15 s / 10 s more for a target taskkill never stopped)."""
     import apppaths
-    native = apppaths.launcher_kernel("LIFETIME_ABI", "launcher process lifetime")
-    return native.life_taskkill_tree(subprocess, subprocess.Popen, pid, timeout)
+    return apppaths.taskkill_tree(pid, timeout, subprocess.Popen)
 
 
 def stop(proc):

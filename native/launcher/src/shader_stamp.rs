@@ -749,39 +749,60 @@ pub fn forget(user: &Path) -> io::Result<()> {
     }
 }
 
-/// Just before the spawn: is the store proven, and what the end is compared with. alone: no other game runs now. Its
-/// error is no answer but the caller's own (the player stopped the app): it goes on. Only the stamp is deleted here: a
-/// start that fails leaves the store as it was, for the game started by Steam instead.
-pub fn begin<E>(
-    i: &Inputs,
-    alone: impl FnOnce() -> Result<bool, E>,
-    limits: Limits,
-) -> Result<Start, E> {
-    let flag = |why: String| {
-        Ok(Start {
-            proven: false,
-            why,
-            record: None,
-        })
-    };
+/// Observations taken before asking whether another game runs. Hold on to
+/// the directory itself, even if its name is replaced during the query.
+pub struct Pending {
+    place: Place,
+    stamp: io::Result<Vec<u8>>,
+    digest: io::Result<[u8; 32]>,
+    logs: [io::Result<Option<String>>; 2],
+}
+
+/// Err gives the reason to pass the flag without querying processes.
+pub fn prepare(i: &Inputs, limits: Limits) -> Result<Pending, String> {
     // (first of all: nothing is touched in a folder the game does not use)
     let place = game_uses(i).and_then(|_| Place::open(&i.user, true));
     let place = match place.and_then(|p| p.state(STORE).and(p.state(STAMP)).map(|_| p)) {
-        Err(e) => return flag(format!("the shader store's place cannot be used ({e})")),
+        Err(e) => return Err(format!("the shader store's place cannot be used ({e})")),
         Ok(place) => place,
     };
     let stamp = place
         .open_file(STAMP)
         .and_then(|f| read_all(f, "the record", STAMP_MAX, Instant::now() + limits.time));
     if let Err(e) = place.delete(STAMP) {
-        return flag(format!("the last start's record cannot be removed ({e})"));
+        return Err(format!("the last start's record cannot be removed ({e})"));
     }
     let digest = digest(i, limits);
     // (the logs first: a game that begins its own after this line shows at the end, one that had begun it and still runs is
     // seen by the question. Asked after the walk, which can take seconds, and before the store is looked at: what a game
     // that ended meanwhile wrote shows as a change)
     let logs = [LOG, PREVIOUS_LOG].map(|name| header(&i.user.join(name)));
-    if !alone()? {
+    Ok(Pending {
+        place,
+        stamp,
+        digest,
+        logs,
+    })
+}
+
+/// Resume with the original inputs and a fresh process observation. An
+/// early rejection needs no observation and ignores the answer.
+pub fn finish(i: &Inputs, pending: Result<Pending, String>, alone: bool) -> Start {
+    let flag = |why: String| Start {
+        proven: false,
+        why,
+        record: None,
+    };
+    let Pending {
+        place,
+        stamp,
+        digest,
+        logs,
+    } = match pending {
+        Ok(p) => p,
+        Err(why) => return flag(why),
+    };
+    if !alone {
         return flag("another game seems to be running".into());
     }
     let look = || -> io::Result<_> {
@@ -807,7 +828,7 @@ pub fn begin<E>(
             Err(e) => return flag(format!("the shader store's place cannot be used ({e})")),
         }
     }
-    Ok(Start {
+    Start {
         proven: why.is_none(),
         why: why
             .unwrap_or("nothing that feeds the game's shader store changed since the last start that ended well")
@@ -819,7 +840,20 @@ pub fn begin<E>(
             place,
             proven: why.is_none(),
         }),
-    })
+    }
+}
+
+/// Just before the spawn: is the store proven, and what the end is compared with. alone: no other game runs now. Its
+/// error is no answer but the caller's own (the player stopped the app): it goes on. Only the stamp is deleted here: a
+/// start that fails leaves the store as it was, for the game started by Steam instead.
+pub fn begin<E>(
+    i: &Inputs,
+    alone: impl FnOnce() -> Result<bool, E>,
+    limits: Limits,
+) -> Result<Start, E> {
+    let pending = prepare(i, limits);
+    let answer = pending.is_ok() && alone()?;
+    Ok(finish(i, pending, answer))
 }
 
 impl Record {

@@ -1,7 +1,5 @@
 """Standalone Interstate/US shields in the existing optional sign stream."""
 import numpy as np
-import dmath
-import dnp
 import exitsigns as signs
 import signroads
 import roads
@@ -11,31 +9,29 @@ import highwayroutes
 QUERY_MARGIN = 100.
 
 
-def panel_layout(extra):
-    sizes=[]
+def _native():
+    import fast
+    fast.require(742, 'route markers')
+    fast.require_abi('ROUTE_MARKER_ABI', 1, 'route markers')
+    return fast._ef
+
+
+def _layout(extra):
+    rows = []
     for route in extra['routes']:
-        route=highwayroutes.current_panel(route)
-        template=highwayroutes.registry()['templates'].get(route.get('template'),{})
-        aspect=template.get('aspect',1.)
-        sizes.append((max(1.,aspect),max(1.,1/aspect)) if route['kind']=='state' or template.get('image') else (1.,1.13))
-    total=sum(w for w,h in sizes)+.15*max(0,len(sizes)-1)
-    cursor=-total/2
-    layout=[]
-    for w,h in sizes:
-        layout.append((cursor+w/2,w,h));cursor+=w+.15
-    return layout,total
+        panel = highwayroutes.current_panel(route)
+        template = highwayroutes.registry()['templates'].get(panel.get('template'), {})
+        rows.append((panel['kind'] == 'state' or bool(template.get('image')), template.get('aspect', 1.),
+                     bool(panel.get('direction')), bool(panel.get('modifier') and template.get('modifier_plaque', True))))
+    return _native().marker_layout(rows)
+
+
+def panel_layout(extra):
+    return _layout(extra)[:2]
 
 
 def dimensions(extra):
-    layout,total=panel_layout(extra)
-    top=0.
-    for route,(_,_,height) in zip(extra['routes'],layout):
-        route=highwayroutes.current_panel(route)
-        template=highwayroutes.registry()['templates'].get(route.get('template'),{})
-        direction_bottom=max(1.18,height+.05)
-        top=max(top,height,direction_bottom+.36 if route.get('direction') else 0.,
-                direction_bottom+.70 if route.get('modifier') and template.get('modifier_plaque',True) else 0.)
-    return max(1.05,total),top+.04
+    return _layout(extra)[2:]
 
 
 def source_pavements(frame, obj, context, left_hand=False):
@@ -45,17 +41,15 @@ def source_pavements(frame, obj, context, left_hand=False):
 def place(frame, obj, pavements, box, elev, chunks=(), left_hand=False, obstacles=None):
     extra = obj['roadside']
     point = signs._xy(frame, [[obj['lon'], obj['lat']]])[0]
-    x0, y0, x1, y1 = box
-    if not (x0-QUERY_MARGIN <= point[0] < x1+QUERY_MARGIN and y0-QUERY_MARGIN <= point[1] < y1+QUERY_MARGIN):
+    native = _native()
+    if not native.marker_query(point, tuple(box), QUERY_MARGIN):
         return None
     polygons = signs._outlines(pavements)
-    walks=[]
-    for _,sp,line,width in pavements:
-        for side in getattr(sp,'sides',()):
-            cross=signroads.cross(line)*side
-            inner=line[:,:2]+cross*width/2
-            outer=line[:,:2]+cross*(width/2+sp.walk+1.)
-            walks.append(np.vstack([inner,outer[::-1],inner[:1]]))
+    walks = []
+    for _, sp, line, width in pavements:
+        for side in getattr(sp, 'sides', ()):
+            poly = native.marker_walk(line[:, :2].tolist(), signroads.cross(line).tolist(), side, width, sp.walk)
+            walks.append(np.asarray(poly, float))
     if walks:
         polygons=signroads.Outlines([*polygons,*walks])
     approach = signs._xy(frame, extra['approach'])
@@ -63,7 +57,7 @@ def place(frame, obj, pavements, box, elev, chunks=(), left_hand=False, obstacle
     if source_near is None:
         return None
     direction = source_near[7]
-    choices = []
+    choices, projections = [], []
     for row in pavements:
         fid, sp, line, width = row
         if sp.link:
@@ -72,49 +66,48 @@ def place(frame, obj, pavements, box, elev, chunks=(), left_hand=False, obstacle
         if wid is not None and wid != extra['main_id']:
             continue
         near = signs._nearest(point, [row])
-        if near is None or near[0] > 30:
-            continue
-        travel = near[7]*(sp.dir or 1) if sp.oneway else signs._travel(near, direction)
-        if dnp.matmul(travel, direction) >= .8:
-            choices.append((near[0], str(fid), near, travel, width))
-    if not choices:
+        if near is not None:
+            choices.append((near[0], str(fid), near[7], (sp.dir or 1) if sp.oneway else None))
+            projections.append((near, width))
+    match = native.marker_road(direction, choices, bool(left_hand))
+    if match is None:
         return None
-    _, _, near, travel, width = min(choices, key=lambda v: (v[0], v[1]))
+    index, travel, right = match
+    near, width = projections[index]
     # Suppress a station beside any crossing or driveway rather than moving it
     # into a corner. Same-axis continuation segments are harmless.
     for row in pavements:
         if signs._way_id(row[0]) == extra['main_id']:
             continue
         other = signs._nearest(near[6], [row])
-        if other is not None and other[0] < 30. and abs(dnp.matmul(other[7],travel)) < .85:
+        if other is not None and native.marker_crossing(other[0], other[7], travel):
             return None
     if signs._on_deck(near[6], chunks, 2.):
         return None
-    right = np.array([travel[1], -travel[0]])*(-1 if left_hand else 1)
     cross = signroads.cross(near[3])
     k, t = near[4:6]
-    edge = abs(dnp.matmul(cross[k]*(1-t)+cross[k+1]*t, right))*width/2
-    w, h = dimensions(extra)
-    centre = None
-    # Entire panel and both supports beyond all generated paved surfaces.
-    candidates = ([point] if extra.get('mapped_position') else
-                  [near[6]+right*offset for offset in np.arange(edge+w/2+3., edge+w/2+13., 1.)])
-    for candidate in candidates:
-        if (signs._clear(candidate, w/2+.35, polygons) and not signs._on_deck(candidate, chunks, w/2+1)
-                and (obstacles is None or obstacles.clear(candidate,w/2+.5))):
-            centre = candidate
+    panels, _, w, h = _layout(extra)
+    mapped = point if extra.get('mapped_position') else None
+    candidates, (paved, deck, obstacle) = native.marker_sites(near[6], right, cross[k:k+2], t, width, w, mapped)
+    # Keep short-circuit order and all host queries outside the native planner.
+    for position in candidates:
+        centre = np.asarray(position, float)
+        if (signs._clear(centre, paved, polygons) and not signs._on_deck(centre, chunks, deck)
+                and (obstacles is None or obstacles.clear(centre, obstacle))):
             break
-    if centre is None or not roads.box_owns(box, centre[0], centre[1]):
+    else:
         return None
-    z = signs._ground_z(frame, elev, centre)
-    offsets = [y for y,_,_ in panel_layout(extra)[0]]
-    bases = [signs._ground_z(frame, elev, centre+right*off)-z for off in offsets]
-    road_z = signs._ground_z(frame, elev, near[6])-z
-    ground = [signs._ground_z(frame,elev,centre+right*off)-z for off in (-w/2,w/2)]
-    if not np.isfinite([z,road_z,*bases,*ground]).all() or abs(ground[1]-ground[0])>w*.6:
+    if not roads.box_owns(box, centre[0], centre[1]):
         return None
-    return dict(extra, id=obj['id'], centre=[*centre, z], travel=travel.tolist(), width=w, height=h,
-                bottom=max(1.75+max(bases+ground), road_z+1.6), bases=bases, posts=offsets)
+    offsets = [y for y, _, _ in panels]
+    points = native.marker_samples(centre, right, near[6], w, offsets)
+    ground = [signs._ground_z(frame, elev, p) for p in points]
+    heights = native.marker_heights(w, ground)
+    if heights is None:
+        return None
+    bottom, bases = heights
+    return dict(extra, id=obj['id'], centre=[*centre, ground[0]], travel=travel, width=w, height=h,
+                bottom=bottom, bases=bases, posts=offsets)
 
 
 class Mesh(throughsigns.Mesh):
@@ -139,16 +132,11 @@ class Mesh(throughsigns.Mesh):
             # One front, with a metal backing added by route_panel.
             ring=self.outline(w,b,h,.06,offset=y)
             profile=routefaces.contour(route.get('template')) if not route.get('modifier') or route.get('modifier') in template.get('modifiers',()) else None
-            if profile is not None:
-                ring=profile[0]*[w,h]+[y,b]
-                triangles=profile[1]
-            else:
-                triangles=[(0,i,i+1) for i in range(1,len(ring)-1)]
-            material=self.materials.index(name)
-            for tri in triangles:
-                points=ring[list(tri)]
-                self.triangle([(.067,*p) for p in points],material)
-                self.uv[-3:]=[((float(p[0])-y)/w+.5,(float(p[1])-b)/h) for p in points]
+            ring, triangles = profile if profile is not None else (ring, None)
+            material = self.materials.index(name)
+            for points, uv in _native().marker_art(ring, y, b, w, h, triangles):
+                self.triangle(points, material)
+                self.uv[-3:] = uv
         else:
             self.white_panel(w,b,h)
             self.guide_text(route.get('network','US:'+route.get('state','')),y,b+h*.76,h*.12,w*.9,black=True)
@@ -161,16 +149,15 @@ class Mesh(throughsigns.Mesh):
     def white_panel(self, width, bottom, height, border=6, fill=1):
         self.rounded(width, bottom, height, .06, .05, 2, back=True, front=False)
         rings = [self.outline(width-2*m, bottom+m, height-2*m, max(.015,.06-m)) for m in (0., .025, .045)]
-        for outer, inner, colour in zip(rings, rings[1:], (fill, border)):
-            for a, b, c, d in zip(outer, np.roll(outer,-1,axis=0), np.roll(inner,-1,axis=0), inner):
-                self.quad([(.05,*a),(.05,*b),(.05,*c),(.05,*d)], colour)
-        inner = rings[-1]
-        for i in range(1,len(inner)-1):
-            self.triangle([(.05,*p) for p in inner[[0,i,i+1]]], fill)
+        border_faces, interior = _native().marker_borders(rings, border, fill)
+        for points, material in border_faces:
+            self.quad(points, material)
+        for points in interior:
+            self.triangle(points, fill)
 
     def support(self, sign):
-        for y, z in zip(sign['posts'], sign['bases']):
-            self.box((-.13,y-.032,z-.15),(-.045,y+.032,sign['bottom']+sign['height']-.08),2)
+        for lo, hi in _native().marker_supports(sign['posts'], sign['bases'], sign['bottom'], sign['height']):
+            self.box(lo, hi, 2)
 
     def route_panel(self, sign):
         b = sign['bottom']
@@ -178,33 +165,33 @@ class Mesh(throughsigns.Mesh):
         for route,(y,width,height) in zip(routes,panel_layout(sign)[0]):
             route=highwayroutes.current_panel(route)
             # Solid back and edge for a standalone shield (existing guide shields were face-only).
-            start = len(self.p)
+            start, first = len(self.p), len(self.t)
             template=highwayroutes.registry()['templates'].get(route.get('template'),{})
             self.route_shield(dict(route,y=y,bottom=b,width=width,height=height))
+            # Triangles are appended in order. Earlier shields cannot reference
+            # these new vertices, so the backing only needs this face's range.
             end = len(self.p)
-            triangles = [tri for tri in self.t if min(tri) >= start and max(tri) < end]
-            shift = -.12*self.face
-            # Only solid face triangles form the backing; lettering is excluded.
-            for tri in triangles:
-                pts = [np.asarray(self.p[i])+self.origin for i in tri]
-                index = len(self.p)
-                self.p.extend([p+shift-self.origin for p in pts[::-1]])
-                self.t.append((index,index+1,index+2)); self.mi.append(2); self.uv.extend([(0.,0.)]*3)
+            points = np.asarray(self.p[start:], float).tolist()
+            back = _native().marker_backing(start, points, self.t[first:], self.origin, self.face)
+            self.p.extend(np.asarray(back, float))
+            self.t.extend((i, i+1, i+2) for i in range(end, end+len(back), 3))
+            self.mi.extend([2]*(len(back)//3))
+            self.uv.extend([(0., 0.)]*len(back))
             anchor = self.centre.copy()
             self.centre = anchor+self.right*y
             direction = route.get('direction')
             modifier = route.get('modifier')
-            direction_bottom=b+max(1.18,height+.05)
+            modifier_bottom, modifier_text, direction_bottom, direction_text = _native().marker_plaques(b, height)
             if modifier and template.get('modifier_plaque',True):
-                self.white_panel(1.,direction_bottom+.40,.30)
-                self.guide_text(modifier,0.,direction_bottom+.46,.16,.9,black=True)
+                self.white_panel(1.,modifier_bottom,.30)
+                self.guide_text(modifier,0.,modifier_text,.16,.9,black=True)
             if direction:
                 if route['kind'] == 'interstate':
                     self.white_panel(1.,direction_bottom,.36,border=1,fill=4)
-                    self.guide_text(direction,0.,direction_bottom+.07,.19,.86)
+                    self.guide_text(direction,0.,direction_text,.19,.86)
                 else:
                     self.white_panel(1.,direction_bottom,.36)
-                    self.guide_text(direction,0.,direction_bottom+.07,.19,.86,black=True)
+                    self.guide_text(direction,0.,direction_text,.19,.86,black=True)
             self.centre = anchor
 
     def object(self, sign):

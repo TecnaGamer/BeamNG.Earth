@@ -67,6 +67,57 @@ class DevPreloadTest(unittest.TestCase):
             time.sleep(0.01)
         self.assertEqual(len(calls["warm"]), 1)
 
+    def test_pick_during_worker_exit_is_drained_even_after_error(self):
+        """A pick made during the worker's last work, or between its last look for one and its going idle, is that
+        worker's too, also when the work before failed (GitHub #2007)."""
+        pick = earthd.Connection.preload_place_dev
+
+        class Gate:
+            """The worker's lock: `before` runs once, just before the lock is taken."""
+            def __init__(self):
+                self.lock, self.before = threading.Lock(), None
+
+            def __enter__(self):
+                before, self.before = self.before, None
+                if before is not None:
+                    before()
+                self.lock.acquire()
+
+            def __exit__(self, *exc):
+                self.lock.release()
+
+        for when in ("at work", "going idle"):
+            for fail in (False, True):
+                with self.subTest(when=when, fail=fail), mock.patch.object(earthd.threading, "Thread") as thread:
+                    conn, calls = dev_fake()
+                    conn._preload_lock = gate = Gate()
+                    fetch = conn.s.dem.prefetch
+
+                    def second():
+                        self.assertTrue(conn._preload["busy"], "the first worker still counts as at work")
+                        pick(conn, {"lat": 3.0, "lon": 4.0})
+
+                    def prefetch(keys):
+                        done = fetch(keys)
+                        if len(calls["dem"]) == 1:
+                            if when == "at work":
+                                second()
+                            else:
+                                gate.before = second
+                            if fail:
+                                raise OSError("first place failed")
+                        return done
+                    conn.s.dem.prefetch = prefetch
+                    pick(conn, {"lat": 1.0, "lon": 2.0})
+                    thread.call_args.kwargs["target"]()
+                    self.assertEqual([keys[0][1:] for keys in calls["dem"]], [(100, 200), (300, 400)])
+                    self.assertEqual(calls["warm"][-1], (3.0, 4.0, 0.0, 0.0))
+                    self.assertFalse(conn._preload["busy"])
+                    self.assertIsNone(conn._preload["next"])
+                    thread.assert_called_once()
+                    pick(conn, {"lat": 5.0, "lon": 6.0})
+                    self.assertEqual(thread.call_count, 2, "idle again: the next pick starts a worker")
+
 
 class ManualExecutor:
     """An executor whose jobs run only when the test says (step): the interleavings are the test's."""
@@ -350,6 +401,63 @@ class PreloaderTest(unittest.TestCase):
     def test_closed_takes_nothing(self):
         self.pl.close()
         self.assertIsNone(self.on_loop(self.pl.request, *NYC, "pick"))
+
+    def test_queued_upgrades_preserve_handles_and_drain_only_the_latest(self):
+        def queue():
+            hover = self.pl.request(*NYC, "hover")
+            self.assertIsNone(self.pl.request(*NYC, "hover"))
+            pick = self.pl.request(*NYC, "pick")
+            self.assertTrue(hover.dead)
+            self.assertIs(self.pl.queued, pick)
+            self.assertIsNone(self.pl.request(*NYC, "hover"))
+            return pick
+        pick = self.on_loop(queue)
+        self.assertIs(self.pl.job, pick)
+        self.run_all()
+        self.assertFalse(pick.dead)
+        self.assertEqual(pick.done, {"dem": 1, "cells": 5, "photos": [512, 2048]})
+        again = self.on_loop(self.pl.request, *NYC, "hover")
+        self.run_all()
+        self.assertEqual(again.done, {})
+        self.assertEqual(self.pl.last, (*NYC, "pick"))
+        self.assertEqual(len(self.s.calls), 5)
+
+    def test_plan_batch_retries_in_order_keeping_near_anchors(self):
+        plans = [(9, FELLS), (10, NYC), (7, FELLS), (4, NYC)]
+        self.pl.plans = plans
+        calls = []
+
+        def publish(add):
+            calls.append(add)
+            return len(calls) > 1
+
+        self.s.set_abandoned = publish
+        self.pl.teleport(*NYC)
+        self.assertIs(self.pl.plans, plans)
+        self.pl.teleport(*NYC)
+        self.assertEqual(self.pl.plans, [plans[1], plans[3]])
+        self.pl.close()
+        self.assertEqual(self.pl.plans, [])
+        self.assertEqual(calls, [[9, 7], [9, 7], [10, 4]])
+
+    def test_strict_distance_boundaries(self):
+        import math
+        self.assertFalse(preload.same((0., 0.), (preload.SAME_DEG, 0.)))
+        self.assertTrue(preload.same((0., 0.), (math.nextafter(preload.SAME_DEG, 0.), 0.)))
+        dy = preload.CANCEL_M / 111320.
+        self.assertFalse(preload.far((dy, 0., "pick"), (0., 0.)))
+        # The first representable step still rounds to exactly 3000 m.
+        dy = math.nextafter(dy, math.inf)
+        self.assertFalse(preload.far((dy, 0.), (0., 0.)))
+        self.assertTrue(preload.far((math.nextafter(dy, math.inf), 0.), (0., 0.)))
+
+    def test_stale_native_queue_is_rejected(self):
+        from unittest.mock import patch
+        import fast
+        with patch.object(fast._ef, "PRELOAD_QUEUE_ABI", 0):
+            for distance in (preload.same, preload.far):    # (the check is at the first native call)
+                with self.assertRaisesRegex(fast.NativeMissing, "PRELOAD_QUEUE_ABI"):
+                    distance(FELLS, NYC)
 
 
 class AbandonedWriterTest(unittest.TestCase):

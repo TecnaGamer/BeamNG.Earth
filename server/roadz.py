@@ -3065,6 +3065,9 @@ class RoadZ:
                     if src == "tlm":        # (Switzerland's cells not to be had now: the next source, BD TOPO at
                         missing = True      # the French border, else the inference)
                         break
+                    if src in DEFERRED:     # (a cell left to the server's prefetch says nothing itself, lines: what
+                        import revisit      # is made without its lidar would be kept)
+                        revisit.fault(lidar=True)
                     return None             # (incomplete: the inference rather than half a source)
                 for kind in kinds:
                     ln = getattr(whole, kind, None) if kind else whole

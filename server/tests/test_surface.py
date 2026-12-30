@@ -25,6 +25,28 @@ LAT, LON = 36.5785, -118.2923
 
 
 class ClassifyTest(unittest.TestCase):
+    def test_steep_bush_and_grass_need_one_classification_and_lazy_climate(self):
+        """New Zealand's bush, steep slopes and snow in one kernel call; the climate map is loaded only for a class that
+        needs it (grass) and a place to look it up; a NaN longitude is outside every box."""
+        import climate
+        mock = unittest.mock
+        native = sf.fast._ef
+        classes = np.array([[10, 10, 10, 70], [10, 10, 10, 70]], np.uint8)
+        lat = np.full(classes.shape, -41.3)
+        lon = np.array([[179.0, 179.01, np.nan, 174.0]] * 2)
+        heights = np.array([[0.0, 1.0, 2.0, 3.0]] * 2)
+        with mock.patch.object(native, "landcover_classify", wraps=native.landcover_classify) as classify, \
+                mock.patch.object(climate, "_load", return_value=np.array([[4]], np.uint8)) as load:
+            got = sf.classify(classes, heights, 1.0, lat, lon)
+            self.assertEqual(got.tolist(), [[sf.BUSH, sf.ROCK, sf.ROCK, sf.SNOW]] * 2)
+            self.assertEqual(classify.call_count, 1)
+            classes[:, 0] = 30
+            sf.classify(classes, heights, 1.0, lat, None)
+            load.assert_not_called()
+            got = sf.classify(classes[:, ::-1], heights * 0.0, 1.0, lat, lon[:, ::-1])
+            self.assertEqual(got[:, -1].tolist(), [sf.DRYGRASS] * 2)
+            load.assert_called_once_with()
+
     def test_classes_map_to_materials(self):
         classes = np.array([[0, 10, 20, 30], [40, 50, 60, 70], [80, 90, 95, 100]], np.uint8)
         idx = sf.classify(classes, np.zeros(classes.shape), 2.0)
@@ -1791,6 +1813,63 @@ class GolfSurfaceTest(unittest.TestCase):
         self.assertTrue(np.array_equal(out[40, 40], expect))
         self.assertTrue(np.array_equal(out[2, 2], [40, 40, 40]))
         self.assertTrue(np.array_equal(rgb[40, 40], [40, 40, 40]))
+
+    def test_mixed_cells_use_one_affine_grid_and_keep_layer_order(self):
+        from unittest import mock
+        lat0, lon0, lat, lon = self.grid()
+        ring = self.ring(lon0, lat0, 5, 25, 5, 25)
+        calls = []
+
+        class Cell:
+            kind = np.array([3, 3, 2], np.uint8)
+
+            def __init__(self, labels):
+                self.attrs = {"class": np.array(labels), "subtype": np.array([" GOLF ", "", "golf"])}
+
+            def __len__(self):
+                return 3
+
+            def parts(self, i):
+                calls.append(self.attrs["class"][i])
+                return [[], [ring, ring]]
+
+        a = Cell(["BUN\u212aER", "green", "tee"])
+        b = Cell([" Tee ", "rough", "bunker"])
+        idx = np.full(lat.shape, sf.GRASS, np.uint8)
+        with mock.patch.object(sf, "grid_affine_coef", wraps=sf.grid_affine_coef) as coef, \
+                mock.patch.object(sf, "_paint", wraps=sf._paint) as paint:
+            painted = sf.paint_golf(idx, lat, lon, [None, a, b])
+        # one grid for the four golf layers together, then one each for the pitches' turf and courts
+        self.assertEqual(paint.call_args_list[0].args[5], tuple(m for _, m in sf.GOLF_LAYERS))
+        self.assertEqual((paint.call_count, coef.call_count), (3, 3))
+        self.assertEqual(calls, ["rough", " Tee ", "green", "BUN\u212aER"])
+        self.assertEqual(painted[15, 15], sf.GOLF_BUNKER)
+        self.assertTrue((idx == sf.GRASS).all())
+        self.assertIs(sf.paint_golf(idx, lat + 1., lon, [a, b]), idx)
+
+    def test_lot_exclusions_and_case_sensitive_plazas(self):
+        from types import SimpleNamespace
+
+        class Lots(SimpleNamespace):
+            def __len__(self):
+                return 6
+
+        attrs = {"class": np.array(["parking", "parking", "plaza", "plaza", "substation", "farmland"]),
+                 "surface": np.array([" GRAVEL ", None, "", "", "", ""], object),
+                 "subtype": np.array(["", "", "pedestrian", "Pedestrian", "", ""])}
+        cell = Lots(attrs=attrs)
+        for select, row in ((sf._parking, 1), (sf._plazas, 2), (sf._yards, 4), (sf._farmland, 5)):
+            mask = select(cell)
+            self.assertEqual(mask.dtype, np.bool_)
+            self.assertEqual(np.flatnonzero(mask).tolist(), [row])
+        del attrs["subtype"]
+        self.assertIsNone(sf._plazas(cell))
+
+    def test_earlier_polygon_extension_requests_rebuild(self):
+        from unittest import mock
+        with mock.patch.object(sf.fast._ef, "SURFACE_POLYGON_ABI", 0):
+            with self.assertRaisesRegex(sf.fast.NativeMissing, "SURFACE_POLYGON_ABI 1: rebuild"):
+                sf._golf_rings([], sf.GOLF_GREEN_CLASSES)
 
 
 class RasterSampleTest(unittest.TestCase):
