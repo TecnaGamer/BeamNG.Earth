@@ -1254,11 +1254,12 @@ end
 -- Mercedes sat behind a Renault crawling to a stop with nothing in the log to say why (in game 2026-12-05 23:47).
 local WAIT_SHARE, WAIT_S = 0.6, 6
 local function passWait(id, c, why, extra)
-  if not (st.log and c.slowLeadSince and clock - c.slowLeadSince >= WAIT_S) then return end
+  local since = c.slowLeadSince or (c.d.style == 'reckless' and c.heldSince) or nil     -- (a reckless one: any car holding it)
+  if not (st.log and since and clock - since >= WAIT_S) then return end
   if clock - (c.passWaitAt or -1e9) < 8 then return end
   c.passWaitAt = clock
   local e = extra or {}
-  e.why, e.sty, e.heldS = why, c.d.style, math.floor(clock - c.slowLeadSince)
+  e.why, e.sty, e.heldS = why, c.d.style, math.floor(clock - since)
   pcall(LOG.note, id, 'passWait', e)
 end
 
@@ -1348,6 +1349,7 @@ function M._goMove(id, v, c, f, tr, to, mt)
   c.sigPend = nil
   c.moving = { from = f.idx, to = to, untilT = clock + LN.MOVE_S, at = clock, plan = LN.center(f, to), planAt = clock }
   c.keepCheck = { at = clock + LN.checkAfter(myV), from = f.idx, to = to, lat = f.lat, kind = mt.why == 'keep' and 'keep' or 'pass' }
+  c.lastMove = { from = f.idx, to = to, at = clock }
   if mt.why == 'pass' or mt.why == 'stopped' then
     c.laneCd = clock + LN.MULTI_PASS_COOLDOWN_S
     c.heldSince, c.slowSince = nil, nil
@@ -1458,6 +1460,38 @@ local function oncomingPlan(c, f, others, tr, nodes, leftHand, limit, myV, lead,
   local fb = LN.fastBehind(f, others, f.idx, myV)
   if fb then return nil, 'fast behind', { other = fb.id } end
   return { lane = lane, last = last, lastAhead = lastAhead, cars = cars, qV = qV, t = t, need = need, passV = passV }
+end
+
+-- The cars round one with the road's bend ahead taken out (LN.unbend), the straightest way on at each junction as
+-- bendAhead. -> others, metres of road known ahead
+function M._othersAhead(nodes, tr, f, others)
+  local a, b = tr.n1, tr.n2
+  if not (nodes[a] and nodes[b] and nodes[a].pos and nodes[b].pos) then return {}, 0 end
+  if (nodes[b].pos.x - nodes[a].pos.x) * f.dx + (nodes[b].pos.y - nodes[a].pos.y) * f.dy < 0 then a, b = b, a end
+  local function at(p)      -- (ahead of the car, right of the centre line of its own piece of road)
+    local x, y = p.x - tr.pos.x, p.y - tr.pos.y
+    return { x * f.dx + y * f.dy, x * f.rx + y * f.ry + f.lat }
+  end
+  local path, prev, cur = { at(nodes[b].pos) }, a, b
+  local cx, cy = f.dx, f.dy
+  for _ = 1, 30 do
+    if path[#path][1] >= LN.EARLY_M + LN.EARLY_PAST_M then break end
+    local n, nextId, best, nx, ny = nodes[cur], nil, 0.5, 0, 0
+    for nid in pairs(linksOf(nodes, cur)) do
+      local o = nodes[nid]
+      if nid ~= prev and o and o.pos then
+        local ex, ey = o.pos.x - n.pos.x, o.pos.y - n.pos.y
+        local el = math.sqrt(ex * ex + ey * ey)
+        local dot = el > 0.1 and (ex * cx + ey * cy) / el or -1
+        if dot > best then nextId, best, nx, ny = nid, dot, ex / el, ey / el end
+      end
+    end
+    local q = nextId and at(nodes[nextId].pos)
+    if not q or q[1] <= path[#path][1] then break end
+    path[#path + 1] = q
+    prev, cur, cx, cy = cur, nextId, nx, ny
+  end
+  return LN.unbend(others, path)
 end
 
 -- One look at a car's lanes (every second, every half second during a pass). want: the speed it wants (m/s).
@@ -1601,7 +1635,7 @@ local function laneControl(id, v, c, tr, nodes, objs, leftHand, limit)
       -- (sent again only into a lane still clear: in the Golf's case the lane had filled in the 3.6 s since the move
       -- began, and the rest was sent blind; a lane no longer clear: the move dropped, the AI's own lane kept)
       local clear = LN.laneClear(f, others, mv.to, myV, LN.PASS_CLEAR_BACK_M, LN.PASS_CLEAR_AHEAD_M)
-        and not LN.moveThreat(f, others, mv.to, myV) and not LN.playerNear(f, others, f.idx, mv.to, myV)
+        and not LN.moveThreat(f, others, mv.to, myV) and not LN.playerNear(f, others, f.idx, mv.to, myV, true, c.d.style)
       local shift = LN.center(f, mv.to) - mv.plan
       if clear then
         laneShift(id, v, shift, c)
@@ -1625,6 +1659,7 @@ local function laneControl(id, v, c, tr, nodes, objs, leftHand, limit)
       local over = math.abs(f.lat - LN.center(f, mv.from)) > f.w * 0.35
       if not over then signalOff(id, c) end
       laneShift(id, v, LN.center(f, mv.from) - planLat(), over and c or nil)
+      c.lastMove = nil
       c.moving, c.keepCheck = nil, nil
       c.keepNext = clock + LN.KEEP_AGAIN_S
       c.laneCd = math.max(c.laneCd or 0, clock + LN.PASS_COOLDOWN_S)
@@ -1743,7 +1778,16 @@ local function laneControl(id, v, c, tr, nodes, objs, leftHand, limit)
   else
     c.heldSince = nil
   end
-  local held = c.heldSince and clock - c.heldSince >= LN.HELD_S
+  -- (a reckless one with a lane beside it: hardly waits, and passes from far off when it is fast coming up on one)
+  local rk = c.d.style == 'reckless' and #f.mine >= 2
+  local held = c.heldSince and clock - c.heldSince >= (rk and LN.RECKLESS_HELD_S or LN.HELD_S)
+  local early, earlyGap, seen
+  if rk and not lead and st.lanes then
+    local far
+    seen, far = M._othersAhead(nodes, tr, f, others)
+    early, earlyGap = LN.earlyLead(f, seen, f.idx, myV, want)
+    if early and earlyGap + LN.EARLY_PAST_M > far then early = nil end      -- (the road there not known)
+  end
   -- (calm and normal drivers: held behind one much slower than they want to go, a while longer: LN.SLOW_SHARE)
   if lead and lead.v < want * LN.SLOW_SHARE and lead.v < myV + 1.5 then
     c.slowSince = c.slowSince or clock
@@ -1758,7 +1802,7 @@ local function laneControl(id, v, c, tr, nodes, objs, leftHand, limit)
   end
   local passHeld
   if c.d.style == 'reckless' then
-    passHeld = held
+    passHeld = held or early ~= nil
   else
     passHeld = c.slowSince ~= nil and clock - c.slowSince >= (c.d.style == 'calm' and LN.CALM_HELD_S or LN.SLOW_HELD_S)
   end
@@ -1794,20 +1838,19 @@ local function laneControl(id, v, c, tr, nodes, objs, leftHand, limit)
     elseif ok and f.idx == ok.lane and clock - ok.at >= LN.REVERT_S then
       c.keepOk = nil                                -- (it stayed: fine)
     end
-    if st.lanes and straight and not held and not crawl and not c.keepCheck and clock >= (c.keepNext or 0) then
+    if st.lanes and straight and not held and not early and not crawl and not c.keepCheck and clock >= (c.keepNext or 0) then
       local target = LN.keepLane(f, c.d.style, leftHand, c.d.keepLeft, c.d.lanePref)
       local step = LN.stepTowards(f, f.idx, target)
       -- (its route known to go straight on past the junctions near: moves right up to JUNCTION_M before one)
       local junc = tSide == 0 and tDist >= LN.KEEP_JUNCTION_M * 0.5 and LN.JUNCTION_M or LN.KEEP_JUNCTION_M
-      if step and not LN.turnBars(f.idx, step, tSide, tDist, myV)
+      if step and not LN.turnBars(f.idx, step, tSide, tDist, myV) and not LN.justLeft(c.lastMove, step, clock, c.d.style)
           and not junctionAhead(nodes, tr, junc)
           and LN.laneClear(f, others, step, myV, LN.PASS_CLEAR_BACK_M, LN.KEEP_CLEAR_AHEAD_M)
           and not LN.fastBehind(f, others, f.idx, myV)
           and not LN.playerNear(f, others, f.idx, step, myV, true)
           and not recentMoveNear(tr.pos, step) then
-        -- (calm / normal: not in front of a slower car in that lane: it would only have to pass it again)
-        local l3 = LN.leadIn(f, others, step, 60)
-        if c.d.style == 'reckless' or not (l3 and l3.v < myV - 2) then
+        -- (not in front of a slower car in that lane: it would only have to pass it again)
+        if not LN.catchUp(f, others, step, math.max(myV, math.min(want, myV + 5))) then
           -- (signalling first: the move at a later look, M._pendingMove)
           local mt = { why = 'keep', target = target }
           if signalFirst(id, c, f.idx, step, LN.center(f, step) - f.lat, mt) then M._goMove(id, v, c, f, tr, step, mt) end
@@ -1833,17 +1876,20 @@ local function laneControl(id, v, c, tr, nodes, objs, leftHand, limit)
       for _, i in ipairs(f.mine) do if i == side then mine = true end end
       -- (and not with one coming up fast behind it in its own lane: that one is about to pull out to pass, LN.fastBehind)
       if mine and LN.laneClear(f, others, side, myV, LN.passBack(c.d.style), LN.PASS_CLEAR_AHEAD_M, crawl)
-          and (side == inner or wreck or LN.outerFree(f, others, side, lead))
+          and (early and LN.earlyFree(f, seen, side, early, earlyGap, myV)
+            or not early and (side == inner or wreck or LN.outerFree(f, others, side, lead)))
           and not LN.turnBars(f.idx, side, tSide, tDist, myV)
-          and not LN.fastBehind(f, others, f.idx, myV) and not LN.playerNear(f, others, f.idx, side, myV, true)
+          and (wreck or not LN.justLeft(c.lastMove, side, clock, c.d.style))
+          and not LN.fastBehind(f, others, f.idx, myV) and not LN.playerNear(f, others, f.idx, side, myV, true, c.d.style)
           and not recentMoveNear(tr.pos, side) then
-        local mt = { why = wreck and 'stopped' or 'pass', outer = side == outer or nil, lead = lead and lead.id or nil }
+        local mt = { why = wreck and 'stopped' or 'pass', outer = side == outer or nil, lead = lead and lead.id or early and early.id,
+          gap = early and math.floor(earlyGap) or nil }
         if signalFirst(id, c, f.idx, side, LN.center(f, side) - f.lat, mt) then M._goMove(id, v, c, f, tr, side, mt) end
         return
       end
     end
     -- (no side: why not, each)
-    if c.slowLeadSince then
+    if c.slowLeadSince or (rk and c.heldSince) then
       local whys = {}
       for _, side in ipairs({ inner, outer }) do
         local mine = false
@@ -1852,8 +1898,9 @@ local function laneControl(id, v, c, tr, nodes, objs, leftHand, limit)
           or not LN.laneClear(f, others, side, myV, LN.passBack(c.d.style), LN.PASS_CLEAR_AHEAD_M, crawl) and 'busy'
           or (side ~= inner and not wreck and not LN.outerFree(f, others, side, lead)) and 'slower'
           or LN.turnBars(f.idx, side, tSide, tDist, myV) and 'its turn'
+          or LN.justLeft(c.lastMove, side, clock, c.d.style) and 'just left it'
           or LN.fastBehind(f, others, f.idx, myV) and 'fast behind'
-          or LN.playerNear(f, others, f.idx, side, myV, true) and 'player'
+          or LN.playerNear(f, others, f.idx, side, myV, true, c.d.style) and 'player'
           or recentMoveNear(tr.pos, side) and 'recent move' or 'signal'
       end
       passWait(id, c, 'sides', { inner = whys[1], outer = whys[2], lanes = f.o, lead = lead and lead.id,

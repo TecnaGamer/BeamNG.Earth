@@ -873,6 +873,27 @@ for _ = 1, 16 do M.onUpdate(0.5) end
 local s53 = lastLaneShift(53)
 check('reckless held, a slower one 15 m back in the next lane: cuts in front of it', s53 and math.abs(s53 + 3.5) < 0.01, s53)
 traffic[53], map.objects[53], map.objects[66], map.objects[67] = nil, nil, nil, nil
+-- a slow car 90 m ahead, coming up on it at 10 m/s: a reckless one passes from there, long before it has to brake
+do
+  local function far(id, gap, right)
+    M.reassign()
+    lanesCar(id, 'm1', 'm2', 2300, -1.75, 25)
+    map.objects[66] = { pos = { x = 2300 + gap, y = -1.75, z = 0 }, vel = { x = 15, y = 0, z = 0 } }
+    map.objects[67] = right and { pos = { x = 2300 + right, y = 1.75, z = 0 }, vel = { x = 16, y = 0, z = 0 } } or nil
+    cmds[id] = {}
+    for _ = 1, 10 do M.onUpdate(0.5) end
+    local s = lastLaneShift(id)
+    traffic[id], map.objects[id], map.objects[66], map.objects[67] = nil, nil, nil, nil
+    return s
+  end
+  local a = far(153, 90)
+  check('reckless, a slow one 90 m ahead: passes early', a and math.abs(a + 3.5) < 0.01, a)
+  check('... not 125 m ahead (12 s off yet)', far(154, 125) == nil)
+  check('... nor into a lane with another slow one in it', far(155, 90, 85) == nil)
+  st.shares = { calm = 0, normal = 1, reckless = 0 }
+  check('... and a normal driver does not', far(156, 90) == nil)
+  st.shares = { calm = 0, normal = 0, reckless = 1 }
+end
 -- a lane not clear: no move
 M.reassign()
 lanesCar(52, 'm1', 'm2', 2800, 1.75, 25)

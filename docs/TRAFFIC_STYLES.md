@@ -33,6 +33,9 @@ are restored, and every wrapper is taken off (`restoreAll`; `mod/tests/test_traf
   tick the car pulls out, after its signal; if anything changed, it stays in its lane. Aborts back off, wait for the
   passed car and return. This is an estimate from the road graph and the cars the AI sees, not a guarantee: head-on
   near misses are still possible and have not been measured on the built-in version.
+  A reckless driver with a lane beside it starts to pass up to 130 m before the slower car (`LN.earlyLead`, the road's
+  bend taken out by `LN.unbend`). Nobody moves back in front of a car to be passed again within 12 s, or straight back to
+  the lane just left (`LN.catchUp`, `LN.justLeft`).
 - **Turn signals** (`turnSignals`, in each car): from the car's own route, for turns, exits and lane changes; what the
   game's AI leaves on is put out. A lane move is signalled first (2.2 s calm, 1.0 s normal, 0.4 s reckless) and made as
   soon as the lane is free, or dropped after 3 s more.

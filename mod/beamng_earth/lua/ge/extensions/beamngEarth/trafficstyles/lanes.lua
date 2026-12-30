@@ -19,6 +19,16 @@ L.MIN_MS = 8              -- no lane moves slower than this
 L.HELD_GAP_M = 45         -- a car ahead in the lane this close ...
 L.HELD_SLOWER_MS = 3      -- ... this much slower than the passer wants to go ...
 L.HELD_S = 2.0            -- ... for this long: held
+-- A reckless driver with a lane beside it does not wait to be held: it passes from as far as EARLY_M, once it would be up
+-- with the slower one within EARLY_S, and close behind one after RECKLESS_HELD_S. (45 m and 2 s, as the others: a 464 hp
+-- ETK at 129 km/h came up on a car at 91-105 for 10 s and thought of passing only when already braking behind it, then
+-- sat there, the lane beside it free; behind a slower car the lane beside was free 58 % of the time, in the log of
+-- 2026-12-28.)
+L.RECKLESS_HELD_S = 0.5
+L.EARLY_M = 130
+L.EARLY_S = 10
+L.EARLY_CLOSING_MS = 3
+L.EARLY_PAST_M = 30       -- the lane beside counts as better when nobody slow is in it to this far past the slower one
 -- (the passer goes this much faster than the car passed, at most PASS_MAX_MS; 8 until 2026-12-01: two cars in a queue at
 -- 60-70 km/h were "too long" to pass every time, a reckless ETK held behind them for minutes)
 L.PASS_OVER_MS = 11
@@ -146,6 +156,43 @@ function L.outerFree(f, others, j, lead)
   local lo = L.leadIn(f, others, j, L.OUTER_LOOK_M)
   return not lo or lo.v >= ((lead and lead.v) or 0) + L.OUTER_FASTER_MS
 end
+-- Pure: the slower car a reckless one doing myV, wanting want, is coming up on in lane i -> it, gap | nil
+function L.earlyLead(f, others, i, myV, want)
+  local lead, gap = L.leadIn(f, others, i, L.EARLY_M)
+  if not lead then return nil end
+  local closing = (myV or 0) - (lead.v or 0)
+  if closing < L.EARLY_CLOSING_MS or lead.v >= (want or 0) - L.HELD_SLOWER_MS or gap > closing * L.EARLY_S then return nil end
+  return lead, gap
+end
+-- Pure: lane j worth moving into from that far back: nobody in it up to EARLY_PAST_M past lead, or that one fast enough to
+-- save at least half of the speed lost behind lead.
+function L.earlyFree(f, others, j, lead, gap, myV)
+  local lo = L.leadIn(f, others, j, gap + L.EARLY_PAST_M)
+  return not lo or (lo.v or 0) >= lead.v + math.max(L.OUTER_FASTER_MS, ((myV or 0) - lead.v) * 0.5)
+end
+-- Pure: others with the road's own bend taken out of their lat: path { { ahead, lat }, ... }, the road's centre line ahead
+-- in the car's frame (the frame is straight: 100 m on, a bend of 4 degrees is a whole lane). The ones past the path's end
+-- are left out. -> others, how far ahead the path goes
+function L.unbend(others, path)
+  local far = path[#path] and path[#path][1] or 0
+  local out = {}
+  for _, o in ipairs(others) do
+    if o.ahead <= (path[1] and path[1][1] or 0) then out[#out + 1] = o
+    elseif o.ahead <= far then
+      for k = 2, #path do
+        local a, b = path[k - 1], path[k]
+        if o.ahead <= b[1] then
+          local c = {}
+          for key, val in pairs(o) do c[key] = val end
+          c.lat = o.lat - (a[2] + (b[2] - a[2]) * (o.ahead - a[1]) / math.max(0.01, b[1] - a[1]))
+          out[#out + 1] = c
+          break
+        end
+      end
+    end
+  end
+  return out, far
+end
 L.PASS_CLEAR_BACK_M = 30   -- a multi-lane pass: the lane moved into clear this far behind (more when closing) ...
 L.PASS_CLEAR_AHEAD_M = 50  -- ... to this far ahead
 -- A reckless driver cuts in closer: RECKLESS_CLEAR_BACK_M behind it (more when the one there is faster, as laneClear
@@ -223,7 +270,7 @@ L.GO_AHEAD_M = 22
 -- Pure: may a signalled move into lane i go now?
 function L.goAhead(f, others, i, myV, style)
   return L.laneClear(f, others, i, myV, style == 'reckless' and L.RECKLESS_CLEAR_BACK_M or L.GO_BACK_M, L.GO_AHEAD_M) and not L.moveThreat(f, others, i, myV)
-    and not L.playerNear(f, others, f.idx, i, myV, true)
+    and not L.playerNear(f, others, f.idx, i, myV, true, style)
 end
 -- Pure: the side to signal for a shift (m, right of the car positive) -> 'left' | 'right' | nil
 function L.signalSide(shift)
@@ -279,6 +326,28 @@ function L.turnStep(f, side, dist, v)
   if not side or side == 0 or #f.mine < 2 then return nil end
   if dist > L.turnLaneM(v) or dist < math.max(40, (tonumber(v) or 0) * L.TURN_LAST_S) then return nil end
   return L.stepTowards(f, f.idx, side > 0 and f.mine[#f.mine] or f.mine[1])
+end
+
+-- Back into the lane passed from only with nobody slower to catch up with there within CATCH_S: a reckless one went in
+-- front of the car passed and out again behind the next (28 of its passes went back within 15 s). And no move straight
+-- back to the lane just left within REVERSE_S.
+L.CATCH_S = 12
+L.CATCH_MAX_M = 350
+L.REVERSE_S = { calm = 12, normal = 10, reckless = 8 }
+-- Pure: a slower car in lane i that one going want would be behind within CATCH_S -> it | nil
+function L.catchUp(f, others, i, want)
+  local c = L.center(f, i)
+  for _, o in ipairs(others) do
+    if not o.parked and math.abs(o.lat - c) < f.w * 0.5 and o.ahead > 0 and o.ahead < L.CATCH_MAX_M then
+      local closing = want - (o.v or 0)
+      if closing > 2 and o.ahead < math.max(60, closing * L.CATCH_S) then return o end
+    end
+  end
+  return nil
+end
+-- Pure: is lane i the one it left just now (last: { from, at })?
+function L.justLeft(last, i, clock, style)
+  return last ~= nil and last.from == i and clock - last.at < (L.REVERSE_S[style] or L.REVERSE_S.normal)
 end
 
 L.KEEP_JUNCTION_M = 400
@@ -483,7 +552,11 @@ L.PLAYER_S = 4
 -- ones in the left lane for no reason", the user, the same day); the cars the player sees are the ones near the player.
 L.PLAYER_HELD_CLOSING_MS = 1.5
 L.PLAYER_SWING_SHARE = 0.2
-function L.playerNear(f, others, i, j, myV, held)
+-- (style reckless, moving out to pass: the player right on its tail, within PLAYER_TAIL_M, is no reason up to
+-- FAST_BEHIND_MS of closing: 4-10 m behind, going 2-4 m/s faster each time the car ahead braked, the player held an ETK
+-- behind a slower one with the lane beside it free, in game 2026-12-28.)
+L.PLAYER_TAIL_M = 25
+function L.playerNear(f, others, i, j, myV, held, style)
   local lo, hi = L.center(f, i), L.center(f, j or i)
   if lo > hi then lo, hi = hi, lo end
   local tol = f.w * 0.5 + L.LANE_TOL_M
@@ -492,7 +565,8 @@ function L.playerNear(f, others, i, j, myV, held)
   for _, o in ipairs(others) do
     local inOwn = math.abs(o.lat - own) < f.w * 0.5
     local aheadInOwn = o.ahead > 0 and inOwn
-    local follows = held and o.player and inOwn and o.ahead <= 0 and (o.v or 0) - (myV or 0) < L.PLAYER_HELD_CLOSING_MS
+    local most = style == 'reckless' and -o.ahead <= L.PLAYER_TAIL_M and L.FAST_BEHIND_MS or L.PLAYER_HELD_CLOSING_MS
+    local follows = held and o.player and inOwn and o.ahead <= 0 and (o.v or 0) - (myV or 0) < most
       and not ((o.lat - own) * toward > 0 and math.abs(o.lat - own) > f.w * L.PLAYER_SWING_SHARE)
     if o.player and not aheadInOwn and not follows and o.lat > lo - tol and o.lat < hi + tol then
       local closing = math.max(0, (o.v or 0) - (myV or 0))
@@ -577,7 +651,7 @@ function L.stoppedAhead(f, others, i, lead)
   if type(lead) ~= 'table' or (tonumber(lead.v) or 99) >= L.WRECK_MS then return false end
   local c, front = L.center(f, i), (lead.ahead or 0) + (lead.len or 5)
   for _, o in ipairs(others) do
-    if o ~= lead and not o.parked and math.abs(o.lat - c) < f.w * 0.5 + L.LANE_TOL_M
+    if o ~= lead and not (o.id and o.id == lead.id) and not o.parked and math.abs(o.lat - c) < f.w * 0.5 + L.LANE_TOL_M
         and o.ahead > (lead.ahead or 0) and o.ahead <= front + L.WRECK_QUEUE_M then
       return false
     end
