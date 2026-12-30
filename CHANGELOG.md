@@ -401,6 +401,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - Parked cars should no longer stand in the service roads through a car park (GitHub #576). Nor should cars parked along the curb stand near the middle of a street where it gets narrower. Checked on generated tiles, not yet seen in a game.
 - Black sky or ground from high up: reduced the chance that the game keeps an old build of the sky shader. The app should now clear the game's stored shaders again if an earlier start was interrupted halfway. Not yet checked in a game.
 - Traffic driver styles: traffic cars should no longer turn round in the middle of a road for no reason, or back across it while being held. Not yet checked in a game on this version.
+- Traffic driver styles: traffic cars should no longer vanish in front of you when the traffic amount goes down, or be put back over and over at the edge of the loaded ground (a stutter each time). A reckless driver put back on a fast road should start at your speed. Not yet checked in a game on this version.
 
 ### Known issues
 (Found in test builds put together before the last corrections, without driving in a game; the last corrections may have changed some of them.)
