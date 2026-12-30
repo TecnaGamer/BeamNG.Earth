@@ -1,9 +1,123 @@
 //! Carriageway dimensions before street layout and wall clearance. Inputs
 //! use the resolved lane count and the surface after regional corrections.
 use super::{locations::Region, surfaces::Kind, widths::Values};
+use std::sync::OnceLock;
+
+// The Python server's own formulas.
+#[allow(dead_code)]
+#[rustfmt::skip]
+#[path = "../../../../earthfast/src/specs/width.rs"]
+mod formulas;
+use formulas::{named_flags, region_width, ClassRow, RegionTab, WidthRules, F_PARK};
 
 pub(super) const PARKING: f64 = 2.3;
-const LINK_LANE: f64 = 4.8;
+const NONE: f64 = f64::NAN;
+
+/// A class with its width, its one-way width, the width of a lane, the width
+/// of an untagged two-way road in town, and its paved edge strips.
+type Class = (&'static str, f64, f64, f64, f64, f64);
+const CLASSES: [Class; 14] = [
+    ("motorway", 11., NONE, 4., NONE, NONE),
+    ("trunk", 9., NONE, 3.8, 13.2, NONE),
+    ("primary", 8., 6.5, 3.3, NONE, NONE),
+    ("secondary", 7.5, 6.5, 3.3, NONE, 0.25),
+    ("tertiary", 6.5, 4., 3.1, NONE, 0.),
+    ("residential", 6., 3.5, NONE, NONE, NONE),
+    ("living_street", 5., 3.5, NONE, NONE, NONE),
+    ("unclassified", 5.5, 3.5, NONE, NONE, 0.),
+    ("service", 4., 3.5, NONE, NONE, NONE),
+    ("track", 3.5, NONE, NONE, NONE, NONE),
+    ("unknown", 5., 3.5, NONE, NONE, NONE),
+    ("raceway", 12., NONE, NONE, NONE, NONE),
+    ("busway", 7., NONE, NONE, NONE, NONE),
+    ("cycleway", 5., NONE, NONE, NONE, NONE),
+];
+
+/// Measured widths of a region's roads: in town two-way and one-way, outside
+/// two-way and one-way, and the ceiling of a winding road.
+type Measured = (Region, &'static str, [f64; 5]);
+const MEASURED: [Measured; 19] = [
+    (Region::Other, "residential", [NONE, 7.7, 7., NONE, NONE]),
+    (Region::Other, "living_street", [8.4, 6.5, NONE, NONE, NONE]),
+    (Region::Other, "tertiary", [NONE, 8.3, NONE, NONE, 6.]),
+    (Region::Other, "unclassified", [NONE, NONE, NONE, NONE, 4.5]),
+    (Region::Other, "secondary", [NONE, NONE, NONE, NONE, 6.]),
+    (Region::Other, "primary", [NONE, NONE, NONE, NONE, 6.5]),
+    (Region::Other, "trunk", [NONE, NONE, NONE, NONE, 6.5]),
+    (Region::Us, "residential", [9.5, 7.7, 7.2, NONE, NONE]),
+    (Region::Us, "tertiary", [10.2, 8.6, 7., NONE, 6.]),
+    (Region::Us, "unclassified", [NONE, NONE, NONE, NONE, 4.5]),
+    (Region::Us, "secondary", [NONE, NONE, NONE, NONE, 6.5]),
+    (Region::Us, "primary", [NONE, NONE, NONE, NONE, 7.]),
+    (Region::Us, "trunk", [NONE, NONE, NONE, NONE, 7.]),
+    (Region::Japan, "residential", [7., NONE, NONE, NONE, NONE]),
+    (Region::Japan, "unclassified", [7.4, NONE, NONE, NONE, 4.5]),
+    (Region::Japan, "tertiary", [NONE, NONE, NONE, NONE, 5.5]),
+    (Region::Japan, "secondary", [NONE, NONE, NONE, NONE, 6.]),
+    (Region::Japan, "primary", [NONE, NONE, NONE, NONE, 6.5]),
+    (Region::Japan, "trunk", [NONE, NONE, NONE, NONE, 6.5]),
+];
+
+/// The constants of server/roads.py, from _road_rules and WIDTH_TABLE there.
+fn rules() -> &'static (WidthRules, RegionTab) {
+    static RULES: OnceLock<(WidthRules, RegionTab)> = OnceLock::new();
+    RULES.get_or_init(|| {
+        let row = |&(name, w, ow, lw, ua, es): &Class| ClassRow {
+            w,
+            ow,
+            lw,
+            ua,
+            es,
+            flags: named_flags(name) | if parks(name) { F_PARK } else { 0 },
+        };
+        let rules = WidthRules {
+            index: (CLASSES.iter().enumerate())
+                .map(|(i, class)| (class.0.to_owned(), i))
+                .collect(),
+            rows: CLASSES.iter().map(row).collect(),
+            other: row(&("", 5., NONE, NONE, NONE, NONE)),
+            lane_w_default: 3.,
+            link_shoulder: 1.75,
+            link_lane: 4.8,
+            link_m: vec![(1, 8.3), (2, 13.1)],
+            shoulder: 3.,
+            shoulder_wide: 3.,
+            shoulder_wide_lanes: 3.,
+            parking: PARKING,
+            motorway_rural: 7.4,
+            edge_strip: 1.,
+            ring_lane: 5.5,
+            ring_extra_lane: 4.3,
+            ring_small_r: 20.,
+            ring_small_per: 0.1,
+            ring_small_max: 1.,
+            dual_min_median: 0.6,
+            dual_min_w: 3.5,
+            urban_median: 1.5,
+            urban_median_gap: 24.,
+            urban_dual_max_w: 12.,
+            ramp_deg: 1e-5,
+            deck_oneway: 5.5,
+            deck_tertiary: 7.,
+        };
+        let (r, c) = (3, CLASSES.len());
+        let mut v = vec![NONE; r * c * 5];
+        for (region, class, widths) in MEASURED {
+            let at = (place(region) as usize * c + rules.class_of(class)) * 5;
+            v[at..at + 5].copy_from_slice(&widths);
+        }
+        (rules, RegionTab { r, c, v })
+    })
+}
+
+/// The order of roads.py's WIDTH_REGIONS.
+fn place(region: Region) -> i64 {
+    match region {
+        Region::Other => 0,
+        Region::Us => 1,
+        Region::Japan => 2,
+    }
+}
 
 #[derive(Clone, Copy, Debug)]
 pub struct Road<'a> {
@@ -26,32 +140,17 @@ pub fn mapped_width(values: Values) -> Option<f64> {
 }
 
 pub fn lane_width(class: &str) -> f64 {
-    match class {
-        "motorway" => 4.,
-        "trunk" => 3.8,
-        "primary" | "secondary" => 3.3,
-        "tertiary" => 3.1,
-        _ => 3.,
-    }
+    let rules = &rules().0;
+    rules.row(rules.class_of(class)).lw_or(rules.lane_w_default)
 }
 
 fn style(class: &str, oneway: bool) -> f64 {
-    match class {
-        "motorway" => 11.,
-        "trunk" => 9.,
-        "primary" | "secondary" if oneway => 6.5,
-        "primary" => 8.,
-        "secondary" => 7.5,
-        "tertiary" if oneway => 4.,
-        "tertiary" => 6.5,
-        "residential" | "living_street" | "unclassified" | "service" | "unknown" if oneway => 3.5,
-        "residential" => 6.,
-        "unclassified" => 5.5,
-        "service" => 4.,
-        "track" => 3.5,
-        "raceway" => 12.,
-        "busway" => 7.,
-        _ => 5.,
+    let rules = &rules().0;
+    let row = rules.row(rules.class_of(class));
+    if oneway && !row.ow.is_nan() {
+        row.ow
+    } else {
+        row.w
     }
 }
 
@@ -67,133 +166,65 @@ impl Road<'_> {
         matches!(self.kind, Kind::Paved | Kind::Cobble)
     }
 
-    fn highway(self) -> bool {
-        matches!(self.class, "motorway" | "trunk")
-    }
-
     fn count(self) -> Option<u8> {
         self.lanes.filter(|&k| k != 0)
-    }
-
-    fn link_count(self) -> u8 {
-        self.count().unwrap_or(if self.oneway { 1 } else { 2 })
-    }
-
-    fn link_width(self) -> f64 {
-        match self.link_count() {
-            1 => 8.3,
-            n => 13.1 + f64::from(n - 2) * LINK_LANE,
-        }
     }
 
     /// Base formula including shoulders. The flag means the supplied
     /// width survived unchanged, preserving a raw f32 rule's type.
     pub fn carriageway_source(self, rule: Option<f64>) -> (f64, bool) {
-        let built = self.built();
-        let minimum = if built && self.link && self.highway() {
-            Some(f64::from(self.link_count()) * LINK_LANE + 2. * 1.75)
-        } else if built && self.class == "motorway" && self.oneway {
-            Some(f64::from(self.count().unwrap_or(2)) * 4. + 2. * 3.)
-        } else {
-            None
-        };
-        match (rule, minimum) {
-            (Some(w), Some(m)) if m > w => return (m, false),
-            (Some(w), _) => return (w, true),
-            (None, Some(m)) => return (m, false),
-            (None, None) => {}
-        }
-        // Explicit zero suppresses the highway default in the class
-        // formula. A through road with no count assumes two lanes.
-        let count = self
-            .lanes
-            .or_else(|| self.highway().then_some(2))
-            .filter(|&k| k != 0);
-        let drive = count.map_or_else(
-            || style(self.class, self.oneway),
-            |n| f64::from(n) * lane_width(self.class),
-        );
-        let w = if !built {
-            drive
-        } else if self.urban {
-            if self.class == "trunk" && !self.oneway && count.is_none() {
-                13.2
-            } else if parks(self.class) {
-                drive + if self.oneway { PARKING } else { 2. * PARKING }
-            } else {
-                drive
-            }
-        } else {
-            let strip = match self.class {
-                "service" | "tertiary" | "unclassified" => 0.,
-                "secondary" => 0.25,
-                _ => 1.,
-            };
-            drive + 2. * strip
-        };
-        (w, false)
+        let rules = &rules().0;
+        rules.cw(
+            rules.class_of(self.class),
+            self.built(),
+            self.urban,
+            rule,
+            self.oneway,
+            self.lanes.map(f64::from),
+            self.link,
+        )
     }
 
     pub fn carriageway(self, rule: Option<f64>) -> f64 {
         self.carriageway_source(rule).0
     }
 
-    /// Only the populated cells of the measured width table. The
-    /// remaining class and region combinations use the base formula.
-    fn measured(self, region: Region) -> Option<f64> {
-        use Region::*;
-        let width = match (region, self.class, self.urban, self.oneway) {
-            (Other | Us, "residential", true, true) => 7.7,
-            (Other, "residential", false, false) => 7.,
-            (Other, "living_street", true, false) => 8.4,
-            (Other, "living_street", true, true) => 6.5,
-            (Other, "tertiary", true, true) => 8.3,
-            (Us, "residential", true, false) => 9.5,
-            (Us, "residential", false, false) => 7.2,
-            (Us, "tertiary", true, false) => 10.2,
-            (Us, "tertiary", true, true) => 8.6,
-            (Us, "tertiary", false, false) => 7.,
-            (Japan, "residential", true, false) => 7.,
-            (Japan, "unclassified", true, false) => 7.4,
-            _ => return None,
-        };
-        Some(width)
-    }
-
     /// The untagged class default, ignoring ramp and lane inputs.
     pub fn default_width(self, region: Option<Region>) -> f64 {
-        region
-            .filter(|_| self.built())
-            .and_then(|r| self.measured(r))
-            .unwrap_or_else(|| {
-                Self {
-                    lanes: None,
-                    link: false,
-                    ..self
-                }
-                .carriageway(None)
-            })
+        let road = Self {
+            lanes: None,
+            link: false,
+            ..self
+        };
+        road.regional(None, region)
     }
 
     /// Spec width before Swedish and ring adjustments. None disables the
     /// regional model. Links get a fallback width even on minor classes.
     pub fn width(self, rule: Option<f64>, region: Option<Region>) -> f64 {
         if self.link {
-            return self.carriageway(rule.or_else(|| Some(self.link_width())));
+            let lanes = self.count().unwrap_or(if self.oneway { 1 } else { 2 });
+            let width = || rules().0.link_width(i64::from(lanes));
+            return self.carriageway(rule.or_else(|| Some(width())));
         }
-        let Some(region) = region.filter(|_| rule.is_none() && self.built() && !self.highway())
-        else {
-            return self.carriageway(rule);
-        };
-        match self.count() {
-            None => self.default_width(Some(region)),
-            Some(n) if self.urban && parks(self.class) => {
-                let drive = f64::from(n) * lane_width(self.class);
-                self.default_width(Some(region))
-                    .clamp(drive, drive + 2. * PARKING)
-            }
-            _ => self.carriageway(None),
-        }
+        self.regional(rule, region)
+    }
+
+    fn regional(self, rule: Option<f64>, region: Option<Region>) -> f64 {
+        let (rules, table) = rules();
+        region_width(
+            rules,
+            region.map(|_| table),
+            region.map_or(0, place),
+            rules.class_of(self.class),
+            self.built(),
+            self.urban,
+            rule,
+            self.oneway,
+            self.lanes.map(i64::from),
+            self.link,
+            self.carriageway(rule),
+        )
     }
 
     /// Assumed parking within the resolved width. Explicit European
@@ -232,42 +263,22 @@ impl Road<'_> {
     /// Width-table ceiling only. The caller evaluates the winding test,
     /// surface, lane count and mapped width before applying this limit.
     pub fn winding_cap(self, region: Region) -> Option<f64> {
-        use Region::*;
-        Some(match (self.class, region) {
-            ("unclassified", _) => 4.5,
-            ("tertiary", Japan) => 5.5,
-            ("secondary", Us) => 6.5,
-            ("tertiary" | "secondary", _) => 6.,
-            ("primary" | "trunk", Us) => 7.,
-            ("primary" | "trunk", _) => 6.5,
-            _ => return None,
-        })
+        let (rules, table) = rules();
+        let width = table.get(place(region), rules.class_of(self.class), 4);
+        (!width.is_nan()).then_some(width)
     }
 }
 
 pub fn ring_width(lanes: Option<u8>, radius: Option<f64>) -> f64 {
-    let mut width = 5.5 + 4.3 * f64::from(lanes.unwrap_or(1).saturating_sub(1));
-    if let Some(r) = radius.filter(|r| (3.0..20.0).contains(r)) {
-        width += (0.1 * (20. - r)).min(1.);
-    }
-    width
+    rules().0.ring_w(lanes.map(f64::from), radius)
 }
 
 /// Keep the median clear, dividing available width in proportion to
 /// known lane counts. With either count missing the shares are equal.
 pub fn dual_cap(gap: f64, width: f64, lanes: Option<u8>, other: Option<u8>) -> f64 {
-    let share = match (lanes, other) {
-        (Some(a), Some(b)) if a > 0 && b > 0 => f64::from(a) / (f64::from(a) + f64::from(b)),
-        _ => 0.5,
-    };
-    let room = 2. * (gap - 0.6) * share;
-    // Preserve the argument order of the two comparisons for NaN.
-    let cap = if room < 3.5 { 3.5 } else { room };
-    if cap < width {
-        cap
-    } else {
-        width
-    }
+    rules()
+        .0
+        .cap(gap, width, lanes.map(f64::from), other.map(f64::from))
 }
 
 #[cfg(test)]
