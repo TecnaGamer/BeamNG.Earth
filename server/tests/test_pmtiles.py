@@ -646,6 +646,25 @@ class MapDataTest(Base):
         self.assertFalse(os.path.exists(md.path(key, "roads")))
         self.assertTrue(os.path.exists(md.path(key, "roads", parquet=True)))
 
+    def test_a_damaged_tile_costs_only_the_cells_that_read_it(self):
+        """One tile that does not decode: the cells round it read the layer from the parquet files, kept apart from the
+        tiles' cells; a cell farther off still has the tiles' roads."""
+        self.enterContext(mock.patch.object(mapdata, "MAP_SOURCE", "pmtiles"))
+        import overture
+        tiles, off = transportation(), (14, CELL.x + 6, CELL.y)
+        whole = tiles[A]
+        for name, bad in (("cut", whole[:len(whole) // 2]), ("wire type", b"\x1f" + whole[1:])):
+            with self.subTest(name):
+                shutil.rmtree(self.tmp, True)
+                md = self.md(FakeFetcher({"transportation.pmtiles": archive({**tiles, A: bad, off: whole})}))
+                for cell, stand_in in ((CELL, True), (mapcells.CellKey(*EAST), True), (mapcells.CellKey(*off), False)):
+                    with mock.patch.object(md.overture, "query", return_value=(overture.empty("roads"), {})) as q:
+                        got = md.cell(cell, ("roads",))
+                    self.assertEqual(q.call_count, int(stand_in))
+                    self.assertEqual("seg-b" in list(got.layers["roads"].ids), not stand_in)
+                    self.assertEqual(os.path.exists(md.path(cell, "roads")), not stand_in)
+                    self.assertEqual(os.path.exists(md.path(cell, "roads", parquet=True)), stand_in)
+
     @unittest.skipUnless(pmtiles.follows(), "needs earthfast pmt_unplaced")
     def test_a_short_roads_cell_is_read_again_and_kept_where_the_tiles_fail(self):
         # (GitHub #1767: a cell file or CIP cell made before pmtiles.FOLLOW, a long road cut short in it)

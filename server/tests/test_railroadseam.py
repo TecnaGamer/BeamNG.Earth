@@ -6,6 +6,7 @@ import unittest
 import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+import fast  # noqa: E402
 import railroadseam as rs  # noqa: E402
 
 
@@ -74,6 +75,22 @@ class CoupleTest(unittest.TestCase):
         road = [(np.c_[np.zeros(11), np.linspace(-100.0, 100.0, 11)], np.full(11, 100.0), 8.6)]
         got = rs.couple(xy, zb, self.HALF, road)
         np.testing.assert_allclose(got, zb)
+
+    def test_a_road_that_ends_on_its_bridge_over_the_track(self):
+        # Prague, a street at 40 deg to a track, ending 8 m from it at the abutment of its bridge over the track, 5 m up:
+        # the street's last metres are nearest, so the track was raised to them (and the bridge over the track with it)
+        x = np.linspace(-100.0, 100.0, 51)
+        xy = np.c_[np.zeros(51), x]
+        zb = np.full(51, 95.0)
+        t = np.linspace(80.0, 0.0, 11)
+        road = [(np.c_[8.0 + 0.643 * t, 0.766 * t], np.full(11, 100.0), 4.0)]
+        self.assertGreater(float(rs.couple(xy, zb, self.HALF, road)[25]), 98.0, "a road that ends beside the track")
+        self.assertGreater(float(rs.couple(xy, zb, self.HALF, road, decks=[(True, False)])[25]), 98.0)
+        got = rs.couple(xy, zb, self.HALF, road, decks=[(False, True)])
+        np.testing.assert_allclose(got, 95.0)
+        # (a street along the track whose bridge goes on beside it, not over it, is still beside it)
+        along = [(np.c_[np.full(11, 9.0), t], np.full(11, 100.0), 4.0)]
+        self.assertGreater(float(rs.couple(xy, zb, self.HALF, along, decks=[(False, True)])[25]), 98.0)
 
     def test_a_move_run_out_along_the_track_keeps_to_a_crossing_roads_band(self):
         # GitHub #1169, Kennedybruecke in Vienna: an old tram track lying in a bus lane 5 m lower than its bed for 60 m,

@@ -1,6 +1,4 @@
-//! Windows calls used after launcher startup. No Python objects or callbacks
-//! reach User32, including while the update dialog runs its message loop.
-use std::ptr::null_mut;
+//! Noninteractive Win32 observations. No Python callback enters User32.
 use windows_sys::core::{s, w};
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM},
@@ -8,10 +6,7 @@ use windows_sys::Win32::{
         Console::GetConsoleProcessList,
         LibraryLoader::{GetModuleHandleW, GetProcAddress},
     },
-    UI::WindowsAndMessaging::{
-        EnumWindows, GetWindowThreadProcessId, IsWindowVisible, MessageBoxW, IDYES,
-        MB_ICONQUESTION, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO,
-    },
+    UI::WindowsAndMessaging::{EnumWindows, GetWindowThreadProcessId, IsWindowVisible},
 };
 
 pub fn console_count() -> i32 {
@@ -59,19 +54,4 @@ pub fn visible(candidates: &[u32]) -> bool {
     // mean our callback stopped the walk, so read the recorded match.
     unsafe { EnumWindows(Some(visit), std::ptr::addr_of_mut!(search) as LPARAM) };
     search.found
-}
-
-pub fn update_question(text: &str, title: &str) -> bool {
-    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<_>>();
-    let (message, caption) = (wide(text), wide(title));
-    // SAFETY: both NUL-terminated buffers live through the synchronous call.
-    // Preserve the launcher's behavior on a zero result. Only IDYES opts in.
-    unsafe {
-        MessageBoxW(
-            null_mut(),
-            message.as_ptr(),
-            caption.as_ptr(),
-            MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND | MB_TOPMOST,
-        ) == IDYES
-    }
 }

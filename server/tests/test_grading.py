@@ -516,6 +516,23 @@ class AbutmentTest(unittest.TestCase):
         self.assertTrue(np.allclose(back, filled[::-1]), "the same from the other end")
         steady = 380.0 - 0.06 * d               # a road falling 6 % onto a bridge all the way: left alone
         self.assertIs(grading.fill_abutment(steady, False), steady)
+        # a street climbing 25 % out of a dip, level for its last 14 m (Breakfast Creek, Brisbane): it falls nowhere
+        level = 5.2 - 0.25 * np.maximum(d - 14.0, 0.0) + 0.1 * np.sin(d)
+        self.assertIs(grading.fill_abutment(level, False), level)
+        # a street that comes up a wall to a junction level with it (Pittsburgh, GitHub #1457; the survey's own heights,
+        # 1.976 m apart): its end stays at the junction's height, where it was carried on to 5.4 m over the other roads
+        wall = np.array([223.49, 223.51, 223.54, 223.57, 223.6, 223.63, 223.67, 223.71, 223.74, 223.76, 223.78, 223.79,
+                         223.79, 218.28, 218.24, 218.25, 218.25, 218.23, 218.22, 218.19, 218.19, 218.18, 218.16])
+        for step in (1.976, 2.0):
+            self.assertIs(grading.fill_abutment(wall, False, step), wall)
+
+    def test_a_tram_line_ending_down_its_embankment(self):
+        # (Prague, 1.7 m apart from the bridge's end outward, up to where the line forks: 22 %, no tram climbs that)
+        z = np.array([195.0, 195.1, 195.2, 195.4, 195.6, 196.0, 196.6, 197.4, 198.3, 199.2, 200.1, 200.8, 201.3, 201.6])
+        got = grading.fill_abutment(z[::-1], True, 1.89, None, "busway")[::-1]
+        np.testing.assert_allclose(got[:12], 201.3)
+        np.testing.assert_array_equal(got[12:], z[12:])
+        np.testing.assert_array_equal(grading.fill_abutment(z[::-1], True, 1.89, None, "tertiary")[::-1], z)
 
     @unittest.skipUnless(hasattr(fast._ef, "bank_top"), "the compiled module predates it")
     def test_slope_between_two_bridges(self):

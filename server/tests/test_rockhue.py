@@ -239,7 +239,7 @@ class RockHueTest(unittest.TestCase):
 
         im = imagery.Imagery(self.cache, ('naipusda', 'bngs2', 'usgs', 'bngs2fine', 'eox2016'),
                              fetcher=netfetch.Fetcher(offline=True))
-        self.addCleanup(im.close)
+        self.addCleanup(im.close, wait=True)        # (the folder goes right after: no photo may still be written)
 
         def download(src, z, x, y):
             if imagery.store_of(src) != 'bngs2':

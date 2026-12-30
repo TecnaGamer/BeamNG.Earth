@@ -1,8 +1,11 @@
 //! Console selection and launcher.log retention. The server has a separate
 //! numbered log and must never feed its output to this tee.
 use std::ffi::{OsStr, OsString};
+#[cfg(test)]
 use std::fs::OpenOptions;
+#[cfg(test)]
 use std::io::{self, Read, Seek, SeekFrom, Write};
+#[cfg(test)]
 use std::path::Path;
 
 pub const MARKER: &str = "BNGEARTH_TERMINAL";
@@ -39,6 +42,21 @@ pub fn launcher(
 pub type Terminal = (OsString, Vec<OsString>);
 
 /// Stable desktop priority without sorting or cloning candidate argument lists.
+pub fn ordered<'a>(
+    desktop: &str,
+    candidates: &'a [Terminal],
+) -> impl Iterator<Item = &'a Terminal> {
+    let kde = desktop.contains("KDE");
+    let gnome = desktop.contains("GNOME");
+    let preferred = move |name: &OsStr| {
+        (kde && name == "konsole") || (gnome && (name == "kgx" || name == "gnome-terminal"))
+    };
+    let first = candidates.iter().filter(move |(name, _)| preferred(name));
+    let rest = candidates.iter().filter(move |(name, _)| !preferred(name));
+    first.chain(rest)
+}
+
+#[cfg(test)]
 /// A configured terminal gets its own -e attempt, even if it also has a
 /// desktop-specific invocation further down the list.
 pub fn open<E, Env>(
@@ -55,15 +73,8 @@ pub fn open<E, Env>(
         _ => None,
     };
     let env = clean()?;
-    let kde = desktop.contains("KDE");
-    let gnome = desktop.contains("GNOME");
-    let preferred = |name: &OsStr| {
-        (kde && name == "konsole") || (gnome && (name == "kgx" || name == "gnome-terminal"))
-    };
-    let first = candidates.iter().filter(|(name, _)| preferred(name));
-    let rest = candidates.iter().filter(|(name, _)| !preferred(name));
     let mut argv = Vec::with_capacity(command.len() + 3);
-    for (name, flags) in custom.iter().chain(first).chain(rest) {
+    for (name, flags) in custom.iter().chain(ordered(desktop, candidates)) {
         if let Some(path) = which(name)? {
             argv.clear();
             argv.push(path);
@@ -77,15 +88,19 @@ pub fn open<E, Env>(
     Ok(false)
 }
 
+pub fn keep_bytes(length: u64, limit: usize) -> Option<usize> {
+    (length > limit as u64).then(|| limit.div_ceil(2))
+}
+
+#[cfg(test)]
 /// Keep the last half only once the previous starts exceed the byte limit.
 /// Use one file handle and read a bounded snapshot before changing any bytes.
 pub fn trim(path: &Path, limit: usize) -> io::Result<()> {
     let mut file = OpenOptions::new().read(true).write(true).open(path)?;
     let length = file.metadata()?.len();
-    if length <= limit as u64 {
+    let Some(keep) = keep_bytes(length, limit) else {
         return Ok(());
-    }
-    let keep = limit.div_ceil(2);
+    };
     file.seek(SeekFrom::Start(length - keep as u64))?;
     let mut tail = vec![0; keep];
     file.read_exact(&mut tail)?;

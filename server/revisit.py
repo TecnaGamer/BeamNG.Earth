@@ -1003,9 +1003,17 @@ ROADSYS_SURFACE_VERSION = 34
 # BNE_ROADSYS 28 (QP_FORMAT 17, 2026-12-28): no road dug under the sea for a crossing's floor (prof.rs off_sea, PR 2137).
 # BNE_ROADSYS 30, the fourth tunnel batch, 2026-12-29: tunnel floors side by side come down with their joints, a short open
 # stretch under a street goes below it, and a tunnel's floor goes on under the ground before its mouth.
+# BNE_ROADSYS 31 (SQ_FORMAT 15, QP_FORMAT 18; 29 is another branch's), the eighth bridge batch, 2026-12-29:
+#  - GitHub #511: that approach takes three quarters of the climb, not half (square.rs FILL_LIFT_SHARE);
+#  - a tram or bus road's bridge whose end lies down its embankment's slope begins at the slope's top (banks.rs, prof.rs
+#    level_banks), as the ground it is laid on does (grading.fill_abutment);
+#  - GitHub #896: the gap where two decks part is filled up to their noses (nosefill.rs), no hole in the lanes there.
+# BNE_ROADSYS 32, the lanes batch, 2026-12-30: a ramp's mapped width far over its lanes is not taken and every cell's copy of
+# it has one lane count (roads.width_rejected, _home_lanes: the faces' and lanes' widths), roads through a junction with a
+# lowered one follow it (underpass.rs), and the ground between two higher roads (gradebins.rs, #1681).
 SWITCH_VERSIONS = {"BNE_LEVEL_SPACING": 5, "BNE_FAST_DECK_GROUND": 2, "BNE_UNDER_SPEED": 2, "BNE_FAST_GAP": 5,
                    "BNE_RACEWAY_DIG": 2, "BNE_DIRT_BUMP": 2, "BNE_DIRT_BANK": 2, "BNE_DECK_STRUCT": 5,
-                   "BNE_ROADSHAPE": 14, "BNE_DECK_SKEW": 1, "BNE_ROADSYS": 30, "BNE_ROADSYS_XSEC": 1,
+                   "BNE_ROADSHAPE": 14, "BNE_DECK_SKEW": 1, "BNE_ROADSYS": 32, "BNE_ROADSYS_XSEC": 1,
                    "BNE_ROADSYS_EMBANK": 1, "BNE_RURAL_BANK": 1, "BNE_ROAD_LIDAR": 1}
 
 

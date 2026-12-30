@@ -1114,7 +1114,8 @@
     "prewarm": {"type": "str", "optional": true, "doc": "the shape listing our shapes' materials (prewarm.py; with map data)"},
     "imageryCredits": {"type": "list", "optional": true, "doc": "the world map's credits for its view: [[credit, w, s, e, n] or [credit]] per imagery source, and the rest (weather, elevation); with imagery on only"},
     "otherCredits": {"type": "str", "optional": true},
-    "wetPacks": {"type": "dict", "optional": true, "doc": "the wet look's terrain packs ready per ground photo size: {size: [paved layers] or \"all\"} (terrainprefill; the mod keeps the others dry until they are; absent: no gate)"}
+    "wetPacks": {"type": "dict", "optional": true, "doc": "the wet look's terrain packs ready per ground photo size: {size: [paved layers] or \"all\"} (terrainprefill; the mod keeps the others dry until they are; absent: no gate)"},
+    "snowPacks": {"type": "bool", "optional": true, "doc": "BNE_WINTER only: the snow look's terrain packs are verified on disk (terrainprefill): only then winterlook.lua puts the stock snow on the snow layer (absent: not ready)"}
    }
   },
   "catchup": {
@@ -1289,7 +1290,8 @@
   "wet_packs": {
    "doc": "the wet look's terrain packs now ready (earthd.wet_packs_msg; at a change, or at the next pose when one was missed): terrain.lua setWetReady",
    "fields": {
-    "ready": {"type": "dict", "doc": "{ground photo size: [paved layers] or \"all\"}"}
+    "ready": {"type": "dict", "doc": "{ground photo size: [paved layers] or \"all\"}"},
+    "snow": {"type": "bool", "optional": true, "doc": "BNE_WINTER only: as hello.snowPacks"}
    }
   },
   "gravity": {
@@ -1399,11 +1401,12 @@
    }
   },
   "user_dir_mismatch": {
-   "doc": "the loading line's counts (Connection.send_progress, the mod's loadprogress.lua): [done, wanted] each the server writes where the game does not look (Server.check_user_dir, GitHub #770)",
+   "doc": "the server writes where the game does not look (Server.check_user_dir, GitHub #770)",
    "fields": {
     "game": {"type": "str"},
     "server": {"type": "str"},
-    "kept": {"type": "bool"}
+    "kept": {"type": "bool", "optional": true, "doc": "the Python server: whether it saved the game's folder for its next start (earthd check_user_dir). The native server sends saved instead."},
+    "saved": {"type": "bool", "optional": true, "doc": "false when this launcher leaves the saved user folder untouched. Older servers omit it."}
    }
   },
   "load_progress": {
