@@ -8,6 +8,7 @@ pub mod host;
 pub mod membudget;
 pub mod placement;
 pub mod rebase;
+pub mod route_stations;
 pub mod server_flags;
 pub mod staging;
 pub mod startup;

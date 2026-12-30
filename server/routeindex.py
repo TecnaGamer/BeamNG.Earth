@@ -7,6 +7,7 @@ import hashlib
 import math
 import re
 import numpy as np
+import fast
 import dmath
 import dnp
 import exitsigns
@@ -53,19 +54,21 @@ def posted_direction(tags, relations, direction, route, axis):
     ns = int(re.match(r'\d+',route[1])[0]) % 2 if numbered else abs(axis[1]) >= abs(axis[0])
     return ('NORTH' if axis[1] >= 0 else 'SOUTH') if ns else ('EAST' if axis[0] >= 0 else 'WEST')
 
+def station_kernel():
+    fast.require(735, "route stations")
+    if getattr(fast._ef, "ROUTE_STATIONS_ABI", None) != 1:
+        raise fast.NativeMissing(f"route stations need ROUTE_STATIONS_ABI 1: {fast.REBUILD}")
+    return fast._ef
+
+
 def index_records(ways, coords, relations=None):
     relations = relations or {}
-    edges, outgoing, incoming = [], defaultdict(list), defaultdict(list)
+    edges, signatures, directed = [], {}, []
     mids = [(wid,coords[refs[len(refs)//2]]) for wid,refs,_ in ways
             if refs and refs[len(refs)//2] in coords]
     states = signstates.states(np.array([p[1] for _,p in mids]),np.array([p[0] for _,p in mids]))
     way_states = dict(zip((wid for wid,_ in mids),states))
-    neighbours = defaultdict(set)
-    for wid, refs, _ in ways:
-        if not way_states.get(wid):
-            continue
-        for a,b in zip(refs,refs[1:]):
-            neighbours[a].add(b); neighbours[b].add(a)
+    arms = [refs for wid, refs, _ in ways if way_states.get(wid)]
     for wid, refs, tags in sorted(ways, key=lambda r: r[0]):
         if tags.get('access') in ('private', 'no') or tags.get('junction') == 'roundabout':
             continue
@@ -84,95 +87,48 @@ def index_records(ways, coords, relations=None):
             one = 1
         for direction in ((one,) if one else (1, -1)):
             rr = refs if direction > 0 else refs[::-1]
-            i = len(edges)
             # Bridge and speed tags intentionally do not reset repeater spacing.
             signature = (tuple(routes), '' if routes else tags.get('ref', '') or tags.get('name', ''))
-            edges.append((wid, rr, tags, direction, routes, signature))
-            outgoing[rr[0]].append(i)
-            incoming[rr[-1]].append(i)
-    def next_edge(i):
-        wid, rr, _, _, _, sig = edges[i]
-        choices = [j for j in outgoing[rr[-1]] if edges[j][0] != wid and edges[j][5] == sig]
-        if len(choices) != 1:
-            return None
-        j = choices[0]
-        previous = [k for k in incoming[rr[-1]] if edges[k][0] != edges[j][0] and edges[k][5] == sig]
-        return j if len(previous) == 1 else None
+            edges.append((wid, rr, tags, direction))
+            directed.append((wid, rr, signatures.setdefault(signature, len(signatures))))
 
-    following = [next_edge(i) for i in range(len(edges))]
-    continued = {j for j in following if j is not None}
-    starts = [i for i in range(len(edges)) if i not in continued]
-    seen, out = set(), []
-    for first in starts + list(range(len(edges))):
-        if first in seen:
-            continue
-        chain, i = [], first
-        while i is not None and i not in seen:
-            seen.add(i)
-            chain.append(i)
-            i = following[i]
+    kernel = station_kernel()
+    out = []
+    for chain, junctions in kernel.route_chains(arms, directed):
+        first = chain[0]
         refs, owners = [], []
         for i in chain:
             rr = edges[i][1]
             refs.extend(rr if not refs else rr[1:])
-            owners.extend([i]*(len(rr)-1))
-        path = np.asarray([coords[n] for n in refs])
-        scale = np.array([111320.*dmath.cos(math.radians(float(path[:, 1].mean()))), 111320.])
-        xy = (path-path[0])*scale
-        arc = np.r_[0., np.cumsum(dnp.norm(np.diff(xy, axis=0), axis=1))]
-        if arc[-1] < 5:
-            continue
-
-        def at(s):
-            k = min(len(owners)-1, max(0, int(np.searchsorted(arc, s, side='right')-1)))
-            t = np.clip((s-arc[k])/max(arc[k+1]-arc[k], 1e-9), 0, 1)
-            return path[k]*(1-t)+path[k+1]*t, k
-
-        # Starts, major intersections and divergences only. A connected route
-        # never restarts an interval at a tile or OSM way boundary.
-        events = [0.] + [float(arc[k]) for k,n in enumerate(refs) if len(neighbours[n])>2]
-        stations=[]
-        for event in sorted(set(events)):
-            station=event+100.
-            if station >= arc[-1]-45. or any(abs(station-other)<45. for other in events if other!=event):
-                continue
-            if stations and station-stations[-1][0]<SHIELD_SPACING:
-                continue
-            stations.append((station,'shield',{},round(event,3)))
+            owners.extend([i] * (len(rr) - 1))
+        stations = kernel.route_sites([coords[n] for n in refs], junctions, SHIELD_SPACING)
         if not stations:
             continue
-        points = np.array([at(s)[0] for s, *_ in stations])
+        points = np.asarray([row[2] for row in stations])
         states = signstates.states(points[:, 1], points[:, 0])
-        for (s, kind, content, source_id), point, state in zip(stations, points, states):
+        for (event, k, point, axis, approach), state in zip(stations, states):
             if not state:
                 continue
-            _, k = at(s)
-            wid, _, tags, direction, routes, _ = edges[owners[k]]
+            wid, _, tags, direction = edges[owners[k]]
             # Ambiguous SR/SH fallback follows the station's actual state,
             # rather than a long way's midpoint across an administrative border.
             routes=route_refs(tags,relations.get(wid,()),str(state))
-            if not ground(tags):
+            if not ground(tags) or not routes:
                 continue
-            axis = (path[k+1]-path[k])*scale
-            axis /= max(dnp.norm(axis), 1e-9)
-            if kind == 'shield':
-                if not routes:
-                    continue
-                active = [r for r in routes if not any(
-                    highwayroutes.network(rel.get('network')) == r.network and str(rel.get('ref')) == r.ref
-                    for rel in relations.get(wid,())) or any(
-                    highwayroutes.network(rel.get('network')) == r.network and str(rel.get('ref')) == r.ref and
-                    rel.get('role','') not in (('backward',) if direction>0 else ('forward',))
-                    for rel in relations.get(wid,()))]
-                content = dict(routes=[highwayroutes.panel(r,
-                    posted_direction(tags, relations.get(wid, ()), direction, r, axis)) for r in active])
-                if not content['routes']:
-                    continue
-            start, end = max(0., s-60), min(float(arc[-1]), s+60)
-            local = np.vstack([at(start)[0], path[(arc > start) & (arc < end)], at(end)[0]])
-            extra = dict(type=kind, point=point.tolist(), approach=local.tolist(), main_id=wid,
-                         axis=axis.tolist(), state=str(state), **content)
-            out.append(record(('shield-v2', refs[0], refs[-1], source_id, edges[first][3],tuple(routes)), point, extra))
+            active = [r for r in routes if not any(
+                highwayroutes.network(rel.get('network')) == r.network and str(rel.get('ref')) == r.ref
+                for rel in relations.get(wid,())) or any(
+                highwayroutes.network(rel.get('network')) == r.network and str(rel.get('ref')) == r.ref and
+                rel.get('role','') not in (('backward',) if direction>0 else ('forward',))
+                for rel in relations.get(wid,()))]
+            if not active:
+                continue
+            panels = [highwayroutes.panel(r, posted_direction(tags, relations.get(wid, ()), direction, r, axis))
+                      for r in active]
+            extra = dict(type='shield', point=point, approach=approach, main_id=wid,
+                         axis=axis, state=str(state), routes=panels)
+            key = ('shield-v2', refs[0], refs[-1], round(event, 3), edges[first][3], tuple(routes))
+            out.append(record(key, point, extra))
     return unique(out)
 
 
