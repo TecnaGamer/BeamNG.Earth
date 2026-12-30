@@ -10,6 +10,7 @@ pub mod highway_routes;
 pub mod host;
 pub mod guide_mesh;
 pub mod membudget;
+pub mod colour;
 pub mod placement;
 pub mod route_marker;
 pub mod rebase;
