@@ -170,13 +170,13 @@ impl Game {
             ));
         }
         if options.build == Some("proton")
-            || options.gpu == "discrete"
+            || (!cfg!(target_os = "linux") && options.gpu == "discrete")
             || ["BNGE_GAME_ARGS", "BNGE_GAME_WRAPPER"]
                 .iter()
                 .any(|k| env::var_os(k).is_some_and(|v| !v.is_empty()))
             || steam_runtime::gamescope(|key| Ok::<_, io::Error>(env::var(key).ok()))?
         {
-            return Err(invalid("this offline path requires native desktop launch without GPU overrides, game arguments or wrappers"));
+            return Err(invalid("this offline path requires native desktop launch without game arguments or wrappers; --gpu discrete requires Linux"));
         }
         let root = options
             .game_dir
@@ -243,7 +243,7 @@ impl Game {
         })
     }
 
-    pub(super) fn start(&mut self) -> io::Result<()> {
+    pub(super) fn start(&mut self, graphics: earth_launcher::gpu::Variables) -> io::Result<()> {
         // Readiness can repeat after a settings restart.
         if self.started.is_some() {
             return Ok(());
@@ -256,6 +256,7 @@ impl Game {
         }
         self.process = Some(
             self.command
+                .envs(graphics.iter().copied())
                 .spawn()
                 .map_err(|e| io::Error::new(e.kind(), format!("starting BeamNG.drive: {e}")))?,
         );

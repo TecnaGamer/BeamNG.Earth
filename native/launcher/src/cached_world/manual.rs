@@ -5,7 +5,7 @@ use earth_launcher::{
     app_settings::{self, AppSettings},
     command::{Installation, Plan, Program},
     entry::Options,
-    monitor,
+    gpu, monitor,
     server_env::Inputs,
     service::{self, Config, Event, Generation, Host, Outcome},
 };
@@ -19,6 +19,7 @@ use std::{
 
 struct Manual<'a> {
     install: Installation<'a>,
+    graphics: gpu::Variables,
     first: Option<(Plan, AppSettings)>,
     home: &'a Path,
     app: &'a Path,
@@ -64,7 +65,7 @@ impl Host for Manual<'_> {
             return Err(invalid("cannot confirm that BeamNG.drive is closed"));
         }
         let mut command = plan.into_command(
-            env::vars_os(),
+            env::vars_os().chain(self.graphics.iter().map(|&(k, v)| (k.into(), v.into()))),
             Inputs {
                 settings: snapshot.settings(),
                 #[cfg(feature = "bundled-mod")]
@@ -118,7 +119,7 @@ impl Host for Manual<'_> {
         #[cfg(feature = "bundled-mod")]
         if let Some(game) = &mut self.game {
             if !self.shutdown.requested() {
-                game.start()?;
+                game.start(self.graphics)?;
             }
         }
         Ok(())
@@ -354,6 +355,17 @@ pub(crate) fn run(options: &Options, parsed: &earth_world::server_flags::Parsed)
     if first.parsed.boolean("--offline") != Some(true) {
         return Err(invalid("manual cached terrain requires --offline"));
     }
+    // Both children inherit the same choice, even across server restarts.
+    // The offline host does not read Steam launch options.
+    let (graphics, note) = if cfg!(target_os = "linux") {
+        gpu::session(
+            options.gpu,
+            |key| env::var_os(key).is_some_and(|v| !v.is_empty()),
+            || gpu::scan(Path::new("/sys/class/drm")),
+        )
+    } else {
+        (gpu::Variables::default(), String::new())
+    };
     let port = first.port;
     let mut host = Manual {
         #[cfg(feature = "bundled-mod")]
@@ -369,6 +381,7 @@ pub(crate) fn run(options: &Options, parsed: &earth_world::server_flags::Parsed)
         },
         first: Some((first, saved)),
         install,
+        graphics,
         home: &home,
         app: &app,
         shutdown: Shutdown::install()?,
@@ -385,6 +398,9 @@ pub(crate) fn run(options: &Options, parsed: &earth_world::server_flags::Parsed)
         .open(logs.join("cached-server.lock"))?;
     lock.try_lock()
         .map_err(|e| io::Error::other(format!("cannot lock cached server log: {e}")))?;
+    if !note.is_empty() {
+        eprintln!("  {:<14}{note}", "GPU");
+    }
     let config = Config::new(logs.join("cached-server.log"), port);
     match service::run(options, &config, &mut host)? {
         Outcome::Cancelled => Ok(()),

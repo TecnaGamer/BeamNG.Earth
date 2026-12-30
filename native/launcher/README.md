@@ -27,6 +27,12 @@ This experimental path uses the effective server profile and the selected game c
 
 The default game port is 47613. A different nonzero `--port` after the separator is passed through the game's `-bngeport` argument. Keep this port stable across server restarts. This mode does not import Steam options, change saved preferences, check for updates, start BeamMP or load engine patches. Use the manual server for a separately started game. Direct startup from Proton, Gamescope, sandboxed Steam or custom wrappers is outside this mode.
 
+### Linux hybrid graphics
+
+Use `--gpu auto` (the default), `--gpu discrete` or `--gpu off` before the separator. Automatic selection uses the existing NVIDIA driver or reported video memory to choose render offload. With two Mesa devices and no memory figures, only `discrete` requests offload. A nonempty driver override such as `DRI_PRIME=0` takes precedence. In that case, or with `off`, the launcher skips device discovery.
+
+The offline launcher applies the choice to the directly launched game and every supervised server generation. With `--no-game` only the server inherits it. A separately started game needs its own settings. The launcher writes the decision to stderr and leaves the listening address on stdout. This option does not enable GPU kernels in the server.
+
 ### Profile diagnostics
 
 The game reports its user folder on the first connection. When a visible local directory differs from the server profile the native launcher sends that client a `user_dir_mismatch` warning with `saved: false`. The Lua adapter displays it through the game's warning and restart interfaces. Pass the indicated folder as `--user-dir` when relaunching. An explicit `--user-dir` after the separator takes precedence.
