@@ -89,7 +89,6 @@ pub struct Pairing<'a> {
     /// Results of europe::tertiary. None when details are disabled.
     pub european_tertiary: Option<&'a [bool]>,
     pub left_hand: bool,
-    pub street_overlap: bool,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -97,13 +96,6 @@ pub struct Options<'a> {
     pub settings: Settings,
     pub pairing: Pairing<'a>,
     pub bends: bends::Options,
-}
-
-impl Values {
-    pub(super) fn raw_width(self) -> Option<f64> {
-        self.width
-            .or_else(|| self.osm_width.is_finite().then_some(self.osm_width))
-    }
 }
 
 impl<'a> Feature<'a> {

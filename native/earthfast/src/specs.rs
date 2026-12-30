@@ -10,7 +10,6 @@
 //! back through callbacks only when a road needs them, as the Python did), the opt-in French and European passes, and
 //! the Spec namedtuples. The numbers are the Python's bit for bit: numpy's pairwise sums, linspace and interp, libm's
 //! cos / hypot, Python's min / max (the first of equals) and round (half to even).
-use crate::dm::Dm;
 
 use std::collections::HashMap;
 
@@ -21,19 +20,19 @@ use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
 use crate::levels::np_sum;
-use crate::roadnet::dualpair::{self, Room};
-use crate::{dual_side_core, polyline_dist_core};
+use crate::roadnet::dualpair;
 
 type P = [f64; 2];
 
 #[allow(dead_code)]     // (winding: the native server's)
 mod bends;
+mod dual;
 mod lanes;
 mod passes;
 mod town;
 mod width;
 use bends::switchbacks;
-use passes::{med_truthy, Base, Bends, Mapped, Pass, Rules, Sp, Swedish, Winding, GRAVEL};
+use passes::{Base, Bends, Mapped, Pass, Rules, Sp, Swedish, Winding, GRAVEL};
 use width::*;
 
 /// The constants the width rules read (roads.py's), in one object made once per process (roads._road_rules).
@@ -235,35 +234,12 @@ fn lane_counts(l: &Layer, rules: &RoadRules, idx: &[usize], flow_fn: &Bound<'_, 
     })
 }
 
-/// numpy's mean of a float column (pairwise sum / n).
-fn np_mean(v: &[f64]) -> f64 {
-    np_sum(v) / (v.len() as f64)
-}
-
-/// np.median (the two middle values' mean for an even count).
-fn np_median(v: &[f64]) -> f64 {
-    let n = v.len();
-    if n == 0 {
-        return f64::NAN;
-    }
-    if v.iter().any(|x| x.is_nan()) {
-        return f64::NAN;
-    }
-    let mut s = v.to_vec();
-    s.sort_by(|a, b| a.partial_cmp(b).unwrap());
-    if n % 2 == 1 { s[n / 2] } else { (s[n / 2 - 1] + s[n / 2]) / 2.0 }
-}
-
 /// The kernels' scalar constants read at each call (roads._spec_prm: tests change some).
 struct Prm {
     min_part: f64,
     town: town::Town,
-    dual_gap0: f64,
-    dual_gap1: f64,
-    dual_share: f64,
-    dual_cos: f64,
-    street_dual_overlap: bool,
-    cell: Option<[f64; 4]>,         // the layer's map cell (lon0, lat0, lon1, lat1): dual's pairs are looked for in it
+    beside: dual::Beside,
+    revamped: Option<Option<[f64; 4]>>,     // dual::Dual's, with the layer's map cell (lon0, lat0, lon1, lat1)
     bends: Bends,
     se_town_kmh: f64,
 }
@@ -282,13 +258,14 @@ impl Prm {
                 highway_m: g("URBAN_HIGHWAY_BESIDE_M")?, beside_share: g("URBAN_BESIDE_SHARE")?,
                 both_share: g("URBAN_BOTH_SHARE")?, street_share: g("REGIONAL_BESIDE_SHARE")?, edge_m: g("EDGE_M")?,
             },
-            dual_gap0: g("DUAL_GAP_M0")?, dual_gap1: g("DUAL_GAP_M1")?,
-            dual_share: g("DUAL_SHARE")?, dual_cos: g("DUAL_COS")?,
-            street_dual_overlap: p.get("STREET_DUAL_OVERLAP").copied().unwrap_or(0.0) != 0.0,
-            cell: match ["CELL_LON0", "CELL_LAT0", "CELL_LON1", "CELL_LAT1"].map(|k| p.get(k).copied()) {
-                [Some(a), Some(b), Some(c), Some(d)] => Some([a, b, c, d]),
-                _ => None,
-            },
+            beside: dual::Beside { gap: (g("DUAL_GAP_M0")?, g("DUAL_GAP_M1")?), share: g("DUAL_SHARE")?,
+                                   cos: g("DUAL_COS")? },
+            revamped: (p.get("STREET_DUAL_OVERLAP").copied().unwrap_or(0.0) != 0.0).then(|| {
+                match ["CELL_LON0", "CELL_LAT0", "CELL_LON1", "CELL_LAT1"].map(|k| p.get(k).copied()) {
+                    [Some(a), Some(b), Some(c), Some(d)] => Some([a, b, c, d]),
+                    _ => None,
+                }
+            }),
             bends: Bends {
                 pass: (g("MOUNTAIN_ON")? != 0.0).then_some(pass),
                 winding: (p.get("WINDING_ON").copied().unwrap_or(0.0) != 0.0).then_some(winding),
@@ -310,211 +287,26 @@ fn swedish(l: &Layer, rules: &RoadRules, prm: &Prm, out: &mut [Option<Sp>], widt
     }
 }
 
-/// _dual_width: a divided road carriageway's width (keep: w itself, its type kept).
-fn dual_width(l: &Layer, rules: &RoadRules, sp: &Sp, w: f64, gap: f64, i: usize) -> (f64, bool) {
-    if l.mapped_w(i) {
-        return (w, true);
-    }
-    let mut w = w;
-    if sp.urban && sp.parking && gap <= rules.urban_median_gap {
-        // np.clip(gap - URBAN_MEDIAN_M, w, URBAN_DUAL_MAX_W)
-        let x = gap - rules.urban_median;
-        let a = if x.is_nan() { x } else if x > w { x } else { w };
-        w = if a.is_nan() { a } else if a < rules.urban_dual_max_w { a } else { rules.urban_dual_max_w };
-    }
-    (rules.cap(gap, w, None, None), false)
-}
-
-fn room_of(rules: &RoadRules) -> Room {
-    Room { min_median: rules.dual_min_median, min_w: rules.dual_min_w, town_median: rules.urban_median,
-           town_max_w: rules.urban_dual_max_w }
-}
-
-/// dual_width with both carriageways known (dualpair::width): ow / olanes the other's.
-fn pair_width(l: &Layer, rules: &RoadRules, sp: &Sp, w: f64, gap: f64, i: usize, ow: f64, olanes: Option<i64>)
-              -> (f64, bool) {
-    if l.mapped_w(i) {
-        return (w, true);
-    }
-    let got = dualpair::width(&room_of(rules), gap, w, sp.lanes, ow, olanes,
-                              sp.urban && sp.parking && gap <= rules.urban_median_gap);
-    (got, got == w)
-}
-
-/// _centre_gap: the median distance from a's points to b where b is beside it.
-fn centre_gap(a: ArrayView2<f64>, b: ArrayView2<f64>, gap1: f64) -> f64 {
-    let d = polyline_dist_core(b, a);
-    let beside: Vec<f64> = d.iter().copied().filter(|&v| v <= gap1).collect();
-    if beside.is_empty() { np_median(&d) } else { np_median(&beside) }
-}
-
-/// dual_carriageways on specs (in place): returns, per feature, what changed: 0 nothing, 1 the width (a nameless
-/// pair capped), 2 the median and width (a one-way carriageway), 3 one-way, dir, width and median.
-/// others: filled with (width, lanes) of the paired roads' other carriageway.
-fn dual(l: &Layer, rules: &RoadRules, prm: &Prm, specs: &mut [Option<Sp>], european: bool, left_hand: bool,
-        others: &mut HashMap<usize, (f64, Option<i64>)>) -> Vec<u8> {
-    let n = l.n;
-    let mut changed = vec![0u8; n];
+/// roads.dual_carriageways on the specs in place: per feature what it changed (dual::Change). both: the built-up land on
+/// both sides of a road (missing: it is), for the divided primaries' last step; None: without it.
+fn pair(l: &Layer, rules: Rules, prm: &Prm, specs: &mut [Option<Sp>], european: bool, left_hand: bool,
+        both: Option<&HashMap<usize, bool>>) -> Vec<u8> {
+    let mut changed = vec![0u8; l.n];
     let Some(names) = l.name.as_ref() else { return changed };
-    let mut order: Vec<(i64, usize)> = Vec::new();
-    let mut groups: HashMap<(i64, usize), Vec<usize>> = HashMap::new();
-    for i in 0..n {
-        let Some(sp) = specs[i].as_ref() else { continue };
-        if !rules.has(sp.cls, F_DUAL) {
-            continue;
-        }
-        let key = if names[i] >= 0 {
-            (names[i], sp.cls)
-        } else if sp.oneway && !sp.link && (prm.street_dual_overlap || !rules.has(sp.cls, F_MOTORWAY)) {
-            // (a motorway with a number and no name too, where the pairing tells its next piece from its other side:
-            // the E6 at Vestby, GitHub #1252, 18 m wide each with 13 m between the centre lines)
-            (-1, sp.cls)
-        } else {
-            continue;
-        };
-        groups.entry(key).or_insert_with(|| {
-            order.push(key);
-            Vec::new()
-        }).push(i);
-    }
-    let input: Vec<Option<Sp>> = specs.to_vec();
-    // (a carriageway's own width: a pair's road the map does not say is one-way made one, as below)
-    let own_w = |j: usize| {
-        let s = input[j].as_ref().unwrap();
-        if s.oneway || names[j] < 0 || l.gen[j] > 0 || !s.parking || l.mapped_w(j) { s.width } else {
-            rules.cw(s.cls, l.built(s.kind), s.urban, None, true, s.lanes.map(|v| v as f64), s.link).0
-        }
+    let dual = dual::Dual { rules, beside: prm.beside, left_hand, revamped: prm.revamped };
+    let road = |i: usize| dual::Road {
+        name: names[i], generated: l.gen[i] > 0, strict: european && l.eu_country[i], mapped: l.mapped(i),
+        both_sides: both.and_then(|b| b.get(&i)).copied().unwrap_or(true),
     };
-    let mut pairs: Vec<(usize, usize, f64)> = Vec::new();       // (road, its other carriageway, gap)
-    for key in order {
-        let idx = &groups[&key];
-        if idx.len() < 2 {
-            continue;
-        }
-        // the lines in metres from the group's first point, at the group's mean latitude
-        let lines: Vec<(usize, usize)> = idx.iter().map(|&i| l.all_pts(i)).collect();
-        let lat: Vec<f64> = lines.iter().flat_map(|&(a, b)| (a..b).map(|k| l.ll[[k, 1]])).collect();
-        let lat0 = np_mean(&lat);
-        let m = [111320.0 * lat0.to_radians().dcos(), 110540.0];
-        let r0 = l.pt(lines[0].0);
-        let xy: Vec<Vec<f64>> = lines.iter().map(|&(a, b)| {
-            let mut v = Vec::with_capacity(2 * (b - a));
-            for k in a..b {
-                v.push((l.ll[[k, 0]] - r0[0]) * m[0]);
-                v.push((l.ll[[k, 1]] - r0[1]) * m[1]);
-            }
-            v
-        }).collect();
-        let pts: Vec<Vec<P>> = if prm.street_dual_overlap {
-            xy.iter().map(|v| v.chunks_exact(2).map(|c| [c[0], c[1]]).collect()).collect()
-        } else {
-            Vec::new()
-        };
-        let boxes = dualpair::boxes(&pts);
-        let inside = prm.cell.map(|c| [(c[0] - r0[0]) * m[0], (c[1] - r0[1]) * m[1], (c[2] - r0[0]) * m[0], (c[3] - r0[1]) * m[1]]);
-        let view = |t: usize| ArrayView2::from_shape((xy[t].len() / 2, 2), &xy[t][..]).unwrap();
-        for (ti, &i) in idx.iter().enumerate() {
-            let si = input[i].as_ref().unwrap();
-            let mut best: Option<(f64, usize, f64)> = None;      // (side, j, gap)
-            if prm.street_dual_overlap {
-                best = dualpair::pair(&pts, &boxes, ti, (prm.dual_gap0, prm.dual_gap1), prm.dual_cos, prm.dual_share, inside, |tj| {
-                    !(european && rules.has(si.cls, F_TERTIARY) && l.eu_country[i]
-                      && !(si.oneway && input[idx[tj]].as_ref().unwrap().oneway))
-                }).map(|p| (p.side, idx[p.other], p.gap));
-            } else {
-                for (tj, &j) in idx.iter().enumerate() {
-                    if i == j {
-                        continue;
-                    }
-                    let (share, side) = dual_side_core(view(ti), view(tj), prm.dual_gap0, prm.dual_gap1, prm.dual_cos);
-                    if share >= prm.dual_share && side.abs() > 0.5 {
-                        let sj = input[j].as_ref().unwrap();
-                        if european && rules.has(si.cls, F_TERTIARY) && !(si.oneway && sj.oneway) && l.eu_country[i] {
-                            continue;
-                        }
-                        let gap = centre_gap(view(ti), view(tj), prm.dual_gap1);
-                        if best.is_none() || gap < best.unwrap().2 {
-                            best = Some((side, j, gap));
-                        }
-                    }
-                }
-            }
-            let Some((side, bj, gap)) = best else { continue };
-            let sp = specs[i].clone().unwrap();
-            let (ow, olanes) = (own_w(bj), input[bj].as_ref().unwrap().lanes);
-            others.insert(i, (ow, olanes));
-            let sized = |w: f64| if prm.street_dual_overlap {
-                pair_width(l, rules, &sp, w, gap, i, ow, olanes)
-            } else {
-                dual_width(l, rules, &sp, w, gap, i)
-            };
-            if key.0 < 0 {
-                let other = input[bj].as_ref().unwrap();
-                if prm.street_dual_overlap && rules.has(sp.cls, F_MOTORWAY) {
-                    let (w, keep) = sized(sp.width);
-                    if !keep {
-                        let s = specs[i].as_mut().unwrap();
-                        s.width = w;
-                        s.w32 = false;
-                        changed[i] = 1;
-                    }
-                    pairs.push((i, bj, gap));
-                    continue;
-                }
-                if (sp.width + other.width) / 2.0 + rules.dual_min_median > gap {
-                    let s = specs[i].as_mut().unwrap();
-                    s.width = rules.cap(gap, sp.width, sp.lanes.map(|v| v as f64), other.lanes.map(|v| v as f64));
-                    s.w32 = false;
-                    changed[i] = 1;
-                }
-                continue;
-            }
-            if sp.oneway {
-                let (w, keep) = sized(sp.width);
-                let s = specs[i].as_mut().unwrap();
-                s.median = Some(gap);
-                if !keep {
-                    s.width = w;
-                    s.w32 = false;
-                }
-                pairs.push((i, bj, gap));
-                changed[i] = 2;
-                continue;
-            }
-            if l.gen[i] > 0 {
-                continue;
-            }
-            let d = (if side > 0.0 { 1 } else { -1 }) * (if left_hand { -1 } else { 1 });
-            let (w, w32) = if !sp.parking || l.mapped_w(i) {
-                (sp.width, sp.w32)
-            } else {
-                (rules.cw(sp.cls, l.built(sp.kind), sp.urban, None, true, sp.lanes.map(|v| v as f64), sp.link).0, false)
-            };
-            let (w2, keep) = sized(w);
-            let s = specs[i].as_mut().unwrap();
-            s.oneway = true;
-            s.dir = d;
-            s.width = w2;
-            s.w32 = keep && w32;
-            s.median = Some(gap);
-            pairs.push((i, bj, gap));
-            changed[i] = 3;
-        }
+    let pairs = dual.pair(specs, &road, |i| {
+        let (a, b) = l.all_pts(i);
+        (a..b).map(|k| l.pt(k))
+    });
+    for p in &pairs {
+        changed[p.road] = p.change as u8;
     }
-    if prm.street_dual_overlap {        // (a pair not sized against each other: dualpair::yielded)
-        let of: HashMap<usize, usize> = pairs.iter().map(|&(i, j, _)| (i, j)).collect();
-        let sized: Vec<f64> = specs.iter().map(|s| s.as_ref().map_or(f64::NAN, |s| s.width)).collect();
-        for &(i, j, gap) in &pairs {
-            if of.get(&j) == Some(&i) || l.mapped_w(i) {
-                continue;
-            }
-            let s = specs[i].as_mut().unwrap();
-            let w = dualpair::yielded(&room_of(rules), gap, s.width, s.lanes, sized[j]);
-            if w < s.width {
-                s.width = w;
-                s.w32 = false;
-            }
-        }
+    if both.is_some() {
+        dual.one_sided(specs, &pairs, &road);
     }
     changed
 }
@@ -768,26 +560,7 @@ impl RoadRules {
                     sp.ring(&r, l.mapped(i), Some(l.radius[i]).filter(|v| !v.is_nan()));
                 }
             }
-            let mut others = HashMap::new();
-            dual(&l, self, &prm, &mut out, european, left_hand, &mut others);
-            // a primary's divided carriageways built up on one side only: rural (after the pairing)
-            for j in 0..n {
-                let Some(sp) = out[j].as_ref() else { continue };
-                if !(self.has(sp.cls, F_PRIMARY) && med_truthy(sp.median) && sp.urban
-                     && !developed_both.get(&j).copied().unwrap_or(true)) {
-                    continue;
-                }
-                let mut s2 = sp.clone();
-                s2.rural(&r, l.mapped(j));
-                let w = s2.width;
-                let (w2, keep) = match others.get(&j).filter(|_| prm.street_dual_overlap) {
-                    Some(&(ow, olanes)) => pair_width(&l, self, &s2, w, sp.median.unwrap(), j, ow, olanes),
-                    None => dual_width(&l, self, &s2, w, sp.median.unwrap(), j),
-                };
-                s2.width = w2;
-                s2.w32 &= keep;
-                out[j] = Some(s2);
-            }
+            pair(&l, r, &prm, &mut out, european, left_hand, Some(&developed_both));
             let links = passes::rural_connectors(self, n, |i| out[i].as_ref(), |i| l.ends(i), |i| l.lens[i],
                                                  2.0 * prm.town.beside_m);
             for i in links {
@@ -935,7 +708,7 @@ impl RoadRules {
         for s in sp.iter_mut().flatten() {
             s.w32 = true;
         }
-        let changed = py.detach(|| dual(&l, self, &prm, &mut sp, european, left_hand, &mut HashMap::new()));
+        let changed = py.detach(|| pair(&l, l.rules(self), &prm, &mut sp, european, left_hand, None));
         let d = PyDict::new(py);
         d.set_item("changed", changed.into_pyarray(py))?;
         spec_cols(py, &d, &sp, &self.names)?;

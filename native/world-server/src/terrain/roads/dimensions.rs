@@ -9,7 +9,8 @@ use std::sync::OnceLock;
 #[path = "../../../../earthfast/src/specs/width.rs"]
 pub(super) mod formulas;
 use formulas::{
-    named_flags, region_width, ClassRow, RegionTab, WidthRules, F_MTN, F_PARK, F_SEG, F_SENS,
+    named_flags, region_width, ClassRow, RegionTab, WidthRules, F_DUAL, F_MTN, F_PARK, F_SEG,
+    F_SENS,
 };
 
 pub(super) const PARKING: f64 = 2.3;
@@ -114,14 +115,15 @@ pub(super) fn rules() -> &'static (WidthRules, RegionTab) {
     })
 }
 
-/// The class sets of roads.py that the shared rules read. HIGHWAYS, DUAL_CLASSES
-/// and REGIONAL_CLASSES are not filled in: they read as false.
+/// The class sets of roads.py that the shared rules read. HIGHWAYS and
+/// REGIONAL_CLASSES are not filled in: they read as false.
 fn sets(class: &str) -> u32 {
     let parking = if parks(class) { F_PARK } else { 0 };
     parking
         | match class {
             "unclassified" => F_MTN | F_SEG | F_SENS,
-            "secondary" | "tertiary" => F_MTN,
+            "secondary" | "tertiary" => F_MTN | F_DUAL,
+            "motorway" | "trunk" | "primary" => F_DUAL,
             "service" | "unknown" => F_SEG | F_SENS,
             "residential" | "living_street" => F_SENS,
             _ => 0,

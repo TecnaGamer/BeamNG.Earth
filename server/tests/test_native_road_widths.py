@@ -75,12 +75,17 @@ class NativeRoadWidthsTest(unittest.TestCase):
         self.assertEqual(set(re.findall(r'"(\w+)"', self.parks)), set(roads.PARKING_CLASSES))
 
     def test_class_sets(self):
-        got = {"F_MTN": set(), "F_SEG": set(), "F_SENS": set()}
+        got = {"F_DUAL": set(), "F_MTN": set(), "F_SEG": set(), "F_SENS": set()}
         for names, flags in re.findall(r"([^,]+) => ([^,]+),", self.sets):
             for flag in flags.split("|"):
                 got[flag.strip()] |= set(re.findall(r'"(\w+)"', names))
-        self.assertEqual(got, {"F_MTN": set(roads.MOUNTAIN_CLASSES), "F_SEG": set(roads.SE_GRAVEL_CLASSES),
-                               "F_SENS": set(roads.SE_NO_STRIPS)})
+        self.assertEqual(got, {"F_DUAL": set(roads.DUAL_CLASSES), "F_MTN": set(roads.MOUNTAIN_CLASSES),
+                               "F_SEG": set(roads.SE_GRAVEL_CLASSES), "F_SENS": set(roads.SE_NO_STRIPS)})
+
+    def test_when_two_roads_are_a_pair(self):
+        text = (ROOT / SOURCE).with_name("pairing.rs").read_text(encoding="utf-8")
+        got = re.search(r"gap: \(([\d.]+), ([\d.]+)\),\s*share: ([\d.]+),\s*cos: libm::cos\((\d+)f64", text).groups()
+        self.assertEqual([float(v) for v in got], [*roads.DUAL_GAP_M, roads.DUAL_SHARE, roads.DUAL_ANGLE_DEG])
 
 
 if __name__ == "__main__":
