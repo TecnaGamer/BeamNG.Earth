@@ -2412,7 +2412,7 @@ class ElsewhereParityTest(unittest.TestCase):
 
     def test_natural_groups_keep_their_names(self):
         self.assertEqual(veg.BASE_GROUPS[:len(self.dev.BASE_GROUPS)], self.dev.BASE_GROUPS)
-        self.assertEqual(veg.GROUPS[len(veg.BASE_GROUPS):], veg.NATURAL_GROUPS)
+        self.assertEqual(veg.GROUPS[len(veg.BASE_GROUPS):], veg.NATURAL_GROUPS + veg.INDIA_GROUPS)
         for name in self.dev.GROUPS:            # (the species rules' oak, beech, birch and redwood are the mapped trees' too)
             self.assertEqual(veg.GROUPS.count(name), 1, name)
 
@@ -2545,7 +2545,7 @@ class ElsewhereParityTest(unittest.TestCase):
         with mock.patch.object(natural, "VEG_ON", True):
             for lat, lon in ((39.29, -76.58), (21.31, -157.86), (-43.95, -176.56)):
                 ours, base = self.files(lat, lon)
-                self.assertEqual(len(ours["groups"]), len(veg.GROUPS))
+                self.assertEqual(len(ours["groups"]), len(veg.GROUPS) - len(veg.INDIA_GROUPS))
                 self.assertEqual(self.named(ours), self.named(base), (lat, lon))
                 self.assertEqual({k: v for k, v in ours.items() if k not in ("groups", "flat")},
                                  dict({k: v for k, v in base.items() if k not in ("groups", "flat")},

@@ -1018,7 +1018,10 @@ def veg_geo(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, flat=False):
     # verdicts its cell was built with are checked as the cell's file is (vegetation.rs_tag). Codex r384-vegkey P1)
     import vegetation as vegetationmod
     ckey = geotiles.tile_cell(gx, gy)
-    vid = _veg().cell_ident()
+    def ident():        # (the cells' folder and, for a cell in India's box, its border data: Vegetation.india_ident)
+        base, india = _veg().cell_ident(), _veg().india_ident(ckey)
+        return None if base is None or india is None else base + india
+    vid = ident()
     if vid is None:
         return _veg_geo(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, flat)
     k = revisit.key("vegg", str(tkey), int(zoom), bool(flat), _md_versions(), ("rules", _ground_rules()), ("veg", vid))
@@ -1034,7 +1037,7 @@ def veg_geo(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, flat=False):
     # (kept under the folder its cell was read under: a map data identity learned during the build, the OSM tags'
     # manifest, moves the cell's and is not this key's. Codex r384-vegkey r2 P1)
     items = _veg().peek(ckey)
-    if res is not None and revisit.ON and f0.complete and items is not None and _veg().cell_ident() == vid:
+    if res is not None and revisit.ON and f0.complete and items is not None and ident() == vid:
         try:
             with open(os.path.join(out_dir, name), "rb") as f:
                 data = f.read()

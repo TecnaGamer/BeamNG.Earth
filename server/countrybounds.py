@@ -77,6 +77,13 @@ def signature():
     return ALGORITHM + ":" + regionaldata.signature()
 
 
+def file_signature():
+    """The border file's own content (its manifest hash), not the whole regional build's stamp (signature): a republish
+    of another regional file keeps it. "absent" when the manifest names no such file."""
+    import regionaldata
+    return ALGORITHM + ":" + (regionaldata.file_hash(FILE) or "absent")
+
+
 if __name__ == "__main__":
     import argparse
     parser = argparse.ArgumentParser(description=__doc__)

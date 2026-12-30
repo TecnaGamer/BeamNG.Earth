@@ -40,6 +40,7 @@ import dmath
 import dnp
 import linz
 
+import indiatrees
 import mapcells
 import pacer
 import revisit
@@ -48,7 +49,7 @@ import staging
 
 log = logging.getLogger("earthd.vegetation")
 
-VERSION = 65          #(the cached cells hold their groups: 14 for the regional rules of GitHub #110; 16: the roads'
+VERSION = 66          #(the cached cells hold their groups: 14 for the regional rules of GitHub #110; 16: the roads'
                       # drawn widths and sidewalks kept clear; 17: BC's lidar canopy heights, mapdata's canopy layer 2;
                       # 18: the rounded junction corners kept clear, roadcorners.py; 19: one tree per flat crown,
                       # thin_tops; 20: none on or beside a bridge deck, _mask_decks; 21: orchard rows, canopy trees
@@ -75,7 +76,11 @@ VERSION = 65          #(the cached cells hold their groups: 14 for the regional 
                       # while a key is set: no new VERSION, everybody's cells stay; 64: the tree
                       # group on top of it (its own 37): the tall trees' trunks at least TRUNK_MIN_M apart,
                       # _thin_trunks, and the trees' species, species_groups (species.rs, PR #1545); 65: the same
-                      # cells, but no tile kept from before a header named France's cypresses and olives, tile_groups)
+                      # cells, but no tile kept from before a header named France's cypresses and olives, tile_groups;
+                      # 66: India's own trees, indiatrees.py: six more groups after all of dev's, thinned low
+                      # tops, small street trees, species by context and by the height each shape is drawn at
+                      # (banyan <= 20 m), far clumps for them, only inside India's borders, the stock
+                      # conifers, the hills' laurel forests and the south's tall tropical forest kept)
 TREE_MIN_M = 3.0
 # The species rules' prebuilt maps (SOURCES.md: their recipes and sha256). VERSION keys the code, not these: a cell's
 # folder holds data_key too (the review of PR #1545), so a map rebuilt or replaced never serves the cells of the old.
@@ -153,6 +158,13 @@ GROUPS = BASE_GROUPS + NATURAL_GROUPS
 (G_PINE, G_FIR, G_CYPRESS, G_OLIVE, G_HOLM_OAK, G_CLIFF, G_LEAFOFF_N,
  G_LEAFOFF_S) = range(len(BASE_GROUPS), len(GROUPS))
 NATURAL_IDS = tuple(range(G_PINE, G_LEAFOFF_S + 1))
+# India's street and roadside trees (indiatrees.py): after all of dev's groups, so no group's number moves (the tiles
+# name them only where they have an item of one: tile_groups)
+INDIA_GROUPS = indiatrees.NAMES
+GROUPS = GROUPS + INDIA_GROUPS
+(G_IN_NEEM, G_IN_PEEPAL, G_IN_MANGO, G_IN_GULMOHAR, G_IN_BANYAN, G_IN_EUCALYPTUS) = range(
+    len(GROUPS) - len(INDIA_GROUPS), len(GROUPS))
+INDIA_IDS = tuple(range(G_IN_NEEM, G_IN_EUCALYPTUS + 1))
 # Far clumps (GitHub #1074, "trees cost too much"; the asset survey 2026-11-10): a forest's canopy trees gathered on a
 # world-fixed grid of about CLUMP_CELL_M squares (a whole number of them a geotile: none straddles two); a square with
 # CLUMP_MIN of them gets one item of a stock clump shape (trees.lua's *_clump groups: East Coast USA's
@@ -178,8 +190,26 @@ CLUMP_OF = {G_CONIFER: G_CONIFER_CLUMP, G_PINE_WEST: G_CONIFER_CLUMP, G_REDWOOD:
             G_SPRUCE_OPEN: G_CONIFER_CLUMP, G_PINE_EU_OPEN: G_CONIFER_CLUMP,
             G_TROPICAL: G_DECIDUOUS_CLUMP, G_TROPICAL_OPEN: G_DECIDUOUS_CLUMP,
             G_NZ_BROADLEAF: G_NZ_BROADLEAF_CLUMP, G_NZ_EVERGREEN: G_MEDITERRANEAN_CLUMP,   # (holm oaks' own filler)
-            G_NZ_PINE: G_CONIFER_CLUMP}
+            G_NZ_PINE: G_CONIFER_CLUMP,
+            # India's trees far off as evergreen clumps: the holm oaks' dark, dense filler, the eucalypts their own
+            G_IN_NEEM: G_MEDITERRANEAN_CLUMP, G_IN_PEEPAL: G_MEDITERRANEAN_CLUMP, G_IN_MANGO: G_MEDITERRANEAN_CLUMP,
+            G_IN_GULMOHAR: G_MEDITERRANEAN_CLUMP, G_IN_BANYAN: G_MEDITERRANEAN_CLUMP,
+            G_IN_EUCALYPTUS: G_EUCALYPTUS_CLUMP}
 CLUMP_GROUPS = tuple(sorted(set(CLUMP_OF.values())))
+# The groups India's species take the place of (indiatrees.apply): every broadleaf the species rules can give an Indian
+# place (the temperate oaks, birches and beeches, the savanna's acacias, the tropics' and laurel forests' broadleaves,
+# the planted holm oaks, olives, eucalypts and poplars, and their open twins). Not named anywhere: the palms, junipers,
+# dead trees, rocks and bushes, which stay.
+INDIA_REPLACE = (G_DECIDUOUS, G_DECIDUOUS_OPEN, G_OAK, G_OAK_OPEN, G_OAK_VETERAN, G_BIRCH, G_BIRCH_OPEN, G_BEECH,
+                 G_BEECH_OPEN, G_OAK_WEST, G_TROPICAL, G_TROPICAL_OPEN, G_SAVANNA, G_LAUREL, G_MEDITERRANEAN,
+                 G_MEDITERRANEAN_OPEN, G_EUCALYPTUS, G_POPLAR, G_HOLM_OAK, G_LEAFOFF_N, G_LEAFOFF_S)
+# the stock conifers stay as they are in India's hills, in every context: Himalayan deodar and pine forest beside a road
+# or above a village is not a neem, mango or eucalyptus (on the plains they are replaced: indiatrees.no_conifers)
+INDIA_KEEP = (G_CONIFER, G_CONIFER_OPEN, G_PINE_WEST, G_PINE_WEST_OPEN, G_PINE_EU, G_PINE_EU_OPEN, G_SPRUCE,
+              G_SPRUCE_OPEN, G_PINE_MARITIME, G_PINE, G_FIR)
+INDIA_EVERGREEN = (G_TROPICAL, G_TROPICAL_OPEN)     # (the south's tall ones left alone in forest and open land)
+INDIA_HILL_FOREST = (G_LAUREL,)         # (the hills' evergreen forests: left alone in tree cover and open land)
+INDIA_BUSHES = (G_SHRUB,)               # (the only bush a 2-3 m top is made a street tree from)
 CLUMP_CELL_M = 18.0
 CLUMP_MIN = 3
 CLUMP_ROWS_MAX = 2000       # clump rows a tile sends at most (beside TILE_ROWS_MAX's single items)
@@ -1087,7 +1117,7 @@ class Vegetation:
         session, not kept, and whatever takes it is not kept either (revisit.fault); it is built again after
         SHORT_RETRY_S."""
         k = (int(key[1]), int(key[2]))
-        folder = self._folder()
+        folder = self._cell_folder(*k)
         mk = (folder,) + k
         with self._lock:
             got = self._mem_hit(mk)
@@ -1176,7 +1206,8 @@ class Vegetation:
             return []
         keys = sorted(keys, key=lambda k: dnp.sq(k.center()[0] - lat) + dnp.sq((k.center()[1] - lon) * dmath.cos(math.radians(lat))))
         folder = self._folder()         # (the inputs' key once for the place's cells)
-        return [(int(k.x), int(k.y)) for k in keys if not self.ready(k, folder)]
+        return [(int(k.x), int(k.y)) for k in keys
+                if not self.ready(k, self._cell_folder(int(k.x), int(k.y), folder))]
 
     def _warm_loop(self):
         cells = []
@@ -1209,10 +1240,10 @@ class Vegetation:
                     log.exception("vegetation: building cell %s", (x, y))
 
     def ready(self, key, folder=_AUTO):
-        """Is cell key built (in memory, or its file for the inputs now: _folder)?"""
+        """Is cell key built (in memory, or its file for the inputs now: _cell_folder)?"""
         k = (int(key[1]), int(key[2]))
         if folder is Vegetation._AUTO:
-            folder = self._folder()
+            folder = self._cell_folder(*k)
         with self._lock:
             mk = (folder,) + k
             if mk in self._mem:
@@ -1299,10 +1330,30 @@ class Vegetation:
             ep = "-ep" + (f"-{tok}" if tok else "")
         return hashlib.sha256(text.encode()).hexdigest()[:24] + ep
 
-    def _path(self, x, y, folder=_AUTO):
-        """The cell's file under folder (_folder, now by default), or None (not kept)."""
+    def india_ident(self, key):
+        """What India's rules add to cell key's identity (indiatrees.border_ident): "" for a cell outside its box, None
+        when the border lookup failed (the cell is then not kept)."""
+        if not indiatrees.ON:
+            return ""
+        lon0, lat0, lon1, lat1 = mapcells.CellKey(mapcells.ZOOM, int(key[1]), int(key[2])).bounds()
+        if not indiatrees.cell_in_box(lat0, lon0, lat1, lon1):
+            return ""
+        return indiatrees.border_ident()
+
+    def _cell_folder(self, x, y, folder=_AUTO):
+        """Cell (x, y)'s folder name: the inputs' (folder: _folder's, now by default) and India's part (india_ident),
+        or None (not kept)."""
         if folder is Vegetation._AUTO:
             folder = self._folder()
+        if folder is None:
+            return None
+        tail = self.india_ident((mapcells.ZOOM, x, y))
+        return None if tail is None else folder + tail
+
+    def _path(self, x, y, folder=_AUTO):
+        """The cell's file under folder (_cell_folder's, now by default), or None (not kept)."""
+        if folder is Vegetation._AUTO:
+            folder = self._cell_folder(x, y)
         if not self.dir or folder is None:
             return None
         return os.path.join(self.dir, folder, str(x), f"{y}.npz")
@@ -1313,14 +1364,14 @@ class Vegetation:
 
     def peek(self, key):
         """The Items of cell key kept in memory under the inputs now, or None (nothing built, no fault)."""
-        mk = (self._folder(), int(key[1]), int(key[2]))
+        mk = (self._cell_folder(int(key[1]), int(key[2])), int(key[1]), int(key[2]))
         with self._lock:
             return self._mem.get(mk)
 
     def is_short(self, key):
         """Is cell key's in memory one built short of an input (_short: served, not kept, built again after
         SHORT_RETRY_S)?"""
-        mk = (self._folder(), int(key[1]), int(key[2]))
+        mk = (self._cell_folder(int(key[1]), int(key[2])), int(key[1]), int(key[2]))
         with self._lock:
             return mk in self._short_at
 
@@ -1339,7 +1390,7 @@ class Vegetation:
 
     def _load(self, x, y, folder=_AUTO):
         if folder is Vegetation._AUTO:
-            folder = self._folder()
+            folder = self._cell_folder(x, y)
         p = self._path(x, y, folder=folder)
         fields = ("lon", "lat", "height", "radius", "kind", "group", "rank", "yaw", "scale")
         if p and os.path.exists(p):
@@ -1355,7 +1406,7 @@ class Vegetation:
         self._tl.late = []
         with revisit.scope() as b:
             items = self._build(x, y)
-            if self._standalone_paths and self._folder() != folder:
+            if self._standalone_paths and self._cell_folder(x, y) != folder:
                 self._short()  # A first road read can pin a new revision during the build.
         cells = list(getattr(self._tl, "rs", []))
         items.rs = (cells, rs_tag(cells))
@@ -1370,7 +1421,7 @@ class Vegetation:
         if self._tl.late:
             self._tl.keep_s = 0.0 if self._tl.short else max(self._tl.late)
             self._short()
-        if p and not self._tl.short and self._folder() == folder:
+        if p and not self._tl.short and self._cell_folder(x, y) == folder:
             os.makedirs(os.path.dirname(p), exist_ok=True)
             tmp = f"{p}.{os.getpid()}.{threading.get_ident()}.tmp"
             with open(tmp, "wb") as fh:
@@ -1662,6 +1713,20 @@ class Vegetation:
                     & (_hash01(gx, gy, 43) < NZ_PLANTATION_PINE)
                 own = np.where(pine, G_NZ_PINE, own)
             group = np.where(nz, own, group).astype(np.uint8)
+        # India's own trees (indiatrees.py), after every species choice above: it replaces what was chosen
+        if indiatrees.ON and indiatrees.cell_in_box(lat0, lon0, lat1, lon1) and len(jj):
+            major = np.zeros(h.shape, bool)
+            for rc in road_cells:
+                _mask_major(rc, major, chm)
+            keep, th, group, is_tree = indiatrees.apply(
+                group, th, tlat, tlon, lcls, major[jj, ii], _hash01(gx, gy, indiatrees.SALT_KEEP),
+                _hash01(gx, gy, indiatrees.SALT_PICK), _hash01(gx, gy, indiatrees.SALT_BANYAN),
+                _hash01(gx, gy, indiatrees.SALT_HEIGHT), G_IN_NEEM, INDIA_REPLACE,
+                _hash01(gx, gy, 5), keep_groups=INDIA_KEEP, evergreen=INDIA_EVERGREEN, hill_forest=INDIA_HILL_FOREST,
+                bushes=INDIA_BUSHES, is_tree=is_tree)
+            if not keep.all():
+                jj, ii, th, lcls, is_tree, gx, gy, group, u2, u3, u4 = (
+                    a[keep] for a in (jj, ii, th, lcls, is_tree, gx, gy, group, u2, u3, u4))
         kind = np.where(is_tree, KIND_TREE, KIND_BUSH).astype(np.uint8)
         jitter = chm.dx * 0.5
         tlon2, tlat2 = _to4326(mx[ii] + (u3 - 0.5) * jitter, my[jj] + (u4 - 0.5) * jitter)
@@ -3113,17 +3178,30 @@ def _mask_roads(f, mask, chm, push=None, clear=ROAD_CLEAR_M, specs=None, walks=F
         fast._ef.road_corridors(mask, push, np.ascontiguousarray(got[0]), np.ascontiguousarray(got[1]))
 
 
-def _road_segs(f, shape, chm, clear=ROAD_CLEAR_M, specs=None, walks=False, margins=None):
+MAJOR_CLASSES = frozenset(("motorway", "motorway_link", "trunk", "trunk_link", "primary", "primary_link"))
+MAJOR_NEAR_M = 25.0         # India's roadside trees (indiatrees): within this of a motorway, trunk or primary road's edge
+
+
+def _mask_major(f, mask, chm):
+    """Mark on the CHM-grid mask the ground within MAJOR_NEAR_M of the edge of the road Features f's motorways, trunk and
+    primary roads (indiatrees: the highway's eucalyptus rows); other roads left out."""
+    got = _road_segs(f, mask.shape, chm, MAJOR_NEAR_M, None, False, None, MAJOR_CLASSES)
+    if got is not None:
+        fast._ef.road_corridors(mask, None, np.ascontiguousarray(got[0]), np.ascontiguousarray(got[1]))
+
+
+def _road_segs(f, shape, chm, clear=ROAD_CLEAR_M, specs=None, walks=False, margins=None, only=None):
     """(segs (m, 4) c0 r0 c1 r1, hws (m,) px) of road Features f's carriageways (footpaths left out) on the CHM grid
     (shape: its rows, cols), each its half width (the drawn one, specs(f): roads.road_specs; walks: with its sidewalks;
-    or its class's, the wider) + clear, or + margins[class] (margins: a dict, clear the default); None when it has
-    none."""
+    or its class's, the wider) + clear, or + margins[class] (margins: a dict, clear the default); only: just the roads
+    of these classes; None when it has none."""
     if f is None:
         return None
     n_r, n_c = shape
     cls = f.attrs.get("class", np.full(len(f.kind), "", object))
     fast.require(63, "road_segments")
-    sel = [i for i in np.flatnonzero(f.kind == 2) if str(cls[i]) not in PATH_CLASSES]
+    sel = [i for i in np.flatnonzero(f.kind == 2) if str(cls[i]) not in PATH_CLASSES
+           and (only is None or str(cls[i]) in only)]
     if not sel:
         return None
     sp = specs(f) if specs is not None else [None] * len(f.kind)
@@ -3504,23 +3582,24 @@ NZ_SPARSE = 1       # a tile header's "nzp": its NZ group names only where it ha
 
 
 def _sparse_used(group):
-    """The NZ_IDS and NATURAL_IDS among a tile's item groups, ascending."""
+    """The NZ_IDS, NATURAL_IDS and INDIA_IDS among a tile's item groups, ascending."""
     g = np.asarray(group)
     if not len(g) or int(g.max()) < NZ_IDS[0]:
         return ()
-    return tuple(int(v) for v in np.unique(g) if NZ_IDS[0] <= v <= NATURAL_IDS[-1])
+    return tuple(int(v) for v in np.unique(g) if NZ_IDS[0] <= v <= NATURAL_IDS[-1] or INDIA_IDS[0] <= v <= INDIA_IDS[-1])
 
 
 def tile_groups(used):
-    """A tile file's group names (GROUPS) with New Zealand's (NZ_IDS) and, while no BNE_NATURAL_* switch is on, the
-    natural ones (NATURAL_IDS) named only when the tile has an item of one (used: its item groups, or those of the two):
+    """A tile file's group names (GROUPS) with New Zealand's (NZ_IDS), India's (INDIA_IDS) and, while no BNE_NATURAL_*
+    switch is on, the natural ones (NATURAL_IDS) named only when the tile has an item of one (used: its item groups, or
+    those of the three):
     "" in the others' places, the list cut after its last name. The numbers stay; a tile without one names the groups
     as before S2 of #1574 (its file byte for byte), and the mod registers the NZ shrub caps from the header alone, no
     row read (trees.lua, Codex r1 P2-2). An item past the header's end was drawn as a 'deciduous' (trees.lua shapeOf):
     France's cypress hedges (hedgerows.py) and olive groves (cropland.py), which no natural switch puts there."""
     names = list(GROUPS)
     have = {int(g) for g in used}
-    for g in NZ_IDS if natural.VEG_ON else NZ_IDS + NATURAL_IDS:
+    for g in (NZ_IDS if natural.VEG_ON else NZ_IDS + NATURAL_IDS) + INDIA_IDS:
         if g not in have:
             names[g] = ""
     while names and names[-1] == "":

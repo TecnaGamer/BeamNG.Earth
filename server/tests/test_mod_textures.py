@@ -133,8 +133,8 @@ class ModTexturesTest(unittest.TestCase):
 
     def test_every_dds_in_the_tree_is_pow2_with_its_whole_mip_chain(self):
         for p in LEVEL.rglob("*.dds"):
-            if TERRAINS in p.parents:
-                continue
+            if TERRAINS in p.parents or ".imposter" in p.name:
+                continue        # (an imposter is the engine's own bake, a 512 x 512 atlas of views as it writes it)
             with self.subTest(p.name):
                 check_pow2_mips(self, p.read_bytes(), p.name)
 

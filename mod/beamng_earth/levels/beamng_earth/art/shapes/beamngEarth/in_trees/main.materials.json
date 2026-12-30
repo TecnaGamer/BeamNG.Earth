@@ -1,0 +1,474 @@
+{
+  "bne_in_tree_banyan_1_bark": {
+    "name": "bne_in_tree_banyan_1_bark",
+    "mapTo": "bne_in_tree_banyan_1_bark",
+    "class": "Material",
+    "version": 1.5,
+    "persistentId": "1a63c8d0-fc85-52fd-afb4-d2a075d2a6d4",
+    "Stages": [
+      {
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/in_trees/bne_in_tree_banyan_1_bark_b.color.dds",
+        "baseColorFactor": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "roughnessFactor": 0.9,
+        "metallicFactor": 0
+      },
+      {},
+      {},
+      {}
+    ],
+    "groundType": "WOOD",
+    "roundType": "WOOD",
+    "annotation": "NATURE",
+    "materialTag0": "beamng",
+    "materialTag1": "vegetation",
+    "materialTag2": "Natural"
+  },
+  "bne_in_tree_banyan_1_leaf": {
+    "name": "bne_in_tree_banyan_1_leaf",
+    "mapTo": "bne_in_tree_banyan_1_leaf",
+    "class": "Material",
+    "version": 1.5,
+    "persistentId": "cd551e92-44f9-5626-9dd3-9621a12fa6b9",
+    "Stages": [
+      {
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/in_trees/bne_in_tree_banyan_1_leaf_b.color.dds",
+        "opacityMap": "/levels/beamng_earth/art/shapes/beamngEarth/in_trees/bne_in_tree_banyan_1_leaf_o.data.dds",
+        "roughnessFactor": 0.8,
+        "metallicFactor": 0
+      },
+      {},
+      {},
+      {}
+    ],
+    "alphaRef": 110,
+    "alphaTest": true,
+    "doubleSided": true,
+    "invertBackFaceNormals": true,
+    "subSurface": true,
+    "subSurfaceIntensity": 1,
+    "translucentZWrite": true,
+    "groundType": "LEAVES_THIN",
+    "annotation": "NATURE",
+    "materialTag0": "beamng",
+    "materialTag1": "vegetation",
+    "materialTag2": "Natural"
+  },
+  "bne_in_tree_eucalyptus_1_bark": {
+    "name": "bne_in_tree_eucalyptus_1_bark",
+    "mapTo": "bne_in_tree_eucalyptus_1_bark",
+    "class": "Material",
+    "version": 1.5,
+    "persistentId": "7c4ea310-bd25-57c2-a5a1-065e3f23b25c",
+    "Stages": [
+      {
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/in_trees/bne_in_tree_eucalyptus_1_bark_b.color.dds",
+        "baseColorFactor": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "roughnessFactor": 0.9,
+        "metallicFactor": 0
+      },
+      {},
+      {},
+      {}
+    ],
+    "groundType": "WOOD",
+    "roundType": "WOOD",
+    "annotation": "NATURE",
+    "materialTag0": "beamng",
+    "materialTag1": "vegetation",
+    "materialTag2": "Natural"
+  },
+  "bne_in_tree_eucalyptus_1_leaf": {
+    "name": "bne_in_tree_eucalyptus_1_leaf",
+    "mapTo": "bne_in_tree_eucalyptus_1_leaf",
+    "class": "Material",
+    "version": 1.5,
+    "persistentId": "5994b8c2-5aba-52b7-82e8-ebc76ca91b0f",
+    "Stages": [
+      {
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/in_trees/bne_in_tree_eucalyptus_1_leaf_b.color.dds",
+        "opacityMap": "/levels/beamng_earth/art/shapes/beamngEarth/in_trees/bne_in_tree_eucalyptus_1_leaf_o.data.dds",
+        "roughnessFactor": 0.8,
+        "metallicFactor": 0
+      },
+      {},
+      {},
+      {}
+    ],
+    "alphaRef": 110,
+    "alphaTest": true,
+    "doubleSided": true,
+    "invertBackFaceNormals": true,
+    "subSurface": true,
+    "subSurfaceIntensity": 1,
+    "translucentZWrite": true,
+    "groundType": "LEAVES_THIN",
+    "annotation": "NATURE",
+    "materialTag0": "beamng",
+    "materialTag1": "vegetation",
+    "materialTag2": "Natural"
+  },
+  "bne_in_tree_gulmohar_1_bark": {
+    "name": "bne_in_tree_gulmohar_1_bark",
+    "mapTo": "bne_in_tree_gulmohar_1_bark",
+    "class": "Material",
+    "version": 1.5,
+    "persistentId": "55f5a246-f1ff-5207-800b-e64bfa70efde",
+    "Stages": [
+      {
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/in_trees/bne_in_tree_gulmohar_1_bark_b.color.dds",
+        "baseColorFactor": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "roughnessFactor": 0.9,
+        "metallicFactor": 0
+      },
+      {},
+      {},
+      {}
+    ],
+    "groundType": "WOOD",
+    "roundType": "WOOD",
+    "annotation": "NATURE",
+    "materialTag0": "beamng",
+    "materialTag1": "vegetation",
+    "materialTag2": "Natural"
+  },
+  "bne_in_tree_gulmohar_1_leaf": {
+    "name": "bne_in_tree_gulmohar_1_leaf",
+    "mapTo": "bne_in_tree_gulmohar_1_leaf",
+    "class": "Material",
+    "version": 1.5,
+    "persistentId": "9fd85637-9a86-5e24-bfb0-c62693cd39d5",
+    "Stages": [
+      {
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/in_trees/bne_in_tree_gulmohar_1_leaf_b.color.dds",
+        "opacityMap": "/levels/beamng_earth/art/shapes/beamngEarth/in_trees/bne_in_tree_gulmohar_1_leaf_o.data.dds",
+        "roughnessFactor": 0.8,
+        "metallicFactor": 0
+      },
+      {},
+      {},
+      {}
+    ],
+    "alphaRef": 110,
+    "alphaTest": true,
+    "doubleSided": true,
+    "invertBackFaceNormals": true,
+    "subSurface": true,
+    "subSurfaceIntensity": 1,
+    "translucentZWrite": true,
+    "groundType": "LEAVES_THIN",
+    "annotation": "NATURE",
+    "materialTag0": "beamng",
+    "materialTag1": "vegetation",
+    "materialTag2": "Natural"
+  },
+  "bne_in_tree_mango_1_bark": {
+    "name": "bne_in_tree_mango_1_bark",
+    "mapTo": "bne_in_tree_mango_1_bark",
+    "class": "Material",
+    "version": 1.5,
+    "persistentId": "035afb9d-581d-5c77-b6a7-c98254142534",
+    "Stages": [
+      {
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/in_trees/bne_in_tree_mango_1_bark_b.color.dds",
+        "baseColorFactor": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "roughnessFactor": 0.9,
+        "metallicFactor": 0
+      },
+      {},
+      {},
+      {}
+    ],
+    "groundType": "WOOD",
+    "roundType": "WOOD",
+    "annotation": "NATURE",
+    "materialTag0": "beamng",
+    "materialTag1": "vegetation",
+    "materialTag2": "Natural"
+  },
+  "bne_in_tree_mango_1_leaf": {
+    "name": "bne_in_tree_mango_1_leaf",
+    "mapTo": "bne_in_tree_mango_1_leaf",
+    "class": "Material",
+    "version": 1.5,
+    "persistentId": "167ebc28-1881-55c4-bd34-a0170a014aa9",
+    "Stages": [
+      {
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/in_trees/bne_in_tree_mango_1_leaf_b.color.dds",
+        "opacityMap": "/levels/beamng_earth/art/shapes/beamngEarth/in_trees/bne_in_tree_mango_1_leaf_o.data.dds",
+        "roughnessFactor": 0.8,
+        "metallicFactor": 0
+      },
+      {},
+      {},
+      {}
+    ],
+    "alphaRef": 110,
+    "alphaTest": true,
+    "doubleSided": true,
+    "invertBackFaceNormals": true,
+    "subSurface": true,
+    "subSurfaceIntensity": 1,
+    "translucentZWrite": true,
+    "groundType": "LEAVES_THIN",
+    "annotation": "NATURE",
+    "materialTag0": "beamng",
+    "materialTag1": "vegetation",
+    "materialTag2": "Natural"
+  },
+  "bne_in_tree_neem_1_bark": {
+    "name": "bne_in_tree_neem_1_bark",
+    "mapTo": "bne_in_tree_neem_1_bark",
+    "class": "Material",
+    "version": 1.5,
+    "persistentId": "3dc2c874-d892-57ac-8f50-27b98b3f0dc5",
+    "Stages": [
+      {
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/in_trees/bne_in_tree_neem_1_bark_b.color.dds",
+        "baseColorFactor": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "roughnessFactor": 0.9,
+        "metallicFactor": 0
+      },
+      {},
+      {},
+      {}
+    ],
+    "groundType": "WOOD",
+    "roundType": "WOOD",
+    "annotation": "NATURE",
+    "materialTag0": "beamng",
+    "materialTag1": "vegetation",
+    "materialTag2": "Natural"
+  },
+  "bne_in_tree_neem_1_leaf": {
+    "name": "bne_in_tree_neem_1_leaf",
+    "mapTo": "bne_in_tree_neem_1_leaf",
+    "class": "Material",
+    "version": 1.5,
+    "persistentId": "2027a82c-49ad-57f9-bc1c-fba6c1fa3459",
+    "Stages": [
+      {
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/in_trees/bne_in_tree_neem_1_leaf_b.color.dds",
+        "opacityMap": "/levels/beamng_earth/art/shapes/beamngEarth/in_trees/bne_in_tree_neem_1_leaf_o.data.dds",
+        "roughnessFactor": 0.8,
+        "metallicFactor": 0
+      },
+      {},
+      {},
+      {}
+    ],
+    "alphaRef": 110,
+    "alphaTest": true,
+    "doubleSided": true,
+    "invertBackFaceNormals": true,
+    "subSurface": true,
+    "subSurfaceIntensity": 1,
+    "translucentZWrite": true,
+    "groundType": "LEAVES_THIN",
+    "annotation": "NATURE",
+    "materialTag0": "beamng",
+    "materialTag1": "vegetation",
+    "materialTag2": "Natural"
+  },
+  "bne_in_tree_neem_2_bark": {
+    "name": "bne_in_tree_neem_2_bark",
+    "mapTo": "bne_in_tree_neem_2_bark",
+    "class": "Material",
+    "version": 1.5,
+    "persistentId": "abcf43e6-500e-58a9-beb9-e091ab1de41d",
+    "Stages": [
+      {
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/in_trees/bne_in_tree_neem_2_bark_b.color.dds",
+        "baseColorFactor": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "roughnessFactor": 0.9,
+        "metallicFactor": 0
+      },
+      {},
+      {},
+      {}
+    ],
+    "groundType": "WOOD",
+    "roundType": "WOOD",
+    "annotation": "NATURE",
+    "materialTag0": "beamng",
+    "materialTag1": "vegetation",
+    "materialTag2": "Natural"
+  },
+  "bne_in_tree_neem_2_leaf": {
+    "name": "bne_in_tree_neem_2_leaf",
+    "mapTo": "bne_in_tree_neem_2_leaf",
+    "class": "Material",
+    "version": 1.5,
+    "persistentId": "2dde2c50-da41-58fa-9af6-9cfa734dfe2e",
+    "Stages": [
+      {
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/in_trees/bne_in_tree_neem_2_leaf_b.color.dds",
+        "opacityMap": "/levels/beamng_earth/art/shapes/beamngEarth/in_trees/bne_in_tree_neem_2_leaf_o.data.dds",
+        "roughnessFactor": 0.8,
+        "metallicFactor": 0
+      },
+      {},
+      {},
+      {}
+    ],
+    "alphaRef": 110,
+    "alphaTest": true,
+    "doubleSided": true,
+    "invertBackFaceNormals": true,
+    "subSurface": true,
+    "subSurfaceIntensity": 1,
+    "translucentZWrite": true,
+    "groundType": "LEAVES_THIN",
+    "annotation": "NATURE",
+    "materialTag0": "beamng",
+    "materialTag1": "vegetation",
+    "materialTag2": "Natural"
+  },
+  "bne_in_tree_peepal_1_bark": {
+    "name": "bne_in_tree_peepal_1_bark",
+    "mapTo": "bne_in_tree_peepal_1_bark",
+    "class": "Material",
+    "version": 1.5,
+    "persistentId": "b75bca64-475c-5a4f-83fc-611c22eef053",
+    "Stages": [
+      {
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/in_trees/bne_in_tree_peepal_1_bark_b.color.dds",
+        "baseColorFactor": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "roughnessFactor": 0.9,
+        "metallicFactor": 0
+      },
+      {},
+      {},
+      {}
+    ],
+    "groundType": "WOOD",
+    "roundType": "WOOD",
+    "annotation": "NATURE",
+    "materialTag0": "beamng",
+    "materialTag1": "vegetation",
+    "materialTag2": "Natural"
+  },
+  "bne_in_tree_peepal_1_leaf": {
+    "name": "bne_in_tree_peepal_1_leaf",
+    "mapTo": "bne_in_tree_peepal_1_leaf",
+    "class": "Material",
+    "version": 1.5,
+    "persistentId": "efb50459-16d5-5a3a-89a6-a2bb9d7743b9",
+    "Stages": [
+      {
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/in_trees/bne_in_tree_peepal_1_leaf_b.color.dds",
+        "opacityMap": "/levels/beamng_earth/art/shapes/beamngEarth/in_trees/bne_in_tree_peepal_1_leaf_o.data.dds",
+        "roughnessFactor": 0.8,
+        "metallicFactor": 0
+      },
+      {},
+      {},
+      {}
+    ],
+    "alphaRef": 110,
+    "alphaTest": true,
+    "doubleSided": true,
+    "invertBackFaceNormals": true,
+    "subSurface": true,
+    "subSurfaceIntensity": 1,
+    "translucentZWrite": true,
+    "groundType": "LEAVES_THIN",
+    "annotation": "NATURE",
+    "materialTag0": "beamng",
+    "materialTag1": "vegetation",
+    "materialTag2": "Natural"
+  },
+  "bne_in_tree_peepal_2_bark": {
+    "name": "bne_in_tree_peepal_2_bark",
+    "mapTo": "bne_in_tree_peepal_2_bark",
+    "class": "Material",
+    "version": 1.5,
+    "persistentId": "06dbb7e9-3a9b-59a1-bf96-a9c32385b1e0",
+    "Stages": [
+      {
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/in_trees/bne_in_tree_peepal_2_bark_b.color.dds",
+        "baseColorFactor": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "roughnessFactor": 0.9,
+        "metallicFactor": 0
+      },
+      {},
+      {},
+      {}
+    ],
+    "groundType": "WOOD",
+    "roundType": "WOOD",
+    "annotation": "NATURE",
+    "materialTag0": "beamng",
+    "materialTag1": "vegetation",
+    "materialTag2": "Natural"
+  },
+  "bne_in_tree_peepal_2_leaf": {
+    "name": "bne_in_tree_peepal_2_leaf",
+    "mapTo": "bne_in_tree_peepal_2_leaf",
+    "class": "Material",
+    "version": 1.5,
+    "persistentId": "8af95a24-62d0-5c5b-bab0-c274d7d1a278",
+    "Stages": [
+      {
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/in_trees/bne_in_tree_peepal_2_leaf_b.color.dds",
+        "opacityMap": "/levels/beamng_earth/art/shapes/beamngEarth/in_trees/bne_in_tree_peepal_2_leaf_o.data.dds",
+        "roughnessFactor": 0.8,
+        "metallicFactor": 0
+      },
+      {},
+      {},
+      {}
+    ],
+    "alphaRef": 110,
+    "alphaTest": true,
+    "doubleSided": true,
+    "invertBackFaceNormals": true,
+    "subSurface": true,
+    "subSurfaceIntensity": 1,
+    "translucentZWrite": true,
+    "groundType": "LEAVES_THIN",
+    "annotation": "NATURE",
+    "materialTag0": "beamng",
+    "materialTag1": "vegetation",
+    "materialTag2": "Natural"
+  }
+}

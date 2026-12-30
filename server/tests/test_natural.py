@@ -67,7 +67,7 @@ class SwitchesOffTest(unittest.TestCase):
         self.assertEqual(veg.GROUPS.index("oak"), veg.G_OAK)
         with mock.patch.multiple(natural, TREES=True, VEG_ON=True):
             self.assertTrue(natural.veg_key().startswith("-nat"))
-            self.assertEqual(veg.tile_groups(veg.NZ_IDS), list(veg.GROUPS))
+            self.assertEqual(veg.tile_groups(veg.NZ_IDS), list(veg.GROUPS[:veg.INDIA_IDS[0]]))     # (India's: only used)
 
     def test_off_cell_unchanged(self):
         """With the switches off the cell is the same items as with a land layer present (it is never read)."""

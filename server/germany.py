@@ -130,6 +130,23 @@ def code_at(lat, lon):
     return code
 
 
+def codes_at(points):
+    """code_at for many (lat, lon) points (an (n, 2) array) in one lookup (indiatrees): all None where it failed, with
+    the same back-off and fault. Never raises."""
+    idx = _index()
+    if idx is None:
+        import revisit
+        revisit.fault()
+        return [None] * len(points)
+    try:
+        codes = idx.codes_at(points)
+    except Exception as e:
+        _fail(e)
+        return [None] * len(points)
+    _failed[1] = 0
+    return codes
+
+
 def de_at(frame, x, y):
     """contains() for frame-local metres (geodesy.EnuFrame east, north)."""
     lat, lon, _ = frame.enu_to_geodetic(np.asarray(x, np.float64), np.asarray(y, np.float64), 0.0)

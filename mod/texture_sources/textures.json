@@ -1040,6 +1040,126 @@
    "format": "BC7_SRGB",
    "role": "color"
   },
+  "levels/beamng_earth/art/shapes/beamngEarth/in_trees/bne_in_tree_banyan_1_bark_b.color.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/in_trees/bne_in_tree_banyan_1_bark_b.color.webp",
+   "format": "BC7_SRGB",
+   "role": "color"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/in_trees/bne_in_tree_banyan_1_leaf_b.color.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/in_trees/bne_in_tree_banyan_1_leaf_b.color.webp",
+   "format": "BC7_SRGB",
+   "role": "color"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/in_trees/bne_in_tree_banyan_1_leaf_o.data.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/in_trees/bne_in_tree_banyan_1_leaf_o.data.webp",
+   "format": "BC4",
+   "role": "data"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/in_trees/bne_in_tree_eucalyptus_1_bark_b.color.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/in_trees/bne_in_tree_eucalyptus_1_bark_b.color.webp",
+   "format": "BC7_SRGB",
+   "role": "color"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/in_trees/bne_in_tree_eucalyptus_1_leaf_b.color.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/in_trees/bne_in_tree_eucalyptus_1_leaf_b.color.webp",
+   "format": "BC7_SRGB",
+   "role": "color"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/in_trees/bne_in_tree_eucalyptus_1_leaf_o.data.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/in_trees/bne_in_tree_eucalyptus_1_leaf_o.data.webp",
+   "format": "BC4",
+   "role": "data"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/in_trees/bne_in_tree_gulmohar_1_bark_b.color.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/in_trees/bne_in_tree_gulmohar_1_bark_b.color.webp",
+   "format": "BC7_SRGB",
+   "role": "color"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/in_trees/bne_in_tree_gulmohar_1_leaf_b.color.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/in_trees/bne_in_tree_gulmohar_1_leaf_b.color.webp",
+   "format": "BC7_SRGB",
+   "role": "color"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/in_trees/bne_in_tree_gulmohar_1_leaf_o.data.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/in_trees/bne_in_tree_gulmohar_1_leaf_o.data.webp",
+   "format": "BC4",
+   "role": "data"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/in_trees/bne_in_tree_mango_1_bark_b.color.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/in_trees/bne_in_tree_mango_1_bark_b.color.webp",
+   "format": "BC7_SRGB",
+   "role": "color"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/in_trees/bne_in_tree_mango_1_leaf_b.color.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/in_trees/bne_in_tree_mango_1_leaf_b.color.webp",
+   "format": "BC7_SRGB",
+   "role": "color"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/in_trees/bne_in_tree_mango_1_leaf_o.data.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/in_trees/bne_in_tree_mango_1_leaf_o.data.webp",
+   "format": "BC4",
+   "role": "data"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/in_trees/bne_in_tree_neem_1_bark_b.color.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/in_trees/bne_in_tree_neem_1_bark_b.color.webp",
+   "format": "BC7_SRGB",
+   "role": "color"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/in_trees/bne_in_tree_neem_1_leaf_b.color.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/in_trees/bne_in_tree_neem_1_leaf_b.color.webp",
+   "format": "BC7_SRGB",
+   "role": "color"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/in_trees/bne_in_tree_neem_1_leaf_o.data.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/in_trees/bne_in_tree_neem_1_leaf_o.data.webp",
+   "format": "BC4",
+   "role": "data"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/in_trees/bne_in_tree_neem_2_bark_b.color.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/in_trees/bne_in_tree_neem_2_bark_b.color.webp",
+   "format": "BC7_SRGB",
+   "role": "color"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/in_trees/bne_in_tree_neem_2_leaf_b.color.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/in_trees/bne_in_tree_neem_2_leaf_b.color.webp",
+   "format": "BC7_SRGB",
+   "role": "color"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/in_trees/bne_in_tree_neem_2_leaf_o.data.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/in_trees/bne_in_tree_neem_2_leaf_o.data.webp",
+   "format": "BC4",
+   "role": "data"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/in_trees/bne_in_tree_peepal_1_bark_b.color.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/in_trees/bne_in_tree_peepal_1_bark_b.color.webp",
+   "format": "BC7_SRGB",
+   "role": "color"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/in_trees/bne_in_tree_peepal_1_leaf_b.color.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/in_trees/bne_in_tree_peepal_1_leaf_b.color.webp",
+   "format": "BC7_SRGB",
+   "role": "color"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/in_trees/bne_in_tree_peepal_1_leaf_o.data.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/in_trees/bne_in_tree_peepal_1_leaf_o.data.webp",
+   "format": "BC4",
+   "role": "data"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/in_trees/bne_in_tree_peepal_2_bark_b.color.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/in_trees/bne_in_tree_peepal_2_bark_b.color.webp",
+   "format": "BC7_SRGB",
+   "role": "color"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/in_trees/bne_in_tree_peepal_2_leaf_b.color.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/in_trees/bne_in_tree_peepal_2_leaf_b.color.webp",
+   "format": "BC7_SRGB",
+   "role": "color"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/in_trees/bne_in_tree_peepal_2_leaf_o.data.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/in_trees/bne_in_tree_peepal_2_leaf_o.data.webp",
+   "format": "BC4",
+   "role": "data"
+  },
   "levels/beamng_earth/art/shapes/beamngEarth/power_plants/kit/bne_pp_boiler.color.dds": {
    "source": "levels/beamng_earth/art/shapes/beamngEarth/power_plants/kit/bne_pp_boiler.color.webp",
    "format": "BC7_SRGB",
