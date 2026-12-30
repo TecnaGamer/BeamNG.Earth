@@ -57,10 +57,25 @@ T.check(W.classOf(1.0, 29.06) == 0 and W.classOf(1.0, 20.1) == 1 and W.classOf(0
   and W.classOf(0.4, 6.7) == 4 and W.classOf(nil) == 2,
   'plow class from drivability and posted speed')
 local s, sl = W.iceFriction(-1)
-T.near(s, 0.14, 1e-9, 'ice near 0 degC: the most slippery')
-T.near(sl, 0.112, 1e-9, 'sliding 0.8x')
-T.near((W.iceFriction(-30)), 0.22, 1e-9, 'cold ice (clamped at -15 degC)')
-T.near((W.iceFriction(-8)), 0.18, 1e-9, 'ice at -8 degC')
+T.near(s, 0.17, 1e-9, 'ice near 0 degC: the most slippery')
+T.near(sl, 0.136, 1e-9, 'sliding 0.8x')
+T.near((W.iceFriction(-30)), 0.27, 1e-9, 'cold ice (clamped at -15 degC)')
+T.near((W.iceFriction(-8)), 0.22, 1e-9, 'ice at -8 degC')
+-- the stops measured on snow and ice (winter.lua, SLOTS: mean friction by temperature); a slot gives ~0.9 of its static
+local function stop(cond, tc) return 0.9 * W.roadValues({ cond, 0, tc, 'dry', 0, 0, 0 }, 0.12)[1] end
+for _, tc in ipairs({ 0, -18, -30 }) do
+  T.check(stop('packed', tc) >= 0.23 and stop('packed', tc) <= 0.38, 'packed snow at ' .. tc .. ' degC: as measured')
+end
+for _, c in ipairs({ 'ice', 'packed_icy', 'black_ice' }) do
+  T.check(stop(c, 0) >= 0.15 and stop(c, 0) <= 0.20, c .. ' at 0 degC: as measured')
+  T.check(stop(c, -18) >= 0.19 and stop(c, -18) <= 0.27, c .. ' in hard frost: as measured')
+  T.check(stop(c, -8) > stop(c, 0) and stop(c, -8) < stop(c, -18) and stop(c, -40) == stop(c, -15),
+    c .. ': grows with the frost, no further than -15 degC')
+end
+T.near(W.roadValues({ 'black_ice', 0, nil }, 0.12)[1], 0.21, 1e-9, 'no temperature: as near 0 degC')
+T.near(W.roadValues({ 'black_ice', 0, -15 }, 0.12)[2], 0.245, 1e-9, 'the sliding friction grows too')
+T.check(W.roadValues({ 'packed', 0, -15 }, 0.12)[1] == W.roadValues({ 'packed', 0, 0 }, 0.12)[1],
+  'packed snow: one value at any temperature')
 T.check(W.roadValues({ 'dry', 0, 1 }, 0.12) == nil, 'dry: stock')
 local wi0 = W.roadValues({ 'wet_ice', 0, 0, 'dry', 0, 0, 0 }, 0.12)
 local wi1 = W.roadValues({ 'wet_ice', 0, 0, 'dry', 0, 0, 1 }, 0.12)
@@ -76,8 +91,8 @@ T.check(wiGrit[1] == 0.25 and wiGrit[2] == 0.22, 'gritted wet ice keeps grit min
 local frGrit = W.roadValues({ 'frost', 0, -2, 'dry', 0, 1, 0 }, 0.12)
 T.check(frGrit[1] == 0.35 and frGrit[2] == 0.28, 'gritted frost keeps at least frost grip')
 local ice1 = W.roadValues({ 'ice', 0, -8, 'dry', 0, 0, 1 }, 0.12)
-T.near(ice1[1], 0.20, 1e-9, 'ice with full wheel tracks gains grip')
-T.near(ice1[2], 0.164, 1e-9, 'ice tracked sliding')
+T.near(ice1[1], 0.24, 1e-9, 'ice with full wheel tracks gains grip')
+T.near(ice1[2], 0.196, 1e-9, 'ice tracked sliding')
 local v = W.roadValues({ 'loose', 300, -4, 'loose', 300, 0, 0 }, 0.12)
 T.check(v[1] == 0.38 and v[6] == 'SNOW' and v[7] == 0.12, 'loose 30 cm: depth capped at the mesh limit')
 v = W.roadValues({ 'loose', 50, -4, 'loose', 50, 0, 0 }, 0.12)
@@ -116,10 +131,11 @@ local asphStock = core_environment.groundModels.ASPHALT.cdata
 W.onState(state({ 'packed', 40, -5, 'loose', 80, 0, 0.9 }, { 'black_ice', 0, -7, 'dusting', 10, 0, 0.9 },
   { 200, 4, 8, 0, 0, 30, 12 }))
 local m = byName()
-T.check(m.ASPHALT_OLD and m.ASPHALT_OLD.staticFrictionCoefficient == 0.27 and m.ASPHALT_OLD.collisiontype == 22,
+T.check(m.ASPHALT_OLD and m.ASPHALT_OLD.staticFrictionCoefficient == 0.31 and m.ASPHALT_OLD.collisiontype == 22,
   'terrain roads: packed snow (SNOW particles)')
 T.check(m.GROUNDMODEL_ASPHALT_OLD and m.GROUNDMODEL_ASPHALT_OLD ~= m.ASPHALT_OLD, 'its alias set too, its own copy')
-T.check(m.ASPHALT and m.ASPHALT.staticFrictionCoefficient == 0.18 and m.ASPHALT.collisiontype == 21, 'decks: black ice')
+T.check(m.ASPHALT and m.ASPHALT.collisiontype == 21, 'decks: black ice')
+T.near(m.ASPHALT.staticFrictionCoefficient, 0.21 * (1 + 0.4 * 6 / 14), 1e-9, 'decks: at -7 degC')
 T.check(m.GRID and m.GROUNDMODEL_ASPHALT1, 'the deck aliases')
 T.check(m.CONCRETE == nil and m.CONCRETE2 == nil, 'tunnel concrete (aliases of ASPHALT) keeps its grip')
 T.check(asphStock.staticFrictionCoefficient == 0.96 and asphStock.collisiontype == 10, 'the stock cdata is never written')
@@ -139,7 +155,7 @@ W.update(1.0)
 T.check(#calls == n, 'steady: no calls')
 core_environment.groundModels = models()
 W.update(1.0)
-T.check(#calls > n and byName().ASPHALT_OLD.staticFrictionCoefficient == 0.27, 'a reload: applied again')
+T.check(#calls > n and byName().ASPHALT_OLD.staticFrictionCoefficient == 0.31, 'a reload: applied again')
 
 -- the road under the car changes class: after the dwell the slots follow the new class's row
 n = #calls
@@ -186,11 +202,11 @@ speeding.winter = nil
 T.check(W.aiParamsFor({ 'dry', 0, 5 }) == nil and W.aiParamsFor({ 'damp', 0, 5 }) == nil, 'dry / damp: stock AI')
 T.check(W.aiParamsFor({ 'wet', 0, 5 }).staticFrictionCoefMult > 0.55, 'wet: a little care')
 local ap = W.aiParamsFor({ 'ice', 0, -8, 'dry', 0, 0, 0 })
-T.near(ap.staticFrictionCoefMult, 0.95 * (0.18 / 0.96) * W.AI_MARGIN, 1e-9, 'ice: the AI told of the ice grip, with margin')
-T.check(ap.lookAheadKv > 1.3 and ap.lookAheadKv <= 1.8, 'ice: a longer look-ahead')
+T.near(ap.staticFrictionCoefMult, 0.95 * (0.22 / 0.96) * W.AI_MARGIN, 1e-9, 'ice: the AI told of the ice grip, with margin')
+T.near(ap.lookAheadKv, 0.6 / math.sqrt(0.22 / 0.96), 1e-9, 'ice: a longer look-ahead')
 T.near(W.aiParamsFor({ 'wet_ice', 0, 0, 'dry', 0, 0, 0 }).staticFrictionCoefMult,
   0.95 * (0.13 / 0.96) * W.AI_MARGIN, 1e-9, 'wet ice AI grip')
-T.check(W.aiParamsFor({ 'packed', 30, -5 }).staticFrictionCoefMult < 0.3, 'packed snow')
+T.check(W.aiParamsFor({ 'packed', 30, -5 }).staticFrictionCoefMult < 0.31, 'packed snow')
 T.check(speeding.gripCommand(nil) == 'ai.setParameters({staticFrictionCoefMult = 0.950, lookAheadKv = 0.60})',
   'stock command')
 local vars = { baseAggression = 0.35 }
@@ -299,7 +315,7 @@ W.onState(state({ 'dry', 0, 8, 'dry', 0, 0, 1 }, { 'dry', 0, 7, 'dry', 0, 0, 1 }
 T.check(byName().ASPHALT_OLD.staticFrictionCoefficient == 0.80 and W.readout() == 'Wet road, 8\194\176C',
   'snowstate dry + shown wet: wet, the real temperature')
 W.onState(state({ 'packed', 40, -5, 'loose', 80, 0, 0.9 }, { 'packed', 40, -5, 'loose', 80, 0, 0.9 }))
-T.check(byName().ASPHALT_OLD.staticFrictionCoefficient == 0.27, 'snowstate packed + shown wet: packed')
+T.check(byName().ASPHALT_OLD.staticFrictionCoefficient == 0.31, 'snowstate packed + shown wet: packed')
 -- the snowstate goes stale (a server without winter), the shown wet stays
 obj.getPosition = function() return pos end
 W.onHello()
