@@ -15,6 +15,7 @@ mod grant;
 mod http;
 mod layout;
 pub(super) mod manual;
+mod plants;
 mod platform;
 mod presence;
 mod profile;

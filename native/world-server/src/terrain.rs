@@ -6,6 +6,7 @@ pub mod cover;
 pub mod fold;
 pub mod lattice;
 pub mod read;
+#[path = "../../earthfast/src/relief/core.rs"]
 pub mod relief;
 pub mod resident;
 pub mod roads;

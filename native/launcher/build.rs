@@ -1,6 +1,8 @@
 //! Pack the z12 source map into a shared quadtree for fine and survey tiles.
 //! Keep the full decompressed table and its scratch buffers out of the app.
 #[cfg(feature = "cached-world")]
+mod plant_index;
+#[cfg(feature = "cached-world")]
 fn main() {
     use sha2::{Digest, Sha256};
     use std::{collections::BTreeMap, env, fs, path::PathBuf};
@@ -69,6 +71,7 @@ fn main() {
         rounds.push((600. / px).round_ties_even().clamp(2., 24.) as u8);
     }
     fs::write(target.join("survey-rounds.bin"), rounds).unwrap();
+    plant_index::build(&target);
 }
 
 #[cfg(not(feature = "cached-world"))]
