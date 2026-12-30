@@ -1,0 +1,11 @@
+[package]
+name = "earth-world"
+version = "0.1.0"
+edition = "2021"
+description = "BeamNG.Earth world server and shared server option policies"
+license = "MIT"
+publish = false
+
+[dependencies]
+# Same deterministic functions as the map kernels, including the polar axis.
+libm = "=0.2.16"

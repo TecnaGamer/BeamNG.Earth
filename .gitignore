@@ -54,3 +54,11 @@ native/weathersynth/assets/tex_bank.bin
 server/earthfast.FAST-BUILD-do-not-commit
 *.prof
 native/dempack/target/
+native/world-server/target/
+native/elevation/target/
+native/texdds/target/
+native/launcher/target/
+native/earthfast/transport/target/
+native/earthfast/float-cache/target/
+native/earthfast/ground-query/target/
+native/earthfast/world-host/target/
