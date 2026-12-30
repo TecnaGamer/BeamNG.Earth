@@ -1,6 +1,7 @@
 """Launcher desktop edge. No interactive prompts, including on Windows CI."""
 import os
 import sys
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -26,8 +27,8 @@ class DesktopTest(unittest.TestCase):
         """An older module: the start check says so, and the error path's own_window does not raise over it."""
         import apppaths
         ef = apppaths._fast()._ef
-        old = mock.Mock(wraps=ef, LOCALIZATION_ABI=ef.LOCALIZATION_ABI, LAUNCH_CONSOLE_ABI=ef.LAUNCH_CONSOLE_ABI,
-                        LAUNCH_DESKTOP_ABI=None)
+        old = types.SimpleNamespace(**{k: getattr(ef, k) for k in dir(ef)
+                                       if not k.startswith("__") and k != "LAUNCH_DESKTOP_ABI"})
         with mock.patch.object(apppaths._fast(), "_ef", old):
             self.assertIn("LAUNCH_DESKTOP_ABI", launcher.native_problem())
         with mock.patch.object(launcher, "_desktop_kernel", side_effect=apppaths.native_missing()("old")), \
