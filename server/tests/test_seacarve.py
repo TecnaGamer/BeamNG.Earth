@@ -6,6 +6,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 import numpy as np
@@ -18,6 +19,53 @@ import staging  # noqa: E402
 
 LAT0, LON0 = 39.28, -76.59
 SEA_LAT = 39.27         # the "sea": every point south of this latitude in the test's area
+
+
+class RawCodecTest(unittest.TestCase):
+    def test_sparse_edge_slots_and_broadcast_lookups(self):
+        n = seacarve.RAW_BLOCK_PX + 1
+        depth = np.zeros((n, n), np.float32)[::-1]
+        level = np.full((n, n), np.nan, np.float32).T
+        outline = np.zeros((n, n), bool)
+        depth[0, -1] = -0.0
+        level[-1, 0] = np.array(0x7fc00012, np.uint32).view(np.float32)
+        outline[-1, -1] = True
+        r = depth, level, outline
+        parts = seacarve._in_blocks(r)
+        np.testing.assert_array_equal(parts[0].idx, [[0, 1], [2, 3]])
+        j = np.array([0, n - 1])[:, None]
+        i = np.array([0, n - 1])
+        for plane, values in zip(parts, r):
+            self.assertEqual(plane[j, i].tobytes(), values[j, i].tobytes())
+            self.assertEqual(np.asarray(plane).tobytes(), values.tobytes())
+            self.assertEqual(plane[-1, -1].tobytes(), values[1, 1].tobytes())  # padded land
+            with self.assertRaises(IndexError):
+                plane[2 * seacarve.RAW_BLOCK_PX, 0]
+
+    def test_reuse_encoded_slots_after_publication_failure(self):
+        carver = seacarve.SeaCarver.__new__(seacarve.SeaCarver)
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "cell.npz")
+            carver._path = lambda x, y: path
+            carver._loaded_once = {(1, 2)}
+            np.savez(path, any=True, depth=np.full((3, 3), 150, np.int16),
+                     level=np.full((3, 3), 1., np.float32), outline=np.zeros((3, 3), bool))
+            with mock.patch.object(seacarve, "_encode", wraps=seacarve._encode) as encode, \
+                    mock.patch.object(staging, "replace_cached", side_effect=OSError("read only")):
+                blocks, complete, short = carver._load(1, 2)
+            self.assertEqual(encode.call_count, 1)
+            self.assertEqual((complete, short), (True, False))
+            self.assertEqual(blocks[0][0, 0], 1.5)
+            self.assertEqual(os.listdir(d), ["cell.npz"])
+
+    def test_bad_slot_index_is_rejected_before_lookup(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "bad.npy")
+            words = np.array([seacarve.RAW_MAGIC, seacarve.RAW_BLOCK_PX, 1, 1, 2, 1], "<i4")
+            slot = np.zeros(seacarve.RAW_BLOCK_PX ** 2 * seacarve.RAW_DTYPE.itemsize, np.uint8)
+            np.save(path, np.concatenate([words.view(np.uint8), slot]))
+            with self.assertRaisesRegex(ValueError, "index out of range"):
+                seacarve._open_raw(path)
 
 
 class Water:
