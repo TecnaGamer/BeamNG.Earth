@@ -16,6 +16,7 @@ const NONE: f64 = f64::NAN;
 /// A class with its width, its one-way width, the width of a lane, the width
 /// of an untagged two-way road in town, and its paved edge strips.
 type Class = (&'static str, f64, f64, f64, f64, f64);
+// The motorway's lane is still the older 4 m; roads.py has 3.7 since #1785.
 const CLASSES: [Class; 14] = [
     ("motorway", 11., NONE, 4., NONE, NONE),
     ("trunk", 9., NONE, 3.8, 13.2, NONE),
@@ -62,6 +63,7 @@ const MEASURED: [Measured; 19] = [
 fn rules() -> &'static (WidthRules, RegionTab) {
     static RULES: OnceLock<(WidthRules, RegionTab)> = OnceLock::new();
     RULES.get_or_init(|| {
+        // Of the class sets only F_PARK is filled in: the others read as false.
         let row = |&(name, w, ow, lw, ua, es): &Class| ClassRow {
             w,
             ow,
