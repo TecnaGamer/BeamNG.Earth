@@ -168,6 +168,7 @@ _ENV_IGNORED = frozenset({
     # BNGE_* read, each with its reason; Codex r294-livelate)
     "BNGE_LIVE_LATE", "BNGE_LATE_PROCS", "BNGE_ROAD_SLOTS",
     "BNGE_ROADSURF_T0",     # (the run's start for the road surface verdicts: their digests are in the keys)
+    "BNGE_SOURCE_ID",       # (revisit.SOURCE_ENV: the code id's own text, handed to the workers)
     "BNGE_SIM_BUMP",        # (revisit.SIM_BUMP: in the code id, and an older generation's blocks must still be found)
     "BNGE_BLOCK_NOTE_LOG",
     "BNGE_STALE_ANY_SWITCHES",
