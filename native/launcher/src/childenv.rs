@@ -31,6 +31,130 @@ pub fn assignment(item: &[u8]) -> Option<(&[u8], &[u8])> {
     (sep != 0).then(|| (&item[..sep], &item[sep + 1..]))
 }
 
+/// Programs that must use system libraries rather than the bundled copies.
+/// The audio helper and the browser additionally run outside the worker ledger.
+#[derive(Clone, Copy)]
+pub enum Program {
+    GameOrTool,
+    Audio { windows: bool },
+    Browser,
+}
+
+pub const SAVED_PATH: &str = "LD_LIBRARY_PATH_ORIG";
+pub const LIBRARY_PATH: &str = "LD_LIBRARY_PATH";
+
+impl Program {
+    pub fn exclude_workers(self) -> bool {
+        matches!(self, Self::Audio { .. } | Self::Browser)
+    }
+
+    /// Only touch a saved loader path when this child consumes it. In
+    /// particular a browser retains OWD and the saved path, while the audio
+    /// helper inherits its loader settings on Windows and in source runs.
+    pub fn changes<V>(
+        self,
+        packaged: bool,
+        original: Option<V>,
+    ) -> impl Iterator<Item = (&'static str, Option<V>)> {
+        let (remove, restore): (&[&str], bool) = match self {
+            Self::GameOrTool => (
+                &["APPDIR", "APPIMAGE", "ARGV0", "OWD", SAVED_PATH],
+                packaged,
+            ),
+            Self::Audio { windows: false } if packaged => (&[SAVED_PATH], true),
+            Self::Audio { .. } => (&[], false),
+            Self::Browser => (
+                &[
+                    LIBRARY_PATH,
+                    "LD_PRELOAD",
+                    "PYTHONHOME",
+                    "PYTHONPATH",
+                    "APPDIR",
+                    "APPIMAGE",
+                    "ARGV0",
+                ],
+                false,
+            ),
+        };
+        remove
+            .iter()
+            .map(|&name| (name, None))
+            .chain(restore.then_some((LIBRARY_PATH, original)))
+    }
+}
+
+/// Apply exactly the game changes, without clearing unrelated inherited variables
+/// or converting arbitrary Unix path bytes to text.
+pub fn game_environment(
+    cmd: &mut std::process::Command,
+    packaged: bool,
+    original: Option<std::ffi::OsString>,
+) {
+    for (key, value) in Program::GameOrTool.changes(packaged, original) {
+        if let Some(value) = value {
+            cmd.env(key, value);
+        } else {
+            cmd.env_remove(key);
+        }
+    }
+}
+
+#[cfg(test)]
+mod child_tests {
+    use super::*;
+    use std::{ffi::OsStr, process::Command};
+
+    #[test]
+    fn game_restores_even_an_empty_path() {
+        for (packaged, original, result) in [
+            (false, Some("saved"), None),
+            (true, None, Some(None)),
+            (true, Some(""), Some(Some(""))),
+            (true, Some("saved"), Some(Some("saved"))),
+        ] {
+            let mut cmd = Command::new("game");
+            game_environment(&mut cmd, packaged, original.map(Into::into));
+            let change = |name: &str| cmd.get_envs().find(|(k, _)| *k == name).map(|(_, v)| v);
+            assert_eq!(change(LIBRARY_PATH), result.map(|v| v.map(OsStr::new)));
+            for key in ["APPIMAGE", "APPDIR", "OWD", "ARGV0", SAVED_PATH] {
+                assert_eq!(change(key), Some(None));
+            }
+            assert_eq!(change("LD_PRELOAD"), None);
+        }
+    }
+
+    #[test]
+    fn audio_and_browser_have_distinct_boundaries() {
+        for (windows, packaged) in [(true, true), (false, false), (true, false)] {
+            let audio = Program::Audio { windows };
+            assert!(audio.exclude_workers());
+            assert_eq!(audio.changes(packaged, Some("orig")).count(), 0);
+        }
+        assert_eq!(
+            Program::Audio { windows: false }
+                .changes(true, Some("lib"))
+                .collect::<Vec<_>>(),
+            [(SAVED_PATH, None), (LIBRARY_PATH, Some("lib"))]
+        );
+        assert!(Program::Browser.exclude_workers());
+        assert_eq!(
+            Program::Browser
+                .changes(false, Some("saved"))
+                .collect::<Vec<_>>(),
+            [
+                LIBRARY_PATH,
+                "LD_PRELOAD",
+                "PYTHONHOME",
+                "PYTHONPATH",
+                "APPDIR",
+                "APPIMAGE",
+                "ARGV0"
+            ]
+            .map(|k| (k, None))
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -278,6 +278,35 @@ class SessionAdoptionTest(unittest.TestCase):
         for folder in (self.a[0], self.b[0]):
             self.assertIn(("getmtime", Path(folder).name), calls)
 
+    def test_terrain_rechecks_disconnect_after_process_probe(self):
+        """A lease may reconnect, or reconnect then detach again, during the slow process check."""
+        for reconnect in (True, False):
+            with self.subTest(reconnect=reconnect):
+                lease = earthd.streamleases.Lease(None, True, token="fixture", terrain_pinned=True,
+                                                  detached_at=time.monotonic() - earthd.LEASE_GRACE_S - 10)
+                self.s.stream_leases.entries[lease.token] = lease
+
+                async def interleave(fn, *args):
+                    if fn is earthd.game_running:
+                        self.assertEqual(args, (False,))
+                        if reconnect:
+                            lease.connection = self.conn()
+                        else:
+                            lease.detached_at = time.monotonic()
+                        return False
+                    return fn(*args)
+
+                with mock.patch.object(asyncio, "to_thread", interleave), \
+                        mock.patch.object(self.s, "block_files") as files:
+                    asyncio.run(self.s.sweep_sessions_async())
+                    files.close.assert_not_called()
+                self.assertTrue(lease.terrain_pinned)
+                self.assertIs(self.s.stream_leases.entries[lease.token], lease)
+                if reconnect:
+                    self.assertIsNotNone(lease.connection)
+                else:
+                    self.assertLess(time.monotonic() - lease.detached_at, earthd.LEASE_GRACE_S)
+
     def test_grace_restart_in_the_same_clock_tick_is_seen(self):
         # Windows' monotonic clock ticks every ~15.6 ms: a disconnect in the same tick as the sweep's snapshot must
         # still change the stored grace start, or the sweep deletes a folder whose grace just restarted.
@@ -834,6 +863,63 @@ class LeakedPacksTest(unittest.TestCase):
             s.removes_flush()               # (the files go in the "remove" thread)
             self.assertNotIn(key, s.hm)
             self.assertFalse(any(os.path.exists(p) for p in packs), "every photo of the block goes with it")
+
+    def test_blocks_built_ahead_stay_until_asked_for(self):
+        """With the cache full of blocks the player used, the ones built ahead of the car went first: each dropped when
+        the next was built, and built again when the car got there. One no longer predicted still goes before them."""
+        with tempfile.TemporaryDirectory() as root, mock.patch.object(earthd, "HM_CACHE", 12):
+            s = self.server(root)
+            c = mock.Mock(active=1, chain_wanted_at={})
+            s.connections = [c]
+            used = [(1, 256.0 * i, 0.0) for i in range(20)]
+            for key in used:
+                s.hm[key] = {}
+                s.hm_sent.append(key)
+                s.hm_committed.append(key)
+                s.evict_heightmaps(fresh=key)
+            guess = (1, 0.0, 9999.0)
+            ahead = [(1, 256.0 * i, 0.0) for i in range(20, 24)]
+            now = time.monotonic()
+            c.chain_wanted_at = {k[1:]: now for k in ahead}
+            c.chain_wanted_at[guess[1:]] = now - earthd.reachmod.UNWANTED_GRACE_S - 1
+            for key in [guess, *ahead]:
+                s.hm[key] = {}
+                s.evict_heightmaps(fresh=key)
+            self.assertEqual([k for k in ahead if k not in s.hm], [])
+            self.assertNotIn(guess, s.hm)
+            self.assertEqual(len(s.hm), 12)
+            self.assertIn(used[-1], s.hm)
+            s.removes_flush()
+
+    def test_more_blocks_wanted_than_the_limit(self):
+        """Several players' blocks ahead alone over a small machine's limit: they stay and all others that may go do;
+        once they are no longer wanted the next block built brings the cache back to its limit, the oldest gone. The
+        places wanted before an anchor change keep nothing of the old anchor."""
+        with tempfile.TemporaryDirectory() as root, mock.patch.object(earthd, "HM_CACHE", 16):
+            s = self.server(root)
+            now = time.monotonic()
+            players = [mock.Mock(active=1, chain_wanted_at={(256.0 * i, 1000.0 * p): now for i in range(5)})
+                       for p in range(4)]
+            s.connections = players
+            wanted = [(1, *xy) for c in players for xy in c.chain_wanted_at]
+            old = [(1, 256.0 * i, -5000.0) for i in range(10)]
+            for key in old + wanted:
+                s.hm[key] = {}
+                s.evict_heightmaps(fresh=key)
+            self.assertEqual(list(s.hm), wanted)
+            for c in players:
+                c.chain_wanted_at = {xy: t - earthd.reachmod.UNWANTED_GRACE_S - 1 for xy, t in c.chain_wanted_at.items()}
+            fresh = (1, 0.0, 9000.0)
+            s.hm[fresh] = {}
+            s.evict_heightmaps(fresh=fresh)
+            self.assertEqual(list(s.hm), wanted[-15:] + [fresh])
+            for c in players:                   # (just wanted, then a rebase: the new anchor's frame)
+                c.chain_wanted_at, c.active = {k[1:]: time.monotonic() for k in wanted}, 2
+            fresh = (2, 0.0, 0.0)
+            s.hm[fresh] = {}
+            s.evict_heightmaps(fresh=fresh)
+            self.assertEqual(list(s.hm), wanted[-14:] + [(1, 0.0, 9000.0), fresh])
+            s.removes_flush()
 
     def test_eviction_never_deletes_a_rebuilt_blocks_files(self):
         """A block evicted (its files removed in the "remove" thread) and built again while that removal is under way

@@ -9,6 +9,7 @@ import numpy as np
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import bridgetypes  # noqa: E402
 import roads  # noqa: E402
+import dnp  # noqa: E402
 import roadmesh  # noqa: E402
 
 
@@ -112,6 +113,48 @@ class CurveProfile(unittest.TestCase):
         self.assertGreaterEqual(got[s == 180.0][0], 0.1 - 1e-10)
         np.testing.assert_allclose(got[[0, -1]], z[[0, -1]], atol=1e-10)
 
+    def test_easing_keeps_bypassed_arrays_and_queries_only_long_finite_parts(self):
+        x = np.arange(0., 101., 4.)
+        xyz = np.c_[x, x * 0., x / 5.]
+        z = x * 0.
+        bad = z.copy()
+        bad[4] = np.nan
+        lines = [xyz[:2], xyz[:5], xyz, xyz[::-1], xyz]
+        heights = [z[:2], z[:5], bad, z, z]
+        queries = []
+
+        def ground(xy):
+            queries.append((xy.shape, xy.strides, xy.tobytes()))
+            return np.full(len(xy), -2.)
+
+        result = roads._ease(lines, heights, ground)
+        self.assertEqual(queries, [(a.shape, a.strides, a.tobytes()) for a in (xyz[::-1, :2], xyz[:, :2])])
+        for got, original in zip(result[:3], heights[:3]):
+            self.assertIs(got, original)
+        self.assertEqual(result[3].tobytes(), z.tobytes())
+
+    def test_zero_length_lift_keeps_pins(self):
+        heights = np.array([1., 2., 3., 4.])
+        out = roads._lift_smooth(np.zeros(4), heights, [5., 6., 7., 8.])
+        np.testing.assert_array_equal(out, [1., 6., 7., 4.])
+        np.testing.assert_array_equal(heights, [1., 2., 3., 4.])
+
+    def test_upper_hull_keeps_scalar_precision_near_a_chord(self):
+        rng = np.random.default_rng(589)
+        for _ in range(10):
+            s = np.linspace(0., 42.5, 20, dtype=np.float32)
+            z = np.asarray(s * rng.uniform(-1., 1.), dtype=np.float32)
+            hull = []
+            for a, b in zip(s, z):
+                while len(hull) >= 2:
+                    (x1, y1), (x2, y2) = hull[-2:]
+                    if (x2 - x1) * (b - y1) - (y2 - y1) * (a - x1) < 0:
+                        break
+                    hull.pop()
+                hull.append((a, b))
+            expected = dnp.interp(s, *zip(*hull))
+            self.assertEqual(roads._no_sag(s, z).tobytes(), expected.tobytes())
+
     def test_water_span_clearance(self):
         ln = line(0, 1000, 4.0)
 
@@ -169,6 +212,55 @@ class CurveProfile(unittest.TestCase):
             else:
                 os.environ["BNE_BRIDGE_PROFILE"] = old
         self.assertFalse(np.allclose(leg[0], new[0]))
+
+
+class DeckPathTest(unittest.TestCase):
+    def test_reversed_chain_and_disconnected_cycle(self):
+        a, b, c = line(0, 50), line(50, 100), line(100, 150)
+        self.assertEqual(roads._simple_path([a, c, b[::-1]]), [(0, False), (2, True), (1, False)])
+        # Two ends and n - 1 edges alone cannot distinguish a disconnected cycle.
+        self.assertIsNone(roads._simple_path([a, c, c[::-1]]))
+        self.assertIsNone(roads._simple_path([a, b, b + [0., 4.]]))
+
+    def test_path_projects_back_to_original_part_order(self):
+        from unittest.mock import patch
+
+        a = np.c_[np.arange(50., 101.), np.zeros(51)]
+        b = np.c_[np.arange(50., -1., -1.), np.zeros(51)]
+        queries = []
+
+        def ground(xy):
+            queries.append(xy)
+            return np.zeros(len(xy))
+
+        def profile(s, g, req, z0, zL, g0, gL, max_grade, lift, cap, crest_r):
+            self.assertEqual(crest_r, 4000.)  # The lower part index wins an equal-length tie.
+            self.assertEqual(req[70], 7.)    # A reversed span is still inclusive.
+            self.assertEqual(req[41], 5.06)  # A RoadClear retains its road corridor.
+            self.assertEqual(cap[1], 0.)     # An at-grade junction near an abutment.
+            return s.copy()
+
+        with patch.object(roads, "curve_profile", profile):
+            result = roads._path_curve([a, b], [(1, True), (0, False)], ground,
+                                       [(1, 49., 0.), (0, 10., 0., roads.RoadClear(5.))], [(0, 25., 20., 7.)],
+                                       5., .05, None, [4000., 3000.])
+        parts, xy, s, z = result
+        self.assertEqual(list(parts), [1, 0])
+        np.testing.assert_array_equal(parts[1], b[:, 0])
+        np.testing.assert_array_equal(parts[0], a[:, 0])
+        for part in parts.values():
+            # Like dnp.interp, each part exposes its own Rust allocation.
+            self.assertFalse(part.flags.owndata)
+            self.assertTrue(part.flags.writeable)
+            self.assertFalse(np.shares_memory(part, z))
+        self.assertEqual(len(queries), 1)
+        np.testing.assert_array_equal(queries[0][:-2], xy)
+        np.testing.assert_array_equal(queries[0][-2:], [[-12., 0.], [112., 0.]])
+
+    def test_degenerate_path_skips_terrain_and_keeps_zero_direction(self):
+        a = np.array([[1., 2.], [1., 2.]])
+        self.assertIsNone(roads._path_curve([a], [(0, True)], self.fail, [], [], 5., .05, None))
+        np.testing.assert_array_equal(roads._dir_at(a, False), [0., 0.])
 
 
 class EndStep(unittest.TestCase):
@@ -289,6 +381,22 @@ class NavPlausible(unittest.TestCase):
         self.assertTrue(bridgetypes.nav_plausible(67.1, 1280.0, 13))    # Golden Gate Bridge
         self.assertTrue(bridgetypes.nav_plausible(27.4, 92.7, 16))      # Broadway Bridge (bascule, closed)
         self.assertTrue(bridgetypes.nav_plausible(5.0, 20.0, 2))        # a short span: only 3-80 m
+
+
+class ShortestCurveTest(unittest.TestCase):
+    def test_a_shorter_try_is_the_same_curve(self):
+        """curve_profile's shortest curve (0.12 of DECK_CURVE_K) is DECK_CURVE_KMIN's already: a shorter one, tried too
+        until 2026-12-27, is the same line to the last bit."""
+        self.assertLessEqual(roads.DECK_CURVE_K * 0.12, roads.DECK_CURVE_KMIN)
+        rng = np.random.default_rng(11)
+        for _ in range(40):
+            L = float(rng.uniform(20, 900))
+            s = np.linspace(0, L, max(int(L / 4), 3))
+            want = np.interp(s, np.linspace(0, L, 6), rng.uniform(0, 14, 6))
+            cap = np.minimum(0.08 * s, 0.08 * (L - s)) + rng.uniform(1, 9)
+            args = (s, np.minimum(want, cap), cap, 0.0, 0.0, 0.01, -0.02, L / (len(s) - 1), L)
+            a, b = (roads._curve_try(*args, roads.DECK_CURVE_K * k, 20) for k in (0.12, 0.067))
+            self.assertEqual(a.tobytes(), b.tobytes())
 
 
 if __name__ == "__main__":

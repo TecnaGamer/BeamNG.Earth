@@ -71,6 +71,46 @@ class Bc7FadeTest(unittest.TestCase):
         bc7._GPU_FAILED, self._gpu = True, bc7._GPU_FAILED        # (the CPU's encoder: the same blocks everywhere)
         self.addCleanup(setattr, bc7, "_GPU_FAILED", self._gpu)
 
+    def test_native_chain_matches_every_mip_before_encoding(self):
+        rng = np.random.default_rng(23)
+        kernel = bc7.fast._ef
+        for channels, crown_channels in ((3, 3), (4, 3), (4, 4)):
+            floor = rng.integers(0, 256, (33, 65, channels), np.uint8)[:, ::-1]
+            canopy = rng.integers(0, 256, (33, 65, crown_channels), np.uint8)
+            original = floor.copy(), canopy.copy()
+            a = bc7.mips(floor)
+            c = bc7.mips(canopy)
+            for texel in (0.0, 0.25, 0.7071067811865476, 1.0, 1.4142135623730951, 2.0):
+                with mock.patch.object(kernel, "bc7_fade_mips", wraps=kernel.bc7_fade_mips) as native, \
+                        mock.patch.object(bc7, "_encode_gpu", return_value=b"") as encode:
+                    bc7.dds(floor, (canopy, texel))
+                    native.assert_called_once()
+                    chain = encode.call_args.args[0]
+                self.assertEqual(len(chain), len(a))
+                for level, x, y, s in zip(chain, a, c, gg.fade_weights(texel, len(a))):
+                    q = round(s * 256)
+                    expected = (x[..., :3].astype(np.uint32) * q + y[..., :3].astype(np.uint32) * (256 - q) + 128) >> 8
+                    np.testing.assert_array_equal(level[..., :3], expected)
+                    if channels == 4:
+                        np.testing.assert_array_equal(level[..., 3], x[..., 3])
+                    self.assertTrue(level.flags.c_contiguous)
+                    self.assertEqual(level.dtype, np.uint8)
+            np.testing.assert_array_equal(floor, original[0])
+            np.testing.assert_array_equal(canopy, original[1])
+
+    def test_native_fade_guards_and_reuses_unchanged_top(self):
+        img = np.zeros((16, 16, 4), np.uint8)
+        with mock.patch.object(bc7, "_encode_gpu", return_value=b"") as encode:
+            bc7.dds(img, (img[:, :, :3], 0.25))
+            self.assertIs(encode.call_args.args[0][0], img)
+        with self.assertRaisesRegex(ValueError, "canopy version"):
+            bc7.dds(img, (img[:8], 0.25))
+        with self.assertRaisesRegex(ValueError, "photo_mix"):
+            bc7.dds(img[:, :, :3], (img, 1.4142135623730951))
+        with mock.patch.object(bc7.fast._ef, "BC7_FADE_ABI", 0):
+            with self.assertRaisesRegex(bc7.fast.NativeMissing, "BC7_FADE_ABI"):
+                bc7.dds(img, (img, 0.5))
+
     def test_identity_when_floor_is_canopy(self):
         rng = np.random.default_rng(7)
         img = rgba(rng.integers(0, 256, (64, 64, 3), np.uint8))
@@ -312,6 +352,19 @@ class PairTest(unittest.TestCase):
         return (rgb, kind, region, canopy, poly, dirs, phases, float(x0 + t / 2), float(y0 + size - t / 2), float(t),
                 gr, gc), fl, md
 
+    def test_pair_across_worker_boundaries(self):
+        ef = gg.fast._ef
+        args, floor, mode = self.inputs(2, px=461)
+        try:
+            ef.set_native_threads(1)
+            serial = ef.gen_ground_pair(*args, floor, mode, True)
+            ef.set_native_threads(3)
+            parallel = ef.gen_ground_pair(*args, floor, mode, True)
+            for expected, actual in zip(serial, parallel):
+                np.testing.assert_array_equal(actual, expected)
+        finally:
+            ef.set_native_threads(0)
+
     def test_pair_is_the_two_calls(self):
         import fast
         if getattr(fast._ef, "VERSION", 0) < gg.PAIR_NEED:
@@ -507,6 +560,7 @@ class RestoredBlockTest(unittest.TestCase):
         self.addCleanup(setattr, bc7, "_GPU_FAILED", self._gpu)
 
     def test_restored_faded(self):
+        import earthd
         import revisit
         from test_base_photo_revisit import fake_server
         srv = fake_server(self.tmp.name)
@@ -533,8 +587,13 @@ class RestoredBlockTest(unittest.TestCase):
         got = srv2._base_revisited(SimpleNamespace(id=3, lat=40.877, lon=-77.566, zooms=[17]), 0.0, 0.0, bk, photo)
         self.assertIsNotNone(got)
         self.assertEqual(open(srv2._base_pack_path(got), "rb").read(), faded, "the faded packed copy")
-        c2 = srv2.recent_full[-1][4]
+        kept = srv2.recent_full[-1]
+        with mock.patch.object(earthd.Server, "_canopy_blob", side_effect=AssertionError("decoded")):
+            for aid, cx in ((4, 0.0), (3, 2000.0)):     # (another anchor's block, one that shares no ground with it)
+                self.assertIsNone(earthd.canopy_now(kept, aid, cx, 0.0, 1024.0)[4])
+        c2 = earthd.canopy_now(kept, 3, 512.0, 0.0, 1024.0)[4]
         self.assertIsNotNone(c2, "its canopy version for the stand-ins")
+        self.assertIs(earthd.canopy_now(kept, 3, 0.0, 512.0, 1024.0)[4], c2, "decoded once")
         self.assertLess(np.abs(c2[:, :30].astype(int) - np.array(CANOPY)).max(), 8)
         np.testing.assert_array_equal(c2[:, 34:], photo[0][:, 34:], "elsewhere the photo's own decoded texels")
         # kept without one (no woods): restored without one

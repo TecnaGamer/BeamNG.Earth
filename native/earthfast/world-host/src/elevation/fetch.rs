@@ -122,8 +122,7 @@ impl Want {
             Self::List => 4 << 20,
             Self::Index => 8 << 20,
             Self::Bindings => Bindings::LIMIT,
-            // 64 tiles of 512 x 512 x 3 bytes are 48 MiB without compression.
-            Self::Pack(_) => 64 << 20,
+            Self::Pack(_) => pack::LIMIT,
         }
     }
 }

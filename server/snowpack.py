@@ -2,6 +2,7 @@
 the manifest and shard digests before decoding their contents.
 """
 from collections import OrderedDict
+from functools import cache
 import hashlib
 import json
 import logging
@@ -27,6 +28,7 @@ RETRY_S = 30.0
 DECODED_MAX = 48
 DECODED_BYTES_MAX = 128 << 20
 SHARD_BYTES_PER_S = 100_000
+STEP_BACK_S = 300.0         # a clock set back by no more than this stands still until it has caught up
 
 
 class NativePanic(RuntimeError):
@@ -39,6 +41,27 @@ class ShardIntegrityError(ValueError):
 
 class ShardSchemaError(ValueError):
     pass
+
+
+@cache
+def _session():
+    fast.require(728, "snow pack session policy")
+    fast.require_abi("SNOW_SESSION_ABI", 1, "snow pack session policy")
+    return fast._ef.SnowSession
+
+
+class SteadyClock:
+    """The clock everything of a pack goes by (Pack.clock: its hour, the snow at the player, the road state). One set
+    back a little (a time sync) stands still until the time is past again, STEP_BACK_S at most: an hour begun does not
+    end. One set back further was wrong before: it is followed at once, as is any step forward."""
+
+    def __init__(self, clock):
+        self.clock, self.last, self.lock = clock, -float("inf"), threading.Lock()
+
+    def __call__(self):
+        with self.lock:
+            self.last = _session().tick(self.last, self.clock(), STEP_BACK_S)
+            return self.last
 
 
 def native_call(fn, *args):
@@ -101,13 +124,15 @@ def open_pack(net, cache_dir, *, clock=time.time):
 
 class Pack:
     def __init__(self, net, cache_dir, local, base, clock):
-        self.net, self.local, self.clock = net, local, clock
+        self.net, self.local, self.clock = net, local, SteadyClock(clock)
         self.base = base.rstrip("/") + "/snowpack/" + VERSION
         if local is None and urlsplit(self.base).scheme != "https":
             raise ValueError("the index host must use HTTPS")
         self.ef = fast._ef
-        self.namespace = hashlib.sha256(str(local if local is not None else self.base).encode()).hexdigest()
-        self.cache = Path(cache_dir) / "snowpack" / VERSION / self.namespace
+        self.namespace, folder = _session().namespace(str(local if local is not None else self.base).encode())
+        # (short names: a player's folder may be deep, and Windows takes no path of 260 characters. The digests' first
+        # digits only tell files apart; what is read is checked against the whole ones)
+        self.cache = Path(cache_dir) / "snowpack" / VERSION / folder
         self.lock = threading.Lock()
         self.decoded = OrderedDict()
         self.decoded_bytes = 0
@@ -136,6 +161,10 @@ class Pack:
         except OSError as e:
             self._warn("cache", e)
 
+    def _path(self, build, name, digest, suffix):
+        """A build's file in the cache."""
+        return self.cache / build / _session().filename(name, digest, suffix)
+
     def _index(self, cached=False):
         try:
             data = _read(self.cache / "index.json", INDEX_MAX) if cached else self._get("index.json", INDEX_MAX, "demand")
@@ -149,7 +178,7 @@ class Pack:
     def _manifest(self, entry, cache_only=False):
         build, _, _, size, digest = entry
         rel = f"{build}/manifest.json"
-        path = self.cache / build / f"{digest}.json"
+        path = self._path(build, "manifest", digest, "json")
         if self.local is None:
             try:
                 data = _read(path, size)
@@ -182,8 +211,8 @@ class Pack:
                     _, entries = self._index(cached=True)
                 else:
                     self._save(self.cache / "index.json", data)
-            eligible = (e for e in entries if e[1] <= now < e[1] + e[2] + HOLD_HOURS)
-            for candidate in sorted(eligible, key=lambda e: (now < e[1] + e[2], e[1]), reverse=True):
+            for position in _session().candidates(entries, now, HOLD_HOURS):
+                candidate = entries[position]
                 manifest = self._manifest(candidate, cache_only=offline)
                 if manifest is not None:
                     verified[candidate] = manifest
@@ -205,8 +234,7 @@ class Pack:
         return True
 
     def hour(self, now=None):
-        dt = int((self.clock() if now is None else now) // 3600) - self.h0
-        return min(dt, self.hours - 1) if 0 <= dt < self.hours + HOLD_HOURS else None
+        return _session().hour(self.clock() if now is None else now, self.h0, self.hours, HOLD_HOURS)
 
     def shard_of(self, ci, cj):
         return self.ef.snowpack_shard_of(ci, cj)
@@ -284,7 +312,7 @@ class Pack:
     def _load_shard(self, ref, kind):
         x, y, size, digest = ref
         rel = f"{self.build}/{x}/{y}.bsp"
-        path = self.cache / self.build / str(x) / f"{y}-{digest}.bsp"
+        path = self._path(self.build, f"{x}-{y}", digest, "bsp")
 
         def decode(data):
             if len(data) != size or hashlib.sha256(data).hexdigest() != digest:

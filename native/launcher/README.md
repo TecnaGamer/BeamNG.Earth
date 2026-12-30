@@ -7,9 +7,16 @@ From the repository root, build the native command-line tool and run its tests w
 ```sh
 cargo test --locked --offline --manifest-path native/world-server/Cargo.toml
 cargo test --locked --offline --manifest-path native/launcher/Cargo.toml
+cargo test --locked --offline --manifest-path native/launcher/Cargo.toml --features shader-stamp
 cargo run --locked --offline --manifest-path native/launcher/Cargo.toml -- --help
 cargo run --locked --offline --manifest-path native/launcher/Cargo.toml -- --server --help
 ```
+
+## Offline console language
+
+With `cached-world`, pass `--language pl-PL` before the separator to translate the supervisor’s status lines. Selection uses the first nonempty preference from `--language`, `BNE_LANGUAGE`, the launcher's game profile, then the system locale. The profile may be explicit or an existing saved user folder with a mods directory. A server-only path after `--` does not change the language. The launcher reads `settings/cloud/settings.json` before `settings/settings.json` and recognizes community language IDs such as `ru_community` only for game settings. An unknown selection falls back to English. No preference is saved.
+
+The build embeds the ordered manifest and six existing messages per language from the mod. The supervisor writes status to stderr and preserves the listener line on stdout. Direct launches omit the instructions to start the game manually. Child startup phases, restart explanations and diagnostic errors keep their source text.
 
 ## Direct offline game session
 
@@ -26,6 +33,12 @@ earth-launcher --launch direct --game-dir "/absolute/path/to/BeamNG.drive" \
 This experimental path uses the effective server profile and the selected game copy for this session only. Omit `--keep-mod` to prepare the adjacent mod bundle before starting the server. The launcher checks for a running game before installation and again after the server has bound its port. Only then does it start the game. Windows runs the Bin64 game with the selected renderer. Linux runs BinLinux in a new session, using the adjacent sniper runtime when installed under steamapps/common. The game must remain open for at least 20 seconds. A later exit allows time for process replacement. Closing the supervisor stops the server and leaves the game running.
 
 The default game port is 47613. A different nonzero `--port` after the separator is passed through the game's `-bngeport` argument. Keep this port stable across server restarts. This mode does not import Steam options, change saved preferences, check for updates, start BeamMP or load engine patches. Use the manual server for a separately started game. Direct startup from Proton, Gamescope, sandboxed Steam or custom wrappers is outside this mode.
+
+### Linux hybrid graphics
+
+Use `--gpu auto` (the default), `--gpu discrete` or `--gpu off` before the separator. Automatic selection uses the existing NVIDIA driver or reported video memory to choose render offload. With two Mesa devices and no memory figures, only `discrete` requests offload. A nonempty driver override such as `DRI_PRIME=0` takes precedence. In that case, or with `off`, the launcher skips device discovery.
+
+The offline launcher applies the choice to the directly launched game and every supervised server generation. With `--no-game` only the server inherits it. A separately started game needs its own settings. The launcher writes the decision to stderr and leaves the listening address on stdout. This option does not enable GPU kernels in the server.
 
 ### Profile diagnostics
 

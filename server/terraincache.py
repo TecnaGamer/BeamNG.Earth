@@ -25,66 +25,32 @@ import struct
 import numpy as np
 import staging
 
-import fast
 import bc7
 import fast
 
-M64 = 0xFFFFFFFFFFFFFFFF
-P1, P2, P3, P4, P5 = (11400714785074694791, 14029467366897019727, 1609587929392839161, 9650029242287828579,
-                      2870177450012600261)
 
-
-def _rotl(x, r):
-    return ((x << r) | (x >> (64 - r))) & M64
-
-
-def _round(acc, v):
-    acc = (acc + v * P2) & M64
-    return (_rotl(acc, 31) * P1) & M64
-
-
-def _merge(acc, v):
-    acc ^= _round(0, v)
-    return (acc * P1 + P4) & M64
+def _key_kernel():
+    fast.require(703, "terrain cache keys")
+    if getattr(fast._ef, "TERRAIN_KEY_ABI", None) != 1:
+        raise fast.NativeMissing(f"terrain cache keys need TERRAIN_KEY_ABI 1: {fast.REBUILD}")
+    return fast._ef
 
 
 def xxh64(data, seed=0):
-    """XXH64 of bytes (pure Python; the keys are a few hundred bytes)."""
-    n, i = len(data), 0
-    if n >= 32:
-        v1, v2, v3, v4 = (seed + P1 + P2) & M64, (seed + P2) & M64, seed, (seed - P1) & M64
-        while i + 32 <= n:
-            a, b, c, d = struct.unpack_from("<4Q", data, i)
-            v1, v2, v3, v4 = _round(v1, a), _round(v2, b), _round(v3, c), _round(v4, d)
-            i += 32
-        h = (_rotl(v1, 1) + _rotl(v2, 7) + _rotl(v3, 12) + _rotl(v4, 18)) & M64
-        for v in (v1, v2, v3, v4):
-            h = _merge(h, v)
-    else:
-        h = (seed + P5) & M64
-    h = (h + n) & M64
-    while i + 8 <= n:
-        h ^= _round(0, struct.unpack_from("<Q", data, i)[0])
-        h = (_rotl(h, 27) * P1 + P4) & M64
-        i += 8
-    if i + 4 <= n:
-        h ^= (struct.unpack_from("<I", data, i)[0] * P1) & M64
-        h = (_rotl(h, 23) * P2 + P3) & M64
-        i += 4
-    while i < n:
-        h ^= (data[i] * P5) & M64
-        h = (_rotl(h, 11) * P1) & M64
-        i += 1
-    h ^= h >> 33
-    h = (h * P2) & M64
-    h ^= h >> 29
-    h = (h * P3) & M64
-    return h ^ (h >> 32)
+    """Unsigned XXH64 of a byte buffer, with a seed modulo 2**64."""
+    if not isinstance(data, bytes):
+        data = memoryview(data).tobytes()
+    return _key_kernel().terrain_xxh64(data, seed & 0xffffffffffffffff)
+
+
+def pack_key(sources):
+    """The game's cache filename stem for a material's VFS paths in channel order."""
+    return _key_kernel().terrain_pack_key(tuple(sources))
 
 
 def base_key(base_vfs, ao_vfs):
     """The cache file name (without .dds) of a base-colour texture: 16 lower-case hex digits."""
-    return f"{xxh64((base_vfs * 3 + ao_vfs).encode()):016x}"
+    return _key_kernel().terrain_base_key(base_vfs, ao_vfs)
 
 
 def cache_dir(user_dir):
@@ -95,18 +61,11 @@ def stored_png(rgb):
     """PNG bytes of an RGB image (uint8 [h, w, 3]): rows unfiltered, deflate level 0 (stored). The base photo's file,
     which the game reads only when its packed cache entry is stale: Pillow at level 0 still filtered every row (0.43 s
     for a 4096² photo, this 0.10 s; 2026-10-28)."""
-    import struct
     import zlib
-    rgb = np.ascontiguousarray(rgb, np.uint8)
-    h, w = rgb.shape[:2]
-    raw = np.empty((h, w * 3 + 1), np.uint8)
-    raw[:, 0] = 0
-    raw[:, 1:] = rgb.reshape(h, -1)
-
-    def chunk(t, d):
-        return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xffffffff)
-    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
-            + chunk(b"IDAT", zlib.compress(raw.tobytes(), 0)) + chunk(b"IEND", b""))
+    fast.require(703, "terrain photo PNG")
+    if getattr(fast._ef, "PHOTO_PNG_ABI", None) != 1:
+        raise fast.NativeMissing(f"terrain photo PNG needs PHOTO_PNG_ABI 1: {fast.REBUILD}")
+    return fast._ef.terrain_png(np.ascontiguousarray(rgb, np.uint8), zlib.compress)
 
 
 # The base photo's own file: a JPEG (4:4:4, PHOTO_QUALITY), the game's packed cache entry made from the exact pixels
@@ -124,6 +83,36 @@ def stored_photo(rgb):
     if PHOTO_PNG:
         return stored_png(rgb)
     return fast.photo_jpeg(rgb, PHOTO_QUALITY, True)
+
+
+def write_photo(f, rgb):
+    """Store the four edge scanlines with the photo so the mod never decodes a full image for the rim.
+    JPEG APP15 after JFIF, or a private ancillary PNG chunk after IHDR. Both travel with a cache hit,
+    a quick photo and a refresh. Ordinary decoders still see the original image. See rimskirt.readPhoto.
+    """
+    photo = stored_photo(rgb)
+    h, w = rgb.shape[:2]
+    if h != w or w not in (1024, 2048, 4096):
+        f.write(photo)
+        return
+    # 1024 RGB samples per edge, S/N west to east, W/E south to north (image row zero is north).
+    # Take the middle of each run. The game scales these to its 512, 1024 or 2048 terrain squares.
+    stride = w // 1024
+    start = stride // 2
+    edge = b"BNERIM01" + b"".join(line[start::stride].tobytes() for line in
+                                 (rgb[-1], rgb[0], rgb[::-1, 0], rgb[::-1, -1]))
+    if PHOTO_PNG:
+        import zlib
+        at = 33  # signature and 13-byte IHDR
+        chunk = b"bnER" + edge
+        marker = struct.pack(">I", len(edge)) + chunk + struct.pack(">I", zlib.crc32(chunk))
+    else:
+        at = 20 if photo.startswith(b"\xff\xd8\xff\xe0\x00\x10JFIF") else 2
+        marker = b"\xff\xef" + struct.pack(">H", len(edge) + 2) + edge
+    # The caller already writes atomically. Keep the large compressed payload in place.
+    f.write(photo[:at])
+    f.write(marker)
+    f.write(memoryview(photo)[at:])
 
 
 def base_entry(user_dir, base_vfs, ao_vfs, rgb, ao_value, fade=None):

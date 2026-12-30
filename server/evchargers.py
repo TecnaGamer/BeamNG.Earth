@@ -44,44 +44,13 @@ class Charger:
 
 
 def _charging(category, taxonomy):
-    return "charging" in str(category or "") or "charging" in str(taxonomy or "")
+    return gs._place_rules().charging(str(category or ""), str(taxonomy or ""))
 
 
 def _ev_candidates(f):
     """[(feature index, name, brand)] of a places layer's open EV chargers, made once per layer (kept on it, and in this
     process for another copy of the layer, as gasstations._candidates: a city cell has ~47k places, 2026-11-02)."""
-    got = f.__dict__.get("_ev_candidates")
-    if got is not None:
-        return got
-    import roads
-    cid = roads._fact_cell(f.__dict__)     # (None for a stand-in: its rows are not the real cell's, neither read nor kept)
-    mk = (cid, "ev_candidates") if cid is not None else None
-    if mk is not None:
-        with roads._FACTS_LOCK:
-            got = roads._FACTS_MEM.get(mk)
-        if got is not None:
-            f.__dict__["_ev_candidates"] = got
-            return got
-    a = f.attrs
-
-    def col(k, i):
-        v = a[k][i] if k in a else None
-        return "" if v is None else str(v)
-    out = []
-    for i in range(len(f)):
-        if col("operating_status", i) in gs.CLOSED:
-            continue
-        cat, tax, name, brand = col("basic_category", i), col("taxonomy", i), col("name", i), col("brand_name", i)
-        gas = cat in gs.GAS_CATEGORIES or tax in gs.GAS_CATEGORIES
-        if _charging(cat, tax) or (gas and (gs._is_ev(name) or gs._is_ev(brand))):
-            out.append((i, name, brand))
-    f.__dict__["_ev_candidates"] = out
-    if mk is not None:
-        with roads._FACTS_LOCK:
-            roads._FACTS_MEM[mk] = out
-            while len(roads._FACTS_MEM) > roads.FACTS_MEM_KEPT:
-                roads._FACTS_MEM.popitem(last=False)
-    return out
+    return gs._place_candidates(f, "ev_candidates", gs._is_ev)
 
 
 def charger_pins(frame, layers):

@@ -91,6 +91,20 @@ class GradeMatchTest(unittest.TestCase):
         g.elev = elev
         return g
 
+    def test_a_tram_bridge_down_its_embankment_is_level_with_its_top(self):
+        # (Prague: the ground at the bridge's west end 196.5 m, its embankment's top, 27 m on, 201.4, the east end's)
+        bank = [196.5, 196.5, 196.4, 196.5, 196.6, 196.8, 197.0, 197.3, 197.6, 198.0, 198.2, 199.1, 199.4, 199.9, 200.3, 200.6, 200.9,
+                201.1, 201.3, 201.4]
+        for cls, level in (("busway", True), ("tertiary", False)):
+            g = self.planner(0.0, 0.0, length=40.0, cls=cls)
+
+            def elev(lat, lon, g=g):
+                x = g.frame.geodetic_to_enu(np.asarray(lat, float), np.asarray(lon, float), 0.0)[0]
+                return np.interp(-np.asarray(x), 1.71 * np.arange(len(bank)), bank) * (np.asarray(x) < 20.0) + 201.4 * (np.asarray(x) >= 20.0)
+            g.elev = elev
+            got = [g._grade_match(np.array([x, 0.0])) for x in (0.0, 40.0)]
+            self.assertEqual(got == [None, None], level, (cls, got))
+
     def test_steep_difference_is_shared(self):
         g = self.planner(398.1, 401.3)
         a = g._grade_match(np.array([0.0, 0.0]))
@@ -105,9 +119,25 @@ class GradeMatchTest(unittest.TestCase):
         g = self.planner(398.1, 398.4)
         self.assertIsNone(g._grade_match(np.array([0.0, 0.0])))
 
+    def test_long_bridge_on_a_real_slope_is_left(self):
+        # GitHub #1374: a 165 m bridge that falls 3.4 % between its banks, as the road does; its ends moved 1.8 m apart
+        g = self.planner(400.0, 394.4, length=165.0)
+        for x in (0.0, 165.0):
+            self.assertIsNone(g._grade_match(np.array([x, 0.0])), x)
+
     def test_motorway_and_link_are_not_matched(self):
         for cls in ("motorway", "trunk", "primary_link"):
             self.assertIsNone(self.planner(398.1, 401.3, cls=cls)._grade_match(np.array([0.0, 0.0])), cls)
+
+
+class DugRankTest(unittest.TestCase):
+    def test_a_dug_out_roads_rank_is_below_zero_and_reads_back(self):
+        # (gradebins reads -2 - rank; a railway's bed, no road, stays as it is)
+        for r in (0, 7, grading.GRADE_RANK_BUILT + 14):
+            self.assertLess(grading.dug_rank(r), grading.GRADE_RANK_NONE)
+            self.assertEqual(-2 - grading.dug_rank(r), r)
+            self.assertEqual(grading.dug_rank(grading.dug_rank(r)), grading.dug_rank(r))
+        self.assertEqual(grading.dug_rank(grading.GRADE_RANK_NONE), grading.GRADE_RANK_NONE)
 
 
 class HoldMouthTest(unittest.TestCase):
@@ -197,7 +227,11 @@ class GradeMatchBankEndTest(unittest.TestCase):
         from unittest import mock
         g = self.planner(hill)
         line = np.array([[0.0, 0.0], [16.0, 0.0]])
-        self.assertGreater(g._end_filled(line, False), hill(np.array([16.0]))[0] + 1.0)     # (the bare fill: over the top)
+        # (the bare fill: over the top; since ABUT_CLIMB so steep a climb is no longer carried on at all, a gentler one is)
+        with mock.patch.object(grading, "ABUT_CLIMB", np.inf):
+            self.assertGreater(g._end_filled(line, False), hill(np.array([16.0]))[0] + 1.0)
+            self.assertAlmostEqual(g._end_filled(line, False, past=True), 195.0, places=3)
+        self.assertAlmostEqual(g._end_filled(line, False), 195.0, places=3)
         self.assertAlmostEqual(g._end_filled(line, False, past=True), 195.0, places=3)
         a = g._grade_match(np.array([0.0, 0.0]))
         b = g._grade_match(np.array([16.0, 0.0]))

@@ -1,5 +1,6 @@
 //! Bridge decks side by side (roads._deck_beside): which deck parts come within touching distance of each other in
 //! plan, the pair test that was a numpy pass per pair (2.4 s of 14 for 8 of Bratislava's road tiles, 2026-10-28).
+pub mod easing;
 use crate::dm::Dm;
 
 use numpy::{IntoPyArray, PyArray2, PyReadonlyArray1, PyReadonlyArray2};
@@ -17,104 +18,109 @@ pub fn deck_beside<'py>(py: Python<'py>, q: PyReadonlyArray2<'py, f64>, qoff: Py
                         widths: PyReadonlyArray1<'py, f64>, touch: f64) -> Bound<'py, PyArray2<i64>> {
     let (q, qoff, pts, poff, widths) = (q.as_array(), qoff.as_array(), pts.as_array(), poff.as_array(),
                                         widths.as_array());
-    let n = poff.len().saturating_sub(1);
-    let out = py.detach(|| {
-        let span = |k: usize| (poff[k] as usize, poff[k + 1] as usize);
-        // each part's box
-        let mut bb = vec![[0.0f64; 4]; n];
-        for k in 0..n {
-            let (a, b) = span(k);
-            if b > a {
-                let mut r = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
-                for v in a..b {
-                    r[0] = r[0].min(pts[[v, 0]]);
-                    r[1] = r[1].min(pts[[v, 1]]);
-                    r[2] = r[2].max(pts[[v, 0]]);
-                    r[3] = r[3].max(pts[[v, 1]]);
-                }
-                bb[k] = r;
-            }
-        }
-        // each part's segments in boxes of BESIDE_BLOCK (a projection lies in its segment's box, to rounding; a NaN
-        // vertex is in no box, and min() passed over its segments' NaN distances)
-        let (mut bfirst, mut bx) = (Vec::with_capacity(n + 1), Vec::new());
-        for k in 0..n {
-            bfirst.push(bx.len());
-            let (a, b) = span(k);
-            let ns = (b - a).saturating_sub(1);
-            let mut s0 = 0;
-            while s0 < ns {
-                let s1 = (s0 + BESIDE_BLOCK).min(ns);
-                let mut r = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
-                for v in a + s0..=a + s1 {
-                    r[0] = r[0].min(pts[[v, 0]]);
-                    r[1] = r[1].min(pts[[v, 1]]);
-                    r[2] = r[2].max(pts[[v, 0]]);
-                    r[3] = r[3].max(pts[[v, 1]]);
-                }
-                bx.push(r);
-                s0 = s1;
-            }
-        }
-        bfirst.push(bx.len());
-        let mut out: Vec<i64> = Vec::new();
-        for i in 0..n {
-            let (ia, ib) = span(i);
-            if ib < ia + 2 {
-                continue;
-            }
-            let (qa, qb) = (qoff[i] as usize, qoff[i + 1] as usize);
-            for j in i + 1..n {
-                let (ja, jb) = span(j);
-                if jb < ja + 2 {
-                    continue;
-                }
-                let reach = (widths[i] + widths[j]) / 2.0 + touch;
-                let (bi, bj) = (bb[i], bb[j]);
-                if bi[2] + reach < bj[0] || bi[3] + reach < bj[1] || bj[2] + reach < bi[0] || bj[3] + reach < bi[1] {
-                    continue;
-                }
-                let mut hits = 0;
-                for s in qa..qb {
-                    let (qx, qy) = (q[[s, 0]], q[[s, 1]]);
-                    let mut d = f64::INFINITY;
-                    // (only whether d < reach counts: a box of BESIDE_BLOCK segments farther than reach + BESIDE_PRUNE_M
-                    // is left out, as is the rest once one segment is near enough; 2026-11-08, the same pairs)
-                    'blocks: for (b, r) in bx[bfirst[j]..bfirst[j + 1]].iter().enumerate() {
-                        let gx = (r[0] - qx).max(qx - r[2]).max(0.0);
-                        let gy = (r[1] - qy).max(qy - r[3]).max(0.0);
-                        if gx.dhypot(gy) > reach + BESIDE_PRUNE_M {
-                            continue;
-                        }
-                        let v0 = ja + b * BESIDE_BLOCK;
-                        for v in v0..(v0 + BESIDE_BLOCK).min(jb - 1) {
-                            let (px, py_) = (pts[[v, 0]], pts[[v, 1]]);
-                            let (abx, aby) = (pts[[v + 1, 0]] - px, pts[[v + 1, 1]] - py_);
-                            let l2 = (abx * abx + aby * aby).max(1e-12);
-                            let t = (((qx - px) * abx + (qy - py_) * aby) / l2).clamp(0.0, 1.0);
-                            d = d.min((qx - (px + t * abx)).dhypot(qy - (py_ + t * aby)));
-                        }
-                        if d < reach {
-                            break 'blocks;
-                        }
-                    }
-                    if d < reach {
-                        hits += 1;
-                        if hits >= 2 {
-                            break;
-                        }
-                    }
-                }
-                if hits >= 2 {
-                    out.push(i as i64);
-                    out.push(j as i64);
-                }
-            }
-        }
-        out
-    });
+    let out = py.detach(|| beside_samples(q, qoff, pts, poff, widths, touch));
     let k = out.len() / 2;
     numpy::ndarray::Array2::from_shape_vec((k, 2), out).expect("pairs").into_pyarray(py)
+}
+
+// The raw array API and the whole-line sampler share the same pruned segment search.
+pub(crate) fn beside_samples(q: numpy::ndarray::ArrayView2<f64>, qoff: numpy::ndarray::ArrayView1<i64>,
+                             pts: numpy::ndarray::ArrayView2<f64>, poff: numpy::ndarray::ArrayView1<i64>,
+                             widths: numpy::ndarray::ArrayView1<f64>, touch: f64) -> Vec<i64> {
+    let n = poff.len().saturating_sub(1);
+    let span = |k: usize| (poff[k] as usize, poff[k + 1] as usize);
+    // each part's box
+    let mut bb = vec![[0.0f64; 4]; n];
+    for k in 0..n {
+        let (a, b) = span(k);
+        if b > a {
+            let mut r = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
+            for v in a..b {
+                r[0] = r[0].min(pts[[v, 0]]);
+                r[1] = r[1].min(pts[[v, 1]]);
+                r[2] = r[2].max(pts[[v, 0]]);
+                r[3] = r[3].max(pts[[v, 1]]);
+            }
+            bb[k] = r;
+        }
+    }
+    // each part's segments in boxes of BESIDE_BLOCK (a projection lies in its segment's box, to rounding; a NaN
+    // vertex is in no box, and min() passed over its segments' NaN distances)
+    let (mut bfirst, mut bx) = (Vec::with_capacity(n + 1), Vec::new());
+    for k in 0..n {
+        bfirst.push(bx.len());
+        let (a, b) = span(k);
+        let ns = (b - a).saturating_sub(1);
+        let mut s0 = 0;
+        while s0 < ns {
+            let s1 = (s0 + BESIDE_BLOCK).min(ns);
+            let mut r = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
+            for v in a + s0..=a + s1 {
+                r[0] = r[0].min(pts[[v, 0]]);
+                r[1] = r[1].min(pts[[v, 1]]);
+                r[2] = r[2].max(pts[[v, 0]]);
+                r[3] = r[3].max(pts[[v, 1]]);
+            }
+            bx.push(r);
+            s0 = s1;
+        }
+    }
+    bfirst.push(bx.len());
+    let mut out: Vec<i64> = Vec::new();
+    for i in 0..n {
+        let (ia, ib) = span(i);
+        if ib < ia + 2 {
+            continue;
+        }
+        let (qa, qb) = (qoff[i] as usize, qoff[i + 1] as usize);
+        for j in i + 1..n {
+            let (ja, jb) = span(j);
+            if jb < ja + 2 {
+                continue;
+            }
+            let reach = (widths[i] + widths[j]) / 2.0 + touch;
+            let (bi, bj) = (bb[i], bb[j]);
+            if bi[2] + reach < bj[0] || bi[3] + reach < bj[1] || bj[2] + reach < bi[0] || bj[3] + reach < bi[1] {
+                continue;
+            }
+            let mut hits = 0;
+            for s in qa..qb {
+                let (qx, qy) = (q[[s, 0]], q[[s, 1]]);
+                let mut d = f64::INFINITY;
+                // (only whether d < reach counts: a box of BESIDE_BLOCK segments farther than reach + BESIDE_PRUNE_M
+                // is left out, as is the rest once one segment is near enough; 2026-11-08, the same pairs)
+                'blocks: for (b, r) in bx[bfirst[j]..bfirst[j + 1]].iter().enumerate() {
+                    let gx = (r[0] - qx).max(qx - r[2]).max(0.0);
+                    let gy = (r[1] - qy).max(qy - r[3]).max(0.0);
+                    if gx.dhypot(gy) > reach + BESIDE_PRUNE_M {
+                        continue;
+                    }
+                    let v0 = ja + b * BESIDE_BLOCK;
+                    for v in v0..(v0 + BESIDE_BLOCK).min(jb - 1) {
+                        let (px, py_) = (pts[[v, 0]], pts[[v, 1]]);
+                        let (abx, aby) = (pts[[v + 1, 0]] - px, pts[[v + 1, 1]] - py_);
+                        let l2 = (abx * abx + aby * aby).max(1e-12);
+                        let t = (((qx - px) * abx + (qy - py_) * aby) / l2).clamp(0.0, 1.0);
+                        d = d.min((qx - (px + t * abx)).dhypot(qy - (py_ + t * aby)));
+                    }
+                    if d < reach {
+                        break 'blocks;
+                    }
+                }
+                if d < reach {
+                    hits += 1;
+                    if hits >= 2 {
+                        break;
+                    }
+                }
+            }
+            if hits >= 2 {
+                out.push(i as i64);
+                out.push(j as i64);
+            }
+        }
+    }
+    out
 }
 
 /// The unit direction of a polyline (rows a..b of pts) leaving its start (at_end false) or its end (true), into the
@@ -358,6 +364,86 @@ pub fn deck_gaps<'py>(py: Python<'py>, line: PyReadonlyArray2<'py, f64>, bridges
     let got = fill_gaps(&l, &b, [ed.len() > 0 && ed[0] != 0, ed.len() > 1 && ed[1] != 0], &o, gap_m, junction_m);
     let flat: Vec<f64> = got.iter().flat_map(|r| [r[0], r[1]]).collect();
     numpy::ndarray::Array2::from_shape_vec((got.len(), 2), flat).expect("ranges").into_pyarray(py)
+}
+
+/// The decks a held branch runs onto. roads._tie_beside lowers or lifts a ramp to the deck beside it, its end with it;
+/// where that end is a joint and the deck going on from it was not held, the road stepped there (the Mitchell Freeway in
+/// Perth, two ramps held 1.1 m under the 13 m deck they join onto, GitHub #514). That deck's end takes the held height
+/// (the mean of the held ends there that met it, within `meet` m, at their heights `before` they were held: two levels
+/// meeting in plan alone, 10 m apart in Pittsburgh, are no joint), fading out along it over |change| / grade m, `least` m at the least, its whole
+/// length at the most: its other end keeps its height. A change under `step` m is left: taken out over a deck a few
+/// metres long, 8 to 13 cm made a sharper bend than the step (Vienna's Rautenweg and Suedtiroler Platz). Parts as deck_end_on's lines, zs per point, held[2 k + e] for the
+/// ends (0 the first) that were held; ends within touch m are one joint.
+pub fn follow_held(lines: &[Vec<[f64; 2]>], zs: &[Vec<f64>], before: &[Vec<f64>], held: &[bool],
+                   [touch, meet, step, grade, least]: [f64; 5]) -> Vec<Vec<f64>> {
+    let at = |e: usize| {
+        let l = &lines[e / 2];
+        if e % 2 == 0 { l[0] } else { l[l.len() - 1] }
+    };
+    let zat = |zs: &[Vec<f64>], e: usize| {
+        let z = &zs[e / 2];
+        if e % 2 == 0 { z[0] } else { z[z.len() - 1] }
+    };
+    let whole = |k: usize| lines[k].len() >= 2 && zs[k].len() == lines[k].len() && before[k].len() == lines[k].len();
+    let ends: Vec<usize> = (0..2 * lines.len()).filter(|&e| held[e] && whole(e / 2) && zat(zs, e).is_finite()).collect();
+    let mut out = zs.to_vec();
+    for e in 0..2 * lines.len() {
+        let k = e / 2;
+        if held[e] || !whole(k) {
+            continue;
+        }
+        let q = at(e);
+        let (mut sum, mut n) = (0.0, 0usize);
+        for &h in &ends {
+            let p = at(h);
+            if h / 2 != k && (p[0] - q[0]).dhypot(p[1] - q[1]) <= touch
+                && (zat(before, h) - zat(before, e)).abs() <= meet {
+                sum += zat(zs, h);
+                n += 1;
+            }
+        }
+        if n == 0 {
+            continue;
+        }
+        let change = sum / n as f64 - zat(zs, e);
+        if !(change.abs() >= step) {
+            continue;
+        }
+        let mut arc = vec![0.0; lines[k].len()];
+        for i in 1..arc.len() {
+            let (a, b) = (lines[k][i - 1], lines[k][i]);
+            arc[i] = arc[i - 1] + (b[0] - a[0]).dhypot(b[1] - a[1]);
+        }
+        let len = arc[arc.len() - 1];
+        let span = (change.abs() / grade).max(least).min(len).max(1e-3);
+        for (z, s) in out[k].iter_mut().zip(&arc) {
+            let along = if e % 2 == 0 { *s } else { len - s };
+            *z += change * (1.0 - along / span).max(0.0);
+        }
+    }
+    out
+}
+
+/// follow_held for Python: pts (m, 2), poff (parts + 1,), z and before (m,) the heights, held (2 * parts,), params:
+/// touch, meet, step, grade, least. (m,) the heights after.
+#[pyfunction]
+pub fn deck_follow_held<'py>(py: Python<'py>, pts: PyReadonlyArray2<'py, f64>, poff: PyReadonlyArray1<'py, i64>,
+                             z: PyReadonlyArray1<'py, f64>, before: PyReadonlyArray1<'py, f64>,
+                             held: PyReadonlyArray1<'py, bool>, params: PyReadonlyArray1<'py, f64>)
+                             -> PyResult<Bound<'py, numpy::PyArray1<f64>>> {
+    let (pts, poff, held, params) = (pts.as_array(), poff.as_array(), held.as_array(), params.as_array());
+    let (z, before) = (z.as_array(), before.as_array());
+    let n = poff.len().saturating_sub(1);
+    let ordered = poff.len() > 0 && poff[0] == 0 && (0..n).all(|k| poff[k] <= poff[k + 1]) && poff[n] as usize == z.len();
+    if !ordered || pts.nrows() != z.len() || pts.ncols() != 2 || held.len() != 2 * n || params.len() != 5
+        || before.len() != z.len() {
+        return Err(pyo3::exceptions::PyValueError::new_err("decks: lines, heights and ends of different lengths"));
+    }
+    let part = |k: usize| poff[k] as usize..poff[k + 1] as usize;
+    let lines: Vec<Vec<[f64; 2]>> = (0..n).map(|k| part(k).map(|i| [pts[[i, 0]], pts[[i, 1]]]).collect()).collect();
+    let split = |z: numpy::ndarray::ArrayView1<f64>| -> Vec<Vec<f64>> { (0..n).map(|k| part(k).map(|i| z[i]).collect()).collect() };
+    let params = [params[0], params[1], params[2], params[3], params[4]];
+    Ok(follow_held(&lines, &split(z), &split(before), &held.to_vec(), params).concat().into_pyarray(py))
 }
 
 /// The free deck ends that stand on another deck's carriageway (a ramp's end on the cross street's bridge, a junction
@@ -650,22 +736,8 @@ pub fn deck_tents<'py>(py: Python<'py>, s: PyReadonlyArray1<'py, f64>, z: PyRead
     let (s, z) = (s.as_array(), z.as_array());
     let n = z.len().min(s.len());
     let mut f: Vec<f64> = z.iter().take(n).copied().collect();
-    let mut b = f.clone();
-    for i in 1..n {
-        let c = f[i - 1] - grade * (s[i] - s[i - 1]);
-        if c > f[i] {
-            f[i] = c;
-        }
-    }
-    for i in (0..n.saturating_sub(1)).rev() {
-        let c = b[i + 1] - grade * (s[i + 1] - s[i]);
-        if c > b[i] {
-            b[i] = c;
-        }
-    }
-    // (numpy's maximum: a when a >= b or a is NaN, else b)
-    let out: Vec<f64> = f.iter().zip(&b).map(|(&x, &y)| if x >= y || x.is_nan() { x } else { y }).collect();
-    out.into_pyarray(py)
+    easing::core::tents(|i| s[i], &mut f, &mut Vec::new(), grade);
+    f.into_pyarray(py)
 }
 
 /// roads._deck_gaps' look round feature i of a layer, in lon / lat (2026-11-08: a numpy pass over the whole layer per
@@ -807,6 +879,49 @@ pub fn deck_weld<'py>(py: Python<'py>, z: PyReadonlyArray1<'py, f64>, s: PyReado
     let bv: Vec<usize> = b.iter().map(|&v| v as usize).collect();
     let got = py.detach(|| deck_weld_core(&zv, &sv, &ov, &av, &bv, fade_m));
     Ok(got.into_pyarray(py))
+}
+
+#[cfg(test)]
+mod follow_tests {
+    use super::follow_held;
+
+    const PARAMS: [f64; 5] = [1.0, 0.3, 0.15, 0.025, 20.0];
+
+    fn line(x0: f64, x1: f64, y: f64) -> Vec<[f64; 2]> {
+        (0..=10).map(|i| [x0 + (x1 - x0) * i as f64 / 10.0, y]).collect()
+    }
+
+    #[test]
+    fn a_deck_goes_on_at_the_height_its_ramp_was_held_at() {
+        let lines = [line(-70.0, 0.0, 0.0), line(0.0, 13.0, 0.0), line(-70.0, 13.0, 9.6)];
+        let zs = [vec![8.0; 11], vec![9.0; 11], vec![8.0; 11]];
+        let before = [vec![9.0; 11], vec![9.0; 11], vec![8.0; 11]];
+        let held = [false, true, false, false, false, false];
+        let got = follow_held(&lines, &zs, &before, &held, PARAMS);
+        assert!((got[1][0] - 8.0).abs() < 1e-9 && (got[1][10] - 9.0).abs() < 1e-9);     // (its other end stays)
+        assert!(got[1].windows(2).all(|w| w[1] > w[0]));
+        assert_eq!((&got[0], &got[2]), (&zs[0], &zs[2]));
+        // (a long one fades over change / grade, 40 m; one drawn towards the joint alike)
+        let lines = [line(-70.0, 0.0, 0.0), line(100.0, 0.0, 0.0)];
+        let got = follow_held(&lines, &zs[..2], &before[..2], &held[..4], PARAMS);
+        assert!((got[1][10] - 8.0).abs() < 1e-9 && (got[1][8] - 8.5).abs() < 1e-9 && got[1][..7].iter().all(|z| *z == 9.0));
+    }
+
+    #[test]
+    fn decks_that_meet_already_or_elsewhere_or_on_another_level_stay() {
+        let lines = [line(-70.0, 0.0, 0.0), line(0.0, 50.0, 0.0), line(5.0, 50.0, 0.0)];
+        let zs = [vec![8.0; 11], vec![8.0; 11], vec![9.0; 11]];
+        let before = vec![vec![9.0; 11]; 3];
+        let held = [false, true, false, false, false, false];
+        assert_eq!(follow_held(&lines, &zs, &before, &held, PARAMS), zs.to_vec());
+        // (a small step)
+        let near = [vec![8.9; 11], vec![9.0; 11], vec![9.0; 11]];
+        assert_eq!(follow_held(&lines, &near, &before, &held, PARAMS), near.to_vec());
+        // (the deck starting at the ramp's end, 9 m over it: another level)
+        let lines = [line(-70.0, 0.0, 0.0), line(0.0, 50.0, 0.0)];
+        let (zs, before) = ([vec![8.0; 11], vec![18.0; 11]], [vec![9.0; 11], vec![18.0; 11]]);
+        assert_eq!(follow_held(&lines, &zs, &before, &held[..4], PARAMS), zs.to_vec());
+    }
 }
 
 #[cfg(test)]

@@ -116,7 +116,7 @@ class MeshChecks(unittest.TestCase):
             with tempfile.TemporaryDirectory() as temp:
                 return audit(Path(temp), quad, terrain, entries, lines, target / "release/roadsys", near)
         got = run(("motorway", "service"))
-        self.assertEqual(got["audit_version"], 10)
+        self.assertEqual(got["audit_version"], 11)
         self.assertGreater(got["clearance_short_cells"], 10)
         self.assertGreater(got["clearance_relieved_cells"], 10)
         self.assertEqual(got["clearance_short_cells"] + got["clearance_relieved_cells"], got["under_structure_cells"])
@@ -160,6 +160,26 @@ class MeshChecks(unittest.TestCase):
         for mph in (30,50,70):
             expected=.12/4*(mph*.44704)**2/9.80665
             self.assertAlmostEqual(result[f"ride_{mph}mph_max_g"],expected)
+
+    def test_lanes_are_measured_on_the_surface_driven(self):
+        """A deck lying in the road over a passage is the road there, not the passage's floor 7 m down; a bridge lane
+        stays on its own deck where another crosses over it."""
+        from checks import surface
+        terrain=Terrain.__new__(Terrain)
+        terrain.origin=np.zeros(2)
+        terrain.z=np.full((40,40),10.)
+        terrain.z[:,16:23]=3.
+        terrain.mat=np.full((40,40),surface.ASPHALT)
+        quad=np.array([[1,2],[37,2],[37,10],[1,10]])
+        def slab(x0,x1,z):
+            return np.array([[[x0,0,z],[x1,0,z],[x1,12,z]],[[x0,0,z],[x1,12,z],[x0,12,z]]],float)
+        road=lambda level: [dict(id="r",level=level,width=3,lanes=1,paved=True,xy=[[2,6],[36,6]])]
+        def ride(level,tops):
+            return lane_metrics(road(level),quad,terrain,tops,[],[])["ride_50mph_over_0.5g"]
+        self.assertGreater(ride("ground",[]),0)
+        self.assertEqual(ride("ground",slab(13,26,10.01)),0)
+        self.assertGreater(ride("ground",slab(13,26,16.)),0)
+        self.assertEqual(ride("bridge",np.concatenate([slab(0,38,20.),slab(12,24,27.)])),0)
 
     def test_exterior_ring_omits_diagonals_and_degenerate_edges(self):
         vertex=np.array([[0,0],[2,0],[2,2],[0,2],[3,3]])

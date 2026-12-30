@@ -18,7 +18,10 @@ pub const SMALL_FIN_DECODED: i64 = 96;
 pub const LEAN_DEM_TILES: i64 = 64;
 pub const LEAN_MAPDATA_MB: i64 = 128;
 pub const LEAN_WALL_CELLS: i64 = 8;
-pub const LEAN_FACTS_CELLS: i64 = 96;
+// Entries, about 8 a cell (roads.FACTS_MEM_KEPT), despite the name. 96 held some 12 cells: a tile in a dense city
+// centre made the same cells' level ranges, deck widths and bridge specs again for each reader, 1,287 s against 283 s
+// with 384. Same files, peak memory no higher (2026-12-30).
+pub const LEAN_FACTS_CELLS: i64 = 384;
 pub const LEAN_FIN_MB: i64 = 24;
 pub const LEAN_FIN_DECODED: i64 = 64;
 pub const LEAN_IMAGERY_TILES: i64 = 128;
@@ -243,6 +246,15 @@ mod tests {
         assert_eq!(imagery(None, false, 160, 384), Ok((64, 96)));
         assert_eq!(imagery(Some(8.), true, 8, 12), Ok((8, 12)));
         assert_eq!(lean_caches(320, 80, 1 << 26, 4), (128, 32, 1 << 24, 4));
+    }
+    #[test]
+    fn lean_keeps_the_facts_of_a_dense_tiles_cells() {
+        // About 8 entries a cell: 96 held some 12 cells, fewer than a dense tile's plans read. "small" manages with
+        // fewer: its map data cache keeps the decoded layers, and the facts stay on them.
+        for tier in ["lean", "emergency"] {
+            assert_eq!(small_caches(Some(7.8), tier).facts, 384);
+        }
+        assert_eq!(small_caches(Some(15.5), "small").facts, 192);
     }
     #[test]
     fn thresholds_require_both_resources() {

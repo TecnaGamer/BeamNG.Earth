@@ -5,6 +5,7 @@ order, file order and row order), cache hits, netfetch request kinds, licences i
 
 No network: synthetic sources from mapfixtures.py behind a fake netfetch transport. The Overture
 tests need duckdb and fsspec (server/requirements.txt) and are skipped without them."""
+import gc
 import io
 import json
 import os
@@ -75,6 +76,22 @@ class SmallBlocks:
 
 # --- cells ---------------------------------------------------------------------------------------
 class CellKeyTest(unittest.TestCase):
+    def test_crossing_coverage_and_budget(self):
+        self.assertEqual(mapcells.cells_for_bbox(0, 179, 0, -179, z=2), [(2, 3, 2), (2, 0, 2)])
+        with self.assertRaisesRegex(mapcells.CellBudgetExceeded, "2 cells in the box"):
+            mapcells.cells_for_bbox(0, 179, 0, -179, z=2, max_cells=1)
+
+    def test_noncontiguous_coverage_and_poles(self):
+        a = np.array([[0., 1.], [86., 1.], [-89., 1.]])[:, ::2]
+        x = np.zeros_like(a)
+        x0, x1, y0, y1 = mapcells.bbox_ranges(a, x, a, x, z=2)
+        for v in (x0, x1, y0, y1):
+            self.assertEqual(v.shape, (3, 1))
+            self.assertEqual(v.dtype, np.int64)
+        self.assertEqual((y1 - y0).tolist(), [[0], [-1], [-1]])
+        with self.assertRaisesRegex(ValueError, "more than 4096 cells"):
+            mapcells.bbox_ranges([-90], [-180], [90], [180])
+
     def test_benchmark_cells(self):
         self.assertEqual(mapcells.cell_of(39.2834, -76.5934), mapcells.CellKey(14, 4706, 6244))
         self.assertEqual(mapcells.cell_of(36.7818, -110.1393), mapcells.CellKey(14, 3179, 6389))
@@ -889,6 +906,34 @@ class CacheTest(Sources, SmallBlocks, unittest.TestCase):
         with self.assertRaises(netfetch.Offline):
             md3.cell(mapcells.cell_of(10.0, 10.0), ("landcover",))
 
+    def test_an_emptied_mirror_is_made_again(self):
+        # a power cut: the mirror's pack at its full size with only zeros in it, its "ok" whole; the layer file then
+        # serves, or where that is zeros too the cell is built again
+        cache = os.path.join(self.tmp, "cache")
+        md, _ = self.mapdata(cache=cache)
+        want = md.cell(mf.CELL, ("water",)).digest()
+        path = md.path(mf.CELL, "water")
+        pack = os.path.join(md._mirror_dir(path), mapdata.PACK_FILE)
+        del md
+        gc.collect()                    # (its mapping of the pack)
+
+        def empty(p):
+            st = os.stat(p)
+            with open(p, "r+b") as f:
+                f.write(bytes(st.st_size))
+            os.utime(p, ns=(st.st_atime_ns, st.st_mtime_ns))
+        empty(pack)
+        md, t = self.mapdata(cache=cache)
+        self.assertEqual(md.cell(mf.CELL, ("water",)).digest(), want)
+        self.assertEqual(t.count(), 0, "from the layer file")
+        self.assertIsNotNone(md._mirror_load(path), "mirrored again")
+        del md
+        gc.collect()
+        empty(pack)
+        empty(path)
+        md, _ = self.mapdata(cache=cache)
+        self.assertEqual(md.cell(mf.CELL, ("water",)).digest(), want)
+
     def test_warm_builds_ahead(self):
         # warm() builds the asked (cell, layer)s into the cache in the background; the cell() after it reads them back
         # without fetching, and what is cached or queued is not queued again
@@ -914,7 +959,7 @@ class CacheTest(Sources, SmallBlocks, unittest.TestCase):
         import osmtags
         cache = os.path.join(self.tmp, "cache")
         md, _ = self.mapdata(cache=cache)
-        with mock.patch.object(osmtags.OsmTags, "cell", side_effect=netfetch.Deferred("busy, prefetch dropped")):
+        with mock.patch.object(osmtags.OsmTags, "versioned_cell", side_effect=netfetch.Deferred("busy, prefetch dropped")):
             self.assertTrue(md.prefetch(mf.CELL, ("roads",)))
             self.assertTrue(md.has(mf.CELL, "roads"), "the Overture cell cached")
             before = revisit.faults()
@@ -922,7 +967,7 @@ class CacheTest(Sources, SmallBlocks, unittest.TestCase):
             self.assertIsNotNone(f.__dict__.get("_bnge_fallback"), "no tags of the run's source: a stand-in")
             self.assertEqual(f.__dict__.get("_osm_built"), "none")
             self.assertGreater(revisit.faults(), before)
-        with mock.patch.object(osmtags.OsmTags, "cell", return_value=({}, [])), \
+        with mock.patch.object(osmtags.OsmTags, "versioned_cell", return_value=(({}, []), "v1", None)), \
                 mock.patch.object(mapdata, "STAND_IN_S", 0.0):
             f = md.cell(mf.CELL, ("roads",)).layers["roads"]
         self.assertIsNone(f.__dict__.get("_bnge_fallback"))
@@ -1122,7 +1167,7 @@ class ProvenanceTest(Sources, SmallBlocks, unittest.TestCase):
 
     def test_theme_licences_are_whole(self):
         """Overture's per-theme licence texts word for word (docs.overturemaps.org/attribution/, read
-        2026-10-11), not cut off with '...': the CC BY sources at the end need their credit too."""
+        2026-12-28), not cut off with '...': the CC BY sources at the end need their credit too."""
         text = " ".join((REPO / "CREDITS.md").read_text(encoding="utf-8").split())
         for theme, lic in overture.THEME_LICENCES.items():
             self.assertNotIn("...", lic, theme)
@@ -1130,6 +1175,8 @@ class ProvenanceTest(Sources, SmallBlocks, unittest.TestCase):
         self.assertIn("Data from GLOBathy. Available under CC0 1.0 (assumed).", overture.THEME_LICENCES["base"])
         self.assertIn("Work derived from BTN 2024 ign.es. Available under CC BY 4.0",
                       overture.THEME_LICENCES["buildings"])
+        self.assertIn("Open Government Licence – Vancouver", overture.THEME_LICENCES["buildings"])
+        self.assertIn("Maps Entity Variant Names", overture.THEME_LICENCES["divisions"])
 
 
 @needs_duckdb
@@ -1182,6 +1229,13 @@ class ShedTest(unittest.TestCase):
                              rail_tags=spy("rail"), lane_tags=spy("lanes"), station_tags=spy("stations"))
         mapdata.MapData.clear_memory(md)
         self.assertEqual(sorted(cleared), ["lanes", "rail", "stations"])
+        # (and the archives' readers: CIP's decoded sections held on to the arrays of the layers just dropped)
+        md.cip, md.bnwt, md.pmtiles = spy("cip"), spy("bnwt"), spy("pmtiles")
+        cleared.clear()
+        mapdata.MapData.clear_memory(md)
+        self.assertEqual(sorted(cleared), ["bnwt", "cip", "lanes", "pmtiles", "rail", "stations"])
+        md.cip = md.bnwt = md.pmtiles = None                # (off)
+        mapdata.MapData.clear_memory(md)
 
 
 class BcCanopyTest(unittest.TestCase):

@@ -21,7 +21,7 @@
 --   - nothing per frame: one lookup per tree row as it is first placed (trees.lua caches the shape per row).
 local M = {}
 
-M.VERSION = 1           -- the copies' folder: bump with any change of the copy or of the twig textures (the engine's far
+M.VERSION = 2           -- thinner twig cards. Bump with any change of the copy or of the twig textures (the engine's far
                         -- imposters are baked from them once and kept in it); the materials' own signature is in it too
 M.TEX = '/levels/beamng_earth/art/shapes/beamngEarth/bare/'
 M.FACTOR = { 0.85, 0.85, 0.92, 1 }     -- the twig colour, a touch cooler (Windows shots: sunlit far crowns read pink)
@@ -51,7 +51,12 @@ M.RENAME = {
 -- the young beeches (bushes, small trees) keep most of their dead leaves through winter
 M.YOUNG = { pattern = 'tree_beech_[bs][um][sa]', rename = { beech_leaves = { 'bne_twig_bcy', 'beech_young' } } }
 -- the share of a species' trees that keep their whole crown of dead leaves (the stock shape, seasonlook's winter tint)
-M.KEEP = { oak = 0.08, beech = 0.08, beech_young = 0.35, birch = 0, poplar = 0 }
+-- The twig cards themselves already retain scattered dead leaves, especially on young beeches.
+-- Only small oaks and young beeches (small trees hold their dead leaves the most): each shape with such a crown is one
+-- more copy whose far imposter the engine bakes at its first tree, a 0.4-1.5 s freeze, and a rare crown's first tree
+-- comes in the middle of a drive, not while the place loads (New York 2026-12-26: 7 of them, the clumps' the longest).
+M.KEEP = { oak = 0.015, beech = 0, beech_young = 0.06, birch = 0, poplar = 0 }
+M.KEEP_OAK = 'tree_oak_sml_'            -- the oaks that may keep it (the other oak shapes: none)
 -- a snow state at the latch that takes the turning trees' leaves: air this cold (degC) or snow this deep (bin D3+)
 M.FROST = { airC = -8, depthBin = 3, amount = 0.75 }
 
@@ -291,9 +296,16 @@ function M.draw(rank)
   return h / 4294967296
 end
 
--- Pure: does the tree of this species (young: a young beech) and rank stand bare at the amount (0..1)?
-function M.isBare(species, young, rank, amount)
-  local keep = M.KEEP[young and 'beech_young' or species] or 0
+-- Pure: the share of a stock shape's trees that keep a whole crown of dead leaves (species, young: M.speciesOf's).
+function M.keepOf(shape, species, young)
+  if species == 'oak' and not shape:find(M.KEEP_OAK, 1, true) then return 0 end
+  return M.KEEP[young and 'beech_young' or species] or 0
+end
+
+-- Pure: does the tree of this species (young: a young beech) and rank stand bare at the amount (0..1)? keep: its
+-- shape's M.keepOf (nil: the species' KEEP)
+function M.isBare(species, young, rank, amount, keep)
+  keep = keep or M.KEEP[young and 'beech_young' or species] or 0
   return M.draw(rank) < (amount or 0) * (1 - keep)
 end
 
@@ -365,8 +377,9 @@ function M.leafDay(doy, lat) return (lat or 0) < 0 and (doy + 182) % 365 or doy 
 
 -- Pure: what a tree of species sp (young: a young beech) and rank draws on northern-equivalent day d under the place's
 -- leaf calendar (anchor_ready.leaf {share, cal = 4 rows, spread = {spring, autumn}}): 'stock', 'bare' or 'tint' with
--- the tint's kind and step ('w' at full step: a marcescent crown, dead leaves from leaf fall to bud break).
-function M.treeLeaf(leaf, sp, young, rank, d)
+-- the tint's kind and step ('w' at full step: a marcescent crown, dead leaves from leaf fall to bud break). keep: as
+-- isBare's
+function M.treeLeaf(leaf, sp, young, rank, d, keep)
   local i = M.LEAF_SPECIES[sp]
   local row = i and type(leaf) == 'table' and type(leaf.cal) == 'table' and leaf.cal[i]
   if type(row) ~= 'table' or #row < 6 then return 'stock' end
@@ -380,7 +393,7 @@ function M.treeLeaf(leaf, sp, young, rank, d)
     return 'stock'
   end
   -- (leafless: a marcescent crown keeps its dead leaves until its own leaves come out)
-  local keep = M.KEEP[young and 'beech_young' or sp] or 0
+  keep = keep or M.KEEP[young and 'beech_young' or sp] or 0
   if keep > 0 and M.draw((r + 0.25) % 1) < keep and not (d >= row[1] + ds and d < row[2] + ds) then
     return 'tint', 'w', M.TINT_STEPS
   end
@@ -466,13 +479,13 @@ local function copyOf(shape)
 end
 
 -- trees.lua (M.bareMap, set only while active): the shape a tree of rank draws in winter: its bare copy or the stock one.
-local kinds = {}         -- shape -> { species, young } or false (one string walk per shape, not per tree)
+local kinds = {}         -- shape -> { species, young, keep } or false (one string walk per shape, not per tree)
 function M.map(shape, rank)
   if not active then return shape end
   local k = kinds[shape]
   if k == nil then
     local sp, young = M.speciesOf(shape)
-    k = sp and { sp, young } or false
+    k = sp and { sp, young, M.keepOf(shape, sp, young) } or false
     kinds[shape] = k
   end
   if not k then return shape end
@@ -480,13 +493,13 @@ function M.map(shape, rank)
   if leaf then
     if leafD == nil then
       if not inputs.lat then return shape end
-      leafD = M.leafDay(tonumber(os.date('*t').yday), inputs.lat)
+      leafD = M.leafDay(inputs.day or os.date('*t').yday, inputs.lat)
       local cal = leaf.cal[2] or {}
       log('I', 'beamngEarth.baretrees', string.format('leaf cycle: day %d at lat %.2f, share %s, beech %s',
         leafD, inputs.lat, tostring(leaf.share), table.concat(cal, ' ')))
       latchedAt, reported = os.clock(), false
     end
-    local what, kind, step = M.treeLeaf(leaf, sp, young, rank, leafD)
+    local what, kind, step = M.treeLeaf(leaf, sp, young, rank, leafD, k[3])
     if what == 'bare' then
       local c = copyOf(shape)
       if c then M.stats.bare = M.stats.bare + 1; return c end
@@ -500,7 +513,7 @@ function M.map(shape, rank)
   end
   if latched == nil then
     if inputs.mode == 'auto' and not inputs.lat then return shape end      -- (no anchor yet: none placed anyway)
-    local doy, f = tonumber(os.date('*t').yday), M.climateFactor(inputs.koppen)
+    local doy, f = inputs.day or os.date('*t').yday, M.climateFactor(inputs.koppen)
     latched = M.amountFor(inputs.mode, doy, inputs.lat, inputs.snow, inputs.state, f)
     tints = M.tintsFor(inputs.mode, doy, inputs.lat, f)    -- (their copies in the one tint folder: kept, see tintFolder)
     local tl = {}
@@ -511,7 +524,7 @@ function M.map(shape, rank)
       #tl > 0 and table.concat(tl, ', ') or 'none'))
     latchedAt, reported = os.clock(), false
   end
-  if not M.isBare(sp, young, rank, latched) then
+  if not M.isBare(sp, young, rank, latched, k[3]) then
     M.stats.kept = M.stats.kept + 1
     local t = tints and tints[sp] and M._tintCopyOf(shape, sp)
     if t then M.stats.tinted = M.stats.tinted + 1; return t end
@@ -629,8 +642,18 @@ local function activate()
   if trees.applySeason then trees.applySeason() end       -- (the mapped leaf-off forests: our bare trees, not snags)
   return true
 end
-function M.set(snow, mode)
-  inputs.snow, inputs.mode = snow, mode
+-- A world server restart can change the date without moving the anchor or unloading this module.
+-- Discard both kinds of tree decisions, keeping the copies keyed by shape, tint and step.
+local function setSeason(mode, day)
+  if inputs.mode ~= mode or inputs.day ~= day then
+    inputs.mode, inputs.day = mode, day
+    leafD, latched, tints, latchedAt, reported = nil, nil, nil, nil, false
+  end
+end
+
+function M.set(snow, mode, day)
+  setSeason(mode, day)
+  inputs.snow = snow
   if snow == nil then return M.restore() end
   return activate()
 end
@@ -680,8 +703,8 @@ function M.cleanStep()
 end
 
 -- seasonlook.lua's check (in our level): the season's mode, and winter back on in a level started again.
-function M.resume(mode)
-  inputs.mode = mode
+function M.resume(mode, day)
+  setSeason(mode, day)
   if inputs.snow ~= nil and not active then activate() end
   if active and latchedAt and not reported and os.clock() - latchedAt > M.REPORT_S then
     reported = true
@@ -701,6 +724,7 @@ function M.setLat(lat)
   if not lat then return end
   if inputs.lat == nil or math.abs(lat - inputs.lat) > M.RELATCH_DEG then
     inputs.lat, latched, latchedAt, reported = lat, nil, nil, false
+    leafD = nil
   end
 end
 -- The anchor's climate class (seasonlook.lua, with the latitude): taken at the next latch.
