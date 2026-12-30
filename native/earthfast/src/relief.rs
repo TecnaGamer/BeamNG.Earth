@@ -1,4 +1,5 @@
 //! Compute the survey statistic outside the interpreter lock.
+#[path = "../../world-server/src/terrain/relief.rs"]
 mod core;
 use numpy::PyReadonlyArray2;
 use pyo3::{exceptions::PyValueError, prelude::*};
