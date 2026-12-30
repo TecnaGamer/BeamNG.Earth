@@ -66,7 +66,9 @@ class RequireTest(unittest.TestCase):
         add-on ports), 739 (the outside contributors' batch), 740 (the
         ninth bridge batch, shipped with 742), 742 (the highway signs' ports, PRs #2411 to #2419, and
         the terrain shadow fit, PR #2422) and 743 (STOCK_ASSETS_ABI 2, PROVISIONAL_ABI 1 and SCHED_ABI 1,
-        PRs #2434, #2436 and #2437) is it now."""
+        PRs #2434, #2436 and #2437; FAR_RESTORE_ABI, FAR_DELTA_ABI, FAR_SIGHT_ABI and FAR_PUMP_ABI 1, PRs #2438,
+        #2441, #2442 and #2447; BRIDGE_LANE_ABI, DECK_SPANS_ABI and BRIDGE_STEPS_ABI 1, PRs #2449, #2450 and #2452)
+        is it now."""
         def ef(**kw):
             kw.update((name, lambda *_a: None) for name in fast.LATE_KERNELS)
             return types.SimpleNamespace(road_swap_snapshot=lambda: None, ROAD_SWAP_SNAPSHOT_VERSION=2,

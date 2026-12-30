@@ -127,7 +127,7 @@ def cell_pieces(feats, frame):
 
 def require_spans():
     import fast
-    fast.require(738, "deck spans")
+    fast.require(743, "deck spans")
     fast.require_abi("DECK_SPANS_ABI", 1, "deck spans")
     names = ("deck_chains", "deck_indices", "deck_line_dist", "deck_message")
     if not all(callable(getattr(fast._ef, name, None)) for name in names):
@@ -170,7 +170,7 @@ def bridge_tiles(frame, pieces):
 
 def require_steps():
     import fast
-    fast.require(738, "bridge tiles")
+    fast.require(743, "bridge tiles")
     fast.require_abi("BRIDGE_STEPS_ABI", 1, "bridge tiles")
     if not callable(getattr(fast._ef, "bridge_step_tiles", None)):
         raise fast.NativeMissing(f"Missing bridge tiles kernel. {fast.REBUILD}")
@@ -186,7 +186,7 @@ def _on_path(segs, path):
 
 
 def require_lane():
-    fast.require(738, "bridge lane")
+    fast.require(743, "bridge lane")
     fast.require_abi("BRIDGE_LANE_ABI", 1, "bridge lane")
     if not all(callable(getattr(fast._ef, name, None)) for name in ("bridge_lane_pick", "bridge_on_path")):
         raise fast.NativeMissing(f"Missing bridge lane kernels. {fast.REBUILD}")
