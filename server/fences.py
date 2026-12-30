@@ -191,9 +191,8 @@ def _in_outlines(rings, pts):
 
 def _project(points, line):
     """Per point, the nearest segment, distance, XY foot and fraction for height interpolation."""
-    fast.require(735, "fence_projection")
-    if getattr(fast._ef, "FENCE_PROJECTION_ABI", None) != 1:
-        raise fast.NativeMissing(f"Fence projection needs FENCE_PROJECTION_ABI 1: {fast.REBUILD}")
+    fast.require(739, "fence projection")
+    fast.require_abi("FENCE_PROJECTION_ABI", 1, "fence projection")
     return fast._ef.fence_projection(np.asarray(points, np.float64), line)
 
 

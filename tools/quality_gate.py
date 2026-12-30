@@ -44,7 +44,7 @@ MODULES = (
     "test_stock_hedges",
     # The ports against the Python they replaced, bit for bit, on both systems
     "test_weather_port", "test_beaches_port", "test_lowroads_port", "test_portalclear_port", "test_bridgecurve_port",
-    "test_native_frames", "test_sea_canopy_port",
+    "test_native_frames", "test_sea_canopy_port", "test_fence_projection",
 )
 
 

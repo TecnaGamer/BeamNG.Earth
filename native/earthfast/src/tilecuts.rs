@@ -416,10 +416,11 @@ struct Projection {
 
 /// Match numpy argmin(hypot(foot - p)): first tie, first NaN. Comparing squared distances
 /// instead can resolve a rounded tie to a different segment and change the interpolated height.
+/// The product starts at 0., as numpy's sum(): never -0.
 fn nearest(x: f64, y: f64, segments: impl Iterator<Item = Segment>) -> Projection {
     let mut best = Projection { k: 0, distance: f64::INFINITY, foot: [0.0; 2], t: 0.0 };
     for (k, s) in segments.enumerate() {
-        let t = clip(((x - s.x) * s.dx + (y - s.y) * s.dy) / s.l2, 0.0, 1.0);
+        let t = clip((0.0 + (x - s.x) * s.dx + (y - s.y) * s.dy) / s.l2, 0.0, 1.0);
         let foot = [s.x + t * s.dx, s.y + t * s.dy];
         let distance = (foot[0] - x).dhypot(foot[1] - y);
         if k == 0 || distance < best.distance || distance.is_nan() {
