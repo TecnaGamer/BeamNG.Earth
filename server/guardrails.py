@@ -1576,8 +1576,8 @@ def _mapped_forest_rows(frame, infra_fn, exact, elev, decks=(), parapets=(), bri
             edge = _off_deck_lanes(pl["a"], pl["b"], za, zb, lanes, parapet_segments, pl["hint"] is True)
             if edge is None:
                 continue
-            shift = 0.5 * (edge[0] + edge[1] - pl["a"] - pl["b"])       # (both faces of a two-sided rail alike)
-            if shift.any():
+            if edge[0] is not pl["a"]:          # (moved; a sum's rounding would make "not at all" look like it)
+                shift = 0.5 * (edge[0] + edge[1] - pl["a"] - pl["b"])   # (both faces of a two-sided rail alike)
                 at = 0.5 * (edge[0] + edge[1])
                 if any(way != pl["fid"] and float(dnp.hypot(*(at - q))) < 0.5 * MODULE_LENGTH_M for way, q in moved):
                     continue            # (two barriers mapped side by side: one of them on the edge)

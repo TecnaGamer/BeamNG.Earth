@@ -341,6 +341,28 @@ class GuardrailForestTest(unittest.TestCase):
         for r in rows:
             self.assertAlmostEqual(r[2], 6.55, delta=0.05)
 
+    def test_two_barriers_side_by_side_out_of_the_lanes_both_stay(self):
+        """Two barriers 1.2 m apart round the centre line of a two-way bridge, on a slant so that no coordinate is a
+        round number: none is in a one-way road's lanes, none moves, and neither loses a piece for the other."""
+        spec = roads.Spec(12.0, "paved", False, "primary", False, 0.0, 0, lanes=4)
+        deck = ("b", spec, np.array([[0.0, 0.0], [100.0, 0.0]]), np.array([20.0, 20.0]), None)
+        ends = [[[2.0, 2.6], [98.0, -1.4]], [[2.0, 1.4], [98.0, -2.6]]]
+        lat, lon, _ = self.frame.enu_to_geodetic(*np.array(ends).reshape(4, 2).T, np.zeros(4))
+        both = mapgeom.Features(
+            layer="infrastructure", ids=np.array(["guard-1", "guard-2"]),
+            kind=np.array([mapgeom.LINE] * 2, np.uint8), part_off=np.array([0, 1, 2], np.int64),
+            ring_off=np.array([0, 1, 2], np.int64), coord_off=np.array([0, 2, 4], np.int64),
+            lonlat=np.column_stack((lon, lat)),
+            attrs={"subtype": np.array(["barrier"] * 2), "class": np.array(["guard_rail"] * 2)})
+
+        def rows(f):
+            return guardrails.forest_rows(self.frame, lambda _k: f, self.BOX,
+                                          lambda la, lo: np.full(np.shape(la), 20.0, np.float64),
+                                          decks=guardrails.deck_lines([deck]))
+        alone = [len(rows(self.features("guard_rail", xy=xy))) for xy in ends]
+        self.assertGreater(min(alone), 25)
+        self.assertEqual(len(rows(both)), sum(alone))
+
     def test_a_deck_barrier_stays_where_no_parapet_is_known(self):
         """The bridge's own rail is what a barrier in the lanes is left out for: without it, and with nothing against
         the edge, the barrier stays where it is mapped."""
