@@ -81,6 +81,9 @@ MIN_VERSION = 742 # (742: the highway signs' ports (PRs #2411 to #2419), the ter
 # 729 (the bridge landing, 2026-12-29): roadsys prof.rs QP_FORMAT 18 and square.rs SQ_FORMAT 15 (the ends, piers and gaps of
 # PR #2337's batch; HEIGHTS_KERNEL / SURFACE_KERNEL / CEIL_KERNEL / POOL_KERNEL), BRIDGE_ENDS_ABI 2, RAIL_DECKS_ABI 1; the
 # bridge supports' lines_near_box / clear_of_lines / pier_obstacles, BRIDGE_SUPPORTS_ABI 1 (PR #2319).
+# 740 (the ninth bridge batch, 2026-12-30, shipped with 742): roadsys nosefill.rs and deck.rs, the gap where two decks part (BNE_ROADSYS 34;
+# QP_FORMAT 18 and SQ_FORMAT 15 stay; HEIGHTS_KERNEL / SURFACE_KERNEL / CEIL_KERNEL / POOL_KERNEL 740), planends.rs'
+# bridge_forks and bridge_span_beside (BRIDGE_ENDS_ABI 3), bridgepiers.rs' bridge_pier_columns (BRIDGE_SUPPORTS_ABI 2).
 # 742: the highway signs' ports (PRs #2411 to #2419), each checked by name where it is called: ROUTE_STATIONS_ABI,
 # HIGHWAY_ROUTES_ABI, SIGN_GEOMETRY_ABI, GANTRY_ABI, SIGN_LAYOUT_ABI, GUIDE_MESH_ABI, GUIDE_INK_ABI, ROUTE_MARKER_ABI,
 # SIGN_PAVEMENT_ABI (all 1); the terrain shadow fit (PR #2422), SHADOW_BATCH_ABI 1: ShadowMarch, SunRow and sun_* in place of
@@ -215,7 +218,7 @@ ROAD_ABIS = {"SNAP_JUNCTIONS_ABI": 2, "OSM_WAY_LANES_ABI": 1, "UNDERPASS_ABI": 2
              # an older module has tunnel_sections_buried and tunnel_chain_nodes too, with other floors
              "TUNNEL_SHAPE_ABI": 1,
              # an older module has gradebins, railprofile, railseam and roadsys too, with other bridge ends and tracks
-             "BRIDGE_ENDS_ABI": 2, "RAIL_DECKS_ABI": 1,
+             "BRIDGE_ENDS_ABI": 3, "RAIL_DECKS_ABI": 1,
              "ROADEND_CIRCLES_ABI": 1}
 
 

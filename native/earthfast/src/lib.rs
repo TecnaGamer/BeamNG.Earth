@@ -7107,7 +7107,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(underdeck::bank_top, m)?)?;
     m.add_function(wrap_pyfunction!(underdeck::bank_top_of, m)?)?;
     m.add_function(wrap_pyfunction!(bridgepiers::open_road, m)?)?;
-    m.add("BRIDGE_ENDS_ABI", 2)?;    // (bank_top_of: grading._bridge_ends; open_road: roads._open_tunnels)
+    m.add("BRIDGE_ENDS_ABI", 3)?;    // (bank_top_of, 3: bridge_forks, bridge_span_beside: grading._bridge_ends; open_road: roads._open_tunnels)
     m.add("RAIL_DECKS_ABI", 1)?;     // (rail_seam_couple_decks, rail_deck_rooms: railways.decks_native)
     m.add_function(wrap_pyfunction!(girders::girder_tops, m)?)?;
     m.add_function(wrap_pyfunction!(surveyage::survey_older, m)?)?;
@@ -7182,6 +7182,8 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(planends::plan_ends_near, m)?)?;
     m.add_function(wrap_pyfunction!(planends::plan_bridges_joined, m)?)?;
     m.add_function(wrap_pyfunction!(planends::plan_bridge_chain, m)?)?;
+    m.add_function(wrap_pyfunction!(planends::bridge_forks, m)?)?;
+    m.add_function(wrap_pyfunction!(planends::bridge_span_beside, m)?)?;
     m.add_function(wrap_pyfunction!(wallsindex::walls_index, m)?)?;
     m.add_function(wrap_pyfunction!(roadwalls::road_near_cells, m)?)?;
     m.add_function(wrap_pyfunction!(roadwalls::road_walls, m)?)?;
@@ -7461,6 +7463,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // and a rail / walkway bridge's piers kept off every road and footway under it
     // (bridgepiers: roads.pier_sites; a pier clear of the widths of the roads and the decks under its bridge)
     m.add_function(wrap_pyfunction!(bridgepiers::bridge_pier_arcs, m)?)?;
+    m.add_function(wrap_pyfunction!(bridgepiers::bridge_pier_columns, m)?)?;
     m.add_function(wrap_pyfunction!(bridgepiers::deck_truss_depths, m)?)?;
     m.add("BRIDGE_SUPPORTS_ABI", bridgepiers::SUPPORTS_ABI)?;    // (the next three; bridgetypes.supports_api)
     m.add_function(wrap_pyfunction!(bridgepiers::lines_near_box, m)?)?;
@@ -8413,6 +8416,9 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // With it, PRs #2403 to #2410: the AI's navigation profiles (NAV_PROFILE_ABI 1; #2403), random road starts (RANDOM_ROAD_ABI 1;
     // #2404), the power plant stream (PLANT_STREAM_ABI 1; #2406), the level start place (START_PLACE_ABI 2; #2408) and the route
     // shields' spacing (SHIELD_SPACING_ABI 1; #2410). #2409 keeps SURVEY_RELIEF_ABI 1; #2405 and #2407 are the launcher's.
+    // 740 (on its branch, shipped with 742): the ninth bridge batch: bridge_forks and bridge_span_beside (planends.rs,
+    // BRIDGE_ENDS_ABI 3), bridge_pier_columns (bridgepiers.rs, BRIDGE_SUPPORTS_ABI 2), and roadsys' gap where two decks part
+    // (nosefill.rs, deck.rs; QP 18 / SQ 15 stay).
     // 742: the highway signs (PRs #2411 to #2419), each part with its own ABI constant, all 1: ROUTE_STATIONS_ABI, HIGHWAY_ROUTES_ABI,
     // SIGN_GEOMETRY_ABI, GANTRY_ABI, SIGN_LAYOUT_ABI, GUIDE_MESH_ABI, GUIDE_INK_ABI, ROUTE_MARKER_ABI, SIGN_PAVEMENT_ABI. The terrain
     // shadow fit (PR #2422), SHADOW_BATCH_ABI 1: ShadowMarch, SunRow, sun_limit, sun_angles and sun_winner in place of shadow_horizon
