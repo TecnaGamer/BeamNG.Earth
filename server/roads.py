@@ -1941,9 +1941,14 @@ def _level_steps(feats, idx, inputs, steps, lidar=None):
     else:
         lid_off = np.r_[0, np.cumsum([len(g) for g in lidar])].astype(np.int64)
         lid_pts = np.asarray([(a[0], a[1], b[0], b[1]) for g in lidar for a, b in g], np.float64).reshape(-1, 4)
-    return _ranges_lists(*layer.rules(_spec_mask(feats, specs), _spec_widths(feats, specs), sk, sw,
-                                      np.asarray(idx, np.int64), *_ranges_flat(inputs), lid_off, lid_pts, steps,
-                                      _level_prm()))
+    spec, prm = _spec_mask(feats, specs), _level_prm()
+    if steps & _STEP_SKEW and RAMP_JOINTS and not MAPPED_RANGES():
+        spec, prm = _spec_classes(feats, specs), np.r_[prm, 0.0, _cell_bounds(feats) or [np.nan] * 4]
+    return _ranges_lists(*layer.rules(spec, _spec_widths(feats, specs), sk, sw,
+                                      np.asarray(idx, np.int64), *_ranges_flat(inputs), lid_off, lid_pts, steps, prm))
+
+
+RAMP_JOINTS = True          # a tunnel's joint beside a ramp stays a portal, with standard roads (levelrules.rs ramp_joint)
 
 
 def _bridges_ready(done, bridges):
@@ -2037,6 +2042,16 @@ def _spec_mask(feats, specs):
     if got is None or got[0] is not specs:
         got = feats.__dict__["_deck_gap_specs"] = (specs, np.fromiter((s is not None for s in specs), np.uint8,
                                                                        len(specs)))
+    return got[1]
+
+
+def _spec_classes(feats, specs):
+    """(n,) uint8: _spec_mask with a number from 1 on for each class of road in the layer, kept on feats for that list."""
+    got = feats.__dict__.get("_level_spec_cls")
+    if got is None or got[0] is not specs:
+        code = {c: n + 1 for n, c in enumerate(sorted({str(s.cls) for s in specs if s is not None}))}
+        got = feats.__dict__["_level_spec_cls"] = (specs, np.fromiter(
+            (0 if s is None else code[str(s.cls)] for s in specs), np.uint8, len(specs)))
     return got[1]
 
 
@@ -14743,7 +14758,7 @@ def arch_raise(parts, heights, px, py, z, mouths=None, handover_parts=None, open
     made one-sided terrain triangles from the road's level up to the soil, seen as dark wedges in the opening from
     outside (Central Park, 2026-10-17). open_roads: the roads [(xy, half width)] in the open at the tunnels' level: the
     ground raised over a tube stands neither on them nor in another tube's mouth (earthfast tunnelbeside.rs). high_roads:
-    those that run into no tunnel, which a mouth's cut leaves their ground where they lie over its level. Pure."""
+    those on the ground, a tunnel's own approach too, which a mouth's cut leaves their ground where they lie over its level. Pure."""
     import fast
     import roadmesh
     base = np.ascontiguousarray(z, np.float64)
@@ -15138,8 +15153,8 @@ ROADS_KEPT = 16             # boxes whose roads a tunnel view keeps (_roads_at_t
 
 def _roads_at_tubes(tunnels, parts, keys, cells, frame, box):
     """What arch_raise and hold_streets_over_tubes need of the roads round the tunnel parts near a box: (the streets over
-    them, _streets_over, or None; the roads in the open at their level, _roads_beside; the roads [(xy, half width)] that run
-    into no tunnel). Kept per box on the tunnels' view."""
+    them, _streets_over, or None; the roads in the open at their level, _roads_beside; the roads [(xy, half width)] on the
+    ground, those that run into a tunnel too, but no tunnel's open stretch). Kept per box on the tunnels' view."""
     import revisit
     kept = tunnels.__dict__.setdefault("_roads_kept", {})
     k = (tuple(float(v) for v in box), tuple(str(key) for key in keys))
@@ -15148,8 +15163,9 @@ def _roads_at_tubes(tunnels, parts, keys, cells, frame, box):
     with revisit.scope() as read:
         into = {}
         streets = _roads_near(tunnels, parts, cells, frame, into=into)
-        got = (_streets_over(tunnels, parts, streets, frame), _roads_beside(tunnels, parts, cells, frame, box, into),
-               [(xy, spec.width / 2) for _fid, spec, xy in streets])
+        opened, ways = _roads_beside(tunnels, parts, cells, frame, box, into)
+        got = (_streets_over(tunnels, parts, streets, frame), opened + ways,
+               [(xy, spec.width / 2) for _fid, spec, xy in streets] + ways)
         if any(c is None for c in cells):
             revisit.fault()
     if read.complete:
@@ -15160,11 +15176,12 @@ def _roads_at_tubes(tunnels, parts, keys, cells, frame, box):
 
 
 def _roads_beside(tunnels, parts, cells, frame, box, into):
-    """[(xy, half width)] of the roads in the open at the tunnels' level near a box: their open parts and approaches."""
+    """([(xy, half width)] of the tunnels' open parts near a box, those of the roads that run into them): the roads in the
+    open at their level."""
     opened = tunnels.open_parts(cells, box) if getattr(tunnels, "open_parts", None) is not None else []
     out = [(np.asarray(xy, np.float64)[:, :2], spec.width / 2) for _fid, spec, xy, _z, _lon in opened if len(xy) >= 2]
     near = _roads_near(tunnels, parts, cells, frame, approaches=True, into=into)
-    return out + [(xy, spec.width / 2) for _fid, spec, xy in near]
+    return out, [(xy, spec.width / 2) for _fid, spec, xy in near]
 
 
 def _streets_over(tunnels, parts, near, frame):

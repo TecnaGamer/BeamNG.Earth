@@ -111,6 +111,10 @@ const LEVEL_M: f64 = 0.3;
 const LOWER_M: f64 = 1.0;
 /// ... but to here for the points nearer to the road's line than to the tunnel's.
 const LOWER_NEAR_M: f64 = 2.0;
+/// ... and to here for those of them past the roofed road. (Between a tunnel's two pieces, 14 m apart, its open lanes 2.5 m
+/// under the next tunnel's floor were cleared by the pieces' own ends, and in the middle a wall 8 m high and 2 m long
+/// stood half across them: the Battery underpass, New York.)
+const LOWER_OFF_M: f64 = 3.0;
 const WIDE_M: f64 = 1.0;
 const CORE_M: f64 = 3.0;
 const BESIDE_CORE_M: f64 = 2.0;
@@ -163,7 +167,7 @@ pub fn clear_lanes(keep: &mut [bool], pts: &[[f64; 2]], base: &[f64], roof: &[bo
             // (at the level of the tunnel whose floor and nearest point these are)
             let at_level = |floor: f64, t: [f64; 2]| {
                 let (apart, own) = (from(t, [p[0] - x, p[1] - y]), from(t, p));
-                let lower = if own > off { LOWER_NEAR_M } else { LOWER_M };
+                let lower = if own <= off { LOWER_M } else if roof[i] { LOWER_NEAR_M } else { LOWER_OFF_M };
                 z <= floor + LEVEL_M && z >= floor - lower && own >= CORE_M
                     && apart >= g.half + BESIDE_CORE_M && apart < 2.0 * g.half + clear
             };
@@ -403,6 +407,24 @@ mod tests {
         assert_eq!(kept(4.1, 3.8), 0);
         assert_eq!(kept(6.5, 3.8), 6);          // the other tunnel higher: its side is held
         assert_eq!(kept(4.1, 1.0), 6);          // a tunnel far below the lane keeps the ground over it
+    }
+
+    #[test]
+    fn a_lane_some_way_under_the_tunnel_beside_it_is_clear_past_that_ones_road() {
+        // (the lane along y = 0, half 5.6; a roofed road along y = 10.5, half 4.65, `up` m over it)
+        let pts: Vec<[f64; 2]> = (0..=9).map(|y| [50.0, y as f64]).collect();
+        let kept = |up: f64| {
+            let roof: Vec<bool> = pts.iter().map(|p| 10.5 - p[1] <= 5.15).collect();
+            let under: Vec<Under> = pts.iter().map(|p| Under { floor: up, top: up, foot: [p[0], 10.5], crest: [p[0], 10.5] }).collect();
+            let mut roofs = Vec::new();
+            roofs_of(&mut roofs, &[[0.0, 10.5, up], [100.0, 10.5, up]], 5.15, 3.0);
+            let mut keep = vec![true; pts.len()];
+            clear_lanes(&mut keep, &pts, &[6.0; 10], &roof, &under, &roofs, &[Seg { a: [0.0, 0.0], b: [100.0, 0.0], za: 0.0, zb: 0.0, half: 5.6 }], 0.5, 2.0);
+            pts.iter().zip(&keep).filter(|(_, &k)| k).map(|(p, _)| p[1] as i64).collect::<Vec<_>>()
+        };
+        assert_eq!(kept(2.4), [6, 7, 8, 9]);
+        assert_eq!(kept(0.5), [8, 9]);
+        assert_eq!(kept(3.4).len(), 10);        // (well below it: that tunnel's side is held)
     }
 
     #[test]

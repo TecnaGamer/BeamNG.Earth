@@ -2454,41 +2454,19 @@ class MouthCutTest(unittest.TestCase):
         o = np.argsort(x)
         return x[o], np.asarray(p.z, np.float64)[o]
 
-    def test_a_plan_made_again_keeps_its_portal_mark(self):
-        """...on its own line, and only where it has one; every other attribute as before."""
+    def test_a_plan_made_again_keeps_all_but_its_portal_mark(self):
+        """...of a tunnel's portal (Plan.mouth): kept, it held a ramp 4 m down in front of a street with no lid."""
         p = grading.Plan(np.array([[0.0, 0.0], [50.0, 0.0]]), np.zeros(2), 5.0, (True, False), None, 4.0)
         p.rid, p.rank, p.max_wall, p.steep = 7, 3, 2.5, True
         grading.set_widen(p, np.array([0.0, 2.0]))
         again = (lambda: grading._raised(p, np.ones(2)), lambda: grading._replan(p, p.xy, np.ones(2)))
-        for make in again:
-            self.assertFalse(hasattr(make(), "mouth"))
         p.mouth = (False, True)
         for make in again:
             q = make()
-            self.assertEqual(q.mouth, (False, True))
+            self.assertFalse(hasattr(q, "mouth"))
             for k in ("rid", "rank", "max_wall", "steep", "half", "abut", "road_half", "bbox"):
                 self.assertEqual(getattr(q, k), getattr(p, k), k)
             self.assertIs(q.widen, p.widen)
-        self.assertFalse(hasattr(grading._replan(p, p.xy[:1], np.ones(1)), "mouth"))        # (another stretch)
-
-    def test_a_road_that_follows_a_lowered_one_keeps_its_portal(self):
-        """120 m before its portal the road crosses one lowered under a motorway's bridge, and a primary street crosses
-        over the tunnel 4 m behind the portal, on the hill: the road's end stays at the portal's height."""
-        def ground(la, lo):
-            e, _n, _u = FRAME.geodetic_to_enu(np.asarray(la, np.float64), np.asarray(lo, np.float64), 0.0)
-            return 10.0 + 4.0 * np.clip((np.asarray(e) + 6.0) / 6.0, 0.0, 1.0)
-
-        def end(bridge):
-            f = features([[(-300, 0), (-120, 0), (0, 0)], [(0, 0), (300, 0)], [(-120, -250), (-120, 0), (-120, 250)],
-                          [(4, -200), (4, 0), (4, 200)]] + ([[(-142, 20), (-98, 20)]] if bridge else []),
-                         ["secondary", "secondary", "residential", "primary"] + (["motorway"] if bridge else []),
-                         flags=[(1, "is_tunnel", 0.0, 1.0)] + ([(4, "is_bridge", 0.0, 1.0)] if bridge else []))
-            g = grading._Planner(FRAME, FakeMD(f), ground)
-            _f, plans, _k = g._make_cell_roads(mapcells.cell_of(LAT, LON))
-            return next(float(np.asarray(p.z)[-1]) for _fid, p in plans
-                        if np.hypot(*np.asarray(p.xy)[-1, :2]) < 1.5 and np.asarray(p.xy)[0, 0] < -10.0)
-        self.assertAlmostEqual(end(True), end(False), delta=0.05)
-        self.assertLess(end(True), 11.5)
 
     def test_the_road_runs_into_the_hill(self):
         x, z = self._plan("motorway", cut=False)

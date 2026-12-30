@@ -2182,24 +2182,17 @@ def _plan_ranks(ps, specs):
     return np.array([int(getattr(p, "rank", GRADE_RANK_NONE)) for p in ps], np.int64)
 
 
-def _keep_mouth(q, p):
-    """Plan q, made of p on the same line, keeps p's mark of a tunnel's portal where p has one (_Junctions): without it
-    the next snap draws the road's end up to the street that crosses over the tunnel."""
-    m = getattr(p, "mouth", None)
-    if m is not None:
-        q.mouth = m
-
-
 def _raised(p, z, widen=True):
     """Plan p at the heights z, on its own line: what a cell's passes over its roads carry over (widen: its hairpins'
-    and tapers' too). The marks of a tunnel's own plans are no ground road's here."""
+    and tapers' too). The marks of a tunnel's own plans are no ground road's here,
+    nor is the mark of a tunnel's portal kept (Plan.mouth, only the plans _mouth_high lowers have it): with it a ramp out of
+    a tunnel stayed 4 m down in front of the street that crosses there without a lid (Porte Maillot, Paris)."""
     q = Plan(p.xy, z, p.half, p.abut, p.cut, p.road_half)
     q.rid, q.max_wall, q.bank = p.rid, p.max_wall, getattr(p, "bank", None)
     q.rank = getattr(p, "rank", GRADE_RANK_NONE)
     q.steep = getattr(p, "steep", False)
     if widen:
         set_widen(q, getattr(p, "widen", None))
-    _keep_mouth(q, p)
     return q
 
 
@@ -2215,8 +2208,6 @@ def _replan(p, xy, z, abut=None, cut=False):
     q.tunnel_mouth = bool(getattr(p, "tunnel_mouth", False))
     q.surface_width = getattr(p, "surface_width", False)
     set_widen(q, getattr(p, "widen", None))
-    if xy is p.xy:          # (a stretch of it ends elsewhere)
-        _keep_mouth(q, p)
     return q
 
 
