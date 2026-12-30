@@ -32,9 +32,10 @@ def blocks():
     return ON
 
 
-def file_name(path):
-    """A name's part for the file at path as it is now (its path, size and time). Raises OSError."""
-    st = os.stat(path)
+def file_name(path, fh):
+    """A name's part for the open file fh, read at path: its path, size and time. From the handle the bytes are read
+    from, not from a look at the path: a file replaced in between gave one version's bytes the other's name."""
+    st = os.fstat(fh.fileno())
     return f"{os.path.normcase(os.path.abspath(path))}|{st.st_size}|{st.st_mtime_ns}"
 
 

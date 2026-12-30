@@ -720,10 +720,11 @@ def _shared_tile(path):
     if not sharedmem.blocks():
         return None
 
-    def make():
-        a = _unpack_tile(path)
-        return a if a.dtype == np.float32 and a.size == TILE * TILE else None       # (damaged: the caller's own read)
-    a = sharedmem.take("dem|" + sharedmem.file_name(path), TILE * TILE * 4, make)
+    with open(path, "rb") as fh:        # (its name and its bytes from one handle: sharedmem.file_name)
+        def make():
+            a = fast._ef.f32_unpack(fh.read())
+            return a if a.dtype == np.float32 and a.size == TILE * TILE else None   # (damaged: the caller's own read)
+        a = sharedmem.take("dem|" + sharedmem.file_name(path, fh), TILE * TILE * 4, make)
     return None if a is None else a.view(np.float32).reshape(TILE, TILE)
 
 
@@ -1816,14 +1817,10 @@ class Dem:
         import multiprocessing
         if prune and multiprocessing.current_process().name == "MainProcess":
             threading.Thread(target=self._mirror_prune, daemon=True, name="dem-mirror-prune").start()
-        if MIRROR_ZSTD:                 # (not unpacked again: its own array, or the copy the other processes find)
-            a = np.ascontiguousarray(a, np.float32)
-            try:
-                got = sharedmem.take("dem|" + sharedmem.file_name(path), a.nbytes, lambda: a.view(np.uint8).ravel())
-            except OSError:             # (the file gone again)
-                got = None
-            return a if got is None else got.view(np.float32).reshape(a.shape)
-        return self._mirror_get(key, readback=True)
+        if MIRROR_ZSTD and not sharedmem.blocks():      # (its own array either way: not read back)
+            return np.ascontiguousarray(a, np.float32)
+        got = self._mirror_get(key, readback=True)      # (shared: what the file holds now, another process's or this)
+        return np.ascontiguousarray(a, np.float32) if got is None and MIRROR_ZSTD else got
 
     # (a process's first write prunes: the count of a session's own writes alone never reached the threshold when
     # each run wrote less, and the mirror grew past MIRROR_MB across sessions: 6.3 GB on a Steam Deck, 2026-10-23)
