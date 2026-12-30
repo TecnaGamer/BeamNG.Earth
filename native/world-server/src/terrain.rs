@@ -3,6 +3,8 @@
 #[path = "../../earthfast/src/host/farstate/delivery.rs"]
 pub mod far_delivery;
 use std::io::{self, Write};
+#[path = "../../earthfast/src/gutter/core.rs"]
+pub mod gutter;
 pub mod anchor;
 #[path = "../../earthfast/src/farpvs/camera.rs"]
 pub mod camera;
