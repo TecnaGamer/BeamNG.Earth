@@ -22,7 +22,7 @@ fn string<'py>(py: Python<'py>, value: &[u8]) -> PyResult<Bound<'py, PyAny>> {
 }
 
 #[pyfunction]
-fn child_canonical<'py>(
+pub(crate) fn child_canonical<'py>(
     py: Python<'py>,
     mapping: &Bound<'py, PyAny>,
     win: bool,
@@ -57,7 +57,7 @@ fn remove(env: &Bound<'_, PyDict>, matches: impl Fn(&[u8]) -> bool) -> PyResult<
 }
 
 #[pyfunction]
-fn child_put<'py>(
+pub(crate) fn child_put<'py>(
     env: &Bound<'py, PyDict>,
     key: &Bound<'py, PyAny>,
     value: &Bound<'py, PyAny>,
@@ -104,7 +104,9 @@ fn child_overlay<'py>(
 }
 
 #[pyfunction]
-fn child_drop_worker_only<'py>(env: &Bound<'py, PyDict>) -> PyResult<Bound<'py, PyDict>> {
+pub(crate) fn child_drop_worker_only<'py>(
+    env: &Bound<'py, PyDict>,
+) -> PyResult<Bound<'py, PyDict>> {
     remove(env, core::worker_only)?;
     Ok(env.clone())
 }

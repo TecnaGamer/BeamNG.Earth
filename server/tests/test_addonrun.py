@@ -5,6 +5,7 @@ feed's address, stopped and removed."""
 import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import time
@@ -1167,6 +1168,334 @@ class LedgerKeyEnvTest(unittest.TestCase):
             self.assertTrue(updates.open_page(updates.OPEN_PREFIX + "releases", popen=popen))
         self._gone(popen.call_args.kwargs["env"])
         self.assertIn(self.KEY, os.environ)
+
+
+class FakeProc:
+    """Popen's place: ends after `terminate`, after `kill`, or not at all."""
+    pid = 4242
+
+    def __init__(self, ends="terminate", code=None):
+        self.ends, self.returncode, self.calls = ends, code, []
+
+    def poll(self):
+        self.calls.append("poll")
+        return self.returncode
+
+    def _signal(self, name, code):
+        self.calls.append(name)
+        if name == self.ends:
+            self.returncode = code
+
+    def terminate(self):
+        self._signal("terminate", -15)
+
+    def kill(self):
+        self._signal("kill", -9)
+
+    def wait(self, timeout=None):
+        self.calls.append(("wait", timeout))
+        if self.returncode is None:
+            raise subprocess.TimeoutExpired("tool", timeout)
+        return self.returncode
+
+
+class RunnerCase(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="addonrunner_")
+        self.addCleanup(tmp.cleanup)
+        self.folder = tmp.name
+        self.r = addonrun.Runner(self.folder, "http://127.0.0.1:1", clock=lambda: 5.0, allow=lambda aid: "")
+        self.d = self.r.dir("tool")
+
+    def files(self, record=None, program="tool.py"):
+        """The add-on's folder with its record (raw text, or a dict) and its program file."""
+        os.makedirs(self.d, exist_ok=True)
+        if record is not None:
+            with open(os.path.join(self.d, addonrun.STATE), "wb") as f:
+                f.write(record if isinstance(record, bytes) else json.dumps(record).encode())
+        if program:
+            with open(os.path.join(self.d, program), "w") as f:
+                f.write("print(1)")
+
+    def popen(self, **kw):
+        p = mock.patch.object(addonrun.subprocess, "Popen", **kw)
+        self.addCleanup(p.stop)
+        return p.start()
+
+
+class StopTest(RunnerCase):
+    """Stop waits in Python, never under a native call (.agents/skills/port-module/SKILL.md, step 4)."""
+
+    def stop(self, p):
+        self.r.procs["tool"], self.r.exits["tool"] = (p, 0.0), 1
+        no_kernel = mock.patch.object(addonrun, "_companion_kernel", side_effect=AssertionError("a native call"))
+        with no_kernel, self.assertLogs(addonrun.log, "INFO") as logs:
+            self.r.stop("tool")
+        self.assertEqual((self.r.procs, self.r.exits), ({}, {}), "a Stop is no error, whatever the exit code")
+        self.assertEqual([m.getMessage() for m in logs.records], ["add-ons: tool stopped"])
+        return p.calls
+
+    def test_the_steps(self):
+        wait = ("wait", addonrun.STOP_WAIT_S)
+        self.assertEqual(addonrun.STOP_WAIT_S, 3.0)
+        for what, p, calls in (
+                ("ended before", FakeProc(code=1), ["poll"]),
+                ("ends when asked", FakeProc("terminate"), ["poll", "terminate", wait]),
+                ("ignores terminate", FakeProc("kill"), ["poll", "terminate", wait, "kill", wait]),
+                ("cannot be ended", FakeProc("never"), ["poll", "terminate", wait, "kill", wait])):
+            with self.subTest(what):
+                self.assertEqual(self.stop(p), calls)
+
+    def test_other_errors_reach_the_caller(self):
+        p = FakeProc("never")
+        p.wait = mock.Mock(side_effect=OSError("gone"))
+        self.r.procs["tool"] = (p, 0.0)
+        with self.assertRaisesRegex(OSError, "gone"):
+            self.r.stop("tool")
+        self.assertEqual(p.calls, ["poll", "terminate"], "not killed")
+
+    def test_nothing_runs(self):
+        self.r.exits["tool"] = 3
+        self.r.stop("tool")
+        self.assertEqual(self.r.exits, {"tool": 3}, "how its last run ended is still shown")
+
+    def test_a_real_program_that_ignores_terminate(self):
+        p = subprocess.Popen([sys.executable, "-c", "import signal, time\n"
+                              "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+                              "print('ready', flush=True)\ntime.sleep(120)"], stdout=subprocess.PIPE)
+        self.addCleanup(p.wait)
+        self.addCleanup(p.kill)
+        self.addCleanup(p.stdout.close)
+        self.assertEqual(p.stdout.readline().strip(), b"ready")
+        self.r.procs["tool"] = (p, 0.0)
+        with mock.patch.object(addonrun, "STOP_WAIT_S", 1.0):
+            began = time.monotonic()
+            self.r.stop("tool")
+            took = time.monotonic() - began
+        self.assertIsNotNone(p.returncode, "it is gone")
+        self.assertNotIn("tool", self.r.procs)
+        if os.name != "nt":                 # (Windows: terminate cannot be ignored)
+            self.assertEqual(p.returncode, -9)
+            self.assertGreaterEqual(took, 0.9, "it had its time to end by itself")
+
+    def test_stop_all(self):
+        a, b = FakeProc(), FakeProc("kill")
+        self.r.procs.update(a=(a, 0.0), b=(b, 0.0))
+        self.r.stop_all()
+        self.assertEqual((self.r.procs, a.returncode, b.returncode), ({}, -15, -9))
+
+
+class StartOrderTest(RunnerCase):
+    """installed, permission, already running, spawn: a refusal ends it before the next step."""
+
+    def order(self, installed=True, why="", running=False):
+        """The steps start() took, and its error."""
+        steps, error = [], None
+
+        def step(name, answer):
+            return lambda *a, **k: steps.append(name) or answer
+        self.files()
+        self.r.allow = step("allow", why) if why is not None else None
+        with mock.patch.object(self.r, "installed", step("installed", {"file": "tool.py"} if installed else None)), \
+                mock.patch.object(self.r, "running", step("running", running)), \
+                mock.patch.object(addonrun, "command", step("spawn", ["x"])), \
+                mock.patch.object(addonrun, "_companion_kernel") as kernel, \
+                mock.patch.object(addonrun.subprocess, "Popen", return_value=FakeProc()) as popen:
+            kernel.return_value.companion_launch.return_value = ({}, {})
+            try:
+                self.r.start("tool")
+            except RuntimeError as e:
+                error = str(e)
+        self.assertEqual(popen.call_count, steps.count("spawn"))
+        return steps, error
+
+    def test_each_case(self):
+        for kw, steps, error in (
+                (dict(installed=False, why="no", running=True), ["installed"], "not installed"),
+                (dict(why=None, running=True), ["installed"], "it has no permission to run"),
+                (dict(why="the player said no", running=True), ["installed", "allow"], "the player said no"),
+                (dict(running=True), ["installed", "allow", "running"], None),
+                (dict(), ["installed", "allow", "running", "spawn"], None)):
+            with self.subTest(kw):
+                self.assertEqual(self.order(**kw), (steps, error))
+
+    def test_not_installed(self):
+        popen = self.popen()
+        asked = []
+        self.r.allow = lambda aid: asked.append(aid) or ""
+        for what, record, program in (("no folder", None, None), ("no record", None, "tool.py"),
+                                      ("no program", {"file": "gone.py"}, "tool.py"),
+                                      ("damaged record", b"{", "tool.py"), ("a list", [], "tool.py"),
+                                      ("no name", {}, "tool.py"),
+                                      ("another folder's file", {"file": "../tool.py"}, "tool.py")):
+            with self.subTest(what):
+                if record is not None or program:
+                    self.files(record, program)
+                with self.assertRaisesRegex(RuntimeError, "^not installed$"):
+                    self.r.start("tool")
+        self.assertEqual(asked, [])
+        popen.assert_not_called()
+
+    def test_started_once(self):
+        self.files({"file": "tool.py"})
+        p = FakeProc()
+        popen = self.popen(return_value=p)
+        self.r.start("tool", ["--feed"], {"MY_OPT": "1"})
+        self.r.start("tool")
+        self.assertEqual(popen.call_count, 1)
+        self.assertEqual(self.r.procs, {"tool": (p, 5.0)})
+        args, kw = popen.call_args
+        self.assertEqual(args, ([sys.executable, addonrun.LAUNCHER, "--run-addon", os.path.join(self.d, "tool.py"),
+                                 "--feed"],))
+        self.assertEqual((kw["cwd"], kw["stdin"], kw["stderr"]), (self.d, subprocess.DEVNULL, subprocess.STDOUT))
+        self.assertEqual({k: kw["env"].get(k) for k in ("MY_OPT", "BNE_FEED", "PYTHONUNBUFFERED", "BNGEARTH_PARENT")},
+                         {"MY_OPT": "1", "BNE_FEED": "http://127.0.0.1:1", "PYTHONUNBUFFERED": "1",
+                          "BNGEARTH_PARENT": str(os.getpid())})
+        if os.name == "nt":
+            self.assertEqual((kw["creationflags"], "start_new_session" in kw), (0x08000200, False))
+        else:
+            self.assertEqual((kw["start_new_session"], "creationflags" in kw), (True, False))
+        self.assertTrue(kw["stdout"].closed)
+        self.assertEqual(len(self.r.log_tail("tool")), 1, "the log says when it was started")
+        p.returncode = 7
+        self.assertFalse(self.r.running("tool"))
+        self.assertEqual((self.r.procs, self.r.exits), ({}, {"tool": 7}))
+        self.r.start("tool")
+        self.assertEqual(popen.call_count, 2, "started again after it ended")
+
+    def test_the_system_refuses_the_program(self):
+        self.files({"file": "tool.py"})
+        self.popen(side_effect=OSError("no memory"))
+        with self.assertRaisesRegex(RuntimeError, r"^could not start it \(no memory\)$"):
+            self.r.start("tool")
+        self.assertEqual(self.r.procs, {})
+
+
+class LaunchValuesTest(unittest.TestCase):
+    def test_the_command(self):
+        with mock.patch.object(sys, "frozen", False, create=True):
+            self.assertEqual(addonrun.command("a.py"), [sys.executable, addonrun.LAUNCHER, "--run-addon", "a.py"])
+        with mock.patch.object(sys, "frozen", True, create=True):
+            self.assertEqual(addonrun.command("a.py", ("x", "y")), [sys.executable, "--run-addon", "a.py", "x", "y"])
+
+    def test_the_environment(self):
+        launch = addonrun._companion_kernel().companion_launch
+        base = {"Path": "p", "path": "q", "BNE_FEED": "old", "BNGE_DEM_LEDGER_KEY": "secret"}
+        extra = {"bngearth_parent": "", "pythonunbuffered": "0", "Opt": "1"}
+        before = dict(base), dict(extra)
+        env, kw = launch(base, "", extra, 12, True, True)
+        self.assertEqual(env, {"PATH": "q", "BNE_FEED": "old", "PYTHONUNBUFFERED": "0", "OPT": "1",
+                               "BNGEARTH_PARENT": "12"})
+        self.assertEqual(kw, {"creationflags": 0x08000000 | 0x00000200})
+        env, kw = launch(base, "http://f", extra, 12, False, False)
+        self.assertEqual(env, {"Path": "p", "path": "q", "BNE_FEED": "http://f", "PYTHONUNBUFFERED": "1",
+                               "bngearth_parent": "", "pythonunbuffered": "0", "Opt": "1", "BNGEARTH_PARENT": "12"})
+        self.assertEqual(kw, {"start_new_session": True})
+        self.assertEqual((base, extra), before)
+
+
+class RecordTest(RunnerCase):
+    """installed.json, Remove and Forget: the file work and its order are Python's."""
+
+    def test_file_names(self):
+        for name in ("a.py", "8- 1.._X.py", "B .py", "a.py.py", "a" * 121 + ".py"):
+            self.assertTrue(addonrun.safe_file(name), name)
+        for name in ("", ".py", ".a.py", "_x.py", "\u03c0.py", "a\u03c0.py", "f.PY", "f.py\n", "a/b.py", "x\\y.py",
+                     "../a.py", "C:a.py", "a\0b.py", "\ud800.py", "a" * 122 + ".py"):
+            self.assertFalse(addonrun.safe_file(name), ascii(name))
+
+    def test_what_counts_as_a_record(self):
+        good = {"file": "tool.py", "tag": "v1", "more": [1, None]}
+        for what, raw, want in (("good", good, good), ("no name", {"tag": "v1"}, None), ("a number", {"file": 3}, None),
+                                ("a list", [good], None), ("cut off", b'{"file": "tool.py"', None),
+                                ("not UTF-8", b'{"file": "tool.py", "tag": "\xff"}', None), ("empty", b"", None),
+                                ("nested too deep", b"[" * 100000, None)):
+            with self.subTest(what):
+                self.files(raw)
+                self.assertEqual(self.r.state("tool"), want)
+                self.assertEqual(self.r.installed("tool"), want)
+        self.files(good)
+        os.remove(os.path.join(self.d, "tool.py"))
+        self.assertEqual((self.r.state("tool"), self.r.installed("tool")), (good, None))
+        self.assertIsNone(self.r.state("none"))
+
+    def test_saving_keeps_the_other_values(self):
+        self.r.save_state("tool", file="tool.py", tag="v1")
+        self.r.save_state("tool", tag="v2", autostart=True)
+        self.assertEqual(self.r.state("tool"), {"file": "tool.py", "tag": "v2", "autostart": True})
+        self.assertEqual(os.listdir(self.d), [addonrun.STATE], "no temporary file left")
+        self.files(b"{", None)
+        self.r.save_state("tool", file="b.py")
+        self.assertEqual(self.r.state("tool"), {"file": "b.py"}, "a damaged record is replaced")
+        with self.assertRaises(TypeError):
+            self.r.save_state("tool", tag=object())
+        self.assertEqual(self.r.state("tool"), {"file": "b.py"}, "a failed save changes nothing")
+
+    def test_remove(self):
+        self.files({"file": "tool.py"})
+        os.makedirs(os.path.join(self.d, "data"))
+        p, stop, seen = FakeProc("kill"), self.r.stop, []
+        self.r.procs["tool"] = (p, 0.0)
+
+        def stopping(aid):
+            seen.append((self.r.removes(aid), os.path.exists(self.d)))
+            stop(aid)
+        self.assertEqual(self.r.removes("tool"), 0)
+        with mock.patch.object(self.r, "stop", stopping), \
+                mock.patch.object(addonrun, "_store_kernel", side_effect=AssertionError("a native call")), \
+                mock.patch.object(addonrun, "_companion_kernel", side_effect=AssertionError("a native call")):
+            self.r.remove("tool")
+        self.assertEqual(seen, [(1, True)], "installs under way end first, then the program, then its files")
+        self.assertEqual((p.returncode, os.path.exists(self.d)), (-9, False))
+        self.r.remove("tool")                   # (nothing there: no error)
+        self.assertEqual((self.r.removes("tool"), self.r.removes("other")), (2, 0))
+
+    def test_forgetting_keeps_the_players_data(self):
+        self.files({"file": "tool.py"})
+        p = FakeProc()
+        self.r.procs["tool"] = (p, 0.0)
+        with mock.patch.object(addonrun, "_store_kernel", side_effect=AssertionError("a native call")), \
+                mock.patch.object(addonrun, "_companion_kernel", side_effect=AssertionError("a native call")):
+            self.r.drop_record("tool")
+            self.assertEqual((p.returncode, os.listdir(self.d)), (-15, ["tool.py"]))
+            self.r.drop_record("tool")          # (no record: no error)
+            os.remove(os.path.join(self.d, "tool.py"))
+            self.r.drop_record("tool")
+            self.assertFalse(os.path.exists(self.d), "an empty folder goes")
+            self.r.drop_record("tool")
+        self.assertEqual(self.r.removes("tool"), 0)
+        self.files({"file": "tool.py"})
+        with mock.patch.object(addonrun.os, "remove", side_effect=PermissionError("in use")), \
+                self.assertRaisesRegex(PermissionError, "in use"):
+            self.r.drop_record("tool")
+        self.assertEqual(sorted(os.listdir(self.d)), [addonrun.STATE, "tool.py"])
+
+    def test_the_pages_record(self):
+        self.assertEqual(self.r.info("tool"), {"installed": False, "running": False, "autostart": False})
+        self.files({"file": "tool.py", "tag": 3, "autostart": 1})
+        self.r.exits["tool"] = 7
+        want = {"installed": True, "version": "3", "sha256": "", "running": False, "autostart": False, "exit": 7,
+                "log": os.path.join(self.d, addonrun.LOG)}
+        self.assertEqual(self.r.info("tool"), want)
+        self.files({"file": "tool.py", "tag": "v1", "sha256": "ab", "autostart": True})
+        p = FakeProc()
+        self.r.procs["tool"] = (p, 0.0)
+        want.update(version="v1", sha256="ab", running=True, autostart=True, exit=None)
+        self.assertEqual(self.r.info("tool"), want)
+        p.returncode = 2
+        self.assertEqual(self.r.info("tool"), dict(want, running=False, exit=2), "it ended by itself")
+
+    def test_the_logs_end(self):
+        self.assertEqual(self.r.log_tail("tool"), [])
+        self.files()
+        for raw, n, want in ((b"", 20, []), (b"a\r\n\r\n  b  \n \t\nc", 20, ["a", "  b  ", "c"]),
+                             (b"1\n2\n3\n", 2, ["2", "3"]), (b"10%\r20%\r30%", 1, ["30%"]),
+                             (b"bad \xff\xfe\n", 20, ["bad \ufffd\ufffd"]),
+                             (b"first\n" + b"x" * 16384, 20, ["x" * 16384])):
+            with self.subTest(raw[:20]):
+                with open(os.path.join(self.d, addonrun.LOG), "wb") as f:
+                    f.write(raw)
+                self.assertEqual(self.r.log_tail("tool", n), want)
 
 
 if __name__ == "__main__":

@@ -11,6 +11,7 @@ the Add-ons page; "Start with BeamNG.Earth" (autostart) starts it when the serve
 check first, every time (addons.Addons._blocked: the installed file's source, installed.json "source", and the player's
 permission).
 """
+import contextlib
 import json
 import logging
 import os
@@ -29,6 +30,7 @@ STATE = "installed.json"
 LOG = "run.log"
 LOG_MAX = 4 << 20           # a run's log is cut back to its last part past this many bytes (at the next start)
 STOP_WAIT_S = 3.0           # Stop: this long after terminate() before the process is killed
+MANIFEST_MAX = 64 * 1024    # a mod's own declaration (addons.MANIFEST): a larger one is not read
 
 # What reading a zip someone else made can raise (tq273, Codex r273, r273b): a bad or truncated archive (BadZipFile,
 # EOFError, OSError), damaged compressed data (zlib.error, lzma.LZMAError, compression.zstd.ZstdError on Python 3.14),
@@ -54,52 +56,57 @@ def _zip_errors():
 ZIP_ERRORS = _zip_errors()
 
 
-def archive_kernel():
+def _kernel(abi, what):
     import fast
-    fast.require(734, "add-on archives")
-    if getattr(fast._ef, "ADDON_ARCHIVE_ABI", None) != 1:
-        raise fast.NativeMissing("add-on archives need ADDON_ARCHIVE_ABI 1: " + fast.REBUILD)
+    fast.require(734, what)
+    fast.require_abi(abi, 1, what)
     return fast._ef
 
 
+def archive_kernel():
+    return _kernel("ADDON_ARCHIVE_ABI", "add-on archives")
+
+
+def _companion_kernel():
+    return _kernel("COMPANION_PROCESS_ABI", "companion processes")
+
+
+def _store_kernel():
+    return _kernel("ADDON_STORE_ABI", "companion records")
+
+
 def mod_code(path, game_dir=None):
-    """The installed mod's live-loadable GE code, overrides, UI, vehicles and optional manifest."""
+    """What a mod zip's GE Lua is, for loading it live: {extensions: [names of its own extensions: lua/ge/extensions/a/b.lua
+    -> a_b], modules: [their require names: a/b], overrides: n (the game's own files it replaces: a restart applies
+    those), ui: has ui/ files, vehicle: has vehicle Lua or vehicles}. BeamNG.Earth's own names are never listed."""
     kernel = archive_kernel()
+    manifest = None
     try:
         with zipfile.ZipFile(path) as z:
             names = z.namelist()
-            manifest = kernel.addon_manifest(z, names, json.loads)
+            if "beamngEarth_addon.json" in names:      # (the author's own declaration: its options; addons.py)
+                try:
+                    with z.open("beamngEarth_addon.json") as f:
+                        raw = f.read(MANIFEST_MAX + 1)      # (never unpacked whole: it can be any size)
+                    manifest = json.loads(raw.decode("utf-8")) if len(raw) <= MANIFEST_MAX else None
+                except Exception:       # (a damaged manifest alone, whatever it raises: the code is still listed)
+                    manifest = None
     except ZIP_ERRORS:
         names, manifest = [], None
-
-    def stock(name):
-        return os.path.isfile(os.path.join(game_dir, *name.split("/"))) if game_dir else None
-
-    return kernel.addon_mod_code(names, manifest, None if game_dir is None else stock)
+    game = None                 # (the game's folder is not known: its stock top folders decide)
+    if game_dir:
+        game = {n for n in kernel.addon_code_files(names) if os.path.isfile(os.path.join(game_dir, *n.split("/")))}
+    return kernel.addon_mod_code(names, game, manifest if isinstance(manifest, dict) else None)
 
 
 def command(script, args=()):
     """The command that runs a companion's file with this app's own Python."""
-    return _companion_kernel().companion_command(bool(getattr(sys, "frozen", False)), sys.executable,
-                                                 LAUNCHER, script, args)
-
-
-def _companion_kernel():
-    import fast
-    fast.require(734, "companion processes")
-    if getattr(fast._ef, "COMPANION_PROCESS_ABI", None) != 1:
-        raise fast.NativeMissing(f"companion processes need COMPANION_PROCESS_ABI 1: {fast.REBUILD}")
-    return fast._ef
-
-
-def _store_kernel():
-    import fast
-    fast.require(734, "companion records")
-    fast.require_abi("ADDON_STORE_ABI", 1, "companion records")
-    return fast._ef
+    return _companion_kernel().companion_command(bool(getattr(sys, "frozen", False)), sys.executable, LAUNCHER,
+                                                 script, args)
 
 
 def safe_file(name):
+    """Whether a companion's file may have this name: a plain .py name, no folder."""
     return _store_kernel().store_safe_file(name)
 
 
@@ -125,54 +132,82 @@ class Runner:
 
     # --- what is installed ---
     def state(self, aid):
-        return _store_kernel().store_state(os.path.join(self.dir(aid), STATE), json)
+        try:
+            with open(os.path.join(self.dir(aid), STATE), encoding="utf-8") as f:
+                d = json.load(f)
+            return d if isinstance(d, dict) and safe_file(str(d.get("file", ""))) else None
+        except (OSError, ValueError, RecursionError):
+            return None
 
     def save_state(self, aid, **kw):
-        path = os.path.join(self.dir(aid), STATE)
+        p = os.path.join(self.dir(aid), STATE)
         with self.saving:
-            _store_kernel().store_save(self, aid, path, kw, os)
-
-    @staticmethod
-    def _write_record(path, record):
-        with open(path, "w", encoding="utf-8") as f:
-            json.dump(record, f)
+            d = self.state(aid) or {}
+            d.update(kw)
+            os.makedirs(self.dir(aid), exist_ok=True)
+            with open(p + ".tmp", "w", encoding="utf-8") as f:
+                json.dump(d, f)
+            os.replace(p + ".tmp", p)
 
     def installed(self, aid):
-        return _store_kernel().store_installed(self, aid)
+        st = self.state(aid)
+        return st if st and os.path.isfile(os.path.join(self.dir(aid), st["file"])) else None
 
     def removes(self, aid):
         """How often aid was removed here: an install begun before the last time puts nothing in place."""
-        return _store_kernel().store_removes(self._removes, aid)
+        return self._removes.get(aid, 0)
 
     def end_installs(self, aid):
         """An install or update of aid under way puts nothing in place and starts nothing (removes)."""
         with self.starting:
-            _store_kernel().store_end_installs(self, aid)
+            self._removes[aid] = self.removes(aid) + 1
 
     def remove(self, aid):
         """Stop it and delete its files (its data folder too: the add-on's own records live beside it). A start under
         way ends first, so what it started is stopped."""
+        import shutil
         with self.starting:
-            _store_kernel().store_remove(self, aid, False, STATE, os)
+            self.end_installs(aid)          # (first: an install that misses a file knows why)
+            self.stop(aid)
+            shutil.rmtree(self.dir(aid), ignore_errors=True)
 
     def drop_record(self, aid):
         """Stop it and delete its record (STATE) alone: a program file without one is not installed and never starts.
         Everything else in its folder stays (the player's own data); an empty folder goes. OSError when the record
         cannot be deleted."""
         with self.starting:
-            _store_kernel().store_remove(self, aid, True, STATE, os)
+            self.stop(aid)
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(os.path.join(self.dir(aid), STATE))
+            with contextlib.suppress(OSError):          # (not empty, or none)
+                os.rmdir(self.dir(aid))
 
     # --- running ---
     def running(self, aid):
         with self.lock:
-            return _companion_kernel().companion_running(self.procs, self.exits, aid)
+            got = self.procs.get(aid)
+            if got is None:
+                return False
+            if got[0].poll() is None:
+                return True
+            self.exits[aid] = got[0].returncode
+            del self.procs[aid]
+            return False
 
     def start(self, aid, args=(), extra_env=None):
         """Run the installed file; raises RuntimeError with the reason for the player."""
         with self.starting:
-            _companion_kernel().companion_start(self, aid, args, extra_env)
+            self._start(aid, args, extra_env)
 
-    def _spawn(self, aid, st, args, extra_env):
+    def _start(self, aid, args, extra_env):
+        st = self.installed(aid)
+        if st is None:
+            raise RuntimeError("not installed")
+        why = self.allow(aid) if self.allow is not None else "it has no permission to run"
+        if why:
+            raise RuntimeError(why)
+        if self.running(aid):
+            return
         d = self.dir(aid)
         script = os.path.join(d, st["file"])
         logp = os.path.join(d, LOG)
@@ -186,7 +221,8 @@ class Runner:
         except OSError:
             pass
         import childenv
-        env, kw = _companion_kernel().companion_launch(childenv, os, self.feed_url, extra_env)
+        env, kw = _companion_kernel().companion_launch(dict(os.environ), self.feed_url, extra_env or {}, os.getpid(),
+                                                       childenv.WIN, os.name == "nt")
         out = open(logp, "ab")
         out.write(f"\n--- started {time.strftime('%Y-%m-%d %H:%M:%S')} ---\n".encode())
         out.flush()
@@ -202,11 +238,25 @@ class Runner:
         log.info("add-ons: %s started (pid %d): %s", aid, p.pid, st["file"])
 
     def stop(self, aid):
-        kernel = _companion_kernel()
         with self.lock:
             got = self.procs.pop(aid, None)
-        if kernel.companion_stop(got, aid, self.exits, subprocess.TimeoutExpired):
-            log.info("add-ons: %s stopped", aid)
+        if got is None:
+            return
+        p = got[0]
+        if p.poll() is None:
+            p.terminate()
+            try:
+                p.wait(STOP_WAIT_S)
+            except subprocess.TimeoutExpired:
+                p.kill()
+                try:
+                    p.wait(STOP_WAIT_S)
+                except subprocess.TimeoutExpired:
+                    pass
+        # (stopped by the player: no error to show, whatever terminate() left as its exit code: -15 here, 1 on
+        # Windows; the card said "stopped with an error" after Stop, 2026-11-07)
+        self.exits.pop(aid, None)
+        log.info("add-ons: %s stopped", aid)
 
     def stop_all(self):
         for aid in list(self.procs):
@@ -214,10 +264,9 @@ class Runner:
 
     def info(self, aid):
         """{installed, version, sha256, running, autostart, exit, log} for the page."""
-        return _companion_kernel().companion_info(self, aid)
-
-    def _log_path(self, aid):
-        return os.path.join(self.dir(aid), LOG)
+        st = self.installed(aid)
+        run = st is not None and self.running(aid)
+        return _companion_kernel().companion_info(st, run, self.exits.get(aid), os.path.join(self.dir(aid), LOG))
 
     def log_tail(self, aid, n=20):
         return _store_kernel().store_log_tail(os.path.join(self.dir(aid), LOG), n)

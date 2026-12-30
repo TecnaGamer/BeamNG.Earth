@@ -1,75 +1,44 @@
-//! Compatibility layer for the current ZIP and JSON codecs.
+//! Rules for a mod archive's entry names. Python opens, tests and reads the
+//! archive and asks the disk; only plain names and answers come here.
 mod core;
-use self::core::{Code, Layout};
+use self::core::{code_path, Code, Layout};
 use pyo3::{
-    exceptions::PyException,
     prelude::*,
-    types::{PyBytes, PyDict, PyList, PyString},
+    types::{PyDict, PyList, PyString},
 };
+use std::collections::HashSet;
 
+/// Why archives with these entry names are refused, "" when they are not.
 #[pyfunction]
-fn addon_check_zip(py: Python<'_>, archive: &Bound<'_, PyAny>) -> PyResult<&'static str> {
-    if archive.is_none() {
-        return Ok(core::INVALID);
-    }
-    let names = archive.call_method0("namelist")?;
-    match archive.call_method0("testzip") {
-        Ok(first) if first.is_none() => (),
-        Ok(_) => return Ok(core::DAMAGED),
-        Err(e) if e.is_instance_of::<PyException>(py) => return Ok(core::DAMAGED),
-        Err(e) => return Err(e),
-    }
+fn addon_check_names(names: &Bound<'_, PyList>) -> PyResult<&'static str> {
     let mut layout = Layout::default();
-    for name in names.cast::<PyList>()?.iter() {
-        layout.add(name.cast::<PyString>()?.to_str()?);
+    for name in names.iter() {
+        layout.add(&name.cast::<PyString>()?.to_string_lossy());
     }
     Ok(layout.reason())
 }
 
+/// The archive's GE Lua files: the names the caller looks up in the game's folder.
 #[pyfunction]
-fn addon_manifest<'py>(
-    archive: &Bound<'py, PyAny>,
-    names: &Bound<'py, PyList>,
-    loads: &Bound<'py, PyAny>,
-) -> PyResult<Option<Bound<'py, PyAny>>> {
-    if !names.contains(core::MANIFEST)? {
-        return Ok(None);
+fn addon_code_files(names: &Bound<'_, PyList>) -> PyResult<Vec<String>> {
+    let mut files = Vec::new();
+    for name in names.iter() {
+        files.extend(code_path(name.cast::<PyString>()?.to_str()?));
     }
-    let read = || -> PyResult<_> {
-        let data = archive.call_method1("read", (core::MANIFEST,))?;
-        let raw = data.cast::<PyBytes>()?.as_bytes();
-        if raw.len() > core::MANIFEST_LIMIT {
-            return Ok(None);
-        }
-        let Ok(text) = std::str::from_utf8(raw) else {
-            return Ok(None);
-        };
-        let obj = loads.call1((text,))?;
-        Ok(obj.is_instance_of::<PyDict>().then_some(obj))
-    };
-    // A damaged optional manifest does not hide valid mod code.
-    match read() {
-        Err(e) if e.is_instance_of::<PyException>(archive.py()) => Ok(None),
-        result => result,
-    }
+    Ok(files)
 }
 
+/// `game`: which of addon_code_files the game has itself; None when its folder is not known.
 #[pyfunction]
 fn addon_mod_code<'py>(
     py: Python<'py>,
     names: &Bound<'py, PyList>,
+    game: Option<HashSet<String>>,
     manifest: &Bound<'py, PyAny>,
-    lookup: &Bound<'py, PyAny>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let mut code = Code::default();
     for name in names.iter() {
-        code.add(name.cast::<PyString>()?.to_str()?, |path| {
-            if lookup.is_none() {
-                Ok(None)
-            } else {
-                lookup.call1((path,))?.extract::<Option<bool>>()
-            }
-        })?;
+        code.add(name.cast::<PyString>()?.to_str()?, game.as_ref());
     }
     let result = PyDict::new(py);
     result.set_item("extensions", code.extensions)?;
@@ -83,8 +52,8 @@ fn addon_mod_code<'py>(
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("ADDON_ARCHIVE_ABI", 1)?;
-    m.add_function(wrap_pyfunction!(addon_check_zip, m)?)?;
-    m.add_function(wrap_pyfunction!(addon_manifest, m)?)?;
+    m.add_function(wrap_pyfunction!(addon_check_names, m)?)?;
+    m.add_function(wrap_pyfunction!(addon_code_files, m)?)?;
     m.add_function(wrap_pyfunction!(addon_mod_code, m)?)?;
     Ok(())
 }

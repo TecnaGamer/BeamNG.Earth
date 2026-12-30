@@ -2,6 +2,7 @@
 //! such as compiled regexes, Unicode text and arbitrary precision integers
 //! in their original representation while validating the JSON tree once.
 mod archive;
+mod companion;
 mod core;
 use pyo3::{
     exceptions::{PyTypeError, PyValueError},
@@ -716,5 +717,3 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<AddonRegistry>()?;
     companion::register(m)
 }
-
-mod companion;

@@ -1,9 +1,7 @@
 //! Admission and live-reload inventory for BeamNG mod archives.
 //! Both scans consume central-directory order, including duplicate names.
-use std::borrow::Cow;
+use std::{borrow::Cow, collections::HashSet};
 
-pub const MANIFEST: &str = "beamngEarth_addon.json";
-pub const MANIFEST_LIMIT: usize = 64 * 1024;
 const CODE_LIMIT: usize = 6000;
 const ROOTS: &[&str] = &[
     "lua/",
@@ -21,8 +19,6 @@ const ROOTS: &[&str] = &[
     "locales/",
 ];
 
-pub const INVALID: &str = "the downloaded file is not a zip (deleted)";
-pub const DAMAGED: &str = "the downloaded file is a damaged zip (deleted)";
 const UNSAFE: &str = "the downloaded zip has unsafe file names (deleted)";
 
 fn normalized(name: &str) -> Cow<'_, str> {
@@ -113,26 +109,37 @@ pub struct Code {
     pub vehicle: bool,
 }
 
+/// "a/b" of the GE Lua file lua/ge/extensions/a/b.lua, None for any other entry.
+fn extension(path: &str) -> Option<&str> {
+    let rel = path
+        .strip_prefix("lua/ge/extensions/")?
+        .strip_suffix(".lua")?;
+    (!parent(path)).then_some(rel)
+}
+
+/// The entry's name with forward slashes when it is a GE Lua file.
+pub fn code_path(raw: &str) -> Option<String> {
+    let path = normalized(raw);
+    extension(&path)?;
+    Some(path.into_owned())
+}
+
 impl Code {
-    pub fn add<E>(
-        &mut self,
-        raw: &str,
-        lookup: impl FnOnce(&str) -> Result<Option<bool>, E>,
-    ) -> Result<(), E> {
+    /// `game` holds the code_path names the game has itself. Without it the
+    /// game's own top folders decide.
+    pub fn add(&mut self, raw: &str, game: Option<&HashSet<String>>) {
         let path = normalized(raw);
         self.ui |= path.starts_with("ui/");
         self.vehicle |= path.starts_with("lua/vehicle/") || path.starts_with("vehicles/");
-        let Some(rel) = path
-            .strip_prefix("lua/ge/extensions/")
-            .and_then(|s| s.strip_suffix(".lua"))
-        else {
-            return Ok(());
+        let Some(rel) = extension(&path) else {
+            return;
         };
-        if parent(&path) {
-            return Ok(());
-        }
+        let own = match game {
+            Some(files) => files.contains(&*path),
+            None => stock(rel.split('/').next().unwrap_or_default()),
+        };
         // Overrides and later UI / vehicle entries still matter after the list fills.
-        if lookup(&path)?.unwrap_or_else(|| stock(rel.split('/').next().unwrap_or_default())) {
+        if own {
             self.overrides += 1;
         } else if self.modules.len() < CODE_LIMIT
             && !rel
@@ -143,7 +150,6 @@ impl Code {
             self.modules.push(rel.into());
             self.extensions.push(rel.replace('/', "_"));
         }
-        Ok(())
     }
 }
 
@@ -165,15 +171,14 @@ mod tests {
     fn late_flags_and_overrides_survive_truncation() {
         let mut c = Code::default();
         for _ in 0..CODE_LIMIT + 1 {
-            c.add(r"lua\ge\extensions\a\b.lua", |_| Ok::<_, ()>(None))
-                .unwrap();
+            c.add(r"lua\ge\extensions\a\b.lua", None);
         }
         for name in [
             "lua/ge/extensions/core/a.lua",
             "ui/index.html",
             "vehicles/a",
         ] {
-            c.add(name, |_| Ok::<_, ()>(None)).unwrap();
+            c.add(name, None);
         }
         assert!(c.vehicle && c.ui);
         assert_eq!(
@@ -184,22 +189,25 @@ mod tests {
         assert_eq!(c.extensions[0], "a_b");
     }
     #[test]
-    fn game_lookup_precedes_reserved_prefix_filter() {
+    fn game_files_precede_reserved_prefix_filter() {
+        let names = [
+            "lua/ge/extensions/BeamNGEarth_api.lua",
+            "lua/ge/extensions/BeamNGEarth_mod.lua",
+            r"lua\ge\extensions\core\local.lua",
+            "lua/ge/extensions/x/../file.lua",
+            "lua/ge/extensions/readme.txt",
+        ];
+        let files: Vec<_> = names.iter().filter_map(|n| code_path(n)).collect();
+        assert_eq!(
+            files,
+            [names[0], names[1], "lua/ge/extensions/core/local.lua"]
+        );
+        // The game's folder decides alone when it is known, for "core" too.
+        let game = HashSet::from([names[0].to_owned(), names[3].to_owned()]);
         let mut c = Code::default();
-        c.add("lua/ge/extensions/BeamNGEarth_api.lua", |_| {
-            Ok::<_, ()>(Some(true))
-        })
-        .unwrap();
-        c.add("lua/ge/extensions/BeamNGEarth_mod.lua", |_| {
-            Ok::<_, ()>(None)
-        })
-        .unwrap();
-        c.add("lua/ge/extensions/core/local.lua", |_| {
-            Ok::<_, ()>(Some(false))
-        })
-        .unwrap();
-        c.add("lua/ge/extensions/x/../file.lua", |_| Err(()))
-            .unwrap();
+        for name in names {
+            c.add(name, Some(&game));
+        }
         assert_eq!(c.modules, ["core/local"]);
         assert_eq!(c.overrides, 1);
     }

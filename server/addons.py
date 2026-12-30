@@ -1151,13 +1151,20 @@ def _urlopen(req):
 
 
 def check_mod_zip(path):
-    """Why the file is not a BeamNG mod zip, or an empty string on success."""
-    check = addonrun.archive_kernel().addon_check_zip
+    """Why the file is not a BeamNG mod zip ("" when it is one): a readable zip (CRCs checked), no absolute or ..
+    names, and the game's folders at its top (a zip of a folder of the mod would not load)."""
+    kernel = addonrun.archive_kernel()
     try:
         with zipfile.ZipFile(path) as z:
-            return check(z)
+            names = z.namelist()
+            try:
+                if z.testzip() is not None:
+                    return "the downloaded file is a damaged zip (deleted)"
+            except Exception:   # (damaged compressed data, whatever the method raises: zlib, LZMA, Zstandard; tq273)
+                return "the downloaded file is a damaged zip (deleted)"
     except addonrun.ZIP_ERRORS:
-        return check(None)
+        return "the downloaded file is not a zip (deleted)"
+    return kernel.addon_check_names(names)
 
 
 def parse_repo(text):
