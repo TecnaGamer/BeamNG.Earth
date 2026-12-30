@@ -10314,6 +10314,113 @@ CATCHUP_MORE_S = 10.0       # s behind all along before the catch-up boost lends
 HOLD_BOOST_CALM_S = 2.0     # s after an edge hold ends before its boost does (Connection.hold_boost)
 
 
+def _far_result(step, *args):
+    """A busy connection yields only after the native step has returned."""
+    while (result := step(*args)) is None:
+        time.sleep(0)
+    return result
+
+
+def _collect_far(self, conn, server, aid, first_ramp, vfs_dir, fmt4):
+    """Poll once on the connection loop. Claim all ready tiles before publishing any."""
+    batch, futures = _far_result(self._collection, aid)
+    if not futures:
+        return
+    ready = [bool(f.done()) for f in futures]
+    if not any(ready):
+        return
+    done = _far_result(batch.claim, ready)
+    if not done:
+        return
+    tiles, matslots = server.tiles, server.matslots
+    logger, slot_number, trace = batch.services
+    for i, ck, future, tile, glob, piece in done:
+        if future.cancelled():
+            continue
+        exc = future.exception()
+        # Check demand after observing the result. A superseded failure must
+        # never block the same tile under the new anchor.
+        if not _far_result(batch.wanted, i):
+            continue
+        failed = exc is not None
+        cached = failed and tiles.get(ck) is not None
+        info = tiles.get(ck) if not failed or cached else None
+        renew = (info is not None and info.material is not None
+                 and (ck in server.renewing or not matslots.owns(ck, info.material)))
+        # The published record may disappear between the error and delivery reads.
+        action = batch.publication(failed, cached, info is not None, renew)
+        if action == "failed":
+            logger.error("far tile %s of anchor %d failed: %r", tile.key, ck[0], exc,
+                         exc_info=exc if _far_result(batch.first_failure, i) else None)
+            _far_result(batch.fail, i)
+            continue
+        if action == "retry":
+            _far_result(batch.retry, i)
+            continue
+        if action == "renew":
+            renewal = server.renew_slot(ck, info, server.anchors[aid], tile)
+            _far_result(batch.renewed, i, renewal)
+            continue
+        if action == "cached":
+            logger.warning("far tile %s of anchor %d: its writer failed (%r), the cached record sent",
+                           tile.key, ck[0], exc)
+        _far_result(batch.sent, i)
+        material = info.material
+        if batch.check_texture(material is not None, bool(info.stale), first_ramp) and conn.tex_short(info, tile):
+            info.stale = True
+        if info.stale and (ck not in server.degraded or not server.imagery_down()):
+            server.retex_request(ck)
+        sent, progress = _far_result(batch.count, i)
+        poly = tile.quad if glob else tile.poly if piece else None
+        shape = info.shape
+        serial = None
+        if shape is not None and shape.startswith("slot_"):
+            serial = next(server.slot_serial)
+            conn.slot_holds[slot_number(material)] = serial
+        tex = (info.tex_px or server.tex_size(tile.level)) if material is not None and fmt4 else None
+        shape = shape or server.tile_name(*ck)
+        conn.send(msgs.msg_far_tile(aid, tile.key, tile.level, f"{vfs_dir}/{shape}", info.pos, info.err, info.skirt,
+                                    info.sink, info.frame if glob else None, poly, serial, material,
+                                    f"{vfs_dir}/{info.texture}", tex))
+        if trace:
+            conn._fartrace(tile, info)
+        if progress:
+            conn.status(f"Far field loading: {sent}/{sent + _far_result(batch.remaining)} tiles")
+
+
+def _conn_send(conn, msg, limit):
+    """Keep writer calls and abort callbacks on the event loop, outside frame encoding."""
+    if getattr(conn, "closing", False):
+        return False
+    lease = getattr(conn, "lease", None)
+    if lease is not None and lease.connection is not conn:
+        return False
+    writer = conn.writer
+    transport = getattr(writer, "transport", None)
+    if writer.is_closing():
+        return False
+    data = protocol.encode(msg)
+    pending = transport.get_write_buffer_size() if transport is not None else 0
+    if not msgs.frame_fits(pending, len(data), limit):
+        conn.abort_stream("outgoing buffer limit exceeded")
+        return False
+    writer.write(data)
+    return True
+
+
+def require_far_collect():
+    fast.require(739, "far tile delivery")
+    fast.require_abi("FAR_COLLECT_ABI", 1, "far tile delivery")
+    if not callable(getattr(getattr(msgs, "FarState", None), "_collection", None)) or not callable(
+            getattr(msgs, "frame_fits", None)):
+        raise fast.NativeMissing(f"Missing far tile delivery kernel. {fast.REBUILD}")
+
+
+if getattr(msgs, "FAR_COLLECT_ABI", None) == 1:
+    msgs.FarState.collect = _collect_far
+    msgs.conn_send = _conn_send
+
+
 def _catchup_lend_share(environ):
     """The catch-up's share of the game's cores (cpupin.boosted) by BNGE_CATCHUP_LEND (0: none; the settings page's
     "Borrow game cores when behind" off sets it, cpupin.apply_player_settings)."""
@@ -11798,7 +11905,7 @@ class Connection:
 
     def send(self, msg):
         """The message to the game: nothing once closing, without the lease (a reconnect's new connection has it) or the
-        writer closing; past SEND_BUFFER_MAX bytes waiting the connection is aborted (earthfast conn_send; the far
+        writer closing; past SEND_BUFFER_MAX bytes waiting the connection is aborted (conn_send; the far
         state machine's messages go the same way from Rust)."""
         return msgs.conn_send(self, msg, SEND_BUFFER_MAX)
 
@@ -16106,6 +16213,7 @@ def run(ap, args):
         deckspansmod.require_lane()
         fast.road_api()
         deckspansmod.require_steps()
+        require_far_collect()
     except fast.NativeMissing as ex:
         log.error("startup refused: %s", ex)            # (the launcher's "Last error": server_start_diagnostic)
         raise SystemExit(str(ex))

@@ -36,6 +36,7 @@ MODULES = (
     "test_tile_votes",
     "test_rail_crossing_assets",
     "test_external_env", "test_addon_archive", "test_addonrun",
+    "test_far_collect",
     "test_native_stress",
     "test_bridge_level_spans",
     "test_linux_question",

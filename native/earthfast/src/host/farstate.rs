@@ -34,6 +34,11 @@ mod pump;
 pub mod farselect;
 use farselect::{Node, SelSt};
 
+#[path = "farstate/delivery.rs"]
+mod delivery;
+#[path = "farstate/collection.rs"]
+mod collection;
+
 type Key = Arc<str>;
 type Ck = (i64, Key);
 #[path = "reveal.rs"]
@@ -717,6 +722,23 @@ impl FarState {
             }
             py.detach(std::thread::yield_now);
         }
+    }
+
+    /// The collection host retries between calls, outside the state machine.
+    fn try_collection(&self) -> PyResult<Option<G<'_>>> {
+        let me = tid();
+        let g = match self.st.try_lock() {
+            Ok(g) => g,
+            Err(TryLockError::Poisoned(p)) => p.into_inner(),
+            Err(TryLockError::WouldBlock) => {
+                if self.owner.load(Ordering::SeqCst) == me {
+                    return Err(PyRuntimeError::new_err("FarState used again from a callback while it is busy"));
+                }
+                return Ok(None);
+            }
+        };
+        self.owner.store(me, Ordering::SeqCst);
+        Ok(Some(G { g, owner: &self.owner }))
     }
 
     fn now(&self, py: Python<'_>) -> PyResult<f64> {
@@ -1701,152 +1723,11 @@ impl FarState {
         Ok(())
     }
 
-    /// The builds done since the last pass (Connection._stream): each one still wanted sent (far_tile) with its
-    /// pooled slot's serial, its material and texture; a failed one noted (its groups blocked). first_ramp: a
-    /// teleport's coarse cover is under way; vfs_dir: the tiles' folder in the game; fmt4: the layout's format >= 4.
-    #[allow(clippy::too_many_arguments)]
-    #[pyo3(signature = (conn, server, aid, first_ramp, vfs_dir, fmt4))]
-    fn collect(&self, py: Python<'_>, conn: &Bound<'_, PyAny>, server: &Bound<'_, PyAny>, aid: &Bound<'_, PyAny>,
-               first_ramp: bool, vfs_dir: &str, fmt4: bool) -> PyResult<()> {
-        let aid_py = aid;
-        let (aid, ga) = (aid_of(aid)?, self.ga());
-        let done: Vec<(Ck, Py<PyAny>, Arc<TRec>)> = {
-            let mut st = self.lock(py)?;
-            let mut ks = Vec::new();
-            for (c, (f, _)) in st.inflight.iter() {
-                if f.bind(py).call_method0("done")?.is_truthy()? {
-                    ks.push(c.clone());
-                }
-            }
-            ks.into_iter().filter_map(|c| st.inflight.remove(&c).map(|(f, t)| (c, f, t))).collect()
-        };
-        if done.is_empty() {
-            return Ok(());
-        }
-        let tiles = server.getattr("tiles")?;
-        let matslots = server.getattr("matslots")?;
-        let log = self.cfg.log.bind(py);
-        for (ck, fut, t) in done {
-            let fut = fut.into_bound(py);
-            if fut.call_method0("cancelled")?.is_truthy()? {
-                continue;
-            }
-            let exc = fut.call_method0("exception")?;
-            // demand first (Codex r259b #4): a superseded tile's result is dropped, and so is its error (a
-            // pruned anchor's AnchorGone, a rebased-away build), which must not mark its KEY failed: the
-            // same key under the active anchor would count as blocked (blocked())
-            {
-                let st = self.lock(py)?;
-                if ck != st.ck(ga, aid, &t.key) || !st.desired.contains_key(&t.key) || st.shown.contains_key(&ck)
-                    || st.sent.contains_key(&t.key) {
-                    continue;           // superseded meanwhile; the file stays cached
-                }
-            }
-            // a failed writer of a slot whose published record is still cached (a live re-render
-            // joined through Server.tile on a stale record): that record is what the server publishes
-            // for the slot, so it is sent as a success's would be; only a slot with no record fails
-            // (Codex r259b #4: a failed retexture blocked its group with a usable record cached). Logged at the
-            // send itself (Codex r259h S2): a record whose name must be renewed first is not sent here
-            let writer_failed = !exc.is_none() && !tiles.call_method1("get", (ck_tuple(py, &ck)?,))?.is_none();
-            if writer_failed {
-            } else if !exc.is_none() {
-                let first = !self.lock(py)?.failed.contains(&t.key);
-                let kw = PyDict::new(py);
-                kw.set_item("exc_info", if first { exc.clone() } else { py.None().into_bound(py) })?;
-                log.call_method("error", ("far tile %s of anchor %d failed: %r", t.key.as_ref(), ck.0, &exc), Some(&kw))?;
-                self.lock(py)?.failed.insert(t.key.clone());
-                continue;
-            }
-            let ckt = ck_tuple(py, &ck)?;
-            // the server's latest record: a live retexture may have finished since this build. Only a
-            // PUBLISHED record is sent (Codex r259 #5): a done future whose record is not cached (not
-            // published, evicted, pruned) is not sent; the tile stays desired and is asked for again
-            // at the next pick (restore_wait: next_tile takes a waiting tile once nothing restores it).
-            let info = tiles.call_method1("get", (&ckt,))?;
-            if info.is_none() {
-                self.lock(py)?.restore_wait.push(t);
-                continue;
-            }
-            if !info.getattr("material")?.is_none() && (server.getattr("renewing")?.contains(&ckt)?
-                || !matslots.call_method1("owns", (&ckt, info.getattr("material")?))?.is_truthy()?) {
-                let anchor = server.getattr("anchors")?.get_item(aid_py)?;
-                let renewal = server.call_method1("renew_slot", (&ckt, &info, anchor, t.obj.bind(py)))?;
-                self.lock(py)?.inflight.insert(ck, (renewal.unbind(), t));
-                continue;
-            }
-            if writer_failed {
-                log.call_method1("warning", ("far tile %s of anchor %d: its writer failed (%r), the cached record sent",
-                                             t.key.as_ref(), ck.0, &exc))?;
-            }
-            self.lock(py)?.sent.insert(t.key.clone(), t.clone());
-            let material = info.getattr("material")?;
-            if !material.is_none() && !info.getattr("stale")?.is_truthy()? && !first_ramp
-                && conn.call_method1("tex_short", (&info, t.obj.bind(py)))?.is_truthy()? {
-                info.setattr("stale", true)?;   // (a coarse cover's texture: rendered again, the whole chain at its own size)
-            }
-            if info.getattr("stale")?.is_truthy()? {      // a region turned ready since: re-rendered live, then far_retex
-                if !server.getattr("degraded")?.contains(&ckt)? || !server.call_method0("imagery_down")?.is_truthy()? {
-                    server.call_method1("retex_request", (&ckt,))?;
-                }
-            }
-            let n_sent = {
-                let mut st = self.lock(py)?;
-                st.batch.sent += 1;
-                if t.kind == Kind::Piece {
-                    if let Some(p) = &t.poly {
-                        st.ppolys.insert(t.key.clone(), p.clone());
-                    }
-                }
-                st.batch.sent
-            };
-            // (geotiles phase 3b: a global tile placed by the mod from its own frame and quad; a piece by its polygon;
-            // a pooled shape (matslots.py) with its send serial; protocol 4: the tile's own imagery material, its shape
-            // with UV1, and M1's texture px)
-            let obj = t.obj.bind(py);
-            let gt = t.kind == Kind::Global;
-            let poly = match t.kind {
-                Kind::Global => Some(obj.getattr("quad")?),
-                Kind::Piece => Some(obj.getattr("poly")?),
-                Kind::Plain => None,
-            };
-            let shape = info.getattr("shape")?;
-            let mut serial = None;
-            if !shape.is_none() && shape.call_method1("startswith", ("slot_",))?.is_truthy()? {
-                let s = server.getattr("slot_serial")?.call_method0("__next__")?;
-                let n = self.cfg.slot_number.bind(py).call1((&material,))?;
-                conn.getattr("slot_holds")?.set_item(n, &s)?;
-                serial = Some(s);
-            }
-            let mut tex = None;
-            if !material.is_none() && fmt4 {
-                let px = info.getattr("tex_px")?;
-                tex = Some(if px.is_truthy()? { px } else { server.call_method1("tex_size", (obj.getattr("level")?,))? });
-            }
-            let shape_name = if shape.is_truthy()? { shape.str()? } else { server.call_method1("tile_name", (ck_tuple(py, &ck)?.get_item(0)?, ck.1.as_ref()))?.str()? };
-            let shape_path = PyString::new(py, &format!("{vfs_dir}/{}", shape_name.to_str()?));
-            let texture = PyString::new(py, &format!("{vfs_dir}/{}", info.getattr("texture")?.str()?.to_str()?));
-            fn opt(v: Bound<'_, PyAny>) -> Option<Bound<'_, PyAny>> { if v.is_none() { None } else { Some(v) } }
-            let sink = opt(info.getattr("sink")?);
-            let frame = if gt { opt(info.getattr("frame")?) } else { None };
-            let m = msgs::far_tile(aid_py, obj.getattr("key")?.as_any(), &obj.getattr("level")?, shape_path.as_any(),
-                                   &info.getattr("pos")?, &info.getattr("err")?, &info.getattr("skirt")?, sink.as_ref(),
-                                   frame.as_ref(), poly.as_ref(), serial.as_ref(),
-                                   if material.is_none() { None } else { Some(&material) }, Some(texture.as_any()),
-                                   tex.as_ref())?;
-            self.send(conn, m)?;
-            if self.cfg.far_trace {
-                conn.call_method1("_fartrace", (obj, &info))?;
-            }
-            if n_sent % 50 == 0 {
-                let left: usize = {
-                    let st = self.lock(py)?;
-                    st.groups.iter().map(|g| g.0.iter().filter(|k| !st.sent.contains_key(*k)).count()).sum()
-                };
-                // this change's tiles (sent / sent + still to send), not the whole far field
-                conn.call_method1("status", (format!("Far field loading: {}/{} tiles", n_sent, left as i64 + n_sent),))?;
-            }
-        }
-        Ok(())
+    /// Poll in the host. A busy snapshot returns None without waiting here.
+    fn _collection(slf: Bound<'_, Self>, aid: &Bound<'_, PyAny>)
+        -> PyResult<Option<(collection::Collection, Vec<Py<PyAny>>)>> {
+        let py = slf.py();
+        collection::Collection::start(slf.unbind(), py, aid_of(aid)?)
     }
 }
 
@@ -1907,7 +1788,7 @@ pub fn send_frame<'py>(conn: &Bound<'py, PyAny>, limit: usize, encode: &mut dyn 
                     return Ok(false);
                 }
                 let data = encode()?;
-                if core.pending() + data.len() > limit {
+                if !delivery::fits(core.pending(), data.len(), limit) {
                     return abort();
                 }
                 core.write(&data);
@@ -1923,7 +1804,7 @@ pub fn send_frame<'py>(conn: &Bound<'py, PyAny>, limit: usize, encode: &mut dyn 
         Some(t) => t.call_method0("get_write_buffer_size")?.extract()?,
         None => 0,
     };
-    if pending + data.len() > limit {
+    if !delivery::fits(pending, data.len(), limit) {
         return abort();
     }
     writer.call_method1("write", (pyo3::types::PyBytes::new(py, &data),))?;
@@ -1934,12 +1815,10 @@ fn type_name_is(o: &Bound<'_, PyAny>, name: &str) -> bool {
     o.get_type().name().map(|n| n.to_str().is_ok_and(|n| n == name)).unwrap_or(false)
 }
 
-/// earthd Connection.send(msg): its frame (protocol.encode's) through send_frame. True: sent.
+/// Old Python must not deliver through an incompatible module.
 #[pyfunction]
-fn conn_send(conn: &Bound<'_, PyAny>, msg: &Bound<'_, PyAny>, limit: usize) -> PyResult<bool> {
-    let py = conn.py();
-    let raw = py.import("protocol")?.getattr("RawJson")?;
-    send_frame(conn, limit, &mut || Ok(super::pyjson::encode_frame(py, msg, Some(&raw))?.as_bytes().to_vec()))
+fn conn_send(_conn: &Bound<'_, PyAny>, _msg: &Bound<'_, PyAny>, _limit: usize) -> PyResult<bool> {
+    Err(PyRuntimeError::new_err("FAR_COLLECT_ABI 1 requires a matching server"))
 }
 
 #[pyfunction]
@@ -1959,6 +1838,8 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(retex_next, m)?)?;
     m.add_function(wrap_pyfunction!(retex_retry, m)?)?;
     m.add_function(wrap_pyfunction!(far_swap_groups, m)?)?;
+    m.add("FAR_COLLECT_ABI", 1)?;
+    m.add_function(wrap_pyfunction!(collection::frame_fits, m)?)?;
     farselect::register(m)?;
     Ok(())
 }
