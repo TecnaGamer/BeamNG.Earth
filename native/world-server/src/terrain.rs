@@ -1,5 +1,7 @@
 //! Physics terrain on the global height lattice. Rows start in the south.
 //! The caller owns staging, atomic publication and Windows retry policy.
+#[path = "../../earthfast/src/host/farstate/delivery.rs"]
+pub mod far_delivery;
 use std::io::{self, Write};
 pub mod anchor;
 pub mod cover;
