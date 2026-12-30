@@ -11,3 +11,5 @@ pub mod requests;
 pub mod stream;
 pub mod sweep;
 pub mod worldhello;
+#[path = "../../earthfast/src/host/bridgelane.rs"]
+pub mod bridge_lane;

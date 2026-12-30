@@ -23,6 +23,8 @@ mod restore_tiles;
 mod renewal;
 mod pose;
 mod pose_view;
+mod bridgelane;
+mod bridge_pick;
 pub mod farstate;
 pub mod msgs;
 pub mod pyjob;
@@ -333,6 +335,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     stream::register(m)?;
     worldhello::register(m)?;
     trackers::register(m)?;
+    bridge_pick::register(m)?;
     renewal::register(m)?;
     matslots::register(m)?;
     leases::register(m)?;
