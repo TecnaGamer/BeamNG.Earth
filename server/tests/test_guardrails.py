@@ -237,6 +237,76 @@ class GuardrailForestTest(unittest.TestCase):
             with self.subTest(y=line_y):
                 self.assertEqual(self.rows_for([[10.0, line_y], [90.0, line_y]], 20.0, decks, parapets), [])
 
+    def oneway(self, x0, x1, y=0.0, z=20.0, direction=1, width=13.1):
+        """(fid, spec, xy, z, lon) of a one-way two-lane ramp along x: driving lanes from -3.9 to 5.7 m (left positive)."""
+        spec = roads.Spec(width, "paved", False, "motorway", True, 0.0, direction, lanes=2, link=True)
+        return ("ramp", spec, np.array([[x0, y], [x1, y]]), np.array([z, z]), None)
+
+    def jersey(self, y, parts, ground=20.0, on_ground=(), drawn=None, walls=True):
+        f = self.features("jersey_barrier", xy=[[2.0, y], [98.0, y]])
+        decks = guardrails.deck_lines(parts, drawn)
+        chunks = [{"m": "road_asphalt_2lane", "w": d["w"], "tl": 11.0, "p": 20, "deck": True, "fixed": True, "fid": "b",
+                   "n": d["drawn"].tolist()} for d in decks]
+        return guardrails.forest_rows(
+            self.frame, lambda _k: f, self.BOX, lambda lat, lon: np.full(np.shape(lat), ground, np.float64),
+            decks=decks, parapets=roadmesh.parapet_runs(chunks) if chunks and walls else (),
+            roads=[(q[0], q[1], np.column_stack((q[2], q[3]))) for q in on_ground])
+
+    @staticmethod
+    def deepest(rows, lines):
+        """Deepest m of a row's line inside the lanes (-3.9 to 5.7 m, along x) of lines [(x0, x1, y)]. Not the code
+        under test."""
+        return max((min(r[2] - y + 3.9, 5.7 - (r[2] - y)) for r in rows for x0, x1, y in lines
+                    if r[1] + 1.4 > x0 and r[1] - 1.4 < x1), default=-9.0)
+
+    def test_no_side_barrier_in_the_lanes_where_a_deck_meets_the_road(self):
+        """A jersey barrier mapped 2.6 m inside a one-way ramp's edge, off a bridge on to the ground: the module half on
+        the deck and half on the road was in the lanes of neither for the final check (laneclear) and stood in the left
+        lane. It goes to the edge, as the ground's do; the deck's are the parapet's."""
+        deck, road = self.oneway(0.0, 50.0), self.oneway(50.0, 100.0)
+        rows = self.jersey(3.9, [deck], on_ground=[road])
+        seam = [r for r in rows if abs(r[1] - 50.0) < 1.4]
+        self.assertTrue(seam)
+        for r in rows:
+            self.assertGreater(r[2], 6.5)
+        self.assertLess(self.deepest(rows, [(0.0, 100.0, 0.0)]), 0.0)
+        self.assertEqual([r for r in rows if r[1] < 48.0], [])
+        self.assertGreater(len([r for r in rows if r[1] > 52.0]), 10)
+
+    def test_a_barrier_between_two_directions_stays(self):
+        """Two one-way decks (and roads) whose lanes overlap a little, traffic opposite: the barrier between them is
+        real. With both going the same way it stands in their lanes and has nowhere to go."""
+        for direction, stays in ((-1, True), (1, False)):
+            a, b = self.oneway(0.0, 100.0), self.oneway(0.0, 100.0, y=9.4, direction=direction)
+            with self.subTest(direction=direction, on="ground"):
+                self.assertEqual(bool(self.jersey(4.7, [], on_ground=[a, b])), stays)
+            with self.subTest(direction=direction, on="deck"):
+                self.assertEqual(bool(self.jersey(4.7, [a, b])), stays)
+
+    def test_a_barrier_beside_a_deck_as_it_is_drawn_stays(self):
+        """A deck drawn 3 m to the side of its mapped line (roads.deck_shift_fn): the barrier 3.6 m from the mapped line
+        is 6.6 m from the drawn one, on its edge, so it is in no lane. Drawn where it is mapped, it is."""
+        deck = self.oneway(0.0, 100.0)
+        moved = self.jersey(3.6, [deck], drawn=lambda _f, pts: np.full(len(pts), -3.0))
+        self.assertTrue(moved)
+        for r in moved:
+            self.assertAlmostEqual(r[2], 3.6, delta=0.01)
+        self.assertEqual(self.jersey(3.6, [deck]), [])
+
+    def test_a_deck_edge_against_a_road_keeps_one_barrier(self):
+        """A road on the ground against a deck's edge, the same way: no room for a parapet there, so a barrier mapped in
+        the deck's lanes moves to that edge instead of going; of two mapped side by side one does."""
+        a, b = self.oneway(0.0, 100.0), self.oneway(0.0, 100.0, y=13.6)
+        rows = self.jersey(4.5, [a], on_ground=[b], walls=False)
+        self.assertGreater(len(rows), 25)
+        for r in rows:
+            self.assertAlmostEqual(r[2], 6.55, delta=0.05)
+        both = self.ways([[[2.0, 4.5], [98.0, 4.5]], [[2.0, 3.0], [98.0, 3.0]]])
+        rows2 = guardrails.forest_rows(self.frame, lambda _k: both, self.BOX,
+                                       lambda lat, lon: np.full(np.shape(lat), 20.0), decks=guardrails.deck_lines([a]),
+                                       roads=[(b[0], b[1], np.column_stack((b[2], b[3])))])
+        self.assertEqual(len(rows2), len(rows))
+
     def test_explicit_bridge_centre_rail_stays_at_deck_height(self):
         decks, parapets = self.deck_fixture()
         for tags in ({"bridge": "yes"}, {"bridge": "yes", "two_sided": "yes"}):
