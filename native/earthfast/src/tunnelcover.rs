@@ -296,6 +296,53 @@ fn along_past(l: &Lines, run: (usize, usize), back: bool, min_sin: f64, tube: f6
     out
 }
 
+/// m: the lanes of a tunnel beside another reach this far into that one's at least ...
+const SHARE_M: f64 = 1.0;
+/// ... at a level nearer to it than this (m; further: over or under it).
+const SHARE_DZ_M: f64 = 3.0;
+
+/// Per point of a tunnel's line a (x, y, floor), half its half width: does another tunnel (points p[st[r]..st[r + 1]], half
+/// widths hw) lie open to the sky (open, per point) in its lanes there, at its level? A roof laid there for a street
+/// along this one's mouth stood 6 m high in the lanes of that one. Not one whose line ends there: its own road going
+/// on, or a fork. Pure.
+fn open_in_lanes(a: &[[f64; 3]], half: f64, p: &[[f64; 3]], st: &[usize], hw: &[f64], open: &[bool]) -> Vec<bool> {
+    a.iter().map(|e| hw.iter().enumerate().any(|(r, &w)| {
+        let (b0, b1) = (st[r].min(p.len()), st[r + 1].min(p.len()));
+        let mut best = (half + w - SHARE_M, false);
+        for k in b0..b1.saturating_sub(1) {
+            let (u, v) = (p[k], p[k + 1]);
+            let (ex, ey) = (v[0] - u[0], v[1] - u[1]);
+            let l2 = ex * ex + ey * ey;
+            if l2 < 1e-12 {
+                continue;
+            }
+            let t = ((e[0] - u[0]) * ex + (e[1] - u[1]) * ey) / l2;
+            let end = (t <= 0.0 && k == b0) || (t >= 1.0 && k + 2 == b1);
+            let t = t.clamp(0.0, 1.0);
+            let d = ((e[0] - u[0] - t * ex).sq() + (e[1] - u[1] - t * ey).sq()).sqrt();
+            if d < best.0 {
+                best = (d, !end && open[k] && open[k + 1] && (u[2] + t * (v[2] - u[2]) - e[2]).abs() < SHARE_DZ_M);
+            }
+        }
+        best.1
+    })).collect()
+}
+
+/// open_in_lanes: xy (n, 3), pts (m, 3), starts (k + 1), halves (k), open (m): (n,) bool.
+#[pyfunction]
+pub fn tunnel_open_in_lanes<'py>(py: Python<'py>, xy: PyReadonlyArray2<'py, f64>, half: f64, pts: PyReadonlyArray2<'py, f64>,
+                                 starts: PyReadonlyArray1<'py, i64>, halves: PyReadonlyArray1<'py, f64>,
+                                 open: PyReadonlyArray1<'py, bool>) -> PyResult<Bound<'py, PyArray1<bool>>> {
+    let (hw, op) = (halves.as_array().to_vec(), open.as_array().to_vec());
+    let st: Vec<usize> = starts.as_array().iter().map(|&v| v.max(0) as usize).collect();
+    let (x, q) = (xy.as_array(), pts.as_array());
+    if x.ncols() != 3 || q.ncols() != 3 || op.len() != q.nrows() || st.len() != hw.len() + 1 {
+        return Err(pyo3::exceptions::PyValueError::new_err("tunnel_open_in_lanes: array sizes differ"));
+    }
+    let rows = |a: &numpy::ndarray::ArrayView2<'_, f64>| -> Vec<[f64; 3]> { a.outer_iter().map(|r| [r[0], r[1], r[2]]).collect() };
+    Ok(open_in_lanes(&rows(&x), half, &rows(&q), &st, &hw, &op).into_pyarray(py))
+}
+
 /// (distance, point) of the polyline's point nearest to e.
 fn nearest(line: &[[f64; 2]], e: [f64; 2]) -> (f64, [f64; 2]) {
     let mut best = (f64::INFINITY, e);
@@ -681,5 +728,23 @@ mod tests {
                 assert_eq!(hits(&a[..n], &sa[..n], &b), plain);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod open_beside_tests {
+    use super::open_in_lanes;
+
+    #[test]
+    fn another_tunnel_open_in_the_lanes_is_told_from_one_covered_or_clear_or_at_another_level() {
+        let line = |y: f64, z: f64, a: i32, b: i32| -> Vec<[f64; 3]> { (a..=b).map(|i| [i as f64 * 5.0, y, z]).collect() };
+        let own = line(0.0, 0.0, 0, 10);
+        let see = |p: Vec<[f64; 3]>, open: Vec<bool>| open_in_lanes(&own, 8.0, &p, &[0, p.len()], &[7.0], &open);
+        let half_open: Vec<bool> = (0..=14).map(|i| i <= 6).collect();         // (open up to x = 20)
+        let got = see(line(10.0, 0.5, -2, 12), half_open.clone());
+        assert_eq!(got, (0..=10).map(|i| i <= 4).collect::<Vec<_>>());
+        assert!(!see(line(14.5, 0.5, -2, 12), vec![true; 15]).contains(&true));      // (clear of the lanes)
+        assert!(!see(line(10.0, 6.0, -2, 12), vec![true; 15]).contains(&true));      // (a street's height over it)
+        assert!(!see(line(0.0, 0.0, 10, 14), vec![true; 5]).contains(&true));        // (its own road going on)
     }
 }

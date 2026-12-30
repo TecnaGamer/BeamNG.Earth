@@ -13017,6 +13017,7 @@ class TunnelProfiles(BridgeProfiles):
             self._level_bores(kept, pool, {k: v for k, v in jends.items() if k in kept}, jdeg)
         bare = self._open_beside(kept, pool)
         measured, meet = self._measured_joints(kept, pool, jends, jdeg)
+        begun = {k: self._mouth_kinds(k, v, pool, bare) for k, v in kept.items()}
         laid.update(kept)
         for k in comp:
             xy = np.asarray(pool[k][1], np.float64)
@@ -13061,18 +13062,16 @@ class TunnelProfiles(BridgeProfiles):
                                      np.where(cover_ground - floor >= TUNNEL_COVER - .02, 2, 0), np.asarray(kinds))
             else:
                 g, gc, pinned, floor, kinds, buried = laid[k]
-                if not buried:
-                    own = kinds
-                    kinds = portal_cover(kinds, (g if gc is None else gc) - floor, pool[k][0], s)
-                    if k in bare:
-                        kinds = np.where((s <= bare[k][0]) | (s[-1] - s <= bare[k][1]), own, kinds)
+                kinds = np.array(begun[k]) if k in begun else self._mouth_kinds(k, laid[k], pool, bare)
                 bare_ = np.array(kinds) == 0
+                beside = self._open_in_lanes(k, xy, floor, kept, begun, pool)
 
                 def covered(kinds, low):
                     """kinds with the roads over it covered (low: _room_over's; None: without the lid of a road along a
                     mouth)."""
                     out_ = self._cover_roads(xy, s, kinds, ground, (g if gc is None else gc) - floor,
-                                             float(pool[k][0].width) / 2, self._room_over(pool[k][0], floor, low, low is not None))
+                                             float(pool[k][0].width) / 2, self._room_over(pool[k][0], floor, low, low is not None,
+                                                                                          beside=beside))
                     if LOW_MOUTHS and not MAPPED_RANGES():
                         # (a full tube's mouth under too little ground is a low arch: earthfast tunnel_low_mouths. Not
                         # where a low tube is dug deeper for its way's clearance, below: open where it cannot be)
@@ -13941,16 +13940,49 @@ class TunnelProfiles(BridgeProfiles):
             tuple(bool(e) for e in ends), float(SECTION_MIN_M))
         return (np.asarray(got), np.asarray(fit)) if (np.asarray(got) != np.asarray(kinds)).any() else (None, None)
 
-    def _room_over(self, spec, floor, low=None, lids=True):
+    @staticmethod
+    def _mouth_kinds(k, got, pool, bare):
+        """Part k's sections (got: _dry_floor's) with the last metres before its mouths roofed as portal_cover has them, but
+        those that stay open beside another carriageway's (bare: _open_beside's). Pure."""
+        g, gc, _pinned, floor, kinds, buried = got
+        if buried:
+            return kinds
+        s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(np.asarray(pool[k][1], np.float64)[:, :2], axis=0).T))]
+        out = portal_cover(kinds, (g if gc is None else gc) - floor, pool[k][0], s)
+        return np.where((s <= bare[k][0]) | (s[-1] - s <= bare[k][1]), kinds, out) if k in bare else out
+
+    @staticmethod
+    def _open_in_lanes(k, xy, floor, laid, begun, pool):
+        """Per sample of tunnel part k (line xy, floor): does another part of its network lie open
+        (begun: the parts' sections, _mouth_kinds) in its lanes at its level (earthfast.tunnel_open_in_lanes)? None:
+        none does. Pure."""
+        rest = [q for q in sorted(laid, key=str) if q != k and pool[q][0] is not None and (np.asarray(begun[q]) == 0).any()]
+        if pool[k][0] is None or not rest:
+            return None
+        import fast
+        fast.require(0, "tunnel_open_in_lanes")
+        lines = [np.column_stack([np.asarray(pool[q][1], np.float64)[:, :2], np.asarray(laid[q][3], np.float64)]) for q in rest]
+        got = np.asarray(fast._ef.tunnel_open_in_lanes(
+            np.ascontiguousarray(np.column_stack([xy[:, :2], np.asarray(floor, np.float64)])), float(pool[k][0].width) / 2,
+            np.concatenate(lines), np.r_[0, np.cumsum([len(ln) for ln in lines])].astype(np.int64),
+            np.array([float(pool[q][0].width) / 2 for q in rest]),
+            np.concatenate([np.asarray(begun[q]) == 0 for q in rest])), bool)
+        return got if got.any() else None
+
+    def _room_over(self, spec, floor, low=None, lids=True, beside=None):
         """cover_roads' `over` for a tunnel part of spec at floor (per sample): the graded ground's height over it where its
         lowest tube fits between them (ASKEW_FIT_M under the road); beside a road running along the tunnel a low arch,
         whatever its class: the road over its edge would fall into the cut else. low: a dict given
-        the height that fits at each sample covered for such a road. lids: False: none is (no room beside such a road)."""
+        the height that fits at each sample covered for such a road. lids: False: none is (no room beside such a road).
+        beside: the samples (bool) where none is either: another tunnel's open lanes lie in this one's (_open_in_lanes)."""
         need = (MAJOR_LOW_H if spec is not None and spec.cls in CONCRETE_WALL_CLASSES else TUNNEL_LOW_H) + ASKEW_FIT_M
 
         def over(q, pts, along=False):
             room = np.asarray(self._ground(pts), np.float64) - np.asarray(floor, np.float64)[q]
-            got = np.where(room >= np.where(along, TUNNEL_LOW_H + ASKEW_FIT_M if lids else np.inf, need), room, np.nan)
+            lid = np.full(len(room), TUNNEL_LOW_H + ASKEW_FIT_M if lids else np.inf)
+            if beside is not None:
+                lid[beside[q]] = np.inf
+            got = np.where(room >= np.where(along, lid, need), room, np.nan)
             if low is not None:
                 low.update((int(i), float(v) - ASKEW_FIT_M) for i, v, on in zip(q, got, np.broadcast_to(along, got.shape))
                            if on and np.isfinite(v))

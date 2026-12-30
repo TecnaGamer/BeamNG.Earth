@@ -235,8 +235,8 @@ mod tests {
         for (y, want) in [(0.0, -0.02), (1.2, -0.02), (1.3, 7.0), (4.8, 7.0), (6.5, 7.0)] {
             assert_eq!(cut(y, 7.0, into), want, "{y}");
         }
-        // (a narrow one: past its lanes the nearer has the ground)
-        for (y, want) in [(2.4, -0.02), (3.0, -0.02), (3.2, 7.0), (4.8, 7.0)] {
+        // (a narrow one: its own lanes, half a metre in from their edge)
+        for (y, want) in [(2.4, -0.02), (2.6, 7.0), (4.8, 7.0)] {
             assert_eq!(cut(y, 7.0, (&near, &[0, 2], &[3.0])), want, "{y}");
         }
         let across = [[1.0, -50.0], [1.0, 50.0]];
@@ -244,7 +244,7 @@ mod tests {
     }
 
     /// Two tubes of one road with a short open stretch between them, a third beside it 2.4 m up: the open stretch, itself one
-    /// of the open roads, is cut all the way over its lanes (308311b6 in New York kept 3 m of ground 8 m high in them).
+    /// of the open roads, is cut all the way over its lanes (one kept 3 m of ground 8 m high in them).
     #[test]
     fn a_tunnels_own_open_stretch_is_no_road_over_it() {
         let pts = [[-90.0, 0.0, 0.0], [-7.0, 0.0, 0.0], [7.0, 0.0, 0.0], [90.0, 0.0, 0.0], [-90.0, 8.0, 2.4], [90.0, 8.0, 2.4]];

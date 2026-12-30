@@ -405,7 +405,7 @@ mod tests {
             keep.iter().filter(|&&k| k).count()
         };
         assert_eq!(kept(4.1, 3.8), 0);
-        assert_eq!(kept(6.5, 3.8), 6);          // the other tunnel higher: its side is held
+        assert_eq!(kept(7.2, 3.8), 6);          // the other tunnel higher (over LOWER_OFF_M): its side is held
         assert_eq!(kept(4.1, 1.0), 6);          // a tunnel far below the lane keeps the ground over it
     }
 

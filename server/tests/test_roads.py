@@ -2241,7 +2241,7 @@ class TunnelReachTest(unittest.TestCase):
         return piece[0][0] if piece else None, before[-1][1] if before else None
 
     def test_a_joint_in_the_lanes_of_a_road_along_it_that_a_ramp_leaves_stays_a_portal(self):
-        """Porte Maillot: the last piece, held down at that joint, kept its roof beside the ramp, and the ground over it stood
+        """A dense city centre: the last piece, held down at that joint, kept its roof beside the ramp, and the ground over it stood
         4 m high across it. (With the Revamped roads the map's own ranges.)"""
         roads_ = (self.ALONG, "motorway"), (self.RAMP, "motorway")
         self.assertEqual(self._joint(*roads_, rule=False), (0.0, 1.0))
@@ -2445,6 +2445,29 @@ class TunnelCoverRoadsTest(unittest.TestCase):
                                            lambda q, _p, _a: room[q]) > 0].min()
         self.assertEqual(flip, end([road], room))                           # at either end of a section
 
+    def test_no_lid_along_a_mouth_in_the_lanes_of_a_tunnel_open_beside_it(self):
+        """The street along one tunnel's mouth got its lid, and that roof stood 6 m high in two lanes of the next tunnel, open
+        to the sky there and closer than the two are wide."""
+        s = np.arange(0.0, 100.1, 5.0)
+        a, b, z = ("a", 0), ("b", 0), np.zeros(len(s))
+        pool = {k: (SimpleNamespace(width=16.0, cls="motorway"), np.c_[s, np.full(len(s), y)]) for k, y in ((a, 0.0), (b, 10.0))}
+        kinds = np.where(s > 40.0, 2, 0)
+        laid = {k: [z + 7.0, None, (False, False), z, kinds, True] for k in (a, b)}
+
+        def told(kinds_b, floor_b=z):
+            laid[b][3] = floor_b
+            return roads.TunnelProfiles._open_in_lanes(a, pool[a][1], z, laid, {a: kinds, b: kinds_b}, pool)
+        near = told(kinds)
+        np.testing.assert_array_equal(near, s <= 40.0)
+        self.assertIsNone(told(np.full(len(s), 2)))                         # the other is roofed: a lid harms nobody
+        self.assertIsNone(told(kinds, z + 6.0))                             # it lies a street's height over this one
+        prof = SimpleNamespace(_ground=lambda p: np.full(len(p), 7.0))
+        q, pts = np.array([2, 7, 12]), np.zeros((3, 2))
+        room = lambda **kw: roads.TunnelProfiles._room_over(prof, pool[a][0], z, **kw)     # noqa: E731
+        self.assertTrue(np.isfinite(room()(q, pts, np.full(3, True))).all())
+        np.testing.assert_array_equal(np.isfinite(room(beside=near)(q, pts, np.full(3, True))), [False, False, True])
+        self.assertTrue(np.isfinite(room(beside=near)(q, pts, np.full(3, False))).all())    # a street across it: as before
+
     def test_the_lid_under_a_road_along_a_motorways_mouth_fits_under_it(self):
         """It goes on where there is room for a low arch: that stretch is one, not the motorway's 5 m tube standing up to
         0.8 m through the road over it. The rest of the tunnel keeps its height. With the Revamped roads (MAPPED_RANGES,
@@ -2527,7 +2550,7 @@ class TunnelCoverRoadsTest(unittest.TestCase):
             for lids in (True, False):
                 with mock.patch.object(roads.TunnelProfiles, "_measured_floor", lambda _s, _k, _pool, xy: np.full(len(xy), -3.0)), \
                         mock.patch.object(roads.TunnelProfiles, "_room_over",
-                                          lambda self, spec, floor, low=None, _l=True, lids=lids: over(self, spec, floor, low, lids and _l)):
+                                          lambda self, spec, floor, low=None, _l=True, lids=lids, **kw: over(self, spec, floor, low, lids and _l, **kw)):
                     parts = roads.TunnelProfiles(FRAME, lambda k: f if k == key else None, ground).parts([f], (-400.0, -100.0, 400.0, 100.0))
                 got[lids] = {round(float(x), 2): float(z) for p in parts for x, z in zip(np.asarray(p[2])[:, 0], np.asarray(p[3]))}
             both = sorted(set(got[True]) & set(got[False]))

@@ -700,7 +700,7 @@ impl<'a> Layer<'a> {
     }
 
     /// Whether the joint of two tunnels at p (tunnel_goes_on) stays a portal, moved out of the lanes over it as any other
-    /// (Prm.ramps). At Porte Maillot the map draws a tunnel's last piece and the ramp beside it into each other, and their
+    /// (Prm.ramps). In a dense city centre the map draws a tunnel's last piece and the ramp beside it into each other, and their
     /// joint into the road that ramp leaves: held inside the hill there, the piece kept its roof to its end, and the ground
     /// over that stood 4 m high across the ramp. So where the joint lies in the lanes of a road ALONG the tunnel and a ramp
     /// of its class runs beside it: not under a street across it, nor by a road on top of it or of another class (a town's
