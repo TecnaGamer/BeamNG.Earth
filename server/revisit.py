@@ -1008,9 +1008,12 @@ ROADSYS_SURFACE_VERSION = 34
 #  - a tram or bus road's bridge whose end lies down its embankment's slope begins at the slope's top (banks.rs, prof.rs
 #    level_banks), as the ground it is laid on does (grading.fill_abutment);
 #  - GitHub #896: the gap where two decks part is filled up to their noses (nosefill.rs), no hole in the lanes there.
+# BNE_ROADSYS 33 (32 is another branch's), the fifth tunnel batch, 2026-12-30: a lid carried on under a road that leaves along the tunnel's mouth
+# (tunnelcover.rs along_past), a joint of two tunnels under a street is no portal (levelrules.rs tunnel_goes_on), floors
+# joined to their shoulders and to the next tile's (roadmesh._reach_floors, meshtrim.rs seam_at).
 SWITCH_VERSIONS = {"BNE_LEVEL_SPACING": 5, "BNE_FAST_DECK_GROUND": 2, "BNE_UNDER_SPEED": 2, "BNE_FAST_GAP": 5,
                    "BNE_RACEWAY_DIG": 2, "BNE_DIRT_BUMP": 2, "BNE_DIRT_BANK": 2, "BNE_DECK_STRUCT": 5,
-                   "BNE_ROADSHAPE": 14, "BNE_DECK_SKEW": 1, "BNE_ROADSYS": 31, "BNE_ROADSYS_XSEC": 1,
+                   "BNE_ROADSHAPE": 14, "BNE_DECK_SKEW": 1, "BNE_ROADSYS": 33, "BNE_ROADSYS_XSEC": 1,
                    "BNE_ROADSYS_EMBANK": 1, "BNE_RURAL_BANK": 1, "BNE_ROAD_LIDAR": 1}
 
 

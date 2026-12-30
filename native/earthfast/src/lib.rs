@@ -6934,7 +6934,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(tunnelmouth::tunnel_squares_across, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelside::tunnel_nodes_between, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelwhole::tunnel_whole_line, m)?)?;
-    m.add("TUNNEL_SHAPE_ABI", 1)?;    // (fast.ROAD_ABIS: the tunnel kernels' results by name)
+    m.add("TUNNEL_SHAPE_ABI", 2)?;    // (fast.ROAD_ABIS: the tunnel kernels' results by name; 2: LevelLayer.rules' tunnel ends too)
     m.add_function(wrap_pyfunction!(tunnelsill::tunnel_sill, m)?)?;
     m.add_function(wrap_pyfunction!(decktube::deck_tube_room, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelchain::tunnel_side_ground, m)?)?;
@@ -6946,6 +6946,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(openclear::tunnel_floor_under, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelopen::tunnel_open_rooms, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelopen::tunnel_end_walls, m)?)?;
+    m.add_function(wrap_pyfunction!(tunnelopen::tunnel_floor_reach, m)?)?;
     m.add_function(wrap_pyfunction!(tunnellevel::tunnel_level_bores, m)?)?;
     m.add_function(wrap_pyfunction!(tunnellevel::tunnel_level_joined, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelchain::tunnel_bore_rows, m)?)?;
@@ -8392,6 +8393,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(tunnelmouth::tunnel_own_ends, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelmouth::tunnel_mouth_lower, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelmouth::tunnel_mouth_high, m)?)?;
+    m.add_function(wrap_pyfunction!(tunnelmouth::tunnel_mouth_mates, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelroom::tunnel_first_metres, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelroom::tunnel_portal_room, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelapproach::tunnel_mid_joins, m)?)?;

@@ -303,6 +303,7 @@ MOUTH_ARM_COS = 0.5         # a road that leaves a dry portal beside the approac
 MOUTH_ARM_M = 10.0          # ... 60 degrees of the way out and off that line this far along, is cut into the hill with it ...
 MOUTH_ARM_OFF_M = 1.5       # ... if it stands this far off it there
 MOUTH_ROOM_M = 2.6          # m a dry portal is lowered by at most to have streets over its tunnel on its roof (_portal_room)
+MOUTH_MATE_M = 6.0          # m from one portal to the outer end of the other's line (steps of MOUTH_STEP_M): one road between
 MOUTH_ROUND_M = 15.0        # m either side over which what a road is lowered by is meaned (no crest where it ends)
 PORTAL_YIELD_M = 80.0       # (t1i) m round such a portal a railway's bed yields to the ramped approach (the ramp's reach)
 TUNNEL_KEEP_IN_M = 3.0      # (roads.LOW_HOLE_M: a low arch's mouths, flat at its floor)
@@ -8641,7 +8642,18 @@ class _Planner:
             np.ascontiguousarray(np.concatenate([np.asarray(p.xy, np.float64)[:, :2] for p in road]).reshape(-1)),
             np.concatenate([np.asarray(p.z, np.float64) for p in road]), least))
             for least in (MOUTH_HIGH_M, MOUTH_WET_HIGH_M))
-        return [a for a, d, w in zip(appr, dry, wet) if (w if a[3] else d)]
+        kept = np.array([bool(w if a[3] else d) for a, d, w in zip(appr, dry, wet)])
+        # (the open metres between two dry tunnels are one road: lowered from one portal alone it kept its own height
+        # before the other, a hump the second tunnel's floor started on)
+        pair = np.array([not a[3] and len(a[0]) >= 2 for a in appr])
+        if (kept & pair).any() and (~kept & pair).any():
+            at = np.flatnonzero(pair)
+            fast.require(0, "tunnel_mouth_mates")
+            kept[at] = np.asarray(fast._ef.tunnel_mouth_mates(
+                np.ascontiguousarray(np.concatenate([np.asarray(appr[i][0], np.float64)[:, :2] for i in at]).reshape(-1)),
+                np.r_[0, np.cumsum([len(appr[i][0]) for i in at])].astype(np.int64), kept[at].astype(np.int64),
+                MOUTH_MATE_M, 2.0 * MOUTH_RULES[0])) > 0
+        return [a for a, k in zip(appr, kept) if k]
 
     def _feature_near(self, feats, i, box):
         """Does feature i's line reach the frame box (x0, y0, x1, y1)? By its points' bounds: cheap, no specs."""
@@ -9596,7 +9608,7 @@ class _Planner:
         reach = 2.0 * (float(np.max(pack.rh)) + OPEN_CLEAR_M) + 1.0 + float(np.max(dnp.hypot(*(pack.b - pack.a).T)))
         lines = [(np.ascontiguousarray(xy if xy.shape[1] > 2 else np.c_[xy, np.full(len(xy), np.nan)], np.float64),
                   float(hw - TUNNEL_KEEP_M + OPEN_CLEAR_M)) for xy, hw in _zones_near(covers, ee, nn, reach)]
-        fast._ef.tunnel_clear_lanes(kept, ee, nn, np.asarray(base, np.float64)[at], roof, floor, -under, foot, pack.a,
+        fast._ef.tunnel_clear_lanes(kept, ee, nn, np.asarray(base, np.float64)[at], roof, floor, -under, foot, foot_, pack.a,
                                     pack.b, pack.za, pack.zb, pack.rh, lines, float(TUNNEL_KEEP_IN_M), float(OPEN_CLEAR_M), float(OPEN_DROP_M))
         keep[at] = kept
 

@@ -406,6 +406,11 @@ def _ribbon_v(s, c):
 TRIM_DZ = (0.3, 4.5)                # m: another deck overlapping a deck in plan this far above or below it (two
                                     # surfaces, too near to pass over it: a ramp leaving its mainline) ...
 TRIM_GAP_M = 0.05                   # ... each slab ends this short of halfway between their centre lines
+# (two floors in one tunnel: from this far apart, and up to the halfway line itself. Two carriageways of one tube
+# 0.05-0.27 m apart both kept their whole width: the higher one's slab lay over most of the other's left lane, a step up
+# along the middle of it: a city motorway's tunnel)
+TRIM_TUNNEL_DZ, TRIM_TUNNEL_GAP_M = 0.03, 0.0
+TRIM_EDGE_IN_M = 0.1                # m inside a floor's edge: where _keep_uncovered asks what lies there
 # ... and runs along it: within TRIM_ALONG_DEG of the deck's own way (a ramp leaving or joining it). A deck crossing it
 # passes over or under: a farm track's bridge 4.1 m under the B 254's at Trutzhain (50.8968, 9.2746) had both edges of
 # the B 254 cut to a tenth of its half width round the crossing point, a 4 m deep hole across both lanes; the autodrive
@@ -835,28 +840,25 @@ def trim_overlaps(rb, context=(), shared=None, coplanar=False):
             np.ascontiguousarray(np.concatenate(zs)), np.r_[0, np.cumsum(lens)].astype(np.int64),
             np.array(oid, np.int64), np.array(gid, np.int64), np.array(sh, bool))
     rules = [TRIM_DZ[0], TRIM_DZ[1], TRIM_GAP_M, 1.0 if shared else 0.0, TRIM_ALONG_COS]
+    tunnel_rules = [TRIM_TUNNEL_DZ, TRIM_DZ[1], TRIM_TUNNEL_GAP_M, *rules[3:]]
     # (a tunnel's floors: never by a deck past that one's end, its own bore's section before it: earthfast meshtrim.rs)
-    in_tunnel = [bool(c.get("tunnel")) for (r, c) in rb if r[5] is not None and r[4] in (None, "base")]
-    rows_in = np.repeat(in_tunnel, np.asarray(lens, np.int64)[targets])
-    tl_all, tr_all = np.empty(len(rows_in)), np.empty(len(rows_in))
-    # (every other deck: not past the end of one it runs on from, TRIM_RUN_ON_M, the eighth value)
-    for on, more in ((False, [0.0, 0.0, TRIM_RUN_ON_M]), (True, [0.0, 1.0])):
-        of = [t for t, f in zip(targets, in_tunnel) if f == on]
-        if of:
-            tl_all[rows_in == on], tr_all[rows_in == on] = fast._ef.deck_trim_overlaps(
-                *args, np.array(of, np.int64), np.array(rules + more, np.float64))
+    solid = [c for (r, c) in rb if r[5] is not None and r[4] in (None, "base")]
+    in_tunnel = [bool(c.get("tunnel")) for c in solid]
     # (keep_edges: a tunnel's floor inside its own tube, roads._tunnel_chunks, is not pulled in under another deck
     # over it: its tube is built at the floor's whole width, and the pulled-in edge stood 0.25-0.5 m off its own tube's
-    # shoulder under a floor 3.3 m over it at Bergen's Lovstakk junctions, a crack along the lanes; t1k)
-    at = 0
-    for (r, c) in rb:
-        if r[5] is None:
-            continue
-        k = len(r[0])
-        if c.get("keep_edges"):
-            tl_all[at:at + k] = 0.0
-            tr_all[at:at + k] = 0.0
-        at += k
+    # shoulder under a floor 3.3 m over it at Bergen's Lovstakk junctions, a crack along the lanes; t1k. But within
+    # JOIN_LEVEL_M of the other one the two are one room (_open_joins), and it meets that one halfway as any)
+    kind = [2 if c.get("keep_edges") else 1 if on else 0 for c, on in zip(solid, in_tunnel)]
+    rows_in = np.repeat(kind, np.asarray(lens, np.int64)[targets])
+    tl_all, tr_all = np.empty(len(rows_in)), np.empty(len(rows_in))
+    # (every other deck: not past the end of one it runs on from, TRIM_RUN_ON_M, the eighth value)
+    room_rules = [TRIM_TUNNEL_DZ, JOIN_LEVEL_M, *tunnel_rules[2:]]
+    for on, how in enumerate((rules + [0.0, 0.0, TRIM_RUN_ON_M], tunnel_rules + [0.0, 1.0], room_rules + [0.0, 1.0])):
+        of = [t for t, f in zip(targets, kind) if f == on]
+        if of:
+            tl_all[rows_in == on], tr_all[rows_in == on] = fast._ef.deck_trim_overlaps(
+                *args, np.array(of, np.int64), np.array(how, np.float64))
+    _keep_uncovered(args, targets, in_tunnel, tl_all, tr_all)
     cop = None
     if coplanar:
         # (BNE_ROADSHAPE=profile, road revamp v2 P3d / P3e: two decks running along each other in plan whose surfaces
@@ -927,13 +929,104 @@ def trim_overlaps(rb, context=(), shared=None, coplanar=False):
     return out
 
 
+def _beside(p, line, half, z):
+    """((k,) bool, (k,)): the points p (k, 2) within half ((n,) per point of it) of line (n, 2) and not past its ends,
+    and its height (z (n,)) beside each."""
+    a, d = line[:-1], np.diff(line, axis=0)
+    t = ((p[:, None] - a[None]) * d[None]).sum(2) / np.maximum((d * d).sum(1), 1e-12)[None]
+    c = np.clip(t, 0.0, 1.0)
+    far = dnp.hypot(*(p[:, None] - a[None] - c[..., None] * d[None]).transpose(2, 0, 1))
+    j, i = far.argmin(1), np.arange(len(p))
+    ended = ((j == 0) & (t[i, j] < 0.0)) | ((j == len(d) - 1) & (t[i, j] > 1.0))
+    on = c[i, j]
+    return ~ended & (far[i, j] <= half[j] + on * (half[j + 1] - half[j])), z[j] + on * (z[j + 1] - z[j])
+
+
+def _keep_uncovered(args, targets, in_tunnel, tl, tr):
+    """trim_overlaps' cuts (tl, tr: each target's left / right, changed in place) of a tunnel's floors taken back where
+    the edge cut off lies on no other floor: of two floors one on top of the other (a ramp merging into its road) the wide
+    one was cut to the halfway line on its far side too, and past the narrow one's edge there was no floor."""
+    left, right, z, off, own = args[:5]
+    mid, hw = (left + right) / 2, dnp.hypot(*(left - right).T) / 2
+    at = 0
+    for t, on in zip(targets, in_tunnel):
+        a, b = int(off[t]), int(off[t + 1])
+        rows, at = slice(at, at + b - a), at + b - a
+        if not on or not (tl[rows].any() or tr[rows].any()):
+            continue
+        inside = np.maximum(1.0 - TRIM_EDGE_IN_M / np.maximum(hw[a:b], 1e-9), 0.0)[:, None]
+        lo, hi = mid[a:b].min(0) - hw[a:b].max(), mid[a:b].max(0) + hw[a:b].max()
+        seg = []
+        for o in range(len(off) - 1):
+            i, j = int(off[o]), int(off[o + 1])
+            if own[o] == own[t] or j - i < 2:
+                continue
+            m, w = mid[i:j], hw[i:j].max()
+            if (m.max(0) + w < lo).any() or (m.min(0) - w > hi).any():
+                continue
+            if z[i:j].min() - z[a:b].max() < TRIM_DZ[1] and z[a:b].min() - z[i:j].max() < TRIM_DZ[1]:
+                seg.append((m, hw[i:j], z[i:j]))
+        for cut, edge in ((tl, left), (tr, right)):
+            p = mid[a:b] + (edge[a:b] - mid[a:b]) * inside
+            on_one = np.zeros(b - a, bool)
+            for other in seg:
+                on_one |= _beside(p, *other)[0]
+            # (nor in the row before or after one where nothing lies: a slit along the slant between them)
+            on_one &= np.r_[on_one[1:], True] & np.r_[True, on_one[:-1]]
+            cut[rows] = np.where(on_one, cut[rows], 0.0)
+
+
+def _marks_on_floors(before, after):
+    """The trimmed ribbons after without the rows of a marking that lay on a tunnel's floor (before) and lies on none now:
+    the higher of two floors that meet halfway has its edge line past that line, and it hung in the air over the lower
+    one's lane."""
+    def floors(rb):
+        return [((r[0] + r[1])[:, :2] / 2, dnp.hypot(*(r[0] - r[1])[:, :2].T) / 2, r[5]) for r, c in rb
+                if c.get("tunnel") and r[5] is not None and r[4] == "base" and len(r[0]) >= 2]
+    was, now = floors(before), floors(after)
+    if not was or all(len(a[1]) == len(b[1]) and np.array_equal(a[1], b[1]) for a, b in zip(was, now)):
+        return after
+
+    def lies(p, z, pool):
+        got = np.zeros(len(p), bool)
+        for m, w, h in pool:
+            if ((m.min(0) - w.max() > p.max(0)) | (m.max(0) + w.max() < p.min(0))).any():
+                continue
+            on, at = _beside(p, m, w, h)
+            got |= on & (np.abs(at - z) < TRIM_TUNNEL_DZ)
+        return got
+    out = []
+    for r, c in after:
+        if r[4] != "mark" or r[5] is None or c.get("tunnel"):
+            out.append((r, c))
+            continue
+        p, z = (r[0] + r[1])[:, :2] / 2, np.asarray(r[5], np.float64)
+        gone = lies(p, z, was) & ~lies(p, z, now)
+        if not gone.any():
+            out.append((r, c))
+            continue
+        cuts = np.flatnonzero(np.diff(np.r_[False, ~gone, False])).reshape(-1, 2)
+        out += [((r[0][a:b], r[1][a:b], r[2][a:b], r[3], r[4], r[5][a:b]), c) for a, b in cuts if b - a >= 2]
+    return out
+
+
 def _slab_ribbons(chunks, ctx, junctions):
     """Original and trimmed ribbons of the slabs drawn by deck(), with fixed ribbon pairs as context."""
     raw = [(r, c) for r, c in ribbon_pairs([c for c in chunks if c.get("deck")]) if r[5] is not None]
     return raw, trim_overlaps(raw, ctx, junctions, coplanar=_coplanar_decks())
 
 
+def _split_next(context):
+    """(context without the tunnel floors of the tiles around, those floors' ribbon pairs): they cut slabs and nothing
+    else (roads._tunnel_chunks next_floors; no parapet, median or ground road's end by them)."""
+    near = [c for c in context if c.get("next_tile")]
+    if not near:
+        return context, []
+    return [c for c in context if not c.get("next_tile")], [(r, c) for r, c in ribbon_pairs(near) if r[5] is not None]
+
+
 def _slab_medians(rb, context, owners=None):
+    context = [c for c in context if not c.get("next_tile")]
     skip = {n for n, (_, c) in enumerate(rb)
             if c.get("rch") or (owners is not None and c.get("fid") not in owners)}
     if len(skip) == len(rb):
@@ -991,12 +1084,12 @@ def _deck_walk_runs(rbc, walks, chunks, context, ctx):
     return runs
 
 
-def _trim_skin_ribbons(rbc, chunks, context, junctions):
-    """Keep owned legacy sidewalks out of the skin overlap trim, both as targets and neighbours."""
+def _trim_skin_ribbons(rbc, chunks, context, junctions, near=()):
+    """Keep owned legacy sidewalks out of the skin overlap trim, both as targets and neighbours. near: _split_next's."""
     import roadsys
-    ctx = [(r, c) for r, c in ribbon_pairs(context) if r[5] is not None]
+    ctx = [(r, c) for r, c in ribbon_pairs(context) if r[5] is not None] + list(near)
     if roadsys.STRUCTURES:
-        return trim_overlaps(rbc, ctx, junctions, coplanar=_coplanar_decks())
+        return _marks_on_floors(rbc, trim_overlaps(rbc, ctx, junctions, coplanar=_coplanar_decks()))
 
     from roads import DECK_WALK
 
@@ -1015,7 +1108,7 @@ def _trim_skin_ribbons(rbc, chunks, context, junctions):
     other = [pair for i, pair in enumerate(rbc) if i not in runs] if runs else rbc
     trimmed = trim_overlaps(other, ctx, junctions, coplanar=_coplanar_decks())
     if not runs:
-        return trimmed
+        return _marks_on_floors(other, trimmed)
     # Reinsert every kept run at its original chunk's position.
     rest = iter(trimmed)
     out = []
@@ -1024,7 +1117,7 @@ def _trim_skin_ribbons(rbc, chunks, context, junctions):
             out.extend(runs[i])
         else:
             out.append(next(rest))
-    return out
+    return _marks_on_floors(other, out)
 
 
 def _cop_reach(c, rl, rr, cl, cr):
@@ -1617,14 +1710,14 @@ def build(frame, chunks, elev, origin, lift=0.0, clip=None, follow=False, q=None
     if any(c.get("rs_hide") or c.get("rs_slab") for c in chunks):
         # (BNE_ROADSYS=surface: today's deck chunks the road system's faces stand in for, the parapets' base strips)
         chunks = [c for c in chunks if not c.get("rs_hide") and not c.get("rs_slab")]
-    context = _shown(context)
+    context, near = _split_next(_shown(context))
     slab_chunks = chunks      # deck() uses these ends, before the skin extends past the tile for clipping
     if clip is not None:
         chunks = [_reach_past(c, clip) for c in chunks]
     junctions = _junction_surfaces(chunks, context)
     rbc = ribbon_pairs([c for c in chunks if not c.get("surface_ref")])                  # deck surfaces too: their asphalt over deck()'s concrete
     if any(r[5] is not None for r, _c in rbc):  # (trimmed as deck() trims their slabs: context, the decks around)
-        rbc = _trim_skin_ribbons(rbc, slab_chunks, context, junctions)
+        rbc = _trim_skin_ribbons(rbc, slab_chunks, context, junctions, near)
     if shells.ON:           # (the overlays on decks follow the deck surface and stop at its end: PR #987)
         rbc = _overlays_on_decks(rbc)
     # (each deck end with its layer and width: a ground ribbon's end takes the edges of a deck end of its own layer and
@@ -2236,10 +2329,11 @@ def deck(chunks, origin, piers=(), context=(), beams=(), ground=(), parapets=Non
     BNE_BRIDGE_RAILINGS; a set: none in town). Pure."""
     import fast
     chunks, context = _slab_chunks(_shown(chunks)), _slab_chunks(_shown(context))
+    context, near = _split_next(context)
     railing_decks = railing_decks if isinstance(railing_decks, dict) else dict.fromkeys(railing_decks or (), False)
     junctions = _junction_surfaces(chunks, context)
     ctx = [(r, c) for r, c in ribbon_pairs(context) if r[5] is not None]
-    _, rb = _slab_ribbons(chunks, ctx, junctions)
+    _, rb = _slab_ribbons(chunks, ctx + near, junctions)
     faces = [c for c in chunks if "deck_z" in c and not c.get("rs_mark")]
     if not rb and not piers and not beams and not pads and not faces:
         return None
@@ -2348,7 +2442,7 @@ def deck(chunks, origin, piers=(), context=(), beams=(), ground=(), parapets=Non
             for e, on in enumerate(c.get("portal") or ()):
                 if on:
                     fast.require(0, "tunnel_sill")
-                    fast.require_abi("TUNNEL_SHAPE_ABI", 1, "tunnel_sill")
+                    fast.require_abi("TUNNEL_SHAPE_ABI", 2, "tunnel_sill")
                     out = fast._ef.tunnel_sill(np.ascontiguousarray(L), np.ascontiguousarray(R), e == 1, SILL_M, SILL_FALL_M)
                     if out is not None:
                         at = -1 if e else 0
@@ -3105,10 +3199,11 @@ def parapet_runs(chunks, context=(), _rb=None, ground=(), pads=(), per_bridge=Fa
     """
     import fast
     chunks, context = _slab_chunks(_shown(chunks)), _slab_chunks(_shown(context))
+    context, near = _split_next(context)
     junctions = _junction_surfaces(chunks, context)
     ctx = [(r, c) for r, c in ribbon_pairs(context) if r[5] is not None]
     if _rb is None:
-        _, rb = _slab_ribbons(chunks, ctx, junctions)
+        _, rb = _slab_ribbons(chunks, ctx + near, junctions)
     else:
         rb = _rb
     # (a tile's face runs all ride on one chunk, which has no fid: each run names its bridge itself)
@@ -3276,6 +3371,9 @@ LOW_CAP_M = 7.0            # m a low arch's stone top runs back from its portal 
 # another tube, or a lane in the open that is part of a mapped tunnel, whose floor there is within JOIN_LEVEL_M of its
 # own; the cut's edge in steps of JOIN_PIECE_M; a lane in the open is kept clear this high.
 JOIN_MARGIN_M, JOIN_LEVEL_M, JOIN_PIECE_M, JOIN_OPEN_H = 0.15, 1.0, 0.3, 4.5
+REACH_MIN_M, REACH_LAP_M = 0.02, 0.1      # m a floor must end short of its tube's shoulder for that to come in, and
+                                        # how far it then goes under the floor (_reach_floors)
+SHOULDER_SINK_M = 0.02      # m a tube's shoulder lies under another floor whose lanes it stands in (_sink_shoulders)
 TUNNEL_OVERLAP = 0.4       # m a tube piece reaches past a tile edge (0.25: a hairline on the outside of a bend there)
 TUNNEL_LIGHT = "bne_tunnel_light"   # the lamps' emissive material (levels/beamng_earth/art/shapes/beamngEarth)
 TUNNEL_LAMP_EVERY = 6.0    # m between the lamp fixtures along each wall ...
@@ -3419,11 +3517,12 @@ def _tube_upright(th, concrete):
     return TUNNEL_WALL_H * th / TUNNEL_H
 
 
-def tunnel(chunks, origin, walls=()):
+def tunnel(chunks, origin, walls=(), context=()):
     """The tunnels of a tile as one colliding mesh: around every "tunnel" chunk (its road surface: a deck, deck()
     makes its slab) a tube of concrete (TUNNEL_SIDE) faced inwards: shoulders, walls and a vault TUNNEL_H over the
     floor; at a chunk end that is a portal ("portal") a face around the opening, seen from both sides. (positions,
-    tris, uvs, materials, tri material index) or None. Pure."""
+    tris, uvs, materials, tri material index) or None. context: the tile's, of which the tunnel floors just past its edge
+    count (roads._tunnel_chunks next_floors: a tube cut there ends beside a floor of the next tile). Pure."""
     tc = [c for c in chunks if c.get("tunnel") and not c.get("no_tube")]     # (twins: one tube_only round both)
     rb = [(r, c) for r, c in zip(ribbons(tc), tc) if r[5] is not None] if tc else []
     if not rb and not walls:
@@ -3432,6 +3531,9 @@ def tunnel(chunks, origin, walls=()):
                                             # 4 soil)
     nv = _retaining_walls(walls, np.asarray(origin, np.float64), P, T, UV, M, 0) if walls else 0
     closed = []                            # (tube, its start 0 or its end 1, its material: _end_walls)
+    shoulders = []                         # (the T entries that are tube shoulders: _sink_shoulders)
+    floors = [c for c in [*chunks, *(c for c in context if c.get("next_tile"))]
+              if c.get("no_tube") and not c.get("open_lane") and not c.get("uw_cover") and len(c["n"]) > 1]
     owner, rooms = [-1] * len(T), []       # (per T entry the tube it is of, -1 none; per tube its room: _open_joins)
     for (left, right, v, _, _, z), c in rb:
         owner += [len(rooms) - 1] * (len(T) - len(owner))
@@ -3483,6 +3585,8 @@ def tunnel(chunks, origin, walls=()):
             along = v * float(c["tl"])
             rows[:2, :, 2] += dnp.interp(along, stations, offsets[:, 0])
             rows[-2:, :, 2] += dnp.interp(along, stations, offsets[:, 1])
+        if c.get("tube_only") and not c.get("row") and c.get("shoulder_dz") is None:
+            _reach_floors(rows, np.c_[mid, z], u, hw, floors)
         rows -= origin
         # inward: towards the tube's axis (a point th / 2 over the floor's centre)
         axis = np.c_[mid, z + th / 2] - origin
@@ -3506,6 +3610,8 @@ def tunnel(chunks, origin, walls=()):
             flip = (nrm * (ax - cen)).sum(1) < 0
             tri[flip] = tri[flip][:, ::-1]
             # a low arch is seen from outside too (where its thin cover is cut away: its stone, not a hole)
+            if j in (0, m - 2):
+                shoulders.append(len(T))
             T.append(np.concatenate([tri, tri[:, ::-1]]) if low and j >= 2 and j < m - 3 else tri)
             M.append(mat)
             nv += 2 * k
@@ -3611,6 +3717,7 @@ def tunnel(chunks, origin, walls=()):
     Mall = np.concatenate([np.full(len(t), m, np.int64) for t, m in zip(T, M)]) if M else np.zeros(len(Tall), np.int64)
     Pall, UVall = np.concatenate(P), np.concatenate(UV)
     if M:
+        _sink_shoulders(Pall, T, shoulders, owner, rooms, lanes)
         Pall, Tall, UVall, Mall = _open_joins(Pall, Tall, UVall, Mall, np.concatenate(
             [np.full(len(t), o, np.int64) for t, o in zip(T, owner)]), rooms, lanes)
         Pall, Tall, UVall, Mall = _end_walls(Pall, Tall, UVall, Mall, rooms, lanes, closed)
@@ -3618,6 +3725,50 @@ def tunnel(chunks, origin, walls=()):
     remap = np.zeros(len(allm), np.int64)
     remap[used] = np.arange(len(used))
     return (Pall, Tall, UVall, [allm[i] for i in used], remap[Mall])
+
+
+def _reach_floors(rows, axis, u, hw, floors):
+    """The inner edges of a tube's two shoulders (rows (section, k, 3), changed in place) brought in to where the floors
+    in it end (floors: their chunks), REACH_LAP_M under them: the one tube round two bores is wider than they are where
+    one of them turns away, and there was no floor between them and the shoulder. axis (k, 3), u its unit left, hw the
+    tube's half width."""
+    if not floors:
+        return
+    import fast
+    fast.require(0, "tunnel_floor_reach")
+    lines = [np.asarray(c["n"], np.float64)[:, :3] for c in floors]
+    got = np.asarray(fast._ef.tunnel_floor_reach(
+        np.ascontiguousarray(axis, np.float64), np.ascontiguousarray(u, np.float64), float(hw),
+        np.ascontiguousarray(np.concatenate(lines)), np.r_[0, np.cumsum([len(q) for q in lines])].astype(np.int64),
+        np.array([c["w"] / 2 for c in floors], np.float64)))
+    for row, side, off, z in ((0, 1.0, got[:, 0], got[:, 1]), (-1, -1.0, got[:, 2], got[:, 3])):
+        short = np.isfinite(off) & (off * side < hw - TUNNEL_SHOULDER - REACH_MIN_M)
+        rows[row, short, :2] = axis[short, :2] + u[short] * (off[short] - side * REACH_LAP_M)[:, None]
+        rows[row, short, 2] = z[short] - SHOULDER_SINK_M
+
+
+def _sink_shoulders(P, T, shoulders, owner, rooms, lanes):
+    """tunnel()'s points P (changed in place) of a tube's shoulders (shoulders: their entries in T) that stand in another
+    floor's lanes less than TRIM_DZ over it: SHOULDER_SINK_M under that floor. _open_joins takes out what stands JOIN_MARGIN_M over it
+    and leaves the rest as one floor with it: a kerb 0.05-0.14 m high along the neighbour's left lane (a city
+    motorway's tunnel). Not taken out: where that floor is drawn narrower than its road the shoulder is all there is.
+    rooms, lanes: _open_joins'; a solved underwater tube takes no part."""
+    floors = [(np.asarray(r[0], np.float64), float(r[1]) - TUNNEL_SHOULDER if r[4] else 0.0) for r in rooms]
+    floors += [(np.asarray(q[0], np.float64), float(q[1]) - (TUNNEL_SHOULDER if len(q[4]) > 1 else 0.0)) for q in lanes]
+    for n in shoulders:
+        if not len(T[n]) or not rooms[owner[n]][4]:
+            continue
+        used = np.unique(T[n])
+        p = P[used]
+        z = p[:, 2].copy()
+        for k, (line, half) in enumerate(floors):
+            if (k == owner[n] or len(line) < 2 or half <= 0.0 or (line[:, :2].min(0) - half > p[:, :2].max(0)).any()
+                    or (line[:, :2].max(0) + half < p[:, :2].min(0)).any()):
+                continue
+            on, at = _beside(p[:, :2], line[:, :2], np.full(len(line), half), line[:, 2])
+            z = np.where(on & (p[:, 2] - at > -SHOULDER_SINK_M) & (p[:, 2] - at < TRIM_DZ[0]),
+                         np.minimum(z, at - SHOULDER_SINK_M), z)
+        P[used, 2] = z
 
 
 def _open_joins(P, T, UV, M, owner, rooms, lanes):
