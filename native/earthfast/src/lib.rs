@@ -121,6 +121,7 @@ mod launchgpu;
 mod traffic;
 mod dsm;
 mod vegmask;
+mod vegcanopy;
 mod roadgeom;
 mod roadsmooth;
 mod roadlayout;
@@ -6806,6 +6807,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(vegmask::road_segments, m)?)?;
     m.add_function(wrap_pyfunction!(vegmask::disc_max, m)?)?;
     m.add_function(wrap_pyfunction!(vegmask::thin_tops, m)?)?;
+    vegcanopy::register(m)?;
     m.add_function(wrap_pyfunction!(points_inside, m)?)?;
     m.add_function(wrap_pyfunction!(polyline_dist, m)?)?;
     m.add_function(wrap_pyfunction!(clear_of, m)?)?;
