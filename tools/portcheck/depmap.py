@@ -19,7 +19,7 @@ PHASES = {
         frmotorwaymarkers signroads routeindex citysigns osmwelcomes routemarkers forestboards routeshields
         directionsigns signcontext signcodes signstates legacyshields recreationrules deautobahnfont signstream''',
     '5d': '''buildings landmarks bdtopo threedbag lod2roofs nycmassing nyctanks vegetation threedmr
-        francehouse_mesh francehouses development streetfront''',
+        francehouse_mesh francehouses indiahouse_mesh indiahouses development streetfront''',
     '5e': '''gasstations busstationmesh busstations railstations parking busfurniture railstationmesh
         shelters busbays evchargers streetparking busyard busstationsign railstationsign busstationkeep
         busstationpark railstationprops''',

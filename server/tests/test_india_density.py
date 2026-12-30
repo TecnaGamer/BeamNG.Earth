@@ -193,12 +193,12 @@ class IndiaKeyTest(unittest.TestCase):
         return got
 
     def test_every_building_tile_kind_is_keyed_by_it_in_india_only(self):
-        kept = ("roadsg", "roads", "bldfar", "bldsky", "geo bldfar", "geo bldpack", "geo bldsky")
+        kept = ("roadsg", "roads", "bldfar", "bldsky", "geo bldfar", "geo bldpack", "geo bldsky", "geo bldhz")
         for lat, lon, moves in ((27.857, 79.885, kept), (48.8566, 2.3522, ())):
             with self.borders(countrybounds.Absent()):
                 absent = self.keys(lat, lon)
             present = self.keys(lat, lon)
-            self.assertEqual(sorted(present), sorted(kept + ("geo bldhz", "geo brfar")))
+            self.assertEqual(sorted(present), sorted(kept + ("geo brfar",)))
             self.assertEqual({k for k in present if present[k] != absent[k]}, set(moves))
 
     def test_a_failed_lookup_leaves_the_old_rule_and_the_tile_is_not_kept(self):

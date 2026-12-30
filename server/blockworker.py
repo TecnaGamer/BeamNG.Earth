@@ -39,6 +39,7 @@ import dem as demmod
 import development as developmentmod
 import farfield
 import furniture
+import indiahouses
 import natural
 import geodesy
 import embankfield
@@ -2484,6 +2485,7 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
         frontage_walks = walks if walks_raw is None else walks_raw
         city = frontage_country is None and streetfront.CITY_ON      # (city_frontage: a city's sidewalks to the walls)
         margin = streetfront.BUILT_FRONT_M + 2. if frontage_country else streetfront.CITY_FRONT_M + 2. if city else 2.
+        margin = indiahouses.ring_margin(frame, box, margin)
         rings = buildingsmod.near_rings(frame, tx, ty, _s.md, margin=margin, skip=skip)
         props[:] = furniture.off_buildings(props, rings)     # (no street tree in a house)
         if natural.TREES:               # (nor a made-up one by a mapped tree, natural.py)
@@ -2491,7 +2493,9 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
         drive_rings = (buildingsmod.neighbour_drive_rings(frame, tx, ty, _s.md, skip)
                        if standalone_enabled and items else ())
         props.extend(buildingsmod.doors(items, lines, x0, y0, drives, drive_rings=drive_rings,
-                                      infer_fences=frontage_country != "FR", bands=bands))
+                                        infer_fences=frontage_country != "FR", bands=bands, near=rings,
+                                        ground=lambda xs, ys: elev(
+                                            *frame.enu_to_geodetic(xs, ys, np.zeros(len(xs)))[:2])))
         props.extend(buildingsmod.toll_booth_rows(items, x0, y0))
         drives.extend(buildingsmod.garage_drives(items, lines, x0, y0))
         chunks += drives
@@ -5191,7 +5195,7 @@ def far_geo(kind, gx, gy, gzoom, out_dir, vfs_dir, lamp_region=None):
                     # (brfar: policy R, its decks' chains read airport ground outside the box; the rest: the area tag)
                     *((("rules", _ground_rules()),) if kind == "brfar" else
                       _airport_area(float(tile.frame.lat0), float(tile.frame.lon0), *tile.box)),
-                    *(_india_key(tile.frame, tile.box) if kind in ("bldfar", "bldpack", "bldsky") else ()))
+                    *(_india_key(tile.frame, tile.box) if kind in ("bldfar", "bldpack", "bldsky", "bldhz") else ()))
     frame_ll = (float(tile.frame.lat0), float(tile.frame.lon0))
     got = revisit.load(_s.cache_dir, kind, k)
     if got is not None:

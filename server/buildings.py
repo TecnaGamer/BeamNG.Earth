@@ -33,6 +33,7 @@ import osmyears
 import ships
 import staging
 import francehouses
+import indiahouses
 
 FLOOR_M = 3.0               # m per storey (residential)
 GROUND_FLOOR_SHOP_M = 4.2   # m, a shop's ground floor
@@ -159,7 +160,8 @@ MATERIALS = (FACADE, SHOP, OFFICE, ROOF_FLAT, ROOF_SLATE, ROOF_SHINGLE, SIDING, 
              STONE, MARBLE, BRICK_WALL, CONCRETE, SKY_WALL, LANDMARK_IRON, LANDMARK_STONE, LANDMARK_LAMP,
              LANDMARK_FLOODLIT, LANDMARK_DIAL) + francehouses.MATERIALS + (GLASSHOUSE, ROOF_TILES, LOBBY, ROOF_SLATE_ROUND,
                                                                   ROOF_SLATE_DARK, ROOF_WOOD, STONE_RUBBLE, CINDER,
-                                                                  SKY_WALL_DAY, ROOF_CORRUGATED)
+                                                                  SKY_WALL_DAY, ROOF_CORRUGATED) + indiahouses.MATERIALS
+# (indiahouses.MATERIALS last: no other country's material index moves, a cached pack keeps its numbers)
 LOOKS = {
     "bne_bridge_steel": (METALWALL, (0.50, 0.52, 0.54)),
     "bne_marble": (MARBLE, (1.0, 1.0, 1.0)),
@@ -717,7 +719,7 @@ class _Looks:
     def __getitem__(self, name):
         if name in LOOKS:
             mat, c = LOOKS[name]
-        elif name.startswith("bne_fr_house_") and "|c_" in name:
+        elif name.startswith(("bne_fr_house_", "bne_in_house_")) and "|c_" in name:
             mat, rgb = name.split("|c_", 1)
             c = tuple(float(v) for v in rgb.split("_"))
         elif "|p_" in name:                 # (paint_look's: the colour is its key)
@@ -942,7 +944,7 @@ class StorefrontHost(NamedTuple):
 class Spec:
     """What is built for one footprint (decided by plan())."""
     __slots__ = ("ring", "floors", "floor_h", "height", "roof", "roof_mat", "facade", "band", "shop", "plain", "min_h", "wall", "door", "windows", "front", "steeple", "stoop",
-                 "sign", "porch", "cls", "seed", "deck", "pitch", "portal", "gring", "ship", "fr_house", "across", "hi",
+                 "sign", "porch", "cls", "seed", "deck", "pitch", "portal", "gring", "ship", "fr_house", "in_house", "across", "hi",
                  "roof_h", "hf", "holes", "skel", "skel_cap", "tank", "street", "slope_dir", "ml", "eave", "pp",
                  "foot", "roof_of", "raised", "storefront", "retail_front", "retail_doors", "mall_cladding",
                  "mall_sign_parent")
@@ -1299,6 +1301,13 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
     nf = None if nf is None or not np.isfinite(nf) or nf <= 0 else int(round(nf))
     if _implausible_ml_height(h, nf, str(attrs.get("height_src") or "")):
         h = None            # (an ML height, the footprint's average, against the map's own floors: the floors)
+    in_guess = False
+    if h is not None and indiahouses.ON and str(attrs.get("height_src") or "") in ML_HEIGHT_SOURCES \
+            and indiahouses.in_box(lat, lon) and indiahouses.takes(ring, attrs, abs(area)) \
+            and not indiahouses.keeps_height(attrs, abs(area)) \
+            and indiahouses.in_india(*attrs.get("_in_location", (lat, lon))):
+        h = None            # (India: no machine-learned footprint height is a building's: 25 m on a town house; floors below)
+        in_guess = nf is None
     rh = attrs.get("roof_height")
     rh = float(rh) if rh is not None and np.isfinite(rh) else None
     if ((attrs.get("roof_shape") or "").lower() == "pyramidal" and h is not None and rh is not None
@@ -1423,6 +1432,7 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
     barn = cls in BARN_CLASSES or (shed and area >= 150 and cls not in ("garage", "garages", "carport", "roof", "shelter"))
     if barn:
         floor_h = 5.5 if area >= 150 else 3.5          # one tall storey; the gable above it
+    in_guess = in_guess or (h is None and nf is None)
     mapped_floors = nf is not None
     if h is None and nf is None:
         if shed:
@@ -1455,6 +1465,9 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
             nf = 2 + int(seed * 2)
         else:
             nf = 2 + int(seed * 3)
+    if in_guess and indiahouses.ON and indiahouses.in_box(lat, lon) and indiahouses.takes(ring, attrs, abs(area)) \
+            and indiahouses.in_india(*attrs.get("_in_location", (lat, lon))):
+        nf = indiahouses.cap_floors(nf, area, 2 * min(hl, hw))      # (India: a guessed storey count a house has)
     # (Overture writes half_hipped: OSM's half-hipped never matched, its 133 k roofs came out predicted; its saltbox is
     # mostly OSM's double / quadruple saltbox, a gambrel's or a mansard's look: research 2026-11-10)
     roof_given = ROOF_ALIASES.get((attrs.get("roof_shape") or "").lower(), (attrs.get("roof_shape") or "").lower())
@@ -1902,7 +1915,7 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
                 skel_cap=skel_cap, slope_dir=_slope_dir(roof, attrs.get("roof_direction")), eave=eave)
     if skel:
         spec.pitch = skel_pitch
-    return francehouses.adapt(spec, attrs, lat, lon)
+    return indiahouses.adapt(francehouses.adapt(spec, attrs, lat, lon), attrs, lat, lon, neighbours)
 
 
 _BLDMESH_V = 519             # earthfast's bldmesh (BldMesh and the bld_* pieces: the full Rust port's r2a19)
@@ -2377,7 +2390,7 @@ def drawn_ring(spec):
     ring = spec.ring
     if spec.roof != "flat" and spec.roof not in DOME_ROOFS and not getattr(spec, "hf", False):
         # (a dome stands on its own round drum; a heightfield roof on the outline itself)
-        if spec.fr_house:
+        if spec.fr_house or spec.in_house:
             import francehouse_mesh
             c, u, hl, hw = francehouse_mesh.model_box(ring)
         else:
@@ -3329,7 +3342,7 @@ def build_parts(specs_and_ground, lite=False, max_verts=MAX_MESH_VERTS, with_lod
     if not isinstance(specs_and_ground, (list, tuple)):
         specs_and_ground = list(specs_and_ground)
     prepared = None
-    if any(item[0].fr_house for item in specs_and_ground) and max_verts == MAX_MESH_VERTS:
+    if any(item[0].fr_house or item[0].in_house for item in specs_and_ground) and max_verts == MAX_MESH_VERTS:
         import francehouse_mesh
         prepared = francehouse_mesh.prepared_parts(specs_and_ground, lite, with_lod, max_verts)
     make_lod = with_lod and not lite
@@ -3633,6 +3646,10 @@ def build(specs_and_ground, lite=False):
             import francehouse_mesh
             francehouse_mesh.draw(m, spec, gmin, gmax, mat_idx, lite)
             continue
+        if spec.in_house:
+            import indiahouse_mesh
+            indiahouse_mesh.draw(m, spec, gmin, gmax, mat_idx, lite)
+            continue
         if spec.cls in BRIDGE_CLASSES:
             _steel_frame(m, spec, gmin, mat_idx[spec.facade if spec.facade in LOOKS else STEEL], lite)
             continue
@@ -3739,6 +3756,10 @@ def collision_mesh(specs_and_ground):
         if spec.fr_house:
             import francehouse_mesh
             francehouse_mesh.draw(m, spec, gmin, gmax, _Looks(spec.seed), collision=True)
+            continue
+        if spec.in_house:
+            import indiahouse_mesh
+            indiahouse_mesh.draw(m, spec, gmin, gmax, _Looks(spec.seed), collision=True)
             continue
         if spec.cls in BRIDGE_CLASSES:          # its legs (the decks run between them)
             _steel_frame(m, spec, gmin, tok, True, legs_only=True)
@@ -5470,7 +5491,9 @@ def _cut_items(items, cut, frame, x0, y0, elev):
         if not np.isfinite(gr).all():
             continue        # (keeps its outline: no ground read under the new one)
         spec, _g0, _g1 = items[k]
-        spec.ring = r
+        old_ring, spec.ring = spec.ring, r
+        if spec.in_house:   # (its party walls and roof fittings were fitted to the outline it had)
+            indiahouses.recut(spec, old_ring)
         if spec.holes:      # (a courtyard the cut reached is no longer one)
             from polygon import Path
             pth = Path(r)
@@ -5502,7 +5525,8 @@ def _split_passages(items, split, seg, half, frame, x0, y0, elev, count, drop):
             if failed[j]:
                 if tall:            # (crossed all over: the whole of it over the roads)
                     items[k] = (_spec_copy(spec, min_h=ROAD_CLEAR_PASSAGE_H, height=spec.height - ROAD_CLEAR_PASSAGE_H,
-                                           door=None, porch=False, stoop=None, sign=None), g0, g1)
+                                           door=None, porch=False, stoop=None, sign=None, in_house=None,
+                                           **indiahouses.stock_looks(spec)), g0, g1)   # (no raised Indian body: stock)
                     count(spec, "passage")
                 else:
                     count(spec, "kept")
@@ -5519,14 +5543,15 @@ def _split_passages(items, split, seg, half, frame, x0, y0, elev, count, drop):
                     continue
                 h = ROAD_CLEAR_PASSAGE_H if tall else spec.height
                 fl = max(1, int(round(h / max(spec.floor_h or FLOOR_M, 1.0))))
-                body.append((_spec_copy(spec, ring=p, gring=gp, height=h, roof="flat", holes=None, floors=fl,
+                body.append((_spec_copy(spec, **indiahouses.stock_looks(spec), ring=p, gring=gp, height=h, roof="flat",
+                                        holes=None, floors=fl,
                                         floor_h=h / fl, door=None, porch=False, stoop=None, sign=None, steeple=False,
-                                        tank=False, hf=False, skel=False, fr_house=False),
+                                        tank=False, hf=False, skel=False, fr_house=False, in_house=None),
                              float(gp.min()), g1 if tall else float(gp.max())))   # (tall: its top meets the part over)
             if tall:
                 items[k] = (_spec_copy(spec, min_h=ROAD_CLEAR_PASSAGE_H, height=spec.height - ROAD_CLEAR_PASSAGE_H,
                                        ring=ring if was_box else spec.ring, door=None, porch=False,
-                                       stoop=None, sign=None,
+                                       stoop=None, sign=None, in_house=None, **indiahouses.stock_looks(spec),
                                        floors=max(1, int(spec.floors or 1) - 1)), g0, g1)
                 count(spec, "passage")
             else:
@@ -6655,6 +6680,7 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
         from polygon import Path
         tank_paths = [Path(np.asarray(r, np.float64)) for r, _a in tanks]
     tank_used = set()
+    in_rings = in_cent = in_rad = None
     land_paths = None
     if industrial:
         from polygon import Path
@@ -6691,6 +6717,17 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
             at = dict(at, _fr_location=(hlat, hlon), _fr_altitude=float(np.nanmean(g_all[i0:i1])),
                       _fr_part=look is not None or mh > .5 or roof_of is not None, _fr_neighbours=int(sh),
                       _fr_residential=bool(house_res[k]) if house_res is not None else False)
+        if indiahouses.ON:
+            at = dict(at, _in_location=(float(la_all[i0:i1].mean()), float(lo_all[i0:i1].mean())),
+                      _in_part=look is not None or mh > .5 or roof_of is not None)
+            if sh and look is None and indiahouses.in_box(*at["_in_location"]):
+                # (the walls neighbours touch, from their rings: row houses' party walls)
+                if in_rings is None:
+                    in_rings = [np.asarray(r, np.float64)[:, :2] for r in rings]
+                    in_cent = np.array([r.mean(0) for r in in_rings])
+                    in_rad = np.array([float(dnp.hypot(*(r - r.mean(0)).T).max()) for r in in_rings])
+                near = np.flatnonzero(dnp.hypot(*(in_cent - in_cent[k]).T) < in_rad + in_rad[k] + 1.)
+                at["_in_edges"] = indiahouses.touched_edges(in_rings[k], [in_rings[j] for j in near if j != k])
         if k in retail and look is None and mh == 0 and not at.get("_land") and not dense:
             # One shop floor behind a parapet. Preserve the measured top when one is available.
             height = at.get("height")
@@ -6711,7 +6748,7 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
             spec, clat, clon, abs(_area2(ring)) / 2, era(at.get("_year")),
             floors=int(round(float(top_b) / FLOOR_M)) if top_part else None)
         if at.get("_holes") and ((spec.roof == "flat" and not spec.hf) or spec.skel) and spec.cls not in CANOPY_CLASSES \
-                and not spec.deck and not spec.fr_house and spec.cls != landmarks.LANDMARK:
+                and not spec.deck and not spec.fr_house and not spec.in_house and spec.cls != landmarks.LANDMARK:
             spec.holes = at["_holes"]
         spec.portal = bool(at.get("portal"))
         spec.foot = at.get("wall_foot")
@@ -7040,7 +7077,7 @@ def stoop_place(spec, edge, along, gmin, gmax, room):
     return (edge, along, landing, h / n) if landing >= STOOP_TREAD else None
 
 
-def doors(items, lines, x0, y0, drives=None, infer_fences=True, bands=None, drive_rings=()):
+def doors(items, lines, x0, y0, drives=None, infer_fences=True, bands=None, drive_rings=(), near=None, ground=None):
     """Prop rows (trees.lua rows, group "door") of a front door per house: on the wall whose middle is
     nearest a road and faces it, a row house's to one side, others' in the middle. lines: [(centreline
     (k, 2) in the anchor frame, half width[, class, urban])]. A building close to an urban main street gets
@@ -7052,6 +7089,7 @@ def doors(items, lines, x0, y0, drives=None, infer_fences=True, bands=None, driv
     infer_drives = drives is not None and standalonepaths.enabled()
     local_streets, service_lines = [], []
     segs, smain, shalf, sminor, scar = [], [], [], [], []
+    scls, surb, obst = [], [], None
     for ln in lines:
         pts, half = ln[0], ln[1]
         main = len(ln) > 3 and ln[3] and ln[2] in MAIN_STREET_CLASSES     # an urban main street
@@ -7066,6 +7104,8 @@ def doors(items, lines, x0, y0, drives=None, infer_fences=True, bands=None, driv
             smain.append(np.full(len(p) - 1, bool(main)))
             shalf.append(np.full(len(p) - 1, float(half)))
             sminor.append(np.full(len(p) - 1, len(ln) > 2 and ln[2] in BACK_ROAD_CLASSES))
+            scls.extend([str(ln[2]) if len(ln) > 2 else ""] * (len(p) - 1))
+            surb.extend([bool(len(ln) > 3 and ln[3])] * (len(p) - 1))
             scar.append(np.full(len(p) - 1, len(ln) < 3 or ln[2] in STAIR_ROAD_CLASSES))
     if not segs:
         return []
@@ -7078,6 +7118,19 @@ def doors(items, lines, x0, y0, drives=None, infer_fences=True, bands=None, driv
     fast.require(240, "nearest_segments")
     A, D = np.ascontiguousarray(A), np.ascontiguousarray(D)
     rows = []
+
+    seg_box = []                    # (_road_gap's, made when first asked)
+
+    def _road_gap(p, within):       # (each point's (n, 2) distance from the nearest road edge, inf where none is within
+        if not seg_box:             # `within` m of the points' box: indiahouses.Obstacles)
+            seg_box.extend((np.minimum(A, B) - SHALF[:, None], np.maximum(A, B) + SHALF[:, None]))
+        k = np.flatnonzero(((seg_box[0] <= p.max(0) + within) & (seg_box[1] >= p.min(0) - within)).all(1))
+        if not len(k):
+            return np.full(len(p), np.inf)
+        a, d = A[k], D[k]
+        t = np.clip(((p[:, None, :] - a) * d).sum(2) / L2[k], 0.0, 1.0)
+        v = a + t[:, :, None] * d - p[:, None, :]
+        return (dnp.hypot(v[:, :, 0], v[:, :, 1]) - SHALF[k]).min(1)
     others = [(spec, spec.ring + np.array([x0, y0])) for spec, _, _ in items if (spec.min_h or 0.0) <= 0.5]
     if infer_drives:
         footprints = _DriveIndex(others + [(None, ring) for ring in drive_rings])
@@ -7129,7 +7182,8 @@ def doors(items, lines, x0, y0, drives=None, infer_fences=True, bands=None, driv
             out = np.array([e[1], -e[0]]) / Le
             if float(dnp.dot(QK[i] - mid, out)) <= 0:
                 continue                                 # the wall faces away from that road
-            rank = (bool(SMINOR[k]) if storefront else False, bool(spec.retail_front and Le < 6), float(dk))
+            rank = (bool(SMINOR[k]) if storefront or spec.in_house else False,
+                    bool(spec.retail_front and Le < 6), float(dk))
             if best is None or rank < best[0]:
                 best = (rank, a, e / Le, Le, out, i, bool(SMAIN[k]) and dk < SHALF[k] + MAIN_STREET_SETBACK_M,
                         k)
@@ -7154,6 +7208,15 @@ def doors(items, lines, x0, y0, drives=None, infer_fences=True, bands=None, driv
             continue
         if no_door:
             continue
+        if spec.in_house and indiahouses.ON:
+            # an Indian house on a market street: a shop house (the road's class and built-up flag, the buildings round it)
+            if obst is None:
+                obst = indiahouses.Obstacles([r for _, r in others], _road_gap, near or ())
+            c0 = ring.mean(0)
+            density = obst.count_near(c0, indiahouses.DENSE_RADIUS_M)
+            if indiahouses.wants_shop(spec, scls[kseg], surb[kseg], float(DK[edge]), density):
+                indiahouses.make_shop(spec, edge)
+                continue
         if on_main and not spec.wall and spec.roof == "flat" and spec.cls not in CHURCH_CLASSES \
                 and spec.cls not in INSTITUTION_CLASSES \
                 and _hash01(spec.seed, "shop") < MAIN_STREET_SHOPS:
@@ -7168,12 +7231,12 @@ def doors(items, lines, x0, y0, drives=None, infer_fences=True, bands=None, driv
         if narrow and spec.band == BAND_BRICK and spec.roof == "flat" and _hash01(spec.seed, "stoop") < STOOP_SHARE:
             mid, reach = a + d * (Le / 2), Le / 2 + STOOP_LANDING + STOOP_MAX_STEPS * STOOP_TREAD + STOOP_W
             r = reach + SHALF + ROAD_CLEAR_TOL_M
-            near = np.flatnonzero(SCAR & (np.minimum(A[:, 0], B[:, 0]) - r <= mid[0]) & (np.maximum(A[:, 0], B[:, 0]) + r >= mid[0])
-                                  & (np.minimum(A[:, 1], B[:, 1]) - r <= mid[1]) & (np.maximum(A[:, 1], B[:, 1]) + r >= mid[1]))
-            if len(near):
+            close = np.flatnonzero(SCAR & (np.minimum(A[:, 0], B[:, 0]) - r <= mid[0]) & (np.maximum(A[:, 0], B[:, 0]) + r >= mid[0])
+                                   & (np.minimum(A[:, 1], B[:, 1]) - r <= mid[1]) & (np.maximum(A[:, 1], B[:, 1]) + r >= mid[1]))
+            if len(close):
                 spec.stoop = None
                 for g in (f, 1.0 - f, 0.5):
-                    room = _front_room(a, d, out, Le * g, A[near], D[near], L2[near], SHALF[near])
+                    room = _front_room(a, d, out, Le * g, A[close], D[close], L2[close], SHALF[close])
                     spec.stoop = stoop_place(spec, edge, Le * g, gmin, gmax, room)
                     if spec.stoop:
                         f = g
@@ -7181,8 +7244,14 @@ def doors(items, lines, x0, y0, drives=None, infer_fences=True, bands=None, driv
             else:
                 spec.stoop = (edge, Le * f)
         spec.door = (edge, Le * f)          # _walls leaves the ground floor's band plain there
-        stock_drive = drives is not None and spec.wall and Le >= 7.0
-        house_drive = (infer_drives and not stock_drive and spec.cls in {"house", "detached", "bungalow"}
+        if spec.in_house and indiahouses.ON:
+            # the front wall is the street's; a setback house gets its yard's trees, a kothi its centred door
+            rows.extend(indiahouses.front_yard(spec, a, d, Le, out, edge, float(DK[edge] - SHALF[kseg]), gmin, gmax,
+                                               obst, ground, ring.mean(0)))
+        # (an Indian house has its own yard and gate: no inferred driveway)
+        stock_drive = drives is not None and spec.wall and Le >= 7.0 and not spec.in_house
+        house_drive = (infer_drives and not stock_drive and not spec.in_house
+                       and spec.cls in {"house", "detached", "bungalow"}
                        and Le >= 7.0 and local_streets[kseg] and DK[edge] - SHALF[kseg] <= 14.)
         made_drive = False
         if stock_drive or house_drive:
@@ -7209,7 +7278,7 @@ def doors(items, lines, x0, y0, drives=None, infer_fences=True, bands=None, driv
         p = a + d * (Le * f) + out * DOOR_OUT_M
         gd = door_ground(spec, edge, Le * f, gmax) if spec.stoop else gmax     # a stoop's door: over its own ground
         base = gd + (STOOP_H if spec.stoop else 0.0) + (PORCH_DECK_M if has_porch(spec) else 0.0)   # (the deck / stoop)
-        if spec.fr_house:
+        if spec.fr_house or spec.in_house:
             continue                    # the regional model contains its own fitted front door
         rows.append([G_DOOR, round(float(p[0]), 2), round(float(p[1]), 2), round(base, 2),
                      round(math.degrees(dmath.atan2(d[1], d[0])) % 360.0, 1), 1.0, 2.2,
@@ -9081,7 +9150,7 @@ def pack_meshes(items, style=None):
         # and the dome's / gable's / skillion's rise came off the walls' height in plan(), so every sloped form needed
         # its own height rule (nine review rounds, each a new form 2-350 m off: mapped skillions, skeleton pyramids,
         # greenhouses, steeples ...): sloped, domed and steepled buildings keep the lite mesh, flat ones lose nothing.
-        return (s.cls != landmarks.LANDMARK and not s.fr_house and s.cls not in BRIDGE_CLASSES and s.cls != "ship"
+        return (s.cls != landmarks.LANDMARK and not s.fr_house and not s.in_house and s.cls not in BRIDGE_CLASSES and s.cls != "ship"
                 and s.cls not in CANOPY_CLASSES and s.cls != "toll_booth" and s.roof in (None, "flat")
                 and not s.steeple)
     sky = [it for it in items if boxy(it[0]) and (style == "sky" or int(it[0].floors or 0) > PACK_SKY_FLOORS)]
