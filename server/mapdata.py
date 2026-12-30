@@ -699,7 +699,7 @@ class MapData:
         import germanroads              # (Germany's surveyed road widths, lanes and surfaces, fetched on demand)
         germanroads.configure(cache_dir, self.fetcher)
         import nvdb_widths
-        self.nvdb_widths = nvdb_widths.Source(self) if nvdb_widths.ON else None
+        self.nvdb_widths = nvdb_widths.source(self)     # (Norway's surveyed widths, None while off: BNE_NVDB_WIDTHS)
         import roadz                    # (real road / deck / tunnel heights where a source has them: BNE_ROADZ)
         roadz.install(cache_dir, self.fetcher, self)
         self.lane_tags = railtags.LaneTags(cache_dir, self.fetcher) if railtags.LANES_ON else None   # (markings.py)
@@ -1210,6 +1210,10 @@ class MapData:
         if getattr(self, "nvdb_widths", None) is not None:
             import nvdb_widths
             v["nvdb_widths"] = nvdb_widths.identity()
+        import portals
+        rock = portals.rock_identity()          # (Norway's bare-rock mouths: keyed only while they are built)
+        if rock is not None:
+            v["norway_rock"] = rock
         if europewalks.enabled():               # (PR #505's European street edges: the same, keyed only while on)
             v["street_edges"] = europewalks.VERSION
         if levelways.ON:

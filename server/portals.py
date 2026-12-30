@@ -11,16 +11,20 @@ structure(): the mesh pieces of one mouth for roadmesh.tunnel.
 The ground is the tile's own (the graded ground the terrain shows); nothing here changes a tunnel's floor, sections
 or holes. BNE_PORTALS=0: the old portal face (one frame round the opening).
 """
+import functools
+import logging
 import os
 
 import numpy as np
 
 import fast
 import dnp
+import revisit
 
 ON = os.environ.get("BNE_PORTALS", "1") != "0"
-NORWAY_ROCK_ON = os.environ.get("BNE_NORWAY_ROCK_PORTALS", "off").strip().lower() in {"on", "1", "true", "yes"}
-NORWAY_ROCK_NATIVE = 683
+NORWAY_ROCK_ON = revisit.switch_on("BNE_NORWAY_ROCK_PORTALS")     # (off by default; PR #1622)
+NORWAY_ROCK_VERSION = 1     # (in the keys while on, rock_identity: bumped when its rule or look changes)
+NORWAY_ROCK_ABI = 1         # portal.rs' portal_style_no
 BARE_ROCK = 4
 # BNE_TUNNEL_ROAD_OVER (the Revamped roads setting, off by default): a road crossing over a mouth keeps its surface:
 # the headwall's top under each column a crossing road covers no higher than that road (fit's "cap", capped()), not a
@@ -236,6 +240,27 @@ def _through(lines, p, reach):
     return own
 
 
+@functools.lru_cache(maxsize=1)
+def _rock_kernel():
+    """Has the native module portal_style_no? Without it the option is left off, said once."""
+    try:
+        fast.require(0, "Norway's bare-rock tunnel mouths")
+        fast.require_abi("NORWAY_ROCK_ABI", NORWAY_ROCK_ABI, "Norway's bare-rock tunnel mouths")
+    except fast.NativeMissing as exc:
+        logging.getLogger("earthd.portals").error("BNE_NORWAY_ROCK_PORTALS is left off: %s", exc)
+        return False
+    return True
+
+
+def rock_identity():
+    """MapData.versions()' entry while Norway's bare-rock mouths are built (their rule and the border data that says
+    where Norway is), else None."""
+    if not NORWAY_ROCK_ON or not _rock_kernel():
+        return None
+    import countrybounds
+    return NORWAY_ROCK_VERSION, countrybounds.signature()
+
+
 def _norway_style(st, frame, chunk, end, cap, th, rise, near_cover):
     e = int(end["at"] != 0)
     if (st != 2 or frame is None or cap is not None
@@ -245,8 +270,10 @@ def _norway_style(st, frame, chunk, end, cap, th, rise, near_cover):
     lat, lon, _ = frame.enu_to_geodetic(*end["p"], 0.0)
     if 57 <= lat <= 72 and 3 <= lon <= 33:
         import countrybounds
-        if countrybounds.bundled().at(lat, lon) == "NO":
-            fast.require(NORWAY_ROCK_NATIVE, "Norway bare-rock portal style")
+        border = countrybounds.bundled()
+        if isinstance(border, countrybounds.Absent):    # (not there yet: the usual mouth, in a build not kept)
+            revisit.fault(here=True)
+        elif border.at(lat, lon) == "NO" and _rock_kernel():
             return int(fast._ef.portal_style_no(st, th, rise, near_cover, float(chunk.get("tunnel_len", 0.0))))
     return st
 
@@ -443,9 +470,14 @@ def fit(roads, tunnels, cells, chunks, parts):
                 if st2 != st:
                     st = st2
                     fxs, lface, lcap = with_lanes(st)
-            face, cap = lface, lcap
             if NORWAY_ROCK_ON and th >= roadmesh.TUNNEL_H - 0.05:
-                st = _norway_style(st, getattr(tunnels, "frame", None), c, en, cap, th, rise, float(rows[0][nx // 2] - zf))
+                rock = _norway_style(st, getattr(tunnels, "frame", None), c, en, lcap, th, rise,
+                                     float(rows[0][nx // 2] - zf))
+                if rock != st:      # (its wall stands at the mouth, not back at the hill's face: the lanes over it there)
+                    at_mouth = with_lanes(rock) if en["lane"] else (fxs, lface, lcap)
+                    if at_mouth[2] is None:     # (a lane over the mouth keeps the usual look, as a road's cap does)
+                        st, (fxs, lface, lcap) = rock, at_mouth
+            face, cap = lface, lcap
             r2 = lambda v: [round(float(x), 2) for x in v]      # noqa: E731
             fits.append({"st": st, "fx": r2(fxs), "fg": r2(face), "ws": list(WING_S),
                          "wl": r2(wl) if en["wing_ok"][0] else None, "wr": r2(wr) if en["wing_ok"][1] else None,

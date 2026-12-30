@@ -17,9 +17,9 @@ import revisit
 import staging
 
 
-ON = os.environ.get("BNE_NVDB_WIDTHS", "off").lower() in {"on", "1", "true", "yes"}
+ON = revisit.switch_on("BNE_NVDB_WIDTHS")
 VERSION = "nvdb-widths-v1"
-NATIVE = 683
+ABI = 1             # nvdb_widths.rs' NVDB_WIDTHS_ABI
 API = "https://nvdbapiles.atlas.vegvesen.no/vegobjekter/api/v4/vegobjekter/"
 HEADERS = {"X-Client": "BeamNG.Earth", "Accept": "application/json"}
 WIDTH_TYPES = (838, 583)
@@ -27,12 +27,52 @@ TUNNEL_TYPES = (67, 69, 581)
 MAX_PAGES = 12
 MAX_BYTES = 4 * 1024 * 1024
 TTL_S = 14 * 86400
-EPOCH = int(time.time() // TTL_S)
+PERIOD_ENV = "BNE_NVDB_WIDTHS_PERIOD"
+RETRY_S = 60.0      # a cell whose survey could not be read is asked again after this
 log = logging.getLogger("earthd.nvdb_widths")
 
 
+def _period():
+    """The fortnight whose answers this run uses. The server's, handed to its workers (PERIOD_ENV): one started after a
+    fortnight's end would otherwise key and read other answers than the rest."""
+    now = int(time.time() // TTL_S)
+    if not ON:
+        return now
+    try:
+        got = int(os.environ.get(PERIOD_ENV, ""))
+    except ValueError:
+        got = now
+    if got not in (now - 1, now):
+        got = now
+    os.environ[PERIOD_ENV] = str(got)
+    return got
+
+
+EPOCH = _period()
+
+
 def identity():
+    """MapData.versions()' entry while the widths are used: the rules, the fortnight of the answers (each cell's are
+    kept by it, Source._index) and the border data."""
     return VERSION, EPOCH, countrybounds.signature()
+
+
+def require(what):
+    fast.require(0, what)
+    fast.require_abi("NVDB_WIDTHS_ABI", ABI, what)
+
+
+def source(md):
+    """The survey for map data md, or None: switched off, or a native module without the kernels (said once; the
+    server runs without the option, and MapData.versions() then has no entry of it)."""
+    if not ON:
+        return None
+    try:
+        require("NVDB paved road widths (BNE_NVDB_WIDTHS)")
+    except fast.NativeMissing as exc:
+        log.error("BNE_NVDB_WIDTHS is left off: %s", exc)
+        return None
+    return Source(md)
 
 
 def fetch_pages(fetcher, kind, bounds, decode):
@@ -75,16 +115,17 @@ class Source:
         self.cache = Path(md.cache_dir)
         self.fetcher = md.fetcher
         self.index = lru_cache(maxsize=48)(self._index)
+        self.failed = {}            # key: (monotonic s) not asked before
 
     def _index(self, key):
-        fast.require(NATIVE, "NVDB paved road widths")
         lat, lon = key.center()
         west, south, east, north = key.bounds()
         bounds = west - .0004, south - .00012, east + .0004, north + .00012
         index = fast._ef.NvdbWidthIndex(lon, lat)
         root = self.cache / "nvdb_widths" / VERSION
         for kind in WIDTH_TYPES:
-            path = root / f"{key.z}_{key.x}_{key.y}_{kind}.zip"
+            # (by the fortnight in the keys: an answer is never read under another one's)
+            path = root / f"{key.z}_{key.x}_{key.y}_{kind}.{EPOCH}.zip"
             historical = kind == 583
 
             def decode(body):
@@ -92,8 +133,7 @@ class Source:
 
             pages = ()
             try:
-                if int(path.stat().st_mtime // TTL_S) >= EPOCH:
-                    pages = _read_pages(path)
+                pages = _read_pages(path)
             except (OSError, ValueError, zipfile.BadZipFile):
                 pass
             if pages:
@@ -108,12 +148,16 @@ class Source:
         return index
 
     def widths(self, key, lines):
-        try:
-            return self.index(key).widths(lines)
-        except (OSError, ValueError) as exc:
-            log.debug("NVDB widths %s: %s", key, exc)
-            revisit.fault(here=True)
-            return [None] * len(lines)
+        """Per line its surveyed width or None. A survey that could not be read is a fault: nothing built without it
+        is kept."""
+        if time.monotonic() >= self.failed.get(key, 0.0):
+            try:
+                return self.index(key).widths(lines)
+            except (OSError, ValueError) as exc:
+                log.debug("NVDB widths %s: %s", key, exc)
+                self.failed[key] = time.monotonic() + RETRY_S
+        revisit.fault(here=True)
+        return [None] * len(lines)
 
 
 def adjust_specs(feats, specs):

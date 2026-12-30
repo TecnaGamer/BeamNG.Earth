@@ -23,7 +23,7 @@ def main():
     if not (57 <= args.lat <= 72 and 3 <= args.lon <= 33):
         parser.error("enter a tunnel location in Norway")
 
-    fast.require(nvdb_widths.NATIVE, "NVDB tunnel input prefetch")
+    nvdb_widths.require("NVDB tunnel input prefetch")
     fetcher = netfetch.Fetcher()
     regionaldata.configure(str(args.cache_dir), fetcher)
     if countrybounds.bundled().at(args.lat, args.lon) != "NO":

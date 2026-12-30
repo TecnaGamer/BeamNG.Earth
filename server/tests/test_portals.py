@@ -380,6 +380,25 @@ class NorwegianBareRock(unittest.TestCase):
         for change in ({"uw_cover": True}, {"cap_m": (7.0, None)}):
             self.assertEqual(self.fitted("NO", True, **change)["fit"][0]["st"], 2)
 
+    def test_unknown_border_is_a_fault_with_the_usual_mouth(self):
+        import countrybounds
+        import revisit
+        end = {"at": 0, "sides": (9.0, 9.0), "p": (0.0, 0.0)}
+        frame = Mock()
+        frame.enu_to_geodetic.return_value = (60.3, 12.0, 0.0)
+        before = revisit.thread_faults()
+        with patch.object(countrybounds, "bundled", return_value=countrybounds.Absent()):
+            self.assertEqual(portals._norway_style(2, frame, {}, end, None, 6.5, 12.0, 9.0), 2)
+        self.assertGreater(revisit.thread_faults(), before)
+
+    def test_an_older_module_leaves_the_usual_mouth(self):
+        portals._rock_kernel.cache_clear()
+        self.addCleanup(portals._rock_kernel.cache_clear)
+        old = SimpleNamespace(**{n: getattr(portals.fast._ef, n) for n in dir(portals.fast._ef)
+                                 if not n.startswith("__") and n not in ("NORWAY_ROCK_ABI", "portal_style_no")})
+        with patch.object(portals.fast, "_ef", old), self.assertLogs("earthd.portals", "ERROR"):
+            self.assertEqual(self.fitted("NO", True)["fit"][0]["st"], 2)
+
     @unittest.skipUnless(hasattr(portals.fast._ef, "portal_style_no"), "build earthfast with Norway rock portals")
     def test_compact_rock_face_preserves_the_aperture(self):
         base, rock = (self.fitted("NO", mode) for mode in (False, True))

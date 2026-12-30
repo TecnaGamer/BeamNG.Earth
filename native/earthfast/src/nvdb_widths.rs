@@ -228,6 +228,7 @@ impl NvdbWidthIndex {
 }
 
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add("NVDB_WIDTHS_ABI", 1)?;           // (this module's interface: nvdb_widths.ABI)
     m.add_function(wrap_pyfunction!(nvdb_geometry_page_start, m)?)?;
     m.add_class::<NvdbWidthIndex>()
 }
