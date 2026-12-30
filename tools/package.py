@@ -36,7 +36,8 @@ TOOLS = ["tools/reports.py", "tools/sketchfab_assets.py"]  # no stored credentia
 # The licence texts of what a download holds (CREDITS.md names them): the whole folder, and those kept beside their source.
 LICENCES = "docs/licenses"
 LICENCE_FILES = ["tools/fonts/DejaVu-LICENSE.txt", "tools/fonts/Roadgeek-LICENSE.txt", "tools/fonts/D-DIN-OFL.txt",
-                 "tools/fonts/de_autobahn/SOURCE.md", "native/radio/src/unicode_data.LICENSE"]
+                 "tools/fonts/de_autobahn/SOURCE.md", "native/radio/src/unicode_data.LICENSE",
+                 "native/o3i/vendor/LICENSE"]
 SKIP_DIRS = {"__pycache__", "tests", ".git", "backups", "probes", "research", ".venv", "dist"}
 SKIP_EXT = {".pyc", ".pyo", ".log", ".swp"}
 EXECUTABLE = {"run_server.sh", "install.py", "start.py"}
