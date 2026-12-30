@@ -1,18 +1,15 @@
 //! Land cover along road centrelines and beside them. Evaluate a layer in
 //! one batch, before Swedish, ring and divided carriageway corrections.
 use super::{
-    levels::{endpoint, np_sum, Point, Ring},
+    levels::{np_sum, Point, Ring},
     surfaces::Kind,
 };
 
-const SAMPLE_M: f64 = 20.;
-const BESIDE_M: f64 = 30.;
-const HIGHWAY_M: f64 = 90.;
-const FRONTAGE_M: f64 = 9.;
-const URBAN_SHARE: f64 = 0.5;
-const BOTH_SHARE: f64 = 0.1;
-const REGIONAL_SHARE: f64 = 0.2;
-const LAT_M: f64 = 110540.;
+// The Python server's own test.
+#[rustfmt::skip]
+#[path = "../../../../earthfast/src/specs/town.rs"]
+mod town;
+use town::{Probes, Town};
 
 #[derive(Clone, Copy)]
 pub struct Road<'a> {
@@ -48,6 +45,22 @@ impl Default for Settings {
     }
 }
 
+impl Settings {
+    /// The constants of roads.py.
+    fn town(self) -> Town {
+        Town {
+            sample_m: 20.,
+            share: 0.5,
+            beside_m: 30.,
+            highway_m: 90.,
+            beside_share: self.beside_share,
+            both_share: 0.1,
+            street_share: 0.2,
+            edge_m: 9.,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Vote {
     pub urban: bool,
@@ -62,149 +75,22 @@ pub struct Vote {
 /// Points are longitude, latitude. Return one built-up flag per point.
 pub type Cover<'a> = dyn FnMut(&[Point]) -> Result<Vec<bool>, &'static str> + 'a;
 
-fn scale(lat: f64) -> f64 {
-    111320. * libm::cos(lat.to_radians())
-}
-
-/// Append equally spaced samples, advancing a single cursor over the
-/// original road. Interpolation reuses the level cut's exact-hit rules.
-fn sample(line: Ring<'_>, dist: &mut Vec<f64>, out: &mut Vec<Point>) -> Result<(), &'static str> {
-    if line.len() < 2 {
-        out.extend_from_slice(line);
-        return Ok(());
-    }
-    let (mut min, mut max) = (line[0][1], line[0][1]);
-    for &[_x, y] in line {
-        min = min.min(y);
-        max = max.max(y);
-    }
-    let sx = scale(0.5 * (min + max));
-    dist.clear();
-    dist.push(0.);
-    let mut length = 0.;
-    for pair in line.windows(2) {
-        let dx = (pair[1][0] - pair[0][0]) * sx;
-        let dy = (pair[1][1] - pair[0][1]) * LAT_M;
-        length += (dx * dx + dy * dy).sqrt();
-        dist.push(length);
-    }
-    if length < 1e-8 {
-        out.push(line[0]);
-        return Ok(());
-    }
-    let intervals = ((length / SAMPLE_M).ceil() as usize).max(1);
-    let count = intervals
-        .checked_add(1)
-        .ok_or("road sample count overflow")?;
-    out.try_reserve(count)
-        .map_err(|_| "road samples too large")?;
-    let spacing = length / intervals as f64;
-    let mut upper = 0;
-    for j in 0..count {
-        let s = if j == intervals {
-            length
-        } else {
-            j as f64 * spacing
-        };
-        while upper < line.len() && dist[upper] <= s {
-            upper += 1;
-        }
-        out.push(endpoint(line, dist, s, upper));
-    }
-    Ok(())
-}
-
-/// All centres first, then left, right and optional left/right frontage.
-/// Both reaches use the same unit normal. Keep the multiplication before
-/// the subtraction to preserve the reference's projected tangents.
-fn beside(
-    points: &mut [Point],
-    n: usize,
-    start: usize,
-    count: usize,
-    reach: f64,
-    scratch: &mut Vec<f64>,
-) {
-    let end = start + count;
-    if count == 1 {
-        for i in (start + n..points.len()).step_by(n) {
-            points[i] = points[start];
-        }
-        return;
-    }
-    scratch.clear();
-    scratch.extend(points[start..end].iter().map(|p| p[1]));
-    let sx = scale(np_sum(scratch) / count as f64);
-    let european = points.len() > 3 * n;
-    for i in start..end {
-        let prev = points[if i == start { i } else { i - 1 }];
-        let next = points[(i + 1).min(end - 1)];
-        let factor = if i == start || i + 1 == end { 1. } else { 0.5 };
-        let dx = (next[0] * sx - prev[0] * sx) * factor;
-        let dy = (next[1] * LAT_M - prev[1] * LAT_M) * factor;
-        let h = libm::hypot(dx, dy);
-        let h = if h < 1e-9 { 1e-9 } else { h };
-        let normal = [-dy / h, dx / h];
-        let [x, y] = points[i];
-        let mut put = |channel: usize, d: f64| {
-            let ox = normal[0] * d / sx;
-            let oy = normal[1] * d / LAT_M;
-            points[i + channel * n] = [x + ox, y + oy];
-            points[i + (channel + 1) * n] = [x - ox, y - oy];
-        };
-        put(1, reach);
-        if european {
-            put(3, FRONTAGE_M);
+impl Road<'_> {
+    /// town: None for a road without samples.
+    fn vote(self, town: Option<town::Vote>) -> Vote {
+        let urban = town.is_some_and(|t| t.urban);
+        let street = town.is_some_and(|t| t.street) && self.class != "service";
+        Vote {
+            urban,
+            kind: if self.eligible && self.regional && !urban && !street {
+                Kind::Gravel
+            } else {
+                self.kind
+            },
+            developed_both: town.is_none_or(|t| t.both),
+            frontage: town.and_then(|t| t.edge),
         }
     }
-}
-
-fn classify(
-    road: Road<'_>,
-    settings: Settings,
-    flags: &[bool],
-    n: usize,
-    start: usize,
-    count: usize,
-) -> Vote {
-    let mut vote = Vote {
-        urban: false,
-        kind: road.kind,
-        developed_both: true,
-        frontage: None,
-    };
-    if !road.eligible {
-        return vote;
-    }
-    let mut street = false;
-    if count != 0 {
-        let mut centre = 0;
-        let mut either = 0;
-        let mut both = 0;
-        for i in start..start + count {
-            let (left, right) = (flags[n + i], flags[2 * n + i]);
-            centre += usize::from(flags[i]);
-            either += usize::from(left || right);
-            both += usize::from(left && right);
-        }
-        let fraction = |k: usize| k as f64 / count as f64;
-        let by = fraction(either);
-        vote.developed_both = fraction(both) >= BOTH_SHARE;
-        vote.urban = fraction(centre) >= URBAN_SHARE
-            && by >= settings.beside_share
-            && (!road.highway() || vote.developed_both);
-        street = road.class != "service" && by >= REGIONAL_SHARE;
-        if settings.european {
-            vote.frontage = Some([3, 4].map(|channel| {
-                let k = channel * n + start;
-                fraction(flags[k..k + count].iter().filter(|&&b| b).count())
-            }));
-        }
-    }
-    if road.regional && !vote.urban && !street {
-        vote.kind = Kind::Gravel;
-    }
-    vote
 }
 
 pub fn resolve(
@@ -212,58 +98,48 @@ pub fn resolve(
     settings: Settings,
     cover: Option<&mut Cover<'_>>,
 ) -> Result<Vec<Vote>, &'static str> {
-    let mut points = Vec::new();
-    let mut scratch = Vec::new();
-    let mut counts = Vec::with_capacity(roads.len());
-    for &road in roads {
-        let start = points.len();
-        if cover.is_some() && road.eligible && matches!(road.kind, Kind::Paved | Kind::Cobble) {
-            sample(road.points, &mut scratch, &mut points)?;
-        }
-        counts.push(points.len() - start);
-    }
-    let n = points.len();
-    let flags = if let Some(read) = cover.filter(|_| n > 0) {
-        let size = n
-            .checked_mul(if settings.european { 5 } else { 3 })
-            .ok_or("road probe count overflow")?;
-        points
-            .try_reserve_exact(size - n)
-            .map_err(|_| "road probes too large")?;
-        points.resize(size, [0.; 2]);
-        let mut start = 0;
-        for (&road, &count) in roads.iter().zip(&counts) {
-            if count > 0 {
-                let reach = if road.highway() { HIGHWAY_M } else { BESIDE_M };
-                beside(&mut points, n, start, count, reach, &mut scratch);
-                start += count;
-            }
-        }
-        drop(scratch);
-        let flags = read(&points)?;
-        if flags.len() != size {
-            return Err("expected one cover value per probe");
-        }
-        flags
-    } else {
-        Vec::new()
+    let asked = |r: &Road<'_>| {
+        r.eligible && matches!(r.kind, Kind::Paved | Kind::Cobble) && !r.points.is_empty()
     };
-    drop(points);
-    let mut start = 0;
+    let Some(read) = cover.filter(|_| roads.iter().any(asked)) else {
+        return Ok(roads.iter().map(|r| r.vote(None)).collect());
+    };
+    let town = settings.town();
+    let mut probes = Probes::default();
+    for r in roads.iter().filter(|r| asked(r)) {
+        probes.road(&town, r.points, r.highway())?;
+    }
+    probes.sides(&town, settings.european)?;
+    let flags = read(&probes.points)?;
+    let mut votes = probes.votes(&town, &flags)?;
     Ok(roads
         .iter()
-        .zip(counts)
-        .map(|(&road, count)| {
-            let vote = classify(road, settings, &flags, n, start, count);
-            start += count;
-            vote
-        })
+        .map(|r| r.vote(if asked(r) { votes.next() } else { None }))
         .collect())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const LAT_M: f64 = 110540.;
+
+    fn classify(
+        road: Road<'_>,
+        settings: Settings,
+        flags: &[bool],
+        n: usize,
+        start: usize,
+        count: usize,
+    ) -> Vote {
+        let town = settings.town();
+        road.vote(Some(town.vote(
+            flags,
+            n,
+            start..start + count,
+            road.highway(),
+        )))
+    }
 
     fn road<'a>(class: &'a str, points: Ring<'a>) -> Road<'a> {
         Road {

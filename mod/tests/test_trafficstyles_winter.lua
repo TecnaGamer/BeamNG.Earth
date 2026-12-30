@@ -37,7 +37,7 @@ end
 check('speed: the less grip the slower, at least half', down)
 check('plan: under the real friction, reckless closest to it', W.plan('calm', 0.4) < W.plan('normal', 0.4)
   and W.plan('normal', 0.4) < W.plan('reckless', 0.4) and W.plan('reckless', 0.4) < 0.4 * W.DRY)
-check('aggression: held, never raised', W.aggression('reckless', 0.7, 0.4) == 0.45 and W.aggression('calm', 0.2, 0.4) == 0.2)
+check('aggression: held, never raised', W.aggression('reckless', 0.7, 0.4) == W.AGGRESSION.reckless and W.aggression('calm', 0.2, 0.4) == 0.2)
 check('braking: no more than the grip gives', W.accel('normal', 2.4, 0.2) < 0.2 * W.DRY * 9.81 and W.accel('calm', 1, 0.8) == 1)
 
 -- slowing in time with that braking
@@ -49,8 +49,14 @@ check('lookDist: slippery: farther', S.lookDist(20, 0.8) > S.lookDist(20) and S.
 local function spot(t) local s = { x = 100, y = 0, z = 0, ux = 1, uy = 0, hl = 10, hw = 2, fs = 0.3 } for k, v in pairs(t or {}) do s[k] = v end return s end
 local f, d = W.spotAhead({ spot() }, 0, 0, 0, 1, 0, 200)
 check('spot: ahead, to its start', f == W.SPOT_BAD_SLOW and near(d, 90), d)
-check('spot: a mild one', W.spotAhead({ spot({ fs = 0.7 }) }, 0, 0, 0, 1, 0, 200) == W.SPOT_SLOW)
-check('spot: grippy enough: none', W.spotAhead({ spot({ fs = 0.95 }) }, 0, 0, 0, 1, 0, 200) == nil)
+check('spot: a mild one', W.spotAhead({ spot({ fs = 0.5 }) }, 0, 0, 0, 1, 0, 200) == W.SPOT_SLOW)
+check('spot: grippy enough: none', W.spotAhead({ spot({ fs = 0.7 }) }, 0, 0, 0, 1, 0, 200) == nil)
+check('spot: reckless: only the worst', W.spotAhead({ spot({ fs = 0.5 }) }, 0, 0, 0, 1, 0, 200, true) == nil
+  and W.spotAhead({ spot() }, 0, 0, 0, 1, 0, 200, true) == 1)
+check('spot cap: reckless: sheds no speed', near(W.spotCap(40, 1, 0, 2, 47, true), 47) and near(W.spotCap(40, 1, 0, 2, 30, true), 40))
+check('spot cap: got into its way late: lifted off for, not braked', near(W.spotCap(25, 0.82, 0, 2, 25), 25 - W.SPOT_LIFT_MS))
+check('spot cap: a share off, gently from afar', near(W.spotCap(20, 0.9, 0), 18) and W.spotCap(20, 0.9, 100, 2) > 20
+  and W.spotCap(5, 0.5, 0) == W.SPOT_MIN_MS)
 check('spot: on it', select(2, W.spotAhead({ spot() }, 95, 0, 0, 1, 0, 200)) == 0)
 check('spot: passed', W.spotAhead({ spot() }, 115, 0, 0, 1, 0, 200) == nil)
 check('spot: out of reach', W.spotAhead({ spot() }, 0, 0, 0, 1, 0, 50) == nil)

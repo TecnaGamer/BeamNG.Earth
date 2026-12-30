@@ -46,14 +46,15 @@ pub fn block_coordinates<'py>(
     let (xs, ys) = (xs.as_array(), ys.as_array());
     let (lat, lon) = py.detach(|| {
         // (each sample from its own lattice point, over par's threads: the same bits on any number)
-        let w = xs.len();
-        let v = crate::par::map(ys.len() * w, |i| {
-            let (a, b, _) = crate::e2g_one(xs[i % w], ys[i / w], 0., &o, &r);
-            (a, b)
+        let shape = (ys.len(), xs.len());
+        let mut lat = Array2::zeros(shape);
+        let mut lon = Array2::zeros(shape);
+        paired_rows(&mut lat, &mut lon, xs.len() * ys.len(), |y, la, lo| {
+            for x in 0..xs.len() {
+                (la[x], lo[x], _) = crate::e2g_one(xs[x], ys[y], 0., &o, &r);
+            }
         });
-        let (la, lo): (Vec<f64>, Vec<f64>) = v.into_iter().unzip();
-        (Array2::from_shape_vec((ys.len(), w), la).expect("rows x cols"),
-         Array2::from_shape_vec((ys.len(), w), lo).expect("rows x cols"))
+        (lat, lon)
     });
     Ok((lat.into_pyarray(py), lon.into_pyarray(py)))
 }
@@ -78,11 +79,15 @@ pub fn block_up<'py>(
         .detach(|| {
             // (each sample from its own position and elevation, over par's threads: the same bits on any number)
             let (h, w) = lat.dim();
-            let v = crate::par::map(h * w, |k| {
-                let i = (k / w.max(1), k % w.max(1));
-                crate::g2e_one(lat[i], lon[i], elev[i], &o, &r).2
+            let mut values = vec![0.; h * w];
+            let threads = crate::par::threads_for(h * w, crate::par::MAP_ITEMS_PER_THREAD);
+            crate::par::rows(&mut values, w, threads, |y, row| {
+                for (x, value) in row.iter_mut().enumerate() {
+                    let i = [y, x];
+                    *value = crate::g2e_one(lat[i], lon[i], elev[i], &o, &r).2;
+                }
             });
-            Array2::from_shape_vec((h, w), v).expect("rows x cols")
+            Array2::from_shape_vec((h, w), values).expect("rows x cols")
         })
         .into_pyarray(py))
 }

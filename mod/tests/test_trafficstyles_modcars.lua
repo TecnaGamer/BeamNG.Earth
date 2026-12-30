@@ -125,11 +125,11 @@ local function geared(code)
   return loaded, armed
 end
 local ld, ar = geared(MC.SOFT_LAUNCH)
-check('gear, warm engine: loaded once with the launch wrapper', #ld == 2 and ld[1] == 'beamngEarth_trafficstyles_launchGear'
-  and ld[2] == 'beamngEarth_trafficstyles_warmEngine', #ld)
+check('gear, warm engine: loaded once with the launch wrapper', #ld == 3 and ld[1] == 'beamngEarth_trafficstyles_launchGear'
+  and ld[2] == 'beamngEarth_trafficstyles_warmEngine' and ld[3] == 'beamngEarth_trafficstyles_topSpeed', #ld)
 check('gear: armed by each push with its time (0.5 at least)', #ar == 2 and ar[1] == 0.5 and ar[2] == 0.8)
 local ld2, ar2 = geared(MC.NO_LAUNCH)
-check('gear: a mod car too', #ld2 == 2 and #ar2 == 2)
+check('gear: a mod car too', #ld2 == 3 and #ar2 == 2)
 local _, n0b = capped(MC.SOFT_LAUNCH, 0)
 check('gear: no push (cap 0), still nothing pushed', n0b == 0)
 
@@ -172,6 +172,38 @@ do
     and env2.thrusters.applyVelocity == orig)
   assert(load(MC.UNPATCH, 'w', 't', env2))()
   check('unpatched twice: harmless', env2.thrusters.applyVelocity == orig)
+end
+
+-- hwTraffic's semis: only what the installed mod has, roads for them, the push, the tail
+do
+  local files = {}
+  local function has(p) return files[p] end
+  check('semi: none without hwTraffic', MC.semiConfig(has) == nil and MC.semiConfig(function() error('fs') end) == nil)
+  files['/vehicles/us_semi/hwt_articulated.pc'], files['/vehicles/us_semi/hwt_articulated_dv.pc'] = true, true
+  check('semi: the plain one while the dry van meshes are not made', MC.semiConfig(has) == 'hwt_articulated')
+  files['/vehicles/us_semi/hwt_dryvan.dae'] = true
+  check('semi: the dry van one once they are', MC.semiConfig(has) == 'hwt_articulated_dv')
+  check('semi roads', MC.semiRoad({ speedLimit = 27.8, lanes = '-+' }) and MC.semiRoad({ speedLimit = 16.7, lanes = '-+' })
+    and MC.semiRoad({ speedLimit = 13.9, oneWay = true, lanes = '++' }) and not MC.semiRoad({ speedLimit = 13.9, lanes = '--++' })
+    and not MC.semiRoad({ speedLimit = 5.6, oneWay = true, lanes = '+' }) and not MC.semiRoad(nil))
+  local function r0() return 0 end
+  check('next kind', MC.nextKind(0, 3, 0, 2, r0) == 'semi' and MC.nextKind(0, 3, 1, 2, r0) == 'car' and MC.nextKind(3, 3, 1, 2, r0) == 'semi'
+    and MC.nextKind(2, 3, 2, 2, r0) == 'car' and MC.nextKind(3, 3, 2, 2, r0) == nil and MC.nextKind(0, 0, 0, 2, r0) == 'semi'
+    and MC.nextKind(0, 3, 0, 0, r0) == 'car')
+  check('push: a semi to 80, a mod car to 50, their code', MC.pushMax({ semi = true }) == 22 and MC.pushMax({}) == 14 and MC.pushMax(true) == 14
+    and MC.launchCode({ semi = true }) == MC.SEMI_LAUNCH and MC.launchCode({}) == MC.NO_LAUNCH and MC.launchCode(nil) == MC.SOFT_LAUNCH)
+  local got
+  local env = setmetatable({ thrusters = { applyVelocity = function(v, dt) got = { v.x, dt } end } }, { __index = _G })
+  assert((loadstring or load)(MC.SEMI_LAUNCH, 'semi', 't', env))
+  local fn = loadstring and loadstring(MC.SEMI_LAUNCH) or load(MC.SEMI_LAUNCH, 's', 't', env)
+  if setfenv then setfenv(fn, env) end
+  fn()
+  local V = {}
+  V.__index = { length = function(s) return math.abs(s.x) end }
+  V.__mul = function(a, k) return setmetatable({ x = a.x * k }, V) end
+  env.thrusters.applyVelocity(setmetatable({ x = 30 }, V))
+  check('push: spread over 1.5 s, at 22 m/s', got and math.abs(got[1] - 22) < 1e-6 and got[2] == 1.5, got and got[1] .. ' ' .. tostring(got[2]))
+  check('tail: a semi only', MC.tail('us_semi', 21) == 18.5 and MC.tail('us_semi', 8) == 0 and MC.tail('citybus', 18) == 0 and MC.tail('us_semi', nil) == 0)
 end
 
 print(string.format('%d passed, %d failed', passed, failed))

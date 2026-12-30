@@ -607,8 +607,9 @@ def fill_bright(rgb, hole, res, far=None, ice=True):
     of each texel): the others (the open sea past a coast, dark water) as they were. res: metres per texel; far: this
     same pair of a coarser zoom, enlarged to rgb's size, where the open sea is wider than rgb shows (SEA_MAX);
     ice: the sea there can have ice on it (ICE_LAT). Display only: nothing but the map's picture uses it."""
-    fast.require(563, "the map's hole fill")
-    ys, xs, root = fast._ef.seam_components(hole, lambda: None)
+    fast.require(742, "the map's hole fill")
+    fast.require_abi("COLOUR_BATCH_ABI", 1, "the map's hole fill")
+    ys, xs, root = fast._ef.seam_components(hole)
     lab = np.full(hole.shape, -1, np.int64)
     lab[ys, xs] = root
     bright, red = (rgb.min(axis=2) >= BRIGHT_MIN) | (rgb[..., 0] >= BRIGHT_RED), rgb[..., 0] >= DARK_RED

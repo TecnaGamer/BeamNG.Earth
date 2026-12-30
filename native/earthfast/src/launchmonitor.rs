@@ -1,9 +1,8 @@
 //! Launcher I/O bridge. The child remains behind ServerProc's reap lock.
 mod core;
 
-use pyo3::exceptions::PyOSError;
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyDict, PyString};
+use pyo3::types::{PyDict, PyString};
 use std::path::PathBuf;
 
 #[pyfunction]
@@ -68,51 +67,43 @@ fn launch_log_echo(lines: &Bound<'_, PyAny>, state: &Bound<'_, PyDict>) -> PyRes
     Ok(output)
 }
 
-#[pyfunction]
-#[allow(clippy::too_many_arguments)]
-fn launch_wait_ready(
-    proc: &Bound<'_, PyAny>,
-    path: &Bound<'_, PyAny>,
-    port: i64,
-    timeout: f64,
-    clock: &Bound<'_, PyAny>,
-    sleep: &Bound<'_, PyAny>,
-    read_tail: &Bound<'_, PyAny>,
-    report: &Bound<'_, PyAny>,
-) -> PyResult<bool> {
-    let now = || clock.call0()?.extract::<f64>();
-    let alive = || proc.call_method0("poll").map(|code| code.is_none());
-    let mut watch = core::Watch::new(now()?, timeout, port);
-    while watch.pending(now()?) {
-        if !alive()? {
-            return Ok(false);
-        }
-        let mut check = || -> PyResult<Option<bool>> {
-            let bytes = read_tail.call1((path,))?;
-            let tail = bytes.cast::<PyBytes>()?.as_bytes();
-            if watch.inspect(tail, |s| report.call1((s,)).map(|_| ()))? {
-                return alive().map(Some);
-            }
-            Ok(None)
-        };
-        match check() {
-            Ok(Some(ready)) => return Ok(ready),
-            Ok(None) => (),
-            Err(e) if e.is_instance_of::<PyOSError>(proc.py()) => (),
-            Err(e) => return Err(e),
-        }
-        sleep.call1((0.25,))?;
+#[pyclass]
+struct LaunchWatch(core::Watch);
+
+#[pymethods]
+impl LaunchWatch {
+    #[new]
+    fn new(start: f64, timeout: f64, port: i64) -> Self {
+        Self(core::Watch::new(start, timeout, port))
     }
-    Ok(false)
+
+    fn pending(&self, now: f64) -> bool {
+        self.0.pending(now)
+    }
+
+    /// Pause before committing a new phase. A failed console write must
+    /// leave the phase eligible for announcement on the next observation.
+    fn inspect(&mut self, tail: &[u8], reported: bool) -> (Option<String>, bool) {
+        match self.0.inspect(tail, |step| {
+            if reported {
+                Ok(())
+            } else {
+                Err(step.to_owned())
+            }
+        }) {
+            Err(step) => (Some(step), false),
+            Ok(ready) => (None, ready),
+        }
+    }
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add("LAUNCH_MONITOR_ABI", 1)?;
+    m.add("LAUNCH_MONITOR_ABI", 2)?;
     m.add("LAUNCH_TAIL_BYTES", core::TAIL_BYTES)?;
     m.add_function(wrap_pyfunction!(launch_log_rotate, m)?)?;
     m.add_function(wrap_pyfunction!(launch_log_phase, m)?)?;
     m.add_function(wrap_pyfunction!(launch_log_diagnostic, m)?)?;
     m.add_function(wrap_pyfunction!(launch_log_echo, m)?)?;
-    m.add_function(wrap_pyfunction!(launch_wait_ready, m)?)?;
+    m.add_class::<LaunchWatch>()?;
     Ok(())
 }

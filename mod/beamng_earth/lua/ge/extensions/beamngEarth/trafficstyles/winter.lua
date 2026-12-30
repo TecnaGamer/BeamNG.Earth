@@ -10,20 +10,30 @@
 --   throttle    softer (aggression)
 --   launches    a respawned car starts at speedFactor(g) of its speed, reckless ones too
 --   passing     none on the oncoming lane under PASS_MIN_G, with less speeding up over it
---   ice ahead   slowed before an icy or snowy spot of Winter Road Grip in its way, reckless ones too
+--   ice ahead   a little slower over an icy spot of Winter Road Grip in its way, lifting off before it; a reckless one
+--               only gains no more on the worst
 local W = {}
 
 W.DRY = 0.96                 -- dry asphalt's static friction (Earth's reference)
 W.DRY_G = 0.9                -- from this share up: a dry road, nothing changed
-W.PLAN = { calm = 0.5, normal = 0.55, reckless = 0.7 }       -- the share of the grip planned with
-W.AGGRESSION = { calm = 0.25, normal = 0.3, reckless = 0.45 } -- at most, on a slippery road
+-- (0.5 / 0.55 / 0.7 and 0.25 / 0.3 / 0.45 until 2026-12-21: they braked far too hard; in the logs of
+-- 2026-12-20 the traffic drove 70-80 % of the limit on cold asphalt, 0.06 crashes a car-minute, as before)
+W.PLAN = { calm = 0.6, normal = 0.68, reckless = 0.8 }       -- the share of the grip planned with
+W.AGGRESSION = { calm = 0.28, normal = 0.36, reckless = 0.5 } -- at most, on a slippery road
 W.PASS_MIN_G = 0.42
-W.SPOT_FS = 0.8              -- a spot with less than this of the road's own grip is slowed for ...
-W.SPOT_BAD_FS = 0.6          -- ... more under this
-W.SPOT_SLOW, W.SPOT_BAD_SLOW = 0.85, 0.7
+-- Spots: only icy ones (under SPOT_FS of the road's own grip; under SPOT_BAD_FS more), the speed a share less, and
+-- reckless drivers only for the worst. (Until 2026-12-21 every spot under 0.8, down to 0.7 of the limit: reckless
+-- drivers were held a fifth of the time, braking to half the limit before a drift.)
+W.SPOT_FS = 0.6
+W.SPOT_BAD_FS = 0.35
+W.SPOT_SLOW, W.SPOT_BAD_SLOW = 0.92, 0.82       -- (a reckless one: none, at 0.82 of its pace it fell behind the player)
+W.SPOT_BRAKE = 0.35          -- share of its braking it lifts off with before one
 W.SPOT_SIDE_M = 1.2          -- m beside a spot's edge a car (its middle) still touches it
 W.SPOT_Z_M = 3
-W.SPOT_MIN_MS = 6
+W.SPOT_MIN_MS = 8
+-- Lifted off for it only: the cap at most this much under a car's speed. A spot that got into its way late (a lane change
+-- at 170 km/h) put the brakes full on, on an empty road, right before the ice.
+W.SPOT_LIFT_MS = 1.5
 
 -- The road's grip now, 0..1 (1: dry, or not known).
 function W.grip()
@@ -72,23 +82,31 @@ function W.spots()
   return ok2 and type(l) == 'table' and l[1] and l or nil
 end
 
--- Pure: the nearest slippery spot in the way of a car at (x, y, z) heading (dx, dy) (unit) within reach m.
--- -> its speed factor, the metres to its start (0: on it) | nil
-function W.spotAhead(list, x, y, z, dx, dy, reach)
+-- Pure: the nearest slippery spot in the way of a car at (x, y, z) heading (dx, dy) (unit) within reach m; reckless:
+-- only the worst. -> its speed factor, the metres to its start (0: on it) | nil
+function W.spotAhead(list, x, y, z, dx, dy, reach, reckless)
   local best, f = nil, nil
   for _, s in ipairs(list or {}) do
-    if (s.fs or 1) < W.SPOT_FS and math.abs((z or s.z) - s.z) <= W.SPOT_Z_M then
+    if (s.fs or 1) < (reckless and W.SPOT_BAD_FS or W.SPOT_FS) and math.abs((z or s.z) - s.z) <= W.SPOT_Z_M then
       local rx, ry = s.x - x, s.y - y
       local along = rx * dx + ry * dy
       -- (along the car's way only: a spot of a crossing road, or beside a bend, is not in it)
       if math.abs(s.ux * dx + s.uy * dy) > 0.8 and math.abs(rx * dy - ry * dx) <= s.hw + W.SPOT_SIDE_M
           and along > -s.hl and along - s.hl < reach then
         local d = math.max(0, along - s.hl)
-        if not best or d < best then best, f = d, s.fs < W.SPOT_BAD_FS and W.SPOT_BAD_SLOW or W.SPOT_SLOW end
+        if not best or d < best then best, f = d, reckless and 1 or s.fs < W.SPOT_BAD_FS and W.SPOT_BAD_SLOW or W.SPOT_SLOW end
       end
     end
   end
   return f, best
+end
+
+-- Pure: the speed cap before a spot of factor f d metres ahead, for a car wanting base m/s that can brake brakeA; v: its
+-- speed now (nil: not looked at), reckless: it keeps what it has.
+function W.spotCap(base, f, d, brakeA, v, reckless)
+  if reckless and v then base = math.max(base, v) end
+  local at = math.max(W.SPOT_MIN_MS, base * f)
+  return math.max(math.sqrt(at * at + 2 * (brakeA or 2) * W.SPOT_BRAKE * math.max(0, d - 10)), (v or 0) - W.SPOT_LIFT_MS)
 end
 
 -- The commands of the in-car part.

@@ -421,8 +421,66 @@ class SkippedWorkTest(unittest.TestCase):
         class Older:
             VERSION = fast._ef.VERSION
         with mock.patch.object(fast, "_ef", Older()):
-            with self.assertRaisesRegex(fast.NativeMissing, "BRIDGE_SUPPORTS_ABI 1"):
+            with self.assertRaisesRegex(fast.NativeMissing, f"BRIDGE_SUPPORTS_ABI {bt.SUPPORTS_ABI}"):
                 bt.supports_api("clear_of_lines")
+
+    def test_a_pier_keeps_off_the_widest_its_cells_measured(self):
+        import types
+
+        import roads
+        xy = np.c_[np.arange(0.0, 200.1, 4.0), np.zeros(51)]
+        part = (types.SimpleNamespace(width=10.0), xy, np.full(51, 20.0), None)
+        gk, line = ("a", "g"), np.array([[100.0, -50.0], [100.0, 50.0]])
+        halves, got = {"c1": 5.0, "c2": 9.0}, []
+        for order in (("c1", "c2"), ("c2", "c1")):
+            ground = {("lim", "c1"): [], gk: [line], **{("drawn", c): ({gk: halves[c]}, {}) for c in order}}
+            me = types.SimpleNamespace(_ground=lambda q: np.zeros(len(q)), _wet_at=None, _open_tunnels=lambda q: [],
+                                       _ghw={gk: 30.0})         # (the last cell this process read: another chain's)
+            got.append(roads.BridgeProfiles._precommit(me, "k", part, ground))
+        self.assertEqual(got[0], got[1])
+        gap = min(abs(p[0] - 100.0) for p in got[0])
+        self.assertGreaterEqual(gap, 9.0 + roads.PIER_SIDE_M)
+        self.assertLess(gap, 30.0)
+        # a lane section drawn 12 m beside the map's line: off the road, not the map's line
+        moved = roads.BridgeProfiles._precommit(me, "k", part, {gk: [line], ("drawn", "c1"): (
+            {gk: 9.0}, {gk: [line + [12.0, 0.0]]})})
+        self.assertGreaterEqual(min(abs(p[0] - 112.0) for p in moved), 9.0 + roads.PIER_SIDE_M)
+
+    def test_a_short_read_never_replaces_the_roads_widths_of_a_whole_one(self):
+        """Two threads read one cell: the whole read is kept, the short one, done last, answers its own chain alone."""
+        import types
+
+        import mapgeom
+        import revisit
+        import roads
+        line = np.array([[100.0, -50.0], [100.0, 50.0]])
+        feats = types.SimpleNamespace(ids=["a"], attrs={}, rules={})
+        feats = type("Feats", (), {"__len__": lambda s: 1, **vars(feats)})()
+        store = roads.BridgeProfiles(None, None, None)
+        store.specs_of, store._cell_limits = (lambda f: [None]), (lambda key: [])
+        reads = []
+
+        def cell(key):
+            reads.append(key)
+            if len(reads) > 1:
+                return feats
+            store._load("c1", {}, {})       # (the other thread's, whole, while this one waits)
+            revisit.fault(here=True)
+            return None
+        store.cell_fn = cell
+        with mock.patch.object(roads, "road_specs", lambda f: [types.SimpleNamespace(width=18.0, cls="motorway")]), \
+                mock.patch.object(roads, "ground_parts", lambda f, i: [line]), \
+                mock.patch.object(mapgeom, "enu_rings", lambda f, fr, rings: list(rings)):
+            grounds = []
+            for _ in range(2):
+                grounds.append({})
+                with revisit.scope() as read:
+                    store._load("c1", {}, grounds[-1])
+        self.assertEqual(len(reads), 2)
+        self.assertTrue(read.complete)
+        self.assertEqual(store._roads_under(grounds[0]), [])
+        (_ln, half), = store._roads_under(grounds[1])
+        self.assertEqual(half, 9.0)
 
     def test_an_older_module_never_draws_a_bridge_without_piers(self):
         import types

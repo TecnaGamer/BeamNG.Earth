@@ -718,7 +718,10 @@ def prefill(user_dir, game_dir, materials=None, lua_text=None, mod_src=MOD_SRC, 
                 pacer.pace()
             if any(im is None for im in imgs.values()):
                 return "source not %d px 8-bit" % p.px
-            data = dds_bytes(p, pack_image(p.kind, [imgs[v] for v in p.sources]))
+            rgba = pack_image(p.kind, [imgs[v] for v in p.sources])
+            del imgs                # (up to 48 MB each: not held through the paced encode)
+            data = dds_bytes(p, rgba)
+            del rgba
             os.makedirs(d, exist_ok=True)
             write(path, data, m.newest)
             made[p.key] = m

@@ -1703,8 +1703,9 @@ function M.launchReach(v) return v + v * v / 8 + 2 end
 -- Pure: is the road clear for reach m ahead of a car at (x, y) driving the edge from node a to node b? nodes: the map's
 -- (pos, links with oneWay / inNode); others: { x, y, z, half length }. Every way the road goes on is looked at, the car
 -- kept as far beside the middle of the road as it is now. true, or false and why: 'traffic-ahead', 'road-ends' (within
--- reach), 'road-unknown'.
-function M.routeClear(nodes, a, b, x, y, reach, others)
+-- reach), 'road-unknown'. ways: who is joined to whom, both ways (map.getGraphpath().graph): the game's map keeps each
+-- link on one of its two nodes only, so its links alone end nearly every road at the next node.
+function M.routeClear(nodes, a, b, x, y, reach, others, ways)
   local na, nb = nodes[a], nodes[b]
   if not na or not nb then return false, 'road-unknown' end
   local dx, dy = nb.pos.x - na.pos.x, nb.pos.y - na.pos.y
@@ -1737,8 +1738,10 @@ function M.routeClear(nodes, a, b, x, y, reach, others)
     if d < reach and not (best[to] and best[to] <= d) then
       best[to] = d
       local on = false
-      for nxt, e in pairs(nodes[to].links or {}) do
-        if nxt ~= from and nodes[nxt] and not (e.oneWay and e.inNode == nxt) then
+      for nxt in pairs(ways and ways[to] or nodes[to].links or {}) do
+        local n = nodes[nxt]
+        local e = n and ((nodes[to].links or {})[nxt] or (n.links or {})[to])
+        if nxt ~= from and e and not (e.oneWay and e.inNode == nxt) then
           on = true
           queue[#queue + 1] = { to, nxt, d }
         end
@@ -1747,6 +1750,12 @@ function M.routeClear(nodes, a, b, x, y, reach, others)
     end
   end
   return true
+end
+
+-- The roads' joints both ways, as routeClear takes them (nil: a game without them).
+local function joints()
+  local ok, g = pcall(function() return map.getGraphpath().graph end)
+  return ok and type(g) == 'table' and g or nil
 end
 
 -- The other vehicles in the world, as routeClear takes them.
@@ -1794,7 +1803,7 @@ local function launch(id, request)
   if cmd then
     local a1, b1 = e.inNode or n1, e.outNode or n2
     if cosine < 0 then a1, b1 = b1, a1 end
-    local clear, why = M.routeClear(m.nodes, a1, b1, p.x, p.y, reach, otherVehicles(id))
+    local clear, why = M.routeClear(m.nodes, a1, b1, p.x, p.y, reach, otherVehicles(id), joints())
     if not clear then return false, why end
     o:queueLuaCommand(cmd)
     stats.launchRequests = (stats.launchRequests or 0) + 1

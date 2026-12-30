@@ -627,9 +627,38 @@ def cloudctl_env_off():
     return None
 
 
-def read_image(proc):
-    """(base, sections, code, code_va) of the game's image in proc: its .text read once for every patch here."""
-    base = proc.module_base(GAME_EXE)
+MODULE_WAIT_S = 60.0    # s the game's executable may take to show in its process's module list once found (3 s fixed
+                        # were not enough on a PC swapping at the game's start: terfast "is not loaded", 2026-12-20)
+
+
+def wait_module(proc, name=GAME_EXE, wait_s=MODULE_WAIT_S, stop=None):
+    """The base of module name in proc once it shows (polled every 0.5 s for up to wait_s), or None (not by then, the
+    process gone, or stop set)."""
+    deadline = time.monotonic() + wait_s
+    while True:
+        try:
+            base = proc.module_base(name)
+        except OSError:
+            base = None
+        if base:
+            return base
+        if time.monotonic() >= deadline or (stop is not None and stop.is_set()):
+            return None
+        try:
+            if not proc.alive():
+                return None
+        except OSError:
+            return None
+        if stop is not None:
+            stop.wait(0.5)
+        else:
+            time.sleep(0.5)
+
+
+def read_image(proc, base=None):
+    """(base, sections, code, code_va) of the game's image in proc: its .text read once for every patch here. base:
+    wait_module's, else asked for here (one look, which fails now and then while the process loads its modules)."""
+    base = base or proc.module_base(GAME_EXE)
     if not base:
         raise ValueError(f"{GAME_EXE} is not loaded in process {proc.pid}")
     sections = pe_sections(proc.read, base)
@@ -684,8 +713,13 @@ def attach(user_dir, wait_s=600.0, log=None, block=True, with_cloudctl=False, st
     except OSError as e:
         unavailable(e)
         return None
+    base = wait_module(proc, stop=stop)     # (read_image says why when it never shows)
+    # (the launcher ends, or the game did before its module showed: nothing was tried, so no "not applied" either)
+    if stop.is_set() or (base is None and not proc.alive()):
+        proc.close()
+        return None
     try:
-        image = read_image(proc)        # (one read of the game's code for both patches)
+        image = read_image(proc, base)  # (one read of the game's code for both patches)
     except (OSError, ValueError, struct.error) as e:
         unavailable(e)
         proc.close()

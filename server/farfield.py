@@ -679,20 +679,26 @@ def clip_built(built, poly):
 
 
 # --- horizon mode (M1h) ------------------------------------------------------------------
+def _sight_native():
+    fast.require(743, "far horizon visibility")
+    if getattr(fast._ef, "FAR_SIGHT_ABI", None) != 1:
+        raise fast.NativeMissing(f"far horizon needs FAR_SIGHT_ABI 1: {fast.REBUILD}")
+    return fast._ef
+
+
 def horizon_distance(h, r=R_REFRACTED):
     """Distance (m) from a point h m above sea level to its sea-level horizon, sqrt(2 R' h) (0 at or
     below sea level). A point at height z is above the horizon of an eye at h within
     horizon_distance(h) + horizon_distance(z)."""
-    return math.sqrt(2.0 * r * max(0.0, h))
+    return _sight_native().far_horizon_distance(h, r)
 
 
 def horizon_extent(h_eye, margin=0.0):
     """Half-size of the zmax grid an eye h_eye m above sea level needs: everything that can rise
     above its horizon (terrain up to Z_TOP) within the radius cap, plus `margin` (how far the player
     can be from the anchor), rounded up to whole L10 nodes (the pyramid's top level)."""
-    e = min(HORIZON_GRID_MAX, horizon_distance(h_eye) + horizon_distance(Z_TOP)) + margin
-    s = level_size(HORIZON_MAX_LEVEL)
-    return max(1, math.ceil(e / s)) * s
+    return _sight_native().far_horizon_extent(h_eye, margin, R_REFRACTED, Z_TOP, HORIZON_GRID_MAX,
+                                              level_size(HORIZON_MAX_LEVEL))
 
 
 def _horizon_native():
@@ -1207,10 +1213,25 @@ def group_deltas(group_tiles):
     if not adds or not removes:
         return 0.0, 0.0
 
-    def meshes(side):
-        return [(t.bbox, t.size, np.require(g, np.float64, "CA")) for t, g in side]
+    native = _cover_native()
+    if getattr(native, "FAR_DELTA_ABI", None) != 1:
+        raise fast.NativeMissing(f"far group deltas need FAR_DELTA_ABI 1: {fast.REBUILD}")
 
-    return _cover_native().far_group_deltas(meshes(adds), meshes(removes))
+    # The swap worker receives lists of (Tile, grid) pairs. Heights are
+    # shared read-only until the call returns. Don't consume iterators twice.
+    def single(side):
+        return type(side) in (list, tuple) and all(
+            type(pair) in (list, tuple) and len(pair) == 2 and
+            type(pair[1]) is np.ndarray and pair[1].dtype == np.float32 for pair in side)
+
+    compact = single(adds) and single(removes)
+    dtype = np.float32 if compact else np.float64
+    compare = native.far_group_deltas_f32 if compact else native.far_group_deltas
+
+    def meshes(side):
+        return [(t.bbox, t.size, np.require(g, dtype, "CA")) for t, g in side]
+
+    return compare(meshes(adds), meshes(removes))
 
 
 if __name__ == "__main__":

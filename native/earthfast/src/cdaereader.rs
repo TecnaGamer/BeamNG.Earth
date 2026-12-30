@@ -1,6 +1,6 @@
 //! Parse the shape tables once. Patch operations keep borrowed byte ranges,
 //! allocating a writable file only when a callback changes vertex data.
-mod core;
+pub(super) mod core;
 use self::core::{Reader, Value};
 use crate::cdaez;
 use numpy::{ndarray::Array2, IntoPyArray};

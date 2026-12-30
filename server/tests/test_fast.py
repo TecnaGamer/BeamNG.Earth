@@ -53,7 +53,7 @@ class RequireTest(unittest.TestCase):
                     self.assertRaisesRegex(fast.NativeMissing, "road_swap_snapshot"):
                 fast.require(fast.MIN_VERSION, "the world server")
 
-    def test_startup_wants_739_and_the_species_interface(self):
+    def test_startup_wants_743_and_the_species_interface(self):
         """F2 (Codex on PR #1545): species.rs rode the 702 rebuild (shared with tq334's ledger), and a version number
         alone cannot tell a binary with the species kernels from one without, so the startup guard also names
         SPECIES_ABI: an older or species-less module refuses at start, not at the first conifer lookup. 703 (tq567 /
@@ -63,15 +63,20 @@ class RequireTest(unittest.TestCase):
         PR #2313; 727 was never released), 729 (the bridge landing with PR #2319), 734 (PR #2224), 735 (the lanes
         through roads, PR #2373, with tq 781), 736 (with the tunnel batch of
         PR #2389, never shipped), 737 (the Rust waves 6 to 10, PR #2381), 738 (the launcher and
-        add-on ports) and 739 (the outside contributors' batch) is it now."""
+        add-on ports), 739 (the outside contributors' batch), 740 (the
+        ninth bridge batch, shipped with 742), 742 (the highway signs' ports, PRs #2411 to #2419, and
+        the terrain shadow fit, PR #2422) and 743 (STOCK_ASSETS_ABI 2, PROVISIONAL_ABI 1 and SCHED_ABI 1,
+        PRs #2434, #2436 and #2437; FAR_RESTORE_ABI, FAR_DELTA_ABI, FAR_SIGHT_ABI and FAR_PUMP_ABI 1, PRs #2438,
+        #2441, #2442 and #2447; BRIDGE_LANE_ABI, DECK_SPANS_ABI and BRIDGE_STEPS_ABI 1, PRs #2449, #2450 and #2452)
+        is it now."""
         def ef(**kw):
             kw.update((name, lambda *_a: None) for name in fast.LATE_KERNELS)
             return types.SimpleNamespace(road_swap_snapshot=lambda: None, ROAD_SWAP_SNAPSHOT_VERSION=2,
                                          FAR_LEASE_ABI=1, **kw)
-        self.assertEqual(fast.MIN_VERSION, 739)
+        self.assertEqual(fast.MIN_VERSION, 743)
         self.assertEqual(getattr(fast, "SPECIES_ABI", None), 1)
-        for module, ok in ((ef(VERSION=739, SPECIES_ABI=1), True), (ef(VERSION=739), False),
-                           (ef(VERSION=739, SPECIES_ABI=2), False), (ef(VERSION=738, SPECIES_ABI=1), False),
+        for module, ok in ((ef(VERSION=743, SPECIES_ABI=1), True), (ef(VERSION=743), False),
+                           (ef(VERSION=743, SPECIES_ABI=2), False), (ef(VERSION=742, SPECIES_ABI=1), False),
                            (ef(VERSION=700), False)):
             with self.subTest(module=module), mock.patch.object(fast, "_ef", module):
                 if ok:
@@ -111,11 +116,11 @@ class RequireTest(unittest.TestCase):
         self.assertIn('fast.require_far_lease("quality gate")', gate)
         self.assertIn('"test_species"', gate, "the gate runs the species kernels' goldens")
 
-    def test_lib_rs_names_species_abi_and_739(self):
+    def test_lib_rs_names_species_abi_and_743(self):
         import re
         src = Path(fast.__file__).parents[1] / "native" / "earthfast" / "src"
         self.assertEqual(re.findall(r'm\.add\("VERSION", (\d+)\)', (src / "lib.rs").read_text(encoding="utf-8")),
-                         ["739"])
+                         ["743"])
         self.assertEqual(re.findall(r'm\.add\("SPECIES_ABI", (\d+)\)', (src / "species.rs").read_text(encoding="utf-8")),
                          [str(getattr(fast, "SPECIES_ABI", None))])
 
@@ -159,7 +164,7 @@ class RequireTest(unittest.TestCase):
                     self.assertRaisesRegex(fast.NativeMissing, f"TUNNEL_SHAPE_ABI 1.*{'none' if shape is None else shape}"):
                 fast.road_api()
         old.TUNNEL_SHAPE_ABI = 1
-        for name, want in (("BRIDGE_ENDS_ABI", 2), ("RAIL_DECKS_ABI", 1)):  # (a module before the eighth bridge batch)
+        for name, want in (("BRIDGE_ENDS_ABI", 3), ("RAIL_DECKS_ABI", 1)):  # (a module before the eighth bridge batch)
             for have in (None, *range(want)):
                 if have is not None:
                     setattr(old, name, have)

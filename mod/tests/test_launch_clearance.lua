@@ -38,6 +38,23 @@ T.check(not clear(bend, { { 38.25, -67, 0, 8 } }) and clear(bend, { { 38.25, -67
   'bend: the back of a long truck counts, not its middle')
 T.check(clear(bend, { { 38.25, -30, 6, 2.5 } }), 'bend: a car on a bridge above')
 T.check(clear(bend, { { -8, -1.75, 0, 2.5 } }), 'a car behind')
+
+-- the game's own map: each link on one of its two nodes only, the joints both ways beside it (map.getGraphpath)
+do
+  local one = road({ a = { 0, 0 }, b = { 40, 0 }, c = { 40, -200 }, d = { 40, -400 } }, { { 'a', 'b' }, { 'b', 'c' }, { 'c', 'd' } })
+  local ways = {}
+  for n, q in pairs(one) do ways[n] = {}; for k in pairs(q.links) do ways[n][k] = 1 end end
+  one.b.links.a, one.b.links.c, one.c.links.d = nil, nil, nil       -- (kept: a-b on a, b-c on c, c-d on d)
+  local function look(others, reach) return N.routeClear(one, 'a', 'b', 0, -1.75, reach or 100, others or {}, ways) end
+  T.check(look(), 'links on one node only: the road goes on')
+  T.check(look(nil, 300), 'links on one node only: ... past the next node too')
+  local ok1, why1 = look({ { 38.25, -30, 0, 2.5 } })
+  T.check(not ok1 and why1 == 'traffic-ahead', 'links on one node only: a car round the bend')
+  local ok2, why2 = look(nil, 600)
+  T.check(not ok2 and why2 == 'road-ends', 'links on one node only: the real end of the road')
+  one.c.links.b.oneWay, one.c.links.b.inNode, one.c.links.b.outNode = true, 'c', 'b'
+  T.check(not look(), 'links on one node only: a one-way road against us is no way on')
+end
 T.check(not clear(bend, { { 20, -1.75, 0, 2.5 } }), 'a car straight ahead')
 ok, why = clear(bend, nil, 300)
 T.check(not ok and why == 'road-ends', 'the loaded road ends within the stopping distance')

@@ -131,11 +131,13 @@ class NoPlatformMathsTest(unittest.TestCase):
             os.unlink(fh.name)
 
     def test_rust_kernels(self):
-        src_dir = os.path.join(ROOT, "native", "earthfast", "src")
+        # (world-server: the signs' and the terrain survey's pure cores, which the module's kernels call)
+        src_dirs = [os.path.join(ROOT, "native", crate, "src") for crate in ("earthfast", "world-server")]
         pat = re.compile(r"(?:\.\s*|\bf(?:32|64)\s*::\s*)(" + "|".join(RUST_METHODS) + r")\s*\(")
         bad = []
-        self.assertTrue(os.path.isfile(os.path.join(src_dir, "lib.rs")), "missing earthfast sources")
-        for dirpath, _dirs, files in os.walk(src_dir):
+        for src_dir in src_dirs:
+            self.assertTrue(os.path.isfile(os.path.join(src_dir, "lib.rs")), "missing sources: " + src_dir)
+        for dirpath, _dirs, files in (step for src_dir in src_dirs for step in os.walk(src_dir)):
             for f in files:
                 p = os.path.join(dirpath, f)
                 if not f.endswith(".rs") or p.endswith(os.path.join("src", "dm.rs")):

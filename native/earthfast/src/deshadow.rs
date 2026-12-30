@@ -1,5 +1,4 @@
 //! Filters and the terrain horizon used by the regional sun fit and per-tile relighting.
-use crate::dm::Dm;
 use numpy::ndarray::{Array2, ArrayView2};
 use numpy::{IntoPyArray, PyArray2, PyReadonlyArray2};
 use pyo3::{exceptions::PyValueError, prelude::*};
@@ -75,128 +74,180 @@ pub fn shadow_normals<'py>(
     Ok((x.into_pyarray(py), y.into_pyarray(py), z.into_pyarray(py)))
 }
 
-#[pyfunction]
-pub fn shadow_horizon<'py>(
-    py: Python<'py>,
-    heights: PyReadonlyArray2<'py, f32>,
-    res: f64,
-    pad: usize,
-    n: usize,
-    az: f64,
-    stop: f64,
-    growth: f64,
-    batch: usize,
-    pace: &Bound<'py, PyAny>,
-) -> PyResult<Bound<'py, PyArray2<f32>>> {
-    let view = heights.as_array();
-    let (h, w) = view.dim();
-    if !(res > 0.0)
-        || !res.is_finite()
-        || pad.checked_add(n).is_none_or(|end| end > h || end > w)
-        || batch == 0
-    {
-        return Err(PyValueError::new_err(
-            "horizon: invalid geometry or batch size",
-        ));
+#[path = "../../world-server/src/sun_fit.rs"]
+pub(crate) mod core;
+
+#[pyclass]
+pub struct ShadowMarch(Option<core::Horizon>);
+
+#[pymethods]
+impl ShadowMarch {
+    #[new]
+    fn new(
+        heights: PyReadonlyArray2<'_, f32>,
+        res: f64,
+        pad: usize,
+        n: usize,
+        az: f64,
+        stop: f64,
+        growth: f64,
+        batch: usize,
+    ) -> PyResult<Self> {
+        let march = core::Horizon::new(
+            heights.as_array().dim(),
+            res,
+            pad,
+            n,
+            az,
+            stop,
+            growth,
+            batch,
+        )
+        .map_err(PyValueError::new_err)?;
+        heights.as_slice()?;
+        Ok(Self(Some(march)))
     }
-    let hp = heights.as_slice()?;
-    let (sin, cos) = (az.to_radians().dsin(), az.to_radians().dcos());
-    let mut best = Array2::from_elem((n, n), -1e9f32);
-    let mut d = res;
-    let stop = stop.min((pad as f64 - 1.5) * res);
-    while d <= stop {
-        pace.call0()?;
-        let mut steps = Vec::new();
-        while d <= stop && steps.len() < batch {
-            let (dy, dx) = (-cos * d / res, sin * d / res);
-            let (iy, ix) = (dy.floor(), dx.floor());
-            let y = pad as i64 + iy as i64;
-            let x = pad as i64 + ix as i64;
-            if x < 0
-                || y < 0
-                || (x as usize).saturating_add(n) >= w
-                || (y as usize).saturating_add(n) >= h
-            {
-                return Err(PyValueError::new_err("horizon: sample outside padded grid"));
-            }
-            steps.push([iy, ix, dy - iy, dx - ix, d]);
-            d = (d + res).max(d * growth);
+    fn pending(&self) -> bool {
+        self.0.as_ref().is_some_and(core::Horizon::pending)
+    }
+    fn advance(&mut self, py: Python<'_>, heights: PyReadonlyArray2<'_, f32>) -> PyResult<()> {
+        let march = self
+            .0
+            .as_mut()
+            .ok_or_else(|| PyValueError::new_err("march already finished"))?;
+        let shape = heights.as_array().dim();
+        let hp = heights.as_slice()?;
+        py.detach(|| march.advance(hp, shape))
+            .map_err(PyValueError::new_err)
+    }
+    fn finish<'py>(&mut self, py: Python<'py>) -> PyResult<Bound<'py, PyArray2<f32>>> {
+        if self.pending() {
+            return Err(PyValueError::new_err("march still pending"));
         }
-        py.detach(|| crate::apply_horizon(hp, w, best.as_slice_mut().unwrap(), n, pad, &steps));
+        let (n, best) = self
+            .0
+            .take()
+            .ok_or_else(|| PyValueError::new_err("march already finished"))?
+            .finish();
+        Ok(Array2::from_shape_vec((n, n), best)
+            .unwrap()
+            .into_pyarray(py))
     }
-    Ok(best.into_pyarray(py))
 }
 
-/// Score every candidate elevation for one azimuth. Centered covariance uses the same
-/// product reduction as dnp.matmul. The luminance threshold and variance are shared by all azimuths.
-#[pyfunction]
-pub fn sun_scores<'py>(
-    py: Python<'py>,
-    horizontal: PyReadonlyArray2<'py, f32>,
-    up: PyReadonlyArray2<'py, f32>,
-    horizon: PyReadonlyArray2<'py, f32>,
-    centered: numpy::PyReadonlyArray1<'py, f32>,
-    dark: numpy::PyReadonlyArray1<'py, bool>,
-    variance: f64,
-    elevations: Vec<f64>,
-    pace: &Bound<'py, PyAny>,
-) -> PyResult<(Vec<f64>, Vec<f64>)> {
-    let (a, z, ht) = (horizontal.as_array(), up.as_array(), horizon.as_array());
-    let (lc, dark) = (centered.as_array(), dark.as_array());
-    if a.is_empty()
-        || a.dim() != z.dim()
-        || a.dim() != ht.dim()
-        || a.len() != lc.len()
-        || a.len() != dark.len()
-    {
-        return Err(PyValueError::new_err(
-            "sun_scores: inconsistent sample counts",
-        ));
+/// Scratch only. No Python array borrows span a pacing point.
+#[pyclass]
+pub struct SunRow(core::Exposure);
+
+#[pymethods]
+impl SunRow {
+    #[new]
+    fn new(
+        horizontal: PyReadonlyArray2<'_, f32>,
+        up: PyReadonlyArray2<'_, f32>,
+        horizon: PyReadonlyArray2<'_, f32>,
+        centered: numpy::PyReadonlyArray1<'_, f32>,
+        dark: numpy::PyReadonlyArray1<'_, bool>,
+    ) -> PyResult<Self> {
+        let a = horizontal.as_array();
+        let n = a.len();
+        if n == 0
+            || a.dim() != up.as_array().dim()
+            || a.dim() != horizon.as_array().dim()
+            || n != centered.as_array().len()
+            || n != dark.as_array().len()
+        {
+            return Err(PyValueError::new_err(
+                "sun_scores: inconsistent sample counts",
+            ));
+        }
+        Ok(Self(core::Exposure::new(n)))
     }
-    let mut r2 = Vec::with_capacity(elevations.len());
-    let mut mcc = Vec::with_capacity(elevations.len());
-    let mut direct = vec![0.0f32; a.len()];
-    let nd = dark.iter().filter(|&&v| v).count();
-    for elevation in elevations {
-        pace.call0()?;
-        let (sq, score) = py.detach(|| {
-            let el = elevation.to_radians();
-            let (cos, sin, tan) = (el.dcos() as f32, el.dsin() as f32, el.dtan() as f32);
-            let (mut ns, mut tp) = (0, 0);
-            for (i, ((&xy, &up), &h)) in a.iter().zip(z.iter()).zip(ht.iter()).enumerate() {
-                let lit = h < tan;
-                let value = (xy * cos + up * sin).max(0.) * u8::from(lit) as f32;
-                direct[i] = value;
-                if !lit || value < 0.15 {
-                    ns += 1;
-                    tp += usize::from(dark[i]);
-                }
-            }
-            let n = direct.len();
+
+    fn score(
+        &mut self,
+        py: Python<'_>,
+        horizontal: PyReadonlyArray2<'_, f32>,
+        up: PyReadonlyArray2<'_, f32>,
+        horizon: PyReadonlyArray2<'_, f32>,
+        centered: numpy::PyReadonlyArray1<'_, f32>,
+        dark: numpy::PyReadonlyArray1<'_, bool>,
+        variance: f64,
+        elevation: f64,
+    ) -> PyResult<(f64, f64)> {
+        let (a, z, ht) = (horizontal.as_array(), up.as_array(), horizon.as_array());
+        let (lc, dark) = (centered.as_array(), dark.as_array());
+        let n = a.len();
+        if n == 0
+            || n != self.0.direct.len()
+            || a.dim() != z.dim()
+            || a.dim() != ht.dim()
+            || n != lc.len()
+            || n != dark.len()
+        {
+            return Err(PyValueError::new_err(
+                "sun_scores: inconsistent sample counts",
+            ));
+        }
+        Ok(py.detach(|| {
+            let score = if let (Some(x), Some(y), Some(h), Some(d)) =
+                (a.as_slice(), z.as_slice(), ht.as_slice(), dark.as_slice())
+            {
+                self.0
+                    .illuminate(elevation, (0..n).map(|i| (x[i], y[i], h[i], d[i])))
+            } else {
+                let samples = a
+                    .iter()
+                    .zip(z.iter())
+                    .zip(ht.iter())
+                    .zip(dark.iter())
+                    .map(|(((&x, &y), &h), &d)| (x, y, h, d));
+                self.0.illuminate(elevation, samples)
+            };
+            // Preserve the server's deterministic single precision reduction order.
+            let direct = &mut self.0.direct;
             let mean = crate::dmmatmul::sum1_f32(n, |i| direct[i]) / n as f32;
-            for v in &mut direct {
+            for v in direct.iter_mut() {
                 *v -= mean;
             }
             let cov = crate::dmmatmul::dot1_f32(n, |i| direct[i] * lc[i]) as f64;
             let var = crate::dmmatmul::dot1_f32(n, |i| direct[i] * direct[i]) as f64 + 1e-12;
             let r = cov / (var * variance).sqrt();
-            let (fp, miss) = (ns - tp, nd - tp);
-            let tn = n - tp - fp - miss;
-            let denom =
-                ((tp + fp) as f64 * (tp + miss) as f64 * (tn + fp) as f64 * (tn + miss) as f64)
-                    .sqrt();
-            let numer = tp as i64 * tn as i64 - fp as i64 * miss as i64;
-            (
-                r * r.abs(),
-                if denom > 0.0 {
-                    numer as f64 / denom
-                } else {
-                    0.0
-                },
-            )
-        });
-        r2.push(sq);
-        mcc.push(score);
+            (r * r.abs(), score)
+        }))
     }
-    Ok((r2, mcc))
+}
+
+#[pyfunction]
+fn sun_limit(high: f64, low: f64, elevation: f64) -> PyResult<f64> {
+    core::march_limit(high, low, elevation)
+        .ok_or_else(|| pyo3::exceptions::PyZeroDivisionError::new_err("float division by zero"))
+}
+#[pyfunction]
+fn sun_angles(previous: Option<(f64, f64)>) -> (Vec<f64>, Vec<f64>) {
+    core::angles(previous)
+}
+#[pyfunction]
+fn sun_winner(
+    r2: PyReadonlyArray2<'_, f64>,
+    mcc: PyReadonlyArray2<'_, f64>,
+) -> PyResult<(usize, usize)> {
+    let (a, b) = (r2.as_array(), mcc.as_array());
+    if a.dim() != b.dim() {
+        return Err(PyValueError::new_err("inconsistent score grids"));
+    }
+    let i = core::winner(a.iter().copied().zip(b.iter().copied()))
+        .ok_or_else(|| PyValueError::new_err("attempt to get argmax of an empty sequence"))?;
+    Ok((i / a.ncols(), i % a.ncols()))
+}
+
+pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add("SHADOW_BATCH_ABI", 1)?;
+    m.add("SUN_SEARCH", (core::FACTORS, core::MIN_EL, core::MAX_EL))?;
+    m.add_class::<ShadowMarch>()?;
+    m.add_class::<SunRow>()?;
+    m.add_function(wrap_pyfunction!(sun_limit, m)?)?;
+    m.add_function(wrap_pyfunction!(sun_angles, m)?)?;
+    m.add_function(wrap_pyfunction!(sun_winner, m)?)?;
+    Ok(())
 }

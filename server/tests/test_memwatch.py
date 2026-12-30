@@ -605,6 +605,33 @@ class WatchTest(unittest.TestCase):
             memwatch.set_setting("bad")
             self.assertEqual(memwatch.status()["limitMB"], 24576)
 
+    def test_pool_report_groups_shared_names_and_breaks_ties_stably(self):
+        me = os.getpid()
+        a, b, c = _Pool([me, me + 1]), _Pool([me + 2]), _Pool([me + 2, me + 3])
+        a.name = c.name = "far"
+        b.name = "road"
+        burst = mock.Mock()
+        burst.name = "far"
+        burst.draining_pids.return_value = [me + 1, me + 4]
+        mbs = {me: 300, me + 1: 99.5, me + 2: 300, me + 3: 200.5, me + 4: 300, me + 5: 300}
+        self.assertEqual(memwatch.by_pool(mbs, [a, b, c], [burst]),
+                         "main 300, far 2 x 200 max = 300, far (stopping) 300, road 300, other 300")
+        burst.draining_pids.assert_called_once_with()
+        self.w.step(mbs, 1500, 8000, [a, b, c])
+        self.assertEqual(list(budget.POOL_MB.items()), [("far", 300), ("road", 300)])
+
+    def test_gate_release_and_pressure_clock_have_distinct_thresholds(self):
+        p = _Pool([11], inflight=2)
+        for dt, total in ((0, 4000), (5, 4000), (5, 3880)):
+            self.t[0] += dt
+            self.w.step({11: total}, total, 8000, [p])
+        self.assertTrue(budget.OVER_LIMIT)
+        self.w.step({11: 3600}, 3600, 8000, [p])
+        self.assertFalse(budget.OVER_LIMIT)
+        self.assertEqual(self.w.over_since, 1000.0)
+        self.w.step({11: 3599}, 3599, 8000, [p])
+        self.assertIsNone(self.w.over_since)
+
 
 if __name__ == "__main__":
     unittest.main()
