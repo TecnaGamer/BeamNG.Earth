@@ -51,6 +51,47 @@ class PvsTest(unittest.TestCase):
     def setUp(self):
         self.frame = geodesy.EnuFrame(LAT, LON)
 
+    def test_cached_views_equal_the_unpacked_kernel_and_own_their_buffers(self):
+        import fast
+        from unittest.mock import patch
+        rings = pv.Rings(self.frame, RidgeDem(self.frame), 40000., specs=((6300., 100., 5.),))
+        keys = [(0, 0), (-2, 1), (1, 2)]
+        eyes = np.array([(x, y, rings.ground_hi(x, y) + pv.EYE_CLASSES[0])
+                         for x, y in [(i * pv.VP_STEP, j * pv.VP_STEP) for i, j in keys]])
+        for gran in (3, 4, 7):
+            with patch.object(pv, "GRAN", gran):
+                field = pv.Field(1, self.frame, rings)
+                expected = fast._ef.far_pvs(rings.rings, eyes, pv.AZIMUTHS, gran, pv.D0, rings.reach * 3.,
+                                            pv.R_OCC, pv.R_TGT)[0]
+                views = field.viewpoints(keys, 0)
+                for row, got in zip(expected, views):
+                    np.testing.assert_array_equal(np.packbits(row.ravel()), got[0])
+                    self.assertIsNone(got[0].base)
+                self.assertIs(field.viewpoints([keys[1]], 0)[0], views[1])
+
+    def test_viewpoint_union_matches_summed_area_reference(self):
+        rings = pv.Rings(self.frame, RidgeDem(self.frame), 40000., specs=((6300., 100., 5.), (9200., 400., 7.)))
+        field = pv.Field(1, self.frame, rings)
+        visible = pv.Set(field, 0., 0., 500., 0, 0., 0., 0.)
+        self.assertEqual(visible.viewpoints, len(field.cache))
+        for k, (sat, *_) in enumerate(visible.sats):
+            h, w = field.shapes[k]
+            pixels = np.bitwise_or.reduce([v[k] for v in field.cache.values()])
+            rows = np.unpackbits(pixels)[:h * w].reshape(h, w)
+            expected = np.zeros((h + 1, w + 1), np.int32)
+            expected[1:, 1:] = rows.cumsum(0).cumsum(1)
+            np.testing.assert_array_equal(sat, expected)
+        outside = pv.Set(field, 90000., 0., 500., 0, 90000., 0., 0.)
+        self.assertTrue(outside.empty)
+        self.assertEqual(outside.sats, [])
+
+    def test_stale_native_visibility_is_rejected(self):
+        import fast
+        from unittest.mock import patch
+        with patch.object(fast._ef, "FAR_VISIBILITY_ABI", 0):
+            with self.assertRaisesRegex(fast.NativeMissing, "FAR_VISIBILITY_ABI"):
+                pv.Rings(self.frame, RidgeDem(self.frame), 40000., specs=((300., 100., 5.),))
+
     def test_ridge_hides_the_far_side(self):
         s, field = make_set(RidgeDem(self.frame))
         self.assertGreater(s.viewpoints, 9)

@@ -12,6 +12,41 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
 import build_host
 
 
+class ContainerFilesTest(unittest.TestCase):
+    """docker/Dockerfile's build sees only what .dockerignore lets through. A module modtextures.py came to import
+    (apppaths, with Rust wave 4) was not listed: the release of ad344383a had no container, and no check had said so."""
+
+    @unittest.skipUnless(sys.platform == "linux", "the container's build runs on Linux")
+    def test_the_listed_files_pack_the_client_mod(self):
+        import os
+        import shutil
+        import subprocess
+        root = Path(__file__).resolve().parents[2]
+        listed = [line[1:].strip() for line in (root / ".dockerignore").read_text(encoding="utf-8").splitlines()
+                  if line.startswith("!")]
+        self.assertIn("tools/build_host.py", listed)
+        code = ("import sys; sys.path[:0] = [sys.argv[1], sys.argv[1] + '/tools']\n"
+                "import build_host, package, modtextures\n"
+                "assert package.version() and package.client_files()\n"
+                "todo = modtextures.plan()\n"
+                "first = sorted(todo)[0]\n"
+                "print('made', modtextures.build(sys.argv[2], {first: todo[first]}, cache_dir=sys.argv[2] + '/keep')[0])\n")
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx, out = Path(tmp, "ctx"), Path(tmp, "out")
+            out.mkdir()
+            for rel in listed:
+                src, dst = root / rel, ctx / rel
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                if src.is_dir():
+                    shutil.copytree(src, dst)
+                else:
+                    shutil.copy2(src, dst)
+            env = {k: v for k, v in os.environ.items() if k in ("PATH", "HOME", "LANG")}
+            r = subprocess.run([sys.executable, "-I", "-B", "-c", code, str(ctx), str(out)], cwd=ctx, env=env,
+                               capture_output=True, text=True, timeout=300)
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "made 1"), r.stderr[-2000:])
+
+
 class FetchRetryTest(unittest.TestCase):
     """A release download is tried again after a server error (GitHub's 504s failed the 1.9.0 build twice), not after a
     4xx or a refused redirect."""

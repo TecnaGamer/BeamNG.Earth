@@ -686,6 +686,26 @@ mod tests {
         }
     }
 
+    /// close() lets a paused reader read on while the queue still goes out: that read must end with the host too.
+    #[test]
+    fn a_paused_reader_does_not_hold_up_the_end_after_close() {
+        let (host, mut client) = connected();
+        client.write_all(&frame::frame(&vec![0; wire::READ_HIGH + 1])).unwrap();
+        let Some(Ev::Connect(wire)) = host.wait(TIMEOUT).into_iter().next() else { panic!("missing connection") };
+        let until = Instant::now() + TIMEOUT;
+        while wire.unread_bytes() == 0 {
+            assert!(Instant::now() < until, "reader never reached its pause");
+            std::thread::yield_now();
+        }
+        wire.write_owned(vec![0; 64 << 20]);
+        wire.close();
+        std::thread::sleep(Duration::from_millis(50)); // (the reader blocks in its next read by now)
+        assert!(wire.pending() > 0, "the client's buffers took everything");
+        let start = Instant::now();
+        host.shutdown();
+        assert!(start.elapsed() < TIMEOUT, "took {:?}", start.elapsed());
+    }
+
     #[test]
     fn repeated_percentiles_match_sorted_samples_with_ties() {
         let mut s = Stats::default();

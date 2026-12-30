@@ -409,8 +409,12 @@ def build(args, session):
         raise Refused("name, ter_name: not this block's")
     if session["places"].setdefault(aid, (lat, lon)) != (lat, lon):     # (frames and graders are kept by the id alone)
         raise Refused(f"aid: {aid} is another place")
-    return blockworker.build(aid, lat, lon, a["hm_zoom"], a["q"], cx, cy, a["size"], session["out_dir"], a["name"],
+    info = blockworker.build(aid, lat, lon, a["hm_zoom"], a["q"], cx, cy, a["size"], session["out_dir"], a["name"],
                              a["ter_name"], fuel_pads=[], provisional=a["provisional"], ground_at=a["ground_at"])
+    # (the deck seat, for a quicker rebuild of the same block: bytes and arrays, which no frame carries; without it the
+    # seat is solved again, with the same result)
+    info.pop("seatKept", None)
+    return info
 
 
 def survey(args, session):

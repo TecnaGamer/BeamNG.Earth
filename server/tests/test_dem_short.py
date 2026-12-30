@@ -252,12 +252,28 @@ class KeptStandInTest(unittest.TestCase):
             self.assertIsNone(dem._mirror_get(key))
 
     def test_evicted_marks_go(self):
+        # Future.result can wake its reader before the worker calls _finish.
+        # Observe publication of the stand-in before starting its evictors,
+        # and both replacements before inspecting the LRU and its marks.
+        short, first, second = [(12, x, 0) for x in range(3)]
+        published = {k: threading.Event() for k in (short, first, second)}
+
+        class Observed(StandInDem):
+            def _finish(self, key, fut):
+                super()._finish(key, fut)
+                published[key].set()
+
         with tempfile.TemporaryDirectory() as d:
-            dem = StandInDem(d, failing={(12, 0, 0)})
+            dem = Observed(d, failing={short})
             dem.mem_tiles = 2
-            in_thread(lambda: dem.tiles([(12, 0, 0)]))
-            in_thread(lambda: dem.tiles([(12, 1, 0), (12, 2, 0)]))
-            self.assertNotIn((12, 0, 0), dem._lru)
+            in_thread(lambda: dem.tiles([short]))
+            self.assertTrue(published[short].wait(5))
+            self.assertIn(short, dem._lru_short)
+            in_thread(lambda: dem.tiles([first, second]))
+            for key in (first, second):
+                self.assertTrue(published[key].wait(5))
+            self.assertEqual(set(dem._lru), {first, second})
+            self.assertNotIn(short, dem._lru)
             self.assertEqual(dem._lru_short, {})
 
 
@@ -421,6 +437,32 @@ except (TypeError, ValueError) as e:
         r = subprocess.run([sys.executable, "-c", code, str(Path(__file__).resolve().parents[1])],
                            capture_output=True, text=True, timeout=120)
         self.assertIn("RESULT TypeError 1", r.stdout, r.stdout + r.stderr[-2000:])
+
+    def test_dense_and_split_batches_keep_inputs_and_order(self):
+        import fast
+
+        # The same reversed, read-only arrays are used for a split query and
+        # a dense query. Each output must be independent of the caller's data.
+        t, z = 32, 9
+        lat = np.tile(np.array([-2., 2., -2., 2.]), 2048)[::-1]
+        lon = np.tile(np.array([-2., 2., 2., -2.]), 2048)[::-1]
+        lat.flags.writeable = lon.flags.writeable = False
+        saved = lat.copy(), lon.copy()
+
+        def fetch(keys):
+            return [np.full((t, t), x + 512 * y, np.float32) for _, x, y in keys]
+
+        def sample(limit, ratio):
+            return fast._ef.dem_sample(lat, lon, z, t, 84.9, limit, 16, ratio, 2, fetch, None)
+
+        dense = sample(1024, 1024)
+        split = sample(1024, 4)
+        np.testing.assert_array_equal(dense, split)
+        self.assertEqual(len(set(dense)), 4)
+        dense.fill(-1)
+        np.testing.assert_array_equal(lat, saved[0])
+        np.testing.assert_array_equal(lon, saved[1])
+        self.assertTrue((split > 0).all())
 
     def test_snapshot_budget(self):
         """The tiles are copied out for a bilinear without the GIL only within a byte budget: a huge tile that is one

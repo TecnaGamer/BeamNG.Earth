@@ -269,6 +269,31 @@ class OverpassIntegrationTest(unittest.TestCase):
         self.assertLess(np.abs(z - FLAT).max(), 0.05, "the motorway's approaches stay on the ground")
 
 
+class RisingTwinTest(unittest.TestCase):
+    def test_a_road_that_rises_with_the_twin_does_not_cap_the_ramp(self):
+        """GitHub #2156: a busway between a street's two carriageways, all onto new bridges. The street that crosses the three
+        caps the busway's ramp alone, whose line has no node with it: it rises with the carriageways' junction (_end_lift_calc)."""
+        way = (np.array([[0.0, 12.0], [-100.0, 12.0]]), 5.0)            # (the carriageway, to its own abutment)
+        cross = (np.array([[-30.0, -100.0], [-30.0, 100.0]]), 4.0)
+        copy = (cross[0] + 0.004, 4.0)                                  # (another map cell's copy of it)
+        side = (np.array([[-60.0, -100.0], [-60.0, 100.0]]), 4.0)
+
+        near = (np.array([[-4.0, -9.0], [-100.0, -9.0]]), 4.0)          # (lanes right beside the ramp, from its abutment on)
+
+        def caps(lift, twin_caps, roads_=(way, cross, side)):
+            pl = grading._Planner(FRAME, FakeMD(overpass()), flat_elev)
+            raw = {0.0: (5.0, list(roads_), None, True), 12.0: (lift, twin_caps, None, True)}
+            pl._end_lift_raw = lambda xy: raw[float(xy[1])]
+            pl._ends_near = lambda *a: [np.array([[0.0, 12.0]])]
+            pl._jr_at = lambda xy, computed=False: True
+            return [id(ln) for ln, _h in pl._end_lift_calc(np.array([0.0, 0.0]))[1]]
+        self.assertEqual(caps(5.0, []), [])                             # (both streets rise with the twin)
+        self.assertEqual(caps(5.0, [copy]), [id(cross[0])])             # (one holds the twin down too: it stays)
+        self.assertEqual(caps(0.5, []), [id(x[0]) for x in (way, cross, side)], "a twin hardly raised takes nothing along")
+        # (Porte Maillot in Paris, GitHub #1083: such lanes keep their own ground, a step of 1.5 m beside a tunnel's mouth)
+        self.assertEqual(caps(5.0, [], (way, cross, near)), [id(near[0])])
+
+
 class JunctionRaiseTest(unittest.TestCase):
     """GitHub #1043 / #1045: an overpass over a freeway mapped right up to a junction at each end (an 8 m stub, then a
     cross street): the junction's roads capped the stub's ramp to nothing and the deck stood 1-2 m over the interstate.
@@ -381,6 +406,47 @@ class JunctionRaiseFalseLiftTest(unittest.TestCase):
         self.assertEqual(got[False][:2], (True, True), "the case: the deck's end asks a big lift, read as a raise's")
         self.assertIsNotNone(got[False][2], "... and the gore's link would rise from it")
         self.assertEqual(got[True][1:], (False, None), got)
+
+
+class OverheadViaductTest(unittest.TestCase):
+    """Manila's Skyway (14.4084, 121.0413, GitHub #1371): a motorway's viaduct, mapped a level higher, passes over the
+    ramp of a street's bridge over the expressway. Kept clear of as a motorway's deck beside the ramp, it left that end
+    of the bridge on the ground, 1 m over the expressway's lanes."""
+
+    def west_end(self, level, x=-50.0):
+        """m the street is raised at its bridge's west end, the viaduct along x mapped at level."""
+        a, b = (43 - 35) / 86, (43 + 35) / 86
+        f = features([[(-43, 0), (43, 0)], [(-400, 0), (-43, 0)], [(43, 0), (400, 0)],
+                      [(-12, -500), (-12, 500)], [(12, 500), (12, -500)], [(x, -500), (x, 500)]],
+                     ["tertiary", "tertiary", "tertiary", "motorway", "motorway", "motorway"],
+                     flags=[(0, "is_bridge", a, b), (5, "is_bridge", 0.0, 1.0)],
+                     levels=[(5, level, 0.0, 1.0)], ids=["deck", "west", "east", "fwn", "fws", "sky"])
+        g = grading.Grader(FRAME, FakeMD(f), flat_elev)
+        la, lo, _ = FRAME.enu_to_geodetic(np.array([-37.0]), np.array([0.0]), 0.0)
+        return float(g.apply(la, lo, flat_elev(la, lo), 0.0)[0]) - FLAT
+
+    def test_a_viaduct_over_the_ramp_does_not_cap_it(self):
+        self.assertGreater(self.west_end(2.0), 7.0)
+
+    def test_one_at_the_bridges_own_level_still_does(self):
+        self.assertLess(self.west_end(1.0), 1.0)
+
+    def test_which_decks_are_overhead(self):
+        bridge = np.array([[-35.0, 0.0], [35.0, 0.0]])
+        xy = bridge[0]
+
+        def above(deck, level=2.0, own=1.0):
+            deck = np.array(deck, np.float64)
+            got = grading._Planner._decks_above([{"bridges": [bridge, deck], "bridge_levels": [own, level]}], own, xy,
+                                                bridge, [])
+            self.assertLessEqual(got, {id(deck)})
+            return bool(got)
+        self.assertTrue(above([(-50, -500), (-50, 500)]))
+        self.assertTrue(above([(0, -500), (0, 500)]))                   # (over the bridge itself)
+        self.assertFalse(above([(-50, -500), (-50, 500)], 1.0))         # (at its own level)
+        self.assertFalse(above([(-50, -500), (-50, 30)]))               # (its end right beside: its ground is there)
+        self.assertFalse(above([(-500, 20), (500, 20)]))                # (along beside it)
+        self.assertFalse(above([(50, -500), (50, 500)]))                # (past the other end: that end's matter)
 
 
 class EmbankmentApproachTest(unittest.TestCase):

@@ -213,7 +213,7 @@ impl Names {
 }
 
 /// Fields of a block's record that this version knows. Others are logged once and ignored.
-pub(super) const KNOWN: [&str; 19] = [
+pub(super) const KNOWN: [&str; 21] = [
     "heightmap",
     "ter",
     "cx",
@@ -230,6 +230,8 @@ pub(super) const KNOWN: [&str; 19] = [
     "roadsComplete",
     "seatComplete",
     "tunnelHoles",
+    "provisional",
+    "heightsMissed",
     "stages",
     "started",
     "finished",

@@ -1,7 +1,7 @@
 //! Bounded anchor and follow terrain jobs. The host owns the reservation until it processes
 //! the completion, even if a disconnect cancels a queued build.
 use super::{
-    first::{Completion, First, Worker},
+    first::{free, Completion, First, Worker},
     revision::Session,
 };
 use crate::{
@@ -330,7 +330,7 @@ impl Pool {
 
     /// Avoid blocking the socket loop while a worker updates the window.
     pub fn expire_window(&self) {
-        if let Some(mut window) = self.reuse.get().and_then(|w| w.try_lock().ok()) {
+        if let Some(mut window) = self.reuse.get().and_then(free) {
             window.expire(self.clock.0 + self.clock.1.elapsed().as_secs_f64());
         }
     }
@@ -361,10 +361,6 @@ impl Pool {
             && self.of(id).filter(|p| !set(&p.waits)).count() < self.credits
     }
 
-    fn of(&self, id: u64) -> impl Iterator<Item = &Pending> {
-        self.pending.iter().filter(move |p| p.id == id)
-    }
-
     /// Those of a player that wait keep no credit, so the oldest one ends for a
     /// newer request. The game has no use for more than its last two blocks.
     fn press(&self, id: u64) {
@@ -376,15 +372,21 @@ impl Pool {
         }
     }
 
-    /// Submit in request order. A newer anchor preparation supersedes older
-    /// builds from this client. Finish a rejected reservation on the host.
+    fn of(&self, id: u64) -> impl Iterator<Item = &Pending> {
+        self.pending.iter().filter(move |p| p.id == id)
+    }
+
+    /// Submit in request order. A newer anchor preparation supersedes older ones
+    /// from this client, a teleport also its follow blocks. Finish a rejected
+    /// reservation on the host.
     pub fn try_submit(&mut self, job: First) -> Result<(), Box<Completion>> {
         let id = job.connection();
         if !self.can_submit(id) {
             return Err(Box::new(job.cancel()));
         }
         let cancelled = Arc::new(AtomicBool::new(false));
-        let (follow, waits) = (job.is_follow(), Flag::default());
+        let (follow, teleport) = (job.is_follow(), job.is_teleport());
+        let waits = Flag::default();
         let work = Work {
             job,
             cancelled: cancelled.clone(),
@@ -404,6 +406,9 @@ impl Pool {
             self.press(id);
             self.push(id, cancelled);
         } else {
+            if teleport {
+                self.cancel(id);
+            }
             self.admit(id, cancelled);
         }
         let own = self.pending.last_mut().expect("just added");
@@ -412,7 +417,7 @@ impl Pool {
     }
 
     fn admit(&mut self, id: u64, flag: Flag) {
-        self.cancel(id);
+        self.supersede(id);
         self.push(id, flag);
     }
 
@@ -425,8 +430,17 @@ impl Pool {
         });
     }
 
-    /// Signal queued and running work. A finished revision may still need
-    /// retirement, so pass every result to finish_raw_first after disconnect.
+    /// Cancel older anchor preparations only. Until the game commits a rebase or
+    /// a map view, it drives in the current frame and still needs its next block.
+    pub fn supersede(&mut self, id: u64) {
+        for own in self.of(id).filter(|p| !p.follow) {
+            own.cancelled.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Signal all queued and running work of a client that leaves its place.
+    /// A finished revision may still need retirement, so pass every result to
+    /// finish_raw_first after disconnect.
     pub fn cancel(&mut self, id: u64) {
         for own in self.of(id) {
             own.cancelled.store(true, Ordering::Relaxed);
@@ -540,6 +554,52 @@ mod tests {
         pool.press(42);
         assert!(set(&new));
         assert!(!others.iter().any(set), "a teleport, and one that computes");
+    }
+
+    #[test]
+    fn a_new_frame_keeps_the_follow_block_until_the_player_leaves() {
+        let mut pool = Pool::new(session(), PathBuf::new(), 4, 1, 4).unwrap();
+        let [block, old, rebase, other] = [(); 4].map(|()| Flag::default());
+        for (id, flag) in [(42, &block), (43, &other)] {
+            pool.push(id, flag.clone());
+            pool.pending.last_mut().unwrap().follow = true;
+        }
+        pool.admit(42, old.clone());
+        pool.admit(42, rebase.clone());
+        let set = |flags: [&Flag; 4]| flags.map(|f| f.load(Ordering::Relaxed));
+        assert_eq!(
+            set([&block, &old, &rebase, &other]),
+            [false, true, false, false]
+        );
+        pool.supersede(42);
+        assert_eq!(
+            set([&block, &old, &rebase, &other]),
+            [false, true, true, false]
+        );
+        pool.cancel(42);
+        assert_eq!(
+            set([&block, &old, &rebase, &other]),
+            [true, true, true, false]
+        );
+        pool.shutdown();
+        assert!(other.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn a_panic_does_not_take_the_window_from_the_session() {
+        let window = Mutex::<Reuse>::default();
+        let held = window.lock().unwrap();
+        assert!(free(&window).is_none());
+        drop(held);
+        thread::scope(|s| {
+            let bug = s.spawn(|| {
+                let _held = window.lock().unwrap();
+                panic!("on purpose");
+            });
+            assert!(bug.join().is_err());
+        });
+        assert!(window.is_poisoned());
+        assert!(free(&window).is_some());
     }
 
     #[test]

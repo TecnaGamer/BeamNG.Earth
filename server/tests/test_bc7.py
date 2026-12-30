@@ -11,6 +11,25 @@ import bc7  # noqa: E402
 
 
 class Bc7Test(unittest.TestCase):
+    def test_fixed_blocks_and_cropped_decode(self):
+        # Exact mode-6 output of dev a025bbd5, including a non-opaque block.
+        for channels, packed, decoded in (
+                (3, "c04b1c903ec8ffff41b75f74fb35b75f",
+                 "2f010fff5f3948ff836373ffb39bacffe3d3e5ff6a4655ff5f3948ff836373ff"
+                 "b39bacffe3d3e5ff6a4655ff542c3aff836373ffb39bacffe3d3e5ff6a4655ff"),
+                (4, "c0c69b804fd433e651fa61db729c934e",
+                 "1b0913335b555a669fa5a49adff1ebcd2718213d6b676b72abb3b2a4c3d0cdb7"
+                 "372a31497776787bb7c2bfae8f93938e43383f528f93938ed3e3dec34f474c5c")):
+            pixels = (np.arange(16 * channels, dtype=np.uint8) * 17).reshape(4, 4, channels)
+            block = bytes.fromhex(packed)
+            self.assertEqual(bc7.encode(pixels), block)
+            self.assertEqual(bc7.decode(block, 4, 4).tobytes(), bytes.fromhex(decoded))
+            crop = np.frombuffer(bytes.fromhex(decoded), np.uint8).reshape(4, 4, 4)[:2, :3]
+            np.testing.assert_array_equal(bc7.decode(memoryview(block * 2), 3, 2), crop)
+        for n in (0, 15, 16, 32, 63, 65):
+            with self.assertRaises(ValueError):
+                bc7.decode(bytes(n), 5, 5)
+
     def test_round_trip(self):
         rng = np.random.default_rng(5)
         # photo-like: a smooth luminance field with a colour cast and a little per-channel noise

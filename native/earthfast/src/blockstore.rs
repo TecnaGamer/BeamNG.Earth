@@ -30,6 +30,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::SystemTime;
 
+pub mod writer;
+
 const MAGIC: &[u8; 4] = b"BNBC";
 const FORMAT: u8 = 1;
 const KIND_HEIGHTS: u8 = 1;
@@ -230,12 +232,19 @@ fn par_map<T: Send, F: Fn(usize) -> T + Sync>(n: usize, f: F) -> Vec<T> {
 
 pub fn put_heights(dir: &Path, keys: &[[u8; 32]], u: &[f64], n: usize, level: i32) -> (usize, usize) {
     let m = n * n;
+    put_height_planes(dir, keys, n, level, |c| heights_planes(&u[c * m..(c + 1) * m], n))
+}
+
+/// Produce the planes only for a missing chunk. Both the stacked array
+/// API and the writer's individual snapshots share this codec and I/O.
+fn put_height_planes(dir: &Path, keys: &[[u8; 32]], n: usize, level: i32,
+                     planes: impl Fn(usize) -> Vec<u8> + Sync) -> (usize, usize) {
     let got = par_map(keys.len(), |c| {
         let path = path_for(dir, &keys[c], KIND_HEIGHTS);
         if path.exists() {
             return 0;
         }
-        match encode(KIND_HEIGHTS, n, &keys[c], &heights_planes(&u[c * m..(c + 1) * m], n), level) {
+        match encode(KIND_HEIGHTS, n, &keys[c], &planes(c), level) {
             Ok(data) => write_atomic(&path, &data),
             Err(_) => 0,
         }

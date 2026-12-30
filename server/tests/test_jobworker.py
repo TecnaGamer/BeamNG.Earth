@@ -226,6 +226,56 @@ class BuildTest(Case):
         self.assertIn("ok", flat.call("build", **jobs[1]))
         self.assertNotEqual(self.files(flat.out, "hm_1_0_0_1")[".ter"], graded[".ter"])
 
+    def test_the_road_surface_rewrites_blocks_come_back_too(self):
+        """BNE_ROADSYS=surface (the Revamped preset): a graded block's record holds its deck seat, bytes and arrays."""
+        mode, jobs = {"BNE_ROADSYS": "surface"}, [job(0, provisional=True), job(1), job(2)]
+        # (offline and with made up roads no seat is whole and _build notes none: here each block's own is noted)
+        noted = script("""
+begin = jobworker.start
+def start(a):
+    hello = begin(a)
+    import blockworker
+    seats, seat_for, build = [], blockworker._seat_for, blockworker.build
+    def keep(*args):
+        seats.append(seat_for(*args))
+        return seats[-1]
+    def noting(*args, **kw):
+        info = build(*args, **kw)
+        if seats:
+            seat = seats.pop()
+            seat.key, seat.cacheable = seat.key or ("deckseat",), True
+            blockworker._seat_note(info, seat, b"guard", lambda: b"guard")
+            print("noted:", type(info["seatKept"]["guard"]), type(info["seatKept"]["seat"]["tops"][0]))
+        return info
+    blockworker._seat_for, blockworker.build = keep, noting
+    return hello
+jobworker.start = start""", start=True)
+        w = self.worker(noted, env=mode)
+        got = [w.call("build", **j) for j in jobs]
+        self.assertEqual(w.text().count("noted: <class 'bytes'> <class 'numpy.ndarray'>"), 2)
+        cache, user, out = self.folders()
+        run = {k: v for k, v in w.hello["ok"]["run"].items() if v is not None and k != "BNGE_PAGES_SESSION"}
+        env = {**ENV, **run, **mode, "BNE_BRIDGE_PROFILE": "curve", "BNE_STAGE_SHARE": "off", "BNGE_USER_DIR": user}
+        import blockworker
+        with mock.patch.dict(os.environ, env, clear=True):
+            npyguard.apply(os.environ)
+            with ProcessPoolExecutor(1, multiprocessing.get_context("spawn"), blockworker.init, (
+                    cache, True, True, True, True, True, None, logging.WARNING, False, False, 0, None, False,
+                    "off")) as pool:
+                want = [pool.submit(blockworker.build, out_dir=out, fuel_pads=[],
+                                    **{**j, "ground_at": tuple(j["ground_at"])}).result() for j in jobs]
+        clock = {"stages", "started", "finished"}
+        for j, a, b in zip(jobs, got, want):
+            self.assertIn("ok", a, a.get("fault"))
+            self.assertEqual({k: v for k, v in a["ok"].items() if k not in clock},
+                             json.loads(json.dumps({k: v for k, v in b.items() if k not in clock})))
+            stem = j["name"][:-4]
+            mine, theirs = self.files(w.out, stem), self.files(out, stem)
+            self.assertGreater(len(mine), 20)
+            self.assertEqual(sorted(mine), sorted(theirs))
+            self.assertEqual([k for k in mine if mine[k] != theirs[k]], [], stem)
+        self.assertEqual(w.bye(), (0, b""))
+
     def test_faults_leave_the_worker_working(self):
         w = self.worker(**PLAIN)
         ref = w.call("build", **job(0))

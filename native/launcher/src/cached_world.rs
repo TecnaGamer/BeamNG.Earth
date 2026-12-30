@@ -10,6 +10,7 @@ mod files;
 #[cfg(feature = "weather-http")]
 mod forecast;
 mod gone;
+mod grant;
 #[cfg(any(feature = "weather-http", feature = "elevation-http"))]
 mod http;
 mod layout;

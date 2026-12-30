@@ -8,5 +8,6 @@ description = "BeamNG.Earth game connections, frame queues and session recording
 
 [dependencies]
 serde = { version = "1", default-features = false, features = ["std"] }
-serde_json = { version = "1", features = ["raw_value"] }
+# raw_value: src/merge.rs. Nothing older than 1.0.157 (RUSTSEC-2026-0650, a stack overflow: ../Cargo.toml has the reason)
+serde_json = { version = "1.0.157", features = ["raw_value"] }
 zstd = { version = "0.13", default-features = false }

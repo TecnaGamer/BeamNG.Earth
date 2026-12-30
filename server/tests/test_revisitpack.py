@@ -34,6 +34,10 @@ class PackTest(unittest.TestCase):
         self.cache = os.path.join(self.tmp.name, "cache")
         rp.reset()
         self.addCleanup(rp.reset)
+        # (the background prune the tests' own packs start wrote on while the folder was removed)
+        hold = mock.patch.object(rp.Store, "_bg_live_prune", lambda st: None)
+        hold.start()
+        self.addCleanup(hold.stop)
         self.on = revisit.ON
         revisit.ON = True
         self.addCleanup(setattr, revisit, "ON", self.on)

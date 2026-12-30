@@ -210,7 +210,7 @@ def photo_mask(frame, x0, y0, size, px, surface, widths=None, pads=None):
     lanes). None: no surface, texels coarser than surface.ROAD_MASK_MAX_TEXEL, no roads. pads: the pads drawn
     (snowcover.masks'; None: the surface's own)."""
     import surface as surfacemod
-    if surface is None or size / max(px, 1) > surfacemod.ROAD_MASK_MAX_TEXEL:
+    if surface is None or not surfacemod.mask_texels(size, px):
         return None
     feats = surfacemod._square_roads(frame, x0, y0, size, surface)
     # (the junctions' curb corners too where the texels are fine (a block's photo): left out, every corner of a plowed

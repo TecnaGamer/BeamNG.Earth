@@ -1,15 +1,18 @@
 //! Offline sessions. With bundled-mod the launcher prepares the
 //! installed copy from its own bundle unless --keep-mod was selected.
+mod status;
 use super::{invalid, platform::Shutdown};
 use earth_launcher::{
     app_settings::{self, AppSettings},
+    catalogs::Catalog,
     command::{Installation, Plan, Program},
     entry::Options,
-    monitor,
+    gpu, monitor,
     server_env::Inputs,
     service::{self, Config, Event, Generation, Host, Outcome},
 };
 use earth_world::{server_flags::Error, startup::Settings};
+use status::Status;
 use std::{
     env, fs,
     io::{self, Write},
@@ -19,9 +22,11 @@ use std::{
 
 struct Manual<'a> {
     install: Installation<'a>,
+    graphics: gpu::Variables,
     first: Option<(Plan, AppSettings)>,
     home: &'a Path,
     app: &'a Path,
+    status: Status,
     shutdown: Shutdown,
     port: u16,
     #[cfg(feature = "bundled-mod")]
@@ -64,7 +69,7 @@ impl Host for Manual<'_> {
             return Err(invalid("cannot confirm that BeamNG.drive is closed"));
         }
         let mut command = plan.into_command(
-            env::vars_os(),
+            env::vars_os().chain(self.graphics.iter().map(|&(k, v)| (k.into(), v.into()))),
             Inputs {
                 settings: snapshot.settings(),
                 #[cfg(feature = "bundled-mod")]
@@ -100,9 +105,7 @@ impl Host for Manual<'_> {
     }
 
     fn notify(&mut self, event: Event<'_>) -> io::Result<()> {
-        if let Event::Phase(text) = event {
-            writeln!(io::stderr().lock(), "{text}")?;
-        }
+        self.status.notify(&mut io::stderr().lock(), event);
         Ok(())
     }
     fn ready(&mut self, tail: &[u8]) -> io::Result<()> {
@@ -115,10 +118,11 @@ impl Host for Manual<'_> {
         out.write_all(b"\n")?;
         out.flush()?;
         drop(out);
+        self.notify(Event::Ready)?;
         #[cfg(feature = "bundled-mod")]
         if let Some(game) = &mut self.game {
             if !self.shutdown.requested() {
-                game.start()?;
+                game.start(self.graphics)?;
             }
         }
         Ok(())
@@ -138,6 +142,7 @@ impl Host for Manual<'_> {
         self.shutdown.requested()
     }
     fn request_stop(&mut self, child: &mut Child) -> io::Result<bool> {
+        self.status.stopping(&mut io::stderr().lock());
         request_stop(child)
     }
 }
@@ -311,7 +316,6 @@ pub(crate) fn run(options: &Options, parsed: &earth_world::server_flags::Parsed)
         || (options.no_game && options.game_dir.is_some())
         || options.beammp_launcher.is_some()
         || (options.no_game && options.launch.is_some())
-        || options.language.is_some()
     {
         return Err(invalid("offline manual mode cannot change launch preferences or clear the cache. Pass --cache-dir after -- for this session"));
     }
@@ -354,8 +358,24 @@ pub(crate) fn run(options: &Options, parsed: &earth_world::server_flags::Parsed)
     if first.parsed.boolean("--offline") != Some(true) {
         return Err(invalid("manual cached terrain requires --offline"));
     }
+    // Both children inherit the same choice, even across server restarts.
+    // The offline host does not read Steam launch options.
+    let (graphics, note) = if cfg!(target_os = "linux") {
+        gpu::session(
+            options.gpu,
+            |key| env::var_os(key).is_some_and(|v| !v.is_empty()),
+            || gpu::scan(Path::new("/sys/class/drm")),
+        )
+    } else {
+        (gpu::Variables::default(), String::new())
+    };
     let port = first.port;
+    let status = Status::new(
+        Catalog::manual(options, || saved.user_dir()),
+        options.no_game,
+    );
     let mut host = Manual {
+        status,
         #[cfg(feature = "bundled-mod")]
         game: if options.no_game {
             None
@@ -369,11 +389,23 @@ pub(crate) fn run(options: &Options, parsed: &earth_world::server_flags::Parsed)
         },
         first: Some((first, saved)),
         install,
+        graphics,
         home: &home,
         app: &app,
         shutdown: Shutdown::install()?,
         port,
     };
+    // Process an explicit player request once, after validating the
+    // session. Never forward it or grant again on a server restart.
+    if let Some(message) = super::grant::apply(
+        options.allow_addon.as_deref(),
+        &app,
+        std::process::id(),
+        super::platform::local_date,
+    ) {
+        // Stdout is the supervisor's ready line.
+        let _ = writeln!(io::stderr().lock(), "{message}");
+    }
     let logs = app.join("logs");
     fs::create_dir_all(&logs)?;
     // Two manual launches must not rotate the same live server log.
@@ -385,7 +417,11 @@ pub(crate) fn run(options: &Options, parsed: &earth_world::server_flags::Parsed)
         .open(logs.join("cached-server.lock"))?;
     lock.try_lock()
         .map_err(|e| io::Error::other(format!("cannot lock cached server log: {e}")))?;
+    if !note.is_empty() {
+        eprintln!("  {:<14}{note}", "GPU");
+    }
     let config = Config::new(logs.join("cached-server.log"), port);
+    host.status.starting(&mut io::stderr().lock());
     match service::run(options, &config, &mut host)? {
         Outcome::Cancelled => Ok(()),
         Outcome::Exited(status) if status.success() => Ok(()),

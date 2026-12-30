@@ -18,12 +18,12 @@ it can be put on the whole server process at once and is read back as asked (Lin
 Windows: its process affinity mask, no CPU Sets on it); anything else, an unclear detection included, is the split of
 one class as it always was. The plan is made once, from the CPU set the process started on.
 """
+import functools
 import json
-import math
 import os
-import re
 import sys
 from collections import namedtuple
+from functools import cache
 
 EXE = "BeamNG.drive.x64"
 WIN = sys.platform == "win32"
@@ -31,46 +31,33 @@ WIN_EXE = EXE.lower() + ".exe"
 SERVER_SHARE = 0.25         # of the physical cores, at least one, never more than half
 
 
-TOPOLOGY_ID = re.compile(r"(-1|0|[1-9][0-9]{0,9})\n")    # a topology id file: the kernel's "%d\n" (-1: unknown), its
-                                                            # final LF too (round 16, Codex r259t P3-4: "2" is short)
+@cache
+def _topology_api():
+    import fast
+    fast.require(726, "CPU topology")
+    fast.require_abi("CPU_TOPOLOGY_ABI", 1, "CPU topology")
+    return fast._ef.CpuTopology
+
+
+def _topology_text(path):
+    # Use the host's default encoding. Preserve CRLF so the strict check sees the original ending.
+    with open(path, newline="") as f:
+        return f.read()
 
 
 def _read_id(path):
-    """(strict, dev) ids of ONE read of a topology file (tq259 round 9, Codex r259n P3 #7). dev: int() of the text as
-    dev read it (default encoding; int() takes "00", " 0", "+0", "0_0", "0\\r\\n"), None when int() refuses it: the
-    one-class split's grouping, dev's. strict: that id only where the text is the kernel's own "%d\\n" form within its
-    int (design review r259g F6, Codex r259j #9), else None: the class plan's check (never a class plan over such a
-    read). newline="": no translation, "1\\r\\n" is not the kernel's."""
-    with open(path, newline="") as f:
-        text = f.read()
-    try:
-        n = int(text)
-    except ValueError:
-        return None, None
-    return (n if TOPOLOGY_ID.fullmatch(text) and n <= 2147483647 else None), n
+    return _topology_api().read(path, _topology_text)
 
 
 def _topology_id(path):
-    """The id in a topology file, None when it cannot be read or is not the kernel's own decimal form (tq259 round 7,
-    design review r259g F6: int() took "0_1", "+1", " 1" and "01"; never a class plan over such a read)."""
     return _read_id(path)[0]
 
 
 def _core_keys(cpu):
-    """((package, core) strict or None, (package, core) dev's or None) of a Linux CPU, each file read once."""
-    base = f"/sys/devices/system/cpu/cpu{cpu}/topology/"
-    try:
-        core = _read_id(base + "core_id")
-        pkg = _read_id(base + "physical_package_id")
-    except (OSError, ValueError):
-        return None, None
-    strict = None if core[0] is None or pkg[0] is None else (pkg[0], core[0])
-    return strict, (None if core[1] is None or pkg[1] is None else (pkg[1], core[1]))
+    return _topology_api().keys(cpu, _topology_text)
 
 
 def _core_of(cpu):
-    """(physical_package_id, core_id) of a Linux CPU, None when either cannot be read or is malformed (decide: "core
-    topology unreadable", the split of one class); -1 is the kernel's unknown, kept (decide's _sentinel)."""
     return _core_keys(cpu)[0]
 
 
@@ -81,37 +68,30 @@ class _Topo(dict):
 
 
 def _topology(cpus):
-    """_Topo of the CPUs (Linux): each CPU's files read once (tq259 round 3: the check and the grouping are of this
-    one read, never of two; round 9: the strict and dev's keys both of it)."""
-    topo = _Topo()
-    topo.legacy = {}
-    for cpu in cpus:
-        topo[cpu], topo.legacy[cpu] = _core_keys(cpu)
-    return topo
+    """Strict and legacy keys from one observation of each Linux CPU."""
+    return _topology_api().snapshot(cpus, _topology_text, _Topo)
 
 
 def _group(topo):
-    """[(core key, [cpu ids])] in core order from a _topology read, grouped by dev's keys (its .legacy; a plain dict:
-    its own values); a CPU dev could not read a core of its own keyed (0, cpu) (dev's guess, kept for the split of one
-    class: start_split never plans classes over a guess, decide checks the strict keys). Pure."""
-    keys = getattr(topo, "legacy", None)
-    keys = topo if keys is None else keys
-    groups = {}
-    for cpu in sorted(keys):
-        groups.setdefault(keys[cpu] if keys[cpu] is not None else (0, cpu), []).append(cpu)
-    return sorted(groups.items())
+    """Group by legacy IDs, reserving the strict map for class-aware validation."""
+    return _topology_api().group(topo)
 
 
 def _siblings(usable=None):
-    """[(core key, [cpu ids])] of the usable CPUs (default: this process's) grouped by physical core, in core order."""
-    if WIN:
-        return _win_cores(usable)
-    if usable is None:
-        usable = sorted(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else []
-    return _group(_topology(usable))
+    return _topology_api().siblings(sys.modules[__name__], usable)
 
 
 FEW_CORES = 4               # a machine of this many physical cores or fewer (a Steam Deck): native_threads' rule
+
+
+@cache
+def _policy():
+    import fast
+    fast.require(726, "CPU placement")
+    if getattr(fast._ef, "CPU_SPLIT_ABI", None) != 1:
+        raise fast.NativeMissing(f"CPU placement needs CPU_SPLIT_ABI 1: {fast.REBUILD}")
+    return fast._ef.CpuSplit
+
 
 
 def native_threads(server_cpus, cores=None):
@@ -122,13 +102,7 @@ def native_threads(server_cpus, cores=None):
     if not server_cpus:
         return None
     try:
-        if cores is not None:       # (start_split: the cores of its one start snapshot, no second read)
-            if len(cores) > FEW_CORES:
-                return None
-            return max(1, sum(1 for _, cpus in cores if set(cpus) & set(server_cpus)))
-        if len(_siblings()) > FEW_CORES:
-            return None
-        return max(1, len(_siblings(sorted(server_cpus))))
+        return _policy().native_threads(server_cpus, cores, _siblings, FEW_CORES)
     except (OSError, ValueError):
         return None
 
@@ -143,24 +117,14 @@ def _want(environ=None):
 
 def _k(cores, share, want):
     """The server's share in cores: share of them, at least one, at most half (want > 0: the player's count)."""
-    k = max(1, min(len(cores) // 2, int(round(len(cores) * share))))
-    if want > 0:
-        k = max(1, min(len(cores) // 2, want))
-    return k
+    return _policy().target(len(cores), share, want)
 
 
 def _by_position(cores, k):
     """(server, game): the last cores (with their siblings) until they hold k cores of the widest core's CPUs, never
     more than half of the cores. The split of one class of cores as it always was, byte for byte (frozen: tq256's
     OneClassSameSplitTest replays the old code). Pure."""
-    need = k * max(len(cpus) for _, cpus in cores)
-    n = have = 0
-    while n < len(cores) // 2 and have < need:
-        n += 1
-        have += len(cores[-n][1])
-    server = {c for _, cpus in cores[-n:] for c in cpus}
-    game = {c for _, cpus in cores[:-n] for c in cpus}
-    return server, game
+    return _policy().by_position(cores, k)
 
 
 def plan_split(cores, caps=None, share=SERVER_SHARE, want=0, mode="auto"):
@@ -186,65 +150,7 @@ def plan_split(cores, caps=None, share=SERVER_SHARE, want=0, mode="auto"):
     count k gives the server at most k physical cores; auto without a count gives the server a fast core whenever there
     are more than GAME_MIN_FAST, and every slow core that fits under half of the CPUs (the user, 2026-12-02: "all
     E-cores + at least one P-core"; so not at most half of the physical cores: a 13600K's server holds 9 of 14)."""
-    if len(cores) < 4:
-        return None, None, "too few cores"
-    k = _k(cores, share, want)
-    top = max(caps) if caps else 0
-    if caps and len(caps) == len(cores) and top > 0:
-        caps = [c / top for c in caps]          # (the fastest present is the fast class: a test's or an offline core's)
-    if not caps or len(caps) != len(cores) or all(c >= 1.0 for c in caps):
-        s, g = _by_position(cores, k)
-        return s, g, "one class"
-    explicit = want > 0
-    width = [len(cpus) for _, cpus in cores]
-    fast = [i for i, c in enumerate(caps) if c >= 1.0]
-    slow = [i for i, c in enumerate(caps) if c < 1.0]
-    half = sum(width) // 2
-    floor = 1 if explicit else min(GAME_MIN_FAST, len(fast))
-    spare = len(fast) - floor                   # fast cores the server may take
-    how = mode
-    if mode == "performance" and spare <= 0:
-        mode, how = "auto", f"performance: no fast core to spare of {len(fast)}, auto"
-    if mode == "performance":
-        order = fast[::-1]
-    elif mode == "efficiency":
-        order = slow[::-1] + fast[::-1]
-    else:
-        mode = "auto"
-        order = fast[-1:] + slow[::-1] + fast[-2::-1]
-    take, used, worths, nfast = [], 0, [], 0
-    for i in order:
-        is_fast = caps[i] >= 1.0
-        if explicit:
-            if len(take) >= k:
-                break
-        elif mode == "efficiency" and used >= k * max(width):
-            break
-        elif mode == "performance" and len(take) >= k:
-            break
-        elif mode == "auto" and is_fast and nfast and math.fsum(worths) + WORTH_EPS >= k:
-            continue                            # (fast cores past the first only while the worth is short of k)
-        if used + width[i] > half or (is_fast and nfast >= spare):
-            continue
-        take.append(i)
-        used += width[i]
-        worths.append(min(1.0, caps[i]))
-        nfast += is_fast
-    if not take:
-        return None, None, f"{how}: no core fits"
-    idx = set(take)
-    server = {c for i, (_, cpus) in enumerate(cores) if i in idx for c in cpus}
-    game = {c for i, (_, cpus) in enumerate(cores) if i not in idx for c in cpus}
-    how += f": {len(take) - nfast} slow + {nfast} fast cores"
-    left = len(fast) - nfast
-    if explicit:
-        how += f" (BNGE_SERVER_CORES={want}"
-        if left < GAME_MIN_FAST:
-            how += f" leaves the game {left} fast core{'s' if left != 1 else ''}; the default keeps {GAME_MIN_FAST}"
-        how += ")"
-    elif not nfast and len(fast) <= GAME_MIN_FAST:
-        how += f" (only {len(fast)} fast cores: the game keeps them)"
-    return server, game, how
+    return _policy().plan(cores, caps, share, want, mode, GAME_MIN_FAST, WORTH_EPS, False)
 
 
 INFO = {}                   # the last split's detection and choice (describe(); the server's startup line)
@@ -278,14 +184,9 @@ def plan(share=SERVER_SHARE, read=None, classes=True, why="", cores=None, detect
     if len(cores) >= 4:
         caps, source = (None, why) if not classes else detected if detected is not None else core_capacities(cores, read)
     mode = core_class()
-    server, game, how = plan_split(cores, caps, share, _want(), mode)
-    fast = None
-    if caps and len(caps) == len(cores) and how not in ("one class", "too few cores"):
-        top = max(caps)         # (plan_split's normalisation: the fastest present is the fast class)
-        fast = frozenset(c for (_, cpus), cap in zip(cores, caps) if cap >= top for c in cpus) or None
-    info = dict(source=source, mode=mode, how=how, cores=len(cores),
-                fast=sum(1 for c in caps if c >= max(caps)) if caps and fast else len(cores),
-                slow=sum(1 for c in caps if c < max(caps)) if caps and fast else 0)
+    server, game, how, fast, nfast, nslow = _policy().plan(
+        cores, caps, share, _want(), mode, GAME_MIN_FAST, WORTH_EPS, True)
+    info = dict(source=source, mode=mode, how=how, cores=len(cores), fast=nfast, slow=nslow)
     return Plan(server, game, fast, info, cores)
 
 
@@ -347,9 +248,17 @@ def _read_sys(path):
         raise Unreadable(f"{path}: {type(e).__name__}") from e
 
 
-CPU_NUM = r"(?:0|[1-9][0-9]{0,4})"
 MAX_CPUS = 8192             # the kernel's largest NR_CPUS: a higher id is no list it writes
-CPU_LIST = re.compile(rf"{CPU_NUM}(?:-{CPU_NUM})?(?:,{CPU_NUM}(?:-{CPU_NUM})?)*")
+
+
+@functools.cache
+def _detector():
+    import fast
+    fast.require(726, "CPU detection")
+    if getattr(fast._ef, "CPU_DETECTION_ABI", None) != 1:
+        raise fast.NativeMissing(f"CPU detection needs CPU_DETECTION_ABI 1: {fast.REBUILD}")
+    return fast._ef.CpuDetection
+
 
 
 def cpu_list(text):
@@ -361,25 +270,7 @@ def cpu_list(text):
     record) and no other blank (tq259 round 6, Codex r259e
     #6: "0-11," or " 3,,5" or "1--2"; round 7, design review r259g F6: "0-5,2-3", "5-3", "007", " 0-3"; their parts
     used to count, and a PMU list read short made a class plan)."""
-    if text is None or not text.endswith("\n"):     # (the kernel's final LF: a record without it is short, round 16,
-        return None                                 # Codex r259t P3-4; the empty list is "\n")
-    body = text[:-1]
-    if not body:
-        return []
-    if not CPU_LIST.fullmatch(body):
-        return None
-    out, prev = [], -2
-    for part in body.split(","):
-        a, dash, b = part.partition("-")
-        lo, hi = int(a), int(b) if dash else int(a)
-        if lo <= prev + 1 or (dash and hi <= lo) or hi >= MAX_CPUS:
-            return None
-        out.extend(range(lo, hi + 1))
-        prev = hi
-    return out
-
-
-CAPACITY = re.compile(r"[1-9][0-9]{0,3}\n")        # a cpu_capacity file: the kernel's "%lu\n", 1 .. 1024 (its LF too)
+    return _detector().cpu_list(text, MAX_CPUS)
 
 
 def _numbers(cpus, read, fmt):
@@ -396,17 +287,7 @@ def _numbers(cpus, read, fmt):
             bad = bad or e                  # (the other files are still read: one view of every CPU)
     if bad is not None:
         raise bad
-    if all(t is None for t in texts.values()):
-        return None
-    out = {}
-    for c, t in texts.items():
-        # (the kernel's decimal form only, 1 .. CAPACITY_SCALE: round 7, design review r259g F6: float() took "6e2",
-        # " 1024", "1024.0", "inf"; anything else malformed, the whole source then)
-        v = int(t) if t is not None and CAPACITY.fullmatch(t) else None
-        if v is None or v > CAPACITY_SCALE:
-            raise Unreadable(f"{fmt.format(c)}: " + ("absent while others are present" if t is None else "malformed"))
-        out[c] = v
-    return out
+    return _detector().numbers(texts, fmt, Unreadable, CAPACITY_SCALE)
 
 
 PMU_CLASSES = (("cpu_core", 1.0), ("cpu_atom", None), ("cpu_lowpower", None))   # (Intel's hybrid PMUs, kernel 5.13+)
@@ -423,34 +304,8 @@ def _pmu_classes(cpus, read, labels=None):
     else SLOW_WORTH (cpu_atom) and LOWPOWER_WORTH (cpu_lowpower). labels (a dict): filled with each CPU's PMU name when
     the lists decide, so caps_for can tell a cpu_atom from a cpu_lowpower sibling of equal worth (round 8, r259j #9)."""
     texts = {name: read(f"/sys/devices/{name}/cpus") for name, _ in PMU_CLASSES}
-    if all(t is None for t in texts.values()):
-        return None, ""
-    lists, seen, every, want = {}, set(), set(), set(cpus)
-    for name, _ in PMU_CLASSES:
-        if texts[name] is None:
-            continue
-        listed = cpu_list(texts[name])
-        if listed is None:
-            return {}, "hybrid PMU lists unclear"           # (a list that does not parse)
-        if every & set(listed):         # (disjoint as read, before the clip to the CPU set: round 7 r259g F6)
-            return {}, "hybrid PMU lists unclear"
-        every |= set(listed)
-        got = set(listed) & want
-        seen |= got
-        if got:
-            lists[name] = got
-    if "cpu_core" not in lists or len(lists) < 2 or seen != want:
-        return {}, "hybrid PMU lists unclear"
-    worth = {c: (1.0 if name == "cpu_core" else SLOW_WORTH if name == "cpu_atom" else LOWPOWER_WORTH)
-             for name, got in lists.items() for c in got}
-    # (absent on every CPU: the default worths; malformed, partial or unreadable on any: Unreadable, dev's split)
-    nums = _numbers(sorted(want), read, "/sys/devices/system/cpu/cpu{}/cpu_capacity")
-    if nums and max(nums[c] for c in want if worth[c] < 1.0) < min(nums[c] for c in lists["cpu_core"]):
-        top = max(nums.values())
-        worth = {c: (1.0 if w >= 1.0 else min(nums[c] / top, round(SLOW_RATIO * 0.99, 3))) for c, w in worth.items()}
-    if labels is not None:
-        labels.update({c: name for name, got in lists.items() for c in got})
-    return worth, "/".join(name for name, _ in PMU_CLASSES if name in lists)
+    return _detector().pmu(cpus, texts, read, _numbers, labels,
+                           (MAX_CPUS, SLOW_WORTH, LOWPOWER_WORTH, round(SLOW_RATIO * 0.99, 3)))
 
 
 CAPACITY_SCALE = 1024       # the kernel's SCHED_CAPACITY_SCALE: cpu_capacity of the system's biggest CPU
@@ -464,20 +319,7 @@ def capacity_tiers(vals):
     also need the fast tier to hold the machine's top capacity, CAPACITY_SCALE (the kernel scales the biggest CPU of
     the system to it): a set of E and LP-E cores only (no PMU lists) made its E-cores the fast class (tq259 round 6,
     Codex r259e #6); ({}, "cpu_capacity: no top-tier CPU in the set") then, the positional split. Pure."""
-    from fractions import Fraction      # (exact: the thresholds' comparisons are rational, the same on every platform,
-    spread, gap = Fraction(str(TIER_SPREAD)), Fraction(str(TIER_GAP))     # 1.10 as 11/10: round 7 r259g F6)
-    q = {c: Fraction(v) for c, v in vals.items()}
-    hi, lo = max(q.values()), min(q.values())
-    if hi <= lo * spread:
-        return {}, "one class"
-    if hi != CAPACITY_SCALE:
-        return {}, "cpu_capacity: no top-tier CPU in the set"
-    fast = {c for c, v in q.items() if v * spread >= hi}
-    slow = {c for c, v in q.items() if v <= lo * spread}
-    if fast & slow or fast | slow != set(vals) or min(q[c] for c in fast) < gap * max(q[c] for c in slow):
-        return {}, "cpu_capacity unclear"
-    hi = max(vals.values())
-    return {c: (1.0 if c in fast else v / hi) for c, v in vals.items()}, "cpu_capacity"
+    return _detector().tiers(vals, CAPACITY_SCALE, TIER_SPREAD, TIER_GAP)
 
 
 def linux_cpu_capacities(cpus, read=None, labels=None):
@@ -486,93 +328,51 @@ def linux_cpu_capacities(cpus, read=None, labels=None):
     450 put an 880 E-core among the fast ones by ratio); without them cpu_capacity's two tiers (capacity_tiers). The
     maximum frequencies are no source (tq259: a binning or a firmware cap can look like a class). labels: _pmu_classes'
     out dict of each CPU's PMU name (filled only when the lists decide)."""
-    read = read or _read_sys
-    cpus = sorted(set(cpus))
-    if not cpus:
-        return {}, "one class"
-    worth, name = _pmu_classes(cpus, read, labels)
-    if worth is not None:
-        return worth, name
-    vals = _numbers(cpus, read, "/sys/devices/system/cpu/cpu{}/cpu_capacity")
-    if not vals:
-        return {}, "one class"
-    return capacity_tiers(vals)
+    return _detector().linux(cpus, read or _read_sys, labels, _pmu_classes, _numbers, capacity_tiers)
 
 
 def parse_core_classes(buf, ptr=8):
     """[(group, mask, EfficiencyClass)] of the RelationProcessorCore records in a GetLogicalProcessorInformationEx
     buffer (bytes; ptr: the size of a KAFFINITY), [] when a record does not fit. Pure: every read bound-checked."""
-    import struct
-    out, off, gsz = [], 0, ptr + 8
-    while off + 8 <= len(buf):
-        rel, size = struct.unpack_from("<II", buf, off)
-        if size < 8 or off + size > len(buf):
-            return []
-        # (a RelationProcessorCore query's buffer: every record a core record of exactly one group's size, 32 + gsz;
-        # another relation or a padded record is a buffer this reader does not know: round 7, design review r259g F6)
-        if rel != 0 or size != 32 + gsz:
-            return []
-        if rel == 0:                    # RelationProcessorCore: Flags, EfficiencyClass, Reserved[20], GroupCount
-            eff = buf[off + 9]
-            count = struct.unpack_from("<H", buf, off + 30)[0]
-            if count != 1:              # (a core record holds one group: 0 (round 5 Codex r259d P3) or 2 and more
-                return []               # are malformed, round 6 Codex r259e #5)
-            for i in range(count):
-                at = off + 32 + i * gsz
-                if at + gsz > off + size:
-                    return []
-                mask = int.from_bytes(buf[at:at + ptr], "little")
-                group = struct.unpack_from("<H", buf, at + ptr)[0]
-                if not mask:            # (a core of no CPU)
-                    return []
-                out.append((group, mask, eff))
-        off += size
-    return out if off == len(buf) else []       # (bytes left over too short for a record header: a malformed buffer)
+    return _detector().records(bytes(buf), ptr)
 
 
 def win_cpu_capacities(records):
     """({cpu: 1.0 for the highest EfficiencyClass, SLOW_WORTH below it}, source) from parse_core_classes' records of a
     machine of one processor group ({}, "one class" when all are alike, as on every non-hybrid CPU)."""
-    eff = {}
-    if any(group != 0 for group, _mask, _e in records):
-        # (over 64 CPUs: the classes' masks and the affinity masks this module sets can be of different groups, r256a)
-        return {}, "several processor groups"
-    for group, mask, e in records:
-        for c in _bits(mask):
-            if c in eff:                # (a CPU in two cores' records: a malformed source, never relabelled)
-                return {}, "EfficiencyClass unclear"
-            eff[c] = e
-    if len(set(eff.values())) < 2:
-        return {}, "one class"
-    top = max(eff.values())
-    return {c: (1.0 if e == top else SLOW_WORTH) for c, e in eff.items()}, "EfficiencyClass"
+    return _detector().windows(records, SLOW_WORTH)
+
+
+@cache
+def _windows_cpu():
+    import fast
+    fast.require(728, "Windows CPU discovery")
+    fast.require_abi("WINDOWS_CPU_ABI", 1, "Windows CPU discovery")
+    return fast._ef.WindowsCpu
 
 
 def _masks_whole(ptr, ncpu):
-    """Does a KAFFINITY of ptr bytes hold all ncpu CPUs? (32-bit Python under WOW64 gets masks folded to 32 bits.)"""
-    return ncpu <= ptr * 8
+    return _windows_cpu().whole(ptr, ncpu)
 
 
 def _win_core_classes():
-    """GetLogicalProcessorInformationEx(RelationProcessorCore) as parse_core_classes' records; None on any failure (a
-    failed call, a size out of range, masks too narrow for every CPU, a malformed buffer: unreadable, not one class)."""
+    """Expose physical core records only after an exact two-call Ex read."""
     import ctypes
+    api = _windows_cpu()
     k = ctypes.WinDLL("kernel32", use_last_error=True)
     f = k.GetLogicalProcessorInformationEx
     f.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong)]
     f.restype = ctypes.c_int
-    n = ctypes.c_ulong(0)
-    # (the sizing call must fail with ERROR_INSUFFICIENT_BUFFER and the fill write exactly that size: any other
-    # status, or a shorter fill that could end on a record boundary and drop cores, is unreadable; round 5 P3)
-    if f(0, None, ctypes.byref(n)) or ctypes.get_last_error() != 122:
-        return None
-    if not 0 < n.value < (1 << 22) or not _masks_whole(ctypes.sizeof(ctypes.c_void_p), os.cpu_count() or 0):
-        return None
-    size = n.value
-    buf = ctypes.create_string_buffer(size)
-    if not f(0, buf, ctypes.byref(n)) or n.value != size:
-        return None
-    return parse_core_classes(buf.raw[:size], ctypes.sizeof(ctypes.c_void_p)) or None
+
+    def query(size=None):
+        n = ctypes.c_ulong(size or 0)
+        if size is None:
+            sized = f(0, None, ctypes.byref(n))
+            return n.value, None if sized else ctypes.get_last_error()
+        buf = ctypes.create_string_buffer(size)
+        return (n.value, buf.raw) if f(0, buf, ctypes.byref(n)) else None
+
+    return api.classes(ctypes.sizeof(ctypes.c_void_p), query, os.cpu_count)
 
 
 Detected = namedtuple("Detected", "per_cpu source ok cores labels", defaults=(None, None))
@@ -606,24 +406,7 @@ def caps_for(cores, det):
     """([capacity per core of cores: 1.0 for a fast core, its share of the fastest for a slow one] or None, source)
     from a Detected: None when the cores are of one class, the detection is unclear or unreadable, a core's CPU is
     missing from it or a core's CPUs differ (hyperthread siblings of one worth). Pure."""
-    if not det.ok or not det.per_cpu:
-        return None, det.source
-    if det.cores is not None:       # (Windows: the classes' query must group the CPUs as the cores do, clipped to them;
-        here = {c for _, cpus in cores for c in cpus}       # CPUs 10 and 11 one core there and two here gave the
-        ex = {frozenset(c for c in _bits(m) if c in here) for m in det.cores} - {frozenset()}   # game one of them)
-        if ex != {frozenset(cpus) for _, cpus in cores}:
-            return None, det.source + ": core groupings of the two Windows queries differ"
-    caps = []
-    for _, cpus in cores:
-        if any(c not in det.per_cpu for c in cpus):
-            return None, det.source + " incomplete"
-        if len({det.per_cpu[c] for c in cpus}) != 1 or (det.labels and len({det.labels.get(c) for c in cpus}) != 1):
-            return None, det.source + ": hyperthread siblings differ"     # (unclear: the split of one class; equal
-            # worths of a cpu_atom and a cpu_lowpower sibling differ too: round 8, Codex r259j #9)
-        caps.append(det.per_cpu[cpus[0]])
-    if caps and not any(c >= 1.0 for c in caps):    # (a CPU set of slow cores only, E + LP-E: the E-cores are no
-        return None, det.source + ": no fast core in the CPU set"   # fast class; dev's split, round 5 P3)
-    return (caps if any(c < 1.0 for c in caps) else None), det.source
+    return _detector().caps(cores, det)
 
 
 def core_capacities(cores, read=None, win=None, win_records=None):
@@ -855,14 +638,12 @@ def _snapshot(read=None):
 
 def _partitions(cores, cpus):
     """Do the cores' CPUs cover cpus exactly, each once? Pure."""
-    seen = [c for _, cs in cores for c in cs]
-    return len(seen) == len(set(seen)) and set(seen) == set(cpus)
+    return _detector().partitions(cores, cpus)
 
 
 def _sentinel(key):
-    """Is a Linux topology key the kernel's "unknown" (-1: physical_package_id or core_id where the architecture does
-    not say, Documentation/admin-guide/cputopology)? Such a CPU's core cannot be trusted for a class plan."""
-    return key is not None and min(key) < 0
+    """A kernel topology ID of -1 rules out a class-aware plan."""
+    return _detector().sentinel(key)
 
 
 def decide(snap):
@@ -876,32 +657,7 @@ def decide(snap):
                 one class, written by dev's pin_self as dev did.
     cores: the snapshot's cores ([(key, [cpus])], dev's grouping of the same read), None where the CPU set is unread
     (dev reads its own then)."""
-    if snap.win and snap.cpu_sets is False:
-        return Decision("leave", "CPU Sets on the server", None, None)
-    if not snap.cpus:           # (unreadable, or read empty: never a plan over nothing)
-        return Decision("dev", "CPU set unreadable: one class", None, None)
-    if snap.win:
-        cores = cores_from_masks(snap.masks or [], snap.cpus)
-        why = ("CPU Sets unreadable: one class" if snap.cpu_sets is not True else
-               "core topology query malformed: one class" if not snap.masks_ok else
-               "" if _partitions(cores, snap.cpus) else "core topology does not cover the CPU set: one class")
-    else:
-        cores = _group(snap.topo or {})
-        n = snap.tasks
-        why = (f"{n} threads: one class" if n and n != 1 else "threads unreadable: one class" if n != 1 else
-               "core topology unreadable: one class" if any(v is None for v in (snap.topo or {}).values()) else
-               "core topology unknown (-1): one class" if any(_sentinel(v) for v in (snap.topo or {}).values()) else
-               "" if _partitions(cores, snap.cpus) else "core topology does not cover the CPU set: one class")
-    caps = None
-    if not why:
-        det = snap.classes
-        if det is None or not det.ok:
-            why = (det.source if det is not None else "core classes not read") + ": one class"
-        else:
-            caps = caps_for(cores, det)
-            if caps[0] is None:
-                why = caps[1] or "one class"        # (one class, or unclear: dev's split; the source for describe)
-    return Decision("dev" if why else "classes", why, cores, caps if not why else None)
+    return Decision(*_detector().decide(snap, _group))
 
 
 def _set_whole(cpus):
@@ -1052,11 +808,7 @@ def _groups_of(cpus):
     (_START["cores"], the one its split was planned over; round 5, Codex r259d P3: a regroup reads the topology again
     and can see it otherwise, five two-thread P-cores counted as ten), a fresh one only when there is none or it does
     not hold every CPU of cpus."""
-    cpus = set(cpus)
-    saved = _START.get("cores")
-    if saved and cpus <= {c for _, cs in saved for c in cs}:
-        return [[c for c in cs if c in cpus] for _, cs in saved if cpus & set(cs)]
-    return [cs for _, cs in _siblings(sorted(cpus))]
+    return _policy().groups(cpus, _START.get("cores"), _siblings)
 
 
 def full_split(server_cpus, game_cpus, keep=FULL_GAME_CORES):
@@ -1066,13 +818,7 @@ def full_split(server_cpus, game_cpus, keep=FULL_GAME_CORES):
     hyperthread siblings) alone; None when there is no split or too few cores to leave the game."""
     if not server_cpus or not game_cpus:
         return None
-    cores = _groups_of(game_cpus)
-    if len(cores) <= keep:
-        return None
-    fast = FAST.get("cpus")
-    if fast:                # (two classes: the game's fast cores first, r256a)
-        cores = sorted(cores, key=lambda cpus: not set(cpus) <= fast)
-    return set(server_cpus) | set(game_cpus), {c for cpus in cores[:keep] for c in cpus}
+    return _policy().full(server_cpus, game_cpus, _START.get("cores"), _siblings, FAST.get("cpus"), keep)
 
 
 def boosted(server_cpus, game_cpus, share=LEND_SHARE):
@@ -1080,22 +826,8 @@ def boosted(server_cpus, game_cpus, share=LEND_SHARE):
     hyperthread siblings); None when there is nothing to lend."""
     if not server_cpus or not game_cpus:
         return None
-    # (every CPU of the split: the server process itself is pinned to its own by now)
-    cores = [cpus for cpus in _groups_of(set(server_cpus) | set(game_cpus)) if set(cpus) <= set(game_cpus)]
-    k = int(len(cores) * share)
-    if k <= 0:
-        return None
-    fast = FAST.get("cpus")
-    if fast:
-        # (two classes, r256a: the game's slow cores lent first, from the last, then its fast ones while it keeps
-        # GAME_MIN_FAST of them unshared; a planning floor, its frame time unmeasured)
-        quick = [cpus for cpus in cores if set(cpus) <= fast]
-        order = [cpus for cpus in reversed(cores) if cpus not in quick] + list(reversed(quick))
-        lend = order[:min(k, len(order) - min(len(quick), GAME_MIN_FAST))]
-        if not lend:
-            return None
-        return set(server_cpus) | {c for cpus in lend for c in cpus}
-    return set(server_cpus) | {c for cpus in cores[-k:] for c in cpus}
+    return _policy().boosted(server_cpus, game_cpus, _START.get("cores"), _siblings, FAST.get("cpus"),
+                             share, GAME_MIN_FAST)
 
 
 
@@ -1198,75 +930,52 @@ def _mask(cpus):
 
 
 def _bits(m):
-    return [c for c in range(64) if m >> c & 1]
+    return _windows_cpu().bits(m)
 
 
 def cores_from_masks(masks, usable):
     """[((0, i), [cpu ids])] per physical core from the cores' processor masks, those CPUs in usable only. Pure."""
-    use = set(usable) if usable is not None else None
-    out = []
-    for m in masks:
-        cpus = [c for c in _bits(m) if use is None or c in use]
-        if cpus:
-            out.append(cpus)
-    out.sort(key=lambda c: c[0])
-    return [((0, i), c) for i, c in enumerate(out)]
+    return _detector().masks(masks, usable)
 
 
-def _win_core_masks(verdict=None):
-    """The physical cores' processor masks (GetLogicalProcessorInformation, RelationProcessorCore), read as dev read
-    them ([] when the query fails). verdict (a dict; the start's snapshot, round 6 Codex r259e #5): its "ok" is set
-    False unless the sizing call failed with ERROR_INSUFFICIENT_BUFFER and the fill succeeded with exactly that many
-    bytes, a whole number of records; such a read is no ground for a class plan (decide), while the masks returned
-    stay the positional split's, as dev's."""
+def _legacy_core_query():
     import ctypes
 
     class SLPI(ctypes.Structure):
         _fields_ = [("ProcessorMask", ctypes.c_size_t), ("Relationship", ctypes.c_int),
                     ("Reserved", ctypes.c_ulonglong * 2)]
-    v = verdict if verdict is not None else {}
-    v["ok"] = False
+
     k = _k32()
     n = ctypes.c_ulong(0)
     sized = k.GetLogicalProcessorInformation(None, ctypes.byref(n))
-    strict = not sized and ctypes.get_last_error() == 122 and n.value and not n.value % ctypes.sizeof(SLPI)
-    if not n.value:
-        return []
-    want = n.value
-    buf = (SLPI * (n.value // ctypes.sizeof(SLPI) + 1))()
-    if not k.GetLogicalProcessorInformation(buf, ctypes.byref(n)):
-        return []
-    v["ok"] = bool(strict and n.value == want)
-    return [buf[i].ProcessorMask for i in range(n.value // ctypes.sizeof(SLPI)) if buf[i].Relationship == 0]
+    error = None if sized else ctypes.get_last_error()
+
+    def fill(count):
+        buf = (SLPI * count)()
+        return (n.value, bytes(buf)) if k.GetLogicalProcessorInformation(buf, ctypes.byref(n)) else None
+
+    return ctypes.sizeof(ctypes.c_size_t), ctypes.sizeof(SLPI), n.value, error, fill
+
+
+def _win_core_masks(verdict=None):
+    """Keep positional masks even when the response cannot support class-aware placement."""
+    return _windows_cpu().masks(_legacy_core_query, verdict)
+
+
+def _process_mask():
+    import ctypes
+    k = _k32()
+    pm, sm = ctypes.c_size_t(0), ctypes.c_size_t(0)
+    return pm.value if k.GetProcessAffinityMask(k.GetCurrentProcess(), ctypes.byref(pm), ctypes.byref(sm)) else None
 
 
 def _win_cores(usable=None):
-    try:
-        if usable is None:
-            import ctypes
-            k = _k32()
-            pm, sm = ctypes.c_size_t(0), ctypes.c_size_t(0)
-            if k.GetProcessAffinityMask(k.GetCurrentProcess(), ctypes.byref(pm), ctypes.byref(sm)):
-                usable = _bits(pm.value)
-        return cores_from_masks(_win_core_masks(), usable)
-    except Exception:
-        return []
+    return _windows_cpu().cores(usable, _process_mask, _win_core_masks)
 
 
 def _win_own_mask():
-    """This process's affinity mask as a CPU set; None when it cannot be told whole (a failing call, a process over
-    several processor groups, whose masks read 0, or a KAFFINITY too narrow for every CPU: 32-bit Python under WOW64)."""
     import ctypes
-    try:
-        k = _k32()
-        pm, sm = ctypes.c_size_t(0), ctypes.c_size_t(0)
-        if not k.GetProcessAffinityMask(k.GetCurrentProcess(), ctypes.byref(pm), ctypes.byref(sm)):
-            return None
-        if not pm.value or not _masks_whole(ctypes.sizeof(ctypes.c_void_p), os.cpu_count() or 0):
-            return None
-        return frozenset(_bits(pm.value))
-    except Exception:
-        return None
+    return _windows_cpu().own(ctypes.sizeof(ctypes.c_void_p), _process_mask, os.cpu_count)
 
 
 def _win_cpu_sets_clear(pid):

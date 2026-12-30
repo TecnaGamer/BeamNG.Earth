@@ -60,7 +60,7 @@ impl Index {
                     .textures
                     .get(&entry.name)
                     .ok_or_else(|| invalid(format!("Missing prebuilt texture {}", entry.name)))?;
-                let key = plan::content_key(TEXDDS_ID, &entry, &row.source_sha256);
+                let key = super::content_key(&entry, &row.source_sha256);
                 if key != row.key
                     || !digest(&row.source_sha256)
                     || !digest(&row.sha256)

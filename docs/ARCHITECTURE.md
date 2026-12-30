@@ -112,7 +112,8 @@ Same pattern as MSFS "anchor space", Cesium origin-shifting, and KSP floating or
 - Output: atomic files in `<user>/temp/beamngEarth/<session>/` (versioned names,
   because the engine caches by path), plus small JSON control messages.
 - The game connection (protocol 4: a u32 LE length + UTF-8 JSON, at most 16 MiB a frame) is served by asyncio, or
-  with `BNGE_HOST=on` by earthfast's host (`native/earthfast/src/host`, the Rust port's phase 1; plan
+  with `BNGE_HOST=on` by earthfast's host (`native/earthfast/src/host`, its sockets, queues and recordings in
+  the crate `native/earthfast/transport`; the Rust port's phase 1; plan
   `.claude/work/rust-port-plan-2026-11-15.md` section 4): Rust owns the listening socket, the reads, the framing, the
   outgoing queue and the writes on threads of its own (`bnge-io` accepts, `bnge-rd-N` / `bnge-wr-N` per connection),
   without the GIL. The hand-over needs no GIL either: the first frame into an empty inbox writes one byte to a local
@@ -162,11 +163,17 @@ Physics geometry always comes from open data:
   national orthophotos near the player. Esri World Imagery is optional, using
   the user's own key.
 - **Buildings and roads:** Overture and OpenStreetMap, from extracts the server
-  holds itself. Never query the public Overpass API for world data at runtime. The one
-  exception (the owner's OK, 2026-11-14): the map's category search ("race tracks",
-  "forests" ...) sends one small, cached Overpass query per Enter, never while typing
-  (`server/geocode.py`, netfetch policy `overpass-api.de`: interactive only, rate 0.1/s,
-  50 a day, named places only, the player's position rounded to 0.01°).
+  holds itself. Never query the public Overpass API for world data at runtime. Two
+  exceptions, each one small, cached query for something the player asks for:
+  1. (the owner's OK, 2026-11-14) the map's category search ("race tracks", "forests" ...),
+     once per Enter, never while typing (`server/geocode.py`, netfetch policy
+     `overpass-api.de`: interactive only, rate 0.1/s, 50 a day, named places only, the
+     player's position rounded to 0.01°).
+  2. (the owner's OK, 2026-12-27) the bus lines near the player, once per press of "Find
+     lines here", never while driving or in the background (`server/buslines.py`, netfetch
+     policy `overpass-api.de#bus`: interactive only, one request per 30 s, 20 a day, 30 s
+     timeout, no retry and no second server; stops only, kept on disk for 30 days, the
+     position rounded to 0.005°). It must not loosen the search's own policy.
 - **Land cover and vegetation:** ESA WorldCover and Meta canopy height.
 - Both are read per global cell by the map-data pipeline (`server/mapdata.py`, "Map data" below).
 - **Gravity:** WGS84 normal gravity (Somigliana + free air) plus the EGM2008 anomalies (NGA,
@@ -678,12 +685,13 @@ in 2026-10-10-weather-probe-results.md.
     its own thread, after the first pose and whenever the player moved > 2 km or > 200 m in height,
     and sends the additive `gravity` message (`v`, `g`, `lat`, `lon`, `h`, `source`). Without the
     EGM2008 cache it sends normal gravity (`source: "normal"`) and downloads the 74 MB in a daemon
-    thread; the next pose after it is ready recomputes. The mod uses `g − 3.086e-6 · (z − h)` instead
+    thread (once the world round the player has loaded, after 15 min at the latest); the next pose after
+    it is ready recomputes. The mod uses `g − 3.086e-6 · (z − h)` instead
     of the latitude formula while it has a value (cleared on `hello`), and moves the engine's value
     by at most `GRAVITY_STEP` (1e-3 m/s²) per 1 s check once its own is set. Settings page: "Real
     gravity" (on) = `GRAVITY_ENABLED`.
 - Tests: `server/tests/test_weather.py` (fixtures, codes, cache, refetch rule, server, the Lua mapping
-  under luajit, the level objects = generator output), `mod/tests/test_weather.lua` (pure conversions
+  under luajit, the level objects = generator output), `mod/tests/test_shaders.lua`, `mod/tests/test_weather.lua` (pure conversions
   + a stubbed core_environment run: grace, convergence, writes only on change, the switch to manual
   and what is no change (repeated values, our own writes, grace, missions, the big map, gravity),
   BWM, gravity, rain objects, temperature curve, other levels untouched), `test_sky.lua` (real
@@ -731,7 +739,11 @@ in 2026-10-10-weather-probe-results.md.
   (roadwear.rs: sags of the centre line's profile, kerb gutters, worn wheel paths; seeded per road) -> chunks marked
   `puddle` that `roadmesh.build` leaves out of the road mesh; the geotile skin draws them as its own `puddle` part
   (`bne_puddle`: alpha-tested depth atlas `bne_puddle_o`, roughness 0.06, sky-grey), hidden while dry (`roads.setPuddles`), its
-  alphaRef stepped by wetness (`wetlook.puddleStep`). The new puddle look (puddle plan R1, setting `weatherPuddleLook`,
+  alphaRef stepped by wetness (`wetlook.puddleStep`). Before the first rain `wetlook.warmPuddles` draws
+  them unseen (alphaRef 255 with opacityFactor 0.5: at 255 alone the atlas's full texels pass) so that their shaders are
+  built during the load; the material's definition has the same two values, and while the puddles are drawn (warm-up or
+  rain) three fields are read back every 2 s and written again if the engine put the definition's back
+  (in the rain, where that does not take: again after 4 s, 8 s ... 60 s). The new puddle look (puddle plan R1, setting `weatherPuddleLook`,
   default off, `wetlook.v2`): `wetstate.lua` owns one integer wet state (film w per mille, lagged flow i um/h, standing
   water h in 1/120 um) stepped on 30 s ticks of the UTC clock (`os.time`), adds and floor divisions only (the same on
   every CPU, any frame rate); inputs the weather SHOWN (weather.lua `wetInputs`, at wetlook's 2 s checks): liquid rain
@@ -787,8 +799,17 @@ in 2026-10-10-weather-probe-results.md.
   the 3D map restores the exposure and the haze while weather keeps setting the sun's brightness) put a field back
   only while it holds exactly what weather wrote (`holdsOurs`, `OWN_EPS`; a NaN or infinite read back never holds
   it), and drop the captured base. `ambience.lua`: rain layers (`rainWeights`, `rainMix`) on SFXEmitters with
-  our own files. `NEAR_FADE` (on, with 0.14 m drops): a ShaderData of our own (`shaders/beamngEarth/precipNearV.hlsl`) named in the
-  precipitation datablocks. Assets: `tools/make_weather_assets.py`; sounds: generated by `native/weathersynth` (`art/sound/weather/SOURCES.md`).
+  our own files. `NEAR_FADE` (on, with 0.14 m drops): ShaderData of our own (`shaders/beamngEarth/precipNear2V.hlsl`, in the
+  seat `precipCabin2V.hlsl`; `precipP.hlsl`, `precip.h.hlsl`) named in the precipitation datablocks; the engine looks it up only when
+  the object gets another datablock, so `bindDropShader` goes by the other precipitation's (#1597). Seen in the game (native Linux,
+  Vulkan, 2026-12-29; Windows not tried): the game's own `precip.h.hlsl` cannot be used by a ShaderData (it leaves out
+  `shaders/common/hlsl.h`; its `POSITION` between the shaders draws nothing), the vertex must be declared POSITION, COLOR, TEXCOORD0,
+  and a compiled shader is kept by its file name for the whole session (`reload()` does not pick up a changed file). A restart is
+  enough only where the launcher starts the native Linux game itself (`-noLoadShaderCache`, passed whenever one of these files changed: see the shader store section below): the cache on disk, `temp/shaders/shaders.vk.db`,
+  also seems to go by path, stage and macros and not by the text (tq262, `launcher.py` `SHADER_CACHE_FLAG`), so with Steam, Proton or
+  Windows a player could keep the old build. A released shader file whose text changes therefore gets a new file name (or its cache cleared).
+  A shader that does not compile or is missing leaves the stock look, no fade: one or two errors in the log each time the shader is
+  bound (first drops, rain between seat and outside), none a frame. `mod/tests/test_shaders.lua` checks what the shaders include and use. Assets: `tools/make_weather_assets.py`; sounds: generated by `native/weathersynth` (`art/sound/weather/SOURCES.md`).
 - **Live weather sounds** (setting `weatherSoundSource`: `prerecorded` by default, or `live`):
   - `liveaudio.lua` sends `weather_audio` (protocol_table.json) every 0.25 s while Live, building its context only
     then. The context is the rain rate, wind, shelter / tunnel / cabin, the game's master x Environment volume
@@ -804,6 +825,70 @@ in 2026-10-10-weather-probe-results.md.
   - The mod's own rain layers and thunder files fade out only while the last `audio_state` live is under 1.5 s old.
     A missing binary, a failed start (retried after 5 s and 30 s), a lost device or connection bring the files back.
     Details: `native/weathersynth/README.md`.
+## The game's shader store and `-noLoadShaderCache` (native Linux; tq 260 / 262 / 781; the rule built 2026-12-29)
+- The game keeps its translated shaders in `<user folder>/temp/shaders/shaders.vk.db`, by shader path, stage and macros, not by the
+  text (tq 260: one stock shader, 0.40.6): after a changed shader file it can serve the old build. So the launcher passes
+  `-noLoadShaderCache` at every native start it makes itself.
+- The cost, measured on one Steam Deck (0.41.0, seven starts in one kept profile, 2026-12-29): with the flag the loading screen was
+  gone after 77 to 81 s, without it after 18 to 21 s; the first look from the seat had a 0.7 to 0.8 s hitch against 0.1 s.
+- The flag is left out only for a proven start (`native/launcher/src/shader_stamp.rs`; `launcher.ShaderStore`; `native_game_argv` is the
+  only place that asks): `shaders.vk.db.bnge-stamp` beside the store must be exactly what would be written now, that is one SHA-256
+  over all that feeds the store (the game folder, of its Lua, UI, gameplay, language and campaign folders only files with a
+  shader's ending; loose shaders anywhere in the user folder; everything in `mods` and which mods are off; the bytes of our own
+  shader files and of the three sky files; the command line; the graphics cards' vendor and device numbers)
+  and the store's size, mtime and ctime. Mod archives are not read, only their size and times.
+  The walk takes 0.03 to 0.05 s for 30,000 files, 0.07 s with 39,000 tiles in `temp/beamngEarth` (made-up folders in the file cache, one PC;
+  before the folders looked at by name only, 0.5 to 0.8 s for 11,000 files not in the cache; not measured on a Deck); over 5 s it gives up.
+- The contract: `temp/shaders` belongs to this one profile. A second game of this profile shows in its `beamng.log` (its own start line, or
+  the log before it is not the one from before our start; the logs' first lines are read before it is asked whether a game runs): no stamp. A shader folder linked by hand into another profile, and files put
+  there or given another time by hand, are not covered. The launcher does not watch the game's processes for this while it runs.
+- Never with a command in front of the game (Steam's launch options such as `gamemoderun %command%`, or `BNGE_GAME_WRAPPER`): what that
+  command starts, and when, is not known (a prompt can wait while another game writes the store, or start nothing and end with code 0). The
+  flag is passed, the last start's stamp is deleted, the store is not, and nothing is recorded. The Steam runtime the launcher adds itself, and
+  launch options that are only variables or the game's own arguments, do not count as one.
+- A game that runs is known by its program (`gamelifecycle/core.rs` `game_command`); its CEF helpers, left out, by `--type=` at the start of an
+  argument or after white space (some helpers show their command line as one string), not by a folder's name in a path.
+  Known exception: a folder name with white space right before `--type=` is still taken for a helper.
+- Before a start only the stamp is deleted. Once the start is known to run (20 s after the spawn, `ShaderStore.started`) the store is deleted
+  too, with the flag or without it (`pipelinecache.vk.db` stays): the game has read it by then, or has the flag and never does. So a store
+  that is there after the session was written in it. After that delete a new one was mostly there again 24 to 60 s after the game's start (one
+  Deck), written over again and again, but in one full session of the last check only at the quit. The whole of it is written when the game
+  quits: seen after the log's `*** shutdown ***` in every clean end kept (eleven before the last check, and its six), starts without the flag
+  whose store had been deleted among them. If a game is found that does not, set `PROVEN_STORE_GOES_TOO` in `shader_stamp.rs` to false.
+- An unfinished store is no proof: missing, empty, no plain file, or last written before that line of the log (a quit or a kill before the
+  first new write leaves none): no stamp, and the next start has the flag. The store's size and times are taken after the game's end and
+  before its log is read. Not seen this way: a last write that broke off though the game ended with code 0 (a full disk); after a sleep or a
+  clock set forward during the session the time says less, for the log counts its own seconds.
+- All names (the store, the stamp, its temporary file) are taken in one folder, `temp/shaders`, opened step by step without following
+  a link before the start and held open to the end; the flag is only left out, and the stamp only written, if the path still leads to that folder and `current` in the
+  game's `-userpath` still leads to this profile (both are asked last of all before a start is called proven). Nothing is
+  renamed or given back: a start that fails within its 20 s leaves the store as it was for the game Steam starts instead.
+- After a launcher session that crashed or was killed there may be a store (the game writes it while it runs too: seen on the Deck 11 s
+  before it was ended) or none. It has no stamp, so our next start has the flag; a start by Steam or Proton reads what was built from
+  that session's files, or builds the shaders once.
+- A stop (Ctrl+C, SIGTERM, a closed terminal; `KeyboardInterrupt`) during the check is no failed check: it goes on to the launcher's
+  own end once the walk is over (at most 5 s before the start, 20 s after the end), and no game is started.
+- The stamp is written after a start only if the game ended with code 0, its log (read whole, up to 64 MB) is this session's, has one start
+  line and ends with its own shutdown, the game did not begin with all mods switched off (after a game update), no other game was there before the start (asked once,
+  after the walk), no mod was switched, added or removed meanwhile (`mods/db.json`
+  written once, at the mods' start-up) and the same walk gives the same digest. It is written last, after BeamMP and the
+  world server were stopped. Any doubt or error: the flag, as before.
+  `BNGE_SHADER_STAMP=off` always passes it. The start's "Shader cache" line says which way and why.
+- Always the flag, no stamp and nothing touched: `temp`, `temp/shaders`, the store or the stamp is a link or no plain file or folder
+  (it could be another profile's), or the folder the game uses (`current` in its `-userpath`) is not the one
+  the launcher looks at. Also the flag: a link in the game folder, `mods` or to a shader leads over a further link (a plain link to
+  a folder on another disk is fine); something to be read is a pipe, a device or over 16 MB.
+- `skypatch.apply` while a game is open: that game writes the old sky back into the store when it ends; the patch changed the digest,
+  so our next native start has the flag (a start by Steam, Proton or Windows may show the old sky, as before). It sets the stores
+  aside again when an earlier start had stopped between the main file and its marker line.
+- Tried on one Steam Deck (0.41.0, 2026-12-29): six starts of 2c8de1ee0, after seven of ab23981cb and four of 96ff2cc89. In the six the flag was
+  passed at the first start and after a changed shader of ours, and left out at the other four; the changed shader showed at that start and
+  at the two later ones that got to the map, and every start ended with a stamp. One was quit while loading, 0.3 s after the store's delete: the game wrote the store
+  at its quit. The loading screen without the flag was gone after about 19, 21 and 39 s (78 and 110 s with it); the 39 s start, the one after the
+  early quit, waited for the game's UI, why is not known (one run). Not tried in a game: Windows, a start through another command, a kill
+  (not the game's own quit) between the delete and the first new store, a quit later in that window, a start whose store is refused as
+  unfinished, and the sky after an app update. Starts the launcher does not make itself (Steam, Proton, Windows) are as before, so a released
+  shader file whose text changes still needs a new name.
 ## Dev tools and the pause-menu settings page (docs/DEVTOOLS.md; built offline 2026-10-10)
 - `dev.lua` (extension `beamngEarth_dev`): in-world overlays (per-tile LOD tint, tile outlines by
   state, loading heat with the next imports numbered, physics block squares, rings, under-car
@@ -1495,7 +1580,14 @@ CLI). The only change to an existing module: host policies in `netfetch.POLICIES
   is rebuilt from the raw blocks, a block of the wrong length (a crash after `os.replace` without
   fsync can leave it short or empty) is fetched again. Hot blocks are also kept in memory, in one
   LRU for the process (`rangeread.MEM_BYTES`, 64 MiB; it was 32 MiB per COG and 8 MiB per parquet
-  file, up to ~0.75 GiB after a long drive). One dense city cell is
+  file, up to ~0.75 GiB after a long drive); the pools' workers keep them as their files' read-only mappings
+  (`rangeread.MAP_MIN`): the system's file cache, one copy for all of them, where each held its own 64 MiB for good after
+  a first visit (7 processes, 469 MB, then 2 MB of copies; Windows, 2026-11-12). The server's own process keeps copies:
+  a mapped block's page faults hold the GIL, and its event loop would wait for the disk. A mapping not used for
+  `MAP_KEEP_S` is let go, so an idle worker keeps no file from being deleted on Windows (`BNGE_RANGE_MAP=0`: copies
+  everywhere). Block files are only renamed into place or unlinked, never cut or rewritten: a mapping of a file cut
+  short ends the worker (SIGBUS on Linux), as does a disk that fails or is unplugged while a mapped page is read (a
+  worker gone without a traceback; its pool starts a new one). One dense city cell is
   3.3 MB of layer files and ~66 MB of raw blocks (they serve the neighbours too: the next cells
   cost 0-9 MB); a desert cell 60-90 KB and 35 MB.
 - **Release pinning**: the build's own release is `overturepick.RELEASE = "2026-11-18.0"`
@@ -1853,7 +1945,8 @@ wall, shop by shop (6-11 m); storefronts take the wall facing a street, not a se
   start in the tile, render-only `wire_<a>_<tx>_<ty>.cdae` ("wire" in the road tile).
 - Junctions (road ends meeting, 3+ arms, all urban): boom signals on every arm where 3+ major roads (or
   2 at a four-way) meet; stop signs on minor arms meeting a major road, the stem of a minor T and half
-  the minor four-ways (hashed); on each approach's right, facing its drivers.
+  the minor four-ways (hashed); on each approach's right, facing its drivers. The stop set follows the
+  short-link guard (`furniture._stop_link_check`, GitHub #1756).
 
 
 ## Parked cars and traffic (`server/parking.py`, `navgraph.py`; mod `parking.lua`, `navgraph.lua`; 2026-10-14)
@@ -1915,6 +2008,10 @@ signal booms, stop signs and stop points to the left side (road tiles in both th
   junction a car approaches across map changes and reads its signal unchecked; a graph without it disabled the car.
 - No stop or signal on an approach from another connector under 15 m away (`SHORT_APPROACH_M`): offset streets split
   one intersection into connectors metres apart, and a car met the next stop line behind it and waited forever.
+  The road tiles' visible stop signs and the AI's stop controllers share the same short-link guard
+  (`furniture._stop_link_check`, passed to `furniture.junction_controls` by both).
+  In the US a stop looks past crosswalk, sidewalk, path and service road connectors on its own road and measures
+  the 15 m to the previous road junction instead; signals and other countries keep the plain rule.
 - A traffic car still for 45 s, 40 m or more from the player, is respawned (`STUCK_*`; paused time excluded): stock
   traffic respawns only far, unseen cars. A parked car off its spot (another frame's position after a teleport the
   scatter missed) is moved to a spot once the player is 60 m away (`parking.offSpot`).

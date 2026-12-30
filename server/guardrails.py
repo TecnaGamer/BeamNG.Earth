@@ -462,6 +462,15 @@ GAP_CLOSE_M = 10.0              # m: a mapped approach rail that stops this far 
 GAP_LATERAL_M = 3.5             # m: ... when its end stands this near (or less) the bridge rail's line
 
 
+def deck_lines(parts, shift_of=None):
+    """forest_rows' decks of bridges.parts: the mapped line ("n"), the width, the road and, moved by shift_of
+    (roads.deck_shift_fn), the line as it is drawn at a fork or merge ("drawn")."""
+    import roads as roadsmod
+    parts = list(parts)
+    return [{"n": np.column_stack((xy, z)), "drawn": np.column_stack((dxy, z)), "w": spec.width, "spec": spec}
+            for (_f, spec, xy, z, _l), (_g, _s, dxy, _z, _m) in zip(parts, roadsmod.shifted_parts(parts, shift_of))]
+
+
 def _deck_segments(decks):
     """Deck centre-line segments of all decks with the deck index, half width, unit, length."""
     cols = {"a": [], "unit": [], "len": [], "half": [], "idx": []}
@@ -499,6 +508,9 @@ def _deck_segments(decks):
 # split at a bridge (CT 72 under High Street, its lower part layer=-1 and not among the ground roads) its piece's end
 # looks like a dead end, and two modules stood in its lanes.
 RAIL_CLEAR_M = 0.25             # m a rail across a road's line keeps clear of its carriageway's edge
+GAP_PUSH = 2.0                  # a median barrier d m on a lane goes 2 d m out of it, at most to the gap's middle: the
+                                # middle for one well on the lane (#1025), and no jump where two ramps part and it
+                                # leaves the lane bit by bit (the I-70 loop at Washington, PA, 2026-11-18)
 LANE_CENTER_M = 1.5             # m of the centre line that stays put: a median, not a side rail drawn in the lane
 CROSS_SAMPLES = 7               # points along a module checked
 # Nor across a deck's lanes at its own height (a stacked interchange, tq337: rails mapped 34-90 deg across a
@@ -507,6 +519,7 @@ CROSS_SAMPLES = 7               # points along a module checked
 # related to and the one whose height it took need not be the same, and it holds whichever that is.
 LANE_PARALLEL_DOT = 0.97        # |cos| of 14 deg: a module this well aligned with a deck runs along it
 LANE_INSET_M = 0.3              # m inside a deck's drawn outline (its uncertainty) a skewed module may reach
+OPEN_EDGE_M = 0.9               # m: a road this near a deck's edge leaves no room for a parapet there (0.45 m each)
 LANE_LEVEL_TOL_M = 2.5          # m: a deck this near a module's height is its level (stacked decks: 5 m and more)
 # Known gaps of this test (reviewed residuals, not done):
 #  - It does not cover rails crossing at 14 deg or less (treated as aligned), nor rails crossing a road at ground
@@ -540,6 +553,94 @@ def _deck_level_segments(decks):
     if not cols["a"]:
         return None
     return {key: np.concatenate(val) for key, val in cols.items()}
+
+
+def _carriageway_lanes(roads, decks):
+    """The roads and decks as segments: start, end heights, unit, length, half width, whether it is a deck, traffic's
+    direction along the segment (0: both ways) and the right and left edges of its driving lanes (shoulders and parking
+    strips left out: laneclear.ways; signed from the centre line, left positive). A two-way road has no lanes here: a
+    barrier along it may be the one between its directions. A deck counts where it is drawn (deck_lines)."""
+    import roads as roadsmod
+    cols = {k: [] for k in ("a", "unit", "len", "z0", "z1", "right", "left", "half", "dir", "deck")}
+    for spec, line, deck in ([(r[1], r[2], 0.0) for r in roads or ()] +
+                             [(d.get("spec"), d.get("drawn", d.get("n", ())), 1.0) for d in decks or ()]):
+        line = np.asarray(line, np.float64)
+        if spec is None or line.ndim != 2 or len(line) < 2 or line.shape[1] < 3:
+            continue
+        d = np.diff(line[:, :2], axis=0)
+        length = dnp.hypot(d[:, 0], d[:, 1])
+        keep = (length > 1e-6) & np.isfinite(line[:-1, 2]) & np.isfinite(line[1:, 2])
+        half, park, run = spec.width / 2, roadsmod.parking_width(spec) / 2, 0.0
+        right, left = np.inf, -np.inf
+        if getattr(spec, "oneway", False):
+            run = getattr(spec, "dir", 1) or 1
+            right = -half + park + roadsmod.edge_margin(spec, -1)
+            left = half - park - roadsmod.edge_margin(spec, 1)
+        for key, val in (("a", line[:-1, :2]), ("unit", d / np.maximum(length, 1e-6)[:, None]), ("len", length),
+                         ("z0", line[:-1, 2]), ("z1", line[1:, 2])):
+            cols[key].append(val[keep])
+        for key, val in (("right", right), ("left", left), ("half", half), ("dir", run), ("deck", deck)):
+            cols[key].append(np.full(int(keep.sum()), float(val)))
+    return {key: np.concatenate(val) for key, val in cols.items()} if cols["a"] else None
+
+
+def _lanes_near(a, b, za, zb, lanes):
+    """A module (a to b, at heights za to zb) against the segments of _carriageway_lanes near it: (those segments, per
+    sample and segment the signed offset from its line, left positive, whether the sample is beside it at its level, per
+    segment the m the module's deepest sample is inside its lanes)."""
+    reach = lanes["half"] + 2 * MEDIAN_REACH_M
+    end = lanes["a"] + lanes["unit"] * lanes["len"][:, None]
+    mid = 0.5 * (a + b)
+    box = ((np.minimum(lanes["a"], end) <= mid + reach[:, None]) &
+           (np.maximum(lanes["a"], end) >= mid - reach[:, None])).all(axis=1)
+    lanes = {key: val[box] for key, val in lanes.items()}
+    s = np.linspace(0.0, 1.0, CROSS_SAMPLES)
+    zs = float(za) + s * (float(zb) - float(za))
+    v, u = (a + s[:, None] * (b - a))[:, None, :] - lanes["a"][None], lanes["unit"]
+    along = np.sum(v * u[None], axis=2)
+    z = lanes["z0"] + (lanes["z1"] - lanes["z0"]) * np.clip(along / lanes["len"], 0.0, 1.0)
+    on = (along >= -SPAN_TOL_M) & (along <= lanes["len"] + SPAN_TOL_M) & (np.abs(z - zs[:, None]) <= LANE_LEVEL_TOL_M)
+    off = u[None, :, 0] * v[:, :, 1] - u[None, :, 1] * v[:, :, 0]
+    return lanes, off, on, np.where(on, np.minimum(off - lanes["right"], lanes["left"] - off), -np.inf).max(axis=0)
+
+
+def _off_deck_lanes(a, b, za, zb, lanes, parapets, joined=False):
+    """Where a deck's centre rail (a, b, at heights za to zb) goes that stands in the driving lanes of a one-way road or
+    deck (of all together: a module half on a deck and half on the road that goes on from it is judged whole): None
+    where the bridge's own rail stands on the edge it belongs to; moved out to that edge where a road or deck lies
+    against it, so that no parapet is there. In doubt (a, b) as it is: where the edge is in other lanes, or its rail is
+    not known here (another tile's), and always with opposite traffic on its two sides. joined: a rail tagged a
+    bridge's, whose pieces past the deck's end leave its line only slowly (_join_module): the one on the end stays in
+    line with them."""
+    if lanes is None:
+        return a, b
+    lanes, off, on, depth = _lanes_near(a, b, za, zb, lanes)
+    if not depth.max(initial=0.0) > LANE_INSET_M:
+        return a, b
+    k = int(np.argmax(depth))
+    run = dnp.matmul(lanes["unit"], b - a) * lanes["dir"]
+    near = (on & (np.abs(off) <= lanes["half"] + MEDIAN_REACH_M) &
+            (np.abs(run) >= PARAPET_PARALLEL_DOT * dnp.hypot(*(b - a))))
+    for side in (off * lanes["dir"] > 0.0, off * lanes["dir"] < 0.0):       # (it is on the same hand of both)
+        if (near & side & (run > 0.0)).any() and (near & side & (run < 0.0)).any():
+            return a, b
+    hand = math.copysign(1.0, off[CROSS_SAMPLES // 2, k])
+    na, nb = _moved(a, b, -hand * lanes["half"][k], lanes["a"][k], lanes["unit"][k])    # (its offsets: right positive)
+    level = 0.5 * (za + zb)
+    if _overlaps_bridge_parapet(na, nb, parapets, level=level):
+        return None
+    there = lanes["unit"][k]
+    lanes, off, on, depth = _lanes_near(na, nb, za, zb, lanes)
+    if depth.max(initial=0.0) > LANE_INSET_M:
+        return a, b
+    against = on & (np.abs(off) <= lanes["half"] + OPEN_EDGE_M)
+    if (against & (dnp.matmul(lanes["unit"], there) * off * hand < 0.0)).any():
+        return na, nb                   # (a road or deck beside the edge)
+    if (against & (lanes["deck"] == 0.0)).any():
+        return (a, b) if joined else (na, nb)       # (the road that goes on from the deck)
+    nm = 0.5 * (na + nb)                # (half of it on the bridge's own rail: the piece where that ends)
+    half = any(_overlaps_bridge_parapet(p, q, parapets, level=level) for p, q in ((na, nm), (nm, nb)))
+    return None if half else (a, b)
 
 
 def _across_deck_lanes(a, b, za, zb, lsegs):
@@ -650,16 +751,20 @@ def _along_road(a, b, rsegs):
     other = aligned & (np.arange(len(dots)) != k)
     median, gap = False, None
     if other.any():
+        # The other carriageway is the nearest aligned segment on the far side of the rail. Segments on this side
+        # are this carriageway's own (its next segment on a bend is often nearer than the road across the rail:
+        # two one-lane ramps side by side, the I-70 loop at Washington, PA, 2026-11-18).
+        t1 = float(np.clip(along[k], 0.0, rsegs["len"][k]))
+        n1 = rsegs["a"][k] + t1 * unit
         a2, u2, l2 = rsegs["a"][other], rsegs["unit"][other], rsegs["len"][other]
         t2 = np.clip(np.sum((mid - a2) * u2, axis=1), 0.0, l2)
         n2 = a2 + t2[:, None] * u2
         d2 = dnp.hypot(*(mid - n2).T) - rsegs["half"][other]
-        j = int(np.argmin(d2))
-        if float(d2[j]) <= MEDIAN_REACH_M:
-            t1 = float(np.clip(along[k], 0.0, rsegs["len"][k]))
-            n1 = rsegs["a"][k] + t1 * unit
-            median = float(dnp.dot(mid - n1, mid - n2[j])) < 0.0
-            if median:
+        across = dnp.matmul(mid - n2, mid - n1) < 0.0
+        if across.any():
+            j = int(np.flatnonzero(across)[np.argmin(d2[across])])
+            if float(d2[j]) <= MEDIAN_REACH_M:
+                median = True
                 # (the gap between the two carriageways' edges, from this one's line toward the other: its middle,
                 # or the middle of their overlap; a mapped median barrier inside either goes there, _shift_to_edge)
                 v2 = n2[j] - n1
@@ -686,16 +791,51 @@ def _shift_to_edge(a, b, road):
     return _moved(a, b, target, road["origin"], road["unit"])
 
 
+def _segments_near(rsegs, xy, reach):
+    """The road segments (rsegs' layout) within reach of xy plus their own half width (a probe's candidates)."""
+    v = xy - rsegs["a"]
+    t = np.clip(np.sum(v * rsegs["unit"], axis=1), 0.0, rsegs["len"])
+    d = dnp.hypot(*(v - t[:, None] * rsegs["unit"]).T) - rsegs["half"]
+    keep = d <= reach
+    return {key: val[keep] for key, val in rsegs.items()}
+
+
+def _shift_ends(a, b, road, rsegs):
+    """_shift_to_edge with each end of a median moved as far as a module centred on it would be: where the move changes
+    along the run (a median leaving a lane as two ramps part) the modules follow it as one line instead of stepping
+    from one to the next. A module that is not moved, and a side rail, move as before."""
+    na, nb = _shift_to_edge(a, b, road)
+    if road is None or not road["median"] or (np.array_equal(na, a) and np.array_equal(nb, b)):
+        return na, nb               # (a side rail goes to a fixed offset from its road's edge: the modules meet as they are)
+    half = 0.5 * (b - a)
+    near = _segments_near(rsegs, 0.5 * (a + b), float(dnp.hypot(half[0], half[1])) * 2.0 + MEDIAN_REACH_M)
+    out = []
+    for p, moved in ((a, na), (b, nb)):
+        probe = _along_road(p - half, p + half, near)
+        if probe is None:
+            out.append(moved)
+            continue
+        pa, pb = _shift_to_edge(p - half, p + half, probe)
+        out.append(p + 0.5 * ((pa - (p - half)) + (pb - (p + half))))
+    return out[0], out[1]
+
+
 def _to_gap(a, b, gap, lat, origin, unit):
-    """A median barrier (a, b) on either carriageway's lanes moved to the middle of the gap between their edges, or of
-    their overlap (gap: (this one's half width, the other's edge from this one's line, the barrier's distance past the
-    other's edge); lat: its signed offset from this one's line). One between them already stays."""
+    """A median barrier (a, b) on either carriageway's lanes moved out of them by GAP_PUSH times as far as it was on
+    them, at most to the middle of the gap between their edges (to the middle of their overlap where they overlap)
+    (gap: (this one's half width, the other's edge from this one's line, the barrier's distance past the other's
+    edge); lat: its signed offset from this one's line). One between them already stays."""
     if gap is None:
         return a, b
     e1, e2, d_other = gap
-    if abs(lat) >= e1 - 0.05 and d_other >= -0.05:
+    x, half_gap = abs(lat), 0.5 * (e2 - e1)
+    if e1 - x > 0.05:                   # on this one's lanes
+        target = e1 + min(half_gap, GAP_PUSH * (e1 - x))
+    elif d_other < -0.05:               # on the other's
+        target = e2 - min(half_gap, GAP_PUSH * -d_other)
+    else:
         return a, b
-    return _moved(a, b, math.copysign(0.5 * (e1 + e2), lat), origin, unit)
+    return _moved(a, b, math.copysign(target, lat), origin, unit)
 
 
 def _moved(a, b, target, origin, unit):
@@ -925,6 +1065,188 @@ def _self_doubles(rows, dist=0.9, dot=0.8, dz=1.5):
 
 
 
+JOIN_M = 1.0         # m: a mapped barrier line's end this near another's end (of the same kind) may go on into it
+JOIN_NODE_M = 0.05   # m: ends this near are one mapped node (whatever the two ways' levels: an approach and its bridge)
+JOIN_SIDE_M = 0.3    # m: ... others are one line only when neither lies farther beside the other's axis than this
+JOIN_DOT = 0.5       # cos: ... and it goes on within 60 degrees of straight ahead (two rails side by side both just end)
+
+
+def _barrier_lines(feats):
+    """([(kind, id, part, bridge hint, level, lon/lat (n, 2)), ...], their first and last points (k, 2, 2)) of a layer's
+    mapped barrier lines, found once per layer: the decoded cells serve many tiles, and each tile went through every
+    feature of the cells around its lines' ends again (5-15 ms a cell at Chicago's Circle Interchange, 2026-12-04).
+    Shared, not to be changed."""
+    got = feats.__dict__.get("_barrier_lines")
+    if got is not None:
+        return got
+    lines, pts = [], []
+    if feats.attrs.get("class") is not None or feats.attrs.get("tags") is not None:
+        levels = feats.attrs.get("level")
+        for i in np.flatnonzero(feats.kind == mapgeom.LINE):
+            kind = _barrier_kind(feats, i)
+            if kind is None:
+                continue
+            level = float(levels[i]) if levels is not None and np.isfinite(levels[i]) else 0.0
+            for part_no, part in enumerate(feats.parts(i)):
+                if not part or len(part[0]) < 2:
+                    continue
+                lonlat = np.asarray(part[0], np.float64)
+                pts.append(lonlat[[0, -1]])
+                lines.append((kind, str(feats.ids[i]), part_no, _deck_level_hint(feats, i), level, lonlat))
+    got = feats.__dict__["_barrier_lines"] = (lines, np.stack(pts) if pts else np.zeros((0, 2, 2)))
+    return got
+
+
+def _no_repeats(line):
+    """A polyline (k, 2) without its repeated points."""
+    return line[np.r_[True, dnp.hypot(*np.diff(line, axis=0).T) > 1e-4]]
+
+
+def _length(line):
+    return float(np.cumsum(dnp.hypot(*np.diff(line, axis=0).T))[-1]) if len(line) > 1 else 0.0
+
+
+class _Joins:
+    """Where mapped barrier lines go on into another of the same kind (one barrier mapped as a chain of ways): two ends
+    that are each other's nearest continuation meet at one point, the middle between them. The other lines' ends are
+    looked up in the cells around an end, so every tile decides the same. A line is one of _barrier_lines' tuples, an
+    end (line, 0 or 1)."""
+
+    def __init__(self, frame, infra_fn):
+        self.frame, self.infra_fn = frame, infra_fn
+        self.cells, self.lines, self.best, self.met = {}, {}, {}, {}
+
+    def _cell(self, key):
+        got = self.cells.get(key)
+        if got is not None:
+            return got
+        got = ([], np.zeros((0, 2, 2)))
+        try:
+            feats = self.infra_fn(key)
+        except Exception as ex:
+            # (a cell that failed to load: its ends are not known, so this build is not kept (revisit.fault) and the
+            # tile is built again next visit. The empty one lasts only this build's _Joins)
+            log.debug("guardrails: joins: infrastructure cell %s unavailable: %s", key, ex)
+            import revisit
+            revisit.fault()
+            feats = None
+        if feats is not None and len(feats):
+            lines, lonlat = _barrier_lines(feats)
+            if lines:
+                e, n, _ = self.frame.geodetic_to_enu(lonlat[:, :, 1].ravel(), lonlat[:, :, 0].ravel(), 0.0)
+                got = (lines, np.column_stack((e, n)).reshape(-1, 2, 2))
+        self.cells[key] = got
+        return got
+
+    def _xy(self, line):
+        """The line's points in the frame."""
+        key = line[1:3]
+        got = self.lines.get(key)
+        if got is None:
+            e, n, _ = self.frame.geodetic_to_enu(line[5][:, 1], line[5][:, 0], 0.0)
+            got = self.lines[key] = _no_repeats(np.column_stack((e, n)))
+        return got
+
+    def _end(self, line, side):
+        """(an end's point, the unit direction the line runs out of it in or None)."""
+        xy = self._xy(line)
+        if len(xy) < 2:
+            return xy[0], None
+        p, q = (xy[-1], xy[-2]) if side else (xy[0], xy[1])
+        return p, (p - q) / float(dnp.hypot(*(p - q)))
+
+    def _nearest(self, line, side):
+        """The end of another line that continues this one best, or None."""
+        key = (*line[1:3], side)
+        if key in self.best:
+            return self.best[key]
+        self.best[key] = best = None
+        p, out = self._end(line, side)
+        if out is None:
+            return None
+        la, lo, _ = self.frame.enu_to_geodetic(p[:1], p[1:], np.zeros(1, np.float64))
+        try:
+            cells = mapcells.cells_for_points(la, lo, pad_lat=0.00002, pad_lon=0.00005, max_cells=4)
+        except (ValueError, OverflowError):
+            return None
+        for cell in cells:
+            lines, ends = self._cell(cell)
+            for j, s2 in np.argwhere(np.max(np.abs(ends - p), axis=2) <= JOIN_M).tolist() if lines else ():
+                other = lines[j]
+                if other[0] != line[0] or other[1] == line[1]:
+                    continue
+                q, out2 = self._end(other, s2)
+                gap = q - p
+                d = float(dnp.hypot(*gap))
+                if out2 is None or d > JOIN_M:
+                    continue
+                turn = float(out[0] * out2[0] + out[1] * out2[1])        # (-1: straight on)
+                if turn > -JOIN_DOT:
+                    continue
+                if d > JOIN_NODE_M and (abs(float(out[0] * gap[1] - out[1] * gap[0])) > JOIN_SIDE_M
+                                        or other[3:5] != line[3:5]):
+                    continue
+                rank = (round(d, 6), round(turn, 6), other[1], other[2], s2)
+                if best is None or rank < best[0]:
+                    best = (rank, (other, s2))
+        if best is not None:
+            self.best[key] = best[1]
+        return self.best[key]
+
+    def partner(self, line, side):
+        """The end (line, side) of another line this end goes on into, or None: each the other's best."""
+        got = self._nearest(line, side)
+        if got is None:
+            return None
+        back = self._nearest(*got)
+        return got if back is not None and (*back[0][1:3], back[1]) == (*line[1:3], side) else None
+
+    def joined(self, line):
+        """(the line's points with its joined ends on the points they share, its length, the two partners)."""
+        key = line[1:3]
+        got = self.met.get(key)
+        if got is None:
+            ends = self.partner(line, 0), self.partner(line, 1)
+            xy = self._xy(line).copy()
+            for side, other in enumerate(ends):
+                if other is not None:
+                    xy[-side] = 0.5 * (self._end(line, side)[0] + self._end(*other)[0])
+            xy = _no_repeats(xy)
+            got = self.met[key] = (xy, _length(xy), ends)
+        return got
+
+    def _short(self, line):
+        """Is it joined at both ends and a little longer than one module: two would stand almost in one place?"""
+        _, total, ends = self.joined(line)
+        return None not in ends and MODULE_LENGTH_M < total <= MODULE_LENGTH_M + 0.5 * MODULE_STEP_M
+
+    def one_module(self, line):
+        """Does a _short line take one module in its middle, its neighbours run on into it for the rest? Not beside
+        another short one (which does not run on) or one too short to stand (_mapped_forest_rows)."""
+        return self._short(line) and all(not self._short(o) and self.joined(o)[1] >= 1.0
+                                         for o, _ in self.joined(line)[2])
+
+    def run(self, line, xy, skip=(False, False)):
+        """(the points to lay line's modules along, joined at its start, at its end). xy: its points; skip: the ends
+        that go elsewhere (a deck's rail)."""
+        joined = [False, False]
+        xy = xy.copy()
+        for side in (0, 1):
+            other = None if skip[side] else self.partner(line, side)
+            if other is None:
+                continue
+            joined[side] = True
+            xy[-side] = 0.5 * (self._end(line, side)[0] + self._end(*other)[0])
+            if self.one_module(other[0]):
+                on, total, _ = self.joined(other[0])
+                on = on[::-1] if other[1] else on
+                arc = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(on, axis=0).T))]
+                more = 0.5 * (total - MODULE_LENGTH_M)
+                on = np.vstack((on[(arc > 0.0) & (arc < more)], _at(on, arc, more)[0]))
+                xy = np.vstack((xy, on)) if side else np.vstack((on[::-1], xy))
+        return _no_repeats(xy), joined[0], joined[1]
+
+
 def _mapped_forest_rows(frame, infra_fn, exact, elev, decks=(), parapets=(), bridge_rails=False,
                 supported_decks_out=None, roads=()):
     """Return Forest-item rows for the stock Italy guardrail model.
@@ -944,6 +1266,8 @@ def _mapped_forest_rows(frame, infra_fn, exact, elev, decks=(), parapets=(), bri
     roads: the ground carriageways near the tile (build_tile roads_out): no rail on the ground stands across their lanes.
     A rail that follows a ground road more closely than a deck stays on that road. A side rail standing in that
     road's lanes is shifted out to the carriageway edge; a centre barrier and a median stay where they were mapped.
+    A deck's centre rail in the driving lanes of a one-way road or deck (decks: deck_lines) is left out where the bridge
+    has its own rail, or moves to an open edge (_off_deck_lanes); the barrier between two directions stays.
     """
     if supported_decks_out is not None:
         supported_decks_out.clear()
@@ -967,8 +1291,10 @@ def _mapped_forest_rows(frame, infra_fn, exact, elev, decks=(), parapets=(), bri
     except (ValueError, OverflowError):
         return rails
 
+    bands = getattr(elev, "content_bands", None)
     seen = set()
     placements = []
+    joins = _Joins(frame, infra_fn)
     for key in keys:
         try:
             feats = infra_fn(key)
@@ -979,8 +1305,7 @@ def _mapped_forest_rows(frame, infra_fn, exact, elev, decks=(), parapets=(), bri
             continue
         if feats.attrs.get("class") is None and feats.attrs.get("tags") is None:
             continue
-        boxes = feats.boxes(frame)
-        for i in range(len(feats)):
+        for i in mapgeom.rows_near(feats.boxes(frame), (x0, y0, x1, y1), BBOX_PAD_M):
             fid = str(feats.ids[i])
             if fid in seen or int(feats.kind[i]) != mapgeom.LINE:
                 continue
@@ -989,13 +1314,11 @@ def _mapped_forest_rows(frame, infra_fn, exact, elev, decks=(), parapets=(), bri
                 continue
             module = KINDS[kind]
             rail = kind == "guard_rail"
-            b = boxes[i]
-            if (b[2] < x0 - BBOX_PAD_M or b[0] > x1 + BBOX_PAD_M or
-                    b[3] < y0 - BBOX_PAD_M or b[1] > y1 + BBOX_PAD_M):
-                continue
             seen.add(fid)
             two_sided = rail and _is_two_sided(feats, i)
             deck_hint = _deck_level_hint(feats, i)
+            level = feats.attrs.get("level")
+            level = float(level[i]) if level is not None and np.isfinite(level[i]) else 0.0
             for part_no, part in enumerate(feats.parts(i)):
                 if not part:
                     continue
@@ -1008,12 +1331,14 @@ def _mapped_forest_rows(frame, infra_fn, exact, elev, decks=(), parapets=(), bri
                 line = line[np.r_[True, seglen > 1e-4]]
                 if len(line) < 2:
                     continue
-                bands = getattr(elev, "content_bands", None)
-                if bands and deck_hint is not True and bands.intersects(line, JOIN_LENGTH_M):
-                    continue
                 closed_a = closed_b = False         # (an end run on to a deck: it joins the bridge's rail, no cap)
+                to_deck, this = line, (kind, fid, part_no, deck_hint, level, lonlat)
                 if rail and deck_hint is not False:
-                    line, closed_a, closed_b = _close_gap_to_deck(line, ends)
+                    to_deck, closed_a, closed_b = _close_gap_to_deck(line, ends)
+                line, join_a, join_b = joins.run(this, line, (closed_a, closed_b))
+                line = np.vstack((to_deck[:closed_a], line, to_deck[len(to_deck) - closed_b:]))
+                if len(line) < 2:
+                    continue
                 arc = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(line, axis=0).T))]
                 total = float(arc[-1])
                 if total < 1.0:
@@ -1021,13 +1346,23 @@ def _mapped_forest_rows(frame, infra_fn, exact, elev, decks=(), parapets=(), bri
 
                 # Fit all modules inside the mapped line. Neighbouring 3 m shapes overlap by 0.2 m;
                 # the unused margins are shared between the two ends, avoiding gaps at either cap.
+                # An end where another mapped line of this kind goes on (one barrier mapped as a chain of
+                # ways) gets a module ending exactly on it, so the two lines' modules meet there; a line between
+                # two others and little longer than a module is one module, which they run on to (_Joins.run).
+                step = MODULE_STEP_M
                 count = max(1, int(math.floor((total - MODULE_LENGTH_M) / MODULE_STEP_M)) + 1)
-                covered = MODULE_LENGTH_M + (count - 1) * MODULE_STEP_M
+                if join_a and join_b and total > MODULE_LENGTH_M and not joins.one_module(this):
+                    count = int(math.ceil((total - MODULE_LENGTH_M) / MODULE_STEP_M - 1e-9)) + 1
+                    step = (total - MODULE_LENGTH_M) / (count - 1) if count > 1 else 0.0
+                covered = MODULE_LENGTH_M + (count - 1) * step
                 start = 0.5 * (total - covered)
+                if join_a != join_b and total > MODULE_LENGTH_M:
+                    start = 0.0 if join_a else total - covered
+                closed_a, closed_b = closed_a or join_a, closed_b or join_b
 
                 spans = []
                 for k in range(count):
-                    sa = start + k * MODULE_STEP_M
+                    sa = start + k * step
                     sb = sa + MODULE_LENGTH_M
                     a, _ = _at(line, arc, float(sa))
                     b, _ = _at(line, arc, float(sb))
@@ -1040,6 +1375,13 @@ def _mapped_forest_rows(frame, infra_fn, exact, elev, decks=(), parapets=(), bri
 
                 if not spans:
                     continue
+                # (the modules at a bridge's end, whose ground follows the anchor; the rest of the line stands, #1650)
+                banded = set()
+                if bands and deck_hint is not True:
+                    here = [s for s in spans if any(geotiles.box_owns(exact, *map(float, q)) for q in s[1:4])]
+                    hits = bands.modules([s[3] for s in here], 0.5 * MODULE_LENGTH_M)
+                    banded = {s[0] for s, hit in zip(here, hits) if hit}
+                first_k, last_k = spans[0][0], spans[-1][0]
                 _, first_a, first_b, _, first_rank = spans[0]
                 _, last_a, last_b, _, last_rank = spans[-1]
                 candidates = []
@@ -1060,7 +1402,7 @@ def _mapped_forest_rows(frame, infra_fn, exact, elev, decks=(), parapets=(), bri
                                 supports = _overlaps_bridge_approach(a, b, parapets[run_no])
                             if supports:
                                 support_hits[run_no].add((fid, part_no, k))
-                    if geotiles.box_owns(exact, p[0], p[1]):
+                    if k not in banded and geotiles.box_owns(exact, p[0], p[1]):
                         candidates.append((module, p, a, b, rank, False))
                         if two_sided:
                             candidates.append((3, p, a, b, rank, True))
@@ -1069,11 +1411,11 @@ def _mapped_forest_rows(frame, infra_fn, exact, elev, decks=(), parapets=(), bri
                 # cable barrier ends with its last module.)
                 if not rail:
                     pass
-                elif not closed_a and geotiles.box_owns(exact, first_a[0], first_a[1]):
+                elif not closed_a and first_k not in banded and geotiles.box_owns(exact, first_a[0], first_a[1]):
                     candidates.append((1, first_a, first_a, first_b, first_rank, False))
                     if two_sided:
                         candidates.append((4, first_a, first_a, first_b, first_rank, True))
-                if rail and not closed_b and geotiles.box_owns(exact, last_b[0], last_b[1]):
+                if rail and not closed_b and last_k not in banded and geotiles.box_owns(exact, last_b[0], last_b[1]):
                     candidates.append((2, last_b, last_a, last_b, last_rank, False))
                     if two_sided:
                         candidates.append((5, last_b, last_a, last_b, last_rank, True))
@@ -1107,7 +1449,7 @@ def _mapped_forest_rows(frame, infra_fn, exact, elev, decks=(), parapets=(), bri
                             if shifts is not None:
                                 mode = "join"
                     if mode == "ground":
-                        source_a, source_b = _shift_to_edge(source_a, source_b, road)
+                        source_a, source_b = _shift_ends(source_a, source_b, road, rsegs)
                     elif mode == "median":                 # (off either deck's lanes, #1025)
                         source_a, source_b = _to_gap(source_a, source_b, rel["gap"], rel["slat"], rel["origin"],
                                                      rel["unit"])
@@ -1126,7 +1468,7 @@ def _mapped_forest_rows(frame, infra_fn, exact, elev, decks=(), parapets=(), bri
                             distance_limit=OUTER_PARAPET_DUPLICATE_M, outer_only=True)
                     placements.append({"group": group, "a": source_a, "b": source_b, "rank": rank,
                                        "reverse": reverse, "two_sided": two_sided, "hint": deck_hint,
-                                       "mode": mode, "join": shifts, "match": parapet_xy_match})
+                                       "mode": mode, "join": shifts, "match": parapet_xy_match, "fid": fid})
 
     # Build rails only for parapet runs supported by at least two mapped modules (about 5.8 m
     # of mapped guardrail). This filters out incidental crossings and bridges with no mapped rail data.
@@ -1186,7 +1528,8 @@ def _mapped_forest_rows(frame, infra_fn, exact, elev, decks=(), parapets=(), bri
     heights, ground_z, deck_z = _surface_info(frame, np.asarray(sample_points, np.float64), elev, decks,
                                               deck_preference=sample_deck_hints)
     lsegs = _deck_level_segments(decks)
-    rows = []
+    lanes = _carriageway_lanes(roads, decks)
+    rows, moved = [], []
     for i, pl in enumerate(placements):
         j = slice(3 * i, 3 * i + 3)
         z, za, zb = (float(heights[3 * i]), float(heights[3 * i + 1]), float(heights[3 * i + 2]))
@@ -1229,6 +1572,17 @@ def _mapped_forest_rows(frame, infra_fn, exact, elev, decks=(), parapets=(), bri
                                          distance_limit=OUTER_PARAPET_DUPLICATE_M, outer_only=True)):
             continue
         p, a, b = pl["p"], pl["ma"], pl["mb"]
+        if mode == "deck":
+            edge = _off_deck_lanes(pl["a"], pl["b"], za, zb, lanes, parapet_segments, pl["hint"] is True)
+            if edge is None:
+                continue
+            if edge[0] is not pl["a"]:          # (moved; a sum's rounding would make "not at all" look like it)
+                shift = 0.5 * (edge[0] + edge[1] - pl["a"] - pl["b"])   # (both faces of a two-sided rail alike)
+                at = 0.5 * (edge[0] + edge[1])
+                if any(way != pl["fid"] and float(dnp.hypot(*(at - q))) < 0.5 * MODULE_LENGTH_M for way, q in moved):
+                    continue            # (two barriers mapped side by side: one of them on the edge)
+                moved.append((pl["fid"], at))
+                a, b, p = edge[0] + a - pl["a"], edge[1] + b - pl["b"], p + shift
         forward = np.array([float(b[0] - a[0]), float(b[1] - a[1]), zb - za], np.float64)
         length = float(dnp.norm(forward))
         if length < 1e-6:

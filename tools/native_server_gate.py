@@ -15,8 +15,14 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
+TARGET = ROOT / "build" / "native-server"
 # Tested here: each crate with the feature sets it is tested with ("" = the default features).
 CRATES = {
+    # Desktop helpers land independently. Each one present must stay Python-free
+    # and run its release tests, including when the other helpers are absent.
+    "native/consent": ("",),
+    "native/gamequery": ("",),
+    "native/picker": ("",),
     "native/world-server": ("",),
     "native/elevation": ("",),
     "native/earthfast/transport": ("",),
@@ -24,7 +30,8 @@ CRATES = {
     "native/earthfast/ground-query": ("",),
     "native/texdds": ("",),
     "native/earthfast/world-host": ("map-tiles,country-bands,worldcover,wet-roads,snowpack-field",),
-    "native/launcher": ("", "cached-world", "bundled-mod,weather-http,elevation-http,snowpack-reader"),
+    "native/launcher": ("", "cached-world",
+                        "bundled-mod,weather-http,elevation-http,snowpack-reader,shader-stamp"),
 }
 # Tested by the other jobs of quality.yml or by quality_gate.py itself.
 ELSEWHERE = ("native/earthfast", "native/radio", "native/serverlist", "native/weathersynth", "native/wxrelay")
@@ -56,11 +63,14 @@ def python_packages(crate):
     return sorted({p for p in packages if re.match(r"(pyo3|numpy)\b", p)})
 
 
+def cargo_test(crate, features):
+    command = ["cargo", "test", "--release", "--locked", "--manifest-path", f"{crate}/Cargo.toml"]
+    return command + ["--features", features] if features else command
+
+
 def test(crate, features):
     """Run one crate's tests and pass their output on. Returns the numbers passed and ignored."""
-    command = ["cargo", "test", "--release", "--locked", "--manifest-path", f"{crate}/Cargo.toml"]
-    if features:
-        command += ["--features", features]
+    command = cargo_test(crate, features)
     print("+ " + " ".join(command), flush=True)
     started, counts = 0, [0, 0, 0]
     # (bytes, not text: a Windows console encoding cannot print every test's output)
@@ -100,7 +110,7 @@ def main():
             print(f"native server gate: ABSENT, not tested: {crate}", flush=True)
     if not crates:
         sys.exit("native server gate: FAILED: no crate to test")
-    os.environ.setdefault("CARGO_TARGET_DIR", str(ROOT / "build" / "native-server"))
+    os.environ.setdefault("CARGO_TARGET_DIR", str(TARGET))
     for crate in crates:
         if bad := python_packages(crate):
             sys.exit(f"native server gate: FAILED: {crate} must not depend on Python: " + ", ".join(bad))

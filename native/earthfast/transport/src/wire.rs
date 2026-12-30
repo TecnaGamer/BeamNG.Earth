@@ -210,6 +210,9 @@ impl WireCore {
             o.q.clear();
             o.pending = 0;
             o.paused = false;
+            // (before the lock goes: a reader paused for room reads on once is_closing() tells it, and on Windows a
+            // read that starts before the shutdown stays blocked)
+            self.cut();
             std::mem::take(&mut o.want_drain)
         };
         if wake {
@@ -217,7 +220,6 @@ impl WireCore {
         }
         self.out_cv.notify_one();
         self.read_cv.notify_all();
-        self.cut();
     }
 
     /// Shuts the socket down and wakes this side's own reader and writer when they are blocked in it.
@@ -427,6 +429,34 @@ impl End {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Whoever hears of an abort finds the socket shut down: a paused reader reads on then, and must not block.
+    #[test]
+    fn an_abort_is_known_only_once_the_socket_is_shut_down() {
+        let early = (0..100).filter(|_| {
+            let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            let host = crate::Host::start(listener, crate::Options::default()).unwrap();
+            let _client = TcpStream::connect(("127.0.0.1", host.port())).unwrap();
+            let Some(Ev::Connect(wire)) = host.wait(std::time::Duration::from_secs(5)).pop() else { panic!() };
+            let sock = wire.sock.try_clone().unwrap();
+            let ready = Arc::new(std::sync::Barrier::new(2));
+            let watcher = std::thread::spawn({
+                let (wire, ready) = (wire.clone(), ready.clone());
+                move || {
+                    ready.wait();
+                    while !wire.is_closing() {}
+                    sock.set_nonblocking(true).unwrap(); // (only now: the host's reader shares it)
+                    matches!(sock.peek(&mut [0]), Err(e) if e.kind() == ErrorKind::WouldBlock)
+                }
+            });
+            ready.wait();
+            wire.abort();
+            let blocks = watcher.join().unwrap();
+            host.shutdown();
+            blocks
+        }).count();
+        assert_eq!(early, 0, "a read after the news would have blocked");
+    }
 
     #[test]
     fn os_errors_as_python_prints_them() {

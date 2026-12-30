@@ -12,6 +12,7 @@ import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import cdae  # noqa: E402
+import fast  # noqa: E402
 import roadmesh  # noqa: E402
 import math  # noqa: E402
 from test_roads import FRAME, LAT, LON, M_LAT, M_LON  # noqa: E402
@@ -321,6 +322,133 @@ class FollowTest(unittest.TestCase):
         self.assertGreater(Q[flat, 2].max(), 0.25, "the slope before it followed")
 
 
+class GroundOverDeckTest(unittest.TestCase):
+    """The ground standing over a deck's road (roadmesh._over_decks): bare ground showed inside a lane where a
+    carriageway on the ground runs beside a deck a few cm lower."""
+
+    DECK_Z = 10.0
+
+    def deck(self, **kw):
+        return {**chunk("road_asphalt_2lane", 12.0, [(0.0, 0.0, self.DECK_Z), (40.0, 0.0, self.DECK_Z)]),
+                "fixed": True, "deck": True, "fid": "deck", **kw}
+
+    def line(self, y):
+        return {**chunk("line_white", 0.15, [(0.0, y, self.DECK_Z), (40.0, y, self.DECK_Z)]), "p": 6, "fixed": True}
+
+    def beside(self, step):
+        """The ground of a road north of the deck, graded: step over the deck's top at the deck's edge (y 6), falling
+        away 1 : 40 under the deck."""
+        def elev(la, lo):
+            n = (np.asarray(la) - LAT) * M_LAT
+            return self.DECK_Z + step + np.minimum(n - 6.0, 0.0) / 40.0
+        return elev
+
+    def build(self, elev, chunks, **kw):
+        return roadmesh.build(FRAME, chunks, elev, (0.0, 0.0, 0.0), 0.025, follow=True, q=1 / 256, **kw)
+
+    def top(self, mesh, xy, material):
+        """The highest surface of the material over each point (-inf: none)."""
+        P, T, _uv, mats, M = mesh
+        if material not in mats:
+            return np.full(len(xy), -np.inf)
+        a, b, c = P[T[np.asarray(M) == mats.index(material)]].transpose(1, 0, 2)
+        e, f = b - a, c - a
+        dx, dy = (xy[:, None, :] - a[None, :, :2]).transpose(2, 0, 1)
+        det = e[:, 0] * f[:, 1] - e[:, 1] * f[:, 0]
+        s, t = (dx * f[:, 1] - dy * f[:, 0]) / det, (dy * e[:, 0] - dx * e[:, 1]) / det
+        ok = (s >= -1e-7) & (t >= -1e-7) & (s + t <= 1.0 + 1e-7)
+        return np.where(ok, a[:, 2] + s * e[:, 2] + t * f[:, 2], -np.inf).max(axis=1)
+
+    def points(self):
+        x, y = np.meshgrid(np.linspace(1.13, 38.9, 23), np.linspace(-5.87, 5.83, 41))
+        return np.c_[x.ravel(), y.ravel()]
+
+    def test_no_bare_ground_in_a_lane(self):
+        elev, xy = self.beside(0.06), self.points()
+        ground = roadmesh.drawn_ground(FRAME, elev, xy, 1 / 256)
+        self.assertGreater(float((ground - self.DECK_Z).max()), 0.05, "the ground stands over the deck's edge")
+        mesh = self.build(elev, [self.deck()])
+        top = self.top(mesh, xy, "road_asphalt_2lane")
+        self.assertGreater(float((top - ground).min()), 0.0, "asphalt over the ground everywhere on the deck")
+        want = np.maximum(ground, self.DECK_Z) + roadmesh.DECK_SKIN
+        np.testing.assert_allclose(top, want, rtol=0, atol=2e-3, err_msg="the higher of the two, no step between")
+
+    def test_the_ground_of_a_carriageway_beside_the_deck(self):
+        # the input the grading gives: a carriageway on the ground whose edge lies 1 m over the deck's, 15 cm higher.
+        # Its shoulder and slope (grading.grade_points, which knows no deck) stand over 3 m more of the deck
+        import grading
+        xs = np.arange(-60.0, 101.0, 2.0)
+        plan = grading.Plan(np.c_[xs, np.full(len(xs), 14.0)], np.full(len(xs), self.DECK_Z + 0.15),
+                            9.0 + grading.SHOULDER_M, road_half=9.0)
+
+        def elev(la, lo):
+            la, lo = np.asarray(la, np.float64), np.asarray(lo, np.float64)
+            e, n, _ = FRAME.geodetic_to_enu(la.ravel(), lo.ravel(), 0.0)
+            z = grading.grade_points(e, n, np.full(la.size, self.DECK_Z - 0.1), [plan], lift=grading.ROAD_LIFT)
+            return np.asarray(z).reshape(la.shape)
+        xy = self.points()
+        ground = roadmesh.drawn_ground(FRAME, elev, xy, 1 / 256)
+        lane = xy[:, 1] < 5.0                       # (off the other road's own pavement)
+        self.assertGreater(float((ground[lane] - self.DECK_Z).max()), 0.1)
+        top = self.top(self.build(elev, [self.deck()]), xy, "road_asphalt_2lane")
+        self.assertGreater(float((top - ground)[lane].min()), 0.0)
+
+    def test_the_markings_there_too(self):
+        elev = self.beside(0.06)
+        xy = np.c_[np.linspace(1.1, 38.7, 40), np.full(40, 5.5)]
+        mesh = self.build(elev, [self.deck(), self.line(5.5)])
+        up = self.top(mesh, xy, "line_white") - self.top(mesh, xy, "road_asphalt_2lane")
+        np.testing.assert_allclose(up, roadmesh.LIFT["mark"], rtol=0, atol=1e-6)
+
+    def test_a_deck_given_as_faces(self):
+        # Revamped roads' decks: triangles at their own heights (deck_z), the markings' with their lift in it
+        def faces(m, layer, y0, y1, up):
+            xy = np.array([[0.0, y0], [40.0, y0], [40.0, y1], [0.0, y1]])
+            return {"m": m, "tl": 10.0, "p": 20, "w": 0.0, "n": [], "layer": layer, "tri": True, "fixed": True,
+                    "xy": xy, "T": np.array([[0, 1, 2], [0, 2, 3]]), "uv": xy / 10.0,
+                    "deck_z": np.full(4, self.DECK_Z + up)}
+        elev, xy = self.beside(0.06), self.points()
+        mesh = self.build(elev, [faces("road_asphalt_2lane", "base", -6.0, 6.0, 0.0),
+                                 faces("line_white", "mark", 5.4, 5.6, roadmesh.LIFT["mark"])])
+        ground = roadmesh.drawn_ground(FRAME, elev, xy, 1 / 256)
+        np.testing.assert_allclose(self.top(mesh, xy, "road_asphalt_2lane"),
+                                   np.maximum(ground, self.DECK_Z) + roadmesh.DECK_SKIN, rtol=0, atol=2e-3)
+        at = np.c_[np.linspace(1.1, 38.7, 40), np.full(40, 5.5)]
+        up = self.top(mesh, at, "line_white") - self.top(mesh, at, "road_asphalt_2lane")
+        np.testing.assert_allclose(up, roadmesh.LIFT["mark"], rtol=0, atol=1e-6)
+
+    def test_ground_under_the_deck_changes_nothing(self):
+        import roadsys
+        chunks = [self.deck(), self.line(5.5)]
+        with patch.object(roadmesh, "_over_decks", lambda *a: None):
+            low, high = (self.build(self.beside(step), chunks) for step in (-0.02, 0.06))
+        with patch.object(roadsys, "CEIL", True):       # (Revamped roads lower the ground there: left to that)
+            revamped = self.build(self.beside(0.06), chunks)
+        for got, want in ((self.build(self.beside(-0.02), chunks), low), (revamped, high)):
+            for a, b in zip(got, want):
+                np.testing.assert_array_equal(a, b)
+
+    def test_a_bank_stays_ground(self):
+        xy = self.points()
+        mesh = self.build(self.beside(1.5), [self.deck()])
+        np.testing.assert_allclose(self.top(mesh, xy, "road_asphalt_2lane"), self.DECK_Z + roadmesh.DECK_SKIN,
+                                   rtol=0, atol=1e-6)
+
+    def test_a_tunnels_floor_is_no_deck(self):
+        for chunks in ([self.deck(tunnel=True)], [self.deck(tunnel=True), self.line(5.5)]):
+            P, _T, _uv, _mats, _M = self.build(self.beside(0.06), chunks)
+            self.assertLess(float(P[:, 2].max()), self.DECK_Z + roadmesh.DECK_SKIN + 0.01)
+
+    def test_cut_at_the_tiles_edge(self):
+        box = (3.3, -4.4, 20.2, 5.1)
+        poly = [(3.3, -4.4), (20.2, -4.4), (20.2, 5.1), (3.3, 5.1)]
+        P, T, _uv, _mats, _M = self.build(self.beside(0.06), [self.deck()], clip=box, clip_poly=poly)
+        used = P[np.unique(T)]
+        self.assertGreaterEqual(float(used[:, 0].min()), box[0] - 1e-6)
+        self.assertLessEqual(float(used[:, 1].max()), box[3] + 1e-6)
+        self.assertGreater(float(used[:, 2].max()), self.DECK_Z + 0.03)
+
+
 class TrimOverlapsTest(unittest.TestCase):
     """A ramp leaving its mainline lower, their decks overlapping in plan: each ends halfway between their centre
     lines (US-101's exit 1E over the Los Angeles River: the mainline's side stood in the ramp's lanes)."""
@@ -339,6 +467,29 @@ class TrimOverlapsTest(unittest.TestCase):
         np.testing.assert_allclose(r[0][:, 1], 5.0 - roadmesh.TRIM_GAP_M)     # the ramp's left edge
         np.testing.assert_allclose(m[0][:, 1], 19.4)                            # the far edges as they were
         np.testing.assert_allclose(r[1][:, 1], -5.8)
+
+
+    @unittest.skipUnless(hasattr(fast._ef, "deck_follow_held"), "a kernel from before the rule")
+    def test_a_deck_running_on_from_another_keeps_its_width(self):
+        # two ramps' decks end where one wide deck goes on from them, falling: past the joint nothing is beside it
+        # (Perth, Cincinnati, Pittsburgh: its edges were cut toward the ramps' ends, a bite of up to 7 m)
+        def deck(x0, x1, y, half, z, fid):
+            x = np.linspace(x0, x1, 11)
+            mid = np.c_[x, np.full(11, y)]
+            return (mid + [0, half], mid - [0, half], x / 10, "m", "base", np.asarray(z, np.float64)), {"fid": fid}
+        ramps = [deck(-50.0, 0.0, y, 4.0, np.full(11, 10.0), f"ramp{y}") for y in (-2.4, 2.4)]
+        wide = deck(0.0, 50.0, 0.0, 6.5, np.linspace(10.0, 8.0, 11), "wide")
+        got = roadmesh.trim_overlaps([*ramps, wide])[2][0]
+        np.testing.assert_allclose(got[0], wide[0][0])
+        np.testing.assert_allclose(got[1], wide[0][1])
+        # the piece of it a tile holds past the joint, the joint in the context alone: the same
+        part = tuple(v[4:] if isinstance(v, np.ndarray) else v for v in wide[0]), wide[1]
+        got = roadmesh.trim_overlaps([part], [*ramps, wide])[0][0]
+        np.testing.assert_allclose(got[0], wide[0][0][4:])
+        # a ramp ending beside the middle of a deck still cuts it there
+        beside = deck(-30.0, 20.0, 8.0, 4.0, np.full(11, 10.0), "beside")
+        got = roadmesh.trim_overlaps([wide, beside])[0][0]
+        self.assertLess(float(got[0][4, 1]), 6.4)
 
 
     def test_raw_deck_extents_still_participate_in_trim(self):
@@ -860,6 +1011,38 @@ class PierSitesTest(unittest.TestCase):
         self.assertEqual(roads.pier_sites(xy, np.full(51, 1.0), 10.0, flat), [])
         # a short bridge: none
         self.assertEqual(roads.pier_sites(xy[:6], z[:6], 10.0, flat), [])
+
+    @unittest.skipUnless(hasattr(fast._ef, "bridge_pier_arcs"), "a kernel without bridge_pier_arcs")
+    def test_clear_of_the_width_of_the_roads_under(self):
+        # GitHub #1744: 7 m from any road's centre line stood in a motorway's outer lanes
+        import roads
+        xy = np.c_[np.arange(0.0, 200.1, 4.0), np.zeros(51)]
+        z = np.full(51, 20.0)
+        flat = lambda q: np.zeros(len(q))          # noqa: E731
+        road = [np.array([[100.0, -50.0], [100.0, 50.0]])]
+        wide = roads.pier_sites(xy, z, 10.0, flat, road, road_half=[11.0])
+        self.assertTrue(all(abs(p[0] - 100.0) >= 11.0 + roads.PIER_SIDE_M for p in wide))
+        self.assertGreaterEqual(len(wide), 3, "moved, not left out")
+        xs = [p[0] for p in wide]
+        self.assertTrue(all(b - a > 0.35 * 32.0 for a, b in zip(xs, xs[1:])), xs)
+        # a road along the bridge under one end of a pier's wall (7 m wide): no room anywhere
+        beside = [np.array([[-10.0, 7.0], [210.0, 7.0]])]
+        self.assertEqual(roads.pier_sites(xy, z, 10.0, flat, beside, road_half=[4.0]), [])
+
+    @unittest.skipUnless(hasattr(fast._ef, "bridge_pier_arcs"), "a kernel without bridge_pier_arcs")
+    def test_clear_of_a_lower_deck(self):
+        import roads
+        xy = np.c_[np.arange(0.0, 200.1, 4.0), np.zeros(51)]
+        z = np.full(51, 20.0)
+        flat = lambda q: np.zeros(len(q))          # noqa: E731
+        free = [p[0] for p in roads.pier_sites(xy, z, 10.0, flat)]
+        cross = np.array([[free[1], -50.0], [free[1], 50.0]])
+        lower = roads.pier_sites(xy, z, 10.0, flat, decks=[(cross, np.array([10.0, 10.0]), 6.0)])
+        self.assertTrue(all(abs(p[0] - free[1]) >= 6.0 + roads.PIER_SIDE_M for p in lower))
+        # its twin at its own height, or one over it, is not in the way
+        for h in (20.0, 30.0):
+            same = roads.pier_sites(xy, z, 10.0, flat, decks=[(cross, np.array([h, h]), 6.0)])
+            self.assertEqual([p[0] for p in same], free)
 
 
 class DeckRulesTest(unittest.TestCase):

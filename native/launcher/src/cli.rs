@@ -3,6 +3,8 @@
 pub enum Kind {
     Switch,
     BeamMpWait,
+    #[cfg(feature = "cached-world")]
+    Repository,
     Path,
     Launch,
     Text,
@@ -158,6 +160,27 @@ pub const ARGUMENTS: &[(&str, Kind, &str)] = &[
         "launcher language (default: system language)",
     ),
 ];
+
+// Only the offline supervisor has a writable application directory. Keep
+// the plain, read-only launcher contract unchanged in other builds.
+pub fn arguments() -> impl Iterator<Item = &'static (&'static str, Kind, &'static str)> {
+    #[cfg(feature = "cached-world")]
+    {
+        static ALLOW: (&str, Kind, &str) = (
+            "--allow-addon",
+            Kind::Repository,
+            concat!(
+                "allow the add-on program from this GitHub repository to run, where no window can ask ",
+                "(docs/ADDONS.md; kept for the next starts)"
+            ),
+        );
+        ARGUMENTS.iter().flat_map(|arg| {
+            std::iter::once(arg).chain((arg.0 == "--beammp-launcher").then_some(&ALLOW))
+        })
+    }
+    #[cfg(not(feature = "cached-world"))]
+    ARGUMENTS.iter()
+}
 
 #[derive(Debug, PartialEq)]
 pub enum Output {

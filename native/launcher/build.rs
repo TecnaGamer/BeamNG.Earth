@@ -16,6 +16,7 @@ fn main() {
         Sha256::digest(&input)
     );
     let target = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    manual_messages(&target);
     // Each leaf stores four rows of four 2-bit classes. Repeated
     // subtrees share a four-element group of child indices. IDs follow
     // first occurrence in row-major order, independent of hash order.
@@ -73,4 +74,48 @@ fn main() {
 #[cfg(not(feature = "cached-world"))]
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+}
+
+/// Embed just the offline supervisor's messages. Preserve manifest order
+/// and let the normal runtime catalog reader validate every translation.
+#[cfg(feature = "cached-world")]
+fn manual_messages(target: &std::path::Path) {
+    use std::{fmt::Write, fs, path::Path};
+    const KEYS: [&str; 6] = [
+        "launcher.label.worldServer",
+        "launcher.server.starting",
+        "launcher.server.running",
+        "launcher.server.runningAgain",
+        "launcher.server.stopping",
+        "launcher.game.manualStart",
+    ];
+    let dir = Path::new("../../mod/beamng_earth/ui/ui-vue/mods/beamngEarth/locales");
+    println!("cargo:rerun-if-changed={}", dir.display());
+    let raw = fs::read_to_string(dir.join("catalogs.json")).expect("missing locale manifest");
+    let manifest: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_str(&raw).expect("invalid locale manifest");
+    assert!(manifest.contains_key("en"));
+    let mut table = String::from("match name {\n");
+    writeln!(table, "\"catalogs.json\" => {raw:?},").unwrap();
+    for tag in manifest.keys() {
+        assert!(!tag.is_empty() && tag.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-'));
+        let file = format!("{tag}.json");
+        let path = dir.join(&file);
+        assert!(
+            path.is_file() && !path.is_symlink(),
+            "missing catalog {file}"
+        );
+        let mut data: serde_json::Map<String, serde_json::Value> =
+            serde_json::from_slice(&fs::read(path).unwrap()).expect("invalid catalog");
+        data.retain(|key, _| KEYS.contains(&key.as_str()));
+        if tag == "en" {
+            assert!(KEYS
+                .iter()
+                .all(|&k| data.get(k).is_some_and(|v| v.is_string())));
+        }
+        let subset = serde_json::to_string(&data).unwrap();
+        writeln!(table, "{file:?} => {subset:?},").unwrap();
+    }
+    table.push_str("_ => return None,\n}");
+    fs::write(target.join("manual-catalogs.rs"), table).unwrap();
 }
