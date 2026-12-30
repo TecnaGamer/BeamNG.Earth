@@ -33,15 +33,6 @@ LOG_MAX = 4 << 20           # a run's log is cut back to its last part past this
 STOP_WAIT_S = 3.0           # Stop: this long after terminate() before the process is killed
 _SAFE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._ -]{0,120}\.py")
 
-# Top folders of lua/ge/extensions/ that are the game's own (a mod's file there replaces the game's: it is not
-# unloaded live, the page asks for a restart). Used when the game's own folder is not known (BNGEARTH_GAME_DIR).
-STOCK_TOP = {"core", "ui", "gameplay", "career", "editor", "util", "freeroam", "scenario", "campaign", "flowgraph",
-             "render", "trackbuilder", "spawn", "test", "tech", "physicsBenchmark", "dynamicDecals", "map", "mp",
-             "simTimeAuthority", "ge_utils", "extensions", "commands", "settings", "screenshot", "photoMode",
-             "quickrace", "bigMap", "missions", "hints", "levels", "multiplayer"}
-CODE_MAX = 6000             # names sent at most (the Trucking mod has ~910)
-
-
 # What reading a zip someone else made can raise (tq273, Codex r273, r273b): a bad or truncated archive (BadZipFile,
 # EOFError, OSError), damaged compressed data (zlib.error, lzma.LZMAError, compression.zstd.ZstdError on Python 3.14),
 # a CRC or size check (BadZipFile, RuntimeError: encrypted), a method the zipfile module lacks (NotImplementedError), a
@@ -66,39 +57,28 @@ def _zip_errors():
 ZIP_ERRORS = _zip_errors()
 
 
+def archive_kernel():
+    import fast
+    fast.require(734, "add-on archives")
+    if getattr(fast._ef, "ADDON_ARCHIVE_ABI", None) != 1:
+        raise fast.NativeMissing("add-on archives need ADDON_ARCHIVE_ABI 1: " + fast.REBUILD)
+    return fast._ef
+
+
 def mod_code(path, game_dir=None):
-    """What a mod zip's GE Lua is, for loading it live: {extensions: [names of its own extensions: lua/ge/extensions/a/b.lua
-    -> a_b], modules: [their require names: a/b], overrides: n (the game's own files it replaces: a restart applies
-    those), ui: has ui/ files, vehicle: has vehicle Lua or vehicles}. BeamNG.Earth's own names are never listed."""
-    manifest = None
+    """The installed mod's live-loadable GE code, overrides, UI, vehicles and optional manifest."""
+    kernel = archive_kernel()
     try:
         with zipfile.ZipFile(path) as z:
-            names = [n.replace("\\", "/") for n in z.namelist()]
-            if "beamngEarth_addon.json" in names:      # (the author's own declaration: its options; addons.py)
-                try:
-                    raw = z.read("beamngEarth_addon.json")
-                    manifest = json.loads(raw.decode("utf-8")) if len(raw) <= 64 * 1024 else None
-                except Exception:       # (a damaged manifest alone, whatever it raises: the code is still listed)
-                    manifest = None
+            names = z.namelist()
+            manifest = kernel.addon_manifest(z, names, json.loads)
     except ZIP_ERRORS:
-        return {"extensions": [], "modules": [], "overrides": 0, "ui": False, "vehicle": False, "manifest": None}
-    ext, mods, over = [], [], 0
-    pre = "lua/ge/extensions/"
-    for n in names:
-        if not (n.startswith(pre) and n.endswith(".lua")) or ".." in n.split("/"):
-            continue
-        rel = n[len(pre):-4]
-        top = rel.split("/")[0]
-        stock = os.path.isfile(os.path.join(game_dir, *n.split("/"))) if game_dir else top in STOCK_TOP
-        if stock or rel.lower().startswith("beamngearth"):
-            over += 1 if stock else 0
-            continue
-        ext.append(rel.replace("/", "_"))
-        mods.append(rel)
-    return {"extensions": ext[:CODE_MAX], "modules": mods[:CODE_MAX], "overrides": over,
-            "ui": any(n.startswith("ui/") for n in names),
-            "vehicle": any(n.startswith(("lua/vehicle/", "vehicles/")) for n in names),
-            "manifest": manifest if isinstance(manifest, dict) else None}
+        names, manifest = [], None
+
+    def stock(name):
+        return os.path.isfile(os.path.join(game_dir, *name.split("/"))) if game_dir else None
+
+    return kernel.addon_mod_code(names, manifest, None if game_dir is None else stock)
 
 
 def command(script, args=()):
