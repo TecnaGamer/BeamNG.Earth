@@ -7327,6 +7327,8 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<tilecuts::PointMemo>()?;
     m.add_function(wrap_pyfunction!(building_walls_np, m)?)?;
     m.add_function(wrap_pyfunction!(tilecuts::nearest_segments, m)?)?;
+    m.add("FENCE_PROJECTION_ABI", 1)?;
+    m.add_function(wrap_pyfunction!(tilecuts::fence_projection, m)?)?;
     m.add_function(wrap_pyfunction!(segment_crossings_lists, m)?)?;
     // 241: deckjoints (a deck junction of several joints one field, its lone ends pinned: junction_groups, field_pins;
     // the pads of joints a short part links merged: pad_links; GitHub #1083), gradebins' overlap yield
