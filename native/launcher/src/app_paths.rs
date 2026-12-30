@@ -199,14 +199,32 @@ pub trait Console {
 // Without a picker, Windows may receive a rooted path with no drive (e.g.
 // /Games). Supply the current volume, but leave expansion and validation
 // to the caller. In particular, "default" is a command for the game folder.
-fn text_path(answer: &str, root: impl FnOnce() -> Option<String>) -> Option<String> {
+fn rooted_tail(answer: &str) -> Option<&str> {
     let tail = answer.strip_prefix(['/', '\\'])?;
     if tail.starts_with(['/', '\\']) {
         return None; // UNC and device paths already specify their root.
     }
+    Some(tail)
+}
+
+fn text_path(answer: &str, root: impl FnOnce() -> Option<String>) -> Option<String> {
+    let tail = rooted_tail(answer)?;
     let mut path = root()?;
     path.push_str(tail);
     Some(path)
+}
+
+/// None ends the question. An empty answer requests the picker.
+/// A rooted path needs the current drive only in text-only mode.
+pub fn path_entry(input: &str, window: bool) -> Option<(&str, bool)> {
+    let answer = input.trim_matches(space);
+    if answer.eq_ignore_ascii_case("s")
+        || answer.eq_ignore_ascii_case("skip")
+        || (answer.is_empty() && !window)
+    {
+        return None;
+    }
+    Some((answer, !window && rooted_tail(answer).is_some()))
 }
 
 pub fn prompt<C: Console>(ui: &mut C, tries: i64) -> Result<Option<C::Value>, C::Error> {
@@ -231,15 +249,11 @@ fn prompt_with_root<C: Console>(
     let mut window = true;
     for _ in 0..tries {
         let Some(input) = ui.read(window)? else { break };
-        let answer = input.trim_matches(space);
-        if answer.eq_ignore_ascii_case("s") || answer.eq_ignore_ascii_case("skip") {
+        let Some((answer, rooted)) = path_entry(&input, window) else {
             break;
-        }
+        };
         let picked;
         let path = if answer.is_empty() {
-            if !window {
-                break;
-            }
             let (state, value) = ui.browse()?;
             if state == "none" {
                 ui.notice(0, None)?;
@@ -255,7 +269,7 @@ fn prompt_with_root<C: Console>(
         } else {
             answer
         };
-        let resolved = if window { None } else { text_path(path, &root) };
+        let resolved = if rooted { text_path(path, &root) } else { None };
         if let Some(value) = ui.accept(resolved.as_deref().unwrap_or(path))? {
             return Ok(Some(value));
         }

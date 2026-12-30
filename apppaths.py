@@ -474,12 +474,19 @@ def confirm(title, text, yes, no, run=None):
     run = run or subprocess.run
     kw = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)} if IS_WIN else {}
 
-    def invoke(argv, extra):
-        return run(argv, env=dict(_env(), **extra), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                   stderr=subprocess.PIPE, timeout=CONFIRM_S + 5, **kw)
-
-    return launcher_kernel("APP_CONFIRM_ABI", "permission dialog").app_confirm(
-        _confirm_commands(title, text, yes, no), invoke, ALLOW_WORD)
+    kernel = launcher_kernel("APP_CONFIRM_ANSWER_ABI", "permission dialog")
+    for tool, argv, extra in _confirm_commands(title, text, yes, no):
+        try:
+            result = run(argv, env=dict(_env(), **extra), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                         stderr=subprocess.PIPE, timeout=CONFIRM_S + 5, **kw)
+        except subprocess.TimeoutExpired:
+            return "timeout"
+        except (OSError, subprocess.SubprocessError):
+            continue
+        got = kernel.app_confirm_answer(tool, result.returncode, result.stdout or b"", result.stderr or b"", ALLOW_WORD)
+        if got is not None:
+            return got
+    return "none"
 
 
 _REPO = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[A-Za-z0-9._-]{1,100}")     # (addons._REPO)
@@ -680,18 +687,36 @@ def ask_path(question, want, accept, ask=None, say=print, name=None, start=None,
 
     ask = ask or input
 
-    def read(window):
+    kernel = launcher_kernel("APP_PATH_ENTRY_ABI", "path entry")
+    window = True
+    for _ in range(tries):
         hint = t("launcher.path.window") if window else t("launcher.path.type")
         try:
-            return ask(f"  {question}\n  {hint}") or ""
+            answer = ask(f"  {question}\n  {hint}") or ""
         except (EOFError, OSError):
-            return None
-
-    def browse():
-        return pick(want, question, start=start, name=name)
-
-    def notice(index, path):
-        keys = ("launcher.path.noWindow", "launcher.path.cancelled", "launcher.path.missing")
-        say(t(keys[index], path=path) if path is not None else t(keys[index]))
-
-    return _native().app_path_prompt(tries, read, browse, notice, accept)
+            break
+        path, rooted = kernel.app_path_entry(answer, window)
+        if path is None:
+            break
+        if not path:
+            state, picked = pick(want, question, start=start, name=name)
+            if state == "none":
+                say(t("launcher.path.noWindow"))
+                window = False
+                continue
+            if state == "cancel":
+                say(t("launcher.path.cancelled"))
+                continue
+            path = picked or ""
+        candidate = path
+        if rooted and os.name == "nt":
+            # Resolve the current drive here, outside the native decision.
+            try:
+                candidate = os.path.abspath("\\") + path[1:]
+            except OSError:
+                pass
+        value = accept(candidate)
+        if value:
+            return value
+        say(t("launcher.path.missing", path=path))
+    return None
