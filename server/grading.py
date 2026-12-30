@@ -6779,7 +6779,7 @@ class _Planner:
         return z if got is zz.ravel() or got is None else got.reshape(zz.shape)
 
     def _ground_table(self, keys, cs):
-        """The ground road parts of the cells keys (cs: their _cell_enu), each once (the first copy, by its first point
+        """The ground road parts of the cells keys (cs: their _cell_enu), each once (the first copy, by its ends
         and length), in their order: (lines, half widths, boxes' lo (n, 2), hi (n, 2), first points, last points).
         Kept per cell set (every bridge end near them asks: a loop over each part per end was most of
         _lift_approaches, 2026-10-25)."""
@@ -6792,7 +6792,7 @@ class _Planner:
         lines, halves, seen = [], [], set()
         for c in cs:
             for line, half, _cls in c["ground"]:
-                key = (round(float(line[0, 0]), 1), round(float(line[0, 1]), 1), len(line))
+                key = _line_key(line)
                 if key in seen:
                     continue
                 seen.add(key)
@@ -6929,7 +6929,7 @@ class _Planner:
                     continue
                 if (line.max(0) < lo_b).any() or (line.min(0) > hi_b).any():
                     continue
-                kk = (round(float(line[0, 0]), 1), round(float(line[0, 1]), 1), len(line))
+                kk = _line_key(line)
                 if kk in seen:
                     continue
                 seen.add(kk)
@@ -7393,7 +7393,7 @@ class _Planner:
                 for bl, bc, bh in zip(c["bridges"], c.get("bridge_cls") or [None] * nb,
                                       c.get("bridge_half") or [4.0] * nb):
                     bl = np.asarray(bl, np.float64)
-                    kb = (round(float(bl[0, 0]), 1), round(float(bl[0, 1]), 1), len(bl)) if len(bl) else None
+                    kb = _line_key(bl) if len(bl) else None
                     if bc not in APPROACH_SKIP or len(bl) < 2 or kb in seen:
                         continue
                     if (bl[:, :2].max(0) < lo_b).any() or (bl[:, :2].min(0) > hi_b).any():
@@ -8018,7 +8018,7 @@ class _Planner:
                 for c in cs:
                     for b, bc, bh in zip(c["bridges"], c.get("bridge_cls") or [None] * len(c["bridges"]),
                                          c.get("bridge_half") or [4.0] * len(c["bridges"])):
-                        kb = (round(float(b[0, 0]), 1), round(float(b[0, 1]), 1), len(b))
+                        kb = _line_key(b)
                         if bc not in APPROACH_SKIP or len(b) < 2 or b is bridge or kb in seen_b or id(b) in above:
                             continue
                         if (b[:, :2].max(0) < lo_b).any() or (b[:, :2].min(0) > hi_b).any():

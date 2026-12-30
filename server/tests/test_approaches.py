@@ -269,6 +269,23 @@ class OverpassIntegrationTest(unittest.TestCase):
         self.assertLess(np.abs(z - FLAT).max(), 0.05, "the motorway's approaches stay on the ground")
 
 
+class OneNodeTest(unittest.TestCase):
+    def test_two_roads_from_one_node_are_two(self):
+        """A motorway cut into two pieces at a node near a bridge over it, both drawn from that node with as many points:
+        _ground_table took them for two map cells' copies of one road (its first point and length) and kept the first
+        alone. Where that was the piece that does not pass under the bridge, the bridge's ends stayed on the ground."""
+        def lifts(motorway):
+            f = features([[(-400, 0), (-35, 0)], [(-35, 0), (35, 0)], [(35, 0), (400, 0)]] + motorway,
+                         ["secondary"] * 3 + ["motorway"] * len(motorway), flags=[(1, "is_bridge", 0.0, 1.0)])
+            g = grading.Grader(FRAME, FakeMD(f), flat_elev)
+            la, lo, _ = FRAME.enu_to_geodetic(np.array([-36.0, 36.0]), np.zeros(2), 0.0)
+            return g.apply(la, lo, flat_elev(la, lo)) - FLAT
+        whole = lifts([[(0, -500), (0, 500)]])
+        self.assertGreater(whole.min(), 6.0, "both abutments raised")
+        cut = lifts([[(0, -60), (0, -500)], [(0, -60), (0, 500)]])
+        np.testing.assert_allclose(cut, whole, atol=0.05)
+
+
 class RisingTwinTest(unittest.TestCase):
     def test_a_road_that_rises_with_the_twin_does_not_cap_the_ramp(self):
         """GitHub #2156: a busway between a street's two carriageways, all onto new bridges. The street that crosses the three
