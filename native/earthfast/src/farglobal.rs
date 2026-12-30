@@ -494,40 +494,7 @@ pub fn overlap_pairs(polys: &[Vec<f64>], side: &[u8], min_area: f64, rel: f64) -
 
 // --- meshes ----------------------------------------------------------------------------------------------------------
 
-/// Corner indices and weights at grid coordinates (gx east, gy north).
-pub(crate) struct Triangle {
-    pub base: usize,
-    pub dx: (usize, usize),
-    pub dy: (usize, usize),
-    pub a: f64,
-    pub b: f64,
-}
-
-pub(crate) fn triangle_at(n: usize, gx: f64, gy: f64) -> Triangle {
-    let last = n as i64 - 2;
-    let i = (gx.floor() as i64).clamp(0, last) as usize;
-    let j = (gy.floor() as i64).clamp(0, last) as usize;
-    let (a, b) = (gx - i as f64, gy - j as f64);
-    let sw = j * n + i;
-    let (se, nw, ne) = (sw + 1, sw + n, sw + n + 1);
-    let (base, dx, dy, a, b) = if (i + j) % 2 == 0 {
-        if a >= b {
-            (sw, (se, sw), (ne, se), a, b)
-        } else {
-            (sw, (ne, nw), (nw, sw), a, b)
-        }
-    } else if a + b <= 1.0 {
-        (sw, (se, sw), (nw, sw), a, b)
-    } else {
-        (ne, (nw, ne), (se, ne), 1.0 - a, 1.0 - b)
-    };
-    Triangle { base, dx, dy, a, b }
-}
-
-pub(crate) fn surface_at(g: &[f64], n: usize, gx: f64, gy: f64) -> f64 {
-    let t = triangle_at(n, gx, gy);
-    g[t.base] + t.a * (g[t.dx.0] - g[t.dx.1]) + t.b * (g[t.dy.0] - g[t.dy.1])
-}
+pub(crate) use crate::farcover::core::{surface_at, triangle_at};
 
 pub(crate) fn edge_runs(n: usize) -> [Vec<usize>; 4] {
     let c = n - 1;

@@ -1207,10 +1207,25 @@ def group_deltas(group_tiles):
     if not adds or not removes:
         return 0.0, 0.0
 
-    def meshes(side):
-        return [(t.bbox, t.size, np.require(g, np.float64, "CA")) for t, g in side]
+    native = _cover_native()
+    if getattr(native, "FAR_DELTA_ABI", None) != 1:
+        raise fast.NativeMissing(f"far group deltas need FAR_DELTA_ABI 1: {fast.REBUILD}")
 
-    return _cover_native().far_group_deltas(meshes(adds), meshes(removes))
+    # The swap worker receives lists of (Tile, grid) pairs. Heights are
+    # shared read-only until the call returns. Don't consume iterators twice.
+    def single(side):
+        return type(side) in (list, tuple) and all(
+            type(pair) in (list, tuple) and len(pair) == 2 and
+            type(pair[1]) is np.ndarray and pair[1].dtype == np.float32 for pair in side)
+
+    compact = single(adds) and single(removes)
+    dtype = np.float32 if compact else np.float64
+    compare = native.far_group_deltas_f32 if compact else native.far_group_deltas
+
+    def meshes(side):
+        return [(t.bbox, t.size, np.require(g, dtype, "CA")) for t, g in side]
+
+    return compare(meshes(adds), meshes(removes))
 
 
 if __name__ == "__main__":

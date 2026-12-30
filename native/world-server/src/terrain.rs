@@ -3,6 +3,8 @@
 use std::io::{self, Write};
 pub mod anchor;
 pub mod cover;
+#[path = "../../earthfast/src/farcover/core.rs"]
+pub mod far_overlap;
 pub mod fold;
 pub mod lattice;
 pub mod read;
