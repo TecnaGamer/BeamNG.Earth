@@ -7999,6 +7999,8 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // 454: the full port's mapgeom.text_column (textcol: the decode's text attributes as one "<U" array)
     m.add_function(wrap_pyfunction!(osmjoin::osm_join, m)?)?;
     m.add_function(wrap_pyfunction!(osmjoin::osm_own_way_lanes, m)?)?;
+    m.add("WIDTH_REJECTED_ABI", 2)?;        // (width_rejected's ramps: one-way links tested too)
+    m.add("UNDERPASS_ABI", 2)?;             // (underpass_offsets' 8th setting, hold and pins: roads through a lowered junction)
     m.add("OSM_WAY_LANES_ABI", 1)?;         // (osm_own_way_lanes' interface; osmtags.join checks it)
     // 455: the full port's osmtags.join columns (osmjoin: way ids, the same-named ways, the float and text columns,
     // the lanes of the same-named way going the same way; roadlanes.join stays Python)
