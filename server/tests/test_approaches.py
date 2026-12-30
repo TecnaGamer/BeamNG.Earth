@@ -63,6 +63,20 @@ class BridgeLiftsTest(unittest.TestCase):
         self.assertEqual(len(out), 1)
         self.assertAlmostEqual(float(out[0][0][0]), 0.0)
 
+    def test_two_bridges_from_one_end_of_a_street(self):
+        # (a street splits into two bridges at the edge of a cut: the decks' own profile takes the point for an abutment
+        # (roads._ground_pins), so it is one here too, or that end stays on the ground)
+        line = np.c_[np.linspace(-35, 35, 36), np.zeros(36)]
+        other = np.array([[-35.0, 0.0], [-60.0, 60.0]])
+        under = np.array([[0.0, -500.0], [0.0, 500.0]])
+        z = lambda xy: np.full(len(xy), FLAT)       # noqa: E731
+
+        def ends(street):
+            return [float(e[0]) for e, _lift in grading.bridge_lifts(line, [line, other], [under, street], z, [other])]
+        self.assertEqual(ends(np.array([[-400.0, 0.0], [-35.0, 0.0]])), [-35.0, 35.0])
+        # (roads.PIN_ROAD_M: a piece of a few metres is a gap in the map's bridge tags, the deck goes on over it)
+        self.assertEqual(ends(np.array([[-45.0, 0.0], [-35.0, 0.0]])), [35.0])
+
     def test_junction_at_grade_near_the_abutment(self):
         # (a road meeting a deck 10 m from its free end where the deck cannot get roads.AT_GRADE_M over it is the
         # junction the deck profile treats at grade: no approach fill on its account. A track sharing a bridge's
@@ -284,6 +298,23 @@ class OneNodeTest(unittest.TestCase):
         self.assertGreater(whole.min(), 6.0, "both abutments raised")
         cut = lifts([[(0, -60), (0, -500)], [(0, -60), (0, 500)]])
         np.testing.assert_allclose(cut, whole, atol=0.05)
+
+
+class SharedAbutmentTest(unittest.TestCase):
+    def test_the_deck_clears_the_motorway(self):
+        """A street over a motorway, a second bridge leaving it from the same end."""
+        f = features([[(-400, 0), (-35, 0)], [(-35, 0), (35, 0)], [(35, 0), (400, 0)], [(0, -500), (0, 500)],
+                      [(-35, 0), (-60, 60)], [(-60, 60), (-60, 300)]],
+                     ["secondary"] * 3 + ["motorway"] + ["secondary"] * 2,
+                     flags=[(1, "is_bridge", 0.0, 1.0), (4, "is_bridge", 0.0, 1.0)],
+                     ids=["west", "deck", "east", "under", "deck2", "north"])
+        g = grading.Grader(FRAME, FakeMD(f), flat_elev)
+        parts = roads.BridgeProfiles(FRAME, lambda key: f, lambda la, lo: g.apply(la, lo, flat_elev(la, lo),
+                                                                                  grading.ROAD_LIFT))
+        xy, z = next((np.asarray(p[2]), np.asarray(p[3])) for p in parts.parts([f], (-150, -150, 150, 150))
+                     if p[0] == "deck")
+        over = float(z[np.argmin(np.hypot(xy[:, 0], xy[:, 1]))]) - FLAT
+        self.assertGreater(over, 6.5, "a truck's height, the girders and the slab")
 
 
 class RisingTwinTest(unittest.TestCase):
