@@ -25,7 +25,8 @@ CRATES = {
     "native/earthfast/ground-query": ("",),
     "native/texdds": ("",),
     "native/earthfast/world-host": ("map-tiles,country-bands,worldcover,wet-roads,snowpack-field",),
-    "native/launcher": ("", "cached-world", "bundled-mod,weather-http,elevation-http,snowpack-reader"),
+    "native/launcher": ("", "cached-world",
+                        "bundled-mod,weather-http,elevation-http,snowpack-reader,shader-stamp"),
 }
 # Tested by the other jobs of quality.yml or by quality_gate.py itself.
 ELSEWHERE = ("native/earthfast", "native/radio", "native/serverlist", "native/weathersynth", "native/wxrelay")

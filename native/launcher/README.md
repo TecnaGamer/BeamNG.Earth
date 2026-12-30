@@ -7,6 +7,7 @@ From the repository root, build the native command-line tool and run its tests w
 ```sh
 cargo test --locked --offline --manifest-path native/world-server/Cargo.toml
 cargo test --locked --offline --manifest-path native/launcher/Cargo.toml
+cargo test --locked --offline --manifest-path native/launcher/Cargo.toml --features shader-stamp
 cargo run --locked --offline --manifest-path native/launcher/Cargo.toml -- --help
 cargo run --locked --offline --manifest-path native/launcher/Cargo.toml -- --server --help
 ```
