@@ -7,10 +7,26 @@ use numpy::{IntoPyArray, PyArray1, PyReadonlyArray1, PyReadonlyArray2};
 use pyo3::prelude::*;
 use crate::dm::Dm;
 
+/// Points of a line looked at together (hits), and m two boxes may lie apart and still be tested.
+const HITS_RUN: usize = 32;
+const HITS_PAD_M: f64 = 1.0;
+
+/// (least x, least y, greatest x, greatest y) of a line.
+fn bounds(l: &[[f64; 2]]) -> [f64; 4] {
+    l.iter().fold([f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY],
+                  |b, p| [b[0].min(p[0]), b[1].min(p[1]), b[2].max(p[0]), b[3].max(p[1])])
+}
+
 /// Arc positions along polyline a (with arc lengths sa) where it crosses polyline b, and the sine of the angle there.
 fn hits(a: &[[f64; 2]], sa: &[f64], b: &[[f64; 2]]) -> Vec<(f64, f64)> {
     let mut out = Vec::new();
-    for i in 0..a.len().saturating_sub(1) {
+    // (the tunnel's line in runs: one whose box is clear of the road's has no crossing. A 24 km tunnel's 6,000 points
+    // against every road round it were half a second)
+    let bb = bounds(b);
+    for i in (0..a.len().saturating_sub(1)).step_by(HITS_RUN).filter(|&i| {
+        let ab = bounds(&a[i..=(i + HITS_RUN).min(a.len() - 1)]);
+        ab[0] <= bb[2] + HITS_PAD_M && ab[2] >= bb[0] - HITS_PAD_M && ab[1] <= bb[3] + HITS_PAD_M && ab[3] >= bb[1] - HITS_PAD_M
+    }).flat_map(|i| i..(i + HITS_RUN).min(a.len() - 1)) {
         let (p, r) = (a[i], [a[i + 1][0] - a[i][0], a[i + 1][1] - a[i][1]]);
         let rl = (r[0] * r[0] + r[1] * r[1]).sqrt().max(1e-12);
         for j in 0..b.len().saturating_sub(1) {
@@ -43,10 +59,6 @@ fn street_marks(xy: &[[f64; 2]], s: &[f64], pts: &[[f64; 2]], starts: &[usize], 
     if n < 2 || s.len() != n {
         return out;
     }
-    let bounds = |l: &[[f64; 2]]| {
-        l.iter().fold([f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY],
-                      |b, p| [b[0].min(p[0]), b[1].min(p[1]), b[2].max(p[0]), b[3].max(p[1])])
-    };
     let bx = bounds(xy);
     for (k, &half) in halves.iter().enumerate() {
         let (a, b) = (starts[k], starts[k + 1].min(pts.len()));
@@ -634,5 +646,27 @@ mod street_tests {
         let pts = [[20.0, -6.0], [80.0, 6.0]];     // (11 degrees)
         let m = |across| street_marks(&xy, &s, &pts, &[0, 2], &[5.0], 2.0, 0.4, 2.0, across).iter().any(|v| *v > 0.5);
         assert!(m(false) && !m(true));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hits_by_runs_are_the_plain_ones() {
+        // (a long crooked line, roads over it here and there: the same crossings in the same order)
+        let a: Vec<[f64; 2]> = (0..300).map(|k| [4.0 * k as f64, 3.0 * ((k * 7) % 5) as f64]).collect();
+        let sa: Vec<f64> = (0..300).map(|k| 5.0 * k as f64).collect();
+        for n in [2usize, 32, 33, 34, 300] {
+            for r in 0..60 {
+                let x = (r * 53 % 1300) as f64 - 40.0;
+                let b = [[x, -20.0], [x + 30.0, 4.0], [x - 9.0, 9.0], [x + 60.0, 40.0]];
+                let plain: Vec<(f64, f64)> = (0..n - 1).flat_map(|i| {
+                    hits(&a[i..i + 2], &sa[i..i + 2], &b)
+                }).collect();
+                assert_eq!(hits(&a[..n], &sa[..n], &b), plain);
+            }
+        }
     }
 }

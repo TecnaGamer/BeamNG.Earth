@@ -7460,16 +7460,19 @@ UNDERWATER_FULL_MIN_M = 30.0
 UNDERWATER_LAND = os.environ.get("BNE_UNDERWATER_LAND", "on") != "off"
 LAND_BOX_M = 5.0        # m of ground over its floor there from which it is roofed, by a low box: at BURY_OPEN_M the Holland
                         # Tunnel's ramp was an open trench for 45 m, through two streets and a railway 5 to 6 m over it
-# (BNE_ROADSYS=surface, earthfast 654) A tunnel network read as a fixpoint of its own cells, every piece once
-# (TunnelProfiles._resolve_canon): the same network, parts and keys from whichever part and cell. Off: as before.
-TUNNEL_CANON = roadsys.SURFACE
+# (earthfast 654) A tunnel network read as a fixpoint of its own cells, every piece once (TunnelProfiles._resolve_canon):
+# the same network, parts and keys from whichever part and cell, in every road system mode (BNE_ROADSYS=surface alone
+# until 2026-12-30: with standard roads a tunnel's floor lay by which map cell was planned first). Off: as before.
+TUNNEL_CANON = os.environ.get("BNE_TUNNEL_CANON", "on") != "off"
 TUNNEL_COPY_TOL_M = 1.0     # m: a copy's points this near another copy's line lie on it (copies differ by <= 0.33 m)
 TUNNEL_COPY_SHARE = 0.5     # ... for this share of the shorter one's points: one piece
 TUNNEL_SECTION_TOL_M = 8.0  # ... of a road's lane sections against the road whole (_copy_name): placed up to two lanes off it
 TUNNEL_COPY_MISS = 0.1      # the share of a piece another copy may leave out and still name it (_copy_name; 2 points at least)
 TUNNEL_HALO_M = 20.0        # m round a network's parts whose cells are read too (a part beside or crossing them)
-TUNNEL_CANON_PASSES = 8
-TUNNEL_CANON_CELLS = 24
+TUNNEL_CANON_PASSES = 32    # (a pass reads the cells of what the last one found: a network of many short pieces takes many)
+TUNNEL_CANON_CELLS = 64     # map cells of one network read at most: over any mapped (the longest road tunnel there is,
+                            # 24.5 km, takes 31). One longer is solved from the first of those found, in their
+                            # keys' order: from other cells by who asks, and an underwater one that has no floor waits
 TUNNEL_WHOLE_M = 20.0       # m: a part another cell's copy carries on by more than this is cut, and made whole (_whole)
 _ALIAS_LOCK = threading.Lock()  # (TunnelProfiles' merged-copy tables: a leaf lock, taken with others held)
 TUNNEL_OPEN_COVER = 4.0 # m: a 'tunnel' whose ground nowhere rises this far over the straight line between its portals
@@ -9641,6 +9644,8 @@ CORNER_CONCRETE_M = 4.0  # m: a concrete street this close to a curb return fill
 AT_GRADE_M = 3.0        # m: a road crossing a deck within AT_GRADE_REACH_M of an abutment that cannot get this
 AT_GRADE_REACH_M = 12.0     # high over it is a junction at grade (the intersection a ramp starts from)
 CHAIN_CELLS = 12        # map cells read at most to close one bridge chain
+TUNNEL_RETRY_S = 60.0   # s after a tunnel built without a map cell that could not be read it is solved again, twice as
+TUNNEL_RETRY_MAX_S = 960.0      # long after each such solve up to this
 PROFILE_RETRY_S = 10.0  # s after a chain published while its joint profile read short it is solved again (P3c, _retry_due)
 # BNE_DECK_STRUCT=shadow (RS S2a fix): the cells the closure reads only for its halo (structures.halo: within reach of
 # the chain, holding none of its parts) have this budget of their own, apart from CHAIN_CELLS (the cells that hold the
@@ -10197,7 +10202,7 @@ class BridgeProfiles:
         if not read.complete:
             return got
         with self.lock:
-            if len(cache) > 64:
+            if len(cache) > self.CELLS_KEPT:
                 cache.clear()
             cache.setdefault(str(key), got)
             return cache[str(key)]
@@ -10206,6 +10211,7 @@ class BridgeProfiles:
     INFERRED = True         # the decks the map has no bridge for are told (deck_profile's inferred; TunnelProfiles: none)
     STRUCTURES = True       # the chain's structure groups (structures.py; TunnelProfiles: none)
     MEMBERS = True          # its piers and truss members; False (on the instance): a store read for heights and depths alone
+    CELLS_KEPT = 64     # map cells' entries kept (_cell_entries)
     READS_LIMITS = True     # the height limits of the roads under (road_sign_at; TunnelProfiles: none)
 
     def _end_joins_of(self, lines, halves, ground):
@@ -10871,6 +10877,8 @@ class BridgeProfiles:
                 continue
             if named:                   # (from here on by that name alone: another asker's copy can share this key)
                 key = named[0]
+                if not solved_only and retry and self.__dict__.get("profile_retry"):
+                    self._retry_due(key)
             got = self._take(self._canon_key(key))  # (with its note: whoever builds on a solve made short is short too)
             if got is None and not solved_only:
                 if named:
@@ -11005,14 +11013,23 @@ class BridgeProfiles:
             self.__dict__.get("profiles", {}).pop(ck, None)
             self.trusses.pop(ck, None)
             self.piers.pop(("truss", ck), None)
-            for k in [k for k, v in pr.items() if v[0] == ck]:
+            gone = [k for k, v in pr.items() if v[0] == ck]
+            for k in gone:
                 pr.pop(k, None)
                 self.done.pop(k, None)
                 self.__dict__.get("short", {}).pop(k, None)
                 self.piers.pop(k, None)
                 self.__dict__.get("profiled", set()).discard(k)
                 self.__dict__.get("profile_of", {}).pop(k, None)
+            self._let_go(gone)
             return True
+
+    def _let_go(self, keys):
+        """Under self.lock: parts keys left `done` to be solved again (_retry_due)."""
+
+    def _due_again(self, k):
+        """Under self.lock: part k is published from this thread's resolve (TunnelProfiles: solved again when that one
+        was without a cell that could not be read)."""
 
     def _note_short(self, k, n, lidar):
         """Under self.lock: part k's solve read n things short (lidar: built on the lidar rule)."""
@@ -11404,6 +11421,8 @@ class BridgeProfiles:
                     self._note_short(k, n_s, n_l)
                 if retry[k] is not None:                # (P3c: the owner's short profile: asked again when due)
                     self.__dict__.setdefault("profile_retry", {})[k] = retry[k]
+                else:
+                    self._due_again(k)
                 xy2 = xyz[:, :2].copy()
                 rec = getattr(xy, "shape_rec", None)
                 if rec is not None:                     # (roadshape: its shape mapped with it, on the line itself)
@@ -11829,6 +11848,7 @@ class TunnelProfiles(BridgeProfiles):
     INFERRED = False
     STRUCTURES = False
     READS_LIMITS = False                        # (no clearance over a road to hold)
+    CELLS_KEPT = 2 * TUNNEL_CANON_CELLS         # (one network's, and those round its loose ends)
     CANON_LOAD = False                          # (its ground made canonical in _resolve; its parts' order as before)
 
     def _structure(self, chain):                # (no truss over a tunnel)
@@ -12121,10 +12141,122 @@ class TunnelProfiles(BridgeProfiles):
                     pts.append(e + np.array([dx, dy]))
         allp = np.concatenate(pts)
         la, lo, _ = self.frame.enu_to_geodetic(allp[:, 0], allp[:, 1], 0.0)
-        return {str(c): c for c in mapcells.cells_of(np.asarray(la), np.asarray(lo))}
+        xs, ys = mapcells.cells_xy(np.asarray(la), np.asarray(lo), mapcells.ZOOM)
+        return {str(c): c for x, y in dict.fromkeys(zip(xs.tolist(), ys.tolist()))
+                for c in (mapcells.CellKey(mapcells.ZOOM, x, y),)}
+
+    def _at_hand(self, cells, comp, pool, out, loaded):
+        """cells (str) but those that cannot be read and that no part of the network comp found so far lies in: put into
+        out for this solve; what is built without them is short, and solved again when due (_retry_due). One that a
+        part found so far lies in, or (none found yet) the asker's own (loaded), raises as ever."""
+        import pools
+        import revisit
+        core = None
+        for c in sorted(cells):
+            try:
+                self._cell_entries(mapcells.CellKey(*map(int, c.split("/"))))
+            except pools.Abandoned:
+                raise
+            except Exception as e:
+                if core is None:
+                    xy = np.concatenate([np.asarray(pool[k][1], np.float64)[:, :2] for k in comp]) if comp else np.zeros((0, 2))
+                    la, lo, _ = self.frame.enu_to_geodetic(xy[:, 0], xy[:, 1], 0.0)
+                    core = {str(q) for q in mapcells.cells_of(np.asarray(la), np.asarray(lo))} if len(xy) else {str(q) for q in loaded}
+                if c in core:
+                    raise
+                out.add(c)
+                revisit.fault()
+                log.debug("tunnel cells beside a network: %s: %s: %s", c, type(e).__name__, e)
+        return [c for c in cells if c not in out]
+
+    def _cell_ids(self, key):
+        """The roads (ids) with a tunnel part in cell key where its entries are made already, else every road's in it:
+        read once a store (as its entries: only what was read whole is kept)."""
+        import revisit
+        kept = self.__dict__.setdefault("_ids_in", {})
+        with self.lock:
+            got, ids = self.__dict__.get("cell_entries", {}).get(str(key)), kept.get(str(key))
+        if got is not None:
+            return {k[0] for k, _v in got[0]}
+        if ids is None:
+            with revisit.scope() as read:
+                feats = self.cell_fn(key)
+            ids = frozenset() if feats is None else frozenset(map(str, feats.ids))
+            if read.complete:
+                with self.lock:
+                    if len(kept) > 4 * self.CELLS_KEPT:
+                        kept.clear()
+                    kept[str(key)] = ids
+        return ids
+
+    def _cut_cells(self, comp, pool, ground, out_of_reach):
+        """The cells (str) round the loose ends of network comp's parts (no other part of it and no ground road there)
+        where a copy of the same road carries the part on (TUNNEL_WHOLE_M): a cell can hold a road cut inside itself,
+        and the tunnel asked for by that copy was one of its own, unless a neighbour's solve had named it first.
+        out_of_reach: the cells that could not be read, passed by here; those found so are put in."""
+        ends, tips = {}, []
+        for k in comp:
+            xy = np.asarray(pool[k][1], np.float64)[:, :2]
+            if len(xy) >= 2:
+                tips.append(xy[[0, -1]])
+                for p in (xy[0], xy[-1]):
+                    ends.setdefault((k[0], round(float(p[0]), 2), round(float(p[1]), 2)), p)
+        if not ends:
+            return set()
+        import fast
+        import pools
+        import revisit
+        fast.require(0, "points_near_segments")
+        pts = np.ascontiguousarray(np.stack(list(ends.values())))
+        near = lambda lines, tol: np.asarray(fast._ef.points_near_segments(     # noqa: E731
+            pts, np.ascontiguousarray(np.concatenate([ln[:-1] for ln in lines])),
+            np.ascontiguousarray(np.concatenate([ln[1:] for ln in lines])),
+            np.full(sum(len(ln) - 1 for ln in lines), tol)), bool) if lines else np.zeros(len(pts), bool)
+        # (held: its own road goes on there, or another road or part ends there; not one that merely passes)
+        lines = [(k[0], np.asarray(ln, np.float64)[:, :2]) for k, g in ground.items() for ln in g if len(ln) >= 2]
+        own = {}
+        for fid, ln in lines:
+            own.setdefault(str(fid), []).append(ln)
+        held = np.array([str(e[0]) in own and bool(near(own[str(e[0])], CHAIN_JOIN_M)[n]) for n, e in enumerate(ends)], bool)
+        tips = np.concatenate(tips + [ln[[0, -1]] for _f, ln in lines])
+        for n, p in enumerate(pts):
+            held[n] = held[n] or int((dnp.hypot(tips[:, 0] - p[0], tips[:, 1] - p[1]) <= CHAIN_JOIN_M).sum()) > 1
+        out, ids = set(), {}            # (ids: the roads each cell round an end has)
+        for (fid, _x, _y), p in [e for e, h in zip(ends.items(), held) if not h]:
+            la, lo, _ = self.frame.enu_to_geodetic(p[:1], p[1:2], 0.0)
+            c = mapcells.cell_of(float(np.ravel(la)[0]), float(np.ravel(lo)[0]))
+            for dy in (-1, 0, 1):
+                for dx in (-1, 0, 1):
+                    ck = mapcells.CellKey(c.z, (c.x + dx) % 2 ** c.z, c.y + dy)
+                    if str(ck) in out or str(ck) in out_of_reach or not 0 <= ck.y < 2 ** c.z:
+                        continue
+                    try:
+                        # (a cell without the road at all has no copy of it: its other roads need no widths. A 24 km
+                        # tunnel read 17 such cells whole)
+                        if str(ck) not in ids:
+                            ids[str(ck)] = self._cell_ids(ck)
+                        if fid not in ids[str(ck)]:
+                            continue
+                        parts = self._cell_entries(ck)[0]
+                    except pools.Abandoned:
+                        raise
+                    except Exception as e:      # (not at hand: the tunnel as the cells read have it, said short)
+                        out_of_reach.add(str(ck))   # (asked for once a solve, not at every end)
+                        revisit.fault()
+                        log.debug("tunnel cells round a loose end: %s: %s: %s", ck, type(e).__name__, e)
+                        continue
+                    for k, v in parts:
+                        ln = np.asarray(v[1], np.float64)[:, :2]
+                        if k[0] == fid and len(ln) >= 2 and bool(fast._ef.points_near_segments(
+                                np.ascontiguousarray(p[None, :]), np.ascontiguousarray(ln[:-1]), np.ascontiguousarray(ln[1:]),
+                                np.full(len(ln) - 1, float(TUNNEL_COPY_TOL_M)))[0]) \
+                                and float(dnp.hypot(*(ln[[0, -1]] - p).T).min()) > TUNNEL_WHOLE_M:
+                            out.add(str(ck))
+                            break
+        return out
 
     def _resolve_canon(self, start, pool, ground, loaded):
-        """(BNE_ROADSYS=surface, TUNNEL_CANON) _resolve as a fixpoint of the network's own cells: the pool read from
+        """(TUNNEL_CANON) _resolve as a fixpoint of the network's own cells: the pool read from
         exactly the cells its parts lie in and their halo (TUNNEL_HALO_M), in their keys' order, every piece once
         (_merged_pool: its copies from several cells, keyed apart by their extents, one part), the network the
         component of the asked piece in it; then its cells again, until they are the network's own. Whichever part,
@@ -12133,9 +12265,19 @@ class TunnelProfiles(BridgeProfiles):
         piece's (alias, _canon_key). Over TUNNEL_CANON_CELLS cells: the first of them in their keys' order."""
         orig = (start, pool[start])
         want = {str(c) for c in loaded}
-        comp, alias, s = [], {}, start
+        # (the network's cells where another of its parts found them: read once to be sure of it, not found again step by
+        # step; a set that is not its own any more goes on from there)
+        kept = self.__dict__.setdefault("_net_cells", {})
+        ends = lambda v: np.asarray(v[1], np.float64)[[0, -1], :2]      # noqa: E731
+        with self.lock:
+            known, at = kept.get(self._canon_key(start), (frozenset(), None))
+        # (by the piece's own ends: two cut pieces of a road can go by one key)
+        if want <= known and at is not None and float(dnp.hypot(*(ends(orig[1]) - at).T).max()) <= TUNNEL_COPY_TOL_M:
+            want = set(known)
+        comp, alias, s, seen, last, settled = [], {}, start, [], False, False
+        out = set()                     # (cells not at hand that no part of it lies in)
         for _ in range(TUNNEL_CANON_PASSES):
-            cells = sorted(want)
+            cells = sorted(self._at_hand(want, comp, pool, out, loaded))
             pool_, alias = self._merged_pool(cells, extra=orig)
             s = alias.get(start, start)
             pool.clear()
@@ -12145,12 +12287,21 @@ class TunnelProfiles(BridgeProfiles):
                 z, x, y = (int(v) for v in c.split("/"))
                 self._load(mapcells.CellKey(z, x, y), {}, ground)
             comp = BridgeProfiles._resolve(self, s, pool, ground, set(cells), grow=False)
-            got = set(self._need_cells(comp, pool))
+            got = (set(self._need_cells(comp, pool)) | self._cut_cells(comp, pool, ground, out)) - out
             if len(got) > TUNNEL_CANON_CELLS:
                 got = set(sorted(got)[:TUNNEL_CANON_CELLS])
-            if got == want:
+            if got == set(cells) or last:
+                settled = got == set(cells) and not out
+                want = set(cells)
                 break
+            seen.append(set(cells))
+            if got in seen:             # (round in a circle, a cut copy's cell read and let go: all of the circle's cells)
+                got, last = set(sorted(set().union(*seen[seen.index(got):]))[:TUNNEL_CANON_CELLS]), True
             want = got
+        self._tls.down = ("down", min(comp)) if out and comp else False     # (_commit)
+        if settled:
+            with self.lock:
+                kept.update((k, (frozenset(want), ends(pool[k]))) for k in comp if len(pool[k][1]) >= 2)
         with _ALIAS_LOCK:
             table = self.__dict__.setdefault("_alias", {})
             for k, v in sorted(alias.items(), key=lambda kv: str(kv[0])):
@@ -12204,6 +12355,8 @@ class TunnelProfiles(BridgeProfiles):
         if staged is None:
             return
         pid = self._part_id(k)
+        self._clear_stale()
+        self._due_again(k)
         secs, subs, underwater = staged[:3]
         if underwater:
             self._subsea.add(pid)
@@ -12224,20 +12377,76 @@ class TunnelProfiles(BridgeProfiles):
             if caps is not None:
                 self.caps[sub] = caps
 
+    def _retry_due(self, key):
+        """BridgeProfiles', for a tunnel built while a map cell beside it could not be read (_resolve_canon): its parts
+        leave `done`, the names other copies go by with them; what else the solve kept goes when the next is taken in
+        (_clear_stale: a thread that has the parts still reads their sections)."""
+        return super()._retry_due(self._canon_key(key))
+
+    def _let_go(self, keys):
+        self.__dict__.setdefault("_stale", set()).update(keys)
+        with _ALIAS_LOCK:
+            table = self.__dict__.setdefault("_alias", {})
+            for k in [k for k, v in table.items() if v in keys]:
+                del table[k]
+
+    def _due_again(self, k):
+        down = getattr(self._tls, "down", False)
+        waits = self.__dict__.setdefault("_waits", {})      # (first part of the network -> its last wait)
+        was = self.__dict__.setdefault("_waited", {})       # (road -> that part: its key can be another once whole)
+        if not down:
+            waits.pop(was.pop(k[0], None), None)
+            return
+        was[k[0]] = down
+        due = self.__dict__.setdefault("profile_retry", {})
+        mates = [v for v in due.values() if v[0] == down]
+        if mates:                       # (one time for all of a network's parts)
+            due[k] = mates[0]
+            return
+        waits[down] = min(2.0 * waits[down], TUNNEL_RETRY_MAX_S) if down in waits else TUNNEL_RETRY_S
+        due[k] = (down, time.monotonic() + waits[down])
+
+    def _clear_stale(self, marks=False):
+        """Under self.lock: the sections and what goes with them of the parts let go by _retry_due (marks: their drowned
+        marks too, where another store's are taken; this one's own solve has set them)."""
+        if not self.__dict__.get("_stale"):
+            return
+        stale = {self._part_id(k) for k in self._stale}
+        self._stale = set()
+        for d in (self.sections, self.heights, self.ups, self.caps, self.mouths, self.approaches):
+            for k in [k for k in d if str(k).split("#")[0] in stale]:
+                del d[k]
+        for o in [o for o in self.open if o.split("#")[0] in stale]:
+            self.open.discard(o)
+        self._subsea -= stale
+        self._boxed -= stale
+        if marks:
+            for k in stale:
+                self._drowned.pop(k, None)
+
     def _mark_drowned(self, comp, pool):
-        """Mark every part of the chain comp drowned when one of its parts is under water for more than
+        """Mark every part of a network of the chain comp (_wet_parts) drowned when one of its parts is under water for more than
         TUNNEL_WET_SHARE of its points: unsupported underwater tunnels must be left out whole. Overture splits one into pieces (the
         Burnley Tunnel, Melbourne: the piece under the Yarra was left out, the dry piece from Batman Avenue to the
         bank was built, an open trench across the avenue with its mouth at the river; GitHub #128)."""
         if self.wet is None:
             return
-        wet = self._chain_wet(comp, pool)
+        wet = self._wet_parts(comp, pool)
         with self.lock:
             for k in comp:
-                self._drowned[self._part_id(k)] = wet
+                self._drowned[self._part_id(k)] = wet[k]
 
     def _chain_wet(self, comp, pool):
         """_mark_drowned's test (pure, nothing marked): is a part of the chain comp under water?"""
+        return any(self._wet_parts(comp, pool).values())
+
+    def _wet_parts(self, comp, pool):
+        """{part of comp: is a part of its own network (subsea.networks: joined, not merely crossed) under water?}. Pure."""
+        import subsea
+        return {k: w for net in subsea.networks(comp, pool) for w in (self._network_wet(net, pool),) for k in net}
+
+    def _network_wet(self, comp, pool):
+        """Is a part of the network comp under water? Pure."""
         wet = False
         gfn = self._raw_ground if self.raw is not None else self._ground
         low = None                      # (the lowest ground at the parts' ends: the lower portal's)
@@ -12292,10 +12501,12 @@ class TunnelProfiles(BridgeProfiles):
                 revisit.fault()
                 return False
             comp = self._resolve(key, pool, ground, loaded)
-            wet = bool(self._chain_wet(comp, pool))
+            wets = self._wet_parts(comp, pool)
+            ck = self._canon_key(key)
+            wet = bool(wets[ck] if ck in wets else any(wets.values()))
         if read.complete:
             with self.lock:
-                self._net_wet.update((self._part_id(k), wet) for k in comp)
+                self._net_wet.update((self._part_id(k), bool(w)) for k, w in wets.items())
         return wet
 
     def _chain_pins(self, comp, pool, ground):
@@ -12733,15 +12944,19 @@ class TunnelProfiles(BridgeProfiles):
             jdeg[a] = jdeg.get(a, 0) + 1
             jdeg[b] = jdeg.get(b, 0) + 1
         dry = [k for k in comp if k not in underwater_floors]
-        pins = self._chain_pins(dry, pool, ground) if len(dry) == len(comp) else {}
+        pins = self._chain_pins(dry, pool, ground)      # (joined among themselves alone: an underwater network is whole)
         # (UNDERWATER_BOX: the box only where the network was solved as one profile, subsea._one_profile)
         uw_box = UNDERWATER_BOX and olds is not None and not getattr(self._tls, "no_box", False)
         uw_pre = self._underwater_kinds(comp, pool, gfn, underwater_floors) if uw_box else {}
         laid = {k: self._dry_floor(k, pool, ground, gfn, pins) for k in dry if len(pool[k][1]) >= 2}
+        with self.lock:                 # (an underwater tunnel that could not be solved is left out: no neighbour's floor
+            #                             follows its)
+            kept = {k: v for k, v in laid.items() if not self._drowned.get(self._part_id(k))}
         if LEVEL_BORES:
-            self._level_bores(laid, pool, {k: v for k, v in jends.items() if k in laid}, jdeg)
-        bare = self._open_beside(laid, pool)
-        measured, meet = self._measured_joints(laid, pool, jends, jdeg)
+            self._level_bores(kept, pool, {k: v for k, v in jends.items() if k in kept}, jdeg)
+        bare = self._open_beside(kept, pool)
+        measured, meet = self._measured_joints(kept, pool, jends, jdeg)
+        laid.update(kept)
         for k in comp:
             xy = np.asarray(pool[k][1], np.float64)
             if len(xy) < 2:
@@ -13848,6 +14063,7 @@ class TunnelProfiles(BridgeProfiles):
     def _adopt_take(self, extra):
         if not extra:
             return
+        self._clear_stale(marks=True)
         for name in ("sections", "heights", "ups", "caps", "mouths"):
             for k, v in extra.get(name, {}).items():
                 getattr(self, name).setdefault(k, v)

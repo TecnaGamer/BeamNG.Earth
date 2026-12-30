@@ -1194,12 +1194,26 @@ fn seg_d2(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
 /// How many of line p's points lie within tol of line q (each a slice of [x, y]).
 fn near_count(p: &[[f64; 2]], q: &[[f64; 2]], tol: f64) -> usize {
     let t2 = tol * tol;
-    p.iter().filter(|&&pt| {
-        if q.len() == 1 {
+    if q.len() == 1 {
+        return p.iter().filter(|pt| {
             let (ex, ey) = (pt[0] - q[0][0], pt[1] - q[0][1]);
-            return ex * ex + ey * ey <= t2;
-        }
-        q.windows(2).any(|w| seg_d2(pt, w[0], w[1]) <= t2)
+            ex * ex + ey * ey <= t2
+        }).count();
+    }
+    // (the line in runs, each with its box: a point outside a run's box by over tol is not within tol of it. Two copies
+    // of a 24 km tunnel, 6,000 points each, were 36 million tests, and its 31 copies 20 seconds)
+    const RUN: usize = 32;
+    let pad = tol * (1.0 + 1e-9) + 1e-6;
+    let boxes: Vec<[f64; 4]> = (0..q.len() - 1).step_by(RUN).map(|a| {
+        let run = &q[a..=(a + RUN).min(q.len() - 1)];
+        run.iter().fold([f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY],
+                        |b, v| [b[0].min(v[0]), b[1].min(v[1]), b[2].max(v[0]), b[3].max(v[1])])
+    }).collect();
+    p.iter().filter(|&&pt| {
+        boxes.iter().enumerate().any(|(n, b)| {
+            pt[0] >= b[0] - pad && pt[0] <= b[2] + pad && pt[1] >= b[1] - pad && pt[1] <= b[3] + pad
+                && q[n * RUN..=((n + 1) * RUN).min(q.len() - 1)].windows(2).any(|w| seg_d2(pt, w[0], w[1]) <= t2)
+        })
     }).count()
 }
 
@@ -1238,8 +1252,8 @@ pub fn copy_groups(fid: &[i64], starts: &[usize], xy: &[f64], tol: f64, share: f
     }
     for i in 0..n {
         for j in (i + 1)..n {
-            if fid[i] != fid[j] || lines[i].is_empty() || lines[j].is_empty() {
-                continue;
+            if fid[i] != fid[j] || lines[i].is_empty() || lines[j].is_empty() || find(&mut root, i) == find(&mut root, j) {
+                continue; // (another road's, or in one group already)
             }
             let (a, b) = (bbox[i], bbox[j]);
             if a[0] > b[2] + tol || b[0] > a[2] + tol || a[1] > b[3] + tol || b[1] > a[3] + tol {
@@ -2714,6 +2728,7 @@ mod row_tests {
 
 #[cfg(test)]
 mod copy_tests {
+    use crate::dm::Dm;
     use super::copy_groups;
 
     fn flat(lines: &[Vec<[f64; 2]>]) -> (Vec<usize>, Vec<f64>) {
@@ -2742,6 +2757,33 @@ mod copy_tests {
         let (st, xy) = flat(&[c, b, a2, a]);
         let g = copy_groups(&[2, 1, 1, 1], &st, &xy, 1.0, 0.5);
         assert_eq!(g, vec![0, 1, 2, 2]);
+    }
+
+    #[test]
+    fn near_count_by_runs_is_the_plain_count() {
+        // (crooked lines of many lengths, a copy beside each that leaves it and comes back)
+        let mut seed = 7u64;
+        let mut rnd = move || {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) as f64 / (1u64 << 31) as f64
+        };
+        for n in [2usize, 3, 32, 33, 34, 65, 200] {
+            let (mut x, mut y, mut way) = (0.0f64, 0.0f64, 0.0f64);
+            let q: Vec<[f64; 2]> = (0..n).map(|_| {
+                way += 1.4 * (rnd() - 0.5);
+                x += 4.0 * way.dcos();
+                y += 4.0 * way.dsin();
+                [x, y]
+            }).collect();
+            let p: Vec<[f64; 2]> = (0..3 * n).map(|k| {
+                let v = q[k % n];
+                [v[0] + 5.0 * (rnd() - 0.5), v[1] + 5.0 * (rnd() - 0.5)]
+            }).collect();
+            for tol in [0.0, 0.33, 1.0, 8.0] {
+                let plain = p.iter().filter(|&&pt| q.windows(2).any(|w| super::seg_d2(pt, w[0], w[1]) <= tol * tol)).count();
+                assert_eq!(super::near_count(&p, &q, tol), plain, "{n} {tol}");
+            }
+        }
     }
 }
 

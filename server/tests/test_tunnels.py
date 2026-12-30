@@ -2414,6 +2414,8 @@ class CanonicalPool(unittest.TestCase):
         copies = {str(a): base + 1e-6, str(b): base - 1e-6}
 
         def entries(key):
+            if str(key) not in copies:      # (the cells round a loose end: nothing mapped)
+                return [], []
             xy = copies[str(key)]
             return [((("f", 0)), (spec, xy, lon0, -1.0, len(xy), ""))], []
 
@@ -2465,7 +2467,7 @@ class CanonicalNetwork(unittest.TestCase):
                  str(c): [ent(("g", 32), q[q[:, 0] > e_ac - 30.0] - [0.0, 0.25]), ent(("h", 0), far)]}
 
         def entries(key):
-            return cells[str(key)], []
+            return cells.get(str(key), []), []
 
         got = []
         for start, first in ((("f", 100), b), (("f", 116), a), (("g", 0), a), (("g", 32), c)):
@@ -2486,6 +2488,329 @@ class CanonicalNetwork(unittest.TestCase):
         # (read with the store's lock held, as grading's _tunnel_sections does: its own lock, no deadlock)
         with tp.lock:
             self.assertEqual(tp._canon_key(("f", 100)), tp._canon_key(("f", 116)))
+
+
+class SameTunnelFromEveryCell(unittest.TestCase):
+    """A tunnel through the map cell in the middle, its ends in the cells beside, with standard roads too: the same network
+    and floors whichever part, from whichever cell's copy, is asked for first (one planned from
+    the north or from the south; GitHub #1457)."""
+
+    def setUp(self):
+        import mapcells
+        from test_roads import FRAME, LAT, LON, M_LAT, M_LON
+        self.mid = mapcells.cell_of(LAT, LON)
+        n = 2 ** self.mid.z
+        west, east = ((mapcells._lon_of(x, n) - LON) * M_LON for x in (self.mid.x, self.mid.x + 1))
+        x = (west + east) / 2
+        self.x, self.west, self.east, self.frame = x, west, east, FRAME
+        self.line = [(v, 0.0) for v in (west - 400.0, west - 200.0, west + 100.0, x, east - 100.0, east + 200.0,
+                                        east + 400.0)]
+
+        def hill(la, lo):
+            e, n_ = (np.asarray(lo) - LON) * M_LON, (np.asarray(la) - LAT) * M_LAT
+            return 60.0 + 14.0 * np.sin((e + 0.7 * n_) / 150.0 + 1.0) + 9.0 * np.sin((e - 0.4 * n_) / 90.0)
+        self.elev = hill
+
+    def feats(self, line, branch):
+        from test_roads import features
+        a, b = line[0][0], line[-1][0]
+        t0, t1 = self.line[1][0], self.line[-2][0]
+        flags = [(0, "is_tunnel", (max(t0, a) - a) / (b - a), (min(t1, b) - a) / (b - a))]
+        lines, classes, ids = [line], ["motorway"], ["main"]
+        if branch:                      # (a branch from its middle: its end the main road's own point)
+            lines.append([(self.x, 0.0), (self.x, 150.0), (self.x, 300.0), (self.x, 400.0)])
+            classes.append("secondary")
+            ids.append("branch")
+            flags.append((1, "is_tunnel", 0.0, 0.75))
+        return features(lines, classes, ids=ids, flags=flags)
+
+    def answers(self, cut, branch):
+        """{asked: {(its part's name, its line's and floor's bytes) by every order it was asked in}}; the middle cell's
+        own copy of the road ends `cut` m inside the cell (negative: outside; None: whole)."""
+        import itertools
+        import mapcells
+        whole, line = self.feats(self.line, False), self.line
+        if cut is not None:
+            line = [(self.west + cut, 0.0), (self.west + 150.0, 0.0), (self.x, 0.0), (self.east - 150.0, 0.0),
+                    (self.east - cut, 0.0)]
+        middle = self.feats(line, branch)
+        cells = {str(mapcells.CellKey(self.mid.z, self.mid.x + d, self.mid.y)): middle if d == 0 else whole
+                 for d in (-1, 0, 1)}
+        ask = [(whole, 0, "west"), (middle, 0, "middle")] + ([(middle, 1, "branch")] if branch else [])
+        out = {}
+        for order in itertools.permutations(ask):
+            tp = roads.TunnelProfiles(self.frame, lambda key: cells.get(str(key)), self.elev)
+            for f, i, name in order:
+                key = (str(f.ids[i]), roads._keyed(tp.keys_of, tp.parts_of, f, i)[0][0])
+                got = roads.BridgeProfiles.parts_todo(tp, [(key, f, i)])
+                self.assertEqual(len(got), 1, name)
+                out.setdefault(name, set()).add((got[0][0], np.asarray(got[0][2]).tobytes(), np.asarray(got[0][3]).tobytes()))
+        return out
+
+    def test_every_order(self):
+        for cut in (None, 60.0, -60.0):
+            for branch in (False, True):
+                with self.subTest(cut=cut, branch=branch):
+                    got = self.answers(cut, branch)
+                    for name, seen in got.items():
+                        self.assertEqual(len(seen), 1, f"{name}: by the order the cells were planned in")
+                    self.assertEqual(got["west"], got["middle"], "one tunnel, one floor")
+
+    def test_past_the_limit_of_cells(self):
+        with mock.patch.object(roads, "TUNNEL_CANON_CELLS", 2):     # (three cells: read in part, still there from each)
+            for name, seen in self.answers(None, True).items():
+                self.assertTrue(all(z for _k, _xy, z in seen), name)
+
+    def loose_end(self, neighbour):
+        """The middle cell's cut copy asked for, the cells round it answering by neighbour(key): (its parts, complete?)."""
+        import revisit
+        only = self.feats([(self.west + 60.0, 0.0), (self.x, 0.0), (self.east - 60.0, 0.0)], False)
+        tp = roads.TunnelProfiles(self.frame, lambda key: only if str(key) == str(self.mid) else neighbour(key), self.elev)
+        key = (str(only.ids[0]), roads._keyed(tp.keys_of, tp.parts_of, only, 0)[0][0])
+        with revisit.scope() as read:
+            got = roads.BridgeProfiles.parts_todo(tp, [(key, only, 0)])
+        return got, read.complete
+
+    def test_a_cell_beside_it_that_cannot_be_read(self):
+        # (it stands as the cells at hand have it, and is planned again later: no tunnel that vanished for a neighbour's
+        # failed download)
+        def down(key):
+            raise OSError("no answer")
+        good, complete = self.loose_end(lambda key: None)
+        self.assertTrue(complete)
+        got, complete = self.loose_end(down)
+        self.assertFalse(complete)
+        self.assertEqual(len(got), 1)
+        self.assertTrue(np.array_equal(got[0][3], good[0][3]))
+
+    def test_whole_again_once_the_cells_answer(self):
+        # (built cut while the cells beside were not at hand: solved again when due, one tunnel, nothing of the cut one
+        # left; and a cell that does not answer is asked for once a solve, not at each end)
+        import mapcells
+        import revisit
+        whole = self.feats(self.line, False)
+        cut = self.feats([(self.west + 60.0, 0.0), (self.x, 0.0), (self.east - 60.0, 0.0)], False)
+        cells = {str(mapcells.CellKey(self.mid.z, self.mid.x + d, self.mid.y)): cut if d == 0 else whole
+                 for d in (-1, 0, 1)}
+        down, asked = [True], []
+
+        def cell(key):
+            if down[0] and str(key) != str(self.mid):
+                asked.append(str(key))
+                raise OSError("no answer")
+            return cells.get(str(key))
+
+        def ask(tp):
+            key = (str(cut.ids[0]), roads._keyed(tp.keys_of, tp.parts_of, cut, 0)[0][0])
+            with revisit.scope() as read:
+                got = tp.parts_todo([(key, cut, 0)]) + tp.parts_todo([(key, cut, 0)], open_=True)
+            return {g[0]: (np.asarray(g[2]).tobytes(), np.asarray(g[3]).tobytes()) for g in got}, read.complete
+        now = [1000.0]
+        with mock.patch.object(roads.time, "monotonic", lambda: now[0]):
+            tp = roads.TunnelProfiles(self.frame, cell, self.elev)
+            first, complete = ask(tp)
+            self.assertFalse(complete)
+            self.assertEqual(len(asked), len(set(asked)))
+            down[0] = False
+            self.assertEqual(ask(tp), (first, False))       # (not due yet)
+            now[0] += roads.TUNNEL_RETRY_S + 1.0
+            again, complete = ask(tp)
+        fresh = roads.TunnelProfiles(self.frame, cell, self.elev)
+        self.assertEqual((again, complete), ask(fresh))
+        self.assertTrue(complete)
+        self.assertNotEqual(again, first)
+        self.assertEqual(set(tp.done), set(fresh.done))
+        for name in ("sections", "heights", "ups", "mouths", "caps", "open"):
+            self.assertEqual(set(getattr(tp, name)), set(getattr(fresh, name)), name)
+
+    def remembered(self, spoil):
+        """The middle cell's cut copy asked for once more, from a store that knows the network's cells, after spoil(store,
+        the part's key, state): (its parts' floors, those of a fresh store with the cells beside at hand)."""
+        import mapcells
+        whole = self.feats(self.line, False)
+        cut = self.feats([(self.west + 60.0, 0.0), (self.x, 0.0), (self.east - 60.0, 0.0)], False)
+        cells = {str(mapcells.CellKey(self.mid.z, self.mid.x + d, self.mid.y)): cut if d == 0 else whole
+                 for d in (-1, 0, 1)}
+        state = {"down": False}
+
+        def cell(key):
+            return self.fail_read() if state["down"] and str(key) != str(self.mid) else cells.get(str(key))
+        key = (str(cut.ids[0]), roads._keyed(roads.TunnelProfiles.keys_of, roads.TunnelProfiles.parts_of, cut, 0)[0][0])
+
+        def ask(tp):
+            return [np.asarray(g[3]).tobytes() for g in roads.BridgeProfiles.parts_todo(tp, [(key, cut, 0)])]
+        fresh = ask(roads.TunnelProfiles(self.frame, cell, self.elev))
+        tp = roads.TunnelProfiles(self.frame, cell, self.elev)
+        self.assertEqual(ask(tp), fresh)
+        self.assertTrue(tp._net_cells)
+        tp.done.clear()
+        spoil(tp, key, state)
+        return ask(tp), fresh
+
+    def test_the_cells_of_another_piece_by_the_same_key(self):
+        # (two cut pieces of a road can go by one key: the remembered cells are the piece's own by its ends)
+        import mapcells
+        far = frozenset({str(mapcells.CellKey(self.mid.z, self.mid.x + d, self.mid.y)) for d in range(-1, 9)})
+
+        def spoil(tp, key, _state):
+            for k in [*tp._net_cells, key]:
+                tp._net_cells[k] = (far, np.array([[9e3, 0.0], [9.5e3, 0.0]]))
+            tp._read = []
+            real = tp._cell_entries
+            tp._cell_entries = lambda c: (tp._read.append(str(c)), real(c))[1]
+            self.addCleanup(lambda: self.assertNotIn(max(far, key=lambda c: int(c.split("/")[1])), tp._read))
+        got, fresh = self.remembered(spoil)
+        self.assertEqual(got, fresh)
+
+    def test_a_remembered_cell_that_cannot_be_read_any_more(self):
+        # (its entries let go, the read fails: built from the cells at hand, no failure of the asker's)
+        def spoil(tp, _key, state):
+            tp.cell_entries.clear()
+            state["down"] = True
+        got, _fresh = self.remembered(spoil)
+        self.assertEqual(len(got), 1)
+
+    def test_a_cell_down_for_long(self):
+        # (asked every 5 s for 20 minutes: solved again ever more seldom, not each minute)
+        down = lambda key: only if str(key) == str(self.mid) else self.fail_read()      # noqa: E731
+        only = self.feats([(self.west + 60.0, 0.0), (self.x, 0.0), (self.east - 60.0, 0.0)], False)
+        now = [0.0]
+        with mock.patch.object(roads.time, "monotonic", lambda: now[0]):
+            tp = roads.TunnelProfiles(self.frame, down, self.elev)
+            key = (str(only.ids[0]), roads._keyed(tp.keys_of, tp.parts_of, only, 0)[0][0])
+            with mock.patch.object(tp, "_solve", wraps=tp._solve) as solve:
+                for _ in range(240):
+                    self.assertTrue(tp.parts_todo([(key, only, 0)]) + tp.parts_todo([(key, only, 0)], open_=True))
+                    now[0] += 5.0
+        self.assertLessEqual(solve.call_count, 6)
+        self.assertGreaterEqual(solve.call_count, 3)
+
+    @staticmethod
+    def fail_read():
+        raise OSError("no answer")
+
+    def test_an_end_where_a_street_only_passes(self):
+        # (a street through the cut copy's end is no road going on from it: the cells beside are still read)
+        import mapcells
+        from test_roads import features
+        whole = self.feats(self.line, False)
+        line = [(self.west + 60.0, 0.0), (self.x, 0.0), (self.east - 60.0, 0.0)]
+        streets = [[(x, -80.0), (x, 80.0)] for x in (line[0][0], line[-1][0])]
+        middle = features([line] + streets, ["motorway", "residential", "residential"], ids=["main", "s1", "s2"],
+                          flags=[(0, "is_tunnel", 0.0, 1.0)])
+        cells = {str(mapcells.CellKey(self.mid.z, self.mid.x + d, self.mid.y)): middle if d == 0 else whole
+                 for d in (-1, 0, 1)}
+        got = []
+        for f, i in ((middle, 0), (whole, 0)):
+            tp = roads.TunnelProfiles(self.frame, lambda key: cells.get(str(key)), self.elev)
+            key = (str(f.ids[i]), roads._keyed(tp.keys_of, tp.parts_of, f, i)[0][0])
+            ((_k, _f, xy, z, *_),) = [(g[0], g[1], g[2], g[3]) for g in roads.BridgeProfiles.parts_todo(tp, [(key, f, i)])]
+            got.append((np.asarray(xy).tobytes(), np.asarray(z).tobytes()))
+        self.assertEqual(got[0], got[1])
+
+    def test_a_short_copy_alone_is_only_that(self):
+        # (no other cell carries it on: nothing is read for good, and it is still a tunnel)
+        import mapcells
+        only = self.feats([(self.west + 60.0, 0.0), (self.x, 0.0), (self.east - 60.0, 0.0)], False)
+        read = []
+
+        def cell(key):
+            read.append(str(key))
+            return only if str(key) == str(self.mid) else None
+        tp = roads.TunnelProfiles(self.frame, cell, self.elev)
+        key = (str(only.ids[0]), roads._keyed(tp.keys_of, tp.parts_of, only, 0)[0][0])
+        self.assertEqual(len(roads.BridgeProfiles.parts_todo(tp, [(key, only, 0)])), 1)
+        self.assertNotIn(str(mapcells.CellKey(self.mid.z, self.mid.x - 1, self.mid.y)), tp._tls.read)
+        self.assertIn(str(mapcells.CellKey(self.mid.z, self.mid.x - 1, self.mid.y)), read)
+
+
+class DryTunnelBesideAWetOne(unittest.TestCase):
+    """An underwater tunnel that cannot be solved is left out alone: the dry tunnels that cross it, one network with it
+    since both are read together, stay as they are without it."""
+
+    def solved(self, wet_road, second=False, extra=(), sea_to=np.inf):
+        import mapcells
+        from test_roads import FRAME, LAT, LON, M_LAT, M_LON, features
+        lines, ids = [[(-300.0, 0.0), (-150.0, 0.0), (0.0, 0.0), (150.0, 0.0), (300.0, 0.0)]], ["dry"]
+        flags = [(0, "is_tunnel", 0.25, 0.75)]
+        if wet_road:                    # (into the water, and nothing mapped beyond)
+            lines.append([(20.0, -200.0), (20.0, -100.0), (20.0, 100.0), (20.0, 400.0)])
+            ids.append("wet")
+            flags.append((1, "is_tunnel", 1.0 / 6.0, 1.0))
+        if second:                      # (one that joins the dry one at its end)
+            lines.append([(150.0, 0.0), (250.0, 60.0), (350.0, 120.0)])
+            ids.append("dry2")
+            flags.append((len(lines) - 1, "is_tunnel", 0.0, 1.0))
+        for line, name, a, b in extra:
+            lines.append(line)
+            ids.append(name)
+            flags.append((len(lines) - 1, "is_tunnel", a, b))
+        f = features(lines, ["primary"] * len(lines), ids=ids, flags=flags)
+        here = str(mapcells.cell_of(LAT, LON))
+        north = lambda la: (np.asarray(la) - LAT) * M_LAT       # noqa: E731
+        sea = lambda la: (north(la) > 200.0) & (north(la) < sea_to)      # noqa: E731
+
+        def elev(la, lo):
+            e = (np.asarray(lo) - LON) * M_LON
+            return np.where(sea(la), -5.0, 10.0 + 25.0 * np.exp(-(e / 90.0) ** 2) * np.exp(-(north(la) / 90.0) ** 2))
+        depth = lambda la, lo: np.where(sea(la), 6.0, 0.0)     # noqa: E731
+        tp = roads.TunnelProfiles(FRAME, lambda key: f if str(key) == here else None, elev)
+        tp.wet = depth
+        tp.water = lambda la, lo: (depth(la, lo), np.zeros(np.shape(la)))
+        todo = [((str(f.ids[i]), roads._keyed(tp.keys_of, tp.parts_of, f, i)[0][0]), f, i) for i in range(len(f))]
+        got = tp.parts_todo(todo) + tp.parts_todo(todo, open_=True)
+        drowned = {str(k[0]): tp.drowned(k, roads._keyed(tp.keys_of, tp.parts_of, f, i)[0][1], (f, i)) for k, f, i in todo}
+        return {str(p[0]): (np.asarray(p[2]).tobytes(), np.asarray(p[3]).tobytes()) for p in got}, drowned
+
+    def test_the_dry_one_stays(self):
+        alone, _d = self.solved(False)
+        self.assertTrue(alone)
+        both, drowned = self.solved(True)
+        self.assertFalse([k for k in both if k.startswith("wet")])
+        self.assertEqual(both, alone)
+        self.assertEqual(drowned, {"dry": False, "wet": True})
+
+    def test_its_joint_with_another_dry_one(self):
+        self.assertEqual(self.solved(True, second=True)[0], self.solved(False, second=True)[0])
+
+    def test_past_the_limit_of_cells(self):
+        # (more cells than are read at most: the underwater one waits, its cell not kept as complete; the dry one stays)
+        import revisit
+        alone, _d = self.solved(False)
+        with mock.patch.object(roads, "TUNNEL_CANON_CELLS", 1), revisit.scope() as read:
+            both, _d = self.solved(True)
+        self.assertEqual(both, alone)
+        self.assertFalse(read.complete)
+
+    # (two underwater tunnels that can be built, both shores mapped, and one that ends in the water: "wet")
+    GOOD = ([(-400.0, y) for y in (-900.0, -500.0, -150.0, 500.0, 1000.0, 1700.0, 2100.0)], "good", 0.12, 0.88)
+    TWIN = ([(-391.0, y) for y in (-900.0, -500.0, -150.0, 500.0, 1000.0, 1700.0, 2100.0)], "twin", 0.12, 0.88)
+
+    def shores(self, wet_road, *extra):
+        """solved() with the water between 200 and 1,000 m north, and land again behind it."""
+        return self.solved(wet_road, extra=extra, sea_to=1000.0)
+
+    def test_an_unsolvable_one_takes_no_other_along(self):
+        # (the underwater one that can be built is, as without the other; so is the dry one)
+        alone, _d = self.shores(False, self.GOOD)
+        both, drowned = self.shores(True, self.GOOD)
+        self.assertIn("good", {k.split(".")[0] for k in alone})
+        self.assertEqual(both, alone)
+        self.assertEqual(drowned, {"dry": False, "wet": True, "good": True})
+
+    def test_twins_keep_one_floor(self):
+        # (solved together, also beside one that can't be solved: each alone gets its own floor)
+        alone, _d = self.shores(False, self.GOOD, self.TWIN)
+        self.assertEqual({k.split(".")[0] for k in alone}, {"dry", "good", "twin"})
+        self.assertEqual(self.shores(True, self.GOOD, self.TWIN)[0], alone)
+
+    def test_twins_beside_one_that_ends_at_the_shore(self):
+        # (a dry tunnel whose last point alone is wet: no solve holds it; the twins are solved together without it)
+        shore = ([(-250.0, y) for y in (-600.0, -300.0, -200.0, -50.0, 201.0)], "shore", 0.3, 1.0)
+        floors = lambda got: {k: v for k, v in got.items() if k.split(".")[0] in ("good", "twin")}      # noqa: E731
+        alone = floors(self.shores(False, self.GOOD, self.TWIN)[0])
+        self.assertTrue(alone)
+        self.assertEqual(floors(self.shores(False, self.GOOD, self.TWIN, shore)[0]), alone)
 
 
 class PartJustPastACellsEdge(unittest.TestCase):
