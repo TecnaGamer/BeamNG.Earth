@@ -209,6 +209,8 @@ mod snowfield; // local weather S1 (BNE_LOCAL_WEATHER=snowfield): band tables on
 mod snowlook;
 mod surfacephoto;
 mod snowobs; // local weather S1: observed snow cover (NOAA IMS 1 km, GIBS MODIS / VIIRS NDSI) per band and aspect
+mod snow_session;
+mod snow_session_py;
 mod snowpack; // local weather S1b: the planet snow pack's format (decode, checks, replay, the builder's encoder)
 #[cfg(feature = "snowpack-inputs")]
 pub mod snowpack_inputs;
@@ -8180,6 +8182,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     snowfield::py::register(m)?;
     gamelog::register(m)?;
     snowpack::py::register(m)?;
+    snow_session_py::register(m)?;
     // 656 (642 at first; 643-655 taken): snow.rs road water: the film a drained pavement keeps (texture 0.5 mm +
     // Gallaway's rain film), the sun's evaporation at the Penman radiation share, the air's by the vapour deficit,
     // black ice from a 0.05 mm film (grip pass 2)
