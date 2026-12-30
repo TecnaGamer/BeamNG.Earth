@@ -7119,10 +7119,18 @@ def doors(items, lines, x0, y0, drives=None, infer_fences=True, bands=None, driv
     A, D = np.ascontiguousarray(A), np.ascontiguousarray(D)
     rows = []
 
-    def _road_gap(p):               # (each point's (n, 2) distance from the nearest road edge: indiahouses.Obstacles)
-        t = np.clip(((p[:, None, :] - A) * D).sum(2) / L2, 0.0, 1.0)
-        v = A + t[:, :, None] * D - p[:, None, :]
-        return (dnp.hypot(v[:, :, 0], v[:, :, 1]) - SHALF).min(1)
+    seg_box = []                    # (_road_gap's, made when first asked)
+
+    def _road_gap(p, within):       # (each point's (n, 2) distance from the nearest road edge, inf where none is within
+        if not seg_box:             # `within` m of the points' box: indiahouses.Obstacles)
+            seg_box.extend((np.minimum(A, B) - SHALF[:, None], np.maximum(A, B) + SHALF[:, None]))
+        k = np.flatnonzero(((seg_box[0] <= p.max(0) + within) & (seg_box[1] >= p.min(0) - within)).all(1))
+        if not len(k):
+            return np.full(len(p), np.inf)
+        a, d = A[k], D[k]
+        t = np.clip(((p[:, None, :] - a) * d).sum(2) / L2[k], 0.0, 1.0)
+        v = a + t[:, :, None] * d - p[:, None, :]
+        return (dnp.hypot(v[:, :, 0], v[:, :, 1]) - SHALF[k]).min(1)
     others = [(spec, spec.ring + np.array([x0, y0])) for spec, _, _ in items if (spec.min_h or 0.0) <= 0.5]
     if infer_drives:
         footprints = _DriveIndex(others + [(None, ring) for ring in drive_rings])

@@ -614,7 +614,8 @@ class Obstacles:
     """The buildings and roads round a house (rings and the road gap function in the anchor frame): what a yard must
     stay clear of, and the count of neighbours for the density test. rings: the tile's own buildings, as drawn; near:
     every building of the map round the tile (buildings.near_rings), of which the copies of an own one are left out
-    (_not_drawn). road_gap(points (n, 2)) -> each point's distance from the nearest road edge."""
+    (_not_drawn). road_gap(points (n, 2), within) -> each point's distance from the
+    nearest road edge, which may be inf where no road is within `within` m."""
 
     def __init__(self, rings, road_gap=None, near=()):
         arrays = lambda rs: [np.asarray(r, np.float64)[:, :2] for r in rs if len(r) >= 3]
@@ -640,7 +641,8 @@ class Obstacles:
         """free() of every point of pts (n, 2) at once: True when all of them are."""
         import buildings as b
         pts = np.asarray(pts, np.float64)
-        if self.gap is not None and bool((self.gap(pts) < max(clear, .5)).any()):
+        off = max(clear, .5)
+        if self.gap is not None and bool((self.gap(pts, off) < off).any()):
             return False
         bx = self.box
         x, y = pts[:, 0, None], pts[:, 1, None]

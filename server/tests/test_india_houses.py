@@ -1071,7 +1071,7 @@ class ReviewRound3Test(unittest.TestCase):
     def test_free_all_is_free_of_every_point(self):
         rings = [rect(), rect(14, 2, 6, 7), np.array([[0., 12.], [9., 12.], [9., 15.], [4., 15.], [4., 20.], [0., 20.]])]
 
-        def gap(p):
+        def gap(p, within=0.):
             return p[:, 1] + 6.
 
         def one(o, p, clear, own):
@@ -1097,6 +1097,29 @@ class ReviewRound3Test(unittest.TestCase):
             self.assertEqual(o.free(pts[0], clear, own), one(o, pts[0], clear, own))
             seen.add(expected)
         self.assertEqual(seen, {True, False})
+
+    def test_yards_measure_only_the_roads_beside_them(self):
+        """doors() on a tile with thousands of far road segments: the same yards, without measuring each of them."""
+        def built(far):
+            spec = b.plan(rect(x=0, y=0, w=14, d=12), {"class": "house", "seed_id": "yard", "num_floors": 2}, 0, *DELHI)
+            spec.in_house["family"] = "plain"
+            spec.shop = spec.in_house["shop"] = False
+            lines = [(np.array([[-40., -12.5], [40., -12.5]]), 3.5, "residential", True)]
+            for k in range(far):
+                x, y = 300. + 5. * (k % 50), 200. + k // 50
+                lines.append((np.array([[x, y], [x + 4., y]]), 3.5, "residential", True))
+            sizes, real = [], b.dnp.hypot
+
+            def counted(x, y):
+                sizes.append(np.size(x))
+                return real(x, y)
+            with patch.object(b.dnp, "hypot", counted):
+                rows = b.doors([(spec, 0., 0.)], lines, 0., 0.)
+            return repr(rows), repr(spec.in_house), max(sizes)
+        near, far = built(0), built(3000)
+        self.assertEqual(near[:2], far[:2])
+        self.assertIn("'yard'", far[1])
+        self.assertLess(far[2], 20000, "points x every segment")
 
     def test_ring_margin_of_a_tile_on_the_border(self):
         frame = geodesy.EnuFrame(*DELHI)
