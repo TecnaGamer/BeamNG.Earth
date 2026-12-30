@@ -812,8 +812,8 @@ mod tests {
         let left = AtomicBool::new(false);
         let queue = || s.packs.0.board().queue.clone();
         let want = |key| Want::Pack(Pack::of(key));
-        // The test clock stands still. Without an end of its own a wait would
-        // go on for ever after a failed assertion.
+        // `next` below takes EAST out of the queue. If its assertion fails,
+        // nobody brings it, and the wait needs an end of its own.
         let start = Instant::now();
         let late = || start.elapsed() > Duration::from_secs(20);
         thread::scope(|scope| {

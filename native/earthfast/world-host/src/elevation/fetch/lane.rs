@@ -237,8 +237,8 @@ impl Packs {
             let regions = keys.iter().filter_map(|&key| lane.regions.get(&cell(key)));
             regions.into_iter().any(|(_, region)| !region.valid())
         };
-        // A download that has just ended would be used again. Without a request
-        // this is no try, or the next one would have to wait for RETRY.
+        // A download that has just ended would be used again, without a request.
+        // That must not count as a try, or the next one waits for RETRY.
         let reused = {
             let (board, now) = (inner.board(), inner.clock.now());
             let end = board.flights.get(&Want::Bindings).copied().flatten();
