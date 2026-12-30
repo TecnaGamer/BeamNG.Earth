@@ -6,7 +6,7 @@ import test from 'node:test'
 const assets = new URL('../beamng_earth/ui/ui-vue/mods/beamngEarth/', import.meta.url)
 const { toSteps, stepsAhead } = await import(new URL('gpsguide.js', assets))
 const source = readFileSync(new URL('gpsVoice.js', assets), 'utf8').replace(/^import .*$/m, '').replaceAll('export function', 'function')
-const voiceModule = window => new Function('window', 'useBridge', 'console', source + '\nreturn { pickVoice, say, startVoice, stopVoice }')(
+const voiceModule = window => new Function('window', 'useBridge', 'console', source + '\nreturn { pickVoice, voiceNames, onVoices, say, startVoice, stopVoice }')(
   window, () => { throw new Error('no bridge here') }, { warn() {} })
 
 test('the steps ahead of the car, with their distances', () => {
@@ -40,6 +40,29 @@ test('a voice of the language, else the chime', () => {
   delete window.speechSynthesis
   assert.equal(v.say({ text: 'Turn left', language: 'en' }), false)
   assert.equal(lua.length, 2, 'a browser without speech: the chime')
+})
+
+test('the voice, speed and volume of the settings', () => {
+  const voices = [{ name: 'David', lang: 'en-US' }, { name: 'Zira', lang: 'en-US' }, { name: 'Hazel', lang: 'en-GB' }, { name: 'Hedda', lang: 'de-DE' }, { name: 'David', lang: 'en-US' }]
+  const spoken = [], heard = new Set()
+  const window = { speechSynthesis: { getVoices: () => voices, cancel() {}, speak: u => spoken.push(u),
+    addEventListener: (n, f) => heard.add(n + f), removeEventListener: (n, f) => heard.delete(n + f) },
+    SpeechSynthesisUtterance: function (text) { this.text = text } }
+  const v = voiceModule(window)
+  assert.deepEqual(v.voiceNames('en'), ['David', 'Hazel', 'Zira'], 'the language\'s voices, each once')
+  assert.deepEqual(v.voiceNames('pl-PL'), [])
+  const said = m => { v.say({ text: 'x', ...m }); const u = spoken.at(-1); return [u.voice.name, u.lang, u.rate, u.volume] }
+  assert.deepEqual(said({ language: 'en', voice: 'Hazel', speed: 150, volume: 40 }), ['Hazel', 'en-GB', 1.5, 0.4])
+  assert.deepEqual(said({ language: 'en', voice: '', speed: 100, volume: 100 }), ['David', 'en-US', 1, 1])
+  assert.deepEqual(said({ language: 'en', voice: 'gone', volume: 0 }), ['David', 'en-US', 1, 0], 'a voice that is gone; silent')
+  assert.deepEqual(said({ language: 'de-DE', voice: 'Hazel', speed: 900 }), ['Hedda', 'de-DE', 2, 1], 'an English voice does not read German')
+  const stop = v.onVoices(() => {})
+  assert.equal(heard.size, 1)
+  stop()
+  assert.equal(heard.size, 0)
+  const none = voiceModule({})
+  assert.deepEqual(none.voiceNames('en'), [], 'a browser without speech')
+  none.onVoices(() => {})()
 })
 
 test('a voice that fails later chimes; a sentence cut off by the next one does not', () => {

@@ -1248,6 +1248,23 @@ do
   T.check(settings.get('navVoice') == 'chime', 'on again: the chime')
   settings.uiSet('navVoice', 'voice')
 end
+-- the GPS voice: which, how fast and how loud; the Test button says an example with them
+do
+  local nav, said, oldGh = require('beamngEarth/navhud'), nil, rawget(_G, 'guihooks')
+  guihooks = { trigger = function(name, p) if name == nav.HOOK then said = p end end }
+  settings.uiVoiceTest()
+  T.check(said and type(said.text) == 'string' and said.voice == '' and said.speed == 100 and said.volume == 100,
+    'the example as the settings start (its words: test_navhud)')
+  settings.uiSet('navVoiceName', 'Microsoft Zira - English (United States)')
+  settings.uiSet('navVoiceSpeed', 135); settings.uiSet('navVoiceVolume', 40)
+  settings.uiVoiceTest()
+  T.check(said.voice == 'Microsoft Zira - English (United States)' and said.speed == 135 and said.volume == 40, 'the example as they are set')
+  T.check(settings.uiSet('navVoiceSpeed', 900).value == 200 and settings.uiSet('navVoiceVolume', -5).value == 0, 'kept in range')
+  settings.uiReset()
+  settings.uiVoiceTest()
+  T.check(said.voice == '' and said.speed == 100 and said.volume == 100, 'reset: as they start')
+  guihooks = oldGh
+end
 do
   local key = 'autodriveSpeedOffsetMph'
   local gps = require('beamngEarth/gps')
