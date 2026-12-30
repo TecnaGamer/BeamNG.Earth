@@ -2888,9 +2888,8 @@ _NT = os.name == "nt"           # (Windows' name rules: _canon; a module switch 
 @cache
 def _mirror_paths():
     import fast
-    fast.require(703, "MapData mirror paths")
-    if getattr(fast._ef, "MIRROR_PATHS_ABI", None) != 1:
-        raise fast.NativeMissing("MapData needs MIRROR_PATHS_ABI 1, rebuild with python3 tools/build_native.py")
+    fast.require(738, "MapData mirror paths")
+    fast.require_abi("MIRROR_PATHS_ABI", 1, "MapData mirror paths")
     return fast._ef.MirrorPaths(VECTOR_LAYERS, _MARK, PACK_FILE, _ROAD_BLOB, PACK_MARK)
 
 

@@ -562,9 +562,8 @@ def dds_bytes(p, rgba):
 
 
 def _fresh_kernel():
-    fast.require(703, "terrain cache freshness")
-    if getattr(fast._ef, "TERRAIN_FRESH_ABI", None) != 1:
-        raise fast.NativeMissing(f"terrain cache needs TERRAIN_FRESH_ABI 1: {fast.REBUILD}")
+    fast.require(738, "terrain cache freshness")
+    fast.require_abi("TERRAIN_FRESH_ABI", 1, "terrain cache freshness")
     return fast._ef
 
 

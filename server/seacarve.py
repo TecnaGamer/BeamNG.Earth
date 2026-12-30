@@ -149,9 +149,8 @@ def _raw_path(p):
 
 def _codec():
     import fast
-    fast.require(703, "sea raster blocks")
-    if getattr(fast._ef, "SEA_CODEC_ABI", None) != 1:
-        raise fast.NativeMissing(f"sea rasters need SEA_CODEC_ABI 1: {fast.REBUILD}")
+    fast.require(738, "sea raster blocks")
+    fast.require_abi("SEA_CODEC_ABI", 1, "sea raster blocks")
     return fast._ef
 
 

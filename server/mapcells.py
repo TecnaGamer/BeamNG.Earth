@@ -164,9 +164,8 @@ class CellBudgetExceeded(ValueError):
 
 def _coverage():
     import fast
-    fast.require(703, "map cell coverage")
-    if getattr(fast._ef, "MAP_COVERAGE_ABI", None) != 1:
-        raise fast.NativeMissing("map cell coverage needs a rebuilt earthfast")
+    fast.require(738, "map cell coverage")
+    fast.require_abi("MAP_COVERAGE_ABI", 1, "map cell coverage")
     return fast._ef
 
 
