@@ -18,6 +18,7 @@ mod cliffappearance;
 mod cliffphoto;
 mod lifetime;
 mod cliffplacement;
+mod rockmask;
 mod clifffar;
 mod cliffstock;
 mod gameinstall;
@@ -7669,6 +7670,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(cliffplacement::cliff_outcrop_candidates, m)?)?;
     m.add_function(wrap_pyfunction!(cliffplacement::cliff_surface_normals, m)?)?;
     m.add_function(wrap_pyfunction!(cliffplacement::cliff_seat_companions, m)?)?;
+    rockmask::register(m)?;
     m.add_function(wrap_pyfunction!(clifffar::cliff_far_candidates, m)?)?;
     m.add_function(wrap_pyfunction!(clifffar::cliff_far_layout, m)?)?;
     m.add_function(wrap_pyfunction!(clifffar::cliff_far_boundaries, m)?)?;

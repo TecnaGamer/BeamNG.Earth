@@ -22,9 +22,6 @@ PROBE_INSET = .008
 PROBE_GRADE = 1.7
 RAW_PROBE_GRADE = 1.2   # the probe on heights as the source sent them: from here the terrain's own decide
 MAX_CELLS = CELLS * CELLS
-MIN_GRADE = 1.15
-APRON_GRADE = .58
-CORE_GRADE = 1.35
 MAX_OFFSET = 6.0
 SHOULDER = 1
 APRON = 6
@@ -46,17 +43,22 @@ NO_PHOTO_KEEP_S = 86400.0   # a wall where the sources hold no photo is kept thi
 log = logging.getLogger('earthd.sheerrock')
 
 
-def _rise_squared(h):
-    """Steepest corner of each grid cell, in squared metres per cell.
+def _rock_native():
+    import fast
+    fast.require(742, "wall detection")
+    fast.require_abi("ROCK_MASK_ABI", 1, "wall detection")
+    return fast._ef
 
-    The largest east-west and north-south rises meet at one corner.
-    Averaging opposite edges instead can erase a ridge or saddle.
-    """
-    x = np.abs(h[:, 1:] - h[:, :-1])
-    y = np.abs(h[1:] - h[:-1])
-    dx = np.maximum(x[:-1], x[1:])
-    dy = np.maximum(y[:, :-1], y[:, 1:])
-    return dx * dx + dy * dy
+
+def _rise_squared(h):
+    """Steepest corner of each grid cell, in squared metres per cell."""
+    return _rock_native().rock_rise_squared(np.require(h, requirements="CA"))
+
+
+def _apron(keep, grade):
+    """Extend an established wall over connected slopes, before exclusions."""
+    return _rock_native().rock_footprint(np.require(grade, requirements="CA"), 1.,
+                                         (0, APRON, GAP), np.require(keep, bool, "CA"))
 
 
 def _photo_wait(missing, waiting, until):
@@ -80,31 +82,6 @@ def _tint(cache_dir, lat, lon):
     import cliffcolors
     rgb, missing = cliffcolors.rock_field(cache_dir, lat, lon)
     return cliffcolors.rock_tint(rgb), missing
-
-
-def _apron(keep, grade):
-    """Extend an established wall over connected slopes, before exclusions."""
-    import colormatch
-    sloped = (grade >= APRON_GRADE * APRON_GRADE) & np.isfinite(grade)
-    for k in range(APRON):
-        # Start over shared edges. Let the outer fade follow diagonal
-        # contours too, without increasing its reach along either axis.
-        if k < APRON // 2:
-            adjacent = (keep[1:-1, 1:-1] | keep[2:, 1:-1] | keep[:-2, 1:-1]
-                        | keep[1:-1, 2:] | keep[1:-1, :-2])
-        else:
-            adjacent = colormatch.dilate(keep)[1:-1, 1:-1]
-        sloped = sloped[1:-1, 1:-1]
-        keep = adjacent & sloped
-
-    # One shallow cell otherwise zeros four vertices and restarts the
-    # full feather around each. Close narrow gaps, then discard the
-    # filter halo. Roads and excluded land are cut out after this step.
-    near = colormatch.dilate(keep, GAP)
-    closed = ~colormatch.dilate(~near, GAP)
-    pad = 2 * GAP
-    trim = APRON + pad
-    return closed[pad:-pad, pad:-pad] & np.isfinite(grade[trim:-trim, trim:-trim])
 
 
 def _edge_field(mask):
@@ -407,24 +384,7 @@ def build(tile, dem, zoom, surface, cells, widths, cache_dir=None, waiting=None,
     lat, lon, h = (a[BORDER:-BORDER, BORDER:-BORDER] for a in (la, lo, heights))
     halo = heights[BORDER-2:2-BORDER, BORDER-2:2-BORDER]
     rise = _rise_squared(heights)
-    g = rise / dnp.sq(width / CELLS)
-    steep = (g >= MIN_GRADE * MIN_GRADE) & np.isfinite(g)
-    # Within a confirmed cliff tile a short ledge may have just
-    # one steep cell. Require a second sloping cell within two steps.
-    core = (g >= CORE_GRADE * CORE_GRADE) & steep
-    n = len(g) - 4
-    # The same 5x5 support count in two passes. At most 25 votes.
-    votes = steep.astype(np.uint8)
-    rows = sum(votes[:, i:i+n] for i in range(5))
-    support = sum(rows[j:j+n] for j in range(5))
-    keep = core[2:-2, 2:-2] & (support >= 2)
-    for k in range(SHOULDER):
-        n -= 2
-        edge = k + 3
-        keep = steep[edge:-edge, edge:-edge] & np.logical_or.reduce(
-            [keep[j:j+n, i:i+n] for j in range(3) for i in range(3)])
-    trim = 2 + SHOULDER
-    keep = _apron(keep, g[trim:-trim, trim:-trim])
+    keep = _rock_native().rock_footprint(rise, width / CELLS, (SHOULDER, APRON, GAP), None)
     j, i = np.nonzero(keep)
     if len(i) < 24:
         return None

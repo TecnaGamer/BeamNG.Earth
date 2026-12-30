@@ -6,6 +6,8 @@ pub mod cover;
 pub mod fold;
 pub mod lattice;
 pub mod read;
+#[path = "../../earthfast/src/rockmask/core.rs"]
+pub mod rockmask;
 #[path = "../../earthfast/src/relief/core.rs"]
 pub mod relief;
 pub mod resident;
