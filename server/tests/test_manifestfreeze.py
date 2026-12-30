@@ -240,6 +240,24 @@ class MidSessionRefreshTest(SessionCase):
         self.addCleanup(shutil.rmtree, other, True)
         self.assertNotEqual(pagesdata.ensure_session(other), d, "another cache: its own")
 
+    def test_a_repeated_timestamp_starts_a_fresh_session(self):
+        ident = "snowpack|local"
+        with mock.patch.object(time, "time_ns", return_value=123):
+            first = pagesdata.start_session(self.cache)
+            pagesdata.session_put(self.cache, ident, None)
+            second = pagesdata.start_session(self.cache)
+            self.assertNotEqual(first, second)
+            self.assertEqual(pagesdata.session_get(self.cache, ident), (False, None))
+            self.assertEqual(pagesdata.session_put(self.cache, ident, "new"), ("new", True))
+            third = pagesdata.start_session(self.cache)
+            self.assertEqual(len({first, second, third}), 3)
+            self.assertEqual(pagesdata.session_get(self.cache, ident), (False, None))
+            self.assertEqual(os.environ[pagesdata.SESSION_ENV], third)
+            self.assertTrue(pagesdata.session_owner(self.cache))
+        with mock.patch.dict(os.environ, {pagesdata.SESSION_ENV: first}):
+            pagesdata.session_reset()
+            self.assertEqual(pagesdata.session_get(self.cache, ident), (True, None))
+
     def test_old_session_folders_pruned_this_runs_kept(self):
         old = pagesdata.start_session(self.cache)
         t = time.time() - pagesdata.SESSION_KEEP_S - 60
