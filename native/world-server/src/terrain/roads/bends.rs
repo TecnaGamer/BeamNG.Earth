@@ -1,18 +1,31 @@
 //! Pass-road and winding-road width adjustments. Apply after carriageway
 //! pairing and urban corrections using only the first ring of a feature.
+#[cfg(test)]
+use super::surfaces::Kind;
 use super::{
     dimensions::Road,
     levels::{np_sum, Ring},
     locations::Region,
-    surfaces::Kind,
+    passes::{self, Bends, Pass, Winding},
 };
 
 #[path = "../../../../earthfast/src/specs/bends.rs"]
-mod kernel;
+pub(super) mod kernel;
 pub use kernel::{switchbacks, winding};
 
 const SPAN: f64 = 20.;
 const TURN: f64 = 150.;
+const PASS: Pass = Pass {
+    switchbacks: 3.,
+    span: SPAN,
+    turn: TURN,
+    road: 6.,
+};
+const WINDING: Winding = Winding {
+    deg_km: 500.,
+    min_m: 800.,
+    step: 20.,
+};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Options {
@@ -49,46 +62,24 @@ impl Options {
         median: Option<f64>,
         region: Option<Region>,
     ) -> Adjustment {
-        let unchanged = Adjustment {
-            width,
-            mountain: false,
+        let cap = region.and_then(|r| road.winding_cap(r));
+        let bends = Bends {
+            pass: self.mountain.then_some(PASS),
+            winding: self.winding.then_some(WINDING),
+            max_lanes: 2.,
         };
-        if first.len() < 3
-            || road.urban
-            || road.kind != Kind::Paved
-            || road.lanes.unwrap_or(0) > 2
-            || median.is_some_and(|v| v != 0.)
-            || mapped
-        {
-            return unchanged;
+        let mut sp = passes::plain(road, width, median);
+        sp.bends(
+            &passes::rules(),
+            &bends,
+            mapped,
+            cap.unwrap_or(f64::NAN),
+            || first,
+        );
+        Adjustment {
+            width: sp.width,
+            mountain: sp.mountain,
         }
-        let pass = self.mountain
-            && !road.oneway
-            && matches!(road.class, "secondary" | "tertiary" | "unclassified");
-        let cap = region
-            .filter(|_| self.winding && !road.link)
-            .and_then(|r| road.winding_cap(r))
-            .filter(|&v| v < width);
-        if !pass && cap.is_none() {
-            return unchanged;
-        }
-        let mut line = kernel::Line::new(first);
-        if pass && line.count(SPAN, TURN) >= 3 {
-            return Adjustment {
-                width: width.min(6.),
-                mountain: true,
-            };
-        }
-        if let Some(limit) = cap {
-            let (degrees, length) = line.winding(20.);
-            if length >= 800. && degrees >= 500. {
-                return Adjustment {
-                    width: limit,
-                    mountain: false,
-                };
-            }
-        }
-        unchanged
     }
 }
 
