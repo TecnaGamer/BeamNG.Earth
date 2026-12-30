@@ -58,7 +58,7 @@ fn point_seg(p: P2, a: P2, b: P2) -> (f64, f64) {
 }
 
 /// (distance, share along a-b of its nearest point) of segment p-q from segment a-b.
-fn seg_seg(p: P2, q: P2, a: P2, b: P2) -> (f64, f64) {
+pub(crate) fn seg_seg(p: P2, q: P2, a: P2, b: P2) -> (f64, f64) {
     let (r, d) = ([q[0] - p[0], q[1] - p[1]], [b[0] - a[0], b[1] - a[1]]);
     let w = [a[0] - p[0], a[1] - p[1]];
     let den = r[0] * d[1] - r[1] * d[0];
@@ -118,6 +118,83 @@ pub fn clear_sites(deck: &Deck, foot: &Foot, obstacles: &[Obstacle], n: usize, r
         }
         out
     }).collect()
+}
+
+/// Where slender columns may stand under a deck `width` wide in place of a wall or a bent.
+pub struct Columns {
+    pub width: f64,
+    /// m a column's middle keeps inside the deck's edge.
+    pub inside: f64,
+    /// A lone column stands at most this share of the width off the deck's line ...
+    pub lone: f64,
+    /// ... else there are two, on both sides of it, at least this far apart.
+    pub apart: f64,
+    /// m of moving along the deck that a metre off its line is worth.
+    pub skew: f64,
+}
+
+/// A place for columns: the arc, their offsets across the deck (one or two), the top of the highest lower deck that
+/// their crossbeam, as wide as the bridge, would lie over (-inf: none).
+#[derive(Debug, PartialEq)]
+pub struct Stand {
+    pub arc: f64,
+    pub off: Vec<f64>,
+    pub under: f64,
+}
+
+/// The places for columns near each arc of `at`, at most `reach` from it and at least `end` from the deck's ends, the
+/// best first: near the arc and the deck's line. One column in a median or a gore needs a tenth of a wall's room:
+/// interchanges had decks of 100 to 200 m with nothing under them (GitHub #1551, #1743, #1751).
+pub fn column_stands(deck: &Deck, how: &Columns, obstacles: &[Obstacle], at: &[f64], reach: f64, end: f64, step: f64)
+    -> Vec<Vec<Stand>> {
+    let m = deck.s.len();
+    let most = how.width / 2.0 - how.inside;
+    if m < 2 || !(step > 0.0) || !(most >= 0.0) {
+        return at.iter().map(|_| Vec::new()).collect();
+    }
+    let len = deck.s[m - 1];
+    let side = (most / step).floor() as i64;
+    let steps = (reach / step).floor() as i64;
+    at.iter().map(|&mid| {
+        let c = deck.at(mid.clamp(0.0, len)).0;
+        let near: Vec<&Obstacle> = obstacles.iter()
+            .filter(|o| point_seg(c, o.a, o.b).0 < o.clear + how.width / 2.0 + reach + step).collect();
+        let mut out: Vec<(f64, Stand)> = Vec::new();
+        for k in -steps..=steps {
+            let x = mid + k as f64 * step;
+            if x < end || x > len - end {
+                continue;
+            }
+            let free: Vec<f64> = (-side..=side).map(|j| j as f64 * step)
+                .filter(|&o| clear_at(deck, &Foot::Columns(&[o]), &near, x)).collect();
+            let least = free.iter().copied().fold(f64::INFINITY, |a: f64, o| if o.abs() < a.abs() { o } else { a });
+            let off = if least.abs() <= how.lone * how.width {
+                vec![least]
+            } else {
+                match (free.first(), free.last()) {
+                    (Some(&a), Some(&b)) if a < 0.0 && b > 0.0 && b - a >= how.apart => vec![a, b],
+                    _ => continue,
+                }
+            };
+            let lean = off.iter().sum::<f64>().abs() / off.len() as f64;
+            let cost = (k as f64 * step).abs() + how.skew * lean;
+            out.push((cost, Stand { arc: x, under: beam_over(deck, how.width / 2.0, &near, x), off }));
+        }
+        out.sort_by(|p, q| p.0.total_cmp(&q.0).then(q.1.arc.total_cmp(&p.1.arc)));
+        out.into_iter().map(|p| p.1).collect()
+    }).collect()
+}
+
+/// The highest top of the lower decks across the deck's half width `half` at arc x (-inf: none).
+fn beam_over(deck: &Deck, half: f64, near: &[&Obstacle], x: f64) -> f64 {
+    let (p, u, top) = deck.at(x);
+    let off = |o: f64| [p[0] - u[1] * o, p[1] + u[0] * o];
+    near.iter().fold(f64::NEG_INFINITY, |m, o| {
+        let Some(z) = o.z else { return m };
+        let (d, t) = seg_seg(off(-half), off(half), o.a, o.b);
+        let h = z[0] + t * (z[1] - z[0]);
+        if d < o.clear && h < top - deck.over { m.max(h) } else { m }
+    })
 }
 
 /// Where a road the map has in a tunnel lies open to the sky: the runs (first, last point) of its line pts whose ground z
@@ -227,8 +304,9 @@ pub fn deck_truss_depths<'py>(left: PyReadonlyArray2<'py, f64>, right: PyReadonl
     Ok(truss_depths(&st, &under, depth, &Room { headroom, over_ground, along, slope, least }))
 }
 
-/// bridgetypes.SUPPORTS_ABI: lines_near_box, clear_of_lines and pier_obstacles as the server calls them.
-pub const SUPPORTS_ABI: u32 = 1;
+/// bridgetypes.SUPPORTS_ABI: lines_near_box, clear_of_lines, pier_obstacles and (2) bridge_pier_columns as the server
+/// calls them.
+pub const SUPPORTS_ABI: u32 = 2;
 
 /// The segments of the lines (points xy, line k's from off[k] to off[k + 1]) whose boxes meet the box lo-hi: (the index
 /// of each one's first point, its line), in order.
@@ -366,6 +444,28 @@ pub fn bridge_pier_arcs<'py>(s: PyReadonlyArray1<'py, f64>, xy: PyReadonlyArray2
     Ok(clear_sites(&deck, &foot, &obstacles, n, reach, end, step))
 }
 
+/// column_stands for Python: the deck and the obstacles as bridge_pier_arcs has them; per arc of `at` its places [(arc,
+/// offsets, top of the highest deck under the crossbeam)].
+#[pyfunction]
+#[pyo3(signature = (s, xy, z, how, a, b, clear, za, zb, at, reach, end, step, over))]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub fn bridge_pier_columns<'py>(s: PyReadonlyArray1<'py, f64>, xy: PyReadonlyArray2<'py, f64>,
+                                z: PyReadonlyArray1<'py, f64>, how: (f64, f64, f64, f64, f64),
+                                a: PyReadonlyArray2<'py, f64>, b: PyReadonlyArray2<'py, f64>,
+                                clear: PyReadonlyArray1<'py, f64>, za: PyReadonlyArray1<'py, f64>,
+                                zb: PyReadonlyArray1<'py, f64>, at: Vec<f64>, reach: f64, end: f64, step: f64,
+                                over: f64) -> PyResult<Vec<Vec<(f64, Vec<f64>, f64)>>> {
+    let (sv, xyv, zv) = (col(&s), rows(&xy)?, col(&z));
+    if xyv.len() != sv.len() || zv.len() != sv.len() {
+        return Err(pyo3::exceptions::PyValueError::new_err("bridge_pier_columns: mismatched lengths"));
+    }
+    let obstacles = obstacles(&a, &b, &clear, &za, &zb)?;
+    let deck = Deck { s: &sv, xy: &xyv, z: &zv, over };
+    let how = Columns { width: how.0, inside: how.1, lone: how.2, apart: how.3, skew: how.4 };
+    Ok(column_stands(&deck, &how, &obstacles, &at, reach, end, step).into_iter()
+        .map(|v| v.into_iter().map(|c| (c.arc, c.off, c.under)).collect()).collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -403,6 +503,44 @@ mod tests {
         let o = [Obstacle { a: [0.0, 6.0], b: [100.0, 6.0], clear: 3.0, z: None }];
         assert_eq!(first(&Foot::Wall(2.0), &o), Some(50.0));
         assert_eq!(first(&Foot::Wall(4.0), &o), None);
+    }
+
+    const HOW: Columns = Columns { width: 12.0, inside: 1.5, lone: 0.25, apart: 5.0, skew: 2.0 };
+
+    fn stands(o: &[Obstacle], width: f64) -> Vec<Stand> {
+        let (s, xy, z) = ([0.0, 200.0], [[0.0, 0.0], [200.0, 0.0]], [20.0, 20.0]);
+        let deck = Deck { s: &s, xy: &xy, z: &z, over: 3.0 };
+        column_stands(&deck, &Columns { width, ..HOW }, o, &[100.0], 14.0, 16.0, 1.0).remove(0)
+    }
+
+    fn along(y: f64, clear: f64, z: Option<P2>) -> Obstacle {
+        Obstacle { a: [-50.0, y], b: [250.0, y], clear, z }
+    }
+
+    #[test]
+    fn a_lone_column_in_a_median_too_narrow_for_a_wall() {
+        // (carriageways along the deck, their clear distances ending 2 m either side of a line 1 m off the deck's)
+        let v = stands(&[along(11.0, 8.0, None), along(-9.0, 8.0, None)], 12.0);
+        assert_eq!((v[0].arc, v[0].off.clone()), (100.0, vec![0.0]));
+        assert!(v.iter().all(|c| c.off.len() == 1 && c.off[0] >= -1.0 && c.off[0] <= 3.0));
+        assert_eq!(v[0].under, f64::NEG_INFINITY);
+    }
+
+    #[test]
+    fn two_columns_astride_a_road_along_the_deck() {
+        let v = stands(&[along(0.0, 6.0, None)], 20.0);
+        assert_eq!((v[0].arc, v[0].off.clone()), (100.0, vec![-8.0, 8.0]));
+        // (no room at one side: a deck does not stand on a column at its edge)
+        assert!(stands(&[along(-2.0, 8.0, None)], 20.0).is_empty());
+        assert!(stands(&[along(0.0, 60.0, None)], 20.0).is_empty());
+    }
+
+    #[test]
+    fn a_crossbeam_knows_the_deck_under_it() {
+        let v = stands(&[along(9.0, 7.0, Some([12.0, 12.0]))], 12.0);
+        assert_eq!((v[0].off.clone(), v[0].under), (vec![0.0], 12.0));
+        // (a deck at the bridge's own height is not under it)
+        assert_eq!(stands(&[along(9.0, 7.0, Some([19.0, 19.0]))], 12.0)[0].under, f64::NEG_INFINITY);
     }
 
     #[test]

@@ -2640,15 +2640,17 @@ def _piers_clear(piers, rb):
     out = []
     for p in piers:
         x, y, ux, uy, zt, zb, width = p[:7]
-        q = np.array([x, y])
-        reach = float(np.clip(0.7 * width, 2.5, 14.0)) / 2 + PIER_T
+        feet, reach = [(x, y)], float(np.clip(0.7 * width, 2.5, 14.0)) / 2 + PIER_T
+        if len(p) > 8:
+            feet, reach = [(x - uy * o, y + ux * o) for o in p[8]], PIER_T
         hit = False
-        for mid, hw, z in lines:
-            d = dnp.hypot(*(mid - q).T)
-            k = int(np.argmin(d))
-            if d[k] < hw + reach and z[k] < zt - 1.0:       # a deck below the pier's top, across its footprint
-                hit = True
-                break
+        for q in np.array(feet):
+            for mid, hw, z in lines:
+                d = dnp.hypot(*(mid - q).T)
+                k = int(np.argmin(d))
+                if d[k] < hw + reach and z[k] < zt - 1.0:       # a deck below the pier's top, across its footprint
+                    hit = True
+                    break
         if not hit:
             out.append(p)
     return out
@@ -3192,7 +3194,8 @@ def parapet_runs(chunks, context=(), _rb=None, ground=(), pads=(), per_bridge=Fa
 
 def _pier(p, origin, P, T, UV, M, mat):
     """One pier (roads.pier_sites) appended to P, T, UV, M: a tapered wall with a cap under the girders, or for a deck
-    wider than PIER_BENT_W a bent: square columns under a cap beam."""
+    wider than PIER_BENT_W a bent: square columns under a cap beam. Where neither had room, p's own columns (p[8]), under
+    a cap beam where that has room (p[9]), else up to the girders."""
     x, y, ux, uy, zt, zb, width = p[:7]
     thick = p[7] if len(p) > 7 else None        # a truss's anchor pier: one solid wall this thick, the truss's width
     t = np.array([ux, uy])
@@ -3200,12 +3203,16 @@ def _pier(p, origin, P, T, UV, M, mat):
     c = np.array([x, y])
     boxes = []                                  # (centre, half along t, half across, z0, z1, widen per m down)
     cap_w = width / 2 + PARAPET_W
+    slender = p[8] if len(p) > 8 else None
     if thick is not None:
         boxes.append((c, thick / 2, width / 2, zb, zt, PIER_TAPER))
-    else:
+    elif slender is None or p[9]:
         boxes.append((c, PIER_T / 2 + 0.3, cap_w, zt - PIER_CAP_H, zt, 0.0))
     if thick is not None:
         pass
+    elif slender is not None:
+        for off in slender:
+            boxes.append((c + nrm * off, PIER_T / 2, PIER_T / 2, zb, zt - PIER_CAP_H if p[9] else zt, 0.0))
     elif width > PIER_BENT_W:
         nc = max(2, int(round(width / 9.0)))
         for off in np.linspace(-(width / 2 - 2.0), width / 2 - 2.0, nc):

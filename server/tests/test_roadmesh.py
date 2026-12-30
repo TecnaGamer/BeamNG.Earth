@@ -1025,9 +1025,70 @@ class PierSitesTest(unittest.TestCase):
         self.assertGreaterEqual(len(wide), 3, "moved, not left out")
         xs = [p[0] for p in wide]
         self.assertTrue(all(b - a > 0.35 * 32.0 for a, b in zip(xs, xs[1:])), xs)
-        # a road along the bridge under one end of a pier's wall (7 m wide): no room anywhere
+        # a road along the bridge under one end of a pier's wall (7 m wide): no room anywhere for a wall, room for one
+        # column 3 m from the road's edge (nothing stood there: 200 m of deck in the air)
         beside = [np.array([[-10.0, 7.0], [210.0, 7.0]])]
-        self.assertEqual(roads.pier_sites(xy, z, 10.0, flat, beside, road_half=[4.0]), [])
+        slim = roads.pier_sites(xy, z, 10.0, flat, beside, road_half=[4.0])
+        self.assertEqual([p[8] for p in slim], [(0.0,)] * len(slim))
+        # a wider road: none
+        self.assertEqual(roads.pier_sites(xy, z, 10.0, flat, beside, road_half=[7.0]), [])
+
+    @staticmethod
+    def _feet(p):
+        return [(p[0] - p[3] * o, p[1] + p[2] * o) for o in p[8]]
+
+    def test_columns_where_a_wall_has_no_room(self):
+        # GitHub #1551, #1743, #1751: decks of 100 to 200 m over a motorway along them, with nothing under them
+        import roads
+        xy = np.c_[np.arange(0.0, 200.1, 4.0), np.zeros(51)]
+        z = np.full(51, 20.0)
+        flat = lambda q: np.zeros(len(q))          # noqa: E731
+        # its two carriageways, 14 m wide, a median of 8 m under the deck
+        ways = [np.array([[-50.0, y], [250.0, y]]) for y in (-11.0, 11.0)]
+        ps = roads.pier_sites(xy, z, 12.0, flat, ways, road_half=[7.0, 7.0])
+        at = [0.0] + [p[0] for p in ps] + [200.0]
+        self.assertLess(max(np.diff(at)), 60.0)
+        for p in ps:
+            self.assertTrue(all(abs(abs(y) - 11.0) >= 7.0 + roads.PIER_SIDE_M for _x, y in self._feet(p)))
+            self.assertTrue(p[9], "15 m over the ground: a crossbeam has room")
+        # turning lanes 3.1 m wide, drawn up to 7.7 m at their junction: none between two of them 13 m apart
+        turns = [np.array([[-50.0, y], [250.0, y]]) for y in (-6.5, 6.5)]
+        self.assertEqual(roads.pier_sites(xy, z, 12.0, flat, turns, road_half=[1.55, 1.55]), [])
+        # one road along under a wide deck, in its bent's middle column: a column at each side of it
+        ps = roads.pier_sites(xy, z, 24.0, flat, [np.array([[-50.0, 0.0], [250.0, 0.0]])], road_half=[3.5])
+        self.assertTrue(ps and all(len(p) > 8 and len(p[8]) == 2 and p[8][0] < -6.4 and p[8][1] > 6.4 for p in ps), ps)
+        # a low deck: no crossbeam into the traffic under it
+        low = roads.pier_sites(xy, np.full(51, 7.5), 12.0, flat, ways, road_half=[7.0, 7.0])
+        self.assertTrue(low and not any(p[9] for p in low))
+        # a short span left out stays as it was: walls alone
+        road = [np.array([[100.0, -50.0], [100.0, 50.0]])]
+        self.assertTrue(all(len(p) == 7 for p in roads.pier_sites(xy, z, 10.0, flat, road, road_half=[11.0])))
+
+    def test_columns_are_drawn_where_they_stand(self):
+        import roadmesh
+        ends = {}
+        for beam in (True, False):
+            P, T, UV, M = [], [], [], []
+            roadmesh._pier((50.0, 0.0, 1.0, 0.0, 10.0, -2.0, 20.0, None, (-6.0, 7.0), beam), (0.0, 0.0, 0.0), P, T, UV,
+                           M, 0)
+            ends[beam] = [(float(v[:, 1].min()), float(v[:, 1].max()), float(v[:, 2].max())) for v in P]
+        half = roadmesh.PIER_T / 2
+        self.assertEqual(ends[False], [(-6.0 - half, -6.0 + half, 10.0), (7.0 - half, 7.0 + half, 10.0)])
+        self.assertEqual(len(ends[True]), 3)
+        self.assertEqual(ends[True][1][2], 10.0 - roadmesh.PIER_CAP_H)
+
+    def test_a_column_beside_a_lower_deck_stays(self):
+        # (its wall would reach the deck beside it; it has none)
+        import roadmesh
+        n = 11
+        x = np.linspace(0.0, 100.0, n)
+        lower = (np.c_[x, np.full(n, 9.0)], np.c_[x, np.full(n, 5.0)], np.zeros(n), None, 1, np.full(n, 3.0))
+        rb = [(lower, {"tunnel": False})]
+        wall = (50.0, 0.0, 1.0, 0.0, 10.0, -2.0, 14.0)
+        self.assertEqual(roadmesh._piers_clear([wall], rb), [])
+        slim = wall + (None, (-1.0,), True)
+        self.assertEqual(roadmesh._piers_clear([slim], rb), [slim])
+        self.assertEqual(roadmesh._piers_clear([wall + (None, (5.0,), True)], rb), [])
 
     @unittest.skipUnless(hasattr(fast._ef, "bridge_pier_arcs"), "a kernel without bridge_pier_arcs")
     def test_clear_of_a_lower_deck(self):

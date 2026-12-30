@@ -665,7 +665,8 @@ DECK_TRUSS_GROUND_M = 1.0   # m a deck truss's lower chord keeps over the ground
 DECK_TRUSS_SLOPE = 0.25     # its depth changes by at most this per m along it (haunched toward a road under it)
 
 
-SUPPORTS_ABI = 1        # bridgepiers.rs' lines_near_box, clear_of_lines and pier_obstacles by name (not the counter)
+SUPPORTS_ABI = 2        # bridgepiers.rs' lines_near_box, clear_of_lines, pier_obstacles and bridge_pier_columns by name
+                        # (not the counter)
 
 
 def supports_api(what):
