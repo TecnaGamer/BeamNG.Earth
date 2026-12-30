@@ -30,6 +30,4 @@ setExtensionUnloadMode('beamngEarth_finder', 'manual')
 setExtensionUnloadMode('beamngEarth_airtraffic', 'manual')
 -- Drive a real bus line (busline.lua: the lines near the player from OpenStreetMap, on the city bus's signs).
 setExtensionUnloadMode('beamngEarth_busline', 'manual')
--- The traffic's driver styles (trafficstyles.lua: off by default, settings trafficStyles; while off it has no per-frame
--- hook and changes nothing).
-setExtensionUnloadMode('beamngEarth_trafficstyles', 'manual')
+-- (The traffic's driver styles, trafficstyles.lua, are not here: settings.lua loads them only while trafficStyles is on.)

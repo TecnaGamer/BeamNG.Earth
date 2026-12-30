@@ -39,7 +39,8 @@ package.loaded['beamngEarth/overtake'] = overtake
 package.loaded['beamngEarth/navgraph'] = ng
 local switch = false
 package.loaded['beamngEarth/settings'] = { get = function(k) if k == 'trafficStyles' then return switch end end,
-  set = function(k, v) if k == 'trafficStyles' then switch = v end end }
+  set = function(k, v) if k == 'trafficStyles' then switch = v end end,
+  trafficStylesOff = function() messages[#messages + 1] = 'settings' end }
 
 local function untouched(what)
   check(what .. ': forceTeleport the game\'s own', gameplay_traffic.forceTeleport == ownTeleport)

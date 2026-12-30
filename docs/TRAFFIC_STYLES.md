@@ -2,11 +2,13 @@
 
 Every traffic driver gets a style instead of all of them driving at exactly the limit, and the traffic keeps to its
 lanes, overtakes, signals and starts sensibly after a respawn. It began as the add-on Traffic Driver Styles
-(yungdmize) and is being built in. **Off by default**: the settings page, *Traffic driver styles* next to *Adaptive traffic amount* (`trafficStyles`).
+(yungdmize) and is being built in. **Off by default**: the settings page, *Experimental*, *Traffic driver styles* (`trafficStyles`).
 While it is on, BeamNG.Earth's own speeding (`speeding.lua`) and multi-lane overtaking (`overtake.lua`) are switched
 off, because both would fight it over the same cars.
 
-**Off, it changes nothing.** The extension has no `onUpdate` and no traffic event hooks while the setting is off (they
+**Off, it is not loaded and changes nothing.** `settings.lua` (`M.APPLY.trafficStyles`) loads the extension and its
+modules only when the setting goes on, and unloads them when it goes off (`mod/tests/test_trafficstyles_load.lua`), so
+`beamngEarth_trafficstyles`, and with it its `api`, is nil while off. Loaded but off, it still has no `onUpdate` and no traffic event hooks while the setting is off (they
 are put in place only when it is switched on, as `airtraffic.lua` does), wraps nothing, tunes nothing, sends nothing
 to any car and writes no log; its window key (Ctrl+Alt+D) only shows where to switch it on. Switched off (or
 unloaded), everything it changed is put back at once: its cars get their legal speed and their own launch back (no
@@ -76,8 +78,8 @@ are restored, and every wrapper is taken off (`restoreAll`; `mod/tests/test_traf
 
 ## How it is wired
 
-- `lua/ge/extensions/beamngEarth/trafficstyles.lua`: the extension `beamngEarth_trafficstyles` (`manual` unload mode,
-  `scripts/beamng_earth/modScript.lua`). `setEnabled(on)` is called by `settings.lua` `M.APPLY.trafficStyles`; on
+- `lua/ge/extensions/beamngEarth/trafficstyles.lua`: the extension `beamngEarth_trafficstyles` (loaded by
+  `settings.lua` while the setting is on, not by `modScript.lua`). `setEnabled(on)` is called by `settings.lua` `M.APPLY.trafficStyles`; on
   load it reads `trafficStyles` itself. The window's own *On* writes the setting back.
 - `beamngEarth/trafficstyles/`: the pure parts (`styles`, `lanes`, `modcars`, `obstacles`, `cameras`, `sighook`,
   `logger`, `stopline`, `seams`, `hwcompat`, `winter`) and `data/cameras_ru.csv` with its `data/NOTICE.md`.

@@ -104,7 +104,6 @@ export const settingsSchema = [
       { id: "rumbleStrips", type: "bool", default: true, name: "settings.item.rumbleStrips.name", desc: "settings.item.rumbleStrips.desc" },
       { id: "townSigns", type: "bool", default: true, name: "settings.item.townSigns.name", desc: "settings.item.townSigns.desc" },
       { id: "adaptiveTraffic", type: "bool", default: false, name: "settings.item.adaptiveTraffic.name", desc: "settings.item.adaptiveTraffic.desc" },
-      { id: "trafficStyles", type: "bool", default: false, name: "settings.item.trafficStyles.name", desc: "settings.item.trafficStyles.desc" },
       { id: "stationBuses", type: "bool", default: true, name: "settings.item.stationBuses.name", desc: "settings.item.stationBuses.desc" },
       { id: "autodriveSpeedOffsetMph", type: "float", min: -100, max: 100, step: 5, default: 0, name: "settings.item.autodriveSpeedOffsetMph.name", desc: "settings.item.autodriveSpeedOffsetMph.desc" },
       { id: "autodriveObstacles", type: "bool", default: false, name: "settings.item.autodriveObstacles.name", desc: "settings.item.autodriveObstacles.desc" },
@@ -268,6 +267,8 @@ export const settingsSchema = [
         note: RESTART_NOTE, showIf: c => parentOn(c, "expWinter") },  // (Winter off: not in effect, hidden; the choice kept)
       { id: "expLocalRoadState", type: "bool", default: true, name: "settings.item.expLocalRoadState.name", desc: "settings.item.expLocalRoadState.desc",
         note: RESTART_NOTE, showIf: c => parentOn(c, "expWinter") },  // (Winter off: not in effect, hidden; the choice kept)
+      // (Lua only, applied at once: no restart)
+      { id: "trafficStyles", type: "bool", default: false, name: "settings.item.trafficStyles.name", desc: "settings.item.trafficStyles.desc" },
     ],
   },
   {

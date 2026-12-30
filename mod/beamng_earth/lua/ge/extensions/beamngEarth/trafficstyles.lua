@@ -16,7 +16,7 @@
 -- Built into BeamNG.Earth (extension beamngEarth_trafficstyles; it began as the add-on Traffic Driver Styles): OFF by
 -- default, switched by the settings page's trafficStyles (settings.lua M.APPLY -> setEnabled); the window's own "On"
 -- writes the same setting. Its other settings stay in its own file for now (the add-on's players keep theirs).
--- Off, it changes nothing: no per-frame hook (refreshHooks, as airtraffic.lua), no wrapper, no tuning, no in-car patch,
+-- Off, it is not even loaded (settings.lua M.APPLY.trafficStyles), and it changes nothing: no per-frame hook (refreshHooks, as airtraffic.lua), no wrapper, no tuning, no in-car patch,
 -- no mod car, no log, and the window key only says where to switch it on. Switched off (or unloaded), everything it
 -- changed is put back at once (restoreAll).
 local M = {}
@@ -3722,7 +3722,8 @@ M.enabled = function() return st.on == true end
 function M.toggleWindow()
   if not st.on then          -- (off: nothing opened, nothing changed; where to switch it on)
     if win then win[0] = false end
-    if ui_message then pcall(ui_message, 'Traffic driver styles are off: turn them on in BeamNG.Earth settings, Traffic', 6, 'trafficDriverStyles') end
+    local ok, s = pcall(require, 'beamngEarth/settings')
+    if ok and type(s) == 'table' and s.trafficStylesOff then pcall(s.trafficStylesOff) end
     return
   end
   if not win then win = im.BoolPtr(false) end
@@ -4495,7 +4496,7 @@ M._update = update     -- (tests: one frame, hooked or not)
 
 function M.onExtensionLoaded()
   loadSettings()
-  st.on = earthSetting('trafficStyles', st.on) == true     -- (BeamNG.Earth's switch decides)
+  st.on = earthSetting('trafficStyles', false) == true     -- (BeamNG.Earth's switch decides; not readable: off)
   if st.on and st.log then pcall(LOG.start, st) end
   hooked = nil
   refreshHooks()

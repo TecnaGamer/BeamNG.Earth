@@ -901,10 +901,27 @@ local function clearanceApply(key, on)
 end
 
 M.APPLY = {
-  -- the traffic's driver styles (trafficstyles.lua)
+  -- the traffic's driver styles (trafficstyles.lua): the extension and its modules are loaded only while the setting is
+  -- on (not in modScript.lua), so off they take no memory, no hook and no time. The game unloads it when a level is
+  -- left; onClientPostStartMission applies the setting again.
   trafficStyles = function(v)
-    local ts = rawget(_G, 'beamngEarth_trafficstyles')
-    if ts and ts.setEnabled then ts.setEnabled(v == true) end
+    local name = 'beamngEarth_trafficstyles'
+    local ts, ext = rawget(_G, name), rawget(_G, 'extensions')
+    if v == true then
+      if not ts and ext and ext.load then
+        ext.load(name)
+        ts = rawget(_G, name)
+      end
+      if ts and ts.setEnabled then ts.setEnabled(true) end
+    elseif ts then
+      if ts.setEnabled then ts.setEnabled(false) end         -- (everything it changed put back)
+      if ext and ext.unload then
+        ext.unload(name)
+        for k in pairs(package.loaded) do
+          if type(k) == 'string' and k:find('beamngEarth/trafficstyles', 1, true) then package.loaded[k] = nil end
+        end
+      end
+    end
   end,
   -- the live air traffic: on only with the consent given (airtraffic.setEnabled checks it again)
   airTraffic = function(v)
@@ -1258,6 +1275,13 @@ function M.uiState()
 end
 
 function M.uiSet(key, v) return M.set(key, v, true) end
+
+-- The styles window's key while the styles are off (their extension is not loaded then): where to switch them on.
+function M.trafficStylesOff()
+  if not ui_message then return end
+  ui_message(require('beamngEarth/i18n').t('settings.trafficStylesOff', nil,
+    'Traffic driver styles are off: turn them on in the BeamNG.Earth settings, Experimental'), 6, 'trafficDriverStyles')
+end
 
 
 function M.uiReset()

@@ -3,7 +3,7 @@
 "cat": "gameplay",
 "order": 92,
 "ctx": "tlua",
-"onDown": "if beamngEarth_trafficstyles then beamngEarth_trafficstyles.toggleWindow() end",
+"onDown": "if beamngEarth_trafficstyles then beamngEarth_trafficstyles.toggleWindow() elseif beamngEarth_settings then beamngEarth_settings.trafficStylesOff() end",
 "title": "beamngEarth.controls.trafficStylesWindow.title",
 "desc": "beamngEarth.controls.trafficStylesWindow.desc"
 },
