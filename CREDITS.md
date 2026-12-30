@@ -613,7 +613,7 @@ If you can, support these networks by feeding them with an ADS-B receiver.
 
 ## Traffic driver styles (bundled, off by default)
 
-Built in from the add-on Traffic Driver Styles (yungdmize), branch `feature/traffic-styles` (docs/TRAFFIC_STYLES.md).
+Built in from the add-on Traffic Driver Styles by yungdmize (PR #1620; docs/TRAFFIC_STYLES.md).
 
 | What | Source | Used for | Licence | Attribution | Status |
 |---|---|---|---|---|---|
