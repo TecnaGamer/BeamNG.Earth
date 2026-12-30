@@ -711,5 +711,8 @@ impl AddonRegistry {
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("ADDON_REGISTRY_ABI", 1)?;
-    m.add_class::<AddonRegistry>()
+    m.add_class::<AddonRegistry>()?;
+    companion::register(m)
 }
+
+mod companion;
