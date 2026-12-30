@@ -27,21 +27,21 @@ import sys
 import threading
 import time
 
+import fast
+
+fast.require(735, "first ground scheduling")
+fast.require_abi("FIRST_GROUND_ABI", 1, "first ground scheduling")
+_ef = fast._ef
+
 
 def switch(environ=os.environ):
     """BNE_FIRST_GROUND: on unless it says off."""
-    return environ.get("BNE_FIRST_GROUND", "on").strip().lower() not in ("off", "0", "false", "no")
+    return _ef.first_enabled(environ.get("BNE_FIRST_GROUND", "on").strip().lower())
 
 
 ON = switch()
-GROUND_MAX_S = 45.0     # s after the request near and far jobs are held at most (the ground late, or never coming)
-FAR_AFTER_S = 15.0      # s after the ground (or after GROUND_MAX_S) far tiles still yield to the near jobs
-RESERVE = 3             # threads left to the critical path: the block's process, its plans' process, this one
-COARSE_SLOTS = 1        # coarse cover tiles that build whatever else waits (the horizon about when it came before)
-SAMPLE_S = 0.5          # s between two readings of the idle threads
-POLL_S = 0.25           # s a waiting job sleeps between two looks (a time limit passes without any notify)
-IDLE_GROW = 0.75        # idle threads from which waiting jobs get more slots ...
-IDLE_SHRINK = 0.25      # ... and under which one of those is taken back (per reading)
+(GROUND_MAX_S, FAR_AFTER_S, RESERVE, COARSE_SLOTS,
+ SAMPLE_S, POLL_S, IDLE_GROW, IDLE_SHRINK) = _ef.FIRST_GROUND_POLICY
 NEAR, FAR, COARSE = "near", "far", "coarse"
 
 
@@ -89,9 +89,9 @@ class IdleMeter:
             got = None
         now = self.clock()
         last, self.last = self.last, (now, got)
-        if got is None or last is None or last[1] is None or got[1] != last[1][1] or now - last[0] <= 0.05:
+        if got is None or last is None or last[1] is None or got[1] != last[1][1]:
             return None
-        return max(0.0, (got[0] - last[1][0]) / (now - last[0]))
+        return _ef.first_idle(now, last[0], got[0], last[1][0])
 
 
 class Gate:
@@ -120,7 +120,7 @@ class Gate:
                 self.bonus, self.sampled = 0, None
                 self.idle()             # (the meter's first reading: the next one is over this hold's time only)
             self.holds[aid] = [self.clock() if now is None else now, None, solo if callable(solo) else bool(solo),
-                               None if cells is None else frozenset(tuple(int(v) for v in k) for k in cells)]
+                               None if cells is None else frozenset(tuple(map(int, k)) for k in cells)]
 
     def ground(self, aid, now=None):
         """The graded first block is out: near jobs free, far tiles behind them for FAR_AFTER_S."""
@@ -139,24 +139,19 @@ class Gate:
                 del self.holds[aid]
             self.cv.notify_all()
 
-    def _near_end(self, h):
-        return h[1] if h[1] is not None else h[0] + GROUND_MAX_S
-
     def _state(self, kind, aid, now):
         """0: free; 1: before the ground; 2: a far tile behind the near jobs. Holds past their time are removed."""
         st = 0
         for a in list(self.holds):
             h = self.holds[a]
-            near_end = min(self._near_end(h), h[0] + GROUND_MAX_S)
-            if now >= near_end + FAR_AFTER_S:
+            phase = _ef.first_phase(st, h[0], h[1], now, kind == NEAR)
+            if phase is None:
                 del self.holds[a]
                 continue
-            if not ((aid is not None and aid == a) or (h[2]() if callable(h[2]) else h[2])):
-                continue
-            if h[1] is None and now < near_end:
-                st = 1
-            elif kind != NEAR and not st:
-                st = 2
+            # Expired holds do not query the player count. Every other anchor
+            # gets a fresh look, even if a preceding hold already blocks us.
+            if (aid is not None and aid == a) or (h[2]() if callable(h[2]) else h[2]):
+                st = phase
         return st
 
     def pending(self, aid=None, now=None):
@@ -175,20 +170,21 @@ class Gate:
             h = self.holds.get(aid)
             if h is None or h[3] is None or self._state(NEAR, aid, self.clock() if now is None else now) != 1:
                 return keys
-            return [k for k in keys if tuple(int(v) for v in k) in h[3]]
+            originals, cells = [], []
+            for k in keys:
+                originals.append(k)
+                cells.append(tuple(map(int, k)))
+            return [originals[i] for i in _ef.first_warm(list(h[3]), cells)]
 
     # -- the jobs -------------------------------------------------------------------------------------------------
     def _sample(self, now):
-        if self.sampled is not None and now - self.sampled < SAMPLE_S:
+        if not _ef.first_due(now, self.sampled):
             return
         self.sampled = now
         idle = self.idle()
-        if idle is None:
-            return
-        if idle >= IDLE_GROW:
-            self.bonus = min(self.bonus + int(idle + 0.25), max(1, int(self.threads())))
-        elif idle < IDLE_SHRINK and self.bonus:
-            self.bonus -= 1
+        if idle is not None:
+            bonus, cap = _ef.first_adjust(idle, self.bonus)
+            self.bonus = _ef.first_cap(bonus, int(self.threads())) if cap else bonus
 
     def try_enter(self, kind, aid=None, now=None):
         """A job's start: True and counted as running (leave(kind) at its end), or False (held: ask again)."""
@@ -199,19 +195,9 @@ class Gate:
         st = self._state(kind, aid, now) if self.holds else 0
         if st:
             self._sample(now)
-            n = max(1, int(self.threads()))
+            n = int(self.threads())
             run = self.running
-            if st == 1 and kind == NEAR:
-                # (near jobs alone are counted: far tiles that ran before the hold, the coarse cover's, take no slot)
-                ok = run[NEAR] < max(1, n - RESERVE) + self.bonus
-            elif st == 1:
-                ok = sum(run.values()) < max(1, n - RESERVE) + self.bonus and not self.waiting[NEAR]
-            else:
-                # (near jobs still asleep at the ground count too: a far tile woken first takes none of their threads)
-                ok = run[FAR] + run[COARSE] < max(1, n - 1 - run[NEAR] - self.waiting[NEAR]) + self.bonus
-            if not ok and kind == COARSE:
-                ok = run[COARSE] < COARSE_SLOTS     # (the cover's own slot: whatever else waits)
-            if not ok:
+            if not _ef.first_admit(st, kind, n, self.bonus, (run[NEAR], run[FAR], run[COARSE]), self.waiting[NEAR]):
                 return False
         self.running[kind] += 1
         return True
@@ -278,7 +264,7 @@ def wanted(provisional, purpose=None):
     """Does this anchor request begin a hold: a provisional first block (a graded one follows), and not a resync:
     after a server restart the game is paused until the near roads are in (srvrestart.lua, LOAD_S), nothing may
     hold them there."""
-    return bool(ON and provisional and purpose != "resync")
+    return _ef.first_wanted(ON, bool(provisional), purpose if isinstance(purpose, str) else None)
 
 
 def held(kind, aid_of=None, alive=None):

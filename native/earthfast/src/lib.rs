@@ -223,6 +223,7 @@ mod privacyregion;
 mod launchcrash;
 mod membudget;
 mod cpu_detection;
+mod firstground;
 mod cpu_split;
 mod memwatch;
 mod placedest;
@@ -7533,6 +7534,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // 257: membudget (budget.py / memwatch.py: the settings page's Max RAM, its tiers, sizes and watchdog; 254 before)
     membudget::py::register(m)?;
     cpu_detection::register(m)?;
+    firstground::register(m)?;
     cpu_split::register(m)?;
     memwatch::register(m)?;
     placedest::register(m)?;
