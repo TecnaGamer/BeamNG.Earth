@@ -61,7 +61,6 @@ A game mod's code (addonrun.mod_code: its own GE extensions and modules, whether
 hand-over to the mod, which unloads it before an update / turning off / removing and reloads the UI after, so a change
 applies without restarting the game (the game's own files a mod replaces still need a restart: said on the page).
 """
-import contextlib
 import functools
 import hashlib
 import json
@@ -152,6 +151,13 @@ def _apppaths():
         sys.path.append(root)
     import apppaths
     return apppaths
+
+
+def _actions():
+    import fast
+    fast.require(734, "companion actions")
+    fast.require_abi("ADDON_ACTIONS_ABI", 1, "companion actions")
+    return fast._ef
 
 
 # --- the registry -----------------------------------------------------------------------------------------------
@@ -773,142 +779,24 @@ class Addons:
 
     def _start(self, e, progress=None):
         """Start entry e's installed file, the player asked first when it needs that. Raises AddonError / RuntimeError."""
-        since = self._forgets(e)            # (before the look at its files)
-        why = self._find_source(e)
-        if why:
-            raise AddonError(why)
-        st = self.runner.installed(e["id"])
-        if st and self._blocked(e["id"]) == NO_PERMISSION:
-            self._ask(e, st["file"], progress, since)
-        self.runner.start(e["id"], *self.run_args(e))
+        _actions().companion_start_checked(self, e, progress, sys.modules[__name__])
 
     def install_companion(self, aid, consent=False, progress=None, offer=None):
         """Install / update a companion: its release's Python file into <data>/addons/<id>/ (a running copy is
         stopped first and started again after). A Remove pressed meanwhile ends it, with nothing put in place.
         Returns None (no hand-over to the mod). Raises AddonError."""
-        e = self.entry(aid)
-        if e["run"] is None:
-            raise AddonError("this program is not installed from here yet: see its page")
-        if not consent:
-            raise AddonError("the add-on's notice was not agreed to")
-        with self.lock:
-            if aid in self._busy:
-                raise AddonError("already downloading")
-            self._busy.add(aid)
-        try:
-            with self.runner.starting:          # (before GitHub is read; a Remove comes before all of this, or after)
-                e = self.entry(aid)             # (still on the list: forget)
-                since, removes = self._forgets(e), self.runner.removes(aid)
-            rels, _, _ = self._releases(e, fresh=True)
-            best = offered(e, rels)
-            if best is None:
-                raise AddonError("no release with the add-on's file was found")
-            self._approved(best, offer)
-            a = best["asset"]
-            if not addonrun._SAFE.fullmatch(a["name"]):
-                raise AddonError(f"not a Python file: {a['name']}")
-            if a["size"] > DL_MAX:
-                raise AddonError("the file is too large")
-            if self._game_folder_file(a):
-                raise AddonError("its file is in the game's user folder: move it elsewhere")
-            inst = self.runner.installed(aid)
-            if inst and inst.get("sha256") == a["sha256"] and self._own_source(e, inst):
-                raise AddonError("already up to date")
-            if e["added"]:
-                self._ask(e, a["name"], progress, since)
-            d = self.runner.dir(aid)
-            part = os.path.join(d, a["name"] + PART)
-            try:
-                if self.runner.removes(aid) != removes:
-                    raise AddonError(REMOVED)
-                os.makedirs(d, exist_ok=True)
-                self._fetch(a, part, progress)
-                with self.runner.starting:          # (a Remove comes before all of this, or after it)
-                    if self.runner.removes(aid) != removes:
-                        raise AddonError(REMOVED)
-                    was = self.runner.running(aid)
-                    self.runner.stop(aid)
-                    if inst and inst["file"] != a["name"]:
-                        _remove(os.path.join(d, inst["file"]))
-                    os.replace(part, os.path.join(d, a["name"]))
-                    self.runner.save_state(aid, file=a["name"], tag=best["tag"], sha256=a["sha256"],
-                                           local=bool(best.get("local")), source=self._record(e, a["sha256"]))
-            except (AddonError, OSError) as err:
-                if self.runner.removes(aid) == removes:
-                    raise
-                _remove(part)                       # (what was made since the Remove goes too; a folder with data stays)
-                with contextlib.suppress(OSError):
-                    os.rmdir(d)
-                raise AddonError(REMOVED) from err
-            log.info("add-ons: %s %s %s (%s, %d bytes, sha256 %s) in %s", "update" if inst else "install", aid,
-                     best["tag"], a["name"], a["size"], a["sha256"][:12], d)
-            if was:
-                args = self.run_args(e)
-                with self.runner.starting:
-                    if self.runner.removes(aid) != removes:
-                        raise AddonError(REMOVED)
-                    try:
-                        self.runner.start(aid, *args)
-                    except RuntimeError as err:
-                        raise AddonError(f"installed, but it did not start: {err}") from err
-            return None
-        finally:
-            with self.lock:
-                self._busy.discard(aid)
+        _actions().companion_install(self, aid, consent, progress, offer, sys.modules[__name__],
+                                     addonrun._SAFE.fullmatch)
 
     def run_op(self, aid, op, progress=None):
         """A companion's Start / Stop / Remove / autostart on / off. Raises AddonError. progress: _ask's."""
-        e = self.entry(aid)
-        if e["kind"] != "companion":
-            raise AddonError("not a program beside the game")
-        try:
-            if op == "start":
-                self._start(e, progress)
-            elif op == "stop":
-                self.runner.stop(aid)
-            elif op == "uninstall":
-                with self.runner.starting:
-                    self.runner.end_installs(aid)   # (whatever comes next: an update under way is over)
-                    self.runner.stop(aid)
-                    try:                            # (its permission goes with it: installed again, it is asked again)
-                        self._take_back(e)          # (first: when that cannot be saved, the files stay for a new try)
-                    except OSError as err:
-                        raise AddonError(f"stopped, but not removed: its permission to run could not be taken back "
-                                         f"({err}). Press Remove again when the disk has space and can be written") from err
-                    self.runner.remove(aid)
-                log.info("add-ons: %s removed", aid)
-            elif op in ("autostart_on", "autostart_off"):
-                if not self.runner.installed(aid):
-                    raise AddonError("not installed")
-                self.runner.save_state(aid, autostart=op == "autostart_on")
-            else:
-                raise AddonError("unknown action")
-        except AddonError:
-            raise
-        except RuntimeError as err:
-            raise AddonError(str(err)) from err
+        _actions().companion_action(self, aid, op, progress, sys.modules[__name__])
 
     def autostart(self):
         """The companions set to start with BeamNG.Earth, started (the server's start, in a thread of its own: the
         online list is read first, and a program without the player's permission is asked about). Those that need no
         question first; a No turns that one's autostart off. With none set to, nothing is read from the network."""
-        try:
-            ids = os.listdir(self.data)
-        except OSError:
-            ids = []
-        if not any((self.runner.state(i) or {}).get("autostart") is True for i in ids):
-            return
-        self.refresh_registry()
-        self.entries = self._merge(self.bundled)
-        due = [e for e in self.entries
-               if e["kind"] == "companion" and (self.runner.state(e["id"]) or {}).get("autostart") is True]
-        for e in sorted(due, key=lambda e: e["added"] and not self._allowed(e["repo"])):
-            try:
-                self._start(e)
-            except RuntimeError as err:
-                if getattr(err, "answer", None) == "no":
-                    self.runner.save_state(e["id"], autostart=False)
-                log.warning("add-ons: %s did not start: %s", e["id"], err)
+        _actions().companion_autostart(self, sys.modules[__name__])
 
     # --- options ---
     def options_of(self, e):

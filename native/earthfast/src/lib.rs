@@ -363,6 +363,7 @@ mod quality;
 // Source and packaged launcher, add-ons, radio and graphics settings.
 mod addon_registry;
 mod launchlocation;
+mod addon_actions;
 mod launchprofile;
 mod radio_controls;
 mod radio_directory;
@@ -7667,6 +7668,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // Source and packaged launcher, add-ons, radio and graphics settings.
     addon_registry::register(m)?;
     launchlocation::register(m)?;
+    addon_actions::register(m)?;
     launchprofile::register(m)?;
     radio_controls::register(m)?;
     radio_directory::register(m)?;
