@@ -756,6 +756,20 @@ L.YIELD_STAY_S = 20
 L.YIELD_CLEAR_BACK_M = 8
 L.YIELD_CLEAR_AHEAD_M = 20
 L.YIELD_STRAIGHT_DEG = 20
+L.YIELD_PASS_S = 6            -- held up in the outer lane it may pass again after this
+-- Pure: lane i without a slower car it would soon stand on the brakes behind (braked for at YIELD_ROOM_MS2)? A car at
+-- 122 km/h let one by into the lane of one at 52, and crawled there: that one is passed first.
+L.YIELD_ROOM_MS2 = 1.5
+function L.roomAhead(f, others, i, myV)
+  for _, o in ipairs(others) do
+    local closing = (myV or 0) - (o.v or 0)
+    if not o.parked and closing > 0 and o.ahead > 0 and math.abs(o.lat - L.center(f, i)) < f.w * 0.5
+        and o.ahead < L.YIELD_CLEAR_AHEAD_M + closing * closing / (2 * L.YIELD_ROOM_MS2) then
+      return false
+    end
+  end
+  return true
+end
 -- Pure: the player behind in lane i (by the lane nearest it, not within a tolerance), going our way, and lane i not the
 -- outer lane (the user, 2026-12-12: flashing from the right lane, cars moved over into his lane in front of him; a car
 -- yields only to one coming up in the inner lane(s)) -> the player | nil

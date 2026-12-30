@@ -317,6 +317,33 @@ for _, cmd in ipairs(cmds[7] or {}) do if cmd:find('pcall%(thrusters%.applyVeloc
 local lv = launched and tonumber(launched:match('_d%*([%d%.]+)'))
 check('respawned reckless launched to the limit +15 %', lv and math.abs(lv * 3.6 - 103.5) < 0.2, launched)
 check('the launch spread over 0.5 s, not the one-frame push', launched and launched:find('applyVelocity,_d%*[%d%.]+,0%.50%)') ~= nil, launched)
+-- a mod car respawned: launched as well (its wrapper pushes it to 50 km/h and helps it on from there), once
+do
+  local function pushes(id)
+    local n = 0
+    for _, cmd in ipairs(cmds[id] or {}) do if cmd:find('pcall%(thrusters%.applyVelocity,_d') then n = n + 1 end end
+    return n
+  end
+  local was, wasMax = st.modCars, st.modCarsMax
+  st.modCars, st.modCarsMax = true, 1
+  for _, speed in ipairs({ 0, 13 }) do
+    car(77, 'b', 'c', 250, 0)
+    traffic[77].tracking.alignment = 1
+    M.getModCars().ids[77] = { model = 'talent' }
+    M.onUpdate(0.6) M.onUpdate(0.6)
+    traffic[77].respawnCount = 1
+    cmds[77] = {}
+    traffic[77].state = 'active'
+    traffic[77].speed = speed
+    for _ = 1, 4 do M.onUpdate(0.6) end
+    if speed == 0 then check('respawned mod car: launched', pushes(77) == 1, pushes(77))
+    else check('... not again over a push it has had', pushes(77) == 0, pushes(77)) end
+    check('... still a mod car', M.getModCars().ids[77] ~= nil)
+    M.getModCars().ids[77], traffic[77] = nil, nil
+    M.onUpdate(0.6)
+  end
+  st.modCars, st.modCarsMax = was, wasMax
+end
 -- near a junction (b has 3 links): not pushed at all (a red light, a stop line, a blocked crossing are not looked at)
 car(8, 'a', 'b', 195, 0)
 traffic[8].tracking.alignment = 1
@@ -634,7 +661,7 @@ check('... nor when he is on another road beside it', tpArgs == nil)
 traffic[46], traffic[99] = nil, pl99
 camPos, camFwd = cp46, cf46
 for i = #teleported, 1, -1 do if teleported[i] == 46 then table.remove(teleported, i) end end
--- (2026-12-10, M-30) a mod car (never launched) put back 20 m ahead of a reckless AI car doing 115 km/h: put back
+-- (2026-12-10, M-30) a mod car (launched softly) put back 20 m ahead of a reckless AI car doing 115 km/h: put back
 -- again, farther (anyCar: every car behind counts); an ordinary car there is launched instead (above), not put back
 car(47, 'b', 'c', 360, 2)
 traffic[47].tracking.alignment = 1
@@ -2264,7 +2291,8 @@ do
   local s87 = lastLaneShift(87)
   check('flashed at: moves over to the right lane, signalling', s87 and math.abs(s87 - 3.5) < 0.01
     and sentCmd(87, 'set_right_signal%(true%)'), s87)
-  check('flashed at: stays right a while', M.getCars()[87].laneCd - M.getClock() > 15)
+  local cd87 = M.getCars()[87].laneCd - M.getClock()
+  check('flashed at: stays right a while, but may pass again after 6 s', cd87 > 3 and cd87 <= 6, cd87)
   traffic[87], map.objects[87] = nil, nil
   -- flashed at with one in the right lane 5 m behind it: waits; that one 14 m back at its speed (the Passat, in game
   -- 2026-12-02): moves over in front of it, the flash still remembered 6 s on

@@ -129,9 +129,64 @@ check('gear, warm engine: loaded once with the launch wrapper', #ld == 3 and ld[
   and ld[2] == 'beamngEarth_trafficstyles_warmEngine' and ld[3] == 'beamngEarth_trafficstyles_topSpeed', #ld)
 check('gear: armed by each push with its time (0.5 at least)', #ar == 2 and ar[1] == 0.5 and ar[2] == 0.8)
 local ld2, ar2 = geared(MC.NO_LAUNCH)
-check('gear: a mod car too', #ld2 == 3 and #ar2 == 2)
+check('gear: a mod car too, and its push on', #ld2 == 4 and ld2[4] == 'beamngEarth_trafficstyles_modPush' and #ar2 == 2)
 local _, n0b = capped(MC.SOFT_LAUNCH, 0)
 check('gear: no push (cap 0), still nothing pushed', n0b == 0)
+
+-- the push on after it (modPush.lua): to the speed asked for, never over the push cap; and a post-crash brake's softer push
+do
+  local function asked(code, cap, x)
+    local got = 'none'
+    local env = setmetatable({ _tdsPushCap = cap, thrusters = { applyVelocity = function() end },
+      beamngEarth_trafficstyles_modPush = { start = function(ms, wait, ms2) got = { ms, wait, ms2 } end } }, { __index = _G })
+    assert(load(code, 'w', 't', env))()
+    env.thrusters.applyVelocity(setmetatable({ x = x or 24 }, V2))
+    return got
+  end
+  local a = asked(MC.NO_LAUNCH, nil)
+  check('mod car: on to the speed asked for after its push', a[1] == 24 and a[2] == 0.5 and a[3] == 4, a[1])
+  check('... no faster than the car ahead lets it', asked(MC.NO_LAUNCH, 20)[1] == 20)
+  check('... under a cap below its push, or asked for less: nothing more', asked(MC.NO_LAUNCH, 9)[1] == nil and asked(MC.NO_LAUNCH, nil, 10)[1] == nil)
+  check('a semi: softer', asked(MC.SEMI_LAUNCH, nil, 26)[1] == 26 and asked(MC.SEMI_LAUNCH, nil, 26)[3] == 2)
+  check('a stock car: only the push', asked(MC.SOFT_LAUNCH, nil) == 'none')
+  local dt
+  local env = setmetatable({ thrusters = { applyVelocity = function(_, d) dt = d end },
+    controller = { getControllersByType = function() return { {} } end } }, { __index = _G })
+  assert(load(MC.SOFT_LAUNCH, 'w', 't', env))()
+  env.thrusters.applyVelocity(setmetatable({ x = 40 }, V2), 0.5)
+  check('a post-crash brake: 40 m/s over 2 s, not half a second', dt == 2, dt)
+  env.controller = { getControllersByType = function() return {} end }
+  env.thrusters.applyVelocity(setmetatable({ x = 40 }, V2), 0.5)
+  check('... none: half a second', dt == 0.5, dt)
+
+  package.path = (((arg and arg[0]) or ''):match('^(.*)[/\\]') or '.') .. '/../beamng_earth/lua/vehicle/extensions/?.lua;' .. package.path
+  local MP = require('beamngEarth/trafficstyles/modPush')
+  local e = { throttle = 0.5, brake = 0, parkingbrake = 0, gearIndex = 2, rpm = 3000, maxrpm = 6000 }
+  check('push on: on the throttle, in gear, within its revs', MP.more(14, 24, e) and not MP.more(24, 24, e))
+  local function with(k, x) local c = {} for a1, b1 in pairs(e) do c[a1] = b1 end c[k] = x return MP.more(14, 24, c) end
+  check('... not braking, off the throttle, in neutral or at its revs', not with('brake', 0.2) and not with('throttle', 0)
+    and not with('gearIndex', 0) and not with('rpm', 5500) and not with('parkingbrake', 1))
+  local U = {} U.__index = U
+  U.__mul = function(q, k) return setmetatable({ x = q.x * k, y = q.y * k }, U) end
+  function U:dot(o) return self.x * o.x + self.y * o.y end
+  local function vec2(x, y) return setmetatable({ x = x, y = y }, U) end
+  local dir, vel, pushes = vec2(1, 0), vec2(14, 0), {}
+  obj = { getDirectionVector = function() return dir end, getVelocity = function() return vel end }
+  electrics = { values = e }
+  thrusters = { getAccelDt = function() return 0 end, applyAccel = function(d) pushes[#pushes + 1] = d.x end }
+  MP.start(24, 0.5, 4)
+  MP.updateGFX(0.3) MP.updateGFX(0.3)
+  check('waits for the first push', #pushes == 0)
+  MP.updateGFX(0.02)
+  check('then on at 4 m/s2', pushes[1] == 4)
+  vel = vec2(24, 0) MP.updateGFX(0.02)
+  check('done at the speed asked for', not MP.going() and #pushes == 1)
+  vel = vec2(14, 0) MP.start(24, 0, 4) MP.updateGFX(0.02)
+  dir = vec2(0.9, 0.43) MP.updateGFX(0.02)
+  check('done once it turns', not MP.going())
+  MP.start(nil) check('nothing asked for: nothing', not MP.going())
+  obj, electrics, thrusters = nil, nil, nil
+end
 
 -- BeamNG.Earth's adaptive traffic: the same share of the most
 check('adaptive: no status, the window\'s most', MC.adaptiveMax(3, nil, 10) == 3)
@@ -190,7 +245,7 @@ do
   check('next kind', MC.nextKind(0, 3, 0, 2, r0) == 'semi' and MC.nextKind(0, 3, 1, 2, r0) == 'car' and MC.nextKind(3, 3, 1, 2, r0) == 'semi'
     and MC.nextKind(2, 3, 2, 2, r0) == 'car' and MC.nextKind(3, 3, 2, 2, r0) == nil and MC.nextKind(0, 0, 0, 2, r0) == 'semi'
     and MC.nextKind(0, 3, 0, 0, r0) == 'car')
-  check('push: a semi to 80, a mod car to 50, their code', MC.pushMax({ semi = true }) == 22 and MC.pushMax({}) == 14 and MC.pushMax(true) == 14
+  check('push: a semi to 80, a mod car to 50, their code', MC.SEMI_PUSH_MS == 22 and MC.PUSH_MAX_MS == 14
     and MC.launchCode({ semi = true }) == MC.SEMI_LAUNCH and MC.launchCode({}) == MC.NO_LAUNCH and MC.launchCode(nil) == MC.SOFT_LAUNCH)
   local got
   local env = setmetatable({ thrusters = { applyVelocity = function(v, dt) got = { v.x, dt } end } }, { __index = _G })
