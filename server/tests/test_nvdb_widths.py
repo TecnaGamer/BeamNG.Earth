@@ -107,7 +107,7 @@ class SourceTest(unittest.TestCase):
             fetcher.get.side_effect = OSError("offline")
             src = nvdb_widths.Source(SimpleNamespace(cache_dir=cache, fetcher=fetcher))
             key = nvdb_widths.mapcells.CellKey(14, 8519, 4719)
-            with patch.object(fast, "_ef", SimpleNamespace(NvdbWidthIndex=Mock())):
+            with patch.object(fast._ef, "NvdbWidthIndex", Mock(), create=True):
                 for _ in range(2):
                     before = revisit.thread_faults()
                     self.assertEqual(src.widths(key, [[], []]), [None, None])
@@ -122,7 +122,7 @@ class SourceTest(unittest.TestCase):
             index = Mock()
             index.return_value.add_page.return_value = None
             key = nvdb_widths.mapcells.CellKey(14, 8519, 4719)
-            with patch.object(fast, "_ef", SimpleNamespace(NvdbWidthIndex=index)):
+            with patch.object(fast._ef, "NvdbWidthIndex", index, create=True):
                 for epoch, calls in ((5, 2), (5, 2), (6, 4), (5, 4)):
                     with patch.object(nvdb_widths, "EPOCH", epoch):
                         nvdb_widths.Source(SimpleNamespace(cache_dir=cache, fetcher=fetcher)).index(key)
