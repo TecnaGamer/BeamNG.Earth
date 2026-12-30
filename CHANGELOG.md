@@ -429,6 +429,12 @@ What changed in each release of BeamNG.Earth, newest first.
 - Traffic driver styles: traffic should no longer stop for guard rails and posts beside its lane, brake hard while the roads ahead are being rebuilt, or stop far ahead of you where the ground is not loaded yet (thanks yungdmize, #2470). Not yet checked in a game on this version.
 - Traffic driver styles: cars put back on ice should keep their starting speed instead of losing it to the wrong gear or their own traction control (thanks yungdmize, #2470). Not yet checked in a game on this version.
 - Traffic driver styles: parked cars should no longer stand in the driving lane of narrow roads with traffic stuck behind them (thanks yungdmize, #2470). Not yet checked in a game on this version.
+- Traffic driver styles: traffic cars should no longer turn round in the middle of a road for no reason, or back across it while being held. Not yet checked in a game on this version.
+- Traffic driver styles: traffic cars should no longer vanish in front of you when the traffic amount goes down, or be put back over and over at the edge of the loaded ground (a stutter each time). A reckless driver put back on a fast road should start at your speed. Not yet checked in a game on this version.
+- Traffic driver styles: traffic should no longer stop for guard rails and posts beside its lane, brake hard while the roads ahead are being rebuilt, or stop far ahead of you where the ground is not loaded yet. Not yet checked in a game on this version.
+- Traffic driver styles: cars put back on ice should keep their starting speed instead of losing it to the wrong gear or their own traction control. Not yet checked in a game on this version.
+- Traffic driver styles: modded cars should no longer start from standing when they are put back on the road, and cars with a post-crash brake should no longer brake to a stop right after being put back at speed. Not yet checked in a game on this version.
+- Traffic driver styles: parked cars should no longer stand in the driving lane of narrow roads with traffic stuck behind them. Not yet checked in a game on this version.
 
 ### Known issues
 (Found in test builds put together before the last corrections, without driving in a game; the last corrections may have changed some of them.)

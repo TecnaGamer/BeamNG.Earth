@@ -1114,7 +1114,6 @@ local function pushCapUpdate()
     local since = w.placedAt and clock - w.placedAt or 0
     if w.placedAt and since <= PUSHCAP_WATCH_S then
       local cap = pushCapFor(data, id, v, justRespawned, prevCap)
-      if modCars.ids[id] and cap and cap >= MC.pushMax(modCars.ids[id]) then cap = nil end   -- (its own cap does it)
       if (cap == nil) ~= (w.cap == nil) or (cap and math.abs(cap - w.cap) >= 1) then
         send(id, cap and string.format('_tdsPushCap = %.1f', cap) or '_tdsPushCap = false')
         if cap and st.log then
@@ -1751,7 +1750,8 @@ local function laneControl(id, v, c, tr, nodes, objs, leftHand, limit)
       local b = bendAhead(nodes, tr.pos, tr.n1, tr.n2, LN.moveLook(myV))
       if not (b and b <= LN.YIELD_STRAIGHT_DEG) then
         why = 'bend'
-      elseif not LN.laneClear(f, others, out, myV, LN.YIELD_CLEAR_BACK_M, LN.YIELD_CLEAR_AHEAD_M) then
+      elseif not LN.laneClear(f, others, out, myV, LN.YIELD_CLEAR_BACK_M, LN.YIELD_CLEAR_AHEAD_M)
+          or not LN.roomAhead(f, others, out, myV) then
         why = 'lane busy'
       elseif recentMoveNear(tr.pos, out) then
         why = 'a move there just now'
@@ -1769,7 +1769,7 @@ local function laneControl(id, v, c, tr, nodes, objs, leftHand, limit)
       c.moving = { from = f.idx, to = out, untilT = clock + LN.MOVE_S, at = clock, plan = LN.center(f, out), planAt = clock }
       c.keepCheck = { at = clock + LN.checkAfter(myV), from = f.idx, to = out, lat = f.lat, kind = 'pass' }
       c.keepNext = math.max(c.keepNext or 0, clock + LN.YIELD_STAY_S)
-      c.laneCd = math.max(c.laneCd or 0, clock + LN.YIELD_STAY_S)
+      c.laneCd = math.max(c.laneCd or 0, clock + LN.YIELD_PASS_S)
       c.heldSince, c.slowSince = nil, nil
       if st.log then pcall(LOG.note, id, 'yield', { from = f.idx, to = out, back = math.floor(-pl.ahead), sty = c.d.style, flashBy = cueBy }) end
       return
@@ -2044,7 +2044,8 @@ local function tryLaunch(id, v, c, nodes, wf, data)
     return clock > w.expires
   end
   if simTimeAuthority and simTimeAuthority.getPause and simTimeAuthority.getPause() then return false end
-  if modCars.ids[id] then return true end      -- (a mod car: Earth's push only, made soft in it: MC.NO_LAUNCH)
+  -- (a mod car: pushed to 50 km/h and helped on from there, MC.NO_LAUNCH; once, not again over a push it has had)
+  if modCars.ids[id] and (tonumber(v.speed) or 0) >= MC.PUSHED_MS then return true end
   local tr = v.tracking
   if not (tr and tr.n1 ~= '' and tr.pos) then return clock > w.expires end
   if math.abs(tonumber(tr.alignment) or 0) < S.LAUNCH_ALIGN or tr.isOnRoad == false then return true end
@@ -4769,6 +4770,7 @@ function M._modCarIn(id, e)
   -- invisible, driving on for a minute and more)
   local td = gt.getTrafficData and gt.getTrafficData()[id]
   if type(td) == 'table' then td.enableAutoPooling = false end
+  leftAt[id] = type(td) == 'table' and td.respawnCount or nil    -- (its first place counts as a respawn: launched there too)
   local tp = (gt.forceTeleport == guardedTeleport and origTeleport) or gt.forceTeleport   -- (not "seen": up in the sky)
   if tp then pcall(tp, id) end
   modCars.ids[id] = { model = e and e.model, config = e and e.config, semi = e and e.semi, tries = 0, checkAt = clock + MC.CHECK_S }
@@ -4779,6 +4781,9 @@ function M.onVehicleGroupSpawned(vehIds, groupId, name)
   if name ~= MC.GROUP then return end
   local e = modCars.spawning and modCars.spawning.entry
   modCars.spawning = nil
+  -- (the game's hint on how to switch vehicles, shown at every spawn: not for a traffic car)
+  local gh = rawget(_G, 'guihooks')
+  if gh and gh.trigger then pcall(gh.trigger, 'Message', { category = 'spawn', clear = true }) end
   local gt = rawget(_G, 'gameplay_traffic')
   for _, id in ipairs(vehIds or {}) do
     if not (st.on and (e and e.semi and st.hwSemis or st.modCars) and gt and gt.insertTraffic) then

@@ -282,6 +282,10 @@ check('crawl: one standing up there still blocks', L.laneClear(fs, { { ahead = 2
 do
   local g = L.frame('++', -1.75, 3.5)          -- the car in the left lane (1)
   local pl = function(lat, ahead, v) return { { player = true, lat = lat, ahead = ahead or -30, v = v or 30 } } end
+  local function ahead(d, v2, lat) return { { ahead = d, lat = lat or 1.75, v = v2 } } end
+  check('yield: not in right behind one much slower (122 behind 52 km/h, 60 m on)', not L.roomAhead(g, ahead(60, 14.4), 2, 33.9))
+  check('... with room for it, or one as fast, or one in the other lane: yes', L.roomAhead(g, ahead(200, 14.4), 2, 33.9)
+    and L.roomAhead(g, ahead(30, 34), 2, 33.9) and L.roomAhead(g, ahead(60, 14.4, -1.75), 2, 33.9))
   check('yield cue: player behind in the left lane', L.playerBehindIn(g, pl(-1.75), 1, 90, false) ~= nil)
   check('yield cue: player in the right lane, no', L.playerBehindIn(g, pl(1.75), 1, 90, false) == nil)
   check('yield cue: player 1 m over the line into the right lane, no', L.playerBehindIn(g, pl(1.0), 1, 90, false) == nil)
