@@ -29,6 +29,15 @@ class LinuxQuestionTest(unittest.TestCase):
         self.assertTrue(kde[6].startswith("a" * 86 + " ab-\ncd\n\udc80\\\\a&&_‹b>\n\n"))
         self.assertEqual(kde[-1], "")
 
+    def test_incomplete_utf32_is_refused(self):
+        kernel = apppaths.launcher_kernel("APP_LINUX_QUESTION_ABI", "Linux permission prompt", version=2)
+        for bad in (b"a", b"a\0\0\0b"):
+            with self.subTest(bad=bad):
+                with self.assertRaisesRegex(ValueError, "incomplete UTF-32"):
+                    kernel.app_question_text(bad)
+                with self.assertRaisesRegex(ValueError, "incomplete UTF-32"):
+                    kernel.app_linux_question("T", bad, "75", False, [])
+
     def test_no_window_or_timer(self):
         for env in ({}, {"DISPLAY": "x", "GAMESCOPE_WAYLAND_DISPLAY": "1"}):
             self.assertEqual(self.commands(env, "question", lambda name: name), ([], ["timeout"]))
