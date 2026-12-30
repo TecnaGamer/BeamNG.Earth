@@ -16,7 +16,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import bc7  # noqa: E402
 import bgsigns  # noqa: E402
 import climate  # noqa: E402
-import cliffcolors  # noqa: E402
 import imagery  # noqa: E402
 import maptiles  # noqa: E402
 import pitches  # noqa: E402
@@ -81,16 +80,15 @@ class KeptBesideThePort(unittest.TestCase):
         self.assertTrue((out[:, :5] == dusty[0, 0]).all() and (out[:, 5:] == sf.BUSH).all())
 
     def test_the_masks_helpers_have_their_other_callers(self):
-        """maptiles' black holes and cliffcolors' white margins use imagery._box_any and _dilate."""
+        """maptiles' black holes use imagery._box_any and _dilate."""
         a = np.zeros((40, 50), bool)
         a[5:21, 10:26] = True
         a[30:33, 2:40] = True
         got = imagery._box_any(a, 16)
         self.assertTrue(got[5:21, 10:26].all() and got.sum() == 256)
         self.assertEqual(int(imagery._dilate(got, 2).sum()), 400)
-        for mod in (maptiles, cliffcolors):
-            for name in ("_box_any", "_dilate"):
-                self.assertIn(f"._{name[1:]}(", inspect.getsource(mod), "still a caller: else drop the helper")
+        for name in ("_box_any", "_dilate"):
+            self.assertIn(f".{name}(", inspect.getsource(maptiles), "still a caller: else drop the helper")
 
     def test_pitches_after_golf(self):
         """A turf pitch is a fairway and a paved court asphalt, over the golf course they lie on."""

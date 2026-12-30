@@ -175,6 +175,8 @@ def cells_for_bbox(lat0, lon0, lat1, lon1, z=ZOOM, max_cells=4096):
     clamped to MAX_LAT; a box entirely beyond it has no cells. Raises ValueError for more than
     max_cells cells."""
     n = 1 << z
+    if lat0 != lat0 or lat1 != lat1:        # (an unknown latitude, NaN: that side open, not the pole's row)
+        lat0, lat1 = -90.0 if lat0 != lat0 else lat0, 90.0 if lat1 != lat1 else lat1
     ix0, ix1, iy0, iy1 = _coverage().mapcells_box(lat0, lon0, lat1, lon1, z)
     if iy1 < iy0:
         return []
