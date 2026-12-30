@@ -290,7 +290,14 @@ impl Prepared<'_> {
     }
 
     pub fn regional(&self) -> regional::Decision {
-        regional::resolve(&self.regional_rows(), || Ok(Vec::new()))
+        let rows = self.regional_rows();
+        let vote = regional::resolve(&rows, || Ok(Vec::new()));
+        let us = self.locations.iter().filter(|l| l.state.is_some()).count();
+        if 2 * us > rows.len() {
+            vote.in_us(&rows)
+        } else {
+            vote
+        }
     }
 
     /// A single feature view can serve several spec selections without

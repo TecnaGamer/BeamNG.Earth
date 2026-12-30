@@ -190,6 +190,7 @@ native/world-server/src/terrain/roads/dimensions.rs server/roads.py:laned_parkin
 native/world-server/src/terrain/roads/europe.rs server/europeinfra.py:KITS 6d071fca67e3
 native/world-server/src/terrain/roads/europe.rs server/europewalks.py:country_for c28fd0f2ad03
 native/world-server/src/terrain/roads/europe.rs server/europewalks.py:enabled d4ace595cabc
+native/world-server/src/terrain/roads/layer.rs server/roads.py:_mostly_us 388a0ff411c6
 native/world-server/src/terrain/roads/levels.rs server/roads.py:MIN_PART 662c1b4f9559
 native/world-server/src/terrain/roads/levels.rs server/roads.py:PASSAGE_M a807f7ad6869
 native/world-server/src/terrain/roads/measured.rs server/europewalks.py:finish_width 634d09c1a1e1
@@ -235,6 +236,14 @@ native/world-server/src/terrain/roads/policy.rs server/roads.py:_arterial 25cf8c
 native/world-server/src/terrain/roads/policy.rs server/roads.py:has_sidewalks 05c69efeb0d3
 native/world-server/src/terrain/roads/policy.rs server/roads.py:limited_access 9bd9506b7092
 native/world-server/src/terrain/roads/preview.rs server/l0roads.py:corridors dbfad1dc2506
+native/world-server/src/terrain/roads/regional.rs server/roads.py:REGIONAL_MIN_M a414050c880f
+native/world-server/src/terrain/roads/regional.rs server/roads.py:REGIONAL_MIN_ROADS 5ec27bc6d91d
+native/world-server/src/terrain/roads/regional.rs server/roads.py:REGIONAL_POOL_MIN_M 03458722309a
+native/world-server/src/terrain/roads/regional.rs server/roads.py:REGIONAL_SAMPLE_CLASSES e644c5cd7222
+native/world-server/src/terrain/roads/regional.rs server/roads.py:REGIONAL_SHARE 19938363b087
+native/world-server/src/terrain/roads/regional.rs server/roads.py:REGIONAL_US_TAGGED 3c5011ef9bc4
+native/world-server/src/terrain/roads/regional.rs server/roads.py:_regional_unpaved_made e86c2db58d9a
+native/world-server/src/terrain/roads/regional.rs server/roads.py:regional_unpaved ae1468f8bc1d
 native/world-server/src/terrain/roads/specs.rs server/roads.py:SE_GRAVEL_CLASSES 447772c63633
 native/world-server/src/terrain/roads/specs.rs server/roads.py:SE_NO_STRIPS 63719f1dab19
 native/world-server/src/terrain/roads/surfaces.rs server/roads.py:REGIONAL_CLASSES 24f0f5d18dac
