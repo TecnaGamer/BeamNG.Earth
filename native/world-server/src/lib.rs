@@ -4,6 +4,7 @@ pub mod cpu_detection;
 pub mod cpu_split;
 pub mod geodesy;
 pub mod gravity;
+pub mod highway_routes;
 pub mod host;
 pub mod membudget;
 pub mod placement;
