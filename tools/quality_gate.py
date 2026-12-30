@@ -38,6 +38,8 @@ MODULES = (
     "test_external_env", "test_addon_archive", "test_addonrun",
     "test_far_collect",
     "test_native_stress", "test_native_road_widths",
+    "test_native_stress",
+    "test_skirt_uv",
     "test_bridge_level_spans",
     "test_texture_gutter",
     "test_linux_question",

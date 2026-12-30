@@ -29,6 +29,8 @@ pub mod roads;
 #[path = "../../earthfast/src/farhorizon/sight.rs"]
 pub mod sight;
 pub mod slope;
+#[path = "../../earthfast/src/skirtuv/core.rs"]
+pub mod skirtuv;
 pub mod surface;
 #[path = "../../earthfast/src/farpvs/prepare/core.rs"]
 pub mod visibility;
