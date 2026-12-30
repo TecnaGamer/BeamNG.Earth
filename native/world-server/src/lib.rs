@@ -5,6 +5,7 @@ pub mod cpu_split;
 pub mod geodesy;
 pub mod gravity;
 pub mod host;
+pub mod guide_mesh;
 pub mod membudget;
 pub mod placement;
 pub mod rebase;

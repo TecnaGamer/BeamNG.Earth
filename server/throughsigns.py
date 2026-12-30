@@ -340,19 +340,7 @@ def place(frame, objects, pavements, box, elev, chunks=(), mph=True, allow_outsi
 class Mesh(signs.Mesh):
     def bar(self, a, b, radius=.06):
         """A six-sided metal tube for diagonal lattice braces."""
-        a, b = np.asarray(a, float), np.asarray(b, float)
-        axis = b-a
-        norm = dnp.norm(axis)
-        if norm < 1e-6:
-            return
-        axis /= norm
-        up = np.array([0., 0., 1.]) if abs(axis[2]) < .9 else np.array([1., 0., 0.])
-        u = np.cross(axis, up)
-        u /= dnp.norm(u)
-        v = np.cross(axis, u)
-        ring = [radius*(u*dmath.cos(t)+v*dmath.sin(t)) for t in np.linspace(0, 2*math.pi, 7)]
-        for p, q in zip(ring[:-1], ring[1:]):
-            self.quad([a+p, a+q, b+q, b+p], 2)
+        self._append(signs._mesh_native().guide_bar(self._placement(), a, b, radius))
 
     def up_arrow(self, y, bottom):
         self.rectangle(.16, bottom, .65, .081, 1, y)
@@ -368,18 +356,7 @@ class Mesh(signs.Mesh):
         top = bottom+max(p['height'] for p in sign['panels'])
         beam = top-.55
         left, right = sign['poles']
-        for y, base in zip(sign['poles'], sign['bases']):
-            self.box((-.85,y-.18,base-self.centre[2]-.15),(-.49,y+.18,beam+.4),2)
-        for x in (-.55, -1.15):
-            for z in (beam-.4, beam+.4):
-                self.bar((x,left,z),(x,right,z),.09)
-        stations = np.linspace(left, right, max(2, int(math.ceil((right-left)/1.8))+1))
-        for a, b in zip(stations[:-1], stations[1:]):
-            for x in (-.55, -1.15):
-                self.bar((x,a,beam-.4),(x,b,beam+.4))
-                self.bar((x,a,beam+.4),(x,b,beam-.4))
-            self.bar((-.55,a,beam+.4),(-1.15,a,beam+.4))
-        self.bar((-.55,right,beam+.4),(-1.15,right,beam+.4))
+        self._append(signs._mesh_native().guide_gantry(self._placement(), (left, right), sign['bases'], beam))
 
         anchor = self.centre.copy()
         for panel in sign['panels']:
