@@ -11,6 +11,7 @@ import argparse
 import json
 from pathlib import Path
 
+import npyfirst  # noqa: F401  (npyguard before numpy)
 import build_french_houses as fr
 import numpy as np
 from PIL import Image
