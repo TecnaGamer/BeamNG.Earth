@@ -128,6 +128,7 @@ mod roadshape;
 mod shore;
 mod shorepoints;
 mod lowroads;
+mod searaster;
 mod photofill;
 mod pitches;
 mod ambience;
@@ -6757,6 +6758,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     lowroads::register(m)?;
     m.add_function(wrap_pyfunction!(shore::shore_steps, m)?)?;
     m.add_function(wrap_pyfunction!(shore::carve_segments, m)?)?;
+    searaster::register(m)?;
     m.add_function(wrap_pyfunction!(vegmask::mask_polys, m)?)?;
     riverlines::register(m)?;
     m.add_function(wrap_pyfunction!(ambience::audio_nodes, m)?)?;
