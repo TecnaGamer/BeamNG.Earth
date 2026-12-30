@@ -1,7 +1,7 @@
 //! Bounded anchor and follow terrain jobs. The host owns the reservation until it processes
 //! the completion, even if a disconnect cancels a queued build.
 use super::{
-    first::{Completion, First, Worker},
+    first::{free, Completion, First, Worker},
     revision::Session,
 };
 use crate::{
@@ -254,7 +254,7 @@ impl Pool {
 
     /// Avoid blocking the socket loop while a worker updates the window.
     pub fn expire_window(&self) {
-        if let Some(mut window) = self.reuse.get().and_then(|w| w.try_lock().ok()) {
+        if let Some(mut window) = self.reuse.get().and_then(free) {
             window.expire(self.clock.0 + self.clock.1.elapsed().as_secs_f64());
         }
     }
@@ -460,6 +460,23 @@ mod tests {
         );
         pool.shutdown();
         assert!(other.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn a_panic_does_not_take_the_window_from_the_session() {
+        let window = Mutex::<Reuse>::default();
+        let held = window.lock().unwrap();
+        assert!(free(&window).is_none());
+        drop(held);
+        thread::scope(|s| {
+            let bug = s.spawn(|| {
+                let _held = window.lock().unwrap();
+                panic!("on purpose");
+            });
+            assert!(bug.join().is_err());
+        });
+        assert!(window.is_poisoned());
+        assert!(free(&window).is_some());
     }
 
     #[test]

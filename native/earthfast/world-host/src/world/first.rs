@@ -21,8 +21,18 @@ use std::{
     collections::HashMap,
     io,
     panic::{catch_unwind, AssertUnwindSafe},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, MutexGuard, TryLockError},
 };
+
+/// The window, unless another worker has it. A build that ended in a panic has
+/// taken its contents out, so it is empty then, and good again.
+pub(super) fn free(window: &Mutex<Reuse>) -> Option<MutexGuard<'_, Reuse>> {
+    match window.try_lock() {
+        Ok(window) => Some(window),
+        Err(TryLockError::Poisoned(e)) => Some(e.into_inner()),
+        Err(TryLockError::WouldBlock) => None,
+    }
+}
 
 enum Target {
     Anchor(Sequence, Plan),
@@ -238,7 +248,7 @@ impl First {
                         .map_err(Error::Elevation)?;
                     (block, Some(indices))
                 } else {
-                    let block = match reuse.and_then(|slot| slot.try_lock().ok()) {
+                    let block = match reuse.and_then(free) {
                         Some(mut window) => cache.sliding_block(
                             &self.anchor,
                             self.target.center(),

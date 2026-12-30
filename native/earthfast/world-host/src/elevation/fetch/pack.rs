@@ -5,6 +5,9 @@ use crate::elevation::mirror::Key;
 
 /// The deepest zoom that the packs of Mapterhorn hold.
 pub(super) const MAX_ZOOM: u32 = 12;
+/// Bytes of a pack, and of its tiles as files: 64 tiles of 512 x 512 x 3 bytes
+/// are 48 MiB without compression.
+pub(super) const LIMIT: usize = 64 << 20;
 
 /// Zoom of the tiles, and x and y of the pack at `side` zooms above it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -47,6 +50,11 @@ impl Pack {
         let (own, k, tiles) = parse(data)?;
         if (own, k) != (self, side(self.zoom)) {
             return Err("another pack than the one asked for");
+        }
+        // Equal tiles share their bytes in a pack, but each is a file here: a
+        // small pack must not become gigabytes.
+        if tiles.iter().map(|tile| tile.len()).sum::<usize>() > LIMIT {
+            return Err("more tiles than a pack can hold");
         }
         Ok(self.tiles().zip(tiles).collect())
     }
@@ -294,6 +302,33 @@ mod tests {
         // The right place with another pack size.
         assert!(pack.read(&made::sized(pack, 2, tile)).is_err());
         assert!(at(12, 2313, 1582).read(&hex(SMALL)).is_err());
+    }
+
+    /// A pack whose 64 tiles are all the same bytes, as tools/build_mt_packs.py
+    /// writes the sea.
+    fn shared(pack: Pack, len: usize) -> Vec<u8> {
+        let mut data = made::pack(pack, |i| (i == 0).then_some(&[7; 9][..]));
+        data.truncate(16 + 8 * 64);
+        for row in data[16..].chunks_mut(8) {
+            row[..4].fill(0);
+            row[4..].copy_from_slice(&(len as u32).to_le_bytes());
+        }
+        data.resize(data.len() + len, 7);
+        data
+    }
+
+    #[test]
+    fn equal_tiles_share_their_bytes_up_to_the_limit() {
+        let pack = at(10, 72, 49);
+        let sea = shared(pack, 5000);
+        let tiles = pack.read(&sea).unwrap();
+        assert_eq!(tiles.len(), 64);
+        assert!(tiles.iter().all(|(_, tile)| *tile == [7; 5000]));
+        // 1 MiB each is the limit.
+        assert!(pack.read(&shared(pack, LIMIT / 64)).is_ok());
+        let large = shared(pack, LIMIT / 64 + 1);
+        assert!(parse(&large).is_ok(), "as in Python");
+        assert_eq!(pack.read(&large), Err("more tiles than a pack can hold"));
     }
 
     #[test]
