@@ -72,6 +72,7 @@ NO_OUTPUT = {
     "BNGE_MT_START_LIST": "the run's snapshot of Mapterhorn's file list (which copy of the file on disk, as unkeyed as "
                           "that file)",
     "BNGE_DEM_MIRROR_ZSTD": "the decoded tiles' on-disk packing (lossless)",
+    "BNGE_SHAREDMEM": "one copy of a decoded tile in memory for all processes, or one each: the same bytes",
     "BNGE_MIRROR_AUTO_PRUNE": "the map-data mirror's background pruner started or not (tq1660; tools/run_tests.py sets "
                               "0): which files stay on disk, never what a read returns",
     "BNGE_DEM_SINGLE_FLIGHT": "one download per tile on the machine (scheduling)",
@@ -223,6 +224,7 @@ ENV_INVENTORY = {
     "BNGE_MAPDATA_MB": (ROUTE, "budget: decoded map-data layers MB kept per process (memory)"),
     "BNGE_DEM_MIRROR_MB": (ROUTE, "dem: the decoded tiles' disk budget"),
     "BNGE_DEM_MIRROR_ZSTD": (ROUTE, "dem: the decoded tiles' on-disk packing (lossless)"),
+    "BNGE_SHAREDMEM": (ROUTE, "sharedmem: one copy of a decoded tile for all processes, or one each"),
     "BNGE_DEM_STATS": (ROUTE, "blockworker: DEM statistics in the log"),
     "BNGE_DUCKDB_THREADS": (ROUTE, "overture: DuckDB's threads per query"),
     "BNGE_EMERGENCY_TRIM": (ROUTE, "earthd: memory trimmed at an emergency"),
@@ -451,7 +453,7 @@ NEW_ROUTE = frozenset({"BNGE_LIVE_LATE", "BNGE_LATE_PROCS", "BNGE_ROAD_SLOTS", "
                        "BNGE_JOBTRACE_RUN", "BNGE_SHORT_CLIMB", "BNGE_MAPDATA_MB", "BNGE_DEM_LEDGER_KEY",
                        "BNGE_LOCKS_LOCAL", "BNGE_XPROC_LOCAL", "BNGE_XPROC_ROOT", "BNGE_XPROC_WAITS",
                        "BNGE_DEC_STATS", "BNGE_CACHE_WALK_BACKGROUND", "BNGE_PAGES_SESSION", "BNGE_GPU_OWNER",
-                       "BNGE_RANGE_MAP", "BNGE_SHADER_STAMP"})
+                       "BNGE_RANGE_MAP", "BNGE_SHADER_STAMP", "BNGE_SHAREDMEM"})
 # 1.11.0's _ENV_IGNORED (v1.11.0-beta, a335e9730), frozen: the rest of the set must stay exactly this.
 A335_IGNORED = frozenset({
     "BNGE_AHEAD_BATCH", "BNGE_BAKE_FETCH", "BNGE_BLOCKCACHE", "BNGE_BLOCKCACHE_MB", "BNGE_BLOCK_NOTE_LOG", "BNGE_BUDGET",
