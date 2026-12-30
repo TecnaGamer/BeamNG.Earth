@@ -361,6 +361,7 @@ mod cip;
 mod quality;
 
 // Source and packaged launcher, add-ons, radio and graphics settings.
+mod addon_install;
 mod addon_registry;
 mod launchlocation;
 mod launchprofile;
@@ -7665,6 +7666,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     stageshare::register(m)?;
 
     // Source and packaged launcher, add-ons, radio and graphics settings.
+    addon_install::register(m)?;
     addon_registry::register(m)?;
     launchlocation::register(m)?;
     launchprofile::register(m)?;
