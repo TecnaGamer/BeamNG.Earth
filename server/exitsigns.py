@@ -700,6 +700,14 @@ def dimensions(label, kind, state=''):
     return width, max(2.35, content+1.22)
 
 
+def _mesh_native():
+    import fast
+    fast.require(735, 'guide sign mesh')
+    if getattr(fast._ef, 'GUIDE_MESH_ABI', None) != 1:
+        raise fast.NativeMissing(f'guide sign mesh needs GUIDE_MESH_ABI 1: {fast.REBUILD}')
+    return fast._ef
+
+
 class Mesh:
     def __init__(self, origin, out_dir=None, vfs_dir=None, faces=None):
         self.out_dir, self.vfs_dir = out_dir, vfs_dir
@@ -709,72 +717,40 @@ class Mesh:
         self.p, self.t, self.uv, self.mi = [], [], [], []
         self.centre = self.face = self.right = None
 
+    def _placement(self):
+        return self.centre, self.face, self.right, self.origin, len(self.p)
+
+    def _append(self, batch):
+        # Route markers edit the last UVs and copy triangles. Travel boards
+        # recolour braces. Keep their mutable lists and per-point arrays.
+        points, triangles, uv, materials = batch
+        self.p.extend(np.asarray(points, float))
+        self.t.extend(triangles)
+        self.uv.extend(uv)
+        self.mi.extend(materials)
+
     def quad(self, points, material, uv=None):
-        p = np.asarray(points, float)
-        world = self.centre+p[:, :1]*self.face+p[:, 1:2]*self.right+np.c_[np.zeros((len(p), 2)), p[:, 2]]
-        i = len(self.p)
-        self.p.extend(world-self.origin)
-        self.t.extend([(i, i+1, i+2), (i, i+2, i+3)])
-        self.mi.extend([material]*2)
-        self.uv.extend(uv if uv is not None else [(0., 0.), (1., 0.), (1., 1.), (0., 1.)])
+        self._append(_mesh_native().guide_quad(self._placement(), points, material, uv))
 
     def box(self, lo, hi, material):
-        x, y, z = lo; X, Y, Z = hi
-        for p in ([(x,y,z),(x,y,Z),(x,Y,Z),(x,Y,z)], [(X,y,z),(X,Y,z),(X,Y,Z),(X,y,Z)],
-                  [(x,y,z),(X,y,z),(X,y,Z),(x,y,Z)], [(x,Y,z),(x,Y,Z),(X,Y,Z),(X,Y,z)],
-                  [(x,y,z),(x,Y,z),(X,Y,z),(X,y,z)], [(x,y,Z),(X,y,Z),(X,Y,Z),(x,Y,Z)]):
-            self.quad(p, material)
+        self._append(_mesh_native().guide_box(self._placement(), lo, hi, material))
 
     def rectangle(self, width, bottom, height, depth, material, offset=0.):
-        self.quad([(depth, offset-width/2, bottom), (depth, offset+width/2, bottom),
-                   (depth, offset+width/2, bottom+height), (depth, offset-width/2, bottom+height)], material)
+        self._append(_mesh_native().guide_rectangle(self._placement(), width, bottom, height, depth, material, offset))
 
     def triangle(self, points, material):
-        p = np.asarray(points,float)
-        index = len(self.p)
-        self.p.extend(self.centre+p[:,:1]*self.face+p[:,1:2]*self.right+
-                      np.c_[np.zeros((3,2)),p[:,2]]-self.origin)
-        self.t.append((index,index+1,index+2));self.mi.append(material);self.uv.extend([(0.,0.)]*3)
+        self._append(_mesh_native().guide_triangle(self._placement(), points, material, None))
 
     @staticmethod
     def outline(width, bottom, height, radius, offset=0.):
-        outline = []
-        for y,z,start in ((width/2-radius,bottom+radius,-90), (width/2-radius,bottom+height-radius,0),
-                          (-width/2+radius,bottom+height-radius,90), (-width/2+radius,bottom+radius,180)):
-            for angle in np.linspace(start,start+90.,7):
-                a = math.radians(angle)
-                outline.append((offset+y+radius*dmath.cos(a),z+radius*dmath.sin(a)))
-        return np.asarray(outline)
+        return np.asarray(_mesh_native().guide_outline(width, bottom, height, radius, offset))
 
     def rounded(self, width, bottom, height, radius, depth, material, back=False, front=True, offset=0.):
-        """An actual rounded contour, including the metal backing and its thin sidewall."""
-        ring = self.outline(width,bottom,height,radius,offset)
-        if front:
-            for i in range(1,len(ring)-1):
-                p = ring[[0,i,i+1]]
-                self.triangle(np.c_[np.full(3,depth),p],material)
-        if back:
-            # Double-sided backing with a real edge; no square box behind the rounded face.
-            for a,b in zip(ring,np.roll(ring,-1,axis=0)):
-                self.quad([(-.04,*a),(-.04,*b),(depth,*b),(depth,*a)],material)
-            for i in range(1,len(ring)-1):
-                a,b,c = ring[[0,i,i+1]]
-                self.triangle([(-.04,*a),(-.04,*c),(-.04,*b)],material)
+        self._append(_mesh_native().guide_rounded(self._placement(), (width, bottom, height), radius,
+                                                  depth, material, (back, front), offset))
 
     def rounded_panel(self, width, bottom, height, material, offset=0.):
-        # One tessellated face, not white/green sheets 5 mm apart. At road-view
-        # distances their depth values coincided and the buried white sheet won,
-        # making the complete sign appear white until the camera was close.
-        self.rounded(width,bottom,height,.16,.05,2,back=True,front=False,offset=offset)
-        rings = [self.outline(width-2*m,bottom+m,height-2*m,r,offset)
-                 for m,r in ((0.,.16),(.06,.12),(.12,.08))]
-        for outer,inner,colour in zip(rings,rings[1:],(material,1)):
-            for i in range(len(outer)):
-                j=(i+1)%len(outer)
-                self.quad([(.05,*outer[i]),(.05,*outer[j]),(.05,*inner[j]),(.05,*inner[i])],colour)
-        inner=rings[-1]
-        for i in range(1,len(inner)-1):
-            self.triangle(np.c_[np.full(3,.05),inner[[0,i,i+1]]],material)
+        self._append(_mesh_native().guide_panel(self._placement(), width, bottom, height, material, offset))
 
     def text(self, value, y, baseline, height, max_width):
         value = _text(value)
@@ -934,10 +910,8 @@ class Mesh:
         self.quad([(.075,y+u,bottom+v) for u,v in shaft], 1)
         head = np.array([b-cross*.29, b+cross*.29, b+direction*.43])*size
         if area(head) < 0: head = head[::-1]
-        i = len(self.p)
-        p = np.array([(.075,y+u,bottom+v) for u,v in head])
-        self.p.extend(self.centre+p[:, :1]*self.face+p[:, 1:2]*self.right+np.c_[np.zeros((3, 2)), p[:, 2]]-self.origin)
-        self.t.append((i,i+1,i+2)); self.mi.append(1); self.uv.extend([(0.,0.),(1.,0.),(.5,1.)])
+        points = [(.075, y+u, bottom+v) for u, v in head]
+        self._append(_mesh_native().guide_triangle(self._placement(), points, 1, [(0., 0.), (1., 0.), (.5, 1.)]))
 
     def panel(self, sign):
         self.centre = np.asarray(sign['centre'], float)

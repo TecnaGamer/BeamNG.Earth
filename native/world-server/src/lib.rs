@@ -7,6 +7,7 @@ pub mod geodesy;
 pub mod gravity;
 pub mod highway_routes;
 pub mod host;
+pub mod guide_mesh;
 pub mod membudget;
 pub mod placement;
 pub mod rebase;
