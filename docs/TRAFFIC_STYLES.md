@@ -58,6 +58,9 @@ are restored, and every wrapper is taken off (`restoreAll`; `mod/tests/test_traf
 - **Stuck cars cleared**: witnesses of a crash do not stop in their lane; insurance stops between two traffic cars, and
   any stop after a bump on a fast road, are let go; wrecks and face-offs blocking a queue are moved or put elsewhere;
   backing up into the car behind and U-turns off fast roads are stopped in the car (`revGuard`, `turnLanes`).
+- **Obstacles** (`obstacles`): a car stops only for what it would touch (a ray along the road at its own place across it),
+  not for a rail or post beside its lane; on other maps than BeamNG.Earth's nothing counts as invisible. Ground missing
+  for under 2 s (a road rebuild) is no pit; missing 250 m and more from the player, it is the end of what is loaded.
 - **Respawn spots**: none right in front of the player or an AI car coming fast; a respawn put too close is put back
   again, farther; a car put onto a bridge's deck, not under it; sub-half-metre seams by junctions taken out of the
   graph (`seams`).

@@ -1390,6 +1390,57 @@ do
     and M.getCars()[84].abortCap < 5, h84 and h84.len)
   wallN = false
   traffic[84], map.objects[84] = nil, nil
+  -- a block at the lane's edge, y yA .. yB at x 2560 .. 2561, the car at y 1.75: the hit 1.3 m across at the car's right
+  -- front ray when the car is turned 0.6 degrees to it; it drives past it (2026-12-23)
+  local yA, yB, xA, level = 3.05, 4, 2560, nil
+  castRayStatic = function(o, d, len)
+    if d.z ~= -1 and d.x > 0.5 and o.x < xA and o.x + d.x * len >= xA then
+      local t = (xA - o.x) / d.x
+      local y = o.y + d.y * t
+      if y >= yA and y <= yB then return t end
+    end
+    return rayW(o, d, len)
+  end
+  local dirY = 0.0105
+  local objB = getObjectByID
+  getObjectByID = function(id)
+    local o = objB(id)
+    if id == 85 then o.getDirectionVector = function() return { x = 1, y = dirY, z = 0 } end end
+    return o
+  end
+  local prevLvl = rawget(_G, 'getCurrentLevelIdentifier')
+  getCurrentLevelIdentifier = function() return level end
+  local function try(lvl, a, b)
+    level, yA, yB = lvl, a, b
+    while #M._probes() > 0 do table.remove(M._probes()) end
+    traffic[85], map.objects[85] = nil, nil
+    for _ = 1, 2 do M.onUpdate(0.5) end
+    lanesCar(85, 'm1', 'm2', 2505, 1.75, 15)
+    lanesCar(86, 'm1', 'm2', 2507, -1.75, 15)                  -- (the left lane taken: no moving over)
+    camPos, camFwd, teleported, asked = P(2480, 0), { x = 1, y = 0, z = 0 }, {}, nil
+    for _ = 1, 3 do M.onUpdate(0.5) end
+    local c = M.getCars()[85]
+    return c and c.obstHold ~= nil, M._probes()[1] and M._probes()[1].kind
+  end
+  -- (drawn there, as BeamNG.Earth's list has it)
+  tiles.t1 = { cx = 2560, cy = 0, half = 128, made = { { getPosition = function() return P(2560, 3.4) end } },
+    madeShape = { 'jerseybarrier_3m' }, solid = { true } }
+  local held, kind = try('beamng_earth', 3.05, 4)
+  check('Earth: a block drawn past its side: driven past, not stopped for', not held and kind == 'tree', tostring(kind))
+  held = try('beamng_earth', 2.2, 4)
+  check('Earth: the block reaching into its way: stopped for', held)
+  tiles.t1.made = {}
+  held, kind = try('beamng_earth', 3.05, 4)
+  check('Earth: nothing drawn there: an invisible one on the road, stopped for as before', held and kind == 'unseen', tostring(kind))
+  held, kind = try('east_coast_usa', 3.05, 4)
+  check('another map, the same: drawn, driven past, no rebuild asked for', not held and kind == 'drawn' and asked == nil, tostring(kind))
+  held = try('east_coast_usa', 1, 2.5)
+  check('another map, a thing standing in its lane: stopped for', held)
+  check('off Earth by the level', M._offEarth() == true)
+  level = 'beamng_earth'
+  check('on Earth by the level; no level known: as on Earth', not M._offEarth() and (function() level = nil return not M._offEarth() end)())
+  getCurrentLevelIdentifier = prevLvl
+  for _, i in ipairs({ 85, 86 }) do traffic[i], map.objects[i] = nil, nil end
   castRayStatic, box, getObjectByID = rayW, false, objW
   for _, i in ipairs({ 81, 82, 83 }) do traffic[i], map.objects[i] = nil, nil end
   getObjectByID, castRayStatic = prevObj, prevRay

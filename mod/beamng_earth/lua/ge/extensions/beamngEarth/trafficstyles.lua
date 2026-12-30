@@ -2168,6 +2168,7 @@ local function groundBelow(x, y, fromZ)
   local hit = rayStatic(vec3(x, y, fromZ), vec3(0, 0, -1), OB.PIT_RAY_M)
   return hit and (fromZ - hit) or false
 end
+M._missing = {}              -- where there was no ground just now (obstacles.lua missingLong)
 local function pitAhead(pos, d, gz, len, segs)
   local hl = math.sqrt(d.x * d.x + d.y * d.y)
   if hl < 0.01 then return nil end
@@ -2284,6 +2285,39 @@ function castAhead(pos, d, gz, len, shift)
 end
 M._castAhead = castAhead     -- (tests)
 
+-- On another map than BeamNG.Earth's (its extension is loaded there too).
+function M._offEarth()
+  local lvl = rawget(_G, 'getCurrentLevelIdentifier')
+  local ok, id = pcall(function() return lvl and lvl() end)
+  return ok and type(id) == 'string' and id ~= '' and id:lower() ~= 'beamng_earth'
+end
+
+-- Would the car touch the thing hit at (hx, hy), across m off its line (obstacles.lua halfWidth, wayAt, betweenEdges)?
+function M._touches(hx, hy, hz, pos, d, segs, across, width, offEarth)
+  if offEarth and not OB.betweenEdges(hx, hy, segs) then return false end
+  local half = OB.halfWidth(width)
+  if (across or 0) <= half then return true end
+  local x, y, ux, uy = OB.wayAt(hx, hy, pos.x, pos.y, d.x, d.y, segs)
+  if not x then return true end
+  local len = OB.SWEEP_BACK_M + OB.SWEEP_PAST_M
+  local z0 = groundZ(x, y, hz)
+  local z1 = groundZ(x + ux * len, y + uy * len, hz)
+  if not (z0 and z1) then return true end                     -- (no ground read there: as before)
+  local l = math.sqrt(len * len + (z1 - z0) ^ 2)
+  local dd = vec3(ux * len / l, uy * len / l, (z1 - z0) / l)
+  for _, side in ipairs({ -half, 0, half }) do
+    for _, up in ipairs({ OB.RAY_UP_M, OB.RAY_LOW_M }) do
+      local o = vec3(x + uy * side, y - ux * side, z0 + up)
+      local h = rayStatic(o, dd, l)
+      if h then
+        local back = math.max(0, h - 0.4)
+        if OB.standing(o.z + dd.z * h, groundZ(o.x + dd.x * back, o.y + dd.y * back, o.z + dd.z * back)) then return true end
+      end
+    end
+  end
+  return false
+end
+
 local function obstacleScan(data, nodes, playerPos, objs)
   if clock - obstAt < OB.SCAN_S or not castRayStatic or not playerPos then return end
   obstAt = clock
@@ -2303,6 +2337,7 @@ local function obstacleScan(data, nodes, playerPos, objs)
     end
   end
   local gt = rawget(_G, 'gameplay_traffic')
+  local offEarth = M._offEarth()
   local function away(id)
     local tp = gt and ((gt.forceTeleport == guardedTeleport and origTeleport) or gt.forceTeleport)
     if tp then pcall(tp, id) end
@@ -2342,8 +2377,12 @@ local function obstacleScan(data, nodes, playerPos, objs)
           if dl > 0.1 then
             local d = vec3(dir.x / dl, dir.y / dl, dir.z / dl)
             local gz = groundZ(pos.x, pos.y, pos.z) or (pos.z - 0.4)
-            local _, hit, _, _, hx, hy, so, sd, sl = castAhead(pos, d, gz, rem)
-            if hit and hit < rem and OB.inPath(hx, hy, pos.x, pos.y, d.x, d.y, roadSegs(nodes, tr)) then
+            local _, hit, hz, _, hx, hy, so, sd, sl = castAhead(pos, d, gz, rem)
+            local segs = hit and hit < rem and roadSegs(nodes, tr)
+            local inP, across = false, nil
+            if segs then inP, across = OB.inPath(hx, hy, pos.x, pos.y, d.x, d.y, segs) end
+            if inP and (M._touches(hx, hy, hz, pos, d, segs, across, v.width, offEarth)
+                or not offEarth and OB.kind(nil, nil, (rayObject(so, sd, sl + 0.5))) == 'ground') then
               rem = hit
               hold.o, hold.d, hold.len, hold.dist, hold.x, hold.y, hold.pit = so, sd, sl, hit, hx, hy, nil
               if st.log then pcall(LOG.note, id, 'obstacleNearer', { dist = math.floor(hit * 10) / 10,
@@ -2381,14 +2420,16 @@ local function obstacleScan(data, nodes, playerPos, objs)
               item, dItem = OB.nearestItem(items, hx, hy)
               near, dNear = OB.nearestItem(items, hx, hy, OB.LOG_ITEM_M)
               objName, objRef = rayObject(so, sd, sl + 0.5)
-              kind = OB.kind(item, near, objName)
-              if not items and kind ~= 'ground' then kind = 'unknown' end
+              kind = OB.kind(item, near, objName, offEarth)
+              if not items and kind ~= 'ground' and kind ~= 'drawn' then kind = 'unknown' end
             end
+            -- (in its way only if the car would touch it: a rail along the road's edge beside it is not)
+            if inPath and kind ~= 'ground' then inPath = M._touches(hx, hy, hz, pos, d, segs, across, v.width, offEarth) end
             local seen, act, moved = false, nil, nil
             if kind then
               local okS, sv = pcall(seenByCamera, id)
               seen = okS and sv == true
-              act = OB.act(kind, hit, spd, seen, inPath)
+              act = (on or inPath) and OB.act(kind, hit, spd, seen, inPath) or nil
               acted = act ~= nil
               if act == 'slow' and inPath then
                 -- (moving round it already: still seen in the old lane until over)
@@ -2409,7 +2450,7 @@ local function obstacleScan(data, nodes, playerPos, objs)
               end
             end
             if kind and not known then
-              local asked = kind ~= 'tree' and askRebuild(hx, hy) or false
+              local asked = kind ~= 'tree' and kind ~= 'drawn' and askRebuild(hx, hy) or false
               probes[#probes + 1] = { x = hx, y = hy, o = so, d = sd, len = sl, t = clock, id = id, kind = kind,
                 reloads = type(reloads) == 'number' and reloads or nil }
               -- (the terrain there: over the road just past the hit, it is the ground itself standing up, not a thing)
@@ -2441,7 +2482,16 @@ local function obstacleScan(data, nodes, playerPos, objs)
           -- a pit in its way (obstacles.lua PIT_*): stopped short of it, or put elsewhere unseen; never driven round
           if not acted then
             local pit = pitAhead(pos, d, gz, len, roadSegs(nodes, tr))
-            if pit then
+            -- (gone for a moment while the roads are rebuilt, near or far: neither stopped for nor a reason to go elsewhere)
+            local sure = pit and (pit.depth or OB.missingLong(M._missing, pit.bx, pit.by, clock))
+            local edge, now = false, false
+            if pit then edge, now = OB.worldEdge(pit.d, spd, math.sqrt((pit.bx - playerPos.x) ^ 2 + (pit.by - playerPos.y) ^ 2)) end
+            if edge then
+              if now and sure then
+                away(id)
+                if st.log then pcall(LOG.note, id, 'worldEdge', { dist = math.floor(pit.d), kmh = math.floor(spd * 3.6) }) end
+              end
+            elseif sure then
               local okS, sv = pcall(seenByCamera, id)
               local seen = okS and sv == true
               local act = OB.act('pit', pit.d, spd, seen, true)
