@@ -88,7 +88,10 @@ mod polyproject;
 mod lanesections;
 mod manifest;
 mod s3url;
+mod netblock;
 mod netfetch;
+mod netstate;
+mod netstats;
 mod countrymap;
 mod carriageway_solver;
 mod carriageways;
@@ -129,6 +132,7 @@ mod pitches;
 mod ambience;
 mod riverlines;
 mod weather_derive;
+mod snow_tables;
 mod snow; // winter W1 (BNE_WINTER): the hourly integer snow kernel (server/snow.py)
 mod gradeguard;
 mod turbines;
@@ -208,13 +212,17 @@ mod phenology;
 mod snowfield; // local weather S1 (BNE_LOCAL_WEATHER=snowfield): band tables on the absolute 150 m grid, fused with snowobs
 mod snowlook;
 mod surfacephoto;
+mod snow_grid;
 mod snowobs; // local weather S1: observed snow cover (NOAA IMS 1 km, GIBS MODIS / VIIRS NDSI) per band and aspect
+mod snow_session;
+mod snow_session_py;
 mod snowpack; // local weather S1b: the planet snow pack's format (decode, checks, replay, the builder's encoder)
 #[cfg(feature = "snowpack-inputs")]
 pub mod snowpack_inputs;
 #[cfg(feature = "cloudmodel")]
 pub mod cloudmodel;
 mod roadstate; // local road state L1 (BNE_ROAD_STATE=local): road state per road geotile (server/roadstate.py)
+mod snow_clock;
 mod snowroad; // winter W3 (BNE_WINTER): snowy roads by plow class, sidewalks, snowbanks (server/snowroad.py)
 mod photomesh;
 mod deshadow;
@@ -246,12 +254,15 @@ mod streetlabels;
 mod host;
 mod server_flags;
 mod perfclean;
+mod process;
 mod privacyregion;
+mod telemetry;
 mod launchcrash;
 mod membudget;
 mod cpu_detection;
 mod cpu_split;
 mod memwatch;
+mod memrecords;
 mod placedest;
 mod preload;
 mod warmpriority;
@@ -263,6 +274,7 @@ mod steamlaunch;
 mod shaderstamp;
 mod localization;
 mod reportpack;
+mod report_counts;
 mod farrestore;
 mod roadlanes;
 mod roadlayer;
@@ -7038,6 +7050,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("PRIVACY_REGION_ABI", 1)?;
     m.add_function(wrap_pyfunction!(privacyregion::privacy_region, m)?)?;
     m.add_function(wrap_pyfunction!(privacyregion::privacy_decide, m)?)?;
+    telemetry::register(m)?;
     steamoptions::register(m)?;
     steamlaunch::register(m)?;
     // the launcher's -noLoadShaderCache rule (tq 781): its own ABI constant; without it the launcher passes the flag
@@ -7048,6 +7061,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(perfclean::perf_step, m)?)?;
     m.add_function(wrap_pyfunction!(perfclean::perf_fingerprint, m)?)?;
     m.add_function(wrap_pyfunction!(perfclean::proc_tree, m)?)?;
+    process::register(m)?;
     // (PR #861, zolaski333: power-line tower avoidance in one native call per tower)
     m.add_function(wrap_pyfunction!(power::power_off_roads, m)?)?;
     // (bridge chain solving: _merge_overlaps' pair pulls, _ground_pins)
@@ -7335,6 +7349,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     cpu_detection::register(m)?;
     cpu_split::register(m)?;
     memwatch::register(m)?;
+    memrecords::register(m)?;
     placedest::register(m)?;
     preload::register(m)?;
     warmpriority::register(m)?;
@@ -7529,9 +7544,13 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // colour from Sentinel-2 and the map's regions instead of a 1 m aerial photo; server/genground.py)
     farowner::register(m)?;
     genground::register(m)?;
+    report_counts::register(m)?;
     host::register(m)?;
     server_flags::register(m)?;
+    netblock::register(m)?;
     netfetch::register(m)?;
+    netstate::register(m)?;
+    netstats::register(m)?;
     // 307: gen_ground(..., gr, gc): its sampling lattices on the global texel grid, the caller's square with a halo
     // (Codex review of 306: overlapping blocks drew the same ground in other colours)
     // 308: generated ground stage 2: gg_regions(..., line, line_kind, ...) and the surface / pattern kinds,
@@ -8118,7 +8137,9 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // W2 snow on the ground photos, server/snowcover.py)
     snow::py::register(m)?;
     weather_derive::register(m)?;
+    snow_tables::py::register(m)?;
     // 640 (W3, see the end): snowroad.rs, server/snowroad.py
+    snow_clock::py::register(m)?;
     snowroad::py::register(m)?;
     // 626: road M5 rounds 2-3 (roadsys: twins, widen_out, class / sign / rail clearance floors, mapped ranges,
     // RoadsysSegments(rails=), RSTILE06) on top of 624 and 625
@@ -8176,10 +8197,12 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // 655 (645 was below dev's 648; 649-652 landed first): local weather S1, snowobs.rs (snowobs_*: the IMS / GIBS readers, the ground under their pixels, band
     // counts, observed snowlines) and snowfield.rs (snowfield_*: band tables on the absolute 150 m grid fused with the
     // observed cover; server/snowfield.py, tools/snowobs_probe.py)
+    snow_grid::py::register(m)?;
     snowobs::py::register(m)?;
     snowfield::py::register(m)?;
     gamelog::register(m)?;
     snowpack::py::register(m)?;
+    snow_session_py::register(m)?;
     // 656 (642 at first; 643-655 taken): snow.rs road water: the film a drained pavement keeps (texture 0.5 mm +
     // Gallaway's rain film), the sun's evaporation at the Penman radiation share, the air's by the vapour deficit,
     // black ice from a 0.05 mm film (grip pass 2)

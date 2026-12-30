@@ -1195,23 +1195,9 @@ def windows_visible_window(pids):
     saying "already running" and never started the game (GitHub #1038)."""
     if not IS_WIN or not pids:
         return None
+    desktop = _desktop_kernel()
     try:
-        import ctypes
-        from ctypes import wintypes
-        user32 = ctypes.WinDLL("user32")
-        want, found = set(int(p) for p in pids), []
-        proto = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
-
-        def each(hwnd, _lp):
-            if user32.IsWindowVisible(hwnd):
-                pid = wintypes.DWORD()
-                user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-                if pid.value in want:
-                    found.append(pid.value)
-                    return False
-            return True
-        user32.EnumWindows(proto(each), 0)
-        return bool(found)
+        return desktop.desktop_visible(pids)
     except Exception:
         return None
 
@@ -1368,14 +1354,8 @@ STEAM_WATCH_S = 900.0       # how long Steam's later steps are still echoed (a g
 
 def windows_steam():
     """The Windows Steam executable and console log, each None when unknown."""
-    kernel = _location_kernel()
-    try:
-        import winreg
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam") as key:
-            exe, root = kernel.launch_steam_values(winreg.QueryValueEx, key)
-    except (OSError, ImportError):
-        return None, None
-    return kernel.launch_steam_paths(exe, root, os.path)
+    return apppaths.launcher_kernel("LAUNCH_REGISTRY_ABI", "Windows installation registry").launch_registry_paths(
+        os.path)
 
 
 def windows_steam_running():
@@ -2086,6 +2066,10 @@ TERMINALS = [("konsole", ["-e"]), ("kgx", ["--"]), ("gnome-terminal", ["--"]), (
              ("wezterm", ["start", "--"]), ("x-terminal-emulator", ["-e"]), ("xterm", ["-e"])]
 
 
+def _desktop_kernel():
+    return apppaths.launcher_kernel("LAUNCH_DESKTOP_ABI", "launcher desktop")
+
+
 def _console_kernel():
     return apppaths.launcher_kernel("LAUNCH_CONSOLE_ABI", "launcher console")
 
@@ -2145,11 +2129,8 @@ def windows_console():
 
 def own_window():
     """Whether this console window closes with us (opened for us): then wait before closing on an error."""
-    def process_count():
-        import ctypes
-        return ctypes.windll.kernel32.GetConsoleProcessList((ctypes.c_uint * 8)(), 8)
-
-    return _console_kernel().launch_console_owned(bool(os.environ.get("BNGEARTH_TERMINAL")), IS_WIN, process_count)
+    return _console_kernel().launch_console_owned(
+        bool(os.environ.get("BNGEARTH_TERMINAL")), IS_WIN, lambda: _desktop_kernel().desktop_console_count())
 
 
 def pause(msg):
@@ -2164,7 +2145,7 @@ def native_problem():
     """Why the native module (server/earthfast) cannot be used, or None. The launcher's texts, windows and folders come
     from it, so it is checked before all of them."""
     try:
-        apppaths._native_kernel("BeamNG.Earth", "LOCALIZATION_ABI", "LAUNCH_CONSOLE_ABI")
+        apppaths._native_kernel("BeamNG.Earth", "LOCALIZATION_ABI", "LAUNCH_CONSOLE_ABI", "LAUNCH_DESKTOP_ABI")
     except Exception as e:
         return str(e) or type(e).__name__
 
@@ -2202,13 +2183,7 @@ def stop_without_native(why):
 # --- main -----------------------------------------------------------------------------------------
 
 def under_wine():
-    if not IS_WIN:
-        return False
-    try:
-        import ctypes
-        return hasattr(ctypes.WinDLL("ntdll"), "wine_get_version")
-    except (OSError, AttributeError):
-        return False
+    return IS_WIN and _desktop_kernel().desktop_wine()
 
 
 def _folder_kernel():

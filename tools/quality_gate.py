@@ -13,8 +13,9 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 MODULES = (
     "test_localization", "test_protocol", "test_protocol_agreement", "test_geodesy", "test_cache",
-    "test_budget", "test_class_grid", "test_install", "test_updates", "test_selfupdate", "test_bmplaunch",
+    "test_cpupin", "test_budget", "test_class_grid", "test_install", "test_updates", "test_selfupdate", "test_bmplaunch",
     "test_launcher_linux", "test_launcher_lifecycle", "test_launcher_update", "test_process_lifecycle", "test_srvrestart",
+    "test_launcher_registry", "test_launcher_desktop",
     "test_connection_cleanup", "test_initial_loading", "test_tile_ownership", "test_matslots", "test_stream_reconnect",
     "test_netfetch", "test_mapdata", "test_rangeread", "test_grading", "test_deck_ground", "test_roadz", "test_roadz_inputs", "test_measured_lanes",
     "test_road_seams", "test_drivability", "test_determinism", "test_npyguard", "test_roadgeo", "test_fast", "test_snowpack", "test_restart",
@@ -28,9 +29,11 @@ MODULES = (
     "test_rail_crossing_assets",
     "test_native_stress",
     "test_bridge_level_spans",
+    "test_linux_question",
     "test_barriers", "test_boundary_rendering",
     "test_container",
     "test_designs", "test_de_signs", "test_germany", "test_lane_rules", "test_regionaldata", "test_bdtopo",
+    "test_apppaths",
     "test_check_locales_tool", "test_i18n_readable",
     "test_species", "test_bridgerailings",
     "test_hklamps",
