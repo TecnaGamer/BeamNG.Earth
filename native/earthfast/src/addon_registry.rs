@@ -1,6 +1,7 @@
 //! Add-on declarations, player settings and release selection. Keep objects
 //! such as compiled regexes, Unicode text and arbitrary precision integers
 //! in their original representation while validating the JSON tree once.
+mod archive;
 mod core;
 use pyo3::{
     exceptions::{PyTypeError, PyValueError},
@@ -710,6 +711,7 @@ impl AddonRegistry {
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    archive::register(m)?;
     m.add("ADDON_REGISTRY_ABI", 1)?;
     m.add_class::<AddonRegistry>()
 }

@@ -1150,31 +1150,14 @@ def _urlopen(req):
     return ioprofiler.urlopen(req, timeout=60, context=netfetch.windows_ssl_context())
 
 
-MOD_TOP = ("lua/", "ui/", "scripts/", "vehicles/", "levels/", "art/", "gameplay/", "settings/", "mods_data/",
-           "campaigns/", "core/", "flowEditor/", "locales/")
-
-
 def check_mod_zip(path):
-    """Why the file is not a BeamNG mod zip ("" when it is one): a readable zip (CRCs checked), no absolute or ..
-    names, and the game's folders at its top (a zip of a folder of the mod would not load)."""
+    """Why the file is not a BeamNG mod zip, or an empty string on success."""
+    check = addonrun.archive_kernel().addon_check_zip
     try:
         with zipfile.ZipFile(path) as z:
-            names = z.namelist()
-            try:
-                if z.testzip() is not None:
-                    return "the downloaded file is a damaged zip (deleted)"
-            except Exception:   # (damaged compressed data, whatever the method raises: zlib, LZMA, Zstandard; tq273)
-                return "the downloaded file is a damaged zip (deleted)"
+            return check(z)
     except addonrun.ZIP_ERRORS:
-        return "the downloaded file is not a zip (deleted)"
-    if not names:
-        return "the downloaded zip is empty (deleted)"
-    for n in names:
-        if n.startswith(("/", "\\")) or ".." in n.replace("\\", "/").split("/") or ":" in n:
-            return "the downloaded zip has unsafe file names (deleted)"
-    if not any(n.replace("\\", "/").startswith(MOD_TOP) for n in names):
-        return "the downloaded zip is not laid out as a BeamNG mod (deleted)"
-    return ""
+        return check(None)
 
 
 def parse_repo(text):
