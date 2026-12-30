@@ -30,7 +30,6 @@ LAUNCHER = os.path.join(os.path.dirname(HERE), "launcher.py")
 STATE = "installed.json"
 LOG = "run.log"
 LOG_MAX = 4 << 20           # a run's log is cut back to its last part past this many bytes (at the next start)
-STOP_WAIT_S = 3.0           # Stop: this long after terminate() before the process is killed
 _SAFE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._ -]{0,120}\.py")
 
 # What reading a zip someone else made can raise (tq273, Codex r273, r273b): a bad or truncated archive (BadZipFile,
@@ -83,9 +82,16 @@ def mod_code(path, game_dir=None):
 
 def command(script, args=()):
     """The command that runs a companion's file with this app's own Python."""
-    if getattr(sys, "frozen", False):
-        return [sys.executable, "--run-addon", script, *args]
-    return [sys.executable, LAUNCHER, "--run-addon", script, *args]
+    return _companion_kernel().companion_command(bool(getattr(sys, "frozen", False)), sys.executable,
+                                                 LAUNCHER, script, args)
+
+
+def _companion_kernel():
+    import fast
+    fast.require(734, "companion processes")
+    if getattr(fast._ef, "COMPANION_PROCESS_ABI", None) != 1:
+        raise fast.NativeMissing(f"companion processes need COMPANION_PROCESS_ABI 1: {fast.REBUILD}")
+    return fast._ef
 
 
 class Runner:
@@ -163,29 +169,14 @@ class Runner:
     # --- running ---
     def running(self, aid):
         with self.lock:
-            got = self.procs.get(aid)
-            if got is None:
-                return False
-            if got[0].poll() is None:
-                return True
-            self.exits[aid] = got[0].returncode
-            del self.procs[aid]
-            return False
+            return _companion_kernel().companion_running(self.procs, self.exits, aid)
 
     def start(self, aid, args=(), extra_env=None):
         """Run the installed file; raises RuntimeError with the reason for the player."""
         with self.starting:
-            self._start(aid, args, extra_env)
+            _companion_kernel().companion_start(self, aid, args, extra_env)
 
-    def _start(self, aid, args, extra_env):
-        st = self.installed(aid)
-        if st is None:
-            raise RuntimeError("not installed")
-        why = self.allow(aid) if self.allow is not None else "it has no permission to run"
-        if why:
-            raise RuntimeError(why)
-        if self.running(aid):
-            return
+    def _spawn(self, aid, st, args, extra_env):
         d = self.dir(aid)
         script = os.path.join(d, st["file"])
         logp = os.path.join(d, LOG)
@@ -199,21 +190,7 @@ class Runner:
         except OSError:
             pass
         import childenv
-        env = childenv.canonical(os.environ)
-        childenv.put(env, "PYTHONUNBUFFERED", "1")
-        if self.feed_url:
-            childenv.put(env, "BNE_FEED", self.feed_url)
-        for k, v in (extra_env or {}).items():
-            childenv.put(env, k, v)
-        # the runner's parent guard after the add-on's variables, in any case variant (Windows keeps the last-inserted
-        # of a case-folded name): an option cannot empty it (tq259 round 7, Codex r259f #1)
-        childenv.put(env, "BNGEARTH_PARENT", str(os.getpid()))
-        childenv.drop_worker_only(env)      # (a companion is no worker: never the ledger's key, tq334)
-        kw = {}
-        if os.name == "nt":
-            kw["creationflags"] = 0x08000000 | 0x00000200     # CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP
-        else:
-            kw["start_new_session"] = True
+        env, kw = _companion_kernel().companion_launch(childenv, os, self.feed_url, extra_env)
         out = open(logp, "ab")
         out.write(f"\n--- started {time.strftime('%Y-%m-%d %H:%M:%S')} ---\n".encode())
         out.flush()
@@ -229,25 +206,11 @@ class Runner:
         log.info("add-ons: %s started (pid %d): %s", aid, p.pid, st["file"])
 
     def stop(self, aid):
+        kernel = _companion_kernel()
         with self.lock:
             got = self.procs.pop(aid, None)
-        if got is None:
-            return
-        p = got[0]
-        if p.poll() is None:
-            p.terminate()
-            try:
-                p.wait(STOP_WAIT_S)
-            except subprocess.TimeoutExpired:
-                p.kill()
-                try:
-                    p.wait(STOP_WAIT_S)
-                except subprocess.TimeoutExpired:
-                    pass
-        # (stopped by the player: no error to show, whatever terminate() left as its exit code: -15 here, 1 on
-        # Windows; the card said "stopped with an error" after Stop, 2026-11-07)
-        self.exits.pop(aid, None)
-        log.info("add-ons: %s stopped", aid)
+        if kernel.companion_stop(got, aid, self.exits, subprocess.TimeoutExpired):
+            log.info("add-ons: %s stopped", aid)
 
     def stop_all(self):
         for aid in list(self.procs):
@@ -255,13 +218,10 @@ class Runner:
 
     def info(self, aid):
         """{installed, version, sha256, running, autostart, exit, log} for the page."""
-        st = self.installed(aid)
-        if st is None:
-            return {"installed": False, "running": False, "autostart": False}
-        run = self.running(aid)
-        return {"installed": True, "version": str(st.get("tag", "")), "sha256": str(st.get("sha256", "")),
-                "running": run, "autostart": st.get("autostart") is True,
-                "exit": None if run else self.exits.get(aid), "log": os.path.join(self.dir(aid), LOG)}
+        return _companion_kernel().companion_info(self, aid)
+
+    def _log_path(self, aid):
+        return os.path.join(self.dir(aid), LOG)
 
     def log_tail(self, aid, n=20):
         try:
