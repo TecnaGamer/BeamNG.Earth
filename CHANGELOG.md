@@ -402,6 +402,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - Black sky or ground from high up: reduced the chance that the game keeps an old build of the sky shader. The app should now clear the game's stored shaders again if an earlier start was interrupted halfway. Not yet checked in a game.
 - Traffic driver styles: traffic cars should no longer turn round in the middle of a road for no reason, or back across it while being held. Not yet checked in a game on this version.
 - Traffic driver styles: traffic cars should no longer vanish in front of you when the traffic amount goes down, or be put back over and over at the edge of the loaded ground (a stutter each time). A reckless driver put back on a fast road should start at your speed. Not yet checked in a game on this version.
+- Traffic driver styles: traffic should no longer stop for guard rails and posts beside its lane, brake hard while the roads ahead are being rebuilt, or stop far ahead of you where the ground is not loaded yet. Not yet checked in a game on this version.
 
 ### Known issues
 (Found in test builds put together before the last corrections, without driving in a game; the last corrections may have changed some of them.)

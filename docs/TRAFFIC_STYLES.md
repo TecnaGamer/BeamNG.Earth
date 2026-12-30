@@ -61,6 +61,9 @@ are restored, and every wrapper is taken off (`restoreAll`; `mod/tests/test_traf
   Such a car is held with the parking brake once it stands: with the AI's arcade gearbox its brake pedal is the reverse
   throttle. A route that folds back on itself (A B C B A) is replaced from the fold on by the road's own way on
   (`turnLanes.unfold`), and after a lane change the plan's nodes keep the new lane (`turnLanes.keepLane`).
+- **Obstacles** (`obstacles`): a car stops only for what it would touch (a ray along the road at its own place across it),
+  not for a rail or post beside its lane; on other maps than BeamNG.Earth's nothing counts as invisible. Ground missing
+  for under 2 s (a road rebuild) is no pit; missing 250 m and more from the player, it is the end of what is loaded.
 - **Respawn spots**: none right in front of the player or an AI car coming fast; a respawn put too close is put back
   again, farther; a car put onto a bridge's deck, not under it; sub-half-metre seams by junctions taken out of the
   graph (`seams`). None within BeamNG.Earth's edge guard (`navgraph.GUARD_M`), where the car would be taken away again at
