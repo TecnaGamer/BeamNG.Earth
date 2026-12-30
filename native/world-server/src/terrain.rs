@@ -1,6 +1,8 @@
 //! Physics terrain on the global height lattice. Rows start in the south.
 //! The caller owns staging, atomic publication and Windows retry policy.
 use std::io::{self, Write};
+#[path = "../../earthfast/src/gutter/core.rs"]
+pub mod gutter;
 pub mod anchor;
 pub mod cover;
 pub mod fold;

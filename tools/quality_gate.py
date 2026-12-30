@@ -30,6 +30,7 @@ MODULES = (
     "test_external_env", "test_addon_archive", "test_addonrun",
     "test_native_stress",
     "test_bridge_level_spans",
+    "test_texture_gutter",
     "test_linux_question",
     "test_shape_river_port", "test_blockcache",
     "test_barriers", "test_boundary_rendering",

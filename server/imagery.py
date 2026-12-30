@@ -2778,31 +2778,47 @@ class MercSquare:
 
 
 # --- texture gutter ----------------------------------------------------------------------
+def require_texture_gutter():
+    """Reject an incomplete install before creating workers or generating textures."""
+    fast.require(742, "terrain texture gutter")
+    fast.require_abi("TEXTURE_GUTTER_ABI", 1, "terrain texture gutter")
+    if not all(callable(getattr(fast._ef, name, None)) for name in ("texture_gutter", "gutter_square", "gutter_uv")):
+        raise fast.NativeMissing(f"Missing terrain texture gutter kernels. {fast.REBUILD}")
+    return fast._ef
+
+
+# Keep imagery importable for tools that inspect sources without loading earthfast.
+_texture_kernels = require_texture_gutter() if fast._ef is not None else None
+
+
 def gutter(px):
-    """Border (texels per side) rendered around a tile's footprint. The engine samples material
-    textures with a fixed WRAP sampler (shaders/common/bng.hlsl defaultSampler2D), so without a
-    border every tile edge blends in the opposite edge's colour: a thin seam line along each
-    tile boundary (seen in-game, v1.3). With g real-imagery texels around the footprint, mip
-    levels 0 .. log2(g) are seam-free; deeper mips are only used where a texel is far below a
-    pixel. 8 texels (3 % per side at 256 px) keeps levels 0-3 clean."""
-    return max(1, min(8, px // 32))
+    """Texels outside the footprint on each side. The engine's WRAP sampler would otherwise
+    blend in the opposite edge at tile boundaries. Eight texels protect mip levels 0 to 3."""
+    return (_texture_kernels or require_texture_gutter()).texture_gutter(px)
 
 
 gutter_px = gutter      # (where a parameter named gutter hides it)
 
 
 def gutter_square(x0, y0, size, px):
-    """(x0', y0', size') of the rendered square: the footprint plus gutter(px) texels per side,
-    the footprint covering texels g .. px - g exactly."""
-    g = gutter(px)
-    t = size / (px - 2 * g)
-    return x0 - g * t, y0 - g * t, px * t
+    """Rendered square including the border on both sides."""
+    try:
+        return (_texture_kernels or require_texture_gutter()).gutter_square(x0, y0, size, px)
+    except ZeroDivisionError:
+        if isinstance(size, int):
+            raise ZeroDivisionError("division by zero") from None
+        raise
 
 
 def gutter_uv(planar, px):
-    """UV0 of footprint coordinates in [0, 1] for a texture with a gutter (see gutter())."""
-    g = gutter(px)
-    return (g + np.asarray(planar, np.float64) * (px - 2 * g)) / px
+    """Inset UV0 in the input's memory order. A scalar coordinate returns a NumPy scalar."""
+    a = np.asarray(planar, np.float64)
+    # Like a NumPy ufunc, ignore broadcast strides when ordering the output axes.
+    out = np.empty(a.shape) if a.flags.c_contiguous else np.nditer([a, None], flags=["zerosize_ok"]).operands[1]
+    (_texture_kernels or require_texture_gutter()).gutter_uv(a, px, out)
+    value = out if out.ndim else out[()]
+    # A zero width uses NumPy's scalar or array divide-by-zero handler.
+    return value / px if px == 0 else value
 
 
 # --- DDS ---------------------------------------------------------------------------------
