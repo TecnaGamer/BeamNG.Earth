@@ -237,11 +237,18 @@ impl Packs {
             let regions = keys.iter().filter_map(|&key| lane.regions.get(&cell(key)));
             regions.into_iter().any(|(_, region)| !region.valid())
         };
+        // A download that has just ended would be used again, without a request.
+        // That must not count as a try, or the next one waits for RETRY.
+        let reused = {
+            let (board, now) = (inner.board(), inner.clock.now());
+            let end = board.flights.get(&Want::Bindings).copied().flatten();
+            end.is_some_and(|(_, at)| now - at < HOLD)
+        };
         let short = {
             let (mut bound, now) = (inner.bound(), inner.clock.now());
             let age = bound.now.as_ref().map(|(_, at)| now - at);
             let old = |age: f64| age >= AGE || changed;
-            if age.is_some_and(old) && now - bound.tried >= RETRY {
+            if age.is_some_and(old) && !reused && now - bound.tried >= RETRY {
                 bound.tried = now;
             }
             match age {
@@ -957,6 +964,29 @@ mod tests {
         s.clock.sleep(HOLD);
         assert_eq!(get(), Ok(()));
         until(|| later.0.lane().threads == 0 && later.0.board().threads == 0);
+    }
+
+    #[test]
+    fn a_copy_that_changes_right_after_the_bindings_came_does_not_wait_long() {
+        let s = set(1);
+        let keys = there(HOME);
+        assert_eq!(s.get(&keys[..1]), Ok(()));
+        s.quiet();
+        s.asked();
+        let new = "\"b\"";
+        *s.web.tag.lock().unwrap() = new;
+        for i in [1, 2] {
+            // The bindings are seconds old and would be used again: no request.
+            assert_eq!(s.get(&keys[i..=i]), Err(Refused::Failed));
+            assert!(!s.asked().contains("archives.json"));
+            s.quiet();
+        }
+        // That was no try, so the next one does not have to wait.
+        s.clock.sleep(HOLD);
+        *s.web.bindings.lock().unwrap() = bindings(&s.web.files, new);
+        assert_eq!(s.get(&keys[1..2]), Ok(()));
+        assert!(s.asked().starts_with("archives.json"));
+        s.quiet();
     }
 
     #[test]
