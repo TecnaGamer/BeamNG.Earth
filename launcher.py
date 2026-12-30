@@ -933,22 +933,12 @@ def keep_previous_log(path, keep=2):
     _launch_monitor().launch_log_rotate(path, keep)
 
 
+def _log_reader():
+    return apppaths.launcher_kernel("LAUNCH_LOG_IO_ABI", "server log reading")
+
+
 def echo_server_log(path, proc):
-    state = {}
-    monitor = _launch_monitor()
-    try:
-        with open(path, encoding="utf-8", errors="replace") as f:
-            while True:
-                # Limit each batch to roughly one startup tail, finishing the last line.
-                lines = f.readlines(monitor.LAUNCH_TAIL_BYTES)
-                for text in monitor.launch_log_echo(lines, state):
-                    _out(text)
-                if not lines:
-                    if proc.poll() is not None:
-                        return
-                    time.sleep(0.5)
-    except OSError:
-        pass
+    _log_reader().launch_log_follow(path, proc, _out, time.sleep)
 
 
 def server_port_busy(port=SERVER_PORT):
@@ -968,16 +958,7 @@ def server_port_busy(port=SERVER_PORT):
 
 def _startup_tail(log_path):
     """A bounded, complete-line tail: startup failures can produce very large tracebacks/logs."""
-    limit = _launch_monitor().LAUNCH_TAIL_BYTES
-    try:
-        with open(log_path, "rb") as stream:
-            stream.seek(0, os.SEEK_END)
-            start = max(0, stream.tell() - limit)
-            stream.seek(start)
-            tail = stream.read(limit)
-        return tail.partition(b"\n")[2] if start else tail
-    except OSError:
-        return b""
+    return _log_reader().launch_log_tail(log_path, open)
 
 
 def _startup_phase(tail):

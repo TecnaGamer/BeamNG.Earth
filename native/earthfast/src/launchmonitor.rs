@@ -1,5 +1,6 @@
 //! Launcher I/O bridge. The child remains behind ServerProc's reap lock.
 mod core;
+mod reader;
 
 use pyo3::exceptions::PyOSError;
 use pyo3::prelude::*;
@@ -106,7 +107,94 @@ fn launch_wait_ready(
     Ok(false)
 }
 
+fn check_path(path: &std::path::Path) -> PyResult<()> {
+    if path.as_os_str().as_encoded_bytes().contains(&0) {
+        return Err(pyo3::exceptions::PyValueError::new_err(
+            "embedded null byte",
+        ));
+    }
+    Ok(())
+}
+
+#[pyfunction]
+fn launch_log_tail<'py>(
+    path: &Bound<'py, PyAny>,
+    open: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyBytes>> {
+    let py = path.py();
+    let read = || -> PyResult<Bound<'py, PyBytes>> {
+        // Use the host's binary stream, including its path handling and
+        // sharing rules. Request one bounded read even for a small log.
+        let file = open.call1((path, "rb"))?;
+        let result = (|| -> PyResult<_> {
+            file.call_method1("seek", (0, 2))?;
+            let start = reader::tail_start(file.call_method0("tell")?.extract()?);
+            file.call_method1("seek", (start,))?;
+            let bytes = file
+                .call_method1("read", (core::TAIL_BYTES,))?
+                .cast_into::<PyBytes>()?;
+            if start == 0 {
+                Ok(bytes)
+            } else {
+                Ok(PyBytes::new(
+                    py,
+                    reader::complete_tail(bytes.as_bytes(), start),
+                ))
+            }
+        })();
+        file.call_method0("close")?;
+        result
+    };
+    match read() {
+        Err(e) if e.is_instance_of::<PyOSError>(py) => Ok(PyBytes::new(py, b"")),
+        result => result,
+    }
+}
+
+#[pyfunction]
+fn launch_log_follow(
+    py: Python<'_>,
+    path: PathBuf,
+    proc: &Bound<'_, PyAny>,
+    output: &Bound<'_, PyAny>,
+    sleep: &Bound<'_, PyAny>,
+) -> PyResult<()> {
+    check_path(&path)?;
+    let Ok(file) = py.detach(|| reader::open(&path)) else {
+        return Ok(());
+    };
+    let mut stream = std::io::BufReader::new(file);
+    let mut bytes = Vec::new();
+    let mut echo = core::Echo::default();
+    let mut follow = || -> PyResult<()> {
+        loop {
+            py.detach(|| reader::batch(&mut stream, &mut bytes))?;
+            if bytes.is_empty() {
+                // Always go through ServerProc's reap lock. A nonempty batch
+                // must be drained even if the child has already exited.
+                if !proc.call_method0("poll")?.is_none() {
+                    return Ok(());
+                }
+                sleep.call1((0.5,))?;
+                continue;
+            }
+            for line in String::from_utf8_lossy(&bytes).split_inclusive('\n') {
+                if let Some(text) = echo.line(line, record(py, line)?) {
+                    output.call1((text,))?;
+                }
+            }
+        }
+    };
+    match follow() {
+        Err(e) if e.is_instance_of::<PyOSError>(py) => Ok(()),
+        result => result,
+    }
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add("LAUNCH_LOG_IO_ABI", 1)?;
+    m.add_function(wrap_pyfunction!(launch_log_tail, m)?)?;
+    m.add_function(wrap_pyfunction!(launch_log_follow, m)?)?;
     m.add("LAUNCH_MONITOR_ABI", 1)?;
     m.add("LAUNCH_TAIL_BYTES", core::TAIL_BYTES)?;
     m.add_function(wrap_pyfunction!(launch_log_rotate, m)?)?;
