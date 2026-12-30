@@ -13,6 +13,11 @@ const RAISED_M: f64 = 0.3;
 /// m over the roofed road's floor the open road's ground lies at most: another road at its level, not one over it
 const LEVEL_M: f64 = 3.0;
 
+/// cosine: a road along the tunnel (within 25 degrees)
+const ALONG_COS: f64 = 0.9;
+/// m past its edge a road over a tunnel's level keeps its ground beside a mouth: a terrain square
+const HIGH_EDGE_M: f64 = 1.0;
+
 /// Low tubes: points [x, y, floor], tube i's from starts[i] to starts[i + 1], its road's half width, the half width its
 /// ground is raised over, and whether its two ends are mouths.
 pub struct Low<'a> {
@@ -25,6 +30,8 @@ pub struct Low<'a> {
 
 struct At {
     d2: f64,
+    /// (the tube's way there)
+    way: [f64; 2],
     floor: f64,
     in_mouth: bool,
 }
@@ -48,6 +55,7 @@ impl Low<'_> {
                 let a = s + c * n;
                 place = (!past).then(|| At {
                     d2,
+                    way: [dx / n.max(1e-12), dy / n.max(1e-12)],
                     floor: w[0][2] + c * (w[1][2] - w[0][2]),
                     in_mouth: (self.mouth[i][0] && a <= mouth_m) || (self.mouth[i][1] && a >= total - mouth_m),
                 });
@@ -78,8 +86,35 @@ pub fn on_open(p: [f64; 2], pts: &[[f64; 2]], starts: &[usize], half: &[f64], ed
     })
 }
 
-/// The ground at p, raised from base to z over the low tubes: z, or where p is on another road beside them that one's.
-pub fn beside(p: [f64; 2], z: f64, base: f64, low: &Low, mouth_m: f64, gap: f64, open: (&[[f64; 2]], &[usize], &[f64])) -> f64 {
+/// How far p is from the nearest of the roads that run along the way there, in half widths of that road, squared (none beside
+/// it, past its ends: infinite).
+fn share(p: [f64; 2], way: [f64; 2], roads: Roads) -> f64 {
+    let (pts, starts, half) = roads;
+    let mut best = f64::INFINITY;
+    for i in 0..half.len() {
+        for w in pts[starts[i]..starts[i + 1]].windows(2) {
+            let (dx, dy) = (w[1][0] - w[0][0], w[1][1] - w[0][1]);
+            let l2 = dx * dx + dy * dy;
+            let t = ((p[0] - w[0][0]) * dx + (p[1] - w[0][1]) * dy) / l2.max(1e-12);
+            if (0.0..=1.0).contains(&t) && (dx * way[0] + dy * way[1]).abs() >= ALONG_COS * l2.sqrt() {
+                let (ox, oy) = (p[0] - w[0][0] - t * dx, p[1] - w[0][1] - t * dy);
+                best = best.min((ox * ox + oy * oy) / (half[i] * half[i]).max(1e-12));
+            }
+        }
+    }
+    best
+}
+
+/// Roads: points [x, y], road i's from starts[i] to starts[i + 1], half its width.
+pub type Roads<'a> = (&'a [[f64; 2]], &'a [usize], &'a [f64]);
+
+/// The ground at p, raised from base to z over the low tubes, or cut to z at their mouths: z, or where p is on another road
+/// beside them that one's. open: the roads at the tunnels' level; high: those that run into none, a ramp along the top of
+/// the cutting, say: a mouth's cut, a shoulder and a metre wider than its lanes, took 3 m of such a ramp's outer lane 7 m
+/// down (an exit beside a motorway tunnel). So is one of the open roads left its ground there, a ramp still up
+/// at the street over the mouth. Where the map draws such a road along the tunnel into its very lanes, each has the ground
+/// nearer to it (in half widths).
+pub fn beside(p: [f64; 2], z: f64, base: f64, low: &Low, mouth_m: f64, gap: f64, open: Roads, high: Roads) -> f64 {
     let (mut own, mut under) = (None::<f64>, f64::INFINITY);
     for i in 0..low.half.len() {
         let Some(a) = low.at(i, p, mouth_m) else { continue };
@@ -88,6 +123,10 @@ pub fn beside(p: [f64; 2], z: f64, base: f64, low: &Low, mouth_m: f64, gap: f64,
             if !a.in_mouth {
                 return z;           // (over the roofed road itself)
             }
+            if z < base - RAISED_M && base > a.floor + LEVEL_M
+                && share(p, a.way, open).min(share(p, a.way, high)) * (low.half[i] * low.half[i]) < a.d2 {
+                return base;        // (a ramp's that is mapped into these lanes)
+            }
             own = Some(own.map_or(a.floor, |v| v.min(a.floor)));
         } else if a.d2 <= low.reach[i] * low.reach[i] {
             under = under.min(a.floor);
@@ -95,6 +134,10 @@ pub fn beside(p: [f64; 2], z: f64, base: f64, low: &Low, mouth_m: f64, gap: f64,
     }
     if let Some(f) = own {
         return z.min(f - gap);
+    }
+    if z < base - RAISED_M {
+        let over = under.is_finite() && base > under + LEVEL_M && [high, open].iter().any(|r| on_open(p, r.0, r.1, r.2, HIGH_EDGE_M, false));
+        return if over { base } else { z };
     }
     if z > base + RAISED_M && under.is_finite() && base <= under + LEVEL_M && on_open(p, open.0, open.1, open.2, EDGE_M, true) {
         return base;
@@ -117,11 +160,13 @@ pub fn arch_beside(mut z: PyReadwriteArray1<'_, f64>, base: PyReadonlyArray1<'_,
                    py: PyReadonlyArray1<'_, f64>, pts: PyReadonlyArray2<'_, f64>, starts: PyReadonlyArray1<'_, i64>,
                    half: PyReadonlyArray1<'_, f64>, reach: PyReadonlyArray1<'_, f64>, mouth: PyReadonlyArray2<'_, bool>,
                    mouth_m: f64, gap: f64, open: PyReadonlyArray2<'_, f64>, open_starts: PyReadonlyArray1<'_, i64>,
-                   open_half: PyReadonlyArray1<'_, f64>) -> PyResult<()> {
+                   open_half: PyReadonlyArray1<'_, f64>, high: PyReadonlyArray2<'_, f64>, high_starts: PyReadonlyArray1<'_, i64>,
+                   high_half: PyReadonlyArray1<'_, f64>) -> PyResult<()> {
     let n = z.len()?;
     let (half, reach, open_half) = (half.as_array().to_vec(), reach.as_array().to_vec(), open_half.as_array().to_vec());
+    let high_half = high_half.as_array().to_vec();
     let m = mouth.as_array();
-    if pts.as_array().ncols() != 3 || open.as_array().ncols() != 2 || m.ncols() != 2 || m.nrows() != half.len()
+    if pts.as_array().ncols() != 3 || open.as_array().ncols() != 2 || high.as_array().ncols() != 2 || m.ncols() != 2 || m.nrows() != half.len()
         || reach.len() != half.len() || base.len()? != n || px.len()? != n || py.len()? != n {
         return Err(pyo3::exceptions::PyValueError::new_err("arch_beside: the arrays do not fit"));
     }
@@ -130,6 +175,8 @@ pub fn arch_beside(mut z: PyReadwriteArray1<'_, f64>, base: PyReadonlyArray1<'_,
     let mouth: Vec<[bool; 2]> = m.outer_iter().map(|r| [r[0], r[1]]).collect();
     let starts = offsets(&starts, half.len(), p3.len())?;
     let open_starts = offsets(&open_starts, open_half.len(), p2.len())?;
+    let h2: Vec<[f64; 2]> = high.as_array().outer_iter().map(|r| [r[0], r[1]]).collect();
+    let high_starts = offsets(&high_starts, high_half.len(), h2.len())?;
     let low = Low { pts: &p3, starts: &starts, half: &half, reach: &reach, mouth: &mouth };
     let r = reach.iter().cloned().fold(0.0, f64::max);
     let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
@@ -141,9 +188,10 @@ pub fn arch_beside(mut z: PyReadwriteArray1<'_, f64>, base: PyReadonlyArray1<'_,
     }
     let (b, x, y) = (base.as_array(), px.as_array(), py.as_array());
     for (i, z) in z.as_array_mut().iter_mut().enumerate() {
-        // (only where ground was raised)
-        if *z > b[i] && x[i] >= lo[0] && x[i] <= hi[0] && y[i] >= lo[1] && y[i] <= hi[1] {
-            *z = beside([x[i], y[i]], *z, b[i], &low, mouth_m, gap, (&p2, &open_starts, &open_half));
+        // (only where ground was raised, or cut below a road's)
+        if (*z > b[i] || *z < b[i] - RAISED_M) && x[i] >= lo[0] && x[i] <= hi[0] && y[i] >= lo[1] && y[i] <= hi[1] {
+            *z = beside([x[i], y[i]], *z, b[i], &low, mouth_m, gap, (&p2, &open_starts, &open_half),
+                        (&h2, &high_starts, &high_half));
         }
     }
     Ok(())
@@ -158,7 +206,29 @@ mod tests {
 
     fn at(p: [f64; 2], z: f64, base: f64, open: (&[[f64; 2]], &[usize], &[f64])) -> f64 {
         let low = Low { pts: &PTS, starts: &[0, 2, 4], half: &[5.0, 5.0], reach: &[7.2, 7.2], mouth: &[[true, false]; 2] };
-        beside(p, z, base, &low, 3.0, 0.02, open)
+        beside(p, z, base, &low, 3.0, 0.02, open, NONE)
+    }
+
+    #[test]
+    fn a_mouths_cut_leaves_the_lanes_of_a_road_over_its_level() {
+        let low = Low { pts: &PTS[..2], starts: &[0, 2], half: &[5.0], reach: &[7.2], mouth: &[[true, false]] };
+        let line = [[-50.0, 10.0], [90.0, 10.0]];
+        let ramp: Roads = (&line, &[0, 2], &[3.0]);
+        let cut = |y: f64, base: f64, high: Roads| beside([1.0, y], -0.02, base, &low, 3.0, 0.02, NONE, high);
+        assert_eq!(cut(6.5, 7.0, ramp), 7.0);
+        assert_eq!(cut(6.5, 7.0, NONE), -0.02);
+        assert_eq!(cut(5.4, 7.0, ramp), -0.02);         // the tunnel's own lanes and the half metre past them
+        assert_eq!(cut(6.5, 2.0, ramp), -0.02);         // a road at the tunnel's level
+        assert_eq!(cut(5.8, 7.0, ramp), -0.02);         // further than a square from the ramp
+        // (a ramp mapped into the tunnel's lanes: each the ground nearer to it; a street across the mouth has none of it)
+        let near = [[-50.0, 5.0], [90.0, 5.0]];
+        let into: Roads = (&near, &[0, 2], &[5.0]);
+        for (y, want) in [(0.0, -0.02), (2.4, -0.02), (2.6, 7.0), (4.8, 7.0), (6.5, 7.0)] {
+            assert_eq!(cut(y, 7.0, into), want, "{y}");
+            assert_eq!(beside([1.0, y], -0.02, 7.0, &low, 3.0, 0.02, into, NONE), want, "{y}");
+        }
+        let across = [[1.0, -50.0], [1.0, 50.0]];
+        assert_eq!(cut(4.0, 7.0, (&across, &[0, 2], &[5.0])), -0.02);
     }
 
     const NONE: (&[[f64; 2]], &[usize], &[f64]) = (&[], &[0], &[]);

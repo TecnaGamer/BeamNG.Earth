@@ -33,11 +33,11 @@ fn hits(a: &[[f64; 2]], sa: &[f64], b: &[[f64; 2]]) -> Vec<(f64, f64)> {
 
 /// Per sample of the line xy (arc lengths s) whether one of the roads (lines pts[starts[k]..starts[k + 1]], half
 /// widths halves[k]) crosses over it there: 1 within (half width + clear) / max(sin of the crossing angle, min_sin) of
-/// a crossing along the line, and at the samples either side of that, else 0. Not a road ending within end_m of the
-/// crossing (it joins the line); with across nor one crossing at less than min_sin (it runs along the line). Pure.
+/// a crossing along the line (own, half the width of the line's own road: as long as it is over a part of that), and at
+/// the samples either side of that, else 0. Not a road ending within end_m of the crossing (it joins the line); with across nor one crossing at less than min_sin (it runs along the line). Pure.
 #[allow(clippy::too_many_arguments)]
 fn street_marks(xy: &[[f64; 2]], s: &[f64], pts: &[[f64; 2]], starts: &[usize], halves: &[f64], clear: f64,
-                min_sin: f64, end_m: f64, across: bool) -> Vec<f64> {
+                min_sin: f64, end_m: f64, across: bool, own: f64) -> Vec<f64> {
     let n = xy.len();
     let mut out = vec![0.0; n];
     if n < 2 || s.len() != n {
@@ -69,7 +69,9 @@ fn street_marks(xy: &[[f64; 2]], s: &[f64], pts: &[[f64; 2]], starts: &[usize], 
             if near(line[0]) || near(line[line.len() - 1]) || (across && sin < min_sin) {
                 continue;
             }
-            let w = (half + clear) / sin.max(min_sin);
+            // (a street over any part of the lanes: at an angle it leaves the far one later)
+            let far = own * (1.0 - sin * sin).max(0.0).sqrt();
+            let w = (half + clear.max(far)) / sin.max(min_sin);
             let lo = s.partition_point(|&v| v < at - w).saturating_sub(1);
             let hi = s.partition_point(|&v| v <= at + w).min(n - 1);
             out[lo..=hi].fill(1.0);
@@ -83,7 +85,7 @@ fn street_marks(xy: &[[f64; 2]], s: &[f64], pts: &[[f64; 2]], starts: &[usize], 
 
 /// street_marks, xy (n, 2) and pts (m, 2): (n,) of 1 (a street over the line there) and 0.
 #[pyfunction]
-#[pyo3(signature = (xy, s, pts, starts, halves, clear, min_sin, end_m, across=false))]
+#[pyo3(signature = (xy, s, pts, starts, halves, clear, min_sin, end_m, across=false, own=0.0))]
 #[allow(clippy::too_many_arguments)]
 pub fn tunnel_street_marks<'py>(
     py: Python<'py>,
@@ -96,6 +98,7 @@ pub fn tunnel_street_marks<'py>(
     min_sin: f64,
     end_m: f64,
     across: bool,
+    own: f64,
 ) -> PyResult<Bound<'py, PyArray1<f64>>> {
     let rows = |a: &PyReadonlyArray2<'py, f64>| -> Vec<[f64; 2]> {
         a.as_array().rows().into_iter().map(|r| [r[0], r[1]]).collect()
@@ -106,7 +109,7 @@ pub fn tunnel_street_marks<'py>(
     if s.len() != line.len() || st.len() != hw.len() + 1 {
         return Err(pyo3::exceptions::PyValueError::new_err("tunnel_street_marks: array sizes differ"));
     }
-    Ok(street_marks(&line, &s, &p, &st, &hw, clear, min_sin, end_m, across).into_pyarray(py))
+    Ok(street_marks(&line, &s, &p, &st, &hw, clear, min_sin, end_m, across, own).into_pyarray(py))
 }
 
 /// kinds (per sample of the tunnel line xy at arc lengths s: 0 open, 1 low arch, 2 full) with each covered run grown
@@ -621,10 +624,20 @@ mod street_tests {
         let s: Vec<f64> = xy.iter().map(|p| p[0]).collect();
         // a street square across at 50 m (5 m half width), one ending on the line at 80 m, one that never reaches it
         let pts = [[50.0, -30.0], [50.0, 30.0], [80.0, 40.0], [80.0, -0.5], [20.0, 5.0], [20.0, 30.0]];
-        let m = street_marks(&xy, &s, &pts, &[0, 2, 4, 6], &[5.0, 5.0, 5.0], 2.0, 0.35, 2.0, false);
+        let m = street_marks(&xy, &s, &pts, &[0, 2, 4, 6], &[5.0, 5.0, 5.0], 2.0, 0.35, 2.0, false, 0.0);
         for (at, v) in s.iter().zip(&m) {
             assert_eq!(*v > 0.5, (40.0..=60.0).contains(at), "{at}: {v}");
         }
+    }
+
+    #[test]
+    fn a_street_at_an_angle_is_over_the_lines_road_for_longer() {
+        let xy: Vec<[f64; 2]> = (0..=100).map(|i| [i as f64, 0.0]).collect();
+        let s: Vec<f64> = xy.iter().map(|p| p[0]).collect();
+        let pts = [[10.0, -40.0], [90.0, 40.0]];     // (45 degrees, over the line at 50 m)
+        let to = |own| street_marks(&xy, &s, &pts, &[0, 2], &[5.0], 1.0, 0.4, 2.0, true, own).iter().rposition(|v| *v > 0.5);
+        // ((5 + 1) times the root of 2; then to where its far edge leaves the lanes: 5 times that and the 6.5 m)
+        assert_eq!((to(0.0), to(6.5)), (Some(59), Some(64)));
     }
 
     #[test]
@@ -632,7 +645,7 @@ mod street_tests {
         let xy: Vec<[f64; 2]> = (0..=25).map(|i| [i as f64 * 4.0, 0.0]).collect();
         let s: Vec<f64> = xy.iter().map(|p| p[0]).collect();
         let pts = [[20.0, -6.0], [80.0, 6.0]];     // (11 degrees)
-        let m = |across| street_marks(&xy, &s, &pts, &[0, 2], &[5.0], 2.0, 0.4, 2.0, across).iter().any(|v| *v > 0.5);
+        let m = |across| street_marks(&xy, &s, &pts, &[0, 2], &[5.0], 2.0, 0.4, 2.0, across, 0.0).iter().any(|v| *v > 0.5);
         assert!(m(false) && !m(true));
     }
 }

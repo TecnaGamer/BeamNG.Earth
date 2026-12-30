@@ -970,6 +970,16 @@ class RoadsAtTubes(unittest.TestCase):
         far = np.array([[60.0, -30.0], [60.0, 30.0]])
         self.assertEqual(self._ground(far, [-4.5], [0.0], [0.0]).tolist(), [0.0])
 
+    def test_a_low_mouths_cut_leaves_the_ramp_along_the_top_of_the_cutting(self):
+        """An exit beside a motorway tunnel: the cut at the tunnel's low mouth, wider than its lanes, took a pit 7 m
+        deep and 3 m long out of the ramp's outer lane. The tunnel's own lanes stay cut, and so does ground no road is on."""
+        ramp = np.array([[-70.0, 10.5], [30.0, 10.5]])
+        at = ([-1.0, -1.0, -1.0, -1.0], [0.0, 5.3, 6.6, -6.6], [7.0, 7.0, 7.0, 7.0])
+        for got, want in zip(self._ground(ramp, *at, tube_h=5.0).tolist(), (-0.02, -0.02, 7.0, -0.02)):
+            self.assertAlmostEqual(got, want, places=6)
+        # (a road at the tunnel's level there keeps the cut it had)
+        self.assertAlmostEqual(float(self._ground(ramp, [-1.0], [6.6], [2.0], tube_h=5.0)[0]), -0.02, places=6)
+
     def test_a_roof_leaves_the_mouth_beside_it_open(self):
         # (the Harbor Tunnel's tubes are mapped 9.7 m apart: the ground over one stood in the other's right lane)
         a = ("a#0", self.SPEC, line(0.0, 90.0), np.zeros(len(line(0.0, 90.0))), 0.0)
@@ -1964,6 +1974,57 @@ class PortalDecks(unittest.TestCase):
 
 
 @unittest.skipIf(roads.MAPPED_RANGES(), "the map's ranges strictly")
+class RampInTheLanes(unittest.TestCase):
+    """A tunnel under a street 9 m up, and a ramp mapped 7 m beside it, into its lanes, that comes down from that street to the
+    tunnel's mouth (a city interchange: the ground over the tunnel's roof stood 5.6 m high across the ramp)."""
+
+    def opened(self, ramp=((0, 7), (150, 7)), street=None, ends=(False, True)):
+        import geodesy
+        from types import SimpleNamespace
+        tp = roads.TunnelProfiles(geodesy.EnuFrame(46.6, 8.6), lambda key: None, None)
+        s = np.arange(0.0, 101.0, 4.0)
+        lines = {("r", "0"): [np.array(ramp, float)]}
+        if street is not None:
+            lines["s", "0"] = [np.array(street, float)]
+        tp._hw = dict.fromkeys(lines, 6.0)
+        tp._ground = lambda q: np.clip((100.0 - np.asarray(q)[:, 0]) * 0.15, 0.0, 9.0)      # (down from 40 m on)
+        kinds, fit = tp._open_at_ramps(("t", "0"), SimpleNamespace(cls="motorway", width=13.0), np.c_[s, 0.0 * s], s,
+                                       0.0 * s, np.ones(len(s), int), lines, ends)
+        return None if kinds is None else (float(s[kinds != 0][-1]), {float(a): round(float(h), 2) for a, h in zip(s, fit) if h == h})
+
+    def test_the_tunnel_ends_where_the_ramp_is_below_its_lowest_roof(self):
+        # (3.6 m and half a metre over it: 4.1 m, at 72.7 m)
+        self.assertEqual(self.opened(), (72.0, {64.0: 5.4, 68.0: 4.8, 72.0: 4.2}))
+
+    def test_under_a_street_at_an_angle_it_goes_on_to_the_streets_far_edge(self):
+        end, low = self.opened(street=((20, -45), (110, 45)))       # (over the tunnel at 65 m, 45 degrees)
+        # (its far edge leaves the tunnel's lanes 15 m on: 6 m and 0.7 of the tunnel's 6.5 m, over 0.7)
+        self.assertEqual(end, 80.0)
+        self.assertEqual(low, {64.0: 5.4, 68.0: 4.8, 72.0: 4.2, 76.0: 4.1, 80.0: 4.1})
+
+    def test_no_ramp_in_its_lanes_or_no_mouth_there_opens_nothing(self):
+        self.assertIsNone(self.opened(ramp=((0, 13), (150, 13))))
+        self.assertIsNone(self.opened(ramp=((60, -50), (60, 50))))
+        self.assertIsNone(self.opened(ends=(True, False)))
+
+    def test_a_lid_on_the_first_sample_alone_makes_no_section(self):
+        """The first sample is every portal's own: a section of it alone has no length, and the tunnel's own section then no mouth."""
+        from test_roads import features, FRAME
+        f = features([[(-250, 0), (250, 0)]], ["motorway"], flags=[(0, "is_tunnel")])
+
+        def lid(_self, _k, _spec, _xy, s, _floor, kinds, *_a):
+            return np.ones(len(s), int), np.where(np.arange(len(s)) == 0, 4.5, np.nan)
+        got = {}
+        for on in (False, True):
+            tp = roads.TunnelProfiles(FRAME, lambda key: f, lambda la, lo: np.full(np.shape(la), 30.0) + 12.0 * (
+                np.abs(FRAME.geodetic_to_enu(np.asarray(la), np.asarray(lo), 0.0)[0]) < 249.0))
+            with mock.patch.object(roads.TunnelProfiles, "_open_at_ramps", lid if on else roads.TunnelProfiles._open_at_ramps):
+                parts = tp.parts([f], (-300.0, -64.0, 300.0, 64.0))
+            got[on] = [(len(p[2]) > 1 and float(np.hypot(*(p[2][-1, :2] - p[2][0, :2]))) > 1.0, tp.mouths[p[0]]) for p in parts]
+        self.assertTrue(all(long for long, _m in got[True]), got)
+        self.assertEqual(got[True][0][1], got[False][0][1])
+
+
 class PortalsUnderALid(unittest.TestCase):
     """A tunnel whose mapped end lies under its lid in the elevation, at joints and under crossing streets (Perth's
     Northbridge Tunnel, Brisbane's Inner City Bypass, New York's Hugh L. Carey Tunnel: open trenches on dev)."""

@@ -7533,6 +7533,7 @@ BORE_FIT_M = 0.7        # m kept between a tube's vault and a road over it (arch
 # long and 5.8 m deep, for 7 and 13 cm of room (5.63 and 5.57 m over a floor that climbs out of the mouth; 5.7 asked).
 # 0.5: the ground laid over the vault (ARCH_SOIL_MIN) may stand 0.1 m over the lane's at most.
 ASKEW_FIT_M = 0.5 if os.environ.get("BNE_TUNNEL_ASKEW_FIT", "on") != "off" else BORE_FIT_M
+RAMP_CUTS = os.environ.get("BNE_TUNNEL_RAMP_CUTS", "on") != "off"      # a tunnel ends where a ramp in its lanes goes below its roof
 LID_STREET_MAX_M = 40.0  # m: a covered piece between two open ones up to this long is a street's, one with the lid of a road
                          # along the tunnel's mouth round it
 LID_STREET_MIN_SIN = 0.4  # a street across it: about 24 degrees or more (the road along the mouth leaves it at less)
@@ -12841,7 +12842,24 @@ class TunnelProfiles(BridgeProfiles):
                             else TUNNEL_LOW_H
                         fits += [max(float(h), least) for h in room_[a:b][~bare_[a:b]]]
                         lows[a:b], kinds[a:b] = min(fits), 1
+            if not underwater and k not in uw_pre and RAMP_CUTS:
+                got, fit = self._open_at_ramps(k, pool[k][0], xy, s, floor, kinds, ground, (not pinned[0], not pinned[1]))
+                if got is not None:
+                    kinds, lows[got == 0] = got, np.nan
+                    on = np.isfinite(fit)
+                    kinds[on] = 1
+                    lows[on] = np.fmin(lows[on], fit[on] - ASKEW_FIT_M)
+                    # (with a lid it meets: one low tube under both)
+                    on = np.r_[False, np.isfinite(lows), False]
+                    for a, b in np.flatnonzero(on[1:] != on[:-1]).reshape(-1, 2):
+                        lows[a:b] = lows[a:b].min()
+                    if bare_kinds is not None:
+                        bare_kinds = np.where(got == 0, 0, bare_kinds)
             cut = np.isfinite(lows)
+            if len(cut) > 1 and cut[0] and not cut[1]:
+                # (the first sample alone, the open one of every portal: a section without length, and the next one's end
+                # then no mouth: the ground stood uncut 5.6 m high across the lanes before the next tunnel)
+                lows[0], kinds[0], cut[0] = np.nan, kinds[1], False
 
             def runs(kinds, cut):
                 """[(first, last sample, kind)] of the sections of one kind (and one side of cut)."""
@@ -13586,11 +13604,12 @@ class TunnelProfiles(BridgeProfiles):
         if read.complete:
             done.add(str(key))          # (only once made complete: a short one is made again by the next solve)
 
-    def _streets(self, k, xy, s, ground, classes=None, min_sin=None):
+    def _streets(self, k, xy, s, ground, classes=None, min_sin=None, own=0.0):
         """Per point of tunnel part k's line xy (arc s) whether a street on the ground crosses over it there: a road for
         motor traffic (not a service way, nor k's own road), its carriageway and TUNNEL_ROAD_CLEAR_M past it, not one
         ending there (earthfast.tunnel_street_marks); None: none known. tunnel_sections' and the network's street. classes:
-        the road classes to look at (BURY_STREETS; (): all). min_sin: only one crossing at an angle of that sine or more."""
+        the road classes to look at (BURY_STREETS; (): all). min_sin: only one crossing at an angle of that sine or more.
+        own: half the tunnel's width: to where the street has left all of it."""
         classes = BURY_STREETS if classes is None else classes
         lines, halves = [], []
         for gk, lns in sorted((ground or {}).items(), key=lambda q: str(q[0])):
@@ -13610,7 +13629,42 @@ class TunnelProfiles(BridgeProfiles):
             np.ascontiguousarray(np.concatenate(lines)), np.r_[0, np.cumsum([len(ln) for ln in lines])].astype(np.int64),
             np.asarray(halves, np.float64), float(TUNNEL_ROAD_CLEAR_M),
             float(TUNNEL_ROAD_MIN_SIN if min_sin is None else min_sin), float(TUNNEL_PORTAL_END_M),
-            min_sin is not None), np.float64)
+            min_sin is not None, float(own)), np.float64)
+
+    def _open_at_ramps(self, k, spec, xy, s, floor, kinds, ground, ends):
+        """(kinds with the last stretch before a mouth, ends: which ends are, open where a ramp mapped into part k's lanes has
+        come down below its lowest roof beside it, the room under that ramp at the samples before, NaN: enough or none)
+        (earthfast tunnelramp.rs), or (None, None): no such ramp."""
+        if spec is None or not any(ends) or not np.any(np.asarray(kinds) != 0):
+            return None, None
+        lines, halves = [], []
+        for gk, lns in sorted((ground or {}).items(), key=lambda q: str(q[0])):
+            hw = self._hw.get(gk)
+            if hw is None or gk[0] == k[0]:
+                continue
+            for ln in lns:
+                ln = np.asarray(ln, np.float64).reshape(-1, 2)
+                if len(ln) >= 2:
+                    lines.append(ln)
+                    halves.append(hw)
+        if not lines:
+            return None, None
+        import fast
+        fast.require(0, "tunnel_ramp_feet")
+        at = fast._ef.tunnel_ramp_feet(
+            np.ascontiguousarray(np.asarray(xy, np.float64)[:, :2]), float(spec.width) / 2, np.concatenate(lines),
+            np.r_[0, np.cumsum([len(ln) for ln in lines])].astype(np.int64), np.asarray(halves, np.float64))
+        if not at:
+            return None, None
+        q, road = (np.array([v[n] for v in at], np.int64) for n in (0, 1))
+        room = np.asarray(self._ground(np.array([v[2:] for v in at], np.float64)), np.float64) - np.asarray(floor, np.float64)[q]
+        marks = self._streets(k, xy, s, ground, (), LID_STREET_MIN_SIN, float(spec.width) / 2)
+        got, fit = fast._ef.tunnel_open_at_ramps(
+            np.ascontiguousarray(kinds, np.int64), np.ascontiguousarray(s, np.float64), np.ascontiguousarray(floor, np.float64),
+            np.zeros(len(s), bool) if marks is None else marks > 0, q, road, np.ascontiguousarray(room),
+            TUNNEL_LOW_H + ASKEW_FIT_M, (MAJOR_LOW_H if spec.cls in CONCRETE_WALL_CLASSES else TUNNEL_LOW_H) + ARCH_SOIL_MIN,
+            tuple(bool(e) for e in ends), float(SECTION_MIN_M))
+        return (np.asarray(got), np.asarray(fit)) if (np.asarray(got) != np.asarray(kinds)).any() else (None, None)
 
     def _room_over(self, spec, floor, low=None, lids=True):
         """cover_roads' `over` for a tunnel part of spec at floor (per sample): the graded ground's height over it where its
@@ -14421,13 +14475,14 @@ def _joined(lines, cols):
     return np.ascontiguousarray(pts, np.float64), np.cumsum([0] + [len(p) for p in lines]).astype(np.int64)
 
 
-def arch_raise(parts, heights, px, py, z, mouths=None, handover_parts=None, open_roads=()):
+def arch_raise(parts, heights, px, py, z, mouths=None, handover_parts=None, open_roads=(), high_roads=()):
     """z (ground heights at the anchor-frame points px, py) raised over the low arches among parts (TunnelProfiles
     parts; heights: their tubes, TunnelProfiles.heights) to ARCH_SOIL_MIN over the vault, beside it too, but for
     their mouths (LOW_HOLE_M, cut there by tunnel_hole_mask): the ground dipping into a low tube near its mouths
     made one-sided terrain triangles from the road's level up to the soil, seen as dark wedges in the opening from
     outside (Central Park, 2026-10-17). open_roads: the roads [(xy, half width)] in the open at the tunnels' level: the
-    ground raised over a tube stands neither on them nor in another tube's mouth (earthfast tunnelbeside.rs). Pure."""
+    ground raised over a tube stands neither on them nor in another tube's mouth (earthfast tunnelbeside.rs). high_roads:
+    those that run into no tunnel, which a mouth's cut leaves their ground where they lie over its level. Pure."""
     import fast
     import roadmesh
     base = np.ascontiguousarray(z, np.float64)
@@ -14463,12 +14518,13 @@ def arch_raise(parts, heights, px, py, z, mouths=None, handover_parts=None, open
                                      float(ARCH_SOIL_MIN), float(LOW_HOLE_M), bool(m0), bool(m1),
                                      *((0.0,) if handover else ()))
             z[k] = zk
-    if len(low) > 1 or (low and open_roads):
+    if len(low) > 1 or (low and (open_roads or high_roads)):
         fast.require(0, "arch_beside")
         fast._ef.arch_beside(z, base, px, py, *_joined([p[0] for p in low], 3), np.array([p[1] for p in low], np.float64),
                              np.array([p[2] for p in low], np.float64), np.array([p[3] for p in low], bool),
                              float(LOW_HOLE_M), 0.0 if any_handover else 0.02,
-                             *_joined([p[0] for p in open_roads], 2), np.array([p[1] for p in open_roads], np.float64))
+                             *(v for r in (open_roads, high_roads)
+                               for v in (*_joined([p[0] for p in r], 2), np.array([p[1] for p in r], np.float64))))
     if aprons:
         fast.require(669, "tunnel_mouth_aprons")
         fast._ef.tunnel_mouth_aprons(z, base, px, py, np.asarray(aprons, np.float64), float(LOW_HOLE_M))
@@ -14716,7 +14772,7 @@ def _block_arch_raise(tunnels, cell_fn, frame, la, lo, z, box):
         parts = _by_id(tunnels.parts(cells, box))
         if not parts:
             return z
-        streets, open_roads = _roads_at_tubes(tunnels, parts, keys, cells, frame, box)
+        streets, open_roads, high_roads = _roads_at_tubes(tunnels, parts, keys, cells, frame, box)
         if not tunnels.heights and streets is None:
             return z
         e, n, _ = frame.geodetic_to_enu(np.asarray(la, np.float64).ravel(), np.asarray(lo, np.float64).ravel(), 0.0)
@@ -14724,7 +14780,7 @@ def _block_arch_raise(tunnels, cell_fn, frame, la, lo, z, box):
         out = np.asarray(z, np.float64).ravel()
         if tunnels.heights:
             out = arch_raise(parts, tunnels.heights, e, n, out, getattr(tunnels, "mouths", None),
-                             _subsea_of(tunnels) if MOUTH_HANDOVER else None, open_roads)
+                             _subsea_of(tunnels) if MOUTH_HANDOVER else None, open_roads, high_roads)
         if streets is not None:
             out = np.array(out, np.float64)
             _hold_streets(out, e, n, streets, open_roads)
@@ -14821,7 +14877,8 @@ ROADS_KEPT = 16             # boxes whose roads a tunnel view keeps (_roads_at_t
 
 def _roads_at_tubes(tunnels, parts, keys, cells, frame, box):
     """What arch_raise and hold_streets_over_tubes need of the roads round the tunnel parts near a box: (the streets over
-    them, _streets_over, or None; the roads in the open at their level, _roads_beside). Kept per box on the tunnels' view."""
+    them, _streets_over, or None; the roads in the open at their level, _roads_beside; the roads [(xy, half width)] that run
+    into no tunnel). Kept per box on the tunnels' view."""
     import revisit
     kept = tunnels.__dict__.setdefault("_roads_kept", {})
     k = (tuple(float(v) for v in box), tuple(str(key) for key in keys))
@@ -14829,7 +14886,9 @@ def _roads_at_tubes(tunnels, parts, keys, cells, frame, box):
         return kept[k]
     with revisit.scope() as read:
         into = {}
-        got = _streets_over(tunnels, parts, cells, frame, into), _roads_beside(tunnels, parts, cells, frame, box, into)
+        streets = _roads_near(tunnels, parts, cells, frame, into=into)
+        got = (_streets_over(tunnels, parts, streets, frame), _roads_beside(tunnels, parts, cells, frame, box, into),
+               [(xy, spec.width / 2) for _fid, spec, xy in streets])
         if any(c is None for c in cells):
             revisit.fault()
     if read.complete:
@@ -14847,8 +14906,8 @@ def _roads_beside(tunnels, parts, cells, frame, box, into):
     return out + [(xy, spec.width / 2) for _fid, spec, xy in near]
 
 
-def _streets_over(tunnels, parts, cells, frame, into):
-    """The streets that run over the tunnel parts near a box, as earthfast.hold_streets_over_tubes takes them (their
+def _streets_over(tunnels, parts, near, frame):
+    """The streets among near (_roads_near) that run over the tunnel parts, as earthfast.hold_streets_over_tubes takes them (their
     runs with the ground's height at the middle, then the tubes), or None: the trench a motorway's portal is graded in
     reached under the edge of a street over it, and its sidewalk hung down into the tube (Fort McHenry's west mouth).
     Their heights are the tunnels' own ground (elev)."""
@@ -14878,7 +14937,7 @@ def _streets_over(tunnels, parts, cells, frame, into):
              np.asarray(mouth, f64))
     fast.require(0, "street_runs_over_tubes")
     runs, widths = [], []
-    for _fid, spec, xy in _roads_near(tunnels, parts, cells, frame, into=into):
+    for _fid, spec, xy in near:
         # (a sidewalk or not: the blocks do not know the tiles' measured widths and town streets)
         w = spec.width / 2 + (0.0 if limited_access(spec) else SIDEWALK["w"]) + STREET_OVER_EDGE_M
         got = _street_runs(xy, w, tubes)
