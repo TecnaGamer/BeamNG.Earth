@@ -301,9 +301,10 @@ class CanopyPortTest(Same):
             ci, rj = rng.random(shape[1]) < 0.9, rng.random(shape[0]) < 0.9
             k = veg._merc_k((0.0, 39.3, 52.0, 69.0, 84.9)[t % 5])
             want = old_tops(data, nodata, ci, rj, blocked, deck, road, curb, push, k)
-            got = veg._canopy_kernel().veg_canopy(data, nodata, ci, rj, blocked, deck, road, curb, push, k,
+            # (row-major, as Vegetation makes it before the call: the crops above are views)
+            got = veg._canopy_kernel().veg_canopy(np.ascontiguousarray(data), nodata, ci, rj, blocked, deck, road, curb, push, k,
                                                   veg.BUSH_MIN_M, veg.TREE_MIN_M)
-            for name, a, b in zip(("heights", "rows", "columns"), got, want):
+            for name, a, b in zip(("heights", "rows", "columns"), got, want, strict=True):
                 if a.dtype == np.float32:       # (a NaN is a NaN: its sign bit is the CPU's)
                     a, b = (np.where(np.isnan(v), np.float32(np.nan), v) for v in (a, b))
                 self.same(a, b, (t, name))
