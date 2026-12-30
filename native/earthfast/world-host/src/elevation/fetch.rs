@@ -812,6 +812,10 @@ mod tests {
         let left = AtomicBool::new(false);
         let queue = || s.packs.0.board().queue.clone();
         let want = |key| Want::Pack(Pack::of(key));
+        // The test clock stands still. Without an end of its own a wait would
+        // go on for ever after a failed assertion.
+        let start = Instant::now();
+        let late = || start.elapsed() > Duration::from_secs(20);
         thread::scope(|scope| {
             // All threads hang, and the old place still wants one pack more.
             let old = (0..THREADS as i64)
@@ -820,13 +824,13 @@ mod tests {
             old.iter()
                 .for_each(|&key| Inner::start(&s.packs.0, want(key)));
             until(|| s.web.at_once.load(Ordering::SeqCst) == THREADS);
-            let cancel = || left.load(Ordering::SeqCst);
+            let cancel = || left.load(Ordering::SeqCst) || late();
             let wait = scope.spawn(move || s.packs.bring(&[want(WEST)], f64::INFINITY, &cancel));
             until(|| queue() == [want(WEST)]);
             left.store(true, Ordering::SeqCst);
             assert_eq!(wait.join().unwrap(), Err(Refused::Cancelled));
             // The new place asks later and is served first.
-            let new = scope.spawn(|| s.packs.bring(&[want(EAST)], f64::INFINITY, &|| false));
+            let new = scope.spawn(|| s.packs.bring(&[want(EAST)], f64::INFINITY, &late));
             until(|| queue() == [want(WEST), want(EAST)] && s.packs.0.board().waits.len() == 1);
             assert!(s.packs.0.board().next() == Some(want(EAST)));
             s.packs.0.board().queue.push_back(want(EAST));
