@@ -2,6 +2,8 @@
 //! File-chooser discovery never starts a program or reads an environment here.
 use std::path::{Path, PathBuf};
 
+pub mod confirmation;
+
 fn space(c: char) -> bool {
     c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c)
 }
@@ -194,19 +196,64 @@ pub trait Console {
     fn accept(&mut self, path: &str) -> Result<Option<Self::Value>, Self::Error>;
 }
 
+// Without a picker, Windows may receive a rooted path with no drive (e.g.
+// /Games). Supply the current volume, but leave expansion and validation
+// to the caller. In particular, "default" is a command for the game folder.
+fn rooted_tail(answer: &str) -> Option<&str> {
+    let tail = answer.strip_prefix(['/', '\\'])?;
+    if tail.starts_with(['/', '\\']) {
+        return None; // UNC and device paths already specify their root.
+    }
+    Some(tail)
+}
+
+fn text_path(answer: &str, root: impl FnOnce() -> Option<String>) -> Option<String> {
+    let tail = rooted_tail(answer)?;
+    let mut path = root()?;
+    path.push_str(tail);
+    Some(path)
+}
+
+/// None ends the question. An empty answer requests the picker.
+/// A rooted path needs the current drive only in text-only mode.
+pub fn path_entry(input: &str, window: bool) -> Option<(&str, bool)> {
+    let answer = input.trim_matches(space);
+    if answer.eq_ignore_ascii_case("s")
+        || answer.eq_ignore_ascii_case("skip")
+        || (answer.is_empty() && !window)
+    {
+        return None;
+    }
+    Some((answer, !window && rooted_tail(answer).is_some()))
+}
+
 pub fn prompt<C: Console>(ui: &mut C, tries: i64) -> Result<Option<C::Value>, C::Error> {
+    prompt_with_root(ui, tries, || {
+        if cfg!(windows) {
+            std::path::absolute(r"\")
+                .ok()?
+                .into_os_string()
+                .into_string()
+                .ok()
+        } else {
+            None
+        }
+    })
+}
+
+fn prompt_with_root<C: Console>(
+    ui: &mut C,
+    tries: i64,
+    root: impl Fn() -> Option<String>,
+) -> Result<Option<C::Value>, C::Error> {
     let mut window = true;
     for _ in 0..tries {
         let Some(input) = ui.read(window)? else { break };
-        let answer = input.trim_matches(space);
-        if answer.eq_ignore_ascii_case("s") || answer.eq_ignore_ascii_case("skip") {
+        let Some((answer, rooted)) = path_entry(&input, window) else {
             break;
-        }
+        };
         let picked;
         let path = if answer.is_empty() {
-            if !window {
-                break;
-            }
             let (state, value) = ui.browse()?;
             if state == "none" {
                 ui.notice(0, None)?;
@@ -222,7 +269,8 @@ pub fn prompt<C: Console>(ui: &mut C, tries: i64) -> Result<Option<C::Value>, C:
         } else {
             answer
         };
-        if let Some(value) = ui.accept(path)? {
+        let resolved = if rooted { text_path(path, &root) } else { None };
+        if let Some(value) = ui.accept(resolved.as_deref().unwrap_or(path))? {
             return Ok(Some(value));
         }
         ui.notice(2, Some(path))?;
@@ -296,5 +344,82 @@ mod tests {
             linux_command("zenity", true, "T", "/tmp///").unwrap().argv[5],
             "/tmp/"
         );
+    }
+
+    #[test]
+    fn text_mode_respects_commands_and_explicit_volumes() {
+        for input in [
+            "default",
+            "\"default\"",
+            "'default'",
+            "C:relative",
+            r"C:\Games",
+            "//share/games",
+            r"\\server\share",
+            r"\\?\D:\Games",
+            "~/games",
+            "folder",
+            "$HOME/games",
+            "%TEMP%",
+            "\"/quoted\"",
+        ] {
+            assert_eq!(
+                text_path(input, || panic!("unexpected lookup for {input}")),
+                None
+            );
+        }
+        assert_eq!(text_path("/typed", || None), None);
+        assert_eq!(
+            text_path(r"\雪", || Some(r"D:\".into())).as_deref(),
+            Some(r"D:\雪")
+        );
+    }
+
+    #[test]
+    fn resolve_only_text_entered_after_no_window() {
+        struct Entry {
+            state: &'static str,
+            answers: std::collections::VecDeque<&'static str>,
+            notices: Vec<(usize, Option<String>)>,
+        }
+        impl Console for Entry {
+            type Error = ();
+            type Value = String;
+
+            fn read(&mut self, _window: bool) -> Result<Option<String>, ()> {
+                Ok(self.answers.pop_front().map(String::from))
+            }
+            fn browse(&mut self) -> Result<(String, Option<String>), ()> {
+                Ok((
+                    self.state.into(),
+                    (self.state == "ok").then(|| "/picked".into()),
+                ))
+            }
+            fn notice(&mut self, i: usize, value: Option<&str>) -> Result<(), ()> {
+                self.notices.push((i, value.map(String::from)));
+                Ok(())
+            }
+            fn accept(&mut self, value: &str) -> Result<Option<String>, ()> {
+                Ok((!value.ends_with("missing")).then(|| value.into()))
+            }
+        }
+        for (state, answers, expected) in [
+            ("none", vec!["", "/missing", "/typed"], r"D:\typed"),
+            ("none", vec!["", "default"], "default"),
+            ("none", vec!["/typed"], "/typed"),
+            ("cancel", vec!["", "/typed"], "/typed"),
+            ("ok", vec![""], "/picked"),
+        ] {
+            let mut ui = Entry {
+                state,
+                answers: answers.into(),
+                notices: vec![],
+            };
+            let result = prompt_with_root(&mut ui, 3, || Some(r"D:\".into())).unwrap();
+            assert_eq!(result.as_deref(), Some(expected));
+            if expected == r"D:\typed" {
+                assert_eq!(ui.notices, [(0, None), (2, Some("/missing".into()))]);
+            }
+        }
     }
 }

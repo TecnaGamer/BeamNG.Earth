@@ -6,6 +6,17 @@ use pyo3::types::{PyDict, PyString};
 use std::path::PathBuf;
 
 #[pyfunction]
+fn app_confirm_answer(
+    tool: &str,
+    code: &Bound<'_, pyo3::types::PyInt>,
+    stdout: &[u8],
+    stderr: &[u8],
+    allow: &str,
+) -> Option<&'static str> {
+    core::confirmation::answer(tool, code.extract::<i64>().ok()?, stdout, stderr, allow)
+}
+
+#[pyfunction]
 fn app_path_typed<'py>(path: &Bound<'py, PyString>) -> PyResult<Bound<'py, PyAny>> {
     if let Ok(text) = path.to_str() {
         return Ok(PyString::new(path.py(), core::typed(text)).into_any());
@@ -130,61 +141,20 @@ fn app_dialog_result(code: i64, output: &str) -> (&'static str, Option<&str>) {
     core::result(code, output)
 }
 
-struct Console<'a, 'py> {
-    read: &'a Bound<'py, PyAny>,
-    browse: &'a Bound<'py, PyAny>,
-    notice: &'a Bound<'py, PyAny>,
-    accept: &'a Bound<'py, PyAny>,
-}
-
-impl<'py> core::Console for Console<'_, 'py> {
-    type Error = PyErr;
-    type Value = Bound<'py, PyAny>;
-    fn read(&mut self, window: bool) -> PyResult<Option<String>> {
-        let answer = self.read.call1((window,))?;
-        if answer.is_none() {
-            return Ok(None);
-        }
-        Ok(Some(
-            answer.cast::<PyString>()?.to_string_lossy().into_owned(),
-        ))
+#[pyfunction(name = "app_path_entry")]
+fn app_path_prompt(input: &Bound<'_, PyString>, window: bool) -> (Option<String>, bool) {
+    match core::path_entry(&input.to_string_lossy(), window) {
+        Some((answer, rooted)) => (Some(answer.to_owned()), rooted),
+        None => (None, false),
     }
-    fn browse(&mut self) -> PyResult<(String, Option<String>)> {
-        self.browse.call0()?.extract()
-    }
-    fn notice(&mut self, index: usize, path: Option<&str>) -> PyResult<()> {
-        self.notice.call1((index, path))?;
-        Ok(())
-    }
-    fn accept(&mut self, path: &str) -> PyResult<Option<Self::Value>> {
-        let answer = self.accept.call1((path,))?;
-        Ok(answer.is_truthy()?.then_some(answer))
-    }
-}
-
-#[pyfunction]
-fn app_path_prompt<'py>(
-    tries: i64,
-    read: &Bound<'py, PyAny>,
-    browse: &Bound<'py, PyAny>,
-    notice: &Bound<'py, PyAny>,
-    accept: &Bound<'py, PyAny>,
-) -> PyResult<Option<Bound<'py, PyAny>>> {
-    core::prompt(
-        &mut Console {
-            read,
-            browse,
-            notice,
-            accept,
-        },
-        tries,
-    )
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("APP_PATHS_ABI", 1)?;
     m.add("APP_PICKER_ABI", 1)?;
     m.add_function(wrap_pyfunction!(app_path_typed, m)?)?;
+    m.add("APP_CONFIRM_ANSWER_ABI", 1)?;
+    m.add_function(wrap_pyfunction!(app_confirm_answer, m)?)?;
     m.add_function(wrap_pyfunction!(app_path_reset, m)?)?;
     m.add_function(wrap_pyfunction!(app_path_problem, m)?)?;
     m.add_function(wrap_pyfunction!(app_game_folder, m)?)?;
@@ -193,6 +163,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(app_dialog_tools, m)?)?;
     m.add_function(wrap_pyfunction!(app_picker_command, m)?)?;
     m.add_function(wrap_pyfunction!(app_dialog_result, m)?)?;
+    m.add("APP_PATH_ENTRY_ABI", 1)?;
     m.add_function(wrap_pyfunction!(app_path_prompt, m)?)?;
     Ok(())
 }
