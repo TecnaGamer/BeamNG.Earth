@@ -12563,10 +12563,10 @@ class TunnelProfiles(BridgeProfiles):
                 return False
             comp = self._resolve(key, pool, ground, loaded)
             wets = self._wet_parts(comp, pool)
-            if UNDERWATER_BOX and any(wets.values()):
-                # (built underwater tunnels keep the dry ones they cross: all of them get a wet one's approach, as their
-                # floors were solved for. By their own network alone one in a dense city came up 1.6 m deeper
-                # than the twin beside it, and a street over the two kept a 1 m edge of its ground)
+            if any(wets.values()):
+                # (the dry ones it crosses are solved with an underwater one: all of them get a wet one's approach. By its
+                # own network alone one in a dense city came up 1.6 m deeper than the twin beside it, and a
+                # street over the two kept a 1 m edge of its ground)
                 wets = dict.fromkeys(wets, True)
             ck = self._key_in(key, comp)
             wet = bool(wets[ck] if ck in wets else any(wets.values()))
