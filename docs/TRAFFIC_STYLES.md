@@ -81,7 +81,8 @@ are restored, and every wrapper is taken off (`restoreAll`; `mod/tests/test_traf
   way, starts at the player's speed (162 km/h at most); on a fast one-way road also near a slip road's junction.
 - **Lane changes** for a turn wait while the target lane is taken (`turnLanes`); a pass is driven at its pass speed once
   on the oncoming lane; a car flashed by the player in the inner lane yields more readily.
-- **After a launch** the car goes straight into the gear for its speed (`launchGear`); traffic engines start warm
+- **After a launch** the car goes straight into the gear for its speed (`launchGear`, by the speed over
+  the ground, also on ice); traffic engines start warm
   (`warmEngine`: no cold-exhaust vapour in winter).
 - **Winter** (`winter`, `winterDrive`): with BeamNG.Earth's own slowing on snow (`speeding.lua`) switched off, the grip
   BeamNG.Earth's `winter.lua` reports caps calm and normal drivers, softens throttle and launches, and stops oncoming
