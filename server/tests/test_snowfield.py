@@ -854,6 +854,31 @@ class FieldTest(FieldFakes, unittest.TestCase):
         for back in (-215, -23):
             self.assertNotEqual(wants[back], wants[1], "(the frost of the first and of the 23rd hour before the last shows)")
 
+    def test_one_update_has_one_day(self):
+        """The review of a404723ac: an update that began before midnight read the clock again for each cell's lakes, so the
+        maps' last word (kept five days) was still good for the first cells and too old for the rest, in one field. The day
+        is the update's own, for all of them."""
+        import datetime
+        sf, f = self.field(2.0, 0.0, 2, cap=1e9, near_km=30.0, far_km=31.0)
+        self.run_ring(f, 39.9, -105.1)
+        cells = [c for c in f.cells.values() if c.table is not None or c.lakes]
+        self.assertGreater(len(cells), 3)
+        self.now = self.T0 + 12 * 3600 - 30         # (half a minute before midnight)
+        day = datetime.datetime.fromtimestamp(self.now, datetime.timezone.utc).date().toordinal()
+        for c in f.cells.values():
+            c.lakes, c.ice = (True, 1, day - 5), []
+        real, calls = f._lake_ice, []
+
+        def lake_ice(cell, _maps, *a):
+            calls.append(cell.key)
+            got = real(cell, [], *a)                # (no map had: the last word counts, while it is not too old)
+            self.now = self.T0 + 12 * 3600 + 30     # (midnight passes while the first cell is made)
+            return got
+        f._lake_ice = lake_ice
+        self.run_ring(f, 39.9, -105.1)
+        self.assertGreater(len(calls), 3)
+        self.assertEqual({f.cells[k].lakes for k in calls}, {(True, 1, day - 5)})
+
     def test_a_failed_ring_keeps_the_lakes_ice(self):
         sf, f = self.field(2.0, 0.0, 4)
         rows = self.cell_rows(sf, f)

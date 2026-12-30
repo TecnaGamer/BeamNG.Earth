@@ -577,14 +577,15 @@ class SnowField:
     def _lake_ice(self, cell, obs_days, recs, upto, utc, z_cell, lat_e2, k_lo, rows):
         """The cell's lake ice [(row k, small lakes' share 0..8, wide lakes')] for its snow table's rows, and what the maps
         say of its wide lakes now: snowice.rs, with the newest two IMS days' water and ice pixels among the cell's.
-        utc: the hour of the update's clock (s; every_hour's), whose hour of the day the kernel counts back to midnight by."""
+        utc: the hour of the update's clock (s; every_hour's), whose hour of the day the kernel counts back to midnight by
+        and whose day the maps' age is counted from: one reading of the clock for all the cells of an update (_make's)."""
         ef, g, ims = fast._ef, cell.ground, []
         if g[0].size:
             z, r, c = (np.ascontiguousarray(a, t) for a, t in ((g[0], np.int32), (g[5], np.int64), (g[6], np.int64)))
             for day, (r0, c0, _classes, _box, raw) in obs_days[:2]:
                 ims.append((day.toordinal(),
                             *ef.snowice_ims(np.ascontiguousarray(raw, np.uint8), int(r0), int(c0), r, c, z)))
-        today = datetime.datetime.fromtimestamp(self.clock(), datetime.timezone.utc).date().toordinal()
+        today = datetime.datetime.fromtimestamp(utc, datetime.timezone.utc).date().toordinal()
         return ef.snowice_rows(recs, upto, int(utc // 3600 % 24), z_cell, lat_e2, k_lo, rows, ims, today, cell.lakes,
                                cell.ice)
 

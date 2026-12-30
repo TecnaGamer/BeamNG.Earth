@@ -1710,7 +1710,8 @@ position; vehicles see water they drive into, but not water that appears around 
   small and for wide lakes (`snowice.rs`): the frost at the row's height that lasted the past 24 hours, three times as
   much of it for a wide lake. It is worked out once a day, for the 24 hours to the last midnight UTC by the server's clock
   (where the weather's records stand at half past or a quarter to, India and Nepal, to the last one at or before it:
-  `snowfield.every_hour`). A wide lake's
+  `snowfield.every_hour`), with one reading of that clock for all the cells of an update: the day the maps' age is
+  counted from is that reading's too. A wide lake's
   share is 0 where the two newest IMS maps of the last 4 days both show open water; where both show ice it is 8, and
   so is the small lakes', which freeze first. Without two such maps the cell keeps its last answer for 5 days from the
   map it came from (`SEEN_KEEP_D`: the newest map is mostly a day old, so a missing one never makes a lake jump, and a
