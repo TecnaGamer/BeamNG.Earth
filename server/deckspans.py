@@ -221,29 +221,20 @@ def message(aid, x, y, pieces, radius=RADIUS_M):
 def bridge_tiles(frame, pieces):
     """{(gx, gy): (n, 4) steps x0, y0, x1, y1} of the pieces [(fid, xy)] (frame's world), cut into LANE_STEP_M steps,
     each listed by the road geotile (geotiles.Z) its middle is in. Pure."""
-    import geotiles
-    segs = []
-    for _fid, xy in pieces:
-        xy = np.asarray(xy, np.float64)
-        for i in range(len(xy) - 1):
-            a, b = xy[i], xy[i + 1]
-            n = max(1, int(math.ceil(dmath.hypot(float(b[0] - a[0]), float(b[1] - a[1])) / LANE_STEP_M)))
-            t = np.arange(n + 1, dtype=np.float64) / n
-            p = a[None, :] + t[:, None] * (b - a)[None, :]
-            segs.append(np.concatenate([p[:-1], p[1:]], 1))
-    if not segs:
+    lines = [np.asarray(xy, np.float64) for _, xy in pieces if len(xy) >= 2]
+    if not lines:
         return {}
-    segs = np.concatenate(segs, 0)
-    mid = np.zeros((len(segs), 3))
-    mid[:, 0] = (segs[:, 0] + segs[:, 2]) * 0.5
-    mid[:, 1] = (segs[:, 1] + segs[:, 3]) * 0.5
-    lla = geotiles.world_to_geodetic(frame, mid)
-    gx, gy = geotiles.tile_of(np.asarray(lla[0], np.float64), np.asarray(lla[1], np.float64))
-    out = {}
-    for k in sorted(set(zip(np.asarray(gx).tolist(), np.asarray(gy).tolist()))):
-        m = (np.asarray(gx) == k[0]) & (np.asarray(gy) == k[1])
-        out[(int(k[0]), int(k[1]))] = segs[m]
-    return out
+    import geotiles
+    return require_steps().bridge_step_tiles(float(frame.lat0), float(frame.lon0), geotiles.Z, LANE_STEP_M, lines)
+
+
+def require_steps():
+    import fast
+    fast.require(738, "bridge tiles")
+    fast.require_abi("BRIDGE_STEPS_ABI", 1, "bridge tiles")
+    if not callable(getattr(fast._ef, "bridge_step_tiles", None)):
+        raise fast.NativeMissing(f"Missing bridge tiles kernel. {fast.REBUILD}")
+    return fast._ef
 
 
 def _on_path(segs, path):
