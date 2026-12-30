@@ -247,6 +247,7 @@ mod streetlabels;
 mod host;
 mod server_flags;
 mod perfclean;
+mod process;
 mod privacyregion;
 mod launchcrash;
 mod membudget;
@@ -7051,6 +7052,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(perfclean::perf_step, m)?)?;
     m.add_function(wrap_pyfunction!(perfclean::perf_fingerprint, m)?)?;
     m.add_function(wrap_pyfunction!(perfclean::proc_tree, m)?)?;
+    process::register(m)?;
     // (PR #861, zolaski333: power-line tower avoidance in one native call per tower)
     m.add_function(wrap_pyfunction!(power::power_off_roads, m)?)?;
     // (bridge chain solving: _merge_overlaps' pair pulls, _ground_pins)

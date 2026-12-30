@@ -217,6 +217,21 @@ def require_abi(name, want, what):
                             f"{'none' if have is None else have}: {REBUILD}{_loaded()}")
 
 
+def _process_module():
+    require(726, "process readings")
+    require_abi("PROCESS_READINGS_ABI", 1, "process readings")
+    return _ef
+
+
+# Keep one provider for process handles and counters for the lifetime of this interpreter.
+# Tools that never read process data can still import fast without a compiled module.
+_PROCESS_MODULE = _process_module() if getattr(_ef, "PROCESS_READINGS_ABI", None) == 1 else None
+
+
+def process_api():
+    return _PROCESS_MODULE if _PROCESS_MODULE is not None else _process_module()
+
+
 def road_api():
     """The road kernels' interfaces, all of ROAD_ABIS (the server's start: refused there, or every cell of a mixed install
     was planned without its junctions, one warning each)."""

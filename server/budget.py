@@ -551,101 +551,36 @@ def swap_weight():
 
 
 def counted_mb(resident_mb, swapped_mb):
-    """MB of a process's memory as the ceilings count it: resident, and swapped at swap_weight (native ram_counted_mb).
-    A module older than earthfast 637 (no ram_counted_mb: the server refuses to start below fast.MIN_VERSION, but a
-    tool or a test may load one): swapped whole, as before."""
-    try:
-        import fast
-        return float(fast._ef.ram_counted_mb(resident_mb, swapped_mb, swap_weight()))
-    except AttributeError:
-        return resident_mb + swapped_mb
+    """Apply the cached swap compression weight to memory charged against the worker limit."""
+    import fast
+    return fast.process_api().ram_counted_mb(resident_mb, swapped_mb, swap_weight())
 
 
 def memory_mb(private=False):
-    """This process's memory in MB (Linux /proc: resident, and swapped at the RAM it holds, swap_weight; Windows:
-    private bytes), or None. private: its own resident pages only (Linux RssAnon: not the shared libraries' pages
-    every process maps; the whole server's table, tree_publish)."""
-    try:
-        rss = swap = 0
-        key = "RssAnon:" if private else "VmRSS:"
-        with open("/proc/self/status") as f:
-            for line in f:
-                if line.startswith(key):
-                    rss = int(line.split()[1])
-                elif line.startswith("VmSwap:"):
-                    swap = int(line.split()[1])
-        return counted_mb(rss / 1024.0, swap / 1024.0)
-    except (OSError, ValueError):
-        pass
-    win = _win_memory()
-    return win[1] / 2 ** 20 if win else None
+    """Resident (anonymous only for private) plus weighted swap on Linux, private bytes on Windows, in MB."""
+    import fast
+    return fast.process_api().process_memory(bool(private), swap_weight)
 
 
 def _win_memory():
-    """(working set, private bytes) of this process in bytes (Windows), or None."""
-    if sys.platform != "win32":
-        return None
-    try:
-        import ctypes
-        from ctypes import wintypes
-
-        class PMC(ctypes.Structure):
-            _fields_ = [("cb", wintypes.DWORD), ("PageFaultCount", wintypes.DWORD)] + [
-                (n, ctypes.c_size_t) for n in ("PeakWorkingSetSize", "WorkingSetSize", "QuotaPeakPagedPoolUsage",
-                                               "QuotaPagedPoolUsage", "QuotaPeakNonPagedPoolUsage",
-                                               "QuotaNonPagedPoolUsage", "PagefileUsage", "PeakPagefileUsage",
-                                               "PrivateUsage")]
-        c = PMC()
-        c.cb = ctypes.sizeof(c)
-        k32 = ctypes.WinDLL("kernel32")
-        k32.GetCurrentProcess.restype = wintypes.HANDLE
-        # (argtypes: without them ctypes passed the pseudo handle (2**64 - 1 as HANDLE) as a C int, OverflowError,
-        # and memory_mb returned None on every Windows machine: the worker memory ceiling never ran there, 2026-11-11 -
-        # 16 GB test PC: eight workers at 0.9-3.6 GB private each, 33 of 36.8 GB committed after 30 minutes)
-        k32.K32GetProcessMemoryInfo.argtypes = (wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD)
-        k32.K32GetProcessMemoryInfo.restype = wintypes.BOOL
-        if k32.K32GetProcessMemoryInfo(k32.GetCurrentProcess(), ctypes.byref(c), c.cb):
-            return c.WorkingSetSize, c.PrivateUsage
-    except Exception:
-        pass
-    return None
+    """Working set and private bytes for the Windows job trace, or None."""
+    import fast
+    return fast.process_api().process_win_memory() if sys.platform == "win32" else None
 
 
 def resident_mb():
-    """This process's memory in RAM now, in MB (Linux: its resident set; Windows: its working set, the mapped cache
-    files' pages in use included), or None: the memory log's "rss" (BNGE_TRACEMALLOC), which read 0 on Windows (from
-    josh-abrams' PR #1216)."""
-    try:
-        with open("/proc/self/statm") as f:
-            return int(f.read().split()[1]) * os.sysconf("SC_PAGE_SIZE") / 2 ** 20
-    except (OSError, ValueError, AttributeError):
-        pass
-    win = _win_memory()
-    return win[0] / 2 ** 20 if win else None
+    """The process resident set in MB, including mapped cache pages."""
+    import fast
+    return fast.process_api().process_resident()
 
 
 def process_mb(pid):
-    """Another process's memory in MB as memory_mb counts its own (Linux: resident + swapped; Windows: private bytes),
-    or None."""
+    """Pool accounting uses whole swap on Linux and private memory on Windows."""
+    import fast
     try:
-        rss = swap = 0
-        with open(f"/proc/{int(pid)}/status") as f:
-            for line in f:
-                if line.startswith("VmRSS:"):
-                    rss = int(line.split()[1])
-                elif line.startswith("VmSwap:"):
-                    swap = int(line.split()[1])
-        return (rss + swap) / 1024.0
-    except (OSError, ValueError):
-        pass
-    if sys.platform == "win32":
-        try:
-            import perfstats
-            got = perfstats._win_proc(int(pid))
-            return got[1] if got else None
-        except Exception:
-            pass
-    return None
+        return fast.process_api().process_pool(int(pid))
+    except (ValueError, OverflowError):
+        return None
 
 
 # A pool whose worker is still over ROTATE_MB (pools.RespawningPool's memory watch, every ROTATE_CHECK_S) is replaced
@@ -901,41 +836,13 @@ def shed_on():
     return bool(SHED_MB or LOW_FREE_GB or TREE_MB)
 
 
-def _win_birth(pid, handle=None):
-    """A Windows process's creation time (GetProcessTimes, 100 ns units since 1601), or None. handle: one the caller
-    holds open for it (a multiprocessing Process's sentinel: its pid not reused while open), read through, not closed."""
-    import ctypes
-    from ctypes import wintypes
-    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    k32.OpenProcess.restype = wintypes.HANDLE      # (64-bit handles)
-    k32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
-    k32.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(wintypes.FILETIME)] * 4
-    k32.GetProcessTimes.restype = wintypes.BOOL
-    k32.CloseHandle.argtypes = (wintypes.HANDLE,)
-    own = handle is None
-    h = k32.OpenProcess(0x1000, False, int(pid)) if own else int(handle)     # PROCESS_QUERY_LIMITED_INFORMATION
-    if not h:
-        return None
-    try:
-        t = [wintypes.FILETIME() for _ in range(4)]     # creation, exit, kernel, user
-        if not k32.GetProcessTimes(h, *[ctypes.byref(x) for x in t]):
-            return None
-        return t[0].dwHighDateTime << 32 | t[0].dwLowDateTime
-    finally:
-        if own:
-            k32.CloseHandle(h)
-
-
 def proc_birth(pid, handle=None):
-    """A process's birth, an int naming it with its pid (another process given the pid later has another), or None:
-    Linux its start time (/proc/<pid>/stat field 22, clock ticks after boot), Windows its creation time (through
-    handle when given: _win_birth)."""
+    """Linux start tick or Windows creation time. The caller keeps ownership of a process sentinel."""
+    import fast
     try:
-        if sys.platform == "win32":
-            return _win_birth(pid, handle)
-        with open(f"/proc/{int(pid)}/stat", "rb") as fh:
-            return int(fh.read().rsplit(b")", 1)[1].split()[19])     # (fields from the 3rd, after the name)
-    except Exception:
+        borrowed = int(handle) if sys.platform == "win32" and handle is not None else None
+        return fast.process_api().process_birth(int(pid) if borrowed is None else 0, borrowed)
+    except (TypeError, ValueError, OverflowError):
         return None
 
 
