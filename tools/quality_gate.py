@@ -54,7 +54,7 @@ MODULES = (
     "test_bakepack_port", "test_windturbines_port", "test_windturbines", "test_windturbines_global", "test_stale_refresh",
     "test_cliffstock", "test_cliff_compiled_stock", "test_cliff_stock_cache", "test_installer_kernels",
     "test_v2host", "test_quick_once", "test_prov_refresh", "test_provisional_follow", "test_terrain_files",
-    "test_seatretry", "test_stockwaits_port",
+    "test_seatretry", "test_stockwaits_port", "test_provisional_port",
 )
 
 
