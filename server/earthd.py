@@ -7583,8 +7583,9 @@ class Server:
     def evict_heightmaps(self, fresh=None):
         """Keep at most HM_CACHE entries (HM_CACHE_TIER's on a smaller machine; the least recently used go first), never
         deleting the current terrain, the
-        last two committed ones, the last two handed to the mod, or `fresh` (the terrain
-        just built: a request about to be answered, or the prefetch the mod asks for next)."""
+        last two committed ones, the last two handed to the mod, `fresh` (the terrain
+        just built: a request about to be answered, or the prefetch the mod asks for next), or
+        the blocks a player is about to ask for."""
         keep = set(self.hm_committed) | set(self.hm_sent) | set(getattr(self, "hm_repainting", ()))
         # (and a block being built again (a short seat's retry): its cached revision stays until the new one replaces it
         # in _hm_done, as a repaint's does; evicted, a request for it joined the rebuild, in the late pool for a short
@@ -7592,6 +7593,14 @@ class Server:
         keep |= set(getattr(self, "hm_inflight", ()))
         if fresh is not None:
             keep.add(fresh)
+        # (and the blocks a player is predicted to ask for next, maybe_prefetch: never handed out yet, they went before
+        # every block already used, so a full cache dropped one built ahead as soon as the next was built, and built it
+        # again when it was asked for)
+        now = time.monotonic()
+        for c in list(self.connections):
+            if c.active is not None:
+                keep |= {(c.active, *xy) for xy, t in list(getattr(c, "chain_wanted_at", {}).items())
+                         if now - t <= reachmod.UNWANTED_GRACE_S}
         # The first terrain of an anchor no connection has committed yet: anchor_ready
         # handed it out and the rebase may commit it only after more terrain-follow requests
         # in the old frame. (Once committed it is in hm_committed while it matters; keeping
