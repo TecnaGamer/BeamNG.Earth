@@ -4893,32 +4893,9 @@ fn horizon_steps<'py>(py: Python<'py>, hpad: PyReadonlyArray2<'py, f32>, mut bes
     let b = best.as_slice_mut().expect("contiguous");
     let p = pad as usize;
     let steps: Vec<[f64; 5]> = st.outer_iter().map(|r| [r[0], r[1], r[2], r[3], r[4]]).collect();
-    py.detach(|| apply_horizon(hp, w, b, n, p, &steps));
+    py.detach(|| deshadow::core::apply_horizon(hp, w, b, n, p, &steps));
 }
 
-fn apply_horizon(hp: &[f32], w: usize, b: &mut [f32], n: usize, p: usize, steps: &[[f64; 5]]) {
-    for &[iy, ix, fy, fx, d] in steps {
-        let (wx0, wx1, wy0, wy1) = ((1.0 - fx) as f32, fx as f32, (1.0 - fy) as f32, fy as f32);
-        let df = d as f32;
-        let r0 = (p as i64 + iy as i64) as usize;
-        let c0 = (p as i64 + ix as i64) as usize;
-        for r in 0..n {
-            let top_row = &hp[(r0 + r) * w + c0..(r0 + r) * w + c0 + n + 1];
-            let bot_row = &hp[(r0 + r + 1) * w + c0..(r0 + r + 1) * w + c0 + n + 1];
-            let h0_row = &hp[(p + r) * w + p..(p + r) * w + p + n];
-            let b_row = &mut b[r * n..(r + 1) * n];
-            for c in 0..n {
-                let top = top_row[c] * wx0 + top_row[c + 1] * wx1;
-                let bot = bot_row[c] * wx0 + bot_row[c + 1] * wx1;
-                let hs = top * wy0 + bot * wy1;
-                let v = (hs - h0_row[c]) / df;
-                if v > b_row[c] {
-                    b_row[c] = v;
-                }
-            }
-        }
-    }
-}
 
 /// riverlines._confluences' test: for each point p (m, 2), is any segment a -> b (s, 2) nearer than its hw (s)? float64
 /// as numpy's broadcast (squared length sum, clipped projection, np.hypot), bit for bit.
@@ -6939,10 +6916,9 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(seam_pass, m)?)?;
     m.add_function(wrap_pyfunction!(view_distances, m)?)?;
     m.add_function(wrap_pyfunction!(road_corridors, m)?)?;
-    m.add_function(wrap_pyfunction!(deshadow::sun_scores, m)?)?;
+    deshadow::register(m)?;
     m.add_function(wrap_pyfunction!(deshadow::shadow_box, m)?)?;
     m.add_function(wrap_pyfunction!(deshadow::shadow_normals, m)?)?;
-    m.add_function(wrap_pyfunction!(deshadow::shadow_horizon, m)?)?;
     m.add_function(wrap_pyfunction!(horizon_steps, m)?)?;
     m.add_function(wrap_pyfunction!(tunnel_holes, m)?)?;
     m.add_function(wrap_pyfunction!(arch_raise_part, m)?)?;
