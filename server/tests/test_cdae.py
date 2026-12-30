@@ -426,6 +426,30 @@ class PackedTest(unittest.TestCase):
                                       cdae.mesh_arrays(b["meshes"][0])["verts"])
         self.assertEqual(cdae.plain(flat), flat)
 
+
+class PatchAndMetadataTest(unittest.TestCase):
+    def test_patch_keeps_an_unchanged_file_and_passes_on_the_callbacks_error(self):
+        def ignore(index, points):
+            points[:] = 123                                 # (its own copy: nothing without returning it)
+
+        def fail(index, points):
+            raise ValueError("callback failed")
+        for packed in (True, False):
+            with self.subTest(packed=packed):
+                data = cdae.encode(np.eye(3), np.array([[0, 1, 2]]), material="m", packed=packed)
+                self.assertIs(cdae.patch_verts(data, ignore), data)
+                with self.assertRaisesRegex(ValueError, "callback failed") as caught:
+                    cdae.patch_verts(data, fail)
+                self.assertIs(type(caught.exception), ValueError, "not as a damaged file")
+
+    def test_truncated_and_deeply_nested_metadata_are_refused(self):
+        for body, why in ((b"\xc6\xff\xff\xff\xff", ""), (b"\xca\x00", ""),
+                          (b"\x91" * 130 + b"\xc0", "nested too deeply")):
+            with self.subTest(body=body[:5]):
+                with self.assertRaisesRegex(cdae.CdaeError, why):
+                    cdae.unpack_one(body, 0)
+
+
 if __name__ == "__main__":
     unittest.main()
 

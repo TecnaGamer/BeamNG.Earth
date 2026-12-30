@@ -104,6 +104,26 @@ class PlanCacheTest(unittest.TestCase):
         plancache._pack(arrays, "p", [])
         self.assertEqual((list(arrays), arrays["p_n"].dtype, len(arrays["p_n"])), (["p_n"], np.dtype(np.int64), 0))
 
+    def test_split_gives_views_and_mixed_shapes_are_refused(self):
+        nan = np.array([0x7ff8000000000017], np.uint64).view(np.float64)[0]
+        x = np.array([[0.0, nan], [-0.0, 1.0], [2.0, 3.0], [4.0, 5.0]])
+        items = [x[::-2], x[:0], x[::2]]
+        column = {}
+        plancache._pack(column, "x", items)
+        column["x"].flags.writeable = False
+        parts = plancache._split(column, "x")
+        self.assertEqual(len(parts), len(items))
+        for part, item in zip(parts, items):
+            self.assertEqual((part.shape, part.tobytes()), (item.shape, item.tobytes()))
+            self.assertFalse(part.flags.writeable)
+            if len(part):
+                self.assertTrue(np.shares_memory(part, column["x"]))
+        a = np.arange(6, dtype=np.float64).reshape(3, 2)
+        arrays = {}
+        with self.assertRaisesRegex(ValueError, "plancache: mixed arrays in xy"):
+            plancache._pack(arrays, "xy", [a, a[:, :1]])
+        self.assertEqual(list(arrays), ["xy_n"], "no payload")
+
     def test_road_ends_without_the_land_cover_have_their_own_plans(self):
         """A store without the built-up land cover (tools) grades other turning circles: not under the server's key."""
         import drivefeat
