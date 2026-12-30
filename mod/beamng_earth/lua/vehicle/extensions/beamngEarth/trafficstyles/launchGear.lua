@@ -65,6 +65,18 @@ local function forwardSpeed()
   return d.x * v.x + d.y * v.y + d.z * v.z
 end
 
+-- The speed the gearbox's output turns at when the driven wheels roll with the road (rad/s), or nil. Its own outputAV1
+-- is no measure for that on ice: the push takes the body along, the driven wheels hang on the engine idling in first and
+-- slide, all but standing, so the gear picked by it was first again (in game 2026-12-22, -37 C: 16 m/s, wheels at 1-4).
+function M.roadAV(gb)
+  local ratio = type(gb.children) == 'table' and type(gb.children[1]) == 'table' and tonumber(gb.children[1].cumulativeGearRatio) or nil
+  if not ratio or ratio == 0 or not (wheels and type(wheels.wheels) == 'table') then return nil end
+  for _, w in pairs(wheels.wheels) do
+    local r = type(w) == 'table' and w.isPropulsed and not w.isBroken and tonumber(w.radius)
+    if r and r > 0.05 then return math.abs(forwardSpeed() / r * ratio) end
+  end
+end
+
 -- The car into the gear for its speed now: the gear it went to, or nil and why not
 function M.shift()
   if ai and ai.mode ~= 'traffic' then return nil, 'ai ' .. tostring(ai and ai.mode) end
@@ -90,7 +102,7 @@ function M.shift()
   local maxAV = M.MAX_AV
   local e = engine()
   if e and tonumber(e.maxAV) and e.maxAV > 0 then maxAV = math.min(maxAV, M.MAX_SHARE * e.maxAV) end
-  local want = M.pickGear(gb.gearRatios, gb.outputAV1, M.MIN_AV, maxAV)
+  local want = M.pickGear(gb.gearRatios, math.max(math.abs(tonumber(gb.outputAV1) or 0), M.roadAV(gb) or 0), M.MIN_AV, maxAV)
   if not want then return nil, 'no gear' end
   if want <= now then return nil, 'in gear' end
   local ok
@@ -172,6 +184,88 @@ function M.watch()
   return did
 end
 
+-- The driven wheels dragged along: slower than the road by far, off the brakes. On ice and packed snow a car just
+-- pushed to speed stayed so until it stood: the stock AI's traction control (ai.lua driveToTarget, throttleTcs) takes
+-- any slip of a driven wheel for wheelspin, squared, and closes the throttle, so the wheels were never brought up to
+-- speed; the engine at idle (an electric car: its regeneration) held them, the front ones without any steering. It slid
+-- down from ~80 km/h to 0 in 10-18 s on an empty road and ended across the lane (in game 2026-12-22, two cars the
+-- player met so within 10 minutes). While it lasts: the gear for the road's speed, the AI's traction control off (the
+-- throttle it wants brings the wheels up) and no regeneration off the throttle; then the traction control back.
+M.DRAG_MIN_MS = 3       -- slower than this: left alone
+M.DRAG_LAG = 0.15       -- the slowest driven wheel behind the road by this share (and DRAG_LAG_MS) ...
+M.DRAG_LAG_MS = 1
+M.DRAG_S = 0.1          -- ... this long
+M.DRAG_OK = 0.05        -- up to speed again: behind by less than this share
+M.DRAG_SPIN = 0.25      -- or a driven wheel ahead of the road by this share: spinning, the traction control's own case
+M.DRAG_GEAR_S = 0.4     -- the gear looked at this often meanwhile
+M.drags = 0
+local dragging, dragFor, gearIn, regenWas = false, 0, 0, nil
+
+-- Pure: dragging now? on: it was; v: the car's speed forward; low, high: its slowest and fastest driven wheel (m/s)
+function M.isDrag(on, v, low, high, brake)
+  if not low or v < M.DRAG_MIN_MS or (brake or 0) > 0.02 then return false end
+  if high > v * (1 + M.DRAG_SPIN) then return false end
+  if on then return v - low > M.DRAG_OK * v end
+  return v - low > math.max(M.DRAG_LAG_MS, M.DRAG_LAG * v)
+end
+
+local function drivenWheels()
+  local low, high
+  for _, w in pairs(wheels and wheels.wheels or {}) do
+    if type(w) == 'table' and w.isPropulsed and not w.isBroken and tonumber(w.wheelSpeed) then
+      low, high = math.min(low or w.wheelSpeed, w.wheelSpeed), math.max(high or w.wheelSpeed, w.wheelSpeed)
+    end
+  end
+  return low, high
+end
+
+local function setTcs(on)
+  if ai and type(ai.setParameters) == 'function' then ai.setParameters({ throttleTcs = on and 'on' or 'off' }) end
+end
+
+local function regenBack()
+  if regenWas and electrics and electrics.values then electrics.values.regenStrength = regenWas end
+  regenWas = nil
+end
+
+function M.watchDrag(dt)
+  local driving = ai and ai.mode == 'traffic'
+  local e = electrics and electrics.values or {}
+  local now = false
+  if driving then
+    local low, high = drivenWheels()
+    -- (the pedal, not electrics brake: an electric car's one-pedal driving puts its friction brake on by itself off the
+    -- throttle, 0.03-0.1, and with the regeneration locked all its driven wheels from 72 km/h down to a standstill)
+    now = M.isDrag(dragging, forwardSpeed(), low, high, tonumber(e.brake_input) or tonumber(e.brake))
+  else
+    regenBack()
+  end
+  if now and not dragging then
+    dragFor = dragFor + dt
+    if dragFor < M.DRAG_S then return end
+    dragging, gearIn = true, 0
+    M.drags = M.drags + 1
+    setTcs(false)
+    -- (left off for as long as the traffic AI drives: the next lift of the throttle would lock them again)
+    if (tonumber(e.regenStrength) or 0) > 0 then regenWas, e.regenStrength = e.regenStrength, 0 end
+  elseif not now then
+    dragFor = 0
+    if dragging then dragging = false setTcs(true) end
+  end
+  if dragging then
+    gearIn = gearIn - dt
+    if gearIn <= 0 then
+      gearIn = M.DRAG_GEAR_S
+      pcall(M.shift)
+    end
+  end
+end
+
+function M.onExtensionUnloaded()
+  if dragging then dragging = false pcall(setTcs, true) end
+  regenBack()
+end
+
 local due, retried
 M.RETRY_S = 0.1       -- put back into arcade: the gear this long after
 -- A push of dt s was just started (the mod's thrusters.applyVelocity wrapper): the gear once it is over
@@ -185,6 +279,7 @@ function M.updateGFX(dt)
     watchIn = M.WATCH_S
     pcall(M.watch)
   end
+  pcall(M.watchDrag, dt or 0)
   if not due then return end
   due = due - (dt or 0)
   if due > 0 then return end

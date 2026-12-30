@@ -400,6 +400,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - In the United States, side roads without a surface in the map data should no longer turn to dirt because a few gravel roads nearby are mapped as gravel: they now stay paved unless enough of the area's roads have a mapped surface (GitHub #1321, Georgia and Alabama). Roads mapped as gravel or dirt stay that way, and so should the untagged ones in places such as Iowa's gravel road grid. Some truly unpaved roads without a mapped surface may now be paved. Checked on map data, not seen in a game yet.
 - Parked cars should no longer stand in the service roads through a car park (GitHub #576). Nor should cars parked along the curb stand near the middle of a street where it gets narrower. Checked on generated tiles, not yet seen in a game.
 - Black sky or ground from high up: reduced the chance that the game keeps an old build of the sky shader. The app should now clear the game's stored shaders again if an earlier start was interrupted halfway. Not yet checked in a game.
+- Traffic driver styles: cars put back on ice should keep their starting speed instead of losing it to the wrong gear or their own traction control. Not yet checked in a game on this version.
 
 ### Known issues
 (Found in test builds put together before the last corrections, without driving in a game; the last corrections may have changed some of them.)
