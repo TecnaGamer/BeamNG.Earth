@@ -253,6 +253,13 @@ native/world-server/src/terrain/roads/regional.rs server/roads.py:regional_unpav
 native/world-server/src/terrain/roads/specs.rs server/roads.py:SE_GRAVEL_CLASSES 447772c63633
 native/world-server/src/terrain/roads/specs.rs server/roads.py:SE_NO_STRIPS 63719f1dab19
 native/world-server/src/terrain/roads/surfaces.rs server/roads.py:REGIONAL_CLASSES 24f0f5d18dac
+native/world-server/src/terrain/roads/urban.rs server/roads.py:REGIONAL_BESIDE_SHARE a37e03cdb160
+native/world-server/src/terrain/roads/urban.rs server/roads.py:SPEC_EDGE_M 188b68542e08
+native/world-server/src/terrain/roads/urban.rs server/roads.py:URBAN_BESIDE_M 666fa669498b
+native/world-server/src/terrain/roads/urban.rs server/roads.py:URBAN_BESIDE_SHARE 750825fb1f55
+native/world-server/src/terrain/roads/urban.rs server/roads.py:URBAN_BOTH_SHARE ce8a7fd61447
+native/world-server/src/terrain/roads/urban.rs server/roads.py:URBAN_HIGHWAY_BESIDE_M c5a955c78142
+native/world-server/src/terrain/roads/urban.rs server/roads.py:URBAN_SAMPLE_M e128505fb4eb
 native/world-server/src/terrain/roads/urban.rs server/roads.py:URBAN_SHARE 335e568b2d5d
 native/world-server/src/terrain/roads/wall_polygons.rs server/roadwidth.py:polygon_walls 10828be3ae58
 native/world-server/src/terrain/roads/wall_profile.rs server/roadwidth.py:CARRIAGE_MIN a03191996a42
