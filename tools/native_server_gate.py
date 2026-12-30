@@ -29,6 +29,7 @@ CRATES = {
     "native/earthfast/float-cache": ("",),
     "native/earthfast/ground-query": ("",),
     "native/texdds": ("",),
+    "native/o3i": ("",),
     "native/earthfast/world-host": ("map-tiles,country-bands,worldcover,wet-roads,snowpack-field",),
     "native/launcher": ("", "cached-world",
                         "bundled-mod,weather-http,elevation-http,snowpack-reader,shader-stamp"),

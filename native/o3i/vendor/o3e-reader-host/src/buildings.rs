@@ -616,7 +616,8 @@ fn flat_record(tables: &Value, layout: &Value, shell: &Shell) -> Result<Value> {
 }
 
 /// About how many steps the reader takes for the walls of a building: it cuts
-/// the faces of a wall along all openings on it, once for each of them.
+/// the faces of a wall along all openings on it, once for each of them. In each
+/// band between two cuts it may also look at every face for every other one.
 fn work(tables: &Value, layout: &Value, shell: &Shell) -> Result<u64> {
     let segs = shell.segs.len() as u64;
     let mut sum = segs.saturating_mul(segs).saturating_mul(16);
@@ -640,7 +641,8 @@ fn work(tables: &Value, layout: &Value, shell: &Shell) -> Result<u64> {
         });
         let cuts = 1 + zones + on.map(|w| w.2).sum::<u64>();
         let faces = s.src.len() as u64 / 9;
-        sum = sum.saturating_add(cuts.saturating_mul(cuts).saturating_mul(faces));
+        let each = cuts.saturating_mul(faces);
+        sum = sum.saturating_add(each.saturating_mul(cuts.max(faces)));
     }
     Ok(sum)
 }
@@ -1431,7 +1433,11 @@ mod tests {
             };
             // Asked alone and with all others.
             for cells in [&[key][..], &all] {
-                for (windows, faces, reason) in [(10, 10, None), (2000, 4000, Some("caps"))] {
+                for (windows, faces, reason) in [
+                    (10, 10, None),
+                    (2000, 4000, Some("caps")),
+                    (0, 40_000, Some("caps")),
+                ] {
                     let mut batch = Batch::load(&site, cells).unwrap();
                     many(&mut batch, windows, faces);
                     let list = batch.list().unwrap();

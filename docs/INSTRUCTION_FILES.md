@@ -130,7 +130,8 @@ What it does:
 - The heights go into the elevation that everything else is built on, so roads, buildings, water, trees and the ground all
   stand on the same surface.
 - Over the last 60 m before an area's edge the heights fade into the usual ones, so there is no step. If the two sources
-  measure height from a different zero, the difference is spread over those 60 m.
+  measure height from a different zero, the difference is spread over those 60 m. Areas that lie side by side each fade
+  out like that, so a strip with the usual heights stays between them.
 - Places are built again the first time, also outside the areas: what is built with the files is kept apart from what is
   built without them. Without the files, everything already in the cache is used again.
 

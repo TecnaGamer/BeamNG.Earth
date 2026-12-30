@@ -142,8 +142,12 @@ def git_commit(root):
     return None
 
 
+O3I_NAMES = ("BNE_O3I_DIR", "BNE_O3I_PIN", "BNE_O3I_PLACE", "BNE_O3I_TERRAIN_DIR", "BNE_O3I_TERRAIN_PIN")
+
+
 def env_overrides():
-    """The BNE_* / BNGE_* settings in effect (a secret-looking name: only that it is set)."""
+    """The BNE_* / BNGE_* settings in effect (a secret-looking name: only that it is set; the instruction files' too:
+    the player's own folders, and places the player may not want to name)."""
     import jobtrace     # (the job trace's directory is the player's own path: only that it is set; r366 P2)
     out = {}
     for k in sorted(os.environ):
@@ -153,7 +157,9 @@ def env_overrides():
                 v = jobtrace.strip_server_env(v)
                 if v is None:
                     continue
-            out[k] = "<set>" if SECRET_RE.search(k) or k in jobtrace.NAMES else v[:200]
+                if any(name in v for name in O3I_NAMES):
+                    v = "<set>"
+            out[k] = "<set>" if SECRET_RE.search(k) or k in jobtrace.NAMES or k in O3I_NAMES else v[:200]
     return out
 
 

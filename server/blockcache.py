@@ -269,9 +269,9 @@ def _run_id():
 
 # The build switches whose blocks a later run may find: earthd's own default; those on by default, which make nothing of
 # the ground (experimental.DEFAULT_ON, revisit.PLAN_NEUTRAL: the sign tiles, the road tiles' rails and walls); the
-# downloaded models; the packaged app's notes of itself
+# downloaded models; the packaged app's notes of itself; open3dEarth's terrain files, whose pin names all they give
 SHARED_SWITCHES = frozenset({"BNE_BRIDGE_PROFILE", "BNE_ROADSIGNS", "BNE_DROP_RAILS", "BNE_CLIFF_WALLS", "BNE_3DMR",
-                             "BNE_APP_PATH", "BNE_APP_ID", "BNE_UPDATER_RESTARTED"})
+                             "BNE_APP_PATH", "BNE_APP_ID", "BNE_UPDATER_RESTARTED", "BNE_O3I_TERRAIN_PIN"})
 
 
 def _own_run():

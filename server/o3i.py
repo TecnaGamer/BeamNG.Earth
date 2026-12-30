@@ -416,7 +416,7 @@ def key_part(frame, box):
     if not cells:
         return None
     rules, frame_digest, tables, materials = s.ident
-    return ("o3i", RULES, rules, VERTS, frame_digest, tables, materials, cells)
+    return ("o3i", RULES, s.library, rules, VERTS, frame_digest, tables, materials, cells)
 
 
 # ----------------------------------------------------------------------------------------------------- the match

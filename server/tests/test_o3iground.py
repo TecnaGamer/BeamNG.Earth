@@ -3,7 +3,7 @@ program draws, faded at the border, in keys of their own, and nothing at all whi
 
 data/o3i/ground was written by open3dEarth's compiler.instr.terrain_site: an invented field of 1024 x 768 m near
 Baltimore (posts every 2 m, a rough patch in it) and a small invented slope in the southern hemisphere. Needs the native
-library (tools/build_o3i.py); without it the tests are skipped.
+library (tools/build_o3i.py); without it only Off runs.
 """
 import contextlib
 import hashlib
@@ -81,8 +81,17 @@ class FlatDem(demmod.Dem):
         return a
 
 
-@unittest.skipUnless(BUILT, "native/o3i is not built (tools/build_o3i.py)")
-class Ground(unittest.TestCase):
+class Coarse(FlatDem):
+    """25 m, tiles past z12 made from their z12 ancestor."""
+
+    def _make_tile0(self, key):
+        self.served[key] = demmod.MAPTERHORN["name"]
+        if key[0] > 12:
+            return self._from_ancestor(*key, 12)
+        return np.full((demmod.TILE, demmod.TILE), USUAL, np.float32)
+
+
+class Folder(unittest.TestCase):
     def setUp(self):
         logging.getLogger("earthd.o3iground").setLevel(logging.ERROR)
         self.addCleanup(logging.getLogger("earthd.o3iground").setLevel, logging.NOTSET)
@@ -92,11 +101,45 @@ class Ground(unittest.TestCase):
     def copy(self):
         return Path(shutil.copytree(SITE, os.path.join(self.tmp, "a site")))
 
-    def dem(self):
-        d = FlatDem(os.path.join(self.tmp, "dem"), fetch_workers=2)
+    def dem(self, kind=FlatDem):
+        d = kind(os.path.join(self.tmp, "dem"), fetch_workers=2)
         self.addCleanup(d.pool.shutdown)
         return d
 
+
+class Off(Folder):
+    """The setting not used: the elevation, its keys and names as without this module. Runs without the library too."""
+
+    def test_as_before(self):
+        key = key_at(15)
+        with installed(None), mock.patch.object(o3ilib, "_load", side_effect=AssertionError("loaded")):
+            for kind in (FlatDem, Coarse):
+                d = self.dem(kind)
+                a = np.zeros((2, 2), np.float32)
+                self.assertIs(d._instructions(key, a), a)
+                self.assertIs(G.put_in(key, a), a)
+                want = d._usual(key)
+                with mock.patch.object(d, "_without_files", side_effect=AssertionError("asked")):
+                    np.testing.assert_array_equal(d._make_tile(key), want)
+            self.assertFalse(G.meets(key) or G.drawn(key) or G.active())
+            self.assertEqual(G.tag(), "")
+            self.assertNotIn("o3g", d._mirror_path(key) + demmod.provenance_id() + str(lidarz.lkey()))
+            self.assertFalse(demmod._measured_files(np.array([LAT]), np.array([LON])).any())
+            before = revisit.switches_key()
+            revisit._switches.clear()
+            os.environ[G.PIN] = "1-ab;field:" + "0" * 64
+            self.assertNotEqual(revisit.switches_key(), before, "(on: another key)")
+
+    def test_no_library(self):
+        """The folder is named and the library is not built: off for the run, with a warning."""
+        with mock.patch.object(o3ilib, "_load", side_effect=G.Refused("not built")), \
+                self.assertLogs("earthd.o3iground", "WARNING"), installed(SITE):
+            self.assertFalse(G.active())
+            self.assertEqual(G.tag(), "")
+
+
+@unittest.skipUnless(BUILT, "native/o3i is not built (tools/build_o3i.py)")
+class Ground(Folder):
     # ---- the library
 
     def heights(self, a, level, *box):
@@ -324,13 +367,13 @@ class Ground(unittest.TestCase):
 
     def test_freeze(self):
         with installed(SITE):
-            self.assertRegex(os.environ[G.PIN], r"\A1;field:[0-9a-f]{64},south:[0-9a-f]{64}\Z")
+            self.assertRegex(os.environ[G.PIN], r"\A1-[0-9a-f]{16};field:[0-9a-f]{64},south:[0-9a-f]{64}\Z")
             self.assertEqual(creditsmod.label("dem:o3i"),
                              "open3dEarth terrain files: Invented field (none needed); Invented slope (none needed)")
         site = self.copy()
         (site / "terrain" / "field" / "latest.json").write_bytes(b"{}")
         with self.assertLogs("earthd.o3iground", "WARNING") as said, installed(site):
-            self.assertRegex(os.environ[G.PIN], r"\A1;south:[0-9a-f]{64}\Z", "the good one alone")
+            self.assertRegex(os.environ[G.PIN], r"\A1-[0-9a-f]{16};south:[0-9a-f]{64}\Z", "the good one alone")
         self.assertIn("area field", said.output[0])
         for folder in (self.tmp + "/none", self.tmp):
             with self.assertLogs("earthd.o3iground", "WARNING") as said, installed(folder):
@@ -338,15 +381,41 @@ class Ground(unittest.TestCase):
                 self.assertEqual(G.tag(), "")
                 self.assertFalse(G.meets(key_at(15)))
             self.assertIn("off for this run", said.output[-1])
-        with mock.patch.object(o3ilib, "_load", side_effect=G.Refused("not built")), \
-                self.assertLogs("earthd.o3iground", "WARNING"), installed(SITE):
-            self.assertFalse(G.active())
 
-    def test_off_loads_nothing(self):
-        with installed(None), mock.patch.object(o3ilib, "_load", side_effect=AssertionError("loaded")):
-            a = np.zeros((2, 2), np.float32)
-            self.assertIs(self.dem()._instructions(key_at(15), a), a)
-            self.assertFalse(G.meets(key_at(15)))
+    def test_another_library(self):
+        """Another build of the library: keys of its own; a worker that meets one after the start keeps nothing."""
+        key, d = key_at(15), self.dem()
+        with installed(SITE):
+            one = self.names(d)
+        load = o3ilib._load
+
+        def other():
+            lib = load()
+            lib.digest = "0" * 16
+            return lib
+        with mock.patch.object(o3ilib, "_load", other), installed(SITE):
+            two = self.names(d)
+        for name in ("near", "heights", "switches", "lidar"):
+            self.assertNotEqual(one[name], two[name], name)
+        with installed(SITE), mock.patch.object(o3ilib, "_load", other):
+            G._open.clear()
+            with revisit.scope() as made:
+                np.testing.assert_array_equal(self.dem()._load_tile(key)[LAND], USUAL)
+            self.assertTrue(made.n)
+
+    def test_the_border_fades_once(self):
+        """A tile made from a coarser one that has the files' heights: the same fade as beside it, where the source is
+        deep enough."""
+        with installed(SITE):
+            for z in (14, 16):
+                area = G._areas()[0]
+                d = self.dem(Coarse)
+                x, y = key_at(z)[1:]
+                key = next((z, x - i, y) for i in range(40) if (area.tile(z, x - i, y) or (0, np.ones(1)))[1].min() == 0)
+                d._load_tile((12, key[1] >> z - 12, key[2] >> z - 12))      # (the ancestor, blended, in the LRU)
+                h, w = area.tile(*key)
+                self.assertGreater(((w > 0.2) & (w < 0.8)).sum(), 500)
+                np.testing.assert_allclose(d._load_tile(key), USUAL * (1 - w) + h * w, atol=1e-4)
 
     def test_credit(self):
         class Frame:

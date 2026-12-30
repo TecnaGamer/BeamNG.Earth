@@ -429,7 +429,7 @@ class Cases:
         k = min(self.all)
         frame, box = self.tile(k)
         key = o3i.key_part(frame, box)
-        self.assertEqual(key[:4], ("o3i", o3i.RULES, self.s.ident[0], o3i.VERTS))
+        self.assertEqual(key[:5], ("o3i", o3i.RULES, self.s.library, self.s.ident[0], o3i.VERTS))
         self.assertIn(self.all[k]["item"][:2], [c[:2] for c in key[-1]])
         self.assertEqual(list(key[-1]), sorted(key[-1]))
         text = repr(key)

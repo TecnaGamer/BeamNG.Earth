@@ -150,6 +150,15 @@ class ReportSendTest(unittest.TestCase):
         self.assertEqual(env["BNE_ROADS"], "on")
         self.assertNotIn("OTHER", env)
 
+    def test_instruction_files_folders_not_in_report_env(self):
+        paths = {"BNE_O3I_DIR": "/home/someone/site", "BNE_O3I_TERRAIN_DIR": "/home/someone/site",
+                 "BNE_O3I_PLACE": "39.1 -76.1 0 0 1 1", "BNE_O3I_PIN": "someone-town:ab",
+                 "BNE_O3I_TERRAIN_PIN": "1-ab;someone-town:cd", "BNE_O3I_VERTS": "500",
+                 "BNGE_SERVER_ENV": "A=1 BNE_O3I_DIR='/home/someone/my site'"}
+        with mock.patch.dict(os.environ, paths):
+            env = reportsend.env_overrides()
+        self.assertEqual({k: env[k] for k in paths}, dict.fromkeys(paths, "<set>") | {"BNE_O3I_VERTS": "500"})
+
     def test_ledger_secret_not_in_report_env(self):
         """tq334's ledger variable (demledger.ENV, "port:secret") reaches a report's server.json only as "<set>": its name
         is one SECRET_RE masks (design check P2-1/P2-2)."""

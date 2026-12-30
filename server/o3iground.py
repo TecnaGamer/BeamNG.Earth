@@ -7,7 +7,8 @@ the files against their digests and decodes them, with open3dEarth's own code. T
 downloaded, and the only copies are the decoded tiles and results BNE keeps in its cache anyway.
 
     BNE_O3I_TERRAIN_DIR    the site's folder (unset: nothing here is loaded, every tile and key as without it)
-    BNE_O3I_TERRAIN_PIN    set by the server itself (freeze): "<RULES>;<area>:<sha256>,...", the areas this run reads
+    BNE_O3I_TERRAIN_PIN    set by the server itself (freeze): "<RULES>-<the library's digest>;<area>:<sha256>,...",
+                           what this run reads
 
 The pin is a build switch (revisit.keyed_env): heights are in everything that is built, so with other files, or none,
 nothing kept under these is found, and the other way round. What is kept outside those keys carries tag().
@@ -191,7 +192,7 @@ def freeze(out=log):
     if not took:
         out.warning("terrain files: off for this run, the usual heights everywhere: %s", why)
         return
-    os.environ[PIN] = f"{RULES};" + ",".join(f"{a.name}:{a.sha}" for a in took)
+    os.environ[PIN] = f"{RULES}-{took[0].library};" + ",".join(f"{a.name}:{a.sha}" for a in took)
     with _lock:
         _open.update({(folder, a.name, a.sha): a for a in took})
     for a in took:
@@ -223,7 +224,8 @@ def _areas():
     if not folder or not pin:
         return []
     out = []
-    for one in pin.partition(";")[2].split(","):
+    rules, _, names = pin.partition(";")
+    for one in names.split(","):
         name, _, sha = one.rpartition(":")
         key = (folder, name, sha)
         with _lock:
@@ -237,6 +239,8 @@ def _areas():
                     _open[key] = time.monotonic()
                     log.warning("terrain files: area %s not readable now, the usual heights instead: %s", name, e)
                     raise Unread(f"area {name}") from None
+        if rules != f"{RULES}-{got.library}":       # (a worker that started after a new build of the library)
+            raise Unread("the native library is another one than when the server started")
         out.append(got)
     return out
 
@@ -244,6 +248,17 @@ def _areas():
 @functools.lru_cache(maxsize=4096)
 def _meets(pin, key, pad):
     return any(a.meets(*key, pad) for a in _areas())
+
+
+def drawn(key):
+    """Whether DEM tile key itself has some of these files' heights in it (put_in)."""
+    pin = os.environ.get(PIN)
+    if not pin or key[0] < MIN_ZOOM:
+        return False
+    try:
+        return _meets(pin, key, 0.0)
+    except Unread:
+        return False
 
 
 def meets(key):

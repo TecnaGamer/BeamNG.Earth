@@ -223,7 +223,8 @@ class BlockCacheTest(unittest.TestCase):
                             ("BNE_CALMING", "on"), ("BNE_SOMETHING_NEW", "on")):
             with mock.patch.dict(os.environ, {name: value}):
                 self.assertEqual(moved(), (True, True), name)
-        for name, value in (("BNE_BRIDGE_PROFILE", "clear"), ("BNE_TELEMETRY", "off"), ("BNE_ROADSYS", "off")):
+        for name, value in (("BNE_BRIDGE_PROFILE", "clear"), ("BNE_TELEMETRY", "off"), ("BNE_ROADSYS", "off"),
+                            ("BNE_O3I_TERRAIN_PIN", "1-ab;field:cd")):
             with mock.patch.dict(os.environ, {name: value}):
                 self.assertEqual(moved(), (False, False), name)
         with mock.patch.object(genground, "ON", False), mock.patch.dict(os.environ, {"BNE_GEN_GROUND": "off"}):

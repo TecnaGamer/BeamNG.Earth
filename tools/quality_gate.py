@@ -47,6 +47,8 @@ MODULES = (
     "test_weather_port", "test_beaches_port", "test_lowroads_port", "test_portalclear_port", "test_bridgecurve_port",
     "test_native_frames", "test_sea_canopy_port", "test_fence_projection",
     "test_dem_mirror_port", "test_routeshields_port",
+    # open3dEarth's instruction files (with the library main() builds: a skipped test fails the gate)
+    "test_o3i", "test_o3i_hooks", "test_o3i_native", "test_o3iground",
 )
 
 
@@ -75,6 +77,7 @@ def main():
     commands = [
         [sys.executable, "tools/check_player_reports.py"],
         [sys.executable, "tools/check_locales.py", "--require-all"],
+        [sys.executable, "tools/build_o3i.py"],
         [sys.executable, "tools/run_tests.py", *MODULES, "--par", str(args.par),
          "--timeout", str(args.timeout), "--logs", "build/quality-tests"],
         [sys.executable, "tools/run_lua_tests.py"],

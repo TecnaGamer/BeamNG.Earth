@@ -44,10 +44,16 @@ fn shapes(s: &mut Stream<'_>, strings: &[Rc<str>]) -> Result<Vec<Shape>> {
         let mut keys = vec_for(n)?;
         for _ in 0..n {
             let key = strings.get(s.index()?).ok_or(RecordStream.at(0))?;
-            if &**key == "__proto__" || keys.contains(key) {
+            if &**key == "__proto__" {
                 return Err(RecordToken.at(0));
             }
             keys.push(key.clone());
+        }
+        // (sorted: a shape may have hundreds of thousands of keys)
+        let mut order: Vec<&str> = keys.iter().map(|k| &**k).collect();
+        order.sort();
+        if order.iter().zip(order.iter().skip(1)).any(|(a, b)| a == b) {
+            return Err(RecordToken.at(0));
         }
         out.push(keys);
     }
@@ -304,4 +310,31 @@ pub fn fmat(bytes: &[u8], count: usize) -> Result<Value> {
         Value::name_or(b.get("roof")?, "")?;
     }
     Ok(doc)
+}
+
+#[test]
+fn many_keys_in_one_shape() -> Result<()> {
+    // Compared one with another these take minutes.
+    let names: Vec<Rc<str>> = (0..200_000).map(|i| Rc::from(format!("k{i}"))).collect();
+    let read = |ids: &[u32]| {
+        let mut bytes = Vec::new();
+        for mut v in std::iter::once(200_000).chain(ids.iter().copied()) {
+            while v > 127 {
+                bytes.push(v.to_le_bytes()[0] | 128);
+                v >>= 7;
+            }
+            bytes.push(v.to_le_bytes()[0]);
+        }
+        let mut s = Stream {
+            kind: 0,
+            left: ids.len() + 1,
+            data: crate::bytes::Reader::new(&bytes),
+        };
+        shapes(&mut s, &names)
+    };
+    let mut ids: Vec<u32> = (0..200_000).collect();
+    assert_eq!(read(&ids)?, [names.clone()]);
+    ids[199_999] = 0;
+    assert_eq!(read(&ids).err(), Some(RecordToken.at(0)));
+    Ok(())
 }

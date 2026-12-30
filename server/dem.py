@@ -758,6 +758,7 @@ class Dem:
         self._local = threading.local()
         self.mem_tiles = MEM_TILES if mem_tiles is None else mem_tiles
         self._lru = OrderedDict()       # (z, x, y) -> float32 [TILE, TILE]
+        self._plain = OrderedDict()     # (_without_files)
         # Adjacent cliff probes often need the same four Mapterhorn
         # images. Keep at most one footprint per store (4 MiB of floats).
         # Do not put ungraded raw heights into the ordinary terrain LRU.
@@ -1926,7 +1927,10 @@ class Dem:
         return None
 
     def _make_tile(self, key):
-        return self._instructions(key, self._hongkong(key, self._canada(key, self._make_tile0(key))))
+        return self._instructions(key, self._usual(key))
+
+    def _usual(self, key):
+        return self._hongkong(key, self._canada(key, self._make_tile0(key)))
 
     def _make_tile0(self, key):
         fast.require(678, "DEM source selection")
@@ -2046,8 +2050,28 @@ class Dem:
                     self._lru_put(key, anc, marks)
             else:
                 self._partial()     # (the descendant made from it is a stand-in too: never mirrored)
+        if o3iground.drawn(key):    # (their heights go into the descendant itself, _instructions: once, not twice at the border)
+            anc = self._without_files(key)
         fast.require(565, "DEM ancestor resampling")
         return fast._ef.dem_ancestor(anc, d, x, y)
+
+    def _without_files(self, key):
+        """Tile key as it is without open3dEarth's terrain files, the last few kept."""
+        with self._lock:
+            got = self._plain.get(key)
+        if got is None:
+            before, self._local.partial = getattr(self._local, "partial", False), False
+            try:
+                got = self._usual(key)
+                short = self._local.partial
+            finally:
+                self._local.partial = before or self._local.partial
+            if not short:
+                with self._lock:
+                    self._plain[key] = got
+                    while len(self._plain) > 4:
+                        self._plain.popitem(last=False)
+        return got
 
     @contextlib.contextmanager
     def urgent(self):

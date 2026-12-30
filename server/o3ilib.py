@@ -2,6 +2,8 @@
 o3i.py (buildings) and o3iground.py (ground). It checks every file against its digest; nothing is written.
 """
 import ctypes
+import functools
+import hashlib
 import json
 import math
 import os
@@ -37,6 +39,12 @@ class Unread(Exception):
     """Not to be had now: a file missing or not its digest, a panic."""
 
 
+@functools.lru_cache(maxsize=4)
+def _digest(path, _size, _mtime):
+    with open(path, "rb") as f:
+        return hashlib.sha256(f.read()).hexdigest()[:16]
+
+
 def _load():
     """The library with the C interface: earthfast when it has it, else native/o3i/o3i_native (a
     checkout's own build: outside server, which tools/package.py packs whole). Refused: none."""
@@ -51,6 +59,8 @@ def _load():
             for name, result, args in C_CALLS:
                 fn = getattr(lib, name)
                 fn.restype, fn.argtypes = result, list(args)
+            at = os.stat(path)
+            lib.digest = _digest(path, at.st_size, at.st_mtime_ns)
         except (OSError, AttributeError):
             continue
         return lib
@@ -93,6 +103,7 @@ class Opened:
 
     def __init__(self, lib, what):
         self._lib = lib
+        self.library = str(getattr(lib, "digest", ""))      # (in the keys: another build may answer otherwise)
         if lib.o3i_abi() != ABI:
             raise Refused(f"its native library speaks interface {lib.o3i_abi()}, this server {ABI}: build it again "
                           "(tools/build_o3i.py)")
