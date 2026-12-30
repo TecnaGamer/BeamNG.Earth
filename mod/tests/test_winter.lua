@@ -146,7 +146,14 @@ n = #calls
 road.drivability, road.posted = 1.0, 29.06       -- a motorway: P0 dry
 W.update(1.0)
 T.check(#calls == n, 'not before the dwell')
-for _ = 1, 6 do W.update(1.0) end
+road.drivability, road.posted = 0.8, 11.2        -- (a crossing: the own street again a second later)
+W.update(1.0)
+road.drivability, road.posted = 1.0, 29.06
+W.update(1.0)
+W.update(1.0)
+T.check(#calls == n, 'a road crossed for a second counts for nothing: the dwell starts anew')
+W.update(1.0)
+T.check(#calls > n, 'the new road\'s grip 2 s after it was first seen, not 5')
 T.check(byName().ASPHALT_OLD == core_environment.groundModels.ASPHALT_OLD.cdata, 'P0 dry: stock cdata back')
 T.check(W.speedFactor() == 1, 'dry: full speed')
 

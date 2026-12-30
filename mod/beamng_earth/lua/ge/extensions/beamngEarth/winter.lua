@@ -23,7 +23,7 @@ local M = {}
 local i18n = require('beamngEarth/i18n')
 
 M.INTERVAL_S = 1.0          -- the check (class, reload, apply): once a second
-M.CLASS_DWELL_S = 5.0       -- a new road class holds this long before the slots follow it
+M.CLASS_DWELL_S = 2.0       -- a new road class holds this long before the slots follow it (a road crossed does not)
 M.STALE_S = 60.0            -- after a new server hello, no snowstate this long: back to stock grip
 M.MESH_DEPTH_MAX = 0.12     -- m (0.15 held, 0.20 fell through on a mesh: P6)
 M.TERRAIN_DEPTH_MAX = 0.20  -- m (held on terrain: P6)
