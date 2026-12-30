@@ -6,12 +6,16 @@ import sys
 import threading
 from types import SimpleNamespace
 import unittest
+from unittest import mock
 import weakref
 
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from roadlayoutcache import LayoutCache, _size
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import roadlayoutcache  # noqa: E402
+from _plainkernel import PlainKernel  # noqa: E402
+from roadlayoutcache import LayoutCache, _size  # noqa: E402
 
 
 class Cell:
@@ -22,6 +26,20 @@ class LayoutCacheTest(unittest.TestCase):
     def setUp(self):
         self.frame = SimpleNamespace(lat0=42., lon0=-85., h0=0.)
         self.cell = Cell()
+
+    def test_a_layout_is_built_under_no_native_call(self):
+        # build() can wait for a land cover download (roads.road_specs -> surface.urban)
+        kernel = PlainKernel(road_layout_size=lambda value, seen: 5)
+        c = LayoutCache()
+
+        def build():
+            kernel.idle('build')
+            return ['layout']
+        with mock.patch.object(roadlayoutcache, '_ef', return_value=kernel):
+            got = c.get(self.frame, [self.cell], 'x', build)
+            self.assertIs(c.get(self.frame, [self.cell], 'x', self.fail), got)
+        self.assertEqual(kernel.log, ['build', 'road_layout_size'])
+        self.assertEqual(c.bytes, 5)
 
     def test_order_frame_revision_and_variant(self):
         c = LayoutCache()
