@@ -18,6 +18,7 @@ import re
 import numpy as np
 import dmath
 import dnp
+import fast
 
 import lanesections
 import roads
@@ -338,28 +339,16 @@ def _rdp(p, tol):
     return np.flatnonzero(keep)
 
 
+def _profiles():
+    fast.require(735, "AI navigation profiles")
+    fast.require_abi("NAV_PROFILE_ABI", 1, "AI navigation profiles")
+    return fast._ef
+
+
 def _speed_profile(xy, width, oneway, limit=math.inf, urban=True):
-    """Advisory speeds at graph points. Both directions can brake before a bend; legal limits stay in road_mph.
-    No curve is invented between separate roads, and straight wide roads keep their original target."""
-    target = min(limit, NARROW_MS) if urban and not oneway and width < NARROW_M else limit
-    v2 = np.full(len(xy), target * target, np.float64)
-    lengths = dnp.hypot(*np.diff(xy, axis=0).T)
-    if len(xy) > 2:
-        a, b = np.diff(xy, axis=0)[:-1], np.diff(xy, axis=0)[1:]
-        la, lb = lengths[:-1], lengths[1:]
-        chord = dnp.hypot(*(a + b).T)
-        cross = np.abs(a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0])
-        radius = np.full(len(a), np.inf)
-        bend = cross > 1e-6
-        radius[bend] = la[bend] * lb[bend] * chord[bend] / (2 * cross[bend])
-        reversal = (~bend) & ((a * b).sum(1) < 0)
-        radius[reversal] = 0.0
-        v2[1:-1] = np.minimum(v2[1:-1], np.maximum(dnp.sq(10 / 3.6), CURVE_ACCEL * radius))
-    for j in range(1, len(xy)):
-        v2[j] = min(v2[j], v2[j - 1] + 2 * BRAKE_ACCEL * lengths[j - 1])
-    for j in range(len(xy) - 2, -1, -1):
-        v2[j] = min(v2[j], v2[j + 1] + 2 * BRAKE_ACCEL * lengths[j])
-    return np.sqrt(v2)
+    """Advisory speeds with braking from both directions. Legal limits stay in road_mph."""
+    return _profiles().nav_speed_profile(np.asarray(xy, np.float64), width, bool(oneway), limit, bool(urban),
+                                         (NARROW_M, NARROW_MS, CURVE_ACCEL, BRAKE_ACCEL))
 
 
 def driving_width(spec):
@@ -483,37 +472,22 @@ def _section_shifts(feats_list):
     return out
 
 
+def _profile_parts(parts):
+    """The optional third column of a part is structural depth, unused for road heights."""
+    return [(np.asarray(p[0], np.float64), np.asarray(p[1], np.float64)) for p in parts]
+
+
 def _part_z(parts, x, y, reach, end_tol=None):
-    """_deck_z on these parts within reach m of their lines; end_tol: and no more than end_tol m past a part's ends
-    along it (a family's wider reach is sideways only, for a section's placement: a ground node 3 m past a deck's end
-    took the deck's height, Codex review of PR #1395)."""
-    best = None
-    for part in parts:
-        xy, z = part[:2]
-        a, b = xy[:-1], xy[1:]
-        d = b - a
-        L2 = np.maximum((d * d).sum(1), 1e-12)
-        raw = ((np.array([x, y]) - a) * d).sum(1) / L2
-        t = np.clip(raw, 0, 1)
-        q = a + t[:, None] * d
-        dist = dnp.hypot(q[:, 0] - x, q[:, 1] - y)
-        k = int(dist.argmin())
-        if end_tol is not None:
-            past = 0.0
-            if k == 0 and raw[0] < 0.0:
-                past = float(-raw[0] * np.sqrt(L2[0]))
-            if k == len(raw) - 1 and raw[k] > 1.0:
-                past = max(past, float((raw[k] - 1.0) * np.sqrt(L2[k])))
-            if past > end_tol:
-                continue
-        if dist[k] < reach and (best is None or dist[k] < best[0]):
-            best = (float(dist[k]), float(z[k] + t[k] * (z[k + 1] - z[k])))
-    return None if best is None else best[1]
+    """Height at the nearest part, with a separate limit on distance beyond the ends."""
+    if not parts:
+        return None
+    return _profiles().nav_part_z(_profile_parts(parts), x, y, reach, end_tol)
 
 
 def _open_floor(parts, points, reach=1.5, end_tol=None):
-    """One contiguous open section must cover the whole mapped-tunnel stretch of an edge (reach, end_tol: _part_z's)."""
-    return bool(points) and any(all(_part_z([part], *p, reach, end_tol) is not None for p in points) for part in parts)
+    """One contiguous open section must cover the whole mapped-tunnel stretch of an edge."""
+    return bool(points) and _profiles().nav_open_floor(_profile_parts(parts), np.asarray(points, np.float64),
+                                                       reach, end_tol)
 
 
 def _open_floor_of(store, fid, points):
