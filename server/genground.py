@@ -829,14 +829,16 @@ def _line_rows(layer, f, mapped_slabs=False):
     return out
 
 
-def off_ground(f, i):
-    """Road or railway i's (start, end) fractions of its length in a tunnel or on a bridge by the map's own flags
-    (roads.tag_level_ranges); () if none or the layer has no such rules. A line with a layer tag is left out whole
-    (_line_rows); one with only the flags drew its ballast across the square over its tunnel."""
+def off_ground(f, i, bridges=True):
+    """Road or railway i's (start, end) fractions of its length in a tunnel or (bridges) on a bridge by the map's own
+    flags (roads.tag_level_ranges); () if none or the layer has no such rules. A line with a layer tag is left out whole
+    (_line_rows); one with only the flags drew its ballast across the square over its tunnel. A path stays drawn on its
+    bridge (lines): footbridges.py builds no deck for a short or a low one, which left a gap in the path."""
     import roads
     if "flags" not in f.rules and "level" not in f.rules:
         return ()
-    return tuple((float(a), float(b)) for a, b, _ in roads.tag_level_ranges(f, i))
+    return tuple((float(a), float(b)) for a, b, kind in roads.tag_level_ranges(f, i)
+                 if bridges or kind == "tunnel")
 
 
 def on_ground(r, off):
@@ -876,7 +878,7 @@ def lines(frame, x0, y0, size, px, roads_list, water_list, infra_list):
         xy = xys.get(id(f))
         if xy is None:
             xy = xys[id(f)] = f.xy_in(frame)
-        off = off_ground(f, i) if id(f) in road_ids else ()
+        off = off_ground(f, i, bridges=order == 0) if id(f) in road_ids else ()    # (0: the railways)
         for part in f.parts(i, xy):
             for ring in part:
                 for r in on_ground(np.asarray(ring, np.float64), off):

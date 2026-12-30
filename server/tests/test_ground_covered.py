@@ -103,8 +103,8 @@ class SquareLawnTest(unittest.TestCase):
 
 
 class BallastTest(unittest.TestCase):
-    def rail(self, flags):
-        f = feats([np.array([[LON, LAT], [LON + .002, LAT]])], {"class": ["standard_gauge"], "subtype": ["rail"]},
+    def rail(self, flags, cls="standard_gauge", subtype="rail"):
+        f = feats([np.array([[LON, LAT], [LON + .002, LAT]])], {"class": [cls], "subtype": [subtype]},
                   mapgeom.LINE, "roads")
         if flags:
             f.rules["flags"] = mapgeom.RuleTable(np.zeros(len(flags), np.int32), np.array([v for _, _, v in flags]),
@@ -122,6 +122,15 @@ class BallastTest(unittest.TestCase):
         got = self.drawn(self.rail([(.3, .7, "is_tunnel")]))
         self.assertFalse(got[75:125].any())
         self.assertTrue(got[25:55].all() and got[145:175].all())
+
+    def test_a_path_goes_on_over_its_bridge(self):
+        """footbridges.py builds no deck for a short or a low footbridge: the path is drawn on its bridge, as before
+        PR #2339, and not over its tunnel; a railway's bridge has no ballast under it."""
+        def got(flag, *kind):
+            return self.drawn(self.rail([(.3, .7, flag)], *kind))[75:125]
+        self.assertTrue(got("is_bridge", "footway", "road").all())
+        self.assertFalse(got("is_tunnel", "footway", "road").any())
+        self.assertFalse(got("is_bridge").any())
 
     def test_the_pieces_of_a_line(self):
         r = np.array([[0., 0.], [10., 0.], [20., 0.]])
