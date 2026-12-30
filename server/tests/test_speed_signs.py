@@ -183,6 +183,18 @@ class GlueTest(unittest.TestCase):
         self.assertEqual(speedsigns._limits(F, 0, roads.Spec(9.0, "paved", False, "secondary", False), False,
                                             speedsigns.STYLE_VIENNA), [(0.0, 70.0)], "elsewhere: the class default")
 
+    def test_slovak_signs_show_the_legal_defaults(self):
+        """SK (Act 8/2009 Z. z. § 16): unsigned roads post 50 urban / 90 rural / 130 motorway via STYLE_VIENNA."""
+        class F:
+            rules = {}
+        self.assertEqual(speedsigns.style("sk", False), speedsigns.STYLE_VIENNA)
+        self.assertEqual(speedsigns.law_of("sk"), "SK")
+        for spec, want in ((roads.Spec(9.0, "paved", False, "secondary", False), 90.0),
+                           (roads.Spec(9.0, "paved", True, "secondary", False), 50.0),
+                           (roads.Spec(11.0, "paved", False, "motorway", True), 130.0)):
+            self.assertEqual(speedsigns._limits(F, 0, spec, False, speedsigns.STYLE_VIENNA,
+                                                speedsigns.law_of("sk")), [(0.0, want)], spec)
+
     def test_bulgarian_values_floor_to_tens(self):
         posted = lambda kmh: speedsigns.posted(kmh / 1.609344, False, speedsigns.STYLE_BULGARIA)  # noqa: E731
         self.assertEqual([posted(v) for v in (10, 20, 50, 55, 79, 80, 140, 150)],

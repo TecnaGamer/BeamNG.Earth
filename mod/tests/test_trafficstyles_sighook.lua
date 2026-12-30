@@ -1,0 +1,130 @@
+-- luajit mod/tests/test_trafficstyles_sighook.lua  (traffic driver styles, trafficstyles.lua: ported from the add-on's tests)
+-- traffic lights in a car's Lua (the wrapper): reckless drivers run a yellow they could not stop for in comfort, every car's stop position moved back from the signal.
+package.path = (((arg and arg[0]) or ''):match('^(.*)[/\\]') or '.') .. '/../beamng_earth/lua/ge/extensions/?.lua;' .. package.path
+
+local passed, failed = 0, 0
+local function check(name, ok, info)
+  if ok then passed = passed + 1 else failed = failed + 1 print('FAIL ' .. name .. (info and (': ' .. tostring(info)) or '')) end
+end
+
+vec3 = function(x, y, z) return { x = x, y = y, z = z } end
+-- a stand-in for the vehicle's mapmgr: setSignals keeps the table, updateSignals (a local in the game) writes in place;
+-- nodes a (0, 0) -> b (100, 0): the approach runs along +x, the signal at x = 95
+mapmgr = { mapData = { positions = { a = vec3(0, 0, 0), b = vec3(100, 0, 0), c = vec3(0, 0, 0), d = vec3(0, 50, 0) } } }
+function mapmgr.setSignals(data) mapmgr.signalsData = data end
+local function updateSignals(n1, n2, idx, action) mapmgr.signalsData[n1][n2][idx].action = action end
+mapmgr.setSignals({ a = { b = { { action = 0, pos = vec3(95, 0, 1) } } } })
+local reported
+local carX, carV = 0, 15           -- the car's front at (carX, 0), its speed (m/s)
+obj = { queueGameEngineLua = function(_, s) reported = s end, getId = function() return 9 end,
+  getFrontPositionXYZ = function() return carX, 0, 0 end, getSmoothRefVelocityXYZ = function() return carV, 0, 0 end }
+
+local SIG = require('beamngEarth/trafficstyles/sighook')
+local src = SIG.HOOK
+assert(load(src .. '\n_tdsRunYellow = true'))()
+check('wrapper in, reported back', _tdsSig == true and _tdsSigV == 2 and reported and reported:find('onSigHook%(9, true%)'), reported)
+local sig = mapmgr.signalsData.a.b[1]
+check('green reads green, the position as it is', sig.action == 0 and sig.pos.x == 95 and sig.pos.z == 1)
+
+-- yellow, a reckless driver: 15 m/s, a comfortable stop (3 m/s2) takes 37.5 m
+carX = 70                          -- 25 m from the light: no comfortable stop
+updateSignals('a', 'b', 1, 1)
+check('yellow 25 m off at 54 km/h: go', sig.action == 0)
+carX = 40                          -- the car slows or moves: the yellow is decided once
+check('decided once per yellow', sig.action == 0)
+updateSignals('a', 'b', 1, 2)
+check('red stays red', sig.action == 2)
+updateSignals('a', 'b', 1, 0)
+updateSignals('a', 'b', 1, 1)      -- a new yellow, 55 m off: it can stop in comfort
+check('yellow 55 m off at 54 km/h: stops', sig.action == 1)
+carX = 70
+check('the next look the same yellow', sig.action == 1)
+updateSignals('a', 'b', 1, 0)
+carX, carV = 20, 30                -- 75 m off at 108 km/h: no comfortable stop (150 m), but 2.5 s away (under 3 s)
+updateSignals('a', 'b', 1, 1)
+check('yellow 75 m off at 108 km/h: go', sig.action == 0)
+updateSignals('a', 'b', 1, 0)
+carX, carV = -30, 35               -- 125 m off at 126 km/h: 3.6 s away, red before the line
+updateSignals('a', 'b', 1, 1)
+check('yellow over 3 s away: stops', sig.action == 1)
+updateSignals('a', 'b', 1, 3)
+check('a stop sign stays', sig.action == 3)
+_tdsRunYellow = false
+updateSignals('a', 'b', 1, 0)
+carX, carV = 70, 15
+updateSignals('a', 'b', 1, 1)
+check('yellow for any other driver', sig.action == 1)
+
+-- the stop position moved back along the approach
+_tdsStopBack = 3
+check('position moved back 3 m', sig.pos.x == 92 and sig.pos.y == 0 and sig.pos.z == 1, sig.pos.x)
+check('the same table each look', sig.pos == sig.pos)
+_tdsStopBack = 0
+check('0: as it is', sig.pos.x == 95)
+_tdsStopBack = 3
+sig.pos = vec3(90, 0, 1)
+check('a new position written: moved from it', sig.pos.x == 87)
+
+-- a new signals table later (a new road graph): wrapped too; c (0, 0) -> d (0, 50)
+_tdsRunYellow = true
+mapmgr.setSignals({ c = { d = { { action = 1, pos = vec3(0, 45, 0) } } } })
+local s2 = mapmgr.signalsData.c.d[1]
+check('a new table wrapped, moved along its own approach', s2.pos.x == 0 and s2.pos.y == 42)
+-- a signal on nodes the car's map does not have: as it is
+mapmgr.setSignals({ x = { y = { { action = 0, pos = vec3(5, 5, 0) } } } })
+check('nodes unknown: as it is', mapmgr.signalsData.x.y[1].pos.x == 5)
+-- sent again: one wrapper only
+local before = mapmgr.setSignals
+assert(load(src .. '\n_tdsRunYellow = false'))()
+check('sent again: not wrapped twice, the flag set', mapmgr.setSignals == before and _tdsRunYellow == false
+  and s2.action == 1)
+
+-- an earlier version's wrapper in the car (a game session with the old mod): this one goes in over it
+_tdsSigV, _tdsSig = nil, true
+local oldMeta = { __index = function(t, k) if k == 'action' then return rawget(t, '_tdsA') end end,
+  __newindex = function(t, k, v) if k == 'action' then rawset(t, '_tdsA', v) else rawset(t, k, v) end end }
+local o = setmetatable({ _tdsA = 2, pos = vec3(95, 0, 0) }, oldMeta)
+mapmgr.setSignals = function(data) mapmgr.signalsData = data end
+mapmgr.signalsData = { a = { b = { o } } }
+assert(load(src .. '\n_tdsStopBack = 3'))()
+check('over an older wrapper: its action kept, the position moved', o.action == 2 and o.pos.x == 92 and _tdsSigV == 2)
+
+-- taken out again (review of PR #1620: switched off, unloaded, or the car given back): the game's setSignals back, every
+-- entry plain again with its last action and its own position, the flags cleared; sent again later it goes back in
+do
+  local plain = function(data) mapmgr.signalsData = data end
+  mapmgr.setSignals = plain
+  _tdsSigV, _tdsSig = nil, nil
+  mapmgr.signalsData = { a = { b = { { action = 0, pos = vec3(95, 0, 1) } } } }
+  assert(load(src .. '\n_tdsRunYellow = true\n_tdsStopBack = 3'))()
+  local e = mapmgr.signalsData.a.b[1]
+  e.action = 2
+  check('in: wrapped, moved', mapmgr.setSignals ~= plain and getmetatable(e) ~= nil and e.pos.x == 92)
+  assert(load(SIG.UNHOOK))()
+  check('out: the game setSignals back', mapmgr.setSignals == plain)
+  check('out: the entry plain, its last action and own position', getmetatable(e) == nil and rawget(e, 'action') == 2
+    and rawget(e, 'pos').x == 95 and rawget(e, '_tdsA') == nil and rawget(e, '_tdsP') == nil and rawget(e, '_tdsN1') == nil)
+  check('out: flags cleared', _tdsSig == nil and _tdsSigV == nil and _tdsRunYellow == nil and _tdsStopBack == nil)
+  mapmgr.setSignals({ a = { b = { { action = 1, pos = vec3(95, 0, 1) } } } })
+  check('out: a new table stays plain', getmetatable(mapmgr.signalsData.a.b[1]) == nil)
+  assert(load(SIG.UNHOOK))()
+  check('out twice: nothing breaks', mapmgr.setSignals == plain)
+  -- someone wrapped setSignals over ours: ours is left in the chain but only passes through
+  assert(load(src .. '\n_tdsStopBack = 3'))()
+  local ours = mapmgr.setSignals
+  local seen = 0
+  mapmgr.setSignals = function(data, ...) seen = seen + 1 return ours(data, ...) end
+  local theirs = mapmgr.setSignals
+  assert(load(SIG.UNHOOK))()
+  check('wrapped over: theirs kept', mapmgr.setSignals == theirs)
+  mapmgr.setSignals({ a = { b = { { action = 0, pos = vec3(95, 0, 1) } } } })
+  check('wrapped over: ours passes through', seen == 1 and getmetatable(mapmgr.signalsData.a.b[1]) == nil)
+  assert(load(src .. '\n_tdsStopBack = 3'))()
+  mapmgr.setSignals({ a = { b = { { action = 0, pos = vec3(95, 0, 1) } } } })
+  local w = mapmgr.signalsData.a.b[1]
+  check('back in over it: wrapped once, moved once', getmetatable(w) ~= nil and w.pos.x == 92)
+end
+
+
+print(string.format('%d passed, %d failed', passed, failed))
+os.exit(failed == 0 and 0 or 1)

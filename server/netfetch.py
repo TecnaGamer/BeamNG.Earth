@@ -600,7 +600,8 @@ ROLES = {
     "data.openstreetmap.us": "road details from OpenStreetMap (lanes, widths, sidewalks); estimated meanwhile",
     "s3-us-west-2.amazonaws.com": "US lidar for bridge deck heights; estimated meanwhile",
     "wms.nibio.no": "Norway's mapped spruce, pine and broadleaf woods; the usual tree mix meanwhile",
-    "nvdbapiles.atlas.vegvesen.no": "Norway's measured road, bridge and tunnel heights; estimated meanwhile",
+    "nvdbapiles.atlas.vegvesen.no": "Norway's measured road, bridge and tunnel heights (and, where switched on, its "
+                                    "surveyed road widths, lines and signs); estimated meanwhile",
     "api.3dbag.nl": "the Netherlands' measured roof shapes and heights (3DBAG); predicted meanwhile",
     "portal.csdi.gov.hk": "Hong Kong's road lines and LiDAR index for measured road heights; estimated meanwhile",
     "bulkdata.csdi.gov.hk": "Hong Kong's LiDAR for measured road and bridge heights and the terrain; estimated "

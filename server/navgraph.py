@@ -51,7 +51,8 @@ KMH_STEP = 10
 # LEGAL_ROADS (slower classes as above). Sweden: 50 / 70 (bashastighet, Trafikförordningen 1998:1276 3 kap. 17 §), 110 on a
 # motorway (9 kap. 1 §). Bulgaria: 50 / 90 / 140 for cars (Закон за движението по пътищата чл. 21 (1), as amended by ДВ
 # 64/2025); its 120 on an expressway (скоростен път) is not here: Overture's classes do not tell one from a trunk road.
-LEGAL_KMH = {"SE": (50.0, 70.0, 110.0), "BG": (50.0, 90.0, 140.0)}
+# Slovakia: 50 / 90 / 130 for cars (Zákon č. 8/2009 Z. z. § 16).
+LEGAL_KMH = {"SE": (50.0, 70.0, 110.0), "BG": (50.0, 90.0, 140.0), "SK": (50.0, 90.0, 130.0)}
 LEGAL_ROADS = {"trunk", "primary", "secondary", "tertiary", "unclassified", "residential"}
 # Spain's streets where no sign says otherwise (Reglamento General de Circulacion art. 50.1, as amended by Real Decreto
 # 970/2020, BOE-A-2020-13969): 20 km/h with carriageway and pavement on one level (here: living streets), 30 with one lane

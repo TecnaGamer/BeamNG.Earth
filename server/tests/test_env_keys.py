@@ -190,8 +190,10 @@ class EnvReadTest(unittest.TestCase):
         self.assertNotEqual(keys({"BNE_ANOTHER": "1"}), keys({}))
 
     def test_on_only_switch(self):
-        """BNE_MT_ENDPOINT and BNE_MAPPED_FOOTPATHS (PR #1614): keyed only when on (one spelling for every on value)."""
-        self.assertEqual(revisit.ON_ONLY, ("BNE_MT_ENDPOINT", "BNE_MAPPED_FOOTPATHS"))
+        """BNE_MT_ENDPOINT, BNE_MAPPED_FOOTPATHS (PR #1614) and Norway's two of PR #1622: keyed only when on (one spelling
+        for every on value)."""
+        self.assertEqual(revisit.ON_ONLY, ("BNE_MT_ENDPOINT", "BNE_MAPPED_FOOTPATHS", "BNE_NVDB_WIDTHS",
+                                           "BNE_NORWAY_ROCK_PORTALS"))
 
 # Every BNGE_* name the server (server/**/*.py but its tests), the native module (native/earthfast/src/**/*.rs) and
 # launcher.py read, as the terrain blocks' and chunks' base key (blockcache.env_key) treats it: KEYED (in the key: any
