@@ -4,6 +4,8 @@ use std::io::{self, Write};
 pub mod anchor;
 pub mod cover;
 pub mod fold;
+#[path = "../../earthfast/src/mapscreen/core.rs"]
+pub mod mapscreen;
 pub mod lattice;
 pub mod read;
 #[path = "../../earthfast/src/relief/core.rs"]

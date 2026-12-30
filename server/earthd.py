@@ -7878,27 +7878,10 @@ class Server:
             fov = float(cam.get("fovDeg") or 60.0)
         except (KeyError, TypeError, ValueError):
             return pxs
-        n = math.sqrt(fx * fx + fy * fy + fz * fz) or 1.0
-        tv = dmath.tan(math.radians(fov) / 2)
-        half = dmath.atan(math.hypot(tv, tv * farfield.ASPECT))
-        out = []
-        for tile, px in zip(bases, pxs):
-            x0, y0, x1, y1 = tile.bbox
-            s = max(x1 - x0, y1 - y0)
-            dx, dy, dz = (x0 + x1) / 2 - x, (y0 + y1) / 2 - y, gz - z
-            d = math.sqrt(dx * dx + dy * dy + dz * dz)
-            if d < s:
-                out.append(px)              # (under the camera)
-                continue
-            slack = dmath.asin(min(1.0, s * 0.7071 / d))
-            ang = dmath.acos(max(-1.0, min(1.0, (dx * fx + dy * fy + dz * fz) / (d * n))))
-            if ang - slack > half:
-                out.append(min(px, MAP_TEX_OFF_PX))
-                continue
-            on_screen = s * (MAP_SCREEN_H / (2 * tv)) / d
-            want = 2 ** math.ceil(dmath.log2(max(1.0, on_screen * MAP_TEX_OVERSAMPLE)))
-            out.append(int(max(MAP_TEX_MIN_PX, min(px, want))))
-        return out
+        return fast._ef.map_screen_widths(
+            (x, y, z), (fx, fy, fz), gz, fov,
+            (farfield.ASPECT, MAP_SCREEN_H, MAP_TEX_OVERSAMPLE, MAP_TEX_MIN_PX, MAP_TEX_OFF_PX),
+            [(tile.bbox, px) for tile, px in zip(bases, pxs)])
 
     @property
     def max_level(self):
@@ -15783,6 +15766,13 @@ def main():
         serverlog.shutdown()
 
 
+def require_map_screen():
+    fast.require(739, "map texture projection")
+    fast.require_abi("MAP_SCREEN_ABI", 1, "map texture projection")
+    if not callable(getattr(fast._ef, "map_screen_widths", None)):
+        raise fast.NativeMissing(f"Missing map texture projection kernel. {fast.REBUILD}")
+
+
 def _local_locks(ap, cache_dir):
     """The cross-process lock and claim files off a cache on a hard disk of its own (xproc.local_locks), said once
     in the log; the ones dead processes left there pruned in the background. Where the cache's other servers keep
@@ -15814,6 +15804,7 @@ def run(ap, args):
         import bridgetypes
         bridgetypes.supports_api("the world server")    # (without it every bridge stood without its piers)
         import threedmr                     # (binds its kernels)
+        require_map_screen()
         fast.model_shape_api(threedmr)
         fast.model_yaw_api(threedmr)
         fast.road_api()
