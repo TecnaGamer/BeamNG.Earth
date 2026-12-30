@@ -14353,6 +14353,11 @@ class Connection:
                             z = dem.sample(la, lo, seatilesmod.LAKE_DEM_ZOOM)
                             return grader.apply(la, lo, z, planned_only=True) if grader is not None else z
                         return seatilesmod.low_cells(frame, x, y, got, low_ground, sea_at)
+                    except fast.NativeMissing as e:     # (raised, the water would go too, as quietly: run()'s except)
+                        if not getattr(self, "_low_roads_warned", False):
+                            self._low_roads_warned = True
+                            log.warning("sea tiles' low roads left out: %s", e)
+                        return None
                     except Exception as e:      # none: the tiles as before
                         log.debug("sea tiles' low roads: %s", e)
                         return None

@@ -5876,7 +5876,7 @@ def _merge_overlaps(lines, zs, widths, levels, rounds=3, pins=None):
     decks part (2026-10-11 the user: exits and splits not clean). Parts are related when they share an
     end node or a level and run within ~30 degrees of each other. Abutment ends stay (pins: deck_profile's). Pure."""
     nodes, edges, adj = _chain_graph(lines)
-    deg = _pin(nodes, np.array([len(neighbours) for neighbours in adj], int), pins)
+    deg = _pin(nodes, np.array([len(neighbours) for neighbours in adj], np.int64), pins)
     return _overlap_kernel().deck_overlaps(lines, zs, widths, levels, rounds, edges, deg, adj, _dijkstra,
                                            (MERGE_TOUCH_M, DUAL_DECK_M, DECK_MAX_GRADE, DECK_SIGMA))
 
