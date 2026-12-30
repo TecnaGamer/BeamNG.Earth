@@ -28,17 +28,41 @@ pub(super) fn file_name(prefix: &str, ident: &[u8]) -> String {
     name
 }
 
+pub(super) const POLLS: usize = 100;
+pub(super) const INTERVAL: f64 = 0.02;
+
+pub(super) fn folder(pid: &str, stamp: &str, attempt: u64) -> String {
+    if attempt == 0 {
+        format!("{pid}_{stamp}")
+    } else {
+        format!("{pid}_{stamp}_{attempt}")
+    }
+}
+
+/// A cache hit includes an explicit decision against using data. Disk
+/// arbitration only applies when the worker inherited a session.
+pub(super) fn lookup(cached: bool, shared: bool) -> &'static str {
+    if cached {
+        "cached"
+    } else if shared {
+        "disk"
+    } else {
+        "missing"
+    }
+}
+
+#[cfg(test)]
 /// A competing worker may have created the file exclusively and still be
 /// writing it. A complete negative decision ends the wait just like a manifest.
 pub(super) fn await_winner<T, E>(
     mut read: impl FnMut() -> Result<Option<T>, E>,
     mut sleep: impl FnMut(f64) -> Result<(), E>,
 ) -> Result<Option<T>, E> {
-    for _ in 0..100 {
+    for _ in 0..POLLS {
         if let Some(winner) = read()? {
             return Ok(Some(winner));
         }
-        sleep(0.02)?;
+        sleep(INTERVAL)?;
     }
     Ok(None)
 }
