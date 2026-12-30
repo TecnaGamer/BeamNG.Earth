@@ -15,7 +15,7 @@ Working notes for moving the world server to Rust and removing Python. Written w
 
 ## Progress
 
-As of 2026-12-30, 07:35 UTC.
+As of 2026-12-30, 06:59 UTC.
 
 - **In `dev`:** #2120 and #2224. The native server is in the repository; no release contains it.
 - **Draft #2396** (`batch/native-stack`) puts ten reviewed drafts into one: #2227, #2229, #2231, #2234, #2237, #2253, #2267, #2270, #2271 and #2379, with the fixes from their review. It is on `dev` with native 735. The native gate (1,462 tests) and the comparison with the Python server pass on Linux; GitHub's checks are running.
