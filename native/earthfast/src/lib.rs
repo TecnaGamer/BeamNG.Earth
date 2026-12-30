@@ -113,6 +113,7 @@ mod stockassets;
 mod clearance;
 mod riverindex;
 mod f32z;
+mod demmirror;
 mod blockstore;
 mod photopng;
 mod packz;
@@ -7006,6 +7007,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(f32z::f32_pack, m)?)?;
     photopng::register(m)?;
     m.add_function(wrap_pyfunction!(f32z::f32_unpack, m)?)?;
+    demmirror::register(m)?;
     m.add_function(wrap_pyfunction!(packz::zstd_pack, m)?)?;
     m.add_function(wrap_pyfunction!(packz::zstd_unpack, m)?)?;
     cdaereader::register(m)?;
