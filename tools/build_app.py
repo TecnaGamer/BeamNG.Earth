@@ -214,6 +214,8 @@ def pyinstaller(work, ico, onefile, ver=None, boot=None):
            "--add-data", f"{os.path.join(server, 'ky_interstate_medians.json')}{SEP}.",
            # threedmr.position_fix's offline table (probe/position_audit.json's own OSM-measured corrections)
            "--add-data", f"{os.path.join(server, 'threedmr_position_fixes.json')}{SEP}."]
+    if IS_WIN:
+        cmd += ["--add-binary", f"{GAME_QUERY}{SEP}."]
     # Cliff geometry inputs are read beside the server modules, including in a frozen app.
     for name in ("cliff_height.png", "cliff_cut_height.png", "cliff_arid_cut_height.png",
                  "cliff_canyon_height.png", "cliff_transition_means.json"):
@@ -271,6 +273,7 @@ def pyinstaller(work, ico, onefile, ver=None, boot=None):
 
 WEATHERSYNTH = os.path.join(ROOT, "build", "weathersynth", "weathersynth.exe" if IS_WIN else "weathersynth")
 # the thunder grain bank (`weathersynth grainbank-pack`; the release workflow's grains job packs it once)
+GAME_QUERY = os.path.join(ROOT, "build", "gamequery", "earth-game-query.exe")
 GRAIN_BANK = os.path.join(ROOT, "build", "weathersynth", "thunder_grains.bin")
 # the recorded rain / wind texture bank (`weathersynth texbank-pack`; packed in the same job)
 TEX_BANK = os.path.join(ROOT, "build", "weathersynth", "tex_bank.bin")
@@ -334,6 +337,11 @@ def verify_server_modules(executable):
     missing = {"earthd", "blockworker", "threedmr", "fast", "jobtrace"} - modules
     if missing:
         sys.exit(f"Missing packaged server modules: {sorted(missing)}")
+    if IS_WIN:
+        name = os.path.basename(GAME_QUERY)
+        with open(GAME_QUERY, "rb") as f:
+            if name not in archive.toc or archive.extract(name) != f.read():
+                sys.exit(f"Missing or changed packaged Windows game query: {name}")
 
 
 def main():

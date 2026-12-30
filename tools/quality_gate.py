@@ -23,6 +23,7 @@ MODULES = (
     "test_plan_neutral", "test_seamprobe", "test_ground_rules", "test_cip_pin",
     "test_prefetch_chain", "test_demand", "test_roadwidth", "test_roadcorners",
     "test_sketchfab_assets", "test_subsea_tunnels", "test_tunnels",
+    "test_launcher_game_query",
     "test_host_package", "test_carriageway_solver",
     "test_portugal_imagery",
     "test_rail_crossing_assets",
@@ -73,6 +74,7 @@ def main():
          "mod/tests/test_restart_box.mjs", "mod/tests/test_mainmenu_tile.mjs", "mod/tests/test_mapstops.mjs", "mod/tests/test_airconsent.mjs", "mod/tests/test_i18n.mjs", "mod/tests/test_autodrive_speed.mjs",
          "mod/tests/test_map3d_screen.mjs"],
         ["cargo", "test", "--locked", "--manifest-path", "native/serverlist/Cargo.toml"],
+        ["cargo", "test", "--locked", "--manifest-path", "native/gamequery/Cargo.toml"],
         [sys.executable, "tools/package.py", "--beammp", "--out", "build/quality-packages"],
     ]
     for command in commands:

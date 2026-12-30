@@ -1,6 +1,7 @@
 //! OS observations and process handles stay with the launcher. Their ordering,
 //! filtering and timing follow the Rust lifecycle policy.
 mod core;
+mod query;
 use core::Action;
 use pyo3::exceptions::{PyIndexError, PyOSError};
 use pyo3::prelude::*;
@@ -220,6 +221,7 @@ fn game_wait(
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    query::register(m)?;
     m.add("GAME_LIFECYCLE_ABI", 1)?;
     m.add_function(wrap_pyfunction!(game_main_pids, m)?)?;
     m.add_function(wrap_pyfunction!(game_tasklist, m)?)?;

@@ -1142,44 +1142,20 @@ def _game_lifecycle():
     return apppaths.launcher_kernel("GAME_LIFECYCLE_ABI", "game lifecycle")
 
 
+def _game_query():
+    return apppaths.launcher_kernel("GAME_QUERY_ABI", "Windows game process queries")
+
+
 def windows_game_main_pids(pids):
-    """Exclude only confirmed CEF helpers; inaccessible command lines remain game candidates."""
-    if not pids:
-        return pids
-    import json
-    command = ("Get-CimInstance -ClassName Win32_Process -Filter \"Name='BeamNG.drive.x64.exe'\" "
-               "-Property ProcessId,CommandLine -ErrorAction Stop | "
-               "Select-Object ProcessId,CommandLine | ConvertTo-Json -Compress")
-    try:
-        result = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command],
-                                capture_output=True, timeout=PROCESS_QUERY_S,
-                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        if result.returncode != 0:
-            return pids
-        data = json.loads((result.stdout or b"").decode("utf-8", errors="replace"))
-        rows = data if isinstance(data, list) else [data]
-        return _game_lifecycle().game_main_pids(pids, rows)
-    except (OSError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError):
-        return pids
+    """Exclude only confirmed CEF helpers. Inaccessible command lines remain game candidates."""
+    return _game_query().game_windows_main(pids, ROOT, FROZEN, subprocess.run, PROCESS_QUERY_S,
+                                           getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 
 def game_pids():
-    """The game's main processes (not its CEF helpers); None when Windows could not be asked (unknown)."""
+    """The game's main processes, or None if Windows could not be queried."""
     if IS_WIN:
-        # bytes, decoded leniently: on a non-English Windows tasklist's "no tasks" message is in the console's code
-        # page (German "ü" = 0x81 in cp850), which text=True's cp1252 could not decode (a player's report,
-        # 2026-10-17: the launcher stopped with UnicodeDecodeError and r.stdout None)
-        # (None, not []: a query that failed or ran out of time does not say the game is gone. A player's launcher,
-        # 1.8.1 on a French Windows 11, i5-8600K: it closed and stopped the world server a few minutes in with the
-        # game still running, the next start the same; one slow tasklist under load was "no game" for the 3 s grace)
-        try:
-            r = subprocess.run(["tasklist", "/FI", f"IMAGENAME eq {GAME_EXE_WIN}", "/FO", "CSV", "/NH"],
-                               capture_output=True, timeout=GAME_QUERY_S)
-        except (OSError, subprocess.TimeoutExpired):
-            return None
-        if r.returncode != 0:
-            return None
-        return windows_game_main_pids(_game_lifecycle().game_tasklist(r.stdout or b"", GAME_EXE_WIN))
+        return _game_query().game_windows_pids(GAME_EXE_WIN, GAME_QUERY_S, subprocess.run, windows_game_main_pids)
     names = (os.path.basename(GAME_EXE_LINUX), GAME_EXE_WIN)
     return _game_lifecycle().game_linux_pids(names, os.listdir("/proc"), _read_game_command, os.readlink)
 

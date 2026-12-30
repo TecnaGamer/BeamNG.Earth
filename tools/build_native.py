@@ -76,6 +76,20 @@ def windows():
     print("built", dst)
 
 
+def build_game_query(cross):
+    """Build the Windows game process query independently of Python and the server."""
+    crate = os.path.join(ROOT, "native", "gamequery")
+    out = os.path.join(ROOT, "build", "gamequery")
+    target = os.path.join(ROOT, "build", "gamequery-target")
+    cmd = ["cargo", "zigbuild" if cross else "build", "--locked", "--release", "--target-dir", target]
+    if cross:
+        cmd += ["--target", WIN_TARGET]
+    subprocess.run(cmd, cwd=crate, check=True)
+    os.makedirs(out, exist_ok=True)
+    exe = "earth-game-query.exe"
+    install(os.path.join(target, WIN_TARGET if cross else "", "release", exe), os.path.join(out, exe))
+
+
 def fast_build():
     """The development profile for this platform only (no glibc pin: a local module for tests and A/Bs)."""
     subprocess.run(["cargo", "build", "--profile", "fast"], cwd=CRATE, check=True)
@@ -116,11 +130,16 @@ def _host_glibc():
 def main():
     _zig_on_path()
     if "--fast" in sys.argv[1:]:
+        if sys.platform == "win32":
+            build_game_query(False)
         fast_build()
         return
     if "--windows" in sys.argv[1:]:
+        build_game_query(True)
         windows()
         return
+    if sys.platform == "win32":
+        build_game_query(False)
     if os.path.exists(FAST_MARK):
         os.remove(FAST_MARK)
     if sys.platform.startswith("linux") and not (shutil.which("cargo-zigbuild") and shutil.which("zig")) \
