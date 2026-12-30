@@ -3704,6 +3704,14 @@ function M._netHandle(msg)
   end
 end
 
+-- Player-vehicle VM callback for rumble.lua's per-wheel contact sensor. The vehicle VM sends only
+-- its player car's contact points; all road matching and audio playback stay in the GE VM.
+function M.rumbleSensorData(vehicleId, positions)
+  local rumble = package.loaded['beamngEarth/rumble']
+  if not (rumble and rumble.receiveWheelPositions) then return false end
+  return rumble.receiveWheelPositions(vehicleId, positions)
+end
+
 local function onUpdate(dtReal, dtSim)
   -- The previous frame has finished using its messages and applying the TerrainBlock.
   M._terrainReleaseIn = (M._terrainReleaseIn or 0) - (dtReal or 0)
@@ -3839,6 +3847,8 @@ local function onUpdate(dtReal, dtSim)
     if rb.wait <= 0 then
       finishRebase()
     else
+      -- (paused, the rebase waits as long as the pause: the rumble loop is faded out here)
+      if st.paused and M._rumble then pcall(M._rumble.update, dtReal, nil, false) end
       drawUi(dtReal)
       return -- positions are in neither frame for decisions this frame
     end
@@ -4210,6 +4220,7 @@ local function onClientEndMission()
   parking.reset()
   navgraph.reset()
   M._trafficvisuals.reset()
+  if M._rumble then M._rumble.reset() end       -- (its sounds loop until stopped)
   M._resetKeepingConnection()
 end
 
@@ -4248,6 +4259,7 @@ M.onFilesChanged = onFilesChanged
 local function onExtensionUnloaded()
   pcall(require('beamngEarth/ground').setLevel, false)     -- (the stock terrain query back)
   M._trafficvisuals.reset()
+  if M._rumble then pcall(M._rumble.reset) end
   hudapps.unhookCityZone()
   hudapps.unhookMinimapNorth()
   require('beamngEarth/minimaproads').unhook()

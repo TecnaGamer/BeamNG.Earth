@@ -52,11 +52,47 @@ def _overlaps(a, b):
     return a[0] <= b[2] and b[0] <= a[2] and a[1] <= b[3] and b[1] <= a[3]
 
 
+# Lawns and flowerbeds mapped as their own polygons in a square, none of them its inner ring, were paved over: they are
+# its holes too, as its own inner rings already were
+GREEN_IN_SQUARE = {"grass", "garden", "park", "flowerbed", "village_green", "meadow", "recreation_ground"}
+
+
+def lawns(feats_list):
+    """(the outer rings (lon/lat) of the land_use green polygons (GREEN_IN_SQUARE) of feats_list, their middles (k, 2))."""
+    out = []
+    for f in feats_list:
+        if f is None or len(f) == 0 or f.attrs.get("class") is None:
+            continue
+        sel = np.isin(np.asarray(f.attrs["class"]).astype(str), sorted(GREEN_IN_SQUARE)) & (np.asarray(f.kind) == 3)
+        for i in np.flatnonzero(sel):
+            for part in f.parts(i):
+                if len(part) and len(part[0]) >= 4:
+                    out.append(np.asarray(part[0], np.float64))
+    return out, np.array([r[:-1].mean(0) for r in out]).reshape(-1, 2)
+
+
+def lawn_holes(ring, green):
+    """The lawns of green (lawns) whose middle lies inside the square's outer ring (lon/lat), smaller than it."""
+    rings, c = green
+    ring = np.asarray(ring, np.float64)
+    lo, hi = ring.min(0), ring.max(0)
+    near = np.flatnonzero(((c >= lo) & (c <= hi)).all(1))
+    if not len(near):
+        return []
+
+    def area(r):
+        r = r - r[0]                    # (degrees: its own corner the origin, or the products lose the digits)
+        return 0.5 * abs(float(dnp.dot(r[:, 0], np.roll(r[:, 1], 1)) - dnp.dot(r[:, 1], np.roll(r[:, 0], 1))))
+    big = area(ring)
+    return [rings[k] for k, ok in zip(near.tolist(), _inside_many(ring, c[near]).tolist()) if ok and area(rings[k]) < big]
+
+
 def polygons(feats_list):
     """The squares and pedestrian areas among the land_use Features: [(outer ring lon/lat (k, 2), [holes' rings],
     surface or None)]."""
     import surface
     out = []
+    green = lawns(feats_list)
     for f in feats_list:
         if f is None or len(f) == 0:
             continue
@@ -68,8 +104,8 @@ def polygons(feats_list):
             v = str(sf[i]).strip().lower() if sf is not None and sf[i] is not None else ""
             for part in f.parts(i):
                 if len(part) and len(part[0]) >= 4:
-                    out.append((np.asarray(part[0], np.float64), [np.asarray(h, np.float64) for h in part[1:]],
-                                v or None))
+                    out.append((np.asarray(part[0], np.float64), [np.asarray(h, np.float64) for h in part[1:]]
+                                + lawn_holes(part[0], green), v or None))
     return out
 
 

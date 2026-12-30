@@ -7,12 +7,14 @@ the stock dashed decal (3 m of paint and 9 m of a grey smear, its cycle restarti
 style(country, lon) -> a Style; roads.extras draws the lines with it. Pure.
 """
 import math
+import types
 from collections import namedtuple
 
 import numpy as np  # noqa: F401  (used by markrules.rs)
 
 import fast
 import dnp  # noqa: F401  (used by markrules.rs)
+import indiaroads
 
 # colour: the centre line's material; widths in m; patterns (dash, gap) in m. centre_rural / centre_urban: the centre
 # line of a two-way road (None: solid); lane_* the lines between lanes of one direction; edge: the edge line's width;
@@ -25,12 +27,13 @@ import dnp  # noqa: F401  (used by markrules.rs)
 # gap), None: a solid line of the lanes' width; bar: a zebra crossing's bars and the gaps between them (m), None: the
 # texture's own 0.60 (crosswalk_look); double_multi: a two-way road of four lanes or more has a double solid centre
 # line, not a single one; edge_wide_lanes: a road of this many lanes or more (both directions) has the motorway's edge
-# line width.
+# line width; wide_double: the material of the double solid centre line of an undivided road of four lanes or more
+# where the country paints that one in another colour than its single centre line (India: yellow), None elsewhere.
 Style = namedtuple("Style", "centre w w_motorway edge edge_motorway centre_rural centre_urban lane_rural lane_urban "
                             "lane_motorway left_edge double_centre_urban double_gap min_centre_m edge_classes ladder "
                             "edge_pattern warning w_urban solid_centre bus bar "
-                            "double_multi edge_wide_lanes",
-                   defaults=(None, False, None, None, None, None, None, None, False, None))
+                            "double_multi edge_wide_lanes wide_double",
+                   defaults=(None, False, None, None, None, None, None, None, False, None, None))
 
 _US = Style(centre="line_yellow", w=0.12, w_motorway=0.15, edge=0.12, edge_motorway=0.15,
             centre_rural=(3.05, 9.14), centre_urban=(3.05, 9.14), lane_rural=(3.05, 9.14), lane_urban=(3.05, 9.14),
@@ -114,6 +117,17 @@ _WHITE = Style(centre="line_white", w=0.12, w_motorway=0.15, edge=0.15, edge_mot
                centre_rural=(6.0, 12.0), centre_urban=(3.0, 6.0), lane_rural=(3.0, 9.0), lane_urban=(3.0, 9.0),
                lane_motorway=(3.0, 9.0), left_edge=None, double_centre_urban=False, double_gap=0.12, min_centre_m=5.5)
 _YELLOW = _WHITE._replace(centre="line_yellow")
+# India: IRC:35-2015 (Code of Practice for Road Markings, second revision), section 4. Centre line and traffic lane
+# lines 3 m mark + 6 m gap in normal sections, 100 mm in open country and 150 mm in urban sections (4.6.1, 4.6.2, 4.6.9,
+# 4.7.1, 4.7.2: 150 mm also over 100 km/h and on expressways); no centre line under 5.5 m of carriageway (4.1.1, table
+# 4.3); edge lines a single continuous white line, 150 mm on roads of two or more lanes and on divided roads, 200 mm on
+# expressways (4.5.2, 4.5.3; 100 mm where a two-way road is under 7 m, 4.5.5: not modelled, one width a class); the
+# double centre line of a three- or four-lane undivided road yellow (4.6.7, 4.6.8). Not modelled: the 1.5 m + 3 m lane
+# lines of ramps and one-way streets (4.8.1), warning lines (6 m + 3 m, 4.4), ladder hatching (4.3.3).
+_IN = Style(centre="line_white", w=0.10, w_motorway=0.15, edge=0.15, edge_motorway=0.20,
+            centre_rural=(3.0, 6.0), centre_urban=(3.0, 6.0), lane_rural=(3.0, 6.0), lane_urban=(3.0, 6.0),
+            lane_motorway=(3.0, 6.0), left_edge=None, double_centre_urban=False, double_gap=0.10, min_centre_m=5.5,
+            w_urban=0.15, wide_double="line_yellow")
 # Norway: the line next to oncoming traffic is yellow on a divided road too (the left edge of each carriageway, both
 # sides of a median barrier: E6 at Vist, Mapillary 871850046696980; the user's report, 2026-11-17)
 _NO = _YELLOW._replace(left_edge="line_yellow")
@@ -128,13 +142,25 @@ _BG = Style(centre="line_white", w=0.10, w_motorway=0.15, edge=0.15, edge_motorw
             centre_rural=(3.0, 6.0), centre_urban=(3.0, 6.0), lane_rural=(3.0, 9.0), lane_urban=(3.0, 6.0),
             lane_motorway=(4.0, 12.0), left_edge=None, double_centre_urban=False, double_gap=0.10, min_centre_m=5.5,
             double_multi=True, edge_wide_lanes=4)
+# Spain: Norma 8.2-IC "Marcas viales" (Orden de 16 de julio de 1987; its text and drawings: BOE 233, 29 September 1987,
+# pages 28956-28996). Lines 0.10 m; broken ones by the limit: M-1.3 2 / 5.5 m up to 60 km/h, M-1.2 3.5 / 9 up to 100, M-1.1
+# 5 / 12 over it, approximated here as town / open road / motorway; two-way roads of four lanes or more a double solid
+# line, 0.10 apart (M-2.3); edge lines solid, 0.15 (M-2.6 with a shoulder of 1.5 m or more; its 0.10 beside a narrower one
+# is not here: no shoulder widths) and 0.20 over 100 km/h (M-2.5; the right-hand one's 20 / 4 m, M-1.11, is not here); a
+# lane kept for buses 1 / 1 m, 0.30 (M-1.7); a zebra's bars 0.50 m wide and apart (M-4.3).
+_ES = Style(centre="line_white", w=0.10, w_motorway=0.10, edge=0.15, edge_motorway=0.20,
+            centre_rural=(3.5, 9.0), centre_urban=(2.0, 5.5), lane_rural=(3.5, 9.0), lane_urban=(2.0, 5.5),
+            lane_motorway=(5.0, 12.0), left_edge=None, double_centre_urban=False, double_gap=0.10, min_centre_m=5.5,
+            bus=(0.30, 1.0, 1.0), bar=0.50, double_multi=True)
 
 # New Zealand: Australia's, with a solid centre line where nobody (or one direction) may pass painted yellow, the
 # broken ones white
 _NZ = _AU._replace(solid_centre="line_yellow")
 STYLES = {"US": _US, "CA": _CA, "GB": _GB, "IE": _GB, "IM": _GB, "JE": _GB, "GG": _GB, "DE": _DE, "AT": _DE,
           "CH": _DE, "LI": _DE, "LU": _DE, "FR": _FR, "MC": _FR, "BE": _BE, "NL": _NL, "JP": _JP, "AU": _AU, "NZ": _NZ,
-          "SE": _SE, "NO": _NO, "HK": _HK, "PL": _PL, "BG": _BG}
+          "SE": _SE, "NO": _NO, "HK": _HK, "PL": _PL, "BG": _BG, "ES": _ES}
+if indiaroads.ON:                # (BNE_IN_ROADS=off: the stock style)
+    STYLES["IN"] = _IN
 # where centre lines are yellow (outside the US and Canada): the Americas, Norway, Finland, South Korea, China, Taiwan,
 # Thailand (research table 4.4)
 YELLOW_CENTRE = {"MX", "GT", "BZ", "HN", "SV", "NI", "CR", "PA", "CU", "DO", "HT", "PR", "JM", "BS", "TT", "CO", "VE",
@@ -413,6 +439,9 @@ M13_W, M13_SIGNAL_CROSSWALK_M = 0.40, 2.0
 # (RMS 4.7.2), where a 205 stands (VwV-StVO zu Zeichen 341 Rn. 1)
 Z294_W = 0.50
 Z341_W, Z341_DASH, Z341_GAP = 0.50, 0.50, 0.25
+# Spain's give-way line, M-4.2 (Norma 8.2-IC, Orden de 16 de julio de 1987; BOE 233, 29 September 1987, page 28965): 0.40 m
+# wide, strokes of 0.80 m, 0.40 m apart. Another country's line: (width, stroke, gap); else the Wartelinie's
+WAIT_LINES = {"ES": (0.40, 0.80, 0.40)}
 
 
 def _way_in(line, s, at, spec, left_hand):
@@ -436,13 +465,20 @@ def stop_lines(arms, crosswalks, mapped=None, left_hand=False, w=M13_W):
     return (_mk_api or _mk_native()).mk_stop_lines(_mk_ctx, arms, crosswalks, mapped, left_hand, w)
 
 
-def wait_lines(arms, crosswalks, left_hand=False):
+def wait_lines(arms, crosswalks, left_hand=False, country=None):
     """(dashes [(4, 3) quads], line cuts {fid: [(junction point, u, m along)]}) of Germany's Wartelinie Z 341 on arms
     [(fid, spec, centreline from the junction, half the crossing road's width)] (designs.line_arms: the 205 arms and a
     roundabout's entries): where stop_lines stands a line (at least 1.0 m from the crossing road's edge, past a
     crosswalk with no room for a car before it; a stub none), across the half coming in, whole 0.50 m dashes 0.25 m
-    apart (markings.dashes) in the middle of it, each Z341_W wide. The road's lines end at it, as at a stop line."""
-    return (_mk_api or _mk_native()).mk_wait_lines(_mk_ctx, arms, crosswalks, left_hand)
+    apart (markings.dashes) in the middle of it, each Z341_W wide. The road's lines end at it, as at a stop line.
+    country: its own line's sizes instead, where it has them (WAIT_LINES)."""
+    api = _mk_api or _mk_native()
+    size = WAIT_LINES.get(str(country or "").upper())
+    ctx = _mk_ctx
+    if size is not None:        # (the kernel reads the line's sizes from the module it is given)
+        ctx = types.ModuleType(__name__)
+        vars(ctx).update(vars(_mk_ctx), Z341_W=size[0], Z341_DASH=size[1], Z341_GAP=size[2])
+    return api.mk_wait_lines(ctx, arms, crosswalks, left_hand)
 
 
 def teeth_gap(country):
@@ -503,6 +539,14 @@ def belgian_lines(giving, stopping, crosswalks, left_hand=False, arms=(), halts=
             if j in on_arm or not len(halts) or float(dnp.hypot(*(halts - mid).T).min()) > HALT_NEAR_M:
                 gone.add(j)
     return teeth, [cw for j, cw in enumerate(crosswalks) if j not in gone]
+
+
+def spanish_lines(giving, stopping, crosswalks, left_hand=False, arms=(), halts=None):
+    """(give-way dashes, crosswalks, line cuts) of Spain's junctions: belgian_lines' rule for the stop lines (none where
+    no driver must stop: Norma 8.2-IC 3.4.1), and M-4.2 (WAIT_LINES) in place of the triangles."""
+    _teeth, crosswalks = belgian_lines(giving, stopping, crosswalks, left_hand, arms, halts)
+    dashes, cuts = wait_lines(giving, crosswalks, left_hand, "ES")
+    return list(dashes), crosswalks, cuts
 
 
 # M20 at 7.5 m long, a road above 60 km/h (TSFS 2010:171 5 kap. 4 §; VGU 2024 figure 12.2.1.5.3-2, whose dimensions give

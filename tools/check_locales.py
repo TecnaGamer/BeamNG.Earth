@@ -194,7 +194,8 @@ def key_literals(text, suffix, namespaces, nested=True):
 
 
 def sources():
-    roots = [MOD / "ui/ui-vue/mods/beamngEarth", MOD / "lua/ge/extensions/beamngEarth"]
+    roots = [MOD / "ui/ui-vue/mods/beamngEarth", MOD / "lua/ge/extensions/beamngEarth",
+             MOD / "lua/ge/extensions/beamngEarth/trafficstyles"]
     paths = [ROOT / "launcher.py", ROOT / "apppaths.py", *MOD.glob("ui/modules/apps/BeamNGEarth*/app.js")]
     native = ROOT / "native/earthfast/src"
     paths.extend(native.glob("launch*.rs"))

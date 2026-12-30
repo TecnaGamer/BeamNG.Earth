@@ -698,6 +698,8 @@ class MapData:
         roadsys.set_water_fn(lambda key: self.cell(key, layers=("water",), kind="demand").layers.get("water"))
         import germanroads              # (Germany's surveyed road widths, lanes and surfaces, fetched on demand)
         germanroads.configure(cache_dir, self.fetcher)
+        import nvdb_widths
+        self.nvdb_widths = nvdb_widths.source(self)     # (Norway's surveyed widths, None while off: BNE_NVDB_WIDTHS)
         import roadz                    # (real road / deck / tunnel heights where a source has them: BNE_ROADZ)
         roadz.install(cache_dir, self.fetcher, self)
         self.lane_tags = railtags.LaneTags(cache_dir, self.fetcher) if railtags.LANES_ON else None   # (markings.py)
@@ -846,6 +848,8 @@ class MapData:
             return None, vers
         switches = [levelways.ON, lanesections.ON, roadsmooth.ON, roadsmooth.G2_ON, roadsmooth.RAIL_ON,
                     roadsmooth.SWITCH_PIN_ON, railtags.LANES_ON]
+        if railtags.XSEC_ON:
+            switches.append(("xsec", railtags.xsec_identity()))
         try:
             return roadlayercache.key(revisit.code_key(), stamp, vers.get("rail_tags", "-"), vers.get("lane_tags", "-"),
                                       switches, vers["osm_tags"]), vers
@@ -1164,6 +1168,7 @@ class MapData:
             return dict(self.versions(), osmyears=osmyears.identity(self), osmcolours=osmcolours.identity(self),
                         lod2=lod2roofs.identity(self))
         import europewalks
+        import railtags
 
         rails = getattr(self, "rail_tags", None)
         lanes = getattr(self, "lane_tags", None)
@@ -1175,6 +1180,8 @@ class MapData:
              "osmtags": self.osm_tags_build(network=False),
              "gradesep": (gradesep.VERSION, gradesep.MODE) if gradesep.TUNNELS else None,
              "osmfuel": OSM_POI_VERSION if OSM_FUEL else False}
+        if railtags.XSEC_ON:
+            v["lane_xsec"] = railtags.xsec_identity()
         st = getattr(self, "station_tags", None)
         if st is not None:                      # (the chargers' capacity and charge points: the weekly build in use)
             v["stations"] = st.known()
@@ -1197,8 +1204,16 @@ class MapData:
         if lanesections.ON:                     # (likewise the merged highways' lane sections, PR #880)
             v["lanesections"] = lanesections.VERSION
         import roads
+        v["sidewalk_sides"] = roads.SIDEWALK_SIDES_VERSION
         if not roads.WIDTH_MODEL_ON or not roads.WINDING_ON:    # (the measured default widths' switches: off keyed)
             v["widths"] = (roads.WIDTH_MODEL_ON, roads.WINDING_ON)
+        if getattr(self, "nvdb_widths", None) is not None:
+            import nvdb_widths
+            v["nvdb_widths"] = nvdb_widths.identity()
+        import portals
+        rock = portals.rock_identity()          # (Norway's bare-rock mouths: keyed only while they are built)
+        if rock is not None:
+            v["norway_rock"] = rock
         if europewalks.enabled():               # (PR #505's European street edges: the same, keyed only while on)
             v["street_edges"] = europewalks.VERSION
         if levelways.ON:
@@ -2253,6 +2268,8 @@ class MapData:
                     # published; a reader of others decodes it again: _cell_submit, rule G of tq503)
                     jv = f.__dict__["_bnge_joins"] = _joins(v)
                     f.__dict__["_bnge_neighbours"] = gradesep.neighbours_hook(self, key, jv)
+                    if getattr(self, "nvdb_widths", None) is not None:
+                        f.__dict__["_nvdb_width_source"] = self.nvdb_widths
                 f.__dict__["_bnge_cell"] = (str(key), layer, json.dumps(v, sort_keys=True))
             else:
                 f = None if "missing" in arrays else _raster_from(arrays)

@@ -21,6 +21,7 @@ path = "src/main.rs"
 required-features = ["app"]
 
 [dependencies]
+libm = { version = "0.2", optional = true }
 # Use the same ring provider as the radio client. Restrict the opt-in
 # forecast and elevation transports to verified TLS, Mozilla roots and bounded gzip.
 ureq = { version = "=3.6.0", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip"], optional = true }
@@ -49,12 +50,13 @@ weather-http = ["cached-world", "earth-world-host/wet-roads", "dep:ureq", "dep:r
 elevation-http = ["cached-world", "dep:ureq", "dep:rustls"]
 embedded-mod = ["bundled-mod"]
 bundled-mod = ["cached-world", "dep:earth-texdds"]
-cached-world = ["app", "earth-world-host/map-tiles", "earth-world-host/worldcover", "serde/derive", "dep:zstd", "dep:libm", "dep:sha2", "dep:earth-world-host", "dep:earth-transport", "dep:getrandom", "dep:libc"]
+cached-world = ["dep:flate2", "app", "earth-world-host/map-tiles", "earth-world-host/worldcover", "serde/derive", "dep:zstd", "dep:libm", "dep:sha2", "dep:earth-world-host", "dep:earth-transport", "dep:getrandom", "dep:libc"]
 
 [build-dependencies]
 serde_json = { version = "1", optional = true }
 zstd = { version = "0.13", default-features = false, optional = true }
 libm = { version = "0.2", optional = true }
+flate2 = { version = "=1.1.10", default-features = false, features = ["rust_backend"], optional = true }
 sha2 = { version = "0.10", optional = true }
 
 [dev-dependencies]

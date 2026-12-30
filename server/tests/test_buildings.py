@@ -1,5 +1,7 @@
 """buildings: footprints become closed walls and a roof, heights predicted where the data has none,
 deterministic, every triangle facing out."""
+import copy
+import collections
 import http.client
 import json
 import math
@@ -198,6 +200,303 @@ class RegionStyleTest(unittest.TestCase):
             if h.wall and h.wall.startswith(bld.STUCCO):
                 self.assertLess(int(h.wall.split("|")[1]), 5)
             self.assertIsNone(h.pitch)
+
+
+def wall_kerb_gaps(walls, a, d, half, spacing):
+    """shopwalls.rs' wall_kerb_gaps in Python, for a native module older than it and to compare it with."""
+    gaps, faces = [], []
+    for x0, y0, x1, y1 in walls:
+        length = math.hypot(x1 - x0, y1 - y0)
+        u = np.array([x1 - x0, y1 - y0]) / length
+        at = np.linspace(0.3, length - 0.3, max(2, int(length / spacing) + 1)) if spacing else [length / 2]
+        gap, front = math.inf, True
+        for p in (np.array([x0, y0]) + u * t for t in at):
+            k = np.clip(((p - a) * d).sum(1) / np.maximum((d * d).sum(1), 1e-12), 0.0, 1.0)
+            q = a + d * k[:, None] - p
+            dist = np.hypot(q[:, 0], q[:, 1])
+            j = int(np.argmin(dist))
+            gap = min(gap, float(dist[j] - half[j]))
+            front = front and bool(q[j, 0] * u[1] - q[j, 1] * u[0] > 0.0)
+        gaps.append(gap)
+        faces.append(front)
+    return np.array(gaps), np.array(faces)
+
+
+NATIVE_SHOP_WALLS = getattr(bld.fast._ef, "SHOP_WALLS_ABI", None) == bld.SHOP_WALLS_ABI
+
+
+class VerandahTest(unittest.TestCase):
+    """New Zealand's shops on a town street have a verandah over the footpath."""
+
+    def setUp(self):
+        if not NATIVE_SHOP_WALLS:           # (a module built before shopwalls.rs)
+            for name, value in (("SHOP_WALLS_ABI", bld.SHOP_WALLS_ABI), ("wall_kerb_gaps", wall_kerb_gaps)):
+                patcher = mock.patch.object(bld.fast._ef, name, value, create=True)
+                patcher.start()
+                self.addCleanup(patcher.stop)
+
+    @unittest.skipUnless(NATIVE_SHOP_WALLS, "native module without wall_kerb_gaps")
+    def test_the_native_wall_gaps_are_the_python_ones(self):
+        rng = np.random.default_rng(1883)
+        walls, a, d = rng.uniform(-40, 40, (60, 4)), rng.uniform(-60, 60, (25, 2)), rng.uniform(-30, 30, (25, 2))
+        half = rng.uniform(2, 8, 25)
+        for spacing in (0.0, 3.0):
+            got, want = bld.fast._ef.wall_kerb_gaps(walls, a, d, half, spacing), wall_kerb_gaps(walls, a, d, half, spacing)
+            np.testing.assert_allclose(got[0], want[0], atol=1e-9)
+            np.testing.assert_array_equal(got[1], want[1])
+
+    def test_an_older_native_module_is_refused_by_name(self):
+        with mock.patch.object(bld.fast._ef, "SHOP_WALLS_ABI", 0, create=True):
+            with self.assertRaises(bld.fast.NativeMissing):
+                self.shop()
+
+    WELLINGTON, SYDNEY = (-41.29, 174.78), (-33.87, 151.21)
+    KERB = 5.0          # the street's half width: a road along y = 0
+
+    def shop(self, gap=3.0, cls="primary", urban=True, where=WELLINGTON, kind=None, at=None):
+        """(spec, its mesh's ring) of a 12 m shop gap m back from the kerb, through doors()."""
+        ring = rect(0.0, self.KERB + gap, 12.0, 10.0)
+        for k in range(200):
+            spec = bld.plan(ring, dict({"class": "retail", "seed_id": f"v{k}"}, **(at or {})), 1, *where)
+            if spec.verandah or where != self.WELLINGTON:
+                break
+        if kind:
+            spec.verandah = kind
+        line = np.array([(-30.0, 0.0), (40.0, 0.0)])
+        items = [(spec, 0.0, 0.0)]
+        bld.doors(items, [(line, self.KERB, cls, urban)], 0.0, 0.0)
+        return spec, items
+
+    def test_which_shops(self):
+        for gap, depth in ((3.0, 2.25), (5.0, 2.5), (2.0, 1.25)):
+            spec, _ = self.shop(gap)
+            self.assertEqual([d for _, d in spec.verandah_walls], [depth], gap)
+        for kw in ({"gap": 10.0}, {"gap": 1.5}, {"cls": "service"}, {"cls": "motorway"}, {"urban": False},
+                   {"where": self.SYDNEY}):
+            self.assertFalse(self.shop(**kw)[0].verandah_walls, kw)
+
+    def test_an_untyped_building_by_a_main_street_becomes_a_shop(self):
+        """The map calls few of New Zealand's main-street shops anything: one by the footpath is drawn as one."""
+        def drawn(gap=3.0, **kw):
+            at = dict({"class": ""}, **kw.pop("at", {}))
+            return self.shop(gap, at=at, **kw)[0]
+        for gap in (1.0, 4.0):
+            spec = drawn(gap)
+            self.assertTrue(spec.shop and spec.roof == "flat" and spec.wall is None and not spec.eave, gap)
+            self.assertGreaterEqual(spec.height, bld.SHOPFRONT_HEIGHT_M)
+            self.assertIsNotNone(spec.sign, gap)
+        self.assertTrue(drawn(3.0).verandah_walls or not drawn(3.0).verandah)
+        ring = rect(0.0, 8.0, 12.0, 10.0)      # (elsewhere the map's word and the region's own rules as before)
+        self.assertIsNone(bld.plan(ring, {"class": "", "seed_id": "a"}, 1, *self.SYDNEY).shopfront)
+        for kw in ({"gap": 4.5}, {"cls": "residential"}, {"urban": False}, {"at": {"class": "house"}}, {"at": {"subtype": "residential"}}, {"at": {"roof_shape": "gabled"}},
+                   {"at": {"facade_color": "red"}}):
+            self.assertFalse(drawn(**kw).shop, kw)
+
+    def test_kinds_by_era(self):
+        share = lambda ep: collections.Counter(bld.verandah_kind(ep, f"s{k}") for k in range(4000))
+        self.assertAlmostEqual(share("old")["posts"] / 4000, 0.80, delta=0.03)
+        self.assertAlmostEqual(share("new")["cantilever"] / 4000, 0.75, delta=0.03)
+        self.assertAlmostEqual(share(None)["posts"] / 4000, 0.45, delta=0.03)
+
+    def mesh(self, spec, walls=True):
+        if not walls:
+            spec = copy.copy(spec)
+            spec.verandah_walls = None
+        P, _uv, T, M = (np.asarray(v) for v in bld.build([(spec, 0.0, 0.0)])[:4])
+        return P.reshape(-1, 3), T.reshape(-1, 3), M
+
+    def test_canopy_posts_and_signs(self):
+        spec, _ = self.shop(3.0, kind="posts")
+        P, T, M = self.mesh(spec)
+        P0, _T0, _M0 = self.mesh(spec, walls=False)
+        self.assertGreater(len(P), len(P0))
+        front = self.KERB + 3.0 - 2.25          # the verandah's front edge (the wall at y = 8)
+        self.assertGreater(float(P[:, 1].min()), front - 0.1, "no board stands out past the front edge")
+        self.assertGreater(float(P0[:, 1].min()), self.KERB + 2.0, "without it: nothing over the footpath")
+        a, b, c = P[T[:, 0]], P[T[:, 1]], P[T[:, 2]]
+        n = np.cross(b - a, c - a)
+        mid = (a + b + c) / 3
+        under = (np.abs(mid[:, 2] - bld.VERANDAH_CLEAR_M) < 0.01) & (mid[:, 1] < 7.9) & (n[:, 2] < -1e-6)
+        self.assertTrue(under.any(), "an underside facing down")
+        posts = (np.abs(mid[:, 1] - (front + bld.VERANDAH_POST_IN_M)) < 0.06) & (mid[:, 2] < 3.0) & (mid[:, 2] > 0.0)
+        self.assertGreaterEqual(int(posts.sum()), 8 * 2 * 3, "eight-sided posts, at least three along 12 m")
+        # a sign a shop hangs under the canopy, across the footpath: faces looking along the street, over 2.6 m
+        low, high = bld.VERANDAH_CLEAR_M - bld.UNDER_SIGN_DROP_M - bld.UNDER_SIGN_H, bld.VERANDAH_CLEAR_M
+        along = (np.abs(n[:, 0]) > 0.99 * np.linalg.norm(n, axis=1)) & (mid[:, 1] < 7.6) & (mid[:, 1] > front + 0.2) \
+            & (mid[:, 2] > low - 0.01) & (mid[:, 2] < high) & (np.linalg.norm(n, axis=1) > 0.2)
+        self.assertGreater(low, 2.6, "walked under")
+        for sign in (-1.0, 1.0):                # (read from both ways along the footpath)
+            faces = along & (n[:, 0] * sign > 0)
+            self.assertEqual(len(np.unique(np.round(mid[faces, 0], 0))), 2, "one a shop along 12 m")
+        hung, _ = self.shop(3.0, kind="cantilever")
+        self.assertLess(len(self.mesh(hung)[0]), len(P))
+
+    def test_each_shops_signwriting_is_on_its_front_board_and_hanging_sign(self):
+        spec, _ = self.shop(3.0, kind="cantilever")
+        P, _uv, T, _M, _mats, C = (np.asarray(v) if i != 4 else v for i, v in enumerate(bld.build([(spec, 0.0, 0.0)])))
+        P, T, C = P.reshape(-1, 3), T.reshape(-1, 3), C.reshape(-1, 4)[:, :3].astype(float)
+        a, b, c = P[T[:, 0]], P[T[:, 1]], P[T[:, 2]]
+        n = np.cross(b - a, c - a)
+        size = np.maximum(np.linalg.norm(n, axis=1), 1e-12)
+        mid, col = (a + b + c) / 3, C[T[:, 0]]
+        front = self.KERB + 3.0 - 2.25
+        jitter = bld._Looks(spec.seed).f
+        self.assertEqual(bld.shopfronts_along(12.0), 2)
+        (edge, _depth), = spec.verandah_walls
+        for k, x in enumerate(sorted((3.0, 9.0), reverse=bool(self.wall_runs_back(spec, edge)))):
+            board, ink, _logo, _name = bld.shop_sign(spec, edge, k)
+            painted = lambda faces, rgb: bool((faces & (np.abs(col - np.clip(np.array(rgb) * 255 * jitter, 0, 255))
+                                                        .max(1)[:, None] <= 1.5)[:, 0]).any())
+            fascia = (n[:, 1] / size < -0.99) & (mid[:, 1] < front) & (np.abs(mid[:, 0] - x) < 3.0)
+            hanging = (np.abs(n[:, 0]) / size > 0.99) & (np.abs(mid[:, 0] - x) < 0.5) & (mid[:, 2] < 3.1) \
+                & (mid[:, 2] > 2.6)
+            for faces, where in ((fascia, "front board"), (hanging, "hanging sign")):
+                self.assertTrue(painted(faces, board) and painted(faces, ink), (where, k))
+
+    def test_a_shop_without_a_verandah_has_its_wall_board_signwritten(self):
+        spec, _ = self.shop(3.0)
+        spec.verandah_walls, spec.verandah = None, None
+        self.assertTrue(spec.signwritten and spec.sign is not None)
+        C = np.asarray(bld.build([(spec, 0.0, 0.0)])[5]).reshape(-1, 4)[:, :3].astype(float)
+        jitter = bld._Looks(spec.seed).f
+        for k in range(bld.shopfronts_along(12.0)):
+            board, ink, _logo, _name = bld.shop_sign(spec, spec.sign, k)
+            for rgb in (board, ink):
+                want = np.clip(np.array(rgb) * 255 * jitter, 0, 255)
+                self.assertTrue((np.abs(C - want).max(1) <= 1.5).any(), (k, rgb))
+        self.assertFalse(bld.plan(rect(0, 8, 12, 10), {"class": "retail", "seed_id": "a"}, 1, *self.SYDNEY).signwritten)
+
+    def test_signs_carry_made_up_names_never_the_mapped_one(self):
+        import storeidentity
+        labels = {" ".join(bld.sign_lines(i.label)) for i in storeidentity.SOURCES.values()}
+        real = {storeidentity.normalized_name(n) for n in storeidentity.SOURCES}
+        seen = set()
+        for name in ("Example Bank", "Example Books Ltd"):
+            spec, items = self.shop(3.0, at={"class": "retail", "name": name})
+            for edge in range(4):
+                row = [" ".join(bld.shop_sign(spec, edge, k)[3]) for k in range(6)]
+                self.assertEqual(len(set(row)), 6, "two shops of a wall with one name")
+                seen.update(row)
+            self.assertIn(bld.MATERIALS.index(bld.LETTERS), np.asarray(bld.build(items)[3]))
+        self.assertLessEqual(seen, labels)
+        self.assertFalse({storeidentity.normalized_name(n) for n in seen} & real)
+
+    def test_a_long_name_takes_two_lines(self):
+        self.assertEqual(bld.sign_lines("Astroast"), ("Astroast",))
+        self.assertEqual(bld.sign_lines("The Shortcake Foundry"), ("The Shortcake", "Foundry"))
+
+    def test_a_building_of_one_business_has_one_brand(self):
+        """A 60 m supermarket had ten brands along its front."""
+        ring = rect(0.0, 8.0, 60.0, 15.0)
+        for cls, brands in (("supermarket", 1), ("retail", 10)):
+            spec = bld.plan(ring, {"class": cls, "seed_id": "a"}, 1, *self.WELLINGTON)
+            self.assertEqual(bld.shopfronts_along(60.0, spec.one_business), brands, cls)
+            names = {bld.shop_sign(spec, edge, k)[3] for edge in (0, 2) for k in range(brands)}
+            self.assertEqual(len(names) == 1, brands == 1, cls)
+        big = bld.plan(rect(0.0, 8.0, 60.0, 40.0), {"class": "retail", "seed_id": "a"}, 1, *self.WELLINGTON)
+        self.assertTrue(big.windows is False and big.one_business, "a big box is one business")
+
+    def test_a_storefront_models_building_has_no_painted_signs_too(self):
+        """(the Experimental storefronts: their model on the wall is the sign)"""
+        def planned(x):
+            return bld.plan(rect(x, 8.0, 12.0, 10.0), {"class": "retail", "seed_id": "a"}, 1, *self.WELLINGTON)
+        for at, worn in (((106.0, 57.6), True), ((106.0, 63.0), True), ((106.0, 53.0), False)):
+            mine, other = planned(0.0), planned(40.0)
+            mine.verandah = other.verandah = "posts"
+            bld.yield_to_storefronts([(mine, 0.0, 0.0), (other, 0.0, 0.0)], [{"xy": at}], 100.0, 50.0)
+            self.assertEqual((mine.signwritten, mine.verandah), (False, None) if worn else (True, "posts"), at)
+            self.assertEqual((other.signwritten, other.verandah), (True, "posts"))
+
+    def signs(self, cls, size, where=WELLINGTON, seeds=60, worn=False):
+        """For each seed: (spec, its stock wall sign rows, its mesh wears lettering)."""
+        ring = rect(0.0, self.KERB + 3.0, *size)
+        line = np.array([(-30.0, 0.0), (70.0, 0.0)])
+        for k in range(seeds):
+            spec = bld.plan(ring, {"class": cls, "seed_id": f"w{k}"}, 1, *where)
+            items = [(spec, 0.0, 0.0)]
+            if worn:
+                bld.yield_to_storefronts(items, [{"xy": (size[0] / 2, self.KERB + 3.0)}], 0.0, 0.0)
+            rows = [r for r in bld.doors(items, [(line, self.KERB, "primary", True)], 0.0, 0.0)
+                    if str(r[0]).startswith("wallsign_")]
+            yield spec, rows, bld.MATERIALS.index(bld.LETTERS) in np.asarray(bld.build(items)[3])
+
+    def test_a_painted_shop_takes_no_stock_wall_sign(self):
+        for cls, size in (("retail", (40.0, 40.0)), ("supermarket", (40.0, 40.0)), ("restaurant", (12.0, 10.0))):
+            got = list(self.signs(cls, size))
+            self.assertTrue(any(lettered for _, _, lettered in got), cls)
+            self.assertEqual([r for spec, rows, lettered in got if lettered for r in rows], [], cls)
+
+    def test_a_storefront_models_shop_takes_no_stock_wall_sign(self):
+        for cls, size in (("retail", (40.0, 40.0)), ("restaurant", (12.0, 10.0))):
+            self.assertEqual([r for _, rows, _ in self.signs(cls, size, worn=True) for r in rows], [], cls)
+
+    def test_warehouses_and_works_keep_the_stock_sign_and_plain_bands(self):
+        for cls in ("warehouse", "industrial"):
+            got = list(self.signs(cls, (40.0, 40.0)))
+            self.assertFalse(any(lettered for _, _, lettered in got), cls)
+            self.assertTrue(any(rows for _, rows, _ in got), cls)
+
+    def test_a_hotel_has_no_painted_shop_names(self):
+        for size in ((36.0, 15.0), (40.0, 40.0)):
+            got = list(self.signs("hotel", size))
+            self.assertTrue(any(spec.verandah_walls for spec, _, _ in got), size)
+            self.assertFalse(any(lettered for _, _, lettered in got), size)
+
+    def test_sydneys_big_boxes_keep_the_stock_sign(self):
+        for worn in (False, True):
+            got = list(self.signs("retail", (40.0, 40.0), self.SYDNEY, worn=worn))
+            self.assertTrue(any(rows for _, rows, _ in got))
+            self.assertFalse(any(lettered for _, _, lettered in got))
+
+    def test_the_catalogue_is_in_the_road_tiles_key(self):
+        """The names are painted with the storefronts off too, and no code key covers their data file."""
+        import blockworker
+        import storeidentity
+        before = blockworker._shops_key(True)
+        with mock.patch.object(storeidentity, "CATALOG_DIGEST", "another"):
+            self.assertNotEqual(blockworker._shops_key(True), before)
+        self.assertEqual(blockworker._shops_key(False), ())
+
+    def test_a_wall_board_stands_under_the_cornice_and_clear_of_a_verandah(self):
+        spec, _ = self.shop(3.0, at={"class": "retail", "height": 4.6})
+        ring = bld.drawn_ring(spec)
+
+        def board(eave):
+            m = bld.Mesh()
+            bld._painted_boards(m, spec, ring, 0.0, eave, eave, bld._Looks(spec.seed))
+            return m.arrays()[0][:, 2] if m.n else None
+
+        self.assertIsNone(board(spec.height))           # low: the verandah's front board carries the sign
+        self.assertGreaterEqual(board(7.0).min(), bld.VERANDAH_CLEAR_M + bld.VERANDAH_FASCIA_M)
+        spec.verandah_walls = None
+        self.assertLessEqual(board(spec.height).max(), spec.height - bld.CORNICE_DOWN_M)
+
+    @staticmethod
+    def wall_runs_back(spec, edge):
+        ring = bld.drawn_ring(spec)
+        return ring[(edge + 1) % len(ring)][0] < ring[edge][0]
+
+    def test_a_round_rods_faces_look_out(self):
+        for p1 in ((0.0, 0.0, 3.0), (2.0, 1.0, 1.5)):
+            m = bld.Mesh()
+            bld._rod(m, (0.0, 0.0, 0.0), p1, 0.04, 8, bld._Looks(0)["bne_bld_fac_white"])
+            P, _uv, T, _M, _c = m.arrays()
+            P, T = np.asarray(P, float).reshape(-1, 3), np.asarray(T).reshape(-1, 3)
+            self.assertEqual(len(T), 16)
+            axis = np.asarray(p1) / np.linalg.norm(p1)
+            for t in T:
+                a, b, c = P[t]
+                mid = (a + b + c) / 3
+                radial = mid - axis * np.dot(mid, axis)
+                self.assertGreater(np.dot(np.cross(b - a, c - a), radial), 0.0)
+
+    def test_no_street_tree_under_a_verandah(self):
+        import furniture
+        _spec, items = self.shop(3.0)
+        rows = [[furniture.G_STREET_TREE, 6.0, 5.9, 0, 0, 1, 8, 0.1], [furniture.G_STREET_TREE, 30.0, 5.9, 0, 0, 1, 8, 0.1],
+                ["bench", 6.0, 6.5, 0, 0, 1, 1, 0.1]]
+        got = furniture.off_buildings(rows, bld.verandah_rings(items, 0.0, 0.0), (furniture.G_STREET_TREE,), 0.5)
+        self.assertEqual([(r[0], r[1]) for r in got], [(furniture.G_STREET_TREE, 30.0), ("bench", 6.0)])
 
 
 class NewZealandStyleTest(unittest.TestCase):
@@ -2322,10 +2621,10 @@ class CustomModelSuppressionTest(unittest.TestCase):
         self.f = geodesy.EnuFrame(39.28, -76.59)
 
     @staticmethod
-    def _gltf_mesh(pos_bbox):
+    def _gltf_mesh(pos_bbox, height=1.0):
         """A fake threedmr.gltf_mesh returning a one-triangle mesh whose horizontal bbox is pos_bbox (dx, dy)."""
         dx, dy = pos_bbox
-        pos = np.array([[0.0, 0.0, 0.0], [dx, 0.0, 0.0], [0.0, dy, 1.0]])
+        pos = np.array([[0.0, 0.0, 0.0], [dx, 0.0, 0.0], [0.0, dy, height]])
         return (pos, np.zeros((3, 2)), np.array([[0, 1, 2]]), None, [(None, None, None, False, None)],
                np.zeros(1, np.int64))
 
@@ -2363,6 +2662,126 @@ class CustomModelSuppressionTest(unittest.TestCase):
         self.assertEqual(len(entries), 1)
         self.assertIs(entries[0]["col"], False)
         self.assertEqual(radii, [])
+
+    def _lod_bake(self, model, kernel=lambda *_: (2, 48)):
+        """(the baked shape, the radii, what the kernel was asked) of model over one real house, detail levels on."""
+        house = bld.plan(rect(7, 8, 7, 7), {"class": "house", "height": 6.}, 0, 39.28, -76.59)
+        asked = []
+
+        def ask(*a):
+            asked.append(a)
+            return kernel(*a)
+        with (tempfile.TemporaryDirectory() as tmp,
+              mock.patch.dict(os.environ, {threedmr.LOD_ENV: "on"}),
+              mock.patch.object(threedmr, "_model_lod_kernel", return_value=ask),
+              mock.patch("buildings._model_mesh", return_value=self._gltf_mesh((7., 7.), 6.)),
+              mock.patch("threedmr.update_materials")):
+            entries, radii, _ = bld.custom_models(
+                self.f, [dict({"id": 90011, "xy": (110., 212.)}, **model)], lambda la, lo: np.zeros(np.shape(la)),
+                tmp, "/world", items=[(house, 0., 0.)], origin=(100., 200.))
+            shape = cdae.read(Path(tmp, Path(entries[0]["shape"]).name))
+        return shape, radii, asked, bld.build([(house, 0., 0.)], lite=True)
+
+    def test_a_real_procedural_building_is_the_far_detail(self):
+        shape, radii, asked, house = self._lod_bake({})
+        pos, _, tris, ids, names, colors = house
+        self.assertIsNotNone(colors)            # (the house has vertex colours, the imported mesh has none)
+        self.assertEqual(asked, [(1, 1, 0, len(tris), len(np.unique(ids)))])
+        self.assertEqual([d for d in shape["names"] if d.startswith("detail")], ["detail48", "detail2"])
+        near, far = shape["meshes"][:2]
+        self.assertEqual((near["indices"][0], far["indices"][0]), (3, 3 * len(tris)))
+        # the house stands where the procedural one would: its ENU position less the entry's own
+        want = pos + [100. - 110., 200. - 212., 0.]
+        got = np.frombuffer(far["verts"][2], "<f4").reshape(-1, 3)
+        np.testing.assert_allclose(got.min(0), want.min(0), atol=1e-3)
+        np.testing.assert_allclose(got.max(0), want.max(0), atol=1e-3)
+        used = {m["name"] for m in shape["materials"]}
+        self.assertLessEqual({names[i] for i in np.unique(ids)} | {"threedmr_90011"}, used)
+        self.assertEqual(len(radii), 1)
+
+    def test_storefronts_never_switch_to_a_procedural_building(self):
+        for model, circles in (({"local": {"storefront_overlay": True}}, 0),
+                               ({"local": {"branded_storefront": True}}, 1),
+                               ({"storefront_host": (110.5, 211.5)}, 1)):
+            with self.subTest(model=model):
+                shape, radii, asked, _ = self._lod_bake(model)
+                self.assertEqual(asked, [])
+                self.assertEqual([d for d in shape["names"] if d.startswith("detail")], ["detail2"])
+                self.assertEqual(len(radii), circles)
+
+    def test_flag_without_native_lod_keeps_the_import(self):
+        near = bld.plan(rect(7, 8, 7, 7), {"class": "house", "height": 6.}, 0, 39.28, -76.59)
+        with (tempfile.TemporaryDirectory() as tmp,
+              mock.patch.dict(os.environ, {threedmr.LOD_ENV: "on"}),
+              mock.patch.object(threedmr, "_model_lod_kernel", return_value=None),
+              mock.patch("buildings._model_mesh", return_value=self._gltf_mesh((7., 7.))),
+              mock.patch("threedmr.update_materials")):
+            entries, radii, _ = bld.custom_models(
+                self.f, [{"id": 90011, "xy": (110., 212.)}], lambda la, lo: np.zeros(np.shape(la)),
+                tmp, "/world", items=[(near, 0., 0.)], origin=(100., 200.))
+            shape = cdae.read(Path(tmp, Path(entries[0]["shape"]).name))
+        self.assertEqual(shape["smallestVisibleSize"], 2.)
+        self.assertEqual(len(radii), 1)
+
+    @unittest.skipUnless(hasattr(threedmr.fast._ef, "model_lod_sizes"), "requires the locally rebuilt model LOD kernel")
+    def test_model_bake_uses_its_procedural_replacement_only_with_lod_on(self):
+        near = bld.plan(rect(7, 8, 7, 7), {"class": "house", "height": 6.}, 0, 39.28, -76.59)
+        far = bld.plan(rect(70, 80, 7, 7), {"class": "house", "height": 6.}, 0, 39.28, -76.59)
+        items = [(near, 0., 0.), (far, 0., 0.)]
+        custom = [{"id": 90011, "xy": (110., 212.)}, {"id": 90012, "xy": (110., 212.)}]
+        ground = lambda la, lo: np.zeros(np.shape(la))
+        with (tempfile.TemporaryDirectory() as tmp,
+              mock.patch("buildings._model_mesh", return_value=self._gltf_mesh((7., 7.), 6.)),
+              mock.patch("threedmr.update_materials")):
+            def bake(flag):
+                with mock.patch.dict(os.environ, {threedmr.LOD_ENV: flag}):
+                    entries, radii, _ = bld.custom_models(self.f, custom, ground, tmp, "/world", items=items,
+                                                          origin=(100., 200.))
+                shapes = [cdae.read(Path(tmp, Path(e["shape"]).name)) for e in entries]
+                self.assertEqual(bld._suppress_under_models(items, radii, 100., 200.), items[1:])
+                return [shape["smallestVisibleSize"] for shape in shapes]
+
+            self.assertEqual(bake("off"), [2., 2.])
+            self.assertEqual(bake("on"), [1., 2.])
+
+    def test_far_version_only_where_the_footprints_resemble_the_model(self):
+        # at (110, 210), 10 x 10 m; the circle it clears is wider than its box
+        ground = lambda la, lo: np.zeros(np.shape(la))
+        plan = lambda ring, h: (bld.plan(ring, {"class": "house", "height": h}, 0, 39.28, -76.59), 0., 0.)
+        house, kiosk = plan(rect(5, 5, 10, 10), 9.), plan(rect(8, 8, 3, 3), 3.)
+        beside = plan(rect(15.5, 6, 4, 4), 9.)
+        halves = [plan(rect(5, 5, 5, 10), 9.), plan(rect(10, 5, 5, 10), 9.)]
+
+        def far(items, height):
+            seen = []
+
+            def write_model(*_a, procedural_lod=None, **_kw):
+                seen.append(procedural_lod)
+                return {"shape": "threedmr_x.cdae", "texture": None, "material": "threedmr_x", "has_alpha": False,
+                        "alpha_cutoff": None}
+
+            with (mock.patch.dict(os.environ, {threedmr.LOD_ENV: "on"}),
+                  mock.patch.object(threedmr, "_model_lod_kernel", return_value=lambda *_: (2, 64)),
+                  mock.patch("buildings._model_mesh", return_value=self._gltf_mesh((10., 10.), height)),
+                  mock.patch("threedmr.write_model", side_effect=write_model),
+                  mock.patch("threedmr.update_materials", return_value=None)):
+                _e, radii, _b = bld._custom_tile_entries(
+                    self.f, [{"id": 90013, "xy": (110., 210.)}], ground, "/tmp/s1", "/temp/beamngEarth/s1",
+                    items=items, origin=(100., 200.))
+            self.assertEqual(bld._suppress_under_models(items, radii, 100., 200.), [], "all of them are replaced")
+            self.assertEqual(len(seen), 1)
+            return seen[0]
+
+        for items, height in (([house], 9.), (halves, 9.), ([house, beside], 9.)):
+            mesh = far(items, height)
+            self.assertIsNotNone(mesh)
+            self.assertLess(np.abs(mesh[0][:, :2]).max(), 7., "round the model's own place, nothing from beside it")
+        self.assertIsNone(far([kiosk], 60.), "a tower over a kiosk")
+        self.assertIsNone(far([kiosk], 3.), "a kiosk's plan is too small")
+        self.assertIsNone(far([house], 60.), "the same plan, far lower")
+        self.assertIsNone(far([house], 3.), "the same plan, far higher")
+        self.assertIsNone(far([beside], 9.), "only a footprint beside the model")
+        self.assertIsNone(far(halves[:1], 9.), "half of its plan")
 
     def test_suppress_radius_clamped(self):
         custom = [{"id": 41, "xy": (10.0, 10.0)}, {"id": 3, "xy": (20.0, 20.0)}]

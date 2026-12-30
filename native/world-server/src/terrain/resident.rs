@@ -516,13 +516,11 @@ impl<'a> Tiles<'a> {
             return Err(Error::InvalidGrid);
         }
         let axis: [f64; 241] = std::array::from_fn(|i| i as f64 * 125. - 15000.);
-        let mut heights = Vec::with_capacity(axis.len() * axis.len());
-        self.rows(frame, &axis, &axis, &cancel, |row| {
-            heights.extend_from_slice(row)
-        })?;
         let k = ((block_m / 125. + 1e-9).floor() + 1.).clamp(2., 241.) as usize;
-        let p = relief::percentile(241, 241, k, 95., |y, x| heights[y * 241 + x])
+        let mut survey = relief::Survey::new(axis.len(), axis.len(), k, 95.)
             .map_err(|_| Error::InvalidGrid)?;
+        self.rows(frame, &axis, &axis, &cancel, |row| survey.push(|x| row[x]))?;
+        let p = survey.finish();
         Ok(LADDER
             .into_iter()
             .find(|&q| p + 8. + 8. <= 65534. * q)

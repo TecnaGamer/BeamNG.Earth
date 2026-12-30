@@ -219,6 +219,27 @@ green in between) and broken edge lines; 60 km/h access roads have no centre lin
 
 Lane lines only where each lane is at least 2.75 m wide (MB art. 14.1). Text: codex.vlaanderen.be, document 1035575.
 
+### 3.5 Spain (Norma 8.2-IC "Marcas viales", Orden de 16 de julio de 1987)
+| Line | Mark / gap | Width | Ref |
+|---|---|---|---|
+| Broken centre and lane line, limit up to 60 km/h | **2 m / 5.5 m** | 0.10 m | M-1.3 |
+| ... over 60, up to 100 km/h | **3.5 m / 9 m** | 0.10 m | M-1.2 |
+| ... over 100 km/h | **5 m / 12 m** | 0.10 m | M-1.1 |
+| Approach to a solid line, over 60 / up to 60 km/h | 3.5 m / 1.5 m; 2 m / 1 m | 0.10 m | M-1.9, M-1.10 |
+| Entry / exit lane, limit over 100 km/h | **1 m / 1 m** | **0.40 m** | M-1.6 |
+| Bus or other special lane; entry / exit lane up to 100 km/h | **1 m / 1 m** | **0.30 m** | M-1.7 |
+| Solid centre line, two or three lanes | solid | 0.10 m | M-2.2 |
+| Solid centre line, four lanes or more | double solid | 2 x 0.10 m, at least 0.10 apart | M-2.3 |
+| Edge line, limit over 100 km/h | solid left; 20 m / 4 m right | 0.20 m | M-2.5, M-1.11 |
+| Edge line, up to 100 km/h | solid | 0.15 m (0.10 with a shoulder under 1.5 m) | M-2.6 |
+| Stop line | solid | 0.40 m | M-4.1 |
+| Give-way line | 0.80 m / 0.40 m | 0.40 m | M-4.2 |
+| Zebra | 0.50 m bars, 0.50 m gaps | at least 4 m long (2.5 m on narrow roads under 40 km/h) | M-4.3 |
+
+Permanent markings are white (2.1). Read off the drawings in the Boletin Oficial del Estado 233 of 29 September 1987,
+pages 28956-28996 (boe.es/boe/dias/1987/09/29/pdfs/A28956-28996.pdf). Not compared with the 2025 catalogue of road
+markings.
+
 ---
 
 ## 4. Japan, Australia, Canada, others

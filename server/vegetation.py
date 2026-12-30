@@ -41,6 +41,7 @@ import dnp
 import linz
 
 import mapcells
+import norway_sr16
 import pacer
 import revisit
 import nzfarm
@@ -180,6 +181,23 @@ CLUMP_OF = {G_CONIFER: G_CONIFER_CLUMP, G_PINE_WEST: G_CONIFER_CLUMP, G_REDWOOD:
             G_NZ_BROADLEAF: G_NZ_BROADLEAF_CLUMP, G_NZ_EVERGREEN: G_MEDITERRANEAN_CLUMP,   # (holm oaks' own filler)
             G_NZ_PINE: G_CONIFER_CLUMP}
 CLUMP_GROUPS = tuple(sorted(set(CLUMP_OF.values())))
+# Norway's SR16 forest map (norway_sr16.py, BNE_SR16): a tree's group in a stand the map has as spruce, pine or broadleaf.
+# A tree of the stand's kind stays as it is (a mapped oak wood's oaks); another is the kind's own: spruce, Scots pine,
+# birch (Norway's broadleaf stands are mostly birch), in the open (_OPEN) and as a clump too. Not in the table: untouched.
+def _sr16_table():
+    out = {}
+    for spruce, pine, birch, conifers, broadleaves in (
+            (G_SPRUCE, G_PINE_EU, G_BIRCH, (G_CONIFER, G_PINE_WEST), (G_DECIDUOUS, G_OAK, G_BEECH)),
+            (G_SPRUCE_OPEN, G_PINE_EU_OPEN, G_BIRCH_OPEN, (G_CONIFER_OPEN, G_PINE_WEST_OPEN),
+             (G_DECIDUOUS_OPEN, G_OAK_OPEN, G_BEECH_OPEN)),
+            (G_CONIFER_CLUMP, G_CONIFER_CLUMP, G_BIRCH_CLUMP, (), (G_DECIDUOUS_CLUMP, G_OAK_CLUMP, G_BEECH_CLUMP))):
+        out.update({g: (spruce, pine, birch) for g in (spruce, pine, *conifers)})
+        out.update({g: (spruce, pine, g) for g in (birch, *broadleaves)})
+    return out
+
+
+SR16_GROUPS = _sr16_table()
+SR16_GROUP_TABLE = tuple(SR16_GROUPS.get(g, (g, g, g)) for g in range(len(BASE_GROUPS)))
 CLUMP_CELL_M = 18.0
 CLUMP_MIN = 3
 CLUMP_ROWS_MAX = 2000       # clump rows a tile sends at most (beside TILE_ROWS_MAX's single items)
@@ -354,11 +372,10 @@ def _merc_k(lat):
     return dmath.cos(dmath.radians(MERC_REF_LAT)) / max(c, 0.05)
 
 
-def _shift_max(a, r):
-    """The maximum over the disc of radius r around each pixel ((dj - r)^2 + (di - r)^2 <= r * r + r; outside the
-    array -inf; float32). earthfast disc_max (2026-10-23: the numpy version's full-array pass per disc offset)."""
-    fast.require(64, "disc_max")
-    return fast._ef.disc_max(np.ascontiguousarray(a, np.float32), int(r))
+def _canopy_kernel():
+    fast.require(739, "vegetation canopy")
+    fast.require_abi("VEG_CANOPY_ABI", 1, "vegetation canopy")
+    return fast._ef
 
 
 def _dilate(m, r):
@@ -1071,6 +1088,8 @@ class Vegetation:
         self.dir = os.path.join(cache_dir, "vegetation", f"v{VERSION}") if cache_dir else None
         import standalonepaths
         self._standalone_paths = standalonepaths.enabled()
+        fetcher = getattr(md, "fetcher", None)
+        self._sr16 = norway_sr16.Source(fetcher, cache_dir) if norway_sr16.ON and fetcher is not None else None
         self._mem = OrderedDict()       # (folder, x, y) -> Items (_folder: the inputs' key)
         self._short_at = {}             # the _mem keys built short (_short): (time.monotonic() when built, the least s it is kept: _load)
         self._lock = threading.Lock()
@@ -1247,6 +1266,7 @@ class Vegetation:
         if roadsurf.ON and roadsurf.NOW:
             return None                 # (BNE_ROADSURF_NOW, a test switch: verdicts live, not fixed for the run)
         import germanroads
+        import indiaroads
         import roads as roadsmod
         widths = None
         if self.widths is not None:
@@ -1262,7 +1282,7 @@ class Vegetation:
         ident = {"md": versions(), "layers": dict(mapdata.LAYER_VERSIONS), "switches": revisit.switches_key(),
                  "forest": leaftype.forest_id(leaftype.PATHS),
                  "natural": natural.veg_key(),
-                 "facts": [roadsmod.FACTS_FORMAT, roadsmod.MEASURED_SPECS, germanroads.VERSION],
+                 "facts": [roadsmod.FACTS_FORMAT, roadsmod.MEASURED_SPECS, germanroads.VERSION, indiaroads.VERSION],
                  "widths": widths,
                  "urban": self.surface is not None, "dem": dem_id,
                  "canopy": mapdata._source("canopy", "")[1],       # (BNE_BC_CANOPY's indexes: Codex r384-vegkey r3 P1)
@@ -1276,6 +1296,8 @@ class Vegetation:
         # (tq557 iso-F: a cell a release before masked with road answers it may have had from the decision archive:
         # never read again, whatever the namespace)
         ident["iso"] = revisit.ISO_EPOCH
+        if self._sr16 is not None:          # (off: the key of before; the border data decides which cells it is asked for)
+            ident["sr16"] = norway_sr16.ident()
         if self._standalone_paths:
             ident["standalone-paths-v7"] = getattr(self.surface, "urban", None) is not None
         return ident
@@ -1446,18 +1468,17 @@ class Vegetation:
         lc = cd.layers.get("landcover")
         if chm is None:
             return _empty()
-        h = np.where(chm.data == (chm.nodata if chm.nodata is not None else 255), 0, chm.data).astype(np.float32)
-        # pixel centres (EPSG:3857) of the CHM window, cut to the cell (the window may be larger)
+        # Pixel centres in EPSG:3857, clipped to the cell (the CHM window may be larger).
+        kernel = _canopy_kernel()
+        h = chm.data                        # (as stored, no data included: its shape, and veg_canopy's input)
         n_r, n_c = h.shape
-        mx = chm.x0 + (np.arange(n_c) + 0.5) * chm.dx
-        my = chm.y0 - (np.arange(n_r) + 0.5) * chm.dy
         lon0, lat0, lon1, lat1 = cd.bounds
         ex0, ey0 = _to3857(lon0, lat0)
         ex1, ey1 = _to3857(lon1, lat1)
-        ci = (mx >= ex0) & (mx < ex1)
-        rj = (my > ey0) & (my <= ey1)
-        if not ci.any() or not rj.any():
+        window = kernel.veg_canopy_window(h, (chm.x0, chm.y0, chm.dx, chm.dy), (ex0, ey0, ex1, ey1))
+        if window is None:
             return _empty()
+        mx, my, ci, rj = window
         # the blocked pixels: buildings, roads, water (on the CHM grid, with the neighbours' features)
         blocked = np.zeros(h.shape, bool)
         road = np.zeros(h.shape, bool)
@@ -1517,9 +1538,6 @@ class Vegetation:
             self._short()
         # the rounded corners of curbless junctions (roadcorners.py): no tree, bush or rock on their asphalt
         _mask_corners(road_cells, (road, curb), chm, cd.bounds, getattr(self.surface, "urban", None), self.widths)
-        # smoothed heights (3 x 3 mean), then the local maxima by height band
-        p = np.pad(h, 1, mode="edge")
-        hs = sum(p[a:a + n_r, b:b + n_c] for a in range(3) for b in range(3)) / 9.0
         if self._standalone_paths:
             import pathlayout
             path_frame, path_box, path_parts = pathlayout.cell_parts(
@@ -1529,34 +1547,16 @@ class Vegetation:
             sites = pedestrianlighting.path_sites(path_parts, road_cells, path_box, path_frame, self.md)
             paths.blockers = tuple(pathlayout.blockers(path_parts)) + tuple(
                 (np.array([[x - .15, y], [x + .15, y]]), .35) for _, x, y, _, _ in sites)
-        tops = np.zeros(h.shape, bool)
-        k = _merc_k((lat0 + lat1) / 2)     # (the radii below in pixels at MERC_REF_LAT: scaled to the ground's)
-        for lo_m, hi_m, r in ((BUSH_MIN_M, TREE_MIN_M, 1), (TREE_MIN_M, 8.0, 2), (8.0, 15.0, 3), (15.0, 1e9, 4)):
-            band = (hs >= lo_m) & (hs < hi_m)
-            if band.any():
-                tops |= band & (hs >= _shift_max(hs, max(1, int(round(r * k)))))
-        tops &= ~blocked
-        tops[~rj, :] = False
-        tops[:, ~ci] = False
-        # street trees: a top over a road corridor (its crown overhangs the street) moves just out of it,
-        # onto the verge / sidewalk by the curb, unless that lands on a building, water or another road
-        tops &= ~deck                       # (over a deck: the crown of a tree below it, or none; not moved off it
-        blocked |= deck                     # onto the river or the bank under the deck, East Pratt Street 2026-10-31)
-        on_road = tops & road
-        tops &= ~road
-        rj_, ri_ = np.nonzero(on_road)
-        if len(rj_):
-            nc = np.rint(ri_ + push[0, rj_, ri_]).astype(np.int64)
-            nr = np.rint(rj_ + push[1, rj_, ri_]).astype(np.int64)
-            ok = (nc >= 0) & (nc < n_c) & (nr >= 0) & (nr < n_r)
-            ok[ok] &= ~blocked[nr[ok], nc[ok]] & ~curb[nr[ok], nc[ok]]
-            moved = np.zeros(h.shape, bool)
-            moved[nr[ok], nc[ok]] = True
-            moved[~rj, :] = False
-            moved[:, ~ci] = False
-            hs = hs.copy()
-            hs[nr[ok], nc[ok]] = np.maximum(hs[nr[ok], nc[ok]], hs[rj_[ok], ri_[ok]])     # keep its height
-            tops |= moved
+        # the heights smoothed (3 x 3 mean) and their local maxima by height band, off what is blocked (vegcanopy.rs).
+        # Street trees: a top over a road corridor (its crown overhangs the street) moves just out of it, onto the verge
+        # / sidewalk by the curb, its height kept, unless that lands on a building, water or another road. A top over a
+        # deck: the crown of a tree below it, or none; not moved off it onto the river or the bank under the deck (East
+        # Pratt Street 2026-10-31)
+        k = _merc_k((lat0 + lat1) / 2)     # (the kernel's radii in pixels at MERC_REF_LAT: scaled to the ground's)
+        grid = np.ascontiguousarray(h, np.uint8 if h.dtype == np.uint8 else np.float32)
+        hs, jj, ii = kernel.veg_canopy(grid, chm.nodata, ci, rj, blocked, deck, road, curb, push,
+                                       k, BUSH_MIN_M, TREE_MIN_M)
+        blocked |= deck
         solid = blocked.copy()              # (buildings, water, decks: no mapped tree there, natural_trees)
         blocked |= road
         hedgerow = hedge_mask = None        # (France's mapped hedges, hedgerows.py: the canopy's tops on them are them)
@@ -1566,8 +1566,8 @@ class Vegetation:
             hedgerow, hedge_mask = self._measured_use(
                 "haie", lambda: hedgerows.items(haies, chm, hs, blocked, cd.bounds), (None, None))
             if hedge_mask is not None:
-                tops &= ~hedge_mask
-        jj, ii = np.nonzero(tops)
+                off = ~hedge_mask[jj, ii]
+                jj, ii = jj[off], ii[off]
         # one top per crown (flat crowns had several); a crown's radius in pixels as at MERC_REF_LAT (chm.dx / k), and
         # equal heights (a canopy raster upsampled into flat plateaus) ranked by a hash of the global pixel, not by
         # position: the position order left the tops of a plateau on a regular lattice, rows seen from afar
@@ -1764,7 +1764,30 @@ class Vegetation:
                 _sourced(part, S.S_DERIVED, S.S_DERIVED, S.S_DEFAULT)
             _sourced(bales, S.S_PRIOR)
             extra = [p if p.source is not None else _sourced(p, S.S_MAPPED) for p in extra]
+        if self._sr16 is not None and norway_sr16.wanted(x, y) and \
+                not self._classify_sr16(key, (ex0, ey0, ex1, ey1), tree):
+            self._measured_late(norway_sr16.RETRY_S)
         return _concat_all([tree, scatter, edge, planted, hedges, rows, bales] + extra)
+
+    def _classify_sr16(self, key, bounds, tree):
+        """Refine only canopy group IDs after clumps have been placed, keeping mapped leaf types."""
+        eligible = (tree.kind == KIND_TREE) & np.isin(tree.group, tuple(SR16_GROUPS))
+        if tree.gsource is not None:
+            eligible &= tree.gsource == natural.S_PRIOR
+        if not eligible.any():
+            return True
+        lat, lon = tree.lat[eligible], tree.lon[eligible]
+        x, y = _to3857(lon, lat)
+        before = tree.group[eligible]
+        groups = self._sr16.groups(key, bounds, lat, lon, x, y, before, SR16_GROUP_TABLE)
+        if groups is None:
+            return False
+        tree.group[eligible] = groups
+        if tree.gsource is not None:
+            changed = np.flatnonzero(eligible)[groups != before]
+            tree.gsource = tree.gsource.copy()
+            tree.gsource[changed] = natural.S_MEASURED
+        return True
 
     def _belt_trees(self, belts, tree, off, chm):
         """Items for nzfarm.belt_items' rows (None: none), those off roads, buildings and water (the mask off) and not

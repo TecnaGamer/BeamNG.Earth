@@ -35,6 +35,16 @@
       "verified": ["B2", "P2", "P3", "P4", "P6", "IP6", "A8", "A12"],
       "plates": "^E\\d+[a-z]*$"
     },
+    "SK": {
+      "_": "Decree 30/2020 Z. z. numeric codes plus legacy 9/2009 codes (P1, P2, P8, P9, B2, etc.). Kept unverified until checked line by line against slov-lex.sk. Speed limits (253/263, B31a/B31b) and urban limits (305/306, IS36a/IS36b) are handled by speedsigns.py and townentry.py rather than sign_roles.json.",
+      "codes": {"201": "prio.give_way", "202": "prio.stop", "230": "reg.no_entry",
+                "302": "prio.main_road", "303": "prio.main_road_end",
+                "309": "info.motorway", "310": "info.motorway_end",
+                "P1": "prio.give_way", "P2": "prio.stop", "P8": "prio.main_road", "P9": "prio.main_road_end",
+                "B1": "reg.no_vehicles", "B2": "reg.no_entry"},
+      "verified": [],
+      "plates": "^E\\d+[a-z]*$"
+    },
     "UA": {"codes": {}, "verified": []}
   }
 }

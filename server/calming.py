@@ -36,6 +36,7 @@ import numpy as np
 
 import drivefeat
 import drivetags
+import indiaroads
 
 log = logging.getLogger("earthd.calming")
 
@@ -61,6 +62,10 @@ FORD_DIP_M, FORD_RAMP_M, FORD_TOP_M, FORD_TOP_MAX_M = 0.30, 4.0, 4.0, 30.0
 FORD_WATER_M = 0.22
 FORDS = ("yes", "boat")
 TALL = {"NL": 4.0 / 3.0, "BE": 4.0 / 3.0}
+if indiaroads.ON:               # (BNE_IN_ROADS=off: the stock heights)
+    # India's rounded hump 0.10 m high over a 3.7 m chord, IRC:99-2018 "Guidelines for Traffic Calming Measures in Urban
+    # and Rural Areas": the hump's 0.075 x 4/3; tables and plain "yes" nodes go with it, as the Dutch and Belgian ones do
+    TALL["IN"] = 4.0 / 3.0
 TALL_KINDS = ("hump", "table", "yes")     # (a bump stays: taller, it would lift a wheel at the 15 mph it is for)
 H_MIN, H_MAX = 0.02, 0.15
 

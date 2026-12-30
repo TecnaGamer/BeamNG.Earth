@@ -18,6 +18,7 @@ import re
 import numpy as np
 import dmath
 import dnp
+import fast
 
 import mapcells
 import mapgeom
@@ -188,6 +189,13 @@ def _in_outlines(rings, pts):
     return m
 
 
+def _project(points, line):
+    """Per point, the nearest segment, distance, XY foot and fraction for height interpolation."""
+    fast.require(739, "fence projection")
+    fast.require_abi("FENCE_PROJECTION_ABI", 1, "fence projection")
+    return fast._ef.fence_projection(np.asarray(points, np.float64), line)
+
+
 def _on_road(points, z, roads):
     """Which XY points (at heights z) stand on a carriageway of roads (build_tile's (fid, spec, centreline (k, 3), _))
     at their own level (WALL_LEVEL_M): within its half width + WALL_ON_ROAD_M. Pure."""
@@ -200,17 +208,9 @@ def _on_road(points, z, roads):
             continue
         if pts.ndim != 2 or pts.shape[1] < 3 or len(pts) < 2 or wide <= 0:
             continue
-        a, b = pts[:-1, :2], pts[1:, :2]
-        d = b - a
-        l2 = np.maximum((d * d).sum(1), 1e-12)
-        v = points[:, None, :] - a[None, :, :]
-        t = np.clip((v * d[None]).sum(2) / l2[None], 0.0, 1.0)
-        q = a[None, :, :] + t[:, :, None] * d[None, :, :]
-        dm = dnp.hypot(q[:, :, 0] - points[:, None, 0], q[:, :, 1] - points[:, None, 1])
-        k = np.argmin(dm, axis=1)
-        rr = np.arange(len(points))
-        zq = pts[k, 2] + t[rr, k] * (pts[k + 1, 2] - pts[k, 2])
-        hit |= (dm[rr, k] < wide / 2.0 + WALL_ON_ROAD_M) & (np.abs(zq - z) <= WALL_LEVEL_M)
+        k, dm, _, t = _project(points, pts)
+        zq = pts[k, 2] + t * (pts[k + 1, 2] - pts[k, 2])
+        hit |= (dm < wide / 2.0 + WALL_ON_ROAD_M) & (np.abs(zq - z) <= WALL_LEVEL_M)
     return hit
 
 
@@ -223,20 +223,12 @@ def _along_deck(points, tangents, decks):
         line = np.asarray(deck.get("n", ()), np.float64)
         if line.ndim != 2 or len(line) < 2:
             continue
-        a, b = line[:-1, :2], line[1:, :2]
-        d = b - a
-        l2 = np.maximum((d * d).sum(1), 1e-12)
-        v = points[:, None, :] - a[None, :, :]
-        t = np.clip((v * d[None]).sum(2) / l2[None], 0.0, 1.0)
-        q = a[None, :, :] + t[:, :, None] * d[None, :, :]
-        dm = dnp.hypot(q[:, :, 0] - points[:, None, 0], q[:, :, 1] - points[:, None, 1])
-        k = np.argmin(dm, axis=1)
-        rr = np.arange(n)
-        dk = dm[rr, k]
+        k, dk, _, _ = _project(points, line)
         h = float(deck.get("w", 0.0) or 0.0) / 2.0
         take = (dk < dist) & (dk <= h + DECK_WIDE_REACH_M)
         if take.any():
-            seg = d[k] / np.sqrt(l2[k])[:, None]
+            d = line[k + 1, :2] - line[k, :2]
+            seg = d / np.sqrt(np.maximum((d * d).sum(1), 1e-12))[:, None]
             c = np.abs((seg * tangents).sum(1))
             dist[take], half[take], cosa[take] = dk[take], h, c[take]
     return dist, half, cosa
@@ -789,7 +781,6 @@ def rows(frame, infra_fn, box, elev, decks=(), roads=(), french=False, carriagew
             # toward it. The mapped line follows the real deck's outer edge (a shoulder beyond the carriageway
             # drawn here), and a way drawn at an angle put panels across the road.
             mid = np.array([[p[4], p[5]] for p in pending], np.float64)
-            row = np.arange(len(pending))
             ang = np.radians([p[3] for p in pending])
             wt = np.stack([-dnp.sin(ang), dnp.cos(ang)], axis=1)      # (wall tangent, local +y)
             par_min = dmath.cos(math.radians(WALL_FIT_MAX_DEG))
@@ -802,18 +793,9 @@ def rows(frame, infra_fn, box, elev, decks=(), roads=(), french=False, carriagew
                 dd = np.full(len(pending), np.inf)
                 dz = np.zeros(len(pending))
                 for line, _half in deck_fits:
-                    xy = line[:, :2]
-                    a, b = xy[:-1], xy[1:]
-                    d = b - a
-                    l2 = np.maximum((d * d).sum(1), 1e-12)
-                    v = mid[:, None, :] - a[None, :, :]
-                    t = np.clip((v * d[None]).sum(2) / l2[None], 0.0, 1.0)
-                    q = a[None, :, :] + t[:, :, None] * d[None, :, :]
-                    dm = dnp.hypot(q[:, :, 0] - mid[:, None, 0], q[:, :, 1] - mid[:, None, 1])
-                    k = np.argmin(dm, axis=1)
-                    dm = dm[row, k]
+                    k, dm, _, t = _project(mid, line)
                     if line.shape[1] >= 3:
-                        zq = line[k, 2] + t[row, k] * (line[k + 1, 2] - line[k, 2])
+                        zq = line[k, 2] + t * (line[k + 1, 2] - line[k, 2])
                     else:
                         zq = ref
                     take = dm < dd
@@ -830,20 +812,11 @@ def rows(frame, infra_fn, box, elev, decks=(), roads=(), french=False, carriagew
                 for line, _half, is_deck in fits:
                     if is_deck:
                         continue
-                    xy = line[:, :2]
-                    a, b = xy[:-1], xy[1:]
-                    d = b - a
-                    l2 = np.maximum((d * d).sum(1), 1e-12)
-                    v = mid[:, None, :] - a[None, :, :]
-                    t = np.clip((v * d[None]).sum(2) / l2[None], 0.0, 1.0)
-                    q = a[None, :, :] + t[:, :, None] * d[None, :, :]
-                    dm = dnp.hypot(q[:, :, 0] - mid[:, None, 0], q[:, :, 1] - mid[:, None, 1])
-                    k = np.argmin(dm, axis=1)
-                    dm = dm[row, k]
-                    seg = d[k]
+                    k, dm, _, t = _project(mid, line)
+                    seg = line[k + 1, :2] - line[k, :2]
                     seg = seg / np.maximum(dnp.hypot(seg[:, 0], seg[:, 1]), 1e-12)[:, None]
                     if line.shape[1] >= 3:
-                        zq = line[k, 2] + t[row, k] * (line[k + 1, 2] - line[k, 2])
+                        zq = line[k, 2] + t * (line[k + 1, 2] - line[k, 2])
                     else:
                         zq = ref
                     along = np.abs((wt * seg).sum(1))
@@ -860,20 +833,11 @@ def rows(frame, infra_fn, box, elev, decks=(), roads=(), french=False, carriagew
             pt = np.zeros((len(pending), 2))
             ph = np.zeros(len(pending))
             for line, half, is_deck in fits:
-                xy = line[:, :2]
-                a, b = xy[:-1], xy[1:]
-                d = b - a
-                l2 = np.maximum((d * d).sum(1), 1e-12)
-                v = mid[:, None, :] - a[None, :, :]
-                t = np.clip((v * d[None]).sum(2) / l2[None], 0.0, 1.0)
-                q = a[None, :, :] + t[:, :, None] * d[None, :, :]
-                dm = dnp.hypot(q[:, :, 0] - mid[:, None, 0], q[:, :, 1] - mid[:, None, 1])
-                k = np.argmin(dm, axis=1)
-                dm = dm[row, k]
-                seg = d[k]
+                k, dm, q, t = _project(mid, line)
+                seg = line[k + 1, :2] - line[k, :2]
                 seg = seg / np.maximum(dnp.hypot(seg[:, 0], seg[:, 1]), 1e-12)[:, None]
                 if line.shape[1] >= 3:
-                    zq = line[k, 2] + t[row, k] * (line[k + 1, 2] - line[k, 2])
+                    zq = line[k, 2] + t * (line[k + 1, 2] - line[k, 2])
                 else:
                     zq = ref
                 lev = np.abs(zq - ref) <= WALL_LEVEL_M      # (not a road under a viaduct)
@@ -886,14 +850,14 @@ def rows(frame, infra_fn, box, elev, decks=(), roads=(), french=False, carriagew
                 take = (dm < fd) & lev & plan
                 if take.any():
                     fd[take] = dm[take]
-                    fv[take] = q[take, k[take]] - mid[take]
+                    fv[take] = q[take] - mid[take]
                     ft[take] = seg[take]
                     fh[take] = half
                 along = np.abs((wt * seg).sum(1))
                 take = (dm < pd) & (along >= par_min) & lev & plan   # (a crossing way must not steal the fit)
                 if take.any():
                     pd[take] = dm[take]
-                    pv[take] = q[take, k[take]] - mid[take]
+                    pv[take] = q[take] - mid[take]
                     pt[take] = seg[take]
                     ph[take] = half
                     pz[take] = zq[take]
@@ -930,22 +894,13 @@ def rows(frame, infra_fn, box, elev, decks=(), roads=(), french=False, carriagew
                 for line, half, is_deck in fits:
                     if is_deck:
                         continue
-                    xy_l = line[:, :2]
-                    a, b = xy_l[:-1], xy_l[1:]
-                    d = b - a
-                    l2 = np.maximum((d * d).sum(1), 1e-12)
                     for pt in probes:
-                        v = pt[:, None, :] - a[None, :, :]
-                        t = np.clip((v * d[None]).sum(2) / l2[None], 0.0, 1.0)
-                        q = a[None, :, :] + t[:, :, None] * d[None, :, :]
-                        dm = dnp.hypot(q[:, :, 0] - pt[:, None, 0], q[:, :, 1] - pt[:, None, 1])
-                        k = np.argmin(dm, axis=1)
-                        r = np.arange(len(pt))
+                        k, dm, _, t = _project(pt, line)
                         lev = np.ones(len(pt), bool)
                         if line.shape[1] >= 3:
-                            zq = line[k, 2] + t[r, k] * (line[k + 1, 2] - line[k, 2])
+                            zq = line[k, 2] + t * (line[k + 1, 2] - line[k, 2])
                             lev = np.abs(zq - kref) <= WALL_LEVEL_M
-                        on |= (dm[r, k] < half + WALL_ON_ROAD_M) & lev
+                        on |= (dm < half + WALL_ON_ROAD_M) & lev
                 for j in np.flatnonzero(on).tolist():
                     p = pending[keep_ix[j]]
                     pending[keep_ix[j]] = p[:9] + (False,) + p[10:]
@@ -1099,11 +1054,7 @@ def _near_road(xy, roads):
         reach = float(getattr(spec, "width", 0.0) or 0.0) / 2 + STONE_ROAD_GAP_M
         if (line.min(0) > hi + reach).any() or (line.max(0) < lo - reach).any():
             continue
-        a, d = line[:-1], np.diff(line, axis=0)
-        dd = np.maximum((d * d).sum(1), 1e-12)
-        t = np.clip(((xy[:, None, :] - a[None]) * d[None]).sum(2) / dd[None], 0.0, 1.0)
-        foot = a[None] + t[..., None] * d[None]
-        dist = dnp.hypot(foot[..., 0] - xy[:, None, 0], foot[..., 1] - xy[:, None, 1]).min(1)
+        _, dist, _, _ = _project(xy, line)
         hit |= dist < reach
     return hit
 

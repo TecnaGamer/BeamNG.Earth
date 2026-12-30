@@ -32,6 +32,37 @@ pub(super) struct Cached {
     pub ignored: BTreeSet<String>,
 }
 
+// Cached sessions have no random town picker, station index or directory
+// client. Return the same terminal replies as earthd without those services.
+// An absent location lets the game start immediately instead of waiting 15 s.
+#[derive(serde::Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum EntryReply<'a> {
+    RandomPlaceResult {
+        id: Option<&'a Value>,
+    },
+    StationsResult {
+        id: Option<&'a Value>,
+        items: [(); 0],
+        partial: bool,
+        error: &'static str,
+    },
+    ServerList {
+        error: &'static str,
+    },
+}
+
+impl EntryReply<'_> {
+    fn send(self, reply: Reply<'_>) {
+        let _ = reply.send(&to_raw_value(&self).expect("entry reply"));
+    }
+}
+
+// Only echo protocol integers, never a caller-supplied object or array.
+fn entry_id(msg: &Message) -> Option<&Value> {
+    msg.get("id").filter(|v| v.is_i64() || v.is_u64())
+}
+
 fn refuse(r: &Request<'_>, reason: &str) {
     let payload = to_raw_value(
         &json!({"type":"anchor_error","requestId":r.msg.get("requestId"),"error":reason}),
@@ -128,6 +159,7 @@ impl Backend for Cached {
             return;
         }
         match r.kind {
+            "plants" => super::plants::respond(r.msg, r.reply),
             "prepare_terrain" => {
                 if !self.has_room(&r) {
                     r.refuse_follow("terrain workers or file capacity busy");
@@ -211,6 +243,21 @@ impl Backend for Cached {
                     "cached terrain requires a supported ticketed request, an available worker and free terrain file capacity",
                 );
             }
+            "random_place" => EntryReply::RandomPlaceResult {
+                id: entry_id(r.msg),
+            }
+            .send(r.reply),
+            "stations" => EntryReply::StationsResult {
+                id: entry_id(r.msg),
+                items: [],
+                partial: false,
+                error: "no stations",
+            }
+            .send(r.reply),
+            "server_list" => EntryReply::ServerList {
+                error: "the server list did not answer",
+            }
+            .send(r.reply),
             "commit_anchor" => self.activate_pending(&mut r),
             kind => self.ignore(kind),
         }

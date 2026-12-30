@@ -42,7 +42,7 @@ MEMOS = ("_xy_in", "_centres", "_boxes", "_boxes_in", "_ll_boxes", "_lonlat_boxe
 FIELDS = ("layer", "ids", "kind", "part_off", "ring_off", "coord_off", "lonlat", "en", "own", "clipped", "attrs", "rules")
 # Transient join evidence is rebuilt on demand. Unknown state must prevent caching.
 _KNOWN = frozenset(FIELDS + STATE + MEMOS + ("_bnge_gradesep", "_bnge_neighbours", "_bnge_cell",
-                                            "_bnge_joinev", "_bnge_ctx"))
+                                            "_bnge_joinev", "_bnge_ctx", "_nvdb_width_source"))
 _T = "\x00t"                # the marks in the JSON: a tuple,
 _A = "\x00a"                # a numpy array [dtype, shape, its bytes in hex],
 _S = "\x00s"                # a numpy scalar [dtype, its bytes in hex],

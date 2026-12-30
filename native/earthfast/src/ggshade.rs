@@ -99,6 +99,9 @@ fn sweep(h: &[f32], rows: usize, cols: usize, t: f32, s: Sun, reach: f32) -> Vec
                 if col != 0 {
                     let cp = (c as i64 + dc) as usize;
                     let get = |rr: i64| if rr >= 0 && (rr as usize) < rows { z[rr as usize * cols + cp] } else { 0.0 };
+                    // Row a + 1 may not be written yet in this pass and still read 0.0. That is harmless only
+                    // because z is finite and never negative and the unwritten read is multiplied by f == 0 in
+                    // that case. Keep it so if z ever gains negative or non-finite values.
                     let p = get(a) * (1.0 - f) + get(a + 1) * f;
                     v = v.max(p - drop);
                 }

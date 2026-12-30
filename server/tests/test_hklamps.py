@@ -306,12 +306,22 @@ class RevisionTest(unittest.TestCase):
         return self.bw._geo_content_key(tile or self.tile, 15, True, False, True, False, 0.0, None, "HK",
                                         md={}, models_dir=self.dir, cache_dir=self.dir)
 
-    def road_parts(self, at=(22.30, 114.17)):
+    def test_the_shop_names_catalogue_is_in_both_road_keys(self):
+        """The made-up names are painted on New Zealand's shops with the storefronts off too (PR #1883)."""
+        import storeidentity
+        geo = self.geo_key()
+        self.assertEqual(self.geo_key(), geo)
+        self.assertIn(storeidentity.CATALOG_DIGEST, self.road_parts(buildings=True))
+        with mock.patch.object(storeidentity, "CATALOG_DIGEST", "another"):
+            self.assertNotEqual(self.geo_key(), geo)
+            self.assertIn("another", self.road_parts(buildings=True))
+
+    def road_parts(self, at=(22.30, 114.17), buildings=False):
         got = []
         with mock.patch.object(revisit, "key", lambda *p: got.append(p) or "k"), \
                 mock.patch.object(self.bw, "_revisit_tile", lambda *a, **k: None), \
                 mock.patch.object(self.bw, "_md_versions", lambda *a: None), tempfile.TemporaryDirectory() as out:
-            self.bw._roads_tile_cached(1, at[0], at[1], 15, 0, 0, out, "/temp/x", True, 0.05, False, False, True,
+            self.bw._roads_tile_cached(1, at[0], at[1], 15, 0, 0, out, "/temp/x", True, 0.05, buildings, False, True,
                                        None, False, 0.0, None, "HK", None)
         return got[0]
 

@@ -40,7 +40,9 @@ GOLDEN_CD = "9cc5f30b41133e230ac37081f3750b5b763c9af0cdb74d7eedabc14512df3d14"
 # (#1767: with a module that follows long roads past the read's cap (pmt_unplaced) the versions name it, "follow": 1;
 # every array is byte-identical, and without that entry the digest is GOLDEN_CD)
 # gradesep.VERSION 7 is in the versions too: with 4 the digest is 33f84dbe3eb0..., every array byte-identical (2026-12-28)
-GOLDEN_CD_FOLLOW = "70d5088f6abe7a0ccae2082662edaea9eee04fffc4f845027ea0c61566fcd4ef"
+# (PR #1595: the versions name the roads' sidewalk sides, "sidewalk_sides": 3; without that entry the digest is
+# 70d5088f6abe..., every array byte-identical, 2026-12-30)
+GOLDEN_CD_FOLLOW = "cfcd273b75ef421bce85964906e5efc266448de3c1239b19dd336a8ff9433db1"
 GOLDEN_SPECS = "dcf209a73411393e260e04f6839b14c7dcff6b5765fd82ad480abf73348de3e8"
 
 

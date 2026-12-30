@@ -526,6 +526,110 @@ class FlatpakGameProcess(unittest.TestCase):
             self.assertFalse(launcher.game_alive())
 
 
+class OpenTerminalTest(unittest.TestCase):
+    """open_terminal with the program lookups and starts stood in for: no terminal is opened."""
+
+    def run_it(self, found, failing=(), env=None):
+        """(the answer, the Popen calls). found: the names PATH has; failing: those whose start raises OSError."""
+        calls = []
+
+        def which(name):
+            return "/stand-in/" + name if name in found else None
+
+        def popen(argv, **kw):
+            calls.append((argv, kw))
+            if os.path.basename(argv[0]) in failing:
+                raise OSError("cannot start")
+        env = {"DISPLAY": ":0", "TERMINAL": "mine", "XDG_CURRENT_DESKTOP": "kde"} if env is None else env
+        with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(launcher, "clean_env", dict), \
+                mock.patch.object(launcher, "FROZEN", False), mock.patch.object(sys, "argv", ["x", "--one arg"]), \
+                mock.patch.object(launcher.shutil, "which", which), \
+                mock.patch.object(launcher.subprocess, "Popen", popen):
+            return launcher.open_terminal(), calls
+
+    def test_the_players_terminal_first_and_only_once(self):
+        got, calls = self.run_it({"mine", "xterm", "konsole"})
+        self.assertIs(got, True)
+        (argv, kw), = calls
+        self.assertEqual(argv, ["/stand-in/mine", "-e", sys.executable, os.path.abspath(launcher.__file__),
+                                "--one arg"])
+        self.assertEqual(kw["env"], {"BNGEARTH_TERMINAL": "1"})
+        self.assertIs(kw["start_new_session"], True)
+
+    def test_a_start_that_fails_goes_on_the_desktops_own_first(self):
+        got, calls = self.run_it({"mine", "xterm", "konsole"}, failing={"mine", "konsole"})
+        self.assertIs(got, True)
+        self.assertEqual([argv[0] for argv, _ in calls], ["/stand-in/mine", "/stand-in/konsole", "/stand-in/xterm"])
+
+    def test_no_terminal_starts(self):
+        got, calls = self.run_it({"mine", "xterm"}, failing={"mine", "xterm"})
+        self.assertIs(got, False)
+        self.assertEqual(len(calls), 2)
+
+    def test_a_configured_terminal_not_on_path_is_left_out(self):
+        got, calls = self.run_it({"xterm"})
+        self.assertIs(got, True)
+        self.assertEqual([argv[0] for argv, _ in calls], ["/stand-in/xterm"])
+
+    def test_nothing_without_a_display_or_in_our_own_terminal(self):
+        for env in ({}, {"DISPLAY": ":0", "BNGEARTH_TERMINAL": "1"}):
+            with self.subTest(env=env):
+                self.assertEqual(self.run_it({"xterm"}, env=env), (False, []))
+
+
+class LauncherLogTest(unittest.TestCase):
+    def test_trim_keeps_the_end_of_a_log_over_an_odd_limit(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "launcher.log")
+            for limit, want in ((5, b"ab\xffcd"), (3, b"cd")):
+                with self.subTest(limit=limit):
+                    with open(path, "wb") as f:
+                        f.write(b"ab\xffcd")
+                    launcher._trim_log(path, limit)
+                    with open(path, "rb") as f:
+                        self.assertEqual(f.read(), want)
+            missing = os.path.join(d, "none.log")
+            launcher._trim_log(missing, 3)
+            self.assertFalse(os.path.exists(missing))
+
+    def test_tee_writes_stream_and_log(self):
+        stream, log = io.StringIO(), io.StringIO()
+        tee = launcher._LauncherTee(stream, log)
+        self.assertEqual(tee.write("hello"), 5)
+        tee.flush()
+        self.assertEqual((stream.getvalue(), log.getvalue()), ("hello", "hello"))
+        self.assertEqual(tee.getvalue(), "hello", "what the tee lacks is the stream's")
+        log.close()                                             # (a log that cannot be written)
+        self.assertEqual(tee.write("!"), 1)
+        self.assertEqual(stream.getvalue(), "hello!")
+
+    def test_tee_without_a_console(self):
+        log = io.StringIO()
+        tee = launcher._LauncherTee(None, log)
+        self.assertEqual(tee.write("abc"), 3)
+        tee.flush()
+        self.assertEqual(log.getvalue(), "abc")
+
+    def test_tee_log_appends_what_is_printed(self):
+        with tempfile.TemporaryDirectory() as d:
+            out, err = io.StringIO(), io.StringIO()
+            with mock.patch.object(sys, "stdout", out), mock.patch.object(sys, "stderr", err):
+                path = launcher.tee_log(d, windows=True)
+                self.assertIsNotNone(path)
+                log = sys.stdout._log
+                try:
+                    print("to out")
+                    print("to err", file=sys.stderr)
+                finally:
+                    log.close()
+                    sys.stderr._log.close()
+            self.assertEqual((out.getvalue(), err.getvalue()), ("to out\n", "to err\n"))
+            with open(path, encoding="utf-8") as f:
+                text = f.read()
+            self.assertIn("=====", text)
+            self.assertTrue(text.endswith("to out\nto err\n"), text)
+
+
 class ConsoleEcho(unittest.TestCase):
     def test_only_warnings_errors_tracebacks_and_connected(self):
         log = ["2026-10-17 07:04:50,488 INFO earthd: session 1 kept\n",

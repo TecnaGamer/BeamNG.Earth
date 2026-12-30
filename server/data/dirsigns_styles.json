@@ -101,6 +101,27 @@
       "plates_by_kind": {"freeway": {"e": [0, [0, 110, 60], [255, 255, 255], [255, 255, 255]]}},
       "networks": [{"network": "bg:motorway", "plate": "a"}, {"network": "bg:national", "ref": "^\\d{1,2}$", "plate": "n"},
                    {"network": "e-road", "plate": "e"}]
+    },
+    "SK": {
+      "verified": false,
+      "source": "Vyhláška MV SR č. 30/2020 Z. z.: green motorway boards (#007A3D) with white text/border for D routes (D1-D4); blue boards with white text/border for expressways/1st-class/2nd-class roads (R1-R8, 18, 61) and urban approaches. Route shields: red rectangle with white border/text for D and R routes; blue rectangle with white border/text for 1st/2nd-class numbered routes; green rectangle for E-roads. Live direction boards in SK also require rebuilding places_*.json.gz with SK included (tools/build_places.py).",
+      "board": {"freeway": {"bg": [0, 122, 61], "ink": [255, 255, 255], "trim": [255, 255, 255]},
+                "road":    {"bg": [0, 85, 165], "ink": [255, 255, 255], "trim": [255, 255, 255]},
+                "urban":   {"bg": [0, 85, 165], "ink": [255, 255, 255], "trim": [255, 255, 255]}},
+      "plates": {"d": [0, [196, 30, 36], [255, 255, 255], [255, 255, 255]],
+                 "r": [0, [196, 30, 36], [255, 255, 255], [255, 255, 255]],
+                 "i": [0, [0, 85, 165], [255, 255, 255], [255, 255, 255]],
+                 "ii": [0, [0, 85, 165], [255, 255, 255], [255, 255, 255]],
+                 "e": [0, [0, 128, 64], [255, 255, 255], [255, 255, 255]]},
+      "networks": [
+        {"network": "sk:motorway", "plate": "d"},
+        {"network": "sk:expressway", "plate": "r"},
+        {"network": "sk:national", "ref": "^D\\d", "plate": "d"},
+        {"network": "sk:national", "ref": "^R\\d", "plate": "r"},
+        {"network": "sk:national", "ref": "^\\d{1,2}$", "plate": "i"},
+        {"network": "sk:national", "plate": "ii"},
+        {"network": "sk:regional", "plate": "ii"},
+        {"network": "e-road", "plate": "e"}]
     }
   }
 }

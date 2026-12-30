@@ -23,6 +23,21 @@ class DesktopTest(unittest.TestCase):
             self.assertIs(launcher.own_window(), False)
             desktop.desktop_console_count.assert_called_once_with()
 
+    def test_own_window_by_the_console_count(self):
+        desktop = mock.Mock()
+        with mock.patch.object(launcher, "_desktop_kernel", return_value=desktop), \
+                mock.patch.dict(os.environ, BNGEARTH_TERMINAL=""):
+            with mock.patch.object(launcher, "IS_WIN", True):
+                for count, own in ((1, True), (2, True), (3, False), (None, False)):
+                    desktop.desktop_console_count.return_value = count
+                    self.assertIs(launcher.own_window(), own, count)
+                desktop.desktop_console_count.side_effect = OSError("no console")
+                self.assertIs(launcher.own_window(), False)
+            desktop.reset_mock()
+            with mock.patch.object(launcher, "IS_WIN", False):
+                self.assertIs(launcher.own_window(), False)
+            desktop.desktop_console_count.assert_not_called()
+
     def test_a_module_without_the_desktop_part_is_named_at_the_start(self):
         """An older module: the start check says so, and the error path's own_window does not raise over it."""
         import apppaths

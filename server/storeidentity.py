@@ -224,3 +224,29 @@ def variant_for(identity, center, *, site_key=None):
     site = f"{site_key or identity.key}/{float(center[0]):.5f}/{float(center[1]):.5f}"
     # Rendezvous hashing keeps previous choices wherever an added variant does not win.
     return max(variants, key=lambda form: hashlib.sha256(f"{site}/{form}".encode()).digest())
+
+
+# The shops of a town street (buildings.shop_sign: New Zealand's verandahs and boards, PR #1883): which of the
+# catalogue's businesses stand on one, and which fill a building of their own, by its class in the map (None: any).
+STREET_STYLES = {"cafe", "corner_shop", "counter", "dessert_stand", "electronics", "fashion", "outfitter", "pizzeria",
+                 "sandwich_shop", "shopfront", "value_store"}
+OWN_BUILDING_STYLES = {
+    "supermarket": {"market"},
+    "restaurant": {"counter", "diner", "dining_room", "pizzeria", "roadhouse"},
+    None: {"department_store", "electronics", "hardware", "large_retail", "showroom", "value_store", "warehouse"},
+}
+
+
+@lru_cache(maxsize=1)
+def _made_up():
+    """The catalogue's identities, each once, in the order of their keys."""
+    return tuple(sorted(set(SOURCES.values()), key=lambda identity: identity.key))
+
+
+@lru_cache(maxsize=4096)
+def street_shops(site, styles):
+    """The made-up businesses of styles (a frozenset) in site's own order: the shops along one wall take them from the
+    first on, so no two of a wall are the same. No mapped name is asked for. Rendezvous hashing, as variant_for: an
+    identity added to the catalogue moves only the shops it wins."""
+    rank = lambda identity: hashlib.sha256(f"{site}/{identity.key}".encode()).digest()
+    return tuple(sorted((i for i in _made_up() if i.style in styles), key=rank, reverse=True))

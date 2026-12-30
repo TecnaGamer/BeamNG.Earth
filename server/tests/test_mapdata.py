@@ -614,6 +614,25 @@ class StacTest(Sources, SmallBlocks, unittest.TestCase):
         self.assertFalse(overture.intersects([0, 0, 1, 1], (1.0001, 0, 2, 2)))
 
 
+class DuckdbVersionTest(unittest.TestCase):
+    def test_the_installed_duckdb_is_one_requirements_txt_allows(self):
+        """A machine with a newer DuckDB fails here by name, not with an SQL error somewhere (2026-12-30: a system
+        update brought 2.0.1, which refuses the arrow lambdas of overture.py; the app ships what the file allows)."""
+        try:
+            import duckdb
+        except ImportError:
+            self.skipTest("duckdb is not installed")
+        import re
+        here = os.path.dirname(os.path.abspath(__file__))
+        with open(os.path.join(here, "..", "requirements.txt"), encoding="utf-8") as f:
+            low, high = re.search(r"^duckdb>=([\d.]+),<([\d.]+)", f.read(), re.M).groups()
+
+        def key(v):
+            return tuple(int(n) for n in re.findall(r"\d+", v)[:2] + ["0"])[:2]
+        self.assertTrue(key(low) <= key(duckdb.__version__) < key(high),
+                        f"duckdb {duckdb.__version__} is installed, server/requirements.txt allows >={low},<{high}")
+
+
 @needs_duckdb
 class OvertureTest(Sources, SmallBlocks, unittest.TestCase):
     def test_roads(self):
