@@ -11,4 +11,5 @@ pub mod rebase;
 pub mod server_flags;
 pub mod staging;
 pub mod startup;
+pub mod sign_layout;
 pub mod terrain;
