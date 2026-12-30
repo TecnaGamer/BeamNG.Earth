@@ -295,13 +295,16 @@ def offered(entry, rels):
 def _installer():
     import fast
     fast.require(734, "add-on downloads")
-    fast.require_abi("ADDON_INSTALL_ABI", 1, "add-on downloads")
+    fast.require_abi("ADDON_INSTALL_ABI", 2, "add-on downloads")
     return fast._ef
 
 
 def sha256_file(path):
+    h = hashlib.sha256()
     with open(path, "rb") as f:
-        return _installer().addon_sha256(f)
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
 
 
 def mod_name(file):
@@ -580,7 +583,12 @@ class Addons:
         "offer", the file's SHA-256 (the download is checked against it too, _fetch). A release published since then,
         or a file replaced under the same version, is not installed: the page shows the new one first (PR #1484).
         None: a caller that names no offer (add-ons made before the offer was part of the call), the release found now."""
-        _installer().addon_approved(best, offer, OfferError)
+        native = _installer()
+        if offer is None:
+            return
+        digest = best["asset"]["sha256"]
+        if not isinstance(offer, str) or not offer.isascii() or not native.addon_approved(offer, digest):
+            raise OfferError()
 
     def stage(self, aid, consent=False, mp=False, progress=None, offer=None):
         """Download the release the page offers for add-on aid (offer: the card's, as the player approved it) into the
@@ -651,8 +659,22 @@ class Addons:
 
     def _fetch(self, a, dest, progress):
         """The release's file to dest, checked against its SHA-256 (GitHub's digest, or a local file's own hash)."""
-        import shutil
-        _installer().addon_fetch(a, dest, progress, self._download, shutil.copyfile, sys.modules[__name__])
+        native = _installer()
+        if a.get("path"):
+            import shutil
+            try:
+                shutil.copyfile(a["path"], dest)
+            except OSError as err:
+                _remove(dest)
+                raise AddonError(f"could not copy the local file ({err})") from err
+        else:
+            self._download(a["url"], dest, a["size"], progress)
+        # Reject a wrong length before re-opening the destination for hashing.
+        size = a["size"]
+        if ((size and not native.addon_size_matches(size, os.path.getsize(dest)))
+                or not native.addon_approved(sha256_file(dest), a["sha256"])):
+            _remove(dest)
+            raise AddonError("the file did not match its checksum (deleted)")
 
     # --- companions (a program beside the game: addonrun.Runner) ---
     def _file_sha(self, aid):
@@ -1102,16 +1124,34 @@ class Addons:
         return False
 
     def _download(self, url, dest, size, progress):
-        _installer().addon_download(self._receive, url, dest, size, progress, AddonError, _remove)
-
-    def _receive(self, url, dest, size, progress):
         native = _installer()
-        with self.net.session(url, kind="demand", lane=LANE) as s:
-            req = urllib.request.Request(url, headers=s.headers)
-            with _urlopen(req) as resp:
-                native.addon_accept(resp, s, AddonError)
-                with open(dest, "wb") as f:
-                    native.addon_transfer(resp, s, f, size, progress, sys.modules[__name__])
+        try:
+            with self.net.session(url, kind="demand", lane=LANE) as s:
+                req = urllib.request.Request(url, headers=s.headers)
+                with _urlopen(req) as resp:
+                    if not native.addon_secure(resp.geturl()):
+                        raise AddonError("the download was redirected off https")
+                    s.status = resp.status
+                    done = 0
+                    with open(dest, "wb") as f:
+                        while True:
+                            chunk = resp.read(CHUNK)
+                            if not chunk:
+                                break
+                            length = len(chunk)
+                            if not native.addon_chunk_fits(done, length, DL_MAX):
+                                raise AddonError("the file is too large")
+                            done += length
+                            f.write(chunk)
+                            s.nbytes = done
+                            if progress:
+                                progress(done, size)
+        except (netfetch.FetchError, OSError) as e:
+            _remove(dest)
+            raise AddonError(f"the download failed ({e})") from e
+        except AddonError:
+            _remove(dest)
+            raise
 
     def applied(self, aid, op, ok, error=""):
         """The mod's answer after it handed the file to the game's mod manager (or enabled / disabled / removed the
