@@ -395,6 +395,17 @@ pub(crate) fn run(options: &Options, parsed: &earth_world::server_flags::Parsed)
         shutdown: Shutdown::install()?,
         port,
     };
+    // Process an explicit player request once, after validating the
+    // session. Never forward it or grant again on a server restart.
+    if let Some(message) = super::grant::apply(
+        options.allow_addon.as_deref(),
+        &app,
+        std::process::id(),
+        super::platform::local_date,
+    ) {
+        // Stdout is the supervisor's ready line.
+        let _ = writeln!(io::stderr().lock(), "{message}");
+    }
     let logs = app.join("logs");
     fs::create_dir_all(&logs)?;
     // Two manual launches must not rotate the same live server log.

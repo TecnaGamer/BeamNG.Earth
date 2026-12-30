@@ -8,6 +8,7 @@ mod embedded;
 mod files;
 #[cfg(feature = "weather-http")]
 mod forecast;
+mod grant;
 mod layout;
 pub(super) mod manual;
 mod platform;
