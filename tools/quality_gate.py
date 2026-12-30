@@ -70,6 +70,8 @@ def main():
          "--timeout", str(args.timeout), "--logs", "build/quality-tests"],
         [sys.executable, "tools/run_lua_tests.py"],
         [sys.executable, "tools/native_server_gate.py"],
+        [sys.executable, "tools/native_drift.py"],
+        [sys.executable, "tools/native_compare.py"],
         [sys.executable, "-m", "unittest", "tools.test_build_offline"],
         ["node", "--test", "mod/tests/test_mapmath.mjs", "server/tests/test_mapmath.mjs", "mod/tests/test_ui_lifecycle.mjs",
          "mod/tests/test_restart_box.mjs", "mod/tests/test_mainmenu_tile.mjs", "mod/tests/test_mapstops.mjs", "mod/tests/test_airconsent.mjs", "mod/tests/test_i18n.mjs", "mod/tests/test_autodrive_speed.mjs",

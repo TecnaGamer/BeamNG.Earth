@@ -418,8 +418,7 @@ mod tests {
         };
         let mut odd = 0;
         for _ in 0..20000 {
-            // (a run of one point is not kept)
-            let n = 2 + rnd(8);
+            let n = 1 + rnd(9);
             let at = rnd(60);
             let pts: Vec<_> = (0..n).map(|_| (at + rnd(20), rnd(12))).collect();
             let run = Run::new(0, 0, n as u32, &pts);
