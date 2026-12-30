@@ -11,6 +11,8 @@ pub mod resident;
 pub mod roads;
 pub mod slope;
 pub mod surface;
+#[path = "../../earthfast/src/farpvs/prepare/core.rs"]
+pub mod visibility;
 pub mod zoom;
 
 #[derive(Clone, Copy)]
