@@ -7260,7 +7260,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(underdeck::bank_top, m)?)?;
     m.add_function(wrap_pyfunction!(underdeck::bank_top_of, m)?)?;
     m.add_function(wrap_pyfunction!(bridgepiers::open_road, m)?)?;
-    m.add("BRIDGE_ENDS_ABI", 2)?;    // (bank_top_of: grading._bridge_ends; open_road: roads._open_tunnels)
+    m.add("BRIDGE_ENDS_ABI", 3)?;    // (bank_top_of, 3: bridge_forks, bridge_span_beside: grading._bridge_ends; open_road: roads._open_tunnels)
     m.add("RAIL_DECKS_ABI", 1)?;     // (rail_seam_couple_decks, rail_deck_rooms: railways.decks_native)
     m.add_function(wrap_pyfunction!(girders::girder_tops, m)?)?;
     m.add_function(wrap_pyfunction!(surveyage::survey_older, m)?)?;
@@ -7333,6 +7333,8 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(planends::plan_ends_near, m)?)?;
     m.add_function(wrap_pyfunction!(planends::plan_bridges_joined, m)?)?;
     m.add_function(wrap_pyfunction!(planends::plan_bridge_chain, m)?)?;
+    m.add_function(wrap_pyfunction!(planends::bridge_forks, m)?)?;
+    m.add_function(wrap_pyfunction!(planends::bridge_span_beside, m)?)?;
     m.add_function(wrap_pyfunction!(wallsindex::walls_index, m)?)?;
     m.add_function(wrap_pyfunction!(roadwalls::road_near_cells, m)?)?;
     m.add_function(wrap_pyfunction!(roadwalls::road_walls, m)?)?;
@@ -7595,6 +7597,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // and a rail / walkway bridge's piers kept off every road and footway under it
     // (bridgepiers: roads.pier_sites; a pier clear of the widths of the roads and the decks under its bridge)
     m.add_function(wrap_pyfunction!(bridgepiers::bridge_pier_arcs, m)?)?;
+    m.add_function(wrap_pyfunction!(bridgepiers::bridge_pier_columns, m)?)?;
     m.add_function(wrap_pyfunction!(bridgepiers::deck_truss_depths, m)?)?;
     m.add("BRIDGE_SUPPORTS_ABI", bridgepiers::SUPPORTS_ABI)?;    // (the next three; bridgetypes.supports_api)
     m.add_function(wrap_pyfunction!(bridgepiers::lines_near_box, m)?)?;

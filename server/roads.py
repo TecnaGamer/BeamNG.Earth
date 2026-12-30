@@ -9723,6 +9723,15 @@ PIER_ROOF_M = 3.0       # a mapped tunnel is open to the sky where the ground ov
 PIER_MOUTH_M = 100.0    # m from a tunnel's one known mouth its road's height is taken for the mouth's
 NODE_JOIN_M = 0.75      # m between the ends of two roads that meet there
 PIER_MOUTH_OUT_M = 10.0     # m out along its road from a mouth the road's height is read (clear of the portal)
+PIER_LONG_M = 60.0      # where walls and bents leave a longer span than this, columns are tried (earthfast column_stands):
+PIER_LANE_HALF_M = 4.0  # ... off any road as if it were this half width at least: a turning lane 3.1 m wide is drawn up to
+                        # 7.7 m at its junction (a column stood in the lane between two of them)
+PIER_COLUMN_IN_M = 1.5  # ... each at least this far inside the deck's edge
+PIER_LONE = 0.25        # ... one alone at most this share of the deck's width off its line, else two astride it ...
+PIER_ASTRIDE_M = 5.0    # ... at least this far apart
+PIER_SKEW = 2.0         # m along the deck that a metre off its line is worth
+PIER_BEAM_CLEAR_M = 5.0     # a crossbeam under the girders only this far over the ground and the decks under it (else it
+                        # lies within the girders' depth)
 PIER_CHANNEL_CLEAR = 15.0   # no pier in water whose run wants this much clearance (water_clear): a ship channel
 PIER_IN_WATER_M = 8.0   # m a pier in water reaches under its surface
 
@@ -9738,22 +9747,33 @@ def pier_foot(width):
 
 
 def _pier_arcs(s, xy, z, width, n, span, road_lines, road_half, decks):
-    """[[arc, ...] per nominal pier 1 .. n - 1]: where each may stand, the best first (pier_sites). A site is tried at
-    most PIER_MOVE * span from its nominal pier and always on the deck, so only what comes within its foot (and its own
-    clear distance) of the deck's box can bar one: pier_obstacles leaves out the rest."""
+    """([[arc, ...] per nominal pier 1 .. n - 1]: where each may stand, the best first (pier_sites), and
+    columns(arcs, reach): per arc the places for slender columns within reach of it [(arc, offsets, top of the deck
+    under)]). A site is tried at most PIER_MOVE * span from its nominal pier and always on the deck, so only what comes
+    within its foot (and its own clear distance) of the deck's box can bar one: pier_obstacles leaves out the rest."""
     import bridgetypes
     ef = bridgetypes.supports_api("pier_obstacles")
     half = road_half if road_half is not None else [None] * len(road_lines)
-    lines = [(np.asarray(ln, np.float64)[:, :2], PIER_ROAD_M if h is None else float(h) + PIER_SIDE_M, None)
-             for ln, h in zip(road_lines, half)]
-    lines += [(np.asarray(dxy, np.float64)[:, :2], float(h) + PIER_SIDE_M, np.asarray(dz, np.float64))
-              for dxy, dz, h in decks]
+    dks = [(np.asarray(dxy, np.float64)[:, :2], float(h) + PIER_SIDE_M, np.asarray(dz, np.float64))
+           for dxy, dz, h in decks]
+
+    def lines(least):
+        return [(np.asarray(ln, np.float64)[:, :2], PIER_ROAD_M if h is None else max(float(h), least) + PIER_SIDE_M,
+                 None) for ln, h in zip(road_lines, half)] + dks
     wall, columns = pier_foot(width)
     at = np.ascontiguousarray(xy[:, :2])
-    reach = PIER_MOVE * span + PIER_MOVE_STEP_M + max([wall] + [abs(o) for o in columns]) + 1.0
-    near = ef.pier_obstacles(lines, tuple(at.min(0).tolist()), tuple(at.max(0).tolist()), reach)
-    return ef.bridge_pier_arcs(s, at, np.asarray(z, np.float64), wall, columns, *near, n, PIER_MOVE * span, 0.5 * span,
-                               PIER_MOVE_STEP_M, PIER_DECK_OVER_M)
+    reach_ = PIER_MOVE * span + PIER_MOVE_STEP_M + max([width / 2.0, wall] + [abs(o) for o in columns]) + 1.0
+    box = tuple(at.min(0).tolist()), tuple(at.max(0).tolist())
+    near = ef.pier_obstacles(lines(0.0), *box, reach_)
+    zt = np.asarray(z, np.float64)
+
+    def slender(arcs, reach):
+        slim = ef.pier_obstacles(lines(PIER_LANE_HALF_M), *box, reach_)
+        return ef.bridge_pier_columns(s, at, zt, (float(width), PIER_COLUMN_IN_M, PIER_LONE, PIER_ASTRIDE_M, PIER_SKEW),
+                                      *slim, arcs, reach, 0.5 * span, PIER_MOVE_STEP_M, PIER_DECK_OVER_M)
+
+    return (ef.bridge_pier_arcs(s, at, zt, wall, columns, *near, n, PIER_MOVE * span, 0.5 * span, PIER_MOVE_STEP_M,
+                                PIER_DECK_OVER_M), slender)
 
 
 def _on_line(s, xy, sc):
@@ -9785,7 +9805,9 @@ def pier_sites(xy, z, width, ground_fn, road_lines=(), wet_fn=None, depth=None, 
     (ux, uy) along the deck, z_top under its girders (roadmesh.DECK_DEPTH + GIRDER_D), z_bottom in the ground (or
     PIER_IN_WATER_M under water); evenly spaced inside the part (its ends are abutments or joints) at PIER_SPAN_M,
     longer under a higher deck; none where the deck is within PIER_MIN_CLEAR of the ground, moved along up to PIER_MOVE
-    of a span off what is under it or left out; none in a ship channel. Under it: the roads and tracks road_lines, each
+    of a span off what is under it or left out; none in a ship channel. Where that leaves a span over PIER_LONG_M, one
+    or two columns in a median or a gore, a tuple with (None, their offsets across the deck, whether a crossbeam under
+    the girders has room) after it. Under it: the roads and tracks road_lines, each
     with its half width in road_half (None: not known), and the bridges' decks [(xy, top z, half width)], those that lie
     lower (GitHub #1744: piers in a motorway's outer lanes, and through the lower decks of a stack). The official maps'
     bridges stand on piers (Italy's tapered walls, East Coast's) where ours floated (the user, 2026-10-17: "Bridges
@@ -9803,18 +9825,27 @@ def pier_sites(xy, z, width, ground_fn, road_lines=(), wet_fn=None, depth=None, 
     if n < 2:
         return []
     under = DECK_FULL_DEPTH if depth is None else float(depth)
-    wet_runs = None
-    if wet_fn is not None:
-        w = np.asarray(wet_fn(xy), bool)
-        wet_runs = (w, s)
-    out, last = [], -np.inf
-    sites = _pier_arcs(s, xy, z, width, n, span, road_lines, road_half, decks)
+    wet = np.asarray(wet_fn(xy), bool) if wet_fn is not None else None
+
+    def bottom(sc, g):
+        """The z of a pier's foot at arc sc on ground g; None: in a ship channel."""
+        k = int(np.argmin(np.abs(s - sc))) if wet is not None else 0
+        if wet is None or not wet[k]:
+            return g - roadmesh.FOOTING_M
+        a = b = k
+        while a > 0 and wet[a - 1]:
+            a -= 1
+        while b + 1 < len(wet) and wet[b + 1]:
+            b += 1
+        return None if water_clear(s[b] - s[a]) >= PIER_CHANNEL_CLEAR and a < k < b else g - PIER_IN_WATER_M
+
+    out, last = [], -np.inf                     # [(arc, pier)]
+    sites, slender = _pier_arcs(s, xy, z, width, n, span, road_lines, road_half, decks)
     # (the ground under each nominal pier's best place asked at once: most stand there; another place its own)
     best = [arcs[0] for arcs in sites if len(arcs)]
     at_best = dict(zip(best, np.asarray(ground_fn(np.array([_on_line(s, xy, sc)[0] for sc in best])),
                                         np.float64).tolist())) if best else {}
     for arcs in sites:
-        placed = None
         for sc in arcs:
             if sc - last < PIER_APART * span:
                 continue
@@ -9825,26 +9856,50 @@ def pier_sites(xy, z, width, ground_fn, road_lines=(), wet_fn=None, depth=None, 
                 g = float(ground_fn(p[None])[0])
             if zt - g < PIER_MIN_CLEAR:
                 continue
-            zb = g - roadmesh.FOOTING_M
-            if wet_runs is not None:
-                w, ss = wet_runs
-                k = int(np.argmin(np.abs(ss - sc)))
-                if w[k]:
-                    a = k
-                    while a > 0 and w[a - 1]:
-                        a -= 1
-                    b = k
-                    while b + 1 < len(w) and w[b + 1]:
-                        b += 1
-                    if water_clear(ss[b] - ss[a]) >= PIER_CHANNEL_CLEAR and a < k < b:
-                        continue
-                    zb = g - PIER_IN_WATER_M
-            placed = (float(p[0]), float(p[1]), float(t[0]), float(t[1]), zt, zb, float(width))
-            break
-        if placed is not None:
-            out.append(placed)
+            zb = bottom(sc, g)
+            if zb is None:
+                continue
+            out.append((sc, (float(p[0]), float(p[1]), float(t[0]), float(t[1]), zt, zb, float(width))))
             last = sc
-    return out
+            break
+
+    def stand(sc, offs, lower):
+        """The columns at arc sc, offs across the deck, as one pier; None: no height or a ship channel."""
+        p, t = _on_line(s, xy, sc)
+        zt = float(dnp.interp(sc, s, z)) - under
+        h = width / 2.0
+        across = [*offs, *np.linspace(-h, h, 2 * int(np.ceil(h / 2.0)) + 1).tolist()]
+        g = np.asarray(ground_fn(p + np.array([-t[1], t[0]]) * np.array(across)[:, None]), np.float64)
+        feet = g[:len(offs)]
+        if zt - float(feet.max()) < PIER_MIN_CLEAR:
+            return None
+        zb = bottom(sc, float(feet.min()))
+        if zb is None:
+            return None
+        beam = zt - roadmesh.PIER_CAP_H - max(float(g.max()), lower) >= PIER_BEAM_CLEAR_M
+        return (float(p[0]), float(p[1]), float(t[0]), float(t[1]), zt, zb, float(width), None, tuple(offs), beam)
+
+    fresh = True
+    while fresh:                                # (what one round's evenly spaced places leave too long, asked again)
+        fresh = []
+        stops = [0.0, *sorted(sc for sc, _q in out), L]
+        for a, b in zip(stops, stops[1:]):
+            if b - a <= PIER_LONG_M:
+                continue
+            k = max(int(round((b - a) / span)), 2)
+            last = a if a > 0.0 else -np.inf
+            # (between them the whole gap is searched: the middle of a gap of two spans may be a motorway's)
+            for places in slender([a + (b - a) * i / k for i in range(1, k)], 0.5 * (b - a) / (k - 1)):
+                for sc, offs, lower in places:
+                    if sc - last < PIER_APART * span or (b < L and b - sc < PIER_APART * span):
+                        continue
+                    q = stand(sc, offs, lower)
+                    if q is not None:
+                        fresh.append((sc, q))
+                        last = sc
+                        break
+        out += fresh
+    return [q for _sc, q in sorted(out, key=lambda v: v[0])]
 
 
 OBS_BLEND_DG = 0.04     # a measured deck eased onto its joints' heights changes its grade by at most this (BridgeProfiles)
@@ -10024,7 +10079,7 @@ class BridgeProfiles:
 
     def _load(self, key, pool, ground):
         """Cell key's bridge parts into pool and its ground roads into ground (as the chain solves gather them)."""
-        parts, roads_ = self._cell_entries(key)
+        parts, roads_, *drawn = self._cell_entries(key)
         for k, v in parts:
             # a part in several cells can come clipped differently: the longest (the same part whichever
             # cell a process loads first: the terrain and the road tiles took different ones, 2026-10-17)
@@ -10038,6 +10093,8 @@ class BridgeProfiles:
             # (with the cell's ground roads, so a chain reads the limits of exactly the cells it loaded, whichever
             # other cells this process's threads had loaded before: _limits_near)
             ground[("lim", str(key))] = self._cell_limits(key)
+        if self.READS_LIMITS:
+            ground[("drawn", str(key))] = drawn[0] if drawn else ({}, {})      # (_roads_under: as the limits)
 
     def _cell_limits(self, key):
         """[(xy (k, 2) ENU, m)]: the height limits (height_limit_lines) of cell key's roads, made once per cell. Kept
@@ -10078,7 +10135,8 @@ class BridgeProfiles:
         return [(xy, h) for xy, h in lims if (xy.max(0) >= lo).all() and (xy.min(0) <= hi).all()]
 
     def _cell_entries(self, key):
-        """([((fid, j), (spec, deck line, lon, level, ring points))], [((fid, "g"), [ground lines])]) of cell key, made
+        """([((fid, j), (spec, deck line, lon, level, ring points))], [((fid, "g"), [ground lines])], ({(fid, "g"): half
+        width}, {(fid, "g"): [its lines as drawn], where not the map's})) of cell key, made
         once (every chain solved gathered its cells again: each a loop over all their roads, 2026-10-25). Not to be
         changed by the caller. Kept only when made complete: the read and the entries made from it run in a revisit
         scope of their own, and any fault there (this thread's, the pool workers' it took, the process's, a spec rule's
@@ -10091,7 +10149,7 @@ class BridgeProfiles:
         if got is not None:
             return got
         import lanesections
-        parts, roads_ = [], []
+        parts, roads_, halves, drawn = [], [], {}, {}
         # (the read AND everything made from it in a revisit scope of its own: the pool workers' faults it took,
         # a spec rule's lookup that fell back (germanroads.adjust_specs in specs_of / road_specs) count too)
         with revisit.scope() as read:
@@ -10145,6 +10203,10 @@ class BridgeProfiles:
                         roads_.append(((fid, "g"), lines))
                         self.__dict__.setdefault("_gcls", {})[(fid, "g")] = rs[i].cls     # (LEVEL_SPACING)
                         self.__dict__.setdefault("_ghw", {})[(fid, "g")] = rs[i].width / 2  # (roadshape's skew)
+                        halves[(fid, "g")] = max(rs[i].width / 2, halves.get((fid, "g"), 0.0))
+                        if placed is not None and placed[i]:
+                            drawn.setdefault((fid, "g"), []).extend(
+                                mapgeom.enu_rings(feats, self.frame, ground_parts(feats, i)))
                     elif _rail_drawn(feats, i):
                         # a railway on the ground: the decks over it keep their headroom too (GitHub #324: a road bridge
                         # lay on the tracks; only roads under a deck were counted)
@@ -10155,7 +10217,7 @@ class BridgeProfiles:
                                 lines += mapgeom.enu_rings(feats, self.frame, rings)
                         if lines:
                             roads_.append(((fid, "r"), lines))
-            got = (parts, roads_)
+            got = (parts, roads_, (halves, drawn))
         if not read.complete:
             return got
         with self.lock:
@@ -11407,14 +11469,28 @@ class BridgeProfiles:
             for k in mine:
                 of[k] = ck
 
+    def _roads_under(self, ground):
+        """[(line, half width or None)]: a chain's ground roads and railways as its piers keep off them. A road's half
+        width: the widest its cells give it (measured per cell: one motorway's 9.8, 10.8 and 13.4 m;
+        the last cell read gave it, so where a pier stood hung on the order the cells were read in). Its line: where it
+        is drawn, not the map's, for a lane section moved to its placement (on one expressway 5.4 m
+        beside the line the decks read)."""
+        hw, drawn = {}, {}
+        for c in sorted(k for k in ground if k[0] == "drawn"):
+            halves, lines = ground[c]
+            for gk, h in halves.items():
+                hw[gk] = max(h, hw.get(gk, 0.0))
+            for gk, v in lines.items():
+                drawn[gk] = drawn.get(gk, []) + v
+        return [(ln, hw.get(gk)) for gk, v in ground.items() if gk[1] in ("g", "r") for ln in drawn.get(gk, v)]
+
     def _precommit(self, k, part, ground=None, decks=()):
         """Before part k (spec, xy, z, lon) is published, outside the lock: what its commit reads (its piers:
         pier_sites samples the ground under them; TunnelProfiles: nothing). Handed to _commit."""
         spec, xy, z, _lon = part
         # (its ground roads and railways: the chain's ground also holds its cells' height limits, ("lim", cell), which
         # are no lines: pier_sites raised on them and the bridge lost every pier, the Bowker Overpass 2026-11-14)
-        hw = self.__dict__.get("_ghw", {})
-        under = [(ln, hw.get(gk)) for gk, v in (ground or {}).items() if gk[1] in ("g", "r") for ln in v]
+        under = BridgeProfiles._roads_under(self, ground or {})
         try:
             under += self._open_tunnels(xy)
         except fast.NativeMissing:          # (an older module: refused, never piers in the tunnel's lanes)
@@ -11536,7 +11612,7 @@ class BridgeProfiles:
                                                                     # its bed lower than its mouths: not open)
                 floor = [math.nan if m is None else float(self._ground(m[None])[0]) for m in mouths]
                 import fast
-                fast.require_abi("BRIDGE_ENDS_ABI", 2, "open_road")
+                fast.require_abi("BRIDGE_ENDS_ABI", 3, "open_road")
                 for a, b in fast._ef.open_road(pts, z, floor[0], floor[1], PIER_ROOF_M, PIER_MOUTH_M):
                     out.append((pts[a:b + 1], half))
         return out

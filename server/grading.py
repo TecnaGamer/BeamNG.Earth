@@ -506,6 +506,10 @@ APPROACH_SKIP = ("motorway", "trunk")   # never raised (their links are: _never_
 # approach is raised along the whole road behind the abutment (_freeway_ramps), its links brought up to it
 # (ramp_envelope's lifted). A freeway's overpass is left as before (the road under dips). BNE_FREEWAY_LONG_LIFT=off:
 # never raised.
+# ... and where a freeway's short overpass forks (a slip road's deck leaves it): its parts are no single span, so the road
+# under it does not dip either (_lower_underpasses). A motorway over a trunk road, on flat
+# elevation data with no laser survey: 1.5 to 2.9 m of room; digging the trunk road down instead took 7 to 8 m and
+# made a wall of its slip road
 FREEWAY_LONG_LIFT = os.environ.get("BNE_FREEWAY_LONG_LIFT", "on") != "off"
 FREEWAY_LONG_DECK_M = 400.0  # m of deck (its part and the parts joined to it) over which a freeway's abutment may rise:
                              # a viaduct. Not a single long span: Storrow Drive's 155-165 m decks at the Bowker Overpass
@@ -843,6 +847,7 @@ UNDER_CHAIN_MAX_M = UNDER_MAX_BRIDGE_M   # m: such a chain spans this at most (O
                             # deep, ran into the trunk's next structure as a 3 m step in 12 m; left as it was)
 UNDER_STUB_M = 2 * APPROACH_MIN_CROSS_M     # m: a part this short (the carriageways' fork a deck ends on, 3 m stubs on the
                                             # M1's) joined to a span leaves it a single span
+FORK_BESIDE_M = 40.0        # m: a bridge's other carriageway this near crosses the same roads, dug out for either (_none_dips)
 UNDER_RUN_MIN_M = 2.0
 ABUT_UNDER_GRADE = 0.08     # past a road's abutment end, over the deck, its ground falls at this grade (grade_points)
 ABUT_NEAR_M = 14.0          # m from the bridge end the road is checked ...
@@ -7705,8 +7710,9 @@ class _Planner:
     @_marked("_freeway_ramp_memo", lambda self, ap, cls: ap.tobytes())
     def _freeway_ramp(self, ap, cls):
         """FREEWAY_LONG_LIFT: (arc lengths, m to add along it) of the landing with approach line ap (its deck's end first)
-        where its deck chain is a viaduct (_deck_chain_m over FREEWAY_LONG_DECK_M: no road under it dips) crossing a
-        road near the end (_crossed_near_end, FREEWAY_CROSS_NEAR_M), and its abutment one the clearance asks to raise
+        where its deck chain is a viaduct (_deck_chain over FREEWAY_LONG_DECK_M: no road under it dips) crossing a
+        road near the end (_crossed_near_end, FREEWAY_CROSS_NEAR_M), or an overpass that forks (_none_dips: no road
+        under it dips either), and its abutment one the clearance asks to raise
         (_end_lift: not over water, nor a measured or solved deck, which keep their own rules): one cosine ramp from the
         lift at the deck's end along the whole approach, whichever plans its pieces are (the A1's at Pitesti: a 42 m and
         a 7 m piece between the junction and each abutment), the same in every cell; else None. No caps: the freeway's
@@ -7720,8 +7726,9 @@ class _Planner:
 
     def _freeway_ramp_calc(self, ap, cls):
         end = ap[0]
-        span = self._deck_chain_m(end, FREEWAY_LONG_DECK_M)
-        if span <= FREEWAY_LONG_DECK_M or not self._crossed_near_end(end, FREEWAY_CROSS_NEAR_M):
+        span, parts = self._deck_chain(end, FREEWAY_LONG_DECK_M)
+        if not (span <= UNDER_MAX_BRIDGE_M and self._none_dips(parts)) and \
+                (span <= FREEWAY_LONG_DECK_M or not self._crossed_near_end(end, FREEWAY_CROSS_NEAR_M)):
             return None
         got = self._end_lift(end)
         if got is None or got[3] or (len(got) > 4 and got[4] is not None) or (len(got) > 5 and got[5]):
@@ -7829,8 +7836,8 @@ class _Planner:
                     return True
         return False
 
-    def _deck_chain_m(self, xy, cap):
-        """m of deck from the bridge end at xy (within APPROACH_TOUCH_M, its home cell's nearest): its part and the
+    def _deck_chain(self, xy, cap):
+        """(m of deck, its parts) from the bridge end at xy (within APPROACH_TOUCH_M, its home cell's nearest): its part and the
         parts joined to it (bridge_chain), read from the cells within cap m of the part; once over cap, that much and no
         more is said (a chain going on past those cells is longer still). 0 for no deck end there. A pure function of
         the map round the deck (FREEWAY_LONG_LIFT, GitHub #1496)."""
@@ -7838,28 +7845,44 @@ class _Planner:
         home = mapcells.cell_of(float(la[0]), float(lo[0]))
         hc = self._cell_enu(home, ground=False)
         if not len(hc["ends"]):
-            return 0.0
+            return 0.0, []
         d = dnp.hypot(hc["ends"][:, 0] - float(xy[0]), hc["ends"][:, 1] - float(xy[1]))
         k = int(np.argmin(d))
         if float(d[k]) > APPROACH_TOUCH_M:
-            return 0.0
+            return 0.0, []
         bridge = np.asarray(hc["bridges"][hc["end_of"][k]], np.float64)[:, :2]
         total = float(dnp.hypot(*np.diff(bridge, axis=0).T).sum())
+        parts = [bridge]
         if total > cap:
-            return total
+            return total, parts
         lam, lom, _ = self.frame.enu_to_geodetic(bridge[:, 0], bridge[:, 1], 0.0)
         pad = (cap + 10.0) / 111320.0
         padlon = pad / max(0.05, dmath.cos(math.radians(float(np.mean(lam)))))
         keys = sorted(set(mapcells.cells_for_points(lam, lom, pad, padlon)) | {home}, key=str)
-        bridges, seen = [], set()
+        bridges = [b for b, _never in self._bridges_of(keys)]
+        for b in bridge_chain(bridge, bridges):
+            ends = bridge[[0, -1]]
+            if float(min(np.abs(b[[0, -1]] - ends).max(), np.abs(b[[-1, 0]] - ends).max())) < 0.75:
+                continue        # (the deck itself, as another cell's copy has it)
+            total += float(dnp.hypot(*np.diff(b, axis=0).T).sum())
+            parts.append(b)
+            if total > cap:
+                break
+        return total, parts
+
+    def _bridges_of(self, keys):
+        """[(line, never raised: a motorway's or trunk's own)] of the map's bridges in cells keys, each once."""
+        bridges, never, seen = [], [], set()
         for kk in keys:
-            for b in self._cell_enu(kk, ground=False)["bridges"]:
+            c = self._cell_enu(kk, ground=False)
+            for b, cls in zip(c["bridges"], c.get("bridge_cls") or [None] * len(c["bridges"])):
                 b = np.asarray(b, np.float64)[:, :2]
                 kb = (round(float(b[0, 0]), 1), round(float(b[0, 1]), 1), round(float(b[-1, 0]), 1),
                       round(float(b[-1, 1]), 1), len(b))
                 if len(b) >= 2 and kb not in seen:
                     seen.add(kb)
                     bridges.append(b)
+                    never.append(cls in APPROACH_SKIP)
         if len(bridges) > 1:
             # (a piece lying along a longer one dropped, as _lower_underpasses does: a deck clipped at one cell's box
             # beside the whole deck from the next is no part of a chain)
@@ -7868,15 +7891,22 @@ class _Planner:
             bl = [np.ascontiguousarray(b) for b in bridges]
             cov = fast._ef.lines_covered(np.concatenate(bl), np.r_[0, np.cumsum([len(b) for b in bl])].astype(
                 np.int64), np.zeros(len(bl), np.int64), UNDER_COVER_M)
-            bridges = [b for b, c in zip(bridges, cov) if not c]
-        for b in bridge_chain(bridge, bridges):
-            ends = bridge[[0, -1]]
-            if float(min(np.abs(b[[0, -1]] - ends).max(), np.abs(b[[-1, 0]] - ends).max())) < 0.75:
-                continue        # (the deck itself, as another cell's copy has it)
-            total += float(dnp.hypot(*np.diff(b, axis=0).T).sum())
-            if total > cap:
-                break
-        return total
+            bridges, never = [b for b, c in zip(bridges, cov) if not c], [v for v, c in zip(never, cov) if not c]
+        return list(zip(bridges, never))
+
+    def _none_dips(self, parts):
+        """Whether no road under the overpass of these bridge parts dips for it (_lower_underpasses): it forks between
+        its abutments, so it is no single span, and no other motorway or trunk bridge within FORK_BESIDE_M of it is one
+        (the other carriageway without the slip road: the road under is dug out for that one, and for both)."""
+        if not _forks(parts):
+            return False
+        la, lo, _ = self.frame.enu_to_geodetic(*np.concatenate(parts).T[:2], 0.0)
+        pad = (UNDER_MAX_BRIDGE_M + FORK_BESIDE_M) / 111320.0
+        padlon = pad / max(0.05, dmath.cos(math.radians(float(np.mean(la)))))
+        near = self._bridges_of(sorted(set(mapcells.cells_for_points(la, lo, pad, padlon)), key=str))
+        return not near or not _bridge_ends().bridge_span_beside(
+            _f64_lines(parts), _f64_lines([b for b, _v in near]), [bool(v) for _b, v in near], 0.75, UNDER_STUB_M,
+            UNDER_MAX_BRIDGE_M, FORK_BESIDE_M)
 
     def _end_never_raised(self, xy):
         """Is the bridge end at xy (within APPROACH_TOUCH_M, its home cell's nearest) a motorway's or trunk's own deck
@@ -10714,6 +10744,12 @@ def _f64_lines(lines):
             np.asarray(b, np.float64).reshape(len(b), -1) for b in lines]
 
 
+def _forks(parts):
+    """Do three or more ends of these bridge parts meet in one point (earthfast bridge_forks; not its stubs under
+    UNDER_STUB_M, too short to span a road, as _lower_underpasses leaves them out)?"""
+    return _bridge_ends().bridge_forks(_f64_lines(parts), 0.75, UNDER_STUB_M)
+
+
 def bridge_chain_ends_free(line, all_bridges, xy):
     """Whether the end of bridge line nearest xy is an abutment: no other bridge part ends within 0.75 m. Pure."""
     import fast
@@ -11212,7 +11248,7 @@ def _bridge_ends():
     """The native module with the bridge ends' kernels (underdeck.rs bank_top_of: BRIDGE_ENDS_ABI)."""
     import fast
     fast.require(0, "bridge ends")
-    fast.require_abi("BRIDGE_ENDS_ABI", 2, "bank_top_of")
+    fast.require_abi("BRIDGE_ENDS_ABI", 3, "bank_top_of, bridge_forks, bridge_span_beside")
     return fast._ef
 
 

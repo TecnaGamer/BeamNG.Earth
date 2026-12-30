@@ -818,7 +818,8 @@ pub fn build_with_skews<S: AsRef<[[f64; 4]]>, E>(place: &Place, quad: [[f64; 2];
     let mut taken: Vec<Vec<bool>> = chains.iter().map(|c| vec![false; c.1.len()]).collect();
     if dbg_free { for (i, c) in chains.iter().enumerate() { eprintln!("CHAIN {} closed {} :: {}", i, c.3, c.0.iter().enumerate().map(|(k, &v)| format!("{:.1},{:.1},{:.1}/{}{:.2}", pv(v)[0], pv(v)[1], m.v[v as usize][2] as f64 / 1000.0, if ledge_of[i].get(k).copied().unwrap_or(false) { "L" } else { "" }, c.1.get(k).copied().unwrap_or(-1.0))).collect::<Vec<_>>().join(" ")); }
         for (a, l) in &ends { for b in l { eprintln!("END {:.1},{:.1} {:.1},{:.1} z {:.2}", pv(*a)[0], pv(*a)[1], pv(*b)[0], pv(*b)[1], m.v[*a as usize][2] as f64 / 1000.0); } } }
-    let tries = [nosefill::find(&sides, &ends, &pv, nosefill::FILL_M), nosefill::find(&sides, &ends, &pv, nosefill::FILL_LEDGE_M)];
+    let high = |i: u32| m.v[i as usize][2] as f64 / 1000.0;
+    let tries = [nosefill::FILL_M, nosefill::FILL_LEDGE_M].map(|l| nosefill::find(&sides, &ends, &pv, &high, l));
     let mut lines3: Vec<Edged> = Vec::with_capacity(chains.len());
     for (ch, gaps, _sis, closed, own) in &chains {
         // (each edge's strip is its own face's structure, #1749: a chain running on over several bridges took the first
@@ -940,17 +941,19 @@ pub fn build_with_skews<S: AsRef<[[f64; 4]]>, E>(place: &Place, quad: [[f64; 2];
     drop(sides);
     let mut fill: Vec<([u32; 3], i32, f64)> = Vec::new();
     let mut pockets: Vec<&nosefill::Pocket> = Vec::new();
-    let mut slits_n = 0usize;
+    let (mut slits_n, mut floors) = (0usize, 0usize);
     let is_bare = |t: [[f64; 3]; 3], hs: &mut Vec<_>| nosefill::inside(t).iter().all(|c| {
         kgrid.heights(&m.v, &m.t, [c[0], c[1]], hs);
         !hs.iter().any(|&(_t, z): &(u32, f64)| absf(z - c[2]) <= TWIN_DZ_M)
     });
     for n in 0..tries[0].len() {
         // (the whole of it, else its last metres: never over a face that lies in it, a third deck between the two)
+        let mut found: Option<(&nosefill::Pocket, Vec<u32>, Vec<[usize; 3]>)> = None;
+        let (mut bank, mut met) = (false, false);
         for q in [&tries[0][n], &tries[1][n]] {
             let (a, b) = (&lines3[q.x], &lines3[q.y]);
             let nx = chains[q.x].1.len();
-            if (q.xi..nx).any(|e| taken[q.x][e]) || (0..q.yi).any(|e| taken[q.y][e]) { break; }
+            if (q.xi..nx).any(|e| taken[q.x][e]) || (0..q.yi).any(|e| taken[q.y][e]) { met = true; break; }
             // along x to the road's end, across it, back along y, and over the two halves' outer line
             let mut ids: Vec<u32> = a.inner[q.xi..nx].to_vec();
             for &c in &q.end { ids.push(vid(c, &mut out)); }
@@ -959,16 +962,45 @@ pub fn build_with_skews<S: AsRef<[[f64; 4]]>, E>(place: &Place, quad: [[f64; 2];
                 ids.push(b.outer[q.yi]);
                 ids.push(a.outer[q.xi]);
             }
-            let p: Vec<I2> = ids.iter().map(|&i| { let v = out.v[i as usize]; [mm(v[0]), mm(v[1])] }).collect();
+            let line = |l: &[u32]| -> Vec<[f64; 3]> { l.iter().map(|&i| out.v[i as usize]).collect() };
+            let at = line(&ids);
+            let p: Vec<I2> = at.iter().map(|v| [mm(v[0]), mm(v[1])]).collect();
             let Some(tris) = nosefill::triangles(&p) else { continue };
-            if !tris.iter().all(|t| is_bare(t.map(|i| out.v[ids[i] as usize]), &mut hs)) { continue; }
-            let (f, d) = chains[q.x].4[nx - 1];
-            for t in tris { fill.push(([ids[t[0]], ids[t[1]], ids[t[2]]], if f >= 0 { f } else { a.first }, d)); }
-            for e in q.xi..nx { taken[q.x][e] = true; }
-            for e in 0..q.yi { taken[q.y][e] = true; }
-            pockets.push(q);
-            break;
+            let faces: Vec<[[f64; 3]; 3]> = tris.iter().map(|t| t.map(|i| at[i])).collect();
+            if !faces.iter().all(|t| is_bare(*t, &mut hs)) { continue; }
+            // (not as a bank from one deck up to the other, 0.85 m across the edge of a lane: the halves with
+            // their step stay, over a floor. A hole one chain goes all round has no halves to go back to)
+            let own = nosefill::slope(&line(&a.inner[q.xi..=nx])).max(nosefill::slope(&line(&b.inner[0..=q.yi])));
+            let most = (own + nosefill::FILL_STEEP).max(nosefill::FILL_FLAT);
+            bank = !q.ring && nosefill::steep_share(&faces, most) > nosefill::FILL_STEEP_SHARE;
+            if found.is_none() || !bank { found = Some((q, ids, tris)); }
+            if !bank { break; }
         }
+        // the decks apart in height right from the road's end, or a bank between them: a floor as high as the lower one
+        let q = &tries[0][n];
+        if !met && !q.ring && (bank || (found.is_none() && q.cut)) {
+            let (a, b) = (&lines3[q.x], &lines3[q.y]);
+            let xs: Vec<[f64; 3]> = a.pts3.iter().rev().copied().collect();
+            let row: Vec<[f64; 3]> = q.end.iter().map(|&c| { let i = vid(c, &mut out); out.v[i as usize] }).collect();
+            let f = nosefill::floor(&xs, &b.pts3, &row).unwrap_or_default();
+            let p: Vec<I2> = f.iter().map(|v| [mm(v[0]), mm(v[1])]).collect();
+            let tris = nosefill::triangles(&p).filter(|t| t.iter().all(|t| is_bare(t.map(|i| f[i]), &mut hs)));
+            if let Some(tris) = tris {
+                let at = out.v.len() as u32;
+                out.v.extend(f.iter().map(|v| v.map(|c| mm(c) as f64 / 1000.0)));
+                let (own, d) = chains[q.x].4[chains[q.x].1.len() - 1];
+                for t in tris { fill.push((t.map(|i| at + i as u32), if own >= 0 { own } else { a.first }, d)); }
+                floors += 1;
+                continue;
+            }
+        }
+        let Some((q, ids, tris)) = found else { continue };
+        let nx = chains[q.x].1.len();
+        let (f, d) = chains[q.x].4[nx - 1];
+        for t in tris { fill.push(([ids[t[0]], ids[t[1]], ids[t[2]]], if f >= 0 { f } else { lines3[q.x].first }, d)); }
+        for e in q.xi..nx { taken[q.x][e] = true; }
+        for e in 0..q.yi { taken[q.y][e] = true; }
+        pockets.push(q);
     }
     for (v, on) in &slits {
         if on.iter().any(|&(c, e)| taken[c][e]) { continue; }
@@ -1059,8 +1091,8 @@ pub fn build_with_skews<S: AsRef<[[f64; 4]]>, E>(place: &Place, quad: [[f64; 2];
     out.fallback = fallback.into_iter().collect();
     let t4 = crate::cpu_now();
     out.json = format!(
-        "{{\"strokes\":{},\"skews\":{},\"skews_dropped\":{},\"rail_floors\":{},\"delivered\":{},\"knots_fixed\":{},\"blends\":{},\"blend_max_mm\":{:.1},\"gore_cuts\":{},\"mouth_rows\":{},\"faces\":{},\"dropped\":{},\"fallback\":{},\"runs\":{},\"twin_m\":{:.1},\"strip_tris\":{},\"pockets\":{},\"slits\":{},\"marks\":{},\"cpu_ms\":{{\"profile\":{:.3},\"heights\":{:.3},\"surface\":{:.3},\"decks\":{:.3},\"total\":{:.3}}}}}",
-        ns, skews_set, skews_dropped, net.rail_floors.len(), d.iter().filter(|&&x| x).count(), knots_fixed, blends, blend_max_mm, gore_cuts.len(), mouth_rows, kept.len(), dropped, out.fallback.len(), out.runs.len(), twin_m, strip_tris, pockets.len(), slits_n, out.mt.len(),
+        "{{\"strokes\":{},\"skews\":{},\"skews_dropped\":{},\"rail_floors\":{},\"delivered\":{},\"knots_fixed\":{},\"blends\":{},\"blend_max_mm\":{:.1},\"gore_cuts\":{},\"mouth_rows\":{},\"faces\":{},\"dropped\":{},\"fallback\":{},\"runs\":{},\"twin_m\":{:.1},\"strip_tris\":{},\"pockets\":{},\"slits\":{},\"floors\":{},\"marks\":{},\"cpu_ms\":{{\"profile\":{:.3},\"heights\":{:.3},\"surface\":{:.3},\"decks\":{:.3},\"total\":{:.3}}}}}",
+        ns, skews_set, skews_dropped, net.rail_floors.len(), d.iter().filter(|&&x| x).count(), knots_fixed, blends, blend_max_mm, gore_cuts.len(), mouth_rows, kept.len(), dropped, out.fallback.len(), out.runs.len(), twin_m, strip_tris, pockets.len(), slits_n, floors, out.mt.len(),
         (t1 - t0) * 1e3, (t2 - t1) * 1e3, (t3 - t2) * 1e3, (t4 - t3) * 1e3, (t4 - t0) * 1e3);
     Ok(out)
 }
@@ -1556,8 +1588,8 @@ mod tests {
     }
 
     /// A bridge of four lanes parting into two, as at the Fort Pitt Bridge: the gap between them is filled whole up to the
-    /// road's end across it, at one height and with one deck a ledge over the other (which keeps its parapet, and only
-    /// where the ledge is); past the fill, where both decks have their parapets, one closes the gap between them.
+    /// road's end across it, at one height and with one deck a ledge over the other (which keeps its parapet, from
+    /// the road's end on); past the fill, where both decks have their parapets, one closes the gap between them.
     #[test]
     fn the_gap_where_two_decks_part_has_no_hole() {
         for low in [0.0, 0.9] {
@@ -1594,7 +1626,9 @@ mod tests {
             let holes: Vec<P2> = (0..w * h).filter(|&k| !full[k]).map(|k| [x0 + (k % w) as f64 * 0.1, y0 + (k / w) as f64 * 0.1]).collect();
             // (three cells of the partition's own, a sliver 2 cm wide)
             assert!(holes.len() <= 5, "{low}: {} at {:?}", holes.len(), &holes);
-            assert!(o.json.contains("\"pockets\":1"), "{}", o.json);
+            // (level decks: one filling; 0.9 m apart it would be a bank: the halves, their step and a floor under it)
+            let made = if low == 0.0 { "\"pockets\":1,\"slits\":1,\"floors\":0" } else { "\"pockets\":0,\"slits\":1,\"floors\":1" };
+            assert!(o.json.contains(made), "{}", o.json);
             assert!(o.t.iter().all(|t| t.iter().all(|&i| (i as usize) < o.v.len())));
             // the outer edges have their parapets still
             for (f, y) in [("left", 1.0), ("right", -1.0)] {
@@ -1607,7 +1641,7 @@ mod tests {
                 assert!(from > 60.0 && inner.len() == 3, "{from} {}", inner.len());
                 let shut = inner.iter().find(|r| r.p.len() == 2).unwrap();
                 for e in &shut.p { assert!(inner.iter().any(|r| r.p.len() > 2 && (r.p[0] == *e || r.p[r.p.len() - 1] == *e))); }
-            } else { assert!(from > 53.0 && from < 60.0 && inner.len() == 2, "{from} {}", inner.len()); }
+            } else { assert!(from > 50.0 && from < 60.0 && inner.len() == 2, "{from} {}", inner.len()); }
         }
     }
 
