@@ -7,9 +7,7 @@ use windows_sys::Win32::{
         Console::GetConsoleProcessList,
         LibraryLoader::{GetModuleHandleW, GetProcAddress},
     },
-    UI::WindowsAndMessaging::{
-        EnumWindows, GetWindowThreadProcessId, IsWindowVisible,
-    },
+    UI::WindowsAndMessaging::{EnumWindows, GetWindowThreadProcessId, IsWindowVisible},
 };
 
 pub fn console_count() -> i32 {
