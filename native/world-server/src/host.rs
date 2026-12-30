@@ -10,6 +10,8 @@ pub mod pool;
 pub mod profiler;
 pub mod profiler_rows;
 pub mod pruning;
+#[path = "../../earthfast/src/host/deckspans.rs"]
+pub mod deck_spans;
 pub mod queue;
 #[path = "../../earthfast/src/host/sched/core.rs"]
 pub mod scheduler;

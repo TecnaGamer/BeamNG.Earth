@@ -124,97 +124,36 @@ def cell_pieces(feats, frame):
     return out
 
 
-def _end(xy, i):
-    p = xy[i]
-    return (int(round(float(p[0]) / JOIN_Q)), int(round(float(p[1]) / JOIN_Q)))
+def require_spans():
+    import fast
+    fast.require(738, "deck spans")
+    fast.require_abi("DECK_SPANS_ABI", 1, "deck spans")
+    names = ("deck_chains", "deck_indices", "deck_line_dist", "deck_message")
+    if not all(callable(getattr(fast._ef, name, None)) for name in names):
+        raise fast.NativeMissing(f"Missing deck spans kernels. {fast.REBUILD}")
+    return fast._ef
 
 
 def chains(pieces):
-    """[(xy (k, 2), abut bits)] of pieces [(fid, xy)] joined end to end where exactly two pieces' ends meet (a long
-    bridge mapped as several segments: one span from abutment to abutment). abut bit 1: the first end is no other
-    piece's end (the ground), bit 2: the last. Pure; the same pieces in the same order give the same chains."""
-    ends = {}
-    for k, (_fid, xy) in enumerate(pieces):
-        for side, i in ((0, 0), (1, len(xy) - 1)):
-            ends.setdefault(_end(xy, i), []).append((k, side))
-    used = [False] * len(pieces)
-
-    def other(node, k):
-        at = ends.get(node, ())
-        if len(at) != 2:
-            return None
-        a, b = at
-        nxt = b if a[0] == k else a
-        return None if nxt[0] == k or used[nxt[0]] else nxt
-
-    out = []
-    for k0, (_fid, xy0) in enumerate(pieces):
-        if used[k0]:
-            continue
-        used[k0] = True
-        pts = [p for p in np.asarray(xy0, np.float64)]
-        # forwards from the last end, then backwards from the first
-        for forward in (True, False):
-            k = k0
-            while True:
-                node = _end(np.asarray(pts), len(pts) - 1 if forward else 0)
-                nxt = other(node, k)
-                if nxt is None:
-                    break
-                k, side = nxt
-                used[k] = True
-                xy = np.asarray(pieces[k][1], np.float64)
-                seq = list(xy) if side == 0 else list(xy[::-1])     # (from the shared end on)
-                if forward:
-                    pts.extend(seq[1:])
-                else:
-                    pts[:0] = seq[::-1][:-1]
-        arr = np.asarray(pts, np.float64)
-        bits = (1 if len(ends.get(_end(arr, 0), ())) == 1 else 0) | (2 if len(ends.get(_end(arr, len(arr) - 1), ()))
-                                                                          == 1 else 0)
-        out.append((arr, bits))
-    return out
+    """Join where exactly two ends meet. Bit 1 marks a free first end and bit 2 a free last end."""
+    return require_spans().deck_chains([np.asarray(xy, np.float64) for _, xy in pieces], JOIN_Q)
 
 
 def thin(xy, n=MAX_PTS):
-    """xy with at most n points: evenly picked, both ends kept."""
-    if len(xy) <= n:
-        return xy
-    idx = np.unique(np.round(np.linspace(0, len(xy) - 1, n)).astype(np.int64))
-    return xy[idx]
+    """xy with at most n evenly picked points, keeping both ends."""
+    idx = require_spans().deck_indices(len(xy), n)
+    return xy if idx is None else xy[idx]
 
 
 def line_dist(xy, x, y):
-    """m from (x, y) to the polyline xy (k >= 2, 2)."""
-    a, b = xy[:-1], xy[1:]
-    ab = b - a
-    L2 = np.maximum((ab * ab).sum(1), 1e-12)
-    t = np.clip(((x - a[:, 0]) * ab[:, 0] + (y - a[:, 1]) * ab[:, 1]) / L2, 0.0, 1.0)
-    return float(np.min(dnp.hypot(a[:, 0] + t * ab[:, 0] - x, a[:, 1] + t * ab[:, 1] - y)))
+    """Metres from (x, y) to the polyline xy (k >= 2, 2)."""
+    return require_spans().deck_line_dist(xy, x, y)
 
 
 def message(aid, x, y, pieces, radius=RADIUS_M):
-    """The deck_spans message for the car at (x, y) of anchor aid from the pieces [(fid, xy)] round it: the chains
-    that come within radius, nearest first (MAX_SPANS of them), coordinates rounded to 0.1 m."""
-    seen, uniq = set(), []
-    for fid, xy in sorted(pieces, key=lambda p: (p[0], float(p[1][0][0]), float(p[1][0][1]))):
-        key = (fid, tuple(np.round(xy[0], 2)), tuple(np.round(xy[-1], 2)), len(xy))
-        if key in seen:                 # (a feature listed by several cells: once)
-            continue
-        seen.add(key)
-        uniq.append((fid, xy))
-    near = []
-    for xy, bits in chains(uniq):
-        d = line_dist(xy, x, y)
-        if d <= radius:
-            near.append((d, len(near), xy, bits))
-    near.sort(key=lambda t: (t[0], t[1]))
-    spans, abut = [], []
-    for _d, _k, xy, bits in near[:MAX_SPANS]:
-        xy = thin(xy)
-        spans.append([round(float(v), 1) for v in xy.reshape(-1)])
-        abut.append(int(bits))
-    return {"type": "deck_spans", "anchorId": int(aid), "cx": round(float(x), 1), "cy": round(float(y), 1),
+    """Nearest bridge chains within radius, with coordinates rounded to 0.1 m."""
+    cx, cy, spans, abut = require_spans().deck_message(pieces, (x, y), radius, JOIN_Q, MAX_SPANS, MAX_PTS)
+    return {"type": "deck_spans", "anchorId": int(aid), "cx": cx, "cy": cy,
             "r": float(radius), "spans": spans, "abut": abut}
 
 
