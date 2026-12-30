@@ -4501,9 +4501,38 @@ local function dropModCar(id, why)
   modCars.ids[id], cars[id] = nil, nil
 end
 
+-- One too many for now (the adaptive amount): not deleted but out of the traffic and switched off, kept loaded, and woken
+-- when there is room again. A full mod car deleted and loaded anew each time was a hitch of a second and more.
+function M._modCarRest(id, m)
+  local obj = getObjectByID(id)
+  local gt = rawget(_G, 'gameplay_traffic')
+  if not (obj and gt and pcall(gt.removeTraffic, id, true) and pcall(obj.setActive, obj, 0)) then dropModCar(id, 'adaptive') return end
+  modCars.rest = modCars.rest or {}
+  modCars.rest[id] = { model = m.model, config = m.config, semi = m.semi }
+  modCars.ids[id], cars[id] = nil, nil
+  if st.log then pcall(LOG.note, id, 'modCarRest', { model = m.model }) end
+end
+-- The resting ones of a kind (semi: true | false): how many, one of them
+function M._modCarsResting(semi)
+  local n, one = 0, nil
+  for id, m in pairs(modCars.rest or {}) do
+    if not getObjectByID(id) then modCars.rest[id] = nil
+    elseif (m.semi == true) == semi then n, one = n + 1, id end
+  end
+  return n, one
+end
+function M._modCarWake(id, ref)
+  local obj, m = getObjectByID(id), modCars.rest[id]
+  modCars.rest[id] = nil
+  if not pcall(function() obj:setPosRot(ref.x, ref.y, ref.z + MC.ABOVE_M, 0, 0, 0, 1) obj:setActive(1) end) then dropModCar(id, 'not woken') return end
+  M._modCarIn(id, m)
+  if st.log then pcall(LOG.note, id, 'modCarWoken', { model = m.model }) end
+end
+
 local function removeModCars(why)
   for id in pairs(modCars.ids) do dropModCar(id, why) end
-  modCars.ids, modCars.nextAt = {}, nil
+  for id in pairs(modCars.rest or {}) do dropModCar(id, why) end
+  modCars.ids, modCars.rest, modCars.nextAt = {}, nil, nil
 end
 
 local function refPos()
@@ -4560,7 +4589,7 @@ local function modCarsUpdate()
   local wantSemi, semiCfg = M._semiWant()
   local wantCar = st.modCars and st.modCarsMax or 0
   if wantCar + wantSemi == 0 then
-    if next(modCars.ids) then removeModCars('off') end
+    if next(modCars.ids) or modCars.rest then removeModCars('off') end
     modCars.nextAt = nil
     return
   end
@@ -4661,6 +4690,10 @@ local function modCarsUpdate()
       if m.semi and not taken and not m.checkAt and modCars.ids[id] and M._semiStreets(gt, id, m) then nSemi = nSemi - 1 end
     end
   end
+  for semi, over in pairs({ [false] = n - wantCar, [true] = nSemi - wantSemi }) do      -- (the resting ones first)
+    local r, one = M._modCarsResting(semi)
+    if one and r + over > 0 then modCars.rest[one] = nil dropModCar(one, 'fewer') end
+  end
   for id, m in pairs(modCars.ids) do                   -- (fewer wanted now)
     if m.semi then
       if nSemi > wantSemi then dropModCar(id, 'fewer') nSemi = nSemi - 1 end
@@ -4681,7 +4714,7 @@ local function modCarsUpdate()
       if not m.hwParked and okS and not seen and (m.semi and nSemi > mostSemi or not m.semi and n > most) then
         if st.log then pcall(LOG.note, id, 'modCarAdaptive', { most = most, n = n, applied = status and status.applied,
           base = status and status.base ~= math.huge and status.base or nil }) end
-        dropModCar(id, 'adaptive')
+        M._modCarRest(id, m)
         if m.semi then nSemi = nSemi - 1 else n = n - 1 end
         break
       end
@@ -4692,6 +4725,13 @@ local function modCarsUpdate()
   if not kind or modCars.spawning then return end
   -- (hwTraffic's budget for the game's cars full: a new one would only be parked by it, hwcompat.lua)
   if not HW.room() then return end
+  local _, asleep = M._modCarsResting(kind == 'semi')
+  if asleep and ref and (kind ~= 'semi' or M._semiPlace(ref)) then
+    if clock < (modCars.wokenAt or -1e9) + MC.WAKE_S then return end
+    modCars.wokenAt = clock
+    M._modCarWake(asleep, ref)
+    return
+  end
   modCars.nextAt = modCars.nextAt or clock + MC.FIRST_S
   if clock < modCars.nextAt then return end
   -- (a semi only while the player is on a road for one: else a car, or it waits)
@@ -4716,6 +4756,22 @@ local function modCarsUpdate()
   if st.log then pcall(LOG.note, 0, 'modCarSpawn', { model = e.model, config = e.config, ok = ok }) end
 end
 
+-- One of ours high above the player: into the traffic, never hidden by its active pool; then sent to a spot out of sight
+-- like a respawn. e: { model, config, semi }
+function M._modCarIn(id, e)
+  local gt = gameplay_traffic
+  local obj = getObjectByID(id)
+  if obj and obj.queueLuaCommand and pcall(obj.queueLuaCommand, obj, MC.launchCode({ semi = e and e.semi })) then patched[id] = true end   -- (before any launch)
+  pcall(gt.insertTraffic, id, false, true)
+  -- (out of the pool, so not cycled through it either: a pool swap with a car it does not hold left it faded out,
+  -- invisible, driving on for a minute and more)
+  local td = gt.getTrafficData and gt.getTrafficData()[id]
+  if type(td) == 'table' then td.enableAutoPooling = false end
+  local tp = (gt.forceTeleport == guardedTeleport and origTeleport) or gt.forceTeleport   -- (not "seen": up in the sky)
+  if tp then pcall(tp, id) end
+  modCars.ids[id] = { model = e and e.model, config = e and e.config, semi = e and e.semi, tries = 0, checkAt = clock + MC.CHECK_S }
+end
+
 function M.onVehicleGroupSpawned(vehIds, groupId, name)
   pcall(mpGroupDone, name)
   if name ~= MC.GROUP then return end
@@ -4727,17 +4783,7 @@ function M.onVehicleGroupSpawned(vehIds, groupId, name)
       local obj = getObjectByID(id)
       if obj then pcall(function() obj:delete() end) end
     else
-      -- (into the traffic, never hidden by its active pool; then sent to a spot out of sight like a respawn)
-      local objN = getObjectByID(id)
-      if objN and objN.queueLuaCommand and pcall(objN.queueLuaCommand, objN, MC.launchCode({ semi = e and e.semi })) then patched[id] = true end   -- (before any launch)
-      pcall(gt.insertTraffic, id, false, true)
-      -- (out of the pool, so not cycled through it either: a pool swap with a car it does not hold left it faded out,
-      -- invisible, driving on for a minute and more)
-      local td = gt.getTrafficData and gt.getTrafficData()[id]
-      if type(td) == 'table' then td.enableAutoPooling = false end
-      local tp =(gt.forceTeleport == guardedTeleport and origTeleport) or gt.forceTeleport   -- (not "seen": up in the sky)
-      if tp then pcall(tp, id) end
-      modCars.ids[id] = { model = e and e.model, config = e and e.config, semi = e and e.semi, tries = 0, checkAt = clock + MC.CHECK_S }
+      M._modCarIn(id, e)
       if st.log then pcall(LOG.note, id, 'modCar', { model = e and e.model, config = e and e.config }) end
     end
   end
@@ -4936,7 +4982,7 @@ function M.onTrafficStopped()
   cars = {}
   pcall(wrapStock, false)     -- (the traffic's vehicles go: wrapped again on the next start)
 end
-function M.onClientEndMission() cars = {} modCars.ids, modCars.spawning, modCars.nextAt = {}, nil, nil M.flashQ, M.flashCue, M._sigRec = {}, {}, {} end
+function M.onClientEndMission() cars = {} modCars.ids, modCars.rest, modCars.spawning, modCars.nextAt = {}, nil, nil, nil M.flashQ, M.flashCue, M._sigRec = {}, {}, {} end
 
 -- the logger's hooks
 function hookFns.onNavgraphReloaded()

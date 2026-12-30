@@ -1342,6 +1342,37 @@ st.modCars = false
 M.onUpdate(1.1)
 check('switched off: taken out of the traffic and deleted', removedT[1] == 500 and deleted[500] == true
   and next(M.getModCars().ids) == nil)
+-- one too many for the adaptive amount: put to rest, woken when there is room again
+do
+  local ng0, obj0 = package.loaded['beamngEarth/navgraph'], getObjectByID
+  local status, active = { enabled = true, base = 10, applied = 10 }, {}
+  package.loaded['beamngEarth/navgraph'] = setmetatable({ trafficStatus = function() return status end }, { __index = ng0 })
+  getObjectByID = function(id)
+    local o = obj0(id)
+    if o then o.setActive = function(_, a) active[id] = a end o.setPosRot = function() end end
+    return o
+  end
+  st.modCars = true
+  local n0 = #spawned
+  for _ = 1, 30 do M.onUpdate(0.5) end
+  M.onVehicleGroupSpawned({ 503 }, 3, 'tdsModCars')
+  camPos, camFwd = P(9000, 9000), { x = 1, y = 0, z = 0 }
+  for _ = 1, 6 do M.onUpdate(1) end
+  status.applied = 0
+  for _ = 1, 3 do M.onUpdate(1) end
+  local mc = M.getModCars()
+  check('fewer for now: at rest, not deleted', mc.ids[503] == nil and mc.rest and mc.rest[503] and active[503] == 0 and not deleted[503])
+  status.applied = 10
+  for _ = 1, 3 do M.onUpdate(1) end
+  check('... room again: woken, none loaded anew', mc.ids[503] and not mc.rest[503] and active[503] == 1 and #spawned == n0 + 1, #spawned - n0)
+  status.applied = 0
+  for _ = 1, 6 do M.onUpdate(1) end
+  st.modCars = false
+  M.onUpdate(1.1)
+  check('... switched off while at rest: deleted', deleted[503] == true)
+  package.loaded['beamngEarth/navgraph'], getObjectByID = ng0, obj0
+  camPos, camFwd = P(0, 0), { x = 1, y = 0, z = 0 }
+end
 st.modCars = true
 for _ = 1, 30 do M.onUpdate(0.5) end
 M.onVehicleGroupSpawned({ 502 }, 3, 'tdsModCars')

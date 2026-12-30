@@ -66,6 +66,7 @@ are restored, and every wrapper is taken off (`restoreAll`; `mod/tests/test_traf
 - **Simplified cars' power** (`topspec`, `topSpeed` in the car; its own switch): past 90 km/h a `simple_traffic` car gets
   the power its full car's figures (top speed, horsepower) call for; it was out of breath at about 150 km/h.
 - **Mod cars in traffic** (off by default): installed mod vehicles join the simple traffic, with a soft, capped launch.
+  One too many for the adaptive amount rests, switched off, and is woken when there is room (`_modCarRest`).
 - **Semis** (its own switch): while hwTraffic is installed, up to two of its one-vehicle semis (`us_semi`,
   `hwt_articulated*.pc` in its own zip; nothing of it is included here), only while the player is on a road of 60 km/h and
   more or with two lanes one way; none in BeamMP with shared traffic. Distances are measured to their tail (`MC.tail`).

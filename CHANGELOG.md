@@ -140,6 +140,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - Traffic driver styles: traffic should signal for turns, exits and lane changes it really makes, and switch the signal off after; and it should get over to the lane for its exit in time. Not yet checked in a game on this version.
 - Traffic driver styles: reckless drivers on roads with several lanes should pass well before they reach a slower car, and drivers should weave less between two lanes. Not yet checked in a game on this version.
 - Traffic driver styles: traffic should drive closer to its usual speed on cold, dry roads and lift off, not brake hard, before ice. Not yet checked in a game on this version.
+- Traffic driver styles: with mod cars in the traffic and the adaptive amount on, there should be fewer hitches: a spare car waits switched off instead of being deleted and loaded again. Not yet checked in a game on this version.
 
 ### Fixed
 - The Windows app and the AppImage now carry the licence texts CREDITS.md names (Clarabel's and the Unicode tables' among them); the zip had only some of them.

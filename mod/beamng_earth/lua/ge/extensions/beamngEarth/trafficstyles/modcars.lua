@@ -14,6 +14,7 @@ MC.ABOVE_M = 400         -- spawned this high above the player
 MC.CHECK_S = 2           -- still up there this long after the teleport: tried again ...
 MC.TRIES = 3             -- ... this many times, then deleted
 MC.UP_M = 150
+MC.WAKE_S = 3            -- a resting one (one too many for now, trafficstyles.lua M._modCarRest) woken this long after the last
 -- BeamNG.Earth's respawn launch spins the tyres up in one physics step (beamngEarth_spawnMotion: a push on every node
 -- of the wheel within 0.35-1.6 of its radius), made for the simple traffic cars. A full mod car came out of every respawn
 -- with 190-330 damage and stopped dead within 3 s, standing in the lane until respawned again (an Audi A7, three times
