@@ -279,9 +279,12 @@ def _linux_tools(order=None):
     """The dialog programs on this desktop, the one to use first (order: else the desktop's own first); none without a
     desktop or in Steam's Game Mode (no windows to show)."""
     env = os.environ
-    return _native().app_dialog_tools(bool(env.get("DISPLAY") or env.get("WAYLAND_DISPLAY")),
-                                      bool(env.get("GAMESCOPE_WAYLAND_DISPLAY")),
-                                      env.get("XDG_CURRENT_DESKTOP", ""), order, shutil.which)
+    kernel = launcher_kernel("APP_DIALOG_ORDER_ABI", "desktop dialog order")
+    names = kernel.app_dialog_candidates(
+        bool(env.get("DISPLAY") or env.get("WAYLAND_DISPLAY")),
+        bool(env.get("GAMESCOPE_WAYLAND_DISPLAY")), env.get("XDG_CURRENT_DESKTOP", ""), order)
+    # PATH may include network mounts. Probe it only after the native call returns.
+    return [name for name in names if shutil.which(name)]
 
 
 # Windows' own folder window (the Explorer-style one: IFileOpenDialog with FOS_PICKFOLDERS; WinForms'
