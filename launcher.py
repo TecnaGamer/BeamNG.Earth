@@ -1212,7 +1212,8 @@ def windows_visible_window(pids):
         return None
     desktop = _desktop_kernel()
     try:
-        return desktop.desktop_visible(pids)
+        # (a number no process id can have never matches)
+        return desktop.desktop_visible([pid for pid in map(int, pids) if 0 <= pid <= 0xffffffff])
     except Exception:
         return None
 
@@ -2088,19 +2089,81 @@ TERMINALS = [("konsole", ["-e"]), ("kgx", ["--"]), ("gnome-terminal", ["--"]), (
 
 
 def _desktop_kernel():
-    return apppaths.launcher_kernel("LAUNCH_DESKTOP_ABI", "launcher desktop")
+    return apppaths.launcher_kernel("LAUNCH_DESKTOP_ABI", "launcher desktop", version=2)
 
 
 def _console_kernel():
-    return apppaths.launcher_kernel("LAUNCH_CONSOLE_ABI", "launcher console")
+    return apppaths.launcher_kernel("LAUNCH_CONSOLE_ABI", "launcher console", version=2)
 
 
 def open_terminal():
     """Try the player's terminal and desktop defaults, relaunching at most once."""
-    return _console_kernel().launch_console_open(
-        os.environ, sys.executable, None if FROZEN else os.path.abspath(__file__), sys.argv[1:], TERMINALS,
-        shutil.which, clean_env, lambda argv, env: subprocess.Popen(
-            argv, env=env, start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+    console = _console_kernel()
+    get = os.environ.get
+    if not console.launch_console_enabled(bool(get("BNGEARTH_TERMINAL")), bool(get("DISPLAY")),
+                                          bool(get("WAYLAND_DISPLAY"))):
+        return False
+    configured = get("TERMINAL")
+    if configured and shutil.which(configured) is None:
+        configured = None
+    command, terminals = console.launch_console_plan(
+        get("APPIMAGE"), sys.executable, None if FROZEN else os.path.abspath(__file__), sys.argv[1:],
+        get("XDG_CURRENT_DESKTOP", "").upper(), configured or None, TERMINALS)
+    env = clean_env()
+    env["BNGEARTH_TERMINAL"] = "1"
+    for name, flags in terminals:
+        path = shutil.which(name)
+        if path is None:
+            continue
+        try:
+            subprocess.Popen([path, *flags, *command], env=env, start_new_session=True, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL)
+        except OSError:
+            continue
+        return True
+    return False
+
+
+class _LauncherTee:
+    """A stream (None: no console) whose text also goes to launcher.log. A log that cannot be written is no error."""
+
+    def __init__(self, stream, log):
+        self._stream, self._log = stream, log
+
+    def write(self, text):
+        try:
+            self._log.write(text)
+            self._log.flush()
+        except (OSError, ValueError):
+            pass
+        return len(text) if self._stream is None else self._stream.write(text)
+
+    def flush(self):
+        if self._stream is not None:
+            self._stream.flush()
+
+    def __getattr__(self, name):
+        return getattr(self._stream, name)
+
+
+def _trim_log(path, limit):
+    """Cut a log longer than limit bytes to its end. A missing or locked one stays as it is: the start still appends."""
+    console = _console_kernel()
+    try:
+        with open(path, "r+b") as log:
+            length = os.fstat(log.fileno()).st_size
+            keep = console.launch_console_keep(length, limit)
+            if keep is None:
+                return
+            log.seek(length - keep)
+            tail = log.read(keep)
+            if len(tail) != keep or os.fstat(log.fileno()).st_size != length:
+                return          # another start has already appended to or trimmed it
+            log.seek(0)
+            log.write(tail)
+            log.truncate(keep)
+    except OSError:
+        pass
 
 
 LOG_KEEP_BYTES = 512 * 1024     # launcher.log: the last starts kept (a start appends; trimmed at the next start)
@@ -2116,14 +2179,13 @@ def tee_log(dd=None, windows=None):
     try:
         path = os.path.join(dd or data_dir(), "logs", "launcher.log")
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        console = _console_kernel()
-        console.launch_console_trim(path, LOG_KEEP_BYTES)
+        _trim_log(path, LOG_KEEP_BYTES)
         log = open(path, "a", encoding="utf-8", errors="replace")
         import datetime
         log.write(f"\n===== {datetime.datetime.now().isoformat(timespec='seconds')} {sys.executable} "
                   f"{' '.join(sys.argv[1:])}\n")
         log.flush()
-        sys.stdout, sys.stderr = console.LauncherTee(sys.stdout, log), console.LauncherTee(sys.stderr, log)
+        sys.stdout, sys.stderr = _LauncherTee(sys.stdout, log), _LauncherTee(sys.stderr, log)
         return path
     except Exception:           # never a reason not to start
         return None
@@ -2138,7 +2200,7 @@ def windows_console():
             k32.FreeConsole()
             if k32.AllocConsole():
                 con = open("CONOUT$", "w", buffering=1, encoding="utf-8", errors="replace")
-                if hasattr(sys.stdout, "_stream"):          # (tee_log's LauncherTee: the log goes on)
+                if hasattr(sys.stdout, "_stream"):          # (tee_log's _LauncherTee: the log goes on)
                     sys.stdout._stream = sys.stderr._stream = con
                 else:
                     sys.stdout = sys.stderr = con
@@ -2150,8 +2212,14 @@ def windows_console():
 
 def own_window():
     """Whether this console window closes with us (opened for us): then wait before closing on an error."""
-    return _console_kernel().launch_console_owned(
-        bool(os.environ.get("BNGEARTH_TERMINAL")), IS_WIN, lambda: _desktop_kernel().desktop_console_count())
+    marked = bool(os.environ.get("BNGEARTH_TERMINAL"))
+    count = None
+    if IS_WIN and not marked:           # (the desktop part is looked up only when its answer counts)
+        try:
+            count = _desktop_kernel().desktop_console_count()
+        except (OSError, AttributeError):
+            pass
+    return _console_kernel().launch_console_owned(marked, IS_WIN, count)
 
 
 def pause(msg):
@@ -2166,7 +2234,8 @@ def native_problem():
     """Why the native module (server/earthfast) cannot be used, or None. The launcher's texts, windows and folders come
     from it, so it is checked before all of them."""
     try:
-        apppaths._native_kernel("BeamNG.Earth", "LOCALIZATION_ABI", "LAUNCH_CONSOLE_ABI", "LAUNCH_DESKTOP_ABI")
+        apppaths._native_kernel("BeamNG.Earth", "LOCALIZATION_ABI")
+        apppaths._native_kernel("BeamNG.Earth", "LAUNCH_CONSOLE_ABI", "LAUNCH_DESKTOP_ABI", version=2)
     except Exception as e:
         return str(e) or type(e).__name__
 

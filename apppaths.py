@@ -513,8 +513,13 @@ def _confirm_commands(title, text, yes, no):
     # (an empty text box, not buttons or a list: there arrows, Space and Enter could choose Allow. Both programs read \n
     # and \\ in their text. zenity's entry takes it as plain text, no markup, with _ marking a shortcut key; kdialog's
     # takes & as that mark and a text with a tag as rich text)
-    return launcher_kernel("APP_LINUX_QUESTION_ABI", "Linux permission prompt").app_linux_question(
-        title, f"{text}\n\n{TYPE_IT}", str(CONFIRM_S), shutil.which, _linux_tools)
+    kernel = launcher_kernel("APP_LINUX_QUESTION_ABI", "Linux permission prompt", version=2)
+    # (UTF-32 both ways: a path in the text can hold surrogate-escaped bytes)
+    body, order = kernel.app_question_text(f"{text}\n\n{TYPE_IT}".encode("utf-32-le", "surrogatepass"))
+    timeout = bool(shutil.which("timeout"))
+    commands = kernel.app_linux_question(title, body, str(CONFIRM_S), timeout, _linux_tools(order))
+    return [(tool, [a.decode("utf-32-le", "surrogatepass") if isinstance(a, bytes) else a for a in argv], extra)
+            for tool, argv, extra in commands]
 
 
 def confirm(title, text, yes, no, run=None):

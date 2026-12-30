@@ -1701,6 +1701,42 @@ class RulesTest(unittest.TestCase):
         self.assertAlmostEqual(kmh(roads.Spec(6.0, "paved", True, "residential", False)), 50.0)
         self.assertLess(kmh(roads.Spec(4.0, "paved", True, "service", False)), 25.0)
 
+    def test_spanish_streets_take_the_law(self):
+        """RGC art. 50.1 (RD 970/2020): 20 on one level, 30 with one lane each way, 50 with two or more."""
+        import speedsigns
+
+        class F:
+            rules = {}
+
+        def kmh(cls, urban=True, oneway=False, country="ES", **spec):
+            sp = roads.Spec(7.0, "paved", urban, cls, oneway)._replace(**spec)
+            return round(navgraph.road_mph(F, 0, sp, mph=False, country=country) * 1.609344, 6)
+        self.assertEqual(kmh("living_street"), 20.0)
+        for cls in navgraph.ES_STREETS:
+            self.assertEqual(kmh(cls), 30.0, cls)
+            self.assertEqual(kmh(cls, lanes=2), 30.0, "one lane each way")
+            self.assertEqual(kmh(cls, oneway=True, lanes=1), 30.0)
+            self.assertEqual(kmh(cls, oneway=True, lanes=2), 50.0)
+            self.assertEqual(kmh(cls, lanes=4), 50.0)
+            self.assertEqual(kmh(cls, urban=False), navgraph.kmh_default(cls, False), "out of town: the class's")
+        for cls in ("primary", "secondary"):
+            self.assertEqual(kmh(cls), 50.0, "it may be a through road")
+        self.assertEqual(kmh("residential", country="PT"), navgraph.kmh_default("residential", True))
+        self.assertIsNone(navgraph._es_kmh(roads.Spec(5.0, "paved", True, "tertiary", True)._replace(link=True)))
+        sp = roads.Spec(7.0, "paved", True, "residential", False)
+        self.assertEqual(speedsigns._limits(F, 0, sp, False, speedsigns.STYLE_VIENNA, speedsigns.law_of("ES")),
+                         [(0.0, 30.0)], "the sign shows what the traffic drives")
+
+        class Mapped:
+            class _T:
+                start, end, value = [0.0], [1.0], [40.0]
+
+                def rows(self, i):
+                    return [0]
+            rules = {"max_speed_kmh": _T()}
+        self.assertAlmostEqual(navgraph.road_mph(Mapped, 0, sp, mph=False, country="ES") * 1.609344, 40.0,
+                               msg="mapped wins")
+
     def test_belgian_defaults_are_the_law_of_the_region(self):
         import belgium
         import countrybounds
@@ -1797,6 +1833,17 @@ class RulesTest(unittest.TestCase):
         self.assertAlmostEqual(kmh(roads.Spec(9.0, "paved", True, "primary", False)), 50.0)
         self.assertAlmostEqual(kmh(roads.Spec(6.0, "paved", True, "residential", False)), 50.0)
         self.assertLess(kmh(roads.Spec(4.0, "paved", True, "service", False)), 25.0)
+
+    def test_slovak_defaults_are_the_law(self):
+        """Act 8/2009 Z. z. § 16: 50 km/h urban, 90 km/h rural, 130 km/h motorway."""
+        class F:
+            rules = {}
+        kmh = lambda spec: navgraph.road_mph(F, 0, spec, mph=False, country="SK") * 1.609344    # noqa: E731
+        self.assertAlmostEqual(kmh(roads.Spec(11.0, "paved", False, "motorway", True)), 130.0)
+        self.assertAlmostEqual(kmh(roads.Spec(9.0, "paved", False, "primary", False)), 90.0)
+        self.assertAlmostEqual(kmh(roads.Spec(6.0, "paved", False, "unclassified", False)), 90.0)
+        self.assertAlmostEqual(kmh(roads.Spec(9.0, "paved", True, "primary", False)), 50.0)
+        self.assertAlmostEqual(kmh(roads.Spec(6.0, "paved", True, "residential", False)), 50.0)
 
     def test_german_zone_roads_drive_the_zones_limit(self):
         """A road of a German zone without a mapped limit drives the zone's (its 274.1's) with the German junction

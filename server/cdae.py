@@ -408,7 +408,7 @@ LOD_TOP_SIZE = 2.0          # px: the size of the one (or the last, coarsest) de
 def encode(positions, tris, normals=None, uvs=None, material="bngEarthDae", uvs2=None,
            tangent_uvs=None, object_name="tile", tri_materials=None, colors=None, collision_only=False, lods=None,
            collisions=None, close=False, open_tris=None, packed=None, parts=None, split_drawn=False, unaligned=None,
-           *, uv2_spans=None):
+           *, uv2_spans=None, min_detail_px=LOD_TOP_SIZE):
     """Shape bytes for one static mesh, laid out exactly as the engine writes a compiled
     Collada file with the same geometry.
 
@@ -427,7 +427,7 @@ def encode(positions, tris, normals=None, uvs=None, material="bngEarthDae", uvs2
     lods: coarser detail levels of the same object, the engine's own camera LOD (TSShapeInstance picks the finest
     detail whose size is at most the shape's projected size in pixels): a list of (size_px, dict of positions, tris
     and optional uvs / tri_materials / colors, same material list), sizes falling, the last one drawn down to
-    LOD_TOP_SIZE px. The main mesh is drawn from lods[0]'s size up: lods=[(300, lite)] draws the full mesh while the
+    min_detail_px (default LOD_TOP_SIZE). The main mesh is drawn from lods[0]'s size up: lods=[(300, lite)] draws the full mesh while the
     shape spans 300 px or more, the lite one below.
     collisions: the shape's collision as separate meshes beside the drawn one, [(positions, tris, tri_materials or
     None)] (the same material list): objects "Colmesh<k>" in a "Collision-1" detail (each a null mesh in the drawn
@@ -499,7 +499,7 @@ def encode(positions, tris, normals=None, uvs=None, material="bngEarthDae", uvs2
     fast.require(703, "shape encoding")
     if getattr(fast._ef, "CDAE_SHAPE_ABI", None) != 1:
         raise fast.NativeMissing(f"shape encoding needs CDAE_SHAPE_ABI 1: {fast.REBUILD}")
-    sizes = [float(size) for size, _ in (lods or [])] + [LOD_TOP_SIZE]
+    sizes = [float(size) for size, _ in (lods or [])] + [float(min_detail_px)]
     try:
         data, spans = fast._ef.cdae_shape(levels, cols, sizes, object_name, bool(collision_only), materials,
                                           VERSION_WORD, INFO, PACKED if packed is None else bool(packed))

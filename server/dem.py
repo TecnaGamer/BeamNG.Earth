@@ -1809,27 +1809,9 @@ class Dem:
 
     def _mirror_prune(self):
         """The mirror cut back to 80 % of MIRROR_MB, the least recently written first."""
-        files = []
-        for dirpath, _, names in os.walk(os.path.join(self.cache_dir, "decoded")):
-            for n in names:
-                if n.endswith((".npy", ".f32z")):
-                    p = os.path.join(dirpath, n)
-                    try:
-                        st = os.stat(p)
-                    except OSError:
-                        continue
-                    files.append((st.st_mtime, st.st_size, p))
-        total = sum(f[1] for f in files)
-        if total <= MIRROR_MB * 1e6:
-            return
-        for _, size, p in sorted(files):
-            try:
-                os.remove(p)
-            except OSError:
-                continue
-            total -= size
-            if total <= 0.8 * MIRROR_MB * 1e6:
-                break
+        fast.require(739, "DEM mirror prune")
+        fast.require_abi("DEM_MIRROR_ABI", 1, "DEM mirror prune")
+        fast._ef.dem_mirror_prune(self.cache_dir, MIRROR_MB)
 
     def _partial(self):
         """This load used a stand-in (a failed fetch): its tile is not mirrored, and the builds reading it are short

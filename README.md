@@ -76,6 +76,9 @@ Before sending code, read [CONTRIBUTING.md](https://github.com/TecnaGamer/BeamNG
   map. Based on devo343's Earth Power Plants.
 - High-voltage power lines along their mapped routes (OpenStreetMap), with towers, conductors and fenced substations
   (on wooden poles where the line's voltage is low or its mapped supports are poles).
+- Mapped roadside utility poles: Australian built-up roads use mapped poles only. `BNE_MAPPED_POLES=only` uses
+  mapped poles alone on all roads worldwide, including rural roads; `BNE_MAPPED_POLES=off` restores the guessed roadside poles
+  and also leaves out the mapped poles everywhere except in the optional French country scenery.
 - The satellite map with the real roads drawn over it on cars' own navigation screens.
 - Night lighting: lit windows and street lamps after dusk, out to as far as buildings are drawn (about 3 miles),
   spaced as real street lamps are (North American design standards there, OpenStreetMap's mapped lamps elsewhere),
@@ -886,3 +889,8 @@ it affects).
 ## License
 Code: MIT, see [LICENSE](LICENSE). BeamNG.drive is a trademark of BeamNG GmbH; this is an unofficial
 fan project and contains no BeamNG assets.
+
+Not covered by the MIT license: the rumble strip recording
+`mod/beamng_earth/levels/beamng_earth/art/sound/rumble_strip.ogg`, Copyright © ProxyFirewall202, may be redistributed only
+as part of BeamNG.Earth (see [CREDITS.md](CREDITS.md#audio-assets)). Leave it out if you reuse this project's code
+elsewhere.

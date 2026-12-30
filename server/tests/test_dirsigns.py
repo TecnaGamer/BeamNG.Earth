@@ -329,6 +329,28 @@ class StyleTest(unittest.TestCase):
         self.assertLess(bg("bg:national", "6")[0], bg("e-road", "E 79")[0])
         self.assertEqual(st["BG"]["board"]["urban"]["ink"], [0, 0, 0])      # a white board in town, black text
 
+    def test_slovakia_plates_and_colors(self):
+        """SK (Decree 30/2020 Z. z.): green #007A3D motorway boards, blue road/urban boards; red D/R shields,
+        blue 1st/2nd-class route shields, green E-road shields."""
+        st = dirsigns.styles()["countries"]["SK"]
+        self.assertEqual(st["board"]["freeway"]["bg"], [0, 122, 61])
+        self.assertEqual(st["board"]["road"]["bg"], [0, 85, 165])
+        self.assertEqual(st["board"]["urban"]["bg"], [0, 85, 165])
+        sk = lambda n, r: dirsigns.plate_for(st, n, r)       # noqa: E731
+        self.assertEqual(sk("sk:motorway", "D1")[1], "d")
+        self.assertEqual(sk("sk:expressway", "R1")[1], "r")
+        self.assertEqual(sk("sk:national", "D2")[1], "d")
+        self.assertEqual(sk("sk:national", "R4")[1], "r")
+        self.assertEqual(sk("sk:national", "18")[1], "i")
+        self.assertEqual(sk("sk:national", "61")[1], "i")
+        self.assertEqual(sk("sk:national", "502")[1], "ii")
+        self.assertEqual(sk("sk:regional", "502")[1], "ii")
+        self.assertEqual(sk("e-road", "E 58")[1], "e")
+        self.assertEqual(st["plates"]["d"][1], [196, 30, 36])
+        self.assertEqual(st["plates"]["r"][1], [196, 30, 36])
+        self.assertEqual(st["plates"]["i"][1], [0, 85, 165])
+        self.assertEqual(st["plates"]["ii"][1], [0, 85, 165])
+
     def test_parse_routes(self):
         self.assertEqual(dirsigns.parse_routes("ua:international|М-07|0.19|1.0;e-road|E 373|0.0|1.0"),
                          [("ua:international", "М-07", 0.19, 1.0), ("e-road", "E 373", 0.0, 1.0)])
@@ -381,7 +403,9 @@ class FaceTest(unittest.TestCase):
     def test_sweden_and_bulgaria_boards_draw(self):
         for cc, kind, content in (("SE", "road", [(0, [("e", "E 20"), ("n", "40")], [("Alingsås", "", "25")])]),
                                   ("BG", "urban", [(0, [], [("Пловдив", "Plovdiv", "")])]),
-                                  ("BG", "freeway", [(0, [("a", "A 1"), ("e", "E 80")], [("София", "Sofia", "45")])])):
+                                  ("BG", "freeway", [(0, [("a", "A 1"), ("e", "E 80")], [("София", "Sofia", "45")])]),
+                                  ("SK", "freeway", [(0, [("d", "D1"), ("e", "E 75")], [("Žilina", "", "120")])]),
+                                  ("SK", "road", [(0, [("r", "R1"), ("i", "61")], [("Trenčín", "", "45")])])):
             name, _, w, h = self.make(content, cc, kind)
             self.assertTrue(os.path.exists(os.path.join(self.dir, name + ".dds")), cc)
             self.assertTrue(w > 0 and h > 0, cc)

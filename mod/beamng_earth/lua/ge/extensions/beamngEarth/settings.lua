@@ -211,6 +211,11 @@ M.SCHEMA = {
   -- exit, overhead and merge signs and Interstate mile markers along highways (roads.lua sign tiles; server
   -- signstream.py, from cody196's PR #363), and the German Autobahn signs (server deautobahn.py); needs Roads
   highwaySigns = { kind = 'bool', default = true, label = 'Highway signs' },
+  -- the paved roads painted into the ground photos in a colour of the player's (server roadappearance.py reads it at its
+  -- start; antslake, PR #1669): 'original' paints as before
+  roadAppearance = { kind = 'enum', default = 'original', values = { 'original', 'darkGray', 'charcoal', 'almostBlack', 'custom' }, label = 'Road appearance' },
+  roadColor = { kind = 'hex', default = '#555555', label = 'Custom road color' },
+  roadStrength = { kind = 'number', min = 0, max = 100, default = 100, label = 'Road color strength' },
   -- the 3D models of landmarks from the open library 3dmr.eu (server threedmr.py; cpupin.player_settings reads it from
   -- this file when the server starts): off leaves the procedural buildings there, the player's own local models stay
   models3dmr = { kind = 'bool', default = true, label = '3D models from 3dmr.eu' },
@@ -221,6 +226,9 @@ M.SCHEMA = {
   -- the traffic's amount by the place (navgraph.lua M.ADAPTIVE, server traffic.py; PR #728 / #773, ProxyFirewall202):
   -- more cars in cities, fewer in the country, never more than the player's own amount
   adaptiveTraffic = { kind = 'bool', default = false, label = 'Adaptive traffic amount' },
+  -- the traffic's driver styles (trafficstyles.lua; the add-on Traffic Driver Styles, built in): OFF by default; on, it
+  -- turns BeamNG.Earth's own speeding and multi-lane overtaking off while it drives the traffic (speeding.lua, overtake.lua)
+  trafficStyles = { kind = 'bool', default = false, label = 'Traffic driver styles' },
   stationBuses = { kind = 'bool', default = true, label = 'Buses at bus stations' },
   -- the live air traffic (airtraffic.lua, server airtraffic.py; devo343's Live Air Traffic add-on, built in): OFF by
   -- default, and on only once its consent text was accepted (airTrafficConsent >= airtraffic.CONSENT_VERSION: the
@@ -388,7 +396,7 @@ M.ORDER = { 'quality', 'naturalCliffs', 'cliffRoadCuts', 'cliffDetail', 'cliffTe
   'viewDistanceMode', 'viewDistanceKm', 'hazeStrength', 'skyMode', 'seasonDate', 'clouds',
   'weatherMode', 'weatherPreset', 'weatherIntensity', 'weatherChange', 'weatherPrecip', 'rainVisibility', 'weatherStormLight',
   'weatherLightning', 'weatherStreaks', 'weatherWetLook', 'weatherWetGrip', 'weatherPuddleLook', 'weatherSoundSource', 'weatherThunderSound', 'weatherRainSound', 'weatherWindSound', 'realClouds',
-  'realFog', 'realWind', 'realPrecip', 'fogLimit', 'realGravity', 'lowFuelPrompt', 'groundCover', 'groundCoverDensity', 'rocks', 'powerPlants', 'plumeDetail', 'roads', 'highwaySigns', 'directionSigns', 'roadSigns', 'germanJunctionSigns', 'rumbleStrips', 'softDrag', 'deckGuard', 'townSigns', 'adaptiveTraffic', 'stationBuses', 'airTraffic', 'airTrafficRoutes', 'airTrafficRangeNm', 'airTrafficLabels', 'airTrafficContrails', 'airTrafficSounds', 'airTrafficVolume', 'airTrafficGround', 'airTrafficSizeBoost', 'airTrafficMaxModels', 'airTrafficMap', 'narrowRoadAvoidance', 'reversingYield', 'autodriveObstacles', 'autodriveOncomingPass', 'models3dmr',
+  'realFog', 'realWind', 'realPrecip', 'fogLimit', 'realGravity', 'lowFuelPrompt', 'groundCover', 'groundCoverDensity', 'rocks', 'powerPlants', 'plumeDetail', 'roads', 'roadAppearance', 'roadColor', 'roadStrength', 'highwaySigns', 'directionSigns', 'roadSigns', 'germanJunctionSigns', 'rumbleStrips', 'softDrag', 'deckGuard', 'townSigns', 'adaptiveTraffic', 'trafficStyles', 'stationBuses', 'airTraffic', 'airTrafficRoutes', 'airTrafficRangeNm', 'airTrafficLabels', 'airTrafficContrails', 'airTrafficSounds', 'airTrafficVolume', 'airTrafficGround', 'airTrafficSizeBoost', 'airTrafficMaxModels', 'airTrafficMap', 'narrowRoadAvoidance', 'reversingYield', 'autodriveObstacles', 'autodriveOncomingPass', 'models3dmr',
   'dashboardSatellite', 'autodriveSpeedOffsetMph',
   'hudVisible', 'statusBar', 'navHud', 'navLimit', 'navVoice', 'navVoiceName', 'navVoiceSpeed', 'navVoiceVolume', 'minimapZoom', 'minimapNames', 'profilerMode', 'runtimeProfiler',
   'placeNamesOnline', 'addonPhotos', 'telemetry', 'telemetryPerf', 'telemetryNet', 'mapStyle', 'mapPause', 'creditsVisible', 'beammpOnLaunch',
@@ -505,7 +513,7 @@ M.RETIRED = { gasStations = true, framePacing = true, expGenGround = true, expSu
 -- (M.commit, Codex r279-flip3 #3): the next start reads the file, so a value not in it would be a restart that
 -- applies nothing.
 M.RESTART_KEYS = { 'groundGrid', 'groundSource', 'seasonDate', 'serverCores', 'serverCoreClass', 'serverPriority', 'models3dmr',
-  'serverBorrowCores',
+  'serverBorrowCores', 'roadAppearance', 'roadColor', 'roadStrength',
   'standalonePaths', 'localPois', 'expStorefronts', 'expPitches',
   'maxRamGb', 'naturalCliffs', 'cliffRoadCuts', 'cliffDetail', 'cliffTextures', 'roadSigns', 'expNlRoadSigns',
   'expRoadRevamp', 'expSurfaceOverlay', 'expNewSidewalks', 'expEuScenery', 'expDropRails', 'expEntranceFlares',
@@ -543,6 +551,10 @@ function M.validate(key, v)
     local n = tonumber(v)
     if not n or n ~= n or n == math.huge or n == -math.huge then return nil, key .. ': not a number' end
     return math.max(s.min, math.min(s.max, n))
+  elseif s.kind == 'hex' then
+    local hex = type(v) == 'string' and v:match('^%s*#?(%x%x%x%x%x%x)%s*$')
+    if not hex then return nil, key .. ': enter six hex digits' end
+    return '#' .. hex:upper()
   elseif s.kind == 'string' then
     if type(v) ~= 'string' and type(v) ~= 'number' then return nil, key .. ': not a string' end
     return tostring(v):sub(1, s.maxLen or 200)
@@ -889,6 +901,28 @@ local function clearanceApply(key, on)
 end
 
 M.APPLY = {
+  -- the traffic's driver styles (trafficstyles.lua): the extension and its modules are loaded only while the setting is
+  -- on (not in modScript.lua), so off they take no memory, no hook and no time. The game unloads it when a level is
+  -- left; onClientPostStartMission applies the setting again.
+  trafficStyles = function(v)
+    local name = 'beamngEarth_trafficstyles'
+    local ts, ext = rawget(_G, name), rawget(_G, 'extensions')
+    if v == true then
+      if not ts and ext and ext.load then
+        ext.load(name)
+        ts = rawget(_G, name)
+      end
+      if ts and ts.setEnabled then ts.setEnabled(true) end
+    elseif ts then
+      if ts.setEnabled then ts.setEnabled(false) end         -- (everything it changed put back)
+      if ext and ext.unload then
+        ext.unload(name)
+        for k in pairs(package.loaded) do
+          if type(k) == 'string' and k:find('beamngEarth/trafficstyles', 1, true) then package.loaded[k] = nil end
+        end
+      end
+    end
+  end,
   -- the live air traffic: on only with the consent given (airtraffic.setEnabled checks it again)
   airTraffic = function(v)
     local at = rawget(_G, 'beamngEarth_airtraffic')
@@ -1241,6 +1275,13 @@ function M.uiState()
 end
 
 function M.uiSet(key, v) return M.set(key, v, true) end
+
+-- The styles window's key while the styles are off (their extension is not loaded then): where to switch them on.
+function M.trafficStylesOff()
+  if not ui_message then return end
+  ui_message(require('beamngEarth/i18n').t('settings.trafficStylesOff', nil,
+    'Traffic driver styles are off: turn them on in the BeamNG.Earth settings, Experimental'), 6, 'trafficDriverStyles')
+end
 
 
 function M.uiReset()

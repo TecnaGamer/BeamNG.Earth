@@ -1,22 +1,14 @@
 //! Console selection and launcher.log retention. The server has a separate
-//! numbered log and must never feed its output to this tee.
-use std::ffi::{OsStr, OsString};
-use std::fs::OpenOptions;
-use std::io::{self, Read, Seek, SeekFrom, Write};
-use std::path::Path;
+//! numbered log and must never feed its output to the launcher's.
+use std::ffi::OsString;
 
-pub const MARKER: &str = "BNGEARTH_TERMINAL";
-
-pub fn can_open<E>(mut set: impl FnMut(&str) -> Result<bool, E>) -> Result<bool, E> {
-    Ok(!set(MARKER)? && (set("DISPLAY")? || set("WAYLAND_DISPLAY")?))
+pub fn can_open(marked: bool, display: bool, wayland: bool) -> bool {
+    !marked && (display || wayland)
 }
 
-pub fn own<E>(
-    marked: bool,
-    windows: bool,
-    process_count: impl FnOnce() -> Result<Option<i32>, E>,
-) -> Result<bool, E> {
-    Ok(marked || (windows && process_count()?.is_some_and(|n| n <= 2)))
+/// count: the processes on this console, None when they could not be asked for.
+pub fn own(marked: bool, windows: bool, count: Option<i32>) -> bool {
+    marked || (windows && count.is_some_and(|n| n <= 2))
 }
 
 pub fn launcher(
@@ -38,64 +30,30 @@ pub fn launcher(
 
 pub type Terminal = (OsString, Vec<OsString>);
 
-/// Stable desktop priority without sorting or cloning candidate argument lists.
-/// A configured terminal gets its own -e attempt, even if it also has a
-/// desktop-specific invocation further down the list.
-pub fn open<E, Env>(
+/// The desktop's own terminals first, else in the given order. A configured terminal gets its own -e attempt, even if
+/// it also has a desktop-specific invocation further down the list.
+pub fn ordered(
     desktop: &str,
     configured: Option<OsString>,
-    candidates: &[Terminal],
-    command: &[OsString],
-    mut which: impl FnMut(&OsStr) -> Result<Option<OsString>, E>,
-    clean: impl FnOnce() -> Result<Env, E>,
-    mut spawn: impl FnMut(&[OsString], &Env) -> Result<bool, E>,
-) -> Result<bool, E> {
-    let custom = match configured.filter(|s| !s.is_empty()) {
-        Some(name) if which(&name)?.is_some() => Some((name, vec![OsString::from("-e")])),
-        _ => None,
-    };
-    let env = clean()?;
+    candidates: Vec<Terminal>,
+) -> Vec<Terminal> {
     let kde = desktop.contains("KDE");
     let gnome = desktop.contains("GNOME");
-    let preferred = |name: &OsStr| {
-        (kde && name == "konsole") || (gnome && (name == "kgx" || name == "gnome-terminal"))
-    };
-    let first = candidates.iter().filter(|(name, _)| preferred(name));
-    let rest = candidates.iter().filter(|(name, _)| !preferred(name));
-    let mut argv = Vec::with_capacity(command.len() + 3);
-    for (name, flags) in custom.iter().chain(first).chain(rest) {
-        if let Some(path) = which(name)? {
-            argv.clear();
-            argv.push(path);
-            argv.extend_from_slice(flags);
-            argv.extend_from_slice(command);
-            if spawn(&argv, &env)? {
-                return Ok(true);
-            }
-        }
-    }
-    Ok(false)
+    let (first, rest): (Vec<Terminal>, Vec<Terminal>) =
+        candidates.into_iter().partition(|(name, _)| {
+            (kde && name == "konsole") || (gnome && (name == "kgx" || name == "gnome-terminal"))
+        });
+    configured
+        .map(|name| (name, vec![OsString::from("-e")]))
+        .into_iter()
+        .chain(first)
+        .chain(rest)
+        .collect()
 }
 
 /// Keep the last half only once the previous starts exceed the byte limit.
-/// Use one file handle and read a bounded snapshot before changing any bytes.
-pub fn trim(path: &Path, limit: usize) -> io::Result<()> {
-    let mut file = OpenOptions::new().read(true).write(true).open(path)?;
-    let length = file.metadata()?.len();
-    if length <= limit as u64 {
-        return Ok(());
-    }
-    let keep = limit.div_ceil(2);
-    file.seek(SeekFrom::Start(length - keep as u64))?;
-    let mut tail = vec![0; keep];
-    file.read_exact(&mut tail)?;
-    if file.metadata()?.len() != length {
-        // Another start has already appended to or trimmed this log.
-        return Ok(());
-    }
-    file.rewind()?;
-    file.write_all(&tail)?;
-    file.set_len(keep as u64)
+pub fn keep_bytes(length: u64, limit: u64) -> Option<u64> {
+    (length > limit).then(|| limit.div_ceil(2))
 }
 
 #[cfg(test)]
@@ -103,78 +61,81 @@ mod tests {
     use super::*;
     #[test]
     fn display_and_recursion_guard() {
-        assert_eq!(
-            can_open(|key| Ok::<_, ()>(key == "WAYLAND_DISPLAY")),
-            Ok(true)
-        );
-        assert_eq!(
-            can_open(|key| {
-                assert_eq!(key, MARKER);
-                Ok::<_, ()>(true)
-            }),
-            Ok(false)
-        );
-        assert_eq!(can_open(|_| Ok::<_, ()>(false)), Ok(false));
+        assert!(can_open(false, false, true));
+        assert!(can_open(false, true, false));
+        assert!(!can_open(false, false, false));
+        assert!(!can_open(true, true, true));
     }
 
     #[test]
-    fn process_count_only_needed_for_unmarked_windows() {
-        assert_eq!(own::<()>(true, true, || panic!()), Ok(true));
-        assert_eq!(own::<()>(false, false, || panic!()), Ok(false));
+    fn owned_console() {
+        assert!(own(true, true, None));
+        assert!(own(true, false, None));
+        assert!(!own(false, false, Some(1)));
         for (count, expected) in [
             (None, false),
             (Some(0), true),
             (Some(2), true),
             (Some(3), false),
         ] {
-            assert_eq!(own::<()>(false, true, || Ok(count)), Ok(expected));
+            assert_eq!(own(false, true, count), expected);
         }
     }
 
     #[test]
-    fn configured_failure_then_desktop_fallback() {
-        let app = launcher(
-            Some("/image file".into()),
-            "python".into(),
-            Some("script.py".into()),
-            vec!["one arg".into()],
+    fn own_command() {
+        let args = || vec![OsString::from("one arg")];
+        let script = || Some(OsString::from("script.py"));
+        assert_eq!(
+            launcher(
+                Some("/image file".into()),
+                "python".into(),
+                script(),
+                args()
+            ),
+            ["/image file", "one arg"]
         );
-        let terminals = [
-            ("konsole".into(), vec!["-e".into()]),
-            ("kgx".into(), vec!["--".into()]),
-        ];
-        let mut calls = Vec::new();
-        let result = open::<(), _>(
-            "X:GNOME",
-            Some("preferred".into()),
-            &terminals,
-            &app,
-            |name| Ok(Some(name.to_owned())),
-            || Ok(()),
-            |argv, _| {
-                calls.push(argv.to_owned());
-                Ok(calls.len() == 2)
-            },
+        assert_eq!(
+            launcher(Some("".into()), "python".into(), script(), args()),
+            ["python", "script.py", "one arg"]
         );
-        assert_eq!(result, Ok(true));
-        assert_eq!(calls[0], ["preferred", "-e", "/image file", "one arg"]);
-        assert_eq!(calls[1], ["kgx", "--", "/image file", "one arg"]);
+        assert_eq!(
+            launcher(None, "app".into(), None, args()),
+            ["app", "one arg"]
+        );
     }
 
     #[test]
-    fn tail_uses_bytes_and_rounds_odd_limits_up() {
-        let path = std::env::temp_dir().join(format!("launcher-log-{}-test", std::process::id()));
-        let mut out = OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .open(&path)
-            .unwrap();
-        out.write_all(b"ab\xffcd").unwrap();
-        drop(out);
-        trim(&path, 5).unwrap();
-        assert_eq!(std::fs::read(&path).unwrap(), b"ab\xffcd");
-        trim(&path, 3).unwrap();
-        assert_eq!(std::fs::read(&path).unwrap(), b"cd");
-        std::fs::remove_file(path).unwrap();
+    fn configured_then_desktop_then_list_order() {
+        let names = |desktop: &str, configured: Option<&str>| -> Vec<OsString> {
+            let list: Vec<Terminal> = ["konsole", "kgx", "gnome-terminal", "xterm"]
+                .iter()
+                .map(|n| (OsString::from(n), vec![OsString::from("--")]))
+                .collect();
+            let got = ordered(desktop, configured.map(OsString::from), list);
+            if configured.is_some() {
+                assert_eq!(got[0].1, ["-e"]);
+            }
+            got.into_iter().map(|(name, _)| name).collect()
+        };
+        assert_eq!(
+            names("X:GNOME", Some("konsole")),
+            ["konsole", "kgx", "gnome-terminal", "konsole", "xterm"]
+        );
+        assert_eq!(
+            names("KDE", None),
+            ["konsole", "kgx", "gnome-terminal", "xterm"]
+        );
+        assert_eq!(
+            names("", None),
+            ["konsole", "kgx", "gnome-terminal", "xterm"]
+        );
+    }
+
+    #[test]
+    fn half_the_limit_rounded_up() {
+        assert_eq!(keep_bytes(5, 5), None);
+        assert_eq!(keep_bytes(6, 5), Some(3));
+        assert_eq!(keep_bytes(9, 4), Some(2));
     }
 }

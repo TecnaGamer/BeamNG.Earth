@@ -46,7 +46,7 @@ class Tables(unittest.TestCase):
             self.assertLessEqual(set(row["order"]), groups, code)
 
     def test_the_first_wave_and_nowhere_else(self):
-        for code in ("UA", "cz", "PL", "DE", "SE", "bg"):
+        for code in ("UA", "cz", "PL", "DE", "SE", "bg", "sk"):
             self.assertIsNotNone(roadsigns.system(code), code)
         with patch.object(roadsigns, "NL_ON", False):
             self.assertIsNone(roadsigns.system("NL"))
@@ -224,6 +224,16 @@ class Poles(unittest.TestCase):
                     tags(crossing="marked", **{"crossing:markings": "no"}),
                     tags()):
             self.assertFalse(roadsigns.is_zebra_crossing(bad), bad)
+
+    def test_slovakia_white_field_roles_and_order(self):
+        """SK (Vyhláška MV SR č. 30/2020 Z. z.): white warning field on vienna_w, reviewed Vienna roles, 3 per pole."""
+        sys_row = roadsigns.system("SK")
+        self.assertEqual(sys_row["atlas"], "vienna_w")
+        self.assertEqual(sys_row["order"], ["warning", "priority", "information", "prohibition", "mandatory"])
+        self.assertEqual(sys_row["max_on_pole"], 3)
+        for role in ("prio.give_way", "prio.stop", "reg.no_entry", "info.motorway", "info.motorway_end",
+                     "info.living_street", "info.oneway", "info.dead_end", "info.crossing_right", "mand.roundabout"):
+            self.assertIn(role, sys_row["only"], role)
 
     def test_a_yellow_field_takes_its_own_cells_of_the_one_atlas(self):
         """vienna_y (PL) and vienna_w share one atlas (2026-11-13): a warning triangle in PL takes its yellow cell

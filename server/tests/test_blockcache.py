@@ -571,6 +571,16 @@ class BlockCacheTest(unittest.TestCase):
             self.assertEqual(len(files(old)), 4)
             self.assertEqual(files(old), files(new))
 
+    def test_a_prune_thread_that_does_not_start_lets_the_next_one(self):
+        writer = blockcache._Writer()
+        with mock.patch.object(blockcache, "max_mb", return_value=0.0), \
+                mock.patch.object(blockcache.threading, "Thread") as thread:
+            thread.return_value.start.side_effect = RuntimeError("thread unavailable")
+            with self.assertRaisesRegex(RuntimeError, "thread unavailable"):
+                writer.write(self.cache, [], None, (b"f" * 32, 1, None, None, b"{}"))
+        thread.return_value.start.assert_called_once_with()
+        self.assertFalse(writer.pruning)
+
     def test_budget(self):
         self.assertEqual(blockcache.budget_mb(None), blockcache.DEFAULT_MB)
         self.assertEqual(blockcache.budget_mb(20e9), 2000.0)

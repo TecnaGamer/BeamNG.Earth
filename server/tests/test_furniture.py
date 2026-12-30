@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import furniture  # noqa: E402
 import citylamps  # noqa: E402
 import geodesy  # noqa: E402
+import mappedpoles  # noqa: E402
 import poleprofiles  # noqa: E402
 import roads  # noqa: E402
 
@@ -65,6 +66,25 @@ class LampTest(unittest.TestCase):
         d = np.array([np.cos(np.radians(lamp[4])), np.sin(np.radians(lamp[4]))])
         self.assertGreater(float(d @ np.array([0.0, 50.0 - lamp[2]])), 0)
 
+    def test_a_bare_kerb_carries_nothing_and_does_not_light_the_road(self):
+        """A kerb-only run (PR #1595) is no footpath: the street is furnished as one without runs, from its edge."""
+        for fid in ("a", "b", "c", "d"):
+            for town in (False, True):
+                r = road(fid, "residential", True)
+                kerbs = [{"fid": fid, "pts": roads.offset_polyline(r[2], side * (r[1].width / 2 + .15)), "side": side,
+                          "w": roads.SEPARATE_KERB_W, "caps": (False, False), "kerb_only": True} for side in (1, -1)]
+                with self.subTest(fid=fid, town=town):
+                    wires, own = [], []
+                    bare = furniture.place([r], [], (0, 0, 256, 256), town=town, wires=wires)
+                    got = furniture.place([r], kerbs, (0, 0, 256, 256), town=town, wires=own)
+                    self.assertTrue(bare, "lit from its edge")
+                    self.assertEqual((got, repr(own)), (bare, repr(wires)))
+                    self.assertFalse([x for x in got if x[0] in (furniture.G_STREET_TREE, furniture.G_HYDRANT)])
+                    walk = [dict(k) for k in kerbs]
+                    for k in walk:
+                        del k["kerb_only"]
+                    self.assertNotEqual(furniture.place([r], walk, (0, 0, 256, 256), town=town), bare)
+
     def test_same_stations_in_neighbouring_tiles(self):
         r = road("b", "residential", True)
         side = 1 if furniture._h01("b", "side") < 0.5 else -1
@@ -114,6 +134,43 @@ class LampTest(unittest.TestCase):
         self.assertGreaterEqual(groups.count(furniture.G_POLE), 5)
         self.assertGreaterEqual(groups.count(furniture.G_POLELAMP), 2)
         self.assertTrue(wires)
+
+    @mock.patch.object(mappedpoles, "EVERYWHERE", True)
+    @mock.patch.object(mappedpoles, "MODE", "on")
+    def test_australian_suburbs_use_posts_without_guessed_utility_poles(self):
+        r = road("suburb", "residential", True)
+        for walks in ([], self.walks(r, 1) + self.walks(r, -1)):
+            with self.subTest(sidewalks=bool(walks)):
+                wires = []
+                rows = furniture.place([r], walks, (0, 0, 256, 256), country="AU", town=True, wires=wires)
+                groups = [row[0] for row in rows]
+                self.assertNotIn(furniture.G_POLE, groups)
+                self.assertNotIn(furniture.G_POLELAMP, groups)
+                self.assertIn(citylamps.G_AU, groups)
+                self.assertEqual(wires, [])
+                rows = furniture.place([r], walks, (0, 0, 256, 256), country="AU", town=True,
+                                       lighting={"suburb": "no"})
+                self.assertNotIn(citylamps.G_AU, [row[0] for row in rows])
+
+    @mock.patch.object(mappedpoles, "EVERYWHERE", True)
+    @mock.patch.object(mappedpoles, "MODE", "on")
+    def test_guessed_poles_remain_rural_and_global_only_mode_is_available(self):
+        r = road("rural", "tertiary", False)
+        box = (0, 0, 256, 256)
+        for town in (False, True):
+            wires = []
+            rows = furniture.place([r], [], box, country="AU", town=town, wires=wires)
+            self.assertIn(furniture.G_POLE, [row[0] for row in rows])
+            self.assertTrue(wires)
+        with mock.patch.object(mappedpoles, "MODE", "on"):
+            self.assertIn(furniture.G_POLE, [row[0] for row in furniture.place([r], [], box, country="US")])
+        with mock.patch.object(mappedpoles, "MODE", "only"):
+            wires = []
+            rows = furniture.place([r], [], box, country="US", wires=wires)
+            self.assertNotIn(furniture.G_POLE, [row[0] for row in rows])
+            self.assertEqual(wires, [])
+        with mock.patch.object(mappedpoles, "EVERYWHERE", False):
+            self.assertFalse(mappedpoles.mapped_only("AU", True))
 
     def test_no_poles_along_a_mountain_pass_road(self):
         """A pass road (roads.Spec.mountain, the Stelvio): no utility poles nor wires, as a road in the hills
@@ -578,6 +635,19 @@ class JunctionTest(unittest.TestCase):
         self.assertLess(rows[0][2], 100.0, "on the southern stem")
         self.assertGreater(rows[0][1], 100.0, "on its right for northbound drivers (east side)")
 
+    def test_driveways_and_turning_circle_do_not_get_inferred_junction_signs(self):
+        roads = [self.arm("e", "residential", 1, 0), self.arm("w", "residential", -1, 0),
+                 self.arm("s", "residential", 0, -1)]
+        box = (0, 0, 256, 256)
+        sign, = furniture.junction_props(roads, box)
+        self.assertEqual(furniture.junction_props(roads, box, driveways={"s"}), [])
+        self.assertEqual(furniture.junction_props(roads, box, turning_circles=[(sign[1:3], 3.0)]), [])
+        self.assertEqual(furniture.junction_props(roads, box, turning_circles=[((120., 120.), 3.0)]), [sign])
+        mapped = np.array([[100., 100.]])
+        signals = furniture.junction_props(roads, box, signals=mapped)
+        self.assertTrue(any(r[0] == furniture.G_SIGNAL for r in signals))
+        self.assertEqual(furniture.junction_props(roads, box, signals=mapped, driveways={"s"}), signals)
+
     def test_sweden_has_give_way_where_a_street_meets_a_main_road(self):
         rs = [self.arm("e", "primary", 1, 0), self.arm("w", "primary", -1, 0), self.arm("s", "residential", 0, -1)]
         self.assertEqual([r[0] for r in furniture.junction_props(rs, (0, 0, 256, 256))], [furniture.G_STOP])
@@ -863,6 +933,14 @@ class BelgianJunctionTest(unittest.TestCase):
         self.assertEqual([(a[0], w) for a, w in furniture.junction_controls(
             self.arms("tertiary", "tertiary", "residential"), 0, country="BE")], [("a2", furniture.G_YIELD)])
         self.assertEqual(furniture.junction_controls(self.arms(*["residential"] * 3), 0, country="BE"), [])
+
+    def test_spain_has_the_same_rule(self):
+        self.assertEqual([(a[0], w) for a, w in furniture.junction_controls(
+            self.arms("tertiary", "tertiary", "residential"), 0, country="ES")], [("a2", furniture.G_YIELD)])
+        self.assertEqual(furniture.junction_controls(self.arms(*["residential"] * 3), 0, country="ES"), [])
+        got = furniture.junction_controls(self.arms(*["residential"] * 3), 0, country="ES",
+                                          priority=np.array([[0.0, 8.0, 1.0]]))
+        self.assertEqual([(a[0], w) for a, w in got], [("a2", furniture.G_STOP)])
 
     def test_a_stop_sign_is_the_maps(self):
         at = lambda stop: np.array([[0.0, 8.0, stop]])      # noqa: E731  (on the third arm)

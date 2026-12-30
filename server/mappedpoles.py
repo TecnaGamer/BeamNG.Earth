@@ -36,7 +36,13 @@ MARGIN_M = MAX_SPAN_M + 5.0
 EVERYWHERE_MAX_SPAN_M = 250.0
 # Mapped poles outside the French scenery (the user, 2026-11-07: "for everywhere where it exists"): a village whose
 # poles are in OpenStreetMap got its guessed ones on the wrong roads and sides, or none (furniture.BURIED_LV)
-EVERYWHERE = os.environ.get("BNE_MAPPED_POLES", "on").lower() not in {"off", "0", "false", "no"}
+MODE = os.environ.get("BNE_MAPPED_POLES", "on").lower()
+EVERYWHERE = MODE not in {"off", "0", "false", "no"}
+
+
+def mapped_only(country, urban):
+    """Use only mapped supports in Australian built-up areas, or everywhere in explicit only mode."""
+    return EVERYWHERE and (MODE == "only" or (country == "AU" and urban))
 
 
 # A mapped pole on a carriageway (the map's point and our road's width disagree, or the road is drawn through a

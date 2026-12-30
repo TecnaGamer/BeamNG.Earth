@@ -23,8 +23,9 @@ Switches (environment, read at import):
 import os  # noqa: F401  (environment for driveinputs.rs)
 
 
-VERSION = 2                 # the rules' version (MapData.versions()' "drive" entry): bumped when one changes output
-                            # (2: BNE_NODE_MARKINGS restyles or drops the junctions' crosswalks by the mapped crossings)
+VERSION = 3                 # the rules' version (MapData.versions()' "drive" entry): bumped when one changes output
+                            # (2: BNE_NODE_MARKINGS restyles or drops the junctions' crosswalks by the mapped crossings; 3: mapped turning
+                            # circles on through roads at their node and measured size, PR #1595)
 
 SWITCHES = ("BNE_CALMING", "BNE_UNPAVED", "BNE_ROAD_BARRIERS", "BNE_ROAD_ENDS", "BNE_NODE_MARKINGS", "BNE_RAIL_PROPS",
             "BNE_LAMP_TAGS")

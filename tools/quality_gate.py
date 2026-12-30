@@ -31,6 +31,7 @@ MODULES = (
     "test_native_stress",
     "test_bridge_level_spans",
     "test_linux_question",
+    "test_shape_river_port", "test_blockcache",
     "test_barriers", "test_boundary_rendering",
     "test_container",
     "test_designs", "test_de_signs", "test_germany", "test_lane_rules", "test_regionaldata", "test_bdtopo",
@@ -44,7 +45,8 @@ MODULES = (
     "test_stock_hedges",
     # The ports against the Python they replaced, bit for bit, on both systems
     "test_weather_port", "test_beaches_port", "test_lowroads_port", "test_portalclear_port", "test_bridgecurve_port",
-    "test_native_frames",
+    "test_native_frames", "test_sea_canopy_port", "test_fence_projection",
+    "test_dem_mirror_port", "test_routeshields_port",
 )
 
 

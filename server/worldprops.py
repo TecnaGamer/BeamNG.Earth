@@ -436,6 +436,23 @@ def water_scale(feats, i):
     return (_wp_api or _wp_native()).wp_water_scale(_wp_ctx, feats, i)
 
 
+# A water_tower that is itself a low building (building=*, at most 2 levels, no tall height mapped) is a ground tank: the
+# building stands for it, with no lattice tower on top
+TANK_LEVELS_MAX = 2
+
+
+def ground_tank(feats, i):
+    """Is feature i (a water tower) a ground tank by its own tags?"""
+    tags = _tags_of(feats, i)
+    if str(tags.get("building") or "no") == "no":
+        return False
+    try:
+        levels = float(tags.get("building:levels", "nan"))
+    except ValueError:
+        return False
+    return levels <= TANK_LEVELS_MAX and water_scale(feats, i) <= 1.0
+
+
 def _towers(frame, feats, rows, box, placed):
     cls = _cls(feats)
     if cls is None:
@@ -446,6 +463,8 @@ def _towers(frame, feats, rows, box, placed):
         if kind in CELL_CLASSES:
             group, h, lift = "celltower", CELL_H, CELL_LIFT
         elif kind in WATER_CLASSES:
+            if ground_tank(feats, i):
+                continue
             s = water_scale(feats, i)
             group, h, lift = "watertower", WATER_H * s, WATER_LIFT * s
         else:

@@ -104,6 +104,23 @@ class LaneWayTest(unittest.TestCase):
             with self.subTest(highway=highway):
                 self.assertIsNone(lt.lane_way({"highway": highway, "lanes": "2", "oneway": "yes"}))
 
+    def test_kerb_only_ways_are_retained_for_the_rebuilt_dataset(self):
+        for key in lt.KERB_KEYS:
+            with self.subTest(key=key):
+                tags = {"highway": "residential", key: "flush", "name": "Example Street"}
+                self.assertEqual(lt.lane_way(tags), {"highway": "residential", key: "flush"})
+
+    def test_side_tags_do_not_admit_plain_lane_counts(self):
+        tags = {"highway": "residential", "lanes": "2", "oneway": "yes", "kerb:right": "flush",
+                "sidewalk:both": "no"}
+        self.assertEqual(lt.lane_way(tags), {"highway": "residential", "kerb:right": "flush",
+                                           "sidewalk:both": "no"})
+
+    def test_sidewalk_only_ways_are_retained_for_the_rebuilt_dataset(self):
+        for key in lt.SIDEWALK_KEYS:
+            tags = {"highway": "residential", key: "separate", "name": "Example Street"}
+            self.assertEqual(lt.lane_way(tags), {"highway": "residential", key: "separate"})
+
     def test_lane_way_is_its_tags(self):
         t = {"highway": "primary", "turn:lanes": "left|through", "lanes": "2", "name": "X"}
         self.assertEqual(lt.lane_way(t), {"turn:lanes": "left|through", "highway": "primary", "lanes": "2"})
@@ -293,6 +310,22 @@ class HighwayLaneExportTest(unittest.TestCase):
             sides.append((split.ids.tolist(), split.lonlat.tolist(), [sp.lanes for sp in roads.road_specs(split)]))
         self.assertEqual(sides[0], sides[1])
         self.assertEqual(sides[0][2], [3, 4, 5])
+class MixedLaneWayTest(unittest.TestCase):
+    def test_sidewalk_only_way_does_not_replace_lane_tags_on_other_stretch(self):
+        import railtags
+        import roads
+        from test_roads import features, rules
+        f = features([[(0., 0.), (60., 0.), (100., 0.)]], ["residential"])
+        f.attrs["src_record"] = np.array(["w11@1"])
+        f.rules["src_ways"] = rules([(0, "w11@1", 0., .6), (0, "w12@1", .6, 1.)])
+        lane = {"highway": "residential", "turn:lanes": "left|through"}
+        sidewalk = {"highway": "residential", "sidewalk:left": "separate", "kerb": "raised"}
+        for ways in ({"12": lane}, {"11": sidewalk, "12": lane}):
+            tags = railtags.LaneTags.__new__(railtags.LaneTags)
+            tags.of_cell = lambda _key: {"ways": railtags.Ways(ways)}
+            tags.join(f, None)
+            parts = roads.lane_tag_parts(f, 0)
+            self.assertEqual(parts[-1][3]["turn:lanes"], "left|through")
 
 
 class ShardsTest(unittest.TestCase):
