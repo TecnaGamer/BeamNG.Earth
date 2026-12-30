@@ -249,6 +249,7 @@ mod underdeck;
 mod deckcover;
 mod deckground;
 mod launchchoice;
+mod guideink;
 mod gamelog;
 mod railseam;
 mod stageshare;
@@ -8336,6 +8337,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // seat_plan: roadsys_seat_plan; roadsys_handover_zone's zpre / tops, RoadsysEnds.seat_band)
     m.add_function(wrap_pyfunction!(embank::embank_lift, m)?)?;
     m.add_function(wrap_pyfunction!(embank::embank_along, m)?)?;
+    guideink::register(m)?;
     pitches::register(m)?;       // (sports pitches' lines: pitch_tags / pitch_lines / pitch_within / pitch_chunks)
     // 644: snow::snow_band_table_relief (W2's band table cut to the cell's real relief; 642 / 643 are taken by the
     // tunnels' and the roads' branches)

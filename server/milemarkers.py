@@ -377,20 +377,7 @@ def place(frame, objects, pavements, box, elev, chunks=()):
 class Mesh(exitsigns.Mesh):
     def text(self, value, y, baseline, height, max_width):
         """Independently condense letter width, retaining the tall reference-sign lettering."""
-        value = exitsigns._text(value)
-        data = exitsigns.lettering()
-        sy = height/data['capHeight']
-        sx = min(sy,max_width/max(exitsigns.text_width(value,data['capHeight']),1e-6))
-        cursor = y-sum(data['glyphs'][c]['advance'] for c in value)*sx/2.
-        for c in value:
-            glyph = data['glyphs'][c]
-            l,t,r,b = glyph['bbox']
-            u0,v0,u1,v1 = glyph['uv']
-            if r > l and b > t:
-                self.quad([(.074,cursor+l*sx,baseline-b*sy),(.074,cursor+r*sx,baseline-b*sy),
-                           (.074,cursor+r*sx,baseline-t*sy),(.074,cursor+l*sx,baseline-t*sy)],
-                          3,[(u0,v0),(u1,v0),(u1,v1),(u0,v1)])
-            cursor += glyph['advance']*sx
+        self._letters(value, y, baseline, height, max_width, 'mile')
 
     def panel(self, sign):
         if sign.get('style') == 'ky_blue':
@@ -439,21 +426,8 @@ class Mesh(exitsigns.Mesh):
                 for i in range(len(outer)):
                     j = (i+1)%len(outer)
                     self.quad([(.05,*outer[i]),(.05,*outer[j]),(.05,*inner[j]),(.05,*inner[i])], mat)
-            inner = rings[-1]
-            # Split the blue interior around the divider; no coplanar overlapping panels.
-            split = bottom+.49
-            def clip(poly, level, above):
-                result = []
-                for a,b in zip(poly, np.roll(poly,-1,axis=0)):
-                    ia,ib = (a[1]>=level,b[1]>=level) if above else (a[1]<=level,b[1]<=level)
-                    if ia: result.append(a)
-                    if ia != ib: result.append(a+(b-a)*((level-a[1])/(b[1]-a[1])))
-                return np.asarray(result)
-            for poly, mat in ((clip(inner, split+.008, True), 6),
-                              (clip(clip(inner, split+.008, False), split-.008, True), 1),
-                              (clip(inner, split-.008, False), 6)):
-                for i in range(1, len(poly)-1):
-                    self.triangle(np.c_[np.full(3,.05), poly[[0,i,i+1]]], mat)
+            for points, material in exitsigns._ink_native().sign_divider(rings[-1], bottom):
+                self.triangle(points, material)
             self.text('NORTH' if face == 0 else 'SOUTH', 0., bottom+2.10, .265, w-.075)
             self.shield(str(sign['route']), bottom+1.39, .45, .58)
             self.text('MILE', 0., bottom+.99, .265, w-.08)
@@ -462,32 +436,7 @@ class Mesh(exitsigns.Mesh):
 
 
     def shield(self, route, bottom, width, height):
-        # Interstate contour: broad red crown, curved blue bowl and a pointed base.
-        contour = np.array([[-.42,1.],[-.22,.96],[0.,.97],[.22,.96],[.42,1.],
-                            [.48,.83],[.50,.66],[.47,.48],[.39,.29],[.24,.13],[0.,0.],
-                            [-.24,.13],[-.39,.29],[-.47,.48],[-.50,.66],[-.48,.83]])[::-1]
-        outer = contour*[width,height]+[0.,bottom]
-        inner = (contour-[0.,.53])*[width-.028,height-.028]+[0.,bottom+height*.53]
-        # Border, red and blue are non-overlapping faces at the same depth. This
-        # avoids the white-at-distance depth fight of stacked sign panels.
-        for i in range(len(outer)):
-            j = (i+1)%len(outer)
-            self.quad([(.063,*outer[i]),(.063,*outer[j]),(.063,*inner[j]),(.063,*inner[i])],1)
-        def clip(poly, level, above):
-            out = []
-            for a,b in zip(poly,np.roll(poly,-1,axis=0)):
-                ia,ib = (a[1]>=level,b[1]>=level) if above else (a[1]<=level,b[1]<=level)
-                if ia: out.append(a)
-                if ia != ib:
-                    out.append(a+(b-a)*((level-a[1])/(b[1]-a[1])))
-            return np.asarray(out)
-        split = bottom+height*.73
-        for poly,material in ((clip(inner,split+.006,True),5),
-                              (clip(clip(inner,split+.006,False),split-.006,True),1),
-                              (clip(inner,split-.006,False),6)):
-            centre = poly.mean(axis=0)
-            for a,b in zip(poly,np.roll(poly,-1,axis=0)):
-                self.triangle([(.063,*centre),(.063,*a),(.063,*b)],material)
+        self._shield_faces('interstate', '', 0., bottom, width, height, mile=True)
         self.text('INTERSTATE',0.,bottom+height*.79,height*.075,width-.065)
         self.text(route,0.,bottom+height*.23,height*.38,width-.075)
 

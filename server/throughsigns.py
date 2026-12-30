@@ -355,9 +355,9 @@ class Mesh(signs.Mesh):
             self.quad([a+p, a+q, b+q, b+p], 2)
 
     def up_arrow(self, y, bottom):
-        self.rectangle(.16, bottom, .65, .081, 1, y)
-        self.triangle([(.081,y-.34,bottom+.60),(.081,y+.34,bottom+.60),
-                       (.081,y,bottom+1.02)], 1)
+        shaft, head = signs._ink_native().sign_up_arrow(y, bottom)
+        self.quad(shaft, 1)
+        self.triangle(head, 1)
 
     def overhead(self, sign):
         self.centre = np.asarray(sign['centre'], float)
