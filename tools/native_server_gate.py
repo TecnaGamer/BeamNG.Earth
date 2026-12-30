@@ -20,7 +20,7 @@ TARGET = ROOT / "build" / "native-server"
 CRATES = {
     "native/world-server": ("",),
     "native/elevation": ("",),
-    "native/earthfast/transport": ("", "cancel-blocked"),
+    "native/earthfast/transport": ("",),
     "native/earthfast/float-cache": ("",),
     "native/earthfast/ground-query": ("",),
     "native/texdds": ("",),
