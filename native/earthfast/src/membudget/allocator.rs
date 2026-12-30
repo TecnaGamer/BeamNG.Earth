@@ -1,5 +1,16 @@
 //! Allocator and priority policy for a server process and its workers.
 //! Only Linux/glibc needs the periodic trim. Windows compacts at a shed.
+//!
+//! Nothing like it on Windows, measured there (josh-abrams' PR #1216; a 32-thread PC, four teleports round Manhattan,
+//! the server's 17 processes two minutes after the last): its heaps keep little freed memory (7.0 GB in use of the
+//! 7.8 GB committed, Python's own small-object arenas 1.77 of 1.83 GB), having no arena per thread.
+//! HeapOptimizeResources and HeapCompact on every heap every 30 s left the processes' private bytes where they were
+//! (12.60 GB for 12.65) and took up to 39 ms a call; ucrt's _heapmin gave nothing back in a test of 48 threads' mixed
+//! allocations. (HeapCompact runs only at a shed, after its caches are dropped.)
+//!
+//! Why these numbers: a worker held ~1 GB for ~0.3 GB of Python and numpy objects (traced, a Steam Deck 2026-10-20). A
+//! trim is 2-15 ms. glibc's own rule raises the mapped-block size to 32 MB as such blocks are freed: the map data's
+//! arrays then stayed in the heap, free, until the next trim (1 MB instead of 2: three times the system time).
 mod os;
 pub(super) mod py;
 
